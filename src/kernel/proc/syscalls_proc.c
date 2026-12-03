@@ -3,6 +3,8 @@
 #include <ciuki/hangdiag.h>
 #pragma weak hangdiag_nmi
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
 #include <ciuki/process.h>
@@ -208,35 +210,52 @@ int proc_authority_install(struct process *p)
 /* Call 70: N-class. The whole caller range is validated before the snapshot;
  * only the system record and the written process records are stored. The
  * kernel heap stops at 2 KiB objects, so the 5184-byte snapshot lives in one
- * static buffer: nothing between snapshot and copy-out waits, and kernel code
+ * permanent NORMAL buffer: nothing between snapshot and copy-out waits, and kernel code
  * is never preempted (execution-abi.md, Locking), so no two calls share it. */
 /* G30: totals kept by fs/blkreq.c; weak, so harnesses without it report zero. */
 extern uint64_t g_blk_read_bytes __attribute__((weak));
 extern uint64_t g_blk_write_bytes __attribute__((weak));
-static struct {
+static struct proc_list_backing {
     struct ciuki_proc_system system;
     struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
-} proc_list_buffer;
+} *proc_list_storage;
+#define proc_list_buffer (*proc_list_storage)
 _Static_assert(sizeof(proc_list_buffer) == CIUKI_PROC_LIST_MIN + CIUKI_PROCESS_MAX * sizeof(struct ciuki_proc_record),
                "proc_list snapshot layout");
 #pragma weak security_process_session /* fx-sshfix M2: harnesses without security.c list no session */
 /* fx-sshfix M2: the records with the logon session of each process
  * (CIUKI_PROC_LIST_SESSIONS, abi.h); built from the same snapshot. */
-static struct {
+static struct proc_session_backing {
     struct ciuki_proc_system system;
-    struct ciuki_proc_session_record records[CIUKI_PROCESS_MAX];
-} proc_session_buffer;
+    union {
+        struct ciuki_proc_session_record records[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_creator_record creators[CIUKI_PROCESS_MAX];   /* fx-b2acc: CIUKI_PROC_LIST_CREATORS */
+    };
+} *proc_session_storage;
+#define proc_session_buffer (*proc_session_storage)
+int process_snapshot_buffers_reserve(void)
+{
+    if (!proc_list_storage) proc_list_storage=kpages_alloc(sizeof(*proc_list_storage));
+    if (!proc_list_storage) return -ENOMEM;
+    if (!proc_session_storage) proc_session_storage=kpages_alloc(sizeof(*proc_session_storage));
+    return proc_session_storage ? 0 : -ENOMEM;
+}
 int proc_list(uint32_t buffer, uint32_t bytes) { return proc_list_flags(buffer, bytes, 0); }
 int proc_list_flags(uint32_t buffer, uint32_t bytes, uint32_t flags)
 {
     struct process *p = proc_current();
-    if (bytes < CIUKI_PROC_LIST_MIN || bytes > CIUKI_PROC_LIST_MAX || (flags & ~CIUKI_PROC_LIST_SESSIONS))
+    if (bytes < CIUKI_PROC_LIST_MIN || bytes > CIUKI_PROC_LIST_MAX ||
+        (flags & ~(CIUKI_PROC_LIST_SESSIONS | CIUKI_PROC_LIST_CREATORS)))
         return -EINVAL;
     if (!p || buffer > UINT32_MAX - bytes || !ua_range(p->memory, buffer, bytes, PROT_READ | PROT_WRITE))
         return -EFAULT;
-    bool sessions = flags & CIUKI_PROC_LIST_SESSIONS;
+    if (!proc_list_storage || !proc_session_storage) return -ENOMEM;
+    /* fx-b2acc: the creator layout carries the session fields too. */
+    bool creators = flags & CIUKI_PROC_LIST_CREATORS;
+    bool sessions = !creators && (flags & CIUKI_PROC_LIST_SESSIONS);
     uint32_t capacity = (bytes - sizeof(struct ciuki_proc_system)) /
-        (sessions ? sizeof(struct ciuki_proc_session_record) : sizeof(struct ciuki_proc_record));
+        (creators ? sizeof(struct ciuki_proc_creator_record) :
+         sessions ? sizeof(struct ciuki_proc_session_record) : sizeof(struct ciuki_proc_record));
     if (capacity > CIUKI_PROCESS_MAX)
         capacity = CIUKI_PROCESS_MAX;
     struct ciuki_proc_system *sys = &proc_list_buffer.system;
@@ -253,6 +272,23 @@ int proc_list_flags(uint32_t buffer, uint32_t bytes, uint32_t flags)
         .disk_read_kib = &g_blk_read_bytes ? (uint32_t)(g_blk_read_bytes >> 10) : 0,
         .disk_write_kib = &g_blk_write_bytes ? (uint32_t)(g_blk_write_bytes >> 10) : 0 };
     irq_restore(irq);
+    if (creators) {
+        /* As below: no scheduling point since the snapshot. */
+        proc_session_buffer.system = *sys;
+        for (unsigned i = 0; i < records; i++) {
+            struct ciuki_proc_creator_record *r = &proc_session_buffer.creators[i];
+            memset(r, 0, sizeof(*r));
+            memcpy(r, &proc_list_buffer.records[i], sizeof(proc_list_buffer.records[i]));
+            r->version = CIUKI_PROC_CREATOR_VERSION; r->size = sizeof(*r);
+            struct process *q = proc_find(r->pid);
+            uint32_t kind = 0;
+            r->session_id = q && security_process_session ? security_process_session(q, &kind) : 0;
+            r->session_kind = kind;
+            if (q) memcpy(r->creators, q->creators, sizeof(r->creators));
+        }
+        int err = copy_to_user(buffer, &proc_session_buffer, sizeof(*sys) + records * sizeof(struct ciuki_proc_creator_record));
+        return err ? err : (int)records;
+    }
     if (sessions) {
         /* No scheduling point since the snapshot: every listed PID still
          * names the same process. */

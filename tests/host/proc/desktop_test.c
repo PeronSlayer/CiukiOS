@@ -198,6 +198,9 @@ int supervisor_spawn_standin(struct process *parent, struct process **out)
 #include "../../../src/kernel/drivers/video/batch.c"
 #include "../../../src/kernel/drivers/fbdev.c"
 #include "../display_driver_software_fixture.h"
+/* ASan retains fbdev's module hand-back table even in this software-only
+ * fixture. Binding and bound-owner lookup share its modeled adapter. */
+const struct display_driver *display_driver_bound(void) { return adapter_override; }
 #include "../../../src/kernel/proc/surface.c"
 #include "../../../src/kernel/proc/channel.c"
 #include "../../../src/kernel/proc/grants.c"
@@ -2238,6 +2241,7 @@ void desktop_spawn_host_finish(void)
 #endif
 int CIUKI_DESKTOP_HOST_MAIN(int argc, char **argv)
 {
+    if (fbdev_buffers_reserve()) return 1;
     setvbuf(stdout, 0, _IOLBF, 0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller;

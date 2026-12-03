@@ -99,6 +99,8 @@ int term_console_power(struct terminal *, unsigned action);
 /* START program [file] and a windowed program through the bridge (console
  * session launch, the Start menu's path): the desktop's pid or -errno. */
 int term_console_launch(struct terminal *, const char *program, const char *argument);
+/* ciuki-run: Run's registered-program argv path; no file/path rewriting. */
+int term_console_launch_args(struct terminal *, const char *program, const char *const *args, unsigned count);
 /* AUDIO VOLUME/MUTE through the bridge: 0 or -errno. */
 int term_console_volume(struct terminal *, uint32_t left, uint32_t right, uint32_t mute);
 #endif

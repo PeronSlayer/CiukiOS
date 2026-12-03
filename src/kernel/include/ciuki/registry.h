@@ -38,7 +38,7 @@ struct registry_inventory_copy {
     bool truncated;
     uint32_t generation;
 };
-void registry_inventory(struct registry_inventory_copy *out);
+CKM_EXPORT void registry_inventory(struct registry_inventory_copy *out);
 uint32_t registry_generation(void);
 void registry_init(void);
 CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
@@ -47,10 +47,12 @@ CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, 
 CKM_EXPORT int registry_release(int handle, uint32_t generation);
 /* Diagnose live claims of an explicitly finished owner; does not reclaim. */
 unsigned registry_check_leaks(const char *finished_owner);
-unsigned registry_count(void);
+CKM_EXPORT unsigned registry_count(void);
 CKM_EXPORT const struct resource *registry_get(unsigned i);
 CKM_EXPORT unsigned pci_count(void);
 CKM_EXPORT const struct pci_func *pci_get(unsigned i);
+/* Resource assignment and unique-primary proofs require the full census. */
+bool pci_inventory_complete(void);
 /* fx-gpuplat round 5: the size in bytes of BAR `bar` of the function with
  * f's bus/device/function (an entry of pci_get or a copy of it), measured
  * once at enumeration (registry.c pci_size_bars, Linux __pci_read_base);
@@ -62,7 +64,7 @@ CKM_EXPORT const struct pci_func *pci_get(unsigned i);
  * stay those of normal-header functions. */
 #define PCI_BAR_ROM 6u
 #define PCI_BAR_SLOTS 7u
-uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
+CKM_EXPORT uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 /* Round 6: the resource flags __pci_read_base leaves for that BAR, with the
  * values of Linux include/linux/ioport.h (so the shared DRM layer's struct
  * resource takes them unchanged): 0 when it could not be sized. */
@@ -75,7 +77,20 @@ uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 #define PCI_RES_DISABLED 0x10000000u
 #define PCI_RES_UNSET 0x20000000u
 #define PCI_RES_ROM_ENABLE 0x00000001u
-uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
+CKM_EXPORT uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): CardBus functions added
+ * and removed with their card by the PC Card port (task context). add
+ * returns the inventory slot; a removed slot becomes a tombstone (vendor
+ * 0xffff) unless it was the last. Subscribers hear an addition after the
+ * entry exists and a removal before it goes (drivers stop first). */
+typedef void (*registry_pci_hotplug_fn)(const struct pci_func *f, bool added);
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn);
+int registry_pci_add(const struct pci_func *f, const uint32_t size[PCI_BAR_SLOTS], const uint32_t flags[PCI_BAR_SLOTS]);
+int registry_pci_remove(uint8_t bus, uint8_t dev, uint8_t fn);
+void registry_pci_remove_bus(uint8_t first, uint8_t last);
+/* Device Manager's view changed without a claim or inventory change (a
+ * 16-bit PC Card appeared or left). */
+void registry_inventory_changed(void);
 /* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
  * interrupt or assumes that Interrupt Line alone proves level routing. */
 bool pci_irq_routed(const struct pci_func *function);
@@ -111,24 +126,51 @@ typedef bool (*registry_idle_proof_fn)(int handle, gen_t generation);
  * A false proof quarantines; ordinary release/reclaim cannot bypass it.
  * A stopped access lease needs a separate explicit takeover proof below. */
 CKM_EXPORT int registry_quiesce(int handle, gen_t generation, registry_idle_proof_fn proof);
+/* Split one idle-proven exclusive MMIO claim, atomically retaining its
+ * entire extent. pieces receives left, [first,end), right handles (-1 for
+ * empty sides), each CLAIMED with a fresh generation and the same owner.
+ * The caller has drained writers/revoked every CPU alias before quiesce
+ * completes. Activate/remap only retained subranges; an exact middle offer
+ * can then pass to fbdev without freeing unrelated BO backing. Refusal
+ * leaves the original quiesced claim intact. Kernel-only ownership API. */
+CKM_EXPORT int registry_mmio_partition(int handle, gen_t generation, uint32_t first, uint32_t end, int pieces[3]);
 CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
 /* Explicit handoff of a stopped CPU access lease. The proof runs in thread
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named
  * successor may consume the offer, with a fresh generation. Ordinary
  * quarantine never permits takeover; the successor name must remain pinned. */
-int registry_offer_takeover(int handle, gen_t generation, const char *successor,
+CKM_EXPORT int registry_offer_takeover(int handle, gen_t generation, const char *successor,
                             registry_idle_proof_fn proof);
 void registry_snapshot(struct registry_stats *out);
 
 #define IRQ_CHAIN_MAX 8u
-#define IRQ_CHAIN_STUCK_PASSES 1000u
+/* fx-irqchain round 2 (lead decision 1): the stuck-line detector is Linux
+ * v6.12 kernel/irq/spurious.c note_interrupt, with its numbers. Once a line
+ * has an unhandled interrupt its interrupts are counted; at the 100,000th
+ * the line is disabled when more than 99,900 of them were unhandled, and the
+ * count starts again. An unhandled interrupt more than HZ/10 (100 ms) after
+ * the previous unhandled one restarts the unhandled count at 1. A disabled
+ * line is polled every HZ/10 (poll_spurious_irqs, POLL_SPURIOUS_IRQ_INTERVAL).
+ * These replace the rule of 1000 consecutive unclaimed passes. */
+#define IRQ_CHAIN_WINDOW 100000u
+#define IRQ_CHAIN_UNHANDLED 99900u
+#define IRQ_CHAIN_GAP_MS 100u
+#define IRQ_CHAIN_POLL_MS 100u
 typedef bool (*irq_chain_handler_t)(unsigned irq, const char *owner);
 struct irq_chain_stats {
     uint64_t passes, handled, unclaimed, spurious, budget_violations;
     uint64_t max_service_us, smi_attributed;
-    unsigned participants, consecutive_unclaimed, quarantines;
-    bool quarantined, deferred;
+    /* irqs_unhandled, irq_count: Linux desc->irqs_unhandled, desc->irq_count. */
+    unsigned participants, irqs_unhandled, irq_count, quarantines;
+    /* disabled: Linux IRQS_SPURIOUS_DISABLED. The line is masked, its members
+     * stay attached with valid leases and are polled; quarantined is the
+     * other, final state (a corrupt member record): masked, leases
+     * quarantined, members detached. */
+    bool quarantined, deferred, disabled;
     uint64_t pending_passes, async_handled, async_unclaimed;
+    /* Times the detector disabled the line; poll passes made on it and how
+     * many of them a member claimed. */
+    uint64_t disables, polls, poll_handled;
 };
 /* Qualified PCI level routing only: caller validates chipset/ELCR and owns
  * an ACTIVE shareable registry IRQ claim. Fixed edge/cascade lines reject.
@@ -147,8 +189,19 @@ struct irq_chain_stats {
  * trap.c retains spurious detection and exactly one EOI after this chain's
  * handler returns. A complete bounded pass leaves the PIC mask untouched.
  * Deferral masks before EOI; the worker finishes the pass and unmasks once
- * after EOI in the non-preemptible kernel. Quarantine and ring overflow
- * retain the masked line and quarantine all its claims (usb-contract.md).
+ * after EOI in the non-preemptible kernel. The continuation is the line's
+ * own latch (work.h kwork_latch_raise; fx-irqchain, docs/design/
+ * irq-continuations.md): a full work ring cannot refuse it, so a deferred
+ * pass always finishes and re-arms.
+ * A stuck line (round 2, the constants above) is disabled as Linux does it:
+ * masked, `[irq] quarantined ... mode=poll` written for each member, and
+ * every member's handler called every IRQ_CHAIN_POLL_MS with interrupts
+ * off, as in an interrupt (the devices keep working, more slowly; handlers
+ * need no change). The members keep their leases. irq_chain_add on a
+ * disabled line restarts the detector and unmasks the line again (Linux
+ * __setup_irq: "Reenable it and give it another chance").
+ * Quarantine (a corrupt member record only) retains the masked line and
+ * quarantines all its claims (usb-contract.md).
  * A stale/released/quarantined member alone is detached and logged; peers
  * survive, including a queued rearm. Per-member overruns use irq_budget.h. */
 CKM_EXPORT_RETAINS(irq_chain, irq_chain_remove) int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner);
@@ -158,6 +211,11 @@ CKM_EXPORT int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const
  * not-mine. Completion must match the exact claim generation and token. */
 bool irq_chain_pending(unsigned irq,int handle,gen_t,uint32_t delivery_token);
 bool irq_chain_resolve_pending(unsigned irq,int handle,gen_t,uint32_t delivery_token,bool recognized);
+/* Linux IRQF_ONESHOT shared-line hold. Publish only from the currently
+ * executing member; complete matches its token. The last live hold rearms
+ * after EOI and any chain continuation, preserving healthy peers. */
+bool irq_chain_thread_hold(unsigned irq, const char *owner, uint32_t token);
+bool irq_chain_thread_complete(unsigned irq, const char *owner, uint32_t token, bool recognized);
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out);
 void irq_chain_spurious(unsigned irq);
 

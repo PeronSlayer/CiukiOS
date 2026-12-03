@@ -56,6 +56,38 @@ static struct desk_packet configure(unsigned w,unsigned h,unsigned serial)
     desk_put32(incoming.data+16,w);desk_put32(incoming.data+20,h);desk_put32(incoming.data+24,1);desk_put32(incoming.data+28,serial);
     assert(desk_parse(&incoming,0,NULL,&out));return out;
 }
+static void modkeys(struct ciuki_browser_surface *s)
+{
+    nsfb_event_t out;
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1d,.value=1};
+    ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_LCTRL);
+    e.code=0x11d;ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_RCTRL);
+    e.code=0x1d;e.value=0;ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out));
+    for(unsigned source=0;source<=3;source++) {
+        e=(struct ciuki_input_event){.type=CIUKI_INPUT_TEXT,.source=source,.sequence=9,.generation=1,.code='q'};
+        ciuki_browser_input(s,&e);assert(!ciuki_browser_event(s,&out));
+    }
+    e.source=2;e.sequence=e.generation=0;e.code=0xe9;
+    ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.type==NSFB_EVENT_TEXT && out.value.keycode==0xe9);
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x138,.value=1};
+    ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_RALT);
+    e.code=0x1a;ciuki_browser_input(s,&e);assert(!ciuki_browser_event(s,&out));
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_TEXT,.code='['};
+    ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.type==NSFB_EVENT_TEXT && out.value.keycode=='[');
+    struct desk_packet loss={.window_id=s->window,.generation=s->generation,.opcode=DESK_V3_POINTER_STATE};
+    ciuki_browser_packet(s,&loss);
+    assert(ciuki_browser_event(s,&out) && out.type==NSFB_EVENT_CONTROL && !ciuki_browser_event(s,&out));
+    assert(s->keys[0x11d] && s->keys[0x138]);
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_RESYNC};ciuki_browser_input(s,&e);
+    while(ciuki_browser_event(s,&out))assert(out.type==NSFB_EVENT_KEY_UP || out.type==NSFB_EVENT_CONTROL);
+    assert(!s->keys[0x11d] && !s->keys[0x138]);
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x38,.value=1};
+    ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out));
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_TEXT,.code='a'};
+    ciuki_browser_input(s,&e);assert(!ciuki_browser_event(s,&out));
+    ciuki_browser_release(s);while(ciuki_browser_event(s,&out)){}
+    puts("PASS fx-modkeys surface: Ctrl/Alt TEXT suppressed for native, USB and firmware; AltGr, commits, pointer capture and RESYNC");
+}
 int main(void)
 {
     struct ciuki_browser_surface *s=calloc(1,sizeof(*s));assert(s);
@@ -288,10 +320,13 @@ int main(void)
     assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_LCTRL);
     e.code=0x2e;e.value=2;ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_c);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_TEXT,.code=0x20ac};ciuki_browser_input(s,&e);
+    assert(!ciuki_browser_event(s,&out)); /* Ctrl's TEXT is not printable input. */
+    e.source=2;ciuki_browser_input(s,&e); /* committed text has no key chord */
     assert(ciuki_browser_event(s,&out) && out.type==NSFB_EVENT_TEXT && (unsigned)out.value.keycode==0x20ac);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=2,.value=1};ciuki_browser_input(s,&e);
     assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_MOUSE_3);
     ciuki_browser_release(s);unsigned releases=0;while(ciuki_browser_event(s,&out)) { assert(out.type==NSFB_EVENT_KEY_UP || (out.type==NSFB_EVENT_CONTROL && out.value.controlcode==NSFB_CONTROL_CANCEL));releases++; }assert(releases==3);
+    modkeys(s);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=10,.value2=10};ciuki_browser_input(s,&e);assert(!ciuki_browser_event(s,&out));
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};ciuki_browser_input(s,&e);assert(!ciuki_browser_event(s,&out));
     /* f6-20: a full input queue (UI thread behind a long layout) drops the

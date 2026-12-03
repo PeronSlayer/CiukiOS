@@ -6,6 +6,7 @@
 #include "sync.h"
 #include "ata_dma.h"
 #include "ata_chipset.h"
+#include "ata_eh.h"
 #include "../../fs/blkdev.h"
 
 #define ATA_CHANNELS 8u
@@ -113,12 +114,27 @@ struct ata_device {
     uint8_t cd_caps[12];
     bool cd_caps_valid, audio_only, cd_playing;
     uint64_t cd_audio_sectors, cd_audio_packets, cd_play_commands;
+    /* fx-ataerr: libata EH state (docs/design/ata-error-handling.md).
+     * eh_stale: the last command of this unit failed, so its Status may
+     * still show ERR until the next command is written (libata
+     * ata_dev_select waits only for BSY/DRQ). */
+    struct ata_eh_device eh;
+    bool eh_stale;
+    /* fx-ataerr round 2: sectors the last data command moved between host
+     * and device before it ended (whole PIO blocks; a DMA command counts
+     * all of them, as libata reports no residual for ATA commands): the
+     * "transferred" bound of sd_completed_bytes. */
+    uint32_t xfer_sectors;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
  * Synthetic channels have native=false: no PIC, registry or physical I/O.
  * Setup/rearming is exclusively for a fresh synthetic device or boot. */
 struct ata_channel {
+    /* fx-cardbus round 2: a PC Card ATA channel (ata_hotplug_*): its ports
+     * and interrupt line are the PC Card port's; hotplug_free: the slot may
+     * be taken again (its card left). */
+    bool hotplug, hotplug_free;
     struct sata_native_port *sata; /* private native SATA transport, no syscall ABI */
     bool sata_sff; /* combined PATA/ATAPI channel delegated to the F1 transport */
     struct ata_chipset chipset;
@@ -157,6 +173,15 @@ struct ata_channel {
     uint8_t control_shadow;
     uint8_t expiry;                 /* f1-92: why the last expired()/wait ended */
     const char *fault_cause;        /* f1-92: cause carried from DMA to channel fault */
+    /* fx-ataerr: while eh_mode is set a failed command is recorded in eh_qc
+     * (eh_failed, eh_dev, eh_cause) for libata's EH instead of quarantining
+     * the channel; eh_last_reset paces resets (ATA_EH_RESET_COOL_DOWN). */
+    bool eh_mode, eh_failed;
+    struct ata_device *eh_dev;
+    const char *eh_cause;
+    struct ata_eh_qc eh_qc;
+    uint64_t eh_last_reset;
+    uint32_t eh_resets;
     bool native, stopped, discovered, quiescing;
     bool sleeping;
     struct {
@@ -176,6 +201,35 @@ bool ata_setup_install_allowed(const struct ata_device *);
 
 int ata_channel_setup(struct ata_channel *channel, unsigned index,
                       const struct ata_port_ops *ops, void *ctx);
+/* fx-cardbus round 2: hot-plugged channels, the PC Card ATA functions
+ * (Linux v6.12 drivers/ata/pata_pcmcia.c through the PC Card port's libata
+ * facade; docs/design/pccard-cardbus.md 9). Task context.
+ *   ata_hotplug_slot      a channel slot the boot scan left without
+ *                         hardware, or one whose card left (-FS_EBUSY: none);
+ *   ata_hotplug_init      the slot as ata_channel_setup makes it, on the
+ *                         given ports (PIO, no registry claim: the I/O window
+ *                         and the line are the PC Card port's);
+ *   ata_hotplug_discover  SRST, signatures and IDENTIFY as at boot: the units
+ *                         found (the caller's interrupt member is attached);
+ *   ata_hotplug_start     the units the driver keeps (pata_pcmcia drops a
+ *                         ghost slave) get the request queue;
+ *   ata_hotplug_remove    Stop (FLUSH CACHE first) or a removal (no command):
+ *                         requests cancelled, the queue ended, the slot free;
+ *   ata_hotplug_suspend/_resume  the PC Card stage's standby (FLUSH CACHE,
+ *                         STANDBY IMMEDIATE; after the card is powered and
+ *                         configured again IDLE IMMEDIATE and the modes),
+ *                         as Linux suspends an ATA port before its parent;
+ *   ata_hotplug_irq       the member's handler: true when a command waited. */
+int ata_hotplug_slot(void);
+struct ata_channel *ata_hotplug_channel(unsigned index);
+int ata_hotplug_init(struct ata_channel *, unsigned index, const struct ata_port_ops *, void *ctx,
+                     uint16_t base, uint16_t control, unsigned irq);
+int ata_hotplug_discover(struct ata_channel *);
+int ata_hotplug_start(struct ata_channel *, const bool keep[ATA_DEVICES]);
+void ata_hotplug_remove(struct ata_channel *, bool surprise);
+int ata_hotplug_suspend(struct ata_channel *);
+int ata_hotplug_resume(struct ata_channel *);
+bool ata_hotplug_irq(struct ata_channel *);
 int ata_channel_discover(struct ata_channel *channel);
 void ata_channel_irq(struct ata_channel *channel);
 bool ata_channel_idle(struct ata_channel *channel);

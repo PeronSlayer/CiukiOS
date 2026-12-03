@@ -76,6 +76,11 @@ static unsigned title_set, finished_panel, close_requests;
 /* fx-dosfromwin: 59/60 run as 23 (the program returns 20 ms after its command)
  * in waited mode (DOS_RUN): 1 "Close on exit" on, 2 off. */
 static int waited_case; static unsigned pipe_exits; static int32_t pipe_exit_status;
+/* fx-instexit: 63-65 run as 59/60 with a guest that is not in the requested
+ * working directory when the DOS Box reads it before typing the command:
+ * 1 never (Close on exit on), 2 never (off), 3 only for its first 300 ms
+ * (acc-installers a018db65: FreeCOM was still inside CD). */
+static int directory_case; static unsigned session_reads; static uint64_t session_first_ms, session_last_ms;
 static int phase, scenario, armed, entered, presents, damage_count, error_seen, closed;
 static unsigned network_expected;
 static int network_custom;
@@ -437,8 +442,12 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         return 0;
     case CIUKI_DOSVM_SESSION:
         /* The explicit startup checks the guest's directory before typing the command. */
-        assert(waited_case);
-        snprintf(startup_guest_directory,sizeof(startup_guest_directory),"D:\\DOOM"); return 0;
+        assert(waited_case && !armed && !entered);
+        if (!session_reads++) session_first_ms=clock_ms;
+        session_last_ms=clock_ms;
+        snprintf(startup_guest_directory,sizeof(startup_guest_directory),
+                 directory_case==1 || directory_case==2 || (directory_case==3 && clock_ms-session_first_ms<300) ? "D:\\" : "D:\\DOOM");
+        return 0;
     case CIUKI_DOSVM_CLOSE:
         if (scenario==25) { errno=EBUSY; return -1; }
         if (scenario==12 && !close_declined) { errno=EBUSY; return -1; }
@@ -501,7 +510,8 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=62);
+    assert(scenario>=0 && scenario<=65);
+    if (scenario>=63) { directory_case=scenario-62; scenario=directory_case==2 ? 60 : 59; }
     if (scenario==61 || scenario==62) {
         /* fx-gap61 DOS-9: the area self-test's CiukiDOS drive check exports
          * the user's drive (namespace 0) and drops the image; an export that
@@ -539,11 +549,35 @@ int main(int argc, char **argv)
         }
         waited_mode=pipe_mode=dos_mode_session=0; memset(&startup,0,sizeof(startup));
         int result=dosbox_main(11,waited);
+        if (directory_case==1 || directory_case==2) {
+            /* fx-instexit: the command is never typed. The caller's wait ends
+             * with the reason (ENOTDIR; the agent exits with 255) instead of
+             * the window staying on "Loading DOOM..." for ever: at once with
+             * "Close on exit", at the close of the "Program did not start"
+             * panel without it. The directory was read again at the prompt
+             * for DOSBOX_DIRECTORY_SETTLE_MS before the launch was given up. */
+            assert(result==255 && pipe_exits==1 && pipe_exit_status==-ENOTDIR && closed==1 && !armed && !entered && !presents);
+            assert(session_reads>=2 && session_last_ms-session_first_ms>=DOSBOX_DIRECTORY_SETTLE_MS && autorun_cancelled);
+            assert(!title_set && loading_seen);
+            if (directory_case==1) assert(!error_seen && !close_requests);
+            else assert(error_seen==1 && close_requests==1 && error_idle_waits);
+            if (!dosbox_profile_path(p.key,path,sizeof(path))) (void)unlink(path);
+            (void)rmdir(DOSBOX_SETTINGS_DIR);
+            printf("PASS fx-instexit waited scenario=%d working directory not entered: %s\n",62+directory_case,directory_case==1 ?
+                   "ENOTDIR reported and the window closed (Close on exit)" :
+                   "Program did not start panel, ENOTDIR reported at its close");
+            return 0;
+        }
+        if (directory_case==3) assert(session_reads>=2 && session_last_ms-session_first_ms>=300 && !autorun_cancelled);
         assert(result==3 && pipe_exits==1 && pipe_exit_status==0x0203 && closed==1 && !error_seen);
         if (waited_case==1) assert(!title_set && !close_requests);
         else assert(title_set==1 && close_requests==1 && presents);
         if (!dosbox_profile_path(p.key,path,sizeof(path))) (void)unlink(path);
         (void)rmdir(DOSBOX_SETTINGS_DIR);
+        if (directory_case==3) {
+            printf("PASS fx-instexit waited scenario=65 a directory entered after the first read: the command is typed, exit word reported\n");
+            return 0;
+        }
         printf("PASS fx-dosfromwin waited scenario=%d %s\n",scenario+waited_case+35,waited_case==1 ?
                "Close on exit closes at the program's end, exit word reported, exit code AL" :
                "Close on exit off keeps Finished - DOOM until closed, exit word reported at the close");

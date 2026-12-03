@@ -18,6 +18,7 @@
 #include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
+#define XDDX_SCRN_PRIVATES 8 /* xf86ConfigPciEntity's unified native allocation */
 #define XDDX_ENGINE_BUDGET_US 500000u
 /* Two 50 Hz frames. Upstream bounds each retrace wait by 1,000,000 register
  * reads and then continues; the port bounds the same wait by time. */
@@ -52,6 +53,9 @@ struct xddx_screen {
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
     ExaDriverPtr exa;
+    struct xddx_exa_pixmap *exa_pixmaps;
+    PixmapPtr (*exa_create_saved)(ScreenPtr, int, int, int, unsigned);
+    Bool (*exa_destroy_saved)(PixmapPtr);
     bool exa_sync_failed; /* retained until proven owner recovery/new generation */
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
@@ -61,6 +65,9 @@ struct xddx_screen {
     DGAModePtr dga_modes;
     int dga_count;
     int adaptor_count;
+    XF86VideoAdaptorPtr *adaptors;
+    int drm_master_fd;
+    struct xddx_dri2_screen *dri2;
     BoxRec offscreen;
     struct xddx_linear *linears;
     struct xddx_area *areas;
@@ -165,6 +172,9 @@ struct xddx_hooks {
      * Marker completion alone is insufficient. NULL refuses EXA handoff. */
     int (*idle_2d)(ScrnInfoPtr);
     bool (*driver_offscreen)(void); /* qualified pinned framebuffer areas, false */
+    /* KMS DDXs whose WaitMarker does not fence commands: synchronous
+     * completion on the actual destination BO, after upstream WaitMarker. */
+    int (*sync_pixmap)(PixmapPtr);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -227,6 +237,19 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    struct xddx_file *files[8]; /* optional read-only native streams */
+    int libc_errno; /* serialized native libdrm failures, never host errno */
+    struct xddx_drm_file *drm_files;
+    struct xddx_drm_map *drm_maps;
+    struct xddx_event_handler *event_handlers;
+    unsigned event_dispatch;
+    OsTimerPtr timers;
+    struct xddx_native_cursor *crtc_cursors;
+    struct xddx_randr *randr_screens;
+    unsigned long alloc_failures;
+    struct _damage *damages;
+    struct xddx_shadow *shadows;
+    unsigned damage_dispatch;
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
@@ -279,12 +302,28 @@ struct xddx {
     unsigned extension_count, extension_replies;
 };
 extern struct xddx *xddx_current;
+void xddx_cursors_detach(ScrnInfoPtr);
+void xddx_cursors_release(unsigned long);
+void xddx_randr_release(unsigned long);
+void xddx_randr_notify(ScrnInfoPtr);
+void xddx_damage_release(unsigned long);
+void xddx_shadow_release(unsigned long);
+void xddx_damage_forget(DrawablePtr);
+void xddx_shadow_forget(DrawablePtr);
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
 bool xddx_driver_vbe_ddc(void); /* port hook opt-in (struct xddx_hooks), default false */
 bool xddx_vbe_ddc_available(void);
 bool xddx_ddc_enabled(void); /* ddc.c: xddx_driver_ddc() || xddx_vbe_ddc_available() */
 void xddx_reset_server(void);
+/* fx-kmod K2 (xserver.c): the kernel-resident server's retained pointers
+ * into a module's port inside [lo, hi) (the unload scan), and the release of
+ * the ScrnInfo private slots that port allocated (the module release). */
+unsigned xddx_references(uint32_t lo, uint32_t hi);
+void xddx_forget(uint32_t lo, uint32_t hi);
+/* fx-kmod K2 (xserver.c): the display binding's end destroys a run whose
+ * port descriptor lies in [lo, hi); 0 or xddx_destroy's error. */
+int xddx_unbind(uint32_t lo, uint32_t hi);
 void xddx_free_all(void);
 bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);

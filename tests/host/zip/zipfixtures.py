@@ -59,7 +59,7 @@ class ZipCrypto:
 class Entry:
     def __init__(self, name, data=b"", method=8, flags=0, zip64=False, descriptor=False,
                  password=None, payload=None, crc=None, csize=None, usize=None,
-                 date=None, attr=0, utf8=None, is_dir=False):
+                 date=None, attr=0, utf8=None, is_dir=False, extra=b"", local_extra=None, central_extra=None, local_date=None):
         self.name = name if isinstance(name, bytes) else name.encode("utf-8")
         self.data = data
         self.method = method
@@ -75,6 +75,10 @@ class Entry:
         self.attr = attr
         self.utf8 = utf8
         self.is_dir = is_dir
+        self.extra = extra          # appended to the local and the central extra field (fx-extractprogress)
+        self.local_extra = local_extra      # when not None replaces `extra` in the local header only
+        self.central_extra = central_extra  # when not None replaces `extra` in the central record only
+        self.local_date = local_date        # (time, date) written in the local header only
 
 
 def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_gap=b""):
@@ -120,7 +124,9 @@ def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_
         else:
             l_extra = b""
             l_crc, l_cs, l_us = (0, 0, 0) if e.descriptor else (crc, csize, usize)
-        body.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, ver, flags, e.method, tm, dt,
+        l_extra += e.extra if e.local_extra is None else e.local_extra
+        ltm, ldt = e.local_date or (tm, dt)
+        body.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, ver, flags, e.method, ltm, ldt,
                                l_crc, l_cs & 0xFFFFFFFF, l_us & 0xFFFFFFFF, len(name), len(l_extra)))
         body.write(name)
         body.write(l_extra)
@@ -136,6 +142,7 @@ def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_
         if e.zip64:
             c_extra = struct.pack("<HHQQQ", 1, 24, usize, csize, offset)
             c_cs = c_us = c_off = 0xFFFFFFFF
+        c_extra += e.extra if e.central_extra is None else e.central_extra
         cd.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 0x031E, ver, flags, e.method, tm, dt,
                              crc, c_cs & 0xFFFFFFFF, c_us & 0xFFFFFFFF, len(name), len(c_extra), 0, 0, 0,
                              e.attr, c_off & 0xFFFFFFFF))
@@ -175,3 +182,38 @@ def sample_payloads():
                           for i in range(4000)),
         "zeros": bytes(1 << 20),
     }
+
+
+def write_large(path):
+    """Stream >1 GiB of zeros into a ~1 MiB ZIP, never materializing expansion.
+
+    Every member exceeds 256 MiB. ZIP64 extra data is exercised on the final
+    entry; central ZIP32 fields are sufficient for the first three.
+    """
+    import zipfile
+    chunk = bytes(1024 * 1024)
+    sizes = [256 * 1024 * 1024 + 1] * 4
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for i, size in enumerate(sizes):
+            info = zipfile.ZipInfo("large%d.bin" % i)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            with archive.open(info, "w", force_zip64=(i == 3)) as output:
+                for _ in range(size // len(chunk)):
+                    output.write(chunk)
+                output.write(chunk[:size % len(chunk)])
+    return sizes
+
+
+def extra_timestamp(mtime, flags=1, local=False):
+    """Info-ZIP extended timestamp (0x5455): flags byte, then the mtime as a 32-bit UTC count."""
+    return struct.pack("<HHBI", 0x5455, 5, flags, mtime)
+
+
+def extra_ntfs(mtime_unix, atime_unix=None, ctime_unix=None):
+    """NTFS extra field (0x000a), APPNOTE 4.5.5: 4 reserved bytes, tag 1 (24 bytes) of three FILETIMEs."""
+    def ft(t):
+        return (t * 10000000 + 116444736000000000)
+    return struct.pack("<HHIHHQQQ", 0x000A, 32, 0, 1, 24, ft(mtime_unix),
+                       ft(atime_unix if atime_unix is not None else mtime_unix),
+                       ft(ctime_unix if ctime_unix is not None else mtime_unix))

@@ -52,7 +52,8 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak nlc_native_firmware_bind
 #include "../drivers/floppy.h"
 #pragma weak floppy_init
-extern void voodoo_boot(void) __attribute__((weak)); /* fx-voodoo12: identity of a 3D add-in board */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_boot   /* fx-integfix6 (DM12): 3D add-in boards, drivers/video/addin.c */
 extern void apm_start(void) __attribute__((weak));
 extern int power_platform_start(void) __attribute__((weak));
 #pragma weak entropy_start
@@ -63,6 +64,7 @@ extern int power_platform_start(void) __attribute__((weak));
 extern void net_settings_load(struct vfs *);
 #pragma weak net_init
 extern void ndis_installed_start(void) __attribute__((weak));
+int pccard_kernel_start(void) __attribute__((weak));
 #pragma weak fbdev_accel_schedule
 /* G14 (docs/design/startup-recovery.md 2.1-2.3): driver classes, the
  * Automatic Skip Driver record and safe mode with disks. */
@@ -185,9 +187,9 @@ static void platform_devices_start(bool safe)
     if (gameport_init && ports) gameport_init();
     if (ports) class_end(BOOTSTAT_PORTS);
     if (firmware_inventory_start) firmware_inventory_start();
-    /* fx-voodoo12 round 2 point 8: Voodoo Graphics/Voodoo2 identity and
-     * BAR claim only; the board is brought up at its first 3D session. */
-    if (voodoo_boot && !safe) voodoo_boot();
+    /* fx-voodoo12 round 2 point 8, fx-integfix6: 3D add-in boards' identity
+     * and resource claim only; a board is brought up at its first session. */
+    if (display_addin_boot && !safe) display_addin_boot();
     if (ports) class_begin(BOOTSTAT_PORTS);
     if (floppy_init && ports) floppy_init();
     if (ports) class_end(BOOTSTAT_PORTS);
@@ -353,6 +355,11 @@ void drivers_init(void)
     splash_report(SPLASH_PHASE_AUDIO);
     if (net_settings_load) net_settings_load((storage_get() ? &storage_get()->vfs : 0));
     if (sntp_service_start) sntp_service_start();
+    /* fx-cardbus: the PC Card sockets before the network layer: Linux's
+     * PC Card start (docs/design/pccard-cardbus.md 6); cards present now
+     * are set up by pccardd within about a second and reach the network
+     * layer through the registry's hot-plug notification. */
+    if (pccard_kernel_start && !state.safe) pccard_kernel_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
         if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));

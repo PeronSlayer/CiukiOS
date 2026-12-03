@@ -105,6 +105,8 @@ class FileEnforcementTests(unittest.TestCase):
         self.assertIn('fx-ota ssh H04 remote administrator token:', result.stdout)
         self.assertIn('fx-sshfix H04 REMOTE session member:', result.stdout)
         self.assertIn('H04 fx-instacc round 6 restart pins:', result.stdout)   # third review, items 1 and 3
+        self.assertIn('H04 fx-inuse:', result.stdout)   # folder moves refused only by real holders
+        self.assertIn('H04 fx-inuse round 3 restart pins:', result.stdout)   # defrag skips pins, migration carries them
 
     def test_frontend_census(self):
         """User frontends reach files only through subject-attributed calls."""

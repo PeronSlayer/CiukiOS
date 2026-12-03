@@ -158,6 +158,9 @@ class User32Tests(unittest.TestCase):
         self.assertRegex(output,r'\[user32\] empty-peek pid=\d+ window_ms=2000 peeks=301 empty=301 polls=0 yields=300 calls=\d+ work_us=\d+ yield_us=\d+ max_us=\d+')
         self.assertIn('PASS fx-scperf round 3 USER: COVER route read without a capture',output)   # round 3: lease route without capture
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
+        self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
+        self.assertIn('PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input',output)   # fx-deskfocus round 2
+        self.assertIn('PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant',output)   # fx-deskfocus round 3
         # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
         # backend) stays within the process: the production record's value.
         runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()
@@ -265,6 +268,13 @@ class User32Tests(unittest.TestCase):
         for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
+        # fx-w32resize: the desktop's move/size loop over USER (w32resize_test.inc).
+        self.assertIn('RESULT fx-w32resize USER failures=0',output)
+        self.assertIn('TRACE fx-w32resize full drag: 10 steps, 10 WM_SIZING, 10 WM_SIZE,',output)
+        self.assertIn('TRACE fx-w32resize exposure:',output)
+        self.assertIn('TRACE fx-w32resize client drag:',output)
+        self.assertIn('PASS fx-w32resize USER:',output)
+        self.assertRegex(output,r'\[user32\] sizemove hwnd=\d+ kind=size edge=8 full=1 outcome=accepted ms=\d+ steps=10 adjusted=1 ')
         # fx-xprocwin: xprocwin_test.inc
         for part in ('queries','requests','receiver','publication','round 2','round 2 receiver','round 3','round 4','round 5','round 6'):
             self.assertIn('TRACE fx-xprocwin '+part+':',output)

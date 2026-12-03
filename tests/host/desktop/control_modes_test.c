@@ -77,10 +77,27 @@ static void changed_mode(uint16_t id)
 static void select(int id, int index)
 {
     if(id==CP_DISPLAY_TABS_ID) {
-        if(index>=4) { cp_open(&a,index==CP_EFFECTS ? CP_VISUAL_EFFECTS : index==CP_THEMES ? CP_DESKTOP_THEMES : CP_DESKTOP_WEB);return; }
+        if(index==CP_EFFECTS || index==CP_THEMES || index==CP_WEB) {
+            cp_open(&a,index==CP_EFFECTS ? CP_VISUAL_EFFECTS : index==CP_THEMES ? CP_DESKTOP_THEMES : CP_DESKTOP_WEB);return;
+        }
+        assert(index>=CP_BACKGROUND && index<=CP_SCREEN_SAVER); /* this fixture has no board */
         if(a.page!=CP_DISPLAY)cp_open(&a,CP_DISPLAY);
     }
     struct du_event e = {.type = DU_EV_SELECT, .id = id, .index = index}; u.event(&u, &e, u.user);
+}
+static void select_desktop_picture(unsigned icon,unsigned picture)
+{
+    /* fx-cxdeskicons: system-icon selector -> Change Icon -> picture list. */
+    select(4395,(int)icon); at_click_widget(&u,4396);
+    assert(du_dialog_id(&u)==4398);
+    struct du_widget *list=&u.dialog.items[4];
+    assert(list->kind==DU_LISTVIEW && list->count==2 && picture<list->count);
+    assert(list->items[0].icon32 && list->items[1].icon32);
+    at_click(&u,list->box.x+40,list->box.y+12); at_tap(&u,DU_KEY_HOME);
+    if(picture) at_tap(&u,DU_KEY_RIGHT);
+    assert(a.desktop_picture_choice==picture);
+    at_tap(&u,DU_KEY_ENTER); assert(!du_dialog_id(&u));
+    assert((unsigned)(icon==CFG_ICON_DOCUMENTS ? a.cfg.document_icon : a.cfg.recycle_icon)==picture);
 }
 static unsigned hwid_calls;
 static int hwid_lookup(void *ctx,unsigned vendor,unsigned device,char *out,size_t size)
@@ -326,8 +343,11 @@ int main(int argc, char **argv)
     puts("PASS G10 Control Panel: saver choice, enable, minutes, preview wire, Apply/Cancel rollback, Power monitor timeout");
     /* G23: real controls, all items, save/delete, effects and Advanced DPI. */
     init(); cp_open(&a,CP_DISPLAY);
-    for(int tab=0;tab<CP_DISPLAY_TABS;tab++) {
+    static const int display_pages[]={CP_BACKGROUND,CP_APPEARANCE,CP_SCREEN_SETTINGS,CP_SCREEN_SAVER,CP_EFFECTS,CP_THEMES,CP_WEB};
+    for(unsigned i=0;i<sizeof(display_pages)/sizeof(*display_pages);i++) {
+        int tab=display_pages[i];
         select(CP_DISPLAY_TABS_ID,tab); check_layout(); du_render(&u);
+        assert(a.display_tab==tab);
         if(tab==CP_APPEARANCE) at_save(argv[1],"control-appearance",&u);
         if(tab==CP_EFFECTS) at_save(argv[1],"control-effects",&u);
         if(tab==CP_THEMES) at_save(argv[1],"control-desktop-themes",&u);
@@ -382,14 +402,17 @@ int main(int argc, char **argv)
     a.cfg.appearance.effects=(a.cfg.appearance.effects|AP_MENU_ANIMATION)|AP_NO_WINDOW_ANIMATION; select(CP_DISPLAY_TABS_ID,CP_EFFECTS);
     { struct du_widget *box=du_get(&u,4116); assert(box && box->value); }
     at_click_widget(&u,4116); assert(!(a.cfg.appearance.effects&AP_MENU_ANIMATION) && (a.cfg.appearance.effects&AP_NO_WINDOW_ANIMATION));
-    /* fx-cpfunc: effects are check boxes whose mark follows the setting; the two icon pictures are
-     * drop-down lists (they were push buttons reading "[X] ..." and "Documents icon: Home"). */
+    /* Effects remain checkboxes; fx-cxdeskicons replaced the two old icon
+     * combos with a selector and Windows' Change Icon dialog. */
     for(int i=0;i<4;i++) { struct du_widget *c=du_get(&u,4113+i); assert(c && c->kind==DU_CHECKBOX && c->value==!!(a.cfg.appearance.effects&(1u<<i)) && !strchr(c->text,'[')); }
-    { struct du_widget *doc=du_get(&u,4121),*bin=du_get(&u,4122); assert(doc && bin && doc->kind==DU_COMBO && bin->kind==DU_COMBO && doc->count==2 && bin->count==2);
-      int was=a.cfg.document_icon; struct du_event pick={.type=DU_EV_SELECT,.id=4121,.index=!was}; u.event(&u,&pick,u.user); assert(a.cfg.document_icon==!was);
-      pick.id=4122; pick.index=1; u.event(&u,&pick,u.user); assert(a.cfg.recycle_icon==1);
-      pick.index=0; u.event(&u,&pick,u.user); assert(a.cfg.recycle_icon==0);
-      pick.id=4121; pick.index=was; u.event(&u,&pick,u.user); assert(a.cfg.document_icon==was); }
+    { struct du_widget *icons=du_get(&u,4395);
+      assert(icons && icons->kind==DU_COMBO && icons->count==CFG_SYSTEM_ICONS);
+      assert(!du_get(&u,4121) && !du_get(&u,4122));
+      int was=a.cfg.document_icon;
+      select_desktop_picture(CFG_ICON_DOCUMENTS,(unsigned)!was);
+      select_desktop_picture(CFG_ICON_BIN,1);
+      select_desktop_picture(CFG_ICON_BIN,0);
+      select_desktop_picture(CFG_ICON_DOCUMENTS,(unsigned)was); }
     select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);
     at_click_widget(&u,4133); assert(du_dialog_id(&u)==4134);
     struct du_rect large_font=u.dialog.items[6].box;

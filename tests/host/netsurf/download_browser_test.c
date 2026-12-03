@@ -122,18 +122,108 @@ static void drain_workers(void)
     }
     assert(!"download worker timed out");
 }
-/* Exercise the real toolkit completion contract: it closes the file dialog
- * before delivering DU_EV_DIALOG, and carries the path in event.text. */
-static void download_key(unsigned code)
+/* fx-dlcancel: the stream the keyboard produces. The kernel queues the key's
+ * unshifted character as TEXT right after every make, a typematic repeat
+ * included, whatever modifier is down (i8042.c key_emit), and the desktop
+ * routes both to the focused window (apps/desktop/input.c). */
+static void download_make(unsigned code,int value)
 {
-    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=1};
-    assert(ciuki_chrome_input(&e));e.value=0;(void)ciuki_chrome_input(&e);
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=value};
+    assert(ciuki_chrome_input(&e));
+    uint32_t ch=du_keymap(DU_LAYOUT_US,code,0);
+    if(ch>=32 && ch!=127) { struct ciuki_input_event t={.type=CIUKI_INPUT_TEXT,.code=(int)ch};(void)ciuki_chrome_input(&t); }
 }
+static void download_break(unsigned code)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=0};
+    (void)ciuki_chrome_input(&e);
+}
+static void download_key(unsigned code)
+{ download_make(code,1);download_break(code); }
 static void download_chord(unsigned modifier,unsigned code)
 {
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)modifier,.value=1};
     (void)ciuki_chrome_input(&e);download_key(code);e.value=0;(void)ciuki_chrome_input(&e);
 }
+/* fx-dlcancel: the character of a key belongs to the control that had the keyboard when the key went down
+ * (Windows: TranslateMessage posts WM_CHAR to the window of the WM_KEYDOWN; an accelerator's WM_KEYDOWN is
+ * never translated), and the keys that are down stay down when a dialog opens. Every way a key opens a dialog
+ * of the chrome with a text field, with the stream the keyboard produces. */
+static void chord_text_checks(void)
+{
+    struct ciuki_input_event control={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};
+    struct ciuki_input_event alt={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=1};
+    assert(!ui.dialog.kind && !library);
+    /* Ctrl stays down after Ctrl+J: the typematic repeats of J and a further Ctrl+A are chords in the dialog */
+    (void)ciuki_chrome_input(&control);
+    download_make(0x24,1);
+    assert(library && ui.dialog.id==LIBRARY_DIALOG && ciuki_chrome_ui_library_focus(&ui)==LIB_SEARCH);
+    assert((ui.modifiers&DU_CTRL) && ui.keys[DU_KEY_LCTRL]);     /* the dialog did not release the key */
+    download_make(0x24,2);download_make(0x24,2);download_break(0x24);
+    assert(!ciuki_chrome_ui_library_query(&ui)[0]);
+    download_key(0x1e);                                          /* Ctrl+A: Select All, no "a" */
+    assert(!ciuki_chrome_ui_library_query(&ui)[0]);
+    control.value=0;(void)ciuki_chrome_input(&control);
+    assert(!(ui.modifiers&DU_CTRL) && !ui.keys[DU_KEY_LCTRL]);
+    download_key(0x1f);                                          /* released: "s" is text for the Search field */
+    assert(!strcmp(ciuki_chrome_ui_library_query(&ui),"s"));
+    library_close();assert(!library && !ui.dialog.kind);
+    /* Ctrl+B and Ctrl+H open the same panel on its other pages; Ctrl+O the file dialog with its name field */
+    download_chord(DU_KEY_LCTRL,0x30);
+    assert(library && library->page==CIUKI_LIB_BOOKMARKS && !ciuki_chrome_ui_library_query(&ui)[0]);
+    library_close();
+    download_chord(DU_KEY_LCTRL,0x23);
+    assert(library && library->page==CIUKI_LIB_HISTORY && !ciuki_chrome_ui_library_query(&ui)[0]);
+    library_close();
+    download_chord(DU_KEY_LCTRL,0x18);
+    assert(ui.dialog.id==OPEN && ui.dialog.kind==DU_DLG_OPEN && ui.dialog.focus>=0);
+    assert(ui.dialog.items[ui.dialog.focus].kind==DU_EDIT && !ui.dialog.items[ui.dialog.focus].text[0]);
+    du_dialog_close(&ui);assert(!ui.dialog.kind);
+    /* a dialog's access key that opens a dialog above it: Alt+F is New folder, whose name stays as offered */
+    download_chord(DU_KEY_LCTRL,0x30);assert(library && ui.dialog.id==LIBRARY_DIALOG);
+    (void)ciuki_chrome_input(&alt);download_key(0x21);alt.value=0;(void)ciuki_chrome_input(&alt);
+    assert(ui.dialog.id==LIB_NAME_DIALOG && ui.dialog.focus>=0 && ui.dialog.items[ui.dialog.focus].kind==DU_EDIT);
+    assert(!strcmp(ui.dialog.items[ui.dialog.focus].text,"New folder"));
+    download_key(0x21);                                          /* typed afterwards, it replaces the offered name */
+    assert(!strcmp(ui.dialog.items[ui.dialog.focus].text,"f"));
+    download_key(DU_KEY_ESC);assert(ui.dialog.id==LIBRARY_DIALOG && library);
+    /* no modifier at all: Space presses the focused New folder button; the space is the button's, not the name's */
+    ui.dialog.focus=16;assert(ui.dialog.items[16].id==LIB_NEW_FOLDER && !ui.dialog.items[16].hidden && !ui.dialog.items[16].disabled);
+    download_key(0x39);
+    assert(ui.dialog.id==LIB_NAME_DIALOG && ui.dialog.focus>=0 && ui.dialog.items[ui.dialog.focus].kind==DU_EDIT);
+    assert(!strcmp(ui.dialog.items[ui.dialog.focus].text,"New folder"));
+    download_key(DU_KEY_ESC);assert(ui.dialog.id==LIBRARY_DIALOG && library);
+    library_close();assert(!library && !ui.dialog.kind);
+    /* Space on the panel's own Close button closes it; the space is the button's and is not routed to the page
+     * (where Space scrolls); the page's own keys and characters still are (false: not the chrome's) */
+    download_chord(DU_KEY_LCTRL,0x30);assert(library && ui.dialog.id==LIBRARY_DIALOG && !toolbar_keys);
+    ui.dialog.focus=0;assert(ui.dialog.buttons==1 && ui.dialog.items[0].kind==DU_BUTTON);
+    struct ciuki_input_event space={.type=CIUKI_INPUT_KEY,.code=0x39,.value=1},space_text={.type=CIUKI_INPUT_TEXT,.code=' '};
+    assert(ciuki_chrome_input(&space) && !ui.dialog.kind && !library);
+    assert(ciuki_chrome_input(&space_text));
+    space.value=0;(void)ciuki_chrome_input(&space);
+    struct ciuki_input_event page_key={.type=CIUKI_INPUT_KEY,.code=0x1e,.value=1},page_text={.type=CIUKI_INPUT_TEXT,.code='a'};
+    assert(!ciuki_chrome_input(&page_key) && !ciuki_chrome_input(&page_text));
+    page_key.value=0;assert(!ciuki_chrome_input(&page_key));
+    /* a dialog that opens by itself between a key and its character (a finished download's Save dialog, a
+     * proxy prompt): the character was for the address box and is not the new dialog's */
+    bool keys=toolbar_keys;int focus=ui.focus;
+    focus_address();assert(toolbar_keys && du_focused(&ui)==URL);
+    char address[DU_TEXT_MAX];snprintf(address,sizeof(address),"%s",du_get(&ui,URL)->text);
+    struct ciuki_input_event x={.type=CIUKI_INPUT_KEY,.code=0x2d,.value=1},xt={.type=CIUKI_INPUT_TEXT,.code='x'};
+    assert(ciuki_chrome_input(&x));
+    du_input_box(&ui,PROXY_USER,"Proxy authentication","Proxy user:","");
+    assert(ui.dialog.id==PROXY_USER && ui.dialog.focus>=0 && ui.dialog.items[ui.dialog.focus].kind==DU_EDIT);
+    assert(ciuki_chrome_input(&xt) && !ui.dialog.items[ui.dialog.focus].text[0]);
+    x.value=0;(void)ciuki_chrome_input(&x);
+    download_key(0x2d);assert(!strcmp(ui.dialog.items[ui.dialog.focus].text,"x"));   /* its own key types */
+    du_dialog_finish(&ui,1,NULL);assert(!ui.dialog.kind && !proxy_prompt);
+    assert(!strcmp(du_get(&ui,URL)->text,address));
+    toolbar_keys=keys;ui.focus=focus;
+    puts("PASS a key that opens or closes a dialog keeps its character out of the dialog's text field and of the page, and the held keys down: Ctrl+J/B/H/O, typematic repeat, Alt+F, Space, a dialog opened between key and character");
+}
+/* Exercise the real toolkit completion contract: it closes the file dialog
+ * before delivering DU_EV_DIALOG, and carries the path in event.text. */
 static void submit_download(const char *path)
 {
     assert(ui.dialog.id==SAVE_DOWNLOAD && ui.dialog.kind==DU_DLG_SAVE);
@@ -344,6 +434,10 @@ static void callback_checks(void)
     assert(ciuki_download_table.data(d,data,5)==NSERROR_OK);
     download_chord(DU_KEY_LCTRL,0x24); /* Ctrl+J, as acceptance */
     assert(library && ui.dialog.id==LIBRARY_DIALOG && library->page==CIUKI_LIB_DOWNLOADS);
+    /* fx-dlcancel (acc-t23 beta-download-cancel, image 97a4e40b): the chord that opens the Library is a
+     * command; its "j" is not typed into the Search field the Library opens with, where it filtered the
+     * live row away at the next progress refresh and left Down and Delete without a row */
+    assert(ciuki_chrome_ui_library_focus(&ui)==LIB_SEARCH && !ciuki_chrome_ui_library_query(&ui)[0]);
     assert(library->count>=1 && library->row[0].state==CIUKI_DL_RUNNING && library->row[0].bytes==5 && library->row[0].total==1024);
     assert(!strcmp(library->row[0].title,"safe.txt") && library->row[0].key==0);
     assert(ciuki_chrome_ui_library_row(&ui)==0 && !ui.dialog.items[10].disabled && !strcmp(ui.dialog.items[10].text,"&Cancel download"));
@@ -358,6 +452,7 @@ static void callback_checks(void)
     assert(download_log.count==finished+1 && download_log.row[0].state==CIUKI_DL_CANCELLED && !strcmp(download_log.row[0].title,"safe.txt"));
     assert(library && library->count>=1 && library->row[0].state==CIUKI_DL_CANCELLED);     /* the row left the live part, kept as Cancelled */
     library_close();assert(!library && !ui.dialog.kind);
+    chord_text_checks();
     d=ciuki_download_table.create(fake,NULL);assert(d);ciuki_download_table.done(d);drain_workers();downloads_poll();
     download_key(DU_KEY_ESC);assert(destroyed==3 && !downloads[0]);
     d=ciuki_download_table.create(fake,NULL);assert(d);ciuki_download_table.error(d,"Disconnected");
@@ -443,7 +538,12 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
         if(!checked && !strcmp(mode,"cancel") && downloads[0] && downloads[0]->context) {
             assert(!progress_download && !ui.dialog.kind);
             download_chord(DU_KEY_LCTRL,0x24);assert(library && library->count>=1 && ciuki_download_live(library->row[0].state));
-            download_key(DU_KEY_DOWN);download_key(DU_KEY_DELETE);library_close();checked=true;
+            /* fx-dlcancel: acceptance waits 0.6 s after Ctrl+J, so the rows have been refreshed from the Search
+             * field (four times a second while data arrives) before Down and Delete reach them */
+            downloads_changed(true);
+            assert(!ciuki_chrome_ui_library_query(&ui)[0] && library->count>=1 && ciuki_download_live(library->row[0].state));
+            download_key(DU_KEY_DOWN);assert(ciuki_chrome_ui_library_focus(&ui)==LIB_LIST);
+            download_key(DU_KEY_DELETE);library_close();checked=true;
         } else if(!checked && saving_download && ui.dialog.id==SAVE_DOWNLOAD) {
             assert(ui.dialog.kind==DU_DLG_SAVE && saving_download->store.complete);
             if(!strncmp(mode,"fixture-small",13)) {

@@ -10,6 +10,7 @@ int desk_logon_detect(int *display, int *input);
 void desk_logon_profile(struct desktop *);   /* profile paths and account name */
 void desk_logon_ready(struct desktop *);     /* readiness handshake, once */
 int desk_logon_ready_sent(void);
+int desk_logon_programs_ready(void);
 void desk_logon_poll(struct desktop *);      /* after RESYNC: secure-menu action */
 int desk_logon_lock(struct desktop *);       /* SESSION_LOCK */
 /* sec-user-04: one SESSION_EVENT notice (SAVER, STANDBY, PASSWORD, QUERY);

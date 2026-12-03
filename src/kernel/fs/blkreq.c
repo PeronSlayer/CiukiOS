@@ -126,6 +126,30 @@ static bool terminal(const struct blk_request *r) {
     return r->state==BLK_COMPLETED || r->state==BLK_CANCELLED;
 }
 #ifndef FS_HOST
+/* fx-dosdisk: a controller queue's executor is device service (P_DEVICE:
+ * the reserved high band of contract R2, under the shared 4 ms per 10 ms
+ * device budget and its max-min demotion, f1-90). It issues each command and
+ * continues it after the completion interrupt, which is service of a device
+ * event and not ordinary-thread work (Win95 DDK, Multitasking: "The VMM
+ * often raises the execution priority for a virtual machine that needs to
+ * service a high-priority device event"; the reading already taken in
+ * docs/validation/t23-theme-music-hang-2026-10-25.md).
+ * As an ordinary-priority task (P_NORMAL until fx-dosdisk) it ran at the
+ * level its requester lent, so each of its dispatches for a command (issue,
+ * continuation after the interrupt, and in PIO again after every 2 KiB
+ * burst, ata.c transfer_block) waited its turn among the ready tasks of
+ * that level, or for the 100 ms starvation dispatch below a busier level
+ * (tests/host/fs/wait_latency_test.c). QEMU acc-t23, where the PIIX3
+ * channel is PIO: `[storage] vfs_hold ... task=dosvm op=read ... scope=file`
+ * of 125-350 ms for a 4 KiB read and 50-60 ms for 512 bytes on image
+ * 5cfff0de (50-370 ms on build 04876b55 of 2026-11-05), while barriers of
+ * up to 8 KiB by the storage writer, whose requests are lent 24, took 2 ms
+ * (median). Record: docs/validation/fx-dosdisk.md. A demoted executor keeps
+ * the requester's donation (executor_lend below). The negative control of
+ * the replay builds with -DBLK_EXECUTOR_CLASS=P_NORMAL. */
+#ifndef BLK_EXECUTOR_CLASS
+#define BLK_EXECUTOR_CLASS P_DEVICE
+#endif
 static void queue_timer(void *,uint32_t,unsigned);
 static void queue_worker(void *arg) {
     struct blk_queue *q=arg;
@@ -162,7 +186,7 @@ int blk_queue_start(struct blk_queue *q) {
     initialize(); if (!pool) return -FS_ENOMEM;
 #ifndef FS_HOST
     if (q->worker) return 0;
-    q->worker=task_create_kernel("storage-io",queue_worker,q,P_NORMAL);
+    q->worker=task_create_kernel("storage-io",queue_worker,q,BLK_EXECUTOR_CLASS);
     if (!q->worker) return -FS_ENOMEM;
     q->report_generation=q->worker->generation;
     task_start(q->worker);
@@ -239,6 +263,7 @@ static struct blk_request *prepare(struct blk_reservation *res,struct blkdev *d,
         r->length=bytes; r->buffer=buf; r->generation=d->media_generation;
         r->priority=priority; r->frontier=frontier; r->deadline=deadline;
         r->timeout=timeout; r->state=BLK_PREPARED;
+        r->failfast=op==BLK_READ && priority==BLK_SPECULATIVE; /* fx-ataerr round 2: REQ_RAHEAD */
         if (res) { r->reservation=res; res->used++; reserved_used++; }
     }
     fs_lock_drop(&pool_lock);
@@ -288,20 +313,65 @@ static uintptr_t executor_id(void) {
     return (uintptr_t)g_current;
 #endif
 }
+/* fx-ataerr round 2: the requests each task is executing, innermost first
+ * (a logical provider's request may execute a physical one in the same
+ * task). The lower layer reports a failed command's completed prefix
+ * (blk_request_partial) and asks whether it serves a read-ahead
+ * (blk_request_failfast) against the innermost entry of its own task. */
+struct blk_execution {
+    struct blk_execution *next;
+    uintptr_t task;
+    const struct blk_request *request;
+    uint32_t partial;
+};
+static struct blk_execution *executions;
+static struct blk_execution *execution_current(uintptr_t task) {
+    for (struct blk_execution *x=executions;x;x=x->next) if (x->task==task) return x;
+    return 0;
+}
+void blk_request_partial(uint32_t sectors) {
+    uintptr_t f=context_take();
+    struct blk_execution *x=execution_current(executor_id());
+    if (x) x->partial=sectors;
+    context_drop(f);
+}
+bool blk_request_failfast(void) {
+    uintptr_t f=context_take();
+    struct blk_execution *x=execution_current(executor_id());
+    bool failfast=x && x->request->failfast;
+    context_drop(f);
+    return failfast;
+}
 /* G30: device byte totals for System Monitor (call 70, disk_read_kib and
  * disk_write_kib). Diagnostic; kernel code is not preempted, and a torn
  * update under FS_HOST threads only loses a sample. */
 uint64_t g_blk_read_bytes,g_blk_write_bytes;
-static int execute(struct blk_request *r,uint32_t bytes) {
+/* *good: bytes of a failed read/write command that completed before its
+ * error (blk_request_partial), always less than bytes; 0 on success. */
+static int execute(struct blk_request *r,uint32_t bytes,uint32_t *good) {
     struct fs_request_scope scope; fs_request_enter(&scope,r->context);
     fs_lock_take(&pool_lock); r->executor=executor_id(); fs_lock_drop(&pool_lock);
+    struct blk_execution x={0,executor_id(),r,0};
+    uintptr_t f=context_take(); x.next=executions; executions=&x; context_drop(f);
     int result=fs_request_check();
     if (!result) result=execute_raw(r,bytes);
+    f=context_take();
+    struct blk_execution **at=&executions; while (*at && *at!=&x) at=&(*at)->next;
+    if (*at) *at=x.next;
+    context_drop(f);
     if (!result) {
         if (r->operation==BLK_READ) g_blk_read_bytes+=bytes;
         else if (r->operation==BLK_WRITE) g_blk_write_bytes+=bytes;
     }
-    if (!result && (r->device->media_generation!=r->generation || r->device->quarantined)) result=-FS_EIO;
+    bool stale=r->device->media_generation!=r->generation || r->device->quarantined;
+    if (!result && stale) result=-FS_EIO;
+    *good=0;
+    if (result && !stale && r->operation!=BLK_FLUSH && x.partial &&
+        x.partial<bytes/r->device->sector_size) {
+        *good=x.partial*r->device->sector_size;
+        if (r->operation==BLK_READ) g_blk_read_bytes+=*good;
+        else g_blk_write_bytes+=*good;
+    }
     fs_lock_take(&pool_lock); r->executor=0; fs_lock_drop(&pool_lock);
     fs_request_leave(&scope);
     return result;
@@ -400,7 +470,7 @@ bool blk_queue_run_one(struct blk_queue *q) {
             if (p->operation==r->operation && p->device==r->device &&
                 p->generation==r->generation && p->priority==r->priority &&
                 p->frontier==r->frontier && p->context==r->context && p->pin_owner==r->pin_owner &&
-                !p->bytes && !p->cancel && eligible(q,p) &&
+                p->failfast==r->failfast && !p->bytes && !p->cancel && eligible(q,p) &&
                 p->lba==r->lba+r->length/r->device->sector_size &&
                 (uint8_t *)r->buffer+r->length==p->buffer &&
                 p->length<=q->limit_bytes-bytes) {
@@ -411,7 +481,8 @@ bool blk_queue_run_one(struct blk_queue *q) {
     }
     q->stats.issued++;
     fs_lock_drop(&q->lock);
-    int e=execute(r,bytes); /* sleeps with IF=1; lower IRQ only wakes this continuation */
+    uint32_t good;
+    int e=execute(r,bytes,&good); /* sleeps with IF=1; lower IRQ only wakes this continuation */
     fs_lock_take(&q->lock);
     q->record_dirty=true;
     uint32_t elapsed=fs_now_ms()-now;
@@ -452,15 +523,26 @@ bool blk_queue_run_one(struct blk_queue *q) {
         uint32_t limit=q->limit_bytes*2;
         q->limit_bytes=limit>q->max_bytes ? q->max_bytes : limit;
     }
-    if (!e) r->bytes+=merged ? r->length : bytes;
+    /* fx-ataerr round 2: a failed command's completed prefix (good bytes)
+     * completes first, as scsi_io_completion ends good_bytes before failing
+     * the rest: a merged request wholly inside it succeeds, the request
+     * that holds the failed sector keeps the bytes before it. */
+    uint32_t mine=merged ? r->length : bytes;
+    int mine_error=e;
+    if (!e) r->bytes+=mine;
+    else if (good) {
+        r->bytes+=good<mine ? good : mine;
+        if (merged && good>=mine) mine_error=0;
+    }
     if (merged) {
         if (!e) merged->bytes=merged->length;
+        else if (good>mine) merged->bytes=good-mine;
         finish(merged,e);
     }
     /* No retry of an issued error, including a partially completed write. */
-    if (e || r->bytes==r->length || r->cancel) {
+    if (mine_error || r->bytes==r->length || r->cancel) {
         if (r->cancel) q->stats.cancelled++;
-        finish(r,e ? e : r->cancel && r->bytes<r->length ? -FS_EAGAIN : 0);
+        finish(r,mine_error ? mine_error : r->cancel && r->bytes<r->length ? -FS_EAGAIN : 0);
     } else {
         r->state=BLK_QUEUED; r->next=q->head; q->head=r;
     }
@@ -468,8 +550,10 @@ bool blk_queue_run_one(struct blk_queue *q) {
     return true;
 }
 /* T23 trial 2ca3b0b6 (R2 request donation): a queued request is executed
- * by its controller's "storage-io" task, an ordinary-priority (7) worker
- * that must run twice per command (issue, then the continuation after the
+ * by its controller's "storage-io" task, then an ordinary-priority (7)
+ * worker (device class since fx-dosdisk, BLK_EXECUTOR_CLASS above; the
+ * donation now matters while the device budget has demoted it), which
+ * must run twice per command (issue, then the continuation after the
  * completion interrupt). Its waiters slept on an event without an owner, so
  * under a busy CPU the worker waited for the 100 ms starvation dispatch at
  * each step: the trial's ata0 svc_max_ms=105 and usb-storage svc_max_ms=1079
@@ -499,10 +583,11 @@ int blk_request_wait(struct blk_request *r) {
         if (r->state==BLK_QUEUED) {
             r->state=BLK_ISSUED; r->started=fs_now_ms(); int e=0;
             while (!e && r->bytes<r->length && !r->cancel) {
-                uint32_t take=r->length-r->bytes; if (take>BLKREQ_COMMAND_BYTES) take=BLKREQ_COMMAND_BYTES;
-                e=execute(r,take); if (!e) r->bytes+=take;
+                uint32_t take=r->length-r->bytes, good; if (take>BLKREQ_COMMAND_BYTES) take=BLKREQ_COMMAND_BYTES;
+                e=execute(r,take,&good); r->bytes+=e ? good : take;
             }
-            if (r->operation==BLK_FLUSH && !r->cancel) e=execute(r,0);
+            uint32_t none;
+            if (r->operation==BLK_FLUSH && !r->cancel) e=execute(r,0,&none);
             finish(r,e ? e : r->cancel ? -FS_EAGAIN : 0);
         }
         return r->result;
@@ -651,6 +736,11 @@ static void queue_timer(void *arg,uint32_t generation,unsigned kind) {
 #endif
 int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t n,
                    void *buf,enum blk_priority priority,uint64_t frontier) {
+    return blkdev_request_ex(d,op,lba,n,buf,priority,frontier,0,0);
+}
+int blkdev_request_ex(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t n,
+                      void *buf,enum blk_priority priority,uint64_t frontier,unsigned flags,uint32_t *done) {
+    if (done) *done=0;
     const struct vfs_request *context=fs_request_current();
     uint64_t begin=context ? context->now(context->arg) : 0;
     int interrupted=fs_request_check(); if (interrupted) return interrupted;
@@ -679,8 +769,11 @@ int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t 
     initialize(); if (!pool) return -FS_ENOMEM;
     fs_lock_take(&pool_lock);
     uintptr_t executor=executor_id();
+    bool failfast=(flags&BLKDEV_FAILFAST) && op==BLK_READ;
     for (unsigned i=0;i<BLKREQ_CAPACITY;i++) if (pool[i].executor==executor && executor) {
-        priority=pool[i].priority; frontier=pool[i].frontier; deadline=pool[i].deadline; break;
+        priority=pool[i].priority; frontier=pool[i].frontier; deadline=pool[i].deadline;
+        failfast|=pool[i].failfast && op==BLK_READ; /* a stacked read-ahead stays one */
+        break;
     }
     fs_lock_drop(&pool_lock);
     uint32_t timeout=op==BLK_FLUSH ? 60000 : 30000;
@@ -690,12 +783,14 @@ int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t 
     struct blk_request *r=blk_request_prepare(d,op,lba,op==BLK_FLUSH ? 0 : n*d->sector_size,buf,
         priority,frontier,deadline,timeout);
     if (!r) return -FS_EAGAIN;
+    if (failfast) r->failfast=true;
     int e=blk_request_submit(r);
     if (!e) e=blk_request_wait(r);
     else blk_request_cancel(r);
     interrupted=fs_request_check();
     if (interrupted && !fs_error_device(e) && (e || op==BLK_READ)) e=interrupted;
     fs_request_wait(VFS_WAIT_TRANSPORT,begin,interrupted);
+    if (done && op!=BLK_FLUSH && r->state==BLK_COMPLETED) *done=e ? r->bytes/d->sector_size : n;
     (void)blk_request_release(r); return e;
 }
 int blkdev_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {

@@ -78,6 +78,67 @@ int main(int argc,char **argv)
     assert(!strcmp(startup.profile,"C:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
     dos.directory[0]=0;assert(!desk_w32_dos_prepare(&dos,&startup));
     assert(!strcmp(startup.physical_directory,"C:\\PROGRA~7"));
+    assert(!strcmp(startup.directory,"D:\\PROGRA~7"));
+    /* fx-doslongpath: an empty Start in (the owner's imported DUKE3D.PIF) starts
+     * the program in its own folder, as Windows 98 does; the owner's deep
+     * Documents folder is a 65-character 8.3 directory and a 76-character program. */
+    {
+        struct desk_launch_record deep={.label="DOS",.show=1};
+        strcpy(deep.target,"C:\\CiukiOS\\Users\\CiukiUser\\Documents\\RetroRobaCiuki\\RetroRoba Ciuki\\GAMES\\DUKE3D\\DUKE3D.EXE");
+        struct desk_dos_startup plan;assert(!desk_w32_dos_prepare(&deep,&plan));
+        assert(!strcmp(plan.directory,"D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D"));
+        assert(!strcmp(plan.executable,"D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D\\DUKE3D.EXE"));
+        assert(strlen(plan.directory)==65 && strlen(plan.executable)==76);
+        assert(!strcmp(plan.physical_directory,"C:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D"));
+    }
+    /* fx-doslongpath round 2: the working folder fits the 67-byte CDS (66
+     * characters, 8.3 names) as on Windows 95/98 (KB Q154059, "by design").
+     * The owner's GAMES folder (58 characters in 8.3 form) with one more
+     * folder of 7, 8 characters: 66 starts, 67 is refused and the launcher
+     * learns why (desk_w32_dos_folder_length); then 128, 259 (MAX_PATH with
+     * the NUL) and 260 (an MS-DOS path past MAX_PATH, legal through
+     * aliases longer than their names): refused, with the length reported. */
+    {
+        static const char base[]="C:\\CiukiOS\\Users\\CiukiUser\\Documents\\RetroRobaCiuki\\RetroRoba Ciuki\\GAMES";
+        static const char base83[]="C:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES";
+        assert(strlen(base83)==58);
+        /* 259 and 260: "a b" folders (alias AB~1, one character longer), so
+         * the long path stays within MAX_PATH (241 and 258 characters). */
+        static char tail259[260],tail260[260];
+        for(unsigned k=0;k<4;k++)strcat(tail259,"\\ABCDEFGH");
+        for(unsigned k=0;k<33;k++)strcat(tail259,"\\a b");
+        for(unsigned k=0;k<13;k++)strcat(tail260,"\\ABCDEFGH");
+        for(unsigned k=0;k<17;k++)strcat(tail260,"\\a b");
+        assert(strlen(base)+strlen(tail259)==241 && strlen(base)+strlen(tail260)==258);
+        const struct { const char *tail; unsigned length; } cases[]={
+            {"\\DUKE3D",65},{"\\DUKE3D1",66},{"\\DUKE3D12",67},
+            {"\\ABCDEFGH\\ABCDEFGH\\ABCDEFGH\\ABCDEFGH\\ABCDEFGH\\ABCDEFGH\\ABCDEFGH\\ABCDEF",128},
+            {tail259,259},{tail260,260},
+        };
+        for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+            struct desk_launch_record deep={.label="DOS",.show=1};
+            strcpy(deep.target,"C:\\GAMES\\DUKE3D\\DUKE3D.EXE");
+            snprintf(deep.directory,sizeof(deep.directory),"%s%s",base,cases[i].tail);
+            char folder[300],expect[300];snprintf(expect,sizeof(expect),"%s",base83);
+            for(const char *t=cases[i].tail;*t;) {   /* the expected aliases */
+                const char *end=strchr(t+1,'\\');size_t n=end ? (size_t)(end-t) : strlen(t);
+                strcat(expect,n==4 && !memcmp(t,"\\a b",4) ? "\\AB~1" : "");
+                if(!(n==4 && !memcmp(t,"\\a b",4)))strncat(expect,t,n);
+                t+=n;
+            }
+            assert(strlen(expect)==cases[i].length);
+            assert(desk_w32_dos_folder_length(&deep,folder,sizeof(folder))==(int)cases[i].length && !strcmp(folder,expect));
+            struct desk_dos_startup plan;int e=desk_w32_dos_prepare(&deep,&plan);
+            if(cases[i].length<=DESK_DOS_FOLDER_MAX) {
+                assert(!e && strlen(plan.directory)==cases[i].length && plan.directory[0]=='D' && !strcmp(plan.directory+1,expect+1));
+            } else assert(e==-ENAMETOOLONG);
+        }
+        /* The over-long folder does not damage a later, valid launch. */
+        struct desk_launch_record ok={.label="DOS",.show=1};
+        strcpy(ok.target,"C:\\CiukiOS\\Users\\CiukiUser\\Documents\\RetroRobaCiuki\\RetroRoba Ciuki\\GAMES\\DUKE3D\\DUKE3D.EXE");
+        struct desk_dos_startup plan;assert(!desk_w32_dos_prepare(&ok,&plan) && strlen(plan.directory)==65);
+        printf("fx-doslongpath round 2 launcher folders 65/66 start, 67/128/259/260 refused with their MS-DOS path length PASS\n");
+    }
     strcpy(dos.directory,"E:\\missing");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
     strcpy(dos.directory,"E:\\denied");assert(desk_w32_dos_prepare(&dos,&startup)==-EACCES);
     strcpy(dos.directory,"E:\\not-directory");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOTDIR);

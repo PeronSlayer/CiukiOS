@@ -174,8 +174,9 @@ enum lgn_notice {
  * admitted until the computer restarts (contract "Forced session end and
  * contained leftovers"). */
 #define LGN_MSG_RESTART_REQUIRED 23u
+#define LGN_MSG_NETWORK_REQUIRED 24u
 #define LGN_MSG_RO_LAST LGN_MSG_RO_REPAIR
-#define LGN_MSG_LAST LGN_MSG_RESTART_REQUIRED /* fx-sessionr3: the highest UI_STATE message */
+#define LGN_MSG_LAST LGN_MSG_NETWORK_REQUIRED /* fx-sessionr3: the highest UI_STATE message */
 /* UI_STATE flags (bits 24-31 were reserved). SCANDISK: the welcome screen
  * offers "Run ScanDisk now" (online repair of C:). REPAIR: it offers
  * "Restart and repair" (the boot ScanDisk is scheduled, then Restart). */

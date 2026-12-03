@@ -5,6 +5,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/devices.h>
 #pragma weak devices_query
+int pccard_syscall(uint32_t address, uint32_t bytes) __attribute__((weak));
 #include <ciuki/kmod_request.h>
 #pragma weak kmod_request_call   /* fx-kmod K1: host harnesses link syscall.c without the module loader */
 extern int32_t ndis_isa_syscall(uint32_t address,uint32_t bytes) __attribute__((weak));
@@ -196,6 +197,9 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
         break;
     case CIUKI_SYS_DEVICES:
         r = devices_query ? devices_query(tf->ebx, tf->ecx) : -ENOSYS;
+        break;
+    case CIUKI_SYS_PCCARD:   /* fx-cardbus: PC Card status and Stop */
+        r = pccard_syscall ? pccard_syscall(tf->ebx, tf->ecx) : -ENOSYS;
         break;
     case CIUKI_SYS_DRIVER_CONTROL:
         r = kmod_request_call ? kmod_request_call(tf->ebx, tf->ecx) : -ENOSYS;   /* KM13 */

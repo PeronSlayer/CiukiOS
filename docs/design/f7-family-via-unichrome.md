@@ -645,3 +645,56 @@ directive preserves that implementation; its existing host suite remains
 required regression evidence.
 
 See [the common audit](../validation/f7-bgqual.md).
+
+## Complete Linux DRM module (fx-viadrm, 2026-11-25)
+
+The 3D path described above is the PCI register-pair transport. The
+renewed beta scope (owner decisions of 2026-11-25) requires the complete
+Linux v6.1.100 VIA module beside the Mesa 7.11.2 driver. Its AGP command
+ring, interrupt/vblank/event, PCI DMA blit and XvMC futex paths are now
+compiled whole in `src/kernel/drivers/video/unichrome/via_drm/` with host
+evidence; the contract is [via-drm-complete.md](via-drm-complete.md) and
+the record [fx-viadrm](../validation/fx-viadrm.md). Rules that bind this
+family's owner when it admits the module:
+
+- The owner is the DRM master and performs the OpenChrome 0.6.0 master
+  sequence (AGP, FB heap, maps, IRQ, ring) behind `display3d.cfg` switches;
+  the PCI transport here stays the fallback and the PCICMD path.
+- Every engine entry of this owner (3D `enter`, 2D native operations,
+  self-checks, mode change, DOS handoff) first takes `uc_via_engine_claim`,
+  which quiesces the ring within the 500 ms budget, and restores the HC/2D
+  baseline before `uc_via_engine_release`.
+- Client ring streams carry the client's register image as a prologue and
+  pass the same footprint checks as PCICMD before any ring write.
+- The ring is 2 MiB (a power of two of at least 1 MiB is required by the
+  upstream ring code); `reg_pause_addr` is 0x418 for the four admitted IDs.
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The existing 2D/Mesa owner already admits through live engine and guard checks, bounded execution and restoration. Precision comparisons are diagnostics. Upstream chip/format limits and actual UMA ownership checks remain functional prerequisites.
+
+
+## fx-viadrm Round 2 owner integration
+
+The Round 2 amendment in [via-drm-complete.md](via-drm-complete.md) supersedes
+the switch/admission proposals in the earlier complete-module section.
+UNICHROM.CKM now includes the complete Linux VIA module and OpenChrome's
+DRI1 master, using the existing display owner. AGP defaults on, the existing
+explicit off setting keeps PCI, and routed interrupts are installed without
+a new key. Native/PIO handover, shared SAREA mapping and unlocked Mesa
+vblank waits have host coverage. Physical-board evidence remains separate;
+no board-list or evidence hold is added to runtime admission.

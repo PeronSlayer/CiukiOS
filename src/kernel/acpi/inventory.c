@@ -7,18 +7,28 @@
 #include "pnpbios.h"
 #include <ciuki/edid.h>
 extern int display_monitor_acpi(const uint8_t *,unsigned,unsigned) __attribute__((weak));
+extern int display_monitor_acpi_panel(const uint8_t *,unsigned) __attribute__((weak));
 static unsigned ddc_devices;
-static bool ddc_complete;
+static bool ddc_complete, panel_copied;
 /* ACPI Appendix B: _DDC is a buffer-returning output-device method. Never
- * turn on an output or change _DOS/_DSS just to obtain its description. */
+ * turn on an output or change _DOS/_DSS just to obtain its description.
+ * The monitor description comes from the first active output. The LCD copy
+ * that Linux v3.3 acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD) returns to
+ * nouveau_acpi_edid comes from the first LCD-flagged output with _DDC,
+ * active or not (drivers/acpi/video.c:1288-1336 checks no _DCS); it never
+ * changes the description. Panel: _ADR 0110h or display type 4. */
 static void monitor_ddc(ACPI_HANDLE h)
 {
-    if (!display_monitor_acpi || ddc_complete || ddc_devices>=4 || !fw_has(h,"_DDC")) return;
-    uint32_t state=0;
-    if (fw_has(h,"_DCS") && (fw_integer(h,"_DCS",&state) || !(state&2))) return;
-    uint32_t adr=0,panel=0;
-    if (!fw_integer(h,"_ADR",&adr) && (adr==0x110 || ((adr&0x80000000u) && ((adr>>8)&15)==4)))
-        panel=CIUKI_MONITOR_PANEL|((state&2) ? CIUKI_MONITOR_PANEL_ACTIVE : 0);
+    if (!display_monitor_acpi || ddc_devices>=4 || (ddc_complete && (panel_copied || !display_monitor_acpi_panel)) ||
+        !fw_has(h,"_DDC")) return;
+    uint32_t adr=0,state=0;
+    bool lcd=!fw_integer(h,"_ADR",&adr) && (adr==0x110 || ((adr&0x80000000u) && ((adr>>8)&15)==4));
+    bool copy=lcd && !panel_copied && display_monitor_acpi_panel;
+    if (ddc_complete && !copy) return;
+    bool active=!fw_has(h,"_DCS") || (!fw_integer(h,"_DCS",&state) && (state&2));
+    bool describe=!ddc_complete && active;
+    if (!describe && !copy) return;
+    uint32_t panel=lcd ? CIUKI_MONITOR_PANEL|((state&2) ? CIUKI_MONITOR_PANEL_ACTIVE : 0) : 0;
     ddc_devices++;
     unsigned blocks=1;
     for (unsigned pass=0;pass<2;pass++) {
@@ -32,6 +42,10 @@ static void monitor_ddc(ACPI_HANDLE h)
             !o->Buffer.Pointer || !ciuki_edid_valid(o->Buffer.Pointer)) {
             AcpiOsFree(buffer.Pointer);break;
         }
+        /* The LCD copy keeps the base block: nouveau_acpi_edid kmemdups
+         * EDID_LENGTH bytes. */
+        if (copy && !panel_copied && display_monitor_acpi_panel(o->Buffer.Pointer,128)>=0) panel_copied=true;
+        if (!describe) { AcpiOsFree(buffer.Pointer);break; }
         unsigned want=o->Buffer.Pointer[126]+1u;
         if (want>4) want=4;
         /* Keep a valid base even when the larger request is unsupported. */

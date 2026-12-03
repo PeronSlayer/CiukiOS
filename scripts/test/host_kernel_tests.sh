@@ -4,6 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+if [[ ${1:-} == --storage-transitions ]]; then
+    python3 -B "$root/tests/host/fs/storage_transitions.py" "${@:2}"
+    exit 0
+fi
 if [[ ${1:-} == --savage-ddx ]]; then
     python3 -B "$root/tests/host/test_savage_ddx.py" "${@:2}"
     exit 0
@@ -36,6 +40,12 @@ fi
 if [[ ${1:-} == --kmod ]]; then
     bash "$root/scripts/test/host_kmod_tests.sh"
     exit $?
+fi
+if [[ ${1:-} == --bootmap3 ]]; then
+    host_run_group bootmap3 python3 -B "$root/tests/host/test_bootmap3.py"
+    host_run_group bootmap3-core python3 -B "$root/tests/host/test_bootmap3.py" --core
+    host_summary bootmap3
+    exit 0
 fi
 if [[ ${1:-} == --bootmap2 ]]; then
     host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
@@ -162,6 +172,9 @@ bash "$root/scripts/test/host_floppy_tests.sh"
 # f3-49: standalone production DOS bridge/FAT/VFS harness, no guest image.
 bash "$root/tests/host/dos/run_file_api.sh"
 python3 -B "$root/tests/host/dos/test_cp850.py"
+# fx-batchpause: the CiukiDOS shell fork's pins, patch 0003 and what it announces.
+python3 -B "$root/tests/host/dos/test_unified_shell.py"
+nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel
@@ -204,11 +217,15 @@ nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
 nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
+python3 -B "$root/tests/host/test_gpu_admission.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
+nice -n 19 python3 -B "$root/tests/host/test_nv2d_rom.py"
+# Nouveau DDX source inventory and driver-owned EXA pixmap prerequisites.
+nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
 python3 -B "$root/tests/host/test_riva128.py"
 nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
@@ -275,6 +292,9 @@ python3 -B "$root/tests/host/test_mesa_i810.py"
 python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
 python3 -B "$root/tests/host/test_mesa_unichrome.py"
 python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+# fx-viadrm: the whole Linux v6.1.100 VIA DRM module (AGP ring, IRQ/vblank,
+# PCI DMA blit, XvMC futex) against a VIA hardware model; i686 objects.
+python3 -B "$root/tests/host/test_via_drm.py"
 # fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
 python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"
@@ -406,6 +426,18 @@ clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
     "$root/tests/host/registry_bar_size_test.c" -o "$out/registry_bar_size_test"
 "$out/registry_bar_size_test"
+# fx-cardbus: the registry's hot-plug inventory (CardBus functions come and go
+# with their card) and the Linux v6.12 PC Card port on the simulated laptop
+# (tests/host/pcmcia/run.sh: i386 build, ASan/UBSan, two compile jobs, bounded run).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_hotplug_test.c" -o "$out/registry_hotplug_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/registry_hotplug_test"
+# fx-cardbus round 2: Linux's ISA autoprobe states on the 8259A (arch/irq_autoprobe.c).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/irq_autoprobe_test.c" -o "$out/irq_autoprobe_test"
+"$out/irq_autoprobe_test"
+nice -n 19 bash "$root/tests/host/pcmcia/run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"
@@ -454,6 +486,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_sync_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/kernel_sync_test"
 "$out/kernel_sync_test"
+
+# fx-irqchain round 3: the reader of `[irq] quarantined` (mode=poll = line
+# disabled, devices polled; mode=masked / no mode = devices lost) and the
+# kernel's record formats it reads.
+python3 -B "$root/tests/host/test_irq_records.py"
 python3 -B "$root/tests/host/test_registry_rollback.py"
 # fx-5 follow-up: cross-object kmutex nestings keep their explicit levels.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
@@ -484,7 +521,7 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
 (out / "fwqueue_i8042_test.c").write_text(source)
 PY
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$out/fwqueue_i8042_test.c" \
+    -I "$root/src/kernel/include" -I "$root/tests/host" "$out/fwqueue_i8042_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/i8042_test"
 "$out/i8042_test"
 "$out/i8042_test" power-resume
@@ -534,9 +571,15 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr pccard; do
     "$out/ata_test" "$family"
 done
+# fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
+python3 -B "$root/tests/host/ata_eh_sources_test.py"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
+    -I "$root/src/kernel/include" "$root/tests/host/ata_eh_unit_test.c" "$root/src/kernel/drivers/ata_eh.c" \
+    -o "$out/ata_eh_unit_test"
+"$out/ata_eh_unit_test"
 
 # fx-sata: real register/packet engines, native ownership and pinned donor tables.
 bash "$root/tests/host/sata_run.sh"
@@ -626,6 +669,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_sleep_test.c" -o "$out/power_sleep_test"
 "$out/power_sleep_test"
+# fx-cardbus round 2: the standby transaction with the PC Card stage.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/power_pccard_test.c" -o "$out/power_pccard_test"
+"$out/power_pccard_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sleep_context_test.c" -o "$out/sleep_context_test"
 "$out/sleep_context_test"
@@ -710,6 +757,8 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+# fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
+(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
 
 # fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
 # tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).
@@ -1333,6 +1382,20 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/fs/test_storage_power_flush.c" \
     -o "$out/fs/test_storage_power_flush"
 "$out/fs/test_storage_power_flush"
+# fx-quiesce: the storage writer's "[storage] writeback drained" record on the
+# same sparse model, checked at publication against the media behind the cache.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
+    "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
+    "$root/src/kernel/fs/partition.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
+    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
+    "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" \
+    "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/tests/host/fs/test_writeback_drained.c" \
+    -o "$out/fs/test_writeback_drained"
+"$out/fs/test_writeback_drained"
 # fx-ota: the update agent over interrupted media (staging, apply, rollback).
 # fx-reboot-busy: the reboot's end stage (proc/power_end.c) over the production
 # storage, namespace, credentials and update staging (a remote shell's reboot).
@@ -1407,6 +1470,10 @@ bash "$root/tests/host/usb/ehci_run.sh"
 
 # F6: production ownership/queues and three register-level NIC models.
 bash "$root/tests/host/net/run.sh"
+# fx-dukeirq r2: DOS VM side of F6 (bridge, NE2000 and its level IRQ line,
+# IPX, tap, ports, NETID, virtual IRQ, MSCDEX, lifecycle, process exit).
+# Not run here before, it went stale after fx-bootmap and fx-folderids.
+bash "$root/tests/host/vm/run.sh"
 python3 "$root/tests/host/lwip/workspace_run.py"
 python3 "$root/tests/host/lwip/run.py" --case fx-bootmap
 python3 "$root/tests/host/lwip/fd_run.py" --frame
@@ -1497,6 +1564,10 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # Professional 1.97 (selector 40h, nested saved flags images), with and
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
+# fx-batchpause: batches that wait for a key (PAUSE, CHOICE, a CALLed batch, a
+# program reading the keyboard) keep their "close on exit" DOS Box until the
+# shell's announced prompt (the CiukiDOS shell fork; uses the H57 qualification).
+bash "$root/tests/host/dos/run_batchpause.sh"
 # fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"

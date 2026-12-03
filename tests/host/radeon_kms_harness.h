@@ -46,6 +46,8 @@ int rk_gem_wait_idle(struct radeon_kms_file *f, unsigned int handle);
 int rk_gem_busy(struct radeon_kms_file *f, unsigned int handle, unsigned int *domain);
 int rk_gem_close(struct radeon_kms_file *f, unsigned int handle);
 int rk_gem_userptr(struct radeon_kms_file *f);
+int rk_gem_userptr_at(struct radeon_kms_file *, unsigned long long addr, unsigned long long size,
+                      unsigned flags, unsigned *handle);
 int rk_gem_flink(struct radeon_kms_file *f, unsigned int handle);
 /* Round 7: DRM_IOCTL_GEM_OPEN of a flink name (the scanout object). */
 int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *handle, unsigned long long *size);

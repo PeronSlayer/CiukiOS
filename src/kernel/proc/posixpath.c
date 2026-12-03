@@ -1325,7 +1325,25 @@ static int creator_change_finish(struct px_creator *c,struct px_node *n,bool del
     return e?e:f;
 }
 /* Any live reference inside top's subtree: descriptions and cwd pin px
- * nodes; legacy descriptions are mapped to px nodes or treated as busy. */
+ * nodes; legacy descriptions are mapped to px nodes or, without a native
+ * identity, located on disk.
+ * fx-inuse: Windows refuses to move a folder only while a file inside is
+ * open or a current directory lies inside (fastfat FatSetRenameInfo:
+ * "We cannot rename a directory if there are any open files below it",
+ * FatIsHandleCountZero; Windows 98 Resource Kit: open files and a DOS
+ * session's current directory keep a folder in use). Two over-broad answers
+ * were removed: an open legacy-table node without a native identity (the
+ * boot log, the pagefile, a DOS program's file opened through the kernel
+ * table) used to make every directory of its volume busy; it is now located
+ * through its owning directory's on-disk ".." chain (vfs_directory_contains,
+ * the legacy busy() walk). And a directory description armed only as a change
+ * notification (CIUKI_DIR_WATCH, Win32 FindFirstChangeNotification) no longer
+ * holds the folder: Windows 98's notifications hold no open file, so
+ * Explorer's own folder watches never block a rename. The watch follows the
+ * moved directory (it is keyed by the directory's first cluster); its re-arm
+ * and any listing re-authorize against the new label
+ * (file_description_authorize_locked), so no retained right survives.
+ * The first holder found is described in *h when h is not NULL. */
 static struct px_node *node_find(struct px_namespace *, struct fat_volume *, const struct fat_entry *);
 static bool px_below(const struct px_node *n,const struct px_node *top)
 {
@@ -1336,22 +1354,131 @@ static bool px_below(const struct px_node *n,const struct px_node *top)
     }
     return true;
 }
-static bool subtree_busy(struct px_node *top)
+/* proc/process.c; absent from namespace-only harnesses. Host harnesses
+ * link no log sink. */
+#pragma weak proc_cwd_holder
+#pragma weak klog
+struct px_holder {
+    unsigned kind, owner; uint32_t pid; bool subject_known;
+    const struct security_subject *subject;
+    char process[32], object[48];
+};
+static void inuse_text(char *out, size_t bytes, const char *s)
+{
+    size_t n = 0;
+    while (s && s[n] && n + 1 < bytes) { char c = s[n]; out[n] = c >= 32 && c < 127 && c != ' ' ? c : '_'; n++; }
+    out[n] = 0;
+}
+static bool watch_only(const struct file_description *d)
+{ return d->dir_watch && d->node && d->node->kind == PX_DIRECTORY; }
+static void holder_set(struct px_holder *h, unsigned kind, unsigned owner, const char *object)
+{
+    if (!h) return;
+    memset(h, 0, sizeof(*h)); h->kind = kind; h->owner = owner;
+    inuse_text(h->object, sizeof(h->object), object && object[0] ? object : "(root)");
+}
+/* A native px node's own references: descriptions (one reference each),
+ * then a process's current directory, else an operation in flight. */
+static bool node_holder(struct px_node *n, struct px_holder *h)
+{
+    if (n->delete_pending) { holder_set(h, CIUKI_HOLDER_DELETE, CIUKI_HOLDER_OWNER_UNKNOWN, n->entry.name); return true; }
+    unsigned described = 0;
+    for (struct file_description *d = n->space->descriptions; d; d = d->next) {
+        if (!d->references || d->node != n) continue;
+        described++;
+        if (watch_only(d)) continue;
+        holder_set(h, CIUKI_HOLDER_OPEN, d->win32 ? CIUKI_HOLDER_OWNER_WIN32 : d->subject ? CIUKI_HOLDER_OWNER_NATIVE :
+                   CIUKI_HOLDER_OWNER_KERNEL, n->entry.name);
+        if (h) {
+            h->subject = d->subject; h->subject_known = true;
+            if (proc_object_holder) proc_object_holder(&d->object, d->win32 ? (uint32_t)d->lock_owner.id : 0, &h->pid, h->process);
+        }
+        return true;
+    }
+    if (n->refs <= described) return false;  /* only change notifications */
+    struct process *p = &proc_cwd_holder ? proc_cwd_holder(n) : 0;
+    holder_set(h, p ? CIUKI_HOLDER_CWD : CIUKI_HOLDER_REFERENCE, p ? CIUKI_HOLDER_OWNER_NATIVE : CIUKI_HOLDER_OWNER_UNKNOWN, n->entry.name);
+    if (h && p) { h->pid = p->pid; inuse_text(h->process, sizeof(h->process), p->name); h->subject = p->subject; h->subject_known = true; }
+    return true;
+}
+static unsigned legacy_owner(enum vfs_owner_type type, const struct security_subject *subject)
+{
+    return type == VFS_OWNER_DOS ? CIUKI_HOLDER_OWNER_DOS : type == VFS_OWNER_WIN32 ? CIUKI_HOLDER_OWNER_WIN32 :
+           subject ? CIUKI_HOLDER_OWNER_NATIVE : CIUKI_HOLDER_OWNER_KERNEL;
+}
+static void legacy_holder(struct vfs *v, const struct vfs_node *o, struct px_holder *h)
+{
+    holder_set(h, CIUKI_HOLDER_LEGACY, CIUKI_HOLDER_OWNER_KERNEL, o->entry.name);
+    if (!h) return;
+    for (unsigned i = 0; i < VFS_DESCRIPTIONS; i++) {
+        const struct vfs_description *d = &v->descriptions[i];
+        if (!d->refs || d->node != o) continue;
+        h->owner = d->owner_type == VFS_OWNER_DOS ? CIUKI_HOLDER_OWNER_DOS : d->owner_type == VFS_OWNER_WIN32 ?
+                   CIUKI_HOLDER_OWNER_WIN32 : d->granted ? CIUKI_HOLDER_OWNER_NATIVE : CIUKI_HOLDER_OWNER_KERNEL;
+        if (d->owner_type == VFS_OWNER_WIN32 && d->owner && proc_object_holder)
+            proc_object_holder(0, (uint32_t)d->owner, &h->pid, h->process);
+        break;
+    }
+    if (!h->process[0]) inuse_text(h->process, sizeof(h->process), h->owner == CIUKI_HOLDER_OWNER_DOS ? "DOS" : "kernel");
+}
+static bool subtree_holder(struct px_node *top, struct px_holder *h)
 {
     struct px_namespace *s=top->space; struct vfs *v=s->vfs;
     for(struct px_node *n=s->nodes;n;n=n->next)
-        if((n->refs || n->delete_pending) && px_below(n,top)) return true;
+        if((n->refs || n->delete_pending) && px_below(n,top) && node_holder(n,h)) return true;
     for(unsigned i=0;i<VFS_NODES;i++) {
         struct vfs_node *o=&v->nodes[i];
         if(!o->refs || o->volume!=top->volume) continue;
         struct px_node *n=node_find(s,o->volume,&o->entry);
-        if(!n ? directory(top) || (o->entry.parent==top->entry.parent && o->entry.index==top->entry.index) : px_below(n,top)) return true;
+        bool inside;
+        if(n) inside=px_below(n,top);
+        else if(o->entry.parent==top->entry.parent && o->entry.index==top->entry.index) inside=true;
+        else if(!top->volume) inside=directory(top);   /* fs_ro provider: no on-disk walk, stay conservative */
+        else if(!directory(top)) inside=false;
+        else {
+            int e=vfs_directory_contains(v,top->volume,top->entry.first,o->entry.parent);
+            if(e<0) { holder_set(h,CIUKI_HOLDER_ERROR,CIUKI_HOLDER_OWNER_UNKNOWN,o->entry.name); return true; }
+            inside=e>0;
+        }
+        if(inside) { legacy_holder(v,o,h); return true; }
     }
-    if(directory(top) && top->volume) {
-        int e=vfs_directory_pinned(v,top->volume,top->entry.first);
-        if(e) return true;
-    }
+    if(directory(top) && top->volume)
+        for(unsigned i=0;i<VFS_TABLES;i++) {
+            struct vfs_table *t=v->tables[i]; if(!t) continue;
+            for(unsigned d=0;d<26;d++) if(v->volumes[d]==top->volume) {
+                int e=t->cwd_cluster[d] ? vfs_directory_contains(v,top->volume,top->entry.first,t->cwd_cluster[d]) : 0;
+                if(!e) continue;
+                holder_set(h,e<0?CIUKI_HOLDER_ERROR:CIUKI_HOLDER_LEGACY_CWD,legacy_owner(t->owner_type,t->subject),top->entry.name);
+                if(h && e>0) {
+                    h->subject=t->subject; h->subject_known=true;
+                    if(t->owner_type==VFS_OWNER_WIN32 && t->owner && proc_object_holder) proc_object_holder(0,(uint32_t)t->owner,&h->pid,h->process);
+                    if(!h->process[0]) inuse_text(h->process,sizeof(h->process),t->owner_type==VFS_OWNER_DOS ? "DOS" : t->subject ? "program" : "kernel");
+                }
+                return true;
+            }
+        }
     return false;
+}
+static const char *holder_kind_text(unsigned kind)
+{
+    static const char *const names[]={"none","open","cwd","legacy","legacy-cwd","delete","reference","pin","error"};
+    return kind<sizeof(names)/sizeof(*names) ? names[kind] : "unknown";
+}
+static const char *holder_owner_text(unsigned owner)
+{
+    static const char *const names[]={"unknown","native","win32","dos","kernel"};
+    return owner<sizeof(names)/sizeof(*names) ? names[owner] : "unknown";
+}
+/* The refusal names its holder in the kernel log as well (the trial
+ * machine's serial/net log), whatever frontend asked for the move. */
+static bool subtree_busy(struct px_node *top)
+{
+    struct px_holder h;
+    if(!subtree_holder(top,&h)) return false;
+    if (klog) klog("[files] rename busy holder=%u/%s/%s owner=%s object=%s source=%s",
+         h.pid,h.process[0]?h.process:"-",holder_kind_text(h.kind),holder_owner_text(h.owner),h.object,
+         top->entry.name[0]?top->entry.name:"(root)");
+    return true;
 }
 /* Legacy VFS tables (vfs_hooks.h). Same resolver/decision as native calls;
  * the returned identity is compared by vfs.c with its own lookup. Creator-
@@ -1617,8 +1744,23 @@ static int px_identity_locked(struct px_node *n,uint8_t out[32])
  * only make the broker cancel), so a pin re-established after a restart can
  * prove that nothing replaced its object before the broker's boot step.
  * Marking generations (CIUKI_SECURITY_PATH_PINS) release pins the broker no
- * longer marks. All state is under the namespace's vfs lock. */
-struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation; bool dir, used; };
+ * longer marks. All state is under the namespace's vfs lock.
+ * fx-inuse round 2: a pin is keyed on the object, not on the slot alone. It
+ * records the object's first cluster, creation stamp and directory bit (the
+ * fields px_identity_locked folds into the object identity) and holds only
+ * while the slot still names that object: a pin left on a slot that now
+ * holds another entry blocks nothing, and any allowed change of that slot
+ * drops it.
+ * fx-inuse round 3 (lead decisions 2026-11-29): defragmentation leaves
+ * pinned objects where they are (fat.c defrag_pinned_file/_dir: a pinned
+ * file, and every directory tree holding a pinned folder or the folder of
+ * a pinned entry), so the identity the broker bound survives it; the
+ * native layout migration carries the pin of an object it relocates to
+ * the object's new slot (native_executor.c relocate, fat_pin_moved). Both
+ * read the record px_volume_relocating makes under the namespace lock
+ * around each step or migration turn; its end applies the moved slots. */
+struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation;
+                uint16_t create_date, create_time; uint8_t create_tenths; bool dir, used; };
 static struct px_pin px_pins[CIUKI_PATH_PINS_MAX];
 static uint32_t px_pin_generation=1;
 static uint8_t px_touched_bits[8192];
@@ -1654,25 +1796,92 @@ static struct px_pin *px_pin_slot(const struct fat_volume *v,uint32_t parent,uin
         if(px_pins[i].used && px_pins[i].volume==v && px_pins[i].parent==parent && px_pins[i].index==index) return &px_pins[i];
     return 0;
 }
+/* fx-inuse round 2: the pin of this slot, only while the slot still names
+ * the object the pin recorded (first cluster, creation stamp, directory). */
+static bool px_pin_same(const struct px_pin *pin,const struct fat_entry *e,bool dir)
+{
+    return pin->first==e->first && pin->dir==dir && pin->create_date==e->times.create_date &&
+           pin->create_time==e->times.create_time && pin->create_tenths==e->times.create_tenths;
+}
+static struct px_pin *px_pin_object(const struct fat_volume *v,const struct fat_entry *e,bool dir)
+{
+    struct px_pin *pin=e ? px_pin_slot(v,e->parent,e->index) : 0;
+    return pin && px_pin_same(pin,e,dir) ? pin : 0;
+}
+static bool px_entry_dir(const struct fat_entry *e) { return (e->attr&FAT_ATTR_DIR)!=0; }
+/* End of a defragmentation step or a migration turn: every pin whose object
+ * a relocation published at another slot (fat_pin_moved) is re-keyed to it,
+ * with its marking generation; a pin left on that slot (necessarily stale:
+ * the slot now names the carried object) goes. Namespace lock held. */
+static void px_pins_carried(struct fat_volume *vol)
+{
+    if(!vol || !vol->pin_slots) return;
+    for(unsigned k=0;k<vol->pin_slot_count;k++) {
+        const struct fat_pin_slot *r=&vol->pin_slots[k];
+        if(!r->moved) continue;
+        struct px_pin *pin=px_pin_slot(vol,r->parent,r->index);
+        if(!pin || pin->first!=r->first || pin->dir!=r->dir || pin->create_date!=r->create_date ||
+           pin->create_time!=r->create_time || pin->create_tenths!=r->create_tenths) continue;
+        struct px_pin *there=px_pin_slot(vol,r->moved_parent,r->moved_index);
+        if(there && there!=pin) memset(there,0,sizeof(*there));
+        pin->parent=r->moved_parent; pin->index=r->moved_index;
+    }
+    kfree(vol->pin_slots); vol->pin_slots=0; vol->pin_slot_count=0;
+}
+bool px_volume_relocating(struct vfs *v,struct fat_volume *vol,bool begin)
+{
+    (void)v;
+    if(!vol) return true;
+    px_pins_carried(vol);   /* end; and a begin never inherits a stale record */
+    if(!begin) return true;
+    unsigned count=0;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) count+=px_pins[i].used && px_pins[i].volume==vol;
+    if(!count) return true;
+    vol->pin_slots=kzalloc(count*sizeof(*vol->pin_slots));
+    if(!vol->pin_slots) return false;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) if(px_pins[i].used && px_pins[i].volume==vol) {
+        const struct px_pin *pin=&px_pins[i];
+        vol->pin_slots[vol->pin_slot_count++]=(struct fat_pin_slot){.parent=pin->parent,.index=pin->index,.first=pin->first,
+            .create_date=pin->create_date,.create_time=pin->create_time,.create_tenths=pin->create_tenths,.dir=pin->dir};
+    }
+    return true;
+}
 /* vfs_fat_transaction_locked: a REMOVE, RENAME or RENAME_REPLACE of a pinned
  * slot is EBUSY unless REGISTRY (or the kernel) changes it, which releases
  * the pin. Every allowed removal/rename marks its slots touched. */
+/* fx-inuse round 2: the object a transaction's slot names. A native file's
+ * name removal passes a copy without its first cluster (remove_node: the
+ * chain stays with the node); the node's own entry is the object then. */
+static const struct fat_entry *px_fence_object(const struct fat_transaction_args *a,unsigned i,const struct fat_entry *slot)
+{
+    if(a->visible==px_transaction_visible && a->visible_ctx) {
+        const struct px_transaction *t=a->visible_ctx;
+        const struct px_node *n=i ? t->replacement : t->node;
+        if(n && n->entry.parent==slot->parent && n->entry.index==slot->index) return &n->entry;
+    }
+    return slot;
+}
 int vfs_pin_fence(struct fat_volume *vol,const struct fat_transaction_args *a)
 {
     if(!vol || !a || (a->op!=FAT_TX_REMOVE && a->op!=FAT_TX_RENAME && a->op!=FAT_TX_RENAME_REPLACE)) return 0;
     const struct fat_entry *slots[2]={a->entry,a->op==FAT_TX_RENAME_REPLACE?a->replacement:0};
-    for(unsigned i=0;i<2;i++)   /* the caller is looked at only for a pinned slot */
-        if(slots[i] && px_pin_slot(vol,slots[i]->parent,slots[i]->index) && !px_pin_owner()) return -FS_EBUSY;
+    for(unsigned i=0;i<2;i++) {   /* the caller is looked at only for a pinned object (fx-inuse round 2) */
+        if(!slots[i]) continue;
+        const struct fat_entry *object=px_fence_object(a,i,slots[i]);
+        if(px_pin_object(vol,object,px_entry_dir(object)) && !px_pin_owner()) return -FS_EBUSY;
+    }
     for(unsigned i=0;i<2;i++) {
         if(!slots[i]) continue;
         px_touch(vol,slots[i]);
+        /* REGISTRY's change releases its pin; a stale pin of the slot (another
+         * object's) goes with any allowed change */
         struct px_pin *pin=px_pin_slot(vol,slots[i]->parent,slots[i]->index);
         if(pin) memset(pin,0,sizeof(*pin));
     }
     return 0;
 }
 static bool px_pinned(const struct px_node *n)
-{ return n && !n->mountpoint && n->volume && px_pin_slot(n->volume,n->entry.parent,n->entry.index); }
+{ return n && !n->mountpoint && n->volume && px_pin_object(n->volume,&n->entry,directory(n)); }
 /* Marks n in the current generation: 1 pinned before, 0 newly pinned,
  * -ENOSPC when the table is full, -EINVAL for an object that cannot be
  * pinned (not a FAT namespace slot). A volume root is never removed: it
@@ -1683,10 +1892,12 @@ static int px_pin_mark(struct px_node *n)
     if(n->mountpoint) return 1;
     if(!n->volume || n->ro || n->entry.index==UINT32_MAX || !n->linked) return -EINVAL;
     struct px_pin *pin=px_pin_slot(n->volume,n->entry.parent,n->entry.index);
-    if(pin && pin->first==n->entry.first && pin->dir==directory(n)) { pin->generation=px_pin_generation; return 1; }
+    if(pin && px_pin_same(pin,&n->entry,directory(n))) { pin->generation=px_pin_generation; return 1; }
     if(!pin) for(unsigned i=0;i<CIUKI_PATH_PINS_MAX && !pin;i++) if(!px_pins[i].used) pin=&px_pins[i];
     if(!pin) return -ENOSPC;
-    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,directory(n),true};
+    /* a stale pin of the slot (another object's) is replaced in place */
+    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,
+                         n->entry.times.create_date,n->entry.times.create_time,n->entry.times.create_tenths,directory(n),true};
     return 0;
 }
 /* fx-instacc round 6 (third review, items 1 and 3): the pins one check
@@ -2338,6 +2549,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     vfs_tag_locked(s->vfs,flags&O_TRUNC ? "truncate" : flags&O_CREAT ? "create" : "open");
     vfs_site_locked(s->vfs,"native");
     struct px_path r;
+    bool made = false; /* fx-dosclose: this open created or truncated a FAT file */
     int err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
     if (err) return err;
     if (vfs_update_blocked()) return -EBUSY;
@@ -2433,6 +2645,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         n->generation = r.parent->generation; r.node = n;
         px_changed_locked(n); px_changed_locked(r.parent);
         if ((err = creator_finish(&creator, n, s->vfs, false))) return err;
+        made = true;
     }
     if ((flags & O_TRUNC) && r.node->ro) {
         if ((err=px_range_locked(r.node,0,r.node->ro_size))) return err;
@@ -2447,7 +2660,12 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         err = px_fat_transaction_locked(r.node,r.node->parent,0,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&r.node->entry});
         px_changed_locked(r.node);
         if (err) return px_error(err);
+        made = true;
     }
+    /* fx-dosclose: a created or truncated file is this opener's change; its
+     * close learns a later lazy-write failure of it. */
+    if (made && r.node->volume && !r.node->ro)
+        vfs_description_changed_locked(s->vfs, &d->lock_description, r.node->volume);
     if (vfs_update_blocked()) return -EBUSY;
     d->node = r.node;
     if (r.node->kind==PX_LPT) {
@@ -3325,6 +3543,42 @@ bool px_volume_holder(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume
     out->pid = 0; out->process[0] = 0;
     if (proc_object_holder) proc_object_holder(&found->object, hint, &out->pid, out->process);
     return true;
+}
+/* fx-inuse: call 98 HOLDER. READ through the subject's resolver, like
+ * stat; the holder's pid and program are the caller's to see only when the
+ * holder runs for the same user, or the caller is an administrator/SYSTEM. */
+static bool holder_visible(const struct security_subject *caller, const struct px_holder *h)
+{
+    if (subject_admin(caller)) return true;
+    if (!h->subject_known || !h->subject || !security_subject_credential) return false;
+    const struct ciuki_credential *a = security_subject_credential(caller), *b = security_subject_credential(h->subject);
+    return a && b && a->uid == b->uid;
+}
+int px_file_holder_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                             struct ciuki_file_holder *out, const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    struct px_path r;
+    int err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    if (err) return err;
+    struct px_holder h; memset(&h, 0, sizeof(h));
+    bool held = r.node->volume && !r.node->mountpoint && subtree_holder(r.node, &h);
+    if (!held && px_pinned(r.node) && !px_pin_owner()) {
+        holder_set(&h, CIUKI_HOLDER_PIN, CIUKI_HOLDER_OWNER_KERNEL, r.node->entry.name);
+        inuse_text(h.process, sizeof(h.process), "restart");
+        held = true;
+    }
+    out->kind = held ? h.kind : CIUKI_HOLDER_NONE;
+    out->owner = held ? h.owner : CIUKI_HOLDER_OWNER_UNKNOWN;
+    out->pid = 0; memset(out->process, 0, sizeof(out->process)); memset(out->object, 0, sizeof(out->object));
+    if (!held) return 0;
+    memcpy(out->object, h.object, sizeof(h.object) < sizeof(out->object) ? sizeof(h.object) : sizeof(out->object));
+    out->object[sizeof(out->object) - 1] = 0;
+    if (h.kind == CIUKI_HOLDER_PIN || holder_visible(subject, &h)) {
+        out->pid = h.pid;
+        memcpy(out->process, h.process, sizeof(out->process)); out->process[sizeof(out->process) - 1] = 0;
+    }
+    return 0;
 }
 int px_ro_share(struct vfs *v, unsigned drive, uint64_t id, unsigned access, unsigned deny,unsigned mode,uint64_t owner)
 {

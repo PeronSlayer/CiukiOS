@@ -341,3 +341,73 @@ int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *
     }
     return -EOPNOTSUPP;
 }
+
+
+/* Linux mm/gup.c get_user_pages: the CiukiOS memory core pins the whole
+ * range and exposes real frames; release_pages/put_page end these pins. */
+long get_user_pages(unsigned long start, unsigned long nr, unsigned int flags,
+                    struct page **pages, struct vm_area_struct **vmas)
+{
+    if (vmas || nr > INT_MAX) return -EINVAL;
+    return ldrm_pin_user_pages_fast(start, (int)nr, flags, pages);
+}
+void release_pages(struct page **pages, int nr)
+{
+    if (nr > 0) ldrm_unpin_user_pages(pages, (unsigned long)nr);
+}
+struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
+{
+    /* Radeon immediately checks vm_end against the entire BO. Return the
+     * exact notifier interval only if the platform validates every byte
+     * as ordinary anonymous process memory. */
+    static struct vma_iterator vmi;
+    if (!mm) return NULL;
+    struct mmu_interval_notifier *s;
+    unsigned long end = addr;
+    list_for_each_entry(s, &mm->notifiers_ciuki, link_ciuki) {
+        if (s->start > addr || s->last < addr || s->last == ULONG_MAX || s->last + 1 <= end) continue;
+        struct vma_iterator candidate = { .mm = mm, .index = addr };
+        if (ldrm_vma_find_plain(&candidate, s->last + 1)) { vmi = candidate; end = s->last + 1; }
+    }
+    if (end != addr) return &vmi.vma_ciuki;
+    return NULL;
+}
+int sg_alloc_table_from_pages(struct sg_table *t, struct page **pages, unsigned int n,
+                              unsigned int offset, unsigned long size, gfp_t mask)
+{
+    if (!n || offset >= PAGE_SIZE || !size || size > (u64)n * PAGE_SIZE - offset) return -EINVAL;
+    t->sgl = kcalloc(n, sizeof(*t->sgl), mask);
+    if (!t->sgl) return -ENOMEM;
+    t->orig_nents = t->nents = n;
+    for (unsigned int i = 0; i < n; i++) {
+        struct scatterlist *sg = &t->sgl[i];
+        sg->page_link = (unsigned long)pages[i] | (i + 1 == n ? 2ul : 0);
+        sg->offset = offset;
+        sg->length = min_t(unsigned long, size, PAGE_SIZE - offset);
+        size -= sg->length;
+        offset = 0;
+    }
+    return 0;
+}
+void sg_free_table(struct sg_table *t)
+{
+    kfree(t->sgl);
+    t->sgl = NULL;
+    t->nents = t->orig_nents = 0;
+}
+void __sg_page_iter_start(struct sg_page_iter *it, struct scatterlist *sg, unsigned int n, unsigned long off)
+{
+    *it = (struct sg_page_iter){ .sg = sg, .__nents = n, .sg_pgoffset = (unsigned int)off };
+}
+bool __sg_page_iter_next(struct sg_page_iter *it)
+{
+    if (it->__pg_advance && it->sg) { it->sg = sg_next(it->sg); it->__nents--; }
+    while (it->sg && it->__nents && it->sg_pgoffset) {
+        it->sg_pgoffset--;
+        it->sg = sg_next(it->sg);
+        it->__nents--;
+    }
+    it->__pg_advance = 1;
+    return it->sg && it->__nents;
+}
+struct page *sg_page_iter_page(struct sg_page_iter *it) { return sg_page(it->sg); }

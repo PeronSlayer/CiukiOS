@@ -273,3 +273,16 @@ and destroy while bound, `agp_kern_info.device`, a TTM kernel object,
 (modes `vsyncstuck`, `vsyncbusy`), `tests/host/linuxdrm_kernel_test.c` (the
 unified kernel platform), `tests/host/vmwgfx_owner_test.c` (client mapping
 hooks through the adapter).
+
+## fx-r300 Round 9 layer amendments (2026-11-26)
+
+CiukiOS glue only; all 225 upstream hashes unchanged. `linuxdrm_owner`
+appends `step`/`step_ctx`; wait progress uses that device's callback before
+the legacy platform fallback. The adapter requests render nodes, with
+primary fallback for drivers without DRIVER_RENDER. Queued IRQ thread
+work checks disabled/freed/quarantined/owner-lost state before entering a
+module. The kernel AGP seam reports x86's cant_use_aperture=0; `agp.c`
+admits only an acquired bridge's aperture and `mem.c` uses the platform
+ioremap/iounmap for it, rejecting cached requests and ranges crossing its
+end. No upstream file or interrupt-line masking policy changed. Full
+threaded Radeon line delivery still needs the shared kernel service.

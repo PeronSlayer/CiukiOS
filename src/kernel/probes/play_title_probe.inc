@@ -39,7 +39,7 @@ static void play_launch_name(const char *name, uint32_t pid, const char *path)
 static int probe_play_title(const char *name, const char *identity)
 {
     struct play_observation *o=play_runtime_get();
-    if (!o) return -ENOMEM;
+    if (!o || !desktop_probe_storage) return -ENOMEM;
     static struct play_config config;
     if (!play_parse_config(identity,&config)) {
         rec_emit(name,"END","status=NOT_RUN reason=play_parameters_absent");
@@ -122,7 +122,7 @@ cleanup:
     o->armed=false;
     native_reports.active=false;
     if (server) {
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[10];
         unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0; i<n; i++) if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
         desktop_remove(owner,server);

@@ -32,7 +32,7 @@ sources=sorted((root/'src/kernel/fs').glob('*.c'))
 sources += [root/'src/kernel/core/bootlog.c', root/'src/kernel/core/blackbox.c', root/'src/kernel/probes/fat_probes.c']
 # f1-39: compile the native string-I/O boundary and enlarged file-read path
 # with the real target flags, including the unchanged 4096-byte frame guard.
-sources += [root/'src/kernel/drivers/ata.c', root/'src/kernel/drivers/ata_dma.c', root/'src/kernel/drivers/ata_probe.c',
+sources += [root/'src/kernel/drivers/ata.c', root/'src/kernel/drivers/ata_dma.c', root/'src/kernel/drivers/ata_probe.c', root/'src/kernel/drivers/ata_eh.c',
             root/'src/kernel/proc/fdtable.c', root/'src/kernel/proc/syscalls_file.c', root/'src/kernel/proc/syscalls_proc.c']
 # fx-chaincache Amendment 1: compile the Win32 read-evidence owner too.
 sources += [root/'src/kernel/proc/win32/files.c']

@@ -36,3 +36,16 @@ stays for its other users). `fabs` and `copysign` remain the compiler's exact
 builtins (`libc/math.h`). The math headers (`xddx/math/include`,
 `libm/common`) are searched after the server's own directories for every port;
 in a hosted host build the `sys/types.h` shim defers to the system header.
+
+## Radeon continuation on the unified server
+
+Four additional pristine members of the SAME retained archive supply ceil,
+fmod, frexpf and lrint: math/s_ceil.c, math/e_fmod.c, math/sf_frexp.c and
+common/s_lrint.c (SHA256SUMS). The IEEE fmod entry is math/fmod.c, like the
+existing pow/log entries. No algorithm/constants/rounding policy changes.
+The common freestanding sys/types.h now supplies fdlibm's __int32_t and
+__uint32_t too, because it precedes the math-specific shim. The redundant
+third_party/newlib-ddx-libm import and its include-rewriting views are retired;
+newlib-xddx-math is the only DDX math import and compiled library selection.
+The host oracle renames compiled definitions and references with objcopy,
+then compares the actual shared objects with the independent system libm.

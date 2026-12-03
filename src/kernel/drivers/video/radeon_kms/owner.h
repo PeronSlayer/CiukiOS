@@ -110,15 +110,22 @@ struct radeon_kms_owner_host {
     /* Round 8 (appended): the function's subsystem IDs for upstream's
      * AGP-mode quirk list (radeon_kms_identity). 0: none. */
     unsigned int subsystem_vendor, subsystem_device;
+    /* r300_mc_program may relocate VRAM. Update the 2D owner's base before
+     * restoring its pitch/offset registers and proving idle. */
+    int (*mc_relocated)(void *ctx, unsigned int location);
+    /* Firmware-only register lease after LOST. Must validate independently
+     * of valid(), restore all eight BIOS scratch words and read them back.
+     * Does not grant the module MMIO access. 0 or -errno. */
+    int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
 };
 /* Round 7: a parked claim with no request for this long, or with a mode
  * change waiting, is released by radeon_kms_owner_poll (radeon2d's
  * RADEON_MESA_HOLD_US, Savage's SAVAGE3D_MESA_HOLD_US). */
 #define RADEON_KMS_HOLD_US 20000ull
 
-/* Identity of the frozen list, MC_FB_LOCATION starting at BAR0 (the upstream
- * r300_mc_program then rewrites the same start: no display relocation,
- * decision D8), a 3D heap inside VRAM (none: -19 "heap_absent", round 5)
+/* Identity of the frozen list, readable MC_FB_LOCATION (D8: relocation is
+ * admitted; mc_relocated updates the 2D owner), a 3D heap inside VRAM
+ * (none: -19 "heap_absent", round 5)
  * (round 7: every radeon.agpmode, as Linux), and the family's CP microcode
  * through services->firmware (radeon/R300_cp.bin or radeon/R420_cp.bin, a
  * non-zero multiple of 8 bytes, at most the 2 KiB of the ME RAM). -95 for

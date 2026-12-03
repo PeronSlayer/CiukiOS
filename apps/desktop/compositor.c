@@ -463,6 +463,7 @@ static int tray_width_at(const struct desktop *d, uint64_t second)
 {
     unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
         (desk_media_tray_mask(&d->sh.media) != 0) +
+        (desk_shell_pccard_shown(d) != 0) +
         (desk_shell_power_shown(d) != 0) +
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
     for (unsigned i=0;i<SH_PROGRAM_TRAY;i++) icons+=!!d->sh.program_tray[i].window;
@@ -490,15 +491,20 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
     int has_media = desk_media_tray_mask(&d->sh.media) != 0;
     int has_power = desk_shell_power_shown(d) != 0;
     int has_resources = d->sh.resources.visible != 0;
-    if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_ACCESS ||
+    /* fx-cardbus: the PC Card icon stands beside the removable-media icon,
+     * before the battery gauge (Windows 98 kept both by the clock). */
+    int has_pccard = desk_shell_pccard_shown(d) != 0;
+    if (icon == SH_TRAY_PCCARD && !has_pccard) return (struct desk_box){0, 0, 0, 0};
+    has_media += has_pccard;   /* every later slot moves one place */
+    if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_PCCARD ||
         (icon == SH_TRAY_LANGUAGE && !(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)))) ||
         (icon == SH_TRAY_POWER && !has_power) ||
         (icon == SH_TRAY_RESOURCES && !has_resources) ||
         (icon == SH_TRAY_ACCESS && !d->acc.shown_visible) ||
-        (icon == SH_TRAY_MEDIA && !has_media)) return (struct desk_box){0, 0, 0, 0};
+        (icon == SH_TRAY_MEDIA && has_media == has_pccard)) return (struct desk_box){0, 0, 0, 0};
     struct desk_box c = desk_shell_clock_box(d);
     int slot = icon == SH_TRAY_NOTIFICATION ? 0 :
-        icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_POWER ? 3 + has_media :
+        icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_PCCARD ? 2 + has_media : icon == SH_TRAY_POWER ? 3 + has_media :
         icon == SH_TRAY_RESOURCES ? 3 + has_media + has_power :
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
         icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
@@ -1289,6 +1295,33 @@ static void vram_client_changed(struct desktop *,int,struct desk_box);
 static void client_rows(struct desktop *d, struct desk_client *c, struct desk_box clip)
 {
     struct desk_box content=desk_content(c), old={content.x,content.y,(int)c->info.width,(int)c->info.height},b;
+    /* fx-w32resize: a Win32 window whose frame has gone on ahead of its
+     * program (a size drag paced by the program's ACKs, a size its program
+     * has not applied yet) shows its last surface unscaled at the top left,
+     * the rest of the client area in the window colour, as Windows keeps the
+     * old client bits aligned with the upper-left corner of the new client
+     * area (Microsoft Learn, WM_NCCALCSIZE) and the program erases the rest
+     * with its class brush. Stretching it made every step of a slow program's
+     * drag jump between a scaled and an exact image (the flicker of WinRAR,
+     * upd12v boot 86). */
+    if (c->pixels && content.w>0 && content.h>0 && c->version==DESK_V3_VERSION && c->v3_win32_tid &&
+        c->v3_scale<=1 && (content.w!=(int)c->info.width || content.h!=(int)c->info.height)) {
+        if (desk_intersect(content,clip,&b)) {
+            if (d->play_frame && c->play_dirty) c->play_drawn=1;
+            uint32_t paper=desk_theme ? desk_theme->face : 0xc0c0c0u;
+            int erased=desk_client_erased(c);   /* fx-bc-ux1: no first frame yet, all paper */
+            int sw=erased ? 0 : (int)c->info.width, sh=erased ? 0 : (int)c->info.height;
+            for (int y=b.y;y<b.y+b.h;y++) {
+                uint32_t *dst=d->pixels+(size_t)y*d->width+b.x;
+                int row=y-content.y, from=b.x-content.x, keep=row<sh ? sw-from : 0;
+                if (keep<0) keep=0;
+                if (keep>b.w) keep=b.w;
+                if (keep) xrgb_row(dst,c->pixels+(size_t)row*c->info.width+(size_t)from,keep);
+                for (int x=keep;x<b.w;x++) dst[x]=paper;
+            }
+        }
+        return;
+    }
     if (c->pixels && content.w>0 && content.h>0 &&
         (content.w!=(int)c->info.width || content.h!=(int)c->info.height)) {
         if (desk_intersect(content,clip,&b)) {
@@ -2659,13 +2692,23 @@ static void scene_body(struct desktop *d, struct desk_box clip)
     for(int outline=0;outline<2;outline++) {
         if(outline ? !d->v3_outline_window : !d->geometry_outline)continue;
         struct desk_box b=outline ? d->v3_outline : d->geometry_preview;
-        struct desk_paint p=paint_of(d,clip);
-        for(int k=0;k<DESK_OUTLINE_W;k++) {
-            uint32_t ink=k==1 ? 0xffffffu : 0x101010u;
-            desk_paint_fill(&p,b.x+k,b.y+k,b.w-2*k,1,ink);
-            desk_paint_fill(&p,b.x+k,b.y+b.h-1-k,b.w-2*k,1,ink);
-            desk_paint_fill(&p,b.x+k,b.y+k,1,b.h-2*k,ink);
-            desk_paint_fill(&p,b.x+b.w-1-k,b.y+k,1,b.h-2*k,ink);
+        /* fx-w32resize: the moving frame inverts what is under it, as
+         * Windows draws it (Wine 10.0 dlls/win32u/defwnd.c draw_moving_frame:
+         * PatBlt PATINVERT with GRAY_BRUSH over a frame-wide band; four
+         * disjoint bands, so no pixel is inverted twice). The scene under it
+         * was composed in this same pass (scene_body), so the inversion is
+         * applied exactly once. */
+        if (b.w<=0 || b.h<=0) continue;
+        int t=DESK_OUTLINE_W<b.h ? DESK_OUTLINE_W : b.h, side=DESK_OUTLINE_W<b.w ? DESK_OUTLINE_W : b.w;
+        struct desk_box bands[4]={{b.x,b.y,b.w,t},{b.x,b.y+b.h-t,b.w,b.h>t ? t : 0},
+                                  {b.x,b.y+t,side,b.h-2*t},{b.x+b.w-side,b.y+t,b.w>side ? side : 0,b.h-2*t}};
+        for (unsigned k=0;k<4;k++) {
+            struct desk_box r;
+            if (bands[k].w<=0 || bands[k].h<=0 || !desk_intersect(bands[k],clip,&r)) continue;
+            for (int y=r.y;y<r.y+r.h;y++) {
+                uint32_t *row=d->pixels+(size_t)y*d->width+(size_t)r.x;
+                for (int x=0;x<r.w;x++) row[x]^=0x808080u;
+            }
         }
     }
     if (d->shell && desk_shell_start) {

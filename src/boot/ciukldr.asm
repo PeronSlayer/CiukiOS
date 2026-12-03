@@ -221,4 +221,15 @@ loader_segment_end:
 cv_targets equ 0
 ; Hardware-profile bytes occupy GS:8000..DFFF, after the converter index.
 hw_raw equ 0x8000
-loader_bss_end equ 0x1e000
+; fx-vbefull: a third segment after them holds the firmware's complete VBE
+; ModeInfoBlock of every display-table entry (CBI_DISPLAY_MAX * 256 bytes)
+; and the product revision string (64 bytes). boot_info is unchanged; the
+; kernel finds the capture by the loader extent (ciuki/vbe_firmware.h) and
+; checks every block against its table entry. video_select runs only on the
+; kernel path, never after dosboot_enter staged a DOS kernel at 40000h.
+VBE_CAPTURE_SEG equ (LOAD_BASE+0x1e000)>>4
+VBE_CAPTURE_REVISION equ CBI_DISPLAY_MAX*256
+loader_bss_end equ 0x1e000+CBI_DISPLAY_MAX*256+64
+%if LOAD_BASE+loader_bss_end > 0x80000
+%error VBE capture must stay inside the first 512 KiB of conventional memory
+%endif

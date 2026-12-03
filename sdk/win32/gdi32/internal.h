@@ -52,6 +52,7 @@ struct dc_state {
   COLORREF bk, text, dcbrush, dcpen;
   int bk_mode, rop2, stretch, fill, map, extra, palette_background;
   unsigned align;
+  DWORD layout;
   POINT window_org, viewport_org, brush_org, current;
   SIZE window_ext, viewport_ext;
   struct region clip;

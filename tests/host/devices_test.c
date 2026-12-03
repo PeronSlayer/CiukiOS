@@ -211,8 +211,25 @@ bool kmod_module_status(unsigned m, struct kmod_module_status *out)
 { if (m >= fake_header.module_count) return false; *out = fake_status[m]; return true; }
 uint32_t kmod_generation(void) { return fake_generation; }
 uint32_t kmod_request_completions(void) { return fake_completions; }
+
 const char *kmod_reason_name(enum kmod_reason r) { return r == KMOD_R_ASD_SKIPPED ? "asd_skipped" : r == KMOD_R_HASH ? "hash" : "other"; }
 #include "../../src/kernel/core/devices.c"
+static bool pccard_oom_visible;
+int pccard_kernel_query(struct ciuki_pccard_info *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!pccard_oom_visible) return 0;
+    out->socket_count = 1;
+    out->sockets[0].number = 1;
+    out->sockets[0].flags = CIUKI_PCCARD_PRESENT | CIUKI_PCCARD_CARDBUS;
+    out->sockets[0].function_count = 2;
+    struct ciuki_pccard_function *f = &out->sockets[0].functions[0];
+    f->flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_RESOURCE_FAILED;
+    f->manf_id = 0x10ec; f->card_id = 0x8139; f->func_id = 0x020000;
+    strcpy(f->product, "CardBus 10ec:8139");
+    out->sockets[0].functions[1].flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_CONFIGURED;
+    return 0;
+}
 
 static unsigned changes;
 static void change_generation(void)
@@ -364,6 +381,7 @@ static void fake_module(unsigned m, const char *file, unsigned class_id, unsigne
 }
 static void catalogue_cases(void)
 {
+    assert(catalog_class(CKM_ADDIN)==CIUKI_DEVICE_DISPLAY);
     /* Built-in rows of every class, with an empty manifest (no module rows). */
     fake_loader = false;
     memset(&catalogue_devices, 0, sizeof(catalogue_devices));
@@ -482,8 +500,46 @@ static void catalogue_cases(void)
     puts("PASS devices catalogue: built-in rows of every class, module rows with states, more than 16 drivers, truncation, size dispatch");
 }
 
+/* fx-kmod K2 (directive "Disable/driver override for every bus as Windows
+ * 98 does"): devices_control_target answers the control request from the
+ * live snapshot with the boot admission's own rule (profile_governed). */
+static void control_target_cases(void)
+{
+    unsigned bus = 99;
+    assert(!devices_control_target(0x71000, &bus) && bus == CIUKI_BUS_LEGACY);              /* LPT1 */
+    bus = 99; assert(!devices_control_target(0x72000, &bus) && bus == CIUKI_BUS_LEGACY);    /* the gameport */
+    bus = 99; assert(!devices_control_target(CIUKI_DEVICE_ACCELERATOR_ID, &bus) && bus == CIUKI_BUS_LOADER);
+    assert(!devices_control_target(0x30000, &bus));   /* the firmware display */
+    assert(!devices_control_target(0x30002, &bus));   /* the keyboard */
+    assert(devices_control_target(0x7fffe, &bus) == -ENODEV);   /* listed on no bus */
+    /* every listed record: governed exactly when the boot admission governs it */
+    devices_snapshot(&snapshot);
+    unsigned governed = 0;
+    for (unsigned i = 0; i < snapshot.count; i++) {
+        const struct ciuki_device_record *d = &snapshot.devices[i];
+        int e = devices_control_target(d->id, &bus);
+        bool first = true;   /* a duplicated id answers for its first record, as the search does */
+        for (unsigned k = 0; k < i; k++) if (snapshot.devices[k].id == d->id) first = false;
+        if (!first) continue;
+        assert(e == 0 && bus == d->bus_type); governed++;
+    }
+    assert(governed >= 6);
+    struct devices_buffers *keep = devices_storage;
+    devices_storage = NULL;
+    assert(devices_control_target(0x71000, &bus) == -ENOMEM);
+    devices_storage = keep;
+    printf("PASS devices control target: %u records on every bus, boot-critical devices included, unknown ids -ENODEV\n", governed);
+}
 int main(void)
 {
+    pccard_oom_visible = true;
+    devices_snapshot(&snapshot);
+    const struct ciuki_device_record *failed_card = device(0x74010u);
+    assert(failed_card && failed_card->state == CIUKI_DEVICE_ABSENT && failed_card->class_id == CIUKI_DEVICE_NETWORK);
+    assert(failed_card->vendor == 0x10ec && failed_card->device == 0x8139 && !failed_card->driver[0] && !failed_card->resource_count);
+    assert(strstr(failed_card->reason, "not configured"));
+    for (unsigned i = 0; i < snapshot.count; i++) assert(snapshot.devices[i].id != 0x74011u);
+    pccard_oom_visible = false;
     struct devices_buffers *bootmap_backing=devices_storage;
     devices_storage=NULL;
     devices_snapshot(&snapshot);
@@ -780,6 +836,7 @@ int main(void)
     devices_snapshot(&snapshot); assert(device(0x71000)->state==CIUKI_DEVICE_QUARANTINED);
     puts("PASS devices LPT: separate extents, DMA, raw VM owner/generation, driver catalogue and quarantine");
     catalogue_cases();
+    control_target_cases();
     assert(!writes);
     puts("PASS devices: retained registry, PCI/64-bit BARs, NIC binding/readiness/quarantine/failure, quarantine, firmware leases, CPUID, zeroed marshalling and bounds");
     fflush(stdout);

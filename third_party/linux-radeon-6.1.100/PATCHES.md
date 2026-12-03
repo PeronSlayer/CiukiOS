@@ -224,3 +224,66 @@ No upstream byte changed; no new interposition. CiukiOS glue only
   platform's AGP seam) are CiukiOS code in `src/kernel/core/vmm.c` and
   `src/kernel/drivers/video/linuxdrm/`, no Linux file
   (gpu-platform-complete.md section 15, round 8 note).
+
+## Round 9 (2026-11-26)
+
+No upstream byte, source pin or link switch changed. The native owner now
+accepts upstream MC relocation, rebases its saved 2D pitch/offsets and
+updates radeon2d's base before the idle proof. Firmware scratch restoration
+at unload/firmware stop remains the existing path. The stolen VGA object
+and 30 s GEM wait remain upstream's. LOST calls the shared owner-quarantine
+API. The shared adapter opens a render minor for DRIVER_RENDER modules;
+the module records its progress callback in the per-owner step fields.
+USERPTR dispatch now reaches upstream argument validation/notifier refusal
+instead of returning the CiukiOS EOPNOTSUPP blanket refusal. Full USERPTR
+still needs the integration's user-memory hooks and the upstream
+radeon_mn unit; no dummy pinning/notifier success is supplied.
+
+The module's owner has a separate durable AGP bring-up attempt, raw marker
+key `agp-r300kms`, before the first bridge access. A previous unfinished
+attempt chooses agpmode -1 (3D retained), commits agp=0 while preserving
+other display3d settings, then clears the AGP record. Its overlapping D23
+load record is retired so that the AGP failure does not also disable 3D.
+An unavailable marker store chooses PCI GART. The boot setting now accepts
+agp=auto|0|1 (auto -> agpmode 0 for this family); legacy families retain
+their previous automatic policy. Successful/bounded bring-up ends the
+AGP attempt; LOST retains it. No change to the upstream AGP retry logic.
+
+
+## Round 10 (fx-r300, 2026-11-26)
+
+Added byte-exact stable radeon_mn.c (SHA-256 edfa78d1539050858fc249089b7e351e00200352b86cf7aca2ca7c437b8430be).
+Its original MIT/AMD notice is retained. The verified stable patch does not
+touch this base-archive file. CONFIG_MMU_NOTIFIER is enabled for every family
+unit; radeon_mn_register/unregister and invalidation are upstream's bodies.
+The GUP, VMA and SG adapters in port.c use the shared actual process pins,
+private-RAM checks and page/DMA services, replacing not-admitted traps.
+The former drm_prime_sg_to_dma_addr_array refusal is replaced by the shared
+layer's SG DMA page walk (no dma-buf FD-sharing claim).
+
+**Listed source patch:** radeon_kms/patches/0001-userptr-pin-error.patch
+(SHA-256 a5986e47657919d9cf9c6b3309d703a6aee5ca58d711af35588ea81c25dd3a4c), applied with
+--fuzz=0 to a generated radeon_ttm.c under build/external. The vendored file
+stays unchanged. It propagates radeon_ttm_tt_pin_userptr failure from
+backend_bind and changes release_sg to sg_free_table(ttm->sg), preserving
+the table object owned by populate/unpopulate. Regression evidence:
+non-anonymous ranges and pin failure previously returned a usable handle;
+now they fail without a pin/notifier leak. Both changes are required for a
+safe USERPTR path; they change no register programming or valid submission.
+
+**Build-level IRQ adaptation:** the family overlay maps request_irq to
+request_threaded_irq(NULL, original_handler, flags | IRQF_ONESHOT). The
+unchanged Radeon handler runs in thread context, serialized by the shared
+DRM reservation; the platform queues a real device worker and holds the
+shared level line until all queued members complete. Polled mode retains
+actual handler progress in thread context. No upstream IRQ byte changes.
+
+**Owner glue:** a separate eight-word snapshot and native-owner firmware
+callback restore BIOS scratch after LOST through a freshly validated
+register lease, after verified CP/bus-master stop. Failure retains resources
+and blocks firmware hand-back. It never re-admits the lost module's MMIO.
+
+The USERPTR patch also rejects page zero, an address above 32 bits or a
+range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
+GUP/notifier arguments. These cannot be CiukiOS process pages; the check
+prevents truncation into an unrelated valid range on the i686 target.

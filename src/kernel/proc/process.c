@@ -15,9 +15,10 @@
 
 extern void w32_process_cleanup(struct process *) __attribute__((weak));
 extern void w32_process_died(struct process *) __attribute__((weak));
+extern void w32_process_ended(struct process *) __attribute__((weak));
 extern void w32_thread_died(struct proc_thread *) __attribute__((weak));
 extern void w32_process_stopping(struct process *, uint32_t) __attribute__((weak));
-extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
+#include <ciuki/pollwait.h> /* fx-pollherd: net_poll_interrupt (weak) */
 extern void channel_fd_closed(struct process *, struct proc_object *) __attribute__((weak));
 extern int channel_process_prepare(struct process *) __attribute__((weak));
 extern void channel_process_publish(struct process *) __attribute__((weak));
@@ -97,6 +98,9 @@ int proc_prepare(struct process *parent, struct process **out)
     p->pid = next_pid++;
     p->ppid = parent->pid;
     p->pgid = parent->pgid;
+    /* fx-b2acc: the creation-time ancestry, kept when the creator ends. */
+    p->creators[0] = parent->pid;
+    for (unsigned i = 1; i < CIUKI_PROC_CREATORS; i++) p->creators[i] = parent->creators[i - 1];
     p->state = PROC_PREPARING;
     /* fx-threadprio: a child starts at a lowered parent's nice (Unix
      * inherits nice; CreateProcess inherits an idle parent class), never
@@ -249,6 +253,20 @@ int proc_update_holders(const char *path,char names[256])
     }
     return result;
 }
+/* fx-inuse (vfs_hooks.h): which process keeps this namespace node as its
+ * current directory; a refused folder move names it. Ended processes
+ * released theirs in close_resources. */
+struct process *proc_cwd_holder(const void *cwd)
+{
+    if(!cwd)return 0;
+    struct process *sup=proc_supervisor();
+    if(sup && sup->cwd==cwd)return sup;
+    for(unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=processes[i];
+        if(p && p->state!=PROC_ZOMBIE && p->cwd==cwd)return p;
+    }
+    return 0;
+}
 /* Single-owner observer kept for process/lifecycle harnesses. */
 int proc_update_holder(const char *path,char name[32])
 {
@@ -335,9 +353,10 @@ void proc_interrupt(struct proc_thread *t)
     uint32_t flags = irq_save();
     t->interrupted = true;
     ww_interrupt(&t->word_wait, -EINTR);
-    /* A native poll waiter tests the shared sequence inside kwait. Merely
-     * making it runnable would leave that predicate false on resumption. */
-    if (net_fd_changed) net_fd_changed(0, 0);
+    /* A native poll waiter tests its own table inside kwait. Merely making
+     * it runnable would leave that predicate false on resumption: trigger
+     * this thread's polls (fx-pollherd: only them, not every poller). */
+    if (net_poll_interrupt && t->task) net_poll_interrupt(t->process, t->task);
     if (t->task && t->task->state == T_BLOCKED) {
         t->task->wake_tick = 0;
         task_start(t->task);
@@ -378,7 +397,9 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     p->raw_exit = raw_code;
     p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
     security_process_stopping(p);
-    if (net_fd_changed) net_fd_changed(0, 0);
+    /* fx-pollherd: every poll of this process scans again and sees
+     * PROC_STOPPING (its revoked channels already told their peers). */
+    if (net_poll_interrupt) net_poll_interrupt(p, 0);
     if (play_runtime_stopping) play_runtime_stopping(p);
     stop_threads(p, raw_code);
     proc_notify();
@@ -437,7 +458,7 @@ void usb_force_process_exit(struct process *) __attribute__((weak));
 void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
-void voodoo_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12 */
+void display_addin_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12, fx-integfix6: ciuki/display_addin.h */
 void ndis_device_process_exit(struct process *) __attribute__((weak));  /* fx-ndis round 31: call 108 handles */
 static void close_resources(struct process *p)
 {
@@ -446,7 +467,7 @@ static void close_resources(struct process *p)
     if (display_present_process_exit) display_present_process_exit(p);
     /* fx-voodoo12: a 3D add-in board session ends with its process (exit or
      * crash): the pass-through relay goes back to the VGA, then shutdown. */
-    if (voodoo_process_exit) voodoo_process_exit(p);
+    if (display_addin_process_exit) display_addin_process_exit(p);
     if (channel_process_abort) channel_process_abort(p);
     if(w32_process_cleanup)w32_process_cleanup(p);
     while(p->update_images) { struct proc_update_image *im=p->update_images; p->update_images=im->next; kfree(im); }
@@ -511,6 +532,7 @@ void proc_discard(struct process *p)
     }
     close_resources(p);
     release_threads(p);
+    if (w32_process_ended) w32_process_ended(p); /* fx-vcachefix */
     processes[p->slot] = 0;
     security_process_release(p);
     kfree(p);
@@ -576,6 +598,10 @@ void proc_collect(void)
             }
             close_resources(p);
             release_threads(p);
+            /* fx-vcachefix: a Win32 waiter is released only now, when the
+             * process holds no handle, view, descriptor, current directory
+             * or address space (Microsoft ExitProcess, steps 6-8). */
+            if (w32_process_ended) w32_process_ended(p);
             /* Adopt both live children and zombies, before publishing exit. */
             for (unsigned j = 1; j < CIUKI_PROCESS_MAX; j++)
                 if (processes[j] && processes[j]->ppid == p->pid)

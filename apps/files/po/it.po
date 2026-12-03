@@ -911,7 +911,7 @@ msgstr "Impossibile aprire alcuni volumi NTFS"
 msgid "Cannot start the application:"
 msgstr "Impossibile avviare l'applicazione:"
 
-#: apps/files/app.c apps/files/zip_ui.inc
+#: apps/files/app.c apps/files/operations_ui.inc apps/files/zip_ui.inc
 msgid "Compressed (zipped) Folders"
 msgstr "Cartelle compresse"
 
@@ -3673,6 +3673,10 @@ msgid "Reconnect Network Drive"
 msgstr "Riconnetti unità di rete"
 
 #: apps/files/network_ui.inc
+msgid "Type the share or account password. Select Save to use it next time."
+msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."
+
+#: apps/files/network_ui.inc
 msgid "Password"
 msgstr "Password"
 
@@ -4634,6 +4638,29 @@ msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: 
 msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
+msgid "Extracting..."
+msgstr "Estrazione in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "Time remaining: calculating..."
+msgstr "Tempo rimanente: calcolo in corso..."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Time remaining: about %llu min %02llu s"
+msgstr "Tempo rimanente: circa %llu min %02llu s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Time remaining: about %llu s"
+msgstr "Tempo rimanente: circa %llu s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Extracting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFiles: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Estrazione: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %u di %u   Tempo trascorso: %llu s\n%s"
+
+#: apps/files/transfer_ui.h
 msgid "A file or folder with the name you specified already exists.\nSpecify a different name."
 msgstr "Esiste già un file o una cartella con il nome specificato.\nSpecificare un nome diverso."
 
@@ -4855,8 +4882,16 @@ msgid "The ZIP uses an unsupported compression method."
 msgstr "Il file ZIP usa un metodo di compressione non supportato."
 
 #: apps/files/zip_ui.inc
-msgid "The ZIP exceeds the supported size or expansion limits."
-msgstr "Il file ZIP supera i limiti di dimensione o espansione supportati."
+msgid "There is not enough memory to open or extract the compressed folder."
+msgstr "Memoria insufficiente per aprire o estrarre la cartella compressa."
+
+#: apps/files/zip_ui.inc
+msgid "There is not enough disk space to extract the compressed folder."
+msgstr "Spazio su disco insufficiente per estrarre la cartella compressa."
+
+#: apps/files/zip_ui.inc
+msgid "The destination file system cannot store this file size."
+msgstr "Il file system di destinazione non supporta file di queste dimensioni."
 
 #: apps/files/zip_ui.inc
 msgid "The compressed (zipped) folder is invalid or corrupted."
@@ -4875,9 +4910,8 @@ msgid "Select a new destination folder for the extracted files:"
 msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 
 #: apps/files/zip_ui.inc
-msgid "Extracting files..."
-msgstr "Estrazione dei file in corso..."
-
-#: apps/files/network_ui.inc
-msgid "Type the share or account password. Select Save to use it next time."
-msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."
+#, c-format
+msgid "Cancelled; %u item(s) extracted"
+msgid_plural "Cancelled; %u item(s) extracted"
+msgstr[0] "Annullato; estratto %u elemento"
+msgstr[1] "Annullato; estratti %u elementi"

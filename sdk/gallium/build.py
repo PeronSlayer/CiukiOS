@@ -150,7 +150,7 @@ LIBRARY_FORCED_INCLUDES = {'libsvgadrm': ['-include', str(HERE / 'drm_platform.h
 # shared personality (libdrm.c).
 LIBDRM_NOUVEAU = {
     'sources': ['nouveau/nouveau.c', 'nouveau/pushbuf.c', 'nouveau/bufctx.c', 'nouveau/abi16.c'],
-    'includes': [LIBDRM_NV, LIBDRM_NV / 'include/drm', ROOT / 'third_party/libdrm-headers'],
+    'includes': [LIBDRM_NV, LIBDRM_NV / 'include/drm'],
     'defines': ['-D_GNU_SOURCE=1', '-DHAVE_VISIBILITY=1', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
                 '-DHAVE_LIB_ATOMIC_OPS=0', '-DHAVE_SYS_SYSCTL_H=0', '-DHAVE_SYS_SELECT_H=1',
                 '-DHAVE_ALLOCA_H=1', '-DMAJOR_IN_SYSMACROS=1', '-DHAVE_OPEN_MEMSTREAM=1', '-DUDEV=0',
@@ -297,14 +297,14 @@ def generate(folder, m=None):
 # libdrm_nouveau (pkg-config Cflags -I.../libdrm/nouveau); the pinned
 # libdrm 2.4.110 tree stands for it, with its include/drm directory for
 # nouveau_drm.h (installed beside drm.h upstream, include/drm/meson.build).
-SYSTEM_INCLUDES = {'/usr/include/libdrm': ROOT / 'third_party/libdrm-headers',
+SYSTEM_INCLUDES = {'/usr/include/libdrm': (LIBDRM / 'include/drm', LIBDRM),
                    '/usr/include/libdrm/nouveau': (LIBDRM_NV / 'nouveau', LIBDRM_NV / 'include/drm')}
 # The lane libraries compiled against the oracle host's libdrm_radeon
 # development files (/usr/include/libdrm: radeon_drm.h, radeon_surface.h,
 # drm.h, drm_mode.h; /usr/include/xf86drm.h from the default path). Here they
 # read the pinned libdrm 2.4.110 copies instead (gpu-platform-complete.md 7.4:
 # the cached 2.4.110 release is the libdrm pin), in libdrm's own layout. The
-# core units keep SYSTEM_INCLUDES unchanged.
+# core units also use the same 2.4.110 tree (Round 10).
 LANE_SYSTEM_INCLUDES = {'/usr/include/libdrm': [LIBDRM / 'radeon', LIBDRM / 'include/drm', LIBDRM]}
 LANE_SYSTEM_LIBRARIES = ('libr300', 'libradeonwinsys')
 # fx-i915 (gen3): libi915drm compiled against the oracle host's libdrm_intel
@@ -643,7 +643,7 @@ def glue_command(folder, source, sanitize=False, m=None):
         flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE
     # Upstream directories are system headers for the glue: -Wextra applies
     # to CiukiOS code, not to upstream inline helpers.
-    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'third_party/libdrm-headers'),
+    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(LIBDRM / 'include/drm'), '-I', str(LIBDRM),
                 '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for d in _includes(ref, gen) for a in ('-isystem', d)]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
@@ -657,7 +657,7 @@ def glue_command(folder, source, sanitize=False, m=None):
     # intel_bufmgr.h, and the libpciaccess declarations it answers.
     includes += ['-isystem', str(LIBDRM_INTEL_TREE / 'intel'), '-I', str(HERE / 'compat/i915')]
     # fx-nv30: the libdrm headers the personality and the nv30 family use.
-    includes += [a for d in (ROOT / 'third_party/libdrm-headers', LIBDRM_NV / 'nouveau', LIBDRM_NV / 'include/drm')
+    includes += [a for d in (LIBDRM_NV / 'nouveau',)
                  for a in ('-isystem', str(d))]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + '.o')
     cmd = ['clang', *flags, *m['host_profile']['defines'], *HOST_C_EXTRA, *includes,
@@ -760,7 +760,7 @@ def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
         flags.append('-Wno-macro-redefined')
     # Upstream directories (system headers for the glue) come before the
     # profile's C library: Mesa's include/GL/gl.h, not the SDK sysroot's.
-    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'third_party/libdrm-headers'),
+    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(LIBDRM / 'include/drm'), '-I', str(LIBDRM),
                 '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]

@@ -27,6 +27,7 @@
 #pragma weak audio_midi_active
 extern void net_input_changed(void) __attribute__((weak));
 #include "sound_events.h"
+#include "midi_input.inc"
 static struct sound_events sounds;
 static unsigned sentry_effect;
 unsigned audio_sentry_effect(void) { return sentry_effect; }
@@ -937,6 +938,11 @@ bool audio_refill_reader(struct process *p,uint32_t bytes)
 }
 void audio_device_close(struct file_description *d)
 {
+    if(d->node && d->node->kind==PX_MIXER) {
+        kmutex_lock(&audio_lock.control);
+        for(unsigned i=0;i<3;i++)midi_input_close(midi_input_device(i),d);
+        kmutex_unlock(&audio_lock.control);
+    }
     /* Every description closes through here: only a mixer handle can be the
      * synth renderer. Its departure restores FM for every MIDI client. */
     if (midi_service_detach && d->node && d->node->kind==PX_MIXER) {
@@ -1076,6 +1082,7 @@ static uint32_t record_size(uint32_t op)
     case AUDIO_NOTIFY_SOUND: case MIXER_GET_SOUND: case MIXER_REPORT_SOUND: return sizeof(struct ciuki_sound_event);
     case MIXER_SET_SENTRY: return sizeof(struct ciuki_sentry_policy);
     case AUDIO_MIDI_WRITE: return sizeof(struct ciuki_midi_data);
+    case MIXER_MIDI_INPUT: return sizeof(struct ciuki_midi_input);
     case MIXER_SYNTH_CONTROL: return sizeof(struct ciuki_synth_batch);
     case MIXER_SET_MIDI_MAP: case MIXER_GET_MIDI_MAP: return sizeof(struct ciuki_midi_map);
     case AUDIO_CAPTURE_SELECT: case AUDIO_PLAYBACK_SELECT: case AUDIO_MIDI_SELECT: return sizeof(struct ciuki_audio_endpoint);
@@ -1115,6 +1122,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     if (op==AUDIO_NOTIFY_SOUND || op==MIXER_REPORT_SOUND) reserved=size/4-1;
     if (op==MIXER_ENUM_ENDPOINT) reserved=4; /* role/index in, rest zero */
     if (op==MIXER_SYNTH_CONTROL) reserved=size/4-1;
+    if (op==MIXER_MIDI_INPUT) reserved=4;
     for (unsigned i = reserved; !err && i < size / 4; i++) if (record[i]) err = -EINVAL;
     if (!err) { err = ua_pin(p->memory, &o->pin, address, size, true); o->pinned = !err; }
     struct audio_stream *s = d->audio;
@@ -1130,6 +1138,10 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     if (!err && capture_op && (d->flags&O_ACCMODE)!=O_RDONLY) err=-EACCES;
     if (!err && s && !observation && stream_error(s)) err = -EIO;
     if (!err) switch (op) {
+    case MIXER_MIDI_INPUT:
+        kmutex_lock(&audio_lock.control);
+        err=midi_input_control(d,(struct ciuki_midi_input *)record);
+        kmutex_unlock(&audio_lock.control);break;
     case MIXER_SET_MIDI_MAP: case MIXER_GET_MIDI_MAP:
         if(!midi_mapper_control){err=-EOPNOTSUPP;break;}
         kmutex_lock(&audio_lock.service);

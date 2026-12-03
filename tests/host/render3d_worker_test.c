@@ -25,6 +25,13 @@ static void irq_restore(uint32_t f) {
 #else
 #include "../../src/kernel/core/render3d_transport.c"
 #endif
+/* fx-kmod K2: w32_render3d_unbind (core/render3d_transport.c) logs a retained
+ * service through klog, a strong reference even where the linker drops the
+ * call; render3d.c's own klog is weak. A harness that captures the line
+ * (kmod_unbind_render3d_test.c) defines RENDER3D_WORKER_OWN_KLOG and its own. */
+#ifndef RENDER3D_WORKER_OWN_KLOG
+void klog(const char *fmt, ...) { (void)fmt; }
+#endif
 volatile uint64_t g_ticks;
 static unsigned allocations, allocation_calls, dispatches, sleep_count;
 static uint32_t physical_bytes, physical_peak;
@@ -336,7 +343,22 @@ static void budget(void) {
     pinned->references=0; service->quarantined=false;
     assert(!render3d_close(service) && physical_bytes==base);
 }
+static int reservation_try_step(void *arg)
+{ assert(service_holder==g_current); (*(unsigned *)arg)++;return 23; }
+static void reservation_try_tests(void)
+{
+    struct task other_holder={0};
+    unsigned calls=0, waited=service_waits;
+    service_holder=&other_holder;service_waiters.owner=&other_holder;
+    assert(w32_render3d_try_locked(reservation_try_step,&calls)==-EBUSY && !calls && service_waits==waited);
+    service_holder=0;service_waiters.owner=0;
+    assert(w32_render3d_try_locked(reservation_try_step,&calls)==23 && calls==1 && !service_holder);
+    service_enter();
+    assert(w32_render3d_try_locked(reservation_try_step,&calls)==23 && calls==2 && service_holder==g_current);
+    service_leave();
+}
 int main(int argc,char **argv) {
+    reservation_try_tests();
     struct ciuki_w32_render3d_args a=query();
     assert(!w32_render3d_call(&thread,&a) && !a.error && a.result && dispatches==1);
     struct ciuki_r3d_caps c;memcpy(&c,user_memory,sizeof(c));

@@ -57,7 +57,9 @@ def replay_net(folder):
             ('e1_interrupt', 'e1000', 50), ('rh_interrupt', 'rhine', 50),
             ('xl_interrupt', '3c90x', 50), ('tu_interrupt', 'tulip', 50),
             ('nf_interrupt', 'forcedeth', 50)], ['model_read', 'model_write', 'nf_model_read', 'nf_model_write'],
-           ['src/kernel/lib/fmt.c'], text=f'''#include "{HOST / 'net/net_test.c'}"
+           # fx-netsis900: net_test.c's main takes argc/argv (--sis900, --forcedeth,
+           # --r8169 select one driver); no argument runs every case.
+           ['src/kernel/lib/fmt.c'], argc=True, text=f'''#include "{HOST / 'net/net_test.c'}"
 /* sec-k04: net_dev.c's Setup query asks the credential predicates. This IRQ
  * replay issues no device control and links no credentials: fail closed. */
 bool security_process_live(const struct process *p) {{ (void)p;return false; }}
@@ -179,8 +181,11 @@ void biosvm_input_snapshot(struct biosvm_input_diag *d) { memset(d,0,sizeof(*d))
         replay(folder, 'ata', 'ata_test.c', [('ata_channel_irq', 'ATA-status-capture', 100), ('ata_dma_irq', 'ATA-DMA-stop-ack', 100)],
                ['fake_in8', 'fake_out8'],
                [*(f'src/kernel/fs/{n}.c' for n in ata_fs), 'src/kernel/core/bootlog.c', 'src/kernel/probes/fat_probes.c', 'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c',
-                'tests/host/entropy/unavailable_stub.c'],
-               ['-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread'], argc=True)  # f1-108: main(argc,argv); no argument runs every case
+                'tests/host/entropy/unavailable_stub.c',
+                # The pinned upstream AMD/NVIDIA timing oracle ata_amd_test.inc compares
+                # with, linked as host_kernel_tests.sh and ata_chipset_run.sh link it.
+                'tests/host/ata_amd_oracle.c'],
+               ['-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(HOST / 'ata_amd_linux')], argc=True)  # f1-108: main(argc,argv); no argument runs every case
         # Same production units as tests/host/usb/run.sh (EHCI, HID parser/input).
         usb_sources = ['usb_core', 'ehci', 'uhci', 'usb_interrupt', 'ohci', 'usb_hub', 'usb_hid', 'hid_report',
                        'hid_input', 'usb_storage']
@@ -193,6 +198,12 @@ void biosvm_input_snapshot(struct biosvm_input_diag *d) { memset(d,0,sizeof(*d))
         fs_sources = ['fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660']
         audio_source=(HOST / 'audio/audio_test.c').read_text().replace('test_service_budget();', '')
         audio_source=re.sub(r'(#include \")([^\"]+)(\")', lambda m:m[1]+str((HOST / 'audio' / m[2]).resolve())+m[3],audio_source)
+        # The production audio drivers and fixture seams audio_test.c links, as
+        # tests/host/audio/run.sh links them (with the AC97 oracle include).
+        audio_objects_dir, audio_objects_list = folder / 'audio-objects', folder / 'audio-objects.txt'
+        subprocess.run(['bash', str(HOST / 'audio/run.sh'), '--objects', str(audio_objects_dir), str(audio_objects_list),
+                        '-O1', '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined'],
+                       check=True, env=ENV, stdout=subprocess.DEVNULL)
         replay(folder, 'audio', None,
                [('ac97_irq', 'AC97-period', 100), ('backend_irq', 'ES137x-SB16-period', 100)],
                ['mock_read', 'mock_write'],
@@ -200,10 +211,12 @@ void biosvm_input_snapshot(struct biosvm_input_diag *d) { memset(d,0,sizeof(*d))
                 'src/kernel/audio/registry_master.c', 'src/kernel/audio/midi.c',
                 'src/kernel/audio/opl3.c', 'src/kernel/lib/sha256.c',  # f1-119 DS-1 microcode check
                 *(f'src/kernel/fs/{n}.c' for n in fs_sources),
-                'tests/host/fs/fake.c', 'src/kernel/probes/f2_probes_files.c'],
+                'tests/host/fs/fake.c', 'src/kernel/probes/f2_probes_files.c',
+                *audio_objects_list.read_text().split()],
                # audio_test.c observes source-read admission through the wrap
                # that tests/host/audio/run.sh also links (f1-87 amendment 2).
                ['-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/fs'),
+                '-I', str(audio_objects_dir),
                 '-Wl,--wrap=fs_lock_acquired'],
                [OUT / 'fs/fat32.img', OUT / 'fs/fat16.img'], argc=True,
                text='#undef main\n#define CIUKI_AUDIO_FIXTURE_MAIN irq_fixture_main\n'+audio_source)

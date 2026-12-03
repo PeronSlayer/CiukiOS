@@ -100,7 +100,7 @@ static void np_configuration(struct cp_app *a)
 static int np_client_accept(struct du_ui *ui,int button,void *ctx)
 {
     if(button==1)return 0;struct cp_app *a=ctx;const char *domain=ui->dialog.items[6].text;
-    unsigned flags=(ui->dialog.items[4].value ? CIUKI_NETWORK_LOGON_DOMAIN : 0)|(ui->dialog.items[9].value ? CIUKI_NETWORK_LOGON_RESTORE : 0);
+    unsigned flags=(a->np_record.logon_flags&(CIUKI_NETWORK_LOGON_REQUIRE|CIUKI_NETWORK_LOGON_SYNC))|(ui->dialog.items[4].value ? CIUKI_NETWORK_LOGON_DOMAIN : 0)|(ui->dialog.items[9].value ? CIUKI_NETWORK_LOGON_RESTORE : 0);
     size_t n=strlen(domain);int bad=n>15 || ((flags&CIUKI_NETWORK_LOGON_DOMAIN) && !n);
     for(size_t i=0;i<n;i++)if((unsigned char)domain[i]<=' ' || strchr("\\/:*?\"<>|,;=+[]",domain[i]))bad=1;
     if(bad) return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Type a Windows NT domain of 1 to 15 characters without spaces."));

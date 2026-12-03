@@ -52,6 +52,11 @@ int ata_buffers_reserve(void)
     return ata_storage ? 0 : -ENOMEM;
 }
 static int ata_emergency_write(struct blkdev *,uint64_t,const void *);
+static void eh_init_device(struct ata_device *, const uint8_t[512]); /* fx-ataerr, ata_eh_sff.inc */
+/* fx-ataerr round 2: the packet path runs under the same EH (ata_eh_sff.inc). */
+static void eh_begin(struct ata_channel *, bool io, bool flush);
+static bool eh_session(struct ata_device *, bool write);
+static int eh_retry_budget(struct ata_device *, unsigned *retries, bool retry, uint8_t command, unsigned allowed);
 static bool initialized;
 static int command_data(struct ata_device *, uint64_t, uint32_t, uint8_t *, bool);
 static const char *const owners[ATA_CHANNELS] = { "ata0", "ata1", "ata2", "ata3", "ata4", "ata5", "ata6", "ata7" };
@@ -221,6 +226,7 @@ static int pace(struct ata_channel *c)
     return c->ops->delay_us(c->port_ctx, 1);
 }
 
+static void channel_init(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx);
 int ata_channel_setup(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx)
 {
     if (!c || index >= ATA_CHANNELS || !ops || !ops->in8 || !ops->out8 || !ops->in16 ||
@@ -228,6 +234,11 @@ int ata_channel_setup(struct ata_channel *c, unsigned index, const struct ata_po
         return -FS_EINVAL;
     for(unsigned i=0;i<ATA_CHANNELS;i++)
         if(c==&channels[i] && (c->native || c->discovered || c->stopped)) return -FS_EQUARANTINED;
+    channel_init(c, index, ops, ctx);
+    return 0;
+}
+static void channel_init(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx)
+{
     if(!addin_mutex_ready) {kmutex_init(&addin_mutex);addin_mutex_ready=true;}
     memset(c, 0, sizeof(*c));
     c->ops = ops;
@@ -255,7 +266,6 @@ int ata_channel_setup(struct ata_channel *c, unsigned index, const struct ata_po
         c->devices[i].block.sector_size = BLKDEV_SECTOR_SIZE;
         c->devices[i].block.queue = &c->requests;
     }
-    return 0;
 }
 
 void ata_channel_irq(struct ata_channel *c)
@@ -293,6 +303,69 @@ static bool ata_pci_interrupt(unsigned irq, const char *owner)
 }
 
 static int failure(struct ata_device *d, uint64_t start, uint8_t status);
+static int contain(struct ata_device *d, uint64_t start, uint8_t status, const char *cause);
+/* fx-ataerr: libata's EH (ata_eh.h) owns a failed command while c->eh_mode
+ * is set, for the causes it classifies per request (libata-eh.c
+ * ata_eh_link_autopsy): a timeout (also the f1-92 missing BM Interrupt
+ * grace), a device error (ERR/DF, ata_eh_analyze_tf decides), a bus-master
+ * error (AC_ERR_HOST_BUS, ata_bmdma_port_intr), a DMA set-up that never
+ * issued (AC_ERR_SYSTEM, ata_qc_issue sys_err) and any other protocol end
+ * (AC_ERR_HSM, ata_sff_hsm_move). Quiesce/power fences, the hardware
+ * check's cut-off and explicit controller faults keep the containment. */
+static bool eh_owns(struct ata_channel *c, const char *cause, uint32_t *mask)
+{
+    if (!c->eh_mode || c->stopped || c->quiescing || !cause) return false;
+    static const struct { const char *cause; uint32_t mask; } map[] = {
+        { "timeout", ATA_AC_TIMEOUT }, { "bm_no_interrupt", ATA_AC_TIMEOUT },
+        { "device_error", 0 }, { "bm_error", ATA_AC_HOST_BUS }, { "dma_prepare", ATA_AC_SYSTEM },
+        { "no_device", ATA_AC_HSM }, { "dma_not_started", ATA_AC_HSM }, { "bm_active", ATA_AC_HSM },
+        { "protocol", ATA_AC_HSM },
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(map); i++)
+        if (!strncmp(cause, map[i].cause, 32)) { *mask = map[i].mask; return true; }
+    return false;
+}
+/* libata-core.c ata_tf_read_block of the result taskfile (libata-sff.c
+ * ata_sff_tf_read: HOB through Device Control for LBA48, written directly so
+ * the VIA Device/Head rewrite of device_control cannot clear HOB). After a
+ * failed READ/WRITE/FLUSH the LBA registers name the first sector in error
+ * (ATA/ATAPI-6 T13/1410D r3a "Error outputs": 8.12.6 FLUSH CACHE, 8.25.6 READ
+ * DMA, 8.34.6 READ SECTOR(S), 8.55.6 WRITE DMA, 8.62.6 WRITE SECTOR(S); the
+ * EXT forms read LBA 47:24 with HOB set). */
+static uint64_t eh_result_lba(struct ata_device *d)
+{
+    struct ata_channel *c = d->channel;
+    uint64_t lba = reg_read(c, 3) | (uint64_t)reg_read(c, 4) << 8 | (uint64_t)reg_read(c, 5) << 16;
+    if (d->lba48) {
+        c->ops->out8(c->port_ctx, c->control, (uint8_t)(c->control_shadow | 0x80));
+        lba |= (uint64_t)reg_read(c, 3) << 24 | (uint64_t)reg_read(c, 4) << 32 | (uint64_t)reg_read(c, 5) << 40;
+        c->ops->out8(c->port_ctx, c->control, c->control_shadow);
+    } else lba |= (uint64_t)(reg_read(c, 6) & 15) << 24;
+    return lba;
+}
+/* Record the failed command as libata's completion leaves it for EH (err_mask
+ * and the result taskfile) and freeze the port (libata-sff.c ata_sff_freeze:
+ * nIEN, then a Status read retires a pending INTRQ). A timeout or HSM
+ * violation freezes; the first failure of a command is the one analysed. */
+static int eh_record(struct ata_device *d, uint32_t mask, uint8_t status, const char *cause)
+{
+    struct ata_channel *c = d->channel;
+    struct ata_eh_qc *qc = &c->eh_qc;
+    bool valid = status != 0xff && !(status & ATA_BSY);
+    d->error = valid ? reg_read(c, 1) : 0;
+    d->status = status;
+    if (!c->eh_failed) {
+        c->eh_failed = true; c->eh_dev = d; c->eh_cause = cause;
+        qc->err_mask |= mask; qc->status = status; qc->error = d->error;
+        qc->frozen = (mask & (ATA_AC_TIMEOUT | ATA_AC_HSM)) != 0;
+        qc->lba_valid = valid && (status & (ATA_ERR | ATA_DF)) && !d->atapi;
+        qc->lba = qc->lba_valid ? eh_result_lba(d) : 0;
+    }
+    d->eh_stale = true;
+    device_control(c, c->control_shadow | ATA_NIEN);
+    (void)reg_read(c, 7);
+    return -FS_EIO;
+}
 static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
 {
     struct ata_channel *c = d->channel;
@@ -302,6 +375,19 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
     bool idle = ata_dma_stop(c);
     if (!idle) ata_dma_revoke(c);
     c->dma.armed = false;
+    uint32_t mask;
+    if (idle && !d->dma_configuring && eh_owns(c, cause, &mask)) {
+        /* libata-sff.c ata_bmdma_error_handler: the engine is stopped first;
+         * "BMDMA controllers indicate host bus error by setting DMA_ERR bit
+         * and timing out": such a timeout is a host bus error, not frozen. */
+        if ((mask & ATA_AC_TIMEOUT) && (bm & ATA_BM_ERROR)) mask = ATA_AC_HOST_BUS;
+        d->dma_errors++;
+        d->elapsed_ms = now(c) - start;
+        if (record_due(d->dma_errors > UINT32_MAX ? UINT32_MAX : (uint32_t)d->dma_errors))
+            klog("[ata%u] dma error unit=%u mode=udma%u generation=%u command=%02x issued=%u bm=%02x status=%02x elapsed_ms=%llu cause=%s count=%llu",
+                 c->index, d->unit, d->udma_mode, d->generation, d->command, d->issued, bm, status, d->elapsed_ms, cause, d->dma_errors);
+        return eh_record(d, mask, status, cause);
+    }
     d->dma_enabled = false; d->dma_quarantined = true; d->dma_configuring = false;
     d->dma_errors++;
     d->status = status; d->error = reg_read(c, 1); d->elapsed_ms = now(c) - start;
@@ -319,15 +405,32 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
      * proven idle, ata_transfer repeats the same request once through PIO
      * (f1-92) before any error reaches the volume. Busy/DRQ/DF or missing
      * devices retain the old whole-channel quarantine and pinned memory. */
-    if (!fallback) { c->fault_cause = cause; return failure(d, start, ending); }
+    if (!fallback) return contain(d, start, ending, cause);
     return -FS_EIO;
 }
 static int failure(struct ata_device *d, uint64_t start, uint8_t status)
 {
     struct ata_channel *c = d->channel;
     if (c->dma.armed || d->dma_configuring) return dma_failure(d, start, status);
-    const char *cause = c->fault_cause ? c->fault_cause : fault_cause(d, status, 0, false);
+    const char *explicit = c->fault_cause;
+    const char *cause = explicit ? explicit : fault_cause(d, status, 0, false);
     c->fault_cause = 0;
+    uint32_t mask;
+    if (!explicit && eh_owns(c, cause, &mask)) {
+        d->elapsed_ms = now(c) - start;
+        return eh_record(d, mask, status, cause);
+    }
+    return contain(d, start, status, cause);
+}
+/* The channel containment: what libata's EH gives up on (a reset that never
+ * succeeds, ata_eh_recover "reset failed, giving up"), a bus master that
+ * cannot be proven stopped, and every failure outside EH (discovery, power
+ * and controller programming), as before fx-ataerr. */
+static int contain(struct ata_device *d, uint64_t start, uint8_t status, const char *cause)
+{
+    struct ata_channel *c = d->channel;
+    c->fault_cause = 0;
+    c->eh_mode = false;
     d->status = status;
     d->error = reg_read(c, 1);       /* diagnostic only while BSY is set */
     d->elapsed_ms = now(c) - start;
@@ -506,8 +609,10 @@ static int select_device(struct ata_device *d, uint64_t start, uint64_t deadline
     if (pace(c))
         return failure(d, start, alternate(c));
     /* ERR from a completed failed DMA command persists until the next
-     * command. It is not the next PIO command's ending status. */
-    if (d->dma_quarantined) {
+     * command. It is not the next PIO command's ending status. fx-ataerr:
+     * the same after any failed command (libata ata_dev_select waits only
+     * for BSY and DRQ before the next command). */
+    if (d->dma_quarantined || d->eh_stale) {
         uint8_t s = alternate(c);
         if ((s & ATA_DRDY) && !(s & (ATA_BSY | ATA_DRQ | ATA_DF)) && s != 0xff) return 0;
     }
@@ -534,6 +639,7 @@ static int issue(struct ata_device *d, uint8_t command, uint64_t start, uint32_t
     *sequence = c->irq_sequence;
     d->command = command;
     d->issued = true;
+    d->eh_stale = false;
     d->commands++;
     c->commands++;
     reg_write(c, 7, command);
@@ -594,7 +700,9 @@ static int packet_select(struct ata_device *d, uint64_t start, uint64_t deadline
 static void media_changed(struct ata_device *d, enum atapi_media state)
 {
     if (d->block.media_generation == UINT32_MAX) {
-        failure(d, now(d->channel), alternate(d->channel));
+        /* Generations are never recycled: the unit is retired (not an EH
+         * case, so contained even inside an EH-owned command). */
+        (void)contain(d, now(d->channel), alternate(d->channel), "media_generation");
         return;
     }
     ++d->block.media_generation;
@@ -869,10 +977,16 @@ static int packet_transfer(struct ata_device *d, const uint8_t *p, unsigned leng
     }
     return e;
 }
+/* good (NULL for a passthrough packet): for the block layer's READ(10) that
+ * ended in CHECK CONDITION, the blocks before the failing one now in buf
+ * (fx-ataerr round 2, sr_done). */
 static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned length,
-                          void *buf, uint32_t cap, uint32_t *done, uint32_t deadline)
+                          void *buf, uint32_t cap, uint32_t *done, uint32_t deadline, uint32_t *good)
 {
     uint64_t start=now(d->channel), elapsed=0;
+    uint32_t moved=0;
+    bool dma=packet_uses_dma(d, p, cap);
+    if (good) *good=0;
     /* fx-hlautorun: the other spin-up behaviour. A drive that answers a
      * medium access during spin-up with CHECK CONDITION, NOT READY, 04/01
      * "logical unit is in process of becoming ready" (instead of holding
@@ -895,6 +1009,7 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
                      d->channel->index, d->unit, p[0], becoming, (unsigned long long)(now(d->channel)-start), e);
             return e;
         }
+        moved=*done;
         *done=0;
         elapsed=now(d->channel)-start;
         if (elapsed>=deadline) return failure(d,start,d->status);
@@ -915,6 +1030,30 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
     if (becoming)
         klog("[optical] media channel=%u unit=%u stage=becoming-ready opcode=%02x retries=%u elapsed_ms=%llu result=%d",
              d->channel->index, d->unit, p[0], becoming, (unsigned long long)elapsed, -FS_EIO);
+    /* fx-ataerr round 2: drivers/scsi/sr.c sr_done, the partial success of
+     * a READ(10) that ended in MEDIUM ERROR, VOLUME OVERFLOW or ILLEGAL
+     * REQUEST: the blocks before the information field's block complete.
+     * PIO data is in buf already (no more than the phases moved); a bounced
+     * DMA transfer's prefix is copied from the channel bounce, which the PIO
+     * REQUEST SENSE did not touch. A failing block within 75 blocks of the
+     * end trims the capacity, as sr does for the run-out area. sr_done is
+     * the completion of sr's own block requests only (good != NULL, the
+     * block layer's READ(10)); a passthrough packet gets neither. */
+    if (good && p[0] == 0x28 && length >= 9 && n >= 7) {
+        uint32_t lba = (uint32_t)p[2] << 24 | (uint32_t)p[3] << 16 | (uint32_t)p[4] << 8 | p[5];
+        uint32_t blocks = (uint32_t)p[7] << 8 | p[8], error_block;
+        bool trim;
+        uint32_t ok = ata_eh_sr_good_blocks(sense, n, lba, blocks, d->block.capacity, &trim, &error_block);
+        if (!dma && ok > moved / 2048) ok = moved / 2048;
+        struct ata_channel *c = d->channel;
+        if (ok && dma && c->dma.bounced) memcpy(buf, c->dma.bounce, (size_t)ok * 2048);
+        if (good) *good = ok;
+        if (trim) {
+            klog("[optical] media channel=%u unit=%u stage=capacity-trim sectors=%llu error_lba=%u generation=%u",
+                 c->index, d->unit, (unsigned long long)d->block.capacity, error_block, d->block.media_generation);
+            d->block.capacity = error_block;
+        }
+    }
     bool new_sense = d->sense_key != (sense[2] & 15) || d->asc != sense[12] || d->ascq != sense[13];
     d->sense_key = sense[2] & 15; d->asc = sense[12]; d->ascq = sense[13];
     if (d->sense_key == 6) media_changed(d, ATAPI_CHANGED);
@@ -947,8 +1086,37 @@ uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
     default: return ATAPI_COMMAND_MS;
     }
 }
+/* fx-ataerr round 2: a packet command under libata EH, as ata_scsi_translate
+ * queues every ATAPI qc: a timeout, HSM violation or bus-master error
+ * freezes the port and goes through reset, revalidation and
+ * atapi_eh_clear_ua (ata_eh_sff.inc) instead of the channel containment;
+ * CHECK CONDITION stays per request (packet_checked fetches the sense under
+ * the same owner, as atapi_eh_request_sense makes it SENSE_VALID). The
+ * retry budget is the SCSI midlayer's: a block-layer READ(10) gets sr's
+ * cmd->allowed (MAX_RETRIES) unless it is a read-ahead; every other packet
+ * is a passthrough request (sr_ioctl/cdrom generic packets, sr_check_events'
+ * TEST UNIT READY) that scsi_noretry_cmd never retries. */
+static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
+                     uint32_t *done, uint32_t deadline, unsigned allowed, uint32_t *good)
+{
+    struct ata_channel *c = d->channel;
+    for (unsigned retries = 0;;) {
+        eh_begin(c, false, false);
+        c->eh_qc.atapi = true;
+        int e = packet_checked(d, p, length, buf, cap, done, deadline, good);
+        if (!e || !c->eh_failed || c->stopped) { c->eh_mode = false; return e; }
+        *done = 0;
+        if (good) *good = 0;
+        uint8_t command = d->command;
+        bool retry = eh_session(d, false);
+        c->eh_mode = false;
+        int r = eh_retry_budget(d, &retries, retry, command, allowed);
+        if (r) return r;
+    }
+}
 static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
-                 void *buf, uint32_t cap, uint32_t *done, bool check_generation, uint32_t generation)
+                 void *buf, uint32_t cap, uint32_t *done, bool check_generation, uint32_t generation,
+                 unsigned allowed, uint32_t *good)
 {
     if (!d || !d->identified || !d->atapi || !p || !length || length > d->packet_bytes ||
         !done || cap > ATAPI_MAX_BYTES || (cap && !buf)) return -FS_EINVAL;
@@ -971,7 +1139,7 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
         kmutex_unlock(&d->channel->mutex);
         return -FS_EAGAIN;
     }
-    int e = packet_checked(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length));
+    int e = packet_eh(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length), allowed, good);
     if (!e) {
         d->sense_key = d->asc = d->ascq = d->error = 0;
         if (p[0] == 0x47) d->cd_playing = true;
@@ -986,10 +1154,10 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
 }
 int atapi_packet(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done)
-{ return packet_admit(d, p, length, buf, cap, done, false, 0); }
+{ return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0); }
 int atapi_packet_generation(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, uint32_t generation)
-{ return packet_admit(d, p, length, buf, cap, done, true, generation); }
+{ return packet_admit(d, p, length, buf, cap, done, true, generation, 0, 0); }
 static uint32_t packet_be32(const uint8_t *p)
 { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static int ready_result(struct ata_device *d, const char *stage, int e, uint32_t bytes)
@@ -1007,12 +1175,19 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t count, void *buf)
 {
     int e = blkdev_range(b, lba, count);
     if (e || !buf || lba > UINT32_MAX || count > ATAPI_MAX_BYTES / 2048) return e ? e : -FS_EINVAL;
-    struct ata_device *d = b->ctx; uint32_t gen = b->media_generation, done;
+    struct ata_device *d = b->ctx; uint32_t gen = b->media_generation, done, good = 0;
     uint8_t p[12] = { 0x28, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
         (uint8_t)(lba >> 8), (uint8_t)lba, 0, (uint8_t)(count >> 8), (uint8_t)count };
-    e = atapi_packet(d, p, sizeof(p), buf, count * 2048, &done);
+    /* fx-ataerr round 2: the block layer's READ(10) is sr's: retried up to
+     * MAX_RETRIES after EH unless it is a read-ahead (REQ_FAILFAST_MASK). */
+    unsigned allowed = blk_request_failfast && blk_request_failfast() ? 0 : ATA_EH_SR_MAX_RETRIES;
+    e = packet_admit(d, p, sizeof(p), buf, count * 2048, &done, false, 0, allowed, &good);
     if (!e && (done != count * 2048 || gen != b->media_generation)) e = -FS_EIO;
     if (!e) d->read_blocks += count;
+    else if (e == -FS_EIO && good && gen == b->media_generation) {
+        d->read_blocks += good;
+        if (blk_request_partial) blk_request_partial(good);
+    }
     return e;
 }
 int atapi_ready(struct ata_device *d)
@@ -1028,7 +1203,7 @@ int atapi_ready(struct ata_device *d)
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         uint64_t elapsed = now(d->channel) - start;
         if (elapsed >= ATAPI_COMMAND_MS) break;
-        e = packet_checked(d, p, sizeof(p), 0, 0, &n, (uint32_t)(ATAPI_COMMAND_MS - elapsed));
+        e = packet_eh(d, p, sizeof(p), 0, 0, &n, (uint32_t)(ATAPI_COMMAND_MS - elapsed), 0, 0);
         if (!e || d->block.quarantined || d->sense_key != 6) break;
     }
     if (!e) d->sense_key = d->asc = d->ascq = d->error = 0;
@@ -1116,10 +1291,10 @@ int atapi_start(struct ata_device *d)
 static int atapi_check_block(struct blkdev *b) { return atapi_ready(b->ctx); }
 /* IDENTIFY PACKET DEVICE (A1h) data in, nIEN polled (discovery and the
  * fx-dosvideo mode verification). */
-static int packet_identify_data(struct ata_device *d, uint8_t data[512])
+static int packet_identify_until(struct ata_device *d, uint8_t data[512], uint32_t limit)
 {
     struct ata_channel *c = d->channel;
-    uint64_t start = now(c), deadline = start + ATAPI_COMMAND_MS; uint32_t sequence;
+    uint64_t start = now(c), deadline = start + limit; uint32_t sequence;
     d->issued = false;
     unsigned stage = 0;
     int e = packet_select(d, start, deadline); stage = 1;
@@ -1131,6 +1306,22 @@ static int packet_identify_data(struct ata_device *d, uint8_t data[512])
     if (e) /* Lead diagnostics (QEMU evidence of 2026-10-11): which stage failed. */
         klog("[ata%u] atapi identify unit=%u stage=%u error=%d status=%02x error_reg=%02x", c->index, d->unit, stage, e, alternate(c), reg_read(c, 1));
     return e;
+}
+static int packet_identify_data(struct ata_device *d, uint8_t data[512])
+{ return packet_identify_until(d, data, ATAPI_COMMAND_MS); }
+/* IDENTIFY (PACKET) DEVICE words 27-46, as published in d->model: a disk's
+ * model is trimmed ("unknown" when empty), a packet unit's keeps 40 chars.
+ * Shared with the EH revalidation (ata_dev_same_device). */
+static void model_text(char out[41], const uint8_t data[512], bool trim)
+{
+    for (unsigned i = 0; i < 40; i++) {
+        uint8_t ch = data[54 + (i ^ 1u)];
+        out[i] = ch >= 33 && ch <= 126 && ch != '=' ? (char)ch : '_';
+    }
+    unsigned len = 40;
+    while (trim && len && out[len - 1] == '_') len--;
+    out[len] = 0;
+    if (trim && !len) memcpy(out, "unknown", 8);
 }
 /* IDENTIFY (PACKET) DEVICE word 80, major version number: the highest
  * supported ATA/ATAPI version bit (libata ata_id_major_version). */
@@ -1215,10 +1406,7 @@ static int identify_packet(struct ata_device *d)
     if ((config & 0xc000) != 0x8000 || (config & 3) > 1) return -FS_EOPNOTSUPP;
     d->packet_bytes = (config & 3) ? 16 : 12;
     if (d->packet_type != 5) return -FS_EOPNOTSUPP;
-    for (unsigned i = 0; i < 40; i++) {
-        uint8_t ch = data[54 + (i ^ 1)]; d->model[i] = ch >= 33 && ch <= 126 && ch != '=' ? (char)ch : '_';
-    }
-    d->model[40] = 0;
+    model_text(d->model, data, false);
     d->identified = true; d->block.request_read = atapi_read; d->block.read = blkdev_read; d->block.write = 0; d->block.flush = 0;
     d->block.sector_size = 2048; d->block.media_generation = 1; d->block.media_check = atapi_check_block;
     e = packet_dma_enable(d, data);
@@ -1230,6 +1418,7 @@ static int identify_packet(struct ata_device *d)
         klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=pio reason=%s",
              c->index, d->unit, d->packet_type, d->packet_bytes,
              d->packet_dma_reason ? d->packet_dma_reason : "atapi_pio");
+    eh_init_device(d, data);
     return e;
 }
 
@@ -1318,16 +1507,7 @@ static int identify(struct ata_device *d)
         (fs_rd16(data) & 0x8000) ||
         ((w106 & 0xc000) == 0x4000 && (w106 & (1u << 12))))
         return failure(d, start, d->status);
-    for (unsigned i = 0; i < 40; i++) {
-        uint8_t ch = data[54 + (i ^ 1u)];
-        d->model[i] = ch >= 33 && ch <= 126 && ch != '=' ? (char)ch : '_';
-    }
-    unsigned len = 40;
-    while (len && d->model[len - 1] == '_')
-        len--;
-    d->model[len] = 0;
-    if (!len)
-        memcpy(d->model, "unknown", 8);
+    model_text(d->model, data, true);
     /* f9-02 disk identity (ATA/ATAPI-6 d1410r3a 8.15 IDENTIFY DEVICE: serial
      * number words 10-19, firmware revision words 23-26; ASCII, two characters
      * per word, the first in bits 15:8). Trim the padding; data only, no I/O. */
@@ -1424,6 +1604,7 @@ static int identify(struct ata_device *d)
          d->dma_enabled ? "udma" : "pio", d->dma_enabled ? (negotiated ? "negotiated" : "firmware_restore") :
          !c->dma.ops ? "bm_unavailable" : negotiated ? c->chipset.reason : "firmware_mode_unavailable",
          c->chipset.clock_mhz,c->chipset.cable80);
+    eh_init_device(d, data);
     d->elapsed_ms = now(c) - start;
     return 0;
 }
@@ -1777,6 +1958,7 @@ static int command_data(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t 
     uint64_t first_start = d->dma_enabled && !c->dma_completion_logged && g_tsc_per_ms ? ktime_cycles() : 0;
     uint32_t sequence;
     d->issued = false;
+    d->xfer_sectors = 0;
     uint8_t head = (uint8_t)(0x40 | (d->lba48 ? 0 : (lba >> 24) & 15));
     int e = select_device(d, start, deadline, head);
     if (e)
@@ -1830,6 +2012,14 @@ static int command_data(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t 
         if (!e && (!c->dma.started || (bm & (ATA_BM_ACTIVE | ATA_BM_ERROR | ATA_BM_IRQ)) != ATA_BM_IRQ || !(s & ATA_DRDY) ||
                    (s & (ATA_BSY | ATA_DRQ | ATA_ERR | ATA_DF)))) e = dma_failure(d, start, s);
         if (!ata_dma_stop(c) && !e) e = dma_failure(d, start, s);
+        /* fx-ataerr round 2: no residual for an ATA DMA command (libata);
+         * a failed read's sectors before the LBA its result taskfile names
+         * left the bounce only through this copy (engine proven stopped:
+         * EH owns only an idle master). */
+        d->xfer_sectors = n;
+        if (e && !write && c->dma.bounced && c->eh_failed && c->eh_dev == d && c->eh_qc.lba_valid &&
+            c->eh_qc.lba > lba && c->eh_qc.lba < lba + n)
+            memcpy(buf, c->dma.bounce, (size_t)(c->eh_qc.lba - lba) * 512);
         ata_dma_finish(c, buf, write, !e);
         disarm(c);
         d->elapsed_ms = now(c) - start;
@@ -1864,6 +2054,7 @@ static int command_data(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t 
             e = poll_status(d, start, deadline, ATA_DRQ, 0);
         if (!e)
             e = transfer_block(d, buf + i * 512, sectors, write, start, deadline);
+        if (!e) d->xfer_sectors = i + sectors;  /* fx-ataerr round 2: whole blocks moved */
         i += sectors;
         if (!e && i < n)
             task_yield();
@@ -1879,6 +2070,8 @@ static int command_data(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t 
     if (!e) d->block.stats.pio++;
     return e;
 }
+
+#include "ata_eh_sff.inc"
 
 static int ata_transfer(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, bool write)
 {
@@ -1898,36 +2091,32 @@ static int ata_transfer(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, b
         e = -FS_EQUARANTINED;
     if(!e && addin && (!d->raid_checked || d->raid_member)) e=-FS_EQUARANTINED;
     uint8_t *p = buf;
+    uint32_t completed = 0;
     while (!e && n) {
         /* f1-92: a cancelled or out-of-budget request stops here, between
          * commands, with no port access; an issued command always ends on
          * the device's own terms. */
         if (request_interrupted()) { e = -FS_EAGAIN; break; }
         uint32_t chunk = n > BLKDEV_READ_SECTORS ? BLKDEV_READ_SECTORS : n;
-        bool dma = d->dma_enabled;
         uint64_t started = now(c);
-        e = command_data(d, lba, chunk, p, write);
-        if (e == -FS_EIO && dma && d->dma_quarantined && !d->dma_enabled &&
-            !c->stopped && !c->quiescing && !b->quarantined) {
-            /* f1-92 fallback policy: dma_failure proved drive and master idle
-             * (fallback=pio). Repeat this same request once through PIO with
-             * the same buffer and LBAs (sector writes are idempotent) before
-             * any error reaches the volume; only a failed PIO repeat ends in
-             * the channel quarantine and a read-only volume. */
-            if (d->dma_retries != UINT32_MAX) d->dma_retries++;
-            gen_t failed = d->generation;
-            e = command_data(d, lba, chunk, p, write);
-            klog("[ata%u] dma retry unit=%u generation=%u command=%02x mode=pio result=%d count=%u",
-                 c->index, d->unit, failed, d->command, e, d->dma_retries);
-        }
+        /* fx-ataerr: a failed command goes through libata's EH (autopsy,
+         * reset/revalidation, speed-down) and is retried as the SCSI
+         * midlayer retries a failed sd command; a media error fails this
+         * request only. This replaces f1-92's one-shot PIO repeat: the
+         * transfer mode now changes by libata's speed-down rules. */
+        uint32_t good = 0;
+        e = eh_command(d, lba, chunk, p, write, &good);
         if (d->issued && request_interrupted()) {
             if (d->interrupted_inflight != UINT32_MAX) d->interrupted_inflight++;
             if (record_due(d->interrupted_inflight))
                 klog("[ata%u] interrupted_inflight unit=%u command=%02x result=%d elapsed_ms=%llu count=%u",
                      c->index, d->unit, d->command, e, now(c) - started, d->interrupted_inflight);
         }
-        if (e)
+        if (e) {
+            completed += good;
             break;
+        }
+        completed += chunk;
         lba += chunk;
         n -= chunk;
         p += chunk * BLKDEV_SECTOR_SIZE;
@@ -1935,6 +2124,9 @@ static int ata_transfer(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, b
             task_yield();
     }
     ata_unlock(c);
+    /* fx-ataerr round 2: the sectors before the bad one completed (sd's
+     * good_bytes; the earlier chunks of this request included). */
+    if (e == -FS_EIO && completed && blk_request_partial) blk_request_partial(completed);
     return e;
 }
 
@@ -1946,6 +2138,27 @@ static int ata_write(struct blkdev *b, uint64_t lba, uint32_t n, const void *buf
 {
     return ata_transfer(b, lba, n, (void *)buf, true);
 }
+static int flush_command(struct ata_device *d)
+{
+    struct ata_channel *c = d->channel;
+    /* 8.12.8 permits >30 s; f1-acceptance sets a 60 s flush limit. */
+    uint64_t start = now(c), deadline = start + ATA_FLUSH_MS;
+    uint32_t sequence;
+    d->issued = false;
+    int e = select_device(d, start, deadline, 0);
+    if (!e) {
+        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        d->write_commands++;
+        e = issue(d, d->flush_ext ? 0xea : 0xe7, start, &sequence);
+    }
+    if (!e)
+        e = wait_irq(d, &sequence, start, deadline);
+    if (!e)
+        e = poll_status(d, start, deadline, 0, ATA_DRQ);
+    disarm(c);
+    d->elapsed_ms = now(c) - start;
+    return e;
+}
 static int ata_flush(struct blkdev *b)
 {
     if (hardware_check_io_cancelled && hardware_check_io_cancelled()) return -FS_EAGAIN;
@@ -1956,23 +2169,18 @@ static int ata_flush(struct blkdev *b)
     bool addin=ata_addin_match(c->pci);
     int e = b->quarantined || c->stopped || c->quiescing ? -FS_EQUARANTINED : 0;
     if(!e && addin && (!d->raid_checked || d->raid_member)) e=-FS_EQUARANTINED;
-    if (!e) {
-        /* 8.12.8 permits >30 s; f1-acceptance sets a 60 s flush limit. */
-        uint64_t start = now(c), deadline = start + ATA_FLUSH_MS;
-        uint32_t sequence;
-        d->issued = false;
-        e = select_device(d, start, deadline, 0);
-        if (!e) {
-            device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
-            d->write_commands++;
-            e = issue(d, d->flush_ext ? 0xea : 0xe7, start, &sequence);
-        }
-        if (!e)
-            e = wait_irq(d, &sequence, start, deadline);
-        if (!e)
-            e = poll_status(d, start, deadline, 0, ATA_DRQ);
-        disarm(c);
-        d->elapsed_ms = now(c) - start;
+    /* fx-ataerr: FLUSH under libata EH (not ATA_QCFLAG_IO): a device error
+     * is reported at once (cached data was lost), anything else is reset,
+     * retried inside EH (ata_eh_maybe_retry_flush) and by the midlayer. */
+    for (unsigned retries = 0; !e;) {
+        eh_begin(c, false, true);
+        e = flush_command(d);
+        if (!e || !c->eh_failed || c->stopped) { c->eh_mode = false; break; }
+        uint8_t command = d->command;
+        bool retry = eh_session(d, true);
+        c->eh_mode = false;
+        e = eh_retry_budget(d, &retries, retry, command, ATA_EH_SD_MAX_RETRIES);
+        if (e) break;
     }
     ata_unlock(c);
     return e;
@@ -2045,7 +2253,7 @@ bool ata_power_resume_ready(void)
     if (!ata_storage) return true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
-        if (!c->discovered) continue;
+        if (!c->discovered || c->hotplug) continue;   /* fx-cardbus: the PC Card stage's */
         if(c->sata)return false; /* no unqualified suspend context replay */
         if (c->stopped || c->quiescing || !ata_addin_power_ready(c)) return false;
         for (unsigned u = 0; u < ATA_DEVICES; u++) {
@@ -2104,7 +2312,7 @@ int ata_power_resume(void)
     int first = 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
-        if (!c->sleeping) continue;
+        if (!c->sleeping || c->hotplug) continue;
         ata_lock(c);
         int restore=ata_addin_power_restore(c);
         if(restore && !first)first=restore;
@@ -2130,7 +2338,7 @@ int ata_power_suspend(void)
     int e = 0;
     for (unsigned i = 0; !e && i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
-        if (!c->discovered) continue;
+        if (!c->discovered || c->hotplug) continue;
         for (unsigned u = 0; !e && u < ATA_DEVICES; u++) {
             struct ata_device *d = &c->devices[u];
             if (d->identified && !d->atapi) e = ata_flush(&d->block);
@@ -2625,4 +2833,155 @@ uint64_t ata_command_count(void)
     for (unsigned i = 0; i < ATA_CHANNELS; i++)
         n += channels[i].commands;
     return n;
+}
+
+/* ---------------------------------------------------------------- hot plug */
+/* fx-cardbus round 2 (ata.h; docs/design/pccard-cardbus.md 9): the channel of
+ * a PC Card ATA function. pata_pcmcia (through the PC Card port's libata
+ * facade) found its ports and line; this layer runs the channel as any other
+ * PIO channel. The PC Card port holds the I/O window and the line, so the
+ * channel is not native (no registry claim or PIC line of its own). */
+static struct kmutex hotplug_mutex;
+static bool hotplug_mutex_ready;
+static bool hotplug_slot_free(const struct ata_channel *c)
+{
+    if (c->hotplug) return c->hotplug_free;
+    /* a slot the boot scan left without hardware: no bus binding, claim,
+     * discovery or request worker */
+    return c->ops && c->stopped && !c->native && !c->discovered && !c->pci && !c->sata &&
+        c->addin_claim < 0 && c->dma.claim < 0 && c->claims[0] < 0 && c->claims[1] < 0 && c->claims[2] < 0 &&
+        !c->requests.worker;
+}
+int ata_hotplug_slot(void)
+{
+    if (!ata_storage || !initialized) return -FS_EBUSY;
+    if (!hotplug_mutex_ready) { kmutex_init(&hotplug_mutex); hotplug_mutex_ready = true; }
+    kmutex_lock(&hotplug_mutex);
+    int slot = -FS_EBUSY;
+    for (unsigned i = 0; i < ATA_CHANNELS; i++)
+        if (hotplug_slot_free(&channels[i])) {
+            /* taken: hotplug without hotplug_free until init or a release */
+            channels[i].hotplug = true; channels[i].hotplug_free = false;
+            slot = (int)i; break;
+        }
+    kmutex_unlock(&hotplug_mutex);
+    return slot;
+}
+struct ata_channel *ata_hotplug_channel(unsigned index)
+{ return ata_storage && index < ATA_CHANNELS ? &channels[index] : 0; }
+int ata_hotplug_init(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx,
+                     uint16_t base, uint16_t control, unsigned irq)
+{
+    if (!c || index >= ATA_CHANNELS || !ops || !ops->in8 || !ops->out8 || !ops->in16 || !ops->out16 ||
+        !ops->now_ms || !ops->deadline_ticks || !ops->delay_us || !base || !control || irq >= 16)
+        return -FS_EINVAL;
+    channel_init(c, index, ops, ctx);
+    c->hotplug = true;
+    c->base = base; c->control = control; c->irq = irq;
+    /* no boot-only timing transaction follows: requests may run at once */
+    c->modes_published = true;
+    klog("[ata%u] pccard cmd=0x%x ctl=0x%x irq=%u", index, base, control, irq);
+    return 0;
+}
+int ata_hotplug_discover(struct ata_channel *c)
+{
+    if (!c || !c->hotplug || c->discovered) return -FS_EINVAL;
+    int found = ata_channel_discover(c);
+    klog("[ata%u] pccard identified=%d", c->index, found);
+    return found;
+}
+int ata_hotplug_start(struct ata_channel *c, const bool keep[ATA_DEVICES])
+{
+    if (!c || !c->hotplug || !c->discovered || c->stopped) return -FS_EINVAL;
+    unsigned kept = 0;
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (!d->identified) continue;
+        if (!keep[u]) {
+            /* pata_pcmcia's ghost slave (ata_dev_disable): never published */
+            d->block.quarantined = true;
+            klog("[ata%u] pccard unit=%u dropped (ghost of the master)", c->index, u);
+            continue;
+        }
+        kept++;
+    }
+    if (!kept) return -FS_ENOENT;
+    int e = blk_queue_start(&c->requests);
+    if (e) {
+        c->stopped = true;
+        for (unsigned u = 0; u < ATA_DEVICES; u++) c->devices[u].block.quarantined = true;
+    }
+    return e;
+}
+void ata_hotplug_remove(struct ata_channel *c, bool surprise)
+{
+    if (!c || !c->hotplug || c->hotplug_free) return;
+    /* Stop: the card is still powered, its write cache is flushed first
+     * (Windows 98 Stop, Linux's ata_port_detach after a clean shutdown) */
+    for (unsigned u = 0; !surprise && u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (c->discovered && !c->stopped && d->identified && !d->atapi && !d->block.quarantined)
+            (void)ata_flush(&d->block);
+    }
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        c->devices[u].block.quarantined = true;
+        blk_queue_cancel_device(&c->requests, &c->devices[u].block);
+    }
+    ata_lock(c);
+    c->quiescing = true;
+    ata_unlock(c);
+    /* blkreq.c: the worker ends once its cancelled requests completed */
+    int e = 0;
+    for (unsigned i = 0; i < 2000 && (e = blk_queue_destroy(&c->requests)); i++) task_sleep_ms(1);
+    c->stopped = true;
+    if (e) { klog("[ata%u] pccard removal: queue still busy, slot retained", c->index); return; }
+    c->hotplug_free = true;
+    klog("[ata%u] pccard removed surprise=%u", c->index, surprise);
+}
+int ata_hotplug_suspend(struct ata_channel *c)
+{
+    if (!c || !c->hotplug || c->hotplug_free || !c->discovered || c->stopped) return 0;
+    int e = 0;
+    for (unsigned u = 0; !e && u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (d->identified && !d->atapi && !d->block.quarantined) e = ata_flush(&d->block);
+    }
+    if (e) return e;
+    ata_lock(c);
+    c->sleep_owner = g_current; c->sleeping = true;
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (!d->identified || d->atapi || d->block.quarantined) continue;
+        int s = ata_power_command(d, 0xe0);
+        if (s && s != -FS_EOPNOTSUPP) e = s;
+    }
+    ata_unlock(c);
+    if (e) { ata_lock(c); c->sleeping = false; c->sleep_owner = NULL; ata_unlock(c); }
+    return e;
+}
+int ata_hotplug_resume(struct ata_channel *c)
+{
+    if (!c || !c->hotplug || !c->sleeping) return 0;
+    int first = 0;
+    ata_lock(c);
+    /* The socket was off: the card starts from its power-on defaults. */
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (!d->identified || d->atapi || d->block.quarantined) continue;
+        int e = ata_power_command(d, 0xe1);
+        if (!e && d->multiple_sectors) e = ata_power_command(d, 0xc6);
+        if (!e && d->power_mgmt) e = ata_power_command(d, 0xe3);
+        if (e == -FS_EOPNOTSUPP) e = 0;
+        if (e && !first) first = e;
+    }
+    c->sleeping = false; c->sleep_owner = NULL;
+    ata_unlock(c);
+    return first;
+}
+bool ata_hotplug_irq(struct ata_channel *c)
+{
+    if (!c || !c->hotplug) return false;
+    bool waiting = c->active && c->request_generation && !c->stopped && !c->quiescing;
+    ata_channel_irq(c);
+    return waiting;
 }

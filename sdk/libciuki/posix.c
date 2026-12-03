@@ -273,6 +273,7 @@ int ciuki_driver_control(struct ciuki_driver_control *i) { return RET(CU_CALL(DR
 int ciuki_isa_device(struct ciuki_isa_device *i) { return RET(CU_CALL(ISA_DEVICE,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_isa_resources(struct ciuki_isa_resources *i) { return RET(CU_CALL(ISA_DEVICE,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_ndis_device(struct ciuki_ndis_device *i) { return RET(CU_CALL(NDIS_DEVICE,CU_PTR(i),sizeof(*i),0,0,0,0)); }   /* fx-ndis round 31 */
+int ciuki_pccard(struct ciuki_pccard_control *i) { return RET(CU_CALL(PCCARD,CU_PTR(i),sizeof(*i),0,0,0,0)); }   /* fx-cardbus: call 107 */
 int ciuki_display_recovery_query(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_QUERY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_RETRY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_query(struct ciuki_display_info *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_QUERY,CU_PTR(i),0,0,0,0); }

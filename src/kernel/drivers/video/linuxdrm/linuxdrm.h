@@ -127,7 +127,8 @@ struct linuxdrm_platform {
      * ioremap gave/took. The layer calls them only for a range inside one of
      * the owner's BARs that the owner neither maps whole (bar_map) nor maps
      * itself (io_map), thread context, never with interrupts disabled. NULL:
-     * such ranges are refused as before. */
+     * such ranges are refused as before. Round 9 also maps an acquired AGP
+     * bridge's reported aperture here (cant_use_aperture=0, Linux x86). */
     void *(*ioremap)(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied);
     void (*iounmap)(void *ctx, void *mapping, uint32_t bytes);
     /* ---- fx-i915 round 8 (appended, optional; listed for fx-gpuplat): the
@@ -159,6 +160,12 @@ struct linuxdrm_platform {
      * set_pages_array_wc/uc does for TTM's pages), so every alias keeps one
      * type (doc 13.1); a run goes back to write-back when freed. */
     int (*pat_enabled)(void *ctx);
+    /* Threaded IRQ wake under a shared level-line hold. Queue a real
+     * worker which enters linuxdrm_irq_thread under the DRM reservation;
+     * complete ends the hold after its action has drained. Never calls
+     * a module directly. NULL: host/polled deferred-work service. */
+    int (*irq_thread_queue)(void *ctx, uint32_t irq);
+    void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -249,6 +256,10 @@ struct linuxdrm_owner {
     void *io_ctx;
     void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
+    /* Per-device progress, thread context. The platform step remains the
+     * fallback for owners predating this field. No layer re-entry. */
+    void (*step)(void *ctx);
+    void *step_ctx;
     /* fx-nv30 listed layer change 19 (doc section 21; the D2 amendment of
      * 2026-11-25, fx-gpuplat round 6 decision 5): the BARs whose VRAM a
      * client may MAP (map.c vram_frame: bar[b] + vram_first .. + vram_bytes,
@@ -257,6 +268,12 @@ struct linuxdrm_owner {
      * owner whose register BARs are larger than vram_first (nouveau: BAR0,
      * the NV40 RAMIN BAR) names its aperture only. */
     uint32_t client_bars;
+    /* Thread operations, including deferred hotplug and lastclose. An
+     * outer operation excludes CPU console drawing before upstream entry
+     * and republishes the pinned view afterwards. Never called by IRQs. */
+    int (*operation_begin)(void *);
+    void (*operation_end)(void *, int error);
+    void *operation_ctx;
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
@@ -396,6 +413,14 @@ struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *);
  * minor, or on the render minor when render is nonzero and the driver has
  * DRIVER_RENDER. pid names the client in drm_file.pid. */
 int linuxdrm_open(struct linuxdrm_device *, uint32_t pid, int render, struct linuxdrm_file **);
+/* Kernel DDX only: one primary current master on a KMS PROVIDER device.
+ * Its GEM_FLINK names may be imported by authenticated files belonging to
+ * the same master. Client opens never receive export authority. */
+int linuxdrm_open_display(struct linuxdrm_device *, uint32_t pid, struct linuxdrm_file **);
+/* Nonblocking upstream DRM event read, with nested copies through user.
+ * Returns bytes or negative errno. The buffer address belongs to user. */
+long linuxdrm_read(struct linuxdrm_file *, linuxdrm_u64 address, uint32_t bytes,
+                   const struct linuxdrm_user *user);
 /* The file's release (fops->release, i.e. drm_release: postclose, GEM
  * handles, master). A failure (an unwound release) keeps the file. */
 int linuxdrm_close(struct linuxdrm_file *);
@@ -407,8 +432,10 @@ int linuxdrm_close(struct linuxdrm_file *);
  * the argument use that copy, every other user pointer goes through user.
  * argument_address is a user address as struct linuxdrm_user names it
  * (64-bit, zero-extended for CiukiOS clients); one the layer's unsigned long
- * cannot hold is -EFAULT. 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
- * are refused with -EOPNOTSUPP before dispatch, and GET_CAP answers 0 for
+ * cannot hold is -EFAULT. 0 or -errno (upstream's). Ordinary clients cannot
+ * create global GEM names. A trusted display master may export them;
+ * authenticated files of the same master may import them (open_display).
+ * Other imports require the module's name_open policy. GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
@@ -425,6 +452,13 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32
  * bind (a library unit's module_init) and for host tests. Returns fn's
  * result, or -EIO/-ETIMEDOUT when it was unwound (BUG, hung wait). */
 int linuxdrm_call(int (*fn)(void *), void *arg);
+/* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
+ * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
+ * whose requests are the ioctl functions called in the kernel with that
+ * file, as drm_client_buffer_create calls drm_mode_create_dumb). `user`
+ * serves the user pointers those functions read and write during fn (a
+ * kernel client's name kernel memory); it is in force for fn only. */
+int linuxdrm_call_user(int (*fn)(void *), void *arg, const struct linuxdrm_user *user);
 /* Polled progress: the owner's step, due timers, irq work and work items.
  * Nonzero (-EIO) once the device is quarantined. */
 int linuxdrm_poll(struct linuxdrm_device *);
@@ -449,6 +483,13 @@ int linuxdrm_quarantined(const struct linuxdrm_device *);
  * reason kept. */
 int linuxdrm_quarantine_by_owner(struct linuxdrm_device *, const char *reason);
 int linuxdrm_owner_lost(const struct linuxdrm_device *);
+/* Owner-only reversible exclusion. Rejected client operations retain their
+ * files/VMAs and may be retried after release; owner calls can still resume.
+ * Success synchronously revokes existing client PTEs through platform.unmap;
+ * live mappings without that hook refuse the hold with -EOPNOTSUPP. */
+int linuxdrm_device_hold(struct linuxdrm_device *);
+int linuxdrm_device_release(struct linuxdrm_device *);
+int linuxdrm_device_held(const struct linuxdrm_device *);
 /* Round 3 (doc 4.7): the interrupt callback of the device's line (the
  * platform's chain member calls it with interrupts disabled). Runs the
  * module's handler (request_irq/request_threaded_irq) in an interrupt
@@ -457,7 +498,11 @@ int linuxdrm_owner_lost(const struct linuxdrm_device *);
  * Never sleeps; a BUG in the handler quarantines the device and answers 0.
  * The thread half of a threaded handler and the irq_work it queued run
  * after it, outside the interrupt (irq work at its end, as
- * kernel/irq_work.c's self-interrupt; thread functions as work items). */
+ * kernel/irq_work.c's self-interrupt). linuxdrm_irq_thread drains a queued
+ * threaded action in process context under the DRM reservation; the
+ * kernel's real worker calls it. Wait steps can also drain the action
+ * under that same reservation. */
+int linuxdrm_irq_thread(struct linuxdrm_device *);
 int linuxdrm_irq(struct linuxdrm_device *);
 /* Round 3 (doc 4.4): the registered shrinkers (ttm_pool's) release up to
  * `pages` cached pages back to the platform; the pages freed. For the
@@ -503,7 +548,12 @@ struct linuxdrm_bo_view {
     void *priv[4];
 };
 int linuxdrm_bo_vmap(struct linuxdrm_file *, uint32_t handle, struct linuxdrm_bo_view *);
-void linuxdrm_bo_vunmap(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+int linuxdrm_bo_vunmap(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+/* Both release entry points: 0 clears the view; an error keeps its record.
+ * A held device returns -EBUSY without entering the driver; retry after release.
+ * After an unwound driver callback the view must not be retried or freed
+ * without an owner stop proof: the callback may have partly run. */
+int linuxdrm_bo_vunmap_checked(struct linuxdrm_file *, struct linuxdrm_bo_view *);
 
 /* ---- round 4: the mode provider's seam (doc 13.2; PROVIDER modules) -----
  * The CiukiOS owner of a PROVIDER module sets modes as Linux's fbdev
@@ -604,4 +654,7 @@ struct linuxdrm_vsync {
     int (*engines_idle)(void *ctx);
 };
 int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
+/* Module unload's shared-layer retained-reference scan (KM10.7). */
+unsigned linuxdrm_layer_references(uint32_t lo, uint32_t hi);
+
 #endif

@@ -79,8 +79,13 @@ void dosvm_irq_release(struct dosvm *v)
         unsigned irq = (unsigned)__builtin_ctz((unsigned)owed);
         owed &= ~(1u << irq);
         if (!dosvm_irq_held(v, irq)) {
+            /* fx-dukeirq: a deferred level request is still owed only
+             * while its line stays high (dosvm_irq_line withdraws it). */
+            bool pulse = v->irq.owed_pulse & (1u << irq);
             v->irq.owed &= ~(1u << irq);
-            v86_irq_raise(&v->monitor, irq);
+            v->irq.owed_pulse &= ~(1u << irq);
+            if (pulse) v86_irq_raise(&v->monitor, irq);
+            else v86_irq_request(&v->monitor, irq);
             dosvm_idle_wake(v);
         }
     }

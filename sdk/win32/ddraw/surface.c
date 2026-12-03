@@ -27,13 +27,16 @@ BOOL dd_rect_valid(RECT r, const struct w32_dib *d) {
          (DWORD)r.right <= d->width && (DWORD)r.bottom <= d->height;
 }
 static void init_surface(struct dd_surface *s, struct dd_device *d,
-                         DWORD caps) {
+                         DWORD caps, DD *creator) {
   DWORD gens[] = {1, 2, 3, 4, 7, 1, 1};
   const void *const *tables[] = {
       dd_surface_vt[0], dd_surface_vt[1], dd_surface_vt[2], dd_surface_vt[3],
       dd_surface_vt[4], dd_gamma_vt,      dd_color_vt};
   dd_init(&s->base, 2, sizeof(*s), gens, tables, 7);
+  s->base.interfaces[7] = (DD){dd_bridge_texture_vt[0], &s->base, 8, 2};
+  s->base.interfaces[8] = (DD){dd_bridge_texture_vt[1], &s->base, 9, 2};
   s->device = d;
+  s->created_generation = creator->generation;
   s->caps = caps;
   s->uniqueness = 1;
   s->color.size = sizeof(s->color);
@@ -44,11 +47,15 @@ static void init_surface(struct dd_surface *s, struct dd_device *d,
         (uint16_t)(i * 257);
   s->next = d->surfaces;
   d->surfaces = s;
-  dd_add(&d->base.interfaces[0]);
+  if (creator->generation >= 4) {
+    s->parent = creator;
+    dd_add(creator);
+  } else
+    d->legacy_surface_pins++;
 }
 static DDRESULT allocate_pixels(struct dd_surface *s) {
   DWORD size = s->dib.size;
-  if (dd_bytes > dd_budget || size > dd_budget - dd_bytes)
+  if (size > dd_storage_available())
     return DDERR_OUTOFVIDEOMEMORY;
   s->allocation = dd_alloc(size);
   if (!s->allocation)
@@ -57,6 +64,8 @@ static DDRESULT allocate_pixels(struct dd_surface *s) {
   s->allocation_bytes = size;
   s->charge = size;
   dd_bytes += size;
+  if ((uint64_t)dd_bytes + dd_private_bytes > dd_storage_peak)
+    dd_storage_peak = (uint64_t)dd_bytes + dd_private_bytes;
   return 0;
 }
 DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
@@ -72,6 +81,12 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   struct dd_device *d = c->owner;
   dd_sync(d);
   DWORD caps = desc->caps;
+  /* Extended storage layouts must not silently become a one-level DIB. */
+  if ((desc->flags & 0x20000u) ||
+      (c->generation >= 4 && (((const DDDESC2 *)desc)->caps2 ||
+                            ((const DDDESC2 *)desc)->caps3 ||
+                            ((const DDDESC2 *)desc)->caps4)))
+    return DDERR_INVALIDCAPS;
   if (caps & DDSCAPS_OVERLAY)
     return DDERR_NOOVERLAYHW;
   /* fx-wormsrun: DDSCAPS_3DDEVICE only says the surface may become a
@@ -81,21 +96,37 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
    * QueryInterface. Team17's DirectX2D.dll (Worms Armageddon) asks for an
    * 8-bpp PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE chain with two back buffers
    * and, refused, closed the display and crashed on a NULL bitmap.
-   * Textures and Z-buffers remain F7 (win32-personality-contract.md). */
-  if (caps & (DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER))
-    return DDERR_INVALIDCAPS;
+   * The shared D3D provider also imports authored texture and depth storage. */
   if (caps &
       ~(DDSCAPS_PRIMARYSURFACE | DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY |
         DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_COMPLEX |
         DDSCAPS_FLIP | DDSCAPS_BACKBUFFER | DDSCAPS_FRONTBUFFER |
-        DDSCAPS_3DDEVICE))
+        DDSCAPS_3DDEVICE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER))
     return DDERR_INVALIDCAPS;
   if ((caps & DDSCAPS_SYSTEMMEMORY) && (caps & DDSCAPS_VIDEOMEMORY))
     return DDERR_INVALIDCAPS;
   BOOL primary = !!(caps & DDSCAPS_PRIMARYSURFACE);
+  if ((caps & DDSCAPS_ZBUFFER) && (caps & (DDSCAPS_TEXTURE | DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP)))
+    return DDERR_INVALIDCAPS;
+  if (caps & DDSCAPS_ZBUFFER) {
+    const DDPF *pf = &desc->pixel;
+    BOOL stencil = !!(pf->flags & 0x4000u);
+    BOOL valid = pf->size == 32 && !pf->fourcc && !pf->alpha && (pf->flags & 0x400u)
+        && !(pf->flags & ~0x4400u);
+    if (stencil) valid = valid && ((pf->bits == 16 && pf->red == 1) ||
+        (pf->bits == 32 && (pf->red == 4 || pf->red == 8)));
+    else valid = valid && (pf->bits == 16 || pf->bits == 24 ||
+        (pf->bits == 32 && (pf->green == 0xffffffu || pf->green == 0xffffff00u || pf->green == 0xffffffffu)));
+    if (!(desc->flags & DDSD_PIXELFORMAT) || !valid) return DDERR_INVALIDPIXELFORMAT;
+  } else if ((desc->flags & DDSD_PIXELFORMAT) && (desc->pixel.flags & 0x4400u))
+    return DDERR_INVALIDPIXELFORMAT;
+  if ((caps & DDSCAPS_TEXTURE) && (desc->flags & DDSD_PIXELFORMAT) &&
+      !dd_provider_rgb_supported(desc->pixel.flags, desc->pixel.bits,
+          desc->pixel.red, desc->pixel.green, desc->pixel.blue, desc->pixel.alpha))
+    return DDERR_INVALIDPIXELFORMAT;
   /* A plain 3D render target (3DDEVICE without OFFSCREENPLAIN) is an
    * off-screen surface too (Wine: WINED3D_BIND_RENDER_TARGET storage). */
-  if (!primary && !(caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE)))
+  if (!primary && !(caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER)))
     return DDERR_INVALIDCAPS;
   if (primary && !d->coop)
     return DDERR_NOCOOPERATIVELEVELSET;
@@ -123,16 +154,17 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   if (depth != 8 && depth != 16 && depth != 24 && depth != 32)
     return DDERR_INVALIDPIXELFORMAT;
   if (!primary && (desc->flags & DDSD_PIXELFORMAT) &&
-      (desc->pixel.size != 32 || desc->pixel.fourcc || desc->pixel.alpha ||
-       (desc->pixel.flags & ~(DDPF_RGB | DDPF_PALETTEINDEXED8))))
+      (desc->pixel.size != 32 || desc->pixel.fourcc ||
+       (desc->pixel.flags & ~(DDPF_RGB | DDPF_PALETTEINDEXED8 | 1u | 0x4400u))))
     return DDERR_INVALIDPIXELFORMAT;
   if (!(caps & DDSCAPS_SYSTEMMEMORY))
     caps |= DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
   struct dd_surface *s = dd_alloc(sizeof(*s));
   if (!s)
     return DDERR_OUTOFMEMORY;
-  init_surface(s, d, caps);
-  dd_set_format(&s->dib, depth);
+  init_surface(s, d, caps, c);
+  dd_set_format(&s->dib, (caps & DDSCAPS_ZBUFFER) && depth == 24 ? 32 : depth);
+  if (caps & (DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER)) s->format = desc->pixel;
   /* fx-hlplay round 4: the primary (and its flip chain) has the leased
    * mode's own 16-bit layout, as on Windows 98 (DDPIXELFORMAT of a 5:5:5
    * mode: 7C00h/3E0h/1Fh); its frames then reach the screen unconverted. */
@@ -147,9 +179,9 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   }
   s->dib.width = w;
   s->dib.height = h;
-  s->dib.pitch = (w * (depth / 8) + 3) & ~3u;
+  s->dib.pitch = (w * (s->dib.bpp / 8) + 3) & ~3u;
   s->dib.size = s->dib.pitch * h;
-  if (!primary && (desc->flags & DDSD_PIXELFORMAT) && depth > 8) {
+  if (!primary && (desc->flags & DDSD_PIXELFORMAT) && depth > 8 && !(caps & DDSCAPS_ZBUFFER)) {
     s->dib.masks[0] = desc->pixel.red;
     s->dib.masks[1] = desc->pixel.green;
     s->dib.masks[2] = desc->pixel.blue;
@@ -177,7 +209,7 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
       }
       init_surface(b, d,
                    (caps & ~(DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER)) |
-                       DDSCAPS_BACKBUFFER);
+                       DDSCAPS_BACKBUFFER, c);
       b->implicit = 1;
       b->dib = s->dib;
       b->dib.bits = 0;
@@ -239,6 +271,7 @@ static void unlink_surface(struct dd_surface *s) {
  * Release so a stale pointer never reaches freed memory. A surface still
  * locked or holding a DC keeps its storage until then. */
 static void orphan_implicit(struct dd_surface *b) {
+  dd_provider_forget(&b->base);
   unlink_surface(b);
   b->orphan = 1;
   b->lost = 1;
@@ -257,6 +290,21 @@ static void orphan_implicit(struct dd_surface *b) {
   b->allocation_bytes = 0;
   b->dib.bits = 0;
 }
+void dd_surface_detach_private(struct dd_surface *s) {
+  struct dd_private *p = s->private_data;
+  s->private_data = p->next;
+  dd_add(&s->base.interfaces[0]);
+  if (p->flags & DDSPD_IUNKNOWNPOINTER) {
+    if (!w32_exit_takeover()) {
+      DD *object = p->data;
+      DWORD depth = dd_suspend();
+      ((DWORD(API *)(DD *))object->vt[2])(object);
+      dd_resume(depth);
+    }
+  } else dd_free(p->data);
+  dd_free(p);
+  dd_release(&s->base.interfaces[0]);
+}
 void dd_surface_destroy(struct dd_surface *s) {
   struct dd_device *d = s->device;
   if (s->dc)
@@ -268,6 +316,8 @@ void dd_surface_destroy(struct dd_surface *s) {
         orphan_implicit(b);
       dd_release(&b->base.interfaces[0]);
     }
+  if (s->depth)
+    dd_release(&s->depth->base.interfaces[0]);
   if (s->palette)
     dd_release(&s->palette->base.interfaces[0]);
   if (s->clipper)
@@ -300,7 +350,10 @@ void dd_surface_destroy(struct dd_surface *s) {
     d->primary = 0;
   dd_bytes -= s->charge;
   dd_free(s->allocation);
-  dd_release(&d->base.interfaces[0]);
+  if (s->parent)
+    dd_release(s->parent);
+  else
+    dd_device_unpin(d);
 }
 DDRESULT dd_description(DD *c, DDDESC *out, BOOL lock) {
   struct dd_surface *s = c->owner;
@@ -322,7 +375,8 @@ DDRESULT dd_description(DD *c, DDDESC *out, BOOL lock) {
     result.old.flags |= DDSD_LPSURFACE;
     result.old.pixels = s->lock_pointer;
   }
-  dd_pixel_format(&s->dib, &result.old.pixel);
+  if (s->format.size) result.old.pixel = s->format;
+  else dd_pixel_format(&s->dib, &result.old.pixel);
   w32_copy(out, &result, result.old.size);
   return 0;
 }
@@ -330,14 +384,14 @@ DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
   dd_sync(s->device);
   if (s->lost)
     return DDERR_SURFACELOST;
-  if (s->locked || s->dc)
+  if (s->locked || s->dc || s->base.provider_busy || s->device->provider_busy)
     return DDERR_SURFACEBUSY;
   if (s->busy) {
     if (!(flags & wait_flag))
       return DDERR_WASSTILLDRAWING;
     return DDERR_SURFACEBUSY;
   }
-  return 0;
+  return dd_provider_read(s);
 }
 /* fx-scperf round 2: one exclusive frame of D, its FRAME call from START to
  * DONE (CLOCK_MONOTONIC ns), R its result; BY_TICK: the pacing worker sent
@@ -422,6 +476,7 @@ DWORD dd_cadence_line(struct dd_device *d, uint64_t now, char *line, DWORD size)
  * front-buffer update of Unlock and hands the Blt rectangles to
  * ddraw_surface_update_frontbuffer (dlls/ddraw/surface.c). */
 void dd_damage(struct dd_surface *s, const RECT *area) {
+  dd_provider_modified(s);
   struct dd_device *d = s->device;
   if (!d || d->primary != s)
     return;
@@ -625,6 +680,11 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   if (s->locked || s->dc) {
     d->dirty = 1;
     return 0;
+  }
+  DDRESULT synchronized = dd_provider_read(s);
+  if (synchronized < 0) {
+    d->dirty = 1;
+    return synchronized;
   }
   /* fx-scperf: a frame of this device is in the kernel (another thread's
    * present, the lock released): this change goes with the next slot. */
@@ -842,7 +902,9 @@ static DDRESULT API get_pixel(DD *c, DDPF *out) {
   GUARD;
   if (!out || out->size != 32)
     return DDERR_INVALIDPARAMS;
-  dd_pixel_format(&((struct dd_surface *)c->owner)->dib, out);
+  struct dd_surface *s = c->owner;
+  if (s->format.size) *out = s->format;
+  else dd_pixel_format(&s->dib, out);
   return 0;
 }
 static DDRESULT API get_caps(DD *c, DWORD *out) {
@@ -869,7 +931,7 @@ static DDRESULT API restore(DD *c) {
     return 0;
   if (s->implicit)
     return DDERR_IMPLICITLYCREATED;
-  if (s->locked || s->dc || s->busy)
+  if (s->locked || s->dc || s->busy || s->base.provider_busy || d->provider_busy)
     return DDERR_SURFACEBUSY;
   if (d->mode_set && d->lease.active &&
       (d->lease.width != d->mode.width || d->lease.height != d->mode.height ||
@@ -908,6 +970,7 @@ static DDRESULT API restore(DD *c) {
       b->uniqueness++;
       if (b->allocation)
         w32_fill(b->allocation, 0, b->allocation_bytes);
+      dd_provider_modified(b);
     }
   return 0;
 }
@@ -1013,6 +1076,8 @@ static DDRESULT API release_dc(DD *c, HDC dc) {
 }
 static DDRESULT API set_palette(DD *c, DD *palette) {
   GUARD;
+  if ((((struct dd_surface *)c->owner)->base.provider_busy || ((struct dd_surface *)c->owner)->device->provider_busy))
+    return DDERR_SURFACEBUSY;
   struct dd_surface *s = c->owner;
   if (s->dib.bpp != 8)
     return DDERR(320);
@@ -1043,6 +1108,8 @@ static DDRESULT API get_palette(DD *c, DD **out) {
 }
 static DDRESULT API set_clipper(DD *c, DD *clipper) {
   GUARD;
+  if ((((struct dd_surface *)c->owner)->base.provider_busy || ((struct dd_surface *)c->owner)->device->provider_busy))
+    return DDERR_SURFACEBUSY;
   if (clipper && !dd_interface_is(clipper, 4))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner;
@@ -1068,6 +1135,7 @@ static DDRESULT API get_clipper(DD *c, DD **out) {
 static DDRESULT API set_key(DD *c, DWORD flags, const DDKEY *key) {
   GUARD;
   struct dd_surface *s = c->owner;
+  if (s->base.provider_busy || s->device->provider_busy) return DDERR_SURFACEBUSY;
   DWORD kind = flags & ~DDCKEY_COLORSPACE;
   if (kind != DDCKEY_SRCBLT && kind != DDCKEY_DESTBLT)
     return DDERR_INVALIDPARAMS;
@@ -1099,15 +1167,22 @@ static DDRESULT API get_key(DD *c, DWORD flags, DDKEY *out) {
 }
 static DDRESULT API add_attached(DD *c, DD *other) {
   GUARD;
+  if ((((struct dd_surface *)c->owner)->base.provider_busy || ((struct dd_surface *)c->owner)->device->provider_busy))
+    return DDERR_SURFACEBUSY;
   if (!dd_interface_is(other, 2))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner, *b = other->owner;
+  if ((b->caps & DDSCAPS_ZBUFFER) && s != b && b->device == s->device
+      && b->dib.width == s->dib.width && b->dib.height == s->dib.height
+      && !(s->caps & DDSCAPS_ZBUFFER) && !b->implicit) {
+    if (s->depth) return s->depth == b ? DDERR(10) : DDERR_INVALIDCAPS;
+    s->depth = b; dd_add(other); return 0;
+  }
   if (s == b || s->count >= 3 || b->device != s->device ||
       b->dib.width != s->dib.width || b->dib.height != s->dib.height ||
-      b->dib.bpp != s->dib.bpp || b->dib.pitch != s->dib.pitch ||
-      b->dib.masks[0] != s->dib.masks[0] ||
-      b->dib.masks[1] != s->dib.masks[1] ||
-      b->dib.masks[2] != s->dib.masks[2] || b->count || b->implicit)
+      (!(b->caps & DDSCAPS_ZBUFFER) && (b->dib.bpp != s->dib.bpp || b->dib.pitch != s->dib.pitch ||
+      b->dib.masks[0] != s->dib.masks[0] || b->dib.masks[1] != s->dib.masks[1] ||
+      b->dib.masks[2] != s->dib.masks[2])) || b->count || b->implicit)
     return DDERR_INVALIDCAPS;
   for (DWORD i = 0; i < s->count; i++)
     if (s->attached[i] == b)
@@ -1118,9 +1193,15 @@ static DDRESULT API add_attached(DD *c, DD *other) {
 }
 static DDRESULT API delete_attached(DD *c, DWORD flags, DD *other) {
   GUARD;
-  if (flags || !other)
+  if ((((struct dd_surface *)c->owner)->base.provider_busy || ((struct dd_surface *)c->owner)->device->provider_busy))
+    return DDERR_SURFACEBUSY;
+  if (flags || !dd_interface_is(other,2))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner;
+  if (s->depth && s->depth == other->owner) {
+    struct dd_surface *depth = s->depth; s->depth = 0;
+    dd_release(&depth->base.interfaces[0]); return 0;
+  }
   for (DWORD i = 0; i < s->count; i++)
     if (s->attached[i] == other->owner) {
       if (s->attached[i]->implicit)
@@ -1140,6 +1221,10 @@ static DDRESULT API get_attached(DD *c, const DWORD *caps, DD **out) {
     return DDERR_INVALIDPARAMS;
   *out = 0;
   struct dd_surface *s = c->owner;
+  if (s->depth && (s->depth->caps & *caps) == *caps) {
+    DWORD index = c->generation == 7 ? 4 : c->generation == 4 ? 3 : c->generation == 3 ? 2 : c->generation == 2 ? 1 : 0;
+    *out = &s->depth->base.interfaces[index]; dd_add(*out); return 0;
+  }
   for (DWORD i = 0; i < s->count; i++)
     if ((s->attached[i]->caps & *caps) == *caps) {
       *out = &s->attached[i]->base.interfaces[c->generation == 7   ? 4
@@ -1159,7 +1244,8 @@ static DDRESULT API enum_attached(DD *c, void *context,
   if (!callback)
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner;
-  DD *snapshot[3];
+  DD *snapshot[4];
+  BOOL modern = c->generation >= 4;
   DWORD count = s->count, index = c->generation == 7   ? 4
                                   : c->generation == 4 ? 3
                                   : c->generation == 3 ? 2
@@ -1169,14 +1255,17 @@ static DDRESULT API enum_attached(DD *c, void *context,
     snapshot[i] = &s->attached[i]->base.interfaces[index];
     dd_add(snapshot[i]);
   }
+  if (s->depth) { snapshot[count] = &s->depth->base.interfaces[index]; dd_add(snapshot[count++]); }
   BOOL more = 1;
   for (DWORD i = 0; i < count; i++) {
     if (more) {
       DDDESC2 desc = {0};
-      desc.old.size = c->generation >= 4 ? sizeof(desc) : sizeof(desc.old);
+      desc.old.size = modern ? sizeof(desc) : sizeof(desc.old);
       dd_description(snapshot[i], &desc.old, 0);
       dd_add(snapshot[i]);
+      DWORD depth = dd_suspend();
       more = callback(snapshot[i], &desc.old, context) != 0;
+      dd_resume(depth);
     }
     dd_release(snapshot[i]);
   }
@@ -1185,6 +1274,7 @@ static DDRESULT API enum_attached(DD *c, void *context,
 static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
   GUARD;
   struct dd_surface *s = c->owner;
+  if (target && !dd_interface_is(target,2)) return DDERR_INVALIDPARAMS;
   if (flags & ~(DDFLIP_WAIT | DDFLIP_NOVSYNC | DDFLIP_DONOTWAIT | 0x07000000u))
     return DDERR_INVALIDPARAMS;
   DWORD interval = (flags >> 24) & 7;
@@ -1202,6 +1292,10 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       !((flags & DDFLIP_WAIT) || (c->generation == 7 && !(flags & DDFLIP_DONOTWAIT))))
     return DDERR_WASSTILLDRAWING;
   dd_present_settle(s->device);
+  DWORD gpu_flags = flags;
+  if (c->generation == 7 && !(flags & DDFLIP_DONOTWAIT)) gpu_flags |= DDFLIP_WAIT;
+  DDRESULT gpu = dd_provider_flip(s,target,gpu_flags,interval);
+  if (gpu != 1) return gpu;
   DDRESULT r = dd_surface_ready(s, flags, DDFLIP_WAIT);
   if (r)
     return r;
@@ -1238,6 +1332,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       w32_copy(s->dib.bits + y * s->dib.pitch, b->dib.bits + y * b->dib.pitch,
                s->dib.width * (s->dib.bpp / 8));
     s->uniqueness++;
+    dd_provider_modified(s);
     dd_damage(s, 0);
     return dd_present(s, wait, interval);
   }
@@ -1270,6 +1365,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     t->dib.bits = bits;
     s->uniqueness++;
     t->uniqueness++;
+    dd_provider_modified(t);
   } else {
     void *allocation = s->allocation;
     DWORD bytes = s->allocation_bytes;
@@ -1281,13 +1377,16 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       previous->allocation_bytes = b->allocation_bytes;
       previous->dib.bits = b->dib.bits;
       previous->uniqueness++;
+      dd_provider_modified(previous);
       previous = b;
     }
     previous->allocation = allocation;
     previous->allocation_bytes = bytes;
     previous->dib.bits = bits;
     previous->uniqueness++;
+    dd_provider_modified(previous);
   }
+  dd_provider_modified(s);
   dd_damage(s, 0); /* fx-scperf: a flip shows another whole buffer */
   return dd_present(s, wait, interval);
 }

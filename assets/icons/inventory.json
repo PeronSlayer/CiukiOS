@@ -930,6 +930,18 @@
     "status": "retained"
   },
   {
+    "icon": "media-flash",
+    "label": "PC Card (PCMCIA)",
+    "object": "applet:pccard",
+    "previous": "media-flash",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "utilities-system-monitor",
     "label": "Performance",
     "object": "applet:performance",
@@ -1751,6 +1763,17 @@
     "status": "retained"
   },
   {
+    "icon": "media-flash",
+    "object": "apps/desktop/settings_catalog.h:media-flash",
+    "previous": "media-flash",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "network-transmit-receive",
     "object": "apps/desktop/settings_catalog.h:network-transmit-receive",
     "previous": "network-transmit-receive",
@@ -2530,6 +2553,17 @@
     "icon": "internet-web-browser",
     "object": "apps/desktop/shell.c:internet-web-browser",
     "previous": "internet-web-browser",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "media-flash",
+    "object": "apps/desktop/shell.c:media-flash",
+    "previous": "media-flash",
     "previous_derived_sizes": [
       48
     ],
@@ -4071,6 +4105,17 @@
     "icon": "network-wired",
     "object": "device:network",
     "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "media-flash",
+    "object": "device:pccard",
+    "previous": "media-flash",
     "previous_derived_sizes": [
       48
     ],

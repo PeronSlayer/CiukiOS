@@ -1,0 +1,279 @@
+/* SPDX-License-Identifier: MIT
+ * The one display owner's Linux VIA services. All register programming is
+ * in the pinned VIA module or OpenChrome master. No independent GPU probe. */
+#include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
+#include <ciuki/mm.h>
+#include <ciuki/agp.h>
+#include <ciuki/system_settings.h>
+#include <ciuki/task.h>
+#include "via_platform.h"
+#include "via_drm/master.h"
+#include "../drm/dri1_irq_kernel.h"
+#include "../drm/shared_map.h"
+
+struct block { uint32_t phys, pages; struct mm_pin pin; struct block *next; };
+static struct {
+    struct uc_engine *engine;
+    const struct pci_func *pci;
+    volatile uint8_t *mmio;
+    uint32_t vram_bytes;
+    struct uc_via_master *master;
+    struct dri1_device irq;
+    bool irq_claimed;
+    struct block *blocks;
+    void *ring_window, *heap_window;
+    uint32_t ring_bytes, agp_base;
+    bool agp_up;
+} kp;
+#if __STDC_HOSTED__
+extern void *uc_via_test_p2v(uint32_t);
+#define VIA_P2V(p) uc_via_test_p2v(p)
+#else
+#define VIA_P2V(p) P2V(p)
+#endif
+static bool valid(void)
+{ return kp.engine && kp.engine->fb && kp.mmio && kp.engine->io.valid(kp.engine->io.ctx); }
+static uint32_t read32(void *ctx, uint32_t reg)
+{
+    (void)ctx;
+    return valid() && reg <= UC_MMIO_BYTES - 4 ? kp.engine->io.read(kp.engine->io.ctx, reg) : UINT32_MAX;
+}
+static void write32(void *ctx, uint32_t reg, uint32_t value)
+{ (void)ctx; if (valid() && reg <= UC_MMIO_BYTES - 4) kp.engine->io.write(kp.engine->io.ctx, reg, value); }
+static uint8_t read8(void *ctx, uint32_t reg)
+{
+    (void)ctx;
+    return valid() && reg < UC_MMIO_BYTES ? kp.mmio[reg] : 255;
+}
+static void write8(void *ctx, uint32_t reg, uint8_t value)
+{ (void)ctx; if (valid() && reg < UC_MMIO_BYTES) kp.mmio[reg] = value; }
+static void *allocate(void *ctx, size_t bytes)
+{
+    (void)ctx;
+    if (!bytes || bytes > (32u << 20) || !mm_pin || !mm_unpin) return NULL;
+    uint32_t pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE + 1;
+    uint32_t phys = pmm_alloc_contig(pages);
+    if (!phys) return NULL;
+    if ((uint64_t)phys+(uint64_t)pages*PAGE_SIZE>0x40000000u) {
+        for(uint32_t i=0;i<pages;i++) pmm_free(phys+i*PAGE_SIZE);
+        return NULL;
+    }
+    mm_claim(phys,pages,MM_DMA);
+    struct block *b = VIA_P2V(phys);
+    memset(b, 0, pages * PAGE_SIZE);
+    b->phys = phys; b->pages = pages;
+    b->pin = (struct mm_pin){ .generation = kp.engine->generation, .first_pfn = phys / PAGE_SIZE, .pages = pages, .address_mask = UINT32_MAX,
+                             .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL };
+    if (mm_pin(&b->pin)) {
+        mm_release(phys,pages,MM_DMA);
+        for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+        return NULL;
+    }
+    b->next = kp.blocks; kp.blocks = b;
+    return (uint8_t *)b + PAGE_SIZE;
+}
+static void deallocate(void *ctx, void *ptr)
+{
+    (void)ctx; if (!ptr) return;
+    struct block **at = &kp.blocks;
+    while (*at && (uint8_t *)*at + PAGE_SIZE != ptr) at = &(*at)->next;
+    if (!*at) { klog("[via-drm] unknown allocation retained"); return; }
+    struct block *b = *at;
+    uint32_t phys = b->phys, pages = b->pages;
+    if (mm_unpin(&b->pin, b->pin.generation)) { klog("[via-drm] refused unpin retained"); return; }
+    *at = b->next;
+    mm_release(phys,pages,MM_DMA);
+    for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+}
+static void *page_alloc(void *ctx) { return allocate(ctx, PAGE_SIZE); }
+static uint32_t bus(void *ctx, const void *ptr)
+{
+    (void)ctx; uintptr_t p = (uintptr_t)ptr;
+    for (struct block *b = kp.blocks; b; b = b->next) {
+        uintptr_t start = (uintptr_t)b + PAGE_SIZE;
+        if (p >= start && p - start < (b->pages - 1) * PAGE_SIZE) return b->phys + (p - (uintptr_t)b);
+    }
+    return 0;
+}
+/* Every owned run is pinned from allocation until free, including descriptor
+ * pages. GUP's per-call refs in services.c never outlive the allocation. */
+static int pin(void *ctx, const void *p) { return bus(ctx, p) ? 0 : -EFAULT; }
+static void unpin(void *ctx, const void *p) { (void)ctx; (void)p; }
+static void *map_ring(void *ctx, uint32_t address, uint32_t bytes)
+{
+    (void)ctx;
+    if (!valid() || !kp.agp_up) return NULL;
+    void **window;
+    if(address==kp.agp_base && bytes==30u*1024*1024) window=&kp.heap_window;
+    else if(address==kp.agp_base+30u*1024*1024 && bytes==2u*1024*1024) window=&kp.ring_window;
+    else return NULL;
+    if(*window) return NULL;
+    *window=vmm_reserve_mmio(bytes);
+    if(!*window) return NULL;
+    void *p=vmm_replace_mmio(*window,bytes,address,bytes);
+    if(!p) { vmm_release_mmio(*window,bytes);*window=NULL;return NULL; }
+    if(window==&kp.ring_window) kp.ring_bytes=bytes;
+    return p;
+}
+static void unmap_ring(void *ctx, void *ptr, uint32_t bytes)
+{
+    (void)ctx;
+    if(ptr==kp.ring_window && bytes==kp.ring_bytes) {
+        vmm_release_mmio(ptr,bytes);kp.ring_window=NULL;kp.ring_bytes=0;
+    } else if(ptr==kp.heap_window && bytes==30u*1024*1024) {
+        vmm_release_mmio(ptr,bytes);kp.heap_window=NULL;
+    }
+}
+static uint64_t now(void *ctx) { (void)ctx; return kp.engine->io.now(kp.engine->io.ctx); }
+static void sleep_us(void *ctx, uint32_t us)
+{ (void)ctx; task_sleep_ms((us + 999u) / 1000u); }
+static unsigned long save_irq(void *ctx)
+{ (void)ctx; return dri1_kernel_platform.lock(dri1_kernel_platform.ctx); }
+static void restore_irq(void *ctx, unsigned long flags)
+{ (void)ctx; dri1_kernel_platform.unlock(dri1_kernel_platform.ctx, flags); }
+static bool dispatch(void *ctx) { return uc_via_irq_handler(ctx) != 0; }
+/* VIA owns its cooked vblank counter. The shared core is used here only
+ * for the physical line and callback lifetime; its own counter is unused. */
+static int unused_vblank_enable(void *ctx,unsigned pipe) { (void)ctx;(void)pipe;return 0; }
+static void unused_vblank_disable(void *ctx,unsigned pipe) { (void)ctx;(void)pipe; }
+static int request_irq(void *ctx, struct uc_via_device *device, int irq)
+{
+    (void)ctx;
+    int line = dri1_kernel_claim(DRI1_DISPLAY_SLOT, kp.pci, "unichrome-drm");
+    if (line < 0) {
+        if(line!=-ENODEV) klog("[via-drm] IRQ route/claim fault error=%d; polling",line);
+        return -ENODEV;
+    }
+    kp.irq_claimed = true;
+    if (line != irq) {
+        klog("[via-drm] IRQ route mismatch requested=%d routed=%d; polling",irq,line);
+        return -EINVAL;
+    }
+    const struct dri1_driver driver = { .ctx = device, .name = "via", .irq_handler = dispatch,
+        .enable_vblank = unused_vblank_enable, .disable_vblank = unused_vblank_disable };
+    int e = dri1_init(&kp.irq, &driver, &dri1_kernel_platform, DRI1_DISPLAY_SLOT, 1);
+    if (!e) e = dri1_kernel_bind(DRI1_DISPLAY_SLOT, &kp.irq);
+    if (!e) e = dri1_irq_install(&kp.irq, irq);
+    if(e) {
+        klog("[via-drm] IRQ install fault error=%d; polling",e);
+        /* No new interrupt enters VIA after a failed attach. A refused
+         * detach/claim release is retained until the owner's stop. */
+        if(!dri1_kernel_release(DRI1_DISPLAY_SLOT)) {
+            (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT,NULL);kp.irq_claimed=false;
+        }
+        return -ENODEV;
+    }
+    return 0;
+}
+static void free_irq(void *ctx, int irq)
+{
+    (void)ctx; (void)irq;
+    /* Even a refused detach masks further calls into the VIA module. The
+     * platform object stays alive until release below succeeds. */
+    (void)dri1_irq_uninstall(&kp.irq);
+}
+static struct ciuki_agp_pci pci_requester(void)
+{
+    const struct pci_func *p = kp.pci;
+    struct ciuki_agp_pci r = { .bus = p->bus, .dev = p->dev, .fn = p->fn, .header_type = p->header_type,
+        .vendor = p->vendor, .device = p->device, .sub_vendor = p->sub_vendor, .sub_device = p->sub_device,
+        .class_code = p->class_code, .subclass = p->subclass, .prog_if = p->prog_if, .revision = p->revision };
+    memcpy(r.bar, p->bar, sizeof(r.bar)); return r;
+}
+static int set_master(void *ctx)
+{
+    (void)ctx; struct ciuki_agp_pci r = pci_requester();
+    return ciuki_agp_pci_master ? ciuki_agp_pci_master(&r) : -ENODEV;
+}
+static int agp_acquire(void *ctx)
+{
+    (void)ctx;
+    /* Reuse the existing explicit off setting. auto follows OpenChrome's
+     * default on; no VIA-specific key or new admission condition. */
+    if(system_agp_mode()==SYSTEM_AGP_OFF) {
+        klog("[via-drm] AGP disabled by existing setting; PCI fallback");return -ENODEV;
+    }
+    if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire) return -ENODEV;
+    struct ciuki_agp_pci r = pci_requester(); struct ciuki_agp_status s = {0};
+    int e = ciuki_agp_bringup(&r, &s);
+    if (!e) e = ciuki_agp_drm_acquire();
+    if (!e) { kp.agp_up = true; kp.agp_base = s.aperture_base; }
+    else klog("[via-drm] AGP refused error=%d reason=%s; PCI fallback", e, s.reason ? s.reason : "unavailable");
+    return e;
+}
+static int agp_release(void *ctx)
+{ (void)ctx; int e = ciuki_agp_drm_release ? ciuki_agp_drm_release() : -ENODEV; if (!e) kp.agp_up = false; return e; }
+static int agp_info(void *ctx, uint32_t *mode, uint32_t *base, uint16_t *vendor, uint16_t *device)
+{
+    (void)ctx; struct ciuki_agp_info i;
+    int e = ciuki_agp_drm_info ? ciuki_agp_drm_info(&i) : -ENODEV;
+    if (!e) { *mode = i.mode; *base = i.aperture_base; *vendor = i.bridge_vendor; *device = i.bridge_device; }
+    return e;
+}
+static int agp_enable(void *ctx, uint32_t mode) { (void)ctx; return ciuki_agp_drm_enable ? ciuki_agp_drm_enable(mode) : -ENODEV; }
+static int agp_alloc(void *ctx, uint32_t bytes, uint32_t *handle)
+{ (void)ctx; return ciuki_agp_drm_alloc ? ciuki_agp_drm_alloc(bytes, handle) : -ENODEV; }
+static int agp_bind(void *ctx, uint32_t handle, uint32_t offset)
+{ (void)ctx; uint32_t address; return ciuki_agp_drm_bind ? ciuki_agp_drm_bind(handle, offset, &address) : -ENODEV; }
+static int agp_unbind(void *ctx, uint32_t handle) { (void)ctx; return ciuki_agp_drm_unbind ? ciuki_agp_drm_unbind(handle) : -ENODEV; }
+static int agp_free(void *ctx, uint32_t handle) { (void)ctx; return ciuki_agp_drm_free ? ciuki_agp_drm_free(handle) : -ENODEV; }
+static void log_line(void *ctx, const char *line) { (void)ctx; klog("[via-drm] %s", line); }
+static int quiesce(struct uc_engine *e)
+{
+    if (!e->drm) return 0;
+    int err = uc_via_engine_claim(e->drm);
+    if (!err) uc_via_engine_release(e->drm);
+    else { e->cpu_safe=false;uc_engine_quarantine(e,"via_drm_quiesce_failed"); }
+    return err;
+}
+static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
+{
+    if (kp.master) return e->drm ? 0 : -EBUSY;
+    if (kp.blocks || kp.irq_claimed) return -EBUSY;
+    if (!valid()) return -ENODEV;
+    struct uc_via_master_config c = { .device = kp.pci->device, .heap_first = first, .heap_bytes = bytes,
+        .irq = kp.pci->irq_line > 0 && kp.pci->irq_line < 16 ? kp.pci->irq_line : 0,
+        .platform = { .mmio = kp.mmio, .mmio_bus = kp.pci->bar[1] & ~15u, .mmio_bytes = UC_MMIO_BYTES,
+            .read32 = read32, .write32 = write32, .read8 = read8, .write8 = write8,
+            .fb_bus = e->fb->phys, .fb_bytes = kp.vram_bytes, .alloc = allocate, .free = deallocate,
+            .page_alloc = page_alloc, .page_free = deallocate, .virt_to_bus = bus, .pin = pin, .unpin = unpin,
+            .ioremap = map_ring, .iounmap = unmap_ring, .now_us = now, .sleep_us = sleep_us,
+            .request_irq = request_irq, .free_irq = free_irq, .irq_save = save_irq, .irq_restore = restore_irq,
+            .set_master = set_master, .vformat = kvsnprintf, .log = log_line },
+        .agp = { .acquire = agp_acquire, .release = agp_release, .info = agp_info, .enable = agp_enable,
+            .alloc = agp_alloc, .bind = agp_bind, .unbind = agp_unbind, .free = agp_free } };
+    kp.master = uc_via_master_start(&c);
+    e->drm = uc_via_master_device(kp.master);
+    if (!e->drm) { klog("[via-drm] module initialization refused; PIO fallback"); return 0; }
+    struct uc_via_stats s; uc_via_stats_get(e->drm, &s);
+    klog("[via-drm] owner=UNICHROM.CKM ring=%u irq=%s maps=%u lost=%u", s.ring_up,
+         s.irq_line ? "line" : "polled", s.maps_ready, s.lost);
+    if (s.lost) { e->cpu_safe=false;uc_engine_quarantine(e, "via_drm_fault"); return -EIO; }
+    /* via_driver_irq_postinstall supplied the upstream CRTC vblank kick.
+     * A mode/DOS change destroys this master before restoring VGA; the
+     * next client runs the full install sequence again. */
+    return 0;
+}
+static int stop(struct uc_engine *e)
+{
+    int err = kp.master ? uc_via_master_stop(kp.master) : 0;
+    if (err) return err;
+    kp.master = NULL; e->drm = NULL;
+    if (kp.irq_claimed) {
+        err = dri1_kernel_release(DRI1_DISPLAY_SLOT);
+        if (!err) { (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL); kp.irq_claimed = false; }
+    }
+    return err ? err : kp.blocks ? -EBUSY : 0;
+}
+static void *shared_create(void *backing) { return drm_shared_map_create(backing,8192); }
+static int shared_control(void *m,uint32_t pid,uint32_t cmd,void *r,uint32_t n)
+{ return drm_shared_map_control(m,pid,cmd,r,n); }
+static int shared_close(void *m) { return drm_shared_map_close(m); }
+void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatile uint8_t *mmio, uint32_t vram_bytes)
+{
+    if (kp.master || kp.irq_claimed || kp.blocks) return;
+    kp.engine = e; kp.pci = pci; kp.mmio = mmio; kp.vram_bytes = vram_bytes;
+    e->drm_start = start; e->drm_stop = stop; e->drm_quiesce = quiesce;
+    e->drm_map_create = shared_create; e->drm_map_control = shared_control; e->drm_map_close = shared_close;
+}

@@ -33,6 +33,7 @@ struct cm_sarea {
     drm_sarea_t common;
     drm_via_sarea_t driver;
     struct cm_uc_texture *textures;
+    void *mapped_sarea;
 };
 struct unichrome_loader_context {
     struct cm_display display;
@@ -42,6 +43,7 @@ struct unichrome_loader_context {
     __DRIdrawable drawable;
     VIADRIRec device;
     struct cm_sarea *area;
+    void *mapped_sarea;
     drm_clip_rect_t clip;
     const __DRIconfig **configs;
     unsigned stamp,slot;
@@ -65,10 +67,14 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
     if (!c || !c->display.ioctl) return -ENODEV;
     /* A capability context may retire constructor state / breadcrumb writes
      * locally. It has no drawable rendering authority or hardware client. */
-    if(c->display.read_only && (command==DRM_VIA_PCICMD || command==DRM_VIA_FLUSH)) return 0;
+    if(c->display.read_only && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER || command==DRM_VIA_FLUSH)) return 0;
     if(c->cost.error) return c->cost.error;
-    if(command==DRM_VIA_DMA_INIT) return -95; /* Existing owner is PCI only. */
-    if(command==DRM_VIA_PCICMD) {
+    /* fx-viadrm: via_fb.c asks VIA_DMA_INITIALIZED once to choose the AGP
+     * ring (useAgp). A kernel without the complete module, or with the ring
+     * down, refuses it: Mesa then uses PCICMD, and the refusal is an answer,
+     * not the context's sticky error. */
+    if(command==DRM_VIA_DMA_INIT || command==CIUKI_DRM_IOCTL_MAP || command==CIUKI_DRM_IOCTL_UNMAP) return c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
+    if(command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) {
         for(struct cm_uc_texture *t=c->area->textures;t;t=t->next) {
             unsigned at=t->offset,n=t->size;
             if(c->display.upload && (!t->copy || memcmp(t->copy,c->display.framebuffer+at,n))) {
@@ -82,13 +88,13 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
     }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
     if (e) c->cost.error=e;
-    if(!e && command==DRM_VIA_PCICMD && size==sizeof(drm_via_cmdbuffer_t)) {
+    if(!e && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) && size==sizeof(drm_via_cmdbuffer_t)) {
         const drm_via_cmdbuffer_t *b=data;
         c->cost.submissions++;c->cost.command_bytes+=b->size;
         if(c->context_live && ((struct via_context *)c->context.driverPrivate)->dmaCliprectAddr!=~0u)
             c->cost.draws++; /* upstream 3D batches, not inferred pixels */
     }
-    c->area->driver.ctxOwner=0;
+    ((drm_via_sarea_t *)((char *)c->screen.pSAREA+c->device.sarea_priv_offset))->ctxOwner=0;
     return e;
 }
 static struct unichrome_loader_context *unichrome_loader_create(const struct cm_display *d,struct unichrome_loader_context *share) {
@@ -131,6 +137,25 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
     c->screen.fd=cm_dri_open(&c->platform);
     if(c->screen.fd<0) goto fail;
     c->screen.pSAREA=&c->area->common;
+    if(!d->read_only) {
+        struct ciuki_drm_map map={.bytes=8192,.prot=PROT_READ|PROT_WRITE};
+        int mapped=c->area->mapped_sarea ? 0 : d->ioctl(d->opaque,CIUKI_DRM_IOCTL_MAP,&map,sizeof(map));
+        if(!mapped) {
+            if(!c->area->mapped_sarea) {
+                if(!map.address || map.address>UINTPTR_MAX) goto fail;
+                c->area->mapped_sarea=(void *)(uintptr_t)map.address;
+            }
+            c->mapped_sarea=c->area->mapped_sarea;
+            c->screen.pSAREA=c->mapped_sarea;
+            c->device.sarea_priv_offset=sizeof(drm_sarea_t);
+            c->platform.lock=&((drm_sarea_t *)c->mapped_sarea)->lock.lock;
+        }
+        else if(mapped!=-EOPNOTSUPP && mapped!=-ENOTTY && mapped!=-EINVAL) goto fail;
+        if(d->wait_vblank) {
+            struct ciuki_drm_wait_vblank v={.type=1};
+            c->device.irqEnabled=!d->wait_vblank(d->opaque,&v);
+        }
+    }
     c->screen.pDevPriv=&c->device; c->screen.devPrivSize=sizeof(c->device);
     c->screen.pFB=d->framebuffer; c->screen.fbSize=d->framebuffer_bytes;
     c->screen.fbWidth=d->width; c->screen.fbHeight=d->height;
@@ -222,6 +247,10 @@ static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
     cm_dri_close(c->screen.fd);
     slots[c->slot]=NULL;
     if(!--c->area->refs) {
+        if(c->area->mapped_sarea) {
+            struct ciuki_drm_unmap map={.address=(uintptr_t)c->area->mapped_sarea,.bytes=8192};
+            (void)c->display.ioctl(c->display.opaque,CIUKI_DRM_IOCTL_UNMAP,&map,sizeof(map));
+        }
         while(c->area->textures) {
             struct cm_uc_texture *t=c->area->textures;c->area->textures=t->next;
             free(t->copy);free(t);
@@ -237,7 +266,8 @@ static int unichrome_loader_finish(struct unichrome_loader_context *c) {
 }
 static int unichrome_loader_swap(struct unichrome_loader_context *c) {
     if (!c || !unichrome_loader_make_current(c)) return -EINVAL;
-    driDriverAPI.SwapBuffers(&c->drawable); return c->cost.error;
+    c->platform.vblank_error=0;
+    driDriverAPI.SwapBuffers(&c->drawable); return c->platform.vblank_error ? c->platform.vblank_error : c->cost.error;
 }
 static void unichrome_loader_get_cost(struct unichrome_loader_context *c,struct cm_cost *cost) {
     *cost=c->cost; cost->fallback_mask=((struct via_context *)c->context.driverPrivate)->Fallback;
@@ -333,4 +363,13 @@ static int share(void *a,void *b) {
 }
 extern int cm_unichrome_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Unichrome texture memory is allocated by the kernel DRM (DRM_VIA_ALLOCMEM): its allocator state does not move to a new lease; a context keeps its lease, as before. */
-const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,0};
+static int swap_interval(void *p,int interval) {
+    struct unichrome_loader_context *c=p;
+    if(!c || !c->screen_live) return -EINVAL;
+    return cm_dri_swap_interval(&c->platform,&c->drawable,c->device.irqEnabled,interval);
+}
+static int wait_swap(void *p) {
+    struct unichrome_loader_context *c=p;
+    return cm_dri_wait_swap(&c->platform,&c->drawable);
+}
+const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,0,.swap_interval=swap_interval,.wait_swap=wait_swap};

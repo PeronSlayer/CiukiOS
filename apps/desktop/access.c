@@ -49,6 +49,15 @@ unsigned access_tone_steps(unsigned tone, struct access_tone_step st[8])
         }
         return 5;
     case ACC_TONE_CLICK: st[0] = (struct access_tone_step){1000, 1000, 8}; return 1;
+    /* fx-cardbus: Windows 98's PC Card beeps are two notes, low then high
+     * when the card is configured ("beeps when the device is configured and
+     * loaded", RK wrkc24_2) and high then low when it is stopped or removed. */
+    case ACC_TONE_CARD_IN:
+        st[0] = (struct access_tone_step){660, 660, 90}; st[1] = (struct access_tone_step){0, 0, 15};
+        st[2] = (struct access_tone_step){990, 990, 110}; return 3;
+    case ACC_TONE_CARD_OUT:
+        st[0] = (struct access_tone_step){990, 990, 90}; st[1] = (struct access_tone_step){0, 0, 15};
+        st[2] = (struct access_tone_step){660, 660, 110}; return 3;
     default: return 0;
     }
 }

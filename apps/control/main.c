@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/control: CiukiOS Control Panel. Usage: control [--channel-fd=N] [--panel=NAME]
  * NAME: home, display, mouse, keyboard, sounds, datetime, system, devices, drivers, network, power, adapter, access,
- * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page). */
+ * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page), pccard (fx-cardbus). */
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -531,8 +531,9 @@ static int perf_save(void *ctx, const struct system_perf *p)
         if((uint64_t)space.total_clusters*space.cluster_bytes<((uint64_t)p->min_kib<<10))return -ENOSPC;
     }
     char text[256];
-    int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_kib=%u\nmax_kib=%u\nswap_drive=%u\n",
-        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib, p->swap_drive);
+    int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_kib=%u\nmax_kib=%u\nswap_drive=%u\ndisable_write_behind=%u\nremovable_write_behind=%u\n",
+        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib, p->swap_drive,
+        p->disable_write_behind, p->removable_write_behind);
     int e;
     if (!setting_service(CIUKI_SYSTEM_SETTING_PERFORMANCE, text, (size_t)n, &e)) return e; /* sec-sysvc2 */
     char target[96], temporary[96]; /* fx-folderids */
@@ -572,6 +573,27 @@ static int driver_catalog(void *ctx, struct aw_model *out, unsigned capacity)
 static int isa_resources(void *ctx,struct ciuki_isa_resources *r)
 { (void)ctx;return ciuki_isa_resources(r)<0?-errno:0; }
 static int devices(void *ctx, struct ciuki_devices_info *out) { (void)ctx; return ciuki_devices(out); }
+static int pccard(void *ctx, struct ciuki_pccard_control *c) { (void)ctx; return ciuki_pccard(c) ? -errno : 0; }
+/* fx-cardbus round 2: Global Settings. The machine's pccard.cfg (SETTINGS folder, beside watchdog.cfg) is
+ * written through SYSTEM SETTING 13 (administrators) and read back for a choice that waits for the restart. */
+static int pccard_setting(void *ctx, const char *text, size_t length)
+{ (void)ctx; return ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_PCCARD, text, length) ? (errno ? -errno : -EIO) : 0; }
+static int pccard_config(void *ctx, char *text, size_t cap)
+{
+    (void)ctx;
+    char spelled[96];
+    int fd = open(ciuki_settings_path(CFG_DIR "/" SYSTEM_PCCARD_FILE, spelled, sizeof(spelled)), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    size_t used = 0;
+    while (used < cap) {
+        ssize_t n = read(fd, text + used, cap - used);
+        if (n < 0) { int e = errno; close(fd); return -e; }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    close(fd);
+    return (int)used;
+}
 static int firmware(void *ctx, struct ciuki_firmware_page *out) { (void)ctx; return ciuki_firmware_inventory(out); }
 static int pack_scan(void *ctx,const char *root,char names[][192],unsigned capacity)
 { (void)ctx; return dp_scan(root,names,capacity); }
@@ -1950,40 +1972,46 @@ static int font_catalog(void *ctx,struct cp_font_entry *out,unsigned capacity)
 { (void)ctx;return cp_font_service_catalog(&font_services,out,capacity); }
 static int font_install(void *ctx,const char *source,int copy)
 { (void)ctx;return cp_font_service_install(&font_services,source,copy); }
-/* fx-voodoo12 round 3: the 3D add-in board's Display Properties tab
- * (voodoo_page.inc): a Voodoo Graphics (121a:0001) or Voodoo2 (121a:0002)
- * PCI function in the device snapshot, looked up once per Control Panel. */
-static unsigned voodoo_board(void *ctx)
+/* fx-voodoo12 round 3, fx-integfix6 (board_page.h): an add-in board page's
+ * PCI function in the device snapshot. The snapshot is taken once per
+ * Control Panel (PCI functions do not come and go while it runs); the
+ * page's own table selects the function, in bus order. */
+static uint32_t pci_present(void *ctx, const struct cp_pci_id *ids, unsigned count)
 {
     (void)ctx;
-    static int known; static unsigned device;
-    if (known) return device;
-    struct ciuki_devices_info *info=calloc(1,sizeof(*info)); if(!info) return 0;
-    info->version=CIUKI_DEVICES_VERSION; info->size=sizeof(*info);
-    if(!ciuki_devices(info) && cp_snapshot_valid(info)) {
-        for(unsigned i=0;i<info->count && !device;i++) {
-            const struct ciuki_device_record *r=&info->devices[i];
-            if(r->bus_type==CIUKI_BUS_PCI && r->vendor==0x121a && (r->device==0x0001 || r->device==0x0002) &&
-               r->state!=CIUKI_DEVICE_ABSENT) device=r->device;
-        }
+    static struct ciuki_devices_info *info; static int known;
+    if (!known) {
+        info=calloc(1,sizeof(*info)); if(!info) return 0;
+        info->version=CIUKI_DEVICES_VERSION; info->size=sizeof(*info);
+        if(ciuki_devices(info) || !cp_snapshot_valid(info)) { free(info); info=NULL; }
         known=1;
     }
-    free(info); return device;
+    for(unsigned i=0;info && i<info->count;i++) {
+        const struct ciuki_device_record *r=&info->devices[i];
+        if(r->bus_type!=CIUKI_BUS_PCI || r->state==CIUKI_DEVICE_ABSENT) continue;
+        for(unsigned k=0;ids && k<count;k++)
+            if(r->vendor==ids[k].vendor && r->device==ids[k].device) return (uint32_t)r->vendor<<16 | r->device;
+    }
+    return 0;
 }
 static int font_remove(void *ctx,const struct cp_font_entry *font)
 { (void)ctx;return cp_font_service_remove(&font_services,font); }
-/* fx-voodoo12 round 5 (point 4): voodoo_settings.h cpv_file_fn on the Voodoo
- * Graphics settings file, C:\WINDOWS\GLIDEENV.BAT (the Windows directory is
- * /WINDOWS of the system drive, as kernel32 GetWindowsDirectoryA answers
- * C:\WINDOWS): read whole, or replaced as 3DFXPS.DLL's fopen "w" replaced
- * it. The kernel's path policy decides who may write it. */
-#define CP_GLIDEENV_PATH "/WINDOWS/GLIDEENV.BAT"
-static int voodoo_glideenv(void *ctx, int write_file, char *text, unsigned cap, unsigned *bytes)
+/* fx-voodoo12 round 5 (point 4), fx-integfix6 (control.h windows_file): a
+ * board page's settings file in the Windows directory, which is /WINDOWS of
+ * the system drive (as kernel32 GetWindowsDirectoryA answers C:\WINDOWS):
+ * read whole, or replaced as a Windows 9x property sheet's fopen "w"
+ * replaced it. One leaf name; the kernel's path policy decides who may
+ * write it. */
+#define CP_WINDOWS_DIRECTORY "/WINDOWS/"
+static int windows_file(void *ctx, const char *name, int write_file, char *text, unsigned cap, unsigned *bytes)
 {
     (void)ctx;
-    if (!text || !bytes) return -EINVAL;
-    int fd = write_file ? open(CP_GLIDEENV_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
-                        : open(CP_GLIDEENV_PATH, O_RDONLY | O_CLOEXEC);
+    char path[sizeof(CP_WINDOWS_DIRECTORY) + 12];   /* an 8.3 leaf */
+    if (!name || !*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '/') || strchr(name, '\\') ||
+        !text || !bytes || snprintf(path, sizeof(path), "%s%s", CP_WINDOWS_DIRECTORY, name) >= (int)sizeof(path))
+        return -EINVAL;
+    int fd = write_file ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
+                        : open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     int e = 0;
     if (write_file) {
@@ -2120,7 +2148,7 @@ static void idle(void *arg)
      * (call 73 STATUS: no firmware call) have genuine one-second work.
      * Other pages have no heartbeat. Navigation/close also runs on input and
      * completion, even when the wall clock has not changed. */
-    int ticking=m->app.page==CP_DATETIME || m->app.page==CP_SYSTEM || m->app.page==CP_SOUNDS || m->app.page==CP_JOYSTICK ||
+    int ticking=m->app.page==CP_DATETIME || m->app.page==CP_SYSTEM || m->app.page==CP_SOUNDS || m->app.page==CP_JOYSTICK || m->app.page==CP_PCCARD ||
         m->app.page==CP_POWER || m->app.page==CP_ACCESS;
     if (ticking && (!m->tick_next || mono>=m->tick_next)) {
         cp_tick(&m->app); m->tick_next=mono+1000000000ull;
@@ -2699,8 +2727,8 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->settings_begin=settings_begin; h->settings_end=settings_end;
     h->print_text = panel_print_text;
     h->font_catalog=font_catalog;h->font_install=font_install;h->font_remove=font_remove;
-    h->voodoo_board=voodoo_board; h->voodoo_registry=desk_w32_exchange;   /* fx-voodoo12 round 3 */
-    h->voodoo_glideenv=voodoo_glideenv;   /* fx-voodoo12 round 5 */
+    h->pci_present=pci_present; h->w32_registry=desk_w32_exchange;   /* fx-voodoo12 round 3, fx-integfix6 */
+    h->windows_file=windows_file;   /* fx-voodoo12 round 5, fx-integfix6 */
     h->user_begin=user_begin; h->user_poll=user_poll;
     if (profile_root_path() && accounts_sys) accounts_attach(h); /* sec-user-04 */
 #ifdef __i386__
@@ -2741,7 +2769,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
     h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
-    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->isa_resources=isa_resources; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
+    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->isa_resources=isa_resources; h->pccard = pccard; h->pccard_setting = pccard_setting; h->pccard_config = pccard_config; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
     h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->pager_status = pager_status; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
 
     const char *display = getenv("CIUKI_DISPLAY");

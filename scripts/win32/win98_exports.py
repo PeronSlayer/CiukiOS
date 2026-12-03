@@ -314,15 +314,12 @@ GDI32 = _table([
         GetGraphicsMode GetICMProfileA GetICMProfileW GetLogColorSpaceA GetLogColorSpaceW GetRelAbs
         GetWorldTransform ModifyWorldTransform SetColorSpace SetGraphicsMode SetICMProfileA SetICMProfileW
         SetRelAbs SetVirtualResolution SetWorldTransform'''),
-    # fx-gap61 g61w32r3: the rest of the Windows 98 SE GDI32 export set (config/win98-exports.json). The EUDC,
-    # magic-colour and ICM registry entry points have no Wine 10.0 implementation (fx-gap61 w32r4); SetLayout
-    # (right-to-left mirroring, Windows 98 Arabic/Hebrew editions) needs mirroring in the GDI mapping core
-    # (docs/validation/fx-gap61-w32r4-ports.md); the builder emits them as typed W21 stubs (FALSE/NULL/0
-    # with ERROR_CALL_NOT_IMPLEMENTED).
+    # Windows 98 SE EUDC/ICM functions remain typed failures; RTL layout is
+    # implemented in the mapping, clipping, transfer and text cores (fx-w32gaps).
     (0, '''EnableEUDC SetMagicColors UpdateICMRegKeyA UpdateICMRegKeyW'''),
     # SetLayout fails with GDI_ERROR (0xFFFFFFFF, Microsoft "SetLayout"), never with 0 (LAYOUT_LTR would read as
     # the previous layout of a successful call).
-    (4, 'SetLayout'),
+    (IMPL, 'SetLayout GetLayout'),
     # Windows 9x GDI internals (spooler journal, 16-bit palette hooks, device-capabilities extension):
     # no documented prototype, no failure value.
     # fx-gap61 w32r4: wingdi.h ICM entry points (BOOL; Windows 98 ICM 2.0) and the Windows 9x ANSI
@@ -339,7 +336,7 @@ GDI32 = _table([
 # Basic 5 runtime (MSVBVM50.DLL, shipped on game CDs next to VB setup
 # programs) and the Internet Explorer 4/5 SHDOCVW.DLL import. Without a
 # Windows 98 SE USER32 export table only importer-proven names are listed.
-USER32 = _table([(0, '''AttachThreadInput DdeConnectList DdeDisconnectList DdeQueryNextServer GetShellWindow
+USER32 = _table([(IMPL, '''AttachThreadInput DdeConnectList DdeDisconnectList DdeQueryNextServer GetShellWindow
     ShowWindowAsync'''),
     # fx-gap61 w32r4: DDEML functions ported from Wine 10.0 onto sdk/win32/user32/dde.c (DdeConnectList,
     # DdeQueryNextServer and DdeDisconnectList are FIXME placeholders in Wine 10.0 and stay typed stubs).
@@ -425,11 +422,8 @@ WINMM = _table([
         DriverCallback GetDriverFlags mciDriverNotify mciDriverYield mciFreeCommandResource
         mciGetDriverData mciLoadCommandResource mciSetDriverData midiInMessage midiOutMessage
         midiStreamPosition'''),
-    # fx-gap61 g61w32r3: the rest of the Windows 98 SE WINMM export set (config/win98-exports.json).
-    # Wine 10.0 implements none of these (winmm.c: midiConnect/midiDisconnect FIXME MMSYSERR_ERROR,
-    # midiOutCachePatches/midiOutCacheDrumPatches FIXME MMSYSERR_NOTSUPPORTED): MMSYSERR_NOTSUPPORTED
-    # with error 120.
-    (2, '''midiConnect midiDisconnect midiOutCacheDrumPatches midiOutCachePatches'''),
+    # fx-w32gaps: validate handles and the shipped endpoint capabilities.
+    (IMPL, '''midiConnect midiDisconnect midiOutCacheDrumPatches midiOutCachePatches'''),
     # 16-bit thunk glue (WINMM.DLL <-> MMSYSTEM.DLL): no prototype, no failure value.
     (None, 'mmioInstallIOProc16 winmmf_ThunkData32 winmmsl_ThunkData32'),
 ])

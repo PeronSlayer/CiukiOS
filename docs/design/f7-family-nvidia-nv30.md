@@ -3043,6 +3043,15 @@ module's init) follows when the layer adopts it.
 
 Waits for fx-xddxinteg round 2 on the integration (22, preamble).
 
+Update from fx-ddxnouveau Round 3: the pinned DDX now has a private recipe
+on the unified server. Its additional channel objects, methods, arguments,
+BO bounds and independent model effects are specified in
+[`nouveau-ddx-methods.md`](nouveau-ddx-methods.md); lifecycle and K2 handoff
+are in [`nouveau-ddx-port.md`](nouveau-ddx-port.md). This extends section
+15.1's former refusal of pattern/ROP/beta groups under the existing
+per-channel ownership and transactional shadow contract. It does not enable
+`NOUVEAU61_LINK` or replace the production owner by itself.
+
 ### 22.6 Host evidence (round 10)
 
 `build/codex/nv30-report.md` "Round 10" has the commands and exit codes.
@@ -3103,3 +3112,59 @@ Waits for fx-xddxinteg round 2 on the integration (22, preamble).
 | VRAM above BAR1 for the GPU | done (module test on NV40 and NV49 models, mutants) | impossible | needed: a 512 MiB GeForce 7 (7900 GS/GT/GTX 512, 7950 GT 512) running a GL program that allocates more than 256 MiB | yes (`VRAM above BAR1: ... for the GPU only`, `moved ... below BAR1`) |
 | Verifier restart | done (unit and module tests) | impossible | the same board | yes (`the submission restarts` without a following `pushbuf refused`) |
 | I2C client devices | interface only (gpu-platform-complete.md 23) | n/a | after the layer's implementation: a board with a CH7006 (TV-out) and one with an external SiI 164 (DVI) | yes (the encoders in GETRESOURCES) |
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+Round 2 correction: `NOUVEAU61_LINK` stays **False** under the owner's decision
+of 2026-11-25 (dev diary 2026-11-25-02), as clarified by the lead in
+`fx-gpugates`: NV30/NV40/G7x hardware 3D turns on only when the X.Org nouveau
+DDX supplies accelerated 2D as well. The hold is lifted when that DDX lands;
+it does not wait for board or tester confirmation. The staged module remains
+implemented, but the canonical hardware OpenGL/Direct3D provider is unlinked;
+its About row and module image notices remain absent while the switch is off.
+
+Once linked, the ordinary desktop bind and first fence authorize hardware.
+Session history and failed marker storage are diagnostic, including END
+failures and section retries; a live failed bind is still cached, and a lost
+device retains claims and its attempt record for this boot. These runtime
+changes remain in place. UMA ownership and unsupported NV68 3D remain
+incomplete. NV04–NV20 belongs to fx-nvvieux and is untouched.
+
+## 24. Accelerated DDX production owner (fx-ddxnouveau Round 4)
+
+The owner's accelerated-2D condition is met by the complete nouveau 1.0.1
+DDX on the shared server: real NV34/NV40/G7x channel models verify
+solid/copy/composite, Xv and DRI2, including readback from the pinned KMS
+front buffer and fault retention. `NOUVEAU61_LINK=True` packages the staged
+6.1.100 object and the DDX in NVIDIA.CKM, beside the existing NV04–NV2x
+service. The switch no longer holds these sources or their credits out of
+the image. This does not claim physical-board qualification.
+
+`nv2d_nv61_start` is the production activation under the fbdev presenter.
+It borrows the existing display owner's claims, binds KMS PROVIDER and
+publishes the DDX front BO; normal desktop fill/copy/sync run its EXA
+callbacks. The owner closes clients and withdraws the BO before DDX/DRM
+teardown, restoring the firmware view and saved CRTC/encoder state before
+the generic DOS/mode transaction. The next activation binds fresh objects.
+Actual startup faults permit the old adapter fallback only after successful
+teardown; lost fences retain the owner and reject further access.
+
+See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
+for primary-source comparisons, retained framebuffer ownership and the
+host/LP64 versus i386/hardware evidence boundary. The primary-file DRI2
+model does not change the SDK render-file personality or its ABI.

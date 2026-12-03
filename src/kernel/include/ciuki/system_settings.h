@@ -3,6 +3,7 @@
 #ifndef CIUKI_SYSTEM_SETTINGS_H
 #define CIUKI_SYSTEM_SETTINGS_H
 #include <stdint.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stddef.h>
 #include <stdbool.h>
 #include "../../../shared/native_locations.h"
@@ -16,16 +17,18 @@ struct system_perf {
     unsigned vm;            /* 0 automatic, 1 manual, 2 disabled */
     unsigned min_kib, max_kib;
     unsigned swap_drive;    /* manual mode only: C: = 2, through Z: = 25 */
+    unsigned disable_write_behind;
+    unsigned removable_write_behind;
 };
 static inline struct system_perf system_perf_default(void)
-{ return (struct system_perf){0, 3, 1, 0, 16384, 1048576, 2}; }
+{ return (struct system_perf){0, 3, 1, 0, 16384, 1048576, 2, 0, 0}; }
 static inline unsigned system_graphics_position(unsigned value)
 { return value == 1 ? 3 : value == 2 ? 2 : value == 3 ? 1 : 0; }
 static inline unsigned system_graphics_value(unsigned position)
 { return position == 3 ? 1 : position == 2 ? 2 : position == 1 ? 3 : 0; }
 static inline bool system_perf_valid(const struct system_perf *p)
 {
-    return p->role <= 2 && p->read_ahead <= 3 && p->graphics <= 3 && p->vm <= 2 &&
+    return p->disable_write_behind<=1 && p->removable_write_behind<=1 && p->role <= 2 && p->read_ahead <= 3 && p->graphics <= 3 && p->vm <= 2 &&
         p->max_kib >= 4 && p->max_kib <= 1048576 && p->min_kib <= p->max_kib &&
         (p->min_kib + 3) / 4 <= p->max_kib / 4 && p->swap_drive>=2 && p->swap_drive<26;
 }
@@ -56,9 +59,9 @@ static inline bool system_perf_parse(struct system_perf *out, const char *text, 
         if (end == first || text[first] == '#') continue;
         size_t eq = first; while (eq < end && text[eq] != '=') eq++;
         if (eq == end) return false;
-        static const char *const keys[] = {"version", "role", "read_ahead", "graphics", "vm", "min_kib", "max_kib", "swap_drive", "min_mb", "max_mb"};
-        unsigned k = 0; while (k < 10 && !system_key(text + first, eq - first, keys[k])) k++;
-        if (k == 10) continue;
+        static const char *const keys[] = {"version", "role", "read_ahead", "graphics", "vm", "min_kib", "max_kib", "swap_drive", "min_mb", "max_mb", "disable_write_behind", "removable_write_behind"};
+        unsigned k = 0; while (k < 12 && !system_key(text + first, eq - first, keys[k])) k++;
+        if (k == 12) continue;
         uint32_t value;
         if ((seen & (1u << k)) || !system_uint(text + eq + 1, end - eq - 1, 10, &value)) return false;
         seen |= 1u << k;
@@ -71,6 +74,8 @@ static inline bool system_perf_parse(struct system_perf *out, const char *text, 
         case 5: p.min_kib = value; break;
         case 6: p.max_kib = value; break;
         case 7: p.swap_drive = value; break;
+        case 10: p.disable_write_behind=value; break;
+        case 11: p.removable_write_behind=value; break;
         case 8: case 9:
             if (value < 16 || value > 1024 || value % 16) return false;
             if (k == 8) p.min_kib = value * 1024; else p.max_kib = value * 1024;
@@ -120,7 +125,7 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  * performance.cfg and trial.cfg; its own file, because trial.cfg accepts
  * only the update lane's keys). Grammar of trial.cfg: one key=value per line,
  * LF or CRLF, '#'/';' comments, blanks around a line tolerated. Keys:
- *   agp=0|1              AGP GART bring-up and the Mesa AGP texture heap
+ *   agp=auto|0|1         family default / PCI GART / AGP
  *   present_overlap=0|1  3D presentation with one frame in flight
  *   shadow=auto|0|1      fx-q3cpu round 6: the Savage shadow status page,
  *                        X.Org's Option "ShadowStatus" (xf86-video-savage
@@ -132,7 +137,8 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  *                        X's non-DRI status area (ConfigShadowStatus,
  *                        SavageInitShadowStatus savage_driver.c 3192-3219)
  *                        for the desktop's waits (s3savage/owner.c).
- * agp and present_overlap default to 0, shadow to auto. An unknown key or
+ * agp defaults to auto (R300 on, legacy families keep their default off),
+ * present_overlap to 0, shadow to auto. An unknown key or
  * another value makes the whole file invalid: every switch keeps its
  * default. With agp/present_overlap at 0 the code path is the one before
  * fx-agpport (no bridge is ever programmed; the presentation drains). The
@@ -144,9 +150,14 @@ static inline bool system_ssh_parse(const char *input, size_t size)
 #define SYSTEM_SHADOW_OFF 0u
 #define SYSTEM_SHADOW_ON 1u
 #define SYSTEM_SHADOW_AUTO 2u
-struct system_display3d { bool agp, present_overlap; unsigned shadow; };
+#define SYSTEM_AGP_OFF 0u
+#define SYSTEM_AGP_ON 1u
+#define SYSTEM_AGP_AUTO 2u
+struct system_display3d { unsigned agp; bool present_overlap; unsigned shadow; };
 static inline struct system_display3d system_display3d_default(void)
-{ return (struct system_display3d){false, false, SYSTEM_SHADOW_AUTO}; }
+{ return (struct system_display3d){SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO}; }
+static inline const char *system_agp_name(unsigned agp)
+{ return agp == SYSTEM_AGP_OFF ? "0" : agp == SYSTEM_AGP_ON ? "1" : "auto"; }
 static inline const char *system_shadow_name(unsigned shadow)
 { return shadow == SYSTEM_SHADOW_OFF ? "0" : shadow == SYSTEM_SHADOW_ON ? "1" : "auto"; }
 static inline bool system_display3d_parse(const char *input, size_t size, struct system_display3d *out)
@@ -169,6 +180,10 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
             else return false;
             continue;
         }
+        if (system_key(p, eq, "agp") && system_key(v, vn, "auto")) {
+            d.agp = SYSTEM_AGP_AUTO;
+            continue;
+        }
         if (vn != 1 || (v[0] != '0' && v[0] != '1')) return false;
         bool on = v[0] == '1';
         if (system_key(p, eq, "agp")) d.agp = on;
@@ -185,7 +200,7 @@ static inline size_t system_display3d_format(const struct system_display3d *d, c
 {
     const char *eol = crlf ? "\r\n" : "\n";
     const char *parts[] = {comment ? "# " : "", comment ? comment : "", comment ? eol : "",
-        "agp=", d->agp ? "1" : "0", eol, "present_overlap=", d->present_overlap ? "1" : "0", eol,
+        "agp=", system_agp_name(d->agp), eol, "present_overlap=", d->present_overlap ? "1" : "0", eol,
         d->shadow != SYSTEM_SHADOW_AUTO ? "shadow=" : "", d->shadow != SYSTEM_SHADOW_AUTO ? system_shadow_name(d->shadow) : "",
         d->shadow != SYSTEM_SHADOW_AUTO ? eol : ""};
     size_t at = 0;
@@ -232,10 +247,60 @@ static inline bool system_watchdog_parse(const char *input, size_t size, struct 
     *out = w; return true;
 }
 const struct system_watchdog *system_watchdog_settings(void) __attribute__((weak));
-bool system_agp_enabled(void) __attribute__((weak));
-bool system_present_overlap_enabled(void) __attribute__((weak));
-unsigned system_shadow_setting(void) __attribute__((weak));
+/* fx-cardbus round 2: Windows 98's PC Card Global Settings, "Card services
+ * shared memory" (RK wrkc24_4 "To change the memory window for a PC Card
+ * device": Automatic Selection off, a Start address, restart), read at boot
+ * from pccard.cfg in the machine settings folder (as watchdog.cfg) and
+ * applied by pcmcia-socket-startup (drivers/pcmcia/pccard.c: the memory
+ * ranges written to each socket's available_resources_mem); written by
+ * Control Panel's PC Card page through SYSTEM SETTING 13. trial.cfg's line
+ * grammar, one key:
+ *   memory=auto             Automatic selection: pcmciautils config.opts
+ *   memory=0xSTART-0xEND    the only memory Card Services uses: START and
+ *                           END+1 on 4 KiB boundaries, at least 4 KiB (one
+ *                           yenta map), START at or above 0xc0000
+ * A missing file or key is automatic; any other key or value makes the
+ * whole file invalid (automatic). */
+#define SYSTEM_PCCARD_FILE "pccard.cfg"
+struct system_pccard { bool manual; uint32_t start, end; };
+static inline bool system_pccard_window_valid(uint32_t start, uint32_t end)
+{
+    return start >= 0xc0000u && end > start && !(start & 0xfffu) && (end & 0xfffu) == 0xfffu && end - start >= 0xfffu;
+}
+static inline bool system_pccard_parse(const char *input, size_t size, struct system_pccard *out)
+{
+    struct system_pccard c = { false, 0, 0 };
+    bool seen = false;
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (!n || p[0] == '#' || p[0] == ';') continue;
+        size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
+        if (eq == n || !system_key(p, eq, "memory") || seen) return false;
+        seen = true;
+        const char *v = p + eq + 1; size_t vn = n - eq - 1;
+        if (vn == 4 && system_key(v, 4, "auto")) { c.manual = false; continue; }
+        size_t dash = 0; while (dash < vn && v[dash] != '-') dash++;
+        if (dash < 3 || dash + 3 >= vn || v[0] != '0' || (v[1] != 'x' && v[1] != 'X') ||
+            v[dash + 1] != '0' || (v[dash + 2] != 'x' && v[dash + 2] != 'X')) return false;
+        uint32_t a, b;
+        if (!system_uint(v + 2, dash - 2, 16, &a) || !system_uint(v + dash + 3, vn - dash - 3, 16, &b) ||
+            !system_pccard_window_valid(a, b)) return false;
+        c.manual = true; c.start = a; c.end = b;
+    }
+    *out = c; return true;
+}
+const struct system_pccard *system_pccard_settings(void) __attribute__((weak));
+CKM_EXPORT bool system_agp_enabled(void) __attribute__((weak));
+CKM_EXPORT unsigned system_agp_setting(void) __attribute__((weak));
+CKM_EXPORT bool system_present_overlap_enabled(void) __attribute__((weak));
+CKM_EXPORT unsigned system_shadow_setting(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
+static inline unsigned system_agp_mode(void)
+{ return system_agp_setting ? system_agp_setting() : SYSTEM_AGP_AUTO; }
 static inline bool system_present_overlap_switch(void)
 { return system_present_overlap_enabled && system_present_overlap_enabled(); }
 static inline unsigned system_shadow_switch(void)

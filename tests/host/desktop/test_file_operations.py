@@ -17,7 +17,7 @@ def run_ui_replay(test, mail_route=None):
         sources += ["apps/libdeskui/" + n + ".c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]
         sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c"]
         binary = Path(tmp) / "ui"
-        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", TMPDIR=tmp)
+        env = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), TMPDIR=tmp)
         from . import icon_assets
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I" + str(ROOT / "src/kernel/include"),
@@ -46,7 +46,7 @@ class FileOperationsTests(unittest.TestCase):
             sources = ["tests/host/desktop/file_operations_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/model.c"]
             sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
             binary = Path(tmp) / "operations"
-            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", TMPDIR=tmp)
+            env = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), TMPDIR=tmp)
             subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I" + str(ROOT / "src/kernel/include"),
                             "-I" + str(ROOT / "sdk/win32/include"), *[str(ROOT / s) for s in sources], "-o", str(binary)], check=True, env=env)

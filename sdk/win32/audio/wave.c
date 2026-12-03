@@ -261,31 +261,6 @@ uint32_t API waveOutMessage(uintptr_t h, uint32_t m, uintptr_t a, uintptr_t b) {
   (void)b;
   return get(h) ? 8 : 5;
 }
-/* MIDI input remains unavailable; wave input uses the copied native capture. */
-uint32_t API midiInGetNumDevs(void) { return 0; }
-uint32_t API midiInOpen(uintptr_t *h, uint32_t id, uintptr_t cb, uintptr_t user, uint32_t flags)
-{ (void)id; (void)cb; (void)user; (void)flags; if (h) *h=0; return 6; }
-uint32_t API midiInGetDevCapsA(uintptr_t id, void *p, uint32_t n)
-{ (void)id; (void)p; (void)n; return 2; }
-uint32_t API midiInGetDevCapsW(uintptr_t id, void *p, uint32_t n)
-{ return midiInGetDevCapsA(id,p,n); }
-#define NO_INPUT_ONE(name) uint32_t API name(uintptr_t h) { (void)h; return 5; }
-#define NO_INPUT_HEADER(name) uint32_t API name(uintptr_t h, void *p, uint32_t n) { (void)h; (void)p; (void)n; return 5; }
-NO_INPUT_ONE(midiInClose)
-NO_INPUT_ONE(midiInReset)
-NO_INPUT_ONE(midiInStart)
-NO_INPUT_ONE(midiInStop)
-NO_INPUT_HEADER(midiInPrepareHeader)
-NO_INPUT_HEADER(midiInUnprepareHeader)
-NO_INPUT_HEADER(midiInAddBuffer)
-uint32_t API midiInGetID(uintptr_t h, uint32_t *id)
-{ (void)h; (void)id; return 5; }
-/* fx-gap61 w32r4: midiInMessage (Wine 10.0 dlls/winmm/winmm.c): the message
- * goes to the driver of an open MIDI input handle (MMDRV_Get without device
- * IDs), MIDM_OPEN/MIDM_CLOSE are refused. No MIDI input handle can exist
- * here (midiInOpen fails), so every handle is MMSYSERR_INVALHANDLE. */
-uint32_t API midiInMessage(uintptr_t h, uint32_t message, uintptr_t a, uintptr_t b)
-{ (void)h; (void)message; (void)a; (void)b; return 5; }
 
 #include <ciuki/abi.h>
 struct wave_input {

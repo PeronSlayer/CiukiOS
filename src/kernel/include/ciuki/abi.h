@@ -295,7 +295,8 @@ struct ciuki_com_mouse {
 };
 enum ciuki_com_chip { CIUKI_COM_UNKNOWN, CIUKI_COM_8250, CIUKI_COM_16450,
     CIUKI_COM_16550, CIUKI_COM_16550A, CIUKI_COM_16650, CIUKI_COM_16750 };
-enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI };
+enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI,
+    CIUKI_COM_PCCARD /* fx-cardbus round 2: a 16-bit PC Card UART (serial_cs) */ };
 enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
     CIUKI_COM_PARITY_EVEN, CIUKI_COM_PARITY_MARK, CIUKI_COM_PARITY_SPACE };
 #define CIUKI_COM_DTR 1u
@@ -1166,6 +1167,11 @@ enum ciuki_syscall {
     CIUKI_SYS_NDIS_DEVICE = 108,
     /* Non-PCI Configuration Manager inventory; ebx=record, ecx=size. */
     CIUKI_SYS_ISA_DEVICE = 109,
+    /* fx-cardbus (docs/design/pccard-cardbus.md 8): PC Card (PCMCIA)
+     * status and Stop. ebx = struct ciuki_pccard_control *, ecx = its size.
+     * The call number was free on `main` and on this line (both end at 106)
+     * when fx-cardbus round 1 was written. */
+    CIUKI_SYS_PCCARD = 107,
 };
 /* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
  * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
@@ -1350,10 +1356,18 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
  * the same object as the account and as the caller (else ESTALE). PIN /
  * PIN_PARENT (D2): a granted object (its parent directory) is pinned: no
  * caller but the REGISTRY service may then remove, rename or replace that
- * namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
- * unmarked or REGISTRY itself removes or renames it; state tells whether the
- * slot was pinned before the call and whether it was removed or renamed
- * since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
+ * object (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
+ * unmarked or REGISTRY itself removes or renames it. fx-inuse round 2: the
+ * pin is keyed on the object: its namespace slot while that slot still
+ * names the object the pin recorded (first cluster, creation stamp and
+ * directory bit, as folded into the identity); a slot that now holds
+ * another entry is not fenced, and any allowed change of it drops the stale
+ * pin. fx-inuse round 3: defragmentation leaves a pinned object, and every
+ * directory tree holding it or its folder, in place; the native layout
+ * migration carries the pin to the slot it relocates the object to.
+ * state tells whether the object was pinned before the call (OBJECT_PINNED:
+ * that object, not just its slot) and whether its slot was removed or
+ * renamed since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
  * an absent object has nothing to pin (PIN pins nothing, PIN_PARENT still
  * pins its directory); the pins of one check are installed together or not
  * at all (result ENOSPC or EINVAL leaves every pin and marking as it was).
@@ -1634,7 +1648,8 @@ _Static_assert(sizeof(struct ciuki_security_path_pins) == 16, "path pins ABI");
 #define CIUKI_DEVICE_SOUND 6u
 #define CIUKI_DEVICE_NETWORK 7u
 #define CIUKI_DEVICE_PORT 8u
-#define CIUKI_DEVICE_CLASSES 9u
+#define CIUKI_DEVICE_PCMCIA 9u      /* fx-cardbus: Windows 98's "PCMCIA socket" class (CardBus/PC Card controllers) */
+#define CIUKI_DEVICE_CLASSES 10u
 #define CIUKI_DEVICE_READY 0u
 #define CIUKI_DEVICE_ABSENT 1u
 #define CIUKI_DEVICE_QUARANTINED 2u
@@ -1643,6 +1658,7 @@ _Static_assert(sizeof(struct ciuki_security_path_pins) == 16, "path pins ABI");
 #define CIUKI_BUS_PCI 1u
 #define CIUKI_BUS_LOADER 2u
 #define CIUKI_BUS_USB 3u
+#define CIUKI_BUS_PCMCIA 4u         /* fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function */
 #define CIUKI_RESOURCE_IO 0u
 #define CIUKI_RESOURCE_IRQ 1u
 #define CIUKI_RESOURCE_DMA 2u
@@ -1785,11 +1801,18 @@ _Static_assert(sizeof(struct ciuki_driver_catalog) == 21536, "driver catalogue A
  * -EBUSY (a conflicting request on the same target; request_id is the
  * running one); -EAGAIN (all eight request slots busy, nothing persisted);
  * -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
- * found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+ * found), -EACCES (a listed device that stays with a boot-critical built-in
+ * driver: system and disk-class records, the firmware display, keyboard and
+ * mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
  * on every return that carries a request. UNBIND_DEVICE persists
  * `disabled=1` for device_id before it queues, BIND_DEVICE persists
  * `disabled=0` and, when name holds a provider ID ("-" for none), the driver
- * override (KM10.2, "persist first"). */
+ * override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+ * the Device Manager query lists, on any bus. A device a module holds is
+ * unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+ * stands for every display binding; a device with a built-in driver
+ * completes DONE with result -ENODEV and reason "not_bound": the setting
+ * applies at the next start (Device Manager asks for a restart). */
 #define CIUKI_DRIVER_CONTROL_VERSION 1u
 #define CIUKI_DRIVER_UNLOAD_MODULE   1u
 #define CIUKI_DRIVER_LOAD_MODULE     2u
@@ -2096,6 +2119,95 @@ struct ciuki_device_children_page {
     uint32_t reported[4];
 };
 _Static_assert(sizeof(struct ciuki_device_children_page) == 7960, "device children page ABI");
+/* fx-cardbus (docs/design/pccard-cardbus.md 8): call 107. QUERY fills
+ * `info` (any caller); STOP asks the socket's card to stop as Windows 98's
+ * PC Card "Stop" does (Linux pccardctl eject: the drivers are told to stop,
+ * the socket is powered off and the card may then be removed); the caller
+ * must be an administrator or the interactive user (EACCES otherwise).
+ * STOP returns once the card is stopped (0), -ENODEV for an empty socket,
+ * -EALREADY for a stopped one, -ETIMEDOUT after CIUKI_PCCARD_STOP_MS. */
+#define CIUKI_PCCARD_VERSION 1u
+#define CIUKI_PCCARD_QUERY 0u
+#define CIUKI_PCCARD_STOP 1u
+#define CIUKI_PCCARD_STOP_MS 5000u
+#define CIUKI_PCCARD_SOCKETS 4u
+#define CIUKI_PCCARD_FUNCTIONS 4u
+/* socket flags */
+#define CIUKI_PCCARD_PRESENT 0x0001u      /* a card is in the socket */
+#define CIUKI_PCCARD_CARDBUS 0x0002u      /* it is a 32-bit CardBus card */
+#define CIUKI_PCCARD_POWERED 0x0004u      /* the socket supplies Vcc */
+#define CIUKI_PCCARD_STOPPED 0x0008u      /* stopped by the user; remove the card */
+#define CIUKI_PCCARD_SUSPENDED 0x0010u
+#define CIUKI_PCCARD_POLLED 0x0020u       /* no PCI interrupt: status polled once a second */
+#define CIUKI_PCCARD_SURPRISE 0x0040u     /* the last card left without Stop */
+#define CIUKI_PCCARD_UNSUPPORTED 0x0080u  /* the card could not be set up (voltage, resources) */
+/* function flags */
+#define CIUKI_PCCARD_FN_CONFIGURED 0x0001u /* its driver enabled the function */
+#define CIUKI_PCCARD_FN_BOUND 0x0002u      /* a driver claimed it */
+#define CIUKI_PCCARD_FN_CARDBUS 0x0004u    /* a PCI function behind the bridge */
+#define CIUKI_PCCARD_FN_RESOURCE_FAILED 0x0008u /* discovered; resource assignment refused */
+/* info flags (round 2) */
+#define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u /* Global Settings: Automatic selection off (pccard.cfg memory=) */
+struct ciuki_pccard_function {
+    uint32_t number;       /* 16-bit: the CIS function; CardBus: devfn (behind a bridge on the card: bus << 8 | devfn) */
+    uint32_t flags;        /* CIUKI_PCCARD_FN_* */
+    uint32_t manf_id;      /* 16-bit: CISTPL_MANFID manufacturer; CardBus: PCI vendor */
+    uint32_t card_id;      /* 16-bit: CISTPL_MANFID card; CardBus: PCI device */
+    uint32_t func_id;      /* 16-bit: CISTPL_FUNCID; CardBus: PCI class code (24 bits) */
+    uint32_t irq;
+    uint32_t io_start[2];
+    uint32_t io_end[2];    /* inclusive; 0 with io_start 0: none */
+    uint32_t mem_start[4];
+    uint32_t mem_end[4];
+    char product[64];      /* CISTPL_VERS_1 strings joined by a space */
+    char driver[32];
+};
+struct ciuki_pccard_socket {
+    uint32_t number;       /* Linux socket number (pcmcia_socket%u) */
+    uint32_t flags;        /* CIUKI_PCCARD_* */
+    uint32_t bus;          /* the controller's PCI address */
+    uint32_t devfn;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t sub_vendor;
+    uint32_t sub_device;
+    uint32_t irq;          /* the controller's PCI line, 0: polled */
+    uint32_t vcc;          /* tenths of a volt */
+    uint32_t vpp;
+    uint32_t card_bus;     /* the CardBus bus number */
+    uint32_t function_count;
+    uint32_t insertions;   /* cards set up since boot */
+    uint32_t surprises;    /* round 2: cards removed without Stop since boot (the tray's warning) */
+    char controller[32];   /* Linux's bridge family: "TI12XX", "Ricoh", ... */
+    struct ciuki_pccard_function functions[4];
+};
+struct ciuki_pccard_info {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;   /* changes with every insertion, removal and Stop */
+    uint32_t socket_count;
+    uint32_t flags;        /* CIUKI_PCCARD_INFO_* */
+    struct ciuki_pccard_socket sockets[4];
+    /* round 2: Windows 98's Global Settings "Card services shared memory":
+     * with CIUKI_PCCARD_INFO_MEMORY_MANUAL the window pccard.cfg names (in
+     * effect since boot), otherwise the window the sockets read the CIS
+     * through (rsrc_nonstatic's choice), 0 and 0 before any card was read. */
+    uint32_t memory_start;
+    uint32_t memory_end;   /* inclusive */
+};
+struct ciuki_pccard_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;    /* CIUKI_PCCARD_QUERY or CIUKI_PCCARD_STOP */
+    uint32_t socket;       /* STOP: the socket number */
+    int32_t result;        /* out: 0 or -errno */
+    uint32_t reserved;
+    struct ciuki_pccard_info info;
+};
+_Static_assert(sizeof(struct ciuki_pccard_function) == 168, "PC Card function ABI");
+_Static_assert(sizeof(struct ciuki_pccard_socket) == 764, "PC Card socket ABI");
+_Static_assert(sizeof(struct ciuki_pccard_info) == 3084, "PC Card info ABI");
+_Static_assert(sizeof(struct ciuki_pccard_control) == 3108, "PC Card control ABI");
 
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
  * Normal-zone watermarks and reclaim counters come from the memory ledger.
@@ -2262,6 +2374,10 @@ struct ciuki_network_admin {
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+/* fx-netgaps: opt-in system policies; absent bits preserve local fallback
+ * and asynchronous NETLOGON scripts. Persisted with the v2 client options. */
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2321,6 +2437,47 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+/* ACCOUNT prepares only after local authentication, on its worker. LOGON
+ * binds that attempt to the verified new session before launching programs.
+ * Queries/reads/finish/prompt are confined to the caller's own live session.
+ * Secrets are input-only, never returned, persisted or placed in diagnostics.
+ * PREPARE returns validation state even on network failure; REQUIRE refuses
+ * the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+ * bounded script data from the validating controller, never a client path.
+ * FINISH releases script bytes and the synchronous activation fence. */
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 /* Read-only compiled qualification and retained-host observation. No enable
@@ -3374,7 +3531,55 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
  * retains its ownership across START/STOP until RELEASE or last close. */
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+/* Desktop-owned Win32 input queues; connection-scoped v3 payload. */
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64]; /* four keys/byte: toggle, down, then next key */
+};
+_Static_assert(sizeof(struct ciuki_user_input)==120,"USER input record");
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u /* /dev/mixer, ciuki_midi_input; independent RX ownership */
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device; /* ENUM: zero-based ordinal in; physical slot+1 out */
+    uint32_t count; /* READ: bytes returned, at most 128 */
+    uint8_t data[128];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_input)==152,"MIDI input record");
 /* fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
  * The desktop's MIDI worker (desktop/system identity only) claims it on its
  * /dev/mixer handle; native MIDI streams (Win32 midiOut/midiStream/MCI and
@@ -4118,6 +4323,41 @@ _Static_assert(sizeof(struct ciuki_proc_session_record) == 96, "proc session rec
 _Static_assert(__builtin_offsetof(struct ciuki_proc_session_record, session_id) == 80, "proc session record session");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, cpu_ticks) == 32, "proc record ticks");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, name) == 48, "proc record name");
+/* fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+ * this third layout: the session record's 96 bytes (version 3, size 112),
+ * then the processes that created this one as they were when it was created,
+ * nearest first: creators[0] started it, creators[1] started creators[0],
+ * and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+ * names the supervisor once the creator has ended, they never change:
+ * Windows decides what a process inherits from the one that started it when
+ * it is created (SetForegroundWindow: "The calling process was started by
+ * the foreground process"), and a setup program that starts its own copy and
+ * ends is the usual case. A PID is used once in a boot, so an ended creator
+ * is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+ * with it and changes nothing; a kernel before fx-b2acc answers EINVAL. */
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
+_Static_assert(sizeof(struct ciuki_proc_creator_record) == 112, "proc creator record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, session_id) == 80, "proc creator record session");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, creators) == 96, "proc creator record creators");
 
 struct ciuki_timespec {
     int64_t tv_sec; /* 0 */
@@ -4289,6 +4529,45 @@ struct ciuki_compression_step {
     uint64_t total; /* 24: out, bytes the conversion covers */
     uint32_t units; /* 32: in, compression units at most */
     uint32_t state; /* 36: out, CIUKI_COMPRESSION_STEP_DONE */
+};
+/* fx-inuse: what keeps a file or folder "in use", call 98 with struct
+ * ciuki_file_holder (operation HOLDER), so a refused move or delete can name
+ * it (Windows 98 Explorer: "Cannot move: the folder is in use"). The kernel
+ * reports the first live reference at or below the object that a policy-
+ * boundary rename refuses with EBUSY: an open description that is not only a
+ * change notification (OPEN), a process's current directory (CWD), an open
+ * DOS/Win32/kernel legacy-table file (LEGACY) or a legacy table's current
+ * directory (LEGACY_CWD), a delete-pending object (DELETE), a reference of an
+ * operation in flight (REFERENCE), a restart pin (PIN), or ERROR when the
+ * on-disk walk failed (the rename then refuses too). NONE: nothing holds it.
+ * owner is the opener class; pid and process name the holder only for the
+ * same user, an administrator or SYSTEM (0 and empty otherwise, and for
+ * kernel and DOS VM holders); object is the held entry's name. Read-only:
+ * READ through the subject's resolver; ENOENT/ENOTDIR/EACCES as stat. */
+#define CIUKI_FILE_INFO_HOLDER 5u
+#define CIUKI_HOLDER_NONE 0u
+#define CIUKI_HOLDER_OPEN 1u
+#define CIUKI_HOLDER_CWD 2u
+#define CIUKI_HOLDER_LEGACY 3u
+#define CIUKI_HOLDER_LEGACY_CWD 4u
+#define CIUKI_HOLDER_DELETE 5u
+#define CIUKI_HOLDER_REFERENCE 6u
+#define CIUKI_HOLDER_PIN 7u
+#define CIUKI_HOLDER_ERROR 8u
+#define CIUKI_HOLDER_OWNER_UNKNOWN 0u
+#define CIUKI_HOLDER_OWNER_NATIVE 1u
+#define CIUKI_HOLDER_OWNER_WIN32 2u
+#define CIUKI_HOLDER_OWNER_DOS 3u
+#define CIUKI_HOLDER_OWNER_KERNEL 4u
+struct ciuki_file_holder {
+    uint32_t version; /* 0: CIUKI_FILE_INFO_VERSION */
+    uint32_t size; /* 4: sizeof(struct ciuki_file_holder) */
+    uint32_t operation; /* 8: CIUKI_FILE_INFO_HOLDER */
+    uint32_t kind; /* 12: out, CIUKI_HOLDER_* */
+    uint32_t pid; /* 16: out, 0 when not reported */
+    uint32_t owner; /* 20: out, CIUKI_HOLDER_OWNER_* */
+    char process[32]; /* 24: out, NUL terminated */
+    char object[48]; /* 56: out, NUL terminated */
 };
 
 /* G14: startup recovery (docs/design/startup-recovery.md), syscall 99
@@ -4770,6 +5049,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
 #define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
 #define CIUKI_SYSTEM_SETTING_WATCHDOG 12u /* fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1 */
+#define CIUKI_SYSTEM_SETTING_PCCARD 13u /* fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings) */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -5719,6 +5999,15 @@ struct ciuki_message {
     uint32_t sender_tid; /* 28: kernel supplied; zero on send */
     uint8_t data[256]; /* 32 */
 };
+/* Desktop-to-USER input for a focused member of an attachment group. */
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+_Static_assert(sizeof(struct ciuki_user_input_event)==56,"attached input event");
 
 struct ciuki_pthread_mutex {
     uint32_t words[8]; /* 0 */

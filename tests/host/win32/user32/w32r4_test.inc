@@ -244,23 +244,28 @@ static void test_w32r4_dde(void) {
   CHECK(!DdeQueryConvInfo(conv, 7, info) && !DdeQueryConvInfo(0, 0xffffffffu, info));
   w32_put32(info, 96);
   CHECK(DdeQueryConvInfo(r4_dde_server_conv, 0xffffffffu, info) == 96 && !(w32_u32(info + 36) & 0x10u));
-  /* DdeEnableCallback: a disabled server answers busy (this transport cannot queue), EC_QUERYWAITING FALSE. */
+  /* DdeEnableCallback: disabled requests remain queued until enabled or timed out. */
   char command[] = "[w32r4()]";
   DWORD result = 0;
   CHECK(DdeClientTransaction(command, sizeof(command), conv, 0, 0, 0x4050u, 100, &result) && result == 0x8000u);
   CHECK(!DdeEnableCallback(client, conv, 2 /* EC_QUERYWAITING */) && !DdeEnableCallback(client, 0, 2));
   CHECK(!DdeEnableCallback(client, conv, 0x55) && !DdeEnableCallback(0xdead, 0, 0));
+  ui_kernel_switch(2);
   CHECK(DdeEnableCallback(server, 0, 8 /* EC_DISABLE */));
+  ui_kernel_switch(0);
   unsigned executes = r4_dde_executes;
   CHECK(!DdeClientTransaction(command, sizeof(command), conv, 0, 0, 0x4050u, 100, &result) &&
-        DdeGetLastError(client) == 0x4001 /* DMLERR_BUSY */ && r4_dde_executes == executes);
+        DdeGetLastError(client) == 0x4005 /* DMLERR_EXECACKTIMEOUT */ && r4_dde_executes == executes);
+  ui_kernel_switch(2);
   CHECK(DdeEnableCallback(server, 0, 0 /* EC_ENABLEALL */));
-  CHECK(DdeEnableCallback(server, r4_dde_server_conv, 8) &&
-        !DdeClientTransaction(command, sizeof(command), conv, 0, 0, 0x4050u, 100, &result));
+  ui_kernel_switch(0);
+  ui_kernel_switch(2);CHECK(DdeEnableCallback(server, r4_dde_server_conv, 8));ui_kernel_switch(0);
+  CHECK(!DdeClientTransaction(command, sizeof(command), conv, 0, 0, 0x4050u, 100, &result));
+  ui_kernel_switch(2);
   CHECK(DdeEnableCallback(server, r4_dde_server_conv, 0x80 /* EC_ENABLEONE */) &&
-        DdeEnableCallback(server, r4_dde_server_conv, 0) &&
-        DdeClientTransaction(command, sizeof(command), conv, 0, 0, 0x4050u, 100, &result) && result == 0x8000u);
-  /* DdeAbandonTransaction: no asynchronous transactions; DdePostAdvise: no advise links. */
+        DdeEnableCallback(server, r4_dde_server_conv, 0));ui_kernel_switch(0);
+  CHECK(DdeClientTransaction(command, sizeof(command), conv, 0, 0, 0x4050u, 100, &result) && result == 0x8000u);
+  /* These particular conversations have no pending transactions or advise links. */
   CHECK(DdeAbandonTransaction(client, conv, 0) && DdeAbandonTransaction(client, 0, 0));
   uintptr_t item = DdeCreateStringHandleA(server, "Item", 1004);
   CHECK(DdePostAdvise(server, 0, item) && !DdePostAdvise(server, 0, 0) && !DdePostAdvise(0xdead, 0, item));

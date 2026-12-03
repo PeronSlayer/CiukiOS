@@ -105,6 +105,43 @@ class StageRecordTests(unittest.TestCase):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_gentee_start_matches_the_kernel_diagnostic_path(self):
+        # Actual candidate-B record; diag_path sanitizes only the log token,
+        # not the Joliet directory entry or the name passed to the program.
+        import re
+        case = next(c for c in suite()['cases'] if c['id'] == 'acc-installer-gentee')
+        steps = {s['name']: s for s in case['steps'] if 'name' in s}
+        record = (r'[win32] start pid=12 exe=D:\Setup_Generator.ver.2000.2.6.Multi__eng_.exe '
+                  'pe=37fb2583:00008000 shims= tick_ms=46596')
+        pattern = re.compile(steps['installer-start']['wait'])
+        self.assertEqual(pattern.match(record)['inst'], '12')
+        self.assertIsNone(pattern.match(record.replace('2000.2.6', '2000.2.7')))
+        self.assertIn('Setup Generator.ver.2000.2.6.Multi (eng).exe',
+                      steps['run-type']['actions'][0]['text'])
+
+    def test_gentee_licence_checkbox_is_accepted_after_the_modal_page(self):
+        case = next(c for c in suite()['cases'] if c['id'] == 'acc-installer-gentee')
+        steps = {s['name']: s for s in case['steps'] if 'name' in s}
+        self.assertIn('modal=1 state=shown', steps['installer-license']['wait'])
+        self.assertIn('pid=<<inst>>', steps['installer-license']['wait'])
+        self.assertEqual(steps['installer-license-accept']['actions'][-1], {'keys': 'spc'})
+        self.assertTrue(steps['installer-exit'].get('required', True))
+        self.assertEqual(steps['installer-exit']['wait'],
+                         r'^\[win32\] exit pid=<<inst>> code=00000000 reason=normal ')
+
+    def test_ghost_uses_the_fixture_licence_answers_on_its_wizard(self):
+        import re
+        case = next(c for c in suite()['cases'] if c['id'] == 'acc-installer-ghost-studio')
+        step = next(s for s in case['steps'] if s.get('name') == 'installer-exit')
+        driver = step['wizard']
+        self.assertEqual(driver['keys'], ['ret', 'ret', 'ret', 'tab', 'spc'])
+        self.assertEqual(driver['programs'], 'installer-start')
+        for app, expected in (('GISplashWindow', False), ('GIPresetupWindow', False), ('files', False),
+                              ('Ghost_Installer', True)):
+            record = '[user 42] [desktop] focus pid=12 window=5 titled=1 internal=0 app=' + app
+            self.assertEqual(bool(re.match(driver['press_when'], record)), expected)
+        self.assertTrue(step.get('required', True))
+
     def test_suite_is_the_generated_one(self):
         self.assertEqual(installer_cases.SUITE.read_text(), installer_cases.text(),
                          'regenerate: python3 -B scripts/test/installer_cases.py --write')
@@ -159,7 +196,15 @@ class SuiteTests(unittest.TestCase):
                         self.assertNotIn('ui', case['items']['9'])
                         continue
                     required = steps[step].get('required', True)
-                    self.assertEqual(required, floor >= census_stages.rank(stage))
+                    # fx-instwin32 Round 2: the lead requires TA's keyboard
+                    # exit 13 now. Keep the historical census floor until a
+                    # new measurement; its case must no longer be an xfail.
+                    keyboard_ta = case['id'] == 'acc-installer-vendor-ta' and stage == 'completed'
+                    self.assertEqual(required, keyboard_ta or floor >= census_stages.rank(stage))
+                    if keyboard_ta:
+                        self.assertNotIn('known_failure', steps[step])
+                        self.assertEqual(steps[step]['wait'],
+                                         r'^\[win32\] exit pid=<<inst>> code=0000000d reason=normal ')
                     if not required:
                         self.assertEqual(steps[step]['known_failure']['directive'], family['advances'][0])
             self.assertEqual(case['disk'].get('required', True), floor >= census_stages.rank('copied'))

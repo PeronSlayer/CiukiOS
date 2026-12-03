@@ -16,7 +16,7 @@ static bool mode_supported(const struct fb_device *f,uint16_t number)
        f->phys!=(p->bar[0]&~15u) || f->size<DOS_VBE_LEGACY_BYTES) return false;
     struct xddx_layout l={m->bpp,m->bpp,m->pitch/(m->bpp/8)};
     struct xddx_mode want={m->width,m->height,0};
-    return !sis_port_mode_valid(p->device,&l,&want,g_boot.display.vram_bytes/1024);
+    return !sis_port_mode_valid(p->device,&l,&want,bootinfo_get()->display.vram_bytes/1024);
 }
 static int mode_prepare(const struct fb_device *f,uint16_t number)
 {
@@ -47,9 +47,9 @@ static int mode_begin(uint16_t number)
     if(e) return e;
     gpu=mode_gpu;
     engine.generation=probe300(gpu) ? SIS_300 : SIS_315;
-    engine.cursor_offset=g_boot.display.vram_bytes-SIS_DDX_SCRATCH_BYTES;
+    engine.cursor_offset=bootinfo_get()->display.vram_bytes-SIS_DDX_SCRATCH_BYTES;
     claim_cursor_phys=mode_desktop.phys+engine.cursor_offset;
-    claim_scratch_end=mode_desktop.phys+g_boot.display.vram_bytes;
+    claim_scratch_end=mode_desktop.phys+bootinfo_get()->display.vram_bytes;
     if(!map_resources()) return -EIO;
     mode_frame(m);
     sis_ddx_bind(&engine,gpu,&ddx_services);

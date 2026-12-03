@@ -792,26 +792,29 @@
                 "eq": 1
               },
               "quarantined": {
-                "eq": 1
+                "eq": 0
               }
             }
           },
           {
             "where": {
               "event": "DATA",
-              "case": "ata_quarantine"
+              "case": "ata_in_service"
             },
             "exact_count": 2,
             "fields": {
               "further_commands": {
-                "eq": 0
+                "ge": 1
               },
               "real_commands": {
                 "eq": 0
               },
               "next": {
                 "encoding": "signed",
-                "eq": -200
+                "eq": 0
+              },
+              "quarantined": {
+                "eq": 0
               }
             }
           },
@@ -898,26 +901,29 @@
                 "eq": 1
               },
               "quarantined": {
-                "eq": 1
+                "eq": 0
               }
             }
           },
           {
             "where": {
               "event": "DATA",
-              "case": "ata_quarantine"
+              "case": "ata_in_service"
             },
             "exact_count": 2,
             "fields": {
               "further_commands": {
-                "eq": 0
+                "ge": 1
               },
               "real_commands": {
                 "eq": 0
               },
               "next": {
                 "encoding": "signed",
-                "eq": -200
+                "eq": 0
+              },
+              "quarantined": {
+                "eq": 0
               }
             }
           },

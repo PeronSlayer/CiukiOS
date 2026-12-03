@@ -10,6 +10,14 @@
 #define SATA_NO_DEVICE (-19)
 #define SATA_TIMEOUT (-110)
 #define SATA_PACKET 1
+/* fx-ataerr round 2: sata_recover's outcomes as libata's ata_eh_recover
+ * tells them apart (Linux v6.12 libata-eh.c, libata-core.c): the reset
+ * itself failed (ata_eh_reset -> "reset failed, giving up"), or after a good
+ * reset another device answered (ata_dev_reread_id/ata_dev_same_device ->
+ * -ENODEV). A failed IDENTIFY or transfer mode after a good reset stays
+ * -FS_EIO (ata_dev_revalidate's -EIO). */
+#define SATA_RESET_FAILED (-1000)
+#define SATA_CHANGED (-1001)
 enum sata_kind { SATA_NONE, SATA_SIL, SATA_VIA, SATA_NV, SATA_SIS,
     SATA_ULI, SATA_SVW, SATA_PDC, SATA_ICH, SATA_AHCI };
 struct sata_id { uint16_t vendor, device; enum sata_kind kind; unsigned ports; const char *name; };
@@ -44,6 +52,24 @@ struct sata_port {
     volatile uint32_t irq_status, errors;
     volatile bool gone;
     bool active, dma, frozen, stopped, reset_done, pata;
+    /* fx-ataerr (ata_eh.h): the last failed command's libata class as the
+     * donor interrupt handlers record it (err_mask AC_ERR_*), whether the
+     * donor freezes the port or asks a reset for it (eh_reset); the SATA
+     * link speed limit (libata link->sata_spd_limit, 0 = none recorded)
+     * and the last negotiated speed; UDMA modes EH has taken away. */
+    uint32_t err_mask, spd_limit;
+    bool eh_reset;
+    uint8_t sata_spd, udma_off[2];
+    /* fx-ataerr round 2: the failed command's result taskfile LBA
+     * (libata-core.c ata_tf_read_block of what libahci.c ahci_qc_fill_rtf
+     * takes from the D2H Register FIS, or libata-sff.c ata_sff_tf_read /
+     * sata_svw.c k2_sata_tf_read from the taskfile, HOB for LBA48), valid
+     * when the device ended the command with ERR or DF; moved: the sectors
+     * that crossed the link before the error (whole PIO blocks; a DMA or
+     * AHCI command counts all, libata reports no residual for ATA). */
+    bool lba_valid;
+    uint64_t lba;
+    uint32_t moved;
 };
 const struct sata_id *sata_match(const struct pci_func *);
 const struct sata_id *sata_id_at(unsigned);
@@ -62,6 +88,8 @@ int sata_rw(struct sata_port *, unsigned unit, bool lba48, uint64_t lba,
              uint32_t sectors, void *, bool write, bool dma);
 int sata_flush(struct sata_port *, unsigned unit, bool extended);
 int sata_recover(struct sata_port *, unsigned unit, const uint8_t expected[512]);
+int sata_thaw(struct sata_port *);                       /* fx-ataerr: after an unfrozen device error */
+int sata_down_spd_limit(struct sata_port *, unsigned unit); /* fx-ataerr: libata-sata.c, 0 when lowered */
 bool sata_port_irq(struct sata_port *);
 bool sata_port_stop(struct sata_port *);
 

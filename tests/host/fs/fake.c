@@ -61,7 +61,8 @@ static int write_dev(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf
     if (f->assert_io_unlocked) fs_assert_io_unlocked();
     if (f->cut) return -FS_EIO;
     for (unsigned i=0;i<n;i++) {
-        f->writes++; if (f->writes==f->fail_write_call || lba+i==f->fail_write) return -FS_EIO;
+        f->writes++; if (f->writes==f->fail_write_call || lba+i==f->fail_write ||
+                         (lba+i>f->fail_write && lba+i<f->fail_write_end)) return -FS_EIO;
         const uint8_t *b=(const uint8_t *)buf+i*512;
         if (lba+i==f->torn_lba) { if ((e=wr(f,lba+i,b,f->torn_bytes))) return e; f->cut=true; return -FS_EIO; }
         if (f->reorder) {
@@ -97,6 +98,6 @@ void fake_reset(struct fake *f) {
     f->undo_count=f->pending_count=0; f->events=f->writes=f->reads=f->flushes=f->flush_calls=0;
     f->fail_write_call=f->fail_flush_call=0;
     f->cut_at=0; f->cut=false; f->fail_flush=false; f->dev.quarantined=false;
-    f->fail_read=f->fail_write=f->torn_lba=UINT64_MAX;
+    f->fail_read=f->fail_write=f->torn_lba=UINT64_MAX; f->fail_write_end=0;
 }
-void fake_power_loss(struct fake *f) { f->pending_count=0; f->cut=false; f->cut_at=0; f->fail_read=f->fail_write=f->torn_lba=UINT64_MAX; f->fail_flush=false; }
+void fake_power_loss(struct fake *f) { f->pending_count=0; f->cut=false; f->cut_at=0; f->fail_read=f->fail_write=f->torn_lba=UINT64_MAX; f->fail_write_end=0; f->fail_flush=false; }

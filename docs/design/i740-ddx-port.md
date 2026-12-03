@@ -228,8 +228,8 @@ Addresses are reserved once and remapped in place on reacquisition. The
 caller must not install this transport as a second display owner: canonical
 registration and retirement of the donor remain one admission transaction.
 
-`owner.c` is the candidate replacement display driver, compiled only by host
-and target-object tests until admission. It uses the existing marker,
+`owner.c` is the replacement display driver, packaged in INTEL.CKM by the
+fx-kmod integration directive. The donor `driver.c` is test-only. It uses the existing marker,
 software pixel comparison, quarantine and display-provider records. Native
 DOS modes use the existing four legacy VBE tuples; delegated RGB565
 publication follows the retained-snapshot transaction above. An unsafe
@@ -461,3 +461,14 @@ eight), and EstIII's six bytes include bits beyond its 44-entry timing table.
 Generated views pass actual descriptor lengths and ignore reserved table
 indices; tests cover the final descriptor, reserved bits and bit zero. All
 adaptations, including those safety fixes, are listed in shared PATCHES.md.
+
+## fx-integfix6: the held units in the nomination test (2026-11-26)
+
+`tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
+previously held `i740/ddx.c`, `i740/platform.c` and `i740/owner.c` outside
+production. The fx-kmod integration directive supersedes that hold: all
+three join INTEL.CKM with the complete i740 DDX recipe. The donor
+`driver.c` stays in the repository for its regression tests and is excluded
+from production (it defines the same `i740_driver`). The target symbol gate
+and the module loader test check this boundary. Host admission is distinct
+from pending board evidence. See `docs/validation/fx-kmod-integration.md`.

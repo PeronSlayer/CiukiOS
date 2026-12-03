@@ -50,4 +50,4 @@ units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/su
 binary = out / 'mesa_nouveau_wgl_kernel_test'
 subprocess.run(['clang', *flags, *map(str, units), str(pout / 'libnouveau_port.so'), f'-Wl,-rpath,{pout}',
                 str(lib), str(small), '-lm', '-pthread', '-o', str(binary)], check=True)
-subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1')))

@@ -13,7 +13,7 @@
 #include "network_admin.h"
 #include "certificates.h"
 #include "default_programs.h"
-#include "voodoo_settings.h"   /* fx-voodoo12 round 3 */
+#include "board_page.h"   /* fx-voodoo12 round 3, fx-integfix6: add-in board pages (DM12) */
 /* Private Resources dialog state; values retain every kernel attribute. */
 struct cp_isa_choice;
 struct cp_setup_result {
@@ -34,6 +34,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "../desktop/autoplay.h"
 #include "../desktop/wallpaper.h"
 #include "../desktop/settings_catalog.h"
+#include "../desktop/pccard_prefs.h"   /* fx-cardbus round 2 */
 #include "../desktop/power_policy.h"
 #include <ciuki/display.h>
 #include <ciuki/abi.h>
@@ -106,8 +107,8 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_MONITOR_W 120
 #define CP_MONITOR_H 84
 #define CP_MONITOR_BOX ((struct du_rect){CP_MONITOR_CX-CP_MONITOR_W/2-8,CP_MONITOR_Y-8,CP_MONITOR_W+16,CP_MONITOR_H+30})
-/* fx-voodoo12 round 3: CP_VOODOO, the 3D add-in board's tab (voodoo_page.inc), fifth in the tab bar. */
-enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_VOODOO, CP_DISPLAY_TABS };
+/* fx-voodoo12 round 3, fx-integfix6: CP_BOARD, an add-in board's tab (board_page.h), fifth in the tab bar. */
+enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_BOARD, CP_DISPLAY_TABS };
 enum { CP_DISPLAY_TABS_ID = 960, CP_OK, CP_CANCEL, CP_CATEGORY, CP_POWER_ACTION, CP_OPEN_LOG, CP_LOG_PREV, CP_LOG_NEXT, CP_LOG_VIEW, CP_LOG_STATUS };
 enum { CP_HOME_SEARCH=9900, CP_HOME_SEARCH_LABEL, CP_HOME_TASK0, CP_HOME_TASK1, CP_HOME_DESCRIPTION,
        CP_BREADCRUMB, CP_INTERNET_WEB, CP_INTERNET_PARENT, CP_PRINTERS_OPEN };
@@ -362,6 +363,12 @@ struct cp_host {
     /* fx-ndis round 30: optional; ciuki_device_children_page (abi.h). When
      * present the children are read a page at a time (no per-bus limit). */
     int (*device_children_page)(void *, struct ciuki_device_children_page *);
+    int (*pccard)(void *, struct ciuki_pccard_control *);   /* fx-cardbus: call 107; 0 or -errno */
+    /* fx-cardbus round 2: Global Settings. pccard_setting saves the machine's pccard.cfg text through
+     * SYSTEM SETTING 13 (0 or -errno; -EPERM for other accounts); pccard_config reads the saved file
+     * (its length, or -errno: absent means automatic). NULL: the tab is read-only / shows the kernel's state. */
+    int (*pccard_setting)(void *, const char *text, size_t length);
+    int (*pccard_config)(void *, char *text, size_t cap);
     /* Copies the immutable report before returning; uses the native Print dialog. */
     int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
@@ -476,16 +483,18 @@ struct cp_host {
     int (*font_catalog)(void *, struct cp_font_entry *, unsigned);
     int (*font_install)(void *, const char *, int copy);
     int (*font_remove)(void *, const struct cp_font_entry *);
-    /* fx-voodoo12 round 3 (voodoo_page.inc): the 3D add-in board's PCI
-     * device (0x0001 Voodoo Graphics, 0x0002 Voodoo2) or 0, and the Win32
-     * registry exchange its page writes through (desk_w32_exchange); either
-     * NULL hides the page. */
-    unsigned (*voodoo_board)(void *);
-    uint32_t (*voodoo_registry)(const void *, uint32_t, void *, uint32_t, uint32_t *);
-    /* fx-voodoo12 round 5 (point 4): %WINDIR%\GLIDEENV.BAT of a Voodoo
-     * Graphics board's page (voodoo_settings.h cpv_file_fn; uses host.ctx).
-     * NULL: the Voodoo Graphics page cannot read or save its Glide values. */
-    int (*voodoo_glideenv)(void *, int, char *, unsigned, unsigned *);
+    /* fx-voodoo12 round 3, fx-integfix6 (board_page.h): the first PCI
+     * function of the device snapshot, in bus order, that one of ids[0..count)
+     * names and that is not absent, as vendor << 16 | device; 0 for none.
+     * With the Win32 registry exchange the board pages write through
+     * (desk_w32_exchange); either NULL hides the board pages. */
+    uint32_t (*pci_present)(void *, const struct cp_pci_id *ids, unsigned count);
+    uint32_t (*w32_registry)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+    /* fx-voodoo12 round 5 (point 4), fx-integfix6: a file of the Windows
+     * directory named by a board page (one leaf name): write 0 reads at most
+     * cap bytes into text (*bytes; -ENOENT without a file), write 1 replaces
+     * the file with text[0..*bytes). 0 or -errno. NULL: no such files. */
+    int (*windows_file)(void *, const char *name, int write, char *text, unsigned cap, unsigned *bytes);
 };
 enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH, CP_WEB_NEW };
 /* fx-animfluid round 4: the loads of a deferred start, in the order they run. */
@@ -607,6 +616,19 @@ struct cp_app {
     uint32_t game_com_values[CIUKI_DEVICES_MAX+6], game_lpt_values[CIUKI_DEVICES_MAX+2];
     unsigned game_com_count, game_lpt_count;
     struct ciuki_joystick_control joystick, joystick_dos;
+    /* fx-cardbus: PC Card (PCMCIA) Properties (pccard.inc) */
+    struct ciuki_pccard_control pccard;
+    int pccard_ok, pccard_row;
+    unsigned pccard_rows, pccard_generation;
+#define CP_PCCARD_ROWS (CIUKI_PCCARD_SOCKETS * CIUKI_PCCARD_FUNCTIONS)
+    struct du_item pccard_items[CP_PCCARD_ROWS];
+    unsigned pccard_row_socket[CP_PCCARD_ROWS];
+    char pccard_cells[CP_PCCARD_ROWS][3][72];
+    /* round 2: the tab (0 Socket Status, 1 Global Settings), the user's options, the memory window as edited
+     * (Start, End, Length) and as last shown, Automatic selection, a saved choice waiting for the restart. */
+    int pccard_tab, pccard_loaded, pccard_auto, pccard_pending;
+    struct desk_pccard_prefs pccard_prefs;
+    char pccard_field[3][16], pccard_shown[3][16], pccard_note[200];
     int joystick_busy, joystick_calibrating, joystick_capture_pending;
     int joystick_save_pending;
     unsigned joystick_axis, joystick_step, joystick_game;
@@ -722,11 +744,9 @@ struct cp_app {
     struct du_item icon_font_items[DESK_FONTS];
     char icon_font_labels[DESK_FONTS][64];
     int display_tab, display_session, display_dirty, display_preview, display_write;
-    /* fx-voodoo12 round 3: the 3D add-in board's page (voodoo_page.inc) */
-    struct cp_voodoo_settings voodoo;
-    unsigned voodoo_device, voodoo_mode;
-    int voodoo_loaded, voodoo_dirty;
-    struct du_item voodoo_gl_items[3], voodoo_mode_items[CP_VOODOO_MODES], voodoo_rate_items[CP_VOODOO_SST1_RATES + 1];   /* round 5: 6 on a Voodoo Graphics */
+    /* fx-voodoo12 round 3, fx-integfix6: an add-in board's page (board_page.h);
+     * the page keeps its own values (board_pages.h providers). */
+    struct cp_board board;
     int display_accept, display_leaving, close_pending;
     int navigation_pending, next_page;
     uint16_t display_original_mode;

@@ -613,8 +613,55 @@ static struct dosvm *gv;
  * typing resumes. f3-17's COMMAND prompt yields via INT 28h before INT 16h;
  * treating only F000:0160 as idle would spin through its whole test budget.
  * This is a host transport shortcut, never a change to guest instructions. */
+/* fx-pmwvesa: what /Programs/dosbox reads with CIUKI_DOSVM_STATUS on every
+ * turn of its loop while the VM sleeps (dosvm_client.c status_flags):
+ * PROGRAM_RETURNED and SHELL_READY together end an armed command, and a
+ * "close on exit" window closes. One record per EXEC return whose shell was
+ * then seen ready, with the wait the VM slept in. This hook runs once per
+ * simulated millisecond of every monitor wait. */
+static unsigned gate_records;
+static uint64_t gate_returned_tick;
+/* fx-batchpause: the same facts at the wait the runner is about to answer
+ * (batch: below), sampled while the VM still sleeps in it. */
+static struct { bool returned, ready, idle; } wait_seen;
+/* fx-instexit: SHELL_READY as the DOS Box's STATUS reads it during the last
+ * monitor wait (the typist's gate before each line of a waited command). */
+static bool session_ready_seen;
+/* The typist's gate (apps/dosbox/dosbox.c autorun_step): after a line's Enter
+ * the DOS Box waits for SHELL_READY, then (before a waited or shortcut
+ * program's command) reads the guest's current directory and cancels the
+ * launch when it is not the requested one. The first SHELL_READY seen after a
+ * typed line, with the directory DOS had then and the wait the VM slept in. */
+static struct { bool armed, seen; uint64_t tick; int error; char directory[68]; uint16_t cs, ip; uint8_t op[2]; } typist;
+static void gate_observe(void)
+{
+    if (gv) session_ready_seen = dosvm_shell_ready(gv);
+    if (gv && typist.armed && !typist.seen && session_ready_seen) {
+        uint32_t page = 0, at = gv->frame.tf.eip;
+        typist.seen = true; typist.tick = g_ticks;
+        typist.error = dosvm_file_session(gv, typist.directory, sizeof(typist.directory), &page);
+        typist.cs = (uint16_t)gv->frame.tf.cs; typist.ip = (uint16_t)at;
+        typist.op[0] = typist.op[1] = 0;
+        if (at >= 2) (void)dosvm_read(gv, (gv->frame.tf.cs << 4) + at - 2, typist.op, sizeof(typist.op));
+    }
+    /* fx-batchpause: an armed command, not only an armed EXEC: a batch file
+     * that runs no program ends without one (dosvm_shell_state). */
+    if (!gv || !gv->launch_armed || !dosvm_program_returned(gv) || !dosvm_shell_ready(gv)) return;
+    if (gate_records && gate_returned_tick == gv->launch_returned_tick) return;
+    gate_returned_tick = gv->launch_returned_tick;
+    uint8_t op[2] = {0};
+    uint32_t ip = gv->frame.tf.eip;
+    if (ip >= 2) (void)dosvm_read(gv, (gv->frame.tf.cs << 4) + ip - 2, op, sizeof(op));
+    printf("H61 GATE n=%u tick=%llu returned_tick=%llu at=%04x:%04x op=%02x%02x idle28=%u idle16=%u idle2f=%u idlehlt=%u\n",
+           ++gate_records, (unsigned long long)g_ticks, (unsigned long long)gv->launch_returned_tick,
+           (unsigned)(gv->frame.tf.cs & 0xFFFF), (unsigned)(ip & 0xFFFF), op[0], op[1],
+           gv->idle.count[DOSVM_IDLE_28], gv->idle.count[DOSVM_IDLE_16], gv->idle.count[DOSVM_IDLE_2F],
+           gv->idle.count[DOSVM_IDLE_HLT]);
+    fflush(stdout);
+}
 static void input_hook(void)
 {
+    gate_observe();
     if (!gv || gv->frame_pm || gv->key_count || dosvm_kbd_irq_ready(gv)) return;
     uint8_t op[2] = {0};
     uint32_t ip = gv->frame.tf.eip;
@@ -626,6 +673,8 @@ static void input_hook(void)
     if (cooperative && !strncmp(gv->verdict_name,"D48",3) && !gv->info.verdict_done) return;
 #endif
     if (cooperative || (gv->frame.tf.cs == 0xF000 && ip == 0x16 * 16 + 2)) {
+        wait_seen.returned = dosvm_program_returned(gv); wait_seen.ready = dosvm_shell_ready(gv);
+        wait_seen.idle = dosvm_shell_idle(gv);
         gv->info.state = DOSVM_RUNNABLE;
         gv->idle.sleeping = false; gv->idle.last_tick = g_ticks;
         waiting_input = true;
@@ -2691,7 +2740,15 @@ int main(int argc, char **argv)
     if (r <= 0) { fault_dump(); screen(); return 1; } /* fx-bc-dos3: name a boot-time stop */
     if (guest_kernel) {
         unified_report("boot"); screen();
+        /* fx-pmwvesa: the prompt's text is on the screen before FreeCOM
+         * reads its first key (cgetchar: an INT 21h character input, whose
+         * wait the kernel announces with INT 28h). The record describes the
+         * shell at that input wait, where the DOS Box types a command;
+         * until fx-pmwvesa a keyboard-peek sleep of FDAUTO.BAT's own DOS
+         * calls counted as one. */
+        (void)run(30000000ull, 0);
         printf("H61 SHELL exec_pending=%u overflow=%u shell_idle=%u\n",gv->exec_pending,gv->exec_overflow,dosvm_shell_idle(gv));
+        waiting_input = false;
         for (unsigned k=0;k<gv->exec_pending;k++)
             printf("H61 SHELL frame=%u %04x:%04x ss:sp=%04x:%04x\n",k,gv->exec_frame[k].cs,gv->exec_frame[k].ip,gv->exec_frame[k].ss,gv->exec_frame[k].sp);
     }
@@ -2709,6 +2766,11 @@ int main(int argc, char **argv)
              * the same FreeCOM call site. */
             bool armed=!strcmp(argv[i+1],"launch");
             if (armed) { gv->launch_armed=true; gv->launch_exec=gv->launch_failed=gv->launch_returned=false; }
+            /* fx-pmwvesa GUEST_WINDOW=1: the command runs in the focused DOS
+             * Box window (CIUKI_DOSVM_FOCUS), where the monitor counts empty
+             * keyboard peeks across host ticks (dosvm.c idle_poll_return). */
+            if (getenv("GUEST_WINDOW")) CHECK(dosvm_input_focus(dosvm_key(gv), true));
+            memset(&typist, 0, sizeof(typist)); typist.armed = true;
             type(argv[i]+6);
             CHECK(run(30000000ull,0)==2 && prompt());
             if (guest_kernel) {
@@ -2720,11 +2782,74 @@ int main(int argc, char **argv)
                 printf("H61 LAUNCH %s exec=%u returned=%u failed=%u exec_pending=%u shell_idle=%u dpmi=%u clients=%u\n",
                        argv[i]+6,gv->launch_exec,gv->launch_returned,gv->launch_failed,gv->exec_pending,
                        dosvm_shell_idle(gv),gv->dpmi.active,gv->dpmi.clients);
+            if (guest_kernel && getenv("GUEST_SESSION")) {
+                /* fx-instexit: what the DOS Box reads before it types a
+                 * waited program's command (CIUKI_DOSVM_SESSION: the guest's
+                 * current directory) and when that command has ended (STATUS:
+                 * PROGRAM_RETURNED, SHELL_READY, LAUNCH_FAILED, the exit word). */
+                char directory[68]=""; uint32_t page=0;
+                int session=dosvm_file_session(gv,directory,sizeof(directory),&page);
+                printf("H61 TYPIST %s seen=%u tick=%llu error=%d directory=%s at=%04x:%04x op=%02x%02x\n",argv[i]+6,
+                       typist.seen,(unsigned long long)typist.tick,typist.error,typist.seen && !typist.error ? typist.directory : "-",
+                       typist.cs,typist.ip,typist.op[0],typist.op[1]);
+                printf("H61 SESSION %s error=%d directory=%s page=%u returned=%u ready=%u failed=%u exit_valid=%u exit=%04x\n",
+                       argv[i]+6,session,session ? "-" : directory,(unsigned)page,
+                       dosvm_program_returned(gv),session_ready_seen,gv->launch_failed,
+                       gv->launch_exit_valid,(unsigned)gv->launch_exit);
+            }
+            typist.armed = false;
+            if (armed)
+                printf("H61 GATES %s records=%u idle28=%u idle16=%u\n",argv[i]+6,gate_records,
+                       gv->idle.count[DOSVM_IDLE_28],gv->idle.count[DOSVM_IDLE_16]);
             if (gv->files && argv[i+1][0]=='?') {
                 struct fat_entry entry;
                 int found=vfs_stat(gv->files->view[2].table,argv[i+1]+2,&entry);
                 CHECK(argv[i+1][1]=='+' ? !found : found==-FS_ENOENT);
             }
+            continue;
+        }
+        if (!strncmp(argv[i],"batch:",6)) {
+            /* fx-batchpause: one armed DOS Box launch (CIUKI_DOSVM_LAUNCH,
+             * then the command line and its Enter) that waits for keys on
+             * its way: PAUSE, CHOICE, a program reading the keyboard. The
+             * second argument holds one key per expected wait ('_' is
+             * Enter, "-" none); the wait after the last key must be the
+             * shell's prompt. One H61 BWAIT record per wait with what
+             * /Programs/dosbox would read from STATUS while the VM sleeps
+             * there; H61 GATE (gate_observe) still marks every moment the
+             * close condition holds. */
+            const char *name=argv[i]+6,*keys=strcmp(argv[i+1],"-") ? argv[i+1] : "";
+            unsigned expected=(unsigned)strlen(keys),waits=0;
+            printf("H50 BATCH %s keys=%u\n",name,expected);
+            gv->launch_armed=true;
+            gv->launch_exec=gv->launch_failed=gv->launch_returned=gv->launch_ready=gv->launch_enter_consumed=false;
+            gv->shell.launch_batch=false; /* a VM has one armed launch; the runner may replay several */
+            gate_records=0;
+            if (getenv("GUEST_WINDOW")) CHECK(dosvm_input_focus(dosvm_key(gv), true));
+            type(name);
+            for (;;) {
+                memset(&wait_seen,0,sizeof(wait_seen));
+                int r=run(60000000ull,0);
+                uint8_t op[2]={0};
+                uint32_t ip=gv->frame.tf.eip;
+                if (ip>=2) (void)dosvm_read(gv,(gv->frame.tf.cs<<4)+ip-2,op,sizeof(op));
+                printf("H61 BWAIT %s n=%u run=%d tick=%llu aware=%u said_prompt=%u batch=%u exec_pending=%u returned=%u "
+                       "ready=%u idle=%u launch_exec=%u launch_ready=%u launch_failed=%u launch_batch=%u gates=%u "
+                       "at=%04x:%04x op=%02x%02x screen_prompt=%u\n",name,++waits,r,(unsigned long long)g_ticks,
+                       gv->shell.aware,gv->shell.prompt,gv->shell.batch,gv->exec_pending,wait_seen.returned,
+                       wait_seen.ready,wait_seen.idle,gv->launch_exec,gv->launch_ready,gv->launch_failed,
+                       gv->shell.launch_batch,gate_records,(unsigned)(gv->frame.tf.cs&0xFFFF),(unsigned)(ip&0xFFFF),
+                       op[0],op[1],prompt());
+                screen();
+                if (r!=2 || waits>expected) { CHECK(r==2 && waits==expected+1); break; }
+                CHECK(dosvm_keyboard(dosvm_key(gv),keys[waits-1]=='_' ? 0x1C0D : (uint8_t)keys[waits-1]));
+                waiting_input=false;
+            }
+            printf("H61 LAUNCH %s exec=%u returned=%u failed=%u exec_pending=%u shell_idle=%u dpmi=%u clients=%u\n",
+                   name,gv->launch_exec,gv->launch_returned,gv->launch_failed,gv->exec_pending,
+                   wait_seen.idle,gv->dpmi.active,gv->dpmi.clients);
+            printf("H61 GATES %s records=%u idle28=%u idle16=%u announces=%u\n",name,gate_records,
+                   gv->idle.count[DOSVM_IDLE_28],gv->idle.count[DOSVM_IDLE_16],gv->shell.announces);
             continue;
         }
 #endif

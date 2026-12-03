@@ -300,6 +300,12 @@ static void remote_reboot(void)
     behave(&hung, MODEL_HUNG, 0, -1);
     behave(&registry, MODEL_SAVE, 150, holder_open(&registry, "/Fixture dir/HIVE.DAT", O_CREAT | O_RDWR | O_TRUNC));
     CHECK(!hive_committed());
+    /* fx-vcache: closed ordinary metadata/data still pending before Restart. */
+    s->cache.writer_online=true;
+    int pending=vfs_open(&table,"C:/Fixture dir/PENDING.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);
+    CHECK(pending>=0); size_t copied;
+    OK(vfs_write(&table,pending,"restart",7,&copied)); CHECK(copied==7);
+    OK(vfs_close(&table,pending)); CHECK(s->cache.dirty_bytes && s->cache.phase_bytes);
     /* The record of the end-to-end run, now with the holder named. */
     CHECK(storage_sync() == -FS_EBUSY && !s->stopped && strstr(busy_record, "drive=C holder=identity pid="));
     printf("record: %s\n", busy_record);
@@ -334,6 +340,10 @@ static void remote_reboot(void)
     s = start(); OK(storage_enable_write(s, 2));
     struct update_status st; OK(update_status(&table, 2, &st));
     CHECK(st.pending && !strcmp(st.target, new_identity) && hive_committed());
+    struct fat_entry saved; OK(vfs_stat(&table,"C:/Fixture dir/PENDING.BIN",&saved)); CHECK(saved.size==7);
+    char pending_bytes[7]; size_t copied_after;
+    OK(fat_read(table.vfs->volumes[2],&saved,0,pending_bytes,7,&copied_after));
+    CHECK(copied_after==7 && !memcmp(pending_bytes,"restart",7));
     OK(vfs_delete(&table, "C:/Fixture dir/HIVE.DAT"));
     unstage(); stop(s, true); reset();
     puts("PASS fx-reboot-busy remote reboot: holder named; SIGTERM first (registry commits its hive, the desktop before its programs), SIGKILL only past the grace for the not-responding program; requester, SSH chain and logon screen kept; volumes quiesced clean; staged update and hive durable");

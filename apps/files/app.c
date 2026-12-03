@@ -4952,12 +4952,6 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (!a->model.path[0] && with_note) return;
     if (e->bin) { bin_item_properties(a, index); return; }   /* G2: an item in the bin opens its properties */
     if (fm_entry_path(&a->model, index, path)) return;
-    if (!with_note && a->zip_list && e->meta.type==FM_FILE && zip_file(e->name)) {
-        char location[FM_PATH]; int error=zip_location(location,path);
-        if (!error) error=files_navigate(a,location);
-        if (error) zip_error_box(a,error);
-        return;
-    }
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
     snprintf(a->open_path, sizeof(a->open_path), "%s", path);   /* filesperf2: a launch that finds it gone says so (missing_item) */
     if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
@@ -4988,7 +4982,10 @@ static int transfer_start(struct files_app *a)
     return r;
 }
 static void transfer_command(struct files_app *a, int cancel, int answer)
-{ if (a->job_active) fm_transfer_command(a->transfer,cancel,answer); }
+{
+    if (a->zip_job) { if (cancel) zip_cancel(a); return; }   /* fx-extractprogress: Extract All */
+    if (a->job_active) fm_transfer_command(a->transfer,cancel,answer);
+}
 static void transfer_stop(struct files_app *a)
 { fm_transfer_destroy(a->transfer); a->transfer=NULL; }
 /* fx-nestdlg: Explorer's copy errors and Confirm File Replace are owned by
@@ -5005,7 +5002,12 @@ static void progress(struct files_app *a)
     if (w->ui_view.retry_error) {
         /* fx-nestdlg round 2: a prompt the full stack refuses answers Cancel. */
         if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); if (fm_retry_dialog(a->ui,D_RETRY,&w->ui_view)<0) transfer_command(a,1,-1); }
-    } else fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
+    } else {
+        /* fx-extractprogress: Explorer shows its progress dialog only after the operation has run for about a second. */
+        if (a->progress_delay_ns && !a->detached && du_dialog_id(a->ui)!=D_PROGRESS && du_dialog_id(a->ui)!=D_CANCEL_JOB &&
+            job_now()-w->started_at+PROGRESS_DELAY_SLACK_NS<a->progress_delay_ns) return;
+        fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
+    }
 }
 static void properties_dialog(struct files_app *);
 static int property_prepare(void *);
@@ -5723,6 +5725,7 @@ static void replace_prompt(struct files_app *a)
 static void job_tick(struct files_app *a)
 {
     if (!a->job_active) return;
+    if (a->zip_job) { zip_tick(a); return; }
     struct files_transfer *w=a->transfer;
     pthread_mutex_lock(&w->lock);
     enum fm_job_state state=w->view.state; int finished=w->finished;
@@ -5857,7 +5860,8 @@ static void files_service(struct du_ui *u,void *ctx)
     }
     if (a->show_folder_options && !a->loading && !a->job_active && !du_dialog_id(a->ui)) { a->show_folder_options=0;folder_options(a); }
     if (a->show_network_drive && !a->loading && !a->job_active && !du_dialog_id(a->ui)) {
-        int which=a->show_network_drive==1 ? FILES_NET_MAP : FILES_NET_DISCONNECT; a->show_network_drive=0; network_drive(a,which);
+        if(a->show_network_drive==3) {a->show_network_drive=0;network_dialog(a,0);}
+        else {int which=a->show_network_drive==1 ? FILES_NET_MAP : FILES_NET_DISCONNECT; a->show_network_drive=0; network_drive(a,which);}
     }
     if (a->property_request[0] && !a->loading && !a->job_active && !du_dialog_id(a->ui)) {
         files_properties_path(a,a->property_request); a->property_request[0]=0;
@@ -6300,7 +6304,10 @@ static void context(struct files_app *a, const struct du_event *e)
             for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
         }
         popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
-        if(n==1 && a->zip_extract && it->meta.type==FM_FILE && zip_file(it->name)) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
+        if(n==1 && it->meta.type==FM_FILE && zip_file(it->name)) {
+            if (a->zip_list) popup_add(a,_("Compressed (zipped) Folders"),C_ZIP_OPEN,0);
+            if (a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
+        }
         if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
         if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
         if (a->verb_menu_count) {
@@ -6857,6 +6864,12 @@ static void command(struct files_app *a, int id)
         if (r) error_box(a, _("Files"), _("Cannot refresh the folder:"), r);
         break;
     }
+    case C_ZIP_OPEN:
+        if (a->zip_list && m->active<m->count) {
+            char path[FM_PATH];
+            if (!fm_entry_path(m,m->active,path) && zip_file(path)) zip_open_folder(a,path);
+        }
+        break;
     case C_ZIP_EXTRACT: zip_extract_dialog(a); break;
     case C_INSTALL_SF:
         if (fm_selected(m,NULL)==1) {
@@ -6999,7 +7012,6 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
-    if (a->zip_job) return 0;
     /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
      * rewrites the DOS data), so the close waits for it and then happens
      * (scan_done) instead of being ignored. fx-areafix-life2: the user is
@@ -7014,6 +7026,16 @@ int files_close_request(struct files_app *a)
         a->navigation_closing=1; navigation_flush(a); return 0;
     }
     if (!a->job_active) return 1;
+    /* fx-extractprogress round 2 (owner 2026-11-28, Explorer): the window closes at once and the operation goes on
+     * under its progress window, which has Cancel; the program ends when the operation has. */
+    if (!a->detached && !a->close_pending && a->detach && (a->zip_job || a->job.kind!=FM_PROPERTIES) && du_dialog_id(a->ui)!=D_CANCEL_JOB) {
+        a->detached=1; a->close_pending=1;
+        if (!a->detach(a)) {
+            if (a->zip_job) zip_progress(a,1); else progress(a);
+            return 0;
+        }
+        a->detached=0; a->close_pending=0;
+    }
     if (du_dialog_id(a->ui)!=D_CANCEL_JOB && !a->close_pending)
         du_message(a->ui,D_CANCEL_JOB,_("Cancel Operation?"),_("Cancel the current operation and close Files?"),DU_DLG_ICON_QUESTION,yes_no,2,1,1);
     return 0;
@@ -7514,7 +7536,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
-        zip_poll(a);
+        zip_tick(a);
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); removal_service(a); }
@@ -7852,6 +7874,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 void files_destroy(struct files_app *a)
 {
     if (a->zip_job) {
+        zip_cancel(a);   /* a closing window never waits for the rest of a long extraction */
         pthread_join(a->zip_job->thread,NULL);
         pthread_mutex_destroy(&a->zip_job->lock);
         free(a->zip_job); a->zip_job=NULL;

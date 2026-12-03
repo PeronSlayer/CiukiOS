@@ -1,5 +1,13 @@
 # VFS and storage contract
 
+> **fx-vcache amendment accepted (2026-11-27).**
+> [FAT metadata write-behind](fat-metadata-write-behind.md) extends cache
+> acceptance to ordinary FAT metadata and physical DOS close. Its round-2
+> implementation replaces foreground stage commits with shared dependency
+> checkpoints, while preserving explicit flushes and security/maintenance
+> transactions. It supersedes the older C2 ordinary-metadata, removable and
+> publication rules below; the existing memory/cache bounds are retained.
+
 Contract 4 of 7 required by decision D11. Author: Claude (lead). Reviewer:
 Codex. Status: approved after the Claude–Codex cross-review, 2026-10-09.
 
@@ -392,6 +400,18 @@ maximum tick/flush milliseconds, `cache_sync_evictions`, writer waits and
 wait duration. Each completed `vfs_wait` of at least 100 ms remains recorded.
 Record dirty bytes and counters are cache-wide totals; both budgets apply
 individually to each device.
+
+fx-quiesce: `[storage] writeback drained seq= state=idle|stopped errors=
+accepted= tick_ms=` says that no device holds write-behind debt (dirty data
+or metadata, phase images, a checkpoint captured or owed, an ordered tail).
+The storage writer evaluates the debt and publishes the record under the
+cache lock (`cache_quiesce_check`), on the serial wire only (a boot-log or
+black-box copy would itself be written), when the debt it saw reached zero or
+after any other serial line, at most once a second; Shut Down publishes a
+final `state=stopped` record once every volume is committed and detached.
+`errors` counts devices that accepted writes and lost durability or hold a
+sticky error. A failed write keeps its block dirty, so no record follows it.
+Validation: `docs/validation/fx-quiesce.md`.
 
 Allocation audit reference: [Microsoft FAT specification, sections 4–6](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf).
 Zero FAT entries identify free clusters; FSInfo's free count and next-free

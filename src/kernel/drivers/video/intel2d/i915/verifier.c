@@ -1094,7 +1094,6 @@ static int verify(u32 words)
     u32 setup[4] = { 0 };
     if (V->gen3) state915_init(&s3);
     unsigned scanlines = 0;
-    const struct i915_port_config *cfg = &ciuki_i915_current->cfg;
     for (u32 at = 0; at < words;) {
         u32 dw0 = V->words[at], type = dw0 >> 29, len = V->gen3 ? command_len3(dw0) : command_len(dw0);
         /* Round 9: MI_LOAD_SCAN_LINES_INCL is two dwords (libdrm 2.4.33
@@ -1117,14 +1116,18 @@ static int verify(u32 words)
             case 0x12: {
                 u32 y1 = V->words[at + 1] >> 16, y2 = V->words[at + 1] & 0xffff;
                 if (!V->present) return refuse("MI command not admitted", at, dw0);
-                if (len != 2 || (dw0 & ~((0x3fu << 23) | (1u << 20))) || ((dw0 >> 20) & 1u) != cfg->scan_pipe ||
-                    y1 > y2 || y2 >= cfg->scan_height)
+                u32 scan_pipe, scan_lines;
+                ciuki_i915_present_scanout(ciuki_i915_current, &scan_pipe, &scan_lines);
+                if (len != 2 || (dw0 & ~((0x3fu << 23) | (1u << 20))) || ((dw0 >> 20) & 1u) != scan_pipe ||
+                    y1 > y2 || y2 >= scan_lines)
                     return refuse("MI_LOAD_SCAN_LINES_INCL outside the scanout's pipe", at, dw0);
                 scanlines++;
                 break;
             }
             case 0x03: {
-                u32 event = cfg->scan_pipe ? (1u << 5) : (1u << 1);
+                u32 scan_pipe, scan_lines;
+                ciuki_i915_present_scanout(ciuki_i915_current, &scan_pipe, &scan_lines);
+                u32 event = scan_pipe ? (1u << 5) : (1u << 1);
                 if (!V->present) return refuse("MI command not admitted", at, dw0);
                 if (scanlines < 2 || (dw0 & ~(0x3fu << 23)) != event)
                     return refuse("MI_WAIT_FOR_EVENT other than the scanout's scan-line window", at, dw0);

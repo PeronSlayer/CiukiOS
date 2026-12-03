@@ -34,6 +34,31 @@ static gen_t last_gen;
 static bool propagating;
 /* f1-98: tasks with a reservation dependency (task.depends_on), unordered. */
 static struct task *dependents;
+/* Sleeping locks and wait queues retain storage until their last user leaves.
+ * The global lists, unlike copied lock-order diagnostics, are live references.
+ * UP: the module fence and this IRQ-masked walk exclude concurrent entries. */
+unsigned ksync_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (const struct kmutex *m = held; m; m = m->held_next)
+        n += ksync_addr_in((uintptr_t)m, lo, hi) ||
+             ksync_addr_in((uintptr_t)m->name, lo, hi) ||
+             ksync_addr_in(m->site, lo, hi);
+    for (const struct kwaiter *w = waiters; w; w = w->all_next)
+        n += ksync_addr_in((uintptr_t)w->queue, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->cond, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->arg, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->ticket, lo, hi);
+    for (const struct kwait *q = owned_queues; q; q = q->owned_next)
+        n += ksync_addr_in((uintptr_t)q, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->owner_died, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->ticket_cancelled, lo, hi);
+    for (const struct task *t = dependents; t; t = t->depend_next)
+        n += ksync_addr_in((uintptr_t)t->depend_object, lo, hi);
+    irq_restore(f);
+    return n;
+}
 static void donation_scan_charge(void)
 { if (g_current && g_current->cost) g_current->cost->donation_scans++; }
 
@@ -373,11 +398,16 @@ static void timer_due_remove(struct ktimer *t)
  * of klog and kwait: host harnesses compile it on its own (the marker comment
  * above and "End F0-46 timers" below). ktimer_arm may run in an IRQ, so the
  * record is formatted in task context: a small ring carries the timer and
- * callback addresses to ktimer_refusal_record (below the region). */
+ * callback addresses to ktimer_refusal_record (below the region).
+ * fx-irqchain: the hand-off is a latch (work.h kwork_latch_raise). A timer is
+ * recorded once (t->refused), so a work-ring entry refused by a full ring
+ * left its record in this ring until another timer was refused. */
 void ktimer_refusal_record(uint32_t timer, uint32_t callback) __attribute__((weak));
 #define TIMER_REFUSED_RING 8u
 static struct { uint32_t timer, callback; } timer_refused[TIMER_REFUSED_RING];
 static unsigned timer_refused_head, timer_refused_count;
+static void timer_refused_work(void *arg);
+static struct kwork_latch timer_refused_latch = KWORK_LATCH(timer_refused_work, 0);
 static void timer_refused_work(void *arg)
 {
     (void)arg;
@@ -401,7 +431,7 @@ static void timer_rearm_refused(struct ktimer *t, ktimer_fn callback)
     unsigned at = (timer_refused_head + timer_refused_count++) % TIMER_REFUSED_RING;
     timer_refused[at].timer = (uint32_t)(uintptr_t)t;
     timer_refused[at].callback = (uint32_t)(uintptr_t)callback;
-    kwork_queue(timer_refused_work, 0);
+    kwork_latch_raise(&timer_refused_latch);
 }
 bool ktimer_cancel(struct ktimer *t)
 {
@@ -454,10 +484,23 @@ unsigned ktimer_references(uint32_t lo, uint32_t hi)
     irq_restore(f);
     return n;
 }
+/* fx-irqchain: the timer service is a latch of the device work queue (work.h
+ * kwork_latch_raise), not a ring entry. Its request was kwork_queue(timer_work,
+ * 0), refused while the 64-slot ring held 64 other entries and repeated only
+ * by the next tick; every sleep, wait deadline and kwait_wake_irq fallback
+ * then waited for the first tick that found a free slot. The level is the
+ * due FIFO: while it holds an entry the latch is raised or timer_work is
+ * running and raises it (through ktimer_tick) before it returns. Linux runs
+ * expired timers from TIMER_SOFTIRQ, asked for with a pending bit that has
+ * no failure path (kernel/time/timer.c v6.12 run_local_timers:
+ * raise_softirq(TIMER_SOFTIRQ); kernel/softirq.c __raise_softirq_irqoff:
+ * or_softirq_pending(1UL << nr)). docs/design/execution-abi.md, F0-46
+ * Amendment 2. */
 static void timer_work(void *arg);
-void ktimer_tick(uint64_t now)
+static struct kwork_latch timer_latch = KWORK_LATCH(timer_work, 0);
+/* Called with IRQs off: at most KTIMER_IRQ_BATCH expired timers to the due FIFO. */
+static void timer_transfer(uint64_t now)
 {
-    uint32_t f = irq_save();
     unsigned moved = 0;
     while (moved < KTIMER_IRQ_BATCH && timer_first && now - timer_first->deadline < (1ull << 63)) {
         struct ktimer *t = timer_first;
@@ -468,7 +511,12 @@ void ktimer_tick(uint64_t now)
         timer_due_tail = t; timer_stats.due++; timer_stats.transferred++; moved++;
     }
     if (moved > timer_stats.max_irq_batch) timer_stats.max_irq_batch = moved;
-    if (timer_due_head) kwork_queue(timer_work, 0); /* full ring: next tick retries */
+}
+void ktimer_tick(uint64_t now)
+{
+    uint32_t f = irq_save();
+    timer_transfer(now);
+    if (timer_due_head) kwork_latch_raise(&timer_latch); /* never refused; folds while raised */
     irq_restore(f);
 }
 bool ktimer_run_one(void)
@@ -497,6 +545,12 @@ bool ktimer_run_one(void)
 static void timer_work(void *arg)
 {
     (void)arg;
+    /* Round 2: a turn asked for by ktimer_service_now finds its timer armed,
+     * not yet due; move it here, so this turn serves it. One callback per
+     * turn, as before. */
+    uint32_t f = irq_save();
+    if (!timer_due_head) timer_transfer(deadline_after_ms(0));
+    irq_restore(f);
     ktimer_run_one();
     ktimer_tick(deadline_after_ms(0)); /* continuation, never drain a notification chain */
 }
@@ -579,6 +633,14 @@ bool deadline_passed(uint64_t d)
     irq_restore(f);
     return passed;
 }
+
+#if !__STDC_HOSTED__
+/* fx-kmod K2 (KM4): read-only accessors that replace the mutable data exports
+ * g_ticks, g_tsc_per_ms and g_cpu_tsc (kernel.h, timing.h). */
+uint64_t ktime_ticks(void) { return ktime_read_u64(&g_ticks); }
+uint64_t ktime_tsc_per_ms(void) { return ktime_read_u64((const volatile uint64_t *)&g_tsc_per_ms); }
+bool cpu_tsc_available(void) { return g_cpu_tsc; }
+#endif
 
 uint64_t ktime_cycles(void)
 {
@@ -723,6 +785,25 @@ static void wait_wake(struct kwait *q, bool io, bool conditional)
 }
 
 static void wait_irq_deferred(void *);
+static void wait_irq_work(void *owner, uint32_t generation, unsigned kind);
+/* Called with IRQs off: the queue's next notification turn. A ring entry
+ * when the ring has room. fx-irqchain round 2 (lead decision 4): when it is
+ * refused (64 entries pending, or no worker yet) the queue's own timer is
+ * armed for the current tick, as before, and the timer service is asked for
+ * at once: its latch, so that request cannot be refused in its turn, and the notification is served at the worker's next turn
+ * instead of after the next 1 ms tick. Linux has no bounded queue here: a
+ * wake from an interrupt is try_to_wake_up, which cannot fail
+ * (kernel/sched/core.c v6.12), and the expired-timer service is a pending
+ * bit (kernel/time/timer.c run_local_timers: raise_softirq(TIMER_SOFTIRQ)). */
+static void wait_irq_request(struct kwait *q)
+{
+    if (kwork_queue(wait_irq_deferred, q)) return;
+    ktimer_arm(&q->notification, g_ticks, 3, q, &q->notify_generation, wait_irq_work);
+    /* The raise alone (the F0-46 region's timer_latch): the transfer to the
+     * due FIFO is the service's (timer_work), so this interrupt does no
+     * timer-tree work beyond its own ktimer_arm. */
+    kwork_latch_raise(&timer_latch);
+}
 static void wait_irq_work(void *owner, uint32_t generation, unsigned kind)
 {
     (void)kind;
@@ -743,10 +824,8 @@ static void wait_irq_work(void *owner, uint32_t generation, unsigned kind)
         q->notify_again = false;
         q->notify_cursor = q->head;
     }
-    if (q->notify_cursor) {
-        if (!kwork_queue(wait_irq_deferred, q))
-            ktimer_arm(&q->notification, g_ticks, 3, q, &q->notify_generation, wait_irq_work);
-    } else q->notify_active = false;
+    if (q->notify_cursor) wait_irq_request(q);
+    else q->notify_active = false;
     irq_restore(f);
 }
 static void wait_irq_deferred(void *arg)
@@ -776,8 +855,7 @@ void kwait_wake_irq(struct kwait *q, bool io)
         if (!q->notify_generation) q->notify_generation = gen_alloc();
         q->notify_active = true; q->notify_io = io; q->notify_again = false;
         q->notify_cursor = q->head;
-        if (!kwork_queue(wait_irq_deferred, q))
-            ktimer_arm(&q->notification, g_ticks, 3, q, &q->notify_generation, wait_irq_work);
+        wait_irq_request(q);
     }
     irq_restore(f);
 }

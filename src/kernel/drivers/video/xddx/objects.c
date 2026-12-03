@@ -73,6 +73,17 @@ Bool xddx_pixmap_untrack(PixmapPtr pixmap)
     }
     return FALSE;
 }
+Bool xddx_pixmap_tracked(PixmapPtr pixmap)
+{
+    if (!xddx_current || !pixmap) return FALSE;
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
+        struct xddx_screen *s = &xddx_current->screens[i];
+        if (s->scrn && pixmap == &s->screen.pixmap) return TRUE;
+        for (struct xddx_pixmap_node *n = s->pixmaps; n; n = n->next)
+            if (n->pixmap == pixmap) return TRUE;
+    }
+    return FALSE;
+}
 void xddx_objects_screen_fini(ScreenPtr screen)
 {
     if (!xddx_current || !screen || screen->myNum < 0 ||

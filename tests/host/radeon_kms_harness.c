@@ -158,10 +158,13 @@ int rk_gem_close(struct radeon_kms_file *f, unsigned int handle)
 
 int rk_gem_userptr(struct radeon_kms_file *f)
 {
-    static u8 page[8192] __attribute__((aligned(4096)));
-    struct drm_radeon_gem_userptr a = {.addr = (u64)(uintptr_t)page, .size = 4096,
+    /* Model user VA, not an LP64 host pointer; process frames are supplied
+     * by the platform's user-memory hooks. */
+    struct drm_radeon_gem_userptr a = {.addr = 0x40000000u, .size = 4096,
                                        .flags = RADEON_GEM_USERPTR_ANONONLY | RADEON_GEM_USERPTR_REGISTER};
-    return rk_raw(f, DRM_IOCTL_RADEON_GEM_USERPTR, &a);
+    int r = rk_raw(f, DRM_IOCTL_RADEON_GEM_USERPTR, &a);
+    if (!r) rk_gem_close(f, a.handle);
+    return r;
 }
 
 int rk_gem_flink(struct radeon_kms_file *f, unsigned int handle)
@@ -296,4 +299,13 @@ unsigned int rk_irq_line(void)
 {
     struct radeon_device *rdev = ciuki_radeon_kms_rdev();
     return rdev ? rdev->pdev->irq : 0;
+}
+
+int rk_gem_userptr_at(struct radeon_kms_file *f, unsigned long long addr, unsigned long long size,
+                      unsigned flags, unsigned *handle)
+{
+    struct drm_radeon_gem_userptr a = {.addr=addr,.size=size,.flags=flags};
+    int r=rk_raw(f,DRM_IOCTL_RADEON_GEM_USERPTR,&a);
+    if (!r) *handle=a.handle;
+    return r;
 }

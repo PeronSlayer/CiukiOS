@@ -28,6 +28,11 @@
 #ifndef CIUKI_RADEON_KMS_LDRM_H
 #define CIUKI_RADEON_KMS_LDRM_H
 #include <ciuki_linuxdrm.h>
+/* Linux forced-threaded IRQ shape for the serialized CiukiOS device step:
+ * default primary wakes the worker; the unchanged Radeon handler is its
+ * thread function. The shared level line is held until it completes. */
+#undef request_irq
+#define request_irq(irq, h, f, n, d) ldrm_request_threaded_irq((irq), NULL, (h), (f) | IRQF_ONESHOT, (n), (d))
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/dma-fence.h>
@@ -123,10 +128,7 @@ static inline unsigned int swiotlb_max_segment(void) { return 0; }
 struct iommu_domain;
 static inline struct iommu_domain *iommu_get_domain_for_dev(struct device *dev) { (void)dev; return NULL; }
 
-/* ---- the userptr helpers (GEM_USERPTR is refused at dispatch: no MMU
- * notifier, design 10.4); declared so radeon_ttm.c/radeon_gem.c compile
- * unchanged, bound to the not-admitted trap. The scatterlist types and
- * dma_map_sgtable are the layer's. ---------------------------------------- */
+/* USERPTR adapters over the shared process-memory pin service. */
 #define FOLL_WRITE 0x01
 struct sg_page_iter { struct scatterlist *sg; unsigned int sg_pgoffset, __nents; int __pg_advance; };
 struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr);
@@ -143,7 +145,9 @@ struct page *sg_page_iter_page(struct sg_page_iter *piter);
 #define for_each_sgtable_page(sgt, piter, pgoffset) \
     for (__sg_page_iter_start((piter), (sgt)->sgl, (sgt)->orig_nents, pgoffset); __sg_page_iter_next(piter);)
 #ifndef untagged_addr
-static inline unsigned long untagged_addr(unsigned long addr) { return addr; }
+/* Linux include/linux/mm.h: x86 has no address tags. Preserve a 64-bit
+ * USERPTR ioctl address until radeon_ttm_tt_set_userptr validates it. */
+#define untagged_addr(addr) (addr)
 #endif
 struct mmu_interval_notifier;
 static inline void mmu_notifier_synchronize(void) {}

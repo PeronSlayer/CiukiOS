@@ -85,6 +85,8 @@ class GLTests(unittest.TestCase):
   video_units=[n for n in video_units if n not in family['replaces']]
   video_units += [n for n in family['sources'] if n not in video_units]
   units += [ROOT/'src/kernel/drivers/video'/n for n in video_units]
+  if 'render3d_native.c' in video_units:
+   units += [HERE/'native_binding.c']
   units += [ROOT/n for n in family.get('support_sources',())]
   units += [ROOT/'src/kernel/lib/fmt.c']
   if kernel_family=='savage':

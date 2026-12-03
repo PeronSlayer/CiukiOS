@@ -34,6 +34,11 @@ struct v86_pic {
      * the next acceptance delimit episodes; no timeout changes PIC state. */
     uint64_t service_tick[8];
     uint8_t stall_reported;
+    /* fx-dukeirq: IR inputs whose IRR bit came from a pulse source
+     * (v86_irq_raise). The request stays latched until INTA, the way
+     * VPICD keeps a set request; a level device's withdrawal
+     * (v86_irq_withdraw) never cancels it. */
+    uint8_t pulse;
 };
 enum v86_insn { V86_INT, V86_IRET, V86_PUSHF, V86_POPF, V86_CLI,
                 V86_STI, V86_IN, V86_OUT, V86_INS, V86_OUTS, V86_HLT, V86_INSNS };
@@ -124,6 +129,13 @@ void dosvm_pic_cascade(struct v86 *);
 int dosvm_pic_pending(const struct v86 *);
 uint8_t dosvm_pic_ack(struct v86 *);
 void v86_irq_raise(struct v86 *v, unsigned irq);
+/* fx-dukeirq: a level device's output (SB16 DSP, 16550, DP8390, 8042).
+ * request: the rising edge of the device line sets IRR. withdraw: the
+ * line fell before INTA, so the 8259A's transparent request latch drops
+ * the IRR bit (Intel 8259A data sheet, "Edge and Level Triggered Modes";
+ * VPICD_Clear_Int_Request), unless a pulse source latched the same IR. */
+void v86_irq_request(struct v86 *v, unsigned irq);
+void v86_irq_withdraw(struct v86 *v, unsigned irq);
 /* PIC arbitration only, independent of the current call's virtual IF. */
 int v86_irq_pending(const struct v86 *v);
 int v86_irq_deliver(struct v86 *v, struct v86_frame *f);

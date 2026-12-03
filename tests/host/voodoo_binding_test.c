@@ -14,12 +14,17 @@
  * terminal power hook (voodoo_power_down, a busy lock) ends a session whose
  * process is still there; there is no standby hook;
  * argv "nopat"/"nopat-refused": a CPU without PAT WC asks for Glide's MTRR
- * pairs (8 MiB WC + 4 KiB UC on a Voodoo2, 16 MiB on a Voodoo Graphics). */
+ * pairs (8 MiB WC + 4 KiB UC on a Voodoo2, 16 MiB on a Voodoo Graphics).
+ * fx-integfix6 (display-driver-model.md DM12): linked with the generic
+ * table drivers/video/addin.c, the requests, presenter events, process exits
+ * and power hook go through its dispatchers (ciuki/display_addin.h), as the
+ * kernel's generic callers reach the binding (voodoo_addin). */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "voodoo_model.h"
 #include <ciuki/abi.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/kernel.h>
 #include <ciuki/display.h>
 #include <ciuki/mm.h>
@@ -30,6 +35,7 @@
 #include <ciuki/uaddr.h>
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_binding.h"
+#include <ciuki/display_addin.h>
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -73,7 +79,7 @@ const struct pci_func *pci_get(unsigned i) { return i < function_count ? &functi
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar) { (void)f; return bar == 0 ? 16u << 20 : 0; }
 
 static struct resource resources[4];
-static unsigned claims, activations, releases;
+static unsigned claims, activations, releases, windows_returned, wc_returned;
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share)
 {
     if (claims >= 4) return -16;
@@ -82,8 +88,10 @@ int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char 
     return (int)claims++;
 }
 const struct resource *registry_get(unsigned i) { return i < claims ? &resources[i] : NULL; }
-int registry_activate(int handle, gen_t generation) { (void)handle; (void)generation; activations++; return 0; }
-int registry_release(int handle, gen_t generation) { (void)handle; (void)generation; releases++; return 0; }
+int registry_activate(int handle, gen_t generation) { CHECK(resources[handle].generation==generation); resources[handle].state=RS_ACTIVE; activations++; return 0; }
+int registry_quiesce(int handle, gen_t generation, bool (*idle)(int,gen_t))
+{ CHECK(resources[handle].generation==generation && idle(handle,generation)); resources[handle].state=RS_QUIESCING; return 0; }
+int registry_release(int handle, gen_t generation) { CHECK(resources[handle].generation==generation); resources[handle].state=RS_RELEASED; releases++; return 0; }
 
 static uint8_t mapping_uc[64], mapping_wc[64];
 static uint32_t mapped_uc_bytes, mapped_wc_bytes;
@@ -98,7 +106,8 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
     return mapping_wc;
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes) { (void)mapped; (void)bytes; }
-void vmm_iounmap(void *mapping, uint32_t bytes) { (void)mapping; (void)bytes; }
+void vmm_iounmap(void *mapping, uint32_t bytes) { CHECK(mapping==mapping_wc && bytes==(14u<<20)); wc_returned++; }
+void vmm_release_mmio(void *mapping, uint32_t bytes) { CHECK(mapping==mapping_uc && bytes==(2u<<20)); windows_returned++; }
 bool mtrr_pat_write_combining(void) { return pat_wc; }
 bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
 {
@@ -147,6 +156,8 @@ bool display_dos_fullscreen_active(void) { return dos_fullscreen; }
 bool display_present_active(void) { return lease_active; }
 bool display_present_holder(uint32_t pid) { return lease_active && pid && pid == lease_holder; }
 
+#include "kmod_addin_fixture.h"
+
 /* ---- client side ---- */
 static struct process proc_a, proc_b;
 static struct proc_thread thread_a, thread_b;
@@ -155,7 +166,8 @@ static int call(struct proc_thread *t, uint32_t command, const void *record, uin
     if (bytes) memcpy(user, record, bytes);
     struct ciuki_w32_render3d_args a = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL, .token = CIUKI_DRM_VOODOO_TOKEN,
                                         .resource = command, .address = USER_BASE, .bytes = bytes};
-    voodoo_render3d_call(t, &a);
+    uint32_t routed = 1;
+    CHECK(display_addin_route(t, &a, &routed) && routed == 0);   /* fx-integfix6: the generic route */
     if (reply) memcpy(reply, user, bytes);
     CHECK(!lock_held);
     return a.result ? 0 : -(int)a.error;
@@ -177,7 +189,7 @@ static int no_pat(bool refused)
     pat_wc = false; mtrr_ok = !refused;
     add_function(0x121a, 0x0002, 9, 0xd8000000u);
     vm_init(&model, 1, DAC_ICS, 4, 2, 4, 4);
-    voodoo_boot();
+    display_addin_boot();
     CHECK(mtrr_calls == 1 && mtrr_phys == 0xd8000000u && mtrr_wc_bytes == 8u << 20 && mtrr_uc_bytes == 4096u);
     CHECK(maps_before_mtrr == 0);
     CHECK(logged(refused ? "bar0=d8000000 cache=uc others=0" : "bar0=d8000000 cache=uc+mtrr-wc8 others=0"));
@@ -185,6 +197,7 @@ static int no_pat(bool refused)
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 4 && info.tmu_mb[1] == 4);
     CHECK(model.init_violations == 0);
+    CHECK(!unload_addin());
     vm_free(&model);
     fprintf(stderr, "voodoo binding %s: %s\n", refused ? "nopat-refused" : "nopat", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
@@ -200,7 +213,7 @@ int main(int argc, char **argv)
 
     /* no board: ENODEV, nothing claimed */
     add_function(0x8086, 0x7190, 0, 0xe0000000u);
-    voodoo_boot();
+    display_addin_boot();
     CHECK(claims == 0);
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == -19);
 
@@ -208,7 +221,7 @@ int main(int argc, char **argv)
     add_function(0x121a, 0x0002, 9, 0xd8000000u);
     add_function(0x121a, 0x0001, 10, 0xd9000000u);
     vm_init(&model, 1, DAC_ATT, 4, 2, 2, 2);
-    voodoo_boot();
+    display_addin_boot();
     CHECK(claims == 1 && resources[0].start == 0xd8000000u && resources[0].end == 0xd9000000u && activations == 1);
     CHECK(mapped_uc_bytes == 2u << 20 && mapped_wc_bytes == 14u << 20);
     CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 detect=first-query "
@@ -235,6 +248,18 @@ int main(int argc, char **argv)
                                           .resource = CM_VOODOO_QUERY, .address = USER_BASE, .bytes = sizeof(info)};
     voodoo_render3d_call(&thread_a, &bad);
     CHECK(!bad.result && bad.error == 22);
+    /* fx-integfix6: the generic route takes only an add-in board's token and
+     * checks the wire arguments before the board's call */
+    uint32_t routed = 1;
+    struct ciuki_w32_render3d_args other = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL, .token = 7,
+                                            .resource = CM_VOODOO_QUERY, .address = USER_BASE, .bytes = sizeof(info)};
+    CHECK(!display_addin_route(&thread_a, &other, &routed) && routed == 1 && !other.error);
+    other.token = CIUKI_DRM_VOODOO_TOKEN; other.action = CIUKI_R3D_PRESENT;
+    CHECK(!display_addin_route(&thread_a, &other, &routed) && routed == 1 && !other.error);
+    other.action = CIUKI_R3D_DRM; other.error = 5;                     /* a reply field set by the caller */
+    CHECK(display_addin_route(&thread_a, &other, &routed) && routed == 0 && other.error == 22 && !other.result);
+    other.error = 0; other.address = 0;                                /* bytes without an address */
+    CHECK(display_addin_route(&thread_a, &other, &routed) && other.error == 22 && !other.result);
     CHECK(call(&thread_a, CM_VOODOO_RELAY, &info, sizeof(info), NULL) == -22);
 
     /* OPEN full screen through the token: the board takes the monitor */
@@ -312,7 +337,7 @@ int main(int argc, char **argv)
     CHECK(call(&thread_a, CM_VOODOO_RELAY, &relay, sizeof(relay), NULL) == 0 && monitor_3d());
     /* the lock is busy: the revocation waits for the holder's unlock */
     lock_busy = true;
-    voodoo_display_event(0, "attention");
+    display_addin_display_event(0, "attention");                       /* fx-integfix6: the generic broadcast */
     lock_busy = false;
     CHECK(monitor_3d());
     CHECK(call(&thread_a, CM_VOODOO_IDLE, &relay, sizeof(relay), NULL) == -22);   /* IDLE takes no record */
@@ -328,9 +353,9 @@ int main(int argc, char **argv)
 
     /* process exit: relay back, then grGlideShutdown's sst1InitShutdown as
      * DllMain's DLL_PROCESS_DETACH runs it (round 5): initEnable 0 */
-    voodoo_process_exit(&proc_b);                                     /* not the owner: nothing */
+    display_addin_process_exit(&proc_b);                              /* not the owner: nothing */
     CHECK(monitor_3d());
-    voodoo_process_exit(&proc_a);
+    display_addin_process_exit(&proc_a);                              /* fx-integfix6: the generic broadcast */
     CHECK(!monitor_3d() && logged("[voodoo] close pid=41 reason=exit result=0"));
     CHECK(model.enable_log[model.enable_log_n - 1] == 0 && !(model.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO));
     CHECK(!(model.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
@@ -343,6 +368,7 @@ int main(int argc, char **argv)
     memcpy(&info, &open, sizeof(open));
     CHECK(call(&thread_b, CM_VOODOO_OPEN, &info, sizeof(info), &info) == 0);
     CHECK(info.fullscreen == 0 && !monitor_3d());
+    CHECK(unload_addin()==-EBUSY && !releases && module_live);
     dos_fullscreen = false;
     voodoo_process_exit(&proc_b);
     CHECK(logged("[voodoo] close pid=42 reason=exit result=0"));
@@ -363,7 +389,7 @@ int main(int argc, char **argv)
     CHECK(logged("[voodoo] power shutdown result=busy") && !strcmp(stages, "voodoo"));
     CHECK(call(&thread_b, CM_VOODOO_IDLE, NULL, 0, NULL) == 0 && !monitor_3d());   /* the holder applied it */
     CHECK(model.enable_log[model.enable_log_n - 1] != 0);               /* the session still holds the board */
-    voodoo_power_down();
+    display_addin_power_down();                                         /* fx-integfix6: the generic broadcast */
     CHECK(logged("[voodoo] power shutdown pid=42 shutdown=1 result=0") && !strcmp(stages, "voodoo,voodoo"));
     voodoo_process_exit(&proc_b);                                       /* the LOST session's process ends */
     CHECK(logged("[voodoo] close pid=42 reason=exit result=0"));
@@ -381,6 +407,21 @@ int main(int argc, char **argv)
           !voodoo_config_write_allowed(0x04));
     CHECK(model.init_violations == 0);
     CHECK(releases == 0);
+    CHECK(!unload_addin() && !module_live && releases==1 && windows_returned==1 && wc_returned==1);
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info)==-ENODEV);
+    unsigned loads_before=module_loads;
+    admission=false;display_addin_boot();CHECK(!module_live && module_loads==loads_before);
+    admission=true;
+    const struct kmod_device reload_dev={.kind=KMOD_DEVICE_PCI,.bus=1,.dev=9,.vendor=0x121a,.device=2};
+    struct kmod_error reload_error;
+    CHECK(!addin_class->rebind(&reload_dev,&reload_error) && last_context==KMOD_CONTEXT_WORKER);
+    CHECK(module_live && module_loads==loads_before+1);
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info)==0);
+    module_entries=1;CHECK(unload_addin()==-EBUSY && module_live);module_entries=0;
+    lock_busy=true;CHECK(unload_addin()==-EBUSY && module_live);lock_busy=false;
+    CHECK(!unload_addin() && releases==2 && windows_returned==2 && wc_returned==2);
+    CHECK(module_calls==module_leaves && !module_entries && module_exits==module_loads);
+    fprintf(stderr,"addin module: session/drain refusal, absent token, policy, cleanup and reload PASS\n");
     (void)vm_now; (void)vm_delay;                                    /* the binding's clock is ktime_cycles */
     vm_free(&model);
     fprintf(stderr, "voodoo binding: %s (%u locks)\n", failures ? "FAIL" : "PASS", lock_count);

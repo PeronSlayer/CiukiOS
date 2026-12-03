@@ -368,9 +368,11 @@ static void test_addin_faults(void)
     d->lba48=true;CHECK(!ata_addin_dma_begin(d,65536,false));
     CHECK(fs_rd32(addin_model.regs+0x20)==0x05008000u);CHECK(ata_addin_dma_end(&f.channel));
     f.bm_status|=1;CHECK(!ata_addin_dma_end(&f.channel));f.bm_status&=~1u;
+    /* fx-ataerr: a unit failing every command, IDENTIFY included, is
+     * disabled by libata's EH after its revalidations; the channel stays. */
     d->dma_enabled=false;f.fault=ERR;
-    CHECK(d->block.read(&d->block,0,1,bytes)==-FS_EIO&&f.channel.stopped&&d->block.quarantined);
-    puts("ATA add-in PLL timeout/readback/torn-counter/delay/peer-active failures, DMA clock/count/stop, quarantine: PASS");
+    CHECK(d->block.read(&d->block,0,1,bytes)==-FS_EIO&&!f.channel.stopped&&d->block.quarantined);
+    puts("ATA add-in PLL timeout/readback/torn-counter/delay/peer-active failures, DMA clock/count/stop, unit disable: PASS");
     registry_init();
 }
 static void addin_autotiming(struct fake *f, uint8_t command)

@@ -212,7 +212,9 @@ static void provider(void)
                                                                           .name = "0000:01:00.0" }, &dev));
     CHECK(stats().kms_policy == LINUXDRM_KMS_PROVIDER);
     struct linuxdrm_file *f;
-    CHECK(!linuxdrm_open(dev, 7, 0, &f));                 /* the first primary file: the master (a KMS DDX) */
+    CHECK(!linuxdrm_open_display(dev, 7, &f));
+    struct linuxdrm_file *duplicate = NULL;
+    CHECK(linuxdrm_open_display(dev, 8, &duplicate) == -EBUSY && !duplicate);
     struct res r = resources(f);
     uint32_t count, connection;
     struct drm_mode_modeinfo m1024 = find_mode(f, r.connector, 1024, 768, &count, &connection);
@@ -231,6 +233,55 @@ static void provider(void)
      * atomic helpers' legacy entry, a test-only atomic commit, a flip, RMFB. */
     uint32_t h1, h2;
     uint32_t fb1 = dumb_fb(f, 1024, 768, &h1), fb2 = dumb_fb(f, 1024, 768, &h2);
+    /* A live kernel view excludes an i915 hold. While held, even a retained
+     * view record must be refused without entering GEM or being cleared. */
+    struct linuxdrm_bo_view view, saved;
+    CHECK(!linuxdrm_bo_vmap(f, h1, &view) && view.pixels && view.bytes >= 1024u * 768u * 4u);
+    CHECK(linuxdrm_device_hold(dev) == -EBUSY);
+    saved = view;
+    CHECK(!linuxdrm_bo_vunmap(f, &view) && !view.pixels && !view.priv[0]);
+    CHECK(!linuxdrm_device_hold(dev));
+    CHECK(linuxdrm_read(f, ualloc(64), 64, &user) == -EBUSY);
+    CHECK(linuxdrm_bo_vmap(f, h1, &saved) == -EBUSY);
+    CHECK(saved.pixels && saved.priv[0]);
+    view = saved;
+    CHECK(linuxdrm_bo_vunmap_checked(f, &saved) == -EBUSY && !memcmp(&saved, &view, sizeof(view)));
+    CHECK(linuxdrm_bo_vunmap(f, &saved) == -EBUSY && !memcmp(&saved, &view, sizeof(view)));
+    CHECK(!linuxdrm_device_release(dev));
+    CHECK(!linuxdrm_bo_vmap(f, h1, &view) && !linuxdrm_bo_vunmap_checked(f, &view));
+    puts("kernel views: live view excludes hold, held vmap/vunmap retain record and return EBUSY, release/retry PASS");
+    /* Real DRM GEM names and authentication, not a test name registry.
+     * Only the trusted current display master may create names. */
+    struct linuxdrm_file *client;
+    CHECK(!linuxdrm_open(dev, 8, 0, &client));
+    uint32_t fl = ualloc(sizeof(struct drm_gem_flink));
+    ((struct drm_gem_flink *)uptr(fl))->handle = h1;
+    CHECK(!xioctl(f, DRM_IOCTL_GEM_FLINK, fl));
+    uint32_t name = ((struct drm_gem_flink *)uptr(fl))->name;
+    CHECK(name);
+    uint32_t go = ualloc(sizeof(struct drm_gem_open));
+    ((struct drm_gem_open *)uptr(go))->name = name;
+    CHECK(xioctl(client, DRM_IOCTL_GEM_OPEN, go) == -EOPNOTSUPP);
+    uint32_t auth = ualloc(sizeof(struct drm_auth));
+    CHECK(!xioctl(client, DRM_IOCTL_GET_MAGIC, auth));
+    CHECK(!xioctl(f, DRM_IOCTL_AUTH_MAGIC, auth));
+    CHECK(!xioctl(client, DRM_IOCTL_GEM_OPEN, go));
+    uint32_t imported = ((struct drm_gem_open *)uptr(go))->handle;
+    CHECK(imported && ((struct drm_gem_open *)uptr(go))->size >= 1024u * 768u * 4u);
+    ((struct drm_gem_flink *)uptr(fl))->handle = imported;
+    CHECK(xioctl(client, DRM_IOCTL_GEM_FLINK, fl) == -EOPNOTSUPP);
+    CHECK(!xioctl(f, DRM_IOCTL_DROP_MASTER, 0));
+    CHECK(xioctl(f, DRM_IOCTL_GEM_FLINK, fl) == -EOPNOTSUPP);
+    CHECK(xioctl(client, DRM_IOCTL_GEM_OPEN, go) == -EOPNOTSUPP);
+    CHECK(!xioctl(f, DRM_IOCTL_SET_MASTER, 0));
+    ((struct drm_gem_open *)uptr(go))->name = 0xffffffffu;
+    CHECK(xioctl(client, DRM_IOCTL_GEM_OPEN, go) == -ENOENT);
+    uint32_t close = ualloc(sizeof(struct drm_gem_close));
+    ((struct drm_gem_close *)uptr(close))->handle = imported;
+    CHECK(!xioctl(client, DRM_IOCTL_GEM_CLOSE, close));
+    CHECK(!linuxdrm_close(client));
+    CHECK(linuxdrm_read(f, ualloc(64), 64, &user) == -EAGAIN);
+    puts("DRI2: trusted display export, authenticated same-master import, client export refusal, drop-master revocation, unknown names and nonblocking read PASS");
     CHECK(!setcrtc(f, r, fb1, &m1024));
     CHECK(ciuki_kms_hw.enabled && ciuki_kms_hw.width == 1024 && ciuki_kms_hw.height == 768 && ciuki_kms_hw.fb_id == fb1);
     CHECK(ciuki_kms_hw.scanout && ciuki_kms_hw.enables == 1);

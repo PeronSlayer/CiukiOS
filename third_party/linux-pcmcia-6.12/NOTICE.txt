@@ -1,0 +1,14 @@
+Linux kernel files (drivers/pcmcia, include/pcmcia, drivers/pci/setup-bus.c,
+the client drivers, include/linux/pci_ids.h): GPL-2.0-only, with the
+copyright notices each file carries (David A. Hinds, Linus Torvalds,
+Dominik Brodowski, Manfred Spraul and the other authors named in them).
+include/uapi/linux/pci_regs.h: GPL-2.0 WITH Linux-syscall-note.
+The license text is GPL-2.0 in this directory (LICENSES/preferred/GPL-2.0).
+
+linux-firmware cis/*.cis and cis/src/*.cis: "Licence: Dual GPLv2/MPL,
+SPDX-License-Identifier: GPL-2.0-only OR MPL-1.1. Originally developed by
+the pcmcia-cs project. Copyright (C) 1998, 1999, 2000 David A. Hinds"
+(linux-firmware WHENCE), used here under GPL-2.0-only.
+
+pcmciautils 018: GPL-2.0 (pcmciautils/COPYING); (C) 2005 Dominik Brodowski,
+portions (C) 1999 David A. Hinds.

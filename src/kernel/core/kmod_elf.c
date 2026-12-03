@@ -137,7 +137,8 @@ static void sym_at(const struct kmod_elf *e, uint32_t i, struct sym *y)
     y->info = p[12]; y->other = p[13]; y->shndx = (uint16_t)rd16(p + 14);
 }
 
-enum kind { K_TEXT = 1, K_RODATA, K_INFO, K_DATA, K_BSS, K_SYMTAB, K_STRTAB, K_REL, K_META, K_VERSIONS, K_NULL };
+enum kind { K_TEXT = 1, K_RODATA, K_INFO, K_DATA, K_BSS, K_SYMTAB, K_STRTAB, K_REL, K_META, K_VERSIONS,
+            K_VERSIONS_EXT, K_NULL };
 static int classify(const char *name, const struct shdr *s, uint32_t index, struct kmod_error *err)
 {
     uint32_t wx = SHF_WRITE | SHF_EXECINSTR;
@@ -165,7 +166,40 @@ static int classify(const char *name, const struct shdr *s, uint32_t index, stru
     if (s->type == SHT_REL && prefix(name, ".rel", false) && !(s->flags & ~SHF_INFO_LINK)) return K_REL;
     if (s->type == SHT_PROGBITS && !s->flags && streq(name, ".ckm.meta")) return K_META;
     if (s->type == SHT_PROGBITS && !s->flags && streq(name, ".ckm.versions")) return K_VERSIONS;
+    if (s->type == SHT_PROGBITS && !s->flags && streq(name, ".ckm.versions_ext")) return K_VERSIONS_EXT;
     return fail(err, KMOD_R_ELF_SECTION, name);
+}
+
+/* fx-kmodext: Linux extended modversions use full NUL-terminated names and
+ * u32 CRCs (kernel/module/version.c, scripts/mod/modpost.c). CKM packs each
+ * CRC beside its name in one non-allocated section (KM2). Bound the entire
+ * record before advancing; neither a cast nor a rounded-up offset is valid. */
+static bool extended_record(const uint8_t *data, uint32_t size, uint32_t *offset, const char **name)
+{
+    uint32_t off = *offset;
+    if (off > size || size - off < 4u) return false;
+    uint32_t start = off + 4u, end = start;
+    while (end < size && data[end]) end++;
+    if (end == size || end - start < CKM_VERSION_NAME_BYTES) return false;
+    *name = (const char *)data + start;
+    *offset = end + 1u;
+    return true;
+}
+static bool extended_versions_valid(const uint8_t *data, uint32_t size)
+{
+    uint32_t off = 0;
+    const char *previous = 0;
+    while (off < size) {
+        const char *name;
+        if (!extended_record(data, size, &off, &name)) return false;
+        if (previous) {
+            const unsigned char *a = (const unsigned char *)previous, *b = (const unsigned char *)name;
+            while (*a && *a == *b) { a++; b++; }
+            if (*a >= *b) return false; /* strictly sorted: no duplicate version for an import */
+        }
+        previous = name;
+    }
+    return true;
 }
 
 /* Append a section to a run: honour its alignment, check the total. */
@@ -236,6 +270,10 @@ int kmod_elf_check(const uint8_t *f, uint32_t size, struct kmod_elf *e, struct k
         } else if (k == K_VERSIONS) {
             if (e->versions || s.size % sizeof(struct ckm_version_record)) return fail(err, KMOD_R_ELF_SECTION, name);
             e->versions = i;
+        } else if (k == K_VERSIONS_EXT) {
+            if (e->versions_ext || !extended_versions_valid(f + s.offset, s.size))
+                return fail(err, KMOD_R_ELF_SECTION, name);
+            e->versions_ext = i;
         } else if (k == K_INFO) {
             if (e->info) return fail(err, KMOD_R_ELF_SECTION, name);
             e->info = i;
@@ -365,19 +403,31 @@ const struct ckm_export *kmod_export_find(const char *name, void *ctx)
     return 0;
 }
 
-/* The import's .ckm.versions record. The section is added by objcopy with
- * byte alignment, so records are read byte-wise, never through a cast. */
+/* Both version tables use full-name equality. Only diagnostics truncate.
+ * Sections are added by objcopy with byte alignment: read CRCs byte-wise. */
 static bool version_of(const struct kmod_elf *e, const char *name, uint32_t *version)
 {
-    if (!e->versions) return false;
     struct shdr s;
-    shdr_at(e, e->versions, &s);
-    for (uint32_t off = 0; off < s.size; off += sizeof(struct ckm_version_record)) {
-        const uint8_t *r = e->file + s.offset + off;
-        const char *n = (const char *)r + 4;
-        unsigned k = 0;
-        for (; k < CKM_VERSION_NAME_BYTES && n[k] && n[k] == name[k]; k++) {}
-        if (k < CKM_VERSION_NAME_BYTES && !n[k] && !name[k]) { *version = rd32(r); return true; }
+    if (e->versions) {
+        shdr_at(e, e->versions, &s);
+        for (uint32_t off = 0; off < s.size; off += sizeof(struct ckm_version_record)) {
+            const uint8_t *r = e->file + s.offset + off;
+            const char *n = (const char *)r + 4;
+            unsigned k = 0;
+            for (; k < CKM_VERSION_NAME_BYTES && n[k] && n[k] == name[k]; k++) {}
+            if (k < CKM_VERSION_NAME_BYTES && !n[k] && !name[k]) { *version = rd32(r); return true; }
+        }
+    }
+    if (e->versions_ext) {
+        shdr_at(e, e->versions_ext, &s);
+        const uint8_t *data = e->file + s.offset;
+        uint32_t off = 0;
+        while (off < s.size) {
+            uint32_t crc_off = off;
+            const char *n;
+            if (!extended_record(data, s.size, &off, &n)) return false;
+            if (streq(n, name)) { *version = rd32(data + crc_off); return true; }
+        }
     }
     return false;
 }
@@ -655,7 +705,7 @@ int kmod_elf_validate(const struct kmod_elf *e, const struct kmod_validate_ctx *
             return fail(err, KMOD_R_PROVIDER, "provider");
         info->provider_ops[i] = ops;
         if (walk_record(&w, ops, schema, 0)) return -1;
-        if (mod->class_id == CKM_DISPLAY &&
+        if ((mod->class_id == CKM_DISPLAY || mod->class_id == CKM_ADDIN) &&
             display_meta(&w, ops, s, &m->providers[mod->first_provider + i], i)) return -1;
     }
     return 0;

@@ -921,6 +921,11 @@ unsigned du_file_icons_generation(void)
 { return __atomic_load_n(&C.generation,__ATOMIC_ACQUIRE); }
 unsigned du_file_icons_take_retry(void)
 { return du_mailbox_take_retry(&C.retry); }
+int du_file_icons_lock_free(void)
+{
+    if (pthread_mutex_trylock(&C.lock)) return 0;
+    pthread_mutex_unlock(&C.lock); return 1;
+}
 
 void du_file_icons_snapshot(struct du_file_icon_stats *out)
 {

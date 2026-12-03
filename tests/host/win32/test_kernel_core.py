@@ -100,7 +100,53 @@ class KernelCoreTests(unittest.TestCase):
                      'PASS fx-peimage idle', 'PASS fx-peimage retention',
                      'PASS fx-peimage round 2 attributes', 'PASS fx-peimage round 2 insert the disk'):
             self.assertIn(line,result.stdout)
+        # fx-vcachefix: the process object is signalled only after the EXE/DLL views, handles, current
+        # directories and address space are released (B6 acc-installer-cab-sfx/iexpress DeleteFile 5,
+        # RemoveDirectory 170); the paged EXE's check runs inside 'PASS fx-peimage idle'.
+        for line in ('PASS fx-vcachefix EXE and DLL', 'PASS fx-vcachefix DOS program'):
+            self.assertIn(line,result.stdout)
         print(result.stdout,end='')
+
+    def test_w32wake_targeted_wakes(self):
+        # fx-w32wake: which sleeper each kernel event makes runnable (every waiter class
+        # parked through its production call) and the wakes per channel send of a
+        # desktop + Win32 message storm (docs/validation/fx-w32wake.md).
+        expected = {
+            '--w32wake': ('PASS fx-w32wake endpoints:', 'PASS fx-w32wake service wait:',
+                          'PASS fx-w32wake USER wait:', 'PASS fx-w32wake object, session, SendMessage,',
+                          'PASS fx-w32wake lease input:'),
+            '--w32wake-storm': ('fx-w32wake storm after: per channel send: general_passes=0.000 '
+                                'threads_made_runnable=0.429 spurious=0.000',
+                                'service-wait (w32srv) made runnable per round: 1.000, needed 1.000',
+                                'PASS fx-w32wake storm:'),
+        }
+        for mode, lines in expected.items():
+            result = subprocess.run([str(self.program), mode], capture_output=True,
+                                    text=True, env=self.env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            for line in lines:
+                self.assertIn(line, result.stdout)
+            print(result.stdout, end='')
+
+    def test_pollherd_targeted_wakes(self):
+        # fx-pollherd: which native poll()/select() caller each kernel event makes
+        # runnable (every object class: channel, pipe, named pipe, mailslot,
+        # listening descriptor; production channel_poll_head and keyed poll
+        # entries) and the poller wakes per channel send of the desktop + Win32
+        # message storm (docs/validation/fx-pollherd.md).
+        expected = {
+            '--pollherd': ('PASS fx-pollherd classes:',),
+            '--pollherd-storm': ('fx-pollherd storm after: per channel send: pollers_made_runnable=0.429 '
+                                 'with_nothing_ready=0.000',
+                                 'PASS fx-pollherd storm:'),
+        }
+        for mode, lines in expected.items():
+            result = subprocess.run([str(self.program), mode], capture_output=True,
+                                    text=True, env=self.env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            for line in lines:
+                self.assertIn(line, result.stdout)
+            print(result.stdout, end='')
 
     def test_tray_session_services(self):
         for mode in ('--service-records', '--session-services'):

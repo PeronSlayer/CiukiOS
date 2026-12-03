@@ -331,7 +331,11 @@ struct via_memblock {
 #define VIA_REG_INTERRUPT       0x200
 
 /* VIA_REG_INTERRUPT */
+#ifdef CIUKI_VIA_FIXES
+#define VIA_IRQ_GLOBAL	  (1U << 31)	/* defined bit-31 value under UBSan */
+#else
 #define VIA_IRQ_GLOBAL	  (1 << 31)
+#endif
 #define VIA_IRQ_VBLANK_ENABLE   (1 << 19)
 #define VIA_IRQ_VBLANK_PENDING  (1 << 3)
 #define VIA_IRQ_HQV0_ENABLE     (1 << 11)
@@ -997,7 +1001,7 @@ via_check_prim_list(uint32_t const **buffer, const uint32_t * buf_end,
 		if (bcmd & (1 << 14))
 			dw_count++;
 
-#ifdef CIUKI_VIA_DRM_PORT
+#ifdef CIUKI_VIA_FIXES
         if (!dw_count) return 1;
 #endif
 		while (buf < buf_end) {
@@ -1150,7 +1154,7 @@ via_parse_header2(drm_via_private_t *dev_priv, uint32_t const **buffer,
 	cmd = (*buf & 0xFFFF0000) >> 16;
 	via_write(dev_priv, HC_REG_TRANS_SET + HC_REG_BASE, *buf++);
 	switch (cmd) {
-#ifdef CIUKI_VIA_DRM_PORT
+#ifdef CIUKI_VIA_FIXES
 	case (HC_ParaType_Palette | (HC_SubType_Stipple << 8)):
 		/* The verified bitmap has exactly 32 inline words. Header bit
 		 * patterns inside that bitmap are data, not another packet. */
@@ -1261,7 +1265,7 @@ via_check_header1(uint32_t const **buffer, const uint32_t * buf_end)
 			ret = state_error;
 			break;
 		} else {
-#ifdef CIUKI_VIA_DRM_PORT
+#ifdef CIUKI_VIA_FIXES
             if (buf_end-buf<2) return state_error;
 #endif
 			buf += 2;
@@ -1282,7 +1286,7 @@ via_parse_header1(drm_via_private_t *dev_priv, uint32_t const **buffer,
 		cmd = *buf;
 		if ((cmd & HALCYON_HEADER1MASK) != HALCYON_HEADER1)
 			break;
-#ifdef CIUKI_VIA_DRM_PORT
+#ifdef CIUKI_VIA_FIXES
 		if (buf_end - buf < 2)
 			return state_error;
 #endif

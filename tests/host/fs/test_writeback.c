@@ -99,6 +99,13 @@ int __wrap_cache_write_ordered(struct block_cache *c,struct blkdev *d,uint64_t l
     if (l>=32 && l<DATA) fat_updates++;
     return __real_cache_write_ordered(c,d,l,b,stage);
 }
+/* fx-dosclose round 3: FAT metadata writes outside a transaction carry the
+ * metadata hint (cache_write_metadata); they are the same FAT updates. */
+int __real_cache_write_metadata(struct block_cache *,struct blkdev *,uint64_t,const void *,unsigned);
+int __wrap_cache_write_metadata(struct block_cache *c,struct blkdev *d,uint64_t l,const void *b,unsigned stage) {
+    if (l>=32 && l<DATA) fat_updates++;
+    return __real_cache_write_metadata(c,d,l,b,stage);
+}
 static void audit(void) {
     struct disk m; struct block_cache c; struct fat_volume v; init(&m,&c,&v);
     struct fat_entry file; CHECK(!fat_lookup(&v,2,"COPY.BIN",&file));

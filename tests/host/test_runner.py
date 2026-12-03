@@ -37,6 +37,7 @@ sys.path.insert(0,str(ROOT/'scripts/test'))
 from loader_model import selector, boot_options, F0_PROBES, F1_PROBES, F2_PROBES, SELECTOR_RE
 import run as runner
 import resources as res
+import quiesce
 from evidence import Parser,EvidenceError,ApplicationCapture,f2_metadata,F2_FIELDS
 
 
@@ -105,6 +106,9 @@ class FakeHost(runner.Host):
         except ProcessLookupError:pass
 
 
+DRAINED='[storage] writeback drained seq=3 state=idle errors=0 accepted=812 tick_ms=21000'
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         scratch=ROOT/'build/runner-host-tests';scratch.mkdir(parents=True,exist_ok=True)
@@ -119,8 +123,11 @@ class RunnerTests(unittest.TestCase):
         self.profile=dict(name='qemu-t23',machine='pc-i440fx-9.2',cpu='pentium3',accelerator='tcg',ram_mib=512,vga='std',audio='AC97')
         self.case=dict(id='boot',probe='boot',timeout=2,expected=dict(terminal='END',predicates=[dict(where={'event':'DATA'},fields={'tick':{'ge':10000}})]))
     def tearDown(self):self.env.stop();self.identity.stop();self.temp.cleanup()
-    def run_fake(self,records=None,**scenario):
+    def run_fake(self,records=None,drained=True,**scenario):
         if records is None:records=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},{'event':'END','status':'PASS'}]
+        # fx-quiesce: the guest's storage writer publishes this after the
+        # last line when its write-behind is empty (src/kernel/fs/mount.c).
+        if drained and quiesce.consumers(self.case):records=[*records,DRAINED]
         self.script.write_text(json.dumps(dict(records=records,**scenario)))
         host=FakeHost(self.cgroup)
         with res.ExclusiveLock(self.root/'shared.lock'):
@@ -791,6 +798,80 @@ class RunnerTests(unittest.TestCase):
         result,_=self.run_fake(records=records)
         self.assertEqual(result['outcome'],'fail');self.assertIn('declarations',result['reason'])
 
+    def quiesce_case(self):
+        self.case['checks']={'offset':0,'size':len(self.image.read_bytes()),'listing_contains':['EMPTY']}
+        order=[]
+        @contextmanager
+        def export(host,overlay,directory,offset,size):
+            self.assertTrue((directory/'fake-stopped').exists());order.append('export');yield self.image
+        def check(host,args,directory):
+            return {'arguments':args,'returncode':0,'output':'EMPTY','output_sha256':'fixture'}
+        return order,patch.object(FakeHost,'export_readonly',export),patch.object(FakeHost,'checker',check)
+
+    def test_quiesce_waits_for_the_drained_record_after_the_last_line(self):
+        # fx-quiesce (acc-t23 B6 2bcc4822): the quit is the power cut; the
+        # overlay is read only after the guest said its write-behind is empty.
+        order,export,check=self.quiesce_case()
+        with export,check:
+            result,directory=self.run_fake(drained=False,delayed_records=[DRAINED],delay=.6)
+        self.assertEqual(result['outcome'],'pass',result['reason'])
+        q=result['quiesce']
+        self.assertEqual((q['status'],q['consumers'],q['record']['state'],q['record']['errors']),('drained',['checks'],'idle',0))
+        self.assertGreater(q['record_line'],q['reference_line'])
+        self.assertGreaterEqual(q['waited_seconds'],.2)
+        self.assertEqual(order,['export'])
+        lines=(directory/'serial.log').read_text().splitlines()
+        self.assertTrue(lines[q['reference_line']-1].endswith('event=END status=PASS'))
+        self.assertEqual(lines[q['record_line']-1],DRAINED)
+
+    def test_quiesce_bound_fails_closed_without_reading_the_disk(self):
+        order,export,check=self.quiesce_case()
+        # A record before the last line does not cover it (B6: the cancel
+        # record came after the unlink, the quit right after the record).
+        early=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},DRAINED,{'event':'END','status':'PASS'}]
+        with export,check,patch.object(quiesce,'QUIESCE_SECONDS',1.0):
+            for records in (None,early):
+                with self.subTest(early=records is not None):
+                    started=time.monotonic()
+                    result,directory=self.run_fake(records,drained=False)
+                    self.assertEqual(result['outcome'],'fail')
+                    self.assertIn('write-behind not drained: no [storage] writeback drained record after serial line',result['reason'])
+                    self.assertIn('(checks read the disk after the quit)',result['reason'])
+                    self.assertEqual(result['quiesce']['status'],'timeout')
+                    self.assertFalse(result['timeout']['occurred'])
+                    self.assertTrue(result['cleanup']['clean']);self.assertTrue(result['cleanup']['qmp_quit'])
+                    self.assertLess(time.monotonic()-started,15)
+                    self.assertTrue((directory/'run.qcow2').exists())   # failing evidence keeps its overlay
+        self.assertEqual(order,[])
+
+    def test_quiesce_stopped_record_covers_later_lines_and_errors_are_reported(self):
+        order,export,check=self.quiesce_case()
+        stopped='[storage] writeback drained seq=4 state=stopped errors=0 accepted=900 tick_ms=30000'
+        records=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},stopped,{'event':'ARM','action':'durable_shutdown'},{'event':'END','status':'PASS'}]
+        with export,check:
+            result,_=self.run_fake(records,drained=False)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(result['quiesce']['record']['state'],'stopped')
+            self.assertLess(result['quiesce']['record_line'],result['quiesce']['reference_line'])
+            # A stopped record of an earlier boot never covers this one.
+            reboot=[{'event':'BEGIN'},stopped,'L:CPU signature=00000673',{'event':'DATA','tick':'10000'},{'event':'END','status':'PASS'}]
+            with patch.object(quiesce,'QUIESCE_SECONDS',1.0):
+                result,_=self.run_fake(reboot,drained=False)
+            self.assertEqual((result['outcome'],result['quiesce']['status']),('fail','timeout'))
+            lost=DRAINED.replace('errors=0','errors=1')
+            result,_=self.run_fake(drained=False,delayed_records=[lost],delay=.2)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(result['quiesce']['record']['errors'],1)
+
+    def test_quiesce_only_for_disk_verdicts(self):
+        result,_=self.run_fake(drained=False)
+        self.assertEqual(result['outcome'],'pass',result['reason'])
+        self.assertNotIn('quiesce',result)
+        self.case['digests']=[{'kind':'file','source':'fixture','fixture':0,'path':'/X'}]
+        self.assertEqual(quiesce.consumers(self.case),())
+        self.case['digests']=[{'kind':'elf','path':'build/f0/x.elf','where':{}}]
+        self.assertEqual(quiesce.consumers(self.case),())
+
     def test_cut_is_guest_termination_and_reboot_uses_same_overlay(self):
         self.case['boots']=[{'actions':[{'type':'cut','after':{'event':'ARM','cut':'directory-publication'},'mode':'guest-termination'}],
                              'expected':{'terminal':'ARM','predicates':[]}},
@@ -1441,8 +1522,13 @@ class F1RecordTests(unittest.TestCase):
             'case=ledger cycles=100 live_before=12 live_after=12 claims=100 releases=100 device_writes=0 mappings=0 buffers=0 ok=1',
             'case=resources buffers_allocated=100 buffers_freed=100 mappings=0 callbacks_pending=0 states=claimed,active,quiescing,released',
             'case=quarantine owner=registry-quarantine other_owner=registry-retry generation=101 idle=-14 release=-22 retry=-22 retained=1 device_writes=0',
-            'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=1003',
-            'case=stuck_irq owner=fixture-b generation=1 passes=1003 unclaimed=1000 quarantined=1 eois=1003 removed_a=1 masked=1 ok=1',
+            'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=3',
+            # fx-irqchain round 2: the stuck line by Linux note_interrupt's numbers, then polled and re-enabled.
+            'case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1',
+            'case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 polls=3 claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1',
+            # fx-irqchain: a pass deferred past the interrupt, on the latch model and through core/work.c with its ring full.
+            'case=deferred_irq irq=10 latch=model budget_us=200 callbacks_c=1 callbacks_d=1 held=1 resumed=1 quarantined=0 ok=1',
+            'case=deferred_irq_ring_full irq=10 latch=production ring=64 capacity=64 entries=64 entries_first=0 entries_run=64 worker=1 held=1 resumed=1 quarantined=0 ok=1',
             'group=registry cycles=100 claim_delta=0 mapping_delta=0 buffer_delta=0 conflict_writes=0 stale_writes=0 unknown_size_writes=0',
             'group=registry quarantine_retained=1 second_claim_refused=1 irq_owner_errors=0',
             'group=metadata subcase=lifecycle owner=registry-scratch generation=100 errors=0 gate=registry timing_domain=icount']
@@ -1492,9 +1578,10 @@ class F1RecordTests(unittest.TestCase):
                 **self.fat_fixtures(),
                 'ata-fault-blkdebug':ata+[
                     'event=ARM action=read_fault lba=1048575',
-                    'group=ata-fault-blkdebug lba=1048575 result=-5 issued=1 status=41 error=04 elapsed_ms=0 deadline_ms=30000',
-                    'group=ata-fault-blkdebug next_result=-200 subsequent_commands=0 quarantine_retained=1 bios_calls=0',
-                    'case=retained owner=ata0 generation=1 claims=3',
+                    'group=ata-fault-blkdebug lba=1048575 result=-5 issued=12 status=41 error=04 elapsed_ms=40 deadline_ms=180000',
+                    'case=sense class=device key=5 asc=21 ascq=04 lba_valid=1 lba=1048575 retries=5',
+                    'group=ata-fault-blkdebug next_result=0 subsequent_commands=1 channel_kept=1 bios_calls=0',
+                    'case=kept owner=ata0 generation=1 claims=3',
                     'group=ata-fault-blkdebug survivor_ticks=150 survivor_progress=300 survivor_alive=1 eio=1 deadline_met=1']}
 
     def fat_fixtures(self):
@@ -1524,8 +1611,8 @@ class F1RecordTests(unittest.TestCase):
                'case=trace id=3 barrier=1 action=flush',meta]
         for fault in ('write','flush'):
             cache.extend([f'case=error layer=block_driver fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1',
-                          f'case=ata_error fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1 quarantined=1',
-                          'case=ata_quarantine owner=synthetic_ata generation=0 further_commands=0 real_commands=0 next=-200'])
+                          f'case=ata_error fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1 quarantined=0',
+                          'case=ata_in_service owner=synthetic_ata generation=0 further_commands=1 real_commands=0 next=0 quarantined=0'])
         for name in ('cache','cache-unsupported-flush','cache-delayed-error','cache-flush-error'):result[name]=cache
         files=[f'case=file id={i} size={size} sha256='+'c'*64 for i,size in enumerate((0,512,4194304))]
         write=['case=workload workload=zero_patch_v1 seed=12689417 root=F109',

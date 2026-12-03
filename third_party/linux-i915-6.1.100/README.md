@@ -3,6 +3,7 @@
 Vendored for the CiukiOS Intel gen2/gen3 3D lane (directive fx-i915; contract
 `docs/design/f7-family-intel-gen2-gen3.md`). Only the files the port compiles
 and the headers they include (the exact `clang -M` closure) are kept, unmodified; `UPSTREAM.json` records the
-archive, its SHA-256 and every file hash, `PATCHES.md` the changes (none).
+archive, its SHA-256 and every file hash, `PATCHES.md` the changes (two
+patches, applied to copies by the recipe; round 11 added the display units).
 The build recipe is `src/kernel/drivers/video/intel2d/i915/build.py`; the host test is
 `tests/host/test_i915_port.py`.

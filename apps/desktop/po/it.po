@@ -630,13 +630,13 @@ msgstr "%.40s - Volume errato"
 
 #: apps/desktop/client.c
 #, c-format
-msgid "%.40s - No Disk"
-msgstr "%.40s - Nessun disco"
+msgid "The wrong disk is in drive %c:.\nInsert %s into drive %c:, then click Retry."
+msgstr "Nell'unità %c: è inserito il disco sbagliato.\nInserire %s nell'unità %c:, quindi scegliere Riprova."
 
 #: apps/desktop/client.c
 #, c-format
-msgid "The wrong disk is in drive %c:.\nInsert %s into drive %c:, then click Retry."
-msgstr "Nell'unità %c: è inserito il disco sbagliato.\nInserire %s nell'unità %c:, quindi scegliere Riprova."
+msgid "%.40s - No Disk"
+msgstr "%.40s - Nessun disco"
 
 #: apps/desktop/client.c
 #, c-format
@@ -807,6 +807,10 @@ msgstr "Pannello di controllo"
 #: apps/desktop/customize_runtime.inc apps/desktop/desktop.c
 msgid "Start menu and taskbar changes cannot be saved"
 msgstr "Impossibile salvare le modifiche al menu Avvio e alla barra delle applicazioni"
+
+#: apps/desktop/customize_runtime.inc apps/desktop/desktop.c apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/win32_native.c
+msgid "Programs"
+msgstr "Programmi"
 
 #: apps/desktop/customize_runtime.inc
 msgid "Taskbar and Start Menu settings"
@@ -1007,6 +1011,11 @@ msgid "Open With"
 msgstr "Apri con"
 
 #: apps/desktop/desktop.c
+#, c-format
+msgid "This DOS program cannot start in its folder: the folder's DOS path has %d characters, and DOS programs allow at most 66.\nMove the program to a folder with a shorter path, for example C:\\GAMES."
+msgstr "Impossibile avviare il programma DOS nella sua cartella: il percorso DOS della cartella ha %d caratteri e i programmi DOS ne ammettono al massimo 66.\nSpostare il programma in una cartella con un percorso più breve, ad esempio C:\\GAMES."
+
+#: apps/desktop/desktop.c
 msgid "Install"
 msgstr "Installa"
 
@@ -1046,10 +1055,6 @@ msgstr "Il programma di posta predefinito non ha né un comando per le bozze né
 #: apps/desktop/desktop.c
 msgid "The document could not be sent. Check the default mail program and try again."
 msgstr "Impossibile inviare il documento. Controlla il programma di posta predefinito e riprova."
-
-#: apps/desktop/desktop.c apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/win32_native.c
-msgid "Programs"
-msgstr "Programmi"
 
 #: apps/desktop/desktop.c
 msgid "This shortcut is unavailable or its target could not be started."
@@ -1428,6 +1433,10 @@ msgstr "Mouse"
 #: apps/desktop/l10n_shared.inc
 msgid "Game controllers"
 msgstr "Periferiche di gioco"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell_pccard.inc
+msgid "PC Card (PCMCIA)"
+msgstr "PC Card (PCMCIA)"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Accessibility Options"
@@ -3187,6 +3196,10 @@ msgid "Notification Settings"
 msgstr "Impostazioni notifiche"
 
 #: apps/desktop/shell.c
+msgid "Adjust PC Card Properties"
+msgstr "Modifica proprietà PC Card"
+
+#: apps/desktop/shell.c
 msgid "Open Power Meter"
 msgstr "Apri Misuratore alimentazione"
 
@@ -4086,6 +4099,43 @@ msgstr "Nessun driver installato per %.200s e altre %u periferiche. Installarne 
 #, c-format
 msgid "No driver is installed for %.200s. Install one from a driver pack in Device Manager."
 msgstr "Nessun driver installato per %.200s. Installarne uno da un pacchetto driver in Gestione periferiche."
+
+#: apps/desktop/shell_pccard.inc
+#, c-format
+msgid "Stop %s"
+msgstr "Arresta %s"
+
+#: apps/desktop/shell_pccard.inc
+msgid "PC Card"
+msgstr "PC Card"
+
+#: apps/desktop/shell_pccard.inc
+msgid "A PC Card was removed before it was stopped. This can lose data or make programs stop responding.\n\nBefore you remove a PC Card, click the PC Card icon on the taskbar, and then click the Stop command for the card."
+msgstr "Una PC Card è stata rimossa prima di essere arrestata. Questo può causare la perdita di dati o il blocco dei programmi.\n\nPrima di rimuovere una PC Card, fare clic sull'icona PC Card sulla barra delle applicazioni e scegliere il comando Arresta della scheda."
+
+#: apps/desktop/shell_pccard.inc
+msgid "You may safely remove this device."
+msgstr "È ora possibile rimuovere la periferica."
+
+#: apps/desktop/shell_pccard.inc
+msgid "There is no card in this socket."
+msgstr "Nel socket non è presente alcuna scheda."
+
+#: apps/desktop/shell_pccard.inc
+msgid "Only the logged-on user or an administrator can stop a PC Card."
+msgstr "Solo l'utente connesso o un amministratore può arrestare una PC Card."
+
+#: apps/desktop/shell_pccard.inc
+msgid "The device cannot be stopped now. Close the programs that use it and try again."
+msgstr "Impossibile arrestare il dispositivo ora. Chiudere i programmi che lo usano e riprovare."
+
+#: apps/desktop/shell_pccard.inc
+msgid "The card did not stop in time. Close the programs that use it and try again."
+msgstr "La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."
+
+#: apps/desktop/shell_pccard.inc
+msgid "The card could not be stopped."
+msgstr "Impossibile arrestare la scheda."
 
 #: apps/desktop/shell_power.inc
 #, c-format

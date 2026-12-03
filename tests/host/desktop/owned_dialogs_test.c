@@ -161,7 +161,9 @@ static void key(unsigned code)
 }
 static void point(int32_t x, int32_t y)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = now};
+    /* This helper takes screen pixels, as MouseKeys does, not mouse counts. */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE,
+                                .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = now};
     desk_input(d, &e); pump();
 }
 static void click(int32_t x, int32_t y)
@@ -238,6 +240,63 @@ static void test_message_box(void)
     e = last_event(DU_EV_DIALOG);
     assert(e && e->id == 9007 && e->index == 1 && dialog_slot() < 0);
     puts("PASS message box: owned modal window, centred, no taskbar button, owner untouched, beep/flash, Tab/Enter, Alt+mnemonic, focus restored");
+}
+
+/* fx-extractprogress round 2 (Explorer): a program that must outlive the closing of its window while an operation
+ * runs detaches it (DU_WINDOW_DETACHED): the window is neither shown nor listed, its first-level dialog (the
+ * progress window) becomes a top-level window with its own task button, a dialog opened later is one too, and
+ * clearing the flag restores the window. */
+static void test_detached(void)
+{
+    struct desk_client *owner = &d->clients[anchor];
+    static const char *const buttons[2] = {"Stop", "Close"};
+    unsigned tasks = (unsigned)desk_task_count(d);
+    du_message(&ui, 9101, "Extracting", "Extracting files...", DU_DLG_ICON_INFO, buttons, 2, 0, 1);
+    pump();
+    int i = dialog_slot(); assert(i >= 0 && !desk_task_visible(&d->clients[i]) && desk_task_visible(owner));
+    int32_t hx = owner->frame.x + 4, hy = owner->frame.y + DESK_TITLE + 8;   /* inside the owner, outside the dialog */
+    assert(desk_hit(d, hx, hy) == anchor && desk_scene_visible(d, owner));
+    assert(!du_window_set_flags(&win, DU_WINDOW_DETACHED));
+    pump();
+    struct desk_client *c = &d->clients[i];
+    assert((owner->native_flags & DESK_NATIVE_DETACHED) && !desk_scene_visible(d, owner) && !desk_task_visible(owner));
+    assert(c->promoted && desk_task_visible(c) && desk_scene_visible(d, c) && (unsigned)desk_task_count(d) == tasks);
+    assert(desk_hit(d, hx, hy) != anchor);                           /* the hidden window takes no pointer */
+    assert(d->focus == i && desk_task_active(d, i));
+    assert(desk_next_window(d, i, 0, NULL) != anchor);
+    /* Its task button brings it forward and neither minimises nor loses it. */
+    desk_minimize(d, i);
+    assert(!c->minimized && d->focus == i && desk_scene_visible(d, c));
+    /* The dialog's own buttons still reach the program (Stop = index 0). */
+    key(DU_KEY_ENTER);
+    const struct du_event *e = last_event(DU_EV_DIALOG);
+    assert(e && e->id == 9101 && e->index == 0 && dialog_slot() < 0);
+    /* A dialog opened while detached (a Confirm File Replace, an error) is a top-level window as well. */
+    du_message(&ui, 9102, "Confirm File Replace", "Replace?", DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
+    pump();
+    i = dialog_slot(); assert(i >= 0);
+    c = &d->clients[i];
+    assert(c->promoted && desk_task_visible(c) && (unsigned)desk_task_count(d) == tasks && !desk_task_visible(owner));
+    /* A dialog above it (owned by it) shares its task: no button of its own. */
+    du_dialog_nest(&ui);
+    du_message(&ui, 9103, "Error", "Nested", DU_DLG_ICON_ERROR, buttons, 2, 0, 1);
+    pump();
+    int nested = dialog_slot(); assert(nested >= 0 && nested != i);
+    assert(!d->clients[nested].promoted && !desk_task_visible(&d->clients[nested]) && (unsigned)desk_task_count(d) == tasks);
+    assert(desk_task_active(d, i));
+    key(DU_KEY_ENTER); pump();
+    assert(dialog_slot() == i && d->clients[i].promoted && desk_task_active(d, i));
+    key(DU_KEY_ENTER); pump();
+    assert(dialog_slot() < 0);
+    /* Clearing the flag restores the window and its task button. */
+    assert(!du_window_set_flags(&win, 0));
+    pump();
+    assert(!(owner->native_flags & DESK_NATIVE_DETACHED) && desk_scene_visible(d, owner) && desk_task_visible(owner));
+    assert(desk_hit(d, hx, hy) == anchor && (unsigned)desk_task_count(d) == tasks && d->focus == anchor);
+    /* A dialog cannot detach itself and unknown bits are refused by the toolkit. */
+    errno = 0; assert(du_window_set_flags(&win, 16u) < 0 && errno == EINVAL);
+    event_count = 0;   /* the 64-event spy buffer is shared; the next tests index into it from their own start */
+    puts("PASS detached window: hidden with no task button, progress dialog promoted to a task, later dialogs too, nested dialogs share it, restored");
 }
 
 /* Advanced Display Properties: a property sheet of a Control Panel applet,
@@ -1129,6 +1188,57 @@ static void test_picker_context_owned(void)
     key(DU_KEY_ESC);assert(!du_dialog_active(&ui));
     puts("PASS fx-rfix-gaps owned picker context popup and nested Properties retain parent state and ownership");
 }
+static void modkeys_edge(unsigned code,int value)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=value,.monotonic_ns=now};
+    desk_input(d,&e);pump();
+}
+static void sticky_edge(unsigned code,int value)
+{
+    struct access_out out={0};access_key(&d->acc.eng,now,(int)code,value,&out);
+    for(unsigned k=0;k<out.count;k++) {
+        struct access_event *a=&out.ev[k];assert(a->type==ACC_EV_KEY);
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.source=DESK_ACCESS_SOURCE,
+            .code=a->code,.value=a->value,.value2=a->value2,.monotonic_ns=now};
+        desk_input_unfiltered(d,&e);pump();
+    }
+}
+static void test_modkeys(void)
+{
+    static const unsigned controls[]={DU_KEY_LCTRL,DU_KEY_RCTRL};
+    for(unsigned k=0;k<2;k++) {
+        modkeys_edge(controls[k],1);
+        assert(!du_input_box(&ui,9600,"Modifiers","Name","original"));pump();
+        assert(d->focus==dialog_slot() && ui.keys[controls[k]] && ui.modifiers==DU_CTRL);
+        modkeys_edge(0x1e,1);
+        struct ciuki_input_event text={.type=CIUKI_INPUT_TEXT,.code='a',.monotonic_ns=now};
+        desk_input(d,&text);pump();modkeys_edge(0x1e,0);
+        struct du_widget *edit=&ui.dialog.items[ui.dialog.focus];
+        assert(!strcmp(edit->text,"original") && edit->anchor==0 && edit->cursor==8);
+        du_dialog_nest(&ui);assert(!du_input_box(&ui,9601,"Nested","Name","nested"));pump();
+        assert(ui.dialog_depth==1 && ui.keys[controls[k]]);
+        du_dialog_close(&ui);pump();assert(ui.keys[controls[k]]);
+        du_dialog_close(&ui);pump();assert(ui.keys[controls[k]]);
+        modkeys_edge(controls[k],0);assert(!ui.modifiers);
+    }
+    /* StickyKeys is an effective hold even after both physical releases,
+     * including while the shell has the keyboard and no client has it. */
+    d->sh.cfg.access.sticky|=ACC_ON|ACC_SKF_TRISTATE;
+    access_init(&d->acc.eng,&d->sh.cfg.access,now);
+    desk_focus(d,-1);pump();
+    for(unsigned k=0;k<2;k++) {sticky_edge(DU_KEY_LCTRL,1);sticky_edge(DU_KEY_LCTRL,0);}
+    assert(d->acc.eng.locked && !d->layout_keys[DU_KEY_LCTRL]);
+    desk_focus(d,anchor);pump();
+    assert(ui.keys[DU_KEY_LCTRL] && ui.modifiers==DU_CTRL);
+    assert(!du_input_box(&ui,9602,"Sticky modifier","Name","original"));pump();
+    sticky_edge(0x1e,1);sticky_edge(0x1e,0);
+    struct du_widget *edit=&ui.dialog.items[ui.dialog.focus];
+    assert(!strcmp(edit->text,"original") && edit->anchor==0 && edit->cursor==8);
+    du_dialog_close(&ui);pump();
+    sticky_edge(DU_KEY_LCTRL,1);sticky_edge(DU_KEY_LCTRL,0);assert(!ui.modifiers);
+    d->sh.cfg.access.sticky&=~ACC_ON;
+    puts("PASS fx-modkeys owned windows: both Ctrl sides across desktop activation, nested dialogs, owner return and StickyKeys without a focused client");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2 || argc == 3);
@@ -1157,8 +1267,10 @@ int main(int argc, char **argv)
     cp_event = ui.event; ui.event = spy;
     pump();
     assert(d->clients[anchor].window && win.configured);
+    if (getenv("CIUKI_MODKEYS_ONLY")) { test_modkeys(); desk_drop_client(d,anchor); goto done; }
     test_picker_context_owned();
     test_message_box();
+    test_detached();
     test_property_sheet(dir);
     test_minimize_restore();
     test_caption_buttons();
@@ -1175,6 +1287,7 @@ int main(int argc, char **argv)
     test_protocol_forms();
     test_tool_window(dir);
     test_nested_and_owner_close();
+done:
     cp_detach(&app);
     win.channel = -1;   /* the desktop side already went */
     du_window_destroy(&win);

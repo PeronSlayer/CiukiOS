@@ -178,6 +178,13 @@ static int g_marker(void *ctx, bool clear, bool *previous)
     if (previous) *previous = p != 0;
     return e;
 }
+static int g_agp_marker(void *ctx, bool clear, bool *previous)
+{
+    (void)ctx;
+    int p = 0, e = env->agp_marker(env->ctx, clear, &p);
+    if (previous) *previous = p != 0;
+    return e;
+}
 static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
 {
     (void)ctx;
@@ -204,6 +211,12 @@ static uint32_t io_read(void *ctx, uint32_t reg) { (void)ctx; return env->read(e
 static void io_write(void *ctx, uint32_t reg, uint32_t value) { (void)ctx; env->write(env->ctx, reg, value); }
 static uint64_t io_now(void *ctx) { (void)ctx; return env->now_us ? env->now_us(env->ctx) : 0; }
 
+static int firmware_restore(void *ctx, const unsigned int scratch[8])
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 8; i++) env->write(env->ctx, 0x10u + 4u * i, scratch[i]);
+    return 0;
+}
 void rkb_configure(const struct rkb_env *e)
 {
     env = e;
@@ -215,6 +228,7 @@ void rkb_configure(const struct rkb_env *e)
     engine.active = true;
     engine.cpu_safe = true;
     const struct radeon_kms_backend_host host = {
+        .firmware_restore = firmware_restore,
         .ctx = e->ctx, .engine = &engine, .generation = e->generation, .vendor = 0x1002, .device = e->device,
         .irq = e->irq, .aperture_base = e->aperture_base, .aperture_bytes = e->aperture_bytes,
         .register_base = e->register_base, .aperture_window = e->aperture_window,
@@ -222,7 +236,8 @@ void rkb_configure(const struct rkb_env *e)
         .heap_end = e->heap_end, .config = e->config, .rom = e->rom, .rom_release = e->rom_release,
         .write8 = e->write8, .copy_from_user = e->copy_from_user, .copy_to_user = e->copy_to_user,
         .services = e->services, .vram_hold = e->vram_hold ? vram_hold : NULL,
-        .vram_release = e->vram_hold ? vram_release : NULL, .marker = e->marker ? g_marker : NULL};
+        .vram_release = e->vram_hold ? vram_release : NULL, .marker = e->marker ? g_marker : NULL,
+        .agp_mode = e->agp_mode, .agp_marker = e->agp_marker ? g_agp_marker : NULL, .agp_fallback = e->agp_fallback};
     if (!hold.held) {   /* a new boot of the test: the window is reserved again */
         hold = (struct radeon_kms_vram_hold){.handle = -1};
         memset(&vc, 0, sizeof(vc));

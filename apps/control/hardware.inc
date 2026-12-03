@@ -559,7 +559,7 @@ static int aw_event(struct cp_app *a, const struct du_event *e)
 }
 
 /* ---- Performance ---- */
-static struct du_item perf_pages[1];   /* the sheet keeps the pointer; label set at open */
+static struct du_item perf_pages[3];   /* the sheet keeps the pointer; label set at open */
 static int perf_accept(struct du_ui *u, int button, void *ctx)
 {
     struct cp_app *a = ctx;
@@ -569,6 +569,8 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
     if (a->perf_dialog == H_PF_BTN_FILE) {
         for (unsigned i = 0; i < 3; i++) if (d->items[4 + i].value) p.role = i;
         p.read_ahead = (unsigned)d->items[7].value;
+        p.removable_write_behind = !!d->items[8].value;
+        p.disable_write_behind = !!d->items[9].value;
     } else if (a->perf_dialog == H_PF_GFX) p.graphics = system_graphics_value((unsigned)d->items[4].value);
     else {
         for (unsigned i = 0; i < 3; i++) if (d->items[4 + i].value) p.vm = i;
@@ -593,12 +595,30 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
     snprintf(d->text, sizeof(d->text), _("Settings saved. Restart the computer to apply them."));
     return button == 2;
 }
+static void perf_file_page(struct du_ui *u, unsigned page)
+{
+    struct du_dialog *d=&u->dialog;
+    for (unsigned i=4;i<d->count;i++) {
+        unsigned owner=i==8 ? 1 : i==9 ? 2 : 0;
+        d->items[i].hidden=owner!=page;
+    }
+    if (d->focus>=4 && (unsigned)d->focus<d->count && d->items[d->focus].hidden) d->focus=3;
+    u->dirty=1;
+}
+static void perf_file_change(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    (void)ctx;
+    if (e->id==u->dialog.items[3].id && e->type==DU_EV_SELECT && e->index>=0 && e->index<3)
+        perf_file_page(u,(unsigned)e->index);
+}
 static void perf_open(struct cp_app *a, int kind)
 {
     a->perf_dialog = kind;
     const char *title = kind == H_PF_BTN_FILE ? _("File System Properties") : kind == H_PF_GFX ? _("Graphics") : _("Virtual Memory");
-    perf_pages[0].text[0] = _("Settings");
-    du_property_sheet(a->ui, kind, title, 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 400, perf_pages, 1);
+    perf_pages[0].text[0] = kind==H_PF_BTN_FILE ? _("Hard Disk") : _("Settings");
+    perf_pages[1].text[0] = _("Removable Disk");
+    perf_pages[2].text[0] = _("Troubleshooting");
+    du_property_sheet(a->ui, kind, title, kind==H_PF_BTN_FILE ? 560 : 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 400, perf_pages, kind==H_PF_BTN_FILE ? 3 : 1);
     struct du_dialog *d = &a->ui->dialog;
     d->accept = perf_accept; d->accept_ctx = a;
     const struct system_perf *p = &a->perf_settings;
@@ -611,6 +631,13 @@ static void perf_open(struct cp_app *a, int kind)
         }
         struct du_widget *w = du_property_control(a->ui, 7, DU_TRACKBAR, 1783, (struct du_rect){24, 180, 360, 26}, _("Read-ahead"));
         if (w) { w->lo = 0; w->hi = 3; w->value = (int)p->read_ahead; }
+        w=du_property_control(a->ui,8,DU_CHECKBOX,1798,(struct du_rect){24,100,510,44},
+                              _("Enable write-behind caching on all removable disk drives"));
+        if (w) w->value=(int)p->removable_write_behind;
+        w=du_property_control(a->ui,9,DU_CHECKBOX,1799,(struct du_rect){24,100,510,44},
+                              _("Disable write-behind caching for all drives"));
+        if (w) w->value=(int)p->disable_write_behind;
+        d->changed=perf_file_change; d->sheet_ctx=a;
     } else if (kind == H_PF_GFX) {
         snprintf(d->text, sizeof(d->text), _("Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting."));
         struct du_widget *w = du_property_control(a->ui, 4, DU_TRACKBAR, 1784, (struct du_rect){24, 110, 380, 30}, _("Hardware acceleration"));
@@ -642,6 +669,7 @@ static void perf_open(struct cp_app *a, int kind)
     int width=d->box.w-48, line=desk_font_line(desk_theme->font_ui)+1;
     int lines=du_text_wrap(NULL,(struct du_rect){0,0,width,32767},help,0);
     du_property_control(a->ui,13,DU_LABEL,1796,(struct du_rect){24,44,width,lines*line},help);
+    if (kind==H_PF_BTN_FILE) perf_file_page(a->ui,0);
 }
 
 static void perf_build(struct cp_app *a)

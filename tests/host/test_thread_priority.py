@@ -65,7 +65,14 @@ class ThreadPriorityTests(unittest.TestCase):
 
     def test_public_abi(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
-        self.assertRegex(abi, r'CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n    /\* [^}]*\*/\n    CIUKI_SYS_DRIVER_CONTROL = 106,\n[^}]*CIUKI_SYS_NDIS_DEVICE = 108,\n[^}]*CIUKI_SYS_ISA_DEVICE = 109,\n};')  # fx-cardbus retains 107; fx-ndis adds 108/109.
+        # Both integration lanes append calls. Pin each allocation once without
+        # assuming that PRIORITY's later neighbours end the enum.
+        for name, number in (('SURFACE_REOPEN', 103), ('PRIORITY', 104),
+                             ('MAILSLOT', 105), ('DRIVER_CONTROL', 106),
+                             ('PCCARD', 107), ('NDIS_DEVICE', 108),
+                             ('ISA_DEVICE', 109)):
+            self.assertEqual(re.findall(r'\bCIUKI_SYS_' + name + r'\s*=\s*(\d+)', abi),
+                             [str(number)], name)
         steps = dict(re.findall(r'#define CIUKI_THREAD_PRIORITY_(\w+) \(?(-?\d+)\)?', abi))
         # Microsoft THREAD_PRIORITY_* values (processthreadsapi.h / winbase.h).
         self.assertEqual(steps, {'IDLE': '-15', 'LOWEST': '-2', 'BELOW_NORMAL': '-1', 'NORMAL': '0',

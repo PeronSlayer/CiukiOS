@@ -1,0 +1,21 @@
+--- a/drivers/gpu/drm/i915/display/intel_display.c
++++ b/drivers/gpu/drm/i915/display/intel_display.c
+@@ -8910,7 +8910,17 @@
+ 	intel_de_write(dev_priv, PIPECONF(pipe), PIPECONF_ENABLE);
+ 	intel_de_posting_read(dev_priv, PIPECONF(pipe));
+ 
+-	intel_wait_for_pipe_scanline_moving(crtc);
++	/*
++	 * CiukiOS: intel_power_domains_init_hw() enables the "pipes" power
++	 * well before intel_crtc_init(), so there may be no crtc yet to name
++	 * the pipe; wait on the pipe itself then.
++	 */
++	if (crtc)
++		intel_wait_for_pipe_scanline_moving(crtc);
++	else if (wait_for(pipe_scanline_is_moving(dev_priv, pipe), 100))
++		drm_err(&dev_priv->drm,
++			"pipe %c scanline on wait timed out\n",
++			pipe_name(pipe));
+ }
+ 
+ void i830_disable_pipe(struct drm_i915_private *dev_priv, enum pipe pipe)

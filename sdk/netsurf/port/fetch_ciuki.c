@@ -2,6 +2,8 @@
 #include "frontends/framebuffer/ciuki/advisor.h"
 #include "frontends/framebuffer/ciuki/proxy.h"
 #include "frontends/framebuffer/ciuki/multipart.h"
+#include "frontends/framebuffer/ciuki/pac.h"
+#include "frontends/framebuffer/ciuki/offline_cache.h"
 #include "l10n.h" /* fx-l10n: build.py copies it beside content/fetchers/ciuki.c */
 /* NetSurf 3.11 fetcher binding. SPDX-License-Identifier: GPL-2.0-only */
 #include <stdbool.h>
@@ -21,7 +23,14 @@
 #include "framebuffer/ciuki/net.h"
 #include "framebuffer/ciuki/testmode.h"
 #include "framebuffer/ciuki/help_embed.h"
+extern const struct cp_internet_options *ciuki_chrome_internet(void);
+struct pac_evaluation;
 struct ciuki_fetch {
+    struct ciuki_job *source;
+    struct ciuki_pac_routes routes;unsigned route;
+    struct pac_evaluation *evaluation;
+    struct ciuki_offline_cache *cache;FILE *offline;
+    bool routed,waiting,cached,cache_checked,private_request,force_network;
     struct ciuki_advisor advisor;
     struct ciuki_fetch *next;
     struct fetch *parent;
@@ -40,6 +49,8 @@ __attribute__((weak)) void ciuki_test_fetch_observe(const char *url,unsigned sta
 { (void)url;(void)status;(void)bytes;(void)tls_error;(void)error; }
 __attribute__((weak)) const br_x509_trust_anchor *ciuki_test_anchors(size_t *count) { *count=0;return NULL; }
 __attribute__((weak)) void ciuki_chrome_proxy_prompt(const char *host,unsigned port) { (void)host;(void)port; }
+__attribute__((weak)) const char *ciuki_chrome_cache_profile(void) {return NULL;}
+__attribute__((weak)) int ciuki_chrome_network_gate(void) {return 1;}
 static void observe(struct ciuki_fetch *f)
 {
     unsigned status=f->job && f->job->http ? f->job->http->status : 0;
@@ -153,6 +164,11 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
     struct ciuki_fetch *f=context;
     if(f->aborted)return false;
     struct ciuki_http *p=f->job->http;
+    if(f->cache) {
+        if(e==CIUKI_HTTP_HEADER)ciuki_offline_header(f->cache,bytes,count);
+        else if(e==CIUKI_HTTP_HEAD)ciuki_offline_data(f->cache,"\r\n",2);
+        else if(e==CIUKI_HTTP_DATA)ciuki_offline_data(f->cache,bytes,count);
+    }
     fetch_set_http_code(f->parent,p->status);
     if(e==CIUKI_HTTP_HEADER && !ciuki_advisor_header(&f->advisor,bytes,count,nsurl_access(f->url))) {
         ciuki_net_failure(f->job,_("Content Advisor refused this page's rating."));f->error=f->job->error;return false;
@@ -245,6 +261,7 @@ static bool acceptable(const nsurl *url)
     if(ciuki_mail_view && !ciuki_mail_remote) { ciuki_mail_note_blocked(url);return false; }
     return (scheme==NSURL_SCHEME_HTTP||scheme==NSURL_SCHEME_HTTPS) && nsurl_has_component(url,NSURL_HOST);
 }
+#include "frontends/framebuffer/ciuki/fetch_policy.inc"
 static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,const char *post,
     const struct fetch_multipart_data *multipart,const char **headers)
 {
@@ -356,6 +373,24 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
         f->job=ciuki_net_job(&r,http_event,f);
         if(!f->job){free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);ciuki_advisor_destroy(&f->advisor);nsurl_unref(f->url);free(f);return NULL;}
         if(f->error){f->job->error=f->error;f->error=NULL;}
+        const char *cache_profile=ciuki_chrome_cache_profile();
+        bool cacheable=!r.post && !r.options && !r.head && (!r.auth || !*r.auth) && (!r.cookie || !*r.cookie) && !f->job->error;
+        f->private_request=!cacheable;
+        if(headers)for(unsigned i=0;headers[i];i++) {
+            if(!strncasecmp(headers[i],"Authorization:",14) || !strncasecmp(headers[i],"Cookie:",7) || !strncasecmp(headers[i],"Range:",6))f->private_request=true;
+            else if(!strncasecmp(headers[i],"Cache-Control:",14) || !strncasecmp(headers[i],"Pragma:",7)) {
+                f->force_network=true;
+                if(!strncasecmp(headers[i],"Cache-Control:",14))for(const char *p=headers[i]+14;*p;p++)
+                    if(!strncasecmp(p,"no-store",8))f->private_request=true;
+            }
+        }
+        cacheable=cacheable && !f->private_request;
+        if(cacheable && cache_profile && options->cache_mb && !options->work_offline) {
+            f->cache=calloc(1,sizeof(*f->cache));
+            if(f->cache && ciuki_offline_begin(f->cache,cache_profile,nsurl_access(url),(size_t)options->cache_mb*1024*1024)) {
+                ciuki_offline_finish(f->cache,0);free(f->cache);f->cache=NULL;
+            }
+        }
     }
     free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);
     f->next=jobs;jobs=f;return f;
@@ -363,8 +398,28 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
 static bool start(void *context)
 {
     struct ciuki_fetch *f=context;
+    f->waiting=false;
     if(f->error){f->active=true;return true;}
-    if(!ciuki_net_start(network,f->job))return false;
+    const struct cp_internet_options *options=ciuki_chrome_internet();
+    if(!f->cache_checked && !f->job->error && !options->work_offline) {
+        f->cache_checked=true;
+        if(offline_start(f,options,false)>0)return true;
+    }
+    int gate=options->work_offline?-2:ciuki_chrome_network_gate();
+    if(!gate) {f->active=f->waiting=true;return true;}
+    if(gate==-2) {
+        if(f->job->error || offline_start(f,options,true)<0) {f->error=_("This document is not available offline.");f->active=true;}
+        return true;
+    }
+    if(gate<0) {f->error=_("The connection was cancelled.");f->active=true;return true;}
+    if(options->pac_url[0] && !f->job->error && !f->routed) {
+        int ready=pac_routes(f,options);if(!ready) {f->active=f->waiting=true;return true;}
+        if(ready<0) {f->error=_("Automatic proxy configuration failed.");f->active=true;return true;}
+        f->source=f->job;f->job=NULL;
+        if(!proxy_job(f,options)) {f->error=_("Unable to allocate the proxy request.");f->active=true;return true;}
+        f->routed=true;
+    }
+    if(!ciuki_net_start(network,f->job)) {f->active=f->waiting=true;return true;}
     /* A queued retrieval may not have had a parser when streaming was set. */
     if(f->download_stream && f->job->http)f->job->http->body_limit=CIUKI_HTTP_DOWNLOAD;
     f->active=true;return true;
@@ -380,6 +435,9 @@ static void free_fetch(void *context)
     struct ciuki_fetch *f=context,**link=&jobs;
     while(*link && *link!=f)link=&(*link)->next;
     if(*link)*link=f->next;
+    if(f->cache) {ciuki_offline_finish(f->cache,0);free(f->cache);}
+    if(f->offline)fclose(f->offline);
+    pac_release(f->evaluation);ciuki_net_job_free(f->source);
     ciuki_net_job_free(f->job);ciuki_advisor_destroy(&f->advisor);nsurl_unref(f->url);free(f);
 }
 static void poll_fetch(lwc_string *scheme)
@@ -387,12 +445,29 @@ static void poll_fetch(lwc_string *scheme)
     /* The shared pool is pumped exactly once when core visits both schemes. */
     if(lwc_string_length(scheme)!=4 || in_poll)return;
     in_poll=true;ciuki_net_poll(network);
+    for(struct ciuki_fetch *q=jobs;q;q=q->next) {
+        if(q->waiting && !q->aborted)start(q);
+        if(q->routed && !q->active && !q->aborted && q->job && ciuki_net_start(network,q->job))q->active=true;
+        offline_poll(q);
+    }
     /* Callbacks may enqueue/abort other jobs: restart after each terminal callback
      * so no cached next pointer can refer to a reentrantly released fetch. */
     for(;;){
         struct ciuki_fetch *f;
         for(f=jobs;f;f=f->next)if((f->active||f->aborted) && (f->error||!f->job||f->job->finished))break;
         if(!f)break;
+        if(f->routed && !f->aborted && f->job && f->job->error && f->job->proxy_port && !f->job->transmitted &&
+           !f->delivered && (!f->job->http || !f->job->http->status) &&
+           (f->job->stage==CIUKI_FETCH_DNS || f->job->stage==CIUKI_FETCH_CONNECT || f->job->io_errno) &&
+           f->route+1<f->routes.count) {
+            ciuki_net_job_free(f->job);f->job=NULL;f->route++;f->active=false;
+            if(!proxy_job(f,ciuki_chrome_internet())) {f->error=_("Unable to allocate the next proxy request.");f->active=true;}
+            else if(ciuki_net_start(network,f->job))f->active=true;
+            continue;
+        }
+        bool successful=!f->aborted && !f->error && f->job && !f->job->error && f->terminal==FETCH_FINISHED;
+        if(f->cache)ciuki_offline_finish(f->cache,successful);
+        if(successful && !f->cached)cache_checked_url(nsurl_access(f->url),true);
         if(f->job && f->job->proxy_auth_required && !f->aborted) {
             extern void ciuki_chrome_proxy_prompt(const char *,unsigned);
             ciuki_chrome_proxy_prompt(f->job->proxy_host,f->job->proxy_port);
@@ -428,7 +503,7 @@ static int fdset(lwc_string *scheme,fd_set *read,fd_set *write,fd_set *error)
     return max;
 }
 static void finalise(lwc_string *scheme)
-{ (void)scheme;if(references && !--references){ciuki_net_destroy(network);network=NULL;} }
+{ (void)scheme;if(references && !--references){ciuki_net_job_free(pac_download.job);free(pac_download.script);memset(&pac_download,0,sizeof(pac_download));ciuki_net_destroy(network);network=NULL;} }
 extern int (*ciuki_browser_wait)(int,int);
 static int event_wait(int channel,int timeout)
 {

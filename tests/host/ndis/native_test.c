@@ -959,6 +959,11 @@ static void round34_shutdown(void)
     shutdown_hold=shutdown_clock=false;memcpy(adapters,saved,sizeof(saved));
     puts("PASS round 34 terminal shutdown: physical/member/IM callbacks once, no Halt/Unload, bounded hang quarantine");
 }
+/* fx-cardbus round 2: the installed-package service (wt/ndis installed.c),
+ * defined after native.c's weak declarations as the kernel links it. */
+static unsigned schedules, retired;
+void ndis_installed_schedule(void) { schedules++; }
+void ndis_installed_removed(const struct pci_func *p) { assert(p); retired++; }
 int main(void)
 {
     round10_glue();
@@ -1048,5 +1053,13 @@ int main(void)
     round32_team_hardware(&image);
     round34_isa(&image);
     round34_shutdown();
-    puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine");fflush(stdout);return 0;
+    /* fx-cardbus round 2: a hot-inserted network function schedules the
+     * installed-package scan; another class does not; a removal retires it */
+    struct pci_func nic={.bus=1,.dev=0,.fn=0,.class_code=2,.subclass=0},
+        wireless={.bus=1,.class_code=2,.subclass=0x80},modem={.bus=1,.class_code=7,.subclass=3};
+    ndis_native_pci_hotplug(&nic,true);ndis_native_pci_hotplug(&wireless,true);
+    ndis_native_pci_hotplug(&modem,true);ndis_native_pci_hotplug(NULL,true);
+    assert(schedules==2 && !retired);
+    ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==2);
+    puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine; hot-insert schedules the package scan, removal retires");fflush(stdout);return 0;
 }

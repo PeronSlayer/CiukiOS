@@ -85,6 +85,16 @@ class TerminalTests(unittest.TestCase):
                  '-D_POSIX_C_SOURCE=200809L', '-DLUA_COMPAT_5_3', '-fsanitize=address,undefined',
                  '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-I', str(source), '-I', str(ROOT / 'src/kernel/include')]
+        if fixture == 'sshrun_test':
+            include = temp / 'include/ciuki'; include.mkdir(parents=True)
+            for name in ('spawn.h', 'proc.h', 'security.h', 'recovery.h', 'power.h'):
+                (include / name).write_bytes((ROOT / 'sdk/sysroot-overlay/include/ciuki' / name).read_bytes())
+            (include / 'runtime.h').write_text('#include <stdint.h>\nuint32_t ciuki_syscall(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);\n')
+            flags = [flags[0], '-I', str(include.parent), *flags[1:]]
+            flags += ['-I', str(ROOT / 'sdk/win32/include'), '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                      '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), '-Wl,--wrap=stat,--wrap=waitpid']
+            sources += [ROOT / 'apps/sshd/shell' / name for name in ('line.c', 'paths.c', 'builtins.c', 'run.c')]
+            sources.append(ROOT / 'apps/desktop/console_bridge_desktop.c')
         if fixture == 'terminal_disk_test':
             sources += [ROOT / 'apps/terminal/diskcmds.c', ROOT / 'apps/terminal/diskpart.c']
         if fixture == 'terminal_native_test':

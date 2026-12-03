@@ -20,6 +20,10 @@
 #undef stdout
 extern FILE *stdout; /* Linux fixture stream; target newlib uses _reent. */
 #define CHECK(e) do { if(!(e)){printf("FAIL SDK line %u: %s\n",__LINE__,#e);abort();} }while(0)
+/* fx-pollherd: getaddrinfo's NetBIOS fallback (sdk/libciuki/names.c, not
+ * linked here) finds nothing, so the DNS status mapping is what is tested. */
+int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
+{ (void)name;(void)suffix;(void)address;return -1; }
 static int error_value, poll_mode, dns_status, dns_error;
 static unsigned calls, dns_calls;
 static unsigned entropy_calls, entropy_again, wait_calls, largest_entropy;

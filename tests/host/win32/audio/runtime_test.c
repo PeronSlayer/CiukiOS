@@ -300,6 +300,8 @@ extern uint32_t W32API timeSetEvent(uint32_t, uint32_t, uintptr_t, uintptr_t,
                                     uint32_t);
 extern uint32_t W32API timeKillEvent(uint32_t);
 void wa_midi_tick(void) {}
+void wa_midi_input_tick(void) {}
+uint32_t wa_midi_input_wait(void) {return UINT32_MAX;}
 extern uint32_t W32API waveInGetNumDevs(void);
 extern uint32_t W32API waveInOpen(uintptr_t *,uint32_t,const struct wa_format *,uintptr_t,uintptr_t,uint32_t);
 extern uint32_t W32API waveInPrepareHeader(uintptr_t,struct wa_header *,uint32_t);

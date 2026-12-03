@@ -24,6 +24,9 @@ struct fake {
     struct fake_sector *undo, *pending;
     unsigned undo_count, pending_count;
     struct fake_event *trace;
+    /* fx-dosclose round 3: with fail_write, every LBA in [fail_write,
+     * fail_write_end) refuses writes (0: fail_write alone). */
+    uint64_t fail_write_end;
 };
 int fake_open(struct fake *, const char *);
 void fake_close(struct fake *);

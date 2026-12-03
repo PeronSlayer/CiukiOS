@@ -76,3 +76,7 @@ int main(void)
     puts("Matrox unqualified AUTO/native fallback, zero MMIO writes and hardware-required refusal PASS");
     return 0;
 }
+
+/* Isolated native-hook fixture: no module is being removed here. */
+bool display_driver_enter(struct display_binding_ref *ref) { *ref=(struct display_binding_ref){0}; return true; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }

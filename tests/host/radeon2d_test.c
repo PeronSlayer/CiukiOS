@@ -32,8 +32,23 @@
 #undef vmm_map_framebuffer
 #undef vmm_revoke_mmio
 #undef vmm_reserve_mmio
+#include <ciuki/cpu.h>
+/* Firmware hand-back config-space model, independent of engine admission. */
+static void fw_outl(uint16_t, uint32_t);
+static uint32_t fw_inl(uint16_t);
+#define outl fw_outl
+#define inl fw_inl
+#undef irq_save
+#define irq_save() 0u
+#define irq_restore(f) ((void)(f))
 #include "../../src/kernel/drivers/video/radeon2d/driver.c"
+#undef irq_save
+#undef irq_restore
+#undef outl
+#undef inl
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/radeon2d/module.c"   /* fx-kmod K2: RADEON.CKM's records */
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
@@ -119,6 +134,7 @@ void *vmm_reserve_mmio(uint32_t bytes)
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     CHECK(capacity==bytes);
+    if (map_failure) return 0;
     if (register_sized(bytes)) { CHECK(window==model.regs && phys==0xe0000000u && bytes==register_size()); return window; }
     CHECK(window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES);
     CHECK(phys==device.phys+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES);
@@ -126,6 +142,19 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
 }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
 { CHECK(ptr && (bytes==register_size() || bytes==RADEON_CURSOR_BYTES)); revoked++; }
+/* fx-kmod K2 (KM10.5): RADEON.CKM's exit gives the windows of this load back once. */
+static unsigned window_releases, owner3d_releases;
+void vmm_release_mmio(void *window, uint32_t bytes)
+{
+    CHECK((window==model.regs && bytes==register_size()) ||
+          (window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES));
+    window_releases++;
+}
+/* radeon3d_owner.c's own release (its heap window) is covered with the 3D owner. */
+void radeon3d_module_release(void) { owner3d_releases++; }
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int radeon3d_probe_join(void) { joins3d++; return 0; }
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight);
@@ -404,7 +433,12 @@ static void cursors(void)
         CHECK(engine.ops.cursor_show(&engine,true)==-EINVAL);
         struct accel_cursor shape={.foreground=swdib_pack(&device,0xffffff),.background=0};
         shape.mask[0]=0xc1000001u; shape.image[0]=0x81ffffffu;
+        /* Round 9: pointer uploads must not wait for a retained CP claim. */
+        model.busy=true; model.fifo_full=true; model.regs[CP_CSQ_CNTL/4]=1;
+        unsigned before_delays=model.delays;
         CHECK(!engine.ops.cursor_set(&engine,&shape) && engine.cursor_loaded && engine.cursor_hidden);
+        CHECK(!engine.quarantined && model.delays==before_delays && model.regs[CP_CSQ_CNTL/4]==1);
+        model.busy=model.fifo_full=false; model.regs[CP_CSQ_CNTL/4]=0;
         CHECK(engine.cursor[0]==0x3e && engine.cursor[8]==0x81 && engine.cursor[3]==0xfe && engine.cursor[11]==1);
         CHECK(engine.cursor[4]==0xff && engine.cursor[12]==0 && engine.cursor[32*16]==0xff);
         CHECK(model.regs[CUR_CLR1/4]==0xffffff && !model.regs[CUR_CLR0/4]);
@@ -810,10 +844,71 @@ static void power_cycle(void)
     end_draw();
     puts("radeon2d: power op idles at suspend, reprograms the 2D state and hides the cursor at resume, refuses a moved scanout PASS");
 }
+/* fx-kmod K2: RADEON.CKM. The stub is nominated from the manifest alone (no module code), the fake
+ * load commits the real provider, start works on the register model, the unload query refuses while a
+ * DOS full screen is up, stop leaves no claim or mapping, exit gives the register and cursor windows
+ * back once (and the 3D owner its own), and a reload reserves again and works. */
+static const struct kfam_meta metas[]={KFAM_META(radeon2d_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    CHECK(ckm_module.exit==radeon2d_module_exit && !ckm_module.init);
+    display_driver_unbind();
+    fixture_id=0x5159; fixture_cache=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&device);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible);
+    CHECK(!strcmp(stub->id,"radeon2d") && stub->match_count==radeon2d_driver.match_count);
+    setup(32);                                       /* binds: the fake load commits the real provider */
+    CHECK(display_driver_bound()==&radeon2d_driver && !claimed && !model.trace_count);
+    activate(); window_releases=owner3d_releases=0;
+    CHECK(registers && engine.cursor && reg_claim>=0);
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    radeon2d_module_exit(); CHECK(!window_releases && owner3d_releases==1);     /* live: the windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    stop(); CHECK(reg_claim<0 && cursor_claim<0 && revoked>=2 && !window_releases);   /* stop leaves no claim */
+    radeon2d_module_exit();
+    CHECK(window_releases==2 && owner3d_releases==2 && !register_window && !cursor_window && !register_capacity);
+    radeon2d_module_exit(); CHECK(window_releases==2);                           /* nothing left to give back */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    setup(32); activate();                           /* reload: bind, fresh windows, start */
+    CHECK(display_driver_bound()==&radeon2d_driver && registers && engine.cursor);
+    stop(); radeon2d_module_exit(); CHECK(window_releases==4);
+    CHECK(kfam_enters==kfam_leaves);
+    puts("radeon2d: RADEON.CKM stub nomination, bind, start, query, stop, exit, reload PASS");
+}
+static uint32_t fw_address, fw_id, fw_command, fw_bar;
+static void fw_outl(uint16_t port, uint32_t value) { CHECK(port==0xcf8);fw_address=value; }
+static uint32_t fw_inl(uint16_t port)
+{ CHECK(port==0xcfc);return (fw_address&255)==0?fw_id:(fw_address&255)==4?fw_command:fw_bar; }
+static void firmware_lease(void)
+{
+    setup(32); activate();
+    fw_id=(uint32_t)pci.device<<16|pci.vendor;fw_command=2;fw_bar=pci.bar[2];
+    unsigned scratch[8];for(unsigned i=0;i<8;i++) scratch[i]=0xb1050000u|i;
+    engine.active=false;engine.quarantined=true;registers=NULL;
+    CHECK(!radeon_kms_display_restore_scratch(NULL,scratch) && registers==(void *)model.regs);
+    for(unsigned i=0;i<8;i++) CHECK(model.regs[(0x10+4*i)/4]==scratch[i]);
+    for(unsigned i=0;i<8;i++) model.regs[(0x10+4*i)/4]=0;
+    resources[reg_claim].generation++;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].generation--;
+    resources[reg_claim].state=RS_RELEASED;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].state=RS_ACTIVE;
+    fw_id^=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_id^=0x10000;
+    fw_bar+=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_bar-=0x10000;
+    fw_command=0;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_command=2;
+    for(unsigned i=0;i<8;i++) CHECK(!model.regs[(0x10+4*i)/4]);
+    map_failure=true;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-EIO && !registers);
+    CHECK(engine.quarantined && !engine.active);
+    map_failure=false;registers=register_window;engine.quarantined=false;engine.active=true;stop();
+    puts("firmware lease after LOST: fresh mapping, all eight words, stale registry/PCI/BAR/decode/map refusal PASS");
+}
+
 int main(void)
 {
     setbuf(stdout,0);
-    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle();
+    kfam_load(&ckm_module,metas,1,NULL,0);
+    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;
@@ -835,6 +930,7 @@ int main(void)
         goldens(); cursors(); faults(); optional_goldens(); optional_faults(); subgroup_gates();
         printf("subgroup %04x: F/C/Y/P/W/cursor, goldens, DM9, refusal and quarantine checked\n",fixture_id);
     }
+    module_lifecycle();
     printf("radeon2d: register sequences, software goldens, native comparison, cursor, ownership, marker, quarantine: %u failures\n",failures);
     return failures ? 1 : 0;
 }

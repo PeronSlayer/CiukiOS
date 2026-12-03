@@ -31,7 +31,8 @@ static void load(xf86CrtcPtr c,CARD32 *image)
     memcpy(uploaded[n],image,(unsigned)info->MaxWidth*(unsigned)info->MaxHeight*4);
 }
 static void mono(xf86CrtcPtr c,CARD8 *image)
-{ loads[(uintptr_t)c->driver_private]++;assert(image==port.screens[0].cursor_bits); }
+{ loads[(uintptr_t)c->driver_private]++;assert(!memcmp(image,port.screens[0].cursor_bits,
+    (unsigned)port.screens[0].cursor->MaxWidth*(unsigned)port.screens[0].cursor->MaxHeight/4)); }
 static void color(xf86CrtcPtr c,int bg,int fg)
 { colors[(uintptr_t)c->driver_private]++;assert(bg==0x123456 && fg==0xabcdef); }
 static const xf86CrtcFuncsRec argb_funcs={.show_cursor=show,.hide_cursor=hide,.set_cursor_position=move,.load_cursor_argb=load};
@@ -50,9 +51,11 @@ int main(void)
     xf86CrtcPtr a=xf86CrtcCreate(&scrn,&argb_funcs),b=xf86CrtcCreate(&scrn,&argb_funcs);assert(a && b);
     a->enabled=TRUE;a->driver_private=(void *)0;b->driver_private=(void *)1;
     b->x=20;b->y=30;
+    /* Pinned cursor positioning clips against each active CRTC mode. */
+    a->mode.HDisplay=b->mode.HDisplay=640;a->mode.VDisplay=b->mode.VDisplay=480;
     assert(!xf86_cursors_init(&screen->screen,16,16,0));
     int before=live;
-    for(int cut=1;cut<=2;cut++) {
+    for(int cut=1;cut<=3;cut++) {
         fail=allocations+cut;assert(!xf86_cursors_init(&screen->screen,64,64,0));fail=0;
         assert(live==before && !c->cursor_info && !c->cursor_image && !screen->cursor);
     }
@@ -109,7 +112,7 @@ int main(void)
     /* Preserve native mono callback routing for the earlier ports. */
     a->funcs=b->funcs=&mono_funcs;
     assert(xf86_cursors_init(&screen->screen,32,32,HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1));
-    assert(!c->cursor_image); /* no unused color surface in a mono arena */
+    assert(c->cursor_image); /* packed scratch, no unused ARGB color surface */
     assert(!xddx_cursor_colors(&port,0x123456,0xabcdef) && colors[0]==1);
     assert(!xddx_cursor_image(&port,source,mask));xf86_cursors_fini(&screen->screen);
     while(c->num_crtc)xf86CrtcDestroy(c->crtc[0]);

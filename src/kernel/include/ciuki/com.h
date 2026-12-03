@@ -19,6 +19,24 @@ struct com_resource {
     uint32_t number, base, irq, origin, clock, stride;
     bool routed;
 };
+/* fx-cardbus round 2: a UART on a 16-bit PC Card (Linux serial_cs through
+ * the PC Card port's serial8250 glue, drivers/pcmcia/serial8250.c). The I/O
+ * window is the PC Card port's registry lease (lease/generation): borrowed,
+ * neither claimed again nor released here. The line is an ISA line (edge,
+ * this driver's handler and one exclusive claim, shared by the card's
+ * UARTs as Linux's UPF_SHARE_IRQ) or, pci set, the socket's qualified PCI
+ * line (a shared claim and a chain member, as a PCI UART). Returns the COM
+ * index (COMn = index + 1), -errno when no slot is free or the arguments are
+ * wrong; a UART that fails its probe stays listed with its reason. */
+int com_pccard_add(uint32_t base, unsigned irq, bool pci, uint32_t clock, int lease, gen_t lease_generation);
+/* The card left or its driver stopped (serial8250_unregister_port): the
+ * handler and IRQ lease go now; an open owner sees -ENODEV from now on and
+ * the slot is freed when it closes. */
+void com_pccard_remove(unsigned index);
+/* Standby (serial8250_suspend_port / serial8250_resume_port): the card
+ * loses power; an open port is reprogrammed with its line settings. */
+void com_pccard_suspend(unsigned index);
+int com_pccard_resume(unsigned index);
 void com_init(void);
 int com_admit(const struct com_resource *, const struct com_io *);
 /* f1-109 producer submits assigned PNP0500/PNP0501 resources; no ISA isolation. */

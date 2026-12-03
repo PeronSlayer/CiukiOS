@@ -52,7 +52,7 @@ struct device {
     struct cm_dri_device platform;
     __DRIscreen screen;
     const __DRIconfig **configs;
-    int screen_live;
+    int screen_live,cleanup_error;
     volatile unsigned lock;
     struct bo *bos;
     unsigned char *wire;
@@ -94,6 +94,11 @@ static int call_data(struct device *d,unsigned command,void *payload,uint32_t by
     if(bytes) memcpy(w+1,payload,bytes);
     struct cm_nouveau_request request={w,data,data_bytes};
     int e=d->display.ioctl(d->display.opaque,command,&request,sizeof(request));
+    /* Upstream's void destructors discard these ioctl results. Remember
+     * cleanup loss without stopping subsequent cleanup attempts. Ordinary
+     * optional-query refusals must remain usable by upstream's probes. */
+    if(e && (command==DRM_NOUVEAU_CHANNEL_FREE || command==DRM_NOUVEAU_GPUOBJ_FREE || command==CM_NOUVEAU_GEM_CLOSE) &&
+       !d->cleanup_error) d->cleanup_error=e;
     if(!e && bytes) memcpy(payload,w+1,bytes);
     return e;
 }
@@ -322,14 +327,16 @@ static int make_current(void *opaque) {
     c->parked=0;
     return 1;
 }
-static void release_device(struct device *d) {
-    if(--d->refs) return;
+static int release_device(struct device *d) {
+    if(--d->refs) return d->cleanup_error ? d->cleanup_error : d->cost.error;
     if(d->screen_live) driDriverAPI.DestroyScreen(&d->screen);
     if(d->configs) { for(unsigned i=0;d->configs[i];i++) free((void *)d->configs[i]);free(d->configs); }
     while(d->bos) { struct bo *b=d->bos;d->bos=b->next;release_shadow(b);free(b); }
     if(d->screen.fd>=0) cm_dri_close(d->screen.fd);
     for(struct device **p=&devices;*p;p=&(*p)->next) if(*p==d) { *p=d->next;break; }
+    int e=d->cleanup_error ? d->cleanup_error : d->cost.error;
     free(d->wire);free(d);
+    return e;
 }
 static struct device *acquire_device(const struct cm_display *s) {
     for(struct device *d=devices;d;d=d->next) if(d->display.opaque==s->opaque) {
@@ -452,7 +459,25 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_nouveau_wire_control(void *,cm_exchange,unsigned,void *,size_t);
+extern int cm_nouveau_admission_bootstrap(const struct cm_display *);
+static int bootstrap(const struct cm_display *s) {
+    cm_platform_initialize();
+    /* Hold the original DRI screen while the disposable GL context is
+     * destroyed, so late channel/BO cleanup errors remain observable. */
+    struct device *d=acquire_device(s);
+    int e=d ? cm_nouveau_admission_bootstrap(s) : -EIO;
+    int cleanup=d ? release_device(d) : 0;
+    if(cleanup) e=cleanup;
+    /* The DRI screen is gone before committing: its void destructors may
+     * have failed a last channel/BO ioctl. Use the still-live transport,
+     * not a freed screen. A failed result is sticky for this boot. */
+    struct { struct cm_nouveau_wire header; int32_t result; } result={
+        {CM_NOUVEAU_WIRE_VERSION,CM_NOUVEAU_ADMISSION,sizeof(int32_t),0},e};
+    struct cm_nouveau_request request={&result.header,NULL,0};
+    int committed=s->ioctl(s->opaque,CM_NOUVEAU_ADMISSION,&request,sizeof(request));
+    return e ? e : committed;
+}
 /* No rebound: GEM objects live in the kernel client; a new lease would need
  * the kernel to recreate them (cm_device_follow keeps the original lease). */
 const struct cm_driver cm_nouveau_driver={CM_NOUVEAU_DRIVER_ID,create,destroy,make_current,swap,finish,cost,
-    cm_nouveau_wire_control,share,CM_NOUVEAU_RANGE_BYTES,0};
+    cm_nouveau_wire_control,share,CM_NOUVEAU_RANGE_BYTES,0,.bootstrap=bootstrap};

@@ -327,6 +327,9 @@ struct desk_client {
      * the client table for them only then, not on every flush. */
     int owned_owed;
     int owner_hidden;
+    /* fx-extractprogress round 2: a first-level dialog of a detached window (DESK_NATIVE_DETACHED) is a top-level
+     * window with a task button; owner_root stops at it. */
+    int promoted;
     int owned_at;                 /* the window asked for owned_x/y in its owner's client area */
     int32_t owned_x, owned_y;
     int32_t owned_alt_x, owned_alt_y;   /* fx-owned-dialogs-2: a pop-up's place when x/y does not fit */
@@ -430,6 +433,15 @@ struct desk_client {
     int slot_tier;   /* DESK_SLOT_*: the tier this slot was taken at (quota accounting) */
     uint32_t pid, serial, version, window_id;
     uint32_t minor, resize_serial, applied_serial;
+    /* fx-w32resize: a Win32 window's move/size loop the desktop tracks
+     * (DESK_V3_SIZEMOVE). v3_sizemove: the loop runs and its proposals are
+     * paced; v3_cfg_*: the last CONFIGURE sent (serial, unscaled content
+     * size), v3_cfg_inflight its serial while unacknowledged, v3_cfg_owed a
+     * newer proposal waiting for that ACK; sm_*: the loop's record. */
+    int v3_sizemove, v3_cfg_owed;
+    uint32_t v3_cfg_serial, v3_cfg_w, v3_cfg_h, v3_cfg_inflight;
+    uint32_t sm_edge, sm_flags, sm_proposals, sm_sent, sm_held, sm_coalesced, sm_acked, sm_late_resizes;
+    uint64_t sm_begin_ns, sm_sent_ns, sm_lag_max_ns;
     uint32_t min_width, min_height, max_width, max_height, step_width, step_height;
     uint64_t ping_sent_ns, next_ping_ns, order;
     uint64_t task_order; /* stable creation order; activation changes only order */
@@ -478,6 +490,8 @@ static inline int desk_task_visible(const struct desk_client *c)
 {
     /* fx-owned-dialogs: the shell buttons unowned windows only (Win32, native
      * dialog windows and the shell's own message boxes owned by a program). */
+    if (c->window && c->promoted && c->owned_sub) return 1;   /* fx-extractprogress round 2 */
+    if (c->native_flags&DESK_NATIVE_DETACHED) return 0;
     return c->window && !desk_web_client(c) && !c->owner_id && !c->owned_sub && (c->version!=DESK_V3_VERSION ||
         ((c->v3_style&3)!=DESK_V3_TOOL && !(c->v3_style&DESK_V3_NOTASK) && c->minimized!=2));
 }
@@ -512,7 +526,7 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * (console_bridge_desktop.c); serial is the bridge's token, the outcome goes
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
-       DESK_LAUNCH_BRIDGE };
+       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON };
 /* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
  * launcher (desk_w32_launch_origin strips it): the program that asked for
  * the launch could not set the foreground, so the process started for it
@@ -598,6 +612,7 @@ struct desk_power_sequence {
     /* Force already ended the programs once (SIGKILL); the next Force is the
      * forced restart or power off (CIUKI_POWER_FORCE_*). */
     int forced, force_power;
+    int auto_ended;   /* fx-endsession round 2: AutoEndTasks ended the Win32 programs at WaitToKillAppTimeout, once */
     int stopped;                /* fx-sessionend: DONE with devices stopped ("safe to turn off") */
     char text[400];
 };
@@ -630,6 +645,15 @@ struct desk_arrange_undo {
  * Cancel ends the session with every program still running; only when all
  * agreed does desk_power_begin run the fx-5 power sequence. */
 #define DESK_HUNG_NS 5000000000ull
+/* fx-endsession round 2: HKCU\Control Panel\Desktop AutoEndTasks,
+ * HungAppTimeout and WaitToKillAppTimeout as last read from the user's hive
+ * (desktop.c endtask_registry.inc: at logon and when an end of session
+ * begins); until then the Windows defaults (AutoEndTasks 0, DESK_HUNG_NS,
+ * DESK_WAIT_TO_KILL_NS). */
+#include "endtask_values.h"
+_Static_assert(DESK_HUNG_NS==(uint64_t)DESK_ENDTASK_HUNG_DEFAULT_MS*1000000ull &&
+               DESK_WAIT_TO_KILL_NS==(uint64_t)DESK_ENDTASK_WAIT_DEFAULT_MS*1000000ull,
+               "one default per timeout");   /* l10n-ignore: build check */
 /* fx-endtask: while a dialog opened on behalf of a process is shown (not
  * responding, MS-DOS warning, Win32 crash), how often the desktop checks that
  * the process still exists and still has a visible window. */
@@ -666,7 +690,16 @@ struct desk_session_part {
 #define DESK_EWX_SHUTDOWN 1u
 #define DESK_EWX_REBOOT 2u
 #define DESK_EWX_POWEROFF 8u
-enum { DESK_W32_PENDING, DESK_W32_ENDED, DESK_W32_VETOED, DESK_W32_HELD };
+/* fx-endsession: REFUSING is a refusal known at once (WM_ENDSESSION(FALSE)
+ * still in delivery; VETOED once that is done); with either, pid/hwnd name
+ * the window that answered FALSE (0: none known). While a query runs,
+ * delivered is a bit mask: DESK_W32_FETCHED once the window's thread took
+ * the message, DESK_W32_UNREACHABLE while that thread cannot be notified at
+ * all. Neither an unfetched nor an unreachable window is ever an answer: it
+ * is not responding after DESK_HUNG_NS. */
+enum { DESK_W32_PENDING, DESK_W32_ENDED, DESK_W32_VETOED, DESK_W32_HELD, DESK_W32_REFUSING };
+#define DESK_W32_FETCHED 1u
+#define DESK_W32_UNREACHABLE 2u
 struct desk_w32_status { uint32_t state, pid, hwnd, delivered; };
 /* G11 (docs/design/power-policy.md): WM_POWERBROADCAST through the same
  * broker (W32R_ENDSESSION indices W32R_POWER_*). STATUS state: 0 running,
@@ -732,6 +765,15 @@ struct desk_session {
     uint64_t w32_killed_ns;
     int escalated;              /* review 3, finding 6: the user asked for the End Task dialog; it stays until answered */
     int force;   /* G11 alarm "Force": a program that stops responding is ended */
+    /* fx-endsession: nobody is at the machine to answer (the system's own
+     * end of session, desktop.c system_end_service; kernel proc/power_end.c
+     * ends what is left after its grace). A program that is not responding
+     * is ended without the End Task dialog waiting, and one still holding
+     * its query DESK_WAIT_TO_KILL_NS after it took it is ended too, prompt
+     * or not (Windows AutoEndTasks = 1 / EWX_FORCEIFHUNG: "forces hung
+     * applications to close and does not display the dialog box"). */
+    int unattended;
+    uint32_t w32_unreachable;   /* the window in turn cannot be notified (recorded once per turn) */
 };
 /* The "This program is not responding" (End Task, Cancel) and DOS warning
  * (Yes, No) dialogs: one at a time, for a window close, End Task or the session. */
@@ -825,6 +867,7 @@ struct desk_fg_chain {
     int input_alive;                  /* the process of the last press still runs */
 };
 struct desktop {
+    struct desk_thread_inputs *thread_inputs;
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel
      * (desktop end; spool_channel_open says it is valid). */
@@ -863,6 +906,10 @@ struct desktop {
     unsigned v3_restoring, v3_restore_reported;
     unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */
     unsigned v3_revoke_failures; /* hard failures; preparation refusals do not consume this budget */
+    /* fx-wormsupd12u: the revoke in progress is the holder's own release
+     * while its application keeps the focus (a mode change, RestoreDisplayMode):
+     * its capture, relative and hidden pointer stay with it (client.c). */
+    unsigned v3_revoke_keep_pointer;
     uint64_t v3_revoke_after;
     uint32_t v3_restore_watchdog_ms, v3_restore_watchdog_pending, v3_restore_watchdog_reported;
     void (*v3_lease_poll)(struct desktop *);
@@ -968,6 +1015,7 @@ struct desktop {
     int v3_outline_window; /* slot + 1; cleared on disconnect */
     struct desk_box v3_outline;
     int keyboard_geometry;       /* 1 move, 2 size; drag identifies the window */
+    int v3_sizemove_slot;        /* fx-w32resize: slot + 1 of the Win32 window in a move/size loop */
     int geometry_zoomed;
     struct desk_box geometry_restore;
     unsigned cascade;
@@ -1351,6 +1399,7 @@ struct desktop {
     uint64_t (*launch_pid_granted)(struct desktop *, uint32_t pid);
     int (*process_chain)(struct desktop *, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *);
     struct desk_fg fg;
+    struct desk_endtask endtask;   /* fx-endsession round 2 */
     int (*launch_mark)(uint32_t event, ciuki_pid_t pid, uint64_t click_us);
     /* fx-15: a launched program's first frame reached the screen (quiet
      * boots too): click, process, window, first frame and present times. */
@@ -1438,6 +1487,7 @@ struct desktop {
     void (*media_sound)(struct desktop *, int connected);
     struct desk_shell sh;
     uint64_t resources_next_ns;     /* G30: next Resource Meter sample (resources.c) */
+    uint64_t pccard_next_ns;        /* fx-cardbus: next call 107 QUERY (pccard.c); UINT64_MAX: no sockets, never again */
     struct desk_schedsvc *schedsvc; /* G30: scheduled tasks service (schedsvc.c), or NULL */
     struct desk_access acc;
     struct desk_power_sequence power;
@@ -1646,6 +1696,14 @@ static inline int desk_shell_power_shown(const struct desktop *d)
     if (p->version != CIUKI_POWER_VERSION || d->sh.power_meter_hidden) return 0;
     return p->battery_count > 0 && p->battery_count <= CIUKI_POWER_BATTERIES;
 }
+/* fx-cardbus round 2: Windows 98 shows the PC Card icon while a card is in
+ * a socket and "Show control on taskbar" is set. Inline for the same reason. */
+static inline int desk_shell_pccard_shown(const struct desktop *d)
+{
+    if (d->sh.pccard_hidden || !d->sh.pccard.valid) return 0;
+    for (unsigned i=0;i<d->sh.pccard.count && i<CIUKI_PCCARD_SOCKETS;i++) if (d->sh.pccard.socket[i].card) return 1;
+    return 0;
+}
 /* Worker publication only; never inspect live shell state from a worker. */
 static inline void desk_wake(struct desktop *d)
 { if (d && d->wake) d->wake(d->wake_ctx); }
@@ -1732,6 +1790,15 @@ int desk_power_cancelable(const struct desktop *);   /* 0 while call 73 runs: it
 void desk_close_timeouts(struct desktop *);
 void desk_child_exited(struct desktop *, uint32_t pid, int status);
 void desk_client_invalid(struct desktop *, int slot);   /* POLLNVAL on a client channel */
+/* fx-endsession round 2: the user's HungAppTimeout, WaitToKillAppTimeout and
+ * AutoEndTasks (struct desk_endtask), the Windows defaults until read. They
+ * bound the end of session, End Task and a window's close; the 5 s after
+ * which a program that takes no message is marked "not responding"
+ * (desk_busy_deadline, the PING rule) is Windows' fixed five seconds
+ * (IsHungAppWindow) and does not follow the registry. */
+static inline uint64_t desk_hung_ns(const struct desktop *d) { return desk_endtask_hung_ns(&d->endtask); }
+static inline uint64_t desk_wait_to_kill_ns(const struct desktop *d) { return desk_endtask_wait_ns(&d->endtask); }
+static inline int desk_auto_end(const struct desktop *d) { return desk_endtask_auto(&d->endtask); }
 void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off, 4 MS-DOS mode (fx-dosmode) */
 /* fx-dosmode: command empty for Restart in MS-DOS mode, else a DOS Box
  * command; warn: "Warn before entering MS-DOS mode". 0, -EACCES (restricted,
@@ -1798,6 +1865,8 @@ int desk_recovery_startup_allowed(const struct desktop *);
 void desk_launch_origin(struct desktop *, unsigned origin, const char *label);
 int desk_autoplay_present_blocked(const struct desktop *, const struct desk_client *);
 void desk_background(struct desktop *, int index);
+void desk_logon_launched(struct desktop *,const struct desk_launch_request *,const char *,int) __attribute__((weak));
+void desk_logon_exited(struct desktop *,uint32_t,int) __attribute__((weak));
 void desk_launch_completed(struct desktop *, const struct desk_launch_request *, const char *name, int result);
 /* fx-bc-dospipe: the DOS Box of a DOS_PIPE request started as pid in
  * children[child]; and the native-path launch of that DOS Box in pipe mode
@@ -1856,11 +1925,17 @@ void desk_v3_revoke(struct desktop *);
 void desk_display_recovery_poll(struct desktop *);
 int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
+int desk_pointer_shared_with_focus(const struct desktop *);   /* fx-deskfocus round 2 */
+void desk_pointer_sharing_changed(struct desktop *, int was_shared);
+int desk_pointer_input_foreground(const struct desktop *, int);   /* fx-deskfocus round 3 */
+int desk_pointer_same_input(const struct desktop *, int, int);
+void desk_pointer_wake(struct desktop *);
+int desk_same_app_thread(const struct desktop *, int, int);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
 static inline int desk_scene_visible(const struct desktop *d,const struct desk_client *c)
-{ return c->window && !c->minimized && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
+{ return c->window && !c->minimized && !(c->native_flags&DESK_NATIVE_DETACHED) && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 /* fx-alttab: activation left application PID: minimise its full-screen
@@ -2121,6 +2196,20 @@ void desk_animation_retarget(struct desktop *, struct desk_box to);
 #define DESK_OPEN_PLACEHOLDER_NS 3000000000ull
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
+/* fx-w32resize: the frame desk_resize would give the window (limits, steps,
+ * work area, the tracked edge's opposite side kept) without applying it: the
+ * outline of a size drag without "Show window contents while dragging". */
+struct desk_box desk_resize_proposal(struct desktop *, int index, struct desk_box frame);
+/* fx-w32resize: a Win32 window's move/size loop (DESK_V3_SIZEMOVE). begin:
+ * edge 0 moves, 1..8 is the WMSZ_ edge; flags DESK_SIZEMOVE_*. end: sends the
+ * waiting proposal (full drag accepted) and DESK_SIZEMOVE_END; the caller
+ * places the window after it when the outline was shown or the loop was
+ * cancelled. No effect on other windows. */
+void desk_sizemove_begin(struct desktop *, int index, unsigned edge, unsigned flags);
+void desk_sizemove_end(struct desktop *, int index, int cancelled, int outline);
+void desk_sizemove_sweep(struct desktop *);
+/* DESK_EDGE_* bits to the WMSZ_ edge (1 left ... 8 bottom right). */
+unsigned desk_wmsz_edge(unsigned edges);
 enum { DESK_DISPLAY_NO_FRAME, DESK_DISPLAY_COMPLETE_FRAME, DESK_DISPLAY_PREVIEW_FRAME };
 void desk_display_start_recover(struct desktop *);
 int desk_display_frame_commit(struct desktop *, int redraw_result);

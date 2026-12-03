@@ -587,6 +587,10 @@ static int enter(void *owner)
     struct uc3d_device *d=owner;
     if (!d || d->locked || !valid(d) || !d->memory.enter) return -EBUSY;
     int err=d->memory.enter(d->memory.ctx,d->generation);
+    if (!err && d->engine->drm_quiesce) {
+        err=d->engine->drm_quiesce(d->engine);
+        if (err) d->memory.leave(d->memory.ctx);
+    }
     if (!err) d->locked=true;
     return err;
 }
@@ -702,9 +706,34 @@ int uc3d_mesa_initialize(struct uc3d_device *d,const struct uc_mesa_config *c)
     if(!e) e=mesa_guards(d,c,true,true);
     d->transfer_until=0;leave(d);return e;
 }
+static int mesa_emit(struct uc3d_device *d,const uint32_t *p,unsigned n)
+{
+    struct uc_io *io=&d->engine->io;
+    int e=0;
+    for(unsigned i=0;!e && i<n;i+=2) {
+        e=execution_check(d);if(e) break;
+        io->write(io->ctx,p[i],p[i+1]);d->engine->cpu_safe=false;
+        if(p[i]==UC_CMD || (p[i]>=UC_TRANSPACE && p[i]<UC_TRANSPACE+64 &&
+           (i+2==n || p[i+2]==UC_TRANSET || p[i+2]<UC_TRANSPACE || p[i+2]>=UC_TRANSPACE+64))) {
+            io->drain(io->ctx);e=drain(d);
+        }
+    }
+    return e ? e : drain(d);
+}
+struct mesa_words { struct uc3d_device *d; const uint32_t *words; unsigned count; };
+static int mesa_send(void *ctx)
+{ struct mesa_words *w=ctx;return mesa_emit(w->d,w->words,w->count); }
 int uc3d_mesa_submit(struct uc3d_device *d,const struct uc_mesa_config *c,const uint32_t *p,unsigned n)
 {
     if(!d || !c || !p || !n || (n&1) || !qualified(d,d->generation)) return -ENODEV;
+    /* The ring verifier may fall back to PIO while its outer owner
+     * transaction already holds the presenter and saves the register bank. */
+    if(d->locked && d->mesa_transaction) return mesa_emit(d,p,n);
+    struct mesa_words w={d,p,n};return uc3d_mesa_call(d,c,mesa_send,&w);
+}
+int uc3d_mesa_call(struct uc3d_device *d,const struct uc_mesa_config *c,int (*call)(void *),void *ctx)
+{
+    if(!d || !c || !call || !qualified(d,d->generation)) return -ENODEV;
     int e=enter(d);if(e) return e;
     static const unsigned regs[]={UC_MODE,UC_SRC,UC_DST,UC_DIM,UC_FG,0x2c,UC_SRCBASE,UC_DSTBASE,UC_PITCH};
     uint32_t saved[ARRAY_SIZE(regs)];struct uc_io *io=&d->engine->io;
@@ -713,15 +742,10 @@ int uc3d_mesa_submit(struct uc3d_device *d,const struct uc_mesa_config *c,const 
     if(e) { if(!d->engine->cpu_safe) quarantine(d);leave(d);return e; }
     for(unsigned i=0;i<ARRAY_SIZE(regs);i++) saved[i]=io->read(io->ctx,regs[i]);
     d->execution_until=now(d)+wait_bound(d);d->dirty|=UC3D_DIRTY_STATE;
-    for(unsigned i=0;!e && i<n;i+=2) {
-        e=execution_check(d);if(e) break;
-        io->write(io->ctx,p[i],p[i+1]);d->engine->cpu_safe=false;
-        /* A transmission group and a 2D fire are independently bounded.
-         * Preserve Linux's 64-byte rotating transmission aperture. */
-        if(p[i]==UC_CMD || (p[i]>=UC_TRANSPACE && p[i]<UC_TRANSPACE+64 &&
-           (i+2==n || p[i+2]==UC_TRANSET || p[i+2]<UC_TRANSPACE || p[i+2]>=UC_TRANSPACE+64))) {
-            io->drain(io->ctx);e=drain(d);
-        }
+    d->mesa_transaction=true;e=call(ctx);d->mesa_transaction=false;
+    if(d->engine->drm_quiesce) {
+        int idle=d->engine->drm_quiesce(d->engine);
+        if(idle) { quarantine(d);leave(d);return idle; }
     }
     if(!e) e=drain(d);
     restoration(d);int restored=drain(d);

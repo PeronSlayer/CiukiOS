@@ -173,6 +173,9 @@ static void begin(enum fm_job_kind kind)
 { char *paths[]={"/mnt/e/large.mp3"};assert(!start_job(&app,kind,paths,1,kind==FM_COPY || kind==FM_MOVE ? "/" : NULL)); }
 static int request_close(struct du_window *w, void *arg)
 { (void)w; (void)arg; return files_close_request(&app); }
+static unsigned detaches;
+static int detach_hook(struct files_app *a)
+{ (void)a; detaches++; return 0; }
 static void decline_close(struct files_app *a)
 { (void)a; du_window_close_reply(&window,0); }
 static void setup(void)
@@ -301,6 +304,20 @@ int main(int argc,char **argv)
     turn(); assert(!app.close_pending && declined_replies==1);transfer_command(&app,1,-1);
     pthread_mutex_lock(&disk.lock);disk.release=1;pthread_cond_signal(&disk.changed);pthread_mutex_unlock(&disk.lock);
     wait_job();assert(app.job.state==FM_CANCELLED && !disk.temporary && !disk.target && disk.source && !disk.output);
+    /* fx-extractprogress round 2 (Explorer): a program that can detach closes its window at once and the copy goes
+     * on under its progress window (shown without waiting for the delay) until it ends or is cancelled. */
+    app.detach=detach_hook;app.progress_delay_ns=10000000000ull;
+    reset(50000);disk.block_read=1;begin(FM_COPY);
+    pthread_mutex_lock(&disk.lock);while(!disk.entered)pthread_cond_wait(&disk.changed,&disk.lock);pthread_mutex_unlock(&disk.lock);
+    turn();assert(du_dialog_id(&ui)==0);                           /* inside the delay nothing is shown */
+    unsigned later_before=later_replies;
+    rt_push(&close_request);
+    turn();assert(detaches==1 && app.detached && app.close_pending && later_replies==later_before+1 && du_dialog_id(&ui)==D_PROGRESS);
+    rt_push(&close_request);turn();assert(detaches==1 && du_dialog_id(&ui)==D_PROGRESS && app.job_active);   /* a second request waits quietly */
+    struct du_event stop={.type=DU_EV_DIALOG,.id=D_PROGRESS,.index=0};du_dialog_close(&ui);files_event(&ui,&stop,&app);   /* Cancel in the progress window */
+    pthread_mutex_lock(&disk.lock);disk.release=1;pthread_cond_signal(&disk.changed);pthread_mutex_unlock(&disk.lock);
+    wait_job();assert(app.job.state==FM_CANCELLED && !disk.temporary && !disk.target && !app.job_active);
+    app.detach=NULL;app.detached=0;app.close_pending=0;app.progress_delay_ns=0;
     /* Unrecoverable errors still terminate and clean up. Recoverable errno
      * Retry/Cancel is exercised by files_explorer2_test.inc. */
     reset(50000);disk.fail_write=EIO;begin(FM_COPY);wait_job();assert(app.job.state==FM_FAILED && app.job.error==EIO && !disk.temporary);du_dialog_close(&ui);

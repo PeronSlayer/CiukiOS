@@ -2,6 +2,7 @@
 #ifndef CIUKI_KERNEL_DISPLAY_H
 #define CIUKI_KERNEL_DISPLAY_H
 #include <ciuki/desktop.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
 void display_detect_panel(void);
@@ -15,12 +16,28 @@ void display_panel_record(const char *phase, const struct ciuki_panel_fix *fix);
 void display_panel_boot_sync(void);
 void display_monitor_log(void);
 int display_monitor_acpi(const uint8_t *,unsigned,unsigned panel_flags);
+/* fx-nvvieux: the ACPI worker's copy of the LCD output's _DDC buffer alone
+ * (Linux acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD) takes the first
+ * LCD-flagged output with _DDC whatever its _DCS state). Leaves the monitor
+ * description and its change event to display_monitor_acpi: 0 or -EINVAL. */
+int display_monitor_acpi_panel(const uint8_t *,unsigned);
+/* fx-nvvieux: Linux acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD) consumers
+ * (nouveau_acpi_edid) read the LCD output's _DDC buffer even when a VBE DDC
+ * EDID describes the boot monitor. Copies the cached panel copy the ACPI
+ * worker published (whole 128-byte blocks, at most `bytes`): bytes copied,
+ * -ENODEV without one, -EINVAL for a short buffer. Cache only, any context;
+ * never evaluates AML. */
+CKM_EXPORT int display_monitor_acpi_panel_edid(uint8_t *out, unsigned bytes);
 int display_refresh_query(struct ciuki_display_refresh *);
 /* fx-hlplay round 5: refresh of the programmed CRTC timing in mHz, 0 unknown. */
 uint32_t display_refresh_millihz(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);
+/* Adopt the bound native provider for the ordinary console before render
+ * initialization. Publishes a fresh framebuffer generation; callers must
+ * obtain fresh grants, never retag an existing drawable/present token. */
+CKM_EXPORT int display_render3d_adopt(uint32_t generation);
 int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */
@@ -39,6 +56,8 @@ void display_present_attention(void);
 /* fx-ddraw8: a Win32 process faulted (crash dialog queued); if it holds the
  * full-screen present lease, the display worker revokes it at once. */
 void display_present_holder_fault(uint32_t pid);
+/* An add-in board may borrow the monitor only for its own lease holder. */
+CKM_EXPORT bool display_present_holder(uint32_t pid);
 /* fx-ddraw8b: load B,G,R,0 entries into the DAC of an indexed present lease:
  * the native provider's registers when it set the lease ("native-dac"),
  * otherwise VBE 4F09h ("vbe-4f09"). *path names the route taken. */
@@ -57,7 +76,7 @@ bool display_present_firmware_flip(void);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);
-bool display_present_active(void);
+CKM_EXPORT bool display_present_active(void);
 /* fx-gamecursor: the desktop that granted the active present lease, naming
  * the lease's framebuffer generation (proc/grants.c cursor requests). */
 bool display_present_cursor_admit(uint32_t desktop, uint32_t generation);
@@ -124,7 +143,7 @@ const char *display_fullscreen_driver_id(void);
 bool display_fullscreen_active(void);
 /* q3vid: only the DOS full screen (VM-owned scanout), never a present lease
  * whose mode a native driver set (display_fullscreen_active() is true then). */
-bool display_dos_fullscreen_active(void);
+CKM_EXPORT bool display_dos_fullscreen_active(void);
 /* IRQ safe, records the hotkey/fault time without doing any I/O. */
 void display_fullscreen_return_request(void);
 /* Thread context: a new entry transaction; its first step's step_ms then
@@ -141,7 +160,7 @@ int display_check_sweep_begin(void);
 void display_check_sweep_end(bool restored);
 /* Thread context; entry commits the preceding records on hardware. Return
  * queues the watermark for the storage worker without waiting for device I/O. */
-int display_fullscreen_checkpoint(const char *step, int result);
+CKM_EXPORT int display_fullscreen_checkpoint(const char *step, int result);
 /* A step record while the full screen runs (first guest frame): queued and
  * its commit requested, never waited for. The display worker is the scanout
  * transport of a VBE full screen. Always returns 0. */

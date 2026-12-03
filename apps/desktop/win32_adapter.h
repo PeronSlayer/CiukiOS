@@ -14,6 +14,12 @@ struct desk_dos_startup {
     char physical_executable[260], physical_directory[68];
 };
 int desk_w32_dos_prepare(const struct desk_launch_record *,struct desk_dos_startup *);
+/* fx-doslongpath round 2: the longest MS-DOS working folder (the 67-byte
+ * CDS, KB Q154059); the folder's MS-DOS path and its length when a launch
+ * was refused for exceeding it, else 0 (win32_launch.c). */
+#define DESK_DOS_FOLDER_MAX 66u
+int desk_w32_dos_folder_over(const struct desk_launch_record *,char *,size_t);
+int desk_w32_dos_folder_length(const struct desk_launch_record *,char *,size_t);
 /* FAT aliases and the actual DFV2 drive mapping, shared by launch and drops. */
 int desk_w32_dos_path(const char *,char *,size_t,int directory);
 int desk_w32_dos_command(const struct desk_launch_record *,char *,size_t);

@@ -1088,6 +1088,59 @@ cannot carry `CKM_EXPORT`, and the soft-float names must stay private).
 `CIRRUS.CKM` therefore links the same server objects privately through
 `link_ports` (`module_port_object`), collected to what Cirrus reaches.
 
+
+## Radeon services after the one-server unification
+
+The Radeon continuation uses the same server_sources(), server_flags() and
+server_includes() as every native port. Server compilation has no ATI include
+path or feature macro. The existing default RENDER/PANORAMIX configuration and
+one newlib-xddx-math import remain authoritative. The redundant newlib-ddx-libm
+import, separate extended.c server and disconnected initial/dga/video/libm
+bodies are retired; no new per-driver server copy is linked. Radeon module
+names are registered in its private ciuki_radeon_hooks record, not through a
+global xddx_driver_modules override. Source compositions remain outside the
+canonical Radeon owner until its full admission gates pass.
+
+The shared units now include the checked CRTC cursor selection (cursors.c),
+native RandR property/gamma registrations (randr.c/randr_core.c), damage and
+packed-shadow lifetimes (damage.c/shadow.c), failure-atomic wrappers over the
+ONE existing MI/pixman core (regions.c), read-only streams (io.c), timers
+(timers.c) and DRI record utilities (dri.c). Peripheral modules (media.c),
+XvMC record allocation/refusal (xvmc.c), borrowed EDID snapshots (edid.c) and
+PCI byte/subpixel helpers (native_helpers.c) complete the native source
+inventory. The shared sys/types.h declarations work in either the math-first
+or libc-first include order used by standalone port recipes.
+
+The pinned server archive remains unchanged (SHA-256
+54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff);
+101 pristine inputs plus that archive are verified. Every compilation-view
+change is in third_party/xorg-server-headers/PATCHES.md. Q1-Q28 distinguish
+RandR changes from the existing native VGA N identifiers. Native CPU/scratch
+pixmaps detach consumers before deletion or reuse. EXA's borrowed payload is
+a real DIX private record with nonallocating lookup and tracked-object/instance
+checks; this grants no BO or engine lease. Source region operations retain
+the MI API's broken-sentinel semantics; transactional consumers add their
+own rollback and refusal boundary without another pixman instantiation.
+
+Cursor copy/conversion helpers now depend on the server's RENDER setting,
+like its cursor-record allocator. They operate on server-owned records;
+CursorBits/Rec and xf86CrtcFuncsRec keep one layout for all ports. The shared
+configuration audit explicitly covers those helpers, and the canonical
+single-server link still uses only its default configuration. Pure mono
+heads use packed scratch and do not allocate an ARGB snapshot (H24); mixed
+or ARGB heads retain the full capacity. The Rage 128 host arena exposed and
+then verified this correction at 255616/262144 bytes peak, without raising
+its limit. Allocation/fault/VT/teardown and mixed-head conversions are tested.
+
+Native RandR records are distinct from X protocol resources. Full hotplug,
+transforms/panning, DGA/XVideo dispatch, EXA migration/Render, DRI/GLX and DRM/KMS
+providers remain admission work. DRIScreenInit and XvMC screen registration
+refuse their absent providers. This source integration does not admit a
+Radeon display owner, replace the existing donor or qualify a physical card.
+The primary-source/lifecycle/KMS rationale and current gates are in
+[radeon-ddx-port.md](radeon-ddx-port.md); host evidence and exact provider
+interfaces are recorded in build/codex/ddxradeon-report.md.
+
 ## OpenChrome continuation on the unified server
 
 The source-only OpenChrome recipe uses the single `server_sources()`
@@ -1103,8 +1156,8 @@ entity primary-init state, driver-default Option records, and the CRTC cursor
 image/color/reload/finalization service. ARGB conversion follows the pinned
 `xf86Cursors.c` bit layout. Mono-only CRTCs allocate no ARGB surface: the
 Rage 128 model retains its 256 KiB arena and both cursor/acceleration caps.
-The new conditional CRTC ARGB callbacks and their registration join the
-configuration comparison's explicit three-function exception; core cursor
+The unified pinned CRTC ARGB helpers and their registration remain covered
+by the configuration comparison's existing cursor exceptions; core cursor
 records retain their offsets. Generation cleanup releases the CRTC cursor
 registration before the ordinary cursor cleanup, making driver fini plus
 server cleanup safe.
@@ -1119,8 +1172,9 @@ timeout never proves idle or releases a display/DRM owner.
 
 The native file-backed mapping entries fail with ENOSYS; their names and errno
 storage are private to xddx and cannot interpose hosted sanitizer/libc mmap.
-`shadowUpdatePackedWeak` returns NULL while `shadowSetup` refuses registration.
-These are explicit unavailable services, not successful drawing operations.
+The unified `shadowUpdatePackedWeak` returns the checked packed updater;
+`shadowSetup` requires a complete Screen and real damage registration. Native
+file mappings remain explicitly unavailable.
 No DRI/KMS/XvMC provider or OpenChrome ownership admission is implied.
 
 
@@ -1208,6 +1262,29 @@ clears clipping; zero bits install an empty region. Source/contract links,
 OOM checks and evidence requirements are in `intel-ddx-port.md`, Round 8.
 Protocol GC/Window dispatch and whole UXA remain unfinished.
 
+## Radeon integration round 2
+
+The shared EXA unit retains both the tracked, borrowed pixmap driver-private
+binding and the resident locked offscreen allocator. The shared DIX vocabulary
+keeps one PictTransform declaration, the pinned nearest/bilinear filter indices,
+Radeon screen metadata and the BitmapToRegion callback. No port-local server
+copy is introduced. Both lanes' adaptation records and pristine-source manifest
+entries remain in the common xorg-server-headers inventory.
+
+Render and FB consume one modulus macro from the shared DIX vocabulary,
+matching pinned include/misc.h. The archive is checked as its own SHA256SUMS
+entry as well as against archive_sha256; original_paths still lists only
+extracted inputs. The Radeon EXA import oracle now requires the shared
+offscreen allocation/free symbols to resolve, without accepting migration
+or DRM provider imports into the kernel ABI.
+
+The source authority is the retained [server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2):
+`exa/exa.c:exaGetPixmapDriverPrivate`, `exa/exa_offscreen.c` and
+`render/picturestr.h` govern these complementary services. The
+[DDX lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+is contextual (version 1.9.3); it does not override the pinned declarations.
+This conflict resolution does not change Radeon runtime admission or the
+outstanding DRM/KMS provider contract in radeon-ddx-port.md.
 ## DDX integration: EXA ownership and pinned offscreen areas
 
 Keep OpenChrome's checked EXA handoff, physical-aperture waits and sticky
@@ -1240,3 +1317,33 @@ outside this integration correction. Compared with the pinned
 `src/mga_driver.c:3715–3733` restores/locks VGA during LeaveVT;
 `src/mga_exa.c:749–761` waits for FIFO and idle. The native shared error
 retention augments these unchanged release sequences.
+
+## Radeon integration round 3
+
+Resolve the OpenChrome/Radeon overlap once in the common server. Keep the
+checked pinned cursor algorithms in cursors.c, including retained uploads,
+mixed heads and bounded mono scratch. Extend their native boundary to both
+32/64 square cursor geometries already supported by the presenter, and
+interpret planar source/mask buffers with the presenter's whole-plane layout.
+The incoming OpenChrome pixel/format/VT/OOM fixture and the Radeon mixed-head,
+retention and fault fixture must both pass; a retained upload may have a
+different pointer while preserving all bytes. Native borrowed cursor predicates reject unsupported VT/fault, dimensions
+and transforms without retaining X cursor resources. Hidden reload does no
+hardware work; visible reload replays one upload. Detach clears the previous
+ARGB upload type before a later mono registration. Keep one damage/shadow implementation; shadowUpdatePackedWeak exposes
+the checked packed updater, while an incomplete Screen still refuses setup.
+
+Keep the per-instance xddx_errno_location slot and native file-backed
+mmap/munmap refusal with ENOSYS. No second process-global errno or libc mmap
+symbol is introduced. OpenChrome's tests must check the same instance slot
+and the real shadow capability. Retain both sides' configuration coverage
+using the function names actually present in the selected cursor code.
+
+Source authority: the exact [X server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+`hw/xfree86/modes/xf86Cursors.c` conversion/init/reload and
+`hw/xfree86/ramdac/xf86HWCurs.c` realization. The latter realizes format 0
+as two whole planes; adapt the conversion view explicitly, retaining pristine
+inputs and documenting the change in PATCHES.md. The online
+[DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+is contextual (1.9.3), not the pinned ABI. Shared service resolution grants
+no Radeon/OpenChrome owner or DRM/KMS admission.

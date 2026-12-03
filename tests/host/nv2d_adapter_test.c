@@ -29,6 +29,8 @@ const struct render3d_backend *render3d_nouveau_backend(void) { return &nouveau_
 #define NV2D_ADAPTER_FIXTURE
 #include "nv2d_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
+#include "../../src/kernel/drivers/video/nv2d/module.c"   /* fx-kmod K2: NVIDIA.CKM's records */
+#include "kmod_family_fixture.h"
 int nv2d_fixture_init(struct nv2d *s,const struct nv2d_io *io_arg,const struct fb_device *f,
                      uint16_t id,uint32_t vram,volatile uint8_t *tail_arg)
 {
@@ -43,7 +45,8 @@ const struct display_driver s3savage_driver={0};
 static struct fb_device fb;
 static struct pci_func pci[2];
 static unsigned functions=1, claims, maps, file_ops, opens, commits, closes, destroys;
-static struct resource lease, extra[8];
+static struct resource lease, extra[32];
+static const char *offered[32];
 static bool allow_maps;
 static unsigned probes;
 static struct vfs filesystem;
@@ -65,7 +68,7 @@ bool registry_valid(int h,gen_t gen)
     return r && gen==r->generation && r->state==RS_ACTIVE;
 }
 const struct resource *registry_get(unsigned n)
-{ return n==0 ? &lease : n<=8 ? &extra[n-1] : NULL; }
+{ return n==0 ? &lease : n<=32 ? &extra[n-1] : NULL; }
 /* fx-nv30 round 6: overlapping exclusive claims conflict, as in
  * core/registry.c; released slots stay released (fresh slots per claim). */
 static unsigned quiesces, releases, revokes;
@@ -74,32 +77,70 @@ int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *owner,bool 
 {
     assert(t==RES_MMIO && !share);claims++;
     if (!allow_maps) return -EBUSY;
-    assert(claims<=8);
-    for (unsigned i=0;i<=8;i++) {
+    assert(claims<=32);
+    for (unsigned i=0;i<=32;i++) {
         const struct resource *r=i ? &extra[i-1] : &lease;
+        if (i && r->state==RS_QUARANTINED && offered[i-1] && !strcmp(offered[i-1],owner) && r->start==a && r->end==b) {
+            extra[i-1].state=RS_CLAIMED;extra[i-1].generation++;extra[i-1].owner=owner;offered[i-1]=NULL;return (int)i;
+        }
         if (r->state!=RS_RELEASED && r->end>r->start && a<r->end && b>r->start) return -EBUSY;
     }
     extra[claims-1]=(struct resource){.type=t,.start=a,.end=b,.owner=owner,.generation=9,.state=RS_CLAIMED};
     return (int)claims;
 }
 int registry_activate(int h,gen_t gen)
-{ assert(h>0 && h<=8 && gen==9);if (activate_error) return activate_error;extra[h-1].state=RS_ACTIVE;return 0; }
+{ assert(h>0 && h<=32 && gen==extra[h-1].generation);if (activate_error) return activate_error;extra[h-1].state=RS_ACTIVE;return 0; }
 int registry_quarantine(int h,gen_t gen)
-{ assert(h>0 && h<=8 && gen==9);extra[h-1].state=RS_QUARANTINED;return 0; }
+{ assert(h>0 && h<=32 && gen==extra[h-1].generation);extra[h-1].state=RS_QUARANTINED;return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
 {
-    assert(h>0 && h<=8 && gen==9 && extra[h-1].state==RS_ACTIVE && proof);
+    assert(h>0 && h<=32 && gen==extra[h-1].generation && extra[h-1].state==RS_ACTIVE && proof);
     quiesces++;extra[h-1].state=RS_QUIESCING;
     if (!proof(h,gen)) { extra[h-1].state=RS_QUARANTINED;return -EFAULT; }
     return 0;
 }
 int registry_release(int h,uint32_t gen)
 {
-    assert(h>0 && h<=8 && gen==9);
+    if (h==0) {
+        assert(gen==lease.generation && lease.state==RS_QUIESCING && !fb.present);
+        lease.state=RS_RELEASED;releases++;return 0;
+    }
+    assert(h>0 && h<=32 && gen==extra[h-1].generation);
     if (extra[h-1].state!=RS_CLAIMED && extra[h-1].state!=RS_QUIESCING) return -EINVAL;
     extra[h-1].state=RS_RELEASED;releases++;return 0;
 }
+int registry_offer_takeover(int h,gen_t gen,const char *next,registry_idle_proof_fn proof)
+{
+    assert(h>0 && gen==extra[h-1].generation && proof);
+    extra[h-1].state=RS_QUARANTINED;
+    assert(proof(h,gen));offered[h-1]=next;return 0;
+}
+int registry_mmio_partition(int h,gen_t gen,uint32_t first,uint32_t end,int pieces[3])
+{
+    assert(h>0 && gen==extra[h-1].generation && extra[h-1].state==RS_QUIESCING);
+    struct resource old=extra[h-1];assert(first>old.start && end<old.end);
+    pieces[0]=h;pieces[1]=(int)++claims;pieces[2]=(int)++claims;assert(claims<=32);
+    const uint32_t bounds[]={old.start,first,end,old.end};
+    for (unsigned i=0;i<3;i++) {
+        extra[pieces[i]-1]=old;extra[pieces[i]-1].start=bounds[i];extra[pieces[i]-1].end=bounds[i+1];
+        extra[pieces[i]-1].generation=gen+i+1;extra[pieces[i]-1].state=RS_CLAIMED;
+    }
+    return 0;
+}
 void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;revokes++; }
+/* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the windows of this load back once. */
+static unsigned window_releases, mesa_module_releases;
+static int mesa_unload_result;
+static bool mesa_pending_end;
+static unsigned mesa_maintains;
+void nv2d_mesa_maintain(void) {
+    mesa_maintains++;
+    if (mesa_pending_end) { mesa_pending_end=false;mesa_unload_result=0; }
+}
+int nv2d_mesa_unload_ready(void) { return mesa_unload_result; }
+void vmm_release_mmio(void *p,uint32_t n) { assert(p && n); window_releases++; }
+/* mesa_platform.c's own release (its ioremap cookie range) is test_nv2d.py's Mesa platform case. */
+void nv2d_mesa_module_release(void) { mesa_module_releases++; }
 void *vmm_reserve_mmio(uint32_t n)
 {
     maps++;
@@ -108,6 +149,10 @@ void *vmm_reserve_mmio(uint32_t n)
 void *vmm_replace_mmio(void *w,uint32_t n,uint32_t p,uint32_t b)
 { assert(n>=b && p);maps++;return w; }
 const struct fb_device *fbdev_get(void) { return &fb; }
+bool fbdev_firmware_ready(void) {
+    const struct resource *r=fb.handle>=0 ? registry_get((unsigned)fb.handle) : NULL;
+    return !fb.present && r && r->state==RS_QUIESCING;
+}
 unsigned fbdev_native_capabilities(void)
 { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 bool fbdev_cpu_ready(void) { return !engine.touched || engine.cpu_safe; }
@@ -158,6 +203,8 @@ static void baseline(void)
 {
     memset(&g_boot,0,sizeof(g_boot)); memset(&engine,0,sizeof(engine)); memset(&m,0,sizeof(m));
     memset(extra,0,sizeof(extra));
+    memset(offered,0,sizeof(offered));heap_split=false;heap_hole_phys=heap_hole_bytes=0;
+    for (unsigned i=0;i<3;i++) heap_parts[i]=-1;
     register_claim=tail_claim=-1;registers=tail_mapping=NULL;register_window=tail_window=NULL;
     heap_claim=-1;heap_mapping=NULL;heap_window=NULL;heap_window_bytes=0;heap_phys=heap_bytes=0;
     quiesces=releases=revokes=0;activate_error=0;
@@ -176,7 +223,8 @@ static void baseline(void)
         .bar={0xf0000000,0xe0000008}};
     functions=1;g_boot.display.vram_bytes=8<<20;bar1_bytes=128u<<20;
     filesystem.volumes[2]=&volume;volume.mounted=true;volume.readonly=false;
-    blocked=persisted=diagnostic_marker=false;declined="pending";
+    blocked=persisted=diagnostic_marker=false;declined="pending";native_grant=0;
+    native_guards[0]=native_guards[1]=-1;
     assert(display_driver_bind(&fb)==&nv2d_driver);
 }
 /* Configure the model's VRAM layout independently for each transport. */
@@ -374,6 +422,68 @@ static void activation_refusals(uint16_t id)
         assert(!strcmp(declined,"chipset_unproved") && !engine.touched && !m.traced && claims==1);
     }
 }
+static bool framebuffer_idle_fixture(int h,gen_t g) { (void)h;(void)g;return !fb.present; }
+static void native_handoff(bool consume)
+{
+    device_baseline(0x0250);allow_maps=true;exists=false;
+    assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==&engine.ops);
+    assert(!attempt_end(&filesystem) && nv2d_mesa_native_ready(&fb));
+    struct nv2d_mesa_view view;
+    assert(nv2d_mesa_native_begin(&view)==-EBUSY && engine.active);
+    assert(!engine.ops.stop(&engine));
+    assert(nv2d_mesa_native_begin(&view)==-EBUSY); /* framebuffer still live */
+    fb.present=false;
+    assert(nv2d_mesa_native_begin(&view)==-EBUSY); /* no registry idle proof */
+    lease.state=RS_QUIESCING;
+    fb.generation++;
+    assert(nv2d_mesa_native_begin(&view)==-EBUSY);fb.generation--;
+    assert(!nv2d_mesa_native_begin(&view) && native_grant==1 && io_valid(NULL));
+    assert(lease.state==RS_RELEASED && tail_claim<0 && !tail_mapping && heap_claim<0);
+    assert(!fb.present && view.bar1==activation_fb.phys && view.vram_bytes==active_vram);
+    assert(!eligible(&fb) && nv2d_mesa_native_begin(&view)==-EBUSY);
+    /* The entire BAR1 has no live child claim at the POST boundary. */
+    int whole=registry_claim(RES_MMIO,view.bar1,view.bar1+bar1_bytes,"bios-test",false);
+    assert(whole>0 && !registry_release(whole,9));
+    assert(!nv2d_mesa_native_heap(1u<<20,4u<<20) && native_grant==2 && io_valid(NULL));
+    assert(nv2d_mesa_native_heap(1u<<20,4u<<20)==-EBUSY);
+    assert(registry_claim(RES_MMIO,view.bar1,view.bar1+4096,"intruder",false)==-EBUSY);
+    assert(registry_claim(RES_MMIO,view.bar1+(6u<<20),view.bar1+(6u<<20)+4096,"intruder",false)==-EBUSY);
+    assert(nv2d_mesa_heap(1u<<20,4u<<20));
+    assert(nv2d_mesa_native_end()==-EIO); /* BO backing must still be retained */
+    assert(!nv2d_mesa_native_publish(2u<<20,2u*4096) && heap_split);
+    int hole=heap_parts[1];gen_t hole_gen=heap_part_generations[1];
+    assert(!strcmp(offered[hole-1],"fbdev") && extra[hole-1].state==RS_QUARANTINED);
+    if (consume) {
+        int frame=registry_claim(RES_MMIO,heap_hole_phys,heap_hole_phys+heap_hole_bytes,"fbdev",false);
+        assert(frame==hole && extra[frame-1].generation!=hole_gen);
+        fb.phys=heap_hole_phys;fb.size=heap_hole_bytes;fb.handle=frame;fb.generation=extra[frame-1].generation;
+        assert(!registry_activate(frame,fb.generation));fb.present=true;
+        assert(nv2d_mesa_native_reclaim()==-EIO); /* live fbdev alias cannot be borrowed */
+        fb.present=false;assert(!registry_quiesce(frame,fb.generation,framebuffer_idle_fixture));
+    }
+    assert(!nv2d_mesa_native_reclaim() && extra[heap_parts[1]-1].state==RS_ACTIVE);
+    assert(!offered[heap_parts[1]-1] && heap_part_generations[1]!=hole_gen);
+    /* A refused sleep can re-offer the reclaimed front with all temporary
+     * aliases retired, then reclaim it again without an old grant. */
+    gen_t reclaimed = heap_generation;
+    assert(!nv2d_mesa_native_publish(2u<<20,2u*4096));
+    assert(extra[heap_parts[1]-1].state==RS_QUARANTINED && !strcmp(offered[heap_parts[1]-1],"fbdev"));
+    assert(!nv2d_mesa_native_reclaim() && heap_generation!=reclaimed);
+    /* Successful retained sleep returns every BAR1 claim, including tail,
+     * without unloading BAR0/device; POST precedes fresh heap claims. */
+    assert(!nv2d_mesa_heap_release() && !nv2d_mesa_native_pause() && native_grant==1 && io_valid(NULL));
+    whole=registry_claim(RES_MMIO,view.bar1,view.bar1+bar1_bytes,"resume-bios-test",false);
+    assert(whole>0 && !registry_release(whole,9));
+    assert(!nv2d_mesa_native_heap(1u<<20,4u<<20) && nv2d_mesa_heap(1u<<20,4u<<20));
+    assert(!nv2d_mesa_heap_release() && !nv2d_mesa_native_end() && !native_grant);
+    assert(native_guards[0]<0 && native_guards[1]<0);
+    assert(!io_valid(NULL)); /* the renderer never accepts the revoked old frame */
+    lease.state=RS_ACTIVE;fb=activation_fb;fb.present=true;
+    assert(!attempt_begin(&filesystem) && io_valid(NULL) && !nv2d_mesa_restart());
+    assert(!attempt_end(&filesystem));
+    assert(!engine.ops.stop(&engine));
+    puts("nv2d native: stopped writer, exact revoked generation, whole BAR1 before heap, restoration/reuse PASS");
+}
 /* fx-nv30 round 9 (directive "Round 9"; design 21.1): a board with more
  * VRAM than BAR1 (512 MiB GeForce 6/7, 256 MiB BAR1) gets its 2D in the
  * BAR-sized window, as xf86-video-nv clamps (nv_setup.c:319-320) and places
@@ -443,8 +553,51 @@ static void markers(void)
     assert(marker(&filesystem,true,false,&previous)==-FS_EIO);
     assert(destroys && closes && !strcmp(last_path,fixture_settings("nv2d0250.cfg")));
 }
+/* fx-kmod K2: NVIDIA.CKM. The stub is nominated from the manifest alone (no module code), the fake load
+ * commits the real provider, start works on the NV25 model, the unload query refuses while a DOS full
+ * screen is up, stop keeps only the two claims pinned for the next start (map_claim), exit returns them
+ * with the register and tail windows (and the Mesa platform its own), and a reload claims and starts. */
+static const struct kfam_meta metas[]={KFAM_META(nv2d_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    assert(ckm_module.exit==nv2d_module_exit && !ckm_module.init);
+    device_baseline(0x0250);                                   /* binds: the fake load commits */
+    display_driver_unbind(); kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fb);
+    assert(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible);
+    assert(!strcmp(stub->id,"nv2d") && stub->match_count==nv2d_driver.match_count && !claims && !maps);
+    assert(display_driver_bind(&fb)==&nv2d_driver && display_driver_bound()==&nv2d_driver);
+    allow_maps=true; exists=false; file_size=0; window_releases=mesa_module_releases=0;
+    assert(!attempt_begin(&filesystem));
+    const struct accel_ops *ops=start(&fb,&filesystem);
+    assert(ops==&engine.ops && engine.active && claims==2 && maps==4);
+    kfam_fullscreen=1; assert(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; assert(!kfam_query());
+    nv2d_module_exit(); assert(!window_releases && !mesa_module_releases && register_claim>=0);   /* live */
+    assert(!attempt_end(&filesystem) && !ops->stop(ops->ctx) && !engine.active);
+    assert(register_claim>=0 && tail_claim>=0 && heap_claim<0);   /* pinned for the next start, no heap */
+    assert(nv2d_driver.unbind_ready && !nv2d_driver.unbind_ready());
+    mesa_pending_end=true;mesa_unload_result=-EBUSY;
+    unsigned maintained=mesa_maintains;
+    assert(!nv2d_driver.unbind_ready() && !mesa_pending_end && mesa_maintains==maintained+1);
+    mesa_unload_result=-EBUSY;
+    assert(nv2d_driver.unbind_ready()==-EBUSY);
+    nv2d_module_exit();assert(!window_releases && !releases && register_claim>=0 && tail_claim>=0);
+    mesa_unload_result=0;
+    nv2d_module_exit();
+    assert(register_claim<0 && tail_claim<0 && !registers && !tail_mapping && releases==2);
+    assert(window_releases==2 && mesa_module_releases==1 && !register_window && !tail_window && !heap_window);
+    nv2d_module_exit(); assert(window_releases==2 && releases==2);             /* nothing left to give back */
+    display_driver_unbind(); assert(!display_driver_bound());
+    device_baseline(0x0250); allow_maps=true; exists=false; file_size=0;     /* reload */
+    assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==&engine.ops && claims==2 && maps==4);
+    assert(!attempt_end(&filesystem) && !engine.ops.stop(&engine)); nv2d_module_exit();
+    assert(register_claim<0 && tail_claim<0 && window_releases==4 && kfam_enters==kfam_leaves);
+    puts("nv2d adapter: NVIDIA.CKM stub nomination, bind, start, query, stop, exit (pinned claims and windows), reload PASS");
+}
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);
     selection();policy_and_records();
     const uint16_t devices[]={0x0250,0x0322,0x0040,0x00f1,0x0091,0x01d1,0x0291,0x0391,0x02e0};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
@@ -453,7 +606,9 @@ int main(void)
     larger_than_bar(0x0040);larger_than_bar(0x0091);larger_than_bar(0x0291);larger_than_bar(0x0322);
     lend_and_heap(0x0250);   /* NV25: the Linux v3.3 port */
     lend_and_heap(0x0040);   /* NV40: the Linux 6.1.100 port */
+    native_handoff(false);native_handoff(true);
     markers();
+    module_lifecycle();
     puts("nv2d adapter: exact PCI table, registry ownership/refusal, approved PIO/NV30/NV40/bridge DM9 pass/mismatch, independent refusals, generic display identity and durable marker failure paths, lend with owner stops and the per-load 3D heap claim, a 512 MiB board in its 256 MiB BAR1 window (round 9) PASS");
     return 0;
 }

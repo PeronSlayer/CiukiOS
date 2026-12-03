@@ -175,6 +175,15 @@ def guest(ref):
     files["/FDAUTO.BAT"] = unified.fork_auto(ref)
     files["/CIUKISH.COM"] = unified.session_shell()
     files["/CIUKIEMM.SYS"] = unified.ems_device()
+    # fx-batchpause: and one local build of the CiukiDOS shell fork.
+    shell = unified.shell_module()
+    shells = OUT / "shell"
+    if not all((shells / name).is_file() for _, name in shell.LANGUAGES):
+        shutil.rmtree(shells, ignore_errors=True)
+        record = shell.build_shell(shells)
+        if record["status"] != "ok":
+            raise SystemExit("DOSMEM shell fork build blocked: " + record.get("error", "?"))
+    files["/COMMAND.COM"] = (shells / "COMMAND.COM").read_bytes()
     identity["kernel"] = dict(personality="ciukidos-fork", local_build=True)
     identity["profile"] = dict(kernel="unified", ifs=True)
     return files, identity

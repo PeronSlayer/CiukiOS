@@ -54,6 +54,7 @@ static const char *worker_reason;
 static uint8_t worker_pixels[800*600*4];
 static gen_t worker_generation;
 bool kwork_queue(kwork_fn fn,void *arg) { (void)fn; (void)arg; abort(); }
+void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; abort(); }   /* fx-irqchain: registry.c's chain latches, unused here */
 gen_t gen_alloc(void) { return ++worker_generation; }
 bool gen_matches(gen_t a,gen_t b) { return a && a==b; }
 void display_driver_software(const char *reason) { worker_reason=reason; }

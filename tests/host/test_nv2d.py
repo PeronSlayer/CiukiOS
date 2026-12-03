@@ -11,6 +11,49 @@ ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "src/kernel/drivers/video/nv2d"
 
 class NativeTests(unittest.TestCase):
+    def test_bound_pci_services(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-pci-', dir=folder) as tmp:
+            binary = Path(tmp) / 'pci'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                '-I', str(ROOT/'src/kernel/include'), str(ROOT/'tests/host/nouveau_pci_platform_test.c'),
+                '-o', str(binary)], check=True)
+            symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if len(line.split()) == 3]
+            self.assertEqual(len(names), len(set(names)))
+            subprocess.run([str(binary)], check=True)
+
+    def test_native_display_transaction(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-display-', dir=folder) as tmp:
+            binary = Path(tmp) / 'display'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            video = ROOT / 'src/kernel/drivers/video'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-Wno-unused-function', '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                '-I', str(ROOT), '-I', str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/nvvieux_display_test.c'), str(ROOT/'tests/host/nvvieux_display_platform.c'),
+                str(video/'nv2d/mesa_owner.c'), str(video/'drm/drm.c'), str(video/'render3d.c'),
+                '-o', str(binary)], check=True)
+            # Both fixtures include production .c files. Check the final
+            # executable: every external definition must be unique.
+            symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if len(line.split()) == 3]
+            self.assertEqual(len(names), len(set(names)))
+            subprocess.run([str(binary)], check=True)
+            subprocess.run([str(binary), '--same'], check=True)
+            subprocess.run([str(binary), '--console'], check=True)
+            subprocess.run([str(binary), '--dos'], check=True)
+            subprocess.run([str(binary), '--dos-post'], check=True)
+            subprocess.run([str(binary), '--sleep'], check=True)
+            subprocess.run([str(binary), '--console-post'], check=True)
+            subprocess.run([str(binary), '--console-oom'], check=True)
+            subprocess.run([str(binary), '--console-timeout'], check=True)
+
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',
             (DRIVER / "matches.h").read_text())]
@@ -76,6 +119,18 @@ class NativeTests(unittest.TestCase):
                 str(ROOT / "src/kernel/drivers/video/swdib.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
+    def test_ddx_adapter(self):
+        folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nv2d-ddx-adapter-',dir=folder) as tmp:
+            binary=Path(tmp)/'test'
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I',ROOT/'src/kernel/include',ROOT/'tests/host/nv2d_ddx_adapter_test.c',
+                ROOT/'src/kernel/drivers/video/registry.c',DRIVER/'engine.c',DRIVER/'hardware.c',
+                DRIVER/'dma_hw.c',ROOT/'src/kernel/drivers/video/swdib.c',ROOT/'src/kernel/lib/fmt.c',
+                ROOT/'tests/host/display_driver_stubs.c','-o',binary],check=True)
+            subprocess.run([binary],check=True)
+
     def test_software_3d(self):
         folder = ROOT / "build/host"
         folder.mkdir(parents=True, exist_ok=True)
@@ -127,8 +182,8 @@ class NativeTests(unittest.TestCase):
         ("the bind without the session marker's BEGIN",
          "    int e = marker(false, &previous);", "    int e = 0;"),
         ("a lost bind's marker ended (the next boot would not count it)",
-         "    if (!nv.lost && marker(true, NULL)) nv.retained = true;",
-         "    if (marker(true, NULL)) nv.retained = true;"),
+         "    if (!nv.lost) {\n        int c = marker(true, NULL);",
+         "    if (true) {\n        int c = marker(true, NULL);"),
         ("a failed bind retried in its mode", "        nv.failed = generation;\n", ""),
         ("no 2D take-back after a failed bind", "        if (!nv.lost) (void)nv2d_mesa_restart();",
          "        if (0) (void)nv2d_mesa_restart();"),
@@ -154,6 +209,17 @@ class NativeTests(unittest.TestCase):
             done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
             self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
             self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            for failure in ('view', 'pin'):
+                done = subprocess.run([str(binary)], capture_output=True, text=True,
+                                      env=dict(env, NV61_PRESENT_RELEASE=failure), timeout=300)
+                self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+                self.assertIn("PRESENT release: error propagated", done.stdout)
+            for case in ('normal', 'fault', '555'):
+                done = subprocess.run([str(binary)], capture_output=True, text=True,
+                    env=dict(env, NV61_DDX_OWNER='1', NV61_DDX_FAULT='1' if case=='fault' else '',
+                             NV61_DDX_555='1' if case=='555' else ''), timeout=90)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('nv2d production DDX:', done.stdout)
             text = (DRIVER / "nouveau61_platform.c").read_text()
             for n, (what, old, new) in enumerate(self.NV61_MUTANTS):
                 with self.subTest(mutant=what):
@@ -172,7 +238,7 @@ class NativeTests(unittest.TestCase):
         folder = ROOT / "build/host"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="nv2d-target-", dir=folder) as tmp:
-            for source in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c"):
+            for source in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "rom.c"):
                 subprocess.run(["clang", *module.CFLAGS, "-I", str(ROOT / "src/kernel/include"),
                     "-c", str(DRIVER / source), "-o", str(Path(tmp) / (source + ".o"))], check=True)
             symbols = subprocess.check_output(["nm", "-g", "--defined-only",

@@ -7,7 +7,8 @@
  * existing framework rules (reservation, lease generation, lifetime
  * exclusion, drm_transactions, quarantine; V/drm/drm.c) apply unchanged.
  *
- * Wire (one CiukiOS client = one Linux drm_file on the primary minor):
+ * Wire (one CiukiOS client = one Linux drm_file on the render minor for
+ * DRIVER_RENDER modules, otherwise primary):
  * - QUERY/OPEN: the owner's layout fills ciuki_drm_info (driver = the
  *   module's family, CG_FAMILY_*); OPEN opens the file (drm_open).
  * - CONTROL_REF with a ciuki_drm_ioctl_ref: resource is the Linux ioctl
@@ -44,6 +45,7 @@
 #ifndef CIUKI_LINUXDRM_ADAPTER_H
 #define CIUKI_LINUXDRM_ADAPTER_H
 #include <ciuki/abi.h>
+#include "../../../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdint.h>
 #include "linuxdrm.h"
 struct render3d_service;
@@ -102,11 +104,23 @@ struct linuxdrm_ciuki_owner {
     int (*poll)(void *ctx);
 };
 
-extern const struct drm_driver linuxdrm_ciuki_driver;
+CKM_EXPORT extern const struct drm_driver linuxdrm_ciuki_driver;
 /* One display owner per boot: -EBUSY while another is registered; -EINVAL
  * without a service or a layout hook. */
-int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *);
-void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *);
+CKM_EXPORT_RETAINS(linuxdrm, linuxdrm_ciuki_unregister) int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *);
+CKM_EXPORT void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7, KM10.7.1): the layer's
+ * CiukiOS side is built in and exported to the family modules, so its
+ * records are retained pointers into a module. references: the scanner of
+ * the RETAINS table `linuxdrm` (linuxdrm_ciuki_register): the owner record,
+ * clients' owners, client mappings' cookies and spaces inside [lo, hi); the
+ * route records have kernel.h/irq_kernel.h scanners of their own.
+ * maps_live: client mappings processes still hold (the unbind query
+ * answers busy_3d). unbind_clear: the display binding's end forgets the
+ * owner record. */
+unsigned linuxdrm_references(uint32_t lo, uint32_t hi);
+uint32_t linuxdrm_ciuki_maps_live(void);
+void linuxdrm_ciuki_unbind_clear(void);
 
 /* ---- round 4: the client mappings (doc 13.1) ------------------------------
  * A frame value is the page's physical address with its caching
@@ -135,7 +149,9 @@ void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *);
  * vmap under the object's reservation), 0 when every row of the record
  * lies inside the object, -EINVAL when one does not, -ENOENT for an
  * unknown handle, other -errno from the module. The view ends with
- * linuxdrm_ciuki_present_view_end. Only inside the present_bo hook. */
-int linuxdrm_ciuki_present_view(struct linuxdrm_file *, const struct ciuki_drm_present *, struct linuxdrm_bo_view *);
-void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+ * linuxdrm_ciuki_present_view_end. Release errors retain the view: the owner
+ * must retain its record/backing and contain the device. Only inside the
+ * present_bo hook. */
+CKM_EXPORT int linuxdrm_ciuki_present_view(struct linuxdrm_file *, const struct ciuki_drm_present *, struct linuxdrm_bo_view *);
+CKM_EXPORT int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
 #endif

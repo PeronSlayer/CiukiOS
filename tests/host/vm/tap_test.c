@@ -12,30 +12,31 @@ static enum net_link carrier(struct netif *d) { (void)d; return model_link; }
 static const struct netif_driver state_driver={.name="state-model",.receive_poll=no_receive,
     .irq_enable=no_irq,.link_state=carrier};
 static void maintenance(struct netif *d,void *cookie)
-{ CHECK(d==&devices[0] && cookie==&tapped && !d->mutex.owner); worked++; }
+{ CHECK(d==devices[0] && cookie==&tapped && !d->mutex.owner); worked++; }
 static void tap(struct netif *d,const uint8_t *p,unsigned n,void *cookie)
-{ CHECK(d==&devices[0] && p[12]==0x81 && n==60 && cookie==&tapped); tapped++; }
+{ CHECK(d==devices[0] && p[12]==0x81 && n==60 && cookie==&tapped); tapped++; }
 static void native_input(struct netif *d,const uint8_t *p,unsigned n,void *cookie)
-{ CHECK(d==&devices[0] && p[12]==8 && n==60 && cookie==&native); native++; }
+{ CHECK(d==devices[0] && p[12]==8 && n==60 && cookie==&native); native++; }
 static void release_tap(void) { CHECK(!bridge_tap.fn); bridge_tap.active=false; }
 static void enqueue(uint16_t type)
 {
-    struct netif *d=&devices[0]; unsigned i=(d->queue_head+d->queue_count)%NET_QUEUE_MAX;
+    struct netif *d=devices[0]; unsigned i=(d->queue_head+d->queue_count)%NET_QUEUE_MAX;
     d->queue[i]=(struct net_packet){.length=60}; d->queue[i].data[12]=type>>8; d->queue[i].data[13]=type; d->queue_count++;
 }
 int main(void)
 {
-    kmutex_init(&registration_mutex); device_count=1; devices[0].quarantined=false;
+    reset_netifs(); /* fx-bootmap: net.c holds NIC records by pointer */
+    kmutex_init(&registration_mutex); device_count=1; devices[0]->quarantined=false;
     CHECK(net_bridge_tap_register(0x800,tap,&tapped)==-EINVAL);
     CHECK(!net_bridge_tap_register(0x8137,tap,&tapped));
     CHECK(net_bridge_tap_worker_register(maintenance,&native)==-NET_ENODEV);
     CHECK(!net_bridge_tap_worker_register(maintenance,&tapped));
     CHECK(net_bridge_tap_register(0x8137,tap,&tapped)==-NET_EBUSY);
-    enqueue(0x8137); net_worker_step(); CHECK(tapped==1 && !native && !devices[0].queue_count);
+    enqueue(0x8137); net_worker_step(); CHECK(tapped==1 && !native && !devices[0]->queue_count);
     net_set_input(native_input,&native); enqueue(0x8137); net_worker_step();
     CHECK(tapped==2 && !native);
     enqueue(0x0806); net_worker_step(); CHECK(native==1 && tapped==2);
-    struct netif *d=&devices[0]; d->driver=&state_driver; d->running=d->ready=true;
+    struct netif *d=devices[0]; d->driver=&state_driver; d->running=d->ready=true;
     d->link=NET_LINK_UP; d->io.now=model_now; d->claims[0]=d->claims[1]=d->claims[2]=-1;
     uint32_t epoch=d->bridge_epoch; unsigned before=worked;
     model_link=NET_LINK_DOWN; d->link_deadline=g_ticks; netif_poll(d);

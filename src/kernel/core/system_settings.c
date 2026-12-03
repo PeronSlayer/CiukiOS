@@ -7,7 +7,7 @@
 #include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 /* Host fixtures link this file without the kernel's boot record. */
 extern struct ciuki_boot_info g_boot __attribute__((weak));
-static struct system_perf performance = {0, 3, 1, 0, 16384, 1048576, 2};
+static struct system_perf performance = {0, 3, 1, 0, 16384, 1048576, 2, 0, 0};
 static struct { uint32_t id; bool disabled; char driver[32]; } choices[32];
 static unsigned choice_count, boot_profile;
 static bool boot_choices;
@@ -21,15 +21,19 @@ static char *text;
  * file; other keys are ignored here) or the `ssh=1` boot option. */
 static bool ssh_enabled;
 bool system_ssh_enabled(void) { return ssh_enabled; }
-/* fx-agpport: display3d.cfg switches (system_settings.h), agp and
- * present_overlap off by default; fx-q3cpu round 6: shadow auto. */
-static struct system_display3d display3d = {false, false, SYSTEM_SHADOW_AUTO};
-bool system_agp_enabled(void) { return display3d.agp; }
+/* display3d.cfg switches: AGP follows each family's automatic policy,
+ * present_overlap defaults off, shadow auto. */
+static struct system_display3d display3d = {SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO};
+bool system_agp_enabled(void) { return display3d.agp == SYSTEM_AGP_ON; }
+unsigned system_agp_setting(void) { return display3d.agp; }
 bool system_present_overlap_enabled(void) { return display3d.present_overlap; }
 unsigned system_shadow_setting(void) { return display3d.shadow; }
 /* fx-hangdiag2: watchdog.cfg switches (system_settings.h), defaults until read. */
 static struct system_watchdog watchdog = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
 const struct system_watchdog *system_watchdog_settings(void) { return &watchdog; }
+/* fx-cardbus round 2: pccard.cfg (system_settings.h), automatic until read. */
+static struct system_pccard pccard;
+const struct system_pccard *system_pccard_settings(void) { return &pccard; }
 static const char *wd_value(int8_t v) { return v == SYSTEM_WD_DEFAULT ? "default" : v ? "1" : "0"; }
 static struct vfs_table *table;
 const struct system_perf *system_performance(void) { return &performance; }
@@ -81,6 +85,8 @@ static bool same_driver(const char *a, const char *b)
 }
 bool system_device_allowed(uint32_t id, const char *driver)
 {
+    /* Safe Mode recovers even a boot-critical device disabled in a profile. */
+    if (&g_boot && (g_boot.flags & CBI_F_SAFE_MODE)) return true;
     for (unsigned i = 0; i < choice_count; i++) if (choices[i].id == id) {
         if (choices[i].disabled) return false;
         if (driver && choices[i].driver[0] && !same_driver(driver, choices[i].driver)) return false;
@@ -147,7 +153,7 @@ void system_settings_load(struct vfs *v)
     n = read_machine_setting(SYSTEM_DISPLAY3D_FILE);
     const char *source = n > 0 ? (system_display3d_parse(text, (size_t)n, &display3d) ? "display3d.cfg" : "invalid") : "default";
     if (n > 0 && source[0] == 'i') display3d = system_display3d_default();
-    klog("[settings] display3d agp=%u present_overlap=%u shadow=%s source=%s", display3d.agp, display3d.present_overlap,
+    klog("[settings] display3d agp=%s present_overlap=%u shadow=%s source=%s", system_agp_name(display3d.agp), display3d.present_overlap,
          system_shadow_name(display3d.shadow), source);
     watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
     n = read_machine_setting(SYSTEM_WATCHDOG_FILE);
@@ -155,6 +161,11 @@ void system_settings_load(struct vfs *v)
     if (n > 0 && source[0] == 'i') watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
     klog("[settings] watchdog tco=%s nmi=%s lapic=%s source=%s", wd_value(watchdog.tco), wd_value(watchdog.nmi),
          wd_value(watchdog.lapic), source);
+    pccard = (struct system_pccard){ false, 0, 0 };
+    n = read_machine_setting(SYSTEM_PCCARD_FILE);
+    source = n > 0 ? (system_pccard_parse(text, (size_t)n, &pccard) ? SYSTEM_PCCARD_FILE : "invalid") : "default";
+    if (n > 0 && source[0] == 'i') pccard = (struct system_pccard){ false, 0, 0 };
+    klog("[settings] pccard memory=%s%08x-%08x source=%s", pccard.manual ? "" : "auto ", pccard.start, pccard.end, source);
     vfs_table_close(&table);
     kpages_free(text, SETTINGS_TEXT_BYTES); text = 0;
     klog("[settings] profile=%u choices=%u role=%u read_ahead=%u graphics=%u vm=%u min_kib=%u max_kib=%u swap_drive=%c",

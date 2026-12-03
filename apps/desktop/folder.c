@@ -705,11 +705,16 @@ static void prompt_open(struct desktop *d, struct transfer_view *v)
     }
     window_fit(d,i,f->prompt);
 }
+uint64_t desk_folder_progress_delay_ns;
 static void dialog_update(struct desktop *d, struct transfer_view *v)
 {
     struct desk_folder *f=d->sh.folder; struct du_ui *u=f->dialog;
     if (!u) return;
     int prompt=v->retry_error || v->state==FM_REPLACE;
+    /* fx-extractprogress: Explorer opens its progress window only after the operation has run for about a second
+     * (50 ms of slack for the service period); a prompt, or a window already open, is never delayed. */
+    if (!prompt && f->dialog_window<0 && desk_folder_progress_delay_ns && d->now_ns &&
+        d->now_ns-f->job_started_ns+50000000ull<desk_folder_progress_delay_ns) return;
     /* Below a prompt the Copying window keeps what it showed (the view's
      * names are rewritten for display by fm_progress_dialog). */
     if (!prompt || !u->dialog.kind) fm_progress_dialog(u,F_PROGRESS,f->display_kind,f->destination,v,f->transfer->started_at);
@@ -813,13 +818,13 @@ static int job_launch(struct desktop *d, const char *to)
 {
     struct desk_folder *f=d->sh.folder;
     snprintf(f->destination,sizeof(f->destination),"%s",to ? to : "");
-    f->busy=1; f->revision++; f->progress_ns=d->now_ns;
+    f->busy=1; f->revision++; f->progress_ns=f->job_started_ns=d->now_ns;
     /* Initialize the visible dialog before handing ownership to the worker. */
     struct transfer_view *view=&f->transfer->ui_view;
     memset(view,0,sizeof(*view)); view->state=FM_RUNNING; view->counting=view->preparing=1;
     snprintf(view->source,sizeof(view->source),"%s",f->job.sources[0]);
     fm_transfer_reset(f->transfer); dialog_update(d,view);
-    if (f->dialog_window<0) { f->busy=0; fm_job_destroy(&f->job); return -ENOMEM; }
+    if (f->dialog_window<0 && !desk_folder_progress_delay_ns) { f->busy=0; fm_job_destroy(&f->job); return -ENOMEM; }
     fm_transfer_submit(f->transfer); return 0;
 }
 /* Transfer guards are copied from the accepted request, never reconstructed

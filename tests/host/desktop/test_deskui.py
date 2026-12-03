@@ -278,6 +278,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
 
+    def test_modifier_state_and_edit_commands(self):
+        stdout, _ = self.run_harness("modkeys", ["tests/host/desktop/modkeys_test.c", *TOOLKIT])
+        self.assertIn("PASS fx-modkeys toolkit", stdout)
+
     def test_nested_dialogs(self):
         """fx-nestdlg: nested modal dialogs inside the window (the owned-window path is owned_dialogs_test.c)."""
         stdout, digests = self.run_harness("nested-dialogs", ["tests/host/desktop/nested_dialogs_test.c", *TOOLKIT], frames=True,
@@ -485,6 +489,7 @@ class DeskuiTests(unittest.TestCase):
         sources = ["tests/host/desktop/files_zip_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
                    "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
                    *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
         l10n = load("files_zip_l10n", ROOT / "scripts/l10n.py")
         actual = {}
         with tempfile.TemporaryDirectory(prefix="zip-locale-", dir=self.parent) as temp:
@@ -494,13 +499,82 @@ class DeskuiTests(unittest.TestCase):
                 review = os.environ.get("CIUKI_FONT_REVIEW")
                 if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
                 with patch.dict(os.environ, locale):
-                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API",))
+                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API", "-I", str(ROOT / "sdk/win32/include")))
                 self.assertIn("PASS XF-6 ZIP UI", stdout)
+        # fx-zipopen: 11 states per language reviewed with real association metadata,
+        # saved ZIP navigation, the explicit context action and Open With selection.
         pins = json.loads((ROOT / "tests/host/desktop/files-zip-goldens.json").read_text())
         if not pins:
             print("FILES_ZIP_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))
             self.fail("ZIP frames need visual review and pins")
         for language in actual: self.check_frames(actual[language], pins[language], "FILES_ZIP_" + language)
+
+    def test_files_extract_progress(self):
+        """fx-extractprogress: Extract All progress dialog, Cancel, close during the operation, 4,000-file run, archive dates."""
+        zf = load("files_extract_fixtures", ROOT / "tests/host/zip/zipfixtures.py")
+        import struct, calendar
+        def fixture(folder):
+            big = [zf.Entry("D%02d/F%04d.TXT" % (i // 100, i), (b"%04d" % i) * 12, method=0) for i in range(4000)]
+            (folder / "big.zip").write_bytes(zf.build(big))
+            old = zf.dos_datetime(1996, 4, 18, 21, 30, 0)
+            entries = [
+                zf.Entry("DOS.TXT", b"a", date=old),
+                zf.Entry("UT.TXT", b"b", date=old, extra=zf.extra_timestamp(1000000000)),
+                zf.Entry("NTFS.TXT", b"c", date=old, extra=zf.extra_ntfs(1234567890)),
+                zf.Entry("BOTH.TXT", b"d", date=old, extra=zf.extra_timestamp(1100000000) + zf.extra_ntfs(1200000000)),
+                zf.Entry("NOMT.TXT", b"e", date=old, extra=struct.pack("<HHB", 0x5455, 1, 0) + zf.extra_ntfs(1300000000)),
+                zf.Entry("BAD.TXT", b"f", date=zf.dos_datetime(2001, 2, 3, 4, 5, 6), extra=struct.pack("<HHB", 0x5455, 1, 1)),   # flags claim a mtime, no room for it
+                zf.Entry("TRAIL.TXT", b"g", date=zf.dos_datetime(2002, 3, 4, 5, 6, 8), extra=zf.extra_timestamp(1000000000) + struct.pack("<HHH", 0x000A, 2, 0)),   # a valid field then a short NTFS block: UnZip skips 0x000a, the UT time stays
+                zf.Entry("OVERRUN.TXT", b"l", date=zf.dos_datetime(2002, 3, 4, 5, 6, 10), extra=zf.extra_timestamp(1000000000) + struct.pack("<HH", 0x1234, 100) + b"xx"),   # a block running past the field ends the scan; what was found stays
+                zf.Entry("OVERRUN1.TXT", b"m", date=zf.dos_datetime(2002, 3, 4, 5, 6, 12), extra=struct.pack("<HH", 0x1234, 100) + b"xx" + zf.extra_timestamp(1000000000)),   # overrun before the UT block: never reached, DOS time
+                zf.Entry("NTFSBAD.TXT", b"k", date=zf.dos_datetime(2004, 5, 6, 7, 8, 10), extra=struct.pack("<HHIHH", 0x000A, 8, 0, 1, 24)),   # NTFS block (never read): DOS time
+                zf.Entry("UX.TXT", b"n", date=old, extra=struct.pack("<HHII", 0x5855, 8, 1040000000, 1050000000)),
+                zf.Entry("PKUNIX.TXT", b"o", date=old, extra=struct.pack("<HHII", 0x000D, 8, 1040000000, 1060000000)),
+                zf.Entry("UXSHORT.TXT", b"p", date=zf.dos_datetime(2001, 2, 4, 4, 5, 6), extra=struct.pack("<HHI", 0x5855, 4, 1040000000)),   # UX shorter than 8 bytes: DOS time
+                zf.Entry("UT_UX.TXT", b"q", date=old, extra=zf.extra_timestamp(1000000000) + struct.pack("<HHII", 0x5855, 8, 1, 1050000000)),   # UX after UT: ignored
+                zf.Entry("UX_UT.TXT", b"r", date=old, extra=struct.pack("<HHII", 0x5855, 8, 1, 1050000000) + zf.extra_timestamp(1000000000)),   # UT after UX: UT
+                zf.Entry("UX_UTNOMT.TXT", b"s", date=zf.dos_datetime(2001, 2, 4, 4, 5, 8), extra=struct.pack("<HHII", 0x5855, 8, 1, 1050000000) + struct.pack("<HHB", 0x5455, 1, 0)),   # UT without mtime discards the UX time: DOS
+                zf.Entry("UX2_UX.TXT", b"t", date=zf.dos_datetime(2001, 2, 4, 4, 5, 10), extra=struct.pack("<HHHH", 0x7855, 4, 0, 0) + struct.pack("<HHII", 0x5855, 8, 1, 1050000000)),   # UX after Ux: ignored
+                zf.Entry("UT_UT.TXT", b"u", date=old, extra=zf.extra_timestamp(1000000000) + zf.extra_timestamp(1100000000)),   # the last block wins
+                zf.Entry("UT_UTNOMT.TXT", b"v", date=zf.dos_datetime(2001, 2, 4, 4, 5, 12), extra=zf.extra_timestamp(1000000000) + struct.pack("<HHB", 0x5455, 1, 0)),   # the last UT replaces the earlier: no mtime, DOS
+                zf.Entry("HIGH.TXT", b"w", date=old, extra=zf.extra_timestamp(0x90000000)),   # bit 31 set with a pre-2038 DOS time: block ignored, DOS time
+                zf.Entry("HIGH2038.TXT", b"x", date=zf.dos_datetime(2038, 1, 19, 0, 0, 0), extra=zf.extra_timestamp(0x90000000)),   # bit 31 set with a DOS time >= 2038-01-18: trusted (unsigned)
+                zf.Entry("ZERO.TXT", b"h", date=zf.dos_datetime(2003, 3, 3, 3, 3, 2), extra=zf.extra_timestamp(0)),
+                zf.Entry("BADDATE.TXT", b"i", date=(0, ((2000 - 1980) << 9) | 1)),
+                # Round 4: UnZip reads the LOCAL header's extra field and DOS time (close_outfile), never the central one
+                zf.Entry("LOC_UT.TXT", b"y", date=old, local_extra=zf.extra_timestamp(1000000000), central_extra=zf.extra_timestamp(1100000000)),   # fields disagree: the local one
+                zf.Entry("LOC_ONLY.TXT", b"z", date=old, local_extra=zf.extra_timestamp(1000000000), central_extra=b""),   # time only in the local header
+                zf.Entry("CEN_ONLY.TXT", b"A", date=old, local_extra=b"", central_extra=zf.extra_timestamp(1100000000)),   # time only in the central record: DOS time (no central fallback)
+                zf.Entry("LOC_DOS.TXT", b"B", date=zf.dos_datetime(2001, 2, 3, 4, 5, 6), local_date=zf.dos_datetime(1996, 4, 18, 21, 30, 0), local_extra=zf.extra_timestamp(0x90000000), central_extra=b""),   # bit 31 judged against the LOCAL DOS time (1996): ignored
+                zf.Entry("LOC_DOS2.TXT", b"C", date=zf.dos_datetime(1996, 4, 18, 21, 30, 0), local_date=zf.dos_datetime(2038, 1, 19, 0, 0, 0), local_extra=zf.extra_timestamp(0x90000000), central_extra=b""),   # local DOS time >= 2038: trusted
+                zf.Entry("OLD/", b"", method=0, date=zf.dos_datetime(1995, 6, 7, 8, 9, 10)),
+                zf.Entry("OLD/IN.TXT", b"j", date=zf.dos_datetime(2005, 1, 2, 3, 4, 6)),
+            ]
+            (folder / "dated.zip").write_bytes(zf.build(entries))
+            return folder
+        sources = ["tests/host/desktop/files_extract_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
+                   "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", "apps/files/clipboard.c",
+                   "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c", *TOOLKIT,
+                   *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
+        l10n = load("files_extract_l10n", ROOT / "scripts/l10n.py")
+        actual = {}
+        with tempfile.TemporaryDirectory(prefix="extract-locale-", dir=self.parent) as temp:
+            l10n.compile_all(ROOT, Path(temp))
+            for language in ("en", "it"):
+                locale = {"LC_ALL": "C"} if language == "en" else {"LC_ALL": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": temp}
+                review = os.environ.get("CIUKI_FONT_REVIEW")
+                if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
+                with patch.dict(os.environ, locale):
+                    stdout, actual[language] = self.run_harness("files-extract", sources, fixture, frames=True,
+                        cflags=("-DUSE_FILE32API", "-DCIUKI_SYSTEM_CLIPBOARD", "-pthread", "-I", str(ROOT / "sdk/win32/include")))
+                self.assertIn("PASS fx-extractprogress progress dialog", stdout)
+                self.assertIn("PASS fx-extractprogress archive dates", stdout)
+        pins = json.loads((ROOT / "tests/host/desktop/files-extract-goldens.json").read_text())
+        if not pins:
+            print("FILES_EXTRACT_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))
+            self.fail("Extract progress frames need visual review and pins")
+        for language in actual: self.check_frames(actual[language], pins[language], "FILES_EXTRACT_" + language)
 
     def test_files_explorer_fm1(self):
         """fx-bc-fm1: Windows 98 Explorer menus/cascades, Tools, toolbar options, Explorer Bars, Favorites, multi-level Undo."""
@@ -578,6 +652,7 @@ class DeskuiTests(unittest.TestCase):
                         "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT,
                         "tests/host/l10n/fit/overlap_test.c"], "--second-pass", frames=True)
                     self.assertEqual(stdout.count("PASS fx-explorer2 "), 3, stdout)
+                    self.assertIn("PASS fx-inuse Files job log", stdout)
                     # Retry/Cancel for in-use, media, capacity and access refusals.
                     self.assertEqual(len(digests), 5)
 

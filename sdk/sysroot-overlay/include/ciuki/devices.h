@@ -54,4 +54,10 @@ int ciuki_isa_resources(struct ciuki_isa_resources *request);
  * conflicting request runs: its id is in request_id) or EALREADY (cancel came
  * too late). */
 int ciuki_driver_control(struct ciuki_driver_control *control);
+/* fx-cardbus (docs/design/pccard-cardbus.md 8). Call 107: the PC Card
+ * sockets and cards (operation CIUKI_PCCARD_QUERY), or Windows 98's Stop of
+ * a socket's card (CIUKI_PCCARD_STOP: the interactive session or SYSTEM;
+ * `result` says how it ended). Set version=CIUKI_PCCARD_VERSION and
+ * size=sizeof(*control). Returns 0 (info filled), or -1 with errno. */
+int ciuki_pccard(struct ciuki_pccard_control *control);
 #endif

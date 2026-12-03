@@ -444,6 +444,12 @@ struct dosvm {
         struct { uint64_t tick; uint16_t ss, sp; bool active; } rm[16];
         uint16_t rm_active; /* constant-time foreground/ISR accounting */
         uint16_t owed; /* non-PIT requests retain one latched request/line */
+        /* fx-dukeirq: owed bits a pulse source deferred (dosvm_irq_raise);
+         * a level withdrawal keeps them, as v86_pic.pulse does in IRR. */
+        uint16_t owed_pulse;
+        /* fx-dukeirq: wired-OR device lines, one DOSVM_IRQ_* bit per
+         * level source holding the IR input high (dosvm_irq_line). */
+        uint8_t line[16];
     } irq;
     /* fx-claude-vme: observed real-mode frames. A reflected INT 21h/2Fh/
      * 23h/24h (file observers, EXEC/launch, termination and abort returns)
@@ -502,6 +508,16 @@ struct dosvm {
      * (LIFO; an overflow is never treated as an idle shell). */
     bool launch_returned, exec_overflow;
     uint64_t launch_returned_tick;
+    /* fx-batchpause: what the session shell (no EXEC record above it) last
+     * announced with INT 2Fh AX=C149h BX=4853h CX=2, DH=state, DL=batch
+     * files in progress (the CiukiDOS FreeCOM fork, patch 0003
+     * ciukiShellState). aware: it has announced, so its prompt is the
+     * announced one and no other key wait; prompt: it waits for an
+     * interactive command line; batch: DL of the last announcement;
+     * launch_batch: the armed command started a batch file. A shell that
+     * never announces keeps the fx-pmwvesa rule (every announced input
+     * wait of the shell is its prompt). */
+    struct { bool aware, prompt, launch_batch; uint8_t batch; uint32_t announces; } shell;
     /* fx-bc-dospipe: the DOS kernel's return code (SDA+14h, the INT 21h/4Dh
      * word) when the armed EXEC completed; valid only with launch_returned. */
     uint16_t launch_exit; bool launch_exit_valid;
@@ -579,6 +595,11 @@ struct dosvm {
      * the last reason (negative errno), e.g. the QEMU std-VGA readback (f3-29). */
     uint32_t fullscreen_refusals;
     int fullscreen_refusal;
+    /* fx-vbefull: the running program's last VESA mode set (4F02h) was
+     * refused the full screen with the windowed continuation. Its next VBE
+     * discovery is VGA only (dosvm_vga_vbe.c); cleared by an entry and when
+     * a program starts (INT 21h 4B00h). */
+    bool vbe_set_refused;
     uint32_t continuation;
     struct kwait wake;
     struct kwait present_wait; /* request dependency on the VM worker */
@@ -1064,6 +1085,20 @@ void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
+/* fx-dukeirq: level device outputs on the virtual ISA IRQ lines. A line is
+ * the OR of its sources. Its rising edge requests the IRQ (deferred like
+ * dosvm_irq_raise while that IRQ's handler is held); its fall before INTA
+ * withdraws the request, IRR and deferred alike (8259A request latch,
+ * VPICD_Clear_Int_Request). Pulse sources keep using dosvm_irq_raise.
+ * Research: docs/validation/fx-dukeirq.md. */
+enum {
+    DOSVM_IRQ_SB = 1u << 0,      /* SB16 DSP 8/16-bit causes, mixer 82h */
+    DOSVM_IRQ_UART = 1u << 1,    /* 16550 INTR gated by OUT2 */
+    DOSVM_IRQ_NE2000 = 1u << 2,  /* DP8390 INT: ISR & IMR */
+    DOSVM_IRQ_KBD = 1u << 3,     /* 8042 OBF with the command byte's INT */
+    DOSVM_IRQ_FDC = 1u << 4,     /* 82077AA INT gated by DOR DMAGATE */
+};
+void dosvm_irq_line(struct dosvm *, unsigned irq, unsigned source, bool high);
 void dosvm_perf_report(struct dosvm *);
 void dosvm_fullscreen_io_progress(struct dosvm *);
 void dosvm_fullscreen_video(struct dosvm *);
@@ -1107,6 +1142,7 @@ int dosvm_vbe_present(struct dosvm *, int (*)(void *, unsigned, const void *, un
  * dosvm_vga_bank_collect() moves the open window's D bits to the buffer. */
 #define DOSVM_VBE_WINDOW_FUNCTION 0x0104u /* F000:0104, 4F01h WinFuncPtr */
 #define DOSVM_VBE_PM_TABLE 0x3D00u        /* F000:3D00, beyond the complete mode list */
+#define DOSVM_VBE_FIRMWARE_TEXT 0x3E00u   /* F000:3E00, four 64-byte firmware strings (fx-vbefull) */
 bool dosvm_vbe_window(const struct dosvm *, uint32_t linear, uint32_t *buffer);
 uint32_t dosvm_vbe_frame(struct dosvm *, unsigned page);
 void dosvm_vbe_mark(struct dosvm *, unsigned page, uint32_t pages);
@@ -1129,6 +1165,13 @@ bool dosvm_fullscreen_vga_lease(const struct dosvm *);
 bool dosvm_fullscreen_service(void);
 #define DOSVM_FULLSCREEN_PIN_WAIT_MS 3000u
 bool dosvm_shell_idle(const struct dosvm *);
+/* fx-batchpause: the shell-state announcement (DH of the INT 2Fh call). */
+#define DOSVM_SHELL_BUSY 0u    /* a command line was taken and runs */
+#define DOSVM_SHELL_PROMPT 1u  /* waiting for an interactive command line */
+#define DOSVM_SHELL_BATCH 2u   /* a batch file started or ended */
+void dosvm_shell_state(struct dosvm *, unsigned state, unsigned batch);
+bool dosvm_program_returned(const struct dosvm *);
+bool dosvm_shell_ready(const struct dosvm *);
 bool dosvm_compat_rte200(struct dosvm *, struct v86_frame *);
 int dosvm_vga_fault(struct dosvm *, struct v86_frame *);
 void dosvm_vga_burst(struct dosvm *, struct v86_frame *);

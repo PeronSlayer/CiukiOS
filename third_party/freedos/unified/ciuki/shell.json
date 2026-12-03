@@ -1,0 +1,23 @@
+{
+  "base": "freecom-0.85a-sources.zip cdd1702c137037393f14adad64d4c3fe5e87d7381d1260c1be12b74f65d8e087",
+  "changed": {
+    "cmd/dir.c": "fa727833c0357387cc2a7e52aa20f47945d9c61c43546f55c3d9731e92748e4c",
+    "include/batch.h": "8a0f81ab69ec6fff56ca341e14ad8b3d5aaaa3fa177971b5c8e4261b5fde914a",
+    "lib/exec.c": "7fcdadccd5757689152a56a62a6b8ce5c0e481ac88796dbdc333dc27b5862195",
+    "lib/filecomp.c": "b1687b9d72fac7b93c743fc07a567b390d44b7d8aaad11d76ecdb3068440dcb7",
+    "lib/lfnfuncs.c": "9a1ff58da5d74fdbd070ec239c808de2cbe5280c2f2ef5827ccd9773b1fc428a",
+    "lib/prprompt.c": "8f8bd6364c1c6ad691f0502fd36ccf2cd46e45c7ea198f72ba885c1c69651e42",
+    "shell/batch.c": "2d5a2e4e109729477a0df80143286298929cff62c868eb49c61ff05fa25daae4",
+    "shell/command.c": "a8918a45629d1600b9ed1fb19ae1b92ca5afe7dbaa2f2d3b92971665ad599459",
+    "shell/ver.c": "3adc5ccc23aabc5ee62ce36f17adce91d8c8d29f2039e2b5c05441169837030f"
+  },
+  "date": "Nov 27 2026 00:00:00",
+  "identity": "0.85a - WATCOMC - XMS_Swap",
+  "license": "GPL-2.0-or-later",
+  "modification": "CiukiDOS shell: FreeCOM 0.85a with patch 0003 (shell state announced to the DOS VM monitor; upstream VER string and fixed build date; long-path buffers of fx-doslongpath)",
+  "patch": {
+    "path": "ciuki/patches/0003-freecom-shell-state.patch",
+    "sha256": "d5d873fb816b6ef6407395cf120359c5048d8fe849a0f382b75fae66ac500f22"
+  },
+  "schema": 1
+}

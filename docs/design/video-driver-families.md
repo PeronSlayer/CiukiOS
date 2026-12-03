@@ -1338,3 +1338,22 @@ family ownership, format, idle and saved-pixel activation proofs.
 The HiQV PCI examples above are corrected to `00e0/00e4/00e5` from the
 original 65555 manual and pinned X.Org table, as established in
 [chips-hiqv.md](chips-hiqv.md). The rejected `00c*` values are not aliases.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+Every registered family, 2D/3D descriptor, Mesa/Gallium/Glide client, historical client and video/overlay service was audited. The implementation inventory and incomplete ports are listed in the audit report. Native-only Trio64, NeoMagic, HiQV, i740, RIVA128, Cirrus, Trident and VESA keep their existing implementation limits; no unimplemented 3D/video path is fabricated. NV04–NV20 is reserved for fx-nvvieux. Upstream register-readback, aperture ownership, chipset flush and memory guards detect real functional faults; they are distinct from raster-reference oracles.

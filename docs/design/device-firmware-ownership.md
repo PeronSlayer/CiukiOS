@@ -382,9 +382,22 @@ signature; elapsed callback time alone does not establish its cause.
 Decision: a released, stale or quarantined member is cleared and logged as
 `[irq] member_detached`, without masking or quarantining healthy peers.
 Quiescing members may still drain. Registry corruption of the chain's own
-IRQ identity/state, an unclaimed streak of `IRQ_CHAIN_STUCK_PASSES` (1000),
-or inability to queue a required continuation leaves the line quarantined.
-The last case cannot safely complete the mask/EOI/rearm transaction.
+IRQ identity/state or an unclaimed streak of `IRQ_CHAIN_STUCK_PASSES` (1000)
+leaves the line quarantined. Amendment fx-irqchain (2026-11-27,
+`docs/design/irq-continuations.md`): the third cause this decision listed,
+"inability to queue a required continuation", no longer exists. The
+continuation was a work-ring entry that a full ring refused; it is the
+line's own latch (`ciuki/work.h` `kwork_latch_raise`), which has no failure
+path, so the mask/EOI/rearm transaction always completes.
+Amendment fx-irqchain round 2 (2026-11-28, lead decision 1,
+`docs/design/irq-continuations.md` section 9): the unclaimed streak of 1000
+no longer exists either. A stuck line is judged as Linux v6.12
+`kernel/irq/spurious.c` `note_interrupt` judges it (more than 99,900
+unhandled of 100,000 interrupts, the unhandled count restarted after 100 ms
+without one) and is then disabled, not quarantined: masked, its members
+kept with their leases, every member polled each 100 ms as
+`poll_spurious_irqs` does. Only registry corruption of the chain's own IRQ
+identity/state leaves a line quarantined.
 An isolated lease fault during deferral permits the surviving peers to run
 and the existing continuation to rearm. An unisolated physical source can
 still cause the normal stuck-line quarantine; detachment is not an idle proof

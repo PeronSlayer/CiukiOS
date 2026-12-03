@@ -607,7 +607,7 @@ static int under_roots(const char *norm,size_t n)
 static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-survivor","audio-refill","bios-input","blackbox","com-pnp",
     "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery",
     "display-watchdog","display-window","dos-image","dosvm","entropy","f3-heartbeat","f3-starve-heartbeat",
-    "firmware-queue","floppy","gameport","hungtask","idle","input-survivor","internet-time","jitter",
+    "firmware-queue","floppy","gameport","hungtask","i915-probe","idle","input-survivor","internet-time","jitter",
     "joystick-settings","kmod","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",
     "pagerman","pid1-reaper","pointer","power-flush","power-policy","power-quiesce","probes","quiet-watchdog",
     "reclaim","selftest-watchdog","share-notify","startup-log","storage-io","storage-writer",

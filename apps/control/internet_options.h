@@ -41,9 +41,12 @@ struct cp_internet_options {
     char proxy_exceptions[254];
     /* Advanced tab: Multimedia, Browsing, Printing and Search settings. */
     unsigned show_pictures,play_animations,print_backgrounds,underline_links,address_search;
+    char pac_url[512],dial_entry[48],cache_folder[256];
+    unsigned auto_dial,work_offline,cache_check;
 };
 /* IE 5 Advanced > Browsing > Underline links. */
 enum { INTERNET_UNDERLINE_ALWAYS, INTERNET_UNDERLINE_NEVER, INTERNET_UNDERLINE_HOVER };
+enum { INTERNET_CACHE_EVERY_VISIT,INTERNET_CACHE_ON_START,INTERNET_CACHE_AUTOMATIC,INTERNET_CACHE_NEVER };
 static inline int internet_sites_valid(const char *s)
 {
     for(unsigned i=0;s[i];i++) {
@@ -117,6 +120,7 @@ static inline void internet_defaults(struct cp_internet_options *o)
      * than a native process's small automatic-workspace allowance. */
     memset(o,0,sizeof(*o));strcpy(o->home,"about:welcome");strcpy(o->search,INTERNET_SEARCH_DEFAULT);
     o->port=8080;o->cache_mb=2;o->history_days=20;
+    o->cache_check=INTERNET_CACHE_AUTOMATIC;
     for(unsigned i=0;i<3;i++)o->scripts[i]=o->cookies[i]=o->forms[i]=o->downloads[i]=1;
     /* IE 5 defaults: prompt for logons, Windows colors, blue/purple links,
      * red hover color off, Medium text, pictures and animations on, links
@@ -212,6 +216,18 @@ static inline int internet_search_valid(const char *url,size_t capacity)
 static inline int internet_valid(const struct cp_internet_options *o)
 {
     if(o->policy_error)return 0;
+    if(o->cache_check>INTERNET_CACHE_NEVER || !memchr(o->cache_folder,0,sizeof(o->cache_folder)))return 0;
+    if(o->cache_folder[0] && (o->cache_folder[0]!='/' || o->cache_folder[1]=='/' || strstr(o->cache_folder,"/..")))return 0;
+    for(const unsigned char *p=(const void *)o->cache_folder;*p;p++)if(*p<32 || *p==127)return 0;
+    if(!memchr(o->pac_url,0,sizeof(o->pac_url)) || !memchr(o->dial_entry,0,sizeof(o->dial_entry)) || o->auto_dial>1 || o->work_offline>1)return 0;
+    if(o->pac_url[0]) {
+        const char *p=o->pac_url;
+        if(!strncmp(p,"http://",7))p+=7;else if(!strncmp(p,"https://",8))p+=8;else return 0;
+        if(!*p || *p=='/' || memchr(p,'@',strcspn(p,"/?#")))return 0;
+        for(;*p;p++)if((unsigned char)*p<=32 || (unsigned char)*p==127)return 0;
+    }
+    for(const unsigned char *p=(const void *)o->dial_entry;*p;p++)if(*p<32 || *p==127)return 0;
+    if(o->auto_dial && !o->dial_entry[0])return 0;
     if(!internet_search_valid(o->search,sizeof(o->search)))return 0;
     if(!memchr(o->proxy_user,0,sizeof(o->proxy_user)) || !memchr(o->proxy_password,0,sizeof(o->proxy_password)) ||
         !memchr(o->trusted,0,sizeof(o->trusted)) || !memchr(o->restricted,0,sizeof(o->restricted)) ||

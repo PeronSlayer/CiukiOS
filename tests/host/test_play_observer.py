@@ -51,13 +51,24 @@ class ObserverTests(unittest.TestCase):
                          'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c', 'src/kernel/fs/fs_ro.c',
                          'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                          'src/kernel/probes/f2_probes_files.c']
-        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=fs_lock_acquired',
-                        '-fsanitize=' + SANITIZERS, '-fno-sanitize-recover=all',
-                        '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
-                        '-I', str(out), '-I', str(ROOT / 'src/kernel/include'),
-                        '-I', str(ROOT / 'src/kernel/fs'),
-                        *(str(ROOT / p) for p in audio_sources), '-o', str(cls.audio_start)], check=True)
+        # audio_test.c links the production audio drivers and their fixture seams;
+        # take the same set tests/host/audio/run.sh links, built with these flags
+        # (it also writes the AC97 oracle audioroute_ids.inc into objects/). The
+        # objects live only for this link: a lasting copy of the audioroute port
+        # under build/host would be a foreign definition for audioroute_symbols.py.
+        with tempfile.TemporaryDirectory(prefix='play-observer-objects-', dir=out) as objects_tmp:
+            objects_dir, objects_list = Path(objects_tmp) / 'objects', Path(objects_tmp) / 'objects.txt'
+            subprocess.run(['bash', str(ROOT / 'tests/host/audio/run.sh'), '--objects', str(objects_dir),
+                            str(objects_list), '-O1', '-ffunction-sections', '-fdata-sections',
+                            '-fsanitize=' + SANITIZERS], check=True)
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=fs_lock_acquired',
+                            '-fsanitize=' + SANITIZERS, '-fno-sanitize-recover=all',
+                            '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                            '-I', str(out), '-I', str(objects_dir), '-I', str(ROOT / 'src/kernel/include'),
+                            '-I', str(ROOT / 'src/kernel/fs'),
+                            *(str(ROOT / p) for p in audio_sources), *objects_list.read_text().split(),
+                            '-o', str(cls.audio_start)], check=True)
 
     def run_observer(self, mode='trace', *args):
         result = subprocess.run([self.binary, mode, *args], capture_output=True)

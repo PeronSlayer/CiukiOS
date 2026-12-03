@@ -102,8 +102,9 @@ int radeon_cursor_set(void *ctx, const struct accel_cursor *c)
     struct radeon_engine *s=ctx;
     if (!c) return -EINVAL;
     if (!cursor_ready(s)) return -EOPNOTSUPP;
-    int e=radeon_engine_idle(s);
-    if (e) return e;
+    /* Like xf86-video-ati 6.14.6 RADEONLoadCursorImage: the cursor has
+     * its own reserved storage/registers. A retained CP claim may still
+     * execute 3D; waiting for it here would block the pointer. */
     if (radeon_cursor_hide(s)) return cursor_fault(s);
     s->cursor_loaded=false;
     /* 64 rows, eight AND bytes followed by eight XOR bytes. Leftmost

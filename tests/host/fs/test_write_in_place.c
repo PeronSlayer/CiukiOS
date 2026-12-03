@@ -19,6 +19,9 @@ static void wallpaper(struct fake *f,unsigned chunk)
     for (unsigned pos=0;pos<bytes;pos+=chunk) {
         size_t done;OK(vfs_write(&table,h,big+pos,chunk,&done));CHECK(done==chunk);
     }
+    /* Count physical persistence after an explicit frontier, including its
+     * lazy tail; ordinary WriteFile success is cache acceptance. */
+    OK(vfs_commit(&table,h));
     unsigned payload=data_writes(f,begin,vol.data_sector+(vol.type==32 ? vol.spc : 0),vol.sectors-vol.data_sector);
     unsigned total=f->writes-writes;
     CHECK(payload==bytes/512);

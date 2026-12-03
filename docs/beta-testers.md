@@ -21,7 +21,7 @@ detected at startup.
 | Memory | 128 MB RAM (Setup refuses less) | 256 MB or more |
 | Firmware | PC BIOS with an E820 memory map and INT 13h extensions; UEFI-only systems are not supported | |
 | Display | VBE 2.0 video BIOS with a linear framebuffer, 640×480 or better | 800×600 or 1024×768 |
-| Disk | Parallel ATA (IDE) disk, or SATA set to legacy IDE mode in the BIOS; AHCI-only and RAID-only controllers are not supported | 2 GB or more for a Setup installation |
+| Disk | Parallel ATA (IDE), legacy IDE-mode SATA, or a selected native SATA/AHCI controller in the [per-ID support list](https://github.com/PeronSlayer/CiukiOS/blob/main/config/hardware-support.json); the BIOS must be able to boot the system disk | 2 GB or more for a Setup installation |
 | Input | PS/2 keyboard and mouse (or USB with working BIOS legacy emulation) | |
 | CD-ROM | IDE CD-ROM drive that the BIOS can boot from (for the Setup CD) | |
 

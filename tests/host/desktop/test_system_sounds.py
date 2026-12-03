@@ -12,6 +12,9 @@ capture = _review.capture
 
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -42,7 +45,7 @@ class SystemSoundsTests(unittest.TestCase):
                             "-D_POSIX_C_SOURCE=200809L", "-Wno-macro-redefined", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                             "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/control"),
                             "-I", str(Path(temp) / "include"), "-I", str(ROOT / "src/kernel/include"), "-pthread",
-                            *ft_flags, *(str(ROOT / s) for s in sources), *libraries, "-lm", "-o", str(binary)], check=True)
+                            *CONTROL_INCLUDES, *ft_flags, *(str(ROOT / s) for s in sources), *libraries, "-lm", "-o", str(binary)], check=True)
             subprocess.run([str(binary), *map(str, args)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
 
     def test_image_sound_mapping(self):

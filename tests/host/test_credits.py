@@ -49,6 +49,14 @@ class CreditsTests(unittest.TestCase):
         self.assertEqual([r[:4] for r in self.md], self.inc)
         self.assertEqual(len({r[1] for r in self.md}), len(self.md), "duplicate component")
 
+    def test_linked_nouveau_sources_are_in_the_cd_source_closure(self):
+        inventory=pin('config/release-sources.json','vendored')
+        includes=pin('config/cd-components.json','source_tree','include')
+        for name in ('linux-nouveau-6.1.100','xf86-video-nouveau-1.0.1','libdrm-2.4.110'):
+            self.assertEqual((inventory[name]['shipped'],inventory[name]['source']),('binary','CIUKIOS.TXZ'))
+            self.assertIn(f'third_party/{name}/',includes)
+            self.assertTrue(all((ROOT/p).is_file() for p in inventory[name]['notices']))
+
     def test_audioroute_source_inventory(self):
         inventory = json.loads((ROOT / "config/release-sources.json").read_text())["vendored"]
         includes = json.loads((ROOT / "config/cd-components.json").read_text())["source_tree"]["include"]

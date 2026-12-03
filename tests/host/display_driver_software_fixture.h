@@ -4,8 +4,10 @@ bool display_accel_disabled(const char **reason)
     if (reason) *reason="software";
     return !!(g_boot.flags & CBI_F_SAFE_MODE);
 }
-const struct display_driver *display_driver_bind(const struct fb_device *fb) { (void)fb; return NULL; }
-const struct pci_func *display_driver_owner(void) { return NULL; }
+static const struct display_driver *adapter_override;
+static const struct pci_func *owner_override;
+const struct display_driver *display_driver_bind(const struct fb_device *fb) { (void)fb; return adapter_override; }
+const struct pci_func *display_driver_owner(void) { return owner_override; }
 int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const struct pci_func *p,bool recovered_2d,bool *retained)
 { (void)recovered_2d; (void)vfs; (void)d; (void)p; *retained=false; return -ENODEV; /* never bound */ }
 void display_driver_software(const char *reason) { (void)reason; }

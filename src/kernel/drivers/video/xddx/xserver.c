@@ -8,6 +8,7 @@
  * server role in server.c calls back. None of them programs the chip.
  * Functions that follow an X server routine name it. */
 #include "xddx.h"
+#include "xddx_drm.h"
 #include <string.h>
 #include "xddx_objects.h"
 #include "xddx_fb.h"
@@ -20,6 +21,14 @@
 #include "xddx_modes.h"
 #include <sys/time.h>
 #include <stdio.h>
+/* Firmware-profile fixtures do not link the optional native stream unit.
+ * The native server inventory always includes it. */
+extern void xddx_io_release(unsigned long) __attribute__((weak));
+extern void xddx_timer_release(unsigned long) __attribute__((weak));
+extern void xddx_cursors_release(unsigned long) __attribute__((weak));
+extern void xddx_randr_release(unsigned long) __attribute__((weak));
+extern void xddx_shadow_release(unsigned long) __attribute__((weak));
+extern void xddx_damage_release(unsigned long) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -59,7 +68,10 @@ void xddx_reset_server(void)
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
-    for (unsigned i = 0; i < MAXSCREENS; i++) screens[i] = NULL;
+    /* fx-kmod K2: the screen table of the ended run goes too (it named
+     * records of the port's arena), so nothing of a destroyed run survives
+     * in the kernel-resident server (xddx_references below). */
+    for (unsigned i = 0; i < MAXSCREENS; i++) { screens[i] = NULL; screenInfo.screens[i] = NULL; }
     screenInfo.numScreens = 0;
     ConfiguredMonitor = NULL;
 }
@@ -75,9 +87,10 @@ static void bytes_copy(void *d, const void *s, unsigned long n)
 struct block { struct block *next, *prev; unsigned long bytes, owner; };
 void *xddx_alloc(unsigned long bytes, int zero)
 {
-    if (!P || !bytes || bytes > 0x1000000ul) return NULL;
+    if (!P || !bytes) return NULL;
+    if (bytes > 0x1000000ul) { P->alloc_failures++; return NULL; }
     struct block *b = P->sv->alloc(P->sv->ctx, bytes + sizeof(*b));
-    if (!b) return NULL;
+    if (!b) { P->alloc_failures++; return NULL; }
     b->bytes = bytes; b->owner = P->alloc_owner; b->prev = NULL;
     b->next = P->blocks;
     if (b->next) ((struct block *)b->next)->prev = b;
@@ -95,6 +108,13 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_shadow_release) xddx_shadow_release(~0ul);
+    if (xddx_damage_release) xddx_damage_release(~0ul);
+    if (xddx_io_release) xddx_io_release(~0ul);
+    if (xddx_timer_release) xddx_timer_release(~0ul);
+    if (xddx_cursors_release) xddx_cursors_release(~0ul);
+    if (xddx_randr_release) xddx_randr_release(~0ul);
     xddx_i2c_forget(-1);
     if (P) {
         P->atoms = NULL;
@@ -127,6 +147,13 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_shadow_release) xddx_shadow_release(owner);
+    if (xddx_damage_release) xddx_damage_release(owner);
+    if (xddx_io_release) xddx_io_release(owner);
+    if (xddx_timer_release) xddx_timer_release(owner);
+    if (xddx_cursors_release) xddx_cursors_release(owner);
+    if (xddx_randr_release) xddx_randr_release(owner);
     if (P && owner && owner <= XDDX_MAX_SCREENS) {
         xddx_i2c_forget((int)owner - 1);
         xddx_properties_forget_screen((int)owner - 1);
@@ -139,7 +166,7 @@ void xddx_free_owner(unsigned long owner)
 void *xddx_malloc(size_t bytes) { return xddx_alloc((unsigned long)bytes, 0); }
 void *xddx_calloc(size_t count, size_t bytes)
 {
-    if (bytes && count > (size_t)-1 / bytes) return NULL;
+    if (bytes && count > (size_t)-1 / bytes) { if (P) P->alloc_failures++; return NULL; }
     return xddx_alloc((unsigned long)(count * bytes), 1);
 }
 void *xddx_realloc_c(void *old, size_t bytes) { return xddx_realloc(old, (unsigned long)bytes); }
@@ -929,9 +956,112 @@ Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
  * server process, like the static indexes drivers and vgaHW cache from it
  * (vgaHWPrivateIndex, xf86CrtcConfigPrivateIndex). Here that is the life of
  * the combined port object: a destroyed and re-probed port keeps those
- * statics, so the counter is never reset. Eight slots (xf86AllocateScreen). */
-static int scrn_private_count;
-int xf86AllocateScrnInfoPrivateIndex(void) { return scrn_private_count < 8 ? scrn_private_count++ : -1; }
+ * statics, so a slot is never reset while its allocator is loaded. Eight
+ * slots (xf86AllocateScreen). */
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 3, KM10.9): the
+ * server is now kernel resident and shared, and a port in a display module
+ * is unloaded and loaded again with fresh statics. A reloaded driver that
+ * allocates its own index (xf86-video-mga, -nv, -s3virge, -sis call
+ * xf86AllocateScrnInfoPrivateIndex in their PreInit) would take a new slot
+ * at every load and exhaust the eight after a few reloads, while the
+ * server's own modules (vgaHW's vgaHWPrivateIndex, crtc.c's
+ * xf86CrtcConfigPrivateIndex) keep theirs for the life of the kernel. Each
+ * slot therefore records who allocated it (the caller's return address:
+ * kernel text for the server's modules, module text for a port), and the
+ * module release gives back the slots allocated from the module's text
+ * (xddx_forget). A number only: it is never dereferenced. Xorg's count
+ * lives and dies with the server process (common/xf86Helper.c
+ * xf86ScrnInfoPrivateCount, xorg-server 1.7.7); a module's load is that
+ * process for its port. */
+#define XDDX_SCRN_PRIVATES 8
+static unsigned long scrn_private_site[XDDX_SCRN_PRIVATES];
+__attribute__((noinline)) int xf86AllocateScrnInfoPrivateIndex(void)
+{
+    unsigned long site = (unsigned long)__builtin_return_address(0);
+    for (int i = 0; i < XDDX_SCRN_PRIVATES; i++)
+        if (!scrn_private_site[i]) { scrn_private_site[i] = site ? site : 1; return i; }
+    return -1;
+}
+/* The module release (KM10.5 step 11): the ScrnInfo private slots a port in
+ * [lo, hi) allocated are free again. Only with no server run open. */
+void xddx_forget(uint32_t lo, uint32_t hi)
+{
+    if (xddx_current) return;
+    for (int i = 0; i < XDDX_SCRN_PRIVATES; i++)
+        if ((uint32_t)scrn_private_site[i] >= lo && (uint32_t)scrn_private_site[i] < hi) scrn_private_site[i] = 0;
+}
+/* fx-kmod K2 (KM10.7 rule 2, section 12 last bullet; directive K2: one X
+ * server in the kernel, exported to the modules' ports). What the server
+ * keeps of the port that runs it, audited over every file-scope object of
+ * the server sources:
+ *   xddx_current        the run: its record (the port's allocator gave it),
+ *                       the port's descriptor and hooks, its services table,
+ *                       its option list, the wait in progress and a latched
+ *                       fault label (a literal of the port or the server);
+ *   xf86Screens[],      ScrnInfoRec/ScreenRec of the run, holding the
+ *   screenInfo.screens  driver's entry points and private records;
+ *   ConfiguredMonitor   the run's DDC record;
+ *   the I2C bus list, the DIX privates registry (key addresses are driver
+ *   statics), the callback manager, atoms, properties, pixmaps, extensions:
+ *                       all inside the run and released by xddx_destroy
+ *                       (xddx_i2c_forget, xddx_objects_reset ->
+ *                       dixResetPrivates and InitCallbackManager,
+ *                       xddx_free_all, xddx_reset_server).
+ * After a successful xddx_destroy none of these is set, so the scanner's
+ * rule is simple: a server run that is still open and belongs to the module
+ * (any of its pointers in [lo, hi)) is retained, once per pointer, and so is
+ * a table entry left non-NULL. A port's stop that only leaves the VT
+ * (xddx_leave) keeps its run for the next start: the module's exit must
+ * destroy it (<family>_port_destroy) before the scan can pass, as an X
+ * server unloads a driver module only after its screens are closed
+ * (hw/xfree86/loader/loadmod.c UnloadModule, xorg-server 1.7.7). Only
+ * addresses are compared: no record of the module is read. */
+static unsigned xddx_in(const void *p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(unsigned long)p;   /* kernel addresses are 32 bit (sync.h ksync_addr_in) */
+    return p && a >= lo && a < hi;
+}
+unsigned xddx_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    const struct xddx *p = xddx_current;
+    if (p) {
+        n += xddx_in(p, lo, hi) + xddx_in(p->driver, lo, hi) + xddx_in(p->sv, lo, hi) + xddx_in(p->options, lo, hi);
+        n += xddx_in(p->poll, lo, hi) + xddx_in(p->fault, lo, hi) + xddx_in(p->blocks, lo, hi);
+        /* Services may be kernel-owned while their DRM provider/context is
+         * in a family module. Inspect the independent retained roots too. */
+        if (p->sv && !xddx_in(p->sv, lo, hi))
+            n += xddx_in(p->sv->drm, lo, hi) + xddx_in(p->sv->drm_ctx, lo, hi);
+    }
+    for (unsigned i = 0; i < MAXSCREENS; i++)
+        n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);
+    /* Exported mutable data a driver may store into (kmod_exports.py
+     * LIBRARY_REVIEWED_DATA "xserver"): the monitor record and the input
+     * pointer handle. */
+    n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
+    return n;
+}
+/* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,
+ * with the module still loaded. Several ports keep their run open across
+ * stops (their stop is LeaveVT, xddx_leave, and the next start EnterVT), so
+ * after the hand-back the run of a port in the unbinding module would still
+ * name the module and the unload's dry-run scan would refuse it for ever:
+ * the module's exit runs only after that scan. The display class therefore
+ * destroys a run whose port descriptor lies in the module's read-only run
+ * [lo, hi), as an X server closes every screen before it unloads a driver
+ * module (hw/xfree86/loader/loadmod.c UnloadModule, xorg-server 1.7.7). The
+ * port has left the VT and the display is on its firmware mode, so the
+ * driver's CloseScreen finds vtSema clear and restores nothing (the X.Org
+ * CloseScreen convention). 0 (also with no run, or another port's run), or
+ * xddx_destroy's error with the run kept (the binding then stays
+ * QUARANTINED). The module's own pointer to the run is never used again: no
+ * start follows the binding's end, and a reload has fresh statics. */
+int xddx_unbind(uint32_t lo, uint32_t hi)
+{
+    struct xddx *p = xddx_current;
+    if (!p || !xddx_in(p->driver, lo, hi)) return 0;
+    return xddx_destroy(p);
+}
 /* Entity privates (common/xf86Bus.c): indexes are handed out in order and
  * kept across server generations of one server lifetime, as
  * xf86EntityPrivateCount is; a destroyed port is a new X server process
@@ -1401,7 +1531,9 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
  * loader; the built-in server modules' entry points a driver asks for are. */
 Bool xf86LoaderCheckSymbol(const char *name)
 {
-    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs"};
+    if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
+    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
+        "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }
@@ -1525,7 +1657,6 @@ void SwapShorts(short *list, unsigned long count) /* dix/swaprep.c */
     while (count--) { swaps(list, n); list++; }
 }
 void RRSendConfigNotify(ScreenPtr pScreen) {}
-void DamageDamageRegion(DrawablePtr pDrawable, RegionPtr pRegion) {}
 int FreeCursor(pointer value, XID cid) /* dix/cursor.c: the record is the server role's */
 {
     CursorPtr c = value;
@@ -1640,7 +1771,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
 {
 #ifdef ARGB_CURSOR
     xf86CursorInfoPtr info = s->cursor;
-    if (!info->UseHWCursorARGB || !info->LoadCursorARGB) return -2;
+    if (!info->LoadCursorARGB) return -2;
     struct cursor_record *r = cursor_record(s);
     if (!r) return -1;
     r->bits.width = (unsigned short)width;
@@ -1649,7 +1780,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
     r->bits.yhot = (unsigned short)hot_y;
     r->bits.argb = (CARD32 *)argb;
     int e = 0;
-    if (!info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
+    if (info->UseHWCursorARGB && !info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
     else {
         if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
         info->LoadCursorARGB(s->scrn, &r->cursor);
@@ -1725,9 +1856,14 @@ int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors)
 Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
-    if (!s) return FALSE;
-    /* xf86XVScreenInit copies what the driver passes (here the address of a
-     * local variable); only the count is kept. */
+    if (!s || num < 0 || num > 64 || (num && !Adaptors)) return FALSE;
+    XF86VideoAdaptorPtr *copy = num ? xcalloc(num, sizeof(*copy)) : NULL;
+    if (num && !copy) return FALSE;
+    for (int i = 0; i < num; i++) {
+        if (!Adaptors[i]) { xfree(copy); return FALSE; }
+        copy[i] = Adaptors[i];
+    }
+    xfree(s->adaptors); s->adaptors = copy;
     s->adaptor_count = num;
     return TRUE;
 }
@@ -1744,7 +1880,22 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
     for (; h > 0; h--, s += srcPitch, d += dstPitch) bytes_copy(d, s, (unsigned long)w * 2);
 }
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
-                             int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
+                             int srcPitchy, int srcPitchuv, int dstPitch, int h, int w)
+{
+    /* xf86xv.c 1.7.7: little-endian Y0 U Y1 V, chroma shared by two
+     * consecutive rows. Byte stores also admit unaligned native buffers. */
+    const uint8_t *y = srcy, *u = srcu, *v = srcv; uint8_t *out = dst;
+    if (!y || !u || !v || !out || w < 0 || h < 0 || (w & 1) ||
+        srcPitchy < w || srcPitchuv < w / 2 || (int64_t)dstPitch < (int64_t)w * 2) return;
+    for (int row = 0; row < h; row++) {
+        for (int x = 0; x < w; x += 2) {
+            out[x * 2] = y[x]; out[x * 2 + 1] = u[x / 2];
+            out[x * 2 + 2] = y[x + 1]; out[x * 2 + 3] = v[x / 2];
+        }
+        y += srcPitchy; out += dstPitch;
+        if (row & 1) { u += srcPitchuv; v += srcPitchuv; }
+    }
+}
 
 /* ---- Native VBE: DDC only. VBEInit/VBEExtendedInit/vbeDoEDID/vbeFree are
  * the pinned vbe.c view (native_vbe.c) over the int10 broker in
@@ -1942,30 +2093,14 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
     pointer options, const XF86ModReqInfo *req, int *major, int *minor)
 {
     if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
+    if (!xf86NameCmp(name, "dri") && xddx_drm_available()) return (pointer)1;
     if (major) *major = 1; if (minor) *minor = 0; return NULL;
 }
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
 /* EXA registration, sync markers and pixmap offsets: exa.c; the linear
  * offscreen manager: fbman.c (fx-ddxchrome, shared since fx-xddxinteg). */
-Bool shadowSetup(ScreenPtr screen) { return FALSE; }
-Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update, ShadowWindowProc window, int rotate, void *closure)
-{ return FALSE; }
-void shadowRemove(ScreenPtr screen, PixmapPtr pixmap) {}
-/* No shadow registration can succeed in this native profile. A caller that
- * asks for its optional update entry sees absence, never a successful no-op. */
-ShadowUpdateProc shadowUpdatePackedWeak(void) { return NULL; }
-
-/* File-backed Linux mappings have no provider in the native server. Keep
- * these names private, including errno, so hosted sanitizer/libc mmap is
- * never interposed by a test binary linking the shared server. */
-int *xddx_errno_address(void) { static int error; return &error; }
-void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
-{ *xddx_errno_address()=38; return (void *)-1; }
-int xddx_munmap(void *address, size_t bytes)
-{ *xddx_errno_address()=38; return -1; }
-/* damage.c 1.7.7 DamageRegion; reached only through a shadow buffer, which
- * shadowSetup above never creates. */
-RegionPtr DamageRegion(DamagePtr pDamage) { return &pDamage->damage; }
+int *xddx_errno_location(void);
+/* Native DRM mappings: drm.c. Hosted libc mappings are never interposed. */
 Bool xf86IsPc98(void) { return FALSE; }
 void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
 void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),

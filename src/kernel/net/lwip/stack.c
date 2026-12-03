@@ -608,13 +608,18 @@ int net_stack_init(void)
     if (started) return 0;
     if (attempted) return -ENOMEM;
     attempted = true;
+#ifdef LWIP_HOST
+    if (lwip_buffers_reserve() || socket_buffers_reserve()) return -ENOMEM;
+#endif
+    if (!cu_boot_ready() || !cu_socket_boot_ready()) return -ENOMEM;
 #ifndef LWIP_HOST
     extern char __net_start[], __net_end[];
     unsigned pages = (unsigned)(__net_end - __net_start) / PAGE_SIZE;
     /* Static pages are already resident in the image. Keep emergency pages,
      * and reserve the remaining full 4 MiB before starting any network task. */
     struct mm_ledger memory; ledger_snapshot(&memory);
-    if (pages > 1024 || memory.zone[ZONE_NORMAL].free < memory.high + 1024 - pages)
+    unsigned resident=pages+cu_boot_pages()+cu_socket_boot_pages();
+    if (resident > 1024 || memory.zone[ZONE_NORMAL].free < memory.high + 1024 - resident)
         return -ENOMEM;
     ledger_move(V2P(__net_start), pages, MM_KERNEL_IMAGE, MM_NET);
     /* commit_capacity accounts resident owner pages against the promise.
@@ -624,6 +629,8 @@ int net_stack_init(void)
         ledger_move(V2P(__net_start), pages, MM_NET, MM_KERNEL_IMAGE);
         return -ENOMEM;
     }
+    cu_boot_account();
+    cu_socket_boot_account();
     struct clock_seed rtc; file_clock_snapshot(&rtc);
     net_stack_entropy((uint64_t)rtc.utc ^ g_ticks);
     if (g_cpu_tsc) net_stack_entropy(read_tsc_serialized());

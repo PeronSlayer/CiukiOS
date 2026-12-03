@@ -15,6 +15,10 @@
 #define DOS_FILE_WRITE_BUDGET_US 30000000u
 #define DOS_FILE_WRITE_LIMIT_US 600000000u
 #define DOS_FILE_FCBS 32u
+/* fx-dosclose: a retired close reports a write error with INT 24h, Fail and
+ * Abort allowed (no Retry), or without it (6Ch BX bit 13, no critical error). */
+#define DOS_FILE_CLOSE_CRITICAL 1u
+#define DOS_FILE_CLOSE_NOCRIT 2u
 struct dos_file_far { uint16_t off, seg; };
 struct dos_file_frame {
     uint16_t ax,bx,cx,dx,ds,es,si,di,bp,flags,cs,ip,ss,sp;
@@ -109,6 +113,10 @@ struct dos_file {
     uint32_t id,generation; bool bound,a20,dead,trace_enabled,critical,pending_commit,request_inflight;
     uint8_t drive,active_drive; uint16_t selected,owning,aborted_psp;
     uint16_t retry_pause,retry_count;
+    /* fx-dosclose: this request's close already retired its handle and
+     * reports a write error that Retry cannot change (DOS_FILE_CLOSE_*);
+     * critical_flags are the AH flags of the pending INT 24h. */
+    uint8_t close_report,critical_flags;
     int cleanup_status; /* first cleanup error, retained even after PSP release */
     uint64_t sequence,request_sequence,deadline,token,request_wall,request_monitor;
     enum dos_file_origin origin; uint8_t vector,request_indos;

@@ -99,6 +99,7 @@ extern const struct nlc_port_ops nlc_8139cp_port,nlc_natsemi_port,nlc_epic100_po
 extern const struct nlc_port_ops nlc_velocity_port,nlc_b44_port;
 extern const struct nlc_port_ops nlc_skge_port;
 extern const struct nlc_port_ops nlc_sky2_port,nlc_3c509_port,nlc_3c515_port,nlc_ne_isa_port;
+extern const struct nlc_port_ops nlc_pcnet_cs_port,nlc_3c589_cs_port;   /* fx-cardbus round 2 */
 struct netif *nlc_native_endpoint(struct nlc_linux *);
 int nlc_native_rx_copy(struct nlc_linux *,struct net_device *,u8 *);
 unsigned nlc_r8169_identify(u32);

@@ -12,11 +12,37 @@ uint8_t floppy_bios_status(int e)
 }
 void vfdc_init(struct vfdc *f, const struct vfdc_ops *ops)
 { memset(f,0,sizeof(*f)); f->ops=*ops; f->dor=0x0c; }
-static void vfdc_signal(struct vfdc *f) { if ((f->dor&0x0c)==0x0c && f->ops.irq) f->ops.irq(f->ops.ctx); }
+/* fx-dukeirq r2: INT is a level output, not a pulse (82077AA data sheet,
+ * order 290166-007). It rises on entering the result phase of a read,
+ * write, format or READ ID command, at the end of SEEK/RECALIBRATE and once
+ * after a reset with polling enabled (5.2.4, p. 31; 5.2.7, p. 32). It falls
+ * when SENSE INTERRUPT STATUS executes ("resets the interrupt signal",
+ * p. 31; after a reset "the INT pin is only active until the first SENSE
+ * INTERRUPT STATUS command is executed", p. 41), when the first result byte
+ * of a result phase that raised it is read (NEC uPD765 data sheet, Dec 1978,
+ * PDF p. 11: "When the first byte of data is read during the Result Phase,
+ * the Interrupt is automatically reset"), and on entering reset (INT
+ * PENDING "low after reset", p. 8). In PC-AT mode DMAGATE low tristates
+ * INT (DOR, p. 9), so the pin seen by IRQ 6 is interrupt && DMAGATE. */
+static bool vfdc_pin(const struct vfdc *f) { return f->interrupt && (f->dor&8); }
+static void vfdc_drive(struct vfdc *f, bool was)
+{
+    bool now=vfdc_pin(f);
+    if (now!=was && f->ops.irq) f->ops.irq(f->ops.ctx,now);
+}
+static void vfdc_interrupt(struct vfdc *f, bool high)
+{
+    bool was=vfdc_pin(f);
+    f->interrupt=high;
+    if (!high) f->result_irq=false;
+    vfdc_drive(f,was);
+}
+static void vfdc_signal(struct vfdc *f) { if (f->dor&4) vfdc_interrupt(f,true); }
 static void vfdc_reply(struct vfdc *f, const uint8_t *p, unsigned n, bool irq)
 {
     memcpy(f->result,p,n); f->position=0; f->results=n; f->length=f->needed=0;
-    f->executing=false; if (irq) vfdc_signal(f);
+    f->executing=false; f->result_irq=false;
+    if (irq) { vfdc_signal(f); f->result_irq=f->interrupt; }
 }
 static void vfdc_sense(struct vfdc *f, uint8_t st0, uint8_t cyl)
 {
@@ -39,6 +65,7 @@ static void vfdc_execute(struct vfdc *f)
     case 3: case 0x12: case 0x13: f->length=f->needed=0; f->executing=false; return;
     case 0x10: { uint8_t version=0x90; vfdc_reply(f,&version,1,false); return; }
     case 8:
+        vfdc_interrupt(f,false); /* SENSE INTERRUPT STATUS resets INT */
         if (!f->senses) { uint8_t invalid=0x80; vfdc_reply(f,&invalid,1,false); return; }
         vfdc_reply(f,f->sense,2,false); f->senses-=2; memmove(f->sense,f->sense+2,f->senses); return;
     case 4:
@@ -131,9 +158,13 @@ uint8_t vfdc_io(struct vfdc *f, unsigned reg, bool write, uint8_t value)
 {
     if (reg==2) {
         if (!write) return f->dor;
-        uint8_t old=f->dor; f->dor=value;
-        if (!(value&4)) { f->length=f->needed=f->results=f->position=f->senses=0; f->executing=false; }
-        else if (!(old&4)) {
+        uint8_t old=f->dor; bool was=vfdc_pin(f); f->dor=value;
+        if (!(value&4)) {
+            f->length=f->needed=f->results=f->position=f->senses=0; f->executing=false;
+            f->interrupt=f->result_irq=false; /* reset: INT PENDING low */
+        }
+        vfdc_drive(f,was); /* reset or a DMAGATE change moves the pin */
+        if ((value&4) && !(old&4)) { /* reset exit: one polling interrupt */
             for (unsigned i=0;i<4;i++) { f->sense[i*2]=0xc0|i; f->sense[i*2+1]=0; }
             f->senses=8; f->cylinder[0]=f->cylinder[1]=0; vfdc_signal(f);
         }
@@ -157,6 +188,7 @@ uint8_t vfdc_io(struct vfdc *f, unsigned reg, bool write, uint8_t value)
     if (reg!=5 || !(f->dor&4)) return 0xff;
     if (!write) {
         if (!f->results) return 0xff;
+        if (!f->position && f->result_irq) vfdc_interrupt(f,false); /* first result byte */
         uint8_t b=f->result[f->position++]; if (f->position==f->results) f->results=f->position=0;
         return b;
     }

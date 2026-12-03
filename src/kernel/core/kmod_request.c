@@ -27,6 +27,7 @@
 #include <ciuki/system_settings.h>
 #include <ciuki/kmod.h>
 #include <ciuki/kmod_request.h>
+#include <ciuki/devices.h>
 
 /* SYSTEM edits a small file in place under one handle (fs/sysvc.h
  * sysvc_system_edit, the machine-settings writer of call 99). Declared here
@@ -230,12 +231,31 @@ static void run(void *arg)
     completions++;
     complete_log(r, "done");
 }
+/* The device of a Disable or a driver override, on any bus (fx-kmod K2,
+ * directive "Disable/driver override for every bus as Windows 98 does"):
+ * a PCI function (0x1bbdf) is a bindable device, as in K1; the loader's
+ * accelerator record (CIUKI_DEVICE_ACCELERATOR_ID) stands for every display
+ * binding (KM10.2, "a policy that excludes a class or device"); any other
+ * device Device Manager lists and the hardware profile governs
+ * (devices_control_target: legacy ports, USB devices, the SB16, ATAPI units)
+ * is persisted and its built-in driver applies the setting at the next start
+ * (the request completes with reason not_bound: Device Manager asks for a
+ * restart, RK wrkc24_3.htm), including boot-critical devices after the
+ * Windows 98 warning. -ENODEV: no listed device has the id. */
 static int device_lookup(uint32_t id, struct kmod_device *dev)
 {
+    memset(dev, 0, sizeof(*dev));
     extern int ndis_installed_isa_kmod_device(uint32_t,struct kmod_device *) __attribute__((weak));
     if((id&0xffff0000u)==CIUKI_ISA_DEVICE_BASE)
         return ndis_installed_isa_kmod_device?ndis_installed_isa_kmod_device(id,dev):-ENODEV;
-    if ((id & 0xffff0000u) != 0x10000u) return -ENODEV;   /* the Device Manager id of a PCI function */
+    if ((id & 0xffff0000u) != 0x10000u) {                 /* not the Device Manager id of a PCI function */
+        unsigned bus = 0;
+        int e = devices_control_target(id, &bus);
+        if (e) return e;
+        if (id == CIUKI_DEVICE_ACCELERATOR_ID) { dev->kind = KMOD_DEVICE_CLASS; dev->bus = CKM_DISPLAY; }
+        else { dev->kind = KMOD_DEVICE_OTHER; dev->bus = (uint8_t)bus; }
+        return 0;
+    }
     unsigned bus = (id >> 8) & 255, d = (id >> 3) & 31, fn = id & 7;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *f = pci_get(i);

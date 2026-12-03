@@ -37,6 +37,7 @@ static const struct cp_topic cp_topics[] = {
     {CP_MOUSE,N_("Buttons, motion and pointers.")},
     {CP_KEYBOARD,N_("Layouts, repeat speed and caret.")},
     {CP_JOYSTICK,N_("Test and calibrate controllers.")},
+    {CP_PCCARD,N_("Sockets, cards and safe removal.")},
     {CP_ACCESS,N_("Tools for seeing, hearing and input.")},
     {CP_DATETIME,N_("Clock, time zone and synchronization.")},
     {CP_REGIONAL,N_("Language and regional formats.")},

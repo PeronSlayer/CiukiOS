@@ -213,6 +213,28 @@ Windows 98 programs float their control bars in `WS_EX_TOOLWINDOW` mini-frames o
   window. The main ui receives `DU_EV_ACTIVATE` with `id` (index 0 Close, 1 window refused or lost, 2 caption
   double-click) and `DU_EV_CHANGE` after a move (`du_tool_place`). `du_tool_close` closes it without a notification.
 
+## fx-extractprogress round 2: a detached window and its promoted dialogs
+
+Explorer runs a long file operation (SHFileOperation, the Compressed Folders extraction) under a progress window of its
+own: closing the folder window never hides or blocks it (IProgressDialog,
+<https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nn-shlobj_core-iprogressdialog>). Files is one process
+with one main window per desktop channel, and the desktop drops the whole connection when that window closes, so a
+program that must outlive its window asks for the same effect with `DU_WINDOW_DETACHED` (wire flag
+`DESK_NATIVE_DETACHED` = 8 of `DESK_SET_WINDOW_FLAGS`, valid with the band flags):
+
+- the window is neither drawn, hit, focused nor listed (task button, Alt+Tab, `desk_next_window`);
+- each first-level dialog it owns (owner = the window itself, not a pop-up) is *promoted*: a top-level window with its
+  own task button; a dialog opened later is promoted at creation; a dialog owned by a promoted one shares its task;
+  `owner_root` stops at a promoted window, its task button brings it forward, its Close box is the dialog's Cancel;
+- clearing the flag restores the window and takes the activation back; a dialog cannot detach itself;
+- the program closes the window (`DESK_CLOSE`, the connection ends) when the operation has ended or been cancelled.
+
+Files uses it in `files_close_request` for copy, move, delete, recycle and Extract All (not for the Properties size
+count, which keeps the question): the progress dialog is shown at once, Cancel stops the operation cleanly, and the
+program closes by itself afterwards. A toolkit that cannot set the flag keeps the question "Cancel the current
+operation and close Files?". Host test: `tests/host/desktop/owned_dialogs_test.c` `test_detached`, and the Files side in
+`files_extract_test.c` and `files_transfer_test.c`.
+
 ## Limits
 
 - Setup keeps its full-screen design (no desktop).

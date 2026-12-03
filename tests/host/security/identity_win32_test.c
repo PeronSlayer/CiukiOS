@@ -268,23 +268,27 @@ int main(void)
     startup("USERPROFILE=C:\\Windows\\Profiles\\u00000003\0TEMP=C:\\Windows\\Profiles\\u00000003\\X\0\0", 0, block);
     CHECK(!strcmp(block, "USERPROFILE=C:\\Windows\\Profiles\\u00000003|TEMP=C:\\Windows\\Profiles\\u00000003\\X|"
                          "TMP=C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp"));
-    /* fx-layout L5: a native-layout session with only USERPROFILE gets the
-     * private Temp and every Windows-facing name of the contract table. */
+    /* fx-layout L5: a native-layout session with only USERPROFILE gets every
+     * Windows-facing name of the contract table. fx-instexit round 2 (lead
+     * decision 1, 2026-11-27): its TMP and TEMP are Windows 98's
+     * C:\WINDOWS\TEMP (Resource Kit chapter 5), the name at which the kernel's
+     * session view shows the user's private Temp. */
     startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0\0",0,block);
-    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|"
+    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TMP=C:\\WINDOWS\\TEMP|TEMP=C:\\WINDOWS\\TEMP|"
         "windir=C:\\WINDOWS|SystemRoot=C:\\WINDOWS|winbootdir=C:\\WINDOWS|COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM|"
         "ProgramFiles=C:\\Program Files|CommonProgramFiles=C:\\Program Files\\Common Files|HOMEDRIVE=C:|"
         "HOMEPATH=\\CiukiOS\\Users\\CiukiUser|APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming|"
         "LOCALAPPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local|ALLUSERSPROFILE=C:\\CiukiOS\\Shared"));
     /* The kernel launch's own values (spawn.c credential_environment) and a
-     * Win32 parent's block win; nothing is emitted twice. */
+     * Win32 parent's block win; nothing is emitted twice. The launch's
+     * TEMP/TMP name the private Temp: Win32 reads them as C:\WINDOWS\TEMP. */
     startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0TEMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0"
             "TMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0APPDATA=/CiukiOS/Users/CiukiUser/AppData/Roaming\0"
             "LOCALAPPDATA=/CiukiOS/Users/CiukiUser/AppData/Local\0ALLUSERSPROFILE=/CiukiOS/Shared\0HOMEDRIVE=C:\0"
             "HOMEPATH=/CiukiOS/Users/CiukiUser\0windir=C:\\WINDOWS\0SystemRoot=C:\\WINDOWS\0winbootdir=C:\\WINDOWS\0"
             "COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM\0\0",0,block);
-    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|"
-        "TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming|"
+    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TEMP=C:\\WINDOWS\\TEMP|"
+        "TMP=C:\\WINDOWS\\TEMP|APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming|"
         "LOCALAPPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local|ALLUSERSPROFILE=C:\\CiukiOS\\Shared|HOMEDRIVE=C:|"
         "HOMEPATH=\\CiukiOS\\Users\\CiukiUser|windir=C:\\WINDOWS|SystemRoot=C:\\WINDOWS|winbootdir=C:\\WINDOWS|"
         "COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM|ProgramFiles=C:\\Program Files|CommonProgramFiles=C:\\Program Files\\Common Files"));

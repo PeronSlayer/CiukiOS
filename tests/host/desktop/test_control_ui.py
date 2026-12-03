@@ -26,6 +26,12 @@ DEST = ROOT / 'build/codex/fx-cpui'
 # round 6 (caption band = border + iCaptionHeight + 1, so window content sits 1 px lower and owned dialogs 3 px; best row offset of
 # 1-3 px measured on all 1124, samples of every diff group viewed, nothing clipped; their file pickers also show C:\) and 10 Ciuki Blue sound/
 # pattern picker frames for fx-uismall's Look in text (C:\ for /). The other 1114 frames are unchanged.
+# fx-integfix10 (2026-11-28): 100 frames re-pinned and 52 added after merges that did not re-pin this suite, each diff
+# group compared pixel by pixel with a render of 9b8ce3a38 (the pins' revision, which reproduces all 2272 pins):
+# fx-netgaps round 1 (Internet Options General: "Temporary Internet Files" label and Cache Settings...; Connections:
+# PAC URL, auto-dial, Work Offline; 64 dialog frames over that page differ only in pixels the bare page changed;
+# 4 new Cache Settings dialog frames), fx-vcache (File System Properties as Windows 98's Hard Disk, Removable Disk and
+# Troubleshooting tabs: 24 frames changed, 48 tab frames added) and fx-cdfit (SoundFont filter *.sf2;*.sf3, 4 frames).
 FIXTURES = ('control_l10n', 'control_dialogs_l10n', 'printers_review')
 
 

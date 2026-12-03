@@ -35,7 +35,7 @@ class IntelLegacyTests(unittest.TestCase):
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=all',
                 '-I',str(ROOT/'src/kernel/include'),*(str(ROOT/s) for s in sources),
                 str(ROOT/'tests/host/display_driver_stubs.c'), '-o',str(binary)],check=True)
-            cases=['core','nomination','production','no-cursor','safe','disabled','map-refusal',
+            cases=['module','core','nomination','production','no-cursor','safe','disabled','map-refusal',
                    'claim-refusal','pitch-refusal','offset-refusal','decode-refusal','owner-refusal',
                    'ram-refusal','cursor-busy-refusal','probe-timeout','comparison','timeout','frozen',
                    'cancel','dead','submitted','cursor-fault','slow','legacy-marker','own-marker',

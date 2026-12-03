@@ -469,6 +469,10 @@ static void test_read_interruption(void)
     CHECK(d->position == 4 && d->cursor == 0);
     memset(&record, 0xa5, sizeof(record));
     CHECK(!ua_write(client->memory, USER2, &record, sizeof(record)));
+    /* fx-vcache: earlier namespace metadata (mkdir /Full, renames) completes on
+     * cache acceptance and is written behind; drain it to the disk before the
+     * cold-cache invalidation, which discards dirty blocks as a media change. */
+    CHECK(!cache_barrier(&cache, &disk[0].dev) && !cache_dirty_bytes(&cache, &disk[0].dev));
     cache_invalidate(&cache, &disk[0].dev, false);
     saved_read = disk[0].dev.read; disk[0].dev.read = interrupt_read;
     interrupted_reads = 0;
@@ -759,22 +763,33 @@ static void test_write_failures(const char *path)
             CHECK(io(fd,"new",3,true,true,0)==3);
             CHECK(locked_sync(file_fd(client,fd))==-EIO && locked_sync(file_fd(client,fd))==-EIO);
             CHECK(file_fd(client,fd)->position==3 && volumes[0].readonly);
+            /* fx-vcache: close retires the descriptor without a flush but
+             * reports the known lazy-write error to the native caller once. */
+            CHECK(file_close(client,fd)==-EIO && file_close(client,fd)==-EBADF);
         } else if (which==1) {
             disk[0].fail_write=volumes[0].fsinfo;
             CHECK(io(fd,"new",3,true,true,volumes[0].spc*512)==3); /* allocation/owning entry committed */
             /* fx-acc26 round 3: the FSInfo hint is written by the completion
              * sync of the write-behind batch, which reports the fault. */
             CHECK(locked_sync(file_fd(client,fd))==-EIO && volumes[0].readonly && locked_sync(file_fd(client,fd))==-EIO);
+            CHECK(file_close(client,fd)==-EIO && file_close(client,fd)==-EBADF);   /* fx-vcache, as above */
         } else {
             CHECK(!remove_path_native("/fault.bin",false)); disk[0].fail_flush=true;
-            CHECK(file_close(client,fd)==-EIO && file_close(client,fd)==-EBADF);
+            /* fx-vcache (docs/design/fat-metadata-write-behind.md, "Ordinary
+             * native/Win32 close"): the orphan's last close publishes its
+             * release without forcing a volume sync and removes the fd exactly
+             * once; the delayed flush error is retained after the handle is
+             * gone and surfaces, sticky, at the next explicit drain. */
+            CHECK(file_close(client,fd)==0 && file_close(client,fd)==-EBADF);
+            CHECK(cache_barrier(&cache,&disk[0].dev)==-FS_EIO && cache_barrier(&cache,&disk[0].dev)==-FS_EIO);
+            struct cache_completion state; CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.error==-FS_EIO);
         }
         all_closed(); stop_collect(client);
         vfs_destroy(&vfs); cache_destroy(&cache); fake_reset(&disk[0]); fake_close(&disk[0]);
         CHECK(!pages_used && heap_blocks==1);
     }
-    puts("files write faults: precommit flush EIO at the completion sync, postcommit positive count, sticky fsync error, teardown ledger PASS");
-    if (fat_native_ready && fat_native_ready()) puts("files close fault: orphan release EIO removes fd exactly once PASS");
+    puts("files write faults: precommit flush EIO at the completion sync, postcommit positive count, sticky fsync error, close reports the lazy-write error once, teardown ledger PASS");
+    if (fat_native_ready && fat_native_ready()) puts("files close fault: orphan release removes fd exactly once without a forced sync; the delayed EIO is retained for the next explicit drain PASS");
 }
 
 static void sleep_interrupt(void) { if (g_ticks==1010) client_thread->interrupted=true; }
@@ -2202,6 +2217,10 @@ static void test_file_info(void)
         if (label_error || strcmp(label.label,"DATA DISK") || label.flags) fprintf(stderr,"label drive=%u error=%d text=%.12s flags=%u source=%.12s\n",label.drive,label_error,label.label,label.flags,volumes[i].volume_label);
         CHECK(!label_error && !strcmp(label.label,"DATA DISK") && !label.flags);
         CHECK(!strcmp(volumes[i].volume_label, "DATA DISK"));
+        /* fx-vcache: a label change is ordinary metadata written behind
+         * (docs/design/fat-metadata-write-behind.md); drain before reading the
+         * media itself. */
+        CHECK(!cache_barrier(&cache, &disk[i].dev) && !cache_dirty_bytes(&cache, &disk[i].dev));
         uint8_t boot[512]; CHECK(disk[i].dev.read(&disk[i].dev, 0, 1, boot) == 0);
         CHECK(!memcmp(boot + (volumes[i].type == 32 ? 71 : 43), "DATA DISK  ", 11));
         if (volumes[i].type==32 && volumes[i].backup && volumes[i].backup<volumes[i].reserved) {
@@ -2216,6 +2235,7 @@ static void test_file_info(void)
         vfs_unlock(&vfs);
         CHECK(found);
         CHECK(!media_label_locked_apply(&vfs, &label, "           ") && !label.label[0]);
+        CHECK(!cache_barrier(&cache, &disk[i].dev) && !cache_dirty_bytes(&cache, &disk[i].dev));
         CHECK(!disk[i].dev.read(&disk[i].dev, 0, 1, boot) && !memcmp(boot + (volumes[i].type == 32 ? 71 : 43), "NO NAME    ", 11));
         volumes[i].readonly = true;
         CHECK(media_label_locked_apply(&vfs, &label, "NOPE       ") == -EROFS);

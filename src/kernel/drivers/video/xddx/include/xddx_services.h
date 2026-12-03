@@ -37,6 +37,12 @@ struct xddx_agp_info {
  * already owns; the port never creates a hardware owner of its own. */
 struct xddx_services {
     void *ctx;
+    /* Optional native read-only files. Close relinquishes the opaque handle
+     * even when it reports failure. Read returns bytes or negative errno,
+     * never more than requested; no callback may retain the buffer. */
+    int (*file_open)(void *, const char *path, void **handle);
+    long (*file_read)(void *, void *handle, void *buffer, size_t bytes);
+    int (*file_close)(void *, void *handle);
     /* Drivers may dereference the returned pointers directly (image transfer
      * areas, cursor images); each driver port documents which parts. All
      * other register access goes through reg_read/reg_write with the offset
@@ -162,5 +168,10 @@ struct xddx_services {
      * The existing kernel display/DRM owner supplies this, never a new GTT
      * publisher. Must keep leases valid for the driver's saved-state restore. */
     int (*gpu_quiesce)(void *);
+    /* Optional KMS DDX transport, serialized by the existing display owner.
+     * Files and BO mappings are provider-owned opaque leases. Every failure
+     * is negative errno; unmap/close failures retain the lease for retry. */
+    const struct xddx_drm_ops *drm;
+    void *drm_ctx;
 };
 #endif

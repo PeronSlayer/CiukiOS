@@ -364,9 +364,9 @@ static uint32_t status_flags(const struct dosvm *v)
            (v->fullscreen_suspended ? CIUKI_DOSVM_SUSPENDED : 0) |
            (v->fullscreen_error ? CIUKI_DOSVM_FULLSCREEN_REFUSED : 0) |
            (v->persistent && v->save.full ? CIUKI_DOSVM_SAVE_FULL : 0) |
-           (v->launch_returned && !v->exec_pending && !v->exec_overflow ? CIUKI_DOSVM_PROGRAM_RETURNED : 0) |
+           (dosvm_program_returned(v) ? CIUKI_DOSVM_PROGRAM_RETURNED : 0) |
            (v->fullscreen_hotkey ? CIUKI_DOSVM_FULLSCREEN_HOTKEY : 0) |
-           (dosvm_shell_idle(v) && v->idle.sleeping && !v->key_count && !v->kbd.count ? CIUKI_DOSVM_SHELL_READY : 0);
+           (dosvm_shell_ready(v) ? CIUKI_DOSVM_SHELL_READY : 0);
 }
 /* fx-bc-dospipe: STATUS exit_status, the armed program's INT 21h/4Dh word. */
 static uint32_t status_exit(const struct dosvm *v, uint32_t changed)

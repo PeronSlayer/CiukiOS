@@ -28,11 +28,25 @@ static struct {
 static unsigned work_calls;
 static void mock_work(struct work_struct *w) {(void)w;work_calls++;}
 static unsigned checks;
-static kwork_fn queued_fn;
-static void *queued_arg;
-static void run_work(void) {kwork_fn fn=queued_fn;void *arg=queued_arg;queued_fn=NULL;queued_arg=NULL;CHECK(fn);fn(arg);}
+/* fx-irqchain: emu_linux_work_submit raises the context's latch (work.h).
+ * The model is core/work.c's (raised bit, cleared before the callback); the
+ * work ring of this model is full and refuses every entry, as it refused
+ * the submit when that was a ring entry (-EIO on the context). */
+static struct kwork_latch *raised_latch;
+static unsigned ring_requests,latch_raises;
+static void run_work(void) {struct kwork_latch *l=raised_latch;CHECK(l);raised_latch=NULL;l->raised=false;l->fn(l->arg);}
 int kwork_init(void) {return 0;}
-bool kwork_queue(kwork_fn fn,void *arg) {CHECK(!queued_fn);queued_fn=fn;queued_arg=arg;return true;}
+bool kwork_queue(kwork_fn fn,void *arg) {(void)fn;(void)arg;ring_requests++;return false;}
+void kwork_latch_raise(struct kwork_latch *l) {CHECK(l->fn && !l->raised && !raised_latch);l->raised=true;raised_latch=l;latch_raises++;}
+/* fx-irqchain round 2: the cancel and the cancel-and-wait of work.h. The
+ * model withdraws a raised latch; latch_shutdowns counts the releases'
+ * kwork_latch_cancel_sync and shutdown_locked those made with the platform
+ * mutex held (the callback takes it: the wait would never end). */
+static unsigned latch_cancels,latch_shutdowns,shutdown_locked,shutdown_raised;
+bool kwork_latch_cancel(struct kwork_latch *l)
+{bool was=l->raised;if(was){CHECK(raised_latch==l);raised_latch=NULL;l->raised=false;latch_cancels++;}return was;}
+bool kwork_latch_cancel_sync(struct kwork_latch *l)
+{latch_shutdowns++;if(emu_linux_active)shutdown_locked++;if(l->raised)shutdown_raised++;(void)kwork_latch_cancel(l);return true;}
 
 int emu10k1_model_pin(struct mm_pin *p)
 {
@@ -326,8 +340,23 @@ void emu10k1_model_test(void)
             CHECK(emu_linux_firmware(&fw,"emu/emu0404.fw",&c->pci.dev)<0);
             emu_linux_active=NULL;
             struct work_struct w={.func=mock_work,.context=c};
-            CHECK(emu_linux_work_submit(&w));CHECK(!emu_linux_work_submit(&w));run_work();CHECK(work_calls==1);
-            CHECK(emu_linux_work_submit(&w));emu_linux_scope_enter(c);emu_linux_work_cancel(&w);emu_linux_scope_leave();run_work();CHECK(work_calls==1);
+            /* The ring refuses every entry: the submit is the context's
+             * latch and the context takes no error. */
+            unsigned raises=latch_raises;
+            CHECK(emu_linux_work_submit(&w));CHECK(raised_latch && raised_latch->arg==c && latch_raises==raises+1 && !c->error);
+            CHECK(!emu_linux_work_submit(&w));CHECK(latch_raises==raises+1 && !c->error);run_work();CHECK(work_calls==1);
+            CHECK(!raised_latch && !w.pending && !c->queued_work);
+            /* Round 2: upstream's cancel_work_sync withdraws the raised latch
+             * (no turn is owed for cancelled work); a turn the worker had
+             * already begun, waiting for the platform mutex, finds an empty
+             * context. A cancel of work that is not queued leaves the latch. */
+            unsigned cancels=latch_cancels;
+            CHECK(emu_linux_work_submit(&w));struct kwork_latch *owed=raised_latch;
+            emu_linux_scope_enter(c);emu_linux_work_cancel(&w);emu_linux_scope_leave();
+            CHECK(!raised_latch && !owed->raised && latch_cancels==cancels+1 && !w.pending && !c->queued_work);
+            owed->fn(owed->arg);CHECK(work_calls==1);
+            emu_linux_work_cancel(&w);CHECK(latch_cancels==cancels+1);
+            CHECK(emu_linux_work_submit(&w));run_work();CHECK(work_calls==2 && !c->error && !ring_requests);
         }
         (void)crystal_host_irq();CHECK(!crystal_host_irq());
         struct audio_frame quantum[AUDIO_QUANTUM];for(unsigned i=0;i<AUDIO_QUANTUM;i++)quantum[i]=(struct audio_frame){1234,-2345};
@@ -352,7 +381,15 @@ void emu10k1_model_test(void)
         CHECK(audio_capture_read(&audio_dma,gen,capture,128)==128);
         CHECK(capture[0].left>0 && capture[0].right==-capture[0].left);
         CHECK(!audio_capture_close(&audio_dma,gen));
+        /* Round 2: the release with the context's latch raised (the state an
+         * unload of EMU10K1.CKM must survive). The release withdraws it with
+         * kwork_latch_cancel_sync after the platform mutex is dropped; the
+         * work never runs and nothing stays raised. */
+        static struct work_struct held;held=(struct work_struct){.func=mock_work,.context=c};
+        unsigned shutdowns=latch_shutdowns,found=shutdown_raised,ran=work_calls;
+        CHECK(emu_linux_work_submit(&held) && raised_latch && raised_latch->arg==c);
         crystal_host_backend_shutdown();
+        CHECK(latch_shutdowns==shutdowns+1 && shutdown_raised==found+1 && !shutdown_locked && !raised_latch && work_calls==ran);
         CHECK(!audio_dma.state.quarantine && !emu_linux_context(&audio_dma) && !audio_dma.touched);CHECK(m.pins==m.unpins);
         unsigned writes=m.writes;crystal_host_backend_shutdown();CHECK(m.writes==writes);
         checks+=28;

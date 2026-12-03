@@ -41,12 +41,7 @@
 #define NVGM_OBJECTS 256
 #define NVGM_RAMIN_BYTES (1u << 20)
 
-struct nvgm_object {          /* per-instance engine state */
-    uint32_t inst, grclass;
-    uint32_t dma[8];          /* methods 0x180-0x19c (translated instances) */
-    uint32_t m[16];           /* methods 0x300-0x33c */
-    int live;
-};
+#include "nouveau_raster_types.h"
 struct nvgm_chan {
     uint32_t put, get, inst, ref_cnt, subr;
     uint32_t run_addr, run_count, run_ni;   /* current method header */
@@ -61,10 +56,16 @@ struct nvgm {
     uint8_t *vram;
     uint32_t *regs;            /* 0x000000-0x6fffff, word indexed */
     uint8_t ramin[NVGM_RAMIN_BYTES];
+    uint8_t crtc_index[2], crtc[2][256];
     uint8_t *pages[NVGM_PAGES];
+    /* Optional borrowed arena/GATT for coherent AGP CPU aliases. */
+    uint8_t *page_arena;
+    uint32_t *agp_gatt;
+    unsigned agp_fetches;
     uint64_t now_ns;
     struct nvgm_chan chan[NVGM_CHANNELS];
     int cur;
+    int hung, bus_fault;
     uint32_t pfifo_intr, pgraph_intr, nsource, trapped_addr, trapped_data;
     uint32_t cache_method, cache_data;
     int pgraph_stalled, in_pump;
@@ -75,6 +76,9 @@ struct nvgm {
     unsigned m2mf_copies, blits, notifies, pusher_errors, dma_faults, kicks, pages_live, pages_peak;
     unsigned class_methods[0x600];
     uint64_t m2mf_bytes;
+    /* Explicit functional-triangle subset; complex command tests leave it off. */
+    int raster_enabled, drop_triangles, smear_triangles;
+    unsigned triangles, fragments, raster_errors;
 };
 
 static void nvgm_pump(struct nvgm *g);
@@ -92,6 +96,27 @@ static void nvgm_init(struct nvgm *g, uint32_t chipset, uint32_t device, uint32_
     g->cur = NVGM_CHANNELS - 1;
     /* PMC_BOOT_0 as nouveau_load decodes it. */
     g->regs[NV03_PMC_BOOT_0 / 4] = chipset < 0x10 ? (chipset == 5 ? 0x20104000u : 0x20004000u) : (chipset << 20) | 0xa1u;
+    /* Synthetic, freely distributable BMP 1.01 ROM. The upstream parser
+     * reads this through PROM, validates the PCI signature/checksum and
+     * discovers legacy I2C/output defaults. No vendor firmware is used. */
+    uint8_t *rom = (uint8_t *)g->regs + 0x300000u;
+    rom[0] = 0x55; rom[1] = 0xaa; rom[2] = 1;
+    rom[0x18] = 0x20; memcpy(rom + 0x20, "PCIR", 4);
+    memcpy(rom + 0x80, "\xff\x7fNV", 5);
+    rom[0x85] = 1; rom[0x86] = 1;
+    rom[0x8d] = 3; /* BIOS major version: execute the old-style scripts */
+    rom[0x8f] = 1; /* init table at 0x100 */
+    const uint8_t script[] = {0x7a, 0x00, 0x11, 0x00, 0x00, 0x02, 0xb0, 0xad, 0x1b, 0x71};
+    memcpy(rom + 0x100, script, sizeof(script));
+    /* First eight BMP bytes have their own checksum. */
+    unsigned sum = 0;
+    for (unsigned i = 0x80; i < 0x87; i++) sum += rom[i];
+    rom[0x87] = (uint8_t)-sum;
+    sum = 0; for (unsigned i = 0; i < 511; i++) sum += rom[i];
+    rom[511] = (uint8_t)-sum;
+    g->crtc[0][6] = 0x80; /* firmware has POSTed the adapter */
+    g->regs[0x680500 / 4] = 0x0000640a; /* NVPLL: nonzero core clock */
+    g->regs[0x680504 / 4] = 0x0000640a; /* MPLL */
     /* PFB: NV04 BOOT_0 amount code (nouveau_mem_detect_nv04), NV10+ MiB field. */
     g->regs[NV04_PFB_BOOT_0 / 4] = vram_bytes >= (32u << 20) ? 0 : vram_bytes >= (16u << 20) ? 3 : vram_bytes >= (8u << 20) ? 2 : 1;
     g->regs[NV04_PFB_FIFO_DATA / 4] = vram_bytes & NV10_PFB_FIFO_DATA_RAM_AMOUNT_MB_MASK;
@@ -100,7 +125,7 @@ static void nvgm_init(struct nvgm *g, uint32_t chipset, uint32_t device, uint32_
 
 static void nvgm_free(struct nvgm *g)
 {
-    for (unsigned i = 0; i < NVGM_PAGES; i++) free(g->pages[i]);
+    if (!g->page_arena) for (unsigned i = 0; i < NVGM_PAGES; i++) free(g->pages[i]);
     free(g->vram);
     free(g->regs);
 }
@@ -109,7 +134,8 @@ static void nvgm_free(struct nvgm *g)
 static void *nvgm_page_alloc(struct nvgm *g, uint32_t *bus)
 {
     for (unsigned i = 1; i < NVGM_PAGES; i++) if (!g->pages[i]) {
-        g->pages[i] = calloc(1, 4096);
+        g->pages[i] = g->page_arena ? g->page_arena + i * 4096u : calloc(1, 4096);
+        if (g->page_arena) memset(g->pages[i], 0, 4096);
         if (!g->pages[i]) return NULL;
         *bus = NVGM_BUS_BASE + i * 4096u;
         if (++g->pages_live > g->pages_peak) g->pages_peak = g->pages_live;
@@ -122,7 +148,7 @@ static void nvgm_page_free(struct nvgm *g, void *ptr, uint32_t bus)
 {
     unsigned i = (bus - NVGM_BUS_BASE) / 4096u;
     if (bus < NVGM_BUS_BASE || i >= NVGM_PAGES || g->pages[i] != ptr) { fprintf(stderr, "model: bad page free %08x\n", bus); abort(); }
-    free(ptr);
+    if (!g->page_arena) free(ptr);
     g->pages[i] = NULL;
     g->pages_live--;
 }
@@ -140,6 +166,11 @@ static uint32_t nvgm_ri32(struct nvgm *g, uint32_t at)
 static uint8_t *nvgm_bus(struct nvgm *g, uint32_t bus)
 {
     if (bus >= NVGM_BAR1 && bus - NVGM_BAR1 < g->vram_bytes) return g->vram + (bus - NVGM_BAR1);
+    if (g->agp_gatt && bus >= 0x80000000u && bus - 0x80000000u < NVGM_PAGES * 4096u) {
+        uint32_t phys = g->agp_gatt[(bus - 0x80000000u) / 4096u];
+        if (!phys) return NULL;
+        bus = phys + (bus & 4095u); g->agp_fetches++;
+    }
     unsigned i = (bus - NVGM_BUS_BASE) / 4096u;
     if (bus >= NVGM_BUS_BASE && i < NVGM_PAGES && g->pages[i]) return g->pages[i] + (bus & 4095u);
     return NULL;
@@ -207,6 +238,20 @@ static uint32_t nvgm_ramfc(struct nvgm *g, int chid)
     return ((reg & 0xffff) << 8) + (uint32_t)chid * ((reg & 0x10000) ? 64u : 32u);
 }
 
+static void nvgm_save_ramfc(struct nvgm *g, int chid)
+{
+    struct nvgm_chan *c = &g->chan[chid];
+    if (!c->loaded || !(g->regs[NV04_PFIFO_MODE / 4] & (1u << chid))) return;
+    uint32_t fc = nvgm_ramfc(g, chid), engine = 0;
+    if (fc + 32 > NVGM_RAMIN_BYTES) abort();
+    memcpy(g->ramin + fc, &c->put, 4); memcpy(g->ramin + fc + 4, &c->get, 4);
+    uint32_t inst_at = g->chipset < 0x10 ? 8 : 12;
+    memcpy(g->ramin + fc + inst_at, &c->inst, 4);
+    if (g->chipset >= 0x10) memcpy(g->ramin + fc + 8, &c->ref_cnt, 4);
+    for (unsigned i = 0; i < 8; i++) engine |= (c->subc_engine[i] & 15) << (i * 4);
+    memcpy(g->ramin + fc + (g->chipset < 0x10 ? 20 : 24), &engine, 4);
+}
+
 static void nvgm_load_ramfc(struct nvgm *g, int chid)
 {
     struct nvgm_chan *c = &g->chan[chid];
@@ -214,6 +259,9 @@ static void nvgm_load_ramfc(struct nvgm *g, int chid)
     c->put = nvgm_ri32(g, fc);
     c->get = nvgm_ri32(g, fc + 4);
     c->inst = nvgm_ri32(g, fc + (g->chipset < 0x10 ? 8 : 12)) & 0xffff;
+    if (g->chipset >= 0x10) c->ref_cnt = nvgm_ri32(g, fc + 8);
+    uint32_t engine = nvgm_ri32(g, fc + (g->chipset < 0x10 ? 20 : 24));
+    for (unsigned i = 0; i < 8; i++) c->subc_engine[i] = (engine >> (i * 4)) & 15;
     c->loaded = 1;
 }
 
@@ -304,9 +352,12 @@ static void nvgm_blit(struct nvgm *g, struct nvgm_object *blit)
     g->blits++;
 }
 
+#include "nouveau_raster_model.h"
+
 static void nvgm_graph_method(struct nvgm *g, struct nvgm_object *o, uint32_t mthd, uint32_t data)
 {
     uint32_t c = o->grclass;
+    o->graph[mthd / 4] = data;
     g->class_methods[c < 0x600 ? c : 0x5ff]++;
     if (mthd >= 0x180 && mthd < 0x1a0) o->dma[(mthd - 0x180) / 4] = data;
     if (mthd >= 0x300 && mthd < 0x340) o->m[(mthd - 0x300) / 4] = data;
@@ -318,6 +369,7 @@ static void nvgm_graph_method(struct nvgm *g, struct nvgm_object *o, uint32_t mt
     if (c == 0x55 && mthd >= 0x540 && mthd < 0x600) g->draws++;
     if ((c == 0x56 || c == 0x96 || c == 0x99) && (mthd == 0x0dfc || mthd == 0x13fc) && data) g->draws++;
     if ((c == 0x97 || c == 0x597) && mthd == 0x17fc && data) g->draws++;
+    if (g->raster_enabled) nvgm_raster_method(g, o, mthd, data);
 }
 
 /* One method from the puller. Returns 0 when consumed, 1 when the channel
@@ -381,6 +433,10 @@ software:
     }
     struct nvgm_object *o = nvgm_object(g, c->subc_inst[subc]);
     if (nvgm_trapped(g, o->grclass, mthd)) {
+        /* Original NV04 software scissor methods raise an interrupt before
+         * drawing resumes. Retain their decoded arguments for rasterization. */
+        if (o->grclass == 0x53 && (mthd == 0x2f8 || mthd == 0x2fc))
+            o->graph[mthd / 4] = data; /* original software scissor methods */
         g->sw_traps++;
         nvgm_trap(g, chid, subc, mthd, data, g->chipset < 0x10 ? NV_PGRAPH_INTR_NOTIFY : NV_PGRAPH_INTR_ERROR,
                   g->chipset < 0x10 ? (o->grclass & 0xff) : o->grclass);
@@ -451,7 +507,7 @@ static int nvgm_run(struct nvgm *g, int chid)
  * and no interrupt stalls them; PGRAPH runs inline. */
 static void nvgm_pump(struct nvgm *g)
 {
-    if (g->in_pump) return;
+    if (g->hung || g->bus_fault || g->in_pump) return;
     g->in_pump = 1;
     g->kicks++;
     for (int pass = 0; pass < 4 * NVGM_CHANNELS; pass++) {
@@ -462,6 +518,7 @@ static void nvgm_pump(struct nvgm *g)
             if (c->get == c->put && !c->has_pending) continue;
             if (g->pfifo_intr || !(g->regs[NV04_PFIFO_CACHE1_PULL0 / 4] & 1)) goto out;
             if (chid != g->cur && !(g->regs[NV03_PFIFO_CACHES / 4] & 1)) continue;
+            if (chid != g->cur) nvgm_save_ramfc(g, g->cur);
             g->cur = chid;
             g->regs[NV03_PFIFO_CACHE1_PUSH1 / 4] = NV03_PFIFO_CACHE1_PUSH1_DMA | (uint32_t)chid;
             uint32_t get = c->get;
@@ -486,6 +543,7 @@ static uint32_t nvgm_pmc_intr(struct nvgm *g)
 
 static uint32_t nvgm_read(struct nvgm *g, uint32_t off)
 {
+    if (g->bus_fault) return UINT32_MAX;
     off &= ~3u;
     if (off >= 0x800000 && off < 0x800000 + NVGM_CHANNELS * 0x10000) {
         struct nvgm_chan *c = &g->chan[(off - 0x800000) >> 16];
@@ -541,6 +599,25 @@ static void nvgm_write(struct nvgm *g, uint32_t off, uint32_t v)
     if (off >= 0x700000) return;
     struct nvgm_chan *c = &g->chan[g->cur];
     switch (off) {
+    case NV03_PMC_ENABLE:
+        if ((g->regs[off / 4] & NV_PMC_ENABLE_PFIFO) && !(v & NV_PMC_ENABLE_PFIFO)) {
+            /* PMC_ENABLE holds the engine in reset: no channel/mode cache
+             * survives. Original nv04/nv10 FIFO init reloads restored RAMFC. */
+            for (unsigned i = 0; i < NVGM_CHANNELS; i++) {
+                /* The PGRAPH context is the model's per-object/subchannel
+                 * state, restored separately by the original graph engine.
+                 * Reset the PFIFO pusher/cache state represented here. */
+                struct nvgm_chan *ch = &g->chan[i];
+                ch->put = ch->get = ch->inst = ch->ref_cnt = ch->subr = 0;
+                ch->run_addr = ch->run_count = ch->run_ni = 0;
+                ch->subr_active = ch->loaded = ch->stalled = ch->has_pending = 0;
+                memset(ch->subc_engine, 0, sizeof(ch->subc_engine));
+            }
+            g->regs[NV04_PFIFO_MODE / 4] = 0;
+            g->pfifo_intr = 0;
+        }
+        g->regs[off / 4] = v;
+        return;
     case NV03_PMC_INTR_0: return;
     case NV03_PFIFO_INTR_0: g->pfifo_intr &= ~v; nvgm_pump(g); return;
     case NV03_PGRAPH_INTR:
@@ -584,11 +661,17 @@ static void nvgm_write(struct nvgm *g, uint32_t off, uint32_t v)
 
 static uint8_t nvgm_read8(struct nvgm *g, uint32_t off)
 {
+    for (unsigned head = 0; head < 2; head++)
+        if (off == 0x6013d5u + head * 0x2000u) return g->crtc[head][g->crtc_index[head]];
     return (uint8_t)(nvgm_read(g, off & ~3u) >> ((off & 3) * 8));
 }
 
 static void nvgm_write8(struct nvgm *g, uint32_t off, uint8_t v)
 {
+    for (unsigned head = 0; head < 2; head++) {
+        if (off == 0x6013d4u + head * 0x2000u) { g->crtc_index[head] = v; return; }
+        if (off == 0x6013d5u + head * 0x2000u) { g->crtc[head][g->crtc_index[head]] = v; return; }
+    }
     uint32_t w = nvgm_read(g, off & ~3u);
     w = (w & ~(0xffu << ((off & 3) * 8))) | ((uint32_t)v << ((off & 3) * 8));
     nvgm_write(g, off & ~3u, w);

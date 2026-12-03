@@ -355,6 +355,7 @@ static void links(void){
   puts("PASS IShellLink / IPersistFile / desktop reader UTF-8 exact round-trip");
 }
 extern HANDLE ShellExecuteA(HANDLE,const char *,const char *,const char *,const char *,int);
+extern HANDLE W32API ShellExecuteW(HANDLE,const WCHAR *,const WCHAR *,const WCHAR *,const WCHAR *,int);
 static void operations(void){
   extern BOOL W32API IsUserAnAdmin(void);
   host_administrator=0;assert(!IsUserAnAdmin());host_administrator=1;assert(IsUserAnAdmin());
@@ -597,6 +598,19 @@ static void execute_directory(void){
   assert((uintptr_t)ShellExecuteA(0,0,"other.exe",0,"C:\\Media\\Install",1)>32 && !strcmp(host_last_exe,"other.exe"));
   /* Qualified names are never joined to lpDirectory. */
   assert((uintptr_t)ShellExecuteA(0,0,"C:\\Media\\Install\\setup.exe",0,"E:\\",1)>32 && !strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  /* Diablo's SETUP wrapper: a qualified sibling executable, empty verb,
+   * parameters and working directory. It must launch the child. */
+  assert((uintptr_t)ShellExecuteA(0,"","C:\\Media\\Install\\setup.exe","","",1)>32);
+  assert(!strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  WCHAR wide[260],empty[]={0};assert(shell_wide("C:\\Media\\Install\\setup.exe",wide,260));
+  assert((uintptr_t)ShellExecuteW(0,empty,wide,empty,empty,1)>32);
+  assert(!strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  host_registry("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\instmore.exe","","C:\\Media\\Install\\setup.exe");
+  extern unsigned host_spawn_failures;extern DWORD host_spawn_error;
+  host_spawn_failures=1;host_spawn_error=2;
+  assert((uintptr_t)ShellExecuteA(0,0,"instmore.exe",0,"",1)>32);
+  assert(!host_spawn_failures && !strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  puts("PASS fx-instmore ShellExecute empty directory: ANSI, Unicode and App Paths launch the sibling executable");
   char found[260];
   assert((uintptr_t)FindExecutableA("setup.exe","C:\\Media\\Install",found)>32 && !strcmp(found,"C:\\Media\\Install\\setup.exe"));
   assert(DeleteFileA("C:\\Media\\Install\\setup.exe") && DeleteFileA("C:\\Media\\Install\\readme.ciuki"));

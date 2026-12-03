@@ -188,6 +188,7 @@ static void all_cuts(unsigned first_phase)
             OK(interrupted_work(s,phase));unsigned events=media[0].events-base;CHECK(events);
             discard(s);fake_reset(&media[0]);
             for (unsigned cut=1;cut<=events;cut++) {
+                if (!(cut%256)) printf("POWER CUT progress phase=%u mode=%u checked=%u/%u\n",phase,mode,cut,events);
                 cutting_phase=phase; cutting_mode=mode; cutting_at=cut;
                 s=resume(phase);base=media[0].events;media[0].cut_at=base+cut;
                 int e=interrupted_work(s,phase);
@@ -365,6 +366,7 @@ static void raw_integration(void) {
 }
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IOLBF,0);
     bool settings_only=argc==5 && !strcmp(argv[4],"--settings");
     CHECK(argc==4 || settings_only);for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
     baseline();

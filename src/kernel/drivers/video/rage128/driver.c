@@ -81,9 +81,9 @@ static bool safe_extent(uint32_t base, uint32_t bytes)
 {
     if (base<0x100000 || !bytes || bytes>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+bytes;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -114,11 +114,11 @@ static void write_reg(void *ctx, unsigned reg, uint32_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (g_cpu_tsc && g_tsc_per_ms) {
+    if (cpu_tsc_available() && ktime_tsc_per_ms()) {
         uint64_t cycles=read_tsc_serialized();
-        return (cycles/g_tsc_per_ms)*1000+(cycles%g_tsc_per_ms)*1000/g_tsc_per_ms;
+        return (cycles/ktime_tsc_per_ms())*1000+(cycles%ktime_tsc_per_ms())*1000/ktime_tsc_per_ms();
     }
-    return g_ticks*1000;
+    return ktime_ticks()*1000;
 }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static bool access_valid(void *ctx)
@@ -256,13 +256,13 @@ static int acquire(const struct pci_func *p,const struct fb_device *d)
     if (!registers) { engine.reason="register_map_failed"; goto clean; }
     uint32_t memory=read_reg(0,R128_CONFIG_MEMSIZE);
     if (!memory || memory==UINT32_MAX || memory>0x08000000u ||
-        d->size>memory || d->size>g_boot.display.vram_bytes) {
+        d->size>memory || d->size>bootinfo_get()->display.vram_bytes) {
         engine.reason="invalid_vram_extent"; goto clean;
     }
     ddx_vram=memory;xpci.bar_bytes[0]=memory;
     /* A failed optional reservation disables only the cursor. Never overlap
      * the active framebuffer lease or infer memory through destructive probes. */
-    uint32_t extent=memory<g_boot.display.vram_bytes ? memory : g_boot.display.vram_bytes;
+    uint32_t extent=memory<bootinfo_get()->display.vram_bytes ? memory : bootinfo_get()->display.vram_bytes;
     if (extent>=R128_PORT_TAIL_BYTES && safe_extent(d->phys,extent)) {
         uint32_t offset=(extent-R128_PORT_TAIL_BYTES)&~(PAGE_SIZE-1u);
         if (offset>=PAGE_ALIGN_UP(d->size)) {
@@ -404,7 +404,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned step=0;step<4 && !e;step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_show(ops->ctx,false);
         else if (step==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (step==2) e=ops->cursor_move(ops->ctx,-2,-4);
@@ -415,7 +415,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
 }
 static int check_begin(struct vfs *vfs, bool *retained)
 {
-    if (!(g_boot.flags&CBI_F_HW_CHECK) || !retained) return -EPERM;
+    if (!(bootinfo_get()->flags&CBI_F_HW_CHECK) || !retained) return -EPERM;
     const char *reason;
     if (display_accel_disabled(&reason) || blocked || engine.quarantined) return -EIO;
     int e=marker_read(vfs,retained);
@@ -468,7 +468,7 @@ static bool mode_supported(const struct fb_device *f,uint16_t id)
        (p->bar[0]&~15u)!=f->phys || f->size<DOS_VBE_LEGACY_BYTES)return false;
     struct xddx_layout l={m->bpp,m->bpp,m->pitch/(m->bpp/8)};
     struct xddx_mode want={m->width,m->height,0};
-    return !r128_port_mode_valid(p->device,&l,&want,g_boot.display.vram_bytes/1024);
+    return !r128_port_mode_valid(p->device,&l,&want,bootinfo_get()->display.vram_bytes/1024);
 }
 static int mode_prepare(const struct fb_device *f,uint16_t id)
 {
@@ -549,6 +549,24 @@ static int mode_publish(struct fb_device *out)
 static const struct display_mode_provider modes={.supported=mode_supported,.prepare=mode_prepare,.begin=mode_begin,
     .write=mode_write,.end=mode_end,.complete=mode_complete,.lfb=mode_lfb,.publish=mode_publish,.indexed_dac_bits=8,.set_mode=mode_set};
 
+/* fx-kmod K2 (KM3, KM10.5, section 11): RAGE128.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: register, cursor-tail and VGA windows of the
+ * engine session, the DOS full-screen window (prepare) and the Mesa platform's aperture window.
+ * The settled stop revoked the aliases and released the claims; an unsettled stop is QUARANTINED
+ * and never reaches exit, and the guard keeps the windows then. */
+extern void rage128_mesa_module_release(void);
+void rage128_module_exit(void)
+{
+    if (!registers && !cursor_mapping && !vga_mapping && !linear && register_claim<0 && cursor_claim<0 &&
+        vga_claim<0 && colour_claim<0 && mono_claim<0) {
+        if (register_window) vmm_release_mmio(register_window,R128_MMIO_BYTES);
+        if (cursor_window) vmm_release_mmio(cursor_window,R128_PORT_TAIL_BYTES);
+        if (vga_window) vmm_release_mmio(vga_window,65536);
+        if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
+        register_window=cursor_window=vga_window=linear_window=0;
+    }
+    rage128_mesa_module_release();
+}
 const struct display_driver rage128_driver={
     .render3d=&render_family,
     .id="rage128", .attempt_files={ATTEMPT_LEAF}, .name="ATI Rage 128 / Rage 128 Pro",
@@ -564,7 +582,7 @@ struct r128_engine *r128_mesa_display(uint32_t generation,struct vfs **vfs,uint3
 {
     if(!engine.active || engine.quarantined || generation!=active_fb.generation || !access_valid(NULL))return NULL;
     uint32_t n=read_reg(NULL,R128_CONFIG_MEMSIZE);
-    if(!n || n==UINT32_MAX || n>g_boot.display.vram_bytes)n=g_boot.display.vram_bytes;
+    if(!n || n==UINT32_MAX || n>bootinfo_get()->display.vram_bytes)n=bootinfo_get()->display.vram_bytes;
     if(n>32u*1024u*1024u)n=32u*1024u*1024u;
     if(cursor_mapping && n>engine.cursor_offset)n=engine.cursor_offset;
     if(vfs)*vfs=marker_vfs;if(memory)*memory=n;

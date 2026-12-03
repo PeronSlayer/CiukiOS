@@ -51,6 +51,8 @@ static kwork_fn deferred_fn;
 static void *deferred_arg;
 #ifndef HOST_REAL_WORK
 bool kwork_queue(kwork_fn fn, void *arg) { deferred_fn=fn; deferred_arg=arg; return true; }
+/* fx-w32wake round 3: a latch (work.h) is the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { deferred_fn=latch->fn; deferred_arg=latch->arg; }
 #endif
 #ifndef HOST_SYNC_TIMERS
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
@@ -86,7 +88,9 @@ static struct timing_stats timing_fixture;
 void timing_snapshot(struct timing_stats *s) { *s=timing_fixture; }
 void bootlog_snapshot(struct bootlog_stats *s) { memset(s,0,sizeof(*s)); }
 #ifndef HOST_REAL_WORK
-void kwork_snapshot(struct kwork_stats *s) { memset(s,0,sizeof(*s)); }
+/* fx-irqchain round 2: distinct fold counts, so the [cpu] deferred record
+ * shows which counter each field prints. */
+void kwork_snapshot(struct kwork_stats *s) { memset(s,0,sizeof(*s)); s->coalesced=7; s->latch_coalesced=11; }
 #endif
 uint32_t serial_dropped(void) { return 0; }
 struct task *task_create_kernel(const char *n,void (*fn)(void *),void *arg,enum task_prio p)
@@ -305,6 +309,10 @@ static void accounting_test(void)
     cycles+=60000*per_ms();cpu_emit(); /* reset the collection window */
     cpu_stall_record("[desktop] stall stage=frame\n",27);CHECK(forced && reporter.state==T_READY && !reporter.wake_tick);
     cycles+=1000;cpu_emit();CHECK(strstr(records,"[cpu] window_ms=1"));
+#ifndef HOST_REAL_WORK
+    /* The ring's coalesced requests and the latches' folds, apart. */
+    CHECK(strstr(records,"[cpu] deferred max_turn_us=0 max_service_us=0 coalesced=7 latch_folds=11 turn_violations=0 service_violations=0\n"));
+#endif
     g_boot.flags=CBI_F_VERBOSE; /* detailed attribution in an explicit logged boot */
     g_need_resched=true;start=cpu_irq_enter(&guest);cpu_irq_leave(start);
     cycles+=21000;cpu_switch(&normal,&normal);

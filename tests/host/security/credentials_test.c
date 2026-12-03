@@ -1914,7 +1914,7 @@ static void test_security_remote_sshfix(struct proc_thread *logon)
     CHECK(proc_syscall(&tf)==n);
     { struct ciuki_proc_record r; CHECK(!ua_read(member->memory,&r,(uint32_t)mapped+CIUKI_PROC_LIST_MIN,sizeof(r)));
       CHECK(r.version==CIUKI_PROC_VERSION && r.size==sizeof(r)); }
-    tf=(struct trap_frame){.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=bytes,.edx=2};
+    tf=(struct trap_frame){.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=bytes,.edx=4};   /* fx-b2acc: 2 is CIUKI_PROC_LIST_CREATORS */
     CHECK(proc_syscall(&tf)==-EINVAL);
     /* A short buffer holds whole session records only. */
     tf=(struct trap_frame){.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=CIUKI_PROC_LIST_MIN+2*sizeof(struct ciuki_proc_session_record)+50,.edx=CIUKI_PROC_LIST_SESSIONS};

@@ -71,6 +71,9 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
+| Linux nouveau DRM (GeForce FX to 7) | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-nouveau-6.1.100/NOTICE.txt` | image |
+| X.Org nouveau DDX | 1.0.1 | MIT/X11 | `third_party/xf86-video-nouveau-1.0.1/NOTICE.txt` | image |
+| libdrm_nouveau (GeForce FX to 7) | 2.4.110 | MIT | `third_party/libdrm-2.4.110/NOTICE.txt` | image |
 | Matrox WARP microcode | linux-firmware | Matrox permissive | `third_party/linux-firmware/matrox/LICENSE.mga` | image |
 | ATI Rage 128 CCE microcode | linux-firmware | MIT | `third_party/linux-firmware/r128/COPYING.MIT` | image |
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
@@ -91,7 +94,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 | X.Org Intel DDX | 2.21.15 | MIT/X11 | `third_party/xf86-video-intel-2.21.15/NOTICE.txt` | build only |
-| X.Org i740 DDX | 1.3.6 | MIT/X11 | `third_party/xf86-video-i740-1.3.6/upstream/COPYING` | build only |
+| X.Org i740 DDX | 1.3.6 | MIT/X11 | `third_party/xf86-video-i740-1.3.6/upstream/COPYING` | image |
 | X.Org Matrox DDX | 2.0.1 | MIT/X11 | `third_party/xf86-video-mga-2.0.1/NOTICE.txt` | image |
 | X.Org OpenChrome DDX | 0.6.0 | MIT/X11 | `third_party/xf86-video-openchrome-0.6.0/NOTICE.txt` | image |
 | X.Org Rage 128 DDX | 6.12.1 | MIT/X11 | `third_party/xf86-video-r128-6.12.1/NOTICE.txt` | image |
@@ -256,11 +259,12 @@ procfs, hwdep, sequencer and rawmidi endpoints are not published.
 
 The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
-`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`,
+`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`, `third_party/linux-sata`,
+`third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`, `third_party/mesa-21.3.9`,
 `third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
-GeForce FX to 7 stack, not in the image until its kernel switch
-(`NOUVEAU61_LINK`), keeps `third_party/linux-nouveau-6.1.100` and
+GeForce FX to 7 stack, linked with accelerated X.Org nouveau DDX 2D in NVIDIA.CKM
+(`NOUVEAU61_LINK=True`, owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
 `third_party/libdrm-2.4.110` beside the Radeon surface allocator. Its About
 row and image notices come with that switch (`scripts/build_kernel.py`
@@ -272,6 +276,8 @@ this source inventory does not confer runtime hardware qualification.
 The Cirrus and NV03 DDX ports are linked by the canonical recipe; image status
 means inclusion, not archive admission or hardware qualification. Their complete
 per-file grants are retained in each upstream/COPYING alongside NOTICE.txt.
-Intel and i740 DDX candidates are host builds awaiting production admission.
+The i740 DDX is linked in the Intel graphics-family module; its source and
+COPYING accompany the release. The separate Intel DDX candidate remains a
+host build awaiting production admission.
 Historical S3V sources retain author-only notices where no grant was recovered;
 they are research material, excluded from release source archives.

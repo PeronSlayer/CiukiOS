@@ -289,10 +289,13 @@ static void session(void)
         assert(!desktop_call(NULL,W32R_ENDSESSION,W32R_SESSION_BEGIN,9|W32R_SESSION_HOLD,&r,NULL,0));
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_POLL,0,100,0,"","",NULL,0,&r,NULL,0)&&r.type==0x11);
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_REPLY,hwnd,100,0,"","",NULL,0,&r,NULL,0));
-        STATUS(); assert(st.key==0 && !st.count);   /* no hold: WM_ENDSESSION(FALSE) follows */
+        /* fx-endsession: the refusal is known at once and names the window
+         * (before: key 0 and no window until WM_ENDSESSION(FALSE) had been
+         * answered, so a window that stopped taking messages hid it for ever). */
+        STATUS(); assert(st.key==W32R_SESSION_REFUSING && st.count==10 && st.type==hwnd);   /* no hold: WM_ENDSESSION(FALSE) follows */
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_POLL,0,100,0,"","",NULL,0,&r,NULL,0)&&r.type==0x16&&r.count==0);
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_REPLY,hwnd,100,1,"","",NULL,0,&r,NULL,0));
-        STATUS(); assert(st.key==2);
+        STATUS(); assert(st.key==2 && st.count==10 && st.type==hwnd);
         assert(!desktop_call(NULL,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0));
         assert(desktop_call(NULL,W32R_ENDSESSION,W32R_SESSION_BEGIN,0x200,&r,NULL,0)==87);
         #undef STATUS

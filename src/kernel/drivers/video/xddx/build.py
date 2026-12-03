@@ -40,13 +40,14 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
-          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", XSERVER / "ciuki/native_migc.c",
+          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", HERE / "gc_copy.c", XSERVER / "ciuki/native_migc.c",
           XSERVER / "ciuki/native_fbbitmap.c",
           *[XSERVER / ("ciuki/native_" + n + ".c") for n in
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c")  # newlib s_rint.c as xddx_rint: GTF in monitor.c
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c", HERE / "xv.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
@@ -70,7 +71,7 @@ def libm():
     rint is in SHARED; log is Intel's (math/e_log.c + xddx/math/log.c);
     fabs and copysign are the compiler's exact builtins (libc/math.h)."""
     return ([p for p in sorted((MATH / "math").glob("*.c")) if p.name not in ("s_fabs.c", "e_log.c")] +
-            [MATH / "common/s_scalbn.c", HERE / "math/pow.c"])
+            [MATH / "common/s_scalbn.c", MATH / "common/s_lrint.c", HERE / "math/pow.c", HERE / "math/fmod.c"])
 
 
 def includes(driver_dirs, freestanding=True):
@@ -80,7 +81,8 @@ def includes(driver_dirs, freestanding=True):
     (fdlibm.h and the xddx/math/include shims; searched last, so no port
     header is shadowed)."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
-        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common"]
+        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common",
+        ROOT / "third_party/libdrm-headers"]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 
@@ -120,7 +122,8 @@ SECTION_FLAGS = ("-ffunction-sections", "-fdata-sections")
 # Server-side sources a native port names beside SHARED: MGA's registrations
 # (native_services.c), the SiS EDID copy entry (edid.c), the newlib
 # selection (libm) and Intel's log (math/e_log.c and math/log.c).
-EXTRA_SERVER = (HERE / "native_services.c", HERE / "edid.c")
+EXTRA_SERVER = (HERE / "native_services.c", HERE / "edid.c", HERE / "media.c",
+                HERE / "native_helpers.c", HERE / "xvmc.c")
 LOG = (MATH / "math/e_log.c", HERE / "math/log.c")
 
 
@@ -171,7 +174,7 @@ def _symbols(path, *options, nm="llvm-nm"):
     return [line.split() for line in out.splitlines() if line.strip()]
 
 
-def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), allowed=None):
+def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), allowed=None, imported=None):
     """The server and its DDX ports as ONE relocatable object.
 
     server: the server's objects (server_sources() compiled with
@@ -192,6 +195,11 @@ def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), 
          that the object stays far inside a module's section limit
          (KMOD_ELF_SECTIONS_MAX) and the kernel link sees four sections.
     Anything left undefined must be in `allowed` (ALLOWED_UNDEFINED).
+    imported (fx-kmod K2): the server's global names when the server is NOT
+    in this link because the kernel links it once and exports it to modules
+    (a module's port, docs/design/kernel-modules.md section 13): a port that
+    defines one of them is refused as above, and the port may leave them
+    undefined (they become the module's imports of the server).
     Returns output."""
     allowed = ALLOWED_UNDEFINED if allowed is None else allowed
     output = Path(output)
@@ -199,7 +207,9 @@ def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), 
     work.mkdir(parents=True, exist_ok=True)
     temporary = []
     server_object = None
-    server_names = set()
+    server_names = set(imported or ())
+    if imported is not None:
+        allowed = set(allowed) | server_names
     if server:
         server_object = work / "server.o"
         run([*linker, "-r", "-o", str(server_object), *map(str, server)])
@@ -238,4 +248,44 @@ def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), 
     extra = sorted(undefined - set(allowed))
     if extra:
         raise SystemExit(f"xddx link_ports: {output.name} leaves undefined {extra[:20]}")
+    return output
+
+
+def server_globals(server, nm="llvm-nm"):
+    """The global names the server's objects define (what a module's port may
+    import from the kernel's one server, fx-kmod K2)."""
+    names = set()
+    for o in server:
+        names |= {f[-1] for f in _symbols(o, "-g", "--defined-only", nm=nm) if len(f) >= 3}
+    return names
+
+
+def link_server(run, server, exports, output, linker=("ld.lld", "-m", "elf_i386"), allowed=None):
+    """fx-kmod K2 (docs/design/kernel-modules.md section 13): the kernel's one
+    X server with no port linked in. Every DDX port is in its family's
+    module and imports the server from the kernel's export table, as Xorg's
+    loader resolves a driver module's names against the one server process
+    (xorg-server 1.7.7 hw/xfree86/loader/dlloader.c 105-145). Only `exports`
+    (the names the modules import) stay global; --gc-sections rooted at them
+    drops what no module reaches; the sections are merged by kind as in
+    link_ports. Returns output."""
+    allowed = ALLOWED_UNDEFINED if allowed is None else allowed
+    output = Path(output)
+    work = output.with_suffix(".parts")
+    work.mkdir(parents=True, exist_ok=True)
+    joined, kept, script = work / "server.o", work / "kept.o", work / "merge.ld"
+    run([*linker, "-r", "-o", str(joined), *map(str, server)])
+    missing = sorted(set(exports) - {f[-1] for f in _symbols(joined, "-g", "--defined-only") if len(f) >= 3})
+    if missing:
+        raise SystemExit(f"xddx link_server: the server does not define {missing[:12]}")
+    run(["llvm-objcopy", *[f"--keep-global-symbol={n}" for n in sorted(exports)], str(joined), str(kept)])
+    script.write_text(MERGE_SCRIPT)
+    run([*linker, "-r", "--gc-sections", *[a for n in sorted(exports) for a in ("-u", n)], "-T", str(script),
+         "-o", str(output), str(kept)])
+    for path in (joined, kept, script):
+        path.unlink()
+    work.rmdir()
+    extra = sorted({f[-1] for f in _symbols(output, "-u")} - set(allowed))
+    if extra:
+        raise SystemExit(f"xddx link_server: {output.name} leaves undefined {extra[:20]}")
     return output

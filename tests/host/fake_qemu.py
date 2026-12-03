@@ -68,18 +68,25 @@ if scenario.get('child'):
     signal.signal(signal.SIGTERM,signal.SIG_IGN)
 serial=None
 seq=0
+# fx-quiesce: "writer": true models the guest's storage writer, which has no
+# write-behind debt here and publishes "[storage] writeback drained" after any
+# other serial line, at most every writer_seconds (src/kernel/fs/mount.c
+# drained_publish: once a second in the kernel).
+writer={'lines':0,'covered':0,'last':0.0,'seq':0,'origin':time.monotonic()}
 
 def emit(items=None):
     global serial,seq,crash_arm_emitted
     if serial is None:serial=open('serial.fifo','wb',buffering=0)
     for item in (scenario.get('records',[]) if items is None else items):
         seq+=1
-        if isinstance(item,str):line=item.replace('{run_id}',run_id).replace('{probe}',probe)
+        if isinstance(item,str):
+            line=item.replace('{run_id}',run_id).replace('{probe}',probe)
+            if 'FAULT-ARM' in line:scenario['fault_marker_emitted']=True   # fx-dosclose round 2
         else:
             record={'v':'1','run':run_id,'seq':f'{seq:06d}','probe':probe,**item}
             line='CIUKI_TEST '+' '.join(f'{k}={v}' for k,v in record.items())
             if item.get('event')=='ARM' and item.get('action')=='crash_cut':crash_arm_emitted=True
-        serial.write(line.encode()+b'\n')
+        serial.write(line.encode()+b'\n');writer['lines']+=1
     if scenario.get('flood'):serial.write(b'x'*(4*1024*1024+65536))
     if scenario.get('application_bytes') and items is None:
         total=scenario['application_bytes'];digest=hashlib.sha256();offset=0
@@ -93,6 +100,15 @@ def emit(items=None):
             offset+=len(data)
         emit([{'event':'DATA','group':'app_digest','total_bytes':str(total),'sha256':digest.hexdigest()},
               *scenario.get('after_application',[])])
+
+def writer_turn():
+    now=time.monotonic()
+    if not scenario.get('writer') or serial is None or writer['lines']==writer['covered'] or \
+            now-writer['last']<scenario.get('writer_seconds',.2):return
+    writer['seq']+=1;writer['last']=now
+    serial.write(('[storage] writeback drained seq=%d state=idle errors=0 accepted=0 tick_ms=%d\n'
+                  %(writer['seq'],int((now-writer['origin'])*1000))).encode())
+    writer['lines']+=1;writer['covered']=writer['lines']
 
 stream=conn.makefile('rb');started=False
 input_pending=None
@@ -121,6 +137,7 @@ def suspend_gate():
 for raw in stream:
     request=json.loads(raw);cmd=request['execute'];reply={}
     if scenario.get('exit_on') == cmd: exit_early()
+    writer_turn()
     if input_pending and time.monotonic()>=input_pending['due'] and cmd=='query-status':
         counters={'event':'DATA','case':'gate','motion':str(input_motion),'buttons':str(input_buttons)}
         emit([f'[input] gate motion={input_motion} buttons={input_buttons}' if scenario.get('raw_input_counters') else counters])
@@ -230,9 +247,29 @@ for raw in stream:
                 hooks=scenario.get('on_key',{})
                 hook=hooks.get('%s#%d'%(code,key_counts[code]),hooks.get(code))
                 if hook:emit_mixed(hook)
-    if cmd in ('blockdev-change-medium','eject'):
+    if cmd in ('blockdev-add','blockdev-reopen'):
+        # fx-dosclose round 2 (scripts/test/fault_arm.py): the armed fault is
+        # a blkdebug node over the named lower node, then a reopen of the
+        # named format node onto it; both nodes come from -drive, the add
+        # strictly before the reopen, and only after the marker line.
+        arguments=request['arguments']
+        assert scenario.get('fault_marker_emitted'), 'armed before the marker line was written'
+        if cmd=='blockdev-add':
+            assert not qmp_counts.get('blockdev-add'), 'one armed fault per run'
+            assert arguments['driver']=='blkdebug' and arguments['node-name']=='ciuki-fault'
+            assert any('node-name='+arguments['image'] in a or '"node-name":"'+arguments['image']+'"' in a.replace(',,',',') for a in sys.argv), 'blkdebug image is not a -drive node'
+            rule=arguments['inject-error'][0]
+            assert rule['event']=='none' and rule['iotype'] in ('write','flush') and type(rule['errno']) is int
+        else:
+            assert qmp_counts.get('blockdev-add')==1, 'reopen before the blkdebug node exists'
+            node=arguments['options'][0]
+            assert node['driver']=='raw' and node['file']=='ciuki-fault'
+            assert any('node-name='+node['node-name'] in a or '"node-name":"'+node['node-name']+'"' in a.replace(',,',',') for a in sys.argv)
+        with Path('fake-faults.jsonl').open('a') as log:log.write(json.dumps({'execute':cmd,'arguments':arguments})+'\n')
+    if cmd in ('blockdev-change-medium','eject','blockdev-add','blockdev-reopen'):
         qmp_counts[cmd]=qmp_counts.get(cmd,0)+1
-        with Path('fake-media.jsonl').open('a') as log:log.write(json.dumps(request['arguments'])+'\n')
+        if cmd in ('blockdev-change-medium','eject'):
+            with Path('fake-media.jsonl').open('a') as log:log.write(json.dumps(request['arguments'])+'\n')
         hook=scenario.get('on_qmp',{}).get('%s#%d'%(cmd,qmp_counts[cmd]))
         if hook:emit_mixed(hook)
     if cmd=='send-key' and 'on_send_key' in scenario:

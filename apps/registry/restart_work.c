@@ -1045,7 +1045,12 @@ void rw_destroy(struct rw_engine *e){if(!e)return;if(e->open)rj_close(&e->machin
  * new marking generation (call 101 CIUKI_SECURITY_PATH_PINS BEGIN ... COMMIT
  * releases the pins no job marked). Continuity (proof boot P): P = this
  * boot: every bound object must have been pinned before the call (the
- * kernel's fence held since); P = the previous boot: every bound object
+ * kernel's fence held since; fx-inuse round 2: the kernel keys a pin on the
+ * object, so OBJECT_PINNED means that object is still pinned, not merely
+ * its slot: a slot now holding another entry answers unpinned and the job
+ * is cancelled; fx-inuse round 3: defragmentation leaves pinned objects
+ * in place and the native layout migration carries a relocated object's
+ * pin to its new slot); P = the previous boot: every bound object
  * must be untouched since this boot's mount, then it is pinned and P
  * becomes this boot; anything else (a boot without this step, a record
  * never pinned) cancels the job (result=unpinned). Objects absent now are

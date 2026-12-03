@@ -174,6 +174,7 @@ static int close_node(void *ctx, int fd) { (void)ctx; assert(fds[fd].live); fds[
 static int metadata_node(void *ctx, const char *p, const struct fm_meta *m)
 {
     (void)ctx; int n = fake_lookup(p); assert(n >= 0);
+    if (m->time_mask & FM_TIME_ONLY_MODIFIED) { fake_nodes[n].meta.modified = m->modified; fake_metadata_count++; return 0; }   /* ZIP extraction: time only */
     fake_nodes[n].meta.mode = m->mode; fake_nodes[n].meta.modified = m->modified; fake_metadata_count++;
     /* fx-sshchk round 6: a folder's hidden/system/read-only bits, as apps/files/vfs.c copy_metadata sets them */
     if (m->type == FM_DIR && fake_nodes[n].meta.type == FM_DIR) fake_nodes[n].meta.attributes = m->attributes & 7u;
@@ -181,7 +182,7 @@ static int metadata_node(void *ctx, const char *p, const struct fm_meta *m)
 }
 
 struct fm_vfs fake_vfs = {NULL, list, stat_node, mkdir_node, rename_node, unlink_node, rmdir_node,
-                          open_node, read_node, write_node, sync_node, close_node, metadata_node, NULL, NULL, NULL};
+                          open_node, read_node, write_node, sync_node, close_node, metadata_node, NULL, NULL, NULL, NULL};
 
 static uint64_t fake_capacity(char drive) { (void)drive; return 512ull << 20; }
 void fake_reset(void)

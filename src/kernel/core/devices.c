@@ -43,6 +43,9 @@
 #pragma weak kmod_generation
 #pragma weak kmod_reason_name
 #pragma weak kmod_request_completions
+#pragma weak kmod_binding_of
+#pragma weak kmod_binding_provider
+#pragma weak kmod_binding_state
 #pragma weak ledger_snapshot
 #pragma weak ledger_commit_headroom
 #pragma weak display_fullscreen_active
@@ -81,6 +84,31 @@ int devices_buffers_reserve(void)
  * storage in the 16 MiB boot map. */
 static struct ciuki_devices_info *query_buffer;
 static struct ciuki_driver_catalog *catalog_buffer;   /* fx-kmod K1: about 21 KB, taken by the first catalogue query */
+/* fx-kmod K2 (directive "Disable/driver override for every bus as Windows 98
+ * does"): the Device Manager control request (call 106, kmod_request.c)
+ * accepts any device Device Manager lists, on any bus, as Windows 98's
+ * "Disable in this hardware profile" applies to every device listed under
+ * its hardware type (Resource Kit wrkc24_3.htm, "To enable or disable
+ * hardware in a hardware profile"; Windows 95 DDK CM_Disable_DevNode works on
+ * any devnode, whatever enumerator created it). 0 and *bus (CIUKI_BUS_*) when
+ * the id is listed now; -ENODEV when no listed device has the id. Even
+ * boot-critical devices may be disabled, after the UI warning. Task
+ * context (a system call): the snapshot is formatted in the query buffer
+ * with no wait between the fill and the search, like devices_query. */
+static bool profile_governed(const struct ciuki_device_record *entry);
+int devices_control_target(uint32_t id, unsigned *bus)
+{
+    if (!devices_storage) return -ENOMEM;
+    if (!query_buffer && !(query_buffer = kpages_alloc(sizeof(*query_buffer)))) return -ENOMEM;
+    devices_snapshot(query_buffer);
+    for (unsigned i = 0; i < query_buffer->count && i < ARRAY_SIZE(query_buffer->devices); i++) {
+        const struct ciuki_device_record *entry = &query_buffer->devices[i];
+        if (entry->id != id) continue;
+        if (bus) *bus = entry->bus_type;
+        return 0;
+    }
+    return -ENODEV;
+}
 extern bool storage_readonly_info(unsigned, char *, unsigned) __attribute__((weak));
 /* f9-01: Setup mode (core/setup_mode.c); absent in standalone harnesses. */
 extern bool setup_mode(void) __attribute__((weak));
@@ -189,7 +217,7 @@ static bool com_devices(struct ciuki_devices_info *out)
             s.chip<ARRAY_SIZE(chips) ? chips[s.chip] : "unknown",s.fifo_depth,
             s.flags&CIUKI_COM_LOGGER ? " kernel log" : "");
         struct ciuki_device_record *d=append(out,0x70000+i,CIUKI_DEVICE_PORT,
-            s.origin==CIUKI_COM_PCI ? CIUKI_BUS_PCI : CIUKI_BUS_LEGACY,name,"uart",
+            s.origin==CIUKI_COM_PCI ? CIUKI_BUS_PCI : s.origin==CIUKI_COM_PCCARD ? CIUKI_BUS_PCMCIA : CIUKI_BUS_LEGACY,name,"uart",
             s.flags&CIUKI_COM_QUARANTINED ? CIUKI_DEVICE_QUARANTINED :
             s.flags&(CIUKI_COM_READY|CIUKI_COM_LOGGER) ? CIUKI_DEVICE_READY : CIUKI_DEVICE_FIRMWARE_FIRST,reason);
         resource(d,RES_PORT,s.base,s.base+8,0);
@@ -246,6 +274,7 @@ static void activation(struct ciuki_device_record *d, const char *name)
 }
 static unsigned pci_class(const struct pci_func *p)
 {
+    if (p->class_code == 6 && p->subclass == 7) return CIUKI_DEVICE_PCMCIA;   /* fx-cardbus: Windows 98's "PCMCIA socket" */
     if (p->class_code == 3) return CIUKI_DEVICE_DISPLAY;
     if (p->class_code == 2) return CIUKI_DEVICE_NETWORK;
     if (p->class_code == 4) return CIUKI_DEVICE_SOUND;
@@ -364,6 +393,79 @@ static void usb_binding(struct ciuki_device_record *d, const struct pci_func *p)
         d->generation = h->generation;
     }
 }
+/* fx-cardbus (docs/design/pccard-cardbus.md 8): the PC Card service's
+ * view. Windows 98 lists the controllers under "PCMCIA socket" and each
+ * 16-bit card function under its own class (RK wrkc24_2.htm: "PC Card
+ * class: PC Card sockets"); CardBus functions are PCI rows already (the
+ * registry's hot-plug inventory). Task context: the query takes the
+ * sockets' locks; the copy lives in its own pages (frame limit). */
+int pccard_kernel_query(struct ciuki_pccard_info *out) __attribute__((weak));
+static struct ciuki_pccard_info *pccard_buffer;
+static const struct ciuki_pccard_info *pccard_info(void)
+{
+    if (!pccard_kernel_query) return 0;
+    if (!pccard_buffer && !(pccard_buffer = kpages_alloc(sizeof(*pccard_buffer)))) return 0;
+    if (pccard_kernel_query(pccard_buffer) || !pccard_buffer->socket_count) return 0;
+    return pccard_buffer;
+}
+static void pccard_bridge_binding(struct ciuki_device_record *d, const struct pci_func *p)
+{
+    const struct ciuki_pccard_info *info = pccard_info();
+    for (unsigned i = 0; info && i < info->socket_count; i++) {
+        const struct ciuki_pccard_socket *s = &info->sockets[i];
+        if (s->bus != p->bus || s->devfn != ((unsigned)p->dev << 3 | p->fn)) continue;
+        string(d->driver, sizeof(d->driver), "yenta_socket");
+        d->state = CIUKI_DEVICE_READY;
+        const char *card = s->flags & CIUKI_PCCARD_STOPPED ? "card stopped" : !(s->flags & CIUKI_PCCARD_PRESENT) ? "empty" :
+                           s->flags & CIUKI_PCCARD_CARDBUS ? "CardBus card" : "16-bit card";
+        ksnprintf(d->reason, sizeof(d->reason), "%s socket %u: %s%s", s->controller, s->number, card,
+                  s->flags & CIUKI_PCCARD_POLLED ? "; no PCI interrupt, polled" : "");
+        if (s->irq) resource(d, RES_IRQ, s->irq, s->irq + 1, 0);
+    }
+}
+static unsigned pccard_class(unsigned func_id)
+{
+    switch (func_id) {   /* PC Card Standard Metaformat CISTPL_FUNCID (Linux cistpl.h CISTPL_FUNCID_*) */
+    case 6: return CIUKI_DEVICE_NETWORK;
+    case 2: case 3: return CIUKI_DEVICE_PORT;
+    case 1: case 4: return CIUKI_DEVICE_DISK;
+    case 5: return CIUKI_DEVICE_DISPLAY;
+    default: return CIUKI_DEVICE_SYSTEM;
+    }
+}
+static void pccard_devices(struct ciuki_devices_info *out)
+{
+    const struct ciuki_pccard_info *info = pccard_info();
+    for (unsigned i = 0; info && i < info->socket_count; i++) {
+        const struct ciuki_pccard_socket *s = &info->sockets[i];
+        for (unsigned k = 0; k < s->function_count && k < CIUKI_PCCARD_FUNCTIONS; k++) {
+            const struct ciuki_pccard_function *f = &s->functions[k];
+            /* Configured CardBus devices have normal PCI inventory rows.
+             * Assignment failures stay visible without driver admission. */
+            if (s->flags & CIUKI_PCCARD_CARDBUS) {
+                if (!(f->flags & CIUKI_PCCARD_FN_RESOURCE_FAILED)) continue;
+                struct pci_func p = { .class_code = (uint8_t)(f->func_id >> 16), .subclass = (uint8_t)(f->func_id >> 8) };
+                struct ciuki_device_record *d = append(out, 0x74000u | (s->number & 255) << 4 | k, pci_class(&p),
+                    CIUKI_BUS_PCMCIA, f->product, "", CIUKI_DEVICE_ABSENT, "CardBus resource assignment failed; device not configured.");
+                if (d) { d->vendor = f->manf_id; d->device = f->card_id; d->generation = info->generation; }
+                continue;
+            }
+            bool bound = (f->flags & CIUKI_PCCARD_FN_BOUND) != 0, ready = bound && (f->flags & CIUKI_PCCARD_FN_CONFIGURED);
+            /* 0x73000 + socket/function: 0x70000-0x70007 are the COM rows (round 2:
+             * round 1 shared their range, so socket 0's functions took COM1-8's IDs) */
+            struct ciuki_device_record *d = append(out, 0x73000u | (s->number & 255) << 4 | (f->number & 15), pccard_class(f->func_id),
+                CIUKI_BUS_PCMCIA, f->product, f->driver, ready ? CIUKI_DEVICE_READY : CIUKI_DEVICE_ABSENT,
+                ready ? "PC Card configured." : bound ? "PC Card driver loaded; card not configured." :
+                "No driver for this PC Card function.");
+            if (!d) continue;
+            d->bus = s->number; d->function = f->number;
+            d->vendor = f->manf_id; d->device = f->card_id; d->generation = info->generation;
+            for (unsigned w = 0; w < 2; w++) if (f->io_end[w]) resource(d, RES_PORT, f->io_start[w], (uint64_t)f->io_end[w] + 1, 0);
+            for (unsigned w = 0; w < 4; w++) if (f->mem_end[w]) resource(d, RES_MMIO, f->mem_start[w], (uint64_t)f->mem_end[w] + 1, 0);
+            if (f->irq) resource(d, RES_IRQ, f->irq, f->irq + 1, 0);
+        }
+    }
+}
 static void usb_devices(struct ciuki_devices_info *out)
 {
     for (unsigned i = 0; i < usb_count(); i++) {
@@ -461,8 +563,29 @@ static void drivers(struct ciuki_devices_info *out)
  * FAILED, else LIVE when it has a binding, LOADED when it is loaded without
  * one (or going), AVAILABLE when it is not loaded. */
 static unsigned catalog_class(unsigned ckm_class)
-{ return ckm_class == CKM_DISPLAY ? CIUKI_DEVICE_DISPLAY : ckm_class == CKM_AUDIO ? CIUKI_DEVICE_SOUND :
+{ return ckm_class == CKM_DISPLAY || ckm_class == CKM_ADDIN ? CIUKI_DEVICE_DISPLAY : ckm_class == CKM_AUDIO ? CIUKI_DEVICE_SOUND :
          ckm_class == CKM_NET ? CIUKI_DEVICE_NETWORK : CIUKI_DEVICE_SYSTEM; }
+/* Snapshot only: copy manifest identity, never call optional driver code. */
+static void module_binding(struct ciuki_device_record *d, const struct pci_func *p)
+{
+    if (!kmod_manifest || !kmod_binding_of || !kmod_binding_provider || !kmod_binding_state) return;
+    const struct kmod_manifest *m=kmod_manifest();
+    const struct kmod_device dev={.kind=KMOD_DEVICE_PCI,.bus=p->bus,.dev=p->dev,.fn=p->fn,
+        .vendor=p->vendor,.device=p->device};
+    struct kmod_binding b=kmod_binding_of(&dev);
+    int provider=kmod_binding_provider(b);
+    if (!m || !m->header || provider<0 || (unsigned)provider>=m->header->provider_count) return;
+    const struct kmod_manifest_provider *pr=&m->providers[provider];
+    enum kmod_binding_state state=kmod_binding_state(b);
+    if (state!=KMOD_B_BOUND && state!=KMOD_B_STOPPING && state!=KMOD_B_QUARANTINED) return;
+    d->class_id=catalog_class(pr->class_id);
+    d->state=state==KMOD_B_QUARANTINED ? CIUKI_DEVICE_QUARANTINED : CIUKI_DEVICE_READY;
+    d->generation=b.generation;
+    string(d->driver,sizeof(d->driver),pr->id);
+    string(d->name,sizeof(d->name),pr->name);
+    string(d->reason,sizeof(d->reason),state==KMOD_B_QUARANTINED ? "Driver retained after failed stop." : "Loadable driver bound.");
+    owner_resources(d,pr->id);
+}
 static unsigned catalog_bound(const struct ciuki_devices_info *devices, const char *name)
 {
     unsigned n = 0;
@@ -539,6 +662,14 @@ void devices_catalog(struct ciuki_driver_catalog *out, const struct ciuki_device
     }
     out->generation = (kmod_generation ? kmod_generation() : 0) + (kmod_request_completions ? kmod_request_completions() : 0);
 }
+/* Every listed device can be disabled (fx-kmod integration, Windows 98
+ * Device Manager). Built-in drivers apply the persisted choice at restart;
+ * Safe Mode bypasses the profile. Keep boot admission and the snapshot alike. */
+static bool profile_governed(const struct ciuki_device_record *entry)
+{
+    (void)entry;
+    return true;
+}
 void devices_snapshot(struct ciuki_devices_info *out)
 {
     memset(out, 0, sizeof(*out));
@@ -596,6 +727,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
     }
     for (unsigned k = 0; k < device_inventory.function_count; k++) {
         const struct pci_func *p = &device_inventory.functions[k];
+        if (p->vendor == 0xffff) continue;   /* fx-cardbus: the slot of a CardBus function that left (registry.c) */
         unsigned id = 0x10000u | ((unsigned)p->bus << 8) | ((unsigned)p->dev << 3) | p->fn;
         const struct pci_func *sound_pci=audio.backend_pci.vendor ? &audio.backend_pci : &ac97.pci;
         const char *sound_driver=audio.backend_name ? audio.backend_name : "ac97";
@@ -627,6 +759,8 @@ void devices_snapshot(struct ciuki_devices_info *out)
          * nForce networking functions are 06/80) shows its bus driver. */
         else if (ndis_installed_device) ndis_installed_device(p, d);
         if (p->class_code == 0x0c && p->subclass == 3) usb_binding(d, p);
+        if (p->class_code == 6 && p->subclass == 7) pccard_bridge_binding(d, p);
+        module_binding(d,p);
         if (bound) {
             owner_resources(d, sound_driver); d->generation = audio.caps.generation ? audio.caps.generation : ac97.generation;
         }
@@ -652,6 +786,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
         }
     }
     joystick_devices(out);
+    pccard_devices(out);
     bool com_logger=com_devices(out);
     const struct fdc *fdc=floppy_inventory ? floppy_inventory() : 0;
     if (fdc && (fdc->claim_count || fdc->evidence.cmos || fdc->reason)) {
@@ -677,9 +812,13 @@ void devices_snapshot(struct ciuki_devices_info *out)
         if (r->state == RS_RELEASED || (fdc && equal(r->owner,"fdc")) || (com_logger && equal(r->owner,"uart")) ||
             (com_snapshot && !strncmp(r->owner,"com",3)) || (lpt_snapshot && !strncmp(r->owner,"lpt",3)) || equal(r->owner, "input") || equal(r->owner, "i8042") ||
             equal(r->owner, "firmware-input") || equal(r->owner, "boot-framebuffer") || equal(r->owner, "fbdev") ||
-            !strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;
+            !strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || !strncmp(r->owner, "pccard-", 7) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;
         bool seen = false;
         for (unsigned j = 0; j < k; j++) if (device_inventory.resources[j].state != RS_RELEASED && equal(device_inventory.resources[j].owner, r->owner)) seen = true;
+        if (seen) continue;
+        /* A module's PCI row already carries these resources. */
+        for (unsigned j=0;j<out->count;j++)
+            if (out->devices[j].bus_type==CIUKI_BUS_PCI && equal(out->devices[j].driver,r->owner)) seen=true;
         if (seen) continue;
         const char *driver = driver_for(r->owner);
         bool core = equal(driver, "pit") || equal(driver, "pic") || equal(driver, "rtc") || equal(driver, "isa-dma-guard");
@@ -779,9 +918,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
     usb_devices(out);
     for (unsigned i = 0; i < out->count; i++) {
         struct ciuki_device_record *entry = &out->devices[i];
-        if (entry->class_id != CIUKI_DEVICE_SYSTEM && entry->class_id != CIUKI_DEVICE_DISK &&
-            !(entry->id >= 0x30000 && entry->id <= 0x30003) &&
-            !system_admit(entry->id, entry->driver[0] ? entry->driver : NULL)) {
+        if (profile_governed(entry) && !system_admit(entry->id, entry->driver[0] ? entry->driver : NULL)) {
             entry->state = CIUKI_DEVICE_ABSENT; entry->resource_count = 0;
             string(entry->reason, sizeof(entry->reason), "Disabled or driver excluded by the hardware profile at boot.");
         }

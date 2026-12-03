@@ -214,14 +214,14 @@ static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode 
     if (d) *f=(struct fb_device){.mode_id=id,.width=d->width,.height=d->height,.bpp=d->bpp};
     else {
         bool found=false;
-        for(unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
-            const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
+        for(unsigned i=0;i<bootinfo_get()->display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+            const struct ciuki_boot_display_mode *b=&bootinfo_get()->display.modes[i];
             if(b->id==id && b->linear){*f=(struct fb_device){.mode_id=id,.width=b->width,.height=b->height,.bpp=(uint8_t)b->bpp};found=true;break;}
         }
         if(!found)return -EOPNOTSUPP;
     }
     if(f->bpp!=8 && f->bpp!=16 && f->bpp!=32)return -EOPNOTSUPP;
-    int e=xddx_resolve_mode(f->width,f->height,g_boot.edid,m);if(e)return e;
+    int e=xddx_resolve_mode(f->width,f->height,bootinfo_get()->edid,m);if(e)return e;
     f->pitch=f->width*(f->bpp/8);f->size=f->pitch*f->height;f->phys=desktop.phys;
     /* fx-ddraw8b: an 8-bpp scanout carries fbdev's index encoding (the
      * RGB332 field layout of drivers/fbdev.c indexed_layout), which fbdev
@@ -229,19 +229,19 @@ static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode 
     if(f->bpp==8){f->red_size=3;f->red_pos=5;f->green_size=3;f->green_pos=2;f->blue_size=2;f->blue_pos=0;}
     else if(f->bpp==16){f->red_size=5;f->red_pos=11;f->green_size=6;f->green_pos=5;f->blue_size=5;}
     else if(f->bpp==32){f->red_size=f->green_size=f->blue_size=8;f->red_pos=16;f->green_pos=8;f->rsvd_size=8;f->rsvd_pos=24;}
-    return f->size>g_boot.display.vram_bytes-PAGE_SIZE ? -ENOSPC : 0;
+    return f->size>bootinfo_get()->display.vram_bytes-PAGE_SIZE ? -ENOSPC : 0;
 }
 bool savage_display_supported(const struct fb_device *f,uint16_t id)
 {
     /* Standard VGA text/planar modes belong to the canonical VESA/VGA
      * exclusive-client path, not a packed Savage ModeInit. */
-    if(id<0x100 || !f || !f->present || strikes>=3 || ddx || g_boot.display.vram_bytes<1024*1024 ||
-        g_boot.display.vram_bytes>32u*1024*1024u || f->size>g_boot.display.vram_bytes)return false;
+    if(id<0x100 || !f || !f->present || strikes>=3 || ddx || bootinfo_get()->display.vram_bytes<1024*1024 ||
+        bootinfo_get()->display.vram_bytes>32u*1024*1024u || f->size>bootinfo_get()->display.vram_bytes)return false;
     const struct pci_func *candidate=NULL;unsigned count=0;
     for(unsigned i=0;i<pci_count();i++){const struct pci_func *p=pci_get(i);if(p && p->class_code==3){candidate=p;count++;}}
     if(count!=1 || !savage2d_supported(candidate) || (candidate->command&3)!=3 ||
         (candidate->bar[savage2d_framebuffer_bar(candidate)]&~15u)!=f->phys ||
-        !xddx_extent(f->phys,g_boot.display.vram_bytes))return false;
+        !xddx_extent(f->phys,bootinfo_get()->display.vram_bytes))return false;
     struct fb_device mode;struct xddx_crtc_mode m;struct fb_device was=desktop;desktop=*f;
     int e=platform_tuple(id,&mode,&m);desktop=was;return !e;
 }
@@ -296,7 +296,13 @@ static int platform_alias(void)
         int e=xddx_claim(&resources[EXTRA],RES_MMIO,desktop.phys+lease_fb.size,size-lease_fb.size,"savage-ddx-framebuffer");if(e)return e;
     }
     if(linear_mapping){vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;}
-    if(linear_capacity<size){linear_window=vmm_reserve_mmio(size);linear_capacity=size;}
+    /* fx-kmod K2 (KM10.5): a larger lease gives the smaller window back before it reserves the
+     * new one (the alias was revoked above), so the module's exit returns every window this load
+     * reserved, not only the last; before, each growth kept the previous window for the boot. */
+    if(linear_capacity<size){
+        if(linear_window)vmm_release_mmio(linear_window,linear_capacity);
+        linear_window=vmm_reserve_mmio(size);linear_capacity=linear_window?size:0;
+    }
     linear_mapping=linear_window?vmm_replace_framebuffer(linear_window,linear_capacity,desktop.phys,size):NULL;
     return linear_mapping?0:-ENOMEM;
 }
@@ -411,7 +417,7 @@ int savage_display_begin(uint16_t id)
     if(e)goto failed;
     unsigned count=0;
     if((uint16_t)query.ax==0x004f) for(;count<256;count++){memcpy(&ids[count],info+512+count*2,2);if(ids[count]==0xffff)break;}
-    uint32_t vram=g_boot.display.vram_bytes,cob=0;
+    uint32_t vram=bootinfo_get()->display.vram_bytes,cob=0;
     /* fx-savagecob: the upstream default, DisableCOB off ("3D requires the
      * COB", xf86-video-savage 2.3.9 savage.man), laid out over the memory
      * upstream PreInit probes (CR36). The owner's PIO transport credits the
@@ -433,7 +439,7 @@ int savage_display_begin(uint16_t id)
     struct savage_ddx_config c={.vendor=gpu->vendor,.device=gpu->device,.vram_bytes=layout.vram,
         .usable_fb_bytes=layout.usable,.cursor_offset=cursor,.cob_offset=cob,.cob_index=layout.cob_index,.disable_cob=!cob,
         .bci_threshold_lo=layout.threshold_lo,.bci_threshold_hi=layout.threshold_hi,.use_bios=true,.disable_tile=true,
-        .bios_mode_ids=ids,.bios_mode_id_count=count,.edid=g_boot.edid};
+        .bios_mode_ids=ids,.bios_mode_id_count=count,.edid=bootinfo_get()->edid};
     for(unsigned i=0;i<3;i++){c.bar[i]=gpu->bar[i]&~15u;c.bar_bytes[i]=i==0?32u<<20:128u<<20;}
     struct savage_ddx_services svc={.checked_map=platform_map,.checked_unmap=platform_unmap,.read=platform_read,.write=platform_write,.checked_delay_us=platform_delay,
         .vga_init=platform_vinit,.vga_save=platform_vsave,.vga_restore=platform_vrestore,.vga_protect=platform_protect,
@@ -714,4 +720,14 @@ int savage_display_power(const struct fb_device *f,bool resume)
     if(!e)e=step("enter-palette",platform_palette()); /* CMapEnterVT: reload the colormap */
     if(!e){away=false;e=step("commit",savage_ddx_commit(ddx));if(!e){ddx=NULL;e=step("power-release",platform_release());}}
     if(!e)power_saved=false;return e;
+}
+/* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns the DOS full-screen window and the permanent
+ * storage run (DDX context and VGA snapshot) taken once per load, when no transaction is open. */
+void savage_platform_module_release(void)
+{
+    if (linear_mapping || ddx) return;
+    if (linear_window) vmm_release_mmio(linear_window, linear_capacity);
+    linear_window = NULL; linear_capacity = 0;
+    if (store) savage_permanent_free(store, sizeof(*store));
+    store = NULL;
 }

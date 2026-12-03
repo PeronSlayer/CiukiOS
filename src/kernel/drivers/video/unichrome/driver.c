@@ -17,6 +17,7 @@
 #include "engine.h"
 #include "regs.h"
 #include "unichrome3d.h"
+#include "via_platform.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -63,10 +64,10 @@ static bool physical(uint32_t start, uint32_t bytes, const struct fb_device *fb)
 {
     if (start<0x100000 || !bytes || bytes>UINT32_MAX-start) return false;
     uint64_t end=(uint64_t)start+bytes;
-    if ((start<g_boot.kernel_end && end>g_boot.kernel_start) ||
+    if ((start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) ||
         (start<(uint64_t)fb->phys+fb->size && end>fb->phys)) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *r=&g_boot.e820[i];
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *r=&bootinfo_get()->e820[i];
         if (r->type==CBI_E820_RAM && start<r->base+r->length && end>r->base) return false;
     }
     return true;
@@ -79,7 +80,7 @@ static bool eligible(const struct fb_device *fb)
     const struct pci_func *p=owner_of(fb);
     if (!p) { decision="ownership_unproved"; return false; }
     uint32_t base=p->bar[1]&~15u;
-    uint64_t aperture_end=(uint64_t)fb->phys+g_boot.display.vram_bytes;
+    uint64_t aperture_end=(uint64_t)fb->phys+bootinfo_get()->display.vram_bytes;
     if ((p->bar[1]&15u) || (base&(UC_MMIO_BYTES-1)) ||
         aperture_end>UINT32_MAX ||
         (base<aperture_end && (uint64_t)base+UC_MMIO_BYTES>fb->phys) ||
@@ -180,11 +181,11 @@ static void io_indexed_write(void *ctx, bool sequencer, uint8_t index, uint8_t v
 static uint64_t io_now(void *ctx)
 {
     (void)ctx;
-    if (g_cpu_tsc && g_tsc_per_ms) {
+    if (cpu_tsc_available() && ktime_tsc_per_ms()) {
         uint64_t cycles=ktime_cycles();
-        return cycles/g_tsc_per_ms*1000+(cycles%g_tsc_per_ms)*1000/g_tsc_per_ms;
+        return cycles/ktime_tsc_per_ms()*1000+(cycles%ktime_tsc_per_ms())*1000/ktime_tsc_per_ms();
     }
-    return g_ticks*1000;
+    return ktime_ticks()*1000;
 }
 static void io_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static bool io_valid(void *ctx)
@@ -246,7 +247,8 @@ static int stop_adapter(void *ctx)
     if (idle) return idle; /* sync's fault path hides independently */
     int render_stop=uc3d_owner_stop(&engine);
     if (render_stop) return render_stop;
-    int err=engine_stop(ctx);
+    int err=engine.drm_stop ? engine.drm_stop(&engine) : 0;
+    if (!err) err=engine_stop(ctx);
     if (!err) {
         err=release_resources();
         /* A subsequent mode may activate again; same-boot quarantine stays. */
@@ -270,9 +272,9 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     measured_vram=size;
     if (fb->size<=UINT32_MAX-4095u) offset=(fb->size+4095u)&~4095u;
     uint64_t scratch_phys=(uint64_t)fb->phys+offset;
-    if (offset && size && g_boot.display.vram_bytes &&
+    if (offset && size && bootinfo_get()->display.vram_bytes &&
         offset<=size && UC_SCRATCH_BYTES<=size-offset &&
-        offset<=g_boot.display.vram_bytes && UC_SCRATCH_BYTES<=g_boot.display.vram_bytes-offset &&
+        offset<=bootinfo_get()->display.vram_bytes && UC_SCRATCH_BYTES<=bootinfo_get()->display.vram_bytes-offset &&
         scratch_phys<=UINT32_MAX && physical((uint32_t)scratch_phys,UC_SCRATCH_BYTES,fb) &&
         !((uint32_t)scratch_phys<base+UC_MMIO_BYTES && scratch_phys+UC_SCRATCH_BYTES>base)) {
         scratch_claim=claim((uint32_t)scratch_phys,UC_SCRATCH_BYTES,"unichrome-upload",&scratch_gen);
@@ -299,6 +301,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         } else release_resources();
         return 0;
     }
+    uc_via_kernel_bind(&engine,p,registers,size);
     decision="none";
     return &engine.ops;
 }
@@ -429,7 +432,7 @@ static void record(void)
 }
 static int check_begin(struct vfs *vfs, bool *retained)
 {
-    if (!(g_boot.flags&CBI_F_HW_CHECK) || !retained) return -EPERM;
+    if (!(bootinfo_get()->flags&CBI_F_HW_CHECK) || !retained) return -EPERM;
     *retained=false;
     if (!eligible(fbdev_get())) return -EIO;
     int err=marker_io(vfs,false,retained);
@@ -442,13 +445,31 @@ static int selftest(uint64_t deadline, void (*line)(void *,const char *),void *c
     *out=(struct display_selftest_result){.first=-1,.restored=true};
     /* No private configuration sweep exists. Actual drawing comparison is
      * the generic native-only DM9 diagnostic, including activation proof. */
-    if (g_ticks>=deadline) { out->timeouts=1; return out->error=-ETIMEDOUT; }
+    if (ktime_ticks()>=deadline) { out->timeouts=1; return out->error=-ETIMEDOUT; }
     out->tried=1;
     if (!eligible(fbdev_get())) return out->error=-EOPNOTSUPP;
     if (marker_retained) { out->skipped=1; return out->error=-EOPNOTSUPP; }
     out->passed=out->completed=1; out->first=0;
     if (line) line(ctx,"Resource preflight only; native pixels are checked by the generic DM9 comparison");
     return 0;
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11): UNICHROM.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: the register and upload-scratch windows of start()
+ * and the 3D owner's UMA heap window. The settled stop revoked the aliases and released the
+ * claims; an unsettled stop is QUARANTINED and never reaches exit (the guard keeps them). */
+extern void unichrome3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int uc3d_probe_join(void);
+void unichrome_module_exit(void)
+{
+    (void)uc3d_probe_join();
+    if (!registers && !scratch_mapping && register_claim<0 && scratch_claim<0) {
+        if (register_window) vmm_release_mmio(register_window,UC_MMIO_BYTES);
+        if (scratch_window) vmm_release_mmio(scratch_window,UC_SCRATCH_BYTES);
+        register_window=scratch_window=0;
+    }
+    unichrome3d_module_release();
 }
 const struct display_driver unichrome_driver={
     .render3d=&render_family,

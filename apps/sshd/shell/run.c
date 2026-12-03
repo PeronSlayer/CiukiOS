@@ -78,14 +78,16 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
         return 127;
     }
     /* fx-sshcmd round 2: a Start menu program with its own window opens on
-     * the console desktop, through cmd's START and the same-user console
+     * the console desktop, through cmd's vector adapter and the same-user console
      * bridge (apps/terminal/settings.c): refused there, with the reason, when
      * nobody or another user is logged on at the console. The bundled
      * console programs (console_program.h) and the command-line tools keep
      * running in this session. */
     if (!strncmp(path, "/Programs/", 10) && !desk_console_program_find(name)) {
-        if (argc > 1) { shell_printf(s, _("%s opens a window: it takes at most one file argument.\n"), name); return 2; }
-        char *start[] = {(char *)"cmd", (char *)"/C", (char *)"START", (char *)name, argc ? argv[0] : NULL, NULL};
+        if (argc < 0 || argc > SHELL_ARGS_MAX) return 2;
+        char *start[SHELL_ARGS_MAX + 4] = {(char *)"cmd", (char *)"--console-launch", (char *)name};
+        for (int i = 0; i < argc; i++) start[i + 3] = argv[i];
+        start[argc + 3] = NULL;
         shell_audit(s, "run %s on the console desktop", path);  /* l10n-ignore */
         struct ciuki_spawn_fd fds[] = {{0, 0}, {1, 1}, {2, 2}};
         ciuki_pid_t pid = ciuki_spawn(SHELL_COMMAND_DIR "/cmd", start, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);

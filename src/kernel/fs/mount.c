@@ -302,6 +302,9 @@ int storage_setup(struct storage *s, size_t bytes)
     if (e) return e;
     s->cache.refresh = refresh_cache; s->cache.refresh_ctx = s;
     s->cache.lookup_current = lookup_cache_current;
+    /* fx-dosclose round 2: FAT16/FAT32 volumes record write faults in FAT[1]
+     * and stay writable (Windows 98 VFAT/VCACHE model). */
+    s->cache.write_faults = true;
     vfs_init(&s->vfs);
     s->next_drive = 3; s->ready = true;
     if (s == system_storage) {
@@ -1264,12 +1267,70 @@ struct blkdev *storage_removable_empty_locked(struct storage *s, unsigned d)
     if (!v->no_media || v->present || !v->removable || vfs_drive_present(&s->vfs,d)) return 0;
     return v->part.parent && !v->part.parent->quarantined ? v->part.parent : 0;
 }
+/* Namespace held: reserve the whole device and test every live reference
+ * without synchronizing or detaching it. PC Card Stop preflights all channels
+ * before entering the upstream void remove callbacks. */
+int storage_preflight_removable_locked(struct storage *s, struct blkdev *dev)
+{
+    if (!s || !s->ready || !dev) return -FS_EINVAL;
+    uint32_t mask=0;
+    for (unsigned d=0;d<26;d++) if (s->volumes[d].removable && s->volumes[d].part.parent==dev) mask|=1u<<d;
+    vfs_reserve_locked(&s->vfs,mask);
+    /* Preflight the entire physical device before flushing/cleaning ANY FAT. */
+    for (unsigned d=0;d<26;d++) {
+        struct storage_volume *v=&s->volumes[d];
+        if (!v->present || !v->removable || v->part.parent!=dev) continue;
+        if (s->vfs.transaction_users[d]) return -FS_EBUSY;
+        if (v->rofs) {
+            /* fx-usbstick: the same refusal as vfs_detach_locked, before any
+             * volume of the device is synchronized or detached. */
+            struct fs_ro_volume *ro=&v->rofs->ro;
+            if (s->vfs.ro_volumes[d]!=ro) continue;
+            for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].ro==ro && s->vfs.nodes[i].generation==s->vfs.generation[d]) return -FS_EBUSY;
+            if (px_ro_busy && px_ro_busy(&s->vfs,ro)) return -FS_EBUSY;
+            for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
+            int e=cache_error(&s->cache,&v->rofs->io); if (e) return e;
+            continue;
+        }
+        if (pagefile_on(s,&v->fat)) return -FS_EBUSY; /* live slots or I/O depend on it */
+        for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) return -FS_EBUSY;
+        if (px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
+        if (vfs_identity_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
+        for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
+        refresh_volume(v);
+        int e=cache_error(&s->cache,&v->io); if (e) return e;
+    }
+    return 0;
+}
+/* Complete every fallible step while mounts remain published. The caller
+ * of a multi-device Stop retains the entire union of drive reservations,
+ * with the non-reader-compatible mount tag, until all devices commit. */
+int storage_prepare_removable_locked(struct storage *s, struct blkdev *dev)
+{
+    int e=storage_preflight_removable_locked(s,dev); if (e) return e;
+    vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
+    for (unsigned d=0;d<26;d++) {
+        struct storage_volume *v=&s->volumes[d];
+        if (!v->present || !v->removable || v->part.parent!=dev) continue;
+        if (v->rofs && v->rofs->ro.mounted && v->rofs->ro.writable) {
+            e=VFS_IO(&s->vfs,fs_ro_sync(&v->rofs->ro)); if (e) return e;
+            e=VFS_IO(&s->vfs,cache_barrier(&s->cache,&v->rofs->io)); if (e) return e;
+        } else if (!v->rofs && v->fat.mounted) {
+            e=VFS_IO(&s->vfs,fat_prepare_unmount(&v->fat)); if (e) return e;
+        }
+    }
+    if (dev->flush && dev->capacity) {
+        struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
+        e=dev->flush(dev); vfs_io_end_locked(&s->vfs,io); if (e) return e;
+    }
+    return 0;
+}
 /* keep_letter (fx-usbstick round 2, media change): the device stays bound,
  * only its medium is gone. Its volumes are lost exactly as by surprise
  * removal (cached blocks dropped, identities and handles expired, letters
  * withdrawn), but the device is neither quarantined nor its queue cancelled
  * (the reader serves the next card), and its card-reader letter is kept. */
-static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, bool keep_letter)
+static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, bool keep_letter, bool prepared)
 {
     if (!s || !s->ready || !dev) return -FS_EINVAL;
     if (surprise && !keep_letter) {
@@ -1303,50 +1364,14 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
     uint32_t mask=0;
     for (unsigned d=0;d<26;d++) if (s->volumes[d].removable && s->volumes[d].part.parent==dev) mask|=1u<<d;
     vfs_reserve_locked(&s->vfs,mask); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
-    /* Preflight the entire physical device before flushing/cleaning ANY FAT. */
-    if (!surprise) for (unsigned d=0;d<26;d++) {
-        struct storage_volume *v=&s->volumes[d];
-        if (!v->present || !v->removable || v->part.parent!=dev) continue;
-        if (v->rofs) {
-            /* fx-usbstick: the same refusal as vfs_detach_locked, before any
-             * volume of the device is synchronized or detached. */
-            struct fs_ro_volume *ro=&v->rofs->ro;
-            if (s->vfs.ro_volumes[d]!=ro) continue;
-            for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].ro==ro && s->vfs.nodes[i].generation==s->vfs.generation[d]) return -FS_EBUSY;
-            if (px_ro_busy && px_ro_busy(&s->vfs,ro)) return -FS_EBUSY;
-            for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
-            int e=cache_error(&s->cache,&v->rofs->io); if (e) return e;
-            continue;
-        }
-        if (pagefile_on(s,&v->fat)) return -FS_EBUSY; /* live slots or I/O depend on it */
-        for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) return -FS_EBUSY;
-        if (px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
-        if (vfs_identity_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
-        for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
-        refresh_volume(v);
-        int e=cache_error(&s->cache,&v->io); if (e) return e;
-    }
-    if (!surprise) for (unsigned d=0;d<26;d++) {
-        struct storage_volume *v=&s->volumes[d];
-        if (v->present && v->removable && v->part.parent==dev && v->rofs && v->rofs->ro.mounted && v->rofs->ro.writable) {
-            int e=VFS_IO(&s->vfs,fs_ro_sync(&v->rofs->ro)); if (e) return e; /* clears exFAT VolumeDirty */
-            e=VFS_IO(&s->vfs,cache_barrier(&s->cache,&v->rofs->io)); if (e) return e;
-        }
-        if (v->present && v->removable && v->part.parent==dev && !v->rofs && v->fat.mounted) {
-            int e=VFS_IO(&s->vfs,fat_commit(&v->fat)); if (e) return e;
-        }
-    }
-    if (!surprise && dev->flush && dev->capacity) { /* fx-usbstick round 2: an empty reader has nothing to flush */
-        struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
-        int e=dev->flush(dev); vfs_io_end_locked(&s->vfs,io); if (e) return e;
-    }
+    if (!surprise && !prepared) { int e=storage_prepare_removable_locked(s,dev); if (e) return e; }
     for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
         if (!v->present || !v->removable || v->part.parent!=dev) continue;
         if (v->rofs) {
             if (s->vfs.ro_volumes[d]==&v->rofs->ro) {
                 if (surprise) vfs_ro_expire_locked(&s->vfs,d);
-                else { int e=vfs_detach_locked(&s->vfs,d); if (e) return e; }
+                else vfs_detach_prepared_locked(&s->vfs,d);
             } else if (v->rofs->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&v->rofs->ro));
             s->vfs.drive_flags[d]=0;
             if (!surprise) cache_invalidate(&s->cache,&v->rofs->io,true);
@@ -1358,12 +1383,16 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
             if (surprise) {
                 if (px_volume_detached) px_volume_detached(&s->vfs,d);
                 s->vfs.volumes[d]=0; s->vfs.generation[d]++; namespace_changed();
-                v->fat.mounted=false; v->fat.readonly=true; v->io.quarantined=true;
+                v->fat.readonly=true; v->io.quarantined=true;
                 for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i]) {
                     memcpy(s->vfs.tables[i]->cwd[d],"/",2); s->vfs.tables[i]->cwd_cluster[d]=0;
                 }
-            } else { int e=vfs_detach_locked(&s->vfs,d); if (e) return e; }
+            } else vfs_detach_prepared_locked(&s->vfs,d);
         }
+        /* Loss was published before waiting for this reservation. Active
+         * operations have drained: release the session without FAT I/O,
+         * before mounted is cleared (including a FAT not attached to VFS). */
+        if (surprise) VFS_IO_VOID(&s->vfs,fat_commit_unmount(&v->fat));
         if (!surprise) cache_invalidate(&s->cache,&v->io,true);
         s->vfs.drive_flags[d]=0;
         fat_census_end(&v->fat); /* fx-17b: a removed medium cancels its count */
@@ -1383,7 +1412,13 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
     return 0;
 }
 int storage_remove_removable_locked(struct storage *s, struct blkdev *dev, bool surprise)
-{ return remove_locked(s,dev,surprise,false); }
+{ return remove_locked(s,dev,surprise,false,false); }
+void storage_commit_removable_locked(struct storage *s, struct blkdev *dev)
+{
+    /* Validated inputs and the complete reservation set are retained from
+     * preparation. The prepared path has no fallible checks or FAT I/O. */
+    (void)remove_locked(s,dev,false,false,true);
+}
 /* fx-usbstick round 2 (I2), storage.h. The driver revalidated the reader
  * (Linux sd_check_events/sd_revalidate_disk) and set capacity and a new
  * media_generation. The old card's volumes are lost exactly as by surprise
@@ -1408,7 +1443,7 @@ int storage_removable_media_changed(struct storage *s, struct blkdev *dev,
         while (s->next_drive<26 && vfs_letter_taken(&s->vfs,s->next_drive)) s->next_drive++;
         d=s->next_drive; if (d<26) s->next_drive++; else e=-FS_ENOSPC;
     }
-    if (!e) e=remove_locked(s,dev,true,true);
+    if (!e) e=remove_locked(s,dev,true,true,false);
     if (!e) removable_empty_locked(s,dev,d);
     vfs_unlock(&s->vfs);
     if (!e && dev->capacity) {
@@ -3274,6 +3309,46 @@ unsigned storage_stall_poll(uint32_t now)
     return 1;
 }
 #endif
+/* fx-quiesce (acc-t23 B6 2bcc4822, beta-download-cancel): with FAT metadata
+ * written behind (fx-vcache) NetSurf's unlink of its staging file was still
+ * in the cache when the runner's QMP quit cut the power; Windows 98 loses the
+ * same work when power fails within VCACHE's lazy-write delay (Resource Kit
+ * ch. 10). "[storage] writeback drained" tells an observer of the serial wire
+ * that nothing remains to be written: cache_quiesce_check publishes it under
+ * the cache lock, so a line published before it whose producer's writes
+ * completed first is covered, and none published after it is. Without debt
+ * it is published when the writer saw debt (the debt reached zero) or after
+ * any other serial line (an observer waiting after a line gets one), at most
+ * once a second (the desktop lazy-write age), and once more when Shut Down
+ * stopped storage (state=stopped: nothing can be written in this boot).
+ * Serial wire only: a disk log or black-box copy would itself be written. */
+#pragma weak serial_write_ticket
+#pragma weak serial_snapshot
+#define STORAGE_DRAINED_MIN_MS 1000u
+struct drained_request { struct storage *s; uint32_t now; bool final; };
+static uint64_t drained_publish(void *arg, const struct cache_quiesce *q)
+{
+    const struct drained_request *r=arg; struct storage *s=r->s;
+    if (!serial_write_ticket || !serial_snapshot || s->drained_final) return 0;
+    uint32_t now=r->now;
+    if (!r->final) {
+        struct serial_stats wire; serial_snapshot(&wire);
+        if (!q->debt_seen && wire.accepted==s->drained_ticket) return 0;
+        if (s->drained_seq && (uint32_t)(now-s->drained_ms)<STORAGE_DRAINED_MIN_MS) return 0;
+    }
+    char line[160];
+    int n=stall_format(line,sizeof(line),"[storage] writeback drained seq=%u state=%s errors=%u accepted=%llu tick_ms=%u\n",
+                       s->drained_seq+1,r->final ? "stopped" : "idle",q->errors,(unsigned long long)q->accepted,now);
+    if (n<=0 || (size_t)n>=sizeof(line)) return 0;
+    uint64_t ticket=serial_write_ticket(line,(size_t)n);
+    if (ticket) { s->drained_ticket=ticket; s->drained_ms=now; s->drained_seq++; s->drained_final=r->final; }
+    return ticket;
+}
+static void storage_drained(struct storage *s, bool final, uint32_t now)
+{
+    struct drained_request r={s,now,final};
+    (void)cache_quiesce_check(&s->cache,drained_publish,&r);
+}
 int storage_writeback(struct storage *s, uint32_t now)
 {
     if (!s || !s->ready || s->stopped) return -FS_EINVAL;
@@ -3296,6 +3371,7 @@ int storage_writeback(struct storage *s, uint32_t now)
             stats.dirty_bytes,stats.dirty_budget,stats.throttle_bytes,stats.tick_flushed,stats.max_flush_ms,
             (unsigned long long)stats.cache_sync_evictions,(unsigned long long)stats.writer_waits,
             (unsigned long long)stats.writer_wait_ms);
+    storage_drained(s,false,now);   /* fx-quiesce */
 #ifndef FS_HOST
     if (!ledger_pressure()) cache_prefetch_tick(&s->cache);
 #endif
@@ -3317,6 +3393,22 @@ int storage_writeback(struct storage *s, uint32_t now)
         struct storage_volume *v = &s->volumes[d];
         if (!v->present) { vfs_unlock(&s->vfs); continue; }
         int error = cache_error(&s->cache, &v->io);
+        /* fx-dosclose round 2: a recorded write fault leaves the volume
+         * writable; name it once on the serial wire (the QEMU failure case
+         * waits for these lines), with the hard-error state for ScanDisk. */
+        struct cache_fault_state faults;
+        bool fault_state=!error && !cache_fault_state(&s->cache,&v->io,&faults);
+        if (fault_state && (faults.faults<v->faults_logged || faults.lost<v->lost_logged)) {
+            /* A new medium or device epoch restarted the counters. */
+            v->faults_logged=faults.faults; v->lost_logged=faults.lost;
+        } else if (fault_state && (faults.faults!=v->faults_logged || faults.lost!=v->lost_logged)) {
+            /* fx-dosclose round 3: resident = given-up metadata sectors the
+             * cache keeps until unmount (cache.h CACHE_LOST_RESIDENT). */
+            klog("[storage] write fault drive=%c disk=%u faults=%u lost=%u hard_error=%s scope=sector fallback=%s resident=%u",
+                 'A'+d,v->disk,faults.faults,faults.lost,faults.marked ? "recorded" : "pending",
+                 faults.lost!=v->lost_logged ? "lost" : "retry",faults.resident);
+            v->faults_logged=faults.faults; v->lost_logged=faults.lost;
+        }
         /* Healthy volume reservations may be held by a throttled writer
          * waiting for this service. Reserve only to publish an actual error. */
         if (!fs_error_device(error)) { vfs_unlock(&s->vfs); continue; }
@@ -3422,6 +3514,8 @@ int storage_shutdown(struct storage *s)
         if (e) { holder_begin(s,"pagefile",2); if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); return e; }
     }
     int e=shutdown_volumes(s);
+    /* fx-quiesce: every volume committed and detached, storage stopped. */
+    if (!e && s->stopped) storage_drained(s,true,(uint32_t)fs_now_ms());
     if (e && !s->stopped && paged) { if (pager_resume) pager_resume(); else if (pagefile_reattach) pagefile_reattach(&system_pagefile); }
     if (e && !s->stopped && readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
     return e;
@@ -4114,6 +4208,8 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) e=-FS_EBUSY;
         if (!e && v->fat.readonly) e=-FS_EROFS;
         bool moved=false;
+        /* fx-inuse round 3: the step leaves restart-pinned objects in place */
+        if (!e && !vfs_relocation_locked(&s->vfs,&v->fat,true)) e=-FS_ENOMEM;
         if (!e) {
             if (r->flags&CIUKI_DEFRAG_STARTUP) {
                 uint32_t previous=r->placement;
@@ -4125,6 +4221,8 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             /* fx-chainwalk: a moved chain records no location change and no
              * closed node's entry follows it (round 3). */
             if (moved) vfs_chains_moved_locked(&s->vfs,&v->fat);
+            /* fx-inuse round 3: the record goes after every step */
+            vfs_relocation_locked(&s->vfs,&v->fat,false);
             if (!e && !r->finished) r->ordinal++;
         }
     } else if (!e) {

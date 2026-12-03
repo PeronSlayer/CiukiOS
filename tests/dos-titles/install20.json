@@ -727,12 +727,12 @@
           "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T18:18:01Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "2bfa9e97",
-            "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
-            "measured_seconds": 894,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "f937b73a",
+            "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+            "measured_seconds": 940,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -747,8 +747,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "4d9d348041273b6feacc521eedd1f26684e7acb4bdc5fb9c80f9bf686563562b",
-                  "log": "155d2ab89565a8085ed0ee2b48ee6b925546214be46108665c5b1e1737756809"
+                  "png": "e84a6e09448d6381cddd8bbcfbf753fe1c4f913ae02904d4a3a700089c8baae4",
+                  "log": "340c50c3b6bc48a78bfb0ce2de15be8a6eebfe1a10f66963462dac9e80f03513"
                 }
               },
               {
@@ -773,8 +773,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "b97814fe691ab51b3ca92f05cee37ef4ea00acdb391de66aef67a87bd1d3ac7f",
-                  "log": "b124b21b76346c550011b3ed148c1003e9a03285afd8b3df69e47864a29d388d"
+                  "png": "20de6f1165ed51d618e7c21b70aeb70cf73dc5f4aa973d7a95b9985d492003db",
+                  "log": "0fa65ae9ba6e5a06d023d5c2bc16401d313d5a8521c611c60aaf73130534e412"
                 }
               }
             ]
@@ -788,12 +788,12 @@
           "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\QUAKE; run INSTALL.BAT to natural exit. Enter C:\\GAME\\QUAKE as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T18:18:01Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "2bfa9e97",
-            "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
-            "measured_seconds": 894,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "f937b73a",
+            "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+            "measured_seconds": 940,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -817,8 +817,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "0140c85b5c2665c8420027329a1c7a0cc5ef23b3b671427f55a89782eb04421a",
-                  "log": "7d186474aadc4285a75fa04a6c07c686476d4dcc48139f8c8a725fa98da922d9"
+                  "png": "bd8452bafa1bf80054fcb935158df6eb9645e7fb467a7391e2612b73ee4694a8",
+                  "log": "56552ea04fc2f8b9db3bc9d6968e1a85f5a10f5e8078cb87f64de45ebc16162e"
                 }
               },
               {
@@ -843,8 +843,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f343b3a69787421c1124bff799185f44772981c7bc33f31810ace9c05b8fa04c",
-                  "log": "1085d9d099ebbd2b08f1fe1b654250cc28502e0f9c1934a8867663460b8e2e74"
+                  "png": "eff310922e5621e8b908286505fdf5d30e62fa5fe43f44cb1c4e1c80e6a17090",
+                  "log": "c12f21acc6013335309ef85171b3c9dfa4d4bc8ee4b7069ce590c882e817d86a"
                 }
               },
               {
@@ -869,8 +869,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f2428a6b9d08cf4441f8f648c16a28bfa417dfd0a20f49e186b6347c96075260",
-                  "log": "f1d939593157786e81043438659c096b98860d0746992b3e362c2a1ce5f3b6f2"
+                  "png": "2d802e10c1f4f2e91683b1f294a633c0240d8436a77f6155202b44f5b2a102d1",
+                  "log": "48119068076c38395d91d14dca5ff2bca13e6fd1011f47dc226eb9452f2dec1a"
                 }
               },
               {
@@ -895,8 +895,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "ed7f042c9b908195e034c15e60538971bea7189bdf5bbdab8f41a59e9387e079",
-                  "log": "eeef5e75b2ed7b15afa50ac13c727dbe90ab1f8f3078725430df0aa49cd4f002"
+                  "png": "41b97e348b511e69d05971562bb564319afebffa1ffeef860a5b2878a101bd4b",
+                  "log": "0d9469b7f4623add04ce2221ad3aa4db679924193bbff3ccbb885acf679a227f"
                 }
               },
               {
@@ -916,8 +916,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "51255e23892d926c4c2461ecdd30ed34f2013993da7a4ce5fc4899f9f174b53a",
-                  "log": "a7b086017b15cd6665852966de861227c1534167340553e51756b0474b3ebb43"
+                  "png": "ae917a18f43df59e51d5d46bb2cdb76ad85bec7917c925b7633a58ea12a1bee6",
+                  "log": "033bd9a6b21ba4b51583de99cd618e72953164a91af29437561525e4b1e03613"
                 }
               },
               {
@@ -956,8 +956,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "17d657cc9051ede00b5e219f6b07e92f8930df5f9f4dfcb1ff5830ea7a3b8541",
-                  "log": "1686a840cb65f0b3a704a8910228090d4339e39a17d9294c683c5d84972bb77c"
+                  "png": "51ac02950635b4f1ad53c8be7f75e81cd597c6ffb12a9b90a77099a9b68f48f5",
+                  "log": "4486df62c73593d0ef1e19ee53945fb9f47bb58e62b276bbf2e43e58d461b2b0"
                 }
               },
               {
@@ -969,7 +969,7 @@
                 ],
                 "settle": {
                   "kind": "idle",
-                  "seconds": 3,
+                  "seconds": 20,
                   "timeout": 1200,
                   "changed": true
                 },
@@ -977,8 +977,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "50448d8ccc3effa052bef51ea1ef5e8f8a61c2e8f60df9560cad94728c69bc93",
-                  "log": "774e0e9be53951206c17356a7fa3e437730b649cb07c4ec74bf3e84b699ec09c"
+                  "png": "5a2a663af51cc25e30cc6dc2b597f4600815ce06a72ed09f22e1410fd2a369a3",
+                  "log": "e52329ee1df93f888c8775cb11954ea03b70aed32d60ac6ab6a6177c5b8b7c6d"
                 }
               }
             ]
@@ -992,12 +992,12 @@
           "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; enable the documented digital sound/music path. Save settings and exit normally; retain generated configuration files. README.TXT Audio Setup lines 87-105 documents SET BLASTER=A220 I5 D1 H5 P330 T6. INSTALL.BAT launches QUAKE after extraction; return naturally. No separate sound setup executable exists; verify detection and Options sound controls. Do not require OPL or CD music from this shareware package.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T18:18:01Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "2bfa9e97",
-            "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
-            "measured_seconds": 894,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "f937b73a",
+            "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+            "measured_seconds": 940,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -1018,8 +1018,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "873c63d47d0578059f68a116d8710ae48651372d8910a80a5985abf347660486",
-                  "log": "8ca864a494707e7ad988ab42dad15dfe255a9e071dfd9df28e8b1b633250384c"
+                  "png": "01ef4c5306637b4385bf608dfde51a7cc0a84f43b5cd77fb97dc200812fc0eac",
+                  "log": "0982877bf2ea515ecc3fbf13fdf81946b2f11ada088868b3c7f7f5d4a3aa06a2"
                 }
               },
               {
@@ -1043,8 +1043,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "9287520642986cee9446114e6b2c36f542145635891292300a938fc943844272",
-                  "log": "a4652dbd9c0c1a3304cf41e806bd4cddf7c4fb9d31233980dba0afca1322de78"
+                  "png": "fbc2cbfd6e88be456b14ed77bd0bfb38b6d43f926181db587a45955c609b1e5f",
+                  "log": "4a22bd14092f763540bac683711657e48bee89078e15e879761b213610d19d4b"
                 }
               },
               {
@@ -1068,8 +1068,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f4572d8a3d52d7453477da5e8a691ac0e5a59b5edb43d31ce2605059e2ab9a24",
-                  "log": "c406750050a97fffdd6a3e15bd8c3262baba87e4caf60ee3969378f51a9ee7b5"
+                  "png": "4bc362d5b85bb29fb0c6ed55d80754bc7b30c913883ff2fba681d5dcf2765763",
+                  "log": "e83eacbadeac3cb6261e7788898c7704aa9f067564579c56496c3962cfdd86d1"
                 }
               },
               {
@@ -1093,8 +1093,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "2531a61a7e040e9c1a0bde6dadb63b1010b59e570f63012ef9148d9cff922740",
-                  "log": "9395e2e8ed671b9b16c9f7cae8871c1be253a74a68cb1aa945bd17504c89ba1c"
+                  "png": "1202031782c3cef5b079e9c8a6d2ff5c6027795e3ad941c8d049c8750be84b0b",
+                  "log": "9da9b41a4525a1096295facf99f160d2dc9720ca13e397177bc7f6afdcb828b5"
                 }
               },
               {
@@ -1118,8 +1118,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "db004eccaa4b838f547385476f92f48006146794ae2859629bade028aad25aef",
-                  "log": "8499bd626c7870bc9600d88e258f4dd6fbd6e41f12ef6e850a76e1ad798590a3"
+                  "png": "df8f46bf9690c9e91c8bab3109ed3da9018ab3ce86e7da754e8bcba6830a8285",
+                  "log": "89edebf68d86fb2f62f1c70484a94a66ec6e077619052b9584f873385a8c82cb"
                 }
               },
               {
@@ -1143,8 +1143,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "ee6c1a0a0e998dd65326077847a7b9e6f20cd886ebbd0647ce065a195e113930",
-                  "log": "687320fe2ca2e9eb96f22c632fc546900e2f787fa03ffef2c53ec1b939b728fa"
+                  "png": "fbaa0a88e3f9b347ced3253571a4c48899e65d1b77994e73761ecac08da271de",
+                  "log": "dff481ea2c1c09078640776f45216b8eb78295ad3018fb939435bfbdef37fc15"
                 }
               },
               {
@@ -1168,8 +1168,8 @@
                 "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "2d2a4f40d2a6bb4d8f0075256b04cd407c9a1958a5385a1af7f9901a7c0c7d33",
-                  "log": "ee1fa4cc10b9345d9876d9d5fabddf56b9ec4a647f8d6983f829a9d5a4b86a86"
+                  "png": "9d3d579587a789968dcd222906cc2f00693a1adb15a00bf94cb0ad4f68935641",
+                  "log": "4344ae7b86fecb046f2f9bf91214fb72e56d81693c04946ad55b10edad8cf6a0"
                 }
               },
               {
@@ -1193,8 +1193,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "3f3b0fe50beba2f9665a2242c1b34ce7be327beccb4835db0fe4843621233afb",
-                  "log": "4b6e9b8c76a4743c009f3a4616325a4e20010057b8d008206efc9f003fada032"
+                  "png": "cf7faa32ab803fce998cc7e8097a00909b4a174c5583afefbb081c279cd5256d",
+                  "log": "b32c7541a1da74283b44326fb26bd91bc74a18c67cd4d69346144773ada6cb5a"
                 }
               }
             ]
@@ -1208,12 +1208,12 @@
           "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\QUAKE from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T18:18:01Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "2bfa9e97",
-            "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
-            "measured_seconds": 894,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "f937b73a",
+            "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+            "measured_seconds": 940,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -1237,8 +1237,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "ac15b1367de0534d4bf11b4da630e29b2db87eb0dd120ad04e0a39e9b94ac98b",
-                  "log": "9398e249dc7c4b12454e6b3ac0ec13060edd5027ec631671260d303631520106"
+                  "png": "e18a16199146369c74ecd12cc95a54b1a26df146cc338dd111afc27190500288",
+                  "log": "4d726ebe61eb429e6d732b388bdfdd3728320ae924a6992d46a8708ade702f65"
                 }
               },
               {
@@ -1263,8 +1263,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "9f74672167bc7ea59fcba3d85447c6040d03544290d577de23d8af26310050b5",
-                  "log": "c103de0515db0be19721c59269b9bc8ed7dcef58a453de51ecd0e0a37f2fa8ca"
+                  "png": "c692c3b50d48298d286a33ab46b35ce3395d00cdf26f2ecd2a915919a4b0978e",
+                  "log": "fbadf738d8b2d67f37b29b949c7682e7500e07e8bf079a23cfcb9f54ea7b7bb9"
                 }
               },
               {
@@ -1289,8 +1289,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "b3a02f82c568271e697988befc563e75269b388d42cae0862234bfa94627c0cc",
-                  "log": "782063c56fdf452762d1544aadde3bbb7efb86e41879efee14ce716235951512"
+                  "png": "a210b9c05bdce61fdaa51a9135b5b3ccb6da1c59f72f381447daa37169ba39e1",
+                  "log": "20d2a7fed39a6af3d7b12f510409e943c1e8bc47eb89c0833e2901b9c6124b5d"
                 }
               },
               {
@@ -1315,8 +1315,8 @@
                 "result": "matched",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "c8102106bcdd810f7046c71f84b0b8cb74edacc9f501978b6318c2dba6868b81",
-                  "log": "7e563f9a62495b7deb5d994b512b3e660b8e479d1d55834443140cd6306fb3a1"
+                  "png": "48e2ccf48b3396c5c8e16b0da9b04a0a0e1daaaa73cb6f65f17c7d6ff1d800cf",
+                  "log": "72946a3dea10f8a8d096a9959afd81d863eca7c0e1486f28d65cf2c74140ab89"
                 }
               }
             ]
@@ -3420,12 +3420,12 @@
           "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T20:35:30Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "0082e099",
-            "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
-            "measured_seconds": 389,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "b4e7e69b",
+            "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+            "measured_seconds": 407,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -3440,8 +3440,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "b095da0e82436ec8cf0318fb0cf2e1e272478be4566154801466d86001757451",
-                  "log": "9548a8bc4336b4bd2804ceb5989eb13711973c662d166c71c17bc58664d9394b"
+                  "png": "379adaaf26ad9cfdd46506a4646cef68c096428383e3575686d060d7eddbc4c6",
+                  "log": "26492d34785f538389e269c2b6f56e56df7c97bf6bbed80b25a0ca0db0670275"
                 }
               },
               {
@@ -3466,8 +3466,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "39068f0159f0a92652aa91c36d9f24a2cc338e34c4bc9e78c3f2d615c463ffd9",
-                  "log": "31b0bdbbdf1e5ad0d08be545218b4c0fb96f217871cf7f1c507f7bbb91f022de"
+                  "png": "c452989f1d8bbacd350955b9ee0e99220edc96d470de4c9f55b32e2aa21a6512",
+                  "log": "ab0a08c0947dd4025b5587ea12daf7478407cd0fb319f9eab09758a681d11c9a"
                 }
               }
             ]
@@ -3481,12 +3481,12 @@
           "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\KEEN4; run INSTALL.EXE to natural exit. Enter C:\\GAME\\KEEN4 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T20:35:30Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "0082e099",
-            "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
-            "measured_seconds": 389,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "b4e7e69b",
+            "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+            "measured_seconds": 407,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -3510,8 +3510,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "3af73dd7f66b9c109da8ec5ca0c57f6360f04f45cb113202ab11a408fe2816ea",
-                  "log": "a7bd1a9075ad864239474bf384b19095363713817f5d01c8a16a7286ea5d05e5"
+                  "png": "43b8773dd8d28912c3ad0cfbf164b0c04d95027b161490503deb3078f44da2c8",
+                  "log": "33ed5139a2e1a1e61e2990fa997ea77b790f8338db233df552d8f222751c170c"
                 }
               },
               {
@@ -3536,8 +3536,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "7c8bb47073d17932a34f3d87daaa63f7254fea55f020b0ab4310327700abccad",
-                  "log": "8023f24e0a41958201896977985d03006d0415521b60d0b66a439268b759b660"
+                  "png": "40dcf3b08831d759e2a668f690e3dd272da3ca1266dfda1fed8b7e88d3be4525",
+                  "log": "9ddf7f57955c1d176ba921dea43a742a455d49074e1d95b26c87247ef355e29f"
                 }
               },
               {
@@ -3562,8 +3562,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "aa5515c982e72b809bd2bfe3d04095997f7ce4a83e835e535ddd80778c23fcb8",
-                  "log": "6c4606748b0b145a2a0946b3aa429b34d03ff6ab1fff9ded77bf957611268791"
+                  "png": "b6af544855196c6d674acbc8fbf171fa319a3097ac7602543ba07815ba4ae496",
+                  "log": "4c7082060ade74ee37b00355a66043bcbc96f88e57a8812c2a32ac196d1cfa09"
                 }
               },
               {
@@ -3585,8 +3585,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "8d93fcdf2bf24fe678204599169a91d42953e32d1bed455df854bc8c3a4bc84f",
-                  "log": "771b7b6bea683c8592296f1bae2e01c42013973b7c0f21facebd549e25a51346"
+                  "png": "aa41e407943f439bf30acb26886aa6f7e44acea5a263ab35ebe52d6e9b64436d",
+                  "log": "690926674ccd78bcdbb563a15682df834afd9fbec3c2b87b814fa8c01fcee4fc"
                 }
               },
               {
@@ -3608,8 +3608,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "94970ae0f74ef483ddb0bc7850e058aa8334e99cc1993a39118e949b3b360dda",
-                  "log": "2cbfb58692dee09fc666cf3b67e95871b38e1b31131092998a5273f4f803b664"
+                  "png": "925a02bb50b7159dd2938c6ea65ffbea394e1d0327f81ed8c563c85314934d93",
+                  "log": "1e8b6d61313081c8823aeb60c6247d8dfce08b97e187a63e933f75825d28ea4b"
                 }
               },
               {
@@ -3684,8 +3684,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "a7c8209bc95a4abc1ce601532e9d389bd0383072dfde0905953b40fafc32f07b",
-                  "log": "3de8cfe52dd1f462ad33393396a29965d9623ab196031fb4f3170f3652be5cd5"
+                  "png": "d4a384858ada6439921b52f894c87d7a473e6af602cef68a83002498f7627b01",
+                  "log": "b5c2f897ebdd8633934a87dfde00d7d70bdfdd1afe5fdf4f341267e028504d36"
                 }
               },
               {
@@ -3707,8 +3707,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "fbbbb1819237f67775c5a6665e3e9b4df2f434aa884053e6f1c65c48595adfd8",
-                  "log": "5f4e303ab0c2f1c5c72492539c89246cbc81b1f71edbc42af29c0a4b9a5f13d1"
+                  "png": "744819041b1d9280ffb7932cde93189ea800d237a755d2392bdf06b6d385c645",
+                  "log": "f44ad9fb26d066605dc9bbf7a1b5c5ab5de86ef35af63ce7dbcd11ea9f57ddf3"
                 }
               }
             ]
@@ -3722,12 +3722,12 @@
           "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. No separate help/readme or setup program is present in this payload. Inspect built-in help and sound configuration in KEEN4E.EXE; do not invent an F-key/menu route.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T20:35:30Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "0082e099",
-            "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
-            "measured_seconds": 389,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "b4e7e69b",
+            "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+            "measured_seconds": 407,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -3751,8 +3751,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "514d1878c9a1bdaacf71ede286e1942db82c75622e49261ef5fe272f414e8b8d",
-                  "log": "bff9424104b1013a50e9f8196dbff99e8438b47b8c9fe82196feb1e286540644"
+                  "png": "165b8c9d7501d30530a397ddb248b733418a93deff1b1545cc755b98bed02675",
+                  "log": "5d8ac5000412f0871792af8b0da48ed1db9736c62bfd8f619f47545422b67df5"
                 }
               },
               {
@@ -3777,8 +3777,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "957e349559292d578578eac4b2350aaad2464a0f99db735fd4d62b3f8435ae4f",
-                  "log": "088fa7d21bc151b6e4b39058f9a116b2f1b089c39fa3751576af4fecbcc8b55e"
+                  "png": "10ee688401ad867434cc7f4921fd211329ca376fdb6562028da103c93d9ccd30",
+                  "log": "3a9d26591e11a40a34172e2cb1a4bbe260002f48779f1e04db95839080c2cba8"
                 }
               },
               {
@@ -3803,8 +3803,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "d98b2adbfa14619158c204b9877643b613b62bd06b32869678167801bf5fd318",
-                  "log": "de21ee8bcec300eb54e067e2ff1af5de7429385e29e1347e420bfd04fc4ab98b"
+                  "png": "51930632e3247a86dde9fe8f8a4249022006a510942d4cafe8e822f048a50e58",
+                  "log": "ae3671232fca83e386575cb91a1f61bcc599d2d6d26aff275e5e965f2b9f1cc0"
                 }
               },
               {
@@ -3819,17 +3819,17 @@
                   }
                 ],
                 "settle": {
-                  "kind": "quiet",
-                  "seconds": 5,
-                  "timeout": 120,
-                  "changed": true
+                  "kind": "timeout",
+                  "seconds": 20,
+                  "timeout": 20,
+                  "changed": false
                 },
                 "expectation": null,
-                "result": "quiet",
+                "result": "elapsed",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "58e3c9dfa09e33b513272e0748c6a24f8585899102205df8250b1ee73dd5d1c3",
-                  "log": "d5d02a1cee56b6d8b767352f2550bd5d852548b1cfb82eccbb47ee9a3c4e2c4d"
+                  "png": "42ccdad4e53a2455e5196bb5a54d36ba2a87b9a1fbed2e7d7c12ba835f7a03e9",
+                  "log": "026a674450904cdd6c40976af0435f4d403053877f36233cace82bd9e880b9c3"
                 }
               },
               {
@@ -3853,8 +3853,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "3941ab5c84b6e75d34a30f58c373cc050fb5ecc878d2963abd0ab9e357522807",
-                  "log": "abaccc520b856dfda685ab8da5b2bfee9ebad2a80f4562af11fef769dc54750f"
+                  "png": "2583fb117473e5b058b3e0a4587b3bd02623ef6a5397de1f67bd0ff9bcc3f76b",
+                  "log": "4cb47925cd772991d52a6fd2a737930733d14b6b80f022ef1da756489d234070"
                 }
               },
               {
@@ -3878,8 +3878,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "79d81f3de9546a11dcab8c2f72fd4964a98205f3198498541d2d69f3abb26699",
-                  "log": "2a09731157d30057cb9487a535c01e923632c4588507fd1900928f9a17025cf2"
+                  "png": "8d366dade787c3da9ef576717f32d69b54e95ba96bb5fcdd8ecff9cd4aa0248a",
+                  "log": "722fe5344436a24a55b2685dbbc3bf68f8251b71b7461bb37b16dc491fcc62d2"
                 }
               },
               {
@@ -3903,8 +3903,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "2b119a13155a632fa741c4143227de51ec327b9e2156110dac1a687ff0024bb2",
-                  "log": "fd7e49b439d4a6707a0e91f56bed25ef3c16823760116847ce522b745f1daa7a"
+                  "png": "22e7080da8140e34ca4cfcb23788b5ca62ab5ba63049a184a181db9566208b88",
+                  "log": "af8afc5d12ba67e1aab7fd0f2c4b28de7f630bcf0f2c99ec69f4b9dc76049470"
                 }
               },
               {
@@ -3928,8 +3928,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "dea31e88e3a19bb27eb86a11e2a58d3436fddcf62c4115952524bf42e68d0623",
-                  "log": "892c58500a6b25dbb9e57f5c6a228c49d430f9a7010dbd92010d6041c8c3c4c2"
+                  "png": "75bc455dcee72d7f5c3aaafc154342fe05d31c9fd06fb9656a36bcf7e72224df",
+                  "log": "9ac9dedc7dfa4193eab33a3c612ad9d4d0f098ae1da8eb6ac2cfb00a869e5a53"
                 }
               },
               {
@@ -3953,8 +3953,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "a584181e1990931fc91a91a2d08c716ecbd779287c2da83385272325523974a5",
-                  "log": "5b3abf5d29b5f2c7147dc053d04dffbe96024923139fb89096f7676b874c47b7"
+                  "png": "c77612b100105850644b8894f051b255999258a07d8e0f47bdfeff84771c3e3e",
+                  "log": "4746d962212d856966dbe6502ff86a5b9d4b70698366d92937d18743f0522200"
                 }
               },
               {
@@ -3978,8 +3978,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "c067e399c6e8ac3042691c08990364b06b3428cb9488e6867a6d07078485182a",
-                  "log": "56a15c62320392d21c9d2a6580707d8c276758436602676e4b29128b73998b98"
+                  "png": "c5f7ec550ec83003a0b6b2e7b828028e542306afd93a9259a30c4153a09df2d0",
+                  "log": "b93c07545118ace92f1700bd5e02e9020061298d527673f4a0b0a7f44753b70b"
                 }
               },
               {
@@ -4003,8 +4003,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f6e857a17ecb4eba8d022b7ec701dfcbcdcf572fcc2ec3021ff038c21dd2e3b9",
-                  "log": "b098cac49ddd51c42787ea1bb478d2c4121e2d655fbbdea8cb373104a9f92a2d"
+                  "png": "f4b98a0929a34b1d7f3c6a9b16d4126bc30de02e3d2a1858432fbb28c34c3700",
+                  "log": "29ca8b9b388455b0014ae3915fb3a6a2699a0a755a491d001ada73fb3f7cd9e6"
                 }
               },
               {
@@ -4028,8 +4028,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f6e857a17ecb4eba8d022b7ec701dfcbcdcf572fcc2ec3021ff038c21dd2e3b9",
-                  "log": "3bd5f82f1b4e3f985541b620fc94902a9af7cb3c9e4270288bd7424e5767e25a"
+                  "png": "d34817c72d790e88608519af99b68adcb8e8379a481e4d484c3a24d1a15071b5",
+                  "log": "9b57bae80e7fcb33059e2ff3ec41206a0fa8d97078050b7c8445ff85217744cb"
                 }
               },
               {
@@ -4053,8 +4053,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "c067e399c6e8ac3042691c08990364b06b3428cb9488e6867a6d07078485182a",
-                  "log": "2336afb9abb6bae29e1db67575809470812f9d47f9479e2d7de64d1914c6a758"
+                  "png": "0f9b0b011a2d57d6d130ce07782cb824cda558b6703180c071dbe74107da9361",
+                  "log": "ea16a382be278fe9d8e90bd644006e5e9caf9093269ac9c12a83004a76166777"
                 }
               },
               {
@@ -4078,8 +4078,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "ce30321d64bd386e09b22f318d599ec807dbb5130c88c9c01553c2933ddd9915",
-                  "log": "bf11d5051bf2837353c9f050efc221dea99451e4a93207c5bd644f6b2b382f50"
+                  "png": "c1f4fdfb05f32940b5394a49e1a655c78c7c9798a52f2df18f450efc0713fe67",
+                  "log": "1ffd433547eccf0a5378f8d01e0be8b0ce59c165cb793db3527c215f71ee9f86"
                 }
               },
               {
@@ -4103,8 +4103,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "31e1929a831f398258402560fee37046b432f70f74823275963e24ea0a33c8c1",
-                  "log": "349c32e1ddd4bbc11be554af6b0a85dbe1e070de533fda6d738ada0dacf08223"
+                  "png": "eb07c9668cb3ecc6f1c3a195edf38b48f62778b07f21542ef88e2beb762e6ce6",
+                  "log": "dc0ad7d7f6779e8e3b6ec531af4c2ec28c8edded5604d27144f52ab873ea9075"
                 }
               },
               {
@@ -4128,8 +4128,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "31e1929a831f398258402560fee37046b432f70f74823275963e24ea0a33c8c1",
-                  "log": "538e5a8451783fdb7b5362407db7b3a46c55c7e39d7a32ccb444becb6cd3c047"
+                  "png": "3dc6780872613dde0db62ece6ced561b0c3ead772aa410a4d828fa7d140d39a4",
+                  "log": "82353e87685250e6ff478e33b9f7abbba1b9e67ad4fdc90b27eef1b848096551"
                 }
               },
               {
@@ -4153,8 +4153,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "ce30321d64bd386e09b22f318d599ec807dbb5130c88c9c01553c2933ddd9915",
-                  "log": "ef19f53c4a930f3f68c881fe03ee9086e55aea91aa33cdf2baf2d7cf53850765"
+                  "png": "56fa298cc36015d373cc58c868b61796b525b0f8a493f2aea5582b55bb13ef1c",
+                  "log": "e0967443eb40c22bbbe97e74306357077db4a06f198a6343e0db69a361ed014f"
                 }
               },
               {
@@ -4178,8 +4178,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "a584181e1990931fc91a91a2d08c716ecbd779287c2da83385272325523974a5",
-                  "log": "5c54a60fad1a53f2a82d650ac3cc95d804763cc2322e4da21d04a2d2dd8ca87a"
+                  "png": "c77612b100105850644b8894f051b255999258a07d8e0f47bdfeff84771c3e3e",
+                  "log": "b0cc2a2cda5272e96439f47b1598aff4b128999a7c5b00588c11dd82bb79c35e"
                 }
               },
               {
@@ -4203,8 +4203,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "eb018c73ae1749ee321ccc83ff6211bbb9e76c63fd8556df589da728a9dba995",
-                  "log": "962d62f95d3f35d967bbc7d672c59901aa819427dd53489cd5fd36f382ca0013"
+                  "png": "b089a3f176b4e83c726218ab3c781f8eaf770469d855a0669620ca6252b3cc33",
+                  "log": "69ebc6e7d0498180430c52abc54b88d04b3b6d8edb16614d0f69cdfe9e820d1e"
                 }
               },
               {
@@ -4227,8 +4227,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "bf3d2c45834b74573f918dd909b7b2852621fadccd2ea64dcf80e63d773230fc",
-                  "log": "09a4213ea7e2ce771fc074ab70095dcf7727d1f03d4c0afb6c88cb551eb9dc4d"
+                  "png": "0d9a613e3dcb35a665ea0cc24f03c07219507990b77d38f35843329ddb821b77",
+                  "log": "9f16415aede07d2beb90b743c1f2ebd3a9366b19b1f05e27d5a772953cca5d23"
                 }
               }
             ]
@@ -4242,12 +4242,12 @@
           "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\KEEN4 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T20:35:30Z",
+            "when": "2026-11-26T16:34:58Z",
             "profile": "qemu-t23",
-            "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
-            "run_id": "0082e099",
-            "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
-            "measured_seconds": 389,
+            "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+            "run_id": "b4e7e69b",
+            "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+            "measured_seconds": 407,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -4271,8 +4271,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "2b01375f492d452ebe2bf4325ad9e6252c416755ff35f664d150a23958e0019c",
-                  "log": "d243d51de557413dbef7e6c08c3014bac75b31ef46ac751c909efd827b4f2286"
+                  "png": "12942058dd98cf2eba156c92ed0974a5dc1a56a40653191a3c3a7e210d90afa5",
+                  "log": "0974055886994a5fa8d7a7f540a327b48ccf866251c0d01778eba51d33ea021e"
                 }
               },
               {
@@ -4297,8 +4297,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "0bcc0fae3d2a58403a8b862687103628060aa4f2a8852f303d124c30c64b5604",
-                  "log": "6656b6f157f46b1cbcbff414c73c9416e4a4b06002ab85cc5dab31d3a689a7ce"
+                  "png": "05aeda09830d53e7f2db23b1253bb6a02d6eec2c75063120a7d1184a2177f713",
+                  "log": "c3c06b5091cfc124d5654e312f380b008ff31951aeb47b0922ccefaa1bde1464"
                 }
               },
               {
@@ -4323,8 +4323,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "68be88e32cb128946eb8b0369c3f0b98d951a25717369ec99ebc3e533d125b2a",
-                  "log": "60ac638557f3e9a0ef993877aec0ed997a5eacbd0c5f6df9f534ff95cc449546"
+                  "png": "1c971a8408e1b48fa4826c8dfd0fc120d8b9ead69d78c3506c398029c5a72fd6",
+                  "log": "60b0f4883aa845831b09ec26476a4f0c3bc6d7def710149b08201c95434dc70f"
                 }
               },
               {
@@ -4349,8 +4349,8 @@
                 "result": "matched",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "55db7fcfbefcb293b7d28922ec24dbc92e4b7a524a7796a1b4f198bc8addbdd1",
-                  "log": "8c598e33ba2e31b45e4a41f91e16aa47d63716992924dbca684eecb5a8efb15a"
+                  "png": "8eb5e73686c91a7327c148fa1b9dfeac0a75a15d63052b7de91b5391498d4778",
+                  "log": "fe8e6e7be6407edaa8413f0c4d5aa872bd3105bbd070340f33c33e191058119f"
                 }
               }
             ]

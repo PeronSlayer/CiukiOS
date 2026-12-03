@@ -14,11 +14,16 @@ four per-chip builds and a front DLL per API under the name games load:
   glide2x-voodoo1.dll, glide2x-voodoo2.dll   Glide2x sst1 / cvg
   glide3x.dll, glide2x.dll                   front DLLs (front.c): at process
                                              attach CM_VOODOO_QUERY names the
-                                             board, the matching per-chip DLL
-                                             is loaded and every export jumps
-                                             to its function (a stub of the
-                                             same stack size returning 0
-                                             without a board)
+                                             board; at the first call the
+                                             matching per-chip DLL is loaded
+                                             and every export jumps to its
+                                             function (a stub of the same
+                                             stack size returning 0 for a
+                                             name that build lacks). Without
+                                             a board the attach is refused:
+                                             the DLL does not load, as on a
+                                             Windows 9x machine where no 3dfx
+                                             kit was installed (fx-hlupd12u)
 
 fx-voodoo12 round 4: the per-chip DLLs also carry the CiukiOS window copy
 (window.c, window.h) for a session without the pass-through relay: the

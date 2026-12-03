@@ -8,6 +8,8 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
+#include <ciuki/display.h>
+#include <ciuki/vga_ports.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
@@ -21,7 +23,7 @@
  * module (intel2d/i915), and on gen3 the Mesa 21.3.9 Gallium i915 driver
  * over the same module. Both families register the module's DRM-only
  * backend (i915_platform.c), which admits nothing until this boot's
- * hardware probe passed (self-test check, qualify_3d below). Round 5: the
+ * functional bring-up passed (desktop/first OPEN or self-test). Round 5: the
  * gen3 family too (the hand-over of the 915/945 ring, the GTTADR lease,
  * the chipset flush page); without the module linked (scripts/
  * build_kernel.py I915_LINK) the weak backend is absent and both families
@@ -60,8 +62,12 @@ static uint32_t original_drb, original_tseg;
 static unsigned gtt_bytes;
 static unsigned cache_line;
 static bool marker_written, blocked;
-struct lease { int handle; gen_t generation; void *mapping; uint32_t bytes; };
+struct lease { int handle; gen_t generation; void *mapping, *window; uint32_t bytes; };
 static struct lease leases[4]={{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1}};
+static bool display_lent, display_revoked, ports_released;
+static void *display_mmio;
+static struct lease display_gaps[2]={{.handle=-1},{.handle=-1}};
+static struct lease vga_leases[3]={{.handle=-1},{.handle=-1},{.handle=-1}};
 
 static uint32_t config(const struct pci_func *p, unsigned offset)
 {
@@ -124,9 +130,9 @@ static bool nonram(uint32_t start, uint32_t bytes)
 {
     uint64_t end=(uint64_t)start+bytes;
     if (start<0x100000u || end>UINT32_MAX || !bytes) return false;
-    if (start<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->base>UINT64_MAX-e->length) return false;
         if (e->type==CBI_E820_RAM && start<e->base+e->length && end>e->base) return false;
     }
@@ -163,12 +169,12 @@ static uint64_t bus_page_conflict(uint64_t page)
 #define HOLDS(b,e) do { uint64_t b_=(b), e_=(e); if (page<e_ && b_<end && e_>next) next=e_; } while (0)
     if (page<0x100000u) return 0x100000u;
     if (end>0xfec00000u) return 0x100000000ull;
-    unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
+    unsigned n=bootinfo_get()->e820_count<ARRAY_SIZE(bootinfo_get()->e820) ? bootinfo_get()->e820_count : ARRAY_SIZE(bootinfo_get()->e820);
     for (unsigned i=0;i<n;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->length && e->base<=UINT64_MAX-e->length) HOLDS(e->base,e->base+e->length);
     }
-    HOLDS(g_boot.kernel_start,g_boot.kernel_end);
+    HOLDS(bootinfo_get()->kernel_start,bootinfo_get()->kernel_end);
     /* The graphics stolen memory this owner decoded (stolen_valid; Linux
      * relies on the firmware's e820 reservation of it, e820.c 676). */
     if (stolen_end>stolen_start) HOLDS(stolen_start,stolen_end);
@@ -210,17 +216,17 @@ static uint32_t ifp_bus_page(void)
 {
     if (ifp_page) return ifp_page;
     /* e820_search_gap over the table sorted by address, from the top. */
-    unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
-    uint8_t order[ARRAY_SIZE(g_boot.e820)];
+    unsigned n=bootinfo_get()->e820_count<ARRAY_SIZE(bootinfo_get()->e820) ? bootinfo_get()->e820_count : ARRAY_SIZE(bootinfo_get()->e820);
+    uint8_t order[ARRAY_SIZE(bootinfo_get()->e820)];
     for (unsigned i=0;i<n;i++) {
         unsigned j=i;
-        while (j && g_boot.e820[order[j-1]].base>g_boot.e820[i].base) { order[j]=order[j-1]; j--; }
+        while (j && bootinfo_get()->e820[order[j-1]].base>bootinfo_get()->e820[i].base) { order[j]=order[j-1]; j--; }
         order[j]=(uint8_t)i;
     }
     uint64_t last=0x100000000ull, gap_start=0, gap_size=0x400000u;
     bool found=false;
     for (unsigned k=n;k--;) {
-        const struct ciuki_e820 *e=&g_boot.e820[order[k]];
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[order[k]];
         uint64_t start=e->base, end=e->length<=UINT64_MAX-e->base ? e->base+e->length : UINT64_MAX;
         if (last>end && last-end>=gap_size) { gap_size=last-end; gap_start=end; found=true; }
         if (start<last) last=start;
@@ -324,24 +330,25 @@ static uint32_t status(void *ctx, volatile uint32_t *p)
 static uint64_t now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t cycles=ktime_cycles();
-    return cycles/g_tsc_per_ms*1000 + cycles%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return cycles/ktime_tsc_per_ms()*1000 + cycles%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static void relax(void *ctx) { (void)ctx; __asm__ volatile("pause" ::: "memory"); }
 static bool live(void *ctx)
 {
     (void)ctx;
     const struct fb_device *d=fbdev_get();
-    if (!d || !d->present || d->phys!=display.phys || d->pitch!=display.pitch ||
+    if (display_revoked) return false;
+    if (!display_lent && (!d || !d->present || d->phys!=display.phys || d->pitch!=display.pitch ||
         d->width!=display.width || d->height!=display.height || d->bpp!=display.bpp ||
         d->generation!=display.generation || d->handle!=display.handle ||
-        !registry_valid(d->handle,d->generation)) return false;
+        !registry_valid(d->handle,d->generation))) return false;
     for (unsigned i=0;i<4;i++) if (!registry_valid(leases[i].handle,leases[i].generation)) return false;
     if (config(gpu,0)!=((uint32_t)chip->device<<16|0x8086u) ||
         config(bridge,0)!=((uint32_t)chip->bridge<<16|0x8086u) ||
         (config(gpu,4)&6u)!=6u || config(gpu,0x10)!=gpu->bar[0] ||
-        config(bridge,0x50)!=original_ggc) return false;
+        ((config(bridge,0x50)^original_ggc)&~(display_lent && chip->gen2 ? 4u<<16 : 0u))) return false;
     if (chip->gen2) {
         if (config(gpu,0x14)!=gpu->bar[1] ||
             config(bridge,tseg_reg())!=original_tseg || drb_config()!=original_drb ||
@@ -349,6 +356,13 @@ static bool live(void *ctx)
     } else if (config(gpu,0x18)!=gpu->bar[2] || config(gpu,0x1c)!=gpu->bar[3] ||
         config(gpu,0x5c)!=original_bsm || config(gpu,0x60)!=original_msac ||
         config(bridge,0x60)!=original_ifp) return false;
+    if (display_lent) {
+        for (unsigned i=0;i<2;i++) if (display_gaps[i].handle>=0 &&
+            !registry_valid(display_gaps[i].handle,display_gaps[i].generation)) return false;
+        if (!ports_released) for (unsigned i=0;i<3;i++)
+            if (!registry_valid(vga_leases[i].handle,vga_leases[i].generation)) return false;
+        return true;
+    }
     if (read_reg(0,INTEL_PGTBL)!=original_pgtbl ||
         (read_reg(0,0x2098)&65535u)!=65535u || /* no asynchronous ISR HWS writes */
         read_reg(0,0x70180)!=plane_control || read_reg(0,0x70184) ||
@@ -378,7 +392,12 @@ static int release_all(void)
             registry_quiesce(leases[i].handle,leases[i].generation,release_proof);
         if (!e) e=registry_release(leases[i].handle,leases[i].generation);
         if (e) error=e;
-        else leases[i].handle=-1;
+        else {
+            /* fx-kmod K2 (KM10.5): the mapping's kernel MMIO window goes back with its lease, so a
+             * start per mode and an unload and reload do not grow the MMIO region. */
+            if (leases[i].window) vmm_release_mmio(leases[i].window,leases[i].bytes);
+            leases[i].window=0; leases[i].handle=-1;
+        }
     }
     if (error) { blocked=true; reason="release_failed"; return error; }
     if (dma_pin.ticket && mm_unpin && mm_unpin(&dma_pin,dma_pin.generation)) {
@@ -394,6 +413,10 @@ static int release_all(void)
 static int runtime_stop(void *ctx)
 {
     struct intel_engine *s=ctx;
+    if (display_lent) {
+        int e=intel_i915_shutdown ? intel_i915_shutdown() : -EBUSY;
+        if (e) return e;
+    }
     if (s->handed) return -EBUSY;  /* fx-i915: the port holds the engine until its destroy */
     int e=intel_engine_stop(ctx);
     if (!e) e=release_all();
@@ -409,7 +432,7 @@ static int acquire(unsigned i, uint32_t phys, unsigned bytes)
     int e=registry_activate(l->handle,l->generation);
     if (e) return e;
     /* No CPU access is needed to the private aperture; GTT is the GPU alias. */
-    if (i!=3) l->mapping=vmm_map_mmio(phys,bytes,true);
+    if (i!=3) l->window=l->mapping=vmm_map_mmio(phys,bytes,true);   /* page aligned: the window start */
     return i!=3 && !l->mapping ? -ENOMEM : 0;
 }
 static bool stolen_valid(void)
@@ -620,7 +643,16 @@ static int attempt_begin(struct vfs *vfs)
     return e;
 }
 static int attempt_end(struct vfs *vfs)
-{ int e=marker(vfs,true); if (!e) marker_written=false; return e; }
+{
+    int e=marker(vfs,true);
+    if (!e) {
+        marker_written=false;
+        /* Idle-priority activation worker, marker I/O outside presenter. */
+        int k=intel_i915_bind ? intel_i915_bind(vfs,gpu) : -ENOSYS;
+        if (k) klog("[display] i915 bind error=%d",k);
+    }
+    return e;
+}
 static int attempt_failed(struct vfs *vfs) { (void)vfs; blocked=true; return 0; }
 static void quarantine(const char *why)
 { intel_engine_quarantine(&engine,why); reason=why; }
@@ -670,6 +702,7 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
 bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write)
 {
     if (!chip || (bytes!=1 && bytes!=2 && bytes!=4) || (offset&(bytes-1u)) || !leases[0].mapping) return false;
+    if (display_lent) return display_mmio && offset<MMIO_BYTES && bytes<=MMIO_BYTES-offset;
     if (offset+bytes<=0x10000u) return true;
     if (!chip->gen2 && !write && offset>=0x10200u && offset+bytes<=0x10204u) return true;
     return !write && offset>=0x70000u && offset+bytes<=0x72000u && (!chip->gen2 || leases[2].mapping);
@@ -677,7 +710,7 @@ bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write)
 uint32_t intel2d_i915_mmio_read(uint32_t offset, unsigned bytes)
 {
     if (!intel2d_i915_mmio_ok(offset,bytes,false)) return UINT32_MAX;
-    volatile uint8_t *base=chip->gen2 && offset>=0x70000u ? (uint8_t *)leases[2].mapping-0x70000u :
+    volatile uint8_t *base=display_lent ? display_mmio : chip->gen2 && offset>=0x70000u ? (uint8_t *)leases[2].mapping-0x70000u :
         (uint8_t *)leases[0].mapping;
     return bytes==4 ? *(volatile uint32_t *)(base+offset) : bytes==2 ? *(volatile uint16_t *)(base+offset) :
         *(volatile uint8_t *)(base+offset);
@@ -685,7 +718,7 @@ uint32_t intel2d_i915_mmio_read(uint32_t offset, unsigned bytes)
 void intel2d_i915_mmio_write(uint32_t offset, uint32_t value, unsigned bytes)
 {
     if (!intel2d_i915_mmio_ok(offset,bytes,true)) return;
-    volatile uint8_t *base=leases[0].mapping;
+    volatile uint8_t *base=display_lent ? display_mmio : leases[0].mapping;
     if (bytes==4) *(volatile uint32_t *)(base+offset)=value;
     else if (bytes==2) *(volatile uint16_t *)(base+offset)=(uint16_t)value;
     else *(volatile uint8_t *)(base+offset)=(uint8_t)value;
@@ -716,7 +749,11 @@ void intel2d_i915_ifp_write(uint32_t offset, uint32_t value)
 }
 int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
-    if (!chip || chip->gen2) return -EPERM;
+    if (!chip) return -EPERM;
+    if (display_lent && function==1 && where==0x52 && bytes==2 && chip->gen2 &&
+        (value|4u)==((original_ggc>>16)|4u)) { config_write(bridge,where,value,bytes); return 0; }
+    if (display_lent && function==0 && where==0xf4 && bytes==1) { config_write(gpu,where,value,bytes); return 0; }
+    if (chip->gen2) return -EPERM;
     if (function==1 && where==0x60 && bytes==4 && value==original_ifp && (value&1u)) {
         config_write(bridge,0x60,value,4); return 0;
     }
@@ -766,12 +803,91 @@ int intel2d_i915_takeback(void)
 {
     if (!engine.handed) return -EINVAL;
     if (!live(0)) { intel_engine_quarantine(&engine,"i915_takeback_lost"); return -EIO; }
-    return fbdev_accel_probe(&display,takeback_activation,&engine);
+    int e=fbdev_accel_probe(fbdev_get(),takeback_activation,&engine);
+    return e==-EBUSY ? fbdev_accel_exclusive(fbdev_get(),takeback_activation,&engine) : e;
 }
 void intel2d_i915_quarantine(const char *why) { intel_engine_quarantine(&engine,why); }
-/* The 3D qualification of a gen2 or (round 5) gen3 board is the hardware
- * probe of the i915 module (the only path that admits the DRM driver for
- * this boot). */
+void intel2d_i915_revoke(void)
+{
+    display_revoked=true;
+    engine.cpu_safe=false; /* the stopped 2D ring cannot prove the module idle */
+    intel_engine_quarantine(&engine,"i915_display_revoked");
+}
+static bool display_claim_idle(int handle, gen_t generation)
+{ (void)handle; (void)generation; return engine.handed || !display_lent; }
+static int display_claim_drop(struct lease *l)
+{
+    if (l->handle<0) return 0;
+    int e=registry_quiesce(l->handle,l->generation,display_claim_idle);
+    if (!e) e=registry_release(l->handle,l->generation);
+    if (!e) l->handle=-1;
+    return e;
+}
+int intel2d_i915_firmware_ports(bool release)
+{
+    if (release) {
+        for (unsigned i=0;i<3;i++) { int e=display_claim_drop(&vga_leases[i]); if (e) return e; }
+        ports_released=true;
+        return 0;
+    }
+    const uint32_t first[]={CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_FIRST,0xa0000};
+    const uint32_t last[]={CIUKI_VGA_MONO_END,CIUKI_VGA_COLOR_END,0xc0000};
+    for (unsigned i=0;i<3;i++) {
+        if (vga_leases[i].handle>=0) {
+            const struct resource *r=registry_get((unsigned)vga_leases[i].handle);
+            if (!r || r->state!=RS_ACTIVE || !registry_valid(vga_leases[i].handle,vga_leases[i].generation)) return -EIO;
+            continue;
+        }
+        int h=registry_claim(i==2 ? RES_MMIO : RES_PORT,first[i],last[i],"intel2d-vga",false);
+        if (h<0) { (void)intel2d_i915_firmware_ports(true); return h; }
+        vga_leases[i].handle=h;
+        vga_leases[i].generation=registry_get((unsigned)h)->generation;
+        int e=registry_activate(h,vga_leases[i].generation);
+        if (e) { (void)intel2d_i915_firmware_ports(true); return e; }
+    }
+    ports_released=false;
+    return 0;
+}
+int intel2d_i915_display_lease(bool acquire_lease)
+{
+    if (!acquire_lease) {
+        int e=intel2d_i915_firmware_ports(true);
+        if (e) return e;
+        for (unsigned i=0;i<2;i++) { e=display_claim_drop(&display_gaps[i]); if (e) return e; }
+        if (display_mmio) vmm_iounmap(display_mmio,MMIO_BYTES);
+        display_mmio=0; display_lent=false;
+        return 0;
+    }
+    if (!chip || display_lent || display_revoked) return -EBUSY;
+    if (pci_bar_bytes(gpu,chip->gen2 ? 1 : 0)<MMIO_BYTES) return -ENODEV;
+    int e=intel2d_i915_firmware_ports(false);
+    if (e) return e;
+    if (chip->gen2) {
+        uint32_t first[]={0x10000u+gtt_bytes,0x72000u},last[]={0x70000u,MMIO_BYTES};
+        uint32_t base=gpu->bar[1]&~15u;
+        for (unsigned i=0;i<2;i++) {
+            int h=registry_claim(RES_MMIO,base+first[i],base+last[i],"intel2d-display",false);
+            if (h<0) { e=h; goto failed; }
+            display_gaps[i].handle=h;
+            display_gaps[i].generation=registry_get((unsigned)h)->generation;
+            if ((e=registry_activate(h,display_gaps[i].generation))) goto failed;
+        }
+    }
+    int applied;
+    display_mmio=vmm_ioremap(gpu->bar[chip->gen2 ? 1 : 0]&~15u,MMIO_BYTES,VMM_CACHE_UC,&applied);
+    if (!display_mmio) { e=-ENOMEM; goto failed; }
+    display_lent=true;
+    return 0;
+failed:
+    (void)intel2d_i915_display_lease(false);
+    return e;
+}
+uint8_t intel2d_i915_port_read(uint16_t port)
+{ return display_lent && !ports_released && ciuki_vga_port(port) ? inb(port) : 0xff; }
+void intel2d_i915_port_write(uint16_t port,uint8_t value)
+{ if (display_lent && !ports_released && ciuki_vga_port(port)) outb(port,value); }
+/* The hardware-check page uses the same functional probe as ordinary
+ * desktop/first-OPEN bring-up; it is not an admission prerequisite. */
 static int qualify_3d(const struct pci_func *p, const struct fb_device *fb)
 {
     if (!intel_i915_probe || !chip || !p || p!=gpu || !fb) return -ENOSYS;
@@ -793,6 +909,6 @@ static const struct display_match gen3_matches[]={
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot, \
-    .qualify_3d=qualify_3d
+    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

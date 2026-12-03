@@ -10,6 +10,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -54,7 +57,7 @@ class DeviceTests(unittest.TestCase):
                             '-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections',
                             '-fsanitize=address,undefined','-fno-sanitize-recover=undefined',
                             '-I',str(folder / 'include'),'-I',str(ROOT / 'src/kernel/include'),
-                            '-I',str(ROOT / 'sdk/win32/include'),
+                            *CONTROL_INCLUDES,
                             '-idirafter',str(ROOT / 'sdk/sysroot-overlay/include'),
                             str(ROOT / 'tests/host/desktop/control_log_io_test.c'),
                             '-Wl,--gc-sections','-o',str(binary)],check=True)
@@ -77,8 +80,7 @@ class DeviceTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-D_POSIX_C_SOURCE=200809L', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                             *icons.defines(), '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'apps/control'),
-                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), '-idirafter', str(ROOT / 'sdk/win32/include'),  # w32/server.h (voodoo_settings.inc)
-                            *ft.includes(), '-pthread', *(str(ROOT / s) for s in sources), str(library), '-lm', '-o', str(binary)], check=True, env=env)
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *CONTROL_INCLUDES, *ft.includes(), '-pthread', *(str(ROOT / s) for s in sources), str(library), '-lm', '-o', str(binary)], check=True, env=env)
             portrait = icons.portrait()
             frames = folder / 'frames'; frames.mkdir()
             r = subprocess.run([binary, portrait, frames, ROOT / 'assets/fonts/liberation'], env=env, capture_output=True, text=True)
@@ -87,7 +89,7 @@ class DeviceTests(unittest.TestCase):
             image = load('devices_png', ROOT / 'tests/host/desktop/test_desktop.py')
             target = ROOT / 'build/host/f2-75'; target.mkdir(parents=True, exist_ok=True)
             captures = sorted(frames.glob('*.xrgb'))
-            self.assertEqual(len(captures), 60)  # fx-ndis round 33: four network component list boxes; integrated applets (Modems and Telephony since fx-tapi, Notifications since fx-notify), firmware dialog, game controllers and driver-pack frames; the Passwords page is an alias of User Accounts since sec-user-04 and no longer an applet row
+            self.assertEqual(len(captures), 62)  # fx-ndis round 33: four network component list boxes; integrated applets (Modems and Telephony since fx-tapi, Notifications since fx-notify), firmware dialog, game controllers and driver-pack frames; the Passwords page is an alias of User Accounts since sec-user-04 and no longer an applet row
             # Preserve the complete review set even when the first pin changed.
             for path in captures:
                 width, height = map(int, path.with_suffix('.size').read_text().split())
@@ -113,8 +115,7 @@ class DeviceTests(unittest.TestCase):
                             '-D_POSIX_C_SOURCE=200809L', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                             *icons.defines(), '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'apps/control'),
                             '-I', str(ROOT / 'tests/host/desktop'),
-                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), '-idirafter', str(ROOT / 'sdk/win32/include'),  # w32/server.h (voodoo_settings.inc)
-                            *ft.includes(), '-pthread', *(str(ROOT / s) for s in sources), str(library), '-lm', '-o', str(binary)], check=True, env=env)
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *CONTROL_INCLUDES, *ft.includes(), '-pthread', *(str(ROOT / s) for s in sources), str(library), '-lm', '-o', str(binary)], check=True, env=env)
             frames = folder / 'frames'; frames.mkdir()
             r = subprocess.run([binary, icons.portrait(), frames], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -155,7 +156,7 @@ class DeviceTests(unittest.TestCase):
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
                 '-fsanitize=address,undefined','-fno-sanitize-recover=undefined',*icons.defines(),
                 '-I',str(ROOT / 'src/kernel/include'),'-I',str(ROOT / 'apps/control'),
-                '-idirafter',str(ROOT / 'sdk/sysroot-overlay/include'),'-idirafter',str(ROOT / 'sdk/win32/include'),*ft.includes(),'-pthread',
+                '-idirafter',str(ROOT / 'sdk/sysroot-overlay/include'),*CONTROL_INCLUDES, *ft.includes(),'-pthread',
                 *(str(ROOT / p) for p in sources),str(library),'-lm','-o',str(binary)],check=True,env=env)
             frames=folder / 'frames';frames.mkdir()
             subprocess.run([binary,frames],check=True,env=env)

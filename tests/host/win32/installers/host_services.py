@@ -573,6 +573,9 @@ class Services:
         self.request_timeout = REQUEST_TIMEOUT
         self.spawning = threading.local()   # fx-hlis5: STARTUPINFO of the spawn in progress
         self.environment = None             # fx-hlis5: session environment block, None: fixed
+        # fx-instexit round 2: the kernel's session views of a logon session, (logical, physical) DOS
+        # spellings (src/kernel/fs/native_namespace.inc, scope 3); none: the Windows 98 machine tree.
+        self.views = ()
         self.native_launches = []           # fx-inst-engines: (image, command) of native program stand-ins
         self.relay = SendRelay(self)        # fx-winerecord: sends to a thread of another adapter process
 
@@ -897,6 +900,12 @@ class Session:
 
     def path(self, name, writing=False):
         full = self.fullpath(name)
+        # fx-instexit round 2: a session view, as the kernel resolves it (nl_namespace_map: complete
+        # components, compared without case; the rest of the path follows the target).
+        for source, target in getattr(self.service, 'views', ()):
+            if full.casefold() == source.casefold() or full.casefold().startswith(source.casefold() + '\\'):
+                full = target + full[len(source):]
+                break
         if writing and full[0] == 'D':
             raise PermissionError(errno.EACCES, 'read-only CD fixture drive')
         if writing and (full[3:].casefold() == 'system' or full[3:].casefold().startswith('system\\') or full[3:] == ''):

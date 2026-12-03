@@ -604,6 +604,7 @@ int ciuki_r3_ttm_limits(void *arg)
     iounmap(io);
     T(!ioremap(r3->owner->bar[0] + r3->owner->bar_bytes[0] - 16, 64));
     T(!ioremap(0xfec00000u, PAGE_SIZE));
+    T(!ioremap_wc(0xe0001000u, PAGE_SIZE));   /* no acquired AGP bridge */
     /* fx-r300 round 8 (D24): BAR 1, which the owner neither maps whole nor
      * maps itself: the platform's freeable ioremap, only the range asked
      * for (WC, then UC), each given back by iounmap; a cached request is
@@ -696,6 +697,13 @@ int ciuki_r3_agp(void *arg)
     T(r3->agp_info.device && r3->agp_info.device->vendor == 0x8086 && r3->agp_info.device->device == 0x1130 &&
       r3->agp_info.device->class >> 8 == PCI_CLASS_BRIDGE_HOST && !r3->agp_info.device->subsystem_vendor);
     T(!agp_backend_acquire(NULL));                    /* held by the device */
+    /* Linux x86 cant_use_aperture=0: the platform maps the aperture. */
+    void __iomem *aperture = ioremap_wc(r3->agp_info.aper_base + 0x1010, 64);
+    T(aperture);
+    iowrite8(0x3d, aperture);
+    iounmap(aperture);
+    T(!ioremap_cache(r3->agp_info.aper_base, PAGE_SIZE));
+    T(!ioremap_wc(r3->agp_info.aper_base + (64u << 20) - 16, 64));
     struct r3_bo *bo = bo_create(6 * PAGE_SIZE, &place_tt, &err);
     T(bo && !err && ttm_agp_is_bound(bo->tbo.ttm));
     rep->bound_start = (u32)bo->tbo.resource->start;

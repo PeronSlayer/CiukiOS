@@ -179,6 +179,7 @@ static const char *message_text(uint32_t m)
 {
     switch (m) {
     case LGN_MSG_SESSION_ENDED: return _("Your session ended unexpectedly. Log on again to continue.");
+    case LGN_MSG_NETWORK_REQUIRED: return _("The network could not validate your logon. Network validation is required to use this computer.");
     case LGN_MSG_START_FAILED: return _("Your session could not be started. Try logging on again.");
     case LGN_MSG_PROFILE_FAILED: return _("Your user profile could not be loaded. Try logging on again.");
     case LGN_MSG_POWER_FAILED: return _("CiukiOS could not shut down. Try again in a moment.");

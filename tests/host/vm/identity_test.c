@@ -5,6 +5,8 @@
 #include "../../../src/kernel/net/bridge_identity.c"
 
 static struct vfs_table files;
+/* fx-folderids: the adapter derives both names from FOLDER_ID_SYSTEM. */
+static char identity_path[48], pending_path[48];
 static struct { uint8_t bytes[17]; size_t length; bool exists; } id_records[2];
 static unsigned handles, commits, renames, flushes, creates;
 static int fail_open, fail_read, fail_write, fail_commit, fail_close, fail_rename, fail_flush;
@@ -68,6 +70,7 @@ static void reset(void)
 int main(void)
 {
     uint8_t id[16], original[16], zero[16] = {0}; reset();
+    CHECK(identity_files(identity_path, pending_path));
     CHECK(!net_bridge_identity_load(&file_ops, id)); memcpy(original, id, 16);
     CHECK(randoms == 1 && creates == 1 && commits == 1 && renames == 1 && flushes == 1);
     CHECK(!strcmp(order, "Owcxnf") && id_records[0].length == 16 && !id_records[1].exists);

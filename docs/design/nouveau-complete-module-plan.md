@@ -1,3 +1,75 @@
+# fx-nvvieux execution update (2026-11-26)
+
+Round 8 (2026-11-27): production assigned-ROM borrowing is implemented in
+`nv2d/rom.c` and installed by `mesa_platform.c`. Claim the complete measured
+aperture, map only the bounded snapshot UC, restore/read back exact decode
+state and drain mapping/claim before returning. Sticky restoration/cleanup
+faults retain the claim and module, disable DMA and quarantine the port.
+The K2 family must include this source and consult `nv2d_rom_unload_ready`
+(already part of `nv2d_mesa_unload_ready`) before removing code. Shared PCI
+assignment/boot-shadow ownership, the whole-BAR1 destructive test lease,
+KMS/output/IRQ/console/PM and NVIDIA.CKM integration remain open. The earlier
+service requests below are historical where this paragraph supplies them.
+
+This plan no longer waits for real NVIDIA hardware. The owner directs automatic
+functional admission on each machine and containment of real faults. The
+VBIOS/clock/GPIO/I2C units are now integrated unchanged; the current platform
+coverage and remaining work are recorded in [fx-nvvieux](../validation/fx-nvvieux.md).
+Round 2 also compiles the original five NV04-NV2x PM units and implements
+bounded ROM-copy and whole-BAR1 BIOS-test service boundaries; the production
+owner services remain to be supplied by shared-platform/KMS integration.
+`nv_mesa_unload_ready` is the port's K2 lifetime refusal (live or quarantined
+instance); it supplements provider-entry and owner-lease checks.
+The K2 integration target is `NVIDIA.CKM`, containing the shared nv2d owner
+and its nouveau providers (`kernel-modules.md` sections 5 and 6, K2).
+Round 3 supplies the private shared-native/PE component
+`cm_nouveau_admission_triangle` (`sdk/mesa/drivers/nouveau/admission.h`). It
+checks two rendered colours and an unchanged exterior through original Mesa,
+with actual command submission and no SWRAST fallback. The ten-chip host
+model now rasterizes the untextured Gouraud triangle subset, including
+projection/viewport, vertex arrays and scissor; suppressed rendering must
+fail the check. Round 4 runs this check automatically from `cm_device_context` through the
+private driver bootstrap callback, before returning any application context;
+a disposable nonshared GL context isolates its state. WGL closes a failed
+device and selects software. Round 5 supplies the provisional DRM transaction:
+the transport binds the private result to the live client/lease/generation;
+PRESENT is blocked until the disposable check and cleanup succeed, with
+kernel-observed reads/submissions and no remaining temporary channel. A durable
+`3d-nvvieux` session marker precedes initialization and clears only after a
+successful check and clean teardown. Owner-stop completion is deferred outside
+the presenter. Failed attempts disable 3D for the boot; the separate copy-probe
+prerequisite is removed. NVIDIA.CKM remains unintegrated at this head. Its Mesa sub-owner now
+provides `nv2d_mesa_unload_ready` / `nv2d_mesa_fini`: drain/detach providers
+first, veto any retained platform state or live Linux port, and release the
+reserved cookie only after clean exit. These hooks cover neither nv2d nor
+nv61, whose exits must also run in the whole family module.
+
+Round 6 compiles the original v3.3 TTM AGP backend through `agp_ttm.c`
+and the shared `linuxdrm_agp` bridge in `agp.c` (55 kernel units, 103 pinned
+source hashes). The owner supplies a complete requester-bound operation group
+and CPU aperture map/unmap callbacks in the private `nv_mesa_io`; missing
+services retain PCI GART fallback. Two listed wrappers fix per-bind allocation
+overwrite and bound-record destruction. A failed unbind quarantines and keeps
+real backing/bridge ownership while acknowledging TTM's logical transition to
+avoid its upstream BUG_ON. Host tests exercise original NV18 AGP initialization,
+TTM rebind/destroy/failure paths, mapping bounds and fault retention. Production
+requester/aperture binding remains a shared-platform interface; no AGP hardware
+or AGP-rendered triangle evidence is claimed.
+
+Round 7 binds that consumer in production through the existing shared OS
+GART adapter, using the registered NV requester independently of
+`linuxdrm_active()`, with freeable acquired-aperture WC/UC mappings. The
+singleton rejects other requesters; checked sticky errors cover void free/
+release callbacks and retain backing/bridge/module state. Coherent GATT
+aliases now exercise original Mesa rendering/read-back on all ten models,
+then hang/bus-fault containment. Physical AGP/output evidence, ROM/full-BAR1
+ownership, shared v3.3 output/IRQ/console/PM personality and K2 packaging
+remain open. No new upstream bytes or public ABI changes.
+
+The earlier owner exception and hardware-first schedule below are historical.
+
+---
+
 # NVIDIA NV04–NV2x: plan for the complete nouveau module
 
 Date: 2026-11-20. Status: **plan**, to execute when real NVIDIA hardware is
@@ -72,3 +144,15 @@ mode 13h and VBE 101h after a GL program, on hardware.
 4. KMS display units with the display-owner switch; then xf86-video-nouveau
    2D replaces nv2d on NV04-NV2x; DOS hand-off on KMS.
 5. Power management last (laptops).
+
+## NV30/NV40/G7x production DDX integration
+
+fx-ddxnouveau Round 4 completes the NV30/NV40/G7x production DDX path:
+nouveau 1.0.1 on the unified server, KMS PROVIDER on the existing owner's
+Linux 6.1.100 device, EXA rectangle operations and a pinned front BO lent
+to fbdev until checked owner stop. `NOUVEAU61_LINK=True` packages this
+stack in NVIDIA.CKM; it imports the one kernel server and DRM layer.
+See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
+for the primary sources, host evidence boundary and mode/restore contract.
+The NV04–NV2x continuation above remains separate; its services share the
+same family module without changing this NV30 owner.

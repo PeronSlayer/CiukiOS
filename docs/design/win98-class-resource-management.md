@@ -1,5 +1,13 @@
 # Windows 98/ME-class resource management
 
+> **fx-vcache amendment accepted (2026-11-27).**
+> [FAT metadata write-behind](fat-metadata-write-behind.md) amends C1/C2/C4:
+> ordinary metadata cache completion, shared background ordering, synchronous
+> explicit durability, role-dependent ages and restart-applied Windows 98
+> troubleshooting/removable controls. Its round-2 section specifies the bounded
+> implementation. The Resource Kit evidence and source limits remain binding;
+> cache/memory limits are unchanged.
+
 Proposed contract, 2026-10-19. Author: Codex, f0-42 implementer. Claude's
 cross-review is recorded below; implementation follows separate directives.
 This document adds no code, public header, ABI, allocation change or

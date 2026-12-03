@@ -13,12 +13,15 @@
  * hands it the next one. "Later" is the end of the IRQ 1 handler here (its
  * IRET, dosvm_kbd_settle), or at once when no handler is running. */
 static bool kbd_obf(const struct dosvm_kbd *k) { return k->count && !k->consumed; }
+/* fx-dukeirq: IRQ 1 is the 8042's OBF output gated by the command byte's
+ * INT bit, a level line (dosvm_irq_line): the port 60h read that clears
+ * OBF, a flush or INT=0 withdraws a request not yet acknowledged. */
 static void kbd_signal(struct dosvm *v)
 {
     if (kbd_obf(&v->kbd) && (v->kbd.command & 1) && !v->kbd.signaled) {
         v->kbd.signaled = true;
         v->kbd.stats.raised++;
-        dosvm_irq_raise(v->info.key, 1);
+        dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, true);
     }
 }
 /* fx-dukekeys: observe make-to-break exposure, never alter it. The former
@@ -66,6 +69,7 @@ static void kbd_exposure(struct dosvm *v)
         return;
     }
 }
+static void kbd_ahead_drain(struct dosvm *v);   /* fx-b2acc, below */
 static void kbd_advance(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
@@ -75,6 +79,7 @@ static void kbd_advance(struct dosvm *v)
     k->obf_tick = g_ticks;
     kbd_exposure(v);
     kbd_signal(v);
+    if (k->ahead_count && (k->ahead_open || v->info.dos_ready)) kbd_ahead_drain(v);   /* fx-b2acc: type-ahead behind a full queue */
 }
 /* All 127 ordinary and 127 E0 keys may need releases; Print Screen uses
  * four bytes instead of two. Reserve their complete sequences against
@@ -126,8 +131,7 @@ static uint8_t kbd_pop(struct dosvm *v, bool guest)
         }
         else if (d->released && d->break_seq == k->head_seq) d->code = 0;
     }
-    v->monitor.pic[0].irr &= ~2u;
-    v->irq.owed &= ~2u;
+    dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false); /* OBF cleared */
     if (!dosvm_irq_held(v, 1)) kbd_advance(v);
     return b;
 }
@@ -142,8 +146,9 @@ void dosvm_kbd_init(struct dosvm *v)
     v->kbd.command = 0x41; v->kbd.output = 3;
     v->kbd.scanning = v->kbd.enabled = true; v->kbd.scan_set = 1;
     v->kbd.last = 0xAA;   /* BAT completion: bit 7 set, no key held at start */
+    v->kbd.ahead_open = true;   /* fx-b2acc: only a VM that boots its DOS waits (dosvm_boot) */
 }
-static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
+static bool kbd_load(struct dosvm *v, unsigned code, bool down)
 {
     struct dosvm_kbd *k = &v->kbd;
     uint8_t b[6]; unsigned n = 0;
@@ -171,6 +176,78 @@ static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
     if (d) *d = saved;
     return false;
 }
+/* fx-b2acc: type-ahead. A Windows 98 MS-DOS Prompt is a virtual machine
+ * of the running system ("Each MS-DOS-based application runs in its own
+ * VM", Windows 98 Resource Kit, chapter 28, Virtual Machine Manager): DOS
+ * was loaded when Windows started, the window opens at COMMAND.COM, and no
+ * boot stage stands between the keys typed while it opens and the prompt.
+ * A CiukiOS DOS Box boots its own DOS inside the VM, and the FreeDOS kernel
+ * reads the keyboard while it does: SkipLine() calls
+ * GetBiosKey(SkipConfigSeconds = 2, the kernel's default, kernel.asm),
+ * which fetches any waiting key with INT 16h/00h and keeps it only when it
+ * is F5 or F8 (FreeDOS kernel 2043, kernel/config.c). acc-t23 run
+ * 97a28eb9 (acc-uninstall-dos, guest at 0.26 of the host's time): the
+ * runner typed "MD C:\GAME" 1.6 guest seconds after the VM's creation,
+ * inside that two-second check; the M was fetched and dropped, the shell
+ * ran "D C:\GAME" ([dosvm] ifs-fail name=D.COM) and the case found no
+ * program to remove. All 790 key events had reached the VM's keyboard.
+ *
+ * Key events of a VM that boots its DOS (dosvm_boot arms the wait)
+ * therefore wait here, in order, until the guest's DOS reports
+ * ready (dosvm_bios.c ready_record: DOSREADY.COM, the last line of
+ * FDAUTO.BAT) or something blocks for keyboard input before that (INT 16h
+ * 00h/10h, DOS character input through INT 28h: a question the boot asks),
+ * and then load into the 8042 as if typed at that moment. F5 and F8 pressed
+ * with nothing waiting go straight through, so the kernel's own boot keys
+ * answer as before. Controller and keyboard command replies never wait
+ * (kbd_queue_reply). The BIOS buffer keeps its 15 keys, as on any PC. */
+static bool kbd_ahead_waits(const struct dosvm *v, unsigned code)
+{
+    const struct dosvm_kbd *k = &v->kbd;
+    if (k->ahead_count) return true;                   /* order: behind what waits */
+    if (k->ahead_open || v->info.dos_ready) return false;
+    return code != 0x3F && code != 0x42;               /* F5, F8: the DOS kernel's boot keys */
+}
+static void kbd_ahead_drain(struct dosvm *v)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    while (k->ahead_count) {
+        uint16_t e = k->ahead[k->ahead_head];
+        if (!kbd_load(v, e & 0x3FFu, (e & 0x8000u) != 0)) break;   /* a full 8042: the rest follows it (kbd_advance) */
+        k->ahead_head = (uint16_t)((k->ahead_head + 1u) % DOSVM_KBD_AHEAD); k->ahead_count--;
+    }
+}
+static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    if (!kbd_ahead_waits(v, code)) return kbd_load(v, code, down);
+    /* Half of the queue is kept for breaks: every make that waits can be released. */
+    if (k->ahead_count >= (down ? DOSVM_KBD_AHEAD / 2u : DOSVM_KBD_AHEAD)) {
+        k->overflows++; k->stats.drops++; k->ahead_dropped++;
+        return false;
+    }
+    if (!k->ahead_events) k->ahead_tick = g_ticks;
+    k->ahead[(k->ahead_head + k->ahead_count++) % DOSVM_KBD_AHEAD] = (uint16_t)(code | (down ? 0x8000u : 0u));
+    k->ahead_events++;
+    if (k->ahead_open || v->info.dos_ready) kbd_ahead_drain(v);
+    return true;
+}
+void dosvm_kbd_ahead_open(struct dosvm *v)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    if (k->ahead_open) return;
+    uint32_t flags = irq_save();
+    k->ahead_open = true;
+    unsigned waiting = k->ahead_count, events = k->ahead_events, dropped = k->ahead_dropped;
+    uint64_t held = events ? g_ticks - k->ahead_tick : 0;
+    kbd_ahead_drain(v);
+    irq_restore(flags);
+    if (waiting) dosvm_idle_wake(v);
+    if (events || dropped)
+        klog("[dosvm] type-ahead vm=%u gen=%u events=%u waiting=%u dropped=%u held_ms=%llu ready=%u",
+             v->info.key.id, v->info.key.generation, events, waiting, dropped,
+             (unsigned long long)held, v->info.dos_ready ? 1u : 0u);
+}
 bool dosvm_kbd_event(struct dosvm *v, unsigned code, int value)
 {
     struct dosvm_kbd *k = &v->kbd;
@@ -193,8 +270,7 @@ static void kbd_flush(struct dosvm *v)
     k->stats.flushed += k->count;
     k->head_seq += k->count; memset(k->down, 0, sizeof(k->down));
     k->head = k->count = 0; k->consumed = k->bios_seen = k->signaled = false;
-    v->monitor.pic[0].irr &= ~2u;
-    v->irq.owed &= ~2u;
+    dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false);
     k->bios_prefix = 0;
 }
 void dosvm_kbd_release(struct dosvm *v)
@@ -243,7 +319,13 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     }
     if (k->controller_pending) {
         uint8_t cmd = k->controller_pending; k->controller_pending = 0;
-        if (cmd == 0x60) { k->command = b; k->enabled = !(b & 0x10); kbd_signal(v); return 0; }
+        if (cmd == 0x60) {
+            if (!(b & 1) && k->signaled && kbd_obf(k)) { /* INT=0 gates the line low */
+                k->signaled = false;
+                dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false);
+            }
+            k->command = b; k->enabled = !(b & 0x10); kbd_signal(v); return 0;
+        }
         if (cmd == 0xD2) return kbd_reply(v, b) ? 0 : -ENOSPC;
         k->output = b;
         if (!(b & 1)) return dosvm_stop(v->info.key, DOSVM_RESET);

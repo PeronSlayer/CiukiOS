@@ -4,6 +4,7 @@
 #ifndef CIUKI_DESKTOP_H
 #define CIUKI_DESKTOP_H
 #include <ciuki/process.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <ciuki/fbdev.h>
 #include <ciuki/input.h>
 
@@ -66,8 +67,8 @@ void grant_batch_close(struct desktop_description *);
 int grant_batch_authorized(struct process *, struct desktop_description *);
 void grant_batch_busy(bool);
 bool grant_batch_ram(const struct process *, uint32_t, uint32_t);
-void *desktop_buffer_alloc(uint32_t bytes, enum mm_owner);
-void desktop_buffer_free(void *, uint32_t bytes, enum mm_owner);
+CKM_EXPORT void *desktop_buffer_alloc(uint32_t bytes, enum mm_owner);
+CKM_EXPORT void desktop_buffer_free(void *, uint32_t bytes, enum mm_owner);
 
 int channel_pair(struct process *p, int32_t fds[2]);
 int channel_pipe_pair(struct process *p, int32_t fds[2]);
@@ -96,6 +97,11 @@ int channel_listen_poll_events(struct process *p, const struct desktop_descripti
 /* The Win32 service namespace (proc/win32/service.c); weak in channel.c. */
 bool w32_service_listen_ready(struct process *p, uint32_t service);
 void channel_service_offered(void); /* wakes servers after a link is published */
+/* fx-w32wake: names the Win32 service link (proc/win32/service.c) whose
+ * waiters read the readiness of `end`; `watch` NULL clears it. A change of
+ * that readiness (message queued, peer closed, an end revoked) then calls
+ * w32_endpoint_changed(watch, kind); unwatched channels call nothing. */
+void channel_w32_watch(struct proc_object *end, void *watch, unsigned kind);
 
 /* No public syscall can install a grant. Caller is the bootstrap controller. */
 int grants_install(struct process *p, int32_t fds[2]);

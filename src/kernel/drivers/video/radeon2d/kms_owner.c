@@ -9,6 +9,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/mm.h>
+#include <ciuki/system_settings.h>
 #include "../render3d.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
@@ -20,6 +21,8 @@ static struct {
     struct radeon_kms_backend_host host;
     bool configured, selected, lost, loaded;
     bool vram_held;               /* round 6: radeon2d's VRAM grant is held */
+    bool agp_armed;
+    struct radeon_kms_params params;
     struct render3d_service *service;
     struct linuxdrm_ciuki_owner owner;
     bool registered;
@@ -31,11 +34,11 @@ static struct {
      * boot: NONE (not begun), ARMED (BEGIN written, the load or the module
      * runs), DONE (ended clean, or never needed again this boot), KEPT (the
      * module was lost: the marker stays for the next boot's ASD count),
-     * RETAINED (an earlier boot's attempt: 3D off), FAILED (no store). */
-    enum { MARK_NONE, MARK_ARMED, MARK_DONE, MARK_KEPT, MARK_RETAINED, MARK_FAILED } mark;
+     * FAILED (no store, diagnostic only; functional admission unchanged). */
+    enum { MARK_NONE, MARK_ARMED, MARK_DONE, MARK_KEPT, MARK_FAILED } mark;
 } g = { .reason = "unconfigured" };
 
-static const char *const mark_names[] = {"none", "armed", "ended", "kept", "retained", "failed"};
+static const char *const mark_names[] = {"none", "armed", "ended", "kept", "failed"};
 
 /* D23: END once the first lifetime finished without a hang. */
 static void marker_end(void)
@@ -44,7 +47,7 @@ static void marker_end(void)
     bool previous = false;
     int e = g.host.marker ? g.host.marker(g.host.ctx, true, &previous) : 0;
     g.mark = MARK_DONE;
-    if (e) klog("[3d] radeon-kms attempt end error=%d (the next boot counts it)", e);
+    if (e) klog("[3d] radeon-kms attempt end error=%d admission=unchanged", e);
 }
 
 static const struct render3d_backend *backend(void);
@@ -116,6 +119,21 @@ static int h_enter(void *ctx)
 {
     (void)ctx;
     return fbdev_render3d_enter(g.host.generation);
+}
+
+static int h_mc_relocated(void *ctx, unsigned int location)
+{
+    (void)ctx;
+    struct radeon_engine *e = g.host.engine;
+    if (!e || !h_valid(NULL)) return -ENODEV;
+    uint32_t base = location << 16;
+    uint64_t end = ((uint64_t)(location >> 16) + 1u) << 16;
+    if ((uint64_t)base != g.host.aperture_base || end <= base || end - base < e->fb.size) return -EIO;
+    e->memory_location = location;
+    e->local_base = base;
+    e->local_bytes = end - base;
+    e->pitch_offset = ((e->fb.pitch / 64u) << 22) | (base >> 10);
+    return 0;
 }
 
 static void h_leave(void *ctx)
@@ -207,7 +225,8 @@ static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_gran
         .read = h_read, .write = h_write, .read8 = h_read8, .write8 = h_write8, .config = h->config,
         .copy_from_user = h->copy_from_user, .copy_to_user = h->copy_to_user,   /* kernel: NULL (kms_owner.h) */
         .rom = h->rom, .rom_release = h->rom_release, .valid = h_valid, .idle = h_idle,
-        .quarantine = h_quarantine, .present = h_present, .params = NULL, .enter = h_enter, .leave = h_leave,
+        .firmware_restore = h->firmware_restore,
+        .quarantine = h_quarantine, .present = h_present, .params = &g.params, .enter = h_enter, .leave = h_leave,
         /* round 7: the whole VRAM aperture, mapped on demand (kms_vram.c io window) */
         .io_map = v ? v->io_map : NULL, .io_unmap = v ? v->io_unmap : NULL,
         /* round 7: the claim parked between requests (D19 replaced) */
@@ -215,6 +234,7 @@ static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_gran
         .scanout_width = scanout ? fb->width : 0, .scanout_height = scanout ? fb->height : 0,
         .scanout_pitch = scanout ? fb->pitch : 0, .scanout_cpp = scanout ? fb->bpp / 8u : 0,
         .subsystem_vendor = h->subsystem_vendor, .subsystem_device = h->subsystem_device,   /* round 8 */
+        .mc_relocated = h_mc_relocated,
     };
 }
 
@@ -228,31 +248,60 @@ static void vram_give(void)
     if (g.host.vram_release) g.host.vram_release(g.host.ctx);
 }
 
+static bool agp_capable(void)
+{
+    unsigned int v = 0;
+    if (!g.host.config || g.host.config(g.host.ctx, 0, 6, 2, &v) || !(v & 0x10u) ||
+        g.host.config(g.host.ctx, 0, 0x34, 1, &v)) return false;
+    unsigned int next = v & 0xfcu;
+    for (unsigned int n = 0; next >= 0x40u && n < 48; n++) {
+        if (g.host.config(g.host.ctx, 0, next, 2, &v)) return false;
+        if ((v & 0xffu) == 2u) return true;   /* PCI_CAP_ID_AGP */
+        next = (v >> 8) & 0xfcu;
+    }
+    return false;
+}
+
+static void agp_attempt_end(void)
+{
+    if (g.agp_armed && g.host.agp_marker && !g.host.agp_marker(g.host.ctx, true, NULL))
+        g.agp_armed = false;
+}
+
+static int agp_attempt_begin(void)
+{
+    radeon_kms_default_params(&g.params);
+    if (g.host.agp_marker && g.host.agp_mode == SYSTEM_AGP_OFF) { g.params.agpmode = -1; return 0; }
+    if (g.agp_armed) return 0;
+    if (!g.host.agp_marker || !agp_capable()) return 0;
+    bool previous = false;
+    int e = g.host.agp_marker(g.host.ctx, false, &previous);
+    if (e == -ECANCELED) return e;
+    if (!e && !previous) { g.agp_armed = true; return 0; }
+    /* Historical records cannot diagnose this boot's AGP engine. Keep the
+     * explicit setting; the module still checks AGP bring-up and faults. */
+    g.agp_armed = !e;
+    klog("[3d] radeon-kms AGP attempt diagnostic previous=%u error=%d admission=unchanged",
+         (unsigned)previous, e);
+    return 0;
+}
+
 static int module_load(void)
 {
     int e = linuxdrm_kernel_init();
     if (e) { g.reason = "layer_init"; return e; }
-    /* D23: the first load per boot runs under a durable attempt marker, so
-     * a hang inside it or in the module's first lifetime (CP bring-up, the
-     * BIOS tables, a ring test, the first rendering) is found by the next
-     * boot's Automatic Skip Driver step: one software boot after the first
-     * unfinished attempt, held after the second until the user retries
-     * (Windows 98 Resource Kit ch. 27 "Using Automatic Skip Driver Agent";
-     * fx-glacc, fx-savagefam D3). */
+    e = agp_attempt_begin();
+    if (e) return e;
+    /* Keep the attempt and its outcome for diagnosis. Only this boot's
+     * functional failure can refuse/quarantine the device (fx-gpugates). */
     if (g.mark == MARK_NONE && g.host.marker) {
         bool previous = false;
         e = g.host.marker(g.host.ctx, false, &previous);
-        if (e || previous) {
-            g.mark = previous && !e ? MARK_RETAINED : MARK_FAILED;
-            g.selected = false;
-            g.reason = previous && !e ? "attempt_retained" : "marker_store";
-            g.load_failures++;
-            g.last_error = e ? e : -EOPNOTSUPP;
-            klog("[3d] radeon-kms attempt begin refused previous=%u error=%d: 3D off for this boot",
+        if (e == -ECANCELED) { agp_attempt_end(); return e; }
+        g.mark = e ? MARK_FAILED : MARK_ARMED;
+        if (e || previous)
+            klog("[3d] radeon-kms attempt diagnostic previous=%u error=%d admission=unchanged",
                  (unsigned)previous, e);
-            return -EOPNOTSUPP;
-        }
-        g.mark = MARK_ARMED;
     }
     struct radeon_kms_vram_grant grant, *v = NULL;
     if (g.host.vram_hold) {
@@ -261,6 +310,7 @@ static int module_load(void)
          * again (a 2D claim may have gone). */
         e = g.host.vram_hold(g.host.ctx, &grant);
         if (e) {
+            agp_attempt_end();
             g.load_failures++;
             g.last_error = e;
             g.reason = "vram_refused";
@@ -275,7 +325,10 @@ static int module_load(void)
     if (!e) e = radeon_kms_owner_load();
     if (!e) {
         g.owner.device = radeon_kms_layer_device();
-        if (g.owner.device) { g.loaded = true; g.loads++; g.reason = "loaded"; return 0; }
+        if (g.owner.device) {
+            agp_attempt_end();
+            g.loaded = true; g.loads++; g.reason = "loaded"; return 0;
+        }
         e = -EIO;   /* unreachable: a loaded module is bound */
     }
     g.load_failures++;
@@ -290,6 +343,7 @@ static int module_load(void)
         return e;
     }
     vram_give();
+    agp_attempt_end();
     /* D23: a bounded refusal (no hang) ends the attempt; a refused section
      * touched nothing and keeps it armed for the retry. */
     if (e != -EACCES && e != -EBUSY && e != -EINTR) marker_end();
@@ -489,9 +543,8 @@ void radeon_kms_backend_configure(const struct radeon_kms_backend_host *host)
     unsigned int family = 0, flags = 0;
     bool listed = !radeon_kms_identify(host->vendor, host->device, &family, &flags);
     g.selected = !g.lost && listed && host->engine && host->generation && host->services && host->register_window &&
-                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first) &&
-                 g.mark != MARK_RETAINED && g.mark != MARK_FAILED;   /* D23: off for this boot */
-    g.reason = g.lost || g.mark == MARK_RETAINED || g.mark == MARK_FAILED ? g.reason
+                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first);
+    g.reason = g.lost ? g.reason
              : g.selected ? "selected" : !listed ? "not_listed" : "not_selected";
 }
 
@@ -541,6 +594,7 @@ void radeon_kms_backend_reset_for_test(void)
 {
     g.lost = false;
     g.mark = MARK_NONE;
+    g.agp_armed = false;
     g.configured = g.selected = false;
     g.reason = "unconfigured";
 }
@@ -548,5 +602,12 @@ void radeon_kms_backend_reset_for_test(void)
 
 bool radeon_kms_backend_attempt_retained(void)
 {
-    return g.mark == MARK_RETAINED || g.mark == MARK_FAILED;
+    return false; /* attempt history is diagnostic; live faults use g.lost */
 }
+
+/* fx-kmod K2: the one name radeon2d's kms_host.c links against (kms_owner.h). */
+const struct radeon_kms_backend_operations radeon_kms_backend_operations = {
+    .configure = radeon_kms_backend_configure, .selected = radeon_kms_backend_selected,
+    .backend = radeon_kms_backend, .stop = radeon_kms_backend_stop, .forget = radeon_kms_backend_forget,
+    .attempt_retained = radeon_kms_backend_attempt_retained,
+};

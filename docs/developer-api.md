@@ -410,7 +410,14 @@ struct ciuki_com_mouse {
 };
 enum ciuki_com_chip { CIUKI_COM_UNKNOWN, CIUKI_COM_8250, CIUKI_COM_16450,
     CIUKI_COM_16550, CIUKI_COM_16550A, CIUKI_COM_16650, CIUKI_COM_16750 };
-enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI };
+enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI,
+    CIUKI_COM_PCCARD
+```
+
+fx-cardbus round 2: a 16-bit PC Card UART (serial_cs)
+
+```c
+};
 enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
     CIUKI_COM_PARITY_EVEN, CIUKI_COM_PARITY_MARK, CIUKI_COM_PARITY_SPACE };
 #define CIUKI_COM_DTR 1u
@@ -1612,6 +1619,15 @@ Non-PCI Configuration Manager inventory; ebx=record, ecx=size.
 
 ```c
 CIUKI_SYS_ISA_DEVICE = 109,
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8): PC Card (PCMCIA)
+status and Stop. ebx = struct ciuki_pccard_control *, ecx = its size.
+The call number was free on `main` and on this line (both end at 106)
+when fx-cardbus round 1 was written.
+
+```c
+CIUKI_SYS_PCCARD = 107,
 };
 ```
 
@@ -1842,10 +1858,18 @@ the path the kernel walked from the volume root, verified to resolve to
 the same object as the account and as the caller (else ESTALE). PIN /
 PIN_PARENT (D2): a granted object (its parent directory) is pinned: no
 caller but the REGISTRY service may then remove, rename or replace that
-namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
-unmarked or REGISTRY itself removes or renames it; state tells whether the
-slot was pinned before the call and whether it was removed or renamed
-since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
+object (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
+unmarked or REGISTRY itself removes or renames it. fx-inuse round 2: the
+pin is keyed on the object: its namespace slot while that slot still
+names the object the pin recorded (first cluster, creation stamp and
+directory bit, as folded into the identity); a slot that now holds
+another entry is not fenced, and any allowed change of it drops the stale
+pin. fx-inuse round 3: defragmentation leaves a pinned object, and every
+directory tree holding it or its folder, in place; the native layout
+migration carries the pin to the slot it relocates the object to.
+state tells whether the object was pinned before the call (OBJECT_PINNED:
+that object, not just its slot) and whether its slot was removed or
+renamed since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
 an absent object has nothing to pin (PIN pins nothing, PIN_PARENT still
 pins its directory); the pins of one check are installed together or not
 at all (result ENOSPC or EINVAL leaves every pin and marking as it was).
@@ -2329,7 +2353,13 @@ extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
 #define CIUKI_DEVICE_SOUND 6u
 #define CIUKI_DEVICE_NETWORK 7u
 #define CIUKI_DEVICE_PORT 8u
-#define CIUKI_DEVICE_CLASSES 9u
+#define CIUKI_DEVICE_PCMCIA 9u
+```
+
+fx-cardbus: Windows 98's "PCMCIA socket" class (CardBus/PC Card controllers)
+
+```c
+#define CIUKI_DEVICE_CLASSES 10u
 #define CIUKI_DEVICE_READY 0u
 #define CIUKI_DEVICE_ABSENT 1u
 #define CIUKI_DEVICE_QUARANTINED 2u
@@ -2338,6 +2368,12 @@ extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
 #define CIUKI_BUS_PCI 1u
 #define CIUKI_BUS_LOADER 2u
 #define CIUKI_BUS_USB 3u
+#define CIUKI_BUS_PCMCIA 4u
+```
+
+fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function
+
+```c
 #define CIUKI_RESOURCE_IO 0u
 #define CIUKI_RESOURCE_IRQ 1u
 #define CIUKI_RESOURCE_DMA 2u
@@ -2562,11 +2598,18 @@ or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
 -EBUSY (a conflicting request on the same target; request_id is the
 running one); -EAGAIN (all eight request slots busy, nothing persisted);
 -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
-found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+found), -EACCES (a listed device that stays with a boot-critical built-in
+driver: system and disk-class records, the firmware display, keyboard and
+mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
 on every return that carries a request. UNBIND_DEVICE persists
 `disabled=1` for device_id before it queues, BIND_DEVICE persists
 `disabled=0` and, when name holds a provider ID ("-" for none), the driver
-override (KM10.2, "persist first").
+override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+the Device Manager query lists, on any bus. A device a module holds is
+unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+stands for every display binding; a device with a built-in driver
+completes DONE with result -ENODEV and reason "not_bound": the setting
+applies at the next start (Device Manager asks for a restart).
 
 ```c
 #define CIUKI_DRIVER_CONTROL_VERSION 1u
@@ -3050,6 +3093,275 @@ struct ciuki_device_children_page {
 };
 ```
 
+fx-cardbus (docs/design/pccard-cardbus.md 8): call 107. QUERY fills
+`info` (any caller); STOP asks the socket's card to stop as Windows 98's
+PC Card "Stop" does (Linux pccardctl eject: the drivers are told to stop,
+the socket is powered off and the card may then be removed); the caller
+must be an administrator or the interactive user (EACCES otherwise).
+STOP returns once the card is stopped (0), -ENODEV for an empty socket,
+-EALREADY for a stopped one, -ETIMEDOUT after CIUKI_PCCARD_STOP_MS.
+
+```c
+#define CIUKI_PCCARD_VERSION 1u
+#define CIUKI_PCCARD_QUERY 0u
+#define CIUKI_PCCARD_STOP 1u
+#define CIUKI_PCCARD_STOP_MS 5000u
+#define CIUKI_PCCARD_SOCKETS 4u
+#define CIUKI_PCCARD_FUNCTIONS 4u
+```
+
+socket flags
+
+```c
+#define CIUKI_PCCARD_PRESENT 0x0001u
+```
+
+a card is in the socket
+
+```c
+#define CIUKI_PCCARD_CARDBUS 0x0002u
+```
+
+it is a 32-bit CardBus card
+
+```c
+#define CIUKI_PCCARD_POWERED 0x0004u
+```
+
+the socket supplies Vcc
+
+```c
+#define CIUKI_PCCARD_STOPPED 0x0008u
+```
+
+stopped by the user; remove the card
+
+```c
+#define CIUKI_PCCARD_SUSPENDED 0x0010u
+#define CIUKI_PCCARD_POLLED 0x0020u
+```
+
+no PCI interrupt: status polled once a second
+
+```c
+#define CIUKI_PCCARD_SURPRISE 0x0040u
+```
+
+the last card left without Stop
+
+```c
+#define CIUKI_PCCARD_UNSUPPORTED 0x0080u
+```
+
+the card could not be set up (voltage, resources)
+
+function flags
+
+```c
+#define CIUKI_PCCARD_FN_CONFIGURED 0x0001u
+```
+
+its driver enabled the function
+
+```c
+#define CIUKI_PCCARD_FN_BOUND 0x0002u
+```
+
+a driver claimed it
+
+```c
+#define CIUKI_PCCARD_FN_CARDBUS 0x0004u
+```
+
+a PCI function behind the bridge
+
+```c
+#define CIUKI_PCCARD_FN_RESOURCE_FAILED 0x0008u
+```
+
+discovered; resource assignment refused
+
+info flags (round 2)
+
+```c
+#define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u
+```
+
+Global Settings: Automatic selection off (pccard.cfg memory=)
+
+```c
+struct ciuki_pccard_function {
+    uint32_t number;
+```
+
+16-bit: the CIS function; CardBus: devfn (behind a bridge on the card: bus << 8 | devfn)
+
+```c
+uint32_t flags;
+```
+
+CIUKI_PCCARD_FN_*
+
+```c
+uint32_t manf_id;
+```
+
+16-bit: CISTPL_MANFID manufacturer; CardBus: PCI vendor
+
+```c
+uint32_t card_id;
+```
+
+16-bit: CISTPL_MANFID card; CardBus: PCI device
+
+```c
+uint32_t func_id;
+```
+
+16-bit: CISTPL_FUNCID; CardBus: PCI class code (24 bits)
+
+```c
+uint32_t irq;
+    uint32_t io_start[2];
+    uint32_t io_end[2];
+```
+
+inclusive; 0 with io_start 0: none
+
+```c
+uint32_t mem_start[4];
+    uint32_t mem_end[4];
+    char product[64];
+```
+
+CISTPL_VERS_1 strings joined by a space
+
+```c
+char driver[32];
+};
+struct ciuki_pccard_socket {
+    uint32_t number;
+```
+
+Linux socket number (pcmcia_socket%u)
+
+```c
+uint32_t flags;
+```
+
+CIUKI_PCCARD_*
+
+```c
+uint32_t bus;
+```
+
+the controller's PCI address
+
+```c
+uint32_t devfn;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t sub_vendor;
+    uint32_t sub_device;
+    uint32_t irq;
+```
+
+the controller's PCI line, 0: polled
+
+```c
+uint32_t vcc;
+```
+
+tenths of a volt
+
+```c
+uint32_t vpp;
+    uint32_t card_bus;
+```
+
+the CardBus bus number
+
+```c
+uint32_t function_count;
+    uint32_t insertions;
+```
+
+cards set up since boot
+
+```c
+uint32_t surprises;
+```
+
+round 2: cards removed without Stop since boot (the tray's warning)
+
+```c
+char controller[32];
+```
+
+Linux's bridge family: "TI12XX", "Ricoh", ...
+
+```c
+struct ciuki_pccard_function functions[4];
+};
+struct ciuki_pccard_info {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;
+```
+
+changes with every insertion, removal and Stop
+
+```c
+uint32_t socket_count;
+    uint32_t flags;
+```
+
+CIUKI_PCCARD_INFO_*
+
+```c
+struct ciuki_pccard_socket sockets[4];
+```
+
+round 2: Windows 98's Global Settings "Card services shared memory":
+with CIUKI_PCCARD_INFO_MEMORY_MANUAL the window pccard.cfg names (in
+effect since boot), otherwise the window the sockets read the CIS
+through (rsrc_nonstatic's choice), 0 and 0 before any card was read.
+
+```c
+uint32_t memory_start;
+    uint32_t memory_end;
+```
+
+inclusive
+
+```c
+};
+struct ciuki_pccard_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+```
+
+CIUKI_PCCARD_QUERY or CIUKI_PCCARD_STOP
+
+```c
+uint32_t socket;
+```
+
+STOP: the socket number
+
+```c
+int32_t result;
+```
+
+out: 0 or -errno
+
+```c
+uint32_t reserved;
+    struct ciuki_pccard_info info;
+};
+```
+
 fx-lowres: read-only call 76, exact size; header version/size on input.
 Normal-zone watermarks and reclaim counters come from the memory ledger.
 interactive is true only for the caller owning the visible user console.
@@ -3253,6 +3565,14 @@ records keep the version 2 fields unchanged.
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+```
+
+fx-netgaps: opt-in system policies; absent bits preserve local fallback
+and asynchronous NETLOGON scripts. Persisted with the v2 client options.
+
+```c
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -3324,6 +3644,51 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+```
+
+ACCOUNT prepares only after local authentication, on its worker. LOGON
+binds that attempt to the verified new session before launching programs.
+Queries/reads/finish/prompt are confined to the caller's own live session.
+Secrets are input-only, never returned, persisted or placed in diagnostics.
+PREPARE returns validation state even on network failure; REQUIRE refuses
+the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+bounded script data from the validating controller, never a client path.
+FINISH releases script bytes and the synchronous activation fence.
+
+```c
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```
@@ -5014,7 +5379,78 @@ retains its ownership across START/STOP until RELEASE or last close.
 ```c
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+```
+
+Desktop-owned Win32 input queues; connection-scoped v3 payload.
+
+```c
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64];
+```
+
+four keys/byte: toggle, down, then next key
+
+```c
+};
+
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u
+```
+
+/dev/mixer, ciuki_midi_input; independent RX ownership
+
+```c
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device;
+```
+
+ENUM: zero-based ordinal in; physical slot+1 out
+
+```c
+uint32_t count;
+```
+
+READ: bytes returned, at most 128
+
+```c
+uint8_t data[128];
+    uint32_t reserved;
+};
 ```
 
 fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
@@ -6292,8 +6728,42 @@ struct ciuki_proc_session_record {
     uint32_t session_kind;
     uint32_t reserved[2];
 };
+```
 
+fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+this third layout: the session record's 96 bytes (version 3, size 112),
+then the processes that created this one as they were when it was created,
+nearest first: creators[0] started it, creators[1] started creators[0],
+and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+names the supervisor once the creator has ended, they never change:
+Windows decides what a process inherits from the one that started it when
+it is created (SetForegroundWindow: "The calling process was started by
+the foreground process"), and a setup program that starts its own copy and
+ends is the usual case. A PID is used once in a boot, so an ended creator
+is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+with it and changes nothing; a kernel before fx-b2acc answers EINVAL.
 
+```c
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
 
 
 
@@ -6780,6 +7250,89 @@ uint32_t state;
 ```
 
 36: out, CIUKI_COMPRESSION_STEP_DONE
+
+```c
+};
+```
+
+fx-inuse: what keeps a file or folder "in use", call 98 with struct
+ciuki_file_holder (operation HOLDER), so a refused move or delete can name
+it (Windows 98 Explorer: "Cannot move: the folder is in use"). The kernel
+reports the first live reference at or below the object that a policy-
+boundary rename refuses with EBUSY: an open description that is not only a
+change notification (OPEN), a process's current directory (CWD), an open
+DOS/Win32/kernel legacy-table file (LEGACY) or a legacy table's current
+directory (LEGACY_CWD), a delete-pending object (DELETE), a reference of an
+operation in flight (REFERENCE), a restart pin (PIN), or ERROR when the
+on-disk walk failed (the rename then refuses too). NONE: nothing holds it.
+owner is the opener class; pid and process name the holder only for the
+same user, an administrator or SYSTEM (0 and empty otherwise, and for
+kernel and DOS VM holders); object is the held entry's name. Read-only:
+READ through the subject's resolver; ENOENT/ENOTDIR/EACCES as stat.
+
+```c
+#define CIUKI_FILE_INFO_HOLDER 5u
+#define CIUKI_HOLDER_NONE 0u
+#define CIUKI_HOLDER_OPEN 1u
+#define CIUKI_HOLDER_CWD 2u
+#define CIUKI_HOLDER_LEGACY 3u
+#define CIUKI_HOLDER_LEGACY_CWD 4u
+#define CIUKI_HOLDER_DELETE 5u
+#define CIUKI_HOLDER_REFERENCE 6u
+#define CIUKI_HOLDER_PIN 7u
+#define CIUKI_HOLDER_ERROR 8u
+#define CIUKI_HOLDER_OWNER_UNKNOWN 0u
+#define CIUKI_HOLDER_OWNER_NATIVE 1u
+#define CIUKI_HOLDER_OWNER_WIN32 2u
+#define CIUKI_HOLDER_OWNER_DOS 3u
+#define CIUKI_HOLDER_OWNER_KERNEL 4u
+struct ciuki_file_holder {
+    uint32_t version;
+```
+
+0: CIUKI_FILE_INFO_VERSION
+
+```c
+uint32_t size;
+```
+
+4: sizeof(struct ciuki_file_holder)
+
+```c
+uint32_t operation;
+```
+
+8: CIUKI_FILE_INFO_HOLDER
+
+```c
+uint32_t kind;
+```
+
+12: out, CIUKI_HOLDER_*
+
+```c
+uint32_t pid;
+```
+
+16: out, 0 when not reported
+
+```c
+uint32_t owner;
+```
+
+20: out, CIUKI_HOLDER_OWNER_*
+
+```c
+char process[32];
+```
+
+24: out, NUL terminated
+
+```c
+char object[48];
+```
+
+56: out, NUL terminated
 
 ```c
 };
@@ -8086,6 +8639,12 @@ fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q
 ```
 
 fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
+
+```c
+#define CIUKI_SYSTEM_SETTING_PCCARD 13u
+```
+
+fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings)
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
@@ -10295,6 +10854,19 @@ uint8_t data[256];
 
 ```c
 };
+```
+
+Desktop-to-USER input for a focused member of an attachment group.
+
+```c
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+
 
 struct ciuki_pthread_mutex {
     uint32_t words[8];
@@ -13105,7 +13677,8 @@ activation), otherwise the window's taskbar button flashes.
 fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
 loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
 it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
-active" covers programs' own menus. USER does not wait for this answer.
+active" covers programs' own menus. MENU alone may carry token zero,
+a one-way notice with no foreground snapshot or RESULT (du3_notify).
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -13115,6 +13688,45 @@ count, flags (bit 0: the lock is held).
 
 ```c
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u
+```
+
+connection scope, ciuki_user_input, reply before RESULT
+
+```c
+#define DESK_V3_THREAD_EVENT 136u
+```
+
+server to queue, ciuki_user_input_event, in channel order
+
+fx-w32resize: the move/size modal loop of a Win32 top-level window whose
+frame the desktop tracks (Microsoft Learn WM_ENTERSIZEMOVE: "Sent one time
+to a window after it enters the moving or sizing modal loop ... when the user
+clicks the window's title bar or sizing border"; Wine 10.0 dlls/win32u/
+defwnd.c sys_command_size_move). Authenticated window tuple, no descriptors,
+request 0 (neither direction is answered).
+Desktop to client, 12 bytes: phase (BEGIN or END), edge (0: a move, 1..8:
+the WMSZ_ edge of a size), flags (FULL: the window follows the pointer,
+"Show window contents while dragging"; KEYBOARD: started from the
+keyboard; CANCELLED, END only: Esc put the window back). BEGIN precedes the
+loop's first DESK_CONFIGURE; with FULL every later proposal of the loop is a
+CONFIGURE, at most one unacknowledged at a time (newer pointer positions
+replace the one waiting); END follows the last of them. Without FULL the
+desktop draws the outline and END precedes the single final CONFIGURE, as
+the final SetWindowPos follows WM_EXITSIZEMOVE.
+Client to desktop, 8 bytes: phase ACK and the serial of the CONFIGURE the
+client has applied, painted and published (one WM_SIZE and one paint per
+step); an ACK of that serial or a later one lets the desktop send the next
+proposal. Only windows that sent DESK_V3_WIN32_HWND get it.
+
+```c
+#define DESK_V3_SIZEMOVE 137u
+#define DESK_SIZEMOVE_BEGIN 1u
+#define DESK_SIZEMOVE_END 2u
+#define DESK_SIZEMOVE_ACK 3u
+#define DESK_SIZEMOVE_FULL 1u
+#define DESK_SIZEMOVE_KEYBOARD 2u
+#define DESK_SIZEMOVE_CANCELLED 4u
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -13171,6 +13783,17 @@ power transition) or -EINVAL (the result is not a valid record). 133 is fx-mail'
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
+```
+
+fx-extractprogress round 2: the Explorer model of a long file operation. The window that asked for it is no longer
+shown (no frame, no taskbar button, not in Alt+Tab) while the dialogs it owns at the first level become top-level
+windows of their own with a taskbar button each, so closing a folder window never hides or blocks an operation
+that runs in its program (the progress dialog stays, with Cancel; the program ends when the operation has ended).
+Own window only, valid with the band flags; clearing it restores the window.
+
+```c
+#define DESK_NATIVE_DETACHED 8u
+#define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -14378,6 +15001,7 @@ uint32_t access_event[7];
 fx-deskaccel SCROLL: x, y, width, height carry its rectangle
 
 ```c
+struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -14534,6 +15158,16 @@ too late).
 
 ```c
 int ciuki_driver_control(struct ciuki_driver_control *control);
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8). Call 107: the PC Card
+sockets and cards (operation CIUKI_PCCARD_QUERY), or Windows 98's Stop of
+a socket's card (CIUKI_PCCARD_STOP: the interactive session or SYSTEM;
+`result` says how it ended). Set version=CIUKI_PCCARD_VERSION and
+size=sizeof(*control). Returns 0 (info filled), or -1 with errno.
+
+```c
+int ciuki_pccard(struct ciuki_pccard_control *control);
 #endif
 ```
 
@@ -14693,6 +15327,15 @@ steps to the end. 0, or -1 with errno as ciuki_set_compression.
 
 ```c
 int ciuki_compression_step(const char *path, struct ciuki_compression_step *step);
+```
+
+fx-inuse: what keeps path "in use" (system call 98, CIUKI_FILE_INFO_HOLDER,
+record in ciuki/abi.h): kind CIUKI_HOLDER_NONE when nothing holds it, else
+the first open file, current directory or DOS/legacy handle at or below it
+that a folder move would be refused for. 0, or -1 with errno as stat.
+
+```c
+int ciuki_file_holder(const char *path, struct ciuki_file_holder *out);
 #endif
 ```
 
@@ -15833,6 +16476,17 @@ errno.
 int ciuki_proc_list_sessions(void *buffer, uint32_t bytes);
 ```
 
+fx-b2acc: the same list with the processes that created each process
+(struct ciuki_proc_creator_record, 112 bytes: the session fields, then
+creators[0] that started it, creators[1] that started creators[0], ...,
+fixed when the process was created; ppid names the supervisor once the
+creator has ended). A kernel before fx-b2acc answers -1 with EINVAL.
+Returns the records written, or -1 with errno.
+
+```c
+int ciuki_proc_list_creators(void *buffer, uint32_t bytes);
+```
+
 SIGTERM or SIGKILL; authority_fd < 0 requests without the delegated
 authority (descendants only). Returns 0 or -1 with errno.
 
@@ -16813,7 +17467,7 @@ struct ciuki_w32_fault {
 
 Source: `sdk/libzip/ciukizip.h`.
 
-ciukizip.h -- bounded ZIP reader for CiukiOS installers.
+ciukizip.h -- ZIP reader for CiukiOS installers.
 
 CiukiOS glue over the unmodified-but-for-one-hunk minizip unzip.c and zlib 1.3.1
 inflate (see UPSTREAM.md).  No stdio FILE use: the archive is read through a
@@ -16848,7 +17502,7 @@ bad argument / wrong state
 CIUKIZIP_E_IO = -2,
 ```
 
-the read callback failed
+a read or write callback failed
 
 ```c
 CIUKIZIP_E_FORMAT = -3,
@@ -16932,25 +17586,25 @@ typedef struct ciukizip_limits {
     uint32_t max_entries;
 ```
 
-central directory entries; 0 = default 65536
+central directory entries; 0 = no caller budget
 
 ```c
 uint64_t max_entry_size;
 ```
 
-uncompressed bytes of one entry; 0 = default 256 MiB
+uncompressed bytes of one entry; 0 = no caller budget
 
 ```c
 uint64_t max_total_size;
 ```
 
-sum of bytes extracted through one handle; 0 = 1 GiB
+sum of bytes extracted through one handle; 0 = no caller budget
 
 ```c
 uint32_t max_ratio;
 ```
 
-uncompressed/compressed bound, 0 = default 1100
+uncompressed/compressed bound, 0 = no caller budget
 
 ```c
 int allow_unsafe_names;
@@ -17026,7 +17680,7 @@ result of ciukizip_safe_name(name)
 typedef struct ciukizip ciukizip;
 ```
 
-limits may be NULL (defaults).  The archive buffer/callback must outlive the handle.
+limits may be NULL (no caller budgets; name safety remains enabled).  The archive buffer/callback must outlive the handle.
 
 ```c
 int ciukizip_open_mem(ciukizip **out, const void *data, size_t len, const ciukizip_limits *limits);
@@ -17051,6 +17705,20 @@ int ciukizip_first(ciukizip *z, ciukizip_entry *e);
 int ciukizip_next(ciukizip *z, ciukizip_entry *e);
 ```
 
+fx-extractprogress: the modification time of the current entry from its extra fields,
+   with exactly the precedence of Info-ZIP UnZip 6.0 (process.c ef_scan_for_izux, used by
+   win32/win32.c): the extended timestamp 0x5455, else the Unix blocks 0x5855/0x000d when
+   no 0x5455/0x7855/0x7875 precedes them.  Read from the entry's LOCAL header (extra field and DOS
+   time), as UnZip's close_outfile does, never from the central record.  The NTFS field 0x000a is not read (UnZip 6.0 does not).
+found is 1 and *seconds the Unix UTC time (0 is a valid "found" value), or *found is 0:
+   the caller uses the DOS date and time.  *local_dos (may be NULL) is the LOCAL header's DOS
+   date/time (date<<16 | time, 0 when the local header is unreadable), the one UnZip converts
+   (dos_to_unix_time(G.lrec.last_mod_dos_datetime)) when no extra field gives a time.
+
+```c
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found, uint32_t *local_dos);
+```
+
 Locate by name (full length, any length <= CIUKIZIP_NAME_MAX); becomes current.
 
 ```c
@@ -17058,11 +17726,22 @@ int ciukizip_locate(ciukizip *z, const char *name, int case_sensitive, ciukizip_
 ```
 
 Extract the current entry into buf (cap bytes); *out_len gets the size.  Checks the
-   method, size limits, expansion ratio, the stream/size consistency and CRC-32.
+   method, optional caller budgets, stream/size consistency and CRC-32.
    password may be NULL.
 
 ```c
 int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, size_t *out_len);
+```
+
+Stream the current entry in bounded chunks, without allocating its expanded size.
+   write returns 0 after consuming the whole chunk, nonzero to abort with E_IO.
+   A callback may receive bytes before a later CRC/decode failure; the caller must
+   discard partial output on any error. *out_len is set only on success.
+   No callbacks for an empty entry. Same password/method/safety checks as extract.
+
+```c
+int ciukizip_extract_stream(ciukizip *z, const char *password,
+                           int (*write)(void *, const void *, size_t), void *ctx, uint64_t *out_len);
 ```
 
 1 when the name is safe to map under an extraction root, 0 otherwise: rejects empty,
@@ -18059,6 +18738,9 @@ const uint32_t *const *previews;
 
 Lists and trees: type-ahead (Win98: a typed letter jumps to the next item starting with it, a quick
 run of letters to the item starting with the run). own_find leaves the keys to the application.
+fx-uninst32: the search goes on from the active item only when the list shows it selected
+(selection_active, or items[active].selected set by the owner); a list without a selection searches
+from its first item, which can itself match.
 
 ```c
 int own_find;
@@ -19730,6 +20412,15 @@ int du_window_move(struct du_window *, int x, int y);
 #define DU_WINDOW_TOPMOST_MENU 2u
 ```
 
+fx-extractprogress round 2 (DESK_NATIVE_DETACHED): the window is no longer shown or listed on the taskbar while the
+dialogs it owns become top-level windows with their own taskbar buttons. A program that must outlive the closing of
+its window while an operation runs (Explorer's progress window) sets it; the program closes the window when the
+operation has ended. Clearing it (flags without the bit) restores the window.
+
+```c
+#define DU_WINDOW_DETACHED 8u
+```
+
 Sets this window's band and optional checked Always on Top window command.
 
 ```c
@@ -20123,6 +20814,15 @@ transport transfers a reference. Payload is the documented byte encoding.
 ```c
 uint32_t du3_request(struct du3_connection *, unsigned opcode, uint32_t window,
                      uint32_t generation, const void *payload, unsigned bytes, int fd);
+```
+
+One-way DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH or foreground
+MENU notice. Zero token, no RESULT, no fd; 0 sent, -1 errno. Does not
+retrieve input or acknowledge UI progress. Other operations are refused.
+
+```c
+int du3_notify(struct du3_connection *, unsigned opcode, uint32_t window,
+               uint32_t generation, const void *payload, unsigned bytes);
 ```
 
 1 event, 0 clean EOF, -1 errno (including EAGAIN); no implicit PONG.

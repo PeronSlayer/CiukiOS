@@ -847,6 +847,30 @@ requested. Do not transplant bare-metal reset/APM writes into the native desktop
 Preserve any legacy-only
 behavior only in the old personality and identify it as such in tests.
 
+**Amendment: the shell fork's first patch (fx-batchpause, 2026-11-27,
+[fx-batchpause.md](../validation/fx-batchpause.md)).** Until this amendment
+the fork guest shipped the pinned FreeCOM 0.85a release binaries
+(`BIN/COMMAND.COM` and `XSWAP/CMD-IT.COM`; their C runtime banner reads
+"Open Watcom Contributors 2002-2021", an Open Watcom 2.0 runtime): f3-58 was
+never started. The fork guest now installs the source-built
+shell this section chose, with one patch and no other f3-58 item:
+
+| Item | Value |
+| --- | --- |
+| Sources | `freecom-0.85a-sources.zip` (pin above) plus `ciuki/patches/0003-freecom-shell-state.patch`, pinned with its postimages in `ciuki/shell.json` (four for the shell state; five more since fx-doslongpath, 2026-11-28: the long-path buffers of `$P`, `getshortfilename`, DIR, TAB completion and the XMS-swap EXEC name, `docs/validation/fx-doslongpath.md`); strict application, no offset or fuzz (`scripts/unified_shell.py`) |
+| Change | `shell/batch.c` `ciukiShellState()`: INT 2Fh AX=C149h BX=4853h CX=0002h, DH=state (0 a command line was taken, 1 waiting for an interactive command line, 2 a batch file started or ended), DL=batch files in progress. Called around the interactive `readcommand` (`shell/command.c`) and at `batch()`/`exit_batch()`. `shell/ver.c`: `- CiukiDOS 1` in the version string and the fixed date `Nov 27 2026 00:00:00` in place of `__DATE__`/`__TIME__` |
+| Build | upstream's `build.sh wc <language>` (XMS swap, heap patched to 6 KB), unchanged, with the Open Watcom 1.9 tools of `config/openwatcom.json`; English `COMMAND.COM` 85,678 bytes, Italian `IT\COMMAND.COM` 88,775 bytes at fx-batchpause; 85,666 and 88,763 bytes with the fx-doslongpath postimages (2026-11-28) |
+| Runtime | the link map names FreeCOM's own four libraries and `lib286/dos/clibs.lib` (95 modules; Sybase Open Watcom Public License 1.0, the pinned support file); the compiler's default-library records also name `math87s.lib` and `emu87.lib`, which the pinned tool set does not hold: Wlink warns (W1008) and resolves every symbol without them |
+| Qualification | H57 builds both languages twice (different roots and input times), requires identical bytes and records the two builds in `fork-qualified.json` (`shell_first`, `shell_second`); the installer, the Startup Disk payloads and the read-back take the shell only from that record |
+| Identity | `/D48/UNI.JSN` `shell.personality` = `ciukidos-shell-fork` with the manifest, patch and release-binary hashes; `/D48/SHELL.LIC` stays FreeCOM's licence text; `CIUKIDOS.TXT` names the patch and the C runtime |
+| Reference | the conformance reference guest and the pristine unified profile keep the release binaries |
+
+The monitor's use of the announcement is in
+[execution-abi.md](execution-abi.md) (fx-batchpause). The call is harmless
+without the monitor: nothing serves multiplex number C1h with BX=4853h and
+the registers return unchanged. Branding, the ported Ciuki commands and the
+other rows of f3-58 are not part of this amendment.
+
 ## Memory and device boundaries
 
 Do not raise any VM memory cap to make the new DOS fit. Existing VMM ownership
@@ -1169,3 +1193,45 @@ USER32 OEM conversions select KERNEL32's `GetOEMCP` once per conversion.
 Italian keyboard translation preserves the existing left-Alt BIOS number-row
 words; AltGr and Ctrl+Alt retain their separate layout rules. VGA console text
 cells convert Latin-1 history to CP437, using `?` when the ROM page has no glyph.
+
+## fx-doslongpath amendment: long paths and the working directory (2026-11-28)
+
+Lead decisions of round 2 (`docs/directives/fx-doslongpath.md`); evidence in
+[fx-doslongpath.md](../validation/fx-doslongpath.md).
+
+1. **71xxh paths reach MAX_PATH.** Every 71xxh path input and output, 7160h
+   CL=01h included, holds up to 260 bytes with the NUL. Microsoft's Windows 95
+   reference for 7160h CL=00h/02h sizes the destination for "the largest
+   possible Windows 95 path (260 characters, including the drive letter, colon,
+   leading backslash, and terminating null character)"; the Windows 98
+   Resource Kit (`wrkc10_7.htm`) gives "Maximum path length is 260 characters,
+   including NULL (compared to 80 characters for a short name)"; DOSBox-X's
+   `DOS_Int21_7160` writes the whole short path. RBIL's "67-byte (possibly
+   128-byte)" for CL=01h is not a Windows limit and is not applied.
+2. **A path over its limit is DOS error 3 (path not found)**, with the caller's
+   buffer unchanged. RBIL lists 02h/03h as the 7160h errors and 03h for 3Bh
+   and 713Bh; the FreeDOS kernel this image runs answers the same: its
+   `truename()` stops an over-long path with `PATH_ERROR` (`kernel/newstuff.c`
+   `addChar`), and `DosChangeDir()` returns `DE_PATHNOTFND` when the result
+   does not fit `cdsCurrentPath` (`kernel/dosfns.c`). The internal ENAMETOOLONG
+   is no longer reported as error 87.
+3. **The working directory keeps the 66-character limit of MS-DOS, as Windows
+   95/98 do.** The CDS current path is 67 bytes (RBIL table 01643): 66
+   characters with drive and colon, counted on the 8.3 form. Microsoft KB
+   [Q154059](https://jeffpar.github.io/kbarchive/kb/154/Q154059) states that on
+   Windows 95 "the MS-DOS limitation of 66 characters, including the drive and
+   colon, still applies. Long filenames are counted as 8 characters when
+   determining the total length of a directory", and classes it "by design".
+   IFSMgr's per-VM `pv_curdir[32]` (Stan Mitchell, *Inside the Windows 95
+   File System*, O'Reilly 1997, ch. 12 `IFSMgr_Win32GetVMCurdir` and
+   appendix C) stores the current directory per drive for Win32 callers; no source shows a DOS VM using it to hold a
+   directory the CDS cannot. CiukiDOS therefore follows Windows: 3Bh and 713Bh
+   to a directory whose 8.3 path exceeds 66 characters fail with error 3 and
+   leave the current directory unchanged; 47h always fits its 64-byte buffer;
+   7147h returns the long form, up to 260 bytes. Files, Run and the Start menu
+   refuse an MS-DOS program whose working folder exceeds the limit with a
+   message (English and Italian) naming the limit, the folder's MS-DOS length
+   and the remedy (a shorter folder such as `C:\GAMES`); no Microsoft source
+   shows the exact Windows 98 text. The DOS Box typist keeps its 66-character
+   check (`apps/dosbox/startup.h`). The decision follows Windows and adds no
+   CiukiOS restriction (lead, 2026-11-28 20:41).

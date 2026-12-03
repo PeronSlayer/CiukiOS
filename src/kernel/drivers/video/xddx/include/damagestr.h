@@ -4,5 +4,5 @@
 #ifndef XDDX_DAMAGESTR_H
 #define XDDX_DAMAGESTR_H
 #include "xddx_dix.h"
-typedef struct _damage { RegionRec damage; } DamageRec;
+typedef struct _damage DamageRec; /* private native definition is in damage.c */
 #endif

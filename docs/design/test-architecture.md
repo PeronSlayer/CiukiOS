@@ -312,6 +312,30 @@ owner's unchanged trial limit. See [the research and record contract](../validat
   why the untitled-focus rule could not work: Installer VISE creates each
   DialogBox page hidden and untitled, titles it in WM_INITDIALOG and shows
   it afterwards, so the focus record of a page carried no title.
+- **Keys go to identified programs** (fx-endsession round 2,
+  `docs/validation/fx-endsession.md`). The runner follows the Win32
+  processes of the boot from the kernel's `[win32] start pid= exe=` and
+  `[win32] exit pid=` records and their windows from the desktop's `window
+  pid=` records. A wizard with `programs` (an earlier step's name) presses
+  only while the focused window belongs to a process started since that
+  step and still running: the installer and what it started, never the
+  Welcome window or another program; each logged press names the pid and
+  image. With `owned` (fx-b4inst, `docs/validation/fx-b4inst.md`) it
+  presses only while that focused window has an owner in its `window pid=
+  window= owner=` record: an installer's pages, not the backdrop or main
+  window they belong to, so a positional `keys` list is not spent while the
+  first page is still being built. A `close_programs` step is the user's housekeeping before Shut
+  Down: while one of those processes has a shown or minimized window it
+  brings a window of theirs forward (Alt held, Tab once, then twice, and so
+  on) and presses Alt+F4 until the process exits; it passes when nothing of
+  theirs is open (`quiet` seconds without a new start, or `grace` seconds
+  for processes that never show a window, listed as `left_running`), and
+  fails naming the image and the window in front. Every case that runs an
+  installer and then shuts down has this step before its shutdown steps,
+  which stay as they were (Windows 98 cancels a shutdown that a program
+  refuses; the case, not the check, deals with the open program). The step
+  is recorded and not required: a program that could not be closed is judged
+  by the required shutdown steps.
 - **Program output records are whole lines only when written by one
   `write()`**: the kernel publishes every console write as its own
   `[console] ` line, and newlib's unbuffered `stderr` (opened `__SRW|__SNBF`,
@@ -416,6 +440,24 @@ Directive `docs/directives/sec-user-06.md`; binding cases in
   SeaBIOS performs within 3 s after it (as `run.py` `unexpected_resets` already
   records). The guest loses what it had not written; the overlay keeps what
   reached it.
+- **Write-behind drained before the hard quit (fx-quiesce).** The runner ends
+  every case with QMP `quit`; for the guest that is a power cut (QEMU closes its
+  block backends, the guest's RAM and its cache are gone). Since fx-vcache the
+  guest writes FAT metadata behind, so a case whose verdict reads the disk
+  after the quit (acceptance `disk`, `selftest`, `dos_game` tree, installed
+  DOS trees, probe `checks` and overlay `digests`, the Win32 installers
+  inventory, DOS title captures: `scripts/test/quiesce.py consumers`) first
+  waits, as a user waits before switching off, for the kernel's
+  `[storage] writeback drained ... state=idle` record after the last serial
+  line it had seen when its observation ended, or a `state=stopped` record of
+  the current boot (storage stopped by Shut Down). The kernel publishes the
+  record under the cache lock (`src/kernel/fs/mount.c drained_publish`), so it
+  covers every write completed before any earlier line. The wait is bounded
+  by 30 guest seconds and fails the case closed (`result.json` `quiesce`);
+  the case deadline does not cut it short. Cases whose guest powered itself
+  off (QMP `SHUTDOWN` reason `guest-shutdown`) are unchanged; deliberate power
+  cuts (crash cuts, crash observation, interrupted-file checks, a preboot
+  crash marker) are never quiesced. Record: `docs/validation/fx-quiesce.md`.
 - **Suite `sec-users`** (`"acceptance": true`, profile qemu-t23):
   `scripts/test/acceptance.sh --suite sec-users` (`--list` validates and lists any
   acceptance suite without QEMU). Cases a runtime hook does not yet allow are

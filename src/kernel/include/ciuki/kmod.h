@@ -30,11 +30,15 @@
 #define CKM_NAME_BYTES    13u          /* 8.3 + NUL */
 #define CKM_ID_BYTES      16u          /* provider ID, 1..15 chars of the DM8 key grammar */
 #define CKM_DISPLAY_NAME_BYTES 48u     /* Device Manager name, at most 47 chars */
-#define CKM_ATTEMPT_FILE_BYTES 32u     /* a declared attempt leaf, at most 31 chars */
+/* A declared attempt leaf, at most 35 chars: the DM8 keyed-leaf grammar
+ * "accel-<id, 1-15>-<vvvv>-<dddd>.cfg" (attempt.c display_attempt_key_path)
+ * and the 3D owners' "accel-3d-<owner>-<vvvv>-%04x.cfg" keys (fx-kmod K2:
+ * accel-3d-vmwaresvga-15ad-%04x.cfg is 33 chars; 32 bytes refused it). */
+#define CKM_ATTEMPT_FILE_BYTES 36u
 #define CKM_ATTEMPT_FILES 3u           /* == DISPLAY_ATTEMPT_FILES */
 #define CKM_VERSION_NAME_BYTES 60u     /* .ckm.versions record name field */
-enum ckm_class { CKM_DISPLAY = 1, CKM_AUDIO = 2, CKM_NET = 3 };
-#define CKM_CLASSES 4u                 /* class values are 1..3 */
+enum ckm_class { CKM_DISPLAY = 1, CKM_AUDIO = 2, CKM_NET = 3, CKM_ADDIN = 4 };
+#define CKM_CLASSES 5u                 /* kernel-private provider classes */
 
 struct ckm_provider {
     uint32_t class;                 /* equals the module's class */
@@ -90,8 +94,7 @@ struct ckm_meta_provider {          /* kind CKM_META_PROVIDER */
     char id[CKM_ID_BYTES];
     char name[CKM_DISPLAY_NAME_BYTES];
     char attempt_files[CKM_ATTEMPT_FILES][CKM_ATTEMPT_FILE_BYTES];
-    uint32_t attempt_3d_mask;
-    uint32_t reserved[3];
+    uint32_t attempt_3d_mask;       /* fx-kmod K2: the record ends here (192 bytes; K1's reserved[3] became leaf bytes) */
 };
 /* Display PCI records may name the framebuffer BAR of their device when it
  * differs from the provider's (fx-xddxinteg round 4: the X.Org Cirrus DDX's
@@ -145,7 +148,10 @@ _Static_assert(sizeof(struct ckm_meta_companion) == CKM_META_BYTES, "meta compan
 /* The one entry: `CKM_MODULE(...)` defines `ckm_module` in .ckm.info. */
 #define CKM_MODULE __attribute__((used, section(".ckm.info"), aligned(4))) const struct ckm_module_info ckm_module
 
-/* .ckm.versions (non-allocated): one record per import (Linux __versions). */
+/* .ckm.versions (non-allocated): imports with names shorter than 60 bytes
+ * (Linux __versions). Longer names use .ckm.versions_ext: repeated LE u32
+ * version + full NUL-terminated name, no padding, strictly name-sorted.
+ * No C struct overlays the variable-length or potentially unaligned data. */
 struct ckm_version_record {
     uint32_t version;
     char name[CKM_VERSION_NAME_BYTES];
@@ -238,7 +244,7 @@ struct kmod_manifest_companion {
 };
 _Static_assert(sizeof(struct kmod_manifest_header) == 64, "manifest header");
 _Static_assert(sizeof(struct kmod_manifest_module) == 88, "manifest module");
-_Static_assert(sizeof(struct kmod_manifest_provider) == 180, "manifest provider");
+_Static_assert(sizeof(struct kmod_manifest_provider) == 192, "manifest provider");
 _Static_assert(sizeof(struct kmod_manifest_device) == 24, "manifest device");
 _Static_assert(sizeof(struct kmod_manifest_companion) == 16, "manifest companion");
 /* A validated view of a manifest blob. kmod_manifest_parse checks magic,
@@ -281,7 +287,7 @@ struct kmod_error {
     enum kmod_reason reason;
     int error;                      /* -errno where one applies */
     uint32_t type;                  /* relocation type for KMOD_R_RELOCATION_TYPE */
-    char symbol[CKM_VERSION_NAME_BYTES];  /* import_missing / import_version: the first symbol */
+    char symbol[CKM_VERSION_NAME_BYTES];  /* first import_missing / import_version name, bounded diagnostic copy */
     char field[32];                 /* schema / meta / elf: the field or section */
     unsigned missing;               /* import_missing: how many imports were unresolved */
 };
@@ -297,6 +303,7 @@ struct kmod_elf {
     const uint8_t *file;
     uint32_t size;
     uint32_t shnum, shstrndx, symtab, strtab, versions, info;
+    uint32_t versions_ext;          /* optional full-name version section */
     uint32_t symbols;               /* symbol count */
     uint32_t descriptor_symbol, descriptor_offset;  /* within .ckm.info's section */
     uint32_t ro_bytes, text_bytes, rw_bytes;        /* text first in the RO run */
@@ -348,7 +355,16 @@ int kmod_elf_validate(const struct kmod_elf *elf, const struct kmod_validate_ctx
 /* A device a binding is for. */
 #define KMOD_DEVICE_PCI    1u
 #define KMOD_DEVICE_ISAPNP 2u
-#define KMOD_DEVICE_CM     3u /* enumerator-backed NDIS node, not a PCI BDF */
+/* fx-kmod K2: the Device Manager control request (kmod_request.c) accepts a
+ * listed device of every bus, as Windows 98 Device Manager does. Two kinds
+ * that no binding ever holds: CLASS is the loader's accelerator record
+ * (CIUKI_DEVICE_ACCELERATOR_ID), which stands for every binding of the class
+ * named in .bus (CKM_DISPLAY); OTHER is any other listed device the hardware
+ * profile governs (a legacy port, a USB device, the SB16), whose built-in
+ * driver reads the persisted setting at the next start. */
+#define KMOD_DEVICE_CLASS  3u
+#define KMOD_DEVICE_OTHER  4u
+#define KMOD_DEVICE_CM     5u /* enumerator-backed NDIS node, not a PCI BDF */
 struct kmod_device {
     uint32_t kind;
     uint8_t bus, dev, fn, reserved;
@@ -487,6 +503,7 @@ CKM_EXPORT_AS(pmm_free) void kmod_checked_pmm_free(uint32_t phys);
  * its checked frees. `kind` names the table in records. */
 unsigned irq_chain_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned ktimer_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned ksync_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned task_references(uint32_t lo, uint32_t hi) __attribute__((weak));   /* entry, arg, control block, stack */
 unsigned task_stack_references(uint32_t lo, uint32_t hi) __attribute__((weak));   /* saved EIP / EBP chain in text */
 unsigned kwork_references(uint32_t lo, uint32_t hi) __attribute__((weak));
@@ -494,8 +511,20 @@ unsigned hangdiag_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned gameport_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned dri1_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned ksync_order_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+/* fx-kmod K2 (KM10.7.1 display rows; the display class's slot scan calls
+ * them): the 3D service and its DRM client (core/render3d_transport.c), the
+ * Linux DRM adapter's registered owner and clients (linuxdrm/adapter.c), and
+ * the kernel's one X server (xddx/xserver.c: the current run, the screen
+ * procedures, privates and DRI1 screen records a module's port left). They
+ * are the scanners of the RETAINS tables render3d, linuxdrm and xddx. */
+unsigned render3d_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned linuxdrm_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned xddx_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 /* Drop lock-order records whose init site lies in [lo, hi) (KM10.7.1). */
 void ksync_order_forget(uint32_t lo, uint32_t hi) __attribute__((weak));
+/* fx-kmod K2: drop the X server's ScrnInfo private slots that a module in
+ * [lo, hi) allocated (xddx/xserver.c), at release, like ksync_order_forget. */
+void xddx_forget(uint32_t lo, uint32_t hi) __attribute__((weak));
 
 /* ---- 6. Records and fault attribution (KM12) ---------------------------
  * The readers below are weak so host fixtures that link output.c, hangdiag.c

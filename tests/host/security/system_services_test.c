@@ -2791,7 +2791,7 @@ static void test_settings(void)
     fd=sys_open_as(&admin,"/System/Settings/trident2.cfg",O_RDWR|O_CREAT); CHECK(fd>=0); sys_close_as(&admin,fd);
     CHECK(sys_open_as(&alice,"/System/Settings/desktop.cfg",O_RDWR)==-EACCES);
     /* The SYSTEM service: administrators (the interim session too) and SYSTEM. */
-    const char perf[]="version=1\nrole=1\nread_ahead=2\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=256\n";
+    const char perf[]="version=1\nrole=1\nread_ahead=2\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=256\ndisable_write_behind=1\nremovable_write_behind=1\n";
     const char hw[]="0:name=Docked\n0:device=00010203 disabled=1 removed=0 driver=-\n1:name=Undocked\n";
     const char retry[]="driver=s3savage\npci=5333:8c2e\n";
     struct actor *refused[]={&alice,&bob,&guest,&service_subject};
@@ -2807,6 +2807,7 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n",22)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\n",6)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\n",6)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\n",12)==-EPERM);
     }
     /* fx-agpport: the 3D hardware-path switches, administrators only,
      * validated as the boot reader parses them. */
@@ -2824,6 +2825,9 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n",33));
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\npresent_overlap=1\n",27));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==27 &&
+          !memcmp(text,"agp=auto\npresent_overlap=1\n",27));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     /* fx-hangdiag2: the hang detectors' switches, administrators only,
      * validated as the boot reader parses them. */
@@ -2833,6 +2837,17 @@ static void test_settings(void)
     CHECK(!kernel_exists("C:/System/Settings/watchdog.cfg"));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\nnmi=0\nlapic=1\n",20));
     CHECK(!kernel_read("C:/System/Settings/watchdog.cfg",text,sizeof(text),&n) && n==20 && !memcmp(text,"tco=0\nnmi=0\nlapic=1\n",20));
+    /* fx-cardbus round 2: the PC Card Global Settings (the Card Services
+     * shared memory window), administrators only, validated as the boot
+     * reader parses them: 4 KiB boundaries, at least 4 KiB, from 0xc0000. */
+    CHECK(!kernel_exists("C:/System/Settings/pccard.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0xd0000-0xd0800\n",23)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0x9f000-0x9ffff\n",23)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\nagp=1\n",18)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/pccard.cfg"));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0xd0000-0xd3fff\n",23));
+    CHECK(!kernel_read("C:/System/Settings/pccard.cfg",text,sizeof(text),&n) && n==23 && !memcmp(text,"memory=0xd0000-0xd3fff\n",23));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\n",12));
     test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
@@ -2879,7 +2894,7 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_HWPROFILES,"0:name=A\n",9));
     CHECK(!kernel_read("C:/System/HWPROF.CFG",text,sizeof(text),&n) && n==9);
     /* The kernel accepts only what it and the loader read at the next start. */
-    static const char *const bad_perf[]={"role=1\n","version=1\nrole=9\n","version=1\nmin_mb=8\n","version=2\n","version=1\nrole=1\nrole=2\n"};
+    static const char *const bad_perf[]={"role=1\n","version=1\nrole=9\n","version=1\nmin_mb=8\n","version=2\n","version=1\nrole=1\nrole=2\n","version=1\ndisable_write_behind=2\n","version=1\nremovable_write_behind=2\n"};
     for(unsigned i=0;i<sizeof(bad_perf)/sizeof(*bad_perf);i++) CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PERFORMANCE,bad_perf[i],(uint32_t)strlen(bad_perf[i]))==-EINVAL);
     static const char *const bad_retry[]={"driver=S3\npci=5333:8c2e\n","driver=s3\npci=5333:8C2E\n","driver=s3\npci=5333:8c2e","driver=\npci=5333:8c2e\n",
         "driver=abcdefghijklmnop\npci=5333:8c2e\n","driver=s3\npci=5333-8c2e\n","driver=s3\npci=5333:8c2e\nx"};
@@ -3175,8 +3190,8 @@ static void h13_native(void)
     /* Unknown selectors of the native dispatchers deny with no side effect:
      * numbers outside every table reach proc_syscall's default (core/syscall.c
      * routes the default case file -> desktop fd -> process). */
-    /* 106 is CIUKI_SYS_DRIVER_CONTROL (fx-kmod K1) and 108 CIUKI_SYS_NDIS_DEVICE (fx-ndis round 31): served. */
-    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 107, 255, 0x7fffffffu, 0xffffffffu};
+    /* 106 DRIVER_CONTROL, 107 PCCARD, 108 NDIS_DEVICE and 109 ISA_DEVICE are assigned. */
+    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13

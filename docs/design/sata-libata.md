@@ -116,6 +116,17 @@ quarantined and never replayed as successful durability. A failed DMA stop
 retains all DMA pins/claims, verifies PCI bus-master/INTx revocation where
 possible, and reports failure without a new panic path.
 
+**Amendment fx-ataerr (2026-11-28).** The failed request is now handled per
+request as Linux v6.12 libata does ([ata-error-handling.md](ata-error-handling.md)):
+`execute()` records the donor interrupt handler's class, a device error
+(media, IDNF, ABRT) is revalidated after the libahci engine restart without a
+reset and fails that request only; a frozen port is reset with
+`ATA_EH_DEV_TRIES`; READ/WRITE are retried with sd's budget (writes too, so
+the sentence above about never replaying an uncertain write applies to a
+FLUSH only, which follows `ata_eh_maybe_retry_flush`); speed-down lowers the
+SATA link speed (SControl SPD), then the UDMA mode. A lost device and a
+master that cannot be stopped keep the containment above.
+
 ## Integration and qualification boundary
 
 Discovery fills ordinary `ata_device`/`blkdev` records. Storage mounting,

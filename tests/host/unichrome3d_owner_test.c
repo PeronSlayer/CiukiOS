@@ -113,6 +113,10 @@ void *vmm_replace_mmio(void *address,uint32_t reserved,uint32_t physical,uint32_
 }
 void vmm_revoke_mmio(void *address,uint32_t bytes)
 { assert(address==uc_fake.ram && bytes==resource.end-resource.start && uc_engine.cpu_safe); revokes++; }
+/* fx-kmod K2 (KM10.5): UNICHROM.CKM's exit gives the heap window back (unichrome3d_module_release). */
+static unsigned window_releases;
+void vmm_release_mmio(void *window,uint32_t capacity)
+{ assert(window==uc_fake.ram && capacity==UC3D_UMA_MAX); window_releases++; }
 int display_attempt_marker(struct vfs *vfs,const char *id,uint16_t vendor,uint16_t chip,
                            const char *legacy,bool clear,bool *previous,const char *diagnostic)
 {
@@ -474,6 +478,22 @@ int main(void)
     lifecycle();
     slow_lease_size();
     amendment_regressions();
+    /* fx-kmod K2 (KM10.5): UNICHROM.CKM's exit. While the heap is held (a claim or a mapping) it keeps
+     * everything; after the stop it gives the heap window and the device record back, once. The
+     * fixture's static device becomes the page run the first qualification takes in the kernel. */
+    reset(); boot(); assert(device->qualified && window && !held);
+    struct uc3d_device *record=kpages_alloc(sizeof(*record)); assert(record);
+    *record=*device; device=record;
+    unsigned released_windows=window_releases;
+    int claim_kept=heap_claim; heap_claim=3;           /* a heap claim still held (a client's reserve) */
+    unichrome3d_module_release(); assert(device==record && window && window_releases==released_windows);
+    heap_claim=claim_kept;
+    assert(!uc3d_owner_stop(&uc_engine) && !held && heap_claim<0 && !mapping);
+    unichrome3d_module_release();
+    assert(!device && !window && !capacity && window_releases==released_windows+1);
+    unichrome3d_module_release(); assert(window_releases==released_windows+1);   /* nothing left to give back */
+    uc_finish();
+    puts("PASS UNICHROM.CKM exit: heap window and device record kept while held, given back once after the stop");
     puts("PASS VIA production owner: token and measured reservation gates, durable/retained markers, claim/map failures, clean budget restoration, quarantine retention, shared attachment, generation revocation and orderly stop");
     assert(takeovers==offers);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     return 0;

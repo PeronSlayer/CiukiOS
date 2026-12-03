@@ -1132,7 +1132,15 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
  * HOLD session). The values of the desktop's seam are the W32R ones. */
 _Static_assert(DESK_W32_SESSION_BEGIN==W32R_SESSION_BEGIN && DESK_W32_SESSION_STATUS==W32R_SESSION_STATUS &&
                DESK_W32_SESSION_RESET==W32R_SESSION_RESET && DESK_W32_SESSION_CANCEL==W32R_SESSION_CANCEL &&
-               DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD,"G3 seam values"); /* l10n-ignore */
+               DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD &&
+               DESK_W32_REFUSING==W32R_SESSION_REFUSING && DESK_W32_FETCHED==W32R_SESSION_FETCHED &&
+               DESK_W32_UNREACHABLE==W32R_SESSION_UNREACHABLE,"G3 seam values"); /* l10n-ignore */
+/* fx-endsession: STATUS's disposition is a bit mask (w32/server.h). */
+static void w32_session_status(struct desk_w32_status *st,const struct w32r_reply *r)
+{
+    st->state=r->key; st->pid=r->count; st->hwnd=r->type;
+    st->delivered=r->disposition&(W32R_SESSION_FETCHED|W32R_SESSION_UNREACHABLE);
+}
 static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct desk_w32_status *st)
 {
     (void)d;
@@ -1144,7 +1152,7 @@ static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct d
         int e=broker_query(BR_SESSION,action,flags,0,&r,NULL,0);
         if (e) return e;
         if (action==W32R_SESSION_BEGIN) w32_session_open=1;
-        st->state=r.key; st->pid=r.count; st->hwnd=r.type; st->delivered=r.disposition;
+        w32_session_status(st,&r);
         return 0;
     }
     struct w32r_reply r;
@@ -1154,7 +1162,7 @@ static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct d
     uint32_t e=restart_call(NULL,W32R_ENDSESSION,action,flags,&r,NULL,0);
     if(e)return e==1115?-EBUSY:-EIO;
     if(action==W32R_SESSION_BEGIN)w32_session_open=1;
-    st->state=r.key;st->pid=r.count;st->hwnd=r.type;st->delivered=r.disposition;
+    w32_session_status(st,&r);
     return 0;
 }
 /* G11 (docs/design/power-policy.md): WM_POWERBROADCAST through the same

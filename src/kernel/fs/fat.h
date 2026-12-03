@@ -10,6 +10,11 @@
 #define FAT_ATTR_VOLUME 8u
 #define FAT_ATTR_DIR 16u
 #define FAT_ATTR_ARCHIVE 32u
+/* fx-instwin32: numeric alias tails (~1..~999999) examined per directory
+ * pass: one pass whenever fewer than 1,024 names of the directory share the
+ * basis, one more for every further 1,024. The bitmap is part of every
+ * transaction's view of the volume (one page with its head): 128 bytes. */
+#define FAT_ALIAS_WINDOW 1024u
 enum fat_ro_reason { FAT_RO_REQUEST=1, FAT_RO_DURABILITY=2, FAT_RO_DIRTY=4,
     FAT_RO_IO_FLAG=8, FAT_RO_COPIES=16, FAT_RO_CORRUPT=32, FAT_RO_LOST=64, FAT_RO_WRITE_ERROR=128,
     FAT_RO_ACTIVE_ONLY=256, FAT_RO_DMF=512, FAT_RO_WRITE_PROTECTED=1024 };
@@ -19,7 +24,7 @@ struct fat_times { uint16_t create_date, create_time, access_date, write_date, w
 int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 int fat_alias_basis_oem(const uint16_t *,unsigned,uint8_t out[11],unsigned page);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
-    FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
+    FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_INIT, FAT_P_PREPARE, FAT_P_NAMES, FAT_P_STAGES };
 /* FAT_ID_CREATE (fx-gap61 w32r3): a new entry, `before` the published entry.
  * FAT_ID_ATTR: attributes or timestamps of an entry changed, before -> after. */
 enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR,
@@ -111,7 +116,7 @@ struct fat_volume {
     uint32_t layout_cluster, layout_sector, layout_clusters;
     bool strict_names; /* managed policy: malformed LFN must not alias-fallback */
     bool preparing; /* unpublished mount: complete direct I/O, no cache mutex */
-    bool write_behind; /* ordinary physical file writes, C2 cache stages */
+    bool write_behind; /* ordinary transaction view; control/maintenance paths stay explicit */
     bool scan_complete, scan_fast, scan_deferred;
     bool mount_pending; /* fixed-volume read gate being proved by the worker */
     /* fx-17: removable media made writable without an ownership scan
@@ -156,6 +161,7 @@ struct fat_volume {
     _Alignas(8) uint64_t chain_stamp;
     enum fat_publication_stage publication_stage;
     bool publication_pending, write_through;
+    bool directory_fill; /* fx-dosclose round 3: writesec zeroes a directory cluster */
     /* Logical FAT bypasses transaction images. Retain a mirror intent until
      * every copy (including a split FAT12 entry) has been published. The
      * writer turn serializes repair with mutations and durable commits. */
@@ -184,7 +190,26 @@ struct fat_volume {
      * under the volume reservation; true pins the directory. */
     bool (*pinned_dir)(void *, const struct fat_volume *, uint32_t first);
     void *pinned_ctx;
+    /* fx-inuse round 3: the objects the restart pins hold (proc/posixpath.c
+     * px_volume_relocating), recorded under the namespace lock before one
+     * defragmentation step or one native layout migration turn and
+     * consumed after it; NULL: none. The defragmenter leaves a pinned file
+     * and every directory tree holding a pinned object or the parent of a
+     * pinned entry where they are (as pinned_dir above; Windows 98's Disk
+     * Defragmenter leaves unmovable files in place). The migration records
+     * the slot a pinned object's relocation published (fat_pin_moved), so
+     * the pin is carried to it. A slot names its object while first, the
+     * creation stamp and the directory bit match (the restart identity). */
+    struct fat_pin_slot {
+        uint32_t parent, index, first;   /* the slot and the object */
+        uint32_t moved_parent, moved_index;   /* the slot a relocation published */
+        uint16_t create_date, create_time; uint8_t create_tenths; bool dir, moved;
+    } *pin_slots;
+    unsigned pin_slot_count;
     struct fat_entry alias_scratch; /* serialized alias collision walk; saves kernel stack */
+    /* fx-instwin32: the numeric tails one pass of that walk found in use,
+     * one bit per tail of the window being searched. */
+    uint8_t alias_tails[FAT_ALIAS_WINDOW/8];
     uint64_t mutation_sequence;
     /* f1-89 Amendment 1 item 5: set only around a guarded lookup on the
      * source volume (exclusive under the guard). Reads come from resident
@@ -361,6 +386,13 @@ bool fat_trust_clean(struct fat_volume *v); /* fx-t23logs D3: a clean lazy FAT32
  * free so far plus every cluster not yet counted (*known=false). */
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);
 int fat_unmount(struct fat_volume *);
+/* Exclusive reservation, no live references. All fallible unmount I/O,
+ * retaining the mounted volume until a multi-device removal commits. */
+int fat_prepare_unmount(struct fat_volume *);
+/* Exclusive reservation, outside the namespace lock: after preparation of
+ * every affected volume, or after cache media loss and active I/O drains.
+ * No device I/O or refusal; release recovery state and withdraw the mount. */
+void fat_commit_unmount(struct fat_volume *);
 /* fx-usbstick round 2 (fat.c clean-bit code): the quick-removal clean of a
  * removable writable FAT session, with the drive's writer turn and
  * reservation held. 1: FAT[1] marked clean, 0: nothing to mark (FAT12,
@@ -395,6 +427,10 @@ size_t fat_startup_size(void);
 int fat_startup_prepare(struct fat_volume *, const struct fat_entry *, const uint32_t *, unsigned, void *, size_t);
 int fat_startup_record(struct fat_volume *, const struct fat_entry *, const uint32_t *, unsigned);
 int fat_defrag_startup_step(struct fat_volume *, uint32_t, uint64_t, uint32_t *, bool *);
+/* fx-inuse round 3: `before` (an entry as walked) was relocated to `after`
+ * (the entry at its new slot): a recorded pin of that object (pin_slots)
+ * takes the new slot. Under the volume reservation. */
+void fat_pin_moved(struct fat_volume *, const struct fat_entry *before, const struct fat_entry *after);
 /* Converter runs on an exclusively detached, clean FAT16 volume. parent
  * addresses the whole disk; start identifies its primary MBR partition.
  * Recovery is mandatory before normal parsing of a locator-bearing volume.

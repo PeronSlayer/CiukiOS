@@ -222,6 +222,23 @@ xf86ModeHeight (const DisplayModeRec *mode, Rotation rotation)
 	return 0;
     }
 }
+#line 118 "xorg-server-1.7.7/hw/xfree86/modes/xf86Modes.c"
+unsigned int
+xf86ModeBandwidth(DisplayModePtr mode, int depth)
+{
+    float a_active, a_total, active_percent, pixels_per_second;
+    int bytes_per_pixel = bits_to_bytes(depth);
+
+    if (!mode->HTotal || !mode->VTotal || !mode->Clock)
+	return 0;
+
+    a_active = mode->HDisplay * mode->VDisplay;
+    a_total = mode->HTotal * mode->VTotal;
+    active_percent = a_active / a_total;
+    pixels_per_second = active_percent * mode->Clock * 1000.0;
+
+    return (unsigned int)(pixels_per_second * bytes_per_pixel / (1024 * 1024));
+}
 /* Generated helper selection E1 from xorg-server-1.7.7/hw/xfree86/common/xf86Mode.c sha256 feb30bc0d29f8edc183edfbafb81cba3af0c93db9266a8c35b12c9faa1e5ddf2. See PATCHES.md. */
 /*
  * Copyright (c) 1997-2003 by The XFree86 Project, Inc.

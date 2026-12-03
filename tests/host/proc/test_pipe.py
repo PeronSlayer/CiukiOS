@@ -17,5 +17,8 @@ class PipeTests(unittest.TestCase):
         result=subprocess.run([binary],capture_output=True,text=True,timeout=60,
                               env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PASS native pipes:',result.stdout);print(result.stdout,end='')
+        self.assertIn('PASS native pipes:',result.stdout);self.assertIn('PASS pipe attachments:',result.stdout)
+        # fx-instexit round 3 (design review P2-1, P2-2)
+        self.assertIn('PASS pipe attachment waits:',result.stdout);self.assertIn('PASS pipe creator exit:',result.stdout)
+        print(result.stdout,end='')
 if __name__=='__main__':unittest.main()

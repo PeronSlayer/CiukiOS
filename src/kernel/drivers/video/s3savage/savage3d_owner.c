@@ -75,7 +75,7 @@ static bool same_layout(const struct savage2d *engine,const struct fb_device *fb
 {
     return layout_key.valid && engine && fb && pci && layout_key.vendor==pci->vendor &&
         layout_key.id==pci->device && layout_key.revision==pci->revision && layout_key.lfb==fb->phys &&
-        layout_key.alias==savage_family_aperture(engine->chip,pci->bar) && layout_key.vram==g_boot.display.vram_bytes &&
+        layout_key.alias==savage_family_aperture(engine->chip,pci->bar) && layout_key.vram==bootinfo_get()->display.vram_bytes &&
         layout_key.cursor==engine->cursor_offset && layout_key.cob==engine->cob_offset;
 }
 static void save_target(unsigned i)
@@ -529,7 +529,10 @@ static void heap_wc_map(const struct fb_device *fb)
         wc=mtrr_framebuffer_extend(fb->phys,(uint32_t)extent);
         uint32_t need=PAGE_ALIGN_UP(claimed);
         if (wc && heap_wc_capacity<need) {
-            heap_wc_window=vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
+            /* Reserved again only to grow. fx-kmod K2 (KM10.5): the smaller window goes back first
+             * (heap_wc_unmap revoked its alias above), so SAVAGE.CKM's exit returns the only one. */
+            if (heap_wc_window) vmm_release_mmio(heap_wc_window,heap_wc_capacity);
+            heap_wc_window=vmm_reserve_mmio(need);
             heap_wc_capacity=heap_wc_window ? need : 0;
         }
         if (wc && heap_wc_window)
@@ -581,11 +584,11 @@ static int mesa_resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
-    return !(first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start);
+    return !(first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start);
 }
 static int available_heap(const struct fb_device *fb,struct render3d_extent *heap,
                            uint32_t *free_bytes,uint32_t *largest_bytes)
@@ -775,7 +778,7 @@ static int reserve_heap(void *ctx)
      * must be exactly the claimed part: the kept rows stay the 2D owner's
      * claim, the rest is free for this client. mesa_open sizes its planes and
      * texture heap in that part (ENOMEM when they do not fit). */
-    if (!e && !keep) e=mode_heap(device->engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
+    if (!e && !keep) e=mode_heap(device->engine,&pending_fb,bootinfo_get()->display.vram_bytes,&heap,&required);
     if (!e && keep) heap=(struct render3d_extent){base,heap_end()-base};
     if (!e) e=available_heap(&pending_fb,&heap,&free_bytes,&largest);
     /* A service's allocation addresses cannot change behind its back. */
@@ -807,7 +810,20 @@ static int reserve_heap(void *ctx)
     }
     return e;
 }
+static void probe_exit_request(void);
+static int savage3d_owner_stop_run(struct savage2d *engine);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0, every path) asks the probe worker to leave its
+ * deferred retry wait (probe_exit_request: a store and a wake, no wait; this
+ * runs under the presenter). A refusal keeps the worker as it is. The task
+ * is reaped by savage3d_probe_join from the module's exit. */
 int savage3d_owner_stop(struct savage2d *engine)
+{
+    int e=savage3d_owner_stop_run(engine);
+    if (!e) probe_exit_request();
+    return e;
+}
+static int savage3d_owner_stop_run(struct savage2d *engine)
 {
     if (!device || device->engine!=engine) return 0;
     /* Mode revokes all old resources/grants. Only raster evidence survives. */
@@ -1110,7 +1126,7 @@ static int owner_prepare(uint32_t generation,bool client)
                 (!obsolete && finished) ||
                 (__atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && generation==pending_fb.generation);
             if (done) break;
-            if (probe_task==g_current) return -EBUSY;
+            if (probe_task==task_current()) return -EBUSY;
             tries++; client_wait_sleeps++;
             task_sleep_ms(1);
         }
@@ -1175,7 +1191,7 @@ static int owner_prepare(uint32_t generation,bool client)
         device->generation=generation; device->engine=pending_engine;
         e=cache_transfer(true);
         struct render3d_extent heap={0}; uint32_t required=0,free_bytes=0,largest=0;
-        if (!e) e=mode_heap(pending_engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
+        if (!e) e=mode_heap(pending_engine,&pending_fb,bootinfo_get()->display.vram_bytes,&heap,&required);
         if (!e) e=available_heap(&pending_fb,&heap,&free_bytes,&largest);
         if (!e && largest<required) e=-ENOMEM;
         if (cache_borrowed) {
@@ -1451,30 +1467,53 @@ static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
 
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-               g_boot.options[i]!='\r' && g_boot.options[i]!='\n' && g_boot.options[i]!='\t') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+               bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\t') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     /* fx-selftest: the T boot forces the background qualification. */
-    return (g_boot.flags&CBI_F_SELF_TEST)!=0;
+    return (bootinfo_get()->flags&CBI_F_SELF_TEST)!=0;
 }
 /* fx-selftest: the qualification fills last_report completely before it
  * publishes probe_finished (release), so a copy taken after observing it
  * (acquire) is stable; before that only the scheduled/active/finished flags
  * are meaningful to the reader. No interrupt producer writes these fields. */
-void render3d_qualification_report(struct render3d_qualification_report *out)
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7.1 "Convert"): the
+ * display_driver.qualification_report operation of s3savage_driver. The
+ * self-test reaches it through the bound provider under
+ * display_driver_enter/leave; no built-in code names this symbol. Every
+ * string of last_report is a literal of this module, so each is copied into
+ * the caller's character arrays (display_report_text) and the reader keeps
+ * no pointer into the module. */
+void savage3d_qualification_report(struct display_3d_report *out)
 {
     bool finished=__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE);
-    *out=last_report;
+    const struct render3d_qualification_report *r=&last_report;
+    *out=(struct display_3d_report){0};
     /* The qualified backend serves the SuperSavage/IX only (qualification). */
     const struct pci_func *pci=display_driver_owner();
     out->present=pci && pci->vendor==0x5333 && pci->device==0x8c2e;
-    out->scheduled=reported || probe_task || out->finished;
+    out->scheduled=reported || probe_task || r->finished;
     out->active=probe_active;
-    out->finished=finished && out->finished;
+    out->finished=finished && r->finished;
+    out->qualified=r->qualified; out->fullsize=r->fullsize; out->perspective=r->perspective;
+    out->depth24=r->depth24; out->color565=r->color565; out->lost=r->lost;
+    out->error=r->error;
+    display_report_text(out->result,sizeof(out->result),r->result);
+    display_report_text(out->reason,sizeof(out->reason),r->reason);
+    display_report_text(out->marker,sizeof(out->marker),r->marker);
+    out->elapsed_us=r->elapsed_us; out->packets=r->packets; out->triangles=r->triangles; out->copies=r->copies;
+    out->heap_bytes=r->heap_bytes; out->texture_bytes=r->texture_bytes; out->required=r->required;
+    out->free_vram=r->free_vram; out->largest_vram=r->largest_vram; out->failed_phase=r->failed_phase;
+    out->expected=r->expected; out->actual=r->actual;
+    out->phase_count=r->phase_count<DISPLAY_3D_REPORT_PHASES ? r->phase_count : DISPLAY_3D_REPORT_PHASES;
+    for (unsigned i=0;i<out->phase_count && i<RENDER3D_QUALIFICATION_PHASES;i++) {
+        display_report_text(out->phases[i].name,sizeof(out->phases[i].name),r->phases[i].name);
+        out->phases[i].us=r->phases[i].us; out->phases[i].error=r->phases[i].error;
+    }
 }
 static void qualification(void)
 {
@@ -1520,7 +1559,7 @@ static void qualification(void)
             if (e==-EBUSY) e=probe_checkpoint(0) ? -ETIMEDOUT : -EBUSY;
         } while (e==-EBUSY);
     }
-    if (!e) e=savage3d_mode_heap(engine,fb,g_boot.display.vram_bytes,&heap,&required);
+    if (!e) e=savage3d_mode_heap(engine,fb,bootinfo_get()->display.vram_bytes,&heap,&required);
     uint32_t free_bytes=0,largest_bytes=0;
     if (heap.bytes && fb) {
         int inventory=available_heap(fb,&heap,&free_bytes,&largest_bytes);
@@ -1538,7 +1577,7 @@ static void qualification(void)
         e=-ENODEV; reason="identity_alias";
     }
     klog("[3d] probe phase=preflight vram=%u scanout=%u offscreen_end=%u cursor=%u free_vram=%u largest_vram=%u required=%u host_free_pages=%u host_reserved_pages=%u elapsed_us=%llu",
-        g_boot.display.vram_bytes,fb ? fb->size : 0,fb ? engine->rows*fb->pitch : 0,
+        bootinfo_get()->display.vram_bytes,fb ? fb->size : 0,fb ? engine->rows*fb->pitch : 0,
         engine->cursor_offset,free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count(),probe_now()-probe_started);
     if (!e && !marker_vfs) { e=-ENODEV; reason="marker_store"; }
     if (!e) {
@@ -1628,7 +1667,7 @@ static void qualification(void)
         if (!e) {
             bool same=layout_key.valid && layout_key.vendor==pci->vendor && layout_key.id==pci->device &&
                 layout_key.revision==pci->revision && layout_key.lfb==fb->phys && layout_key.alias==alias &&
-                layout_key.vram==g_boot.display.vram_bytes && layout_key.cursor==engine->cursor_offset &&
+                layout_key.vram==bootinfo_get()->display.vram_bytes && layout_key.cursor==engine->cursor_offset &&
                 layout_key.cob==engine->cob_offset;
             if (!same) {
                 memset(targets,0,sizeof(targets));
@@ -1677,7 +1716,7 @@ static void qualification(void)
                 optional_gate=false;
                 if (!probe_cancelled && !budget_reason && !device->lost && !device->refused) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
-                    layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=g_boot.display.vram_bytes;
+                    layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=bootinfo_get()->display.vram_bytes;
                     layout_key.cursor=engine->cursor_offset; layout_key.cob=engine->cob_offset; layout_key.generation++;
                     layout_key.valid=true;
                 }
@@ -1889,7 +1928,7 @@ static void family_admission(void)
         } while (e==-EBUSY);
     }
     struct render3d_extent heap={0}; uint32_t required=0,free_bytes=0,largest=0;
-    if (!e) { reason="mode_heap"; e=savage3d_family_heap(engine,fb,g_boot.display.vram_bytes,&heap,&required); }
+    if (!e) { reason="mode_heap"; e=savage3d_family_heap(engine,fb,bootinfo_get()->display.vram_bytes,&heap,&required); }
     if (!e) { e=available_heap(fb,&heap,&free_bytes,&largest); if (!e && largest<required) e=-ENOMEM; }
     uint32_t alias=pci ? savage_family_aperture(engine->chip,pci->bar) : 0;
     if (!e && (!pci || pci->vendor!=0x5333 || savage_family_pci_chip(pci->device)!=engine->chip || (pci->command&3)!=3 ||
@@ -1911,7 +1950,7 @@ static void family_admission(void)
     if (!e) {
         device->qualified=engine->render3d_qualified=true;
         layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
-        layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=g_boot.display.vram_bytes;
+        layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=bootinfo_get()->display.vram_bytes;
         layout_key.cursor=engine->cursor_offset; layout_key.cob=engine->cob_offset; layout_key.generation++;
         layout_key.valid=true;
     } else device->qualified=engine->render3d_qualified=false;
@@ -1940,6 +1979,24 @@ static void family_admission(void)
         fb->generation,fb->width,fb->height,fb->bpp,heap.first,heap.bytes,required,largest,alias,engine->cob_entries,
         (unsigned long long)r->elapsed_us);
 }
+/* fx-kmod K2: the worker's exit request (savage3d_owner_stop sends it once
+ * the stop settled; Linux kthread_stop sets KTHREAD_SHOULD_STOP, kernel/
+ * kthread.c v6.12 kthread_stop). Only the deferred retry waits (one
+ * task_sleep_ms of SAVAGE3D_PROBE_RETRY_MS, kept as it was: the kernel has
+ * no interruptible sleep for it); every other step of the worker is bounded
+ * by the probe budget. A request taken before the retry skips the sleep and
+ * the retry; one taken during the sleep skips the retry. A desktop frame
+ * reaches this owner only through its bound provider, so one after the stop
+ * means the owner started again (mode change, recovery):
+ * savage3d_desktop_presented withdraws the request, and a worker that has
+ * not acted on it keeps its retry exactly as before. A flag only: the
+ * request never sleeps or wakes (it runs under the presenter). */
+static bool probe_exit;
+static void probe_exit_request(void)
+{
+    if (!probe_task) return;
+    __atomic_store_n(&probe_exit,true,__ATOMIC_RELEASE);
+}
 static void probe_main(void *ctx)
 {
     (void)ctx;
@@ -1957,9 +2014,14 @@ static void probe_main(void *ctx)
         probe_retried=true; probe_deferred=false;
         klog("[3d] probe phase=deferred reason=%s retry_ms=%u generation=%u",
             last_report.reason,SAVAGE3D_PROBE_RETRY_MS,pending_fb.generation);
-        task_sleep_ms(SAVAGE3D_PROBE_RETRY_MS);
+        /* fx-kmod K2 (KM10.4 step 4.3, KM10.7.1): a stop's exit request
+         * already taken skips the retry sleep; one taken during it skips the
+         * retry (above). */
+        if (!__atomic_load_n(&probe_exit,__ATOMIC_ACQUIRE)) task_sleep_ms(SAVAGE3D_PROBE_RETRY_MS);
         const struct fb_device *fb=fbdev_get();
-        if (fb && fb->generation==pending_fb.generation && pending_engine->active && !pending_engine->quarantined)
+        if (__atomic_load_n(&probe_exit,__ATOMIC_ACQUIRE))
+            klog("[3d] probe phase=deferred result=skipped reason=stopped generation=%u",pending_fb.generation);
+        else if (fb && fb->generation==pending_fb.generation && pending_engine->active && !pending_engine->quarantined)
             qualification();
         else klog("[3d] probe phase=deferred result=skipped generation=%u current=%u active=%u",
             pending_fb.generation,fb ? fb->generation : 0,pending_engine->active);
@@ -1975,11 +2037,12 @@ static void reap_probe(void)
     if (!__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE)) return;
     struct task *t=__atomic_exchange_n(&probe_task,(struct task *)0,__ATOMIC_ACQ_REL);
     if (!t) return;
-    if (t!=g_current && t->state==T_ZOMBIE) { task_reap(t); return; }
+    if (t!=task_current() && t->state==T_ZOMBIE) { task_reap(t); return; }
     __atomic_store_n(&probe_task,t,__ATOMIC_RELEASE); /* still exiting */
 }
 void savage3d_desktop_presented(uint32_t generation)
 {
+    __atomic_store_n(&probe_exit,false,__ATOMIC_RELEASE);   /* fx-kmod K2: the owner runs again (above) */
     reap_probe();
     /* Activation can have skipped scheduling while the cancelled worker
      * was still dumping its buffered evidence. Retry after it is reaped. */
@@ -2062,6 +2125,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     probe_finished=false;
     probe_ready=false;
     client_wait_started=client_wait_timeout=false; client_wait_sleeps=0;
+    __atomic_store_n(&probe_exit,false,__ATOMIC_RELEASE);
     probe_task=task_create_kernel("savage-3d-probe",probe_main,0,P_IDLE);
     if (!probe_task) { klog("[3d] probe result=blocked reason=worker_memory error=%d",-ENOMEM); return; }
     klog("[3d] probe phase=queued elapsed_us=0 budget_us=%u after=display_active priority=idle",SAVAGE3D_PROBE_TOTAL_US);
@@ -3432,3 +3496,40 @@ const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mes
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
     .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window,
     .control_ref=mesa_control_ref};
+/* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns what the 3D owner kept for this load once its
+ * claims are released: the kernel MMIO windows (heap alias, linear heap window, the Savage3D/MX
+ * aperture window), the resident record (the device and the probe costs, resident_bind), and the
+ * agpgart acquisition of savage_agp_screen, which upstream gives back when the DRI screen closes
+ * (xf86-video-savage 2.3.9 savage_dri.c SAVAGEDRICloseScreen: drmAgpRelease); every client is
+ * closed by then (the unload query refuses busy_3d). The shadow status page of shadow_platform is
+ * kept: once programmed, MM48C0C keeps its address after the stop (upstream SavageLeaveVT does not
+ * reset it, savage_driver.c 2239-2263), so the page is never returned while the chip may write it. */
+void savage3d_module_release(void)
+{
+    if (linear || aperture || heap_wc || claims[0] >= 0 || claims[1] >= 0) return;
+    if (heap_wc_window) vmm_release_mmio(heap_wc_window, heap_wc_capacity);
+    if (linear_window) vmm_release_mmio(linear_window, linear_capacity);
+    if (aperture_window) vmm_release_mmio(aperture_window, SAVAGE3D_ALIAS_BYTES);
+    heap_wc_window = linear_window = aperture_window = 0;
+    heap_wc_capacity = linear_capacity = 0;
+    if (device) kpages_free((struct savage3d_resident *)device, sizeof(struct savage3d_resident));
+    device = 0; probe_costs = 0; probe_cost_count = 0;
+    if (savage_agp.up && ciuki_agp_drm_release) (void)ciuki_agp_drm_release();
+    savage_agp.up = false;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the probe worker for the family module's exit, which may
+ * sleep (never under the presenter): the worker is asked to leave a wait,
+ * awaited and reaped. 0, or -ETIMEDOUT with the task kept, which the
+ * unload's task scan then finds. */
+int savage3d_probe_join(void);
+int savage3d_probe_join(void)
+{
+    probe_exit_request();
+    for (unsigned waited=0;;waited++) {
+        reap_probe();
+        if (!probe_task) return 0;
+        if (waited>=1000u) return -ETIMEDOUT;
+        task_sleep_ms(1);
+    }
+}

@@ -401,7 +401,7 @@ int du_window_move(struct du_window *w, int x, int y)
 
 int du_window_set_flags(struct du_window *w, unsigned flags)
 {
-    if (flags & ~(DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU)) { errno=EINVAL; return -1; }
+    if (flags & ~(DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU|DU_WINDOW_DETACHED)) { errno=EINVAL; return -1; }
     struct ciuki_message m; desk_message(&m,DESK_SET_WINDOW_FLAGS,8);
     desk_put32(m.data+4,flags); return queue(w,&m);
 }
@@ -981,7 +981,7 @@ static void tool_message(struct du_window *w, struct du_owned *o, struct desk_pa
         break;
     case DESK_FOCUS:
         if (!t) break;
-        if (!p->focused) { du_release(t); du_popups_close(t); }
+        if (!p->focused) du_popups_close(t);
         du_window_focus(t, p->focused != 0);
         break;
     case DESK_CLOSE_REQUEST:
@@ -1065,7 +1065,7 @@ static void owned_message(struct du_window *w, struct desk_packet *p)
     case DESK_FOCUS: {
         int entered = du_view_enter(u);
         if (!p->focused) {
-            du_release(u);
+            du_pointer_release(u);
             /* fx-owned-dialogs-2: its menus and lists end with its activation (WM_CANCELMODE). */
             if (u->popup && u->popup_in_dialog) du_menu_close(u);
             /* A pop-up (WinHelp context pop-up) closes when it is deactivated. */

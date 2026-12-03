@@ -37,6 +37,17 @@ struct agp_bridge_data { int acquired; uint32_t max_pages, current_pages, bound_
 struct ldrm_agp_memory { struct agp_memory m; size_t capacity; };
 static struct agp_bridge_data bridge;
 
+/* x86 TTM may ioremap the acquired bridge aperture (not a device BAR).
+ * Do not admit arbitrary physical memory or an unowned bridge. */
+int ldrm_agp_aperture(u64 address, size_t bytes)
+{
+    const struct linuxdrm_agp *a = ldrm.platform ? ldrm.platform->agp : NULL;
+    struct linuxdrm_agp_info info;
+    if (!bridge.acquired || !a || !bytes || a->info(a->ctx, &info) || info.cant_use_aperture) return 0;
+    return address >= info.aperture_base && bytes <= info.aperture_bytes &&
+           address - info.aperture_base <= info.aperture_bytes - bytes;
+}
+
 struct agp_bridge_data *agp_bridge = &bridge;
 LIST_HEAD(agp_bridges);
 

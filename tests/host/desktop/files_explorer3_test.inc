@@ -141,6 +141,16 @@ static void third_text_sort_find(void)
     fake_reset(); fake_create("/",FM_DIR); fake_file("/aa.txt",1,1); fake_file("/ab.txt",1,1); fake_file("/ac.txt",1,1);
     struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/")); m->active=1;
     assert(fm_find(m,'a',UINT64_C(2000000000))==2);
+    /* fx-uninst32: a listing nothing was chosen in has no current row; the first letter selects the first
+     * matching row, row 0 included (it used to skip it for ab.txt), and the run goes on from that row. */
+    assert(!fm_navigate(m,"/") && !m->active && !m->anchor && !fm_selected(m,NULL));
+    assert(fm_find(m,'a',UINT64_C(6000000000))==0 && m->entries[0].selected);
+    assert(fm_find(m,'b',UINT64_C(6100000000))==1);            /* "ab" */
+    assert(!fm_navigate(m,"/"));
+    assert(fm_find(m,'a',UINT64_C(9000000000))==0);
+    assert(fm_find(m,'a',UINT64_C(9100000000))==1);            /* "aa": the next row starting with a */
+    assert(fm_find(m,'a',UINT64_C(9200000000))==2);
+    assert(fm_find(m,'a',UINT64_C(9300000000))==0);            /* and round */
     fm_destroy(m); free(m); fake_assert_clean();
     puts("PASS fx-explorer3 details/sort/typeahead: complete UTF-8 Name/Type, actual capacity/free both directions, network labels/type, fresh search after focus");
 }

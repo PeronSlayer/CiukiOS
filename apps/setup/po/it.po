@@ -225,12 +225,17 @@ msgid "Collecting logs: %u%%, part %u of %u. Esc cancels."
 msgstr "Raccolta dei registri: %u%%, parte %u di %u. Esc annulla."
 
 #: apps/setup/app.c
-msgid "Preparing the log collection..."
-msgstr "Preparazione della raccolta dei registri..."
+#, c-format
+msgid "\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."
+msgstr "\n\nAprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Si può usare un altro computer con accesso a Internet. Nulla viene inviato automaticamente."
 
 #: apps/setup/app.c apps/setup/pages.c
 msgid "Collect logs to USB"
 msgstr "Raccogli registri su USB"
+
+#: apps/setup/app.c
+msgid "Preparing the log collection..."
+msgstr "Preparazione della raccolta dei registri..."
 
 #: apps/setup/app.c
 #, c-format
@@ -244,11 +249,6 @@ msgstr "Raccogli"
 #: apps/setup/app.c apps/setup/rescue.c
 msgid "Collection cancelled: nothing was saved on the USB drive."
 msgstr "Raccolta annullata: sull'unità USB non è stato salvato nulla."
-
-#: apps/setup/app.c
-#, c-format
-msgid "\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."
-msgstr "\n\nAprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Si può usare un altro computer con accesso a Internet. Nulla viene inviato automaticamente."
 
 #: apps/setup/app.c
 msgid "Cancel installation"

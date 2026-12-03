@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""Exact-match UMS/no-X-DRI compilation views; upstream is never modified."""
+from pathlib import Path
+import hashlib
+import json
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / 'upstream/src'
+# These references to X DRI members are outside upstream's XF86DRI guards.
+# The corresponding functionality cannot run in the no-X-DRI build.
+PATCHES = [('radeon_exa.c', '#include "radeon_exa_funcs.c"', '#include "radeon_exa_funcs.c" /* checked included-C view */', 2),
+('radeon_exa_funcs.c', '\tfree(info->accel_state->exa);\n\treturn FALSE;',
+ '\tfree(info->accel_state->exa);\n        info->accel_state->exa = NULL;\n\treturn FALSE;'),
+('radeon_exa_shared.c', 'PixmapPtr pPix = pScreen->CreatePixmap(pScreen, 1, 1, 32, 0);',
+ 'PixmapPtr pPix = pScreen->CreatePixmap(pScreen, 1, 1, 32, 0);\n    if (!pPix) return NULL;'),
+('legacy_crtc.c', '#include <sys/ioctl.h>', '/* Native DRM uses the libdrm entry point, never a host ioctl. */'),
+('legacy_crtc.c', '    ioctl(info->dri->drmFD, DRM_IOCTL_MODESET_CTL, &modeset);',
+ '    drmIoctl(info->dri->drmFD, DRM_IOCTL_MODESET_CTL, &modeset);'),
+('radeon_dri.c', 'busId = malloc(64);', 'busId = malloc(64);\n        if (!busId) return FALSE;'),
+('radeon_dri.c', '    /* Low level DRM open */', '    if (!busId) return FALSE;\n    /* Low level DRM open */'),
+('radeon_dri.c', 'pDRIInfo->busIdString            = malloc(64);',
+ 'pDRIInfo->busIdString            = malloc(64);\n        if (!pDRIInfo->busIdString) { DRIDestroyInfoRec(pDRIInfo); info->dri->pDRIInfo = NULL; return FALSE; }'),
+('radeon_dri.c', '    pDRIInfo->ddxDriverMajorVersion      = info->allowColorTiling ? 5 : 4;',
+ '    if (!pDRIInfo->busIdString) { DRIDestroyInfoRec(pDRIInfo); info->dri->pDRIInfo = NULL; return FALSE; }\n    pDRIInfo->ddxDriverMajorVersion      = info->allowColorTiling ? 5 : 4;'),
+('radeon_dri.c', 'ErrorF("Data does not fit in SAREA\\n");',
+ 'ErrorF("Data does not fit in SAREA\\n");\n        DRIDestroyInfoRec(pDRIInfo); info->dri->pDRIInfo = NULL;'),
+('radeon_dri.c', '\tpDRIInfo = NULL;\n\treturn FALSE;',
+ '\tpDRIInfo = NULL;\n        info->dri->pDRIInfo = NULL;\n\treturn FALSE;'),
+('radeon_video.c',
+    '    if(!xf86XvMCScreenInit(pScreen, 1, &xvmcAdaptor))\n\t\txf86DrvMsg(pScrn->scrnIndex, X_ERROR, "[XvMC] Failed to initialize extension.\\n");',
+    '    if(!xf86XvMCScreenInit(pScreen, 1, &xvmcAdaptor)) {\n\t\txf86DrvMsg(pScrn->scrnIndex, X_ERROR, "[XvMC] Failed to initialize extension.\\n");\n        xf86XvMCDestroyAdaptorRec(xvmcAdaptor);\n    }'),
+('theatre.c', 'RTREGMAP RT_RegMap[regRT_MAX_REGS]=', 'static RTREGMAP RT_RegMap[regRT_MAX_REGS]='),
+ ('theatre.c', 'uint32_t RT_RegDef[regRT_MAX_REGS]=', 'static uint32_t RT_RegDef[regRT_MAX_REGS]='),
+ ('theatre.c', '} a;', '};'),
+ ('theatre200.c',
+  'RTREGMAP RT_RegMap[regRT_MAX_REGS]=',
+  'static RTREGMAP RT_RegMap[regRT_MAX_REGS]='),
+ ('theatre200.c',
+  'uint32_t RT_RegDef[regRT_MAX_REGS]=',
+  'static uint32_t RT_RegDef[regRT_MAX_REGS]='),
+ ('theatre200.c', '} a;', '};'),
+ ('theatre200.c',
+  '\tint i;\n\n\tif (micro_path == NULL)',
+  '\tint i;\n    unsigned total_bytes = 0;\n\n\tif (micro_path == NULL)',
+  1),
+ ('theatre200.c',
+  'if (microc_headp->num_seg == 0)',
+  'if (microc_headp->num_seg == 0 || microc_headp->num_seg > 64)',
+  2),
+ ('theatre200.c',
+  'curr_seg = (struct rt200_microc_seg*)malloc(sizeof(struct rt200_microc_seg));',
+  'curr_seg = (struct rt200_microc_seg*)calloc(1, sizeof(struct rt200_microc_seg));',
+  2),
+ ('theatre200.c',
+  '\t\t\tif (curr_seg == NULL)\n'
+  '\t\t\t{\n'
+  '\t\t\t\tERROR_0("Cannot allocate memory\\n");\n'
+  '\t\t\t\tgoto fail_exit;\n'
+  '\t\t\t}',
+  '\t\t\tif (curr_seg == NULL)\n'
+  '\t\t\t{\n'
+  '\t\t\t\tERROR_0("Cannot allocate memory\\n");\n'
+  '\t\t\t\tgoto fail_exit;\n'
+  '\t\t\t}\n'
+  '            if (prev_seg) prev_seg->next = curr_seg;\n'
+  '            else seg_list = curr_seg;\n'
+  '            prev_seg = curr_seg;',
+  2),
+ ('theatre200.c',
+  '\t\t\tif (seg_list)\n'
+  '\t\t\t{\n'
+  '\t\t\t\tprev_seg->next = curr_seg;\n'
+  '\t\t\t\tcurr_seg->next = NULL;\n'
+  '\t\t\t\tprev_seg = curr_seg;\n'
+  '\t\t\t}\n'
+  '\t\t\telse\n'
+  '\t\t\t\tseg_list = prev_seg = curr_seg;',
+  '            /* Already linked for failure cleanup. */',
+  1),
+ ('theatre200.c',
+  '\t\t\tif (seg_list)\n'
+  '\t\t\t{\n'
+  '\t\t\t\tcurr_seg->next = NULL;\n'
+  '\t\t\t\tprev_seg->next = curr_seg;\n'
+  '\t\t\t\tprev_seg = curr_seg;\n'
+  '\t\t\t}\n'
+  '\t\t\telse\n'
+  '\t\t\t\tseg_list = prev_seg = curr_seg;',
+  '            /* Already linked for failure cleanup. */',
+  1),
+ ('theatre200.c',
+  'curr_seg->data = (unsigned char*)malloc(curr_seg->num_bytes);',
+  'if (!curr_seg->num_bytes || curr_seg->num_bytes > 1048576u - total_bytes ||\n'
+  '                (!strcmp(micro_type, "ASCII") && (curr_seg->num_bytes & 3))) goto fail_exit;\n'
+  '            total_bytes += curr_seg->num_bytes;\n'
+  '            curr_seg->data = (unsigned char*)malloc(curr_seg->num_bytes);',
+  2),
+ ('theatre200.c',
+  'ERROR("File type %s unknown\\n", micro_type);',
+  'ERROR("File type %s unknown\\n", micro_type);\n        goto fail_exit;',
+  1),
+ ('theatre200.c',
+  '   if(t->theatre_num<0)return FALSE;\n'
+  '   return t->VIP->fifo_read(t->VIP, ((t->theatre_num & 0x3)<<14) | fifo,1, (uint8_t *) data);',
+  '   *data = 0;\n'
+  '   if(t->theatre_num<0 || ciuki_radeon_faulted()) return FALSE;\n'
+  '   if (!t->VIP->fifo_read || !t->VIP->fifo_read(t->VIP, ((t->theatre_num & 0x3)<<14) | '
+  'fifo,1,data)) {\n'
+  '       FatalError("Theatre VIP FIFO read failed\\n"); return FALSE;\n'
+  '   }\n'
+  '   return TRUE;',
+  1),
+ ('theatre200.c',
+  '   if(t->theatre_num<0)return FALSE;\n'
+  '   return t->VIP->fifo_write(t->VIP,((t->theatre_num & 0x03)<<14) | fifo,count, (uint8_t '
+  '*)buffer);',
+  '   if(t->theatre_num<0 || ciuki_radeon_faulted()) return FALSE;\n'
+  '   if (!t->VIP->fifo_write || !t->VIP->fifo_write(t->VIP,((t->theatre_num & 0x03)<<14) | '
+  'fifo,count,buffer)) {\n'
+  '       FatalError("Theatre VIP FIFO write failed\\n"); return FALSE;\n'
+  '   }\n'
+  '   return TRUE;',
+  1),
+ ('radeon_modes.c',
+  '\tif (sscanf(ppModeName[i], "%dx%d", &width, &height) != 2) continue;',
+  '\tif (xddx_scan_integers(ppModeName[i], "%dx%d", &width, &height) != 2) continue;'),
+ ('legacy_output.c',
+  '\tif (sscanf (s, "%dx%d", &native_mode->PanelXRes, &native_mode->PanelYRes) != 2) {',
+  '\tif (xddx_scan_integers (s, "%dx%d", &native_mode->PanelXRes, &native_mode->PanelYRes) != 2) {'),
+ ('radeon_output.c',
+  '\tif (sscanf(optstr, "%u,%u,%u,%u,%u,%u,%u,%u",',
+  '\tif (xddx_scan_integers(optstr, "%u,%u,%u,%u,%u,%u,%u,%u",'),
+ ('radeon_output.c',
+  'unsigned char* edid = xnfcalloc(128, 1);',
+  'unsigned char* edid = xnfcalloc(128, 1);\n        if (!edid) return;'),
+ ('radeon_output.c',
+  'fd = open (outputEDID, O_RDONLY);',
+  'fd = xddx_file_open(outputEDID, O_RDONLY);'),
+ ('radeon_output.c',
+  '\t\tread(fd, edid, 128);\n\t\tclose(fd);\n\t\tif (edid[1] == 0xff) {',
+  '                long got = xddx_file_read(fd, edid, 128);\n'
+  '                xddx_file_close(fd);\n'
+  '                unsigned sum = 0;\n'
+  '                for (unsigned k = 0; k < 128; k++) sum += edid[k];\n'
+  '                static const unsigned char magic[8] = {0,255,255,255,255,255,255,0};\n'
+  '                if (got == 128 && !(sum & 255) && !memcmp(edid, magic, 8)) {'),
+ ('radeon_output.c',
+  'radeon_output->custom_edid = TRUE;',
+  'radeon_output->custom_edid = radeon_output->custom_mon != NULL;\n'
+  '                    if (!radeon_output->custom_mon) { xfree(edid); return; }'),
+ ('radeon_output.c',
+  '    }\n}\n\n\nstatic RADEONMonitorType\nradeon_ddc_connected',
+  '        if (!radeon_output->custom_edid) xfree(edid);\n'
+  '    }\n'
+  '}\n'
+  '\n'
+  '\n'
+  'static RADEONMonitorType\n'
+  'radeon_ddc_connected'),
+ ('radeon_output.c',
+  'FILE *f = fopen ("/proc/acpi/button/lid/LID/state", "r");',
+  'struct xddx_file *f = xddx_fopen("/proc/acpi/button/lid/LID/state", "r");'),
+ ('radeon_output.c',
+  'while (fgets(lidline, sizeof lidline, f))',
+  'while (xddx_fgets(lidline, sizeof lidline, f))'),
+ ('radeon_output.c',
+  '\t\t    fclose(f);\n\t\t    ErrorF("proc lid open',
+  '\t\t    xddx_fclose(f);\n\t\t    ErrorF("proc lid open'),
+ ('radeon_output.c',
+  '\t\t    fclose(f);\n\t\t    ErrorF("proc lid closed',
+  '\t\t    xddx_fclose(f);\n\t\t    ErrorF("proc lid closed'),
+ ('radeon_output.c', '\tfclose(f);', '\txddx_fclose(f);'),
+ ('theatre.c',
+  '#include "config.h"',
+  '#include "config.h"\n#include <math.h>\n#include <stdio.h>\n#define usleep xddx_usleep'),
+ ('theatre.c',
+  '   if(t->theatre_num<0)return FALSE;\n'
+  '   return t->VIP->read(t->VIP, ((t->theatre_num & 0x3)<<14) | reg,4, (uint8_t *) data);',
+  '   *data = 0;\n'
+  '   if(t->theatre_num<0 || ciuki_radeon_faulted()) return FALSE;\n'
+  '   if (!t->VIP->read(t->VIP, ((t->theatre_num & 0x3)<<14) | reg,4, (uint8_t *)data)) {\n'
+  '       FatalError("Theatre VIP read failed\\n"); return FALSE;\n'
+  '   }\n'
+  '   return TRUE;'),
+ ('theatre.c',
+  '   if(t->theatre_num<0)return FALSE;\n'
+  '   return t->VIP->write(t->VIP,((t->theatre_num & 0x03)<<14) | reg,4, (uint8_t *) &data);',
+  '   if(t->theatre_num<0 || ciuki_radeon_faulted()) return FALSE;\n'
+  '   if (!t->VIP->write(t->VIP,((t->theatre_num & 0x03)<<14) | reg,4, (uint8_t *)&data)) {\n'
+  '       FatalError("Theatre VIP write failed\\n"); return FALSE;\n'
+  '   }\n'
+  '   return TRUE;'),
+ ('theatre200.c',
+  '\n#include "config.h"',
+  '\n#include "config.h"\n#include <math.h>\n#include <stdio.h>\n#define usleep xddx_usleep'),
+ ('theatre200.c',
+  '   if(t->theatre_num<0)return FALSE;\n'
+  '   return t->VIP->read(t->VIP, ((t->theatre_num & 0x3)<<14) | reg,4, (uint8_t *) data);',
+  '   *data = 0;\n'
+  '   if(t->theatre_num<0 || ciuki_radeon_faulted()) return FALSE;\n'
+  '   if (!t->VIP->read(t->VIP, ((t->theatre_num & 0x3)<<14) | reg,4, (uint8_t *)data)) {\n'
+  '       FatalError("Theatre VIP read failed\\n"); return FALSE;\n'
+  '   }\n'
+  '   return TRUE;'),
+ ('theatre200.c',
+  '   if(t->theatre_num<0)return FALSE;\n'
+  '   return t->VIP->write(t->VIP,((t->theatre_num & 0x03)<<14) | reg,4, (uint8_t *) &data);',
+  '   if(t->theatre_num<0 || ciuki_radeon_faulted()) return FALSE;\n'
+  '   if (!t->VIP->write(t->VIP,((t->theatre_num & 0x03)<<14) | reg,4, (uint8_t *)&data)) {\n'
+  '       FatalError("Theatre VIP write failed\\n"); return FALSE;\n'
+  '   }\n'
+  '   return TRUE;'),
+ ('theatre_detect.c',
+  '   t = calloc(1,sizeof(TheatreRec));',
+  '   t = calloc(1,sizeof(TheatreRec));\n   if (!t) return NULL;'),
+ ('theatre_detect.c',
+  '   b->ioctl(b,GB_IOCTL_GET_TYPE,20,s);',
+  '   memset(s, 0, sizeof(s));\n'
+  '   if (!b->ioctl(b,GB_IOCTL_GET_TYPE,20,s)) return NULL;\n'
+  '   s[sizeof(s)-1] = 0;'),
+ ('theatre200.c', '\tFILE* file;', '\tstruct xddx_file *file;'),
+ ('theatre200.c', '#include "theatre200.h"', '#include "theatre200.h"\n#define fopen xddx_fopen'),
+ ('theatre200.c', '#define fopen xddx_fopen', '#define fopen xddx_fopen\n#define fread xddx_fread'),
+ ('theatre200.c', '#define fread xddx_fread', '#define fread xddx_fread\n#define fgets xddx_fgets'),
+ ('theatre200.c',
+  '#define fgets xddx_fgets',
+  '#define fgets xddx_fgets\n#define fclose xddx_fclose'),
+ ('theatre200.c',
+  '#define fclose xddx_fclose',
+  '#define fclose xddx_fclose\n#define strtoul xddx_strtoul'),
+ ('theatre200.c',
+  'while((!(data & VIP_INT_CNTL__FB_INT0)) /*&& (i++ < 10000)*/)\n'
+  '\t\tRT_regr(VIP_INT_CNTL, &data);',
+  'while (!(data & VIP_INT_CNTL__FB_INT0) && i++ < 10000 && !ciuki_radeon_faulted())\n'
+  '        RT_regr(VIP_INT_CNTL, &data);\n'
+  '    if (!(data & VIP_INT_CNTL__FB_INT0) || ciuki_radeon_faulted()) {\n'
+  '        FatalError("Theatre DSP timeout\\n"); return 0;\n'
+  '    }'),
+ ('radeon_atombios.c',
+  '    AtomBiosResult ret = ATOM_FAILED;',
+  '    if (id == ATOMBIOS_EXEC && ciuki_radeon_faulted()) return ATOM_FAILED;\n'
+  '    AtomBiosResult ret = ATOM_FAILED;'),
+ ('atombios_crtc.c',
+  '\tatombios_crtc_set_dcpll(crtc);',
+  '\tatombios_crtc_set_dcpll(crtc);\n    if (ciuki_radeon_faulted()) return;'),
+ ('atombios_crtc.c',
+  '    atombios_crtc_set_pll(crtc, adjusted_mode);',
+  '    atombios_crtc_set_pll(crtc, adjusted_mode);\n    if (ciuki_radeon_faulted()) return;'),
+ ('atombios_output.c',
+  '    atombios_set_output_crtc_source(output);',
+  '    atombios_set_output_crtc_source(output);\n    if (ciuki_radeon_faulted()) return;'),
+ ('atombios_output.c',
+  '\tatombios_output_digital_setup(output, PANEL_ENCODER_ACTION_ENABLE);',
+  '\tatombios_output_digital_setup(output, PANEL_ENCODER_ACTION_ENABLE);\n'
+  '        if (ciuki_radeon_faulted()) return;'),
+ ('legacy_crtc.c',
+  '#include "radeon.h"',
+  '#include "radeon.h"\nextern int ciuki_radeon_wait_pll(ScrnInfoPtr, unsigned, uint32_t);'),
+ ('legacy_crtc.c', 'static void\nRADEONPLLWriteUpdate', 'static Bool\nRADEONPLLWriteUpdate'),
+ ('legacy_crtc.c', 'static void\nRADEONPLL2WriteUpdate', 'static Bool\nRADEONPLL2WriteUpdate'),
+ ('legacy_crtc.c',
+  '    while (INPLL(pScrn, RADEON_PPLL_REF_DIV) & RADEON_PPLL_ATOMIC_UPDATE_R);',
+  '    if (!ciuki_radeon_wait_pll(pScrn, RADEON_PPLL_REF_DIV, RADEON_PPLL_ATOMIC_UPDATE_R)) return '
+  'FALSE;'),
+ ('legacy_crtc.c',
+  '    while (INPLL(pScrn, RADEON_P2PLL_REF_DIV) & RADEON_P2PLL_ATOMIC_UPDATE_R);',
+  '    if (!ciuki_radeon_wait_pll(pScrn, RADEON_P2PLL_REF_DIV, RADEON_P2PLL_ATOMIC_UPDATE_R)) '
+  'return FALSE;'),
+ ('legacy_crtc.c',
+  '    ~(RADEON_PPLL_ATOMIC_UPDATE_W));\n}',
+  '    ~(RADEON_PPLL_ATOMIC_UPDATE_W));\n    return TRUE;\n}'),
+ ('legacy_crtc.c',
+  '    ~(RADEON_P2PLL_ATOMIC_UPDATE_W));\n}',
+  '    ~(RADEON_P2PLL_ATOMIC_UPDATE_W));\n    return TRUE;\n}'),
+ ('legacy_crtc.c',
+  '    RADEONPLLWriteUpdate(pScrn);',
+  '    if (!RADEONPLLWriteUpdate(pScrn)) return;'),
+ ('legacy_crtc.c',
+  '    RADEONPLL2WriteUpdate(pScrn);',
+  '    if (!RADEONPLL2WriteUpdate(pScrn)) return;'),
+ ('radeon_accel.c',
+  'void RADEONCopySwap(uint8_t *dst, uint8_t *src, unsigned int size, int swap)\n',
+  '#endif /* XF86DRI: CPU byte-swap helper is also used by UMS Xv */\n'
+  '\n'
+  'void RADEONCopySwap(uint8_t *dst, uint8_t *src, unsigned int size, int swap)\n'),
+ ('radeon_accel.c',
+  '/* Copies a single pass worth of data for a hostdata blit set up by\n',
+  '#ifdef XF86DRI\n/* Copies a single pass worth of data for a hostdata blit set up by\n'),
+ ('radeon_textured_video.c',
+  '    if (info->DMAForXv) {\n',
+  '#ifdef XF86DRI\n    if (info->DMAForXv) {\n'),
+ ('radeon_textured_video.c',
+  '    } else {\n\tif (srcPitch == dstPitch)\n',
+  '    } else\n#endif\n    {\n\tif (srcPitch == dstPitch)\n'),
+ ('radeon_textured_video.c',
+  '#include "radeon_textured_videofuncs.c"\n\n#undef ACCEL_MMIO',
+  'extern uint32_t radeonGetPixmapOffset(PixmapPtr);\n'
+  '#include "radeon_textured_videofuncs.c"\n'
+  '\n'
+  '#undef ACCEL_MMIO'),
+ ('radeon_driver.c', '    if (info->cp) {\n', '#ifdef XF86DRI\n    if (info->cp) {\n'),
+ ('radeon_driver.c',
+  '    if (info->accel_state) {\n',
+  '#endif /* XF86DRI */\n    if (info->accel_state) {\n'),
+ ('radeon_driver.c',
+  '    if (!info->directRenderingEnabled) {\n',
+  '#ifdef XF86DRI\n    if (!info->directRenderingEnabled)\n#endif\n    {\n'),
+ ('radeon_accel.c',
+  'static int RADEONDRMGetNumPipes(ScrnInfoPtr pScrn, int *num_pipes)\n',
+  '#ifdef XF86DRI\nstatic int RADEONDRMGetNumPipes(ScrnInfoPtr pScrn, int *num_pipes)\n'),
+ ('radeon_accel.c',
+  '/* Initialize the acceleration hardware */\n',
+  '#endif /* XF86DRI: RADEONDRMGetNumPipes */\n\n/* Initialize the acceleration hardware */\n'),
+ ('radeon_accel.c',
+  '        return (info->cp->indirectBuffer->total - info->cp->indirectBuffer->used) / '
+  '(int)sizeof(uint32_t);',
+  '#ifdef XF86DRI\n'
+  '        return (info->cp->indirectBuffer->total - info->cp->indirectBuffer->used) / '
+  '(int)sizeof(uint32_t);\n'
+  '#else\n'
+  '        return 0; /* no X DRI command buffer */\n'
+  '#endif'),
+ ('radeon_crtc.c',
+  '    if (((info->ChipFamily >= CHIP_FAMILY_R600) && !info->directRenderingEnabled) ||\n',
+  '#ifdef XF86DRI\n'
+  '    if (((info->ChipFamily >= CHIP_FAMILY_R600) && !info->directRenderingEnabled) ||\n'
+  '#else\n'
+  '    if ((info->ChipFamily >= CHIP_FAMILY_R600) ||\n'
+  '#endif\n'),
+ ('radeon_pm.c',
+  '    if (info->cardType == CARD_PCIE)\n\tRADEONSetPCIELanes(pScrn, info->pm.mode[i].pcie_lanes);',
+  '#ifdef XF86DRI\n'
+  '    if (info->cardType == CARD_PCIE)\n'
+  '\tRADEONSetPCIELanes(pScrn, info->pm.mode[i].pcie_lanes);\n'
+  '#endif'),
+ ('radeon_atombios.c',
+  'uint8_t *temp = &Record->sucI2cId;',
+  'uint8_t *temp = (uint8_t *)&Record->sucI2cId;')]
+
+PATCHES.extend([('radeon_output.c',
+  'char *EDIDlist = (char *)xf86GetOptValString(info->Options, OPTION_CUSTOM_EDID);',
+  'const char *edid_option = xf86GetOptValString(info->Options, OPTION_CUSTOM_EDID);\n'
+  '    char *EDIDlist = edid_option ? xstrdup(edid_option) : NULL;'),
+ ('radeon_output.c',
+  '        if (!edid) return;',
+  '        if (!edid) { xfree(EDIDlist); return; }'),
+ ('radeon_output.c',
+  'if (!radeon_output->custom_mon) { xfree(edid); return; }',
+  'if (!radeon_output->custom_mon) { xfree(edid); xfree(EDIDlist); return; }'),
+ ('radeon_output.c',
+  '        if (!radeon_output->custom_edid) xfree(edid);',
+  '        if (!radeon_output->custom_edid) xfree(edid);\n        xfree(EDIDlist);')])
+
+PATCHES.extend([('radeon_bios.c',
+  'mon = xf86InterpretEDID(output->scrn->scrnIndex, edid);',
+  'mon = xddx_edid_copy(output->scrn->scrnIndex, edid, sizeof(edid));'),
+ ('radeon_atombios.c',
+  'mon = xf86InterpretEDID(output->scrn->scrnIndex, edid);',
+  'mon = xddx_edid_copy(output->scrn->scrnIndex, edid, ATOM_EDID_RAW_DATASIZE);'),
+ ('radeon_output.c',
+  '\tMonInfo = xnfcalloc(sizeof(xf86Monitor), 1);\n\t*MonInfo = *radeon_output->custom_mon;',
+  '\tMonInfo = xddx_edid_clone(radeon_output->custom_mon);\n        if (!MonInfo) return MT_NONE;'),
+ ('radeon_output.c',
+  '    radeon_output->custom_edid = FALSE;\n    radeon_output->custom_mon = NULL;',
+  '    if (radeon_output->custom_mon) {\n'
+  '        xfree(radeon_output->custom_mon->rawData); xfree(radeon_output->custom_mon);\n'
+  '    }\n'
+  '    radeon_output->custom_edid = FALSE;\n'
+  '    radeon_output->custom_mon = NULL;'),
+ ('radeon_output.c',
+  '    if (output->driver_private)\n        free(output->driver_private);',
+  '    if (output->driver_private) {\n'
+  '        RADEONOutputPrivatePtr private = output->driver_private;\n'
+  '        if (private->custom_mon) { xfree(private->custom_mon->rawData); '
+  'xfree(private->custom_mon); }\n'
+  '        xfree(private);\n'
+  '    }')])
+
+PATCHES.extend([('radeon_output.c',
+  '\tif (MonType != MT_NONE) {\n'
+  '\t    if (!xf86ReturnOptValBool(info->Options, OPTION_IGNORE_EDID, FALSE))\n'
+  '\t\txf86OutputSetEDID(output, MonInfo);\n'
+  '\t} else\n'
+  '\t    free(MonInfo);',
+  '        if (MonType != MT_NONE && !xf86ReturnOptValBool(info->Options, OPTION_IGNORE_EDID, '
+  'FALSE))\n'
+  '            xf86OutputSetEDID(output, MonInfo);\n'
+  '        else { xfree(MonInfo->rawData); xfree(MonInfo); }'),
+ ('radeon_atombios.c',
+  '\t\toffset += ((ATOM_FAKE_EDID_PATCH_RECORD*)record)->ucFakeEDIDLength\n'
+  '\t\t    - sizeof(UCHAR);',
+  '                if (((ATOM_FAKE_EDID_PATCH_RECORD*)record)->ucFakeEDIDLength < 128) return '
+  'NULL;\n'
+  '\t\toffset += ((ATOM_FAKE_EDID_PATCH_RECORD*)record)->ucFakeEDIDLength\n'
+  '\t\t    - sizeof(UCHAR);'),
+ ('radeon_modes.c',
+  '\t\t\toutput->MonInfo = xf86InterpretEDID(pScrn->scrnIndex,\n'
+  '\t\t\t\t\t\t\t    atomBiosArg.EDIDBlock);',
+  '                        xf86MonPtr panel = xf86InterpretEDID(pScrn->scrnIndex, '
+  'atomBiosArg.EDIDBlock);\n'
+  '                        if (panel) xf86OutputSetEDID(output, panel);\n'
+  '                        else xfree(atomBiosArg.EDIDBlock);')])
+
+
+# Upstream exits its X server process on an unknown ATOM version. In the
+# kernel, latch failure and return immediately; never continue after exit.
+for _file, _function, _return, _expected in (
+    ('atombios_crtc.c', 'atombios_crtc_set_dcpll', 'return;', 2),
+    ('atombios_crtc.c', 'atombios_crtc_set_pll', 'return;', 2),
+    ('atombios_output.c', 'atombios_output_digital_setup', 'return ATOM_FAILED;', 2),
+    ('atombios_output.c', 'atombios_set_output_crtc_source', 'return;', 1),
+):
+    _text = (SRC / _file).read_text()
+    _start = _text.index('\n' + _function + '(')
+    _end = _text.index('\n}\n', _start) + 3
+    _fragment = _text[_start:_end]
+    assert _fragment.count('exit(-1);') == _expected
+    PATCHES.append((_file, _fragment, _fragment.replace('exit(-1);',
+                   'FatalError("Unsupported ATOM command table\\n"); ' + _return)))
+
+
+THEATRE_EXPORTS = ('InitTheatre', 'RT_SetTint', 'RT_SetSaturation', 'RT_SetBrightness', 'RT_SetSharpness', 'RT_SetContrast', 'RT_SetInterlace', 'RT_SetStandard', 'RT_SetOutputVideoSize', 'RT_SetConnector', 'ResetTheatreRegsForNoTVout', 'ResetTheatreRegsForTVout', 'DumpRageTheatreRegs', 'DumpRageTheatreRegsByName', 'ShutdownTheatre')
+
+def render():
+    views = {}
+    for name in sorted({p[0] for p in PATCHES}):
+        text = (SRC / name).read_text()
+        for patch in PATCHES:
+            file, old, new = patch[:3]
+            count = patch[3] if len(patch) == 4 else 1
+            if file != name:
+                continue
+            if text.count(old) != count:
+                raise ValueError(f'{file}: anchor must occur once: {old!r}')
+            text = text.replace(old, new)
+        prefix = ''
+        if name in ('theatre.c', 'theatre200.c'):
+            family = '100' if name == 'theatre.c' else '200'
+            for symbol in THEATRE_EXPORTS:
+                prefix += '#define ' + symbol + ' xddx_rt' + family + '_' + symbol + '\n'
+        views[name] = '/* GENERATED by ciuki/generate.py; see ../../PATCHES.md. */\n' + prefix + text
+    return views
+
+
+def verify():
+    record = json.loads((ROOT / 'UPSTREAM.json').read_text())
+    actual = {str(p.relative_to(ROOT)) for p in (ROOT / 'upstream').rglob('*') if p.is_file()}
+    if actual != set(record['files']):
+        raise ValueError('release inventory differs')
+    expected = {record['archive']: record['archive_sha256'], **record['files']}
+    lines = dict(reversed(line.split('  ', 1)) for line in (ROOT / 'SHA256SUMS').read_text().splitlines())
+    if lines != expected:
+        raise ValueError('SHA256SUMS differs from UPSTREAM.json')
+    for name, digest in expected.items():
+        if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f'hash mismatch: {name}')
+
+
+def main():
+    if sys.argv[1:] not in ([], ['--check']):
+        raise SystemExit('usage: generate.py [--check]')
+    verify()
+    for name, text in render().items():
+        out = ROOT / 'ciuki/gen' / name
+        if '--check' in sys.argv:
+            if not out.exists() or out.read_text() != text:
+                raise SystemExit(f'stale view: {out}')
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text)
+
+
+if __name__ == '__main__':
+    main()

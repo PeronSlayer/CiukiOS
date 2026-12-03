@@ -73,6 +73,9 @@ struct storage_volume {
     _Alignas(8) uint64_t format_total;
     uint32_t format_error;
     bool write_requested; /* explicit activation authorizes deferred fixed-volume repair */
+    /* fx-dosclose round 2: write faults/lost sectors of this volume's device
+     * already logged by the storage writer (cache_fault_state counters). */
+    uint32_t faults_logged, lost_logged;
     uint32_t write_generation; /* medium on which that authorization was granted */
     bool optical; /* f9-01: Setup C: over the boot CD's image view; disk = ATA slot */
     uint32_t read_sequence, write_sequence;
@@ -174,6 +177,11 @@ struct storage {
     uint32_t sequence, writer_ticks;
     uint32_t hold_reported[26]; /* fx-23: hold start (+1) already named by storage_hold_watch */
     int writer_error;
+    /* fx-quiesce: the last "[storage] writeback drained" record (its serial
+     * ticket, time and count); final once Shut Down published its own. */
+    uint64_t drained_ticket;
+    uint32_t drained_ms, drained_seq;
+    bool drained_final;
     /* f9-01 Setup mode (cd-setup-plan.md 3.2/3.3): every ATA volume stays
      * read-only; C: is the boot CD's image view, D: its ISO 9660 tree. */
     bool setup_mode;
@@ -251,6 +259,16 @@ int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
 int storage_removable_media_changed(struct storage *, struct blkdev *,
                                     bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* Namespace held: reserve all device volumes and refuse live handles/cwd
+ * before any flush or detach. Reservation lasts through vfs_unlock. */
+int storage_preflight_removable_locked(struct storage *, struct blkdev *);
+/* Multi-device orderly removal: reserve the union first, preflight every
+ * device, prepare every device, then commit every device. Retain the full
+ * reservations through commit; preparation never withdraws a mount and
+ * commit performs no fallible checks or FAT I/O (other filesystem
+ * destructors retain their void cleanup semantics). Kernel-internal API. */
+int storage_prepare_removable_locked(struct storage *, struct blkdev *);
+void storage_commit_removable_locked(struct storage *, struct blkdev *);
 /* fx-usbstick round 3: FastFAT FatVerifyVolume for a removable device whose
  * medium reported a UNIT ATTENTION while its I/O is fenced (the driver
  * refuses READ/WRITE until it decides). probe reads the device directly

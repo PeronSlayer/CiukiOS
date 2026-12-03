@@ -736,11 +736,13 @@ static void cycles(void)
 #include "f624.inc"
 #include "winsock_suite.inc"
 #include "poll_concurrency.inc"
+#include "pollherd.inc"
 #include "ppp.inc"
 #include "netlog.inc"
 #include "sntp.inc"
 int main(int argc,char **argv)
 {
+    CHECK(!lwip_buffers_reserve());
     setvbuf(stdout,NULL,_IOLBF,0);
     client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
     security_fixture_identity(&client,1000,1,true,0);arch_tests();
@@ -774,6 +776,9 @@ int main(int argc,char **argv)
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"--fx-pollherd")) {
+        pollherd_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--fx-sntp")) {
         sntp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
@@ -791,7 +796,7 @@ int main(int argc,char **argv)
         CHECK(!net_stack_attach(0,client_mac,true));retry_acquisition();netctl_tests();cu_host_shutdown();return 0;
     }
     concurrent_poll_tests();
-    raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();tcp_tests();lifecycle_tests();
+    raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();pollherd_socket_tests();tcp_tests();lifecycle_tests();
     preparation_races();queue_races();nonblocking_timeouts();connect_error_race();shutdown_close_tests();
     cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);
     extern unsigned cu_arch_bytes(void),cu_socket_bytes(void),cu_socket_object_bytes(void),cu_request_bytes(void);

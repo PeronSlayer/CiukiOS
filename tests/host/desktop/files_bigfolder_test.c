@@ -125,7 +125,7 @@ static int v_write(void *ctx, int fd, const void *b, unsigned n)
 static int v_sync(void *ctx, int fd) { COUNT(syncs, 1); (void)ctx; (void)fd; return 0; }   /* the host disk is not the subject */
 static int v_close(void *ctx, int fd) { return fm_native_vfs()->close(ctx, fd); }
 static const struct fm_vfs vfs = {NULL, v_list, v_stat, v_mkdir, v_rename, v_unlink, v_rmdir, v_open, v_read, v_write, v_sync, v_close,
-                                  NULL, NULL, NULL, NULL};
+                                  NULL, NULL, NULL, NULL, NULL};
 static double io_t23_us(const struct io_count *c)
 {
     /* Every path operation is one lookup; a rename and a committed write are

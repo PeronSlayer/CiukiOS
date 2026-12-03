@@ -8,6 +8,7 @@ struct packet_fake {
     unsigned phase_bytes, remaining, pos, packet_words, packet_length, packets, polls;
     unsigned phases[40], phase_index, phase_count;
     unsigned packet_unit, attentions;
+    bool sense_in_error; /* fx-ataerr: Error bits 7:4 carry the sense key (ATAPI CHECK CONDITION) */
     bool no_medium, zero_status, bad_iso, needs_start;
     bool eject_refused; /* fx-ejectui: START STOP UNIT LoEj answers MEDIUM REMOVAL PREVENTED */
     FILE *image;
@@ -45,6 +46,13 @@ struct packet_fake {
     bool use_packet_id, set_features_abort, set_features_keep_mode;
     uint16_t packet_id[256];
     unsigned dma_starts, dma_transfers, data_words, set_features, phase_busy_ms, cdb_complete_at_start;
+    /* fx-ataerr round 2: the next hang_packets packets (not REQUEST SENSE)
+     * keep BSY with no INTRQ until a reset of the channel; REQUEST SENSE
+     * reports sense_info in its information field (VALID) when set. */
+    unsigned hang_packets, hang_resets; bool hanging, sense_info_valid; uint32_t sense_info;
+    /* ... and a DMA READ(10) that moves dma_check_after bytes, then ends in
+     * CHECK CONDITION (one INTRQ, master idle, ERR in Status). */
+    uint32_t dma_check_after;
 };
 static void packet_be32_put(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint8_t packet_data_byte(unsigned offset) { return (uint8_t)(offset*13+offset/2048); }
@@ -65,6 +73,7 @@ static uint8_t packet_in8(void *ctx, uint16_t port)
     if (port==f->disk.channel.control || r==7) {
         f->polls++;
         if (r==7) f->disk.pending=false; /* Status read acknowledges INTRQ */
+        if (f->hanging) { if (f->disk.resets==f->hang_resets) return 0x80; f->hanging=false; }
         if (f->busy_until && g_ticks<f->busy_until) return 0x80;
         return f->timeout && f->command ? 0x80 : f->status;
     }
@@ -72,6 +81,7 @@ static uint8_t packet_in8(void *ctx, uint16_t port)
     if (r==4) return (uint8_t)(f->zero_count ? 0 : f->over_count ? 4000 : f->phase_bytes);
     if (r==5) return (uint8_t)((f->over_count ? 4000 : f->phase_bytes)>>8);
     if (r==1 && f->command==0xef && f->set_features_abort) return 0x04;
+    if (r==1 && f->sense_in_error && (f->status & 1)) return (uint8_t)(f->sense_key << 4);
     return r==1 ? 0x20 : 0;
 }
 static void packet_out8(void *ctx, uint16_t port, uint8_t value)
@@ -157,6 +167,9 @@ static void packet_out16(void *ctx, uint16_t port, uint16_t value)
 static void packet_cdb(struct packet_fake *f)
 {
     f->packets++; f->phase_index=0; f->pos=0;
+    if (f->hang_packets && f->cdb[0]!=3) {
+        f->hang_packets--; f->hanging=true; f->hang_resets=f->disk.resets; f->status=0x80; return;
+    }
     /* Media access per MMC (independent of the driver's deadline table). */
     if (f->spinup_ms && (f->cdb[0]==0x28 || f->cdb[0]==0xbe || f->cdb[0]==0x43 || f->cdb[0]==0x25 ||
                          f->cdb[0]==0x42 || f->cdb[0]==0x47 || f->cdb[0]==0x4b)) {
@@ -186,6 +199,7 @@ static void packet_cdb(struct packet_fake *f)
     }
     if (f->cdb[0]==3) {
         memset(f->bytes,0,18); f->bytes[0]=0x70; f->bytes[2]=f->sense_key; f->bytes[7]=10; f->bytes[12]=f->asc; f->bytes[13]=f->ascq;
+        if (f->sense_info_valid) { f->bytes[0]=0xf0; packet_be32_put(f->bytes+3,f->sense_info); }
         f->phases[0]=18; f->phase_count=1;
     } else if (f->responses) {
         memset(f->bytes,0,sizeof(f->bytes)); f->phase_count=0;
@@ -340,11 +354,19 @@ static void test_packets(void)
         packet_fresh(&f,12); f.phases[0]=2; f.phase_count=1;
         f.bad_direction=fault==0; f.zero_count=fault==1; f.over_count=fault==2; f.timeout=fault==3;
         if (fault==4) { f.phases[0]=3; f.phases[1]=2; f.phase_count=2; }
+        /* fx-ataerr round 2: an HSM violation or timeout of a packet command
+         * goes through libata EH (freeze, reset, IDENTIFY PACKET, UNIT
+         * ATTENTION cleared), not the channel quarantine; a passthrough
+         * packet is not retried. This drive keeps failing every command, so
+         * its revalidation fails ATA_EH_DEV_TRIES times and only the packet
+         * unit is disabled (ata_dev_disable): the disk and the channel stay. */
         struct ata_device *d=&f.disk.channel.devices[1]; uint64_t start=g_ticks;
         CHECK(atapi_packet(d,p,sizeof(p),data,16,&done)==-FS_EIO);
-        CHECK(f.disk.channel.stopped && d->block.quarantined && f.disk.channel.devices[0].block.quarantined);
-        CHECK(g_ticks-start<=ATAPI_COMMAND_MS);
+        CHECK(!f.disk.channel.stopped && d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);
+        CHECK(d->eh.disabled && d->eh.resets==0 && f.disk.channel.eh_resets>=ATA_EH_DEV_TRIES);
+        CHECK(g_ticks-start<=ATAPI_COMMAND_MS+3u*(ATA_EH_PRERESET_TIMEOUT_MS+ATA_EH_RESET_COOL_DOWN_MS+30000u));
         unsigned issued=f.packets; CHECK(atapi_packet(d,p,sizeof(p),data,16,&done)==-FS_EQUARANTINED && f.packets==issued);
+        uint8_t peer[512]; CHECK(!f.disk.channel.devices[0].block.read(&f.disk.channel.devices[0].block,0,1,peer));
     }
     for (unsigned sense=0;sense<3;sense++) {
         packet_fresh(&f,12); f.check=true; f.sense_key=sense==2 ? 6 : 2; f.asc=sense==0 ? 0x3a : 4;
@@ -411,21 +433,33 @@ static void test_packet_spinup(void)
     CHECK(g_ticks-start>=5000 && g_ticks-start<ATAPI_MEDIUM_MS);
     CHECK(!f.disk.channel.stopped && !d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);
     CHECK(d->block.media_generation==gen && d->media==ATAPI_READY && d->max_packet_ms>=5000);
-    /* TEST UNIT READY stays bounded at two seconds: a drive that keeps BSY
-     * for it is a transport fault, exactly as before. */
+    /* TEST UNIT READY stays bounded at two seconds; a drive that keeps BSY
+     * for it now goes through libata EH (fx-ataerr round 2): the reset and
+     * revalidation fail on every try, the packet unit alone is disabled. */
     packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
     CHECK(!atapi_ready(d));
     f.timeout=true; start=g_ticks;
     uint8_t tur[12]={0};
+    unsigned tur_resets=f.disk.resets;
     CHECK(atapi_packet(d,tur,sizeof(tur),0,0,&done)==-FS_EIO);
-    CHECK(g_ticks-start<=ATAPI_COMMAND_MS+1 && f.disk.channel.stopped && d->block.quarantined);
-    /* A READ(10) whose drive never leaves BSY still fails, after the
-     * medium deadline, and quarantines the channel. */
+    CHECK(f.disk.resets>tur_resets && !f.disk.channel.stopped && d->block.quarantined && d->eh.disabled);
+    CHECK(!f.disk.channel.devices[0].block.quarantined);
+    /* A READ(10) whose drive never leaves BSY fails after the medium
+     * deadline and EH; the channel and the disk stay in service. */
     packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
     CHECK(!atapi_ready(d));
     f.timeout=true; start=g_ticks;
     CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO);
-    CHECK(g_ticks-start>ATAPI_COMMAND_MS && g_ticks-start<=ATAPI_MEDIUM_MS+1 && f.disk.channel.stopped);
+    CHECK(g_ticks-start>ATAPI_COMMAND_MS && !f.disk.channel.stopped && d->block.quarantined && d->eh.disabled);
+    CHECK(!f.disk.channel.devices[0].block.read(&f.disk.channel.devices[0].block,0,1,data));
+    /* A stopped channel: the READ(10) times out and the reset never
+     * succeeds (the disk keeps BSY): libata gives up, CiukiOS contains the
+     * channel. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d));
+    f.timeout=true; f.disk.bsy_resets=UINT32_MAX;
+    CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO && f.disk.channel.stopped);
+    f.disk.bsy_resets=0;
     /* Power-off fence of that stopped channel: with its fixed-disk peer it
      * refuses (the disk's data may not be durable) and names the channel;
      * with only the packet device it is contained. */
@@ -436,8 +470,9 @@ static void test_packet_spinup(void)
     packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
     CHECK(!atapi_ready(d));
     f.disk.channel.devices[0].present=false;   /* the CD-ROM alone on its channel */
-    f.timeout=true;
+    f.timeout=true; f.disk.bsy_resets=UINT32_MAX;
     CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO && f.disk.channel.stopped);
+    f.disk.bsy_resets=0;
     CHECK(!ata_channel_idle(&f.disk.channel));   /* never a release proof */
     CHECK(!ata_channel_power_fence(&f.disk.channel));
     CHECK(f.disk.channel.quiescing && (f.disk.control & ATA_NIEN));
@@ -638,13 +673,33 @@ static void test_packet_cache_fills(void)
         packet_fill.cache=&c; packet_fill.mode=mode; packet_fill.count=count;
         f.read_phase_bytes=count==32 ? 32766 : 2048;
         if (mode) f.phase_complete=packet_fill_phase;
-        if (mode==1) { f.fail_after_phase=1; f.sense_key=3; f.asc=0x11; }
+        /* fx-ataerr round 2: the drive names the failing block (VALID,
+         * information field): block 22, the first one the second DRQ phase
+         * would have completed. */
+        if (mode==1) { f.fail_after_phase=1; f.sense_key=3; f.asc=0x11; f.sense_info_valid=true; f.sense_info=7+15; }
         uint32_t gen=d->block.media_generation, epoch=c.device_epoch;
         unsigned issued=f.packets; uint64_t blocks=d->read_blocks;
         uint8_t demand[2048+2]; memset(demand,0xa5,sizeof(demand));
-        CHECK(cache_read_ahead(&c,&d->block,7,count,demand+1)==(mode ? -FS_EIO : 0));
+        /* fx-ataerr round 2: the run is a failfast read-ahead; after its
+         * MEDIUM ERROR (mode 1) the blocks before the failing one complete
+         * (sr_done) and are cached, so the demanded block is a hit and the
+         * call succeeds; a medium change or an invalidation (modes 2-5)
+         * still fails it without another read. */
+        CHECK(cache_read_ahead(&c,&d->block,7,count,demand+1)==(mode>=2 ? -FS_EIO : 0));
         CHECK(demand[0]==0xa5 && demand[2049]==0xa5);
-        if (!mode) {
+        if (mode==1) {
+            CHECK(packet_fill.callbacks==1 && packet_fill.captured==count && !c.fills);
+            CHECK(f.packets==issued+2 && f.phase_errors==1 && f.failed_at==32766 && d->read_blocks==blocks+15);
+            for (unsigned i=0;i<2048;i++) if (demand[i+1]!=packet_data_byte(i)) { CHECK(!"demand after read-ahead"); break; }
+            uint8_t sector[2048];
+            for (unsigned block=0;block<15;block++) {
+                CHECK(!cache_peek(&c,&d->block,7+block,sector));
+                for (unsigned i=0;i<2048;i++) if (sector[i]!=packet_data_byte(block*2048+i)) { CHECK(!"partial run data"); break; }
+            }
+            /* The 64-block fixture disc: block 22 lies in the last 75 blocks,
+             * sr's run-out rule makes it the capacity. */
+            CHECK(d->block.capacity==22 && cache_peek(&c,&d->block,22,sector)!=0);
+        } else if (!mode) {
             CHECK(f.host_limit==0xfffe && f.cdb[8]==32 && f.phase_count==3);
             CHECK(f.packets==issued+1 && d->read_blocks==blocks+32);
             for (unsigned i=0;i<2048;i++) CHECK(demand[i+1]==packet_data_byte(i));
@@ -1019,8 +1074,9 @@ static void test_cd_audio(void)
         CHECK(atapi_cd_read_audio(d,gen,1000,1,audio)==-FS_EIO && f.packets==issued+2 && !d->toc.valid);
         CHECK(d->block.media_generation!=gen && !d->block.quarantined);
         f.read_cd_fail=false; CHECK(!atapi_ready(d)); gen=d->block.media_generation;
-        f.timeout=true;
-        CHECK(atapi_cd_read_audio(d,gen,1000,1,audio)<0 && d->block.quarantined && f.disk.channel.stopped);
+        f.timeout=true;   /* fx-ataerr round 2: EH; the drive hangs every command: the unit alone is disabled */
+        CHECK(atapi_cd_read_audio(d,gen,1000,1,audio)<0 && d->block.quarantined && !f.disk.channel.stopped);
+        CHECK(!f.disk.channel.devices[0].block.quarantined);
     }
     puts("PASS CD audio packets: TOC cache/types, page 2Ah bits, READ CD CDB/stream (27 sectors), refusals before any packet, PLAY AUDIO MSF/PAUSE/SUB-CHANNEL, injected sense, capability refusals, audio-only readiness without a mount");
 }

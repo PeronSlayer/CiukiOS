@@ -265,6 +265,8 @@ MAP = {
                                   'tests/host/ndis/r31_control_device.inc::r31_ioctl(k,8,buffered,in,2,out,2,&io)==-EBADF'),
         'CIUKI_SYS_ISA_DEVICE': ('any live process: copied inventory/Resources reads; live administrator or SYSTEM: forced/automatic boot settings',
                                'tests/host/ndis/isa_syscall_test.c::main'),
+        # fx-cardbus: the PC Card sockets; Stop as USB safe removal (lead decision, round 2 item 4).
+        'CIUKI_SYS_PCCARD': ('QUERY any live process; STOP the interactive session or SYSTEM (as USB safe removal)', 'tests/host/pcmcia/syscall_test.c::STOP for the interactive session or SYSTEM'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),
@@ -363,6 +365,8 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
         # fx-hangdiag2: the hang detectors' switches read at boot by system_settings.c.
         'CIUKI_SYSTEM_SETTING_WATCHDOG': (ADMIN + '; watchdog.cfg read by system_settings.c (fx-hangdiag2)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG'),
+        # fx-cardbus round 2: the PC Card Global Settings read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_PCCARD': (ADMIN + '; pccard.cfg read by system_settings.c (fx-cardbus)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_PCCARD'),
     },
 }
 
@@ -459,6 +463,8 @@ MAP['devctl'] = {
     'MIXER_ENUM_ENDPOINT': (ANY + ' (mixer fd, admitted ports only)', AUD + '::audio_endpoint_control'),
     'MIXER_GET_DEFAULTS': (ANY + ' (mixer fd, session preferences)', AUD + '::audio_defaults_control'),
     'MIXER_GET_MIDI_MAP': (ANY + ' (mixer fd, session MIDI scheme)', AUD + '::MIXER_GET_MIDI_MAP'),
+    'MIXER_MIDI_INPUT': (OWN + ' (mixer fd; independent exclusive RX owner, bounded copied bytes)',
+                          'tests/host/audio/audiomore_test.c::midi_input_control(&rx,&rx)==-EACCES'),
     'MIXER_SET_MIDI_MAP': ('designated desktop or SYSTEM with the control fd; session MIDI scheme (fx-midicustom)', AUD + '::MIXER_SET_MIDI_MAP'),
     'MIXER_SET_DEFAULTS': ('designated desktop or SYSTEM, transient session preferences', AUD + '::MIXER_SET_DEFAULTS'),
     # fx-midisf: one system synth renderer; clients only reach it through their own MIDI streams/VMs.
@@ -476,6 +482,8 @@ MAP['devctl'] = {
     'NET_GET_COUNTERS': (ANY + ' (net fd, copied interface counters)', 'tests/host/net/net_test.c::NET_GET_COUNTERS'),
     'NET_PROVIDER_CONTROL': ('own logon session (network identity of the caller; other sessions ENOENT)',
                              'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
+    'NET_LOGON_CONTROL': ('sealed SYSTEM ACCOUNT prepares/cancels; SYSTEM LOGON binds authenticated uid/session; QUERY own live uid/session',
+                          'tests/host/net/network_logon_runtime_test.c::NET_LOGON_CONTROL'),
     # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
     # another environment's commands cannot be cancelled or read.
     'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',

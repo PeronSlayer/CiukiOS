@@ -30,6 +30,8 @@ HEADERS = {
     "2d": NOUVEAU / "nv30/nv01_2d.xml.h",
     "m2mf": NOUVEAU / "nv_m2mf.xml.h",
     "object": NOUVEAU / "nv_object.xml.h",
+    "ddx2d": ROOT / "third_party/xf86-video-nouveau-1.0.1/src/hwdefs/nv01_2d.xml.h",
+    "ddxobject": ROOT / "third_party/xf86-video-nouveau-1.0.1/src/hwdefs/nv_object.xml.h",
 }
 DRIVER = sorted((NOUVEAU / "nv30").glob("nv30_*.c"))
 WINSYS = NOUVEAU / "nv30/nv30_winsys.h"
@@ -54,6 +56,35 @@ GROUPS = (
 # NV40_GRAPH_PM_TRIGGER (performance counters) is a kernel facility and
 # stays refused.
 GENERIC = ("NV04_GRAPH_NOP", "NV04_GRAPH_NOTIFY")
+
+# fx-ddxnouveau round 3: only the vocabulary actually used by the pinned
+# pre-NV50 DDX, not the unused GDI text/line/font or colour-pattern engines.
+# Values/array lengths are decoded from its pristine class header below.
+DDX_GROUPS = (
+    ("BETA1", (0x12,), ("NV01_BETA_DMA_NOTIFY", "NV01_BETA_BETA_1D31")),
+    ("BETA4", (0x72,), ("NV04_BETA4_DMA_NOTIFY", "NV04_BETA4_BETA_FACTOR")),
+    ("ROP", (0x43,), ("NV01_ROP_DMA_NOTIFY", "NV01_ROP_ROP")),
+    ("PATTERN", (0x44,), ("NV01_PATTERN_DMA_NOTIFY", "NV01_PATTERN_COLOR_FORMAT",
+        "NV01_PATTERN_MONOCHROME_FORMAT", "NV01_PATTERN_MONOCHROME_SHAPE", "NV04_PATTERN_PATTERN_SELECT",
+        "NV01_PATTERN_MONOCHROME_COLOR", "NV01_PATTERN_MONOCHROME_PATTERN")),
+    ("CLIP", (0x19,), ("NV01_CLIP_DMA_NOTIFY", "NV01_CLIP_POINT", "NV01_CLIP_SIZE")),
+    ("RECT", (0x4a,), ("NV04_GDI_DMA_NOTIFY", "NV04_GDI_DMA_FONTS", "NV04_GDI_SURFACE", "NV04_GDI_ROP",
+        "NV04_GDI_PATTERN", "NV04_GDI_OPERATION", "NV04_GDI_MONOCHROME_FORMAT", "NV04_GDI_COLOR_FORMAT",
+        "NV04_GDI_COLOR1_A", "NV04_GDI_UNCLIPPED_RECTANGLE_POINT", "NV04_GDI_UNCLIPPED_RECTANGLE_SIZE")),
+    ("BLIT", (0x5f, 0x9f), ("NV01_BLIT_DMA_NOTIFY", "NV01_BLIT_COLOR_KEY", "NV04_BLIT_SURFACES",
+        "NV01_BLIT_CLIP", "NV01_BLIT_PATTERN", "NV01_BLIT_ROP", "NV01_BLIT_OPERATION",
+        "NV01_BLIT_POINT_IN", "NV01_BLIT_POINT_OUT", "NV01_BLIT_SIZE", "NV15_BLIT_FLIP_SET_READ",
+        "NV15_BLIT_FLIP_SET_WRITE", "NV15_BLIT_FLIP_MAX", "NV15_BLIT_FLIP_INCR_WRITE",
+        "NV15_BLIT_FLIP_WAIT", "NV15_BLIT_FLIP_CRTC_INCR_READ")),
+    ("IFC", (0x61, 0x8a), ("NV01_IFC_DMA_NOTIFY", "NV01_IFC_CLIP", "NV01_IFC_PATTERN", "NV01_IFC_ROP",
+        "NV01_IFC_BETA", "NV04_IFC_BETA4", "NV04_IFC_SURFACE", "NV01_IFC_OPERATION", "NV01_IFC_COLOR_FORMAT",
+        "NV01_IFC_POINT", "NV01_IFC_SIZE_OUT", "NV01_IFC_SIZE_IN", "NV04_IFC_COLOR")),
+)
+DDX_CLASSES = {
+    0x12: "NV01_BETA_CLASS", 0x72: "NV04_BETA4_CLASS", 0x43: "NV03_ROP_CLASS",
+    0x44: "NV04_PATTERN_CLASS", 0x19: "NV01_CLIP_CLASS", 0x4a: "NV04_GDI_CLASS",
+    0x5f: "NV04_BLIT_CLASS", 0x9f: "NV15_BLIT_CLASS", 0x61: "NV04_IFC_CLASS", 0x8a: "NV10_IFC_CLASS",
+}
 
 STRIPES = []
 DEFINE = re.compile(r"#define\s+(\w+)(\(i0\))?\s+(.*)$")
@@ -125,6 +156,17 @@ def raw_driver_methods():
                 found.add((int(m.group(1), 16) + 4 * i, path.name))
     for m in re.finditer(r"#define (NV[34]0_3D_\w+) (0x[0-9a-fA-F]+)\s*$", WINSYS.read_text(), re.M):
         found.add((int(m.group(2), 16), WINSYS.name))
+    return found
+
+def raw_ddx_methods(curie):
+    """Pinned DDX raw 3D state bursts, separately for each architecture."""
+    path = ROOT / 'third_party/xf86-video-nouveau-1.0.1/src' / ('nv40_exa.c' if curie else 'nv30_exa.c')
+    found = set()
+    # Ignore commented-out experiments; they are not part of the stream.
+    source = re.sub(r'/\*.*?\*/|//[^\n]*', '', path.read_text(), flags=re.S)
+    for m in re.finditer(r'BEGIN_NV04\(push, SUBC_3D\(0x([0-9a-fA-F]+)\),\s*(\d+)\)', source):
+        for i in range(int(m[2])):
+            found.add((int(m[1],16)+4*i,path.name))
     return found
 
 
@@ -211,7 +253,8 @@ def build():
                 bits[off // 128] |= 1 << ((off // 4) % 32)
         rawn = 0
         if is3d:
-            for off, _ in sorted(raw | (units_curie if cname == "NV61_VFY_CURIE" else set())):
+            for off, _ in sorted(raw | raw_ddx_methods(cname == "NV61_VFY_CURIE") |
+                                 (units_curie if cname == "NV61_VFY_CURIE" else set())):
                 if 0x100 <= off < LIMIT and not off % 4:
                     bits[off // 128] |= 1 << ((off // 4) % 32)
                     rawn += 1
@@ -224,11 +267,32 @@ def build():
         for i in range(0, len(bits), 8):
             out.append("    " + ", ".join(f"0x{w:08x}u" for w in bits[i:i + 8]) + ",")
         out.append("};")
+    for group, classes, names in DDX_GROUPS:
+        for cls in classes:
+            if parsed["ddxobject"][1].get(DDX_CLASSES[cls]) != cls:
+                raise SystemExit(f"DDX nv_object.xml.h: {DDX_CLASSES[cls]} is not {cls:#06x}")
+        bits = [0] * (LIMIT // 128)
+        for name in (*GENERIC, *names):
+            offsets = every.get(name)
+            if offsets is None:
+                raise SystemExit(f"missing DDX method {name}")
+            for off in offsets:
+                if off % 4 or not 0x100 <= off < LIMIT:
+                    raise SystemExit(f"invalid DDX method {name}: {off:#x}")
+                bits[off // 128] |= 1 << ((off // 4) % 32)
+        count = sum(w.bit_count() for w in bits)
+        summary.append((group, classes, len(names), 0, count))
+        out.append(f"/* DDX {group}: classes {', '.join(f'0x{c:04x}' for c in classes)}; pinned named inventory, {count} methods */")
+        out.append(f"static const uint32_t nv61_vfy_{group.lower()}_methods[64] = {{")
+        for i in range(0, len(bits), 8):
+            out.append("    " + ", ".join(f"0x{w:08x}u" for w in bits[i:i+8]) + ",")
+        out.append("};")
     text = ["/* SPDX-License-Identifier: MIT", " * Generated by gen_methods.py from the upstream Mesa 21.3.9 files below;",
             " * do not edit. Bit n of a table admits method 4n of the class group.",
             *(f" *   {p.relative_to(ROOT)}" for p in HEADERS.values()),
             " *   raw SUBC_3D(0x....) methods of src/gallium/drivers/nouveau/nv30/nv30_*.c and",
             f" *   {WINSYS.relative_to(ROOT)} (scalar defines)",
+            " *   raw SUBC_3D bursts of xf86-video-nouveau-1.0.1/src/nv30_exa.c and nv40_exa.c",
             " */", "#ifndef CIUKI_NV61_METHODS_H", "#define CIUKI_NV61_METHODS_H",
             "#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */",
             "#include <stdint.h>", "#endif",

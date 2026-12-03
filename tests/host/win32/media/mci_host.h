@@ -46,6 +46,7 @@ extern unsigned audio_sound_notifications;
 extern unsigned mci_output_last_request,mci_output_last_device;
 extern unsigned mci_identity_fail;
 extern int key_down;
+extern unsigned mci_peeks; /* fx-hlupd12u: default yields that let sent messages through */
 extern struct wa_engine engine;
 extern int16_t *capture;
 extern size_t capture_frames, capture_cap;

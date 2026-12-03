@@ -8,6 +8,7 @@ const struct netif_driver *nlc_extra_match(const struct pci_func *);
 extern const struct netif_driver nlc_net_8139cp,nlc_net_natsemi,nlc_net_epic100;
 extern const struct netif_driver nlc_net_velocity,nlc_net_b44,nlc_net_skge;
 extern const struct netif_driver nlc_net_sky2,nlc_net_3c509,nlc_net_3c515,nlc_net_ne_isa;
+extern const struct netif_driver nlc_net_pcnet_cs,nlc_net_3c589_cs;   /* fx-cardbus round 2 */
 void nlc_native_publish_ports(struct netif *);
 void nlc_native_firmware_bind(struct vfs *);
 bool nlc_native_idle(struct netif *);

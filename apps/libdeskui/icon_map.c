@@ -308,6 +308,7 @@ const struct du_icon_map du_icon_map[] = {
     {"device:floppy", "media-floppy"},
     {"device:cdrom", "drive-optical"},
     {"device:flash", "media-flash"},
+    {"device:pccard", "media-flash"},     /* fx-cardbus: PC Card sockets and cards (no Tango PC Card icon) */
     {"device:keyboard", "input-keyboard"},
     {"device:mouse", "input-mouse"},
     {"device:joystick", "input-gaming"},

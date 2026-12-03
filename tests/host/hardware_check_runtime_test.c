@@ -17,6 +17,14 @@
 #define irq_save() 0u
 #define irq_restore(flags) ((void)(flags))
 #include "../../src/kernel/core/hardware_check.c"
+/* fx-kmod K2 (KM10.3): the H display item calls provider code without the
+ * presenter, so it enters the bound module's binding first; a binding that
+ * is stopping refuses the entry and the item is skipped. */
+static unsigned entries, entries_live;
+static bool entry_refused;
+bool display_driver_enter(struct display_binding_ref *t)
+{ if (entry_refused) return false; entries++; entries_live++; *t=(struct display_binding_ref){1,1}; return true; }
+void display_driver_leave(const struct display_binding_ref *t) { assert(t->index==1 && entries_live); entries_live--; }
 
 struct ciuki_boot_info g_boot;
 struct task *g_current;
@@ -132,7 +140,16 @@ int savage2d_hardware_sweep(uint64_t end,void (*line)(void *,const char *),void 
 static struct display_driver diagnostic_driver={.name="Recording adapter",.check_begin=savage2d_check_begin,
     .attempt_end=savage2d_attempt_end,.selftest=savage2d_hardware_sweep};
 bool display_accel_disabled(const char **reason) { (void)reason; return false; }
-const struct display_driver *display_driver_bind(const struct fb_device *fb) { (void)fb; return &diagnostic_driver; }
+/* fx-kmod K2 (KM11): the nominated driver is a module stub until the H page
+ * loads it (fbdev_accel_stub_load); the stub has none of the hooks. */
+static const struct display_driver stub_driver={.id="recording",.name="Recording adapter (module)"};
+static bool stub_bound;
+static int stub_load_result;
+static unsigned stub_loads;
+bool display_driver_is_stub(const struct display_driver *d) { return d==&stub_driver; }
+int fbdev_accel_stub_load(struct vfs *v)
+{ assert(v==&disk.vfs); stub_loads++; if (!stub_load_result) stub_bound=false; return stub_load_result; }
+const struct display_driver *display_driver_bind(const struct fb_device *fb) { (void)fb; return stub_bound ? &stub_driver : &diagnostic_driver; }
 int fbdev_accel_diagnostic(struct vfs *v,uint64_t until,bool (*cancel)(void *),void *ctx,uint32_t *tested)
 { (void)v;(void)until;(void)cancel;(void)ctx;diagnostic_calls++;
   *tested=scenario==13 ? 1 : diagnostic_mask;return scenario==11 ? -EIO : diagnostic_error; }
@@ -242,6 +259,27 @@ int main(void)
         assert(diagnostic_calls==1 && !sweep_calls && !clears && !mode_calls);
     }
     puts("PASS generic DM9 without sweep: native coverage, refusal, error, timeout, CPU safety and quarantine");
+    assert(entries>=16 && !entries_live);   /* every item above ran inside one entry, left again */
+    /* fx-kmod K2: a stub is loaded first and the loaded provider's sweep runs;
+     * a refused load skips the item, a retained attempt fails it. */
+    fixture(); scenario=0; retained=false; stub_bound=true; stub_load_result=0; stub_loads=0;
+    accelerator_check(15000,&out);
+    assert(stub_loads==1 && !stub_bound && out.status==HW_PASS && sweep_calls==2);
+    fixture(); stub_bound=true; stub_load_result=-EOPNOTSUPP;
+    accelerator_check(15000,&out);
+    assert(stub_loads==2 && out.status==HW_SKIP && strstr(out.detail,"module not loaded: error=-95") && !sweep_calls);
+    fixture(); stub_bound=true; stub_load_result=-EIO;
+    accelerator_check(15000,&out);
+    assert(stub_loads==3 && out.status==HW_FAIL && !sweep_calls);
+    stub_bound=false; stub_load_result=0;
+    puts("PASS fx-kmod K2 H display: a module stub is loaded before the sweep reads the provider's hooks; a refused load skips, a retained attempt fails");
+    fixture(); entry_refused=true;
+    accelerator_check(15000,&out);
+    assert(out.status==HW_SKIP && strstr(out.detail,"unloading") && !sweep_calls && !diagnostic_calls && !mode_calls);
+    entry_refused=false;
+    assert(!entries_live);
+    puts("PASS fx-kmod K2 H display: provider calls run inside one binding entry (balanced); a stopping binding refuses "
+         "the entry and the item is skipped with no provider call");
     fixture(); hardware_check_run();
     assert(tone_checked && complete && sweep_calls==2 && restores==1 && fb.bpp==32 && timer_calls==2);
     fixture(); scenario=4; hardware_check_run();

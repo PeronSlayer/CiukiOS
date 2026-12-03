@@ -1,0 +1,35 @@
+--- a/drivers/gpu/drm/radeon/radeon_ttm.c
++++ b/drivers/gpu/drm/radeon/radeon_ttm.c
+@@ -386,7 +386,7 @@
+ 	return 0;
+ 
+ release_sg:
+-	kfree(ttm->sg);
++	sg_free_table(ttm->sg);
+ 
+ release_pages:
+ 	release_pages(ttm->pages, pinned);
+@@ -443,7 +443,9 @@
+ 		return 0;
+ 
+ 	if (gtt->userptr) {
+-		radeon_ttm_tt_pin_userptr(bdev, ttm);
++		r = radeon_ttm_tt_pin_userptr(bdev, ttm);
++		if (r)
++			return r;
+ 		flags &= ~RADEON_GART_PAGE_WRITE;
+ 	}
+ 
+@@ -590,6 +592,12 @@
+ 
+ 	if (gtt == NULL)
+ 		return -EINVAL;
++
++	/* CiukiOS process addresses are 32-bit and page zero is unmapped.
++	 * Reject before GUP/notifier APIs can truncate the 64-bit ioctl addr. */
++	if (!addr || addr > 0xffffffffULL ||
++	    ((u64)ttm->num_pages << PAGE_SHIFT) > 0x100000000ULL - addr)
++		return -EFAULT;
+ 
+ 	gtt->userptr = addr;
+ 	gtt->usermm = current->mm;

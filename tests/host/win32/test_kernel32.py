@@ -319,6 +319,10 @@ class Kernel32Files(unittest.TestCase):
                 self.skipTest('UBSan passed; LeakSanitizer unavailable under sandbox ptrace; leak detection remains enabled')
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS final-close publication:',result.stdout)
+            self.assertIn('PASS VCACHE native/Win32 delayed close errors:',result.stdout)
+            self.assertIn('PASS fx-vcachefix process end:',result.stdout)   # B6 acc-installer-cab-sfx/iexpress
+            self.assertIn('PASS fx-dosclose Win32/native:',result.stdout)   # one failed lazy write, owner-only report
+            self.assertIn('PASS fx-dosclose round 2 Win32/native:',result.stdout)   # volume survives: DeleteFile/MoveFile succeed
             print(result.stdout,end='')
 
     def test_drive_service_on_real_vfs(self):
@@ -334,7 +338,7 @@ class Kernel32Files(unittest.TestCase):
             'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','tests/host/fs/fake.c','src/kernel/probes/f2_probes_files.c']
         program=out/'files'
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wl,--wrap=cache_reserve','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wl,--wrap=cache_reserve','-Wl,--wrap=cache_reserve_ordered','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
             '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),*[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
         with tempfile.TemporaryDirectory(dir=out) as scratch:
             images=[iso_fixtures.generate({'joliet':joliet},scratch,i)['path'] for i,joliet in enumerate((False,True))]

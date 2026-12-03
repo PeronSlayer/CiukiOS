@@ -23,7 +23,11 @@
 
 static unsigned failures, mark;
 static void done(const char *msg) { if (failures == mark) puts(msg); else printf("FAILED: %s\n", msg); mark = failures; }
-#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+/* Every failure is counted; the first FAIL_LINES are printed. A check that
+ * fails inside a wait can fail any number of times (fx-irqchain round 2: a
+ * mutant of core/work.c made this test print without end). */
+#define FAIL_LINES 100u
+#define CHECK(c) do { if (!(c)) { if (failures < FAIL_LINES) printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
 #define CIUKI_CPU_H
 static uint32_t flags = 0x200;
@@ -81,6 +85,15 @@ __attribute__((noreturn)) void panic(const char *fmt, ...)
 void task_start(struct task *t) { if (t->state == T_BLOCKED) t->state = T_READY; }
 void schedule(void)
 {
+    /* A wait whose hook keeps the task runnable without letting time pass
+     * and whose condition never turns true would never end: stop the test. */
+    static uint64_t round_tick;
+    static unsigned rounds;
+    if (g_ticks != round_tick) { round_tick = g_ticks; rounds = 0; }
+    else if (++rounds > 10000u) {
+        printf("FAIL schedule: %u rounds of a wait with no tick passing (%u failures)\n", rounds, failures + 1);
+        exit(3);
+    }
     uint32_t saved = irq_save();
     if (g_current->state == T_READY) { /* woken between IF restore and schedule */ }
     else if (on_schedule) on_schedule();
@@ -336,6 +349,262 @@ static void test_kwork_flush(void)
     done("kmod shared: kwork_flush_matching waits for a matching running entry, false from the worker or on timeout PASS");
 }
 
+/* ---- work latches a module owns (fx-irqchain round 2, work.h) ----
+ * kwork_latch_cancel / kwork_latch_flush / kwork_latch_cancel_sync, the
+ * analogues of Linux cancel_work / flush_work / cancel_work_sync, and the
+ * unload scan (kwork_references) over a raised and a running latch. */
+static unsigned latch_runs, latch_reraise;
+static struct kwork_latch *latch_self, *finishing;
+static unsigned filler_runs;
+static void filler(void *arg) { (void)arg; filler_runs++; }
+static void latch_cb(void *arg)
+{
+    if (norder < 16) order[norder++] = 200 + (unsigned)(uintptr_t)arg;
+    latch_runs++;
+    if (latch_reraise) { latch_reraise--; kwork_latch_raise(latch_self); }
+}
+/* While the task waits, the worker gets the CPU for one turn: production
+ * kwork_run_one, with its own end-of-turn accounting and wake. */
+static unsigned worker_wakes;
+static void worker_turn(void)
+{
+    struct task *waiter = g_current;
+    current(3);
+    kwork_run_one();
+    g_current = waiter;
+    flags = 0;                                           /* schedule() holds its lock */
+    if (g_current->state == T_READY) worker_wakes++;     /* the end of the turn woke the waiter */
+    else { g_ticks += 1; g_current->state = T_READY; }
+}
+/* A callback that was running when the task started to wait: it raises its
+ * own latch once more (its level is not yet empty), then returns. The end
+ * of its turn is work.c's own (turn_finished). */
+static unsigned dropped_seen;
+static void finish_latch(void)
+{
+    if (finished_flush) {                                /* the callback has returned: a wait that goes on waits out its deadline */
+        g_ticks = g_current->wake_tick; g_current->state = T_READY;
+        return;
+    }
+    struct kwork_stats a, b;
+    kwork_snapshot(&a);
+    kwork_latch_raise(finishing);
+    kwork_snapshot(&b);
+    CHECK(!finishing->raised && finishing->disabled == 1 && b.latch_dropped == a.latch_dropped + 1 &&
+          b.latched == a.latched && b.latch_pending == a.latch_pending);
+    dropped_seen++;
+    if (turn_finished(finishing)) kwait_wake_all(&flush_wait);
+    finished_flush = true;
+    CHECK(g_current->state == T_READY);                  /* the end of the turn wakes the waiting task */
+    g_current->state = T_READY;
+}
+/* The same end of a running callback, with no raise of its own; the next
+ * rounds of the wait give the worker its turns. */
+static void finish_then_work(void)
+{
+    if (running) {
+        if (turn_finished(finishing)) kwait_wake_all(&flush_wait);
+        finished_flush = true;
+        if (g_current->state != T_READY) { g_ticks += 1; g_current->state = T_READY; }
+        return;
+    }
+    struct task *waiter = g_current;
+    current(3);
+    kwork_run_one();
+    g_current = waiter;
+    flags = 0;
+    if (g_current->state != T_READY) { g_ticks += 1; g_current->state = T_READY; }
+}
+static bool cancel_made;
+static void cancel_instead(void)
+{
+    if (cancel_made) {                                   /* a flush the cancel did not end waits out its deadline */
+        g_ticks = g_current->wake_tick; g_current->state = T_READY;
+        return;
+    }
+    cancel_made = true;
+    CHECK(kwork_latch_cancel(finishing));                /* wakes the flush: its turn is gone */
+    CHECK(g_current->state == T_READY);
+    g_current->state = T_READY;
+}
+static void set_running(struct kwork_latch *l)
+{ running = l != 0; running_fn = l ? l->fn : 0; running_arg = l ? l->arg : 0; running_latch = l; }
+static void test_kwork_latch_module(void)
+{
+    fresh();
+    CHECK(kwork_init() == 0);
+    drain_work();
+    static struct { uint8_t area[256]; uint8_t beyond[256]; } mod __attribute__((aligned(16)));
+    uint32_t lo = (uint32_t)(uintptr_t)mod.area, hi = lo + sizeof(mod.area);
+    memset(&mod, 0, sizeof(mod));
+    /* The module's latch: its node and its argument in the module's storage. */
+    struct kwork_latch *l = (struct kwork_latch *)(void *)mod.area;
+    *l = (struct kwork_latch)KWORK_LATCH(latch_cb, ARG(1));
+    static struct kwork_latch other_a = KWORK_LATCH(latch_cb, ARG(2)), other_b = KWORK_LATCH(latch_cb, ARG(3));
+    static struct kwork_latch by_arg, by_fn, q[5];
+    struct kwork_stats s0, s;
+    kwork_snapshot(&s0);
+
+    /* Raised: the unload scan counts the latch by its node, its callback or
+     * its argument, and nothing outside the module. */
+    CHECK(kwork_references(lo, hi) == 0 && !kwork_latch_cancel(l));       /* idle: nothing to withdraw */
+    flags = 0; kwork_latch_raise(l); flags = 0x200;                      /* from the module's interrupt */
+    CHECK(l->raised && kwork_references(lo, hi) == 1);
+    by_arg = (struct kwork_latch)KWORK_LATCH(latch_cb, mod.area + 64);
+    by_fn = (struct kwork_latch)KWORK_LATCH((kwork_fn)(uintptr_t)(mod.area + 128), 0);
+    kwork_latch_raise(&by_arg); kwork_latch_raise(&by_fn); kwork_latch_raise(&other_a);
+    CHECK(kwork_references(lo, hi) == 3 && kwork_references(hi, hi + 256) == 0);
+    /* kwork_latch_cancel (Linux cancel_work): withdraws, any context. */
+    CHECK(kwork_latch_cancel(&by_fn) && kwork_latch_cancel(&by_arg) && kwork_references(lo, hi) == 1);
+    flags = 0; CHECK(kwork_latch_cancel(l) && !flags); flags = 0x200;
+    kwork_snapshot(&s);
+    CHECK(!l->raised && !l->next && kwork_references(lo, hi) == 0 && s.latch_pending == 1 &&
+          s.latch_cancelled == s0.latch_cancelled + 3 && s.latched == s0.latched + 4);
+    norder = 0; drain_work();
+    CHECK(norder == 1 && order[0] == 202 && !kwork_latch_cancel(l));      /* only the latch left raised ran */
+
+    /* The raised list stays well formed: head, middle and tail withdrawn,
+     * the order of the others kept, a raise after the tail goes last. */
+    for (unsigned i = 0; i < 5; i++) {
+        q[i] = (struct kwork_latch)KWORK_LATCH(latch_cb, ARG(10 + i));
+        kwork_latch_raise(&q[i]);
+    }
+    CHECK(kwork_latch_cancel(&q[2]) && kwork_latch_cancel(&q[0]) && kwork_latch_cancel(&q[4]));
+    kwork_latch_raise(&q[0]);
+    norder = 0; drain_work();
+    CHECK(norder == 3 && order[0] == 211 && order[1] == 213 && order[2] == 210);
+    kwork_latch_raise(&q[1]); CHECK(kwork_latch_cancel(&q[1])); kwork_latch_raise(&q[3]);   /* the only one, then another */
+    norder = 0; drain_work();
+    CHECK(norder == 1 && order[0] == 213);
+    kwork_snapshot(&s);
+    CHECK(!s.latch_pending && s.latched == s.latch_completed + s.latch_cancelled);
+
+    /* Unload with a raised latch: kwork_latch_cancel_sync (Linux
+     * cancel_work_sync) withdraws it without a wait; the scan is clean and
+     * the callback never runs. */
+    kwork_latch_raise(l);
+    CHECK(kwork_references(lo, hi) == 1);
+    on_schedule = stuck_callback;                        /* a wait would show as 400 ms steps */
+    uint64_t start = g_ticks;
+    CHECK(kwork_latch_cancel_sync(l) && !l->raised && !l->disabled && g_ticks == start);
+    CHECK(kwork_references(lo, hi) == 0);
+    norder = 0; drain_work();
+    CHECK(norder == 0);
+
+    /* Unload while the module's callback runs: the scan counts the running
+     * latch; cancel_sync waits for the callback to return, and a raise the
+     * callback makes meanwhile is dropped (WORK_CANCEL_DISABLE), so nothing
+     * is left raised. Raises are accepted again afterwards. */
+    set_running(l);
+    CHECK(kwork_references(lo, hi) == 1);
+    finishing = l; finished_flush = false; dropped_seen = 0;
+    on_schedule = finish_latch;
+    CHECK(kwork_latch_cancel_sync(l) && finished_flush && dropped_seen == 1);
+    CHECK(!running && !l->raised && !l->disabled && !flush_waiters && kwork_references(lo, hi) == 0);
+    kwork_latch_raise(l);
+    CHECK(l->raised && kwork_latch_cancel(l));
+    /* Raised again while its callback runs: the raised turn is withdrawn
+     * and the running one waited for. */
+    kwork_latch_raise(l);
+    set_running(l);
+    finished_flush = false; dropped_seen = 0;
+    CHECK(kwork_latch_cancel_sync(l) && finished_flush && !l->raised && kwork_references(lo, hi) == 0);
+    norder = 0; drain_work();
+    CHECK(norder == 0);
+    /* From the work thread, for the callback it is itself running: false at
+     * once (it cannot wait for itself); another latch that is only raised is
+     * withdrawn from there without a wait. */
+    set_running(l);
+    current(3);
+    on_schedule = stuck_callback; start = g_ticks;
+    CHECK(!kwork_latch_cancel_sync(l) && g_ticks == start && !l->disabled && !flush_waiters);
+    kwork_latch_raise(&other_a);
+    CHECK(kwork_latch_cancel_sync(&other_a) && !other_a.raised && g_ticks == start);
+    current(0);
+    /* A callback that never returns: false after one second, and the scan
+     * still refuses the unload. */
+    CHECK(!kwork_latch_cancel_sync(l) && g_ticks - start >= 1000 && !l->disabled && !flush_waiters);
+    CHECK(kwork_references(lo, hi) == 1);
+    set_running(0);
+    CHECK(kwork_references(lo, hi) == 0);
+
+    /* kwork_latch_flush (Linux flush_work): idle, true at once. */
+    start = g_ticks;
+    CHECK(kwork_latch_flush(l) && g_ticks == start);
+    /* Raised: the worker runs that turn while the task waits. */
+    latch_self = l; latch_runs = 0; latch_reraise = 0; norder = 0;
+    kwork_latch_raise(l);
+    on_schedule = worker_turn; worker_wakes = 0;
+    uint64_t waited = g_ticks;
+    CHECK(kwork_latch_flush(l) && latch_runs == 1 && !l->raised && !flush_waiters);
+    CHECK(worker_wakes == 1 && g_ticks == waited);        /* woken by the end of that turn, not by time */
+    /* A turn raised after the flush began (the callback raises itself) is
+     * not waited for: "idle on return if it hasn't been requeued". */
+    latch_reraise = 1;
+    kwork_latch_raise(l);
+    CHECK(kwork_latch_flush(l) && latch_runs == 2 && l->raised && kwork_references(lo, hi) == 1);
+    CHECK(kwork_latch_cancel(l));
+    /* Other latches' turns do not end the wait. */
+    kwork_latch_raise(&other_a); kwork_latch_raise(&other_b); kwork_latch_raise(l);
+    norder = 0; latch_runs = 0;
+    CHECK(kwork_latch_flush(l) && norder == 3 && order[0] == 202 && order[1] == 203 && order[2] == 201 && !flush_waiters);
+    /* A callback that is running when the flush begins is waited for; with
+     * the latch also raised again, both: the running callback, then the
+     * raised turn (run by the worker), and no later one. */
+    CHECK(!l->raised);
+    set_running(l);
+    finishing = l; finished_flush = false; on_schedule = finish_then_work;
+    latch_runs = 0;
+    CHECK(kwork_latch_flush(l) && finished_flush && !running && !latch_runs && !flush_waiters);
+    kwork_latch_raise(l);
+    set_running(l);
+    finished_flush = false; latch_runs = 0; latch_reraise = 1; norder = 0;
+    CHECK(kwork_latch_flush(l) && finished_flush && latch_runs == 1 && l->raised && !flush_waiters);
+    CHECK(kwork_latch_cancel(l));
+    latch_runs = 3; on_schedule = worker_turn;
+    /* The raised turn withdrawn while a task flushes it: the flush ends. */
+    kwork_latch_raise(l);
+    finishing = l; on_schedule = cancel_instead; cancel_made = false;
+    start = g_ticks;
+    CHECK(kwork_latch_flush(l) && !l->raised && latch_runs == 3 && !flush_waiters && g_ticks == start);
+    /* From the work thread a raised turn cannot be waited for. */
+    kwork_latch_raise(l);
+    current(3);
+    on_schedule = stuck_callback; start = g_ticks;
+    CHECK(!kwork_latch_flush(l) && g_ticks == start && !flush_waiters);
+    current(0);
+    /* A worker that never gets to it: false after one second. */
+    CHECK(!kwork_latch_flush(l) && g_ticks - start >= 1000 && !flush_waiters && l->raised);
+    on_schedule = 0;
+    CHECK(kwork_latch_cancel_sync(l) && kwork_references(lo, hi) == 0);
+    drain_work();
+    /* The work ring forced full (64 entries, a 65th refused): the flushed
+     * turn runs within two worker turns, ahead of the ring; an unload then
+     * withdraws a raised latch all the same, and nothing is lost. */
+    for (unsigned i = 0; i < KWORK_CAPACITY; i++) CHECK(kwork_queue(filler, ARG(1000 + i)));
+    CHECK(!kwork_queue(filler, ARG(9999)));
+    struct kwork_stats full;
+    kwork_snapshot(&full);
+    CHECK(full.pending == KWORK_CAPACITY);
+    latch_runs = 0; latch_reraise = 0; filler_runs = 0; norder = 0;
+    kwork_latch_raise(l);
+    on_schedule = worker_turn;
+    CHECK(kwork_latch_flush(l) && latch_runs == 1 && filler_runs <= 1 && !flush_waiters);
+    kwork_latch_raise(l);
+    on_schedule = stuck_callback; start = g_ticks;
+    CHECK(kwork_latch_cancel_sync(l) && g_ticks == start && kwork_references(lo, hi) == 0);
+    on_schedule = 0;
+    kwork_snapshot(&s);
+    CHECK(s.pending >= KWORK_CAPACITY - 1 && s.lost == full.lost && !s.latch_pending);
+    drain_work();
+    CHECK(filler_runs == KWORK_CAPACITY && latch_runs == 1);
+    kwork_snapshot(&s);
+    CHECK(!s.latch_pending && !s.pending);
+    done("kmod shared: a module's work latch: the unload scan counts it raised and running, kwork_latch_cancel withdraws (list kept), "
+         "kwork_latch_cancel_sync leaves it neither raised nor running (raises dropped during the wait, false from the worker or on timeout), "
+         "kwork_latch_flush waits for the turn of its instant only; flush and unload with the work ring full PASS");
+}
+
 /* ---- scanners: timer, work ---- */
 static unsigned in_flight_refs;
 static uint32_t fl_lo, fl_hi;
@@ -568,6 +837,29 @@ static void test_order_names(void)
     done("kmod shared: lock-order class names are copies (poisoned, truncated), ksync_order_references/forget drop pairs by init site PASS");
 }
 
+static void test_sync_scanner(void)
+{
+    fresh();
+    struct kmutex m;
+    kmutex_init(&m);
+    uint32_t lo = (uint32_t)(uintptr_t)&m, hi = lo + sizeof(m);
+    CHECK(ksync_references(lo, hi) == 0);
+    kmutex_lock(&m);
+    CHECK(ksync_references(lo, hi) >= 1);
+    kmutex_unlock(&m);
+    CHECK(ksync_references(lo, hi) == 0);
+    struct kwaiter w = { .queue = &m.wait, .arg = &m };
+    waiters = &w;
+    CHECK(ksync_references(lo, hi) == 1);
+    w.queue = 0; w.arg = 0; w.cond = (kwait_cond_fn)(uintptr_t)&m;
+    CHECK(ksync_references(lo, hi) == 1);
+    w.cond = 0; w.ticket = (uint32_t *)&m;
+    CHECK(ksync_references(lo, hi) == 1);
+    waiters = 0;
+    CHECK(ksync_references(lo, hi) == 0);
+    done("kmod shared: live mutex and wait storage/callbacks refuse release until drained PASS");
+}
+
 /* ---- task scanners ---- */
 void task_first_entry(void) { }
 static struct task scan[6];
@@ -654,10 +946,12 @@ int main(void)
     test_timer_wait();
     test_kwork_cancel();
     test_kwork_flush();
+    test_kwork_latch_module();
     test_timer_work_scanners();
     test_registry_copies();
     test_irq_chain();
     test_order_names();
+    test_sync_scanner();
     test_task_scanners();
     if (failures) { printf("kmod shared: %u FAILURES\n", failures); return 1; }
     puts("kmod shared: PASS (0 failures)");

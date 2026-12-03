@@ -51,6 +51,7 @@ struct s3_device {
 };
 extern const struct s3_backend s3trio64_backend;
 int s3_wait(struct s3_device *, unsigned);
+void s3_module_release(struct s3_device *);
 void s3_fault(struct s3_device *, const char *);
 void s3_launch(struct s3_device *);
 bool s3_rect(const struct s3_device *, const struct fb_rect *);
@@ -104,6 +105,7 @@ static void quarantine(const char *r) { s3_fault(&state,r); } \
 static bool summary(bool *r,bool *u,const char **why) { return s3_summary(&state,r,u,why); } \
 static void snapshot(struct ciuki_accel_info *i) { s3_snapshot(&state,i); } \
 static void record(void) { s3_record(&state); S3_RECORD_EXTRA(&state); } \
+void symbol##_release_windows(void) { s3_module_release(&state); } \
 const struct display_driver symbol = { .render3d=S3_RENDER_FAMILY,.id=ident,.attempt_files={S3_ATTEMPT_LEAF}, \
     .name=label,.matches=table, \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=0,.probe=probe,.eligible=eligible, \

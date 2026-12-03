@@ -234,6 +234,12 @@ static inline int desk_union_rename(void *ctx, const char *from, const char *to)
     int r=desk_union_map(u,from,a,0); if (!r) r=desk_union_map(u,to,b,1);
     return r ? r : u->base->rename(u->base->ctx,a,b);
 }
+/* fx-inuse: what holds a merged item, asked of its physical location. */
+static inline int desk_union_holder(void *ctx, const char *path, char out[FM_HOLDER_TEXT])
+{
+    struct desk_union *u=ctx; char p[FM_PATH]; int r=desk_union_map(u,path,p,0);
+    return r ? r : u->base->holder(u->base->ctx,p,out);
+}
 static inline int desk_union_unlink(void *ctx, const char *path)
 {
     struct desk_union *u=ctx; char p[FM_PATH]; int r=desk_union_map(u,path,p,0);
@@ -274,7 +280,7 @@ static inline struct desk_union *desk_union_create(const struct fm_vfs *base, co
         base->rename ? desk_union_rename : NULL,base->unlink ? desk_union_unlink : NULL,base->rmdir ? desk_union_rmdir : NULL,
         base->open ? desk_union_open : NULL,base->read ? desk_union_read : NULL,base->write ? desk_union_write : NULL,
         base->sync ? desk_union_sync : NULL,base->close ? desk_union_close : NULL,
-        base->metadata ? desk_union_metadata : NULL,desk_union_physical,NULL,NULL};
+        base->metadata ? desk_union_metadata : NULL,desk_union_physical,NULL,NULL,base->holder ? desk_union_holder : NULL};
     return u;
 }
 static inline void desk_union_destroy(struct desk_union *u)

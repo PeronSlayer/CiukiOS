@@ -90,10 +90,13 @@ void crit_label(const char *section) { (void)section; }
 #define task_set_share_group timing_task_set_share_group
 #define task_frame_boost timing_task_frame_boost
 #define task_start timing_task_start
+#define task_frame_boost timing_task_frame_boost   /* fx-animsmooth: defined in the task.c slice too */
 #include <ciuki/work.h>
 static kwork_fn signal_work;
 static void *signal_work_arg;
 bool kwork_queue(kwork_fn fn,void *arg) { signal_work=fn;signal_work_arg=arg;return true; }
+/* fx-irqchain: the timer service is a latch (work.h); the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { signal_work=latch->fn;signal_work_arg=latch->arg; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
 static uint32_t read_eflags(void) { return host_flags; }
 void task_start(struct task *);
@@ -101,6 +104,7 @@ void task_start(struct task *);
 #include <signal_scheduler.inc>
 #undef task_set_class
 #undef task_set_base
+#undef task_frame_boost
 #undef task_focus
 #undef task_input_delivered
 #undef task_device_deadline

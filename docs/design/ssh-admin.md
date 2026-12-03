@@ -417,6 +417,40 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
 session), `proc/network_native.inc` (identity), `fs/sysvc.c` (USER scope), and the
 ACCOUNTS role rule. ABI rows go to `tests/host/abi_layout_test.c`.
 
+### ciuki-run argument parity (fx-sshrun)
+
+For an installed windowed program, `ciuki-run program [args]` uses the Run
+dialog's `desk_task_launch_args` route. Registered programs receive every
+argument verbatim, including options, URLs, relative filenames and DOS command
+strings; Run does not resolve their arguments as files. `START program [file]`
+keeps its existing caller-directory resolution and shell-open rules. Neither
+route changes the bridge's same-user, active-console, peer-credential or locked
+console checks, or the kernel's file access policy under that user's credential.
+
+Research: Microsoft's [C command-line parsing rules](https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments?view=msvc-170)
+specify whitespace delimiters, double-quoted groups and literal backslashes
+except before a double quote. The repository's Run parser already implements
+that backslash rule and deliberately refuses unmatched quotes; ciuki-run shares
+that parser. This is Run parity, including that stricter refusal. The
+[CreateProcess contract](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa)
+separates command-line data, working directory and security context; argument
+punctuation is not an access-control boundary. [PsExec's `-i` contract](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec)
+is the existing reference for targeting the console session.
+
+The SSH shell sends an already parsed vector to `cmd --console-launch` (an
+internal adapter, never joined into a command for interpretation). LAUNCH with
+`values[0] = DESK_BRIDGE_LAUNCH_ARGV` carries `values[1]` NUL-terminated words
+in `argument`, using exactly `values[2]` bytes; `values[3]` is zero. The fixed
+256-byte request remains unchanged; protocol version 2 makes an older server
+refuse a vector instead of silently launching only its first word. Desktop,
+cmd and ciuki-shell are integrated together. There are at most six
+words (Run's registered-program limit) and 176 bytes including terminators;
+oversized requests fail rather than truncate. Empty arguments remain present.
+Legacy LAUNCH (`values[0] == 0`) keeps its single-file or shell-open meaning.
+Vector mode only launches registered program names, never shell-open. No path
+is opened or resolved by this new transport; a target's file access still runs
+under the admitted console user's rights. There is no SYSTEM fallback.
+
 ### 5.7 Round 2: approved contract, ABI as implemented (lead decision 7.4, 2026-11-21)
 
 The lead approved 5.1–5.6 with the **same-user console bridge** amendment. Numbers are the

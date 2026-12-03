@@ -49,7 +49,7 @@ struct desk_folder {
     struct du_ui *prompt;
     uint32_t *prompt_pixels;
     int prompt_window, prompt_answered;
-    uint64_t progress_ns;
+    uint64_t progress_ns, job_started_ns;   /* fx-extractprogress: the Copying window waits desk_folder_progress_delay_ns */
     int busy, command, index, ready, editing, select_all;
     int extension_pending;          /* fx-deskbasics: the rename waits for the extension question */
     int multi;                      /* fx-19: CUT/COPY/DELETE act on model.entries[].selected */
@@ -86,6 +86,10 @@ const struct fm_vfs *desk_folder_storage(struct desktop *);
 int desk_folder_validate_items(struct desktop *,const struct desk_file_item *,unsigned);
 int desk_folder_transfer_items(struct desktop *,const struct desk_file_item *,unsigned,const struct desk_file_item *,unsigned,int,int,int32_t,int32_t);
 int desk_folder_delete_items(struct desktop *,const struct desk_file_item *,unsigned,unsigned);
+/* fx-extractprogress: how long a desktop file operation runs before its Copying/Moving/Deleting window opens
+ * (Explorer: about a second; a prompt opens it at once). 0, the default, opens it with the job; the desktop
+ * program sets one second. */
+extern uint64_t desk_folder_progress_delay_ns;
 int desk_folder_init(struct desktop *, const struct fm_vfs *);
 int desk_folder_init_async(struct desktop *, const struct fm_vfs *);
 void desk_folder_destroy(struct desktop *);

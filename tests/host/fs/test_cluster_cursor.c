@@ -217,6 +217,7 @@ static void cursor_rules(void) {
     struct fat_cursor stale=rd->cursor; uint32_t first=node->entry.first, old31=cluster_of(&node->entry,31);
     CHECK(stale.index==30);
     CHECK(!vfs_truncate(&w,a,0) && node->entry.chain_generation!=stale.generation && !node->entry.first);
+    CHECK(!vfs_commit(&w,a)); /* release held frees before forcing exact cluster reuse */
     vol.next_free=first; /* fx-fatscan: the release keeps the hint; a wrapped search reaches it */
     uint8_t chunk[4096];
     for (unsigned j=0;j<4096;j++) chunk[j]=frag_byte(1,j);
@@ -292,6 +293,7 @@ static void write_generations(void) {
      * cluster, same size and time; the write generation still differs. */
     struct vfs_file_version v1=v;
     CHECK(!vfs_delete(&t,small));
+    CHECK(!vfs_flush_drive(&t,2)); /* make the deliberate same-cluster reuse available */
     vol.next_free=v1.first; /* fx-fatscan: the release keeps the hint; a wrapped search reaches it */
     write_file(small,65536,7,true,&v1); v=version_of(small);
     CHECK(v.index==v1.index && v.first==v1.first && v.size==v1.size && v.write_date==v1.write_date &&

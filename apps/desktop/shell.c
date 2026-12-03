@@ -117,6 +117,9 @@ static void tooltip_hide(struct desktop *d);
 static void power_flyout_damage(struct desktop *d);   /* fx-powerdisp, shell_power.inc */
 static struct desk_box power_flyout(const struct desktop *d);
 static void power_flyout_close(struct desktop *d);
+struct sh_menu;
+static void pccard_menu(struct desktop *d, struct sh_menu *m);   /* fx-cardbus, shell_pccard.inc */
+static void pccard_tooltip(const struct desktop *d, char *text, size_t size);
 static void logon_paint(struct desktop *,struct desk_box);
 static struct desk_box logon_caret(struct desktop *);
 static struct desk_box address_caret(struct desktop *);
@@ -1403,6 +1406,10 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item(m,_("Notification Settings"),"preferences-system",SH_ACT_NOTIFY,1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
     }
+    case SH_MENU_PCCARD: pccard_menu(d,m); break;   /* fx-cardbus: "Stop <card>" per card */
+    case SH_MENU_PCCARD_PROPERTIES:
+        item(m,_("Adjust PC Card Properties"),"preferences-system",SH_ACT_CONTROL,CP_PCCARD+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+        break;
     case SH_MENU_POWER_METER: {
         unsigned off=program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0;
         item(m,_("Open Power Meter"),"battery",SH_ACT_POWER_METER,0,off|SH_ITEM_DEFAULT);
@@ -2065,6 +2072,7 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_TASKMAN: launch_named(d, "tasks", NULL); break;
     case SH_ACT_POWER_SCHEME: desk_shell_power_scheme(d, it->arg); break;
     case SH_ACT_POWER_METER: launch_named(d, "control", "--panel=power-meter"); break;
+    case SH_ACT_PCCARD_STOP: d->sh.pccard_click_ns=0; if (it->arg>=0) d->sh.want_pccard_stop=it->arg+1; break;   /* fx-cardbus: served by pccard.c off the UI thread */
     case SH_ACT_NOTIFY: nv_menu_action(d, it->arg); break;   /* fx-notify */
     case SH_ACT_GAME: launch_game(d, it->arg); break;
     case SH_ACT_KEYS:
@@ -2637,6 +2645,7 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         return;
     }
     if (d->sh.tooltip==8) { snprintf(text,size,"%s",_("Click here to begin.")); return; }
+    if (d->sh.tooltip==11) { pccard_tooltip(d,text,size); return; }   /* fx-cardbus */
     if (d->sh.tooltip==9) {   /* fx-w98audit: the language indicator names the input language (Windows 98 internat) */
         snprintf(text,size,"%s",_(ciuki_keymap_info((unsigned)d->sh.cfg.keyboard)->name)); return;
     }
@@ -2698,7 +2707,8 @@ static struct desk_box tooltip_box(const struct desktop *d)
         d->sh.tooltip==6 ? desk_shell_tray_icon_box(d, SH_TRAY_POWER) :
         d->sh.tooltip==7 ? desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES) :
         d->sh.tooltip==9 ? desk_shell_tray_icon_box(d, SH_TRAY_LANGUAGE) :
-        d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) : clock_box(d);
+        d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) :
+        d->sh.tooltip==11 ? desk_shell_tray_icon_box(d, SH_TRAY_PCCARD) : clock_box(d);
     struct desk_box result=tray_popup(d,anchor,w,h);
     if (d->sh.tooltip==8) {
         /* fx-startbar: "Click here to begin." hangs under the Start tab, left
@@ -2963,6 +2973,7 @@ int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *
 #include "shell_notify.h"
 #include "shell_tray.h"
 #include "shell_power.inc"   /* fx-powerdisp */
+#include "shell_pccard.inc"  /* fx-cardbus round 2 */
 
 static void power_alarm(struct desktop *d, int kind)
 {
@@ -3390,6 +3401,10 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     if (desk_media_tray_mask(&d->sh.media)) {
         struct desk_box mi=media_icon_box(d);
         du_icon_blit(&c,mi.x,mi.y,desk_shell_icon("drive-removable-media",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
+    }
+    if (desk_shell_pccard_shown(d)) {   /* fx-cardbus: Tango has no PC Card icon; the flash card stands for it (icon_map.c device:pccard) */
+        struct desk_box pi=desk_shell_tray_icon_box(d, SH_TRAY_PCCARD);
+        du_icon_blit(&c,pi.x,pi.y,desk_shell_icon("media-flash",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
     }
     if (desk_access_indicator_draw && desk_shell_tray_icon_box(d, SH_TRAY_ACCESS).w) desk_access_indicator_draw(d, &c, desk_shell_tray_icon_box(d, SH_TRAY_ACCESS));
     struct desk_box notification = notification_icon_box(d);
@@ -7152,6 +7167,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             } else d->sh.clock_click_ns=d->now_ns ? d->now_ns : 1;
             return 1;
         }
+        if (pccard_press(d,x,y,button)) return 1;   /* fx-cardbus: Stop menu, properties menu, double click */
         if (button==CIUKI_BUTTON_RIGHT && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_POWER),x,y)) {
             /* G11: right click on the power meter (Windows 98: the battery status
              * and the properties). */
@@ -7397,6 +7413,7 @@ static int hover_target(const struct desktop *d)
     if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_RESOURCES),x,y)) return 7;
     if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) return 9;   /* fx-w98audit */
     if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_ACCESS),x,y)) return 10;
+    if (desk_shell_pccard_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_PCCARD),x,y)) return 11;   /* fx-cardbus */
     for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && desk_contains(desk_task_button(d,i),x,y)) return 16+i;
     if(desk_hit(d,x,y)<0 && !d->sh.levels && !d->sh.band && !d->sh.dnd.active &&
         (!d->sh.folder || !d->sh.folder->hide_infotips))
@@ -8725,8 +8742,15 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 memcpy(d->sh.icon_typeahead+d->sh.icon_typeahead_length,text,bytes);d->sh.icon_typeahead_length+=bytes;
                 d->sh.icon_typeahead[d->sh.icon_typeahead_length]=0; d->sh.icon_typeahead_ns=d->now_ns;
                 size_t need=ciuki_match_repeated(d->sh.icon_typeahead,d->sh.icon_typeahead_length);
-                for (int off=1;off<=d->sh.icon_count;off++) {
-                    int k=(s+off+d->sh.icon_count)%d->sh.icon_count;
+                /* fx-uninst32: a run of different letters goes on from the focused icon, which stays while it
+                 * still matches (Wine comctl32/listview.c LISTVIEW_ProcessLetterKeys: "with some accumulated
+                 * search data available start with current focus"); every letter of a prefix two icons share
+                 * used to hop to the other one. One letter, new or repeated, starts after the focused icon;
+                 * without a focused icon the search starts at the first one. */
+                int run=need>bytes;
+                int from=s<0 ? 0 : s+(run ? 0 : 1);
+                for (int off=0;off<d->sh.icon_count;off++) {
+                    int k=(from+off)%d->sh.icon_count;
                     if(d->sh.icons[k].hidden) continue;
                     char shown[FM_NAME];
                     if (ciuki_match_prefix(icon_shown(&d->sh.icons[k],shown,sizeof(shown)),d->sh.icon_typeahead,need)) { select_only(d,k); break; }

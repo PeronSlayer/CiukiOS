@@ -412,7 +412,9 @@ class LoaderParserTests(unittest.TestCase):
     def test_elf_fills_shared_scratch_before_first_header_validation(self):
         m = self.machine
         self.assertEqual(m.symbols['ph_table'], m.symbols['raw_map'])
-        self.assertEqual(self.loader_extent, 0x1e000)  # G29D converter index plus G30B retained profile bytes
+        # G29D converter index plus G30B retained profile bytes (1E000h), then the
+        # fx-vbefull capture: 128 firmware ModeInfoBlocks and the 64-byte revision string.
+        self.assertEqual(self.loader_extent, 0x1e000 + 128 * 256 + 64)
         for count in (1, 32):
             m.reset()
             header = bytearray(52)
@@ -562,6 +564,7 @@ int main(void)
     enum { PITCH=80, HEIGHT=35, SIZE=PITCH*HEIGHT };
     fake_lfb=malloc(SIZE);uint8_t *saved=malloc(SIZE);CHECK(fake_lfb && saved);
     boot_fixture(true);g_boot.flags|=CBI_F_VERBOSE;
+    CHECK(!console_history_reserve()); /* fx-bootmap2: kmain's permanent HIST_LINES backing */
     g_boot.fb_height=HEIGHT;g_boot.fb_pitch=PITCH;
     g_boot.vbe_mode_info[20]=HEIGHT;g_boot.vbe_mode_info[50]=PITCH;
     reservation.end=g_boot.fb_phys+SIZE;

@@ -5,6 +5,13 @@ Directive: `docs/directives/fx-irqstall.md`. Failing image cf258810 (build
 0aa299384. Host evidence only; the QEMU checks for the lead are listed at the
 end.
 
+
+> **Reading note (fx-irqchain, rounds 1-3, 2026-11-28).** This record describes the image before fx-irqchain: its 1000-unclaimed-pass rule and the `quarantined irq=11 ... unclaimed=1000` record (no `window=`/`mode=`) are superseded, and a full work ring no longer quarantines a line. The current records and their reading are in
+> `docs/design/irq-continuations.md` section 9 and `scripts/test/irq_records.py`: `[irq] quarantined ... mode=poll`
+> is a line the stuck-line detector disabled as Linux v6.12 `note_interrupt` does, its devices polled every 100 ms
+> and working; only `mode=masked` (a corrupt member record) or a record without `mode=` (an image before
+> round 2) means the devices on the line are lost.
+
 ## Cause
 
 The AC'97 member of the shared level-triggered line 11 answered "handled" for

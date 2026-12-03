@@ -31,11 +31,20 @@ static void test_flush(unsigned drive)
     uint8_t sector[512];
     assert(!cache_read(&s.cache,&m.dev,m.data,sector));
     assert(!cache_write(&s.cache,&m.dev,m.data,sector));
+    struct vfs_table pending; assert(!vfs_table_init(&s.vfs,&pending,drive));
+    s.cache.writer_online=true;
+    char name[32]; snprintf(name,sizeof(name),"%c:/SUSPEND.BIN",(char)('A'+drive));
+    int h=vfs_open(&pending,name,VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0); assert(h>=0);
+    size_t copied; assert(!vfs_write(&pending,h,"suspend",7,&copied) && copied==7);
+    assert(!vfs_close(&pending,h) && s.cache.phase_bytes && s.cache.dirty_bytes);
     uint64_t us = 0;
     struct vfs_request request = {.arg=&us,.deadline=100000,.now=power_now,.pause=power_pause};
     unsigned writes = m.writes;
     assert(!storage_sync_until(&s,&request));
     assert(m.writes > writes && v->mounted && !s.stopped);
+    assert(!s.cache.phase_bytes && !s.cache.dirty_bytes);
+    struct fat_entry saved; assert(!vfs_stat(&pending,name,&saved) && saved.size==7);
+    vfs_table_destroy(&pending);
     assert(!fs_request_current());
     /* Busy namespace admission observes the deadline and issues no I/O. */
     writes = m.writes;

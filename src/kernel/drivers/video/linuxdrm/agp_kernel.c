@@ -25,13 +25,9 @@
  * bring-up (no AGP chipset driver, a requester without the AGP capability):
  * every request then answers -ENODEV and upstream radeon takes the PCI GART
  * (radeon_agp_head_init NULL -> radeon_agp_init -ENODEV -> radeon_agp_disable).
- * cant_use_aperture: 1. CiukiOS reaches TT pages through the kernel's linear
- * map (write-combined through PAT, lead decision N7), never through the
- * aperture: the layer's ioremap serves only the owner's BARs. Linux's x86
- * chipset drivers report 0, and TTM would then ioremap the aperture
- * (radeon_ttm_io_mem_reserve: is_iomem = !cant_use_aperture), which the
- * layer refuses (radeon then falls back to the PCI GART through
- * radeon_device_init's retry). */
+ * Round 9: cant_use_aperture=0, as Linux x86. The layer admits ioremap of
+ * the acquired bridge's aperture through the platform's freeable device
+ * mappings (radeon_ttm_io_mem_reserve: is_iomem = !cant_use_aperture). */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/agp.h>
@@ -43,6 +39,8 @@
 
 static struct {
     bool up, failed;
+    const struct pci_func *requester;
+    struct linuxdrm_kernel_agp_binding *explicit_holder;
     uint32_t bringups, bringup_refusals, no_requester, masters;
     const char *reason;
 } ka = {.reason = "not_started"};
@@ -61,9 +59,12 @@ static const struct pci_func *requester(void)
     return NULL;
 }
 
-static int up(void)
+static int up_for(const struct pci_func *bound)
 {
-    if (ka.up) return 0;
+    if (ka.up) {
+        const struct pci_func *f = bound ? bound : requester();
+        return f == ka.requester ? 0 : f ? -EBUSY : -ENODEV;
+    }
     if (ka.failed) return -ENODEV;
     if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire || !ciuki_agp_drm_release || !ciuki_agp_drm_info ||
         !ciuki_agp_drm_enable || !ciuki_agp_user_alloc || !ciuki_agp_user_bind || !ciuki_agp_user_unbind ||
@@ -73,7 +74,7 @@ static int up(void)
         klog("[linuxdrm] agp seam: no agpgart port linked, PCI GART");
         return -ENODEV;
     }
-    const struct pci_func *f = requester();
+    const struct pci_func *f = bound ? bound : requester();
     if (!f) { ka.no_requester++; return -ENODEV; }          /* not now: no whole module is being bound */
     struct ciuki_agp_pci r = {.bus = f->bus, .dev = f->dev, .fn = f->fn, .header_type = f->header_type,
         .vendor = f->vendor, .device = f->device, .sub_vendor = f->sub_vendor, .sub_device = f->sub_device,
@@ -91,6 +92,7 @@ static int up(void)
         return -ENODEV;
     }
     if (ciuki_agp_set_master && !ciuki_agp_set_master()) ka.masters++;
+    ka.requester = f;
     ka.up = true;
     klog("[linuxdrm] agp seam: bridge %04x:%04x (%s) up for %04x:%04x, AGP %u.%u status %08x aperture %08x+%u",
          status.vendor, status.device, status.chipset ? status.chipset : "?", f->vendor, f->device, status.major,
@@ -98,29 +100,31 @@ static int up(void)
     return 0;
 }
 
-static int ka_acquire(void *ctx) { (void)ctx; int e = up(); return e ? e : ciuki_agp_drm_acquire(); }
-static void ka_release(void *ctx) { (void)ctx; if (ka.up) (void)ciuki_agp_drm_release(); }
-static int ka_info(void *ctx, struct linuxdrm_agp_info *out)
+static int ka_acquire(void *ctx)
+{ (void)ctx; if (ka.explicit_holder) return -EBUSY; int e = up_for(NULL); return e ? e : ciuki_agp_drm_acquire(); }
+static void ka_release(void *ctx) { (void)ctx; if (ka.up && !ka.explicit_holder) (void)ciuki_agp_drm_release(); }
+static int read_info(struct linuxdrm_agp_info *out)
 {
-    (void)ctx;
+    if (!out) return -EINVAL;
     struct ciuki_agp_info i;
-    int e = up();
-    if (!e) e = ciuki_agp_drm_info(&i);
+    int e = ciuki_agp_drm_info(&i);
     if (e) return e;
     *out = (struct linuxdrm_agp_info){.mode = i.mode, .aperture_base = i.aperture_base,
         .aperture_bytes = i.aperture_bytes, .max_memory_pages = i.memory_allowed / LDK_AGP_PAGE,
         .current_memory_pages = i.memory_used / LDK_AGP_PAGE, .vendor = i.bridge_vendor, .device = i.bridge_device,
-        .version_major = i.version_major, .version_minor = i.version_minor, .cant_use_aperture = 1};
+        .version_major = i.version_major, .version_minor = i.version_minor, .cant_use_aperture = 0};
     return 0;
 }
-static int ka_enable(void *ctx, uint32_t mode) { (void)ctx; return ka.up ? ciuki_agp_drm_enable(mode) : -ENODEV; }
+static int ka_info(void *ctx, struct linuxdrm_agp_info *out)
+{ (void)ctx; int e = up_for(NULL); return e ? e : read_info(out); }
+static int ka_enable(void *ctx, uint32_t mode) { (void)ctx; return ka.explicit_holder ? -EBUSY : ka.up ? ciuki_agp_drm_enable(mode) : -ENODEV; }
 static int ka_alloc(void *ctx, uint32_t pages, int cached, uint32_t *handle)
-{ (void)ctx; return ka.up ? ciuki_agp_user_alloc(pages, cached != 0, handle) : -ENODEV; }
+{ (void)ctx; return ka.explicit_holder ? -EBUSY : ka.up ? ciuki_agp_user_alloc(pages, cached != 0, handle) : -ENODEV; }
 static int ka_bind(void *ctx, uint32_t handle, uint32_t pg_start, const uint32_t *bus, uint32_t pages)
-{ (void)ctx; return ka.up ? ciuki_agp_user_bind(handle, pg_start, bus, pages) : -ENODEV; }
-static int ka_unbind(void *ctx, uint32_t handle) { (void)ctx; return ka.up ? ciuki_agp_user_unbind(handle) : -ENODEV; }
-static void ka_free(void *ctx, uint32_t handle) { (void)ctx; if (ka.up) (void)ciuki_agp_user_free(handle); }
-static int ka_flush(void *ctx) { (void)ctx; return ka.up ? ciuki_agp_flush() : -ENODEV; }
+{ (void)ctx; return ka.explicit_holder ? -EBUSY : ka.up ? ciuki_agp_user_bind(handle, pg_start, bus, pages) : -ENODEV; }
+static int ka_unbind(void *ctx, uint32_t handle) { (void)ctx; return ka.explicit_holder ? -EBUSY : ka.up ? ciuki_agp_user_unbind(handle) : -ENODEV; }
+static void ka_free(void *ctx, uint32_t handle) { (void)ctx; if (ka.up && !ka.explicit_holder) (void)ciuki_agp_user_free(handle); }
+static int ka_flush(void *ctx) { (void)ctx; return ka.explicit_holder ? -EBUSY : ka.up ? ciuki_agp_flush() : -ENODEV; }
 
 const struct linuxdrm_agp linuxdrm_kernel_agp = {
     .ctx = NULL, .acquire = ka_acquire, .release = ka_release, .info = ka_info, .enable = ka_enable,
@@ -131,4 +135,88 @@ void linuxdrm_kernel_agp_stats(struct linuxdrm_kernel_agp_stats *out)
 {
     *out = (struct linuxdrm_kernel_agp_stats){.bringups = ka.bringups, .bringup_refusals = ka.bringup_refusals,
         .no_requester = ka.no_requester, .masters = ka.masters, .up = ka.up, .reason = ka.reason};
+}
+
+/* Explicit consumers use a stable registry function and their own acquisition
+ * token. No v6.1 active-device lookup occurs on this path. Serialized by the
+ * display owner's presenter, as the existing default seam is. */
+static int kb_live(struct linuxdrm_kernel_agp_binding *b)
+{
+    if (!b || !b->requester) return -ENODEV;
+    if (b->error) return b->error;
+    return b->acquired && ka.explicit_holder == b ? 0 : -ENODEV;
+}
+static int kb_acquire(void *ctx)
+{
+    struct linuxdrm_kernel_agp_binding *b = ctx;
+    if (b->error) return b->error;
+    if (b->acquired || ka.explicit_holder) return -EBUSY;
+    int e = up_for(b->requester);
+    if (!e) e = ciuki_agp_drm_acquire();
+    if (!e) { b->acquired = true; ka.explicit_holder = b; }
+    return e;
+}
+static void kb_release(void *ctx)
+{
+    struct linuxdrm_kernel_agp_binding *b = ctx;
+    if (kb_live(b)) return;
+    int e = ciuki_agp_drm_release();
+    if (e) b->error = e;
+    else { b->acquired = false; ka.explicit_holder = NULL; }
+}
+static int kb_info(void *ctx, struct linuxdrm_agp_info *out)
+{
+    struct linuxdrm_kernel_agp_binding *b = ctx;
+    if (!out) return -EINVAL;
+    if (b->error) return b->error;
+    int e = up_for(b->requester);
+    return e ? e : read_info(out);
+}
+static int kb_enable(void *ctx, uint32_t mode)
+{ int e = kb_live(ctx); return e ? e : ciuki_agp_drm_enable(mode); }
+static int kb_alloc(void *ctx, uint32_t pages, int cached, uint32_t *handle)
+{ int e = kb_live(ctx); return e ? e : ciuki_agp_user_alloc(pages, cached != 0, handle); }
+static int kb_bind(void *ctx, uint32_t handle, uint32_t start, const uint32_t *bus, uint32_t pages)
+{ int e = kb_live(ctx); return e ? e : ciuki_agp_user_bind(handle, start, bus, pages); }
+static int kb_unbind(void *ctx, uint32_t handle)
+{ int e = kb_live(ctx); return e ? e : ciuki_agp_user_unbind(handle); }
+static void kb_free(void *ctx, uint32_t handle)
+{
+    struct linuxdrm_kernel_agp_binding *b = ctx;
+    if (kb_live(b)) return;
+    int e = ciuki_agp_user_free(handle);
+    if (e) b->error = e;
+}
+static int kb_flush(void *ctx)
+{ int e = kb_live(ctx); return e ? e : ciuki_agp_flush(); }
+
+int linuxdrm_kernel_agp_bind(const struct pci_func *f, struct linuxdrm_kernel_agp_binding *b)
+{
+    if (!f || !b) return -EINVAL;
+    if (b->acquired || b->error) return -EBUSY; /* never erase retained ownership */
+    const struct pci_func *found = NULL;
+    for (unsigned i = 0, n = pci_count(); i < n; i++) {
+        const struct pci_func *p = pci_get(i);
+        if (p && p->bus == f->bus && p->dev == f->dev && p->fn == f->fn && p->vendor == f->vendor &&
+            p->device == f->device) { found = p; break; }
+    }
+    if (!found) return -ENODEV;
+    *b = (struct linuxdrm_kernel_agp_binding){.requester = found,
+        .ops = {.ctx = b, .acquire = kb_acquire, .release = kb_release, .info = kb_info, .enable = kb_enable,
+            .alloc = kb_alloc, .bind = kb_bind, .unbind = kb_unbind, .free = kb_free, .flush = kb_flush}};
+    return 0;
+}
+
+int linuxdrm_kernel_agp_unbind(struct linuxdrm_kernel_agp_binding *b)
+{
+    if (!b) return -EINVAL;
+    if (b->acquired || b->error || ka.explicit_holder == b) return -EBUSY;
+    *b = (struct linuxdrm_kernel_agp_binding){0};
+    return 0;
+}
+
+unsigned linuxdrm_kernel_agp_references(uint32_t lo, uint32_t hi)
+{
+    uint32_t holder = (uint32_t)(uintptr_t)ka.explicit_holder;
+    return holder && holder >= lo && holder < hi;
 }

@@ -758,3 +758,50 @@ tables, complete live owner views, VM removal during callable validation,
 independent VM/socket drain,
 failed-open retention and descriptor conversion;
 they do not execute an original VxD, its PM reflection or a socket callback.
+
+## Part 11: merged socket bridge and insertion references
+
+The accepted socket port is now present on this line. The original
+[Linux v6.12 socket shutdown](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c)
+removes 16-bit clients before powering the socket down; its
+[device layer](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/ds.c)
+uses device references and explicitly warns that a presence check does not
+retain a bound driver. The latter file and
+[cistpl.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cistpl.c)
+were also checked in the pinned, unchanged donor in this repository. A
+`pcc_dev_present` check alone therefore cannot back the owner contract.
+
+The plain-C `pccard_client` bridge now offers `pcc_generation`,
+`pcc_retain`, `pcc_owned`, `pcc_release` and `pcc_snapshot`. A reference
+pins the actual Linux device and this insertion's bridge record. Removal
+invalidates ownership before the client's remove callback; the final
+reference releases storage. Retaining an old record neither keeps hardware
+authorized nor binds a subsequent insertion. Driver/client pointers are
+cleared after removal and failed probe. Generation exhaustion fails cleanly
+instead of reusing a stale generation.
+On the UP kernel, checking the bound record and both software/physical
+presence runs under IRQ exclusion, so removal and replacement cannot run
+between those checks. This is a point-in-time check, not a hardware lock.
+
+`pcc_tuple_open/next/read/close` retain the same insertion and delegate to
+Linux's original first/next/data walker with its private cursor state. They
+preserve repeated tuples and function/link traversal, keep kernel pointers
+out of guest packets, bound copies before narrowing lengths, and return the
+full tuple length separately. Removal makes reads/iteration fail before
+accessing CIS storage. `pcc_snapshot` adds the real logical socket number
+and leaves failed output unchanged. Cursors allocate by actual demand.
+
+These are socket primitives, not an implementation of the Win9x Card
+Services packet/client/event engine. That engine, its checked native guest
+memory and register callback transport, and installed-package insertion/
+removal/Stop still need joining to `ndis_vxd_card_owner`. In particular,
+CardBus's existing weak `ndis_installed_removed` consumer has no production
+implementation yet; retaining a record does not solve retirement and
+same-BDF reinsertion of an entered host with quarantined resources.
+
+The native System VM owner/reflection remains independent unfinished code.
+The original [Microsoft Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/),
+chapters 21 and 29, and the owner's Resource Kit `wrkc28_10.htm`/
+`wrkc25_1.htm` still require an actual native System VM with its own
+executable PM-to-V86 return context. No new VM/PIC alias, no-op handler or
+unproved import availability is added by these socket primitives.

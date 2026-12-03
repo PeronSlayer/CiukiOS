@@ -9,10 +9,13 @@ extern uint32_t net_socket_count(void) __attribute__((weak));
 struct process;
 extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
 extern void w32_changed_wake(void) __attribute__((weak));
+/* fx-w32wake: proc/win32/service.c; harnesses without the Win32 personality */
+extern void w32_endpoint_changed(void *watch, unsigned kind) __attribute__((weak));
 #pragma weak w32_service_listen_ready /* fx-acceptwake: harnesses without the Win32 personality */
 #include <ciuki/desktop.h>
 #include <ciuki/signal.h>
 #include <ciuki/security.h>
+#include <ciuki/pollwait.h>
 #include "../fs/owner_channel.h"
 #pragma weak proc_notify /* sec-own: channel harnesses without the process table */
 
@@ -56,6 +59,13 @@ struct channel {
      * link closes; their O_ACCMODE. */
     struct proc_object *files[CIUKI_SECURITY_FILE_SLOTS];
     uint32_t file_access[CIUKI_SECURITY_FILE_SLOTS];
+    /* fx-w32wake: the Win32 service link whose waiters read this side's
+     * readiness (channel_w32_watch); NULL on every other channel. */
+    void *w32_watch[2];
+    uint8_t w32_kind[2];
+    /* fx-pollherd: the native poll entries of each side (ciuki/pollwait.h);
+     * a named pipe's two ends use these too, a mailslot its own head. */
+    struct poll_head poll[2];
 };
 
 static void channel_security_discard(struct channel *c);
@@ -180,6 +190,52 @@ static void channel_wake(struct channel *c, unsigned side)
         c->revoked[0] || c->revoked[1] || !c->open[side ^ 1])
         kwait_wake_all(&c->receive[side]);
 }
+/* fx-w32wake (docs/design/win32-personality-contract.md, amendment
+ * fx-w32wake): the readiness of `side` changed (a message was queued for it,
+ * its peer closed or an end was revoked). Only a side that Win32 waiters
+ * read is watched: the ends of a Win32 service link (proc/win32/service.c).
+ * Every other channel (native programs and the desktop, framed security
+ * services, kernel notifications, pipes) runs no Win32 code here: its own
+ * waiters sleep on c->changed/c->receive and on poll (channel_poll).
+ * Before, every send and close in the system called w32_changed_wake(),
+ * which made each Win32 service wait runnable (T23 boot 086: w32srv's 5 s
+ * W32_SVC_WAIT with 0.5-2.5 s not blocked). The state is published before
+ * this call, as for channel_wake. Thread context, no lock, no allocation. */
+static void channel_w32_changed(struct channel *c, unsigned side)
+{
+    if (c->w32_watch[side] && w32_endpoint_changed) w32_endpoint_changed(c->w32_watch[side], c->w32_kind[side]);
+}
+/* The link sets its watch while it retains `end` and clears it (watch NULL)
+ * before it drops that reference, so a watch never outlives its link. */
+void channel_w32_watch(struct proc_object *end, void *watch, unsigned kind)
+{
+    if (!desktop_object_is_channel(end)) return;
+    struct desktop_description *d = (struct desktop_description *)end;
+    struct channel *c = d->u.endpoint.channel;
+    if (!c || c->pipe_buffer || c->npipe || c->mailslot) return;
+    uint32_t f = irq_save();
+    c->w32_watch[d->u.endpoint.side] = watch;
+    c->w32_kind[d->u.endpoint.side] = watch ? (uint8_t)kind : 0;
+    irq_restore(f);
+}
+/* fx-pollherd (docs/design/win32-personality-contract.md, amendment
+ * fx-pollherd; Linux v6.12 fs/select.c pollwake, fs/pipe.c): the native
+ * pollers of `side` whose key meets `events` (0: every event, Linux's NULL
+ * key) scan again, and nobody else. Before, every change here called
+ * net_fd_changed(0, 0), which made every poll()/select() of the system and
+ * every adapter wait of lwIP runnable. The state is published before this
+ * call, as for channel_wake. Thread context; interrupts are disabled around
+ * the walk (the entries are on poll callers' stacks). */
+static void channel_poll(struct channel *c, unsigned side, uint32_t events)
+{
+    uint32_t f = irq_save();
+    poll_wake(&c->poll[side], events);
+    irq_restore(f);
+}
+/* Listening descriptors (DESKTOP_LISTEN) are one class: their readiness is
+ * a pending link of the poller's own service (channel_listen_poll_events),
+ * published by channel_service_offered. */
+static struct poll_head listen_poll;
 static bool channel_ui_authority(struct process *p)
 {
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
@@ -194,7 +250,28 @@ struct channel_operation {
     struct process *process;
     struct ua_pin pin;
     bool pinned;
+    bool pending; /* on pending_sends (below) */
+    struct channel_operation *pending_next;
 };
+/* fx-instexit round 3 (design review P2-1): the sends that have retained
+ * their attachments and not yet queued them. A full queue blocks the sender
+ * with the message in its operation only; until round 3 nothing but the
+ * reference said that the attached pipe end was on its way, so another
+ * thread's close of the sender's last descriptor revoked the side and the
+ * send then delivered an end that answered EACCES. An operation is listed
+ * from before its first attachment is retained until the message is queued
+ * (the queue then holds the ends) or the send is cancelled (channel_cleanup:
+ * the close that was held back takes effect then). */
+static struct channel_operation *pending_sends;
+static void channel_pending_remove(struct channel_operation *op)
+{
+    if (!op->pending) return;
+    struct channel_operation **at = &pending_sends;
+    while (*at && *at != op) at = &(*at)->pending_next;
+    if (*at) *at = op->pending_next;
+    op->pending = false; op->pending_next = 0;
+}
+static void channel_end_closed(struct process *p, struct desktop_description *d);
 
 static void channel_message_free(struct channel_message *m)
 {
@@ -210,6 +287,7 @@ int npipe_poll_events(struct desktop_description *d);
 void mailslot_release(struct desktop_description *d);
 int mailslot_rw(struct process *, struct desktop_description *, uint32_t, uint32_t, bool);
 int mailslot_poll_events(struct desktop_description *d);
+struct poll_head *mailslot_poll_head(struct desktop_description *d);
 /* f7-14: both processes hold opposite open ends of one channel. The
  * desktop's native clients are exactly its channel peers; the present lease
  * admits them beside the Win32 service links. */
@@ -263,8 +341,15 @@ void channel_release(struct desktop_description *d)
     c->inbox[side] = (struct channel_queue){ 0 };
     channel_wake(c, 0);
     channel_wake(c, 1);
-    if (net_fd_changed) net_fd_changed(0, 0);
-    if (w32_changed_wake) w32_changed_wake();
+    /* fx-pollherd: the peer's hang-up (POLLHUP, POLLIN at end of file; a
+     * pipe's write end POLLERR). Linux pipe_release wakes both queues with
+     * no key. This side's description is being released: nobody polls it. */
+    channel_poll(c, side ^ 1, 0);
+    /* fx-w32wake: the hang-up. A service link retains both of its ends
+     * while it watches them, so a watched channel is not released here
+     * today; the calls keep the hang-up published if that ever changes. */
+    channel_w32_changed(c, 0);
+    channel_w32_changed(c, 1);
     if (c->service) channel_security_discard(c);
     if (!c->open[side ^ 1]) {
         struct channel **at=&security_channels;
@@ -336,6 +421,25 @@ static void channel_cleanup(void *arg)
 {
     struct channel_operation *op = arg;
     if (op->pinned) ua_unpin(op->process->memory, &op->pin);
+    if (op->pending) {
+        /* fx-instexit round 3: a send given up before its message was queued
+         * (signal, peer gone, bad attachment, the sender stopping). Its
+         * attachments stop counting as held; an end the sender holds through
+         * no descriptor any more is treated as closed by it now, exactly as
+         * the close that found this send in progress would have treated it.
+         * p->fds is absent when a discarded process's threads are released
+         * after its descriptors (proc_discard). */
+        struct process *p = op->process;
+        channel_pending_remove(op);
+        for (unsigned i = 0; op->message && i < CIUKI_MESSAGE_FD_MAX; i++) {
+            struct desktop_description *d = op->message->attachments[i];
+            if (!d || d->kind != DESKTOP_CHANNEL) continue;
+            bool held = false;
+            for (unsigned fd = 0; p->fds && fd < CIUKI_OPEN_MAX && !held; fd++)
+                held = p->fds[fd].object == &d->object;
+            if (!held) channel_end_closed(p, d);
+        }
+    }
     channel_message_free(op->message);
     op->endpoint->object.release(&op->endpoint->object);
     kfree(op);
@@ -429,10 +533,14 @@ int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t add
             e=write?copy_from_user(c->pipe_buffer+at,address,first):copy_to_user(address,c->pipe_buffer+at,first);
             if(!e&&first<n)e=write?copy_from_user(c->pipe_buffer,address+first,n-first):copy_to_user(address+first,c->pipe_buffer,n-first);
             if(e)return channel_end(op,e);
+            bool was_empty=!c->pipe_bytes,was_full=c->pipe_bytes==4096;
             if(write)c->pipe_bytes+=n;
             else {c->pipe_head=(c->pipe_head+n)%4096;c->pipe_bytes-=n;}
             channel_wake(c,0);channel_wake(c,1);
-            if(net_fd_changed)net_fd_changed(0,0);
+            /* fx-pollherd, Linux fs/pipe.c: readers when it was empty
+             * (EPOLLIN), writers when it was full (EPOLLOUT). */
+            if(write&&was_empty)channel_poll(c,0,POLLIN);
+            if(!write&&was_full)channel_poll(c,1,POLLOUT);
             return channel_end(op,(int)n);
         }
         if(!write&&(!c->open[1]||c->revoked[1]))return channel_end(op,0);
@@ -479,6 +587,7 @@ int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t b
             unsigned n=bytes<available?bytes:available;
             unsigned at=write?(c->pipe_head+c->pipe_bytes)%4096:c->pipe_head;
             unsigned first=n<4096-at?n:4096-at;
+            bool was_empty=!c->pipe_bytes,was_full=c->pipe_bytes==4096;
             if(write) {
                 memcpy(c->pipe_buffer+at,buffer,first);
                 if(first<n)memcpy(c->pipe_buffer,(const uint8_t *)buffer+first,n-first);
@@ -489,7 +598,8 @@ int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t b
                 c->pipe_head=(c->pipe_head+n)%4096;c->pipe_bytes-=n;
             }
             channel_wake(c,0);channel_wake(c,1);
-            if(net_fd_changed)net_fd_changed(0,0);
+            if(write&&was_empty)channel_poll(c,0,POLLIN); /* fx-pollherd, as channel_pipe_rw */
+            if(!write&&was_full)channel_poll(c,1,POLLOUT);
             return (int)n;
         }
         if(!write&&(!c->open[1]||c->revoked[1]))return 0;
@@ -497,6 +607,39 @@ int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t b
     }
 }
 
+/* fx-instexit: an anonymous pipe end as a message attachment. Windows 98
+ * hands a Win32 parent's redirected standard handles to the MS-DOS program
+ * it starts (Microsoft KB Q150956: the child and its batch files inherit the
+ * redirected handles of the console they share); here the DOS window is
+ * started by the session desktop, so the ends travel from the requester
+ * (the DOS agent of a Win32 caller, the Terminal's DOS_PIPE) to the desktop
+ * in the request and reach the DOS Box by ordinary inheritance. acc-installers
+ * 59d52159: the agent's request was refused with EBADF (attachments carried
+ * surfaces only) and it ended with 255 before the desktop saw DOS_RUN.
+ * The rule keeps user-security-kernel.md's attachment row ("Rights may only
+ * be reduced. Cross-session/credential descriptor transfer is refused"): only
+ * an end of an anonymous pipe (never a named pipe, a mailslot or a message
+ * endpoint) that the sender may use itself, and only towards an endpoint
+ * bound to the same credential as the end, which is what every later
+ * channel_pipe_rw of the receiver requires anyway. The open description
+ * itself travels (same end, same access); it arrives close-on-exec like a
+ * surface. -EBADF: not such an end; -EACCES: the sender may not use it;
+ * -EPERM: the receiving endpoint has another credential. */
+static int pipe_attachment(struct process *p, const struct channel *link, unsigned peer, int32_t fd,
+                           struct desktop_description **out)
+{
+    struct desktop_description *x = desktop_fd(p, fd);
+    if (!x || !channel_is_pipe(x) || x->u.endpoint.channel->npipe || x->u.endpoint.channel->mailslot) return -EBADF;
+    const struct channel *c = x->u.endpoint.channel;
+    unsigned side = x->u.endpoint.side;
+    if (c->revoked[side] || !security_subject_matches(c->subjects[side], p)) return -EACCES;
+    const struct ciuki_credential *end = security_subject_credential(c->subjects[side]),
+                                  *to = security_subject_credential(link->subjects[peer]);
+    if (!end || !to || memcmp(end, to, sizeof(*end))) return -EPERM;
+    x->object.retain(&x->object);
+    *out = x;
+    return 0;
+}
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags)
 {
     struct desktop_description *d = desktop_fd(p, fd);
@@ -527,8 +670,14 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         if (w->data[i]) return channel_end(op, -EINVAL);
     for (unsigned i = w->fd_count; i < CIUKI_MESSAGE_FD_MAX; i++)
         if (w->fds[i]) return channel_end(op, -EINVAL);
+    /* fx-instexit round 3: listed before the first end is retained (an
+     * allocation below may reach a voluntary point). */
+    if (w->fd_count) { op->pending = true; op->pending_next = pending_sends; pending_sends = op; }
     for (unsigned i = 0; i < w->fd_count; i++) {
         err = surface_attachment(p, w->fds[i], &op->message->attachments[i]);
+        /* Not a surface: an anonymous pipe end may travel too (above). */
+        if (err == -EBADF)
+            err = pipe_attachment(p, d->u.endpoint.channel, d->u.endpoint.side ^ 1, w->fds[i], &op->message->attachments[i]);
         if (err) return channel_end(op, err);
         w->fds[i] = 0;
     }
@@ -561,8 +710,11 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             err=channel_security_frame(c,d->u.endpoint.side,w);
             if (!err) {
                 channel_wake(c, peer);
-                if (net_fd_changed) net_fd_changed(0,0);
-                if (w32_changed_wake) w32_changed_wake();
+                /* fx-pollherd: a complete frame makes the peer readable
+                 * (channel_security_readable); a fragment does not, and a
+                 * spurious scan of the peer's poll is the only cost. */
+                channel_poll(c, peer, POLLIN);
+                channel_w32_changed(c, peer); /* fx-w32wake: a framed service is never watched */
                 /* sec-own: PID 1 serves OWNER in its maintenance turn; wake
                  * it for a complete request instead of the 100-tick poll. */
                 if (c->service==CIUKI_SECURITY_SERVICE_OWNER && !d->u.endpoint.side && c->complete[0] && proc_notify) proc_notify();
@@ -575,6 +727,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             else q->head = op->message;
             q->tail = op->message;
             q->count++;
+            channel_pending_remove(op); /* fx-instexit round 3: the queue holds the attachments now */
             if (c->readiness) c->ready_sent=true;
             desktop_objects.messages++;
             /* The successful enqueue is delivery; failed/full queues and
@@ -588,8 +741,10 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             if (hints & CIUKI_CHANNEL_INPUT) task_input_delivered(receiver);
             irq_restore(f);
             channel_wake(c, peer);
-            if (net_fd_changed) net_fd_changed(0, 0);
-            if (w32_changed_wake) w32_changed_wake();
+            /* fx-pollherd: the peer's POLLIN, when its inbox was empty (a
+             * poller of a non-empty inbox is not asleep: it was ready). */
+            if (q->count == 1) channel_poll(c, peer, POLLIN);
+            channel_w32_changed(c, peer); /* fx-w32wake: only the waiters of this end */
             op->message = 0;
             return channel_end(op, 0);
         }
@@ -677,7 +832,9 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
                 }
                 if (side==0 && c->drained[side]) channel_security_discard(c);
                 channel_wake(c, side);
-                if (net_fd_changed) net_fd_changed(0,0);
+                /* fx-pollherd: reading a fragment makes nothing readable or
+                 * writable for anyone (a service link does not queue in the
+                 * inbox, so its POLLOUT does not move): no poll wake. */
                 err=1;
             }
             break;
@@ -702,9 +859,13 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
                         /* fx-picfreeze round 2: the numbers were chosen free before the
                          * (pinned, non-yielding) copy; an install that would replace a
                          * desktop slot is recorded (grants.c fd_release_note). */
-                        if (p->fds[out.fds[i]].object && fd_release_note)
+                        bool over = p->fds[out.fds[i]].object != 0;
+                        if (over && fd_release_note)
                             fd_release_note(p, out.fds[i], 0, FD_NOTE_INSTALL_OVER, (uintptr_t)__builtin_return_address(0));
                         p->fds[out.fds[i]] = (struct proc_fd){ &m->attachments[i]->object, FD_CLOEXEC };
+                        /* fx-pollherd: a poll of the replaced descriptor reports
+                         * POLLNVAL; the global wake that used to follow is gone. */
+                        if (over && net_fd_changed) net_fd_changed(p, (unsigned)out.fds[i]);
                         m->attachments[i] = 0;
                     }
                     q->head = m->next;
@@ -716,7 +877,9 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
                     if (c->service && side==1) c->admitted=true;
                     if (c->service && side==0 && !q->count) channel_security_discard(c);
                     channel_wake(c, side);
-                    if (net_fd_changed) net_fd_changed(0, 0);
+                    /* fx-pollherd: the peer's POLLOUT, when this inbox was full
+                     * (Linux pipe_read wakes writers only if it was full). */
+                    if (q->count + 1 == CIUKI_CHANNEL_QUEUE_MAX) channel_poll(c, side ^ 1, POLLOUT);
                     channel_message_free(m);
                     err = 1;
                 }
@@ -828,47 +991,102 @@ void channel_peer_put(struct security_peer *p)
  * last descriptor referring to it is closed. An ordinary endpoint reaches
  * another process only through same-credential inheritance (proc_inherit
  * requires security_same, channel_process_prepare checks the bound
- * credential; attachments carry surfaces only), and inheritance keeps the
+ * credential; attachments carry surfaces and, since fx-instexit, ends of
+ * anonymous pipes towards the same credential), and inheritance keeps the
  * established peer (user-security-kernel.md: "Dup/inheritance do not change
  * its peer"). So the bound subject's close does not revoke an ordinary side
  * while a live process with that credential still holds it; the side then
  * closes at the final release (channel_release) or with the subject's exit
- * (channel_security_revoke). Service links keep revocation at close. */
+ * (channel_security_revoke; fx-instexit round 3: an anonymous pipe side that
+ * is still held outlives that exit too). Service links keep revocation at
+ * close. */
 /* Weak: channel host harnesses without the process table keep the plain rule. */
 #pragma weak proc_reserved_at_slot
-static bool channel_endpoint_inherited(const struct process *closing, const struct desktop_description *d,
-                                       const struct security_subject *bound)
+/* An end is held for a process that may use it, apart from the descriptors
+ * of EXCEPT (the process closing or ending): the one question of the close
+ * rule above and of the exit rule (channel_security_revoke). The close rule
+ * asks for the description D that was closed, as it always did (a named pipe
+ * instance can have a disconnected client's description on the same side);
+ * the exit rule has no description and asks for side END_SIDE of END, which
+ * for an anonymous pipe is one description (channel_pipe_pair).
+ * Three holders count, each of the side's bound credential:
+ * - a descriptor of another live process (inheritance, a received end);
+ * - fx-instexit: an end queued as a message attachment on an endpoint that
+ *   can still receive it. pipe_attachment admitted it only towards an endpoint
+ *   bound to the end's credential; an endpoint that is closed, revoked or
+ *   bound to a subject that is no longer live (ended, or its session closing)
+ *   delivers nothing, and its queued messages go with it;
+ * - fx-instexit round 3 (design review P2-1): an end retained by a send that
+ *   is still waiting for queue space (pending_sends), while its sender is
+ *   live: a stopping sender's send ends without delivering.
+ * Message endpoints are never attachments, so only the first applies to them. */
+static bool channel_end_is(const struct desktop_description *x, const struct desktop_description *d,
+                           const struct channel *end, unsigned end_side)
 {
-    if (d->references <= 1 || !proc_reserved_at_slot) return false; /* only the closing descriptor remains */
+    if (d) return x == d;
+    return x && x->kind == DESKTOP_CHANNEL && x->u.endpoint.channel == end && x->u.endpoint.side == end_side;
+}
+static bool channel_end_held(const struct process *except, const struct desktop_description *d,
+                             const struct channel *end, unsigned end_side)
+{
+    const struct security_subject *bound = end->subjects[end_side];
+    for (const struct channel *c = security_channels; c; c = c->security_next)
+        for (unsigned side = 0; side < 2; side++) {
+            if (!c->open[side] || c->revoked[side] || !security_subject_live(c->subjects[side])) continue;
+            for (const struct channel_message *m = c->inbox[side].head; m; m = m->next)
+                for (unsigned i = 0; i < CIUKI_MESSAGE_FD_MAX; i++)
+                    if (channel_end_is(m->attachments[i], d, end, end_side)) return true;
+        }
+    for (const struct channel_operation *op = pending_sends; op; op = op->pending_next) {
+        if (!op->message || op->process->state == PROC_STOPPING || !security_process_live(op->process)) continue;
+        for (unsigned i = 0; i < CIUKI_MESSAGE_FD_MAX; i++)
+            if (channel_end_is(op->message->attachments[i], d, end, end_side)) return true;
+    }
+    if (!proc_reserved_at_slot) return false;
     for (unsigned slot = 0; slot < CIUKI_PROCESS_MAX; slot++) {
         const struct process *q = proc_reserved_at_slot(slot);
-        if (!q || q == closing || !q->fds || !security_process_live(q) || !security_subject_matches(bound, q)) continue;
+        if (!q || q == except || !q->fds || !security_process_live(q) || !security_subject_matches(bound, q)) continue;
         for (unsigned fd = 0; fd < CIUKI_OPEN_MAX; fd++)
-            if (q->fds[fd].object == &d->object) return true;
+            if (channel_end_is(desktop_fd(q, (int32_t)fd), d, end, end_side)) return true;
     }
     return false;
+}
+static bool channel_endpoint_inherited(const struct process *closing, const struct desktop_description *d)
+{
+    if (d->references <= 1) return false; /* only the closing descriptor remains */
+    return channel_end_held(closing, d, d->u.endpoint.channel, d->u.endpoint.side);
+}
+/* The close rule for an end P has just stopped holding: its last descriptor
+ * (channel_fd_closed) or, with no descriptor left, the attachment of a send
+ * it gave up (channel_cleanup). */
+static void channel_end_closed(struct process *p, struct desktop_description *d)
+{
+    struct channel *c = d->u.endpoint.channel;
+    unsigned side = d->u.endpoint.side;
+    if (c->subjects[side] == p->subject && (c->service || !channel_endpoint_inherited(p, d))) {
+        c->revoked[side] = true;
+        if (c->service) channel_security_discard(c);
+        channel_receive_owners(c);
+        channel_wake(c, 0); channel_wake(c, 1);
+        /* fx-w32wake: a revoked end is the peer's hang-up (channel_poll_events
+         * POLLHUP). No Win32 wake was published here before: the server's
+         * service wait saw it at the next send anywhere in the system. */
+        channel_w32_changed(c, 0); channel_w32_changed(c, 1);
+        /* fx-pollherd: the same for native polls. Before, the close's
+         * net_fd_changed(p, fd) woke every poller of the system; now it
+         * wakes only p's, and the peer is told here. */
+        channel_poll(c, 0, 0); channel_poll(c, 1, 0);
+        channel_security_reclaim(c);
+    }
 }
 void channel_fd_closed(struct process *p, struct proc_object *object)
 {
     /* Called after detaching the slot. A duplicate still owns the endpoint. */
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++)
         if (p->fds[i].object == object) return;
-    struct desktop_description *d = 0;
     /* Object may be a file/socket; never inspect a foreign object layout. */
     if (!desktop_object_is_channel(object)) return;
-    d = (struct desktop_description *)object;
-    if (d->kind == DESKTOP_CHANNEL) {
-        struct channel *c = d->u.endpoint.channel;
-        unsigned side = d->u.endpoint.side;
-        if (c->subjects[side] == p->subject &&
-            (c->service || !channel_endpoint_inherited(p, d, c->subjects[side]))) {
-            c->revoked[side] = true;
-            if (c->service) channel_security_discard(c);
-            channel_receive_owners(c);
-            channel_wake(c, 0); channel_wake(c, 1);
-            channel_security_reclaim(c);
-        }
-    }
+    channel_end_closed(p, (struct desktop_description *)object);
 }
 /* Inheritance preserves the established peer and generation. Only an explicit
  * controller handoff may replace an initially unbound endpoint identity. */
@@ -953,7 +1171,7 @@ int channel_listen_poll_events(struct process *p, const struct desktop_descripti
  * the registration; the descriptor carries no authority of its own: its
  * readiness re-checks the polling process's role every time. Noninheritable
  * (desktop_description_new) and close-on-exec; never an attachment
- * (surface_attachment accepts surfaces only). */
+ * (channel_send attaches surfaces and ends of anonymous pipes only). */
 int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_t *fd)
 {
     int slot=desktop_fd_slot(p,0);
@@ -982,6 +1200,15 @@ int channel_poll_events(struct desktop_description *d)
     if (!revoked && c->open[side ^ 1] && c->inbox[side ^ 1].count < CIUKI_CHANNEL_QUEUE_MAX) events |= POLLOUT;
     if (!c->open[side ^ 1] || revoked) events |= POLLHUP;
     return events;
+}
+/* fx-pollherd: the head on which net_poll registers a channel, pipe, named
+ * pipe or mailslot end, or a listening descriptor (ciuki/pollwait.h). */
+struct poll_head *channel_poll_head(struct desktop_description *d)
+{
+    if (d->kind == DESKTOP_LISTEN) return &listen_poll;
+    struct channel *c = d->u.endpoint.channel;
+    if (c->mailslot) return mailslot_poll_head(d);
+    return &c->poll[d->u.endpoint.side];
 }
 /* Called only for an actual blocking POLLIN wait, after poll's readiness
  * pass. Querying readiness (including timeout=0) must have no donation side
@@ -1068,8 +1295,8 @@ int channel_kernel_notify(struct proc_object *end, const void *data, uint32_t le
     q->tail=m; q->count++;
     desktop_objects.messages++;
     channel_wake(c, peer);
-    if (net_fd_changed) net_fd_changed(0,0);
-    if (w32_changed_wake) w32_changed_wake();
+    channel_poll(c, peer, POLLIN); /* fx-pollherd: queued only into an empty inbox */
+    channel_w32_changed(c, peer); /* fx-w32wake: a kernel endpoint is never watched */
     return 1;
 }
 /* --- sec-k07 (end) --- */
@@ -1131,6 +1358,7 @@ static void channel_security_timeout(struct channel *c)
         ((!c->admitted || (c->replying && !c->complete[1])) && g_ticks>=c->deadline)) {
         channel_security_discard(c); c->revoked[0]=c->revoked[1]=true;
         channel_wake(c, 0); channel_wake(c, 1);
+        channel_poll(c, 0, 0); channel_poll(c, 1, 0); /* fx-pollherd: both hang up */
     }
 }
 static int channel_security_server_fd(const struct channel *c, const struct process *p)
@@ -1160,15 +1388,35 @@ static void channel_security_reclaim(struct channel *c)
         if (server->fds[i].object==endpoint) desktop_close(server,(int32_t)i);
     endpoint->release(endpoint); /* May free c; callers must own an end or stop using c. */
 }
+/* The subject's exit. fx-instexit round 3 (design review P2-2): a side of an
+ * anonymous pipe that is still held for a live process of the bound
+ * credential (channel_end_held: its descriptor, an end queued for it, the
+ * waiting send of another live process) is not revoked: Windows keeps a pipe
+ * while any process has a handle to it, and an inherited or duplicated handle
+ * refers to the same pipe object as its creator's (Microsoft Learn "Anonymous
+ * Pipe Operations": "An anonymous pipe exists until all pipe handles, both
+ * read and write, have been closed"; "Handle Inheritance": "A duplicated or
+ * inherited handle is a unique value, but it refers to the same object as the
+ * original handle"; "Pipe Handle Inheritance"; CloseHandle). The side stays
+ * bound to the ended subject, whose credential every later use is still
+ * checked against (channel_pipe_rw, channel_pipe_end, channel_process_prepare),
+ * so only that credential can use it and no close revokes it again; it closes
+ * at its last release. A credential includes its session, and a holder counts
+ * only while it is live: a side nobody of that credential holds, and every
+ * side at the end of the session, is revoked as before. Message endpoints,
+ * whose peer is one process, and service links are revoked as before. */
 void channel_security_revoke(struct process *p)
 {
     for (struct channel *c=security_channels,*next;c;c=next) {
         next=c->security_next;
         for (unsigned side=0;side<2;side++) if (c->subjects[side]==p->subject) {
+            if (c->pipe_buffer && c->open[side] && !c->revoked[side] && channel_end_held(p,0,c,side)) continue;
             c->revoked[side]=true;
             if (c->service) channel_security_discard(c);
             channel_receive_owners(c);
             channel_wake(c, 0); channel_wake(c, 1);
+            channel_w32_changed(c, 0); channel_w32_changed(c, 1); /* fx-w32wake: the peer's hang-up */
+            channel_poll(c, 0, 0); channel_poll(c, 1, 0); /* fx-pollherd: the same for native polls */
         }
         if (c->revoked[0] || c->revoked[1]) channel_security_reclaim(c);
     }
@@ -1261,14 +1509,17 @@ static void channel_security_message(struct channel *c, unsigned side, struct ci
     }
 }
 /* fx-acceptwake: a published pending link wakes the server wherever it
- * waits: the W32 service wait (w32_changed_wake) and poll (net_fd_changed,
- * which ends cu_wait_change for every poller to re-evaluate readiness), as a
- * delivered message does in channel_send. Same context and rules: thread
- * context of the connecting process, no lock held, no allocation. */
+ * waits: the W32 service wait (w32_changed_wake) and poll, as a delivered
+ * message does in channel_send. Same context and rules: thread context of
+ * the connecting process, no lock held, no allocation. fx-pollherd: only
+ * the polls of listening descriptors scan again (all of them: the link's
+ * service is matched by channel_listen_poll_events), not every poller. */
 void channel_service_offered(void)
 {
     if (w32_changed_wake) w32_changed_wake();
-    if (net_fd_changed) net_fd_changed(0,0);
+    uint32_t f = irq_save();
+    poll_wake(&listen_poll, POLLIN);
+    irq_restore(f);
 }
 static void channel_link_output(struct channel *c, unsigned side, int32_t fd, struct ciuki_security_link *out)
 {
@@ -1298,6 +1549,7 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
          * worker's retained subject revokes and its durable protocol recovers. */
         channel_security_discard(c); c->revoked[0]=c->revoked[1]=true;
         channel_wake(c, 0); channel_wake(c, 1);
+        channel_poll(c, 0, 0); channel_poll(c, 1, 0); /* fx-pollherd: both hang up */
         channel_security_reclaim(c);
         return 0;
     }
@@ -1491,7 +1743,7 @@ int channel_owner_reply(struct owner_exchange *exchange,int status,const void *b
         if(e) { channel_security_discard(c); c->revoked[0]=c->revoked[1]=true; return e; }
         offset+=n;
     } while(offset<bytes);
-    channel_wake(c,0); if(net_fd_changed) net_fd_changed(0,0); return 0;
+    channel_wake(c,0); channel_poll(c,0,POLLIN); return 0; /* fx-pollherd: the client's reply */
 }
 void channel_owner_done(struct owner_exchange *exchange)
 {

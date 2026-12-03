@@ -1,4 +1,356 @@
-# F7 NVIDIA NV04–NV20: software-only admission
+# fx-nvvieux implementation research (2026-11-26)
+
+The current directive supersedes the historical software-only policy below.
+Admission must be automatic after a functional channel/fence/triangle check on
+this machine; a tester or physical board is not an approval prerequisite.
+An incomplete functional check must not be represented as completed admission.
+
+The bound-PCI continuation supplies actual configuration access, capability
+traversal, header/PCIe/PCI-X save and verified restore, decode/master control
+and native D0/D3hot transitions. BARs precede command/decode on restore;
+status W1C bits are never replayed as part of command writes. Peer handles
+are read-only and scoped to the port lifetime. D3 and failed configuration
+block register/VRAM I/O and work/IRQ dispatch. Research and exclusions are in
+[the validation record](../validation/fx-nvvieux.md#round-10-continuation-bound-configuration-and-pm-services).
+These services support the original retained-device suspend/resume
+transaction. The monitoring continuation adds the complete
+original external I2C drivers, device-bound attribute lifetimes and bounded
+read-only copies of real sensor/PM/platform attributes. Platform ACPI/APM
+power-source and backlight facts come from the existing kernel services
+through versioned K2 exports. Original PM power notifications are delivered
+synchronously under the retained device reservation; no NV40/NV50 backlight
+backend or second firmware owner is selected. Retained-device sleep/resume
+now invokes the original PCI callbacks, with checked native BO/CPU-map,
+AGP, IRQ and exclusive resume-POST lifetimes. The native console retains
+the device and publishes a fresh framebuffer generation after restore.
+Complete implementation and host coverage are recorded in
+[the retained PM continuation](../validation/fx-nvvieux.md#retained-pm-transaction-implementation).
+
+**Lane status (2026-11-27, Round 10 completion).** The NV04-NV2x port is
+whole: the original v3.3 units build in NVIDIA.CKM (91 compile units, 141
+pinned original files), including the generic MXM unit and the two ACPI
+services of the original LVDS detection (`nouveau_acpi_edid` over the
+kernel's cached LCD `_DDC` copy, `acpi_lid_open` over the cached ACPI lid
+fact; `nouveau_connector.c` alone builds with `CONFIG_ACPI`/`CONFIG_ACPI_BUTTON`).
+Remaining Linux exclusions are design or chipset boundaries: Linux fbcon
+(the native console owns that lifetime), NV30+/NV50+ engines and VM,
+nouveau_acpi.c's hybrid-graphics `_DSM`/switcheroo/`_ROM` paths, the
+NV40/NV50-only backlight backend, debugfs and 32-bit compat ioctls. Paragraphs
+below that call the port incomplete describe earlier rounds. Evidence and
+limits: [Round 10 completion](../validation/fx-nvvieux.md#round-10-completion-verification-mxm-and-lvds-acpi-services-2026-11-27).
+
+Primary sources checked before implementation:
+
+- [Linux v3.3 nouveau](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),
+  read from the pinned local linux-3.3 tree (archive/hash in
+  `third_party/linux-nouveau-3.3/UPSTREAM.json`; web file fetch unavailable).
+  `nouveau_bios.c:6375-6503` parses ROM, determines whether the adapter is
+  POSTed, and executes initialization tables only when required. The prior
+  no-op BIOS and unknown-clock stubs omit this behavior. Port the original
+  parser/interpreter and clock code rather than assume firmware initialization.
+- [Mesa 7.11.2 release archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+  and [libdrm release archive](https://dri.freedesktop.org/libdrm/): retain the
+  existing nouveau_vieux / libdrm 0.6 API pairing and shared Mesa core.
+- [envytools DMA pusher](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html):
+  GET/PUT, old jump and NV1A+ call/return, DMA_PUSHER fault semantics.
+- [envytools puller](https://envytools.readthedocs.io/en/latest/hw/fifo/puller.html):
+  software-object CACHE_ERROR is normal on these chips; it must continue to
+  reach nouveau's software-method handlers, not be quarantined indiscriminately.
+- Windows 98 Resource Kit, read-only `wrkc12_1.htm:22` and
+  `wrkc30_3.htm:426-436`: applications use the adapter's functionality through
+  the API; the OS owns AGP initialization and memory mapping. No RAM limit or
+  GART ownership inference is changed here.
+
+The existing host model counts draw methods but implements only M2MF and 2D
+copies in the earlier evidence. Round 3 adds a bounded, explicit untextured
+Gouraud triangle rasterizer and the private shared native/PE
+`cm_nouveau_admission_triangle` component. The checker requires changed
+interior pixels for two colours, unchanged exterior pixels, actual Mesa
+submission and no SWRAST fallback; dropped draws must fail. Gouraud and
+scissor checks exercise model interpolation and clipping independently.
+Round 4 wires the client check into the shared native/PE device adapter: a
+new device renders with a disposable nonshared GL context before an application
+context is returned. Its failure is sticky on that device and WGL closes it
+and selects software. Shared contexts reuse the device result. Small drawables
+(1..15 pixels in either dimension) require two successive colours from a
+covering triangle; larger drawables also require exterior preservation.
+Round 5 removes the separate probe prerequisite. The existing DRM-specific
+admission callback permits a provisional, lease/generation-bound first OPEN;
+the native feature callback remains unqualified until the rendered result.
+The private `CM_NOUVEAU_ADMISSION` record follows disposable-context/screen
+cleanup. The kernel requires BO reads, submissions and exactly the original
+kernel/server channels before accepting success; PRESENT stays blocked until
+then. Failed results reject further controls and presentations; CLOSE remains
+available. Initialization/check/marker failure disables attempts for the boot.
+The existing `display_attempt_session` policy, key `3d-nvvieux`, runs in a
+bounded background VFS scope before initialization and finishes only after
+successful admission and clean teardown. An owner stop defers disk completion
+to the desktop notification outside the presenter. The copy probe remains a
+diagnostic and cannot qualify 3D. No public ABI or upstream source changes.
+The private K2 hooks `nv2d_mesa_unload_ready` / `nv2d_mesa_fini` now refuse
+live/attached/retained state and release the sub-owner MMIO cookie only after
+proved clean teardown. Round 9 packages them in NVIDIA.CKM and makes the
+complete idle proof a display-class stop veto before provider slots clear.
+The implementation report records verification and the lead's remaining
+integration and outside-sandbox coverage checks.
+
+The next Round 10 continuation links original CH7006/SIL164 encoder drivers
+and a device-scoped v3.3 I2C registry (driver ID match, probe/refusal, explicit
+client ownership, detach/rebind and adapter removal). The v3.3 and v6.1
+personalities retain separate typed records; no Linux object crosses that
+boundary. Eight explicit source patches check KMS property/ID/gamma/cursor
+allocation results and unwind failed output construction. Original vendored
+bytes remain pinned; derived compile copies and every adaptation are listed
+in `third_party/linux-nouveau-3.3/PATCHES.md`. The owner reservations and
+original VGA BO also leave before TTM teardown after a failed load. This
+adds no native modeset/console or PM-publication claim.
+
+The native scanout continuation supplies a private owned mode transaction
+in `mesa/scanout.c`: original connector mode probing and encoder/CRTC
+routing, linear 16/32-bit framebuffer BOs, pinned double buffers, original
+queued flips drained through checked original fences, and saved-register
+restoration with scanout-address readback. Client rendering and native
+scanout leases exclude each other. Failed restoration or uncertain flip
+completion disables DMA and retains both old and candidate backing.
+Explicit synthetic DCB3.0 connector/encoder tables exercise head-1 routing
+on dual-head models, alongside the original pre-DCB fallback. All vendor
+bytes remain pinned. A ninth patch checks adjusted-mode allocation; the
+existing display patch also corrects flip-failure pin ownership. A forced
+private ROM accessor header preserves x86 unaligned little-endian loads
+without disabling sanitizer checks. The common recipe is now 80 units
+(70 original and ten adapters).
+
+The next continuation builds a private `display_mode_provider` with
+prepare/begin/set/write/lfb/publish/end/complete and a separate quiesced
+access grant. Its begin requires the exact previous fbdev generation to
+be idle-proven and revoked, and the 2D engine stopped. BAR0 stays held;
+the old framebuffer/tail claims leave before original BIOS init. A new
+optional heap callback establishes tail/heap only after successful BIOS
+initialization and whole-BAR1 return, before original PM/VRAM/TTM device
+initialization. Separate low/upper registry guards cover all owner
+reservations outside the heap up to the retained tail, through original
+unload and heap retirement. The existing render path keeps its
+live-framebuffer proof.
+
+Publication detaches both temporary BO CPU maps after an original fence
+drain, revokes the whole temporary heap alias, then atomically partitions
+the idle-proven registry claim into retained left/front/right claims with
+fresh generations. Only retained sides are remapped. An exact stopped
+access offer passes the page-aligned front to fbdev; no unrelated BO
+backing is freed. End accepts either an unconsumed offer or a fresh fbdev
+generation already revoked by its admitted change, reacquires the exact
+front, restores its VA and both original BO maps, then proves output
+restoration before freeing BOs/heap/DMA backing. An active/uncertain fbdev
+claim refuses reacquisition and retains backing. Destroy also refuses
+while the external framebuffer lease owns the detached CPU mapping.
+
+The provider is advertised in `nv2d_driver` after the shared native display/GL
+lifetime and actual core/display.c + fbdev transaction fixtures were added.
+The original KMS instance and server channel survive each GL client; a
+borrow creates independent DRI2 names/buffers and a client file, names the
+exact pinned front only in the server, and drains before releasing it.
+Native creation defers drawable allocations so unused desktop-sized GL
+buffers cannot exhaust a small card before its scanout is created. Rendered
+admission remains client-bound and requires fresh submissions/readbacks for
+each borrow. Set/flip/CPU-map reclaim/restore/destroy refuse a live borrow.
+The native synchronous presenter supplies sync/stop and an idle-only CPU
+ready proof while CPU 2D drawing uses fbdev. Stop closes the borrowed GL
+client before fbdev revokes its alias; end then restores/unloads the device.
+The allocation's DMA-pin generation remains independent of the framebuffer
+and is used for unpin. The routed IRQ worker takes the owner reservation
+and presenter even without a GL consumer; transient contention keeps the
+line masked and retries after releasing the shared DRM reservation.
+Native begin/end share that existing synchronous task-reentrant reservation
+through a versioned module import, so detach cannot race entry to the
+shared IRQ service. The fallback guard also stamps the current published
+framebuffer generation when 2D activation is refused; this preserves IRQ
+and CPU synchronization without granting rendered admission.
+
+Delegated display leases consider the provider before the unchanged-layout
+shortcut: firmware-to-KMS adoption and return are ownership changes even
+with identical geometry. Ordinary desktop no-ops and delegated requests
+without a provider keep the existing behavior. RGB555 inventory entries
+refuse the current RGB565-only native 16-bit output.
+
+The next Round 10 continuation adds ordinary-render console adoption before
+OPEN, through display_render3d_adopt. It drains old metadata services after
+framebuffer revocation and uses the same deferred pre-heap POST transaction.
+Every published framebuffer, including a changed native pitch, has fresh
+generation/claims; old drawable and present tokens cannot be retagged.
+Failed software preflight leaves the old service/framebuffer intact. OPEN
+always borrows the native device and cannot load under the firmware owner's
+claims. The diagnostic uses a native borrow as well. Mode, DOS, sleep and
+module hand-back retire the native console through checked original restore.
+Packed DOS tuples opt into the existing native provider route with original
+probed timings, bounded write/LFB and mode-switch/console lifetimes. Indexed
+and legacy VGA modes retain firmware routing.
+
+The earlier cold console suspend/recreate is superseded for this provider
+by retained-device PCI PM. Suspend closes GL borrowers, revokes fbdev/CPU
+aliases, stages bounded VRAM backups, runs original eviction and engine
+save, drains routed IRQ, disables PCI DMA/decode, unbinds requester AGP
+without freeing pages, and retires all BAR1 claims. Resume restores PCI,
+runs original POST under exclusive whole-BAR1 authority, obtains fresh
+heap/guard authority at the retained VA, restores VRAM/maps/AGP and original
+engines/modes, rearms IRQ, then publishes a fresh console generation. An
+early allocation refusal republishes the retained front with fresh grants;
+late uncertainty disables DMA and retains the device/backing. Because
+upstream saves its display graph after BIOS init, an initially unposted or
+force-POSTed device requests mediated firmware restoration on clean return;
+its post-POST graph cannot prove the previous firmware framebuffer.
+
+Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
+`nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and
+original teardown. The monitoring continuation also builds the complete
+W83L785TS, W83781D, ADT7475-family (ADT7473), F75375S-family (F75375) and
+LM90-family (LM99) drivers plus VID helpers. Module requests resolve original
+I2C ID aliases. Original detection precedes programming a candidate monitor;
+original show callbacks publish millidegrees/voltage/fan units through a
+private read-only attribute-copy seam. Failed reads preserve the prior cache
+and return an error; partial groups, failed probe, unbind and device removal
+retire all callbacks. This is not a Linux sysfs filesystem. The host CPU's
+regulator is not inferred from a GPU sensor's VID inputs. The
+private `nv_mesa_io.rom_copy` service accepts at most `NV_PROM_SIZE` bytes and
+restores all ROM ownership in its platform callback. `bios_fb_map`/`unmap`
+requires an exclusive full BAR1 lease before TTM/scanout ownership, including
+all pages the unmodified interpreter can access. Missing leases fail
+initialization even when the original interpreter swallowed a script error.
+At Round 2 the VBE/nv2d owner did not implement these two platform services.
+Round 10 supplies shared ROM/aperture borrowers, but native pre-scanout
+ownership is still required before destructive POST. Host evidence covers
+original PCI-ROM fallback and INIT_COMPUTE_MEM. `nv_mesa_unload_ready()` refuses
+while a port instance or quarantined backing exists; K2 must combine that
+answer with provider-entry draining and owner-lease release.
+
+Round 6 compiles the original v3.3 TTM AGP backend through `agp_ttm.c`
+and the shared `linuxdrm_agp` bridge in `agp.c` (55 kernel units, 103 pinned
+source hashes). The owner supplies a complete requester-bound operation group
+and CPU aperture map/unmap callbacks in the private `nv_mesa_io`; missing
+services retain PCI GART fallback. Two listed wrappers fix per-bind allocation
+overwrite and bound-record destruction. A failed unbind quarantines and keeps
+real backing/bridge ownership while acknowledging TTM's logical transition to
+avoid its upstream BUG_ON. Host tests exercise original NV18 AGP initialization,
+TTM rebind/destroy/failure paths, mapping bounds and fault retention. Production
+requester/aperture binding remains a shared-platform interface; no AGP hardware
+or AGP-rendered triangle evidence is claimed.
+
+Round 7 implements production requester binding in the existing shared AGP
+adapter, independent of the v6.1 active-device singleton. The v3.3 owner
+installs this group with freeable WC/UC aperture mappings; original Linux
+selects AGP when its bridge initialization succeeds and PCI GART otherwise.
+The singleton rejects another requester. Void free/release errors remain
+sticky and cause DMA disable, quarantine and unload refusal; the TTM wrappers
+stop before any subsequent allocation/destruction. Host evidence now includes
+coherent MAP_SHARED aliases of GATT-bound pages, Mesa-rendered/read-back
+triangles on ten chipsets, followed by hangs or bus faults with retained
+bridge/backing. This is modeled AGP evidence; physical chipset/GATT/output
+validation remains lead-owned. ROM/whole-BAR1, v3.3 KMS/output/IRQ/console/PM
+services and NVIDIA.CKM integration remain incomplete.
+
+Round 8 supplies `nv2d/rom.c`: the presenter's bound NVIDIA function borrows
+its already assigned/measured expansion-ROM aperture exclusively, copies a
+bounded complete PCIR image chain through a temporary UC mapping, restores
+and reads back the exact decode register, then unmaps/quiesces/releases.
+Command/status are untouched; live BAR sizing/relocation is forbidden.
+Decode or ownership-cleanup uncertainty disables DMA, quarantines the port,
+retains the claim/module and refuses further sources/admission for the boot.
+The existing nv2d platform installs this callback. Unassigned ROM resources
+and proven primary-shadow ownership still need the shared PCI owner; original
+PRAMIN/PROM fallback remains available on clean refusals. Host coverage includes
+the actual borrower on config/resource fixtures, presenter policy, and original
+nouveau PCIROM-owner faults on ten chipsets. The whole-BAR1 BIOS lease, KMS/
+output/IRQ/console/PM services and whole-family K2 packaging remain incomplete.
+
+
+Round 9 (2026-11-27) integrates the K2 head. NVIDIA.CKM contains every
+current v3.3 family source, the 55-unit original nouveau/TTM/DRM object,
+ROM borrower and owner/platform glue. No v3.3 owner source remains built in.
+The optional nv61 operations table is preserved; NOUVEAU61_LINK stays false.
+The NV04-NV2x session leaf is declared as a 3D attempt in both provider and
+manifest metadata. All v3.3 references are strong in freestanding builds.
+The shared requester AGP bind/unbind imports are versioned kernel exports;
+its acquired holder participates in the existing platform retained-pointer
+scanner. A failed release remains counted and cannot be cleared by unbind.
+
+K2 drains entries, stops the engines and detaches render3d/X clients before
+calling the kernel-private provider operation `unbind_ready`. NV04-NV2x
+uses `nv2d_mesa_unload_ready`: busy/pending/failed sessions, ROM uncertainty,
+retained AGP/maps/pages/pins, Linux backing and attached clients veto the
+stop and keep the binding quarantined. Only clean exit releases the cookie
+and pinned 2D windows. The operation changes the generated module layout
+version; public SDK and syscall ABI are unchanged.
+
+This closes packaging and the v3.3 sub-owner lifetime boundary, not the
+remaining shared ROM assignment/primary-shadow proof, exclusive whole-BAR1
+BIOS lease, v3.3 KMS/output/console bridge, routed IRQ and PM publication.
+The current shared KMS core uses v6.1.100 records and cannot accept a v3.3
+drm_device by a cast. The full port remains incomplete; host chip models
+are not physical-output evidence. See the Round 9 report and validation.
+
+
+Round 10 KMS continuation (2026-11-27) builds the original NV04-NV2x
+output/display units with their matching v3.3 KMS core/helpers. The combined
+port is now 75 units (67 original plus eight adapters), with 126 pinned
+upstream files. The private personality supplies connector generations,
+reference-counted actual-IRQ vblank, mode timing and copy-checked events.
+The output-query seam probes original connectors and copies their mode fields
+into the existing shared platform record formats; it transfers no Linux object.
+Narrow core adapters repair stale mode IDs at EDID teardown and the
+no-event page-flip failure dereference while keeping upstream bytes unchanged;
+the event destructor is called with its actual type. The production-object
+fixture covers these lifetimes and failures; the existing ten GPU models run
+with original CRTCs and display save/restore. This does not complete native
+mode-provider/console ownership, the pre-scanout POST transaction or PM
+publication. External I2C encoder drivers also remain absent. Exact changes,
+sources and verification limits are in docs/validation/fx-nvvieux.md and the
+Round 10 continuation report. No board/tester gate is introduced.
+
+---
+
+## Round 10: shared ROM, aperture and private IRQ services (2026-11-27)
+
+The family ROM wrapper now imports `pci_rom_copy`/`pci_rom_idle`; the
+transaction lives in the kernel shared PCI owner. Unassigned ROM BARs use a
+hole inside all existing parent memory windows, excluding E820 regions,
+other PCI resources, sibling bridge windows and live registry claims. The
+owner temporarily enables parent MEMORY forwarding using 16-bit command
+writes, restores the exact ROM BAR and bridge commands, and quarantines a
+failed restoration. Closed/unassigned parent memory windows are refused;
+this borrower does not relocate another device's resources. A complete PCI
+census is required for allocation and unique-primary proofs.
+
+The C0000h shadow fallback requires the bound function, matching boot
+framebuffer BAR, one VGA IO decoder, VGA forwarding through each parent and
+matching PCIR vendor/device in every image. It is a bounded owned mapping,
+not a generic physical-memory fallback. The existing PRAMIN/PROM BIOS sources
+and original source-selection policy remain unchanged.
+
+`pci_bios_aperture_map`/`unmap` lend the complete measured BAR1 with every
+page mapped before returning; overlap with firmware/live scanout, heap or
+instance-tail claims refuses the borrow. Cleanup errors retain/quarantine
+the lease and prevent module unload. The production BIOS callbacks use this
+service, but nv2d still creates its scanout and tail before nouveau loads.
+The KMS lifecycle must move destructive POST before those claims; the
+shared service alone does not complete that integration.
+
+`linuxdrm_kernel_irq_personality_bind` uses the existing DRI1 display route
+and slot. The bounded hard half masks the device and defers the original
+v3.3 handler to the presenter reservation. Poll/wait progress remains
+available while that reservation is occupied. Removal masks the sources,
+cancels queued work, synchronously detaches/drains and only then clears the
+callbacks. Refused detach or failed service retains the callback/backing and
+vetoes unload; the existing K2 linuxdrm scanner counts the private callbacks
+and context. No v6.1 device pointer or mode object is cast into v3.3.
+
+(Round 10 first pass; completed later, see the lane status above.)
+The whole port remained incomplete: the original v3.3 display units, mode
+objects/EDID/properties/vblank/page-flip/console bridge and PM/sensor/backlight
+publication still have to be integrated. These are this lane's remaining
+work; the former shared-service lanes have closed. NOUVEAU61_LINK and the
+NV30+ DDX source lists are unchanged. Exact host evidence and limits are in
+the Round 10 report and `docs/validation/fx-nvvieux.md`.
+
+# F7 NVIDIA NV04–NV20: historical software-only admission (superseded)
 
 Date: 2026-10-28. Applies to f7-26, all its lead notes, D-F1–D-F7 and the
 owner's explicit software-only exception.

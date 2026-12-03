@@ -12,6 +12,18 @@ extern int net_power_quiesce(void);
  * Private optional bridge for kernels/harnesses without foreign drivers. */
 extern void ndis_native_system_shutdown(void) __attribute__((weak));
 extern bool input_power_resume_ready(void) __attribute__((weak));
+/* fx-cardbus round 2 (drivers/pcmcia/kernel_hooks.c; weak for the
+ * harnesses without the PC Card port): Linux's PM core phases for the
+ * sockets. Suspend after USB (the CardBus functions' drivers stopped with
+ * the network stage, children before their socket), before the disks;
+ * the early resume right after the disks (sockets powered, headers of the
+ * CardBus functions back before the network drivers resume), the
+ * completion (socket_complete_resume: CardBus functions removed and added
+ * again) after the network stage, which drops hot-plug events while asleep. */
+extern bool pccard_power_resume_ready(void) __attribute__((weak));
+extern int pccard_power_suspend(void) __attribute__((weak));
+extern int pccard_power_resume_early(void) __attribute__((weak));
+extern void pccard_power_resume_complete(void) __attribute__((weak));
 /* Optional only for standalone host/provider harnesses. The kernel links
  * the DOS owner: return/capture it before touching device or firmware state. */
 extern int dosvm_fullscreen_prepare_power(void) __attribute__((weak));
@@ -25,16 +37,14 @@ extern void power_shutdown_stage(const char *) __attribute__((weak));
  * the device (docs/validation/standby.md: an EIO with no owner named). */
 extern void power_resume_record(int ata, int usb, int audio, int net, int result) __attribute__((weak));
 extern void power_shutdown_display(void) __attribute__((weak));
-/* fx-voodoo12 round 4 (drivers/video/voodoo/driver.c; weak for the
- * harnesses and kernels without it): the terminal sequences' grGlideShutdown
- * of a 3D add-in board session whose process is still there. Bounded, never
- * a refusal; it records its own stage only with a board. Round 5 (point 1):
- * not called before standby, as the 3dfx Windows 9x driver does nothing on
- * APM suspend/resume (FXMEMMAP.VXD's control procedure answers only
- * Sys_Dynamic_Device_Init/Exit and W32_DeviceIoControl; Glide has no power
- * handling): a running session continues, and a board that lost its state
- * ends it through its bounded waits (lost, monitor back to the VGA). */
-extern void voodoo_power_down(void) __attribute__((weak));
+/* fx-voodoo12 round 4, fx-integfix6 (ciuki/display_addin.h; weak for the
+ * harnesses without drivers/video/addin.c): the terminal sequences end a 3D
+ * add-in board session whose process is still there. Bounded, never a
+ * refusal; a board records its own stage. Round 5 (point 1): not called
+ * before standby; the board's binding records why (its upstream Windows 9x
+ * driver has no suspend/resume handling). */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_power_down
 static void stage(const char *name) { if (power_shutdown_stage) power_shutdown_stage(name); }
 static bool display_terminal,display_held,display_preparing;
 static unsigned sleep_stage;
@@ -75,7 +85,7 @@ int power_devices_quiesce(void)
 {
     int e=terminal_begin();if(e)return e;
     e = display_prepare();
-    if (!e && voodoo_power_down) voodoo_power_down();
+    if (!e && display_addin_power_down) display_addin_power_down();
     if (!e && ndis_native_system_shutdown) ndis_native_system_shutdown();
     if (!e) e = net_power_quiesce();
     if (!e) e = audio_power_quiesce();
@@ -104,7 +114,7 @@ int power_devices_quiesce_terminal(void)
     /* fx-t34-reboot: a restart returns the accelerator to its firmware
      * state after the DOS owner returned it (core/power.c; never a refusal). */
     if (!e && power_shutdown_display) power_shutdown_display();
-    if (!e && voodoo_power_down) voodoo_power_down();
+    if (!e && display_addin_power_down) display_addin_power_down();
     if (!e) {
         stage("network");
         if (ndis_native_system_shutdown) ndis_native_system_shutdown();
@@ -150,7 +160,7 @@ void power_devices_resume_failed(void){sleep_failed=true;}
 bool power_devices_resume_ready(void)
 {
     return !display_terminal && !sleep_failed && (!input_power_resume_ready || input_power_resume_ready()) && net_power_resume_ready() && audio_power_resume_ready() &&
-        usb_power_resume_ready() && ata_power_resume_ready();
+        usb_power_resume_ready() && (!pccard_power_resume_ready || pccard_power_resume_ready()) && ata_power_resume_ready();
 }
 /* fx-hangdiag (core/hangdiag.c), weak for harnesses without it. */
 extern void hangdiag_suspend(void) __attribute__((weak));
@@ -159,12 +169,14 @@ int power_devices_resume(void)
 {
     /* Each owner restores itself and resets what lost its context (USB:
      * controller reset and re-enumeration); its result is what stays lost. */
-    int first = 0, ata = 0, usb = 0, audio = 0, net = 0;
+    int first = 0, ata = 0, usb = 0, audio = 0, net = 0, pccard = 0;
     unsigned stage_was = sleep_stage;
-    if (sleep_stage >= 4 && (ata = ata_power_resume())) first = ata;
+    if (sleep_stage >= 5 && (ata = ata_power_resume())) first = ata;
+    if (sleep_stage >= 4 && pccard_power_resume_early && (pccard = pccard_power_resume_early()) && !first) first = pccard;
     if (sleep_stage >= 3 && (usb = usb_power_resume()) && !first) first = usb;
     if (sleep_stage >= 2 && (audio = audio_power_resume()) && !first) first = audio;
     if (sleep_stage >= 1 && (net = net_power_resume()) && !first) first = net;
+    if (stage_was >= 4 && pccard_power_resume_complete) pccard_power_resume_complete();
     sleep_stage = 0;
     if (hangdiag_resume) hangdiag_resume();   /* fx-hangdiag: no-op unless suspended */
     if (first) sleep_failed = true;
@@ -184,9 +196,10 @@ int power_devices_suspend(void)
     e = net_power_suspend();
     if (!e) { sleep_stage = 1; e = audio_power_suspend(); }
     if (!e) { sleep_stage = 2; e = usb_power_suspend(); }
-    if (!e) { sleep_stage = 3; e = ata_power_suspend(); }
+    if (!e) { sleep_stage = 3; e = pccard_power_suspend ? pccard_power_suspend() : 0; }
+    if (!e) { sleep_stage = 4; e = ata_power_suspend(); }
     if (!e) {
-        sleep_stage = 4; sleep_preparing = false;
+        sleep_stage = 5; sleep_preparing = false;
         /* fx-hangdiag: no TCO count or perfctr NMI across firmware sleep. */
         if (hangdiag_suspend) hangdiag_suspend();
         return 0;

@@ -5,6 +5,9 @@ import subprocess
 import unittest
 from tests.host.netsurf.test_local import recipe
 ROOT=Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 class BrowserIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -38,7 +41,7 @@ class BrowserIntegration(unittest.TestCase):
         subprocess.run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',*icons.defines(),
                         '-I'+str(ROOT/'apps/control'),'-I'+str(ROOT/'src/kernel/include'),
-                        '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*ft.includes(),
+                        '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*CONTROL_INCLUDES, *ft.includes(),
                         *[str(ROOT/p) for p in sources],str(library),'-pthread','-lm','-o',str(out/'internet')],check=True)
         result=subprocess.run([out/'internet','--internet-only'],capture_output=True,text=True)
         print(result.stdout,end='');self.assertEqual(result.returncode,0,result.stdout+result.stderr)

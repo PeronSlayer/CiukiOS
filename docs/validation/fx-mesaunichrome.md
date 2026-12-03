@@ -5,6 +5,15 @@ Tracks [fx-mesaunichrome](../directives/fx-mesaunichrome.md) using the
 The full-Linux-module mandate remains incomplete: AGP ring and IRQ/event paths
 are still unported.
 
+**Update 2026-11-25 (fx-viadrm):** the AGP ring, IRQ/vblank/events, PCI DMA
+blit and XvMC futex paths are now compiled whole as a device module with host
+evidence; owner wiring and board admission remain open. See
+[fx-viadrm](fx-viadrm.md) and [the module contract](../design/via-drm-complete.md).
+The `via_dri1.c` line numbers in the table below are those of the
+fx-mesaunichrome revision; the current hunk list (four fix guards renamed to
+`CIUKI_VIA_FIXES`, one guarded `VIA_IRQ_GLOBAL`, later lines shifted by four)
+is `third_party/linux-dri1-drm/via/PATCHES.md`.
+
 ## Primary sources and platform decisions
 
 - [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/):
@@ -159,3 +168,17 @@ lead. No QEMU, systemd scope, image build, commit or diary edit was performed.
 - The default-policy LeakSanitizer runs of `test_mesa_unichrome.py` (all eight
   chipset/depth runs) and `test_mesa_unichrome_wgl.py` are the regression: both
   fail on the previous glue.
+
+## fx-viadrm (2026-11-25): the unfinished mandate above
+
+The paths this record listed as retained source — `via_initialize`,
+`via_hook_segment` and the rest of the AGP ring, the IRQ handler with its
+vblank counters and DMA completion queues, video DMA and the XvMC futex —
+are compiled and exercised by `tests/host/test_via_drm.py` against a VIA
+hardware model. The PIO path described here is unchanged and remains the
+fallback and the PCICMD implementation; it gained a footprint dry run
+(`uc_mesa_check`/`uc_mesa_settle`) and a state prologue (`uc_mesa_prologue`)
+that the ring path uses. The owner/AGP/IRQ interface decision this record
+asked for is now specified in contract section 4 and 11; its kernel wiring
+and board qualification are still open ([fx-viadrm](fx-viadrm.md)).
+
