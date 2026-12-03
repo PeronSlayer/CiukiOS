@@ -4126,6 +4126,10 @@ msgid "Only the logged-on user or an administrator can stop a PC Card."
 msgstr "Solo l'utente connesso o un amministratore può arrestare una PC Card."
 
 #: apps/desktop/shell_pccard.inc
+msgid "The device cannot be stopped now. Close the programs that use it and try again."
+msgstr "Impossibile arrestare il dispositivo ora. Chiudere i programmi che lo usano e riprovare."
+
+#: apps/desktop/shell_pccard.inc
 msgid "The card did not stop in time. Close the programs that use it and try again."
 msgstr "La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."
 

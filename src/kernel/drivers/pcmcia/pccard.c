@@ -45,7 +45,7 @@ struct socket_record {
     struct pcmcia_socket *socket;
     unsigned functions;                 /* functions present (16-bit devices or CardBus PCI functions) */
     unsigned insertions, surprises;
-    bool stop_requested, stopped, surprise, unsupported, started;
+    bool stop_requested, stopped, surprise, unsupported, started, rebinding;
 };
 static struct socket_record records[CIUKI_PCCARD_SOCKETS];
 static volatile uint32_t generation = 1;
@@ -126,7 +126,7 @@ static void card_counted(struct pcmcia_socket *s, bool added)
     } else if (r->functions) {
         if (!--r->functions) {
             if (r->stop_requested) { r->stopped = true; r->stop_requested = false; }
-            else { r->surprise = true; r->surprises++; }
+            else if (!r->rebinding) { r->surprise = true; r->surprises++; }
         }
     }
     bump();
@@ -200,6 +200,8 @@ static void pci_function(struct ciuki_pccard_function *f, struct pci_dev *d, uns
     f->number = d->devfn | (d->bus->number != card_bus ? (u32)d->bus->number << 8 : 0);
     f->flags = CIUKI_PCCARD_FN_CARDBUS;
     f->manf_id = d->vendor; f->card_id = d->device; f->func_id = d->class; f->irq = d->irq;
+    pcl_snprintf(f->product, sizeof(f->product), "CardBus %04x:%04x", d->vendor, d->device);
+    if (d->pcl_unconfigured) { f->flags |= CIUKI_PCCARD_FN_RESOURCE_FAILED; return; }
     unsigned io = 0, mem = 0;
     for (int i = 0; i < PCI_STD_NUM_BARS; i++) {
         struct resource *r = &d->resource[i];
@@ -309,6 +311,7 @@ int pccard_query(struct ciuki_pccard_info *out)
 
 /* ---------------------------------------------------------------- stop */
 struct stop_wait { struct pcmcia_socket *s; };
+int pcl_ata_prepare_stop(struct pcmcia_socket *) __attribute__((weak));
 static bool card_gone(void *arg)
 {
     struct pcmcia_socket *s = ((struct stop_wait *)arg)->s;
@@ -319,9 +322,26 @@ int pccard_stop(unsigned number)
     struct pcmcia_socket *s = pcmcia_get_socket_by_nr(number);
     struct socket_record *r = s ? record_of(s) : 0;
     if (!s || !r) return -ENODEV;
-    if (!(s->state & SOCKET_PRESENT)) return r->stopped ? -EALREADY : -ENODEV;
+    /* Serialize with pccardd and PM. No client or socket teardown is
+     * committed until storage accepts removal (open files/cwd may veto). */
+    mutex_lock(&s->skt_mutex);
+    if (!(s->state & SOCKET_PRESENT)) {
+        mutex_unlock(&s->skt_mutex);
+        return r->stopped ? -EALREADY : -ENODEV;
+    }
+    if ((s->state & SOCKET_SUSPEND) || r->stop_requested) { mutex_unlock(&s->skt_mutex); return -EBUSY; }
+    struct device_attribute *a = pcl_sysfs_find(&s->dev, "card_eject");
+    if (!a || !a->store) { mutex_unlock(&s->skt_mutex); return -ENOENT; }
+    int e = pcl_ata_prepare_stop ? pcl_ata_prepare_stop(s) : 0;
+    if (e) { mutex_unlock(&s->skt_mutex); return e; }
     r->stop_requested = true;
-    int e = store(s, "card_eject", "1");
+    /* Windows 98 orderly Stop: drivers first, power second. Linux v6.12
+     * cs.c socket_shutdown calls cb_free AFTER yenta powered off; use
+     * cardbus.c's unchanged removal path here while registers still exist.
+     * The queued shutdown's second cb_free sees an empty bus. */
+    if (s->state & SOCKET_CARDBUS) cb_free(s);
+    e = store(s, "card_eject", "1");
+    mutex_unlock(&s->skt_mutex);
     if (e) { r->stop_requested = false; return e; }
     struct stop_wait w = { s };
     if (!pcp_wait(card_gone, &w, pcp_jiffies() + CIUKI_PCCARD_STOP_MS)) return -ETIMEDOUT;
@@ -412,7 +432,7 @@ int pccard_resume_early(void);
 /* libata.c: the ATA ports below the 16-bit functions (weak for the hosts
  * without the client drivers). */
 int pcl_ata_suspend_all(void) __attribute__((weak));
-void pcl_ata_resume_all(void) __attribute__((weak));
+int pcl_ata_resume_all(void) __attribute__((weak));
 /* dpm_suspend, then dpm_suspend_noirq; an error resumes what was already
  * suspended (dpm_resume_noirq/dpm_resume of the suspended part) and is
  * returned, as Linux's suspend_devices_and_enter does. */
@@ -474,7 +494,10 @@ int pccard_resume_early(void)
         if (e && !first) first = e;
     }
     /* then the ATA ports below them, on configured cards */
-    if (pcl_ata_resume_all) pcl_ata_resume_all();
+    if (pcl_ata_resume_all) {
+        int e = pcl_ata_resume_all();
+        if (e && !first) first = e;
+    }
     suspended = false;
     pcl_printk(KERN_INFO "pccard: %u socket(s) resumed: %d\n", n, first);
     bump();
@@ -490,7 +513,13 @@ void pccard_resume_complete(void)
     unsigned n = socket_list(sk, ARRAY_SIZE(sk));
     for (unsigned i = n; i--;) {
         const struct dev_pm_ops *pm = sk[i]->dev.class ? sk[i]->dev.class->pm : 0;
+        struct socket_record *r = record_of(sk[i]);
+        /* cs.c socket_complete_resume deliberately removes/re-adds
+         * CardBus functions. Suppress only that synchronous PM rebind;
+         * real removals before/after it still count as unsafe removal. */
+        if (r) r->rebinding = true;
         if (pm && pm->complete) pm->complete(&sk[i]->dev);
+        if (r) r->rebinding = false;
     }
     bump();
 }

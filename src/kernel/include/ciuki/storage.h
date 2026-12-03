@@ -259,6 +259,9 @@ int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
 int storage_removable_media_changed(struct storage *, struct blkdev *,
                                     bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* Namespace held: reserve all device volumes and refuse live handles/cwd
+ * before any flush or detach. Reservation lasts through vfs_unlock. */
+int storage_preflight_removable_locked(struct storage *, struct blkdev *);
 /* fx-usbstick round 3: FastFAT FatVerifyVolume for a removable device whose
  * medium reported a UNIT ATTENTION while its I/O is fenced (the driver
  * refuses READ/WRITE until it decides). probe reads the device directly

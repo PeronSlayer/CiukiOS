@@ -211,8 +211,25 @@ bool kmod_module_status(unsigned m, struct kmod_module_status *out)
 { if (m >= fake_header.module_count) return false; *out = fake_status[m]; return true; }
 uint32_t kmod_generation(void) { return fake_generation; }
 uint32_t kmod_request_completions(void) { return fake_completions; }
+
 const char *kmod_reason_name(enum kmod_reason r) { return r == KMOD_R_ASD_SKIPPED ? "asd_skipped" : r == KMOD_R_HASH ? "hash" : "other"; }
 #include "../../src/kernel/core/devices.c"
+static bool pccard_oom_visible;
+int pccard_kernel_query(struct ciuki_pccard_info *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!pccard_oom_visible) return 0;
+    out->socket_count = 1;
+    out->sockets[0].number = 1;
+    out->sockets[0].flags = CIUKI_PCCARD_PRESENT | CIUKI_PCCARD_CARDBUS;
+    out->sockets[0].function_count = 2;
+    struct ciuki_pccard_function *f = &out->sockets[0].functions[0];
+    f->flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_RESOURCE_FAILED;
+    f->manf_id = 0x10ec; f->card_id = 0x8139; f->func_id = 0x020000;
+    strcpy(f->product, "CardBus 10ec:8139");
+    out->sockets[0].functions[1].flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_CONFIGURED;
+    return 0;
+}
 
 static unsigned changes;
 static void change_generation(void)
@@ -515,6 +532,14 @@ static void control_target_cases(void)
 }
 int main(void)
 {
+    pccard_oom_visible = true;
+    devices_snapshot(&snapshot);
+    const struct ciuki_device_record *failed_card = device(0x74010u);
+    assert(failed_card && failed_card->state == CIUKI_DEVICE_ABSENT && failed_card->class_id == CIUKI_DEVICE_NETWORK);
+    assert(failed_card->vendor == 0x10ec && failed_card->device == 0x8139 && !failed_card->driver[0] && !failed_card->resource_count);
+    assert(strstr(failed_card->reason, "not configured"));
+    for (unsigned i = 0; i < snapshot.count; i++) assert(snapshot.devices[i].id != 0x74011u);
+    pccard_oom_visible = false;
     struct devices_buffers *bootmap_backing=devices_storage;
     devices_storage=NULL;
     devices_snapshot(&snapshot);

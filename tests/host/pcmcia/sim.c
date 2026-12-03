@@ -49,12 +49,20 @@ void pcp_log(int level, const char *text)
     memcpy(logbuf + loglen, line, (size_t)n); loglen += (size_t)n; logbuf[loglen] = 0;
     if (verbose) fputs(line, stderr);
 }
-void pcp_panic(const char *text) { FAIL("panic: %s", text); }
 bool sim_log_has(const char *needle) { return strstr(logbuf, needle) != NULL; }
 void sim_log_dump(void) { fputs(logbuf, stderr); }
 
 /* --------------------------------------------------------------- memory */
-void *pcp_zalloc(size_t n) { return calloc(1, n ? n : 1); }
+size_t sim_fail_alloc_size;
+unsigned sim_fail_alloc_after, sim_fail_alloc_hits;
+void *pcp_zalloc(size_t n)
+{
+    if (sim_fail_alloc_size == n) {
+        if (sim_fail_alloc_after) sim_fail_alloc_after--;
+        else { sim_fail_alloc_hits++; sim_fail_alloc_size = 0; return NULL; }
+    }
+    return calloc(1, n ? n : 1);
+}
 void pcp_free(void *p) { free(p); }
 
 /* ------------------------------------------------------- the interrupt flag */
@@ -1012,6 +1020,11 @@ int pcp_ata_start(void *channel, const bool keep[2])
     sim_ata.starts++; sim_ata.keep[0] = keep[0]; sim_ata.keep[1] = keep[1];
     return 0;
 }
+int pcp_ata_prepare_stop(void *const *channels, unsigned count)
+{
+    if (count != 1 || channels[0] != &sim_ata || !sim_ata.active) FAIL("ATA preflight without its channel");
+    return sim_ata.stop_error;
+}
 void pcp_ata_remove(void *channel, bool surprise)
 {
     if (channel != &sim_ata || !sim_ata.active) FAIL("ATA removal without its channel");
@@ -1028,7 +1041,7 @@ int pcp_ata_resume(void *channel)
     if (channel != &sim_ata) FAIL("ATA resume without its channel");
     sim_ata.resumes++; sim_ata.powered_at_resume = sim_ata.card && sim_ata.card->powered;
     sim_ata.cor_at_resume = sim_ata.card ? sim_ata.card->cor[0] : 0;
-    return 0;
+    return sim_ata.resume_error;
 }
 
 /* ------------------------------------------------------- hotplug hooks */
@@ -1036,6 +1049,9 @@ struct sim_pci_event sim_pci_events[32];
 unsigned sim_pci_event_count;
 unsigned sim_pci_retired[8][2], sim_retired_count;
 unsigned sim_driver_stops;
+unsigned sim_inventory_changes;
+void pcp_inventory_changed(void) { sim_inventory_changes++; }
+bool sim_stop_powered;
 const char *sim_bound_driver;
 struct pci_dev;
 void tprobe_pci(struct pci_dev *d, unsigned *bus, unsigned *devfn, unsigned *vendor, unsigned *device, unsigned *irq,
@@ -1055,6 +1071,12 @@ void pcp_pci_removing(struct pci_dev *d)
     struct sim_pci_event *e = &sim_pci_events[sim_pci_event_count++ % 32];
     tprobe_pci(d, &e->bus, &e->devfn, &e->vendor, &e->device, &e->irq, &e->class_code);
     e->added = false; e->at_us = sim_now_us;
+    sim_stop_powered = false;
+    for (unsigned i = 0; i < nbridges; i++) {
+        struct mbridge *b = &bridges[i];
+        if (b->card && b->cfg[0x19] <= e->bus && e->bus <= b->cfg[0x1a])
+            sim_stop_powered = b->card->powered;
+    }
     if (sim_bound_driver && e->bus == bound_bus && e->devfn == bound_devfn) { sim_driver_stops++; sim_bound_driver = 0; }
 }
 const char *pcp_pci_driver_name(struct pci_dev *d)

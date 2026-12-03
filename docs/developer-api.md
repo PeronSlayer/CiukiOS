@@ -2772,6 +2772,12 @@ a driver claimed it
 
 a PCI function behind the bridge
 
+```c
+#define CIUKI_PCCARD_FN_RESOURCE_FAILED 0x0008u
+```
+
+discovered; resource assignment refused
+
 info flags (round 2)
 
 ```c

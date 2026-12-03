@@ -332,6 +332,10 @@ static void unlink_pending(struct nlc_pccard *b)
         if (*p == b) { *p = b->next_pending; b->next_pending = 0; break; }
     b->pending = false;
 }
+static void defer(struct nlc_pccard *b)
+{
+    b->pending = true; b->next_pending = pending; pending = b;
+}
 static void release(struct nlc_pccard *b) { kpages_free_owner(b, sizeof(*b), MM_NET); }
 static int bridge_probe(struct pcc_dev *dev, const struct pcc_state *s)
 {
@@ -346,10 +350,11 @@ static int bridge_probe(struct pcc_dev *dev, const struct pcc_state *s)
     pcc_set_client(dev, b);
     kmutex_lock(&bridge_mutex);
     int e = 0;
-    if (!net_ready) { b->pending = true; b->next_pending = pending; pending = b; }
+    if (!net_ready) defer(b);
     else {
         e = attach(b);
-        if (e) {
+        if (e == -EAGAIN && !b->netif) { defer(b); e = 0; }
+        else if (e) {
             pcc_set_client(dev, 0);
             if (b->netif) b->dev = 0;   /* kept by the quarantined interface */
             else release(b);
@@ -427,17 +432,27 @@ void nlc_pccard_net_ready(void)
     if (!bridge_ready) { kmutex_init(&bridge_mutex); bridge_ready = true; }
     kmutex_lock(&bridge_mutex);
     net_ready = true;
-    while (pending) {
-        struct nlc_pccard *b = pending;
+    /* Visit each record once: a premature requery during USB/audio resume
+     * must retain a still-sleeping card without spinning on the same head. */
+    struct nlc_pccard *b = pending;
+    while (b) {
+        struct nlc_pccard *next = b->next_pending;
         unlink_pending(b);
         struct pcc_dev *dev = b->dev;
         int e = attach(b);
-        if (e) {
+        if (e == -EAGAIN && !b->netif) defer(b);
+        else if (e) {
             /* the device stays bound to the port's driver, without an
              * interface (Linux: a probe that failed after binding) */
             pcc_set_client(dev, b->netif ? b : 0);
             if (!b->netif) release(b);
         }
+        b = next;
     }
     kmutex_unlock(&bridge_mutex);
+}
+void nlc_pccard_net_resumed(void)
+{
+    /* A PM callback does not substitute for net_init's initial admission. */
+    if (net_ready) nlc_pccard_net_ready();
 }

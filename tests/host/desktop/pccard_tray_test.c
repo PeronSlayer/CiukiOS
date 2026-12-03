@@ -213,8 +213,10 @@ static void scenario(unsigned width,unsigned height,const char *theme,int pin)
     static const struct { int result; const char *text; } refused[]={
         {-ETIMEDOUT,N_("The card did not stop in time. Close the programs that use it and try again.")},
         {-EACCES,N_("Only the logged-on user or an administrator can stop a PC Card.")},
-        {-ENODEV,N_("There is no card in this socket.")},{-EIO,N_("The card could not be stopped.")}};
-    for (unsigned k=0;k<4;k++) {
+        {-ENODEV,N_("There is no card in this socket.")},{-EIO,N_("The card could not be stopped.")},
+        {-EBUSY,N_("The device cannot be stopped now. Close the programs that use it and try again.")}};
+    for (unsigned k=0;k<sizeof(refused)/sizeof(refused[0]);k++) {
+        fake_presents=0;   /* fresh bounded presentation trace for each refusal */
         reset_tones(); pccard_stop_result=refused[k].result; unsigned before=pccard_stops;
         d.sh.want_pccard_stop=1; desk_pccard_service(&d);
         assert(pccard_stops==before+1 && pccard_stop_socket==0 && notice()>=0 && !strcmp(d.sh.message_text,_(refused[k].text)) && !tone_count);

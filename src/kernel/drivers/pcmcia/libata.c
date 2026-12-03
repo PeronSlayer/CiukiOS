@@ -191,12 +191,41 @@ int pcl_ata_suspend_all(void)
     if (e) pcl_ata_resume_all();
     return e;
 }
-void pcl_ata_resume_all(void)
+int pcl_ata_resume_all(void)
 {
     struct ata_host *h;
+    int first = 0;
     mutex_lock(&hosts_lock);
     list_for_each_entry(h, &hosts, pcl_node)
         for (unsigned i = 0; i < h->n_ports; i++)
-            if (h->ports[i]->pcl_channel) (void)pcp_ata_resume(h->ports[i]->pcl_channel);
+            if (h->ports[i]->pcl_channel) {
+                int e = pcp_ata_resume(h->ports[i]->pcl_channel);
+                if (e && !first) first = e;
+            }
     mutex_unlock(&hosts_lock);
+    return first;
+}
+
+/* Stop is fallible; the upstream remove callback is void. Do storage's
+ * preflight before entering that irreversible callback, for every ATA
+ * channel on this socket together. skt_mutex excludes driver replacement. */
+int pcl_ata_prepare_stop(struct pcmcia_socket *s)
+{
+    void *channels[16];                 /* up to 8 PCMCIA devices, 2 ports each */
+    unsigned n = 0;
+    struct ata_host *h;
+    int e = 0;
+    mutex_lock(&hosts_lock);
+    list_for_each_entry(h, &hosts, pcl_node) {
+        struct pcmcia_device *p = h->dev ? to_pcmcia_dev(h->dev) : 0;
+        if (!p || p->socket != s) continue;
+        for (unsigned i = 0; i < h->n_ports; i++) if (h->ports[i]->pcl_channel) {
+            if (n == ARRAY_SIZE(channels)) { e = -E2BIG; goto out; }
+            channels[n++] = h->ports[i]->pcl_channel;
+        }
+    }
+    if (n) e = pcp_ata_prepare_stop(channels, n);
+out:
+    mutex_unlock(&hosts_lock);
+    return e;
 }

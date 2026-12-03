@@ -5831,6 +5831,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_PCCARD_FN_CONFIGURED", (uint32_t)(CIUKI_PCCARD_FN_CONFIGURED), 1u},
     {"constant.CIUKI_PCCARD_FN_BOUND", (uint32_t)(CIUKI_PCCARD_FN_BOUND), 2u},
     {"constant.CIUKI_PCCARD_FN_CARDBUS", (uint32_t)(CIUKI_PCCARD_FN_CARDBUS), 4u},
+    {"constant.CIUKI_PCCARD_FN_RESOURCE_FAILED", (uint32_t)(CIUKI_PCCARD_FN_RESOURCE_FAILED), 8u},
     {"constant.CIUKI_PCCARD_INFO_MEMORY_MANUAL", (uint32_t)(CIUKI_PCCARD_INFO_MEMORY_MANUAL), 1u},
     {"constant.CIUKI_DEVICE_PCMCIA", (uint32_t)(CIUKI_DEVICE_PCMCIA), 9u},
     {"constant.CIUKI_BUS_PCMCIA", (uint32_t)(CIUKI_BUS_PCMCIA), 4u},

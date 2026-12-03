@@ -595,13 +595,43 @@ int pcp_ata_start(void *channel, const bool keep[2])
     }
     return 0;
 }
+int pcp_ata_prepare_stop(void *const *channels, unsigned count)
+{
+    struct storage *s = storage_get();
+    if (!s) return 0;                  /* no published devices without storage */
+    vfs_lock(&s->vfs, 0);
+    int e = 0;
+    /* Reserve/check every unit before detaching ANY unit. In particular a
+     * slave's open file cannot leave its master's mounted drive withdrawn. */
+    for (unsigned i = 0; i < count && !e; i++) {
+        struct pck_ata *a = channels[i];
+        for (unsigned u = 0; u < ATA_DEVICES && !e; u++)
+            if (a->published[u]) e = storage_preflight_removable_locked(s, &a->c->devices[u].block);
+    }
+    for (unsigned i = 0; i < count && !e; i++) {
+        struct pck_ata *a = channels[i];
+        for (unsigned u = 0; u < ATA_DEVICES && !e; u++) if (a->published[u]) {
+            e = storage_remove_removable_locked(s, &a->c->devices[u].block, false);
+            if (!e) a->published[u] = false;
+        }
+    }
+    vfs_unlock(&s->vfs);
+    return e;
+}
 void pcp_ata_remove(void *channel, bool surprise)
 {
     struct pck_ata *a = channel;
     if (!a) return;
+    if (!surprise) {
+        int e = pcp_ata_prepare_stop(&channel, 1);
+        if (e) { klog("[pccard] ata%u: storage removal refused: %d", a->c->index, e); return; }
+    }
     struct storage *s = storage_get();
-    for (unsigned u = 0; u < ATA_DEVICES; u++)
-        if (a->published[u] && s) { (void)storage_remove_removable(s, &a->c->devices[u].block, surprise); a->published[u] = false; }
+    for (unsigned u = 0; u < ATA_DEVICES; u++) if (a->published[u] && s) {
+        int e = storage_remove_removable(s, &a->c->devices[u].block, surprise);
+        if (e) { klog("[pccard] ata%u: storage removal refused: %d", a->c->index, e); return; }
+        a->published[u] = false;
+    }
     ata_hotplug_remove(a->c, surprise);
     if (a->member) pcp_irq_detach(a->irq, a);
     a->member = false;
@@ -657,7 +687,6 @@ void pcp_log(int level, const char *text)
 {
     if (level <= 6) klog("[pccard] %s", text);
 }
-void pcp_panic(const char *text) { panic("[pccard] %s", text); }
 
 /* ------------------------------------------------ the device inventory */
 int pck_pci_add(const struct pck_pci_record *r)

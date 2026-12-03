@@ -301,8 +301,6 @@ extern bool pcl_debug;              /* dev_dbg/pr_debug on (dynamic debug); off 
 #define netdev_info(n, fmt, ...) pcl_printk(KERN_INFO fmt, ##__VA_ARGS__)
 #define netdev_dbg(n, fmt, ...) do { if (0) pcl_printk(fmt, ##__VA_ARGS__); } while (0)
 bool pcl_warn(bool cond, const char *where);
-void pcl_panic(const char *fmt, ...) __attribute__((noreturn));
-#define panic pcl_panic
 #define WARN_ON(c) pcl_warn(!!(c), __FILE__ ":" __stringify(__LINE__))
 #define WARN_ON_ONCE(c) WARN_ON(c)
 #define WARN(c, fmt, ...) pcl_warn(!!(c), fmt)
@@ -1014,6 +1012,7 @@ struct pci_dev {
     struct pci_driver *driver;
     u64 dma_mask;
     bool is_added, is_busmaster;
+    bool pcl_unconfigured;            /* resource assignment failed: report, never activate */
     unsigned int transparent:1, multifunction:1;
     /* probe.c pci_read_bridge_windows (round 2: bridges on a card) */
     unsigned int io_window:1, pref_window:1, pref_64_window:1, io_window_1k:1, is_hotplug_bridge:1;
@@ -1023,6 +1022,7 @@ struct pci_dev {
     u32 pcl_saved[16];
 };
 struct pci_bus {
+    bool pcl_assign_failed;           /* setup-bus sort allocation failed on this bridge */
     struct list_head node;
     struct pci_bus *parent;
     struct list_head children;

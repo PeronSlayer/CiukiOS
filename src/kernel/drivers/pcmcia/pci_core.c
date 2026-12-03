@@ -5,8 +5,9 @@
  * remove.c, pci.c; arch/x86/pci/i386.c); the CardBus window sizing and
  * programming and, since round 2, the sizing, assignment and programming
  * below a card (pci_bus_size_bridges, pci_bus_assign_resources,
- * pci_setup_bridge with their setup-bus.c helpers) are the unchanged
- * setup-bus.c text that build.py cuts out (setup_bus_cardbus.inc). Only
+ * pci_setup_bridge with their setup-bus.c helpers) come from the pinned
+ * setup-bus.c text that build.py extracts (setup_bus_cardbus.inc), with
+ * the nonfatal sort-OOM adaptation recorded in PATCHES.md. Only
  * CardBus bridges, the PCI-PCI bridges above them and the functions of a
  * CardBus card (round 2: also a PCI-PCI bridge on the card and every
  * function behind it) get pci_dev objects: every other function stays the
@@ -998,7 +999,13 @@ void pcl_pci_bus_add_devices(const struct pci_bus *bus)
     list_for_each_entry(dev, &bus->devices, bus_list) {
         if (dev->is_added) continue;
         dev->is_added = true;
-        pcp_pci_added(dev);
+        /* A sort OOM leaves this bridge's subtree discovered, without
+         * publishing it to native/NDIS driver admission. Device Manager
+         * reads the unconfigured functions through the PC Card query. */
+        for (const struct pci_bus *b = bus; b; b = b->parent)
+            if (b->pcl_assign_failed) dev->pcl_unconfigured = true;
+        if (!dev->pcl_unconfigured) pcp_pci_added(dev);
+        else pcp_inventory_changed();
         pccard_pci_event(dev, true);
     }
     /* round 2: then the buses behind the bridges on the card */
@@ -1015,7 +1022,11 @@ static void stop_bus_device(struct pci_dev *dev)
     struct pci_bus *bus = dev->subordinate;
     struct pci_dev *child, *tmp;
     if (bus) list_for_each_entry_safe_reverse(child, tmp, &bus->devices, bus_list) stop_bus_device(child);
-    if (dev->is_added) { pcp_pci_removing(dev); dev->is_added = false; pccard_pci_event(dev, false); }
+    if (dev->is_added) {
+        if (!dev->pcl_unconfigured) pcp_pci_removing(dev);
+        else pcp_inventory_changed();
+        dev->is_added = false; pccard_pci_event(dev, false);
+    }
 }
 /* remove.c pci_remove_bus: the bus leaves the list and its number. */
 static void remove_bus(struct pci_bus *bus)

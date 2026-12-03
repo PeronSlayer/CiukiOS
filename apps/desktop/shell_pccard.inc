@@ -130,7 +130,8 @@ void desk_shell_pccard_stopped(struct desktop *d, unsigned socket, int result)
     desk_shell_notice_class(d, _("PC Card (PCMCIA)"),
         result == -ENODEV ? _("There is no card in this socket.") :
         result == -EACCES || result == -EPERM ? _("Only the logged-on user or an administrator can stop a PC Card.") :
-        result == -ETIMEDOUT || result == -EBUSY ? _("The card did not stop in time. Close the programs that use it and try again.") :
+        result == -EBUSY ? _("The device cannot be stopped now. Close the programs that use it and try again.") :
+        result == -ETIMEDOUT ? _("The card did not stop in time. Close the programs that use it and try again.") :
         _("The card could not be stopped."), DU_DLG_ICON_WARNING);
 }
 /* A press on the icon; 1 when it was taken. */

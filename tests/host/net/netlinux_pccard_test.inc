@@ -132,6 +132,29 @@ static void framework_pccard_pcnet_test(void)
     pc_released();
     T((ni.command & 1) && pc.disables >= 1);
     T(net_power_resume_ready() && !net_power_suspend() && !net_power_resume());   /* the vacant slot does not refuse standby */
+    /* A replacement is discovered during socket resume, while networking
+     * still sleeps. A queued requery/ready call can run in that interval. */
+    T(!net_power_suspend());
+    memset(&ni, 0, sizeof(ni)); ni.command = 0x21;
+    pc_card(0, 32, 0x20);
+    for (unsigned j = 0; j < 6; j++) pc.card_attr[0x7f0 + 2 * j] = mac[j];
+    s = pc_bound(0x0161, 0x0010, "KTI", "PE520 PLUS");
+    T(!pc_drivers[0]->probe(&pc, &s) && pc.client && !pc.requests);
+    nlc_pccard_net_ready();
+    T(pc.client && !pc.requests && !device.running);
+    pc.present = false;
+    pc_drivers[0]->remove(&pc);
+    pc_released();                 /* pending removal must cancel its retry */
+    pc_card(0, 32, 0x20);
+    for (unsigned j = 0; j < 6; j++) pc.card_attr[0x7f0 + 2 * j] = mac[j];
+    s = pc_bound(0x0161, 0x0010, "KTI", "PE520 PLUS");
+    T(!pc_drivers[0]->probe(&pc, &s) && pc.client && !pc.requests);
+    T(!net_power_resume());
+    T(device.running && device.ready && pc.client == device.pccard && pc.enables == 1);
+    pc_frames(2, true);
+    pc.present = false;
+    pc_drivers[0]->remove(&pc);
+    pc_released();
     /* the same card again: the vacant slot */
     memset(&ni, 0, sizeof(ni)); ni.command = 0x21;
     pc_card(0, 32, 0x20);

@@ -903,6 +903,7 @@ static void mmio_write(void *cookie, volatile void *mapping, unsigned reg, uint3
  * adapter (ndis_native_pci_hotplug). Task context (the PC Card thread). */
 void ndis_native_pci_hotplug(const struct pci_func *p, bool added) __attribute__((weak));
 void nlc_pccard_net_ready(void) __attribute__((weak));
+void nlc_pccard_net_resumed(void) __attribute__((weak));
 static void net_pci_hotplug(const struct pci_func *p, bool added)
 {
     if (!p || !initialized || shutting_down || net_sleeping) return;
@@ -966,10 +967,11 @@ int net_pccard_add(const struct netif_driver *driver,const struct net_io *io,uns
 {
     if(out)*out=0;
     if(!driver || !io || !pccard || !pccard_irq)return -EINVAL;
-    if(!initialized || shutting_down || net_sleeping)return -NET_EBUSY;
+    if(!initialized || shutting_down)return -NET_EBUSY;
+    if(net_sleeping)return -EAGAIN;      /* PC Card bridge retains it until resume */
     if(g_boot.flags&CBI_F_SAFE_MODE)return -NET_ENODEV;
     kmutex_lock(&registration_mutex);
-    if(shutting_down || net_sleeping) {kmutex_unlock(&registration_mutex);return -NET_EBUSY;}
+    if(shutting_down || net_sleeping) {int e=net_sleeping ? -EAGAIN : -NET_EBUSY;kmutex_unlock(&registration_mutex);return e;}
     unsigned slot=device_count;
     for(unsigned i=0;i<device_count;i++)if(devices[i] && devices[i]->vacant && !devices[i]->running &&
         !devices[i]->quarantined && !devices[i]->irq_attached && !devices[i]->dma_phys && !devices[i]->driver_context &&
@@ -1174,6 +1176,10 @@ int net_power_resume(void)
     if (initialized) kmutex_lock(&registration_mutex);
     net_sleeping=false;
     if (initialized) kmutex_unlock(&registration_mutex);
+    /* Socket resume can discover replacements before this stage. Retry
+     * their retained records only after admission is open, without holding
+     * registration_mutex (the bridge takes it while attaching). */
+    if (initialized && nlc_pccard_net_resumed) nlc_pccard_net_resumed();
     net_state_changed();   /* fx-idlework2 */
     net_worker_kick(); return first;
 }

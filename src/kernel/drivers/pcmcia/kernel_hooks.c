@@ -74,6 +74,7 @@ const char *pcp_pci_driver_name(struct pci_dev *d)
 }
 void pcp_card_added(struct pcmcia_device *p) { (void)p; pck_inventory_changed(); }
 void pcp_card_removed(struct pcmcia_device *p) { (void)p; pck_inventory_changed(); }
+void pcp_inventory_changed(void) { pck_inventory_changed(); }
 
 /* ------------------------------------------------------- kernel entry */
 static bool started;

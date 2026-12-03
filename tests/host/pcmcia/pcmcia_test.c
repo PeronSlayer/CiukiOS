@@ -487,6 +487,7 @@ static void test_cardbus(struct mbridge *b, unsigned sock)
     /* Stop: the function's driver is told to stop before the card goes */
     CHECK(pccard_stop(sock) == 0);
     CHECK(sim_driver_stops == stops + 1);
+    CHECK(sim_stop_powered);
     CHECK(sim_pci_event_count == events + 2 && !sim_pci_events[(events + 1) % 32].added);
     CHECK(cardbus.vcc == 0);
     q = query_socket(sock);
@@ -572,6 +573,7 @@ static void test_dock(struct mbridge *b, unsigned sock)
     /* Stop: the function behind the bridge is stopped first */
     CHECK(pccard_stop(sock) == 0);
     CHECK(sim_driver_stops == stops + 1);
+    CHECK(sim_stop_powered);
     CHECKF(sim_pci_event_count == events + 4 && !sim_pci_events[(events + 2) % 32].added && sim_pci_events[(events + 2) % 32].bus == cb + 1 &&
            !sim_pci_events[(events + 3) % 32].added && sim_pci_events[(events + 3) % 32].bus == cb, "removal order");
     sim_remove(b);
@@ -623,6 +625,8 @@ static void test_standby(void)
     uint8_t ti_devctl = ti->cfg[0x92];
     struct ciuki_pccard_socket *q = query_socket(ricoh_sock);
     unsigned surprises = q ? q->surprises : 0, insertions = q ? q->insertions : 0;
+    q = query_socket(ti_sock);
+    unsigned cb_surprises = q ? q->surprises : 0;
     unsigned events = sim_pci_event_count, stops = sim_driver_stops, probes = tprobe_driver.probes;
     CHECK(pccard_suspend() == 0);
     CHECK(pccard_suspended() && pccard_suspend() == -EBUSY);
@@ -655,11 +659,44 @@ static void test_standby(void)
     CHECK(q && q->surprises == surprises && q->insertions == insertions && !(q->flags & (CIUKI_PCCARD_SURPRISE | CIUKI_PCCARD_SUSPENDED)));
     q = query_socket(ti_sock);
     CHECK(q && q->function_count == 1 && (q->flags & CIUKI_PCCARD_PRESENT) && !(q->flags & CIUKI_PCCARD_SURPRISE));
+    CHECK(q && q->surprises == cb_surprises);
     sim_remove(ricoh); sim_remove(ti);
     CHECK(wait_state(ricoh_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000) && wait_state(ti_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
+    q = query_socket(ti_sock);
+    CHECK(q && q->surprises == cb_surprises + 1 && (q->flags & CIUKI_PCCARD_SURPRISE));
     sim_sleep_ms(200);
 }
 
+static void test_resource_oom(void)
+{
+    /* Independent layout of Linux v6.12 pci_dev_resource, plus the port's
+     * two-size_t allocator header. Fail the second tracker too, so cleanup
+     * must free an already populated sort list. */
+    struct tracker { void *list[2], *res, *dev; uint32_t start, end, add, align; unsigned long flags; };
+    for (unsigned fail = 0; fail < 2; fail++) {
+        make_cardbus();
+        unsigned hits = sim_fail_alloc_hits, events = sim_pci_event_count;
+        unsigned changes = sim_inventory_changes;
+        sim_fail_alloc_size = sizeof(struct tracker) + 2 * sizeof(size_t);
+        sim_fail_alloc_after = fail;
+        sim_insert(ti, &cardbus);
+        CHECK(wait_state(ti_sock, T_SOCKET_PRESENT, T_SOCKET_PRESENT, 4000));
+        sim_sleep_ms(200);
+        CHECK(sim_fail_alloc_hits == hits + 1);
+        CHECK(sim_log_has("resource assignment refused: out of memory"));
+        struct ciuki_pccard_socket *q = query_socket(ti_sock);
+        CHECK(q && q->function_count == 1 && !(q->functions[0].flags &
+              (CIUKI_PCCARD_FN_BOUND | CIUKI_PCCARD_FN_CONFIGURED)));
+        CHECK(q && (q->functions[0].flags & CIUKI_PCCARD_FN_RESOURCE_FAILED));
+        CHECK(!sim_bound_driver && sim_pci_event_count == events);
+        CHECK(sim_inventory_changes == changes + 1);
+        CHECK(pccard_stop(ti_sock) == 0 && cardbus.vcc == 0);
+        CHECK(sim_inventory_changes == changes + 2);
+        sim_remove(ti); sim_sleep_ms(200);
+    }
+    /* The failed bridge can serve a subsequent insertion normally. */
+    test_cardbus(ti, ti_sock);
+}
 static void body(void)
 {
     test_start();
@@ -672,6 +709,7 @@ static void body(void)
     test_cardbus(ricoh, ricoh_sock);
     test_dock(ti, ti_sock);          /* round 2: a PCI-PCI bridge on the card */
     test_standby();                  /* round 2: suspend/resume */
+    test_resource_oom();
     CHECKF(sim_unhandled[11] == 0 && sim_unhandled[10] == 0, "unhandled interrupts %u/%u", sim_unhandled[11], sim_unhandled[10]);
 }
 

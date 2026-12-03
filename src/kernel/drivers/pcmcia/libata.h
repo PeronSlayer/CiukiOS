@@ -128,5 +128,7 @@ void pcl_ata_iowrite8_rep(void __iomem *, const void *, unsigned long);
 /* pccard.c: the ATA ports below the 16-bit functions in standby (Linux's
  * dpm order: a child suspends before, and resumes after, its parent). */
 int pcl_ata_suspend_all(void);
-void pcl_ata_resume_all(void);
+int pcl_ata_resume_all(void);
+struct pcmcia_socket;
+int pcl_ata_prepare_stop(struct pcmcia_socket *);
 #endif

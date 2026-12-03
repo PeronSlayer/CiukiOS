@@ -1,5 +1,30 @@
 # Changes to upstream
 
+## Second review: generated setup-bus allocation-failure adaptation
+
+The donor files remain byte-identical to `UPSTREAM.json`. The generated
+`setup_bus_cardbus.inc` now has these explicit changes to Linux v6.12
+`drivers/pci/setup-bus.c`, applied by exact, checked anchors in `build.py`:
+
+* `pdev_sort_resources` returns `int`: tracker allocation failure returns
+  `-ENOMEM` instead of calling `panic`; successful completion returns zero.
+* `__dev_sort_resources` returns the sort status (zero for excluded devices).
+* `pbus_assign_resources_sorted` returns `int`. On any sort failure it frees
+  the entire temporary list, marks `pci_bus.pcl_assign_failed`, logs refusal,
+  and returns `-ENOMEM` before assigning resources. Success returns zero.
+* `__pci_bus_assign_resources` clears the marker for a new assignment attempt
+  and returns immediately if sorting failed, before fixed resources, child
+  assignment or bridge programming. The glue reports that bridge's affected
+  subtree as unconfigured and withholds native/NDIS activation notifications.
+
+No `cs.c`, `cardbus.c` or yenta donor changes: orderly Stop calls the existing
+`cb_free` path in CiukiOS glue before queuing the upstream eject; surprise
+removal retains the donor's order. PM's deliberate CardBus rebind suppresses
+the unsafe-removal counter only around its synchronous complete callback.
+
+The earlier "None" statement below refers to donor bytes, not this generated
+adaptation.
+
 None to any file here: every file is byte-identical to its upstream
 (UPSTREAM.json). The places where the CiukiOS glue behaves differently from
 the Linux kernel around these files are listed in

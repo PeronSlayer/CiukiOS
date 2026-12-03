@@ -47,6 +47,7 @@ int nlc_pccard_request_irq(unsigned irq, irqreturn_t (*handler)(int, void *), un
 /* net.c's net_init, once interfaces can be added: the cards bound before
  * it are attached now (Linux: the client module loads after the core). */
 void nlc_pccard_net_ready(void);
+void nlc_pccard_net_resumed(void);
 /* pcmcia/pccard_drivers.c: the units' drivers, registered with the port. */
 int nlc_pccard_drivers_register(void);
 extern const struct pcmcia_driver *const nlc_pccard_pcnet_cs, *const nlc_pccard_3c589_cs;

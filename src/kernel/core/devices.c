@@ -435,9 +435,18 @@ static void pccard_devices(struct ciuki_devices_info *out)
     const struct ciuki_pccard_info *info = pccard_info();
     for (unsigned i = 0; info && i < info->socket_count; i++) {
         const struct ciuki_pccard_socket *s = &info->sockets[i];
-        if (s->flags & CIUKI_PCCARD_CARDBUS) continue;
         for (unsigned k = 0; k < s->function_count && k < CIUKI_PCCARD_FUNCTIONS; k++) {
             const struct ciuki_pccard_function *f = &s->functions[k];
+            /* Configured CardBus devices have normal PCI inventory rows.
+             * Assignment failures stay visible without driver admission. */
+            if (s->flags & CIUKI_PCCARD_CARDBUS) {
+                if (!(f->flags & CIUKI_PCCARD_FN_RESOURCE_FAILED)) continue;
+                struct pci_func p = { .class_code = (uint8_t)(f->func_id >> 16), .subclass = (uint8_t)(f->func_id >> 8) };
+                struct ciuki_device_record *d = append(out, 0x74000u | (s->number & 255) << 4 | k, pci_class(&p),
+                    CIUKI_BUS_PCMCIA, f->product, "", CIUKI_DEVICE_ABSENT, "CardBus resource assignment failed; device not configured.");
+                if (d) { d->vendor = f->manf_id; d->device = f->card_id; d->generation = info->generation; }
+                continue;
+            }
             bool bound = (f->flags & CIUKI_PCCARD_FN_BOUND) != 0, ready = bound && (f->flags & CIUKI_PCCARD_FN_CONFIGURED);
             /* 0x73000 + socket/function: 0x70000-0x70007 are the COM rows (round 2:
              * round 1 shared their range, so socket 0's functions took COM1-8's IDs) */

@@ -105,6 +105,7 @@ extern struct sim_uart sim_uarts[8];
  * firmware below (unit 1 present when two_units; a ghost copies unit 0);
  * the card whose power and COR the standby calls observe */
 struct sim_ata {
+    int stop_error, resume_error;
     unsigned adds, starts, removes, suspends, resumes;
     unsigned cmd, ctl, irq;
     bool bits8, surprise, keep[2], active, two_units, ghost;
@@ -113,6 +114,10 @@ struct sim_ata {
     struct mcard *card;
 };
 extern struct sim_ata sim_ata;
+extern bool sim_stop_powered;
+extern size_t sim_fail_alloc_size;
+extern unsigned sim_fail_alloc_after, sim_fail_alloc_hits;
+extern unsigned sim_inventory_changes;
 /* the log (bounded) */
 bool sim_log_has(const char *needle);
 void sim_log_dump(void);

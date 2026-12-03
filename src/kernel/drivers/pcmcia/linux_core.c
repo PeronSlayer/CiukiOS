@@ -276,12 +276,6 @@ void pcl_dev_printk(int level, const struct device *dev, const char *fmt, ...)
     log_text(fmt, ap, dev ? pcl_dev_name(dev) : 0, level);
     va_end(ap);
 }
-void pcl_panic(const char *fmt, ...)
-{
-    char line[160];
-    va_list ap; va_start(ap, fmt); pcl_vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
-    pcp_panic(line);
-}
 bool pcl_warn(bool cond, const char *where)
 {
     if (cond) { char line[96]; pcl_snprintf(line, sizeof(line), "WARNING at %s", where); pcp_log(4, line); }

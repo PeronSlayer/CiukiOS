@@ -131,6 +131,9 @@ void pcp_serial_resume(int line);
 struct pcp_ata_unit { bool present, atapi; uint16_t id[256]; };
 void *pcp_ata_add(unsigned cmd, unsigned ctl, unsigned irq, bool bits8, struct pcp_ata_unit units[2], int *error);
 int pcp_ata_start(void *channel, const bool keep[2]);
+/* Fallible orderly Stop, before any driver is removed. All published
+ * devices are preflighted under one storage namespace reservation. */
+int pcp_ata_prepare_stop(void *const *channels, unsigned count);
 void pcp_ata_remove(void *channel, bool surprise);
 int pcp_ata_suspend(void *channel);
 int pcp_ata_resume(void *channel);
@@ -142,15 +145,15 @@ bool pcp_memory_window(uint32_t *start, uint32_t *end);
 
 /* ---- logging ---- */
 void pcp_log(int level, const char *text);
-/* Linux panic() (round 2: setup-bus.c pdev_sort_resources on a failed
- * allocation): the system stops with the text. */
-__attribute__((noreturn)) void pcp_panic(const char *text);
 
 /* ---- hotplug notifications to the rest of the system ----
  * A CardBus function added on the card's bus (after its BARs and line
  * were assigned) or removed (drivers told to stop first). */
 struct pci_dev;
 void pcp_pci_added(struct pci_dev *dev);
+/* A discovered function whose resource assignment failed is exposed only
+ * through the PC Card query, without admitting native/NDIS drivers. */
+void pcp_inventory_changed(void);
 /* The CardBus bus range [secondary, subordinate] the firmware had set is
  * renumbered: the functions the boot inventory found there are gone. */
 void pcp_pci_bus_retired(unsigned secondary, unsigned subordinate);

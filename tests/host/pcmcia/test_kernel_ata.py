@@ -55,6 +55,8 @@ void ata_hotplug_remove(struct ata_channel *c, bool surprise)
 struct storage *storage_get(void) { return 0; }
 int storage_remove_removable(struct storage *s, struct blkdev *b, bool surprise)
 { (void)s; (void)b; (void)surprise; assert(0); return 0; }
+int pcp_ata_prepare_stop(void *const *channels, unsigned count)
+{ assert(channels && count); return 0; } /* actual storage boundary tested separately */
 
 #include "kernel_ata.inc"
 
@@ -86,6 +88,33 @@ int main(void)
 
 
 class KernelAtaTests(unittest.TestCase):
+    def test_storage_refusal(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        source = (ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c').read_text()
+        def definition(start):
+            at = source.index('\n' + start) + 1
+            end = source.index('\n}', at) + 2
+            return source[at:source.index('\n', end) + 1]
+        record = next(line for line in source.splitlines() if line.startswith('struct pck_ata {'))
+        (OUT / 'kernel_ata_stop.inc').write_text(record + '\n' + '\n'.join(definition(s) for s in (
+            'int pcp_ata_prepare_stop(', 'void pcp_ata_remove(')))
+        recipe = __import__('runpy').run_path(str(ROOT / 'tests/host/fs/storage_transitions.py'))
+        binary = OUT / 'kernel_ata_storage_test'
+        subprocess.run(['clang', *recipe['COMMON'], '-fno-sanitize-recover=all',
+                        '-I', str(OUT), *recipe['FS'], *recipe['EXTRA'],
+                        'tests/host/pcmcia/kernel_ata_storage_test.c', '-o', str(binary)],
+                       cwd=ROOT, check=True)
+        fixtures = OUT / 'fixtures'
+        subprocess.run(['python3', '-B', 'tests/host/fs/fixtures.py', '--out', str(fixtures)],
+                       cwd=ROOT, check=True, capture_output=True)
+        try:
+            result = subprocess.run([binary, *(fixtures / f'fat{n}.img' for n in (32, 12, 16))],
+                                    cwd=ROOT, check=True, capture_output=True, text=True, timeout=60)
+            self.assertIn('PASS PC Card ATA storage:', result.stdout)
+            print(result.stdout, end='')
+        finally:
+            __import__('shutil').rmtree(fixtures)
+
     def test_platform_lifetime(self):
         OUT.mkdir(parents=True, exist_ok=True)
         source = (ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c').read_text()

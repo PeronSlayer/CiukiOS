@@ -362,6 +362,12 @@ static void test_pata(void)
     /* one unit; Stop */
     cf_card(ricoh, ricoh_sock, 5);
     CHECK(sim_ata.starts == 1 && sim_ata.keep[0] && !sim_ata.keep[1]);
+    sim_ata.stop_error = -EBUSY;
+    CHECK(pccard_stop(ricoh_sock) == -EBUSY);
+    CHECK(sim_ata.active && !sim_ata.removes && card16.vcc == 50);
+    struct ciuki_pccard_socket *busy = query_socket(ricoh_sock);
+    CHECK(busy && busy->function_count == 1 && !(busy->flags & CIUKI_PCCARD_STOPPED));
+    sim_ata.stop_error = 0;
     CHECK(pccard_stop(ricoh_sock) == 0);
     CHECKF(sim_ata.removes == 1 && !sim_ata.surprise && !sim_ata.active, "Stop: removes %u surprise %d", sim_ata.removes, sim_ata.surprise);
     sim_remove(ricoh);
@@ -386,6 +392,13 @@ static void test_pata(void)
     pccard_resume_complete();
     CHECKF(sim_ata.resumes == 1 && sim_ata.powered_at_resume && (sim_ata.cor_at_resume & 0x3f) == 1 && sim_ata.active,
            "resume %u powered %d cor %x", sim_ata.resumes, sim_ata.powered_at_resume, sim_ata.cor_at_resume);
+    CHECK(pccard_suspend() == 0);
+    sim_power_cycle();
+    sim_ata.resume_error = -EIO;
+    CHECK(pccard_resume_early() == -EIO && !pccard_suspended());
+    CHECK(sim_ata.resumes == 2 && sim_ata.powered_at_resume);
+    sim_ata.resume_error = 0;
+    pccard_resume_complete();
     sim_remove(ti);
     CHECK(wait_state(ti_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
     CHECK(sim_ata.removes == 3 && sim_ata.surprise && !sim_ata.active);

@@ -1267,6 +1267,41 @@ struct blkdev *storage_removable_empty_locked(struct storage *s, unsigned d)
     if (!v->no_media || v->present || !v->removable || vfs_drive_present(&s->vfs,d)) return 0;
     return v->part.parent && !v->part.parent->quarantined ? v->part.parent : 0;
 }
+/* Namespace held: reserve the whole device and test every live reference
+ * without synchronizing or detaching it. PC Card Stop preflights all channels
+ * before entering the upstream void remove callbacks. */
+int storage_preflight_removable_locked(struct storage *s, struct blkdev *dev)
+{
+    if (!s || !s->ready || !dev) return -FS_EINVAL;
+    uint32_t mask=0;
+    for (unsigned d=0;d<26;d++) if (s->volumes[d].removable && s->volumes[d].part.parent==dev) mask|=1u<<d;
+    vfs_reserve_locked(&s->vfs,mask);
+    /* Preflight the entire physical device before flushing/cleaning ANY FAT. */
+    for (unsigned d=0;d<26;d++) {
+        struct storage_volume *v=&s->volumes[d];
+        if (!v->present || !v->removable || v->part.parent!=dev) continue;
+        if (s->vfs.transaction_users[d]) return -FS_EBUSY;
+        if (v->rofs) {
+            /* fx-usbstick: the same refusal as vfs_detach_locked, before any
+             * volume of the device is synchronized or detached. */
+            struct fs_ro_volume *ro=&v->rofs->ro;
+            if (s->vfs.ro_volumes[d]!=ro) continue;
+            for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].ro==ro && s->vfs.nodes[i].generation==s->vfs.generation[d]) return -FS_EBUSY;
+            if (px_ro_busy && px_ro_busy(&s->vfs,ro)) return -FS_EBUSY;
+            for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
+            int e=cache_error(&s->cache,&v->rofs->io); if (e) return e;
+            continue;
+        }
+        if (pagefile_on(s,&v->fat)) return -FS_EBUSY; /* live slots or I/O depend on it */
+        for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) return -FS_EBUSY;
+        if (px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
+        if (vfs_identity_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
+        for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
+        refresh_volume(v);
+        int e=cache_error(&s->cache,&v->io); if (e) return e;
+    }
+    return 0;
+}
 /* keep_letter (fx-usbstick round 2, media change): the device stays bound,
  * only its medium is gone. Its volumes are lost exactly as by surprise
  * removal (cached blocks dropped, identities and handles expired, letters
@@ -1306,29 +1341,7 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
     uint32_t mask=0;
     for (unsigned d=0;d<26;d++) if (s->volumes[d].removable && s->volumes[d].part.parent==dev) mask|=1u<<d;
     vfs_reserve_locked(&s->vfs,mask); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
-    /* Preflight the entire physical device before flushing/cleaning ANY FAT. */
-    if (!surprise) for (unsigned d=0;d<26;d++) {
-        struct storage_volume *v=&s->volumes[d];
-        if (!v->present || !v->removable || v->part.parent!=dev) continue;
-        if (v->rofs) {
-            /* fx-usbstick: the same refusal as vfs_detach_locked, before any
-             * volume of the device is synchronized or detached. */
-            struct fs_ro_volume *ro=&v->rofs->ro;
-            if (s->vfs.ro_volumes[d]!=ro) continue;
-            for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].ro==ro && s->vfs.nodes[i].generation==s->vfs.generation[d]) return -FS_EBUSY;
-            if (px_ro_busy && px_ro_busy(&s->vfs,ro)) return -FS_EBUSY;
-            for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
-            int e=cache_error(&s->cache,&v->rofs->io); if (e) return e;
-            continue;
-        }
-        if (pagefile_on(s,&v->fat)) return -FS_EBUSY; /* live slots or I/O depend on it */
-        for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) return -FS_EBUSY;
-        if (px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
-        if (vfs_identity_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
-        for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
-        refresh_volume(v);
-        int e=cache_error(&s->cache,&v->io); if (e) return e;
-    }
+    if (!surprise) { int e=storage_preflight_removable_locked(s,dev); if (e) return e; }
     if (!surprise) for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
         if (v->present && v->removable && v->part.parent==dev && v->rofs && v->rofs->ro.mounted && v->rofs->ro.writable) {

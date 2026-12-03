@@ -1860,6 +1860,7 @@ _Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI")
 #define CIUKI_PCCARD_FN_CONFIGURED 0x0001u /* its driver enabled the function */
 #define CIUKI_PCCARD_FN_BOUND 0x0002u      /* a driver claimed it */
 #define CIUKI_PCCARD_FN_CARDBUS 0x0004u    /* a PCI function behind the bridge */
+#define CIUKI_PCCARD_FN_RESOURCE_FAILED 0x0008u /* discovered; resource assignment refused */
 /* info flags (round 2) */
 #define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u /* Global Settings: Automatic selection off (pccard.cfg memory=) */
 struct ciuki_pccard_function {

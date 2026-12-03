@@ -1,5 +1,82 @@
 # PC Card (PCMCIA) and CardBus: the Linux v6.12 socket and Card Services port
 
+## Second-review corrections (2026-12-03)
+
+Primary-source checks before implementation:
+
+* [Linux v6.12 cs.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c):
+  `socket_shutdown` calls the 16-bit removal callback, blanks the socket
+  through yenta, then calls `cb_free`. `socket_complete_resume` deliberately
+  frees and re-adds CardBus functions. That rebind is not an unsafe removal.
+* [cardbus.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cardbus.c):
+  `cb_free` uses `pci_stop_and_remove_bus_device`, including children of a
+  bridge on the card. Orderly CiukiOS Stop must call this path while power
+  and windows remain present, before the queued upstream eject. Surprise
+  removal retains the upstream shutdown order. No change to `cs.c`.
+* [yenta_socket.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/yenta_socket.c):
+  `yenta_set_socket` immediately powers off when Vcc is zero. Driver removal
+  therefore cannot wait until the upstream shutdown's later `cb_free`.
+* `socket_sysfs.c` in the verified v6.12 donor queues `PCMCIA_UEVENT_EJECT`;
+  `pccardd` consumes it under `skt_mutex` and calls `socket_remove`.
+  `pcmcia_eject_card` is an older API and is absent from v6.12. The pinned
+  online socket_sysfs URL was attempted but unavailable; this detail was
+  checked in the local hash-verified donor.
+* [setup-bus.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/setup-bus.c):
+  `pdev_sort_resources` panics on tracker allocation failure. The extracted
+  port must return an assignment failure, free its temporary list, and
+  leave that bridge's functions visible without activating drivers. Record
+  the generated-source adaptation in `PATCHES.md`.
+* [libata-core.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/libata-core.c)
+  and [PM main.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/base/power/main.c):
+  device errors belong to the PM transaction. Preserve the first ATA resume
+  error while attempting the remaining channels. Defer newly discovered
+  16-bit NICs until the network core finishes its own resume.
+* Owner's Windows 98 Resource Kit, read-only `build/rskt/wrkc24_2.htm`
+  (PC Card drivers and dynamic removal), `wrkc15_7.htm` (PC Card tray action
+  performs orderly network shutdown and unloads drivers), `wrkc10_6.htm`
+  (ejection resolves open resources before removal). These support the
+  lead's required driver-before-power order and refusal while files are
+  open. Native `mount.c` already refuses open files/current directories;
+  Stop must preflight storage before committing client teardown and return
+  that refusal to the existing tray notification.
+
+Implemented boundaries and regression coverage:
+
+* `pccard_stop` holds `skt_mutex` through the libata/storage preflight and
+  orderly `cb_free`, then queues the unchanged upstream eject. Storage
+  reserves and checks all published ATA units before detaching any of them;
+  an open file, current directory or active transaction refuses Stop while
+  preserving publication and mounts. The teardown boundary also checks the
+  refusal. The tray distinguishes busy from timeout in English and Italian.
+  The new production-function fixture links the real FAT/storage/VFS stack
+  and exercises an open writable file and cwd on the second unit.
+* Generated resource sorting returns `-ENOMEM`, frees the temporary list
+  and aborts assignment for that bridge. `PATCHES.md` lists every generated
+  change; the obsolete fatal adapter was removed entirely. The model fails
+  the first and second tracker, checks no driver notification/configuration,
+  inventory-generation updates and successful subsequent insertion. New ABI
+  flag `CIUKI_PCCARD_FN_RESOURCE_FAILED` exposes these discovered functions
+  to Device Manager without native/NDIS activation; its value is in the ABI
+  oracle. No record layout changes.
+* libata resumes every channel and returns the first failure through
+  `pccard_resume_early` to the existing standby transaction. The CF model
+  injects `-EIO` at the ATA channel resume boundary, after socket/COR restore.
+* A sleeping network core returns `-EAGAIN` before attachment. The client
+  bridge retains that card and retries it when `net_power_resume` reopens
+  admission; an early requery visits each pending item once. A pending card
+  removed before resume cancels its retry. The full pcnet_cs model exercises
+  discovery/requery/removal/replacement while asleep, then packet traffic
+  after network resume, without an extra insertion event.
+* Only the synchronous `socket_complete_resume` rebind suppresses the
+  unsafe-removal counter. Ordinary CardBus resume preserves the counter;
+  subsequent real removal increments it. Orderly Stop tests assert the
+  socket is still powered at driver removal, including a bridge-on-card.
+
+Host evidence, exact commands and required lead reruns are in
+`build/codex/cardbus-report.md`. The previous cross-lane NDIS installed-package
+consumer integration in section 12 and real-controller qualification remain
+lead-owned; host models do not supply hardware evidence.
+
 Directive `fx-cardbus` (2026-11-29). Rounds 1 and 2 (round 2: the lead's
 decisions of 2026-11-29 04:03 and the remaining items). Driver method rules 2 and 3
 (AGENTS.md "Driver method" on `main`): the upstream PC Card core is ported
