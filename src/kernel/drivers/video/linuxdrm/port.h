@@ -28,6 +28,8 @@ struct ldrm_frame {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    struct linuxdrm_file *implicit_file;
+    const struct linuxdrm_file_mapper *file_mapper;
     /* Round 3: an interrupt frame (linuxdrm_irq, a polled handler run):
      * its leave runs only the irq work it queued, never timers, work
      * items or RCU callbacks, and its unwind keeps the thread's state. */
@@ -91,6 +93,8 @@ struct ldrm_state {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    struct linuxdrm_file *implicit_file;
+    const struct linuxdrm_file_mapper *file_mapper;
     /* Held locks, innermost last (the unwind releases the frame's). */
     struct spinlock *locks[LDRM_LOCK_DEPTH];
     unsigned nlocks;
@@ -164,6 +168,7 @@ int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
 uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
 int ldrm_revoke_mappings(struct linuxdrm_device *);
+void ldrm_revoke_file_mappings(struct address_space *, u64 offset, u64 bytes);
 int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

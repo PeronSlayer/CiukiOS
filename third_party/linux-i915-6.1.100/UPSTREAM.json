@@ -612,5 +612,6 @@
     },
     "compilation_patch": "src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch",
     "platform_glue": "Native upstream error uevents and owner error entry; boot-long render wedge after failed recovery; retained aperture BO scalar access; i830 bridge clock-gate workaround; PCI INTx and route-proven IER. Original reset/display bracket compiled unchanged. Continuation: kernel diagnostic import/string boundary; RAM membership without speculative page conversion; retain module/backing when failed upstream reset leaves display interrupts disabled."
-  }
+  },
+  "intelops_round3_continuation": "fx-intelops Round 3 continuation: the family overlay delegates vm_mmap and serialized VMA lookup/lock to the shared file mapping service; unchanged GEM_MMAP handler, WB/WC/no-PAT and lifetime models. Production native DDX VM/file composition remains incomplete. No new upstream hunk."
 }

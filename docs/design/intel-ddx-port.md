@@ -774,3 +774,99 @@ The resident service also follows
 both no-swap writeback cases redirty the page; reclaim returns activation
 with the page locked, while ordinary writeback unlocks it and returns zero.
 Shared tests exercise both outcomes without discarding the cached bytes.
+
+## fx-intelops Round 3 continuation: whole-aperture handover and file VMAs
+
+The legacy front buffer in Intel **2.21.15**
+`src/legacy/i810/i810_memory.c:87–108` binds its system allocation at zero.
+Linux **6.1.100** `drivers/char/agp/intel-gtt.c` performs the scratch clear
+and insert/remove programming. The earlier preserved-scanout range cannot
+serve this layout. A whole-display borrower now uses
+`ciuki_agp_i81x_handover_begin/end` in the same provider, with the private
+`drivers/agp/i81x_owner.h` contract. The caller retains the display
+transaction and PCI/MMIO/aperture leases, excludes CPU presentation and
+firmware, and supplies live access and bounded GPU-stop proofs. Begin runs
+these proofs before saving all 16,384 firmware PTEs and lending the range
+to the upstream allocator. The enabled firmware table/root stays in place;
+there is no second allocator or publication algorithm.
+
+End requires another stop/access proof and the original DDX's complete
+AGP cleanup. It refuses live DRM or user allocations. It restores every
+saved PTE bit, flushes and reads back the complete table and unchanged root
+before shutting the provider down. Failed proof/readback retains the
+snapshot, scratch/backing and leases for retry. Unchecked shutdown cannot
+bypass this obligation. Four chip models cover repeated 32/64 MiB
+sessions, front-at-zero and the last cursor page, and inject failed stop,
+access, allocation, map and restore readback. A combined fixture executes
+the original eight-source DDX on the real agpgart provider: its aperture
+aliases the provider's physical pages, and fill/copy/DPMS/LeaveVT precede
+full firmware-translation restoration. This proves the handover and the
+non-DRI DDX composition on the host. It does not supply the uncompiled
+`i810_dri.c`, real DRI1 ring/SAREA/DMA ages/pageflip or production registry
+replacement. The incumbent's real display transaction remains the caller's
+integration responsibility.
+
+The shared DRM layer also implements implicit file VMAs for the unchanged
+`gem/i915_gem_mman.c:61–138` GEM_MMAP ioctl used by libdrm-intel **2.4.33**
+`intel_bufmgr_gem.c:1124–1160`. `linuxdrm_ioctl_mapped` lends an explicit
+caller VM transport to that invocation; ordinary ioctls still refuse this
+operation instead of returning a kernel pointer. The resident file installs
+its real pagecache fault service. Mappings use the existing VMA list,
+file references, page collector, cache types, device-hold gates and
+address-space revocation. A copied mapper record owns each distinct CPU
+alias; failed release retains it and prevents close. Final unmap removes
+the record before the last file put can truncate/revoke its pagecache.
+The native mmap lock/lookup operations run under the existing serialized
+DRM reservation, including upstream's post-mmap WC protection change.
+Before a native fault converts a resident page from WB to WC/UC, the
+shared service revokes older aliases of that file page. Their next fault
+uses the run's applied type, even if the older VMA requested WB. This
+preserves the existing one-type-per-page contract; changing only the
+direct map would leave an installed WB alias. The transport's revoke
+callback cannot re-enter DRM or release a VMA. Linux's
+[PAT driver API](https://docs.kernel.org/6.1/x86/pat.html#advanced-apis-for-drivers)
+requires changing RAM's type before exporting it and avoiding conflicting
+aliases; the platform retains its existing cache-control implementation.
+
+The `native-mmap` model invokes the original ioctl, faults real shared
+physical-page aliases, and tests subranges, zeroed backing, CPU/PREAD/
+PWRITE visibility, separate views, map/release failure, hold/revoke/refault,
+WB/WC and no-PAT refusal, handle-close lifetime and balanced final cleanup.
+It also tests WB and WC aliases of the same page, with revocation before
+the new cache type and shared bytes after both refault. The optional
+`test_i915_port.py --native-bufmgr` caller gate compiles all five original
+`libdrm_intel_la_SOURCES` from 2.4.33 (`intel_bufmgr.c`,
+`intel_bufmgr_fake.c`, `intel_bufmgr_gem.c`, `intel_decode.c`, `mm.c`),
+without the SDK CPU shadow. Its host transport reaches the original
+GEM/file mapping and request stack; this does not install a production
+kernel mapping callback or the shared XDDX master/file transport.
+All ten gen2/gen3 models pass the original library's old 32-byte mmap
+record (zero-extended by the unchanged DRM core), map failure/retry,
+nested/cached maps, shared bytes, reloc/exec/wait drawing into the mapping,
+hold/revoke/refault and complete VMA/file cleanup. All five units link;
+raw `nm -g --defined-only` finds no duplicate strong external definition
+against the provider/layer or the other linked objects. The fixture
+forbids physical PCI discovery and GTT mmap; it selects the GEM CPU-file
+route. It also runs with the existing `--mesa` family gate.
+This closes the shared implicit file/VMA operation. Production native
+libdrm-intel still needs its kernel VM callbacks and full file/master/
+event binding through the one `xddx/drm.c`; no operational UXA admission
+is inferred from the model. The remaining full UXA/cursor/overlay,
+DMI/OpRegion, WGL/presentation and DOS-session composition obligations
+continue to apply in directive order. No support tier is promoted.
+
+Primary sources checked against the pinned bytes:
+[Intel release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[agpgart 6.1.100](https://github.com/gregkh/linux/blob/v6.1.100/drivers/char/agp/intel-gtt.c),
+[libdrm release](https://dri.freedesktop.org/libdrm/libdrm-2.4.33.tar.bz2),
+[shmem_fault/shmem_mmap](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/mm/shmem.c)
+(1954–2013, 2151–2165),
+[DRM memory](https://docs.kernel.org/6.1/gpu/drm-mm.html) and
+[master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The source/archive browser endpoints for the pinned GPU files refused
+retrieval; exact driver inspection uses the retained hash-verified files.
+The read-only Resource Kit `wrkc24_3.htm:202–214` supports common drawing
+and initialization-failure fallback policy, not Intel register sequences.
+The source pins, upstream file bytes and existing build-time patches stay
+unchanged. This continuation changes platform glue and host fixtures only;
+its adaptation records are in the existing Linux/DDX inventories.

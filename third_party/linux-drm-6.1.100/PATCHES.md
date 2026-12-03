@@ -297,3 +297,28 @@ admits only an acquired bridge's aperture and `mem.c` uses the platform
 ioremap/iounmap for it, rejecting cached requests and ranges crossing its
 end. No upstream file or interrupt-line masking policy changed. Full
 threaded Radeon line delivery still needs the shared kernel service.
+
+## fx-intelops Round 3 continuation: implicit file mappings
+
+No upstream source changes. The shared `shmem.c` resident file has real
+file mmap and pagecache-fault operations (Linux 6.1.100 `mm/shmem.c`
+shmem_fault/shmem_mmap semantics). `map.c` shares VMA setup with explicit
+GEM offsets; `device.c` exposes `linuxdrm_ioctl_mapped` only with a complete
+caller VM transport. `port.c/port.h` save/restore that transport across
+entry frames and route address-space revocations to its copied VMA
+callbacks. Unmap release refusal keeps the mapping and file reference;
+successful removal unlinks before the final file put. The ordinary
+process ioctl still has no implicit kernel mapping capability. Private
+declarations are in `linuxdrm.h` and `ciuki_linuxdrm.h`; no SDK/syscall ABI
+changes. `i915_port_test.c:native-mmap` tests the unchanged i915 GEM_MMAP
+handler with real shared aliases and WB/WC page faults, revocation,
+refault, handle-close lifetime and release failure/retry. Production
+kernel DDX VM/file composition remains to be wired.
+Before a native file fault changes a resident page's type from WB, the
+collector revokes its earlier file aliases; refault reports the applied
+type. The same-page WB/WC test covers this ordering. The optional
+`test_i915_port.py --native-bufmgr` gate compiles the five unchanged
+libdrm-intel 2.4.33 units and exercises their CPU map/reloc/exec/lifetime
+caller on this service. It does not replace the missing production
+native mapping callbacks. See the continuation in `intel-ddx-port.md`
+and the Linux 6.1 PAT driver API cited there.

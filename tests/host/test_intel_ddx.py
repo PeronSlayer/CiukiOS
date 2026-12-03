@@ -20,6 +20,37 @@ MODEL_SOURCES = [(s, True) for s in X['driver_sources'](R['sources']())] + [
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 class IntelDdx(unittest.TestCase):
+    def test_gtt_provider(self):
+        """The actual DDX binds/draws through the one kernel GTT provider."""
+        agp = runpy.run_path(str(ROOT / 'src/kernel/drivers/agp/build.py'))
+        folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='intel-gtt-', dir=folder) as temp:
+            out = Path(temp); objects = []
+            for i, (src, driver) in enumerate(MODEL_SOURCES):
+                obj = out / f'ddx-{i}.o'
+                inc = R['includes']() if driver else X['server_includes']()
+                config = [] if driver else X['SERVER_DEFINES']
+                upstream = bool({'gen', 'upstream', 'xorg-server-headers', 'newlib-xddx-math'} & set(src.parts))
+                sanitizer = 'address' if upstream else 'address,undefined'
+                run(['clang', '-std=gnu99', '-O1', '-g', '-fno-strict-aliasing',
+                     '-fsanitize=' + sanitizer, '-fno-sanitize-recover=all',
+                     '-Wno-everything', *inc, *config, '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
+                     '-c', src, '-o', obj]); objects.append(obj)
+            provider = []
+            for i, src in enumerate(agp['sources']()):
+                obj = out / f'agp-{i}.o'
+                run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-mllvm', '-asan-globals-live-support=0',
+                     *agp['flags'](), *agp['includes'](),
+                     '-c', src, '-o', obj]); provider.append(obj)
+            combined = agp['combine'](run, provider, out / 'agp.o', linker=('ld.lld',))
+            binary = out / 'intel-gtt'
+            run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=all', *R['includes'](False),
+                 '-I', ROOT / 'src/kernel/include', ROOT / 'tests/host/intel_ddx_gtt_test.c',
+                 VIDEO / 'xddx/agp_kernel.c', *objects, combined, '-o', binary])
+            run([binary])
+
     def test_object_layout(self):
         # Independent oracle from the pristine pinned record declarations.
         # Neither a public SDK record nor a host's assumed pointer width.

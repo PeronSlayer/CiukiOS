@@ -17,7 +17,9 @@ object, exports only i915_port_*, defines no name of the layer and needs
 only the layer's names and the kernel's string routines.
 Default ASan/UBSan with leak detection; --ubsan for the UBSan-only tier.
 --mesa adds the end to end: Mesa 7.11.2 i915 (i830) and libdrm 2.4.33 through
-the layer's CiukiOS adapter into the module. --no-kernel skips the i686
+the layer's CiukiOS adapter into the module, plus the original libdrm-intel
+CPU file-VMA caller. --native-bufmgr runs that caller without Mesa.
+--no-kernel skips the i686
 compile (a quicker host iteration)."""
 from pathlib import Path
 import hashlib
@@ -55,6 +57,7 @@ SCENARIOS += ('display-reset-failure',)
 SCENARIOS += ('display-cursor-gen2', 'display-cursor-gen3')
 SCENARIOS += ('display-reset-failure-irq', 'display-reset-failure-945')
 SCENARIOS += ('shmem-failure',)
+SCENARIOS += ('native-mmap',)
 
 
 def load(name, path):
@@ -351,6 +354,55 @@ def main():
     print(f'PASS i915 port ({san}): {len(only) if only else len(SCENARIOS)} scenarios, one process each', flush=True)
     if '--mesa' in sys.argv:
         mesa_end_to_end(san, ubsan, common, link, module, lib, out)
+    if '--native-bufmgr' in sys.argv or '--mesa' in sys.argv:
+        native_bufmgr(common, link, module, lib, out)
+
+
+def native_bufmgr(common, link, module, lib, out):
+    """All five unchanged libdrm_intel_la_SOURCES on the original GEM_MMAP
+    handler. A real shared-page host alias, not the SDK's CPU shadow.
+    Production native owner/VM integration remains a separate obligation.
+    """
+    drm = ROOT / 'third_party/libdrm-intel'
+    makefile = (drm / 'intel/Makefile.am').read_text()
+    block = makefile.split('libdrm_intel_la_SOURCES =', 1)[1].split('\n\n', 1)[0]
+    sources = re.findall(r'\b[a-z_]+\.c\b', block)
+    assert sources == ['intel_bufmgr.c', 'intel_bufmgr_fake.c', 'intel_bufmgr_gem.c', 'intel_decode.c', 'mm.c']
+    includes = [a for p in (drm / 'intel', drm / 'include/drm', drm,
+                            ROOT / 'third_party/libdrm-headers') for a in ('-I', str(p))]
+    objects = []
+    for source in sources:
+        obj = out / ('native-' + source + '.o')
+        run(['clang', *common, '-std=gnu99', '-D_GNU_SOURCE', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
+             '-Dioctl=i915_native_ioctl', '-Dmmap=i915_native_mmap', '-Dmunmap=i915_native_munmap',
+             '-Wno-everything', *includes, '-c', drm / 'intel' / source, '-o', obj])
+        objects.append(obj)
+    for source in (ROOT / 'tests/host/i915_native_bufmgr_test.c',
+                   ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
+                   ROOT / 'tests/host/display_driver_stubs.c'):
+        obj = out / ('native-' + source.stem + '.o')
+        run(['clang', *common, '-std=gnu11', '-D_GNU_SOURCE', '-D__user=',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+             '-I', ROOT / 'src/kernel/include', '-I', LINUX / 'include/uapi',
+             '-I', drm / 'intel', '-c', source, '-o', obj])
+        objects.append(obj)
+    # Raw symbols, before the final link: no original BO library or test
+    # definition may duplicate a provider/layer definition. Undefined
+    # references and local/static symbols do not count as definitions.
+    definitions = {}
+    for obj in [*objects, module, lib]:
+        nm = subprocess.check_output(['nm', '-g', '--defined-only', str(obj)], text=True)
+        for line in nm.splitlines():
+            fields = line.split()
+            if len(fields) != 3 or fields[1] in ('W', 'V'): continue
+            name = fields[2]
+            if name in definitions: raise AssertionError(f'duplicate {name}: {obj}, {definitions[name]}')
+            definitions[name] = obj
+    binary = out / 'i915_native_bufmgr_test'
+    run(['clang', *link, *objects, module, lib, '-pthread', '-o', binary])
+    run([binary], env=ENV)
+    for obj in objects: obj.unlink()
+    print('PASS native libdrm-intel original five-unit library, GEM_MMAP caller and raw nm uniqueness', flush=True)
 
 
 def aperture_host(common, out):

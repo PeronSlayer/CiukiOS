@@ -19,6 +19,7 @@
  * "[agp] error", "[agp] disabled", and "[agp] linux:" for upstream printk. */
 #include "include/ciuki_linux.h"
 #include <ciuki/agp.h>
+#include "i81x_owner.h"
 #include <drm/intel-gtt.h> /* AGP_DCACHE_MEMORY owns no system pages */
 #include "../../../../third_party/linux-agpgart/drivers/char/agp/agp.h"  /* struct agp_bridge_data */
 
@@ -572,6 +573,22 @@ static void modules_exit(void)
  * find_gmch). The firmware's table stays the GTT (intel-gtt.c S1 hunks) and
  * agpgart owns only the range the display owner gave (S2). */
 static struct { bool armed, active; uint32_t first, end, table; } i81x;
+/* A whole-display borrower uses the same firmware table and upstream
+ * insert/remove code as the ranged borrower. Save every PTE before the
+ * first upstream scratch clear, including invalid/reserved firmware bits.
+ * This is display-state preservation, not a second GTT allocator. */
+static struct {
+    struct ciuki_agp_i81x_owner owner;
+    const struct ciuki_agp_platform *platform;
+    volatile uint32_t *mmio;
+    uint32_t *pte;
+    uint32_t root;
+    bool restoring;
+} i81x_handover;
+#define I81X_TABLE_ENTRIES 16384u
+#define I81X_MMIO_BYTES 0x20000u
+#define I81X_PGETBL (0x2020u / 4u)
+#define I81X_PTE_BASE (0x10000u / 4u)
 static bool i81x_device(const struct pci_dev *d)
 {
     return d && d->vendor == PCI_VENDOR_ID_INTEL &&
@@ -580,9 +597,82 @@ static bool i81x_device(const struct pci_dev *d)
 }
 int ciuki_agp_i81x_range(uint32_t first, uint32_t entries)
 {
-    if (started) return -EBUSY;
+    if (started || i81x_handover.pte) return -EBUSY;
     if (!entries || first > 65536u || entries > 65536u - first) return -EINVAL;
     i81x.armed = true; i81x.first = first; i81x.end = first + entries;
+    return 0;
+}
+static void i81x_handover_free(void)
+{
+    const struct ciuki_agp_platform *p = i81x_handover.platform;
+    if (i81x_handover.mmio) p->iounmap(p->ctx, (void *)i81x_handover.mmio, I81X_MMIO_BYTES);
+    p->free(p->ctx, i81x_handover.pte);
+    memset(&i81x_handover, 0, sizeof(i81x_handover));
+    memset(&i81x, 0, sizeof(i81x));
+}
+int ciuki_agp_i81x_handover_begin(const struct ciuki_agp_pci *requester,
+                                const struct ciuki_agp_i81x_owner *owner,
+                                struct ciuki_agp_status *out)
+{
+    if (started || failed || i81x_handover.pte) return -EBUSY;
+    if (!requester || requester->vendor != 0x8086 || requester->class_code != 3 ||
+        (requester->device != 0x7121 && requester->device != 0x7123 &&
+         requester->device != 0x7125 && requester->device != 0x1132) ||
+        !owner || !owner->access || !owner->quiesce) return -EINVAL;
+    const struct ciuki_agp_platform *p = ciuki_agp_platform_get ? ciuki_agp_platform_get() : NULL;
+    if (!p || !p->alloc || !p->free || !p->ioremap || !p->iounmap || !p->flush_caches) return -ENODEV;
+    int e = owner->access(owner->ctx);
+    if (!e) e = owner->quiesce(owner->ctx);
+    if (!e) e = owner->access(owner->ctx);
+    if (e) return e;
+    uint32_t base = requester->bar[1] & ~15u;
+    if (!base || (requester->bar[1] & 7u) || base > UINT32_MAX - I81X_MMIO_BYTES) return -EINVAL;
+    uint32_t *saved = p->alloc(p->ctx, I81X_TABLE_ENTRIES * sizeof(*saved));
+    if (!saved) return -ENOMEM;
+    volatile uint32_t *mmio = p->ioremap(p->ctx, base, I81X_MMIO_BYTES);
+    if (!mmio) { p->free(p->ctx, saved); return -ENOMEM; }
+    uint32_t root = mmio[I81X_PGETBL];
+    e = owner->access(owner->ctx);
+    if (!e && (!(root & 1u) || !(root & ~4095u) || root == UINT32_MAX)) e = -ENODEV;
+    if (!e) {
+        for (unsigned i = 0; i < I81X_TABLE_ENTRIES; i++) saved[i] = mmio[I81X_PTE_BASE + i];
+        if (mmio[I81X_PGETBL] != root) e = -EIO;
+    }
+    if (e) { p->iounmap(p->ctx, (void *)mmio, I81X_MMIO_BYTES); p->free(p->ctx, saved); return e; }
+    i81x_handover.owner = *owner;
+    i81x_handover.platform = p;
+    i81x_handover.mmio = mmio;
+    i81x_handover.pte = saved;
+    i81x_handover.root = root;
+    i81x.armed = true; i81x.first = 0; i81x.end = I81X_TABLE_ENTRIES;
+    e = ciuki_agp_bringup(requester, out);
+    /* Bring-up never binds an object or clears PTEs. On failure it has
+     * unwound the module; the retained firmware bytes need no writes. */
+    if (e) i81x_handover_free();
+    return e;
+}
+int ciuki_agp_i81x_handover_end(void)
+{
+    if (!i81x_handover.pte) return -ENODEV;
+    int e = i81x_handover.owner.access(i81x_handover.owner.ctx);
+    if (!e) e = i81x_handover.owner.quiesce(i81x_handover.owner.ctx);
+    if (!e) e = i81x_handover.owner.access(i81x_handover.owner.ctx);
+    if (e) return e;
+    /* The original DDX must release its own front, ring, cursor, local and
+     * DRI allocations first. No close or unbind may follow restoration:
+     * upstream would then replace restored firmware PTEs with scratch. */
+    if (!drm_live || !drm.agp || !list_empty(&drm.agp->memory)) return -EBUSY;
+    for (unsigned i = 0; i < CIUKI_AGP_USER_MAX; i++) if (user_mem[i].m) return -EBUSY;
+    volatile uint32_t *mmio = i81x_handover.mmio;
+    if (mmio[I81X_PGETBL] != i81x_handover.root) return -EIO;
+    for (unsigned i = 0; i < I81X_TABLE_ENTRIES; i++) mmio[I81X_PTE_BASE + i] = i81x_handover.pte[i];
+    i81x_handover.platform->flush_caches(i81x_handover.platform->ctx);
+    for (unsigned i = 0; i < I81X_TABLE_ENTRIES; i++)
+        if (mmio[I81X_PTE_BASE + i] != i81x_handover.pte[i]) return -EIO;
+    if (mmio[I81X_PGETBL] != i81x_handover.root) return -EIO;
+    i81x_handover.restoring = true;
+    ciuki_agp_shutdown();
+    i81x_handover_free();
     return 0;
 }
 bool ciuki_agp_i81x_table(u32 pgetbl_ctl)
@@ -766,6 +856,9 @@ void ciuki_agp_disable(const char *reason)
 }
 void ciuki_agp_shutdown(void)
 {
+    /* An unchecked shutdown must never free the scratch page while the
+     * borrowed GTT still names it, or lose the only firmware snapshot. */
+    if (i81x_handover.pte && !i81x_handover.restoring) return;
     if (!drm_live) return;
     user_shutdown();   /* fx-gpuplat round 3: user objects first (unpinned, slot arrays freed) */
     /* fx-gq3b: drm_legacy_agp_clear unbinds and frees every entry, then

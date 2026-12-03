@@ -1425,8 +1425,8 @@ static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char
         CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) == -ENODEV);
         M.no_pat = false;
     }
-    /* (7) A real backing file now exists. Legacy implicit user-VMA
-     * transport is still unavailable; do not publish a kernel pointer. */
+    /* (7) Ordinary process ioctls have no implicit VMA transport and may
+     * never receive a kernel pointer. native-mmap tests the explicit one. */
     {
         struct drm_i915_gem_mmap mm = { .handle = lin_h, .size = 4096 };
         CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP, &mm) == -ENODEV && !mm.addr_ptr);
@@ -1444,7 +1444,7 @@ static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char
            "through their GTT maps (write-combined aperture frames, %u CPU spans through a fence, %u through a Y fence), "
            "the raw bytes where Linux's tiled_offset puts them%s; a tiling change revoked the map and the next fault mapped "
            "the bytes; %u tiled maps on %u fence registers: %u revokes (fence steals), the first object faulted again intact; "
-           "a write-back CPU mmap offset maps the object's pages; with PAT a WC offset maps them write-combined (their runs changed first, one type per page) and UC keeps that type, WC/UC -ENODEV without PAT; legacy GEM_MMAP -ENODEV (native file mapping unavailable); "
+           "a write-back CPU mmap offset maps the object's pages; with PAT a WC offset maps them write-combined (their runs changed first, one type per page) and UC keeps that type, WC/UC -ENODEV without PAT; ordinary GEM_MMAP -ENODEV without an explicit VMA transport; "
            "hand-back\n", device, what, M.cpu_fenced_spans, M.cpu_y_spans,
            exact > 0 ? "" : unreadable ? " (Linux reports no swizzle; the memory swizzled the raw bytes, which the fence "
            "hides: the round trip is exact)" : " (bit-17 swizzle: page-dependent, checked by the round trip only, as the selftest)",
@@ -3188,6 +3188,177 @@ static void scenario_display_cursor(bool gen3)
     for (unsigned i = 0; i < n; i++) display_cursor_chip(&chips[i]);
 }
 
+struct native_alias {
+    struct linuxdrm_mapping *mapping;
+    const void *space;
+    void *address;
+    unsigned pages, revokes;
+};
+static struct native_alias native_aliases[8];
+static int native_map_error, native_release_error;
+static int native_file_map(void *ctx, struct linuxdrm_mapping *mapping, const void *space,
+                            linuxdrm_u64 offset, uint32_t pages, int writable, unsigned long *address)
+{
+    (void)ctx; (void)offset;
+    CHECK(writable);
+    if (native_map_error) return native_map_error;
+    for (unsigned i = 0; i < 8; i++) if (!native_aliases[i].mapping) {
+        struct native_alias *v = &native_aliases[i];
+        v->address = mmap(NULL, (size_t)pages * 4096u, MODEL_PROT_NONE,
+                           MODEL_MAP_PRIVATE | MODEL_MAP_ANONYMOUS, -1, 0);
+        CHECK(v->address != (void *)(intptr_t)-1);
+        v->mapping = mapping; v->space = space; v->pages = pages;
+        *address = (unsigned long)v->address;
+        return 0;
+    }
+    return -ENOMEM;
+}
+static void native_file_revoke(void *ctx, struct linuxdrm_mapping *mapping, uint32_t first, uint32_t pages)
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 8; i++) if (native_aliases[i].mapping == mapping) {
+        struct native_alias *v = &native_aliases[i];
+        CHECK(first < v->pages && pages <= v->pages - first);
+        CHECK(!mprotect((char *)v->address + (size_t)first * 4096u, (size_t)pages * 4096u, MODEL_PROT_NONE));
+        v->revokes++;
+        return;
+    }
+    CHECK(false);
+}
+static int native_file_release(void *ctx, struct linuxdrm_mapping *mapping)
+{
+    (void)ctx;
+    if (native_release_error) return native_release_error;
+    for (unsigned i = 0; i < 8; i++) if (native_aliases[i].mapping == mapping) {
+        struct native_alias *v = &native_aliases[i];
+        CHECK(!munmap(v->address, (size_t)v->pages * 4096u));
+        memset(v, 0, sizeof(*v));
+        return 0;
+    }
+    return -EINVAL;
+}
+static const struct linuxdrm_file_mapper NATIVE_MAPPER = {
+    .map = native_file_map, .revoke = native_file_revoke, .release = native_file_release
+};
+static struct native_alias *native_alias_at(unsigned long address)
+{
+    for (unsigned i = 0; i < 8; i++)
+        if (native_aliases[i].mapping && (unsigned long)native_aliases[i].address == address) return &native_aliases[i];
+    CHECK(false); return NULL;
+}
+static int native_fault_alias(struct native_alias *v, int expected_caching)
+{
+    for (unsigned i = 0; i < v->pages; i++) {
+        struct linuxdrm_map_page pg;
+        int e = linuxdrm_map_pages(v->mapping, i, 1, &pg);
+        if (e) return e;
+        CHECK(pg.valid && pg.ram && pg.caching == expected_caching && pg.frame >= WINDOW_BUS);
+        void *address = (char *)v->address + (size_t)i * 4096u;
+        CHECK(mmap(address, 4096, MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_SHARED | MODEL_MAP_FIXED,
+                    model_ram_fd, (off_t)(pg.frame - WINDOW_BUS)) == address);
+    }
+    return 0;
+}
+static void scenario_native_mmap(void)
+{
+    model_reset(0x2582, 0x2580, true);
+    struct i915_port_config cfg = config(0x2582, 0x2580, true);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO, &cfg, &p));
+    struct linuxdrm_device *dev = i915_port_device(p);
+    struct linuxdrm_file *f;
+    CHECK(!linuxdrm_open(dev, 84, 0, &f));
+    uint32_t h = bo_create(f, 3 * 4096);
+    struct drm_i915_gem_mmap mm = {.handle = h, .offset = 4096, .size = 2 * 4096};
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP, &mm) == -ENODEV && !mm.addr_ptr);
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, NULL) == -EINVAL);
+    struct drm_i915_gem_mmap invalid = {.handle = h, .offset = 1, .size = 4096};
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &invalid, sizeof(invalid),
+          (uintptr_t)&invalid, &USER, &NATIVE_MAPPER) == -EINVAL && !invalid.addr_ptr);
+    invalid = (struct drm_i915_gem_mmap){.handle = h, .size = 0};
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &invalid, sizeof(invalid),
+          (uintptr_t)&invalid, &USER, &NATIVE_MAPPER) == -EINVAL && !invalid.addr_ptr);
+    native_map_error = -ENOMEM;
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER) == -ENOMEM && !mm.addr_ptr);
+    native_map_error = 0;
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER));
+    struct native_alias *a = native_alias_at((unsigned long)mm.addr_ptr);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED));
+    unsigned char *pixels = a->address;
+    for (unsigned i = 0; i < 8192; i++) CHECK(!pixels[i]);
+    pixels[0] = 0x83; pixels[8191] = 0x19;
+    unsigned char value = 0;
+    CHECK(!bo_pread(f, h, 4096, &value, 1) && value == 0x83);
+    CHECK(!bo_pread(f, h, 3 * 4096 - 1, &value, 1) && value == 0x19);
+    value = 0x62; CHECK(!bo_pwrite(f, h, 4096 + 17, &value, 1) && pixels[17] == value);
+    struct drm_i915_gem_mmap other = {.handle = h, .offset = 4096, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &other, sizeof(other),
+          (uintptr_t)&other, &USER, &NATIVE_MAPPER));
+    struct native_alias *b = native_alias_at((unsigned long)other.addr_ptr);
+    CHECK(a != b && a->address != b->address && !native_fault_alias(b, LINUXDRM_CACHING_CACHED));
+    CHECK(*(unsigned char *)b->address == 0x83);
+    CHECK(!linuxdrm_device_hold(dev) && a->revokes && b->revokes);
+    CHECK(native_fault_alias(a, LINUXDRM_CACHING_CACHED) == -EBUSY);
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER) == -EBUSY);
+    CHECK(linuxdrm_unmap_address(f, (unsigned long)a->address, 8192) == -EBUSY);
+    CHECK(!linuxdrm_device_release(dev) && !native_fault_alias(a, LINUXDRM_CACHING_CACHED));
+    CHECK(pixels[17] == 0x62);
+    native_release_error = -EBUSY;
+    CHECK(linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096) == -EBUSY);
+    CHECK(linuxdrm_close(f) == -EBUSY);
+    native_release_error = 0;
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096));
+    bo_close(f, h); /* the real shmem file reference belongs to the VMA */
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED) && pixels[0] == 0x83 && pixels[8191] == 0x19);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 8192));
+    CHECK(linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 8192) == -EINVAL);
+    h = bo_create(f, 4096);
+    other = (struct drm_i915_gem_mmap){.handle = h, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &other, sizeof(other),
+          (uintptr_t)&other, &USER, &NATIVE_MAPPER));
+    b = native_alias_at((unsigned long)other.addr_ptr);
+    CHECK(!native_fault_alias(b, LINUXDRM_CACHING_CACHED));
+    *(unsigned char *)b->address = 0x41;
+    mm = (struct drm_i915_gem_mmap){.handle = h, .size = 4096, .flags = I915_MMAP_WC};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER));
+    a = native_alias_at((unsigned long)mm.addr_ptr);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_WC) && b->revokes);
+    CHECK(!native_fault_alias(b, LINUXDRM_CACHING_WC) && *(unsigned char *)b->address == 0x41);
+    *(unsigned char *)a->address = 0x31;
+    CHECK(!bo_pread(f, h, 0, &value, 1) && value == 0x31 && *(unsigned char *)b->address == 0x31);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 4096));
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096));
+    M.no_pat = true;
+    mm.addr_ptr = 0;
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER) == -ENODEV && !mm.addr_ptr);
+    M.no_pat = false;
+    bo_close(f, h);
+    /* A CPU-file map alone does not pin the i915 object's pages. Original
+     * MADVISE therefore truncates it immediately: every installed alias
+     * must be revoked before its old cached page can be recycled. */
+    h = bo_create(f, 4096);
+    mm = (struct drm_i915_gem_mmap){.handle = h, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER));
+    a = native_alias_at((unsigned long)mm.addr_ptr);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED));
+    *(unsigned char *)a->address = 0x79;
+    struct drm_i915_gem_madvise advice = {.handle = h, .madv = I915_MADV_DONTNEED};
+    CHECK(!ioc(f, DRM_IOCTL_I915_GEM_MADVISE, &advice) && !advice.retained && a->revokes);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED) && !*(unsigned char *)a->address);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 4096));
+    bo_close(f, h);
+    CHECK(!linuxdrm_close(f) && !i915_port_destroy(p));
+    CHECK(!M.error && !M.run_pages && !M.runs_live && M.allocs == M.frees);
+    puts("PASS original GEM_MMAP: real shmem VMA, subrange and distinct shared aliases, bidirectional bytes, callback/argument failure, WB/WC/no-PAT, hold/revoke/refault, MADVISE truncation, refused release retry, handle-close lifetime and balanced cleanup");
+}
+
 static void scenario_shmem_failure(void)
 {
     model_reset(0x2582, 0x2580, true);
@@ -3377,6 +3548,7 @@ int main(int argc, char **argv)
     RUN("display-cursor-gen2", scenario_display_cursor(false));
     RUN("display-cursor-gen3", scenario_display_cursor(true));
     RUN("shmem-failure", scenario_shmem_failure());
+    RUN("native-mmap", scenario_native_mmap());
     RUN("display-overlay-gen2", scenario_display_overlay(false));
     RUN("display-overlay-gen3", scenario_display_overlay(true));
     RUN("display-irq", scenario_display_irq(true));

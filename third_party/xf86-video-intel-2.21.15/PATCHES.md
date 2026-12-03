@@ -31,6 +31,14 @@ the fx-ddxintel lane: the kernel typed AGP provider, production firmware-broker 
 libdrm-intel/GEM/KMS/pixmap services and production owner/3D handback remain.
 The canonical build/registry and native i810/intel2d owners are unchanged.
 
+The fx-intelops Round 3 continuation adds no DDX compilation-view change:
+`intel_ddx_gtt_test.c` links this original eight-source candidate and the
+one shared server with the real Linux 6.1.100 agpgart provider. Its front
+binds at zero into that provider's RAM; the CPU aperture aliases those
+same pages. Whole-table save/restore belongs to `drivers/agp/linux_port.c`
+and its private owner contract. This host evidence does not compile or
+admit the missing original i810 DRI1 or complete gen2/gen3 UXA path.
+
 Native cursor policy follows `I810UseHWCursor`: if optional type-2 cursor
 allocation or binding failed, the port removes the registered cursor record
 before returning from enter. Native image requests then return

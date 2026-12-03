@@ -1668,6 +1668,10 @@ typedef unsigned int vm_fault_t;
 struct vm_fault { struct vm_area_struct *vma; unsigned int flags; pgoff_t pgoff; unsigned long address; struct page *page; };
 struct vm_operations_struct { void (*open)(struct vm_area_struct *); void (*close)(struct vm_area_struct *);
     vm_fault_t (*fault)(struct vm_fault *); int (*access)(struct vm_area_struct *, unsigned long, void *, int, int); };
+unsigned long ldrm_vm_mmap(struct file *, unsigned long addr, unsigned long len, unsigned long prot,
+                           unsigned long flags, unsigned long offset);
+struct vm_area_struct *ldrm_find_vma(struct mm_struct *, unsigned long addr);
+int ldrm_mmap_write_lock_killable(struct mm_struct *);
 static inline unsigned long vma_pages(const struct vm_area_struct *vma) { return (vma->vm_end - vma->vm_start) >> PAGE_SHIFT; }
 static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = { vm_flags }; return p; }
 /* The caching of a mapping rides in two pgprot bits above the VM_* flags

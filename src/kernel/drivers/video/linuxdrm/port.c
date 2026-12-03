@@ -34,6 +34,8 @@ int ldrm_enter(struct ldrm_frame *f, struct linuxdrm_device *dev)
     f->arg_user = ldrm.arg_user;
     f->arg_kernel = ldrm.arg_kernel;
     f->arg_bytes = ldrm.arg_bytes;
+    f->implicit_file = ldrm.implicit_file;
+    f->file_mapper = ldrm.file_mapper;
     ldrm.frame = f;
     ldrm.stats.operations++;
     return 0;
@@ -45,6 +47,8 @@ static void restore_window(const struct ldrm_frame *f)
     ldrm.arg_user = f->arg_user;
     ldrm.arg_kernel = f->arg_kernel;
     ldrm.arg_bytes = f->arg_bytes;
+    ldrm.implicit_file = f->implicit_file;
+    ldrm.file_mapper = f->file_mapper;
 }
 
 static void run_rcu_callbacks(void);
@@ -1486,6 +1490,7 @@ long ldrm_strncpy_from_user(char *dst, const char __user *src, long count)
 void ldrm_unmap_mapping_range(struct address_space *m, loff_t begin, loff_t len, int even_cows)
 {
     (void)even_cows;
+    ldrm_revoke_file_mappings(m, (u64)begin, (u64)len);
     if (ldrm.platform && ldrm.platform->unmap)
         ldrm.platform->unmap(ldrm.platform->ctx, m, (uint64_t)begin, (uint64_t)len);
 }

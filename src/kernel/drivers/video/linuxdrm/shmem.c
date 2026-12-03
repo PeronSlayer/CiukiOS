@@ -132,6 +132,28 @@ static const struct address_space_operations resident_aops = {
     .write_end = resident_write_end,
 };
 
+/* Linux shmem_fault's cached-page lifetime, through the shared fault
+ * collector. The VMA holds the file; truncation revokes its PTEs before
+ * detaching any cached page. A failed fault never publishes a frame. */
+static vm_fault_t resident_fault(struct vm_fault *vmf)
+{
+    struct page *p = ldrm_shmem_read_mapping_page(vmf->vma->vm_file->f_mapping, vmf->pgoff);
+    if (IS_ERR(p)) return PTR_ERR(p) == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
+    mark_page_accessed(p);
+    if (vmf->flags & FAULT_FLAG_WRITE) set_page_dirty(p);
+    vm_fault_t result = vmf_insert_pfn_prot(vmf->vma, vmf->address, page_to_pfn(p), vmf->vma->vm_page_prot);
+    ldrm_put_page(p);
+    return result;
+}
+static const struct vm_operations_struct resident_vm_ops = {.fault = resident_fault};
+static int resident_mmap(struct file *file, struct vm_area_struct *vma)
+{
+    if (!backing(file->f_mapping) || !(vma->vm_flags & VM_SHARED)) return -EINVAL;
+    vma->vm_ops = &resident_vm_ops;
+    return 0;
+}
+static const struct file_operations resident_fops = {.mmap = resident_mmap};
+
 struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
 {
     (void)name;
@@ -149,6 +171,7 @@ struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long 
     s->inode.i_mapping = &s->mapping;
     s->file.f_inode = &s->inode;
     s->file.f_mapping = &s->mapping;
+    s->file.f_op = &resident_fops;
     s->file.f_mode = FMODE_READ | FMODE_WRITE;
     s->file.kind_ciuki = LDRM_FILE_SHMEM;
     atomic_long_set(&s->file.f_count, 1);

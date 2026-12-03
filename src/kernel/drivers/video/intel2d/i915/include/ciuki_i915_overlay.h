@@ -875,22 +875,18 @@ static inline bool irq_work_queue(struct irq_work *w) { return ldrm_irq_work_que
 
 /* ---- round 8: gem/i915_gem_mman.c ------------------------------------------
  * i915_gem_mmap_ioctl (the legacy CPU mmap, I915_GEM_MMAP) maps the
- * object's shmem file with vm_mmap. Resident backing now supplies this
- * file, but the platform still lacks the implicit file-to-user-VMA
- * operation of that legacy ioctl: vm_mmap explicitly returns -ENODEV.
- * Never return a kernel address to the calling process. Explicit mmap
+ * object's shmem file with vm_mmap. The shared VMA service requires an
+ * explicit caller-owned mapping transport; ordinary process ioctls never
+ * receive a kernel pointer. Explicit mmap
  * offsets (I915_GEM_MMAP_GTT/MMAP_OFFSET) keep using the real fault and
  * revocation service in linuxdrm/map.c. */
 #define PROT_READ 0x1
 #define PROT_WRITE 0x2
 #define MAP_SHARED 0x01
-static inline unsigned long vm_mmap(struct file *f, unsigned long addr, unsigned long len, unsigned long prot,
-                                    unsigned long flag, unsigned long offset)
-{ (void)f; (void)addr; (void)len; (void)prot; (void)flag; (void)offset; return (unsigned long)-ENODEV; }
-static inline int mmap_write_lock_killable(struct mm_struct *mm) { (void)mm; return -EINTR; }
+#define vm_mmap ldrm_vm_mmap
+#define mmap_write_lock_killable ldrm_mmap_write_lock_killable
 static inline void mmap_write_unlock(struct mm_struct *mm) { (void)mm; }
-static inline struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
-{ (void)mm; (void)addr; return NULL; }
+#define find_vma ldrm_find_vma
 
 /* ---- the port's own seam into this header (glue.c) ----------------------- */
 void ciuki_i915_fault(const char *why);

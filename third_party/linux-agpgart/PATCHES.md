@@ -26,3 +26,14 @@ Linux `frontend.c:agpioc_info_wrap` (6.1 retained archive) and 6.1.100
 `generic.c:agp_copy_info`; X server 1.7.7 `lnx_agp.c` defines the
 total/system/used-page fields. The existing native XDDX aperture size is
 in bytes. No frontend or second AGP allocator is imported.
+
+## fx-intelops Round 3 continuation
+
+No additional upstream hunk. `drivers/agp/linux_port.c` and private
+`i81x_owner.h` lend the whole aperture only after the display owner's
+stop/access proofs, save the full firmware PTE table, and restore/verify it
+before provider shutdown. Upstream `intel-gtt.c` continues to clear/bind/
+unbind the borrowed table. Unchecked shutdown cannot discard the saved
+table. `agp_test.c:i81x-handover` covers all four chip IDs and both aperture
+sizes with cleanup and refusal/retry; `intel_ddx_gtt_test.c` runs the real
+2.21.15 non-DRI DDX against that provider and physical-page aliases.

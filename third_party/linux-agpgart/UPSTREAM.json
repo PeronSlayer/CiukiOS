@@ -48,5 +48,6 @@
     "drivers/char/agp/compat_ioctl.c": "32-bit compat of the frontend",
     "other chipset backends": "ali, amd-k7, amd64, ati, efficeon, i460, parisc, sis, sworks, uninorth, alpha, hp: not in docs/design/hardware-baseline.md"
   },
-  "build": "src/kernel/drivers/agp/build.py compiles the upstream .c files unmodified (except the listed hunk) against src/kernel/drivers/agp/include (Linux service headers) and links them with linux_port.c into one object exporting only ciuki_agp_*; platform: src/kernel/drivers/agpgart.c"
+  "build": "src/kernel/drivers/agp/build.py compiles the upstream .c files unmodified (except the listed hunk) against src/kernel/drivers/agp/include (Linux service headers) and links them with linux_port.c into one object exporting only ciuki_agp_*; platform: src/kernel/drivers/agpgart.c",
+  "intelops_round3_continuation": "fx-intelops Round 3 continuation: platform-only whole-aperture i81x handover in drivers/agp/linux_port.c and private i81x_owner.h; original intel-gtt.c inserts/removes, complete firmware PTE preservation and checked restoration; original 2.21.15 DDX/provider shared-page fixture. No new upstream changes."
 }

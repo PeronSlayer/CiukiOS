@@ -572,5 +572,6 @@
     "upstream/xvmc/shader/vld/read_frame_x1y1_uv.g4i": "d78b8376454d4aa339a46bd9b397b8ca2818bf68d61a193af63a6dbdc2156146",
     "upstream/xvmc/shader/vld/read_frame_x1y1_y.g4i": "b8707ddce9be19b57d3c5b9ca33c21e7365c9214f4d2116def1727412be08037",
     "upstream/xvmc/xvmc_vld.c": "12e0607e864600ca0d28e6e0679f41a801339fff95b18bde81802d9d5daa3325"
-  }
+  },
+  "intelops_round3_continuation": "fx-intelops Round 3 continuation: no new compilation view; original non-DRI i810 DDX plus the real kernel agpgart provider tested on physical-page aliases, front-at-zero, drawing/DPMS/LeaveVT and full firmware GTT restore. Full i810 DRI1/UXA production composition remains incomplete."
 }

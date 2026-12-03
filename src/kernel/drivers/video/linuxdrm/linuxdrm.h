@@ -343,6 +343,21 @@ struct drm_driver_linux;   /* upstream struct drm_driver (6.1.100) */
 struct drm_device;
 struct linuxdrm_device;
 struct linuxdrm_file;
+struct linuxdrm_mapping;
+/* A trusted native file/VMA transport. map must reserve a distinct, lazy
+ * alias of the supplied mapping; its fault service uses map_pages, so
+ * later protection changes and revocations are observed. It owns no GEM
+ * object or GPU device. release revokes/releases only its CPU alias and
+ * may refuse, retaining the VMA for retry. A failed map owns no alias;
+ * revoke only removes CPU PTEs, never re-enters DRM or releases the VMA.
+ * The record is copied per VMA. */
+struct linuxdrm_file_mapper {
+    void *ctx;
+    int (*map)(void *, struct linuxdrm_mapping *, const void *space,
+               linuxdrm_u64 offset, uint32_t pages, int writable, unsigned long *address);
+    void (*revoke)(void *, struct linuxdrm_mapping *, uint32_t first, uint32_t pages);
+    int (*release)(void *, struct linuxdrm_mapping *);
+};
 
 /* One whole Linux module (doc 4.1). family is ciuki_drm_info.driver
  * (CG_FAMILY_* of sdk/gallium/ciuki_gallium.h). probe is the module's
@@ -465,6 +480,12 @@ int linuxdrm_events_ready(struct linuxdrm_file *);
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
+/* Same original ioctl, with an explicit file-to-VMA transport for vm_mmap.
+ * Ordinary process ioctls cannot obtain a kernel pointer through it. */
+int linuxdrm_ioctl_mapped(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                          linuxdrm_u64 argument_address, const struct linuxdrm_user *,
+                          const struct linuxdrm_file_mapper *);
+int linuxdrm_unmap_address(struct linuxdrm_file *, unsigned long address, linuxdrm_u64 bytes);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's

@@ -21,6 +21,7 @@
  * keeps PGETBL_CTL and every firmware/2D entry, clears and binds only the
  * range the display owner gave. Scenarios i810, i810-no-range, i810-gtt-off. */
 #include <ciuki/agp.h>
+#include "../../src/kernel/drivers/agp/i81x_owner.h"
 #include <ciuki/system_settings.h>
 #include "../../src/kernel/drivers/video/xddx/include/services.h"
 #include <stdio.h>
@@ -42,6 +43,8 @@ static unsigned live_pages, live_allocs, flushes, alloc_calls;
 static int fail_contig, fail_after = -1;
 static int fail_heap_after = -1;
 static uint64_t clock_us;
+static int fail_i81x_map;
+static uint32_t *corrupt_on_flush;
 
 static uint32_t m_alloc_pages(void *ctx, unsigned count, bool zero)
 {
@@ -118,7 +121,10 @@ static void *m_alloc(void *ctx, size_t bytes)
     return p;
 }
 static void m_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
-static void m_flush(void *ctx) { (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u); }
+static void m_flush(void *ctx) {
+    (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u);
+    if (corrupt_on_flush) *corrupt_on_flush ^= 0x1000u;
+}
 static uint32_t dev_read32(uint32_t phys) { uint32_t v; memcpy(&v, dev_ram + (phys - RAM_BASE), 4); return v; }
 static uint32_t cpu_read32(uint32_t phys) { uint32_t v; memcpy(&v, cpu_ram + (phys - RAM_BASE), 4); return v; }
 
@@ -221,10 +227,11 @@ static void m_cfg_write(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, u
 }
 /* fx-legacydrm round 6: the i810 graphics device's MMIO (MMADR, BAR1):
  * registers and the 64 KiB PTE window of a 64 MiB aperture. */
-static uint32_t i810_mmio[0x20000 / 4], i810_mmadr;
+static uint32_t i810_mmio[0x80000 / 4], i810_mmadr;
 static void *m_ioremap(void *ctx, uint32_t phys, uint32_t bytes)
 {
     (void)ctx;
+    if (fail_i81x_map && bytes == 0x20000u) return NULL;
     if (i810_mmadr && phys >= i810_mmadr && (uint64_t)phys + bytes <= (uint64_t)i810_mmadr + sizeof(i810_mmio))
         return (unsigned char *)i810_mmio + (phys - i810_mmadr);
     CHECK(bytes <= sizeof(aperture_mmio)); return aperture_mmio;
@@ -1323,6 +1330,85 @@ static void scenario_i810_gtt_off(void)
     teardown_and_check_leaks();
     puts("AGP i810 with the firmware's GTT disabled: refused, PGETBL_CTL and entries untouched PASS");
 }
+static int handover_access_error, handover_stop_error;
+static unsigned handover_stops;
+static int handover_access(void *ctx) { CHECK(ctx == &handover_stops); return handover_access_error; }
+static int handover_stop(void *ctx) { CHECK(ctx == &handover_stops); handover_stops++; return handover_stop_error; }
+static void scenario_i81x_handover(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    const struct ciuki_agp_i81x_owner owner = {
+        .ctx = &handover_stops, .access = handover_access, .quiesce = handover_stop
+    };
+    struct ciuki_agp_status st;
+    uint32_t saved[16384]; memcpy(saved, &I810_PTE(0), sizeof(saved));
+    CHECK(ciuki_agp_i81x_handover_end() == -19);
+    CHECK(ciuki_agp_i81x_handover_begin(&req, NULL, &st) == -22);
+    handover_access_error = -5;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -5 && !handover_stops);
+    handover_access_error = 0; handover_stop_error = -16;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -16);
+    handover_stop_error = 0;
+    fail_heap_after = 0;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -12 && !live_allocs);
+    fail_heap_after = -1; fail_i81x_map = 1;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -12 && !live_allocs);
+    fail_i81x_map = 0;
+    /* All four upstream IDs and both SMRAM aperture sizes, without a new
+     * provider or per-board policy. Repeated lifetimes restore ALL PTE bits. */
+    const uint16_t ids[] = {0x7121, 0x7123, 0x7125, 0x1132};
+    for (unsigned chip = 0; chip < 4; chip++) {
+        igd->cfg[2] = ids[chip] & 255; igd->cfg[3] = ids[chip] >> 8;
+        uint16_t bridge = chip == 3 ? 0x1130 : chip == 2 ? 0x7124 : chip == 1 ? 0x7122 : 0x7120;
+        fns[0].cfg[2] = bridge & 255; fns[0].cfg[3] = bridge >> 8;
+        unsigned aperture_mb = (chip & 1) ? 32 : 64;
+        put32(&fns[0], 0x70, aperture_mb == 32 ? 1u << 16 : 0);
+        set_bar0(igd, 0xd0000000u, aperture_mb << 20);
+        req = requester_of(igd);
+        CHECK(!ciuki_agp_i81x_handover_begin(&req, &owner, &st));
+        CHECK(st.up && st.aperture_bytes == aperture_mb << 20 && !claims);
+        CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+        CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -16);
+        CHECK(ciuki_agp_i81x_range(1, 2) == -16);
+        CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_enable(0));
+        uint32_t front = 0, cursor = 0, physical = 0;
+        CHECK(!ciuki_agp_drm_alloc(1024u * 1024u, &front));
+        CHECK(!ciuki_agp_drm_bind(front, 0, NULL)); /* original DDX front */
+        CHECK(I810_PTE(0) != saved[0]);
+        CHECK(!ciuki_agp_drm_alloc_typed(4096, 2, &cursor, &physical));
+        CHECK(!ciuki_agp_drm_bind(cursor, (aperture_mb << 20) - 4096u, NULL));
+        CHECK(I810_PTE((aperture_mb << 8) - 1) == (physical | 1u));
+        CHECK(ciuki_agp_i81x_handover_end() == -16); /* DDX still owns objects */
+        unsigned pages = live_pages, heap = live_allocs, pins_before = pinned_total;
+        ciuki_agp_shutdown(); /* unchecked release retains everything */
+        CHECK(pages == live_pages && heap == live_allocs && pins_before == pinned_total);
+        handover_stop_error = -110;
+        CHECK(ciuki_agp_i81x_handover_end() == -110);
+        CHECK(pages == live_pages && heap == live_allocs && pins_before == pinned_total);
+        handover_stop_error = 0;
+        CHECK(!ciuki_agp_drm_unbind(front) && !ciuki_agp_drm_free(front));
+        CHECK(!ciuki_agp_drm_unbind(cursor) && !ciuki_agp_drm_free(cursor) && !ciuki_agp_drm_release());
+        handover_access_error = -5;
+        CHECK(ciuki_agp_i81x_handover_end() == -5);
+        handover_access_error = 0;
+        i810_mmio[I810_PGETBL / 4] ^= 0x10000u;
+        CHECK(ciuki_agp_i81x_handover_end() == -5);
+        i810_mmio[I810_PGETBL / 4] ^= 0x10000u;
+        pages = live_pages; heap = live_allocs; pins_before = pinned_total;
+        corrupt_on_flush = &I810_PTE(7);
+        CHECK(ciuki_agp_i81x_handover_end() == -5 && live_pages && live_allocs);
+        CHECK(pages == live_pages && heap == live_allocs && pins_before == pinned_total);
+        corrupt_on_flush = NULL;
+        CHECK(!ciuki_agp_i81x_handover_end());
+        CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+        CHECK(i810_mmio[I810_PGETBL / 4] == (I810_FW_TABLE | 1u));
+        CHECK(!live_pages && !live_allocs && !pinned_total);
+    }
+    teardown_and_check_leaks();
+    puts("i81x whole-display handover: four chips, 32/64 MiB, front at zero, final-page cursor, complete firmware GTT restore, failed stop/access/map/allocation/readback retention and repeated lifetime PASS");
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
@@ -1340,6 +1426,7 @@ int main(int argc, char **argv)
         {"i810", scenario_i810}, {"i810-no-range", scenario_i810_no_range}, {"i810-gtt-off", scenario_i810_gtt_off},
         {"i810-typed", scenario_i810_typed}, {"i810-dcache", scenario_i810_dcache},
         {"i810-xddx", scenario_i810_xddx},
+        {"i81x-handover", scenario_i81x_handover},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

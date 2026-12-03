@@ -478,6 +478,24 @@ static void truthful_caps(uint32_t cmd, void *argument, long ret)
         cap->capability == DRM_CAP_SYNCOBJ_TIMELINE) cap->value = 0;
 }
 
+int linuxdrm_ioctl_mapped(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                          linuxdrm_u64 argument_address, const struct linuxdrm_user *user,
+                          const struct linuxdrm_file_mapper *mapper)
+{
+    if (!file || !mapper || !mapper->map || !mapper->release || !mapper->revoke) return -EINVAL;
+    if (file->device->held) return -EBUSY;
+    if (owner_lost_refusal(file->device)) return -EIO;
+    struct ldrm_frame frame;
+    int e = ldrm_enter(&frame, file->device);
+    if (e) return e;
+    if (__builtin_setjmp(frame.jmp)) return ldrm_unwound(&frame);
+    ldrm.implicit_file = file;
+    ldrm.file_mapper = mapper;
+    e = linuxdrm_ioctl(file, cmd, argument, argument_bytes, argument_address, user);
+    ldrm_leave(&frame);
+    return e;
+}
+
 int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user)
 {
@@ -503,6 +521,10 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     }
     ldrm_set_pid(file->pid);
     ldrm_set_window(user, (uintptr_t)argument_address, argument, argument_bytes);
+    if (ldrm.implicit_file != file) {
+        ldrm.implicit_file = NULL;
+        ldrm.file_mapper = NULL;
+    }
     ldrm.reply_bytes = 0;
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */

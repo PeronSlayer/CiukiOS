@@ -520,3 +520,13 @@ io_mapping_map_wc seam now returns NULL on failure, as i915_vma_pin_iomap
 checks; only the one-page atomic/local forms use the bounded sink. Resume
 checks platform authority between stages and contains a late loss before
 readout; no upstream file is changed for these platform checks.
+
+## fx-intelops Round 3 continuation: original GEM_MMAP
+
+No new upstream patch or source import. The family overlay delegates
+vm_mmap/find_vma/mmap_write_lock_killable to the shared DRM file/VMA
+service. This executes the unchanged 6.1.100 `gem/i915_gem_mman.c` handler,
+including its WC-protection adjustment. A missing caller mapping
+transport returns ENODEV, and no kernel pointer reaches an ordinary
+process ioctl. The shared adaptation and native-mmap model are recorded
+in `third_party/linux-drm-6.1.100/PATCHES.md`.
