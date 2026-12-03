@@ -28,6 +28,7 @@
  * Register-map origin: X.Org xf86-video-nv riva_setup.c, riva_driver.c,
  * 0b6619fec39fada995646fb95bb25e72d3c9a491. See README.md and the complete
  * upstream notices in third_party/xf86-video-nv-2.1.17/NOTICE.txt. */
+#include "../resident_heap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
@@ -509,6 +510,39 @@ static int riva128_attempt_retire(struct vfs *vfs)
 static bool gl3d_windowed(void){return gl3d_state()==NV3_3D_OPEN && gl3d_rec->binding.clip.active;}
 static int gl3d_yield(void){return gl3d_state()==NV3_3D_CLOSED ? 0 : gl3d_end();}
 static int gl3d_yield_2d(void){return gl3d_windowed() ? 0 : gl3d_yield();}
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct nv3_engine *s=ctx;if(first)*first=0;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && nv3_resident_rows(s,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct nv3_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct nv3_engine *s=ctx;
+    if(!resident_heap_live(&resident))return resident_heap_release(&resident,s->cpu_safe);
+    int e=s->ops.sync(s);
+    if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
+    if(!e)e=nv3_resident_rows(s,0,0);
+    if(e)return e;
+    s->resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+
 static int adapter_stop(void *ctx)
 {
     struct nv3_engine *s=ctx;
@@ -518,7 +552,8 @@ static int adapter_stop(void *ctx)
     if (d) { quarantine("gl3d_drm_stop_failed"); return d; }
     int y=gl3d_yield();
     if (y) { quarantine("gl3d_handback_failed"); return y; }
-    int e=s->touched ? s->ops.stop(ctx) : 0;
+    int e=resident_release(ctx);if(e)return e;
+    e=s->touched ? s->ops.stop(ctx) : 0;
     if (e) return e;
     release_safe=s->cpu_safe;
     /* From here the writer is proved stopped. An access-lease bookkeeping
@@ -578,6 +613,8 @@ static int activation_check(void *ctx)
     if (claims[2]<0 && claim(2,base,0x8000,"riva128-reserved")) { reason="vram_claim_failed"; return -EOPNOTSUPP; }
     int e=engine.mode_lease ? nv3_engine_resume(&engine,fb) : nv3_engine_init(&engine,transport,fb,ram);
     if (engine.ops.sync) {
+        resident_heap_init(&resident,fb,ram-0x8000u,2048,"riva128-resident");
+        engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;engine.ops.resident_release=resident_release;engine.ops.write_rect=resident_write;
         ops=engine.ops; ops.stop=adapter_stop; ops.sync=adapter_sync;
         ops.cursor_show=adapter_cursor_show;
         ops.fill_rect=adapter_fill; ops.copy_rect=adapter_copy; ops.pattern_rect=adapter_pattern;
@@ -923,6 +960,7 @@ static const struct display_mode_provider modes={.supported=mode_supported,.prep
 void riva128_module_exit(void)
 {
     if (linear || gl3d_rec || gl3d_view) return;
+    resident_heap_destroy(&resident);
     for (unsigned i=0;i<ARRAY_SIZE(windows);i++) if (windows[i].mapping) return;
     for (unsigned i=0;i<ARRAY_SIZE(claims);i++) if (claims[i]>=0) return;
     for (unsigned i=0;i<ARRAY_SIZE(windows);i++) {

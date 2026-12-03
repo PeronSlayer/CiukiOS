@@ -36,6 +36,8 @@ struct nv2d {
     uint16_t device;
     unsigned architecture, empty_bytes;
     uint32_t vram_bytes, scratch_offset, cursor_offset, head_offset, tail_bytes;
+    uint32_t resident_first, resident_end, scanout_row;
+    bool resident_scanout;
     uint32_t ring_offset, current, put;
     volatile uint32_t *ring;
     bool dma, ring_ready, wrap_pending;
@@ -130,6 +132,7 @@ uint32_t nv2d_vram(const struct nv2d_io *, unsigned architecture);
 int nv2d_engine_init(struct nv2d *, const struct nv2d_io *, const struct fb_device *,
                      uint16_t device, uint32_t vram_bytes, volatile uint8_t *tail);
 int nv2d_setup(struct nv2d *);
+int nv2d_resident_rows(struct nv2d *,uint32_t first,uint32_t end);
 int nv2d_dma_setup(struct nv2d *);
 int nv2d_compare(struct nv2d *);
 int nv2d_idle(struct nv2d *);

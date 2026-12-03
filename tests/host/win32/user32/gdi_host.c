@@ -16,6 +16,8 @@ extern DWORD W32API SetWinMetaFileBits(unsigned,const void *,DWORD,const void *)
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
 extern DWORD W32API w32_gdi_display_dc(void);
+extern BOOL W32API w32_gdi_resident_surface(const void *,
+    int (W32API *)(void *,unsigned,const RECT *,const void *,const POINT *,DWORD),void *);
 extern LONG W32API GetBitmapBits(HBITMAP,LONG,void *);
 #include <linux/futex.h>
 #include <string.h>
@@ -155,7 +157,7 @@ static const struct {
                EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
                EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
                EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetTextExtentPoint32W), EXPORT(GetCharWidth32A),
-               EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(CreatePen),
+               EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(GetPixel), EXPORT(CreatePen),
                EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
                EXPORT(GetTextColor), EXPORT(GetBkColor), EXPORT(CreateDIBitmap),
                EXPORT(w32_gdi_display_dc),
@@ -178,6 +180,7 @@ static const struct {
                EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
                EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,
+               EXPORT(w32_gdi_resident_surface),
                EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */,
                EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));

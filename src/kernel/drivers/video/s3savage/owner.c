@@ -1864,7 +1864,7 @@ bool savage2d_cob_span(const struct fb_device *d,uint32_t vram,uint32_t *offset)
 }
 static bool mode_supported(const struct fb_device *d)
 {
-    return d && d->present && (d->bpp==16 || d->bpp==32) && d->width && d->height &&
+    return d && d->present && (d->bpp==8 || d->bpp==16 || d->bpp==32) && d->width && d->height &&
         d->width<=2048 && d->height<=2048 && !(d->pitch%(16*(d->bpp/8))) &&
         d->pitch/(d->bpp/8)<=4095 && d->pitch>=d->width*(d->bpp/8) &&
         (uint64_t)d->pitch*d->height<=d->size;
@@ -2425,6 +2425,7 @@ static bool probe_check(struct bci_probe *p, uint32_t left, uint32_t right, bool
  * detect the T23 failure (b6b6b6b6, 66666666, e8e8e8e8, 4a4a4a4a). */
 static uint32_t probe_marker(uint32_t before, unsigned bytes)
 {
+    if (bytes==1) return (before^0x5au)&0xffu;
     uint32_t mask = bytes == 2 ? 0xffffu : 0xffffffu;
     uint32_t marker = (before ^ 0x005aa55au) & mask;
     uint32_t repeated = (marker & 0xffu) * (bytes == 2 ? 0x0101u : 0x01010101u);
@@ -3017,7 +3018,7 @@ static int verify_write(void *ctx)
         return -ENODEV;
     if (sync_engine(s)) return -EIO;
     unsigned bytes = d->bpp / 8u;
-    uint32_t saved[PROBE_PIXELS], image[PROBE_W * PROBE_H], mask = bytes == 2 ? 0xffffu : 0xffffffu;
+    uint32_t saved[PROBE_PIXELS], image[PROBE_W * PROBE_H], mask = bytes == 1 ? 0xffu : bytes == 2 ? 0xffffu : 0xffffffu;
     uint8_t rows[PROBE_W * PROBE_H * 4];
     s->io.drain(s->io.ctx);
     for (unsigned i = 0; i < PROBE_PIXELS; i++) saved[i] = probe_read(d, i);

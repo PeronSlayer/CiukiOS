@@ -10161,6 +10161,52 @@ uint32_t clip_height;
 
 ```c
 };
+```
+
+Lease-local DirectDraw HAL surfaces. Handles never encode VRAM addresses.
+Coordinates are native pixels; READ/WRITE use native rows at address,
+stride bytes apart. CREATE takes id=0 and source=PRIMARY or OFFSCREEN,
+returning id/pitch. No user mapping.
+
+```c
+#define CIUKI_PRESENT2D_CREATE 1u
+#define CIUKI_PRESENT2D_DESTROY 2u
+#define CIUKI_PRESENT2D_FILL 3u
+#define CIUKI_PRESENT2D_COPY 4u
+#define CIUKI_PRESENT2D_WRITE 5u
+#define CIUKI_PRESENT2D_READ 6u
+#define CIUKI_PRESENT2D_SHOW 7u
+#define CIUKI_PRESENT2D_PRIMARY 0u
+#define CIUKI_PRESENT2D_OFFSCREEN 1u
+```
+
+SHOW only: zero retains a blocking, retrace-synchronized present.
+
+```c
+#define CIUKI_PRESENT2D_NOVSYNC 1u
+#define CIUKI_PRESENT2D_DONOTWAIT 2u
+struct ciuki_present2d {
+    uint32_t size;
+    uint32_t operation;
+    uint32_t id;
+    uint32_t source;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    int32_t source_x;
+    int32_t source_y;
+    uint32_t colour;
+    uint32_t address;
+    uint32_t pitch;
+    uint32_t primary;
+```
+
+Optional current-front ID proof; stale -> EAGAIN before pixel work.
+
+```c
+uint32_t flags;
+};
 struct ciuki_accel_request {
     uint32_t size;
     uint32_t operation;
@@ -14394,8 +14440,13 @@ DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
 
 ```c
 enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
-       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE };
+       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE,
+       DESK_AT_TERMINATE, DESK_AT_LAST = DESK_AT_TERMINATE };
 ```
+
+TERMINATE a=pid, b=c=0: forced cleanup of a self-test launch after its
+quit failed. Uses the desktop's existing termination authority;
+only authenticated selftest clients may request it. No window required.
 
 Private trial operations: POINTER a=0 move to pixels b,c; a=1/2 left/right
 button b=0/1 (logical buttons, physical swap accounted for at injection).
@@ -15982,6 +16033,12 @@ All other payload fields must be zero. Reset/exit still REVOKE normally.
 
 ```c
 #define W32_DISPLAY_COMPOSE 8u
+```
+
+Holder only: address names one ciuki_present2d, count is its size.
+
+```c
+#define W32_DISPLAY_SURFACE 9u
 #define CIUKI_DRAWABLE_VERSION 1u
 #define CIUKI_DRAWABLE_BOXES 32u
 #define CIUKI_DRAWABLE_DESTROY 1u
@@ -16135,13 +16192,15 @@ Returns 1 for a well-formed record, 0 otherwise.
 ```c
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_COMPOSE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_SURFACE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_SURFACE)
+        return !a->pid && a->token && a->generation && !a->first && a->address && a->count==sizeof(struct ciuki_present2d);
     if (a->action==W32_DISPLAY_COMPOSE)
         return a->pid && a->token && a->generation && a->first<=1 && !a->address && !a->count;
     if (a->action==W32_DISPLAY_DRAWABLE)

@@ -94,7 +94,8 @@ bool registry_valid(int h, gen_t gen)
 { return h >= 0 && (unsigned)h < resource_count && resources[h].generation == gen && resources[h].state == RS_ACTIVE; }
 int registry_claim(enum res_type type, uint32_t first, uint32_t end, const char *owner, bool share)
 {
-    CHECK(!locks && !share && first < end && !strcmp(owner, "mach64"));
+    CHECK((!locks || (locks==1 && !strcmp(owner,"mach64-resident"))) && !share && first < end &&
+        (!strcmp(owner,"mach64") || !strcmp(owner,"mach64-resident")));
     if (refused_owner_range) {
         if (!strcmp(refused_owner_range, "registers") && type == RES_MMIO && end - first == PAGE_SIZE &&
             (first == (pci.bar[2] & ~15u) || first == (pci.bar[0] & ~15u) + 0x7ff000u)) return -EBUSY;

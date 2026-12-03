@@ -24,7 +24,11 @@ STRICT = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
 
 
 def run(argv, **kw):
-    return subprocess.run([str(c) for c in argv], check=True, **kw)
+    try:
+        return subprocess.run([str(c) for c in argv], check=True, **kw)
+    except subprocess.CalledProcessError as error:
+        if error.stderr: print(error.stderr,flush=True)
+        raise
 
 
 def is_port(source):

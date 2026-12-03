@@ -3489,8 +3489,10 @@ static void provider_concurrency(void) {
 }
 
 #include "d3dbridge.inc"
+#include "resident_test.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
+  if (!strcmp(argv[1],"resident")) { resident_ddraw_test(); return 0; }
   if (!strcmp(argv[1], "damage")) {
     w32_ddraw_set_backend(&damage_backend);
     damage();

@@ -169,6 +169,23 @@ int display_return_orphaned(uint16_t mode)
 int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n){
     (void)u;assert(!lease_lock.owner);if(dst>sizeof(user)||n>sizeof(user)-dst)return -EFAULT;memcpy(user+dst,src,n);return 0;
 }
+#ifndef MESA_PRESENT_FIXTURE
+int copy_to_user(uint32_t dst,const void *src,uint32_t n) { return ua_write(NULL,dst,src,n); }
+#endif
+int fbdev_resident_info(uint32_t generation,bool acquire,uint32_t *first,uint32_t *end,uint32_t *epoch)
+{
+    (void)acquire;
+    assert(generation==device.generation && suspended);
+    *first=device.height;*end=device.height*3;*epoch=1;return 0;
+}
+int fbdev_resident_command(uint32_t generation,uint32_t epoch,unsigned operation,const struct fb_rect *r,
+                           int32_t x,int32_t y,uint32_t colour,void *rows,uint32_t pitch)
+{
+    (void)r;(void)x;(void)y;(void)colour;(void)rows;(void)pitch;
+    assert(generation==device.generation && epoch==1 && suspended && lease_lock.owner);
+    assert(operation==CIUKI_PRESENT2D_FILL);
+    writes++;if(on_write)on_write();return 0;
+}
 int fbdev_capture(uint32_t generation,uint32_t *out,uint32_t n){
     assert(lease_lock.owner && !frame_running && generation==device.generation && n==sizeof(scanout));
     memcpy(out,scanout,device.width*device.height*(device.bpp/8));return 0;
@@ -359,9 +376,20 @@ static void hardware_gamma(void){
     free(expected);
     puts("PASS fx-d3dsav hardware lease gamma: colormap load, single correction, later ramps, grant reset, refusal, record rule");
 }
-static void race(void){
-    struct ciuki_w32_display_args a=grant_args();w32_display_call(&dt,&a);assert(!a.error);
+static void race_case(bool resident_path){
+    copy_entered=copy_release=revoke_attempted=revoke_done=false;
+    struct ciuki_w32_display_args a=grant_args();
+    if (resident_path) { a.scale=1;a.surface=(struct ciuki_present_surface){640,480,2560,sizeof(scanout),CIUKI_PRESENT_XRGB8888}; }
+    w32_display_call(&dt,&a);assert(!a.error);
     struct ciuki_w32_display_args q=holder_args(&a,W32_DISPLAY_FRAME);
+    if (resident_path) {
+        struct ciuki_present2d surface={.size=sizeof(surface),.operation=CIUKI_PRESENT2D_CREATE,.width=640,.height=480};
+        memcpy(user+64,&surface,sizeof(surface));
+        q=holder_args(&a,W32_DISPLAY_SURFACE);q.pid=0;q.address=64;q.count=sizeof(surface);
+        w32_display_call(&gt,&q);assert(!q.error);
+        memcpy(&surface,user+64,sizeof(surface));surface.operation=CIUKI_PRESENT2D_FILL;
+        memcpy(user+64,&surface,sizeof(surface));q.result=q.error=0;
+    }
     on_write=paused_copy;pthread_t renderer;
     assert(!pthread_create(&renderer,NULL,race_frame,&q));
     assert(!pthread_mutex_lock(&rendezvous));
@@ -374,8 +402,10 @@ static void race(void){
     assert(!pthread_join(revoker,NULL));unsigned count=writes;
     assert(!pthread_join(renderer,NULL));assert(writes==count);
     assert(!q.error||q.error==EACCES);racing=false;complete();
-    puts("PASS pthread revocation race: revoke waits for paused native write; zero writes after return");
+    puts(resident_path ? "PASS fx-hlaccel resident pthread revocation: revoke waits for the engine call, zero writes after same-mode return" :
+         "PASS pthread revocation race: revoke waits for paused native write; zero writes after return");
 }
+static void race(void) { race_case(false);race_case(true); }
 static void render3d_frames(void)
 {
     uint32_t pixels[64*64];

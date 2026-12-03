@@ -12,7 +12,8 @@
 #define ENTRIES 256u
 struct fake {
     struct intel_engine engine;
-    uint32_t regs[0x2100/4], ptes[ENTRIES];
+    uint32_t regs[0x72000/4], ptes[ENTRIES];
+    uint8_t resident[16384];bool vblank_stuck,vblank_dead,latch_display,display_pending;uint32_t pending_address;
     uint8_t pixels[32*20*4+64], golden[32*20*4+64];
     uint32_t memory[INTEL_DMA_BYTES/4];
     uint32_t setup_reg[6], setup_value[6];
@@ -32,6 +33,10 @@ static uint32_t read32(void *ctx, uint32_t reg)
 {
     struct fake *m=ctx; m->reads++;
     CHECK(reg/4<sizeof(m->regs)/4);
+    if(reg==0x70024 || reg==0x71024){
+        if(!m->vblank_stuck && !m->vblank_dead && m->display_pending){m->regs[0x70184/4]=m->pending_address;m->display_pending=false;}
+        return m->vblank_dead?UINT32_MAX:m->vblank_stuck?0:2;
+    }
     return m->regs[reg/4];
 }
 static uint8_t *gpu_bytes(struct fake *m, uint32_t address, unsigned count)
@@ -40,6 +45,9 @@ static uint8_t *gpu_bytes(struct fake *m, uint32_t address, unsigned count)
         CHECK(count<=m->engine.fb.size-address);
         return m->pixels+address;
     }
+    if(m->engine.resident_pages && address>=m->engine.resident_gtt*4096u &&
+       (uint64_t)address+count<=(uint64_t)(m->engine.resident_gtt+m->engine.resident_pages)*4096u)
+        return m->resident+address-m->engine.resident_gtt*4096u;
     CHECK(address>=m->engine.gpu && address-m->engine.gpu<=INTEL_DMA_BYTES-count);
     unsigned offset=address-m->engine.gpu;
     for (unsigned i=offset/4096;i<=(offset+count-1)/4096;i++)
@@ -100,6 +108,8 @@ static void execute(struct fake *m)
 static void write32(void *ctx, uint32_t reg, uint32_t value)
 {
     struct fake *m=ctx;
+    if(reg==0x70024 || reg==0x71024){CHECK((value&65535u)==2);m->regs[reg/4]=value&~2u;return;}
+    if(reg==0x70184){CHECK(!(value&4095u));if(m->latch_display){m->pending_address=value;m->display_pending=true;}else m->regs[reg/4]=value;return;}
     if (reg==0x70) {
         CHECK(gen2() && m->cache_drains>m->hic_writes && value==(0x1234u|1u<<31));
         m->hic_writes++; m->hic_polls=0; m->regs[reg/4]=value;
@@ -533,6 +543,35 @@ static void window_cases(void)
     restored();                                                 /* a quarantined engine still stops */
     checks+=12;
 }
+static void resident_surfaces(void)
+{
+    setup(32);f.engine.resident_first=64;f.engine.resident_end=128;
+    f.engine.resident_gtt=2;f.engine.resident_pages=2;f.engine.resident_pfn=0x2000;
+    const uint32_t saved_ptes[2]={f.ptes[2],f.ptes[3]};
+    f.ptes[2]=0x02000001;f.ptes[3]=0x02001001;
+    struct fb_rect back={2,65,6,5},gap={0,22,2,2},end={0,127,2,2};
+    CHECK(!f.engine.ops.fill_rect(&f.engine,&back,0x765432));
+    uint32_t pixel;memcpy(&pixel,f.resident+128+2*4,4);CHECK(pixel==0x765432);
+    CHECK(!f.engine.ops.copy_rect(&f.engine,&back,2,3));
+    memcpy(&pixel,f.pixels+3*128+2*4,4);CHECK(pixel==0x765432);
+    unsigned commands=f.commands;
+    CHECK(f.engine.ops.fill_rect(&f.engine,&gap,0)==-EOPNOTSUPP);
+    CHECK(f.engine.ops.fill_rect(&f.engine,&end,0)==-EOPNOTSUPP && f.commands==commands);
+    CHECK(f.engine.ops.flip(&f.engine,65,false)==-EINVAL);
+    f.latch_display=fixture_device==0x3577 || fixture_device==0x2562;
+    CHECK(!f.engine.ops.flip(&f.engine,64,false));
+    if(f.latch_display)CHECK(!f.regs[0x70184/4] && f.display_pending && f.engine.scanout_pending);
+    CHECK(!f.engine.ops.wait_vblank(&f.engine) && f.regs[0x70184/4]==64*128 && !f.engine.scanout_pending);
+    f.engine.scanout_pipe=1;CHECK(!f.engine.ops.wait_vblank(&f.engine));
+    f.engine.ops.panic_home(&f.engine);CHECK(!f.engine.scanout_row);
+    CHECK(!f.engine.ops.wait_vblank(&f.engine) && !f.regs[0x70184/4]);
+    f.freeze=f.vblank_stuck=true;CHECK(f.engine.ops.wait_vblank(&f.engine)==-ETIMEDOUT);
+    f.freeze=f.vblank_stuck=false;f.vblank_dead=true;CHECK(f.engine.ops.wait_vblank(&f.engine)==-EIO);
+    f.vblank_dead=false;f.engine.resident_first=f.engine.resident_end=f.engine.resident_pages=0;
+    CHECK(f.engine.ops.fill_rect(&f.engine,&back,0)==-EOPNOTSUPP);
+    f.ptes[2]=saved_ptes[0];f.ptes[3]=saved_ptes[1];
+    restored();checks+=10;
+}
 int main(void)
 {
     /* fx-i915 round 3, lead decision 7: the 830M and the 865G run the whole
@@ -540,7 +579,7 @@ int main(void)
     const uint16_t enabled[]={0x2582,0x2562,0x3582,0x3577,0x2572};
     for (unsigned i=0;i<ARRAY_SIZE(enabled);i++) {
         fixture_device=enabled[i];
-        drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); window_cases();
+        resident_surfaces();drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); window_cases();
         if (gen2()) gen2_protocol();
     }
     gate_table();

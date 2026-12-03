@@ -31,6 +31,9 @@ class Radeon3DTests(unittest.TestCase):
     def test_precision_not_gated(self):
         # fx-trust-hw, owner decision 2026-11-10 (diagnostics, real faults refuse).
         subprocess.run([str(self.backend()),'nogate'],check=True)
+    def test_resident_heap_lifetime(self):
+        binary=self.build('resident-owner',['tests/host/radeon3d_resident_test.c'])
+        subprocess.run([str(binary)],check=True)
     def test_owner(self):
         binary=self.build('owner',['tests/host/radeon3d_owner_test.c','src/kernel/lib/fmt.c',
             'src/kernel/drivers/video/attempt.c','src/kernel/drivers/video/render3d.c',

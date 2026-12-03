@@ -424,13 +424,21 @@ static void test_2d(unsigned bpp)
     static const int fills[][4] = {{0, 0, 640, 480}, {5, 7, 1, 1}, {13, 400, 600, 80}, {639, 0, 1, 480}, {31, 31, 33, 65}, {100, 479, 540, 1}};
     for (unsigned i = 0; i < 6; i++) {
         uint32_t colour = (0x00a5c3e1u * (i + 3)) & mask;
-        int e = s3v_port_fill(port, fills[i][0], fills[i][1], fills[i][2], fills[i][3], colour);
-        if (!info.solid_fill) { CHECK_EQ(e, -95); continue; }
+        unsigned data_before=chip.data_dwords,commands_before=chip.commands;
+        int e = s3v_port_fill(port, fills[i][0], fills[i][1], fills[i][2], fills[i][3], colour | ~mask);
         CHECK_EQ(e, 0);
+        if(!info.solid_fill) {
+            CHECK(kind->trio3d); /* donor hook stays absent */
+            unsigned expected=2;
+            for(int n=1;n<fills[i][2];n=n< fills[i][2]-n ? n+n : fills[i][2])expected++;
+            for(int n=1;n<fills[i][3];n=n< fills[i][3]-n ? n+n : fills[i][3])expected++;
+            CHECK_EQ(chip.data_dwords-data_before,2); /* area-independent native seed */
+            CHECK_EQ(chip.commands-commands_before,expected);
+        }
         for (int y = 0; y < fills[i][3]; y++) for (int x = 0; x < fills[i][2]; x++) ref_put(fills[i][0] + x, fills[i][1] + y, colour);
         compare(rows);
     }
-    if (!info.solid_fill) CHECK_EQ(chip.commands, commands); /* Trio3D: nothing reached the engine */
+    CHECK(chip.commands > commands); /* direct fill or the Trio3D seed/copy engine path */
     /* Copies: disjoint, and overlapping in each direction (the engine must
      * start at the far corner). Includes the widths of the BLT_BUG band. */
     static const int copies[][6] = {
@@ -679,11 +687,12 @@ static void test_faults(void)
     struct snapshot firmware;
     snap(&firmware);
     CHECK_EQ(s3v_port_enter(port, &l, &(struct xddx_mode){800, 600, 60}), 0);
-    if (kind->trio3d) { finish(); return; } /* no solid fill to hang on */
     chip.hang_engine = true;
     began = chip.now_us;
     unsigned commands = chip.commands;
+    unsigned data = chip.data_dwords;
     CHECK_EQ(s3v_port_fill(port, 0, 0, 16, 16, 0x1234), -110);
+    CHECK_EQ(chip.data_dwords, data); /* setup timeout never submits orphan host data */
     CHECK(chip.now_us - began < 3000000); /* bounded: upstream alone would spin forever */
     CHECK(s3v_port_fault(port) != NULL && !strcmp(s3v_port_fault(port), "engine_timeout"));
     s3v_port_info(port, &info);
@@ -755,6 +764,73 @@ static void test_identity(void)
     CHECK_EQ(s3v_port_mode_valid(kind->device, &(struct xddx_layout){16, 16, 1280}, &(struct xddx_mode){1280, 1024, 60}, 4096), 0);
 }
 
+static void test_resident_frames(void)
+{
+    scenario="resident frames";
+    start(NULL,0);struct xddx_layout l={16,16,640};struct xddx_mode m={640,480,60};
+    CHECK_EQ(s3v_port_enter(port,&l,&m),0);
+    CHECK_EQ(s3v_port_resident_rows(port,1536),0);
+    struct s3v_info info;s3v_port_info(port,&info);
+    unsigned before=chip.commands,data_before=chip.data_dwords;
+    CHECK_EQ(s3v_port_fill(port,0,512,8,4,0x55aa),0);
+    if(!info.solid_fill) {
+        CHECK(kind->trio3d && info.image_write);
+        CHECK_EQ(chip.commands-before,7);CHECK_EQ(chip.data_dwords-data_before,2);
+        CHECK_EQ((chip.mmio[0xa500/4]>>17)&255,0xcc); /* engine GXcopy */
+        CHECK_EQ(chip.mmio[0xa500/4]&0x80,0); /* final growth has no CPU payload */
+        CHECK_EQ(chip.mmio[0xa504/4],(7u<<16)|2u);
+    }
+    for(unsigned y=512;y<516;y++)for(unsigned x=0;x<8;x++)
+        CHECK_EQ(chip_pixel_read(&chip,y*1280+x*2,2),0x55aa);
+    if(kind->trio3d) {
+        /* CREATE-equivalent clear of the whole admitted offscreen band.
+         * CPU input remains two native pixels, not one row or frame. */
+        memset(chip.vram+512*1280,0xa5,1024*1280);
+        before=chip.commands;data_before=chip.data_dwords;
+        CHECK_EQ(s3v_port_fill(port,0,512,640,1024,0),0);
+        CHECK_EQ(chip.commands-before,22);CHECK_EQ(chip.data_dwords-data_before,2);
+        for(unsigned y=512;y<1536;y++)for(unsigned x=0;x<640;x++)
+            CHECK_EQ(chip_pixel_read(&chip,y*1280+x*2,2),0);
+        CHECK_EQ(s3v_port_fill(port,0,512,8,4,0x55aa),0);
+    }
+    CHECK_EQ(chip_pixel_read(&chip,514*1280+6,2),0x55aa);
+    CHECK_EQ(s3v_port_copy(port,0,512,0,0,8,4),0);
+    CHECK_EQ(chip_pixel_read(&chip,2*1280+6,2),0x55aa);
+    unsigned commands=chip.commands;data_before=chip.data_dwords;
+    CHECK_EQ(s3v_port_fill(port,0,1535,8,2,0),-22);
+    CHECK_EQ(chip.commands,commands);CHECK_EQ(chip.data_dwords,data_before);
+    CHECK_EQ(s3v_port_adjust_frame(port,512),0);
+    unsigned base=512u*1280u/4u;
+    /* S3VAdjustFrame uses primary STREAMS FBADDR on the older chips when
+     * that mode enables it; GX2/MX still use the VGA dword origin. */
+    if(info.streams && !kind->gx2 && !kind->mx)CHECK_EQ(chip.mmio[0x81c0/4],512u*1280u);
+    else {CHECK_EQ(chip.cr[0x0c],(base>>8)&255);CHECK_EQ(chip.cr[0x0d],base&255);CHECK_EQ(chip.cr[0x69],base>>16);}
+    s3v_port_home(port);CHECK_EQ(chip.cr[0x0c],0);CHECK_EQ(chip.cr[0x0d],0);CHECK_EQ(chip.cr[0x69],0);
+    if(info.streams && !kind->gx2 && !kind->mx)CHECK_EQ(chip.mmio[0x81c0/4],0);
+    CHECK_EQ(s3v_port_wait_vblank(port),0);chip.no_retrace=true;
+    CHECK_EQ(s3v_port_wait_vblank(port),-110);chip.no_retrace=false;
+    CHECK_EQ(s3v_port_resident_rows(port,0),0);CHECK_EQ(s3v_port_adjust_frame(port,512),-22);
+    finish();
+}
+static void test_seeded_fill_fault(void)
+{
+    if(!kind->trio3d)return;
+    scenario="Trio3D seeded fill fault";
+    start(NULL,0);struct xddx_layout l={16,16,640};struct xddx_mode m={640,480,60};
+    CHECK_EQ(s3v_port_enter(port,&l,&m),0);
+    memset(chip.vram,0xa5,480*1280);
+    unsigned commands=chip.commands,data=chip.data_dwords;
+    chip.hang_after_data_dwords=data+2; /* seed changed; its completion proof fails */
+    CHECK_EQ(s3v_port_fill(port,3,7,65,17,0x1234),-110);
+    CHECK_EQ(chip.commands-commands,2);CHECK_EQ(chip.data_dwords-data,2);
+    CHECK_EQ(chip_pixel_read(&chip,7*1280+3*2,2),0x1234);
+    CHECK_EQ(chip_pixel_read(&chip,7*1280+4*2,2),0xa5a5);
+    CHECK(s3v_port_fault(port)!=NULL);
+    CHECK_EQ(s3v_port_fill(port,3,7,65,17,0x1234),-110);
+    CHECK_EQ(chip.commands-commands,2);CHECK_EQ(chip.data_dwords-data,2);
+    chip.hang_engine=false;chip.hang_after_data_dwords=0;
+    finish();
+}
 static int run_kind(void)
 {
     test_identity();
@@ -764,6 +840,8 @@ static int run_kind(void)
     test_cursor();
     test_dpms_palette_options();
     test_faults();
+    test_resident_frames();
+    test_seeded_fill_fault();
     if (!print_digests) fprintf(stderr, "%-12s %04x: %u checks, %u failures\n", kind->name, kind->device, checks, failures);
     fflush(stdout);
     return failures ? 1 : 0;

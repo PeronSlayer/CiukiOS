@@ -47,8 +47,19 @@ static struct {
      * VRAM when they execute. parked: the client's claim between requests. */
     uint32_t head,end;
     unsigned hold,blocks,iloads,parks,resumes;
-    bool stopped,parked,hung;
+    bool stopped,parked,hung,heap_reserved;
+    unsigned heap_reserves,heap_returns;
 } gpu;
+static int reserve_heap_fixture(void *ctx)
+{
+    assert(ctx==&gpu && !gpu.heap_reserved && !gpu.locks && !gpu.parked && !gpu.pages);
+    gpu.heap_reserved=true;gpu.heap_reserves++;return 0;
+}
+static void return_heap_fixture(void *ctx)
+{
+    assert(ctx==&gpu && gpu.heap_reserved && !gpu.locks && !gpu.parked && !gpu.pages && !gpu.allocations);
+    gpu.heap_reserved=false;gpu.heap_returns++;
+}
 static void *host_alloc(void *ctx,size_t bytes) {
     (void)ctx;if(++gpu.allocation_calls==gpu.fail_at) return NULL;
     void *p=calloc(1,bytes);if(p) gpu.allocations++;return p;
@@ -135,7 +146,7 @@ static uint8_t read8(void *ctx,unsigned reg) { (void)ctx;(void)reg;return 0; }
 static void write8(void *ctx,unsigned reg,uint8_t value) { (void)ctx;(void)reg;(void)value; }
 static uint64_t now(void *ctx) { assert(ctx==&gpu);if(gpu.hold) gpu.hold--;else dma_step();return ++gpu.time; }
 static void drain(void *ctx) { assert(ctx==&gpu); }
-static int enter_memory(void *ctx,uint32_t generation) { assert(ctx==&gpu && generation==7 && !gpu.locks);if(gpu.parked) return -16;gpu.locks++;return 0; }
+static int enter_memory(void *ctx,uint32_t generation) { assert(ctx==&gpu && gpu.heap_reserved && generation==7 && !gpu.locks);if(gpu.parked) return -16;gpu.locks++;return 0; }
 static void leave_memory(void *ctx) { assert(ctx==&gpu && gpu.locks==1 && !gpu.parked);gpu.locks--; }
 /* fx-legacydrm round 6: fbdev_render3d_park/resume of the claim. */
 static void park_memory(void *ctx) { assert(ctx==&gpu && gpu.locks==1 && !gpu.parked);gpu.locks--;gpu.parked=true;gpu.parks++; }
@@ -169,23 +180,26 @@ int main(void) {
         .fb={.width=640,.height=480,.bpp=32},.io={&gpu,read32,write32,read8,write8,now,drain}};
     struct matrox3d_device device={.engine=&engine,.generation=7,.heap={0x200000,0xe00000},.g400=true,
         .qualified=true,.fullsize_qualified=true,.mode_width=640,.mode_height=480,
-        .memory={&gpu,read_memory,write_memory,enter_memory,leave_memory,park_memory,resume_memory}};
+        .memory={&gpu,read_memory,write_memory,enter_memory,leave_memory,park_memory,resume_memory},
+        .reserve=reserve_heap_fixture,.unreserve=return_heap_fixture};
     struct render3d_service *s=calloc(1,sizeof(*s));assert(s);
     s->device=&device;s->backend=matrox3d_backend();s->host=(struct render3d_host){.alloc=host_alloc,.free=host_free};
     s->generation=7;s->heap_first=device.heap.first;s->heap_end=0x1000000;
     struct ciuki_w32_render3d_args request={.kind=CIUKI_DRM_QUERY,.width=640,.height=480,.format=32,.levels=24};
     struct ciuki_drm_info info;void *client=NULL;
     assert(!matrox_mesa_drm_driver.open(s,&request,&info,&client) && !client && info.driver==2);
-    assert(!gpu.pages && !gpu.pins && !gpu.cpu_writes);
+    assert(!gpu.pages && !gpu.pins && !gpu.cpu_writes && !gpu.heap_reserves && !gpu.heap_reserved);
     request.kind=CIUKI_DRM_OPEN;
     for(unsigned fail=1;fail<=5;fail++) {
         gpu.fail_at=fail;gpu.allocation_calls=0;
         assert(matrox_mesa_drm_driver.open(s,&request,&info,&client)==-12);
-        assert(!gpu.pages && !gpu.pins && !gpu.allocations && !s->ram_bytes);
+        assert(!gpu.pages && !gpu.pins && !gpu.allocations && !s->ram_bytes && !gpu.heap_reserved);
+        assert(gpu.heap_reserves==fail && gpu.heap_returns==fail);
     }
     gpu.fail_at=0;
     assert(!matrox_mesa_drm_driver.open(s,&request,&info,&client));
     assert(client && gpu.pages==88 && gpu.pins==1 && s->ram_bytes==sizeof(dma_ram));
+    assert(gpu.heap_reserved && gpu.heap_reserves==6 && gpu.heap_returns==5);
     struct mga_client *m=client;
     assert(m->ring && !mga_ring_started(m->ring) && !gpu.master && !gpu.locks);
     struct { struct cm_mga_wire header;drm_mga_clear_t clear;drm_mga_sarea_t state; } wire={0};
@@ -287,10 +301,11 @@ int main(void) {
     /* Pending DMA defeats the old 2D-only idle flag and retirement. */
     assert(!ring_drop(m) && !mga_dev.retained && gpu.head==gpu.end && gpu.blocks>blocks && ddx_returns==returns+1);
     engine.dma_pending=true;
-    assert(matrox_mesa_drm_driver.close(client)==-5 && gpu.pages==88 && gpu.pins==1);
+    assert(matrox_mesa_drm_driver.close(client)==-5 && gpu.pages==88 && gpu.pins==1 && gpu.heap_reserved && gpu.heap_returns==5);
     engine.dma_pending=false;
     assert(!matrox_mesa_drm_driver.close(client));
     assert(!gpu.pages && !gpu.pins && !gpu.allocations && !s->ram_bytes && !gpu.locks && !gpu.parked);
+    assert(!gpu.heap_reserved && gpu.heap_reserves==6 && gpu.heap_returns==6);
     assert(!mga_dev.device && !mga_dev.clients && !engine.dma_service);
     /* fx-legacydrm: a routed line (level PIRQ): the original preinstall and
      * postinstall (IEN = SOFTRAPEN), IRQ_NR in the original mga_getparam;
@@ -315,7 +330,7 @@ int main(void) {
      * owner's loss, everything pinned, the ring still retained. */
     gpu.stuck=true;unsigned before_stuck=ddx_returns;
     assert(!matrox_mesa_drm_driver.control(client,&request,&wire,sizeof(wire)) && gpu.parked);
-    assert(matrox_mesa_drm_driver.close(client)==-110);
+    assert(matrox_mesa_drm_driver.close(client)==-110 && gpu.heap_reserved && gpu.heap_returns==7);
     assert(ddx_returns==before_stuck);   /* no DDX return without the DMA's idle proof */
     assert(engine.dma_pending && !engine.cpu_safe && device.lost && gpu.master && gpu.pages==88 && gpu.pins==1);
     assert(mga_dev.retained==client && !gpu.locks && !gpu.parked);
@@ -326,6 +341,7 @@ int main(void) {
     engine.active=engine.cpu_safe=true;engine.quarantined=false;device.lost=false;device.dirty=0;device.qualified=true;
     assert(!matrox_mesa_drm_driver.close(client));
     assert(!gpu.pages && !gpu.pins && !gpu.allocations && !gpu.locks && !s->ram_bytes);
+    assert(!gpu.heap_reserved && gpu.heap_reserves==8 && gpu.heap_returns==8);
     free(s);free(gpu.vram);
     assert(!mga_dev.device && !mga_dev.clients);
     puts("MGA real owner: QUERY, partial allocation rollback, pinned primary DMA, 2D restoration, guards, timeout retention and retirement; "

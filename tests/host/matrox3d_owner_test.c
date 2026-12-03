@@ -19,7 +19,8 @@ static struct matrox_engine engine3;
 static struct resource claims3[1];
 static unsigned marker_notes3;
 static unsigned variant3, claimed3, released3, quarantined3, locked3, logs3;
-static bool prepared3;
+static bool prepared3,deny_claim3;
+static unsigned claim_cycles3;
 static void *allocations3[64];
 static unsigned allocations_count3, reserves3;
 static uint32_t page_sizes3[64],page_bytes3;
@@ -104,7 +105,13 @@ int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *ow
             claims3[i].start==first && claims3[i].end==end) {
             offered3[i]=0; takeovers3++; claims3[i].generation+=100; claims3[i].state=RS_CLAIMED; return (int)i;
         }
-    assert(!locked3 && prepared3 && claimed3<1 && type==RES_MMIO && !share && !strcmp(owner,"matrox-3d"));
+    assert(!locked3 && prepared3 && type==RES_MMIO && !share && !strcmp(owner,"matrox-3d"));
+    if(deny_claim3)return -EBUSY;
+    if(claimed3 && claims3[0].state==RS_RELEASED) {
+        assert(claims3[0].start==first && claims3[0].end==end);
+        claims3[0].generation+=100;claims3[0].state=RS_CLAIMED;claim_cycles3++;return 0;
+    }
+    assert(claimed3<1);claim_cycles3++;
     assert(first>=0xe0300000 && end==0xe0fff000);
     unsigned i=claimed3++;
     claims3[i]=(struct resource){.type=type,.start=first,.end=end,.owner=owner,.generation=7+i,.state=RS_CLAIMED};
@@ -158,7 +165,7 @@ int fbdev_render3d_prepare(uint32_t generation)
 void fbdev_render3d_prepared(void) { assert(!locked3 && prepared3); prepared3=false; }
 int fbdev_render3d_enter(uint32_t generation)
 {
-    assert(!locked3 && prepared3 && generation==42 && !opened && !table_open);
+    assert(!locked3 && (prepared3 || (claimed3 && claims3[0].state==RS_ACTIVE)) && generation==42 && !opened && !table_open);
     if (variant3==6) return -EBUSY;
     if (variant3==7) model.dead=true; /* fault after the durable BEGIN */
     locked3=1; model.locks=1; return 0;
@@ -172,7 +179,8 @@ void fbdev_render3d_leave(void) { assert(locked3); locked3=0; model.locks=0; }
 void fbdev_render3d_park_screen(bool clear) { (void)clear; assert(!"park_screen without a Mesa ring"); }
 void fbdev_render3d_park(void) { assert(!"park without a Mesa ring"); }
 int fbdev_render3d_resume(uint32_t generation) { (void)generation; assert(!"resume without a Mesa ring"); return -EIO; }
-static void *attach_alloc(void *ctx,size_t bytes) { (void)ctx; return kmalloc(bytes); }
+/* Runtime resource arrays use the host allocation service, not the small kernel heap ceiling. */
+static void *attach_alloc(void *ctx,size_t bytes) { (void)ctx; return backing_alloc3(bytes); }
 static void attach_free(void *ctx,void *p) { (void)ctx; kfree(p); }
 static uint64_t attach_now(void *ctx) { (void)ctx; return model.time; }
 #define BGQUAL_CLOCK model.time
@@ -212,14 +220,45 @@ int main(int argc,char **argv)
     if (variant3==16) {
         static struct render3d_service attached,second;
         const struct render3d_host host={0,attach_alloc,attach_free,attach_now,0};
-        assert(!size_of(THREE_KEY) && commits==2 && !released3 && !quarantined3);
+        assert(!size_of(THREE_KEY) && commits==2 && released3==1 && !quarantined3);
+        assert(claim_cycles3==1 && claims3[0].state==RS_RELEASED); /* probe returned idle VRAM */
+        matrox3d_module_release();assert(!window_releases3); /* cached generation keeps only its window */
         assert(matrox3d_owner_attach(&attached,&host,43)==-ENODEV);
         assert(!render3d_native_init(&attached,&host));
         struct ciuki_r3d_caps caps; render3d_backend_caps(&attached,&caps);
         assert(caps.max_width==1024 && caps.max_height==768 && caps.max_texture_size==256);
         assert(caps.sampling_features&CIUKI_R3D_PROJECTIVE_BILINEAR);
         assert(matrox3d_owner_attach(&second,&host,42)==-EBUSY);
-        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        assert(claim_cycles3==1 && released3==1); /* attachment and caps are metadata only */
+        fb3.generation++;assert(attached.backend->reserve(attached.device)==-ENODEV);fb3.generation--;
+        assert(claim_cycles3==1 && released3==1 && !prepared3);
+        deny_claim3=true;uint32_t context=0;
+        assert(render3d_create_context(&attached,77,R3D_HARDWARE_REQUIRED,&context)==-EBUSY);
+        deny_claim3=false;assert(!context && claim_cycles3==1 && released3==1 && !prepared3);
+        assert(!render3d_create_context(&attached,77,R3D_HARDWARE_REQUIRED,&context));
+        assert(claim_cycles3==2 && released3==1 && claims3[0].state==RS_ACTIVE && claims3[0].generation==107);
+        uint32_t color=0;
+        assert(!render3d_create_resource(&attached,77,context,R3D_COLOR,16,16,NULL,0,&color) && color && attached.ram_bytes);
+        assert(!render3d_destroy_context(&attached,77,context));
+        assert(!attached.ram_bytes && released3==2 && claims3[0].state==RS_RELEASED);
+        /* A pending command, retained primary DMA, or a hardware object
+         * prevents idle unreserve. The record hook retries when all retire. */
+        assert(!attached.backend->reserve(attached.device) && claim_cycles3==3 && claims3[0].generation==207);
+        attached.busy=true;attached.backend->unreserve(attached.device);
+        assert(released3==2 && claims3[0].state==RS_ACTIVE);attached.busy=false;
+        engine3.dma_pending=true;attached.backend->unreserve(attached.device);
+        assert(released3==2);engine3.dma_pending=false;
+        struct render3d_resource *retained=attach_alloc(NULL,R3D_RESOURCES*sizeof(*retained));
+        retained[0]=(struct render3d_resource){.live=true,.hardware=true};
+        attached.contexts[R3D_CONTEXTS-1].resources=retained;
+        attached.backend->unreserve(attached.device);assert(released3==2);
+        attached.contexts[R3D_CONTEXTS-1].resources=NULL;attach_free(NULL,retained);
+        matrox3d_boot_diagnostic(&engine3,&fb3);
+        assert(released3==3 && claims3[0].state==RS_RELEASED && !prepared3);
+        render3d_backend_caps(&attached,&caps);assert(caps.features);
+        assert(!render3d_create_context(&attached,77,R3D_HARDWARE_REQUIRED,&context));
+        assert(claim_cycles3==4 && released3==3 && claims3[0].generation==307);
+        assert(!matrox3d_owner_stop(&engine3) && released3==4 && !quarantined3);
         assert(matrox3d_owner_attach(&attached,&host,42)==-ENODEV);
     }
     if (variant3==18) {
@@ -231,15 +270,16 @@ int main(int argc,char **argv)
          * the stop releases the claim and the service stays retained. */
         static struct render3d_service attached;
         const struct render3d_host host={0,attach_alloc,attach_free,attach_now,0};
-        assert(!size_of(THREE_KEY) && commits==2 && !released3 && !quarantined3);
+        assert(!size_of(THREE_KEY) && commits==2 && released3==1 && !quarantined3);
         assert(!render3d_native_init(&attached,&host));
+        assert(!attached.backend->reserve(attached.device) && claims3[0].state==RS_ACTIVE);
         attached.quarantined=true; attached.admission=false; attached.busy=true;
-        assert(matrox3d_owner_stop(&engine3)==-EBUSY && !released3 && !quarantined3);
+        assert(matrox3d_owner_stop(&engine3)==-EBUSY && released3==1 && !quarantined3);
         attached.busy=false;
-        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        assert(!matrox3d_owner_stop(&engine3) && released3==2 && !quarantined3);
         assert(attached.quarantined && !attached.admission);
         assert(matrox3d_owner_attach(&attached,&host,42)==-ENODEV);
-        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        assert(!matrox3d_owner_stop(&engine3) && released3==2 && !quarantined3);
         puts("fx-q3exit matrox: a quarantined, idle consumer no longer fails the stop: claim released, service retained, 3D off for the boot PASS");
     }
     if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {

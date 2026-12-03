@@ -204,6 +204,7 @@ static void panic_home(void *ctx)
     s->io.write(s->io.ctx, CP_CSQ_CNTL, 0);
     s->io.write(s->io.ctx, CRTC_OFFSET_CNTL, 0);
     s->io.write(s->io.ctx, CRTC_OFFSET, 0);
+    s->scanout_row=0;
 }
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P2):
  * accel_ops.power, presenter held by fbdev's power transaction. suspend:
@@ -226,7 +227,7 @@ static int power(void *ctx, bool resume)
         return radeon_mesa_owner_power ? radeon_mesa_owner_power(false) : 0;
     }
     if (rd(s, MC_FB_LOCATION) != s->memory_location ||
-        (!s->scanout_lent && (rd(s, CRTC_OFFSET) || rd(s, CRTC_OFFSET_CNTL))) ||
+        (!s->scanout_lent && (rd(s, CRTC_OFFSET) != s->scanout_row*s->fb.pitch || rd(s, CRTC_OFFSET_CNTL))) ||
         (rd(s, CRTC_PITCH) & 0x7ffu) * 8u * (s->fb.bpp / 8u) != s->fb.pitch ||
         ((rd(s, CRTC_GEN_CNTL) >> 8) & 15u) != s->datatype || rd(s, SURFACE_CNTL)) return -EIO;
     int e = radeon_engine_idle(s);
@@ -247,11 +248,48 @@ static int power(void *ctx, bool resume)
     if (!e && radeon_mesa_owner_power) e = radeon_mesa_owner_power(true);
     return e;
 }
+/* xf86-video-ati 6.14.6 RADEONWaitForVerticalSync: acknowledge the
+ * saved-vblank latch, then wait for the following retrace. A frozen clock
+ * is bounded by the same poll budget as the engine waits. */
+static int wait_vblank(void *ctx)
+{
+    struct radeon_engine *s=ctx;
+    if (!s->active || s->quarantined || s->scanout_lent) return -EOPNOTSUPP;
+    wr(s,0x005c,2u);
+    uint64_t start=s->io.now(s->io.ctx);
+    for (unsigned n=0;n<RADEON_POLLS;n++) {
+        uint32_t v=rd(s,0x005c);
+        if (v==UINT32_MAX) return -EIO;
+        if (v&2u) return 0;
+        if (s->io.now(s->io.ctx)-start>=RADEON_WAIT_US) break;
+        if (s->io.delay(s->io.ctx,RADEON_POLL_US)) return -EIO;
+    }
+    return -ETIMEDOUT;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct radeon_engine *s=ctx;
+    if (!s->active || s->quarantined || s->scanout_lent) return -EOPNOTSUPP;
+    if (row && (!s->resident_end || row<s->resident_first ||
+        (uint64_t)row+s->fb.height>s->resident_end)) return -EINVAL;
+    uint64_t offset=(uint64_t)row*s->fb.pitch;
+    if ((offset&7u) || offset>0x07fffff8u) return -EINVAL;
+    int e=radeon_engine_idle(s);if(e)return e;
+    /* Linear, untiled RADEONDoAdjustFrame: CRTC_OFFSET is a byte offset;
+     * OFFSET_CNTL remains the activation-qualified zero (no DRI latch). */
+    if(row)s->resident_scanout=true;
+    wr(s,CRTC_OFFSET,(uint32_t)offset);s->scanout_row=row;
+    if(rd(s,CRTC_OFFSET)!=(uint32_t)offset)return -EIO;
+    return wait?wait_vblank(s):0;
+}
+
 static bool rect_ok(const struct radeon_engine *s, const struct fb_rect *r)
 {
     return r && r->x >= 0 && r->y >= 0 && r->width > 0 && r->height > 0 &&
         (uint64_t)(uint32_t)r->x + (uint32_t)r->width <= s->fb.width &&
-        (uint64_t)(uint32_t)r->y + (uint32_t)r->height <= s->fb.height;
+        ((uint64_t)(uint32_t)r->y + (uint32_t)r->height <= s->fb.height ||
+         (s->resident_end && (uint32_t)r->y >= s->resident_first &&
+          (uint64_t)(uint32_t)r->y + (uint32_t)r->height <= s->resident_end));
 }
 static int before_draw(struct radeon_engine *s)
 {
@@ -259,7 +297,7 @@ static int before_draw(struct radeon_engine *s)
     /* Never fix up a changed MC base silently: no writes to an unknown
      * address space, and no retry with a different engine this boot. */
     if (rd(s, MC_FB_LOCATION) != s->memory_location ||
-        (!s->scanout_lent && (rd(s, CRTC_OFFSET) || rd(s, CRTC_OFFSET_CNTL))) ||
+        (!s->scanout_lent && (rd(s, CRTC_OFFSET) != s->scanout_row*s->fb.pitch || rd(s, CRTC_OFFSET_CNTL))) ||
         (rd(s, CRTC_PITCH) & 0x7ffu) * 8u * (s->fb.bpp / 8u) != s->fb.pitch ||
         ((rd(s, CRTC_GEN_CNTL) >> 8) & 15u) != s->datatype ||
         rd(s, SURFACE_CNTL) || rd(s, CP_CSQ_CNTL) || rd(s, RB2D_DSTCACHE_MODE) != s->cache_mode) {
@@ -460,7 +498,7 @@ int radeon_engine_prepare(struct radeon_engine *s, const struct fb_device *d, co
     s->ops = (struct accel_ops){.ctx=s, .sync=sync_engine, .copy_rect=copy_rect,
         .fill_rect=fill_rect, .cursor_set=radeon_cursor_set, .cursor_move=radeon_cursor_move,
         .cursor_show=radeon_cursor_show, .stop=stop_engine, .capabilities=capabilities,
-        .cpu_ready=cpu_ready, .set_pause=set_pause, .cursor_off=cursor_off, .panic_home=panic_home, .power=power};
+        .cpu_ready=cpu_ready, .set_pause=set_pause, .cursor_off=cursor_off, .panic_home=panic_home, .power=power, .flip=flip, .wait_vblank=wait_vblank};
     if (s->group->features & RADEON_PATTERN) s->ops.pattern_rect=pattern_rect;
     if (s->group->features & RADEON_WRITE) s->ops.write_rect=write_rect;
     return 0;

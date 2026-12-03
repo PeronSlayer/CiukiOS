@@ -48,6 +48,8 @@ int s3v_port_sync(struct xddx *);
  * client aliases revoked. Calls upstream directly; caller must prove full
  * idle/posted-write completion again before CPU hand-back. No lease here. */
 int s3v_port_restore2d(struct xddx *);
+/* Trio3D uses a constant hardware image seed and disjoint engine copies
+ * when upstream withholds its direct solid-fill hook. */
 int s3v_port_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int s3v_port_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int s3v_port_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);
@@ -64,4 +66,9 @@ int s3v_port_blank(struct xddx *, bool);
 int s3v_port_palette(struct xddx *, unsigned first, unsigned count, const uint8_t *rgb);
 const char *s3v_port_fault(const struct xddx *);
 void s3v_port_fault_clear(struct xddx *);
+/* Owner-admitted linear VRAM rows and upstream display-start programming. */
+int s3v_port_resident_rows(struct xddx *, unsigned rows);
+int s3v_port_adjust_frame(struct xddx *, unsigned row);
+int s3v_port_wait_vblank(struct xddx *);
+void s3v_port_home(struct xddx *); /* register-only, no wait, panic-safe */
 #endif

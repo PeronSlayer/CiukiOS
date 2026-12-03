@@ -1473,7 +1473,7 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
   if (!w || !root || !root->surface.pixels)
     return u32_fail(1400);
   /* fx-hlplay round 2: the pixel move below works on the window surface. */
-  u32_display_primary_release(root);
+  if (!u32_display_primary_release(root)) return u32_fail(31);
   RECT client, area;
   GetClientRect(h, &client);
   if (!IntersectRect(&area, scroll ? scroll : &client, clip ? clip : &client)) {
@@ -1677,6 +1677,7 @@ BOOL W32API w32_user_gl_target(DWORD dc,DWORD *values) {
  if(!hwnd)return 0;
  struct u32_window *w=u32_window(hwnd);
  if(!w||!values||w->destroying)return -1;
+ if(w->pixel_format && !u32_display_gpu_handoff()) return -1;
  RECT r;GetClientRect(w->handle,&r);values[0]=r.right;values[1]=r.bottom;values[2]=U32_PTR(w->handle);
  /* fx-hlplay-gl: also the hidden window of the full-screen mode (display.c). */
  values[3]=u32_gl_lease_eligible(w,r.right,r.bottom);

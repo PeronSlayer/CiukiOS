@@ -37,6 +37,9 @@ int sis_port_copy3d(struct xddx *, uint32_t src, uint32_t src_pitch, uint32_t ds
                     unsigned bpp, const uint32_t (*rect)[6], unsigned count);
 int sis_port_wait_vblank(struct xddx *);
 int sis_port_sync(struct xddx *);
+int sis_port_resident_rows(struct xddx *,unsigned rows);
+int sis_port_adjust_frame(struct xddx *,unsigned row);
+void sis_port_scanout_home(struct xddx *);
 int sis_port_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int sis_port_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int sis_port_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);

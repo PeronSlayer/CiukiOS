@@ -41,7 +41,7 @@ static bool qualified(void *ctx,uint32_t generation)
 {
     const struct tdfx3d_experiment *d=ctx;
     return d && generation==d->generation && d->qualified && !d->marker_fresh && !d->lost &&
-        d->claimed && d->shadow_valid && (!d->owner_ready || d->owner_ready(d->memory.ctx)) && d->phase_pass[0] && d->phase_pass[1] &&
+        (d->claimed || d->parked) && d->shadow_valid && (!d->owner_ready || d->owner_ready(d->memory.ctx)) && d->phase_pass[0] && d->phase_pass[1] &&
         d->phase_pass[2] && d->phase_pass[3];
 }
 static int validate(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
@@ -66,7 +66,12 @@ static int validate(void *ctx,const struct render3d_request *q,struct render3d_r
     struct tdfx3d_commands image;
     return tdfx3d_encode(d,q,r,&image);
 }
-static int enter(void *ctx) { return qualified(ctx,((struct tdfx3d_experiment *)ctx)->generation) ? 0 : -ENODEV; }
+static int enter(void *ctx)
+{ struct tdfx3d_experiment *d=ctx; return d && d->claimed && !d->parked && qualified(d,d->generation) ? 0 : -ENODEV; }
+static int reserve_context(void *ctx)
+{ struct tdfx3d_experiment *d=ctx; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *ctx)
+{ struct tdfx3d_experiment *d=ctx; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 static void leave(void *ctx) { (void)ctx; }
 static int idle(void *ctx)
 { struct tdfx3d_experiment *d=ctx; return d->lost || !d->restored ? -EIO : 0; }
@@ -114,7 +119,7 @@ extern const struct drm_driver tdfx_mesa_drm_driver __attribute__((weak));
         .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave, \
         .execute=execute, \
         .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool, \
-        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach}
+        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach,.reserve=reserve_context,.unreserve=unreserve_context}
 const struct render3d_backend *tdfx3d_backend(void)
 {
     static const struct render3d_backend b=TDFX3D_BACKEND(TDFX3D_FEATURES);

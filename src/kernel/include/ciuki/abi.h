@@ -5540,6 +5540,39 @@ struct ciuki_accel_write {
     uint32_t clip_width; /* 28 */
     uint32_t clip_height; /* 32 */
 };
+/* Lease-local DirectDraw HAL surfaces. Handles never encode VRAM addresses.
+ * Coordinates are native pixels; READ/WRITE use native rows at address,
+ * stride bytes apart. CREATE takes id=0 and source=PRIMARY or OFFSCREEN,
+ * returning id/pitch. No user mapping. */
+#define CIUKI_PRESENT2D_CREATE 1u
+#define CIUKI_PRESENT2D_DESTROY 2u
+#define CIUKI_PRESENT2D_FILL 3u
+#define CIUKI_PRESENT2D_COPY 4u
+#define CIUKI_PRESENT2D_WRITE 5u
+#define CIUKI_PRESENT2D_READ 6u
+#define CIUKI_PRESENT2D_SHOW 7u
+#define CIUKI_PRESENT2D_PRIMARY 0u
+#define CIUKI_PRESENT2D_OFFSCREEN 1u
+/* SHOW only: zero retains a blocking, retrace-synchronized present. */
+#define CIUKI_PRESENT2D_NOVSYNC 1u
+#define CIUKI_PRESENT2D_DONOTWAIT 2u
+struct ciuki_present2d {
+    uint32_t size;
+    uint32_t operation;
+    uint32_t id;
+    uint32_t source;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    int32_t source_x;
+    int32_t source_y;
+    uint32_t colour;
+    uint32_t address;
+    uint32_t pitch;
+    uint32_t primary; /* Optional current-front ID proof; stale -> EAGAIN before pixel work. */
+    uint32_t flags;
+};
 struct ciuki_accel_request {
     uint32_t size;
     uint32_t operation;

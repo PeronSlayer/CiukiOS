@@ -622,6 +622,7 @@ int xddx_leave(struct xddx *p)
     p->fault = earlier ? earlier : own; p->fault_hold = NULL;
     if (own) return result(p);
     s->scrn->vtSema = FALSE;
+    s->resident_rows = 0;
     p->state = XDDX_AWAY;
     return result(p);
 }
@@ -642,7 +643,7 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
     if (s->exa && !xddx_exa_pixmap_valid(&s->screen.pixmap)) { *error = -EINVAL_; return NULL; }
     /* XAA clips every primitive to the screen before the driver sees it. */
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > s->scrn->displayWidth - w ||
-        y > (s->exa ? s->screen.pixmap.drawable.height : p->driver->last_row(s->scrn) + 1) - h) { *error = -EINVAL_; return NULL; }
+        y > (s->resident_rows ? (int)s->resident_rows : s->exa ? s->screen.pixmap.drawable.height : p->driver->last_row(s->scrn) + 1) - h) { *error = -EINVAL_; return NULL; }
     return s;
 }
 static int finish(struct xddx *p, struct xddx_screen *s)
@@ -687,6 +688,7 @@ int xddx_handoff_3d(struct xddx *p)
         if (e || p->fault) return e ? e : result(p);
         if (p->engine_timeouts || s->exa_sync_failed) return -EIO_;
     }
+    s->resident_rows = 0;
     p->state = XDDX_BORROWED_3D;
     return 0;
 }
@@ -707,13 +709,98 @@ int xddx_handback_2d(struct xddx *p)
     p->state = XDDX_ACTIVE;
     return 0;
 }
+/* The pinned root pixmap may use the checked physical-service mapping
+ * table instead of the legacy fb_map slot. Admit only the exact mapped
+ * tail behind its actual pixel pointer, as the framebuffer manager does. */
+static uint64_t resident_frame_bytes(const struct xddx *p,const struct xddx_screen *s)
+{
+    uintptr_t bits=(uintptr_t)s->screen.pixmap.devPrivate.ptr;
+    if (!bits) return 0;
+    if (!p->sv->physical_read) {
+        uintptr_t base=(uintptr_t)p->fb_map;
+        return base && bits>=base && bits-base<p->fb_bytes ? p->fb_bytes-(bits-base) : 0;
+    }
+    for (unsigned i=0;i<32;i++) {
+        uintptr_t base=(uintptr_t)p->maps[i].address;
+        if (base && p->maps[i].kind==XDDX_MAP_FRAMEBUFFER && bits>=base && bits-base<p->maps[i].bytes)
+            return p->maps[i].bytes-(bits-base);
+    }
+    return 0;
+}
+int xddx_resident_rows(struct xddx *p, unsigned rows)
+{
+    struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
+    if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
+    if (!rows) { s->resident_rows = 0; return 0; }
+    if (p->fault) return result(p);
+    uint64_t pitch = (uint64_t)(unsigned)s->scrn->displayWidth * (s->layout.bpp / 8);
+    bool bo = s->exa && (s->exa->flags & EXA_HANDLES_PIXMAPS);
+    if ((!s->xaa && !s->exa) || rows < p->mode.height || rows > 65535 || !pitch ||
+        (!bo && pitch * rows > resident_frame_bytes(p,s))) return -EOPNOTSUPP_;
+    /* A BO-managed EXA screen is a separate allocation. Extending its
+     * header would claim storage the BO never owns. Linear EXA alone can
+     * address the owner's pinned tail, through an independent local header
+     * in fill/copy below, never by resizing DIX's root pixmap. */
+    if (s->exa && (rows > (unsigned)s->exa->maxY ||
+        (bo ? rows > s->screen.pixmap.drawable.height || !xddx_exa_pixmap_valid(&s->screen.pixmap) :
+              pitch * rows > s->exa->memorySize))) return -EOPNOTSUPP_;
+    s->resident_rows = rows;
+    return 0;
+}
+int xddx_adjust_frame(struct xddx *p, unsigned row)
+{
+    struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
+    if (!s || p->state != XDDX_ACTIVE || !s->scrn->AdjustFrame) return -EOPNOTSUPP_;
+    if (row && (!s->resident_rows || (uint64_t)row + p->mode.height > s->resident_rows)) return -EINVAL_;
+    int e = xddx_sync(p);
+    if (e) return e;
+    xddx_wait_begin();
+    /* A resident page changes the scanout allocation, while Ciuki cursor
+     * coordinates remain relative to the same visible desktop. The DDX
+     * may rewrite frameX/Y during AdjustFrame (Mach64 does); retain its
+     * original logical viewport for cursor and VT/mode callbacks. */
+    int x0=s->scrn->frameX0,x1=s->scrn->frameX1;
+    int y0=s->scrn->frameY0,y1=s->scrn->frameY1;
+    s->scrn->frameX0 = 0; s->scrn->frameX1 = (int)p->mode.width - 1;
+    s->scrn->frameY0 = (int)row; s->scrn->frameY1 = (int)(row + p->mode.height) - 1;
+    s->scrn->AdjustFrame(s->scrn->scrnIndex, 0, (int)row, 0);
+    s->scrn->frameX0=x0; s->scrn->frameX1=x1;
+    s->scrn->frameY0=y0; s->scrn->frameY1=y1;
+    return result(p);
+}
+int xddx_wait_vblank(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current || p->state != XDDX_ACTIVE) return -EINVAL_;
+    if (p->fault) return result(p);
+    uint8_t misc = p->sv->port_in(p->sv->ctx, 0x3cc);
+    if (misc == 255) return -EIO_;
+    uint16_t status = (misc & 1) ? 0x3da : 0x3ba;
+    uint64_t start = p->sv->now_us(p->sv->ctx), last = start;
+    unsigned stalled = 0;
+    for (unsigned phase = 0; phase < 2; phase++) for (;;) {
+        uint8_t v = p->sv->port_in(p->sv->ctx, status);
+        if (v == 255) return -EIO_;
+        if (((v & 8) != 0) != (phase == 0)) break;
+        uint64_t now = p->sv->now_us(p->sv->ctx);
+        if (now - start >= 80000 || (now <= last && ++stalled >= 4096)) {
+            p->retrace_timeouts++; return -ETIMEDOUT_;
+        }
+        if (now > last) { last = now; stalled = 0; }
+        p->sv->delay_us(p->sv->ctx, 5);
+    }
+    return 0;
+}
 int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
 {
     int e = 0;
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     if (s->exa) {
+        PixmapRec resident;
         PixmapPtr pixmap = &s->screen.pixmap;
+        if (s->resident_rows && !(s->exa->flags & EXA_HANDLES_PIXMAPS)) {
+            resident = *pixmap; resident.drawable.height = s->resident_rows; pixmap = &resident;
+        }
         if (x > s->exa->maxX - w + 1 || y > s->exa->maxY - h + 1 ||
             !s->exa->PrepareSolid(pixmap, GXcopy, ~0u, pixel)) return p->fault ? result(p) : -EOPNOTSUPP_;
         s->exa->Solid(pixmap, x, y, x+w, y+h); s->exa->DoneSolid(pixmap);
@@ -725,6 +812,7 @@ int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
     if (s->dga && s->dga->FillRect) s->dga->FillRect(s->scrn, x, y, w, h, pixel);
     else {
         s->xaa->SetupForSolidFill(s->scrn,(int)pixel,GXcopy,~0u);
+        if (p->fault) return result(p);
         s->xaa->SubsequentSolidFillRect(s->scrn,x,y,w,h);
         SET_SYNC_FLAG(s->xaa);
     }
@@ -737,7 +825,11 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     if (!s) return e;
     if (!engine(p, sx, sy, w, h, &e)) return e;
     if (s->exa) {
+        PixmapRec resident;
         PixmapPtr pixmap = &s->screen.pixmap;
+        if (s->resident_rows && !(s->exa->flags & EXA_HANDLES_PIXMAPS)) {
+            resident = *pixmap; resident.drawable.height = s->resident_rows; pixmap = &resident;
+        }
         int xdir = sx < dx ? -1 : 1, ydir = sy < dy ? -1 : 1;
         if (s->exa->flags & EXA_TWO_BITBLT_DIRECTIONS) xdir = ydir = sy < dy || (sy == dy && sx < dx) ? -1 : 1;
         if (sx > s->exa->maxX-w+1 || dx > s->exa->maxX-w+1 || sy > s->exa->maxY-h+1 || dy > s->exa->maxY-h+1 ||
@@ -753,6 +845,7 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
         int stripe = dx - sx < 16 ? dx - sx : 16;
         int full = w / stripe, extra = w % stripe;
         s->xaa->SetupForScreenToScreenCopy(s->scrn, 1, 1, GXcopy, ~0u, -1);
+        if (p->fault) return result(p);
         if (extra) s->xaa->SubsequentScreenToScreenCopy(s->scrn, sx + full * stripe, sy,
                                                        dx + full * stripe, dy, extra, h);
         for (int i = full - 1; i >= 0 && !p->fault; i--)
@@ -762,6 +855,7 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     if (s->dga && s->dga->BlitRect) s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy);
     else {
         s->xaa->SetupForScreenToScreenCopy(s->scrn,dx>sx?-1:1,dy>sy?-1:1,GXcopy,~0u,-1);
+        if (p->fault) return result(p);
         s->xaa->SubsequentScreenToScreenCopy(s->scrn,sx,sy,dx,dy,w,h);
         SET_SYNC_FLAG(s->xaa);
     }
@@ -782,6 +876,7 @@ int xddx_copy_area(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
         ((a->CopyAreaFlags & ONLY_TWO_BITBLT_DIRECTIONS) && xdir != ydir) ||
         ((a->CopyAreaFlags & ONLY_LEFT_TO_RIGHT_BITBLT) && xdir != 1)) return -EOPNOTSUPP_;
     a->SetupForScreenToScreenCopy(s->scrn, xdir, ydir, GXcopy, ~0u, -1);
+    if (p->fault) return result(p);
     a->SubsequentScreenToScreenCopy(s->scrn, sx, sy, dx, dy, w, h);
     SET_SYNC_FLAG(a);
     return finish(p, s);
@@ -820,6 +915,7 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
         if (e) return e;
     }
     s->xaa->SetupForMono8x8PatternFill(s->scrn, pattern0, pattern1, (int)fg, (int)bg, GXcopy, ~0u);
+    if (p->fault) return result(p);
     /* xaa/xaaFillRect.c XAAFillMono8x8PatternRectsScreenOrigin: with
      * HARDWARE_PATTERN_PROGRAMMED_ORIGIN the Subsequent call gets the
      * pattern origin, (-xorigin) & 7 and (-yorigin) & 7, which is 0 for a
@@ -843,11 +939,12 @@ static void transfer(struct xddx *p, struct xddx_screen *s, unsigned char *base,
             uint32_t v = 0;
             for (unsigned b = 0; b < 4; b++) if (i * 4 + b < row_bytes) v |= (uint32_t)row[i * 4 + b] << (8 * b);
             MMIO_OUT32(base, at, v);
+            if (p->fault) return;
             at += 4;
             if (at >= limit) at = 0;
         }
     }
-    (void)p; (void)s;
+    (void)s;
 }
 /* Device staging is shared by monochrome and packed-pixel scanlines. */
 static bool device_buffer(struct xddx *p, unsigned char *buffer, unsigned bytes)
@@ -874,7 +971,9 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
     unsigned bytes = (unsigned)(w + 7) / 8, padded = (bytes + 3) & ~3u;
     if (flags & TRIPLE_BITS_24BPP) return -EOPNOTSUPP_;
     xaa->SetupForScanlineCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
+    if (p->fault) return result(p);
     xaa->SubsequentScanlineCPUToScreenColorExpandFill(s->scrn, x, y, w, h, 0);
+    if (p->fault) return result(p);
     for (int row = 0; row < h; row++) {
         /* The driver may rotate buffer[0] in SubsequentColorExpandScanline
          * (i810 scratch-ring staging), as XAA re-reads it for each row. */
@@ -896,6 +995,7 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
             if(device) {
                 word|=(uint32_t)v<<(8*(i&3));
                 if((i&3)==3){MMIO_OUT32(buffer,i-3,word);word=0;}
+                if (p->fault) return result(p);
             } else buffer[i] = v;
         }
         xaa->SubsequentColorExpandScanline(s->scrn, 0);
@@ -919,7 +1019,9 @@ int xddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits,
     if (!s->xaa || !s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) return -EOPNOTSUPP_;
     /* XAAWriteBitmapColorExpand, opaque (the driver sets NO_TRANSPARENCY). */
     s->xaa->SetupForCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
+    if (p->fault) return result(p);
     s->xaa->SubsequentCPUToScreenColorExpandFill(s->scrn, x, y, w, h, 0);
+    if (p->fault) return result(p);
     transfer(p, s, s->xaa->ColorExpandBase, s->xaa->ColorExpandRange, bits, stride, (unsigned)(w + 7) / 8, h);
     SET_SYNC_FLAG(s->xaa);
     return finish(p, s);
@@ -987,7 +1089,9 @@ int xddx_image(struct xddx *p, int x, int y, int w, int h, const void *rows, uns
         ((s->xaa->ImageWriteFlags & GXCOPY_ONLY) && rop != GXcopy)) return -EOPNOTSUPP_;
     /* XAAWritePixmap. */
     s->xaa->SetupForImageWrite(s->scrn, rop, ~0u, -1, (int)s->layout.bpp, s->scrn->depth);
+    if (p->fault) return result(p);
     s->xaa->SubsequentImageWriteRect(s->scrn, x, y, w, h, 0);
+    if (p->fault) return result(p);
     transfer(p, s, s->xaa->ImageWriteBase, s->xaa->ImageWriteRange, rows, stride, bytes, h);
     SET_SYNC_FLAG(s->xaa);
     return finish(p, s);

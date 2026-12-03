@@ -367,7 +367,7 @@ void r128_engine_panic_home(void *ctx)
     wr(s,R128_PANIC_PM4_MICRO_CNTL,0);
     wr(s,R128_PM4_BUFFER_CNTL,R128_PANIC_PM4_NOUPDATE);
     wr(s,R128_CRTC_OFFSET_CNTL,0);
-    wr(s,R128_CRTC_OFFSET,0);
+    wr(s,R128_CRTC_OFFSET,0);s->scanout_row=0;
 }
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P2):
  * accel_ops.power, presenter held by fbdev's power transaction. suspend:

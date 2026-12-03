@@ -1469,8 +1469,47 @@ static void test_hl_quit_reject(void)
         }
     }
 }
+static void test_hl_disc_and_engine_evidence(void)
+{
+    char error[128],text[1600];
+    for (unsigned engine=0;engine<2;engine++) for (unsigned scenario=0;scenario<5;scenario++) {
+        snprintf(text,sizeof(text),"format 1\narea 5 games \"Games\"\n"
+            "check games.hl kind=game area=5 program=/hl.exe arg=%s "
+            "%srows=W32-11\n"
+            "row W32-11 area=5\n",engine ? "hlnew" : "hl",engine ?
+            "expect=\"[win32] module pid=%PID% name=hw.dll \" "
+            "expect=\"[gl] mesa phase=open result=opened error=0 \" "
+            "expect=\"[3d] present method=blit reason=drm-swap pid=%PID% \" " : "");
+        CHECK(!at_manifest_parse(&m,text,strlen(text),error,sizeof(error)));
+        reset_check(&m.checks[0]);
+        at_figure(m.checks[0].figures,sizeof(m.checks[0].figures),"disc_drive","E");
+        struct at_slice slice;
+        at_slice_begin(&slice,"0badc0de");
+        feed(&slice,"[areatest] begin games.hl run=0badc0de");
+        feed(&slice,"[areatest] pid games.hl 41");
+        feed(&slice,"[areatest] phase games.hl play");
+        for (unsigned n=0;n<AT_GAME_PLAY_S;n++)
+            feed(&slice,"[3d] second pid=41 start_us=0 end_us=1000000 frames=60");
+        if (scenario!=2) feed(&slice,"[win32] module pid=41 name=hw.dll preferred=10000000 base=10000000 size=000a0000");
+        if (scenario!=3) feed(&slice,"[user 41] [gl] mesa phase=open result=opened error=0 attempts=1 waited_ms=0");
+        if (scenario!=4) feed(&slice,"[3d] present method=blit reason=drm-swap pid=41 token=4 generation=3 error=0");
+        if (scenario==1) feed(&slice,"[win32] file-fail pid=41 tid=9 api=GetVolumeInformation action=19 error=21 path=\"E:\\\" id=1");
+        /* An unrelated process's empty CD drive and an ordinary missing
+         * file must not turn a clean game into a CD failure. */
+        feed(&slice,"[win32] file-fail pid=42 tid=8 api=GetVolumeInformation action=19 error=21 path=\"E:\\\" id=1");
+        feed(&slice,"[win32] file-fail pid=41 tid=9 api=GetVolumeInformation action=19 error=21 path=\"D:\\\" id=1");
+        feed(&slice,"[win32] file-fail pid=41 tid=9 api=GetVolumeInformation action=19 error=2 path=\"C:\\\" id=2");
+        feed(&slice,"[areatest] end games.hl run=0badc0de");
+        (void)at_slice_apply(&slice,&m);
+        int fails=scenario==1 || (engine && scenario>=2);
+        CHECK(m.checks[0].status==(fails ? AT_FAIL : AT_PASS));
+        if (fails) CHECK(!strcmp(m.checks[0].reason,scenario==1 ? "hl_disc_not_ready" : "log_expect_missing"));
+    }
+    puts("PASS fx-hlaccel CD-not-ready cannot pass; real engine requires hw.dll, opened ICD and GPU presentation");
+}
 int main(void)
 {
+    test_hl_disc_and_engine_evidence();
     test_hl_quit_reject();
     test_parse();
     test_rows_and_report();

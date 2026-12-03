@@ -17,7 +17,8 @@ struct i740_model {
     uint8_t cursor_dac[768];
     uint8_t ci,si,gi,ai,xi,mi,misc,dacmask;
     unsigned dacread,dacwrite;
-    bool attr_data, frozen, hang, dead;
+    bool attr_data, frozen, hang, dead, no_retrace;
+    unsigned st01_reads;
     unsigned width,height,bpp,pitch,ram;
     unsigned reads,writes,launches,allocs,maps,map_calls,alloc_calls,fifo_count;
     int fail_map,fail_alloc,fail_write;
@@ -101,7 +102,9 @@ static uint8_t model_vga_in(struct i740_model *c,uint16_t p)
     case 0x3d2:return c->mi;
     case 0x3d3:return c->mr[c->mi];
     case 0x3c0:return c->ai;case 0x3c1:return c->attr[c->ai&31];
-    case 0x3da:case 0x3ba:c->attr_data=false;return 0;
+    case 0x3da:case 0x3ba:
+        c->attr_data=false;
+        return c->no_retrace?0:(uint8_t)((c->st01_reads++&1u)?8:0);
     case 0x3c6:return c->dacmask;
     case 0x3c7:return 0;
     case 0x3c8:return (uint8_t)(c->dacwrite/3);

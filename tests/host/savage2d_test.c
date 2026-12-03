@@ -340,11 +340,11 @@ static __attribute__((unused)) void marker_before_register(void)
 static void execute_packet(struct model *p)
 {
     uint32_t h=p->packet[0],desc=p->reg[0x816c/4];unsigned at=1;
-    if((h&0x1c00)==0xc00){assert(!p->packet[at]);desc=p->packet[at+1];at+=2;}
+    if((h&0x1c00)==0xc00 || (h&0x1c00)==0x1400){assert(!p->packet[at]);desc=p->packet[at+1];at+=2;}
     else if((h&0x1c00)==0x800)desc=p->reg[0x8174/4];
     bool copying=(h&0x1e0)==0x20 || (h&0x1e0)==0x100,pattern=(h&3)==3;
     unsigned rop=(h>>16)&255,bytes=(desc>>16&255)/8;
-    CHECK(bytes==2 || bytes==4);
+    CHECK(bytes==1 || bytes==2 || bytes==4);
     uint32_t color=(h&0x8000)?p->packet[at++]:rop==255?UINT32_MAX:0,background=0;
     if(pattern)background=p->packet[at++];
     uint32_t src=copying?p->packet[at++]:0,dst=p->packet[at++],size=p->packet[at++];
@@ -525,13 +525,13 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
                 p->expected=1+((value>>16)&255u);CHECK(p->expected<16);
             } else if ((value&0x1e0u)==0x40u) {
                 /* RECT|XP|YP, ROP CC, CLIP_LR, SRC_COLOR, DEST_GBD only. */
-                p->expected=4+(((value&0x1c00u)==0xc00)?2:0);
+                p->expected=4+(((value&0x1c00u)==0xc00 || (value&0x1c00u)==0x1400)?2:0);
             } else if ((value&0x1e0u)==0x60u) {
                 /* fx-deskaccel round 5: SRC_MONO: [PBD lo/hi], CLIP_LR, [fg], [bg], X_Y, W_H. */
                 CHECK(value&0x4000u);
-                p->expected=1+(((value&0x1c00u)==0xc00)?2:0)+1+((value&0x8000u)?1:0)+((value&0x200u)?0:1)+2;
+                p->expected=1+(((value&0x1c00u)==0xc00 || (value&0x1c00u)==0x1400)?2:0)+1+((value&0x8000u)?1:0)+((value&0x200u)?0:1)+2;
             } else {
-                unsigned dest=(value&0x1c00u)==0xc00?2:0;
+                unsigned dest=((value&0x1c00u)==0xc00 || (value&0x1c00u)==0x1400)?2:0;
                 bool copy=(value&0x1e0u)==0x20 || (value&0x1e0u)==0x100;
                 p->expected=1+dest+(copy?3:2+((value&0x8000u)?1:0))+((value&3u)==3u?3:0);
             }
@@ -550,7 +550,7 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
                 p->busy=p->gbd_busy ? 3 : 0;
                 if (p->fail_after_gbd && p->register_packets>=p->fail_after_gbd) p->stuck=true;
             } else if ((p->packet[0]&0x1e0u)==0x60u) {
-                unsigned at=1+(((p->packet[0]&0x1c00u)==0xc00)?2:0);
+                unsigned at=1+(((p->packet[0]&0x1c00u)==0xc00 || (p->packet[0]&0x1c00u)==0x1400)?2:0);
                 CHECK(((p->packet[0]>>16)&255u)==0xccu);   /* SavageGetCopyROP(GXcopy) */
                 p->image_left=p->packet[at]&4095u; p->image_right=(p->packet[at]>>16)&4095u; at++;
                 p->mono_fg=(p->packet[0]&0x8000u) ? p->packet[at++] : 0;
@@ -563,7 +563,7 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
             } else if ((p->packet[0]&0x1e0u)==0x40u) {
                 if (p->draw_logged<ARRAY_SIZE(p->draw_log))
                     memcpy(p->draw_log[p->draw_logged++],p->packet,sizeof(p->draw_log[0]));
-                if((p->packet[0]&0x1c00u)==0xc00) {
+                if((p->packet[0]&0x1c00u)==0xc00 || (p->packet[0]&0x1c00u)==0x1400) {
                     memmove(p->packet+1,p->packet+3,3*sizeof(uint32_t));p->packet[0]&=~0x1c00u;
                 }
                 p->image_left=p->packet[1]&4095u; p->image_right=(p->packet[1]>>16)&4095u;
@@ -733,20 +733,22 @@ static __attribute__((unused)) void prepare(unsigned bpp)
     memset(&m,0,sizeof(m)); memset(&test_engine,0,sizeof(test_engine));
     g_cpu_tsc=false; g_tsc_per_ms=0; accel_log_cost=NULL; marker_cost_us=0;
     m.cr[0x66]=1;
-    m.cr[0x50]=bpp==16?0x10:0x30;
+    m.cr[0x50]=bpp==8?0:bpp==16?0x10:0x30;
     m.misc=1;m.vga_enable=1;m.attr[16]=0x41;
     initialized=true; changing=false; accel_initializing=false; drawing=0; console_rows=8;
     g_boot.flags=0; g_boot.display.vram_bytes=8u*1024*1024; memset(g_boot.options,0,sizeof(g_boot.options)); acceleration=NULL;
     device=(struct fb_device){.width=96,.height=64,.pitch=128*(bpp/8),.size=64*128*(bpp/8),
-        .phys=0xe0000000,.bpp=bpp,.red_size=bpp==16 ? 5 : 8,.red_pos=bpp==16 ? 11 : 16,
-        .green_size=bpp==16 ? 6 : 8,.green_pos=bpp==16 ? 5 : 8,.blue_size=bpp==16 ? 5 : 8,
+        .phys=0xe0000000,.bpp=bpp,.red_size=bpp==8 ? 3 : bpp==16 ? 5 : 8,.red_pos=bpp==8 ? 5 : bpp==16 ? 11 : 16,
+        .green_size=bpp==8 ? 3 : bpp==16 ? 6 : 8,.green_pos=bpp==8 ? 2 : bpp==16 ? 5 : 8,.blue_size=bpp==8 ? 2 : bpp==16 ? 5 : 8,
         .present=true,.handle=0,.generation=42};
     storage=malloc(device.size+32); CHECK(storage!=NULL);
     memset(storage,0xa5,device.size+32); device.mapped=storage+16;
     reservation=(struct resource){.type=RES_MMIO,.start=device.phys,.end=device.phys+device.size,
         .owner="fbdev",.state=RS_ACTIVE,.generation=42};
     struct savage_io io=model_io();
-    CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000));
+    int start_result=savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000);
+    if (start_result) fprintf(stderr,"savage start bpp=%u error=%d reason=%s\n",bpp,start_result,test_engine.reason);
+    CHECK(!start_result);
     m.ddx_reprogramming=false;
     acceleration=&test_engine.ops;
 }
@@ -895,6 +897,36 @@ static int held_pause(void *arg) { (void)arg; return 0; }
 int main(void)
 {
     CHECK(!framebuffer_regression_main());
+    {
+        /* Real owner activation -> imported XAA/EXA packets at indexed
+         * depth. Native values are palette indices, never RGB colours. */
+        service_prepare(8,512,96);
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        CHECK(!acceleration->verify_write(acceleration->ctx));
+        CHECK(test_engine.write_state==1 && test_engine.offscreen_ok);
+        struct fb_rect fill={7,100,13,3};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&fill,0xe7));
+        for (unsigned y=100;y<103;y++) for (unsigned x=7;x<20;x++)
+            CHECK(device.mapped[y*device.pitch+x]==0xe7);
+        CHECK(!acceleration->copy_rect(acceleration->ctx,&fill,9,101));
+        for (unsigned y=101;y<104;y++) for (unsigned x=9;x<22;x++)
+            CHECK(device.mapped[y*device.pitch+x]==0xe7);
+        uint8_t rows[15]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+        struct fb_rect upload={3,110,5,3};
+        CHECK(!acceleration->write_rect(acceleration->ctx,&upload,&upload,rows,5));
+        for (unsigned y=0;y<3;y++)
+            CHECK(!memcmp(device.mapped+(110+y)*device.pitch+3,rows+y*5,5));
+        test_engine.offscreen_ok=true;
+        CHECK(!acceleration->flip(acceleration->ctx,128,true));
+        CHECK(test_engine.scanout_row==128);
+        CHECK(!acceleration->flip(acceleration->ctx,0,true));
+        CHECK(!test_engine.scanout_row);
+        struct fb_rect denied={0,511,1,2};
+        CHECK(acceleration->fill_rect(acceleration->ctx,&denied,7)==-EINVAL);
+        CHECK(!acceleration->stop(acceleration->ctx));
+        service_finish(512);
+        puts("PASS fx-hlaccel Savage indexed activation: native 8-bpp fill, overlapping copy, odd-pitch upload, hardware flip, bounds and stop");
+    }
     for(unsigned bpp=16;bpp<=32;bpp+=16){
         prepare(bpp);struct fb_rect r={2,3,4,2};
         CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x12345678));

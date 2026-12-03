@@ -111,7 +111,21 @@ void m64_quarantine(struct m64_engine *s,const char *reason) {
 }
 struct m64_engine *mach64_mesa_display(uint32_t generation) { return generation==GEN && engine_model.active ? &engine_model : NULL; }
 const struct pci_func *display_driver_owner(void) { return &pci_model; }
+/* A 2D resident allocation may cover the cached Mesa plan until prepare.
+ * Every registry claim must occur inside the prepared mode pin. */
+static bool preparation_model,refuse_preparation,refuse_heap_claim;
+static unsigned preparations,prepared_returns;
+int fbdev_render3d_prepare(uint32_t generation) {
+    assert(generation==GEN && !preparation_model && !claim_held);
+    if(refuse_preparation)return -EBUSY;
+    preparation_model=true;preparations++;return 0;
+}
+void fbdev_render3d_prepared(void) {
+    assert(preparation_model);preparation_model=false;prepared_returns++;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share) {
+    assert(preparation_model);
+    if(refuse_heap_claim)return -EBUSY;
     assert(type==RES_MMIO && !share && strstr(owner,"mesa") && resource_model.state==RS_RELEASED);
     resource_model=(struct resource){.start=first,.end=end,.generation=11,.state=RS_CLAIMED};return 1;
 }
@@ -329,6 +343,14 @@ static void setup(void) {
     assert(!mach64_mesa_backend()->attach(service,&h,GEN));
     holder=0;
     unlocked=overlaps=accesses=sections_entered=0;
+    /* Admission and registry refusal both leave the mode pin balanced and
+     * the idle heap free; the following OPEN must be able to retry. */
+    refuse_preparation=true;
+    assert(reserve(NULL)==-EBUSY && !preparation_model && resource_model.state==RS_RELEASED);
+    refuse_preparation=false;refuse_heap_claim=true;
+    assert(reserve(NULL)==-EBUSY && !preparation_model && resource_model.state==RS_RELEASED);
+    refuse_heap_claim=false;
+    assert(preparations==prepared_returns);
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
     assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true) && service->drm && a.context);
@@ -338,6 +360,7 @@ static void setup(void) {
 }
 static void teardown(void) {
     me=9;
+    assert(preparations && preparations==prepared_returns && !preparation_model);
     /* fx-kmod K2 (KM10.5): MACH64.CKM's real exit release. While the client holds the heap claim
      * and alias nothing goes back; after the close and the owner's stop the window goes back once. */
     bool live=platform.linear || platform.claim>=0;

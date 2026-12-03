@@ -249,6 +249,16 @@ int tdfx_port_attach(struct xddx *p, const struct xddx_layout *l, const struct x
 }
 int tdfx_port_leave(struct xddx *p) { return xddx_leave(p); }
 int tdfx_port_close(struct xddx *p) { return xddx_close(p); }
+int tdfx_port_resident_rows(struct xddx *p,unsigned rows) { return xddx_resident_rows(p,rows); }
+int tdfx_port_adjust_frame(struct xddx *p,unsigned row)
+{
+    /* Attach keeps mode/PLL programming disabled. This explicit admitted
+     * page flip invokes only upstream AdjustFrame's start-address write. */
+    bool saved=keep;keep=false;
+    int e=xddx_adjust_frame(p,row);
+    keep=saved;return e;
+}
+int tdfx_port_wait_vblank(struct xddx *p) { return xddx_wait_vblank(p); }
 int tdfx_port_sync(struct xddx *p) { return xddx_sync(p); }
 int tdfx_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return xddx_fill(p, x, y, w, h, pixel); }
 int tdfx_port_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return xddx_copy(p, sx, sy, dx, dy, w, h); }

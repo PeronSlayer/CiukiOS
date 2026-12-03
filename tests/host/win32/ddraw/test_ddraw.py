@@ -227,6 +227,7 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('damage')
         self.assertIn('PASS fx-scperf primary damage',out)
         self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
+    def test_resident_primary_driver(self):self.execute('resident')
     def test_pacing_on_the_kernel_grid(self):
         # fx-scperf round 2: ddraw's slot grid is the kernel FRAME's own
         # (cvp_present_deadline, from the completion tick), so no FRAME call

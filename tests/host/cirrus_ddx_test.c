@@ -179,6 +179,26 @@ static void monitor(void)
     xf86DestroyI2CBusRec(bus,TRUE,TRUE);
     finish();
 }
+static void resident_frames(void)
+{
+    start(0xb8,false);struct xddx_layout l={16,16,640};struct xddx_mode m={640,480,60};
+    CHECK(!cirrus_port_enter(port,&l,&m));
+    CHECK(cirrus_port_fill(port,0,512,8,4,0x55aa)==-22);
+    CHECK(!cirrus_port_resident_rows(port,1536));
+    CHECK(!cirrus_port_fill(port,0,512,8,4,0x55aa));
+    CHECK(c.vram[514*1280+6]==0xaa && c.vram[514*1280+7]==0x55);
+    CHECK(!cirrus_port_copy(port,0,512,0,0,8,4));
+    CHECK(c.vram[2*1280+6]==0xaa && c.vram[2*1280+7]==0x55);
+    CHECK(cirrus_port_fill(port,0,1535,8,2,0)==-22);
+    CHECK(!cirrus_port_adjust_frame(port,512));
+    unsigned base=(512u*1280u)/4u;
+    CHECK(c.cr[0xc]==((base>>8)&255) && c.cr[0xd]==(base&255));
+    CHECK((c.cr[0x1b]&0x0d)==((base>>16)&1u | (base>>15)&0x0cu));
+    cirrus_port_home(port);CHECK(!c.cr[0xc] && !c.cr[0xd] && !(c.cr[0x1b]&0x0d) && !(c.cr[0x1d]&0x80));
+    CHECK(!cirrus_port_wait_vblank(port));
+    CHECK(!cirrus_port_resident_rows(port,0));CHECK(cirrus_port_adjust_frame(port,512)==-22);
+    finish();
+}
 int main(void)
 {
     static const unsigned ids[]={0x38,0x40,0x4c,0xa0,0xa4,0xa8,0xac,0xb8,0xbc,0xd0,0xd4,0xd5,0xd6};
@@ -186,6 +206,6 @@ int main(void)
     CHECK(!cirrus_port_device(0x1013,0xb0));CHECK(!cirrus_port_device(0x5333,0xb8));
     for(unsigned mmio=0;mmio<2;mmio++)for(unsigned bpp=8;bpp<=24;bpp+=8)replay(mmio!=0,bpp,640,480);
     replay(false,24,1024,768);replay(true,24,1024,768);
-    kept();failures();families();panel_and_small_cursor();monitor();
+    kept();failures();families();panel_and_small_cursor();monitor();resident_frames();
     fprintf(stderr,"Cirrus DDX model: PASS\n");return 0;
 }

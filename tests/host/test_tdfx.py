@@ -26,7 +26,7 @@ SCENARIOS = ('identity', 'activation16', 'activation32', 'previous_attempt', 'mo
              # fx-tdfxall: Voodoo4 0007, Voodoo5 boards with two and four dies, topology refusals
              'voodoo4_0007', 'voodoo5_2', 'voodoo5_2_plain', 'voodoo5_4', 'topology',
              # fx-kmod K2: TDFX.CKM nomination, bind, exit, reload
-             'module')
+             'module', 'resident')
 
 
 def run(argv, **kw):

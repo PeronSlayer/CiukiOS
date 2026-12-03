@@ -35,3 +35,6 @@ int r128_port_palette(struct xddx *, unsigned first, unsigned count, const uint8
 int r128_port_reclaim(struct xddx *);
 int r128_port_wait_vblank(struct xddx *);
 #endif
+
+int r128_port_resident_rows(struct xddx *,unsigned);
+int r128_port_adjust_frame(struct xddx *,unsigned);

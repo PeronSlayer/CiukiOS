@@ -199,7 +199,9 @@ static bool inside(const struct tdfx_ddx *d, const struct fb_rect *r)
 {
     return r && r->x >= 0 && r->y >= 0 && r->width > 0 && r->height > 0 &&
         (uint64_t)(uint32_t)r->x + (uint32_t)r->width <= d->fb.width &&
-        (uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height;
+        ((uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height ||
+         (d->resident_end && (uint32_t)r->y>=d->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=d->resident_end));
 }
 static int ready(const struct tdfx_ddx *d)
 {

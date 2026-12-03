@@ -28,6 +28,7 @@
 #include "../native.h"
 #include "../render3d.h"
 #include <ciuki/mtrr.h>
+#include "../resident_heap.h"
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
@@ -49,6 +50,7 @@ static struct virge {
     struct virge_ddx ddx;
     struct virge_arena arena;
     struct xddx_pci pci;
+    struct resident_heap resident;
     uint32_t vram;
     int claims[NCLAIMS];
     gen_t generations[NCLAIMS];
@@ -480,6 +482,7 @@ static int sync_2d(void *ctx)
 }
 
 /* ---- resource leases ---- */
+static int resident_release(void *);
 static bool extent(uint32_t base, uint32_t bytes)
 {
     uint64_t end = (uint64_t)base + bytes;
@@ -503,6 +506,8 @@ static int release(void)
 {
     int closed = s3virge_dri_close();
     if (closed) return closed; /* retain every alias/lease on failed DRI cleanup */
+    int resident_error=resident_heap_release(&state.resident,state.native.cpu_safe);
+    if(resident_error)return resident_error;
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
     int e = 0;
     for (unsigned i = 0; i < NCLAIMS; i++) {
@@ -714,6 +719,65 @@ static int outcome(struct video_native *s, int e, const char *what)
     if (e == -EOPNOTSUPP || e == -EINVAL) return -EOPNOTSUPP; /* nothing was submitted */
     return video_fault(s, what, e);
 }
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined || !state.ddx.port)return 0;
+    uint32_t end=resident_heap_rows(&state.resident,first);
+    if(end && s3v_port_resident_rows(state.ddx.port,end)) {
+        (void)resident_heap_release(&state.resident,s->cpu_safe);return 0;
+    }
+    return end;
+}
+static bool resident_rect(const struct video_native *s,const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        resident_heap_band(&state.resident,r->y,r->height,s->fb.height);
+}
+static uint8_t *offscreen_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!offscreen(ctx,first))return NULL;
+    return resident_heap_cpu(&state.resident,first,end,pitch);
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(!rows || !resident_rect(s,dst) || !resident_rect(s,clip) ||
+        clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8))return -EOPNOTSUPP;
+    const uint8_t *source=(const uint8_t *)rows+(size_t)(clip->y-dst->y)*stride+(size_t)(clip->x-dst->x)*(s->fb.bpp/8);
+    return outcome(s,s3v_port_image(state.ddx.port,clip->x,clip->y,clip->width,clip->height,source,stride,3),"engine_timeout");
+}
+static int wait_vblank(void *ctx)
+{
+    struct video_native *s=ctx;
+    return s->ready && !s->quarantined ? s3v_port_wait_vblank(state.ddx.port):-EOPNOTSUPP;
+}
+static void panic_home(void *ctx)
+{ (void)ctx; s3v_port_home(state.ddx.port); }
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(row && (!resident_heap_band(&state.resident,(int32_t)row,(int32_t)s->fb.height,0) ||
+        ((uint64_t)row*s->fb.pitch&7u)))return -EINVAL;
+    int e=s3v_port_adjust_frame(state.ddx.port,row);
+    return !e && wait ? wait_vblank(ctx):e;
+}
+static int resident_release(void *ctx)
+{
+    struct video_native *s=ctx;
+    if(!resident_heap_live(&state.resident))return 0;
+    int e=video_sync(s);
+    if(!e)e=s3v_port_adjust_frame(state.ddx.port,0);
+    if(!e)e=wait_vblank(ctx);
+    if(!e)e=s3v_port_resident_rows(state.ddx.port,0);
+    return e ? e:resident_heap_release(&state.resident,s->cpu_safe);
+}
 static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 {
     int closed = yield_3d();
@@ -721,7 +785,8 @@ static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 
     struct video_native *s = ctx;
     if (!s->ready || s->quarantined) return -EIO;
-    return outcome(s, virge_ddx_fill(&state.ddx, r, colour), "engine_timeout");
+    if(!resident_rect(s,r))return -EOPNOTSUPP;
+    return outcome(s, s3v_port_fill(state.ddx.port,r->x,r->y,r->width,r->height,colour), "engine_timeout");
 }
 static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
@@ -730,7 +795,9 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 
     struct video_native *s = ctx;
     if (!s->ready || s->quarantined) return -EIO;
-    return outcome(s, virge_ddx_copy(&state.ddx, r, x, y), "engine_timeout");
+    struct fb_rect dst={x,y,r?r->width:0,r?r->height:0};
+    if(!resident_rect(s,r) || !resident_rect(s,&dst))return -EOPNOTSUPP;
+    return outcome(s, s3v_port_copy(state.ddx.port,r->x,r->y,x,y,r->width,r->height), "engine_timeout");
 }
 static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
 {
@@ -820,7 +887,9 @@ static int stop(void *ctx)
     if (closed) return closed;
 
     struct video_native *s = ctx;
-    int e = video_stop(s);
+    int e = resident_release(s);
+    if(e)return e;
+    e = video_stop(s);
     if (e) return e;
     if (!state.ddx.lease) e = release();
     /* A healthy stop (mode change, exclusive lease) may be followed by a new
@@ -828,9 +897,9 @@ static int stop(void *ctx)
     if (!e && !s->quarantined) s->attempted = s->armed = false;
     return e;
 }
-/* Activation reference: every primitive the chip offers against swdib on a
- * saved 16x16 block, then the cursor register path. A primitive upstream
- * withholds on this chip (solid fill on the Trio3D) is not a failure. */
+/* Activation reference: every offered primitive against swdib on a saved
+ * 16x16 block, then the cursor register path. Trio3D fills exercise the
+ * port's hardware image seed and copy composition here too. */
 static int probe_pixels(void *ctx)
 {
     struct video_native *s = ctx;
@@ -905,7 +974,9 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     s->idle = idle; s->hide = hide; s->restore = restore;
     s->ops = (struct accel_ops){.ctx = s, .sync = sync_2d, .copy_rect = copy, .fill_rect = fill, .pattern_rect = pattern,
         .cursor_set = cursor_set, .cursor_move = cursor_move, .cursor_show = cursor_show, .stop = stop,
-        .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms};
+        .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms,
+        .offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
+        .panic_home=panic_home,.resident_release=resident_release};
     int e = virge_ddx_start(&state.ddx, &state.pci, f, state.vram, state.cursor_page);
     klog("[s3virge] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u",
          e, state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
@@ -921,6 +992,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         s->attempted = s->armed = false;
         return 0;
     }
+    resident_heap_init(&state.resident,f,state.vram-PAGE_SIZE,2048,s->id);
     unsigned caps = virge_ddx_capabilities(&state.ddx);
     s->cursor_available = caps & 2;
     s->touched = true; s->ready = true;
@@ -1150,6 +1222,7 @@ void s3virge_module_release(void)
 {
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
     if (state.dri_native || dri_gen() || dri_op() || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
+    resident_heap_destroy(&state.resident);
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
         state.windows[i] = 0;

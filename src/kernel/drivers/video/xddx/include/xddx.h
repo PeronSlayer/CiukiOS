@@ -41,6 +41,7 @@ struct xddx_screen {
      * retains the saved state (fx-ddxriva), a port without its owner's stop
      * proof retains everything (fx-ddxintel). */
     bool failed_start;
+    unsigned resident_rows; /* owner-admitted linear rows, 0: ordinary screen */
     struct xddx_layout layout;
     ScrnInfoPtr scrn;
     ScreenRec screen;

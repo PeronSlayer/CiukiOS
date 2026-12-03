@@ -122,6 +122,12 @@ static DDRESULT submit(DWORD action, const struct dd_lease *lease,
                        const void *data, DWORD first, DWORD count) {
   return submit_result(action, lease, data, first, count, 0);
 }
+DDRESULT dd_native_surface(const struct dd_lease *lease, struct ciuki_present2d *q) {
+  return submit(W32_DISPLAY_SURFACE,lease,q,0,sizeof(*q));
+}
+void dd_native_presented(const struct dd_lease *lease) {
+  if (bind_user() && user.presented) user.presented(lease->token,lease->generation);
+}
 /* fx-hlplay round 2: the conversion frame (an RGB555 primary on the RGB565
  * lease, round 4 an RGB565 one on an XRGB1555 lease, or a pitch the lease
  * does not have) is kept between frames. It was

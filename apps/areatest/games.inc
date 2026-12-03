@@ -58,6 +58,8 @@
 #define Q3_DEMO_ARGS "+set logfile 2 +set timedemo 1 +set gc_a \"demo demo001; set nextdemo vstr gc_b\"" \
                      " +set gc_b \"demo demo002; set nextdemo vstr gc_a\" +vstr gc_a"
 
+#include "game_media.inc"
+
 static struct desk_launch_record game_found, game_scratch;   /* 2 KiB each: static, not on the stack */
 static uint8_t game_bytes[DESK_LINK_BYTES];
 
@@ -546,6 +548,26 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
         if (stat(c->program, &st) || stat("/mnt/d/install.exe", &st)) { at_set_reason(c, "cd_absent"); return AT_SKIP; }
         if (stat(SC_KEY_PATH, &st)) { at_set_reason(c, "cd_key_absent"); return AT_SKIP; }
     } else if (stat(c->program, &st) && game_find_installed(c)) { at_set_reason(c, "not_installed"); return AT_SKIP; }
+    if (recipe==AT_GAME_HL || recipe==AT_GAME_HLNEW) {
+        char *config=NULL, image[CIUKI_MEDIA_IMAGE_PATH]=""; size_t length=0;
+        int media=read_text(HL_DISC_CONFIG,&config,&length);
+        if (!media) media=game_disc_path(config,length,image,sizeof(image));
+        else if (media==-ENOENT) media=0;
+        free(config);
+        unsigned drive=26; uint32_t generation=0;
+        if (!media) media=game_disc_prepare(image,&drive,&generation);
+        if (media==1) {
+            at_set_reason(c,"hl_disc_absent");
+            at_figure(c->figures,sizeof(c->figures),"outcome","NOT_RUN");
+            mark("media",c->id,"result=NOT_RUN,reason=hl_disc_absent");
+            return AT_SKIP;
+        }
+        if (media<0) { fail(c,&status,"hl_disc_prepare_failed",media); return status; }
+        char letter[2]={(char)('A'+drive),0};
+        at_figure(c->figures,sizeof(c->figures),"disc_drive",letter);
+        at_figure_u(c->figures,sizeof(c->figures),"disc_generation",generation);
+        mark("media",c->id,"result=ready");
+    }
     int q3 = recipe == AT_GAME_Q3MENU || recipe == AT_GAME_Q3DEMO || recipe == AT_GAME_Q3KEYS;
     char path[300], directory[260];
     int e = 0;
@@ -597,13 +619,19 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
         pid = launch(a, "shell-open", path);
     }
     at_figure_u(c->figures, sizeof(c->figures), "launch_ms", elapsed_ms(t0));
-    if (pid < 0) { beat.active = 0; fail(c, &status, "launch_refused", pid); return status; }
+    if (pid < 0) {
+        beat.active = 0; fail(c, &status, "launch_refused", pid);
+        game_launch_cleanup(a,c,pid);
+        return status;
+    }
     beat.pid = (uint32_t)pid;
     struct opened o = {0};
     char text[16];
     if (wait_window(a, (uint32_t)pid, t0, GAME_OPEN_MS, &o)) {
         c->pid = (uint32_t)pid; snprintf(text, sizeof(text), "%u", (unsigned)pid); mark("pid", c->id, text);
-        beat.active = 0; fail(c, &status, "no_window", 0); return status;
+        beat.active = 0; fail(c, &status, "no_window", 0);
+        game_open_cleanup(a,c,(uint32_t)pid);
+        return status;
     }
     if (!pid) { a->family[0] = o.pid; a->family_count = 1; beat.pid = o.pid; }
     c->pid = pid ? (uint32_t)pid : o.pid;

@@ -22,6 +22,8 @@
 #define PLANE_H 480u
 #define HEAP_FIRST 0x400000u
 static struct tdfx_mesa_owner owner;
+/* The model owns a fixed heap; its backend needs no reserve callbacks. */
+static const struct render3d_backend backend;
 static struct chip *chip;
 static unsigned submits, losses;
 static struct tdfx_fifo_stats stats;
@@ -111,7 +113,7 @@ static void session_open(struct session *s, uint16_t device, unsigned bits)
     owner = (struct tdfx_mesa_owner){.ready = 1, .generation = 12, .device = device, .scanout = 0,
         .scanout_pitch = SCREEN_W * cpp, .ctx = &owner, .submit = owner_submit, .memory = owner_memory, .lost = owner_lost};
     memset(s, 0, sizeof(*s));
-    s->service = (struct render3d_service){.host = {.alloc = allocate, .free = deallocate}, .device = &owner,
+    s->service = (struct render3d_service){.host = {.alloc = allocate, .free = deallocate}, .device = &owner, .backend = &backend,
         .generation = 12, .heap_first = HEAP_FIRST, .heap_end = VRAM_BYTES, .admission = true};
     struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_OPEN, .width = PLANE_W, .height = PLANE_H, .format = bits,
                                         .levels = bits == 32 ? 24 : 16};

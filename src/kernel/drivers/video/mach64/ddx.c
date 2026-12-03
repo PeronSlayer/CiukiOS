@@ -182,7 +182,9 @@ static bool inside(const struct m64ddx *d, const struct fb_rect *r)
 {
     return r && r->x >= 0 && r->y >= 0 && r->width > 0 && r->height > 0 &&
         (uint64_t)(uint32_t)r->x + (uint32_t)r->width <= d->fb.width &&
-        (uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height;
+        ((uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height ||
+         (d->resident_end && (uint32_t)r->y>=d->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=d->resident_end));
 }
 int m64ddx_sync(struct m64ddx *d) { return d && d->port && d->screen ? m64_port_sync(d->port) : -EIO; }
 int m64ddx_fill(struct m64ddx *d, const struct fb_rect *r, uint32_t pixel)
@@ -294,3 +296,15 @@ int m64ddx_lease_end(struct m64ddx *d)
     d->lease = false; d->screen = false; d->shape = false;
     return m64_port_leave(d->port);
 }
+
+int m64ddx_resident_rows(struct m64ddx *d,uint32_t first,uint32_t end)
+{
+    if(!d || !d->screen || !d->port)return -EOPNOTSUPP;
+    int e=m64_port_resident_rows(d->port,end);
+    if(!e){d->resident_first=first;d->resident_end=end;}
+    return e;
+}
+int m64ddx_adjust_frame(struct m64ddx *d,uint32_t row)
+{ return d && d->screen && d->port?m64_port_adjust_frame(d->port,row):-EOPNOTSUPP; }
+int m64ddx_wait_vblank(struct m64ddx *d)
+{ return d && d->screen && d->port?m64_port_wait_vblank(d->port):-EOPNOTSUPP; }

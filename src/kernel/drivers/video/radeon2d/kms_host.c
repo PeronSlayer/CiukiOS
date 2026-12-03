@@ -240,7 +240,12 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
     const struct radeon_kms_vram_in in = {
         .vram = k.vram, .scanout = k.scanout, .cursor = k.cursor, .width = k.width, .height = k.height,
         .pitch = k.pitch, .cpp = k.cpp, .gart_mib = RADEON_KMS_VRAM_GART_MIB};
-    int e = radeon_kms_vram_take(&k.hold, &vram_ops, &in, k.fb_phys);
+    /* KMS has an independent heap. Its planner must run after the resident
+     * 2D lease is retired, and mode revocation stays pinned through the claim. */
+    int e = k.engine ? fbdev_render3d_prepare(k.engine->fb.generation) : -ENODEV;
+    if (e) { k.refusals++; k.reason = "presenter_refused"; return e; }
+    e = radeon_kms_vram_take(&k.hold, &vram_ops, &in, k.fb_phys);
+    fbdev_render3d_prepared();
     const struct radeon_kms_vram_plan *p = &k.hold.plan;
     klog("[3d] radeon-kms vram result=%d reason=%s vram=%u reserved=%u heap=%u-%u back=%u depth=%u rest=%u "
          "statics=%u io_maps=%u io_peak_pages=%u", e, e ? k.hold.reason : "held", k.vram, p->reserved, p->first, p->end,

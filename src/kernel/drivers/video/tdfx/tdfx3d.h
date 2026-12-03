@@ -105,7 +105,7 @@ struct tdfx3d_experiment {
     struct tdfx3d_memory memory;
     struct render3d_extent heap;
     uint32_t generation;
-    bool claimed, marker_fresh, shadow_valid, lost, locked, sgram;
+    bool claimed, parked, marker_fresh, shadow_valid, lost, locked, sgram;
     struct tdfx3d_register baseline[TDFX3D_REGISTERS];
     unsigned baseline_count;
     uint64_t triangles, copies, register_writes;
@@ -120,6 +120,8 @@ struct tdfx3d_experiment {
     uint64_t cpu_copies, uploads;
     struct render3d_service *consumer;
     void (*detach_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     void (*yield)(void *);
     bool (*owner_ready)(void *);
     void (*record_phase)(void *, unsigned, int, uint64_t);

@@ -182,6 +182,7 @@ void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)
     return;
+  gdi_resident_end_call();
   __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
@@ -284,7 +285,7 @@ struct dc *gdi_dc(HDC h) {
   struct object *o = gdi_object(h, 0);
   return o && (o->type == GDI_DC || o->type == GDI_MEMDC) ? &o->u.dc : 0;
 }
-struct w32_dib *gdi_target(struct dc *d) {
+struct w32_dib *gdi_target_raw(struct dc *d) {
   if (!d)
     return 0;
   if (!d->memory)
@@ -292,11 +293,16 @@ struct w32_dib *gdi_target(struct dc *d) {
   struct object *o = gdi_object(d->s.bitmap, GDI_BITMAP);
   return o ? &o->u.bitmap.dib : 0;
 }
+struct w32_dib *gdi_target(struct dc *d) {
+  struct w32_dib *s=gdi_target_raw(d);
+  return gdi_resident_read(s) ? s : 0;
+}
 DWORD gdi_color(COLORREF c) {
   return ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
 }
 DWORD gdi_device_bpp(struct dc *d) {
-  return d->printer ? gdi_target(d)->bpp : desktop.bpp ? desktop.bpp : gdi_target(d)->bpp;
+  struct w32_dib *s=gdi_target_raw(d);
+  return d && d->printer ? (s ? s->bpp : 0) : desktop.bpp ? desktop.bpp : s ? s->bpp : 0;
 }
 COLORREF gdi_colorref(DWORD c) { return gdi_color(c); }
 HGDIOBJ W32API GetStockObject(int n) {
@@ -433,10 +439,12 @@ BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_di
       a.height != b.height || a.bits == b.bits)
     return 0;
   struct gdi_dib_copy copy;
+  if (!gdi_resident_read(&a)) return 0;
   if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
   gdi_dib_copy_rect(&copy, &(RECT){0, 0, (LONG)b.width, (LONG)b.height});
+  if (!gdi_resident_written(&b,&(RECT){0,0,(LONG)b.width,(LONG)b.height})) return 0;
   for (unsigned i = 21; i < SLOTS; i++) {
     struct object *o = slots[i].object;
     if (o && o->type == GDI_DC && !o->u.dc.memory && o->u.dc.surface.bits == a.bits)
@@ -463,11 +471,12 @@ BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_di
   if (r.left >= r.right || r.top >= r.bottom)
     return 1;
   struct gdi_dib_copy copy;
+  if (!gdi_resident_read(&a) || !gdi_resident_read(&b)) return 0;
   if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
   gdi_dib_copy_rect(&copy, &r);
-  return 1;
+  return gdi_resident_written(&b,&r);
 }
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   GDI_GUARD;
@@ -754,6 +763,7 @@ void W32API w32_gdi_process_exit(void) {
   gdi_printer_exit();
   desktop = (struct w32_dib){0};
   gdi_palette_reset();
+  gdi_resident_reset();
 }
 /* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
  * terminated, perhaps inside GDI with an object half updated. Microsoft,
@@ -1139,7 +1149,10 @@ DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
     d->bounds = (RECT){0, 0, 0, 0};
   return result;
 }
+static void resident_damage(void *s, const RECT *r) { gdi_resident_written(s,r); }
 void gdi_damage(struct dc *d, RECT r) {
+  struct w32_dib *target=gdi_target_raw(d);
+  if (target) gdi_clip_rects(d,r,resident_damage,target);
   if (d && d->bounds_enabled)
     bounds_add(&d->bounds, r);
   /* Drawing cannot change pixels outside the DC clip. Palette changes

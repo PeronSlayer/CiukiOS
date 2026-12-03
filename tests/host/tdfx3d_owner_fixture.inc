@@ -44,7 +44,12 @@ int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *o,bool shar
             owner_claims[i].start==a && owner_claims[i].end==b) {
             owner_offered[i]=0; owner_takeovers++; owner_claims[i].generation+=100; owner_claims[i].state=RS_CLAIMED; return (int)i;
         }
-    assert(t==RES_MMIO && !share && a<b && claim_count<4 && !m.locks);
+    for (unsigned i=0;i<claim_count;i++)
+        if (owner_claims[i].state==RS_RELEASED && owner_claims[i].start==a && owner_claims[i].end==b) {
+            assert(t==RES_MMIO && !share && m.locks==m.unlocks && !strcmp(o,"tdfx-3d"));
+            owner_claims[i].generation+=100;owner_claims[i].state=RS_CLAIMED;return (int)i;
+        }
+    assert(t==RES_MMIO && !share && a<b && claim_count<4 && m.locks==m.unlocks);
     if (claim_count==0) assert(a>=owner_engine.fb.phys+owner_engine.fb.size && b<=owner_engine.fb.phys+FIRST+BYTES);
     else assert(a==owner_pci.bar[0]+0x201000 && b==a+4096);
     unsigned i=claim_count++;
@@ -69,7 +74,7 @@ void vmm_release_mmio(void *v,uint32_t cap)
 { assert(v==(cap==4096 ? (void *)extra_page : (void *)m.ram) && m.locks==m.unlocks); window_releases++; }
 void *vmm_replace_mmio(void *v,uint32_t cap,uint32_t phys,uint32_t bytes)
 {
-    assert(bytes<=cap && !m.locks);
+    assert(bytes<=cap && m.locks==m.unlocks);
     if (bytes==4096) assert(phys==owner_pci.bar[0]+0x201000);
     else assert(phys==owner_engine.fb.phys+FIRST && bytes==BYTES);
     return fail_map ? 0 : v;
@@ -77,7 +82,11 @@ void *vmm_replace_mmio(void *v,uint32_t cap,uint32_t phys,uint32_t bytes)
 void vmm_revoke_mmio(void *v,uint32_t b) { assert(v && (b==4096 || b==BYTES)); revokes++; }
 int fbdev_render3d_prepare(uint32_t g) { assert(g==42 && !pins); if (deny_pin) return -EBUSY; pins++; return 0; }
 void fbdev_render3d_prepared(void) { assert(pins==1); pins--; prepared++; }
-int fbdev_render3d_enter(uint32_t g) { assert(pins || owner_marker==false); return enter(0,g); }
+int fbdev_render3d_enter(uint32_t g) {
+    assert(m.locks==m.unlocks && (pins || !owner_marker ||
+        (claim_count && owner_claims[0].state==RS_ACTIVE)));
+    return enter(0,g);
+}
 void fbdev_render3d_leave(void) { leave(0); }
 int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t dev,const char *legacy,bool clear,bool *old,const char *reason)
 {
@@ -209,6 +218,27 @@ int main(int argc,char **argv)
              * revokes the snapshot. Restore the fake idle owner for teardown. */
             owner_engine.active=true; owner_engine.quarantined=false;
         }
+        assert(claim_count==want_claims && revokes==want_claims);
+        for(unsigned i=0;i<want_claims;i++) assert(owner_claims[i].state==RS_RELEASED);
+        /* Cached capabilities are claim-free. An unsuccessful preparation
+         * leaves the plan retryable and does not publish an active mapping. */
+        deny_pin=true;assert(s->backend->reserve(s->device)==-EBUSY);deny_pin=false;
+        assert(!pins && revokes==want_claims);
+        assert(!s->backend->reserve(s->device));
+        for(unsigned i=0;i<want_claims;i++) assert(owner_claims[i].state==RS_ACTIVE && owner_claims[i].generation==200+i);
+        assert(!s->backend->reserve(s->device)); /* first-context admission is idempotent */
+        struct render3d_resource *retained=calloc(R3D_RESOURCES,sizeof(*retained));assert(retained);
+        retained[0]=(struct render3d_resource){.live=true,.hardware=true};
+        s->contexts[R3D_CONTEXTS-1].resources=retained;
+        s->backend->unreserve(s->device);
+        assert(revokes==want_claims); /* retained hardware objects pin the heap */
+        s->contexts[R3D_CONTEXTS-1].resources=NULL;free(retained);
+        s->backend->unreserve(s->device);
+        assert(!pins && revokes==2*want_claims);
+        for(unsigned i=0;i<want_claims;i++) assert(owner_claims[i].state==RS_RELEASED);
+        render3d_backend_caps(s,&caps);assert(caps.features); /* parked again */
+        assert(!s->backend->reserve(s->device));
+        for(unsigned i=0;i<want_claims;i++) assert(owner_claims[i].state==RS_ACTIVE && owner_claims[i].generation==300+i);
         /* fx-kmod K2: the real exit release keeps the windows while the owner holds its claims and aliases. */
         tdfx3d_module_release(); assert(!window_releases);
         if (forced) {
@@ -216,11 +246,11 @@ int main(int argc,char **argv)
             assert(!tdfx3d_owner_retire_marker(&vfs) && !owner_marker && marker_clears==2);
             assert(!tdfx3d_owner_retire_marker(&vfs) && marker_clears==2);
         } else assert(!render3d_close(s) && !owner_marker && marker_clears==2);
-        assert(!tdfx3d_owner_stop(&owner_engine)); assert(revokes==want_claims);
+        assert(!tdfx3d_owner_stop(&owner_engine)); assert(revokes==3*want_claims);
         assert(tdfx3d_owner_attach(s,&host,42)==-ENODEV);
-        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims);
+        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==3*want_claims);
         owner_engine.fb.generation++;
-        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims); /* new 2D owner */
+        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==3*want_claims); /* new 2D owner */
         /* After the settled stop every window goes back once (two with the H5 extra page), then nothing. */
         assert(window_reserves==want_claims);
         tdfx3d_module_release(); assert(window_releases==window_reserves);

@@ -388,6 +388,8 @@ void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
+typedef int (W32API *u32_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
+BOOL u32_gdi_resident_surface(const struct u32_surface *, u32_resident_call, void *);
 extern struct du3_connection u32_desktop;
 void u32_shell_changed(DWORD pid);
 extern HWND u32_capture, u32_foreground;
@@ -613,7 +615,8 @@ DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0x
 const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
 void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
-void u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_gpu_handoff(void);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);
 void u32_clipboard_changed(DWORD);

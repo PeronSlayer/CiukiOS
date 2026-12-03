@@ -472,10 +472,14 @@ static int reserve(void *ctx)
     if (platform.reserved || platform.lost || !valid()) return -EBUSY;
     uint32_t physical=platform.engine->fb.phys+platform.heap_first;
     if (physical<platform.engine->fb.phys || platform.heap_bytes>UINT32_MAX-physical) return -EINVAL;
+    /* This is Mesa's independent heap. Retire a lazily acquired 2D resident
+     * heap before claiming the cached Mesa plan, with mode revocation pinned. */
+    int e=fbdev_render3d_prepare(platform.owner.generation);
+    if (e) return e;
     platform.claim=registry_claim(RES_MMIO,physical,physical+platform.heap_bytes,"mach64-mesa-heap",false);
-    if (platform.claim<0) { int e=platform.claim; platform.claim=-1; return e; }
+    if (platform.claim<0) { e=platform.claim; platform.claim=-1; fbdev_render3d_prepared(); return e; }
     platform.claim_generation=registry_get((unsigned)platform.claim)->generation;
-    int e=registry_activate(platform.claim,platform.claim_generation);
+    e=registry_activate(platform.claim,platform.claim_generation);
     if (!e) {
         if (!platform.window) {
             /* One VA window for every admitted mode (Mach64 aperture). */
@@ -488,9 +492,11 @@ static int reserve(void *ctx)
     if (e) {
         (void)registry_quiesce(platform.claim,platform.claim_generation,release_proof);
         if (!registry_release(platform.claim,platform.claim_generation)) platform.claim=-1;
+        fbdev_render3d_prepared();
         return e;
     }
     platform.reserved=true;
+    fbdev_render3d_prepared();
     return 0;
 }
 static void unreserve(void *ctx)

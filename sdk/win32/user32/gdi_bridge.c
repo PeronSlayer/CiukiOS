@@ -57,6 +57,7 @@ static struct {
   BOOL(W32API *bind_surface)(DWORD, const struct gdi_dib *);
   BOOL(W32API *move_surface)(const struct gdi_dib *, const struct gdi_dib *);
   BOOL(W32API *copy_surface)(const struct gdi_dib *, const struct gdi_dib *, const RECT *);
+  BOOL(W32API *resident_surface)(const void *, u32_resident_call, void *);
 } g;
 /* fx-hlplay round 2: a USER surface as GDI's DIB layout (XRGB8888 window
  * surfaces, the RGB565 or, round 4, XRGB1555 screen surface of a 16-bit
@@ -73,6 +74,11 @@ static struct gdi_dib surface_dib(const struct u32_surface *s) {
                           .masks = {rgb565 ? 0xf800 : x555 ? 0x7c00 : 0xff0000,
                                     rgb565 ? 0x7e0 : x555 ? 0x3e0 : 0xff00,
                                     rgb565 || x555 ? 0x1f : 0xff}};
+}
+BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call call, void *opaque) {
+  if (!g.resident_surface) return 0;
+  struct gdi_dib dib=surface_dib(s);
+  return g.resident_surface(&dib,call,opaque);
 }
 struct binding {
   DWORD dc;
@@ -502,6 +508,7 @@ void u32_gdi_ensure(void) {
    * its windows' XRGB8888 surfaces. */
   *(void **)(&g.move_surface) = GetProcAddress(module, "w32_gdi_move_surface");
   *(void **)(&g.copy_surface) = GetProcAddress(module, "w32_gdi_copy_surface");
+  *(void **)(&g.resident_surface) = GetProcAddress(module, "w32_gdi_resident_surface");
   u32_set_gdi(&adapter);
   g.palette_hook(palette_notify, 0);
   /* fx-hlplay, optional: without it a held DC's drawing is published at the

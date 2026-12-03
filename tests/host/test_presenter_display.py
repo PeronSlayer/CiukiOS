@@ -5,6 +5,80 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 class PresenterTests(unittest.TestCase):
+    def test_hiqv_firmware_primary(self):
+        # Isolate the family fixture's kernel stand-ins, retaining two
+        # explicit bridge functions. Only the privileged boundaries differ;
+        # both the adapter and the common presenter are production code.
+        out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
+        sources=['tests/host/display_hiqv_adapter_fixture.c',
+                 'src/kernel/drivers/video/chipshiqv/hiqv_engine.c',
+                 'src/kernel/drivers/video/swdib.c','tests/host/display_driver_stubs.c']
+        objects=[]
+        for i,source in enumerate(sources):
+            obj=out/f'hiqv-bridge-{i}.o';objects.append(str(obj))
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                            '-fsanitize=undefined','-fno-sanitize-recover=all',
+                            '-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src/kernel/include'),
+                            '-c',str(ROOT/source),'-o',str(obj)],check=True)
+        adapter=out/'hiqv-bridge.o'
+        subprocess.run(['clang','-nostdlib','-r',*objects,'-o',str(adapter)],check=True)
+        exports={'hlaccel_hiqv_adapter','hlaccel_hiqv_pixels'}
+        symbols=subprocess.check_output(['nm','-g','--defined-only',str(adapter)],text=True)
+        names={line.split()[-1] for line in symbols.splitlines() if len(line.split())==3}
+        subprocess.run(['objcopy',*[f'--localize-symbol={n}' for n in sorted(names-exports)],str(adapter)],check=True)
+        symbols=subprocess.check_output(['nm','-g','--defined-only',str(adapter)],text=True)
+        self.assertEqual({line.split()[-1] for line in symbols.splitlines()},exports)
+        program,env=self.build('tests/host/display_hiqv_present_test.c',
+                               ['-fsanitize=address,undefined',str(adapter)])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
+    def test_resident_primary_families(self):
+        # The common lease/VRAM boundary is executed by test_resident_primary.
+        # Its fill/copy/upload/flip endpoints are the same accel_ops exercised
+        # by each production family below, including the complete DDX owners.
+        # Keep this manifest exhaustive when a display provider is added.
+        import re,sys
+        families={
+            'mach64':('test_mach64_ddx.py','Mach64Ddx.test_driver_fixture'),
+            'rage128':('test_r128_ddx.py','R128Ddx.test_model'),
+            'radeon2d':('test_radeon2d.py','RadeonTests.test_register_model_and_presenter'),
+            'cirrus':('test_cirrus.py','CirrusDriver.test_scenarios'),
+            'trident':('test_trident_ddx.py','TridentDdx.test_kernel_glue'),
+            'matrox':('test_mga_ddx.py','MgaDdx.test_model'),
+            'chipshiqv':('test_chipshiqv.py','HiQVTests.test_registers_pixels_and_lifecycle'),
+            'sis300':('test_sis_ddx.py','SisDdx.test_glue'),
+            'sis315':('test_sis_ddx.py','SisDdx.test_glue'),
+            'neomagic':('test_neomagic.py','NeoMagicTests.test_registers_pixels_and_lifecycle'),
+            'nv2d':('test_nv2d.py','NativeTests.test_model','NativeTests.test_ddx_adapter','NativeTests.test_nouveau61_platform'),
+            'unichrome':('test_unichrome.py','UniChromeTests.test_registers_and_lifecycle'),
+            'tdfx':('test_tdfx.py','TdfxDriver.test_scenarios'),
+            'riva128':('test_riva128.py','Riva128.test_adapter'),
+            'vmwaresvga':('test_vmwaresvga.py','SvgaTests.test_engine','SvgaTests.test_registry_lifecycle'),
+            's3savage':('test_display_driver_model.py','DisplayDriverTests.test_savage_fullscreen_stop'),
+            's3trio64':('test_s3legacy.py','S3Tests.test_registers_and_goldens'),
+            's3virge':('test_s3virge_ddx.py','S3VirgeDdx.test_kernel_glue'),
+            'i740':('test_i740_ddx.py','I740Ddx.test_owner'),
+            'i810':('test_intel_legacy_video.py','IntelLegacyTests.test_registers_pixels_and_lifecycle'),
+            'intel2d':('test_intel2d.py','IntelTests.test_registers_and_pixels'),
+        }
+        registry=(ROOT/'src/kernel/drivers/video/registry.c').read_text()
+        entries=registry.split('static const struct entry entries[] = {',1)[1].split('};',1)[0]
+        self.assertEqual(set(re.findall(r'\{"(\w+)"\}',entries)),set(families))
+        seen=set()
+        for family,command in families.items():
+            if command not in seen:
+                seen.add(command)
+                print('fx-hlaccel family model: '+family,flush=True)
+                subprocess.run([sys.executable,'-B',str(ROOT/'tests/host'/command[0]),*command[1:]],
+                               cwd=ROOT,check=True,env=os.environ.copy())
+        print(f'PASS fx-hlaccel presenter family gate: {len(families)} providers, {len(seen)} sequential model commands; no H1')
+    def test_resident_primary(self):
+        program,env=self.build('tests/host/display_resident_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-hlaccel resident primary:',result.stdout)
+        print(result.stdout,end='')
     def test_grant_handoff(self):
         program,env=self.build('tests/host/display_grant_handoff_test.c',['-fsanitize=address,undefined'])
         result=subprocess.run([program],capture_output=True,text=True,env=env)
@@ -276,6 +350,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        self.assertIn('PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed',result.stdout)
         # fx-scperf: the 8-bpp INDEX8 lease goes direct (no conversion).
         self.assertIn('PASS fx-scperf 640x480x8 INDEX8 lease',result.stdout)
         # fx-scperf round 2: the lease's frame cadence record.
@@ -342,7 +417,11 @@ class PresenterTests(unittest.TestCase):
             # config word (fx-legacydrm round 5 config.flip = 1), not a flip.
             for m in re.finditer(r'\.flip\s*=\s*([A-Za-z_]\w*)',text):
                 flips+=1
-                window=text[m.start():m.start()+400]
+                # Designated initializers may put panic_home before flip.
+                # Check the containing ops initializer, not field order.
+                start=text.rfind('{',0,m.start())
+                end=text.find('}',m.end())
+                window=text[start:end]
                 self.assertRegex(window,r'\.panic_home\s*=\s*\w+',f'{path}: accel_ops.flip without panic_home')
         self.assertGreaterEqual(flips,1)
     def test_ssh_capture_bands(self):

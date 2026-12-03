@@ -50,6 +50,7 @@ struct tdfx_ddx {
     struct xddx_layout layout; /* the shell screen's */
     struct xddx_mode mode;
     struct fb_device fb;
+    uint32_t resident_first,resident_end;
     bool screen, lease, shape, released; /* screen: the shell's frame is entered */
     const char *reason;
     uint8_t source[512], mask[512];

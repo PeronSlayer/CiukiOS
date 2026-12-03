@@ -15,3 +15,5 @@ bool r128_ddx_leased(void);
 int r128_ddx_mode(const struct xddx_pci *,const struct xddx_services *,unsigned,unsigned,unsigned,unsigned);
 int r128_ddx_mode_end(void);
 #endif
+
+int r128_ddx_resident_rows(struct r128_engine *,uint32_t first,uint32_t end);

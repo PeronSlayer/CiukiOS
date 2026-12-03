@@ -154,6 +154,7 @@ const struct accel_ops *s3_start(struct s3_device *s,const struct fb_device *f,s
         .cpu_ready=s3_cpu_ready,.set_pause=s3_pause};
     int e=s3_access_begin(s);
     if (e) { s->reason="access_unavailable"; s->blocked=true; return 0; }
+    resident_heap_init(&s->resident,f,bootinfo_get()->display.vram_bytes,2048,s->id);
     e=fbdev_accel_probe(f,pixel_probe,s);
     if (e) {
         if (!s->quarantined) s3_fault(s,"start_failed");

@@ -140,6 +140,7 @@ void gdi_free(void *, DWORD);
 void *gdi_alloc_pages(DWORD);
 void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
+void gdi_resident_end_call(void);
 void gdi_unlock(int *);
 #define GDI_GUARD                                                              \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
@@ -147,6 +148,14 @@ struct object *gdi_object(HGDIOBJ, unsigned);
 struct object *gdi_new(unsigned, HGDIOBJ *);
 struct dc *gdi_dc(HDC);
 struct w32_dib *gdi_target(struct dc *);
+struct w32_dib *gdi_target_raw(struct dc *);
+typedef int (W32API *gdi_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
+BOOL W32API w32_gdi_resident_surface(const void *, gdi_resident_call, void *);
+int gdi_resident_read(const struct w32_dib *);
+void gdi_resident_reset(void);
+int gdi_resident_written(const struct w32_dib *, const RECT *);
+int gdi_resident_fill(struct w32_dib *, const RECT *, DWORD);
+int gdi_resident_copy(struct w32_dib *, const RECT *, const struct w32_dib *, POINT);
 void gdi_ref(HGDIOBJ, int);
 int gdi_region_copy(struct region *, const struct region *);
 void gdi_region_free(struct region *);

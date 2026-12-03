@@ -135,6 +135,7 @@ static int in_rect(const RECT *r, int x, int y) {
 static void text_fill(struct dc *d, RECT r, COLORREF color_ref,
                       const RECT *clip) {
   struct w32_dib *s = gdi_target(d);
+  if (!s) return;
   if (r.left < 0)
     r.left = 0;
   if (r.top < 0)
@@ -155,6 +156,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
   if (!g->width || !g->height)
     return;
   struct w32_dib *s = gdi_target(d);
+  if (!s) return;
   RECT r = gdi_rect(d, (RECT){x + g->left, baseline - g->top,
                               x + g->left + (int)g->width,
                               baseline - g->top + (int)g->height});

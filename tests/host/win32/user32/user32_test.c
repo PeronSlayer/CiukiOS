@@ -602,6 +602,7 @@ static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-game
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
 static DWORD fslife_pitch,fslife_bpp;
 static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
+#include "resident_model.inc"
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -1138,6 +1139,11 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     if (r->token != lease_token || r->generation != lease_generation) {
       r->error = 1;
       __atomic_add_fetch(&frames_refused, 1, __ATOMIC_SEQ_CST);
+      return 0;
+    }
+    if (r->action==W32_DISPLAY_SURFACE && resident_model_enabled) {
+      r->error=resident_model_call((void *)(uintptr_t)r->address);
+      r->result=!r->error;
       return 0;
     }
     if (r->action == W32_DISPLAY_FRAME) {
@@ -5200,19 +5206,17 @@ static void test_alttab_gl(void) {
   puts("PASS fx-alttab GL (Quake III): CDS carrier request without KEEP_WINDOW; Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), then SIZE_MINIMIZED; the taskbar button restores, activates and the next SwapBuffers presents with the regranted token");
 }
 #endif
-/* fx-hlplay: Half-Life's launcher thread polls PeekMessage (upd12a: 2,700
- * empty peeks a second, ten W32 calls each, three of them the session
- * service, 300-650 ms/s of a CPU beside the engine thread). An empty
- * PeekMessage now polls the session service once and yields the processor
- * unless PM_NOYIELD (ReactOS co_IntGetPeekMessage; Wine 10.0
- * NtUserPeekMessage). USER's own loops (GetMessage) do not yield. */
+/* fx-hlaccel: a public empty poll does not yield or advance the clock.
+ * PM_NOYIELD still controls input-idle publication (test_input_idle). */
 static unsigned peek_yields, peek_sessions;
 static int32_t (*peek_forward)(void *, DWORD);
 static void peek_yield(void) { peek_yields++; }
-static unsigned peek_calls;
+static unsigned peek_calls, peek_launch_idle;
 static int32_t peek_call(void *record, DWORD bytes) {
   const struct ciuki_w32_header *h = record;
   peek_calls++;
+  if (h->operation == W32_SYSTEM && ((const struct ciuki_w32_system_args *)record)->action == W32_S_LAUNCH_IDLE)
+    peek_launch_idle++;
   if (h->operation == W32_SERVICE &&
       ((const struct ciuki_w32_service_args *)record)->action == W32_SVC_SESSION)
     peek_sessions++;
@@ -5230,27 +5234,47 @@ static void test_peek_yield(void) {
   /* fx-q3msg: with the queue status page showing no session latch the
    * empty peek makes no session call at all; without the page, one. */
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
-  CHECK(peek_yields == 1 && peek_sessions == 0);
+  CHECK(peek_yields == 0 && peek_sessions == 0);
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE | 2 /* PM_NOYIELD */));
-  CHECK(peek_yields == 1 && peek_sessions == 0);
+  CHECK(peek_yields == 0 && peek_sessions == 0);
   const volatile struct ciuki_w32_queue_status *(*page)(void) = u32_backend.queue_status;
   u32_backend.queue_status = 0;
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
-  CHECK(peek_yields == 2 && peek_sessions == 1);
+  CHECK(peek_yields == 0 && peek_sessions == 1);
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE | 2 /* PM_NOYIELD */));
-  CHECK(peek_yields == 2 && peek_sessions == 2);
+  CHECK(peek_yields == 0 && peek_sessions == 2);
   u32_backend.queue_status = page;
-  peek_yields = 1;
+  peek_yields = 0;
   extern BOOL W32API PeekMessageW(MSG *, HWND, UINT, UINT, UINT);
   CHECK(!PeekMessageW(&m, 0, 0, 0, PM_REMOVE));
-  CHECK(peek_yields == 2);
+  CHECK(peek_yields == 0);
   /* A message is found: no yield. */
   CHECK(PostMessageA(windows[0], WM_USER + 77, 0, 0));
   CHECK(PeekMessageA(&m, 0, 0, 0, PM_REMOVE) && m.message == WM_USER + 77);
-  CHECK(peek_yields == 2);
+  CHECK(peek_yields == 0);
   /* GetMessage's own peek does not yield before it blocks. */
   CHECK(PostMessageA(windows[0], WM_USER + 78, 0, 0));
-  CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 78 && peek_yields == 2);
+  CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 78 && peek_yields == 0);
+  /* Launch feedback is process-wide and ends once. Repeated retrievals
+   * must not issue another W32_S_LAUNCH_IDLE call. */
+  unsigned launch_idle_before = peek_launch_idle;
+  CHECK(PostMessageA(windows[0], WM_USER + 79, 0, 0));
+  CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 79);
+  CHECK(peek_launch_idle == launch_idle_before);
+  puts("PASS fx-hlaccel GetMessage: launch feedback published once; queued retrieval never yields");
+  {
+    struct timespec begin, end;
+    DWORD ticks = GetTickCount(), tid = GetCurrentThreadId();
+    timespec_get(&begin, TIME_UTC);
+    for (unsigned i = 0; i < 2000; i++) {
+      CHECK(PostThreadMessageA(tid, WM_USER + 80, i, 0));
+      CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 80 && m.wParam == i);
+    }
+    timespec_get(&end, TIME_UTC);
+    double ns = ((end.tv_sec - begin.tv_sec) * 1e9 + end.tv_nsec - begin.tv_nsec) / 2000;
+    CHECK(peek_launch_idle == launch_idle_before && !peek_yields && GetTickCount() == ticks);
+    printf("COST fx-hlaccel PostThreadMessage/GetMessage round trip: host_ns=%.0f yields=0 sleeps=0\n", ns);
+  }
   /* fx-gamesquit round 2 item 4: Half-Life's launcher menu is an MFC idle
    * loop (CWinThread::Run: PeekMessage(PM_NOREMOVE) and OnIdle), about 2,400
    * empty peeks a second on the trial machine (W32_S_YIELD, upd12n boot 57).
@@ -5268,11 +5292,13 @@ static void test_peek_yield(void) {
     for (UINT i = 0; i < U32_WINDOWS; i++)
       mine += u32_windows[i].handle && u32_windows[i].tid == GetCurrentThreadId();
     unsigned calls = peek_calls, yields = peek_yields, n = 2000;
+    DWORD poll_start = GetTickCount();
     struct timespec t0, t1;
     timespec_get(&t0, TIME_UTC);
     for (unsigned i = 0; i < n; i++)
       CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
     timespec_get(&t1, TIME_UTC);
+    CHECK(GetTickCount() == poll_start); /* neither a sleep nor a timed wait */
     double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
     printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
            mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
@@ -5282,7 +5308,7 @@ static void test_peek_yield(void) {
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle) used = i + 1;
     CHECK(u32_window_end >= used && u32_window_end < U32_WINDOWS);
-    CHECK(peek_yields - yields == n);
+    CHECK(peek_yields - yields == 0);
     /* The same peeks with the loops run over all 512 slots (before). */
     UINT bounded = u32_window_end;
     u32_window_end = U32_WINDOWS;
@@ -5318,7 +5344,7 @@ static void test_peek_yield(void) {
         CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
       timespec_get(&t1, TIME_UTC);
       double now_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
-      CHECK(peek_yields - before_yields == n);
+      CHECK(peek_yields - before_yields == 0);
       printf("COST fx-turncost empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
              mine, (double)(peek_calls - before_calls) / n, (double)(peek_yields - before_yields) / n, now_ns);
       /* The per-process record: a 2 s window of 300 empty PeekMessage calls
@@ -5330,7 +5356,7 @@ static void test_peek_yield(void) {
         CHECK(!PeekMessageA(&m, 0, 0, 0, i & 1 ? PM_REMOVE : PM_NOREMOVE));
       ui_kernel_pause(2000);
       CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE | 2 /* PM_NOYIELD */));
-      printf("TRACE fx-turncost empty-peek record written above (300 + 1 empty PeekMessage calls, 1 without a yield)\n");
+      printf("TRACE fx-turncost empty-peek record written above (301 empty PeekMessage calls, no yield)\n");
     }
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
@@ -5338,7 +5364,7 @@ static void test_peek_yield(void) {
   }
   u32_backend.yield = 0;
   u32_backend.call = peek_forward;
-  printf("TRACE fx-hlplay: empty PeekMessage yields once (not with PM_NOYIELD) and polls the session service once\n");
+  printf("TRACE fx-hlaccel: empty PeekMessage never yields or sleeps; PM_NOYIELD preserves input-idle semantics\n");
 }
 /* What GDI draws on W lands where W's DCs draw: its XRGB8888 window
  * surface, or (fx-hlplay round 2) the RGB565 screen copy of a 16-bit lease
@@ -5901,6 +5927,7 @@ static void hl_menu_run(BOOL x555) {
 #include "redraw_order_test.inc"
 #include "gamemenus_test.inc"
 #include "glerror_test.inc"
+#include "resident_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9103,6 +9130,7 @@ static void run(void) {
   test_hl_presenter(800, 600, 16);
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
+  test_resident_overlapping_windows();
   test_glerror();
   test_startup_console_cost();
   test_quake3();

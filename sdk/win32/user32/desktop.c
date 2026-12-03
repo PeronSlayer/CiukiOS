@@ -458,6 +458,10 @@ BOOL u32_resize(struct u32_window *w) {
   struct u32_surface replacement = {.fd = -1};
   if (!u32_backend.surface(width, height, &replacement))
     return 0;
+  if (!u32_display_primary_release(w)) {
+    u32_backend.drop_surface(&replacement);
+    return 0;
+  } /* materialize before surface_carry reads */
   surface_carry(&w->surface, &replacement, class_paper(w)); /* fx-w32resize */
   uint8_t data[12];
   desk_put32(data, width);
@@ -470,7 +474,10 @@ BOOL u32_resize(struct u32_window *w) {
   u32_surface_shared(&replacement);
   /* fx-hlplay round 2: the DCs leave the screen copy before the surface
    * they return to is replaced (the wire above may have dropped USER). */
-  u32_display_primary_release(w);
+  if (!u32_display_primary_release(w)) {
+    u32_backend.drop_surface(&replacement);
+    return 0;
+  }
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;

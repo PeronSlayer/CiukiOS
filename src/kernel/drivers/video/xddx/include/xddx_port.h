@@ -80,6 +80,16 @@ int xddx_sync(struct xddx *);
  * Requires ACTIVE VT ownership and no CPU pixmap access. Returns the number
  * of ready native descriptors or negative errno; never sleeps or owns IRQs. */
 int xddx_dispatch(struct xddx *);
+/* Private display-owner admission. The owner holds the disjoint framebuffer
+ * leases for every additional row, excludes cursor/rings/3D allocations and
+ * validates holes between visible and offscreen bands before every primitive.
+ * 0 revokes the admission. No allocation, claim or hardware reset here. */
+int xddx_resident_rows(struct xddx *, unsigned rows);
+/* Upstream AdjustFrame, after sync; row 0 or a whole admitted visible page.
+ * The adapter checks its chip's byte alignment/address limit first. */
+int xddx_adjust_frame(struct xddx *, unsigned row);
+/* VGA-compatible DDX viewport retrace sequence with clock/poll bounds. */
+int xddx_wait_vblank(struct xddx *);
 /* Serialized by the single display/DRM owner. Handoff flushes 2D; handback
  * requires gpu_quiesce's bounded stop proof and the driver's original ring
  * refresh. Refusal retains ownership/backing; never call Mesa concurrently.

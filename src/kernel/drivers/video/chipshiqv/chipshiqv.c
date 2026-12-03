@@ -69,6 +69,8 @@
  * ct_cursor.c, revision 9187d76bd4f8d500fc3403b6d4a7bef55508bf2b.
  * Original notices below; CiukiOS resource/lifecycle glue is GPL-2.0-only. */
 #include "hiqv.h"
+#include "../resident_heap.h"
+static struct resident_heap resident;
 #include <ciuki/cpu.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
@@ -206,9 +208,43 @@ static int claim(enum res_type type,uint32_t begin,uint32_t bytes,int *handle,ge
     *generation=r->generation;
     return registry_activate(*handle,*generation);
 }
+static uint8_t read_cr(void *ctx,uint8_t index) { (void)ctx;return read_index(0x3d4,index); }
+static void write_cr(void *ctx,uint8_t index,uint8_t value)
+{
+    (void)ctx;if(port_claim<0)return;
+    uint32_t flags=irq_save();uint8_t old=inb(0x3d4);
+    outb(0x3d4,index);outb(0x3d5,value);outb(0x3d4,old);irq_restore(flags);
+}
+static uint8_t input_status(void *ctx) { (void)ctx;return inb(0x3da); }
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct hiqv_engine *s=ctx;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    s->resident_first=begin;s->resident_end=end;
+    if(first)*first=begin;
+    return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!resident_rows(ctx,first))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_release(void *ctx)
+{
+    if(!resident.initialized || resident.claim<0)return 0;
+    struct hiqv_engine *s=ctx;
+    int e=s->ops.sync(ctx);
+    if(!e && s->ops.panic_home)s->ops.panic_home(ctx);
+    if(!e)e=s->ops.wait_vblank(ctx);
+    if(e)return e;
+    s->resident_first=s->resident_end=0;
+    return resident_heap_release(&resident,s->cpu_safe);
+}
 static int adapter_stop(void *ctx)
 {
-    int e=engine_stop(ctx);
+    int e=resident_release(ctx);
+    if(!e)e=engine_stop(ctx);
     if (!e) e=release_resources();
     return e;
 }
@@ -238,7 +274,9 @@ static const struct accel_ops *hiqv_start(const struct fb_device *fb,struct vfs 
         }
         if (!scratch) release_one(&scratch_claim,scratch_gen);
     }
-    const struct hiqv_io io={0,hw_read_xr,hw_write_xr,hw_write_br,hw_palette,hw_now,hw_delay,hw_drain,hw_valid};
+    const struct hiqv_io io={.ctx=0,.read_xr=hw_read_xr,.write_xr=hw_write_xr,.write_br=hw_write_br,
+        .palette=hw_palette,.now_us=hw_now,.delay_us=hw_delay,.drain=hw_drain,.valid=hw_valid,
+        .read_cr=read_cr,.write_cr=write_cr,.input_status=input_status};
     if (hiqv_engine_open(&engine,&io,fb,scratch,offset)) goto refused;
     engine_stop=engine.ops.stop; engine.ops.stop=adapter_stop;
     if (fbdev_accel_probe(fb,activation_probe,&engine)) {
@@ -246,6 +284,11 @@ static const struct accel_ops *hiqv_start(const struct fb_device *fb,struct vfs 
         if (!engine.configured) release_resources();
         return 0;
     }
+    uint32_t limit=(read_index(0x3d0,0x1a)&1u)?0:bootinfo_get()->display.vram_bytes;
+    if(limit>HIQV_MMIO_OFFSET)limit=HIQV_MMIO_OFFSET;
+    resident_heap_init(&resident,fb,limit,65535,"chipshiqv-resident");
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;
+    engine.ops.resident_release=resident_release;
     decline_reason="none";
     return &engine.ops;
 refused:
@@ -335,6 +378,7 @@ static void hiqv_record(void)
  * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
 void chipshiqv_module_exit(void)
 {
+    resident_heap_destroy(&resident);
     if (registers || scratch || port_claim>=0 || reg_claim>=0 || scratch_claim>=0) return;
     if (register_window) vmm_release_mmio(register_window,PAGE_SIZE);
     if (scratch_window) vmm_release_mmio(scratch_window,HIQV_SCRATCH_BYTES);

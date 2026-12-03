@@ -8,6 +8,7 @@
 /* Origin: Haiku r1beta5 src/add-ons/kernel/drivers/graphics/ati/driver.cpp,
  * Rage 128 entries of the PCI table only. CiukiOS resource/lifecycle glue is
  * new. Full notices: docs/licenses/haiku-rage128-NOTICES.txt. */
+#include "../resident_heap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
@@ -167,11 +168,45 @@ static void release_access(void)
     release_claim(&register_claim,register_gen);
     engine.cursor=0;
 }
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct r128_engine *s=ctx;if(first)*first=0;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && r128_ddx_resident_rows(s,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct r128_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct r128_engine *s=ctx;
+    if(!resident_heap_live(&resident))return resident_heap_release(&resident,s->cpu_safe);
+    int e=s->ops.sync(s);
+    if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
+    if(!e)e=r128_ddx_resident_rows(s,0,0);
+    if(e)return e;
+    s->resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+
 static int stop_driver(void *ctx)
 {
     struct r128_engine *s=ctx;
     int e=r128_mesa_owner_stop?r128_mesa_owner_stop():0;
     if(e)return e;
+    e=resident_release(s);if(e)return e;
     e=engine_stop ? engine_stop(s) : -EIO;
     if (e) return e;
     if(!r128_ddx_leased())r128_ddx_close();
@@ -232,7 +267,10 @@ static int setup(void *ctx)
     (void)ctx;
     struct r128_io io={0,read_reg,write_reg,now_us,drain,access_valid};
     int e=r128_ddx_start(&engine,&xpci,&services,&active_fb,io);
-    if(engine.touched){engine_stop=engine.ops.stop;engine.ops.stop=stop_driver;}
+    if(engine.touched){
+        resident_heap_init(&resident,&active_fb,ddx_vram>R128_PORT_TAIL_BYTES?ddx_vram-R128_PORT_TAIL_BYTES:0,8192,"rage128-resident");
+        engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;engine.ops.resident_release=resident_release;engine.ops.write_rect=resident_write;
+        engine_stop=engine.ops.stop;engine.ops.stop=stop_driver;}
     return e;
 }
 static int vga_lease(int *claim,gen_t *generation,enum res_type type,uint32_t base,uint32_t bytes)
@@ -559,6 +597,7 @@ void rage128_module_exit(void)
 {
     if (!registers && !cursor_mapping && !vga_mapping && !linear && register_claim<0 && cursor_claim<0 &&
         vga_claim<0 && colour_claim<0 && mono_claim<0) {
+        resident_heap_destroy(&resident);
         if (register_window) vmm_release_mmio(register_window,R128_MMIO_BYTES);
         if (cursor_window) vmm_release_mmio(cursor_window,R128_PORT_TAIL_BYTES);
         if (vga_window) vmm_release_mmio(vga_window,65536);

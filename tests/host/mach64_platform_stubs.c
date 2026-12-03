@@ -7,6 +7,7 @@
 STUB(display_driver_owner) STUB(dri1_kernel_bind) STUB(dri1_kernel_claim) STUB(dri1_kernel_release)
 STUB(fbdev_render3d_enter) STUB(fbdev_render3d_interrupted) STUB(fbdev_render3d_leave) STUB(fbdev_render3d_park)
 STUB(fbdev_render3d_park_screen) STUB(fbdev_render3d_resume) STUB(fbdev_render3d_yield)
+STUB(fbdev_render3d_prepare) STUB(fbdev_render3d_prepared)
 STUB(mach64_mesa_bm_register) STUB(mach64_mesa_display) STUB(mach64_mesa_irq_create) STUB(mach64_mesa_irq_destroy)
 STUB(mach64_mesa_irq_init) STUB(mach64_mesa_irq_install) STUB(mach64_mesa_irq_uninstall) STUB(mach64_mesa_irq_wait_vblank)
 STUB(mach64_mesa_release) STUB(mach64_mesa_writable) STUB(pmm_alloc_contig) STUB(pmm_free) STUB(registry_activate)

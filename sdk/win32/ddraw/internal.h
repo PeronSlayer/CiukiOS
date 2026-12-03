@@ -93,6 +93,7 @@ struct dd_surface {
   struct dd_private *private_data;
   DDCOLOR color;
   DDGAMMA gamma;
+  DWORD resident_id, resident_token, resident_generation, resident_stale, resident_dc;
 };
 struct dd_device {
   struct dd_object base;
@@ -272,6 +273,16 @@ void dd_device_finalized(struct dd_device *);
 void dd_native_start(void);
 void dd_native_stop(void);
 void dd_native_frame_release(void); /* fx-hlplay round 2 */
+BOOL dd_resident_ensure(struct dd_surface *);
+struct ciuki_present2d;
+DDRESULT dd_native_surface(const struct dd_lease *, struct ciuki_present2d *);
+void dd_native_presented(const struct dd_lease *);
+DDRESULT dd_resident_read(struct dd_surface *);
+DDRESULT dd_resident_write(struct dd_surface *, const RECT *);
+DDRESULT dd_resident_show(struct dd_surface *, DWORD);
+DDRESULT dd_resident_blt(struct dd_surface *, const RECT *, struct dd_surface *, const RECT *, BOOL, DWORD);
+void dd_resident_forget(struct dd_surface *);
+void dd_resident_dc(struct dd_surface *, BOOL);
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
 DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */

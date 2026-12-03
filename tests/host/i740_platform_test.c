@@ -58,12 +58,17 @@ volatile uint64_t g_ticks;
 uint64_t g_tsc_per_ms;
 bool g_cpu_tsc;
 static struct i740_model model;
-static unsigned used, claims, releases, revokes, io_reads, io_writes, maps;
+static unsigned used, claims, releases, revokes, io_reads, io_writes, maps, framebuffer_drains;
 static int claim_cut, map_cut, activate_cut, release_cut;
 static bool wc, alias_refused;
 static unsigned checks;
 unsigned windows_returned;
 #define CHECK(x) do {checks++;if(!(x)){fprintf(stderr,"platform line %d: %s\n",__LINE__,#x);abort();}}while(0)
+void framebuffer_write_drain(void)
+{
+    CHECK(!model.hang && !model.dead && !model.fifo_count);
+    framebuffer_drains++;
+}
 const struct resource *registry_get(unsigned i) {return i<used?&resources[i]:NULL;}
 uint32_t pci_bar_bytes(const struct pci_func *p, unsigned bar)
 {(void)p;return bar==0?0x1000000:bar==1?I740_REGISTER_BYTES:0;}
@@ -155,7 +160,7 @@ static struct fb_device frame(void)
 static void setup(void)
 {
     model_init(&model,16);memset(resources,0,sizeof(resources));memset(&g_boot,0,sizeof(g_boot));
-    used=1;claims=releases=revokes=io_reads=io_writes=maps=0;
+    used=1;claims=releases=revokes=io_reads=io_writes=maps=framebuffer_drains=0;
     claim_cut=map_cut=activate_cut=release_cut=-1;alias_refused=wc=false;g_ticks=0;
     resources[0]=(struct resource){.type=RES_MMIO,.start=I740_FB,.end=I740_FB+0x100000,.owner="fbdev",.state=RS_ACTIVE,.generation=1};
     g_boot.kernel_start=0x100000;g_boot.kernel_end=0x800000;
@@ -294,6 +299,21 @@ static int owner_healthy(void)
     CHECK(!memcmp(saved,model.frame,sizeof(saved)));CHECK(!d->attempt_end(&volume_vfs) && !marker_size && commits==2);
     i740_module_release();CHECK(!windows_returned); /* still bound/active */
     CHECK(!ops->fill_rect(ops->ctx,&(struct fb_rect){40,40,8,8},0x1234));CHECK(model_pixel(&model,43,43)==0x1234);
+    uint32_t first=0,end=ops->offscreen(ops->ctx,&first);CHECK(first>=live_frame.height && end>first+2);
+    const uint16_t upload[4]={0x1256,0x3478,0x569a,0x78bc};
+    struct fb_rect destination={2,(int32_t)first,2,2};
+    uint32_t guard=model_pixel(&model,1,first);
+    CHECK(!ops->write_rect(ops->ctx,&destination,&destination,upload,4));
+    CHECK(framebuffer_drains==1 && model_pixel(&model,2,first)==0x1256 && model_pixel(&model,3,first+1)==0x78bc);
+    CHECK(model_pixel(&model,1,first)==guard);
+    CHECK(ops->write_rect(ops->ctx,&destination,&destination,upload,3)<0 && framebuffer_drains==1);
+    CHECK(!ops->flip(ops->ctx,first,false));model.no_retrace=true;
+    unsigned releases_before=releases;
+    for(unsigned retry=0;retry<2;retry++) {
+        CHECK(ops->resident_release(ops->ctx)==-ETIMEDOUT && releases==releases_before);
+        CHECK(ops->capabilities(ops->ctx)&1u);
+    }
+    model.no_retrace=false;
     CHECK(!ops->stop(ops->ctx) && !d->fallback());
     const struct display_mode_provider *m=d->modes;
     CHECK(m && m->supported(&live_frame,0x111));CHECK(!m->supported(&live_frame,0x133));

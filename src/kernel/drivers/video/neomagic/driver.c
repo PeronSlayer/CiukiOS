@@ -9,6 +9,8 @@
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "neo.h"
+#include "../resident_heap.h"
+static struct resident_heap resident;
 
 static struct neo_engine engine;
 static volatile uint8_t *registers;
@@ -111,7 +113,7 @@ static bool transport(const struct pci_func *p,const struct fb_device *d)
     uint32_t base=p->bar[1]&~15u;
     if (registers) return mapped_base==base && mapped_fb==d->phys &&
         registry_valid(reg_claim,reg_generation) && registry_valid(port_claim,port_generation);
-    port_claim=claim(RES_PORT,0x3ce,2,"neomagic-cursor-disable",&port_generation);
+    port_claim=claim(RES_PORT,0x3c0,0x20,"neomagic-video-ports",&port_generation);
     if (port_claim<0) return false;
     reg_claim=claim(RES_MMIO,base,NEO_MMIO_BYTES,"neomagic",&reg_generation);
     if (reg_claim<0) return false;
@@ -165,10 +167,52 @@ static int release_stopped(int *h,gen_t generation)
     if (!e) *h=-1;
     return e;
 }
+static uint8_t indexed(void *ctx,bool gfx,uint8_t index)
+{
+    (void)ctx; if(port_claim<0)return 255;
+    uint16_t port=gfx?0x3ce:0x3d4;
+    uint32_t flags=irq_save();uint8_t old=inb(port);
+    outb(port,index);uint8_t value=inb(port+1);outb(port,old);irq_restore(flags);
+    return value;
+}
+static void indexed_write(void *ctx,bool gfx,uint8_t index,uint8_t value)
+{
+    (void)ctx;if(port_claim<0)return;
+    uint16_t port=gfx?0x3ce:0x3d4;
+    uint32_t flags=irq_save();uint8_t old=inb(port);
+    outb(port,index);outb(port+1,value);outb(port,old);irq_restore(flags);
+}
+static uint8_t input_status(void *ctx) { (void)ctx;return inb(0x3da); }
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct neo_engine *s=ctx;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    s->resident_first=begin;s->resident_end=end;
+    if(first)*first=begin;
+    return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!resident_rows(ctx,first))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_release(void *ctx)
+{
+    if(!resident.initialized || resident.claim<0)return 0;
+    struct neo_engine *s=ctx;
+    int e=s->ops.sync(ctx);
+    if(!e && s->ops.panic_home)s->ops.panic_home(ctx);
+    if(!e)e=s->ops.wait_vblank(ctx);
+    if(e)return e;
+    s->resident_first=s->resident_end=0;
+    return resident_heap_release(&resident,s->cpu_safe);
+}
 static int runtime_stop(void *ctx)
 {
     if (!engine.io.read) return engine.cpu_safe ? 0 : -EIO;
-    int e=neo_stop(ctx);
+    int e=resident_release(ctx);
+    if(!e)e=neo_stop(ctx);
     if (e) return e; /* unsafe writer retains every lease/mapping */
     if ((e=release_stopped(&cursor_claim,cursor_generation)) ||
         (e=release_stopped(&reg_claim,reg_generation)) ||
@@ -186,11 +230,18 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     if (!p || !transport(p,d)) { blocked=true; reason="resource_unavailable"; return NULL; }
     uint8_t *cursor=cursor_mapping && cursor_offset>=d->size &&
         registry_valid(cursor_claim,cursor_generation) ? cursor_mapping : NULL;
-    const struct neo_io io={NULL,read_register,write_register,now_us,drain,hide_cursor};
+    const struct neo_io io={.ctx=NULL,.read=read_register,.write=write_register,.now=now_us,
+        .drain=drain,.hide=hide_cursor,.indexed=indexed,.indexed_write=indexed_write,.input_status=input_status};
     if (neo_setup(&engine,&io,d,cursor,cursor_offset)) { blocked=true; reason="setup_refused"; return NULL; }
     engine.ops.stop=runtime_stop;
     int e=fbdev_accel_probe(d,neo_dm9,&engine);
     if (e) { blocked=true; reason="dm9_failed"; return NULL; }
+    uint32_t limit=neo_vram(p->device);
+    if(limit>bootinfo_get()->display.vram_bytes)limit=bootinfo_get()->display.vram_bytes;
+    if(cursor_claim>=0 && cursor_offset<limit)limit=cursor_offset;
+    resident_heap_init(&resident,d,limit,65535,"neomagic-resident");
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;
+    engine.ops.resident_release=resident_release;
     reason="none";
     return &engine.ops;
 }
@@ -316,6 +367,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
  * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
 void neomagic_module_exit(void)
 {
+    resident_heap_destroy(&resident);
     if (registers || cursor_mapping || reg_claim>=0 || port_claim>=0 || cursor_claim>=0) return;
     if (register_window) vmm_release_mmio(register_window,NEO_MMIO_BYTES);
     if (cursor_window) vmm_release_mmio(cursor_window,PAGE_SIZE);
