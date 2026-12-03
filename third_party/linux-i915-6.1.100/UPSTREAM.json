@@ -615,5 +615,13 @@
   },
   "intelops_round3_continuation": "fx-intelops Round 3 continuation: the family overlay delegates vm_mmap and serialized VMA lookup/lock to the shared file mapping service; unchanged GEM_MMAP handler, WB/WC/no-PAT and lifetime models. Production native DDX VM/file composition remains incomplete. No new upstream hunk.",
   "intelops_round3_native_ddx": "No upstream hunk. intel_i915_ddx_services borrows the persistent owner/device through the shared native file transport and complete caller VM callbacks. Binding identity, console/master exclusion, publication error propagation and shutdown retention host-tested. Actual kernel lazy VM adapter, full UXA and operational DDX admission remain incomplete.",
-  "intelops_round3_dmi": "No upstream i915 source bytes change: ciuki_i915_display.h consumes exact shared Linux 6.1.100 DMI declarations and the layer decodes real SMBIOS firmware, replacing the former always-no-match personality. Original i915 quirk tables/callbacks are unchanged. The actual intel_lvds.c AOpen no-LVDS quirk and nonmatching panel are host-tested on 915GM, including suspend/resume and repeated binding. Complete OpRegion VBT/mailboxes and operational UXA/DDX admission remain incomplete. See PATCHES.md and docs/design/intel-ddx-port.md."
+  "intelops_round3_dmi": "No upstream i915 source bytes change: ciuki_i915_display.h consumes exact shared Linux 6.1.100 DMI declarations and the layer decodes real SMBIOS firmware, replacing the former always-no-match personality. Original i915 quirk tables/callbacks are unchanged. The actual intel_lvds.c AOpen no-LVDS quirk and nonmatching panel are host-tested on 915GM, including suspend/resume and repeated binding. Complete OpRegion VBT/mailboxes and operational UXA/DDX admission remain incomplete. See PATCHES.md and docs/design/intel-ddx-port.md.",
+  "intelops_round3_kernel_vm": {
+    "upstream_changes": "None; original files and hashes unchanged.",
+    "platform": "Shared native_vm_kernel.c/.h outside the Linux library; lazy supervisor aliases, original map_pages fault service, synchronous PTE revocation, checked release and task/IRQ-scoped native callback on an existing device. Existing DRM quarantine/unwind retains backing after a failed data fault.",
+    "owner": "intel_i915_ddx_services(services, NULL) selects the real kernel mapper; intel_i915_ddx_call supplies the guarded display/DRM callback.",
+    "evidence": "Ten-chip original i915 CPU/GTT VM model; production VMM page-table fixture; persistent owner default mapper/master/lastclose fixture; i386 fault return remains target/board execution evidence.",
+    "remaining": "Full freestanding original libdrm-intel, DRI1, selected UXA/DRI2/overlay composition, OpRegion mailboxes and operational admission.",
+    "record": "PATCHES.md; docs/design/intel-ddx-port.md"
+  }
 }

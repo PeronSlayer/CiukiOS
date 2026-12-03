@@ -150,6 +150,24 @@ void ldrm_hang(const char *file, int line)
     unwind(-ETIMEDOUT);
 }
 
+int linuxdrm_execution_active(const struct linuxdrm_device *dev)
+{
+    return dev && ldrm.frame && !ldrm.in_irq &&
+        (ldrm.frame->device ? ldrm.frame->device : ldrm.bound) == dev;
+}
+void linuxdrm_execution_fault(struct linuxdrm_device *dev, int error)
+{
+    /* Only the native platform's validated alias-fault fixup calls this.
+     * An inner ioctl keeps its own unwind frame; abandoning the outer
+     * callback here would skip its lock and operation-end bookkeeping. */
+    /* The platform checked execution_active before redirecting the trap;
+     * its service reservation keeps that exact task/frame alive. */
+    (void)dev;
+    if (error >= 0) error = -EFAULT;
+    quarantine(error, "native BO mapping", 0, "CPU data fault");
+    unwind(error);
+}
+
 int ldrm_warn(const char *file, int line, const char *what)
 {
     const char *base = file;

@@ -72,6 +72,7 @@
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
 #include "../linuxdrm/native_ddx.h"
+#include "../linuxdrm/native_vm_kernel.h"
 #include "../xddx/include/xddx_services.h"
 const struct render3d_backend *render3d_intel_i915_backend(void);
 

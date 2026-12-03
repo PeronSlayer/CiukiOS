@@ -3996,3 +3996,30 @@ Pinned source/provenance, the decoder bounds corrections, the managed minor
 OOM cleanup patch and host evidence are in the shared Linux PATCHES/UPSTREAM
 records and [Intel DDX contract](intel-ddx-port.md). Operational Intel DRI1,
 kernel BO VM, UXA/OpRegion and final DDX admission remain separate work.
+
+## fx-intelops native kernel VM continuation
+
+The shared native mapper now has real kernel CPU aliases in
+`linuxdrm/native_vm_kernel.c`, outside the Linux library. The VMM reserves
+empty supervisor ranges in its existing vmap arena, checks RAM direct-map
+cache/permissions or aperture alias types at insertion, and synchronously
+invalidates global translations on revocation. No physical page or GPU
+object lifetime moves into this adapter. The RAM check follows the existing
+vmap direct-map contract without scanning every kernel PTE for each RAM
+fault; aperture views share ioremap's existing effective-type selection.
+
+The explicit native execution scope holds the display service reservation.
+Task/IRQ ownership and data-fault checks precede the module's actual VMA
+fault. Success resumes that access; failure revokes the owner's CPU aliases
+and redirects IRET to the existing DRM frame's quarantine/unwind. An inner
+ioctl retains its own frame and bookkeeping. Unrelated kernel exceptions
+and user/instruction faults have no new recovery authority. No panic path,
+syscall or SDK record is introduced. The kernel trap hook runs before trap
+accounting and checks IRQ nesting, including spurious PIC interrupts.
+
+References: [GEM VMA lifetime and revocation](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+[kernel exception fixups](https://docs.kernel.org/6.1/x86/exception-tables.html),
+the retained Linux 6.1.100 `gem/i915_gem_mman.c` and the existing VMM's
+Intel-SDM-based INVLPG/cache rules. Whole-unit upstream sources and their
+hashes are unchanged. The Intel continuation records host evidence and
+the still-open full libdrm-intel/DRI1/UXA/OpRegion/admission composition.

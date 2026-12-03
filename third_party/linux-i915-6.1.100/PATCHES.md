@@ -560,3 +560,13 @@ changed. Shared decoder adaptations and the DRM minor OOM cleanup patch
 are enumerated in `third_party/linux-drm-6.1.100/PATCHES.md`.
 The original OpRegion VBT and mailbox services remain implementation work;
 this shared metadata service alone does not admit operational UXA/DDX.
+
+## fx-intelops native kernel mapping continuation
+
+No upstream file, patch hunk or unit list changes. The persistent owner's
+`intel_i915_ddx_services(services, NULL)` selects the shared native kernel
+CPU/GTT mapper on its existing device. `intel_i915_ddx_call` supplies the
+guarded callback and display reservation. The original GEM/file VMA fault,
+fence, reset, mode-setting and firmware sequences are unchanged. Default
+installation/master/lastclose and ten-chip VM/fault fixtures are host
+evidence; they do not supply full UXA/DRI1 or OpRegion admission.

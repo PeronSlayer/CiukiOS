@@ -14,6 +14,7 @@ struct linuxdrm_native {
     struct linuxdrm_native_file *files;
     const char *driver, *busid;
     uint32_t pid, generation;
+    uint32_t executions; /* guarded native callbacks retaining this owner */
     void *ctx;
     /* Called under the owner's existing display/DRM reservation. It checks
      * the same device/generation/leases and excludes firmware and CPU-front
@@ -27,7 +28,8 @@ struct linuxdrm_native {
     struct linuxdrm_file_mapper mapper;
 };
 /* Copy a complete owner record to initially zeroed storage. Reconfiguration
- * and destruction refuse outstanding files, including failed unmap/close. */
+ * and destruction refuse outstanding files/callbacks, including failed
+ * unmap/close. */
 CKM_EXPORT int linuxdrm_native_init(struct linuxdrm_native *, const struct linuxdrm_native *owner);
 CKM_EXPORT int linuxdrm_native_fini(struct linuxdrm_native *);
 extern const struct xddx_drm_ops linuxdrm_native_ddx_ops;

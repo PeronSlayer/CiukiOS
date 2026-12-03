@@ -401,7 +401,7 @@ static int kms_shutdown_locked(void *arg)
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
-    if (platform.ddx.files) return -EBUSY;
+    if (platform.ddx.files || platform.ddx.executions) return -EBUSY;
     platform.stopping=true;
     int e=i915_port_destroy(platform.port);
     platform.stopping=false;
@@ -433,7 +433,7 @@ static int ddx_result(void *ctx,int error) { (void)ctx; return kms_result(error)
 static int ddx_setup_locked(void *arg)
 {
     struct ddx_setup *q=arg;
-    if (!q->services || !q->mapper) return -EINVAL;
+    if (!q->services) return -EINVAL;
     if (q->services->drm || q->services->drm_ctx || platform.ddx.device) return -EBUSY;
     if (!platform.persistent || platform.stopping || platform.firmware || !platform.port || !valid(NULL)) return -ENODEV;
     const struct linuxdrm_platform *kernel=linuxdrm_kernel_platform();
@@ -447,10 +447,16 @@ static int ddx_setup_locked(void *arg)
     platform.ddx_busid[15]=hex[platform.pci->fn&7];
     /* This is the binding generation, not a CRTC/scanout generation: a
      * mode commit or DropMaster must not invalidate the borrowed file. */
+    struct linuxdrm_file_mapper mapper={0};
+    if (q->mapper) mapper=*q->mapper;
+    else {
+        int e=linuxdrm_native_kernel_mapper(&platform.ddx,&mapper);
+        if (e) return e;
+    }
     struct linuxdrm_native owner={.device=i915_port_device(platform.port),.driver="i915",
         .busid=platform.ddx_busid,.generation=platform.generation,.ctx=kernel->ctx,
-        .access=ddx_access,.result=ddx_result,.alloc=kernel->alloc,.free=kernel->free,.mapper=*q->mapper};
-    if (!q->mapper->map || !q->mapper->revoke || !q->mapper->release) return -EINVAL;
+        .access=ddx_access,.result=ddx_result,.alloc=kernel->alloc,.free=kernel->free,.mapper=mapper};
+    if (!mapper.map || !mapper.revoke || !mapper.release) return -EINVAL;
     platform.ddx_generation=owner.generation;
     int e=linuxdrm_native_init(&platform.ddx,&owner);
     if (e) { platform.ddx_generation=0; return e; }
@@ -461,4 +467,8 @@ int intel_i915_ddx_services(struct xddx_services *services,const struct linuxdrm
 {
     struct ddx_setup q={services,mapper};
     return w32_render3d_try_locked(ddx_setup_locked,&q);
+}
+int intel_i915_ddx_call(int (*fn)(void *),void *arg)
+{
+    return linuxdrm_native_kernel_call(&platform.ddx,fn,arg);
 }

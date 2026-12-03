@@ -392,3 +392,20 @@ patch `0002-drm-minor-failed-device.patch` saves the errno and clears
 `minor->kdev` before returning, so cleanup releases only real devices.
 The original file remains pristine; `build.py` applies the single hunk.
 Every allocation ordinal in a real bind is covered with retry/accounting.
+
+## fx-intelops native supervisor BO VM
+
+No upstream source byte, compilation view, source list or hash changes.
+`native_vm_kernel.c/.h` is shared platform glue outside this Linux library:
+lazy VMM alias reservation, the existing map_pages CPU/GTT fault service,
+synchronous revocation, checked CPU-only release and a guarded native
+callback on the retained device. The library's new linuxdrm_execute entry
+uses the existing ldrm_frame; native fault containment uses its existing
+quarantine/unwind and preserves the innermost ioctl's bookkeeping.
+An error removes every native PTE of that owner while retaining GEM/file
+references. Task/IRQ scope checks prevent borrowing a caller's authority.
+Active callbacks retain their native owner through the completion hook,
+so checked fini refuses even when no file has been opened yet.
+The VMM shares its existing vmap arena and ioremap memory-type selection;
+no driver register, firmware mailbox or command algorithm is added here.
+See docs/design/intel-ddx-port.md for primary sources and host boundaries.

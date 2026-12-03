@@ -12,6 +12,22 @@
 #include <ciuki/hangdiag.h>
 #include "../../src/kernel/drivers/video/xddx/include/xddx_services.h"
 #include "../../src/kernel/drivers/video/linuxdrm/native_ddx.h"
+#include "../../src/kernel/drivers/video/linuxdrm/native_vm_kernel.h"
+#include <ciuki/mm.h>
+#include <ciuki/task.h>
+static struct task native_caller;
+struct task *g_current=&native_caller;
+static uint32_t native_cpu_flags=0x200;
+uint32_t ldn_test_irq_save(void) { uint32_t f=native_cpu_flags;native_cpu_flags=0;return f; }
+void ldn_test_irq_restore(uint32_t f) { native_cpu_flags=f; }
+uint32_t ldn_test_cr2(void) { CHECK(false);return 0; }
+/* This fixture tests production owner/scope installation without touching
+ * a BO. i915_native_vm_test exercises the real fault mapper separately. */
+int vmm_alias_reserve(struct vmm_alias *v,uint32_t pages) { (void)v;(void)pages;CHECK(false);return -ENODEV; }
+int vmm_alias_insert(struct vmm_alias *v,uint32_t i,uint32_t p,int c,bool r,bool w)
+{ (void)v;(void)i;(void)p;(void)c;(void)r;(void)w;CHECK(false);return -ENODEV; }
+void vmm_alias_revoke(struct vmm_alias *v,uint32_t i,uint32_t n) { (void)v;(void)i;(void)n;CHECK(false); }
+int vmm_alias_release(struct vmm_alias *v) { (void)v;CHECK(false);return -ENODEV; }
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 static struct intel_engine owner_engine;
@@ -28,6 +44,16 @@ static uint32_t installed_frame;
 static unsigned client_revokes;
 static bool attempt_history, attempt_storage;
 static struct i915_port *bound_port;
+static int native_scope_lifecycle(void *arg)
+{
+    struct xddx_services *services=arg;
+    CHECK(guard && !can_draw);
+    CHECK(intel_i915_shutdown()==-EBUSY); /* callback alone retains the owner */
+    void *file=NULL;
+    CHECK(!services->drm->open(services->drm_ctx,"i915",NULL,&file) && file);
+    CHECK(!services->drm->close(services->drm_ctx,file));
+    return 0;
+}
 static unsigned gpu_faults;
 int __real_i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
 int __wrap_i915_port_create(const struct i915_port_io *io, const struct i915_port_config *cfg, struct i915_port **out)
@@ -194,9 +220,28 @@ int main(int argc,char **argv)
     CHECK(provider && lent && can_draw && markers==11 && !takebacks && publishes && changes_seen);
     CHECK(!intel_i915_probe(owner_fb.generation) && linuxdrm_bound() && !takebacks);
     struct linuxdrm_device *dev=linuxdrm_bound();CHECK(dev);
+    if (!strncmp(scenario,"native-kernel",13)) {
+        struct xddx_services services={0};
+        CHECK(!intel_i915_ddx_services(&services,NULL) && services.drm && services.drm_ctx);
+        CHECK(intel_i915_ddx_call(NULL,NULL)==-EINVAL);
+        if (!strcmp(scenario,"native-kernel-publish-failure")) {
+            bind_publish_failure=fail_publish=true;
+            CHECK(intel_i915_ddx_call(native_scope_lifecycle,&services)==-ENOSPC);
+            CHECK(publication_failures && !can_draw && linuxdrm_bound()==dev);
+            puts("PASS persistent i915 native scope: exact publication errno survives containment, callback released, display backing retained");
+            return 0;
+        }
+        CHECK(!intel_i915_ddx_call(native_scope_lifecycle,&services) && can_draw && !guard);
+        CHECK(!intel_i915_shutdown() && !provider && !lent && !linuxdrm_bound());
+        CHECK(intel_i915_ddx_call(native_scope_lifecycle,&services)==-ENODEV);
+        model_memory_free();
+        puts("PASS persistent i915 owner: default native kernel mapper and guarded callback, master/lastclose console publication, checked shutdown");
+        return 0;
+    }
     if (!strncmp(scenario,"native-ddx",10)) {
         struct xddx_services services={0}, before={0};
-        CHECK(intel_i915_ddx_services(&services,NULL)==-EINVAL && !memcmp(&services,&before,sizeof(services)));
+        const struct linuxdrm_file_mapper incomplete={0};
+        CHECK(intel_i915_ddx_services(&services,&incomplete)==-EINVAL && !memcmp(&services,&before,sizeof(services)));
         CHECK(!intel_i915_ddx_services(&services,&NATIVE_MAPPER));
         CHECK(services.drm && services.drm_ctx);
         CHECK(intel_i915_ddx_services(&services,&NATIVE_MAPPER)==-EBUSY);

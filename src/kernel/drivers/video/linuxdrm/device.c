@@ -585,6 +585,20 @@ int linuxdrm_call(int (*fn)(void *), void *arg)
     return ret;
 }
 
+int linuxdrm_execute(struct linuxdrm_device *dev, int (*fn)(void *), void *arg)
+{
+    struct ldrm_frame f;
+    if (!dev || !fn) return -EINVAL;
+    if (dev->held) return -EBUSY;
+    if (dev->owner_lost) return -EIO;
+    int ret = ldrm_enter(&f, dev);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ret = fn(arg);
+    ldrm_leave(&f);
+    return ret;
+}
+
 int linuxdrm_call_user(int (*fn)(void *), void *arg, const struct linuxdrm_user *user)
 {
     struct ldrm_frame f;

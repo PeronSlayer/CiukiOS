@@ -167,6 +167,7 @@ def run(cmd, **kw):
 IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
                    'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
                    'drivers/video/linuxdrm/native_ddx.c',
+                   'drivers/video/linuxdrm/native_vm_kernel.c',
                    'core/pmm.c', 'core/output.c', 'core/task.c', 'core/display.c', 'vm/biosvm.c',
                    'drivers/video/attempt.c', 'core/render3d_transport.c', 'core/hangdiag.c')
 

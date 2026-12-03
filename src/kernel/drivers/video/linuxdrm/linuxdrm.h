@@ -506,6 +506,13 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32
  * bind (a library unit's module_init) and for host tests. Returns fn's
  * result, or -EIO/-ETIMEDOUT when it was unwound (BUG, hung wait). */
 int linuxdrm_call(int (*fn)(void *), void *arg);
+/* A native display callback on a retained device. The platform serializes
+ * it with the DRM service and owns the CPU exception/fault execution scope.
+ * A failed native BO data fault may unwind the current frame with backing
+ * quarantined, exactly like an upstream BUG or failed wait. */
+int linuxdrm_execute(struct linuxdrm_device *, int (*fn)(void *), void *arg);
+int linuxdrm_execution_active(const struct linuxdrm_device *);
+void linuxdrm_execution_fault(struct linuxdrm_device *, int error) __attribute__((noreturn));
 /* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
  * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
  * whose requests are the ioctl functions called in the kernel with that

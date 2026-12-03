@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
+#include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/task.h>
@@ -674,6 +675,119 @@ void vmm_vunmap(void *mapping, uint32_t count)
     irq_restore(flags);
 }
 
+/* Lazy aliases share the existing vmap arena. Membership is checked before
+ * dereferencing a caller record; only this list may release its reservations.
+ * The display service serializes a fault with every backing/cache change. */
+static struct vmm_alias *driver_aliases;
+/* Same memory-type selection as ioremap: keep any existing alias's type,
+ * with the framebuffer MTRR's WC view preferred and UC as the safe fallback.
+ * Thread context: the established alias walk may yield. */
+static bool io_alias_cache(uint32_t phys, uint32_t bytes, int mode, uint32_t *cache)
+{
+    uint32_t candidates[3], n = 0;
+    if (mode == VMM_CACHE_WC) {
+        if (mtrr_framebuffer_covers(phys, bytes)) candidates[n++] = 0;
+        candidates[n++] = vmm_cache_pte(VMM_CACHE_WC);
+    }
+    candidates[n++] = PTE_PCD | PTE_PWT;
+    for (uint32_t c = 0; c < n; c++)
+        if (vmm_cache_alias_ok(phys, bytes, candidates[c])) { *cache = candidates[c]; return true; }
+    return false;
+}
+static bool alias_live(const struct vmm_alias *view)
+{
+    for (const struct vmm_alias *a = driver_aliases; a; a = a->next)
+        if (a == view) return true;
+    return false;
+}
+int vmm_alias_reserve(struct vmm_alias *view, uint32_t pages)
+{
+    if (!view || !pages || pages >= VMAP_PAGES) return -EINVAL;
+    uint32_t flags = irq_save();
+    if (alias_live(view) || view->address || view->pages || view->next) {
+        irq_restore(flags); return -EBUSY;
+    }
+    uint32_t first = VMAP_PAGES, run = 0, need = pages + 1;
+    for (uint32_t p = 0; p < VMAP_PAGES; p++) {
+        if (vmap_used[p >> 5] & (1u << (p & 31))) { run = 0; continue; }
+        if (++run == need) { first = p + 1 - need; break; }
+    }
+    if (first == VMAP_PAGES) { irq_restore(flags); return -ENOMEM; }
+    uint32_t va = VMAP_REGION + first * PAGE_SIZE;
+    /* No new panic path, including an uninitialized/large-page directory. */
+    for (uint32_t p = 0; p < need; p++) {
+        uint32_t *pte = kpte_ptr(va + p * PAGE_SIZE);
+        if (!pte || (*pte & PTE_P)) { irq_restore(flags); return -EFAULT; }
+    }
+    for (uint32_t p = first; p < first + need; p++) vmap_used[p >> 5] |= 1u << (p & 31);
+    *view = (struct vmm_alias){ .next = driver_aliases, .address = va, .pages = pages };
+    driver_aliases = view;
+    cache_stats.vmap_pages += pages;
+    irq_restore(flags);
+    return 0;
+}
+int vmm_alias_insert(struct vmm_alias *view, uint32_t index, uint32_t frame,
+                     int caching, bool ram, bool writable)
+{
+    if ((frame & (PAGE_SIZE - 1)) || caching < VMM_CACHE_WB || caching > VMM_CACHE_UC) return -EINVAL;
+    uint32_t flags = irq_save();
+    if (!alias_live(view) || index >= view->pages) { irq_restore(flags); return -EINVAL; }
+    uint32_t cache = vmm_cache_pte(caching);
+    if (ram) {
+        uint32_t pte = frame < DIRECT_LIMIT ? vmm_kernel_pte(KERNEL_VBASE + frame) : 0;
+        if (!(pte & PTE_P) || (pte & ~0xFFFu) != frame ||
+            (pte & (PTE_PCD | PTE_PWT)) != cache || (writable && !(pte & PTE_W))) {
+            irq_restore(flags); return -EACCES;
+        }
+    } else if (caching == VMM_CACHE_WB ||
+               (frame < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + frame) & PTE_P))) {
+        irq_restore(flags); return -EACCES;
+    }
+    if (!ram) {
+        /* Do not scan page tables with interrupts disabled. The caller's
+         * service reservation keeps this alias and backing live meanwhile. */
+        irq_restore(flags);
+        if (!io_alias_cache(frame, PAGE_SIZE, caching, &cache)) return -EACCES;
+        flags = irq_save();
+        if (!alias_live(view) || index >= view->pages) { irq_restore(flags); return -EINVAL; }
+    }
+    uint32_t va = view->address + index * PAGE_SIZE, *pte = kpte_ptr(va);
+    if (!pte) { irq_restore(flags); return -EFAULT; }
+    uint32_t value = frame | cache | PTE_P | kglobal | (writable ? PTE_W : 0);
+    if (*pte & PTE_P) {
+        /* Accessed/dirty bits do not make an otherwise identical leaf stale. */
+        if ((*pte & ~(PTE_A | PTE_D)) != value) { irq_restore(flags); return -EBUSY; }
+    } else *pte = value;
+    irq_restore(flags);
+    return 0;
+}
+void vmm_alias_revoke(struct vmm_alias *view, uint32_t first, uint32_t pages)
+{
+    uint32_t flags = irq_save();
+    if (alias_live(view) && first < view->pages && pages <= view->pages - first) {
+        for (uint32_t p = first; p < first + pages; p++) {
+            uint32_t va = view->address + p * PAGE_SIZE, *pte = kpte_ptr(va);
+            if (pte) { *pte = 0; invlpg(va); }
+        }
+    }
+    irq_restore(flags);
+}
+int vmm_alias_release(struct vmm_alias *view)
+{
+    uint32_t flags = irq_save();
+    struct vmm_alias **link = &driver_aliases;
+    while (*link && *link != view) link = &(*link)->next;
+    if (!*link) { irq_restore(flags); return -EINVAL; }
+    vmm_alias_revoke(view, 0, view->pages);
+    uint32_t first = (view->address - VMAP_REGION) / PAGE_SIZE;
+    for (uint32_t p = first; p < first + view->pages + 1; p++) vmap_used[p >> 5] &= ~(1u << (p & 31));
+    cache_stats.vmap_pages -= view->pages;
+    *link = view->next;
+    memset(view, 0, sizeof(*view));
+    irq_restore(flags);
+    return 0;
+}
+
 /* fx-r300 round 8 (lead decision D24): a freeable kernel mapping of device
  * memory, as Linux ioremap_wc/ioremap_uc and iounmap (arch/x86/mm/ioremap.c
  * __ioremap_caller: get_vm_area_caller in the vmalloc space, then
@@ -714,16 +828,8 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
         if (f < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + f) & PTE_P)) { cache_stats.ioremap_refused++; return 0; }
     }
     bool covered = mode == VMM_CACHE_WC && mtrr_framebuffer_covers(base, span);
-    uint32_t candidates[3], n = 0, pte = 0;
-    if (mode == VMM_CACHE_WC) {
-        if (covered) candidates[n++] = 0;
-        candidates[n++] = vmm_cache_pte(VMM_CACHE_WC);
-    }
-    candidates[n++] = PTE_PCD | PTE_PWT;
-    bool found = false;
-    for (uint32_t c = 0; c < n && !found; c++)
-        if (vmm_cache_alias_ok(base, span, candidates[c])) { pte = candidates[c]; found = true; }
-    if (!found) { cache_stats.ioremap_refused++; return 0; }
+    uint32_t pte = 0;
+    if (!io_alias_cache(base, span, mode, &pte)) { cache_stats.ioremap_refused++; return 0; }
     uint32_t flags = irq_save(), first = VMAP_PAGES, run = 0, need = count + 1;   /* + the guard page */
     for (uint32_t p = 0; p < VMAP_PAGES; p++) {
         if (vmap_used[p >> 5] & (1u << (p & 31))) { run = 0; continue; }

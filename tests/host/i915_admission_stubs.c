@@ -6,6 +6,15 @@
 #include <ciuki/fbdev.h>
 #include "../../src/kernel/drivers/video/render3d.h"
 #include "../../src/kernel/drivers/video/linuxdrm/linuxdrm.h"
+#include "../../src/kernel/drivers/video/linuxdrm/native_vm_kernel.h"
+/* Render-only fixtures provide no supervisor VM. The native VM and owner
+ * fixtures link the real implementation, overriding these weak refusals. */
+int linuxdrm_native_kernel_mapper(struct linuxdrm_native *n, struct linuxdrm_file_mapper *out) __attribute__((weak));
+int linuxdrm_native_kernel_mapper(struct linuxdrm_native *n, struct linuxdrm_file_mapper *out)
+{ (void)n; (void)out; return -ENODEV; }
+int linuxdrm_native_kernel_call(struct linuxdrm_native *n, int (*fn)(void *), void *arg) __attribute__((weak));
+int linuxdrm_native_kernel_call(struct linuxdrm_native *n, int (*fn)(void *), void *arg)
+{ (void)n; (void)fn; (void)arg; return -ENODEV; }
 /* Most render-only fixtures lend no native DDX VM platform. The dedicated
  * production-owner fixture supplies the complete model platform. */
 const struct linuxdrm_platform *linuxdrm_kernel_platform(void) __attribute__((weak));

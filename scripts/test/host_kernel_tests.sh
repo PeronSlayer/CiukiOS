@@ -240,6 +240,7 @@ python3 -B "$root/tests/host/test_intel2d.py"
 # fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
 # intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
 python3 -B "$root/tests/host/test_i915_port.py" --mesa
+nice -n 19 python3 -B "$root/tests/host/test_i915_native_vm.py"
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.

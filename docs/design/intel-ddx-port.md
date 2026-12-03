@@ -1135,3 +1135,53 @@ Full i810 DRI1, recoverable kernel BO mappings, complete UXA and operational
 DDX/Mesa/WGL composition remain required. OpRegion-only VBT and its original
 mailbox/firmware services are still missing; DMI transport does not provide
 them. No functional admission or ledger tier is promoted by this work.
+
+## Round 3 continuation: native kernel BO virtual memory
+
+The native mapper must reserve an empty supervisor alias in the existing
+kernel vmap arena. Each access resolves the original DRM VMA through
+`linuxdrm_map_pages`, including the applied RAM cache type and the leased
+aperture frame. Revoke removes installed PTEs synchronously, including global
+TLB entries, before GEM changes a fence, a GGTT binding or a page's cache
+attributes. Checked release only frees the CPU alias; GEM/VMA/file ownership
+stays in the existing shared transport. No eager alias or CPU shadow supplies
+the native BO view.
+
+Source decisions were checked against [Linux 6.1 GEM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+[i915 memory management](https://docs.kernel.org/6.1/gpu/i915.html), the retained
+6.1.100 `gem/i915_gem_mman.c` CPU/GTT fault and revoke paths, and the
+[kernel exception-fixup contract](https://docs.kernel.org/6.1/x86/exception-tables.html).
+Online exact-file mirrors refused retrieval; pinned
+code and the accessible primary documentation remain authoritative. The
+existing VMM's INVLPG and one-type-per-frame rules apply to these aliases.
+
+A native display callback needs an explicit execution scope under the DRM
+service reservation. Only a supervisor data page fault in a live alias of
+that scope may resolve a BO page. A failed fault returns through the existing
+DRM unwind/quarantine boundary, retaining backing; IRQ, user, instruction,
+reserved-bit and unrelated kernel faults are outside that authority. A
+protection violation in an owned alias is contained too. An inner ioctl
+unwinds its own frame; an outer callback cannot skip its bookkeeping. This supplies platform VM
+services, not DRI1, UXA drawing, OpRegion mailboxes or operational admission.
+
+`linuxdrm/native_vm_kernel.c` supplies this mapper and scope once for the
+unified server. `intel_i915_ddx_services(services, NULL)` chooses it for the
+existing persistent device; `intel_i915_ddx_call` executes the native DDX
+callback under that same reservation. Explicit caller VM transports remain
+available for other personalities and host fixtures. Failure revokes every
+native alias of that owner before its retained driver unwinds. Nested scopes
+belong to the same task and owner and retain it through the completion hook;
+checked fini refuses even before a callback opens its first file.
+No file, master or GTT is created by the
+VM service. Every mapper cleanup refusal retains the existing file/VMA token.
+
+The host VM fixture executes the actual CPU/GTT VMA handlers and native
+scope on ten chip models, including coherent shared pages, lazy reservation,
+hold/revoke/refault, denied cleanup, nested and inner-ioctl fault containment.
+Its PTE transport uses host mmap. The independent `kernel_pde_test.c` uses
+the production VMM and synthetic page tables for permission/cache types,
+global TLB invalidation, guard, exhaustion and release/reuse. The persistent
+owner fixture also exercises default-mapper installation and the guarded
+master/lastclose callback. These are host evidence, not execution of an i386
+IRET fault on a board. Full original libdrm-intel freestanding composition,
+DRI1, all selected UXA/DRI2 and OpRegion services remain required.

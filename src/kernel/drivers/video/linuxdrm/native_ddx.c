@@ -53,8 +53,9 @@ int linuxdrm_native_init(struct linuxdrm_native *n, const struct linuxdrm_native
 {
     if (!n || !owner || !owner->device || !owner->driver || !owner->busid || !owner->generation ||
         !owner->access || !owner->alloc || !owner->free || !owner->mapper.map ||
-        !owner->mapper.revoke || !owner->mapper.release || owner->files || owner->identity || owner->next) return -22;
-    if (n->device || n->files) return -16;
+        !owner->mapper.revoke || !owner->mapper.release || owner->files || owner->identity || owner->next ||
+        owner->executions) return -22;
+    if (n->device || n->files || n->executions) return -16;
     if (owner_serial == UINTPTR_MAX) return -28;
     int e = owner->access(owner->ctx, owner->device, owner->generation);
     if (e) return e;
@@ -69,7 +70,7 @@ int linuxdrm_native_init(struct linuxdrm_native *n, const struct linuxdrm_native
 int linuxdrm_native_fini(struct linuxdrm_native *n)
 {
     if (!n) return -22;
-    if (n->files) return -16;
+    if (n->files || n->executions) return -16;
     struct linuxdrm_native **link = &owners;
     while (*link && *link != n) link = &(*link)->next;
     if (*link) *link = n->next;

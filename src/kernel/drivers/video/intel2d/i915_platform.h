@@ -70,11 +70,12 @@ int intel_i915_bind(struct vfs *, const struct pci_func *) __attribute__((weak))
 int intel_i915_shutdown(void) __attribute__((weak));
 struct xddx_services;
 struct linuxdrm_file_mapper;
-/* Borrow the persistent provider for the unified DDX. The native VM mapper
- * must implement real lazy aliases with revocation. No mapper is invented
- * here. Calls through the returned services require the display/DRM lock;
- * shutdown refuses while their files or mappings are retained. */
+/* Borrow the persistent provider for the unified DDX. NULL selects the real
+ * kernel lazy BO mapper; a supplied transport must implement the same
+ * fault/revocation contract. Calls using kernel aliases run through
+ * ddx_call's guarded display/DRM scope. Shutdown refuses retained files/VMAs. */
 int intel_i915_ddx_services(struct xddx_services *, const struct linuxdrm_file_mapper *);
+int intel_i915_ddx_call(int (*fn)(void *), void *);
 /* i915_platform.c: functional bring-up (ordinary desktop/first OPEN and
  * display_driver.qualify_3d). QUERY never starts a probe. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));
