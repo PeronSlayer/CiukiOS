@@ -13,6 +13,11 @@ static struct resident_binding {
 void gdi_resident_reset(void) {
   w32_fill(resident_bindings,0,sizeof(resident_bindings));
 }
+void gdi_resident_end_call(void) {
+  /* Nested raster helpers share one CPU snapshot until the outer GDI call
+   * submits its damage. The next API call must check shared-primary state. */
+  for (unsigned i=0;i<64;i++) resident_bindings[i].cpu=0;
+}
 static struct resident_binding *binding(const struct w32_dib *s) {
   if (s) for (unsigned i=0;i<64;i++)
     if (resident_bindings[i].bits==s->bits && resident_bindings[i].call) return &resident_bindings[i];
@@ -37,13 +42,14 @@ int gdi_resident_read(const struct w32_dib *s) {
   struct resident_binding *b=binding(s);
   if (!b) return 1;
   if (b->fault) return 0;
+  if (b->cpu) return b->cpu>0;
   /* Another consumer's RAM FRAME can update the shared primary while its
    * CPU staging image is idle. The private query carries no pixel data. */
   int stamp=b->call(b->opaque,~0u,0,s,0,0);
   if (stamp!=b->stamp) { b->stamp=stamp; b->stale=1; }
   RECT all={0,0,(LONG)s->width,(LONG)s->height};
   if (b->stale && b->call(b->opaque,CIUKI_PRESENT2D_READ,&all,s,0,0)<=0) {
-    b->cpu=0; /* an aborted CPU primitive must not upload its old staging */
+    b->cpu=-1; /* an aborted CPU primitive must not upload its old staging */
     return 0;
   }
   b->stale=0; b->cpu=1;
@@ -52,7 +58,7 @@ int gdi_resident_read(const struct w32_dib *s) {
 int gdi_resident_written(const struct w32_dib *s, const RECT *r) {
   struct resident_binding *b=binding(s);
   if (b && b->fault) return 0;
-  if (b && b->cpu && r->left<r->right && r->top<r->bottom) {
+  if (b && b->cpu>0 && r->left<r->right && r->top<r->bottom) {
     int result=b->call(b->opaque,CIUKI_PRESENT2D_WRITE,r,s,0,0);
     if (result<=0) {
       if (result!=-11 && result!=-16) b->fault=1;

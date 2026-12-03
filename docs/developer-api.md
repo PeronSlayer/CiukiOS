@@ -9646,6 +9646,13 @@ returning id/pitch. No user mapping.
 #define CIUKI_PRESENT2D_SHOW 7u
 #define CIUKI_PRESENT2D_PRIMARY 0u
 #define CIUKI_PRESENT2D_OFFSCREEN 1u
+```
+
+SHOW only: zero retains a blocking, retrace-synchronized present.
+
+```c
+#define CIUKI_PRESENT2D_NOVSYNC 1u
+#define CIUKI_PRESENT2D_DONOTWAIT 2u
 struct ciuki_present2d {
     uint32_t size;
     uint32_t operation;
@@ -9666,6 +9673,7 @@ struct ciuki_present2d {
 Optional current-front ID proof; stale -> EAGAIN before pixel work.
 
 ```c
+uint32_t flags;
 };
 struct ciuki_accel_request {
     uint32_t size;

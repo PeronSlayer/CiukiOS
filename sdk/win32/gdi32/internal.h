@@ -140,6 +140,7 @@ void gdi_free(void *, DWORD);
 void *gdi_alloc_pages(DWORD);
 void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
+void gdi_resident_end_call(void);
 void gdi_unlock(int *);
 #define GDI_GUARD                                                              \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)

@@ -279,7 +279,7 @@ DDRESULT dd_native_surface(const struct dd_lease *, struct ciuki_present2d *);
 void dd_native_presented(const struct dd_lease *);
 DDRESULT dd_resident_read(struct dd_surface *);
 DDRESULT dd_resident_write(struct dd_surface *, const RECT *);
-DDRESULT dd_resident_show(struct dd_surface *);
+DDRESULT dd_resident_show(struct dd_surface *, DWORD);
 DDRESULT dd_resident_blt(struct dd_surface *, const RECT *, struct dd_surface *, const RECT *, BOOL, DWORD);
 void dd_resident_forget(struct dd_surface *);
 void dd_resident_dc(struct dd_surface *, BOOL);

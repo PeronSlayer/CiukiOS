@@ -1271,7 +1271,7 @@ static bool resident_gamma_identity(const struct ciuki_present_gamma *g)
 /* Preserve software gamma when the mode has no programmable gamma ramp.
  * Ordinary resident frames never take this read/convert/write path. */
 static int resident_gamma_show(struct process *p, const struct ciuki_w32_display_args *a,
-                               const struct fb_device *f, const struct resident_surface *s, uint32_t epoch)
+                               const struct fb_device *f, const struct resident_surface *s, uint32_t epoch, uint32_t flags)
 {
     int e=display_bands_reserve();
     cvp_format fmt=band_format(f);
@@ -1283,7 +1283,7 @@ static int resident_gamma_show(struct process *p, const struct ciuki_w32_display
          * a refused or unsettled home cannot be mistaken for success. */
         struct fb_rect home={0,0,(int32_t)f->width,(int32_t)f->height};
         e=fbdev_resident_command ? fbdev_resident_command(a->generation,epoch,
-            CIUKI_PRESENT2D_SHOW,&home,0,0,0,NULL,0) : -EOPNOTSUPP;
+            CIUKI_PRESENT2D_SHOW,&home,0,0,flags,NULL,0) : -EOPNOTSUPP;
     }
     kmutex_unlock(&lease_lock);
     uint32_t stride=f->width*(f->bpp/8);
@@ -1308,6 +1308,8 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     int e=copy_from_user(&q,a->address,sizeof(q));
     if (e) return e;
     if (q.size!=sizeof(q) || q.operation<CIUKI_PRESENT2D_CREATE || q.operation>CIUKI_PRESENT2D_SHOW) return -EINVAL;
+    if (q.flags & ~(CIUKI_PRESENT2D_NOVSYNC|CIUKI_PRESENT2D_DONOTWAIT) ||
+        (q.flags && q.operation!=CIUKI_PRESENT2D_SHOW)) return -EINVAL;
     kmutex_lock(&lease_lock);
     e=admission(t->process,a);
     if (!e && frame_running) e=-EBUSY;
@@ -1424,7 +1426,7 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
         kmutex_lock(&lease_lock);
         if (dac_dirty_first<dac_dirty_end && dac_retrace_ready() && dac_fail_streak<DAC_FAIL_MAX) {
             dac_loading=true;
-            dac_drain(a->token,true,&dac);
+            dac_drain(a->token,!q.flags,&dac);
             if (token==a->token) record.palette.with_frame+=dac.loads;
         }
         if (!valid(t->process,a)) e=-EACCES;
@@ -1436,7 +1438,7 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
         else { e=ua_pin(op.memory,&op.pin,q.address,(uint32_t)bytes,q.operation==CIUKI_PRESENT2D_READ); op.pinned=!e; }
         if (!e) e=display_bands_reserve();
     }
-    if (!e && software_gamma) e=resident_gamma_show(t->process,a,&f,&dst,epoch);
+    if (!e && software_gamma) e=resident_gamma_show(t->process,a,&f,&dst,epoch,q.flags);
     if (!e && q.operation>CIUKI_PRESENT2D_DESTROY && !software_gamma) {
         uint32_t step=io ? FBDEV_NATIVE_BAND_BYTES/row_bytes : q.height;
         if (!step) e=-EINVAL;
@@ -1450,7 +1452,8 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
             kmutex_lock(&lease_lock);
             if (!e) e=admission(t->process,a);
             if (!e) e=fbdev_resident_command ? fbdev_resident_command(a->generation,epoch,q.operation,&r,q.x,
-                (int32_t)(dst.row+(uint32_t)q.y),q.operation==CIUKI_PRESENT2D_SHOW ? !dac.wait : q.colour,band_native,row_bytes) : -EOPNOTSUPP;
+                (int32_t)(dst.row+(uint32_t)q.y),q.operation==CIUKI_PRESENT2D_SHOW ?
+                    q.flags|(!dac.wait ? CIUKI_PRESENT2D_NOVSYNC:0) : q.colour,band_native,row_bytes) : -EOPNOTSUPP;
             kmutex_unlock(&lease_lock);
             if (!e && q.operation==CIUKI_PRESENT2D_READ)
                 for (uint32_t i=0;!e && i<rows;i++) e=ua_write(op.memory,q.address+(y+i)*q.pitch,band_native+i*row_bytes,row_bytes);

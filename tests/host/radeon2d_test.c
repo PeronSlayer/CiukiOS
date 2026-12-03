@@ -930,6 +930,13 @@ static void resident_surfaces(void)
     CHECK(engine.ops.fill_rect(&engine,&over,0)==-EINVAL && model.trace_count==writes);
     CHECK(engine.ops.flip(&engine,end-device.height+1,false)==-EINVAL);
     CHECK(!engine.ops.flip(&engine,first,true) && model.regs[CRTC_OFFSET/4]==first*device.pitch);
+    /* Inject after CRTC_OFFSET is written: failure must leave the driver
+     * tracking its actual programmed row, so common recovery can home it. */
+    model.vblank_stuck=true;model.frozen=true;
+    CHECK(engine.ops.flip(&engine,first+32,true)==-ETIMEDOUT);
+    CHECK(model.regs[CRTC_OFFSET/4]==(first+32)*device.pitch && engine.scanout_row==first+32);
+    model.vblank_stuck=false;model.frozen=false;
+    CHECK(!engine.ops.flip(&engine,first,true) && model.regs[CRTC_OFFSET/4]==first*device.pitch);
     CHECK(!engine.ops.fill_rect(&engine,&r,0x998877) && !engine.quarantined);
     panic_writes=1;engine.ops.panic_home(&engine);panic_writes=0;
     CHECK(!model.regs[CRTC_OFFSET/4] && !engine.scanout_row);

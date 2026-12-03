@@ -1,6 +1,7 @@
 /* Personality-owned surfaces, visibility, loss and storage.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include <ciuki/abi.h>
 #include "../../../src/probes/win32_play/notify.h"
 #include <w32/shims.h>
 void dd_set_format(struct w32_dib *d, DWORD bpp) {
@@ -771,7 +772,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     dd_add(&s->base.interfaces[0]);
     retained = exclusive = 1;
     DWORD depth = dd_suspend();
-    r=dd_resident_show(s);
+    r=dd_resident_show(s,0);
     if (r==1) r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
                                         : dd_backend->frame(&lease, &snapshot);
     dd_resume(depth);
@@ -1354,6 +1355,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
   }
   d->stats.flips++; /* fx-wormsmatch */
   BOOL resident_chain=dd_resident_ensure(s);
+  uint64_t resident_started=dd_backend->clock_ns();
   for (DWORD i=0;i<s->count;i++) resident_chain=dd_resident_ensure(s->attached[i]) && resident_chain;
   if (resident_chain) {
     if (!(flags&DDFLIP_NOVSYNC) && dd_backend->clock_ns()<d->next_frame) dd_backend->wait_ns(d->next_frame);
@@ -1370,7 +1372,9 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       d->gamma_pending=0;
     }
     /* A failed hardware flip leaves memory associations unchanged. */
-    r=dd_resident_show(s->attached[offset-1]);
+    DWORD show_flags=((flags&DDFLIP_NOVSYNC) ? CIUKI_PRESENT2D_NOVSYNC:0) |
+        (!wait ? CIUKI_PRESENT2D_DONOTWAIT:0);
+    r=dd_resident_show(s->attached[offset-1],show_flags);
     if (r) return r;
     /* The departing front may contain USER/GDI writes unknown to its RAM
      * staging. Its new back-buffer owner must read that shared image on
@@ -1442,6 +1446,19 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     dd_provider_modified(previous);
   }
   dd_provider_modified(s);
+  if (resident_chain) {
+    /* SHOW already presented this exact allocation before rotation. A
+     * second ordinary present would lose NOVSYNC/DONOTWAIT and could fail
+     * after the front associations have committed. Complete accounting here. */
+    uint64_t done=dd_backend->clock_ns();
+    dd_cadence_frame(d,resident_started,done,0,0);
+    d->stats.frames++;
+    dd_stats_frame(d,done);
+    d->dirty=d->damage_any=d->damage_whole=0;
+    d->next_frame=dd_slot_after(done,interval);
+    play_notify("ddraw.dll","frame");
+    return 0;
+  }
   dd_damage(s, 0); /* fx-scperf: a flip shows another whole buffer */
   return dd_present(s, wait, interval);
 }

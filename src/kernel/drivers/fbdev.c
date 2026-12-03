@@ -150,6 +150,9 @@ static uint32_t video_cache_epoch;
  * frame), the driver and generation that showed it. */
 static uint32_t scanout_row, scanout_generation;
 static const struct accel_ops *scanout_ops;
+/* A failed display-start write may already have changed hardware. Keep
+ * the last committed front and prove its restoration before VRAM reuse. */
+static bool scanout_uncertain;
 static struct display_batch *batch_owner;
 static bool batch_cursor_shape;
 static uint64_t batch_slice_start;
@@ -1356,10 +1359,12 @@ done:
  * AdjustFrame); only the record is cleared then. */
 static void scanout_home_locked(void)
 {
-    if (!scanout_row) return;
+    if (!scanout_row && !scanout_uncertain) return;
     if (acceleration && acceleration==scanout_ops && scanout_generation==device.generation && acceleration->flip &&
-        (acceleration->capabilities(acceleration->ctx)&1u))
-        (void)acceleration->flip(acceleration->ctx,0,false);
+        (acceleration->capabilities(acceleration->ctx)&1u)) {
+        if (acceleration->flip(acceleration->ctx,0,scanout_uncertain)) return;
+    }
+    scanout_uncertain=false;
     scanout_row=0; scanout_ops=0;
     fbdev_render3d_scanout(0,true);
 }
@@ -2748,6 +2753,7 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
                  * display latched home, allowing backing reuse too soon. */
                 e=acceleration->resident_release(acceleration->ctx);
                 if (!e) {
+                    scanout_uncertain=false;
                     scanout_row=0; scanout_ops=0;
                     fbdev_render3d_scanout(0,true);
                 }
@@ -3473,12 +3479,16 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
     kmutex_lock(&presenter);
     int e=0;
     bool cpu_upload=false;
+    bool show_attempted=false;
+    bool nonblocking=operation==CIUKI_PRESENT2D_SHOW && (colour&CIUKI_PRESENT2D_DONOTWAIT);
+    bool no_retrace=operation==CIUKI_PRESENT2D_SHOW && colour;
     const struct accel_ops *a=acceleration;
     uint32_t first=0, end=0, bytes=device.bpp/8;
     struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
     if (!live() || generation!=device.generation || epoch!=video_cache_epoch) e=-EAGAIN;
     else if (changing || accel_inflight || accel_initializing || render3d_preparing || render3d_pin_acceleration) e=-EBUSY;
     else if (!a || !(a->capabilities(a->ctx)&1u)) e=-EOPNOTSUPP;
+    else if ((no_retrace && scanout_uncertain) || (nonblocking && !a->cpu_ready(a->ctx))) e=-EBUSY;
     if (e) { presenter_unlock(); return e; }
     end=offscreen_end(&first);
     if ((uint64_t)(uint32_t)r->x+(uint32_t)r->width>device.width ||
@@ -3492,8 +3502,13 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
     else if (!present_begin(&device,&busy)) e=-EBUSY;
     else {
         service_begin();
-        e=a->sync(a->ctx);
+        e=nonblocking ? 0 : a->sync(a->ctx);
         if (!e && !a->cpu_ready(a->ctx)) e=-EIO;
+        if (!e && scanout_uncertain) {
+            e=scanout_ops==a && scanout_generation==generation && a->flip ?
+                a->flip(a->ctx,scanout_row,true) : -EIO;
+            if (!e) scanout_uncertain=false;
+        }
         if (!e) {
             if (operation==CIUKI_PRESENT2D_FILL)
                 e=a->fill_rect ? a->fill_rect(a->ctx,r,colour) : -EOPNOTSUPP;
@@ -3508,19 +3523,10 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
                 }
             }
             else if (operation==CIUKI_PRESENT2D_SHOW) {
+                show_attempted=true;
                 e=r->x || r->width!=(int32_t)device.width || r->height!=(int32_t)device.height ? -EINVAL :
-                    a->flip ? scanout_row==(uint32_t)r->y && scanout_ops==a ? 0 : a->flip(a->ctx,(uint32_t)r->y,!colour) :
+                    a->flip ? scanout_row==(uint32_t)r->y && scanout_ops==a && scanout_generation==generation ? 0 : a->flip(a->ctx,(uint32_t)r->y,!colour) :
                     !r->y ? 0 : a->copy_rect ? a->copy_rect(a->ctx,r,0,0) : -EOPNOTSUPP;
-                if (!e) {
-                    scanout_row=a->flip ? (uint32_t)r->y : 0; scanout_ops=a; scanout_generation=generation;
-                    fbdev_render3d_scanout(scanout_row*device.pitch,true);
-                    const char *method=r->y ? (a->flip ? "flip" : "blit") : "visible";
-                    if (resident_log_generation!=generation || resident_log_method!=method) {
-                        resident_log_generation=generation; resident_log_method=method;
-                        klog("[display] present2d method=%s generation=%u row=%u pitch=%u",
-                             method,generation,(uint32_t)r->y,device.pitch);
-                    }
-                }
             } else if (operation==CIUKI_PRESENT2D_READ) {
                 bool windowed=(uint32_t)r->y+(uint32_t)r->height>device.height;
                 const volatile uint8_t *src=windowed ? vram_window((uint64_t)(uint32_t)r->y*device.pitch,
@@ -3533,7 +3539,26 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
             } else e=-EINVAL;
         }
         /* No replay after a possibly partial engine operation. */
-        if (!e) e=a->sync(a->ctx);
+        if (!e && !nonblocking) e=a->sync(a->ctx);
+        if (show_attempted && e && a->flip) {
+            /* Do not publish the target or leave a stale cached-row hit.
+             * If recovery also fails, even a new allocation's clear is
+             * refused until the former front has been restored. */
+            if (scanout_ops!=a || scanout_generation!=generation) scanout_row=0;
+            scanout_ops=a;scanout_generation=generation;
+            scanout_uncertain=true;
+            if (!no_retrace) scanout_uncertain=a->flip(a->ctx,scanout_row,true)!=0;
+        }
+        if (show_attempted && !e) {
+            scanout_row=a->flip ? (uint32_t)r->y : 0;scanout_ops=a;scanout_generation=generation;
+            fbdev_render3d_scanout(scanout_row*device.pitch,true);
+            const char *method=r->y ? (a->flip ? "flip" : "blit") : "visible";
+            if (resident_log_generation!=generation || resident_log_method!=method) {
+                resident_log_generation=generation;resident_log_method=method;
+                klog("[display] present2d method=%s generation=%u row=%u pitch=%u",
+                     method,generation,(uint32_t)r->y,device.pitch);
+            }
+        }
         if (!e && operation==CIUKI_PRESENT2D_FILL) display_driver_count(CIUKI_ENGINE_FILL,true);
         if (!e && operation==CIUKI_PRESENT2D_COPY) display_driver_count(CIUKI_ENGINE_COPY,true);
         if (!e && operation==CIUKI_PRESENT2D_WRITE) display_driver_count(CIUKI_ENGINE_WRITE,!cpu_upload);
@@ -4425,7 +4450,7 @@ static void display_slots_clear(void)
 {
     kmutex_lock(&presenter);
     acceleration = 0; adapter = 0; accel_recovered_2d = 0;
-    scanout_ops = 0; scanout_row = 0; lease_flip.ops = 0;
+    scanout_ops = 0; scanout_row = 0; scanout_uncertain=false; lease_flip.ops = 0;
     module_page.ops = 0; module_page.offset = 0;
     render3d_cancel_prepare = 0; render3d_pin_acceleration = 0;
     batch_cursor_shape = false;

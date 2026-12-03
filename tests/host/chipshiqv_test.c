@@ -461,6 +461,12 @@ static void module_lifecycle(void)
 static void resident_flip_test(void)
 {
     setup(16);const struct accel_ops *a=activate();
+    /* Firmware accepted this mode without extended start addressing. The
+     * adapter must offer blit presentation instead of an unusable flip. */
+    CHECK(!(xr_regs[0x09]&1u) && !a->flip);
+    CHECK(a->offscreen && a->offscreen_cpu);
+    CHECK(!a->stop(a->ctx));chipshiqv_module_exit();
+    setup(16);xr_regs[0x09]|=1u;a=activate();CHECK(a->flip);
     engine.resident_first=128;engine.resident_end=256;
     struct fb_device ref=ref_device();ref.height=256;ref.size=ref.pitch*ref.height;
     struct fb_rect r={2,140,8,6};swdib_fill(&ref,&r,0x7bcd);
@@ -470,8 +476,6 @@ static void resident_flip_test(void)
     unsigned before=gos;struct fb_rect gap={0,80,2,2};
     CHECK(a->fill_rect(a->ctx,&gap,0)==-EOPNOTSUPP && gos==before);
     retrace_reads=0;retrace_stuck=false;
-    CHECK(a->flip(a->ctx,128,false)==-EOPNOTSUPP);
-    xr_regs[0x09]|=1u;
     CHECK(!a->flip(a->ctx,128,true));uint32_t base=128*fb.pitch/4;
     CHECK(cr_regs[0x0c]==(uint8_t)(base>>8) && cr_regs[0x0d]==(uint8_t)base);
     CHECK(cr_regs[0x40]==(0x80|((base>>16)&15)) && retrace_reads==2 && gos==before);

@@ -182,6 +182,7 @@ void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)
     return;
+  gdi_resident_end_call();
   __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))

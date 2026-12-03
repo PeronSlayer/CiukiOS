@@ -619,7 +619,11 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
         pid = launch(a, "shell-open", path);
     }
     at_figure_u(c->figures, sizeof(c->figures), "launch_ms", elapsed_ms(t0));
-    if (pid < 0) { beat.active = 0; fail(c, &status, "launch_refused", pid); return status; }
+    if (pid < 0) {
+        beat.active = 0; fail(c, &status, "launch_refused", pid);
+        game_launch_cleanup(a,c,pid);
+        return status;
+    }
     beat.pid = (uint32_t)pid;
     struct opened o = {0};
     char text[16];

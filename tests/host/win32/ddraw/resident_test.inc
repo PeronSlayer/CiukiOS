@@ -3,6 +3,8 @@ static struct resident_model_surface { DWORD id,w,h,pitch; uint8_t *bits; } resi
 static DWORD resident_model_serial,resident_model_shown;
 static unsigned resident_model_reads,resident_model_writes,resident_model_fills,resident_model_copies,resident_model_flips;
 static BOOL resident_model_enabled,resident_model_error;
+static BOOL resident_model_busy,resident_model_wait;
+static DWORD resident_model_show_flags;
 BOOL host_resident_gdi;
 uint64_t host_resident_clock(void) { return now; }
 void host_resident_wait(uint64_t target) { if (target>now) now=target; }
@@ -39,7 +41,13 @@ DDRESULT dd_native_surface(const struct dd_lease *l,struct ciuki_present2d *q) {
     if (d!=resident_model_surfaces) { free(d->bits); *d=(struct resident_model_surface){0}; }
     return 0;
   }
-  if (q->operation==CIUKI_PRESENT2D_SHOW) { resident_model_shown=q->id; resident_model_flips++; return 0; }
+  if (q->operation==CIUKI_PRESENT2D_SHOW) {
+    resident_model_show_flags=q->flags;
+    if (resident_model_busy && (q->flags&CIUKI_PRESENT2D_DONOTWAIT)) return DDERR_WASSTILLDRAWING;
+    resident_model_wait=!(q->flags&(CIUKI_PRESENT2D_NOVSYNC|CIUKI_PRESENT2D_DONOTWAIT));
+    if (resident_model_wait) now+=16666667;
+    resident_model_shown=q->id;resident_model_flips++;return 0;
+  }
   struct resident_model_surface *s=resident_model_find(q->source);
   if (q->operation==CIUKI_PRESENT2D_READ) resident_model_reads++;
   else if (q->operation==CIUKI_PRESENT2D_WRITE) resident_model_writes++;
@@ -100,6 +108,27 @@ static void resident_ddraw_test(void) {
   shown->bits[0]=0xe0;shown->bits[1]=0x07; /* another USER/GDI write while DC stays held */
   assert(GetPixel(primary_dc,0,0)==RGB(0,255,0));
   assert(resident_model_reads==reads+2 && resident_model_writes==writes);
+  /* A held primary DC must refresh between API calls, never between the
+   * pixels of one software primitive. Check VRAM directly (no GetPixel). */
+  HPEN pen=CreatePen(0,1,RGB(255,255,255));
+  HGDIOBJ old_pen=SelectObject(primary_dc,pen); assert(old_pen);
+  assert(MoveToEx(primary_dc,2,3,0));
+  reads=resident_model_reads;writes=resident_model_writes;
+  assert(LineTo(primary_dc,14,3));
+  for (unsigned x=2;x<14;x++) {
+    uint16_t pixel;memcpy(&pixel,shown->bits+3*shown->pitch+x*2,2);assert(pixel==0xffff);
+  }
+  assert(resident_model_reads==reads+1 && resident_model_writes==writes+1);
+  assert(SelectObject(primary_dc,old_pen)==pen && DeleteObject(pen));
+  HBRUSH hatch=CreateHatchBrush(0,RGB(255,0,0)); assert(hatch);
+  assert(SetBkColor(primary_dc,RGB(0,0,255))!=0xffffffffu);
+  RECT pattern={16,16,32,32};reads=resident_model_reads;writes=resident_model_writes;
+  assert(FillRect(primary_dc,&pattern,hatch));
+  for (unsigned y=16;y<32;y++) for (unsigned x=16;x<32;x++) {
+    uint16_t pixel;memcpy(&pixel,shown->bits+y*shown->pitch+x*2,2);
+    assert(pixel==((y%8)==0 ? 0xf800:0x001f));
+  }
+  assert(resident_model_reads==reads+1 && resident_model_writes==writes+1 && DeleteObject(hatch));
   assert(!METHOD(front,26,DDRESULT (*)(DD *,HDC))(front,primary_dc));
   assert(!LOCK(front,0,&locked.old,DDLOCK_READONLY|DDLOCK_WAIT));
   assert(!UNLOCK(front,0) && !f->resident_stale);
@@ -120,6 +149,23 @@ static void resident_ddraw_test(void) {
   assert(!METHOD(back,26,DDRESULT (*)(DD *,HDC))(back,dc) && !b->resident_dc);
   assert(resident_model_writes==writes); /* GetPixel/ReleaseDC is not a full upload */
   assert(DeleteObject(brush)); host_resident_gdi=0;
+  /* Actual COM Flip -> resident SHOW transport; no second default-wait
+   * present may erase the caller's nonblocking/NOVSYNC policy. */
+  uint64_t before=now;unsigned flips=resident_model_flips;
+  f->device->next_frame=now+100000000;
+  assert(!FLIP(front,back,DDFLIP_WAIT|DDFLIP_NOVSYNC));
+  assert(now==before && !resident_model_wait && resident_model_show_flags==CIUKI_PRESENT2D_NOVSYNC);
+  assert(resident_model_flips==flips+1);
+  f->device->next_frame=0;
+  assert(!FLIP(front,back,DDFLIP_DONOTWAIT));
+  assert(now==before && !resident_model_wait && resident_model_show_flags==CIUKI_PRESENT2D_DONOTWAIT);
+  f->device->next_frame=0;resident_model_busy=1;id=f->resident_id;flips=resident_model_flips;
+  assert(FLIP(front,back,DDFLIP_DONOTWAIT)==DDERR_WASSTILLDRAWING);
+  assert(now==before && f->resident_id==id && resident_model_flips==flips);
+  resident_model_busy=0;
+  f->device->next_frame=now+100000000;
+  assert(FLIP(front,back,DDFLIP_DONOTWAIT)==DDERR_WASSTILLDRAWING && now==before && resident_model_flips==flips);
+  f->device->next_frame=0;
   DWORD old=f->resident_id,old_stale=f->resident_stale;
   resident_model_error=1;
   assert(FLIP(front,back,DDFLIP_WAIT)==DDERR_SURFACELOST && f->resident_id==old && f->resident_stale==old_stale);

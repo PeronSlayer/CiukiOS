@@ -15,7 +15,8 @@
 #define DESK_WINDOW_MINIMIZED 4u
 #define DESK_AT_TERMINATE 16u
 struct win { uint32_t id, pid, flags; const char *title; };
-struct app { int closed, cleaning; unsigned family_count, list_count; uint32_t family[2]; struct win rows[5]; };
+struct app { int closed, cleaning; unsigned family_count, list_count; uint32_t family[2]; struct win rows[5];
+    unsigned want,want_op,got;int result; };
 struct opened { uint32_t window, pid, launcher_window, launcher_pid; };
 struct winstate { unsigned flags; };
 static unsigned now, ended, confirmation, mode, refuse, focus, snapshots, marked, alt_at, task_at, enters, dialog_calls;
@@ -25,6 +26,24 @@ static unsigned cleanup_calls, cleanup_marks, cleanup_refuse, cleanup_stop, olde
 static unsigned with_child, child_ended, cleanup_stall, list_error;
 enum { CONFIRM, DIRECT, ALT_EXIT, TASK_EXIT, DIALOG_EXIT, HANG };
 static uint64_t du_now(void) { return now; }
+#define MS 1u
+#define DESK_LAUNCH 22u
+#define DESK_SHELL_VERSION 3u
+struct ciuki_message { uint8_t data[128]; };
+static unsigned launch_response_delay,launch_started;
+static unsigned next_serial(struct app *a) { return a->want+1; }
+static int got_reply(struct app *a) { return a->got; }
+static int desk_launch_message(struct ciuki_message *m,unsigned serial,const char *program,const char *argument)
+{ (void)m;assert(serial && !strcmp(program,"shell-open") && !strcmp(argument,"Half-Life.lnk"));return 0; }
+static int queue(struct app *a,struct ciuki_message *m)
+{ (void)a;assert(m->data[0]==3);launch_started++;ended=0;return 0; }
+static void pump(struct app *a,uint64_t deadline,int (*ready)(struct app *))
+{
+    assert(!ready(a));
+    if (launch_response_delay<=deadline-now) { now+=launch_response_delay;a->got=1;a->result=41; }
+    else now=(unsigned)deadline;
+}
+#include "../../../apps/areatest/launch.inc"
 static unsigned elapsed_ms(uint64_t t) { return now - (unsigned)t; }
 static void sleep_ms(struct app *a, unsigned ms) { (void)a; now += ms; }
 static int game_window(struct app *a, struct opened *o) { (void)a; o->window=10; o->pid=41; return ended ? -ENOENT : 0; }
@@ -159,5 +178,19 @@ int main(void)
     ended=cleanup_calls=cleanup_marks=0;
     game_open_cleanup(&no_window,&check,0);
     assert(!ended && !cleanup_calls && cleanup_marks==1 && no_window.closed);
+    /* A real launch was queued and started; its reply is late or dropped.
+     * The old family deliberately belongs to another run. Never kill it,
+     * and never start the next check with an unaccounted game alive. */
+    for (unsigned drop=0;drop<2;drop++) {
+        struct app a={.family_count=1,.family={99}};
+        launch_response_delay=drop ? UINT32_MAX:16000;launch_started=cleanup_calls=cleanup_marks=0;now=0;
+        int result=launch(&a,"shell-open","Half-Life.lnk");
+        assert(result==-ETIMEDOUT && launch_started==1 && !ended && now==15000);
+        game_launch_cleanup(&a,&check,result);
+        unsigned next_checks=0;if(!a.closed)next_checks++;
+        assert(a.closed && !next_checks && !cleanup_calls && cleanup_marks==1);
+        a.got=1;a.result=41; /* late reply cannot reopen a stopped run */
+        assert(a.closed);
+    }
     puts("PASS game quit sequences: retained launcher, duplicate titles, reversed enumeration, hidden windows, windowless launch cleanup");
 }

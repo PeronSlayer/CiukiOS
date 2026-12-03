@@ -393,7 +393,10 @@ int hiqv_engine_open(struct hiqv_engine *s,const struct hiqv_io *io,
         .pattern_rect=scratch ? pattern : 0,.cursor_set=scratch ? cursor_set : 0,
         .cursor_move=scratch ? cursor_move : 0,.cursor_show=scratch ? cursor_show : 0,
         .stop=stop_engine,.capabilities=capabilities,.cpu_ready=cpu_ready,
-        .write_rect=scratch ? write_rows : 0,.flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home,.set_pause=set_pause};
+        /* CR40's extended start latch exists only with XR09.0 enabled by
+         * firmware. Other accepted modes keep resident blit presentation. */
+        .write_rect=scratch ? write_rows : 0,.flip=(xr(s,0x09)&1u) ? flip : 0,
+        .wait_vblank=wait_vblank,.panic_home=scanout_home,.set_pause=set_pause};
     return 0;
 }
 int hiqv_engine_activate(struct hiqv_engine *s)

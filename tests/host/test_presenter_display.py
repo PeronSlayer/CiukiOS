@@ -5,6 +5,34 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 class PresenterTests(unittest.TestCase):
+    def test_hiqv_firmware_primary(self):
+        # Isolate the family fixture's kernel stand-ins, retaining two
+        # explicit bridge functions. Only the privileged boundaries differ;
+        # both the adapter and the common presenter are production code.
+        out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
+        sources=['tests/host/display_hiqv_adapter_fixture.c',
+                 'src/kernel/drivers/video/chipshiqv/hiqv_engine.c',
+                 'src/kernel/drivers/video/swdib.c','tests/host/display_driver_stubs.c']
+        objects=[]
+        for i,source in enumerate(sources):
+            obj=out/f'hiqv-bridge-{i}.o';objects.append(str(obj))
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                            '-fsanitize=undefined','-fno-sanitize-recover=all',
+                            '-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src/kernel/include'),
+                            '-c',str(ROOT/source),'-o',str(obj)],check=True)
+        adapter=out/'hiqv-bridge.o'
+        subprocess.run(['clang','-nostdlib','-r',*objects,'-o',str(adapter)],check=True)
+        exports={'hlaccel_hiqv_adapter','hlaccel_hiqv_pixels'}
+        symbols=subprocess.check_output(['nm','-g','--defined-only',str(adapter)],text=True)
+        names={line.split()[-1] for line in symbols.splitlines() if len(line.split())==3}
+        subprocess.run(['objcopy',*[f'--localize-symbol={n}' for n in sorted(names-exports)],str(adapter)],check=True)
+        symbols=subprocess.check_output(['nm','-g','--defined-only',str(adapter)],text=True)
+        self.assertEqual({line.split()[-1] for line in symbols.splitlines()},exports)
+        program,env=self.build('tests/host/display_hiqv_present_test.c',
+                               ['-fsanitize=address,undefined',str(adapter)])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
     def test_resident_primary_families(self):
         # The common lease/VRAM boundary is executed by test_resident_primary.
         # Its fill/copy/upload/flip endpoints are the same accel_ops exercised

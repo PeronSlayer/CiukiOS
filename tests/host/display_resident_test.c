@@ -4,6 +4,10 @@
 #include "display_present_frames_test.c"
 static unsigned r_fills,r_copies,r_writes,r_flips;
 static int r_error,r_upload_error;
+static unsigned r_flip_after_error;
+static uint64_t r_wait_us;
+static bool r_engine_busy;
+static bool r_ready(void *ctx) { (void)ctx;return !r_engine_busy; }
 static bool r_frame_probe,r_visible_write_unsupported,r_gamma_home_probe;
 static uint32_t r_end;
 static unsigned r_releases,r_offscreen_calls;
@@ -76,13 +80,16 @@ static int r_write(void *ctx,const struct fb_rect *r,const struct fb_rect *clip,
 static int r_flip(void *ctx,uint32_t row,bool wait)
 {
     (void)ctx;r_flips++;
+    if (wait) r_wait_us+=16667;
     if (r_gamma_home_probe && !row) assert(frame_running && wait);
     if (r_frame_probe && !row) {
         assert(frame_running && wait);
         if (resident[0].id) assert(resident[0].row); /* location published after latch */
     }
     if (r_error) return r_error;
-    flip_row_shown=row;return 0;
+    flip_row_shown=row;
+    if (r_flip_after_error) { r_flip_after_error--;return -ETIMEDOUT; }
+    return 0;
 }
 static int r_call(struct ciuki_present2d *q)
 {
@@ -99,6 +106,60 @@ static uint32_t r_create(unsigned kind,unsigned w,unsigned h)
 {
     struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,.source=kind,.width=w,.height=h};
     assert(!r_call(&q) && q.id && q.pitch==device.pitch); return q.id;
+}
+static void failed_flip_recovery(void)
+{
+    lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
+    struct accel_ops engine={.sync=fake_sync,.cpu_ready=fake_ready,.capabilities=fake_caps,.stop=fake_stop,
+        .copy_rect=r_copy,.fill_rect=r_fill,.offscreen=r_offscreen,.flip=r_flip};
+    acceleration=&engine;r_end=device.height*5;r_error=0;
+    flip_vram_bytes=(size_t)device.pitch*(r_end-device.height);flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
+    uint32_t front=r_create(0,640,480),back=r_create(1,640,480);
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=front,.width=640,.height=480};
+    assert(!r_call(&q));uint32_t former=scanout_row,target=resident_find(back)->row;
+    /* The failed target was programmed, then the retrace wait timed out.
+     * Recovery must restore the former front, or block all further work. */
+    q.id=back;r_flip_after_error=2;assert(r_call(&q)==ETIMEDOUT);
+    assert(resident[0].id==front);
+    q.id=front;assert(!r_call(&q));
+    assert(flip_row_shown==former && scanout_row==former);
+    q.id=back;q.operation=CIUKI_PRESENT2D_DESTROY;assert(!r_call(&q));
+    uint32_t replacement=r_create(1,640,480);
+    assert(resident_find(replacement)->row==target && flip_row_shown==former);
+    /* Keep recovery broken through destroy/reallocate. No clear may touch
+     * a potentially displayed allocation until a checked recovery passes. */
+    q=(struct ciuki_present2d){.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=replacement,.width=640,.height=480};
+    r_flip_after_error=100;assert(r_call(&q)==ETIMEDOUT);
+    q.operation=CIUKI_PRESENT2D_DESTROY;assert(!r_call(&q));
+    unsigned fills=r_fills;
+    q=(struct ciuki_present2d){.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,.source=1,.width=640,.height=480};
+    assert(r_call(&q)==ETIMEDOUT && r_fills==fills);
+    r_flip_after_error=0;assert(!r_call(&q) && flip_row_shown==former);
+    unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
+    puts("PASS post-display-start timeout: former SHOW recovers hardware, failed recovery blocks reuse");
+}
+static void resident_flip_flags(void)
+{
+    lease_extra=0;
+    lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
+    struct accel_ops engine={.sync=fake_sync,.cpu_ready=r_ready,.capabilities=fake_caps,.stop=fake_stop,
+        .copy_rect=r_copy,.fill_rect=r_fill,.offscreen=r_offscreen,.flip=r_flip};
+    acceleration=&engine;r_end=device.height*5;r_error=0;
+    flip_vram_bytes=(size_t)device.pitch*(r_end-device.height);flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
+    uint32_t ids[]={r_create(0,640,480),r_create(1,640,480)};
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=ids[0],.width=640,.height=480};
+    uint64_t before=r_wait_us;assert(!r_call(&q) && r_wait_us==before+16667);
+    for (unsigned flags=1;flags<=3;flags++) {
+        before=r_wait_us;q.flags=flags;q.id=resident[0].id==ids[0] ? ids[1]:ids[0];
+        assert(!r_call(&q) && r_wait_us==before);
+    }
+    uint32_t front=resident[0].id;unsigned flips=r_flips;
+    r_engine_busy=true;q.flags=2;q.id=front==ids[0] ? ids[1]:ids[0];
+    assert(r_call(&q)==EBUSY && r_wait_us==before && r_flips==flips && resident[0].id==front);
+    r_engine_busy=false;q.flags=4;assert(r_call(&q)==EINVAL);
+    q.flags=1;q.operation=CIUKI_PRESENT2D_FILL;assert(r_call(&q)==EINVAL);
+    unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
+    puts("PASS resident wire flags: blocking waits 16667 us, NOVSYNC/DONOTWAIT 0 us, busy has no submission or association change");
 }
 static void r_raw_is(uint32_t id,const uint8_t *raw)
 {
@@ -203,7 +264,7 @@ static void run_rotating_primary(bool flips)
     unsigned copies=r_copies,shown_flips=r_flips,writes=r_writes;
     q.id=ids[0];r_error=-EIO;assert(r_call(&q)==EIO);r_error=0;
     assert(!memcmp(slots,resident,sizeof(slots)) && r_create(CIUKI_PRESENT2D_PRIMARY,640,480)==ids[2]);
-    assert(r_copies==copies+(flips ? 0u : 1u) && r_flips==shown_flips+(flips ? 1u : 0u) && r_writes==writes);
+    assert(r_copies==copies+(flips ? 0u : 1u) && r_flips==shown_flips+(flips ? 2u : 0u) && r_writes==writes);
     /* The RAM bridge must copy the current front C, rather than the first
      * created primary A, while A/B retain both their IDs and pixel rows. */
     for (unsigned y=0;y<device.height;y++)
@@ -315,7 +376,7 @@ static void run_gamma_frame(unsigned depth,bool flips)
         memcpy(before,device.mapped,visible_bytes);unsigned attempts=r_flips;
         r_gamma_home_probe=true;r_error=-EIO;
         assert(r_call(&q)==EIO);r_error=0;r_gamma_home_probe=false;
-        assert(r_flips==attempts+1 && scanout_row==row && flip_row_shown==row);
+        assert(r_flips==attempts+2 && scanout_row==row && flip_row_shown==row);
         assert(resident[0].id==id && resident_find(id)->row==row && video_cache_epoch==epoch);
         assert(!memcmp(before,device.mapped,visible_bytes)); /* no converted row writes on refusal */
         assert(!memcmp(resident_find(back),&back_slot,sizeof(back_slot)));
@@ -563,8 +624,13 @@ static void run_resident(unsigned depth,bool flips)
     acceleration=0; free(flip_vram); flip_vram=0; flip_vram_bytes=0;
     reserve_hook=0; capture_window=0;cache_alias_hook=NULL;
 }
-int main(void)
+#ifndef DISPLAY_RESIDENT_MAIN
+#define DISPLAY_RESIDENT_MAIN main
+#endif
+int DISPLAY_RESIDENT_MAIN(void)
 {
+    failed_flip_recovery();
+    resident_flip_flags();
     run_visible();run_offscreen_first();run_rotating_primary(true);run_rotating_primary(false);
     run_full_heap(true);run_full_heap(false);
     for (unsigned depth=16;depth<=32;depth*=2) { run_gamma_frame(depth,true);run_gamma_frame(depth,false); }

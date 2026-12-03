@@ -1,5 +1,51 @@
 # fx-hlaccel: launcher, message polling and game cleanup
 
+## Round 3: review regressions and decisions
+
+The Microsoft [GetDC contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-getdc)
+permits GDI drawing on a locked DirectDraw surface. A software primitive must
+retain its staging pixels until its damage is submitted. The primary's
+conservative freshness query therefore belongs to the outer GDI call, not
+each pixel accessor; separate calls must still observe another consumer.
+
+Microsoft [Flip](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+and [DD_FLIPDATA](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_flipdata)
+carry both nonblocking and NOVSYNC flags to the driver. Resident SHOW must
+carry these policies too: no retrace wait for either request, and busy
+refusal before submitting work for a nonblocking request. Normal blocking
+flips and palette synchronization retain their existing policy.
+`ciuki_present2d` adds a final 32-bit `flags` field (size 60, offset 56):
+NOVSYNC=1 and DONOTWAIT=2, valid only for SHOW. The independent ABI oracle
+pins both constants, the field offset and the new record size. All image
+consumers must be rebuilt together. A successful resident Flip records its
+frame after rotation without issuing a second SHOW with default flags.
+
+The [65554 datasheet](https://copleyservices.com/65554_Datasheet.pdf), CR40
+(PDF page 154, printed 10-32), requires XR09.0 for the extended start-address
+latch. An accepted firmware mode with XR09.0 clear must retain accelerated
+blits and present through the common blit path; it must not advertise that
+flip callback. Do not change firmware addressing/timing bits to enable it.
+
+A failed display-start submission is not proof that the old front is still
+displayed. The common boundary must restore the previous front with a
+checked blocking flip, or refuse subsequent resident pixel work until that
+recovery succeeds. A cached row match cannot substitute for recovery, and
+destroy/reallocation cannot write storage while its scanout is uncertain.
+
+The production launch transport returns ETIMEDOUT after queuing a request
+without learning its PID. On that result, stop the test run through the
+existing unknown-process path: a delayed reply cannot authorize subsequent
+checks or termination of an unrelated, previously tracked process family.
+
+Round 3 rechecked the local Resource Kit `wrkc12_1.htm:18` (accelerated
+offscreen blits and buffer flipping) and `wrkc25_5.htm:49–51` (Win32
+preemption and separate message queues). The prior polling and media
+decisions remain unchanged; this round qualifies the five review cases.
+
+Each review finding has a regression exercised against the pre-fix code;
+commands, failures, final results and physical qualification remain in the
+Round 3 implementer report.
+
 ## Round 2 continuation: retained windows and indexed activation
 
 Continuation research checked the Microsoft [surface callback contract](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_surfacecallbacks),

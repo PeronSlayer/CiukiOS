@@ -45,6 +45,15 @@ static void game_open_cleanup(struct app *a, struct at_check *c, uint32_t pid)
         mark("quit-cleanup",c->id,"unknown_process_stop_run");
     }
 }
+static void game_launch_cleanup(struct app *a, struct at_check *c, int result)
+{
+    /* A queued launch can start even though its reply misses our deadline.
+     * Without its PID neither discovery nor family cleanup can be proved. */
+    if (result==-ETIMEDOUT) {
+        at_figure(c->figures,sizeof(c->figures),"cleanup","unknown_process");
+        game_open_cleanup(a,c,0);
+    }
+}
 /* fx-endtask: Alt+F4 to the game's focused window, as a user closes it (the
  * desktop's Alt+F4 is desk_user_close: WM_CLOSE through SC_CLOSE, the title
  * button's path). Never sent while no window of the game holds the focus:

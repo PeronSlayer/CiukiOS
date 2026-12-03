@@ -45,10 +45,10 @@ DDRESULT dd_resident_write(struct dd_surface *s, const RECT *area) {
   if (!s->resident_id) return 0;
   return resident_transfer(s,area,CIUKI_PRESENT2D_WRITE);
 }
-DDRESULT dd_resident_show(struct dd_surface *s) {
+DDRESULT dd_resident_show(struct dd_surface *s, DWORD flags) {
   if (!s->resident_id) return 1; /* legacy/system-memory FRAME */
   struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=s->resident_id,
-      .width=s->dib.width,.height=s->dib.height};
+      .width=s->dib.width,.height=s->dib.height,.flags=flags};
   DDRESULT r=resident_submit(s,&q);
   if (!r && dd_native_presented) dd_native_presented(&s->device->lease);
   return r;
@@ -79,7 +79,7 @@ static int API resident_gdi(void *opaque,unsigned op,const RECT *r,const void *i
   if (!op) return 1; /* private GDI attach: this surface already owns VRAM */
   struct dd_surface *s=opaque;
   /* USER/GDI can change a shared primary while this DC remains held. A
-   * primary CPU access always refreshes; private offscreen images retain
+   * primary CPU primitive refreshes at its first access; offscreen images retain
    * their ordinary local dirty tracking. This query moves no pixel data. */
   if (op==~0u) return (s->caps&DDSCAPS_PRIMARYSURFACE) ? (int)++resident_query_serial : 0;
   const struct w32_dib *src=input;
