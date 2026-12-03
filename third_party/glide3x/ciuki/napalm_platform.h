@@ -12,13 +12,20 @@ typedef float FxFloat;
 #include "../glide3x/h5/incsrc/h3defs.h"
 #include "../glide3x/h5/incsrc/h3regs.h"
 typedef struct {
-    struct { FxU32 pciBaseAddr[4]; } pciInfo;
-    struct { FxU32 ioPortBase, slaveIOBase[3], slaveIOPortBase[3]; } regInfo;
+    struct { FxU32 pciBaseAddr[4], numChips; } pciInfo;
+    struct { FxU32 ioPortBase, slaveIOBase[3], slaveIOPortBase[3], rawLfbBase; } regInfo;
+    struct {
+        FxU32 colBuffStart0[1], colBuffStart1[1], lfbBuffAddr0[1];
+        FxU32 bufStrideInTiles, bufLfbStride, enable2ndbuffer;
+    } buffInfo;
+    FxU32 h3pixelSample, h3nwaySli, h3pixelSize;
 } hwcBoardInfo;
 struct np_context {
     const struct tdfx_napalm_io *io;
     int error;
     unsigned chips, selected;
+    const struct tdfx_napalm_readback_io *readback_io;
+    uint32_t readback_format, readback_stride_bits, temporary_bar;
     struct {
         FxU32 chipCount, grPixelSample, sliBandHeight, chipmask;
         struct { struct { FxU32 fbzMode; } shadow; } state;
@@ -31,6 +38,8 @@ uint32_t tdfx_napalm_port_read(unsigned, unsigned, unsigned);
 void tdfx_napalm_port_write(unsigned, unsigned, unsigned, uint32_t);
 void tdfx_napalm_room(unsigned);
 void tdfx_napalm_render_write(uint32_t);
+uint32_t tdfx_napalm_lfb_read(uintptr_t, unsigned);
+void *tdfx_napalm_zero(void *, int, size_t);
 #define FXFALSE 0
 #define LOG(x) ((void)0)
 #define GDBG_INFO(...) ((void)0)
@@ -56,6 +65,8 @@ void tdfx_napalm_render_write(uint32_t);
 #define hwcSetSLIAAMode tdfx_napalm_up_mode
 #define _grEnableSliCtrl tdfx_napalm_up_sli_enable
 #define _grDisableSliCtrl tdfx_napalm_up_sli_disable
+#define hwcAAReadRegion16 tdfx_napalm_up_read_region
+#define HWC_RAW_LFB_STRIDE (tdfx_napalm_current->readback_stride_bits)
 #define GR_BEGIN_NOFIFOCHECK(...) __typeof__(tdfx_napalm_current->glide) *gc = &tdfx_napalm_current->glide
 #define _grChipMask(mask) (tdfx_napalm_current->selected = (mask))
 #define REG_GROUP_BEGIN(...) ((void)0)
@@ -66,4 +77,5 @@ void hwcSetSLIAAMode(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32,
                      FxU32, FxU32, FxU32, FxU32, FxU32);
 void _grEnableSliCtrl(void);
 void _grDisableSliCtrl(void);
+FxU32 hwcAAReadRegion16(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *);
 #endif

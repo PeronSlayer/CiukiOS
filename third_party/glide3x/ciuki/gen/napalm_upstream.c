@@ -20,7 +20,9 @@
 
 
 /* MODIFIED by CiukiOS on 2026-12-03: generated kernel compilation
- * view; platform access macros and private symbol names only. */
+ * view; checked platform accesses, private symbols, unsigned register
+ * shifts and offscreen readback inputs/corrections. ciuki/PATCHES.md
+ * lists every adaptation; original upstream files are unchanged. */
 
 #include "../napalm_platform.h"
 
@@ -1485,4 +1487,660 @@ _grDisableSliCtrl(void)
   _grChipMask( gc->chipmask );
   
 #undef FN_NAME
+}
+
+static void hwcReadRegion565(hwcBoardInfo *bInfo, FxU32 src, FxU32 src_x, FxU32 src_y, FxU32 src_width, FxU32 src_height, FxU32 strideInBytes, FxU16 *dst, FxU32 renderMask, FxU32 compareMask)
+{
+  FxU32 end_x, end_y;
+  FxU32 x, y;
+  uintptr_t s;
+  FxU32 stride_diff ;
+
+#if __POWERPC__
+  src += bInfo->pciInfo.swizzleOffset[3];
+#endif
+
+  end_x = src_x + src_width;
+  end_y = src_y + src_height;
+
+  s = (uintptr_t)(src + src_x*2);
+  for (y = 0; y < src_y; y++) if((y & renderMask) == compareMask) s += strideInBytes;
+
+  stride_diff = strideInBytes - (src_width*2);
+
+#if GL_X86
+  if (CPUInfo && (CPUInfo->os_support & _CPU_FEATURE_MMX))
+    {
+      /* MMX Optimized Loop */
+#ifdef __GNUC__
+      MMX_SETUP2(0x0000F800, /* a r */
+                 0x07E0001F, /* g b */
+                 0x00010001, /* a<<=0 r<<=0 */
+                 0x00200800, /* g<<=5 b<<=11 */
+                 0x00001080, /* a=00000000 r=10000100 */
+                 0x10401080  /* g=10000010 b=10000100 */
+      );
+#elif defined(__WATCOMC__)
+#else
+      __asm {
+	    emms /* mmx */
+
+        /* mm7 = zero */
+        pXor	mm7,	mm7;
+
+        /* mm6 = mask */
+        push	0x0000F800;		/* a r */
+        push	0x07E0001F;		/* g b */
+        MovQ	mm6,	[esp]
+        Add	esp,	8
+
+        /* mm5 = multiplier*/
+        push	0x00010001;		/* a<<=0 r<<=0 */
+        push	0x00200800;		/* g<<=5 b<<=11 */
+        MovQ	mm5,	[esp]
+        Add	esp,	8
+
+        /* mm4 = multiplier2*/
+        push	0x00001080;		/* a=00000000 r=10000100 */
+        push	0x10401080;		/* g=10000010 b=10000100 */
+        MovQ	mm4,	[esp]
+        Add	esp,	8
+
+        }
+#endif
+
+      for(y = src_y; y < end_y; y++)
+        {
+          if((y & renderMask) == compareMask)
+            {
+              /* This chip owns this scanline. */
+#ifdef __GNUC__
+              MMX_LOOP2(s, dst, src_width, stride_diff);
+#elif defined(__WATCOMC__)
+#else
+              __asm {
+
+                /* Scanline Setup */
+                Mov	eax,	s
+                Mov	edx,	dst
+                Mov	edi,	src_width
+                Shl	edi,	3
+                Add	edi,	edx
+				Xor	ebx,	ebx
+
+                align 8
+
+                loop_begin:
+                /* Read pixel, and increase to 64 bits */
+                mov	bx,	word ptr [eax]	/* ebx has packed rgb */
+#if 0
+                mov	ecx,    ebx			/* ecx too */
+		Shl	ebx,	3			/* bl now has b */
+		Shl	bh,     2			/* bh now has g */
+		Shl	ecx,	8			/* shift so r sig bit is bit 23 */
+		And	ecx,	0xF80000		/* ecx now has r */
+		Mov	cx,	bx			/* ecx now has r,g,b */
+		MovD	mm0,	ecx			/* Copy RGB into mm0 */
+		pUnpckLBW	mm0,	mm7		/* Bytes -> Words */
+		pSLLQ	mm0,	4			/* Shift everything left 4 bits */
+		pMulHW	mm0,	mm4			/* 0000 1080 1040 1080 - Replicate high bits to missing low bits */
+#else
+		MovD		mm0,	ebx		/* Copy RGB into mm0 */
+		pUnpckLWD	mm0,	mm0		/* Rep Low Words -> High Words */
+		pUnpckLDQ	mm0,	mm0		/* Rep Low Dword -> High Dword */
+		pAnd		mm0,	mm6		/* 0000 F800 07E0 001F - Mask cols */
+		pMulLW		mm0,	mm5		/* 0001 0001 0020 0800 - Shifts all cols left */
+		pSRLQ		mm0,	4		/* Shift everything back right, but only 4 */
+		pMulHW		mm0,	mm4		/* 0000 1080 1040 1080 - Replicate high bits to missing low bits */
+#endif
+
+		/* Accumulate */
+		MovQ		mm3,	mmword ptr [edx]
+		pAddUSW		mm3,	mm0
+		MovQ		[edx],	mm3
+                Add		eax,	2
+		Add		edx,	8
+
+		/* Loop */
+		cmp		edi,	edx
+		jne		loop_begin
+
+		/* Next scanline */
+		add		eax,	stride_diff
+		mov		s,		eax
+		mov		dst,	edx
+
+                };
+#endif
+            }
+          else
+            {
+              dst += src_width*4;
+            }
+        }
+
+
+	MMX_RESET();
+    }
+  else
+#endif
+    {
+      /* Standard Unoptimized Loop */
+      for(y = src_y; y < end_y; y++)
+        {
+          if((y & renderMask) == compareMask)
+            {
+              /* This chip owns this scanline. */
+			  for(x = src_x; x < end_x; x++)
+			  {
+                *dst++ += (FxU16) ((tdfx_napalm_lfb_read(s, 2) >> 00) & 0x1F) << 3;
+                *dst++ += (FxU16) ((tdfx_napalm_lfb_read(s, 2) >> 05) & 0x3F) << 2;
+                *dst++ += (FxU16) ((tdfx_napalm_lfb_read(s, 2) >> 11) & 0x1F) << 3;
+                dst++;
+                s+=2;
+              }
+              s += stride_diff;
+            }
+          else
+            {
+              dst += src_width*4;
+            }
+        }
+    }
+}
+
+static void hwcReadRegion1555(hwcBoardInfo *bInfo, FxU32 src, FxU32 src_x, FxU32 src_y, FxU32 src_width, FxU32 src_height, FxU32 strideInBytes, FxU16 *dst, FxU32 renderMask, FxU32 compareMask)
+{
+  FxU32 end_x, end_y;
+  FxU32 x, y;
+  uintptr_t s;
+  FxU32 stride_diff ;
+
+#if __POWERPC__
+  src += bInfo->pciInfo.swizzleOffset[3];
+#endif
+
+  end_x = src_x + src_width;
+  end_y = src_y + src_height;
+
+  s = (uintptr_t)(src + src_x*2);
+  for (y = 0; y < src_y; y++) if((y & renderMask) == compareMask) s += strideInBytes;
+
+  stride_diff = strideInBytes - (src_width*2);
+
+#if GL_X86
+  if (CPUInfo && (CPUInfo->os_support & _CPU_FEATURE_MMX))
+    {
+      /* MMX Optimized Loop */
+#ifdef __GNUC__
+      MMX_SETUP2(0x00007C00, /* a r */
+                 0x03E0001F, /* g b */
+                 0x00000001, /* a<<=0 r<<=0 */
+                 0x00200400, /* g<<=5 b<<=10 */
+                 0x00001080, /* a=0000000000 r=1000010000 */
+                 0x10801080  /* g=1000010000 b=1000010000 */
+      );
+#elif defined(__WATCOMC__)
+#else
+      __asm {
+	    emms /* mmx */
+
+        /* mm7 = zero */
+        pXor	mm7,	mm7;
+
+        /* mm6 = mask */
+        push	0x00007C00;		/* a r */
+        push	0x03E0001F;		/* g b */
+        MovQ	mm6,	[esp]
+        Add	esp,	8
+
+	/* mm5 = multiplier*/
+	push	0x00000001;		/* a<<=0 r<<=0 */
+	push	0x00200400;		/* g<<=5 b<<=10 */
+	MovQ	mm5,	[esp]
+	Add	esp,	8
+
+        /* mm4 = multiplier2*/
+	push	0x00001080;		/* a=0000000000 r=1000010000 */
+	push	0x10801080;		/* g=1000010000 b=1000010000 */
+	MovQ	mm4,	[esp]
+	Add	esp,	8
+
+	}
+#endif
+
+	for(y = src_y; y < end_y; y++)
+          {
+            if((y & renderMask) == compareMask)
+              {
+                /* This chip owns this scanline. */
+#ifdef __GNUC__
+                MMX_LOOP2(s, dst, src_width, stride_diff);
+#elif defined(__WATCOMC__)
+#else
+                __asm {
+
+                  /* Scanline Setup */
+                  Mov	eax,	s
+		  Mov	edx,	dst
+		  Mov	edi,	src_width
+                  Shl	edi,	3
+		  Add	edi,	edx
+		  Xor	ebx,	ebx
+
+                  align 8
+                  loop_begin:
+                  /* Read pixel, and increase to 64 bits */
+                  mov	bx,		word ptr [eax]	/* ebx has packed rgb */
+#if 0
+                  mov	        ecx,    ebx				/* ecx too */
+		  Shl	        ebx,	3				/* bl now has b */
+                  Shl	        bh,     3				/* bh now has g */
+		  Shl	        ecx,	9				/* shift so r sig bit is bit 23 */
+		  And	        ecx,	0xF80000        		/* ecx now has r */
+		  Mov	        cx,	bx				/* ecx now has r,g,b */
+		  MovD	        mm0,	ecx				/* Copy RGB into mm0 */
+		  pUnpckLBW	mm0,	mm7				/* Bytes -> Words */
+		  pSLLQ	        mm0,	4				/* Shift everything left 4 bits */
+		  pMulHW	mm0,	mm4				/* 0000 1080 1080 1080 - Replicate high bits to missing low bits */
+#else
+                  MovD		mm0,	ebx				/* Copy RGB into mm0 */
+		  pUnpckLWD	mm0,	mm0				/* Rep Low Words -> High Words */
+		  pUnpckLDQ	mm0,	mm0				/* Rep Low Dword -> High Dword */
+		  pAnd		mm0,	mm6				/* 0000 7C00 03E0 001F - Mask cols */
+		  pMulLW	mm0,	mm5				/* 0000 0001 0020 0400 - Shifts all cols left */
+		  pSRLQ		mm0,	4				/* Shift everything back right, but only 4 */
+		  pMulHW	mm0,	mm4				/* 0000 1080 1080 1080 - Replicate high bits to missing low bits */
+#endif
+
+		  /* Accumulate */
+		  MovQ		mm3,	mmword ptr [edx]
+		  pAddUSW	mm3,	mm0
+		  MovQ		[edx],	mm3
+		  Add		eax,	2
+		  Add		edx,	8
+
+		  /* Loop */
+		  cmp		edi,	edx
+		  jne		loop_begin
+
+                  /* Next scanline */
+		  add		eax,	stride_diff
+		  mov		s,		eax
+		  mov		dst,	edx
+
+                  };
+#endif
+              }
+            else
+              {
+                dst += src_width*4;
+              }
+          }
+
+
+	  MMX_RESET();
+    }
+  else
+#endif
+    {
+      /* Standard Unoptimized Loop */
+      for(y = src_y; y < end_y; y++)
+        {
+          if((y & renderMask) == compareMask)
+            {
+              /* This chip owns this scanline. */
+              for(x = src_x; x < end_x; x++)
+			  {
+                *dst++ += (FxU16) ((tdfx_napalm_lfb_read(s, 2) >> 00) & 0x1F) << 3;
+                *dst++ += (FxU16) ((tdfx_napalm_lfb_read(s, 2) >> 05) & 0x1F) << 3;
+                *dst++ += (FxU16) ((tdfx_napalm_lfb_read(s, 2) >> 10) & 0x1F) << 3;
+                dst++;
+                s+=2;
+              }
+              s += stride_diff;
+            }
+          else
+            {
+              dst += src_width*4;
+            }
+        }
+    }
+}
+
+static void hwcReadRegion8888(hwcBoardInfo *bInfo, FxU32 src, FxU32 src_x, FxU32 src_y, FxU32 src_width, FxU32 src_height, FxU32 strideInBytes, FxU16 *dst, FxU32 renderMask, FxU32 compareMask)
+{
+  FxU32 end_x, end_y;
+  FxU32 x, y;
+  uintptr_t s;
+  FxU32 stride_diff ;
+
+#if __POWERPC__
+  src += bInfo->pciInfo.swizzleOffset[1];
+#endif
+
+  end_x = src_x + src_width;
+  end_y = src_y + src_height;
+
+  s = (uintptr_t)(src + src_x*4);
+  for (y = 0; y < src_y; y++) if((y & renderMask) == compareMask) s += strideInBytes;
+
+  stride_diff = strideInBytes - (src_width*4);
+
+#if GL_X86
+  if (CPUInfo && (CPUInfo->os_support & _CPU_FEATURE_MMX))
+    {
+      /* MMX Optimized Loop */
+#ifdef __GNUC__
+      MMX_SETUP4();
+#elif defined(__WATCOMC__)
+#else
+		__asm {
+			emms /* mmx */
+
+			pXor mm7, mm7
+		}
+#endif
+
+      for(y = src_y; y < end_y; y++)
+        {
+          if((y & renderMask) == compareMask)
+            {
+#ifdef __GNUC__
+              MMX_LOOP4(s, dst, src_width, stride_diff);
+#elif defined(__WATCOMC__)
+#else
+              /* This chip owns this scanline. */
+              __asm {
+
+                /* Scanline Setup */
+                Mov		eax,	s
+                Mov		edx,	dst
+		Mov		edi,	src_width
+		Shl		edi,	3
+		Add		edi,	edx
+
+                align 8
+                loop_begin:
+                /* Read pixel, and increase to 64 bits */
+                MovD		mm0,	dword ptr [eax]
+                pUnpckLBW	mm0,	mm7
+
+                /* Accumulate */
+		MovQ		mm3,	mmword ptr [edx]
+		pAddUSW		mm3,	mm0
+		MovQ		[edx],	mm3
+		Add		eax,	4
+		Add		edx,	8
+
+                /* Loop */
+		cmp		edi,	edx
+		jne		loop_begin
+
+		/* Next scanline */
+		add		eax,	stride_diff
+		mov		s,	eax
+		mov		dst,	edx
+
+                };
+#endif
+            }
+          else
+            {
+              dst += src_width*4;
+            }
+        }
+
+
+	MMX_RESET();
+    }
+  else
+#endif
+    {
+      /* Standard Unoptimized Loop */
+      for(y = src_y; y < end_y; y++)
+        {
+          if((y & renderMask) == compareMask)
+            {
+              /* This chip owns this scanline. */
+              for(x = src_x; x < end_x; x++)
+                {
+                  *dst++ += (FxU16) (tdfx_napalm_lfb_read(s, 4) >> 0) & 0xFF;
+                  *dst++ += (FxU16) (tdfx_napalm_lfb_read(s, 4) >> 8) & 0xFF;
+                  *dst++ += (FxU16) (tdfx_napalm_lfb_read(s, 4) >> 16) & 0xFF;
+                  *dst++ += (FxU16) (tdfx_napalm_lfb_read(s, 4) >> 24) & 0xFF;
+
+                  s+=4;
+                }
+              s += stride_diff;
+            }
+          else
+            {
+              dst += src_width*4;
+            }
+        }
+    }
+}
+
+FxU32 hwcAAReadRegion16(hwcBoardInfo *bInfo, FxU32 colBufNum,
+                                   FxU32 src_x, FxU32 src_y,
+                                   FxU32 src_width, FxU32 src_height,
+								   FxU16 *buffer)
+
+{
+  /* We want to save off a 32-bit .TGA file (or whatever), even though
+   * we only have 16-bit buffers.  In order to do this we have to individually
+   * read from each AA sample buffer and merge the results by hand.   The merging
+   * is the easy part.  Reading from each buffer individually is the really hard
+   * part.  It would have ruled to have the read hardware have some way to "select"
+   * which sample we want to read from, rather than always read from all of them.
+   *
+   * So, the strategy is this.  First, figure out where the master and slave chips
+   * are mapped and save off their config info.  Then, map everything to where the
+   * slaves live and deconfigure the magic AA read stuff.  Then, for each chip we'll
+   * map it to where the master was supposed to be.  Then we move the tileMark to the
+   * base of the primary AA buffer and snarf the data.  Then we do the same for the
+   * secondary AA buffer.  We then put the lfb config back where we're supposed to and
+   * then map the chip back to the slave location.
+   *
+   * After we've done all that we map everything back the way it was originally and then
+   * (finally) save off the image file to disk.  */
+
+  /* Note: This routine currently doesn't grok anything more than four chip configs. */
+
+  /* Colourless: I've changed the way things work here to fix up 4 chip configs and
+   * also an effort to improve the accuracy of 16 bit dumps. Lots of bits were being
+   * lost in 4x and 8x. */
+
+  FxU32 memBase1[4];
+  FxU32 cfgInitEnable[4];
+  FxU32 cfgPciDecode[4];
+  FxU32 cfgAALfbCtrl[4];
+  FxU32 cfgSliLfbCtrl[4];
+  FxU32 cfgAADepthBufferAperture[4];
+  FxU32 chip, numChips;
+  FxU32 temp, vidProcCfg;
+  FxU32 compareMask, renderMask;
+  FxU32 lfbMemoryConfig, lfbMemoryConfigTemp;
+  void (*hwcReadRegionFunc)(hwcBoardInfo *bInfo, FxU32 src, FxU32 src_x, FxU32 src_y, FxU32 src_width, FxU32 src_height, FxU32 strideInBytes, FxU16 *dst, FxU32 renderMask, FxU32 compareMask);
+
+  if(!buffer) return 0;
+
+  /* Clear buffer */
+  tdfx_napalm_zero(buffer, 0, src_width * src_height * 8);
+
+  numChips = bInfo->pciInfo.numChips;
+
+  /* Hack for single chip mode. Is this needed? */
+  if (bInfo->h3pixelSample == 1 && bInfo->h3nwaySli == 1) numChips = 1;
+
+  /* Have to do it the hard way for 16-bit
+   * or for the new way of doing 2-sample
+   * or 4 chip boards */
+  if (tdfx_napalm_current->readback_io || (bInfo->h3pixelSize == 2) ||
+      (bInfo->h3pixelSample == 2) ||
+      (numChips == 4 && bInfo->h3pixelSample != 1)) {
+
+    /* Figure out framebuffer format (1555 or 565) */
+    HWC_IO_LOAD(bInfo->regInfo, vidProcCfg, vidProcCfg);
+    switch(tdfx_napalm_current->readback_format) {
+    case SST_OVERLAY_PIXEL_RGB1555D:
+    case SST_OVERLAY_PIXEL_RGB1555U:
+      hwcReadRegionFunc = hwcReadRegion1555;
+      break;
+
+    case SST_OVERLAY_PIXEL_RGB565D:
+    case SST_OVERLAY_PIXEL_RGB565U:
+      hwcReadRegionFunc = hwcReadRegion565;
+      break;
+
+    case SST_OVERLAY_PIXEL_RGB32U:
+      hwcReadRegionFunc = hwcReadRegion8888;
+      break ;
+    }
+
+    /* First, figure out where everything is. */
+    for(chip = 0; chip < numChips; chip++) {
+      memBase1[chip] = hwcReadConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, memBaseAddr1));
+      cfgInitEnable[chip] = hwcReadConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgInitEnable_FabID));
+      cfgPciDecode[chip] = hwcReadConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgPciDecode));
+      cfgSliLfbCtrl[chip] = hwcReadConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgSliLfbCtrl));
+      cfgAALfbCtrl[chip] = hwcReadConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgAALfbCtrl));
+      cfgAADepthBufferAperture[chip] = hwcReadConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgAADepthBufferAperture));
+    }
+
+    /* Map everyone to where the slave lives and disable snooping, SLI && AA reads */
+    for(chip = 0; chip < numChips; chip++) {
+      temp = cfgInitEnable[chip] >> 8;
+      temp &= ~(SST_ADDRESS_SNOOP_ENABLE|
+                SST_MEMBASE0_SNOOP_ENABLE|
+                SST_MEMBASE1_SNOOP_ENABLE|
+                SST_ADDRESS_SNOOP_SLAVE);
+      temp |= SST_ENABLE_BASE_ADDR_WRITES;
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgInitEnable_FabID), temp << 8);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgSliLfbCtrl),0);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgAALfbCtrl),0);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgAADepthBufferAperture),0);
+      /* For PowerPC systems we have to futz around with cfgPciDecode a bit more since the master would normally try to decode
+       * 256MB of address space, which will screw up when we map it to where the slaves live. */
+#if __POWERPC__
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgPciDecode),
+                             SST_PCI_IOBASE0_DECODE_256 | SST_PCI_MEMBASE0_DECODE_32MB | SST_PCI_MEMBASE1_DECODE_64MB);
+#else
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgPciDecode),cfgPciDecode[chip] & ~SST_MEMBASE1_SNOOP);
+#endif
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, memBaseAddr1),tdfx_napalm_current->temporary_bar);
+		}
+
+    /* Map chips and read buffers */
+    for(chip = 0; chip < numChips; chip++) {
+
+      /* Grab SLI config stuff */
+      if(cfgSliLfbCtrl[chip] & SST_SLI_LFB_READ_ENABLE) {
+        renderMask = (cfgSliLfbCtrl[chip] & SST_SLI_LFB_RENDERMASK) >> SST_SLI_LFB_RENDERMASK_SHIFT;
+        compareMask = (cfgSliLfbCtrl[chip] & SST_SLI_LFB_COMPAREMASK) >> SST_SLI_LFB_COMPAREMASK_SHIFT;
+      } else {
+        /* Non-SLI, use all scanlines */
+        compareMask = renderMask = 0x00;
+      }
+
+      /* Map chip to master address space. */
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, memBaseAddr1),memBase1[0]);
+      /* Again, on PowerPC we have to reprogram the chip we're looking at to decode the proper amount of memory. (256MB) */
+#if __POWERPC__
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgPciDecode),
+                             SST_PCI_IOBASE0_DECODE_256 | SST_PCI_MEMBASE0_DECODE_32MB | SST_PCI_MEMBASE1_DECODE_256MB);
+#endif
+
+      /* This will always read from the master, but all chips share the same values. */
+      if(chip == 0) {
+        HWC_IO_LOAD(bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfig);
+      } else {
+        HWC_IO_LOAD_SLAVE(chip, bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfig);
+      }
+
+      /* Just bang on lfbMemConfig to point to the base of the color buffer we want. */
+      lfbMemoryConfigTemp =
+        SST_RAW_LFB_TILE_BEGIN_PAGE_MUNGE((bInfo->buffInfo.colBuffStart0[colBufNum] >> 12))
+        | HWC_RAW_LFB_STRIDE
+        | (bInfo->buffInfo.bufStrideInTiles << SST_RAW_LFB_TILE_STRIDE_SHIFT);
+
+      if(chip == 0) {
+        HWC_IO_STORE(bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfigTemp);
+      } else {
+        HWC_IO_STORE_SLAVE(chip,bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfigTemp);
+      }
+
+      /* Read primary AA buffer */
+      hwcReadRegionFunc(bInfo, bInfo->regInfo.rawLfbBase + bInfo->buffInfo.colBuffStart0[colBufNum],
+                        src_x, src_y, src_width, src_height, bInfo->buffInfo.bufLfbStride, buffer,
+                        renderMask, compareMask);
+
+      /* Now do secondary AA buffer, if enabled. */
+      if(bInfo->buffInfo.enable2ndbuffer) {
+        lfbMemoryConfigTemp =
+          SST_RAW_LFB_TILE_BEGIN_PAGE_MUNGE((bInfo->buffInfo.colBuffStart1[colBufNum] >> 12))
+          | HWC_RAW_LFB_STRIDE
+          | (bInfo->buffInfo.bufStrideInTiles << SST_RAW_LFB_TILE_STRIDE_SHIFT);
+
+        if(chip == 0) {
+          HWC_IO_STORE(bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfigTemp);
+        } else {
+          HWC_IO_STORE_SLAVE(chip,bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfigTemp);
+        }
+
+        /* Read seconday AA buffer */
+        hwcReadRegionFunc(bInfo, bInfo->regInfo.rawLfbBase + bInfo->buffInfo.colBuffStart1[colBufNum],
+                          src_x, src_y, src_width, src_height, bInfo->buffInfo.bufLfbStride, buffer,
+                          renderMask, compareMask);
+      }
+
+      /* Restore lfbMemoryConfig */
+      if(chip == 0) {
+        HWC_IO_STORE(bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfig);
+      } else {
+        HWC_IO_STORE_SLAVE(chip,bInfo->regInfo, lfbMemoryConfig, lfbMemoryConfig);
+      }
+
+      /* Put chip back in temp location with the rest of the slaves. */
+#if __POWERPC__
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgPciDecode),
+                             SST_PCI_IOBASE0_DECODE_256 | SST_PCI_MEMBASE0_DECODE_32MB | SST_PCI_MEMBASE1_DECODE_64MB);
+#endif
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, memBaseAddr1),tdfx_napalm_current->temporary_bar);
+
+    }
+
+    /* Map everyone back */
+    for(chip = 0; chip < numChips; chip++) {
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, memBaseAddr1),  memBase1[chip]);
+    }
+
+    /* Re-enable stuff */
+    for(chip = 0; chip < numChips; chip++) {
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgInitEnable_FabID), cfgInitEnable[chip]);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgSliLfbCtrl), cfgSliLfbCtrl[chip]);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgAALfbCtrl),  cfgAALfbCtrl[chip]);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgAADepthBufferAperture), cfgAADepthBufferAperture[chip]);
+      hwcWriteConfigRegister(bInfo, chip, offsetof(SstPCIConfigRegs, cfgPciDecode),cfgPciDecode[chip]);
+    }
+
+  } else {
+    /* 32-bit case is easy.  We only have to read from the primary buffer on the master and let
+     * the hardware do the rest */
+    hwcReadRegion8888(bInfo, bInfo->regInfo.rawLfbBase + bInfo->buffInfo.lfbBuffAddr0[colBufNum],
+                      src_x, src_y, src_width, src_height, bInfo->buffInfo.bufLfbStride, buffer,
+                      0x00, 0x00);
+  }
+
+  // Work out aaShift
+  if (bInfo->h3pixelSample == 8)
+    return 3;
+  else if (bInfo->h3pixelSample == 4)
+    return 2;
+  else if (bInfo->h3pixelSample == 2)
+    return 1;
+  else
+    return 0;
+
 }

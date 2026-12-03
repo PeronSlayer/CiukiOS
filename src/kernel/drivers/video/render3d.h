@@ -318,6 +318,12 @@ struct render3d_backend {
      * false: R5G6B5 (every other family). Its present copies without conversion; on a 16 bpp desktop of the other
      * layout the family's copy converts the frame (round 26, drm.h drm_convert_copy). */
     bool drm_window_x1r5g5b5;
+    /* Optional owner-authorized recovery after a completed hardware reset.
+     * Called by native_refresh under the worker's service reservation,
+     * outside presenter ownership. It must prove all old writers stopped
+     * before reset_retire, and may arrange fresh background admission.
+     * Existing contexts are retired, never resumed or replayed. */
+    int (*recover_service)(struct render3d_service *, void *);
 };
 struct render3d_host {
     void *ctx;
@@ -466,6 +472,14 @@ CKM_EXPORT bool render3d_close_retained(const struct render3d_service *,int erro
  * so the next mode qualifies 3D again; a real fault keeps it off. */
 CKM_EXPORT bool render3d_close_refused_only(const struct render3d_service *,int error);
 CKM_EXPORT int render3d_close_requalified(struct render3d_service *);
+/* Private owner authority: all hardware writers stopped by a proved reset,
+ * service reservation held, no request executing. Cancels jobs, closes DRM,
+ * frees old attachments and detaches; leaves an empty software service
+ * with monotonic handles/fences for a later fresh attachment. */
+CKM_EXPORT int render3d_reset_retire(struct render3d_service *);
+/* Built-in transport hook: revoke requests staged before reset retirement.
+ * Service reservation held. No presenter, allocation or filesystem work. */
+void render3d_service_revoked(struct render3d_service *);
 /* Native/Win32 trusted adapter boundary: uses the already bound display
  * nomination, never chooses a family or grants a presentation lease. */
 int render3d_native_prepare(void);

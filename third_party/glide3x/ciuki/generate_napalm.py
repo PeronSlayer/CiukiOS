@@ -32,6 +32,7 @@ def render():
     lin = (H5 / 'minihwc/lin_mode.c').read_text()
     init = (H5 / 'cinit/h3cinit.c').read_text()
     gsst = (H5 / 'glide3/src/gsst.c').read_text()
+    hwc = (H5 / 'minihwc/minihwc.c').read_text()
     # Complete non-DRI board section, including all analog/digital SLI/AA
     # combinations and both enable/disable branches. No #if path removed.
     board = lin[lin.index('#define CFG_READ'):]
@@ -43,17 +44,41 @@ def render():
         board = board.replace('((' + operand + ') <<', '(((FxU32)(' + operand + ')) <<')
     notice = lin[:lin.index('#include')]
     parts = [notice, '/* MODIFIED by CiukiOS on 2026-12-03: generated kernel compilation\n'
-             ' * view; platform access macros and private symbol names only. */\n',
+             ' * view; checked platform accesses, private symbols, unsigned register\n'
+             ' * shifts and offscreen readback inputs/corrections. ciuki/PATCHES.md\n'
+             ' * lists every adaptation; original upstream files are unchanged. */\n',
              '#include "../napalm_platform.h"\n',
              function(init, 'h3InitVga'), function(init, 'h3InitResetAll'), board,
              function(gsst, '_grEnableSliCtrl'), function(gsst, '_grDisableSliCtrl')]
+    for name in ('hwcReadRegion565', 'hwcReadRegion1555', 'hwcReadRegion8888'):
+        body = function(hwc, name)
+        # LFB offsets remain integers, never forged kernel pointers. The
+        # source's scalar branch is used: the kernel cannot execute MMX.
+        body = body.replace('FxU8 *s;', 'uintptr_t s;')
+        body = body.replace('(FxU8 *)(src + src_x*4)', '(uintptr_t)(src + src_x*4)')
+        body = body.replace('(*(FxU16*) s)', 'tdfx_napalm_lfb_read(s, 2)')
+        body = body.replace('(*(FxU32*) s)', 'tdfx_napalm_lfb_read(s, 4)')
+        if name != 'hwcReadRegion8888':
+            body = body.replace('src + src_x*4', 'src + src_x*2')
+        parts.append('\n'.join(line.rstrip() for line in body.splitlines()) + '\n')
+    body = function(hwc, 'hwcAAReadRegion16')
+    body = body.replace('memset(buffer,', 'tdfx_napalm_zero(buffer,')
+    body = body.replace('switch(vidProcCfg & SST_OVERLAY_PIXEL_FORMAT)',
+                        'switch(tdfx_napalm_current->readback_format)')
+    # An offscreen target has no scanout AA resolver; read its individual
+    # samples even for 32-bit colour, using the original general path.
+    body = body.replace('if ((bInfo->h3pixelSize == 2) ||',
+                        'if (tdfx_napalm_current->readback_io || (bInfo->h3pixelSize == 2) ||')
+    body = body.replace('memBase1[1]', 'tdfx_napalm_current->temporary_bar')
+    parts.append('\n'.join(line.rstrip() for line in body.splitlines()) + '\n')
     return '\n'.join(parts)
 
 
 def main():
     # Verify original input bytes independently of the generated view.
     sums = dict(row.split('  ', 1)[::-1] for row in (ROOT / 'SHA256SUMS').read_text().splitlines())
-    for path in ('glide3x/h5/minihwc/lin_mode.c', 'glide3x/h5/cinit/h3cinit.c', 'glide3x/h5/glide3/src/gsst.c'):
+    for path in ('glide3x/h5/minihwc/lin_mode.c', 'glide3x/h5/cinit/h3cinit.c',
+                 'glide3x/h5/glide3/src/gsst.c', 'glide3x/h5/minihwc/minihwc.c'):
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != sums[path]:
             raise ValueError('upstream input changed: ' + path)
     target = ROOT / 'ciuki/gen/napalm_upstream.c'

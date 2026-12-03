@@ -687,6 +687,7 @@ static int reset_engine(void)
         engine.reason = "engine_reset_recovered";
         reset_pending = true;
     }
+    tdfx3d_owner_reset_complete(&engine, !e);
     resetting = false;
     return e;
 }

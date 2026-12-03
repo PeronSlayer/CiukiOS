@@ -312,6 +312,12 @@ static void reset_epoch(void)
      * charge the newly recovered desktop or issue another reset. */
     owner->lost(owner->ctx); owner->lost(owner->ctx);
     assert(!owner->ready && !quarantines && engine.cpu_safe && engine.active);
+    /* A freshly qualified owner at the same mode/engine but new reset
+     * epoch creates new platform state, never inherits the loss latch. */
+    owner=tdfx3d_mesa_owner(&device3d);
+    assert(owner && owner->ready);
+    assert(!owner->submit(owner->ctx, &config, w, 15));
+    assert(!quarantines && engine.cpu_safe && presenter_free());
 }
 
 int main(int argc, char **argv)

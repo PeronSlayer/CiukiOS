@@ -218,3 +218,64 @@ functions and the upstream BAR/decode/init/command registers; PCI status
 write-one-to-clear bits are excluded. Failure and stop restore the saved
 assignments before dropping the claims. Failed rollback retains them. This
 ownership step alone does not enable SLI rendering or promote the ledger.
+
+## fx-tdfxops continuation: individual-chip framebuffer readback
+
+The next dependency is Glide's complete non-DRI read/resolve transaction:
+`minihwc.c:6215-6887` at commit
+[`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c).
+Compile the complete `hwcReadRegion565`, `hwcReadRegion1555`,
+`hwcReadRegion8888` and `hwcAAReadRegion16` bodies. Retain their per-chip
+BAR remapping, snoop/SLI/AA read controls, tile-mark changes, sample
+accumulation and restoration. Kernel code uses the upstream scalar branch
+and checked LFB reads rather than dereferencing a physical/process pointer.
+Offscreen format is an explicit input, since the desktop overlay format
+does not describe an offscreen attachment. Individual-chip readback also
+applies to 32-bit offscreen surfaces without a configured scanout resolve.
+
+Two source defects need listed adaptations: the 16-bit readers' initial
+`src_x*4` must be `src_x*2`; and the one-chip 16-bit path cannot fetch the
+uninitialized `memBase1[1]`. Use the source's same temporary decode on one
+chip, supplied by the resource owner. No failure can make the original
+routine's unconditional return into a success: the adapter snapshots all
+touched configuration and LFB controls, latches access errors, and attempts
+an independent bounded rollback with a fresh error latch. A rollback
+failure retains the owner's mappings and leases. Output is published only
+after successful readback and restoration.
+
+The Linux v6.2 tdfx registration supplies no framebuffer resolve ioctl.
+Mesa 7.11.2 still requires the Glide DRI interface. These facts require a
+platform bridge to the non-DRI routines, not replacement of Mesa by a
+different driver. Windows 98 Resource Kit `wrkc24_3.htm:202-214` supplies
+fallback policy, not a framebuffer readback algorithm. The source was
+rechecked online and the book was read at the owner's read-only path.
+
+Fresh 3D admission after a completed original DDX reset requires retiring
+the old service, not reviving its contexts. The family records the reset
+epoch before invalidation and records completion only after the DDX's raw
+idle/readback proof. The worker's service reservation runs an optional
+private backend recovery callback. It pins the unchanged mode, restores
+the full saved 3D baseline with a fence and independent 2D self-check, then
+retires old queued jobs, DRM state and resource shadows under the DRM
+lifetime exclusion. Old handles and fences stay invalid: the service's
+handle/sequence counters never rewind. No failed draw is replayed.
+
+After all old claim aliases are revoked, a fresh background Q1-Q4 run
+recreates the owner and service at the same display generation. Reset
+failure, a guard violation, stale epoch/mode, an active request, failed
+restore or failed lease retirement leaves admission closed. Marker I/O
+and qualification run outside the presenter. Other families keep their
+existing quarantine policy unless they supply the optional callback.
+
+A same-mode reset also revokes requests already copied by the transport.
+Linux v6.2 [`drm_ioctl.c`](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/drm_ioctl.c)
+keeps the original `drm_file` identity across user copy and dispatch. The
+CiukiOS service can instead be retired and recreated at the same mode, so
+the private transport records a monotonic request epoch before copying.
+Retirement advances it while holding the service reservation; direct
+callers recheck after waiting for that reservation, and worker jobs recheck
+before dispatch. Saturation keeps the route closed. Queued/copying calls
+cannot bind to a replacement client, even if a driver reuses a context
+number. No public wire record or SDK ABI changes. The owner's read-only
+admission-pending callback covers both the initial and fresh Q1-Q4 worker,
+so clients retry a transient zero-feature answer while that worker runs.

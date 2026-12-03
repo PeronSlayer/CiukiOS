@@ -18,7 +18,7 @@
   "hashes": "SHA256SUMS records the original bytes of every vendored file at the commit above",
   "kernel_board_binding": "tdfx/driver.c supplies mapSlavePhysical's production authority callbacks: per-slave register and shared framebuffer decode leases before writes, checked PCI command/BAR/init/decode writes and assignment rollback before release. SLI/AA render and presentation integration remains incomplete (ciuki/PATCHES.md).",
   "modified": [
-    "ciuki/gen/napalm_upstream.c: generated complete lin_mode.c board section, h3InitVga/h3InitResetAll and _grEnableSliCtrl/_grDisableSliCtrl; platform access macros, private symbols and unsigned CFG_VIDEOCTRL operands (ciuki/PATCHES.md)",
+    "ciuki/gen/napalm_upstream.c: generated complete lin_mode.c board section, h3InitVga/h3InitResetAll, _grEnableSliCtrl/_grDisableSliCtrl, minihwc.c hwcReadRegion565/1555/8888 and hwcAAReadRegion16; checked platform accesses, private symbols, unsigned CFG_VIDEOCTRL operands, explicit offscreen format/stride and temporary BAR, corrected 16-bit X offset (ciuki/PATCHES.md)",
     "ciuki/gen/texture_upstream.h: original ditex.c tables, complete _grTexTextureMemRequired/_grTexCalcBaseAddress and gtex.c _grTexCalcMipmapLevelOffsetTiled; internal linkage and an explicit stride argument (ciuki/PATCHES.md)",
     "glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))",
     "glide3x/h5/glide3/src/gpci.c (fx-tdfxall 2026-11-25: _grSstDetectResources also probes device 0x7; fx-tdfxold 2026-11-25: also device 0x4 after 0x5; dated notices in the file header, license section 3.2(d))"

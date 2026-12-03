@@ -16,6 +16,7 @@ static unsigned refusal_logs;
 /* fx-q3exit round 3: the client close with the DRM lifetime exclusion
  * already held (render3d_close holds it for the whole teardown). */
 extern int drm_close_excluded(struct render3d_service *) __attribute__((weak));
+extern void render3d_service_revoked(struct render3d_service *) __attribute__((weak));
 /* fx-anim3d (drivers/video/drm/drm.c): the desktop's animation client gives
  * the device to a hardware context (weak for the fixtures without DRM). */
 extern int drm_yield_desktop(struct render3d_service *, const char *) __attribute__((weak));
@@ -621,7 +622,8 @@ static int sync_owned(struct render3d_service *s,struct render3d_context *c,stru
 }
 void render3d_device_lost(struct render3d_service *s)
 {
-    /* Permanent for the boot; do not reset, retry or release referenced VRAM. */
+    /* Retain every referenced writer. Only an explicit owner reset proof
+     * and reset_retire can retire this state; no request retries itself. */
     if (!s->quarantined && s->backend && s->backend->quarantine) s->backend->quarantine(s->device);
     s->quarantined=true; s->faulted=true;   /* fx-q3exit round 2: a fault, never re-qualified */
     for (unsigned i=0;i<R3D_CONTEXTS;i++) if (s->contexts[i].live && s->contexts[i].hardware) s->contexts[i].failure=-EIO;
@@ -935,6 +937,50 @@ int render3d_close_requalified(struct render3d_service *s)
     int e=close_excluded(s);
     render3d_drm_unexclude(s);
     return e;
+}
+int render3d_reset_retire(struct render3d_service *s)
+{
+    if (!s || !s->quarantined || !s->faulted || s->admission || s->busy) return -EINVAL;
+    if (!render3d_drm_exclude(s)) return -EBUSY;
+    if (__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST)) { render3d_drm_unexclude(s); return -EBUSY; }
+    /* Cancel even software jobs: an old request must not execute while
+     * the owner's heap is being retired. Complete its fence with loss. */
+    for (unsigned i=0;i<R3D_JOBS;i++) if (s->jobs[i].occupied) {
+        struct render3d_job *j=&s->jobs[i];
+        for (unsigned k=0;k<R3D_CONTEXTS;k++) {
+            struct render3d_context *c=&s->contexts[k];
+            if (!c->live || c->handle!=j->context) continue;
+            c->failure=-EIO;
+            if (j->fence.sequence>c->completed) c->completed=j->fence.sequence;
+            if (j->fence.ordinal>c->ordinal_completed) c->ordinal_completed=j->fence.ordinal;
+            if (c->queued) c->queued--;
+        }
+        j->result=-EIO; j->occupied=false; j->complete=true;
+        memset(s->ring[i],0,sizeof(s->ring[i]));
+    }
+    s->queued=0; s->head=0;
+    int error=s->drm && drm_close_excluded ? drm_close_excluded(s) : s->drm ? -EOPNOTSUPP : 0;
+    if (!error) {
+        if (render3d_service_revoked) render3d_service_revoked(s);
+        bool hardware=false;
+        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+            struct render3d_context *c=&s->contexts[i];
+            if (c->live && c->hardware) hardware=true;
+            if (c->resources) for (unsigned k=0;k<R3D_RESOURCES;k++) {
+                struct render3d_resource *r=&c->resources[k];
+                release(s,r->shadow,r->bytes);
+            }
+            release(s,c->resources,R3D_RESOURCES*sizeof(*c->resources));
+            memset(c,0,sizeof(*c));
+        }
+        if (hardware && s->backend && s->backend->unreserve) s->backend->unreserve(s->device);
+        if (s->backend && s->backend->detach) s->backend->detach(s,s->device);
+        s->backend=0; s->device=0; s->heap_first=s->heap_end=s->texture_first=0;
+        s->allocation_checkpoint=0; s->flip_lease=s->window_open=false;
+        s->keep_rows=0; s->quarantined=s->faulted=s->close_refused=false;
+    }
+    render3d_drm_unexclude(s);
+    return error;
 }
 /* fx-q3exit round 3 (lead decision 2026-11-23 12:14, review finding 2): the
  * teardown holds the DRM lifetime exclusion from the client's close to the

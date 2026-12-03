@@ -153,7 +153,7 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
     if (!linear || !e || pci->vendor != 0x121a) { fbdev_render3d_leave(); return 0; }
     uint32_t start = e->io.read(e->io.ctx, VIDEO_DESKTOP_START_ADDR);
     if (start == UINT32_MAX) { fbdev_render3d_leave(); return 0; }
-    if (platform.owner.generation != d->generation || platform.engine != e) {
+    if (platform.owner.generation != d->generation || platform.engine != e || platform.reset_epoch != e->reset_epoch) {
         platform.lost = false;
         platform.stats = (struct tdfx_fifo_stats){0};
     }

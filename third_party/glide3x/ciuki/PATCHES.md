@@ -17,6 +17,21 @@ generated output:
 - `cinit/h3cinit.c`: complete `h3InitVga` and `h3InitResetAll`.
 - `glide3/src/gsst.c`: complete `_grEnableSliCtrl` and `_grDisableSliCtrl`,
   including sample-count sharing and reversed compare masks for Y origin.
+- `minihwc/minihwc.c`: complete `hwcReadRegion565`, `hwcReadRegion1555`,
+  `hwcReadRegion8888`, `hwcAAReadRegion16`. Kernel compilation selects the
+  original scalar branch (no MMX). LFB loads and memset use checked platform
+  callbacks; offsets stay integers rather than fake pointers. The offscreen
+  attachment supplies its format and raw-LFB stride explicitly, and uses
+  the original per-chip accumulation path for 32-bit colour too (there is
+  no scanout AA resolver for that target). The 16-bit initial X offset is
+  corrected from x*4 to x*2. An owner-provided temporary BAR replaces the
+  uninitialized memBase1[1] on a single-chip board. The adapter snapshots
+  touched controls, checks the sample contributors for every scanline and
+  performs independent rollback/readback after a latched access failure.
+  Output and shift are published only after complete restoration. No
+  draw, mode, configuration branch or supported sample count is removed.
+  Trailing whitespace is normalized in the new reader compilation views;
+  the original source bytes are retained unchanged in minihwc.c.
 
 The platform header supplies only the fields these routines access and
 routes configuration, I/O-register, port and 3D-register accesses through

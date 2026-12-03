@@ -17,8 +17,11 @@ static uint32_t capacity,claim_first,claim_bytes,check_offset;
 static int claims[2]={-1,-1};
 static gen_t generations[2];
 static bool reported,stopping,runtime_marker,runtime_marker_retire;
+static bool reset_completed;
+static uint32_t reset_epoch;
 static struct vfs *marker_store;
 static uint16_t marker_device;
+static bool lost_proof(int,gen_t);
 static uint32_t read_reg(void *ctx,uint32_t r)
 {
     (void)ctx;
@@ -86,6 +89,7 @@ static void quarantine(void *ctx)
 void tdfx3d_owner_reset(struct tdfx_engine *e)
 {
     if (e!=engine) return;
+    reset_completed=false; reset_epoch=e->reset_epoch;
     device.qualified=false; device.lost=true; device.cpu_idle=false;
     if (device.consumer) {
         device.consumer->admission=false;
@@ -93,6 +97,12 @@ void tdfx3d_owner_reset(struct tdfx_engine *e)
         device.consumer->quarantined=true;
         render3d_device_lost(device.consumer);
     }
+}
+void tdfx3d_owner_reset_complete(struct tdfx_engine *e,bool success)
+{
+    if (e==engine && e->reset_epoch==reset_epoch)
+        reset_completed=success && e->active && e->cpu_safe && !e->quarantined &&
+            !device.guard_offset;
 }
 static int put(uint32_t r,uint32_t v)
 {
@@ -142,6 +152,65 @@ static int check2d(void *ctx)
     }
     engine->cpu_safe=true;
     return 0;
+}
+/* Called under the service reservation, outside the presenter. Reset is
+ * only permission to retire old writers. A complete fresh qualification
+ * must establish a new baseline/heap before another hardware OPEN. */
+int tdfx3d_owner_recover(struct render3d_service *s,void *ctx)
+{
+    if (ctx!=&device || !reset_completed) return 0;
+    if (!engine || !engine->active || engine->quarantined || !engine->cpu_safe ||
+        engine->reset_epoch!=reset_epoch || s!=device.consumer ||
+        s->generation!=device.generation || engine->fb.generation!=device.generation) return 0;
+    if (bg.control.active || s->busy || __atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST) ||
+        __atomic_load_n(&s->drm_exclusive,__ATOMIC_SEQ_CST)) return -EBUSY;
+    int error=fbdev_render3d_prepare(device.generation);
+    if (error) return error;
+    error=enter(0,device.generation);
+    if (!error) {
+        /* Saved shadow covers all FBI/TMU write-only state. Commands are
+         * excluded by shadow_registers, so this cannot replay a draw. */
+        for (unsigned i=0;!error && i<device.baseline_count;i++)
+            error=put(device.baseline[i].offset,device.baseline[i].value);
+        if (!error) error=fence();
+        if (!error) error=check2d(0);
+        device.restored=!error; device.cpu_idle=!error;
+        if (!error) engine->cpu_safe=true;
+        if (!error) leave(0);
+        else fbdev_render3d_leave(); /* unproved writer keeps FIFO state */
+    }
+    if (error) {
+        fbdev_render3d_prepared();
+        if (error!=-EBUSY && error!=-EACCES) {
+            reset_completed=false; engine->cpu_safe=false;
+            tdfx_engine_quarantine(engine,"reset_3d_restore_failed");
+        }
+        return error;
+    }
+    error=render3d_reset_retire(s);
+    if (!error) {
+        error=fbdev_render3d_enter(device.generation);
+        if (!error) {
+            for (int i=1;i>=0;i--) if (claims[i]>=0) {
+                int e=render3d_lease_retire(&claims[i],&generations[i],"tdfx-3d",lost_proof);
+                if (e && !error) error=e;
+            }
+            fbdev_render3d_leave();
+        }
+        /* No VFS work under presenter ownership. Failed retirement keeps
+         * both the marker and admission closed. */
+        if (!error && runtime_marker) {
+            int clear=display_attempt_marker(marker_store,"3d-tdfx",0x121a,marker_device,0,true,0,0);
+            if (clear) klog("[3d] diagnostic driver=tdfx reason=marker_clear error=%d admission=unchanged",clear);
+        }
+        if (!error) {
+            runtime_marker=runtime_marker_retire=false;
+            reported=false; reset_completed=false;
+            tdfx3d_boot_diagnostic(engine,marker_store);
+        }
+    }
+    fbdev_render3d_prepared();
+    return error;
 }
 static bool safe(uint32_t first,uint32_t bytes)
 {
@@ -322,6 +391,14 @@ static void record_phase(void *ctx,unsigned phase,int error,uint64_t elapsed)
 }
 static struct tdfx_engine *pending_engine;
 static struct vfs *pending_vfs;
+bool tdfx3d_owner_pending(uint32_t generation)
+{
+    struct tdfx_engine *e=pending_engine;
+    unsigned phase=__atomic_load_n(&bg.phase,__ATOMIC_ACQUIRE);
+    return e && e->active && e->fb.generation==generation && bg.generation==generation &&
+        __atomic_load_n(&bg.task,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&bg.finished,__ATOMIC_ACQUIRE) && phase!=BG_EXIT && phase!=BG_STOPPED;
+}
 static void qualification(void *arg)
 {
     (void)arg;

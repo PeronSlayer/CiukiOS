@@ -101,6 +101,16 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'])
 
+    def test_reset_retirement(self):
+        self.build_run('reset-retirement', ['tests/host/render3d_reset_retire_test.c',
+            'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c'])
+
+    def test_reset_request_epoch(self):
+        self.build_run('reset-request-epoch', ['tests/host/render3d_completion_test.c',
+            'src/kernel/drivers/video/drm/drm.c',
+            'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/render3d_transport.c'])
+
     def test_worker(self):
         self.build_run('worker', ['tests/host/render3d_worker_test.c',
             'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',

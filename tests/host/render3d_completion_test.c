@@ -119,6 +119,42 @@ static struct ciuki_w32_render3d_args command(uint32_t context,uint32_t bytes)
     return (struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_CONTROL,
         .generation=device.generation,.token=1234,.context=context,.bytes=bytes,.address=1};
 }
+#ifndef Q3PERF3_BASELINE
+static void revoke_requests(void) { render3d_service_revoked(service); }
+static void reset_request_tests(uint32_t context)
+{
+    for (unsigned i=0;i<64;i++) user_memory[i]=(unsigned char)(i*37);
+    unsigned before=controls;
+    uint32_t epoch=request_epoch;
+    after_user_read=revoke_requests;
+    struct ciuki_w32_render3d_args a=command(context,64);
+    w32_render3d_call(&thread,&a);
+    assert(a.error==EIO && !a.result && controls==before && request_epoch==epoch+1 && !service_holder);
+    a=command(context,64); exchange(&a); assert(controls==++before);
+    struct task holder={0};
+    service_holder=&holder; service_waiters.owner=&holder; service_handover=1;
+    before_service_handover=revoke_requests;
+    a=command(context,64); w32_render3d_call(&thread,&a);
+    assert(a.error==EIO && !a.result && controls==before && !service_holder && !service_handover);
+    a=command(context,64); exchange(&a); assert(controls==++before);
+    before_worker_poll=revoke_requests;
+    a=command(0,sizeof(struct ciuki_drm_info)); a.kind=CIUKI_DRM_QUERY; a.width=a.height=64;
+    w32_render3d_call(&thread,&a);
+    assert(a.error==EIO && !a.result && !before_worker_poll && !pending && !staging && controls==before);
+    /* The real retirement calls the built-in transport hook, even while
+     * the mode/lease tokens stay unchanged. */
+    epoch=request_epoch;
+    service->quarantined=service->faulted=true; service->admission=false;
+    assert(!render3d_reset_retire(service) && request_epoch==epoch+1 && !service->drm && !service->backend);
+    request_epoch=UINT32_MAX-1;
+    revoke_requests();
+    assert(request_epoch==UINT32_MAX);
+    revoke_requests();
+    a=command(context,64); w32_render3d_call(&thread,&a);
+    assert(a.error==EIO && !a.result && request_epoch==UINT32_MAX && controls==before);
+    puts("reset request epoch: copied control, service waiter and queued worker request refused before dispatch; fresh calls and real retirement PASS");
+}
+#endif
 int main(void)
 {
     setbuf(stdout,NULL);
@@ -371,6 +407,11 @@ int main(void)
 
     a=command(0,sizeof(struct ciuki_drm_info));a.kind=CIUKI_DRM_OPEN;a.width=a.height=64;exchange(&a);
     assert(idle_job);live_lease=false;w32_render3d_poll();
+    assert(!idle_job && !service->drm && resident_bytes==base);
+    live_lease=true;
+    a=command(0,sizeof(struct ciuki_drm_info));a.kind=CIUKI_DRM_OPEN;a.width=a.height=64;exchange(&a);
+    reset_request_tests(a.context);
+    live_lease=false;w32_render3d_poll();
     assert(!idle_job && !service->drm && resident_bytes==base);
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(!resident_bytes && !allocations);

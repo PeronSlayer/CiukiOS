@@ -114,7 +114,8 @@ extern const struct drm_driver tdfx_mesa_drm_driver __attribute__((weak));
         .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave, \
         .execute=execute, \
         .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool, \
-        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach}
+        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach, \
+        .recover_service=tdfx3d_owner_recover,.admission_pending=tdfx3d_owner_pending}
 const struct render3d_backend *tdfx3d_backend(void)
 {
     static const struct render3d_backend b=TDFX3D_BACKEND(TDFX3D_FEATURES);

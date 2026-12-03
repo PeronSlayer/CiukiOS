@@ -194,3 +194,77 @@ claims), `tdfx_mesa_platform_test.c` (epoch rejection/idempotent loss), and
 `fbdev_test.c` (completed-reset acknowledgement, failed acknowledgement,
 partial receipt and cache invalidation). Exact final commands, results and
 outside-sandbox reruns are in `build/codex/tdfxops-report.md`.
+
+## Continuation: individual-chip readback and fresh 3D admission
+
+This section supersedes the earlier outstanding fresh-admission statement.
+A completed original DDX reset now invalidates and retires the old service,
+restores its full 3D baseline with a fence and independent 2D check, returns
+its claims, and starts fresh background qualification at the same mode.
+The worker preserves the handle/fence counters; old queued jobs and contexts
+are never replayed. A failed reset/restore, guard violation, stale epoch or
+mode, or live DRM request keeps admission closed. Marker errors remain
+diagnostic under fx-gpugates. The Mesa platform clears its loss latch only
+when a newly admitted owner has a different reset epoch.
+
+Same-mode retirement also invalidates the transport's staged request epoch.
+Fault-injection fixtures revoke after a control's copy, while it waits for
+service ownership and before worker dispatch: all return EIO before any
+client control. A fresh request succeeds. The real retirement advances the
+epoch; exhaustion cannot wrap into an old identity. No wire record changes.
+The TDFX pending callback reports initial/fresh Q1-Q4 as transient until the
+worker completes. The source comparison is Linux v6.2
+[`drm_ioctl.c`](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/drm_ioctl.c),
+whose file identity remains held across copy and dispatch.
+
+The complete original Glide `minihwc.c` readers and sample accumulator are
+compiled into the existing kernel Napalm object. This adds the previously
+missing per-chip BAR/SLI/AA readback transaction. The platform adapter
+preflights owned extents, address/stride fields, scratch separation and
+actual per-row sample contributors. It latches access errors and runs an
+independent restore/readback transaction. An unsuccessful read never
+publishes its partial result; failed rollback never authorizes release.
+The original vendored bytes and hashes remain unchanged. The generated
+view and listed source adaptations are checked and recorded in the port's
+PATCHES/UPSTREAM records.
+
+Primary sources rechecked online through the GitHub connector:
+[Glide minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c)
+(readers and `hwcAAReadRegion16`),
+[lin_mode.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c)
+(slave setup/mux),
+[gsst.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c)
+(render masks), and
+[Linux v6.2 tdfx_drv.c](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c)
+(legacy registration, no family reset/resolve ioctl). The official
+[Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+was reachable. Hash-checked DDX 1.5.0 `TDFXResetFifo`/`TDFXSyncFifo` and
+Mesa's required `grDRI*` calls were read locally. The read-only Windows 98
+Resource Kit display overview was read again; it supplies fallback policy,
+not an SLI or reset programming sequence. No private text is redistributed.
+
+SLI rendering and both presentation paths are still incomplete. The new
+readback API has no production Mesa caller; the DRI client, verifier and
+transport still run the master-only geometry path. Complete multi-chip
+command/buffer ownership, resolved present and handback remain mandatory.
+No ledger tier is promoted. The report's continuation records exact final
+host commands/results, sandbox reruns and every remaining implementation
+item; it makes no LANE COMPLETE claim.
+
+Final post-retirement-race checks pass: 11 focused shared renderer tests,
+all four TDFX 3D tests, the completion/arena regression, and all 13 selected
+kmod export/family/native-entry/unbind/lease/worker/handback/compile/add-in
+groups with H1 omitted. Canonical i686 compilation covers 19 production
+objects and 241 unique external definitions. Final schema, API reference,
+native-layout (zero stale/unclassified records) and whitespace checks pass.
+ABI target/native checks also pass; the i386 runtime remains an outside
+sandbox rerun. Sanitizer overrides and exact commands are in the report.
+
+The broader renderer/default-kmod attempts were explicitly interrupted in
+unrelated raster matrices; they are not passing full-suite evidence. The
+default kmod attempt also reports the Savage flip-fixture assertion at
+`tests/host/savage2d_test.c:1061`. All 101 project compilation dependencies
+of that test are byte-identical to HEAD; none of this lane's changed files
+is compiled into it. No Savage code/test was changed. That failure, forced
+LeakSanitizer teardown failures and the existing Wine pin mismatch remain
+explicit in the report, together with outside-sandbox commands.

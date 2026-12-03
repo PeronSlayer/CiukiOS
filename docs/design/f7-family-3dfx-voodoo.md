@@ -2165,3 +2165,45 @@ the no-box window present; `TDFXSync` of xf86-video-tdfx 1.5.0), copies the need
 accessor (the linear front buffer in spans, Glide's tiled back buffer one tile row at a time, untiled in RAM) and calls
 `drm_convert_copy`; the desktop is only written, a stalled engine quarantines as the blit's. The Voodoo display driver
 publishes 16 bpp as R5G6B5 only, so the path is the class closure. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.
+
+## fx-tdfxops continuation: original individual-chip readback and fresh reset admission
+
+The pinned Glide non-DRI `minihwc.c` now supplies the complete
+`hwcReadRegion565`, `hwcReadRegion1555`, `hwcReadRegion8888` and
+`hwcAAReadRegion16` bodies to the kernel port. The generated view preserves
+per-chip remapping, snoop/SLI/AA read controls, packed scanlines, primary and
+secondary sample accumulation and restoration. Its checked platform loads
+use owned LFB offsets; its original scalar branch needs no kernel FPU/MMX.
+The listed adaptations, source/version and failure-rollback contract are in
+[tdfx-ddx-port.md](tdfx-ddx-port.md),
+`third_party/glide3x/ciuki/PATCHES.md` and `UPSTREAM.json`. Input bounds
+follow the real stride/tile fields, owned extents and address widths.
+
+This is the readback dependency for the SLI bridge. The production DRI
+client still reports one chip; verified geometry, texture uploads and
+front/back/depth residency still use the master. Slave initialization,
+per-chip FIFO/heap authority, the client interface to render masks,
+resolved fullscreen/windowed presentation and complete pair handback
+remain implementation work. The new readback fixture does not establish
+second-chip rendering or an operational multi-chip provider.
+
+A successful original DDX reset now permits a new service at the unchanged
+mode. The completed-reset epoch authorizes full saved 3D baseline emission,
+a fence and an independent 2D self-check under presenter ownership. The
+worker's service reservation and DRM lifetime exclusion then cancel old
+queues, close the old DRM client, retire attachments/claims, and schedule
+fresh Q1-Q4. Handle and fence counters never rewind. Lost contexts are
+retired, never resumed; the first new draw uses new handles and new owner
+qualification. A guard violation, stale epoch/mode, live request, failed
+reset or failed restore keeps admission closed. Marker errors retain the
+existing fx-gpugates diagnostic policy. The optional private recovery hook
+leaves other families' quarantine behavior unchanged.
+
+Host fixtures cover exact sample components on one/two/four dies, all
+supported sample counts and LFB strides, reversed scanline ownership,
+nonzero-origin subrectangles, rollback at every access, permanent rollback
+failure, queued hardware/software cancellation, DRM exclusion/refusal,
+stale handles, the same-mode fresh qualification/draw and failed baseline
+restoration. These are host results; no image, QEMU or physical test runs.
+Exact commands and outstanding obligations remain in
+`build/codex/tdfxops-report.md`.

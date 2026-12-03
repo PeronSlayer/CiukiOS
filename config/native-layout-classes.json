@@ -18212,7 +18212,7 @@
        ]}
     ],
     "config/hardware-support.json": [
-      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["9ac1623a63c5ffdf1fcba918ca43616a93c6af56e22c722fc89cea6b16594526", [3223]]]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["81f6785638ed73594243bf91d0f310f89cacf145d058893c997b75ed5fc24571", [3223]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["59828c3f8fbeb2d4c05c03cafc5a074fc6b3f7a59043c3cccd8e08ad7202030e", [3141]],
@@ -19659,7 +19659,7 @@
        ]}
     ],
     "scripts/hwledger.py": [
-      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["e27d69bf28ffadb8bdc74fc54beed8e0333a67c84e7850c3bcb2e18d234f2f59", [459]]]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["bc2f799d46e3e9595907264ca40e1f72cb0f91fb1fabf5fda704954eb18a954c", [460]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ac46af73d274ccff75b77d6277b0ec880c2c47394c2683753412900674936544", [337]],

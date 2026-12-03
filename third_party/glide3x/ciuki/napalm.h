@@ -4,6 +4,7 @@
 #define CIUKI_GLIDE_NAPALM_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 struct tdfx_napalm_io {
     void *ctx;
     int (*config_read)(void *, unsigned chip, unsigned offset, uint32_t *);
@@ -30,4 +31,32 @@ int tdfx_port_napalm_map(const struct tdfx_napalm_io *, unsigned chips);
 int tdfx_port_napalm_mode(const struct tdfx_napalm_io *, const struct tdfx_napalm_mode *);
 int tdfx_port_napalm_render(const struct tdfx_napalm_io *, unsigned chips, unsigned band_log2,
                             unsigned samples, uint32_t fbz_mode, bool enabled);
+/* Offscreen counterpart of minihwc's hwcAAReadRegion16. The owner must
+ * exclude every producer and own both decode ranges before prepare returns.
+ * read_lfb addresses the current master aperture after upstream remapping.
+ * Buffers use the upstream packed SLI rows and 128-byte x 32-line tiles.
+ * The output has four uint16_t components (B,G,R,A) per pixel; shift is
+ * log2(samples), exactly as the original resolve returns it. */
+enum tdfx_napalm_format { TDFX_NAPALM_565, TDFX_NAPALM_1555, TDFX_NAPALM_8888 };
+struct tdfx_napalm_readback {
+    unsigned chips, sli_count, samples;
+    enum tdfx_napalm_format format;
+    uint32_t width, height, x, y, read_width, read_height;
+    uint32_t color, color_second, tile_stride, lfb_stride, memory_bytes;
+    /* A disjoint, registry-owned decode even on a one-chip board. */
+    uint32_t temporary_bar;
+    bool second_buffer;
+};
+struct tdfx_napalm_readback_io {
+    const struct tdfx_napalm_io *registers;
+    void *ctx;
+    int (*prepare)(void *, const struct tdfx_napalm_readback *);
+    int (*read_lfb)(void *, uint32_t offset, unsigned bytes, uint32_t *);
+};
+/* result and scratch must be disjoint, each read_width*read_height*8
+ * bytes. On failure result/shift are unchanged; restored says whether all
+ * mutated controls have their original values. It is not an idle proof. */
+int tdfx_port_napalm_readback(const struct tdfx_napalm_readback_io *,
+    const struct tdfx_napalm_readback *, uint16_t *result, uint16_t *scratch,
+    size_t scratch_bytes, unsigned *shift, bool *restored);
 #endif

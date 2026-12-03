@@ -91,13 +91,16 @@ void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; if (q
 static struct task caller_task;
 struct task *g_current=&caller_task;
 static unsigned service_handover;
+static void (*after_user_read)(void),(*before_service_handover)(void),(*before_worker_poll)(void);
 unsigned service_waits; /* read by render3d_completion_test.c */
 /* The caller's memory: user_memory at address 1 (fx-q3cpu round 5: any
  * address inside it, for records that name several ranges). */
 int ua_read(const struct uaddr *u,void *out,uint32_t address,uint32_t n) {
     (void)u;
     if (fail_read || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
-    memcpy(out,user_memory+address-1u,n);return 0;
+    memcpy(out,user_memory+address-1u,n);
+    if (after_user_read) { void (*hook)(void)=after_user_read; after_user_read=0; hook(); }
+    return 0;
 }
 int ua_write(const struct uaddr *u,uint32_t address,const void *data,uint32_t n) {
     (void)u;
@@ -110,9 +113,13 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t dead
 {
     if (q==&service_waiters) {
         assert(service_handover && service_holder && service_holder!=g_current && q->owner==service_holder);
+        if (before_service_handover) { void (*hook)(void)=before_service_handover; before_service_handover=0; hook(); }
         service_handover--; service_waits++; service_holder=0; return true;
     }
-    if (!cond(arg) && !stop_worker) { dispatches++;w32_render3d_poll(); }
+    if (!cond(arg) && !stop_worker) {
+        if (before_worker_poll) { void (*hook)(void)=before_worker_poll; before_worker_poll=0; hook(); }
+        dispatches++;w32_render3d_poll();
+    }
     if (q==&job_completions && before_resume && cond(arg)) {
         void (*hook)(void)=before_resume; before_resume=0; hook();
     }

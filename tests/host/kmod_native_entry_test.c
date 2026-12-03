@@ -19,6 +19,15 @@ static bool pending(uint32_t g) {assert(held && g==7);calls++;return answer!=0;}
 static int attach(struct render3d_service *s,const struct render3d_host *h,uint32_t g)
 { (void)s;(void)h;return prepare(g); }
 static const struct render3d_backend backend={.prepare=prepare,.admission_pending=pending,.attach=attach};
+static unsigned recover_calls;
+static int recover_answer;
+static int recover(struct render3d_service *s,void *ctx)
+{
+    (void)ctx; assert(held && s->quarantined); recover_calls++;
+    if (recover_answer) return recover_answer;
+    s->backend=0; s->quarantined=false; return 0;
+}
+static const struct render3d_backend reset_backend={.recover_service=recover};
 static const struct render3d_backend *backend_get(void) {assert(held);return &backend;}
 static const struct render3d_family family={.status=R3D_UNQUALIFIED,.backend=backend_get};
 static const struct display_driver driver={.render3d=&family};
@@ -51,5 +60,13 @@ int main(void)
     assert(render3d_native_prepare()==-ENODEV && !render3d_native_pending());
     assert(render3d_native_init(s,&host)==-ENODEV && render3d_native_refresh(s)==-ENODEV);
     assert(lookups==before && calls==cb && leaves==done && !held);
+    s->backend=&reset_backend; s->quarantined=true;
+    assert(render3d_native_refresh(s)==-ENODEV && !recover_calls && !held);
+    unsigned fenced=enters-leaves;
+    admit=fb.present=true; answer=0; recover_answer=-EBUSY;
+    assert(render3d_native_refresh(s)==-EBUSY && recover_calls==1 && s->backend && !held);
+    recover_answer=0; s->next_handle=91; s->sequence=567;
+    assert(!render3d_native_refresh(s) && recover_calls==2 && !s->quarantined && !held);
+    assert(s->next_handle==91 && s->sequence==567 && enters-leaves==fenced);
     free(s);puts("native 3D: guarded lookups/callbacks, every return, fenced refusal PASS");
 }

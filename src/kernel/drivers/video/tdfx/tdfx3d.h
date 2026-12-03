@@ -160,6 +160,9 @@ int tdfx3d_qualify(struct tdfx3d_experiment *, const struct render3d_host *);
 void tdfx3d_boot_diagnostic(struct tdfx_engine *, struct vfs *);
 int tdfx3d_owner_stop(struct tdfx_engine *);
 void tdfx3d_owner_reset(struct tdfx_engine *);
+void tdfx3d_owner_reset_complete(struct tdfx_engine *, bool);
+int tdfx3d_owner_recover(struct render3d_service *, void *);
+bool tdfx3d_owner_pending(uint32_t);
 /* Display marker worker only, outside presenter; healthy stopped owner only. */
 int tdfx3d_owner_retire_marker(struct vfs *);
 int tdfx3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
