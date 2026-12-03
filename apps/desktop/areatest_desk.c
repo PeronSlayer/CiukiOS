@@ -44,7 +44,11 @@ static struct {
      * once per desktop instance; `mine` while the run it names was started by
      * this instance, `cancel_ns` when a cancel for it was honoured. */
     int loaded, mine;
+    uint32_t deferred_pid;
+    const char *deferred_reason;
+    char deferred_id[16];
     struct at_run run;
+    struct at_request pending;
     uint64_t cancel_ns, launch_ns;
     int frames_client;
     uint32_t frames_serial, frames_pid;
@@ -125,6 +129,59 @@ static void run_cancel(struct desktop *d, uint64_t now)
     (void)now;
 }
 
+const char *desk_areatest_busy(const struct desktop *d, uint32_t *pid)
+{
+    *pid=desk_fg_exclusive_pid(d);
+    if (d->v3_lease_state) return "display-lease";
+    if (d->sh.lowres.memory.fullscreen) return "dos-fullscreen";
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (c->channel<0 || c->internal || c->selftest || !c->pid) continue;
+        /* Launch provenance is retained on anchors, including while a game
+         * is minimized. A 3D/session client is a game candidate without
+         * guessing from its title or a list of private executable names. */
+        int user_origin=c->launch_origin!=DESK_LAUNCH_SELFTEST && c->launch_origin!=DESK_LAUNCH_SCHEDULE &&
+            c->launch_origin!=DESK_LAUNCH_STARTUP && c->launch_origin!=DESK_LAUNCH_LOGON;
+        /* w32_client also marks native clients accepted through the broker.
+         * Their authenticated catalog identity must not turn Files or a
+         * resident accessory into an unidentified external game. */
+        int external=c->w32_client && !c->application[0];
+        int started=user_origin && (c->fg_grant_ns || external || c->dosbox || c->launch_origin==DESK_LAUNCH_GAME ||
+            (d->launch_pid_granted && d->launch_pid_granted((struct desktop *)d,c->pid)));
+        int native_game=!strcmp(c->application,"solitaire") || !strcmp(c->application,"freecell") ||
+            !strcmp(c->application,"mines") || !strcmp(c->application,"hearts");
+        if (started && (c->launch_origin==DESK_LAUNCH_GAME || native_game ||
+            c->dosbox || external || c->gpu_state || c->v3_lease_wanted)) {
+            *pid=c->pid; return "user-session";
+        }
+    }
+    *pid=0; return NULL;
+}
+int desk_areatest_interrupted(const struct desktop *d)
+{
+    uint32_t pid=0;
+    if (!desk_areatest_busy(d,&pid)) return 0;
+    /* A running battery may switch its own fullscreen fixture. It must
+     * stop driving the shell as soon as the user starts a separate game. */
+    if (pid && desk_fg_exclusive_pid(d)==pid) {
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0 &&
+            d->clients[i].pid==pid && d->clients[i].launch_origin==DESK_LAUNCH_SELFTEST) return 0;
+        if (d->launch_pid_origin && d->launch_pid_origin((struct desktop *)d,pid)==DESK_LAUNCH_SELFTEST) return 0;
+    }
+    return 1;
+}
+static int areatest_defer(struct desktop *d, const struct at_request *q)
+{
+    uint32_t pid=0;
+    const char *reason=desk_areatest_busy(d,&pid);
+    if (!reason) { watch.deferred_reason=NULL; watch.deferred_id[0]=0; return 0; }
+    if (watch.deferred_reason!=reason || watch.deferred_pid!=pid || strcmp(watch.deferred_id,q->id)) {
+        fprintf(stderr,"[desktop] areatest request id=%s deferred reason=%s pid=%u\n",q->id,reason,pid);
+        watch.deferred_reason=reason; watch.deferred_pid=pid;
+        snprintf(watch.deferred_id,sizeof(watch.deferred_id),"%s",q->id);
+    }
+    return 1;
+}
 void desk_areatest_poll(struct desktop *d)
 {
     if (!watch.checked) {
@@ -154,11 +211,13 @@ void desk_areatest_poll(struct desktop *d)
     }
     ssize_t r = read_small(AT_REQUEST_PATH, request, sizeof(request));
     ssize_t t = read_small("/System/Settings/trial.cfg", trial, sizeof(trial));
-    if (r <= 0 || t <= 0) return;
+    if (r<=0) { memset(&watch.pending,0,sizeof(watch.pending)); return; }
+    if (t<=0) return;
     struct at_request q;
-    int action = at_watch_decide(&watch.run, driver_alive(d), trial, (size_t)t, request, (size_t)r, cancel, now, &q);
+    int action = at_watch_decide_pending(&watch.pending,&watch.run, driver_alive(d), trial, (size_t)t, request, (size_t)r, cancel, now, &q);
     if (action == AT_WATCH_IDLE) return;
     if (action == AT_WATCH_REFUSE) {
+        memset(&watch.pending,0,sizeof(watch.pending));
         /* one run at a time: the running one stays, the new one is consumed
          * as refused and ciuki-areatest reports it with the running id */
         snprintf(watch.run.refused, sizeof(watch.run.refused), "%s", q.id);
@@ -167,6 +226,10 @@ void desk_areatest_poll(struct desktop *d)
         fprintf(stderr, "[desktop] areatest request id=%s refused running=%s store=%d\n", q.id, watch.run.id, e);
         return;
     }
+    /* Do not consume the durable ID: cancellation still works, and the same
+     * request is reconsidered when the user's session has ended. */
+    if (action==AT_WATCH_LAUNCH && areatest_defer(d,&q)) { watch.pending=q; return; }
+    memset(&watch.pending,0,sizeof(watch.pending));
     struct at_run next;
     memset(&next, 0, sizeof(next));
     snprintf(next.id, sizeof(next.id), "%s", q.id);
@@ -194,10 +257,12 @@ void desk_areatest_poll(struct desktop *d)
  * launch_prepare), so the vector launcher carries it. */
 int desk_areatest_start(struct desktop *d, const struct at_request *q)
 {
+    if (areatest_defer(d,q)) return -EBUSY;
     char words[AT_REQUEST_ARGC][AT_TEXT_MAX + 16];
     const char *args[AT_REQUEST_ARGC];
     if (at_request_args(q, &words[0][0], sizeof(words[0]), AT_REQUEST_ARGC) != AT_REQUEST_ARGC) return -EINVAL;
     for (unsigned i = 0; i < AT_REQUEST_ARGC; i++) args[i] = words[i];
+    d->launch_request.origin=DESK_LAUNCH_SELFTEST;
     watch.claim = 1;
     int pid = desk_task_launch_args(d, "areatest", args, AT_REQUEST_ARGC);
     if (pid < 0) watch.claim = 0;
@@ -214,6 +279,8 @@ int desk_areatest_claim(const char *program)
 int desk_areatest_launch(struct desktop *d, const char *program, const char *argument)
 {
     if (d->power.state) return -EBUSY;
+    if (desk_areatest_interrupted(d)) return -EBUSY;
+    d->launch_request.origin=DESK_LAUNCH_SELFTEST;
     if (!strcmp(program, "shell-open")) return d->open_path ? d->open_path(d, argument) : -ENOSYS;
     if (!argument || !argument[0]) return desk_task_launch(d, program, NULL);
     if (!strchr(argument, ' ')) return desk_task_launch(d, program, argument);
@@ -293,6 +360,7 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
     const struct desk_client *c = &d->clients[i];
     uint8_t payload[DESK_AT_PAYLOAD_MAX];
     if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }
+    if (desk_areatest_interrupted(d)) { reply(d,i,p->serial,p->request,-EBUSY,NULL,0); return; }
     switch (p->request) {
     case DESK_AT_STATS: {
         /* fx-endtask: totals since the desktop started (desk_stats_total),

@@ -173,6 +173,19 @@ static void test_run_record(void)
     CHECK(at_watch_decide(&run, 0, trial, strlen(trial), r1, n1, NULL, 1010, &out) == AT_WATCH_LAUNCH && !strcmp(out.id, q1.id));
     CHECK(at_watch_decide(&run, 0, "ssh=0\n", 6, r1, n1, NULL, 1010, &out) == AT_WATCH_IDLE);
     CHECK(at_watch_decide(&run, 0, trial, strlen(trial), r1, n1, NULL, 1000 + AT_REQUEST_MAX_AGE_S + 1, &out) == AT_WATCH_IDLE);
+    /* A request admitted before a long game remains pending, cancellable
+     * and subject to the same once-only record after the freshness window. */
+    struct at_request pending=q1;
+    CHECK(at_watch_decide_pending(&pending,&run,0,trial,strlen(trial),r1,n1,NULL,9000,&out)==AT_WATCH_LAUNCH);
+    CHECK(at_watch_decide_pending(&pending,&run,0,trial,strlen(trial),r1,n1,q1.id,9000,&out)==AT_WATCH_CANCEL);
+    CHECK(at_watch_decide_pending(&pending,&run,0,"ssh=0\n",6,r1,n1,NULL,9000,&out)==AT_WATCH_IDLE);
+    CHECK(at_watch_decide_pending(&pending,&run,0,trial,strlen(trial),r2,n2,NULL,9000,&out)==AT_WATCH_IDLE && !pending.id[0]);
+    CHECK(at_watch_decide_pending(&pending,&run,0,trial,strlen(trial),r1,n1,NULL,9000,&out)==AT_WATCH_IDLE);
+    pending=q1;
+    run.state=AT_RUN_CANCELLED; strcpy(run.id,q1.id);
+    CHECK(at_watch_decide_pending(&pending,&run,0,trial,strlen(trial),r1,n1,NULL,9000,&out)==AT_WATCH_IDLE);
+    memset(&run,0,sizeof(run));
+    puts("PASS fx-fglock pending area request survives a long game, cancellation and once-only rules; stale replacements stay stale");
     /* the desktop records it (durably) before the launch */
     strcpy(run.id, q1.id); run.state = AT_RUN_RUNNING; run.pid = 77; run.started = run.changed = 1010;
     size_t n = at_run_format(text, sizeof(text), &run);

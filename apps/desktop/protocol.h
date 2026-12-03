@@ -85,9 +85,12 @@
  * goes: Win32 tooltips_class32 without TTS_NOFADE, libdeskui tooltip pop-ups; window-animations.md
  * section 8). POPUP only, never with DESKTOP or MODAL. It is no frame bit: the frame code ignores it. */
 #define DESK_V3_TIP 262144u
+/* DS_SYSMODAL/MB_SYSTEMMODAL: an error composed over a retained exclusive
+ * drawable. Distinct from ordinary WS_EX_TOPMOST notifications. */
+#define DESK_V3_SYSTEM_MODAL 524288u
 #define DESK_V3_ICON_ABOUT 256u /* DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256) */
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
-#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP|DESK_V3_SYSTEM_MODAL)
 /* The width of a POPUP's captionless frame on each side. */
 static inline int desk_popup_border(uint32_t style)
 {

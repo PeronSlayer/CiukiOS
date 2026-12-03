@@ -353,7 +353,11 @@ static void xprocwin_no_foreground(struct desktop *d)
     assert(d->launch_pid_granted(d,706) && !d->launch_pid_granted(d,705));
     autoplay_pid=707; denied_origin=DESK_LAUNCH_SCHEDULE;
     assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
-    desk_w32_poll(d); assert(!d->launch_pid_granted(d,707));
+    desk_w32_poll(d); assert(!d->launch_pid_granted(d,707) && d->launch_pid_origin(d,707)==DESK_LAUNCH_SCHEDULE);
+    autoplay_pid=870; denied_origin=DESK_LAUNCH_SELFTEST|DESK_LAUNCH_NO_FOREGROUND;
+    assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d);
+    assert(!d->launch_pid_granted(d,870) && d->launch_pid_origin(d,870)==DESK_LAUNCH_SELFTEST);
     autoplay_fixture=0;
     puts("PASS fx-xprocwin round 3 Win32 launches: a requester without the foreground right grants none, the shell's launch does, the flag never reaches the origin");
 }

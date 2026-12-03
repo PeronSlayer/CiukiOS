@@ -373,6 +373,7 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
  * WM_ACTIVATEAPP FALSE. A holder that is gone falls back to the process. */
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
+    if (i>=0 && i<DESK_CLIENTS && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) return 1;
     if (d->v3_lease_cds) return desk_lease_same_app(d,i,d->v3_lease_pid);
     int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
     if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
@@ -484,7 +485,12 @@ void desk_focus(struct desktop *d, int i)
             struct desk_client *old=&d->clients[d->focus]; struct ciuki_message active;
             desk_v3_message(&active,DESK_V3_ACTIVATE,old->v3_win32_tid ? 12 : 8,0,old->v3_id,old->v3_generation);
             if (old->v3_win32_tid) desk_put32(active.data+24,new_tid);
-            desk_put32(active.data+20,desk_same_app_thread(d,i,d->focus));
+            /* A system-modal overlay suspends direct presentation without
+             * deactivating the exclusive application (DirectDraw would
+             * otherwise release its mode on WM_ACTIVATEAPP FALSE). */
+            int overlay=d->v3_lease_state==1 && !revoke && i>=0 &&
+                (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL);
+            desk_put32(active.data+20,overlay || desk_same_app_thread(d,i,d->focus));
             desk_queue(d,d->focus,&active);
         } else desk_queue(d, d->focus, &m);
         focus_damage(d,d->focus);
@@ -493,7 +499,8 @@ void desk_focus(struct desktop *d, int i)
     /* A cross-thread CDS peer changes input activation, but its retained
      * drawable must remain visible behind the console. DirectDraw still
      * applies its ordinary focus-thread minimization policy. */
-    if (left_pid && !(d->v3_lease_cds && desk_lease_same_app(d,i,left_pid)))
+    if (left_pid && !(d->v3_lease_state==1 && i>=0 && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) &&
+        !(d->v3_lease_cds && desk_lease_same_app(d,i,left_pid)))
         desk_v3_lease_minimize(d,left_pid);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};

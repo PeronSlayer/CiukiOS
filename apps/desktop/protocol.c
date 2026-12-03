@@ -878,6 +878,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
          p->x < -8192 || p->y < -8192 || p->x>8192 || p->y>8192)) return 0;
     if ((p->opcode==DESK_CREATE_WINDOW || p->opcode==DESK_V3_RESIZE) &&
         (!desk_surface_valid(s) || s->width!=p->width || s->height!=p->height)) return 0;
+    if ((p->opcode==DESK_CREATE_WINDOW || p->opcode==DESK_V3_PLACE || p->opcode==DESK_CONFIGURE) &&
+        (p->style&DESK_V3_SYSTEM_MODAL) && ((p->style&3u)==DESK_V3_TOOL ||
+        (p->style&(DESK_V3_DESKTOP|DESK_V3_TIP|DESK_OWNED_NOACTIVATE)))) return 0;
     return n==expected && m->fd_count==fd;
 }
 /* fx-owned-dialogs: header byte 3 names an owned window of a v2 client

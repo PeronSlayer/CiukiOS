@@ -615,6 +615,21 @@ int at_watch_decide(const struct at_run *run, int running, const char *trial, si
     return AT_WATCH_LAUNCH;
 }
 
+int at_watch_decide_pending(struct at_request *pending, const struct at_run *run, int running,
+    const char *trial, size_t trial_length, const char *request, size_t request_length,
+    const char *cancel_id, uint64_t now, struct at_request *out)
+{
+    struct at_request current;
+    uint64_t decision_now=now;
+    if (pending && pending->id[0]) {
+        if (!at_request_parse(&current,request,request_length) && !strcmp(current.id,pending->id) &&
+            current.time==pending->time && current.standby==pending->standby && !strcmp(current.only,pending->only))
+            decision_now=pending->time;
+        else memset(pending,0,sizeof(*pending));
+    }
+    return at_watch_decide(run,running,trial,trial_length,request,request_length,cancel_id,decision_now,out);
+}
+
 /* ---- log slices -------------------------------------------------------- */
 static int match_at(const char *pat, const char *s, size_t n, const char *pid, size_t pidn)
 {

@@ -6314,10 +6314,14 @@ static int internal_open(struct desktop *d, int kind, int notice)
      * the dialog went below it, and the owner's Esc and Alt+F4 went to the
      * held program ("close again") behind a busy pointer. A crash of a
      * program in the background still opens behind the foreground. */
-    if (background && notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
-        d->clients[foreground].pid && desk_fault_held(d,d->clients[foreground].pid))
+    int fault_modal=notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
+        d->clients[foreground].pid && desk_fault_held(d,d->clients[foreground].pid);
+    if (background && fault_modal)
         background=0;
-    if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
+    if (!background) {
+        if (!fault_modal) desk_v3_revoke(d);
+        desk_v3_pointer_release(d);
+    }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
     if (kind==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: owned by Run */
@@ -6357,6 +6361,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     uint32_t w, h;
     internal_size(d, kind, &w, &h);
     c->internal = kind; c->window = 1; c->slot_tier = tier;
+    if (fault_modal) c->v3_style|=DESK_V3_SYSTEM_MODAL;
     c->owner_id=owner;
     if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && kind != DESK_INTERNAL_TRANSFER_PROMPT && !status)
         desk_sound(d,kind == DESK_INTERNAL_SHUTDOWN ? SOUND_QUESTION : kind==DESK_INTERNAL_END_TASK ? du_message_sound(DU_DLG_ICON_WARNING) : SOUND_WINDOW_OPEN);
@@ -6785,7 +6790,9 @@ int desk_about_owned(struct desktop *d, int client, int owned, const char *argum
     } else d->sh.about_app.active = 0;
     pending->valid = 0;
     int shown = d->about >= 0 && d->clients[d->about].window;
-    desk_about(d);
+    int activate=client<0 || client>=DESK_CLIENTS || desk_fg_client_may(d,client);
+    if (activate) desk_about(d);
+    else if (!shown) desk_internal_notice(d,DESK_INTERNAL_ABOUT);
     if (d->about < 0 || !d->clients[d->about].window) return 0;
     struct desk_client *c = &d->clients[d->about];
     uint32_t owner = owned && have && argument[0] ? d->clients[client].window_id : 0;
@@ -6804,9 +6811,10 @@ int desk_about_owned(struct desktop *d, int client, int owned, const char *argum
         if (x < work.x) x = work.x;
         if (y < work.y) y = work.y;
         desk_move(d, d->about, x, y);
-        desk_focus(d, d->about);
+        if (activate) desk_focus(d, d->about);
         damage(d, desk_taskbar(d));
     }
+    if (!activate) desk_background(d,d->about);
     return 0;
 }
 int desk_about_program(struct desktop *d, int client, const char *argument)

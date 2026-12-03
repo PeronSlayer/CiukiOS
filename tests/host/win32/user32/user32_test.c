@@ -7610,6 +7610,17 @@ static void test_tooltip_fade_style(void) {
   CHECK((u32_style(u32_window(bordered)) & DESK_V3_TIP) && (u32_style(u32_window(bordered)) & DESK_V3_TOPMOST));
   CHECK(!(u32_style(u32_window(nofade)) & DESK_V3_TIP) && (u32_style(u32_window(nofade)) & 3u) == DESK_V3_POPUP);
   CHECK(!(u32_style(u32_window(ordinary)) & DESK_V3_TIP));
+  /* The desktop must distinguish a serious system-modal error from an
+   * ordinary topmost notification when an exclusive drawable is live. */
+  struct u32_window *system_error=u32_window(ordinary);
+  system_error->style|=DS_SYSMODAL;
+  CHECK(!(u32_style(system_error)&DESK_V3_SYSTEM_MODAL));
+  system_error->modal_prompt=1;
+  CHECK(u32_style(system_error)&DESK_V3_SYSTEM_MODAL);
+  system_error->style&=~DS_SYSMODAL;
+  CHECK(!(u32_style(system_error)&DESK_V3_SYSTEM_MODAL));
+  system_error->modal_prompt=0;
+  puts("PASS fx-fglock USER: only DS_SYSMODAL dialogs carry the retained-lease error style");
   CHECK(!(u32_style(u32_window(captioned)) & DESK_V3_TIP) && (u32_style(u32_window(captioned)) & 3u) == DESK_V3_OVERLAPPED);
   CHECK(DestroyWindow(fading) && DestroyWindow(nofade) && DestroyWindow(bordered) && DestroyWindow(ordinary) && DestroyWindow(captioned));
   puts("PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP (the desktop's fade) unless TTS_NOFADE; plain pop-ups and captioned windows do not");

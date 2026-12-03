@@ -61,6 +61,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-ghl: a program that reads nothing', result.stdout)
         self.assertIn('PASS fx-t23logs X1 desktop:', result.stdout)
         self.assertIn('PASS fx-xprocwin round 2 foreground lock', result.stdout)
+        self.assertIn('PASS fx-fglock fullscreen:', result.stdout)
         self.assertIn('PASS fx-hlupd12u foreground: a program the shell started', result.stdout)
         self.assertIn('PASS fx-xprocwin round 3: programs\' Win32 menus are active menus', result.stdout)
         self.assertIn('PASS fx-xprocwin round 4: USER\'s caption frame is the desktop\'s at 96/120/144 DPI', result.stdout)

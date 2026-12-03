@@ -532,7 +532,7 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * (console_bridge_desktop.c); serial is the bridge's token, the outcome goes
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
-       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON };
+       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON, DESK_LAUNCH_SELFTEST };
 /* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
  * launcher (desk_w32_launch_origin strips it): the program that asked for
  * the launch could not set the foreground, so the process started for it
@@ -844,6 +844,7 @@ struct desk_fg {
     uint64_t input_ns;       /* when (0: no press since the desktop started) */
     uint32_t lock_pid;       /* LockSetForegroundWindow(LSFW_LOCK) caller, 0 none */
     uint32_t allow_pid;      /* AllowSetForegroundWindow target or DESK_FG_ANY, 0 none */
+    uint32_t allow_from_pid; /* explicit delegation by the exclusive owner is its own handoff */
     uint64_t allow_ns;
     uint32_t timeout_ms;     /* SPI_SETFOREGROUNDLOCKTIMEOUT */
     uint32_t flash_count;    /* SPI_SETFOREGROUNDFLASHCOUNT */
@@ -2053,6 +2054,7 @@ uint64_t desk_modal_alert_deadline(const struct desktop *);
 void desk_notice_attention(struct desktop *, int index);   /* shown below the foreground: start the taskbar attention */
 /* fx-xprocwin round 2: the foreground lock (client.c). */
 int desk_fg_allowed(struct desktop *, uint32_t pid);       /* PID may take the foreground now */
+uint32_t desk_fg_exclusive_pid(const struct desktop *);    /* display lease or DOS fullscreen owner, 0 none */
 int desk_fg_admit(struct desktop *, int index, const char *why); /* allowed, else its taskbar button flashes */
 void desk_fg_press(struct desktop *, int index);           /* a key or button press went to slot index (-1 the desktop) */
 void desk_fg_grant(struct desktop *, uint32_t pid);        /* started by the foreground process */

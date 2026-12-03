@@ -346,17 +346,19 @@ static void autoplay_reap_origins(void)
  * process (client.c desk_fg_allowed). The launch worker learns the PID from
  * shell-launch; the frame thread reads the record when the program asks.
  * Round 3: a launch a program asked for while it could not set the
- * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records nothing. */
-static struct { uint32_t pid; uint64_t ns; } foreground_pids[CIUKI_PROCESS_MAX];
+ * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records no grant. Keep its
+ * origin separately, so a test/scheduled child remains identifiable. */
+static struct { uint32_t pid; uint64_t ns; unsigned origin; } foreground_pids[CIUKI_PROCESS_MAX];
 static unsigned foreground_next;
 static pthread_mutex_t foreground_lock=PTHREAD_MUTEX_INITIALIZER;
 static void foreground_record(uint32_t pid,unsigned origin,int foreground)
 {
-    if (!pid || origin==DESK_LAUNCH_SCHEDULE || !foreground) return;
-    uint64_t now=clock_ns();
+    if (!pid) return;
+    uint64_t now=origin!=DESK_LAUNCH_SCHEDULE && foreground ? clock_ns() : 0;
     pthread_mutex_lock(&foreground_lock);
     unsigned slot=foreground_next++%CIUKI_PROCESS_MAX;
     foreground_pids[slot].pid=pid; foreground_pids[slot].ns=now;
+    foreground_pids[slot].origin=origin;
     pthread_mutex_unlock(&foreground_lock);
 }
 static uint64_t launch_pid_granted(struct desktop *d,uint32_t pid)
@@ -373,9 +375,16 @@ static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
 {
     (void)d;
     if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE);
+    unsigned origin=DESK_LAUNCH_SHELL;
+    pthread_mutex_lock(&foreground_lock);
+    for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
+        if (foreground_pids[i].pid==pid) origin=foreground_pids[i].origin;
+    pthread_mutex_unlock(&foreground_lock);
     for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
         if (__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid) return DESK_LAUNCH_AUTOPLAY;
-    return DESK_LAUNCH_SHELL;
+    /* AutoPlay's live set is retired by launch_origin_reap; keep its
+     * existing lifetime instead of resurrecting it from the grant table. */
+    return origin==DESK_LAUNCH_AUTOPLAY ? DESK_LAUNCH_SHELL : origin;
 }
 static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait,unsigned origin,int foreground)
 {
@@ -456,7 +465,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
-    if (result>0 && kind==DESK_W32_PE) foreground_record((uint32_t)result,origin,foreground);
+    if (result>0) foreground_record((uint32_t)result,origin,foreground);
     if(result>0 && pair[0]>=0){
         pending.ready=1;pending.fd=pair[0];pending.pid=result;pending.kind=kind;pending.show=r->show;
         pending.origin=origin;pending.foreground=foreground;
@@ -1399,6 +1408,7 @@ void desk_w32_poll(struct desktop *d)
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
             c->launch_origin=launch_pid_origin(d,a.pid);
+            c->fg_grant_ns=launch_pid_granted(d,a.pid);
             c->launch_origin_pending=!!launch_pid_origin(d,0);
             c->launched_ns=now;
         }
@@ -1433,6 +1443,7 @@ void desk_w32_poll(struct desktop *d)
             else{
                 d->clients[i].pid=(uint32_t)complete.pid;d->clients[i].awaiting_frame=1;
                 d->clients[i].launch_origin=complete.origin;
+                d->clients[i].fg_grant_ns=launch_pid_granted(d,(uint32_t)complete.pid);
                 snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",complete.title);
                 /* fx-notify: the module the desktop launched names this sender. */
                 const char *module=complete.record.target, *slash=strrchr(module,'\\'), *fwd=strrchr(module,'/');

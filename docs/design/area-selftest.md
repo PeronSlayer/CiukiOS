@@ -1,5 +1,17 @@
 # Area self-test (fx-area-selftest)
 
+Foreground protection (`fx-fglock`): a valid request waits while a fullscreen
+display/DOS session or a user-started game/session is live, including a
+minimized game. The watcher logs the blocking reason and PID without
+consuming the request's durable run ID. Once accepted while fresh, the same
+request remains pending beyond the ten-minute freshness window; replacement,
+cancellation and the existing once-only run record still apply. Launches of
+the battery carry `DESK_LAUNCH_SELFTEST` through native and Win32 workers, so
+the battery can drive its own fixtures. Its controls yield with `EBUSY` if
+the user starts a separate session during a run. External Win32/DOS sessions
+are conservatively treated as potential games; no private game names enter
+the policy. See [the foreground policy](desktop-notice-foreground.md).
+
 - **Directive:** [`docs/directives/fx-area-selftest.md`](../directives/fx-area-selftest.md), part of
   [`fx-areas.md`](../directives/fx-areas.md) (owner 2026-11-19). Written 2026-11-19.
 - **Purpose:** the automated runtime proof of every row of the
