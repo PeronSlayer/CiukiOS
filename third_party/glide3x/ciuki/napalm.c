@@ -64,14 +64,49 @@ void tdfx_napalm_room(unsigned chip)
     }
     if (!c->error) c->error = -110;
 }
-void tdfx_napalm_render_write(uint32_t v)
+void tdfx_napalm_render_write(unsigned offset, uint32_t v)
 {
     struct np_context *c = tdfx_napalm_current;
     for (unsigned i = 0; i < c->chips && !c->error; i++) if (c->selected & (1u << i)) {
-        if (c->render_masks) { c->render_masks[i] = v; continue; }
+        if (offset == offsetof(SstRegs, sliCtrl) && c->render_masks) { c->render_masks[i] = v; continue; }
+        if (offset == offsetof(SstRegs, aaCtrl) && c->aa_controls) { c->aa_controls[i] = v; continue; }
+        if (offset != offsetof(SstRegs, sliCtrl)) { c->error = -22; break; }
         tdfx_napalm_room(i);
         if (!c->error) c->error = c->io->write(c->io->ctx, i, 0x200000u + offsetof(SstRegs, sliCtrl), v);
     }
+}
+uint32_t tdfx_napalm_jitter(const char *name, uint32_t value)
+{
+    struct np_context *c = tdfx_napalm_current;
+    const struct tdfx_napalm_aa_request *r = c->aa_request;
+    if (!c->error && r->jitter) value = r->jitter(r->ctx, name, value);
+    if (value > 127u) { c->error = -22; return 0; }
+    return value;
+}
+int tdfx_port_napalm_aa_plan(const struct tdfx_napalm_aa_request *r, struct tdfx_napalm_aa_plan *out)
+{
+    if (!r || !out || (r->chips != 1 && r->chips != 2 && r->chips != 4) || r->band_log2 > 5 ||
+        (r->samples != 1 && r->samples != 2 && r->samples != 4 && r->samples != 8) ||
+        r->samples > 2u*r->chips) return -22;
+    struct tdfx_napalm_aa_plan p = {0};
+    struct np_context c = {.chips = r->chips, .render_masks = p.sli, .aa_controls = p.aa, .aa_request = r};
+    c.glide.chipCount = r->chips; c.glide.grPixelSample = r->samples;
+    c.glide.sliBandHeight = r->band_log2; c.glide.chipmask = (1u << r->chips)-1;
+    c.glide.state.shadow.fbzMode = r->fbz_mode;
+    c.environment.forceOldAA = r->force_old;
+    if (!context_begin(&c)) return -16;
+    if (!tdfx_napalm_up_aa_configure() && !c.error) c.error = -22;
+    if (!c.error) {
+        p.sli_count = c.glide.sliCount; p.samples_per_chip = c.glide.grSamplesPerChip;
+        p.sample_offset_index = c.glide.sampleOffsetIndex; p.secondary = c.glide.enableSecondaryBuffer;
+        /* This is the exact grSstWinOpen dispatch after buffer setup. */
+        if (r->samples > 1) _grAAOffsetValue(c.environment.aaXOffset[p.sample_offset_index],
+            c.environment.aaYOffset[p.sample_offset_index], 0, r->chips-1, FXTRUE, p.secondary);
+        if (p.sli_count > 1) _grEnableSliCtrl();
+    }
+    context_end();
+    if (!c.error) *out = p;
+    return c.error;
 }
 static hwcBoardInfo board(unsigned chips)
 {
@@ -166,7 +201,10 @@ uint32_t tdfx_napalm_lfb_read(uintptr_t at, unsigned bytes)
     struct np_context *c = tdfx_napalm_current;
     uint32_t value = 0;
     if (!c->error) {
-        if ((!c->readback_io && !c->gather) || at > UINT32_MAX || (bytes != 2 && bytes != 4) || (at & (bytes-1))) c->error = -22;
+        if ((!c->readback_io && !c->gather && !c->sample_gather) || at > UINT32_MAX ||
+            (bytes != 2 && bytes != 4) || (at & (bytes-1))) c->error = -22;
+        else if (c->sample_gather) c->error = c->sample_gather->read(c->sample_gather->ctx,
+            c->selected, c->sample, (uint32_t)at, bytes, &value);
         else if (c->gather) c->error = c->gather->read(c->gather->ctx, c->selected, (uint32_t)at, bytes, &value);
         else c->error = c->readback_io->read_lfb(c->readback_io->ctx, (uint32_t)at, bytes, &value);
     }
@@ -196,6 +234,51 @@ int tdfx_port_napalm_gather(const struct tdfx_napalm_gather *g, uint16_t *out, s
                 g->width*cpp, out, g->chips-1, chip);
     }
     context_end();
+    return c.error;
+}
+int tdfx_port_napalm_gather_samples(const struct tdfx_napalm_sample_gather *g, uint16_t *out, size_t bytes,
+                                   unsigned *shift)
+{
+    if (!g || !out || !shift || !g->read || ((uintptr_t)out & 1u) ||
+        g->format > TDFX_NAPALM_8888 || !g->width || !g->height || !g->read_width || !g->read_height ||
+        g->x > g->width || g->read_width > g->width-g->x || g->y > g->height ||
+        g->read_height > g->height-g->y || (uint64_t)g->read_width*g->read_height > bytes/8u ||
+        (uint64_t)g->width*g->height > UINT32_MAX/4u) return -22;
+    struct tdfx_napalm_aa_plan p;
+    int e = tdfx_port_napalm_aa_plan(&g->aa, &p);
+    if (e) return e;
+    /* Compare masks repeat every 256 rows. Count actual contributors,
+     * including both buffers, before publishing any output or reading.
+     * This exposes upstream's four-chip forceOldAA inconsistency. */
+    for (unsigned row = 0; row < g->read_height && row < 256; row++) {
+        unsigned y = g->y+row, contributors = 0;
+        for (unsigned chip = 0; chip < g->aa.chips; chip++)
+            if ((y & (p.sli[chip]&255u)) == ((p.sli[chip] >> 8)&255u))
+                contributors += p.samples_per_chip;
+        if (contributors != g->aa.samples) return -22;
+    }
+    struct np_context c = {.chips = g->aa.chips, .sample_gather = g};
+    if (!context_begin(&c)) return -16;
+    tdfx_napalm_zero(out, 0, (size_t)g->read_width*g->read_height*8u);
+    hwcBoardInfo b = {0};
+    unsigned cpp = g->format == TDFX_NAPALM_8888 ? 4u : 2u;
+    for (unsigned chip = 0; chip < g->aa.chips && !c.error; chip++) {
+        c.selected = chip;
+        for (unsigned sample = 0; sample < p.samples_per_chip && !c.error; sample++) {
+            c.sample = sample;
+            unsigned mask = p.sli[chip]&255u, compare = (p.sli[chip] >> 8)&255u;
+            if (g->format == TDFX_NAPALM_565)
+                tdfx_napalm_up_read565(&b, 0, g->x, g->y, g->read_width, g->read_height,
+                    g->width*cpp, out, mask, compare);
+            else if (g->format == TDFX_NAPALM_1555)
+                tdfx_napalm_up_read1555(&b, 0, g->x, g->y, g->read_width, g->read_height,
+                    g->width*cpp, out, mask, compare);
+            else tdfx_napalm_up_read8888(&b, 0, g->x, g->y, g->read_width, g->read_height,
+                g->width*cpp, out, mask, compare);
+        }
+    }
+    context_end();
+    if (!c.error) *shift = g->aa.samples == 8 ? 3 : g->aa.samples == 4 ? 2 : g->aa.samples == 2 ? 1 : 0;
     return c.error;
 }
 static const unsigned readback_config[] = {0x14, 0x40, 0x48, 0x8c, 0x94, 0x90};

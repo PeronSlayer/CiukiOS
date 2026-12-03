@@ -2250,3 +2250,21 @@ exact lock-pointer write tracking and LFB fog model gaps remain. Host H1,
 i386 runtime and default LeakSanitizer gates require the lead's external
 rerun; they are not owner decisions or evidence waivers. No diary edit,
 image, QEMU, systemd scope or git commit is part of this continuation.
+
+## fx-tdfxops continuation 8: LFB fog source audit
+
+The manufacturer specifications resolve the model's alpha/W uncertainty:
+[SST-1 revision 1.61, sections 5.17 and 5.20](https://device.report/m/e3306908ac4da148a70fcc27f6847fce6ee2fe7b959953a463dd53c424c2bdbf)
+and [Voodoo2 revision 1.16, sections 5.18 and 5.21](https://dosdays.co.uk/media/3dfx/voodoo2.pdf).
+LFB formats provide their own alpha or select zaColor. The model uses that
+pipeline input for alpha fog; this follows the documented pipeline routing.
+Voodoo2 integer-W fog is zero for LFB writes because only fractional W bits
+are populated. WSELECT changes that fractional value, not its integer part.
+The existing table-fog path remains separate. SST-1's reserved W-fog mode
+still counts as unmodelled. Exact-format tests distinguish these sources
+from stale triangle alpha, zaColor overrides and zero-alpha substitution.
+
+This closes a diagnostic model gap, not the unimplemented whole-source init,
+custom INI DAC integration or exact lock-pointer store tracking. FSAA's
+source-backed configuration and independent-aperture gather are recorded in
+[tdfx-ddx-port.md](tdfx-ddx-port.md); production FSAA remains unwired.

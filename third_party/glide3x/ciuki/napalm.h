@@ -33,6 +33,24 @@ int tdfx_port_napalm_render(const struct tdfx_napalm_io *, unsigned chips, unsig
                             unsigned samples, uint32_t fbz_mode, bool enabled);
 /* Pure capture of the complete original _grEnableSliCtrl, no device access. */
 int tdfx_port_napalm_masks(unsigned chips, unsigned band_log2, uint32_t fbz_mode, uint32_t masks[4]);
+/* Pure capture of Glide's complete FSAA topology/table/offset logic. The
+ * optional jitter callback returns the same encoded 3.4 value as upstream
+ * GLIDE_34GETENV; it runs without device authority. legacy_offsets means
+ * FX_GLIDE_AA_SAMPLE was present (upstream selects a different table).
+ * Output is unchanged on failure. No sample count is silently reduced. */
+struct tdfx_napalm_aa_request {
+    unsigned chips, samples, band_log2;
+    uint32_t fbz_mode;
+    bool force_old, legacy_offsets;
+    void *ctx;
+    uint32_t (*jitter)(void *, const char *, uint32_t);
+};
+struct tdfx_napalm_aa_plan {
+    unsigned sli_count, samples_per_chip, sample_offset_index;
+    bool secondary;
+    uint32_t sli[4], aa[4];
+};
+int tdfx_port_napalm_aa_plan(const struct tdfx_napalm_aa_request *, struct tdfx_napalm_aa_plan *);
 /* A caller-owned snapshot for the original mode routine, taken after BAR
  * reservation/relocation and with all producers excluded. Initialize it
  * to zero; valid state remains owned until end succeeds. No command or
@@ -84,6 +102,19 @@ struct tdfx_napalm_gather {
     uint32_t width, height, x, y, read_width, read_height;
 };
 int tdfx_port_napalm_gather(const struct tdfx_napalm_gather *, uint16_t *, size_t);
+/* Independent-aperture FSAA gather: sample 0/1 names the primary/secondary
+ * attachment on that die. The callback owns and bounds those attachments.
+ * Output contains sums, not averaged colour. Validate with aa_plan before
+ * allocating attachments; a plan with inconsistent contributors refuses
+ * before any attachment read. An access error invalidates partial output. */
+struct tdfx_napalm_sample_gather {
+    struct tdfx_napalm_aa_request aa;
+    void *ctx;
+    int (*read)(void *, unsigned chip, unsigned sample, uint32_t offset, unsigned bytes, uint32_t *);
+    enum tdfx_napalm_format format;
+    uint32_t width, height, x, y, read_width, read_height;
+};
+int tdfx_port_napalm_gather_samples(const struct tdfx_napalm_sample_gather *, uint16_t *, size_t, unsigned *shift);
 struct tdfx_napalm_readback {
     unsigned chips, sli_count, samples;
     enum tdfx_napalm_format format;

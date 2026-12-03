@@ -26,11 +26,21 @@ struct np_context {
     int error;
     unsigned chips, selected;
     uint32_t *render_masks;
+    uint32_t *aa_controls;
+    const struct tdfx_napalm_aa_request *aa_request;
+    struct {
+        FxU32 aaXOffset[15][8], aaYOffset[15][8];
+        FxBool forceOldAA;
+    } environment;
     const struct tdfx_napalm_gather *gather;
+    const struct tdfx_napalm_sample_gather *sample_gather;
+    unsigned sample;
     const struct tdfx_napalm_readback_io *readback_io;
     uint32_t readback_format, readback_stride_bits, temporary_bar;
     struct {
         FxU32 chipCount, grPixelSample, sliBandHeight, chipmask;
+        FxU32 sliCount, grSamplesPerChip, sampleOffsetIndex;
+        FxBool enableSecondaryBuffer;
         struct { struct { FxU32 fbzMode; } shadow; } state;
     } glide;
 };
@@ -40,12 +50,20 @@ void tdfx_napalm_write(unsigned, unsigned, uint32_t, bool);
 uint32_t tdfx_napalm_port_read(unsigned, unsigned, unsigned);
 void tdfx_napalm_port_write(unsigned, unsigned, unsigned, uint32_t);
 void tdfx_napalm_room(unsigned);
-void tdfx_napalm_render_write(uint32_t);
+void tdfx_napalm_render_write(unsigned, uint32_t);
+uint32_t tdfx_napalm_jitter(const char *, uint32_t);
 uint32_t tdfx_napalm_lfb_read(uintptr_t, unsigned);
 void *tdfx_napalm_zero(void *, int, size_t);
 #define FXFALSE 0
 #define LOG(x) ((void)0)
 #define GDBG_INFO(...) ((void)0)
+#define GDBG_INFO_MORE(...) ((void)0)
+#define GrErrorCallback(...) ((void)0)
+#define GETENV(name) (tdfx_napalm_current->aa_request->legacy_offsets ? "1" : (const char *)0)
+#define _GlideRoot (*tdfx_napalm_current)
+#define INVALIDATE(reg) ((void)0) /* capture has no Glide context cache */
+#define GLIDE_34GETENV(name, value) tdfx_napalm_jitter((name), (value))
+#define FXTRUE 1
 #define CHECKFORROOM tdfx_napalm_room(regBase)
 /* regBase is a chip index, never a process or physical address. */
 #define IGET32(reg) tdfx_napalm_read(regBase, offsetof(SstIORegs, reg), false)
@@ -68,12 +86,13 @@ void *tdfx_napalm_zero(void *, int, size_t);
 #define hwcSetSLIAAMode tdfx_napalm_up_mode
 #define _grEnableSliCtrl tdfx_napalm_up_sli_enable
 #define _grDisableSliCtrl tdfx_napalm_up_sli_disable
+#define _grAAOffsetValue tdfx_napalm_up_aa_offset
 #define hwcAAReadRegion16 tdfx_napalm_up_read_region
 #define HWC_RAW_LFB_STRIDE (tdfx_napalm_current->readback_stride_bits)
 #define GR_BEGIN_NOFIFOCHECK(...) __typeof__(tdfx_napalm_current->glide) *gc = &tdfx_napalm_current->glide
 #define _grChipMask(mask) (tdfx_napalm_current->selected = (mask))
 #define REG_GROUP_BEGIN(...) ((void)0)
-#define REG_GROUP_SET(hw, reg, value) tdfx_napalm_render_write(value)
+#define REG_GROUP_SET(hw, reg, value) tdfx_napalm_render_write(offsetof(SstRegs, reg), (value))
 #define REG_GROUP_END() ((void)0)
 void mapSlavePhysical(hwcBoardInfo *, FxU32);
 void initSlave(hwcBoardInfo *, FxU32);
@@ -82,6 +101,8 @@ void hwcSetSLIAAMode(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32,
                      FxU32, FxU32, FxU32, FxU32, FxU32);
 void _grEnableSliCtrl(void);
 void _grDisableSliCtrl(void);
+void _grAAOffsetValue(FxU32 *, FxU32 *, FxU32, FxU32, FxBool, FxBool);
+FxU32 tdfx_napalm_up_aa_configure(void);
 FxU32 hwcAAReadRegion16(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *);
 void tdfx_napalm_up_read565(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *, FxU32, FxU32);
 void tdfx_napalm_up_read1555(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *, FxU32, FxU32);

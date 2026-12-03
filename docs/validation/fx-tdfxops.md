@@ -421,3 +421,58 @@ model discrepancy. Inherited active SLI/AA firmware states retain their
 existing refusal; no new evidence promotes that path. The ledger remains
 partial. There is no new owner decision or evidence waiver. No image,
 QEMU, systemd scope, Git index/commit/merge or diary edit was performed.
+
+## Continuation 8: original FSAA configuration and LFB fog model
+
+This continuation completes two FSAA dependencies, not production FSAA:
+
+- `tdfx_port_napalm_aa_plan` captures the pinned original Glide jitter
+  tables, old/new topology and table-remapping blocks, `_grAAOffsetValue`
+  and `_grEnableSliCtrl`. It has no hardware access. Original decimal
+  jitter defaults use exact integer 3.4 conversion, including the +8 term
+  in `GLIDE_34GETENV`; deprecated binary defaults are not substituted.
+- `tdfx_port_napalm_gather_samples` calls the complete original per-format
+  readers for independently owned primary/secondary attachments. Actual
+  per-row contributors are checked before reading; component sums and the
+  sample shift follow the original read/pack interface. Four-chip
+  forceOldAA exposes an upstream topology/mask discrepancy and cannot
+  return a resolved image with the wrong number of samples.
+
+Original source/version and adaptations are listed in
+[tdfx-ddx-port.md](../design/tdfx-ddx-port.md#fx-tdfxops-continuation-8-original-fsaa-configuration),
+`third_party/glide3x/ciuki/PATCHES.md` and `UPSTREAM.json`. The jitter block
+was compared byte for byte with the pinned primary GitHub file; its hash
+is checked by the generator. Original source files and their hashes stay
+unchanged. No additional `.c` inclusion is introduced.
+
+Host evidence: `test_tdfx_napalm.py` passes five tests; its focused FSAA
+extension passes 120 exact sample-gather combinations, callback failure and
+contributor/input bounds. Canonical no-FPU objects and duplicate-symbol
+checks also pass. The DDX still passes
+45 golden register digests and 45,801 native checks; its 72 target objects
+export 42 private `tdfx_port_*` names. Complete paired Mesa/Glide/DRM and
+the actual platform fixture pass. These are regressions of production
+single-sample SLI, not a multisample production claim.
+
+The manufacturer-manual source decision and exact LFB alpha/integer-W
+model checks are in the family's
+[continuation 8](../design/f7-family-3dfx-voodoo.md#fx-tdfxops-continuation-8-lfb-fog-source-audit).
+The independent UBSan fixture passes on SST-1 and CVG. The repository's
+default model test prints both assertion passes and then fails because its
+forced LeakSanitizer cannot inspect threads in this sandbox. Its leak
+policy was preserved, so this is not a full default-policy test pass.
+
+The affected-area suites, selected four kmod groups with H1 omitted, ABI
+(5,225 target/native checks), API/schema/layout and generated-ledger checks
+are recorded with exact commands/results in report round 8. Unchanged
+baselines from round 7 were not repeated, following the owner's verification
+speed rule. H1/i386/default LeakSanitizer reruns remain explicit lead work.
+
+Remaining implementation: live multisample selection, secondary attachment
+allocation, per-sample draw/transfer/swap/resolve and WGL presentation;
+whole-source Voodoo1/2 initialization and custom INI DAC parser/executor;
+exact arbitrary returned-LFB-pointer store tracking; inherited active
+SLI/AA firmware adoption. The alpha/W model discrepancy is superseded by
+the manufacturer-source decision above. The ledger stays partial with
+only its evidence basis updated through `hwledger.py`; no new operational
+capability or evidence waiver is published. No new owner decision is needed.

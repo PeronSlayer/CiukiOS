@@ -454,3 +454,36 @@ stores through returned LFB lock pointers, and the iterated-alpha/W LFB fog
 model discrepancy. The read-only Windows 98 Resource Kit
 `wrkc24_3.htm:202-214` describes fallback; it supplies none of these device
 algorithms. No private book text is redistributed.
+
+## fx-tdfxops continuation 8: original FSAA configuration
+
+The next dependency is the original sample topology and offset configuration,
+not an independently encoded AA register. At pinned Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`,
+[`gpci.c:1461-1734`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gpci.c)
+initializes the complete jitter tables and
+[`gsst.c:1699-2023,3887-4020`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c)
+chooses the SLI groups, samples per chip, secondary-buffer enable and table
+index, then programs `aaCtrl` and `sliCtrl`. The generated kernel view will
+retain these complete blocks/functions. Exact decimal jitter defaults become
+integer 3.4 values at generation time, avoiding kernel floating point; the
+obsolete `*_DEF_VAL` constants are explicitly not equivalent.
+
+This planning/capture dependency alone does not establish production FSAA.
+The live client still needs sample selection, physical secondary attachments,
+all-sample transfer/swap/resolve, presentation and matching host evidence.
+The complete Linux v6.2 tdfx module has no AA ioctl or allocator to supply
+those platform services. No unsupported sample topology may silently reduce
+its sample count or publish a successful plan.
+
+Implemented: whole-source topology/table selection and `_grAAOffsetValue`
+capture, plus independent-aperture gather of every primary/secondary sample
+through the original readers. `test_tdfx_napalm.py` checks 120 exact
+format/topology/band/origin combinations, subrectangles, access faults,
+override bounds and contributor mismatches; canonical objects retain the
+private namespace and contain no FPU/SIMD. In four-chip forceOldAA the
+original selection and render-mask routines disagree, exactly as upstream's
+"doesn't work yet" note warns. Capture preserves the original result;
+gather checks actual contributors and refuses an inconsistent count before
+reading. PATCHES/UPSTREAM record every generated adaptation. These helpers
+do not yet have a production multisample caller. The ledger remains partial.

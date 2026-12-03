@@ -6,10 +6,13 @@ license are retained; only the platform header and local symbol names change.
 """
 from pathlib import Path
 import hashlib
+import re
 import sys
+from decimal import Decimal
 
 ROOT = Path(__file__).resolve().parents[1]
 H5 = ROOT / 'glide3x/h5'
+AA_TABLE_SHA256 = '0ef0a3e377522f6513d8e9bb5f17ecec41531145b99e4ad047b9e3959d7a6d55'
 
 
 def function(text, name):
@@ -33,6 +36,27 @@ def render():
     init = (H5 / 'cinit/h3cinit.c').read_text()
     gsst = (H5 / 'glide3/src/gsst.c').read_text()
     hwc = (H5 / 'minihwc/minihwc.c').read_text()
+    gpci = (H5 / 'glide3/src/gpci.c').read_text()
+    defs = (H5 / 'incsrc/h3defs.h').read_text()
+    tables = gpci[gpci.index('  _GlideRoot.environment.aaXOffset[1][0]'):gpci.index('  /*\n   * AJB-  Support the slightly silly')]
+    # gpci.c has unrelated, listed identity-only patches. Pin the exact
+    # original table block separately rather than accepting arbitrary edits.
+    if hashlib.sha256(tables.encode()).hexdigest() != AA_TABLE_SHA256:
+        raise ValueError('upstream AA table block changed')
+    defaults = dict(re.findall(r'#define\s+((?:PRI|SEC)BUFVTX\w+)\s+"([^"]+)"', defs))
+    def jitter_default(match):
+        name, symbol = match.groups()
+        scaled = Decimal(defaults[symbol])*16
+        if scaled != int(scaled):
+            raise ValueError('inexact fixed-point jitter default: ' + symbol)
+        # gpci.c GLIDE_34GETENV adds 8 after the signed conversion. The
+        # old *_DEF_VAL constants are different and explicitly deprecated.
+        return 'GLIDE_34GETENV(' + name + ', ' + str((int(scaled)+8)&127) + 'u)'
+    tables = re.sub(r'GLIDE_34GETENV\(("[^"]+"),\s*(\w+)\)', jitter_default, tables)
+    selection = gsst[gsst.index('#if 0 /* Old Way */'):gsst.index('    /*\n    ** 2 pixel per clock')]
+    configure = ('FxU32 tdfx_napalm_up_aa_configure(void)\n{\n'
+        '  GR_BEGIN_NOFIFOCHECK("grSstWinOpen AA configuration", 85);\n'
+        '  FxU32 hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;\n' + tables + selection + '\n  return 1;\n}\n')
     # Complete non-DRI board section, including all analog/digital SLI/AA
     # combinations and both enable/disable branches. No #if path removed.
     board = lin[lin.index('#define CFG_READ'):]
@@ -49,7 +73,9 @@ def render():
              ' * lists every adaptation; original upstream files are unchanged. */\n',
              '#include "../napalm_platform.h"\n',
              function(init, 'h3InitVga'), function(init, 'h3InitResetAll'), board,
-             function(gsst, '_grEnableSliCtrl'), function(gsst, '_grDisableSliCtrl')]
+             function(gsst, '_grEnableSliCtrl'), function(gsst, '_grDisableSliCtrl'),
+             '\n'.join(line.rstrip() for line in function(gsst, '_grAAOffsetValue').splitlines()) + '\n',
+             '\n'.join(line.rstrip() for line in configure.splitlines()) + '\n']
     for name in ('hwcReadRegion565', 'hwcReadRegion1555', 'hwcReadRegion8888'):
         body = function(hwc, name)
         # LFB offsets remain integers, never forged kernel pointers. The
@@ -85,7 +111,7 @@ def main():
     # Verify original input bytes independently of the generated view.
     sums = dict(row.split('  ', 1)[::-1] for row in (ROOT / 'SHA256SUMS').read_text().splitlines())
     for path in ('glide3x/h5/minihwc/lin_mode.c', 'glide3x/h5/cinit/h3cinit.c',
-                 'glide3x/h5/glide3/src/gsst.c', 'glide3x/h5/minihwc/minihwc.c'):
+                 'glide3x/h5/glide3/src/gsst.c', 'glide3x/h5/minihwc/minihwc.c', 'glide3x/h5/incsrc/h3defs.h'):
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != sums[path]:
             raise ValueError('upstream input changed: ' + path)
     target = ROOT / 'ciuki/gen/napalm_upstream.c'

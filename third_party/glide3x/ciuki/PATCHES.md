@@ -1,5 +1,59 @@
 # Kernel compilation views of pinned Glide h5
 
+## FSAA configuration and independent-aperture gather continuation
+
+Pinned commit and original inputs remain unchanged. `generate_napalm.py`
+also compiles these original blocks/functions, in their entirety:
+
+- `gpci.c` jitter-table initialization, `aaXOffset[1][0]` through the end
+  of table 12 (original lines 1461-1734); its SHA-256 is
+  `0ef0a3e377522f6513d8e9bb5f17ecec41531145b99e4ad047b9e3959d7a6d55`.
+  The block was compared byte for byte with the pinned primary GitHub file.
+  Unrelated listed identity hunks in the containing file do not bypass this
+  block's integrity check. `h3defs.h` is checked against SHA256SUMS too.
+- `gsst.c` complete old/new sample-configuration block through the end of
+  the table-13/14 adjustments (original lines 1699-2023), wrapped as
+  `tdfx_napalm_up_aa_configure` with private context inputs. Both original
+  conditional branches and the four-chip special cases are retained.
+- The complete `_grAAOffsetValue`, with private linkage name and the same
+  register-capture seam used by `_grEnableSliCtrl`. The capture supplies
+  `aaCtrl` versus `sliCtrl` by their original register names, not an
+  independently encoded hardware value. Fog-cache invalidation is a no-op
+  only in this pure capture, which has no client Glide context/cache.
+
+The table defaults are converted from the original decimal strings at
+generation time using exact decimal arithmetic and upstream's
+`((signed char)(value*16)+8)&127` rule. The obsolete `*_DEF_VAL` constants
+are explicitly different and are not used. An optional private callback
+can supply the same encoded environment override. Every override is
+checked for its seven-bit width; failure leaves the plan output unchanged.
+`legacy_offsets` preserves the table-selection effect of an explicitly
+present `FX_GLIDE_AA_SAMPLE`, including the upstream +3-index distinction.
+
+`tdfx_port_napalm_gather_samples` calls the already compiled complete
+`hwcReadRegion565/1555/8888` bodies for each actual contributing chip and
+primary/secondary sample, through independent caller-owned aperture loads.
+It validates geometry/output extents and actual per-row contributor counts
+before reads, accumulates the original B/G/R/A sums and returns the sample
+shift only on success. A failed read latches and suppresses further loads;
+its partial output is invalid. No physical/process pointer or new `.c`
+inclusion is introduced. Existing `tdfx_port_napalm_gather` and production
+single-sample SLI behavior remain unchanged.
+
+The original four-chip forceOldAA branch selects four SLI groups but
+`_grEnableSliCtrl` still selects two; upstream labels the former as not
+working. Capture preserves that discrepancy; the gather refuses the
+inconsistent sample count before reading rather than returning an
+incorrect resolved image. This is not a new working four-chip legacy mode.
+
+Host evidence: `test_tdfx_napalm.py` covers the original configuration,
+120 exact independent-aperture format/topology/band/origin combinations,
+nonzero subrectangles, secondary samples, callback failures and malformed
+inputs, plus canonical no-FPU objects and namespace checks. This closes
+dependencies, not production FSAA: live sample/visual selection, secondary
+attachment allocation, draw/swap/transfer and WGL presentation wiring
+remain required. No operational capability is newly published.
+
 ## Operational split-scanline continuation
 
 The continuation below supersedes older paragraphs in this record saying

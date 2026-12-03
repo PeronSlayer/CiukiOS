@@ -10,6 +10,17 @@ PORT = ROOT / 'third_party/glide3x/ciuki'
 
 
 class Napalm(unittest.TestCase):
+    def test_fsaa_configuration(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='tdfx-aa-', dir=folder) as temp:
+            binary = Path(temp) / 'test'
+            subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-w', '-I', str(ROOT),
+                            str(PORT / 'napalm.c'), str(PORT / 'gen/napalm_upstream.c'),
+                            str(ROOT / 'tests/host/tdfx_napalm_aa_test.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
     def test_individual_chip_readback(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

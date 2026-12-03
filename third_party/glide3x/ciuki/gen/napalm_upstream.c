@@ -1489,6 +1489,651 @@ _grDisableSliCtrl(void)
 #undef FN_NAME
 }
 
+void
+_grAAOffsetValue(FxU32 *xOffset,
+                 FxU32 *yOffset,
+                 FxU32 minchipid,
+                 FxU32 maxchipid,
+                 FxBool enablePrimary,
+                 FxBool enableSecondary)
+{
+#define FN_NAME "_grAAOffsetValue"
+  FxU32 chipIndex, aaCtrl;
+  GR_BEGIN_NOFIFOCHECK("_grAAOffsetValue", 85);
+  GDBG_INFO_MORE(gc->myLevel, "(0x%x,0x%x,%d,%d,%d,%d)\n", xOffset, yOffset,
+                 minchipid, maxchipid, enablePrimary, enableSecondary);
+
+  for (chipIndex = minchipid; chipIndex <= maxchipid; chipIndex++) {
+
+    _grChipMask( 1 << chipIndex);
+
+//8xaa
+    aaCtrl = (xOffset[(chipIndex * 2)%8] << SST_AA_CONTROL_PRIMARY_X_OFFSET_SHIFT) |
+             (yOffset[(chipIndex * 2)%8] << SST_AA_CONTROL_PRIMARY_Y_OFFSET_SHIFT) |
+             (xOffset[(chipIndex * 2 + 1)%8] << SST_AA_CONTROL_SECONDARY_X_OFFSET_SHIFT) |
+             (yOffset[(chipIndex * 2 + 1)%8] << SST_AA_CONTROL_SECONDARY_Y_OFFSET_SHIFT) |
+             ((enableSecondary) ? SST_AA_CONTROL_AA_ENABLE : 0) |
+             ((enablePrimary) ? 0 : SST_AA_CONTROL_AA_DISABLE_FIRST);
+
+    REG_GROUP_BEGIN(BROADCAST_ID, aaCtrl, 1, 0x1);
+    REG_GROUP_SET(hw, aaCtrl, aaCtrl);
+    REG_GROUP_END();
+
+  }
+
+  _grChipMask( gc->chipmask );
+
+  /* Force fogMode to be updated */
+  INVALIDATE(fogMode);
+
+#undef FN_NAME
+}
+
+FxU32 tdfx_napalm_up_aa_configure(void)
+{
+  GR_BEGIN_NOFIFOCHECK("grSstWinOpen AA configuration", 85);
+  FxU32 hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;
+  _GlideRoot.environment.aaXOffset[1][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);
+  _GlideRoot.environment.aaXOffset[1][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);
+  _GlideRoot.environment.aaXOffset[1][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);
+  _GlideRoot.environment.aaXOffset[1][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);
+
+  _GlideRoot.environment.aaYOffset[1][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);
+  _GlideRoot.environment.aaYOffset[1][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);
+  _GlideRoot.environment.aaYOffset[1][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);
+  _GlideRoot.environment.aaYOffset[1][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);
+
+  /* This is a nasty evil hack!  This rearranges the sample offsets to deal with the new way of doing two sample AA */
+  _GlideRoot.environment.aaXOffset[2][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);
+  _GlideRoot.environment.aaXOffset[2][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);
+  _GlideRoot.environment.aaXOffset[2][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);
+  _GlideRoot.environment.aaXOffset[2][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);
+
+  _GlideRoot.environment.aaYOffset[2][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);
+  _GlideRoot.environment.aaYOffset[2][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);
+  _GlideRoot.environment.aaYOffset[2][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);
+  _GlideRoot.environment.aaYOffset[2][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);
+
+  /* This is the "normal" layout for 4-sample AA */
+
+  _GlideRoot.environment.aaXOffset[3][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 126u);
+  _GlideRoot.environment.aaXOffset[3][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 6u);
+  _GlideRoot.environment.aaXOffset[3][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 122u);
+  _GlideRoot.environment.aaXOffset[3][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 2u);
+
+  _GlideRoot.environment.aaYOffset[3][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 122u);
+  _GlideRoot.environment.aaYOffset[3][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 126u);
+  _GlideRoot.environment.aaYOffset[3][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 2u);
+  _GlideRoot.environment.aaYOffset[3][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 6u);
+
+  /* these are the correct jitter vaules */
+  /* 2xaa */
+  _GlideRoot.environment.aaXOffset[4][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[4][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+  _GlideRoot.environment.aaXOffset[4][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[4][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+  _GlideRoot.environment.aaXOffset[4][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[4][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+  _GlideRoot.environment.aaXOffset[4][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[4][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+
+  _GlideRoot.environment.aaYOffset[4][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[4][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+  _GlideRoot.environment.aaYOffset[4][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[4][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+  _GlideRoot.environment.aaYOffset[4][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[4][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+  _GlideRoot.environment.aaYOffset[4][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[4][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+
+  _GlideRoot.environment.aaXOffset[5][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[5][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[5][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+  _GlideRoot.environment.aaXOffset[5][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+  _GlideRoot.environment.aaXOffset[5][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[5][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);
+  _GlideRoot.environment.aaXOffset[5][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+  _GlideRoot.environment.aaXOffset[5][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);
+
+  _GlideRoot.environment.aaYOffset[5][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[5][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[5][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+  _GlideRoot.environment.aaYOffset[5][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+  _GlideRoot.environment.aaYOffset[5][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[5][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);
+  _GlideRoot.environment.aaYOffset[5][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+  _GlideRoot.environment.aaYOffset[5][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);
+
+  /* 4xaa */
+  _GlideRoot.environment.aaXOffset[6][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 6u);
+  _GlideRoot.environment.aaXOffset[6][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 2u);
+  _GlideRoot.environment.aaXOffset[6][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 10u);
+  _GlideRoot.environment.aaXOffset[6][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 14u);
+  _GlideRoot.environment.aaXOffset[6][4]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 2u);
+  _GlideRoot.environment.aaXOffset[6][5]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 6u);
+  _GlideRoot.environment.aaXOffset[6][6]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 14u);
+  _GlideRoot.environment.aaXOffset[6][7]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 2u);
+
+  _GlideRoot.environment.aaYOffset[6][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 2u);
+  _GlideRoot.environment.aaYOffset[6][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 10u);
+  _GlideRoot.environment.aaYOffset[6][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 14u);
+  _GlideRoot.environment.aaYOffset[6][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 6u);
+  _GlideRoot.environment.aaYOffset[6][4]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 10u);
+  _GlideRoot.environment.aaYOffset[6][5]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 2u);
+  _GlideRoot.environment.aaYOffset[6][6]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 6u);
+  _GlideRoot.environment.aaYOffset[6][7]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 14u);
+
+  /* jcochrane 4 chip offsets
+   *
+   * About: The strange ordering would allow FSAA to still
+   * work regardless of the SLI/Samples per chip configuration */
+
+  /* 4chip 2xaa */
+  _GlideRoot.environment.aaXOffset[7][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);	// 25
+  _GlideRoot.environment.aaXOffset[7][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);	// 75
+  _GlideRoot.environment.aaXOffset[7][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);	// 75
+  _GlideRoot.environment.aaXOffset[7][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);	// 25
+  _GlideRoot.environment.aaXOffset[7][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);	// 25
+  _GlideRoot.environment.aaXOffset[7][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);	// 75
+  _GlideRoot.environment.aaXOffset[7][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 4u);	// 75
+  _GlideRoot.environment.aaXOffset[7][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 124u);	// 25
+
+  _GlideRoot.environment.aaYOffset[7][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);	// 25
+  _GlideRoot.environment.aaYOffset[7][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);	// 75
+  _GlideRoot.environment.aaYOffset[7][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);	// 75
+  _GlideRoot.environment.aaYOffset[7][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);	// 25
+  _GlideRoot.environment.aaYOffset[7][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);	// 25
+  _GlideRoot.environment.aaYOffset[7][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);	// 75
+  _GlideRoot.environment.aaYOffset[7][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 4u);	// 75
+  _GlideRoot.environment.aaYOffset[7][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 124u);	// 25
+
+  /* 4chip 4xaa */
+  _GlideRoot.environment.aaXOffset[8][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 126u);	// 375
+  _GlideRoot.environment.aaXOffset[8][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 122u);
+  _GlideRoot.environment.aaXOffset[8][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 6u);	// 875
+  _GlideRoot.environment.aaXOffset[8][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 2u);
+  _GlideRoot.environment.aaXOffset[8][4]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 122u);	// 125
+  _GlideRoot.environment.aaXOffset[8][5]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 126u);
+  _GlideRoot.environment.aaXOffset[8][6]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 2u);	// 625
+  _GlideRoot.environment.aaXOffset[8][7]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 6u);
+
+  _GlideRoot.environment.aaYOffset[8][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 122u);	// 125
+  _GlideRoot.environment.aaYOffset[8][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 2u);
+  _GlideRoot.environment.aaYOffset[8][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 126u);	//
+  _GlideRoot.environment.aaYOffset[8][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 6u);
+  _GlideRoot.environment.aaYOffset[8][4]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 2u);
+  _GlideRoot.environment.aaYOffset[8][5]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 122u);
+  _GlideRoot.environment.aaYOffset[8][6]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 6u);
+  _GlideRoot.environment.aaYOffset[8][7]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 126u);
+
+  /* these are the old offsets */
+  /* 4chip 2xaa
+  _GlideRoot.environment.aaXOffset[7][0]   = 0x04;
+  _GlideRoot.environment.aaXOffset[7][1]   = 0x00;
+  _GlideRoot.environment.aaXOffset[7][2]   = 0x0c;
+  _GlideRoot.environment.aaXOffset[7][3]   = 0x00;
+  _GlideRoot.environment.aaXOffset[7][4]   = 0x04;
+  _GlideRoot.environment.aaXOffset[7][5]   = 0x00;
+  _GlideRoot.environment.aaXOffset[7][6]   = 0x0c;
+  _GlideRoot.environment.aaXOffset[7][7]   = 0x00;
+
+  _GlideRoot.environment.aaYOffset[7][0]   = 0x04;
+  _GlideRoot.environment.aaYOffset[7][1]   = 0x00;
+  _GlideRoot.environment.aaYOffset[7][2]   = 0x0c;
+  _GlideRoot.environment.aaYOffset[7][3]   = 0x00;
+  _GlideRoot.environment.aaYOffset[7][4]   = 0x04;
+  _GlideRoot.environment.aaYOffset[7][5]   = 0x00;
+  _GlideRoot.environment.aaYOffset[7][6]   = 0x0c;
+  _GlideRoot.environment.aaYOffset[7][7]   = 0x00;
+  */
+ /* 4chip 4xaa
+  _GlideRoot.environment.aaXOffset[8][0]   = 0x06;
+  _GlideRoot.environment.aaXOffset[8][1]   = 0x00;
+  _GlideRoot.environment.aaXOffset[8][2]   = 0x0e;
+  _GlideRoot.environment.aaXOffset[8][3]   = 0x00;
+  _GlideRoot.environment.aaXOffset[8][4]   = 0x02;
+  _GlideRoot.environment.aaXOffset[8][5]   = 0x00;
+  _GlideRoot.environment.aaXOffset[8][6]   = 0x0a;
+  _GlideRoot.environment.aaXOffset[8][7]   = 0x00;
+
+  _GlideRoot.environment.aaYOffset[8][0]   = 0x02;
+  _GlideRoot.environment.aaYOffset[8][1]   = 0x00;
+  _GlideRoot.environment.aaYOffset[8][2]   = 0x06;
+  _GlideRoot.environment.aaYOffset[8][3]   = 0x00;
+  _GlideRoot.environment.aaYOffset[8][4]   = 0x0a;
+  _GlideRoot.environment.aaYOffset[8][5]   = 0x00;
+  _GlideRoot.environment.aaYOffset[8][6]   = 0x0e;
+  _GlideRoot.environment.aaYOffset[8][7]   = 0x00;
+  */
+  /* 4chip 8xaa */
+#if 0
+  _GlideRoot.environment.aaXOffset[9][0]   = 0x06;
+  _GlideRoot.environment.aaXOffset[9][1]   = 0x04;
+  _GlideRoot.environment.aaXOffset[9][2]   = 0x0e;
+  _GlideRoot.environment.aaXOffset[9][3]   = 0x0a;
+  _GlideRoot.environment.aaXOffset[9][4]   = 0x02;
+  _GlideRoot.environment.aaXOffset[9][5]   = 0x0c;
+  _GlideRoot.environment.aaXOffset[9][6]   = 0x0a;
+  _GlideRoot.environment.aaXOffset[9][7]   = 0x06;
+
+  _GlideRoot.environment.aaYOffset[9][0]   = 0x02;
+  _GlideRoot.environment.aaYOffset[9][1]   = 0x06;
+  _GlideRoot.environment.aaYOffset[9][2]   = 0x06;
+  _GlideRoot.environment.aaYOffset[9][3]   = 0x04;
+  _GlideRoot.environment.aaYOffset[9][4]   = 0x0a;
+  _GlideRoot.environment.aaYOffset[9][5]   = 0x0a;
+  _GlideRoot.environment.aaYOffset[9][6]   = 0x0e;
+  _GlideRoot.environment.aaYOffset[9][7]   = 0x0c;
+#else
+  _GlideRoot.environment.aaXOffset[9][0]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X0", 126u);
+  _GlideRoot.environment.aaXOffset[9][1]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X1", 124u);
+  _GlideRoot.environment.aaXOffset[9][2]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X2", 6u);
+  _GlideRoot.environment.aaXOffset[9][3]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X3", 2u);
+  _GlideRoot.environment.aaXOffset[9][4]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X4", 122u);
+  _GlideRoot.environment.aaXOffset[9][5]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X5", 4u);
+  _GlideRoot.environment.aaXOffset[9][6]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X6", 2u);
+  _GlideRoot.environment.aaXOffset[9][7]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X7", 126u);
+
+  _GlideRoot.environment.aaYOffset[9][0]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y0", 122u);
+  _GlideRoot.environment.aaYOffset[9][1]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y1", 126u);
+  _GlideRoot.environment.aaYOffset[9][2]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y2", 126u);
+  _GlideRoot.environment.aaYOffset[9][3]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y3", 124u);
+  _GlideRoot.environment.aaYOffset[9][4]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y4", 2u);
+  _GlideRoot.environment.aaYOffset[9][5]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y5", 2u);
+  _GlideRoot.environment.aaYOffset[9][6]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y6", 6u);
+  _GlideRoot.environment.aaYOffset[9][7]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y7", 4u);
+#endif
+
+  /* jcochrane 4 chip offsets
+   *
+   * About: The strange ordering would allow FSAA to still
+   * work regardless of the SLI/Samples per chip configuration */
+
+  /* these are the correct jitter vaules */
+  /* 4chip 2xaa */
+  _GlideRoot.environment.aaXOffset[10][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);	// 25
+  _GlideRoot.environment.aaXOffset[10][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);	// 75
+  _GlideRoot.environment.aaXOffset[10][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);	// 75
+  _GlideRoot.environment.aaXOffset[10][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);	// 25
+  _GlideRoot.environment.aaXOffset[10][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);	// 25
+  _GlideRoot.environment.aaXOffset[10][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);	// 75
+  _GlideRoot.environment.aaXOffset[10][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X1", 12u);	// 75
+  _GlideRoot.environment.aaXOffset[10][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_X0", 4u);	// 25
+
+  _GlideRoot.environment.aaYOffset[10][0]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);	// 25
+  _GlideRoot.environment.aaYOffset[10][1]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);	// 75
+  _GlideRoot.environment.aaYOffset[10][2]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);	// 75
+  _GlideRoot.environment.aaYOffset[10][3]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);	// 25
+  _GlideRoot.environment.aaYOffset[10][4]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);	// 25
+  _GlideRoot.environment.aaYOffset[10][5]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);	// 75
+  _GlideRoot.environment.aaYOffset[10][6]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y1", 12u);	// 75
+  _GlideRoot.environment.aaYOffset[10][7]   = GLIDE_34GETENV("FX_GLIDE_AA2_OFFSET_Y0", 4u);	// 25
+
+  /* 4chip 4xaa */
+  _GlideRoot.environment.aaXOffset[11][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 6u);	// 375
+  _GlideRoot.environment.aaXOffset[11][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 2u);
+  _GlideRoot.environment.aaXOffset[11][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 10u);	// 875
+  _GlideRoot.environment.aaXOffset[11][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 14u);
+  _GlideRoot.environment.aaXOffset[11][4]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X2", 2u);	// 125
+  _GlideRoot.environment.aaXOffset[11][5]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X0", 6u);
+  _GlideRoot.environment.aaXOffset[11][6]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X3", 14u);	// 625
+  _GlideRoot.environment.aaXOffset[11][7]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_X1", 10u);
+
+  _GlideRoot.environment.aaYOffset[11][0]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 2u);	// 125
+  _GlideRoot.environment.aaYOffset[11][1]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 10u);
+  _GlideRoot.environment.aaYOffset[11][2]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 14u);	//
+  _GlideRoot.environment.aaYOffset[11][3]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 6u);
+  _GlideRoot.environment.aaYOffset[11][4]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y2", 10u);
+  _GlideRoot.environment.aaYOffset[11][5]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y0", 2u);
+  _GlideRoot.environment.aaYOffset[11][6]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y3", 6u);
+  _GlideRoot.environment.aaYOffset[11][7]   = GLIDE_34GETENV("FX_GLIDE_AA4_OFFSET_Y1", 14u);
+
+  /* 4chip 8xaa */
+  _GlideRoot.environment.aaXOffset[12][0]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X0", 6u);
+  _GlideRoot.environment.aaXOffset[12][1]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X1", 4u);
+  _GlideRoot.environment.aaXOffset[12][2]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X2", 2u);
+  _GlideRoot.environment.aaXOffset[12][3]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X3", 6u);
+  _GlideRoot.environment.aaXOffset[12][4]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X4", 14u);
+  _GlideRoot.environment.aaXOffset[12][5]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X5", 10u);
+  _GlideRoot.environment.aaXOffset[12][6]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X6", 10u);
+  _GlideRoot.environment.aaXOffset[12][7]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_X7", 12u);
+
+  _GlideRoot.environment.aaYOffset[12][0]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y0", 2u);
+  _GlideRoot.environment.aaYOffset[12][1]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y1", 6u);
+  _GlideRoot.environment.aaYOffset[12][2]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y2", 10u);
+  _GlideRoot.environment.aaYOffset[12][3]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y3", 12u);
+  _GlideRoot.environment.aaYOffset[12][4]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y4", 6u);
+  _GlideRoot.environment.aaYOffset[12][5]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y5", 4u);
+  _GlideRoot.environment.aaYOffset[12][6]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y6", 14u);
+  _GlideRoot.environment.aaYOffset[12][7]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y7", 10u);
+
+#if 0 /* Old Way */
+    gc->sliCount = gc->chipCount / ((gc->grPixelSample == 4) ? 2 : 1);
+
+    /* Default for the SLI case... */
+    gc->grSamplesPerChip = gc->grPixelSample > 1 ? 2 : 1;
+
+    /* We have two ways to do 2-sample AA when we have more than two chips.  We
+     * can either do 2 samples per chip with 2-way (or 4-way) SLI, or we can do
+     * one sample per chip with 1-way (or 2-way) SLI.  By default we'll opt for
+     * non-SLI since in theory it has better performance.  We have an environment
+     * variable to override this, though. */
+    if(gc->chipCount == 2 && gc->grPixelSample == 2 && gc->sliCount == 2) {
+      if(!_GlideRoot.environment.forceOldAA) {
+        gc->grSamplesPerChip = 1;
+        gc->sliCount = 1;
+        /* In this mode I think the video filter still works... */
+        if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB1555U) {
+          hwPixelFormat = SST_OVERLAY_PIXEL_RGB1555D;
+        } else if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB565U) {
+          hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;
+        }
+      }
+    } else if(gc->chipCount == 4 && gc->grPixelSample == 2 && gc->sliCount == 4) {
+      /* This doesn't work yet */
+      if(0 && !_GlideRoot.environment.forceOldAA) {
+        gc->grSamplesPerChip = 1;
+        gc->sliCount = 2;
+        /* In this mode I think the video filter still works... */
+        if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB1555U) {
+          hwPixelFormat = SST_OVERLAY_PIXEL_RGB1555D;
+        } else if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB565U) {
+          hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;
+        }
+      }
+    }
+
+#else
+
+    switch( gc->chipCount ) {
+    case 4:
+      switch( gc->grPixelSample ) {
+      case 8:
+        gc->sliCount         = 1;
+        gc->grSamplesPerChip = 2;
+        gc->sampleOffsetIndex = 9;
+        break;
+
+      case 4:
+        gc->sliCount         = 1;   /*no sli, 1 sample per chip */
+        gc->grSamplesPerChip = 1;
+        gc->sampleOffsetIndex = 8;
+        break;
+
+      case 2:
+        if(!_GlideRoot.environment.forceOldAA) {
+          gc->grSamplesPerChip	= 1;  //2 way SLI, 1 sample per SLI unit
+          gc->sliCount          = 2;
+          gc->sampleOffsetIndex = 7;
+          /* In this mode I think the video filter still works... */
+          if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB1555U) {
+            hwPixelFormat = SST_OVERLAY_PIXEL_RGB1555D;
+          } else if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB565U) {
+            hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;
+          }
+        } else {
+          gc->grSamplesPerChip	= 2; /* 4 way SLI, 2 samples per SLI unit */
+          gc->sliCount          = 4; /* doesn't work yet */
+          gc->sampleOffsetIndex = 7;
+        }
+        break;
+
+      case 1:
+        gc->sliCount         = 4;
+        gc->grSamplesPerChip = 1;
+        gc->sampleOffsetIndex = 0;
+        break;
+      }
+      break;
+
+    case 2:
+      switch( gc->grPixelSample ) {
+      case 4:
+        gc->sliCount         = 1;
+        gc->grSamplesPerChip = 2;
+        gc->sampleOffsetIndex = 3;
+        break;
+
+      case 2:
+        if(!_GlideRoot.environment.forceOldAA) {
+          gc->sliCount 	        = 1; /* no sli, 1 sample per chip */
+          gc->grSamplesPerChip 	= 1;
+          gc->sampleOffsetIndex = 2;
+          if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB1555U) {
+            hwPixelFormat = SST_OVERLAY_PIXEL_RGB1555D;
+          } else if(hwPixelFormat == SST_OVERLAY_PIXEL_RGB565U) {
+            hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;
+          }
+        } else {
+          gc->sliCount 	        = 2; /* 2 samples per SLI pair */
+          gc->grSamplesPerChip 	= 2;
+          gc->sampleOffsetIndex = 1;
+        }
+        break;
+
+      case 1:
+        gc->sliCount         = 2;
+        gc->grSamplesPerChip = 1;
+        gc->sampleOffsetIndex = 0;
+        break;
+      }
+      break;
+
+
+    case 1:
+      switch( gc->grPixelSample ) {
+      case 2:
+        gc->sliCount         = 1;
+        gc->grSamplesPerChip = 2;
+        gc->sampleOffsetIndex = 1;
+        break;
+
+      case 1:
+        gc->sliCount         = 1;
+        gc->grSamplesPerChip = 1;
+        gc->sampleOffsetIndex = 0;
+        break;
+      }
+      break;
+
+    default:
+      gc->sliCount         = 1;
+      gc->grSamplesPerChip = 1;
+      gc->sampleOffsetIndex = 0;
+      break;
+
+    }
+
+#endif
+
+    /* Yeesh. */
+    gc->enableSecondaryBuffer = gc->grSamplesPerChip > 1 ? FXTRUE : FXFALSE;
+
+    /* Precompute which table entries to use for per-chip primary and secondary AA offsets. */
+    /* Index 0 - No AA
+     * Index 1 - 2-sample AA, 2 samples per chip
+     * Index 2 - 2-sample AA, 1 sample per chip
+     * Index 3 - 4-sample AA, 2 samples per chip
+
+     * Index 4 - 2-sample AA, 2 samples per chip - correct values
+     * Index 5 - 2-sample AA, 1 sample per chip - correct values
+     * Index 6 - 4-sample AA, 2 samples per chip - correct values
+     */
+#if 0
+    /* adjust offset index for 4 chip cards */
+    if(  gc->chipCount == 4 ) {
+      switch ( gc->grPixelSample ) {
+      case 8:
+        gc->sampleOffsetIndex = 9;
+        break;
+
+      case 4:
+        gc->sampleOffsetIndex =	8;
+        break;
+
+      case 2:
+        gc->sampleOffsetIndex = 7;
+        break;
+      }
+    } else {
+      gc->sampleOffsetIndex = gc->grPixelSample-1 + ((gc->grSamplesPerChip == 1) ? 1 : 0);
+      if (!GETENV("FX_GLIDE_AA_SAMPLE") && gc->sampleOffsetIndex)
+        gc->sampleOffsetIndex+=3;
+    }
+#else
+    if (!GETENV("FX_GLIDE_AA_SAMPLE") && gc->sampleOffsetIndex)
+        gc->sampleOffsetIndex+=3;
+#endif
+
+
+    if (gc->sliCount == 0) {
+      GDBG_INFO( gc->myLevel, "Unsupported Pixel Format = %d\n", pixelformat);
+      GDBG_INFO( gc->myLevel, "Number of chips = %d\n", gc->chipCount);
+      GDBG_INFO( gc->myLevel, "Number of pixel sample = %d\n", gc->grPixelSample);
+      GrErrorCallback( "grSstWinOpen: unsupported pixel format", FXFALSE );
+      return 0;
+    }
+
+    // test
+    if (gc->chipCount == 4 && gc->grPixelSample == 2) {
+      _GlideRoot.environment.aaXOffset[13][0] =
+      _GlideRoot.environment.aaXOffset[13][4] = _GlideRoot.environment.aaXOffset[6][0];
+      _GlideRoot.environment.aaXOffset[13][2] =
+      _GlideRoot.environment.aaXOffset[13][6] = _GlideRoot.environment.aaXOffset[6][2];
+      _GlideRoot.environment.aaYOffset[13][0] =
+      _GlideRoot.environment.aaYOffset[13][4] = _GlideRoot.environment.aaYOffset[6][0];
+      _GlideRoot.environment.aaYOffset[13][2] =
+      _GlideRoot.environment.aaYOffset[13][6] = _GlideRoot.environment.aaYOffset[6][2];
+
+      _GlideRoot.environment.aaXOffset[14][0] =
+      _GlideRoot.environment.aaXOffset[14][4] = _GlideRoot.environment.aaXOffset[6][1];
+      _GlideRoot.environment.aaXOffset[14][2] =
+      _GlideRoot.environment.aaXOffset[14][6] = _GlideRoot.environment.aaXOffset[6][3];
+      _GlideRoot.environment.aaYOffset[14][0] =
+      _GlideRoot.environment.aaYOffset[14][4] = _GlideRoot.environment.aaYOffset[6][1];
+      _GlideRoot.environment.aaYOffset[14][2] =
+      _GlideRoot.environment.aaYOffset[14][6] = _GlideRoot.environment.aaYOffset[6][3];
+    }
+    else if (gc->chipCount == 4 && gc->grPixelSample == 4) {
+      _GlideRoot.environment.aaXOffset[13][0] = _GlideRoot.environment.aaXOffset[12][0];
+      _GlideRoot.environment.aaXOffset[13][2] = _GlideRoot.environment.aaXOffset[12][2];
+      _GlideRoot.environment.aaXOffset[13][4] = _GlideRoot.environment.aaXOffset[12][4];
+      _GlideRoot.environment.aaXOffset[13][6] = _GlideRoot.environment.aaXOffset[12][6];
+      _GlideRoot.environment.aaYOffset[13][0] = _GlideRoot.environment.aaYOffset[12][0];
+      _GlideRoot.environment.aaYOffset[13][2] = _GlideRoot.environment.aaYOffset[12][2];
+      _GlideRoot.environment.aaYOffset[13][4] = _GlideRoot.environment.aaYOffset[12][4];
+      _GlideRoot.environment.aaYOffset[13][6] = _GlideRoot.environment.aaYOffset[12][6];
+
+      _GlideRoot.environment.aaXOffset[14][0] = _GlideRoot.environment.aaXOffset[12][1];
+      _GlideRoot.environment.aaXOffset[14][2] = _GlideRoot.environment.aaXOffset[12][3];
+      _GlideRoot.environment.aaXOffset[14][4] = _GlideRoot.environment.aaXOffset[12][5];
+      _GlideRoot.environment.aaXOffset[14][6] = _GlideRoot.environment.aaXOffset[12][7];
+      _GlideRoot.environment.aaYOffset[14][0] = _GlideRoot.environment.aaYOffset[12][1];
+      _GlideRoot.environment.aaYOffset[14][2] = _GlideRoot.environment.aaYOffset[12][3];
+      _GlideRoot.environment.aaYOffset[14][4] = _GlideRoot.environment.aaYOffset[12][5];
+      _GlideRoot.environment.aaYOffset[14][6] = _GlideRoot.environment.aaYOffset[12][7];
+    }
+    else if (gc->chipCount == 4 && gc->grPixelSample == 8) {
+      /* TODO: temporalAA over 4-chip 8xFSAA
+       * probably too slow and probably not needed anyway
+       */
+      /* use 8xFSAA jitter values for now */
+      _GlideRoot.environment.aaXOffset[13][0] =
+      _GlideRoot.environment.aaXOffset[14][0] = _GlideRoot.environment.aaXOffset[12][0];
+      _GlideRoot.environment.aaXOffset[13][1] =
+      _GlideRoot.environment.aaXOffset[14][1] = _GlideRoot.environment.aaXOffset[12][1];
+      _GlideRoot.environment.aaXOffset[13][2] =
+      _GlideRoot.environment.aaXOffset[14][2] = _GlideRoot.environment.aaXOffset[12][2];
+      _GlideRoot.environment.aaXOffset[13][3] =
+      _GlideRoot.environment.aaXOffset[14][3] = _GlideRoot.environment.aaXOffset[12][3];
+      _GlideRoot.environment.aaXOffset[13][4] =
+      _GlideRoot.environment.aaXOffset[14][4] = _GlideRoot.environment.aaXOffset[12][4];
+      _GlideRoot.environment.aaXOffset[13][5] =
+      _GlideRoot.environment.aaXOffset[14][5] = _GlideRoot.environment.aaXOffset[12][5];
+      _GlideRoot.environment.aaXOffset[13][6] =
+      _GlideRoot.environment.aaXOffset[14][6] = _GlideRoot.environment.aaXOffset[12][6];
+      _GlideRoot.environment.aaXOffset[13][7] =
+      _GlideRoot.environment.aaXOffset[14][7] = _GlideRoot.environment.aaXOffset[12][7];
+
+      _GlideRoot.environment.aaYOffset[13][0] =
+      _GlideRoot.environment.aaYOffset[14][0] = _GlideRoot.environment.aaYOffset[12][0];
+      _GlideRoot.environment.aaYOffset[13][1] =
+      _GlideRoot.environment.aaYOffset[14][1] = _GlideRoot.environment.aaYOffset[12][1];
+      _GlideRoot.environment.aaYOffset[13][2] =
+      _GlideRoot.environment.aaYOffset[14][2] = _GlideRoot.environment.aaYOffset[12][2];
+      _GlideRoot.environment.aaYOffset[13][3] =
+      _GlideRoot.environment.aaYOffset[14][3] = _GlideRoot.environment.aaYOffset[12][3];
+      _GlideRoot.environment.aaYOffset[13][4] =
+      _GlideRoot.environment.aaYOffset[14][4] = _GlideRoot.environment.aaYOffset[12][4];
+      _GlideRoot.environment.aaYOffset[13][5] =
+      _GlideRoot.environment.aaYOffset[14][5] = _GlideRoot.environment.aaYOffset[12][5];
+      _GlideRoot.environment.aaYOffset[13][6] =
+      _GlideRoot.environment.aaYOffset[14][6] = _GlideRoot.environment.aaYOffset[12][6];
+      _GlideRoot.environment.aaYOffset[13][7] =
+      _GlideRoot.environment.aaYOffset[14][7] = _GlideRoot.environment.aaYOffset[12][7];
+    }
+    else if (gc->chipCount == 2 && gc->grPixelSample == 2) {
+      _GlideRoot.environment.aaXOffset[13][0] = _GlideRoot.environment.aaXOffset[6][0];
+      _GlideRoot.environment.aaXOffset[13][2] = _GlideRoot.environment.aaXOffset[6][2];
+      _GlideRoot.environment.aaYOffset[13][0] = _GlideRoot.environment.aaYOffset[6][0];
+      _GlideRoot.environment.aaYOffset[13][2] = _GlideRoot.environment.aaYOffset[6][2];
+
+      _GlideRoot.environment.aaXOffset[14][0] = _GlideRoot.environment.aaXOffset[6][1];
+      _GlideRoot.environment.aaXOffset[14][2] = _GlideRoot.environment.aaXOffset[6][3];
+      _GlideRoot.environment.aaYOffset[14][0] = _GlideRoot.environment.aaYOffset[6][1];
+      _GlideRoot.environment.aaYOffset[14][2] = _GlideRoot.environment.aaYOffset[6][3];
+    }
+    else if (gc->chipCount == 2 && gc->grPixelSample == 4) {
+      _GlideRoot.environment.aaXOffset[13][0] = _GlideRoot.environment.aaXOffset[12][0];
+      _GlideRoot.environment.aaXOffset[13][1] = _GlideRoot.environment.aaXOffset[12][2];
+      _GlideRoot.environment.aaXOffset[13][2] = _GlideRoot.environment.aaXOffset[12][4];
+      _GlideRoot.environment.aaXOffset[13][3] = _GlideRoot.environment.aaXOffset[12][6];
+      _GlideRoot.environment.aaYOffset[13][0] = _GlideRoot.environment.aaYOffset[12][0];
+      _GlideRoot.environment.aaYOffset[13][1] = _GlideRoot.environment.aaYOffset[12][2];
+      _GlideRoot.environment.aaYOffset[13][2] = _GlideRoot.environment.aaYOffset[12][4];
+      _GlideRoot.environment.aaYOffset[13][3] = _GlideRoot.environment.aaYOffset[12][6];
+
+      _GlideRoot.environment.aaXOffset[14][0] = _GlideRoot.environment.aaXOffset[12][1];
+      _GlideRoot.environment.aaXOffset[14][1] = _GlideRoot.environment.aaXOffset[12][3];
+      _GlideRoot.environment.aaXOffset[14][2] = _GlideRoot.environment.aaXOffset[12][5];
+      _GlideRoot.environment.aaXOffset[14][3] = _GlideRoot.environment.aaXOffset[12][7];
+      _GlideRoot.environment.aaYOffset[14][0] = _GlideRoot.environment.aaYOffset[12][1];
+      _GlideRoot.environment.aaYOffset[14][1] = _GlideRoot.environment.aaYOffset[12][3];
+      _GlideRoot.environment.aaYOffset[14][2] = _GlideRoot.environment.aaYOffset[12][5];
+      _GlideRoot.environment.aaYOffset[14][3] = _GlideRoot.environment.aaYOffset[12][7];
+    }
+    else if (gc->chipCount == 1 && gc->grPixelSample == 2) {
+      /* TODO: temporalAA over 1-chip 2xFSAA
+       * probably too slow
+       */
+      _GlideRoot.environment.aaXOffset[13][0] = _GlideRoot.environment.aaXOffset[6][0];
+      _GlideRoot.environment.aaXOffset[13][1] = _GlideRoot.environment.aaXOffset[6][2];
+      _GlideRoot.environment.aaYOffset[13][0] = _GlideRoot.environment.aaYOffset[6][0];
+      _GlideRoot.environment.aaYOffset[13][1] = _GlideRoot.environment.aaYOffset[6][2];
+
+      _GlideRoot.environment.aaXOffset[14][0] = _GlideRoot.environment.aaXOffset[6][1];
+      _GlideRoot.environment.aaXOffset[14][1] = _GlideRoot.environment.aaXOffset[6][3];
+      _GlideRoot.environment.aaYOffset[14][0] = _GlideRoot.environment.aaYOffset[6][1];
+      _GlideRoot.environment.aaYOffset[14][1] = _GlideRoot.environment.aaYOffset[6][3];
+    }
+    if (gc->grPixelSample < 2) {
+      int i;
+      /* default perturbation values */
+      for (i = 0; i < 8; i++) {
+        _GlideRoot.environment.aaXOffset[13][i] = _GlideRoot.environment.aaXOffset[0][i];
+        _GlideRoot.environment.aaYOffset[13][i] = _GlideRoot.environment.aaYOffset[0][i];
+      }
+      /* jittered values */
+      for (i = 0; i < 8; i++) {
+        _GlideRoot.environment.aaXOffset[14][i] = _GlideRoot.environment.aaXOffset[13][i] + 0x6;
+        _GlideRoot.environment.aaYOffset[14][i] = _GlideRoot.environment.aaXOffset[13][i] + 0x6;
+      }
+    }
+
+
+  return 1;
+}
+
 #define hwcReadRegion565 tdfx_napalm_up_read565
 
 void tdfx_napalm_up_read565(hwcBoardInfo *bInfo, FxU32 src, FxU32 src_x, FxU32 src_y, FxU32 src_width, FxU32 src_height, FxU32 strideInBytes, FxU16 *dst, FxU32 renderMask, FxU32 compareMask)

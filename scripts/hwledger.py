@@ -462,7 +462,9 @@ FAMILIES = [
           "after a proved baseline restore and runs fresh same-mode 3D admission; original individual-chip SLI/AA readback "
           "is host-tested; production FIFO lend/reclaim and PCI assignment handback prove every discovered die and both FIFOs idle; "
           "the one/two/four-die transport coordinates independent verified streams and retains failed writers, with host fixtures; "
-          "old contexts are retired, never resumed; multisample visuals/production FSAA remain unwired; verifier uses original Glide "
+          "old contexts are retired, never resumed; original whole FSAA topology/jitter/control capture and independent primary/secondary "
+          "sample gathering have 120 exact host cases (fx-tdfxops continuation 8), but multisample visuals/production FSAA remain unwired; "
+          "verifier uses original Glide "
           "linear/tiled/compressed/multibase layout routines "
           "(docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),

@@ -81,8 +81,7 @@ struct vm {
         /* round 4: pixels the pipeline dropped (depth, alpha test or mask,
          * stipple), culled setup triangles, and pixels that needed a feature
          * the model does not evaluate (round 5: the reserved colour select,
-         * LOD_ZEROFRAC, Voodoo Graphics W fog, an LFB store's iterated
-         * alpha/W fog, a negative fog blend) */
+         * LOD_ZEROFRAC, Voodoo Graphics W fog, a negative fog blend) */
         zfail, afail, stipple_fail, culled, unmodelled;
     int check;          /* count outside/fifo hits (set after a session opens) */
     uint32_t tmu_config_word, tmu_rev_word;
@@ -307,8 +306,10 @@ static uint32_t vm_tex_load16(struct vm *m, int t, uint32_t at)
  *     the raster row there); a depth-only format writes no colour (MAME's
  *     colour is unset); fog uses the store's depth, or zaColor's with
  *     lfbMode WSELECT (cvgdefs.h:300), as the table's W, and Z = depth;
- *     the iterated alpha/W fog sources of an LFB store are counted in
- *     m->unmodelled (MAME and 86Box disagree). */
+ *     alpha fog uses the format-selected pipeline alpha. Voodoo2 integer-W
+ *     fog is zero: lfbMode populates only fractional W bits (3dfx Voodoo2
+ *     specification r1.16 sections 5.18/5.21; SST-1 r1.61 5.17/5.20).
+ *     SST-1 has no integer-W fog source. */
 static const uint8_t vm_dither4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 static const uint8_t vm_dither2[16] = {8, 10, 8, 10, 11, 9, 11, 9, 8, 10, 8, 10, 11, 9, 11, 9};
 /* fbzMode -> 0 truncation, 1 4x4 dither, 2 2x2 dither */
@@ -1145,12 +1146,12 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
     if ((am & 1u) && !vm_alpha_pass(am, c.a)) { m->afail++; return; }
     vm_argb prefog = c;
     if (fm & 1u) {
-        /* W: the store's depth, or zaColor's with lfbMode WSELECT; Z: the
-         * depth; iterated alpha/W: no agreed source (unmodelled) */
+        /* Table W: the store's depth or zaColor's with WSELECT. The
+         * specification zeros all integer W bits for LFB writes, so the
+         * Voodoo2 integer-W fog input is zero, independent of WSELECT.
+         * Alpha is the format-selected pipeline input, not startA. */
         uint32_t w = (mode & (1u << 14)) ? (m->fbi[VR_ZACOLOR] & 0xffffu) : depth;
-        uint32_t src = (fm >> 3) & 3u;
-        if (!(fm & (1u << 5)) && (src == 1u || src == 3u)) m->unmodelled++;
-        vm_fog(m, &c, x, sy, (int32_t)w, (int32_t)(depth >> 8), 0, 0);
+        vm_fog(m, &c, x, sy, (int32_t)w, (int32_t)(depth >> 8), 0, c.a);
     }
     if (am & (1u << 4)) vm_blend(m, &c, fbz, am, x, sy, buffer, prefog);
     if ((fbz & VD_RGBWRMASK) && has_rgb)
