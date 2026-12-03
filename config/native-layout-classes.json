@@ -4291,6 +4291,11 @@
          ["ba020be37e9ab8a1c869d898dda89e06288d414b94ad581abd16eebca7773cf3", [2035]],
          ["c7ea300991db7eb966717843065e202c959bedee7b6cfe21dd6eed458d406133", [8690]],
          ["d0b1babeeeb1a7b20024b3732d4f3b21aabb8fc8261d0c1ce7e0b08e9879721d", [6565]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ2 review of fx-u13anim/fx-u13glerror: desktop type/API names and renderer comments, no installed-path operation.", "hits": [
+         ["37cc59b7acf38400154fca8a6a57849004d26fff857a380a3e6215b7a4b001fa", [2321]],
+         ["61b0e1ab31556a8d686b6f3d1989b4d1ae47684a4d0202c3f5881d48c719bd76", [3339]]
        ]}
     ],
     "apps/desktop/clipboard.c": [
@@ -4557,7 +4562,6 @@
          ["935c6e61be817dc2f4c68f4838b4665c565fd27cd38fc4a6581977f63c0c85a7", [3]],
          ["93e6cabebfe90c06101accb50b051389b0eb4ffd9502ee1b20e45b1dd54d188b", [5039]],
          ["94658767f5d8cbd7a5ccf4730c9fab67399cec3805c5a84b981a73ef690fa75b", [2959]],
-         ["94955a447de97462e01cf322e8e1d76e24fb2351a455ebb36c93705a44991d68", [5243]],
          ["96cf7f943d18ee374b96d6943d1ce3c26a9db4a9f4ccbf2b9f981c17a61428d9", [2259]],
          ["9869293c5126d26c1aabda40271806b1b6cd699d29e5ebbe839a67020594b3ed", [442]],
          ["9916e3c3b6265824d4a8d462607a79fee5dad55ead54263cb8059f320998e8e3", [2318]],
@@ -4814,7 +4818,6 @@
          ["3f47d763950a40519d075e4db4cee31531652f5ef9ab5a747a77bfc17e8470c6", [7728]],
          ["488378a3b02cfc618f78d9cc223de6d3faf41796f9fbcff029d99cf3ba112df4", [6503]],
          ["49ec537a7a3797b491b75f4cea73770e3a9022ffc64f5d3a25826af0a83af13d", [7948]],
-         ["4e6a8d754fc2b4030790b81ba4f651df2ac4deffa46317fa1f58f166c7373017", [765]],
          ["51f7679dc6895adf692c4535aebf50ed43f9fc1dd8b61011885295829d45097f", [5927]],
          ["5aa0be9b2d390667a97e3508fe2c7e118ff8572737bc7c153639fb8f65a13cfc", [7735]],
          ["5e30136c097193787292ee9b826c84d2b7e6b75f4a713d3d4bed6e615cf566f8", [5]],
@@ -4856,6 +4859,20 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["538e2e5bbcef6229220a1f7112ecceefdeddce83bcab42c4da0f484a9b8fc83a", [6395]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ2 review of fx-u13anim/fx-u13glerror: desktop type/API names and renderer comments, no installed-path operation.", "hits": [
+         ["2b12bb0655af7486cd19e07ba1e8351bc5956065666142c1478859853e30a954", [150]],
+         ["608e4c20e161eb83f6b329997dc9f58473831bab20dc8c60e001884d1cfb7986", [151]],
+         ["1542b10dd95ebfc1a55b10bf62e00b583122b640b9fbfb4f03b33213d1ecb25e", [152]],
+         ["8fd81047665400a0967f68c9320564eb8e3e68f7abbd85f4dcdd417b46ef12ef", [153]],
+         ["26704c1f553c4626b75acbab008601a0099010932121647a8ed0c2c88fc25092", [772]],
+         ["c913d89b9109188d857ca7832a46a2c8b018d124228a0d6e7ccd4475453ea171", [791]],
+         ["309bffcff3c61645f701389928cadb0aabe0dd2aaf85c76fd1c121442c4972b5", [2402]],
+         ["7afd00debe41c0ae809d5a2af89760ebb5f04211692394bf9d7d8d48c327d81c", [6824]],
+         ["fb616d577b713c6bd0c0cb426dcb262e19a4bd5f43996306e0a96526a46f98cd", [6883]],
+         ["ea6c3ab0ff2213d096cd995701ddfbd5f7e25ee76c0d7b8b0c6056f57ea6825e", [7068]],
+         ["6ba8f77c1c511762b8a23a0e4d70af6145a1d02208986abbab55b5ee4caf3b4b", [7661]]
        ]}
     ],
     "apps/desktop/console_bridge.c": [
@@ -5436,7 +5453,6 @@
          ["72d182f31cbbd1019ad24ef7996d23d8ef91d6acaf2dee8b1a5709964b400dd4", [4775]],
          ["7314aa2579b3f4a62b864d0cdcfb92ecdd0b0d1ba37ee748fce906bb05d1ab9a", [2598]],
          ["737801943b676e9abdab353ed0b7bb9aa0c2bfef4b84c9ca7a550c300ecdf512", [3058]],
-         ["738c7811619543af268f01c44571e8f2b24c727795ec7d185d65e484f49f9547", [226]],
          ["73cbacff1a83fd6e1d2cb92d9d89dfe6f7b8c769a57dac7763352d06d2c9de3c", [1382]],
          ["740d9471269424f1067cd6f698815ed73c889bf751a7c369cc4cbe76ba506130", [2827]],
          ["741c63d42f631a0c3ca9b085a730c632324e546c0e90f6f17cc43b3a5ec467e6", [3181]],
@@ -5787,6 +5803,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["fa0acef783f4601ec092ee3b34f6d0dcf83c5838452c41bc990ed0174385e000", [5791]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ2 review of fx-u13anim/fx-u13glerror: desktop type/API names and renderer comments, no installed-path operation.", "hits": [
+         ["7a1e47d645c3f06c246ac8ba0fa0ba9b382933f373b07e1dd2e67b400af8113a", [311]]
        ]}
     ],
     "apps/desktop/desktop.h": [
@@ -6331,6 +6351,12 @@
          ["2664177d677a38c6a9622ae0472c3b77f19e7012846a2c3dc39854a0e77bbba9", [900]],
          ["b26acc52e9f83da02c2528aeb18b67866b2819457e92ea7f1be6b68e9cd32b56", [902]],
          ["c97243f8d20537992311924ff516206d2fa76d48acc8bedc95eaad6b24fd5744", [1953]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ2 review of fx-u13anim/fx-u13glerror: desktop type/API names and renderer comments, no installed-path operation.", "hits": [
+         ["55e0b4f5d12c55eff1c367022bb8758398f18d8914c3b6ae28be76f237609a75", [2199]],
+         ["4e9eb325b10f42ee4eb765d16accbd5c0ef29b6fff45bb52ba21214448533621", [2217]],
+         ["001cffc8524e1fd6954de630eead6852e757d3bdef1e62949baaed129cb9ee74", [2224]]
        ]}
     ],
     "apps/desktop/desktop_icons_registry.h": [
@@ -37034,6 +37060,10 @@
          ["acaae80a95b284ba18f2ce281332e793b5913227cb99e8ba43bfea8e42cfe371", [854]],
          ["d096cf63e2e77d7b86fa9a4dbfb411976e35719339adffb7c5fb2694a95c9962", [868]],
          ["e01708ba03b5d2127b077cc78f393d2a32924a2bf06b38283f143d8b801c8dba", [958]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ2 review of fx-u13anim/fx-u13glerror: desktop type/API names and renderer comments, no installed-path operation.", "hits": [
+         ["81d2e07d69afae0c4ef2ba35b0ebde51002fd3481ce4b8a59a0ca40bf5e9991f", [467]]
        ]}
     ],
     "apps/desktop/anim3d.h": [
@@ -37077,6 +37107,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["93ea3adf4bf5816aac24cb5dd726749a7ddc28de811329ab29a93ee12b96dec9", [117]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ2 review of fx-u13anim/fx-u13glerror: desktop type/API names and renderer comments, no installed-path operation.", "hits": [
+         ["fbda20ad919acab704f4c3be686673a0c9ba270ef55b0abba1901e773b38af45", [32]]
        ]}
     ],
     "apps/desktop/anim3d_mesa.c": [

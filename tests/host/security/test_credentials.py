@@ -14,9 +14,12 @@ class CredentialTests(unittest.TestCase):
         source = (ROOT / 'src/kernel/proc/fdtable.c').read_text()
         # Compile the literal common detachment bodies; no rewritten model.
         snippets = []
-        for start, end in [('int file_fd_slot(', 'int file_fd_reserve('),
+        # fx-u13integ2: close now delegates to the common UDP-aware helper;
+        # retain its literal body and the production optional-hook declarations.
+        for start, end in [('uint32_t *net_socket_flags(', '#define NET_OBJECTS'),
+                           ('int file_fd_slot(', 'int file_fd_reserve('),
                            ('struct proc_object *file_fd_object(', 'struct file_description *file_fd('),
-                           ('int file_close(', 'int file_fcntl(')]:
+                           ('static int file_close_wait(', 'int file_fcntl(')]:
             snippets.append(source[source.index(start):source.index(end)])
         (out / 'fd_detach.inc').write_text('\n'.join(snippets))
         program = out / 'fd_revocation'

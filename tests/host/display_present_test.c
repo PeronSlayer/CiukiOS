@@ -16,6 +16,17 @@
 #include <ciuki/kernel.h>
 #include <ciuki/display.h>
 #include <ciuki/present_abi.h>
+#ifdef MESA_PRESENT_FIXTURE
+/* fx-u13integ2: the composed WGL replay never requests screen capture.
+ * i686 links retain the control dispatch's capture branches; keep their
+ * unrelated process/user-copy/framebuffer seams explicit and fail-fast. */
+struct task *g_current;
+struct proc_thread *proc_thread_for(const struct task *task) { (void)task; abort(); }
+int copy_to_user(uint32_t dst,const void *src,uint32_t bytes)
+{ (void)dst; (void)src; (void)bytes; abort(); }
+int fbdev_capture_rows(uint32_t generation,unsigned first,unsigned rows,void *pixels,uint32_t capacity)
+{ (void)generation; (void)first; (void)rows; (void)pixels; (void)capacity; abort(); }
+#endif
 #define CIUKI_CPU_H
 static uint8_t page_memory[4096], capture_memory[640*480*4];
 static unsigned capture_pages;

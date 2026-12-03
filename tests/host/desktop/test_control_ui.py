@@ -32,6 +32,12 @@ DEST = ROOT / 'build/codex/fx-cpui'
 # PAC URL, auto-dial, Work Offline; 64 dialog frames over that page differ only in pixels the bare page changed;
 # 4 new Cache Settings dialog frames), fx-vcache (File System Properties as Windows 98's Hard Disk, Removable Disk and
 # Troubleshooting tabs: 24 frames changed, 48 tab frames added) and fx-cdfit (SoundFont filter *.sf2;*.sf3, 4 frames).
+# fx-u13integ2 / fx-u13uismall: seven queue columns use horizontal scrolling;
+# printers-queue-port also captures the reachable rightmost column. All model
+# bounds, column-width and overlap checks remain enabled.
+# fx-u13integ2 lead notes / c28a97835: 78 pre-existing stale pins now include
+# the wizard command rows/disabled Back, CiukiOS wording and fitting captions.
+# These are pixel-identical to the lead's pre-integration-fix renderings.
 FIXTURES = ('control_l10n', 'control_dialogs_l10n', 'printers_review')
 
 

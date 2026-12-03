@@ -46,7 +46,11 @@ class ControlCompletionTests(unittest.TestCase):
                    *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls',
                        'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon')), *extra]
         # Shared SHA users may also name it in extras; link each source once.
-        sources = list(dict.fromkeys([*sources, 'tests/host/desktop/present_stub.c']))
+        # fx-u13integ2: datetime embeds the assertive stub header (also used
+        # by test_devices); other fixtures need its standalone translation unit.
+        if fixture != 'tests/host/desktop/datetime_control_test.c':
+            sources.append('tests/host/desktop/present_stub.c')
+        sources = list(dict.fromkeys(sources))
         with tempfile.TemporaryDirectory(prefix='cp-completion-', dir=parent) as temporary:
             work = Path(temporary)
             paths = [ROOT / p for p in sources]

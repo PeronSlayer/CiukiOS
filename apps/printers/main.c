@@ -588,6 +588,7 @@ static void setup(struct printers *a)
     du_add(u,DU_BUTTON,PURGE,(struct du_rect){436,120,100,26},_("Purge Queue"));
     du_add(u,DU_BUTTON,SHORTCUT,(struct du_rect){544,120,104,26},_("Shortcut"));
     w=du_add(u,DU_LISTVIEW,JOBS,(struct du_rect){12,158,636,174},"");w->view=DU_DETAILS;w->column_count=7;
+    w->list_options|=DU_LIST_SCROLL_COLUMNS;
     const char *headings[]={_("Document Name"),_("Status"),_("Owner"),_("Pages"),_("Size"),_("Submitted"),_("Port")};
     unsigned widths[]={146,112,72,44,62,144,100};
     for(unsigned i=0;i<7;i++) {

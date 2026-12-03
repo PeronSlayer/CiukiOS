@@ -20,7 +20,13 @@ static uint32_t inl(uint16_t p) { (void)p; return 0; }
 #define main old_fbdev_main
 #define DISPLAY_REGISTRY_FIXTURE_REAL
 #define DISPLAY_MAPPING_FIXTURE_CUSTOM
+#if defined(HEALTHY_FAMILY) && HEALTHY_FAMILY == 3
+/* fx-u13integ2: keep the owner's aborting qualification seam; fbdev's
+ * generic scheduler stub must not define the same strong symbol. */
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
+#endif
 #include "fbdev_test.c"
+#undef FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #undef main
 
 #define main old_attempt_main

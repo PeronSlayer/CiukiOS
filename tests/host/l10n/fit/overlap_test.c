@@ -70,8 +70,13 @@ void ciuki_layout_audit(const struct du_widget *widgets, unsigned count, struct 
                  * Windows 98's Explorer: longer data is ellipsized and the user resizes or auto-fits the column;
                  * its headings must fit. Other lists keep fitting their data. */
                 int need=w->item_shown ? (w->columns[c].title ? du_text_width(w->columns[c].title) : 0) : du_list_text_width(w,c);
-                int shown=edge-x-(c ? 10 : 26);
-                if (have>shown)have=shown;
+                /* fx-u13integ2 / fx-u13uismall: scrollable Details columns
+                 * fit their logical width; the viewport intentionally clips
+                 * them until scrolled. Non-scrolling lists must still fit. */
+                if (!(w->list_options&DU_LIST_SCROLL_COLUMNS)) {
+                    int shown=edge-x-(c ? 10 : 26);
+                    if (have>shown)have=shown;
+                }
                 if(need>have)issue("layout:column",w,(int)c,need,have);
                 x+=w->columns[c].width;
             }

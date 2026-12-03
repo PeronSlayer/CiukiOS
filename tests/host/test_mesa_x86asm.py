@@ -126,13 +126,22 @@ class MesaX86AsmTests(unittest.TestCase):
                  '-I' + str(ROOT / 'third_party/linux-savage-drm'), '-I' + str(ROOT / 'third_party/libdrm-headers')]
         units = [ROOT / 'tests/host/mesa_wgl_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
                  ROOT / 'src/kernel/drivers/video/s3savage/mesa_drm.c']
+        # fx-u13integ2 / fx-u13glerror: the shared WGL replay now exercises
+        # the real composed presenter, just as test_mesa_wgl.py does.
+        units += [ROOT / 'src/kernel/vm' / n for n in ('vga_presenter.c', 'virtual_vga.c')]
         units += sorted((ROOT / 'sdk/win32/opengl32').glob('*.c'))
         units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
         units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
                   ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
         binary = out / 'mesa_wgl_test'
+        presenter = out / 'presenter.o'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=undefined', '-ffunction-sections', '-fdata-sections',
+                        '-DMESA_PRESENT_FIXTURE', '-Dmain=presenter_baseline_main', *I686,
+                        '-I' + str(ROOT / 'src/kernel/include'), '-c',
+                        str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
         subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), '-lm', '-pthread',
-                        '-Wl,-z,notext', '-o', str(binary)], check=True)
+                        str(presenter), '-Wl,--gc-sections', '-Wl,-z,notext', '-o', str(binary)], check=True)
         for extra in ({}, {'MESA_NO_ASM': '1'}, {'MESA_NO_SSE': '1'}):
             result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=out, env=dict(os.environ, **extra))
             self.assertEqual(result.returncode, 0, (extra, result.stdout[-3000:], result.stderr[-3000:]))

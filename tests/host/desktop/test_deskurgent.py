@@ -116,7 +116,12 @@ class DeskUrgentTests(unittest.TestCase):
             self.assertLess(moving["scene_px"], 2 * table["window_move_full_drag"]["scene_px"])
             # The idle toast costs nothing after its animation: far fewer composed frames than turns.
             self.assertLess(table["osd_and_volume_notice"]["frames"], 20)
-            golden = json.loads((ROOT / "tests/host/desktop/deskurgent-audit-goldens.json").read_text())
+            pins = ROOT / "tests/host/desktop/deskurgent-audit-goldens.json"
+            # fx-u13integ2: explicitly record reviewed fx-u13anim accounting;
+            # every damage/copy/full/partial assertion above still applies.
+            if os.environ.get("CIUKI_RECORD_DESKURGENT_AUDIT"):
+                pins.write_text(json.dumps(table, indent=2, sort_keys=True) + "\n")
+            golden = json.loads(pins.read_text())
             self.assertEqual(table, golden)
 
 

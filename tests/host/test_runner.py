@@ -1047,7 +1047,9 @@ class RunnerTests(unittest.TestCase):
 #define main framebuffer_fixture_main
 /* Supply the console harness's sleep stub instead of the framebuffer stub. */
 #define FBDEV_FIXTURE_SLEEP
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #include "tests/host/fbdev_test.c"
+#undef FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #undef FBDEV_FIXTURE_SLEEP
 #undef main
 #undef GUARD

@@ -181,14 +181,14 @@
   },
   "window_open_close_animation": {
     "allowed_px": 0,
-    "copy_bytes": 17932796,
-    "damage_px": 1877090,
-    "frames": 16,
+    "copy_bytes": 5432288,
+    "damage_px": 993213,
+    "frames": 9,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
-    "presents": 63,
-    "scene_px": 869597,
+    "presents": 32,
+    "scene_px": 567461,
     "turns": 16
   },
   "window_resize_edge": {
