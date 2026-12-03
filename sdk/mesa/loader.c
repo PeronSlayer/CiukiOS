@@ -23,6 +23,9 @@ struct cm_context *cm_create(const struct cm_display *d,struct cm_context *share
 }
 void cm_destroy(struct cm_context *c) { if(c) { if(c->meta_owned) _mesa_meta_free(c->gl); c->driver->destroy(c->private); free(c); } }
 int cm_make_current(struct cm_context *c) { return c?c->driver->make_current(c->private):_mesa_make_current(NULL,NULL,NULL); }
+int cm_resize(struct cm_context *c,unsigned w,unsigned h) {
+    return c && c->driver->resize ? c->driver->resize(c->private,w,h) : -95;
+}
 int cm_finish(struct cm_context *c) { return c?c->driver->finish(c->private):-22; }
 int cm_swap_control(struct cm_context *c) {
     return c && c->driver->wait_swap && c->driver->swap_interval && !c->driver->swap_interval(c->private,-1);

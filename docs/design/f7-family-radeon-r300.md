@@ -5457,3 +5457,46 @@ pixel evidence. Classic retained-context resize and IGP admission remain
 open, as do the other numbered obligations. No support tier or ID is added.
 Details, source references and test boundaries: `mesa-drm-port.md`'s
 classic capability continuation and `build/codex/radeonops-report.md`.
+
+### fx-radeonops continuation: classic tiled storage and drawable resize
+
+Recorded 2026-12-03. The host classic pipeline now uses complete unchanged
+Mesa 7.11.2 span address definitions for raw tiled colour/texture storage,
+with independent golden address/bank-flip and tiled-copy fixtures. The six
+classic-board connected tests render through the real Linux checker/CP
+and ATI DDX with this layout, including existing reset and firmware cycles.
+Floating interpolation and limited primitive/state coverage still prevent
+a complete silicon-precision claim. R300's existing model is unchanged.
+
+The private classic DRI2 loader separates drawable dimensions from screen
+state and stages replacement attachments before updating the stamp through
+the original Mesa invalidation/resize code. Allocation/query refusal keeps
+the old drawable; incomplete import retains storage and blocks rendering
+until retry. The context survives native and WGL growth/shrink. One connected
+classic window context traverses 320x240, 130x70, 402x302, 320x240 with actual
+ATI scanout samples on each frame. See `mesa-drm-port.md`'s new continuation
+and the Mesa PATCHES/UPSTREAM record for exact sources and boundaries.
+No device ID, hardware evidence or admission tier is added. IGPs and the
+later original admission rows remain open; the report lists them in order.
+
+### fx-radeonops continuation: legacy KMS PLL wait supervision
+
+Recorded 2026-12-03. Original admission row 31 is implemented by listed
+patch `0004-pll-update-deadline.patch` on the generated complete Linux
+6.1.100 `radeon_legacy_crtc.c` unit. Its two atomic-update write polls
+retain their register sequence and now use a 500 ms deadline, a 10 us
+poll delay and a finite 100000-iteration ceiling when time stops. A timeout
+uses the existing shared DRM hung-wait unwind: device quarantine and
+retained lifetimes, with no atomic-update write and no new panic path.
+This does not supply multi-CRTC hardware rollback. The upstream finite
+10000-read completion workaround remains unchanged.
+
+Primary references rechecked online: [pinned source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_legacy_crtc.c?h=v6.1.100)
+and [KMS error and lifetime rules](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+The source endpoint was inaccessible; exact lines 229-265 were checked
+against the retained hash-pinned unit and `radeon_reg.h` bit definitions.
+The generated-view patch and host wrapper are in the Linux PATCHES/UPSTREAM
+records; all other source code and versions are unchanged. Both heads have
+success, advancing-time timeout and stopped-time timeout fixtures in the
+real module/DRM frame; raw nm and target compilation remain required.
+Exact results and all still-open admission rows are in the report.

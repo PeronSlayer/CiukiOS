@@ -1752,3 +1752,60 @@ covers six discrete classic boards at 32 bpp; scripted loader/WGL tiers
 cover additional visuals. Classic physical tiling/precision, drawable
 resize with a retained context and integrated-chip admission remain open.
 The current report records exact verification results and lead reruns.
+
+## fx-radeonops continuation: raw tiled storage and retained drawable resize
+
+Recorded 2026-12-03. This supersedes only the canonical-surface and missing
+resize statements of the preceding continuation; whole-family admission is
+still incomplete. The ownership decision remains KMS for R100 through R4xx.
+
+Primary inputs are the pinned [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+`radeon/radeon_span.c:71-119,450-529` and
+`radeon/radeon_common_context.c:513-784`, [libdrm 2.4.110](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz)
+`radeon_bo_gem.c`, ATI 6.14.6's retained DRI2 buffers and
+[Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html). Online archive and
+source-browser access was refused; the retained hash-pinned source controls
+the exact algorithms. The Resource Kit display overview was consulted for
+the existing initialization fallback policy, without copying private media.
+
+The host compilation helper `tests/host/radeon_classic_surface.py` selects
+four complete, unchanged Mesa span address definitions, verifies their source
+hash and preserves their original notice: `radeon_ptr_4byte`,
+`radeon_ptr_2byte_8x2`, `r200_depth_2byte`, `r200_depth_4byte`. Native host
+records replace only the consumed GL/BO types. This is a test-only source
+view, with one public wrapper; it is never linked into the installed driver.
+Colour writes and texture reads in the classic CP model now honor raw
+macro/micro tiling flags. Golden address fixtures cover bank XORs and
+macro rows; a complete 32-bit surface proves bijection, and independent raw
+texture rows prove tiled sampling. Shared triangle edges are half open,
+so the rectangle's diagonal is written once. Interpolation remains floating
+point: this is not complete silicon precision or depth/shader evidence.
+The connected tests exercise 32-bit colour on the six discrete classic
+boards, including reset, firmware handback and fullscreen/window WGL.
+
+Production `kms.c` now owns dimensions and attachments per drawable, while
+sharing the original screen/BO manager. Private `cm_resize` is an optional
+GL-module operation, with EOPNOTSUPP for a module lacking that operation;
+no installed SDK or kernel wire record changes. WGL invokes it before
+following a resized drawable's existing lease. Staged GEM attachments and
+BUFFERS query refusals preserve the preceding drawable. Successful staging
+increments the DRI2 stamp and calls original `radeon_prepare_render` /
+`radeon_update_renderbuffers` / `driUpdateFramebufferSize`, retaining the GL
+context, viewport and shared objects. A refused upstream import retains the
+replacement storage, refuses rendering and retries invalidation on the next
+resize; it never reports successful replacement of a missing attachment.
+
+Scripted loader tests cover single/double-buffer visuals, depth/no-depth,
+growth/shrink, allocation/query/import refusal and retry. WGL retains its
+same context across growth/shrink. The connected classic fixture resizes
+one window drawable 320x240 -> 130x70 -> 402x302 -> 320x240 and checks the
+actual ATI scanout after every draw/present, plus unchanged outside pixels.
+The LP64 native display/DC/wire facade remains supplemental. Official H1,
+i386 execution and LeakSanitizer remain outside-sandbox lead reruns.
+
+The next device-coverage admission row is RS100/RS200/RS300 IGP ownership: Linux's
+`r100_vram_init_sizes`/`r100_mc_init` obtains stolen memory size/base from
+NB_TOM, unlike the discrete BAR-only fixture. The existing identity filter
+still refuses IGPs. No stolen-memory/cache, host-bridge or IGP lifecycle
+qualification follows from the new discrete tests. The remaining ordered
+rows, exact commands and limitations are in the continuation report.

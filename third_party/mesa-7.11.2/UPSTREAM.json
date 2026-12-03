@@ -1534,5 +1534,18 @@
     "symbol_audit": "Raw classic/TinyGL/WGL closure checked before hiding; one common software renderer from TinyGL",
     "upstream_changes": "None; no new generated-view patch",
     "limits": "No admission tier or ID change. Physical tiling/precision, retained-context drawable resize, IGP paths and later admission rows remain open."
+  },
+  "radeonops_round2_tiling_resize": {
+    "date": "2026-12-03",
+    "sources": "Existing unchanged Mesa 7.11.2 radeon_span.c complete radeon_ptr_4byte/radeon_ptr_2byte_8x2/r200_depth_2byte/r200_depth_4byte definitions (host view only); original radeon_prepare_render/radeon_update_renderbuffers/driUpdateFramebufferSize (production)",
+    "host_view": "tests/host/radeon_classic_surface.py: SHA-checked source selections and preserved original license; private consumed type bindings only; no new vendored source bytes",
+    "adapter": "Per-drawable dimensions and staged GEM attachments; optional private cm_resize/module dispatch; same context and original DRI2 stamp invalidation; allocation/query refusal preserves prior drawable, import refusal retains replacement and blocks rendering until retry",
+    "evidence": [
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_mesa_radeon_kms_wgl.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "upstream_changes": "None; no new generated-view patch; test helper uses four complete unchanged definitions",
+    "limits": "32-bit connected raw colour/texture tiling and retained drawable resize, supplemental LP64 wire/DC seams; floating interpolation remains, not full silicon precision/depth/shader qualification; IGPs and later admission rows remain open; no support tier or ID change"
   }
 }

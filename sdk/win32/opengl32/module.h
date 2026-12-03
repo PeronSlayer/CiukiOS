@@ -221,6 +221,7 @@ int gl_module_device_can_follow(const struct cm_device *);
  * belongs to the selected module's own context type; the classic cm_flipped read through a foreign
  * module's context was a hazard of the previous boundary. */
 int gl_module_flipped(struct cm_context *);
+int gl_module_resize(struct cm_context *,unsigned,unsigned);
 
 #ifndef GL_MODULE_IMPLEMENTATION
 #define cm_platform_initialize gl_module_platform_initialize
@@ -248,5 +249,6 @@ int gl_module_flipped(struct cm_context *);
 #define cm_device_state gl_module_device_state
 #define cm_device_can_follow gl_module_device_can_follow
 #define cm_flipped gl_module_flipped
+#define cm_resize gl_module_resize
 #endif
 #endif

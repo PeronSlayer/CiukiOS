@@ -39,6 +39,7 @@ struct kms_screen {
 struct kms_attachment { struct radeon_bo *bo; unsigned name, pitch, cpp; };
 struct kms_context {
     struct kms_screen *screen;
+    struct cm_display display; /* Drawable dimensions/attachments are not screen state. */
     __DRIcontext context;
     __DRIdrawable drawable;
     drm_clip_rect_t clip;
@@ -46,7 +47,7 @@ struct kms_context {
     struct radeon_bo *target;
     unsigned target_name, target_pitch;
     __DRIbuffer buffers[5];
-    int context_live, drawable_live, presenting, double_buffer, error;
+    int context_live, drawable_live, presenting, double_buffer, error, resize_incomplete;
 };
 static struct kms_screen *screens;
 
@@ -108,7 +109,7 @@ static int command(void *opaque, unsigned command, void *data, size_t bytes)
 }
 static int attachment(struct kms_context *c, struct kms_attachment *a, unsigned cpp, int depth)
 {
-    const struct cm_display *d = &c->screen->display;
+    const struct cm_display *d = &c->display;
     /* ATI 6.14.6 radeon_dri2.c / drmmode_get_*_align: pre-R600 tiled
      * attachments use a 256-byte pitch, 16-row height and 4 KiB base.
      * In particular R100/R200 depth addressing requires both tile bits. */
@@ -150,7 +151,7 @@ static __DRIbuffer *get_buffers_common(__DRIdrawable *draw, int *w, int *h, unsi
         c->buffers[count++] = (__DRIbuffer){.attachment = __DRI_BUFFER_FRONT_LEFT, .name = c->front.name,
                                           .pitch = c->front.pitch, .cpp = c->front.cpp};
     }
-    *w = (int)c->screen->display.width; *h = (int)c->screen->display.height; *out = count;
+    *w = (int)c->display.width; *h = (int)c->display.height; *out = count;
     return c->buffers;
 }
 static __DRIbuffer *get_buffers(__DRIdrawable *d, int *w, int *h, unsigned *a, int n, int *out, void *p)
@@ -187,7 +188,7 @@ static struct kms_screen *acquire_screen(const struct cm_display *d)
 {
     for (struct kms_screen *s = screens; s; s = s->next) if (s->display.opaque == d->opaque &&
                                                           s->display.read_only == d->read_only) {
-        if (s->display.width != d->width || s->display.height != d->height || s->display.chipset != d->chipset ||
+        if (s->display.chipset != d->chipset ||
             s->display.color_bits != d->color_bits || s->display.depth_bits != d->depth_bits) return NULL;
         s->refs++; return s;
     }
@@ -209,6 +210,7 @@ static int make_current(void *opaque)
 {
     struct kms_context *c = opaque;
     if (!c) return _mesa_make_current(NULL, NULL, NULL);
+    if (c->resize_incomplete) return 0;
     if (_mesa_get_current_context() == radeon(c)->glCtx) return 1;
     if (c->screen->display.read_only) {
         /* Original renderbuffer objects, with no BO or allocated storage.
@@ -255,6 +257,8 @@ static void *create(const struct cm_display *d, void *sharing)
         (d->stencil_bits && (d->stencil_bits != 8 || d->depth_bits != 24))) return NULL;
     struct kms_context *c = calloc(1, sizeof(*c));
     if (!c) return NULL;
+    c->display = *d;
+    c->display.wait_vblank = wait_vblank;
     c->double_buffer = !!d->double_buffer;
     c->screen = acquire_screen(d);
     if (!c->screen) { free(c); return NULL; }
@@ -288,7 +292,7 @@ static int present(struct kms_context *c, int back)
     if (c->screen->display.read_only) return -EACCES;
     if (c->presenting) return 0;
     struct kms_screen *s = c->screen;
-    struct cm_display *d = &s->display;
+    struct cm_display *d = &c->display;
     struct radeon_framebuffer *fb = c->drawable.driverPrivate;
     struct radeon_renderbuffer *rb = fb->color_rb[back ? 1 : 0];
     if (!rb || !rb->bo) return -EINVAL;
@@ -345,6 +349,75 @@ static int swap(void *opaque)
     if (e) c->error = e;
     return c->error;
 }
+static void release_attachments(struct kms_context *c)
+{
+    if (c->front.bo) radeon_bo_unref(c->front.bo);
+    if (c->back.bo) radeon_bo_unref(c->back.bo);
+    if (c->depth.bo) radeon_bo_unref(c->depth.bo);
+}
+static int resized_buffers_ready(struct kms_context *c)
+{
+    struct radeon_framebuffer *fb = c->drawable.driverPrivate;
+    const struct kms_attachment *a[] = {&c->front, &c->back, &c->depth};
+    struct radeon_renderbuffer *rb[] = {fb->color_rb[0], fb->color_rb[1],
+        radeon_get_renderbuffer(&fb->base, BUFFER_DEPTH)};
+    for (unsigned i = 0; i < 3; i++) if (a[i]->bo && (!rb[i] || !rb[i]->bo ||
+        radeon_gem_name_bo(rb[i]->bo) != a[i]->name || rb[i]->pitch != a[i]->pitch ||
+        rb[i]->base.Width != c->display.width || rb[i]->base.Height != c->display.height)) return 0;
+    return 1;
+}
+static int resize(void *opaque, unsigned width, unsigned height)
+{
+    struct kms_context *c = opaque;
+    if (!c || !width || !height || width > 2048 || height > 2048) return -EINVAL;
+    if (c->resize_incomplete) {
+        struct radeon_framebuffer *fb = c->drawable.driverPrivate;
+        if (!_mesa_make_current(radeon(c)->glCtx, &fb->base, &fb->base)) return -EIO;
+        c->drawable.dri2.stamp++;
+        radeon_prepare_render(radeon(c));
+        c->resize_incomplete = !resized_buffers_ready(c);
+        if (c->resize_incomplete) {
+            _mesa_make_current(NULL, NULL, NULL);
+            return -EIO;
+        }
+    }
+    if (width == c->display.width && height == c->display.height) return 0;
+    if (c->display.read_only || !c->display.buffers || c->presenting) return -EOPNOTSUPP;
+    if (!make_current(c)) return -EIO;
+    /* Stage all loader-owned storage before asking the server to replace
+     * its presentation target. A refused allocation/query keeps the old
+     * drawable, stamp and GL state. Pending old draws keep their BO refs. */
+    radeonFlush(radeon(c)->glCtx);
+    struct kms_context next = {.screen = c->screen, .display = c->display};
+    next.display.width = width; next.display.height = height;
+    int e = attachment(&next, &next.front, c->display.color_bits / 8, 0);
+    if (!e && c->double_buffer) e = attachment(&next, &next.back, c->display.color_bits / 8, 0);
+    if (!e && c->display.depth_bits)
+        e = attachment(&next, &next.depth, c->display.depth_bits == 16 ? 2 : 4, 1);
+    if (!e) e = c->display.buffers(c->display.opaque, width, height, &next.display.front,
+                                 &next.display.back, &next.display.color_pitch);
+    if (!e && (!next.display.back || next.display.color_pitch < width * (c->display.color_bits / 8) ||
+               next.display.color_pitch % (c->display.color_bits / 8))) e = -EIO;
+    if (e) { release_attachments(&next); return e; }
+    struct kms_context old = {.front = c->front, .back = c->back, .depth = c->depth};
+    c->front = next.front; c->back = next.back; c->depth = next.depth; c->display = next.display;
+    if (c->target) c->target = radeon_bo_unref(c->target);
+    c->target_name = c->target_pitch = 0;
+    c->drawable.w = (int)width; c->drawable.h = (int)height;
+    c->clip = (drm_clip_rect_t){0, 0, (unsigned short)width, (unsigned short)height};
+    c->drawable.dri2.stamp++;
+    /* Original Mesa consumes the invalidation, imports attachments, updates
+     * framebuffer size and dirties render state. Never recreate the context,
+     * overwrite its viewport or discard shared textures/display lists. */
+    radeon_prepare_render(radeon(c));
+    release_attachments(&old);
+    /* Upstream's void updater can leave an attachment unchanged after a
+     * refused GEM import. Keep the replacement BOs and block rendering
+     * until a later resize retries that exact invalidation successfully. */
+    c->resize_incomplete = !resized_buffers_ready(c);
+    if (c->resize_incomplete) _mesa_make_current(NULL, NULL, NULL);
+    return c->resize_incomplete ? -EIO : 0;
+}
 static int finish(void *opaque)
 {
     struct kms_context *c = opaque;
@@ -364,7 +437,7 @@ static int swap_interval(void *opaque, int interval)
     if (!c || !c->double_buffer) return -ENOTSUP;
     /* A screen is shared by single- and double-buffer contexts. The
      * first context's visual does not constrain a later drawable. */
-    struct cm_display display = c->screen->display;
+    struct cm_display display = c->display;
     struct cm_dri_device device = c->screen->platform;
     display.double_buffer = c->double_buffer; device.display = &display;
     return cm_dri_swap_interval(&device, &c->drawable,
@@ -400,5 +473,5 @@ const struct cm_driver cm_radeon_kms_driver = {
     .id = CM_RADEON_KMS_DRIVER_ID, .create = create, .destroy = destroy, .make_current = make_current,
     .swap = swap, .finish = finish, .cost = cost, .share = share, .wire_control = cm_radeon_kms_wire_control,
     .buffer_objects = 1, .window_present = 1, .flipped = flipped, .retire = retire,
-    .swap_interval = swap_interval, .wait_swap = wait_swap
+    .swap_interval = swap_interval, .wait_swap = wait_swap, .resize = resize
 };

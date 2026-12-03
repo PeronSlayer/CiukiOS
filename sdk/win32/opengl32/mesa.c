@@ -61,6 +61,12 @@ static struct mesa_state *use(struct gl_context *c) {
     gl_module_use_board(m && m->board);
     return m;
 }
+static int resize_drawable(struct gl_context *c,struct mesa_state *m) {
+    if(m->display.width==c->sw.width && m->display.height==c->sw.height) return 1;
+    if(cm_resize(m->context,c->sw.width,c->sw.height)) return 0;
+    m->display.width=c->sw.width; m->display.height=c->sw.height;
+    return 1;
+}
 int gl_mesa_board(struct gl_context *c) {
     struct mesa_state *m=c?c->mesa_private:0;
     return m && m->board;
@@ -556,6 +562,7 @@ int gl_mesa_bind(struct gl_context *c) {
         return m?-1:0;
     }
     if(m) {
+        if(!resize_drawable(c,m)) return -1;
         int f=follow(m->shared,&a);
         if(f<0 || !cm_make_current(m->context)) return -1;
         /* fx-d3dsav round 2: the ramp once the device follows the lease. */
@@ -590,6 +597,7 @@ int gl_mesa_bind(struct gl_context *c) {
         if(c->mesa_window) gl_mesa_window_refused(c,-5);
         return 0;
     }
+    m->display.width=c->sw.width; m->display.height=c->sw.height;
     shared->refs++; c->mesa_private=m;
     gl_mesa_gamma_lease(c,a.token,a.generation,cm_device_lease_gamma(shared->device)); /* fx-d3dsav round 2 */
     gl_hw_close(c);
@@ -758,6 +766,10 @@ int gl_mesa_present(struct gl_context *c,int front) {
     }
     struct ciuki_w32_render3d_args lease={0};
     if(!gl_mesa_lease(c,&lease)) { lost_record(m->shared); return 0; }
+    /* SwapBuffers refreshes the window target even when the application
+     * keeps its HGLRC current across WM_SIZE. Follow only after BUFFERS
+     * has replaced the drawable's storage and the device's dimensions. */
+    if(!resize_drawable(c,m)) return 0;
     int f=follow(m->shared,&lease);
     if(f<0) return 0;
     /* fx-d3dsav round 2: a new GDI ramp or a new grant reaches the colormap. */

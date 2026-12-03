@@ -376,7 +376,25 @@ def radeon_host_objects(hdir, common):
     objects = []
     for c in recipe["sources"]():
         o = hdir / (c.stem + ".o")
-        run(["clang", *linux, *unit_flags(c), *recipe["HOST_SANITIZER_EXEMPTIONS"].get(c.name, []), "-c", c, "-o", o])
+        source = c
+        if c.name == 'radeon_legacy_crtc.c':
+            # Compile the complete production view once. These test-only
+            # wrappers expose its two static polls inside a real DRM frame;
+            # never link a second copy beside it. Raw nm below checks that.
+            source = hdir / 'legacy_crtc_poll_test.c'
+            source.write_text('#include "' + str(c) + '"\n#include "linuxdrm.h"\n' + '''
+struct radeon_device *ciuki_radeon_kms_rdev(void);
+static int rk_pll_call(void *arg)
+{
+    struct drm_device *dev = ciuki_radeon_kms_rdev()->ddev;
+    if (*(int *)arg) radeon_pll2_write_update(dev);
+    else radeon_pll_write_update(dev);
+    return 0;
+}
+int rk_pll_update(int second);
+int rk_pll_update(int second) { return linuxdrm_call(rk_pll_call, &second); }
+''')
+        run(["clang", *linux, *unit_flags(c), *recipe["HOST_SANITIZER_EXEMPTIONS"].get(c.name, []), "-c", source, "-o", o])
         objects.append(o)
     return objects, linux
 
@@ -545,6 +563,8 @@ def host_tier(common=None):
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
     classic_model = hdir / 'radeon_kms_classic_model.o'
     run(['clang', *plain, '-c', ROOT / 'tests/host/radeon_kms_classic_model.c', '-o', classic_model])
+    surface = runpy.run_path(str(ROOT / 'tests/host/radeon_classic_surface.py'))['build'](ROOT, hdir, plain)
+    objects.append(surface)
     gallium_bridge = hdir / "radeon_kms_gallium_ddx_test.o"
     run(["clang", *plain, "-I", ROOT / "sdk/mesa", "-I", ROOT / "sdk/gallium",
          "-isystem", ROOT / "third_party/libdrm-2.4.110/include/drm", "-c",
@@ -723,9 +743,12 @@ def model_tier():
          "-o", binary])
     run([binary], cwd=ROOT, env=ENV)
     classic = mdir / 'classic_model_test'
+    surface = runpy.run_path(str(ROOT / 'tests/host/radeon_classic_surface.py'))['build'](
+        ROOT, mdir, ['-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-std=gnu11',
+                     '-Wall', '-Wextra', '-Werror'])
     run(['clang', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-std=gnu11',
          '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/radeon_kms_classic_model.c',
-         ROOT / 'tests/host/radeon_kms_classic_model_test.c', '-lm', '-o', classic])
+         ROOT / 'tests/host/radeon_kms_classic_model_test.c', surface, '-lm', '-o', classic])
     run([classic], cwd=ROOT, env=ENV)
 
 

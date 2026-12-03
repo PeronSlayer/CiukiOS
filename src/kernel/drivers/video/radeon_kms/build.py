@@ -171,7 +171,8 @@ def trap_symbols(undefined, shared=()):
 # its one caller in radeon_connectors.c).
 PATCHES = {"0001-userptr-pin-error.patch": ("radeon_ttm.c",),
            "0002-modeset-errors.patch": ("radeon_display.c",),
-           "0003-coherent-encoder-kind.patch": ("atombios_encoders.c", "radeon_connectors.c")}
+           "0003-coherent-encoder-kind.patch": ("atombios_encoders.c", "radeon_connectors.c"),
+           "0004-pll-update-deadline.patch": ("radeon_legacy_crtc.c",)}
 PATCHED_UNITS = {unit: name for name, units in PATCHES.items() for unit in units}
 
 

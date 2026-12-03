@@ -17,7 +17,8 @@
 static struct {
     unsigned device, next, name, server_name, pitch, presents, imports, cs, maps, unmaps, queries;
     unsigned stale, refuse_unmap, creates, closes, vblank, ioctls;
-    int present_error;
+    unsigned width, height, fail_create, fail_import;
+    int present_error, buffers_error;
     struct { unsigned handle, name, tiling, pitch; size_t bytes; void *data; } bo[1024];
 } k;
 static unsigned find(unsigned handle)
@@ -49,6 +50,7 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
     }
     case DRM_COMMAND_BASE + DRM_RADEON_GEM_CREATE: {
         struct drm_radeon_gem_create *q = data;
+        if (k.fail_create) { k.fail_create--; return -ENOMEM; }
         q->handle = new_bo((size_t)q->size, 0); return 0;
     }
     case DRM_COMMAND_BASE + DRM_RADEON_GEM_MMAP: {
@@ -96,6 +98,7 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
     }
     case DRM_IOCTL_GEM_OPEN & 255u: {
         struct drm_gem_open *q = data;
+        if (k.fail_import) { k.fail_import--; return -ENOMEM; }
         for (unsigned i = 1; i <= k.next; i++) if (q->name == k.bo[i].name) {
             q->handle = i; q->size = k.bo[i].bytes; k.imports++; return 0;
         }
@@ -116,7 +119,7 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
     if (request == CG_DRM_IOCTL_PRESENT) {
         struct cg_drm_present *q = data;
         unsigned i = find(q->handle);
-        assert(q->width == 64 && q->height == 32 && !q->offset && q->pitch == k.pitch);
+        assert(q->width == k.width && q->height == k.height && !q->offset && q->pitch == k.pitch);
         k.presents++;
         if (k.present_error) { int e = k.present_error; k.present_error = 0; return e; }
         if (k.stale) { k.stale = 0; return -116; }
@@ -126,8 +129,10 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
 }
 static int buffers(void *opaque, uint32_t w, uint32_t h, uint32_t *front, uint32_t *back, uint32_t *pitch)
 {
-    assert(opaque == &k && w == 64 && h == 32);
+    assert(opaque == &k && w && h);
     k.queries++;
+    if (k.buffers_error) return k.buffers_error;
+    k.width = w; k.height = h; k.pitch = (w * 4 + 255) & ~255u;
     k.server_name = ++k.name;
     (void)new_bo(k.pitch * h, k.server_name);
     *front = 0; *back = k.server_name; *pitch = k.pitch; return 0;
@@ -167,6 +172,7 @@ static void capability(unsigned device, unsigned bits, int double_buffer, unsign
 static void run(unsigned device, unsigned bits, int double_buffer, unsigned depth)
 {
     memset(&k, 0, sizeof(k)); k.device = device; k.name = 100; k.server_name = 99; k.pitch = 64 * bits / 8;
+    k.width = 64; k.height = 32;
     (void)new_bo(k.pitch * 32, k.server_name);
     struct cm_display d = {.driver = CM_RADEON_KMS_DRIVER_ID, .chipset = device, .width = 64, .height = 32,
         .color_bits = bits, .depth_bits = depth, .double_buffer = double_buffer,
@@ -199,7 +205,44 @@ static void run(unsigned device, unsigned bits, int double_buffer, unsigned dept
     cm_get_cost(c, &cost); assert(cost.error == -EAGAIN);
     assert(!cm_swap(c));
     cm_get_cost(c, &cost); assert(!cost.error);
+    void (*viewport)(int, int, int, int) = cm_get_proc("glViewport");
+    void (*get_integer)(unsigned, int *) = cm_get_proc("glGetIntegerv");
+    void (*gen_textures)(int, unsigned *) = cm_get_proc("glGenTextures");
+    void (*bind_texture)(unsigned, unsigned) = cm_get_proc("glBindTexture");
+    unsigned char (*is_texture)(unsigned) = cm_get_proc("glIsTexture");
+    unsigned (*gen_lists)(int) = cm_get_proc("glGenLists");
+    void (*new_list)(unsigned, unsigned) = cm_get_proc("glNewList");
+    void (*end_list)(void) = cm_get_proc("glEndList");
+    unsigned char (*is_list)(unsigned) = cm_get_proc("glIsList");
+    unsigned texture, list;
+    gen_textures(1, &texture); bind_texture(0x0de1, texture); assert(is_texture(texture));
+    list = gen_lists(1); assert(list); new_list(list, 0x1300); end_list(); assert(is_list(list));
+    viewport(1, 2, 61, 29);
     struct cm_context *shared = cm_create(&d, c); assert(shared && cm_share(shared, c));
+    /* One context changes its drawable; its screen and shared objects stay.
+     * Allocation and server-query refusals retain a drawable we can draw. */
+    unsigned queries = k.queries;
+    k.fail_create = 1;
+    assert(cm_resize(c, 130, 70) == -ENOMEM && k.queries == queries);
+    assert(!cm_swap(c));
+    k.buffers_error = -EBUSY;
+    assert(cm_resize(c, 130, 70) == -EBUSY && k.width == 64);
+    k.buffers_error = 0;
+    k.fail_import = 1;
+    assert(cm_resize(c, 130, 70) == -EIO && !cm_make_current(c));
+    assert(!cm_resize(c, 132, 72)); /* recover even if the window changed size again */
+    assert(!cm_resize(c, 130, 70));
+    int view[4] = {0}; get_integer(0x0ba2, view);
+    assert(view[0] == 1 && view[1] == 2 && view[2] == 61 && view[3] == 29 &&
+           is_texture(texture) && is_list(list));
+    assert(cm_resize(c, 0, 70) == -EINVAL && cm_resize(c, 2049, 70) == -EINVAL);
+    assert(!cm_resize(c, 130, 70));
+    clear(0x4000); assert(!get_error() && !cm_swap(c));
+    assert(cm_make_current(shared) && is_texture(texture) && is_list(list));
+    assert(cm_make_current(c) && cm_share(shared, c));
+    assert(!cm_resize(c, 64, 32));
+    assert(is_texture(texture) && is_list(list));
+    clear(0x4000); assert(!get_error() && !cm_swap(c));
     assert(cm_make_current(c)); cm_destroy(shared);
     assert(cm_make_current(NULL)); cm_destroy(c);
     assert(!cm_radeon_gem_retire(&k) && k.maps == k.unmaps);

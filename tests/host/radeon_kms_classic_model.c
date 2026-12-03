@@ -4,9 +4,10 @@
  * r100_get_vtx_size; register fields: Mesa 7.11.2 server/radeon_reg.h and
  * r200_reg.h. Ordinary barycentric triangle coverage is independent of
  * Mesa's producer. Only unlit colour and nearest copy textures are modeled.
- * Unsupported draws fail explicitly. This is not a silicon precision or
- * tiling oracle: surfaces use canonical linear storage even when the real
- * checker sets macrotiling bits. No production raster code uses this model.
+ * Unsupported draws fail explicitly. Raw BO colour/texture addresses use
+ * complete pinned Mesa span helpers, with independent golden offsets in
+ * the unit fixture. No production raster code uses this model. Floating
+ * interpolation remains a functional test, not a silicon precision oracle.
  */
 #include "radeon_kms_classic_model.h"
 #include <math.h>
@@ -99,11 +100,14 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
 }
 static double edge(const struct vertex *a, const struct vertex *b, double x, double y)
 { return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x); }
+static int inclusive(const struct vertex *a, const struct vertex *b)
+{ return b->y < a->y || (b->y == a->y && b->x > a->x); }
 static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *b, const struct vertex *c,
                     const struct r3d_mem *mem)
 {
     double area = edge(a, b, c->x, c->y);
     if (!area) return 0;
+    if (area < 0) { const struct vertex *t = b; b = c; c = t; area = -area; }
     unsigned texture = !!(R(m, 0x1c38) & 0x10);
     if (((R(m, 0x1c3c) >> 10) & 15) != 6 || (R(m, 0x1c3c) & 0x1c1))
         return fail(m, "colour format, blend or depth test");
@@ -114,9 +118,11 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
     int x1 = (int)fmin(width, ceil(fmax(a->x, fmax(b->x, c->x))));
     int y1 = (int)fmin(height, ceil(fmax(a->y, fmax(b->y, c->y))));
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
-        double u = edge(b, c, x + .5, y + .5) / area, v = edge(c, a, x + .5, y + .5) / area;
-        double w = 1 - u - v;
-        if (u < -1e-8 || v < -1e-8 || w < -1e-8) continue;
+        double eu = edge(b, c, x + .5, y + .5), ev = edge(c, a, x + .5, y + .5);
+        double ew = edge(a, b, x + .5, y + .5);
+        if (eu < 0 || (!eu && !inclusive(b, c)) || ev < 0 || (!ev && !inclusive(c, a)) ||
+            ew < 0 || (!ew && !inclusive(a, b))) continue;
+        double u = eu / area, v = ev / area, w = ew / area;
         uint32_t color = 0;
         for (unsigned channel = 0; channel < 4; channel++) {
             unsigned shift = channel * 8;
@@ -127,16 +133,22 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
             unsigned fmt = R(m, m->r200 ? 0x2c04 : 0x1c58);
             unsigned sz = R(m, m->r200 ? 0x2c0c : 0x1d04);
             unsigned pitch = R(m, m->r200 ? 0x2c10 : 0x1d08) + 32;
-            unsigned address = R(m, m->r200 ? 0x2d00 : 0x1c5c) & ~31u;
+            unsigned offset = R(m, m->r200 ? 0x2d00 : 0x1c5c);
+            unsigned address = offset & ~31u;
             if ((fmt & 15) != 6 || !(fmt & 0x80)) return fail(m, "texture format");
             int sx = (int)floor((u * a->s + v * b->s + w * c->s) * ((sz & 0x7ff) + 1));
             int sy = (int)floor((u * a->t + v * b->t + w * c->t) * (((sz >> 16) & 0x7ff) + 1));
             if (sx < 0 || sy < 0) return fail(m, "texture coordinates");
-            void *src = memory(m, mem, (uint64_t)address + (uint64_t)(unsigned)sy * pitch + (unsigned)sx * 4u, 4);
+            int64_t at = r1d_surface_offset(4, pitch, (offset >> 2) & 3, 0, m->r200, (unsigned)sx, (unsigned)sy);
+            if (at < 0) return fail(m, "texture pitch/tiling");
+            void *src = memory(m, mem, (uint64_t)address + (uint64_t)at, 4);
             if (!src) return -1;
             memcpy(&color, src, 4);
         }
-        void *dst = memory(m, mem, (uint64_t)R(m, 0x1c40) + (uint64_t)(unsigned)y * (R(m, 0x1c48) & 0x3ffe) * 4u + (unsigned)x * 4u, 4);
+        unsigned pitch = R(m, 0x1c48);
+        int64_t at = r1d_surface_offset(4, (pitch & 0x3ffe) * 4u, (pitch >> 16) & 3, 0, m->r200, (unsigned)x, (unsigned)y);
+        if (at < 0) return fail(m, "colour pitch/tiling");
+        void *dst = memory(m, mem, (uint64_t)R(m, 0x1c40) + (uint64_t)at, 4);
         if (!dst) return -1;
         uint32_t old; memcpy(&old, dst, 4); color = (color & R(m, 0x1d84)) | (old & ~R(m, 0x1d84));
         memcpy(dst, &color, 4); m->pixels++;

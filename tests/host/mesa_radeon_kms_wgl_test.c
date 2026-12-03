@@ -14,6 +14,7 @@
 #include "mesa_radeon_kms_loader_test.c"
 static HDC dc;
 static unsigned windowed, opens, closes, window_presents, target_bits = 32;
+static unsigned target_width = 64, target_height = 32;
 HGLRC W32API w32_gl_caps_context(HDC);
 static const struct ciuki_w32_compat compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &compat; }
@@ -23,7 +24,7 @@ void test_gl_diagnostic(const char *line) { (void)line; }
 BOOL w32_user_gl_target(DWORD handle, DWORD *v)
 {
     if (handle != dc) return 0;
-    v[0] = 64; v[1] = 32; v[2] = 7; v[3] = !windowed; return 1;
+    v[0] = target_width; v[1] = target_height; v[2] = 7; v[3] = !windowed; return 1;
 }
 BOOL w32_user_gl_damage(DWORD handle) { return handle == dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 64; v[1] = 32; v[2] = target_bits; return 1; }
@@ -37,7 +38,7 @@ void w32_user_display_release(uintptr_t window) { assert(window == 7); }
 int32_t w32_user_gl_window(DWORD handle, DWORD action, DWORD *v)
 {
     assert(windowed && handle == dc && action <= 2);
-    if (action == 1) { v[0] = 21; v[1] = 12; v[2] = 64; v[3] = 32; }
+    if (action == 1) { v[0] = 21; v[1] = 12; v[2] = target_width; v[3] = target_height; }
     return 0;
 }
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a, const void *p)
@@ -83,6 +84,7 @@ int __wrap_cm_radeon_kms_wire_control(void *opaque, cm_exchange exchange, unsign
 static void session(unsigned device, int window)
 {
     memset(&k, 0, sizeof(k)); k.device = device; k.name = 100; k.server_name = 99; k.pitch = 256;
+    k.width = target_width = 64; k.height = target_height = 32;
     (void)new_bo(k.pitch * 32, k.server_name);
     windowed = window; opens = closes = window_presents = 0;
     static uint32_t pixels[64 * 32];
@@ -108,6 +110,15 @@ static void session(unsigned device, int window)
     assert(k.cs && k.presents && opens == 1 && (!window || window_presents == 1));
     k.stale = 1;
     assert(w32_gl_swap(dc) && k.queries == 1 && (!window || window_presents == 2));
+    void *context = gl_mesa_context(gl_current());
+    target_width = 130; target_height = 70;
+    assert(w32_gl_swap(dc) && gl_mesa_context(gl_current()) == context); /* no rebind after WM_SIZE */
+    w32_glViewport(0, 0, 130, 70); w32_glClear(GL_COLOR_BUFFER_BIT);
+    assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(dc) && k.width == 130 && opens == 1);
+    target_width = 64; target_height = 32;
+    assert(wglMakeCurrent(dc, rc) && gl_mesa_context(gl_current()) == context);
+    w32_glClear(GL_COLOR_BUFFER_BIT);
+    assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(dc) && k.width == 64 && opens == 1);
     k.refuse_unmap = 1;
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
     assert(!closes && k.maps > k.unmaps);

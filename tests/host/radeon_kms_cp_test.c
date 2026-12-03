@@ -132,6 +132,8 @@ static struct {
     unsigned resyncs, dc_finishes, resync_scratch_changes;
     uint32_t resync_scratch;
     char last_fault[160];
+    unsigned pll_busy_index, pll_reads, pll_updates, pll_clear_after;
+    int pll_stopped_clock;
 } m;
 /* The CP fetches the ring asynchronously (R5xx Acceleration 5.4): with
  * cp_async the model runs it when time passes (a wait step or a delay of
@@ -560,8 +562,12 @@ static unsigned reg_read(void *ctx, unsigned reg)
          * (pending) when read (Linux radeon_reg.h:1523-1581). The model's
          * PLL latches the new dividers at once: the update has completed
          * when software looks (radeon_legacy_crtc.c radeon_pll_write_update
-         * spins on the R bit without a bound). */
+         * has an unbounded upstream poll, supervised in the port view). */
         unsigned index = m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f;
+        if (m.pll_busy_index && index == m.pll_busy_index) {
+            m.pll_reads++;
+            if (!m.pll_clear_after || m.pll_reads <= m.pll_clear_after) return m.pll[index] | 0x8000u;
+        }
         if (index == 0x03 || index == 0x2b) m.pll[index] &= ~0x8000u;
         return m.pll[index];
     }
@@ -588,7 +594,10 @@ static void reg_store(unsigned reg, unsigned value)
     case CP_ME_RAM_DATAH: m.me_hi = value & 0xff; return;
     case CP_ME_RAM_DATAL: m.me_ram[m.me_addr++ & 255] = (uint64_t)m.me_hi << 32 | value; m.me_words++; return;
     case PCIE_DATA: m.pcie[m.reg[PCIE_INDEX / 4] & 0xff] = value; return;
-    case CLOCK_CNTL_DATA: m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f] = value; return;
+    case CLOCK_CNTL_DATA:
+        if (m.pll_busy_index && (m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f) == m.pll_busy_index &&
+            (value & 0x8000u)) m.pll_updates++;
+        m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f] = value; return;
     case GEN_INT_STATUS: m.reg[reg / 4] &= ~value; return; /* write 1 to clear */
     case DDC_MONITOR_LINE:
         m.reg[reg / 4] = value;
@@ -626,7 +635,7 @@ static void *p_alloc(void *ctx, size_t n)
     return p;
 }
 static void p_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
-static linuxdrm_u64 p_now(void *ctx) { (void)ctx; return (linuxdrm_u64)m.clock_us * 1000u; }
+static linuxdrm_u64 p_now(void *ctx) { (void)ctx; return m.pll_stopped_clock ? 0 : (linuxdrm_u64)m.clock_us * 1000u; }
 static void irq_check(void);
 static void cp_run(void)
 {
@@ -2567,6 +2576,46 @@ static int bounded(int (*fn)(void), unsigned seconds)
         return -2;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -3;
+}
+
+int rk_pll_update(int second);
+static int pll_stuck(void)
+{
+    int before = failures;
+    struct linuxdrm_stats stats;
+    unsigned long long allocations = live_allocs;
+    unsigned long long start = m.clock_us;
+    CHECK(rk_pll_update(m.pll_busy_index == 0x2b) == -110);
+    linuxdrm_get_stats(radeon_kms_layer_device(), &stats);
+    CHECK(stats.quarantined && stats.hangs && !m.pll_updates && live_allocs == allocations);
+    CHECK(m.pll_reads && m.pll_reads <= 500000);
+    if (m.pll_stopped_clock) CHECK(m.pll_reads >= 100000);
+    else CHECK(m.clock_us - start >= 500000 && m.clock_us - start <= 501000);
+    /* A timed-out driver stays retained and refuses another entry. */
+    unsigned reads = m.pll_reads;
+    CHECK(linuxdrm_poll(radeon_kms_layer_device()) < 0 && reads == m.pll_reads);
+    return failures != before;
+}
+static void test_pll_deadlines(void)
+{
+    CHECK(!load(0x5144, RK_BUS_PCI, 0));
+    for (unsigned head = 0; head < 2; head++) {
+        m.pll_busy_index = head ? 0x2b : 0x03;
+        m.pll[m.pll_busy_index] = 0x123;
+        m.pll_clear_after = 3;
+        m.pll_reads = m.pll_updates = 0;
+        CHECK(!rk_pll_update(head) && m.pll_reads >= 4 && m.pll_updates == 1 &&
+              (m.pll[m.pll_busy_index] & ~0x8000u) == 0x123);
+        m.pll_clear_after = m.pll_reads = m.pll_updates = 0;
+        CHECK(!bounded(pll_stuck, 10));
+        m.pll_stopped_clock = 1;
+        CHECK(!bounded(pll_stuck, 10));
+        m.pll_stopped_clock = 0;
+    }
+    m.pll_busy_index = 0;
+    unload_and_check();
+    puts("legacy KMS PLL: both real update loops, delayed completion, 500 ms timeout, stopped-clock ceiling; "
+         "no update on failure, real DRM quarantine/retention PASS");
 }
 
 /* Finding 2, in the child: the lent mapping is revoked while upstream
@@ -4831,6 +4880,7 @@ int main(int argc, char **argv)
     test_r4xx();
     test_failures();
 display:
+    test_pll_deadlines();
     test_display_provider();
     test_provider_owner();
     CHECK(radeon_kms_unbind() == 0);

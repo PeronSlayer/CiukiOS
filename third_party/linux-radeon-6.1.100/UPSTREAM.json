@@ -208,5 +208,13 @@
     "changes": "kms_host admits discrete R100/R200 takeover; family 23 selects the classic renderer only after a KMS provider is published. Family 7 remains the failed-takeover DRI1 fallback. BAR bounds use the native group size before worker acquisition.",
     "evidence": "Actual classic DRI2 context/CS parser/CP/ATI PRESENT protocol on six pre-R300 boards; the seven R300/R4xx pixel fixtures remain separate.",
     "limits": "IGP GART, the later numbered admission gaps and R100/R200 pixel/reset/kept-context evidence remain incomplete."
+  },
+  "radeonops_pll_supervision": {
+    "date": "2026-12-03",
+    "source_version": "Linux stable v6.1.100",
+    "source": "drivers/gpu/drm/radeon/radeon_legacy_crtc.c:229-265",
+    "adaptation": "0004-pll-update-deadline.patch applies with fuzz=0 to the generated source view only. Both formerly unbounded atomic-update write polls retain their exact RREG32_PLL and WREG32_PLL_P sequence. A 500 ms deadline, 10 us polling delay and 100000-iteration stopped-clock ceiling unwind through the existing shared ldrm_hang quarantine frame before issuing an update. No pinned source byte or hash changes.",
+    "tests": "test_radeon_kms.py compiles the complete production view once with host-only static-function entry wrappers; raw nm checks the composition. Both polls cover delayed completion, permanent busy and stopped platform clock, real shared quarantine/retention, and zero atomic-update writes after failure.",
+    "limits": "The finite 10000-read completion workaround is unchanged. Multi-CRTC rollback and the other original admission rows are separate obligations."
   }
 }

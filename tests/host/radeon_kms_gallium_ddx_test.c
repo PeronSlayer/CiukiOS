@@ -104,6 +104,55 @@ static int wgl_window_copy(void *opaque)
     struct bridge *b = opaque;
     return b->present ? b->present(b->present_ctx, b->present_handle, b->pitch, b->width, b->height) : -EINVAL;
 }
+int rk_classic_render_resize(int fd, unsigned name, unsigned pitch,
+                            int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                            int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *));
+int rk_classic_render_resize(int fd, unsigned name, unsigned pitch,
+                            int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                            int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *))
+{
+    uint32_t chipset = 0;
+    struct drm_radeon_info info = {.request = RADEON_INFO_DEVICE_ID, .value = (uintptr_t)&chipset};
+    if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_INFO, &info)) return -ENODEV;
+    const char *path = getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE");
+    void *module = path ? dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) : NULL;
+    if (!module) return -ENODEV;
+#define LOAD(ret, name, args) ret (*name) args = (ret (*) args)dlsym(module, #name); if (!name) abort()
+    LOAD(struct cm_context *, cm_create, (const struct cm_display *, struct cm_context *));
+    LOAD(int, cm_resize, (struct cm_context *, unsigned, unsigned));
+    LOAD(int, cm_swap, (struct cm_context *));
+    LOAD(void, cm_destroy, (struct cm_context *));
+    LOAD(void *, cm_get_proc, (const char *));
+#undef LOAD
+    struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd, .back_mode = 1,
+        .pitch = pitch, .width = 320, .height = 240, .present = present, .present_ctx = ctx,
+        .buffers = buffers, .buffers_ctx = ctx};
+    struct cm_display d = {.driver = RADEON_KMS_CLASSIC_FAMILY, .chipset = chipset, .width = 320, .height = 240,
+        .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .back = name, .color_pitch = pitch,
+        .opaque = &b, .ioctl = transport, .buffers = bridge_buffers};
+    struct cm_context *c = cm_create(&d, NULL);
+    if (!c) abort();
+    void (*viewport)(int, int, int, int) = cm_get_proc("glViewport");
+    void (*clear_color)(float, float, float, float) = cm_get_proc("glClearColor");
+    void (*clear)(unsigned) = cm_get_proc("glClear");
+    void (*color)(float, float, float) = cm_get_proc("glColor3f");
+    void (*begin)(unsigned) = cm_get_proc("glBegin");
+    void (*vertex)(float, float) = cm_get_proc("glVertex2f");
+    void (*end)(void) = cm_get_proc("glEnd");
+    unsigned (*error)(void) = cm_get_proc("glGetError");
+    static const unsigned sizes[][2] = {{320, 240}, {130, 70}, {402, 302}, {320, 240}};
+    clear_color(0, 1, 0, 1); color(0, 0, 1); /* preserved GL state across each resize */
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned w = sizes[i][0], h = sizes[i][1];
+        if (cm_resize(c, w, h)) abort();
+        viewport(0, 0, (int)w, (int)h); clear(0x4000);
+        begin(4); vertex(-.75f, -.75f); vertex(.75f, -.75f); vertex(0, .75f); end();
+        if (error() || cm_swap(c) || error()) abort();
+    }
+    cm_destroy(c);
+    int e = b.presents == 4 && b.buffer_queries == 3 && !b.fallback && b.maps == b.unmaps ? 0 : -EPROTO;
+    pthread_mutex_destroy(&b.lock); dlclose(module); return e;
+}
 int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, int window,
                           int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx);
 int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, int window,

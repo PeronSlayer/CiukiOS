@@ -808,3 +808,17 @@ Mesa objects and issue no kernel operation. The native LP64 DC/lease/wire
 facade is supplemental; the canonical-surface model is not a physical
 macrotiling/precision oracle. The missing full admission items and exact
 commands remain in the implementation report and `mesa-drm-port.md`.
+
+### fx-radeonops continuation: resized classic drawables on the ATI server
+
+Recorded 2026-12-03. Classic test storage now honors raw tiling using complete
+pinned Mesa 7.11.2 span helpers and independent address fixtures. The same
+classic window context can change dimensions without replacing its screen
+or GL context; original Mesa DRI2 invalidation consumes staged attachments,
+and the actual ATI DDX presents each resized frame. Allocation/query/import
+refusal and retry are covered separately. WGL routes resize through an
+optional private module operation; modules without it return EOPNOTSUPP.
+No public SDK/kernel ABI or ATI source byte changes. The connected model
+remains limited in raster state/precision and the whole-family/output
+admission rows remain open. Source records, exact host commands and lead
+reruns are in `mesa-drm-port.md` and the continuation report.

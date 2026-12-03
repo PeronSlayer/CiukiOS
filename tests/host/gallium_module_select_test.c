@@ -62,6 +62,7 @@ CLASSIC_VOID(cm_platform_shutdown, (void))
 struct cm_context *cm_create(const struct cm_display *d, struct cm_context *s) { (void)d; (void)s; classic_calls++; return 0; }
 void cm_destroy(struct cm_context *c) { (void)c; classic_calls++; }
 int cm_make_current(struct cm_context *c) { (void)c; classic_calls++; return 7; }
+int cm_resize(struct cm_context *c, unsigned w, unsigned h) { (void)c; (void)w; (void)h; classic_calls++; return 7; }
 int cm_swap(struct cm_context *c) { (void)c; classic_calls++; return 7; }
 int cm_finish(struct cm_context *c) { (void)c; classic_calls++; return 7; }
 int cm_swap_control(struct cm_context *c) { (void)c; classic_calls++; return 7; }
@@ -119,6 +120,9 @@ static int g_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_
 static void g_device_state(const struct cm_device *d, struct cm_device_status *s) { (void)d; (void)s; gallium_calls++; }
 static int g_device_can_follow(const struct cm_device *d) { (void)d; gallium_calls++; return 11; }
 static int g_flipped(struct cm_context *c) { (void)c; gallium_calls++; return 11; }
+static int g_resize(struct cm_context *c, unsigned w, unsigned h) {
+    assert(c == G_CONTEXT && w == 130 && h == 70); gallium_calls++; return 11;
+}
 #undef G_VOID
 static const struct { const char *name; void *function; } fake_exports[] = {
 #define G(name) {"cm_" #name, (void *)g_##name}
@@ -128,6 +132,7 @@ static const struct { const char *name; void *function; } fake_exports[] = {
     G(device_present_plane), G(device_present_window), G(device_lease_gamma), G(device_window_present),
     G(device_follow), G(device_state), G(device_can_follow),
     G(flipped),    /* fx-gpuhist round 17: the one optional export */
+    G(resize),
 #undef G
 };
 static void *fake_symbol(const char *name) {
@@ -177,6 +182,7 @@ static void scenario_classic(void) {
     assert(gl_module_select(GL_MODULE_FAMILY_SOFTPIPE) == -1);
     assert(loads == 0);
     assert(gl_module_swap(0) == 7 && gl_module_device_present(0) == 7 && gl_module_flipped(0) == 7);
+    assert(gl_module_resize(0, 130, 70) == 7);
     puts("PASS classic: families 0-10 select the static core; Gallium families refused afterwards (-1)");
 }
 
@@ -206,6 +212,7 @@ static void scenario_gallium(void) {
     gl_module_device_close(0);
     gl_module_platform_shutdown();
     assert(classic_calls == before && gallium_calls == 1 + 1 + 3 + 4 + 6 + 3);
+    assert(gl_module_resize(G_CONTEXT, 130, 70) == 11 && classic_calls == before);
     assert(gl_module_select(11) == 1 && loads == 1 && gallium_initialized == 1);
     assert(gl_module_select(12) == -1 && gl_module_select(3) == -1 && gl_module_select(0) == -1);
     puts("PASS gallium: family 11 loads ciukigl-r300.dll once, initializes it once, routes every call to it; "
@@ -269,6 +276,12 @@ static void scenario_no_flipped(void) {
     assert(gl_module_select(16) == 1 && loads == 1 && unloads == 0 && records == 0);
     assert(gl_module_flipped(0) == 0 && classic_calls == 0 && gallium_calls == 1);   /* only platform_initialize */
     puts("PASS optional cm_flipped absent: module selected, nothing refused, the answer is 0");
+}
+static void scenario_resize(void) {
+    missing_export = "cm_resize";
+    assert(gl_module_select(11) == 1 && gl_module_resize(G_CONTEXT, 130, 70) == -95);
+    assert(classic_calls == 0 && gallium_calls == 1 && !records);
+    puts("PASS optional resize absent: EOPNOTSUPP, no foreign context call");
 }
 
 static void scenario_option(const char *value, int expected) {
@@ -367,6 +380,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "riva128")) scenario_riva128();
     else if (!strcmp(argv[1], "s3v")) scenario_s3v();
     else if (!strcmp(argv[1], "no-flipped")) scenario_no_flipped();
+    else if (!strcmp(argv[1], "no-resize")) scenario_resize();
     else if (!strcmp(argv[1], "missing")) scenario_missing();
     else if (!strcmp(argv[1], "absent")) scenario_absent();
     else if (!strcmp(argv[1], "option-softpipe")) scenario_option("softpipe", 1);

@@ -75,6 +75,8 @@ void cm_platform_shutdown(void);
 struct cm_context *cm_create(const struct cm_display *,struct cm_context *share);
 void cm_destroy(struct cm_context *);
 int cm_make_current(struct cm_context *);
+/* Private module boundary, not an installed SDK or OpenGL entry point. */
+int cm_resize(struct cm_context *,unsigned width,unsigned height);
 int cm_swap(struct cm_context *);
 int cm_finish(struct cm_context *);
 int cm_swap_control(struct cm_context *);

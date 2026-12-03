@@ -70,6 +70,8 @@ struct cm_driver {
      * Drain them before freeing display.opaque; refusal retains the device
      * and its kernel client for a later cm_device_close retry. */
     int (*retire)(void *device);
+    /* Private DRI loader: replace drawable storage, keep the GL context. */
+    int (*resize)(void *context, unsigned width, unsigned height);
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

@@ -91,6 +91,31 @@ int ciuki_radeon_drm_transport_fd(int fd);
 static unsigned live_runs, live_skips;
 static unsigned wdevice;   /* the board under test (defined again below: one tentative definition) */
 struct live { struct linuxdrm_file *lf; unsigned back; unsigned presents; unsigned queries; int fd; };
+struct classic_resize_live { struct live client; rk_worker_scanout_fn scanout; void *ctx; };
+int rk_classic_render_resize(int fd, unsigned name, unsigned pitch,
+                            int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                            int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *));
+static int classic_resize_buffers(void *ctx, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+{
+    struct live *l = &((struct classic_resize_live *)ctx)->client;
+    int e = rkb_provider_window_layout(0, width, height, back, pitch);
+    if (!e) { l->back = *back; l->queries++; }
+    return e;
+}
+static int classic_resize_present(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
+{
+    struct classic_resize_live *r = ctx;
+    struct live *l = &r->client;
+    const unsigned rect[][6] = {{0, 0, 20, 30, width, height}};
+    l->presents++;
+    int e = rkb_provider_present_window(l->lf, handle, pitch, width, height, l->back, rect, 1, 0);
+    uint32_t center = 0, corner = 0, outside = 0;
+    if (!e && (r->scanout(r->ctx, 20 + width / 2, 30 + height / 2, &center) ||
+               r->scanout(r->ctx, 21, 31, &corner) || r->scanout(r->ctx, 5, 5, &outside) ||
+               (center & 0xffffffu) != 0xffu || (corner & 0xffffffu) != 0xff00u ||
+               (outside & 0xffffffu) != 0x224466u)) e = -EIO;
+    return e;
+}
 /* c24: cm_display.buffers of the live client: the kernel's BUFFERS layout,
  * which becomes the lease's back for its next PRESENT. */
 static int live_buffers(void *ctx, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
@@ -684,12 +709,21 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
                 WCHECK(shows(scanout, ctx, 160, 150, 0x000000ffu) && shows(scanout, ctx, 30, 40, 0x0000ff00u) &&
                        shows(scanout, ctx, 200, 150, 0x00224466u) && shows(scanout, ctx, 270, 150, 0x0000ff00u) &&
                        shows(scanout, ctx, 5, 5, 0x00224466u) && shows(scanout, ctx, 350, 150, 0x00224466u));
+                struct classic_resize_live resized = {.client = {.lf = l.lf, .back = window_back},
+                                                       .scanout = scanout, .ctx = ctx};
+                WCHECK(!rk_classic_render_resize(ciuki_radeon_drm_transport_fd(fd), window_back, window_pitch,
+                                                 classic_resize_present, &resized, classic_resize_buffers) &&
+                       resized.client.presents == 4 && resized.client.queries == 3);
+                WCHECK(shows(scanout, ctx, 180, 150, 0x000000ffu) && shows(scanout, ctx, 21, 31, 0x0000ff00u) &&
+                       shows(scanout, ctx, 5, 5, 0x00224466u));
+                printf("worker %04x: same classic context resized 320x240 -> 130x70 -> 402x302 -> 320x240, "
+                       "real DRI2/CP raw-tiled draw and ATI window PRESENT PASS\n", device);
                 printf("worker %04x: production WGL fullscreen and window -> classic Mesa -> actual DRM/DDX, "
-                       "canonical-surface scanout samples and untouched outside window PASS\n", device);
+                       "raw-tiled scanout samples and untouched outside window PASS\n", device);
             }
             WCHECK(!drmClose(fd)); rkb_unreserve();
             printf("worker %04x: same live classic GEM/DRI2 context across GPU reset and firmware freeze/thaw, "
-                   "upstream CS checker/CP -> ATI DDX PRESENT and canonical-surface colour samples PASS\n", device);
+                   "upstream CS checker/CP -> ATI DDX PRESENT and raw-tiled colour samples PASS\n", device);
         }
         struct xddx *server = w.server;
         const uint32_t epoch = w.epoch;

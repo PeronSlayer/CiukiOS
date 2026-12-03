@@ -511,3 +511,26 @@ CS checker, CP and ATI PRESENT are exercised with classic Mesa on six
 older synthetic boards. Pixel, kept classic context and reset evidence
 remain distinct from that protocol result. UPSTREAM.json records the
 continuation without changing any input hash.
+
+## fx-radeonops continuation: bounded legacy KMS PLL update polls
+
+Recorded 2026-12-03. `0004-pll-update-deadline.patch` adapts only the two
+unbounded atomic-update write polls in the complete pinned Linux 6.1.100
+`radeon_legacy_crtc.c` (`radeon_pll_write_update` and
+`radeon_pll2_write_update`). The build applies it with `--fuzz=0` to a
+generated view; original source bytes and SHA256SUMS stay unchanged.
+The original PLL selector/read and masked update sequence stays intact.
+A busy poll waits 10 us, and the existing shared DRM hung-wait frame
+unwinds at 500 ms or 100000 busy iterations if the clock stops. It records
+and quarantines the device, retaining its resources; it adds no panic or
+successful completion value. The existing finite 10000-read completion
+workaround stays unchanged.
+
+The host gate compiles that entire production view exactly once with two
+test-only entry wrappers for its static polls. Raw nm checks it alongside
+the module/layer/DDX libraries before hiding. Both heads cover delayed
+completion, stuck busy with advancing time, stopped clock, no update after
+failure, and real DRM quarantine/refusal of subsequent operations. Timed
+out children retain the quarantined device until process termination, as
+the kernel retains it until power-off. See the continuation report for
+exact commands, results and remaining display-driver admission work.

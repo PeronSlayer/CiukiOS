@@ -112,3 +112,24 @@ screens never alias rendering screens or supply their vblank callback.
 Tests cover native and WGL capability queries, flush/finish, sharing and
 release; the native fixture also keeps both authorities alive together.
 No upstream source byte, build selection or generated-view patch changes.
+
+## Round 2 continuation: raw tiling fixture and retained drawable resize
+
+`tests/host/radeon_classic_surface.py` verifies RADEON-SHA256SUMS and selects
+the complete original `radeon_span.c` definitions `radeon_ptr_4byte`,
+`radeon_ptr_2byte_8x2`, `r200_depth_2byte`, `r200_depth_4byte`, preserving
+the original license notice. Only the consumed private types and a bounded
+test wrapper are supplied. This view belongs only to the host fixture;
+the production driver keeps its existing complete span unit. Independent
+golden addresses and source bytes, rather than a canonical linear layout,
+now check the classic model's 32-bit colour/texture accesses.
+
+Private `sdk/mesa/drivers/radeon/kms.c` supplies per-drawable dimensions,
+staged attachments and resize. After staging and the real BUFFERS query,
+the original `radeon_prepare_render`/`radeon_update_renderbuffers` and
+`driUpdateFramebufferSize` consume the stamp. No context or raster state is
+reimplemented. Refused imports block rendering and retain storage for retry.
+Private cm_resize/module dispatch is optional; no public SDK/kernel ABI
+changes. Upstream files and the existing generated patches remain unchanged.
+See docs/design/mesa-drm-port.md and build/codex/radeonops-report.md for host
+evidence, source ranges and the remaining precision/IGP/admission limits.

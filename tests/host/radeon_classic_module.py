@@ -15,7 +15,7 @@ def build(root, sanitizer):
     library = mesa['build'](folder, sanitize=sanitizer)
     exports = ('cm_platform_initialize', 'cm_platform_shutdown', 'cm_create', 'cm_destroy', 'cm_make_current',
                'cm_swap', 'cm_finish', 'cm_get_proc', 'cm_get_cost', 'cm_share', 'cm_radeon_gem_retire',
-               'cm_test_wgl_render')
+               'cm_test_wgl_render', 'cm_resize')
     sys.path.insert(0, str(root))
     from scripts.win32 import gdi32
     tiny = runpy.run_path(str(root / 'sdk/libgl/build.py'))
