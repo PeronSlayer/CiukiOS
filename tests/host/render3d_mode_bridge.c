@@ -5,6 +5,7 @@
 #define DISPLAY_MODE_TEST_MAIN mode_fixture_main
 #include "display_present_modes_test.c"
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
+#include <w32/display_lease.h>
 extern void owner_mode_resume(void);
 extern void owner_mode_cds(void);
 static struct savage2d *probe_engine;
@@ -34,7 +35,7 @@ int owner_mode_prepare_cancel(uint32_t generation,void (*cancel)(void))
  * stack, after suspending its grant, and can wait for another long probe. */
 int render3d_native_prepare(void) { assert(!"qualification inside CDS transition"); return -ENODEV; }
 static struct ciuki_w32_display_args cds_lease;
-int owner_mode_request(unsigned acquire,uint32_t *tuple)
+int owner_mode_request(unsigned acquire,struct dd_lease *tuple)
 {
     desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
     struct proc_thread t={.process=&desktop};
@@ -45,8 +46,8 @@ int owner_mode_request(unsigned acquire,uint32_t *tuple)
     if (cds_lease.error || !cds_lease.result) return -EIO;
     if (acquire) {
         assert(display_present_active() && suspended && fbdev_get()->width==640 && fbdev_get()->height==480);
-        tuple[0]=1;tuple[1]=cds_lease.token;tuple[2]=cds_lease.generation;
-        tuple[3]=640;tuple[4]=480;tuple[5]=16;tuple[6]=1280;
+        *tuple=(struct dd_lease){.active=1,.token=cds_lease.token,.generation=cds_lease.generation,
+            .width=640,.height=480,.bpp=16,.pitch=1280,.format=CIUKI_PRESENT_RGB565};
     }
     return 0;
 }

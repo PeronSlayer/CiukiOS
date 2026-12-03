@@ -55,6 +55,7 @@
 #include <string.h>
 #define CIUKI_CPU_H
 #include <stdint.h>
+#include <stdbool.h>
 /* <ciuki/cpu.h> is replaced by the port models below; round 10: fs_port.h
  * (render3d_probe_worker.h) names its page macros in inline helpers. */
 #define KERNEL_VBASE 0xC0000000u
@@ -65,6 +66,8 @@ static void irq_restore(uint32_t f) { (void)f; }
 static uint32_t read_eflags(void) { return 0x200; }
 /* One PCI function's configuration space (bus 1, device 0, function 0). */
 static uint32_t cfg[64], cfg_bar_size[6], cf8;
+static bool command_drop, command_readback_lost, command_inaccessible;
+static unsigned command_writes;
 static uint32_t cfg_index(void)
 {
     assert(cf8 & 0x80000000u);
@@ -87,12 +90,18 @@ static void outl(uint16_t port, uint32_t v)
     }
     cfg[i] = v;
 }
-static uint32_t inl(uint16_t port) { assert(port == 0xcfc); return cfg[cfg_index()]; }
+static uint32_t inl(uint16_t port)
+{
+    assert(port == 0xcfc);
+    unsigned i = cfg_index();
+    return i == 1 && (command_inaccessible || (command_readback_lost && command_writes)) ? UINT32_MAX : cfg[i];
+}
 static uint16_t cpu_inw(uint16_t port) { assert(port == 0xcfc); return (uint16_t)cfg[cfg_index()]; }
 static void cpu_outw(uint16_t port, uint16_t v)
 {
     assert(port == 0xcfc && cfg_index() == 1);
-    cfg[1] = (cfg[1] & 0xffff0000u) | v;
+    command_writes++;
+    if (!command_drop) cfg[1] = (cfg[1] & 0xffff0000u) | v;
 }
 static void outb(uint16_t port, uint8_t v) { (void)port; (void)v; }
 static uint8_t inb(uint16_t port) { (void)port; return 0xff; }
@@ -268,18 +277,22 @@ int fbdev_accel_scanout(uint32_t generation,const struct fb_device *view)
     return 0;
 }
 static struct linuxdrm_owner bound_owner;     /* the layer's view of the last bind */
+static struct nv61_config bound_config;
 int nv61_bind(const struct nv61_io *io, const struct nv61_config *c, const struct linuxdrm_owner *o, struct nv61 **out)
 {
     (void)io;
-    assert(c->bar_bus[0] == BAR0 && c->bar_bytes[0] == (16u << 20) && c->bar_bus[1] == BAR1 && c->bar_bytes[2]);
+    bool curie = nv2d_architecture(view_device) >= 0x40;
+    assert(c->bar_bus[0] == BAR0 && c->bar_bytes[0] == (16u << 20) && c->bar_bus[1] == BAR1);
+    assert(curie ? c->bar_bytes[2] != 0 : c->bar_bytes[2] == 0 && c->bar_bytes[3] == 0);
     /* round 8: BAR1 whole, never mapped whole; the heap the claimed range;
      * the module's ioremaps through io_map; clients map BAR1 only */
     assert(o->bar[1] == BAR1 && o->bar_bytes[1] == (256u << 20) && !o->bar_map[1] && o->io_map && o->io_unmap);
     assert(o->vram_first == heap_claim_first && o->vram_bytes == heap_claim_bytes && o->client_bars == 1u << 1);
     assert(o->bar[0] == BAR0 && !o->bar_map[0] && o->size == sizeof(*o));
     /* round 8: the cookie range from the board (BAR0 + RAMIN BAR + slack) */
-    assert(c->cookie_base && c->cookie_bytes == 2 * (16u << 20) + (16u << 20) + NV61_COOKIE_SLACK);
+    assert(c->cookie_base && c->cookie_bytes == 2 * (16u << 20) + (curie ? (16u << 20) : 0) + NV61_COOKIE_SLACK);
     bound_owner = *o;
+    bound_config = *c;
     binds++;
     if (bind_result) return bind_result;
     port_bound = true;
@@ -553,6 +566,7 @@ static enum res_state state_of(const char *owner)
 }
 static void board(void)
 {
+    command_drop = command_readback_lost = command_inaccessible = false; command_writes = 0;
     memset(cfg, 0, sizeof(cfg));
     cfg[0] = 0x004010deu;
     cfg[1] = 0x00100007u;                 /* memory and I/O decode, bus master; capabilities list */
@@ -581,6 +595,76 @@ static void board(void)
     engine.fb = (struct fb_device){.generation = 7, .width = 1024, .height = 768, .bpp = 32, .pitch = 4096,
                                    .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,
                                    .size = 4096 * 768, .phys = BAR1, .mapped = scanout};
+}
+
+/* A PCX bridge changes PCI identity and bus protocol, not the underlying
+ * GPU's instance-memory architecture. Linux nv35/nv36 use nv04 imem and
+ * nv04 MMU even behind PCI Express; nv40 uses its separate RAMIN BAR. */
+static void pcx_bridge(void)
+{
+    board();
+    bool curie = getenv("NV61_PCX_CURIE") != NULL;
+    bool bad_cap = getenv("NV61_BAD_CAP") && *getenv("NV61_BAD_CAP");
+    function.device = curie ? 0x00f9 : 0x00fc;
+    view_device = curie ? 0x0040 : 0x0322;
+    board_boot0 = curie ? 0x040000a1u : 0x034000a1u;
+    engine.device = view_device;
+    cfg[0] = (uint32_t)function.device << 16 | 0x10de;
+    /* Reserved pointer bits are masked like Linux, for both the first
+     * pointer and a following link. Skip an unrelated capability. */
+    cfg[0x34 / 4] = 0x43; cfg[0x40 / 4] = 0x4709; cfg[0x44 / 4] = 0x10; /* PCIe, no AGP */
+    if (bad_cap) cfg[0x40 / 4] = 0x47ff; /* a header at FF terminates traversal */
+    if (!curie) {
+        function.bar[2] = cfg[6] = cfg_bar_size[2] = 0;
+        pci_bar_size[0][2] = 0; pci_bar_flag[0][2] = 0;
+    }
+    pci[0] = function;
+    nv.bar0_tail.handle = nv.ramin.handle = -1;
+    assert(!fbdev_render3d_enter(7));
+    struct nv61_config c; bool lent = false; int created = -1;
+    assert(!port_up(&c, &lent, &created) && !created && lent && nv.port && port_bound);
+    assert(bound_config.device == function.device && bound_config.pcie == !bad_cap && !bound_config.agp);
+    assert((nv.ramin.handle >= 0) == curie);
+    assert(!module_down() && !nv.lost && !heap_live && !mapped);
+    assert(!live_claims("nouveau61-ramin") && !live_claims("nouveau61-mmio"));
+    fbdev_render3d_leave();
+    nv2d_nv61_module_release();
+    printf("PCX %s: actual PCI identity/capability, GPU-selected instance memory, balanced bind/handback PASS\n",
+           curie ? "NV40" : "NV34");
+}
+
+static void dma_ownership(const char *which)
+{
+    board(); nv.pci = &function;
+    nv.bar0_tail.handle = nv.ramin.handle = -1;
+    command_writes = 0;
+    cfg[1] |= 0xf9000000u; /* Status W1C bits must survive word writes. */
+    bool enable = !strcmp(which, "enable");
+    if (enable) cfg[1] &= ~4u;
+    if (!strcmp(which, "decode")) cfg[1] &= ~2u;
+    command_inaccessible = !strcmp(which, "inaccessible");
+    command_drop = strcmp(which, "readback") != 0;
+    command_readback_lost = !command_drop;
+    assert(bus_master(NULL, enable) == -EIO && nv.master);
+    assert((cfg[1] & 0xffff0000u) == 0xf9100000u && command_writes == (command_inaccessible ? 0u : 1u));
+    command_drop = command_readback_lost = command_inaccessible = false;
+    assert(!bus_master(NULL, 0) && !nv.master && !(cfg[1] & 4u));
+    assert((cfg[1] & 0xffff0000u) == 0xf9100000u);
+    cfg[1] |= 2u;
+
+    assert(!fbdev_render3d_enter(7));
+    struct nv61_config c; bool lent = false; int created = -1;
+    assert(!port_up(&c, &lent, &created) && lent);
+    assert(!bus_master(NULL, 1) && nv.master);
+    command_drop = true;
+    unsigned before = heap_releases;
+    assert(module_down() == -EIO && nv.lost && nv.master && !port_bound);
+    assert(heap_live && heap_releases == before);
+    assert(state_of("nouveau61-mmio") == RS_QUARANTINED && state_of("nouveau61-ramin") == RS_QUARANTINED);
+    assert(module_down() == -EIO && nv.master && heap_live);
+    assert(nv2d_nv61_owner_stop() == -EIO && nv.master && engine.lent && heap_live);
+    fbdev_render3d_leave();
+    printf("DMA %s: failed command/readback retains possible writer; verified disable clears it; teardown fault retains claims/heap PASS\n", which);
 }
 
 /* Round 10: the mode generation the tests run in (fbdev's, the scanout's). */
@@ -1202,6 +1286,8 @@ int main(void)
      * kpages_alloc buffer (core/registry.c registry_buffers_reserve, hosted
      * kpages_alloc = calloc); board() fills pci[] directly. */
     assert(registry_buffers_reserve() == 0);
+    if (getenv("NV61_PCX")) { pcx_bridge(); return 0; }
+    if (getenv("NV61_DMA_FAULT")) { dma_ownership(getenv("NV61_DMA_FAULT")); return 0; }
     if(getenv("NV61_DDX_OWNER")) { production_ddx(); return 0; }
     heap_layout();
     bind_at_detection();

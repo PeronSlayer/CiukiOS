@@ -210,6 +210,18 @@ class NativeTests(unittest.TestCase):
             done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
             self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
             self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            for curie in ('', '1'):
+                for bad_cap in ('', '1'):
+                    done = subprocess.run([str(binary)], capture_output=True, text=True,
+                        env=dict(env, NV61_PCX='1', NV61_BAD_CAP=bad_cap,
+                                 **({'NV61_PCX_CURIE': curie} if curie else {})), timeout=90)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertIn('balanced bind/handback PASS', done.stdout)
+            for failure in ('enable', 'disable', 'readback', 'decode', 'inaccessible'):
+                done = subprocess.run([str(binary)], capture_output=True, text=True,
+                    env=dict(env, NV61_DMA_FAULT=failure), timeout=90)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('teardown fault retains claims/heap PASS', done.stdout)
             for failure in ('view', 'pin'):
                 done = subprocess.run([str(binary)], capture_output=True, text=True,
                                       env=dict(env, NV61_PRESENT_RELEASE=failure), timeout=300)

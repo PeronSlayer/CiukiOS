@@ -226,6 +226,9 @@ class RenderTests(unittest.TestCase):
             obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                # Retain this fixture's instrumented globals: ASan COMDAT
+                # signatures precede objcopy's hardware-namespace localization.
+                *(['-fno-sanitize-address-globals-dead-stripping'] if 'address' in sanitizer else []),
                 *(['-Du32_wire=owner_mode_unused_wire'] if source=='sdk/win32/user32/desktop.c' else []),
                 '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
                 '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)

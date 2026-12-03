@@ -41,7 +41,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[2]
-ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'))
 PORT = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
 VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110', 'xf86-video-nouveau-1.0.1')   # round 8: one libdrm tree
 ALLOWED_UNDEFINED = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
@@ -525,6 +525,10 @@ def mesa_tier(link, out):
         env.pop(key, None)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=env)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='g7x'))
+    # PCX bridges retain their PCIe identity but the NV3x GPU still uses
+    # NV04 instance memory/MMU. Keep their per-boot records independent.
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='pcx'))
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='hsi'))
 
 
 def check_listed_changes():
@@ -698,6 +702,8 @@ def main():
     # second boot: the layer's per-boot record budget (linuxdrm port.h
     # LDRM_RECORDS, 512) is the production rate limit and is not reset.
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='g7x'))
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='pcx'))
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='hsi'))
     if ddx:
         subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env,NV30_DDX_FAULT='1'),timeout=90)
     if not ddx and '--no-mutants' not in sys.argv:

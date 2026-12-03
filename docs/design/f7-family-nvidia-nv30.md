@@ -3168,3 +3168,30 @@ See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
 for primary-source comparisons, retained framebuffer ownership and the
 host/LP64 versus i386/hardware evidence boundary. The primary-file DRI2
 model does not change the SDK render-file personality or its ABI.
+
+## 25. fx-nvops ownership and PCX reconciliation
+
+The original Linux v6.1.100 chipset constructors, instance-memory units
+and nouveau 1.0.1 DDX remain the programming authority. The native platform
+verifies PCI Command writes, preserves possible bus-master ownership on
+failed enable/disable, and prevents resource release after unproved DMA
+disable. Only a verified word write clears that ownership; Status W1C bits
+are preserved. No new donor patch, reset, panic or userspace ABI is added.
+
+PCX fixtures retain the real bridge PCI ID and PCIe capability while the
+original module and DDX discover the underlying NV34/NV35/NV36 chipset.
+Those NV3x constructors use NV04 instance memory and MMU, not the NV40
+RAMIN BAR. The platform removes its redundant 00f-series override and uses
+the already resolved GPU architecture. The native capability walk masks
+the reserved bits of its initial pointer
+and stops at an `0xff` header, matching the pinned Linux PCI helper. An
+inaccessible list cannot authorize a later apparent PCIe capability.
+The original source files, exact versions, host boundaries and current
+acceptance gaps are recorded in
+[fx-nvops validation](../validation/fx-nvops.md).
+
+This reconciliation does not admit UMA memory without its host backing
+reservation, provide the missing v3.3 accelerated DDX transport, or turn
+boot-long hang quarantine into recovery without a mode change. These
+remain implementation obligations of fx-nvops; the existing functional
+NV30/NV40 DDX integration and containment policy continue to apply.

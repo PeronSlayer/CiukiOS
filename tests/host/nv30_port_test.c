@@ -664,6 +664,9 @@ static int board_up(const struct chip *c, enum rom_source source)
     H.pcie = c->pcie;
     if (nv40gm_init(&H.g, c->boot0, VRAM))
         return -1;
+    /* nv41_mmu_new/nv44_mmu_new select nv04 MMU on an AGP function,
+     * including a native PCIe GPU behind the reverse HSI bridge. */
+    if (!c->pcie) H.g.gart = 0;
     free(H.g.vram);
     memset(vram, 0, VRAM);
     H.g.vram = vram;
@@ -2523,6 +2526,34 @@ int main(void)
         "NV34", 0x034000a1, 0x0322, 0x34, 0x30, 0x04, 512 * 1024,
         0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 0,
     };
+    /* PCX identities from nvkm/engine/device/pci.c:843-846; the GPU is
+     * identified by PMC_BOOT_0 (base.c), with NV04 instance memory and
+     * MMU, NV17 FIFO, and the original NV34/NV35 graphics class. PCIe
+     * capabilities do not turn an NV3x into an NV40 or require BAR2. */
+    const struct chip pcx34 = {
+        "PCX-NV34", 0x034000a1, 0x00fc, 0x34, 0x30, 0x04, 512 * 1024,
+        0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 1,
+    };
+    const struct chip pcx35 = {
+        "PCX-NV35", 0x035000a1, 0x00fb, 0x35, 0x30, 0x04, 512 * 1024,
+        0x176e, 0x0497, 0x4097, {0x04, 0x35, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 1,
+    };
+    const struct chip pcx36 = {
+        "PCX-NV36", 0x036000a1, 0x00fa, 0x36, 0x30, 0x04, 512 * 1024,
+        0x176e, 0x0497, 0x4097, {0x04, 0x36, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 1,
+    };
+    const struct chip pcx40 = {
+        "PCX-NV40", 0x040000a1, 0x00f9, 0x40, 0x40, 0x05,
+        ((0x6aa0u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x40, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+    };
+    /* 00f1 is a native NV43 behind AGP HSI (the reverse bridge). Its
+     * nv41_mmu_new follows PCI capabilities and uses the NV04 MMU. */
+    const struct chip hsi43 = {
+        "HSI-NV43", 0x043000a1, 0x00f1, 0x43, 0x40, 0x05,
+        ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x43, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 0,
+    };
     /* Round 5: a mutant run of test_nv30_port.py (one safeguard taken out
      * of a scratch copy of vpush.c) needs only the client sections. */
     /* Round 5 (GeForce 7): G73 (NV4B, 7600 GT: CURIE 0x4097, the NV41 PCIE
@@ -2569,8 +2600,20 @@ int main(void)
     const char *set = getenv("NV30_CHIP_SET");
     if (getenv("NV30_DDX_MODEL")) {
         if (getenv("NV30_DDX_FAULT")) ddx_chip(&nv40);
+        else if (set && !strcmp(set,"pcx")) { ddx_chip(&pcx34);ddx_chip(&pcx35);ddx_chip(&pcx36); }
+        else if (set && !strcmp(set,"hsi")) { ddx_chip(&pcx40);ddx_chip(&hsi43); }
         else if (set && !strcmp(set,"g7x")) { ddx_chip(&nv47);ddx_chip(&nv49);ddx_chip(&nv4a); }
         else { ddx_chip(&nv40);ddx_chip(&nv34);ddx_chip(&nv4b);ddx_chip(&nv46); }
+    } else if (set && !strcmp(set, "hsi")) {
+        test_chip(&pcx40, ROM_PROM);
+        test_chip(&hsi43, ROM_PROM);
+        test_dos_handoff(&hsi43);
+    } else if (set && !strcmp(set, "pcx")) {
+        test_chip(&pcx34, ROM_PROM);
+        test_chip(&pcx35, ROM_PROM);
+        test_chip(&pcx36, ROM_PROM);
+        test_dos_handoff(&pcx34);
+        test_dos_handoff(&pcx36);
     } else if (set && !strcmp(set, "g7x")) {
         test_chip(&nv47, ROM_PROM);
         test_chip(&nv49, ROM_PROM);

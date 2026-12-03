@@ -235,7 +235,12 @@ static int config_write(void *ctx, int where, uint32_t value, int bytes)
     uint32_t f = irq_save();
     uint32_t d = cfg_read32(4);
     int e = ((d ^ value) & 0xfffbu) ? -EPERM : 0;
-    if (!e) cfg_write_command((uint16_t)value);
+    if (!e) {
+        cfg_write_command((uint16_t)value);
+        /* A posted or lost command write is not a DMA ownership proof.
+         * Read only Command back; never replay Status's W1C bits. */
+        if ((cfg_read32(4) & 0xffffu) != (value & 0xffffu)) e = -EIO;
+    }
     irq_restore(f);
     if (e) klog("[3d] nouveau61 command write refused old=%04x new=%04x", d & 0xffffu, value & 0xffffu);
     return e;
@@ -244,9 +249,22 @@ static int bus_master(void *ctx, int enabled)
 {
     uint32_t value;
     int e = config_read(ctx, 4, &value, 2);
-    if (!e && (value == 0xffffu || !(value & 2u))) e = -EIO;
-    if (!e) e = config_write(ctx, 4, enabled ? value | 4u : value & ~4u, 2);
-    nv.master = enabled && !e;
+    if (e || value == 0xffffu) {
+        /* An inaccessible bound function cannot prove DMA is disabled. */
+        if (nv.pci) nv.master = true;
+        return e ? e : -EIO;
+    }
+    if (value & 4u) nv.master = true;
+    /* Disabling DMA must also work after memory decode was withdrawn.
+     * Only enabling a new writer requires a live MMIO decoder. */
+    if (enabled && !(value & 2u)) e = -EIO;
+    if (!e) {
+        /* An enable may have reached hardware even when its readback
+         * fails. Keep that possible writer until a verified disable. */
+        if (enabled || (value & 4u)) nv.master = true;
+        e = config_write(ctx, 4, enabled ? value | 4u : value & ~4u, 2);
+        if (!e) nv.master = enabled != 0;
+    }
     return e;
 }
 
@@ -478,8 +496,11 @@ static int config_of(struct nv61_config *c)
         .devfn = (uint8_t)(p->dev << 3 | p->fn), .irq = p->irq_line};   /* round 8: cookie_reserve */
     /* capabilities list (PCI 3.0 6.7): AGP 0x02, PCI Express 0x10 */
     if (!config_read(NULL, 6, &status, 2) && (status & 0x10u) && !config_read(NULL, 0x34, &cap, 1))
-        for (int n = 0; cap >= 0x40 && n < 48; n++) {
+        /* Linux __pci_find_next_cap_ttl normalizes every pointer, also
+         * the first one, before reading its header. */
+        for (int n = 0; (cap &= 0xfcu) >= 0x40 && n < 48; n++) {
             if (config_read(NULL, (int)cap, &id, 2)) break;
+            if ((id & 0xff) == 0xff) break; /* inaccessible header, as Linux */
             if ((id & 0xff) == 0x02) c->agp = 1;
             if ((id & 0xff) == 0x10) c->pcie = 1;
             cap = (id >> 8) & 0xfcu;
@@ -664,7 +685,7 @@ static int module_down(void)
         if (e) lose();
         else nv.port = NULL;
     }
-    if (nv.master) (void)bus_master(NULL, 0);
+    if (nv.master && bus_master(NULL, 0)) { lose(); e = -EIO; }
     if (!e && !nv.lost) io_revoke_all();   /* round 8: nothing of the module maps the heap any more */
     claim_release(&nv.ramin, !e && !nv.lost);
     claim_release(&nv.bar0_tail, !e && !nv.lost);
@@ -702,7 +723,10 @@ static int port_up(struct nv61_config *cfg, bool *lent, int *created)
         bar_sizes();
         e = config_of(cfg);
     }
-    if (!e) e = map_windows(cfg, nv2d_architecture(nv.view.device) >= 0x40 || (nv.view.device & 0xfff0) == 0x00f0);
+    /* engine.device is already resolved through the donor's PCX identity
+     * register. nvkm selects nv04 versus nv40 instance memory from that
+     * GPU, not from the bridge's 00f-series PCI alias. */
+    if (!e) e = map_windows(cfg, nv2d_architecture(nv.view.device) >= 0x40);
     if (!e) e = cookie_reserve(cfg);
     if (!e) {
         struct linuxdrm_owner owner;
@@ -788,7 +812,9 @@ int nv2d_nv61_owner_stop(void)
     int e = module_down();             /* round 10: the module bound since the detection */
     nv.stopping = false;
     if (e && e != -EIO) return stop_refused(e);
-    if (nv.display && e) return stop_refused(e);
+    /* A legacy rendering-only owner may prove its engines idle below,
+     * but cannot take them back while PCI DMA disable is unproved. */
+    if (e && (nv.display || nv.master)) return stop_refused(e);
     if (nv.loaded) nv.r3.unloads++;
     nv.loaded = false;
     nv.owner.device = NULL;

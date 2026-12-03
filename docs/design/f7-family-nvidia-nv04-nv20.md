@@ -614,3 +614,15 @@ backend or 3D qualification in its record hook. RIVA128 remains
 `R3D_NOT_IMPLEMENTED` with no backend. There is no synchronous 3D job or cached
 mode evidence to move/recheck. The existing software-3D refusal test remains
 regression evidence. See [the complete family audit](../validation/f7-bgqual.md).
+
+## fx-nvops admission boundary
+
+The current v3.3 port/PM completion at the top of this document supersedes
+the historical software-only paragraphs. It does not complete the separate
+requirement for the whole X.Org accelerated DDX as the operational 2D owner.
+The present v3.3 native provider owns scanout and borrowed nouveau_vieux
+rendering, while `nv2d/ddx/drm_linux.c` only transports nv61 devices/files.
+Those versioned KMS records cannot be shared by casting. The missing v3.3
+trusted display-file transport and DDX/front/DRI2/DOS/PM lifetime work, UMA
+ownership, and recovery after a hang are explicit remaining implementation
+obligations in [fx-nvops validation](../validation/fx-nvops.md).

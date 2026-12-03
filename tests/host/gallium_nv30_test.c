@@ -921,6 +921,10 @@ static int fixture_ioctl(void *opaque, unsigned request, void *arg, size_t bytes
 static const int32_t sclass_nv34[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
                                       0x0089, 0x008a, 0x009f, 0x0362, 0x0389, 0x038a, 0x039e, 0x0597, 0x0697,
                                       0x016e, 0};
+/* nvkm/engine/gr/nv35.c:110-130 (also selected by NV36). */
+static const int32_t sclass_nv35[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
+                                      0x0089, 0x008a, 0x009f, 0x0362, 0x0389, 0x038a, 0x039e, 0x0497, 0x0597,
+                                      0x016e, 0};
 static const int32_t sclass_nv40[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
                                       0x0089, 0x008a, 0x009f, 0x3062, 0x3089, 0x309e, 0x4097, 0x016e, 0};
 /* fx-nv30 round 5: the nv44-class graphics engine (nvkm gr/nv44.c:84-99) */
@@ -1473,6 +1477,20 @@ int main(void) {
                                  sclass_nv34, 512u << 10);
     frame(nv34, 0x0697, 0x039e, 0x0389);
     kdev_free(nv34);
+    /* PCI bridge IDs must not select the shader class. Mesa asks nouveau
+     * for the underlying chipset and chooses 0697 or 0497 accordingly. */
+    struct kdev *pcx34 = kdev_new("PCX-NV34", 0x34, 0x00fc, NV_DEVICE_INFO_V0_RANKINE, "NV34", "GeForce PCX 5300",
+                                  sclass_nv34, 512u << 10);
+    frame(pcx34, 0x0697, 0x039e, 0x0389);
+    kdev_free(pcx34);
+    struct kdev *pcx35 = kdev_new("PCX-NV35", 0x35, 0x00fb, NV_DEVICE_INFO_V0_RANKINE, "NV35", "GeForce PCX 5900",
+                                  sclass_nv35, 512u << 10);
+    frame(pcx35, 0x0497, 0x039e, 0x0389);
+    kdev_free(pcx35);
+    struct kdev *pcx36 = kdev_new("PCX-NV36", 0x36, 0x00fa, NV_DEVICE_INFO_V0_RANKINE, "NV36", "GeForce PCX 5750",
+                                  sclass_nv35, 512u << 10);
+    frame(pcx36, 0x0497, 0x039e, 0x0389);
+    kdev_free(pcx36);
     /* NV40: GeForce 6800 Ultra (10de:0040), CURIE 0x4097; instmem nv40
      * reserves 6.5 MiB on a 6-vertex-unit part (round 1). */
     struct kdev *nv40 = kdev_new("NV40", 0x40, 0x0040, NV_DEVICE_INFO_V0_CURIE, "NV40", "GeForce 6800 Ultra",

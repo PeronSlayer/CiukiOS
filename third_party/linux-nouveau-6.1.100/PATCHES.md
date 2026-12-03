@@ -69,3 +69,26 @@ to the vendored unit and compares both hashes with this table.
 Platform glue lives in `src/kernel/drivers/video/nv2d/nouveau61` (port.c,
 excluded.c, excluded_drm.c, device.c, verify.c, vpush.c, include/); it is
 not a change to these files.
+
+## fx-nvops platform ownership reconciliation
+
+No additional upstream source patch or compile unit is introduced.
+`nv2d/nouveau61_platform.c` verifies PCI Command word writes by readback,
+keeps possible DMA ownership after a failed enable/disable, and retains
+claims and the heap if teardown cannot verify bus-master disable. Status
+W1C bits are never written. This is native resource-ownership glue around
+the original module, not a replacement for its PCI/engine lifecycle.
+Its capability walk also normalizes the first pointer's reserved bits and
+stops on an inaccessible `0xff` header, matching the pinned Linux v3.3
+`drivers/pci/pci.c:161-180` helper already used as a PCI service reference
+by the other personality. The 48-step bound and actual bus classification
+remain; the bridge ID never supplies an invented PCIe capability.
+
+The platform's extra RAMIN BAR follows the resolved GPU architecture,
+matching v6.1.100 `nvkm/engine/device/base.c:427-470` (NV35/NV36 use
+`nv04_instmem_new`) and `nvkm/subdev/instmem/nv40.c:240-257` (BAR2 or BAR3).
+The redundant 00f-series PCI-alias override is removed. Original chipset
+selection still runs whole; real PCI identity and AGP/PCIe capabilities
+are preserved. Host fixtures cover PCX NV34/NV35/NV36 through the complete
+DDX and original module, plus the platform's separate claim transaction.
+See `docs/validation/fx-nvops.md` for the evidence and remaining obligations.
