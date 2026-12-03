@@ -3556,3 +3556,17 @@ and its KeConnectInterrupt chain described above. Host tests exercise two
 lines, independent pending claims, per-line callbacks, synchronization IRQL,
 latched/exclusive registration, RequestIsr FALSE and fault detachment. They
 are not physical interrupt or original-miniport execution evidence.
+
+
+### Round 34 continuation: converted VxD control-flow preparation
+
+Converted LE objects use the bounded direct-flow walker and mediated near
+computed transfers/returns described in [the full-MAC boundary](ndis-fullmac-host.md).
+The production loader prepares all 39 import-served original NIC entry/control
+paths. Actual callback destinations are prepared before delivery; every other
+converted byte is preserved except bound IAT entries. Authored host models
+exercise later paths, flag/INS mediation, owner/generation checks and rollback;
+original runtime and timing remain separate evidence. The NT PE sweep is
+unchanged. No additional image profile, memory quota or hardware success is
+introduced. The private register adapter is implemented, while the actual
+System VM/socket owners and memory-space IOConfig conversion remain absent.

@@ -31,6 +31,7 @@ struct ndis_user_memory {
     void *context;
     struct ndis_flag_table *flag_table;
     struct ndis_flag_workspace *flag_workspace;
+    const struct ndis_vxd_provider *vxd_provider;
 };
 /* Called in passive context before exposure. BAR grants must be a whole-page
  * qualified aperture, exactly owned by the active claim; no page rounding. */

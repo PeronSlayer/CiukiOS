@@ -130,6 +130,9 @@ void ndis_user_return(struct trap_frame *tf)
         if(h->nt) (void)ndis_nt_wait_resume(h->nt,tf);
         if(h->native) (void)ndis_native_fullmac_resume(h->native,tf);
         if(h->native) (void)ndis_mp_resume(&h->native->miniport,tf);
+        if(!ndis_flags_resume(h,tf->eip)) {
+            ndis_host_stop(h,"resume-code-preparation",tf->vector,tf->eip,now_us());continue;
+        }
         if(ndis_host_deliver(h,tf,now_us())) break;
         if(h->depth && (!h->nt || !h->nt->wait[h->depth-1].active) &&
            (!h->native || (!h->native->miniport.call[h->depth-1].active && !ndis_native_fullmac_inline(h->native)))) break;

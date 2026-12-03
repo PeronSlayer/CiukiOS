@@ -225,5 +225,6 @@ void ntimage_user_platform(struct ntimage_platform *p,struct ndis_user_memory *m
 {
     *p=(struct ntimage_platform){.memory={.context=m,.allocate=allocate,.release=release},
         .resident=resident,.image_budget=m->reserved_bytes,.user_host=true,.user_import=user_import,
-        .flag_table=m->flag_table,.flag_workspace=m->flag_workspace,.seal_code=seal_code,.discard_init=discard_init};
+        .flag_table=m->flag_table,.flag_workspace=m->flag_workspace,.seal_code=seal_code,.discard_init=discard_init,
+        .vxd_provider=m->vxd_provider};
 }

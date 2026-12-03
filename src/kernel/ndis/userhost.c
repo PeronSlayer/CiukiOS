@@ -2,6 +2,7 @@
 #include "userhost.h"
 #include <ciuki/kernel.h>
 #include "nt_runtime.h"
+#pragma weak ndis_flags_reach
 #ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
 #endif
@@ -155,6 +156,11 @@ int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event 
     if(!ntimage_executable(h->image,e.address)) {
         ndis_host_stop(h,"callback-retired",0,e.address,now);return 0;
     }
+    struct ntimage *destination=h->image;
+    if((ndis_flags_reach && !ndis_flags_reach(destination,e.address)) ||
+       (!ndis_flags_reach && destination->platform.flag_table && destination->platform.flag_table->graph)) {
+        ndis_host_stop(h,"callback-code-preparation",0,e.address,now);return 0;
+    }
     if(e.kind==NDIS_HOST_ISR && (!h->virtual_if || h->synchronized)) return 0;
     /* Compact the bounded queue; ordinary order and ISR order are preserved. */
     while(pick!=h->head) {
@@ -165,6 +171,7 @@ int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event 
     if(h->depth && e.deadline>h->active[0].deadline) e.deadline=h->active[0].deadline;
     h->saved_irql[h->depth]=h->irql;
     h->active[h->depth++]=e;
+    h->graph_return[h->depth-1]=0;
     h->irql=e.kind==NDIS_HOST_INLINE?h->irql:e.kind==NDIS_HOST_ISR?h->dirql:e.kind==NDIS_HOST_DPC?2:0;
     if(h->nt) {
         h->nt->callback_irql_depth[h->depth-1]=h->nt->irql_depth;

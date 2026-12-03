@@ -55,6 +55,8 @@ const struct vxd_service *vxd_ndis_service(uint16_t number);
 /* The actual host import for a service: a shared NT export or a private
  * full-MAC mediation name. NULL when it needs another VxD implementation. */
 const char *vxd_ndis_host_export(uint16_t number);
+/* CIUKIVXD provider names for register-convention services. */
+const char *vxd_register_host_export(uint16_t device,uint16_t service);
 /* The device's name from Ralf Brown's VxD tables, NULL when unknown. */
 const char *vxd_device_name(uint16_t device);
 

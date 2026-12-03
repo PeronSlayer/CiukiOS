@@ -358,17 +358,49 @@ memory-space IOConfig conversion for 0056 and the required PC Card/System
 VM providers described below. VxD protocol entry ABIs and other unimplemented
 VMM/VPICD calls remain separately identified by actual imports.
 
-The corpus now also attempts every import-served NIC through the production
-NT-image loader, including the flag scanner and code seal. The result is
-**0 of 39 prepared**, after deduplicating repeated LE relocation operands.
-All 39 fail because executable LE objects also contain data not described
-by the current scanner's metadata rules (36 invalid instruction groups,
-3 instructions outside its decode policy). For example ELNKII fails at
-RVA 2E18 on an all-ones data DWORD immediately after a function return;
-CM2NDIS3 fails at 48B0 in a data table. These are implementation gaps in
-code/data discovery, not unsupported processors or faulty original drivers.
-The scanner remains enabled. No blanket data skip or per-image exception
-was introduced to manufacture successful preparation.
+The corpus attempts every import-served NIC through the production NT-image
+loader and code seal. All **39 of 39** now prepare their entry/control paths.
+The earlier whole-object sweep refused all 39 in executable-object data
+(ELNKII at 2E18, CM2NDIS3 at 48B0). Converted LE images now use bounded
+recursive control-flow discovery, rooted at the actual entry/exit. Direct
+CALL/JMP/conditional branches retain their real instruction boundaries.
+Computed near CALL/JMP and RET trap before transferring; their actual target
+is prepared through the same walker. Callback dispatch also prepares the
+actual entry before delivery. Thus callback tables and arbitrary inline
+data need no speculative decoding or suffix exclusion. Flag and INS sites
+retain the existing mediation. NT PE drivers retain their existing sweep.
+
+This follows [Intel SDM Volume 2](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
+chapter 2 and CALL/JMP/RET/INT3/PUSHF/POPF/IRET: indirect effective addresses
+use the pre-CALL register state, CALL pushes its true return, and RET adds
+its optional immediate after popping. Original instruction bytes are
+retained for each control trap; the whole patched instruction is immutable.
+Only bound import targets captured in kernel-owned storage and the exact
+trusted dispatcher return are accepted outside owned driver images. A
+writable IAT cannot authorize another target. The snapshot is quota-charged
+and released on load failure or orderly image retirement.
+
+Discovery allocates temporary image-bounded visitation and pending-root
+storage; malformed/overlapping instructions and allocation failures refuse
+without patching the failed path. New sites publish only after complete
+validation. Site records grow beyond the initial inline allocation using
+the same allocator and release at retirement; actual allocation failure
+replaces a fixed control-transfer count limit. Entering a protected operand
+or changing the prefix interpretation of an existing site refuses without
+patching. INS preflight includes the complete control instruction, before
+any port input. Every protected-store resume rechecks its actual continuation;
+an imported call retains its return per callback depth so an import's code
+write cannot expose an unprepared return path. Neither physical IF nor DMA
+ownership changes. CPL3 isolation and the watchdog remain the containment;
+disassembly is not a proof of arbitrary x86 program behavior.
+
+Authored graph fixtures cover callback/table targets, actual virtual flag
+operations, stdcall cleanup, import-target forgery, code writes, unknown
+targets, instruction overlap and allocation rollback. The original census
+compares every loaded byte with an independently relocated conversion:
+only actual trap bytes and bound IAT entries may differ. No original VxD
+was executed by these tests. Original DriverEntry/Add/Open, later callback
+paths, timing and IRQ/DMA/packets remain lead runtime evidence.
 
 Repeated LE source fixups now become one PE HIGHLOW entry per absolute
 operand, as Microsoft's [PE base-relocation specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#the-reloc-section-image-only)
@@ -399,3 +431,58 @@ listed separately by the corpus inspection and are not prerequisites for
 the 39 NIC import bindings above. Memory-space I/O conversion, code/data
 discovery and the missing providers remain actual implementation gaps even
 when an import set is served.
+
+## Register-provider boundary
+
+`vxd_provider.h` now defines the concrete private interface to the actual
+VM/socket owners. Before `ndis_native_prepare`, that owner attaches a pinned
+`ndis_vxd_provider` through `native.memory.vxd_provider`, using the same host
+generation. `ntimage_user_platform` retains it. Its `owned(context,generation)`
+must prove the live registry/VM/socket lease before and after each operation;
+the record/context remains valid through fencing and retained backing. It
+must be reacquired on restart. The default is absent: no actual PC Card
+socket/Card Services owner or designated System VM provider is implemented
+in this worktree. Consequently the original census remains 39 import-served,
+not 41. This adapter does not invent the missing subsystem.
+
+Available register services use the `CIUKIVXD` private resolver namespace,
+separate from NT stdcall exports. Conversion retains the six-byte INT20 pair
+without an erroneous HIGHLOW relocation on its service DWORD. Graph
+preparation traps the first byte; dispatch stages register results and
+publishes them only while the same owner remains live. A VxDjmp preflights
+its real return before invoking the provider, then performs its tail return.
+Missing/stale owners retain the ordinary named import refusal or fault
+containment. Neither a synthetic VM handle nor a fixed PIC mapping is supplied.
+
+The original Microsoft [Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/),
+chapters 21, 29 and 37, establishes EBX for Get_Sys_VM_Handle, EAX IRQ/EBX VM
+to EAX vector for VPICD_Convert_IRQ_To_Int, and zero-extended ECX selector /
+EDX offset with ZF indicating the real reflection handler for Get_PM_Int_Vector.
+The provider must supply those actual VM/PIC/protected-mode values. Modern
+NT vector/handle APIs are not substitutes.
+
+Read-only inspection of the original PCCARD.VXD service table (object
+1:00D8) establishes service 0 at 1:0234: EAX version, CF clear. Service 1
+at 1:023B passes AL function, DX client, ESI callback, CX packet size and
+EBX packet to Card Services; it restores DX/CX while retaining their upper
+halves, ESI/EBX and returns EAX status with CF set on a nonzero status.
+Original Compaq's published [US5864710 source appendix](https://patentimages.storage.googleapis.com/01/e2/fb/cb1e3b6a5e9849/US5864710.pdf#page=119)
+independently shows RegisterClient and tuple/configuration calls using that
+register ABI. The owning socket provider must validate every guest buffer,
+implement actual CIS/configuration operations and own async registration /
+callback delivery. `NdisReadPcmciaAttributeMemory` alone cannot supply this.
+
+The graph fixtures exercise all five adapters, live/stale/revoked owners,
+partial-register preservation, real ZF/CF conventions, inline and tail service
+traps. An authored LE model also loads through the real converter/resolver
+with an attached provider model, proves the service DWORD was not relocated,
+and refuses the same import after that owner is revoked. These are models;
+they do not establish original-driver or real VM/socket execution.
+
+Original media identities used for the register comparison (ignored inputs):
+
+| Original | SHA-256 |
+| --- | --- |
+| PCCARD.VXD | `48efd6bec99b9ec337e0f8fc3977bfa5cc0925fe7440ff43af3fbb11535f8b24` |
+| OTCETH.VXD | `cd4b34e2700b6c54efc5e26b5a5b6a8fc4e8e7fd2433c275f7a48fd6acd4ee20` |
+| SPENDIS.VXD | `622691c85d6110cda5e26232cf9b58773b6f904356d8aeba45716027694d035a` |

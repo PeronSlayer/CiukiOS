@@ -3,7 +3,7 @@
 #define CIUKI_NDIS_FLAGS_H
 #include <stdint.h>
 #include <stdbool.h>
-#define NDIS_FLAG_SITES 2048u
+#define NDIS_FLAG_SITES 2048u /* inline records; allocator-backed overflow */
 #define NDIS_RELOC_OPERANDS 8192u
 struct pe_image;
 struct ntimage;
@@ -15,13 +15,27 @@ struct ndis_flag_site {
     uint32_t rva;
     uint8_t opcode, width, prefix, reserved; /* INS: bit 0 REP, bit 1 address16 */
     uint8_t prefixes[4];
+    /* VxD control transfers trap before execution; retain every original
+     * byte, including indirect addressing and RET's stack adjustment. */
+    uint8_t control[15], control_bytes;
 };
 struct ndis_flag_table {
     uint8_t image_hash[32];
     uint32_t base, size, count;
     bool sealed;
+    bool graph;
+    uint32_t *imports, import_bytes;
+    void *import_context; /* shared owner/allocator for snapshot and overflow */
+    void (*import_release)(void *,void *,uint32_t);
+    void *(*site_allocate)(void *,uint32_t);
+    struct ndis_flag_site *extra;
+    uint32_t extra_capacity;
     struct ndis_flag_site site[NDIS_FLAG_SITES];
 };
+static inline const struct ndis_flag_site *ndis_flags_site(const struct ndis_flag_table *t,unsigned i)
+{ return i<NDIS_FLAG_SITES?&t->site[i]:&t->extra[i-NDIS_FLAG_SITES]; }
+static inline struct ndis_flag_site *ndis_flags_site_mut(struct ndis_flag_table *t,unsigned i)
+{ return i<NDIS_FLAG_SITES?&t->site[i]:&t->extra[i-NDIS_FLAG_SITES]; }
 /* Scratch is needed only before entry and is charged to the F6 reservation.
  * fx-ndis round 20: the relocation operands start in the fixed initial
  * array; an image with more (Intel PRO/Wireless w29n5x/w70n5x carry over
@@ -47,11 +61,18 @@ struct ndis_flag_workspace {
      * may land in [block_start, block_end). Zero when absent. */
     uint32_t block_start, block_end;
     unsigned strings, records; /* data recognised by round 21's rules */
+    bool vxd_graph; /* set only by ntimage after successful LE conversion */
+    uint32_t vxd_exit;
 };
 /* Return a grown operand array to the allocator (idempotent). */
 void ndis_flags_workspace_release(struct ndis_flag_workspace *);
+void ndis_flags_release(struct ndis_flag_table *);
 int ndis_flags_prepare(struct pe_image *,struct ndis_flag_workspace *);
 int ndis_flags_patch(struct pe_image *,struct ndis_flag_table *,struct ndis_flag_workspace *,const uint8_t hash[32]);
+/* Prepare an actual callback/indirect destination before foreign execution.
+ * NT images retain their existing whole-section preparation. */
+int ndis_flags_reach(struct ntimage *,uint32_t address);
+int ndis_flags_resume(struct ndis_user_host *,uint32_t address);
 /* fx-ndis round 33: the patch's linear sweep of the executable sections
  * (relocation operands, import/debug data, switch tables and data islands
  * excluded exactly as the patch excludes them). `visit` sees each decoded

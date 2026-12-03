@@ -63,6 +63,8 @@ struct ndis_user_host {
     uint64_t irq_deadline;
     uint32_t irq_token, irq_sequence;
     uint32_t dispatcher, dispatch_stack[NDIS_HOST_DEPTH], stack_bytes;
+    uint32_t dispatcher_return; /* exact return after the trusted CALL */
+    uint32_t graph_return[NDIS_HOST_DEPTH]; /* current imported call's return */
     struct trap_frame continuation[NDIS_HOST_DEPTH];
     bool continuation_valid[NDIS_HOST_DEPTH];
     uint8_t irql, dirql;

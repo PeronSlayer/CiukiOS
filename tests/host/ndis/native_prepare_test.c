@@ -121,7 +121,7 @@ int irq_chain_remove(unsigned i,irq_chain_handler_t fn,const char *o) { (void)i;
 /* The host's dispatcher is i386 assembly (userhost dispatch); 64 int3 bytes
  * stand in for it: prepare only copies it into the runtime's first page. */
 __asm__(".section .rodata.ndis_dispatch,\"a\"\n.globl ndis_dispatch_start\nndis_dispatch_start: .fill 64,1,0xcc\n"
-        ".globl ndis_dispatch_end\nndis_dispatch_end:\n.previous");
+        ".globl ndis_dispatch_return\nndis_dispatch_return:\n.globl ndis_dispatch_end\nndis_dispatch_end:\n.previous");
 #include "src/kernel/ndis/native.c"
 
 /* ---- synthetic PE images (loader_test.c's layout) ---- */

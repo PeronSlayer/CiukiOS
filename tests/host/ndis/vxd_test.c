@@ -18,6 +18,7 @@
 #include "src/kernel/ndis/vxd.h"
 #include "src/kernel/ndis/ntimage.h"
 #include "src/kernel/ndis/flags.h"
+#include "src/kernel/ndis/vxd_provider.h"
 #include "tests/host/ndis/vxd_model.h"
 
 static uint32_t r32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -202,6 +203,29 @@ static char recorded[8][128]; static unsigned records;
 static void record(void *ctx, const char *file, const char *module, const char *name, uint16_t ordinal, const char *reason)
 { (void)ctx; (void)file; if (records < 8) snprintf(recorded[records++], 128, "%s|%s|%u|%s", module ? module : "", name ? name : "", ordinal, reason); }
 static int no_dependency(void *ctx, const char *module) { (void)ctx; (void)module; assert(0); return 0; }
+/* Compare every byte with an independently relocated conversion. Only the
+ * actual trap bytes and bound IAT may differ: executable-object data, DDBs,
+ * callback tables and instruction operands must remain byte-for-byte intact. */
+static void preserved(const void *file,uint32_t bytes,const struct ntimage *image)
+{
+    uint8_t *converted=0;uint32_t size=0;struct vxd_census census;const char *why=0;
+    assert(vxd_convert(file,bytes,host_served,0,&heap,&converted,&size,&census,&why));
+    struct pe_image reference={0};struct pe_error error={0};
+    const struct pe_ops ops={.allocate=allocate,.release=release};
+    assert(pe_parse(&reference,converted,size,&error,&ops) && pe_allocate_image(&reference));
+    assert(reference.size==image->pe.size && reference.base==image->pe.base);
+    uint8_t *changed=calloc(1,reference.size);assert(changed);
+    const struct ndis_flag_table *t=image->platform.flag_table;
+    for(unsigned i=0;i<t->count;i++) {
+        const struct ndis_flag_site *s=&t->site[i];assert(s->rva<reference.size && image->pe.image[s->rva]==0xcc);
+        uint8_t expected=s->control_bytes?s->control[0]:(s->opcode==0x6c || s->opcode==0x6d)?
+            (s->prefix?s->prefixes[0]:s->opcode):s->opcode;
+        assert(reference.image[s->rva]==expected);changed[s->rva]=1;
+    }
+    const struct pe_directory iat=reference.dirs[12];memset(changed+iat.rva,1,iat.size);
+    for(uint32_t at=0;at<reference.size;at++) if(!changed[at]) assert(reference.image[at]==image->pe.image[at]);
+    free(changed);release(0,reference.image,reference.size);vxd_release(&heap,converted,size);
+}
 static void production_loader(void)
 {
     static uint8_t file[8192];
@@ -223,8 +247,8 @@ static void production_loader(void)
     uint32_t iat = d.pe.dirs[12].rva;
     assert(d.pe.dirs[12].size == 8 && r32(d.pe.image + iat) >= 0x10000000u);
     /* The thunk T0 became jmp [IAT], the inline Get_Version call [slot]. */
-    assert(d.pe.image[0x1050] == 0xff && d.pe.image[0x1051] == 0x25 && r32(d.pe.image + 0x1052) == 0x00400000u + iat);
-    assert(d.pe.image[0x100c] == 0xff && d.pe.image[0x100d] == 0x15);
+    assert(d.pe.image[0x1050] == 0xcc && d.pe.image[0x1051] == 0x25 && r32(d.pe.image + 0x1052) == 0x00400000u + iat);
+    assert(d.pe.image[0x100c] == 0xcc && d.pe.image[0x100d] == 0x15);
     assert(ntimage_unload(&d));
     n=vxd_model_build(file,VXD_MODEL_DUPLICATE);memset(&d,0,sizeof(d));flag_table=(struct ndis_flag_table){0};
     assert(ntimage_load(&d,file,n,"duplicate.vxd",&p));
@@ -242,6 +266,27 @@ static void production_loader(void)
     /* Dependencies: none (links name host services). */
     assert(ntimage_dependencies(file, n, no_dependency, 0));
     printf("PASS round 33 converted VxD through the production NT-image loader\n");
+}
+static bool provider_live;
+static bool provider_owned(void *ctx,uint32_t generation)
+{ (void)ctx;return provider_live && generation==17; }
+static bool provider_version(void *ctx,uint32_t generation,uint32_t *version)
+{ assert(provider_owned(ctx,generation));*version=0x400;return true; }
+static void production_provider(void)
+{
+    static uint8_t file[8192];uint32_t n=vxd_model_build(file,0);struct le_info info;const char *why=0;
+    assert(le_parse(&info,file,n,0x1000,&why));vm_w32(file+info.data_pages+0x0e,0x097c0000);
+    const struct ndis_vxd_provider provider={.generation=17,.owned=provider_owned,.card_version=provider_version};
+    const struct ntimage_platform p={.memory={.allocate=allocate,.release=release},.resident=resident,.record=record,
+        .image_budget=NDIS_IMAGE_LIMIT,.user_host=true,.user_import=user_import,.flag_table=&flag_table,
+        .flag_workspace=&flag_workspace,.seal_code=seal_code,.vxd_provider=&provider};
+    struct ntimage image={0};flag_table=(struct ndis_flag_table){0};provider_live=true;
+    assert(ntimage_load(&image,file,n,"provider-model.vxd",&p));
+    assert(image.pe.base==0x400000 && image.pe.image[0x100c]==0xcc && image.pe.image[0x100d]==0x20 &&
+           pe_u32(image.pe.image+0x100e)==0x097c0000); /* service DWORD is not a HIGHLOW address */
+    assert(ntimage_unload(&image));memset(&image,0,sizeof(image));provider_live=false;
+    assert(!ntimage_load(&image,file,n,"provider-model.vxd",&p) && !strcmp(image.error.reason,"vxd-links-not-provided"));
+    assert(!live);puts("PASS VxD provider model: production binding, unrelocated register service, absent/stale owner refused; no real VM/socket execution");
 }
 
 /* Windows 98 SE: every LE file parses or is refused with a reason; every
@@ -301,6 +346,7 @@ static void windows98(const char *folder, const char *list, const char *logname)
                     if(ntimage_load(&image,b,(uint32_t)size,e->d_name,&p)) {
                         uint32_t entry,exit;
                         assert(vxd_routines(image.pe.image,image.pe.size,&entry,&exit) && entry==image.pe.entry);
+                        preserved(b,(uint32_t)size,&image);
                         nic_loaded++;assert(ntimage_unload(&image));
                         fprintf(log,"PREPARED %s\n",e->d_name);
                     } else fprintf(log,"PREPARE-REFUSED %s %s rva=%08x\n",e->d_name,image.error.reason,image.scan_rva);
@@ -317,6 +363,7 @@ static void windows98(const char *folder, const char *list, const char *logname)
     /* Every adapter retains its actual full-MAC classification. Newly
      * served links affect the measured count, not the expected answer. */
     assert(nic_mac == nic_seen);
+    assert(nic_loaded == nic_served); /* every import-served original must prepare */
     printf("PASS round 33 Windows 98 SE VxDs: %u LE files, %u parsed, %u NIC VxDs, %u NDIS 3 full MAC drivers, %u served\n",
            files, parsed, nic_seen, nic_mac, nic_served);
     printf("Windows 98 SE original NICs prepared through the production loader: %u of %u import-served (no execution)\n",nic_loaded,nic_served);
@@ -371,6 +418,7 @@ int main(int argc, char **argv)
     uint32_t n = vxd_model_build(model, 0);
     fuzz(model, n, 30000, "model");
     production_loader();
+    production_provider();
     if (argc == 4) {
         windows98(argv[1], argv[2], argv[3]);
         char path[4096]; snprintf(path, sizeof(path), "%s/elnkii.vxd", argv[1]);

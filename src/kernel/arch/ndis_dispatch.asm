@@ -22,6 +22,7 @@ ndis_dispatch_start:
     loop .args
 .call:
     call edi
+.returned:
     mov esi, eax                      ; callback result, kernel validates kind
     pop ecx
     pop ebx
@@ -30,4 +31,6 @@ ndis_dispatch_start:
 .fault:
     ud2                              ; completion must abandon this stack
 ndis_dispatch_end:
+GLOBAL ndis_dispatch_return
+ndis_dispatch_return equ ndis_dispatch_start.returned
 SECTION .note.GNU-stack noalloc noexec nowrite progbits

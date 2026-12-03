@@ -4,7 +4,31 @@
 #include "x87.h"
 #include "scan.h"
 #include "userhost.h"
+#include "vxd_provider.h"
+#pragma weak ndis_vxd_provider_call
 #include <ciuki/kernel.h>
+void ndis_flags_release(struct ndis_flag_table *t)
+{
+    if(!t) return;
+    if(t->imports && t->import_release) t->import_release(t->import_context,t->imports,t->import_bytes);
+    if(t->extra && t->import_release) t->import_release(t->import_context,t->extra,t->extra_capacity*(uint32_t)sizeof(*t->extra));
+    t->extra=0;t->extra_capacity=0;t->site_allocate=0;
+    t->imports=0;t->import_bytes=0;t->import_context=0;t->import_release=0;t->sealed=false;t->count=0;
+}
+static int site_room(struct ndis_flag_table *t)
+{
+    if(t->count<NDIS_FLAG_SITES+t->extra_capacity) return 1;
+    if(!t->site_allocate || !t->import_release) return 0;
+    uint64_t capacity=t->extra_capacity?(uint64_t)t->extra_capacity*2:256u;
+    if(capacity>UINT32_MAX/sizeof(*t->extra) || capacity>UINT32_MAX-NDIS_FLAG_SITES) return 0;
+    struct ndis_flag_site *extra=t->site_allocate(t->import_context,(uint32_t)(capacity*sizeof(*extra)));
+    if(!extra) return 0;
+    if(t->extra) {
+        memcpy(extra,t->extra,t->extra_capacity*sizeof(*extra));
+        t->import_release(t->import_context,t->extra,t->extra_capacity*(uint32_t)sizeof(*extra));
+    }
+    t->extra=extra;t->extra_capacity=(uint32_t)capacity;return 1;
+}
 void ndis_flags_workspace_release(struct ndis_flag_workspace *w)
 {
     if(!w) return;
@@ -68,7 +92,7 @@ static int patch_fail(struct ndis_flag_workspace *w,struct ndis_flag_table *t,
                       uint32_t rva,const char *reason)
 {
     if(w) { w->error_rva=rva;w->error_reason=reason;w->prepared_image=0;ndis_flags_workspace_release(w); }
-    if(t && !t->sealed) t->count=0;
+    if(t && !t->sealed) ndis_flags_release(t);
     return 0;
 }
 static int data_range(void *ctx,uint32_t rva,uint32_t bytes)
@@ -500,6 +524,10 @@ int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
         if(!w->error_reason) w->error_reason="flag-relocation-operands-invalid";
         ndis_flags_workspace_release(w);return 0;
     }
+    /* LE executable objects also hold mutable data. Only the converted
+     * image's entry/control paths are roots; subsequent actual destinations
+     * pass through the same walker. No string/data heuristic applies there. */
+    if(w->vxd_graph) { w->prepared_image=p->image;return 1; }
     if(!pe_import_data(p,w,data_range)) {
         w->error_rva=p->dirs[1].rva;w->error_reason="flag-import-data-invalid";ndis_flags_workspace_release(w);return 0;
     }
@@ -578,9 +606,9 @@ static const char *patch_visit(void *ctx,const struct pe_image *p,uint32_t at,ui
     uint8_t op=p->image[at+prefix];
     if(op==0x9c || op==0x9d || op==0xcf) {
         if(length!=prefix+1) return "flag-instruction-prefix";
-        if(t->count==NDIS_FLAG_SITES) return "flag-site-capacity";
+        if(!site_room(t)) return t->site_allocate?"flag-site-memory":"flag-site-capacity";
         if(next_operand<at+length) return "flag-relocation-boundary";
-        t->site[t->count++]=(struct ndis_flag_site){.rva=at+prefix,.opcode=op,.width=prefix?2:4,.prefix=prefix};
+        *ndis_flags_site_mut(t,t->count++)=(struct ndis_flag_site){.rva=at+prefix,.opcode=op,.width=prefix?2:4,.prefix=prefix};
         return 0;
     }
     /* Other prefix combinations around a flag instruction refuse:
@@ -607,11 +635,157 @@ static const char *patch_visit(void *ctx,const struct pe_image *p,uint32_t at,ui
             groups|=group;input.prefixes[j]=b;
         }
         if(input.opcode==0x6c) input.width=1;
-        if(t->count==NDIS_FLAG_SITES) return "flag-site-capacity";
+        if(!site_room(t)) return t->site_allocate?"flag-site-memory":"flag-site-capacity";
         if(next_operand<at+length) return "flag-relocation-boundary";
-        t->site[t->count++]=input;
+        *ndis_flags_site_mut(t,t->count++)=input;
     }
     return 0;
+}
+static unsigned prefixes(const uint8_t *c,unsigned n)
+{
+    unsigned k=0;
+    while(k<n && (c[k]==0x66 || c[k]==0x67 || c[k]==0xf0 || c[k]==0xf2 || c[k]==0xf3 ||
+          c[k]==0x26 || c[k]==0x2e || c[k]==0x36 || c[k]==0x3e || c[k]==0x64 || c[k]==0x65)) k++;
+    return k;
+}
+static int graph_branch(const struct pe_image *p,const uint8_t *c,unsigned n,uint32_t at,uint32_t *target)
+{
+    unsigned k=prefixes(c,n),op=c[k],width=4;bool short_branch=false;
+    for(unsigned j=0;j<k;j++) if(c[j]==0x66) width=2;
+    k++;
+    if(op==0xeb || (op>=0x70 && op<=0x7f) || (op>=0xe0 && op<=0xe3)) short_branch=true;
+    else if(op==0x0f && k<n && c[k]>=0x80 && c[k]<=0x8f) k++;
+    else if(op!=0xe8 && op!=0xe9) return 0;
+    unsigned bytes=short_branch?1:width;if(n-k!=bytes) return -1;
+    int32_t delta=bytes==1?(int8_t)c[k]:bytes==2?(int16_t)pe_u16(c+k):(int32_t)pe_u32(c+k);
+    uint32_t va=p->base+at+n+(uint32_t)delta;
+    if(!short_branch && width==2) va&=0xffff;
+    *target=va-p->base;return 1;
+}
+/* Restore only host-owned trap bytes into a local decode buffer. The image
+ * stays protected and no data byte is ever changed to aid discovery. */
+static void original(const struct pe_image *p,const struct ndis_flag_table *t,uint32_t at,uint8_t c[15],unsigned n)
+{
+    memcpy(c,p->image+at,n);
+    for(unsigned i=0;i<t->count;i++) {
+        const struct ndis_flag_site *s=ndis_flags_site(t,i);
+        if(s->rva>=at && s->rva-at<n) c[s->rva-at]=s->control_bytes?s->control[0]:
+            (s->opcode==0x6c || s->opcode==0x6d)?(s->prefix?s->prefixes[0]:s->opcode):s->opcode;
+    }
+}
+/* A bounded recursive descent. Both conditional edges and the return edge
+ * of a direct CALL are walked. Every computed CALL/JMP and RET is trapped,
+ * so a callback table or computed target needs no speculative data decode.
+ * One byte per image byte and a grown pending-root stack are temporary,
+ * quota-charged allocations, released on every outcome. */
+static int graph_walk(struct pe_image *p,struct ndis_flag_table *t,struct ndis_flag_workspace *w,uint32_t root)
+{
+    uint8_t *seen=0;uint32_t *stack=0,stack_bytes=4096,depth=0,at=root;
+    unsigned first=t->count;int ok=0;
+    if(!w->allocate || !w->release || !p->size) { w->error_reason="flag-graph-memory";return 0; }
+    seen=w->allocate(w->context,p->size);stack=w->allocate(w->context,stack_bytes);
+    if(!seen || !stack) { w->error_reason="flag-graph-memory";goto done; }
+    memset(seen,0,p->size);stack[depth++]=root;
+    while(depth) {
+        at=stack[--depth];
+        for(;;) {
+            const struct pe_section *s=code_section(p,at);
+            if(!s) { w->error_reason="flag-graph-target";goto done; }
+            if(seen[at]) {
+                if(seen[at]==255) { w->error_reason="flag-graph-overlap";goto done; }
+                break;
+            }
+            unsigned available=s->rva+s->span-at;if(available>15) available=15;
+            uint8_t c[15];original(p,t,at,c,available);uint32_t length=0;const char *why=0;
+            bool service=available>=6 && c[0]==0xcd && c[1]==0x20;
+            if(service) length=6;
+            else if(!ndis_instruction_length(c,available,&length,&why)) { w->error_reason=why;goto done; }
+            for(unsigned j=0;j<length;j++) {
+                if(seen[at+j]) { w->error_reason="flag-graph-overlap";goto done; }
+                seen[at+j]=j?255:(uint8_t)length;
+            }
+            unsigned k=prefixes(c,length);uint8_t op=c[k];
+            if(op==0x9a || op==0xea || op==0xca || op==0xcb ||
+               (op==0xff && k+1<length && (((c[k+1]>>3)&7)==3 || ((c[k+1]>>3)&7)==5))) {
+                w->error_reason="flag-graph-far-transfer";goto done;
+            }
+            bool control=service || op==0xc2 || op==0xc3 || (op==0xff && k+1<length &&
+                (((c[k+1]>>3)&7)==2 || ((c[k+1]>>3)&7)==4));
+            unsigned existing=t->count;
+            for(unsigned i=0;i<t->count;i++) {
+                const struct ndis_flag_site *candidate=ndis_flags_site(t,i);
+                uint32_t first_byte=candidate->rva,last_byte=first_byte+1;
+                if(candidate->control_bytes) last_byte=first_byte+candidate->control_bytes;
+                else if(candidate->opcode==0x6c || candidate->opcode==0x6d) last_byte+=candidate->prefix;
+                else first_byte-=candidate->prefix;
+                if(first_byte<at+length && last_byte>at && (candidate->rva<at || candidate->rva-at>=length)) {
+                    w->error_reason="flag-graph-site-overlap";goto done;
+                }
+                if(candidate->rva<at || candidate->rva-at>=length) continue;
+                uint32_t expected=at+((op==0x9c || op==0x9d || op==0xcf)?k:0);
+                if(existing!=t->count || candidate->rva!=expected ||
+                   (control!=!!candidate->control_bytes) || (!control && candidate->opcode!=op)) {
+                    w->error_reason="flag-graph-site-overlap";goto done;
+                }
+                existing=i;
+                if(!control && (op==0x9c || op==0x9d || op==0xcf) &&
+                   (k!=candidate->prefix || k>1 || (k && c[0]!=0x66))) {
+                    w->error_reason="flag-instruction-prefix";goto done;
+                }
+            }
+            if(existing==t->count) {
+                if(control) {
+                    if(!site_room(t)) { w->error_reason="flag-site-memory";goto done; }
+                    struct ndis_flag_site *site=ndis_flags_site_mut(t,t->count++);memset(site,0,sizeof(*site));
+                    site->rva=at;site->opcode=op;site->control_bytes=(uint8_t)length;memcpy(site->control,c,length);
+                } else {
+                    const char *refusal=patch_visit(t,p,at,length,UINT32_MAX);
+                    if(refusal) { w->error_reason=refusal;goto done; }
+                }
+            }
+            if((service && (pe_u16(c+2)&0x8000u)) || op==0xc2 || op==0xc3 || op==0xca || op==0xcb || op==0xcf || op==0xcc || op==0xf4 ||
+               (op==0xff && k+1<length && (((c[k+1]>>3)&7)==4 || ((c[k+1]>>3)&7)==5)) ||
+               (op==0x0f && k+1<length && c[k+1]==0x0b)) break;
+            uint32_t target;
+            int branch=graph_branch(p,c,length,at,&target);
+            if(branch>0) {
+                if(op==0xe9 || op==0xeb) { at=target;continue; }
+                if(!push_root(w,&stack,&stack_bytes,depth)) { w->error_reason="flag-graph-memory";goto done; }
+                stack[depth++]=target;
+            } else if(branch<0) {
+                w->error_reason="flag-graph-branch-prefix";goto done;
+            }
+            at+=length;
+        }
+    }
+    ok=1;
+done:
+    if(!ok) { t->count=first;w->error_rva=at; }
+    if(seen) w->release(w->context,seen,p->size);
+    if(stack) w->release(w->context,stack,stack_bytes);
+    return ok;
+}
+static void graph_commit(struct pe_image *p,struct ndis_flag_table *t,unsigned first)
+{ for(unsigned i=first;i<t->count;i++) p->image[ndis_flags_site(t,i)->rva]=0xcc; }
+int ndis_flags_reach(struct ntimage *d,uint32_t address)
+{
+    if(!d || !ntimage_executable(d,address)) return 0;
+    if(address<d->pe.base || address-d->pe.base>=d->pe.size) {
+        const struct ndis_module_set *m=d->platform.modules;
+        for(unsigned i=0;m && i<m->count && i<NDIS_HOST_MODULES;i++) {
+            const struct ntimage *e=m->module[i].image;
+            if(e && e!=d && e->loaded && address>=e->pe.base && address-e->pe.base<e->pe.size)
+                return ndis_flags_reach((struct ntimage *)e,address);
+        }
+    }
+    struct ndis_flag_table *t=d->platform.flag_table;
+    if(!t || !t->graph) return 1;
+    if(address<d->pe.base || address-d->pe.base>=d->pe.size || !ndis_flags_valid(d)) return 0;
+    struct ndis_flag_workspace *w=d->platform.flag_workspace;
+    if(!w) return 0;
+    w->error_reason=0;w->error_rva=0;unsigned first=t->count;
+    if(!graph_walk(&d->pe,t,w,address-d->pe.base)) return 0;
+    graph_commit(&d->pe,t,first);return ndis_flags_valid(d);
 }
 int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
                      struct ndis_flag_workspace *w,const uint8_t hash[32])
@@ -620,14 +794,32 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
     if(!p || !p->image || !t || !w || !hash || t->sealed)
         return patch_fail(w,t,0,"flag-patch-arguments");
     t->count=0;t->base=p->base;t->size=p->size;memcpy(t->image_hash,hash,32);
+    t->site_allocate=w->allocate;t->import_context=w->context;t->import_release=w->release;
+    t->graph=w->vxd_graph;
+    if(t->graph) {
+        struct pe_directory iat=p->dirs[12];
+        if(iat.rva>p->size || iat.size>p->size-iat.rva || (iat.size&3) || !w->allocate || !w->release)
+            return patch_fail(w,t,iat.rva,"flag-graph-imports");
+        if(iat.size) {
+            t->imports=w->allocate(w->context,iat.size);
+            if(!t->imports) return patch_fail(w,t,iat.rva,"flag-graph-memory");
+            t->import_bytes=iat.size;t->import_context=w->context;t->import_release=w->release;
+            memcpy(t->imports,p->image+iat.rva,iat.size);
+        }
+        if(!graph_walk(p,t,w,p->entry) || !graph_walk(p,t,w,w->vxd_exit))
+            return patch_fail(w,t,w->error_rva,w->error_reason);
+        graph_commit(p,t,0);w->prepared_image=0;ndis_flags_workspace_release(w);t->sealed=true;return 1;
+    }
     if(!ndis_flags_sweep(p,w,patch_visit,t)) return patch_fail(w,t,w->error_rva,w->error_reason);
     /* Validate the entire sweep before mutating any code byte. */
-    for(unsigned i=0;i<t->count;i++) p->image[t->site[i].rva]=0xcc;
+    for(unsigned i=0;i<t->count;i++) p->image[ndis_flags_site(t,i)->rva]=0xcc;
     ndis_flags_workspace_release(w);
     t->sealed=true;return 1;
 }
 static int input_breakpoint(struct ndis_user_host *,struct ntimage *,struct trap_frame *,
                             const struct ndis_flag_access *,const struct ndis_flag_site *);
+static int control_breakpoint(struct ndis_user_host *,struct ntimage *,struct trap_frame *,
+                              const struct ndis_flag_access *,const struct ndis_flag_site *);
 /* fx-ndis round 24: a host holds its driver and the export drivers of its
  * module set (ntimage.h), each with its own flag table; the image a site,
  * store or fault address lies in is the one whose table applies. */
@@ -661,8 +853,11 @@ int ndis_flags_breakpoint(struct ndis_user_host *h,struct trap_frame *tf,const s
        memcmp(t->image_hash,d->hash,32) || tf->eip-1<t->base || !ndis_flags_valid(d)) return 0;
     uint32_t rva=tf->eip-1-t->base;
     const struct ndis_flag_site *s=0;
-    for(unsigned i=0;i<t->count;i++) if(t->site[i].rva==rva) { s=&t->site[i];break; }
+    for(unsigned i=0;i<t->count;i++) if(ndis_flags_site(t,i)->rva==rva) { s=ndis_flags_site(t,i);break; }
     if(!s) return 0;
+    /* Target preparation can grow the overflow array of this same image. */
+    const struct ndis_flag_site saved_site=*s;s=&saved_site;
+    if(s->control_bytes) return control_breakpoint(h,d,tf,a,s);
     if(s->opcode==0x6c || s->opcode==0x6d) return input_breakpoint(h,d,tf,a,s);
     if(rva>=t->size || d->pe.image[rva]!=0xcc ||
        (s->prefix && (!rva || d->pe.image[rva-1]!=0x66))) return 0;
@@ -687,7 +882,8 @@ int ndis_flags_breakpoint(struct ndis_user_host *h,struct trap_frame *tf,const s
     if(s->opcode==0xcf) {
         next=width==2?pe_u16(frame):pe_u32(frame);
         uint32_t cs=width==2?pe_u16(frame+width):pe_u32(frame+width);
-        if(cs!=tf->cs || !ntimage_executable(h->image,next)) return 0;
+        struct ntimage *destination=ndis_host_image_at(h,next);
+        if(cs!=tf->cs || !destination || !ndis_flags_reach(destination,next)) return 0;
     } else if(s->opcode!=0x9d) return 0;
     if(!ndis_host_restore_flags(h,saved)) return 0;
     uint32_t mask=width==2?0x0dd5u:0x240dd5u;
@@ -701,10 +897,16 @@ int ndis_flags_valid(const struct ntimage *d)
 {
     if(!d || !d->pe.image) return 0;
     const struct ndis_flag_table *t=d->platform.flag_table;
-    if(!t || !t->sealed || t->count>NDIS_FLAG_SITES || t->base!=d->pe.base ||
+    if(!t || !t->sealed || t->count>NDIS_FLAG_SITES+t->extra_capacity || (t->extra_capacity && !t->extra) || t->base!=d->pe.base ||
        t->size!=d->pe.size || memcmp(t->image_hash,d->hash,32)) return 0;
     for(unsigned i=0;i<t->count;i++) {
-        const struct ndis_flag_site *s=&t->site[i];
+        const struct ndis_flag_site *s=ndis_flags_site(t,i);
+        if(s->control_bytes) {
+            if(!t->graph || s->control_bytes>15 || s->rva>=t->size ||
+               s->control_bytes>t->size-s->rva || d->pe.image[s->rva]!=0xcc ||
+               memcmp(d->pe.image+s->rva+1,s->control+1,s->control_bytes-1)) return 0;
+            continue;
+        }
         if(s->opcode==0x6c || s->opcode==0x6d) {
             if(s->prefix>sizeof(s->prefixes) || s->rva>=t->size ||
                s->prefix>=t->size-s->rva || d->pe.image[s->rva]!=0xcc) return 0;
@@ -759,7 +961,14 @@ int ndis_flags_store(struct ndis_user_host *h,uint32_t address,const void *data,
     uint32_t rva=address-p->base;
     const uint8_t *in=data;const struct ndis_flag_table *t=d->platform.flag_table;
     for(unsigned i=0;i<t->count;i++) {
-        const struct ndis_flag_site *s=&t->site[i];
+        const struct ndis_flag_site *s=ndis_flags_site(t,i);
+        if(s->control_bytes) {
+            for(unsigned k=0;k<s->control_bytes;k++) {
+                uint32_t at=s->rva+k;
+                if(at>=rva && at-rva<bytes && in[at-rva]!=p->image[at]) return 0;
+            }
+            continue;
+        }
         for(unsigned k=0;k<=s->prefix;k++) {
             uint32_t at=(s->opcode==0x6c || s->opcode==0x6d)?s->rva+k:s->rva-k;
             if(at>=rva && at-rva<bytes && in[at-rva]!=p->image[at]) return 0;
@@ -796,9 +1005,10 @@ static int input_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct tr
             const struct ndis_flag_table *t=e->platform.flag_table;
             uint32_t rva=address-e->pe.base;
             for(unsigned i=0;i<t->count;i++) {
-                const struct ndis_flag_site *v=&t->site[i];
-                uint32_t first=(v->opcode==0x6c || v->opcode==0x6d)?v->rva:v->rva-v->prefix;
-                if(first<rva+width && rva<first+v->prefix+1) return 0;
+                const struct ndis_flag_site *v=ndis_flags_site(t,i);
+                uint32_t first=v->control_bytes?v->rva:(v->opcode==0x6c || v->opcode==0x6d)?v->rva:v->rva-v->prefix;
+                uint32_t bytes=v->control_bytes?v->control_bytes:v->prefix+1u;
+                if(first<rva+width && rva<first+bytes) return 0;
             }
         }
         uint32_t value=0;uint8_t data[4];
@@ -864,6 +1074,115 @@ static int effective(const uint8_t *c,unsigned length,unsigned *at,const struct 
     if(disp==2) base+=pe_u16(c+*at);
     if(disp==4) base+=pe_u32(c+*at);
     *at+=disp;*address=address16?base&0xffff:base;return 1;
+}
+static int bound_import(const struct ntimage *d,uint32_t target)
+{
+    const struct ndis_flag_table *t=d?d->platform.flag_table:0;
+    if(!t) return 0;
+    for(uint32_t off=0;off<t->import_bytes/4;off++) if(t->imports[off]==target) return 1;
+    return 0;
+}
+static int control_target(struct ndis_user_host *h,uint32_t target)
+{
+    struct ntimage *d=ndis_host_image_at(h,target);
+    if(d) return ndis_flags_reach(d,target);
+    if(target && target==h->dispatcher_return) return 1;
+    /* A converted service thunk may transfer only to a currently bound
+     * import (or owned prepared code), never an arbitrary user address. */
+    d=h->image;if(!d || target<0x10000 || target>=0xc0000000u) return 0;
+    if(bound_import(d,target)) return 1;
+    const struct ndis_module_set *m=d->platform.modules;
+    for(unsigned i=0;m && i<m->count && i<NDIS_HOST_MODULES;i++)
+        if(m->module[i].image && m->module[i].image->loaded && bound_import(m->module[i].image,target)) return 1;
+    return 0;
+}
+int ndis_flags_resume(struct ndis_user_host *h,uint32_t address)
+{
+    if(!h || !h->image) return 0;
+    struct ntimage *d=ndis_host_image_at(h,address);
+    if(d && !ndis_flags_reach(d,address)) return 0;
+    if(d && h->depth && h->depth<=NDIS_HOST_DEPTH) h->graph_return[h->depth-1]=0;
+    if(h->depth && h->depth<=NDIS_HOST_DEPTH && h->graph_return[h->depth-1]) {
+        uint32_t back=h->graph_return[h->depth-1];d=ndis_host_image_at(h,back);
+        if(!d || !ndis_flags_reach(d,back)) return 0;
+    }
+    return 1;
+}
+static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct trap_frame *tf,
+                              const struct ndis_flag_access *a,const struct ndis_flag_site *site)
+{
+    const struct ndis_flag_site s=*site;
+    if(!s.control_bytes || s.control_bytes>15 || s.rva>d->pe.size ||
+       s.control_bytes>d->pe.size-s.rva || d->pe.image[s.rva]!=0xcc) return 0;
+    uint8_t live[15];uint32_t start=tf->eip-1;
+    if(!a->read(a->context,start,live,s.control_bytes) || live[0]!=0xcc ||
+       memcmp(live+1,s.control+1,s.control_bytes-1)) return 0;
+    if(s.control_bytes==6 && s.control[0]==0xcd && s.control[1]==0x20) {
+        if(!d->platform.vxd_provider || d->platform.vxd_provider->generation!=h->generation) return 0;
+        struct trap_frame next=*tf;uint16_t service=pe_u16(s.control+2),device=pe_u16(s.control+4);
+        uint32_t target=start+6;
+        if(service&0x8000) {
+            uint8_t back[4];uint32_t sp=next.user_esp;
+            if(sp<0x10000 || sp>=0xc0000000u-4 || !a->read(a->context,sp,back,4)) return 0;
+            target=pe_u32(back);if(!control_target(h,target)) return 0;
+        }
+        if(!ndis_vxd_provider_call || !ndis_vxd_provider_call(d->platform.vxd_provider,device,service&0x7fff,&next)) return 0;
+        next.eip=target;if(service&0x8000) next.user_esp+=4;
+        ndis_host_retired(h,&next);*tf=next;return 1;
+    }
+    const uint8_t *c=s.control;unsigned k=prefixes(c,s.control_bytes),width=4;
+    bool address16=false;uint32_t segment=0;
+    for(unsigned j=0;j<k;j++) {
+        if(c[j]==0x66) width=2;if(c[j]==0x67) address16=true;
+        if(c[j]==0xf0 || c[j]==0x65) return 0; /* LOCK is invalid; no GS base provider. */
+        if(c[j]==0x64) segment=h->tib;
+        else if(c[j]==0x26 || c[j]==0x2e || c[j]==0x36 || c[j]==0x3e) segment=0;
+    }
+    if(k>=s.control_bytes) return 0;
+    unsigned op=c[k++];uint32_t target=0,new_sp=tf->user_esp;bool call=false;
+    if(op==0xc2 || op==0xc3) {
+        uint8_t value[4];
+        if(new_sp<0x10000 || new_sp>=0xc0000000u || width>0xc0000000u-new_sp ||
+           !a->read(a->context,new_sp,value,width)) return 0;
+        target=width==2?pe_u16(value):pe_u32(value);new_sp+=width;
+        unsigned discard=op==0xc2?pe_u16(c+k):0;
+        if(discard>0xc0000000u-new_sp) return 0;new_sp+=discard;
+    } else if(op==0xff && k<s.control_bytes) {
+        unsigned m=c[k],kind=(m>>3)&7;
+        if(kind!=2 && kind!=4) return 0;call=kind==2;
+        if((m>>6)==3) target=reg_get(tf,m&7);
+        else {
+            uint32_t address;unsigned reg;
+            if(!effective(c,s.control_bytes,&k,tf,address16,&address,&reg)) return 0;
+            uint8_t value[4];address+=segment;
+            if(address<0x10000 || address>=0xc0000000u || width>0xc0000000u-address ||
+               !a->read(a->context,address,value,width)) return 0;
+            target=width==2?pe_u16(value):pe_u32(value);
+        }
+        if(width==2) target&=0xffff;
+    } else return 0;
+    if(call && (new_sp<0x10000u+width || !a->probe_write ||
+       !a->probe_write(a->context,new_sp-width,width))) return 0;
+    uint32_t imported_return=0;
+    if(!ndis_host_image_at(h,target) && target!=h->dispatcher_return) {
+        imported_return=start+s.control_bytes;
+        if(!call) {
+            uint8_t value[4];
+            if(new_sp<0x10000 || new_sp>=0xc0000000u || width>0xc0000000u-new_sp ||
+               !a->read(a->context,new_sp,value,width)) return 0;
+            imported_return=width==2?pe_u16(value):pe_u32(value);
+        }
+        struct ntimage *back=ndis_host_image_at(h,imported_return);
+        if(imported_return!=h->dispatcher_return && (!back || !ndis_flags_reach(back,imported_return))) return 0;
+    }
+    if(!control_target(h,target)) return 0;
+    if(call) {
+        uint8_t value[4];pe_put32(value,start+s.control_bytes);
+        if(!a->write(a->context,new_sp-width,value,width)) return 0;new_sp-=width;
+    }
+    if(imported_return && imported_return!=h->dispatcher_return && h->depth && h->depth<=NDIS_HOST_DEPTH)
+        h->graph_return[h->depth-1]=imported_return;
+    tf->eip=target;tf->user_esp=new_sp;ndis_host_retired(h,tf);return 1;
 }
 static uint32_t alu(struct trap_frame *tf,unsigned op,uint32_t x,uint32_t y,unsigned width)
 {

@@ -24,10 +24,22 @@ SOURCES = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
            'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/exports.c', 'src/kernel/ndis/callback.c',
            'src/kernel/ndis/scan.c', 'src/kernel/ndis/flags.c', 'src/kernel/ndis/userhost.c',
            'src/kernel/ndis/nt_runtime.c', 'src/kernel/lib/sha256.c', 'src/kernel/ndis/le.c',
-           'src/kernel/ndis/vxd.c']
+           'src/kernel/ndis/vxd.c', 'src/kernel/ndis/vxd_provider.c']
 
 
 class VxdTests(unittest.TestCase):
+    def test_graph_control_and_data(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for sanitizer in ('address,undefined', 'undefined'):
+            binary = OUT/('vxd-graph-'+sanitizer.replace(',', '-'))
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-DW32_HOST_MODEL', '-DCIUKI_NDIS_HOST_MODEL', '-ffunction-sections', '-fdata-sections',
+                            '-fsanitize='+sanitizer, '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                            '-Isdk/win32/include', *SOURCES, 'tests/host/ndis/vxd_graph_test.c',
+                            '-Wl,--gc-sections', '-o', str(binary)], cwd=ROOT, check=True)
+            subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
     def build_run(self, sanitizer, name):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT/name

@@ -2,6 +2,7 @@
 #include "ntimage.h"
 #include "scan.h"
 #include "vxd.h"
+#include "vxd_provider.h"
 /* Round 33: weak, so host-model binaries built without le.c/vxd.c see a VxD
  * as an unparsable image instead of failing to link; the kernel links every
  * src/kernel/ndis C file (scripts/build_kernel.py). */
@@ -9,6 +10,8 @@
 #pragma weak vxd_convert
 #pragma weak vxd_release
 #pragma weak vxd_device_name
+#pragma weak vxd_routines
+#pragma weak ndis_vxd_provider_available_name
 #include <ciuki/sha256.h>
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -137,6 +140,8 @@ static int symbol(void *ctx,const struct pe_import *i) {
  * as an unresolved import does. */
 static int vxd_export_served(void *ctx,const char *module,const char *symbol) {
     const struct ntimage *d=ctx;
+    if(!strncmp(module,"CIUKIVXD",9)) return ndis_vxd_provider_available_name &&
+        ndis_vxd_provider_available_name(d->platform.vxd_provider,symbol);
     const struct ndis_export *e=ndis_export_find(d->platform.exports,d->platform.export_count,module,symbol,NDIS_NO_ORDINAL);
     return e && e->implemented && e->kind==NDIS_FUNCTION;
 }
@@ -191,6 +196,11 @@ int ntimage_load(struct ntimage *d,const void *file,uint32_t n,const char *name,
      * including currently unconsumed directories. Never accept a hole. */
     for(unsigned i=0;i<16;i++) if(i!=4 && d->pe.dirs[i].size &&
         !pe_span(&d->pe,d->pe.dirs[i].rva,d->pe.dirs[i].size)) goto failed;
+    if(d->platform.flag_workspace) {
+        struct ndis_flag_workspace *w=d->platform.flag_workspace;
+        w->vxd_graph=converted!=0;w->vxd_exit=0;
+        if(converted && vxd_routines) { uint32_t entry; (void)vxd_routines(converted,converted_bytes,&entry,&w->vxd_exit); }
+    }
     if(d->platform.user_host && !ndis_flags_prepare(&d->pe,d->platform.flag_workspace)) {
         const struct ndis_flag_workspace *w=d->platform.flag_workspace;
         d->scan_rva=w?w->error_rva:0;refuse(d,w&&w->error_reason?w->error_reason:"flag-patch-arguments");goto failed;
@@ -230,7 +240,7 @@ failed:
     d->pe.file=0; d->pe.file_size=0;
     if(converted) vxd_release(&vxd_memory,converted,converted_bytes);
     if(d->platform.flag_workspace) { d->platform.flag_workspace->prepared_image=0;ndis_flags_workspace_release(d->platform.flag_workspace); }
-    if(d->flags_prepared) { d->platform.flag_table->sealed=false;d->platform.flag_table->count=0;d->flags_prepared=false; }
+    if(d->flags_prepared) { ndis_flags_release(d->platform.flag_table);d->flags_prepared=false; }
     if(d->pe.image) { release(d,d->pe.image,d->pe.size); d->pe.image=0; }
     if(d->platform.record) d->platform.record(d->platform.memory.context,d->file,0,0,0,
                                               d->error.reason?d->error.reason:"load-refused");
@@ -239,7 +249,7 @@ failed:
 int ntimage_unload(struct ntimage *d) {
     if(d->entered || d->quarantined) return 0; /* no uncertain callback/DMA reuse */
     if(d->pe.image) { release(d,d->pe.image,d->pe.size); d->pe.image=0; }
-    if(d->flags_prepared) { d->platform.flag_table->sealed=false;d->platform.flag_table->count=0;d->flags_prepared=false; }
+    if(d->flags_prepared) { ndis_flags_release(d->platform.flag_table);d->flags_prepared=false; }
     d->loaded=false; d->scanned=false; return 1;
 }
 int ntimage_discard_init(struct ntimage *d) {
@@ -249,7 +259,7 @@ int ntimage_discard_init(struct ntimage *d) {
        !d->platform.discard_init(d->platform.memory.context,&d->pe)) return 0;
     struct ndis_flag_table *t=d->platform.flag_table;unsigned count=0;
     for(unsigned i=0;i<t->count;i++)
-        if(own_executable(d,t->base+t->site[i].rva)) t->site[count++]=t->site[i];
+        if(own_executable(d,t->base+ndis_flags_site(t,i)->rva)) *ndis_flags_site_mut(t,count++)=*ndis_flags_site(t,i);
     t->count=count;d->init_discarded=true;
     return ndis_flags_valid(d);
 }

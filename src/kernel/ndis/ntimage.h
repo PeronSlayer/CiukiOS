@@ -78,6 +78,7 @@ struct ntimage_platform {
     /* fx-ndis round 22: export drivers already loaded in this host (NULL:
      * none); every import of a module named here binds to its export. */
     const struct ndis_module_set *modules;
+    const struct ndis_vxd_provider *vxd_provider; /* actual leased VM/socket owner, or absent */
 };
 struct ntimage {
     struct pe_image pe;

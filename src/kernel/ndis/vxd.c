@@ -365,7 +365,16 @@ static void sort32(uint32_t *a, size_t n)
 }
 
 /* How a link is served. */
-enum how { HOW_MISSING, HOW_IMPORT, HOW_GETVER, HOW_RET, HOW_RET4, HOW_TRAP };
+enum how { HOW_MISSING, HOW_IMPORT, HOW_GETVER, HOW_RET, HOW_RET4, HOW_TRAP, HOW_REGISTERS };
+const char *vxd_register_host_export(uint16_t device,uint16_t service)
+{
+    if(device==1 && service==3) return "Get_Sys_VM_Handle";
+    if(device==1 && service==0x44) return "Get_PM_Int_Vector";
+    if(device==3 && service==0x0d) return "VPICD_Convert_IRQ_To_Int";
+    if(device==0x97c && service==0) return "PCCARD_Get_Version";
+    if(device==0x97c && service==1) return "PCCARD_Card_Services";
+    return 0;
+}
 #define STUBS 4u /* getver, ret, ret4, trap: slots in .vxddata in this order */
 struct link {
     uint32_t key;        /* device << 16 | service */
@@ -510,7 +519,11 @@ static int links_resolve(struct work *w, vxd_served served, void *ctx, struct vx
         const struct vxd_service *s = device == VXD_DEVICE_NDIS ? vxd_ndis_service(number) : 0;
         const char *host_name=device==VXD_DEVICE_NDIS?vxd_ndis_host_export(number):0;
         const char *reason = 0;
-        if (device != VXD_DEVICE_NDIS) reason = "vxd-device-not-provided";
+        if (device != VXD_DEVICE_NDIS) {
+            const char *name=vxd_register_host_export(device,number);
+            if(name && served && served(ctx,"CIUKIVXD",name)) k->how=HOW_REGISTERS;
+            else reason = "vxd-device-not-provided";
+        }
         else if (!s) reason = "vxd-ndis-unknown-service";
         else if (s->kind == VXD_REGISTER) k->how = HOW_GETVER;
         else if (s->kind == VXD_TRIVIAL) k->how = s->number == 0x4f ? HOW_RET4 : HOW_RET;
@@ -521,7 +534,7 @@ static int links_resolve(struct work *w, vxd_served served, void *ctx, struct vx
         } else reason = s->mac ? "vxd-ndis-mac-interface" : s->kind == VXD_SHARED ? "vxd-ndis-not-implemented" : "vxd-ndis-vxd-abi";
         if (k->referenced) c->referenced++;
         if (device == VXD_DEVICE_NDIS && number == 0x33 && k->referenced) c->ndis_mac = true;
-        if (!reason) { if (k->referenced) { if (k->how == HOW_IMPORT) c->imported++; else c->in_image++; } continue; }
+        if (!reason) { if (k->referenced) { if (k->how == HOW_IMPORT || k->how==HOW_REGISTERS) c->imported++; else c->in_image++; } continue; }
         if (k->referenced) missing(c, device, number, s ? s->name : 0, reason);
         else { k->how = HOW_TRAP; c->trapped++; }
     }
@@ -643,7 +656,10 @@ int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, 
     if (!relocs) { fail(why, "vxd-memory"); goto done; }
     uint32_t r = 0;
     for (uint32_t i = 0; i < w.fixes; i++) if (!w.fix_relative[(uint32_t)w.fix[i]]) relocs[r++] = (uint32_t)(w.fix[i] >> 32);
-    for (uint32_t i = 0; i < w.sites; i++) relocs[r++] = w.site_rva[i] + 2u;
+    for (uint32_t i = 0; i < w.sites; i++) {
+        long l=link_find(&w,key_of(w.site_word[i]));
+        if(w.link[l].how!=HOW_REGISTERS) relocs[r++] = w.site_rva[i] + 2u;
+    }
     uint32_t entry_reloc;
     /* The stub routines go into the image later; their relocations now. */
     relocs[r++] = stub + STUB_ENTRY + 16u;
@@ -711,6 +727,7 @@ int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, 
     for (uint32_t i = 0; i < w.sites; i++) {
         long l = link_find(&w, key_of(w.site_word[i]));
         const struct link *k = &w.link[l];
+        if(k->how==HOW_REGISTERS) continue; /* graph trap preserves the register ABI */
         uint32_t slot = k->how == HOW_IMPORT ? data + iat + 4u * k->import :
                         data + DATA_SLOTS + 4u * (k->how == HOW_GETVER ? 0u : k->how == HOW_RET ? 1u : k->how == HOW_RET4 ? 2u : 3u);
         uint8_t *b = out + w.site_rva[i];

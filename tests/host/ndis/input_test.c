@@ -196,9 +196,22 @@ static void refusal(void)
     probe_ok=input_ok=false;assert(ndis_flags_breakpoint(&host,&tf,&access));
     assert(tf.eip==0x8002 && !probes && !inputs && !writes);checks++;
 }
+static void control_preflight(void)
+{
+    for(unsigned offset=0;offset<2;offset++) {
+        const uint8_t code[]={0x6c};setup(code,1);patch();table.graph=true;
+        struct ndis_flag_site *s=&table.site[table.count++];
+        *s=(struct ndis_flag_site){.rva=0x20,.opcode=0xff,.control={0xff,0xd0},.control_bytes=2};
+        memory[0x8020]=0xcc;memory[0x8021]=0xd0;image.pe.sections[0].flags|=0x80000000u;
+        assert(ndis_flags_valid(&image));struct trap_frame tf=frame(),old;
+        tf.edi=0x8020+offset;expected_address=tf.edi;expected_width=1;old=tf;
+        memcpy(before,memory,sizeof(memory));assert(!ndis_flags_breakpoint(&host,&tf,&access));
+        assert(!inputs && !writes && !memcmp(&tf,&old,sizeof(tf)) && !memcmp(before,memory,sizeof(memory)));checks++;
+    }
+}
 int main(void)
 {
-    prepare();transfers();refusal();
+    prepare();transfers();refusal();control_preflight();
     printf("PASS %u pre-I/O INS cases: immutable sites, prefix permutations, widths, address sizes, REP/DF, zero count, atomic refusal and single-element restart\n",checks);
     return 0;
 }

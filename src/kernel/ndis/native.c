@@ -853,7 +853,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
                          uint32_t image_base,uint32_t runtime_base,
                          const struct ndis_native_module_source *modules,unsigned module_count)
 {
-    extern const uint8_t ndis_dispatch_start[],ndis_dispatch_end[];
+    extern const uint8_t ndis_dispatch_start[],ndis_dispatch_end[],ndis_dispatch_return[];
     uint32_t dispatch_bytes=(uint32_t)(ndis_dispatch_end-ndis_dispatch_start);
     const uint32_t stacks=NDIS_DISPATCH_STACKS;
     const uint32_t runtime_bytes=NDIS_RUNTIME_FIXED+stacks+PAGE_ALIGN_UP(sizeof(struct ndis_channel_shared))+NT_POOL_BYTES;
@@ -931,6 +931,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
     }
     n->unload_phase=0;
     n->host.dispatcher=runtime_base;n->host.stack_bytes=NDIS_DISPATCH_STACK_BYTES;
+    n->host.dispatcher_return=runtime_base+(uint32_t)(ndis_dispatch_return-ndis_dispatch_start);
     for(unsigned i=0;i<NDIS_HOST_DEPTH;i++)
         n->host.dispatch_stack[i]=runtime_base+NDIS_RUNTIME_FIXED+(i+1)*NDIS_DISPATCH_STACK_BYTES;
     n->shared_address=runtime_base+NDIS_RUNTIME_FIXED+stacks;

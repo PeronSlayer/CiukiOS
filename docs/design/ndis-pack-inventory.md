@@ -537,9 +537,11 @@ A separate full-MAC registration/binding engine and native mediation are
 implemented; [the full-MAC contract](ndis-fullmac-host.md) records the source
 ABIs, protocol media negotiation and actual remaining gaps. The original
 Windows 98 SE corpus still measures 275 LE files / 267 parsed / 41 NIC full
-MACs / 39 import-served. A new complete production-loader pass prepares
-**0 of those 39**: executable-object data is not yet classified by the
-flag scanner. The two remaining import sets need the PC Card/System VM
+MACs / 39 import-served. The production-loader pass now prepares
+**all 39 entry/control paths**, preserving every other byte apart from bound
+IAT entries. Callback dispatch and computed transfers prepare their actual
+destinations before execution; these later paths are exercised by authored
+host fixtures, not original driver execution. The two remaining import sets need the PC Card/System VM
 providers. No full-MAC original or IrDA adapter is marked qualified by
 these parser, importer or modeled lifecycle results. No hardware-ledger
 success row is added.
