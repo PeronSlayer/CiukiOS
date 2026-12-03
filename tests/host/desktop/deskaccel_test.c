@@ -4210,6 +4210,7 @@ static void cached_rows_refused(void)
 #ifndef ANIMHW2_PARENT
 static void trace_arm_wait(void)
 {
+    assert(!desk_trace_prepare());   /* desktop start (desktop.c) */
     assert(!desk_trace_arm(&d,1));
     for (unsigned ready=0;!desk_trace_ready(&d);ready++) {
         assert(ready<5000); desk_trace_idle(&d);

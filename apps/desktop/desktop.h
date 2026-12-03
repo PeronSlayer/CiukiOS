@@ -939,6 +939,13 @@ struct desktop {
     uint32_t completion_row; /* fair service of coalesced outside repaint */
     int completion_slicing; /* drain retained completion repaint within frame budgets */
     uint64_t completion_ns, completion_px; /* fx-animhw2 round 6: this episode's measured outside repaint */
+    /* fx-animhw2 round 7: the debt of ended holds (an abandoned box, the rest
+     * of a prepared commit, what a completing hold kept back). It stays in
+     * `damage` between frames, so every reader sees it as pending; this list
+     * says which part of the damage is rationed. completion_fresh is the
+     * repaint requested since the last frame: composed whole, never rationed. */
+    struct desk_damage completion_owed, completion_fresh;
+    int completion_paid; /* this frame's share of the debt is admitted */
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
     void (*system_paint)(struct desktop *, struct desk_box);

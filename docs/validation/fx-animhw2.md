@@ -744,3 +744,116 @@ The frozen-parent comparison of every new regression is in the report.
 against the round-1 parent; it had stopped compiling when round 4 added a
 regression using newer state. The regressions of rounds 4-6 are now guarded
 by `DESKOPEN_PARENT`, which that test defines for the parent build.
+
+## Round 7: the debt, the reset frame and the capture worker
+
+The fourth ship review (of `c97614e66`) reproduced six defects through
+production paths. Each is the same mistake seen from a different side: Round 6
+budgeted *all* repaint while a flag was set, instead of budgeting what
+completion owes.
+
+### Sources and what they decide
+
+- Microsoft, [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos):
+  without `SWP_NOCOPYBITS` "the valid contents of the client area are saved
+  and copied back into the client area after the window is sized or
+  repositioned". A moved window keeps its bits; only invalid parts are
+  repainted. Decision: a drag keeps its screen copy whenever the copy does not
+  read or overwrite rows completion still owes; the budget never takes the
+  copy away for being "over budget".
+- Microsoft, [The Update Region](https://learn.microsoft.com/en-us/windows/win32/gdi/the-update-region):
+  the system accumulates the invalid part of a window and has the whole
+  update region painted by one `WM_PAINT`; nothing in the model shows a
+  program's repaint in parts across refreshes. Decision: repaint requested by
+  a program or by the user is composed whole in its frame; only the
+  compositor's own debt (the box of a hold it gave up, what a completing hold
+  kept back) is rationed.
+- POSIX, [pthread_cond_wait](https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_cond_wait.html):
+  the wait releases the mutex and blocks atomically; spurious wake-ups are
+  allowed, so the predicate is tested in a loop. Decision: the capture worker
+  parks on a condition with a `run`/`release` predicate; a parked worker costs
+  no wake-up, so "capture off costs nothing" still holds.
+- Repository: `src/kernel/proc/thread.c` (the thread stack is an `ua_mmap`
+  plus `ua_mprotect` of `stack_bytes`) and `src/kernel/proc/uaddr.c`
+  `commit_admit` (commitment beyond RAM waits for the pager,
+  `pager_commit_wait`). Creating a thread therefore can wait for the pager,
+  as allocating the arenas could (Round 6), and so can returning 32 MiB.
+  Decision: thread creation at desktop start, allocation and release on the
+  worker.
+- Repository: `apps/desktop/compositor.c` `display_repaint` (watchdog, output
+  re-created, hard engine error) sets `frame_valid=0` and damages the whole
+  screen; `redraw_frame` then composes and presents everything. Decision: a
+  frame that is not valid pays every debt and gives up a completing hold
+  whole, as before Round 6.
+- No hardware programming changed; the upstream driver sources of earlier
+  rounds were not touched.
+
+### Decisions
+
+1. **The debt is a list.** `completion_owed` holds what ended holds still owe.
+   It stays in the damage list between frames (every reader of the damage
+   list still sees it pending: copy planning, screen captures, settle
+   checks) and names the part of the damage that is rationed.
+   `completion_fresh` notes what was added to the damage list while a debt is
+   open: requested repaint, composed whole, and no longer owed where it
+   overlaps the debt.
+2. **Three consumers.** `hold_finish_slice` (the held scene),
+   `completion_limit_damage` (the frame shared with a completing hold, as in
+   Round 6) and `completion_pay` (the debt after the hold, or beside another
+   motion and its hold). `hold_frame` runs the hold's work and then
+   `completion_pay`, so a box given up in that very frame, on any path, is
+   budgeted (in Round 6 the magnifier and copy-at-end branches and the new
+   motion's hold composed it whole).
+3. **The debt's share.** What the refresh has left beside the requested
+   repaint, and never less than a quarter of the frame's completion time; a
+   quarter beside a running motion. The quarter fits the reserve the budget
+   keeps free (4 ms and 3/16 of the period) whenever the requested repaint
+   itself fits the refresh, and it bounds how long a region can stay stale
+   when a program repaints more than a refresh every frame (its frames are
+   late by their own work, as without completion).
+4. **The mode ends with its completion.** `completion_slicing` goes off when
+   the hold is done and the debt is empty, whatever keeps repainting.
+5. **Reset.** On a frame that is not valid the completion dispatch is skipped
+   (the hold is given up and its whole box repainted with the frame) and the
+   debt is cleared (`completion_settle`); `completion_abandon` creates no debt
+   then.
+6. **Divided rows on a full list.** A debt of 32 boxes cannot keep the rest of
+   a divided row apart (the list would merge it back and lose the unit every
+   frame); the unit is then the whole first row. This is the only case in
+   which a guaranteed unit can exceed 250 pixels (at most one row).
+7. **Capture worker.** One worker, created by `desk_trace_prepare` at desktop
+   start (`desktop.c`), parked on a condition. Arming and rotating signal it;
+   without it arming answers `EAGAIN` (before: the capture was armed and
+   silently dropped). It allocates, first-touches and frees the arenas;
+   rotations reuse them. Cost: one sleeping thread per session desktop.
+8. **Snapshots across refreshes.** A desktop-owned image (RAM frame, cache
+   shadow, a motion's window image, a built-in window) is copied by the input
+   thread within the existing allowance (0.5 ms a refresh) and continued in
+   the next refreshes; its address is looked up again by slot at every step.
+   An image whose owner frees it while the copy is pending is taken over
+   (`desk_trace_adopt`, the motion image in `desk_sprite_drop`) and read by
+   the worker; one that disappears otherwise makes the capture incomplete
+   (`incomplete=4`), as before. END waits for pending snapshots. The
+   `PIXEL_SAMPLE` record of a snapshot now carries its true sampling interval
+   (queued to last row copied); the AWL1 format is unchanged.
+9. **Loop wake.** While a capture waits for its worker or copies a snapshot
+   the desktop loop asks for its next turn (`desk_trace_wake`: 2 ms; 20 ms
+   while the worker writes or frees). Nothing is asked without a capture.
+
+### Regressions
+
+All through production code; numbers from the virtual cost model of
+`deskopen_test.c` (100 ns a pixel unless stated).
+
+| Finding | Regression | On `c97614e66` | Now |
+|---|---|---|---|
+| P1-1 | `round7-newhold`: minimise of a window beside an 816x637 open zoom | frame of 56,075 us | 24 frames, longest 10,164 us |
+| P1-2 | `round7-drag`: open with late damage, the window dragged for 120 refreshes | budgeted 120/120, torn 120/120 | budgeted 15, none after refresh 15, tail 6,732 us |
+| P1-2 | `round7-repaint`: 640x480 window repainting every frame beside a debt, 300 refreshes | torn 300/300, mode never off | torn 0, mode off after 33 refreshes |
+| P2-1 | `round7-reset`: display watchdog reset during completion of a 1264x900 box | 873,424 pixels not repainted in the reset frame | whole screen exact in the reset frame (as on `242485fa5`) |
+| P2-2, P3 | `animation_trace_io_test.c`: threads created and buffers freed, by thread | 1 thread created on the input thread at arming, 3 buffers freed on it | 1 thread at desktop start, none after; 2 rotations reuse the buffers; all frees on the worker |
+| P2-3 | `animation_trace_pixels_test.c`: arming with a 1024x768 frame at 300 MB/s | `overflow=4` in the arming turn (32 of 768 rows) | copied over 23 refreshes, input turn at most 502 us, capture complete (768 + 512 rows) |
+| P3 | `round6-outside` on `242485fa5` | stopped at the frame-due check (30 fps cap) | fails at its own progress check (`idle<2`) |
+
+`build/codex/animhw2-r7-negative.py` (not tracked) runs every case against
+the frozen sources and this tree.

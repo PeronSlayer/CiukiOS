@@ -355,6 +355,8 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
+    /* fx-animhw2 round 7: an armed capture waiting for its worker or copying a snapshot across refreshes */
+    if (d->workload_trace) loop_deadline(now,desk_trace_wake(d,now),&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
     /* fx-idlework2: the saver (idle deadlines, its frames, a due policy
@@ -5735,6 +5737,10 @@ static void shell_setup(struct desktop *d, int gate)
     } else if (!gate) { desktop_watchdog_arm(d); desktop_watchdog_start(d); }   /* sec-user-03: LOGON authenticated this session */
     /* fx-8: ordinary desktops spawn on the launcher worker. */
     if (!gate) { int error=launcher_start(d); if (error) desk_shell_notify_error(d,_("Program launcher unavailable"),error); }
+    /* fx-animhw2 round 7: the animation capture's worker exists before any
+     * capture is armed (SSH `desktop trace=N`): it sleeps on its condition
+     * and costs no wake-up. Without it arming answers EAGAIN. */
+    if (!gate) (void)desk_trace_prepare();
 }
 extern void desk_recovery_init(struct desktop *, int, int) __attribute__((weak));
 extern void desk_recovery_start(struct desktop *) __attribute__((weak));

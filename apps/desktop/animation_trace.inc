@@ -3,6 +3,14 @@
  * to an already allocated buffer. A sealed buffer is handed to one writer
  * after motion and its hold end; the frame thread never performs file I/O.
  * Overflow is explicit; a partial trace is never replayable.
+ *
+ * What the input thread never does for a capture (fx-animhw2 round 7):
+ * create a thread (the one worker is created at desktop start,
+ * desk_trace_prepare, and parks on a condition), allocate, first-touch or
+ * free the capture buffers (the worker does all three), read a client's
+ * surface (the worker does), or copy a desktop-owned image for longer than
+ * the snapshot allowance of a refresh (trace_snapshot_step: the copy goes
+ * on in the next refreshes).
  */
 #include "animation_trace.h"
 #include <unistd.h>
@@ -31,6 +39,15 @@ struct trace_pixel_job {
     uint32_t width, height, stride;
     int slot;
     size_t mapping_bytes, offset, bytes, snapshot_offset, snapshot_bytes;
+    /* A desktop-owned image (the RAM frame, a cache shadow, a motion's
+     * window image, a built-in window): copied by the input thread, a
+     * snapshot allowance a refresh, from `source` found again at every
+     * step (trace_source). The worker takes the job once it is ready. */
+    const uint32_t *source;
+    uint32_t source_stride, next_row, rows;
+    unsigned pending, ready;
+    uint64_t copied_ns;
+    void *owned;   /* an image its owner gave up while pending (desk_trace_adopt): read and freed by the worker */
     unsigned complete;
     int fd;
     void *(*map)(int, int);
@@ -38,11 +55,12 @@ struct trace_pixel_job {
     int (*close_fd)(int);
     uint64_t queued_ns, begin_ns, end_ns;
 };
-static void *trace_write(void *);
 struct desk_workload_trace {
     uint8_t *data, *pixel_data, *snapshots;
     size_t pixel_used;
     unsigned jobs, worker, pixel_error, ready, initialized, touched;
+    unsigned snapshot_pending;   /* jobs whose copy is not finished (input thread only) */
+    unsigned releasing, released; /* the worker frees the buffers (desk_trace_dispose) */
     unsigned mappings;
     struct trace_mapping mapping[TRACE_PIXEL_JOBS];
     struct trace_pixel_job job[TRACE_PIXEL_JOBS];
@@ -62,6 +80,36 @@ struct desk_workload_trace {
  * static: arming never commits a heap arena on the input thread. */
 static struct desk_workload_trace trace_control;
 static struct desktop *trace_control_owner;
+/* The worker exists from desktop start and sleeps on its condition until a
+ * capture is armed: arming and rotating only signal it. Creating it then
+ * reserved a thread stack on the input thread, which can wait for the
+ * pager (src/kernel/proc/uaddr.c). */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    unsigned started, run, release;
+} trace_worker={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
+static int trace_priority_error;
+static void *trace_worker_main(void *);
+int desk_trace_prepare(void)
+{
+    if (trace_worker.started) return 0;
+    pthread_attr_t attr;
+    int error=pthread_attr_init(&attr);
+    if (error) return -error;
+    error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    if (!error) { pthread_t worker; error=pthread_create(&worker,&attr,trace_worker_main,NULL); }
+    pthread_attr_destroy(&attr);
+    if (!error) trace_worker.started=1;
+    return -error;
+}
+static void trace_worker_signal(int release)
+{
+    pthread_mutex_lock(&trace_worker.lock);
+    if (release) trace_worker.release=1; else trace_worker.run=1;
+    pthread_cond_signal(&trace_worker.changed);
+    pthread_mutex_unlock(&trace_worker.lock);
+}
 static int trace_live(const struct desk_workload_trace *t)
 { return t && t->initialized; }
 int desk_trace_ready(const struct desktop *d)
@@ -122,6 +170,77 @@ void desk_trace_bytes(struct desktop *d, unsigned type, const void *data, size_t
     uint64_t end=trace_clock(d);
     if (end>=start) d->workload_trace->overhead_ns+=end-start;
 }
+/* A desktop-owned image, found again by its slot: the address a pending
+ * snapshot reads is the one its owner holds now, with the same size, or
+ * the image is gone (the frame of another mode, a cache entry given back,
+ * a motion's image dropped, a built-in window closed). */
+static const uint32_t *trace_source(const struct desktop *d, const struct trace_pixel_job *j)
+{
+    const uint32_t *p=NULL; uint32_t w=0, h=0;
+    if (j->slot==-1) { p=d->pixels; w=d->width; h=d->height; }
+    else if (j->slot==-2) { p=d->animation.sprite.img; w=(uint32_t)d->animation.sprite.img_w; h=(uint32_t)d->animation.sprite.img_h; }
+    else if (j->slot<=-16 && j->slot>-16-(int)DESK_VRAM_ENTRIES) {
+        const struct desk_vram_entry *v=&d->vram[-16-j->slot];
+        if (v->valid) { p=v->shadow; w=v->width; h=v->height; }
+    } else if (j->slot>=0 && j->slot<DESK_CLIENTS) {
+        const struct desk_client *c=&d->clients[j->slot];
+        p=c->pixels; w=c->info.width; h=c->info.height;
+    }
+    return p && p==j->source && w==j->width && h==j->height ? p : NULL;
+}
+/* Pending snapshots, oldest first: rows are copied until this refresh's
+ * snapshot allowance (half a slice) is spent; the next refresh goes on.
+ * At least one row a refresh, so every snapshot ends. A whole RAM frame
+ * within one allowance needed 6 GB/s; the trial machine copies a few
+ * hundred MB/s, so every capture there ended incomplete. The sample's
+ * interval (queued to copied) says which refreshes the rows are from. */
+static void trace_snapshot_step(struct desktop *d)
+{
+    struct desk_workload_trace *t=d->workload_trace;
+    if (!t->snapshot_pending || t->sealed) return;
+    uint64_t start=trace_clock(d);
+    if (start-t->snapshot_window_ns>=DESK_FRAME_NS) { t->snapshot_window_ns=start; t->snapshot_spent_ns=0; }
+    uint64_t allowance=TRACE_SLICE_NS/2u;
+    if (t->snapshot_spent_ns>=allowance) return;
+    uint64_t until=start+(allowance-t->snapshot_spent_ns), now=start;
+    for (unsigned i=0;i<t->jobs && now<until;i++) {
+        struct trace_pixel_job *j=&t->job[i];
+        if (!j->pending) continue;
+        const uint32_t *source=trace_source(d,j);
+        if (!source) {
+            /* Its owner is gone: no rows, and the capture says so. */
+            j->rows=0; t->overflow=4;
+        } else {
+            uint32_t *copy=(uint32_t *)(t->snapshots+j->snapshot_offset);
+            do {
+                memcpy(copy+(size_t)j->next_row*j->width,(const uint8_t *)source+(size_t)j->next_row*j->source_stride,(size_t)j->width*4u);
+                j->next_row++; now=trace_clock(d);
+            } while (j->next_row<j->height && now<until);
+            if (j->next_row<j->height) break;
+        }
+        j->pending=0; j->copied_ns=now; t->snapshot_pending--;
+        __atomic_store_n(&j->ready,1,__ATOMIC_RELEASE);
+    }
+    uint64_t spent=now>=start ? now-start : 0;
+    t->snapshot_spent_ns+=spent; t->overhead_ns+=spent;
+}
+/* The owner of a malloc'd image is about to free it. A snapshot still
+ * being copied from it takes the image instead: nobody writes it any
+ * more, so the worker reads it whole and frees it. No copy, no wait. */
+int desk_trace_adopt(struct desktop *d, void *pixels)
+{
+    struct desk_workload_trace *t=d->workload_trace;
+    if (!trace_live(t) || t->sealed || !t->snapshot_pending) return 0;
+    for (unsigned i=0;i<t->jobs;i++) {
+        struct trace_pixel_job *j=&t->job[i];
+        if (!j->pending || j->source!=pixels) continue;
+        j->owned=pixels; j->pixels=pixels; j->stride=j->source_stride;
+        j->pending=0; j->copied_ns=trace_clock(d); t->snapshot_pending--;
+        __atomic_store_n(&j->ready,1,__ATOMIC_RELEASE);
+        return 1;
+    }
+    return 0;
+}
 /* Native samples retain the existing mapping until the last worker read;
  * descriptor-free clients use exactly the same path. Heap-only compositor
  * images use a bounded raw snapshot. All counting/encoding runs on the
@@ -154,27 +273,37 @@ static void trace_pixels_queue(struct desktop *d, int slot, const uint32_t *pixe
         }
         if (at>TRACE_SNAPSHOT_CAP || bytes>TRACE_SNAPSHOT_CAP-at) { t->overflow=3; return; }
         job.snapshot_offset=at; job.snapshot_bytes=bytes;
-        if (start-t->snapshot_window_ns>=DESK_FRAME_NS) {
-            t->snapshot_window_ns=start; t->snapshot_spent_ns=0;
-        }
-        uint64_t allowance=TRACE_SLICE_NS/2u;
-        uint64_t left=allowance>t->snapshot_spent_ns ? allowance-t->snapshot_spent_ns : 0;
-        uint64_t until=start+left;
         uint32_t *copy=(uint32_t *)(t->snapshots+at);
-        for (uint32_t y=0;y<height;y++) {
-            if (!left || trace_clock(d)>=until) { t->overflow=4; break; }
-            memcpy(copy+(size_t)y*width,(const uint8_t *)pixels+(size_t)y*stride,(size_t)width*4u);
+        job.source=pixels; job.source_stride=stride;
+        if (trace_source(d,&job)) job.pending=1;   /* copied across refreshes (trace_snapshot_step) */
+        else {
+            /* An image nothing names after this call cannot be found again:
+             * it is copied now, within what is left of this refresh's
+             * allowance, or the capture is incomplete. */
+            if (start-t->snapshot_window_ns>=DESK_FRAME_NS) {
+                t->snapshot_window_ns=start; t->snapshot_spent_ns=0;
+            }
+            uint64_t allowance=TRACE_SLICE_NS/2u;
+            uint64_t left=allowance>t->snapshot_spent_ns ? allowance-t->snapshot_spent_ns : 0;
+            uint64_t until=start+left;
+            for (uint32_t y=0;y<height;y++) {
+                if (!left || trace_clock(d)>=until) { t->overflow=4; break; }
+                memcpy(copy+(size_t)y*width,(const uint8_t *)pixels+(size_t)y*stride,(size_t)width*4u);
+            }
+            uint64_t end=trace_clock(d), spent=end>=start ? end-start : 0;
+            t->snapshot_spent_ns+=spent; t->overhead_ns+=spent;
+            if (t->overflow) return;
+            job.copied_ns=end;
         }
-        uint64_t end=trace_clock(d), spent=end>=start ? end-start : 0;
-        t->snapshot_spent_ns+=spent; t->overhead_ns+=spent;
-        if (t->overflow) return;
         job.pixels=copy; job.stride=width*4u;
     }
     uint8_t *ref=trace_record(d,TRACE_PIXEL_REF,8);
     if (!ref) { if (job.close_fd) job.close_fd(fd); return; }
     if (borrowed) __atomic_add_fetch(&borrowed->refs,1,__ATOMIC_RELAXED);
+    job.rows=height; job.ready=!job.pending;
     unsigned index=t->jobs; trace_u64(ref,index); t->job[index]=job;
     __atomic_store_n(&t->jobs,index+1u,__ATOMIC_RELEASE);
+    if (job.pending) { t->snapshot_pending++; trace_snapshot_step(d); }
 }
 static void trace_pixels(struct desktop *d, int slot, const uint32_t *pixels,
     uint32_t width, uint32_t height, uint32_t stride)
@@ -228,9 +357,12 @@ static void trace_encode(struct desk_workload_trace *t, struct trace_pixel_job *
         sample=t->pixel_data+t->pixel_used; t->pixel_used+=64u;
         trace_u32(sample,DT_PIXEL_SAMPLE); trace_u32(sample+4,48); trace_u64(sample+8,j->queued_ns);
         trace_u64(sample+16,(uint64_t)(int64_t)j->slot); trace_u64(sample+24,j->queued_ns);
-        trace_u64(sample+32,j->begin_ns); trace_u64(sample+48,j->width); trace_u64(sample+56,j->height);
+        /* A snapshot was sampled by the input thread, from its queueing to
+         * its last row; a mapping is sampled here, while it is encoded. */
+        trace_u64(sample+32,j->snapshot_bytes ? j->queued_ns : j->begin_ns);
+        trace_u64(sample+48,j->width); trace_u64(sample+56,j->height);
     }
-    for (uint32_t y=0;y<j->height && !t->pixel_error;y++) {
+    for (uint32_t y=0;y<j->rows && !t->pixel_error;y++) {
         if (__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) break;
         uint64_t now=trace_worker_clock();
         if (now>=deadline) {
@@ -252,9 +384,10 @@ static void trace_encode(struct desk_workload_trace *t, struct trace_pixel_job *
         }
     }
     j->bytes=t->pixel_used-j->offset; j->end_ns=trace_worker_clock();
-    if (sample) trace_u64(sample+40,j->end_ns);
+    if (sample) trace_u64(sample+40,j->snapshot_bytes ? j->copied_ns : j->end_ns);
     if (j->unmap && j->pixels) { j->unmap((void *)j->pixels,j->mapping_bytes); j->unmap=NULL; }
     if (j->borrowed) trace_mapping_put(j->borrowed);
+    free(j->owned); j->owned=NULL;
     __atomic_store_n(&j->complete,1,__ATOMIC_RELEASE);
 }
 
@@ -287,7 +420,8 @@ void desk_trace_windows(struct desktop *d, int pixels)
 static void trace_activate(struct desktop *d)
 {
     struct desk_workload_trace *t=d->workload_trace;
-    if (t->initialized || !__atomic_load_n(&t->ready,__ATOMIC_ACQUIRE)) return;
+    /* A cancelled capture's buffers are the worker's to free: never touched here again. */
+    if (t->initialized || t->cancelled || !__atomic_load_n(&t->ready,__ATOMIC_ACQUIRE)) return;
     t->initialized=1;
     t->snapshot_window_ns=trace_clock(d); t->snapshot_spent_ns=0;
     t->used=16;
@@ -299,18 +433,13 @@ static void trace_activate(struct desktop *d)
     desk_trace_windows(d,1);
     if (missed) t->overflow=missed;
 }
+/* Arming and every rotation: the parked worker is signalled, never created. */
 static void trace_start(struct desktop *d)
 {
     struct desk_workload_trace *t=d->workload_trace;
+    if (!trace_worker.started) { t->worker=0; t->error=EAGAIN; t->overflow=1; t->done=1; return; }
     t->worker=1;
-    pthread_attr_t attr;
-    int error=pthread_attr_init(&attr);
-    if (!error) {
-        error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
-        if (!error) { pthread_t worker; error=pthread_create(&worker,&attr,trace_write,t); }
-        pthread_attr_destroy(&attr);
-    }
-    if (error) { t->worker=0; t->error=error; t->overflow=1; t->done=1; }
+    trace_worker_signal(0);
 }
 int desk_trace_arm(struct desktop *d, unsigned n)
 {
@@ -331,6 +460,7 @@ int desk_trace_arm(struct desktop *d, unsigned n)
     const char *path=d->sh.profile.documents;
     if (!path[0] || path[0]!='/') return -ENOENT;
     if (trace_control_owner) return -EBUSY;
+    if (!trace_worker.started) return -EAGAIN;   /* no worker from desktop start: none is made here */
     if (strlen(path)>=sizeof(trace_control.directory)) return -ENAMETOOLONG;
     struct desk_workload_trace *t=&trace_control;
     memset(t,0,sizeof(*t));
@@ -339,6 +469,17 @@ int desk_trace_arm(struct desktop *d, unsigned n)
     trace_start(d); return 0;
 }
 
+/* The loop's next turn for a capture that waits on its worker or still
+ * copies a snapshot (both are served by desk_trace_idle); UINT64_MAX when
+ * nothing is due, and always without a capture. */
+uint64_t desk_trace_wake(const struct desktop *d, uint64_t now)
+{
+    const struct desk_workload_trace *t=d->workload_trace;
+    if (!t) return UINT64_MAX;
+    if (t->writing || t->releasing) return now+20000000ull;
+    if (!t->initialized || t->snapshot_pending) return now+2000000ull;
+    return UINT64_MAX;
+}
 unsigned desk_trace_remaining(const struct desktop *d)
 { return d->workload_trace ? d->workload_trace->remaining : 0; }
 void desk_trace_dispose(struct desktop *d)
@@ -351,7 +492,16 @@ void desk_trace_dispose(struct desktop *d)
         __atomic_store_n(&t->sealed,1,__ATOMIC_RELEASE);
         return; /* Never join or free a blocked writer's buffer. */
     }
-    free(t->data); free(t->pixel_data); free(t->snapshots); d->workload_trace=NULL; trace_control_owner=NULL;
+    /* The buffers (32 MiB) go back on the worker: unmapping them here
+     * held the input thread, with or without a motion running. A capture
+     * that ended without a rotation to come has freed them already. */
+    if (t->releasing) {
+        if (!__atomic_load_n(&t->released,__ATOMIC_ACQUIRE)) return;   /* desk_trace_idle asks again */
+    } else if (t->data || t->pixel_data || t->snapshots) {
+        t->releasing=1; trace_worker_signal(1);
+        return;
+    }
+    d->workload_trace=NULL; trace_control_owner=NULL;
 }
 void desk_trace_begin(struct desktop *d, int kind, int client, struct desk_box from, struct desk_box to)
 {
@@ -422,23 +572,29 @@ static int trace_write_bytes(struct desk_workload_trace *t, int fd, const uint8_
     }
     return bytes ? ECANCELED : 0;
 }
-static void *trace_write(void *arg)
+static void trace_buffers_free(struct desk_workload_trace *t)
 {
-    struct desk_workload_trace *t=arg;
-    desk_worker_role("animation-capture");
-#ifdef __i386__
-    /* Use the existing native Win98 priority steps, never nice() (which
-     * would lower the entire desktop process). Fail incomplete if the
-     * background policy cannot be established. */
-    t->priority_error=pthread_setschedprio(pthread_self(),CIUKI_THREAD_PRIORITY_LOWEST);
+    free(t->data); free(t->pixel_data); free(t->snapshots);
+    t->data=t->pixel_data=t->snapshots=NULL; t->touched=0;
+}
+/* The worker's last access to a capture. Buffers a rotation will use
+ * again stay; all others are freed here, off the input thread. */
+static void trace_finish(struct desk_workload_trace *t, int error)
+{
+    t->error=error;
+    if (error || !t->write_remaining) trace_buffers_free(t);
+    __atomic_store_n(&t->done,1,__ATOMIC_RELEASE);
+}
+static void trace_write(struct desk_workload_trace *t)
+{
+    /* The background policy was set once, when the worker started. A
+     * capture is incomplete if it could not be established. */
+    t->priority_error=trace_priority_error;
     if (t->priority_error) t->pixel_error=1;
-#endif
     if (!t->data) t->data=malloc(DESK_TRACE_CAP);
     if (!t->pixel_data) t->pixel_data=malloc(DESK_TRACE_CAP);
     if (!t->snapshots) t->snapshots=malloc(TRACE_SNAPSHOT_CAP);
-    if (!t->data || !t->pixel_data || !t->snapshots) {
-        t->error=ENOMEM; __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); return NULL;
-    }
+    if (!t->data || !t->pixel_data || !t->snapshots) { trace_finish(t,ENOMEM); return; }
     /* The first touch of every page (a demand-zero fault, through the
      * pager when memory is short) is paid here as well, never by the
      * input thread's first records and snapshots. */
@@ -452,19 +608,24 @@ static void *trace_write(void *arg)
     __atomic_store_n(&t->ready,1,__ATOMIC_RELEASE);
     unsigned processed=0;
     for (;;) {
+        /* In stream order; a snapshot the input thread is still copying
+         * is waited for (a capture is sealed only with none pending). */
         unsigned count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
-        while (processed<count) trace_encode(t,&t->job[processed++]);
+        while (processed<count && __atomic_load_n(&t->job[processed].ready,__ATOMIC_ACQUIRE))
+            trace_encode(t,&t->job[processed++]);
         if (__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) {
-            /* Release all pins, including jobs queued just before cancel. */
+            /* Release all pins, including jobs queued just before cancel.
+             * An unfinished snapshot holds none and is left alone. */
             count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
-            while (processed<count) trace_encode(t,&t->job[processed++]);
-            t->error=ECANCELED; __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); return NULL;
+            for (;processed<count;processed++)
+                if (__atomic_load_n(&t->job[processed].ready,__ATOMIC_ACQUIRE)) trace_encode(t,&t->job[processed]);
+            trace_finish(t,ECANCELED); return;
         }
         if (__atomic_load_n(&t->sealed,__ATOMIC_ACQUIRE)) {
             /* Acquire sealed before the last job-count read. */
             count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
             if (processed==count) break;
-            continue;
+            if (__atomic_load_n(&t->job[processed].ready,__ATOMIC_ACQUIRE)) continue;
         }
         struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
     }
@@ -507,8 +668,27 @@ static void *trace_write(void *arg)
     }
     fprintf(stderr,"[desktop] animation-trace file=%s bytes=%u incomplete=%u error=%d remaining=%u overhead_us=%llu priority_error=%d\n",
         path,(unsigned)bytes,t->incomplete,error,t->write_remaining,(unsigned long long)(t->overhead_ns/1000u),t->priority_error);
-    t->error=error;
-    __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); /* last access to t */
+    trace_finish(t,error); /* last access to t */
+}
+static void *trace_worker_main(void *unused)
+{
+    (void)unused;
+    desk_worker_role("animation-capture");
+#ifdef __i386__
+    /* Use the existing native Win98 priority steps, never nice() (which
+     * would lower the entire desktop process). */
+    trace_priority_error=pthread_setschedprio(pthread_self(),CIUKI_THREAD_PRIORITY_LOWEST);
+#endif
+    struct desk_workload_trace *t=&trace_control;
+    for (;;) {
+        pthread_mutex_lock(&trace_worker.lock);
+        while (!trace_worker.run && !trace_worker.release) pthread_cond_wait(&trace_worker.changed,&trace_worker.lock);
+        unsigned run=trace_worker.run, release=trace_worker.release;
+        trace_worker.run=trace_worker.release=0;
+        pthread_mutex_unlock(&trace_worker.lock);
+        if (run) trace_write(t);
+        if (release) { trace_buffers_free(t); __atomic_store_n(&t->released,1,__ATOMIC_RELEASE); }
+    }
     return NULL;
 }
 
@@ -516,6 +696,7 @@ void desk_trace_idle(struct desktop *d)
 {
     struct desk_workload_trace *t=d->workload_trace;
     if (!t) return;
+    if (t->releasing) { desk_trace_dispose(d); return; }
     if (__atomic_load_n(&t->done,__ATOMIC_ACQUIRE) && t->error) { desk_trace_dispose(d); return; }
     if (t->writing) {
         if (!__atomic_load_n(&t->done,__ATOMIC_ACQUIRE)) return;
@@ -524,13 +705,15 @@ void desk_trace_idle(struct desktop *d)
         t->sequence++;
         t->writing=t->done=t->cancelled=t->worker=t->ready=t->initialized=t->sealed=0;
         t->jobs=t->mappings=t->pixel_error=t->incomplete=t->overflow=t->motions=0;
-        t->pixel_used=0; t->overhead_ns=0;
+        t->pixel_used=0; t->overhead_ns=0; t->snapshot_pending=0;
         trace_start(d);
     }
     if (__atomic_load_n(&t->done,__ATOMIC_ACQUIRE) && t->error) { desk_trace_dispose(d); return; }
     trace_activate(d);
     if (!t->initialized) return;
-    if (!t->motions || d->animation.active || d->animation.hold.active) return;
+    trace_snapshot_step(d);
+    /* A snapshot still being copied belongs to the capture: END waits. */
+    if (!t->motions || d->animation.active || d->animation.hold.active || t->snapshot_pending) return;
     /* END is always present, even when the payload filled the buffer. */
     unsigned incomplete=t->overflow; t->overflow=0;
     DESK_TRACE(d,DT_END,incomplete,t->motions,t->overhead_ns);

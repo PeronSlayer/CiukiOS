@@ -21,8 +21,10 @@ enum desk_trace_event {
 };
 /* A null pointer is the entire disabled fast path: no clocks, allocations,
  * formatting, file checks or worker wakeups. Arguments must be cheap. */
+int desk_trace_prepare(void);   /* desktop start: the capture worker, parked until a capture is armed */
 int desk_trace_arm(struct desktop *, unsigned animations);
 int desk_trace_ready(const struct desktop *);
+uint64_t desk_trace_wake(const struct desktop *, uint64_t now);
 int desk_trace_unmap(struct desktop *, void *, size_t);
 unsigned desk_trace_remaining(const struct desktop *);
 void desk_trace_dispose(struct desktop *);
@@ -37,6 +39,8 @@ void desk_trace_frame(struct desktop *, int end, uint64_t measured_ns);
 void desk_trace_paint(struct desktop *, int);
 void desk_trace_surface(struct desktop *, int);
 void desk_trace_image(struct desktop *, int, const uint32_t *, uint32_t, uint32_t, uint32_t);
+/* The owner frees a traced image (malloc): 1 when the capture took it over and frees it itself. */
+int desk_trace_adopt(struct desktop *, void *);
 #define DESK_TRACE(d, event, ...) do { if ((d)->workload_trace) { \
     int trace_errno_ = errno; \
     const uint64_t trace_words_[] = {__VA_ARGS__}; \

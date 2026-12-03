@@ -13,8 +13,24 @@ static pthread_t input;
 static uint32_t *source;
 static unsigned input_rows, worker_rows, yields, unmapped, allow_read;
 static uint64_t worker_ticks;
+/* Round 7: the RAM frame of a 1024x768 desktop on a machine that copies
+ * 300 MB/s (the trial machine's class), and a motion's window image. */
+#define SLOW_W 1024u
+#define SLOW_H 768u
+static uint32_t *slow_frame, *slow_image;
+static uint64_t slow_ns;
+static unsigned slow_rows, image_input_rows, image_worker_rows;
+static uint64_t slow_clock(void) { return slow_ns+=2000; }
 static void *copy_pixels(void *out, const void *in, size_t n)
 {
+    if (slow_frame && (uintptr_t)in>=(uintptr_t)slow_frame && (uintptr_t)in<(uintptr_t)(slow_frame+SLOW_W*SLOW_H)) {
+        assert(pthread_equal(pthread_self(),input));   /* the RAM frame is the input thread's */
+        slow_rows++; slow_ns+=n*10u/3u;
+    }
+    if (slow_image && (uintptr_t)in>=(uintptr_t)slow_image && (uintptr_t)in<(uintptr_t)(slow_image+512u*512u)) {
+        if (pthread_equal(pthread_self(),input)) { image_input_rows++; slow_ns+=n*10u/3u; }
+        else __atomic_add_fetch(&image_worker_rows,1,__ATOMIC_RELAXED);
+    }
     if ((uintptr_t)in>=(uintptr_t)source && (uintptr_t)in<(uintptr_t)(source+2048u*2048u)) {
         if (pthread_equal(pthread_self(),input)) input_rows++;
         else {
@@ -82,6 +98,7 @@ int main(int argc, char **argv)
     source=calloc(2048u*2048u,4); assert(source);
     static struct desktop d; d.width=8; d.height=4; d.lfb_bytes_per_pixel=4;
     snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",argv[1]);
+    assert(!desk_trace_prepare());
     assert(!desk_trace_arm(&d,1));
     d.ops.map=pin; d.ops.unmap=unpin; d.ops.close=release;
     d.clients[0].pixels=source; d.clients[0].surface=adopt_surface(&d,&d.clients[0],7);
@@ -100,15 +117,58 @@ int main(int argc, char **argv)
     }
     assert(worker_rows==2048 && yields>1 && unmapped==1);
     unsigned native_yields=yields;
-    /* Heap sources cannot outlive their owner. Their raw snapshot has a
-     * shared input-side deadline, and an expired copy is never replayable. */
+    /* A heap image nothing names after the call (slot -3 is no frame,
+     * cache, motion image or window) cannot be found again in a later
+     * refresh. Its raw snapshot has the input-side deadline of one
+     * refresh, and an expired copy is never replayable. */
     d.time_ns=snapshot_clock;
     assert(!desk_trace_arm(&d,1));
     d.workload_trace->sequence=1; trace_u32(d.workload_trace->data+12,1);
     desk_trace_begin(&d,1,0,(struct desk_box){0,0,1,1},(struct desk_box){0,0,8,4});
-    desk_trace_image(&d,0,source,2048,2048,8192);
+    desk_trace_image(&d,-3,source,2048,2048,8192);
     assert(input_rows>0 && input_rows<=4 && d.workload_trace->overflow);
     drain(&d);
+    /* Round 7 (P2-3): arming on a slow machine. The whole RAM frame
+     * (3 MiB) cannot be copied within one refresh's allowance; it is
+     * copied across refreshes, the input thread never spends more than
+     * the allowance and a row on it in one turn, and the capture ends
+     * complete. A motion's window image whose owner drops it while it is
+     * still being copied is taken over and read by the worker. */
+    slow_frame=malloc((size_t)SLOW_W*SLOW_H*4u); slow_image=malloc(512u*512u*4u); assert(slow_frame && slow_image);
+    for (unsigned i=0;i<SLOW_W*SLOW_H;i++) slow_frame[i]=i/SLOW_W;
+    for (unsigned i=0;i<512u*512u;i++) slow_image[i]=0x1000u+i/512u;
+    d.width=SLOW_W; d.height=SLOW_H; d.pixels=slow_frame; d.time_ns=slow_clock;
+    assert(!desk_trace_arm(&d,1));
+    d.workload_trace->sequence=3; trace_u32(d.workload_trace->data+12,3);
+    if (d.workload_trace->overflow || !slow_rows || slow_rows>=SLOW_H)
+        fprintf(stderr,"slow arming: overflow=%u frame rows copied in the arming turn=%u of %u\n",d.workload_trace->overflow,slow_rows,SLOW_H);
+    assert(!d.workload_trace->overflow && slow_rows && slow_rows<SLOW_H);
+    d.animation.sprite.img=slow_image; d.animation.sprite.img_w=d.animation.sprite.img_h=512;
+    desk_trace_begin(&d,1,0,(struct desk_box){0,0,1,1},(struct desk_box){0,0,8,4});
+    desk_trace_image(&d,-2,slow_image,512,512,2048);
+    assert(!d.workload_trace->overflow);
+    unsigned turns=0; uint64_t turn_max=0;
+    while (slow_rows<SLOW_H) {
+        slow_ns+=DESK_FRAME_NS;   /* the next refresh */
+        uint64_t before=slow_ns; unsigned rows=slow_rows;
+        desk_trace_idle(&d);
+        if (slow_ns-before>turn_max) turn_max=slow_ns-before;
+        assert(slow_rows>rows && ++turns<2000);
+        /* A motion still running: END waits for it and for the snapshots. */
+        assert(d.workload_trace && !d.workload_trace->sealed);
+    }
+    assert(turns>4 && turn_max<1000000ull);
+    /* The motion ends and drops its image before the capture has copied it. */
+    assert(image_input_rows<512);
+    assert(desk_trace_adopt(&d,slow_image)==1);
+    d.animation.sprite.img=NULL; d.animation.sprite.img_w=d.animation.sprite.img_h=0;
+    assert(!d.workload_trace->overflow);
+    drain(&d);
+    assert(image_worker_rows==512);
+    free(slow_frame); slow_frame=NULL; slow_image=NULL;   /* (the worker freed the image) */
+    d.width=8; d.height=4; d.pixels=NULL;
+    printf("PASS slow-machine arming: 1024x768 frame copied over %u refreshes, input turn max_us=%llu, dropped motion image read by the worker\n",
+        turns,(unsigned long long)(turn_max/1000u));
     /* Incompressible rows can overflow encoded storage independently of
      * the input queue. A parseable incomplete END must survive that cap. */
     d.time_ns=NULL;

@@ -34,6 +34,15 @@ class AnimationTraceTests(unittest.TestCase):
             data = replay.read_trace(Path(name) / 'AnimationTrace-0.awl')
             self.assertEqual(data['pixel_rows'], 2048)
             self.assertEqual(data['pixel_samples'][0]['fields'][4:], [2048, 2048])
+            # Round 7: a capture armed on a slow machine ends complete, with the
+            # whole RAM frame (768 rows) and the motion image (512 rows).
+            slow = replay.read_trace(Path(name) / 'AnimationTrace-3.awl')
+            self.assertFalse(slow['incomplete'])
+            self.assertEqual(slow['pixel_rows'], 768 + 512)
+            self.assertEqual(sorted(s['fields'][0] if s['fields'][0] < 2**63 else s['fields'][0] - 2**64
+                                    for s in slow['pixel_samples']), [-2, -1])
+            for sample in slow['pixel_samples']:
+                self.assertLessEqual(sample['fields'][2], sample['fields'][3])
             for sequence in (1, 2):
                 path = Path(name) / f'AnimationTrace-{sequence}.awl'
                 self.assertLessEqual(path.stat().st_size, replay.CAP)
@@ -88,6 +97,11 @@ class AnimationTraceTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count('input_turns=100 cancellation=served'), 4)
+            self.assertIn('threads_created=1 input_thread_creations=0 rotations=2 buffers_reused=1 input_thread_frees=0', result.stdout)
+            print(result.stdout, end='')
+            result = subprocess.run([str(binary), 'unavailable'], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS unavailable writer', result.stdout)
             print(result.stdout, end='')
 
     def test_console_command(self):

@@ -375,6 +375,13 @@ static void completion_round6_outside(void)
     desk_damage_add(&d.damage,strip,W,H);
     while (d.animation.hold.active || d.damage.count || d.completion_slicing) {
         if (d.animation.hold.active) { d.animation.hold.stage_ns=40000000; d.animation.hold.rate_px=10000; }
+        /* Round 7: the user is at the machine, so the three-row strip is
+         * composed at the display rate (desk_small_damage). Without this
+         * the lane's parent stopped at the 30 fps cap of small idle damage
+         * (completion_frame's frame-due check) before the progress check
+         * below ever ran; with it the parent fails there: redraws without
+         * a pixel composed. */
+        d.last_input_ns=d.now_ns+DESK_FRAME_NS;
         completion_frame(&maximum); frames++;
         painted+=d.frame_stats.scene_px;
         idle=d.frame_stats.scene_px ? 0 : idle+1;
@@ -449,9 +456,169 @@ static void completion_round6_prepared(void)
     assert(frames>4);
     completion_done("prepared close with late damage",frames,maximum);
 }
+/* Round 7 (fourth ship review): the reviewer's production-path scenarios.
+ * DESKOPEN_ONLY=round7-<name> runs one against the frozen Round 6 source. */
+static uint64_t round7_frame(void)
+{
+    memset(&d.frame_stats,0,sizeof(d.frame_stats));
+    d.now_ns+=DESK_FRAME_NS; desk_animation_tick(&d); d.next_frame_ns=d.now_ns;
+    return frame() ? completion_work() : 0;   /* (a refresh with nothing to draw costs nothing) */
+}
+/* P1-1: a window is minimised while another, not overlapping it, is in its
+ * open zoom (client.c animation_start_held: the running hold is given up,
+ * the minimise begins its own). The open's box, half a million pixels, is
+ * 52 ms of composition at 100 ns a pixel: it must not be one frame. */
+static void completion_round7_newhold(void)
+{
+    W=1280; H=1024; setup(); settle();
+    int b=launched_slot(12); create(b,13,300,200); damage(b); settle();
+    desk_move(&d,b,900,720); settle();
+    int a=launched_slot(10); create(a,11,800,600);
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    damage(a);
+    unsigned frames=0, playing=0; uint64_t maximum=0;
+    /* The open zoom itself, undisturbed, until its image is on its way. */
+    while (playing<3) {
+        uint64_t cost=round7_frame(); frames++;
+        if (cost>maximum) maximum=cost;
+        if (d.animation.active && d.animation.hold.active && !d.animation.hold.preparing) playing++;
+        assert(cost<DESK_FRAME_NS && frames<400);
+    }
+    struct desk_box open=d.animation.hold.box, in;
+    assert((uint64_t)open.w*(uint64_t)open.h>=400000u && !desk_intersect(open,desk_outer(&d.clients[b]),&in));
+    desk_minimize(&d,b);
+    assert(d.animation.active && d.animation.hold.active);   /* the minimise runs with its own hold */
+    assert(d.clients[b].minimized && d.animation.kind==DESK_ANIM_MINIMISE);
+    unsigned after=0;
+    while (d.animation.active || d.animation.hold.active || d.completion_slicing || d.damage.count) {
+        uint64_t cost=round7_frame(); after++;
+        if (cost>maximum) maximum=cost;
+        if (cost>=DESK_FRAME_NS) fprintf(stderr,"round7 new hold: frame %u after the minimise work_us=%llu scene_px=%llu\n",
+            after,(unsigned long long)(cost/1000u),(unsigned long long)d.frame_stats.scene_px);
+        assert(cost<DESK_FRAME_NS && after<600);
+    }
+    d.time_ns=NULL; settle();
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
+    printf("PASS Round 7 new motion with a hold over an abandoned %dx%d open: frames=%u max_us=%llu, every frame within the refresh, exact scene\n",
+        open.w,open.h,after,(unsigned long long)(maximum/1000u));
+}
+/* P1-2: budgeted repaint belongs to one completion and ends with it.
+ * A window is opened with late damage and dragged at once, for 120
+ * refreshes. Once its completion is paid the mode is off, and from then on
+ * every frame shows the dragged window whole and within the refresh. */
+static void completion_round7_drag(void)
+{
+    W=1280; H=1024; setup(); settle();
+    int i=launched_slot(10); create(i,11,640,480);
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    damage(i); damage(i);   /* late damage over the prefilled opening image */
+    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    d.now_ns+=DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+    (void)round7_frame();   /* completion's first redraw */
+    assert(d.completion_slicing);
+    int x=d.clients[i].frame.x, y=d.clients[i].frame.y;
+    unsigned budgeted=0, torn=0, last_budgeted=0, last_torn=0; uint64_t tail=0;
+    for (unsigned k=1;k<=120;k++) {
+        desk_move(&d,i,x+3*(int)k,y+(int)k);
+        uint64_t cost=round7_frame();
+        struct desk_box o=desk_outer(&d.clients[i]), shown;
+        assert(desk_intersect(o,(struct desk_box){0,0,(int)W,(int)H},&shown));
+        if (d.completion_slicing) { budgeted++; last_budgeted=k; }
+        if (!box_complete(shown)) { torn++; last_torn=k; }
+        if (k>60 && cost>tail) tail=cost;
+    }
+    if (last_budgeted>40 || last_torn>40 || tail>=DESK_FRAME_NS)
+        fprintf(stderr,"round7 drag: budgeted=%u/120 (last %u) torn=%u/120 (last %u) tail_us=%llu\n",budgeted,last_budgeted,torn,last_torn,(unsigned long long)(tail/1000u));
+    assert(last_budgeted<=40 && last_torn<=40 && tail<DESK_FRAME_NS);
+    d.time_ns=NULL; settle();
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
+    printf("PASS Round 7 drag after an open with late damage: budgeted=%u/120 torn=%u/120 (none after refresh %u), tail max_us=%llu\n",
+        budgeted,torn,last_torn>last_budgeted ? last_torn : last_budgeted,(unsigned long long)(tail/1000u));
+}
+/* P1-2: a 640x480 window that repaints every frame (a video, a game in a
+ * window) while a debt is open, and for 300 refreshes after. Its repaint
+ * alone is longer than a refresh at 100 ns a pixel; that is its own
+ * cost. It is never shown in parts, and the debt is paid beside it. */
+static void completion_round7_repaint(void)
+{
+    W=1280; H=1024; setup(); settle();
+    int i=launched_slot(10); create(i,11,640,480); damage(i); settle();
+    desk_move(&d,i,300,420); settle();
+    struct desk_box held={8,40,1264,300}, in;
+    assert(!desk_intersect(held,desk_outer(&d.clients[i]),&in));
+    d.animation.client=i;
+    assert(desk_hold_begin(&d,held,1)); d.animation.active=1;
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=30000;
+    desk_hold_commit(&d); d.animation.active=0;   /* another motion replaced it: the box is owed */
+    assert(!d.animation.hold.active && d.completion_slicing);
+    unsigned torn=0, budgeted=0, first_whole=0;
+    for (unsigned k=1;k<=300;k++) {
+        uint32_t colour=0x100000u+k*0x000301u;
+        struct desk_client *c=&d.clients[i];
+        for (uint32_t row=0;row<c->info.height;row++) for (uint32_t col=0;col<c->info.width;col++)
+            ((uint32_t *)((uint8_t *)c->pixels+(size_t)row*c->info.stride))[col]=colour;
+        damage(i);
+        (void)round7_frame();
+        if (d.completion_slicing) budgeted++;
+        if (count_colour((struct desk_box){0,0,(int)W,(int)H},colour)!=640u*480u) torn++;
+        else if (!first_whole) first_whole=k;
+    }
+    if (torn || budgeted>100) fprintf(stderr,"round7 repaint: torn=%u/300 budgeted=%u/300 first whole frame=%u\n",torn,budgeted,first_whole);
+    assert(!torn && budgeted && budgeted<=100);
+    d.time_ns=NULL; settle();
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
+    printf("PASS Round 7 window repainting every frame beside a debt: torn=0/300, budgeted mode off after %u refreshes\n",budgeted);
+}
+/* P2-1: the display is reset while completion still owes most of the box
+ * (the display watchdog after refused frames: display_repaint; the same
+ * for a re-created output and the end of a display lease). The reset
+ * frame repaints the whole screen, the hold's unpublished part with it. */
+static int round7_refuse(int display, int output, const struct ciuki_rect *r)
+{ (void)display; (void)output; (void)r; errno=EIO; return -1; }
+static void completion_round7_reset(void)
+{
+    completion_scene();
+    struct desk_box held={8,40,1264,900};
+    assert(desk_hold_begin(&d,held,1)); d.animation.active=0;
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    uint64_t maximum=0;
+    for (unsigned k=0;k<2;k++) {
+        d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=30000;
+        completion_frame(&maximum);
+    }
+    assert(d.animation.hold.active && d.animation.hold.finishing);
+    int (*present)(int, int, const struct ciuki_rect *)=d.ops.present;
+    d.ops.present=round7_refuse;
+    for (unsigned k=0;k<DESK_REFUSED_FRAMES;k++) {
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(desk_redraw(&d)<0);
+    }
+    assert(desk_display_refused(&d));
+    int owed=d.animation.hold.active;
+    char line[256];
+    d.now_ns+=DESK_DISPLAY_WATCHDOG_NS+DESK_FRAME_NS;
+    (void)desk_display_watchdog(&d,d.now_ns,line,sizeof(line));
+    assert(strstr(line,"display-watchdog") && !d.frame_valid && owed);
+    d.ops.present=present;
+    for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;   /* the reset display shows nothing of ours */
+    memset(&d.frame_stats,0,sizeof(d.frame_stats));
+    d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame());
+    uint64_t garbage=count_colour((struct desk_box){0,0,(int)W,(int)H},0xff00ffu);
+    if (garbage || !box_complete((struct desk_box){0,0,(int)W,(int)H}))
+        fprintf(stderr,"round7 reset: garbage_px=%llu after the reset frame, hold active=%d\n",(unsigned long long)garbage,d.animation.hold.active);
+    assert(!garbage && box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    assert(!d.animation.hold.active && !d.completion_slicing);
+    d.time_ns=NULL; settle();
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
+    puts("PASS Round 7 display reset during completion: the reset frame repaints the whole hold box, exact scene");
+}
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
-    {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared}};
+    {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
+    {"round7-newhold",completion_round7_newhold},{"round7-drag",completion_round7_drag},
+    {"round7-repaint",completion_round7_repaint},{"round7-reset",completion_round7_reset}};
 #endif
 static void closing_completion_slices(void)
 {

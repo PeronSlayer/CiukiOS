@@ -51,6 +51,11 @@ int main(int argc, char **argv)
         desk_trace_frame(&d,0,now); desk_trace_idle(&d);
     }
     assert(!clocks && !evaluated && !d.workload_trace);
+    /* Round 7: no worker from desktop start, no capture (none is created by arming). */
+    snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",argv[1]);
+    assert((desk_trace_arm)(&d,1)==-EAGAIN && !d.workload_trace);
+    d.sh.profile.documents[0]=0;
+    assert(!desk_trace_prepare() && !desk_trace_prepare());
     assert(desk_trace_arm(&d,257)==-EINVAL && !d.workload_trace);
     assert(desk_trace_arm(&d,1)==-ENOENT && !d.workload_trace);
     snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",argv[1]);
