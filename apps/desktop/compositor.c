@@ -3052,6 +3052,11 @@ int desk_frame_due(const struct desktop *d, uint64_t now)
         now>=desk_frame_time(d,now);
 }
 static uint64_t time_now(struct desktop *d) { return d->time_ns ? d->time_ns() : 0; }
+static int animation_timing(const struct desktop *d)
+{
+    return !d->animation.stats.ready && (d->animation.active ||
+        d->animation.hold.active || d->animation.stats.closing);
+}
 /* fx-fsload: a display that keeps refusing frames (a full-screen DOS VM owns
  * the adapter; Windows 98's display driver is disabled for that time and
  * GDI draws nothing) is retried at DESK_REFUSED_NS once DESK_REFUSED_FRAMES
@@ -3081,8 +3086,12 @@ static void engine_note(struct desktop *d, uint32_t op, uint32_t record, int e)
 }
 static void animation_call(struct desktop *d, unsigned op, uint64_t before)
 {
-    if (!d->animation.active && !d->animation.hold.active) return;
+    if (!animation_timing(d)) return;
     uint64_t end=time_now(d);
+    if (end>=before && end-before>d->animation.stats.frame_call_ns) {
+        d->animation.stats.frame_call_ns=end-before;
+        d->animation.stats.frame_call_op=op;
+    }
     if (end>=before && end-before>d->animation.stats.call_max_ns) {
         d->animation.stats.call_max_ns=end-before;
         d->animation.stats.call_op=op;
@@ -3093,7 +3102,7 @@ static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_WRITE)
         q->background=d->vram_epoch;
-    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
+    uint64_t before=animation_timing(d) ? time_now(d) : 0;
     int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
     int saved_errno=errno;
     animation_call(d,1u+q->operation,before); errno=saved_errno;
@@ -3118,7 +3127,7 @@ static void command_query(struct desktop *d)
 {
     if (!d->commands || !d->batch || !d->fence) return;
     struct ciuki_command_info info;
-    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
+    uint64_t before=animation_timing(d) ? time_now(d) : 0;
     int e=d->commands(d->display,d->accel_generation,&info);
     int saved_errno=errno;
     animation_call(d,0x10000u,before); errno=saved_errno;
@@ -3202,7 +3211,7 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (records[i].opcode==CIUKI_CMD_WRITE && !(d->command_native&(1u<<CIUKI_CMD_WRITE)))
             d->frame_stats.replay_bytes+=(uint64_t)records[i].dw*records[i].dh*4u;
     struct ciuki_batch_reply reply={0};
-    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
+    uint64_t before=animation_timing(d) ? time_now(d) : 0;
     int e=d->batch(d->display,blob,total,&reply);
     int saved_errno=errno;
     animation_call(d,0x10001u,before); errno=saved_errno;
@@ -3216,7 +3225,7 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (!(reply.flags&CIUKI_FENCE_CPU_SAFE)) d->recovering_fence=reply.fence;
         else {
             struct ciuki_batch_reply released;
-            before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
+            before=animation_timing(d) ? time_now(d) : 0;
             (void)d->fence(d->display,reply.fence,CIUKI_FENCE_RELEASE,0,&released);
             saved_errno=errno;
             animation_call(d,0x10002u,before); errno=saved_errno;
@@ -4553,7 +4562,7 @@ static void command_capture_previous(struct desktop *d)
  * else is checked (desk_present_recover). */
 static int present_call(struct desktop *d, int surface, const struct ciuki_rect *r)
 {
-    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
+    uint64_t before=animation_timing(d) ? time_now(d) : 0;
     int e=d->ops.present(d->display,surface,r);
     int saved_errno=errno;
     animation_call(d,0,before); errno=saved_errno;
@@ -6174,6 +6183,11 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
             if (dur>a->frame_max_ns) {
                 a->worst_composite_ns=s->composite_ns; a->worst_present_ns=s->present_ns; a->worst_stage_ns=stage;
                 a->worst_sprite_ns=sprite_frame_ns; a->worst_wait_ns=waited;
+                a->worst_begin_ns=begin;
+                uint64_t cpu=process_cpu_ns(d);
+                a->worst_cpu_ns=cpu>=a->frame_cpu_ns ? cpu-a->frame_cpu_ns : 0;
+                a->worst_call_ns=a->frame_call_ns; a->worst_call_op=a->frame_call_op;
+                a->worst_scene_px=s->scene_px; a->worst_copy_bytes=s->copy_bytes; a->worst_lfb_bytes=s->lfb_bytes;
             }
         }
         sprite_frame_ns=0; sprite_frame_filtered=0;
@@ -6184,7 +6198,9 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
     a->frames++; a->end_ns=end; a->composite_ns+=s->composite_ns; a->present_ns+=s->present_ns;
     if (end-begin>a->frame_max_ns) a->frame_max_ns=end-begin;
     a->scene_px+=s->scene_px; a->engine_ops+=s->accel_fills+s->accel_copies; a->replay_bytes+=s->replay_bytes;
-    if (a->closing) a->ready=1;
+    /* A late invalidation may leave bounded completion slices after the
+     * decoration ends. Do not publish the record before the real commit. */
+    if (a->closing && !d->animation.hold.active) a->ready=1;
 }
 /* fx-animsmooth: the attribution of the record desk_animation_line just
  * wrote, as its own line (one write to the console carries at most 1024
@@ -6199,6 +6215,7 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
  * frame boost granted (abi.h CIUKI_PRIORITY_FRAME), clock_mhz: the
  * sub-millisecond clock's calibrated counter rate (0: the 1 ms clock). */
 static char animation_time[512];
+static char animation_worst[512];
 /* (desktop.c defines it; a weak default, never an undefined weak reference:
  * libdeskui programs link this file, sdk/tests/check_sdk.py) */
 __attribute__((weak)) unsigned desk_clock_mhz(void) { return 0; }
@@ -6210,10 +6227,25 @@ int desk_animation_time_line(struct desktop *d, char *line, size_t size)
     memcpy(line,animation_time,n+1); animation_time[0]=0;
     return (int)n;
 }
+int desk_animation_worst_line(struct desktop *d, char *line, size_t size)
+{
+    (void)d;
+    size_t n=strlen(animation_worst);
+    if (!n || n>=size) { animation_worst[0]=0; return 0; }
+    memcpy(line,animation_worst,n+1); animation_worst[0]=0;
+    return (int)n;
+}
 int desk_animation_line(struct desktop *d, char *line, size_t size)
 {
     __typeof__(d->animation.stats) *a=&d->animation.stats;
     if (!a->ready) return 0;
+    int w=snprintf(animation_worst,sizeof(animation_worst),
+        "[desktop] animate-worst tick_us=%llu span_us=%llu process_cpu_us=%llu call_us=%llu op=%u "
+        "scene_px=%llu copy_bytes=%llu lfb_bytes=%llu\n",
+        (unsigned long long)(a->worst_begin_ns/1000u),(unsigned long long)(a->frame_max_ns/1000u),
+        (unsigned long long)(a->worst_cpu_ns/1000u),(unsigned long long)(a->worst_call_ns/1000u),a->worst_call_op,
+        (unsigned long long)a->worst_scene_px,(unsigned long long)a->worst_copy_bytes,(unsigned long long)a->worst_lfb_bytes);
+    if (w<=0 || (size_t)w>=sizeof(animation_worst)) animation_worst[0]=0;
     {
         static const char *const kinds[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
         int m=snprintf(animation_time,sizeof(animation_time),"[desktop] animate-time kind=%s frames=%llu busy_us=%llu stage_us=%llu "
@@ -7155,6 +7187,18 @@ static int hold_exchange_output(struct desktop *d, const struct desk_box *frozen
     h->next=old; s->pixels=old; s->fd=fd; s->bytes=info.allocation_bytes;
     return 1;
 }
+/* Interruption paths can still drain a hold synchronously. Account that
+ * work too: previously an expensive commit could report zero staging. */
+static void hold_drain(struct desktop *d, uint64_t budget, int bounded)
+{
+    struct desk_hold *h=&d->animation.hold;
+    uint64_t begin=time_now(d);
+    uint64_t done=hold_stage(d,budget);
+    hold_upload_pending(d,bounded);
+    uint64_t end=time_now(d), spent=end>=begin ? end-begin : 0;
+    h->frame_stage_ns+=spent; d->animation.stats.hold_ns+=spent;
+    if (done) { h->stage_ns+=spent; h->rate_px+=done; }
+}
 static void hold_commit(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
@@ -7186,8 +7230,7 @@ static void hold_commit(struct desktop *d)
         for (int j=0;j<m;j++) desk_anim3d_ram_changed(d,box_region(rb[j]));
         pixman_region32_fini(&shown); pixman_region32_fini(&r);
     } else desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
-    hold_stage(d,UINT64_MAX);
-    hold_upload_pending(d,0);
+    hold_drain(d,UINT64_MAX,0);
     /* fx-deskopen round 2: only the frozen pieces; a released part is the
      * live scene already (composed and presented with the frames). */
     struct desk_box frozen[4];
@@ -7321,8 +7364,7 @@ static void hold_commit_sprite(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
     desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
-    hold_stage(d,UINT64_MAX);
-    hold_upload_pending(d,0);
+    hold_drain(d,UINT64_MAX,0);
     struct desk_box frozen[4], last=d->animation.sprite.shown;
     unsigned nf=hold_frozen(h,h->box,frozen);
     int exchanged=hold_exchange_output(d,frozen,nf);
@@ -7722,6 +7764,61 @@ static void motion_end_now(struct desktop *d)
     desk_sprite_damage_clear(d);
     d->animation.active=0; d->animation.count=0; d->animation.stats.closing=1;
 }
+/* A repaint arriving near the end of a motion must not turn its commit
+ * into an unbounded whole-window composition. Keep staging offscreen in
+ * refresh-sized slices, and give the final copy/present its own frame. */
+static int hold_finish_slice(struct desktop *d, uint64_t frame_begin)
+{
+    struct desk_hold *h=&d->animation.hold;
+    if (!d->time_ns || (!h->todo.count && !h->upload.count)) return 0;
+    /* A close replacing the final queued open adopts its prepared
+     * underlay without creating a closing revealed-region proof. The
+     * GPU has just published the window over the opening frozen image;
+     * that old under is no longer a valid screen to retain. Preserve the
+     * prepared-close commit instead of inventing a frozen completion. */
+    if (h->sprite && !h->revealed) return 0;
+    struct desk_box frozen[4]; unsigned n=hold_frozen(h,h->box,frozen);
+    for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
+    /* The final sprite's clearing damage is a real change even while
+     * unrevealed scene remains frozen. Restore those pixels from the
+     * hold's current scene, without invalidating the staging again. */
+    struct desk_damage bands=h->bands; h->bands.count=0;
+    struct desktop *owner=hold_owner; hold_owner=NULL;
+    for (unsigned k=0;k<bands.count;k++) desk_damage_add(&d->damage,bands.boxes[k],d->width,d->height);
+    hold_owner=owner;
+    /* No sprite is drawn now. Reserve outside damage and the normal
+     * service overhead rather than reusing a playback sprite's cost. */
+    uint64_t rate=hold_rate(h), outside=frame_damage_px(d)*rate/1000ull;
+    uint64_t other=outside>DESK_HOLD_OTHER_NS ? outside : DESK_HOLD_OTHER_NS;
+    uint64_t now=time_now(d), elapsed=now>=frame_begin ? now-frame_begin : 0;
+    uint64_t left=DESK_HOLD_FRAME_NS>other ? DESK_HOLD_FRAME_NS-other : 0;
+    left=left>elapsed ? left-elapsed : 0;
+    h->stage_deadline_ns=now+left;
+    /* A closing hold may already expose some of next. Changing those
+     * pixels during a slice must publish them in this frame too. Reserve
+     * their RAM copy/present conservatively at the image rate. */
+    int exposing=h->sprite && h->revealed;
+    if (exposing) rate+=sprite_frame_rate_ps(d);
+    uint64_t fit=left*1000ull/rate;
+    if (!hold_measured(h) && fit>DESK_HOLD_SLICE_PX) fit=DESK_HOLD_SLICE_PX;
+    pixman_region32_t staged;
+    if (exposing) region_load(d,&staged,&h->todo);
+    if (fit) hold_drain(d,fit,1);
+    if (exposing) {
+        pixman_region32_t pending; region_load(d,&pending,&h->todo);
+        pixman_region32_subtract(&staged,&staged,&pending);
+        pixman_region32_intersect(&staged,&staged,(pixman_region32_t *)h->revealed);
+        pixman_region32_fini(&pending);
+        int count; const pixman_box32_t *r=pixman_region32_rectangles(&staged,&count);
+        owner=hold_owner; hold_owner=NULL;
+        for (int k=0;k<count;k++) desk_damage_add(&d->damage,box_region(r[k]),d->width,d->height);
+        hold_owner=owner;
+        pixman_region32_fini(&staged);
+    }
+    d->direct_settling=1;
+    d->animation.stats.held_frames++;
+    return 1;
+}
 static void hold_frame(struct desktop *d, uint64_t frame_begin)
 {
     struct desk_hold *h=&d->animation.hold;
@@ -7855,7 +7952,11 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin)
         desk_damage_add(&d->damage,b,d->width,d->height);
         return;
     }
-    if (!d->animation.active) { if (h->sprite) hold_commit_sprite(d); else hold_commit(d); return; }
+    if (!d->animation.active) {
+        if (hold_finish_slice(d,frame_begin)) return;
+        if (h->sprite) hold_commit_sprite(d); else hold_commit(d);
+        return;
+    }
     /* Geometry must be protected before any preparation return: otherwise
      * a PLACE/resize publishes the part outside the old frozen rectangle. */
     int grew=hold_extend(d);
@@ -8605,6 +8706,8 @@ static int redraw_frame(struct desktop *d)
     }
     struct desk_frame_stats *s=&d->frame_stats;
     memset(s,0,sizeof(*s)); s->frames=1;
+    d->animation.stats.frame_call_ns=0; d->animation.stats.frame_call_op=0;
+    d->animation.stats.frame_cpu_ns=process_cpu_ns(d);
     /* fx-anim3d round 3: the last frame's queued 3D copy completes (and the
      * engine goes back to the 2D owner) before this frame's first access to
      * the screen: one frame in flight, as a GL compositor's swap fence. */

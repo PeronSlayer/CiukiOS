@@ -170,6 +170,97 @@ static void preparation_liveness(void)
 /* A charged clock forces preparation across real compositor slices. */
 static uint64_t sliced_clock(void)
 { return d.now_ns+d.frame_stats.scene_px*100u+d.frame_stats.copy_bytes*2u; }
+static void completion_slices(void)
+{
+    setup(); settle();
+    int i=launched_slot(10); create(i,11,760,520);
+    memset(&d.frame_stats,0,sizeof(d.frame_stats));
+    d.time_ns=sliced_clock;
+    damage(i);
+    /* A real subsequent DAMAGE invalidates the prefilled opening image. */
+    damage(i);
+    /* Exercise the production preparation liveness escape with all of
+     * the first paint still dirty, instead of calling an explicit finish. */
+    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+DESK_ANIM_EXTEND_NS+1;
+    desk_animation_tick(&d);
+    /* Its dirty held scene also reaches the ordinary end-extension bound. */
+    d.now_ns+=DESK_ANIM_EXTEND_NS+1;
+    desk_animation_tick(&d);
+    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+    unsigned frames=0; uint64_t maximum=0, staged=0;
+    char line[768];
+    while (d.animation.hold.active) {
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        d.now_ns+=DESK_FRAME_NS;
+        assert(frame()); frames++;
+        uint64_t cost=sliced_clock()-d.now_ns;
+        if (cost>maximum) maximum=cost;
+        staged+=d.frame_stats.scene_px;
+        if (d.animation.hold.active) {
+            assert(d.animation.hold.frame_stage_ns==0); /* consumed by frame accounting */
+            assert(!desk_animation_line(&d,line,sizeof(line)));
+        }
+        if (cost>=DESK_FRAME_NS)
+            fprintf(stderr,"completion frame=%u work_us=%llu scene_px=%llu\n",frames,
+                (unsigned long long)(cost/1000u),(unsigned long long)d.frame_stats.scene_px);
+        assert(cost<DESK_FRAME_NS && frames<100);
+    }
+    assert(frames>2 && staged>=760u*520u);
+    assert(d.animation.stats.stage_ns>0 && d.animation.stats.stage_max_ns>0);
+    assert(d.animation.stats.held_frames>=frames-1);
+    assert(desk_animation_line(&d,line,sizeof(line))>0);
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    d.time_ns=NULL;
+    cleanup();
+    printf("PASS fx-animhw2 completion slices: 760x520 late first paint, frames=%u max_us=%llu, exact final scene\n",
+           frames,(unsigned long long)(maximum/1000u));
+}
+static void closing_completion_slices(void)
+{
+    setup(); settle();
+    int behind=launched_slot(10); create(behind,11,400,300); damage(behind); settle();
+    int closing=launched_slot(12); create(closing,13,400,300);
+    uint32_t *pixels=(uint32_t *)d.clients[closing].pixels;
+    for (unsigned p=0;p<400u*300u;p++) pixels[p]=0x3366bbu;
+    damage(closing); settle();
+    memset(&d.frame_stats,0,sizeof(d.frame_stats)); d.time_ns=sliced_clock;
+    d.clients[closing].animated=1;
+    desk_animate_close(&d,closing);
+    assert(d.animation.active && d.animation.hold.sprite && d.animation.hold.revealed);
+    desk_damage_owner(&d,closing);
+    desk_damage_add(&d.damage,desk_outer(&d.clients[closing]),W,H);
+    desk_damage_owner(&d,-1); d.clients[closing].window=0;
+    /* Reveal some background, then repaint the producer behind the
+     * closing image. Newly restaged exposed pixels must reach scanout. */
+    for (unsigned k=0;!count_colour(desk_content(&d.clients[closing]),COLOUR);k++) {
+        assert(k<40 && d.animation.active);
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); (void)turn();
+    }
+    assert(d.animation.hold.active && d.animation.hold.sprite && d.animation.hold.revealed);
+    pixels=(uint32_t *)d.clients[behind].pixels;
+    for (unsigned p=0;p<400u*300u;p++) pixels[p]=0x995522u;
+    damage(behind);
+    d.now_ns=d.animation.started+d.animation.duration+DESK_ANIM_EXTEND_NS+1;
+    desk_animation_tick(&d);
+    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+    unsigned frames=0; uint64_t maximum=0;
+    while (d.animation.hold.active) {
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); d.now_ns+=DESK_FRAME_NS;
+        assert(frame()); frames++;
+        uint64_t cost=sliced_clock()-d.now_ns;
+        if (cost>maximum) maximum=cost;
+        if (cost>=DESK_FRAME_NS)
+            fprintf(stderr,"closing completion frame=%u work_us=%llu scene_px=%llu copy_bytes=%llu\n",frames,
+                (unsigned long long)(cost/1000u),(unsigned long long)d.frame_stats.scene_px,
+                (unsigned long long)d.frame_stats.copy_bytes);
+        assert(cost<DESK_FRAME_NS && frames<100);
+        assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    }
+    assert(frames>2);
+    d.time_ns=NULL; cleanup();
+    printf("PASS fx-animhw2 closing completion: exposed producer repaint, frames=%u max_us=%llu, exact scene every frame\n",
+           frames,(unsigned long long)(maximum/1000u));
+}
 static void preparing_geometry(void)
 {
     setup(); settle();
@@ -636,10 +727,15 @@ static void reveal_concealed(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"completion")) {
+        completion_slices(); return 0;
+    }
     reveal_after_logon();
     reveal_concealed();
     playback_after_preparation();
     preparation_liveness();
+    completion_slices();
+    closing_completion_slices();
     preparing_geometry();
     finish_preparing();
     launched_window_opens_after_its_zoom();

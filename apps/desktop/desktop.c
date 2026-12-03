@@ -5759,7 +5759,7 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
 static void desktop_receive_clients(struct desktop *d,int gate)
 {
     int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;
-    int motion=!gate && d->animation.active && (!d->v3_lease_state || d->v3_lease_composed);
+    int motion=!gate && (d->animation.active || d->animation.hold.active) && (!d->v3_lease_state || d->v3_lease_composed);
     uint64_t until=0;
     if (motion) {
         uint64_t now=monotonic();
@@ -5775,13 +5775,13 @@ static void desktop_receive_clients(struct desktop *d,int gate)
         if (!open) continue;
         /* A ready frame runs before any new potentially blocking request.
          * Leave the cursor and unread/PONG state intact until service resumes. */
-        if (motion && d->animation.active && monotonic()>=until) break;
+        if (motion && (d->animation.active || d->animation.hold.active) && monotonic()>=until) break;
         if (lease_turn_start && open) desk_lease_turns.receives++;
         desk_receive_turn(d,i,desktop_receive);
         d->receive_next=(i+1)%DESK_CLIENTS;
         /* Preserve progress of every channel without letting a collection
          * of individually bounded receives consume the animation frame. */
-        if (motion && d->animation.active && monotonic()>=until) break;
+        if (motion && (d->animation.active || d->animation.hold.active) && monotonic()>=until) break;
     }
     rx_polled_valid=0;
 }
@@ -6341,6 +6341,7 @@ int main(int argc, char **argv)
                 (void)write(STDERR_FILENO,line,(size_t)n);
                 /* fx-animsmooth: its frames' time attributed, a line of its own */
                 if ((n=desk_animation_time_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+                if ((n=desk_animation_worst_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
             }
             /* fx-animfluid: the desktop's rise out of LOGON's screen. */
             if ((n=desk_reveal_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);

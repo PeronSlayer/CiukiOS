@@ -1053,6 +1053,13 @@ struct desktop {
                   * 65536=command query, 65537=batch, 65538=fence release. */
                  uint64_t call_max_ns, receive_max_ns;
                  unsigned call_op, receive_type;
+                 /* The longest completed frame's own calls and traffic,
+                  * correlated by its monotonic start (not motion maxima). */
+                 uint64_t frame_call_ns, frame_cpu_ns;
+                 unsigned frame_call_op;
+                 uint64_t worst_begin_ns, worst_cpu_ns, worst_call_ns;
+                 uint64_t worst_scene_px, worst_copy_bytes, worst_lfb_bytes;
+                 unsigned worst_call_op;
                  /* fx-animfluid round 2: the planned duration, the largest image drawn in
                   * one frame (pixels), the scale cap (permille of the full-size end, 1000:
                   * none) and the refreshes the image waited for its staging. */
@@ -2107,6 +2114,7 @@ void desk_animate_kind(struct desktop *, struct desk_box from, struct desk_box t
 /* fx-deskmotion: one "[desktop] animate" record per finished animation. */
 int desk_animation_line(struct desktop *, char *line, size_t size);
 int desk_animation_time_line(struct desktop *, char *line, size_t size);   /* fx-animsmooth: after desk_animation_line */
+int desk_animation_worst_line(struct desktop *, char *line, size_t size);
 /* fx-deskmotion: window animations are on (Display Properties > Effects,
  * not in Safe Mode). */
 int desk_animations_enabled(const struct desktop *);

@@ -2618,8 +2618,24 @@ uint64_t desk_animation_wake(struct desktop *d, uint64_t now)
         d->now_ns=now;
         desk_animation_tick(d);
         d->now_ns=turn;
-        if (d->animation.active && !desk_frame_due(d,now))
-            d->next_frame_ns+=(1+(now-d->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
+        if (d->animation.active && !desk_frame_due(d,now)) {
+            /* Integer geometry can stay unchanged near the easing curve's
+             * endpoint. Skipping a whole refresh here missed its next
+             * distinct pixel and left a ~30 ms displayed-motion gap on a
+             * small open. Find the next change at the poll clock's 1 ms
+             * resolution; animation_at is pure and each coordinate/alpha
+             * follows the same monotonic path. At most 17 probes, no poll
+             * loop or duplicate frame. The real end still runs its tick. */
+            uint64_t next=now+DESK_FRAME_NS;
+            uint64_t end=d->animation.started+d->animation.duration;
+            if (end>now && end<next) next=end;
+            for (uint64_t t=now+1000000ull;t<next;t+=1000000ull) {
+                struct desk_box b; int alpha;
+                animation_at(d,t>=d->animation.started ? t-d->animation.started : 0,&b,&alpha);
+                if (memcmp(&b,&d->animation.box,sizeof(b)) || alpha!=d->animation.sprite.alpha) { next=t; break; }
+            }
+            d->next_frame_ns=next;
+        }
     }
     return desk_frame_time(d,now);
 }
@@ -4154,7 +4170,7 @@ void desk_receive_turn(struct desktop *d, int i,
     if (i<0 || i>=DESK_CLIENTS || !receive) return;
     struct desk_client *c=&d->clients[i];
     if (c->channel<0 || c->v3_peer || c->spawn_pending) { desk_flush(d,i); return; }
-    if (d->animation.active && d->time_ns && client_clock(d)>=d->next_frame_ns) return;
+    if ((d->animation.active || d->animation.hold.active) && d->time_ns && client_clock(d)>=d->next_frame_ns) return;
     if (c->launch_origin_pending && d->launch_pid_origin) {
         if (d->launch_pid_origin(d,0)) return;
         c->launch_origin=d->launch_pid_origin(d,c->pid);
@@ -4163,7 +4179,7 @@ void desk_receive_turn(struct desktop *d, int i,
     c->rx_tracked=1;
     c->rx_empty_ns=0;
     uint64_t until=0;
-    if (d->animation.active && d->time_ns) {
+    if ((d->animation.active || d->animation.hold.active) && d->time_ns) {
         uint64_t now=client_clock(d);
         until=now+DESK_FRAME_NS/8u;
         if (d->next_frame_ns<until) until=d->next_frame_ns;
@@ -4173,7 +4189,7 @@ void desk_receive_turn(struct desktop *d, int i,
          * One request may be non-preemptible, but sixteen expensive
          * handlers must not run through a motion's deadline. A budget exit
          * is not EAGAIN and cannot prove that a PONG was absent. */
-        if (d->animation.active && d->time_ns && client_clock(d)>=until) break;
+        if ((d->animation.active || d->animation.hold.active) && d->time_ns && client_clock(d)>=until) break;
         struct ciuki_message m;
         /* The first DAMAGE can start the motion inside desk_receive. Time
          * that request too, including snapshot work before active is set. */
@@ -4181,9 +4197,9 @@ void desk_receive_turn(struct desktop *d, int i,
         int r=receive(c->channel,&m,DONTWAIT);
         int saved_errno=errno;
         if (r==1) desk_receive(d,i,&m);
-        uint64_t end=d->animation.active ? client_clock(d) : 0;
+        uint64_t end=(d->animation.active || d->animation.hold.active) ? client_clock(d) : 0;
         if (r!=1) errno=saved_errno;
-        if (d->animation.active && end>=before && end-before>d->animation.stats.receive_max_ns) {
+        if ((d->animation.active || d->animation.hold.active) && end>=before && end-before>d->animation.stats.receive_max_ns) {
             d->animation.stats.receive_max_ns=end-before;
             d->animation.stats.receive_type=r==1 && m.length>=2 ? m.data[1] : 0;
         }

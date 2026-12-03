@@ -21,7 +21,7 @@ PARENT = 'db7d46ed6d27067fbf672f89d145668001114108'
 def frozen_parent(folder):
     """All parent desktop production sources AND headers, without a checkout or patches."""
     root = Path(folder) / 'parent'
-    root.mkdir()
+    root.mkdir(parents=True)
     archive = subprocess.run(['git', 'archive', PARENT, 'apps/desktop'], cwd=ROOT,
                              capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
@@ -35,7 +35,7 @@ def frozen_parent(folder):
         (root / name).symlink_to(ROOT / name, target_is_directory=True)
     tests = root / 'tests/host/desktop'
     tests.mkdir(parents=True)
-    for name in ('deskaccel_test.c', 'fake.c', 'fake.h'):
+    for name in ('deskaccel_test.c', 'deskopen_test.c', 'fake.c', 'fake.h'):
         shutil.copyfile(ROOT / 'tests/host/desktop' / name, tests / name)
     return root
 
@@ -147,9 +147,49 @@ class AnimationHardwareTests(unittest.TestCase):
         self.assertEqual(slow['refresh'], 'fail')
         self.assertIn('call_op=0', text)
         self.assertRegex(text, r'call_max_us=2[4-9][0-9]{3}')
+        # This call must be attributed to the same worst frame, rather
+        # than an unrelated maximum from the rest of the motion.
+        worst = re.search(r'animate-worst tick_us=(\d+) span_us=(\d+) process_cpu_us=0 call_us=(\d+) op=0 ', text)
+        self.assertIsNotNone(worst)
+        self.assertGreaterEqual(int(worst[3]), 24365)  # includes the real copy beside the injected stall
+        self.assertLessEqual(int(worst[3]), int(worst[2]))
+        self.assertEqual(int(worst[2]), slow['frame_max_us'])
         out = ROOT / 'build/codex/animhw2-r2-present.log'
         out.write_text(text)
         print('PASS latency semantics, charged source reduction, and visible non-preemptible present outlier')
+
+    def test_completion_parent_control(self):
+        """Late first-paint restaging fails on the unmodified parent; HEAD slices it."""
+        from . import test_deskopen as opened
+        parent = frozen_parent(Path(accel.DeskAccelTests._compiled.name) / 'completion')
+        outputs = []
+        for tag, root in (('parent', parent), ('current', ROOT)):
+            binary = Path(accel.DeskAccelTests._compiled.name) / f'completion-{tag}'
+            flags = [str(x).replace(str(ROOT), str(root)) for x in opened.FLAGS]
+            sources = ([root / 'apps/desktop' / f'{n}.c' for n in opened.DESKTOP] +
+                       [root / 'apps/files/model.c', root / 'apps/files/transfer.c'] +
+                       [root / 'apps/libdeskui' / f'{n}.c' for n in opened.DESKUI] +
+                       [root / 'tests/host/desktop/fake.c', root / 'tests/host/desktop/deskopen_test.c'])
+            # replay_base is a shared host-only POSIX shim, outside the
+            # mirrored tests tree. No production parent header is replaced.
+            flags[flags.index('-include') + 1] = str(ROOT / 'tests/host/desktop/replay_base.h')
+            subprocess.run([*flags, *map(str, sources), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, 'DESKOPEN_ONLY': 'completion'},
+                                    capture_output=True, text=True, timeout=120)
+            outputs.append(f'{tag} exit={result.returncode}\n{result.stdout}{result.stderr}')
+            if tag == 'parent':
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('cost<DESK_FRAME_NS', result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('exact final scene', result.stdout)
+        (ROOT / 'build/codex/animhw2-next-completion-control.log').write_text('\n'.join(outputs))
+
+    def test_small_window_cadence(self):
+        """The static GL-sized open also keeps the completed-motion cadence."""
+        row, trace = run_case(self.binary(), (320, 240), False, U13_TRACE='1')
+        (ROOT / 'build/codex/animhw2-next-small-window.log').write_text(trace)
+        self.assertEqual(row['refresh'], 'pass', trace)
 
     def test_frozen_parent_comparison(self):
         """Record every check, including unknown workloads and parent false negatives.

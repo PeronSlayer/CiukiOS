@@ -119,8 +119,18 @@ static void tc_animation_ipc(void)
     for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
     tc_receive_cost_us=6000;
     d.animation.active=0;
-    desktop_receive_clients(&d,0);
+    d.animation.hold.active=1;
+    /* Decoration ended, but the final staging still owns refresh slots. */
+    for (unsigned turn=0;turn<3;turn++) {
+        d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+        uint64_t start=model_us;
+        desktop_receive_clients(&d,0);
+        assert(model_us-start==tc_receive_cost_us);
+    }
     for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==3);
+    d.animation.hold.active=0;
+    desktop_receive_clients(&d,0);
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==4);
     tc_receive_cost_us=0; timing_model=0;
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
     fake_reset();

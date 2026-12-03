@@ -2271,8 +2271,11 @@ static struct anim_result animation_run(int win, int what, int other)
         uint64_t wake=desk_frame_time(&d,vnow);
         if (u13_replay && wake<=vnow) {
             /* Same production no-redraw phase rule as desktop_pause_ns. */
-            d.next_frame_ns+=(1+(vnow-d.next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
-            wake=desk_frame_time(&d,vnow); r.empty_turns++;
+            if (getenv("ANIMHW2_OLD_WAKE")) {
+                d.next_frame_ns+=(1+(vnow-d.next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
+                wake=desk_frame_time(&d,vnow);
+            } else wake=desk_animation_wake(&d,vnow);
+            r.empty_turns++;
         }
         if (d.animation.active && !u13_replay) {
             uint64_t age=vnow>=d.animation.started ? vnow-d.animation.started : 0;
@@ -2318,6 +2321,10 @@ static struct anim_result animation_run(int win, int what, int other)
     /* fx-animsmooth: the attribution line desktop.c writes after it */
     anim_time_record[0]=0;
     if (desk_animation_time_line(&d,anim_time_record,sizeof(anim_time_record))>0) printf("RECORD %s",anim_time_record);
+#ifndef ANIMHW2_PARENT
+    char worst[512];
+    if (desk_animation_worst_line(&d,worst,sizeof(worst))>0) printf("RECORD %s",worst);
+#endif
     idle(anim_tail_ns); check("animation end");
     assert(!d.animation.active);
     if (what==ANIM_CLOSE && anim_close_removes && !d.clients[win].window) {
