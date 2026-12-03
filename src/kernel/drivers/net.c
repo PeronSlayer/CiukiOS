@@ -740,9 +740,11 @@ void net_state_snapshot(struct ciuki_net_state *out)
 {
     *out = (struct ciuki_net_state){ .version = CIUKI_NET_VERSION, .size = sizeof(*out),
                                    .state = CIUKI_NET_STOPPED };
-    struct netif *d = net_get(0);
+    struct netif *d = NULL;
     for (unsigned i = 0; i < net_count(); i++) {
         struct netif *candidate = net_get(i);
+        if(!candidate || candidate->vacant || !candidate->driver) continue;
+        if(!d) d=candidate;
         if (candidate->running && !candidate->quarantined && !candidate->administratively_down) { d = candidate; break; }
     }
     if (!d) {
@@ -750,6 +752,9 @@ void net_state_snapshot(struct ciuki_net_state *out)
         return;
     }
     kmutex_lock(&d->mutex);
+    if(d->vacant || !d->driver) {
+        kmutex_unlock(&d->mutex);ksnprintf(out->reason,sizeof(out->reason),"%s","no_adapter");return;
+    }
     out->present = 1;
     ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver->name);
     memcpy(out->mac, d->address, sizeof(out->mac));
@@ -1274,7 +1279,7 @@ int net_control_driver(unsigned index, struct ciuki_net_control *out, bool apply
         if (!e) d->config_epoch++;
     } else {
         ksnprintf(out->name, sizeof(out->name), "en%u", index);
-        ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver->name);
+        ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver?d->driver->name:"");
         memcpy(out->mac, d->address, 6);
         out->generation = d->generation;
         out->pci_vendor = d->pci.vendor; out->pci_device = d->pci.device; out->irq = d->pci.irq_line;
@@ -1308,6 +1313,28 @@ struct netif *netif_publish_sibling(struct netif *parent,const struct netif_driv
     kmutex_unlock(&registration_mutex);return d;
 }
 
+static bool external_slot_free(const struct netif *d)
+{
+    if(!d || d->running || d->quarantined || d->irq_attached || d->dma_phys || d->servicing || d->mmio) return false;
+    for(unsigned i=0;i<3;i++) if(d->claims[i]>=0) return false;
+    return true;
+}
+bool netif_retire_external(struct netif *d,void *context,gen_t generation)
+{
+    if(!initialized || !d || !context || !generation) return false;
+    kmutex_lock(&registration_mutex);kmutex_lock(&d->mutex);
+    bool retired=d->external_owner && d->vacant && !d->driver && !d->driver_context && external_slot_free(d);
+    if(!retired && d->external_owner && d->driver_context==context && d->generation==generation && external_slot_free(d)) {
+        d->ready=d->running=false;d->vacant=true;d->stopping=true;d->link=NET_LINK_DOWN;
+        d->driver=NULL;d->driver_context=NULL;d->external_fault=NULL;d->queue_count=0;
+        /* Zero revokes this published generation. Incrementing here could
+         * expose the very generation assigned to the next host insertion. */
+        d->generation=0;d->reason="removed";retired=true;
+    }
+    kmutex_unlock(&d->mutex);kmutex_unlock(&registration_mutex);
+    if(retired) net_state_changed();
+    return retired;
+}
 static struct netif *publish_external(const struct pci_func *p,const char *instance,const struct netif_driver *driver,
                                       void *context,const uint8_t mac[6],gen_t generation,bool carrier,
                                       void (*fault)(struct netif *,const char *))
@@ -1325,12 +1352,11 @@ static struct netif *publish_external(const struct pci_func *p,const char *insta
             !d->isa && d->pci.bus==p->bus && d->pci.dev==p->dev && d->pci.fn==p->fn;
         if(match) { slot=i;break; }
     }
+    if(slot==device_count) for(unsigned i=0;i<device_count;i++)
+        if(devices[i] && devices[i]->vacant && external_slot_free(devices[i])) { slot=i;break; }
     struct netif *d=slot<NETIF_MAX?netif_slot(slot):0;
-    if(d && slot<device_count) {
-        bool free=!d->running && !d->quarantined && !d->irq_attached && !d->dma_phys && !d->servicing;
-        for(unsigned i=0;i<3;i++) if(d->claims[i]>=0) free=false;
-        if(!free) d=0;
-    }
+    if(d && slot<device_count && !external_slot_free(d)) d=0;
+    if(d && slot<device_count && g_current && d->mutex.owner==g_current) d=0;
     bool start_worker=false;
     if(d && !worker) {
         worker_wait_init();
@@ -1338,7 +1364,13 @@ static struct netif *publish_external(const struct pci_func *p,const char *insta
         if(worker) start_worker=true;else d=0;
     }
     if(d) {
-        memset(d,0,sizeof(*d));kmutex_init(&d->mutex);
+        /* Queries/controls can still hold a retired row's mutex. Keep that
+         * live lock (and the sync subsystem's owner/list links) intact while
+         * reinitializing the rest of the row under both locks. */
+        if(slot==device_count) kmutex_init(&d->mutex);
+        kmutex_lock(&d->mutex);
+        const size_t lock_at=offsetof(struct netif,mutex),after_lock=lock_at+sizeof(d->mutex);
+        memset(d,0,lock_at);memset((uint8_t *)d+after_lock,0,sizeof(*d)-after_lock);
         d->pci=*p;d->driver=driver;d->driver_context=context;d->external_owner=true;d->external_fault=fault;
         d->generation=generation;d->ready=d->running=true;d->link=carrier?NET_LINK_UP:NET_LINK_DOWN;
         d->reason="ndis_running";memcpy(d->address,mac,6);
@@ -1352,6 +1384,7 @@ static struct netif *publish_external(const struct pci_func *p,const char *insta
         if(slot==device_count) device_count++;
         if(start_worker) task_start(worker);
         if(d) record(d);
+        kmutex_unlock(&d->mutex);
     }
     kmutex_unlock(&registration_mutex);
     if(d) net_worker_kick(); /* fx-11: an external device without an IRQ needs the fallback poll */

@@ -568,3 +568,13 @@ socket implementation remain unimplemented; the original NIC census remains
 **39/41**. The precise projection decision, CardBus join and remaining
 reflection boundary are in
 [the full-MAC contract](ndis-fullmac-host.md#part-10-system-vm-boundary-and-memory-space-resources).
+
+Part 11 integrated the actual local PC Card socket port. Part 12 adds the
+retained-insertion information/tuple packet owner, checked native guest
+memory and register callback transport, plus clean installed PCI retirement
+and explicit same-BDF arrival handling. Full client/resource/event Card
+Services and the installed 16-bit PC Card NIC path are still unfinished;
+the actual native System VM/reflection is also absent. The original NIC
+census remains **39/41**; these host-model changes add no original runtime
+or hardware qualification claim. See the current part-12 section of
+[the full-MAC contract](ndis-fullmac-host.md#part-12-orderly-installed-host-retirement).

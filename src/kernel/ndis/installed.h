@@ -5,6 +5,8 @@
 #include <ciuki/abi.h>
 #include <stddef.h>
 void ndis_installed_start(void);
+void ndis_installed_removed(const struct pci_func *);
+void ndis_installed_arrived(const struct pci_func *);
 int ndis_installed_isa_query(struct ciuki_isa_device *);
 struct kmod_device;
 int ndis_installed_isa_kmod_device(uint32_t,struct kmod_device *);

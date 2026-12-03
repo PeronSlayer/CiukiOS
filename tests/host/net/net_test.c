@@ -1002,6 +1002,7 @@ static void test_external_publication(void)
     CHECK(!net_power_resume());
     struct netif *d=netif_publish_external(&pci,&driver,&context,address,7,true,external_fault);
     CHECK(d && d==net_get(0) && net_count()==1 && d->external_owner && d->running);
+    CHECK(!netif_retire_external(d,&context,7)); /* running ownership cannot be recycled */
     CHECK(!netif_publish_external(&pci,&driver,&context,address,8,true,external_fault));
     uint8_t frame[60]={0};CHECK(netif_transmit(d,7,frame,60)==-EAGAIN && d->stats.tx_busy==1 && !d->quarantined);
     netif_poll(d);struct net_packet copied;CHECK(netif_pop(d,&copied) && copied.length==60 && copied.data[0]==0x42);
@@ -1009,11 +1010,24 @@ static void test_external_publication(void)
     unsigned writes=config_writes;external_stop_result=-EAGAIN;
     CHECK(netif_stop(d)==-EAGAIN && !d->quarantined && config_writes==writes);
     external_stop_result=0;CHECK(!netif_stop(d) && !d->running && config_writes==writes);
+    unsigned other_context=2;
+    CHECK(!netif_retire_external(d,&other_context,7) && !netif_retire_external(d,&context,8));
+    d->servicing=true;CHECK(!netif_retire_external(d,&context,7));d->servicing=false;
+    CHECK(netif_retire_external(d,&context,7) && d->vacant && !d->driver && !d->driver_context &&
+          !d->external_fault && !d->queue_count && !d->generation);
+    CHECK(netif_retire_external(d,&context,7));
+    net_state_snapshot(&state);CHECK(!state.present && state.state==CIUKI_NET_STOPPED && !strcmp(state.reason,"no_adapter"));
+    struct ciuki_net_control control={0};
+    CHECK(!net_control_driver(0,&control,false) && !control.driver[0] && !control.generation);
+    /* A different socket/BDF uses the released row without a lifetime cap. */
+    pci.dev=4;
     d=netif_publish_external(&pci,&driver,&context,address,8,false,external_fault);CHECK(d && d->link==NET_LINK_DOWN);
+    CHECK(net_count()==1 && d==net_get(0) && d->pci.dev==4 && !d->vacant);
     netif_quarantine(d,"synthetic");CHECK(d->quarantined && external_faults==1 && config_writes==writes);
+    CHECK(!netif_retire_external(d,&context,8));
     CHECK(!netif_publish_external(&pci,&driver,&context,address,9,true,external_fault));
     reset_netifs();device_count=0;worker=0;initialized=false;
-    puts("PASS external netif publication, private RX copy, EAGAIN, netctl state, stop and quarantine ownership");
+    puts("PASS external netif publication, private RX copy, EAGAIN, stop, owner-checked retirement, row reuse and quarantine");
 }
 /* Round 34: identical zero PCI fields do not collapse two ISA instances. */
 static void test_external_isa_publication(void)

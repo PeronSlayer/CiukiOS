@@ -1115,7 +1115,7 @@ int ndis_native_component_remove(struct ndis_native *n,unsigned c,uint64_t now)
 }
 void ndis_native_config_part_clear(struct ndis_native *n,unsigned part)
 {
-    if(!n || part<NDIS_CONFIG_PART_COMPONENT(0) || part>=NDIS_CONFIG_PART_MEMBER(0)) return;   /* a component's part only */
+    if(!n || part<NDIS_CONFIG_PART_COMPONENT(0) || part>=NDIS_CONFIG_PART_MEMBER(0)) return;
     const int c=(int)(part-NDIS_CONFIG_PART_COMPONENT(0));
     for(struct ndis_config_write **at=&n->config_writes;*at;) {
         struct ndis_config_write *w=*at;
@@ -1123,6 +1123,88 @@ void ndis_native_config_part_clear(struct ndis_native *n,unsigned part)
         *at=w->next;n->config_write_bytes-=w->size;desktop_buffer_free(w,w->size,MM_NET);
     }
     *config_part_sequence(n,part,false)=*config_part_sequence(n,part,true)=0;
+}
+/* Detach the stopped group's cache into the real per-instance record.
+ * Nodes move without allocation; the existing per-instance budget still
+ * applies. The group's most recent value replaces an older standalone
+ * copy. Volatile metadata moves too, retaining Windows' boot lifetime. */
+int ndis_native_config_member_split(struct ndis_native *n,unsigned k,struct ndis_native *to)
+{
+    if(!n || !to || n==to || k>=n->member_count || n->host.state!=NDIS_HOST_STOPPED ||
+       n->task || to->task || n->retained || to->retained || n->memory.retained || to->memory.retained ||
+       (to->host.state!=NDIS_HOST_NEW && to->host.state!=NDIS_HOST_STOPPED) ||
+       n->config_member_sequence[k]!=n->config_member_persisted[k]) return 0;
+    const struct pci_func *p=&n->member[k].pci,*q=&to->pci;
+    if(n->nonpci || to->nonpci || p->bus!=q->bus || p->dev!=q->dev || p->fn!=q->fn ||
+       p->vendor!=q->vendor || p->device!=q->device || p->sub_vendor!=q->sub_vendor ||
+       p->sub_device!=q->sub_device || p->revision!=q->revision) return 0;
+    uint64_t bytes=to->config_write_bytes;
+    for(struct ndis_config_write *w=n->config_writes;w;w=w->next) {
+        size_t skip=0;if(config_member(n,w->key,&skip)!=(int)k) continue;
+        bytes+=w->size;
+        for(struct ndis_config_write *old=to->config_writes;old;old=old->next)
+            if(config_same(old,w->key+skip,w->name)) bytes-=old->size;
+    }
+    for(struct ndis_config_volatile *v=n->config_volatile;v;v=v->next) {
+        size_t skip=0;if(config_member(n,v->key,&skip)!=(int)k) continue;
+        bytes+=v->size;
+        for(struct ndis_config_volatile *old=to->config_volatile;old;old=old->next)
+            if(ciuki_ndis_ansi_compare(old->key,v->key+skip,0)) bytes-=old->size;
+    }
+    if(bytes>NDIS_CONFIG_WRITE_LIMIT) return 0;
+    bool values=false;
+    for(struct ndis_config_write **at=&n->config_writes;*at;) {
+        struct ndis_config_write *w=*at;size_t skip=0;
+        if(config_member(n,w->key,&skip)!=(int)k) { at=&w->next;continue; }
+        for(struct ndis_config_write **old=&to->config_writes;*old;) {
+            struct ndis_config_write *q=*old;
+            if(!config_same(q,w->key+skip,w->name)) { old=&q->next;continue; }
+            *old=q->next;to->config_write_bytes-=q->size;desktop_buffer_free(q,q->size,MM_NET);
+        }
+        *at=w->next;n->config_write_bytes-=w->size;
+        memmove(w->key,w->key+skip,strlen(w->key+skip)+1);
+        w->next=to->config_writes;to->config_writes=w;to->config_write_bytes+=w->size;values=true;
+    }
+    for(struct ndis_config_volatile **at=&n->config_volatile;*at;) {
+        struct ndis_config_volatile *v=*at;size_t skip=0;
+        if(config_member(n,v->key,&skip)!=(int)k) { at=&v->next;continue; }
+        for(struct ndis_config_volatile **old=&to->config_volatile;*old;) {
+            struct ndis_config_volatile *q=*old;
+            if(!ciuki_ndis_ansi_compare(q->key,v->key+skip,0)) { old=&q->next;continue; }
+            *old=q->next;to->config_write_bytes-=q->size;desktop_buffer_free(q,q->size,MM_NET);
+        }
+        *at=v->next;n->config_write_bytes-=v->size;
+        memmove(v->key,v->key+skip,strlen(v->key+skip)+1);
+        v->next=to->config_volatile;to->config_volatile=v;to->config_write_bytes+=v->size;
+    }
+    if(values) {
+        if(n->config_member_sequence[k]>to->config_sequence) to->config_sequence=n->config_member_sequence[k];
+        /* Re-store the merged standalone view. The member's last group
+         * record is already durable; this also keeps older standalone
+         * values that were never changed by the group. */
+        if(to->config_sequence && to->config_persisted>=to->config_sequence) to->config_persisted=to->config_sequence-1;
+    }
+    n->config_member_sequence[k]=n->config_member_persisted[k]=0;
+    return 1;
+}
+int ndis_native_config_forget(struct ndis_native *n)
+{
+    if(!n || n->host.state!=NDIS_HOST_STOPPED || n->task || n->retained || n->memory.retained) return 0;
+    while(n->config_writes) {
+        struct ndis_config_write *w=n->config_writes;n->config_writes=w->next;
+        desktop_buffer_free(w,w->size,MM_NET);
+    }
+    while(n->config_volatile) {
+        struct ndis_config_volatile *v=n->config_volatile;n->config_volatile=v->next;
+        desktop_buffer_free(v,v->size,MM_NET);
+    }
+    n->config_write_bytes=0;n->config_sequence=n->config_persisted=0;
+    n->config_bus_sequence=n->config_bus_persisted=0;
+    memset(n->config_component_sequence,0,sizeof(n->config_component_sequence));
+    memset(n->config_component_persisted,0,sizeof(n->config_component_persisted));
+    memset(n->config_member_sequence,0,sizeof(n->config_member_sequence));
+    memset(n->config_member_persisted,0,sizeof(n->config_member_persisted));
+    return 1;
 }
 /* fx-ndis round 25: the bus-driver PnP model's host operations (native.h). */
 static int bus_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)

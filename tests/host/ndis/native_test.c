@@ -76,6 +76,9 @@ static const struct ndis_hardware q={.name="synthetic",
     .shared_mask=true,.config_write={[2]=1},.bar_bytes={[1]=32},.mask=masker,.cause=source,.stop=stop};
 const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *i,const struct pci_func *p)
 { return qualified && i && p && !i->quarantined?&q:0; }
+static unsigned hardware_retired;
+void ndis_hardware_retire(const struct pci_func *p,const struct ndis_hardware *h)
+{ assert(p==&n.pci && h==&q && !n.task && n.host.idle_proved && irq.state==RS_RELEASED);hardware_retired++; }
 static struct pci_func bridge={.vendor=0x8086,.device=0x100e,.dev=0x1e,.header_type=0x81,.revision=0x81};
 static unsigned pci_functions=1;
 unsigned pci_count(void) { return pci_functions; }
@@ -86,6 +89,19 @@ static struct resource irq12={.type=RES_IRQ,.start=12,.end=13,.generation=6,.sta
 static bool line12_live=true;static irq_chain_handler_t irq12_handler;static unsigned resolved12,quarantines12,member_fences;
 bool registry_valid(int h,gen_t g) { return (claim_live && h==2 && g==3) || (line12_live && h==5 && g==6); }
 const struct resource *registry_get(unsigned i) { assert(i==2 || i==5);return i==2?&irq:&irq12; }
+static unsigned pci_quiesces,pci_releases;
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{
+    struct resource *r=h==2?&irq:&irq12;
+    assert((h==2 || h==5) && r->generation==g && r->state==RS_ACTIVE && proof);
+    r->state=RS_QUIESCING;assert(proof(h,g));pci_quiesces++;return 0;
+}
+int registry_release(int h,uint32_t g)
+{
+    struct resource *r=h==2?&irq:&irq12;
+    assert((h==2 || h==5) && r->generation==g && r->state==RS_QUIESCING);
+    r->state=RS_RELEASED;pci_releases++;return 0;
+}
 int registry_quarantine(int h,gen_t g)
 {
     if(h==5) { assert(g==6 && fences);line12_live=false;quarantines12++;return 0; }
@@ -911,6 +927,125 @@ static void round34_isa(const struct ntimage *base)
     puts("PASS round 34 orderly ISA retirement, syscall exclusion and restore-failure containment");
     puts("PASS round 34 ISA host: no PCI access, CM ranges, PIC mask, claim quarantine and backing retained");
 }
+static bool retirement_drained,retirement_revoked;
+static void retirement_revoke(void *ctx,uint32_t generation)
+{ assert(ctx==&retirement_drained && generation==7);retirement_revoked=true; }
+static bool retirement_drain(void *ctx,uint32_t generation)
+{ assert(ctx==&retirement_drained && generation==7 && retirement_revoked);return retirement_drained; }
+static void round34_pci_retirement(void)
+{
+    struct ndis_native saved=n,*saved_adapters[NDIS_HOST_MAX];
+    bool was_qualified=qualified;qualified=true;
+    struct resource saved_irq=irq;
+    memcpy(saved_adapters,adapters,sizeof(adapters));memset(adapters,0,sizeof(adapters));
+    struct ntimage image={.loaded=true,.entered=true};
+    n=(struct ndis_native){.pci=pci,.task=&task,.owner=owner,.irq_claim=2,.irq_generation=3,.hardware=&q};
+    n.memory.generation=7;claim_live=true;irq.state=RS_ACTIVE;irq.owner=owner;
+    const struct ndis_vxd_provider provider={.context=&retirement_drained,.generation=7,.revoke=retirement_revoke,.drained=retirement_drain};
+    n.memory.vxd_provider=&provider;
+    n.host=(struct ndis_user_host){.state=NDIS_HOST_LIVE,.generation=7,.image=&image};
+    n.host.ops=(struct ndis_host_ops){&n,owned,mapping,map,mask,cause,notify,fence,detach,retain,cancel,record};
+    n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;
+    adapters[0]=&n;task.state=T_BLOCKED;task.ndis_user_host=&n.host;
+    n.irq_attached=true;irq_handler=interrupt;
+    unsigned q0=quarantines,r0=pci_releases,k0=orderly_kills,hw0=hardware_retired;
+    n.host.syscall_active=true;
+    assert(ndis_native_stop(&n,"test")==-EAGAIN && n.host.state==NDIS_HOST_LIVE && !pci_quiesces);
+    n.host.syscall_active=false;n.host.depth=1;
+    assert(ndis_native_stop(&n,"test")==-EAGAIN && n.host.state==NDIS_HOST_LIVE);
+    n.host.depth=0;
+    assert(ndis_native_stop(&n,"test")==-EAGAIN && n.host.state==NDIS_HOST_FENCING && n.host.orderly);
+    assert(n.task && image.loaded && image.entered && !n.retained && !irq_handler && !pci_quiesces && retirement_revoked);
+    retirement_drained=true;
+    assert(!ndis_native_stop(&n,"test") && n.host.state==NDIS_HOST_STOPPED && !n.retained && !n.task && !irq_handler);
+    assert(!adapters[0] && quarantines==q0 && pci_quiesces==1 && pci_releases==r0+1 && orderly_kills==k0+1);
+    assert(!image.loaded && !image.entered && irq.state==RS_RELEASED);
+    assert(hardware_retired==hw0+1);
+    assert(!ndis_native_stop(&n,"test") && pci_releases==r0+1);
+    n=saved;irq=saved_irq;qualified=was_qualified;memcpy(adapters,saved_adapters,sizeof(saved_adapters));
+    puts("PASS round 34 PCI orderly retirement: returned Halt/Unload, syscall/callback exclusion, detach before quiesce/release, no fault quarantine, idempotent stop");
+}
+static uint32_t register_stack[3];
+static int register_stack_write(void *ctx,uint32_t at,const void *data,uint32_t bytes)
+{
+    assert(ctx==&n && at==0x290000-sizeof(register_stack) && bytes==sizeof(register_stack));
+    memcpy(register_stack,data,bytes);return 1;
+}
+static void round34_register_transport(const struct ntimage *base)
+{
+    struct ndis_native saved=n;struct resource saved_irq=irq;bool was_qualified=qualified;
+    qualified=true;claim_live=true;irq.state=RS_ACTIVE;irq.owner=owner;
+    struct ntimage image=*base;image.quarantined=false;
+    n=(struct ndis_native){.pci=pci,.task=&task,.owner=owner,.irq_claim=2,.irq_generation=3,.hardware=&q};
+    n.memory.generation=7;n.shared_address=0x300000;n.channel.shared=&shared;
+    n.host=(struct ndis_user_host){.state=NDIS_HOST_LIVE,.generation=7,.image=&image,.native=&n,
+        .dispatcher=0x200000,.dispatcher_return=0x200020,.stack_bytes=4096,.dispatch_stack={0x290000}};
+    n.host.ops=(struct ndis_host_ops){&n,owned,mapping,map,mask,cause,notify,fence,detach,retain,cancel,record};
+    n.host.nt=&n.nt;n.nt.host=&n.host;n.nt.ops.context=&n;n.nt.ops.write=register_stack_write;
+    struct ndis_register_callback regs={.eax=0x40,.ecx=2,.edx=3,.edi=0x5678,.esi=0x12345000};
+    uint32_t token=0;assert(ndis_native_enqueue_registers(&n,0x101100,&regs,0,&token));
+    struct trap_frame tf={.cs=0x1b,.user_ss=0x23,.eip=0x200000,.user_esp=0x280000,.eflags=0x202};
+    struct trap_frame before=tf;
+    assert(ndis_host_deliver(&n.host,&tf,0) && tf.eip==0x101100 && tf.user_esp==0x290000-12);
+    assert(tf.eax==0x40 && tf.ecx==2 && tf.edx==3 && tf.edi==0x5678 && tf.esi==0x12345000 && !tf.ebp && !tf.ebx);
+    assert(register_stack[0]==0x200020 && register_stack[1]==token && register_stack[2]==7);
+    struct ndis_host_event event=n.host.active[0];
+    assert(ndis_host_return_event(&n.host,&tf,7,token,1) && !memcmp(&tf,&before,sizeof(tf)));
+    ndis_native_callback_result(&n,&event,0x1f);uint32_t status=0;
+    assert(ndis_native_take_result(&n,7,token,&status) && status==0x1f && !n.register_callback[0]);
+    assert(!ndis_native_take_result(&n,7,token,&status));
+    /* Reused callback slots return to the ordinary stdcall dispatcher. */
+    assert(ndis_native_enqueue(&n,NDIS_HOST_LIFECYCLE,0x101100,0,NULL,1,&token));
+    assert(ndis_host_deliver(&n.host,&tf,1) && tf.eip==0x200000 && tf.user_esp==0x290000);
+    n=saved;irq=saved_irq;qualified=was_qualified;
+    puts("PASS round 34 register callback transport: exact Win9x registers, checked RET/token/generation stack, continuation restore and one result, ordinary slot reuse");
+}
+static void round34_configuration_retirement(void)
+{
+    static struct ndis_native retired;
+    assert(!ndis_native_config_write(&retired,"adapter/","Mode",NDP_DWORD,4,copy_fill,"\1\0\0\0"));
+    assert(ndis_native_config_key(&retired,"service/Volatile",NDIS_CONFIG_KEY_MARK));
+    assert(retired.config_writes && retired.config_volatile && retired.config_write_bytes);
+    assert(!ndis_native_config_forget(&retired) && retired.config_writes);
+    retired.host.state=NDIS_HOST_STOPPED;retired.task=&task;
+    assert(!ndis_native_config_forget(&retired));retired.task=NULL;retired.retained=true;
+    assert(!ndis_native_config_forget(&retired));retired.retained=false;
+    assert(ndis_native_config_forget(&retired) && !retired.config_writes && !retired.config_volatile &&
+        !retired.config_write_bytes && !retired.config_sequence && !retired.config_persisted);
+    assert(ndis_native_config_forget(&retired));
+    retired.member_count=1;retired.member[0].pci=(struct pci_func){.bus=2,.dev=9};
+    char tag[16],key[96],volatile_key[96];ndis_native_member_tag(&retired.member[0].pci,tag);
+    snprintf(key,sizeof(key),"%s/adapter/",tag);snprintf(volatile_key,sizeof(volatile_key),"%s/service/Volatile",tag);
+    assert(!ndis_native_config_write(&retired,"adapter/","Mode",NDP_DWORD,4,copy_fill,"\1\0\0\0"));
+    assert(ndis_native_config_key(&retired,"service/Volatile",NDIS_CONFIG_KEY_MARK));
+    const uint32_t own_bytes=retired.config_write_bytes;
+    assert(!ndis_native_config_write(&retired,key,"Mode",NDP_DWORD,4,copy_fill,"\2\0\0\0"));
+    assert(ndis_native_config_key(&retired,volatile_key,NDIS_CONFIG_KEY_MARK));
+    assert(retired.config_member_sequence[0]!=retired.config_member_persisted[0]);
+    static struct ndis_native peer;
+    peer.pci=retired.member[0].pci;
+    assert(!ndis_native_config_write(&peer,"adapter/","Mode",NDP_DWORD,4,copy_fill,"\1\0\0\0"));
+    peer.config_persisted=peer.config_sequence;
+    assert(!ndis_native_config_member_split(&retired,0,&peer) && retired.config_write_bytes>own_bytes);
+    retired.config_member_persisted[0]=retired.config_member_sequence[0];retired.host.state=NDIS_HOST_LIVE;
+    assert(!ndis_native_config_member_split(&retired,0,&peer));retired.host.state=NDIS_HOST_STOPPED;
+    peer.task=&task;assert(!ndis_native_config_member_split(&retired,0,&peer));peer.task=NULL;
+    uint32_t peer_bytes=peer.config_write_bytes;peer.config_write_bytes=NDIS_CONFIG_WRITE_LIMIT;
+    assert(!ndis_native_config_member_split(&retired,0,&peer));peer.config_write_bytes=peer_bytes;
+    assert(ndis_native_config_member_split(&retired,0,&peer));
+    struct ndp_value_view value;
+    assert(retired.config_write_bytes==own_bytes && !retired.config_member_sequence[0] &&
+           ndis_native_config_value(&retired,0,&value) && !strcmp(value.key,"adapter/") && value.data[0]==1 &&
+           !ndis_native_config_value(&retired,1,&value));
+    assert(ndis_native_config_value(&peer,0,&value) && !strcmp(value.key,"adapter/") && value.data[0]==2 &&
+           !ndis_native_config_value(&peer,1,&value) && peer.config_sequence!=peer.config_persisted);
+    assert(ndis_native_config_key(&peer,"service/Volatile",NDIS_CONFIG_KEY_TRANSIENT));
+    assert(!ndis_native_config_key(&retired,volatile_key,NDIS_CONFIG_KEY_EXISTS));
+    assert(ndis_native_config_member_split(&retired,0,&peer)); /* retry after another member was busy */
+    assert(ndis_native_config_forget(&retired));peer.host.state=NDIS_HOST_STOPPED;
+    assert(ndis_native_config_forget(&peer));
+    puts("PASS round 34 configuration retirement: only a clean stopped host forgets values/volatile keys before a different card reuses the address");
+}
 static struct ndis_native shutdown_host;
 static struct ndis_miniport shutdown_member,shutdown_im;
 static unsigned shutdown_calls,shutdown_faults;static bool shutdown_hold;
@@ -1053,13 +1188,16 @@ int main(void)
     round32_team_hardware(&image);
     round34_isa(&image);
     round34_shutdown();
-    /* fx-cardbus round 2: a hot-inserted network function schedules the
-     * installed-package scan; another class does not; a removal retires it */
+    /* Boot and hotplug use identical ID-based admission, including bus
+     * packages on a function whose class is not network. */
     struct pci_func nic={.bus=1,.dev=0,.fn=0,.class_code=2,.subclass=0},
         wireless={.bus=1,.class_code=2,.subclass=0x80},modem={.bus=1,.class_code=7,.subclass=3};
     ndis_native_pci_hotplug(&nic,true);ndis_native_pci_hotplug(&wireless,true);
     ndis_native_pci_hotplug(&modem,true);ndis_native_pci_hotplug(NULL,true);
-    assert(schedules==2 && !retired);
-    ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==2);
+    assert(schedules==3 && !retired);
+    ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==3);
+    round34_pci_retirement();
+    round34_register_transport(&image);
+    round34_configuration_retirement();
     puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine; hot-insert schedules the package scan, removal retires");fflush(stdout);return 0;
 }

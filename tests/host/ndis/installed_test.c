@@ -22,13 +22,15 @@ static unsigned writes,freed,allocations,notifications,markers,polls;
 static bool fail_marker,fail_pool,fail_write,pending_oid,fail_oid;
 static uint32_t filter;
 static uint8_t memory[512];
+static bool pci_clean_retirement;
+int ndis_native_config_forget(struct ndis_native *n) { assert(n->host.state==NDIS_HOST_STOPPED);return 1; }
 int ksnprintf(char *out,size_t capacity,const char *format,...)
 { va_list args;va_start(args,format);int n=vsnprintf(out,capacity,format,args);va_end(args);return n; }
 bool ndis_host_live(const struct ndis_user_host *h) { return h && h->state==NDIS_HOST_LIVE; }
 int ndis_mp_medium(struct ndis_miniport *m,uint32_t medium)
 { assert(m==&card.native.miniport && medium==NDIS_MEDIUM_IRDA);m->medium=medium;return 1; }
 int ndis_native_stop(struct ndis_native *n,const char *why)
-{ ndis_host_stop(&n->host,why,0,0,ndis_execution_now());if(n->nonpci && n->host.idle_proved) n->host.state=NDIS_HOST_STOPPED;return n->host.idle_proved?0:-EIO; }
+{ ndis_host_stop(&n->host,why,0,0,ndis_execution_now());if((n->nonpci || pci_clean_retirement) && n->host.idle_proved) n->host.state=NDIS_HOST_STOPPED;return n->host.idle_proved?0:-EIO; }
 int ndis_native_fullmac_halt(struct ndis_native *n) { return ndis_mp_halt(&n->miniport); }
 int ndis_native_fullmac_oid(struct ndis_native *n,bool set,uint32_t oid,const void *data,uint32_t bytes)
 { return ndis_mp_oid(&n->miniport,set,oid,data,bytes); }
@@ -38,6 +40,13 @@ uint64_t ndis_execution_now(void) { return clock_us; }
 static void (*test_sleep_hook)(void);
 void task_sleep_ms(uint32_t ms) { clock_us+=(uint64_t)ms*1000;if(test_sleep_hook) test_sleep_hook(); }
 void net_state_changed(void) { notifications++; }
+static bool netif_retire_busy;
+bool netif_retire_external(struct netif *d,void *context,gen_t generation)
+{
+    assert(context==&card.native && d==card.native.netif && generation==card.native.host.retired_generation);
+    if(netif_retire_busy) return false;
+    d->vacant=true;d->driver_context=NULL;return true;
+}
 /* fx-ndis round 32 (teams): the attempt store across a simulated reboot,
  * one open marker per key (the group's members included). */
 static struct installed card2,card3;static bool r32_open[3];
@@ -902,6 +911,8 @@ int ndis_native_component_remove(struct ndis_native *n,unsigned c,uint64_t now)
     if(n->component_module[c]>=0) n->modules[n->component_module[c]]=0;
     memset(&n->ndis.component[c],0,sizeof(n->ndis.component[c]));n->component_module[c]=-1;return 0;
 }
+int ndis_native_config_member_split(struct ndis_native *n,unsigned k,struct ndis_native *to)
+{ assert(n==&card.native && k<card.team_count && to==&card.team[k]->native && config_saved(&card));return 1; }
 void ndis_native_config_part_clear(struct ndis_native *n,unsigned part) { assert(n==&card.native && part>=NDIS_CONFIG_PART_COMPONENT(0));r32_clears++; }
 static void round32_hot_binding(void)
 {
@@ -1049,6 +1060,50 @@ static void raw_protocol_ready(void)
     s.activation.state=NDIS_ACT_READY;assert(protocol_work_ready(&s));
     puts("PASS raw full-MAC protocols bind before packet admission; stopped and Ethernet adapters retain their admission rules");
 }
+static void round34_cardbus_retirement(void)
+{
+    struct installed saved=card;struct installed *slots[NDIS_HOST_MAX];memcpy(slots,installed,sizeof(slots));
+    memset(installed,0,sizeof(installed));installed[0]=&card;
+    card.pci=(struct pci_func){.bus=2,.dev=3,.vendor=0x8086,.device=0x100e};
+    card.native.nonpci=false;card.native.netif=NULL;card.native.host.state=NDIS_HOST_LIVE;
+    card.native.miniport.state=NDIS_MP_RUNNING;card.control_busy=false;card.leader=NULL;card.team_count=0;
+    card.pci_absent=card.pci_restart=false;card.activation.state=NDIS_ACT_TESTING;card.activation.attempt=false;
+    pci_clean_retirement=true;unsigned h=halts,u=unloads;
+    ndis_installed_removed(&card.pci);
+    assert(card.pci_absent && !card.pci_restart && card.native.host.state==NDIS_HOST_STOPPED);
+    assert(halts==h+1 && unloads==u+1 && !strcmp(card.reason,"removed"));
+    ndis_installed_removed(&card.pci);assert(halts==h+1 && unloads==u+1);
+    struct netif row={.driver_context=&card.native,.generation=7};
+    card.native.netif=&row;card.native.host.retired_generation=7;
+    netif_retire_busy=true;assert(!retire_netif(&card) && card.native.netif==&row && !row.vacant);
+    netif_retire_busy=false;card.native.retained=true;assert(!retire_netif(&card));card.native.retained=false;
+    assert(retire_netif(&card) && !card.native.netif && row.vacant && !row.driver_context);
+    struct pci_func other=card.pci;other.dev++;
+    ndis_installed_arrived(&other);assert(card.pci_absent && !card.pci_restart);
+    ndis_installed_arrived(&card.pci);assert(!card.pci_absent && card.pci_restart);
+    /* A real fault remains retained and cannot be revived by arrival. */
+    card.pci_absent=true;card.pci_restart=false;card.native.retained=true;
+    card.native.host.state=NDIS_HOST_QUARANTINED;
+    ndis_installed_arrived(&card.pci);assert(!card.pci_absent && !card.pci_restart && card.native.retained);
+    /* A group retains its member/package mapping across a busy settings
+     * store; only the completed persistence permits peers to restart. */
+    static struct installed peer;memset(&peer,0,sizeof(peer));peer.leader=&card;
+    card.native.retained=false;card.native.host.state=NDIS_HOST_STOPPED;
+    card.team_count=1;card.team[0]=&peer;card.native.config_member_sequence[0]=2;
+    card.native.config_member_persisted[0]=1;
+    assert(!retire_team(&card) && card.team_retire_pending && peer.leader==&card && card.team_count==1);
+    peer.pci=other;peer.pci_absent=true;
+    installed[1]=&peer;
+    ndis_installed_arrived(&peer.pci);
+    assert(!peer.pci_absent && peer.pci_restart && peer.leader==&card);
+    card.native.config_sequence=card.native.config_persisted;
+    card.native.config_bus_sequence=card.native.config_bus_persisted;
+    for(unsigned c=0;c<card.component_count;c++) card.native.config_component_sequence[c]=card.native.config_component_persisted[c];
+    card.native.config_member_persisted[0]=2;
+    assert(retire_team(&card) && !card.team_retire_pending && !card.team_count && !peer.leader && peer.pci_restart);
+    pci_clean_retirement=false;card=saved;memcpy(installed,slots,sizeof(slots));
+    puts("PASS round 34 installed CardBus removal: Halt then Unload, stopped insertion retired once, explicit arrival enables reuse, retained fault not revived");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
@@ -1060,6 +1115,7 @@ int main(void)
     round34_isa_inventory();
     round34_firmware_lifecycle();
     raw_protocol_ready();
+    round34_cardbus_retirement();
     round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "

@@ -189,6 +189,16 @@ int main(void)
     profile_driver="Synthetic"; assert(admit(NULL,NULL) && admit(&pci,approved_seal)); profile_driver=NULL;
     puts("PASS G30B NDIS package gate: disabled and wrong-service profiles refused before loading/binding");
     native_owned=1; assert(!admit(NULL,NULL)); assert(!admit(&pci,approved_seal)); native_owned=0;
+    native_owned=1;native.isa=true;assert(admit(NULL,NULL) && admit(&pci,approved_seal));native.isa=false;native_owned=0;
+    native_owned=1;native.vacant=true;
+    for(unsigned k=0;k<3;k++) native.claims[k]=-1;
+    assert(admit(NULL,NULL) && admit(&pci,approved_seal));
+    native.running=true;assert(!admit(NULL,NULL));native.running=false;
+    native.quarantined=true;assert(!admit(NULL,NULL));native.quarantined=false;
+    native.servicing=true;assert(!admit(NULL,NULL));native.servicing=false;
+    native.claims[1]=0;assert(!admit(NULL,NULL));native.claims[1]=-1;
+    native_match=true;assert(!admit(NULL,NULL));native_match=false;
+    native_owned=0;native.vacant=false;
     native_match=true;assert(!admit(NULL,NULL) && !admit(&pci,approved_seal));native_match=false;
     fail_read=1; assert(!admit(NULL,NULL)); fail_read=0;
     extra_manifest=1; assert(!admit(NULL,NULL)); extra_manifest=0;

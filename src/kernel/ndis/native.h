@@ -102,6 +102,8 @@ struct ndis_hardware {
 bool ndis_native_isa_setup(struct ndis_native *);
 bool ndis_native_isa_range(const struct ndis_native *,unsigned type,uint32_t base,uint32_t bytes);
 const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *,const struct pci_func *);
+/* After the host/member's mappings, task and resource claims are retired. */
+void ndis_hardware_retire(const struct pci_func *,const struct ndis_hardware *);
 bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *,const uint8_t seal[32]);
 bool ndis_package_busy(const struct pci_func *);
 struct ndis_native {
@@ -130,7 +132,11 @@ struct ndis_native {
     uint32_t isr, dpc, irq_delivery, isr_callback,dpc_callback;
     uint32_t shared_address,adapter_context,callback_token[NDIS_RING_SLOTS];
     uint32_t result_token[NDIS_RING_SLOTS],result[NDIS_RING_SLOTS];
-    bool irq_attached,detach_pending,retained,irq_accounted,dpc_phase;
+    /* PCCARD's 0:32 callback ABI (Intel US5696970): kernel-owned registers,
+     * never an NT argument vector supplied by the foreign driver. */
+    struct ndis_register_callback { uint32_t eax,ebx,ecx,edx,esi,edi,ebp; } callback_registers[NDIS_RING_SLOTS];
+    bool register_callback[NDIS_RING_SLOTS];
+    bool irq_attached,detach_pending,retained,irq_accounted,dpc_phase,orderly_waiting_drain;
     uint16_t isa_irq_attached,isa_irq_pending,isa_irq_detach;
     uint8_t isa_irq_active;
     /* fx-ndis round 24 (lead decision 2): the routines connected to the
@@ -265,6 +271,8 @@ void ndis_native_poll(struct ndis_native *);
 void ndis_native_tick(struct ndis_native *);
 int ndis_native_enqueue(struct ndis_native *,enum ndis_host_kind,uint32_t address,
                          unsigned argc,const uint32_t *arguments,uint64_t now,uint32_t *token);
+int ndis_native_enqueue_registers(struct ndis_native *,uint32_t address,
+                                  const struct ndis_register_callback *,uint64_t now,uint32_t *token);
 /* NDIS MiniportISR registration (context n->adapter_context), shared and
  * level-sensitive as ndis_mp_irq admits it, and its removal. */
 int ndis_native_irq_bind(struct ndis_native *,uint32_t isr,uint32_t dpc);
@@ -278,6 +286,9 @@ int ndis_native_irq_connect(struct ndis_native *,const struct ndis_native_isr *)
 int ndis_native_irq_disconnect(struct ndis_native *,bool service,uint32_t key);
 int ndis_native_miniport_init(struct ndis_native *);
 int ndis_native_stop(struct ndis_native *,const char *reason);
+/* A different card at a retired PCI address has a different registry key.
+ * Caller persists the previous package's values before forgetting them. */
+int ndis_native_config_forget(struct ndis_native *);
 int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t token,uint32_t *result);
 /* fx-ndis round 23: the written-value store (native_ndis.c) for the NT
  * registry services, and the IoConnectInterrupt binding (native.c). */
@@ -476,6 +487,9 @@ int ndis_native_driver_held(struct ndis_native *,uint32_t driver);
  * host's store once its removal persisted them (the slot's next protocol
  * starts from its own record); the part's sequences restart at 0. */
 void ndis_native_config_part_clear(struct ndis_native *,unsigned part);
+/* Move a durable stopped member's tagged values/volatile keys to its own
+ * stopped/new context before the group's member mapping changes. */
+int ndis_native_config_member_split(struct ndis_native *,unsigned member,struct ndis_native *);
 /* fx-ndis round 25: the host operations a bus-driver PnP model (bus.h)
  * runs on: driver routines as PASSIVE lifecycle calls, their results, the
  * host's liveness, and a fault stop with the attempt record. */

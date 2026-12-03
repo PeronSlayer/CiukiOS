@@ -362,10 +362,11 @@ static bool interrupt(unsigned irq,const char *owner)
  * function that left (its slot and BDF freed, so the card can come back). */
 extern void ndis_installed_schedule(void) __attribute__((weak));
 extern void ndis_installed_removed(const struct pci_func *p) __attribute__((weak));
+extern void ndis_installed_arrived(const struct pci_func *p) __attribute__((weak));
 /* fx-cardbus (docs/design/pccard-cardbus.md 7): the function of a CardBus
  * adapter is about to leave with its card (registry.c hot-plug
- * notification, task context): its host stops as for any device fault, so
- * the miniport is fenced and unbound before the function disappears (RK
+ * notification, task context): its installed owner halts/unloads first,
+ * with a fallback fault fence before the function disappears (RK
  * wrkc15_7.htm: removal of a PC Card adapter is an orderly shutdown).
  * Round 2: a network function that arrives (a CardBus NIC inserted, or one
  * present at boot whose socket came up after net_init) starts its
@@ -377,18 +378,27 @@ void ndis_native_pci_hotplug(const struct pci_func *p,bool added)
 {
     if(!p) return;
     if(added) {
-        /* Network controllers also include wireless/other subclasses;
-         * the installed-package scan decides whether a driver matches. */
-        if(p->class_code==2 && ndis_installed_schedule) ndis_installed_schedule();
+        /* Package IDs also cover bus functions with a non-network class
+         * (round 26). Let the same admission scan used at boot decide. */
+        if(ndis_installed_arrived) ndis_installed_arrived(p);
+        if(ndis_installed_schedule) ndis_installed_schedule();
         return;
     }
+    /* The installed owner first runs Halt/Unload while the socket is still
+     * powered. Only an unretired host takes the fault fence below. */
+    if(ndis_installed_removed) ndis_installed_removed(p);
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         struct ndis_native *n=adapters[i];
-        if(!n || n->pci.bus!=p->bus || n->pci.dev!=p->dev || n->pci.fn!=p->fn || !ndis_host_live(&n->host)) continue;
+        if(!n || !ndis_host_live(&n->host)) continue;
+        bool matches=n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn;
+        for(unsigned k=0;k<n->member_count;k++) {
+            const struct pci_func *m=&n->member[k].pci;
+            matches|=m->bus==p->bus && m->dev==p->dev && m->fn==p->fn;
+        }
+        if(!matches) continue;
         ndis_host_stop(&n->host,"device-removed",0,0,ndis_execution_now());
         klog("[ndis] adapter %02x:%02x.%u removed with its card; host stopped",p->bus,p->dev,p->fn);
     }
-    if(ndis_installed_removed) ndis_installed_removed(p);
 }
 int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *image,unsigned index,
                       int claim,gen_t claim_gen,const char *owner,uint32_t generation,
@@ -582,11 +592,25 @@ int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t 
     while(slot<NDIS_RING_SLOTS && (n->callback_token[slot] || n->result_token[slot])) slot++;
     if(slot==NDIS_RING_SLOTS) { irq_restore(flags);return 0; }
     uint32_t *vector=n->channel.shared->callback[slot];vector[0]=argc;
+    n->register_callback[slot]=false;
     for(unsigned i=0;i<argc;i++) vector[i+1]=args[i];
     uint32_t id=0;
     int ok=ndis_host_enqueue(&n->host,kind,address,n->shared_address+
         offsetof(struct ndis_channel_shared,callback)+slot*(uint32_t)sizeof(n->channel.shared->callback[0]),now,&id);
     if(ok) { n->callback_token[slot]=id;if(token) *token=id; }
+    irq_restore(flags);return ok;
+}
+int ndis_native_enqueue_registers(struct ndis_native *n,uint32_t address,
+                                  const struct ndis_register_callback *registers,uint64_t now,uint32_t *token)
+{
+    if(!n || !registers) return 0;
+    uint32_t flags=irq_save(),id=0;
+    int ok=ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,address,0,NULL,now,&id);
+    if(ok) {
+        unsigned slot=0;while(slot<NDIS_RING_SLOTS && n->callback_token[slot]!=id) slot++;
+        n->callback_registers[slot]=*registers;n->register_callback[slot]=true;
+        if(token) *token=id;
+    }
     irq_restore(flags);return ok;
 }
 /* fx-ndis round 24: a delivery starts at the first connected routine. */
@@ -719,6 +743,7 @@ void ndis_native_callback_result(struct ndis_native *n,const struct ndis_host_ev
     if(!n || !e || !ndis_host_live(&n->host)) return;
     unsigned slot=0;while(slot<NDIS_RING_SLOTS && n->callback_token[slot]!=e->token) slot++;
     if(slot==NDIS_RING_SLOTS) { ndis_host_stop(&n->host,"unknown-native-callback",0,e->address,ndis_execution_now());return; }
+    n->register_callback[slot]=false;
     n->callback_token[slot]=0;
     /* Void NT DPC, work item or callback notification: no result slot. */
     if(n->host.nt && ndis_nt_void_done(n->host.nt,e->token)) return;
@@ -758,6 +783,50 @@ static bool isa_released_idle(int handle,gen_t generation)
     }
     return false;
 }
+static bool pci_released_idle(int handle,gen_t generation)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        const struct ndis_native *n=adapters[i];
+        if(!n || n->nonpci || !n->host.orderly || n->host.state!=NDIS_HOST_FENCING ||
+           !n->host.idle_proved || n->task || n->retained || n->memory.retained ||
+           n->host.depth || n->host.syscall_active || n->irq_attached || n->detach_pending) continue;
+        bool attached=false;
+        for(unsigned k=0;k<n->member_count;k++) attached|=n->member[k].line_attached || n->member[k].detach_pending;
+        if(attached) continue;
+        if(n->irq_claim==handle && n->irq_generation==generation) return true;
+        for(unsigned k=0;k<n->member_count;k++)
+            if(n->member[k].own_line && n->member[k].irq_claim==handle && n->member[k].irq_generation==generation) return true;
+        for(unsigned k=0;k<n->port_count;k++)
+            if(n->port_claim[k]==handle && n->port_generation[k]==generation) return true;
+        for(unsigned k=0;k<NDIS_HOST_MAPS;k++) {
+            const struct ndis_user_grant *g=&n->memory.grant[k];
+            if(g->admitted && g->view.kind==NDIS_HOST_BAR && g->claim==handle && g->claim_generation==generation) return true;
+        }
+    }
+    return false;
+}
+static int pci_release_claim(int handle,gen_t generation)
+{
+    const struct resource *r=handle>=0?registry_get((unsigned)handle):NULL;
+    if(!r || r->generation!=generation) return -EIO;
+    /* A line or BAR can occur in more than one native view. */
+    if(r->state==RS_RELEASED) return 0;
+    if(r->state==RS_ACTIVE && registry_quiesce(handle,generation,pci_released_idle)) return -EIO;
+    return registry_release(handle,generation);
+}
+static int pci_release_claims(struct ndis_native *n)
+{
+    if(pci_release_claim(n->irq_claim,n->irq_generation)) return -EIO;
+    for(unsigned k=0;k<n->member_count;k++)
+        if(n->member[k].own_line && pci_release_claim(n->member[k].irq_claim,n->member[k].irq_generation)) return -EIO;
+    for(unsigned k=0;k<n->port_count;k++)
+        if(pci_release_claim(n->port_claim[k],n->port_generation[k])) return -EIO;
+    for(unsigned k=0;k<NDIS_HOST_MAPS;k++) {
+        const struct ndis_user_grant *g=&n->memory.grant[k];
+        if(g->admitted && g->view.kind==NDIS_HOST_BAR && pci_release_claim(g->claim,g->claim_generation)) return -EIO;
+    }
+    return 0;
+}
 /* A successful Halt/Unload does not itself authorize reuse. Only this
  * trusted worker path can retire entered ISA images: the PIC/8237 fence,
  * no executing callback, no user mappings, and enumerator restoration all
@@ -765,30 +834,58 @@ static bool isa_released_idle(int handle,gen_t generation)
 int ndis_native_stop(struct ndis_native *n,const char *why)
 {
     if(!n) return -EINVAL;
-    if(!n->nonpci) {
-        ndis_host_stop(&n->host,why,0,0,ndis_execution_now());
-        return n->host.idle_proved?0:-EIO;
-    }
+    const struct ndis_vxd_provider *p=n->memory.vxd_provider;
     if(n->host.state==NDIS_HOST_STOPPED) return 0;
+    if(n->host.orderly && n->host.state==NDIS_HOST_FENCING && n->orderly_waiting_drain) {
+        if(!n->task || n->task==g_current || n->task->state!=T_BLOCKED || n->host.depth || n->host.syscall_active ||
+           (p && p->drained && !p->drained(p->context,p->generation))) return -EAGAIN;
+        n->orderly_waiting_drain=false;
+        goto provider_drained;
+    }
     if(!ndis_host_live(&n->host) || n->retained) return -EIO;
     if(!n->task || n->task==g_current || n->task->state!=T_BLOCKED || n->host.depth || n->host.syscall_active) return -EAGAIN;
     for(unsigned i=0;i<NDIS_BIND_PROTOCOLS;i++) if(n->held[i].live) return -EBUSY;
     for(unsigned i=0;i<n->unload_walk.count;i++) if(n->unload_walk.kept[i]) return -EBUSY;
+    if(!n->nonpci) {
+        const int e=ndis_native_unload(n,ndis_execution_now());
+        if(e) return e;
+    }
     uint32_t f=irq_save();
     n->host.orderly=true;n->host.state=NDIS_HOST_FENCING;
     n->host.retired_generation=n->host.generation;n->host.generation=0;
-    const struct ndis_vxd_provider *p=n->memory.vxd_provider;
     if(p && p->generation==n->host.retired_generation && p->revoke) p->revoke(p->context,p->generation);
     n->host.port_count=0;irq_restore(f);
-    n->host.idle_proved=n->hardware && n->hardware->stop(n);
+    if(n->nonpci) n->host.idle_proved=n->hardware && n->hardware->stop(n);
+    else {
+        uint16_t before,after;
+        /* Returned Halt/Unload, then independent command readback. The
+         * fault fence deliberately cannot make this orderly proof. */
+        n->host.idle_proved=ndis_pci_disable(&n->pci,&before,&after);
+        for(unsigned k=0;k<n->member_count;k++)
+            n->host.idle_proved=ndis_pci_disable(&n->member[k].pci,&before,&after) && n->host.idle_proved;
+    }
     if(!n->host.idle_proved) goto failed;
     for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) n->isrs[i].live=false;
+    if(!n->nonpci && n->irq_attached) {
+        int e=irq_chain_remove(n->pci.irq_line,interrupt,n->owner);
+        if(e && e!=-ENOENT) goto failed;
+        n->irq_attached=false;
+    }
+    for(unsigned k=0;k<n->member_count;k++) if(n->member[k].line_attached) {
+        int e=irq_chain_remove(n->member[k].pci.irq_line,interrupt,n->owner);
+        if(e && e!=-ENOENT) goto failed;
+        n->member[k].line_attached=n->member[k].detach_pending=false;
+    }
     for(unsigned line=1;line<16;line++) if(n->isa_irq_attached&(1u<<line)) {
         int e=irq_chain_remove(line,interrupt,n->owner);
         if(e && e!=-ENOENT) goto failed;
         n->isa_irq_attached&=(uint16_t)~(1u<<line);
     }
     n->irq_attached=n->detach_pending=false;n->isa_irq_detach=0;
+    if(p && p->drained && !p->drained(p->context,p->generation)) {
+        n->orderly_waiting_drain=true;return -EAGAIN;
+    }
+provider_drained:
     for(unsigned i=0;i<NDIS_HOST_MAPS;i++) if(n->host.mappings[i].live) {
         if(map(n,&n->host.mappings[i],false)) goto failed;
         n->host.mappings[i].live=false;
@@ -799,10 +896,12 @@ int ndis_native_stop(struct ndis_native *n,const char *why)
     /* Restoring an initially active enumerator tuple may otherwise
      * reactivate an old IRQ/DMA channel after its pins have been freed.
      * Restore it disabled, fence both tuples again, and only then unpin. */
-    struct ndis_cm_assignment original;
-    if(ndis_isa_restore_reserve(&n->isa_id,n->owner,&n->isa_claims,&original,&n->isa_restore_guard) ||
-       !isa_original_fence(n,&original) || ndis_isa_restore(&n->isa_id) ||
-       !isa_original_fence(n,&original) || !n->hardware->stop(n)) goto failed;
+    if(n->nonpci) {
+        struct ndis_cm_assignment original;
+        if(ndis_isa_restore_reserve(&n->isa_id,n->owner,&n->isa_claims,&original,&n->isa_restore_guard) ||
+           !isa_original_fence(n,&original) || ndis_isa_restore(&n->isa_id) ||
+           !isa_original_fence(n,&original) || !n->hardware->stop(n)) goto failed;
+    }
     ndis_sysdma_stop(&n->sysdma,false);
     for(unsigned i=0;i<NDIS_SYSDMA_CHANNELS;i++) if(n->sysdma_pin[i].pages) goto failed;
     for(unsigned i=0;i<NDIS_NT_MAP_POOL;i++) if(n->nt.dma[i].active) {
@@ -821,17 +920,25 @@ int ndis_native_stop(struct ndis_native *n,const char *why)
      * It must not turn this proved orderly shutdown into a host-exit fault. */
     ndis_user_reaped(n->task);
     if(!ndis_native_discard(n) || n->memory.retained) goto failed;
-    if(ndis_isa_release(&n->isa_claims,isa_released_idle)) goto failed;
-    if(ndis_isa_restore_release(&n->isa_restore_guard,isa_released_idle)) goto failed;
-    ndis_isa_stopped(&n->isa_id);
+    if(n->nonpci) {
+        if(ndis_isa_release(&n->isa_claims,isa_released_idle)) goto failed;
+        if(ndis_isa_restore_release(&n->isa_restore_guard,isa_released_idle)) goto failed;
+        ndis_isa_stopped(&n->isa_id);
+    } else {
+        if(pci_release_claims(n)) goto failed;
+        ndis_hardware_retire(&n->pci,n->hardware);
+        for(unsigned k=0;k<n->member_count;k++) ndis_hardware_retire(&n->member[k].pci,n->member[k].hardware);
+    }
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(adapters[i]==n) adapters[i]=NULL;
     n->host.orderly=false;n->host.state=NDIS_HOST_STOPPED;
     return 0;
 failed:
-    ndis_isa_restore_quarantine(n->isa_restore_guard);
+    (void)why;
+    n->orderly_waiting_drain=false;
+    if(n->nonpci) ndis_isa_restore_quarantine(n->isa_restore_guard);
     n->host.orderly=false;n->host.state=NDIS_HOST_LIVE;
     n->host.generation=n->host.retired_generation;
-    ndis_host_stop(&n->host,"isa-orderly-release-failed",0,0,ndis_execution_now());
+    ndis_host_stop(&n->host,n->nonpci?"isa-orderly-release-failed":"pci-orderly-release-failed",0,0,ndis_execution_now());
     return -EIO;
 }
 int ndis_native_init_hold(struct ndis_native *n,bool acquire)
@@ -850,6 +957,7 @@ int ndis_native_discard(struct ndis_native *n)
     if(!n || n->retained || (n->host.image && (n->host.image->entered || n->host.image->quarantined))) return 0;
     const struct ndis_vxd_provider *p=n->memory.vxd_provider;
     if(p && p->revoke) p->revoke(p->context,p->generation);
+    if(p && p->drained && !p->drained(p->context,p->generation)) return 0;
     /* The shared \\Callback namespace slot, then the expansion pool runs,
      * while the task's address space exists. */
     if(n->nt.host) ndis_nt_namespace_leave(&n->nt);
@@ -1147,7 +1255,9 @@ static bool nt_cancel(void *ctx,uint32_t token)
 {
     struct ndis_native *n=ctx;
     if(!ndis_host_cancel_queued(&n->host,n->host.generation,token)) return false;
-    for(unsigned i=0;i<NDIS_RING_SLOTS;i++) if(n->callback_token[i]==token) n->callback_token[i]=0;
+    for(unsigned i=0;i<NDIS_RING_SLOTS;i++) if(n->callback_token[i]==token) {
+        n->callback_token[i]=0;n->register_callback[i]=false;
+    }
     return true;
 }
 static bool nt_wait(void *ctx,bool (*predicate)(void *),void *argument,uint64_t due)

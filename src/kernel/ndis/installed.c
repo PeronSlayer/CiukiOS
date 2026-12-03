@@ -33,6 +33,7 @@ extern int sysvc_pack_config_load(const char *,const uint8_t[32],void *,size_t,s
 #define RUNTIME_BASE 0x20000000u
 struct installed {
     bool isa_absent; /* retained metadata after a removed non-PCI package */
+    bool pci_absent,pci_restart,team_retire_pending; /* retire after member values reach their own packages */
     bool firmware_restart;
     struct ndis_native native;
     struct ntimage image;
@@ -152,6 +153,9 @@ static int service_stop_one(struct installed *);
 static void isa_refresh(void);
 static bool same(const struct pci_func *a,const struct pci_func *b)
 { return a && b && a->bus==b->bus && a->dev==b->dev && a->fn==b->fn; }
+static bool same_card(const struct pci_func *a,const struct pci_func *b)
+{ return same(a,b) && a->vendor==b->vendor && a->device==b->device && a->sub_vendor==b->sub_vendor &&
+    a->sub_device==b->sub_device && a->revision==b->revision; }
 static void reason(struct installed *s,const char *text)
 { ksnprintf(s->reason,sizeof(s->reason),"%s",text); }
 static bool previous(void *ctx)
@@ -376,6 +380,42 @@ static void persist_config(struct installed *s,uint64_t now)
         if(n->config_member_sequence[k]!=n->config_member_persisted[k])
             persist_part(s,s->team[k]->package,NDIS_CONFIG_PART_MEMBER(k),&s->team[k]->config_blocked);
     if(own) persist_part(s,s->package,NDIS_CONFIG_PART_OWN,&s->config_blocked);
+}
+static bool config_saved(const struct installed *s)
+{
+    const struct ndis_native *n=&s->native;
+    if(n->config_sequence!=n->config_persisted || n->config_bus_sequence!=n->config_bus_persisted) return false;
+    for(unsigned c=0;c<s->component_count;c++)
+        if(n->config_component_sequence[c]!=n->config_component_persisted[c]) return false;
+    for(unsigned k=0;k<s->team_count;k++)
+        if(n->config_member_sequence[k]!=n->config_member_persisted[k]) return false;
+    return true;
+}
+static bool retire_netif(struct installed *s)
+{
+    struct ndis_native *n=&s->native;
+    if(!n->netif) return true;
+    if(n->nonpci || n->host.state!=NDIS_HOST_STOPPED || n->retained ||
+       !netif_retire_external(n->netif,n,n->host.retired_generation)) return false;
+    n->netif=NULL;return true;
+}
+static bool retire_team(struct installed *l)
+{
+    if(l->team_count && !config_saved(l)) { l->team_retire_pending=true;return false; }
+    for(unsigned k=0;k<l->team_count;k++)
+        if(!ndis_native_config_member_split(&l->native,k,&l->team[k]->native)) {
+            l->team_retire_pending=true;return false;
+        }
+    for(unsigned k=0;k<l->team_count;k++) {
+        struct installed *m=l->team[k];
+        m->leader=NULL;m->member_index=0;m->team_name[0]=0;
+        m->activation.state=NDIS_ACT_SKIPPED;
+        m->native.host.state=NDIS_HOST_STOPPED; /* members had no separate task */
+        m->pci_restart=!m->pci_absent;
+    }
+    l->team_count=0;memset(l->team,0,sizeof(l->team));l->team_name[0]=0;
+    l->team_retire_pending=false;l->pci_restart=!l->pci_absent;
+    return true;
 }
 /* fx-ndis round 24: the export drivers the driver imports (NVIDIA's
  * NVNRM.SYS, NVSNPU.SYS), loaded into the same host first as Windows'
@@ -774,7 +814,7 @@ static void team_drop(struct installed *s,unsigned k,const char *why)
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
-    if(n->nonpci && n->host.state==NDIS_HOST_STOPPED) {
+    if(n->host.state==NDIS_HOST_STOPPED) {
         /* Only the proved orderly path reaches STOPPED. Configuration
          * writes have boot lifetime; driver objects and callback tokens do
          * not survive a fresh DriverEntry. The netif publisher reuses the
@@ -782,6 +822,7 @@ static int start(void *ctx)
         const struct ndis_isa_identity id=n->isa_id;
         const struct ndis_cm_assignment assignment=n->isa;
         const struct pci_func pci=n->pci;
+        const bool nonpci=n->nonpci;
         struct ndis_config_write *written=n->config_writes;
         struct ndis_config_volatile *volatile_keys=n->config_volatile;
         const uint32_t written_bytes=n->config_write_bytes;
@@ -790,7 +831,7 @@ static int start(void *ctx)
         uint32_t component_sequence[NDIS_BIND_PROTOCOLS],component_persisted[NDIS_BIND_PROTOCOLS];
         memcpy(component_sequence,n->config_component_sequence,sizeof(component_sequence));
         memcpy(component_persisted,n->config_component_persisted,sizeof(component_persisted));
-        memset(n,0,sizeof(*n));n->nonpci=true;n->isa_id=id;n->isa=assignment;n->pci=pci;
+        memset(n,0,sizeof(*n));n->nonpci=nonpci;n->isa_id=id;n->isa=assignment;n->pci=pci;
         n->config_writes=written;n->config_volatile=volatile_keys;n->config_write_bytes=written_bytes;
         n->config_sequence=sequence;n->config_persisted=persisted;
         n->config_bus_sequence=bus_sequence;n->config_bus_persisted=bus_persisted;
@@ -1708,7 +1749,13 @@ static void service(void *arg)
         firmware_pnp_poll();
         for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
             struct installed *s=installed[i];if(!s || s->isa_absent) continue;
+            bool retry=!s->native.nonpci && s->native.host.state==NDIS_HOST_STOPPED &&
+                (s->pci_restart || s->pci_absent) && !config_saved(s);
             persist_fault(s,ndis_execution_now());persist_config(s,ndis_execution_now());
+            if(!s->native.nonpci && s->native.host.state==NDIS_HOST_STOPPED && s->native.netif && retire_netif(s) &&
+               (s->pci_absent || s->pci_restart)) { (void)retire_team(s);ndis_installed_schedule(); }
+            if(s->team_retire_pending && config_saved(s) && retire_team(s)) ndis_installed_schedule();
+            if(retry && config_saved(s)) ndis_installed_schedule();
             if(s->activation.state==NDIS_ACT_BUS) {                     /* round 27: the bus driver's DPCs and timers */
                 ndis_native_poll(&s->native);
                 if(!ndis_host_live(&s->native.host)) { ndis_activation_fault(&s->activation,"ndis-host-quarantined");continue; }
@@ -1947,6 +1994,7 @@ static void child_buses(struct installed *s,const struct pci_func *pci)
 }
 static int lookup(struct installed *s,const struct pci_func *pci)
 {
+    ndis_package_release(s->bus_package);s->bus_package=NULL;s->bus_only=false;
     struct ndp_manifest *bus=0;char bus_path[240];
     int miniport=pci->class_code==2 && !pci->subclass && ndis_package_find(pci,&s->package,s->path);
     int has_bus=ndis_package_find_kind(pci,NDP_KIND_BUS,&bus,bus_path);
@@ -2213,17 +2261,52 @@ void ndis_installed_start(void)
     struct installed *fresh[NDIS_HOST_MAX];unsigned count=0;
     for(unsigned p=0;p<pci_count();p++) {
         const struct pci_func *pci=pci_get(p);bool present=false;unsigned slot=0;
-        for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && !installed[i]->native.nonpci && same(&installed[i]->pci,pci)) present=true;
+        struct installed *reuse=NULL;
+        if(!pci || pci->vendor==0xffff) continue;
+        for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && !installed[i]->native.nonpci && same(&installed[i]->pci,pci)) {
+            struct installed *s=installed[i];present=true;
+            if(!s->pci_absent && s->pci_restart && !s->team_retire_pending &&
+               (!s->leader || (!s->leader->team_retire_pending && !s->leader->native.retained &&
+                               s->leader->native.host.state==NDIS_HOST_STOPPED)) && !s->native.retained && !s->native.netif &&
+               s->native.host.state==NDIS_HOST_STOPPED) reuse=s;
+        }
         while(slot<NDIS_HOST_MAX && installed[slot]) slot++;
-        if(present || slot==NDIS_HOST_MAX || !pci || !pci_irq_routed(pci)) continue;
-        struct installed *s=kpages_alloc_owner(sizeof(*s),MM_NET);if(!s) return;
-        memset(s,0,sizeof(*s));
-        if(!lookup(s,pci)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
+        /* Clean removed contexts can also supply metadata for a new BDF.
+         * Their network row is already detached, so no old row aliases the
+         * native object that this insertion is about to reuse. */
+        if(!present && !reuse) for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+            struct installed *s=installed[i];
+            if(s && !s->native.nonpci && s->pci_absent && !s->leader && !s->team_retire_pending &&
+               s->native.host.state==NDIS_HOST_STOPPED && !s->native.retained && !s->native.netif) { reuse=s;slot=i;break; }
+        }
+        if((present && !reuse) || (!reuse && slot==NDIS_HOST_MAX) || !pci_irq_routed(pci)) continue;
+        struct installed *s=reuse?reuse:kpages_alloc_owner(sizeof(*s),MM_NET);if(!s) return;
+        if(!reuse) memset(s,0,sizeof(*s));
+        if(reuse && !same_card(&s->pci,pci)) {
+            /* Flush using the PREVIOUS package and identity. The next
+             * card must neither inherit those values nor write them into
+             * its own package. Failed store writes stay in the old record
+             * for the worker's existing retry path. */
+            s->config_retry=0;persist_config(s,ndis_execution_now());
+            if(!config_saved(s) || !ndis_native_config_forget(&s->native)) { reason(s,"previous_configuration_not_saved");continue; }
+        }
+        struct ndp_manifest *old=s->package;s->package=NULL;
+        if(!lookup(s,pci)) {
+            s->package=old;
+            if(!reuse) kpages_free_owner(s,sizeof(*s),MM_NET);
+            continue;
+        }
+        ndis_package_release(old);
         s->pci=*pci;s->native.pci=*pci;s->index=p;ksnprintf(s->owner,sizeof(s->owner),"ndis-%u:%u.%u",pci->bus,pci->dev,pci->fn);
         /* ID is BDF-specific, so identical NICs do not share failure history. */
         char key[16];ksnprintf(key,sizeof(key),"ndis-%02x%02x%u",pci->bus,pci->dev,pci->fn);
-        if(!kattempt_key_make(&s->attempt,key,KATTEMPT_PCI,pci->vendor,pci->device)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
-        installed[slot]=s;fresh[count++]=s;
+        if(!kattempt_key_make(&s->attempt,key,KATTEMPT_PCI,pci->vendor,pci->device)) {
+            if(!reuse) { ndis_package_release(s->package);kpages_free_owner(s,sizeof(*s),MM_NET); }
+            continue;
+        }
+        s->pci_absent=s->pci_restart=false;s->activation.state=NDIS_ACT_NEW;
+        if(!reuse) installed[slot]=s;
+        fresh[count++]=s;
     }
     teams_form(fresh,count);
     isa_candidates(fresh,&count);
@@ -2701,16 +2784,19 @@ static int service_stop_one(struct installed *s)
     } else if(state==NDIS_ACT_BUS) {
         /* Round 27: no network function; the bus is removed and its
          * driver unloaded (each routine bounded), then the host stops. */
-        while(e==-EAGAIN && ndis_host_live(&n->host)) {
+        while(e==-EAGAIN && (ndis_host_live(&n->host) || (n->host.orderly && n->host.state==NDIS_HOST_FENCING))) {
+            if(n->host.orderly) { e=ndis_native_stop(n,"service-stopped");if(e==-EAGAIN) task_sleep_ms(1);continue; }
             ndis_native_poll(n);
             int unloaded=ndis_native_unload(n,ndis_execution_now());
             if(unloaded==-EAGAIN) { task_sleep_ms(1);continue; }
             if(unloaded) { e=-EIO;break; }
-            ndis_host_stop(&n->host,"service-stopped",0,0,ndis_execution_now());e=0;
+            e=ndis_native_stop(n,"service-stopped");
+            if(e==-EAGAIN) task_sleep_ms(1);
         }
         if(e==-EAGAIN) e=-EIO;
     } else {
-        while(e==-EAGAIN && ndis_host_live(&n->host)) {
+        while(e==-EAGAIN && (ndis_host_live(&n->host) || (n->host.orderly && n->host.state==NDIS_HOST_FENCING))) {
+            if(n->host.orderly) { e=ndis_native_stop(n,"service-stopped");if(e==-EAGAIN) task_sleep_ms(1);continue; }
             ndis_native_poll(n);
             /* Round 32 (teams): the members' adapters halt first; agent H:
              * also when the first adapter was halted alone (Disable), the
@@ -2735,7 +2821,9 @@ static int service_stop_one(struct installed *s)
     if(e) { ndis_activation_fault(&s->activation,e==-ETIMEDOUT?"ndis-service-stop-timeout":"ndis-service-stop-failed");return e; }
     if(s->activation.attempt) { (void)clear(s);s->activation.attempt=false; }
     s->activation.state=NDIS_ACT_SKIPPED;reason(s,"service_stopped");
+    if(!n->nonpci && n->host.state==NDIS_HOST_STOPPED) (void)retire_netif(s);
     if(n->netif) { n->netif->reason=s->reason;net_state_changed(); }
+    if(s->pci_restart && !s->pci_absent) ndis_installed_schedule();
     return 0;
 }
 int ndis_installed_service_stop(const struct pci_func *p)
@@ -2743,6 +2831,49 @@ int ndis_installed_service_stop(const struct pci_func *p)
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && !installed[i]->native.nonpci && same(&installed[i]->pci,p))
         return service_stop_one(installed[i]);
     return 1;
+}
+/* registry_pci_remove calls this before withdrawing the function. Halt and
+ * unload run while the socket still supplies power. No failed host or its
+ * uncertain backing is recycled by insertion. A clean record can be reused
+ * only after its network row and configuration references are detached. */
+void ndis_installed_removed(const struct pci_func *p)
+{
+    if(!p) return;
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        struct installed *s=installed[i];
+        if(!s || s->native.nonpci || !same(&s->pci,p) || s->pci_absent) continue;
+        struct installed *l=s->leader?s->leader:s;
+        const int e=service_stop_one(l);
+        s->pci_absent=true;
+        if(e<0 || l->native.host.state!=NDIS_HOST_STOPPED) {
+            reason(s,"removed_host_retained");
+            return;
+        }
+        if(!retire_netif(l)) { reason(s,"removed_netif_busy");return; }
+        /* Keep the old member-to-package mapping until every last Halt/
+         * Unload setting write is durable. A busy store uses the worker's
+         * existing retry; no peer inherits another adapter's values. */
+        if(l->team_count) { l->config_retry=0;persist_config(l,ndis_execution_now()); }
+        (void)retire_team(l);
+        reason(s,"removed");
+        if(l->native.netif) {
+            l->native.netif->running=l->native.netif->ready=false;
+            l->native.netif->reason=s->reason;net_state_changed();
+        }
+        ndis_installed_schedule();
+        return;
+    }
+}
+void ndis_installed_arrived(const struct pci_func *p)
+{
+    if(!p) return;
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        struct installed *s=installed[i];
+        if(s && !s->native.nonpci && s->pci_absent && same(&s->pci,p)) {
+            s->pci_absent=false;
+            s->pci_restart=!s->native.retained && (!s->leader || !s->leader->native.retained);
+        }
+    }
 }
 int ndis_installed_nonpci_stop(const struct ndp_device *key)
 {

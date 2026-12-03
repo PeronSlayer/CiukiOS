@@ -159,6 +159,9 @@ struct netif *netif_publish_sibling(struct netif *,const struct netif_driver *,
 int netif_transmit(struct netif *, gen_t, const void *, unsigned length);
 int netif_promiscuous(struct netif *, gen_t, bool);
 int netif_stop(struct netif *);
+/* Kernel owner after a completed external-driver stop. Detaches its exact
+ * context/generation, leaving a vacant stable row; never clears a fault. */
+bool netif_retire_external(struct netif *,void *context,gen_t generation);
 void netif_quarantine(struct netif *, const char *reason);
 bool netif_irq(struct netif *);
 bool netif_poll(struct netif *); /* true: one frame was received */

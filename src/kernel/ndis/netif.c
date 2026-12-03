@@ -11,6 +11,7 @@ static int init(struct netif *d) { return native(d)->miniport.state==NDIS_MP_RUN
 static int stop(struct netif *d)
 {
     struct ndis_native *n=native(d);
+    if(n->host.orderly && n->host.state==NDIS_HOST_FENCING) return ndis_native_stop(n,"miniport-halted");
     ndis_native_poll(n);
     if(!ndis_host_live(&n->host)) return -5;
     if(n->fullmac) {

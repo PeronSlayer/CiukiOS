@@ -152,6 +152,15 @@ void pcc_set_client(struct pcc_dev *d, void *client) { if (d) d->client = client
 const char *pcc_name(struct pcc_dev *d) { return d ? dev_name(&d->p->dev) : ""; }
 
 uint32_t pcc_generation(struct pcc_dev *d) { return d ? d->generation : 0; }
+unsigned pcc_socket_count(void)
+{
+    unsigned count = 0;
+    struct pcmcia_socket *s;
+    down_read(&pcmcia_socket_list_rwsem);
+    list_for_each_entry(s,&pcmcia_socket_list,socket_list) count++;
+    up_read(&pcmcia_socket_list_rwsem);
+    return count;
+}
 bool pcc_owned(struct pcc_dev *d, uint32_t generation)
 {
     /* On this UP kernel, don't let remove + reinsertion run between the
@@ -220,6 +229,20 @@ int pcc_tuple_next(struct pcc_tuple *t, uint8_t *code, uint8_t *length)
     t->tuple = next;
     t->started = true;
     *code = t->tuple.TupleCode; *length = t->tuple.TupleLink;
+    return 0;
+}
+int pcc_tuple_clone(struct pcc_tuple *t,uint8_t code,unsigned attributes,struct pcc_tuple **out)
+{
+    if(!out) return -EINVAL;
+    *out = 0;
+    if(!t || (attributes & ~(TUPLE_RETURN_LINK | TUPLE_RETURN_COMMON))) return -EINVAL;
+    if(!pcc_retain(t->dev,t->generation)) return -ENODEV;
+    struct pcc_tuple *copy = kzalloc(sizeof(*copy),GFP_KERNEL);
+    if(!copy) { pcc_release(t->dev);return -ENOMEM; }
+    *copy = *t;
+    copy->tuple.DesiredTuple = code;copy->tuple.Attributes = attributes;
+    if(!pcc_owned(copy->dev,copy->generation)) { pcc_tuple_close(copy);return -ENODEV; }
+    *out = copy;
     return 0;
 }
 int pcc_tuple_read(struct pcc_tuple *t, unsigned offset, void *out, size_t capacity,

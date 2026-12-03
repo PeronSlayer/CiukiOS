@@ -314,6 +314,17 @@ static void test_client_bridge(void)
     CHECK(pcc_tuple_next(cursor, &code, &length) == 0 && code == 0x1b && length);
     uint8_t first[255], second[255]; size_t copied = 0, total = 0;
     CHECK(pcc_tuple_read(cursor, 0, first, sizeof(first), &copied, &total) == 0 && copied == length && total == length);
+    struct pcc_tuple *copy = 0;
+    uint8_t first_length = length;
+    copy=(struct pcc_tuple *)(uintptr_t)1;
+    CHECK(pcc_tuple_clone(cursor, 0x1b, 4, &copy) == -EINVAL && !copy);
+    copy=(struct pcc_tuple *)(uintptr_t)1;
+    CHECK(pcc_tuple_clone(NULL, 0x1b, 0, &copy) == -EINVAL && !copy);
+    CHECK(pcc_tuple_clone(cursor, 0x1b, 0, &copy) == 0 && copy);
+    CHECK(pcc_tuple_next(copy, &code, &length) == 0 && code == 0x1b && length);
+    CHECK(pcc_tuple_read(copy, 0, second, sizeof(second), &copied, &total) == 0 && first[0] != second[0]);
+    pcc_tuple_close(copy);
+    length = first_length;
     CHECK(pcc_tuple_read(cursor, 0, second, 1, &copied, &total) == 0 && copied == 1 && total == length && second[0] == first[0]);
     CHECK(pcc_tuple_read(cursor, length, 0, 0, &copied, &total) == 0 && !copied && total == length);
     CHECK(pcc_tuple_read(cursor, length + 1u, second, sizeof(second), &copied, &total) == -EINVAL);
@@ -348,6 +359,8 @@ static void test_client_bridge(void)
     memset(&snapshot, 0x5a, sizeof(snapshot));
     CHECK(pcc_snapshot(old, generation, &snapshot) == -ENODEV && snapshot.socket == 0x5a5a5a5au);
     CHECK(pcc_tuple_next(cursor, &code, &length) == -ENODEV);
+    copy = (void *)1;
+    CHECK(pcc_tuple_clone(cursor, 0x1b, 0, &copy) == -ENODEV && !copy);
     memset(second, 0xa5, sizeof(second)); copied = total = 999;
     CHECK(pcc_tuple_read(cursor, 0, second, sizeof(second), &copied, &total) == -ENODEV && !copied && !total);
     for (unsigned i = 0; i < sizeof(second); i++) CHECK(second[i] == 0xa5);

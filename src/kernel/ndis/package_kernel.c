@@ -55,11 +55,16 @@ static int match_device(const struct ndp_device *d,const struct pci_func *p,uint
     if(!p || (kind==NDP_KIND_MINIPORT && (p->class_code!=2 || p->subclass!=0)) || d->bus!=p->bus || d->slot!=p->dev || d->function!=p->fn ||
        d->vendor!=p->vendor || d->device!=p->device || d->revision!=p->revision || d->sub_vendor!=p->sub_vendor || d->sub_device!=p->sub_device) return 0;
     if(net_native_preferred && net_native_preferred(p)) return 0;
-    /* An installed package never steals an active, stopped or quarantined
-     * native adapter. The existing registry checks remain the final owner. */
+    /* A physically present native adapter keeps priority even when stopped.
+     * A clean vacant row after removal no longer owns that PCI function. */
     for(unsigned i=0;i<net_count();i++) {
         const struct netif *n=net_get(i);
-        if(n && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn) return 0;
+        if(n && !n->isa && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn) {
+            bool vacant=n->vacant && !n->running && !n->quarantined && !n->irq_attached &&
+                !n->dma_phys && !n->servicing && !n->mmio;
+            for(unsigned k=0;k<3;k++) if(n->claims[k]>=0) vacant=false;
+            if(!vacant) return 0;
+        }
     }
     return 1;
 }

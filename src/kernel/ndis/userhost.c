@@ -3,9 +3,7 @@
 #include <ciuki/kernel.h>
 #include "nt_runtime.h"
 #pragma weak ndis_flags_reach
-#ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
-#endif
 static uint64_t budget(enum ndis_host_kind k)
 {
     switch(k) {
@@ -217,7 +215,26 @@ int ndis_host_deliver(struct ndis_user_host *h,struct trap_frame *tf,uint64_t no
     tf->eip=h->dispatcher; tf->user_esp=top;
     tf->eax=e.address; tf->ebx=e.argument; tf->ecx=e.token; tf->edx=e.generation;
     tf->esi=(uint32_t)e.kind;
-    tf->eflags=(tf->eflags&~(0x3000u|0x20000u|0x4000u|0x100u))|0x202u;
+    if(h->native) {
+        struct ndis_native *n=h->native;unsigned slot=0;
+        while(slot<NDIS_RING_SLOTS && n->callback_token[slot]!=e.token) slot++;
+        if(slot<NDIS_RING_SLOTS && n->register_callback[slot]) {
+            /* A RET from the register callback reaches the same sealed
+             * dispatcher continuation as CALL/stdcall. The private stack
+             * holds its return, token and generation; no foreign pointer
+             * or instruction supplies the completion identity. */
+            const uint32_t stack[]={h->dispatcher_return,e.token,e.generation};
+            if(!h->dispatcher_return || !h->nt || !h->nt->ops.write ||
+               !h->nt->ops.write(h->nt->ops.context,top-sizeof(stack),stack,sizeof(stack))) {
+                ndis_host_stop(h,"register-callback-stack",0,e.address,now);return 0;
+            }
+            const struct ndis_register_callback *r=&n->callback_registers[slot];
+            tf->eip=e.address;tf->user_esp=top-sizeof(stack);
+            tf->eax=r->eax;tf->ebx=r->ebx;tf->ecx=r->ecx;tf->edx=r->edx;
+            tf->esi=r->esi;tf->edi=r->edi;tf->ebp=r->ebp;
+        }
+    }
+    tf->eflags=(tf->eflags&~(0x3000u|0x20000u|0x4000u|0x100u|0x400u))|0x202u;
     return 1;
 }
 int ndis_host_return_event(struct ndis_user_host *h,struct trap_frame *tf,uint32_t generation,

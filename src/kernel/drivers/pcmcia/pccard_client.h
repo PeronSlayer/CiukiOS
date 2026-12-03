@@ -77,6 +77,7 @@ const char *pcc_name(struct pcc_dev *);  /* dev_name(&P->dev), "0.0" */
  * keeps the storage until the last reference is returned. A reference does
  * not authorize hardware access after removal. Task context only. */
 uint32_t pcc_generation(struct pcc_dev *);
+unsigned pcc_socket_count(void);
 bool pcc_retain(struct pcc_dev *, uint32_t generation);
 bool pcc_owned(struct pcc_dev *, uint32_t generation);
 void pcc_release(struct pcc_dev *);
@@ -91,6 +92,9 @@ struct pcc_tuple;
 int pcc_tuple_open(struct pcc_dev *, uint32_t generation, uint8_t code,
                    unsigned attributes, struct pcc_tuple **);
 int pcc_tuple_next(struct pcc_tuple *, uint8_t *code, uint8_t *length);
+/* Copy a cursor's position for a caller that copied its Card Services
+ * packet. The copy retains the same insertion, never guest-owned state. */
+int pcc_tuple_clone(struct pcc_tuple *,uint8_t code,unsigned attributes,struct pcc_tuple **);
 int pcc_tuple_read(struct pcc_tuple *, unsigned offset, void *, size_t capacity,
                    size_t *copied, size_t *length);
 void pcc_tuple_close(struct pcc_tuple *);

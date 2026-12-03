@@ -34,6 +34,13 @@ static void revoke(void *context,uint32_t generation)
     struct ndis_vxd_backend *b=context;
     if(b && b->provider.generation==generation) ndis_vxd_backend_revoke(b);
 }
+static bool drained(void *context,uint32_t generation)
+{
+    const struct ndis_vxd_backend *b=context;
+    return b && b->revoked && generation && generation==b->provider.generation &&
+        (!b->vm_pinned || b->vm.drained(b->vm.context,b->vm.generation,generation)) &&
+        (!b->card_pinned || b->card.drained(b->card.context,b->card.generation,generation));
+}
 static bool system_vm(void *context,uint32_t generation,uint32_t *handle)
 {
     const struct ndis_vxd_backend *b=context;
@@ -80,7 +87,7 @@ int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
     if(card && (!card->generation || !card->acquire || !card->owned || !card->version ||
        !card->services || !card->revoke || !card->drained || !card->release)) return 0;
     memset(b,0,sizeof(*b));
-    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke};
+    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke,.drained=drained};
     if(vm) {
         b->vm=*vm;
         if(!b->vm.acquire(b->vm.context,b->vm.generation,generation,&b->view)) goto failed;
@@ -113,8 +120,7 @@ int ndis_vxd_backend_close(struct ndis_vxd_backend *b)
 {
     if(!b) return 0;
     ndis_vxd_backend_revoke(b);
-    if(b->vm_pinned && !b->vm.drained(b->vm.context,b->vm.generation,b->provider.generation)) return 0;
-    if(b->card_pinned && !b->card.drained(b->card.context,b->card.generation,b->provider.generation)) return 0;
+    if(b->provider.generation && !drained(b,b->provider.generation)) return 0;
     if(b->card_pinned) b->card.release(b->card.context,b->card.generation,b->provider.generation);
     if(b->vm_pinned) b->vm.release(b->vm.context,b->vm.generation,b->provider.generation);
     memset(b,0,sizeof(*b));return 1;

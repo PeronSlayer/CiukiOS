@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 struct trap_frame;
+struct ndis_user_host;
 struct ndis_vxd_card_call {
     uint8_t function;
     uint16_t client, bytes;
@@ -20,6 +21,7 @@ struct ndis_vxd_provider {
     bool (*owned)(void *,uint32_t generation);
     bool (*available)(void *,uint32_t generation,uint16_t device,uint16_t service);
     void (*revoke)(void *,uint32_t generation); /* optional, IRQ-safe; owner closes after fencing */
+    bool (*drained)(void *,uint32_t generation); /* after revoke, before host storage can be freed */
     bool (*system_vm)(void *,uint32_t generation,uint32_t *handle);
     bool (*irq_vector)(void *,uint32_t generation,uint32_t vm,uint32_t irq,uint8_t *vector);
     bool (*pm_vector)(void *,uint32_t generation,uint32_t vm,uint8_t vector,uint16_t *selector,uint32_t *offset,bool *reflection);
@@ -31,4 +33,8 @@ int ndis_vxd_provider_available_name(const struct ndis_vxd_provider *,const char
 /* 1: the service returned (including a genuine carry/status failure).
  * 0: unavailable/stale/faulted provider; the frame is unchanged. */
 int ndis_vxd_provider_call(const struct ndis_vxd_provider *,uint16_t device,uint16_t service,struct trap_frame *);
+/* Trap-entry IF clear. Protect a possibly sleeping Card Services call on
+ * the current isolated host's kernel continuation, never on an IRQ stack. */
+int ndis_vxd_provider_native_call(struct ndis_user_host *,const struct ndis_vxd_provider *,
+                                  uint16_t device,uint16_t service,struct trap_frame *);
 #endif

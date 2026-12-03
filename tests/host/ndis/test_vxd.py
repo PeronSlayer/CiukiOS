@@ -28,6 +28,39 @@ SOURCES = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
 
 
 class VxdTests(unittest.TestCase):
+    def test_native_register_service_boundary(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'vxd-provider-kernel'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/vxd_provider_kernel_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                       env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
+    def test_native_card_service_memory(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'card-services-native'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/card_services_native_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                       env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
+    def test_card_service_packets(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for sanitizer in ('address,undefined', 'undefined'):
+            binary = OUT/('card-services-'+sanitizer.replace(',', '-'))
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-fsanitize='+sanitizer,
+                            '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                            'src/kernel/ndis/card_services.c', 'src/kernel/ndis/vxd_backend.c',
+                            'tests/host/ndis/card_services_test.c', '-Wl,--gc-sections', '-o', str(binary)],
+                           cwd=ROOT, check=True)
+            subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
     def test_owner_backends(self):
         OUT.mkdir(parents=True, exist_ok=True)
         for sanitizer in ('address,undefined', 'undefined'):

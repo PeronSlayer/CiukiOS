@@ -14,6 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "src/kernel/ndis/native.h"
+#include "src/kernel/ndis/vxd_provider.h"
+static bool provider_can_drain;
+static unsigned provider_revoked;
+static void provider_revoke(void *ctx,uint32_t generation)
+{ assert(ctx==&provider_can_drain && generation==9);provider_revoked++; }
+static bool provider_drained(void *ctx,uint32_t generation)
+{ assert(ctx==&provider_can_drain && generation==9 && provider_revoked);return provider_can_drain; }
 int ndis_isa_restore(const struct ndis_isa_identity *id) { (void)id;abort(); }
 int ndis_isa_restore_resources(const struct ndis_isa_identity *id,const char *owner,struct ndis_cm_assignment *a)
 { (void)id;(void)owner;(void)a;abort(); }
@@ -87,6 +94,12 @@ bool ledger_page_pinned(uint32_t pfn)
     return false;
 }
 bool registry_valid(int claim,gen_t gen) { (void)claim;(void)gen;return false; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof) { (void)h;(void)g;(void)proof;abort(); }
+int registry_release(int h,uint32_t g) { (void)h;(void)g;abort(); }
+bool ndis_pci_disable(const struct pci_func *p,uint16_t *before,uint16_t *after)
+{ (void)p;(void)before;(void)after;abort(); }
+void ndis_hardware_retire(const struct pci_func *p,const struct ndis_hardware *h)
+{ (void)p;(void)h;abort(); }
 const struct resource *registry_get(unsigned claim) { (void)claim;assert(0);return 0; }
 #include "vmm_user.inc"
 #include "src/kernel/ndis/user_memory.c"
@@ -328,6 +341,11 @@ int main(void)
     assert(ndis_unload_walk_next(&w,exported_any,&n)==-1 && w.unloaded[0] && w.unloaded[1]);
     round32_hot(b_helper,reserved);
     /* Discard: every image unloaded, every frame, pin and the task given back. */
+    const struct ndis_vxd_provider provider={.context=&provider_can_drain,.generation=9,
+        .revoke=provider_revoke,.drained=provider_drained};
+    n.memory.vxd_provider=&provider;
+    assert(!ndis_native_discard(&n) && n.task && driver.loaded && frames_live && pin_count && !tasks_killed);
+    provider_can_drain=true;
     assert(ndis_native_discard(&n) && !n.module_count && !n.task && tasks_killed==1 && !driver.loaded && !modules[0].image.loaded);
     assert(!frames_live && !pin_count);
 

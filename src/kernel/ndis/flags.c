@@ -6,6 +6,7 @@
 #include "userhost.h"
 #include "vxd_provider.h"
 #pragma weak ndis_vxd_provider_call
+#pragma weak ndis_vxd_provider_native_call
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 void ndis_flags_release(struct ndis_flag_table *t)
@@ -1146,7 +1147,12 @@ static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct 
             if(sp<0x10000 || sp>=0xc0000000u-4 || !a->read(a->context,sp,back,4)) return 0;
             target=pe_u32(back);if(!control_target(h,target)) return 0;
         }
+#ifdef CIUKI_NDIS_HOST_MODEL
         if(!ndis_vxd_provider_call || !ndis_vxd_provider_call(d->platform.vxd_provider,device,service&0x7fff,&next)) return 0;
+#else
+        if(!ndis_vxd_provider_native_call ||
+           !ndis_vxd_provider_native_call(h,d->platform.vxd_provider,device,service&0x7fff,&next)) return 0;
+#endif
         next.eip=target;if(service&0x8000) next.user_esp+=4;
         ndis_host_retired(h,&next);*tf=next;return 1;
     }

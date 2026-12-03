@@ -805,3 +805,128 @@ chapters 21 and 29, and the owner's Resource Kit `wrkc28_10.htm`/
 `wrkc25_1.htm` still require an actual native System VM with its own
 executable PM-to-V86 return context. No new VM/PIC alias, no-op handler or
 unproved import availability is added by these socket primitives.
+
+## Part 12: orderly installed-host retirement
+
+Research before implementation: the owner's Resource Kit `wrkc15_7.htm`
+requires PC Card Stop to unload the affected adapters and protocols.
+[NdisMRegisterUnloadHandler](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndismregisterunloadhandler)
+places global cleanup after all the driver's instances halt. The existing
+`ndis_native_unload` implements that ordering, but the PCI branch of
+`ndis_native_stop` then called the fault path, quarantining even a completed
+orderly stop. `ndis_installed_removed` also had no implementation.
+
+Decision: an orderly PCI stop requires a returned Halt and the completed
+unload walk, a blocked host with no active syscall/callback, independent
+verified command-register fencing of every function, IRQ detachment and
+mapping revocation, then backing release and registry quiesce/release. The
+normal returned Halt supplies the driver's hardware stop; the generic
+fault path still has no device-specific idle proof and retains backing.
+A failure at any teardown stage retains the remaining storage and enters
+fault containment. Physical disappearance is not an idle proof. A clean
+removed installed record can be reused on insertion; a faulted record
+continues to block reuse. This does not claim that a host fixture executes
+an original driver's Halt or proves real hardware DMA completion.
+
+Intel's original [Win9x Card Services architecture, US5696970](https://patents.google.com/patent/US5696970A/en),
+the section on VxD clients, defines the register callback binding. The
+native transport now publishes those registers from kernel-owned metadata,
+writes a checked return/token/generation frame on the host's private stack
+and enters the prepared callback in ring 3. Its RET reaches the existing
+sealed dispatcher completion. Ordinary callbacks still use their stdcall
+argument vector. Cancellation and slot reuse clear the register marker.
+This is the actual callback transport, independently host-tested; it does
+not implement Card Services client registration or its event engine.
+
+The tuple packet implementation uses the owner's original OTCETH.VXD,
+SHA-256 `cd4b34e2700b6c54efc5e26b5a5b6a8fc4e8e7fd2433c275f7a48fd6acd4ee20`,
+as a primary ABI source: object 5 offsets 3220/3260 pass 18-byte first/next
+packets, and 32A0 copies the 16-byte cursor prefix, sets the offset at +5
+and the 16-bit data capacity at +16. The retained original PCCARD service
+0 returns 0x0400. No original bytes are copied into tracked files.
+The PCMCIA [original standard](https://ptacts.uspto.gov/ptacts/public-informations/petitions/1461889/download-documents?artifactId=rMuK27S4nqHZ-Qf_x00JehvvGaLpcZ4-7INqyssJmYvo2liIaJp2pfg)
+was researched via its indexed function descriptions; the full PDF remained
+unavailable. The unchanged Linux v6.12 `cistpl.c` is the actual walker.
+
+`card_services.c` supplies only GetCardServicesInfo, GetFirstTuple, GetNextTuple and GetTupleData
+on a pinned insertion. Other requests return UNSUPPORTED_FUNCTION. It does
+not publish a complete Card Services engine. Private packet state contains
+nonces and the host generation; allocated cursor snapshots retain their
+actual Linux cursors and preserve copies of earlier packets. Snapshots
+remain charged to the existing host memory budget until owner release;
+exhaustion returns OUT_OF_RESOURCE. Every output is bounded by the packet,
+the tuple and the caller's capacity. The native adapter uses checked guest
+memory and the existing mediated image-write path. The installed 16-bit
+PC Card enumerator/start path still needs to attach this owner before
+prepare; no production caller does so yet. Registration, event delivery,
+configuration, I/O, IRQ and window requests remain implementation work.
+
+Native guest access additionally checks both `native.host.generation` and
+`native.memory.generation` against the acquired host generation. A retained
+old card owner cannot access a replacement host's address space, even if
+the same native record is reused. Discard now revokes and consults the
+provider's drain proof before releasing any host page; the backend combines
+both VM and socket proofs. Closing owner leases remains the installing
+owner's duty after fencing and discard. No installed 16-bit path is claimed
+until that owner lifecycle is wired.
+
+On a different PCI card identity at the same address, the previous
+package's written values are persisted before they are forgotten. A failed
+store write retains those values for the existing worker retry. A successful
+retry reschedules admission; the new package reads its own stored values.
+Clean restart of the same identity preserves the existing values.
+Team splitting keeps the old member-to-package mapping until those records
+are durable. It then moves the stopped leader's matching tagged cache and
+volatile-key metadata into that member's own stopped/new context, stripping
+the internal tag and replacing older standalone copies. This retains the
+volatile keys' boot lifetime (the existing registry contract) and prevents
+a later card at that BDF from reading its predecessor's cache through the
+old leader. The merged standalone record is scheduled for persistence.
+Nodes move without allocation, after exact identity/context and existing
+per-instance budget checks. A failed transfer retains the group mapping;
+retrying a previously moved member is idempotent.
+The handoff preserves the shim's established configuration semantics:
+[NdisWriteConfiguration](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndiswriteconfiguration)
+replaces an existing value in its selected key;
+[ZwCreateKey](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwcreatekey)
+defines volatile storage by reboot lifetime. The repository already keeps
+such metadata through a host restart (`native_ndis.c`); deleting it while
+splitting the host would break that existing contract.
+
+Retirement also requires unlinking the stopped external network row. The
+package gate previously rejected any matching netif BDF, including a card
+that had already left; merely stopping its host could not allow reinsertion.
+The network layer must detach the old context under its registration/device
+locks, mark that clean row vacant and revoke its published generation to
+zero (incrementing could expose the next host's generation). Only a clear,
+vacant row may pass the package gate or be reused for a different BDF. Active,
+disabled-but-present and quarantined native owners keep their priority.
+Installed metadata can then reuse a retired slot without leaving a network
+row pointing into the next host's context. This follows the Resource Kit's
+dynamic removal model above; no new public record or call number is needed.
+Read-only network-state/control queries also handle a cleared driver, and
+the global state ignores vacant rows. Publication holds the device lock as
+well as the registration lock, preserving the live mutex while resetting
+the rest of a reused row; a query cannot have its held lock reinitialized.
+The cached hardware profile is released only after every host/member claim
+has been released, so clean insertions at different BDFs do not exhaust a
+boot-lifetime cache. Faulted owners retain their profiles. BAR size refresh
+reads the registry's enumeration-time measurements (`pci_bar_bytes`); it
+does not probe or write the running function's configuration registers.
+
+The Card Services register entry must also be a protected kernel
+continuation. Linux's [mutex contract](https://docs.kernel.org/locking/mutex-design.html)
+permits sleeping in task context; `pcc_tuple_next` reaches the port's
+`pcp_wait` on a contended socket mutex. Repository comparison:
+`ndis_user_trap` enters the breakpoint emulator with physical IF clear,
+and only the INT 80h path marked `syscall_active`. Calling the socket
+directly there could reach `sync.c:thread_context` with IF clear or let the
+watchdog reap a suspended continuation. The native provider entry therefore
+checks the current dedicated host task, marks `syscall_active` before
+opening physical IF for PCCARD service 1, and closes IF before clearing
+that marker. Other register services keep their IRQ-excluded snapshots.
+It commits the copied register result only while the same host generation
+remains live. A timeout/revoke during a sleeping call retains the task and
+backing until the kernel call has unwound; it cannot return to foreign code.
+This supplies the protected dispatch boundary, not the still-missing full
+Card Services or installed 16-bit client.
