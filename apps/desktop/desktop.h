@@ -1183,8 +1183,9 @@ struct desktop {
         /* fx-animfluid round 2 (lead decision 2026-11-21, docs/design/window-animations.md
          * section 12): the window's own image replaces the caption bands. img is the
          * window's frame box (img_w x img_h, no shadow) as the screen shows it at the
-         * full-size end of the motion; half the same box filtered to half size (built
-         * when the motion first draws it under half scale). box (above) is where the
+         * full-size end of the motion; half is that box filtered to half size during
+         * preparation (half_pending/half_rows own the incomplete reduction).
+         * box (above) is where the
          * image is drawn now, alpha its opacity (0..256); shown is the box composed with
          * the last frame (its pixels are damaged when the image moves). slide: a sheet,
          * whose image slides out of the owner's title bar (clipped at edge.y), unscaled.
@@ -1192,8 +1193,9 @@ struct desktop {
          * whose reveal is not staged yet stays there (compositor.c sprite_gate). cap: the
          * largest scale (1/4096) whose image fits the frame budget (4096: none). */
         struct desk_sprite {
-            uint32_t *img, *half;
+            uint32_t *img, *half, *half_pending;
             int img_w, img_h, half_w, half_h, slide, alpha, prev_alpha;
+            int half_rows;
             int32_t edge_y;
             struct desk_box shown, prev_box, prev_shown;
             uint64_t prev_age;
@@ -1298,6 +1300,8 @@ struct desktop {
     uint64_t pointer_started, pointer_next;
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
+    uint64_t frame_service_ns; /* last service lead before renderer entry, capped at 1/4 refresh */
+    int frame_service_valid;
     unsigned refused_frames; /* fx-fsload: consecutive frames the display refused */
     /* fx-picfreeze (compositor.c present_error/desk_present_recover):
      * present_error: errno of the last refused present (0 after a

@@ -403,13 +403,23 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     /* A cold 32-bit close also presents newly uncovered CPU rows before
      * submitting its GPU image. The GPU-only 15/16 allowance left no room
      * for that work (fx-animhw2: an 18.811 ms publication gap). Reserve
-     * one quarter refresh cold, crediting prestaging up to a hot 7/8. */
+     * one quarter refresh cold. Fully staged closes keep the existing GPU
+     * allowance: staging is already complete and only the thin newly
+     * uncovered perimeter is presented beside the first GPU image. */
     if (!opening && (d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4u)>=4u) {
-        uint64_t warm=prestaged<image_px ? prestaged : image_px;
+        /* A retained image can wait for the background slices without a
+         * cold OPEN or heap transfer. hold_frame drains those slices before
+         * releasing preparation, even when focus invalidated prestaging. */
+        uint64_t warm=resident_hit ? image_px : prestaged<image_px ? prestaged : image_px;
         /* Even a hot scene must copy newly uncovered rows to scanout. */
-        uint64_t hot=DESK_FRAME_NS*7u/8u;
-        uint64_t allowance=DESK_SPRITE_CPU_FRAME_NS+
-            (hot-DESK_SPRITE_CPU_FRAME_NS)*warm/image_px;
+        uint64_t hot=DESK_SPRITE_FRAME_NS;
+        uint64_t credit=(hot-DESK_SPRITE_CPU_FRAME_NS)*warm/image_px;
+        /* Idle calibration does not measure the native animation turn.
+         * Until a playback frame supplies it, retain the cold reserve. */
+        uint64_t service=d->frame_service_valid ? d->frame_service_ns : DESK_FRAME_NS/4u;
+        /* The base CPU allowance already reserves the service quarter;
+         * only the additional warm credit needs this measured deduction. */
+        uint64_t allowance=DESK_SPRITE_CPU_FRAME_NS+(credit>service ? credit-service : 0);
         if (image_px*rate_ps()/1000ull+DESK_GPU_FRAME_NS>allowance) {
             g.reason=DESK_GPU_SLOW; return 0;
         }
@@ -1009,7 +1019,23 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         res.touched=0; res.changed_ns=desk_anim3d_prepare_round3 ? now : 0;
         return mine ? 1 : 2;
     }
-    if (!res.stale && res.touched>=res.frame.h) { res.fresh=0; return 0; }
+    if (!res.stale && res.touched>=res.frame.h) {
+        /* An exact opening frame can leave valid retained textures without
+         * fingerprints (cold uploads intentionally do not hash). Seed the
+         * missing hashes while idle, from the proven matching RAM frame.
+         * Otherwise the next focus invalidation reloads every strip simply
+         * because it has no old hash to compare, even when texels match. */
+        uint64_t missing=mask_of(res.strips)&~res.hashed;
+        uint64_t until=clock_ns(d)+DESK_GPU_WARM_SLICE_NS;
+        const uint32_t *src=d->pixels+(size_t)res.frame.y*d->width+(size_t)res.frame.x;
+        int did=0;
+        while (missing && clock_ns(d)<until) {
+            unsigned k=0; while (!(missing>>k&1u)) k++;
+            res.hash[k]=strip_hash(src,d->width,(uint32_t)res.frame.w,(uint32_t)res.frame.h,k);
+            res.hashed|=1ull<<k; missing&=~(1ull<<k); did=1;
+        }
+        res.fresh=0; return did;
+    }
     /* Round 5: nothing loads while the Start menu is open (it covers part of
      * the window in the RAM frame; its strips there are stale already and load
      * once it closed and the window was quiet). */
@@ -1024,7 +1050,9 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         uint64_t hash=strip_hash(src,d->width,(uint32_t)res.frame.w,(uint32_t)res.frame.h,k);
         if ((res.hashed>>k&1u) && res.hash[k]==hash) { res.stale&=~(1ull<<k); did=1; continue; }
         e=b->load(b->ctx,k);
-        if (!e) { res.stale&=~(1ull<<k); did=1; g.queued=1; res.hash[k]=hash; res.hashed|=1ull<<k; }
+        if (!e) {
+            res.stale&=~(1ull<<k); did=1; g.queued=1; res.hash[k]=hash; res.hashed|=1ull<<k;
+        }
     }
     /* Round 4 item 4: the frame's front plane filled by the engine, queued
      * (finished below) after the strips. */

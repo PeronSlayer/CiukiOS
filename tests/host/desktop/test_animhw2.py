@@ -103,6 +103,33 @@ class AnimationHardwareTests(unittest.TestCase):
                                   ('-fno-builtin-memcmp', '-Wl,--wrap=memcmp',
                                    *(('-DANIMHW2_PARENT',) if parent else ())), root=root)
 
+    def test_hardware_observations(self):
+        """Audit numeric fixtures against selected private source lines, without copying the log."""
+        source = os.environ.get('ANIMHW2_NETLOG')
+        if not source:
+            self.skipTest('set ANIMHW2_NETLOG to audit the private observations')
+        data = json.loads((ROOT / 'tests/host/desktop/animhw2_checks.json').read_text())
+        observations = [a for c in data['checks'] for a in c['animations']]
+        wanted = {a['line'] + offset for a in observations for offset in (0, 1)}
+        with Path(source).open() as stream:
+            lines = {n: line for n, line in enumerate(stream, 1) if n in wanted}
+        fields = ('frames', 'ms', 'fps', 'frame_max_us', 'commit_us', 'gap_max_us',
+                  'duration_ms', 'sprite_px_max', 'cap', 'image', 'ring_px_max', 'ring_rows')
+        timing = ('busy_us', 'stage_max_us', 'sprite_max_us', 'prep_us')
+        for observation in observations:
+            n = observation['line']
+            with self.subTest(line=n):
+                self.assertIn(f"animate kind={observation['kind']}", lines[n])
+                for names, line in ((fields, lines[n]), (timing, lines[n + 1])):
+                    values = {k: int(v) for k, v in re.findall(r'\b(\w+)=(\d+)\b', line)}
+                    for field in names:
+                        if field in observation:
+                            self.assertEqual(values.get(field), observation[field], f'N{n} {field}')
+                worst = re.search(r'worst_us=([\d/]+)', lines[n + 1])
+                self.assertIsNotNone(worst)
+                self.assertEqual(list(map(int, worst[1].split('/'))), observation['worst_us'])
+        print(f'PASS private numeric source audit: {len(observations)} animation records')
+
     def test_latency_and_uninterruptible_present(self):
         """Actual first-DAMAGE semantics and an injected 24.365 ms call remain visible."""
         binary = self.binary()
@@ -216,19 +243,25 @@ class AnimationHardwareTests(unittest.TestCase):
         self.assertNotEqual((parent / 'apps/desktop/desktop.h').read_bytes(),
                             (ROOT / 'apps/desktop/desktop.h').read_bytes())
         missing = []
+        current_misses = []
         for row in comparisons:
             if row['contaminated']:
                 continue
             prediction = row.get('parent')
             if not prediction:
                 missing.append(row['check'] + ': no replay')
+                current_misses.append(row['check'] + ': no replay')
                 continue
+            current = row['current']
+            if current['area'] != 'pass' or current['refresh'] != 'pass':
+                current_misses.append(f"{row['check']}: area={current['area']}, refresh={current['refresh']}")
             for motion in prediction['motions']:
                 if (not motion['within_numeric_tolerance'] or not motion['image_matches'] or
                         not motion['classification_matches']):
                     missing.append(f"{row['check']}: N{motion['observation']['line']}")
-        self.assertEqual(missing, [], 'Frozen parent must reproduce each hardware record within '
+        self.assertFalse(missing or current_misses, 'Frozen parent must reproduce each hardware record within '
                          '10% fps / 15% frame maximum / one frame, failure class and image presence; '
+                         f'parent misses={missing}; current threshold misses={current_misses}; '
                          'inspect build/codex/animhw2-r2-comparison.json')
 
 

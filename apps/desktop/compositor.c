@@ -2377,30 +2377,51 @@ int desk_sprite_cover(const struct desktop *d, struct desk_box *out)
     if (d->animation.sprite.alpha<256) return 0;
     return sprite_area(d,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},out);
 }
-static void sprite_half(struct desk_sprite *s)
+/* Optional host accounting of completed reduction work, not allocation. */
+void (*desk_sprite_reduce_hook)(uint64_t outputs);
+static int sprite_half_end(struct desktop *d, uint64_t begin, int ready)
 {
-    if (s->half || s->img_w<4 || s->img_h<4) return;
+    if (d->animation.hold.preparing && d->time_ns) {
+        uint64_t end=d->time_ns(), spent=end>=begin ? end-begin : 0;
+        d->animation.hold.frame_stage_ns+=spent;
+        d->animation.stats.hold_ns+=spent;
+    }
+    return ready;
+}
+static int sprite_half(struct desktop *d, uint64_t until)
+{
+    struct desk_sprite *s=&d->animation.sprite;
+    if (s->half || !s->img || s->slide || s->img_w<4 || s->img_h<4) return 1;
+    uint64_t begin=d->time_ns ? d->time_ns() : d->now_ns;
     int w=s->img_w/2, h=s->img_h/2;
-    uint32_t *o=malloc((size_t)w*(size_t)h*4u);
-    if (!o) return;
-    for (int y=0;y<h;y++) {
+    if (!s->half_pending) {
+        s->half_pending=malloc((size_t)w*(size_t)h*4u);
+        if (!s->half_pending) return sprite_half_end(d,begin,1); /* the full snapshot remains usable */
+    }
+    for (int y=s->half_rows;y<h;y++) {
+        if (d->time_ns && d->time_ns()>=until) return sprite_half_end(d,begin,0);
         const uint32_t *a=s->img+(size_t)(2*y)*(size_t)s->img_w, *b=a+s->img_w;
-        uint32_t *row=o+(size_t)y*(size_t)w;
+        uint32_t *row=s->half_pending+(size_t)y*(size_t)w;
         for (int x=0;x<w;x++) {
             uint32_t p=a[2*x], q=a[2*x+1], r=b[2*x], t=b[2*x+1];
             uint32_t rb=((p&0xff00ffu)+(q&0xff00ffu)+(r&0xff00ffu)+(t&0xff00ffu)+0x020002u)>>2&0xff00ffu;
             uint32_t g=((p&0x00ff00u)+(q&0x00ff00u)+(r&0x00ff00u)+(t&0x00ff00u)+0x000200u)>>2&0x00ff00u;
             row[x]=rb|g;
         }
+        s->half_rows=y+1;
+        if (desk_sprite_reduce_hook) desk_sprite_reduce_hook((unsigned)w);
     }
-    s->half=o; s->half_w=w; s->half_h=h;
+    s->half=s->half_pending; s->half_pending=NULL; s->half_w=w; s->half_h=h;
+    return sprite_half_end(d,begin,1);
 }
 /* Reduction reads the entire snapshot, even for a tiny first image. It
- * belongs to preparation, never to a frame's destination-pixel budget. */
+ * belongs to preparation, never to a receive handler or playback frame.
+ * A hold drains it in row slices; only a completed buffer is published. */
 void desk_sprite_prepare(struct desktop *d)
 {
-    if (d->animation.sprite.img && !d->animation.sprite.slide)
-        sprite_half(&d->animation.sprite);
+    if (!d->animation.hold.active ||
+        (!d->animation.hold.preparing && d->animation.stats.frames))
+        (void)sprite_half(d,UINT64_MAX);
 }
 /* Draws the sprite into d->pixels inside clip. Source column of destination
  * column x: (x-box.x)*src_w/box.w (16.16 steps); a sheet slides: its image
@@ -2508,8 +2529,8 @@ static void sprite_paint(struct desktop *d, struct desk_box clip)
 void desk_sprite_drop(struct desktop *d)
 {
     struct desk_sprite *s=&d->animation.sprite;
-    free(s->img); free(s->half);
-    s->img=s->half=NULL; s->img_w=s->img_h=s->half_w=s->half_h=0; s->alpha=0;
+    free(s->img); free(s->half); free(s->half_pending);
+    s->img=s->half=s->half_pending=NULL; s->img_w=s->img_h=s->half_w=s->half_h=s->half_rows=0; s->alpha=0;
     s->shown=(struct desk_box){0,0,0,0};
 }
 /* The window's image for the motion: its frame box as the screen shows it at
@@ -7870,11 +7891,22 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin)
         if (!d->time_ns) fit=UINT64_MAX;
         h->stage_deadline_ns=t0+slice;
         if (desk_anim3d_preparing(d)) return;
+        /* Source-wide work shares this frame's residual slice with scene
+         * staging. Do not enter a row without time remaining, and never
+         * let the first IPC DAMAGE pay for the whole reduction. */
+        uint64_t source_before=h->frame_stage_ns;
+        if (!sprite_half(d,h->stage_deadline_ns)) { d->direct_settling=1; return; }
+        uint64_t source_work=h->frame_stage_ns-source_before;
+        uint64_t reduction=time_now(d)-t0;
+        if (reduction>=slice) { d->direct_settling=1; return; }
+        fit=(slice-reduction)*1000ull/rate;
+        if (!hold_measured(h) && fit>DESK_HOLD_SLICE_PX) fit=DESK_HOLD_SLICE_PX;
+        if (!d->time_ns) fit=UINT64_MAX;
         uint64_t done=hold_stage(d,fit);
         hold_upload_pending(d,1);
         uint64_t spent=time_now(d)-t0;
-        h->frame_stage_ns=spent; d->animation.stats.hold_ns+=spent;
-        if (done) { h->stage_ns+=spent; h->rate_px+=done; }
+        h->frame_stage_ns=spent; d->animation.stats.hold_ns+=spent>=source_work ? spent-source_work : 0;
+        if (done) { h->stage_ns+=spent>=source_work ? spent-source_work : 0; h->rate_px+=done; }
         if (!h->todo.count && !h->upload.count) {
             /* Finish invalidated parts of the saved opening underlay before
              * playback too. An immediate close then keeps its two-refresh
@@ -8806,8 +8838,22 @@ static int redraw_frame(struct desktop *d)
      * cannot prove idle), so the wait is the frame's, counted here, not
      * hidden in the OPEN. */
     if (complete) desk_anim3d_frame(d,frame_begin);
+    /* A close's last texture load can leave most of this slice unused.
+     * Complete that preparation fence, then share the remaining budget
+     * with source reduction and background staging. No visible image is
+     * queued during preparation. Waiting for the next hold_frame merely
+     * to notice an empty todo list adds a whole refresh to a cold start. */
+    int gpu_prepared=complete && d->animation.hold.preparing && !d->animation.hold.at_end && desk_anim3d_async(d);
+    int source_ready=1;
+    if (gpu_prepared) {
+        (void)desk_anim3d_fence(d);
+        source_ready=!desk_anim3d_preparing(d) && sprite_half(d,frame_begin+DESK_HOLD_FRAME_NS);
+    }
     /* fx-anim3d round 3: the staging beside an asynchronous 3D frame. */
-    if (complete && desk_anim3d_async(d)) sprite_stage_after(d,frame_begin);
+    if (complete && source_ready && desk_anim3d_async(d)) sprite_stage_after(d,frame_begin);
+    if (gpu_prepared && source_ready && desk_anim3d_async(d) &&
+        !d->animation.hold.todo.count && !d->animation.hold.upload.count)
+        d->animation.hold.preparing=2;
     uint64_t end=time_now(d);
     s->present_ns+=end-begin;
     uint64_t input=d->frame_input_ns;
@@ -8888,6 +8934,14 @@ static int redraw_frame(struct desktop *d)
     d->stats.flip_batch+=s->flip_batch; d->stats.flip_batch_refused+=s->flip_batch_refused;
     d->stats.copy_bytes+=s->copy_bytes;d->stats.compare_px+=s->compare_px;d->stats.direct_px+=s->direct_px;
     d->stats.composite_ns+=s->composite_ns; d->stats.present_ns+=s->present_ns;
+    /* A GPU image's admission must leave time for the native service turn
+     * as well as rendering. Keep the latest playback lead across motions;
+     * idle cache frames do not measure an animation's service workload. */
+    if (d->animation.active && !d->animation.hold.preparing) {
+        d->frame_service_valid=1;
+        d->frame_service_ns=frame_begin>d->now_ns ? frame_begin-d->now_ns : 0;
+        if (d->frame_service_ns>DESK_FRAME_NS/4u) d->frame_service_ns=DESK_FRAME_NS/4u;
+    }
     uint64_t slot=frame_begin;
     if (d->next_frame_ns && d->next_frame_ns<=frame_begin)
         slot=d->next_frame_ns+(frame_begin-d->next_frame_ns)/DESK_FRAME_NS*DESK_FRAME_NS;

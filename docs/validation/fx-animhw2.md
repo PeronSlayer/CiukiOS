@@ -215,3 +215,82 @@ addition to the parent reproduction gate, not sandbox limitations.
 LeakSanitizer and the i386 H1 adapters were not run in this sandbox. Exact
 outside-sandbox commands and the hardware netlog checks are in the report.
 No new public ABI or SDK header was changed, and no new code was vendored.
+
+## Round 2 continuation (2026-12-03)
+
+The continuation preserves the frozen parent, hardware observations and numeric
+reproduction gate. It also checks the current replay's area and refresh gates;
+a match of the parent alone cannot close acceptance. Aggregate records and
+settled captures still do not identify per-frame producer, IPC, cache or
+scheduler histories. No observed outlier is injected as a predicted fix.
+
+Research was repeated against Microsoft's
+[DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects)
+and [ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo),
+the supplied Resource Kit `wrkc28_4.htm:37–55` and `wrkc28_8.htm:73–94`, and the
+preserved [Savage 2.3.9 EXA source](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2)
+(`savage_exa.c:249–349`, `352–459`). X.Org and mirror web retrieval failed;
+the preserved upstream copy was read directly. Caption motion is supported by
+the Microsoft API description. Neither that API nor preemptive scheduling
+promises to interrupt an already entered synchronous call. The upstream
+queue/completion distinction and CPU-access synchronization remain intact.
+
+Production changes and their limits:
+
+- When the full resize path cannot fit the measured image budget, maximise
+  and restore move the snapshot's caption for the original 200 ms. The full
+  window's hold, source geometry, staging and exact commit remain. This is a
+  visible caption fallback, rather than reducing the 400x300 workload or
+  shortening a program motion to the dialog's 120 ms duration.
+- Fully staged or retained GPU images can use the existing GPU allowance.
+  Admission also deducts the last playback frame's measured native
+  service lead from the warm credit (bounded to a quarter refresh). Before
+  any playback measurement, retain the conservative base allowance. A cold background without a
+  retained image keeps the conservative reserve. Preparation must finish its
+  background slices before playback; the completion/pixel oracles and
+  XRGB8888 workloads remain gates.
+- Closing GPU preparation fences its final texture load and shares the
+  remaining slice with source reduction and background staging. When all
+  prerequisites finish in that slice, it marks preparation ready immediately.
+  This avoids a separate frame whose only purpose is noticing completion.
+  Texture hashes and their unchanged-content proof remain intact.
+- Exact opening images can leave valid retained textures without hashes.
+  Idle slices now seed missing fingerprints from RAM only while no strip is
+  stale and all plane rows are ready. A later invalidation can prove unchanged
+  strips instead of reloading them merely because no fingerprint exists.
+  Cold uploads and their costs remain; hash generation is priced at the
+  existing rate and has the existing 4 ms idle budget.
+- Source reduction moves from the first DAMAGE handler into preparation's
+  residual row budget. An unfinished buffer is private; only the completed
+  image becomes `half`. Cancellation frees it. Accounting charges completed
+  outputs in each slice, not allocation, and a pixel oracle checks the
+  completed image against the original snapshot. Reduction time belongs to
+  preparation work, separately from the background composition rate learner. Existing post-playback
+  geometry replacement retains its synchronous reduction; that is a remaining
+  bounding limitation, not evidence that every handler is bounded.
+- Receive telemetry now times a request that starts an animation during the
+  call. Previously an inactive entry set the start timestamp to zero and
+  omitted this first request. The regression explicitly retains a 25 ms
+  first call as a visible overrun, rather than claiming the between-request
+  budget interrupted it.
+
+These changes do not identify the cause of N18188's 24,365 us present or
+N3953's 51,091 us commit, nor independently predict launch-to-first-DAMAGE
+latency. The continuation report contains the verification results, per-check
+comparison, unresolved causal evidence and exact outside-sandbox reruns.
+The optional `ANIMHW2_NETLOG` audit checks every numeric fixture against the
+selected private animation/timing source lines, without copying the log.
+
+
+Final continuation verification restores the original named host suite to
+**22/22 green**, including the 400x300 maximise/restore and XRGB8888 GPU
+battery. The private numeric audit matches **163/163** animation records.
+The complete run is **24/25**; its only failure is the required frozen-parent
+comparison. The final replay rerun is **2/3**, with the same required failure.
+Only **4/156** parent motion records match the numeric, image and classification
+gates together. The current model passes area thresholds for all 78 modeled
+checks, but its static GL opening still misses cadence (29.715 ms motion gap),
+and `cd.filedlg` has no replay. Workload equivalence remains unproved for all
+79 clean checks. No hardware outlier or producer latency is declared fixed
+from these host results. The continuation section in the report has all 79
+per-check rows, exact commands, remaining causes and outside-sandbox reruns.

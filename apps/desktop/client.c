@@ -2011,6 +2011,26 @@ static int animation_cap(struct desktop *d)
         uint64_t c=desk_sprite_cap_px(d,!sp->slide && sp->img && (a.w>sp->img_w || a.h>sp->img_h || b.w>sp->img_w || b.h>sp->img_h));
         if (c<budget) budget=c;
     }
+    /* DrawAnimatedRects moves the caption when a full-window resize
+     * cannot fit. Keep the original hold/commit (and the 200 ms
+     * motion), but sample only the snapshot's caption. In particular a
+     * 400x300 maximise must not silently become a 120 ms plain change
+     * when the measured rate excludes the full resize path. */
+    if (!ring && sp->img && !sp->slide &&
+        (d->animation.kind==DESK_ANIM_MAXIMISE ||
+         (d->animation.kind==DESK_ANIM_RESTORE && !d->animation.from_button))) {
+        struct desk_sprite *caption=&d->animation.sprite;
+        int height=caption->img_h<DESK_TITLE ? caption->img_h : DESK_TITLE;
+        if (height>0 && (uint64_t)(a.w>b.w ? a.w : b.w)*(unsigned)height<=budget) {
+            free(caption->half); caption->half=NULL;
+            free(caption->half_pending); caption->half_pending=NULL; caption->half_rows=0;
+            caption->half_w=caption->half_h=0;
+            caption->img_h=height;
+            a.h=b.h=height;
+            d->animation.from=a; d->animation.to=b;
+            return 1;
+        }
+    }
     if ((aa<ab ? aa : ab)>budget) {
         if (!ring || !budget) return 0;
         /* A full-screen ring can leave room only for an image smaller
@@ -4155,11 +4175,13 @@ void desk_receive_turn(struct desktop *d, int i,
          * is not EAGAIN and cannot prove that a PONG was absent. */
         if (d->animation.active && d->time_ns && client_clock(d)>=until) break;
         struct ciuki_message m;
-        uint64_t before=d->animation.active ? client_clock(d) : 0;
+        /* The first DAMAGE can start the motion inside desk_receive. Time
+         * that request too, including snapshot work before active is set. */
+        uint64_t before=client_clock(d);
         int r=receive(c->channel,&m,DONTWAIT);
         int saved_errno=errno;
         if (r==1) desk_receive(d,i,&m);
-        uint64_t end=before ? client_clock(d) : 0;
+        uint64_t end=d->animation.active ? client_clock(d) : 0;
         if (r!=1) errno=saved_errno;
         if (d->animation.active && end>=before && end-before>d->animation.stats.receive_max_ns) {
             d->animation.stats.receive_max_ns=end-before;
