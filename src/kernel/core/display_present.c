@@ -181,8 +181,8 @@ static uint64_t first_frame_deadline;
 static uint64_t granted_ticks;
 static void first_frame_record(uint32_t pid, uint32_t lease, const char *path)
 {
-    klog("[display] present_lease=first-frame pid=%u token=%u ms=%llu path=%s",
-         pid,lease,(unsigned long long)(g_ticks-granted_ticks),path);
+    klog("[display] present_lease=first-frame pid=%u token=%u ms=%llu path=%s now_ms=%llu",
+         pid,lease,(unsigned long long)(g_ticks-granted_ticks),path,(unsigned long long)g_ticks);
 }
 /* fx-q3native item 3: one record per lease naming how its first GPU frame
  * reached the screen. blit: an engine copy inside VRAM to the leased scanout
@@ -415,9 +415,10 @@ static uint32_t present_us(uint64_t start_cycles, uint64_t start_ticks)
 }
 static void present_log(const struct present_record *r, const char *at, bool periodic)
 {
-    (periodic ? klog_periodic : klog)("[display] present at=%s path=%s us=%u bytes=%u bands=%u reads=%u frames=%u avg_us=%u max_us=%u scale=%u dst=%ux%ux%u",
+    (periodic ? klog_periodic : klog)("[display] present at=%s path=%s us=%u bytes=%u bands=%u reads=%u frames=%u avg_us=%u max_us=%u scale=%u dst=%ux%ux%u now_ms=%llu",
         at,r->path ? r->path : "none",r->us,r->bytes,r->bands,r->reads,r->frames,
-        r->frames ? (uint32_t)(r->total_us/r->frames) : 0u,r->max_us,r->scale,r->width,r->height,r->bpp);
+        r->frames ? (uint32_t)(r->total_us/r->frames) : 0u,r->max_us,r->scale,r->width,r->height,r->bpp,
+        (unsigned long long)g_ticks);
     const struct present_cadence *c=&r->cadence;
     if (strncmp(at,"first",6) && (c->gaps || c->paced || c->busy))
         (periodic ? klog_periodic : klog)("[display] present-cadence at=%s gaps=%u min_us=%u avg_us=%u max_us=%u over20=%u hist=%u/%u/%u/%u/%u paced=%u paced_max_ms=%u busy=%u",
@@ -974,7 +975,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
         klog("[display] present_lease=revoke-orphan token=%u desktop=%u target_mode=%u result=%d attempts=%u ms=%llu released=%d%s",
              key,pid,orphan_mode,e,attempts,(unsigned long long)orphan_ms,(int)!e,
              e ? " fence=kept screen=kernel" : "");
-    if (record) klog("[display] present_lease=revoke token=%u result=%d",key,e);
+    if (record) klog("[display] present_lease=revoke token=%u result=%d now_ms=%llu",key,e,(unsigned long long)g_ticks);
     /* fx-voodoo12: the screen changes hands; a 3D add-in board's relay goes
      * back to the VGA (its session continues windowed). */
     if (display_addin_display_event) display_addin_display_event(0,"revoke");
@@ -1142,8 +1143,8 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     transfer=false;
     if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
-    klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u",
-        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format);
+    klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u now_ms=%llu",
+        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format,(unsigned long long)g_ticks);
     if (!e && display_addin_display_event) display_addin_display_event(a->pid,"grant"); /* fx-voodoo12: another program's mode */
     return e;
 }
@@ -2024,6 +2025,8 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
     }
     transfer=false;
     kmutex_unlock(&lease_lock);
+    if (!e) klog("[display] present_lease=compose pid=%u token=%u desktop=%u now_ms=%llu",
+                  a->pid,a->token,!!a->first,(unsigned long long)g_ticks);
     return e;
 }
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
@@ -2138,7 +2141,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             if (token==lease_token && loaded!=gamma_result) {
                 gamma_result=loaded;
                 kmutex_unlock(&lease_lock);
-                klog("[display] present_lease=gamma token=%u path=%s result=%d",lease_token,route,loaded);
+                klog("[display] present_lease=gamma token=%u path=%s result=%d now_ms=%llu",lease_token,route,loaded,(unsigned long long)g_ticks);
                 kmutex_lock(&lease_lock);
             }
         }

@@ -17,6 +17,15 @@ struct w32_wait;
 struct w32_view;
 struct px_node;
 struct file_description;
+/* Private, interval accounting of one Win32 file object and caller PID.
+ * Protected by the description's namespace lock; never part of the ABI. */
+struct w32_file_profile {
+    uint32_t pid, sequence, first_ms, last_ms;
+    uint32_t reads, seeks, errors, wall_ms, max_ms;
+    uint32_t kernel_ms, blocked_ms;
+    uint64_t bytes, requested, seek_bytes, high_position;
+    uint64_t hits, chain_steps, fat_reads, wait_us;
+};
 struct w32_account {
     uint32_t objects, handles, sections, views, pages, cow_credits, messages, apcs, endpoints;
     uint32_t metadata_bytes, private_bytes;
@@ -145,6 +154,7 @@ struct w32_object {
             struct file_description *description;
             uint32_t access, share;
             uint32_t comm_timeouts[5], comm_mask, comm_outputs;
+            struct w32_file_profile profile;
         } file;
         struct ciuki_credential token;
         struct { struct vfs *vfs; struct vfs_watch *watch; } change; /* W32_OBJ_CHANGE */

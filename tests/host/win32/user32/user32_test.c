@@ -4773,6 +4773,10 @@ static void test_quake3(void) {
   CHECK(ChangeDisplaySettingsA(dm, 2 /* CDS_TEST */) == 0 && !w32_user_display_mode(mode));
   CHECK(ChangeDisplaySettingsA(dm, 4 /* CDS_FULLSCREEN */) == 0);
   CHECK(w32_user_display_mode(mode) && mode[0] == 640 && mode[1] == 480 && mode[2] == 32);
+  DWORD unpainted_frames=frames_seen;
+  u32_flush_now(); ui_kernel_pause(400); u32_flush_now();
+  CHECK(frames_seen==unpainted_frames && u32_display_gdi_due()==UINT32_MAX);
+  puts("PASS fx-fslife CDS preflight: an offscreen carrier and expired grace timer are not a rendered frame");
   UINT leases = sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0 && sent_count(DESK_V3_LEASE) == leases);
   /* A mode RPC remains in flight past both the ordinary 2 s UI timeout and
@@ -5315,6 +5319,18 @@ static void test_gdi_lease_presenter(void) {
   struct dd_lease l;
   CHECK(w32_user_display_lease((uintptr_t)g, 640, 480, 16, &l) == 0 && l.active && l.bpp == 16 &&
         l.pitch == 1280);
+  /* The selected pixel-format slot is the one GDI SetPixelFormat shares
+   * with USER. A slow ICD has not swapped yet: timers and a held window
+   * surface must not invent a GDI game frame or redirect its DC. */
+  w->pixel_format=1;
+  DWORD startup_frames=frames_seen;
+  u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
+  CHECK(frames_seen==startup_frames && !u32_display_primary(w));
+  CHECK(u32_display_gdi_due()==UINT32_MAX);
+  w->pixel_format=0;
+  w32_user_display_release((uintptr_t)g); u32_flush_now();
+  CHECK(w32_user_display_lease((uintptr_t)g,640,480,16,&l)==0 && l.active);
+  puts("PASS fx-fslife GL startup: no timed GDI backing frame or primary DC redirection before the first app frame");
   lease_fill(w, (RECT){20, 30, 30, 40}, 0x00ff0000u);
   DWORD before = frames_seen;
   u32_flush_now(); /* inside the grace period: the program may present first */

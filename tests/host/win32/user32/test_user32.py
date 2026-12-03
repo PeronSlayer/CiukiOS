@@ -145,6 +145,7 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32-gl'
         code,output=run_fixture(out,build_fixture(out,gl=True))
         self.assertEqual(code,0,output)
+        self.assertIn('PASS fx-fslife GL startup:',output)
         self.assertIn('PASS fx-glerror USER:',output)
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
@@ -163,6 +164,7 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32'
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
+        self.assertIn('PASS fx-fslife GL startup:',output)
         self.assertIn('PASS fx-glerror USER:',output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)

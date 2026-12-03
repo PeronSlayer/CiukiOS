@@ -3929,11 +3929,14 @@ static void glerror_retained_renderer(void)
             d.v3_lease_tuple.token,token,revokes,mode_returns);
     assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==mode_returns);
     for (unsigned state=1;state<=2;state++) {
+        unsigned presents_before=fake_presents;
         place_state(root,game,state); desk_v3_present_update(&d);
-        assert(d.v3_lease_composed && d.v3_lease_tuple.token==token);
+        assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token);
+        assert(!desk_redraw(&d) && fake_presents==presents_before);
         place_state(root,game,0); desk_focus(&d,game); desk_v3_present_update(&d);
         assert(!d.v3_lease_composed);
     }
+    puts("PASS fx-fslife hidden exclusive drawable: no desktop composition, same token and mode until real app GDI or revoke");
     place_state(root,console,0); desk_focus(&d,console); flush();
     content=desk_content(&d.clients[console]);
     struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};

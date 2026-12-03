@@ -27,6 +27,13 @@ void fs_read_observer(const struct fs_read_evidence *e) { (void)e; }
 /* Part B: the per-call cost record (w32_cost_publish) of the last call. */
 static char cost_lines[10][256]; static unsigned cost_count;
 static uint32_t barrier_calls;
+static char load_lines[20][240];
+static unsigned load_count;
+void w32_load_observer(const char *line) {
+    CHECK(strlen(line)<sizeof(load_lines[0]));
+    if (load_count<20) snprintf(load_lines[load_count],sizeof(load_lines[0]),"%s",line);
+    load_count++;
+}
 void w32_cost_observer(const char *line) {
     CHECK(strlen(line)<240);
     if (cost_count<10) snprintf(cost_lines[cost_count],sizeof(cost_lines[0]),"%s",line);
@@ -179,6 +186,38 @@ static void append_pattern(uint32_t user) {
     reads=total_steps=total_lookups=0; worst_cold=worst_warm=(struct sample){0};
     CHECK(!path_request("C:\\GROW.BIN",W32_F_DELETE));
 }
+static void load_profile(uint32_t user) {
+    uint32_t h=win32_open("C:\\PAK0.PK3",0x80000000u,3,3);
+    load_count=0;
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=11});
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=512});
+    CHECK(!load_count); /* small calls are accumulated, never logged individually */
+    struct w32_object *o=w32_lookup(client_thread,h,W32_OBJ_FILE); CHECK(o);
+    o->u.file.profile.first_ms=fs_now_ms()-4000;
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=123456});
+    CHECK(load_count==5 && strstr(load_lines[0],"at=window") && strstr(load_lines[0],"name=PAK0.PK3"));
+    CHECK(strstr(load_lines[1],"seq=0 reads=1 seeks=2 bytes=512 requested=512 errors=0"));
+    CHECK(strstr(load_lines[2],"seek_bytes=122944 high=123456"));
+    CHECK(strstr(load_lines[4],"cache_hits=") && strstr(load_lines[4],"chain_steps=") && strstr(load_lines[4],"fat_reads="));
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=512});
+    struct ciuki_w32_file_args bad={.action=W32_F_SEEK,.handle=h,.low=UINT32_MAX,.high=UINT32_MAX};
+    CHECK(!w32_file_call(client_thread,&bad) && bad.error);
+    /* This fixture's close_handle replaces objects.c's handle transport;
+     * call the production close notification it normally dispatches. */
+    w32_file_handle_close(client,o);
+    close_handle(h);
+    CHECK(load_count==10 && strstr(load_lines[5],"at=close"));
+    CHECK(strstr(load_lines[6],"seq=1 reads=1 seeks=1 bytes=512 requested=512 errors=1"));
+    CHECK(strstr(load_lines[7],"seek_bytes=0 high=123968"));
+    struct load_record maximum;
+    memset(&maximum,0xff,sizeof(maximum));
+    memset(maximum.name,'x',sizeof(maximum.name)-1); maximum.name[sizeof(maximum.name)-1]=0;
+    load_count=0; load_publish(&maximum,"caller");
+    CHECK(load_count==5 && strstr(load_lines[0],"end_ms=4294967295"));
+    CHECK(strstr(load_lines[1],"errors=4294967295") && strstr(load_lines[2],"high=18446744073709551615"));
+    CHECK(strstr(load_lines[3],"blocked_ms=4294967295") && strstr(load_lines[4],"wait_us=18446744073709551615"));
+    puts("PASS fx-fslife file profiles: small reads/seeks, exact positions and bytes, periodic snapshot, close remainder, failed seek, bounded records");
+}
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
     CHECK(argc==5);
@@ -198,6 +237,7 @@ int main(int argc,char **argv) {
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
     printf("Q3IO extents=%u clusters=%u lookup_bound=%u\n",extents,clusters,lookup_bound);
     handle_pattern(user); reopen_pattern(user); append_pattern(user);
+    load_profile(user);
     fs_request_leave(&scope);
     CHECK(!ua_munmap(client->memory,user,65536));
     forget_shares();

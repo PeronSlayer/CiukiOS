@@ -6670,10 +6670,16 @@ void desk_v3_present_update(struct desktop *d)
     int i=desk_window_slot(d,d->v3_lease_drawable);
     if (i<0) return;
     const struct desk_client *c=&d->clients[i];
-    int pause=!desk_scene_visible(d,c);
+    /* A hidden drawable during creation, a renderer restart or shutdown
+     * has no frame to compose. Keep the exclusive neutral/last complete
+     * frame until the application shows a GDI window or releases its
+     * mode. Otherwise this tiny gap exposes the entire session desktop. */
+    int visible=desk_scene_visible(d,c), pause=0;
     for (int k=0;!pause && k<DESK_CLIENTS;k++) {
         const struct desk_client *q=&d->clients[k];
-        if (k!=i && q->window_id!=d->v3_lease_window && q->order>c->order && desk_scene_visible(d,q))
+        if (k!=i && q->window_id!=d->v3_lease_window &&
+            (visible ? q->order>c->order : q->pid==d->v3_lease_pid || system_dialog(q)) &&
+            desk_scene_visible(d,q))
             pause=1;
     }
     if (pause==!!d->v3_lease_composed) return;
