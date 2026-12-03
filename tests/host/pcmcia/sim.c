@@ -6,7 +6,13 @@
  *             pcmcia-socket-startup) under one scheduler, as one CPU
  *             without preemption: a thread runs until it sleeps or waits;
  *   interrupts the controllers' INTA levels, delivered to the attached
- *             chain members at every scheduling point while IF is set;
+ *             chain members at every scheduling point and in busy waits
+ *             while IF is set; round 2: an 8259A model of the ISA lines
+ *             (edge triggered: a rising edge latches IRR, delivered while
+ *             the line is unmasked), the controllers' ISA outputs (ExCA
+ *             CSCINT/INTCTL routing, TI diagnostic and CSCROUTE, bridge
+ *             control INTR), lines held by system drivers, a chattering
+ *             device, and the autoprobe's per-line states;
  *   models    register-level TI PCI1450 and Ricoh RL5C476 II CardBus
  *             controllers (PCI configuration header type 2, the CardBus
  *             socket registers and the ExCA registers; TI PCI1450 data
@@ -43,6 +49,7 @@ void pcp_log(int level, const char *text)
     memcpy(logbuf + loglen, line, (size_t)n); loglen += (size_t)n; logbuf[loglen] = 0;
     if (verbose) fputs(line, stderr);
 }
+void pcp_panic(const char *text) { FAIL("panic: %s", text); }
 bool sim_log_has(const char *needle) { return strstr(logbuf, needle) != NULL; }
 void sim_log_dump(void) { fputs(logbuf, stderr); }
 
@@ -174,6 +181,7 @@ struct mbridge *sim_bridge(int family, unsigned bus, unsigned devfn, unsigned ir
     struct mbridge *b = &bridges[nbridges++];
     memset(b, 0, sizeof(*b));
     b->family = family; b->bus = bus; b->devfn = devfn; b->irq = irq; b->serial_irq_ok = true;
+    b->isa_wired = 0xdef8;                      /* the ISA lines a laptop board wires */
     uint8_t *c = b->cfg;
     if (family == FAMILY_TI1450) {
         cfg_put(c, 0, 4, 0xac1b104c);           /* PCI1450 */
@@ -295,6 +303,34 @@ void sim_remove(struct mbridge *b)
     bridge_update(b);
 }
 void sim_card_irq(struct mcard *c, bool level) { c->ireq = level; }
+void sim_power_cycle(void)
+{
+    for (unsigned i = 0; i < nbridges; i++) {
+        struct mbridge *b = &bridges[i];
+        uint8_t *c = b->cfg;
+        cfg_put(c, 0x04, 2, 0);                  /* command */
+        cfg_put(c, 0x10, 4, 0);                  /* BAR 0 */
+        for (unsigned r = 0x18; r < 0x3c; r += 4) cfg_put(c, r, 4, 0);   /* buses, windows */
+        c[0x3c] = (uint8_t)b->irq;               /* the BIOS routes the line again */
+        cfg_put(c, 0x3e, 2, 0x0340);
+        b->event = 0; b->mask = 0; b->control = 0; b->power = 0;
+        memset(b->exca + 2, 0, sizeof(b->exca) - 2);
+        /* the controller interrogated a present card when it powered up,
+         * long before the system resumes */
+        b->power_good = false; b->interrogated = b->card != NULL;
+        struct mcard *k = b->card;
+        if (!k) continue;
+        k->powered = false; k->vcc = k->vpp = 0; k->in_reset = true; k->ireq = false;
+        memset(k->cor, 0, sizeof(k->cor));
+        for (unsigned f = 0; f < 2; f++) {
+            if (!k->fn[f].present) continue;
+            for (unsigned r = 1; r < 16; r++) if (r != 2 && r != 3 && r != 11 && r != 13) k->fn[f].cfg[r] = 0;
+            k->fn[f].cfg[4] = k->fn[f].cfg[4] ? 1 : 0;   /* the I/O BAR's type bit */
+            if (f == 0) k->fn[0].cfg[4] = 1;
+            k->fn[f].cfg[15] = 0x0100;           /* line 0, pin INTA */
+        }
+    }
+}
 static void bridge_tick(struct mbridge *b)
 {
     if (b->card && !b->interrogated && sim_now_us >= b->interrogate_at) { b->interrogated = true; apply_power(b); }
@@ -331,16 +367,56 @@ static bool inta_routed(const struct mbridge *b)
     }
     return !(cfg_get(b->cfg, 0x82, 2) & 0x20);  /* RL5C47X_MISC_PCI_INT_DIS */
 }
+/* The CSC interrupt's ISA line, 0: PCI INTA. ExCA CSCINT bits 7-4; a TI
+ * bridge routes by them only with its diagnostic CSC bit set (TI1250_DIAG_
+ * PCI_CSC), otherwise by ExCA INTCTL bit 4 (CSCROUTE: 1 = PCI). */
+static unsigned csc_line(const struct mbridge *b)
+{
+    unsigned n = b->exca[0x05] >> 4;
+    if (b->family == FAMILY_TI1450 && !(b->cfg[0x93] & 0x20)) return (b->exca[0x03] & 0x10) ? 0 : n;
+    return n;
+}
+static bool csc_pending(const struct mbridge *b)
+{
+    return (b->event & b->mask) || (b->exca[0x04] & b->exca[0x05] & 0x0f);
+}
 static bool inta_level(const struct mbridge *b)
 {
     if (!inta_routed(b)) return false;
-    if (b->event & b->mask) return true;
-    if ((b->exca[0x04] & b->exca[0x05] & 0x0f) && !(b->exca[0x05] >> 4)) return true;
+    if (csc_pending(b) && !csc_line(b)) return true;
     if (b->card && b->card->ireq && b->card->powered && !(cfg_get(b->cfg, 0x3e, 2) & 0x80)) {
         if (b->card->cardbus) return true;
         if ((b->exca[0x03] & 0x20) && !(b->exca[0x03] & 0x0f)) return true;   /* IOCARD, IRQ to PCI */
     }
     return false;
+}
+/* Whether the controller's ISA interrupts leave it at all: a TI in
+ * parallel-ISA mode needs the IRQ pins wired, in serial-ISA or all-serial
+ * mode the board's IRQSER; PCI-only mode has none. */
+static bool isa_delivered(const struct mbridge *b)
+{
+    if (b->family == FAMILY_TI1450) {
+        unsigned imode = b->cfg[0x92] & 0x06;
+        if (imode == 0x02) return b->isa_parallel_ok;
+        if (imode == 0x04 || imode == 0x06) return b->serial_irq_ok;
+        return false;
+    }
+    return true;
+}
+/* The ISA lines the controller drives high now: the CSC interrupt routed
+ * by CSCINT, and a card's interrupt when bridge control INTR routes card
+ * interrupts by ExCA INTCTL bits 3-0 (16-bit cards in I/O mode). */
+static uint16_t bridge_isa(const struct mbridge *b)
+{
+    if (!isa_delivered(b)) return 0;
+    uint16_t v = 0;
+    unsigned n = csc_line(b);
+    if (n && csc_pending(b)) v |= (uint16_t)(1u << n);
+    if (b->card && b->card->ireq && b->card->powered && (cfg_get(b->cfg, 0x3e, 2) & 0x80)) {
+        unsigned k = b->exca[0x03] & 0x0f;
+        if (k && (b->card->cardbus || (b->exca[0x03] & 0x20))) v |= (uint16_t)(1u << k);
+    }
+    return v & b->isa_wired;
 }
 static void bridge_update(struct mbridge *b) { (void)b; }
 static uint32_t socket_read(struct mbridge *b, unsigned off, unsigned bytes)
@@ -382,7 +458,11 @@ static void socket_write(struct mbridge *b, unsigned off, unsigned bytes, uint32
     case CB_SOCKET_MASK: b->mask = v & 0xf; break;
     case CB_SOCKET_FORCE:
         b->event |= v & 0xf;
-        if (v & 0x4000) { b->interrogated = false; b->interrogate_at = sim_now_us + 1000; }
+        /* CVSTEST: the controller senses the card's key again; the present
+         * state keeps the last interrogation's result until a card leaves
+         * (round 2: yenta_sock_init forces it at every socket init, resume
+         * included, and socket_setup reads the state right after). */
+        if ((v & 0x4000) && !b->card) { b->interrogated = false; b->interrogate_at = sim_now_us + 1000; }
         break;
     case CB_SOCKET_CONTROL: b->control = v & 0xff; apply_power(b); break;
     case 0x20: b->power = v; break;
@@ -500,24 +580,53 @@ void pcp_port_write(unsigned port, unsigned bytes, uint32_t v)
 }
 
 /* ------------------------------------------------- configuration space */
-static uint32_t bar_read(const struct mcard *c, unsigned f, unsigned where, unsigned bytes)
+/* A type-0 function: BARs keep their read-only type bits and decode the
+ * size; the expansion ROM register exists only with a ROM. */
+static void func_cfg_write(uint32_t *cfgw, const uint32_t *bar_size, uint32_t rom_size, unsigned where, unsigned bytes, uint32_t v)
 {
-    return cfg_get((const uint8_t *)c->fn[f].cfg, where, bytes);
-}
-static void card_cfg_write(struct mcard *c, unsigned f, unsigned where, unsigned bytes, uint32_t v)
-{
-    uint8_t *cfg = (uint8_t *)c->fn[f].cfg;
+    uint8_t *cfg = (uint8_t *)cfgw;
     if (where >= 0x10 && where < 0x28) {
         unsigned bar = (where - 0x10) / 4;
-        uint32_t size = c->fn[f].bar_size[bar], old = c->fn[f].cfg[4 + bar];
+        uint32_t size = bar_size[bar], old = cfgw[4 + bar];
         if (!size || bytes != 4) return;
         uint32_t type = old & (old & 1 ? 3 : 0xf);
         uint32_t mask = ~(size - 1) & (old & 1 ? ~3u : ~0xfu);
-        c->fn[f].cfg[4 + bar] = (v & mask) | type;
+        cfgw[4 + bar] = (v & mask) | type;
+        return;
+    }
+    if (where >= 0x30 && where < 0x34) {
+        if (rom_size && where == 0x30 && bytes == 4) cfgw[12] = v & (~(rom_size - 1) | 1u);
         return;
     }
     if (where < 4 || (where >= 8 && where < 0x0c) || where == 0x0e || where == 0x3d) return;
     cfg_put(cfg, where, bytes, v);
+}
+static void card_cfg_write(struct mcard *c, unsigned f, unsigned where, unsigned bytes, uint32_t v)
+{
+    func_cfg_write(c->fn[f].cfg, c->fn[f].bar_size, c->fn[f].rom_size, where, bytes, v);
+}
+/* The card's PCI-PCI bridge (PCI-to-PCI Bridge Architecture 1.1, 3.2): bus
+ * numbers, 16-bit I/O and 32-bit memory/prefetchable base/limit registers
+ * (the low nibble of each is read-only 0), no BARs, no ROM, no upper
+ * halves; command, cache line, latency, line and bridge control writable. */
+static uint8_t p2p_mask(unsigned reg)
+{
+    switch (reg) {
+    case 0x04: return 0x47; case 0x05: return 0x01;
+    case 0x0c: case 0x0d: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x3c: return 0xff;
+    case 0x1c: case 0x1d: return 0xf0;
+    case 0x20: case 0x22: case 0x24: case 0x26: return 0xf0;
+    case 0x21: case 0x23: case 0x25: case 0x27: return 0xff;
+    case 0x3e: return 0xff; case 0x3f: return 0x0f;
+    default: return 0;
+    }
+}
+static void p2p_write(struct mcard *c, unsigned where, unsigned bytes, uint32_t v)
+{
+    for (unsigned i = 0; i < bytes && where + i < 256; i++) {
+        uint8_t m = p2p_mask(where + i);
+        c->p2p[where + i] = (uint8_t)((c->p2p[where + i] & ~m) | ((v >> (8 * i)) & m));
+    }
 }
 static struct mbridge *bridge_at(unsigned bus, unsigned devfn)
 {
@@ -550,17 +659,31 @@ uint32_t pcp_config_read(unsigned bus, unsigned devfn, unsigned where, unsigned 
         return none;
     }
     b = bridge_to(bus);
-    if (!b || bus != b->cfg[0x19] || PCI_DEVFN_SLOT(devfn)) return none;
+    if (!b) return none;
     struct mcard *c = b->card;
+    if (bus != b->cfg[0x19]) {
+        /* behind the card's own bridge: type-1 cycles it forwards */
+        if (!card_cardbus(b) || !c->bridge || !c->powered || !b->power_good || card_reset(b)) return none;
+        unsigned sec = c->p2p[0x19], sub = c->p2p[0x1a];
+        if (!sec || bus < sec || bus > sub || bus != sec || devfn || !c->behind.present) return none;
+        return cfg_get((const uint8_t *)c->behind.cfg, where, bytes);
+    }
+    if (PCI_DEVFN_SLOT(devfn)) return none;
     if (!card_cardbus(b) || !c->powered || !b->power_good || card_reset(b)) {
         if (c && c->cardbus) c->early_accesses++;
         return none;
     }
     unsigned f = devfn & 7;
+    if (c->bridge) {
+        if (f) return none;
+        if (!c->first_access_us) c->first_access_us = sim_now_us;
+        c->accesses++;
+        return cfg_get(c->p2p, where, bytes);
+    }
     if (f > 1 || !c->fn[f].present) return none;
     if (!c->first_access_us) c->first_access_us = sim_now_us;
     c->accesses++;
-    return bar_read(c, f, where, bytes);
+    return cfg_get((const uint8_t *)c->fn[f].cfg, where, bytes);
 }
 void pcp_config_write(unsigned bus, unsigned devfn, unsigned where, unsigned bytes, uint32_t v)
 {
@@ -580,22 +703,77 @@ void pcp_config_write(unsigned bus, unsigned devfn, unsigned where, unsigned byt
     if (p2p.used && bus == 0 && devfn == p2p.devfn) { cfg_put(p2p.cfg, where, bytes, v); return; }
     if (bus == 0) return;
     b = bridge_to(bus);
-    if (!b || !card_cardbus(b) || !b->card->powered || card_reset(b) || PCI_DEVFN_SLOT(devfn)) return;
+    if (!b || !card_cardbus(b) || !b->card->powered || card_reset(b)) return;
+    struct mcard *c = b->card;
+    if (bus != b->cfg[0x19]) {
+        unsigned sec = c->p2p[0x19], sub = c->p2p[0x1a];
+        if (c->bridge && sec && bus == sec && bus <= sub && !devfn && c->behind.present)
+            func_cfg_write(c->behind.cfg, c->behind.bar_size, c->behind.rom_size, where, bytes, v);
+        return;
+    }
+    if (PCI_DEVFN_SLOT(devfn)) return;
     unsigned f = devfn & 7;
-    if (f > 1 || !b->card->fn[f].present) return;
-    card_cfg_write(b->card, f, where, bytes, v);
+    if (c->bridge) { if (!f) p2p_write(c, where, bytes, v); return; }
+    if (f > 1 || !c->fn[f].present) return;
+    card_cfg_write(c, f, where, bytes, v);
 }
 
 /* ------------------------------------------------------------ interrupts */
-struct sim_action { unsigned irq; pcp_irq_fn fn; void *cookie; char owner[32]; bool used; };
+struct sim_action { unsigned irq; pcp_irq_fn fn; void *cookie; char owner[32]; bool used, isa, shared; };
 static struct sim_action actions[16];
 unsigned sim_unhandled[16], sim_handled[16];
 unsigned sim_irq_claims;
+unsigned sim_isa_handled[16], sim_isa_unhandled[16], sim_isa_edges[16];
+static uint16_t pci_lines;                     /* the lines pcp_pci_irq handed out */
+static uint16_t holders;                       /* lines system drivers hold */
+static uint16_t isa_prev, isa_irr;             /* the 8259A's input levels and IRR */
+static uint16_t probe_open, probe_autodetect, probe_waiting;
+static unsigned noise_period_ms[16];
+static uint64_t noise_next_us[16];
+static bool isa_member(unsigned irq)
+{
+    for (unsigned i = 0; i < 16; i++) if (actions[i].used && actions[i].isa && actions[i].irq == irq) return true;
+    return false;
+}
+unsigned sim_isa_members(unsigned irq)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < 16; i++) n += actions[i].used && actions[i].isa && actions[i].irq == irq;
+    return n;
+}
+void sim_isa_holder(unsigned irq, bool held)
+{
+    if (held && isa_member(irq)) FAIL("holder on a line the port holds");
+    if (held) holders |= (uint16_t)(1u << irq); else holders &= (uint16_t)~(1u << irq);
+}
+void sim_isa_noise(unsigned irq, unsigned period_ms)
+{
+    noise_period_ms[irq] = period_ms;
+    noise_next_us[irq] = sim_now_us + (uint64_t)period_ms * 1000;
+}
+static uint16_t isa_open(void)
+{
+    uint16_t open = probe_open | holders;
+    for (unsigned i = 0; i < 16; i++) if (actions[i].used && actions[i].isa) open |= (uint16_t)(1u << actions[i].irq);
+    return open;
+}
+uint16_t sim_isa_open(void) { return isa_open() & (uint16_t)~holders; }
+uint16_t sim_probe_state(void) { return probe_open | probe_autodetect | probe_waiting; }
+/* platform.h: PCI lines are chain lines (shared only); any other line is
+ * an ISA line the port holds exclusively, shared among its own members
+ * when each asked for sharing; a line a system driver holds is refused. */
 int pcp_irq_attach(unsigned irq, pcp_irq_fn fn, void *cookie, const char *owner, bool shared)
 {
-    if (irq >= 16 || !shared) return -22;
+    if (!irq || irq >= 16) return -22;
+    bool isa = !(pci_lines & (1u << irq));
+    if (!isa && !shared) return -16;
+    if (isa) {
+        if (irq == 2 || (holders & (1u << irq))) return -16;
+        for (unsigned i = 0; i < 16; i++)
+            if (actions[i].used && actions[i].isa && actions[i].irq == irq && (!shared || !actions[i].shared)) return -16;
+    }
     for (unsigned i = 0; i < 16; i++) if (!actions[i].used) {
-        actions[i] = (struct sim_action){ irq, fn, cookie, "", true };
+        actions[i] = (struct sim_action){ irq, fn, cookie, "", true, isa, shared };
         snprintf(actions[i].owner, sizeof(actions[i].owner), "%s", owner);
         sim_irq_claims++;
         return 0;
@@ -611,14 +789,73 @@ void pcp_irq_detach(unsigned irq, void *cookie)
 unsigned pcp_pci_irq(unsigned bus, unsigned devfn)
 {
     struct mbridge *b = bridge_at(bus, devfn);
-    if (b) return b->irq;
-    b = bridge_to(bus);
+    if (!b) b = bridge_to(bus);
+    if (b && b->irq) pci_lines |= (uint16_t)(1u << b->irq);
     return b ? b->irq : 0;
+}
+/* the autoprobe's per-line states (platform.h) */
+uint32_t pcp_irq_probe_lines(void)
+{
+    uint16_t lines = 0;
+    for (unsigned irq = 0; irq < 16; irq++) {
+        bool action = irq == 0 || irq == 2 || (holders & (1u << irq));
+        for (unsigned i = 0; i < 16; i++) if (actions[i].used && actions[i].irq == irq) action = true;
+        if (!action) lines |= (uint16_t)(1u << irq);
+    }
+    return lines;
+}
+void pcp_irq_probe_startup(uint32_t lines, bool autodetect)
+{
+    if (!cur) FAIL("autoprobe outside a thread");
+    lines &= pcp_irq_probe_lines();
+    if (autodetect) { probe_autodetect |= (uint16_t)lines; probe_waiting |= (uint16_t)lines; }
+    probe_open |= (uint16_t)lines;
+}
+uint32_t pcp_irq_probe_autodetect(void) { return probe_autodetect; }
+uint32_t pcp_irq_probe_waiting(void) { return probe_waiting; }
+void pcp_irq_probe_shutdown(uint32_t lines)
+{
+    probe_autodetect &= (uint16_t)~lines; probe_waiting &= (uint16_t)~lines; probe_open &= (uint16_t)~lines;
 }
 static bool line_level(unsigned irq)
 {
     for (unsigned i = 0; i < nbridges; i++) if (bridges[i].irq == irq && inta_level(&bridges[i])) return true;
     return false;
+}
+static void deliver_isa(void)
+{
+    uint16_t level = 0;
+    for (unsigned i = 0; i < nbridges; i++) level |= bridge_isa(&bridges[i]);
+    level &= (uint16_t)~pci_lines;
+    uint16_t rising = level & (uint16_t)~isa_prev;
+    isa_prev = level;
+    for (unsigned irq = 0; irq < 16; irq++) {
+        if (rising & (1u << irq)) sim_isa_edges[irq]++;
+        if (noise_period_ms[irq] && sim_now_us >= noise_next_us[irq]) {
+            rising |= (uint16_t)(1u << irq);
+            while (noise_next_us[irq] <= sim_now_us) noise_next_us[irq] += (uint64_t)noise_period_ms[irq] * 1000;
+        }
+    }
+    isa_irr |= rising;
+    uint16_t open = isa_open();
+    for (unsigned irq = 1; irq < 16; irq++) {
+        uint16_t bit = (uint16_t)(1u << irq);
+        if (!(isa_irr & bit) || !(open & bit)) continue;
+        isa_irr &= (uint16_t)~bit;
+        if (holders & bit) continue;                 /* the system driver's own interrupt */
+        if (isa_member(irq)) {
+            bool any = false;
+            if_flag = 0;
+            for (unsigned i = 0; i < 16; i++)
+                if (actions[i].used && actions[i].isa && actions[i].irq == irq && actions[i].fn(irq, actions[i].cookie)) any = true;
+            if_flag = 0x200;
+            if (any) sim_isa_handled[irq]++; else sim_isa_unhandled[irq]++;
+        } else if (probe_open & bit) {
+            /* handle_level_irq without an action: WAITING cleared, masked */
+            probe_waiting &= (uint16_t)~bit;
+            probe_open &= (uint16_t)~bit;
+        }
+    }
 }
 static void deliver(void)
 {
@@ -628,7 +865,7 @@ static void deliver(void)
             bool any = false, member = false;
             if_flag = 0;
             for (unsigned i = 0; i < 16; i++) {
-                if (!actions[i].used || actions[i].irq != irq) continue;
+                if (!actions[i].used || actions[i].isa || actions[i].irq != irq) continue;
                 member = true;
                 if (actions[i].fn(irq, actions[i].cookie)) any = true;
             }
@@ -638,11 +875,14 @@ static void deliver(void)
         }
         for (unsigned i = 0; i < nbridges; i++) if (bridges[i].irq == irq && line_level(irq)) bridges[i].inta_asserts++;
     }
+    deliver_isa();
 }
+/* A busy wait with IF set takes interrupts, as on the CPU. */
 void pcp_udelay(unsigned us)
 {
     sim_now_us += us;
     for (unsigned i = 0; i < nbridges; i++) bridge_tick(&bridges[i]);
+    deliver();
 }
 
 /* ------------------------------------------------------- the space */
@@ -708,6 +948,88 @@ void pcp_space_release(int h)
     claims[h].type = 0;
 }
 uint64_t pcp_min_mem(void) { return 0x10000000; }
+bool sim_memory_manual;
+uint32_t sim_memory_start, sim_memory_end;
+bool pcp_memory_window(uint32_t *start, uint32_t *end)
+{
+    if (!sim_memory_manual) return false;
+    *start = sim_memory_start; *end = sim_memory_end;
+    return true;
+}
+
+/* ------------------------------------------------------- 16-bit UARTs */
+/* platform.h pcp_serial_*: the COM driver of the system. The lease must be
+ * a live claim of the port that holds the UART's eight ports. */
+struct sim_uart sim_uarts[8];
+int pcp_serial_add(unsigned iobase, unsigned irq, bool pci, unsigned clock, int lease)
+{
+    if (lease < 0 || lease >= 64 || !claims[lease].type || claims[lease].other || claims[lease].type != PCP_SPACE_IO ||
+        iobase < claims[lease].start || iobase + 7 > claims[lease].end) FAIL("UART 0x%x without its lease %d", iobase, lease);
+    for (unsigned i = 0; i < 8; i++) if (!sim_uarts[i].active) {
+        sim_uarts[i] = (struct sim_uart){ iobase, irq, clock, lease, pci, true, false, 0 };
+        return (int)i;
+    }
+    return -28;
+}
+void pcp_serial_remove(int line)
+{
+    if (line < 0 || line >= 8 || !sim_uarts[line].active) FAIL("remove of COM line %d", line);
+    sim_uarts[line].active = false;
+}
+void pcp_serial_suspend(int line) { if (line >= 0 && line < 8) sim_uarts[line].suspended = true; }
+void pcp_serial_resume(int line) { if (line >= 0 && line < 8) { sim_uarts[line].suspended = false; sim_uarts[line].resumes++; } }
+
+/* ------------------------------------------------------ the ATA layer */
+struct sim_ata sim_ata;
+static uint16_t sim_ata_ids[2][256];
+static void ata_words(uint16_t *w, unsigned n, const char *s)
+{
+    for (unsigned i = 0; i < n; i++) {
+        char hi = s[0] ? *s++ : ' ', lo = s[0] ? *s++ : ' ';
+        w[i] = (uint16_t)((uint8_t)hi << 8 | (uint8_t)lo);
+    }
+}
+void *pcp_ata_add(unsigned cmd, unsigned ctl, unsigned irq, bool bits8, struct pcp_ata_unit units[2], int *error)
+{
+    if (sim_ata.active) FAIL("ATA channel added twice");
+    sim_ata.adds++; sim_ata.cmd = cmd; sim_ata.ctl = ctl; sim_ata.irq = irq; sim_ata.bits8 = bits8;
+    *error = 0;
+    memset(sim_ata_ids, 0, sizeof(sim_ata_ids));
+    ata_words(sim_ata_ids[0] + 10, 10, "X0123456789"); ata_words(sim_ata_ids[0] + 23, 4, "Vdd 1.00");
+    ata_words(sim_ata_ids[0] + 27, 20, "SanDisk SDCFB-64");
+    memcpy(sim_ata_ids[1], sim_ata_ids[0], sizeof(sim_ata_ids[1]));
+    if (!sim_ata.ghost) ata_words(sim_ata_ids[1] + 10, 10, "X9876543210");
+    for (unsigned u = 0; u < 2; u++) {
+        units[u].present = !u || sim_ata.two_units || sim_ata.ghost; units[u].atapi = false;
+        memcpy(units[u].id, sim_ata_ids[u], sizeof(units[u].id));
+    }
+    sim_ata.active = true;
+    return &sim_ata;
+}
+int pcp_ata_start(void *channel, const bool keep[2])
+{
+    if (channel != &sim_ata || !sim_ata.active) FAIL("ATA start without its channel");
+    sim_ata.starts++; sim_ata.keep[0] = keep[0]; sim_ata.keep[1] = keep[1];
+    return 0;
+}
+void pcp_ata_remove(void *channel, bool surprise)
+{
+    if (channel != &sim_ata || !sim_ata.active) FAIL("ATA removal without its channel");
+    sim_ata.removes++; sim_ata.surprise = surprise; sim_ata.active = false;
+}
+int pcp_ata_suspend(void *channel)
+{
+    if (channel != &sim_ata) FAIL("ATA suspend without its channel");
+    sim_ata.suspends++; sim_ata.powered_at_suspend = sim_ata.card && sim_ata.card->powered;
+    return 0;
+}
+int pcp_ata_resume(void *channel)
+{
+    if (channel != &sim_ata) FAIL("ATA resume without its channel");
+    sim_ata.resumes++; sim_ata.powered_at_resume = sim_ata.card && sim_ata.card->powered;
+    sim_ata.cor_at_resume = sim_ata.card ? sim_ata.card->cor[0] : 0;
+    return 0;
+}
 
 /* ------------------------------------------------------- hotplug hooks */
 struct sim_pci_event sim_pci_events[32];
@@ -716,22 +1038,31 @@ unsigned sim_pci_retired[8][2], sim_retired_count;
 unsigned sim_driver_stops;
 const char *sim_bound_driver;
 struct pci_dev;
-void tprobe_pci(struct pci_dev *d, unsigned *bus, unsigned *devfn, unsigned *vendor, unsigned *device, unsigned *irq);
+void tprobe_pci(struct pci_dev *d, unsigned *bus, unsigned *devfn, unsigned *vendor, unsigned *device, unsigned *irq,
+                unsigned *class_code);
+/* A network function gets the system's NIC driver ("sim-nic"); a bridge
+ * gets none. */
+static unsigned bound_bus, bound_devfn;
 void pcp_pci_added(struct pci_dev *d)
 {
     struct sim_pci_event *e = &sim_pci_events[sim_pci_event_count++ % 32];
-    tprobe_pci(d, &e->bus, &e->devfn, &e->vendor, &e->device, &e->irq);
+    tprobe_pci(d, &e->bus, &e->devfn, &e->vendor, &e->device, &e->irq, &e->class_code);
     e->added = true; e->at_us = sim_now_us;
-    sim_bound_driver = "sim-nic";
+    if ((e->class_code >> 16) == 0x02) { sim_bound_driver = "sim-nic"; bound_bus = e->bus; bound_devfn = e->devfn; }
 }
 void pcp_pci_removing(struct pci_dev *d)
 {
     struct sim_pci_event *e = &sim_pci_events[sim_pci_event_count++ % 32];
-    tprobe_pci(d, &e->bus, &e->devfn, &e->vendor, &e->device, &e->irq);
+    tprobe_pci(d, &e->bus, &e->devfn, &e->vendor, &e->device, &e->irq, &e->class_code);
     e->added = false; e->at_us = sim_now_us;
-    if (sim_bound_driver) { sim_driver_stops++; sim_bound_driver = 0; }
+    if (sim_bound_driver && e->bus == bound_bus && e->devfn == bound_devfn) { sim_driver_stops++; sim_bound_driver = 0; }
 }
-const char *pcp_pci_driver_name(struct pci_dev *d) { (void)d; return sim_bound_driver; }
+const char *pcp_pci_driver_name(struct pci_dev *d)
+{
+    unsigned bus, devfn, vendor, device, irq, class_code;
+    tprobe_pci(d, &bus, &devfn, &vendor, &device, &irq, &class_code);
+    return sim_bound_driver && bus == bound_bus && devfn == bound_devfn ? sim_bound_driver : 0;
+}
 void pcp_pci_bus_retired(unsigned secondary, unsigned subordinate)
 {
     if (sim_retired_count < 8) { sim_pci_retired[sim_retired_count][0] = secondary; sim_pci_retired[sim_retired_count++][1] = subordinate; }

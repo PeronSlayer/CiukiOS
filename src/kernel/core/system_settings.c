@@ -31,6 +31,9 @@ unsigned system_shadow_setting(void) { return display3d.shadow; }
 /* fx-hangdiag2: watchdog.cfg switches (system_settings.h), defaults until read. */
 static struct system_watchdog watchdog = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
 const struct system_watchdog *system_watchdog_settings(void) { return &watchdog; }
+/* fx-cardbus round 2: pccard.cfg (system_settings.h), automatic until read. */
+static struct system_pccard pccard;
+const struct system_pccard *system_pccard_settings(void) { return &pccard; }
 static const char *wd_value(int8_t v) { return v == SYSTEM_WD_DEFAULT ? "default" : v ? "1" : "0"; }
 static struct vfs_table *table;
 const struct system_perf *system_performance(void) { return &performance; }
@@ -158,6 +161,11 @@ void system_settings_load(struct vfs *v)
     if (n > 0 && source[0] == 'i') watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
     klog("[settings] watchdog tco=%s nmi=%s lapic=%s source=%s", wd_value(watchdog.tco), wd_value(watchdog.nmi),
          wd_value(watchdog.lapic), source);
+    pccard = (struct system_pccard){ false, 0, 0 };
+    n = read_machine_setting(SYSTEM_PCCARD_FILE);
+    source = n > 0 ? (system_pccard_parse(text, (size_t)n, &pccard) ? SYSTEM_PCCARD_FILE : "invalid") : "default";
+    if (n > 0 && source[0] == 'i') pccard = (struct system_pccard){ false, 0, 0 };
+    klog("[settings] pccard memory=%s%08x-%08x source=%s", pccard.manual ? "" : "auto ", pccard.start, pccard.end, source);
     vfs_table_close(&table);
     kpages_free(text, SETTINGS_TEXT_BYTES); text = 0;
     klog("[settings] profile=%u choices=%u role=%u read_ahead=%u graphics=%u vm=%u min_kib=%u max_kib=%u swap_drive=%c",

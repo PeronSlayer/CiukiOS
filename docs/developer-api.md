@@ -410,7 +410,14 @@ struct ciuki_com_mouse {
 };
 enum ciuki_com_chip { CIUKI_COM_UNKNOWN, CIUKI_COM_8250, CIUKI_COM_16450,
     CIUKI_COM_16550, CIUKI_COM_16550A, CIUKI_COM_16650, CIUKI_COM_16750 };
-enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI };
+enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI,
+    CIUKI_COM_PCCARD
+```
+
+fx-cardbus round 2: a 16-bit PC Card UART (serial_cs)
+
+```c
+};
 enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
     CIUKI_COM_PARITY_EVEN, CIUKI_COM_PARITY_MARK, CIUKI_COM_PARITY_SPACE };
 #define CIUKI_COM_DTR 1u
@@ -2765,12 +2772,20 @@ a driver claimed it
 
 a PCI function behind the bridge
 
+info flags (round 2)
+
+```c
+#define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u
+```
+
+Global Settings: Automatic selection off (pccard.cfg memory=)
+
 ```c
 struct ciuki_pccard_function {
     uint32_t number;
 ```
 
-16-bit: the CIS function; CardBus: devfn
+16-bit: the CIS function; CardBus: devfn (behind a bridge on the card: bus << 8 | devfn)
 
 ```c
 uint32_t flags;
@@ -2865,6 +2880,12 @@ uint32_t function_count;
 cards set up since boot
 
 ```c
+uint32_t surprises;
+```
+
+round 2: cards removed without Stop since boot (the tray's warning)
+
+```c
 char controller[32];
 ```
 
@@ -2886,10 +2907,25 @@ uint32_t socket_count;
     uint32_t flags;
 ```
 
-reserved, 0
+CIUKI_PCCARD_INFO_*
 
 ```c
 struct ciuki_pccard_socket sockets[4];
+```
+
+round 2: Windows 98's Global Settings "Card services shared memory":
+with CIUKI_PCCARD_INFO_MEMORY_MANUAL the window pccard.cfg names (in
+effect since boot), otherwise the window the sockets read the CIS
+through (rsrc_nonstatic's choice), 0 and 0 before any card was read.
+
+```c
+uint32_t memory_start;
+    uint32_t memory_end;
+```
+
+inclusive
+
+```c
 };
 struct ciuki_pccard_control {
     uint32_t version;
@@ -8058,6 +8094,12 @@ fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q
 ```
 
 fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
+
+```c
+#define CIUKI_SYSTEM_SETTING_PCCARD 13u
+```
+
+fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings)
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u

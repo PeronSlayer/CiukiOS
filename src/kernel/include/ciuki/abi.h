@@ -295,7 +295,8 @@ struct ciuki_com_mouse {
 };
 enum ciuki_com_chip { CIUKI_COM_UNKNOWN, CIUKI_COM_8250, CIUKI_COM_16450,
     CIUKI_COM_16550, CIUKI_COM_16550A, CIUKI_COM_16650, CIUKI_COM_16750 };
-enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI };
+enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI,
+    CIUKI_COM_PCCARD /* fx-cardbus round 2: a 16-bit PC Card UART (serial_cs) */ };
 enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
     CIUKI_COM_PARITY_EVEN, CIUKI_COM_PARITY_MARK, CIUKI_COM_PARITY_SPACE };
 #define CIUKI_COM_DTR 1u
@@ -1859,8 +1860,10 @@ _Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI")
 #define CIUKI_PCCARD_FN_CONFIGURED 0x0001u /* its driver enabled the function */
 #define CIUKI_PCCARD_FN_BOUND 0x0002u      /* a driver claimed it */
 #define CIUKI_PCCARD_FN_CARDBUS 0x0004u    /* a PCI function behind the bridge */
+/* info flags (round 2) */
+#define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u /* Global Settings: Automatic selection off (pccard.cfg memory=) */
 struct ciuki_pccard_function {
-    uint32_t number;       /* 16-bit: the CIS function; CardBus: devfn */
+    uint32_t number;       /* 16-bit: the CIS function; CardBus: devfn (behind a bridge on the card: bus << 8 | devfn) */
     uint32_t flags;        /* CIUKI_PCCARD_FN_* */
     uint32_t manf_id;      /* 16-bit: CISTPL_MANFID manufacturer; CardBus: PCI vendor */
     uint32_t card_id;      /* 16-bit: CISTPL_MANFID card; CardBus: PCI device */
@@ -1888,6 +1891,7 @@ struct ciuki_pccard_socket {
     uint32_t card_bus;     /* the CardBus bus number */
     uint32_t function_count;
     uint32_t insertions;   /* cards set up since boot */
+    uint32_t surprises;    /* round 2: cards removed without Stop since boot (the tray's warning) */
     char controller[32];   /* Linux's bridge family: "TI12XX", "Ricoh", ... */
     struct ciuki_pccard_function functions[4];
 };
@@ -1896,8 +1900,14 @@ struct ciuki_pccard_info {
     uint32_t size;
     uint32_t generation;   /* changes with every insertion, removal and Stop */
     uint32_t socket_count;
-    uint32_t flags;        /* reserved, 0 */
+    uint32_t flags;        /* CIUKI_PCCARD_INFO_* */
     struct ciuki_pccard_socket sockets[4];
+    /* round 2: Windows 98's Global Settings "Card services shared memory":
+     * with CIUKI_PCCARD_INFO_MEMORY_MANUAL the window pccard.cfg names (in
+     * effect since boot), otherwise the window the sockets read the CIS
+     * through (rsrc_nonstatic's choice), 0 and 0 before any card was read. */
+    uint32_t memory_start;
+    uint32_t memory_end;   /* inclusive */
 };
 struct ciuki_pccard_control {
     uint32_t version;
@@ -1909,9 +1919,9 @@ struct ciuki_pccard_control {
     struct ciuki_pccard_info info;
 };
 _Static_assert(sizeof(struct ciuki_pccard_function) == 168, "PC Card function ABI");
-_Static_assert(sizeof(struct ciuki_pccard_socket) == 760, "PC Card socket ABI");
-_Static_assert(sizeof(struct ciuki_pccard_info) == 3060, "PC Card info ABI");
-_Static_assert(sizeof(struct ciuki_pccard_control) == 3084, "PC Card control ABI");
+_Static_assert(sizeof(struct ciuki_pccard_socket) == 764, "PC Card socket ABI");
+_Static_assert(sizeof(struct ciuki_pccard_info) == 3084, "PC Card info ABI");
+_Static_assert(sizeof(struct ciuki_pccard_control) == 3108, "PC Card control ABI");
 
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
  * Normal-zone watermarks and reclaim counters come from the memory ledger.
@@ -4710,6 +4720,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
 #define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
 #define CIUKI_SYSTEM_SETTING_WATCHDOG 12u /* fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1 */
+#define CIUKI_SYSTEM_SETTING_PCCARD 13u /* fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings) */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */

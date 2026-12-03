@@ -301,6 +301,8 @@ extern bool pcl_debug;              /* dev_dbg/pr_debug on (dynamic debug); off 
 #define netdev_info(n, fmt, ...) pcl_printk(KERN_INFO fmt, ##__VA_ARGS__)
 #define netdev_dbg(n, fmt, ...) do { if (0) pcl_printk(fmt, ##__VA_ARGS__); } while (0)
 bool pcl_warn(bool cond, const char *where);
+void pcl_panic(const char *fmt, ...) __attribute__((noreturn));
+#define panic pcl_panic
 #define WARN_ON(c) pcl_warn(!!(c), __FILE__ ":" __stringify(__LINE__))
 #define WARN_ON_ONCE(c) WARN_ON(c)
 #define WARN(c, fmt, ...) pcl_warn(!!(c), fmt)
@@ -375,6 +377,13 @@ static inline void list_move_tail(struct list_head *e, struct list_head *h) { li
     for (pos = list_entry((head)->next, __typeof__(*pos), member), \
          n = list_entry(pos->member.next, __typeof__(*pos), member); &pos->member != (head); \
          pos = n, n = list_entry(n->member.next, __typeof__(*n), member))
+#define list_for_each_entry_reverse(pos, head, member) \
+    for (pos = list_entry((head)->prev, __typeof__(*pos), member); &pos->member != (head); \
+         pos = list_entry(pos->member.prev, __typeof__(*pos), member))
+#define list_for_each_entry_safe_reverse(pos, n, head, member) \
+    for (pos = list_entry((head)->prev, __typeof__(*pos), member), \
+         n = list_entry(pos->member.prev, __typeof__(*pos), member); &pos->member != (head); \
+         pos = n, n = list_entry(n->member.prev, __typeof__(*n), member))
 
 /* ---- atomics, kref (include/linux/atomic.h, kref.h) ---- */
 typedef struct { volatile int counter; } atomic_t;
@@ -637,6 +646,29 @@ static inline unsigned long resource_type(const struct resource *r) { return r->
 #define DEFINE_RES_IO(_start, _size) DEFINE_RES_NAMED(_start, _size, NULL, IORESOURCE_IO)
 #define DEFINE_RES_MEM(_start, _size) DEFINE_RES_NAMED(_start, _size, NULL, IORESOURCE_MEM)
 typedef resource_size_t (*resource_alignf)(void *, const struct resource *, resource_size_t, resource_size_t);
+/* include/linux/ioport.h (v6.12): resource_contains; struct
+ * resource_constraint and find_resource_space (kernel/resource.c), which
+ * setup-bus.c's pbus_upstream_space_available asks. */
+#define IORESOURCE_PCI_FIXED (1 << 4)  /* the PCI-specific IORESOURCE_BITS flag */
+#define RESOURCE_SIZE_MAX ((resource_size_t)~0)
+static inline bool resource_contains(const struct resource *r1, const struct resource *r2)
+{
+    if (resource_type(r1) != resource_type(r2)) return false;
+    if (r1->flags & IORESOURCE_UNSET || r2->flags & IORESOURCE_UNSET) return false;
+    return r1->start <= r2->start && r1->end >= r2->end;
+}
+struct resource_constraint { resource_size_t min, max, align; resource_alignf alignf; void *alignf_data; };
+int pcl_find_resource_space(struct resource *, struct resource *, resource_size_t, struct resource_constraint *);
+#define find_resource_space pcl_find_resource_space
+/* kernel/resource.c resource_alignment */
+static inline resource_size_t resource_alignment(struct resource *res)
+{
+    switch (res->flags & (IORESOURCE_SIZEALIGN | IORESOURCE_STARTALIGN)) {
+    case IORESOURCE_SIZEALIGN: return resource_size(res);
+    case IORESOURCE_STARTALIGN: return res->start;
+    default: return 0;
+    }
+}
 int pcl_request_resource(struct resource *root, struct resource *n);
 int pcl_release_resource(struct resource *old);
 int pcl_allocate_resource(struct resource *root, struct resource *n, resource_size_t size,
@@ -983,6 +1015,9 @@ struct pci_dev {
     u64 dma_mask;
     bool is_added, is_busmaster;
     unsigned int transparent:1, multifunction:1;
+    /* probe.c pci_read_bridge_windows (round 2: bridges on a card) */
+    unsigned int io_window:1, pref_window:1, pref_64_window:1, io_window_1k:1, is_hotplug_bridge:1;
+    int enable_cnt;                    /* atomic_t enable_cnt: pci_is_enabled */
     int pcl_inventory;                 /* the registry inventory slot this function mirrors, -1 */
     void *pcl_binding;                 /* the CiukiOS owner told to stop at removal */
     u32 pcl_saved[16];
@@ -999,9 +1034,33 @@ struct pci_bus {
     char name[48];
     unsigned short bridge_ctl;
     struct device dev;
+    struct device *bridge;             /* the host bridge of a root bus */
+    unsigned int is_added:1;
 };
-#define pci_bus_for_each_resource(bus, res, i) \
-    for (i = 0; i < PCI_BUS_NUM_RESOURCES && ((res = (bus)->resource[i]), 1); i++)
+/* include/linux/pci.h (v6.12): the one- and two-variable forms of
+ * pci_bus_for_each_resource and pci_dev_for_each_resource. */
+static inline struct resource *pcl_pci_bus_resource_n(const struct pci_bus *bus, unsigned n)
+{ return n < PCI_BUS_NUM_RESOURCES ? bus->resource[n] : 0; }
+#define pcl_bus_res_(bus, res) \
+    for (unsigned int __b = 0; (res = pcl_pci_bus_resource_n(bus, __b)) || __b < PCI_BRIDGE_RESOURCE_NUM; __b++)
+#define pcl_bus_res_1(bus, res, __b) \
+    for (__b = 0; (res = pcl_pci_bus_resource_n(bus, __b)) || __b < PCI_BRIDGE_RESOURCE_NUM; __b++)
+#define pci_bus_for_each_resource(bus, res, ...) pcl_bus_res_ ## __VA_OPT__(1)(bus, res __VA_OPT__(,) __VA_ARGS__)
+#define pcl_dev_res_(dev, res) \
+    for (unsigned int __i = 0; __i < PCI_NUM_RESOURCES && (res = &(dev)->resource[__i]); __i++)
+#define pcl_dev_res_1(dev, res, __i) \
+    for (__i = 0; __i < PCI_NUM_RESOURCES && (res = &(dev)->resource[__i]); __i++)
+#define pci_dev_for_each_resource(dev, res, ...) pcl_dev_res_ ## __VA_OPT__(1)(dev, res __VA_OPT__(,) __VA_ARGS__)
+struct pci_host_bridge { struct device dev; unsigned int size_windows:1; };
+#define to_pci_host_bridge(n) container_of(n, struct pci_host_bridge, dev)
+static inline bool pci_is_root_bus(const struct pci_bus *b) { return !b->parent; }
+static inline int pci_domain_nr(const struct pci_bus *b) { (void)b; return 0; }
+#define pci_is_enabled(d) ((d)->enable_cnt > 0)
+#define SZ_1M 0x00100000
+#define __ffs(x) ((unsigned long)__builtin_ctzl((unsigned long)(x)))
+#ifndef __weak
+#define __weak __attribute__((weak))
+#endif
 #define for_each_pci_bridge(dev, bus) \
     list_for_each_entry(dev, &(bus)->devices, bus_list) if (!pcl_pci_is_bridge(dev)) {} else
 struct pci_driver {
@@ -1048,6 +1107,23 @@ struct resource *pcl_pci_find_parent_resource(const struct pci_dev *, struct res
 int pcl_pci_bus_alloc_resource(struct pci_bus *, struct resource *, resource_size_t, resource_size_t,
                                resource_size_t, unsigned long, resource_alignf, void *);
 void pcl_pci_setup_cardbus(struct pci_bus *);
+/* round 2: setup-res.c, pci.c and the rest of setup-bus.c below a card */
+int pcl_pci_assign_resource(struct pci_dev *, int);
+int pcl_pci_reassign_resource(struct pci_dev *, int, resource_size_t, resource_size_t);
+const char *pcl_pci_resource_name(struct pci_dev *, unsigned int);
+unsigned long pcl_pci_cardbus_resource_alignment(struct resource *);
+void pcl_pci_setup_bridge(struct pci_bus *);
+void pcl_pcibios_setup_bridge(struct pci_bus *, unsigned long);
+resource_size_t pcl_pcibios_window_alignment(struct pci_bus *, unsigned long);
+void pcl___pci_bus_size_bridges(struct pci_bus *, struct list_head *);
+void pcl___pci_bus_assign_resources(const struct pci_bus *, struct list_head *, struct list_head *);
+extern unsigned long pci_hotplug_io_size, pci_hotplug_mmio_size, pci_hotplug_mmio_pref_size;
+/* drivers/pci/pci.h pci_resource_alignment (no CONFIG_PCI_IOV) */
+static inline resource_size_t pcl_pci_resource_alignment(struct pci_dev *dev, struct resource *res)
+{
+    if (dev->class >> 8 == PCI_CLASS_BRIDGE_CARDBUS) return pcl_pci_cardbus_resource_alignment(res);
+    return resource_alignment(res);
+}
 void pcl_pci_lock_rescan_remove(void);
 void pcl_pci_unlock_rescan_remove(void);
 int pcl_pci_scan_slot(struct pci_bus *, int);
@@ -1073,6 +1149,16 @@ void pcl_pci_restore_state(struct pci_dev *);
 #define pci_find_parent_resource pcl_pci_find_parent_resource
 #define pci_bus_alloc_resource pcl_pci_bus_alloc_resource
 #define pci_setup_cardbus pcl_pci_setup_cardbus
+#define pci_assign_resource pcl_pci_assign_resource
+#define pci_reassign_resource pcl_pci_reassign_resource
+#define pci_resource_name pcl_pci_resource_name
+#define pci_resource_alignment pcl_pci_resource_alignment
+#define pci_cardbus_resource_alignment pcl_pci_cardbus_resource_alignment
+#define pci_setup_bridge pcl_pci_setup_bridge
+#define pcibios_setup_bridge pcl_pcibios_setup_bridge
+#define pcibios_window_alignment pcl_pcibios_window_alignment
+#define __pci_bus_size_bridges pcl___pci_bus_size_bridges
+#define __pci_bus_assign_resources pcl___pci_bus_assign_resources
 #define pci_lock_rescan_remove pcl_pci_lock_rescan_remove
 #define pci_unlock_rescan_remove pcl_pci_unlock_rescan_remove
 #define pci_scan_slot pcl_pci_scan_slot
@@ -1104,6 +1190,34 @@ void pcl_pci_unregister_driver(struct pci_driver *);
     void PCL_PASTE(pcl_exitcall_, PCL_UNIT)(void); \
     void PCL_PASTE(pcl_exitcall_, PCL_UNIT)(void) { pcl_pci_unregister_driver(&drv); }
 
+/* ---- round 2: the 8250 core serial_cs.c uses (include/linux/serial_core.h
+ * v6.12 struct uart_port and UPF_* values, drivers/tty/serial/8250/8250.h
+ * struct uart_8250_port, include/linux/serial_8250.h): the port glue
+ * serial8250.c hands the UART to the CiukiOS COM driver ---- */
+typedef u64 upf_t;
+#define UPF_SKIP_TEST ((upf_t)1 << 6)          /* ASYNC_SKIP_TEST */
+#define UPF_BUGGY_UART ((upf_t)1 << 14)        /* ASYNC_BUGGY_UART */
+#define UPF_SHARE_IRQ ((upf_t)1 << 24)
+#define UPF_BOOT_AUTOCONF ((upf_t)1 << 28)
+struct uart_port {
+    unsigned long iobase;
+    unsigned int irq;
+    unsigned int uartclk;
+    upf_t flags;
+    unsigned char iotype;
+    unsigned int type;
+    struct device *dev;
+};
+struct uart_8250_port { struct uart_port port; };
+int pcl_serial8250_register_8250_port(const struct uart_8250_port *);
+void pcl_serial8250_unregister_port(int line);
+void pcl_serial8250_suspend_port(int line);
+void pcl_serial8250_resume_port(int line);
+#define serial8250_register_8250_port pcl_serial8250_register_8250_port
+#define serial8250_unregister_port pcl_serial8250_unregister_port
+#define serial8250_suspend_port pcl_serial8250_suspend_port
+#define serial8250_resume_port pcl_serial8250_resume_port
+
 /* ---- DMA, netdevice stubs needed by the core headers only ---- */
 #define DMA_BIT_MASK(n) (((n) == 64) ? ~0ULL : ((1ULL << (n)) - 1))
 
@@ -1113,6 +1227,10 @@ void pcl_pci_unregister_driver(struct pci_driver *);
 int pcmcia_core_start(void);
 int pcl_pci_enumerate(void);
 struct device_attribute *pcl_sysfs_find(struct device *, const char *);
+/* kernel/irq/pm.c suspend_device_irqs / resume_device_irqs for the port's
+ * handlers (round 2): while suspended no port handler runs. */
+void pcl_suspend_device_irqs(void);
+void pcl_resume_device_irqs(void);
 struct pci_dev *pcl_pci_bridge_add(unsigned bus, unsigned devfn);
 int pcl_pci_driver_bind(struct pci_driver *, struct pci_dev *);
 void pcl_dev_init_name(struct device *);

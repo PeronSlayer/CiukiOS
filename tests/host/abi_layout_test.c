@@ -1962,7 +1962,7 @@ _Static_assert(CFG_SWITCH_NONE==0 && CFG_SWITCH_ALT_SHIFT==1 && CFG_SWITCH_CTRL_
 struct expectation { const char *key; uint32_t native, expected; };
 _Static_assert(CIUKI_COM_UNKNOWN==0 && CIUKI_COM_8250==1 && CIUKI_COM_16450==2 &&
     CIUKI_COM_16550==3 && CIUKI_COM_16550A==4 && CIUKI_COM_16650==5 && CIUKI_COM_16750==6,"COM chip codes");
-_Static_assert(CIUKI_COM_BDA==1 && CIUKI_COM_PNP==2 && CIUKI_COM_PCI==3,"COM origins");
+_Static_assert(CIUKI_COM_BDA==1 && CIUKI_COM_PNP==2 && CIUKI_COM_PCI==3 && CIUKI_COM_PCCARD==4,"COM origins"); /* fx-cardbus round 2: PCCARD */
 _Static_assert(CIUKI_COM_PARITY_NONE==0 && CIUKI_COM_PARITY_ODD==1 && CIUKI_COM_PARITY_EVEN==2 &&
     CIUKI_COM_PARITY_MARK==3 && CIUKI_COM_PARITY_SPACE==4,"COM parity codes");
 /* The operation-specific union is not enumerated recursively by the JSON
@@ -3054,6 +3054,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SYSTEM_SETTING_TRIAL", CIUKI_SYSTEM_SETTING_TRIAL, 10u},
     {"constant.CIUKI_SYSTEM_SETTING_DISPLAY3D", CIUKI_SYSTEM_SETTING_DISPLAY3D, 11u},
     {"constant.CIUKI_SYSTEM_SETTING_WATCHDOG", CIUKI_SYSTEM_SETTING_WATCHDOG, 12u},
+    {"constant.CIUKI_SYSTEM_SETTING_PCCARD", CIUKI_SYSTEM_SETTING_PCCARD, 13u},
     {"constant.CIUKI_COMPONENT_VERSION", CIUKI_COMPONENT_VERSION, 1u},
     {"constant.CIUKI_COMPONENT_REMOVE", CIUKI_COMPONENT_REMOVE, 0u},
     {"constant.CIUKI_COMPONENT_ADD", CIUKI_COMPONENT_ADD, 1u},
@@ -5830,6 +5831,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_PCCARD_FN_CONFIGURED", (uint32_t)(CIUKI_PCCARD_FN_CONFIGURED), 1u},
     {"constant.CIUKI_PCCARD_FN_BOUND", (uint32_t)(CIUKI_PCCARD_FN_BOUND), 2u},
     {"constant.CIUKI_PCCARD_FN_CARDBUS", (uint32_t)(CIUKI_PCCARD_FN_CARDBUS), 4u},
+    {"constant.CIUKI_PCCARD_INFO_MEMORY_MANUAL", (uint32_t)(CIUKI_PCCARD_INFO_MEMORY_MANUAL), 1u},
     {"constant.CIUKI_DEVICE_PCMCIA", (uint32_t)(CIUKI_DEVICE_PCMCIA), 9u},
     {"constant.CIUKI_BUS_PCMCIA", (uint32_t)(CIUKI_BUS_PCMCIA), 4u},
     {"constant.CIUKI_SYS_PCCARD", (uint32_t)(CIUKI_SYS_PCCARD), 107u},
@@ -5847,7 +5849,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_pccard_function.mem_end", __builtin_offsetof(struct ciuki_pccard_function, mem_end), 56u},
     {"offsetof.ciuki_pccard_function.product", __builtin_offsetof(struct ciuki_pccard_function, product), 72u},
     {"offsetof.ciuki_pccard_function.driver", __builtin_offsetof(struct ciuki_pccard_function, driver), 136u},
-    {"sizeof.ciuki_pccard_socket", sizeof(struct ciuki_pccard_socket), 760u},
+    {"sizeof.ciuki_pccard_socket", sizeof(struct ciuki_pccard_socket), 764u},
     {"alignof.ciuki_pccard_socket", _Alignof(struct ciuki_pccard_socket), 4u},
     {"offsetof.ciuki_pccard_socket.number", __builtin_offsetof(struct ciuki_pccard_socket, number), 0u},
     {"offsetof.ciuki_pccard_socket.flags", __builtin_offsetof(struct ciuki_pccard_socket, flags), 4u},
@@ -5863,9 +5865,10 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_pccard_socket.card_bus", __builtin_offsetof(struct ciuki_pccard_socket, card_bus), 44u},
     {"offsetof.ciuki_pccard_socket.function_count", __builtin_offsetof(struct ciuki_pccard_socket, function_count), 48u},
     {"offsetof.ciuki_pccard_socket.insertions", __builtin_offsetof(struct ciuki_pccard_socket, insertions), 52u},
-    {"offsetof.ciuki_pccard_socket.controller", __builtin_offsetof(struct ciuki_pccard_socket, controller), 56u},
-    {"offsetof.ciuki_pccard_socket.functions", __builtin_offsetof(struct ciuki_pccard_socket, functions), 88u},
-    {"sizeof.ciuki_pccard_info", sizeof(struct ciuki_pccard_info), 3060u},
+    {"offsetof.ciuki_pccard_socket.surprises", __builtin_offsetof(struct ciuki_pccard_socket, surprises), 56u},
+    {"offsetof.ciuki_pccard_socket.controller", __builtin_offsetof(struct ciuki_pccard_socket, controller), 60u},
+    {"offsetof.ciuki_pccard_socket.functions", __builtin_offsetof(struct ciuki_pccard_socket, functions), 92u},
+    {"sizeof.ciuki_pccard_info", sizeof(struct ciuki_pccard_info), 3084u},
     {"alignof.ciuki_pccard_info", _Alignof(struct ciuki_pccard_info), 4u},
     {"offsetof.ciuki_pccard_info.version", __builtin_offsetof(struct ciuki_pccard_info, version), 0u},
     {"offsetof.ciuki_pccard_info.size", __builtin_offsetof(struct ciuki_pccard_info, size), 4u},
@@ -5873,7 +5876,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_pccard_info.socket_count", __builtin_offsetof(struct ciuki_pccard_info, socket_count), 12u},
     {"offsetof.ciuki_pccard_info.flags", __builtin_offsetof(struct ciuki_pccard_info, flags), 16u},
     {"offsetof.ciuki_pccard_info.sockets", __builtin_offsetof(struct ciuki_pccard_info, sockets), 20u},
-    {"sizeof.ciuki_pccard_control", sizeof(struct ciuki_pccard_control), 3084u},
+    {"offsetof.ciuki_pccard_info.memory_start", __builtin_offsetof(struct ciuki_pccard_info, memory_start), 3076u},
+    {"offsetof.ciuki_pccard_info.memory_end", __builtin_offsetof(struct ciuki_pccard_info, memory_end), 3080u},
+    {"sizeof.ciuki_pccard_control", sizeof(struct ciuki_pccard_control), 3108u},
     {"alignof.ciuki_pccard_control", _Alignof(struct ciuki_pccard_control), 4u},
     {"offsetof.ciuki_pccard_control.version", __builtin_offsetof(struct ciuki_pccard_control, version), 0u},
     {"offsetof.ciuki_pccard_control.size", __builtin_offsetof(struct ciuki_pccard_control, size), 4u},

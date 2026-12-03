@@ -32,6 +32,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "../desktop/autoplay.h"
 #include "../desktop/wallpaper.h"
 #include "../desktop/settings_catalog.h"
+#include "../desktop/pccard_prefs.h"   /* fx-cardbus round 2 */
 #include "../desktop/power_policy.h"
 #include <ciuki/display.h>
 #include <ciuki/abi.h>
@@ -215,6 +216,11 @@ struct cp_host {
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
     int (*pccard)(void *, struct ciuki_pccard_control *);   /* fx-cardbus: call 107; 0 or -errno */
+    /* fx-cardbus round 2: Global Settings. pccard_setting saves the machine's pccard.cfg text through
+     * SYSTEM SETTING 13 (0 or -errno; -EPERM for other accounts); pccard_config reads the saved file
+     * (its length, or -errno: absent means automatic). NULL: the tab is read-only / shows the kernel's state. */
+    int (*pccard_setting)(void *, const char *text, size_t length);
+    int (*pccard_config)(void *, char *text, size_t cap);
     /* Copies the immutable report before returning; uses the native Print dialog. */
     int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
@@ -470,6 +476,11 @@ struct cp_app {
     struct du_item pccard_items[CP_PCCARD_ROWS];
     unsigned pccard_row_socket[CP_PCCARD_ROWS];
     char pccard_cells[CP_PCCARD_ROWS][3][72];
+    /* round 2: the tab (0 Socket Status, 1 Global Settings), the user's options, the memory window as edited
+     * (Start, End, Length) and as last shown, Automatic selection, a saved choice waiting for the restart. */
+    int pccard_tab, pccard_loaded, pccard_auto, pccard_pending;
+    struct desk_pccard_prefs pccard_prefs;
+    char pccard_field[3][16], pccard_shown[3][16], pccard_note[200];
     int joystick_busy, joystick_calibrating, joystick_capture_pending;
     int joystick_save_pending;
     unsigned joystick_axis, joystick_step, joystick_game;

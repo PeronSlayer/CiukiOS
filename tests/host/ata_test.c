@@ -1623,6 +1623,87 @@ static void test_profile_optical_binding(void)
     d->atapi=true; g30_optical_enabled=true; CHECK(ata_device_get(0,0)==d); *d=saved; initialized=old_initialized; channels[0].quiescing=old_quiescing;
     puts("PASS G30B optical binding: disabled ATAPI stays in inventory, is not mounted, fixed disk unaffected");
 }
+/* fx-cardbus round 2: a PC Card ATA channel (ata_hotplug_*) on the fake
+ * device, as pata_pcmcia hands it over: the card's ports (not the legacy
+ * ones), discovery as at boot, pata_pcmcia's ghost slave never published,
+ * data through the block device, the PC Card stage's standby (FLUSH CACHE,
+ * STANDBY IMMEDIATE; IDLE IMMEDIATE and the standby timer after power),
+ * Stop (FLUSH CACHE first) and surprise removal (no command), and the slot
+ * rules (a boot-unused slot or one whose card left; never a bound one). */
+static void test_pccard_hotplug(void)
+{
+    struct fake f;
+    uint8_t buf[1024], expected[1024];
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(f.channel.hotplug && !f.channel.native && f.channel.base == 0x300 && f.channel.control == 0x30e);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && f.channel.devices[0].identified);
+    bool keep[2] = { true, true };
+    CHECK(ata_hotplug_start(&f.channel, keep) == 0);
+    struct blkdev *b = &f.channel.devices[0].block;
+    fill(expected, 0x1000, 2);
+    CHECK(b->read(b, 0x1000, 2, buf) == 0 && !memcmp(buf, expected, 1024) && f.command == 0x20);
+    CHECK(b->write(b, 0x1000, 2, buf) == 0 && f.command == 0x30);
+    CHECK(!ata_hotplug_irq(&f.channel));            /* nothing waited */
+    /* standby */
+    unsigned commands = f.commands;
+    CHECK(ata_hotplug_suspend(&f.channel) == 0 && f.channel.sleeping && f.command == 0xe0 && f.commands - commands == 2);
+    /* IDLE IMMEDIATE wakes it; this fake disk has no Power Management
+     * feature set (IDENTIFY word 82 bit 3), so no standby timer follows */
+    CHECK(!f.channel.devices[0].power_mgmt);
+    CHECK(ata_hotplug_resume(&f.channel) == 0 && !f.channel.sleeping && f.command == 0xe1);
+    CHECK(b->read(b, 0x1000, 2, buf) == 0 && !memcmp(buf, expected, 1024));
+    /* Stop: FLUSH CACHE, then nothing */
+    commands = f.commands;
+    ata_hotplug_remove(&f.channel, false);
+    CHECK(f.commands - commands == 1 && f.command == 0xe7);
+    CHECK(f.channel.stopped && f.channel.hotplug_free && b->quarantined && b->read(b, 0x1000, 1, buf) != 0);
+    CHECK(f.commands - commands == 1);
+    /* surprise removal: no command at all */
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && ata_hotplug_start(&f.channel, keep) == 0);
+    commands = f.commands;
+    ata_hotplug_remove(&f.channel, true);
+    CHECK(f.commands == commands && f.channel.hotplug_free);
+    /* a CompactFlash adapter without slave decode: the same card answers as
+     * master and slave; pata_pcmcia's set_mode drops the slave */
+    fresh(&f, false);
+    f.kind[1] = DISK;
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 2);
+    bool master_only[2] = { true, false };
+    CHECK(ata_hotplug_start(&f.channel, master_only) == 0);
+    CHECK(!f.channel.devices[0].block.quarantined && f.channel.devices[1].block.quarantined);
+    bool none[2] = { false, false };
+    ata_hotplug_remove(&f.channel, true);
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && ata_hotplug_start(&f.channel, none) == -FS_ENOENT);
+    ata_hotplug_remove(&f.channel, true);
+    /* slots: one the boot scan left empty is taken, a bound one never */
+    bool was = initialized;
+    initialized = true;
+    struct ata_channel saved[ATA_CHANNELS];
+    memcpy(saved, channels, sizeof(saved));
+    for (unsigned i = 0; i < ATA_CHANNELS; i++) {
+        channel_init(&channels[i], i, &fake_ops, &f);
+        channels[i].native = i < 2;               /* the legacy pair */
+        channels[i].stopped = i >= 2;
+        if (i == 2) channels[i].claims[0] = 7;    /* an add-in that failed with a claim */
+    }
+    CHECK(ata_hotplug_slot() == 3 && channels[3].hotplug && !channels[3].hotplug_free);
+    CHECK(ata_hotplug_slot() == 4);
+    channels[3].hotplug_free = true;
+    CHECK(ata_hotplug_slot() == 3);
+    for (unsigned i = 4; i < ATA_CHANNELS; i++) channels[i].hotplug = true, channels[i].hotplug_free = false;
+    channels[3].hotplug_free = false;
+    CHECK(ata_hotplug_slot() == -FS_EBUSY);
+    CHECK(ata_hotplug_channel(3) == &channels[3] && !ata_hotplug_channel(ATA_CHANNELS));
+    memcpy(channels, saved, sizeof(saved));
+    initialized = was;
+    printf("ata pccard hot-plug: %s\n", failures ? "FAIL" : "PASS");
+}
 int main(int argc, char **argv)
 {
     struct ata_buffers *bootmap_backing=ata_storage;
@@ -1633,6 +1714,7 @@ int main(int argc, char **argv)
     if (argc == 2) {
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strcmp(argv[1],"ataerr"))test_ataerr();
+        else if(!strcmp(argv[1],"pccard"))test_pccard_hotplug();   /* fx-cardbus round 2 */
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
         else test_ata_chipset(argv[1]);
         return failures ? 1 : 0;

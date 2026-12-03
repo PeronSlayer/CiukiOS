@@ -247,6 +247,53 @@ static inline bool system_watchdog_parse(const char *input, size_t size, struct 
     *out = w; return true;
 }
 const struct system_watchdog *system_watchdog_settings(void) __attribute__((weak));
+/* fx-cardbus round 2: Windows 98's PC Card Global Settings, "Card services
+ * shared memory" (RK wrkc24_4 "To change the memory window for a PC Card
+ * device": Automatic Selection off, a Start address, restart), read at boot
+ * from pccard.cfg in the machine settings folder (as watchdog.cfg) and
+ * applied by pcmcia-socket-startup (drivers/pcmcia/pccard.c: the memory
+ * ranges written to each socket's available_resources_mem); written by
+ * Control Panel's PC Card page through SYSTEM SETTING 13. trial.cfg's line
+ * grammar, one key:
+ *   memory=auto             Automatic selection: pcmciautils config.opts
+ *   memory=0xSTART-0xEND    the only memory Card Services uses: START and
+ *                           END+1 on 4 KiB boundaries, at least 4 KiB (one
+ *                           yenta map), START at or above 0xc0000
+ * A missing file or key is automatic; any other key or value makes the
+ * whole file invalid (automatic). */
+#define SYSTEM_PCCARD_FILE "pccard.cfg"
+struct system_pccard { bool manual; uint32_t start, end; };
+static inline bool system_pccard_window_valid(uint32_t start, uint32_t end)
+{
+    return start >= 0xc0000u && end > start && !(start & 0xfffu) && (end & 0xfffu) == 0xfffu && end - start >= 0xfffu;
+}
+static inline bool system_pccard_parse(const char *input, size_t size, struct system_pccard *out)
+{
+    struct system_pccard c = { false, 0, 0 };
+    bool seen = false;
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (!n || p[0] == '#' || p[0] == ';') continue;
+        size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
+        if (eq == n || !system_key(p, eq, "memory") || seen) return false;
+        seen = true;
+        const char *v = p + eq + 1; size_t vn = n - eq - 1;
+        if (vn == 4 && system_key(v, 4, "auto")) { c.manual = false; continue; }
+        size_t dash = 0; while (dash < vn && v[dash] != '-') dash++;
+        if (dash < 3 || dash + 3 >= vn || v[0] != '0' || (v[1] != 'x' && v[1] != 'X') ||
+            v[dash + 1] != '0' || (v[dash + 2] != 'x' && v[dash + 2] != 'X')) return false;
+        uint32_t a, b;
+        if (!system_uint(v + 2, dash - 2, 16, &a) || !system_uint(v + dash + 3, vn - dash - 3, 16, &b) ||
+            !system_pccard_window_valid(a, b)) return false;
+        c.manual = true; c.start = a; c.end = b;
+    }
+    *out = c; return true;
+}
+const struct system_pccard *system_pccard_settings(void) __attribute__((weak));
 CKM_EXPORT bool system_agp_enabled(void) __attribute__((weak));
 CKM_EXPORT unsigned system_agp_setting(void) __attribute__((weak));
 CKM_EXPORT bool system_present_overlap_enabled(void) __attribute__((weak));

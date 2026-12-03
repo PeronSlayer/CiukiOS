@@ -247,7 +247,7 @@ class IconStoreTests(unittest.TestCase):
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).
-        self.assertEqual(len(applets),31)  # fx-cpia/cpia3 (one topic per applet): Display, Desktop Themes, Visual Effects, Fonts, Printers, Accessibility Wizard, Desktop Web, Default Programs, Device Manager, Drivers and Performance join the 21 that follow: Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, Notifications (fx-notify), System
+        self.assertEqual(len(applets),32)  # fx-cardbus: PC Card (PCMCIA), Hardware and Sound; fx-cpia/cpia3 (one topic per applet): Display, Desktop Themes, Visual Effects, Fonts, Printers, Accessibility Wizard, Desktop Web, Default Programs, Device Manager, Drivers and Performance join the 21 that follow: Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, Notifications (fx-notify), System
         rows.update(applets)
         objects = {"Programs": "menu:programs", "Documents": "menu:documents", "Settings": "menu:settings", "Help": "menu:help",
                    "Run...": "menu:run", "Shut Down...": "menu:shutdown", "Control Panel": "menu:control-panel", "My Documents": "place:home",

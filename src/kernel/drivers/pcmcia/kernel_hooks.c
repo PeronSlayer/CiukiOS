@@ -104,3 +104,27 @@ int pccard_kernel_stop(unsigned socket)
     if (!pccard_kernel_running()) return -ENODEV;
     return pccard_stop(socket);
 }
+
+/* --------------------------------------------- standby (power_quiesce.c) */
+/* Round 2: the PC Card stage of core/power_quiesce.c (after USB, before
+ * the disks on the way down; the early part before USB and the completion
+ * after the network on the way back). */
+bool pccard_power_resume_ready(void) { return true; }
+int pccard_power_suspend(void)
+{
+    if (!pccard_kernel_running()) return 0;
+    int e = pccard_suspend();
+    pcl_printk(KERN_INFO "pccard: standby suspend result=%d\n", e);
+    return e;
+}
+int pccard_power_resume_early(void)
+{
+    if (!pccard_kernel_running()) return 0;
+    int e = pccard_resume_early();
+    pcl_printk(KERN_INFO "pccard: standby resume result=%d\n", e);
+    return e;
+}
+void pccard_power_resume_complete(void)
+{
+    if (pccard_kernel_running()) pccard_resume_complete();
+}

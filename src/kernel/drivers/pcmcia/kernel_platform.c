@@ -11,6 +11,9 @@
  *                  3.2.2.3.2), port I/O, vmm_map_mmio/vmm_revoke_mmio;
  *   interrupts     one registry IRQ claim and one shared-chain member per
  *                  Linux request_irq, on a line pci_irq_routed qualified;
+ *                  on an ISA line (round 2) one exclusive claim per line
+ *                  and the port's handler; the autoprobe's line states
+ *                  (arch/irq_autoprobe.c);
  *   space          the busy check of Linux's iomem/ioport trees made from
  *                  the e820 map, the kernel, the legacy video and ROM areas
  *                  (arch/x86/kernel/probe_roms.c), [0xfec00000, 4 GiB), every
@@ -19,6 +22,7 @@
  *                  become registry claims. */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
+#include <ciuki/arch.h>
 #include <ciuki/registry.h>
 #include <ciuki/sync.h>
 #include <ciuki/task.h>
@@ -29,6 +33,11 @@
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
 #include <ciuki/security_device.h>
+#include <ciuki/system_settings.h>
+#include <ciuki/com.h>
+#include <ciuki/ata.h>
+#include <ciuki/storage.h>
+#include <ciuki/timing.h>
 #include "platform.h"
 #include "kernel_platform.h"
 
@@ -195,29 +204,88 @@ void pcp_mmio_write(volatile void *a, unsigned bytes, uint32_t v)
 /* -------------------------------------------------------- interrupts */
 #define MEMBERS 12
 static struct member {
-    pcp_irq_fn fn; void *cookie; unsigned irq; int claim; gen_t generation; char owner[24]; bool used;
+    pcp_irq_fn fn; void *cookie; unsigned irq; int claim; gen_t generation; char owner[24]; bool used, isa, shared;
 } members[MEMBERS];
+/* The qualified PCI lines pcp_pci_irq handed out: their members are
+ * shared-chain members. Every other line is an ISA line (round 2). */
+static uint16_t pci_lines;
 /* Chain callback: the member is found by its owner name (each Linux
  * request_irq has its own); interrupts are off, as Linux handlers expect. */
 static bool chain_member(unsigned irq, const char *owner)
 {
     for (unsigned i = 0; i < MEMBERS; i++) {
         struct member *m = &members[i];
-        if (m->used && m->irq == irq && !strncmp(m->owner, owner, sizeof(m->owner)))
+        if (m->used && !m->isa && m->irq == irq && !strncmp(m->owner, owner, sizeof(m->owner)))
             return m->fn(irq, m->cookie);
     }
     return false;
 }
 static bool proof_idle(int h, gen_t g) { (void)h; (void)g; return true; }
+/* ISA lines (round 2): one exclusive registry claim per line for as long
+ * as the port has members on it, the port's dispatcher as the line's
+ * handler (irq_set_handler, as the ISA drivers com.c and audio/backend.c
+ * install theirs), unmasked while held (Linux __setup_irq ->
+ * irq_startup), masked when the last member leaves (free_irq ->
+ * irq_shutdown). Edge lines: trap.c sends the EOI after the handler. */
+static struct isa_line { int claim; gen_t generation; unsigned members; } isa_lines[16];
+static void isa_dispatch(struct trap_frame *tf)
+{
+    unsigned irq = tf->vector - 0x20;
+    for (unsigned i = 0; i < MEMBERS; i++) {
+        struct member *m = &members[i];
+        if (m->used && m->isa && m->irq == irq) (void)m->fn(irq, m->cookie);
+    }
+}
+static int isa_attach(struct member *m)
+{
+    struct isa_line *l = &isa_lines[m->irq];
+    if (l->members) {
+        for (unsigned i = 0; i < MEMBERS; i++)
+            if (members[i].used && members[i].isa && members[i].irq == m->irq && !members[i].shared) return -EBUSY;
+        if (!m->shared) return -EBUSY;
+        m->used = true; l->members++;
+        return 0;
+    }
+    if (m->irq == 2 || irq_handler_present(m->irq)) return -EBUSY;
+    char name[24];
+    ksnprintf(name, sizeof(name), "pccard-isa%u", m->irq);
+    int h = registry_claim(RES_IRQ, m->irq, m->irq + 1, name, false);
+    if (h < 0) return -EBUSY;
+    const struct resource *r = registry_get((unsigned)h);
+    gen_t g = r ? r->generation : 0;
+    if (registry_activate(h, g)) { (void)registry_release(h, g); return -EBUSY; }
+    l->claim = h; l->generation = g; l->members = 1;
+    m->used = true;
+    irq_set_handler(m->irq, isa_dispatch);
+    pic_unmask(m->irq);
+    return 0;
+}
+static void isa_detach(struct member *m)
+{
+    struct isa_line *l = &isa_lines[m->irq];
+    uint32_t f = irq_save();
+    m->used = false;
+    bool last = l->members && !--l->members;
+    if (last) { pic_mask(m->irq); irq_set_handler(m->irq, 0); }
+    irq_restore(f);
+    if (last && !registry_quiesce(l->claim, l->generation, proof_idle)) (void)registry_release(l->claim, l->generation);
+}
 int pcp_irq_attach(unsigned irq, pcp_irq_fn fn, void *cookie, const char *owner, bool shared)
 {
-    if (!shared || !irq || irq >= 16) return -EINVAL;
+    if (!irq || irq >= 16) return -EINVAL;
     unsigned slot = 0;
     while (slot < MEMBERS && members[slot].used) slot++;
     if (slot == MEMBERS) return -ENOMEM;
     struct member *m = &members[slot];
-    *m = (struct member){ .fn = fn, .cookie = cookie, .irq = irq, .claim = -1 };
+    *m = (struct member){ .fn = fn, .cookie = cookie, .irq = irq, .claim = -1, .shared = shared,
+                          .isa = !(pci_lines & (1u << irq)) };
     ksnprintf(m->owner, sizeof(m->owner), "pccard-%s", owner);   /* devices.c: the port's leases */
+    if (m->isa) {
+        int e = isa_attach(m);
+        if (e) klog("[pccard] isa irq %u member %s refused error=%d", irq, m->owner, e);
+        return e;
+    }
+    if (!shared) return -EBUSY;
     int h = registry_claim(RES_IRQ, irq, irq + 1, m->owner, true);
     if (h < 0) return h;
     const struct resource *r = registry_get((unsigned)h);
@@ -238,6 +306,7 @@ void pcp_irq_detach(unsigned irq, void *cookie)
     for (unsigned i = 0; i < MEMBERS; i++) {
         struct member *m = &members[i];
         if (!m->used || m->irq != irq || m->cookie != cookie) continue;
+        if (m->isa) { isa_detach(m); return; }
         int e = irq_chain_remove(irq, chain_member, m->owner);
         if (e && e != -ENOENT) klog("[pccard] irq %u member %s removal error=%d", irq, m->owner, e);
         m->used = false;
@@ -245,6 +314,23 @@ void pcp_irq_detach(unsigned irq, void *cookie)
         return;
     }
 }
+/* The autoprobe's lines (Linux "!desc->action"): no handler and no live
+ * registry claim, so a line a driver reserved but has not opened yet is
+ * left alone too. */
+uint32_t pcp_irq_probe_lines(void)
+{
+    uint16_t lines = irq_probe_unused();
+    for (unsigned i = 0; i < registry_count(); i++) {
+        const struct resource *r = registry_get(i);
+        if (r && r->type == RES_IRQ && r->state != RS_RELEASED && r->start < 16)
+            for (uint32_t l = r->start; l < r->end && l < 16; l++) lines &= (uint16_t)~(1u << l);
+    }
+    return lines;
+}
+void pcp_irq_probe_startup(uint32_t lines, bool autodetect) { irq_probe_start((uint16_t)lines, autodetect); }
+uint32_t pcp_irq_probe_autodetect(void) { return irq_probe_autodetect(); }
+uint32_t pcp_irq_probe_waiting(void) { return irq_probe_waiting(); }
+void pcp_irq_probe_shutdown(uint32_t lines) { irq_probe_stop((uint16_t)lines); }
 static const struct pci_func *inventory(unsigned bus, unsigned devfn)
 {
     for (unsigned i = 0; i < pci_count(); i++) {
@@ -259,13 +345,16 @@ static const struct pci_func *inventory(unsigned bus, unsigned devfn)
 unsigned pcp_pci_irq(unsigned bus, unsigned devfn)
 {
     const struct pci_func *p = inventory(bus, devfn);
-    if (p && p->irq_pin && pci_irq_routed(p)) return p->irq_line;
+    if (p && p->irq_pin && pci_irq_routed(p)) { if (p->irq_line < 16) pci_lines |= (uint16_t)(1u << p->irq_line); return p->irq_line; }
     for (unsigned i = 0; !p && i < pci_count(); i++) {
         const struct pci_func *b = pci_get(i);
         if (!b || (b->header_type & 0x7f) != 2) continue;
         uint32_t buses = pcp_config_read(b->bus, (unsigned)b->dev << 3 | b->fn, 0x18, 4);
         unsigned sec = (buses >> 8) & 255, sub = (buses >> 16) & 255;
-        if (sec && bus >= sec && bus <= sub && b->irq_pin && pci_irq_routed(b)) return b->irq_line;
+        if (sec && bus >= sec && bus <= sub && b->irq_pin && pci_irq_routed(b)) {
+            if (b->irq_line < 16) pci_lines |= (uint16_t)(1u << b->irq_line);
+            return b->irq_line;
+        }
     }
     return 0;
 }
@@ -288,6 +377,13 @@ static bool managed(const struct pci_func *p)
         if (managed_bridge[i] == ((unsigned)p->bus << 8 | (unsigned)p->dev << 3 | p->fn)) return true;
         if (managed_bus_lo[i] && p->bus >= managed_bus_lo[i] && p->bus <= managed_bus_hi[i]) return true;
     }
+    return false;
+}
+/* arch/sleep.c (round 2): a bus behind a CardBus bridge the port drives. */
+bool pccard_card_bus(unsigned bus)
+{
+    for (unsigned i = 0; i < managed_count; i++)
+        if (managed_bus_lo[i] && bus >= managed_bus_lo[i] && bus <= managed_bus_hi[i]) return true;
     return false;
 }
 /* arch/x86/kernel/probe_roms.c: the video ROM at 0xc0000 and adapter ROMs
@@ -399,6 +495,119 @@ void pcp_space_release(int slot)
     claim_generation[slot] = 0;
     if (!registry_quiesce(h, g, proof_idle)) (void)registry_release(h, g);
 }
+/* ------------------------------------------ 16-bit card UARTs (round 2) */
+/* serial8250.c: serial_cs's UARTs on the COM driver, borrowing the claim
+ * of the I/O window the port holds for the card (pcp_space_claim slot). */
+int pcp_serial_add(unsigned iobase, unsigned irq, bool pci, unsigned clock, int lease)
+{
+    if (lease < 0 || lease >= CLAIMS || !claim_generation[lease]) return -EBUSY;
+    return com_pccard_add(iobase, irq, pci, clock, claim_handle[lease], claim_generation[lease]);
+}
+void pcp_serial_remove(int line) { com_pccard_remove((unsigned)line); }
+void pcp_serial_suspend(int line) { com_pccard_suspend((unsigned)line); }
+void pcp_serial_resume(int line) { (void)com_pccard_resume((unsigned)line); }
+/* --------------------------------------------- PC Card ATA (round 2) */
+/* platform.h pcp_ata_*: pata_pcmcia's ports as a channel of the ATA layer
+ * (drivers/ata.c ata_hotplug_*), its units removable drives of the storage
+ * layer (as USB mass storage: storage_add_removable). The command block and
+ * the control register lie in the card's I/O windows, which this port
+ * holds; the line is the card's, a member through pcp_irq_attach. An 8-bit
+ * card (pata_pcmcia's pcmcia_8bit_port_ops) moves each data word as two
+ * byte cycles of the data register (ata_data_xfer_8bit). */
+struct pck_ata { struct ata_channel *c; uint16_t base; unsigned irq; bool bits8, member, published[ATA_DEVICES]; };
+static uint8_t pa_in8(void *x, uint16_t p) { (void)x; return (uint8_t)pcp_port_read(p, 1); }
+static void pa_out8(void *x, uint16_t p, uint8_t v) { (void)x; pcp_port_write(p, 1, v); }
+static uint16_t pa_in16(void *x, uint16_t p)
+{
+    struct pck_ata *a = x;
+    if (a->bits8 && p == a->base) { uint16_t lo = (uint16_t)pcp_port_read(p, 1); return (uint16_t)(lo | pcp_port_read(p, 1) << 8); }
+    return (uint16_t)pcp_port_read(p, 2);
+}
+static void pa_out16(void *x, uint16_t p, uint16_t v)
+{
+    struct pck_ata *a = x;
+    if (a->bits8 && p == a->base) { pcp_port_write(p, 1, v & 0xff); pcp_port_write(p, 1, v >> 8); return; }
+    pcp_port_write(p, 2, v);
+}
+static uint64_t pa_now(void *x) { (void)x; return deadline_after_ms(0); }
+static uint64_t pa_deadline(void *x, uint64_t d) { (void)x; return d; }
+static int pa_delay(void *x, uint32_t us) { (void)x; return udelay(us); }
+static void pa_insw(void *x, uint16_t p, void *b, uint32_t words) { for (uint32_t i = 0; i < words; i++) ((uint16_t *)b)[i] = pa_in16(x, p); }
+static void pa_outsw(void *x, uint16_t p, const void *b, uint32_t words) { for (uint32_t i = 0; i < words; i++) pa_out16(x, p, ((const uint16_t *)b)[i]); }
+static const struct ata_port_ops pa_ops = { pa_in8, pa_out8, pa_in16, pa_out16, pa_now, pa_deadline, pa_delay, pa_insw, pa_outsw };
+static bool pa_member(unsigned irq, void *cookie) { (void)irq; return ata_hotplug_irq(((struct pck_ata *)cookie)->c); }
+/* IDENTIFY's ATA strings again (word = two characters, the first in the
+ * high byte, space padded) from what the layer keeps of them. */
+static void ata_string(uint16_t *words, unsigned count, const char *text)
+{
+    for (unsigned i = 0; i < count; i++) {
+        char hi = text && text[2 * i] ? text[2 * i] : ' ';
+        char lo = text && text[2 * i] && text[2 * i + 1] ? text[2 * i + 1] : ' ';
+        words[i] = (uint16_t)((uint8_t)hi << 8 | (uint8_t)lo);
+    }
+}
+void *pcp_ata_add(unsigned cmd, unsigned ctl, unsigned irq, bool bits8, struct pcp_ata_unit units[2], int *error)
+{
+    *error = 0;
+    if (!cmd || cmd > 0xfff8 || !ctl || ctl > 0xffff || !irq || irq >= 16) { *error = -EINVAL; return 0; }
+    int slot = ata_hotplug_slot();
+    if (slot < 0) { klog("[pccard] ata: no free channel"); *error = -EBUSY; return 0; }
+    struct pck_ata *a = kpages_alloc(sizeof(*a));
+    struct ata_channel *c = ata_hotplug_channel((unsigned)slot);
+    if (!a || !c) { if (a) kpages_free(a, sizeof(*a)); *error = -ENOMEM; return 0; }
+    memset(a, 0, sizeof(*a));
+    a->c = c; a->base = (uint16_t)cmd; a->irq = irq; a->bits8 = bits8;
+    int e = ata_hotplug_init(c, (unsigned)slot, &pa_ops, a, (uint16_t)cmd, (uint16_t)ctl, irq);
+    char owner[12];
+    ksnprintf(owner, sizeof(owner), "ata%d", slot);
+    if (!e) { e = pcp_irq_attach(irq, pa_member, a, owner, true); a->member = !e; }
+    int found = e ? e : ata_hotplug_discover(c);
+    if (found <= 0) {
+        *error = found < 0 ? -EIO : -ENODEV;
+        pcp_ata_remove(a, true);
+        return 0;
+    }
+    for (unsigned u = 0; u < 2; u++) {
+        const struct ata_device *d = &c->devices[u];
+        units[u].present = d->identified; units[u].atapi = d->atapi;
+        memset(units[u].id, 0, sizeof(units[u].id));
+        if (!d->identified) continue;
+        ata_string(units[u].id + 10, 10, d->serial);
+        ata_string(units[u].id + 23, 4, d->firmware);
+        ata_string(units[u].id + 27, 20, d->model);
+    }
+    return a;
+}
+int pcp_ata_start(void *channel, const bool keep[2])
+{
+    struct pck_ata *a = channel;
+    int e = ata_hotplug_start(a->c, keep);
+    if (e) return e;
+    struct storage *s = storage_get();
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &a->c->devices[u];
+        if (!keep[u] || !d->identified || d->block.quarantined) continue;
+        if (d->atapi) { klog("[pccard] ata%u unit=%u packet device not published", a->c->index, u); continue; }
+        int r = s ? storage_add_removable(s, &d->block) : -ENODEV;
+        if (!r) { (void)storage_activate_removable(s, &d->block); a->published[u] = true; }
+        klog("[pccard] ata%u unit=%u model=%s removable drive=%d", a->c->index, u, d->model, r);
+    }
+    return 0;
+}
+void pcp_ata_remove(void *channel, bool surprise)
+{
+    struct pck_ata *a = channel;
+    if (!a) return;
+    struct storage *s = storage_get();
+    for (unsigned u = 0; u < ATA_DEVICES; u++)
+        if (a->published[u] && s) { (void)storage_remove_removable(s, &a->c->devices[u].block, surprise); a->published[u] = false; }
+    ata_hotplug_remove(a->c, surprise);
+    if (a->member) pcp_irq_detach(a->irq, a);
+    kpages_free(a, sizeof(*a));
+}
+int pcp_ata_suspend(void *channel) { return ata_hotplug_suspend(((struct pck_ata *)channel)->c); }
+int pcp_ata_resume(void *channel) { return ata_hotplug_resume(((struct pck_ata *)channel)->c); }
+
 /* arch/x86/kernel/e820.c e820__setup_pci_gap: the largest gap below 4 GiB,
  * at least 4 MiB; 0x10000000 on a 32-bit kernel when there is none. */
 uint64_t pcp_min_mem(void)
@@ -425,11 +634,21 @@ uint64_t pcp_min_mem(void)
     return cached;
 }
 
+/* ---------------------------------------------- Global Settings */
+bool pcp_memory_window(uint32_t *start, uint32_t *end)
+{
+    const struct system_pccard *c = system_pccard_settings ? system_pccard_settings() : 0;
+    if (!c || !c->manual) return false;
+    *start = c->start; *end = c->end;
+    return true;
+}
+
 /* --------------------------------------------------------------- log */
 void pcp_log(int level, const char *text)
 {
     if (level <= 6) klog("[pccard] %s", text);
 }
+void pcp_panic(const char *text) { panic("[pccard] %s", text); }
 
 /* ------------------------------------------------ the device inventory */
 int pck_pci_add(const struct pck_pci_record *r)
@@ -457,28 +676,4 @@ const char *pck_claim_owner(bool io, uint32_t address)
         if (r->start <= address && address < r->end) return r->owner;
     }
     return 0;
-}
-
-/* --------------------------------------------------------- call 107 */
-static struct ciuki_pccard_control *control_buffer;
-int pccard_syscall(uint32_t address, uint32_t bytes)
-{
-    struct process *p = proc_current();
-    if (bytes != sizeof(struct ciuki_pccard_control)) return -EINVAL;
-    if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
-    if (!control_buffer && !(control_buffer = kpages_alloc(sizeof(*control_buffer)))) return -ENOMEM;
-    struct ciuki_pccard_control *c = control_buffer;
-    int e = copy_from_user(c, address, 6 * sizeof(uint32_t));
-    if (e) return e;
-    if (c->version != CIUKI_PCCARD_VERSION || c->size != bytes) return -EINVAL;
-    if (c->operation == CIUKI_PCCARD_STOP) {
-        /* As USB safe removal (media_dev.c MEDIA_SAFE_REMOVE): the
-         * interactive session or SYSTEM. */
-        if (!security_device_session(p) && !security_device_system(p)) return -EACCES;
-        c->result = pccard_kernel_stop(c->socket);
-    } else if (c->operation != CIUKI_PCCARD_QUERY) {
-        return -EINVAL;
-    } else c->result = 0;
-    pccard_kernel_query(&c->info);
-    return copy_to_user(address, c, sizeof(*c));
 }

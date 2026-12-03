@@ -217,7 +217,7 @@ static bool com_devices(struct ciuki_devices_info *out)
             s.chip<ARRAY_SIZE(chips) ? chips[s.chip] : "unknown",s.fifo_depth,
             s.flags&CIUKI_COM_LOGGER ? " kernel log" : "");
         struct ciuki_device_record *d=append(out,0x70000+i,CIUKI_DEVICE_PORT,
-            s.origin==CIUKI_COM_PCI ? CIUKI_BUS_PCI : CIUKI_BUS_LEGACY,name,"uart",
+            s.origin==CIUKI_COM_PCI ? CIUKI_BUS_PCI : s.origin==CIUKI_COM_PCCARD ? CIUKI_BUS_PCMCIA : CIUKI_BUS_LEGACY,name,"uart",
             s.flags&CIUKI_COM_QUARANTINED ? CIUKI_DEVICE_QUARANTINED :
             s.flags&(CIUKI_COM_READY|CIUKI_COM_LOGGER) ? CIUKI_DEVICE_READY : CIUKI_DEVICE_FIRMWARE_FIRST,reason);
         resource(d,RES_PORT,s.base,s.base+8,0);
@@ -439,7 +439,9 @@ static void pccard_devices(struct ciuki_devices_info *out)
         for (unsigned k = 0; k < s->function_count && k < CIUKI_PCCARD_FUNCTIONS; k++) {
             const struct ciuki_pccard_function *f = &s->functions[k];
             bool bound = (f->flags & CIUKI_PCCARD_FN_BOUND) != 0, ready = bound && (f->flags & CIUKI_PCCARD_FN_CONFIGURED);
-            struct ciuki_device_record *d = append(out, 0x70000u | (s->number & 255) << 4 | (f->number & 15), pccard_class(f->func_id),
+            /* 0x73000 + socket/function: 0x70000-0x70007 are the COM rows (round 2:
+             * round 1 shared their range, so socket 0's functions took COM1-8's IDs) */
+            struct ciuki_device_record *d = append(out, 0x73000u | (s->number & 255) << 4 | (f->number & 15), pccard_class(f->func_id),
                 CIUKI_BUS_PCMCIA, f->product, f->driver, ready ? CIUKI_DEVICE_READY : CIUKI_DEVICE_ABSENT,
                 ready ? "PC Card configured." : bound ? "PC Card driver loaded; card not configured." :
                 "No driver for this PC Card function.");

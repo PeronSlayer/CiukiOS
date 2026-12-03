@@ -276,6 +276,12 @@ void pcl_dev_printk(int level, const struct device *dev, const char *fmt, ...)
     log_text(fmt, ap, dev ? pcl_dev_name(dev) : 0, level);
     va_end(ap);
 }
+void pcl_panic(const char *fmt, ...)
+{
+    char line[160];
+    va_list ap; va_start(ap, fmt); pcl_vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+    pcp_panic(line);
+}
 bool pcl_warn(bool cond, const char *where)
 {
     if (cond) { char line[96]; pcl_snprintf(line, sizeof(line), "WARNING at %s", where); pcp_log(4, line); }
@@ -594,6 +600,14 @@ static int find_space(struct resource *root, struct resource *n, resource_size_t
     }
     return -EBUSY;
 }
+/* kernel/resource.c find_resource_space (v6.12): the space a new resource
+ * of `size` would get in root under the constraint, without taking it
+ * (setup-bus.c pbus_upstream_space_available asks it). */
+int pcl_find_resource_space(struct resource *root, struct resource *n, resource_size_t size,
+                            struct resource_constraint *c)
+{
+    return find_space(root, n, size, c->min, c->max, c->align, c->alignf, c->alignf_data);
+}
 int pcl_allocate_resource(struct resource *root, struct resource *n, resource_size_t size, resource_size_t min,
                           resource_size_t max, resource_size_t align, resource_alignf alignf, void *data)
 {
@@ -688,9 +702,17 @@ struct pcl_irq_action { irq_handler_t handler; void *dev; unsigned irq; char own
 #define PCL_IRQ_ACTIONS 12
 static struct pcl_irq_action actions[PCL_IRQ_ACTIONS];
 static unsigned action_serial;
+/* kernel/irq/pm.c: between suspend_device_irqs and resume_device_irqs the
+ * actions of the port (none is IRQF_NO_SUSPEND) do not run. The port's
+ * lines may be shared with the system's drivers, so the line itself stays
+ * as it is; the sockets' own events are masked by yenta_sock_suspend. */
+static volatile bool irqs_suspended;
+void pcl_suspend_device_irqs(void) { uint32_t f = pcp_irq_save(); irqs_suspended = true; pcp_irq_restore(f); }
+void pcl_resume_device_irqs(void) { uint32_t f = pcp_irq_save(); irqs_suspended = false; pcp_irq_restore(f); }
 static bool irq_trampoline(unsigned irq, void *cookie)
 {
     struct pcl_irq_action *a = cookie;
+    if (irqs_suspended) return false;
     return a->used && a->irq == irq && a->handler((int)irq, a->dev) != IRQ_NONE;
 }
 int pcl_request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev)
@@ -718,14 +740,51 @@ const void *pcl_free_irq(unsigned int irq, void *dev)
     pcl_warn(true, "free_irq: no action");
     return 0;
 }
-/* kernel/irq/autoprobe.c probe_irq_on/probe_irq_mask. CiukiOS does not
- * start unclaimed ISA lines to watch them (the PIC lines of the shared
- * chain are qualified PCI lines only): no ISA line is offered, so
- * yenta_get_socket_capabilities finds irq_mask 0, as with yenta's
- * isa_probe=0, and every 16-bit card interrupt is routed to the bridge's
- * PCI interrupt (pcmcia_setup_irq: "but use the PCI irq otherwise"). */
-unsigned long pcl_probe_irq_on(void) { return 0; }
-unsigned int pcl_probe_irq_mask(unsigned long val) { (void)val; return 0; }
+/* kernel/irq/autoprobe.c (v6.12) probe_irq_on and probe_irq_mask, step by
+ * step on the platform's per-line states (platform.h; the kernel keeps
+ * them in arch/irq_autoprobe.c). Round 2, lead decision 1: yenta's ISA
+ * probe (yenta_probe_irq, isa_probe=1, isa_interrupts 0x0ef8) and
+ * pcmcia_setup_irq's choice (an exclusive ISA line, else a shared one, else
+ * the PCI line) run as upstream. probing_active is the mutex Linux takes in
+ * probe_irq_on and drops in probe_irq_mask. */
+static DEFINE_MUTEX(probing_active);
+unsigned long pcl_probe_irq_on(void)
+{
+    unsigned long mask = 0;
+    mutex_lock(&probing_active);
+    /* "something may have generated an irq long ago and we want to flush
+     * such a longstanding irq before considering it as spurious." */
+    pcp_irq_probe_startup(pcp_irq_probe_lines(), false);
+    /* Wait for longstanding interrupts to trigger. */
+    msleep(20);
+    /* "enable any unassigned irqs (we must startup again here because if a
+     * longstanding irq happened in the previous stage, it may have masked
+     * itself)" */
+    pcp_irq_probe_startup(pcp_irq_probe_lines(), true);
+    /* Wait for spurious interrupts to trigger */
+    msleep(100);
+    /* Now filter out any obviously spurious interrupts */
+    u32 autodetect = pcp_irq_probe_autodetect(), waiting = pcp_irq_probe_waiting();
+    for (unsigned i = 0; i < 32 && i < NR_IRQS; i++) {
+        if (!(autodetect & (1u << i))) continue;
+        /* It triggered already - consider it spurious. */
+        if (!(waiting & (1u << i))) pcp_irq_probe_shutdown(1u << i);
+        else mask |= 1ul << i;
+    }
+    return mask;
+}
+unsigned int pcl_probe_irq_mask(unsigned long val)
+{
+    unsigned int mask = 0;
+    u32 autodetect = pcp_irq_probe_autodetect(), waiting = pcp_irq_probe_waiting();
+    for (unsigned i = 0; i < NR_IRQS; i++) {
+        if (!(autodetect & (1u << i))) continue;
+        if (i < 16 && !(waiting & (1u << i))) mask |= 1u << i;
+        pcp_irq_probe_shutdown(1u << i);
+    }
+    mutex_unlock(&probing_active);
+    return mask & val;
+}
 
 /* -------------------------------------------------------------- ioremap */
 struct pcl_map { void *virt; size_t bytes; };

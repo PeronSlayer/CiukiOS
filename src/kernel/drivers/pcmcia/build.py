@@ -3,10 +3,15 @@
 The donors in third_party/linux-pcmcia-6.12 are complete, unchanged upstream
 files; prepare() verifies each against UPSTREAM.json and generates, into the
 build directory only:
-  setup_bus_cardbus.inc  pci_setup_cardbus and pci_bus_size_cardbus, cut
-                         verbatim out of drivers/pci/setup-bus.c (the
-                         CardBus window sizing and programming of the PCI
-                         core, the only setup-bus.c paths the port runs);
+  setup_bus_cardbus.inc  the setup-bus.c paths the port runs, cut verbatim
+                         out of drivers/pci/setup-bus.c in file order: the
+                         CardBus window sizing and programming
+                         (pci_bus_size_cardbus, pci_setup_cardbus) and, since
+                         round 2, what cardbus.c cb_alloc runs below a card:
+                         pci_bus_size_bridges (pbus_size_io/pbus_size_mem for
+                         a PCI-PCI bridge on the card), pci_bus_assign_resources
+                         (pbus_assign_resources_sorted and its lists) and
+                         pci_setup_bridge;
   cis_firmware.c         the linux-firmware CIS replacement files the 16-bit
                          drivers request by name (cis/*.cis), as byte arrays.
 No donor byte is edited."""
@@ -20,8 +25,10 @@ DONOR = ROOT / 'third_party/linux-pcmcia-6.12'
 
 UNITS = ('up_cs', 'up_cardbus', 'up_socket_sysfs', 'up_rsrc_nonstatic', 'up_rsrc_mgr',
          'up_pcmcia_resource', 'up_cistpl', 'up_ds', 'up_pcmcia_cis', 'up_yenta_socket')
-GLUE = ('linux_core', 'pci_core', 'pccard', 'pccard_drivers')
-KERNEL = ('kernel_platform', 'kernel_hooks')
+# round 2: the 16-bit client drivers (unchanged donors) and their glue
+DRIVERS = ('up_serial_cs', 'serial8250', 'up_pata_pcmcia', 'libata')
+GLUE = ('linux_core', 'pci_core', 'pccard', 'pccard_drivers', 'pccard_client')
+KERNEL = ('kernel_platform', 'kernel_hooks', 'kernel_syscall')
 
 
 def verify():
@@ -42,16 +49,86 @@ def function_text(source, signature):
     return source[start:end]
 
 
+# setup-bus.c (v6.12) definitions the port takes, by the text their
+# definition starts with, emitted in file order (static helpers before use).
+SETUP_BUS = (
+    'struct pci_dev_resource {',
+    'static void free_list(struct list_head *head)',
+    'static int add_to_list(struct list_head *head, struct pci_dev *dev,',
+    'static void remove_from_list(struct list_head *head, struct resource *res)',
+    'static struct pci_dev_resource *res_to_dev_res(struct list_head *head,',
+    'static resource_size_t get_res_add_size(struct list_head *head,',
+    'static resource_size_t get_res_add_align(struct list_head *head,',
+    'static void pdev_sort_resources(struct pci_dev *dev, struct list_head *head)',
+    'static void __dev_sort_resources(struct pci_dev *dev, struct list_head *head)',
+    'static inline void reset_resource(struct resource *res)',
+    'static void reassign_resources_sorted(struct list_head *realloc_head,',
+    'static void assign_requested_resources_sorted(struct list_head *head,',
+    'static unsigned long pci_fail_res_type_mask(struct list_head *fail_head)',
+    'static bool pci_need_to_release(unsigned long mask, struct resource *res)',
+    'static void __assign_resources_sorted(struct list_head *head,',
+    'static void pbus_assign_resources_sorted(const struct pci_bus *bus,',
+    'void pci_setup_cardbus(struct pci_bus *bus)',
+    'static void pci_setup_bridge_io(struct pci_dev *bridge)',
+    'static void pci_setup_bridge_mmio(struct pci_dev *bridge)',
+    'static void pci_setup_bridge_mmio_pref(struct pci_dev *bridge)',
+    'static void __pci_setup_bridge(struct pci_bus *bus, unsigned long type)',
+    'void __weak pcibios_setup_bridge(struct pci_bus *bus, unsigned long type)',
+    'void pci_setup_bridge(struct pci_bus *bus)',
+    'static void pci_bridge_check_ranges(struct pci_bus *bus)',
+    'static struct resource *find_bus_resource_of_type(struct pci_bus *bus,',
+    'static resource_size_t calculate_iosize(resource_size_t size,',
+    'static resource_size_t calculate_memsize(resource_size_t size,',
+    'resource_size_t __weak pcibios_window_alignment(struct pci_bus *bus,',
+    '#define PCI_P2P_DEFAULT_MEM_ALIGN',
+    'static resource_size_t window_alignment(struct pci_bus *bus, unsigned long type)',
+    'static void pbus_size_io(struct pci_bus *bus, resource_size_t min_size,',
+    'static inline resource_size_t calculate_mem_align(resource_size_t *aligns,',
+    'static bool pbus_upstream_space_available(struct pci_bus *bus, unsigned long mask,',
+    'static int pbus_size_mem(struct pci_bus *bus, unsigned long mask,',
+    'unsigned long pci_cardbus_resource_alignment(struct resource *res)',
+    'static void pci_bus_size_cardbus(struct pci_bus *bus,',
+    'void __pci_bus_size_bridges(struct pci_bus *bus, struct list_head *realloc_head)',
+    'void pci_bus_size_bridges(struct pci_bus *bus)',
+    'static void assign_fixed_resource_on_bus(struct pci_bus *b, struct resource *r)',
+    'static void pdev_assign_fixed_resources(struct pci_dev *dev)',
+    'void __pci_bus_assign_resources(const struct pci_bus *bus,',
+    'void pci_bus_assign_resources(const struct pci_bus *bus)',
+)
+
+
+def definition_text(source, start):
+    """The complete definition that starts with `start` at a line start: a
+    function or struct up to its closing brace at column 0, or the run of
+    #define lines that starts there."""
+    if source.count('\n' + start) != 1:
+        raise ValueError(f'setup-bus.c: {start!r} is not unique')
+    first = source.index('\n' + start) + 1
+    if start.startswith('#define'):
+        end = first
+        while source.startswith('#define', end):
+            end = source.index('\n', end) + 1
+        return source[first:end]
+    end = source.index('\n}', first)
+    end = source.index('\n', end + 1) + 1
+    return source[first:end]
+
+
+def function_text(source, signature):
+    """The complete definition that starts with `signature` (a line start)."""
+    return definition_text(source, signature)
+
+
 def prepare(output):
     verify()
     out = Path(output)
     out.mkdir(parents=True, exist_ok=True)
     setup_bus = (DONOR / 'drivers/pci/setup-bus.c').read_text()
-    parts = [function_text(setup_bus, 'void pci_setup_cardbus(struct pci_bus *bus)'),
-             function_text(setup_bus, 'static void pci_bus_size_cardbus(struct pci_bus *bus,')]
+    order = sorted(SETUP_BUS, key=lambda start: setup_bus.index('\n' + start))
+    parts = [definition_text(setup_bus, start) for start in order]
     text = ('/* Generated by src/kernel/drivers/pcmcia/build.py from the unchanged\n'
             ' * third_party/linux-pcmcia-6.12/drivers/pci/setup-bus.c (Linux v6.12):\n'
-            ' * pci_setup_cardbus and pci_bus_size_cardbus, verbatim. */\n' + '\n'.join(parts))
+            ' * the definitions build.py SETUP_BUS lists, verbatim, in file order. */\n' + '\n'.join(parts))
     target = out / 'setup_bus_cardbus.inc'
     if not target.exists() or target.read_text() != text:
         target.write_text(text)
@@ -85,5 +162,5 @@ def includes(generated):
 def sources(generated, kernel=True):
     """The kernel build compiles everything; the host tests leave out the
     two CiukiOS platform files (tests/host/pcmcia/sim.c stands in)."""
-    names = list(UNITS) + list(GLUE) + (list(KERNEL) if kernel else [])
+    names = list(UNITS) + list(GLUE) + list(DRIVERS) + (list(KERNEL) if kernel else [])
     return [HERE / (n + '.c') for n in names] + [Path(generated) / 'cis_firmware.c']

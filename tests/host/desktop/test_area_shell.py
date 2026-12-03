@@ -39,7 +39,10 @@ SAME_IN_ITALIAN = {"Volume: %d%%", "Volume", "ScanDisk", "Desktop", "Input", "Mu
                    "Menu", "Password:", "Platinum", "CiukiOS Update", "&Computer...", "CiukiOS &Update...", "Files",
                    "Driver: %s", "Desktop >>", "Sc&ript:", "Home", "Compact Disc (%c:)", "File", "Backspace",
                    "File system:", "&Backup...", "&File", "Backup", "Files - %.*s", "&Password:", "Password",
-                   "Copyright", "Script"}
+                   "Copyright", "Script",
+                   # fx-cardbus: the PC Card applet and its cards keep the PCMCIA term "PC Card" in
+                   # Italian, as every Italian string of the PC Card lane does (report: decision for the lead)
+                   "PC Card (PCMCIA)", "PC Card"}
 JARGON = re.compile(r"\bworker\b|\bchannel\b|\bbroker\b|\bcall \d+|\berrno\b|\bPID\b|\bsyscall\b|\bmailbox\b|\bw32srv\b",
                     re.I)
 

@@ -25,6 +25,7 @@
 #include "shortcut_io.h"
 #include "schedsvc.h"
 #include "resources.h"
+#include "pccard.h"   /* fx-cardbus round 2 */
 #include "wallpaper_io.h"
 #include "diag_record.h"
 #include "profile.h" /* sec-user-05: session profile root and temp */
@@ -406,6 +407,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         reason=PAUSE_ACCESS;
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
+        reason=PAUSE_TIMER;
+        loop_deadline(now,desk_pccard_deadline(d),&wait);   /* fx-cardbus: once a second, only on a machine with PC Card sockets, never behind a full-screen program */
         reason=PAUSE_HOVER;
         if (!d->v3_lease_state && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
         if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
@@ -1976,6 +1979,7 @@ static void settings_load(struct desktop *d)
      * starts with the frame loop's first shell_reads_service. */
     if (d->sh.power_machine_set && !d->sh.power_machine.hibernate_set) shell_reads_request(SHELL_READ_POWER);
     d->sh.power_meter_hidden=!d->sh.power_cfg.show_meter;
+    desk_shell_pccard_config(d);   /* fx-cardbus: the pccard_* lines */
     d->sh.power_disk_sent=CIUKI_POWER_UNKNOWN;   /* the first poll programs the drive timer, Never included */
 
 }
@@ -2061,6 +2065,7 @@ static int shutdown_wait(struct desktop *d)
     if (endtask_registry.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
+    if (!desk_pccard_idle()) return 0;   /* fx-cardbus: a Stop or a QUERY in flight (at most CIUKI_PCCARD_STOP_MS) */
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
     if (settings_writer_started && cfg_writer_busy(&settings_writer)) return 0;
     return !audio_shutdown_wait || audio_shutdown_wait(d);
@@ -3394,6 +3399,10 @@ __attribute__((weak)) void desk_console_bridge_tick(struct desktop *d) { (void)d
 __attribute__((weak)) void desk_schedsvc_exited(struct desktop *d, uint32_t pid, int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) void desk_resources_poll(struct desktop *d) { (void)d; }
+/* fx-cardbus round 2: pccard.c (the SHELL list); a host model without it has no PC Card control. */
+__attribute__((weak)) void desk_pccard_service(struct desktop *d) { (void)d; }
+__attribute__((weak)) uint64_t desk_pccard_deadline(const struct desktop *d) { (void)d; return UINT64_MAX; }
+__attribute__((weak)) int desk_pccard_idle(void) { return 1; }
 __attribute__((weak)) int desk_v3_fixture_active(void) { return 0; }
 __attribute__((weak)) int desk_v3_fixture_begin(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_v3_fixture_tick(struct desktop *d) { (void)d; }
@@ -4071,6 +4080,7 @@ static void shell_service(struct desktop *d)
             if (d->wake) shell_reads_request(SHELL_READ_POWER); /* keep the cached machine policy while reading */
             else power_machine_load(d);
             desk_shell_power_config(d);   /* G11: Control Panel's power_* lines */
+            desk_shell_pccard_config(d);  /* fx-cardbus: Control Panel's pccard_* lines */
             desk_pointer_reload(d);       /* WM-21: Browse changes one role without a scheme change */
 
             /* Explicit desktop Refresh also updates the launch inventory;
@@ -4152,6 +4162,7 @@ static void shell_service(struct desktop *d)
     desk_schedsvc_tick(d);
     desk_console_bridge_tick(d);   /* fx-sshcmd: requests of the same user's remote session */
     desk_resources_poll(d);
+    desktop_wait("pccard"); desk_pccard_service(d);   /* fx-cardbus: the PC Card control's record and its Stop */
     desktop_wait("autoplay-done");
     sh->want_reload=0;
     wallpaper_poll(d);

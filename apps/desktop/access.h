@@ -125,7 +125,9 @@ static inline void access_defaults(struct access_settings *s)
 enum {
     ACC_TONE_NONE, ACC_TONE_SIREN_UP, ACC_TONE_SIREN_DOWN, ACC_TONE_BEEP_HIGH, ACC_TONE_BEEP_LOW,
     ACC_TONE_LATCH, ACC_TONE_LOCK, ACC_TONE_UNLATCH, ACC_TONE_WARNING, ACC_TONE_CLICK,
-    ACC_TONE_SIREN_UP2, ACC_TONE_SIREN_UP3, ACC_TONES
+    ACC_TONE_SIREN_UP2, ACC_TONE_SIREN_UP3,
+    /* fx-cardbus: Windows 98's PC Card beeps (a card configured, a card stopped or removed); appended, never renumbered. */
+    ACC_TONE_CARD_IN, ACC_TONE_CARD_OUT, ACC_TONES
 };
 struct access_tone_step { uint16_t from_hz, to_hz, ms; };      /* from_hz 0: silence */
 /* The steps of a tone (at most 8); returns their number, 0 for an unknown tone. */

@@ -61,16 +61,37 @@ void pcp_iounmap(void *virt, size_t bytes);
 uint32_t pcp_mmio_read(const volatile void *addr, unsigned bytes);
 void pcp_mmio_write(volatile void *addr, unsigned bytes, uint32_t value);
 
-/* ---- interrupts: a member of the shared chain of a qualified PCI line ----
+/* ---- interrupts ----
  * handler(irq, cookie) returns true when its device raised the interrupt.
- * Each attach is one registry IRQ claim and one chain member; owner is a
- * unique, stable name (copied). 0 or a negative errno. */
+ * A line pcp_pci_irq returned is a qualified PCI line: each attach is one
+ * registry IRQ claim and one member of its shared chain, and only shared
+ * attaches are accepted (-EBUSY otherwise: Linux refuses a non-shared
+ * request on a line with a shared action). Any other line below 16 is an
+ * ISA line (round 2: the lines Linux's autoprobe found): the port holds it
+ * with one exclusive registry claim and its own handler for as long as it
+ * has members; members share it only when each asked for sharing (Linux
+ * __setup_irq: IRQF_SHARED on both sides), -EBUSY otherwise or when the
+ * system holds the line. owner is a unique, stable name (copied). 0 or a
+ * negative errno. */
 typedef bool (*pcp_irq_fn)(unsigned irq, void *cookie);
 int pcp_irq_attach(unsigned irq, pcp_irq_fn handler, void *cookie, const char *owner, bool shared);
 void pcp_irq_detach(unsigned irq, void *cookie);
 /* The line through which a PCI function's INTx reaches the CPU, already
  * qualified by the platform's routing (pci_irq_routed); 0: none. */
 unsigned pcp_pci_irq(unsigned bus, unsigned devfn);
+/* ---- ISA interrupt autoprobe (round 2; Linux v6.12 kernel/irq/autoprobe.c,
+ * whose algorithm linux_core.c runs on these per-line states, bit n = line n):
+ * pcp_irq_probe_lines: the lines without an action (no handler, no registry
+ * claim, not the cascade); pcp_irq_probe_startup: irq_activate_and_startup
+ * of those lines (unmasked; with autodetect also IRQS_AUTODETECT and
+ * IRQS_WAITING); an interrupt on a started line without action clears
+ * WAITING and masks the line again; pcp_irq_probe_shutdown:
+ * irq_shutdown_and_deactivate (AUTODETECT cleared, masked). Thread context. */
+uint32_t pcp_irq_probe_lines(void);
+void pcp_irq_probe_startup(uint32_t lines, bool autodetect);
+uint32_t pcp_irq_probe_autodetect(void);
+uint32_t pcp_irq_probe_waiting(void);
+void pcp_irq_probe_shutdown(uint32_t lines);
 
 /* ---- the system's address space (resources from the existing allocator) ----
  * pcp_space_busy: true when [start, end] (inclusive) holds RAM, firmware,
@@ -86,8 +107,44 @@ void pcp_space_release(int handle);
  * the start of the largest e820 gap below 4 GiB). */
 uint64_t pcp_min_mem(void);
 
+/* ---- 16-bit card UARTs (round 2: serial_cs over the system's COM driver) ----
+ * pcp_serial_add: the UART at iobase on line irq (pci: the socket's
+ * qualified PCI line, else an ISA line) clocked at clock Hz; lease is the
+ * pcp_space_claim handle that holds its I/O window (the COM driver borrows
+ * it). Returns the system's port number (COMn = n + 1) or -errno. */
+int pcp_serial_add(unsigned iobase, unsigned irq, bool pci, unsigned clock, int lease);
+void pcp_serial_remove(int line);
+void pcp_serial_suspend(int line);
+void pcp_serial_resume(int line);
+
+/* ---- PC Card ATA (round 2: pata_pcmcia over the libata facade, libata.c) ----
+ * pcp_ata_add: a channel of the system's ATA layer on the command block at
+ * cmd and the control register at ctl (ports inside the card's I/O windows,
+ * which the port holds), the card's line irq (shared through the port's
+ * line ownership, as pcp_irq_attach), 8-bit data transfers when bits8; its
+ * units identified as at boot (units[]: IDENTIFY words). Returns the
+ * channel or 0 with *error set. pcp_ata_start: the units the driver keeps
+ * get their request queue and become removable drives; pcp_ata_remove:
+ * Stop (cache flushed) or a removal (surprise, no command): the drives and
+ * the channel end. pcp_ata_suspend/_resume: standby of the channel's units
+ * before the socket powers off / after the card is configured again. */
+struct pcp_ata_unit { bool present, atapi; uint16_t id[256]; };
+void *pcp_ata_add(unsigned cmd, unsigned ctl, unsigned irq, bool bits8, struct pcp_ata_unit units[2], int *error);
+int pcp_ata_start(void *channel, const bool keep[2]);
+void pcp_ata_remove(void *channel, bool surprise);
+int pcp_ata_suspend(void *channel);
+int pcp_ata_resume(void *channel);
+
+/* ---- Windows 98's Global Settings (round 2) ----
+ * true when Automatic selection is off: [*start, *end] is the only memory
+ * range Card Services may use (the machine's pccard.cfg, read at boot). */
+bool pcp_memory_window(uint32_t *start, uint32_t *end);
+
 /* ---- logging ---- */
 void pcp_log(int level, const char *text);
+/* Linux panic() (round 2: setup-bus.c pdev_sort_resources on a failed
+ * allocation): the system stops with the text. */
+__attribute__((noreturn)) void pcp_panic(const char *text);
 
 /* ---- hotplug notifications to the rest of the system ----
  * A CardBus function added on the card's bus (after its BARs and line

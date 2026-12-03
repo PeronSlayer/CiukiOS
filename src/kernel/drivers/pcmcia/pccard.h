@@ -14,6 +14,14 @@ int pccard_query(struct ciuki_pccard_info *out);
 /* Windows 98's Stop: 0 once the card is stopped; -ENODEV, -EALREADY,
  * -ETIMEDOUT (task context). */
 int pccard_stop(unsigned socket);
+/* Round 2, the standby path (Linux's PM core phases, task context):
+ * pccard_suspend after the network layer suspended (0 or -errno, nothing
+ * left suspended on error); pccard_resume_early before the system's other
+ * drivers resume; pccard_resume_complete after the network layer resumed. */
+int pccard_suspend(void);
+int pccard_resume_early(void);
+void pccard_resume_complete(void);
+bool pccard_suspended(void);
 /* Changes with every socket, card and Stop event. */
 uint32_t pccard_generation(void);
 /* pcmciautils config.opts as built in (the host tests compare the file). */

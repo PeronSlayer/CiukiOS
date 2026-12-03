@@ -89,6 +89,11 @@ void klog(const char *fmt,...) { assert(fmt); }
 static void worker(void *ctx) { (void)ctx;worker_wakes++; }
 static void tx(void *ctx,uint32_t token,int status) { (void)ctx;assert(token && status==-1);tx_done++; }
 #include "src/kernel/ndis/native.c"
+/* fx-cardbus round 2: the installed-package service (wt/ndis installed.c),
+ * defined after native.c's weak declarations as the kernel links it. */
+static unsigned schedules, retired;
+void ndis_installed_schedule(void) { schedules++; }
+void ndis_installed_removed(const struct pci_func *p) { assert(p); retired++; }
 int main(void)
 {
     task.state=task2.state=T_BLOCKED;task.user=task2.user=true;
@@ -142,5 +147,11 @@ int main(void)
     assert(!ndis_native_bind(&n2,&task2,&image2,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
     assert(n2.retained && killed==1 && wakes==before_wakes); /* no raw pre-attach wake, even for initial credits */
     assert(task2.state==T_ZOMBIE && !task2.ndis_user_host && adapters[1]==&n2);
-    puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine");fflush(stdout);return 0;
+    /* fx-cardbus round 2: a hot-inserted network function schedules the
+     * installed-package scan; another class does not; a removal retires it */
+    struct pci_func nic={.bus=1,.dev=0,.fn=0,.class_code=2,.subclass=0},modem={.bus=1,.class_code=7,.subclass=3};
+    ndis_native_pci_hotplug(&nic,true);ndis_native_pci_hotplug(&modem,true);ndis_native_pci_hotplug(NULL,true);
+    assert(schedules==1 && !retired);
+    ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==1);
+    puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine; hot-insert schedules the package scan, removal retires");fflush(stdout);return 0;
 }

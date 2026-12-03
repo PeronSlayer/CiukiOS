@@ -1,6 +1,7 @@
 # PC Card (PCMCIA) and CardBus: the Linux v6.12 socket and Card Services port
 
-Directive `fx-cardbus` (2026-11-29). Round 1. Driver method rules 2 and 3
+Directive `fx-cardbus` (2026-11-29). Rounds 1 and 2 (round 2: the lead's
+decisions of 2026-11-29 04:03 and the remaining items). Driver method rules 2 and 3
 (AGENTS.md "Driver method" on `main`): the upstream PC Card core is ported
 whole and unchanged; CiukiOS writes only the platform glue and lists every
 place where its glue behaves differently from Linux.
@@ -16,7 +17,10 @@ place where its glue behaves differently from Linux.
 | Linux `include/pcmcia/*.h`, `include/uapi/linux/pci_regs.h`, `include/linux/pci_ids.h` | v6.12 | `third_party/linux-pcmcia-6.12/include` | unchanged headers |
 | Linux `drivers/pci/setup-bus.c` | v6.12 | `third_party/linux-pcmcia-6.12/drivers/pci` | `pci_setup_cardbus` and `pci_bus_size_cardbus`, cut out verbatim at build time (`build.py`) |
 | Linux `drivers/pci/probe.c`, `setup-res.c`, `bus.c`, `remove.c`, `pci.c`; `kernel/resource.c`; `arch/x86/pci/i386.c`; `arch/x86/kernel/e820.c`, `probe_roms.c`; `kernel/irq/autoprobe.c` | v6.12 | read from git.kernel.org (not vendored) | the PCI-core and resource-tree functions `pci_core.c` and `linux_core.c` follow, cited function by function |
-| Linux `drivers/net/ethernet/8390/pcnet_cs.c`, `drivers/net/ethernet/3com/3c589_cs.c`, `drivers/tty/serial/8250/serial_cs.c`, `drivers/ata/pata_pcmcia.c` | v6.12 | `third_party/linux-pcmcia-6.12/drivers` | the 16-bit client drivers (vendored for round 2, section 9) |
+| Linux `drivers/net/ethernet/8390/pcnet_cs.c`, `drivers/net/ethernet/3com/3c589_cs.c`, `drivers/tty/serial/8250/serial_cs.c`, `drivers/ata/pata_pcmcia.c` | v6.12 | `third_party/linux-pcmcia-6.12/drivers` | the 16-bit client drivers, built whole since round 2 (section 9) |
+| Linux `drivers/net/ethernet/8390/lib8390.c`, `8390.h` | v6.12 | `third_party/linux-netport2-6.12/8390` (the netlinux donor) | pcnet_cs's 8390 core, built as `8390.c` builds it (section 9) |
+| Linux `drivers/net/ethernet/8390/8390.c`, `drivers/ata/libata-core.c`, `libata-sff.c`, `include/linux/libata.h`, `include/linux/ata.h`, `lib/iomap.c`, `drivers/base/power/main.c`, `kernel/irq/pm.c`, `kernel/irq/chip.c` | v6.12 | read from git.kernel.org (not vendored) | the entry points `pcnet_cs.c` (netlinux), `libata.c`, the PM phases of `pccard.c` and the autoprobe states follow, cited function by function |
+| CF+ and CompactFlash Specification | 3.0 | CompactFlash Association | the CIS of the CompactFlash card in the host tests (section 10) |
 | linux-firmware `cis/*.cis`, `cis/src/*.cis`, `WHENCE` | main, fetched 2026-11-29 | `third_party/linux-pcmcia-6.12/firmware` | replacement CIS files (built into the kernel) and real CIS dumps for the tests; GPL-2.0-only OR MPL-1.1 (WHENCE) |
 | pcmciautils | 018 (sha256 `57c27be8…558e6558`, kernel.org mirror) | `third_party/linux-pcmcia-6.12/pcmciautils` | `config/config.opts` (the resource ranges), `src/startup.c` (pcmcia-socket-startup), `udev/rules-*` |
 | Microsoft Windows 98 Resource Kit | 1998 | `build/rskt` (owner's copy, read-only) | user-visible behaviour: wrkc24_1 ("PC Card Devices and CardBus"), wrkc24_2 ("PC Card class: PC Card sockets", "beeps when the device is configured and loaded", "Using PC Cards"), wrkc24_4 (controller properties, Global Settings, memory window), wrkc15_7 ("click the PC Card icon on the taskbar to remove the card … orderly shutdown of the affected network components"), wrkc30_2 |
@@ -41,15 +45,26 @@ could work.
  the unchanged units (up_*.c include them)       yenta_socket  cs  cardbus  socket_sysfs
                                                  rsrc_nonstatic rsrc_mgr pcmcia_resource
                                                  cistpl  pcmcia_cis  ds
+                                                 round 2: up_serial_cs, up_pata_pcmcia
  the private Linux API                           pcmcia_linux.h, compat/{linux,asm}/*.h
                                                  linux_core.c (locks, threads, timers, resources,
                                                  driver core, sysfs, IRQ glue, firmware, crc32)
                                                  pci_core.c (the PCI core CardBus needs)
+                                                 round 2: serial8250.c (8250 core -> COM driver),
+                                                 libata.h/.c (libata subset -> ATA layer),
+                                                 pccard_client.c/.h (the bridge for clients
+                                                 built elsewhere)
  the CiukiOS PC Card service                     pccard.c (start, pcmcia-socket-startup, query, Stop,
                                                  events), pccard_drivers.c
  the platform boundary                           platform.h
    kernel                                        kernel_platform.c (CiukiOS services),
-                                                 kernel_hooks.c (registry, inventory, call 107)
+                                                 kernel_hooks.c (registry, inventory, standby),
+                                                 kernel_syscall.c (call 107)
+ elsewhere in the kernel (round 2)               arch/irq_autoprobe.c (autoprobe line states),
+                                                 drivers/ata.c ata_hotplug_*, drivers/net.c
+                                                 net_pccard_*, drivers/com.c com_pccard_*,
+                                                 netlinux/pccard.c, pcnet_cs.c, 3c589_cs.c,
+                                                 compat/pcmcia/*.h (the NIC units' side)
    host tests                                    tests/host/pcmcia/sim.c (models)
 ```
 
@@ -73,7 +88,7 @@ and `phys_addr_t` 32 bits); the host tests are built with `-m32`.
 | `msleep`, `udelay`, `mdelay` | `task_sleep_ms`, `udelay` (1 ms steps) | |
 | `kmalloc`, `kfree` | `kzalloc` below 2040 bytes, `kpages_alloc` above | always zeroed |
 | `request_irq(IRQF_SHARED)`, `free_irq` | one registry IRQ claim (`pccard-<name>.<n>`) and one shared-chain member per call | the chain qualifies the line (`pci_irq_routed`); handlers run with interrupts off as in Linux |
-| `probe_irq_on`, `probe_irq_mask` | return 0 | **differs:** CiukiOS does not start unclaimed ISA lines to watch them. yenta then finds `irq_mask` 0 (as with its `isa_probe=0`), and `pcmcia_setup_irq` gives every 16-bit card the socket's PCI interrupt ("but use the PCI irq otherwise"), on the shared chain, as the directive asks |
+| `probe_irq_on`, `probe_irq_mask` | kernel/irq/autoprobe.c step by step (`linux_core.c`) on the 8259A states of `arch/irq_autoprobe.c` | round 2, lead decision 1: the lines without an action (no handler, no registry claim, not the cascade) are started, the 20 ms and 100 ms waits, lines that fired early are spurious and shut down, an interrupt on a started line without handler clears IRQS_WAITING and masks the line (chip.c `handle_edge_irq`/`handle_level_irq` with no action: `mask_ack_irq`, trap.c `irq_probe_fired`). yenta's `yenta_probe_irq` (`isa_probe=1`, `isa_interrupts` 0x0ef8) then finds the lines the controller really drives, and `pcmcia_setup_irq` picks an exclusive ISA line, else a shared one, else the PCI line, as upstream. An ISA line is held with one exclusive registry claim (`pccard-isaN`) and the port's handler for as long as it has members (Linux `__setup_irq`: shared only when every request is IRQF_SHARED) |
 | `struct resource` tree (`request_resource`, `release_resource`, `allocate_resource`, `__request_region`, `adjust_resource`) | kernel/resource.c's rules over the port's own tree | below the I/O or memory root, or below a PCI-PCI bridge window, a range must also be free in the system (`pcp_space_busy`, x86's `arch_remove_reservations` role); the port's ranges there become registry claims (`pccard-…`) |
 | driver core (`device_add`, `driver_register`, bus `match`/`probe`/`remove`, `class_interface`, `get/put_device`) | `linux_core.c` | drivers/base rules for the cases the units use |
 | sysfs attributes | kept per device; the glue calls `show`/`store` by name | how Linux's user space drives the core (section 6) |
@@ -111,8 +126,17 @@ registry's.
   `pci_scan_single_device`/`pci_setup_device`/`__pci_read_base` with decode
   off around sizing), `pci_bus_assign_resources` (largest alignment first),
   `pci_bus_add_devices` → the registry inventory (section 7).
-  **Differs:** a PCI-PCI bridge on a CardBus card (docking cards) is not
-  configured (`pci_scan_bridge` logs it).
+* **A PCI-PCI bridge on a card** (round 2; docking cards): `pci_scan_bridge`
+  numbers it inside the range the CardBus bridge reserved (probe.c,
+  `available_buses` 0), `pci_read_bridge_windows`/`pci_read_bridge_bases`
+  read its window capabilities, its child bus is scanned, and cardbus.c's
+  `pci_bus_size_bridges`/`pci_bus_assign_resources` run as the unchanged
+  setup-bus.c text (`pbus_size_io`, `pbus_size_mem`,
+  `pbus_assign_resources_sorted`, `pci_setup_bridge`, cut out by `build.py`
+  with their helpers); functions behind it reach the inventory after the
+  card's own, and leave before them (remove.c `pci_stop_bus_device`, children
+  in reverse order). `pci_enable_device` counts enables (`enable_cnt`) and
+  `pci_restore_state` restores only differing dwords as pci.c does.
 * `pci_fixup_cardbus` is pci.c's empty `__weak` default, as on x86.
 
 ## 6. Start and user space (`pccard.c`)
@@ -156,6 +180,14 @@ user space does with udev and pcmciautils 018:
   leaving ("device-removed"), the orderly shutdown of RK wrkc15_7.
 * `pci_irq_routed` qualifies a CardBus function through its bridge (fx-ndis
   round 17's change, applied here byte-identically so both merge).
+* **The NDIS host on a hot insert** (round 2): a network-class function that
+  arrives calls `ndis_installed_schedule` (wt/ndis `installed.c`, weak here
+  until that line is merged): the kmod worker runs the boot scan again, which
+  starts the installed package of a new BDF (Windows 98 loads the card's
+  driver when the card is configured, RK wrkc24_2). The native drivers have
+  the first look (net.c subscribes first). A removal stops the live host and
+  calls `ndis_installed_removed` (weak; section 12: wt/ndis must retire the
+  stopped instance so a re-inserted card at the same BDF starts again).
 * Device Manager (`devices.c`): CardBus/PC Card controllers are in the new
   class "PCMCIA socket" (`CIUKI_DEVICE_PCMCIA`, Windows 98's class) bound to
   `yenta_socket` with the socket's state; each 16-bit card function is a row
@@ -193,22 +225,103 @@ user space does with udev and pcmciautils 018:
   `cp.pccard`, feature inventory row CP-23 (partial).
 * **Device Manager**: the "PCMCIA socket" class (Italian "Socket PCMCIA") and
   its Add New Hardware entry; 16-bit card rows on the "PC Card" bus.
-* **Round 2:** the PC Card taskbar icon with its Stop menu ("Show control on
-  taskbar"), the insertion/removal beeps (RK wrkc24_2: "beeps when the
-  device is configured and loaded"; "Disable PC card sound effects"), the
-  warning dialog for a card removed before it was stopped ("Display warning
-  if card is removed before it is stopped"), and the Global Settings tab
-  (card services memory window, automatic selection).
+* **Round 2, the taskbar control** (`apps/desktop/shell_pccard.inc`,
+  `pccard.c`): the PC Card icon stands in the notification area while a card
+  is in a socket and "Show control on taskbar" is set; a left click lists one
+  "Stop <card>" per card, a right click "Adjust PC Card Properties", a double
+  click opens the applet; Stop runs call 107 off the UI thread and ends with
+  "You may safely remove this device." (or the refusal). A card configured
+  by its driver beeps low then high, a card stopped or removed high then low
+  (RK wrkc24_2 "beeps when the device is configured and loaded"; "Disable PC
+  card sound effects"); a card pulled out before Stop brings the warning
+  ("Display warning if card is removed before it is stopped"; the kernel
+  counts such removals per socket, `surprises`). The sockets come from call
+  107 read once a second while the machine has sockets (the generation tells
+  what moved).
+* **Round 2, the applet's two tabs** (Windows 98's PC Card (PCMCIA)
+  Properties): Socket Status with the two check boxes, Global Settings with
+  "Card services shared memory" (RK wrkc24_4, "To change the memory window
+  for a PC Card device": Automatic selection off, a Start address, the End
+  and Length, applied at the next restart) and "Disable PC card sound
+  effects". The three check boxes are the user's (`desktop.cfg`:
+  `pccard_tray`, `pccard_warning`, `pccard_sounds`, `pccard_prefs.h`); the
+  memory window is the machine's: SYSTEM SETTING 13 (`CIUKI_SYSTEM_SETTING_
+  PCCARD`) writes `pccard.cfg` (`memory=auto|0xSTART-0xEND`, 4 KiB aligned,
+  at least 4 KiB, at or above 0xc0000; administrators), read at boot and
+  applied by pcmcia-socket-startup: with Automatic selection off the window
+  is the only memory range written to the sockets. Call 107 reports it
+  (`CIUKI_PCCARD_INFO_MEMORY_MANUAL`, `memory_start`/`memory_end`; in
+  automatic mode the window the sockets read the CIS through).
 
-## 9. 16-bit card drivers
+## 9. 16-bit card drivers (round 2)
 
-`pccard_drivers.c` registers the CiukiOS 16-bit drivers with `ds.c`. Round 1
-registers none (the host tests register a test driver written as pcnet_cs and
-serial_cs use the API). The Linux v6.12 `pcnet_cs.c`, `3c589_cs.c`,
-`serial_cs.c` and `pata_pcmcia.c` are vendored for round 2: pcnet_cs and
-3c589_cs over the netlinux layer (`src/kernel/drivers/netlinux`, which
-already builds lib8390), serial_cs over the 8250/COM driver, pata_pcmcia over
-the ATA layer.
+`pccard_drivers.c` registers, in drivers/Makefile's order, the four Linux
+v6.12 client drivers, each compiled whole and unchanged:
+
+* **serial_cs** (`up_serial_cs.c` in the port's API). Its 8250 core
+  (`serial8250_register_8250_port`, `_unregister_port`, `_suspend_port`,
+  `_resume_port`) is `serial8250.c`: the UART goes to CiukiOS's COM driver
+  (`com_pccard_add`, origin `CIUKI_COM_PCCARD`), which borrows the registry
+  claim of the card's I/O window the port holds and takes the card's line
+  (an ISA line from the autoprobe or the socket's PCI line); COM numbering,
+  the UART's probe and its Device Manager row ("PC Card" bus) are the COM
+  driver's. **Differs:** Linux's 8250 autoconfig is replaced by the COM
+  driver's own classification of the UART.
+* **pata_pcmcia** (`up_pata_pcmcia.c` with `libata.h`/`libata.c`, the
+  libata subset it calls). `pcmcia_check_one_config`, the iomaps, nIEN and
+  the KME quirk are the driver's; `ata_host_activate` hands each port's
+  command block and control register and the card's line to CiukiOS's ATA
+  layer (`platform.h pcp_ata_*`, `drivers/ata.c ata_hotplug_*`): a channel
+  slot the boot scan left without hardware (or one whose card left), PIO on
+  the port's I/O accessors, discovery as at boot (SRST, signatures,
+  IDENTIFY), then **the driver's own `set_mode`** on the units' IDENTIFY
+  words (pata_pcmcia drops a ghost slave of an adapter without slave decode:
+  same firmware, model and serial), then the kept units' request queue and
+  their removable drives in the storage layer (`storage_add_removable`, as
+  USB mass storage). An 8-bit card (`pcmcia_8bit_port_ops`) moves each data
+  word as two byte cycles. `ata_host_detach` flushes the write cache on Stop
+  and issues nothing after a removal (the card's socket detect decides). The
+  ATA ports suspend before their 16-bit function and resume after it
+  (Linux's dpm order: FLUSH CACHE and STANDBY IMMEDIATE, then IDLE IMMEDIATE
+  and the modes after the card is configured again); the ATA stage of
+  standby skips these channels. **Differs:** libata's EH, transfer-mode
+  selection and SCSI translation are the ATA layer's own (PIO 0 timing is the
+  socket's I/O cycle anyway); packet (ATAPI) units on a PC Card are
+  identified but not published as drives.
+* **pcnet_cs and 3c589_cs** run in the network layer's Linux environment
+  (`src/kernel/drivers/netlinux`), where net_device, sk_buff, timers and
+  lib8390 live, over the port's **client bridge**: `pccard_client.c` (port
+  side) registers a `struct pcmcia_driver` with ds.c for each, whose id
+  table is the driver's own (the layout is checked on both sides), and
+  carries the driver-visible fields of `struct pcmcia_device` (resources,
+  config_flags/index/regs/base, io_lines, vpp, irq, ids, prod_ids) to and
+  from the bound device around each call: `pcmcia_loop_config` (the
+  driver's callback sees every entry), `pcmcia_request_io`,
+  `pcmcia_enable_device`, `pcmcia_disable_device`, `pcmcia_request_window`,
+  `pcmcia_map_mem_page`, `pcmcia_release_window`, `pcmcia_get_tuple`,
+  `pcmcia_dev_present` run unchanged on it; `netlinux/pccard.c` is the
+  other side (`compat/pcmcia/ds.h`: the upstream record with the fields
+  these drivers use, upstream constants, `device_id.h`, `cistpl.h`,
+  `ciscode.h`, `cisreg.h` unchanged). pcnet_cs's 8390 core is lib8390.c with
+  8390.c's exported entry points (`netlinux/pcnet_cs.c`). Each card becomes
+  a network interface (`net.h net_pccard_add`, `netif_attach_pccard`): its
+  init runs the driver's probe, its start the driver's ndo_open, its
+  interrupt is a member of the card's line through the port
+  (`pcp_irq_attach`), its I/O and clock the port's accessors; the I/O window
+  is the port's, the interface holds only its DMA arena. A card bound
+  before the network layer starts waits (Linux: the module loads after the
+  core) and attaches from `net_init`. ds.c's remove stops the interface
+  (the driver's remove inside the stop: unregister_netdev, release) and
+  leaves its slot vacant for the next card; standby masks the interface and
+  runs the driver's own suspend/resume in the PC Card stage. A removed card
+  reads all ones: the units' guard, quiesce, idle and interrupt checks ask
+  the socket's card-detect (`pcc_card_detect`) and treat it as the card's
+  absence (no fault, no quarantine), and the driver's handler is gated
+  while the card is gone. A probe the driver refuses (no station address)
+  leaves the slot vacant. **Differs:** the worker owns the physical
+  interrupt mask as for every netlinux unit (the drivers' IMR / SetIntrEnb
+  writes are recorded and applied after the bounded pass); 3c589's
+  AdapterFailure stays the driver's to handle (no quarantine).
 
 ## 10. Host tests
 
@@ -247,6 +360,49 @@ the ATA layer.
   107 for the selected socket and the stopped state; pinned frames
   `control-pccard`, `control-pccard-stopped`; the "PCMCIA socket" class in
   the Device Manager tree and the Add New Hardware list.
+* **Round 2** (all in `scripts/test/host_kernel_tests.sh` or the suites it
+  runs):
+  * `pcmcia_test` (sim models extended: the 8259A ISA lines, IRQSER/parallel
+    wiring per controller, held and chattering lines, S3 power loss of the
+    controllers and cards, a docking card with a PCI-PCI bridge): the ISA
+    autoprobe (spurious, held and unwired lines left out), an exclusive ISA
+    line, the next line, the PCI fallback, an MFC card's shared line; the
+    bridge on a card (bus numbers, windows, BARs, line, removal order);
+    standby through Linux's PM phases (headers restored, 16-bit card
+    resumed, CardBus card removed and added again); Global Settings' window.
+  * `drivers_test`: serial_cs on four linux-firmware CIS dumps (UARTs
+    inside their windows with the window's lease, ISA and PCI lines,
+    removal, Stop, standby); the client bridge with a plain-C client matched
+    by **pcnet_cs's own KTI PE520 entry and its replacement CIS** (fields,
+    loop_config/request_io/enable_device, the card's registers, attribute
+    window, MANFID tuple, interrupt on the Ricoh's ISA line and the TI's PCI
+    line, suspend/resume, Stop with ds.c's "not present" view and the card
+    still detected, surprise removal); **pata_pcmcia** on a CompactFlash
+    CIS (CF+ 3.0: FUNCID fixed disk, the contiguous 16-port entry and the
+    primary entry): bound by its FUNC_ID entry, command block at the window
+    and control at +0x0e, nIEN first, ghost slave dropped by the driver's
+    set_mode, two real units kept, Stop (cache flushed) and removal
+    (surprise), standby with the ATA port suspended while the card is
+    powered and resumed after its COR is written again.
+  * `tests/host/net/netlinux_run.py` (framework test, the production net.c
+    and the NE2000/EL3 register models): pcnet_cs and 3c589_cs through the
+    bridge's model — upstream id tables, a card bound before the network
+    layer, configuration, the PreMax PE-200 station address from attribute
+    memory (pcnet_cs hw_info) and the 3c589 EEPROM, frames both ways through
+    the port's interrupt member, standby with the drivers' own
+    suspend/resume, Stop, vacant-slot reuse, surprise removal without
+    quarantine, a refused card leaving nothing behind; the units also pass
+    the netlinux symbol checks (i686 production flags, `nlc_` names).
+  * `ata_test pccard`: the ATA layer's hot-plug channel on the fake device
+    (card ports, discovery, ghost slave never published, data, standby
+    commands, Stop with FLUSH CACHE, surprise removal with no command, slot
+    rules).
+  * `irq_autoprobe_test`, `power_pccard_test` (the standby transaction's
+    PC Card stage and its order), `pcmcia/syscall_test` (call 107's
+    caller rules), `com_test` (PC Card UARTs), `ndis/native_test` (the
+    hot-insert scan and retirement hooks), `test_pccard.py` (the taskbar
+    control and the applet's tabs, both themes, Italian and English, pinned
+    frames in `pccard-goldens.json`).
 
 ## 11. Checks the lead must run
 
@@ -264,21 +420,63 @@ On hardware (the T23 and the other 1998–2004 laptops):
 2. pcmcia-socket-startup: the `cs: IO port probe` / `memory probe` lines and
    their exclusions.
 3. A 16-bit card (modem, NE2000 or 3Com NIC, CF adapter): insertion line
-   `pccard: PCMCIA card inserted into slot N`, Device Manager row with the
-   card's product string (no driver in round 1: "No driver for this PC Card
-   function"), Stop through call 107, removal.
+   `pccard: PCMCIA card inserted into slot N`, the ISA autoprobe result
+   (`ISA IRQ mask 0x….`; the card's line: an ISA line or the socket's PCI
+   line), Device Manager row with the card's product string and its driver
+   (serial_cs, pcnet_cs, 3c589_cs, pata_pcmcia) working; the taskbar icon,
+   the beeps, Stop from the icon and from the applet, removal with and
+   without Stop (the warning).
+   * NE2000-class / 3c589: `[net] pccard add driver=pcnet_cs irq=N
+     result=0`, the interface's address, DHCP/ping; Stop gives `[net]
+     pccard remove`; re-insertion into the vacant slot; a pull without Stop
+     leaves no quarantined interface.
+   * Modem / serial card: `0x…. (irq = N, …) is COMn`, a terminal on COMn.
+   * CompactFlash in a PC Card adapter: `[ata…] pccard cmd=… ctl=… irq=…`,
+     `pccard identified=1`, a removable drive letter, read/write, Stop (safe
+     removal) and a pull.
 4. A CardBus card: the function in Device Manager as a PCI row with BARs in
    the windows and the bridge's IRQ; a CardBus NIC handled by a native driver
-   or the NDIS host; Stop and surprise removal stop the driver first.
-5. Resume from standby with a card inserted (yenta's suspend/resume ops are
-   compiled; the CiukiOS power path does not call them yet: section 12).
+   or the NDIS host (started by the hot-insert scan when its package is
+   installed); Stop and surprise removal stop the driver first. A docking
+   card with a bridge: its bus range and the functions behind it.
+5. Standby with a card inserted (16-bit NIC, CF card, CardBus NIC):
+   `pccard: N socket(s) suspended`, the resume lines, the NIC and drive
+   working after resume; a card changed while asleep is removed and added
+   again.
+6. Global Settings: Automatic selection off with a window, restart, the
+   `[settings] pccard memory=…` and `pcmcia-socket-startup: memory window …`
+   lines, the CIS read through that window.
 
-## 12. Remaining after round 1
+## 12. Remaining after round 2
 
-* The taskbar icon, beeps, removal warning and Global Settings (section 8);
-  the 16-bit drivers (section 9).
-* Power management: `cs.c`'s socket suspend/resume and yenta's
-  `yenta_dev_suspend_noirq`/`resume_noirq` are compiled but not called by
-  the CiukiOS standby path.
-* A PCI-PCI bridge on a CardBus card.
+* NDIS: after a CardBus NIC with an installed package leaves, wt/ndis keeps
+  its stopped instance for that BDF (and its service loop records the host's
+  stop as a fault attempt), so the same card re-inserted is not started
+  again until the instance is retired. This lane calls the weak
+  `ndis_installed_removed(p)`; its implementation belongs to wt/ndis
+  `installed.c` (instance lifetime against its unlocked service loop, the
+  attempt record): merge item for the lead.
+* PC Card ATA packet units (a CD-ROM on a PC Card ATA interface) are
+  identified but not bound to the optical layer.
 * The CIS bin attribute and the other sysfs writes are not exposed to users.
+
+## 13. Standby (round 2)
+
+`core/power_quiesce.c` runs the PC Card stage after USB and before the
+disks on the way down, its early resume right after the disks and its
+completion after the network on the way back (`kernel_hooks.c
+pccard_power_*`). `pccard.c` follows Linux's PM core over the port's
+devices in `dpm_list` order (`drivers/base/power/main.c`): the ATA ports
+below the cards first, then each 16-bit function's `pcmcia_dev_suspend`
+(the driver's suspend, then its configuration released), the CardBus
+functions' headers saved (`pci_pm_suspend_noirq`), the port's interrupt
+handlers off (`kernel/irq/pm.c`), each socket's `socket_suspend` and the
+yenta bridge's `suspend_noirq`; back: the bridge's header and
+`resume_noirq`, `socket_early_resume`, the CardBus headers restored, the
+handlers on, `socket_late_resume`, each 16-bit function's
+`pcmcia_dev_resume` (configuration requested again, the driver's resume),
+the ATA ports; `socket_complete_resume` (a CardBus card is removed and
+added again: "We can't be sure the CardBus card is the same") runs after
+the network layer resumed so the hot-plug events reach it.
+`arch/sleep.c` leaves the card buses to the port. The network layer masks a
+PC Card interface and leaves its resume to the card's own driver.

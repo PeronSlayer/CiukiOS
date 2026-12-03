@@ -13,7 +13,12 @@ file's upstream path, tag, SHA-256 and Git blob are in `UPSTREAM.json`;
   are cut out verbatim at build time; nothing else of the file is built.
 * `drivers/net/ethernet/8390/pcnet_cs.c`, `drivers/net/ethernet/3com/3c589_cs.c`,
   `drivers/tty/serial/8250/serial_cs.c`, `drivers/ata/pata_pcmcia.c`: the
-  16-bit client drivers (built in a later round).
+  16-bit client drivers, built whole since round 2: serial_cs and
+  pata_pcmcia in the port (`src/kernel/drivers/pcmcia/up_*.c`), pcnet_cs and
+  3c589_cs in the network layer (`src/kernel/drivers/netlinux/pcnet_cs.c`,
+  `3c589_cs.c`).
+* `drivers/pci/setup-bus.c`: since round 2 also the definitions cardbus.c's
+  `cb_alloc` runs below a card (`build.py SETUP_BUS`), cut out verbatim.
 * `firmware/cis/*.cis` and `firmware/cis/src/*.cis`: linux-firmware's
   replacement CIS files and their dump_cis sources (fetched 2026-11-29); the
   binaries are built into the kernel for `request_firmware`, both serve as

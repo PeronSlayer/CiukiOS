@@ -409,6 +409,7 @@ static void framework_ni_test(void)
     for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
 }
 #include "netlinux_3c515_test.inc"
+#include "netlinux_pccard_test.inc"
 #include <ciuki/ac97.h>
 #include <ciuki/isapnp_inventory.h>
 static const char *const isa_model_ids[]={"TCM5090","TCM5091","TCM5094","TCM5095","TCM5098","PNP80f7","PNP80f8","AXE2011","EDI0216","PNP80d6","TCM5051"};
@@ -489,5 +490,9 @@ int main(void)
     framework_cs_dma_faults();cs_bus_mode=0;
     framework_marvell_bar_test(false);framework_marvell_bar_test(true);
     framework_isa_enumeration_test();
+    framework_pccard_pcnet_test();framework_pccard_3c589_test();framework_pccard_vacancy_test();   /* fx-cardbus round 2 */
+    puts("netlinux PC Card: pcnet_cs and 3c589_cs (upstream id tables, deferred attach, configuration through the bridge, "
+         "frames through the port's interrupt member, standby, Stop, vacant slot reuse, surprise removal without "
+         "quarantine, refused card; a hot-removed PCI NIC's slot vacant, standby allowed) PASS");
     printf("netlinux production framework: %u checks passed\n",checks);return 0;
 }

@@ -56,37 +56,7 @@ static int settings_load(void *c, char *s, size_t cap, size_t *n)
 { (void)c; const char text[] = "version=1\nwallpaper=none\n"; assert(cap >= sizeof(text)); memcpy(s, text, sizeof(text)); *n = sizeof(text) - 1; return 0; }
 static int devices(void *ctx, struct ciuki_devices_info *out)
 { (void)ctx; queries++; assert(out->version == CIUKI_DEVICES_VERSION && out->size == sizeof(*out)); *out = sample; return fail_query; }
-/* fx-cardbus: a laptop with two sockets, real data: socket 0 holds a 3Com
- * Megahertz 3CXEM556 (its linux-firmware CIS: VERS_1 "3Com", "Megahertz
- * 3CXEM556", MANFID 0101/0035, a network and a serial function), socket 1 a
- * CardBus RTL8139 bound to a native driver. */
-static unsigned pccard_stops, pccard_stop_socket;
-static int pccard_fixture(void *ctx, struct ciuki_pccard_control *c)
-{
-    (void)ctx;
-    assert(c->version == CIUKI_PCCARD_VERSION && c->size == sizeof(*c));
-    if (c->operation == CIUKI_PCCARD_STOP) { pccard_stops++; pccard_stop_socket = c->socket; c->result = 0; }
-    memset(&c->info, 0, sizeof(c->info));
-    struct ciuki_pccard_info *i = &c->info;
-    i->version = CIUKI_PCCARD_VERSION; i->size = sizeof(*i); i->generation = 7 + pccard_stops; i->socket_count = 2;
-    struct ciuki_pccard_socket *s = &i->sockets[0];
-    *s = (struct ciuki_pccard_socket){ .number = 0, .flags = CIUKI_PCCARD_PRESENT | CIUKI_PCCARD_POWERED, .devfn = 0x50,
-        .vendor = 0x104c, .device = 0xac1b, .irq = 11, .vcc = 50, .function_count = 2, .insertions = 1 };
-    strcpy(s->controller, "Texas Instruments");
-    for (unsigned f = 0; f < 2; f++) {
-        s->functions[f] = (struct ciuki_pccard_function){ .number = f, .manf_id = 0x0101, .card_id = 0x0035, .func_id = f ? 2 : 6 };
-        strcpy(s->functions[f].product, "3Com Megahertz 3CXEM556");
-    }
-    s = &i->sockets[1];
-    *s = (struct ciuki_pccard_socket){ .number = 1, .devfn = 0x58, .vendor = 0x1180, .device = 0x0476, .irq = 10, .card_bus = 5,
-        .flags = pccard_stops ? CIUKI_PCCARD_STOPPED : CIUKI_PCCARD_PRESENT | CIUKI_PCCARD_CARDBUS | CIUKI_PCCARD_POWERED,
-        .vcc = pccard_stops ? 0 : 33, .function_count = pccard_stops ? 0 : 1, .insertions = 1 };
-    strcpy(s->controller, "Ricoh");
-    s->functions[0] = (struct ciuki_pccard_function){ .flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_BOUND | CIUKI_PCCARD_FN_CONFIGURED,
-        .manf_id = 0x10ec, .card_id = 0x8139, .func_id = 0x020000, .irq = 10, .io_start = { 0x1c00 }, .io_end = { 0x1cff } };
-    strcpy(s->functions[0].product, "CardBus 10ec:8139"); strcpy(s->functions[0].driver, "net-12");
-    return 0;
-}
+#include "pccard_fixture.h"   /* fx-cardbus: two sockets, a 3Com Megahertz 3CXEM556 and a CardBus RTL8139 */
 static int firmware_error, firmware_queries;
 static int firmware(void *ctx, struct ciuki_firmware_page *p)
 {

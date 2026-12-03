@@ -121,22 +121,38 @@ static bool interrupt(unsigned irq,const char *owner)
     }
     return false;
 }
+/* fx-cardbus round 2: the installed-package service (wt/ndis
+ * src/kernel/ndis/installed.c; weak until that line is merged):
+ * ndis_installed_schedule queues the scan ndis_installed_start runs at boot
+ * on the kmod worker; ndis_installed_removed retires the instance of a
+ * function that left (its slot and BDF freed, so the card can come back). */
+extern void ndis_installed_schedule(void) __attribute__((weak));
+extern void ndis_installed_removed(const struct pci_func *p) __attribute__((weak));
 /* fx-cardbus (docs/design/pccard-cardbus.md 7): the function of a CardBus
  * adapter is about to leave with its card (registry.c hot-plug
  * notification, task context): its host stops as for any device fault, so
  * the miniport is fenced and unbound before the function disappears (RK
- * wrkc15_7.htm: removal of a PC Card adapter is an orderly shutdown). An
- * addition needs nothing here: the installed package's start finds the new
- * function in the inventory like any other. */
+ * wrkc15_7.htm: removal of a PC Card adapter is an orderly shutdown).
+ * Round 2: a network function that arrives (a CardBus NIC inserted, or one
+ * present at boot whose socket came up after net_init) starts its
+ * installed NDIS package as the boot scan would, off the PC Card thread
+ * (Windows 98 loads the card's driver when the card is configured, RK
+ * wrkc24_2 "PC Card class"); the native drivers had the first look (net.c
+ * is the first subscriber). */
 void ndis_native_pci_hotplug(const struct pci_func *p,bool added)
 {
-    if(added || !p) return;
+    if(!p) return;
+    if(added) {
+        if(p->class_code==2 && !p->subclass && ndis_installed_schedule) ndis_installed_schedule();
+        return;
+    }
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         struct ndis_native *n=adapters[i];
         if(!n || n->pci.bus!=p->bus || n->pci.dev!=p->dev || n->pci.fn!=p->fn || !ndis_host_live(&n->host)) continue;
         ndis_host_stop(&n->host,"device-removed",0,0,ndis_execution_now());
         klog("[ndis] adapter %02x:%02x.%u removed with its card; host stopped",p->bus,p->dev,p->fn);
     }
+    if(ndis_installed_removed) ndis_installed_removed(p);
 }
 int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *image,unsigned index,
                       int claim,gen_t claim_gen,const char *owner,uint32_t generation,

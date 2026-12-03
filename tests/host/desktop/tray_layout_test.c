@@ -155,6 +155,38 @@ static void power_indicator(void)
     d.sh.power_meter_hidden=1; assert(!desk_shell_power_shown(&d));                         /* the option still hides it */
     d.sh.power_meter_hidden=hidden; d.sh.power_status=keep;
 }
+/* fx-cardbus round 2: the PC Card icon is shown with a card in a socket and
+ * "Show control on taskbar"; it takes one 20 px place between the network
+ * icon and the battery gauge, beside the removable-media icon, and every
+ * icon keeps its 4 px gap. Its pixels are Tango's media-flash. */
+static void pccard_indicator(void)
+{
+    struct sh_pccard keep=d.sh.pccard; int hidden=d.sh.pccard_hidden; uint32_t media=d.sh.media.removable_mask;
+    struct ciuki_power_status power=d.sh.power_status; int meter=d.sh.power_meter_hidden;
+    d.sh.pccard_hidden=0; d.sh.media.removable_mask=0; d.sh.power_meter_hidden=0;
+    d.sh.power_status=(struct ciuki_power_status){.version=CIUKI_POWER_VERSION,.size=sizeof(d.sh.power_status)};
+    memset(&d.sh.pccard,0,sizeof(d.sh.pccard));
+    int base=desk_shell_tray_box(&d).w;
+    assert(!desk_shell_pccard_shown(&d) && !desk_shell_tray_icon_box(&d,SH_TRAY_PCCARD).w);
+    d.sh.pccard.valid=1; d.sh.pccard.count=2;   /* two empty sockets: no icon */
+    assert(!desk_shell_pccard_shown(&d) && desk_shell_tray_box(&d).w==base);
+    d.sh.pccard.socket[1].card=1; strcpy(d.sh.pccard.socket[1].product,"3Com Megahertz 3CXEM556");
+    assert(desk_shell_pccard_shown(&d) && desk_shell_tray_box(&d).w==base+20);
+    struct desk_box t=desk_shell_tray_box(&d), b=desk_shell_tray_icon_box(&d,SH_TRAY_PCCARD), n=desk_shell_tray_icon_box(&d,SH_TRAY_NETWORK);
+    assert(b.w==16 && b.h==16 && b.y==(DESK_TOPBAR-16)/2 && b.x+20==n.x && b.x>=t.x+6);
+    desk_composite(&d,(struct desk_box){0,0,d.width,d.height}); icon(SH_TRAY_PCCARD,"media-flash",0);
+    /* with a removable disk and a battery: network, media, PC Card, battery, right to left */
+    d.sh.media.removable_mask=1u<<4; d.sh.power_status.battery_count=1; d.sh.power_status.batteries[0].present=1;
+    assert(desk_shell_tray_box(&d).w==base+60);
+    struct desk_box m=desk_shell_tray_icon_box(&d,SH_TRAY_MEDIA), p=desk_shell_tray_icon_box(&d,SH_TRAY_POWER);
+    b=desk_shell_tray_icon_box(&d,SH_TRAY_PCCARD); t=desk_shell_tray_box(&d);
+    assert(m.x+20==n.x && b.x+20==m.x && p.x+20==b.x && p.w==16 && p.x>=t.x+6);
+    /* the option hides it and gives the place back */
+    d.sh.pccard_hidden=1;
+    assert(!desk_shell_pccard_shown(&d) && !desk_shell_tray_icon_box(&d,SH_TRAY_PCCARD).w && desk_shell_tray_box(&d).w==base+40);
+    assert(desk_shell_tray_icon_box(&d,SH_TRAY_POWER).x+20==m.x);
+    d.sh.pccard=keep; d.sh.pccard_hidden=hidden; d.sh.media.removable_mask=media; d.sh.power_status=power; d.sh.power_meter_hidden=meter;
+}
 static void transitions(void)
 {
     /* An EC observation updates the existing volume UI, including an open
@@ -256,7 +288,7 @@ int main(void)
         d.realtime_second = 10 * 3600; d.local_offset = 7200;
         geometry("12:00", 0);
         d.local_offset = 0; d.realtime_second = 12 * 3600;
-        language_indicator(); power_indicator();
+        language_indicator(); power_indicator(); pccard_indicator();
         printf("TRAY_GEOMETRY %s %u width=%d clock=%d\n", desk_theme->name, d.width,
                desk_shell_tray_box(&d).w, du_text_width("12:00"));
         icon(SH_TRAY_VOLUME, desk_volume_icon_name(d.sh.volume, d.sh.muted), 0);   /* fx-deskurgent: the speaker follows the level */ icon(SH_TRAY_NETWORK, "network-error", 1);
@@ -272,6 +304,6 @@ int main(void)
         d.sh.cfg.clock_seconds = 0; transitions(); shell_layout();
         free(d.pixels); d.pixels = NULL; desk_render_release(&d); assert(!fake_live());
     }
-    puts("PASS tray layout: both themes, four widths, four clock formats, top-bar status, empty caption area, orb states, bottom tasks and exact incremental redraws");
+    puts("PASS tray layout: both themes, four widths, four clock formats, top-bar status, PC Card icon, empty caption area, orb states, bottom tasks and exact incremental redraws");
     return 0;
 }

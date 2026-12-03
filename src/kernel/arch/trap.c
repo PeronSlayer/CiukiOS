@@ -47,6 +47,7 @@ void irq_set_handler(unsigned irq, irq_handler_t h)
     if (irq < 16)
         irq_handlers[irq] = h;
 }
+bool irq_handler_present(unsigned irq) { return irq < 16 && irq_handlers[irq]; }
 
 static void pic_eoi(unsigned irq)
 {
@@ -94,6 +95,8 @@ static void handle_irq(struct trap_frame *tf)
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_IRQ_HANDLER);
     if (irq_handlers[irq])
         irq_handlers[irq](tf);
+    else
+        (void)irq_probe_fired(irq);     /* fx-cardbus: autoprobe, line masked before the EOI */
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_IRQ_EOI);
     pic_eoi(irq);
     biosvm_account_irq(irq, true, irq_handlers[irq] != 0);

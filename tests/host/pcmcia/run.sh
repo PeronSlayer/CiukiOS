@@ -16,23 +16,43 @@ cflags=(-m32 -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recove
 port_includes=(-ffreestanding -fno-builtin -I "$src/compat" -I "$root/third_party/linux-pcmcia-6.12/include"
                -I "$out/gen" -I "$root/src/kernel/include")
 units=(up_cs up_cardbus up_socket_sysfs up_rsrc_nonstatic up_rsrc_mgr up_pcmcia_resource up_cistpl up_ds
-       up_pcmcia_cis up_yenta_socket linux_core pci_core pccard pccard_drivers)
+       up_pcmcia_cis up_yenta_socket linux_core pci_core pccard)
+# round 2: the 16-bit client drivers and their glue (drivers_test only)
+drivers=(pccard_drivers up_serial_cs serial8250 pccard_client up_pata_pcmcia libata)
 objs=()
 for u in "${units[@]}"; do objs+=("$out/obj/$u.o"); done
+dobjs=()
+for u in "${drivers[@]}"; do dobjs+=("$out/obj/$u.o"); done
 # The unchanged units get Linux's own signed-arithmetic semantics (Makefile:
 # -fno-strict-overflow; yenta_config_init writes 176 << 24), so UBSan's
 # shift-base check, which flags exactly that, is left out for them only.
 linux_flags=(-fwrapv -fno-sanitize=shift-base)
-printf '%s\n' "${units[@]}" | xargs -P 2 -I{} sh -c 'case "$1" in up_*) shift; exec "$@" -fwrapv -fno-sanitize=shift-base;; *) shift; exec "$@";; esac' _ {} \
+printf '%s\n' "${units[@]}" "${drivers[@]}" | xargs -P 2 -I{} sh -c 'case "$1" in up_*) shift; exec "$@" -fwrapv -fno-sanitize=shift-base;; *) shift; exec "$@";; esac' _ {} \
     nice -n 19 clang "${cflags[@]}" "${port_includes[@]}" -c "$src/{}.c" -o "$out/obj/{}.o"
 nice -n 19 clang "${cflags[@]}" "${port_includes[@]}" -c "$out/gen/cis_firmware.c" -o "$out/obj/cis_firmware.o"
 nice -n 19 clang "${cflags[@]}" "${port_includes[@]}" -c "$root/tests/host/pcmcia/probe.c" -o "$out/obj/probe.o"
 nice -n 19 clang "${cflags[@]}" -c "$root/tests/host/pcmcia/sim.c" -o "$out/obj/sim.o"
 nice -n 19 clang "${cflags[@]}" -I "$root/src/kernel/include" -c "$root/tests/host/pcmcia/pcmcia_test.c" -o "$out/obj/pcmcia_test.o"
+nice -n 19 clang "${cflags[@]}" -I "$root/src/kernel/include" -c "$root/tests/host/pcmcia/drivers_test.c" -o "$out/obj/drivers_test.o"
+nice -n 19 clang "${cflags[@]}" -c "$root/tests/host/pcmcia/no_drivers.c" -o "$out/obj/no_drivers.o"
 nice -n 19 clang "${cflags[@]}" "${objs[@]}" "$out/obj/cis_firmware.o" "$out/obj/probe.o" "$out/obj/sim.o" \
-    "$out/obj/pcmcia_test.o" -o "$out/pcmcia_test"
+    "$out/obj/no_drivers.o" "$out/obj/pcmcia_test.o" -o "$out/pcmcia_test"
+nice -n 19 clang "${cflags[@]}" "${objs[@]}" "${dobjs[@]}" "$out/obj/cis_firmware.o" "$out/obj/probe.o" "$out/obj/sim.o" \
+    "$out/obj/drivers_test.o" -o "$out/drivers_test"
 cd "$root"
 status=0
 ASAN_OPTIONS=detect_leaks=0 timeout 300 nice -n 19 "$out/pcmcia_test" >"$out/pcmcia_test.log" 2>&1 || status=$?
 tail -c 20000 "$out/pcmcia_test.log"
+[ "$status" = 0 ] || exit "$status"
+ASAN_OPTIONS=detect_leaks=0 timeout 300 nice -n 19 "$out/drivers_test" >"$out/drivers_test.log" 2>&1 || status=$?
+tail -c 20000 "$out/drivers_test.log"
+[ "$status" = 0 ] || exit "$status"
+# round 2: call 107's caller rules (kernel_syscall.c) on the production
+# credential predicates (security.c through the subject fixture)
+nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/pcmcia/syscall_test.c" "$src/kernel_syscall.c" \
+    "$root/tests/host/security/subject_fixture.c" -o "$out/syscall_test"
+timeout 300 nice -n 19 "$out/syscall_test" >"$out/syscall_test.log" 2>&1 || status=$?
+tail -c 2000 "$out/syscall_test.log"
 exit "$status"

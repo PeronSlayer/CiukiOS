@@ -1760,6 +1760,10 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         if (a->page==CP_MOUSE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
             a->pointer_generation++; a->mouse_tab=e->index; build(a);
         }
+        if (a->page==CP_PCCARD && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
+            if (a->pccard_tab==1) pccard_capture(a);
+            a->pccard_tab=e->index; build(a);
+        }
         break;
     case C_POINTER_SCHEMES:
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->pointer_count &&
@@ -1917,7 +1921,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     case J_PROPERTIES: case J_NEXT: case J_CALIBRATE: case J_CAPTURE: case J_ROUTE: case J_OFF: case J_MODE: case J_GAME: case J_SAVE_GAME: case J_DEFAULT_GAME: case J_SECOND: case J_GAME_OFF:
         if (e->type==DU_EV_ACTIVATE) joystick_event(a,e->id);
         break;
-    case PC_LIST: case PC_STOP: case PC_REFRESH:
+    case PC_LIST: case PC_STOP: case PC_REFRESH: case PC_TRAY: case PC_WARNING: case PC_SOUNDS: case PC_AUTO: case PC_APPLY:
         if (a->page==CP_PCCARD) pccard_event(a,e);
         break;
     case CP_CATEGORY:
@@ -3003,6 +3007,7 @@ static int build_tab(const struct cp_app *a)
     case CP_TASKBAR: return a->taskbar_tab;
     case CP_REGIONAL: return (int)a->regional_tab;
     case CP_NETWORK: return (int)a->network_tab;
+    case CP_PCCARD: return a->pccard_tab;
     case CP_INTERNET: return a->internet_tab;
     case CP_POWER: return a->pw_tab;
     case CP_DATETIME: return a->dt_tab;
@@ -3050,6 +3055,10 @@ static void build(struct cp_app *a)
         if (a->page==CP_MOUSE) {
             a->tab_items[0].text[0]=_("Buttons and Motion"); a->tab_items[1].text[0]=_("Pointers");
             w->count=2; w->active=(unsigned)a->mouse_tab;
+        }
+        if (a->page==CP_PCCARD) {   /* fx-cardbus round 2: Windows 98's two tabs */
+            a->tab_items[0].text[0]=_("Socket Status"); a->tab_items[1].text[0]=_("Global Settings");
+            w->count=2; w->active=(unsigned)a->pccard_tab;
         }
         if(a->page==CP_MULTIMEDIA) {
             w->id=CP_SF_TABS;a->tab_items[0].text[0]=_("Audio");a->tab_items[1].text[0]="MIDI";a->tab_items[2].text[0]=_("SoundFonts");
@@ -3636,6 +3645,7 @@ void cp_open(struct cp_app *a, int page)
     if(page==CP_DEFAULT_PROGRAMS && !a->defaults_busy) a->defaults_loaded=0;   /* cpaudit: read the defaults on every visit */
     if(page==CP_NETWORK && a->page!=CP_NETWORK) { a->network_loaded=0; a->network_tab=0; a->network_message[0]=0; }
     if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
+    if(page==CP_PCCARD && a->page!=CP_PCCARD) { a->pccard_tab=0; a->pccard_loaded=0; }   /* fx-cardbus round 2 */
     a->pointer_generation++;
     a->page = page >= 0 && page < CP_PAGES ? page : CP_HOME;
     a->status[0] = 0;

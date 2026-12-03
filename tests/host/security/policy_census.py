@@ -259,6 +259,8 @@ MAP = {
         'CIUKI_SYS_MAILSLOT': ('live process; global mailslot names; own ends only', 'tests/host/proc/mailslot_test.c::mailslot_security'),
         # fx-kmod K1 (KM13): the driver control request; the kernel owns the request after submission.
         'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
+        # fx-cardbus: the PC Card sockets; Stop as USB safe removal (lead decision, round 2 item 4).
+        'CIUKI_SYS_PCCARD': ('QUERY any live process; STOP the interactive session or SYSTEM (as USB safe removal)', 'tests/host/pcmcia/syscall_test.c::STOP for the interactive session or SYSTEM'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),
@@ -357,6 +359,8 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
         # fx-hangdiag2: the hang detectors' switches read at boot by system_settings.c.
         'CIUKI_SYSTEM_SETTING_WATCHDOG': (ADMIN + '; watchdog.cfg read by system_settings.c (fx-hangdiag2)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG'),
+        # fx-cardbus round 2: the PC Card Global Settings read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_PCCARD': (ADMIN + '; pccard.cfg read by system_settings.c (fx-cardbus)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_PCCARD'),
     },
 }
 

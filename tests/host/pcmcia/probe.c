@@ -14,9 +14,11 @@
 #include "../../../third_party/linux-pcmcia-6.12/drivers/pcmcia/cs_internal.h"
 #include "probe.h"
 
-void tprobe_pci(struct pci_dev *d, unsigned *bus, unsigned *devfn, unsigned *vendor, unsigned *device, unsigned *irq)
+void tprobe_pci(struct pci_dev *d, unsigned *bus, unsigned *devfn, unsigned *vendor, unsigned *device, unsigned *irq,
+                unsigned *class_code)
 {
     *bus = d->bus->number; *devfn = d->devfn; *vendor = d->vendor; *device = d->device; *irq = d->irq;
+    *class_code = d->class;
 }
 static struct pcmcia_socket *socket_nr(unsigned n) { return pcmcia_get_socket_by_nr(n); }
 unsigned tprobe_socket_count(void)

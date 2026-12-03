@@ -148,6 +148,10 @@ unsigned serial_fifo_size(void) { return 16; }
 #endif
 void irq_set_handler(unsigned irq,irq_handler_t h) { assert(irq<16); handlers[irq]=h; }
 void pic_unmask(unsigned irq) { assert(irq<16); }
+/* fx-cardbus round 2: the PC Card UART line (com_pccard_*). */
+static unsigned pic_masks;
+void pic_mask(unsigned irq) { assert(irq<16); pic_masks++; }
+bool irq_handler_present(unsigned irq) { assert(irq<16); return handlers[irq]!=0; }
 void kwait_init(struct kwait *w) { memset(w,0,sizeof(*w)); }
 void kwait_wake_irq(struct kwait *w,bool io_wake) { (void)w; (void)io_wake; }
 static void (*wait_hook)(void);
@@ -248,6 +252,15 @@ int registry_quarantine(int h,gen_t g) { assert(claims[h].generation==g); claims
 void registry_snapshot(struct registry_stats *s) { memset(s,0,sizeof(*s)); }
 int irq_chain_add(unsigned irq,irq_chain_handler_t fn,const char *owner)
 { assert(irq<16 && chain_count<8); chain[chain_count]=fn; chain_names[chain_count++]=owner; return 0; }
+static unsigned chain_removals;
+int irq_chain_remove(unsigned irq,irq_chain_handler_t fn,const char *owner)
+{
+    assert(irq<16);
+    for (unsigned i=0;i<chain_count;i++) if (chain[i]==fn && chain_names[i]==owner) {
+        chain[i]=chain[--chain_count]; chain_names[i]=chain_names[chain_count]; chain_removals++; return 0;
+    }
+    return -ENOENT;
+}
 unsigned pci_count(void) { return 0; }
 const struct pci_func *pci_get(unsigned i) { (void)i; return 0; }
 bool pci_irq_routed(const struct pci_func *f) { return f->irq_pin==1 && f->irq_line==11; }
@@ -369,6 +382,7 @@ static void reset(void)
     memset(irq_owned,0,sizeof(irq_owned)); memset(legacy_attached,0,sizeof(legacy_attached));
     memset(log_handler,0,sizeof(log_handler)); memset(handlers,0,sizeof(handlers));
     memset(&g_boot,0,sizeof(g_boot)); claim_count=chain_count=logger_calls=reads=writes=0;
+    memset(pccard_line_users,0,sizeof(pccard_line_users));
     logger_present=fail_work=fail_alloc=cancel_wait=fail_activation=false;
 }
 static void make_model(unsigned i,unsigned base,unsigned chip)
@@ -1144,4 +1158,71 @@ static void win32_comm_transfer(void)
     com_device_close(&d);
     puts("PASS COM_TRANSFER bounded steps (poll, arrival, expiry, abort/cancel epochs, writes) and COM_CANCEL of transfer and event waits");
 }
-int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); continuation_ring_full(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); win32_comm_transfer(); reset(); return 0; }
+/* fx-cardbus round 2: UARTs of a 16-bit PC Card (serial_cs through the PC
+ * Card port's serial8250 glue). The I/O window is the PC Card port's lease
+ * (borrowed: never claimed again, released or quarantined here); an ISA
+ * line gets one exclusive "com-pcc" claim and this driver's handler for all
+ * the card's UARTs (UPF_SHARE_IRQ), masked with the last one; the socket's
+ * PCI line goes through the chain. Removal stops the handler at once, an
+ * open owner sees -ENODEV and the slot is freed at its close; standby
+ * reprograms an open port after the card lost power. */
+static int pccard_lease(unsigned base, gen_t *g)
+{
+    int h=registry_claim(RES_PORT,base,base+8,"pccard-pcmcia_socket1",false); assert(h>=0);
+    *g=claims[h].generation; assert(!registry_activate(h,*g)); return h;
+}
+static void pccard_uart(void)
+{
+    reset(); make_model(0,0x2e8,CIUKI_COM_16550A); make_model(1,0x2f0,CIUKI_COM_16550A);
+    gen_t g0,g1; int l0=pccard_lease(0x2e8,&g0),l1=pccard_lease(0x2f0,&g1);
+    int a=com_pccard_add(0x2e8,5,false,1843200,l0,g0), b=com_pccard_add(0x2f0,5,false,1843200,l1,g1);
+    assert(a==0 && b==1 && (ports[0].status.flags&CIUKI_COM_READY) && (ports[1].status.flags&CIUKI_COM_READY));
+    assert(ports[0].status.origin==CIUKI_COM_PCCARD && handlers[5] && pccard_line_users[5]==2);
+    unsigned pcc=0; for (unsigned i=0;i<claim_count;i++) pcc+=claims[i].type==RES_IRQ && claims[i].start==5 &&
+        !strcmp(claims[i].owner,"com-pcc") && claims[i].state==RS_ACTIVE;
+    assert(pcc==1 && claims[l0].state==RS_ACTIVE);       /* the borrowed lease is untouched */
+    /* overlap with a listed port; a line another driver handles */
+    gen_t g2; int l2=pccard_lease(0x3e8,&g2);
+    assert(com_pccard_add(0x2ea,5,false,1843200,l0,g0)==-EBUSY);
+    handlers[7]=logger; make_model(2,0x3e8,CIUKI_COM_16550A);
+    int c=com_pccard_add(0x3e8,7,false,1843200,l2,g2);
+    assert(c==2 && (ports[2].status.flags&CIUKI_COM_QUARANTINED) && claims[l2].state==RS_ACTIVE);
+    com_pccard_remove(2); assert(!ports[2].present && handlers[7]==logger); handlers[7]=0;
+    /* service on the ISA line */
+    uint32_t g; assert(!com_open(0,&g));
+    receive(&models[0],0x5a); interrupt(5);
+    uint8_t byte=0; assert(com_transfer(0,g,&byte,1,false)==1 && byte==0x5a);
+    /* standby: the card loses power, the open port gets its settings back */
+    com_pccard_suspend(0); assert(!models[0].regs[1] && ports[0].suspended);
+    models[0].divisor[0]=models[0].divisor[1]=0; models[0].regs[3]=0; models[0].regs[4]=0;
+    assert(!com_pccard_resume(0) && models[0].divisor[0]==3 && !models[0].divisor[1] && models[0].regs[1]==ports[0].ier &&
+           (models[0].regs[3]&3)==3 && !ports[0].suspended);
+    /* removal of the closed UART: slot free, the line stays for the other */
+    com_pccard_remove(1); assert(!ports[1].present && handlers[5] && pccard_line_users[5]==1);
+    /* removal of the open one: no service, -ENODEV, slot freed at close */
+    unsigned masks=pic_masks;
+    com_pccard_remove(0);
+    assert(ports[0].present && ports[0].removed && !(ports[0].status.flags&CIUKI_COM_READY) && !handlers[5] && pic_masks==masks+1);
+    assert(com_transfer(0,g,&byte,1,false)==-ENODEV && claims[l0].state==RS_ACTIVE);
+    for (unsigned i=0;i<claim_count;i++) if (claims[i].type==RES_IRQ && claims[i].start==5) assert(claims[i].state==RS_RELEASED);
+    com_close(0,g); assert(!ports[0].present);
+    /* the socket's PCI line: a shared claim and a chain member */
+    make_model(0,0x2e8,CIUKI_COM_16550A);
+    a=com_pccard_add(0x2e8,11,true,1843200,l0,g0);
+    assert(a==0 && (ports[0].status.flags&CIUKI_COM_READY) && chain_count==1 && !strcmp(chain_names[0],"com1") && !handlers[11]);
+    assert(!com_open(0,&g)); receive(&models[0],0x77);
+    for (unsigned i=0;i<8;i++) models[i].timed_out=true;
+    assert(chain[0](11,"com1")); drain_work();
+    assert(com_transfer(0,g,&byte,1,false)==1 && byte==0x77);
+    com_close(0,g);
+    com_pccard_remove(0); assert(!ports[0].present && !chain_count && chain_removals==1);
+    /* the lease is gone (the card was already released): listed, not probed */
+    unsigned before=reads;
+    assert(!registry_quiesce(l0,g0,pccard_idle) && !registry_release(l0,g0));
+    a=com_pccard_add(0x2e8,5,false,1843200,l0,g0);
+    assert(a==0 && !(ports[0].status.flags&CIUKI_COM_READY) && reads==before && ports[0].claim==-1);
+    com_pccard_remove(0); assert(!ports[0].present);
+    assert(com_pccard_add(0x2e8,2,false,1843200,l1,g1)==-EINVAL && com_pccard_add(0x80,5,false,1843200,l1,g1)==-EINVAL);
+    puts("PASS COM PC Card UARTs: borrowed I/O lease, shared ISA line and its mask, PCI chain line, removal closed/open, standby reprogram");
+}
+int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); continuation_ring_full(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); win32_comm_transfer(); pccard_uart(); reset(); return 0; }
