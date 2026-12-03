@@ -3733,12 +3733,19 @@ int fat_prepare_unmount(struct fat_volume *v) {
             v->unmount_phase++;
         }
     }
+    return 0;
+}
+void fat_commit_unmount(struct fat_volume *v) {
+    if (!v->mounted) return;
+    /* A later device flush or another unit can still refuse preparation.
+     * Keep this session's write-fault policy and recovery view until commit. */
     if (!v->dev->logical && !v->preparing) (void)cache_fault_mark(v->cache,v->dev,0);
-    defrag_redo_forget(v); return 0;
+    defrag_redo_forget(v);
+    v->mounted=false;
 }
 int fat_unmount(struct fat_volume *v) {
     int e=fat_prepare_unmount(v);
-    if (!e) v->mounted=false;
+    if (!e) fat_commit_unmount(v);
     return e;
 }
 

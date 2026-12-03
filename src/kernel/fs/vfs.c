@@ -1800,7 +1800,7 @@ void vfs_detach_prepared_locked(struct vfs *v, unsigned d) {
         return;
     }
     struct fat_volume *vol=v->volumes[d];
-    vol->mounted=false;
+    VFS_IO_VOID(v,fat_commit_unmount(vol));
     if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
     if (px_volume_detached) px_volume_detached(v,d);
     vfs_identity_expire(v,vol); vol->identity_changed=0; vol->identity_ctx=0;

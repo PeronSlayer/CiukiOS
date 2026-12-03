@@ -1,5 +1,42 @@
 # PC Card (PCMCIA) and CardBus: the Linux v6.12 socket and Card Services port
 
+## Fourth-review correction (2026-12-03)
+
+Rechecked [Linux v6.12 cs.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),
+[cardbus.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cardbus.c)
+and [yenta_socket.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/yenta_socket.c):
+socket shutdown removes power before CardBus PCI removal, so CiukiOS still
+prepares storage and removes drivers through its orderly Stop glue first.
+The owner's read-only Windows 98 Resource Kit, `wrkc10_6.htm` (ejection),
+requires resolving open resources before removal; `wrkc15_7.htm` describes
+the tray's orderly driver shutdown. `wrkc10_1.htm` and `wrkc10_6.htm` ("How
+Win.com Determines Improper Shutdown") describe the read/write error flag
+that requests ScanDisk with a surface scan. These sources establish the
+orderly-removal and persistent-error behaviour; the split below is the
+CiukiOS implementation decision, not an upstream Linux API.
+
+The fallible preparation path must retain the mounted session's cache fault
+marker and compaction recovery overlay. Even after FAT preparation succeeds,
+the parent-device flush or another ATA unit can refuse Stop. Unregistering
+the marker at that point makes later write faults sticky; discarding the
+overlay loses the retained mount's view. Move both operations to the void
+`fat_commit_unmount`, called only after every preparation succeeds, by both
+ordinary FAT unmount and VFS prepared detach. Run this cleanup outside the
+VFS namespace lock while retaining the exclusive volume reservation, as
+preparation already does. Commit adds no device I/O, allocation, refusal or
+panic path. Donor sources and public ABI remain unchanged.
+
+The production two-unit flush-refusal fixture now puts FAT16 first (FAT12
+has no hard-error bit), verifies unchanged cache recovery state after the
+second unit refuses, then injects a transient write error on the retained
+mount. It checks durable hard-error flags in both FAT copies, deferred
+retry without sticky EIO/read-only revocation, successful persistence on
+retry and continued VFS mutations with the hard-error flag retained.
+The FAT16 oracle uses `HrdErrBitMask = 0x4000` from Microsoft's
+[FAT specification 1.03, page 18](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=18)
+(the original Microsoft paper, mirrored by PCjs): a cleared bit records
+disk I/O errors; FAT12 has no corresponding flag.
+
 ## Third-review corrections (2026-12-03)
 
 Rechecked [Linux v6.12 cs.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),

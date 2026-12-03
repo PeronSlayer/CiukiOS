@@ -130,7 +130,7 @@ class KernelAtaTests(unittest.TestCase):
         subprocess.run(['python3', '-B', 'tests/host/fs/fixtures.py', '--out', str(fixtures)],
                        cwd=ROOT, check=True, capture_output=True)
         try:
-            result = subprocess.run([binary, *(fixtures / f'fat{n}.img' for n in (32, 12, 16)), case],
+            result = subprocess.run([binary, *(fixtures / f'fat{n}.img' for n in (32, 16, 12)), case],
                                     cwd=ROOT, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS PC Card ATA storage:', result.stdout)

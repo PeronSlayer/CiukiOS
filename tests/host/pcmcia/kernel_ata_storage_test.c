@@ -82,12 +82,53 @@ int main(int argc, char **argv)
         goto done;
     }
     if (!strcmp(argv[4], "flush")) {
+        /* FAT16 owns a cache fault marker (FAT12 has no hard-error bit).
+         * A later unit's refusal must preserve that mounted session. */
+        struct storage_volume *v = &s->volumes[4];
+        struct cache_fault_state before, after;
+        CHECK(v->fat.type == 16 && !v->fat.readonly && v->fat.writable_session);
+        OK(cache_fault_state(&s->cache, &v->io, &before));
+        CHECK(before.recoverable && !before.marked && !before.faults);
         media[2].fail_flush = true;
         CHECK(pcp_ata_prepare_stop(channels, 1) == -FS_EIO);
         CHECK(a->published[0] && a->published[1] && s->vfs.volumes[4] && s->vfs.volumes[5]);
         CHECK(s->volumes[4].fat.mounted && s->volumes[5].fat.mounted);
         CHECK(!channel_removes && !irq_detaches && !contexts_freed);
+        OK(cache_fault_state(&s->cache, &v->io, &after));
+        CHECK(after.recoverable == before.recoverable && after.marked == before.marked &&
+              after.faults == before.faults && after.lost == before.lost && !after.retrying);
         media[2].fail_flush = false;
+
+        /* The retained mount must still record a hard error durably, keep
+         * the sector queued for retry, and recover from a transient fault.
+         * Use an unused data sector, leaving the fixture's files intact. */
+        uint64_t sector = v->io.capacity - 1;
+        uint8_t data[512], disk[512];
+        OK(fake_raw_read(&media[1], sector, data)); data[0] ^= 0x5a;
+        OK(cache_write(&s->cache, &v->io, sector, data));
+        media[1].fail_write = sector; fault_record[0] = 0;
+        CHECK(storage_writeback(s, fs_now_ms() + 5001) == -FS_EIO);
+        OK(cache_fault_state(&s->cache, &v->io, &after));
+        CHECK(after.recoverable && after.marked && after.retrying &&
+              after.faults == before.faults + 1 && !after.lost);
+        CHECK(!cache_error(&s->cache, &v->io) && !v->fat.readonly);
+        CHECK(strstr(fault_record, "drive=E ") &&
+              strstr(fault_record, "hard_error=recorded scope=sector fallback=retry"));
+        for (unsigned copy = 0; copy < v->fat.fats; copy++) {
+            OK(fake_raw_read(&media[1], v->fat.reserved + copy * v->fat.fat_sectors, disk));
+            CHECK(!(fs_rd16(disk + 2) & 0x4000)); /* FAT16 HrdErrBitMask */
+        }
+        media[1].fail_write = UINT64_MAX;
+        OK(storage_writeback(s, fs_now_ms() + 10002));
+        OK(cache_fault_state(&s->cache, &v->io, &after));
+        CHECK(after.recoverable && after.marked && !after.retrying && !after.lost &&
+              after.faults == before.faults + 1 && !cache_dirty_bytes(&s->cache, &v->io));
+        OK(fake_raw_read(&media[1], sector, disk)); CHECK(!memcmp(data, disk, sizeof(data)));
+        OK(vfs_mkdir(&table, "E:/AFTER", 0)); OK(vfs_rmdir(&table, "E:/AFTER"));
+        for (unsigned copy = 0; copy < v->fat.fats; copy++) {
+            OK(fake_raw_read(&media[1], v->fat.reserved + copy * v->fat.fat_sectors, disk));
+            CHECK(!(fs_rd16(disk + 2) & 0x4000)); /* later writes keep the hard error */
+        }
         test_ata_detach_replaced(a);
         CHECK(channel_removes == 1 && irq_detaches == 1 && contexts_freed == 1);
         goto done;
