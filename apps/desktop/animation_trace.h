@@ -17,7 +17,7 @@ enum desk_trace_event {
     DT_STATE=1, DT_ANIMATION, DT_WINDOW, DT_PIXELS, DT_CACHE, DT_REQUEST,
     DT_FIRST_PAINT, DT_FRAME_BEGIN, DT_FRAME_END, DT_CALL, DT_WAIT,
     DT_RESULT, DT_END, DT_REPAINT, DT_REDUCE, DT_NATIVE, DT_LABEL,
-    DT_ACCEL, DT_BATCH, DT_RATES, DT_CHECK, DT_GPU, DT_BATCH_RESULT, DT_ALLOCATION
+    DT_ACCEL, DT_BATCH, DT_RATES, DT_CHECK, DT_GPU, DT_BATCH_RESULT, DT_ALLOCATION, DT_GPU_STATE, DT_GPU_HASH
 };
 /* A null pointer is the entire disabled fast path: no clocks, allocations,
  * formatting, file checks or worker wakeups. Arguments must be cheap. */

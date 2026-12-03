@@ -1185,6 +1185,7 @@ struct desktop {
              * frame_stage_ns: this frame's; other_ns: the frames' other
              * work, smoothed. */
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
+            unsigned finish_slices; /* bounded deferrals after playback ends */
             uint64_t stage_deadline_ns; /* finite staging stops between row bands */
             uint64_t outside_px; /* outside work paired with the measured other_ns */
         } hold;

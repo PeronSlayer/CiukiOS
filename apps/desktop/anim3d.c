@@ -143,6 +143,61 @@ static const struct desk_gpu_backend *backend(void)
     return &desk_gpu_mesa ? &desk_gpu_mesa : NULL;
 }
 static uint64_t clock_ns(const struct desktop *d) { return d->time_ns ? d->time_ns() : d->now_ns; }
+/* Private workload records use the same wrappers for playback, idle
+ * warming and calibration. Endpoints are taken before any serialization. */
+static int trace_gpu_open(struct desktop *d, const struct desk_gpu_backend *b,
+                          uint32_t keep, uint32_t need, unsigned origin, uint64_t *spent)
+{
+    int timed=d->workload_trace || spent;
+    uint64_t begin=timed ? clock_ns(d) : 0;
+    int e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
+    int saved=errno;
+    uint64_t end=timed ? clock_ns(d) : 0;
+    if (spent) *spent=end>=begin ? end-begin : 0;
+    DESK_TRACE(d,DT_GPU,0,begin,end,keep,need,e,origin);
+    errno=saved; return e;
+}
+static int trace_gpu_image(struct desktop *d, const struct desk_gpu_backend *b,
+                           const uint32_t *p, uint32_t stride, uint32_t w, uint32_t h, unsigned origin)
+{
+    uint64_t begin=d->workload_trace ? clock_ns(d) : 0;
+    int n=b->image(b->ctx,p,stride,w,h);
+    int saved=errno;
+    uint64_t end=d->workload_trace ? clock_ns(d) : 0;
+    DESK_TRACE(d,DT_GPU,5,begin,end,n,stride,w,h,origin);
+    errno=saved; return n;
+}
+static int trace_gpu_load(struct desktop *d, const struct desk_gpu_backend *b,
+                          unsigned k, unsigned origin, uint64_t *spent)
+{
+    int timed=d->workload_trace || spent;
+    uint64_t begin=timed ? clock_ns(d) : 0;
+    int e=b->load(b->ctx,k);
+    int saved=errno;
+    uint64_t end=timed ? clock_ns(d) : 0;
+    if (spent) *spent=end>=begin ? end-begin : 0;
+    DESK_TRACE(d,DT_GPU,1,begin,end,k,e,origin);
+    errno=saved; return e;
+}
+void desk_anim3d_trace(struct desktop *d)
+{
+    if (!d->workload_trace) return;
+    int own=g.d==d;
+    DESK_TRACE(d,DT_GPU_STATE,own,own ? g.state : G_IDLE,own && g.open,
+        own ? g.generation : 0,own ? dev_keep : 0,own && g.queued,own ? g.index : -1,
+        own && g.resident,own ? g.strips : 0,own ? g.loaded : 0,own ? g.need : 0,own ? g.hashed : 0,
+        own ? g.drawn.x : 0,own ? g.drawn.y : 0,own ? g.drawn.w : 0,own ? g.drawn.h : 0,
+        own ? res.window_id : 0,own ? res.client : -1,
+        own ? res.frame.x : 0,own ? res.frame.y : 0,own ? res.frame.w : 0,own ? res.frame.h : 0,
+        own ? res.strips : 0,own ? res.stale : 0,own ? res.hashed : 0,own ? res.touched : 0,
+        own && res.parked,own && res.fresh,own && res.pixels==d->pixels,
+        cal.step,cal.samples,learned_ps,wait_ns,cal.upload_ps_b,cal.fill_ps,heap_bytes,
+        nofit.valid,nofit.keep,nofit.w,nofit.h,nofit.generation,nofit.texture,disabled,g.lost,g.reason);
+    if (own) for (unsigned k=0;k<64;k++) {
+        if (g.hashed>>k&1u) DESK_TRACE(d,DT_GPU_HASH,0,k,g.hash[k]);
+        if (res.hashed>>k&1u) DESK_TRACE(d,DT_GPU_HASH,1,k,res.hash[k]);
+    }
+}
 static uint64_t rate_ps(void) { return learned_ps>DESK_GPU_PIXEL_PS/4u ? learned_ps : DESK_GPU_PIXEL_PS; }
 static int popcount64(uint64_t v) { int n=0; while (v) { v&=v-1u; n++; } return n; }
 static uint64_t mask_of(unsigned n) { return n>=64u ? UINT64_MAX : (1ull<<n)-1u; }
@@ -448,15 +503,12 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     g.b=b; g.d=d;
     g.open_ns=0;
     if (!open_now) {
-        uint64_t t0=clock_ns(d);
         /* Round 5: the 2D path keeps the rows it needs beside the motion's
          * window when its strips still fit after them (its caches stay; an
          * opening motion's strips may then stay resident, keep_opened);
          * otherwise the device takes the whole heap, as round 4. */
         uint32_t keep=keep_fit(d,b,need_rows(d,index),need,NULL);
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
-        g.open_ns=clock_ns(d)-t0;
-        DESK_TRACE(d,DT_GPU,0,t0,t0+g.open_ns,keep,need,e);
+        e=trace_gpu_open(d,b,keep,need,0,&g.open_ns);
         if (e) { g.reason=e==-EBUSY ? DESK_GPU_BUSY : e==-EACCES ? DESK_GPU_LEASE : DESK_GPU_REFUSED; return 0; }
         g.open=1; g.generation=d->accel_generation; dev_keep=keep;
     }
@@ -742,9 +794,7 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
          * the verifier; Mesa's context). The image the motion took becomes its
          * strip grid. */
         const struct desk_sprite *s=&d->animation.sprite;
-        uint64_t trace_image=d->workload_trace ? clock_ns(d) : 0;
-        int n=b->image(b->ctx,s->img,(uint32_t)s->img_w,(uint32_t)s->img_w,(uint32_t)s->img_h);
-        DESK_TRACE(d,DT_GPU,5,trace_image,clock_ns(d),n,s->img_w,s->img_h);
+        int n=trace_gpu_image(d,b,s->img,(uint32_t)s->img_w,(uint32_t)s->img_w,(uint32_t)s->img_h,0);
         if (n<=0) {
             e=n<0 ? n : -EINVAL;
             if (e==-ENOSPC) { set_reason(d,DESK_GPU_MEMORY); close_device(); g.lost=1; return; }
@@ -774,9 +824,7 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
                 if (clock_ns(d)>until) break;
                 continue;
             }
-            uint64_t trace_load=d->workload_trace ? clock_ns(d) : 0;
-            e=b->load(b->ctx,k);
-            DESK_TRACE(d,DT_GPU,1,trace_load,clock_ns(d),k,e);
+            e=trace_gpu_load(d,b,k,0,NULL);
             if (e) break;
             g.need&=~(1ull<<k); g.loaded++; g.queued=1;
             if (known) g.hash[k]=hash;
@@ -1012,7 +1060,7 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         }
         nofit.valid=0;
         g.d=d; g.b=b;
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
+        e=trace_gpu_open(d,b,keep,need,1,NULL);
         if (e) { res.changed_ns=now; return 0; }   /* refused (a game, the heap): asked again after the quiet time */
         g.open=1; g.generation=d->accel_generation; res.client=-1; dev_keep=keep;
     }
@@ -1020,7 +1068,7 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         res.frame.w!=frame.w || res.frame.h!=frame.h) {
         /* The window's image from the RAM frame (what the screen shows), a
          * new grid: every strip to load, every row's plane pages to use. */
-        int n=b->image(b->ctx,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h);
+        int n=trace_gpu_image(d,b,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h,1);
         if (n<=0) return resident_fail(n<0 ? n : -EINVAL);
         res.client=c; res.frame=frame; res.pixels=d->pixels; res.strips=(unsigned)n; res.stale=mask_of((unsigned)n);
         res.window_id=d->clients[c].window_id; res.hashed=0;
@@ -1059,7 +1107,7 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         /* Round 5: unchanged texels are not uploaded again (strip_hash). */
         uint64_t hash=strip_hash(src,d->width,(uint32_t)res.frame.w,(uint32_t)res.frame.h,k);
         if ((res.hashed>>k&1u) && res.hash[k]==hash) { res.stale&=~(1ull<<k); did=1; continue; }
-        e=b->load(b->ctx,k);
+        e=trace_gpu_load(d,b,k,1,NULL);
         if (!e) {
             res.stale&=~(1ull<<k); did=1; g.queued=1; res.hash[k]=hash; res.hashed|=1ull<<k;
         }
@@ -1219,8 +1267,7 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         if (g.d==d && g.open) close_device();   /* (a resident device: none before the calibration) */
         g.d=d; g.b=b; g.state=G_IDLE; g.lost=0;
         cal.box=box; cal.touched=0;
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation,0);   /* the calibration: the whole heap, for a moment */
-        cal.sample_open_ns=clock_ns(d)-t0;
+        e=trace_gpu_open(d,b,0,b->texture_need(probe_w(cal.box.w),probe_h(cal.box.h)),2,&cal.sample_open_ns);
         if (!cal.samples) cal.open_ns=cal.sample_open_ns;
         if (e) {
             /* never a fault: the kernel's OPEN refusal (as a motion's) */
@@ -1235,12 +1282,10 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         /* One strip of the window as the screen shows it (the RAM frame),
          * its upload timed (round 2: the start a motion would have). */
         const uint32_t *pixels=d->pixels+(size_t)cal.box.y*d->width+(size_t)cal.box.x;
-        int n=b->image(b->ctx,pixels,d->width,probe_w(cal.box.w),probe_h(cal.box.h));
-        uint64_t l0=clock_ns(d);
-        int e=n<=0 ? (n<0 ? n : -EINVAL) : b->load(b->ctx,0);
+        int n=trace_gpu_image(d,b,pixels,d->width,probe_w(cal.box.w),probe_h(cal.box.h),2);
+        int e=n<=0 ? (n<0 ? n : -EINVAL) : trace_gpu_load(d,b,0,2,&cal.load_ns);
         if (e) return cal_fail(e);
         g.queued=1;
-        cal.load_ns=clock_ns(d)-l0;
         uint32_t bytes=b->texture_need(probe_w(cal.box.w),probe_h(cal.box.h));
         cal.sample_upload_ps_b=bytes ? cal.load_ns*1000ull/bytes : 0;
         if (!cal.samples) cal.upload_ps_b=cal.sample_upload_ps_b;

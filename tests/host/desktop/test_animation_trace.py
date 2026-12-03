@@ -18,6 +18,35 @@ spec.loader.exec_module(replay)
 
 
 class AnimationTraceTests(unittest.TestCase):
+    def test_call_attribution(self):
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-call-') as name:
+            binary = Path(name) / 'calls'
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                            '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/desktop/animation_call_test.c'),
+                            str(ROOT / 'tests/host/desktop/animation_call_trace_test.c'), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS immediate calls', result.stdout)
+
+    def test_persistence_serves_input(self):
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-io-') as name:
+            binary = Path(name) / 'io'
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/desktop/animation_trace_io_test.c'), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.count('input_turns=100 cancellation=served'), 4)
+            print(result.stdout, end='')
+
     def test_console_command(self):
         (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-command-') as name:
@@ -80,6 +109,34 @@ class AnimationTraceTests(unittest.TestCase):
             with self.assertRaisesRegex(replay.TraceError, 'RLE extent'):
                 replay.read_trace(corrupt)
             print('PASS AWL1 format, timestamps, RLE, rotation, cap, first-DAMAGE semantics and malformed input')
+
+    def test_gpu_residency_and_warming(self):
+        accel.DeskAccelTests.setUpClass()
+        try:
+            binary = accel.DeskAccelTests().build(None, 'deskaccel_test.c', ('-fno-builtin-memcmp', '-Wl,--wrap=memcmp'))
+            with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-resident-') as name:
+                for i in range(2):
+                    (Path(name) / str(i)).mkdir()
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
+                                        env={**os.environ, 'DESKACCEL_ONLY': 'trace-residency', 'ANIMHW2_TRACE_DIR': name})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                cold = replay.read_trace(Path(name) / '0/AnimationTrace-0.awl')
+                warm = replay.read_trace(Path(name) / '1/AnimationTrace-0.awl')
+                # Open/image/load from idle warming have origin=1; the
+                # backend's duration ends before recording each operation.
+                operations = {v['fields'][0] for v in cold['gpu'] if v['fields'][-1] == 1}
+                self.assertTrue({0, 1, 5} <= operations, operations)
+                states = warm.get('gpu_states', [])
+                self.assertTrue(states, 'initial retained GPU state is missing')
+                state = states[0]['fields']
+                self.assertEqual(state[0:3], [1, 0, 1])  # owner, idle, open
+                self.assertGreater(state[16], 0)  # resident window id
+                self.assertGreater(state[22], 0)  # resident strips
+                self.assertEqual(state[23], 0)  # no stale strips
+                self.assertTrue(warm['gpu_hashes'])
+                print('PASS initial GPU ownership, resident strips, fingerprints and idle warm open/image/load')
+        finally:
+            accel.DeskAccelTests.tearDownClass()
 
     def test_production_trace_and_model(self):
         accel.DeskAccelTests.setUpClass()

@@ -19,9 +19,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 CAP = 8 * 1024 * 1024
 NAMES = ('state animation window pixels cache request first_paint frame_begin frame_end '
-         'call wait result end repaint reduce native label accel batch rates check gpu batch_result allocation').split()
+         'call wait result end repaint reduce native label accel batch rates check gpu batch_result allocation gpu_state gpu_hash').split()
 WORDS = {1: 11, 2: 10, 3: 25, 5: 12, 7: 5, 8: 5, 9: 25, 11: 4,
-         13: 3, 14: 4, 15: 1, 16: 15, 18: 11, 20: 7, 21: 2, 23: 7, 24: 5}
+         13: 3, 14: 4, 15: 1, 16: 15, 18: 11, 20: 7, 21: 2, 23: 7, 24: 5, 25: 45, 26: 3}
 
 
 class TraceError(ValueError):
@@ -50,7 +50,7 @@ def read_trace(path, allow_incomplete=False):
         raise TraceError('unsupported version or cap')
     result = dict(file=path.name, sequence=sequence, sha256=hashlib.sha256(raw).hexdigest(),
                   frames=[], animations=[], first_paints=[], requests=[], waits=[], calls=[],
-                  results=[], checks=[], windows=[], caches=[], rates=[], gpu=[], native=[], repaints=[], allocations=[],
+                  results=[], checks=[], windows=[], caches=[], rates=[], gpu=[], native=[], repaints=[], allocations=[], gpu_states=[], gpu_hashes=[],
                   pixel_rows=0, pixel_sha256=hashlib.sha256(), event_counts={},
                   incomplete=False, overhead_ns=0)
     offset, previous, frame, pending_request, pending_label = 16, 0, None, None, False
@@ -193,13 +193,19 @@ def read_trace(path, allow_incomplete=False):
         elif kind == 21:
             result['checks'].append(dict(ns=ns, hash=v[0], phase=v[1]))
         elif kind == 22:
-            if len(v) not in (4, 5, 6, 10):
+            if len(v) not in (4, 5, 6, 7, 8, 10) or (len(v)>2 and v[2]<v[1]):
                 raise TraceError('invalid GPU event')
             result['gpu'].append(dict(ns=ns, fields=v))
         elif kind == 23:
             operations.append((ns, kind, v))
         elif kind == 24:
             result['allocations'].append(dict(ns=ns, fields=v))
+        elif kind == 25:
+            result['gpu_states'].append(dict(ns=ns, fields=v))
+        elif kind == 26:
+            if v[0] > 1 or v[1] >= 64:
+                raise TraceError('invalid GPU fingerprint')
+            result['gpu_hashes'].append(dict(ns=ns, fields=v))
     if not ended or frame is not None or pending_request is not None or pending_label:
         raise TraceError('unfinished trace')
     if result['incomplete'] and not allow_incomplete:

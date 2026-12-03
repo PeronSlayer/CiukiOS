@@ -3100,11 +3100,10 @@ static void engine_note(struct desktop *d, uint32_t op, uint32_t record, int e)
         op==CIUKI_ACCEL_REFRESH || op==CIUKI_ACCEL_QUERY_ENGINE) return;
     d->engine_error=-e; d->engine_op=op; d->engine_record=record;
 }
-static void animation_call(struct desktop *d, unsigned op, uint64_t before)
+static void animation_call(struct desktop *d, unsigned op, uint64_t before, uint64_t end)
 {
-    DESK_TRACE(d,DT_CALL,op,before,time_now(d));
+    DESK_TRACE(d,DT_CALL,op,before,end);
     if (!animation_timing(d)) return;
-    uint64_t end=time_now(d);
     if (end>=before && end-before>d->animation.stats.frame_call_ns) {
         d->animation.stats.frame_call_ns=end-before;
         d->animation.stats.frame_call_op=op;
@@ -3119,12 +3118,14 @@ static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_WRITE)
         q->background=d->vram_epoch;
-    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
+    int timed=animation_timing(d) || d->workload_trace;
+    uint64_t before=timed ? time_now(d) : 0;
     int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
     int saved_errno=errno;
+    uint64_t end=timed ? time_now(d) : 0;
     DESK_TRACE(d,DT_ACCEL,q->operation,q->rect.src_x,q->rect.src_y,q->rect.dst_x,q->rect.dst_y,
         q->rect.width,q->rect.height,q->colour,q->background,q->generation,e);
-    animation_call(d,1u+q->operation,before); errno=saved_errno;
+    animation_call(d,1u+q->operation,before,end); errno=saved_errno;
     if (e<0) engine_note(d,q->operation,0,e);
     return e;
 }
@@ -3146,10 +3147,12 @@ static void command_query(struct desktop *d)
 {
     if (!d->commands || !d->batch || !d->fence) return;
     struct ciuki_command_info info;
-    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
+    int timed=animation_timing(d) || d->workload_trace;
+    uint64_t before=timed ? time_now(d) : 0;
     int e=d->commands(d->display,d->accel_generation,&info);
     int saved_errno=errno;
-    animation_call(d,0x10000u,before); errno=saved_errno;
+    uint64_t end=timed ? time_now(d) : 0;
+    animation_call(d,0x10000u,before,end); errno=saved_errno;
     if (accel_retry(e)) return;
     d->command_caps=!e && info.version==1 && info.size==sizeof(info) ? info.capabilities : 0;
     d->command_native=!e ? info.native_commands : 0;
@@ -3230,12 +3233,14 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (records[i].opcode==CIUKI_CMD_WRITE && !(d->command_native&(1u<<CIUKI_CMD_WRITE)))
             d->frame_stats.replay_bytes+=(uint64_t)records[i].dw*records[i].dh*4u;
     struct ciuki_batch_reply reply={0};
-    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
+    int timed=animation_timing(d) || d->workload_trace;
+    uint64_t before=timed ? time_now(d) : 0;
     int e=d->batch(d->display,blob,total,&reply);
     int saved_errno=errno;
+    uint64_t end=timed ? time_now(d) : 0;
     if (d->workload_trace) desk_trace_bytes(d,DT_BATCH,blob,total);
     DESK_TRACE(d,DT_BATCH_RESULT,e,reply.state,reply.completed,reply.first_uncompleted,reply.error,reply.admitted,reply.fence);
-    animation_call(d,0x10001u,before); errno=saved_errno;
+    animation_call(d,0x10001u,before,end); errno=saved_errno;
     free(blob);
     /* fx-picfreeze round 3: the refused record's opcode (+1) when the
      * reply names one (an admitted batch that stopped part way; a refusal
@@ -3249,7 +3254,8 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
             before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
             (void)d->fence(d->display,reply.fence,CIUKI_FENCE_RELEASE,0,&released);
             saved_errno=errno;
-            animation_call(d,0x10002u,before); errno=saved_errno;
+            end=timed ? time_now(d) : 0;
+            animation_call(d,0x10002u,before,end); errno=saved_errno;
         }
     }
     return e;
@@ -4583,12 +4589,14 @@ static void command_capture_previous(struct desktop *d)
  * else is checked (desk_present_recover). */
 static int present_one(struct desktop *d, int surface, const struct ciuki_rect *r)
 {
-    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
+    int timed=animation_timing(d) || d->workload_trace;
+    uint64_t before=timed ? time_now(d) : 0;
     int e=d->ops.present(d->display,surface,r);
     int saved_errno=errno;
-    DESK_TRACE(d,DT_CALL,0x30000u,before,time_now(d),e,surface,
+    uint64_t end=timed ? time_now(d) : 0;
+    DESK_TRACE(d,DT_CALL,0x30000u,before,end,e,surface,
         r->src_x,r->src_y,r->dst_x,r->dst_y,r->width,r->height);
-    animation_call(d,0,before); errno=saved_errno;
+    animation_call(d,0,before,end); errno=saved_errno;
     if (e) d->present_error=e<-1 ? -e : errno ? errno : EIO;   /* -1 and errno (the SDK), or a direct -errno */
     return e;
 }
@@ -7824,6 +7832,11 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin)
      * that old under is no longer a valid screen to retain. Preserve the
      * prepared-close commit instead of inventing a frozen completion. */
     if (h->sprite && !h->revealed) return 0;
+    /* The playback timeout no longer runs after motion ends. Outside
+     * repaint or repeated late damage must not starve completion forever.
+     * Keep sixteen budgeted slices, then use the existing exact commit.
+     * Overload may cost a long frame; it must never leave a frozen window. */
+    if (h->finish_slices++>=16u) return 0;
     struct desk_box frozen[4]; unsigned n=hold_frozen(h,h->box,frozen);
     for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
     /* The final sprite's clearing damage is a real change even while

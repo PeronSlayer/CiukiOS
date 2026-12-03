@@ -215,6 +215,37 @@ static void completion_slices(void)
     printf("PASS fx-animhw2 completion slices: 760x520 late first paint, frames=%u max_us=%llu, exact final scene\n",
            frames,(unsigned long long)(maximum/1000u));
 }
+/* Round 4: a completed open must survive the 600-redraw probe even
+ * when unrelated repaint consumes every estimated completion budget. */
+static void completion_starvation(void)
+{
+    setup(); settle();
+    int i=launched_slot(10); create(i,11,400,300);
+    memset(&d.frame_stats,0,sizeof(d.frame_stats)); d.time_ns=sliced_clock;
+    damage(i); damage(i);
+    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+2*DESK_ANIM_EXTEND_NS+1;
+    desk_animation_tick(&d);
+    d.now_ns+=DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+    assert(!d.workload_trace);
+    unsigned committed=0; uint64_t maximum=0;
+    for (unsigned k=0;k<600;k++) {
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        /* A measured 300 ns/pixel composition rate makes this unrelated
+         * bottom strip alone exceed the refresh's staging allowance. */
+        if (d.animation.hold.active) {
+            d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=10000;
+        }
+        desk_damage_add(&d.damage,(struct desk_box){0,450,(int)W,100},W,H);
+        d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame());
+        uint64_t cost=sliced_clock()-d.now_ns; if (cost>maximum) maximum=cost;
+        if (!d.animation.hold.active && !committed) committed=k+1;
+    }
+    assert(committed && committed<=17 && !d.animation.hold.active);
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    d.time_ns=NULL; cleanup();
+    printf("PASS fx-animhw2 completion starvation: 600 redraws, commit=%u max_us=%llu, exact final scene, trace off\n",committed,(unsigned long long)(maximum/1000u));
+}
 static void closing_completion_slices(void)
 {
     setup(); settle();
@@ -730,6 +761,10 @@ int main(void)
     if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"completion")) {
         completion_slices(); return 0;
     }
+    if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"starvation")) {
+        completion_starvation(); return 0;
+    }
+    completion_starvation();
     reveal_after_logon();
     reveal_concealed();
     playback_after_preparation();

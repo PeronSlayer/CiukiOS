@@ -177,6 +177,9 @@ static uint64_t diagnostic_producer_ns=300000000ull;
 static int qualified_rgb565; /* admitted-GPU regressions, separate from the 32-bit hardware replay */
 static const uint64_t animhw2_sprite_ps=45000;
 static unsigned animhw2_overdue;
+#ifndef ANIMHW2_PARENT
+static void trace_flush_wait(void);
+#endif
 static unsigned u13_queued;
 static unsigned u13_exact_queued;
 static int u13_composed, u13_browser, u13_repaint;
@@ -3645,7 +3648,7 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
 #endif
     struct anim_result r=animation_run(win,c->what,-1);
 #ifndef ANIMHW2_PARENT
-    if (trace_dir) desk_trace_idle(&d);
+    if (trace_dir) trace_flush_wait();
 #endif
     if (c->dialog) d.clients[win].owner_id=0;
     if (animhw2_diagnostic && c->what==ANIM_OPEN) {
@@ -4187,6 +4190,41 @@ static void cached_rows_refused(void)
 /* AWL replay prices the captured operation counters with the SAME cost
  * function as the existing host model. Recorded waits stay a separate
  * observed input; they are not fitted into a predicted production fix. */
+#ifndef ANIMHW2_PARENT
+static void trace_flush_wait(void)
+{
+    for (unsigned i=0;d.workload_trace;i++) {
+        assert(i<5000);
+        desk_trace_idle(&d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+}
+static void trace_gpu_residency(void)
+{
+    uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1;
+    for (unsigned warm=0;warm<2;warm++) {
+        desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
+        setup(1); d.time_ns=smooth_clock;
+        int win=window_new(10,20,1018,685,3,DESK_TOPBAR,0); anim_resizable(win);
+        snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s/%u",getenv("ANIMHW2_TRACE_DIR"),warm);
+        idle(200000000ull);
+        if (!warm) assert(!desk_trace_arm(&d,1));
+        int active=desk_appearance_active; unsigned effects=desk_appearance.effects;
+        desk_appearance_active=1; desk_appearance.effects|=AP_NO_WINDOW_ANIMATION;
+        d.now_ns=vnow; desk_zoom(&d,win);
+        desk_appearance_active=active; desk_appearance.effects=effects;
+        d.clients[win].animated=1;
+        idle(3000000000ull);
+        assert(gk.open && gk.strips && gk.loads);
+        if (warm) assert(!desk_trace_arm(&d,1));
+        (void)animation_run(win,ANIM_CLOSE,-1);
+        trace_flush_wait(); teardown();
+    }
+    desk_anim3d_reset(); desk_gpu_backend_override=NULL;
+    offscreen_wc=0; t23hw_profile_end(native);
+    puts("PASS GPU warm operations and pre-existing residency captured");
+}
+#endif
 static void trace_workload_cost(void)
 {
     uint32_t native=batch_native; t23hw_profile_begin();
@@ -4229,6 +4267,11 @@ int main(void)
     }
     video=calloc((size_t)1024*4096,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
+#ifndef ANIMHW2_PARENT
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-residency")) {
+        trace_gpu_residency(); free(video); return 0;
+    }
+#endif
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw2-check")) {
         animhw2_check(); free(video); return 0;
     }

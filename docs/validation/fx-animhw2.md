@@ -340,7 +340,8 @@ automatically; the replay resolves those ids against `config/area-selftest.lst`.
 Files are `<current user's Documents>/AnimationTrace-0.awl` through
 `AnimationTrace-3.awl`. Each file is capped at 8 MiB, with a single 8 MiB RAM
 stream buffer and a 32 KiB row scratch buffer while armed. Appends and lossless pixel RLE use that buffer; disk I/O
-runs only after motion and its hold finish, before the next sleep decision.
+starts only after motion and its hold finish, on the separate writer described
+in Round 4 below.
 The append/RLE overhead is reported in the END record and the
 `[desktop] animation-trace` netlog record. It is an instrumented lower bound,
 not a claim that capture is free: clock calls and wrapper traversal also
@@ -460,3 +461,72 @@ replacement chain rather than attributing its frames to the old motion.
 The row scratch buffer also makes RLE reservation independent of a client
 repainting its shared source between the count and encode passes; this is
 covered by a deterministic source-mutation regression.
+
+## Round 4: completion and capture ship review
+
+Research checked before implementation:
+
+- The GNU C Library [I/O primitive contract](https://snapshots.sourceware.org/glibc/trunk/2026-04-15_23-51_1776297061/manual/html_node/I_002fO-Primitives.html)
+  permits blocking, short writes and EINTR. A byte cap cannot bound the
+  frame thread's synchronous persistence time. Transfer the sealed buffer
+  to one detached writer; the frame thread never opens, writes, closes,
+  unlinks or waits for that writer. A pending writer prevents another arm.
+- The supplied Windows 98 Resource Kit `wrkc28_4.htm:37–55` describes
+  separate threads for shell I/O and input. `wrkc28_8.htm:73–94` separates
+  generic drawing and device operations. Keep those responsibilities
+  separate here too; do not infer a synchronous driver deadline from
+  preemptive scheduling.
+- Microsoft's [DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects)
+  and [ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo)
+  describe animation behavior and enablement, without a refresh guarantee.
+  Completed motion must ultimately publish the real window. After sixteen
+  deferred completion slices, use the existing exact commit path. This
+  bounded fallback may exceed a refresh under sustained overload; it
+  prevents an indefinite freeze and does not relax timing acceptance.
+- The preserved upstream [Savage 2.3.9 source](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2),
+  `src/savage_exa.c:249–283,352–433`, retains the distinction between queue
+  admission and completion. No engine sequences or completion checks are
+  changed. End call timing immediately on return, before any recorder work.
+
+Persistence owns the existing 8 MiB buffer without copying it. At most one
+sealed job exists; recording pauses while it is outstanding. Input and
+`trace=0` remain serviceable during a blocked filesystem call. Cancellation
+is checked between calls and stops EINTR retries. It cannot interrupt a
+kernel call already blocked, but never waits on the frame thread. The writer
+attempts to remove failed or cancelled output; any leftover partial stream is
+rejected by the parser. Worker-creation failure drops capture, never falls
+back to synchronous I/O. Rotation remains four files. The next requested capture
+starts only when the writer is done and the desktop is idle; animations
+occurring during persistence are not captured or deducted from the count.
+
+Private AWL1 additions (no kernel or SDK ABI change):
+
+- GPU open/image/load records gain a final origin (image also gains its source
+  stride): 0 motion, 1 idle warming,
+  2 calibration. The parser still accepts the old record lengths.
+- `GPU_STATE` (type 25, 45 words), captured initially, at animation starts
+  and each frame: desktop ownership, motion state, open flag, generation,
+  retained 2D rows, queued work, motion client, resident flag, strip/load
+  counts, needed/hashed masks, drawn box; resident window id/client, frame,
+  strip count, stale/hashed masks, touched rows, parked/fresh flags, shared
+  RAM ownership; calibration step/sample count, learned pixel/wait/upload
+  rates, heap size, and last failed layout (valid/keep/width/height/generation/
+  texture), disabled flag and loss reason. Addresses are never serialized.
+- `GPU_HASH` (type 26, 3 words): owner (0 motion, 1 retained), strip index,
+  stored content fingerprint. These describe the uploaded content even
+  when current RAM is stale; they do not invent missing retained texels.
+
+The report records negative controls and exact host commands. Hardware
+acceptance remains open: the new diagnostics enable the workload capture
+requested in Round 3; these fixes alone do not prove the 79 timing failures
+resolved. Scheduler observations remain poll intervals and frame CPU time,
+not direct preemption attribution.
+
+Round 4 host evidence (ASan/UBSan, explicitly requested leak-detection
+exception): trace/replay 6/6; opening/completion 2/2; focused animation,
+preparation, completion fences, recovery and 3D 6/6. The 600-redraw
+trace-disabled probe commits at redraw 17 with exact pixels; overload
+fallback work peaks at 24,262 us. Ordinary completion remains 9,544 us
+maximum (closing producer repaint 5,090 us). Blocked open/write/close
+and repeated EINTR leave the frame-side control entry available. The
+report includes the exact commands, negative controls and lead reruns.

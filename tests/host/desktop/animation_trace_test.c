@@ -17,6 +17,14 @@ static uint64_t clock_read(void)
     }
     return now+=100;
 }
+static void persisted(void)
+{
+    for (unsigned i=0;d.workload_trace && d.workload_trace->writing;i++) {
+        assert(i<5000);
+        desk_trace_idle(&d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+}
 int main(int argc, char **argv)
 {
     assert(argc==2);
@@ -54,7 +62,7 @@ int main(int argc, char **argv)
         now+=1000000; desk_trace_frame(&d,1,now);
         const char line[]="[desktop] animate kind=open frames=12 fps=60 frame_max_us=1000\n";
         desk_trace_bytes(&d,DT_RESULT,line,sizeof(line)-1);
-        desk_trace_idle(&d);
+        desk_trace_idle(&d); persisted();
     }
     assert(!d.workload_trace);
     /* Cap pressure must stop recording without an allocation or a panic,
@@ -66,7 +74,7 @@ int main(int argc, char **argv)
     assert(d.workload_trace->used<DESK_TRACE_CAP);
     /* Save this one separately from the rotation fixtures. */
     d.workload_trace->sequence=6; trace_u32(d.workload_trace->data+12,6);
-    desk_trace_idle(&d); assert(!d.workload_trace);
+    desk_trace_idle(&d); persisted(); assert(!d.workload_trace);
     assert(!desk_trace_arm(&d,1));
     assert(!desk_trace_arm(&d,0) && !d.workload_trace);
     assert(!desk_trace_arm(&d,1));
