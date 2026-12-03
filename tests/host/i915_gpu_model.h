@@ -139,6 +139,14 @@ struct model {
     unsigned ifp_at_tail_check;
     struct gen3_3d g3;             /* gen3 3D pipeline state (gen3_3d_command) */
     uint32_t ifpaddr, gdrst;       /* gen3: the host bridge's I915_IFPADDR, the GPU's GDRST */
+    bool reset_clobber, reset_stuck;
+    unsigned reset_with_display_on, gpu_event_count;
+    char gpu_events[8][24];
+    uint32_t overlay_registers[42];
+    unsigned overlay_on, overlay_updates, overlay_off, overlay_waits;
+    uint8_t bridge_clock_gate;
+    bool irq_attached;
+    unsigned irq_attaches, irq_detaches, irq_delivered;
     unsigned outside_lease;        /* round 5: register accesses outside the owner's lease */
     uint32_t outside_last;         /* the last one (bit 31: a write) */
     unsigned fenced_spans, swizzled_spans;   /* round 7: blit bytes through a fence; tiled accesses the bit-6 swizzle moved */
@@ -977,9 +985,24 @@ static int command(uint32_t at, bool in_batch)
             M.scanline_loads++; M.scanline_window = rd32(at + 4); M.scanline_pipe = (dw0 >> 20) & 1u;
             return 2;
         case 0x03:                                                     /* MI_WAIT_FOR_EVENT (round 9) */
+            if (!in_batch && dw0 == ((0x03u << 23) | (1u << 16))) { M.overlay_waits++; return 1; }
             if (!in_batch) return -1;
             M.scanline_waits++; M.wait_event = dw0 & 0x7fffffu;
             return 1;
+        case 0x11: {                                                   /* MI_OVERLAY_FLIP: kernel ring only */
+            if (in_batch) return -1;
+            uint32_t address = rd32(at + 4) & ~1u;
+            const uint8_t *regs = bus_ptr(address, sizeof(M.overlay_registers));
+            if (!regs) return -1;
+            memcpy(M.overlay_registers, regs, sizeof(M.overlay_registers));
+            switch ((dw0 >> 21) & 3u) {
+            case 0: M.overlay_updates++; break;
+            case 1: M.overlay_on++; break;
+            case 2: M.overlay_off++; break;
+            default: return -1;
+            }
+            return 2;
+        }
         case 0x21: hws_store(rd32(at + 4), rd32(at + 8)); return 3;    /* MI_STORE_DWORD_INDEX */
         case 0x31: {                                                   /* MI_BATCH_BUFFER_START */
             if (in_batch || !(dw0 & (2u << 6))) return -1;
@@ -1125,6 +1148,8 @@ static int pci_read(void *ctx, unsigned function, unsigned where, uint32_t *valu
     if (function == 0 && where == 0x00) v = 0x8086u | ((uint32_t)M.device << 16);
     if (function == 1 && where == 0x00) v = 0x8086u | ((uint32_t)M.bridge << 16);
     if (function == 1 && where == 0x60) v = M.ifpaddr;   /* gen3 I915_IFPADDR (0: the firmware left it disabled) */
+    if (function == 0 && where == 0xc0) v = M.reset_stuck ? 0 : (M.gdrst & 1u) << 1; /* GRDOM_RESET_STATUS */
+    if (function == 1 && where == 0xc8) v = M.bridge_clock_gate;
     *value = bytes == 4 ? v : bytes == 2 ? (v & 0xffff) : (v & 0xff);
     return 0;
 }
@@ -1148,6 +1173,9 @@ static linuxdrm_u64 ldrm_now(void *ctx) { return now_ns(ctx); }
 static void relax(void *ctx)
 {
     M.clock += 10000; cs_step(); dm_tick();
+    if (M.irq_attached && M.regs[0x20a0u / 4] && linuxdrm_active()) {
+        if (linuxdrm_irq(linuxdrm_active()) > 0) M.irq_delivered++;
+    }
     if (++M.relaxes > 20000000u) { fprintf(stderr, "model: runaway wait\n"); __builtin_trap(); }
 }
 static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; cs_step(); }
@@ -1288,12 +1316,34 @@ static void ifp_write(void *ctx, uint32_t offset, uint32_t value) { M.ifp_writes
 static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     if (function == 1 && where == 0x60 && bytes == 4) { M.ifpaddr = value; return 0; }
+    if (M.device == 0x3577 && function == 1 && where == 0xc8 && bytes == 1 &&
+        !((value ^ M.bridge_clock_gate) & ~4u)) { M.bridge_clock_gate = (uint8_t)value; return 0; }
     /* Round 11: intel_gmch_enable_gtt's I830_GMCH_ENABLED (gen2, the display lease). */
     if (function == 1 && where == 0x52 && bytes == 2 && !M.gen3 && DM.on && value == (M.gmch_ctrl | 4u)) {
         M.gmch_ctrl = value; M.gmch_writes++;
         return 0;
     }
-    if (function == 0 && where == 0xc0 && bytes == 1) { M.gdrst = value; M.resets += value & 1u; return 0; }
+    if (function == 0 && where == 0xc0 && bytes == 1) {
+        M.gdrst = value;
+        if (value & 1u) {
+            M.resets++;
+            if (M.reset_clobber && !M.reset_stuck) {
+                /* i915_pci.c GEN3_FEATURES: gpu_reset_clobbers_display.
+                 * Observe the upstream bracket before destroying the
+                 * display registers. Preserve framebuffer/GTT contents. */
+                for (unsigned pipe = 0; pipe < 2; pipe++) {
+                    if (M.regs[D_DSPCNTR(pipe) / 4] & (1u << 31)) M.reset_with_display_on++;
+                    M.regs[D_DPLL(pipe) / 4] = 0;
+                    M.regs[D_PIPECONF(pipe) / 4] = 0;
+                    M.regs[D_DSPCNTR(pipe) / 4] = 0;
+                    M.regs[D_DSPSTRIDE(pipe) / 4] = 0;
+                }
+                M.hang = false;
+                M.regs[R_HEAD / 4] = M.regs[R_TAIL / 4] = M.regs[R_CTL / 4] = 0;
+            }
+        }
+        return 0;
+    }
     M.error = "unexpected configuration write";
     return -EPERM;
 }
@@ -1342,10 +1392,17 @@ static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes)
     if (model_aliased(view)) { if (M.alias_live) M.alias_live--; else M.error = "alias view unmapped twice"; return; }
     free((void *)view);
 }
+static void gpu_event(void *ctx, const char *event)
+{
+    (void)ctx;
+    if (M.gpu_event_count < 8) snprintf(M.gpu_events[M.gpu_event_count], 24, "%s", event);
+    M.gpu_event_count++;
+}
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
     .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
+    .gpu_event = gpu_event,
 };
 /* Round 11: the same lease with the display's hooks (VGA ports, ROM). */
 static const struct i915_port_io IO_DISPLAY = {
@@ -1353,6 +1410,7 @@ static const struct i915_port_io IO_DISPLAY = {
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
     .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
     .port_read = dm_port_read, .port_write = dm_port_write, .rom = dm_rom,
+    .gpu_event = gpu_event,
 };
 /* Round 8: the platform's user memory (linuxdrm.h user_pin/user_unpin/
  * user_plain, mm/gup.c pin_user_pages_fast): a process's pages are the

@@ -92,6 +92,8 @@ struct i915_port {
      * display.c), the owner's ROM image (io.rom) the VBT search reads
      * through the MMIO accessors, and the backlight class devices. */
     bool display_early, display_noirq, display_irq, display_nogem, display_init, display_registered;
+    bool irq_routed;
+    bool render_wedged;
     irq_handler_t upstream_irq;
     void *upstream_irq_arg;
     const u8 *rom;

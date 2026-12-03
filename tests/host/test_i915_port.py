@@ -48,6 +48,10 @@ SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', '
              # Round 11: hotplug across the console and the DOS hand-over;
              # partial probe and the containment of a failed return.
              'display-hotplug', 'display-biosfb', 'display-fail', 'display-rollback-fail', 'lost')
+SCENARIOS += ('display-reset-gen2', 'display-reset-gen3')
+SCENARIOS += ('display-overlay-gen2', 'display-overlay-gen3')
+SCENARIOS += ('display-irq', 'display-irq-fallback')
+SCENARIOS += ('display-reset-failure',)
 
 
 def load(name, path):

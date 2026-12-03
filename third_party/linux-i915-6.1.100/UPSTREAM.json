@@ -3,7 +3,7 @@
   "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.100.tar.xz",
   "archive_sha256": "b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9",
   "archive_checksum_source": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc (entry linux-6.1.100.tar.xz matched; the PGP signature was not verified: no kernel.org key in the local keyring)",
-  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive; round 11 (2026-11-26) added the display units of build.py DISPLAY (drivers/gpu/drm/i915/display: 44 units, intel_pm.c, i915_irq.c, i915_suspend.c, gem/i915_gem_phys.c, gem/i915_gem_pm.c) and the headers they include (i915 display headers, include/drm/display/{drm_dp_dual_mode_helper,drm_dsc,drm_dsc_helper,drm_hdcp,drm_hdcp_helper,drm_hdmi_helper}.h, include/drm/drm_mipi_dsi.h, include/drm/i915_mei_hdcp_interface.h, include/linux/circ_buf.h, include/video/vga.h) from the same archive: 144 files; later in round 11 the fbdev console: display/intel_fbdev.c, drivers/gpu/drm/drm_fb_helper.c with the two private headers it includes (drivers/gpu/drm/drm_internal.h, drm_crtc_helper_internal.h) and include/linux/fb.h (the layer keeps a reduced fb.h; this module compiles against upstream's): 438 files in all",
+  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive; round 11 (2026-11-26) added the display units of build.py DISPLAY (drivers/gpu/drm/i915/display: 44 units, intel_pm.c, i915_irq.c, i915_suspend.c, gem/i915_gem_phys.c, gem/i915_gem_pm.c) and the headers they include (i915 display headers, include/drm/display/{drm_dp_dual_mode_helper,drm_dsc,drm_dsc_helper,drm_hdcp,drm_hdcp_helper,drm_hdmi_helper}.h, include/drm/drm_mipi_dsi.h, include/drm/i915_mei_hdcp_interface.h, include/linux/circ_buf.h, include/video/vga.h) from the same archive: 144 files; later in round 11 the fbdev console: display/intel_fbdev.c, drivers/gpu/drm/drm_fb_helper.c with the two private headers it includes (drivers/gpu/drm/drm_internal.h, drm_crtc_helper_internal.h) and include/linux/fb.h (the layer keeps a reduced fb.h; this module compiles against upstream's): 438 files in all; fx-intelops Round 2 adds complete display/intel_overlay.c from gregkh/linux tag v6.1.100 (Git blob c12bdca8da9ba60b0ccc55ce30e49ad1e7a43102)",
   "paths": "the files compiled by src/kernel/drivers/video/intel2d/i915/build.py and every header they include (clang -M closure of the units and the glue), the i915 Makefile (upstream unit lists for the port plan) and the license texts",
   "files": {
     "COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
@@ -123,6 +123,7 @@
     "drivers/gpu/drm/i915/display/intel_modeset_verify.c": "275d8ed5a7d4956b82109cbaa03719c1e485569e010ec6604d908f306b2a258f",
     "drivers/gpu/drm/i915/display/intel_modeset_verify.h": "f2ba967a1a6ea32256a2191041228400af1910b9e39458def2beb6260b99c561",
     "drivers/gpu/drm/i915/display/intel_opregion.h": "ab247ac907c4901a1afb3a7d3bad2dbbdac042e700adaec4b5519556135397f2",
+    "drivers/gpu/drm/i915/display/intel_overlay.c": "86d8e6405b71f30517736b0537c135df33337d2dc23e054346f147f4f358c141",
     "drivers/gpu/drm/i915/display/intel_overlay.h": "9ec932084548e176be32fb8d4414956755071bcd6f237862a8f37fd0f731e9dd",
     "drivers/gpu/drm/i915/display/intel_panel.c": "892ebb2e10593ac323051650c423a498cd06559d470f97c521d9b58042cdb54b",
     "drivers/gpu/drm/i915/display/intel_panel.h": "387de0b5178a82fb9baaa578985bf0eef05fa8f9b3999a84030bc057528eb2e0",
@@ -558,7 +559,8 @@
     "drivers/gpu/drm/i915/gem/i915_gem_pm.c",
     "drivers/gpu/drm/i915/display/intel_fbdev.c",
     "drivers/char/agp/intel-gtt.c",
-    "drivers/gpu/drm/drm_fb_helper.c"
+    "drivers/gpu/drm/drm_fb_helper.c",
+    "drivers/gpu/drm/i915/display/intel_overlay.c"
   ],
   "not_ported_yet": "see docs/design/f7-family-intel-gen2-gen3.md: section 22 (round 11) for the display (port plan P4: P4a and upstream's fbdev console with Display Properties mode changes done on the host model; the production wiring of the display lease, the overlay and the hardware evidence open), src/kernel/drivers/video/intel2d/i915/excluded.c and excluded_display.c for the functions of units not compiled",
   "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the units unmodified (two of them from patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, region.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*",
@@ -570,5 +572,15 @@
     "drivers/gpu/drm/i915/display/intel_display.c": [
       "0002-i830-enable-pipe-before-crtc-init.patch"
     ]
+  },
+  "intelops_round2": {
+    "upstream_added": {
+      "drivers/gpu/drm/i915/display/intel_overlay.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/display/intel_overlay.c",
+        "git_blob": "c12bdca8da9ba60b0ccc55ce30e49ad1e7a43102"
+      }
+    },
+    "compilation_patch": "src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch",
+    "platform_glue": "Native upstream error uevents and owner error entry; boot-long render wedge after failed recovery; retained aperture BO scalar access; i830 bridge clock-gate workaround; PCI INTx and route-proven IER. Original reset/display bracket compiled unchanged."
   }
 }

@@ -321,12 +321,6 @@ bool intel_hdmi_limited_color_range(const struct intel_crtc_state *crtc_state, c
 }
 /* ---- display/intel_lpe_audio.h ---- */
 void intel_lpe_audio_irq_handler(struct drm_i915_private *dev_priv) { excluded("intel_lpe_audio_irq_handler"); }
-/* ---- display/intel_overlay.h ---- */
-/* ABSENT: no overlay object. */
-void intel_overlay_cleanup(struct drm_i915_private *dev_priv) { }
-/* ABSENT: deferred to P4e: display.overlay stays NULL, as upstream without HAS_OVERLAY. */
-void intel_overlay_setup(struct drm_i915_private *dev_priv) { }
-int intel_overlay_switch_off(struct intel_overlay *overlay) { excluded("intel_overlay_switch_off"); return -ENODEV; }
 /* ---- display/intel_pch_display.h ---- */
 void ilk_pch_disable(struct intel_atomic_state *state, struct intel_crtc *crtc) { excluded("ilk_pch_disable"); }
 void ilk_pch_enable(struct intel_atomic_state *state, struct intel_crtc *crtc) { excluded("ilk_pch_enable"); }

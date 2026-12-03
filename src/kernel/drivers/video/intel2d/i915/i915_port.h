@@ -118,6 +118,10 @@ struct i915_port_io {
     const void *(*rom)(void *ctx, uint32_t *bytes);
     int (*console_enter)(void *ctx);
     void (*console_leave)(void *ctx, int error);
+    /* Upstream I915_ERROR/I915_RESET uevents, in the owner's serialized
+     * operation. Informational only: never revoke leases or release backing
+     * from this callback. `event` is the original NAME=value string. */
+    void (*gpu_event)(void *ctx, const char *event);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -189,6 +193,9 @@ struct i915_port_config {
      * intel_device_info_runtime_init clears DRIVER_MODESET), on the window
      * lease of rounds 1-10. */
     uint32_t display;
+    /* PCI INTx line of this leased function; 0 means no line. The shared
+     * IRQ service still has to attach a proven route before IER is enabled. */
+    uint32_t irq;
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
@@ -259,6 +266,12 @@ struct i915_port_stats {
     uint32_t gmch_enables, handover_refused, backlight_sets;
     /* round 11 (appended): connectors probed through i915_port_output */
     uint32_t output_probes;
+    /* Upstream reset notifications; a wedge is distinct from a lost lease.
+     * In particular a gen2 wedge must leave the KMS console available. */
+    uint32_t gpu_errors, gpu_resets, gpu_recovered;
+    bool wedged;
+    uint32_t irq_mode;
+    bool render_wedged;
 };
 struct i915_port;
 
@@ -271,6 +284,11 @@ struct i915_port;
 int i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
 /* The bound layer device: linuxdrm_open/linuxdrm_ciuki_register take it. */
 struct linuxdrm_device *i915_port_device(const struct i915_port *);
+/* Report an engine hang under the existing owner/DRM operation boundary.
+ * Calls Linux's whole error/reset path (including the display bracket).
+ * 0: recovered; -EIO: upstream wedged submissions; -EBUSY: firmware owns
+ * the display. A wedge never supplies hardware-idle/teardown authority. */
+int i915_port_gpu_error(struct i915_port *);
 /* The X server's half of DRI2SwapBuffers for the kernel's present hook
  * (intel2d/i915_platform.c): DRM_IOCTL_I915_GEM_PREAD of `bytes` of the
  * file's object `handle` at `offset`, written through `user` at address

@@ -2993,14 +2993,222 @@ static void scenario_display_rollback_fail(void)
     puts("PASS i915 failed KMS commit and rollback: explicit invalid view/rollback errno, old and candidate retained, retirement refused, containment");
 }
 
+static void display_reset_chip(const struct display_chip *chip, bool fail_reset)
+{
+    bool gen3 = chip->gen3;
+    struct i915_port_config cfg = display_config(chip, true, 2048);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct i915_port_console before, after;
+    CHECK(!i915_port_console(p, &before));
+    unsigned showing = crtcs_showing();
+    CHECK(showing);
+    uint32_t pipeconf[2], dpll[2], stride[2];
+    for (unsigned pipe = 0; pipe < 2; pipe++) {
+        pipeconf[pipe] = M.regs[D_PIPECONF(pipe) / 4];
+        dpll[pipe] = M.regs[D_DPLL(pipe) / 4];
+        stride[pipe] = M.regs[D_DSPSTRIDE(pipe) / 4];
+    }
+    struct linuxdrm_file *f;
+    CHECK(!file_open(p, 77, &f));
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+    M.hang = true;
+    CHECK(!exec_blit(f, target, batch, 0x12345678, gen3));
+    CHECK(bo_wait(f, target, 5000000) == -ETIME);
+    M.reset_clobber = true;
+    M.reset_stuck = fail_reset;
+    int error = i915_port_gpu_error(p);
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    bool recovered = gen3 && !fail_reset;
+    if (error != (recovered ? 0 : -EIO)) fprintf(stderr, "reset: %d %s %s\n", error, M.error ? M.error : "", M.lastlog);
+    CHECK(error == (recovered ? 0 : -EIO));
+    CHECK(!st.quarantined && !st.fault && !st.layer_bugs && !st.layer_hangs);
+    CHECK(st.gpu_errors == 1 && st.gpu_resets == 1 && st.gpu_recovered == (recovered ? 1u : 0u));
+    CHECK(st.wedged == !recovered && !!M.resets == gen3);
+    CHECK(M.gpu_event_count == (recovered ? 3u : 2u));
+    CHECK(!strcmp(M.gpu_events[0], "ERROR=1") && !strcmp(M.gpu_events[1], "RESET=1"));
+    if (recovered) CHECK(!strcmp(M.gpu_events[2], "ERROR=0"));
+    CHECK(!M.reset_with_display_on && crtcs_showing() == showing);
+    for (unsigned pipe = 0; pipe < 2; pipe++) {
+        CHECK(M.regs[D_PIPECONF(pipe) / 4] == pipeconf[pipe]);
+        CHECK(M.regs[D_DPLL(pipe) / 4] == dpll[pipe]);
+        CHECK(M.regs[D_DSPSTRIDE(pipe) / 4] == stride[pipe]);
+    }
+    CHECK(!i915_port_console(p, &after));
+    CHECK(after.pixels == before.pixels && after.width == before.width && after.height == before.height &&
+          after.pitch == before.pitch && after.bpp == before.bpp && !after.suspended);
+    ((uint32_t *)after.pixels)[0] = 0xdeadbeef;
+    CHECK(*(uint32_t *)M.scan == 0xdeadbeef);
+    if (recovered) {
+        CHECK(!exec_blit(f, target, batch, 0xabcdef01, true));
+        CHECK(!bo_wait(f, target, 100000000));
+    } else {
+        unsigned tails = M.tail_writes;
+        CHECK(exec_blit(f, target, batch, 0xabcdef01, gen3) == -EIO);
+        CHECK(i915_port_gpu_error(p) == -EIO && M.tail_writes == tails);
+        /* Software completion of an errored fence is not a hardware idle
+         * proof. Keep the port until the modeled writer really retires. */
+        CHECK(i915_port_destroy(p) == -EBUSY);
+        M.hang = false;
+        M.reset_stuck = false;
+    }
+    bo_close(f, batch); bo_close(f, target);
+    CHECK(!linuxdrm_close(f));
+    CHECK(!i915_port_poll(p));
+    if (!gen3) {
+        /* Firmware/DOS is not a D3-cold power cycle: even if upstream's
+         * resume sanitizes its wedge bit, new client submissions fail. */
+        CHECK(!i915_port_display_suspend(p));
+        CHECK(!i915_port_display_resume(p));
+        CHECK(!file_open(p, 78, &f));
+        target = bo_create(f, 4096); batch = bo_create(f, 4096);
+        CHECK(exec_blit(f, target, batch, 0xabcdef01, false) == -EIO);
+        i915_port_stats(p, &st);
+        CHECK(st.render_wedged);
+        bo_close(f, target); bo_close(f, batch); CHECK(!linuxdrm_close(f));
+    }
+    CHECK(!i915_port_destroy(p));
+    /* Existing pinned intel_dvo_init no-transmitter leak, also accounted
+     * for by display_run: the connector's unregistered atomic state. */
+    unsigned known_dvo_leak = gen3 ? 0u : 1u;
+    if (M.error || M.allocs != M.frees + known_dvo_leak || M.runs_live) {
+        fprintf(stderr, "reset cleanup: %s allocs=%u frees=%u runs=%u\n", M.error ? M.error : "-", M.allocs, M.frees, M.runs_live);
+        model_dump_live();
+    }
+    CHECK(!M.error && M.allocs == M.frees + known_dvo_leak && !M.runs_live);
+    printf("PASS i915 display %s: upstream error/reset bracket, same console/mode, native events, %s\n",
+           chip->what, recovered ? "reset then rendering again" : "submissions wedged, CPU console retained");
+}
+static void scenario_display_reset(bool gen3)
+{
+    const struct display_chip *chips = gen3 ? display_gen3 : display_gen2;
+    unsigned n = gen3 ? sizeof(display_gen3) / sizeof(*display_gen3) : sizeof(display_gen2) / sizeof(*display_gen2);
+    for (unsigned i = 0; i < n; i++) display_reset_chip(&chips[i], false);
+}
+
+static void scenario_display_overlay(bool gen3)
+{
+    const struct display_chip *chip = gen3 ? &display_gen3[0] : &display_gen2[0];
+    struct i915_port_config cfg = display_config(chip, true, 2048);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct linuxdrm_file *f, *render;
+    CHECK(!linuxdrm_open(i915_port_device(p), 80, 0, &f));
+    CHECK(!linuxdrm_open(i915_port_device(p), 81, 1, &render));
+    struct drm_intel_overlay_attrs attrs = {0};
+    CHECK(ioc(render, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs) == -EACCES);
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs));
+    CHECK(attrs.brightness == -19 && attrs.contrast == 75 && attrs.saturation == 146 && attrs.color_key == 0x0101fe);
+    attrs.flags = I915_OVERLAY_UPDATE_ATTRS;
+    attrs.brightness = -128; attrs.contrast = 255; attrs.saturation = 1023; attrs.color_key = 0x123456;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs));
+    attrs.brightness = 128;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs) == -EINVAL);
+    attrs = (struct drm_intel_overlay_attrs){0};
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs) && attrs.brightness == -128);
+    uint32_t crtcs[4] = {0};
+    struct drm_mode_card_res res = {.crtc_id_ptr = (uint64_t)(uintptr_t)crtcs, .count_crtcs = 4};
+    CHECK(!ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    uint32_t handle = bo_create(f, 32768);
+    struct drm_intel_overlay_put_image image = {
+        .flags = I915_OVERLAY_ENABLE | I915_OVERLAY_YUV_PACKED | I915_OVERLAY_YUV422,
+        .bo_handle = handle, .stride_Y = 256, .src_width = 64, .src_height = 64,
+        .src_scan_width = 64, .src_scan_height = 64,
+        .crtc_id = crtcs[0], .dst_x = 20, .dst_y = 30, .dst_width = 128, .dst_height = 128,
+    };
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(!i915_port_poll(p) && !M.error);
+    CHECK(M.overlay_on == 1 && M.overlay_updates == 1 && M.overlay_waits == 1);
+    CHECK(M.overlay_registers[11] == (30u << 16 | 20u)); /* DWINPOS, original register BO */
+    CHECK(M.overlay_registers[12] == (128u << 16 | 128u));
+    CHECK(M.overlay_registers[6] == 256 && (M.overlay_registers[26] & 1u));
+    if (!gen3) CHECK(M.bridge_clock_gate == 4);
+    /* A second frame uses the existing overlay; malformed geometry is
+     * rejected by upstream before a new command can be emitted. */
+    image.dst_x = 40;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(!i915_port_poll(p));
+    unsigned updates = M.overlay_updates;
+    image.src_width = 1;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    CHECK(M.overlay_updates == updates);
+    image.src_width = 64;
+    image.offset_Y = 0xffffc000u; /* the 32-bit offset + 64 * 256 wraps to 0 */
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    CHECK(M.overlay_updates == updates);
+    image.flags = I915_OVERLAY_ENABLE | I915_OVERLAY_YUV_PLANAR | I915_OVERLAY_YUV420;
+    image.offset_Y = 0; image.stride_UV = 256;
+    image.offset_U = 0xffffe000u; image.offset_V = 16384;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    image.offset_U = 16384; image.offset_V = 0xffffe000u;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    CHECK(M.overlay_updates == updates);
+    image.flags = 0;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(M.overlay_off == 1 && !(M.overlay_registers[26] & 1u));
+    if (!gen3) CHECK(!M.bridge_clock_gate);
+    bo_close(f, handle);
+    CHECK(!linuxdrm_close(render) && !linuxdrm_close(f));
+    CHECK(!i915_port_destroy(p));
+    CHECK(!M.error && !M.runs_live && M.allocs == M.frees + (gen3 ? 0u : 1u));
+    printf("PASS i915 %s: complete upstream overlay setup, primary/master permission, attributes, flips, scale/position register BO, refusal and off/cleanup\n", chip->what);
+}
+
+static int model_irq_attach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    CHECK(irq == 11 && !M.irq_attached);
+    M.irq_attached = true; M.irq_attaches++;
+    return 0;
+}
+static int model_irq_detach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    CHECK(irq == 11 && M.irq_attached && !M.regs[0x20a0u / 4]);
+    M.irq_attached = false; M.irq_detaches++;
+    return 0;
+}
+static void scenario_display_irq(bool routed)
+{
+    struct i915_port_config cfg = display_config(&display_gen3[0], true, 2048);
+    cfg.irq = 11;
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    CHECK(st.irq_mode == (routed ? LINUXDRM_IRQ_INTERRUPT : LINUXDRM_IRQ_POLLED));
+    CHECK(!!M.regs[0x20a0u / 4] == routed);
+    struct linuxdrm_file *f;
+    CHECK(!file_open(p, 91, &f));
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+    CHECK(!exec_blit(f, target, batch, 0x11223344, true));
+    CHECK(!bo_wait(f, target, 100000000));
+    CHECK(!M.error && (routed ? M.irq_delivered > 0 : !M.irq_delivered));
+    bo_close(f, target); bo_close(f, batch); CHECK(!linuxdrm_close(f));
+    CHECK(!i915_port_display_suspend(p));
+    CHECK(!M.regs[0x20a0u / 4]);
+    CHECK(!i915_port_display_resume(p));
+    CHECK(!!M.regs[0x20a0u / 4] == routed);
+    CHECK(!i915_port_destroy(p));
+    CHECK(!M.irq_attached && M.irq_attaches == M.irq_detaches && M.irq_attaches == (routed ? 1u : 0u));
+    CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+    printf("PASS i915 display IRQ: PCI line 11, %s, submissions, suspend/resume and detach\n",
+           routed ? "proven attachment enables upstream IER and dispatches interrupts" : "missing route keeps IER clear and polls upstream");
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     uint8_t *w = M.window, *scan = M.scan;
-    model_platform_init();
     const char *only = argc > 1 ? argv[1] : NULL;
+    struct linuxdrm_platform platform = PLATFORM;
+    if (only && !strcmp(only, "display-irq")) {
+        platform.irq_attach = model_irq_attach; platform.irq_detach = model_irq_detach;
+        CHECK(!linuxdrm_init(&platform));
+    } else model_platform_init();
 #define RUN(name, call) do { if (!only || !strcmp(only, name)) { call; } } while (0)
     RUN("submit-830", scenario_submit(0x3577, 0x3575, true, "I830"));
     RUN("submit-845", scenario_submit(0x2562, 0x2560, true, "I845G"));
@@ -3026,6 +3234,13 @@ int main(int argc, char **argv)
     RUN("display-gen3", scenario_display_gen3());
     RUN("display-hotplug", scenario_display_hotplug());
     RUN("display-biosfb", scenario_display_biosfb());
+    RUN("display-reset-gen2", scenario_display_reset(false));
+    RUN("display-reset-gen3", scenario_display_reset(true));
+    RUN("display-reset-failure", display_reset_chip(&display_gen3[0], true));
+    RUN("display-overlay-gen2", scenario_display_overlay(false));
+    RUN("display-overlay-gen3", scenario_display_overlay(true));
+    RUN("display-irq", scenario_display_irq(true));
+    RUN("display-irq-fallback", scenario_display_irq(false));
     if (only && !strcmp(only, "display-fail")) scenario_display_fail();   /* leaves the device quarantined */
     if (only && !strcmp(only, "display-rollback-fail")) scenario_display_rollback_fail();
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */

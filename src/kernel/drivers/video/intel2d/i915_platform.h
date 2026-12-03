@@ -25,6 +25,7 @@ struct intel2d_i915_view {
      * pipe plane A scans out on (DSPACNTR bit 24); the plane itself is
      * scanout_valid's: enabled, linear, base 0 (DSPAADDR), pitch fb.pitch. */
     uint32_t stolen_bus, stolen_bytes, plane_pipe;
+    uint32_t irq;
 };
 /* -ENODEV unless an engine of this owner is active (or handed): gen2 and
  * (round 5) gen3. */

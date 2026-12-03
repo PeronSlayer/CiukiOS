@@ -332,6 +332,8 @@ static inline int pci_read_config_byte(const struct pci_dev *d, int w, u8 *v)
 static inline int pci_write_config_dword(const struct pci_dev *d, int w, u32 v) { return ciuki_i915_pci_write(d, w, v, 4); }
 static inline int pci_write_config_word(const struct pci_dev *d, int w, u16 v) { return ciuki_i915_pci_write(d, w, v, 2); }
 static inline int pci_write_config_byte(const struct pci_dev *d, int w, u8 v) { return ciuki_i915_pci_write(d, w, v, 1); }
+int pci_bus_read_config_byte(struct pci_bus *, unsigned int, int, u8 *);
+int pci_bus_write_config_byte(struct pci_bus *, unsigned int, int, u8);
 /* pci_get_device/pci_get_domain_bus_and_slot: the lease names exactly two
  * functions (glue.c answers the host bridge and the GPU, else NULL). */
 struct pci_dev *ciuki_i915_pci_get(unsigned int vendor, unsigned int device, unsigned int bus, unsigned int devfn);
@@ -815,9 +817,10 @@ int ciuki_i915_vscnprintf(char *, size_t, const char *, va_list);
 #define cleanup_srcu_struct(s) ((void)(s))
 #define synchronize_srcu_expedited(s) synchronize_srcu(s)
 
-/* ---- kobject uevents: no hotplug events leave the port. ----------------- */
+/* ---- kobject uevents: native transport for upstream GPU error events. --- */
 enum kobject_action { KOBJ_ADD, KOBJ_REMOVE, KOBJ_CHANGE, KOBJ_MOVE, KOBJ_ONLINE, KOBJ_OFFLINE, KOBJ_BIND, KOBJ_UNBIND };
-#define kobject_uevent_env(k, a, e) ((void)(k), 0)
+int ciuki_i915_uevent(struct kobject *, enum kobject_action, char **);
+#define kobject_uevent_env(k, a, e) ciuki_i915_uevent((k), (a), (e))
 #define kobject_uevent(k, a) ((void)(k), 0)
 
 /* ---- user memory: the layer's copies (doc 4.2); the inatomic and

@@ -10,6 +10,16 @@ vmwgfx recipe does; the vendored bytes stay unchanged.
 
 ## Patches
 
+- `src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch`
+  (`display/intel_overlay.c`, `check_overlay_src`, fx-intelops Round 2):
+  promote the Y/U/V source offsets to u64 before adding the bounded plane
+  size. A source at 0xffffc000 plus 64 rows of 256 bytes wraps to zero in
+  the original u32 addition, passing the object's extent check. The original
+  format, size, stride, scale, filter and command paths are unchanged. The
+  native primary/master ioctl is now wired to this whole upstream unit;
+  malformed extents must not escape its BO. Host overlay tests cover packed
+  Y and both planar chroma offsets, rejecting them before another flip.
+
 - `src/kernel/drivers/video/intel2d/i915/patches/0001-intel-gtt-scratch-page-teardown-once.patch`
   (`drivers/char/agp/intel-gtt.c`, `intel_gtt_teardown_scratch_page`):
   returns when no scratch page is held and clears `intel_private.scratch_page`

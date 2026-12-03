@@ -323,7 +323,6 @@ bool i915_memcpy_from_wc(void *dst, const void *src, unsigned long len) { return
 void i915_unaligned_memcpy_from_wc(void *dst, const void *src, unsigned long len) { memcpy(dst, src, len); }
 /* display (P4, the mode provider): the port owns no plane, frontbuffer or
  * power domain yet; the GEM paths that consult them see "none". */
-ABSENT_VOID(intel_overlay_reset, struct drm_i915_private *dev_priv)
 /* intel_pm.c intel_init_clock_gating: on gen2/gen3 only display FIFO and
  * memory-arbitration bits (i830/i85x/gen3_init_clock_gating), which belong
  * to the display owner until the port provides modes (P4). */

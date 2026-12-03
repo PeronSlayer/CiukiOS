@@ -189,6 +189,9 @@ int ciuki_i915_request_irq(unsigned int irq, irq_handler_t handler, unsigned lon
     }
     int err = ldrm_request_threaded_irq(irq, ciuki_i915_irq_handler, NULL, flags, name, dev);
     if (err) p->upstream_irq = NULL;
+    struct linuxdrm_stats stats;
+    linuxdrm_get_stats(p->ldev, &stats);
+    p->irq_routed = !err && stats.irq_mode == LINUXDRM_IRQ_INTERRUPT;
     return err;
 }
 

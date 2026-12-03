@@ -61,6 +61,7 @@
 #include <ciuki/display.h>
 #include <ciuki/display_kms.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/hangdiag.h>
 #include "../attempt_session.h"
 #include <ciuki/task.h>
 #include "intel2d.h"

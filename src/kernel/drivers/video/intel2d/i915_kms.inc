@@ -21,6 +21,15 @@
 #pragma weak biosvm_video_prepare
 #pragma weak biosvm_video_switch
 #pragma weak display_attempt_session
+#pragma weak hangdiag_event
+
+static void kms_gpu_event(void *ctx, const char *event)
+{
+    (void)ctx;
+    klog("[3d] i915 gpu_event=%s", event);
+    if (!strcmp(event, "ERROR=1") && hangdiag_event)
+        hangdiag_event(HD_EVENT_GPU, "i915", "engine_hang");
+}
 
 #define KMS_MODE_COUNT 128u
 #define KMS_MODE_FIRST 0x8000u
@@ -324,12 +333,14 @@ static int kms_bind_step(void *arg)
     e=intel2d_i915_display_lease(true);
     if (e) return e;
     cfg.display=true;
+    cfg.irq=platform.view.irq;
     cfg.gtt_first=0; cfg.gtt_count=cfg.aperture_bytes/PAGE_SIZE;
     platform.handed.window_first=0; platform.handed.window_pages=cfg.gtt_count;
     struct i915_port_io io=platform.view.gen3 ? io_gen3 : io_gen2;
     io.pci_write=pci_write;
     io.port_read=kms_port_read; io.port_write=kms_port_write; io.rom=kms_rom;
     io.console_enter=kms_console_enter; io.console_leave=kms_console_leave;
+    io.gpu_event=kms_gpu_event;
     e=kms_result(i915_port_create(&io,&cfg,&platform.port));
     if (e) return e;
     struct i915_port_console c;

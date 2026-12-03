@@ -610,3 +610,38 @@ but it is not the native XDDX transport. A direct ioctl binding alone
 therefore cannot provide the complete original CPU-map path. Supply the
 upstream file/shmem mapping and real memory/VM service with reference and
 revocation tests; never return a fabricated successful mapping.
+
+## fx-intelops Round 2: upstream reset and native error notification
+
+The lead's Round 2 decision selects Linux's per-generation behavior. The
+retained Linux 6.1.100 `gt/intel_reset.c:681–701` selects `i915_do_reset`
+for gen3 and no reset for gen2. Its `intel_gt_reset_global:1287–1313`
+already brackets the reset with `intel_display_prepare_reset` and
+`intel_display_finish_reset`. Both original display functions are compiled
+by the existing module recipe (`display/intel_display.c:873–996`): they
+duplicate and disable the current atomic state, then initialize the display
+and commit that same state. The earlier report's decision question is
+resolved; no new register reset or replacement mode selection is needed.
+For gen2 the bracket does not disable CRTCs (`gpu_reset_clobbers_display`
+also requires a reset function), and `intel_gt_reset:1142–1148,1204–1206`
+wedges submissions through the upstream `__intel_gt_set_wedged`.
+
+Primary online references checked before the glue change:
+[Linux 6.1 i915](https://docs.kernel.org/6.1/gpu/i915.html),
+[DRM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html), and the
+[pinned reset source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i915/gt/intel_reset.c?h=v6.1.100).
+The source browser refused retrieval; exact function/line inspection uses
+the retained hash-verified 6.1.100 files, with no newer-source substitution.
+
+The port must transport upstream's I915_ERROR/I915_RESET uevents instead
+of discarding them, record counters independently of permanent lease
+quarantine, and notify the native owner through an optional callback.
+The owner records GPU faults with the shared hang diagnostic service.
+An explicit owner error entry calls the original `intel_gt_handle_error`
+inside the existing DRM operation boundary; automatic heartbeat recovery
+uses the same path. Neither an error event nor a software wedge is an idle
+proof or authority to free backing. Host models must verify the original
+reset bracket, current-mode restoration, subsequent submissions, gen2's
+no-reset/wedged state, display services after wedging, and failure retention.
+This does not close P4e, the missing full UXA/native BO transport, or i810
+ownership admission; those remain the directive's dependencies.

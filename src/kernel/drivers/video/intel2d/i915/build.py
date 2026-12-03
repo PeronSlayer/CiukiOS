@@ -95,7 +95,7 @@ DISPLAY = (
     "display/intel_dvo.c",
     "display/dvo_ch7017.c", "display/dvo_ch7xxx.c", "display/dvo_ivch.c", "display/dvo_ns2501.c",
     "display/dvo_sil164.c", "display/dvo_tfp410.c", "display/intel_sdvo.c", "display/intel_tv.c",
-    "display/intel_panel.c", "display/intel_backlight.c", "display/intel_fbc.c",
+    "display/intel_panel.c", "display/intel_backlight.c", "display/intel_fbc.c", "display/intel_overlay.c",
     "intel_pm.c", "i915_irq.c", "i915_suspend.c", "gem/i915_gem_phys.c", "gem/i915_gem_pm.c")
 UPSTREAM_I915 += DISPLAY
 # Round 11 (port plan P4b): upstream's fbdev emulation for this module
@@ -133,7 +133,8 @@ def layer():
 # "Patches"; round 4): unified diffs against the vendored tree, applied
 # exactly (--fuzz=0) to a copy in build/external, as fx-svga's vmwgfx recipe
 # does; the vendored files stay byte-identical to the release archive.
-PATCHES = {"drivers/gpu/drm/i915/display/intel_fbdev.c": ("0003-fbdev-transaction-seam.patch",),
+PATCHES = {"drivers/gpu/drm/i915/display/intel_overlay.c": ("0004-overlay-source-offset-overflow.patch",),
+           "drivers/gpu/drm/i915/display/intel_fbdev.c": ("0003-fbdev-transaction-seam.patch",),
            "drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",),
            # Round 11: i830_enable_pipe runs from intel_power_domains_init_hw
            # before any CRTC exists on an 830M whose firmware left a pipe off

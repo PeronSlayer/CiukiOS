@@ -120,6 +120,15 @@ int ciuki_i915_pci_write(const struct pci_dev *d, int where, u32 v, unsigned byt
     if (!p || p->abandoned) return -ENODEV;
     bool gen3 = p->i915 && GRAPHICS_VER(p->i915) == 3;
     bool admitted = false;
+    /* intel_overlay.c i830_overlay_clock_gating: the host bridge's one
+     * L2-cache clock-gate workaround bit, under the whole display lease. */
+    if (p->cfg.pci_device == 0x3577 && ciuki_i915_has_display(p) && !p->fault &&
+        d == &p->bridge && where == I830_CLOCK_GATE && bytes == 1 && p->io.pci_write) {
+        u32 now;
+        if (!p->io.pci_read(p->io.ctx, 1, I830_CLOCK_GATE, &now, 1) &&
+            v <= 0xffu && !((v ^ now) & ~I830_L2_CACHE_CLOCK_GATE_DISABLE))
+            return p->io.pci_write(p->io.ctx, 1, I830_CLOCK_GATE, v, 1);
+    }
     /* Round 11 (contract 22.2 P4.7a, 22.11), gen2 with the display lent:
      * intel-gtt.c intel_gmch_enable_gtt (744-786; i915_ggtt_enable_hw at
      * the probe and at the return from the firmware) sets
@@ -154,6 +163,22 @@ int ciuki_i915_pci_write(const struct pci_dev *d, int where, u32 v, unsigned byt
         return -EPERM;
     }
     return p->io.pci_write(p->io.ctx, d == &p->bridge ? 1u : 0u, (unsigned)where, v, bytes);
+}
+
+int pci_bus_read_config_byte(struct pci_bus *bus, unsigned int devfn, int where, u8 *value)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!p || bus != &p->bus0 || devfn != p->bridge.devfn || !value) return -ENODEV;
+    u32 v;
+    int e = ciuki_i915_pci_read(&p->bridge, where, &v, 1);
+    if (!e) *value = (u8)v;
+    return e;
+}
+int pci_bus_write_config_byte(struct pci_bus *bus, unsigned int devfn, int where, u8 value)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!p || bus != &p->bus0 || devfn != p->bridge.devfn) return -ENODEV;
+    return ciuki_i915_pci_write(&p->bridge, where, value, 1);
 }
 
 /* ---- MMIO through the lease ------------------------------------------------
@@ -210,12 +235,18 @@ static struct ciuki_i915_map *find_map(const volatile void __iomem *a, u32 *offs
     }
     return NULL;
 }
+static bool aperture_memory(const volatile void *, unsigned);
 u32 ciuki_i915_mmio_read(const volatile void __iomem *a, unsigned bytes)
 {
     struct i915_port *p = ciuki_i915_current;
     u32 off;
     struct ciuki_i915_map *m = find_map(a, &off);
     if (!m) {
+        if (aperture_memory(a, bytes)) {
+            if (bytes == 1) return *(const volatile u8 *)a;
+            if (bytes == 2) return *(const volatile u16 *)a;
+            return *(const volatile u32 *)a;
+        }
         /* Round 11: the video BIOS image (pci_map_rom, display.c). */
         u32 rom;
         if (ciuki_i915_rom_read(a, bytes, &rom)) return rom;
@@ -253,6 +284,12 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
     u32 off;
     struct ciuki_i915_map *m = find_map(a, &off);
     if (!m) {
+        if (aperture_memory(a, bytes)) {
+            if (bytes == 1) *(volatile u8 *)a = (u8)v;
+            else if (bytes == 2) *(volatile u16 *)a = (u16)v;
+            else *(volatile u32 *)a = v;
+            return;
+        }
         ciuki_i915_log("[i915] write to an unmapped address %p\n", (void *)a);
         ciuki_i915_fault("mmio_unmapped");
         return;
@@ -272,7 +309,8 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
      * accesses there would bypass the window check; only the GTT map may
      * reach it. GEN2_IER (0x20a0) is never written: polled mode, no
      * interrupt is delivered to the CPU (probe.c). */
-    if (m->kind == CIUKI_MAP_REGS && ((!p->cfg.gtt_bus && off >= 0x10000u && off < 0x20000u) || off == 0x20a0u)) {
+    if (m->kind == CIUKI_MAP_REGS && ((!p->cfg.gtt_bus && off >= 0x10000u && off < 0x20000u) ||
+        (off == 0x20a0u && v && !p->irq_routed))) {
         p->stats.refused_writes++;
         ciuki_i915_log("[i915] register write %x refused\n", off);
         if (off != 0x20a0u) ciuki_i915_fault("register_write_refused");
@@ -343,6 +381,24 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
 static u8 aperture_sink[PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
 #define OWNER_VIEWS 16u
 static struct owner_view { char *view; u32 bytes; } owner_views[OWNER_VIEWS];
+/* readl/writel also access the overlay register BO, not only register-BAR
+ * tokens. Accept only retained aperture views or the module's live page
+ * runs, with the entire scalar access inside its backing. */
+static bool aperture_memory(const volatile void *address, unsigned bytes)
+{
+    struct i915_port *p = ciuki_i915_current;
+    uintptr_t a = (uintptr_t)address;
+    if (!p || p->abandoned || p->fault || !p->io.valid(p->io.ctx) ||
+        (bytes != 1 && bytes != 2 && bytes != 4) || (a & (bytes - 1u))) return false;
+    for (unsigned i = 0; i < OWNER_VIEWS; i++) {
+        uintptr_t first = (uintptr_t)owner_views[i].view;
+        if (first && a >= first && a - first <= owner_views[i].bytes &&
+            bytes <= owner_views[i].bytes - (a - first)) return true;
+    }
+    struct page *page = virt_to_page((const void *)a);
+    return page && ciuki_i915_pfn_lookup(page_to_pfn(page)) == page &&
+        bytes <= PAGE_SIZE - offset_in_page(a);
+}
 struct io_mapping *ciuki_i915_io_mapping_init_wc(struct io_mapping *m, resource_size_t base, unsigned long size)
 {
     m->base = base;
