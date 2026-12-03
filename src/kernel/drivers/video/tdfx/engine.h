@@ -38,12 +38,14 @@ struct tdfx_engine {
      * request runs until reclaim. */
     int (*fifo_release)(struct tdfx_engine *);
     int (*fifo_reclaim)(struct tdfx_engine *);
-    /* fx-tdfxall: VSA-100 dies on the board (1, 2 or 4), each proven out of
-     * SLI/AA by the 2D owner's read-only topology check (driver.c). Only the
-     * master die (function 0) is driven, as xf86-video-tdfx 1.5.0
-     * (TDFXFindChips numChips=1) and Glide3x h5 DRI (linhwc.c numChips=1)
-     * drive it; 0 in owners that do not report it. */
+    /* VSA-100 dies on the board (1, 2 or 4). driver.c owns the slave
+     * register/shared-framebuffer decodes and assignment rollback. The
+     * DDX/DRI render path still uses the master pending SLI integration;
+     * 0 in owners that do not report topology. */
     unsigned dies;
+    /* Changes before reset invalidates every borrower's old state, even
+     * when reset itself fails. Display generation and mode remain unchanged. */
+    uint32_t reset_epoch;
 };
 void tdfx_engine_quarantine(struct tdfx_engine *, const char *);
 int tdfx_cursor_check(const struct accel_ops *, uint64_t, bool (*)(void *), void *);

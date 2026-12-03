@@ -1009,6 +1009,35 @@ static void gldemo_desktop_tests(void)
            failures == before ? "PASS" : "FAIL");
 }
 #endif
+static unsigned reset_acks;
+static int reset_ack_result;
+static unsigned reset_stops;
+static int reset_ack(void *ctx) { (void)ctx; reset_acks++; return reset_ack_result; }
+static int reset_stop(void *ctx) { (void)ctx; reset_stops++; return 0; }
+static void batch_reset_tests(void)
+{
+    struct accel_ops ops = {.sync = copy_sync, .cpu_ready = copy_cpu_ready,
+        .capabilities = copy_capabilities, .recover_engine = reset_ack, .stop = reset_stop};
+    struct display_batch b = {0};
+    b.reply.flags = CIUKI_FENCE_PARTIAL_DIRTY;
+    acceleration = &ops; copy_caps = 1; accel_blocked = false;
+    uint32_t epoch = video_cache_epoch;
+    CHECK(batch_recovery(&b));
+    CHECK(reset_acks == 1 && !accel_blocked && acceleration == &ops);
+    CHECK(video_cache_epoch == epoch + 1);
+    CHECK(b.reply.flags == CIUKI_FENCE_PARTIAL_DIRTY); /* never replay/erase damage */
+    CHECK(!batch_recovery_active && !batch_recovery_task);
+    reset_ack_result = -EIO;
+    CHECK(batch_recovery(&b) && reset_acks == 2 && reset_stops == 1 && accel_blocked && !acceleration);
+    CHECK(b.reply.flags == CIUKI_FENCE_PARTIAL_DIRTY);
+    reset_ack_result = 0; accel_blocked = false;
+    acceleration = &ops; b.reply.flags = 0;
+    CHECK(batch_recovery(&b) && reset_acks == 2 && !accel_blocked && acceleration == &ops);
+    b.reply.flags = CIUKI_FENCE_PARTIAL_DIRTY;
+    acceleration = 0; copy_caps = 0;
+    CHECK(batch_recovery(&b) && accel_blocked); /* absent callback: old fallback */
+    accel_blocked = false;
+}
 int main(void)
 {
     if (fbdev_buffers_reserve()) return 1;
@@ -1028,6 +1057,7 @@ int main(void)
                     for (unsigned zero_x = 0; zero_x < 2; zero_x++)
                         fast_row_tests(format, pads[p], pads[sp], offset, format == 1 ? 2 : 0, zero_x != 0);
     copy_fallback_tests();
+    batch_reset_tests();
     power_stop_tests();
 #ifndef FBDEV_FIXTURE_SLEEP
     render3d_drain_tests();

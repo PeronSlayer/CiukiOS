@@ -15,7 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 TDFX = ROOT / 'src/kernel/drivers/video/tdfx'
-SCENARIOS = ('concurrent', 'refused', 'fault', 'transport')
+SCENARIOS = ('concurrent', 'refused', 'fault', 'transport', 'reset_epoch')
 
 
 class TdfxMesaPlatform(unittest.TestCase):

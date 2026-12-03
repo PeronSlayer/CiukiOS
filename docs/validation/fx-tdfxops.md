@@ -1,7 +1,8 @@
 # fx-tdfxops: FIFO containment and Mesa OPEN ownership
 
-The lane is incomplete. This change fixes two platform defects; it does not
-implement Voodoo5 second-chip SLI or recovery through an engine reset.
+The lane is incomplete. The continuation below adds production slave decode
+ownership and automatic 2D reset recovery; full Voodoo5 SLI rendering and
+presentation, and fresh 3D admission after reset, remain unimplemented.
 Design and primary-source links: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
 section fx-tdfxops. Complete historical obligation audit, exact commands,
 sandbox exclusions and lead reruns: `build/codex/tdfxops-report.md`.
@@ -146,3 +147,50 @@ LeakSanitizer teardown in this sandbox; their script defaults are preserved.
 The Voodoo Direct3D UBSan suite still fails only its existing Wine patch-pin
 check. i386/H1 runtime is omitted as instructed. Exact invocations, results
 and outside-sandbox commands are in the report's continuation tables.
+
+## Continuation: production slave ownership and reset callers
+
+The new binding calls the original `mapSlavePhysical` through
+`tdfx_port_napalm_map` at production activation. Before its first PCI write,
+all slave BAR0 decodes (32 MiB each) and the shared slave framebuffer decode
+are exclusively claimed; only the required register pages are mapped.
+COMMAND writes exclude W1C STATUS bits; readback excludes immutable BAR type
+bits and the low FabID byte of `cfgInitEnable`. Failure and stop restore the
+saved COMMAND, BARs, init and decode values before releasing claims. Failed
+rollback or a live inherited slave FIFO retains the affected authority.
+The DDX and firmware picture remain on the master. No SLI raster/present
+claim follows from this ownership step.
+
+The production 2D/FIFO failure path now calls the original DDX `ResetFifo`
+with its bounded waits. A checkpoint taken before lending FIFO 0 supplies
+the desktop's readable 2D state and Y origin; the original `TDFXInitFifo`
+restores FIFO dispatch after a loan. Raw completion and state readback must
+pass before CPU safety is restored. The interrupted command/fence still
+fails and keeps its partial-damage receipt. The presenter acknowledges the
+completed reset, invalidates the video cache epoch and permits subsequent
+batches without a mode change. Failed reset keeps quarantine and claims.
+Guard failures keep their original containment policy.
+
+Native/DRM users are invalidated before reset. A reset epoch rejects an old
+Mesa borrower before any access; repeated loss notifications do not charge
+the recovered desktop again. Existing 3D contexts remain lost and their
+allocations/markers retained. Fresh 3D service admission after reset is still
+required; the reset caller does not silently clear that loss.
+
+Primary sources remain the pinned [Glide board implementation](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c),
+[Glide render masks](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c),
+[xf86-video-tdfx 1.5.0](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2)
+`tdfx_priv.c`, and the complete [Linux v6.2 legacy module](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c).
+The pinned GitHub files were read through the connector; the official Mesa
+archive index was read online. The Resource Kit display-driver section was
+read from the owner's read-only copy; it describes fallback, not SLI/reset.
+No original upstream unit or generated compilation view changes here.
+
+Coverage is in `tdfx_test.c` (two/four-die claims, assignment rollback,
+resource/map/write/rollback failures, live slave writer, recovered and failed
+reset, borrowed desktop context and the real Mesa transport failure),
+`tdfx3d_owner_fixture.inc` (native/DRM invalidation and retained unproved
+claims), `tdfx_mesa_platform_test.c` (epoch rejection/idempotent loss), and
+`fbdev_test.c` (completed-reset acknowledgement, failed acknowledgement,
+partial receipt and cache invalidation). Exact final commands, results and
+outside-sandbox reruns are in `build/codex/tdfxops-report.md`.

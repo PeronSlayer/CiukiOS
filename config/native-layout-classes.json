@@ -18212,6 +18212,7 @@
        ]}
     ],
     "config/hardware-support.json": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["9ac1623a63c5ffdf1fcba918ca43616a93c6af56e22c722fc89cea6b16594526", [3223]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["59828c3f8fbeb2d4c05c03cafc5a074fc6b3f7a59043c3cccd8e08ad7202030e", [3141]],
@@ -19658,6 +19659,7 @@
        ]}
     ],
     "scripts/hwledger.py": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["e27d69bf28ffadb8bdc74fc54beed8e0333a67c84e7850c3bcb2e18d234f2f59", [459]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ac46af73d274ccff75b77d6277b0ec880c2c47394c2683753412900674936544", [337]],
@@ -30172,6 +30174,8 @@
     "src/kernel/drivers/video/tdfx/ddx.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["3c03a3e2c51b69d60088aba69a41461bcb90d340d8dc0517e918a9cf476c7d5a", [292]],
+         ["35ad39417b19d4da3c63525ddd9c32527086a33935b229df7f9723e1f058b206", [313]],
          ["00982d13fb3cc0e62c0b4761bb346ad166dd3c1faf50266cddc36f73de975222", [68]],
          ["48b1d0c07edc567b2dd555b00bf84544a92519ee2319b6f357fd3146175352fb", [118]]
        ]}
@@ -30179,12 +30183,14 @@
     "src/kernel/drivers/video/tdfx/ddx.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["d84ea44d51adfc659f6c3057b88db02f8c4fa66e4781de3d635817b49616e221", [56]],
          ["01b175fd53a1658fa67130d062b8de48005cf4c50aba8c8bd2febbefeaf95f8b", [69]]
        ]}
     ],
     "src/kernel/drivers/video/tdfx/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["788d1b174c27d957f04e5a6339f0f005fc4e7718e17d26e14accde55a8a3e7e0", [109]],
          ["3c384db545f42e53de2b491a9cc4417e54d3d57bbf8deecd9c83f80f12d3d911", [444]],
          ["ef96a8baad99aeb51ddf04696c4e53785e9e7bf288044a4178ab9bcfc0f1470f", [697]]
        ]},
@@ -30264,6 +30270,7 @@
     "src/kernel/drivers/video/tdfx/mesa_transport.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["e4b0f8fc79b1269b6e172677f1f09d05b4691d5d442adba5ef942c31bd701bf3", [140]],
          ["c1c3b75f1ba3e9ee81e36661d908a5fcffd6662e4ce11dd5fb63381e4c57e9ef", [2]]
        ]}
     ],

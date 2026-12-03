@@ -53,6 +53,8 @@ struct tdfx_ddx {
     bool screen, lease, shape, released; /* screen: the shell's frame is entered */
     const char *reason;
     uint8_t source[512], mask[512];
+    struct tdfx_engine_context desktop;
+    bool desktop_saved;
 };
 /* The five PCI ids of upstream tdfx_device_match (121a:0003/0004/0005/0007/0009). */
 bool tdfx_ddx_device(uint16_t vendor, uint16_t device);
@@ -87,4 +89,5 @@ int tdfx_ddx_lease_begin(struct tdfx_ddx *, const struct xddx_pci *, unsigned wi
  * latched engine fault. */
 bool tdfx_ddx_quiet(const struct tdfx_ddx *);
 int tdfx_ddx_lease_end(struct tdfx_ddx *);
+int tdfx_ddx_reset(struct tdfx_ddx *);
 #endif

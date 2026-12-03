@@ -16,6 +16,7 @@
   ],
   "build": "glide3x/h5/glide3/src/Makefile.linux with DRI=1, USE_X86 unset, TEXUS2 unset (sdk/mesa/drivers/tdfx/recipe.py checks the object list and CDEFS against it)",
   "hashes": "SHA256SUMS records the original bytes of every vendored file at the commit above",
+  "kernel_board_binding": "tdfx/driver.c supplies mapSlavePhysical's production authority callbacks: per-slave register and shared framebuffer decode leases before writes, checked PCI command/BAR/init/decode writes and assignment rollback before release. SLI/AA render and presentation integration remains incomplete (ciuki/PATCHES.md).",
   "modified": [
     "ciuki/gen/napalm_upstream.c: generated complete lin_mode.c board section, h3InitVga/h3InitResetAll and _grEnableSliCtrl/_grDisableSliCtrl; platform access macros, private symbols and unsigned CFG_VIDEOCTRL operands (ciuki/PATCHES.md)",
     "ciuki/gen/texture_upstream.h: original ditex.c tables, complete _grTexTextureMemRequired/_grTexCalcBaseAddress and gtex.c _grTexCalcMipmapLevelOffsetTiled; internal linkage and an explicit stride argument (ciuki/PATCHES.md)",

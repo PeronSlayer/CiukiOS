@@ -15,6 +15,7 @@ static struct {
     struct tdfx_engine *engine;
     volatile uint8_t *linear;
     uint32_t first, bytes;
+    uint32_t reset_epoch;
     bool lost;
     struct tdfx_fifo_stats stats;
 } platform;
@@ -22,6 +23,7 @@ static struct {
 static bool valid(void)
 {
     return platform.engine && platform.engine->active && !platform.engine->quarantined && !platform.lost &&
+        platform.engine->reset_epoch == platform.reset_epoch &&
         platform.engine->fb.generation == platform.owner.generation;
 }
 static uint32_t reg_read(void *ctx, uint32_t r)
@@ -59,11 +61,12 @@ static const struct tdfx_fifo_io fifo_io = {0, reg_read, reg_write, vram_write, 
 static void lost(void *ctx)
 {
     (void)ctx;
-    if (!platform.lost) klog("[3d] tdfx-mesa lost read_pointer=%08x status=%08x chunks=%llu",
+    if (platform.lost) return;
+    klog("[3d] tdfx-mesa lost read_pointer=%08x status=%08x chunks=%llu",
         platform.stats.last_read_pointer, platform.stats.last_status, platform.stats.chunks);
     platform.lost = true;
     platform.owner.ready = 0;
-    if (platform.engine) {
+    if (platform.engine && platform.engine->reset_epoch == platform.reset_epoch) {
         platform.engine->cpu_safe = false;
         tdfx_engine_quarantine(platform.engine, "mesa_fifo_failure");
     }
@@ -155,6 +158,7 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
         platform.stats = (struct tdfx_fifo_stats){0};
     }
     platform.engine = e;
+    platform.reset_epoch = e->reset_epoch;
     platform.linear = linear;
     platform.first = first;
     platform.bytes = bytes;

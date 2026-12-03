@@ -27,6 +27,14 @@ unsupported mux combinations before writes. An atomic entry guard serializes
 upstream statics; access failures latch and suppress subsequent callbacks.
 PCI-room polls have a finite cap and a monotonic-clock deadline.
 
+Production `tdfx/driver.c` now supplies the map routine's callbacks: all slave
+register decodes and the common slave framebuffer decode are claimed before
+PCI writes, original assignments are saved, and stop/failure rolls them back
+before releasing claims. A failed rollback retains the mappings and leases.
+The COMMAND register uses a 16-bit platform store to exclude W1C STATUS bits.
+This connects slave resource ownership; it does not yet connect the mode and
+render routines to dual-chip command execution or presentation.
+
 Symbols from the original units have private `tdfx_napalm_up_*` names, then
 the DDX partial link localizes everything except `tdfx_port_*`. The
 `CFG_VIDEOCTRL*` macros cast each field operand to `FxU32`: the original

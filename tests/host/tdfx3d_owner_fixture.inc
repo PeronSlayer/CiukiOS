@@ -180,7 +180,7 @@ int main(int argc,char **argv)
     bool forced=strstr(scenario,"forced")!=0;
     bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed") ||
         !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx") || !strcmp(scenario,"h5-v4") || !strcmp(scenario,"h5-v5") ||
-        banshee || !strcmp(scenario,"h3-velocity");
+        banshee || !strcmp(scenario,"h3-velocity") || !strcmp(scenario,"h5-reset");
     if (strstr(scenario,"v4") || strstr(scenario,"v5")) {
         char want[64];
         snprintf(want,sizeof(want),"pci=121a:%04x revision=0 dies=%u ",owner_pci.device,owner_engine.dies);
@@ -202,6 +202,24 @@ int main(int argc,char **argv)
         assert(caps.texture_units==(banshee ? 1u : 2u) && !(caps.features&R3D_TEXTURE1)==banshee &&
             !(s->backend->features&R3D_TEXTURE1)==banshee);
         assert(tdfx3d_owner_attach(s,&host,41)==-ENODEV);
+        if (!strcmp(scenario,"h5-reset")) {
+            uint32_t context;
+            assert(!render3d_create_context(s,1,R3D_HARDWARE_REQUIRED,&context));
+            unsigned before=m.writes;
+            owner_engine.cpu_safe=false;
+            tdfx3d_owner_reset(&owner_engine);
+            assert(!s->admission && s->quarantined && s->faulted && s->contexts[0].failure==-EIO);
+            render3d_backend_caps(s,&caps); assert(!caps.features);
+            assert(m.writes==before && !revokes && owner_marker);
+            assert(tdfx3d_owner_attach(s,&host,42)==-ENODEV);
+            /* Failed reset cannot retire a writer. Successful raw reset
+             * proof is supplied by the production-driver fixture. */
+            assert(tdfx3d_owner_stop(&owner_engine)==-EIO && !revokes);
+            owner_engine.cpu_safe=true;
+            assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims);
+            assert(!live_allocs && !pins && owner_marker);
+            free(s); puts("PASS reset invalidates all native/DRM users before reuse; unproved claims retained"); return 0;
+        }
         if (strstr(scenario,"2dloss")) {
             owner_engine.active=false; owner_engine.quarantined=true;
             render3d_backend_caps(s,&caps); assert(!caps.features);

@@ -189,3 +189,32 @@ hostile compressed/multibase/tiled/TBIG footprints with transactional
 refusal, followed by the original complete client sessions. Exact commands,
 results, remaining integration and outside-sandbox reruns are in
 `build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: production ownership and reset calls
+
+The production recovery transaction uses the complete upstream
+`TDFXResetFifo` described above. The presenter excludes drawing, mode changes,
+and FIFO borrowers throughout reset. A borrower checkpoints the desktop's
+readable engine context before lending FIFO 0; recovery restores that context,
+not the interrupted client's destination or Y origin. Every affected 3D
+consumer is invalidated before reset. Failed commands are never replayed.
+The failed fence still reports partial damage; after a successful reset the
+presenter can keep the accelerator for subsequent batches. A failed reset
+retains the fault and all claims. A reset cannot repair a guard violation or
+an inaccessible device, and does not qualify a lost 3D context again.
+
+Sources: [xf86-video-tdfx 1.5.0](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2)
+`tdfx_priv.c:TDFXResetFifo/InstallFifo/TDFXSyncFifo`; the
+[pinned Glide board code](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c)
+and `gsst.c:_grEnableSliCtrl` still require an independent multi-chip memory
+and presentation transaction. The new reset caller does not establish that
+transaction or complete dual-chip admission.
+
+The production board binding reserves each slave's complete 32 MiB register
+decode and the shared slave framebuffer decode before `mapSlavePhysical`
+can write PCI configuration. It maps only the register window actually used
+by the port. Configuration writes are restricted to that transaction's own
+functions and the upstream BAR/decode/init/command registers; PCI status
+write-one-to-clear bits are excluded. Failure and stop restore the saved
+assignments before dropping the claims. Failed rollback retains them. This
+ownership step alone does not enable SLI rendering or promote the ledger.

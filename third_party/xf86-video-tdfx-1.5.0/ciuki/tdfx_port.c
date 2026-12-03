@@ -334,27 +334,41 @@ int ciuki_tdfx_reset_wait(void)
     }
     return reset_wait_error = -ETIMEDOUT_;
 }
-int tdfx_port_reset_fifo(struct xddx *p)
-{
-    struct xddx_screen *s = active(p);
-    if (!s || p->fault_hold || !p->sv || !p->sv->reg_read || !p->sv->reg_write ||
-        !p->sv->now_us || !p->sv->delay_us) return -EINVAL_;
-    const char *old_fault = p->fault;
-    /* Reset destroys engine state but does not touch the video mode. Save
-     * readable 2D context; command and launch registers are never replayed. */
-    static const uint32_t registers[] = {
+/* Readable context only: command and launch registers are never replayed. */
+static const uint32_t engine_registers[] = {
         0x100008, 0x10000c, 0x100010, 0x100014, 0x100018, 0x10001c,
         0x100020, 0x100024, 0x100028, 0x10002c, 0x100030, 0x100034,
         0x100038, 0x10003c, 0x100040, 0x100044, 0x100048, 0x10004c,
         0x100050, 0x100054, 0x100058, 0x10005c, 0x100060, 0x100064,
         0x100068, 0x10006c
-    };
-    uint32_t saved[sizeof(registers)/sizeof(*registers)];
-    for (unsigned i = 0; i < sizeof(saved)/sizeof(*saved); i++) {
-        saved[i] = p->sv->reg_read(p->sv->ctx, registers[i], 32);
+};
+int tdfx_port_engine_context(struct xddx *p, struct tdfx_engine_context *out)
+{
+    if (!active(p) || !out || !p->sv || !p->sv->reg_read) return -EINVAL_;
+    struct tdfx_engine_context c;
+    c.misc0 = p->sv->reg_read(p->sv->ctx, MISCINIT0, 32);
+    if (c.misc0 == UINT32_MAX) return -EIO_;
+    for (unsigned i = 0; i < sizeof(engine_registers)/sizeof(*engine_registers); i++) {
+        c.registers[i] = p->sv->reg_read(p->sv->ctx, engine_registers[i], 32);
         /* Any bit pattern is a legal colour/ROP; use STATUS for bus loss. */
     }
     if (p->sv->reg_read(p->sv->ctx, STATUS, 32) == UINT32_MAX) return -EIO_;
+    *out = c;
+    return 0;
+}
+int tdfx_port_reset_fifo(struct xddx *p) { return tdfx_port_reset_fifo_to(p, NULL); }
+int tdfx_port_reset_fifo_to(struct xddx *p, const struct tdfx_engine_context *checkpoint)
+{
+    struct xddx_screen *s = active(p);
+    if (!s || p->fault_hold || !p->sv || !p->sv->reg_read || !p->sv->reg_write ||
+        !p->sv->now_us || !p->sv->delay_us) return -EINVAL_;
+    struct tdfx_engine_context current;
+    if (!checkpoint) {
+        int e = tdfx_port_engine_context(p, &current);
+        if (e) return e;
+        checkpoint = &current;
+    }
+    const char *old_fault = p->fault;
     p->fault = NULL;
     reset_wait_error = 0;
     reset_services = p->sv;
@@ -367,6 +381,10 @@ int tdfx_port_reset_fifo(struct xddx *p)
     ciuki_tdfx_reset_fifo(s->scrn);
     int e = reset_wait_error ? reset_wait_error : outcome(p);
     if (!e) {
+        /* A Mesa loan changed t->sync to TDFXSync. ResetFifo's internal
+         * InstallFifo does not change it back. Use the complete upstream
+         * EnterVT FIFO entry point to restore both hardware and dispatch. */
+        TDFXInitFifo(&s->screen);
         TDFXPtr t = TDFXPTR(s->scrn);
         t->sync(s->scrn);
         e = outcome(p);
@@ -386,7 +404,7 @@ int tdfx_port_reset_fifo(struct xddx *p)
             expected_read > UINT32_MAX || read_a != expected_read) e = -EIO_;
     }
     if (!e) {
-        for (unsigned i = 0; i < sizeof(saved)/sizeof(*saved); i++) {
+        for (unsigned i = 0; i <= sizeof(engine_registers)/sizeof(*engine_registers); i++) {
             /* A reset does not exempt restored state from PCI FIFO room. */
             uint64_t start = p->sv->now_us(p->sv->ctx), previous = start;
             unsigned polls = 0;
@@ -399,10 +417,12 @@ int tdfx_port_reset_fifo(struct xddx *p)
                 previous = now;
             }
             if (e) break;
-            p->sv->reg_write(p->sv->ctx, registers[i], 32, saved[i]);
+            p->sv->reg_write(p->sv->ctx, i ? engine_registers[i-1] : MISCINIT0, 32,
+                            i ? checkpoint->registers[i-1] : checkpoint->misc0);
         }
-        for (unsigned i = 0; !e && i < sizeof(saved)/sizeof(*saved); i++)
-            if (p->sv->reg_read(p->sv->ctx, registers[i], 32) != saved[i]) { e = -EIO_; break; }
+        for (unsigned i = 0; !e && i <= sizeof(engine_registers)/sizeof(*engine_registers); i++)
+            if (p->sv->reg_read(p->sv->ctx, i ? engine_registers[i-1] : MISCINIT0, 32) !=
+                (i ? checkpoint->registers[i-1] : checkpoint->misc0)) { e = -EIO_; break; }
     }
     if (e) p->fault = old_fault ? old_fault : "engine_reset_failed";
     else {

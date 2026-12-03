@@ -74,8 +74,25 @@ static void leave(void *ctx)
 static void yield_cpu(void *ctx) { (void)ctx; kpreempt_point(); }
 static void quarantine(void *ctx)
 {
-    (void)ctx; tdfx_engine_quarantine(engine,"3d_fault");
+    (void)ctx;
+    /* A reset can stop a timed-out writer. A guard violation is a memory
+     * containment failure and must keep the original quarantine policy. */
+    tdfx_engine_quarantine(engine,device.unproved && !device.guard_offset ? "3d_fifo_failure" : "3d_fault");
     for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
+}
+/* Presenter held. Reset invalidates all native and DRM users before touching
+ * the chip. Retain allocations and markers: no failed draw is replayed and
+ * no old fence can authorize access to an attachment reset left undefined. */
+void tdfx3d_owner_reset(struct tdfx_engine *e)
+{
+    if (e!=engine) return;
+    device.qualified=false; device.lost=true; device.cpu_idle=false;
+    if (device.consumer) {
+        device.consumer->admission=false;
+        /* Suppress the backend's recursive charge; reset owns containment. */
+        device.consumer->quarantined=true;
+        render3d_device_lost(device.consumer);
+    }
 }
 static int put(uint32_t r,uint32_t v)
 {

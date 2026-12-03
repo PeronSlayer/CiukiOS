@@ -112,8 +112,14 @@ struct accel_ops {
      * the same mode: the 2D state the engine programs at activation again,
      * the cursor hidden for the desktop to set again, then the module's
      * resume. -EBUSY when the client cannot be kept (the classic stop path
-     * then decides). Last member. */
+     * then decides). */
     int (*power)(void *, bool resume);
+    /* Optional, presenter held after a failed batch: acknowledge a completed
+     * in-place engine reset. The failed fence retains its error and partial
+     * damage; nothing is replayed. 0 proves CPU safety and a usable engine
+     * for subsequent work, with every affected 3D context invalidated.
+     * Any other result follows the existing stop/quarantine path. */
+    int (*recover_engine)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

@@ -301,6 +301,18 @@ static void transport(void)
     assert(owner->submit(owner->ctx, &bad, w, 15) == -EINVAL);
     assert(quarantines == 1 && !owner->ready && presenter_free() && !unlocked);
 }
+static void reset_epoch(void)
+{
+    uint32_t w[16]; uint8_t data[16] = {0}; blit(w);
+    engine.reset_epoch++; /* a desktop or another borrower reset the chip */
+    assert(owner->submit(owner->ctx, &config, w, 15) == -EACCES);
+    assert(owner->memory(owner->ctx, config.texture, data, sizeof(data), 1) == -EINVAL);
+    assert(!accesses && !lends && !quarantines && presenter_free());
+    /* A repeated loss notification from mesa_owner's old client must not
+     * charge the newly recovered desktop or issue another reset. */
+    owner->lost(owner->ctx); owner->lost(owner->ctx);
+    assert(!owner->ready && !quarantines && engine.cpu_safe && engine.active);
+}
 
 int main(int argc, char **argv)
 {
@@ -310,6 +322,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "refused")) refused();
     else if (!strcmp(argv[1], "fault")) fault();
     else if (!strcmp(argv[1], "transport")) transport();
+    else if (!strcmp(argv[1], "reset_epoch")) reset_epoch();
     else return 2;
     free(vram);
     fprintf(stderr, "tdfx mesa platform %s: PASS\n", argv[1]);

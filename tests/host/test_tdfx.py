@@ -22,9 +22,10 @@ RECIPE = runpy.run_path(str(VIDEO / 'tdfx/build.py'))
 SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
 STRICT = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
 SCENARIOS = ('identity', 'activation16', 'activation32', 'previous_attempt', 'mode_provider', 'claim_top', 'map_regs',
-             'refused_frame', 'overlay_bits', 'vram_mismatch', 'hang',
+             'refused_frame', 'overlay_bits', 'vram_mismatch', 'hang', 'reset', 'reset_loan', 'reset_dead', 'mesa_reset',
              # fx-tdfxall: Voodoo4 0007, Voodoo5 boards with two and four dies, topology refusals
              'voodoo4_0007', 'voodoo5_2', 'voodoo5_2_plain', 'voodoo5_4', 'topology',
+             'board_claim', 'board_map', 'board_write1', 'board_write4', 'board_write7', 'board_rollback', 'board_busy',
              # fx-kmod K2: TDFX.CKM nomination, bind, exit, reload
              'module')
 
@@ -52,7 +53,8 @@ class TdfxDriver(unittest.TestCase):
             flags += [*STRICT, *SANITIZE] if is_port(source) else ['-w', '-fsanitize=address', '-fno-omit-frame-pointer']
             run(['clang', *flags, '-c', source, '-o', obj])
             objects.append(obj)
-        glue = [VIDEO / 'tdfx/driver.c', VIDEO / 'tdfx/ddx.c', VIDEO / 'registry.c', VIDEO / 'swdib.c',
+        glue = [VIDEO / 'tdfx/driver.c', VIDEO / 'tdfx/ddx.c', VIDEO / 'tdfx/mesa_platform.c',
+                VIDEO / 'tdfx/mesa_transport.c', VIDEO / 'registry.c', VIDEO / 'swdib.c',
                 ROOT / 'tests/host/display_driver_stubs.c', ROOT / 'tests/host/tdfx3d_inert_stubs.c']
         cls.binary = out / 'test'
         run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', *STRICT, *SANITIZE, '-DTDFX_HOST',

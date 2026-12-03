@@ -63,9 +63,16 @@ FIFO, requires three *raw platform* idle observations with empty FIFO, then
 restores the readable registers with PCI-room checks and readback. It never
 replays a command register, changes a mode or infers completion from xddx's
 synthetic timeout answers. Success clears the port fault; failure retains it.
-All 3D users must be invalidated by the caller before reuse. This primitive
-does not yet connect automatic hang recovery to the production driver or
-replace its quarantine policy.
+All 3D users must be invalidated by the caller before reuse. The production
+driver now invokes this primitive after a bounded 2D/FIFO failure, invalidates
+the old 3D service and advances its reset epoch first. The FIFO-loan checkpoint
+(`tdfx_port_engine_context`, `tdfx_port_reset_fifo_to`) restores the desktop's
+Y origin and readable context after a client failure. `TDFXInitFifo` restores
+the upstream FIFO sync dispatch after a loan (ResetFifo's internal
+InstallFifo alone does not). Failed operations keep their errors and damage;
+the presenter acknowledges only a completed reset for subsequent batches.
+Failed reset or rollback retains the fault and leases. No new upstream bytes
+or generated view are introduced by this binding.
 
 The recipe also links the original Glide VSA-100 board routines from
 `third_party/glide3x/ciuki/`; their separate licence, provenance and changes
