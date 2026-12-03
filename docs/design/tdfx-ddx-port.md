@@ -279,3 +279,53 @@ cannot bind to a replacement client, even if a driver reuses a context
 number. No public wire record or SDK ABI changes. The owner's read-only
 admission-pending callback covers both the initial and fresh Q1-Q4 worker,
 so clients retry a transient zero-feature answer while that worker runs.
+
+## fx-tdfxops continuation: reversible multi-chip mode transaction
+
+The original `lin_mode.c:364-1544` changes more than PCI assignment: it
+resets each slave, copies PLL/DRAM timings, programs its VGA CRTC/sequencer/
+attribute state and video processor, then enables SLI/AA snooping and the
+video mux. The six-control assignment snapshot cannot authorize that call.
+The platform must capture these controls before initialization, preserve
+the PCI STATUS write-one-to-clear bits, select exactly one relocated VGA
+I/O decoder at a time, and restore the saved output last. Raw idle on every
+chip precedes restoration; a failed proof retains the transaction and all
+claims. Readback of restored controls is required before releasing authority.
+DRAM command ports and FIFO/triangle commands are never replayed as state.
+
+Primary sources were reread online at the pinned Glide commit through the
+GitHub connector: [lin_mode.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c),
+[minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c),
+[gsst.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c),
+and [linhwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c).
+The [Linux v6.2 registration](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c)
+again supplies no SLI command interface. The owner's read-only Resource Kit
+`wrkc24_3.htm:202-214` describes fallback, not this device transaction.
+This platform transaction does not replace the original programming bodies.
+
+The audited empty `tdfxDDReadBuffer` is a separate upstream defect. Mesa
+7.11.2 `main/buffers.c:500-504` sets the selected read renderbuffer before
+calling the driver; `tdfx_span.c` already computes the pitch from that
+renderbuffer, but locks the buffer cached by the draw callback. The colour
+span lock must use its actual `driRenderbuffer.backBuffer` for reads and
+writes, keeping pointer, pitch and attachment consistent. Read and draw
+selection remain independent. This is a listed upstream bug fix, tested
+through the complete Mesa/Glide/DRM chain with distinct front/back images.
+
+Final SLI/AA output uses the same pinned `minihwc.c:7656-8217`: all nine
+`hwcCopyBuffer{8888,565,1555}{,Shifted,Dithered}` functions and the complete
+format/dither dispatcher of `hwcAAReadRegion`. The platform supplies the
+already resolved component sums, source format and owned output storage;
+it performs no hardware access or allocation in this phase. Integer/extent,
+alignment, sample-range and overlap checks precede any output write.
+The original error diffusion carries across rows, so packing individual
+rows separately is not equivalent to packing the requested region.
+
+Listed source fixes are unsigned dither-mask shifts, avoiding an end-line
+pointer beyond the allocation, and the 1555 dither red shift (7 minus the
+sample shift, as the original non-dithered 1555 function, rather than 8).
+The latter put red in bits 11-15 instead of the format's 10-14. Tests use
+independent integer pixel-format arithmetic, distinct row padding and all
+three source/output formats, one/two/four/eight samples and both dither
+settings. This closes final packing as a dependency; it does not connect
+the still-missing multi-chip provider or establish a production present.

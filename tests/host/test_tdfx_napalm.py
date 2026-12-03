@@ -21,6 +21,18 @@ class Napalm(unittest.TestCase):
                             str(ROOT / 'tests/host/tdfx_napalm_readback_test.c'), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=60)
 
+    def test_final_packing(self):
+        subprocess.run(['python3', str(PORT / 'generate_pack.py'), '--check'], check=True)
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='tdfx-pack-', dir=folder) as temp:
+            binary = Path(temp) / 'test'
+            subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-w', '-I', str(ROOT),
+                            str(PORT / 'napalm_pack.c'), str(PORT / 'gen/napalm_pack_upstream.c'),
+                            str(ROOT / 'tests/host/tdfx_napalm_pack_test.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
     def test_texture_layout_sums(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
@@ -35,6 +47,7 @@ class Napalm(unittest.TestCase):
     def test_upstream_and_platform(self):
         subprocess.run(['python3', str(PORT / 'generate_napalm.py'), '--check'], check=True)
         subprocess.run(['python3', str(PORT / 'generate_texture.py'), '--check'], check=True)
+        subprocess.run(['python3', str(PORT / 'generate_pack.py'), '--check'], check=True)
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='tdfx-napalm-', dir=folder) as temp:
@@ -52,7 +65,8 @@ class Napalm(unittest.TestCase):
             # symbols against the original user-space Glide archive.
             flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
             symbols = set()
-            for source in (PORT / 'napalm.c', PORT / 'gen/napalm_upstream.c'):
+            for source in (PORT / 'napalm.c', PORT / 'gen/napalm_upstream.c',
+                           PORT / 'napalm_pack.c', PORT / 'gen/napalm_pack_upstream.c'):
                 target = Path(temp) / ('kernel-' + source.stem + '.o')
                 subprocess.run(['clang', *flags, '-Wno-unused-parameter', '-Wno-unused-variable',
                                 '-Wno-unused-but-set-variable', '-Wno-uninitialized',

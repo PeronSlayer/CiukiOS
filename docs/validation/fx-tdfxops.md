@@ -268,3 +268,59 @@ of that test are byte-identical to HEAD; none of this lane's changed files
 is compiled into it. No Savage code/test was changed. That failure, forced
 LeakSanitizer teardown failures and the existing Wine pin mismatch remain
 explicit in the report, together with outside-sandbox commands.
+
+## Continuation: reversible mode state, final resolve packing and audited gaps
+
+The new private `tdfx_port_napalm_begin/end` wraps the complete original
+Glide mode routine with readable PCI/IO and VGA state capture, exclusive
+selection of each shared VGA decoder, all-chip idle/FIFO checks and verified
+restoration. A failed restore retains valid state for an independent retry.
+The model covers all accepted original SLI/AA mux branches, 637 begin-failure
+positions, 629 handback-failure positions, enabled rings, permanent access
+failure and frozen/reversed clocks. This is a dependency, not a production
+SLI owner. Write-only DRAM commands are not replayed as saved registers.
+
+All nine original final output packers and the complete `hwcAAReadRegion`
+format/dither dispatcher are now compiled into the DDX object. Caller-owned
+component/output storage replaces allocation and hardware access in this
+phase. The listed adaptations fix signed-mask shifts, final-row pointer
+arithmetic and the RGB1555 dither red shift. Independent integer pixel-format
+checks cover 72 combinations of source/output format, sample count, dither
+and padded rows, plus atomic refusal. Original bytes, notices and versions
+are retained; exact adaptations are in the Glide PATCHES/UPSTREAM records.
+
+Mesa's tdfx colour spans now lock their actual read/draw renderbuffer; the
+read selection no longer follows changes of the draw buffer. The full
+Mesa/Glide/DRM chain checks distinct linear-front and tiled-back images on
+all family identities. WGL windowed/fullscreen and clipped presentation
+checks pass with the explicitly requested H1 omission.
+
+Glide front DLLs now raise noncontinuable missing-entry/library errors in
+the calling process instead of supplying zero results for unavailable APIs.
+The native loader fixture exercises the real 32-bit wire on a low-address
+native stack; generated PE thunks, imports, exports and payload reproduction
+pass. The i386 runtime remains an explicit lead rerun.
+
+Two independent Wine 9 graphics builds produced byte-identical DLL payloads;
+`config/wine9-d3d.json` records those bytes and the actual current patch.
+Intermediate static-archive hashes differ; the PE streams are identical and
+both symbol audits have no duplicate external definitions. Scratch sources
+and objects were removed. Runtime qualification stays false. The historical
+absence of authored DirectDraw COM creation is superseded by the current
+base's `ddraw/com.c` and board-initialization path; fresh COM/factory tests
+cover these existing paths, including refusal and reference cleanup.
+
+The full tdfx/DDX/platform/Mesa suites, WGL subset, selected kmod groups,
+shared xddx/presenter, focused renderer and ABI/schema/API/layout/ledger
+checks pass. The final target audit compiles 72 port objects, exports only
+35 `tdfx_port_*` names, and finds no FPU/SIMD instructions. Two broader
+Voodoo suites fail at their forced LeakSanitizer teardown in this sandbox;
+their defaults were preserved. Exact commands/results and lead reruns are in
+`build/codex/tdfxops-report.md` (continuation round 5).
+
+Production SLI is still incomplete: the DRI client reports one chip; the
+verifier and transport use the master's resources; the new mode and packing
+APIs have no production paired-render/present caller. Full slave state and
+resource authority, per-chip rendering/storage, resolved fullscreen/windowed
+present and complete pair handback/reset remain mandatory. No ledger tier is
+promoted. The Voodoo1/2 original-init/INI and LFB/model gaps also remain.

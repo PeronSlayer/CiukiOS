@@ -434,8 +434,7 @@ static void session(uint16_t device, unsigned bits, const char *name)
         assert(v == want);
     }
     uint8_t back[S * S * 4];
-    /* Mesa 7.11.2 tdfx reads the current draw buffer: tdfxDDReadBuffer is
-     * empty upstream (tdfx_state.c), so the readback names GL_BACK. */
+    /* Read the tiled back attachment through its own Glide lock/pitch. */
     glReadBuffer(GL_BACK);
     glReadPixels(8, 8, S, S, GL_RGBA, GL_UNSIGNED_BYTE, back);
     /* tdfx_span.c READ_RGBA expands RGB565 as v * 255 / 31 (63 for green). */
@@ -458,6 +457,27 @@ static void session(uint16_t device, unsigned bits, const char *name)
             (unsigned long long)(moved_depth - depth_before));
     assert(moved_back > back_before);
     assert(moved_front == front_before && moved_depth == depth_before);
+    /* The read and draw selections are independent. Distinct attachments
+     * also detect using the linear-front pitch for a tiled-back pointer. */
+    uint8_t red[4*3*4], green[sizeof(red)], pixels[sizeof(red)];
+    for (unsigned i = 0; i < sizeof(red); i += 4) {
+        memcpy(red+i, (uint8_t[]){255,0,0,255}, 4);
+        memcpy(green+i, (uint8_t[]){0,255,0,255}, 4);
+    }
+    glDrawBuffer(GL_FRONT); glRasterPos2i(9,11);
+    glDrawPixels(4,3,GL_RGBA,GL_UNSIGNED_BYTE,green);
+    glDrawBuffer(GL_BACK); glRasterPos2i(9,11);
+    glDrawPixels(4,3,GL_RGBA,GL_UNSIGNED_BYTE,red);
+    glReadBuffer(GL_FRONT); glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,green,sizeof(pixels)));
+    glDrawBuffer(GL_FRONT); /* must not change the read attachment */
+    glReadBuffer(GL_BACK); glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,red,sizeof(pixels)));
+    glDrawBuffer(GL_BACK); glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,red,sizeof(pixels)) && glGetError()==GL_NO_ERROR);
+    glReadBuffer(GL_FRONT); glDrawBuffer(GL_FRONT); glDrawBuffer(GL_BACK);
+    glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,green,sizeof(pixels)) && glGetError()==GL_NO_ERROR);
     struct tdfx_mesa_stats st;
     glDeleteTextures(2, textures);
     cm_destroy(ctx);

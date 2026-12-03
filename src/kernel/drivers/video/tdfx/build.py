@@ -31,7 +31,8 @@ def sources():
     # fx-tdfxops: complete VSA-100 routines from Glide's non-DRI board
     # driver, with the kernel authority adapter (private tdfx_port_* API).
     glide = ROOT / "third_party/glide3x/ciuki"
-    files += [glide / "gen/napalm_upstream.c", glide / "napalm.c"]
+    files += [glide / "gen/napalm_upstream.c", glide / "napalm.c",
+              glide / "gen/napalm_pack_upstream.c", glide / "napalm_pack.c"]
     return XDDX["sources"](files + [DDX / "ciuki" / n for n in PORT])
 
 

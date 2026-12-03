@@ -2207,3 +2207,20 @@ stale handles, the same-mode fresh qualification/draw and failed baseline
 restoration. These are host results; no image, QEMU or physical test runs.
 Exact commands and outstanding obligations remain in
 `build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: independent read buffers and missing Glide exports
+
+Mesa 7.11.2 `main/buffers.c` selects the read renderbuffer independently of
+the draw renderbuffer. The tdfx colour spans now lock that renderbuffer,
+matching their existing pitch selection; `tdfxDDReadBuffer` records the
+resolved selection and the draw callback no longer overwrites it. This
+fixes the empty-callback gap recorded above without replacing the driver.
+
+A Glide front export absent from the selected board's original library
+cannot return a fabricated success value. The generated missing-export
+thunk raises the noncontinuable missing-entry exception; an absent board
+library raises the missing-library exception. Available exports still
+forward to the original library. Sources: Microsoft's
+[NTSTATUS values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+and [RaiseException](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-raiseexception).
+This changes process error reporting, not kernel panic or device policy.

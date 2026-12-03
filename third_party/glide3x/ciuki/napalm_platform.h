@@ -8,6 +8,7 @@ typedef uint8_t FxU8;
 typedef uint16_t FxU16;
 typedef uint32_t FxU32;
 typedef int32_t FxI32;
+typedef int FxBool;
 typedef float FxFloat;
 #include "../glide3x/h5/incsrc/h3defs.h"
 #include "../glide3x/h5/incsrc/h3regs.h"

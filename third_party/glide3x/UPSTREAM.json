@@ -19,6 +19,7 @@
   "kernel_board_binding": "tdfx/driver.c supplies mapSlavePhysical's production authority callbacks: per-slave register and shared framebuffer decode leases before writes, checked PCI command/BAR/init/decode writes and assignment rollback before release. SLI/AA render and presentation integration remains incomplete (ciuki/PATCHES.md).",
   "modified": [
     "ciuki/gen/napalm_upstream.c: generated complete lin_mode.c board section, h3InitVga/h3InitResetAll, _grEnableSliCtrl/_grDisableSliCtrl, minihwc.c hwcReadRegion565/1555/8888 and hwcAAReadRegion16; checked platform accesses, private symbols, unsigned CFG_VIDEOCTRL operands, explicit offscreen format/stride and temporary BAR, corrected 16-bit X offset (ciuki/PATCHES.md)",
+    "ciuki/gen/napalm_pack_upstream.c: complete minihwc.c hwcCopyBuffer{8888,565,1555}{,Shifted,Dithered} and hwcAAReadRegion packing dispatcher; caller-owned component/output storage, explicit source format, unsigned dither masks, bounded row pointers and corrected 1555 dither red shift (ciuki/PATCHES.md)",
     "ciuki/gen/texture_upstream.h: original ditex.c tables, complete _grTexTextureMemRequired/_grTexCalcBaseAddress and gtex.c _grTexCalcMipmapLevelOffsetTiled; internal linkage and an explicit stride argument (ciuki/PATCHES.md)",
     "glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))",
     "glide3x/h5/glide3/src/gpci.c (fx-tdfxall 2026-11-25: _grSstDetectResources also probes device 0x7; fx-tdfxold 2026-11-25: also device 0x4 after 0x5; dated notices in the file header, license section 3.2(d))"
@@ -29,5 +30,7 @@
   ],
   "license": "3DFX GLIDE Source Code General Public License (LICENSE)",
   "build_sst1_cvg": "not built yet (fx-voodoo12 round 1 vendors byte for byte). The contract lists one upstream change for the next lane: the CiukiOS store seam in sst1/incsrc/sst.h and cvg/incsrc/fxhal.h (GET/SET macros), docs/design/f7-family-3dfx-voodoo.md",
-  "build_glide2x": "sdk/voodoo/glide/recipe.py chips g2-sst1 and g2-cvg: glide2x/<chip>/glide/src/Makefile.linux objects and CDEFS (USE_X86 unset), the CiukiOS store seam and LFB window hooks as listed changes (sdk/voodoo/glide/PATCHES.md), the init and PCI libraries replaced by the glue"
+  "build_glide2x": "sdk/voodoo/glide/recipe.py chips g2-sst1 and g2-cvg: glide2x/<chip>/glide/src/Makefile.linux objects and CDEFS (USE_X86 unset), the CiukiOS store seam and LFB window hooks as listed changes (sdk/voodoo/glide/PATCHES.md), the init and PCI libraries replaced by the glue",
+  "kernel_mode_transaction": "ciuki/napalm.c begin/end capture readable PCI/IO and VGA controls before the complete original hwcSetSLIAAMode, select one shared IO decoder, restore/read back after all-chip raw idle, and retain valid state on failed rollback. No FIFO or DRAM command is replayed as saved state. Production SLI submission/presentation remains incomplete.",
+  "kernel_final_packing": "ciuki/napalm_pack.c validates owned sample/output extents, sample ranges, strides, alignment and separation before the complete original packing dispatcher. No hardware access/allocation; original 1/2/4/8-sample shift and format/dither choices retained. Production dual-chip presentation remains incomplete."
 }

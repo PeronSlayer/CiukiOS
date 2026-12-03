@@ -75,3 +75,44 @@ The board entry points are a ported programming primitive. Production slave
 leases, transaction rollback, dual-chip command delivery and resolved present
 are still required before the driver can call them. Their host test does not
 claim that the currently running Mesa DRI path uses two chips.
+
+The authority adapter's `tdfx_port_napalm_begin/end` adds a caller-owned
+mode snapshot around the same complete original `hwcSetSLIAAMode`. It captures
+all modified readable PCI/IO controls (offsets from the original register
+structures) and standard/extended VGA state before slave reset. Shared VGA
+ports have exactly one enabled chip during each capture/restore. PCI STATUS
+bits are excluded from command writes. Restore requires all chips idle with
+both FIFOs disabled, restores output last and checks readable controls and
+VGA data/selectors. Failed rollback retains valid state; a later independent
+attempt may finish it. Command ports, including DRAM commands, are never
+replayed as saved state. This is platform authority glue, not a replacement
+SLI algorithm, and is not yet a production dual-chip renderer.
+
+`generate_pack.py --check` checks the pinned minihwc.c hash and exact generated
+view `gen/napalm_pack_upstream.c`. It keeps all nine complete original
+`hwcCopyBuffer{8888,565,1555}{,Shifted,Dithered}` functions, scalar/MMX source
+branches included (the kernel selects the scalar branch), and the complete
+format/sample/dither dispatcher of `hwcAAReadRegion`. Caller-owned component
+and output buffers replace the allocation/read/free platform steps; the
+original per-chip readback remains the separate preceding transaction.
+The offscreen source format replaces the desktop overlay query.
+
+Listed source corrections in that compilation view:
+
+- Unsigned `UINT32_MAX` replaces left-shifting signed -1 in the dither masks.
+  Mask values and error diffusion are unchanged.
+- Advance the end-of-line pointer only when another row remains. This avoids
+  forming a pointer beyond the output allocation after the final row; visible
+  bytes and row padding are unchanged.
+- `hwcCopyBuffer1555Dithered` uses `rshift = 7 - aaShift`, as the original
+  non-dithered 1555 path does. The original 8 shifted red into bits 11-15,
+  rather than the format's 10-14, losing its low red bit and setting bit 15.
+
+The adapter validates the source sums' actual sample range, integer-loop
+bounds, strides, alignment, owned extents and input/output separation before
+writing output. It does not impose a display-size cap. The exact upstream
+row-spanning error diffusion and format dispatch remain in the copied bodies;
+CiukiOS does not implement a second packing algorithm. Host tests use separate
+integer pixel-format arithmetic over all source/target formats, sample counts,
+dither settings and padded rows, plus atomic refusal cases. This closes the
+packing dependency, not the production SLI submission/presentation bridge.

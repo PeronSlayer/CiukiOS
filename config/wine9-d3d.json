@@ -5,14 +5,14 @@
     "d3d8.dll": {
       "base": 1965293568,
       "license": "LGPL-2.1-or-later",
-      "sha256": "d8d5ac8dafa80e02c664a2841a259ab5e3269111a803648ff9d8484d60c3b89d",
+      "sha256": "1b071b3b24b92912631acd021900511ed6e3f966bbc3343aeec05510a6d9b1cf",
       "size_of_image": 131072,
       "staged_name": "d3d8.dll"
     },
     "d3d9.dll": {
       "base": 1965424640,
       "license": "LGPL-2.1-or-later",
-      "sha256": "f1edcc918da57bd6c255cfbde13c59ab5049f1efb7866469c318f86fc8ad4bae",
+      "sha256": "b69ed77e765e2cc1058f86198ed7f01299f3a9abfc5d637463516a296070fb26",
       "size_of_image": 167936,
       "staged_name": "d3d9.dll"
     },
@@ -26,15 +26,15 @@
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "6e1e2beb7a0981af1186498d554cf737b97a26028aee340d926bb8f210414ef2",
+      "sha256": "e340a867a59f6f841652788d8390d70e784ed806cb7a64f6a81ce52193359814",
       "size_of_image": 2297856,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "a81da83c42f53e912e9d87d12e0f7c54735994669796ff13bc2ad855d3a9610c",
-  "recipe_sha256": "2a1201c4764e2e5024a65973e0cea880abcb9364aabd57f72cdb328b49f03b78",
+  "platform_patch_sha256": "9d007e1c6b1e530d481c01e2868be2480a1226b190897a47d82c9b24681aa19c",
+  "recipe_sha256": "a125008b8ea088d20b5ddf59e93734cbc0b2aca6485e6b9139aaddfdd4d2838f",
   "runtime_qualified": false,
   "schema": 1,
   "selection": "The authored ddraw.dll keeps public DirectDraw/Direct3D identities, surfaces, palettes, clippers and display ownership. Supported root QI is static; operations lazily use per-root private Wine views through ciuki_ddraw_provider (fx-d3dquery). Later primary-display factories remain authored. d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) keeps its explicit Wine entry policy. Without a GL adapter, Direct3D root interfaces remain available, with no HAL devices; Direct3D 8/9 use the NO3D adapter (device creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board (opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board's module, DirectDraw's non-display device, also beside a primary adapter without 3D",

@@ -100,13 +100,13 @@ int tdfx_port_napalm_map(const struct tdfx_napalm_io *io, unsigned chips)
     context_end();
     return c.error;
 }
-int tdfx_port_napalm_mode(const struct tdfx_napalm_io *io, const struct tdfx_napalm_mode *m)
+static bool mode_valid(const struct tdfx_napalm_mode *m)
 {
-    if (!io_valid(io) || !m || (m->chips != 1 && m->chips != 2 && m->chips != 4) ||
+    if (!m || (m->chips != 1 && m->chips != 2 && m->chips != 4) ||
         (m->bpp != 15 && m->bpp != 16 && m->bpp != 32) || m->band_height < 2 || m->band_height > 128 ||
         (m->band_height & (m->band_height-1)) || m->aa_sample_high > 2 ||
         (m->aa && (m->aa_color >= m->memory_bytes || m->aa_depth >= m->aa_depth_end ||
-                    m->aa_depth_end > m->memory_bytes))) return -22;
+                    m->aa_depth_end > m->memory_bytes))) return false;
     /* hwcSetSLIAAMode has an explicit mux branch for each supported mode.
      * Reject combinations for which upstream has no branch; returning zero
      * after initializing only the slave would be a false success. */
@@ -114,8 +114,13 @@ int tdfx_port_napalm_mode(const struct tdfx_napalm_io *io, const struct tdfx_nap
         bool supported = m->chips == 1 ? (!m->sli && m->aa && !m->aa_sample_high) :
             m->chips == 2 ? ((m->sli && (!m->aa || !m->aa_sample_high)) || (!m->sli && m->aa)) :
             ((m->sli && m->aa_sample_high <= 1) || (!m->sli && m->aa && m->aa_sample_high && m->analog));
-        if (!supported || (!m->aa && m->aa_sample_high) || (m->chips == 2 && m->aa_sample_high > 1)) return -22;
+        if (!supported || (!m->aa && m->aa_sample_high) || (m->chips == 2 && m->aa_sample_high > 1)) return false;
     }
+    return true;
+}
+int tdfx_port_napalm_mode(const struct tdfx_napalm_io *io, const struct tdfx_napalm_mode *m)
+{
+    if (!io_valid(io) || !mode_valid(m)) return -22;
     struct np_context c = {.io = io, .chips = m->chips};
     if (!context_begin(&c)) return -16;
     hwcBoardInfo b = board(m->chips);
@@ -286,6 +291,295 @@ int tdfx_port_napalm_readback(const struct tdfx_napalm_readback_io *io,
             *shift = value;
         }
     }
+    context_end();
+    return error;
+}
+
+/* lin_mode.c hwcSetSLIAAMode touches exactly these readable controls.
+ * dramCommand/dramData are commands, not state; the source initializes the
+ * slave's DRAM and the original timings below are restored on handback. */
+#define CONFIG_OFFSET(name) ((unsigned)offsetof(SstPCIConfigRegs, name))
+static const unsigned state_config[] = {
+    CONFIG_OFFSET(status_command), CONFIG_OFFSET(cfgInitEnable_FabID), CONFIG_OFFSET(cfgPciDecode),
+    CONFIG_OFFSET(cfgVideoCtrl0), CONFIG_OFFSET(cfgVideoCtrl1), CONFIG_OFFSET(cfgVideoCtrl2),
+    CONFIG_OFFSET(cfgSliLfbCtrl), CONFIG_OFFSET(cfgAADepthBufferAperture), CONFIG_OFFSET(cfgAALfbCtrl),
+    CONFIG_OFFSET(cfgSliAAMisc)
+};
+#undef CONFIG_OFFSET
+/* Standard VGA CRTC plus the two VSA extension registers setVideoModeSlave
+ * writes. Reserved indices are never written during restoration. */
+static bool state_crtc(unsigned index) { return index <= 0x18 || index == 0x1a || index == 0x1b; }
+#define IO_OFFSET(name) ((unsigned)offsetof(SstIORegs, name))
+static const unsigned state_registers[] = {
+    IO_OFFSET(pciInit0), IO_OFFSET(lfbMemoryConfig), IO_OFFSET(miscInit0), IO_OFFSET(miscInit1),
+    IO_OFFSET(dramInit0), IO_OFFSET(dramInit1), IO_OFFSET(tmuGbeInit), IO_OFFSET(vgaInit0), IO_OFFSET(vgaInit1),
+    IO_OFFSET(pllCtrl0), IO_OFFSET(pllCtrl1), IO_OFFSET(dacMode), IO_OFFSET(vidMaxRGBDelta), IO_OFFSET(vidProcCfg),
+    IO_OFFSET(vidScreenSize), IO_OFFSET(vidOverlayStartCoords), IO_OFFSET(vidOverlayEndScreenCoord),
+    IO_OFFSET(vidOverlayDudx), IO_OFFSET(vidOverlayDudxOffsetSrcWidth), IO_OFFSET(vidDesktopOverlayStride),
+    IO_OFFSET(vidDesktopStartAddr), IO_OFFSET(vidOverlayDvdy),
+    0x200000u + offsetof(SstRegs, sliCtrl), 0x200000u + offsetof(SstRegs, aaCtrl),
+    0x200000u + offsetof(SstRegs, chipMask)
+};
+#undef IO_OFFSET
+typedef char state_config_count[sizeof(state_config)/sizeof(*state_config) == TDFX_NAPALM_CONFIG_COUNT ? 1 : -1];
+typedef char state_register_count[sizeof(state_registers)/sizeof(*state_registers) == TDFX_NAPALM_STATE_REGS ? 1 : -1];
+static void keep_error(int *error, int e) { if (!*error && e) *error = e; }
+static int state_read(const struct tdfx_napalm_io *io, unsigned chip, unsigned offset, bool config, uint32_t *v)
+{
+    int e = config ? io->config_read(io->ctx, chip, offset, v) : io->read(io->ctx, chip, offset, v);
+    return e ? e : *v == UINT32_MAX ? -5 : 0;
+}
+static int state_idle(const struct tdfx_napalm_io *io, unsigned chips)
+{
+    uint64_t start = io->now(io->ctx), previous = start;
+    for (unsigned chip = 0; chip < chips; chip++) {
+        unsigned stable = 0;
+        for (unsigned n = 0; n < 1000000u; n++) {
+            uint32_t status, size0, size1, depth0, depth1;
+            int e = state_read(io, chip, 0, false, &status);
+            if (!e) e = state_read(io, chip, 0x80024, false, &size0);
+            if (!e) e = state_read(io, chip, 0x80054, false, &size1);
+            if (!e) e = state_read(io, chip, 0x80044, false, &depth0);
+            if (!e) e = state_read(io, chip, 0x80074, false, &depth1);
+            if (e) return e;
+            /* An enabled ring still belongs to its submitter, even empty. */
+            if ((size0 | size1) & 0x100u) return -16;
+            if (!(status & (1u << 9)) && !depth0 && !depth1) {
+                if (++stable == 3) break;
+            } else stable = 0;
+            uint64_t now = io->now(io->ctx);
+            if (now < previous || now - start > 200000u || n == 999999u) return -110;
+            previous = now;
+        }
+    }
+    return 0;
+}
+/* The BAR2 ports are shared. Enabling one chip without first disabling all
+ * others can program two VGA cores at once. PCI STATUS is never written. */
+static int state_select(const struct tdfx_napalm_io *io, const struct tdfx_napalm_state *s, unsigned chip)
+{
+    int e = 0;
+    for (unsigned i = 0; i < s->chips; i++)
+        keep_error(&e, io->config_write(io->ctx, i, 4, s->config[i][0] & 0xfffeu));
+    if (!e) e = io->config_write(io->ctx, chip, 4, (s->config[chip][0] & 0xffffu) | 1u);
+    return e;
+}
+static int state_commands(const struct tdfx_napalm_io *io, const struct tdfx_napalm_state *s)
+{
+    int e = 0;
+    for (unsigned i = 0; i < s->chips; i++)
+        keep_error(&e, io->config_write(io->ctx, i, 4, s->config[i][0] & 0xfffeu));
+    for (unsigned i = 0; i < s->chips; i++)
+        keep_error(&e, io->config_write(io->ctx, i, 4, s->config[i][0] & 0xffffu));
+    return e;
+}
+static int state_port(const struct tdfx_napalm_io *io, unsigned chip, unsigned port, uint8_t *v)
+{
+    uint32_t value = 0;
+    int e = io->port_read(io->ctx, chip, port, 8, &value);
+    if (!e) *v = (uint8_t)value;
+    return e;
+}
+static int indexed_read(const struct tdfx_napalm_io *io, unsigned chip, unsigned port,
+                        unsigned index, uint8_t *v)
+{
+    int e = io->port_write(io->ctx, chip, port, 8, index);
+    return e ? e : state_port(io, chip, port + 1, v);
+}
+static int attribute_access(const struct tdfx_napalm_io *io, unsigned chip, unsigned index,
+                            uint8_t *value, bool write)
+{
+    uint8_t ignored;
+    int e = state_port(io, chip, 0xda, &ignored); /* reset index/data flip-flop */
+    if (!e) e = io->port_write(io->ctx, chip, 0xc0, 8, index);
+    if (!e) e = write ? io->port_write(io->ctx, chip, 0xc0, 8, *value) : state_port(io, chip, 0xc1, value);
+    return e;
+}
+static int state_selectors(const struct tdfx_napalm_io *io, const struct tdfx_napalm_state *s, unsigned chip)
+{
+    int e = 0;
+    const uint8_t *v = s->selectors[chip];
+    keep_error(&e, io->port_write(io->ctx, chip, 0xd4, 8, v[0]));
+    keep_error(&e, io->port_write(io->ctx, chip, 0xc4, 8, v[1]));
+    keep_error(&e, io->port_write(io->ctx, chip, 0xce, 8, v[2]));
+    uint8_t ignored;
+    int reset = state_port(io, chip, 0xda, &ignored);
+    keep_error(&e, reset);
+    if (!reset) keep_error(&e, io->port_write(io->ctx, chip, 0xc0, 8, v[3]));
+    return e;
+}
+static int state_capture(const struct tdfx_napalm_io *io, struct tdfx_napalm_state *s, bool *restored)
+{
+    int error = state_idle(io, s->chips);
+    if (error) return error;
+    for (unsigned chip = 0; chip < s->chips; chip++) {
+        for (unsigned i = 0; i < TDFX_NAPALM_CONFIG_COUNT; i++) {
+            error = state_read(io, chip, state_config[i], true, &s->config[chip][i]);
+            if (error) return error; /* no configuration/selector mutation yet */
+        }
+        for (unsigned i = 0; i < TDFX_NAPALM_STATE_REGS; i++) {
+            error = state_read(io, chip, state_registers[i], false, &s->registers[chip][i]);
+            if (error) return error;
+        }
+    }
+    static const unsigned ports[] = {0xd4, 0xc4, 0xce, 0xc0, 0xcc, 0xc3};
+    for (unsigned chip = 0; !error && chip < s->chips; chip++) {
+        error = state_select(io, s, chip);
+        unsigned selectors = 0;
+        for (; !error && selectors < sizeof(ports)/sizeof(*ports); selectors++)
+            error = state_port(io, chip, ports[selectors], &s->selectors[chip][selectors]);
+        /* Selector reads precede index writes. On a read failure there is
+         * no selector mutation to undo. */
+        if (error) break;
+        for (unsigned i = 0; !error && i < 32; i++) if (state_crtc(i))
+            error = indexed_read(io, chip, 0xd4, i, &s->crtc[chip][i]);
+        for (unsigned i = 0; !error && i < 5; i++) error = indexed_read(io, chip, 0xc4, i, &s->sequencer[chip][i]);
+        for (unsigned i = 0; !error && i < 9; i++) error = indexed_read(io, chip, 0xce, i, &s->graphics[chip][i]);
+        for (unsigned i = 0; !error && i < 21; i++) error = attribute_access(io, chip, i, &s->attribute[chip][i], false);
+        int cleanup = state_selectors(io, s, chip);
+        keep_error(&error, cleanup);
+        if (cleanup && state_selectors(io, s, chip)) *restored = false;
+    }
+    int cleanup = state_commands(io, s);
+    keep_error(&error, cleanup);
+    if (cleanup && state_commands(io, s)) *restored = false;
+    if (!error) s->valid = true;
+    return error;
+}
+static int state_vga_verify(const struct tdfx_napalm_io *io, const struct tdfx_napalm_state *s, unsigned chip)
+{
+    int error = 0;
+    uint8_t value;
+    for (unsigned i = 0; i < 32; i++) if (state_crtc(i)) {
+        int e = indexed_read(io, chip, 0xd4, i, &value);
+        keep_error(&error, e ? e : value != s->crtc[chip][i] ? -5 : 0);
+    }
+    for (unsigned i = 0; i < 5; i++) {
+        int e = indexed_read(io, chip, 0xc4, i, &value);
+        keep_error(&error, e ? e : value != s->sequencer[chip][i] ? -5 : 0);
+    }
+    for (unsigned i = 0; i < 9; i++) {
+        int e = indexed_read(io, chip, 0xce, i, &value);
+        keep_error(&error, e ? e : value != s->graphics[chip][i] ? -5 : 0);
+    }
+    for (unsigned i = 0; i < 21; i++) {
+        int e = attribute_access(io, chip, i, &value, false);
+        keep_error(&error, e ? e : value != s->attribute[chip][i] ? -5 : 0);
+    }
+    static const unsigned ports[] = {0xcc, 0xc3};
+    for (unsigned i = 0; i < 2; i++) {
+        int e = state_port(io, chip, ports[i], &value);
+        keep_error(&error, e ? e : value != s->selectors[chip][4+i] ? -5 : 0);
+    }
+    keep_error(&error, state_selectors(io, s, chip));
+    static const unsigned selectors[] = {0xd4, 0xc4, 0xce, 0xc0};
+    for (unsigned i = 0; i < 4; i++) {
+        int e = state_port(io, chip, selectors[i], &value);
+        keep_error(&error, e ? e : value != s->selectors[chip][i] ? -5 : 0);
+    }
+    return error;
+}
+static int state_verify(const struct tdfx_napalm_io *io, const struct tdfx_napalm_state *s)
+{
+    int error = 0;
+    for (unsigned chip = 0; chip < s->chips; chip++) {
+        for (unsigned i = 0; i < TDFX_NAPALM_CONFIG_COUNT; i++) {
+            uint32_t value = 0, mask = i == 0 ? 0xffffu : i == 1 ? 0xffffff00u : UINT32_MAX;
+            int e = state_read(io, chip, state_config[i], true, &value);
+            keep_error(&error, e ? e : ((value ^ s->config[chip][i]) & mask) ? -5 : 0);
+        }
+        for (unsigned i = 0; i < TDFX_NAPALM_STATE_REGS; i++) {
+            uint32_t value = 0;
+            int e = state_read(io, chip, state_registers[i], false, &value);
+            keep_error(&error, e ? e : value != s->registers[chip][i] ? -5 : 0);
+        }
+    }
+    return error;
+}
+static int state_restore(const struct tdfx_napalm_io *io, struct tdfx_napalm_state *s)
+{
+    int error = state_idle(io, s->chips);
+    if (error) return error; /* no speculative restore over a live writer */
+    /* Stop all snooping before selecting the shared VGA ports or restoring
+     * chip-local state. The original source's disable mask is retained. */
+    const uint32_t snoop = (SST_ADDRESS_SNOOP_ENABLE | SST_MEMBASE0_SNOOP_ENABLE |
+        SST_MEMBASE1_SNOOP_ENABLE | SST_ADDRESS_SNOOP_SLAVE | SST_INIT_REGISTER_SNOOP_ENABLE) << 8;
+    for (unsigned chip = 0; chip < s->chips; chip++)
+        keep_error(&error, io->config_write(io->ctx, chip, 0x40, s->config[chip][1] & ~snoop));
+    if (error) return error;
+    for (unsigned chip = 0; chip < s->chips; chip++) {
+        int selected = state_select(io, s, chip);
+        keep_error(&error, selected);
+        if (!selected) {
+            /* The master was never reset or given another VGA mode. Only
+             * its address selectors were used by buildVideoModeData. */
+            if (chip) {
+                keep_error(&error, io->port_write(io->ctx, chip, 0xc2, 8, s->selectors[chip][4]));
+                keep_error(&error, io->port_write(io->ctx, chip, 0xc3, 8, s->selectors[chip][5]));
+                keep_error(&error, io->port_write(io->ctx, chip, 0xd4, 16, 0x11)); /* unlock CRTC */
+                for (unsigned i = 0; i < 32; i++) if (state_crtc(i) && i != 0x11)
+                    keep_error(&error, io->port_write(io->ctx, chip, 0xd4, 16, i | (uint32_t)s->crtc[chip][i] << 8));
+                keep_error(&error, io->port_write(io->ctx, chip, 0xd4, 16, 0x11 | (uint32_t)s->crtc[chip][0x11] << 8));
+                for (unsigned i = 1; i < 5; i++)
+                    keep_error(&error, io->port_write(io->ctx, chip, 0xc4, 16, i | (uint32_t)s->sequencer[chip][i] << 8));
+                keep_error(&error, io->port_write(io->ctx, chip, 0xc4, 16, (uint32_t)s->sequencer[chip][0] << 8));
+                for (unsigned i = 0; i < 9; i++)
+                    keep_error(&error, io->port_write(io->ctx, chip, 0xce, 16, i | (uint32_t)s->graphics[chip][i] << 8));
+                for (unsigned i = 0; i < 21; i++) {
+                    uint8_t value = s->attribute[chip][i];
+                    keep_error(&error, attribute_access(io, chip, i, &value, true));
+                }
+            }
+            keep_error(&error, state_vga_verify(io, s, chip));
+        }
+        /* Restore output enabling controls last. No FIFO/DRAM/triangle
+         * command is ever copied out of a read register and replayed. */
+        for (unsigned i = 0; i < TDFX_NAPALM_STATE_REGS; i++) if (i != 13)
+            keep_error(&error, io->write(io->ctx, chip, state_registers[i], s->registers[chip][i]));
+    }
+    for (unsigned chip = 0; chip < s->chips; chip++) for (unsigned i = 2; i < TDFX_NAPALM_CONFIG_COUNT; i++)
+        keep_error(&error, io->config_write(io->ctx, chip, state_config[i], s->config[chip][i]));
+    for (unsigned chip = 0; chip < s->chips; chip++)
+        keep_error(&error, io->config_write(io->ctx, chip, 0x40, s->config[chip][1]));
+    for (unsigned chip = 0; chip < s->chips; chip++)
+        keep_error(&error, io->write(io->ctx, chip, state_registers[13], s->registers[chip][13]));
+    keep_error(&error, state_commands(io, s));
+    keep_error(&error, state_verify(io, s));
+    if (!error) error = state_idle(io, s->chips);
+    if (!error) s->valid = false;
+    return error;
+}
+int tdfx_port_napalm_begin(const struct tdfx_napalm_io *io, const struct tdfx_napalm_mode *m,
+                          struct tdfx_napalm_state *s, bool *restored)
+{
+    if (restored) *restored = true;
+    if (!io_valid(io) || !mode_valid(m) || !s || !restored || s->valid) return -22;
+    struct np_context c = {.io = io, .chips = m->chips};
+    if (!context_begin(&c)) return -16;
+    s->chips = m->chips;
+    int error = state_capture(io, s, restored);
+    if (!error) {
+        /* tdfx_port_napalm_mode owns this same guard, so call its original
+         * body here with the same checked parameter contract. */
+        hwcBoardInfo b = board(m->chips);
+        if (!c.error) hwcSetSLIAAMode(&b, m->sli, m->aa, m->analog, m->band_height,
+            m->memory_bytes, m->chips, m->aa_sample_high, m->aa_color, m->aa_depth, m->aa_depth_end, m->bpp);
+        error = c.error;
+        *restored = false;
+        if (error) *restored = state_restore(io, s) == 0;
+    }
+    context_end();
+    return error;
+}
+int tdfx_port_napalm_end(const struct tdfx_napalm_io *io, struct tdfx_napalm_state *s, bool *restored)
+{
+    if (restored) *restored = false;
+    if (!io_valid(io) || !s || !s->valid || !restored ||
+        (s->chips != 1 && s->chips != 2 && s->chips != 4)) return -22;
+    struct np_context c = {.io = io, .chips = s->chips};
+    if (!context_begin(&c)) return -16;
+    int error = state_restore(io, s);
+    *restored = error == 0;
     context_end();
     return error;
 }

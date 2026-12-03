@@ -1488,5 +1488,8 @@
   },
   "generated": {
     "src/glsl/builtin_function.cpp": "sdk/mesa/generate_builtins.py; original Mesa compiler and Python generators, all builtin profiles"
+  },
+  "local_modifications": {
+    "fx-tdfxops-read-buffer": "src/mesa/drivers/dri/tdfx/tdfx_state.c: independent read-buffer selection; tdfx_span.c: colour span locks follow the actual renderbuffer and its pitch. Whole driver retained; original hashes remain in files/TDFX-SHA256SUMS. See TDFX-PATCHES.md."
   }
 }

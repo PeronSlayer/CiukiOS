@@ -31,6 +31,30 @@ int tdfx_port_napalm_map(const struct tdfx_napalm_io *, unsigned chips);
 int tdfx_port_napalm_mode(const struct tdfx_napalm_io *, const struct tdfx_napalm_mode *);
 int tdfx_port_napalm_render(const struct tdfx_napalm_io *, unsigned chips, unsigned band_log2,
                             unsigned samples, uint32_t fbz_mode, bool enabled);
+/* A caller-owned snapshot for the original mode routine, taken after BAR
+ * reservation/relocation and with all producers excluded. Initialize it
+ * to zero; valid state remains owned until end succeeds. No command or
+ * write-only rendering register is treated as readable state. */
+#define TDFX_NAPALM_CONFIG_COUNT 10u
+#define TDFX_NAPALM_STATE_REGS 25u
+struct tdfx_napalm_state {
+    unsigned chips;
+    bool valid;
+    uint32_t config[4][TDFX_NAPALM_CONFIG_COUNT];
+    uint32_t registers[4][TDFX_NAPALM_STATE_REGS];
+    uint8_t crtc[4][32];
+    uint8_t sequencer[4][5];
+    uint8_t graphics[4][9];
+    uint8_t attribute[4][21];
+    uint8_t selectors[4][6]; /* CRTC, sequencer, graphics, attribute, misc, enable */
+};
+/* Begin calls the complete upstream mode routine. Any error attempts an
+ * independent rollback. restored=false means authority must be retained.
+ * End refuses a live FIFO/busy chip before changing any saved control and
+ * verifies every restored readable control before invalidating the state. */
+int tdfx_port_napalm_begin(const struct tdfx_napalm_io *, const struct tdfx_napalm_mode *,
+                          struct tdfx_napalm_state *, bool *restored);
+int tdfx_port_napalm_end(const struct tdfx_napalm_io *, struct tdfx_napalm_state *, bool *restored);
 /* Offscreen counterpart of minihwc's hwcAAReadRegion16. The owner must
  * exclude every producer and own both decode ranges before prepare returns.
  * read_lfb addresses the current master aperture after upstream remapping.

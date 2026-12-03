@@ -124,7 +124,9 @@ static void triangle(unsigned units)
     w32_glVertex3f(-.5f, .5f, 0);
     w32_glEnd();
 }
+#ifndef CIUKI_SKIP_H1
 #include "mesa_hlgl.inc" /* the H1 GL harness: Half-Life hw.dll states */
+#endif
 
 static void chip_session(uint16_t device, unsigned bits, const char *name)
 {
@@ -244,8 +246,10 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     assert(model.closes == 1 && !model.service->drm);
     /* H1: Half-Life's GL renderer in the chip's modes (Voodoo3 and Banshee
      * render 16 bpp only; the VSA-100 both). */
+#ifndef CIUKI_SKIP_H1
     if (bits == 32) hl_gl(32);
     hl_gl(16);
+#endif
     /* An unqualified owner keeps the software provider. */
     display_bpp = bits;
     model.qualified = 0;
@@ -257,7 +261,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     free(model.service);
     chip_free(model.chip);
     printf("PASS %s: WGL -> Mesa tdfx + Glide3x h5 -> tdfx DRM verifier/transport: 10 GPU frames, resident "
-           "textures, shared contexts, Half-Life H1 states, software provider when unqualified\n", name);
+           "textures, shared contexts, software provider when unqualified\n", name);
 }
 int main(void)
 {
