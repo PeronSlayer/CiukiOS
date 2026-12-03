@@ -5,7 +5,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static uint32_t framebuffer[8192], texture[8192];
+static uint32_t framebuffer[8192], texture[8192], depthbuffer[8192];
+static void configure(struct r1d *, int);
 static void *gpu(void *opaque, uint64_t address, size_t bytes)
 {
     (void)opaque;
@@ -13,7 +14,132 @@ static void *gpu(void *opaque, uint64_t address, size_t bytes)
         return (unsigned char *)framebuffer + (size_t)(address - 0x100000);
     if (address >= 0x200000 && address - 0x200000 + bytes <= sizeof(texture))
         return (unsigned char *)texture + (size_t)(address - 0x200000);
+    if (address >= 0x300000 && address - 0x300000 + bytes <= sizeof(depthbuffer))
+        return (unsigned char *)depthbuffer + (size_t)(address - 0x300000);
     return NULL;
+}
+static void solid(struct r1d *m, int r200, uint32_t color, uint32_t z)
+{
+    const struct r3d_mem mem = {NULL, gpu};
+    uint32_t p[] = {0x80000008, 0x00030034,
+        0, 0, z, color, 0x41000000, 0, z, color, 0, 0x41000000, z, color};
+    if (r200) {
+        r1d_write(m, 0x2088, (1 << 11) | 1);
+        assert(!r1d_packet(m, 0x35, p + 1, 13, &mem));
+    } else assert(!r1d_packet(m, 0x29, p, 14, &mem));
+}
+static void fragments(struct r1d *m, int r200)
+{
+    /* Each test uses a constant interior fragment; coverage/interpolation
+     * cannot account for the expected compare, mask or arithmetic result. */
+    const unsigned xy = 9;
+    for (unsigned fmt = 0; fmt < 4; fmt++) {
+        static const unsigned formats[] = {3, 4, 6, 15};
+        static const uint32_t expected[] = {0xfc10, 0xf810, 0xffff0080, 0xff08};
+        configure(m, r200); r1d_write(m, 0x1c3c, formats[fmt] << 10);
+        solid(m, r200, 0xffff0080, 0);
+        if (fmt == 2) assert(framebuffer[xy] == expected[fmt]);
+        else assert(((uint16_t *)framebuffer)[xy] == expected[fmt]);
+    }
+    /* Each compare function sees less/equal/greater. Z24 writes retain S8,
+     * Z16 never touches its neighbour. R200 depth uses its independent
+     * tiled address even when the colour target is linear. */
+    static const unsigned accepts[][3] = {{0,0,0},{1,0,0},{1,1,0},{0,1,0},
+                                          {0,1,1},{0,0,1},{1,0,1},{1,1,1}};
+    for (unsigned zcpp = 2; zcpp <= 4; zcpp += 2) {
+        unsigned pitch = 128, offset = r200 ? (unsigned)r1d_surface_offset(zcpp, pitch, 0, 1, 1, 1, 1) : pitch + zcpp;
+        unsigned old = zcpp == 2 ? 0x8000 : 0x5a800000;
+        for (unsigned function = 0; function < 8; function++) for (unsigned relation = 0; relation < 3; relation++) {
+            configure(m, r200); memset(depthbuffer, 0xcd, sizeof(depthbuffer));
+            memcpy((unsigned char *)depthbuffer + offset, &old, zcpp);
+            r1d_write(m, 0x1c3c, (6 << 10) | 0x100);
+            r1d_write(m, 0x1c24, 0x300000); r1d_write(m, 0x1c28, pitch / zcpp);
+            r1d_write(m, 0x1c2c, (zcpp == 2 ? 0 : 2) | (function << 4) | (1u << 30));
+            solid(m, r200, 0xff112233, relation == 0 ? 0x3e800000 : relation == 1 ? 0x3f000000 : 0x3f400000);
+            assert(framebuffer[xy] == (accepts[function][relation] ? 0xff112233 : 0x7a7a7a7a));
+            unsigned got = 0; memcpy(&got, (unsigned char *)depthbuffer + offset, zcpp);
+            static const unsigned z16[] = {0x4000, 0x8000, 0xbfff}, z24[] = {0x400000, 0x800000, 0xbfffff};
+            unsigned want = zcpp == 2 ? z16[relation] : 0x5a000000 | z24[relation];
+            assert(got == (accepts[function][relation] ? want : old));
+            /* Disable depth writes with a passing compare. */
+            r1d_write(m, 0x1c2c, (zcpp == 2 ? 0 : 2) | (7 << 4));
+            solid(m, r200, 0xff445566, 0);
+            unsigned kept = 0; memcpy(&kept, (unsigned char *)depthbuffer + offset, zcpp);
+            assert(kept == got && framebuffer[xy] == 0xff445566);
+        }
+    }
+    /* All alpha compares, with equal and unequal values. Alpha discard
+     * precedes depth/stencil updates and must leave the colour untouched. */
+    for (unsigned function = 0; function < 8; function++) for (unsigned relation = 0; relation < 3; relation++) {
+        configure(m, r200); r1d_write(m, 0x1c38, 1u << 23);
+        r1d_write(m, 0x1c14, 128 | (function << 8));
+        unsigned alpha = relation == 0 ? 64 : relation == 1 ? 128 : 192;
+        solid(m, r200, alpha << 24 | 0x112233, 0);
+        assert(framebuffer[xy] == (accepts[function][relation] ? alpha << 24 | 0x112233 : 0x7a7a7a7a));
+    }
+    for (unsigned broken = 0; broken < (r200 ? 1u : 2u); broken++)
+      for (unsigned zero = 0; zero < 2; zero++)
+       for (unsigned op = 0; op < 8; op++) for (unsigned branch = 0; branch < 3; branch++) {
+        configure(m, r200); memset(depthbuffer, 0, sizeof(depthbuffer));
+        r1d_broken_stencil(m, broken);
+        unsigned offset = (unsigned)r1d_surface_offset(4, 128, 0, 1, r200, 1, 1);
+        unsigned old = zero ? 0x00800000 : 0xff800000; memcpy((unsigned char *)depthbuffer + offset, &old, 4);
+        r1d_write(m, 0x1c3c, (6 << 10) | 0x180);
+        r1d_write(m, 0x1c24, 0x300000); r1d_write(m, 0x1c28, 32);
+        r1d_write(m, 0x1d7c, 0x0fff003c); /* partial write mask, full compare mask */
+        r1d_write(m, 0x1c2c, 2 | ((branch == 1 ? 0u : 7u) << 4) |
+            ((branch == 0 ? 0u : 7u) << 12) | (op << (branch == 0 ? 16 : branch == 1 ? 24 : 20)));
+        solid(m, r200, 0xff112233, 0);
+        static const unsigned expected[2][2][8] = {
+            {{255,240,252,255,254,240,240,254}, {0,0,12,1,0,15,1,15}},
+            {{255,240,252,255,254,240,254,240}, {0,0,12,1,15,15,15,15}}
+        };
+        unsigned got; memcpy(&got, (unsigned char *)depthbuffer + offset, 4);
+        assert(got == (expected[broken][zero][op] << 24 | 0x800000));
+        assert(framebuffer[xy] == (branch == 2 ? 0xff112233 : 0x7a7a7a7a));
+    }
+    /* GL_SRC_ALPHA / ONE_MINUS_SRC_ALPHA, additive saturation, subtract;
+     * values chosen so the unquantized result is independently obvious. */
+    static const struct { unsigned ctl; uint32_t s, d, expected; } blends[] = {
+        {(38u << 16) | (39u << 24), 0x80ff0000, 0x400000ff, 0x6080007f},
+        {(33u << 16) | (33u << 24), 0x80a04010, 0x4090e080, 0xc0ffff90},
+        {(33u << 16) | (33u << 24) | (2u << 12), 0x80a04010, 0x4090e080, 0x40100000},
+        {(32u << 16) | (33u << 24), 0x80ff0000, 0x406080a0, 0x406080a0},
+        {(33u << 16) | (32u << 24), 0x80ff0000, 0x406080a0, 0x80ff0000}
+    };
+    for (unsigned i = 0; i < sizeof(blends) / sizeof(blends[0]); i++) {
+        configure(m, r200); framebuffer[xy] = blends[i].d;
+        r1d_write(m, 0x1c3c, (6 << 10) | 1); r1d_write(m, 0x1c20, blends[i].ctl);
+        solid(m, r200, blends[i].s, 0); assert(framebuffer[xy] == blends[i].expected);
+    }
+    /* Multiplying an all-one source by each factor exposes that factor
+     * exactly. These are literal channel values, not the model's helper. */
+    static const uint32_t factors[] = {0,0xffffffff,0xffffffff,0,0x406080a0,0xbf9f7f5f,
+        0xffffffff,0,0x40404040,0xbfbfbfbf,0xffbfbfbf,0x20305070,0xdfcfaf8f,0x20202020,0xdfdfdfdf};
+    for (unsigned f = 32; f <= (r200 ? 46u : 42u); f++) {
+        configure(m, r200); framebuffer[xy] = 0x406080a0;
+        r1d_write(m, 0x1c3c, (6 << 10) | 1); r1d_write(m, 0x3218, 0x20305070);
+        r1d_write(m, 0x1c20, (f << 16) | (32u << 24));
+        solid(m, r200, 0xffffffff, 0); assert(framebuffer[xy] == factors[f - 32]);
+    }
+    if (r200) {
+        static const uint32_t equations[] = {0x40904010,0x80a0e080,0x0000a070};
+        for (unsigned i = 0; i < 3; i++) {
+            configure(m, 1); framebuffer[xy] = 0x4090e080;
+            r1d_write(m, 0x1c3c, (6 << 10) | 1);
+            r1d_write(m, 0x1c20, (33u << 16) | (33u << 24) | ((i + 4u) << 12));
+            solid(m, 1, 0x80a04010, 0); assert(framebuffer[xy] == equations[i]);
+        }
+        configure(m, 1); framebuffer[xy] = 0x406080a0;
+        r1d_write(m, 0x1c3c, (6 << 10) | 1 | (1u << 16));
+        r1d_write(m, 0x3220, (33u << 16) | (33u << 24) | (4u << 12)); /* RGB min */
+        r1d_write(m, 0x321c, (33u << 16) | (33u << 24) | (5u << 12)); /* alpha max */
+        solid(m, 1, 0x80402010, 0); assert(framebuffer[xy] == 0x80402010);
+    }
+    configure(m, r200); framebuffer[xy] = 0xa5a5a5a5;
+    r1d_write(m, 0x1c3c, (6 << 10) | 0x40); r1d_write(m, 0x1d80, 6 << 8);
+    r1d_write(m, 0x1d84, 0x00ff00ff);
+    solid(m, r200, 0x3c3c3c3c, 0); assert(framebuffer[xy] == 0xa599a599);
 }
 static void configure(struct r1d *m, int r200)
 {
@@ -107,6 +233,7 @@ int main(void)
     struct r1d *m = r1d_create(); assert(m);
     const struct r3d_mem mem = {NULL, gpu};
     for (int r200 = 0; r200 < 2; r200++) {
+        fragments(m, r200);
         configure(m, r200);
         uint32_t p[] = {8, 0x00030034,
             0, 0, 0xffff0000, 0x41000000, 0, 0xff00ff00, 0, 0x41000000, 0xff0000ff};
@@ -162,6 +289,25 @@ int main(void)
         if (r200) assert(!r1d_packet(m, 0x35, rectangle + 1, 13, &mem));
         else assert(!r1d_packet(m, 0x29, rectangle, 14, &mem));
         assert(!memcmp(framebuffer, expected, sizeof(expected)));
+        /* Texture format 5 is ARGB4444; colour format 15 is ARGB4444.
+         * Texture format 15 is compressed DXT45 and must never be treated
+         * as an uncompressed halfword. Copy all three 16-bit formats with
+         * independent packed inputs and padded source rows. */
+        for (unsigned tf = 3; tf <= 5; tf++) {
+            configure(m, r200); memset(texture, 0x6b, sizeof(texture));
+            for (unsigned y = 0; y < 8; y++) for (unsigned x = 0; x < 8; x++)
+                ((uint16_t *)texture)[y * 16 + x] = (uint16_t)((y * 8 + x) * 317 + 19);
+            r1d_write(m, 0x1c3c, (tf == 5 ? 15 : tf) << 10);
+            r1d_write(m, 0x1c38, 0x10);
+            r1d_write(m, r200 ? 0x2c04 : 0x1c58, 0x80 | tf);
+            r1d_write(m, r200 ? 0x2c0c : 0x1d04, 0x00070007);
+            r1d_write(m, r200 ? 0x2c10 : 0x1d08, 0);
+            r1d_write(m, r200 ? 0x2d00 : 0x1c5c, 0x200000);
+            if (r200) { r1d_write(m, 0x208c, 2); assert(!r1d_packet(m, 0x35, rectangle + 1, 13, &mem)); }
+            else assert(!r1d_packet(m, 0x29, rectangle, 14, &mem));
+            for (unsigned y = 0; y < 8; y++) for (unsigned x = 0; x < 8; x++)
+                assert(((uint16_t *)framebuffer)[y * 8 + x] == (uint16_t)((y * 8 + x) * 317 + 19));
+        }
         assert(r1d_packet(m, 0x99, p, 1, &mem) < 0);
         r1d_stats(m, &pixels, &errors); assert(errors == 1);
         configure(m, r200);
@@ -169,6 +315,6 @@ int main(void)
         assert(r1d_packet(m, 0x2f, &short_array, 1, &mem) < 0);
     }
     r1d_destroy(m);
-    puts("classic model: 16/32-bit raw tiling and depth byte bijection, golden bank flips, tiled render/texture copy, shared edge once, bad packet refusal PASS");
+    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; raw tiling, texture, shared edges and bad packets PASS");
     return 0;
 }

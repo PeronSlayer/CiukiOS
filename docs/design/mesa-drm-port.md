@@ -1848,3 +1848,61 @@ The archive/source-browser and AMD PDF endpoints were inaccessible. The exact
 retained Mesa source, its stated 8x2 tile geometry and pixel byte counts
 support this source correction; no new ASIC register rule is inferred from
 unreadable manuals. The report records verification and remaining gaps.
+
+## fx-radeonops continuation: classic integer fragment tests
+
+The next host evidence step exercises the complete existing Mesa 7.11.2
+radeon/r200 GEM/CS producer with depth, alpha and blending enabled, including
+RGB565. The connected CP model decodes the retained register vocabulary in
+`radeon/server/radeon_reg.h` and `r200/r200_reg.h`: RB3D_CNTL, ZSTENCILCNTL,
+STENCILREFMASK, PP_MISC, PLANEMASK, ROPCNTL, BLENDCNTL and the separate R200
+ABLENDCNTL/CBLENDCNTL. Viewport Z must be transformed along with XY before
+normalized depth conversion. Raw depth uses the same complete pinned span
+address functions as the prior byte-layout checks.
+
+Primary sources researched are the [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+the [OpenGL 1.3 specification](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+(per-fragment alpha, stencil, depth and blending operations),
+[Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html) and
+[Linux r100.c](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/radeon/r100.c).
+The exact stable 6.1.100 table/checker and Mesa emission code are read from
+the retained hash-pinned sources; online v6.1 is a cross-check, not a
+replacement pin. Archive and AMD manual endpoints remain inaccessible.
+
+The independent packet tests use fixed expected packed colours, all integer
+depth/alpha compares, stencil fail/depth-fail/pass operations and write masks,
+blend arithmetic and masked logic. Connected tests must read actual original
+Mesa spans and the final programmed scanout through ATI CopyRegion. The
+16-bit scanout fixture must decode the programmed CRTC pixel width rather
+than assume four bytes per pixel. Those model/scanout changes are host-only;
+the separately listed R100 fallback correction below changes the installed
+classic driver's selection of its existing raster path.
+Deterministic host blend rounding and floating interpolation do not qualify
+undocumented silicon raster precision, dithering, multisampling, full texture
+combiners or all fixed-function states. Those remain explicit admission gaps.
+
+The connected S8 boundary tests exposed a retained R100 erratum rather than
+a new register encoding: `radeon_screen.c:612-619` sets
+RADEON_CHIPSET_BROKEN_STENCIL on original R100, and
+`radeon_state.c:1259-1286` documents that DEC and INC_WRAP decrement with
+wrap, while DEC_WRAP inverts. Its workaround maps GL_DECR_WRAP to DEC
+correctly, but maps GL_INCR_WRAP to saturating INC; GL_DECR remains wrapping.
+Thus GL_INCR_WRAP at 255 and GL_DECR at zero violate the OpenGL 1.3 integer
+stencil operations. The exact source is the retained 7.11.2 release; the
+same original source comment is available in the
+[upstream-source mirror](https://sources.debian.org/src/mesa/7.7.1-6/src/mesa/drivers/dri/radeon/radeon_state.c/)
+(7.7.1 corroboration only, not a new pin).
+
+Listed generated-view correction `0005-r100-stencil-fallback.patch` uses
+the driver's existing RADEON_FALLBACK_STENCIL transition and complete Mesa
+swrast/span path when stencil is enabled on that flagged ASIC and any
+front/core-back/EXT-back state requests GL_DECR or GL_INCR_WRAP. It recomputes
+that condition on both
+stencil-operation and enable changes, including framebuffer updates, so a
+previous refusal/fallback cannot remain latched after a valid GPU state
+returns. No client feature is removed and no stencil algorithm is rewritten.
+All other chips retain their original selection. Raw model tests encode
+the documented ASIC opcode aliases separately; connected GL tests must
+still require the correct GL result, including both endpoint values and
+partial write masks. This correction is required before counting the S8
+boundary checks as successful client behavior.

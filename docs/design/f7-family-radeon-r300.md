@@ -5557,3 +5557,57 @@ connector entry with VGA DDC, following the original table parser at
 changes only synthetic ROM input; it neither disables a production output
 nor qualifies LVDS/panel/OEM behavior. The original generic fallback
 connector fixtures on the existing boards remain available.
+
+### fx-radeonops continuation: RGB565 and integer fragment evidence
+
+The host classic pipeline now decodes RGB565 colour and copy textures,
+Z16/Z24 comparison/write enable, S8 operations and masks, alpha compare,
+blend factors/equations and R200 separate alpha, plus masked logic. Its
+independent packet tests and real Mesa GEM/CS tests are specified in
+`mesa-drm-port.md`'s integer-fragment continuation. Connected contexts cover
+32/16-bit colour with both 16/24-bit depth on each of the seven existing
+classic board fixtures, with final ATI PRESENT samples at the programmed
+scanout. GPU-state counters must confirm consumption of the tested
+fragment states; software-only drawing is not that evidence. Raster
+rounding/interpolation, dithering and complete fixed-function coverage
+remain separate open work. Support tiers remain partial. The separately
+listed Mesa R100 stencil selection correction is in `mesa-drm-port.md`.
+
+Repeated provider load after COMBIOS POST must preserve the fixture's
+detected VRAM size. Pinned Linux 6.1.100 `radeon_combios.c:3262-3321`
+uses different memory-config semantics before R200: the revision-zero
+table is a RAM probe list, whereas R200 reads a scalar MiB size. Supply
+the actual detected-memory table (misc-info pointer at header +0x5e,
+revision 1; detected-table pointer at misc +7; detected revision 0,
+MEM_CNTL at +1, MiB at +5) on the synthetic COMBIOS boards. Assert that
+CONFIG_MEMSIZE remains the measured model size after reset, thaw and
+reload. Do not weaken the production whole-VRAM ownership check to hide
+an inconsistent firmware fixture. This is independent of IGP stolen-RAM
+reservation, which remains missing.
+
+Sources researched: [pinned Linux stable Radeon](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100),
+[Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2)
+and [OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf).
+The exact retained stable source governs the firmware table; online source
+and archive access limitations are recorded in the implementation report.
+
+The new fresh RGB565 handover/freeze/final-release sequence exposes
+`WARN !bo->pin_count` on R100 5144 and RV100 5159 in a fresh normal
+`test_radeon_kms.py --skip-h1 --gallium-ddx -tclassic` run. The default
+full-suite run does not emit that record; parent-suite state/logging still
+needs isolation. The same normal LP64 binary without either live Mesa
+module emits the warning on 5144, 5159, 5157, 514c and 4966 during its
+ordinary 32-bit display lifecycle; this is a display-lifetime class defect,
+not evidence of a stencil arithmetic defect. Host backtraces locate
+`radeon_crtc_disable` via `__drm_helper_disable_unused_functions` and
+`drm_crtc_helper_set_config`. The full `radeon_suspend_kms` already unpins
+the primary framebuffer (`radeon_device.c:1571-1599`), while final CRTC
+disable unpins its retained framebuffer again (`radeon_legacy_crtc.c:1089-1104`).
+Correct pin ownership for teardown of a frozen display graph remains an
+implementation obligation, including partial close/retry, resume and all
+CRTCs; passing pixel checks and eventual allocation release do not qualify
+that path. Keep the warning visible. Do not add a pin-count guard to hide
+an ownership error or restart hardware after firmware handback merely to
+balance a reference. This is separate from the corrected Mesa R100 stencil
+selection and from the still-open multi-head rollback contract.

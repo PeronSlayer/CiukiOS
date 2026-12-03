@@ -157,3 +157,33 @@ and conversion checks, not a hardware raster precision claim. Raw nm and
 the PE composition gate still require unique external driver definitions.
 Primary sources and the unavailable-online-manual limitation are recorded
 in `docs/design/mesa-drm-port.md`'s 16-bit span audit and the report.
+
+## fx-radeonops continuation: integer fragment and RGB565 connected fixtures
+
+Host-only
+`tests/host/radeon_kms_classic_model.c` decodes the retained 7.11.2
+`radeon/server/radeon_reg.h` and `r200/r200_reg.h` fragment vocabulary,
+including separate R200 alpha/RGB blend registers. The existing complete
+span source views provide raw colour/depth/texture addresses; original
+Mesa GL entry points and readback remain in the connected module.
+Independent packet vectors and connected real GEM/CS/DDX tests are in
+`radeon_kms_classic_model_test.c`, `radeon_kms_gallium_ddx_test.c` and
+`radeon_kms_worker_test.c`. No register producer or verifier is substituted.
+Full ASIC interpolation/rounding, dithering and complete fixed-function
+coverage remain unqualified. Exact sources, commands and scope are in
+`docs/design/mesa-drm-port.md` and the continuation report.
+
+Generated-view patch `sdk/mesa/drivers/radeon/patches/0005-r100-stencil-fallback.patch`
+selects the complete existing swrast path for original R100's documented
+unrepresentable GL_DECR and GL_INCR_WRAP operations. The exact source
+`radeon_state.c:1259-1286` documents the opcode aliases and partial workaround;
+`radeon_screen.c:612-619` sets RADEON_CHIPSET_BROKEN_STENCIL only on original
+R100. The correction recomputes the existing RADEON_FALLBACK_STENCIL state
+on stencil-operation and enable/framebuffer changes. It adds no stencil
+algorithm, feature restriction, register encoding, external symbol or public
+header. Both faces are checked, existing BO/span locking is retained, and
+valid GPU state or disabling stencil clears this fallback. All original
+vendored bytes and hashes remain unchanged. Raw ASIC-quirk vectors and
+connected ideal GL endpoint/mask checks are separate oracles; the latter
+must pass on R100 too. Primary evidence and the decision precede the change
+in `docs/design/mesa-drm-port.md`.

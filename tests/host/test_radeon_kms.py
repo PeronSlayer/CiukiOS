@@ -32,7 +32,9 @@
 --gallium-ddx additionally builds/loads the real LP64 Gallium host module
 into a separate LP64 instance of the module/DDX model. It preserves the
 official ILP32 tier and does not replace its process-mapping/H1 oracle.
-With --skip-h1, --gallium-ddx runs only that supplemental LP64 tier."""
+With --skip-h1, --gallium-ddx runs only that supplemental LP64 tier.
+-tclassic selects the seven connected pre-R300 provider boards at runtime;
+the default remains the full board/module suite and all source/target gates."""
 from pathlib import Path
 import hashlib
 import os
@@ -691,6 +693,7 @@ def host_tier(common=None):
         return
     runtime_env = dict(ENV)
     runtime_env.pop("CIUKI_R300_GALLIUM_DDX_MODULE", None)
+    runtime_env.pop("CIUKI_RADEON_CLASSIC_DDX_MODULE", None)
     if connected:
         gallium = runpy.run_path(str(ROOT / "sdk/gallium/build.py"))
         module = gallium["build"](ROOT / "build/host" / ("gallium-r300" if ubsan else "gallium-r300-sanitize"), sanitize=not ubsan,

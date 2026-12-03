@@ -19,6 +19,7 @@
 #include <ciuki/mm.h>   /* VMM_CACHE_WC/UC */
 #include "../../src/kernel/drivers/video/radeon2d/kms_worker.h"
 #include "radeon_kms_backend_glue.h"
+#include "radeon_kms_classic_model.h"
 
 typedef int (*rk_worker_scanout_fn)(void *ctx, unsigned x, unsigned y, uint32_t *pixel);
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
@@ -58,6 +59,9 @@ int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width,
 int rk_classic_render_lifecycle(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
                                 int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
                                 int (*between)(void *), void *between_ctx) __attribute__((weak));
+int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                unsigned color_bits, unsigned depth_bits,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx) __attribute__((weak));
 int rkb_provider_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
 int rkb_provider_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height,
                                 unsigned back, const unsigned (*rect)[6], unsigned count, int stale_screen);
@@ -70,6 +74,7 @@ void rk_worker_gpu_hang(void);
 unsigned rk_worker_gpu_resets(void);
 unsigned rk_ddx_model_3d_pixels(void);
 unsigned rk_ddx_model_3d_errors(void);
+unsigned rk_ddx_model_classic_states(void);
 int rk_worker_frozen_master(int fd);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
 void rk_ddc_monitor(int wide);     /* c25 (radeon_kms_cp_test.c): the four-width monitor */
@@ -136,6 +141,12 @@ static int live_present(void *ctx, unsigned handle, unsigned pitch, unsigned wid
         fprintf(stderr, "worker (%04x): live PRESENT %u answered %d (back %u pitch %u %ux%u)\n", wdevice, l->presents, e,
                 l->back, pitch, width, height);
     return e;
+}
+static int present565(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
+{
+    struct live *l = ctx;
+    l->presents++;
+    return rkb_present_back(l->lf, handle, pitch, width, height, 2, l->back);
 }
 static int classic_window_present(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
 {
@@ -245,8 +256,7 @@ static int mapped(void *ctx, const struct fb_device *m, int applied)
         (applied != VMM_CACHE_WC && applied != VMM_CACHE_UC)) return -5;
     f.last_applied = applied;
     if (a->draw) {
-        uint32_t *p = (uint32_t *)(m->mapped + f.draw_y * m->pitch + f.draw_x * 4u);
-        *p = f.draw_colour;
+        memcpy((void *)(m->mapped + f.draw_y * m->pitch + f.draw_x * (m->bpp / 8u)), &f.draw_colour, m->bpp / 8u);
     }
     return 0;
 }
@@ -695,6 +705,16 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
                 fprintf(stderr, "classic %04x: center=%08x corner=%08x\n", device, center, corner);
             }
             WCHECK(shows(scanout, ctx, 320, 240, 0x000000ffu) && shows(scanout, ctx, 10, 10, 0x0000ff00u));
+            if (rk_classic_render_fragments) {
+                for (unsigned depth = 16; depth <= 24; depth += 8) {
+                    WCHECK(!rk_classic_render_fragments(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480,
+                                                         32, depth, live_present, &l));
+                    WCHECK(shows(scanout, ctx, 320, 240, 0x0000ff00u) && shows(scanout, ctx, 10, 10, 0) &&
+                           !rk_ddx_model_3d_errors());
+                }
+                const unsigned states = R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL;
+                WCHECK((rk_ddx_model_classic_states() & states) == states);
+            }
             if (rk_classic_wgl_render) {
                 WCHECK(!rk_classic_wgl_render(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480, 0,
                                                live_present, &l));
@@ -736,6 +756,37 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         WCHECK(w.server == server && w.epoch == epoch && w.resumes == resumes + 1 && !w.restarts);
         const struct display_kms_provider *s = f.registered;
         WCHECK(!change_begin() && !s->handback(&w) && !s->release(&w) && !s->restore(&w, &fw));
+        if (rk_classic_render_fragments && getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE")) {
+            struct fb_device rgb565 = fw;
+            rgb565.bpp = 16; rgb565.pitch = 640 * 2; rgb565.size = rgb565.pitch * rgb565.height;
+            rgb565.red_size = 5; rgb565.red_pos = 11; rgb565.green_size = 6; rgb565.green_pos = 5;
+            rgb565.blue_size = 5; rgb565.blue_pos = 0; rgb565.rsvd_size = rgb565.rsvd_pos = 0;
+            rgb565.mode_id = 0x111;
+            int e = s->handover(&w, &rgb565, &owed);
+            if (e) fprintf(stderr, "worker %04x RGB565: handover=%d reason=%s stage=%u owed=%u\n",
+                           device, e, w.reason, (unsigned)w.stage, (unsigned)owed);
+            WCHECK(!e && !owed && f.attached && f.frame.bpp == 16);
+            rkb_detach(); rkb_reset_boot();
+            WCHECK(!rkb_provider_attach(w.provider.generation, 640, 480, 16, wdevice));
+            unsigned back = 0, pitch = 0;
+            WCHECK(!rkb_back_layout(0, 640, 480, &back, &pitch) && back && pitch >= 1280 && !rkb_reserve());
+            int fd = drmOpen("radeon", "pci:0000:01:00.0"); WCHECK(fd > 0);
+            struct live l = {.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(fd)), .back = back};
+            WCHECK(l.lf && !rkb_authenticate(l.lf));
+            /* The existing live_present names a 32-bit image. Use a typed
+             * callback here so the real provider validates RGB565. */
+            for (unsigned depth = 16; depth <= 24; depth += 8) {
+                WCHECK(!rk_classic_render_fragments(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480,
+                                                     16, depth, present565, &l));
+                WCHECK(shows(scanout, ctx, 320, 240, 0x07e0u) && shows(scanout, ctx, 10, 10, 0) &&
+                       !rk_ddx_model_3d_errors());
+            }
+            const unsigned states = R1D_RGB565 | R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL;
+            WCHECK((rk_ddx_model_classic_states() & states) == states);
+            WCHECK(!drmClose(fd)); rkb_unreserve();
+            WCHECK(!change_begin() && !s->handback(&w) && !s->release(&w) && !s->restore(&w, &rgb565));
+            printf("worker %04x: RGB565 GEM/CS colour + Z16/Z24 tests and actual ATI PRESENT scanout PASS\n", device);
+        }
         WCHECK(!radeon_kms_worker_unregister(&w) && !f.registered && !w.server && !w.provided);
         WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && live_allocations == baseline);
         WCHECK(host_builds == host_releases && !forbidden);

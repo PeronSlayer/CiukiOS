@@ -419,6 +419,8 @@ unsigned rk_ddx_model_3d_errors(void)
     if (st.unsupported) fprintf(stderr, "live Gallium model: %s\n", st.last_unsupported);
     return st.unsupported + m.r3d_unsupported;
 }
+unsigned rk_ddx_model_classic_states(void);
+unsigned rk_ddx_model_classic_states(void) { return r1d_states(r1d); }
 
 /* A register write the CP performs (from the ring or an IB). */
 static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
@@ -921,7 +923,7 @@ static unsigned long p_from_user(void *ctx, void *to, unsigned long long from, u
 { (void)ctx; if (!n) return 0; if (!from) return n; memcpy(to, (const void *)(uintptr_t)from, n); return 0; }
 static unsigned long p_to_user(void *ctx, unsigned long long to, const void *from, unsigned long n)
 { (void)ctx; if (!n) return 0; if (!to) return n; memcpy((void *)(uintptr_t)to, from, n); return 0; }
-static bool verbose;
+static bool verbose, classic_only;
 static void p_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -956,7 +958,10 @@ static void p_rom_release(void *ctx, const unsigned char *data, size_t bytes) { 
 static void model_reset(unsigned device, unsigned bus, unsigned family)
 {
     classic_family = family < CHIP_R300;
-    if (r1d) r1d_reset(r1d, family >= CHIP_R200);
+    if (r1d) {
+        r1d_reset(r1d, family >= CHIP_R200);
+        r1d_broken_stencil(r1d, family == CHIP_R100);
+    }
     uint8_t *vram = m.vram;
     memset(&m, 0, sizeof(m));
     m.vram = vram;
@@ -1035,6 +1040,14 @@ static void make_rom(int atom)
         rom_image[0x281] = (uint8_t)(VRAM_BYTES >> 20);
         rom_image[0x282] = 0;
         rom_image[0x285] = 0xff;
+        /* COMBIOS_DETECTED_MEM_TABLE: misc (+0x5e), rev 1, detected
+         * memory pointer at +7; rev 0, MEM_CNTL at +1, MiB at +5.
+         * Pre-R200's fallback memory-config table is a probe list, not
+         * the R200 scalar size above. A posted model board supplies its
+         * detected size so an actual POST on thaw/reload preserves it. */
+        put16(0x100 + 0x5e, 0x2c0); rom_image[0x2c0] = 1;
+        put16(0x2c0 + 7, 0x2e0); rom_image[0x2e0] = 0;
+        put32(0x2e0 + 1, 1); put16(0x2e0 + 5, VRAM_BYTES >> 20);
         /* This matrix models an external CRT, including on Mobility RV380.
          * Declare that board wiring in COMBIOS instead of triggering the
          * no-table heuristic's unmodelled LVDS panel. Original parser:
@@ -3927,10 +3940,13 @@ static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
     const unsigned crtc_gen_cntl = 0x0050, crtc2_gen_cntl = 0x03f8, crtc_en = 1u << 25;
     unsigned delta = (m.reg[crtc_gen_cntl / 4] & crtc_en) ? 0 : (m.reg[crtc2_gen_cntl / 4] & crtc_en) ? 0x100 : 1;
     if (delta == 1 || !pixel) return -1;
-    uint64_t offset = m.reg[(0x0224 + delta) / 4], pitch = (uint64_t)(m.reg[(0x022c + delta) / 4] & 0x7ffu) * 8u * 4u;
-    uint64_t at = offset + (uint64_t)y * pitch + (uint64_t)x * 4u;
-    if (!pitch || at + 4 > VRAM_BYTES) return -1;
-    memcpy(pixel, m.vram + at, 4);
+    unsigned format = (m.reg[(delta ? crtc2_gen_cntl : crtc_gen_cntl) / 4] >> 8) & 15;
+    unsigned cpp = format == 6 ? 4 : format == 4 ? 2 : 0;
+    uint64_t offset = m.reg[(0x0224 + delta) / 4], pitch = (uint64_t)(m.reg[(0x022c + delta) / 4] & 0x7ffu) * 8u * cpp;
+    uint64_t at = offset + (uint64_t)y * pitch + (uint64_t)x * cpp;
+    if (!cpp || !pitch || at + cpp > VRAM_BYTES) return -1;
+    *pixel = 0;
+    memcpy(pixel, m.vram + at, cpp);
     return 0;
 }
 
@@ -4691,8 +4707,15 @@ static void test_provider_owner(void)
     pvh.valid = 1;
     CHECK(radeon_kms_provider_load(&h) == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
     CHECK(radeon_kms_unbind() == 0);
+    unsigned tested_boards = 0;
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
         const struct board *board = &boards[i];
+        if (classic_only) {
+            unsigned family = 0, flags = 0;
+            CHECK(!rk_identify(board->device, &family, &flags));
+            if (family >= CHIP_R300) continue;
+        }
+        tested_boards++;
         provider_board(board);
         h = provider_host(board->device);
         int e = radeon_kms_provider_load(&h);
@@ -4734,14 +4757,15 @@ static void test_provider_owner(void)
         ddc_edid = NULL;
         if (worker) fprintf(stderr, "provider %04x: worker failed at fixture line %d\n", board->device, worker);
         CHECK(!worker && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        CHECK(m.reg[CONFIG_MEMSIZE / 4] == VRAM_BYTES);
         CHECK(scratch_back() && !(m.config[4] & 4) && !pvh.quarantines && !m.faults);
         for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
     }
     CHECK(live_allocs == before);
     CHECK(radeon_kms_bind(&platform) == 0);
-    printf("provider owner: whole-VRAM KMS provider on %zu boards, ATI KMS activation on it, live-file refusal, "
+    printf("provider owner: whole-VRAM KMS provider on %u boards, ATI KMS activation on it, live-file refusal, "
            "BIOS scratch back, bus mastering off, guest exclusion and identity refusals, KMS scanout worker cycles PASS\n",
-           sizeof(boards) / sizeof(boards[0]));
+           tested_boards);
 }
 
 static void test_display_provider(void)
@@ -4906,10 +4930,16 @@ int main(int argc, char **argv)
         unload_and_check();
     }
     const unsigned long long layer_allocs = live_allocs;
-    /* -tdisplay (test_radeon_kms.py passes its -t arguments): the display
-     * provider, native libdrm and activation tests alone. */
+    /* test_radeon_kms.py passes -t arguments: -tdisplay selects the display
+     * provider/libdrm/activation tiers; -tclassic selects connected classic
+     * provider boards alone for fragment-state iteration. Neither changes
+     * the default complete suite or the production module's options. */
     bool display_only = false;
-    for (int i = 1; i < argc; i++) display_only |= !strcmp(argv[i], "-tdisplay");
+    for (int i = 1; i < argc; i++) {
+        display_only |= !strcmp(argv[i], "-tdisplay");
+        classic_only |= !strcmp(argv[i], "-tclassic");
+    }
+    if (classic_only) goto provider;
     if (display_only) goto display;
     test_dma_views();
     test_identity();
@@ -4945,6 +4975,7 @@ int main(int argc, char **argv)
 display:
     test_pll_deadlines();
     test_display_provider();
+provider:
     test_provider_owner();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);

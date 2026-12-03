@@ -16,7 +16,8 @@ DRI = 'third_party/mesa-7.11.2/src/mesa/drivers/dri'
 PATCHES = {'radeon_common_context.c': '0001-dri2-no-sarea.patch',
            'radeon_fbo.c': '0002-single-buffer-resize.patch',
            'radeon_common.c': '0003-no-depth-renderbuffer.patch',
-           'radeon_span.c': '0004-16bit-span-address.patch'}
+           'radeon_span.c': '0004-16bit-span-address.patch',
+           'radeon_state.c': '0005-r100-stencil-fallback.patch'}
 
 
 def patched(root, source):

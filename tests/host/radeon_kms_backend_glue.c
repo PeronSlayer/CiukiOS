@@ -463,7 +463,7 @@ int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, 
     struct ciuki_w32_render3d_args a;
     memset(&a, 0, sizeof(a));
     a.kind = query ? CIUKI_DRM_QUERY : CIUKI_DRM_OPEN;
-    a.width = width; a.height = height; a.format = 32; a.levels = 24;
+    a.width = width; a.height = height; a.format = provider_env.bpp; a.levels = 24;
     struct ciuki_drm_info info;
     memset(&info, 0, sizeof(info));
     int r = registered->layout(registered->ctx, &service, &a, &info);

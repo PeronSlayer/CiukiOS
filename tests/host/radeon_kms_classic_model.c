@@ -3,7 +3,9 @@
  * Packet/layout source: Linux 6.1.100 r100.c r100_packet3_check and
  * r100_get_vtx_size; register fields: Mesa 7.11.2 server/radeon_reg.h and
  * r200_reg.h. Ordinary barycentric triangle coverage is independent of
- * Mesa's producer. Only unlit colour and nearest copy textures are modeled.
+ * Mesa's producer. Unlit colour, nearest copy textures and the integer
+ * fragment tests are modeled. Blend rounding is a deterministic GL oracle,
+ * not a prediction of undocumented ASIC intermediate precision.
  * Unsupported draws fail explicitly. Raw BO colour/texture addresses use
  * complete pinned Mesa span helpers, with independent golden offsets in
  * the unit fixture. No production raster code uses this model. Floating
@@ -16,7 +18,7 @@
 #include <string.h>
 struct r1d {
     uint32_t reg[0x4000 / 4], vectors[1024][4];
-    unsigned vector, component, stride, r200, pixels, errors, pending;
+    unsigned vector, component, stride, r200, pixels, errors, pending, states, broken_stencil;
     struct { unsigned size, stride, address; } arrays[16];
     unsigned count;
 };
@@ -25,7 +27,9 @@ struct vertex { double x, y, z, w, s, t; uint32_t color; };
 struct r1d *r1d_create(void) { return calloc(1, sizeof(struct r1d)); }
 void r1d_destroy(struct r1d *m) { free(m); }
 void r1d_reset(struct r1d *m, int r200) { memset(m, 0, sizeof(*m)); m->r200 = !!r200; }
+void r1d_broken_stencil(struct r1d *m, int enabled) { m->broken_stencil = !!enabled; }
 void r1d_stats(const struct r1d *m, unsigned *pixels, unsigned *errors) { *pixels = m->pixels; *errors = m->errors; }
+unsigned r1d_states(const struct r1d *m) { return m->states; }
 static int fail(struct r1d *m, const char *why)
 { if (!m->errors++) fprintf(stderr, "classic model: %s\n", why); return -1; }
 static double fp(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
@@ -86,14 +90,18 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
         if (!isfinite(out[3]) || out[3] <= 0) return fail(m, "clip W");
         v->x = out[0] / out[3] * fp(R(m, 0x1d98)) + fp(R(m, 0x1d9c));
         v->y = out[1] / out[3] * fp(R(m, 0x1da0)) + fp(R(m, 0x1da4));
+        v->z = out[2] / out[3] * fp(R(m, 0x1da8)) + fp(R(m, 0x1dac));
     } else if (!m->r200 && (R(m, 0x1c4c) & (1u << 24))) {
         /* RV100's software TNL supplies NDC, not screen coordinates
          * (radeon_swtcl.c radeonSetVertexFormat). The SE still applies
          * the viewport when VPORT_XY_XFORM_ENABLE is set. */
         v->x = v->x * fp(R(m, 0x1d98)) + fp(R(m, 0x1d9c));
         v->y = v->y * fp(R(m, 0x1da0)) + fp(R(m, 0x1da4));
+        if (R(m, 0x1c4c) & (1u << 25))
+            v->z = v->z * fp(R(m, 0x1da8)) + fp(R(m, 0x1dac));
     }
     if (!isfinite(v->x) || !isfinite(v->y) || fabs(v->x) > 1e6 || fabs(v->y) > 1e6 ||
+        !isfinite(v->z) || fabs(v->z) > 1e10 ||
         !isfinite(v->s) || !isfinite(v->t) || fabs(v->s) > 2048 || fabs(v->t) > 2048)
         return fail(m, "vertex coordinate range");
     return 0;
@@ -102,6 +110,160 @@ static double edge(const struct vertex *a, const struct vertex *b, double x, dou
 { return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x); }
 static int inclusive(const struct vertex *a, const struct vertex *b)
 { return b->y < a->y || (b->y == a->y && b->x > a->x); }
+/* Register compare order is shared by alpha, stencil and depth (not GL's
+ * enum order). Inputs are quantized integers before comparison. */
+static int compare(unsigned function, unsigned a, unsigned b)
+{
+    switch (function) {
+    case 0: return 0;
+    case 1: return a < b;
+    case 2: return a <= b;
+    case 3: return a == b;
+    case 4: return a >= b;
+    case 5: return a > b;
+    case 6: return a != b;
+    default: return 1;
+    }
+}
+static unsigned stencil_op(unsigned op, unsigned old, unsigned ref)
+{
+    switch (op) {
+    case 0: return old;
+    case 1: return 0;
+    case 2: return ref;
+    case 3: return old == 255 ? 255 : old + 1;
+    case 4: return old ? old - 1 : 0;
+    case 5: return old ^ 255;
+    case 6: return (old + 1) & 255;
+    default: return (old - 1) & 255;
+    }
+}
+static unsigned expand(unsigned x, unsigned bits)
+{ return (x * 255u + ((1u << bits) - 1u) / 2u) / ((1u << bits) - 1u); }
+static uint32_t unpack(unsigned format, uint32_t x)
+{
+    if (format == 4) return 0xff000000u | expand(x >> 11, 5) << 16 |
+        expand((x >> 5) & 63, 6) << 8 | expand(x & 31, 5);
+    if (format == 3) return (x & 0x8000 ? 0xff000000u : 0) | expand((x >> 10) & 31, 5) << 16 |
+        expand((x >> 5) & 31, 5) << 8 | expand(x & 31, 5);
+    if (format == 15) return expand(x >> 12, 4) << 24 | expand((x >> 8) & 15, 4) << 16 |
+        expand((x >> 4) & 15, 4) << 8 | expand(x & 15, 4);
+    return x;
+}
+static uint32_t pack(unsigned format, uint32_t x)
+{
+    if (format == 4) return ((x >> 8) & 0xf800) | ((x >> 5) & 0x7e0) | ((x >> 3) & 31);
+    if (format == 3) return ((x >> 16) & 0x8000) | ((x >> 9) & 0x7c00) | ((x >> 6) & 0x3e0) | ((x >> 3) & 31);
+    if (format == 15) return ((x >> 16) & 0xf000) | ((x >> 12) & 0xf00) | ((x >> 8) & 0xf0) | ((x >> 4) & 15);
+    return x;
+}
+static unsigned factor(unsigned f, uint32_t s, uint32_t d, uint32_t constant, unsigned shift)
+{
+    unsigned sc = (s >> shift) & 255, dc = (d >> shift) & 255, sa = s >> 24, da = d >> 24;
+    switch (f) {
+    case 32: return 0;
+    case 33: return 255;
+    case 34: return sc;
+    case 35: return 255 - sc;
+    case 36: return dc;
+    case 37: return 255 - dc;
+    case 38: return sa;
+    case 39: return 255 - sa;
+    case 40: return da;
+    case 41: return 255 - da;
+    case 42: return shift == 24 ? 255 : sa < 255 - da ? sa : 255 - da;
+    case 43: return (constant >> shift) & 255;
+    case 44: return 255 - ((constant >> shift) & 255);
+    case 45: return constant >> 24;
+    default: return 255 - (constant >> 24);
+    }
+}
+static int blend_valid(struct r1d *m, unsigned control)
+{
+    unsigned sf = (control >> 16) & 63, df = (control >> 24) & 63;
+    return sf >= 32 && sf <= (m->r200 ? 46u : 42u) && df >= 32 && df <= (m->r200 ? 46u : 41u) && df != 42;
+}
+static uint32_t blend(struct r1d *m, uint32_t s, uint32_t d)
+{
+    uint32_t result = 0;
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        unsigned ctl = R(m, m->r200 && (R(m, 0x1c3c) & (1u << 16)) ?
+            (shift == 24 ? 0x321c : 0x3220) : 0x1c20);
+        unsigned op = (ctl >> 12) & (m->r200 ? 7 : 3);
+        int sc = (s >> shift) & 255, dc = (d >> shift) & 255, value;
+        if (op == 4 || op == 5) value = op == 4 ? (sc < dc ? sc : dc) : (sc > dc ? sc : dc);
+        else {
+            int a = sc * (int)factor((ctl >> 16) & 63, s, d, R(m, 0x3218), shift);
+            int b = dc * (int)factor((ctl >> 24) & 63, s, d, R(m, 0x3218), shift);
+            int sum = op >= 6 ? b - a : op >= 2 ? a - b : a + b;
+            value = (sum + 127) / 255;
+        }
+        if (value < 0) value = 0;
+        if (value > 255) value = 255;
+        result |= (unsigned)value << shift;
+    }
+    return result;
+}
+static uint32_t logic(unsigned op, uint32_t s, uint32_t d)
+{
+    /* Truth-table encoding from RB3D_ROPCNTL: bits select ~s~d, ~sd,
+     * s~d, sd respectively. COPY is 12, XOR is 6. */
+    return ((op & 1) ? ~s & ~d : 0) | ((op & 2) ? ~s & d : 0) |
+           ((op & 4) ? s & ~d : 0) | ((op & 8) ? s & d : 0);
+}
+static int fragment(struct r1d *m, const struct r3d_mem *mem, unsigned x, unsigned y,
+                    unsigned format, uint32_t color, double z)
+{
+    unsigned control = R(m, 0x1c3c), zs = R(m, 0x1c2c), cpp = format == 6 ? 4 : 2;
+    if (format == 4) m->states |= R1D_RGB565;
+    if (control & 0x100) m->states |= (zs & 15) == 0 ? R1D_Z16 : R1D_Z24;
+    if (control & 0x80) m->states |= R1D_STENCIL;
+    if (control & 1) m->states |= R1D_BLEND;
+    if (R(m, 0x1c38) & (1u << 23)) m->states |= R1D_ALPHA;
+    if ((R(m, 0x1c38) & (1u << 23)) &&
+        !compare((R(m, 0x1c14) >> 8) & 7, color >> 24, R(m, 0x1c14) & 255)) return 0;
+    if (control & 0x180) {
+        unsigned zcpp = (zs & 15) == 0 ? 2 : 4, max = zcpp == 2 ? 65535 : 0xffffff;
+        unsigned pitch = R(m, 0x1c28);
+        int64_t at = r1d_surface_offset(zcpp, (pitch & 0x1ff8) * zcpp, (pitch >> 16) & 3, 1, m->r200, x, y);
+        if (at < 0) return fail(m, "depth pitch/tiling");
+        void *dst = memory(m, mem, (uint64_t)R(m, 0x1c24) + (uint64_t)at, zcpp);
+        if (!dst) return -1;
+        uint32_t old = 0; memcpy(&old, dst, zcpp);
+        unsigned value = (unsigned)lrint(fmin(1, fmax(0, z)) * max);
+        unsigned refmask = R(m, 0x1d7c), ref = refmask & 255, stencil = old >> 24;
+        int spass = !(control & 0x80) || compare((zs >> 12) & 7, ref & (refmask >> 16), stencil & (refmask >> 16));
+        int zpass = !(control & 0x100) || compare((zs >> 4) & 7, value, old & max);
+        uint32_t next = old;
+        if ((control & 0x100) && spass && zpass && (zs & (1u << 30))) next = (next & ~max) | value;
+        if (control & 0x80) {
+            unsigned op = (zs >> (!spass ? 16 : !zpass ? 24 : 20)) & 7;
+            /* R100 (not RV100/RV200) opcode erratum, documented in the
+             * original radeon_state.c radeonStencilOpSeparate. */
+            if (m->broken_stencil) {
+                if (op == 4 || op == 6) op = 7;
+                else if (op == 7) op = 5;
+            }
+            unsigned out = stencil_op(op, stencil, ref);
+            unsigned mask = refmask >> 24;
+            next = (next & 0xffffff) | ((out & mask) | (stencil & ~mask)) << 24;
+        }
+        memcpy(dst, &next, zcpp);
+        if (!spass || !zpass) return 0;
+    }
+    unsigned pitch = R(m, 0x1c48);
+    int64_t at = r1d_surface_offset(cpp, (pitch & 0x3ffe) * cpp, (pitch >> 16) & 3, 0, m->r200, x, y);
+    if (at < 0) return fail(m, "colour pitch/tiling");
+    void *dst = memory(m, mem, (uint64_t)R(m, 0x1c40) + (uint64_t)at, cpp);
+    if (!dst) return -1;
+    uint32_t old = 0; memcpy(&old, dst, cpp);
+    if (control & 1) color = blend(m, color, unpack(format, old));
+    color = pack(format, color);
+    if (control & 0x40) color = logic((R(m, 0x1d80) >> 8) & 15, color, old);
+    color = (color & R(m, 0x1d84)) | (old & ~R(m, 0x1d84));
+    memcpy(dst, &color, cpp); m->pixels++;
+    return 0;
+}
 static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *b, const struct vertex *c,
                     const struct r3d_mem *mem)
 {
@@ -109,8 +271,15 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
     if (!area) return 0;
     if (area < 0) { const struct vertex *t = b; b = c; c = t; area = -area; }
     unsigned texture = !!(R(m, 0x1c38) & 0x10);
-    if (((R(m, 0x1c3c) >> 10) & 15) != 6 || (R(m, 0x1c3c) & 0x1c1))
-        return fail(m, "colour format, blend or depth test");
+    unsigned control = R(m, 0x1c3c), format = (control >> 10) & 15, zs = R(m, 0x1c2c);
+    if (format != 3 && format != 4 && format != 6 && format != 15) return fail(m, "colour format");
+    if ((control & 0x180) && ((zs & 15) != 0 && (zs & 15) != 2)) return fail(m, "depth format");
+    if ((control & 0x80) && (zs & 15) != 2) return fail(m, "stencil without Z24S8");
+    if (control & 1) {
+        if (m->r200 && (control & (1u << 16))) {
+            if (!blend_valid(m, R(m, 0x321c)) || !blend_valid(m, R(m, 0x3220))) return fail(m, "blend factors");
+        } else if (!blend_valid(m, R(m, 0x1c20))) return fail(m, "blend factors");
+    }
     unsigned width = (R(m, 0x1c44) & 0xffff) + 1, height = (R(m, 0x1c44) >> 16) + 1;
     if (width > 2049 || height > 2049) return fail(m, "render extent");
     int x0 = (int)fmax(0, floor(fmin(a->x, fmin(b->x, c->x))));
@@ -135,23 +304,18 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
             unsigned pitch = R(m, m->r200 ? 0x2c10 : 0x1d08) + 32;
             unsigned offset = R(m, m->r200 ? 0x2d00 : 0x1c5c);
             unsigned address = offset & ~31u;
-            if ((fmt & 15) != 6 || !(fmt & 0x80)) return fail(m, "texture format");
+            unsigned tf = fmt & 15, tcpp = tf == 6 ? 4 : 2;
+            if ((tf != 3 && tf != 4 && tf != 5 && tf != 6) || !(fmt & 0x80)) return fail(m, "texture format");
             int sx = (int)floor((u * a->s + v * b->s + w * c->s) * ((sz & 0x7ff) + 1));
             int sy = (int)floor((u * a->t + v * b->t + w * c->t) * (((sz >> 16) & 0x7ff) + 1));
             if (sx < 0 || sy < 0) return fail(m, "texture coordinates");
-            int64_t at = r1d_surface_offset(4, pitch, (offset >> 2) & 3, 0, m->r200, (unsigned)sx, (unsigned)sy);
+            int64_t at = r1d_surface_offset(tcpp, pitch, (offset >> 2) & 3, 0, m->r200, (unsigned)sx, (unsigned)sy);
             if (at < 0) return fail(m, "texture pitch/tiling");
-            void *src = memory(m, mem, (uint64_t)address + (uint64_t)at, 4);
+            void *src = memory(m, mem, (uint64_t)address + (uint64_t)at, tcpp);
             if (!src) return -1;
-            memcpy(&color, src, 4);
+            uint32_t texel = 0; memcpy(&texel, src, tcpp); color = unpack(tf == 5 ? 15 : tf, texel);
         }
-        unsigned pitch = R(m, 0x1c48);
-        int64_t at = r1d_surface_offset(4, (pitch & 0x3ffe) * 4u, (pitch >> 16) & 3, 0, m->r200, (unsigned)x, (unsigned)y);
-        if (at < 0) return fail(m, "colour pitch/tiling");
-        void *dst = memory(m, mem, (uint64_t)R(m, 0x1c40) + (uint64_t)at, 4);
-        if (!dst) return -1;
-        uint32_t old; memcpy(&old, dst, 4); color = (color & R(m, 0x1d84)) | (old & ~R(m, 0x1d84));
-        memcpy(dst, &color, 4); m->pixels++;
+        if (fragment(m, mem, (unsigned)x, (unsigned)y, format, color, u * a->z + v * b->z + w * c->z)) return -1;
     }
     return 0;
 }

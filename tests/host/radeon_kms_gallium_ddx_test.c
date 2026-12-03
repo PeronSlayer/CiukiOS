@@ -27,7 +27,7 @@ struct bridge {
      * is the fixture's radeon_ddx_present_submit). */
     int back_mode;
     int window_mode;
-    unsigned pitch, width, height, presents, present_handle;
+    unsigned pitch, width, height, presents, present_handle, cpp;
     /* fx-r300 c22 (design 21.35): the single run through the KMS provider:
      * PRESENT goes to the kernel's provider backend (its provider_present,
      * the server's copy) instead of being recorded for the fixture. */
@@ -41,6 +41,7 @@ struct bridge {
     void *buffers_ctx;
     unsigned buffer_queries;
 };
+unsigned rk_ddx_model_3d_pixels(void);
 static int bridge_buffers(void *opaque, uint32_t width, uint32_t height, uint32_t *front, uint32_t *back,
                           uint32_t *pitch)
 {
@@ -79,7 +80,7 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
     } else if (request == CG_DRM_IOCTL_PRESENT) {
         const struct cg_drm_present *q = data;
         if (b->back_mode && q->handle && !q->offset && q->pitch == b->pitch && q->width == b->width &&
-            q->height == b->height && q->cpp == 4) {
+            q->height == b->height && q->cpp == (b->cpp ? b->cpp : 4)) {
             b->presents++;
             b->present_handle = q->handle;
             error = !b->window_mode && b->present ? b->present(b->present_ctx, q->handle, q->pitch, q->width, q->height) : 0;
@@ -103,6 +104,141 @@ static int wgl_window_copy(void *opaque)
 {
     struct bridge *b = opaque;
     return b->present ? b->present(b->present_ctx, b->present_handle, b->pitch, b->width, b->height) : -EINVAL;
+}
+int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                unsigned color_bits, unsigned depth_bits,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx);
+int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                unsigned color_bits, unsigned depth_bits,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx)
+{
+#define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "classic fragments: %u/%u line %d: %s\n", \
+    color_bits, depth_bits, __LINE__, #c); abort(); } } while (0)
+    uint32_t chipset = 0;
+    struct drm_radeon_info info = {.request = RADEON_INFO_DEVICE_ID, .value = (uintptr_t)&chipset};
+    REQUIRE(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_INFO, &info));
+    const char *path = getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE");
+    void *module = path ? dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) : NULL;
+    REQUIRE(module);
+#define LOAD(ret, name, args) ret (*name) args = (ret (*) args)dlsym(module, #name); REQUIRE(name)
+    LOAD(struct cm_context *, cm_create, (const struct cm_display *, struct cm_context *));
+    LOAD(int, cm_make_current, (struct cm_context *));
+    LOAD(int, cm_swap, (struct cm_context *));
+    LOAD(void, cm_destroy, (struct cm_context *));
+    LOAD(void *, cm_get_proc, (const char *));
+#undef LOAD
+    struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd, .back_mode = 1,
+        .pitch = pitch, .width = width, .height = height, .cpp = color_bits / 8, .present = present, .present_ctx = ctx};
+    struct cm_display d = {.driver = RADEON_KMS_CLASSIC_FAMILY, .chipset = chipset, .width = width, .height = height,
+        .color_bits = color_bits, .depth_bits = depth_bits, .double_buffer = 1, .back = name, .color_pitch = pitch,
+        .stencil_bits = depth_bits == 24 ? 8 : 0, .opaque = &b, .ioctl = transport};
+    struct cm_context *c = cm_create(&d, NULL);
+    REQUIRE(c && cm_make_current(c));
+#define GL(ret, name, args) ret (*name) args = (ret (*) args)cm_get_proc(#name); REQUIRE(name)
+    GL(void, glViewport, (int, int, int, int));
+    GL(void, glClearColor, (float, float, float, float));
+    GL(void, glClearDepth, (double));
+    GL(void, glClear, (unsigned));
+    GL(void, glEnable, (unsigned));
+    GL(void, glDisable, (unsigned));
+    GL(void, glDepthFunc, (unsigned));
+    GL(void, glDepthMask, (unsigned char));
+    GL(void, glClearStencil, (int));
+    GL(void, glStencilFunc, (unsigned, int, unsigned));
+    GL(void, glStencilOp, (unsigned, unsigned, unsigned));
+    GL(void, glStencilMask, (unsigned));
+    GL(void, glBlendFunc, (unsigned, unsigned));
+    GL(void, glAlphaFunc, (unsigned, float));
+    GL(void, glColor4f, (float, float, float, float));
+    GL(void, glBegin, (unsigned));
+    GL(void, glVertex3f, (float, float, float));
+    GL(void, glEnd, (void));
+    GL(void, glReadPixels, (int, int, int, int, unsigned, unsigned, void *));
+    GL(void, glFinish, (void));
+    GL(unsigned, glGetError, (void));
+#undef GL
+#define TRI(z, r, g, b, a) do { glColor4f(r,g,b,a); glBegin(4); \
+    glVertex3f(-.75f,-.75f,z); glVertex3f(.75f,-.75f,z); glVertex3f(0,.75f,z); glEnd(); } while (0)
+#define RGB(r,g,b) do { unsigned char pixel[4] = {0}; \
+    glReadPixels((int)width/2,(int)height/2,1,1,0x1908,0x1401,pixel); \
+    if (pixel[0] != (r) || pixel[1] != (g) || pixel[2] != (b)) \
+        fprintf(stderr,"fragment RGB got %u,%u,%u expected %u,%u,%u\n",pixel[0],pixel[1],pixel[2],r,g,b); \
+    REQUIRE(pixel[0] == (r) && pixel[1] == (g) && pixel[2] == (b) && !glGetError()); } while (0)
+    glViewport(0, 0, (int)width, (int)height); glDisable(0x0bd0); /* GL_DITHER: exact quantization cases */
+    glClearColor(0, 0, 0, 1); glClearDepth(1); glEnable(0x0b71);
+    /* GL enum order differs from the hardware register compare order.
+     * Exhaust all functions at less/equal/greater without sharing the
+     * model's compare helper or expected table. */
+    static const unsigned expected[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    for (unsigned f = 0; f < 8; f++) for (unsigned relation = 0; relation < 3; relation++) {
+        glDepthMask(1); glClear(0x4100); glDepthFunc(0x207); TRI(0, 0,0,1,1);
+        glDepthFunc(0x200 + f); TRI(((float)relation - 1) * .5f, 1,0,0,1);
+        unsigned accepted = (expected[f] >> relation) & 1;
+        RGB(accepted ? 255 : 0, 0, accepted ? 0 : 255);
+    }
+    /* No-write depth: the near red draw must not hide a middle green draw. */
+    glDepthMask(1); glClear(0x4100); glDepthFunc(0x207); TRI(.5f, 0,0,1,1);
+    glDepthFunc(0x201); glDepthMask(0); TRI(-.5f, 1,0,0,1);
+    glDepthMask(1); TRI(0, 0,1,0,1); RGB(0,255,0);
+    if (depth_bits == 24) {
+        glEnable(0x0b90); glDisable(0x0b71); /* GL_STENCIL_TEST, no depth */
+        glStencilMask(255); glClearStencil(128);
+        glStencilOp(0x1e00, 0x1e00, 0x1e00); /* KEEP */
+        for (unsigned f = 0; f < 8; f++) for (unsigned relation = 0; relation < 3; relation++) {
+            glClear(0x4500); glStencilFunc(0x200 + f, (int)(64 + relation * 64), 255);
+            TRI(0, 1,0,0,1);
+            unsigned accepted = (expected[f] >> relation) & 1;
+            RGB(accepted ? 255 : 0, 0, 0);
+        }
+        static const unsigned ops[] = {0x1e00,0,0x1e01,0x1e02,0x1e03,0x150a,0x8507,0x8508};
+        static const unsigned values[][8] = {{255,240,252,255,254,240,240,254}, {0,0,12,1,0,15,1,15}};
+        for (unsigned endpoint = 0; endpoint < 2; endpoint++)
+         for (unsigned op = 0; op < 8; op++) for (unsigned branch = 0; branch < 3; branch++) {
+            glClearStencil(endpoint ? 0 : 255);
+            glStencilMask(255); glClear(0x4500); glStencilMask(15);
+            glStencilFunc(branch == 0 ? 0x200 : 0x207, 0x3c, 255);
+            glEnable(0x0b71); glDepthFunc(branch == 1 ? 0x200 : 0x207);
+            glStencilOp(branch == 0 ? ops[op] : 0x1e00, branch == 1 ? ops[op] : 0x1e00,
+                        branch == 2 ? ops[op] : 0x1e00);
+            glFinish();
+            unsigned before = rk_ddx_model_3d_pixels();
+            TRI(0, 1,0,0,1);
+            unsigned char value = 0;
+            glReadPixels((int)width/2, (int)height/2, 1, 1, 0x1901, 0x1401, &value);
+            unsigned error = glGetError();
+            if (value != values[endpoint][op] || error)
+                fprintf(stderr, "stencil endpoint=%u op=%u branch=%u got=%u expected=%u GL error=%x\n",
+                        endpoint, op, branch, value, values[endpoint][op], error);
+            REQUIRE(value == values[endpoint][op] && !error);
+            if (branch == 2) {
+                unsigned after = rk_ddx_model_3d_pixels();
+                int software = chipset >= 0x5144 && chipset <= 0x5147 && (op == 4 || op == 6);
+                REQUIRE(software ? after == before : after > before);
+            }
+            RGB(branch == 2 ? 255 : 0, 0, 0);
+        }
+        glDisable(0x0b90); glStencilMask(255);
+    }
+    glDisable(0x0b71); glClear(0x4000); TRI(0, 0,0,1,1);
+    glEnable(0x0be2); glBlendFunc(0x302, 0x303); TRI(0, 1,0,0,.5f);
+    /* RGB565 truncates to 5 bits; original spantmp2.h reads floor(n*255/31). */
+    if (color_bits == 16) RGB(131,0,123); else RGB(128,0,127);
+    glDisable(0x0be2); glEnable(0x0bc0); glAlphaFunc(0x204, .5f);
+    TRI(0, 0,1,0,.25f); /* GL_GREATER discards */
+    if (color_bits == 16) RGB(131,0,123); else RGB(128,0,127);
+    TRI(0, 0,1,0,1); RGB(0,255,0); glDisable(0x0bc0);
+    /* Final frame is checked independently at the programmed scanout by
+     * the worker, after actual GEM/CS and ATI DRI2 CopyRegion. */
+    REQUIRE(!cm_swap(c) && !glGetError());
+    REQUIRE(cm_make_current(NULL)); cm_destroy(c);
+    REQUIRE(b.cs && b.presents == 1 && !b.fallback && b.maps == b.unmaps);
+    REQUIRE(!pthread_mutex_destroy(&b.lock)); REQUIRE(!dlclose(module));
+    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %salpha and blend via real GEM/CS/DDX PASS\n",
+           chipset, color_bits, depth_bits, depth_bits == 24 ? "24 stencil compares/48 masked S8 endpoint ops, " : "");
+    return 0;
+#undef RGB
+#undef TRI
+#undef REQUIRE
 }
 int rk_classic_render_resize(int fd, unsigned name, unsigned pitch,
                             int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
