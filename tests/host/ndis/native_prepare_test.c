@@ -103,6 +103,8 @@ uint64_t ndis_execution_now(void) { return 0; }
 void task_sleep_ms(uint32_t ms) { (void)ms; }   /* fx-ndis round 32 (agent G): the held-release wait */
 /* Referenced by the bound host's interrupt path (kept by ASan builds); never reached here. */
 bool irq_chain_pending(unsigned i,int h,gen_t g,uint32_t t) { (void)i;(void)h;(void)g;(void)t;assert(0);return false; }
+bool irq_chain_resolve_pending(unsigned i,int h,gen_t g,uint32_t t,bool recognized)
+{ (void)i;(void)h;(void)g;(void)t;(void)recognized;assert(!"prepare must not deliver interrupts");return false; }
 int irq_chain_remove(unsigned i,irq_chain_handler_t fn,const char *o) { (void)i;(void)fn;(void)o;assert(0);return -1; }
 /* The host's dispatcher is i386 assembly (userhost dispatch); 64 int3 bytes
  * stand in for it: prepare only copies it into the runtime's first page. */

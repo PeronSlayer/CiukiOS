@@ -26,6 +26,11 @@ static int isa_resources_open(struct cp_app *a,const struct ciuki_device_record 
     memcpy(r->key,key,sizeof(key));
     int e=isa_call(a,CIUKI_ISA_RES_STATE);
     if(e) { isa_resources_error(a,e);return 1; }
+    struct ciuki_isa_resources current=*r;current.action=CIUKI_ISA_RES_CURRENT;
+    e=a->host.isa_resources(a->host.ctx,&current);
+    if(e) { isa_resources_error(a,e);return 1; }
+    a->isa_current_count=current.count<CIUKI_ISA_DEVICE_RESOURCES?current.count:CIUKI_ISA_DEVICE_RESOURCES;
+    memcpy(a->isa_current,current.item,a->isa_current_count*sizeof(*current.item));
     a->isa_automatic=!(r->flags&CIUKI_ISA_RES_FORCED);a->isa_entry=0;
     isa_resources_sheet(a);return 1;
 }
@@ -88,8 +93,14 @@ static void isa_resource_value(struct cp_app *a)
     a->isa_candidate=r->item[a->isa_entry];a->isa_next=r->next;
     char body[256];snprintf(body,sizeof(body),_("Setting: %08X - %08X\n%s"),r->start,r->start+r->length-1,
                            r->conflict?_("* Conflicts with another device."):_("No conflicting device found."));
+    bool current=false;
+    for(unsigned i=0;i<a->isa_current_count;i++) {
+        const struct ciuki_isa_resource_item *x=&a->isa_current[i],*v=&a->isa_candidate;
+        if(x->type==v->type && x->start==v->start && x->length==v->length) current=true;
+    }
+    char marked[260];snprintf(marked,sizeof(marked),"%s%s",current?"# ":"",body);
     const char *buttons[]={_("Use setting"),_("Next setting"),_("Cancel")};
-    du_message(a->ui,ISA_VALUE,_("Change Setting"),body,DU_DLG_ICON_INFO,buttons,3,0,2);
+    du_message(a->ui,ISA_VALUE,_("Change Setting"),marked,DU_DLG_ICON_INFO,buttons,3,0,2);
 }
 static int isa_resources_event(struct cp_app *a,const struct du_event *e)
 {

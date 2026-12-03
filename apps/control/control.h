@@ -802,6 +802,8 @@ struct cp_app {
     char isa_values[CIUKI_ISA_DEVICE_RESOURCES][64],isa_config_names[16][32];
     unsigned isa_entry,isa_cursor,isa_next;
     struct ciuki_isa_resource_item isa_candidate;
+    struct ciuki_isa_resource_item isa_current[CIUKI_ISA_DEVICE_RESOURCES];
+    unsigned isa_current_count;
     int isa_automatic;
     int devices_ok, system_tab, properties_device, detail_list;
     int settings_refresh_pending;

@@ -62,7 +62,7 @@ static int interrupt(void *ctx,bool install,uint32_t isr,uint32_t dpc)
     /* The native registry owns synchronization and pending accounting. A
      * routine still chained on the line (round 24) keeps it armed. */
     int ok=ndis_native_irq_unbind(n);
-    if(n->irq_attached) (void)n->hardware->mask(n,false);
+    if(n->irq_attached || n->isa_irq_attached) (void)n->hardware->mask(n,false);
     return ok;
 }
 static void link(void *ctx,bool carrier)
@@ -615,6 +615,10 @@ int ndis_native_miniport_init(struct ndis_native *n)
                                       member_package};                   /* round 33 (decision 4b) */
     if(!ndis_mp_init(&n->miniport,&n->nt,&n->channel,&ops)) return 0;
     n->miniport.raw_irq=n->pci.irq_line;
+    n->miniport.isa_interrupt=n->nonpci;
+    if(n->nonpci) for(unsigned i=0;i<n->isa.count;i++)
+        if(n->isa.item[i].type==NDIS_CM_IRQ && n->isa.item[i].start==n->pci.irq_line)
+            n->miniport.isa_latched=!(n->isa.item[i].flags&NDIS_CM_IRQ_LEVEL);
     if(!ndis_services_init(&n->ndis,&n->miniport,&services,n->runtime_base+256+NDIS_NT_EXPORTS*32)) return 0;
     n->ndis.bus_number=n->nonpci?0:n->pci.bus;
     if(n->nonpci) { n->ndis.isa=&n->isa;n->ndis.isa_pnp=n->isa_id.origin==NDIS_ISA_PNP; }

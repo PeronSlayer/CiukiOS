@@ -126,6 +126,8 @@ struct ndis_native {
     uint32_t shared_address,adapter_context,callback_token[NDIS_RING_SLOTS];
     uint32_t result_token[NDIS_RING_SLOTS],result[NDIS_RING_SLOTS];
     bool irq_attached,detach_pending,retained,irq_accounted,dpc_phase;
+    uint16_t isa_irq_attached,isa_irq_pending,isa_irq_detach;
+    uint8_t isa_irq_active;
     /* fx-ndis round 24 (lead decision 2): the routines connected to the
      * host's line, chained as Windows chains interrupt objects on one vector
      * (ReactOS 0.4.15 ntoskrnl/ke/i386/irqobj.c KeConnectInterrupt,
@@ -137,7 +139,7 @@ struct ndis_native {
      * latched walks every routine and passes again while one recognised
      * (isr_pass). Recognising routines that asked for a DPC (dpc_owed, bit
      * per entry) run their DPCs in order before the line is rearmed. */
-    struct ndis_native_isr { uint32_t isr,dpc,context,object;bool live,service,shared,latched; } isrs[NDIS_NATIVE_ISRS];
+    struct ndis_native_isr { uint32_t isr,dpc,context,object;bool live,service,shared,latched;uint8_t line,dirql; } isrs[NDIS_NATIVE_ISRS];
     uint8_t isr_at,dpc_owed;bool isr_any,isr_pass;
     /* fx-ndis round 32 (teams): the other adapters of the group (installed
      * before ndis_native_bind, claims and grants already in the host's

@@ -3,6 +3,8 @@
 #include "runtime.h"
 #include "accommon.h"
 #include "acinterp.h"
+#include "device.h"
+#include "pnpbios.h"
 #include <ciuki/edid.h>
 extern int display_monitor_acpi(const uint8_t *,unsigned,unsigned) __attribute__((weak));
 static unsigned ddc_devices;
@@ -223,6 +225,20 @@ static ACPI_STATUS device(ACPI_HANDLE handle, UINT32 level, void *ctx, void **re
             return AE_OK;
         }
     }
+    if(!serial && r->hid[0] && has(handle,"_CRS") && has(handle,"_STA")) {
+        uint32_t sta=0;ACPI_STATUS error=fw_integer(handle,"_STA",&sta);
+        if(error || !(sta&1u)) {
+            unavailable(r,error);r->state=CIUKI_FIRMWARE_UNSUPPORTED;
+            text(r->reason,sizeof(r->reason),"Device absent or status unavailable; no activation.",r);return AE_OK;
+        }
+        if(!(sta&2u)) {
+            /* ACPI 6.2.2: inactive _CRS assignments are ignored. Its raw
+             * descriptor shapes still form the _SRS template. */
+            int cached=fw_isa_collect(handle,r->id);
+            if(cached) unavailable(r,cached==-12?AE_NO_MEMORY:AE_BAD_DATA);
+            text(r->reason,sizeof(r->reason),"Device disabled; current resource assignments are inactive.",r);return AE_OK;
+        }
+    }
     if (matches(r,"PNP0C0C") || matches(r,"PNP0C0E")) r->capabilities |= CIUKI_FW_CAP_BUTTON;
     if (matches(r,"PNP0C09")) r->capabilities |= CIUKI_FW_CAP_EC;
     if (has(handle, "_LID")) r->capabilities |= CIUKI_FW_CAP_LID;
@@ -236,6 +252,10 @@ static ACPI_STATUS device(ACPI_HANDLE handle, UINT32 level, void *ctx, void **re
     ACPI_STATUS s = AcpiWalkResources(handle, "_CRS", resource, r);
     if (fw_error()) s = fw_error();
     fw_budget_end(); unavailable(r, s);
+    if(r->hid[0]) {
+        int cached=fw_isa_collect(handle,r->id);
+        if(cached) unavailable(r,cached==-12?AE_NO_MEMORY:AE_BAD_DATA);
+    }
     return AE_OK;
 }
 void fw_pnp_discover(void)
@@ -252,16 +272,45 @@ void fw_pnp_discover(void)
         struct ciuki_firmware_record *r = append(); if (!r) break;
         r->origin = CIUKI_FIRMWARE_PNP_BIOS; r->state = CIUKI_FIRMWARE_UNSUPPORTED;
         text(r->path, sizeof(r->path), "PnP BIOS", r); text(r->hid, sizeof(r->hid), "$PnP", r);
-        text(r->reason, sizeof(r->reason), "PnP BIOS present; firmware node calls and ISA configuration are disabled.", r);
+        int ready=fw_pnp_prepare(p,n);
+        if(!ready) r->state=CIUKI_FIRMWARE_DISCOVERED;
+        text(r->reason, sizeof(r->reason), ready?"PnP BIOS entry is invalid; node calls unavailable.":
+             "PnP BIOS present; nodes use the serialized firmware broker when ACPI does not own enumeration.", r);
         break;
     }
     fw_os->table_unmap(rom, 65536);
+}
+static void pnp_nodes(void)
+{
+    struct ndis_cm_requirements *q=fw_os->alloc(sizeof(*q));
+    if(!q) { flags|=CIUKI_FIRMWARE_INCOMPLETE;return; }
+    for(unsigned handle=0;handle<255;handle++) {
+        struct ndis_isa_identity id;struct ndis_cm_assignment boot;
+        if(firmware_pnp_resources(handle,&id,q,&boot)) continue;
+        struct ciuki_firmware_record *r=append();if(!r) break;
+        r->origin=CIUKI_FIRMWARE_PNP_BIOS;
+        text(r->path,sizeof(r->path),id.device_id,r);
+        text(r->hid,sizeof(r->hid),id.hardware_ids[0]=='*'?id.hardware_ids+1:id.hardware_ids,r);
+        for(const char *p=id.compatible_ids;*p && r->cid_count<4;p+=strlen(p)+1)
+            text(r->cid[r->cid_count++],sizeof(r->cid[0]),*p=='*'?p+1:p,r);
+        text(r->reason,sizeof(r->reason),"PnP BIOS node; Configuration Manager assigns device resources.",r);
+        for(unsigned i=0;i<boot.count;i++) {
+            const struct ndis_cm_item *x=&boot.item[i];unsigned before=r->resource_count;
+            unsigned type=x->type==NDIS_CM_IO?0:x->type==NDIS_CM_IRQ?1:x->type==NDIS_CM_DMA?2:3;
+            extent(r,type,x->start,x->length);
+            if(type==1 && r->resource_count>before) r->resources[before].flags=
+                ((x->flags&NDIS_CM_IRQ_LEVEL)?0u:1u)|((x->flags&NDIS_CM_IRQ_SHARE)?0u:2u)|4u;
+        }
+    }
+    fw_os->free(q);
 }
 static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool power)
 {
     complete = false; count = 0; flags = 0; status = 0; memset(handles, 0, sizeof(handles));
     ddc_devices=0;ddc_complete=false;
     fw_bind(ops); fw_runtime = power;
+    fw_isa_reset();
+    fw_pnp_reset();
     fw_scan_begin();
     fw_classes_reset();
     fw_budget_stage("tables", NULL);
@@ -312,6 +361,11 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
         uint32_t live; fw_alloc_stats(&live, &high_water);
         if (initialized && !fw_owned) (void)AcpiTerminate();
     }
+    /* A failed ACPI handback is not firmware ownership. Do not enter a
+     * legacy BIOS while the power/EC owner remains quarantined. */
+    int pnp_status=fw_pnp_scan(fw_owned || fw_power.ownership==CIUKI_POWER_QUARANTINED);
+    if(pnp_status) flags|=CIUKI_FIRMWARE_INCOMPLETE;
+    if(!pnp_status && !fw_owned) pnp_nodes();
     if (!power && !status && fw_run_error()) status = fw_run_error();
     if (power && status && !fw_owned) {
         fw_power.error = status;
@@ -321,7 +375,7 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
     if (status) flags |= CIUKI_FIRMWARE_INCOMPLETE;
     fw_budget_end();
     fw_scan_end();
-    if (!fw_owned) { fw_os_cleanup(); fw_runtime = false; }
+    if (!fw_owned) { fw_isa_stop();fw_os_cleanup(); fw_runtime = false; }
     if (!power) { fw_power.error = status; fw_power.ownership = CIUKI_POWER_FIRMWARE; fw_power_publish(); }
     complete = true;
     fw_ec_settle(); /* fx-3: ownership decided; a kernel EC quirk may attach */

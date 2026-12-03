@@ -187,10 +187,14 @@ int ndis_mp_attributes(struct ndis_miniport *m,uint32_t context,uint32_t hang,ui
 int ndis_mp_irq(struct ndis_miniport *m,uint32_t object,uint32_t vector,uint32_t level,bool isr,bool shared,uint32_t mode)
 {
     if(!live(m) || !m->attributes_set || m->interrupt_object || !object || vector!=level ||
-       !vector || vector!=m->raw_irq || vector>=16 || !isr || !shared || mode!=0 || !m->chars.isr || !m->chars.handle_irq) return 0;
+       !vector || vector!=m->raw_irq || vector>=16 || !m->chars.handle_irq ||
+       (isr && !m->chars.isr) || (!isr && (!m->isa_interrupt || shared)) ||
+       (m->isa_interrupt?(mode!=(unsigned)m->isa_latched):(!shared || mode!=0))) return 0;
     /* The backend checks exact owned raw IRQ and registry sharing. */
     uint8_t zero[80]={0};
-    if(!wr(m,object,zero,sizeof(zero)) || !m->ops.interrupt(m->ops.context,true,m->chars.isr,m->chars.handle_irq)) return 0;
+    if(!wr(m,object,zero,sizeof(zero))) return 0;
+    bool was=m->interrupt_shared;m->interrupt_shared=shared;
+    if(!m->ops.interrupt(m->ops.context,true,isr?m->chars.isr:0,m->chars.handle_irq)) { m->interrupt_shared=was;return 0; }
     m->interrupt_object=object;record(m,"interrupt-registered");return 1;
 }
 uint32_t ndis_mp_packet_alloc(struct ndis_miniport *m,uint32_t pool,unsigned protocol_bytes)

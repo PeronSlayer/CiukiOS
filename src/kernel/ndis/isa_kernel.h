@@ -13,10 +13,11 @@
  *    active device.
  *  - ACPI devices of the firmware inventory (call 76 records) with
  *    resources no other owner holds (smcirda.sys's SMC IrCC, ACPI\SMCF010
- *    / *SMCF010). Boot configuration: _CRS; the inventory keeps no _PRS,
- *    so the boot configuration is the only one (code 6 when another owner
- *    holds part of it). PnP BIOS node calls stay disabled
- *    (src/kernel/acpi/inventory.c), so no BIOS\ device is reported yet.
+ *    / *SMCF010). The private firmware bridge retains the complete _CRS
+ *    and _PRS streams; _SRS and readback run on the ACPI worker.
+ *  - PnP BIOS nodes when ACPI does not own enumeration: current allocated
+ *    and possible resources, compatible IDs, dynamic Set Node and readback
+ *    through the serialized real-mode firmware broker.
  *  - Legacy (non-PnP) cards are not enumerated: they exist once a package
  *    installs one (Windows 98 Add New Hardware), with the INF's LogConfig
  *    as their basic configurations (ndis_isa_add_root). */

@@ -203,6 +203,8 @@ static void round34_resources(void)
     assert(ndis_isa_resources(&r)==-EBUSY && r.problem==12 && !d->forced);
     reg_count=0;assert(!ndis_isa_resources(&r) && d->forced && d->restart && saved_forced);
     assert(!memcmp(&d->assignment,&original,sizeof(original))); /* no live retune */
+    struct ciuki_isa_resources current=r;current.action=CIUKI_ISA_RES_CURRENT;
+    assert(!ndis_isa_resources(&current) && current.item[0].start==0x300 && r.item[0].start==0x320);
     /* Simulate reboot: only the durable record survives. */
     struct ndis_isa_device *mutable=devices[at];mutable->settings_loaded=false;mutable->forced=false;mutable->restart=false;
     assert(!ndis_isa_allocate_exclusive(at,NULL) && d->assignment.item[0].start==0x320);

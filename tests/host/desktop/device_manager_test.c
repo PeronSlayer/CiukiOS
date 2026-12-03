@@ -238,6 +238,7 @@ static int isa_resource_fake(void *ctx,struct ciuki_isa_resources *r)
     }
     r->config=0;r->configs=1;r->count=r->entries=2;
     r->item[0]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IO,0,0x300,32};
+    if(r->action==CIUKI_ISA_RES_CURRENT) r->item[0].start=0x320;
     r->item[1]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IRQ,0,5,1};return 0;
 }
 static void isa_press(int id)
@@ -256,7 +257,8 @@ static void isa_resource_page(void)
     click("Properties...");netc_press(1);assert(du_dialog_id(&ui)==9850 && app.isa_automatic);
     isa_press(9851);assert(!app.isa_automatic); /* Use automatic settings */
     isa_press(9854);assert(du_dialog_id(&ui)==9855); /* Change Setting */
-    netc_press(1);assert(strstr(ui.dialog.text,"Conflicts")); /* next, conflicting candidate */
+    assert(!strncmp(ui.dialog.text,"# ",2)); /* actual hardware, independent of the edit buffer */
+    netc_press(1);assert(strstr(ui.dialog.text,"Conflicts") && strncmp(ui.dialog.text,"# ",2)); /* next, conflicting candidate */
     netc_press(2);assert(app.isa_resources.item[0].start==0x300); /* Cancel discards candidates */
     isa_press(9854);netc_press(0);assert(app.isa_resources.item[0].start==0x320);
     isa_save_error=-EPERM;netc_press(0);assert(!isa_saved && strstr(ui.dialog.text,"Administrator rights"));

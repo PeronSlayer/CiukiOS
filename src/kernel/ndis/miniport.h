@@ -120,6 +120,7 @@ struct ndis_miniport {
     bool entry_failed,init_failed;
     uint32_t entry_status;                /* round 33: DriverEntry's status when entry_failed (0: no registration) */
     unsigned raw_irq;
+    bool isa_interrupt,isa_latched,interrupt_shared;
     uint64_t hang_due,request_due;
     uint32_t tx_consumed,rx_published,rx_credit[NDIS_RING_SLOTS];
     struct ndis_mp_tx tx[NDIS_RING_SLOTS];

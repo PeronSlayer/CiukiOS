@@ -3528,3 +3528,23 @@ runs the same halt/unload/fence path as PCI. A control transition refuses the
 stop, and an absent or already stopped service reports not active. The
 Resources write UI, general firmware activation and IrDA/full-MAC
 runtime paths remain distinct work, not implied by these controls.
+
+### Round 34 continuation: assigned ISA interrupt lines
+
+The host connects every requested ISA interrupt against that line's CM
+claim. Pending accounting, handler selection, disconnection and containment
+retain the specific line; an arrival on a secondary line cannot call the
+primary line's ISR. Simultaneous arrivals coalesce within the existing
+dispatch deadline, with a separate registry resolution for each line.
+IoConnectInterrupt uses its KINTERRUPT's SynchronizeIrql, including the
+higher synchronization level required by a driver with several vectors.
+NDIS miniports use the CM's latched/level mode. An exclusive ISA registration
+with RequestIsr FALSE queues HandleInterrupt once, without an invented
+MiniportISR call. An ISA fault masks every assigned line before detachment.
+
+Sources: [Microsoft IoConnectInterrupt](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ioconnectinterrupt),
+the retained [ReactOS NDIS interrupt implementation](https://doxygen.reactos.org/dd/d5f/drivers_2network_2ndis_2ndis_2io_8c.html)
+and its KeConnectInterrupt chain described above. Host tests exercise two
+lines, independent pending claims, per-line callbacks, synchronization IRQL,
+latched/exclusive registration, RequestIsr FALSE and fault detachment. They
+are not physical interrupt or original-miniport execution evidence.

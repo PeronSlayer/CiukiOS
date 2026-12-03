@@ -9,6 +9,12 @@
 #include <ciuki/firmware.h>
 #include <ciuki/keyed_attempt.h>
 #include "package.h"
+#include "../acpi/device.h"
+#include "../acpi/pnpbios.h"
+int firmware_isa_resources(unsigned,struct ndis_cm_requirements *,struct ndis_cm_assignment *) __attribute__((weak));
+int firmware_isa_apply(unsigned,const struct ndis_cm_assignment *) __attribute__((weak));
+int firmware_pnp_resources(unsigned,struct ndis_isa_identity *,struct ndis_cm_requirements *,struct ndis_cm_assignment *) __attribute__((weak));
+int firmware_pnp_apply(unsigned,const struct ndis_cm_assignment *) __attribute__((weak));
 int audiomore_pnp_inventory_describe(unsigned,struct ciuki_isapnp_logical *) __attribute__((weak));
 int audiomore_pnp_inventory_activate(const struct ciuki_isapnp_device *,int,gen_t,int,gen_t,int,gen_t) __attribute__((weak));
 int audiomore_pnp_inventory_configure(const struct ciuki_isapnp_assignment *) __attribute__((weak));
@@ -204,7 +210,7 @@ static int firmware_candidates(void)
     while(!e) {
         for(unsigned i=0;i<p->count && i<CIUKI_FIRMWARE_PAGE_RECORDS;i++) {
             const struct ciuki_firmware_record *r=&p->records[i];
-            if(r->origin!=CIUKI_FIRMWARE_ACPI || !r->hid[0] || !r->resource_count || r->state==CIUKI_FIRMWARE_UNSUPPORTED ||
+            if(r->origin!=CIUKI_FIRMWARE_ACPI || !r->hid[0] || r->state==CIUKI_FIRMWARE_UNSUPPORTED ||
                (r->flags&CIUKI_FIRMWARE_TRUNCATED)) continue;
             bool retained=false;
             for(unsigned k=0;k<device_count;k++) if(devices[k]->pinned && devices[k]->id.origin==NDIS_ISA_ACPI && devices[k]->source==r->id) retained=true;
@@ -213,7 +219,11 @@ static int firmware_candidates(void)
             char cid[4][32];unsigned n=0;
             for(unsigned c=0;c<r->cid_count && c<4;c++) { memcpy(cid[n],r->cid[c],32);cid[n][31]=0;if(cid[n][0]) n++; }
             char hid[32];memcpy(hid,r->hid,32);hid[31]=0;
-            if(!ndis_isa_firmware_identity(&d->id,true,hid,cid,n,r->id) || !firmware_boot(d,r) || held_by_other(&d->boot)) continue;
+            if(!ndis_isa_firmware_identity(&d->id,true,hid,cid,n,r->id)) continue;
+            int cached=firmware_isa_resources?firmware_isa_resources(r->id,&d->requirements,&d->boot):-ENOENT;
+            if(cached && (cached!=-ENOENT || !firmware_boot(d,r))) continue;
+            if(!cached) d->has_boot=d->boot.count!=0;
+            if((!d->has_boot && !d->requirements.configs) || held_by_other(&d->boot)) continue;
             d->source=r->id;device_count++;
         }
         if(!p->next) break;
@@ -232,7 +242,19 @@ int ndis_isa_enumerate(void)
     }
     device_count=kept;
     pnp_candidates();
-    return firmware_candidates();
+    int firmware=firmware_candidates();
+    if(firmware || !firmware_pnp_resources) return firmware;
+    for(unsigned handle=0;handle<255;handle++) {
+        bool retained=false;
+        for(unsigned i=0;i<device_count;i++) if(devices[i]->pinned && devices[i]->id.origin==NDIS_ISA_BIOS && devices[i]->source==handle) retained=true;
+        if(retained) continue;
+        struct ndis_isa_device *d=slot_new();if(!d) break;
+        int e=firmware_pnp_resources(handle,&d->id,&d->requirements,&d->boot);
+        if(e==-EAGAIN) return e;
+        if(e || held_by_other(&d->boot)) continue;
+        d->source=handle;d->has_boot=d->boot.count>0;device_count++;
+    }
+    return 0;
 }
 unsigned ndis_isa_count(void) { return device_count; }
 void ndis_isa_pin(unsigned i) { if(i<device_count) devices[i]->pinned=true; }
@@ -310,7 +332,11 @@ int ndis_isa_activate(unsigned index,const struct ndis_cm_assignment *a,const st
 {
     const struct ndis_isa_device *d=ndis_isa_get(index);
     if(!d || !a || !claims || a->count!=claims->count) return -EINVAL;
-    if(d->id.origin!=NDIS_ISA_PNP) return 0; /* root jumpers or firmware _CRS */
+    if(d->id.origin==NDIS_ISA_ACPI)
+        return firmware_isa_apply?firmware_isa_apply(d->source,a):-ENOTSUP;
+    if(d->id.origin==NDIS_ISA_BIOS)
+        return firmware_pnp_apply?firmware_pnp_apply(d->source,a):-ENOTSUP;
+    if(d->id.origin!=NDIS_ISA_PNP) return d->id.origin==NDIS_ISA_ROOT?0:-ENOTSUP;
     if(!audiomore_pnp_inventory_configure || !audiomore_pnp_inventory_describe) return -ENOTSUP;
     struct ciuki_isapnp_logical *l=desktop_buffer_alloc(sizeof(*l),MM_NET);if(!l) return -ENOMEM;
     int e=audiomore_pnp_inventory_describe(d->source,l);
@@ -407,11 +433,11 @@ int ndis_isa_resources(struct ciuki_isa_resources *r)
     if(!ndis_isa_attempt_id(&d->id,owner,&vendor,&product)) return -EINVAL;
     const struct ndis_cm_claims claims={ndis_isa_registry_busy,owner};
     const char *why=NULL;
-    if(r->action==CIUKI_ISA_RES_STATE) {
+    if(r->action==CIUKI_ISA_RES_STATE || r->action==CIUKI_ISA_RES_CURRENT) {
         a=d->allocated?d->assignment:d->has_boot?d->boot:a;
         /* A pending forced configuration is shown as the editable setting;
          * inventory still reports the live hardware assignment. */
-        if(d->forced) a=d->saved;
+        if(r->action==CIUKI_ISA_RES_STATE && d->forced) a=d->saved;
     } else if(r->action==CIUKI_ISA_RES_CONFIG) {
         if(r->config>=q->configs) return -EINVAL;
         const struct ndis_cm_config *c=&q->config[r->config];

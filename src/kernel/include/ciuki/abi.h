@@ -1853,7 +1853,8 @@ _Static_assert(sizeof(struct ciuki_isa_device)==1600,"ISA device query ABI");
 
 /* Call 109 Resources interface. The old inventory record remains valid.
  * Supply the full eight-field package key from ciuki_isa_device.device.
- * STATE reads the editable current or saved assignment; CONFIG selects a basic configuration;
+ * STATE reads the editable current or saved assignment; CURRENT reads the live
+ * hardware tuple; CONFIG selects a basic configuration;
  * VALUE enumerates one entry from cursor (next==0: end); SAVE records the
  * edited assignment, AUTOMATIC clears ForcedConfig. Writes require admin
  * rights, return RESTART, and take effect on the next boot. Resource types
@@ -1865,6 +1866,8 @@ _Static_assert(sizeof(struct ciuki_isa_device)==1600,"ISA device query ABI");
 #define CIUKI_ISA_RES_VALUE 3u
 #define CIUKI_ISA_RES_SAVE 4u
 #define CIUKI_ISA_RES_AUTOMATIC 5u
+/* Live hardware tuple, independent of a saved pending restart setting. */
+#define CIUKI_ISA_RES_CURRENT 6u
 #define CIUKI_ISA_RES_FORCED 1u
 #define CIUKI_ISA_RES_RESTART 2u
 #define CIUKI_ISA_RES_MEM 1u

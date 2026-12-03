@@ -112,7 +112,7 @@ static bool isa_mask(struct ndis_native *n,bool on)
     for(unsigned i=0;i<n->isa.count;i++) if(n->isa.item[i].type==NDIS_CM_IRQ) {
         unsigned line=n->isa.item[i].start;if(line>=16) return false;
         if(line==n->pci.irq_line) primary=true;
-        if(on || line!=n->pci.irq_line) pic_mask(line);else pic_unmask(line);
+        if(on || !(n->isa_irq_attached&(1u<<line))) pic_mask(line);else pic_unmask(line);
     }
     return primary;
 }
@@ -229,8 +229,15 @@ static void detach(void *ctx,uint32_t old)
     for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) n->isrs[i].live=false;
     ndis_sysdma_stop(&n->sysdma,true);          /* round 32 (agent G): DMA claims quarantined with the host's others */
     if(n->irq_attached) {
-        if(!irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) n->irq_attached=false;
+        if(!irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) {
+            n->irq_attached=false;
+            if(n->nonpci) n->isa_irq_attached&=(uint16_t)~(1u<<n->pci.irq_line);
+        }
         else n->detach_pending=true; /* registry drops quarantined members, worker retries */
+    }
+    if(n->nonpci) for(unsigned line=1;line<16;line++) if(line!=n->pci.irq_line && (n->isa_irq_attached&(1u<<line))) {
+        if(irq_chain_remove(line,interrupt,n->owner)) n->isa_irq_detach|=(uint16_t)(1u<<line);
+        else n->isa_irq_attached&=(uint16_t)~(1u<<line);
     }
     if(n->nonpci) for(unsigned i=0;i<n->isa_claims.count;i++)
         (void)registry_quarantine(n->isa_claims.handle[i],n->isa_claims.generation[i]);
@@ -286,9 +293,21 @@ static bool interrupt(unsigned irq,const char *owner)
          * delivery (its INTx masked with the others); its pending
          * accounting carries its own claim. */
         struct ndis_native_member *e=n->pci.irq_line==irq?0:line_member(n,irq);
-        if(n->pci.irq_line!=irq && !e) continue;
+        bool isa_line=n->nonpci && irq<16 && (n->isa_irq_attached&(1u<<irq));
+        if(n->pci.irq_line!=irq && !e && !isa_line) continue;
         if(n->miniport.power_phase==4) return false;
         if(!ndis_host_interrupt(&n->host,ndis_execution_now())) return false;
+        if(isa_line) {
+            if(n->irq_delivery!=n->host.irq_token) n->dpc_phase=false;
+            n->irq_delivery=n->host.irq_token;n->irq_accounted=true;
+            n->isa_irq_pending|=(uint16_t)(1u<<irq);
+            for(unsigned k=0;k<n->isa.count;k++) if(n->isa.item[k].type==NDIS_CM_IRQ && n->isa.item[k].start==irq) {
+                if(!irq_chain_pending(irq,n->isa_claims.handle[k],n->isa_claims.generation[k],n->irq_delivery))
+                    ndis_host_stop(&n->host,"isa-irq-pending-rejected",0,0,ndis_execution_now());
+                wake_worker(n);return false;
+            }
+            ndis_host_stop(&n->host,"isa-irq-claim-missing",0,0,ndis_execution_now());return false;
+        }
         if(e) {
             if(n->irq_delivery!=n->host.irq_token) { n->dpc_phase=false;n->irq_accounted=true;n->irq_delivery=n->host.irq_token; }
             if(e->line_pending && e->line_delivery==n->irq_delivery) { wake_worker(n);return false; }
@@ -408,12 +427,18 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
  * list. A routine outside the host's executable images is refused. */
 int ndis_native_irq_connect(struct ndis_native *n,const struct ndis_native_isr *e)
 {
-    if(!n || !e || !ndis_host_live(&n->host) || !n->hardware->shared_mask || !ntimage_executable(n->host.image,e->isr) ||
+    if(!n || !e || !ndis_host_live(&n->host) || !n->hardware->shared_mask ||
+       (!(n->nonpci && !e->service && !e->shared && !e->isr) && !ntimage_executable(n->host.image,e->isr)) ||
        (!e->service && !ntimage_executable(n->host.image,e->dpc)) || (e->service && e->dpc)) return 0;
+    unsigned line=e->line?e->line:n->pci.irq_line;
+    if(n->nonpci && (!line || line>=16 || !ndis_native_isa_range(n,NDIS_CM_IRQ,line,1))) return 0;
+    if(!n->nonpci && line!=n->pci.irq_line) return 0;
     unsigned slot=NDIS_NATIVE_ISRS;bool any=false;
     for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) {
         const struct ndis_native_isr *c=&n->isrs[i];
         if(!c->live) { if(slot==NDIS_NATIVE_ISRS) slot=i;continue; }
+        if(e->service && c->service && c->object==e->object) return 0;
+        if(n->nonpci && c->line!=line) continue;
         any=true;
         /* KeConnectInterrupt: chaining needs ShareVector on both and the same Mode. */
         if(!c->shared || !e->shared || c->latched!=e->latched) return 0;
@@ -421,14 +446,15 @@ int ndis_native_irq_connect(struct ndis_native *n,const struct ndis_native_isr *
          * theirs, told apart by MiniportAdapterContext); objects once. */
         if(e->service?(c->service && c->object==e->object):(!c->service && c->context==e->context)) return 0;
     }
-    if(slot==NDIS_NATIVE_ISRS || (any && !n->irq_attached)) return 0;
-    n->isrs[slot]=*e;n->isrs[slot].live=true;
+    if(slot==NDIS_NATIVE_ISRS || (any && !(n->nonpci?(n->isa_irq_attached&(1u<<line)):n->irq_attached))) return 0;
+    n->isrs[slot]=*e;n->isrs[slot].live=true;n->isrs[slot].line=(uint8_t)line;
     if(any) return 1;
-    if(irq_chain_add(n->pci.irq_line,interrupt,n->owner)) {
+    if(irq_chain_add(line,interrupt,n->owner)) {
         n->isrs[slot].live=false;
         ndis_host_stop(&n->host,"irq-registration-failed",0,0,ndis_execution_now());return 0;
     }
-    n->irq_attached=true;
+    if(line==n->pci.irq_line) n->irq_attached=true;
+    if(n->nonpci) n->isa_irq_attached|=(uint16_t)(1u<<line);
     if(!n->hardware->mask(n,false)) {
         ndis_host_stop(&n->host,"irq-initial-rearm-failed",0,0,ndis_execution_now());return 0;
     }
@@ -448,7 +474,8 @@ int ndis_native_irq_bind(struct ndis_native *n,uint32_t isr,uint32_t dpc)
     if(n->nonpci) for(unsigned i=0;i<n->isa.count;i++)
         if(n->isa.item[i].type==NDIS_CM_IRQ && n->isa.item[i].start==n->pci.irq_line)
             latched=!(n->isa.item[i].flags&NDIS_CM_IRQ_LEVEL);
-    struct ndis_native_isr e={.isr=isr,.dpc=dpc,.context=n->adapter_context,.shared=!n->nonpci,.latched=latched};
+    struct ndis_native_isr e={.isr=isr,.dpc=dpc,.context=n->adapter_context,
+        .shared=!n->nonpci || n->miniport.interrupt_shared,.latched=latched};
     return ndis_native_irq_connect(n,&e);
 }
 int ndis_native_take_result(struct ndis_native *n,uint32_t generation,uint32_t token,uint32_t *result)
@@ -470,9 +497,16 @@ int ndis_native_irq_disconnect(struct ndis_native *n,bool service,uint32_t key)
            (key?n->isrs[i].isr==key:n->isrs[i].context==n->adapter_context))) found=i;   /* round 32: the first adapter's */
     }
     if(found==NDIS_NATIVE_ISRS) return 0;
-    if(live==1 && (!n->hardware->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner))) return 0;
+    unsigned line=n->isrs[found].line;
+    if(n->nonpci) {
+        live=0;for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) if(n->isrs[i].live && n->isrs[i].line==line) live++;
+    }
+    if(live==1 && (!n->hardware->mask(n,true) || irq_chain_remove(line,interrupt,n->owner))) return 0;
     n->isrs[found].live=false;
-    if(live==1) n->irq_attached=false;
+    if(live==1) {
+        if(line==n->pci.irq_line) n->irq_attached=false;
+        if(n->nonpci) n->isa_irq_attached&=(uint16_t)~(1u<<line);
+    }
     return 1;
 }
 int ndis_native_irq_unbind(struct ndis_native *n) { return ndis_native_irq_disconnect(n,false,0); }
@@ -495,12 +529,24 @@ int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t 
 static bool isr_begin(struct ndis_native *n)
 {
     n->isr_at=0;n->dpc_owed=0;n->isr_any=n->isr_pass=false;
-    while(n->isr_at<NDIS_NATIVE_ISRS && !n->isrs[n->isr_at].live) n->isr_at++;
+    if(n->nonpci) {
+        n->isa_irq_active=0;
+        for(unsigned line=1;line<16;line++) if(n->isa_irq_pending&(1u<<line)) { n->isa_irq_active=(uint8_t)line;break; }
+    }
+    while(n->isr_at<NDIS_NATIVE_ISRS && (!n->isrs[n->isr_at].live ||
+          (n->nonpci && n->isrs[n->isr_at].line!=n->isa_irq_active))) n->isr_at++;
     return n->isr_at<NDIS_NATIVE_ISRS;
 }
 static int isr_enqueue(struct ndis_native *n,uint64_t now)
 {
     const struct ndis_native_isr *e=&n->isrs[n->isr_at];
+    if(n->nonpci) n->host.dirql=e->dirql?e->dirql:(uint8_t)(27u-e->line);
+    if(!e->service && !e->isr) {
+        /* NdisMRegisterInterrupt(RequestIsr=FALSE) on an exclusive ISA
+         * line: NDIS queues HandleInterrupt without a MiniportISR call. */
+        n->isr_callback=UINT32_MAX;
+        return ndis_native_isr_result(n,n->host.generation,n->irq_delivery,true,true,now);
+    }
     n->channel.shared->irq_result[0]=n->channel.shared->irq_result[1]=0;
     uint32_t args[3]={n->shared_address+offsetof(struct ndis_channel_shared,irq_result),
         n->shared_address+offsetof(struct ndis_channel_shared,irq_result)+4,e->context};
@@ -534,7 +580,14 @@ void ndis_native_poll(struct ndis_native *n)
     if(ndis_host_live(&n->host)) (void)ndis_native_held_poll(n,ndis_execution_now());
     if(n->detach_pending) {
         int rc=irq_chain_remove(n->pci.irq_line,interrupt,n->owner);
-        if(!rc) n->detach_pending=n->irq_attached=false;
+        if(!rc) {
+            n->detach_pending=n->irq_attached=false;
+            if(n->nonpci) n->isa_irq_attached&=(uint16_t)~(1u<<n->pci.irq_line);
+        }
+    }
+    for(unsigned line=1;n->nonpci && line<16;line++) if((n->isa_irq_detach&(1u<<line)) &&
+        !irq_chain_remove(line,interrupt,n->owner)) {
+        n->isa_irq_detach&=(uint16_t)~(1u<<line);n->isa_irq_attached&=(uint16_t)~(1u<<line);
     }
     for(unsigned k=0;k<n->member_count;k++) if(n->member[k].detach_pending &&       /* round 32 */
         !irq_chain_remove(n->member[k].pci.irq_line,interrupt,n->owner)) n->member[k].detach_pending=n->member[k].line_attached=false;
@@ -562,10 +615,11 @@ int ndis_native_isr_result(struct ndis_native *n,uint32_t generation,uint32_t de
     n->isr_callback=0;
     if(recognized) n->isr_any=n->isr_pass=true;
     if(queue_dpc) n->dpc_owed|=(uint8_t)(1u<<n->isr_at);
-    bool done=recognized && !e->latched;
+    bool done=recognized && (!e->latched || (!e->service && !e->isr));
     if(!done) {
         unsigned next=n->isr_at+1u;
-        while(next<NDIS_NATIVE_ISRS && !n->isrs[next].live) next++;
+        while(next<NDIS_NATIVE_ISRS && (!n->isrs[next].live ||
+              (n->nonpci && n->isrs[next].line!=n->isa_irq_active))) next++;
         if(next<NDIS_NATIVE_ISRS) n->isr_at=(uint8_t)next;
         else if(!e->latched || !n->isr_pass) done=true;
         else { bool any=n->isr_any;uint8_t owed=n->dpc_owed;(void)isr_begin(n);n->isr_any=any;n->dpc_owed=owed; }
@@ -573,6 +627,17 @@ int ndis_native_isr_result(struct ndis_native *n,uint32_t generation,uint32_t de
     if(!done) return isr_enqueue(n,now);
     if(!n->irq_accounted && !irq_chain_resolve_pending(n->pci.irq_line,n->irq_claim,n->irq_generation,delivery,n->isr_any)) return 0;
     n->irq_accounted=true;
+    for(unsigned k=0;n->nonpci && k<n->isa.count;k++) if(n->isa.item[k].type==NDIS_CM_IRQ) {
+        unsigned line=n->isa.item[k].start;
+        if(line!=n->isa_irq_active || !(n->isa_irq_pending&(1u<<line))) continue;
+        if(!irq_chain_resolve_pending(line,n->isa_claims.handle[k],n->isa_claims.generation[k],delivery,n->isr_any)) return 0;
+        n->isa_irq_pending&=(uint16_t)~(1u<<line);
+    }
+    if(n->nonpci && n->isa_irq_pending) {
+        uint8_t owed=n->dpc_owed;
+        if(!isr_begin(n)) return 0;
+        n->dpc_owed=owed;return isr_enqueue(n,now);
+    }
     for(unsigned k=0;k<n->member_count;k++) {                          /* round 32: members' own lines */
         struct ndis_native_member *m=&n->member[k];
         if(!m->line_pending) continue;
@@ -1164,11 +1229,17 @@ static int nt_connect(void *ctx,bool install,uint32_t routine,uint32_t context,u
     struct ndis_native *n=ctx;
     if(install) {
         struct ndis_native_isr e={.isr=routine,.context=context,.object=object,.service=true,.shared=shared,.latched=latched};
+        if(n->nonpci) {
+            uint32_t vector;
+            if(!nt_read(n,object+0x24,&vector,4) || vector<0x31 || vector>0x3f) return 0;
+            e.line=(uint8_t)(vector-0x30u);
+            if(!nt_read(n,object+0x29,&e.dirql,1) || e.dirql<27u-e.line || e.dirql>31) return 0;
+        }
         return ndis_native_irq_connect(n,&e);
     }
     if(!n->hardware->mask(n,true)) return 0;
     int ok=ndis_native_irq_disconnect(n,true,object);
-    if(n->irq_attached) (void)n->hardware->mask(n,false);
+    if(n->irq_attached || n->isa_irq_attached) (void)n->hardware->mask(n,false);
     return ok;
 }
 /* fx-ndis round 24 (lead decision 3): the host's per-thread block and its

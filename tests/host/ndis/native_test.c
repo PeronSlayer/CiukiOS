@@ -782,7 +782,7 @@ static void bus_ops(void)
 /* Round 34: the production ISA host, including its containment callback. */
 static unsigned isa_masks,isa_unmasks,isa_mask_bits;
 void pic_mask(unsigned line) { assert(line==11 || line==12);isa_masks++;isa_mask_bits|=1u<<line; }
-void pic_unmask(unsigned line) { assert(line==11);isa_unmasks++; }
+void pic_unmask(unsigned line) { assert(line==11 || line==12);isa_unmasks++; }
 static void round34_isa(const struct ntimage *base)
 {
     static struct ndis_native saved; saved=n;
@@ -802,10 +802,32 @@ static void round34_isa(const struct ntimage *base)
     assert(ndis_native_bind(&n,&task,&image,999,2,3,owner,7,0x200000,0x290000,4096,&shared,false));
     assert(isa_masks && n.hardware==&n.isa_hardware && ndis_host_live(&n.host));
     const struct pci_func zero_bdf={0};assert(!ndis_package_busy(&zero_bdf));
-    assert(n.hardware->mask(&n,false) && isa_unmasks && n.hardware->mask(&n,true));
+    assert(n.hardware->mask(&n,false) && n.hardware->mask(&n,true));
     assert(n.host.dirql==16 && ndis_native_irq_bind(&n,0x101000,0x101010) && n.isrs[0].latched);
+    assert(isa_unmasks);
     assert(ndis_native_irq_unbind(&n));n.isa.item[0].flags=NDIS_CM_IRQ_LEVEL;
     assert(ndis_native_irq_bind(&n,0x101000,0x101010) && !n.isrs[0].latched);
+    struct ndis_native_isr secondary={.isr=0x101020,.context=0x77,.object=0x5000,.service=true,.line=12,.dirql=16};
+    assert(ndis_native_irq_connect(&n,&secondary) && irq12_handler && n.isa_irq_attached==0x1800);
+    unsigned before12=resolved12,before11=resolved;
+    assert(!irq12_handler(12,owner));ndis_native_poll(&n);
+    chain_step(0x101020,NDIS_HOST_ISR,1,0,0);
+    assert(!n.host.irq_pending && !n.isa_irq_pending && resolved12==before12+1 && resolved==before11);
+    /* Two arrivals before the worker gets the CPU retain separate claims
+     * and run only that line's routines, with its synchronization DIRQL. */
+    assert(!irq_handler(11,owner) && !irq12_handler(12,owner));ndis_native_poll(&n);
+    assert(n.host.dirql==16);chain_step(0x101000,NDIS_HOST_ISR,0,1,1);
+    assert(n.host.dirql==16);chain_step(0x101020,NDIS_HOST_ISR,1,0,0);
+    chain_step(0x101010,NDIS_HOST_DPC,0,0,0);
+    assert(!n.host.irq_pending && resolved12==before12+2 && resolved==before11+1);
+    assert(ndis_native_irq_disconnect(&n,true,0x5000) && !irq12_handler && n.irq_attached && n.isa_irq_attached==0x800);
+    assert(ndis_native_irq_unbind(&n));n.isa.item[0].flags=0;
+    assert(ndis_native_irq_bind(&n,0,0x101010));
+    assert(!irq_handler(11,owner));ndis_native_poll(&n);
+    assert(!n.isr_callback && n.dpc_callback && n.host.irq_deadline>5000);
+    chain_step(0x101010,NDIS_HOST_DPC,0,0,0);
+    assert(!n.host.irq_pending); /* exclusive RequestIsr=FALSE, exactly one DPC */
+    assert(ndis_native_irq_connect(&n,&secondary)); /* containment must remove both lines */
     uint8_t bytes[4]={1,2,3,4};unsigned config_before=config_selected;
     assert(!ndis_native_pci_read(&n,0,bytes,4) && !ndis_native_pci_write(&n,0x40,bytes,4));
     assert(config_selected==config_before && bytes[0]==1 && bytes[3]==4);

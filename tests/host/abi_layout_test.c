@@ -5797,6 +5797,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ISA_RES_VALUE", CIUKI_ISA_RES_VALUE, 3u},
     {"constant.CIUKI_ISA_RES_SAVE", CIUKI_ISA_RES_SAVE, 4u},
     {"constant.CIUKI_ISA_RES_AUTOMATIC", CIUKI_ISA_RES_AUTOMATIC, 5u},
+    {"constant.CIUKI_ISA_RES_CURRENT", CIUKI_ISA_RES_CURRENT, 6u},
     {"constant.CIUKI_ISA_RES_FORCED", CIUKI_ISA_RES_FORCED, 1u},
     {"constant.CIUKI_ISA_RES_RESTART", CIUKI_ISA_RES_RESTART, 2u},
     {"constant.CIUKI_ISA_RES_MEM", CIUKI_ISA_RES_MEM, 1u},

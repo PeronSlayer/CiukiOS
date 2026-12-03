@@ -22,6 +22,20 @@ def corpora():
 
 
 class IsaConfigurationManagerTests(unittest.TestCase):
+    def test_firmware_resources(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for sanitizers in ('undefined', 'address,undefined'):
+            binary = OUT / ('firmware-' + sanitizers.replace(',', '-'))
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=' + sanitizers, '-fno-sanitize-recover=all',
+                            '-I.', '-Isrc/kernel/include', 'src/kernel/ndis/isa_cm.c',
+                            'src/kernel/ndis/firmware_resources.c', 'tests/host/ndis/firmware_resources_test.c',
+                            '-o', str(binary)], cwd=ROOT, check=True)
+            result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS firmware resource streams', result.stdout)
+
     def run_cm(self, sanitizers):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / ('isa-cm-' + sanitizers.replace(',', '-'))

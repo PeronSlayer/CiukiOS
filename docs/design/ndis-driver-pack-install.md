@@ -4307,7 +4307,7 @@ matching descriptor set instead of granting Linux's base-only readback as
 one-byte I/O/MMIO windows. If no complete set matches, CM allocates and
 programs a whole tuple; raw boot bases still protect native owners.
 
-Still separate work: ACPI `_PRS`/`_SRS` resource application, PnP BIOS
+Still separate work at the part-3 boundary: ACPI `_PRS`/`_SRS` resource application, PnP BIOS
 Get/Set System Device Node transport, secondary IRQ delivery, full non-PCI
 update/removal and Add New Hardware application flow, the IrDA protocol
 path, and the NDIS 3 full-MAC VxD host. The Resources and ISA PnP tests do
@@ -4332,3 +4332,67 @@ Section A.3.1 defines the range-length registers as an address comparator
 mask, not a byte count: a 64 KiB decode uses `FF00` in the 24-bit bank.
 The bridge writes `~(length - 1)` in range mode, with a naturally aligned
 power-of-two window; upper-limit mode writes the exclusive end address.
+
+### Round 34 continuation: ACPI resource methods
+
+Research checked against [ACPI 6.5, 6.2.2, 6.2.12 and 6.2.16](https://uefi.org/specs/ACPI/6.5/06_Device_Configuration.html)
+and [Linux v6.12 pnpacpi](https://github.com/torvalds/linux/blob/v6.12/drivers/pnp/pnpacpi/core.c),
+`pnpacpi_set_resources`/`pnpacpi_disable_resources` and
+[`rsparser.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/pnp/pnpacpi/rsparser.c):
+enumerate present nodes, distinguish enabled `_CRS` from possible `_PRS`,
+apply `_SRS` before driver start, and use `_DIS` when disabling a configurable
+node. `_SRS` must retain the descriptor shapes, lengths and order of `_CRS`,
+including the IRQ flags byte and opaque vendor descriptors. Independent
+resources occur in every alternative; separate dependent groups form a
+Cartesian product. Re-read `_CRS` and `_STA` before accepting the change.
+
+The repository previously had only the eight-resource inventory projection
+and treated firmware activation as success without executing any method.
+The private CM bridge now needs the complete raw templates, not that lossy
+projection. Cache the templates during discovery; execute changes only in
+the existing ACPI worker, using its budgets and region authority. Preserve
+the original enabled state and exact template for restoration. Failed or
+unverified firmware changes retain ownership for containment; no false
+activation success or new panic path is permitted. These are implementation
+details of the approved ISA lifecycle, not new hardware qualification.
+
+The ACPI implementation (`acpi/device.c`) caches complete templates during
+discovery and serializes `_SRS`, `_STA`, `_CRS` and restoration with the
+power worker. A disabled node's inactive `_CRS` values are ignored, while
+its descriptor shapes remain usable. Configuration methods borrow unowned
+SystemIO bytes through generation-checked registry claims for that operation;
+native owners cannot be displaced. These temporary PIO claims are released
+only after the worker leaves AML; an uncertain operation quarantines them.
+Memory and PCI authority retain their existing policy. A terminated ACPI
+namespace cannot be used to activate a device from a stale inventory row.
+
+PnP BIOS research: [Plug and Play BIOS Specification 1.0A](https://www.osdever.net/documents/PNPBIOSSpecification-v1.0a.pdf),
+the upstream Linux [`pnpbios.h`](https://codebrowser.dev/linux/linux/drivers/pnp/pnpbios/pnpbios.h.html),
+[`bioscalls.c`](https://codebrowser.dev/linux/linux/drivers/pnp/pnpbios/bioscalls.c.html)
+and [`core.c`](https://codebrowser.dev/linux/linux/drivers/pnp/pnpbios/core.c.html).
+The implementation validates the installation structure and node streams,
+uses functions 00h/01h/02h, and distinguishes current (control 1) from boot
+(control 2). Current-node readback is required after Set Node; a boot-only
+node cannot be silently reconfigured live. The private real-mode broker
+serializes with input, APM and video, preserves the existing reserved video
+work area and faults only its PnP family. The temporary backup costs 16 KiB
+charged to MM_NET. A node larger than the existing 16 KiB real-mode work
+area fails with ENOMEM; the low-memory reservation has not been enlarged.
+The node manager has host execution evidence over a modeled broker; the
+real-mode broker has target compile evidence only. PnP event notification,
+device IRPs, live rebalance and orderly removal integration remain separate
+implementation work.
+
+The Resources value dialog marks the actual live tuple with `#`, obtained
+using call 109 action `CIUKI_ISA_RES_CURRENT` (6), independently of the
+pending forced configuration. This adds a constant, with its ABI oracle
+row; it does not change either copied record's layout.
+
+The raw Memory24 alignment is a byte increment, unlike its base/length
+fields, which use 256-byte units. A zero alignment means 64 KiB
+([ACPI 6.5 6.4.3.1, Table 6.40](https://uefi.org/specs/ACPI/6.5/06_Device_Configuration.html#bit-memory-range-descriptor)).
+The codec must preserve that distinction; shifting the alignment by eight
+would skip legal configurations. The firmware encoder also rejects a
+tuple whose immutable decode/width attributes cannot be represented by
+the retained template before invoking a method; a later readback mismatch
+must not be used to discover a predictable encoding failure.

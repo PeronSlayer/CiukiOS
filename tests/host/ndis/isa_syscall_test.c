@@ -22,7 +22,8 @@ int ndis_installed_isa_query(struct ciuki_isa_device *r)
 { queries++;assert(r->index==3);memset(r,0,sizeof(*r));r->version=1;r->size=sizeof(*r);r->index=3;r->total=8;r->problem=12;return 0; }
 bool sysvc_admin(const struct security_subject *s) { (void)s;return admin_rights; }
 int ndis_isa_resources(struct ciuki_isa_resources *r)
-{ writes++;assert(r->action==CIUKI_ISA_RES_SAVE || r->action==CIUKI_ISA_RES_AUTOMATIC || r->action==CIUKI_ISA_RES_STATE);return 0; }
+{ writes++;assert(r->action==CIUKI_ISA_RES_SAVE || r->action==CIUKI_ISA_RES_AUTOMATIC ||
+                  r->action==CIUKI_ISA_RES_STATE || r->action==CIUKI_ISA_RES_CURRENT);return 0; }
 int main(void)
 {
     const uint32_t n=sizeof(user_record);
@@ -47,6 +48,8 @@ int main(void)
     resource_record.version++;assert(ndis_isa_syscall(0x10000,sizeof(resource_record))==-EINVAL && writes==2);resource_record.version--;
     admin_rights=false;resource_record.action=CIUKI_ISA_RES_STATE;
     assert(!ndis_isa_syscall(0x10000,sizeof(resource_record)) && writes==3);
+    resource_record.action=CIUKI_ISA_RES_CURRENT;
+    assert(!ndis_isa_syscall(0x10000,sizeof(resource_record)) && writes==4 && !admin_rights);
     puts("PASS round 34 call 109 copied ISA inventory, version/size/range checks and copy failures");
     return 0;
 }

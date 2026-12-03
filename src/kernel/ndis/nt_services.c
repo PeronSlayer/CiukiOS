@@ -3005,8 +3005,16 @@ static uint64_t connect_interrupt(struct ndis_nt_services *s,const uint32_t *a)
     if(r->host->irql) return fault(s,"nt-interrupt-irql");
     if(!wr(s,a[0],&(uint32_t){0},4)) return fault(s,"nt-interrupt-output");
     const uint8_t irql=(uint8_t)a[5],sync=(uint8_t)a[6];
-    if(!(a[9]&1u) || irql>31 || sync<irql || (a[10]&0xffu) || a[7]>1) return NDIS_NT_INVALID;
-    if(!s->irq_line || a[4]!=0x30u+s->irq_line || irql!=27u-s->irq_line || !s->connect) {
+    if(!(a[9]&1u) || irql>31 || sync>31 || sync<irql || (a[10]&0xffu) || a[7]>1) return NDIS_NT_INVALID;
+    unsigned line=s->irq_line;
+    if(s->isa_resources) {
+        line=0;
+        for(unsigned i=0;i<s->isa_resources->count;i++) {
+            const struct ndis_cm_item *x=&s->isa_resources->item[i];
+            if(x->type==NDIS_CM_IRQ && x->start>0 && x->start<16 && a[4]==0x30u+x->start) line=x->start;
+        }
+    }
+    if(!line || a[4]!=0x30u+line || irql!=27u-line || !s->connect) {
         if(s->debug) s->debug(s->context,"IoConnectInterrupt: not the host's interrupt line");
         return NDIS_NT_INVALID;
     }

@@ -27,6 +27,7 @@ static struct { uint32_t token,fn,args[7],value;bool ready,live; } cq[32];   /* 
 static struct ndis_chars32 chars;
 static unsigned chars_bytes=sizeof(struct ndis_chars32);
 static unsigned completed,returned,records,irqs,transferred;
+static uint32_t last_isr;
 static bool deserialize,pending_oid,reset_async,inline_complete,carrier;
 static uint32_t send_status,rx_packet;
 static unsigned device_refusals;
@@ -70,7 +71,7 @@ static int mp_result(void *ctx,uint32_t token,uint32_t *value)
     return 0;
 }
 static int mp_irq(void *ctx,bool install,uint32_t isr,uint32_t dpc)
-{ (void)ctx;if(install) { assert(isr==0x100000+ISR && dpc==0x100000+DPC);irqs++; }else irqs--;return 1; }
+{ (void)ctx;if(install) { assert((!isr || isr==0x100000+ISR) && dpc==0x100000+DPC);last_isr=isr;irqs++; }else irqs--;return 1; }
 static void mp_link(void *ctx,bool on) { (void)ctx;carrier=on; }
 static void mp_record(void *ctx,const char *phase) { (void)ctx;assert(phase);records++; }
 static void done(void *ctx,uint32_t token,int status) { (void)ctx;assert(token);assert(status==0 || status==-1);completed++;if(admission) ndis_activation_packet(admission,true,status==0); }
@@ -393,7 +394,16 @@ static void round34_isa_configuration(void)
     config_read(buf,handle,"NoSuchResource",NDIS_FAILURE);
     assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));ns.isa=NULL;ns.isa_pnp=false;
     assert(ndis_nt_free(&r,buf));
-    puts("PASS round 34 ISA configuration: BusType, InterfaceType and resc use the assigned resources");
+    uint32_t object=mp.interrupt_object;assert(!svc(NDIS_OP_NdisMDeregisterInterrupt,&object,1));
+    mp.isa_interrupt=true;mp.isa_latched=true;
+    uint32_t irq_args[7]={object,mp.adapter,11,11,1,0,0};
+    assert(svc(NDIS_OP_NdisMRegisterInterrupt,irq_args,7)==NDIS_FAILURE); /* wrong CM mode */
+    irq_args[6]=1;assert(svc(NDIS_OP_NdisMRegisterInterrupt,irq_args,7)==NDIS_SUCCESS && last_isr==0x100000+ISR);
+    assert(!svc(NDIS_OP_NdisMDeregisterInterrupt,&object,1));
+    irq_args[4]=0;irq_args[5]=1;assert(svc(NDIS_OP_NdisMRegisterInterrupt,irq_args,7)==NDIS_FAILURE); /* no ISR cannot share */
+    irq_args[5]=0;assert(svc(NDIS_OP_NdisMRegisterInterrupt,irq_args,7)==NDIS_SUCCESS && !last_isr);
+    assert(!svc(NDIS_OP_NdisMDeregisterInterrupt,&object,1) && !irqs);
+    puts("PASS round 34 ISA configuration: BusType, InterfaceType, resc and exclusive/latched interrupts use the assigned resources");
 }
 static void configuration_subkeys(void)
 {
@@ -2102,6 +2112,14 @@ static void round23_interrupt_dma(unsigned *faults)
     /* A caller-supplied spin lock becomes ActualLock; a refused binding frees the object. */
     c[3]=lock;assert(nt_op(R23_CONNECT,c,11)==0 && rd(0,out,&object,4) && rd(0,object+0x1c,k,4) && pe_u32(k)==lock);
     assert(nt_op(R23_DISCONNECT,&object,1)==0);
+    struct ndis_cm_assignment isa_lines={.count=2,.item={{.type=NDIS_CM_IRQ,.start=11,.length=1},
+        {.type=NDIS_CM_IRQ,.start=12,.length=1}}};
+    services.isa_resources=&isa_lines;c[4]=0x3c;c[5]=15;c[6]=16;
+    assert(nt_op(R23_CONNECT,c,11)==0 && rd(0,out,&object,4) && rd(0,object+0x24,k,8));
+    assert(pe_u32(k)==0x3c && k[4]==15 && k[5]==16);
+    assert(nt_op(R23_DISCONNECT,&object,1)==0);
+    c[4]=0x3d;c[5]=c[6]=14;assert(nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID);
+    services.isa_resources=NULL;c[4]=0x3b;c[5]=c[6]=16;
     r23_refuse=true;unsigned before=r.allocation_count;assert(nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID && r.allocation_count==before);
     r23_refuse=false;services.connect=0;assert(nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID);services.connect=r23_connect;
     assert(ndis_host_live(&h));
