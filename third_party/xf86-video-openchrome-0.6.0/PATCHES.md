@@ -612,3 +612,26 @@ The helper audits client inputs, included backend and main objects with nm
 before collection. TinyGL owns the sole renderer.c definition. Restore
 assertions after TinyGL's NDEBUG header so fixture setup executes. No
 production WGL, DRM or device sequence changes are introduced by this test.
+
+## DOS composition continuation (host evidence only)
+
+The canonical WGL fixture now links production `core/display.c`,
+`drivers/fbdev.c`, `vm/biosvm.c`, the existing VESA DDX (xf86-video-vesa
+2.3.0 with the shared pinned X.Org VBE helpers), and one production
+`core/registry.c`. Reused harness BIOS/registry fakes are redirected at
+their function boundaries, not substituted for the included production
+services. The display change invokes the real OpenChrome accel_ops stop.
+Live WGL clients refuse before firmware; closed-client DOS mode 13h takes
+VGA exclusively, conflicts with native restart, returns through actual
+firmware readback and publishes a new framebuffer generation. The next
+DDX/WGL generation renders again. Both depths run three cycles and retain
+the original system reservations. CPU, scheduler and BIOS execution remain
+models. No live-context DOS preservation, option-ROM or board qualification
+is inferred. Pre-collection nm checks cover broker/VESA, native kernel and
+client library compositions; independent harness mocks use private symbols.
+
+No upstream source bytes/version or production device logic changes. The
+H6 audit adds refusal fixtures for VX800/855/900, whose IDs are absent from
+Linux v6.1.100's actual via PCI table. Neither these negative fixtures nor
+the existing corrected H6 marker register model establishes H6 AGP/IRQ.
+Secure XvMC client, complete upstream rotation and hang recovery stay open.

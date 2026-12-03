@@ -3901,6 +3901,19 @@ The integration uses one native server service for each upstream layer:
   handback/restore remains outside that composition.
   No extra DRM master or raw client MMIO mapping is created.
 
+  The subsequent fx-chromeops host composition links the actual display and
+  framebuffer change transaction to the BIOS broker/VESA callbacks, with
+  one real registry for both firmware and OpenChrome. A live WGL client
+  refuses DOS entry before firmware. The closed-client path returns VGA
+  exclusively to DOS mode 13h, refuses native restart during that lease,
+  then verifies firmware mode readback and publishes a fresh framebuffer
+  generation for the next DDX/WGL iteration at 16/32 bpp. BIOS execution
+  and hardware remain modeled. It does not preserve a live context through
+  DOS, qualify a board or complete the secure decoder/rotation/recovery
+  obligations. The H6 module audit now also proves that the pinned Linux
+  VIA PCI table refuses the actual H6 IDs before hardware/allocation;
+  emitting a corrected marker is not H6 AGP/IRQ evidence.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

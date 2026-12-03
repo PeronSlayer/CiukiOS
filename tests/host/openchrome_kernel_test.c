@@ -9,8 +9,15 @@
 #include "../../src/kernel/drivers/video/unichrome/regs.h"
 
 struct ciuki_boot_info g_boot;
+#ifdef CHROME_DOS_BROKER
+#include "openchrome_dos_broker.h"
+#define claims (chrome_bios_registry_entries())
+#define claim_count (chrome_bios_registry_count())
+static unsigned claim_calls,fail_claim;
+#else
 static struct resource claims[64];
 static unsigned claim_count,claim_epoch=100,claim_calls,fail_claim;
+#endif
 static uint8_t *pixels;
 static unsigned reserved_windows,live_aliases;
 static unsigned map_calls,fail_mapping;
@@ -34,6 +41,9 @@ uint32_t uc_test_cfg(const struct pci_func *p,unsigned offset)
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *name,bool share)
 {
     if(++claim_calls==fail_claim)return -ENOMEM;
+#ifdef CHROME_DOS_BROKER
+    return chrome_bios_registry_claim(type,first,end,name,share);
+#else
     assert(first<end);
     for(unsigned i=0;i<claim_count;i++)if(claims[i].state!=RS_RELEASED &&
         claims[i].type==type && first<claims[i].end && claims[i].start<end)return -EBUSY;
@@ -41,9 +51,18 @@ int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *na
     assert(n<ARRAY_SIZE(claims));if(n==claim_count)claim_count++;
     claims[n]=(struct resource){.type=type,.start=first,.end=end,.owner=name,
         .shareable=share,.generation=++claim_epoch,.state=RS_CLAIMED};return n;
+#endif
 }
 const struct resource *registry_get(unsigned i){return i<claim_count?&claims[i]:NULL;}
 bool registry_valid(int h,gen_t g)
+#ifdef CHROME_DOS_BROKER
+{ return chrome_bios_registry_valid(h,g); }
+int registry_activate(int h,gen_t g) { return chrome_bios_registry_activate(h,g); }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ return chrome_bios_registry_quiesce(h,g,proof); }
+int registry_release(int h,gen_t g) { return chrome_bios_registry_release(h,g); }
+int registry_quarantine(int h,gen_t g) { return chrome_bios_registry_quarantine(h,g); }
+#else
 { return h>=0 && (unsigned)h<claim_count && claims[h].generation==g && claims[h].state==RS_ACTIVE; }
 int registry_activate(int h,gen_t g)
 { assert(claims[h].generation==g && claims[h].state==RS_CLAIMED);claims[h].state=RS_ACTIVE;return 0; }
@@ -58,6 +77,7 @@ int registry_release(int h,gen_t g)
 { assert(claims[h].generation==g && (claims[h].state==RS_QUIESCING || claims[h].state==RS_CLAIMED));claims[h].state=RS_RELEASED;return 0; }
 int registry_quarantine(int h,gen_t g)
 { assert(claims[h].generation==g);claims[h].state=RS_QUARANTINED;return 0; }
+#endif
 void *vmm_reserve_mmio(uint32_t n){reserved_windows++;return malloc(n);}
 void vmm_release_mmio(void *p,uint32_t n){(void)n;assert(reserved_windows);reserved_windows--;free(p);}
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t at,uint32_t n)

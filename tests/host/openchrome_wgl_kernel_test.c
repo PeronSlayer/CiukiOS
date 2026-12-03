@@ -17,6 +17,8 @@ static const struct fb_device *wgl_frame;
 static struct ciuki_drm_info wgl_layout;
 static bool wgl_entered,wgl_mapped;
 static unsigned full_presents,window_presents,wgl_commands;
+static bool retired_idle(int h,gen_t generation)
+{ (void)h;(void)generation;return !wgl_service && !wgl_entered && !wgl_mapped; }
 static uint32_t mem_read(void *ctx,uint32_t at,unsigned bytes)
 { (void)ctx;assert(bytes<=4 && at+bytes<=8u<<20);uint32_t v=0;memcpy(&v,pixels+at,bytes);return v; }
 static void mem_write(void *ctx,uint32_t at,uint32_t value,unsigned bytes)
@@ -104,8 +106,12 @@ int chrome_wgl_exchange(struct ciuki_w32_render3d_args *a,void *data)
 int main(int argc,char **argv)
 {
     unsigned bpp=argc==2 && !strcmp(argv[1],"desktop16")?16:32,cpp=bpp/8;
+#ifdef CHROME_DOS_BROKER
+    chrome_bios_init(bpp);
+#endif
+    unsigned baseline=active_claims();
     g_boot.display.vram_bytes=8u<<20;
-    struct fb_device fb={.present=true,.phys=0xe0000000,.mapped=uc_replay_native_vram(),
+    struct fb_device fb={.present=true,.mode_id=bpp==16?0x111:0x112,.phys=0xe0000000,.mapped=uc_replay_native_vram(),
         .size=640*480*cpp,.pitch=640*cpp,.width=640,.height=480,.bpp=bpp,
         .red_pos=16,.red_size=8,.green_pos=8,.green_size=8,.blue_size=8};
     if(bpp==16){fb.red_pos=11;fb.red_size=5;fb.green_pos=5;fb.green_size=6;fb.blue_size=5;}
@@ -116,6 +122,9 @@ int main(int argc,char **argv)
     for(unsigned cycle=0;cycle<3;cycle++) {
         assert(!uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20));
         assert(!uc_ddx_probe(&e));
+#ifdef CHROME_DOS_BROKER
+        chrome_display_bind(&fb,&e.ops);
+#endif
         e.drm_map_create=sarea_create;e.drm_map_control=sarea_control;e.drm_map_close=sarea_close;
         unsigned end=fb.size;
         for(unsigned i=0;i<claim_count;i++)if(claims[i].state==RS_ACTIVE && claims[i].type==RES_MMIO &&
@@ -138,6 +147,11 @@ int main(int argc,char **argv)
             chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
             unsigned held=active_claims(),aliases=live_aliases;
             assert(uc_ddx_stop(&e)==-EBUSY && active_claims()==held && live_aliases==aliases && !e.quarantined);
+#ifdef CHROME_DOS_BROKER
+            unsigned calls=chrome_bios_calls();
+            assert(chrome_display_begin()==-EBUSY && chrome_bios_calls()==calls && !chrome_bios_leases());
+            assert(active_claims()==held && live_aliases==aliases && !e.quarantined);
+#endif
             struct fb_rect rect={0,0,8,8};assert(!e.ops.copy_rect(&e,&rect,16,16));
             for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
                 assert(mem_read(NULL,(y+16)*fb.pitch+(x+16)*cpp,cpp)==pattern(x,y));
@@ -149,10 +163,35 @@ int main(int argc,char **argv)
         }
         assert(wgl_commands && full_presents==2*(cycle+1) && window_presents==2*(cycle+1));
         free(wgl_service);wgl_service=NULL;
-        claims[heap].state=RS_QUIESCING;assert(!registry_release(heap,claims[heap].generation));
+        assert(!registry_quiesce(heap,claims[heap].generation,retired_idle));
+        assert(!registry_release(heap,claims[heap].generation));
+#ifdef CHROME_DOS_BROKER
+        assert(!chrome_display_begin() && chrome_bios_leases());
+        uc_ddx_module_release();
+        unsigned firmware_claims=active_claims(),calls=chrome_bios_calls();
+        assert(uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20)<0);
+        assert(active_claims()==firmware_claims && !live_aliases && !reserved_windows && !e.quarantined);
+        assert(chrome_bios_calls()==calls); /* conflicting native start never invokes firmware */
+        uc_ddx_module_release();
+        int restored=chrome_display_end(&fb);
+        if(restored || active_claims()!=baseline+1) {
+            fprintf(stderr,"DOS return result=%d claims=%u\n",restored,active_claims());
+            for(unsigned i=0;i<claim_count;i++)if(claims[i].state!=RS_RELEASED)
+                fprintf(stderr,"claim %u %s state=%u range=%x-%x\n",i,claims[i].owner,claims[i].state,claims[i].start,claims[i].end);
+        }
+        assert(!restored && active_claims()==baseline+1);
+#else
         assert(!uc_ddx_stop(&e));uc_ddx_module_release();
-        assert(active_claims()==1 && !live_aliases && !reserved_windows);
+        assert(active_claims()==baseline+1 && !live_aliases && !reserved_windows);
+#endif
     }
-    claims[fb.handle].state=RS_QUIESCING;assert(!registry_release(fb.handle,fb.generation));
+    assert(!registry_quiesce(fb.handle,fb.generation,retired_idle));
+    assert(!registry_release(fb.handle,fb.generation));
+    assert(active_claims()==baseline);
+#ifdef CHROME_DOS_BROKER
+    chrome_bios_finish();
+    chrome_display_finish();
+    puts("Canonical OpenChrome WGL/DOS: actual display/fbdev/BIOS broker/VESA/one registry, live-client refusal, exclusive VGA handback, mode readback and fresh-generation WGL return PASS");
+#endif
     printf("Canonical OpenChrome WGL %u bpp: real frontend/Mesa/copied DRM/module/presenter, full/window pixels, HC/2D restore, native Copy, live-client VT, busy close and three generations PASS\n",bpp);
 }

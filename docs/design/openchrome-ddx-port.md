@@ -1331,3 +1331,51 @@ recipe must not compile a duplicate copy. The fixture explicitly restores
 assertions after TinyGL's NDEBUG header so setup/verification calls execute.
 The same-owner WGL portion is host-tested; the actual DOS display/BIOS broker
 transaction is still missing from this composition.
+
+## Continuation: DOS broker composition and H6 source boundary
+
+Research rechecks the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+against the actual `display.c`, `fbdev.c`, `biosvm.c` and OpenChrome stop
+transaction. The DOS broker must run only after the actual DDX returns its
+VGA leases; an ordinary LeaveVT is not that proof. Compose the production
+broker/VESA callbacks with the canonical WGL/DDX fixture using one real
+resource registry. Test live-owner refusal before firmware, reverse teardown,
+exclusive firmware VGA ownership, mode readback and subsequent DDX/WGL use.
+The host still supplies physical BIOS execution and scheduler services.
+This must not be reported as execution of a physical option ROM or as the
+complete display-service admission transaction unless that service is linked.
+
+The composed fixture now links that actual `display.c` / `fbdev.c`
+transaction as well as `biosvm.c` and the existing VESA DDX. Only the reused
+display harness's BIOS and registry fakes are redirected to the actual
+broker and registry. OpenChrome's original accel_ops stop is called by
+fbdev, not by an alternate test handback state machine. Live WGL clients
+refuse DOS entry before any firmware call or new VGA claim. After clients
+close, DOS mode 13h uses the broker's real screen/VT callbacks and exclusive
+VGA claims. Native restart while those claims are live is refused. Return
+checks the actual firmware tuple, commits a fresh framebuffer generation,
+and the next iteration starts the DDX and actual WGL anew. Three cycles at
+16/32 bpp preserve all pre-existing system resource reservations.
+
+This is the closed-client DOS path. Retaining a live WGL context through
+DOS entry is still refused, and physical BIOS execution/triangle raster,
+full chipset coverage and hardware qualification are not established.
+The backend, client, broker/VESA and included display objects are inspected
+with nm before final collection. Independent harness CPU/scheduler mocks
+use private namespaces; both participants call the same production registry.
+No production register sequence, missing-service success or public ABI is
+added. The complete secure XvMC client, upstream rotation/recovery and H6
+module qualification remain open.
+
+The retained Linux v6.1.100 `drm_pciids.h:771–781` table and
+`via_initialize` were compared online with [the pinned table](https://github.com/gregkh/linux/blob/v6.1.100/include/drm/drm_pciids.h#L771)
+and module. The DDX selects H6 only for VX800/VX855/VX900; none of those
+PCI IDs is in that module table. VIA_DX9_0 (3230) explicitly refuses AGP DMA.
+Do not use a K8M800 identity with an H6 packet model as device qualification.
+An H6 AGP/IRQ claim needs an upstream module supporting the actual H6 chip
+and its command grammar. The existing corrected marker register fixture
+alone cannot supply it. The [current H6 source](https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_exa_h6.c)
+still uses the counter as destination; the recorded local operand correction
+is retained. Resource Kit display overview/compatibility sections were
+rechecked and supply no missing device algorithm.

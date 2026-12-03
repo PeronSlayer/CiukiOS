@@ -317,5 +317,21 @@
       "scope": "Prequalified-device and authority inputs are modeled, private-plane patterns qualify copy/presentation rather than triangle rasterization, no real DOS broker or board evidence",
       "composition": "Client inputs, included whole backend and main object inspected with nm before collection/localization; TinyGL already owns renderer.c; assertions restored after its NDEBUG header"
     }
+  },
+  "chromeops_dos_host_composition": {
+    "sources": [
+      "OpenChrome 0.6.0 complete DRI1/VT/CloseScreen paths",
+      "xf86-video-vesa 2.3.0 and existing shared X.Org VBE helpers",
+      "CiukiOS core/display.c, drivers/fbdev.c, vm/biosvm.c, core/registry.c"
+    ],
+    "tests": [
+      "tests/host/openchrome_wgl_kernel_test.c",
+      "tests/host/openchrome_dos_broker.c",
+      "tests/host/openchrome_dos_display.c",
+      "tests/host/test_openchrome_ddx.py"
+    ],
+    "scope": "Actual closed-client display/fbdev/BIOS broker/VESA transaction and one production resource registry, live-client refusal before firmware, exclusive VGA mode 13h, conflicting native restart refusal and fresh-generation DDX/WGL return at 16/32 bpp. CPU/BIOS execution and hardware are models; no retained live-context DOS or board qualification.",
+    "h6_boundary": "Linux v6.1.100 via PCI table lacks VX800/855/900 IDs 1122/5122/7122; actual module-create refusal is tested before allocations/PCI master access. H6 AGP/IRQ remains unqualified.",
+    "runtime_source_changes": false
   }
 }

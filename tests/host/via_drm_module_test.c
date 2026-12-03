@@ -554,9 +554,19 @@ static void test_create(void)
         assert(!uc_via_destroy(d));
     }
     assert(!create(0x1234) && !create(0x8400));
+    /* OpenChrome 0.6.0 selects H6 only for these VX800/855/900 IDs.
+     * The pinned Linux VIA module has no matching PCI entries. Refusal
+     * before allocations/pci_set_master is evidence of that boundary,
+     * never qualification from running H6 packets on a K8M800 identity. */
+    static const uint16_t h6[]={0x1122,0x5122,0x7122};
+    for(unsigned i=0;i<ARRAY_SIZE(h6);i++) {
+        unsigned writes=H.set_master;
+        assert(!create(h6[i]) && H.set_master==writes && !H.allocations && !H.nregions);
+    }
     assert(H.set_master == ARRAY_SIZE(t) && !H.allocations && !H.nregions);
     assert(driver.num_ioctls == 16);
     puts("VIA DRM module: via_init + driver.load per viadrv_PCI_IDS family (3122/7205/3108 other, 3118/3157 Pro group A, 3230 DX9), pci_set_master, drm_vblank_init, foreign IDs refused PASS");
+    puts("VIA H6 qualification boundary: actual VX800/855/900 PCI IDs absent from pinned module, no hardware or allocation on refusal PASS (not H6 AGP/IRQ qualification)");
 }
 static void test_master_sequence(void)
 {

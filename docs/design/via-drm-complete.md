@@ -620,3 +620,26 @@ full/window presentation with every copied/clipped pixel checked, native
 triangle raster or board qualification is inferred. The real DOS broker
 is still absent from the composition; source/client/decoder/recovery and
 H6 AGP/IRQ obligations remain as recorded above.
+
+## Continuation: composed DOS handback and H6 module boundary
+
+The canonical existing-master/WGL fixture now composes the actual display,
+framebuffer and BIOS broker services with the existing VESA DDX and one
+production resource registry. Live client files refuse the display change
+before firmware. After client closure the original DDX stops, the broker
+claims VGA exclusively for mode 13h, and native restart is refused while
+the claims remain. Actual mode readback and framebuffer publication return
+a new generation; the next canonical DDX/WGL iteration uses it. Three
+generations at both 16/32 bpp preserve the system's original reservations.
+The BIOS/CPU and physical hardware are host models. This does not retain a
+live WGL context across DOS or qualify a board.
+
+The Linux v6.1.100 [VIA PCI table](https://github.com/gregkh/linux/blob/v6.1.100/include/drm/drm_pciids.h#L771)
+does not contain OpenChrome's H6 VX800/855/900 IDs 1122/5122/7122. The real
+module-create fixture now proves refusal before allocations or PCI master
+access for all three. Its 3230 VIA_DX9_0 path also explicitly refuses AGP
+DMA. Therefore the retained H6 marker correction/register fixture cannot
+establish H6 AGP regulator/IRQ qualification; a source-qualified upstream
+module for the actual H6 device is missing. No PCI identity or command
+grammar is relabeled to conceal that gap. This is negative qualification
+evidence, not a feature implementation or new hardware tier.
