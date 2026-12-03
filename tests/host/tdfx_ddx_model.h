@@ -91,7 +91,7 @@ struct chip {
     /* host data of the current host-to-screen command */
     struct chip_host { bool active; int x, y, w, h, row, skip; unsigned words, word; } host;
     /* behaviour switches */
-    bool hang_engine, rom_present, config_absent;
+    bool hang_engine, rom_present, config_absent, recover_on_reset, dead_misc;
     uint8_t rom[0x10000];
     /* picture evidence: writes that change or interrupt the scanout */
     unsigned pll_writes, dacmode_changes, vidcfg_changes, geometry_changes, vgainit_changes, palette_writes,
@@ -364,6 +364,7 @@ static void chip_vga_out(struct chip *c, uint16_t port, uint8_t v)
 /* ---- I/O registers (BAR2 ports and BAR0 + 0..FFh) ---- */
 static uint32_t chip_io_read(struct chip *c, uint32_t off)
 {
+    if (c->dead_misc && off == R_MISCINIT0) return UINT32_MAX;
     unsigned dw = off >> 2;
     if (off == R_STATUS) {
         chip_fifo_run(c);
@@ -379,6 +380,12 @@ static void chip_io_write(struct chip *c, uint32_t off, uint32_t v)
     uint32_t old = c->io[dw];
     switch (off) {
     case R_STATUS: return; /* read-only */
+    case R_MISCINIT0:
+        if (c->recover_on_reset && (v & 0x23u) == 0x23u) {
+            c->hang_engine = false;
+            memset(c->r2d, 0, sizeof(c->r2d));
+        }
+        break;
     case R_PLLCTRL0: c->pll_writes++; break;
     case R_DACMODE: if (old != v) c->dacmode_changes++; break;
     case R_VIDPROCCFG: if ((old ^ v) & ~CURSOR_EN) c->vidcfg_changes++; break;

@@ -300,6 +300,120 @@ int tdfx_port_fifo_reclaim(struct xddx *p)
     return outcome(p);
 }
 
+/* The upstream ResetFifo waits two seconds with each reset asserted.
+ * A stopped/reversed platform timer cannot leave a permanent spin here. */
+static int reset_wait_error;
+static const struct xddx_services *reset_services;
+static uint32_t reset_read(void *ctx, uint32_t reg, unsigned width)
+{
+    if (reset_wait_error) return 0;
+    uint32_t v = reset_services->reg_read(ctx, reg, width);
+    if (v == UINT32_MAX && (reg == MISCINIT0 || reg == MISCINIT1 || reg == STATUS || reg == SST_FIFO_RDPTRL0)) {
+        reset_wait_error = -EIO_;
+        if (xddx_current) xddx_current->fault = "engine_reset_read_failed";
+        return 0;
+    }
+    return v;
+}
+static void reset_write(void *ctx, uint32_t reg, unsigned width, uint32_t v)
+{
+    if (!reset_wait_error) reset_services->reg_write(ctx, reg, width, v);
+}
+int ciuki_tdfx_reset_wait(void)
+{
+    if (reset_wait_error) return reset_wait_error;
+    struct xddx *p = xddx_current;
+    if (!p || !p->sv || !p->sv->now_us || !p->sv->delay_us) return reset_wait_error = -EIO_;
+    uint64_t start = p->sv->now_us(p->sv->ctx), previous = start;
+    for (unsigned n = 0; n < 4000; n++) {
+        p->sv->delay_us(p->sv->ctx, 1000);
+        uint64_t now = p->sv->now_us(p->sv->ctx);
+        if (now < previous) return reset_wait_error = -ETIMEDOUT_;
+        if (now - start >= 2000000u) return 0;
+        previous = now;
+    }
+    return reset_wait_error = -ETIMEDOUT_;
+}
+int tdfx_port_reset_fifo(struct xddx *p)
+{
+    struct xddx_screen *s = active(p);
+    if (!s || p->fault_hold || !p->sv || !p->sv->reg_read || !p->sv->reg_write ||
+        !p->sv->now_us || !p->sv->delay_us) return -EINVAL_;
+    const char *old_fault = p->fault;
+    /* Reset destroys engine state but does not touch the video mode. Save
+     * readable 2D context; command and launch registers are never replayed. */
+    static const uint32_t registers[] = {
+        0x100008, 0x10000c, 0x100010, 0x100014, 0x100018, 0x10001c,
+        0x100020, 0x100024, 0x100028, 0x10002c, 0x100030, 0x100034,
+        0x100038, 0x10003c, 0x100040, 0x100044, 0x100048, 0x10004c,
+        0x100050, 0x100054, 0x100058, 0x10005c, 0x100060, 0x100064,
+        0x100068, 0x10006c
+    };
+    uint32_t saved[sizeof(registers)/sizeof(*registers)];
+    for (unsigned i = 0; i < sizeof(saved)/sizeof(*saved); i++) {
+        saved[i] = p->sv->reg_read(p->sv->ctx, registers[i], 32);
+        /* Any bit pattern is a legal colour/ROP; use STATUS for bus loss. */
+    }
+    if (p->sv->reg_read(p->sv->ctx, STATUS, 32) == UINT32_MAX) return -EIO_;
+    p->fault = NULL;
+    reset_wait_error = 0;
+    reset_services = p->sv;
+    struct xddx_services guarded = *p->sv;
+    guarded.reg_read = reset_read;
+    guarded.reg_write = reset_write;
+    p->sv = &guarded;
+    xddx_wait_begin();
+    extern void ciuki_tdfx_reset_fifo(ScrnInfoPtr);
+    ciuki_tdfx_reset_fifo(s->scrn);
+    int e = reset_wait_error ? reset_wait_error : outcome(p);
+    if (!e) {
+        TDFXPtr t = TDFXPTR(s->scrn);
+        t->sync(s->scrn);
+        e = outcome(p);
+    }
+    p->sv = reset_services;
+    reset_services = NULL;
+    /* Raw platform reads, never xddx's synthetic timeout answers, prove
+     * that the old writer stopped before registers or memory are reused. */
+    TDFXPtr reset_t = TDFXPTR(s->scrn);
+    uintptr_t expected_read = (uintptr_t)reset_t->fifoPtr - (uintptr_t)reset_t->FbBase;
+    for (unsigned i = 0; !e && i < 3; i++) {
+        uint32_t status = p->sv->reg_read(p->sv->ctx, STATUS, 32);
+        uint32_t depth = p->sv->reg_read(p->sv->ctx, SST_FIFO_DEPTH0, 32);
+        uint32_t read_a = p->sv->reg_read(p->sv->ctx, SST_FIFO_RDPTRL0, 32);
+        uint32_t read_b = p->sv->reg_read(p->sv->ctx, SST_FIFO_RDPTRL0, 32);
+        if (status == UINT32_MAX || (status & SST_BUSY) || depth || read_a != read_b ||
+            expected_read > UINT32_MAX || read_a != expected_read) e = -EIO_;
+    }
+    if (!e) {
+        for (unsigned i = 0; i < sizeof(saved)/sizeof(*saved); i++) {
+            /* A reset does not exempt restored state from PCI FIFO room. */
+            uint64_t start = p->sv->now_us(p->sv->ctx), previous = start;
+            unsigned polls = 0;
+            for (;;) {
+                uint32_t status = p->sv->reg_read(p->sv->ctx, STATUS, 32);
+                if (status == UINT32_MAX) { e = -EIO_; break; }
+                if (status & 31u) break;
+                uint64_t now = p->sv->now_us(p->sv->ctx);
+                if (now < previous || now - start > 200000u || ++polls >= 1000000u) { e = -ETIMEDOUT_; break; }
+                previous = now;
+            }
+            if (e) break;
+            p->sv->reg_write(p->sv->ctx, registers[i], 32, saved[i]);
+        }
+        for (unsigned i = 0; !e && i < sizeof(saved)/sizeof(*saved); i++)
+            if (p->sv->reg_read(p->sv->ctx, registers[i], 32) != saved[i]) { e = -EIO_; break; }
+    }
+    if (e) p->fault = old_fault ? old_fault : "engine_reset_failed";
+    else {
+        TDFXPtr t = TDFXPTR(s->scrn);
+        t->PciCnt = p->sv->reg_read(p->sv->ctx, STATUS, 32) & 31;
+        t->prevBlitDest.x1 = t->prevBlitDest.y1 = t->prevBlitDest.x2 = t->prevBlitDest.y2 = 0;
+        if (s->xaa) s->xaa->NeedToSync = FALSE;
+    }
+    return e;
+}
+
 void tdfx_port_info(const struct xddx *p, struct tdfx_info *out)
 {
     if (!out) return;

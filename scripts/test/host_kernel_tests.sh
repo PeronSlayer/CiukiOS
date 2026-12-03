@@ -258,6 +258,8 @@ python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
 # FIFO ownership at OPEN/submit and bounded polling on a stalled clock/bus.
 nice -n 19 python3 -B "$root/tests/host/test_tdfx_mesa_platform.py"
+# Complete original VSA-100 slave/SLI/AA programming and kernel compilation view.
+nice -n 19 python3 -B "$root/tests/host/test_tdfx_napalm.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
 # fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
 python3 -B "$root/tests/host/test_voodoo.py"

@@ -6,7 +6,7 @@
   "fetched": "2026-11-20, from www.x.org; the same SHA-256 from xorg.freedesktop.org/archive/individual/driver/; detached signature xf86-video-tdfx-1.5.0.tar.bz2.sig published alongside (RSA key C922784178BFFDB0, made 2019-02-16; the key is not in this workstation keyring). 1.5.0 is the last release (2019); it still builds against pre-1.13 servers through compat-api.h.",
   "license": "MIT/X11-style notices (Precision Insight, Inc. 1998-1999, Daryll Strauss; Red Hat, Inc. 2012 for compat-api.h); see upstream/COPYING and the per-file notices",
   "import": "upstream/ is the complete release archive, byte for byte; SHA256SUMS lists every file; ciuki/generate.py --check verifies it",
-  "build": "src/kernel/drivers/video/tdfx/build.py compiles the tdfx_drv_la_SOURCES of upstream/src/Makefile.am without the DRI sources (8 files; tdfx_driver.c through ciuki/gen/tdfx_driver.c) with ciuki/ and the shared xddx layer into one object exporting tdfx_port_*",
+  "build": "src/kernel/drivers/video/tdfx/build.py compiles the tdfx_drv_la_SOURCES of upstream/src/Makefile.am without the DRI sources (8 files; tdfx_driver.c and tdfx_priv.c through ciuki/gen/) with ciuki/, Glide's generated Napalm board routines and the shared xddx layer into one object exporting tdfx_port_*",
   "files": [
     "upstream/COPYING",
     "upstream/ChangeLog",

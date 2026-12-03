@@ -163,7 +163,7 @@ static void verifier(void)
         {{PK4(0, 0x78, 1), 4u | (100u << 3)}, 2},                     /* Y origin above the drawable */
         {{PK4(2, 0xc3, 1), texbase - 0x10000u}, 2},                   /* texture below the extent */
         {{PK4(2, 0xc3, 1), (c.texture + c.texture_bytes) & 0x01fffff0u}, 2}, /* texture past the end */
-        {{PK4(4, 0xc1, 1), 1u << 24}, 2},                             /* multibase */
+        {{PK4(4, 0xc1, 1), (1u << 24) | (1u << 2) | (1u << 8)}, 2},  /* unowned multibase-128 */
         {{PK4(2, 0xc0, 1), 1u << 31}, 2},                             /* compressed */
         {{PK4(2, 0xc3, 1), texbase | 1u}, 2},                         /* tiled texture */
         {{PK4(2, 0xc0, 1), 15u << 8}, 2},                             /* ARGB8888 on Voodoo3 */
@@ -469,6 +469,74 @@ static void session(uint16_t device, unsigned bits, const char *name)
            "PRESENT blits, DrawPixels/ReadPixels through the LFB view and tiled buffers PASS\n", name, units);
     chip_free(chip);
 }
+static uint32_t texture_base(uint32_t address)
+{
+    return (address & 0x01fffff0u) | ((address >> 24) & 2u);
+}
+static void upstream_texture_verifier(void)
+{
+    struct tdfx_mesa_config c;
+    assert(!tdfx_mesa_layout(9, 640, 480, 32, 24, heap_first, 0x2000000u, &c));
+    struct tdfx_mesa_host h = {.alloc = allocate, .free = deallocate, .submit = capture, .idle = nop_idle};
+    const uint32_t tri[] = {3u | (3u << 6) | (4u << 10), 0, 0, 0, 0x41200000u, 0, 0, 0x41200000u, 0x41200000u, 0};
+    for (unsigned format = 0; format < 4; format++) {
+        struct tdfx_mesa *m = tdfx_mesa_create(&h, &c); assert(m);
+        uint32_t prefix = (256u * 256u + 128u * 128u) / (format < 2 ? 2u : 1u);
+        uint32_t s[14] = {PK4(2, 0xc0, 0xb), (1u << 31) | (format << 8), (2u << 2) | (2u << 8),
+                          texture_base(c.texture - prefix)};
+        memcpy(s + 4, tri, sizeof(tri));
+        assert(!run(m, s, 14));
+        unsigned before = verifier_submits;
+        uint32_t payload = 64u * 64u / (format < 2 ? 2u : 1u);
+        s[3] = texture_base(c.texture + c.texture_bytes + 64u - prefix - payload);
+        assert(run(m, s, 14) == -22 && verifier_submits == before);
+        assert(!run(m, tri, 10)); /* failed update preserved the admitted texture */
+        tdfx_mesa_destroy(m);
+    }
+    /* A split 64/16/... chain uses the original parity offset tables. */
+    struct tdfx_mesa *m = tdfx_mesa_create(&h, &c); assert(m);
+    uint32_t s[18] = {PK4(2, 0xc0, 0xb), 10u << 8, (2u << 2) | (2u << 8) | (1u << 19),
+                      texture_base(c.texture - 256u * 256u * 2u)};
+    memcpy(s + 4, tri, sizeof(tri));
+    assert(!run(m, s, 14));
+    tdfx_mesa_destroy(m);
+    /* Multibase chooses texBaseAddr2 for the 64 LOD, with the same 256
+     * anchor Glide grTexMultibaseAddress uses for each independent base. */
+    m = tdfx_mesa_create(&h, &c); assert(m);
+    s[0] = PK4(2, 0xc0, 3); s[1] = 10u << 8;
+    s[2] = (2u << 2) | (2u << 8) | (1u << 24);
+    s[3] = PK4(2, 0xc5, 1); s[4] = texture_base(c.texture - (256u*256u + 128u*128u)*2u);
+    memcpy(s + 5, tri, sizeof(tri));
+    assert(!run(m, s, 15));
+    unsigned before = verifier_submits;
+    s[4] = 0;
+    assert(run(m, s, 15) == -22 && verifier_submits == before);
+    tdfx_mesa_destroy(m);
+    /* TBIG still anchors texBaseAddr at 256: larger levels have negative
+     * upstream offsets, rather than a newly invented 2048 base. */
+    m = tdfx_mesa_create(&h, &c); assert(m);
+    s[0] = PK4(2, 0xc0, 0xb); s[1] = 15u << 8; s[2] = 1u << 30;
+    s[3] = texture_base(c.texture + (512u*512u + 1024u*1024u + 2048u*2048u)*4u);
+    memcpy(s + 4, tri, sizeof(tri));
+    assert(!run(m, s, 14));
+    s[3] = texture_base(c.texture);
+    assert(run(m, s, 14) == -22);
+    tdfx_mesa_destroy(m);
+    /* A tiled 64x64 RGB565 level: Glide places it at X=256 pixels,
+     * Y=128 relative to the 256 anchor. At eight tiles per row its
+     * first tile is 36 pages after texBaseAddr; its second row is eight
+     * pages later. The same bytes must remain inside the texture extent. */
+    m = tdfx_mesa_create(&h, &c); assert(m);
+    s[0] = PK4(2, 0xc0, 0xb); s[1] = 10u << 8; s[2] = (2u << 2) | (2u << 8);
+    s[3] = texture_base(c.texture - 36u * 4096u) | 1u | (8u << 25);
+    memcpy(s + 4, tri, sizeof(tri));
+    assert(!run(m, s, 14));
+    before = verifier_submits;
+    s[3] = texture_base(c.texture + c.texture_bytes - 36u * 4096u) | 1u | (8u << 25);
+    assert(run(m, s, 14) == -22 && verifier_submits == before);
+    tdfx_mesa_destroy(m);
+    puts("Verifier: original Glide FXT1/DXT1/3/5, split, multibase and TBIG layouts with atomic hostile refusal PASS");
+}
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -477,6 +545,7 @@ int main(void)
     transport();
     verifier();
     banshee_verifier();
+    upstream_texture_verifier();
     /* Glide keeps one board per process (_GlideRoot, hwcInit's hInfo), as
      * a DRI1 client had one screen: each chip runs in its own process. */
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {

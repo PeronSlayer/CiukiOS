@@ -454,7 +454,9 @@ FAMILIES = [
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX; slave dies hidden from the display selector",
           "partial", "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, "
           "boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md); presenter-serialized OPEN and finite FIFO "
-          "waits with retained ownership on timeout/dead MMIO; second-chip SLI and reset recovery remain unimplemented "
+          "waits with retained ownership on timeout/dead MMIO; upstream slave/SLI/AA and reset primitives host-tested, "
+          "production dual-chip ownership/present and automatic reset lifecycle still missing; verifier uses original Glide "
+          "linear/tiled/compressed/multibase layout routines "
           "(docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0007", "Voodoo4 (VSA-100)"), I("121a", "0009", "Voodoo5 (VSA-100)")],

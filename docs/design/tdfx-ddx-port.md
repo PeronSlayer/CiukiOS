@@ -147,3 +147,45 @@ they do not specify SLI, FIFO reset or device ownership. No book text is copied.
 Source hashes, obligation dispositions and host evidence are in
 [fx-tdfxops validation](../validation/fx-tdfxops.md) and
 `build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: original board and layout routines
+
+The continuation ports the original VSA-100 programming routines into the
+kernel's DDX object, adds the original ResetFifo primitive, and replaces
+invented texture size arithmetic with Glide's original layout routines.
+**Operational dual-chip admission is still incomplete.** The current driver
+has not yet supplied the slave resource/rollback/submit/present binding for
+the new board API, and automatic reset recovery still needs its caller's
+3D invalidation and recovery transaction. No tier is promoted on that basis.
+
+The input versions remain Glide
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`, xf86-video-tdfx 1.5.0,
+Mesa 7.11.2 and Linux v6.2 tdfx. No original vendored source is edited.
+Every generated view retains the original notice and is reproducible with
+its `generate_*.py --check` gate. Adaptations are recorded in the two ports'
+PATCHES/UPSTREAM records and the release notice inventory.
+
+| Original source | Port and decision |
+| --- | --- |
+| [Glide `lin_mode.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c), board section `CFG_READ` through end | Compile the whole section: `mapSlavePhysical`, `initSlave`, master VGA capture, slave VGA programming, every SLI/AA mux branch and disable. Checked callbacks replace only platform accesses. Reservation must precede BAR/decode writes; failures suppress later accesses. Signed video-field shifts are made unsigned with identical register bits. |
+| [Glide `h3cinit.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/cinit/h3cinit.c), `h3InitVga`, `h3InitResetAll` | Compile both complete callees; route register/port access through the same owner callbacks, without floating point or process mappings. |
+| [Glide `gsst.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c), `_grEnableSliCtrl`, `_grDisableSliCtrl` | Compile complete per-chip render-mask routines, including pixel-sample sharing and Y-origin reversal. These are actual register programming entry points, not a second hand-written mask encoder. |
+| [DDX 1.5.0 `tdfx_priv.c`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2), `TDFXResetFifo` | Retain its complete reset sequence and FIFO install. Bound only its two delay loops. Require raw idle/readback proof and readable 2D context restore; no command replay or scanout programming. |
+| [Glide `ditex.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/ditex.c), tables and `_grTexTextureMemRequired` / `_grTexCalcBaseAddress` | Use the complete upstream tables/routines inside the kernel memory validator. Preserve the compressed minimum blocks, signed aspect, split parity, alignment and the 256 anchor with negative offsets for larger textures. The old TBIG sum beginning at 2048 was wrong. |
+| [Glide `gtex.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gtex.c), `_grTexCalcMipmapLevelOffsetTiled`, `grTexSource`, `grTexMultibaseAddress` | Compile the complete tiled-offset routine with an explicit stride in place of its context field. Decode the client's hardware format/bases, compute each accessed physical rectangle, and require the complete footprint inside its owned texture extent. FXT1, DXT1/2/3/4/5, tiled and multibase textures now pass this boundary when their actual footprints are owned. |
+| [Linux v6.2 `tdfx_drv.c`](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c) | Its complete registration has no reset/SLI ioctl or texture allocator. It cannot provide the missing multi-chip ownership transaction. |
+
+The GitHub connector successfully read the pinned primary sources during
+this continuation. The Windows 98 Resource Kit `wrkc24_3.htm:202-214` was
+read from the owner's read-only copy: generic/DIB fallback does not specify
+SLI, reset or texture layout and is not substituted for those source paths.
+
+Host fixtures cover the pair's exact relocation/timing/mask values,
+one/two/four-chip mux paths, Y-origin reversal, per-access fault injection,
+unsupported mux rejection, and frozen/reversed clocks. The reset fixture
+checks a recovered hang followed by real drawing, unchanged scanout, a
+persistent hang and a frozen timer. The Mesa fixture checks accepted and
+hostile compressed/multibase/tiled/TBIG footprints with transactional
+refusal, followed by the original complete client sessions. Exact commands,
+results, remaining integration and outside-sandbox reruns are in
+`build/codex/tdfxops-report.md`.

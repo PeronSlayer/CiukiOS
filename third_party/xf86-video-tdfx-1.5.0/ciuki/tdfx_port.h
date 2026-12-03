@@ -112,4 +112,8 @@ int tdfx_port_palette(struct xddx *, unsigned first, unsigned count, const uint8
  * they establish. -ETIMEDOUT: the engine did not drain (fault latched). */
 int tdfx_port_fifo_release(struct xddx *);
 int tdfx_port_fifo_reclaim(struct xddx *);
+/* Original ResetFifo, without a mode change. The caller must hold the
+ * presenter and invalidate every 3D context before reusing its memory.
+ * Failed reset retains leases and the fault; no in-flight draw is replayed. */
+int tdfx_port_reset_fifo(struct xddx *);
 #endif

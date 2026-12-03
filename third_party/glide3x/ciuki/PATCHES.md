@@ -1,0 +1,54 @@
+# Kernel compilation views of pinned Glide h5
+
+Source: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
+Original source files and their `SHA256SUMS` entries are unchanged. The
+generated views retain the 3dfx notice and the modification notice dated
+2026-12-03 required by licence section 3.2(d). They retain the 3DFX GLIDE
+Source Code General Public License; the MIT-labelled authority adapters
+do not relabel the copied code.
+
+`generate_napalm.py --check` verifies the original input hashes and exact
+generated output:
+
+- `minihwc/lin_mode.c`: its entire board section starting at `CFG_READ`,
+  including `mapSlavePhysical`, `initSlave`, VGA mode capture/programming,
+  and every enable/disable, digital/analog, one/two/four-chip SLI/AA branch
+  of `hwcSetSLIAAMode`.
+- `cinit/h3cinit.c`: complete `h3InitVga` and `h3InitResetAll`.
+- `glide3/src/gsst.c`: complete `_grEnableSliCtrl` and `_grDisableSliCtrl`,
+  including sample-count sharing and reversed compare masks for Y origin.
+
+The platform header supplies only the fields these routines access and
+routes configuration, I/O-register, port and 3D-register accesses through
+checked owner callbacks. Physical addresses never become process pointers.
+The map entry point requires reservation of the proposed decode ranges
+before the first configuration write. It rejects address overflow and
+unsupported mux combinations before writes. An atomic entry guard serializes
+upstream statics; access failures latch and suppress subsequent callbacks.
+PCI-room polls have a finite cap and a monotonic-clock deadline.
+
+Symbols from the original units have private `tdfx_napalm_up_*` names, then
+the DDX partial link localizes everything except `tdfx_port_*`. The
+`CFG_VIDEOCTRL*` macros cast each field operand to `FxU32`: the original
+signed `0xff << 24` is undefined C; the unsigned cast retains the hardware
+bits and permits UBSan. No branch or register value is removed.
+
+`generate_texture.py --check` verifies the original input hashes and exact
+generated output. It includes the complete original tables and
+`_grTexTextureMemRequired` / `_grTexCalcBaseAddress` from `ditex.c`, and
+`_grTexCalcMipmapLevelOffsetTiled` from `gtex.c`. Tables and routines have
+internal linkage to coexist with the client Glide archive. The tiled
+routine has an explicit tile-stride argument in place of its original
+context lookup; its body, dimensions, parity and address calculations are
+unchanged. The integer-only type environment supplies the original enum
+values and the release build's disabled debug checks. The authority adapter
+validates inputs before calling it.
+
+These are standalone generated C/header units; no `.c` file is included.
+`test_tdfx_napalm.py`, the DDX target gate, and `test_mesa_tdfx.py` check
+linkage/exports and duplicate external symbols against the client archive.
+
+The board entry points are a ported programming primitive. Production slave
+leases, transaction rollback, dual-chip command delivery and resolved present
+are still required before the driver can call them. Their host test does not
+claim that the currently running Mesa DRI path uses two chips.

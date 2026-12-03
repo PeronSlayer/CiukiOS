@@ -15,11 +15,12 @@ table (`MaxClocks`, Voodoo3 2000/3000 by subsystem id).
 
 Compiled: `tdfx_drv_la_SOURCES` of `upstream/src/Makefile.am` in its order
 without the `if DRI` sources: `tdfx_accel.c tdfx_dga.c tdfx_driver.c
-tdfx_hwcurs.c tdfx_io.c tdfx_priv.c tdfx_sli.c tdfx_video.c`. Seven are
+tdfx_hwcurs.c tdfx_io.c tdfx_priv.c tdfx_sli.c tdfx_video.c`. Six are
 compiled as they are; `tdfx_driver.c` is compiled from its generated view
 `ciuki/gen/tdfx_driver.c`, which only **inserts** lines (items 4 and 5; the
 host gate checks that every upstream line is present, in order). Not
-compiled: `tdfx_dri.c` (no X DRI extension, item 1).
+compiled: `tdfx_dri.c` (no X DRI extension, item 1). `tdfx_priv.c` uses the
+generated reset-delay adapter described in item 12 below.
 
 | # | Adaptation | Where | Reason |
 | --- | --- | --- | --- |
@@ -46,3 +47,26 @@ key; the DAC table is read with index read-back loops at ScreenInit; the
 EnterVT, `TDFXShutdownFifo` at LeaveVT); every screen-to-screen copy syncs
 the engine first (`TDFXSubsequentScreenToScreenCopy`); `FLUSH_WCB()` reads
 port 80h when the FIFO wraps.
+
+## 12. Original ResetFifo primitive (fx-tdfxops)
+
+`ciuki/gen/tdfx_priv.c` retains the complete upstream `TDFXResetFifo`
+register sequence and `InstallFifo` call. Its two `gettimeofday` busy loops
+become `ciuki_tdfx_reset_wait`: at least two seconds per reset assertion,
+one-millisecond platform delay slices, a finite slice cap and rejection of
+a reversed clock. A failed delay returns while the fault/resources remain
+retained. A wrapper exposes the original static routine to the port.
+
+`tdfx_port_reset_fifo` requires the existing serialized owner. It saves
+readable 2D context, invokes that original routine, syncs its newly installed
+FIFO, requires three *raw platform* idle observations with empty FIFO, then
+restores the readable registers with PCI-room checks and readback. It never
+replays a command register, changes a mode or infers completion from xddx's
+synthetic timeout answers. Success clears the port fault; failure retains it.
+All 3D users must be invalidated by the caller before reuse. This primitive
+does not yet connect automatic hang recovery to the production driver or
+replace its quarantine policy.
+
+The recipe also links the original Glide VSA-100 board routines from
+`third_party/glide3x/ciuki/`; their separate licence, provenance and changes
+are recorded there. They are not reclassified as X.Org MIT source.

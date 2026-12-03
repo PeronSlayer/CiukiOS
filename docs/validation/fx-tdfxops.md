@@ -99,3 +99,50 @@ No QEMU, systemd scope, image build, commit, merge or diary edit is part of
 this lane. No public ABI/SDK header changed, and no new panic path was added.
 Hardware-support tiers are not promoted; the generator records the new platform
 containment evidence and preserves VSA-100's partial status.
+
+## Continuation: whole original routines and texture admission
+
+The continuation adds three host-testable portions, in the requested order:
+
+1. Complete original Glide VSA-100 slave setup, SLI/AA configuration and
+   render-mask routines, compiled into the DDX port with checked owner
+   callbacks. This is a programming primitive: production slave resource
+   claims, rollback, command delivery and resolved present remain missing.
+   The current production Mesa path still uses the master chip.
+2. The complete original DDX ResetFifo primitive, with bounded reset delays,
+   raw idle proof and readable 2D state restoration. Its host fixture recovers
+   a hung model and draws again without changing scanout. Automatic recovery
+   in driver.c and complete 3D invalidation are still missing.
+3. Original Glide size/base/tiled-offset routines at the Mesa verifier's
+   containment boundary. Valid compressed, tiled, split, multibase and TBIG
+   layouts are admitted; hostile footprints remain atomic refusals. The
+   previous larger-texture base arithmetic is corrected to Glide's 256 anchor.
+
+Source-by-source decisions and links are in the design continuation.
+`third_party/glide3x/ciuki/PATCHES.md`, its UPSTREAM/NOTICE record, the DDX
+PATCHES/UPSTREAM record and the release-source notice inventory identify the
+copied units and licences. No original vendored source is changed, no `.c`
+file is included, and no public ABI/SDK header or panic path is added.
+
+The ledger is regenerated through `scripts/hwledger.py` with the actual
+primitive/integration distinction; VSA-100 remains partial. The round-1
+obligation audit in the report is retained, with a continuation disposition
+table and fresh command/results table. That report records sandbox-only
+LeakSanitizer/i386/H1 omissions and exact lead reruns. This is not a claim
+that the lane or operational dual-chip driver is complete.
+
+Fresh continuation evidence: the final Napalm suite passes two tests,
+including 1,512 independent layout sums; the final DDX suite passes four
+checks (45,801 model assertions, all 45 native golden traces and i686
+symbol/FPU audits). The original Mesa/Glide sessions and new texture
+validator fixtures pass ASan/UBSan and the independent UBSan tier. Driver,
+platform, 3D-owner, unified xddx, presenter, focused renderer, five selected
+kmod groups, ABI, API reference and ledger checks pass. The log schema was
+regenerated for one additional declared code literal; its check and all 14
+collector tests pass. No implementation tier is promoted.
+
+The Voodoo Glide/model and Mesa/selection suites remain non-green at forced
+LeakSanitizer teardown in this sandbox; their script defaults are preserved.
+The Voodoo Direct3D UBSan suite still fails only its existing Wine patch-pin
+check. i386/H1 runtime is omitted as instructed. Exact invocations, results
+and outside-sandbox commands are in the report's continuation tables.
