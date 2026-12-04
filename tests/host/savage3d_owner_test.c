@@ -179,6 +179,8 @@ static bool minimum63;
  * yield; the overrun is contention: marker cleared, deferred, retried once. */
 static bool jumped64;
 static unsigned retry_sleeps15;
+/* fx-savprobe2: savage3d_owner.c SAVAGE3D_PROBE_RETRIES (retries per worker). */
+#define RETRIES15 6u
 static unsigned trusted65;
 static unsigned deferred64,retry_sleeps64,results64,contended64;
 static unsigned minimum_yields63,minimums63;
@@ -276,7 +278,7 @@ void task_sleep_ms(uint32_t ms)
     assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++) ||
         (variant3==29 && ms==SAVAGE3D_MARKER_RETRY_MS && !prepared3 && !retry_sleeps29++) ||
         (variant3==64 && ms==10000 && deferred64==1 && !retry_sleeps64++) ||
-        (variant3==15 && ms==10000 && !retry_sleeps15++)));
+        (variant3==15 && ms==10000 && retry_sleeps15++<RETRIES15)));
     if (variant3!=43 && variant3!=46) now3+=ms*1000ull;
     if ((variant3==39 || variant3==40 || (variant3>=43 && variant3<=56)) && !worker_running3) {
         client_sleeps3++;
@@ -2421,6 +2423,10 @@ int main(int argc,char **argv)
     }
     if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
         assert(minimum_started3 && claimed3==released3 && !quarantined3 && !page_live3);
+        /* fx-savprobe2 (trial machine, upd13e boot 120 kept a BEGIN): an
+         * attempt that qualifies clears an earlier attempt's BEGIN, or 3D
+         * would carry the retained record on every later boot. */
+        if (variant3==2) assert(engine3.render3d_qualified && !size_of(THREE_KEY));
         puts("Retained/unavailable marker is diagnostic: engine minimum attempted, no hardware quarantine PASS");
         goto teardown;
     }
@@ -2787,16 +2793,27 @@ int main(int argc,char **argv)
     }
     else {
         /* fx-t34: variant 15's first overrun is contention on an idle engine
-         * (marker cleared, deferred); its retry overruns again and keeps it. */
-        unsigned attempts=variant3==15 ? 2 : 1;
+         * (marker cleared, deferred). fx-savprobe2 (trial machine, upd13e
+         * boot 120: the one retry of the boot overran while other tasks ran
+         * at P_IDLE and kept the marker): every overrun that ends on a
+         * restored, idle engine is contention, clears its marker and is
+         * retried up to RETRIES15 times; the last one ends blocked with the
+         * marker cleared, so the next mode or boot probes again. */
+        unsigned attempts=variant3==15 ? 1+RETRIES15 : 1;
         assert(claimed3==2*attempts && released3==2*attempts && !quarantined3 && !stores3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates);
         if (variant3==6) assert(!size_of(THREE_KEY) && commits==2 && truncates==1);
         if (variant3==11) assert(size_of(THREE_KEY)==14 && commits==1 && !truncates);
-        if (variant3==15 || variant3==16) {
-            unsigned begins=variant3==15 ? 3 : 1, clears=variant3==15 ? 1 : 0;
+        if (variant3==15) {
+            /* each attempt: BEGIN (one commit) and CLEAR (truncate and commit) */
+            assert(!size_of(THREE_KEY) && commits==2*attempts && truncates==attempts && engine3.active && !engine3.quarantined);
+            assert(retry_sleeps15==RETRIES15);
+            bool previous=true;
+            assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,0,false,&previous,0) && !previous);
+        }
+        if (variant3==16) {
+            unsigned begins=1, clears=0;
             assert(size_of(THREE_KEY)==14 && commits==begins && truncates==clears && engine3.active && !engine3.quarantined);
-            if (variant3==15) assert(retry_sleeps15==1);
             bool previous=false;
             assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,0,false,&previous,0) && previous);
             assert(commits==begins && !stores3); /* next boot cannot retry */

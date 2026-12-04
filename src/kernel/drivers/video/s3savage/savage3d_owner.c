@@ -173,9 +173,18 @@ static bool probe_ready;
 static bool client_wait_started, client_wait_timeout;
 static uint64_t client_wait_start;
 static unsigned client_wait_sleeps;
-/* fx-accellost: one deferred retry of a contended background attempt. */
+/* fx-accellost: one deferred retry of a contended background attempt.
+ * fx-savprobe2 (trial machine, upd13e boot 120): the counter was never
+ * reset, so one retry served the whole boot: the boot-time run deferred,
+ * its retry 10 s later overran its phase while sshd, the log reader and the
+ * desktop's link scan ran beside it at P_IDLE (639 ms, 370 ms of it in one
+ * register step) and was final, marker kept, for every later mode too. A
+ * contended overrun on a restored, idle engine is retried up to
+ * SAVAGE3D_PROBE_RETRIES times per worker (one worker per mode). */
 #define SAVAGE3D_PROBE_RETRY_MS 10000u
-static bool background_run, probe_deferred, probe_retried;
+#define SAVAGE3D_PROBE_RETRIES 6u
+static bool background_run, probe_deferred;
+static unsigned probe_retries;
 /* A read-only refusal is deterministic for the device: once per boot.
  * fx-savage3d2: so is a contained engine failure (3D refused, 2D kept). */
 static bool state_unreadable, refused_boot;
@@ -286,7 +295,12 @@ static int probe_check(void)
         if (reason && (auxiliary || revalidating)) { optional_reason=reason; optional_phase=phase; }
         else if (reason) {
             budget_reason=reason;
-            budget_contended=phase && phase_yield_us*2>=now-phase_started;
+            /* fx-savprobe2: time the probe did not run (yields, and
+             * preemption by any runnable task at P_IDLE, boot 120's 370 ms
+             * register step) is not the device's; whether the overrun is
+             * contention is decided at the end on the restored engine
+             * (engine_restored(), no hang, not lost or refused). */
+            budget_contended=phase;
         }
     }
     return budget_reason || optional_reason ? -ETIMEDOUT : 0;
@@ -1776,16 +1790,24 @@ static void qualification(void)
      * still keeps the durable marker. */
     bool hang_boot_only=device->hang_gate && !device->guard_offset;
     /* fx-t34: a contended overrun on a restored, idle engine clears the
-     * marker (nothing went wrong in the hardware) and is retried once by the
-     * background worker, like a pre-marker overrun (fx-accellost). */
-    bool contended=budget_contended && budget_reason && background_run && !probe_retried &&
+     * marker (nothing went wrong in the hardware) and is retried by the
+     * background worker, like a pre-marker overrun (fx-accellost).
+     * fx-savprobe2: the marker is cleared whether or not a retry is left
+     * (the code ran to here on an idle, restored engine: no freeze, no
+     * hang), and a BEGIN kept by an earlier attempt is cleared by an
+     * attempt that qualifies or is contended on a restored engine; a marker
+     * left behind after a clean outcome would refuse 3D on every later boot
+     * (marker_retryable). */
+    bool contended=budget_contended && budget_reason && background_run &&
         !device->lost && !device->refused && !device->hang_gate && engine_restored();
-    if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=1",budget_reason);
-    if (marker_fresh && (!device->lost || hang_boot_only) && (!budget_reason || contended)) {
+    if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=%u",budget_reason,
+        probe_retries<SAVAGE3D_PROBE_RETRIES ? probe_retries+1 : 0u);
+    bool retained_clean=marker_retained && !device->lost && (contended || (!e && device->qualified));
+    if ((marker_fresh && (!device->lost || hang_boot_only) && (!budget_reason || contended)) || retained_clean) {
         /* Every hardware write is over here: the total budget was checked
          * above and is not charged for a slow CLEAR (fx-savage3d). */
         int clear=probe_marker(pci,true,0,0);
-        if (!clear) marker_fresh=false;
+        if (!clear) marker_fresh=marker_retained=false;
         else if (background_run && marker_retryable(clear)) clear_pending=clear;
         else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
         if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
@@ -1829,7 +1851,7 @@ static void qualification(void)
     }
     if (clear_pending) {
         int clear=retry_clear(pci,clear_pending);
-        if (!clear) marker_fresh=false;
+        if (!clear) marker_fresh=marker_retained=false;
         else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
         if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
             device->depth24_qualified=device->color565_qualified=false;
@@ -1845,7 +1867,7 @@ static void qualification(void)
     /* fx-accellost: a budget overrun before any marker or hardware command
      * is boot contention (T23: 500 ms preflight), not a result. The
      * background worker retries it once (probe_main). */
-    probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device->lost &&
+    probe_deferred=background_run && probe_retries<SAVAGE3D_PROBE_RETRIES && e==-ETIMEDOUT && budget_reason && !device->lost &&
         ((!marker_fresh && !marker_retained && !marker_unknown && !device->packets) || (contended && !marker_fresh));
     /* fx-savage3d2: refused = a contained engine failure; the marker is
      * cleared like any clean refusal and the next boot probes again. */
@@ -2034,11 +2056,12 @@ static void probe_main(void *ctx)
         __atomic_store_n(&probe_finished,true,__ATOMIC_RELEASE);
         return;
     }
+    probe_retries=0;   /* fx-savprobe2: per worker, one worker per mode */
     qualification();
-    if (probe_deferred) {
-        /* Once, past the start-up burst and inside the self-test's 60 s 3D
-         * check; a new mode gets its own probe after this worker is reaped. */
-        probe_retried=true; probe_deferred=false;
+    while (probe_deferred) {
+        /* Past the start-up burst, up to SAVAGE3D_PROBE_RETRIES times; a new
+         * mode gets its own probe after this worker is reaped. */
+        probe_retries++; probe_deferred=false;
         klog("[3d] probe phase=deferred reason=%s retry_ms=%u generation=%u",
             last_report.reason,SAVAGE3D_PROBE_RETRY_MS,pending_fb.generation);
         /* fx-kmod K2 (KM10.4 step 4.3, KM10.7.1): a stop's exit request

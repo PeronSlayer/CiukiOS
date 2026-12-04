@@ -3972,7 +3972,7 @@ static const struct ls_key ls_keys[]={
     {0xd98031f8u,1775},{0xd98031f8u,1776},{0xd98031f8u,1777},{0xd98031f8u,1778},{0xd98031f8u,1779},{0xd98031f8u,1780},
     {0xd98031f8u,1781},{0xd98031f8u,1782},{0xd98031f8u,1783},{0xd98031f8u,1784},{0xd98031f8u,1785},{0xd98031f8u,1786},
     {0xd98031f8u,1787},{0xd98031f8u,1788},{0xd98031f8u,1789},{0xd98031f8u,1790},{0xd98031f8u,1791},{0xd98031f8u,1792},
-    {0xd98031f8u,1793},{0xd98031f8u,1794},{0xd98031f8u,1795},{0xda38a015u,52},{0xda79aab9u,77},{0xda79aab9u,378},
+    {0xd98031f8u,1793},{0xd98031f8u,1794},{0xd98031f8u,1795},{0xda38a015u,52},{0xda79aab9u,52},{0xda79aab9u,378},
     {0xda88db11u,52},{0xdb3b3d1au,180},{0xdbb7a062u,52},{0xdbcb75f9u,52},{0xdbcb75f9u,56},{0xdbcb75f9u,77},
     {0xdbcb75f9u,180},{0xdbef4484u,52},{0xdc418bcbu,52},{0xdc8edc14u,104},{0xdcb7a1f5u,52},{0xde15f6aeu,52},
     {0xdecaaf39u,52},{0xded51c04u,52},{0xe0accfb4u,52},{0xe179dbd8u,52},{0xe179dbd8u,180},{0xe1971a93u,52},

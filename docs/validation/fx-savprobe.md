@@ -89,3 +89,50 @@ and waits for the 2D engine (`acceleration->sync`) before the probe's first word
 - At the game's start: `[gl] mesa phase=open result=opened` and `[display] present_lease=first-frame ... path=direct`.
 - The boot-time run is expected to qualify as well; if it still ends blocked, its `phase`, `error` and the
   `probe windows` record say which gate remains.
+
+## Trial machine, package upd13e (fx-savprobe2, lead fix, 2026-12-04)
+
+Facts from the boot after the installation (boot 120, identity 1b411ea3, private logs read in place):
+
+- The boot-time run overran its minimum phase by boot contention (1.91 s, of which 1.90 s in two yields at P_IDLE),
+  was classified as contention, cleared its marker and was deferred (`retry_ms=10000`). No late window.
+- The retry ran 10 s later while sshd, the log reader started by the deploy tool and the desktop's link scan were
+  running. Its minimum phase took 639 ms: engine 373 ms (370 ms of it in the first register step of the job, a
+  single MMIO save, so preemption of the P_IDLE worker, not engine time), reads 251 ms, 41 yields of 47 ms in all,
+  14 late windows (longest 141 ms, counted, none refused). It ended `blocked reason=budget_phase marker=retained`.
+- The engine was idle with the event counter advanced, and the sampled draw and copy pixels were right.
+
+Cause:
+
+1. `savage3d_owner.c` `probe_retried` was set by the first deferral and never reset: one deferred retry served
+   the whole boot, every mode included, so the retry's overrun was final.
+2. An overrun counted as contention only if half the phase time had been given away in the probe's own yields
+   (`phase_yield_us*2`). Preemption by other runnable tasks is not a yield, so an overrun of a P_IDLE worker that
+   was simply not scheduled was treated as a possible device stall, and its marker was kept.
+3. A BEGIN left by an earlier attempt (`marker_retained`) was never cleared, even by an attempt that qualified;
+   the existing comment at `marker_retryable` already records that a marker left behind after a clean outcome
+   refuses 3D on every later boot.
+
+Decisions (AGENTS.md driver rule 1: the code ran to the end on a restored, idle engine, so nothing froze and
+nothing hung; the device is judged on its own waits and on the restore, not on the scheduler):
+
+- Every phase overrun is a contention candidate; it is contention when the attempt ends with the engine restored
+  and idle (`engine_restored()`), no hang detected, the device neither lost nor refused. Contention always clears
+  the marker.
+- A contended attempt is retried up to `SAVAGE3D_PROBE_RETRIES` (6) times, 10 s apart, per worker; the counter is
+  reset when a worker starts, and every mode change starts a worker. After the last retry the result is
+  `blocked` with the marker cleared, so the next mode or boot probes again.
+- An attempt that qualifies, or is contended on a restored engine, also clears a BEGIN kept by an earlier attempt.
+- The contention record now names the retry it schedules (`retry=<n>`, 0 when none is left);
+  `apps/hwreport/log_schema.inc` is regenerated.
+- Unchanged: a hang (`hang_gate`), a lost or refused device and a total-budget overrun keep their outcomes and
+  markers; the 20 s total budget still bounds a stalled probe.
+
+Host evidence: `savage3d_owner_test.c` variant 15 (every attempt overruns its phase by 600 ms while a marker is
+present) now runs 1 + 6 attempts, each clearing its marker, 6 retry sleeps, final marker absent; variant 2 (a BEGIN
+from an earlier attempt, minimum qualified) asserts the BEGIN is cleared. Variants 28 and 64 (one contended
+overrun, the retry qualifies) are unchanged.
+
+To confirm on the trial machine: `[3d] probe result=qualified ... hardware=1` within the first minute after the
+desktop appears (a `phase=contended ... retry=<n>` line before it is expected under load), and at the game's start
+`[gl] mesa phase=open result=opened` with `path=direct`.
