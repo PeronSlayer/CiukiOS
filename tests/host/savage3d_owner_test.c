@@ -396,6 +396,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
         strstr(line,"[3d] mesa scanout-front ") ||   /* fx-q3scanout */
+        strstr(line,"[3d] mesa defer ") ||           /* fx-q3submit */
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
         strstr(line,"[3d] mesa close_quarantined ") || strstr(line,"[3d] engine_hang_reset3d ") ||
         strstr(line,"[3d] mesa zero ") || strstr(line,"[3d] texture-wc ") || strstr(line,"[3d] mesa texture ") ||

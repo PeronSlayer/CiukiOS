@@ -796,6 +796,7 @@ void display_watchdog_poll(void)
     switching = false;
 }
 extern void w32_render3d_poll(void) __attribute__((weak));
+extern bool w32_render3d_drain(void) __attribute__((weak));
 static struct kwait worker_requests;
 static bool worker_requested;
 static bool worker_has_request(void *arg)
@@ -813,9 +814,17 @@ static void watchdog_main(void *arg)
     for (;;) {
         if (w32_render3d_poll) w32_render3d_poll();
         display_watchdog_poll();
-        (void)kwait_wait_until(&worker_requests,worker_has_request,0,
-            deadline_after_ms(fullscreen_display || awaiting_native_frame ||
-                (display_present_active && display_present_active()) ? 10 : 100));
+        const uint64_t period=deadline_after_ms(fullscreen_display || awaiting_native_frame ||
+                (display_present_active && display_present_active()) ? 10 : 100);
+        /* fx-q3submit: while a DRM client's driver holds command words its
+         * engine had no room for, hand over what fits once a tick
+         * (render3d_transport.c w32_render3d_drain: never waits); the
+         * poll's period and every request are unchanged. */
+        for (;;) {
+            const bool fast=w32_render3d_drain && w32_render3d_drain();
+            if (kwait_wait_until(&worker_requests,worker_has_request,0,fast ? deadline_after_ms(1) : period) ||
+                !fast || deadline_passed(period)) break;
+        }
         uint32_t flags=irq_save();
         worker_requested=false;
         irq_restore(flags);

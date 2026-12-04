@@ -86,6 +86,18 @@ subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/savage_cob_test.c'),
     str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(cob)],check=True)
 subprocess.run([str(cob)],check=True)
+# fx-q3submit: the deferred submission queue (drm/submitq.h) alone, then the production owner with it on the timed model.
+submitq=out/'drm_submitq_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT),
+    str(ROOT/'tests/host/drm_submitq_test.c'),'-o',str(submitq)],check=True)
+subprocess.run([str(submitq)],check=True)
+defer=out/'savage_submit_defer_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+    '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/savage_submit_defer_test.c'),
+    str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(defer)],check=True)
+subprocess.run([str(defer)],check=True)
 events=out/'mesa_async_event_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),

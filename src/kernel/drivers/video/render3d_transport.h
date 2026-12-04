@@ -73,4 +73,8 @@ void render3d_filter_caps(const struct ciuki_r3d_caps *,
     const struct ciuki_w32_render3d_args *, struct ciuki_r3d_caps *);
 int render3d_upload(struct render3d_service *, uint32_t, uint32_t, uint32_t, const void *, size_t);
 void w32_render3d_poll(void);
+/* fx-q3submit: between polls, once a tick: the open DRM client's deferred
+ * command words that fit its engine now (drm.h drm_driver drain). Never
+ * waits. true while words still wait (call again next tick). */
+bool w32_render3d_drain(void);
 #endif

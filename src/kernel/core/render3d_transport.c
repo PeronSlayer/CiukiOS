@@ -68,13 +68,21 @@ static void submit_steps_direct(uint32_t pid,uint64_t entry,uint64_t request,uin
     if (held-request>submit_steps.max_lock) submit_steps.max_lock=held-request;
     irq_restore(flags);
 }
+/* fx-q3submit: the submit worker's state (w32_render3d_drain below).
+ * drain_ticks: ticks it asked the driver; drain_busy: of those, the service
+ * was reserved by a request at work (which hands its own words over). */
+static bool drain_wanted;
+static uint32_t drain_ticks, drain_busy;
 /* Called once a second by the lease profile (lease_perf.inc). */
 void w32_render3d_submit_report(uint32_t pid)
 {
     uint32_t flags=irq_save();
     struct submit_steps s=submit_steps;
     submit_steps=(struct submit_steps){.pid=s.pid};
+    uint32_t ticks=drain_ticks,busy=drain_busy;
+    drain_ticks=drain_busy=0;
     irq_restore(flags);
+    if (ticks) klog_periodic("[3d] submit-worker pid=%u drain_ticks=%u busy=%u",pid,ticks,busy);
     uint64_t per_ms=&g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 0;
     if (!per_ms || s.pid!=pid || !s.jobs) return;
 #define SUBMIT_US(c) ((unsigned long long)((c)*1000/per_ms))
@@ -816,6 +824,43 @@ void w32_render3d_poll(void)
     polling=false;
     irq_restore(saved);
 }
+/* fx-q3submit (docs/validation/fx-q3submit.md): the submit worker.
+ *
+ * A family whose engine takes its words through a register window may keep
+ * the words the engine has no room for and return to its client (drm.h
+ * drm_driver drain; submitq.h). The client's own next request hands them
+ * over first, so a client that keeps submitting needs nothing else. This is
+ * for the time it does not (the game computes, reads a file, sleeps): the
+ * display worker, between its polls, asks the open client's driver once a
+ * tick to hand over what fits now, for as long as the driver says words
+ * still wait. It never waits for the engine, takes the service reservation
+ * only when it is free (a request at work hands its own words over) and
+ * does none of the poll's other work. Linux has no such thread because its
+ * engines fetch their DMA buffers themselves; it is the kernel worker a
+ * PIO-fed engine needs to be fed without its client (compare the kernel
+ * threads that feed a UART or a sound card's FIFO behind a write() that
+ * has returned).
+ *
+ * drain_wanted: a control ran for a client whose family has the hook; the
+ * worker clears it when the driver answers that nothing waits. true from
+ * w32_render3d_drain: ask again next tick. */
+static int drain_locked(void *arg)
+{
+    bool *more=arg;
+    *more=service && service->drm && service->generation==fbdev_get()->generation && drm_drain(service)>0;
+    if (!*more) __atomic_store_n(&drain_wanted,false,__ATOMIC_RELEASE);
+    return 0;
+}
+bool w32_render3d_drain(void)
+{
+    if (!__atomic_load_n(&drain_wanted,__ATOMIC_ACQUIRE)) return false;
+    bool more=true;
+    int e=w32_render3d_try_locked(drain_locked,&more);
+    uint32_t flags=irq_save();
+    drain_ticks++; if (e==-EBUSY) drain_busy++;
+    irq_restore(flags);
+    return more;
+}
 /* fx-q3cpu round 3: copy_from_user for the control (drm.h drm_user_copy). */
 static int user_read(void *ctx,void *dst,uint32_t address,uint32_t bytes)
 {
@@ -899,6 +944,9 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
         }
         struct process *p=proc_find(pid);
         if (service && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,pid);
+        /* fx-q3submit: words this control left deferred are the worker's
+         * between requests (w32_render3d_drain). */
+        if (service && drm_drains(service)) __atomic_store_n(&drain_wanted,true,__ATOMIC_RELEASE);
         uint64_t t_done=submit_tsc();
         service_leave();
         if (out && ua_write(t->process->memory,reply_at,kdata,out)) e=-EFAULT;

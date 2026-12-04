@@ -2274,6 +2274,12 @@ struct savage_mesa_client {
      * wait in the verifier's faked DMA for the next flush. scanout_bd: the
      * destination descriptor in use. */
     bool screen_lease,scanout_front,scanout_refused,scanout_dirty,scanout_changed;
+    /* fx-q3submit: the storage of the engine's deferred queue for this
+     * client (savage2d.h `defer`; NULL: every submission waits for its own
+     * FIFO credit) and the queue's counters at the window start. */
+    uint32_t *defer_storage;
+    uint64_t defer_words_base,defer_returns_base,defer_drains_base,defer_drained_base;
+    uint64_t defer_back_base,defer_dry_base,defer_checks_base;
     /* scanout_clean: whole-drawable swaps since the client's 3D engine last
      * rendered into its front buffer; SAVAGE_SCANOUT_RETRY_SWAPS of them let
      * a client that left for such a draw (never one whose scanout changed)
@@ -2295,6 +2301,51 @@ static struct {
 } terminal_cleanup;
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
+/* fx-q3submit (docs/validation/fx-q3submit.md): an application client with
+ * one frame in flight gets the deferred queue: kernel memory for the words
+ * the FIFO has no room for, which stands for the command DMA pages the
+ * SuperSavage cannot use (owner.c defer_drain). SAVAGE_DEFER_WORDS bounds
+ * it: four times the engine's own 32 + 32768 entries, twice the words one
+ * control may emit (mesa_drm.c CM_OUTPUT_WORDS); a full queue waits as
+ * before. Charged to the service's ledger like every client allocation; a
+ * refused allocation only leaves the old waits. The desktop's own client
+ * (animation frames of a few hundred words) keeps them. owner.c is absent
+ * from the backend-only fixtures (weak). */
+#define SAVAGE_DEFER_WORDS 262144u
+extern int savage2d_drm_defer_attach(struct savage2d *,uint32_t *,uint32_t) __attribute__((weak));
+static void mesa_defer_bases(struct savage_mesa_client *m)
+{
+    const struct savage2d *s=m->device->engine;
+    m->defer_words_base=s->defer.accepted_words; m->defer_returns_base=s->defer_returns;
+    m->defer_drains_base=s->defer_drains; m->defer_drained_base=s->defer_drained_words;
+    m->defer_back_base=s->defer_backpressure; m->defer_dry_base=s->defer_dry; m->defer_checks_base=s->defer_checks;
+}
+static void mesa_defer_begin(struct savage_mesa_client *m,bool desktop)
+{
+    struct savage3d_device *d=m->device;
+    m->defer_storage=0;
+    if (!desktop && d->present_overlap && savage2d_drm_defer_attach) {
+        m->defer_storage=m->service->host.alloc(m->service->host.ctx,SAVAGE_DEFER_WORDS*sizeof(uint32_t));
+        if (m->defer_storage && savage2d_drm_defer_attach(d->engine,m->defer_storage,SAVAGE_DEFER_WORDS)) {
+            m->service->host.free(m->service->host.ctx,m->defer_storage); m->defer_storage=0;
+        }
+    }
+    mesa_defer_bases(m);
+    klog("[3d] mesa defer state=open capacity_words=%u fences=%u overlap=%u desktop=%u",
+        m->defer_storage ? SAVAGE_DEFER_WORDS : 0u,m->defer_storage ? DRM_SUBMITQ_BATCHES : 0u,
+        d->present_overlap ? 1u : 0u,desktop ? 1u : 0u);
+}
+/* The client's end (after its idle proof the queue is empty; on a lost
+ * engine what waited is dropped with it). */
+static void mesa_defer_end(struct savage_mesa_client *m)
+{
+    if (!m->defer_storage) return;
+    const struct savage2d *s=m->device->engine;
+    klog("[3d] mesa defer state=close words=%llu fences=%llu refused=%llu dropped_words=%u",
+        s->defer.accepted_words,s->defer.accepted_fences,s->defer.refused,drm_submitq_words(&s->defer));
+    if (savage2d_drm_defer_attach) (void)savage2d_drm_defer_attach(m->device->engine,0,0);
+    m->service->host.free(m->service->host.ctx,m->defer_storage); m->defer_storage=0;
+}
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 {
     struct savage_mesa_client *m=ctx;
@@ -2418,6 +2469,23 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
         s->drain_peak_wpms>s->drain_prev_wpms ? s->drain_peak_wpms : s->drain_prev_wpms,s->sleep_tick_us,
         s->frozen_stops-m->frozen_base,side,s->shadow_on ? 1u : 0u,s->shadow_reads-m->shadow_reads_base,
         s->mmio_reads-m->mmio_reads_base,s->shadow_waits-m->shadow_waits_base);
+    /* fx-q3submit: the deferred queue's second (savage2d.h). words/fences:
+     * accepted into the queue instead of a FIFO wait in the caller;
+     * returns: submissions that returned with words left there; drains /
+     * drained_words: hand-overs without a wait (a later control, a wait's
+     * iterations, the display worker) and their words; backpressure: the
+     * bounded waits kept (a full queue, a ticket still queued, a finish);
+     * dry of checks: status reads at a hand-over that found the engine
+     * idle and empty while words waited (the engine ran out of work);
+     * queued/high: words waiting now and at most in this second. */
+    if (m->defer_storage) {
+        klog_periodic("[3d] defer pid=%u words=%llu returns=%llu drains=%llu drained_words=%llu backpressure=%llu dry=%llu checks=%llu queued=%u high=%u fences=%u capacity=%u",
+            pid,s->defer.accepted_words-m->defer_words_base,s->defer_returns-m->defer_returns_base,
+            s->defer_drains-m->defer_drains_base,s->defer_drained_words-m->defer_drained_base,
+            s->defer_backpressure-m->defer_back_base,s->defer_dry-m->defer_dry_base,s->defer_checks-m->defer_checks_base,
+            drm_submitq_words(&s->defer),s->defer.high_water,drm_submitq_fences(&s->defer),s->defer.capacity);
+        mesa_defer_bases(m); s->defer.high_water=drm_submitq_words(&s->defer);
+    }
     m->shadow_reads_base=s->shadow_reads; m->mmio_reads_base=s->mmio_reads; m->shadow_waits_base=s->shadow_waits;
     m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
     m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;
@@ -2437,6 +2505,12 @@ static int mesa_poll(void *ctx)
     struct savage_mesa_client *m=ctx;
     int e=savage3d_mesa_poll(m->device);
     mesa_perf_emit(m); return e;
+}
+/* fx-q3submit: drm.h drm_driver drain. */
+static int mesa_drain(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    return m->defer_storage ? savage3d_mesa_drain(m->device) : 0;
 }
 static void *mesa_alloc(void *ctx,size_t bytes)
 {
@@ -3425,6 +3499,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         s->host.free(s->host.ctx,m); return e;
     }
     if (a->token!=CIUKI_DRM_DESKTOP_TOKEN) capture_begin(m);
+    mesa_defer_begin(m,a->token==CIUKI_DRM_DESKTOP_TOKEN);   /* fx-q3submit */
     m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
     m->wc_at_open=d->texture_wc_bytes; m->uc_at_open=d->texture_uc_bytes;
@@ -3545,6 +3620,7 @@ static int mesa_close(void *ctx)
         klog("[3d] mesa close_quarantined frames=%llu error=%d cpu_safe=%u event_pending=%u agp_handle=%u markers=retained gpu_memory=retained",
             m->frames,e,m->device->engine->cpu_safe,m->device->engine->event_pending,m->agp_handle);
         (void)xddx_dri1_close_screen(&m->dri1);
+        mesa_defer_end(m);
         m->service->host.free(m->service->host.ctx,m);
         return 0;
     }
@@ -3580,6 +3656,7 @@ static int mesa_close(void *ctx)
             klog("[3d] mesa attempt_end deferred family=1 reason=accelerator_stop");
         } else (void)savage_family_marker(m->device->engine,true,0);
     }
+    mesa_defer_end(m);
     s->host.free(s->host.ctx,m); return 0;
 }
 /* fx-q3cpu round 3: CONTROL_REF's reader, the transport's copy_from_user. */
@@ -3781,7 +3858,7 @@ static int mesa_present_window(void *ctx,const struct fb_device *fb,uint32_t pla
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
     .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window,
-    .control_ref=mesa_control_ref};
+    .control_ref=mesa_control_ref,.drain=mesa_drain};
 /* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns what the 3D owner kept for this load once its
  * claims are released: the kernel MMIO windows (heap alias, linear heap window, the Savage3D/MX
  * aperture window), the resident record (the device and the probe costs, resident_bind), and the

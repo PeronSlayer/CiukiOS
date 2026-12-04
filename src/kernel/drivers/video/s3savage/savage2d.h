@@ -4,6 +4,7 @@
 #define CIUKI_SAVAGE2D_H
 #include <ciuki/accel.h>
 #include "ddx.h"
+#include "../drm/submitq.h"
 /* Private source compatibility for the frozen legacy snapshot. */
 #define CIUKI_ACCEL_DRIVER_SAVAGE CIUKI_ACCEL_DRIVER_LEGACY_NATIVE
 const struct accel_ops *savage2d_init(const struct fb_device *, struct vfs *);
@@ -113,6 +114,28 @@ struct savage2d {
      * offscreen-only proof for such a ring. The 3D owner sets it to
      * drm_tail+1 before it queues the copy. */
     uint64_t drm_visible;
+    /* fx-q3submit (docs/validation/fx-q3submit.md): the words of the Mesa
+     * stream the engine had no room for (../drm/submitq.h), in submission
+     * order, while a runtime client with one frame in flight (drm_overlap)
+     * owns the ring and the 3D owner gave the queue its storage
+     * (savage2d_drm_defer_attach). The submission returns instead of
+     * sleeping for FIFO credit; the words follow without a wait at every
+     * later entry of the transport (queue, poll, savage2d_drm_drain) and
+     * with the old bounded waits where the caller needs them in the engine
+     * (a full queue, savage2d_drm_wait for a ticket still here,
+     * savage2d_drm_finish). drm_tail counts every ticket issued, also for
+     * a fence still in this queue (the queue's fences hold the newest
+     * tickets). A hang or an engine restart drops the queue: its tickets
+     * never complete, like the ring's after a reset.
+     * Counters: nonblocking hand-overs that wrote words and their words,
+     * blocking ones (back-pressure: a full queue, a wait, a finish),
+     * entries that found the engine idle and empty while words waited
+     * (dry: the engine ran out of work, of defer_checks status reads), and
+     * submissions that returned with words left here. */
+    struct drm_submitq defer;
+    bool defer_blocked;
+    uint64_t defer_blocked_since;
+    uint64_t defer_drains, defer_drained_words, defer_backpressure, defer_dry, defer_checks, defer_returns;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * 3D owner per Mesa client. Off: the ring deadlines of before Part B
      * (a batch inherits the oldest pending batch's deadline, no renewal on
@@ -409,6 +432,12 @@ int savage2d_drm_validate_chip(const struct savage2d *,const uint32_t *,unsigned
 int savage2d_drm_wait(struct savage2d *,uint64_t);
 int savage2d_drm_poll(struct savage2d *);
 int savage2d_drm_finish(struct savage2d *);
+/* fx-q3submit: the deferred queue's storage (`words` 32-bit entries; the
+ * caller keeps it allocated until it detaches with NULL/0). New storage is
+ * refused -EBUSY while words wait; detaching drops them (the client's end:
+ * after its idle proof none are left). Without storage every submission
+ * waits for its own FIFO credit as before. */
+int savage2d_drm_defer_attach(struct savage2d *,uint32_t *storage,uint32_t words);
 /* fx-savage16: closes the proven/pending GPU intervals at `now` for a
  * per-second record; open intervals continue from there. */
 void savage2d_gpu_split(struct savage2d *,uint64_t now);

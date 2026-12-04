@@ -650,6 +650,22 @@ void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,ui
     if(e && !drm_transient(e)) { s->quarantined=true; s->admission=false; s->close_refused=true; }
 }
 
+/* fx-q3submit (drm.h drm_driver drain). */
+bool drm_drains(const struct render3d_service *s)
+{
+    const struct drm_client *c=s ? s->drm : 0;
+    return c && c->driver && c->driver->drain;
+}
+int drm_drain(struct render3d_service *s)
+{
+    if(!s || !drm_use(s)) return 0;
+    struct drm_client *c=s->drm;
+    int e=c && c->driver->drain && !s->quarantined ? c->driver->drain(c->private) : 0;
+    drm_unuse(s);
+    if(e<0) { s->quarantined=true; s->admission=false; s->faulted=true; }   /* the driver saw a fault */
+    return e>0;
+}
+
 /* fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37; drm.h). Linux
  * keeps a DRM file open across a VT switch: the X server drops and sets
  * master (xf86-video-ati 6.14.6 RADEONLeaveVT_KMS/EnterVT_KMS), a client's

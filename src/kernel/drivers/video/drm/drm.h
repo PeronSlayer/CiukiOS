@@ -79,7 +79,29 @@ struct drm_driver {
      * the screen), info zeroed; fills the new layout. Under a user reference
      * (drm_use), like CONTROL_REF. Absent: -EOPNOTSUPP. */
     int (*buffers)(void *,const struct ciuki_w32_render3d_args *,struct ciuki_drm_info *);
+    /* fx-q3submit (docs/validation/fx-q3submit.md), optional: a family whose
+     * engine takes its command words through a register window (PIO, "faked
+     * DMA") may keep the words the engine has no room for in kernel memory
+     * (submitq.h) and return to its client instead of waiting, as a module
+     * with command DMA returns once its DMA buffer is dispatched. drain
+     * hands the engine the words that fit now and never waits: > 0 while
+     * words still wait, 0 when none do, < 0 for a fault the driver saw (as
+     * poll). The driver also hands them over at its client's own requests
+     * and waits where the client needs the words in the engine (its event
+     * waits, CPU transfers, presentation barrier, close); this call is for
+     * the time between requests: the display worker calls it every tick
+     * while it answers > 0 (drm_drain; render3d_transport.c
+     * w32_render3d_drain). Under the service reservation and a user
+     * reference, like poll. Absent: the family has nothing deferred. */
+    int (*drain)(void *);
 };
+/* fx-q3submit: the open client's drain (above) with the reap's client
+ * checks; 0 without a client, without the hook or while a close, an OPEN or
+ * a teardown is at work. A fault quarantines the service as a failed poll
+ * does (drm_reap). The caller holds the service reservation. */
+int drm_drain(struct render3d_service *);
+/* The open client's family has the hook (a read under the reservation). */
+bool drm_drains(const struct render3d_service *);
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,

@@ -37,6 +37,9 @@ int savage3d_mesa_shadow(struct savage3d_device *,volatile uint32_t *page,uint32
 /* fx-q3cpu round 6: savage2d_shadow_disable in the same section. */
 int savage3d_mesa_shadow_off(struct savage3d_device *,const char *reason);
 int savage3d_mesa_poll(struct savage3d_device *);
+/* fx-q3submit: hands the engine the deferred words that fit, without a
+ * wait (savage3d.c). 1 while words still wait, 0, or the fault's error. */
+int savage3d_mesa_drain(struct savage3d_device *);
 int savage3d_mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool);
 int savage3d_mesa_guards_sample(struct savage3d_device *,const struct mesa_drm_config *);
 int savage3d_mesa_pixel(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t *);
