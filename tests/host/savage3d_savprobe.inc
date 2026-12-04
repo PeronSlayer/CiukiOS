@@ -63,6 +63,7 @@ static void savprobe_check3d(int e)
         break;
     case SAVPROBE_BUS_STOPPED:
         CHECK(e==-ETIMEDOUT && gpu3d.late_windows==1 && gpu3d.late_window_us>=SAVAGE3D_PROBE_PHASE_US);
+        CHECK(gpu3d.window_refused);   /* fx-savprobe3: the owner treats it as a phase overrun (contention) */
         CHECK(!gpu3d.lost && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe);
         break;
     }

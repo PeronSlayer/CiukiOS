@@ -1585,7 +1585,7 @@ static void qualification(void)
     device->hang_gate=0; device->optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
-    device->late_windows=0; device->late_window_us=0;   /* fx-savprobe */
+    device->late_windows=0; device->late_window_us=0; device->window_refused=false;   /* fx-savprobe, fx-savprobe3 */
     last_report=(struct render3d_qualification_report){.scheduled=true};
     optional_gate=optional_stop=false; optional_reason=0; phase_deadline=UINT64_MAX;
     probe_started=probe_now();
@@ -1812,6 +1812,12 @@ static void qualification(void)
      * attempt that qualifies or is contended on a restored engine; a marker
      * left behind after a clean outcome would refuse 3D on every later boot
      * (marker_retryable). */
+    /* fx-savprobe3: a CPU window refused at the phase allowance (cpu_window)
+     * is preemption of the probe task, like a budget_phase overrun, not a
+     * device timeout (driver rule 1: only the device's own faults refuse).
+     * Trial upd13h boot 128: the second attempt's window was 749 ms late, the
+     * attempt ended engine_probe -110 and 3D stayed off for the boot. */
+    if (e==-ETIMEDOUT && device->window_refused && !budget_reason) { budget_reason="budget_window"; budget_contended=true; }
     bool contended=budget_contended && budget_reason && background_run &&
         !device->lost && !device->refused && !device->hang_gate && engine_restored();
     if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=%u",budget_reason,

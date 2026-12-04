@@ -406,6 +406,7 @@ struct savage3d_device {
      * evidence, not a refusal (savage3d.c cpu_window). */
     uint32_t late_windows;
     uint64_t late_window_us;
+    bool window_refused;   /* fx-savprobe3: a CPU window refused at SAVAGE3D_PROBE_PHASE_US (time the probe did not run) */
     uint32_t failed_phase, expected, actual, guard_offset;
     /* fx-t30: the sampled pixel a full-size/attachment comparison refused
      * (T23 img30: 15:0, a centre exactly on the hypotenuse of triangle 0). */

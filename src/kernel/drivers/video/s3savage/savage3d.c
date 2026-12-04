@@ -317,7 +317,13 @@ static int cpu_window(struct savage3d_device *d,uint64_t start)
     if (us<1000) return 0;
     d->late_windows++;
     if (us>d->late_window_us) d->late_window_us=us;
-    return us>=SAVAGE3D_PROBE_PHASE_US ? -ETIMEDOUT : 0;
+    if (us<SAVAGE3D_PROBE_PHASE_US) return 0;
+    /* fx-savprobe3: the window measures the CPU time between two of the
+     * probe's own steps; a refusal here is the probe task not running
+     * (trial upd13h boot 128: 749 ms at boot), which the owner classifies
+     * as an overrun of the phase budget, never as a device timeout. */
+    d->window_refused=true;
+    return -ETIMEDOUT;
 }
 /* The engine window of a job before its next command: 20 ms for a runtime
  * job, which holds the presenter. A qualification packet has completed
