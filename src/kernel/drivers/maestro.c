@@ -292,6 +292,17 @@ static int maestro_measure_clock(struct audio_dma_device *d)
     d->maestro_engine.clock=measured;
     return 0;
 }
+/* fx-e500boot, owner decision 2026-11-10 (AGENTS.md "Driver method", rules 1
+ * and 2): Linux v6.12 sound/pci/es1968.c never refuses a Maestro for the
+ * state its firmware left. snd_es1968_chip_init programs the ASSP controls
+ * and the ring bus unconditionally and snd_es1968_start_irq writes the whole
+ * host interrupt mask. The refusal below ("firmware_link_dependency": ASSP
+ * run bit, ASSP interrupt or FM port, second codec, any host interrupt
+ * source beyond DSIE and ClkRun) left the Compaq Armada E500 without sound
+ * (2026-12-04, error=-16). Without this gate the chip is taken over as Linux
+ * does and the firmware's values are restored at release (maestro_restore).
+ * Set: the former refusal. */
+bool maestro_firmware_gate;
 static int maestro_prepare(struct audio_dma_device *d)
 {
     if (d->state.quarantine) return -EIO;
@@ -308,13 +319,17 @@ static int maestro_prepare(struct audio_dma_device *d)
             d->reason="firmware_engine_active"; return -EBUSY;
         }
     }
-    if (audio_hw_read(d,0xa4,1)&1 || audio_hw_read(d,0xa6,1)&9 ||
-        audio_hw_read(d,0x38,2)&0x20 || audio_hw_read(d,0x18,2)&~0x104u) {
+    unsigned assp_a=audio_hw_read(d,0xa2,1), assp_b=audio_hw_read(d,0xa4,1), assp_c=audio_hw_read(d,0xa6,1);
+    unsigned ring_b=audio_hw_read(d,0x38,2), host_irq=audio_hw_read(d,0x18,2);
+    bool firmware_link=(assp_b&1) || (assp_c&9) || (ring_b&0x20) || (host_irq&~0x104u);
+    if (firmware_link && maestro_firmware_gate) {
         d->reason="firmware_link_dependency"; return -EBUSY;
     }
     for (unsigned i=0;i<5;i++) d->maestro_engine.config[i]=audio_pci_read(&d->io,&d->pci,maestro_config_regs[i])>>((maestro_config_regs[i]&2)*8);
     for (unsigned i=0;i<3;i++) d->maestro_engine.ring[i]=audio_hw_read(d,0x34+i*2,2);
     if (d->maestro_engine.e500) for (unsigned i=0;i<7;i++) d->maestro_engine.dock[i]=audio_hw_read(d,maestro_dock_regs[i],1);
+    d->maestro_engine.assp[0]=(uint8_t)assp_a; d->maestro_engine.assp[1]=(uint8_t)assp_b;
+    d->maestro_engine.assp[2]=(uint8_t)assp_c; d->maestro_engine.host_irq=(uint16_t)host_irq;
     d->maestro_engine.saved=true; d->maestro_engine.dock_saved=d->maestro_engine.e500;
     d->touched=true;
     int e=maestro_pci_word(d,4,d->command&~4u);
@@ -329,6 +344,19 @@ static int maestro_prepare(struct audio_dma_device *d)
     audio_hw_write(d,0x34,0xc090,2); audio_hw_write(d,0x36,0x3000,2);
     audio_hw_write(d,0x38,d->maestro_engine.ring[2]&~0x10u,2);
     if (audio_hw_read(d,0x34,2)!=0xc090 || audio_hw_read(d,0x36,2)!=0x3000) return -EIO;
+    /* es1968.c snd_es1968_chip_init: "it appears some maestros (dell 7500)
+     * only work if these are set, regardless of whether we use the assp or
+     * not": ASSP_CONTROL_B 0, ASSP_CONTROL_A 3, ASSP_CONTROL_C 0 ("Disable
+     * ASSP, ASSP IRQ's and FM Port"), in that order. The host interrupt mask
+     * is zero until the playback timer sets DSIE (maestro_timer), the state
+     * snd_es1968_reset leaves before snd_es1968_start_irq; the hardware
+     * volume source that Linux also enables is not serviced here and stays
+     * off. No reset pulse (design: the firmware's codec state is kept). */
+    audio_hw_write(d,0xa4,0,1); audio_hw_write(d,0xa2,3,1); audio_hw_write(d,0xa6,0,1);
+    audio_hw_write(d,0x18,0,2);
+    if (firmware_link)
+        klog("[audio] maestro firmware state assp=%02x/%02x/%02x ringb=%04x hirq=%04x taken over (es1968.c chip_init)",
+             assp_a,assp_b,assp_c,ring_b,host_irq);
     /* Firmware GPIO is deliberately preserved: no reset pulse or NEC quirk. */
     for (unsigned i=0;i<32 && !e;i++) e=maestro_wave(d,0x1d0+i,0);
     uint32_t flags=irq_save();
@@ -374,6 +402,10 @@ int maestro_restore(struct audio_dma_device *d)
         if (audio_hw_read(d,maestro_dock_regs[i],1)!=d->maestro_engine.dock[i]) return -EIO;
     }
     if (d->maestro_engine.saved) {
+        /* fx-e500boot: the firmware's ASSP controls and host interrupt mask. */
+        audio_hw_write(d,0xa6,d->maestro_engine.assp[2],1); audio_hw_write(d,0xa2,d->maestro_engine.assp[0],1);
+        audio_hw_write(d,0xa4,d->maestro_engine.assp[1],1);
+        audio_hw_write(d,0x18,d->maestro_engine.host_irq&~0xc000u,2); /* never the reset bits */
         for (unsigned i=0;i<3;i++) audio_hw_write(d,0x34+i*2,d->maestro_engine.ring[i],2);
         for (unsigned i=0;i<5;i++) {
             int e=maestro_pci_word(d,maestro_config_regs[i],d->maestro_engine.config[i]); if (e) return e;

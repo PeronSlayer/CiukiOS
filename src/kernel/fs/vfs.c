@@ -522,6 +522,9 @@ static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *r
     char holder=__atomic_load_n(&v->holder,__ATOMIC_RELAXED);
     bool blocked=false;
     while (!fs_lock_try_take(&v->lock)) {
+#ifndef FS_HOST
+        if (!blocked) fs_lock_self_check(&v->lock,false); /* fx-e500boot: the namespace is not recursive */
+#endif
         if ((error=vfs_request_check(request))) {
             if (blocked) fs_depend(0,0,0);
             request_wait(request,begin,mask,VFS_WAIT_NAMESPACE,error);

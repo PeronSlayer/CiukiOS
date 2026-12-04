@@ -381,6 +381,20 @@ void fs_lock_long_wait(fs_lock *l, uint32_t ticket, uint32_t waited_ms, bool pol
     klog_periodic("[storage] lock_wait task=%s rank=%u drive=%c owner=%s mode=%s ticket=%u serving=%u next=%u waited_ms=%u",
          who, rank, drive, by, polling ? "poll" : "fifo", polling ? 0u : ticket, serving, next, waited_ms);
 }
+/* fx-e500boot (fs_port.h fs_lock_self_check): the record first, so that the
+ * serial wire and the black box keep the lock's class even if the panic text
+ * is cut; then, for a wait nothing can end, the panic with the same facts.
+ * A request-bounded wait is recorded only (mode=request): its deadline ends
+ * it. Rank 1 is the namespace, 2 a drive's volume lock, 3 the block cache. */
+void fs_lock_recursive(fs_lock *l, uintptr_t site, bool fatal)
+{
+    const struct task *self = g_current;
+    unsigned rank = l->rank; char drive = l->drive ? l->drive : '-';
+    klog_periodic("[storage] lock_recursive task=%s#%u rank=%u drive=%c site=%08lx mode=%s", self ? self->name : "boot",
+         self ? self->id : 0u, rank, drive, (unsigned long)site, fatal ? "fifo" : "request");
+    if (fatal) panic("fs: recursive lock rank=%u drive=%c task=%s#%u site=%08lx", rank, drive,
+                     self ? self->name : "boot", self ? self->id : 0u, (unsigned long)site);
+}
 #else
 void fs_calendar_init(void) { }
 uint8_t fs_floppy_cmos_types(void) { return 0; }

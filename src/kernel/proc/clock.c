@@ -51,6 +51,7 @@ void file_clock_adjust_ms(int64_t offset, bool slew)
 extern bool fs_calendar_sample(uint16_t *, uint16_t *, uint8_t *) __attribute__((weak));
 extern int file_clock_rtc_offset(void) __attribute__((weak));
 extern int file_clock_rtc_offset_at(int64_t) __attribute__((weak));
+extern void timezone_load(void) __attribute__((weak));
 /* G1: the system time zone (proc/timezone.c); absent in host harnesses
  * that link no zone, where local time is UTC as before. */
 extern int32_t timezone_offset_at(int64_t utc) __attribute__((weak));
@@ -67,6 +68,11 @@ void file_clock_start(int64_t build_epoch, bool rtc_qualified)
     uint64_t tick = g_ticks;
     irq_restore(flags);
     file_clock_init(build_epoch, rtc_qualified, valid, date, time, tenths, tick);
+    /* fx-e500boot: the zone is loaded here on every boot, before any path
+     * lookup converts a FAT stamp. With an invalid RTC sample (the trial
+     * disk in a machine whose CMOS clock is not set) the offset below is
+     * skipped, and it was the only load before the first lookup. */
+    if (timezone_load) timezone_load();
     if (clock_source.source && (file_clock_rtc_offset_at || file_clock_rtc_offset)) {
         clock_source.utc-=file_clock_rtc_offset_at ? file_clock_rtc_offset_at(clock_source.utc) : file_clock_rtc_offset();
         proc_clock_seed(clock_source.utc,clock_source.tick);

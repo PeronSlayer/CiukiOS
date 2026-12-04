@@ -1269,6 +1269,48 @@ static void test_fs_wait_lock(void)
     fs_lock_destroy(&contended_fs);
     puts("kernel fs_lock: P_DEVICE blocks behind P_NORMAL, wake/recheck, IF and waiter baselines PASS");
 }
+/* fx-e500boot (Compaq Armada E500, 2026-12-04): the boot task asked for the
+ * namespace lock it held and waited in one-second slices for the rest of the
+ * boot ("[sched] donation_cycle waiter=8 owner=8", 428 records). A filesystem
+ * lock is not recursive and only its holder releases it: the request stops
+ * with a named panic instead. A wait on any other queue the waiter owns is
+ * named once a second with the wait's caller and class. */
+static unsigned self_wait_schedules;
+static void self_wait_escape(void)
+{
+    /* Without the check the take would sleep here for ever. */
+    if (++self_wait_schedules > 3 && expect_panic) {
+        puts("FAIL fs_lock: the recursive take slept instead of stopping"); fflush(stdout); failures++;
+        longjmp(panic_env, 1);
+    }
+    g_ticks = g_current->wake_tick; g_current->state = T_READY;
+}
+static bool never_ready(void *arg) { (void)arg; return false; }
+static void test_fs_lock_recursive(void)
+{
+    static fs_lock ns;
+    fs_lock_init(&ns); fs_lock_classify(&ns, 1, '-');
+    current(0); strcpy(tasks[0].name, "probes");
+    fs_lock_take(&ns);
+    unsigned before = schedules; self_wait_schedules = 0; on_schedule = self_wait_escape; last_log[0] = 0;
+    PANICS(fs_lock_take(&ns));
+    CHECK(strstr(last_log, "fs: recursive lock") && schedules == before && !self_wait_schedules);
+    CHECK(ns.held && ns.wait.owner == &tasks[0] && ns.next == ns.serving + 1 && !ns.wait.head);
+    flags = 0x200;
+    /* Another task's wait for the same lock is the ordinary contended path. */
+    contended_fs = ns; fs_schedules = 0;
+    current(1); tasks[1].prio = P_DEVICE; tasks[0].prio = P_NORMAL; on_schedule = release_fs_owner;
+    fs_lock_take(&contended_fs); CHECK(fs_schedules == 1 && contended_fs.wait.owner == &tasks[1]);
+    fs_lock_drop(&contended_fs); fs_lock_destroy(&contended_fs);
+    /* A wait on an owned queue by its owner: the cycle record and its place. */
+    static struct kwait owned;
+    kwait_init(&owned); current(0); kwait_set_owner(&owned, &tasks[0]);
+    cycle_recorded = false; on_schedule = 0; last_log[0] = 0; g_ticks += 5000;
+    CHECK(!kwait_wait_until(&owned, never_ready, 0, g_ticks + 10));
+    CHECK(!strncmp(last_log, "[sched] self_wait task=probes#", 30) && strstr(last_log, " site=") && strstr(last_log, " kind="));
+    kwait_set_owner(&owned, 0); on_schedule = 0; current(0);
+    puts("kernel fs_lock: a recursive take is a named panic, not a silent self-wait; owned-queue self-wait is named PASS");
+}
 static void overrun_work(void *arg) { (void)arg; g_ticks += 2; }
 static void test_work_report_bound(void)
 {
@@ -2657,6 +2699,7 @@ int main(void)
     test_stuck_line_threads();
     test_registry_probe();
     test_fs_wait_lock();
+    test_fs_lock_recursive();
     test_work_report_bound();
     test_takeover();
     test_vga_ports_with_lpt();
