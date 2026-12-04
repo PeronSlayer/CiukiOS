@@ -21,6 +21,13 @@ static inline int desk_ti_member(const struct desk_thread_inputs *s,unsigned i,u
     unsigned j=desk_ti_find(s,tid);
     return j<CIUKI_THREAD_MAX && s->queue[i].state.group==s->queue[j].state.group;
 }
+/* fx-q3load: the group of queue I has another member (CIUKI_USER_INPUT_SHARED). */
+static inline uint32_t desk_ti_shared(const struct desk_thread_inputs *s,unsigned i)
+{
+    for(unsigned k=0;k<CIUKI_THREAD_MAX;k++)
+        if(k!=i && s->queue[k].state.tid && s->queue[k].state.group==s->queue[i].state.group)return CIUKI_USER_INPUT_SHARED;
+    return 0;
+}
 static inline unsigned desk_ti_route(const struct desk_thread_inputs *s,uint32_t tid,
                                      const struct ciuki_input_event *event,struct ciuki_user_input_event *out)
 {
@@ -66,7 +73,8 @@ static inline int desk_ti_request(struct desk_thread_inputs *s,uint32_t pid,uint
                                  uint32_t anchor,struct ciuki_user_input *r)
 {
     if(r->version!=CIUKI_USER_INPUT_VERSION || r->size!=sizeof(*r) || !r->tid || !pid || !sender ||
-       r->action<1 || r->action>CIUKI_USER_INPUT_CHECK || (r->mask&~15u))return -EINVAL;
+       r->action<1 || r->action>CIUKI_USER_INPUT_CHECK || (r->mask&~(15u|CIUKI_USER_INPUT_SHARED)))return -EINVAL;
+    r->mask&=15u; /* fx-q3load: a request that carries an answer's SHARED bit back asks for nothing by it */
     unsigned i=desk_ti_find(s,r->tid),j=desk_ti_find(s,r->peer_tid);
     if(r->action==CIUKI_USER_INPUT_REGISTER) {
         if(r->tid!=sender)return -EACCES;
@@ -121,7 +129,7 @@ static inline int desk_ti_request(struct desk_thread_inputs *s,uint32_t pid,uint
     }
     uint32_t action=r->action,other=r->peer_tid;
     *r=*q;r->action=action;r->peer_tid=other;
-    r->mask=action==CIUKI_USER_INPUT_CHECK ? (j<CIUKI_THREAD_MAX && q->group==s->queue[j].state.group) : 0;
+    r->mask=action==CIUKI_USER_INPUT_CHECK ? (j<CIUKI_THREAD_MAX && q->group==s->queue[j].state.group) : desk_ti_shared(s,i);
     return 0;
 }
 #endif

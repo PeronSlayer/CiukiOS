@@ -798,7 +798,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         memcpy(&p->thread_input,b,sizeof(p->thread_input));
         if(p->thread_input.version!=CIUKI_USER_INPUT_VERSION || p->thread_input.size!=sizeof(p->thread_input) ||
            !p->thread_input.tid || p->thread_input.action<1 || p->thread_input.action>CIUKI_USER_INPUT_CHECK ||
-           (p->thread_input.mask&~15u))return 0;
+           (p->thread_input.mask&~(15u|CIUKI_USER_INPUT_SHARED)))return 0;   /* fx-q3load: SHARED is the desktop's answer; ignored in a request */
         expected=n;break;
     case DESK_V3_THREAD_EVENT: {
         struct ciuki_user_input_event q;

@@ -90,7 +90,7 @@ int16_t W32API GetKeyState(int key) {
   struct u32_thread *t = u32_thread();
   if (!t || key < 0 || key > 255)
     return 0;
-  if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   return (t->input->keys[key] & 128 ? 0x8000 : 0) | (t->input->keys[key] & 1);
 }
 int16_t W32API GetAsyncKeyState(int key) {
@@ -106,7 +106,7 @@ BOOL W32API GetKeyboardState(uint8_t *keys) {
   struct u32_thread *t = u32_thread();
   if (!t || !keys)
     return u32_fail(87);
-  if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   w32_copy(keys, t->input->keys, 256);
   return 1;
 }
@@ -760,13 +760,13 @@ void u32_click_retrieved(const MSG *m) {
 HWND W32API GetFocus(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
-  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   return t ? t->input->focus : 0;
 }
 HWND W32API GetActiveWindow(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
-  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   return t ? t->input->active : 0;
 }
 HWND W32API GetForegroundWindow(void) {
@@ -1232,7 +1232,7 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
 HWND W32API GetCapture(void) {
   U32_GUARD;
   struct u32_thread *t=u32_thread();
-  if(t && t->input_registered && u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0))
+  if(u32_input_current(t))   /* fx-q3load: a shared group's capture is the desktop's */
     return (HWND)(uintptr_t)t->input_reply.capture;
   return u32_capture_of(t);   /* fx-deskfocus round 3: the thread input's own capture */
 }

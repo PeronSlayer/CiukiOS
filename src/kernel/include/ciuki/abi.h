@@ -3398,6 +3398,12 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
 #define CIUKI_USER_INPUT_ACTIVE 2u
 #define CIUKI_USER_INPUT_CAPTURE 4u
 #define CIUKI_USER_INPUT_KEYS 8u
+/* fx-q3load: in the desktop's answers and notices (mask, every action but
+ * CHECK): the thread's attachment group has another member. A thread alone
+ * in its group is the only writer of its record, so USER reads its own copy
+ * (GetFocus, GetActiveWindow, GetCapture, GetKeyState) without a request.
+ * The bit means nothing in a request and is ignored there. */
+#define CIUKI_USER_INPUT_SHARED 16u
 struct ciuki_user_input {
     uint32_t version;
     uint32_t size;

@@ -134,6 +134,9 @@ struct w32_thread {
     uint64_t file_cycles[COST_PHASES];
     uint16_t file_actions[24];
     uint32_t file_pmm_runs, file_pmm_words, file_locks, file_donations, file_scopes;
+    /* fx-q3load: the window's ReadFile/SetFilePointer calls served by the
+     * cached path, and those it handed to the complete path. */
+    uint32_t file_cached, file_handed;
 };
 struct w32_object {
     struct w32_object *next;

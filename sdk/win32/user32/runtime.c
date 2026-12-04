@@ -231,6 +231,7 @@ void u32_shared_input_answer(const struct ciuki_user_input *r,DWORD token) {
     threads[i].input_reply=*r;
   struct u32_thread *t=u32_existing_thread(r->tid);
   if(!t)return;
+  if(r->action!=CIUKI_USER_INPUT_CHECK)t->input_shared=!!(r->mask&CIUKI_USER_INPUT_SHARED);   /* fx-q3load */
   t->input->focus=(HWND)(uintptr_t)r->focus;
   t->input->focus_tid=r->focus_tid;
   t->input->active=(HWND)(uintptr_t)r->active;
@@ -275,6 +276,32 @@ static BOOL shared_input_request(struct u32_thread *t,UINT action,DWORD from,DWO
 BOOL u32_shared_input(struct u32_thread *t,UINT action,DWORD peer,UINT mask) {
   return t && shared_input_request(t,action,t->id,peer,mask);
 }
+/* fx-q3load: GetFocus, GetActiveWindow, GetCapture and GetKeyState read the
+ * calling thread's input state. Windows keeps that state with the thread's
+ * message queue (Microsoft Learn, GetFocus: the window with the focus "if
+ * the window is attached to the calling thread's message queue"); Wine 10.0
+ * reads the key state from the thread's shared input object and asks its
+ * server only when that object says so (dlls/win32u/input.c
+ * NtUserGetKeyState). Every
+ * such call was a synchronous request to the desktop here, 2-4 ms each on the
+ * trial machine with the desktop turn it wakes: Quake III's console window
+ * made about 270 a second for 21 s of a map load (EDIT asks for the focus on
+ * every EM_REPLACESEL, EM_LINESCROLL and EM_SCROLLCARET). The desktop's copy
+ * of a thread's record changes only by that thread's own SET or by a member
+ * of its attachment group; it notifies every other member of each change,
+ * and says in every answer and notice whether the group has another member.
+ * A thread alone in its group therefore holds the current record already.
+ * A thread in a shared group (AttachThreadInput) still asks, as before. */
+#ifdef W32_HOST_MODEL
+BOOL u32_before_q3load;
+#endif
+BOOL u32_input_current(struct u32_thread *t) {
+#ifdef W32_HOST_MODEL
+  if(u32_before_q3load)return t && t->input_registered && u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+#endif
+  if(!t || !t->input_registered || !t->input_shared)return 0;
+  return u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+}
 void u32_shared_input_set(struct u32_thread *t,UINT mask) {
   if(t && t->input_busy) {t->pending_input=*t->input;t->input_pending|=mask;return;}
   if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_SET,0,mask);
@@ -293,6 +320,12 @@ BOOL u32_input_attached(DWORD a, DWORD b) {
   if(a==b)return 1;
   struct u32_thread *current=u32_existing_thread(u32_tid());
   if(current && current->input_registered && !current->input_busy) {
+    /* fx-q3load: the calling thread is alone in its group, so it is attached to no other thread. */
+    if(!current->input_shared && (a==current->id || b==current->id)
+#ifdef W32_HOST_MODEL
+       && !u32_before_q3load
+#endif
+       )return 0;
     return shared_input_request(current,CIUKI_USER_INPUT_CHECK,a,b,0) && current->input_reply.mask;
   }
   struct u32_thread *x = u32_existing_thread(a), *y = u32_existing_thread(b);

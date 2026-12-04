@@ -64,7 +64,11 @@ static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
     uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;
     return r->hard_deadline && end>r->hard_deadline ? r->hard_deadline : end;
 }
-struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
+/* fx-q3load: OUTER is the same task's next enclosing scope (blkreq.c); the
+ * kernel's fs_request_current reads the running task's innermost scope
+ * through it instead of walking the list of every task's scopes. */
+struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request;
+    struct fs_request_scope *outer; };
 CKM_EXPORT void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
 CKM_EXPORT void fs_request_leave(struct fs_request_scope *);
 const struct vfs_request *fs_request_current(void);
@@ -250,10 +254,16 @@ static inline bool fs_lock_try_take(fs_lock *l) {
 #define FS_LOCK_LONG_WAIT_MS 5000u
 void fs_lock_long_wait(fs_lock *,uint32_t ticket,uint32_t waited_ms,bool polling) __attribute__((weak));
 static inline void fs_lock_take(fs_lock *l) {
-    uint32_t f=irq_save(); struct fs_ticket t={l,l->next++}; irq_restore(f);
-    uint32_t start=0; bool started=false, reported=false;
     struct cost_probe *cost=g_current ? g_current->cost : 0; /* fx-q3io */
     if (cost) cost->locks++;
+    /* fx-q3load: a free lock (no ticket outstanding) is taken in one IF-clear
+     * section. Taking a ticket first and finding it served is the same FIFO
+     * outcome in two sections, and each outermost section is timed
+     * (crit_begin/crit_end): the trial's profile of Quake III's cached reads
+     * had most kernel samples at these section ends. */
+    if (fs_lock_try_take(l)) return;
+    uint32_t f=irq_save(); struct fs_ticket t={l,l->next++}; irq_restore(f);
+    uint32_t start=0; bool started=false, reported=false;
     for (;;) {
         f=irq_save();
         if (fs_ticket_ready(&t)) {
@@ -291,9 +301,14 @@ static inline unsigned fs_lock_reason(fs_lock *l) { return l->rank==3 ? FS_DEPEN
 static inline void fs_lock_drop(fs_lock *l) {
     uint32_t f=irq_save();
     if (g_current && (l->rank==1 || l->rank==3)) g_current->fs_bookkeeping_holds--;
-    l->held=false; l->serving++; kwait_set_owner(&l->wait,0); kpreempt_release(); irq_restore(f);
+    l->held=false; l->serving++; kwait_set_owner(&l->wait,0); kpreempt_release();
+    /* fx-q3load: a waiter links itself and tests its ticket inside one
+     * IF-clear section (sync.c wait_until), so one that is not queued here has
+     * not slept and will see the ticket just served: nobody to wake. */
+    bool waiters=l->wait.head!=0;
+    irq_restore(f);
     fs_depend_release(l); /* f1-98: polling requests stop lending their priority */
-    kwait_wake_all(&l->wait);
+    if (waiters) kwait_wake_all(&l->wait);
 }
 struct fs_event { struct kwait wait; uint32_t sequence; };
 struct fs_event_ticket { struct fs_event *event; uint32_t sequence; };

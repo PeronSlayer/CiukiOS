@@ -279,6 +279,9 @@ struct u32_input_state {
 };
 struct u32_thread {
   BOOL input_registered, input_busy, input_attempted;
+  /* fx-q3load: the desktop's last word on this thread's attachment group
+   * (CIUKI_USER_INPUT_SHARED in its answers and notices). */
+  BOOL input_shared;
   DWORD input_target;
   DWORD input_token;
   struct ciuki_user_input input_reply;
@@ -430,6 +433,16 @@ DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_repl
 
 BOOL u32_input_attached(DWORD, DWORD);
 BOOL u32_shared_input(struct u32_thread *, UINT, DWORD, UINT);
+/* fx-q3load: bring the thread's input record (focus, active window, key
+ * state) up to date before a read. FALSE when no desktop answer was taken
+ * (the thread is alone in its group, or is not registered): the caller uses
+ * its own record. TRUE: input_reply holds the desktop's answer. */
+BOOL u32_input_current(struct u32_thread *);
+#ifdef W32_HOST_MODEL
+/* Host fixtures only: the behaviour before fx-q3load (a request per input
+ * read, hidden frames painted, whole-text EDIT layout), to measure it. */
+extern BOOL u32_before_q3load;
+#endif
 void u32_shared_input_answer(const struct ciuki_user_input *,DWORD);
 void u32_shared_input_set(struct u32_thread *, UINT);
 void u32_input_detach(DWORD);

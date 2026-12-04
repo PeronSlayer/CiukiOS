@@ -619,6 +619,46 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
      * change remains effective without exposing EACCES outside the ABI set. */
     return err == -EACCES ? -EROFS : err;
 }
+/* fx-q3load: a small read at the description's position served from the
+ * cache under the caller's single namespace hold (vfs_lock(v,0)), for the
+ * Win32 relay's ReadFile. Windows 98 answers such a read from VCACHE without
+ * a disk request; here it also needs no admission wait, reader record or
+ * nested request. It applies the checks of description_io_locked in the same
+ * order (mount, media generation and identity liveness, access mode, the
+ * caller's current rights, mandatory byte-range locks) and returns false,
+ * with nothing consumed, whenever the complete path has more to do: another
+ * operation on the description, a mapped view of the file (its dirty pages
+ * are written first there), a cache miss, or any condition that ends in an
+ * error. The complete path then runs unchanged and reports it. */
+extern bool w32_file_mapped(struct px_node *) __attribute__((weak));
+bool file_read_cached_locked(struct file_description *d,void *buffer,size_t bytes,size_t *done)
+{
+    struct px_node *n=d->node; *done=0;
+    if (n->network || n->kind!=PX_FILE || !n->volume || n->ro || !bytes || bytes>CIUKI_IO_MAX) return false;
+    struct vfs *v=n->space->vfs;
+    if (v->active || d->lock_description.io_active || (d->flags&O_APPEND)) return false;
+    if (!(n->drive<26 && n->volume->mounted && !n->volume->dev->quarantined &&
+          v->volumes[n->drive]==n->volume && v->generation[n->drive]==n->generation)) return false;
+    /* Identity liveness: vfs_read_identity_cached_locked, before any byte. */
+    if ((d->flags&O_ACCMODE)==O_WRONLY) return false;
+    if (file_description_authorize_locked(d,POLICY_READ)) return false; /* sec-k03 */
+    uint64_t position=d->position;
+    if (position>INT64_MAX || px_description_range_locked(d,position,bytes,false)) return false;
+    if (w32_file_mapped && w32_file_mapped(n)) return false;
+    vfs_tag_locked(v,"read"); vfs_site_locked(v,"native");
+    struct cost_probe *cost=fs_cost();
+    struct fat_points *lent=share_import(n,&d->fat_cursor,position);
+    uint8_t phase=cost_switch(cost,COST_DATA);
+    int e=vfs_read_identity_cached_locked(v,d->identity,n->volume,&n->entry,&d->fat_cursor,lent,
+        &d->lock_description.stream,&d->lock_description.io_active,position,buffer,bytes,done);
+    cost_switch(cost,phase);
+    share_merge(n,&d->fat_cursor,lent,!e);
+    if (e) return false;
+    proc_launch_volume_read((uint32_t)bytes,*done);
+    vfs_startup_observe_locked(&d->lock_description,n->volume,&n->entry,position,*done);
+    d->position=position+*done;
+    return true;
+}
 int file_io_locked(struct file_description *d,void *buffer,size_t bytes,bool write,
                     bool positioned,uint64_t offset,size_t *done)
 {

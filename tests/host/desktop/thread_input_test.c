@@ -16,11 +16,15 @@ int main(void)
     request(100,11,CIUKI_USER_INPUT_REGISTER,0);
     request(200,22,CIUKI_USER_INPUT_REGISTER,0);
     struct ciuki_user_input q=request(100,11,CIUKI_USER_INPUT_GET,0);
+    assert(!q.mask); /* fx-q3load: alone in its group, USER reads its own copy */
     q.action=CIUKI_USER_INPUT_SET;q.mask=15;q.focus=101;q.focus_tid=11;
     q.active=102;q.active_tid=11;q.capture=103;q.capture_tid=11;q.keys[16]=128;
     assert(!desk_ti_request(server,100,11,100,&q));
-    request(100,11,CIUKI_USER_INPUT_ATTACH,22);
+    assert(!q.mask);
+    q=request(100,11,CIUKI_USER_INPUT_ATTACH,22);
+    assert(q.mask==CIUKI_USER_INPUT_SHARED && desk_ti_shared(server,desk_ti_find(server,22))==CIUKI_USER_INPUT_SHARED);
     q=request(200,22,CIUKI_USER_INPUT_GET,0);
+    assert(q.mask==CIUKI_USER_INPUT_SHARED);
     assert(q.focus==101 && q.active==102 && q.capture==103 && !q.keys[16]);
     q.action=CIUKI_USER_INPUT_SET;q.mask=15;q.focus=201;q.focus_tid=22;
     q.active=202;q.active_tid=22;q.capture=203;q.capture_tid=22;q.keys[17]=129;
@@ -34,7 +38,8 @@ int main(void)
     /* A masked keyboard update must retain the other process's focus. */
     q.action=CIUKI_USER_INPUT_SET;q.mask=8;q.focus=0;q.keys[18]=128;
     assert(!desk_ti_request(server,100,11,100,&q));assert(q.focus==201);
-    request(100,11,CIUKI_USER_INPUT_DETACH,22);
+    q=request(100,11,CIUKI_USER_INPUT_DETACH,22);
+    assert(!q.mask && !desk_ti_shared(server,desk_ti_find(server,22)));
     q=request(100,11,CIUKI_USER_INPUT_GET,0);
     assert(!q.focus && !q.active && !q.capture && !q.keys[18]);
     q=request(200,22,CIUKI_USER_INPUT_GET,0);assert(q.focus==201 && !q.keys[17]);
@@ -47,6 +52,7 @@ int main(void)
     /* Abrupt process exit, no unregister call from that USER. */
     desk_ti_drop(server,200);
     q=request(100,11,CIUKI_USER_INPUT_GET,0);assert(!q.focus && !q.active && !q.capture);
+    assert(q.mask==CIUKI_USER_INPUT_SHARED); /* 33 is still attached */
     q=request(100,11,CIUKI_USER_INPUT_CHECK,22);assert(!q.mask);
     q=request(100,11,CIUKI_USER_INPUT_CHECK,33);assert(q.mask);
     q.action=CIUKI_USER_INPUT_SET;q.tid=33;
@@ -57,7 +63,12 @@ int main(void)
     struct ciuki_message m;struct desk_packet p;
     q=request(100,11,CIUKI_USER_INPUT_GET,0);
     desk_v3_message(&m,DESK_V3_THREAD_INPUT,sizeof(q),1,0,0);memcpy(m.data+16,&q,sizeof(q));
+    /* SHARED is the desktop's word: parsed in both directions, ignored in a request. */
+    assert(q.mask==CIUKI_USER_INPUT_SHARED && desk_parse(&m,0,NULL,&p) && p.thread_input.mask==CIUKI_USER_INPUT_SHARED);
     assert(desk_parse(&m,1,NULL,&p) && p.thread_input.tid==11);
+    struct ciuki_user_input echoed=q;echoed.action=CIUKI_USER_INPUT_SET;echoed.focus=77;echoed.focus_tid=11;
+    assert(!desk_ti_request(server,100,11,100,&echoed) && echoed.focus!=77); /* mask 16 selects no field */
+    echoed.mask=32;echoed.action=CIUKI_USER_INPUT_GET;assert(desk_ti_request(server,100,11,100,&echoed)==-EINVAL);
     m.fd_count=1;assert(!desk_parse(&m,1,NULL,&p));m.fd_count=0;
     m.data[16]=2;assert(!desk_parse(&m,1,NULL,&p));
     routed=(struct ciuki_user_input_event){.version=1,.size=sizeof(routed),.tid=11,.focus=101,.event=key};
@@ -66,5 +77,6 @@ int main(void)
     assert(!desk_parse(&m,1,NULL,&p));
     desk_ti_drop(server,100);desk_ti_drop(server,300);free(server);
     puts("PASS fx-w32gaps Round 2 cross-process input: focus, activation, capture, keys, detach, graph, process exit, authentication, wire");
+    puts("PASS fx-q3load thread input: SHARED only while the group has another member, in answers; ignored in a request");
     return 0;
 }

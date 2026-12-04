@@ -852,7 +852,7 @@ found:
     BOOL down = out->message == WM_KEYDOWN || out->message == WM_SYSKEYDOWN;
     UINT code=((DWORD)out->lParam>>16)&255;
     if ((DWORD)out->lParam&(1u<<24)) code|=0x100;
-    if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+    u32_input_current(t);   /* fx-q3load */
     u32_key_state(t->input->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
     u32_shared_input_set(t,CIUKI_USER_INPUT_KEYS);
 

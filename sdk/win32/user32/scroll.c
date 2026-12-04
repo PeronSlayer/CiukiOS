@@ -21,10 +21,19 @@ HBRUSH u32_dither_brush(void) {
   }
   return (HBRUSH)(uintptr_t)brush;
 }
+/* fx-q3load: a window bar is drawn only in a window that can be drawn in
+ * (Wine 10.0 dlls/win32u/scroll.c draw_scroll_bar: "if (!is_window_drawable(
+ * hwnd, FALSE )) return;"). A hidden window's frame is painted when it is
+ * shown. Quake III's hidden console repainted its frame and scroll bar
+ * through GDI three times for every line it logged. */
 static void redraw(struct u32_window *w, int bar) {
   if (bar == SB_CTL)
     InvalidateRect(w->handle, 0, 0);
-  else
+  else if (IsWindowVisible(w->handle)
+#ifdef W32_HOST_MODEL
+           || u32_before_q3load
+#endif
+           )
     u32_paint_frame(w->handle);
 }
 static BOOL bar_visible(struct u32_window *w, int bar) {

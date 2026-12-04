@@ -43,7 +43,7 @@ static void thread_input_publish(struct desktop *d,const uint8_t *changed,uint32
         unsigned peer=d->thread_inputs->queue[i].anchor;
         if(!q.tid || q.tid==skip || (changed && !changed[i]) || !peer || peer>DESK_CLIENTS)continue;
         if(d->clients[peer-1].channel<0 || !d->clients[peer-1].hello)continue;
-        q.action=CIUKI_USER_INPUT_GET;q.mask=0;q.peer_tid=0;
+        q.action=CIUKI_USER_INPUT_GET;q.mask=desk_ti_shared(d->thread_inputs,i);q.peer_tid=0;   /* fx-q3load */
         struct ciuki_message event;
         desk_v3_message(&event,DESK_V3_THREAD_INPUT,sizeof(q),0,0,0);
         memcpy(event.data+16,&q,sizeof(q));desk_queue(d,(int)peer-1,&event);
