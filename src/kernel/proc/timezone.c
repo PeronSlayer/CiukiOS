@@ -57,6 +57,19 @@ void timezone_reset(void)
     irq_restore(f);
 }
 
+/* fx-e500boot: clock.cfg is read at the explicit load points only: boot
+ * (timezone_load from file_clock_start, whatever the RTC says) and the
+ * service entries (tz_enter, file_clock_rtc_offset_at), all task context with
+ * no filesystem lock held. The conversions below (timezone_offset_at,
+ * timezone_local_utc, file_clock_rtc_offset, timezone_env) never read the
+ * store: the namespace walk converts FAT stamps under the namespace lock
+ * (posixpath.c node_entry -> clock_fat_utc), FAT stamps files inside its
+ * transactions and the providers convert FILETIMEs (fs_port.c). On a machine
+ * whose RTC sample was invalid the boot skipped the only early load, and the
+ * first path lookup read clock.cfg under the namespace it already held
+ * (vfs_table_init -> vfs_lock): a wait on its own lock that stopped the boot
+ * (docs/validation/fx-e500boot.md). Until the load they answer the default
+ * rule (UTC), exactly what a failed read leaves. */
 static void tz_load(void)
 {
     if (tz_loaded) return;
@@ -85,14 +98,25 @@ static void tz_load(void)
     }
     irq_restore(f);
 }
+void timezone_load(void) { tz_load(); }
 
 static void tz_snapshot(struct tzr *r, struct tzr_config *c)
 {
-    tz_load();
     uint32_t f = irq_save();
-    if (r) *r = tz_rule;
-    if (c) *c = tz_config;
+    bool loaded = tz_loaded;
+    if (loaded) {
+        if (r) *r = tz_rule;
+        if (c) *c = tz_config;
+    }
     irq_restore(f);
+    if (loaded) return;
+    /* Not loaded yet: the default rule, without touching the store. */
+    struct tzr_config d;
+    struct tzr rule;
+    tzr_config_default(&d);
+    tzr_config_rule(&d, &rule);
+    if (r) *r = rule;
+    if (c) *c = d;
 }
 
 int file_clock_rtc_offset(void)

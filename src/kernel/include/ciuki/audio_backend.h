@@ -60,6 +60,7 @@ struct audio_dma_ops {
 struct audio_maestro_state {
     struct audio_dma_device *owner;
     uint16_t shadow[32], base[6], config[5], ring[3], record[2], dock[7];
+    uint16_t host_irq; uint8_t assp[3]; /* fx-e500boot: firmware ASSP_CONTROL_A/B/C and host IRQ mask */
     uint32_t clock, capture_rate, capture_generation;
     uint64_t capture_observation, capture_produced, capture_consumed;
     unsigned capture_frame;

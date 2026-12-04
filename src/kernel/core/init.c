@@ -60,6 +60,7 @@ extern int power_platform_start(void) __attribute__((weak));
 #pragma weak console_splash_phase
 #pragma weak usb_init
 #pragma weak audio_init
+#pragma weak file_clock_snapshot /* fx-e500boot: harnesses that stub the clock start */
 #pragma weak net_settings_load
 extern void net_settings_load(struct vfs *);
 #pragma weak net_init
@@ -328,6 +329,14 @@ void drivers_init(void)
         storage_boot_services_start(boot_storage, false, policy.pagefile);
     }
     file_clock_start(CIUKI_BUILD_EPOCH, true);
+    if (file_clock_snapshot) {
+        /* fx-e500boot: which clock this start runs on. An invalid RTC sample
+         * (clock=build_epoch) is the state in which the zone was never loaded
+         * before the first path lookup. */
+        struct clock_seed seed;
+        file_clock_snapshot(&seed);
+        klog("[time] step=boot rtc_valid=%u clock=%s", seed.valid ? 1u : 0u, seed.source ? "rtc" : "build_epoch");
+    }
     /* fx-ota: pending update or rollback set, before any system file opens
      * (the apply restarts the machine; the rollback continues this start). */
     if (update_boot_service) update_boot_service();

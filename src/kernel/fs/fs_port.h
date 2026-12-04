@@ -253,6 +253,23 @@ static inline bool fs_lock_try_take(fs_lock *l) {
  * (fs_port.c; weak: harnesses without it skip). Diagnostic only. */
 #define FS_LOCK_LONG_WAIT_MS 5000u
 void fs_lock_long_wait(fs_lock *,uint32_t ticket,uint32_t waited_ms,bool polling) __attribute__((weak));
+/* fx-e500boot: these locks are not recursive, and only the holder releases
+ * one: a task that asks for a lock it holds can never be served. On the
+ * Armada E500 the boot task did that (the namespace, from a path lookup) and
+ * waited in one-second slices for 428 s; nothing named the place. As
+ * kmutex_lock does for its own class ("recursive acquisition", sync.c), an
+ * unbounded request stops the kernel with the lock, the task and the caller
+ * instead of hanging every later storage request without a trace. A request
+ * bounded by its own deadline (fs_lock_take_request, vfs_admit) still ends
+ * there with its error; it is only recorded. fs_port.c; weak: harnesses
+ * without it get the bare panic. Only on the contended path. */
+void fs_lock_recursive(fs_lock *,uintptr_t site,bool fatal) __attribute__((weak));
+static inline __attribute__((always_inline)) void fs_lock_self_check(fs_lock *l,bool fatal) {
+    if (__builtin_expect(g_current && l->held && l->wait.owner==g_current,0)) {
+        if (fs_lock_recursive) fs_lock_recursive(l,(uintptr_t)__builtin_return_address(0),fatal);
+        if (fatal) panic("fs: recursive lock");
+    }
+}
 static inline void fs_lock_take(fs_lock *l) {
     struct cost_probe *cost=g_current ? g_current->cost : 0; /* fx-q3io */
     if (cost) cost->locks++;
@@ -262,6 +279,7 @@ static inline void fs_lock_take(fs_lock *l) {
      * (crit_begin/crit_end): the trial's profile of Quake III's cached reads
      * had most kernel samples at these section ends. */
     if (fs_lock_try_take(l)) return;
+    fs_lock_self_check(l,true);
     uint32_t f=irq_save(); struct fs_ticket t={l,l->next++}; irq_restore(f);
     uint32_t start=0; bool started=false, reported=false;
     for (;;) {
@@ -393,6 +411,9 @@ static inline int fs_lock_take_request(fs_lock *lock,enum vfs_wait_reason reason
     uint32_t start=(uint32_t)deadline_after_ms(0); bool reported=false;
 #endif
     while (!error && !fs_lock_try_take(lock)) {
+#ifndef FS_HOST
+        if (!blocked) fs_lock_self_check(lock,false); /* fx-e500boot: a polled self-wait leaves no donation record */
+#endif
         blocked=true; fs_depend(fs_lock_holder(lock),lock,fs_lock_reason(lock));
         r->pause(r->arg); error=fs_request_check();
 #ifndef FS_HOST
