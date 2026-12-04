@@ -78,6 +78,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlaccel resident primary:',result.stdout)
+        self.assertIn('PASS fx-hlblack2 late resident primary:',result.stdout)
         print(result.stdout,end='')
     def test_grant_handoff(self):
         program,env=self.build('tests/host/display_grant_handoff_test.c',['-fsanitize=address,undefined'])

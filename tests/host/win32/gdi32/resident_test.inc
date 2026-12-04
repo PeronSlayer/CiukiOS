@@ -1,12 +1,18 @@
-/* Independent resident VRAM vs lazy staging oracle. */
+/* Independent resident VRAM vs staging oracle. fx-hlblack2: an engine fill or
+ * copy is repeated in the staging image, and a readback covers only what
+ * VRAM holds and RAM does not. */
 enum { R_FILL=3, R_COPY=4, R_WRITE=5, R_READ=6 }; /* literal wire oracle */
 extern BOOL W32API w32_gdi_resident_surface(const void *,
     int (W32API *)(void *,unsigned,const RECT *,const void *,const POINT *,DWORD),void *);
 static unsigned resident_reads,resident_writes,resident_fills,resident_copies;
 static int resident_fail,resident_read_refusal;
 static int resident_stamp;
+static unsigned resident_read_pixels; /* fx-hlblack2: the area READ moved, not only its count */
+static RECT resident_read_rect;
+static int resident_attach=1; /* 2: the owner seeded VRAM from the staging image (USER windows) */
+static const uint8_t *resident_copy_staging,*resident_copy_vram; /* a second resident surface as COPY source */
 static int W32API resident_model(void *opaque,unsigned op,const RECT *r,const void *input,const POINT *p,DWORD value) {
-  if (!op) return 1;
+  if (!op) return resident_attach;
   if (op==~0u) return resident_stamp;
   const struct w32_dib *src=input;
   struct w32_dib *vram=opaque;
@@ -17,11 +23,15 @@ static int W32API resident_model(void *opaque,unsigned op,const RECT *r,const vo
     for (int y=r->top;y<r->bottom;y++) for (int x=r->left;x<r->right;x++) w32_dib_put(vram,x,y,value);
   } else if (op==R_COPY) {
     resident_copies++;
-    uint8_t before[16*12*4]; memcpy(before,vram->bits,sizeof(before));
+    uint8_t before[16*12*4];
+    memcpy(before,src->bits==resident_copy_staging ? resident_copy_vram : vram->bits,sizeof(before));
     for (int y=r->top;y<r->bottom;y++) for (int x=r->left;x<r->right;x++)
       memcpy(vram->bits+y*vram->pitch+x*4,before+(p->y+y-r->top)*vram->pitch+(p->x+x-r->left)*4,4);
   } else {
-    if (op==R_READ) resident_reads++; else { assert(op==R_WRITE); resident_writes++; }
+    if (op==R_READ) {
+      resident_reads++;resident_read_rect=*r;
+      resident_read_pixels+=(unsigned)((r->right-r->left)*(r->bottom-r->top));
+    } else { assert(op==R_WRITE); resident_writes++; }
     for (int y=r->top;y<r->bottom;y++) for (int x=r->left;x<r->right;x++) {
       uint8_t *gpu=vram->bits+y*vram->pitch+x*4;
       int sx=p ? p->x+x-r->left : x, sy=p ? p->y+y-r->top : y;
@@ -38,16 +48,21 @@ static void resident_gdi_test(void) {
   HDC dc=dc_for(&s); assert(w32_gdi_resident_surface(&s,resident_model,&vram));
   HBRUSH b=CreateSolidBrush(RGB(0x12,0x34,0x56)); RECT all={0,0,16,12};
   assert(FillRect(dc,&all,b));
-  assert(resident_fills==1 && !resident_reads && !resident_writes && shadow[0]==0xa5);
+  assert(resident_fills==1 && !resident_reads && !resident_writes);
   assert(gpu[0]==0x56 && gpu[1]==0x34 && gpu[2]==0x12);
+  /* fx-hlblack2: the staging image follows the engine fill. */
+  assert(!memcmp(shadow,gpu,sizeof(gpu)));
   /* The same surface source remains in VRAM, including overlap. */
   assert(BitBlt(dc,2,2,8,6,dc,0,0,0x00cc0020));
   assert(resident_copies && !resident_reads && !resident_writes);
-  assert(GetPixel(dc,3,3)==RGB(0x12,0x34,0x56) && resident_reads==1);
+  /* fx-hlblack2 (trial upd13f, "Display op=513 action=9 ... ms=396"): a
+   * software primitive after engine draws needs no readback at all. */
+  assert(!memcmp(shadow,gpu,sizeof(gpu)));
+  assert(GetPixel(dc,3,3)==RGB(0x12,0x34,0x56) && !resident_reads);
   assert(SetPixel(dc,4,4,RGB(0x77,0x88,0x99))==RGB(0x77,0x88,0x99));
-  assert(resident_reads==1 && resident_writes && gpu[4*64+4*4]==0x99);
+  assert(!resident_reads && resident_writes && gpu[4*64+4*4]==0x99);
   gpu[0]=0x42;resident_stamp++; /* another consumer writes shared primary */
-  assert(GetPixel(dc,0,0)==RGB(0x12,0x34,0x42) && resident_reads==2);
+  assert(GetPixel(dc,0,0)==RGB(0x12,0x34,0x42) && resident_reads==1 && resident_read_pixels==16*12);
   for (int refusal=-11;refusal>=-16;refusal-=5) {
     unsigned fills=resident_fills,copied=resident_copies,writes=resident_writes;
     uint8_t before[sizeof(gpu)];memcpy(before,gpu,sizeof(gpu));
@@ -94,7 +109,38 @@ static void resident_gdi_test(void) {
   assert(!FillRect(dc,&all,b));
   assert(GetPixel(dc,0,0)==0xffffffffu);
   assert(w32_gdi_resident_surface(&s,0,0));
+  /* fx-hlblack2: what the engine drew and RAM could not repeat is read
+   * back as that rectangle only. A second resident surface whose staging
+   * image is unknown (bound over existing VRAM) is copied into a seeded
+   * window by the engine: the window's stale part is the copied rectangle. */
+  uint8_t shadow2[16*12*4],gpu2[sizeof(shadow2)],shadow3[16*12*4],gpu3[sizeof(shadow3)];
+  memset(shadow2,0x11,sizeof(shadow2));memcpy(gpu2,shadow2,sizeof(gpu2)); /* seeded: VRAM equals staging */
+  memset(shadow3,0xee,sizeof(shadow3));
+  for (unsigned i=0;i<sizeof(gpu3);i++) gpu3[i]=(uint8_t)(i*7u+3u);
+  struct w32_dib window=test_dib(shadow2,16,12,32,0,1),window_vram=window;window_vram.bits=gpu2;
+  struct w32_dib other=test_dib(shadow3,16,12,32,0,1),other_vram=other;other_vram.bits=gpu3;
+  HDC wdc=dc_for(&window),odc=dc_for(&other);
+  resident_attach=2;assert(w32_gdi_resident_surface(&window,resident_model,&window_vram));
+  resident_attach=1;assert(w32_gdi_resident_surface(&other,resident_model,&other_vram));
+  unsigned reads=resident_reads,pixels=resident_read_pixels;
+  /* A seeded window draws in software without any readback. */
+  assert(SetPixel(wdc,1,1,RGB(9,8,7))==RGB(9,8,7) && resident_reads==reads);
+  assert(gpu2[1*64+1*4]==7 && gpu2[1*64+1*4+1]==8 && gpu2[1*64+1*4+2]==9);
+  resident_copy_staging=shadow3;resident_copy_vram=gpu3;
+  unsigned copies2=resident_copies;
+  assert(BitBlt(wdc,3,2,8,6,odc,2,1,0x00cc0020) && resident_copies==copies2+1);
+  resident_copy_staging=resident_copy_vram=0;
+  assert(!memcmp(gpu2+2*64+3*4,gpu3+1*64+2*4,8*4) && !memcmp(gpu2+7*64+3*4,gpu3+6*64+2*4,8*4));
+  assert(resident_reads==reads); /* the engine copy itself reads nothing */
+  COLORREF expect=RGB(gpu2[2*64+3*4+2],gpu2[2*64+3*4+1],gpu2[2*64+3*4]);
+  assert(GetPixel(wdc,3,2)==expect);
+  assert(resident_reads==reads+1 && resident_read_pixels==pixels+8*6);
+  assert(resident_read_rect.left==3 && resident_read_rect.top==2 && resident_read_rect.right==11 && resident_read_rect.bottom==8);
+  assert(!memcmp(shadow2,gpu2,sizeof(gpu2))); /* staging and VRAM agree everywhere */
+  assert(GetPixel(wdc,0,0)==RGB(0x11,0x11,0x11) && resident_reads==reads+1);
+  assert(w32_gdi_resident_surface(&window,0,0) && w32_gdi_resident_surface(&other,0,0));
+  assert(DeleteDC(wdc) && DeleteDC(odc));
   assert(DeleteObject(b) && DeleteDC(dc));
   test_reset();
-  puts("PASS fx-hlaccel GDI resident primary: engine fills/copies without shadow reads or writes; overlapping blit, lazy GetPixel/software raster, bounded uploads, stale/busy refusals recover without replay, fatal errors remain latched");
+  puts("PASS fx-hlaccel GDI resident primary: engine fills/copies without readback, repeated in the staging image (fx-hlblack2: no READ for a software primitive after engine draws, a stale part read as its rectangle only); overlapping blit, GetPixel/software raster, bounded uploads, stale/busy refusals recover without replay, fatal errors remain latched");
 }

@@ -482,6 +482,9 @@ DWORD dd_cadence_line(struct dd_device *d, uint64_t now, char *line, DWORD size)
  * ddraw_surface_update_frontbuffer (dlls/ddraw/surface.c). */
 void dd_damage(struct dd_surface *s, const RECT *area) {
   if (s->resident_id && !s->resident_stale && dd_resident_write(s,area)<0) s->lost=1;
+  if (!s->resident_id && s->device) { /* fx-hlblack2: only RAM holds it (resident.c dd_resident_ensure) */
+    s->resident_ram=1; s->resident_ram_token=s->device->lease.token; s->resident_ram_generation=s->device->lease.generation;
+  }
   dd_provider_modified(s);
   struct dd_device *d = s->device;
   if (!d || d->primary != s)

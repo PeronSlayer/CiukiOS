@@ -588,13 +588,18 @@ static struct {
   BOOL resident_lost; /* fx-hlblack: the kernel allocated a new primary; every older handle is gone */
   UINT resident_recoveries; /* consecutive recoveries without a presented frame */
   BOOL resident_fresh; /* fx-hlblack: a primary obtained after frames went another way; its rows hold none of them */
+  BOOL composed; /* fx-hlblack2: the desktop composes this lease's windows from their window surfaces */
+  BOOL again; /* a kernel answer was EAGAIN since the last composition probe */
+  DWORD probe_at;
 } gdi;
 static DWORD app_serial,app_token,app_generation;
 static DWORD resident_submit(struct ciuki_present2d *q) {
   struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},.action=W32_DISPLAY_SURFACE,
       .token=gdi.token,.generation=gdi.generation,.address=U32_PTR(q),.count=sizeof(*q)};
   int32_t r=(int32_t)u32_backend.gate(CIUKI_SYS_W32,U32_PTR(&a),sizeof(a),0);
-  return r<0 ? (DWORD)-r : a.error ? a.error : a.result ? 0u : 5u;
+  DWORD e=r<0 ? (DWORD)-r : a.error ? a.error : a.result ? 0u : 5u;
+  if (e==11) gdi.again=1; /* fx-hlblack2: perhaps the desktop composes (desktop_composes) */
+  return e;
 }
 /* fx-hlblack: does the kernel still know this allocation? A one-pixel READ
  * without a front proof: EACCES (no such handle, or no resident state at
@@ -678,6 +683,7 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
   if (gdi.resident_lost) return -11;
   const struct resident_dib *s=input;
   RECT all;
+  BOOL seed=0;
   if (!operation) {
     if (!s) return -1;
     /* A DirectDraw presentation already owns the shared primary pixels.
@@ -685,7 +691,7 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
     if (!opaque && __atomic_load_n(&app_token,__ATOMIC_SEQ_CST)==gdi.token &&
         __atomic_load_n(&app_generation,__ATOMIC_SEQ_CST)==gdi.generation) return 1;
     all=(RECT){0,0,(LONG)s->width,(LONG)s->height};
-    operation=CIUKI_PRESENT2D_WRITE;r=&all;
+    operation=CIUKI_PRESENT2D_WRITE;r=&all;seed=1;
   }
   struct ciuki_present2d q={.size=sizeof(q),.operation=operation,.id=opaque ? *(const DWORD *)opaque : gdi.resident_id,
       .x=r->left,.y=r->top,.width=(DWORD)(r->right-r->left),.height=(DWORD)(r->bottom-r->top),.colour=colour};
@@ -703,7 +709,9 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
   if (!gdi.resident_id) return -1;
   DWORD e=q.primary ? resident_primary_submit(&q) : resident_submit(&q);
   gdi.resident_error=e;
-  return resident_reply(e);
+  /* fx-hlblack2: 2 tells GDI that VRAM now is a copy of the staging image
+   * (gdi32 resident.c: nothing to read back before the first CPU draw). */
+  return seed && !e ? 2 : resident_reply(e);
 }
 /* The staging image of a lost allocation goes back to the window surface
  * without a readback, and the window repaints (see resident_recover). */
@@ -711,6 +719,10 @@ static void resident_abandon(struct u32_surface *native, struct u32_window *w) {
   (void)u32_gdi_resident_surface(native,0,0);
   if (!w) return;
   if (!u32_gdi->move(native,&w->surface)) u32_dcs_retarget(w);
+  /* fx-hlblack2: the window surface holds the picture again; whoever
+   * composes it (the desktop during its composition, this presenter
+   * otherwise) gets all of it, before any repaint. */
+  u32_region_add(&w->damage,(RECT){0,0,(LONG)w->surface.width,(LONG)w->surface.height});
   RedrawWindow(w->handle,0,0,0x1|0x4|0x80|0x400); /* RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME */
 }
 static BOOL resident_window_drop(struct resident_window *s) {
@@ -992,9 +1004,8 @@ static BOOL primary_swap(const RECT *area) {
  * and the next composition is complete. The trial showed the alternative:
  * a COPY from a dead window handle is EINVAL, eight of them stopped the
  * presenter (gdi-halted error=22) and the screen stayed black. */
-static void resident_recover(void) {
-  gdi.resident_lost=0;
-  gdi.resident_recoveries++;
+static void gdi_drop_all(void);
+static void resident_detach(void) {
   for (UINT i=0;i<31;i++) {
     struct resident_window *s=&resident_windows[i];
     if (!s->handle) continue;
@@ -1008,10 +1019,73 @@ static void resident_recover(void) {
     resident_abandon(&primary,w && !w->destroying && w->surface.pixels ? w : 0);
     primary_root=0;primary_resident=0;
   }
+}
+static void resident_recover(void) {
+  gdi.resident_lost=0;
+  gdi.resident_recoveries++;
+  resident_detach();
   /* A back-buffered primary keeps its whole image in RAM: upload it all. */
   gdi.full=1;gdi.damaged=1;gdi.n=0;
   gdi.retry=0;
   display_record("gdi-resident-lost",0,gdi.width,gdi.height,gdi.bpp,1,0);
+}
+/* fx-hlblack2: is the desktop composing this lease (display_present.c
+ * compose: a window of the program above its drawable, a system dialog)?
+ * While it does, the kernel answers every request of the holder EAGAIN
+ * (admission) and has forgotten the resident storage (resident_forget); the
+ * desktop draws this process's windows from their window surfaces. A window
+ * whose picture lives elsewhere (a resident window's VRAM and staging image,
+ * the primary's lease-format buffer) showed the image of the moment it left
+ * its window surface: the Half-Life launcher behind its quit dialog, trial
+ * upd13f. Windows 98 has one screen surface and no such copy to go stale;
+ * here, as soon as the composition is known, every picture returns to its
+ * window surface (the staging image follows every engine draw, gdi32
+ * resident.c, so no readback is needed), the windows are damaged and
+ * invalidated, and USER presents nothing until the desktop gives the screen
+ * back; then a new primary is looked up and everything is composed again.
+ * The probe is a one-pixel READ without a front proof: admission runs first,
+ * so EAGAIN means a composition or its transfer, whatever the handle is.
+ * No ABI change. It runs after an EAGAIN answer, at most every
+ * COMPOSE_WATCH_MS while a picture lives outside its window surface, and
+ * every COMPOSE_POLL_MS during a composition (u32_display_gdi_due). */
+#define COMPOSE_WATCH_MS 250
+#define COMPOSE_POLL_MS 100
+static BOOL primary_leave(void);
+static BOOL desktop_composes(void) {
+  DWORD now=u32_ticks();
+  if (gdi.composed) {
+    if ((int32_t)(now-gdi.probe_at)<COMPOSE_POLL_MS) return 1;
+  } else if (!gdi.again) {
+    BOOL outside=primary_root!=0;
+    for (UINT i=0;!outside && i<31;i++) outside=resident_windows[i].handle!=0;
+    if (!outside || (int32_t)(now-gdi.probe_at)<COMPOSE_WATCH_MS) return 0;
+  }
+  uint8_t pixel[4];
+  /* Handle 0 never exists: outside a composition the answer is EACCES
+   * before any engine work. */
+  struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_READ,.width=1,.height=1,
+      .address=U32_PTR(pixel),.pitch=4};
+  BOOL composing=resident_submit(&q)==11;
+  gdi.probe_at=now;gdi.again=0;
+  if (composing && !gdi.composed) {
+    resident_detach();
+    HWND back=primary_root;
+    if (back && !primary_leave()) return 0; /* a RAM back buffer: retried at the next pass */
+    struct u32_window *w=back ? u32_window(back) : 0;
+    if (w && !w->destroying && w->surface.pixels) /* primary_leave publishes nothing */
+      u32_region_add(&w->damage,(RECT){0,0,(LONG)w->surface.width,(LONG)w->surface.height});
+    gdi.composed=1;
+    gdi_drop_all();
+    display_record("gdi-desktop-composes",0,gdi.width,gdi.height,gdi.bpp,1,0);
+  } else if (!composing && gdi.composed) {
+    gdi.composed=0;
+    /* The kernel forgot the resident storage when the composition began. */
+    gdi.resident_serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST)-1u;
+    gdi.resident_refused=0;
+    gdi.full=1;gdi.damaged=1;gdi.n=0;gdi.retry=0;
+    display_record("gdi-desktop-composes",0,gdi.width,gdi.height,gdi.bpp,0,0);
+  }
+  return gdi.composed;
 }
 static void back_free(void) {
   u32_free(gdi.back);
@@ -1339,6 +1413,8 @@ static DWORD gdi_submit(const RECT *area) {
   int32_t r = (int32_t)u32_backend.gate(CIUKI_SYS_W32, U32_PTR(&a), sizeof(a), 0);
   u32_resume(saved);
   gdi.busy = 0;
+  if (r == -11 || (r >= 0 && a.error == 11))
+    gdi.again = 1; /* fx-hlblack2: desktop_composes probes */
   if (r < 0)
     return (DWORD)-r;
   return a.error ? a.error : a.result ? 0 : 5 /* EIO */;
@@ -1360,6 +1436,7 @@ static void gdi_drop(void) {
  *    flight; ENOMEM, EIO): keep the update and retry one frame later.
  * Every refusal counts; GDI_FAIL_LIMIT consecutive refusals stop this
  * generation's presenter, so no error can turn into a composing loop. */
+static void gdi_drop_all(void) { gdi_drop(); }
 static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
   if (!gdi.reported) {
     gdi.reported = 1;
@@ -1449,6 +1526,7 @@ void u32_display_gdi_present(void) {
     }
     gdi.token = l.token; gdi.generation = l.generation;
     gdi.resident_id=0; gdi.resident_refused=0; gdi.resident_lost=0; gdi.resident_recoveries=0; gdi.resident_fresh=0;
+    gdi.composed=0; gdi.again=0; gdi.probe_at=u32_ticks();
     gdi.width = l.width; gdi.height = l.height; gdi.bpp = l.bpp; gdi.pitch = l.pitch;
     gdi.x555 = dd_lease_555(&l);
     gdi.granted = u32_ticks();
@@ -1470,6 +1548,7 @@ void u32_display_gdi_present(void) {
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
   if (gdi.full && !app && gdi_gl_front()) { primary_leave(); return; }
+  if (desktop_composes()) return; /* fx-hlblack2: the desktop shows the window surfaces */
   if (!resident_begin() && gdi.resident_id) return;
   if (gdi.resident_lost) resident_recover();
   if (gdi.resident_fresh) {
@@ -1565,7 +1644,9 @@ DWORD u32_display_gdi_due(void) {
   if (gdi.full && !app && gdi_gl_front())
     return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
   DWORD now = u32_ticks(), at;
-  if (gdi.retry && (gdi.n || gdi.full))
+  if (gdi.composed) /* fx-hlblack2: notice the end of the desktop's composition without another event */
+    at = gdi.probe_at + COMPOSE_POLL_MS;
+  else if (gdi.retry && (gdi.n || gdi.full))
     at = gdi.retry_at;
   else if (gdi.full && gdi.damaged && !app)
     at = gdi.granted + GDI_GRACE_MS;

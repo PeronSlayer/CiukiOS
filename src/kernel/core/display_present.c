@@ -232,6 +232,11 @@ static struct cvp_surface_lut band_lut;
 /* The next copy frame covers the whole surface and its borders whatever its
  * damage: set by a grant and by PALETTE/GAMMA, cleared by a complete frame. */
 static bool whole_frame;
+/* fx-hlblack2: resident storage began while a RAM page flip was running:
+ * row 0 is shown again and may be a frame old. Only a whole RAM FRAME ends
+ * it (a resident SHOW ends whole_frame, but shows whatever its consumers
+ * wrote, not the program's RAM picture). */
+static bool flip_stale;
 struct band_plan {
     struct ciuki_present_surface s;
     cvp_format fmt;
@@ -788,7 +793,7 @@ static void flip_add(struct flip_damage *p, bool whole, const unsigned d[4])
     if (y1>p->y1) p->y1=y1;
 }
 /* Lease lock not held: the scanout back at row 0 (lease end, 3D frames). */
-static void flip_stop(const char *why)
+static bool flip_stop(const char *why)
 {
     kmutex_lock(&lease_lock);
     bool was=flip_on;
@@ -797,6 +802,7 @@ static void flip_stop(const char *why)
     if (fbdev_flip_home) fbdev_flip_home();
     if (fbdev_scanout_home) fbdev_scanout_home();
     if (was) klog("[display] present flip=stop reason=%s",why);
+    return was;
 }
 bool display_present_active(void) { return active || transfer || restore_pending; }
 /* fx-dinputdirect: the routed mouse input (proc/lease_input.c) belongs to the
@@ -1137,7 +1143,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         scale=chosen; layout=leased; next_frame=0;
         awaiting_first_frame=true; first_frame_deadline=deadline_after_ms(10000); granted_ticks=g_ticks;
         method_recorded=false;
-        whole_frame=true; record=(struct present_record){0};
+        whole_frame=true; flip_stale=false; record=(struct present_record){0};
         flip_on=lease_render3d=flip_refused=false; flip_pending[0]=flip_pending[1]=(struct flip_damage){0};
         for (unsigned i=0;i<256;++i) {
             palette[i]=0;
@@ -1338,14 +1344,21 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     struct frame_operation op={.memory=t->process->memory,.running=true};
     t->cleanup=frame_cleanup; t->operation=&op;
     uint32_t first=0, end=0, epoch=0;
+    bool epoch_lost=false;
     if (creating) {
-        if (initialize) flip_stop("resident-primary");
+        /* fx-hlblack2: row 0 is shown again and may be a frame old (the
+         * last RAM frame was on the other page). The frame path writes its
+         * next frame whole after a stopped flip; under resident state it
+         * takes the handoff branch instead, so say so here. */
+        if (initialize && flip_stop("resident-primary")) {
+            kmutex_lock(&lease_lock); flip_stale=true; kmutex_unlock(&lease_lock);
+        }
         e=fbdev_resident_info ? fbdev_resident_info(a->generation,initialize,&first,&end,&epoch) : -EOPNOTSUPP;
     }
     kmutex_lock(&lease_lock);
     if (!e) e=admission(t->process,a);
     if (!e && creating) {
-        if (resident_ready && epoch!=resident_epoch) resident_forget();
+        if (resident_ready && epoch!=resident_epoch) { resident_forget(); epoch_lost=true; }
         resident_ready=true; resident_epoch=epoch;
         resident_next=first>f.height ? first : f.height; resident_end=end;
     }
@@ -1422,9 +1435,27 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     }
     if (!e && created) {
         struct fb_rect clear={0,(int32_t)dst.row,(int32_t)dst.width,(int32_t)dst.height};
+        /* fx-hlblack2: the primary is the lease's screen. One allocated in
+         * the offscreen rows after frames already reached row 0 (the
+         * accelerator finished its initialisation after the first RAM
+         * FRAME) starts as a copy of what the screen shows, so its first
+         * SHOW changes nothing a consumer did not draw: a DirectDraw
+         * program that blits only parts of its primary, or GDI output over
+         * a program's frames, kept cleared rows around them. Row 0 is the
+         * scan-out here: no resident SHOW can have run without a primary
+         * (it would own slot 0), flip_stop homed a RAM flip, and a RAM
+         * FRAME under resident state homes it too (resident_frame_home).
+         * Not after an epoch loss inside this call (the old scan-out row is
+         * unknown here) and not under software gamma (row 0 then holds
+         * converted pixels, the primary raw ones): those keep the clear. */
+        bool seed=!q.source && dst.row && !epoch_lost && dst.width==f.width && dst.height==f.height &&
+            (f.bpp==8 || gamma_hw || resident_gamma_identity(&gamma));
+        struct fb_rect screen={0,0,(int32_t)f.width,(int32_t)f.height};
         kmutex_lock(&lease_lock);
         e=admission(t->process,a);
-        if (!e) e=fbdev_resident_command ? fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_FILL,&clear,0,0,0,NULL,0) : -EOPNOTSUPP;
+        if (!e) e=!fbdev_resident_command ? -EOPNOTSUPP : seed ?
+            fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_COPY,&screen,0,(int32_t)dst.row,0,NULL,0) :
+            fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_FILL,&clear,0,0,0,NULL,0);
         kmutex_unlock(&lease_lock);
     }
     struct dac_outcome dac={.wait=1};
@@ -1645,7 +1676,7 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     if (partial<0 || (uint64_t)a->address+s.size>UINT32_MAX) {
         kmutex_unlock(&lease_lock); return partial<0 ? partial : -EFAULT;
     }
-    if (whole_frame) partial=0;
+    if (whole_frame || flip_stale) partial=0;
     uint64_t deadline=next_frame;
     cvp_format fmt=band_format(&f);
     /* PALETTE/GAMMA are refused while frame_running: the tables stay exact. */
@@ -1835,7 +1866,7 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
         frame_done_ticks=g_ticks ? g_ticks : 1;
         first=awaiting_first_frame;
         awaiting_first_frame=false;
-        if (!partial) whole_frame=false;
+        if (!partial) whole_frame=flip_stale=false;
         log=present_account(flipping ? partial ? "flip-damage" : "flip" :
                             direct ? partial ? "direct-damage" : "direct" :
                             plan.pin ? partial ? "convert-damage" : "convert" :

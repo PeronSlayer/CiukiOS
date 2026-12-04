@@ -664,6 +664,100 @@ static void run_resident(unsigned depth,bool flips)
     acceleration=0; free(flip_vram); flip_vram=0; flip_vram_bytes=0;
     reserve_hook=0; capture_window=0;cache_alias_hook=NULL;
 }
+/* fx-hlblack2: resident storage that begins after RAM frames (the
+ * accelerator finished its initialisation after the grant: trial upd13f,
+ * "first-frame ... path=direct"). The primary is the lease's screen: a new
+ * one in the offscreen rows starts as a copy of what row 0 shows, so a
+ * consumer that draws only part of it shows the rest of the picture, and a
+ * later partial RAM FRAME homes that picture, not cleared rows. */
+static void run_late_primary(bool flips)
+{
+    lease_extra=0;
+    lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
+    struct accel_ops engine={.sync=fake_sync,.cpu_ready=fake_ready,.capabilities=fake_caps,.stop=fake_stop,
+        .copy_rect=r_copy,.fill_rect=r_fill,.write_rect=r_write,.offscreen=r_offscreen,
+        .flip=flips ? r_flip : NULL,.panic_home=fake_panic_home};
+    r_end=device.height*3;r_error=0;
+    flip_vram_bytes=(size_t)device.pitch*(r_end-device.height);flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
+    /* RAM frames while the engine is not there yet. */
+    fill_source();reference(NULL);assert(!present(0,0));same("RAM frame before resident storage");
+    fill_damage(40,50,30,20);reference(NULL);assert(!present(pack(50,40),pack(20,30)));
+    same("partial RAM frame before resident storage");
+    acceleration=&engine;
+    unsigned fills=r_fills;
+    uint32_t id=r_create(CIUKI_PRESENT2D_PRIMARY,640,480);
+    uint32_t row=resident_find(id)->row;
+    assert(row>=device.height && !flip_row_shown && !scanout_row);
+    /* The new primary is the picture on the screen, not cleared rows. */
+    for (unsigned y=0;y<device.height;y++)
+        assert(!memcmp(r_at(0,row+y),expected+(size_t)y*device.pitch,(size_t)device.width*2));
+    assert(r_fills==fills);
+    /* A consumer draws a part and shows it (USER over a program's frames,
+     * a DirectDraw Blt): everything else is still the program's frame. */
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=id,.primary=id,
+        .x=100,.y=120,.width=16,.height=8,.colour=0x07e0};
+    assert(!r_call(&q));
+    q=(struct ciuki_present2d){.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=id,.primary=id,.width=640,.height=480};
+    assert(!r_call(&q));
+    unsigned shown=flips ? row : 0;
+    assert(flip_row_shown==shown);
+    for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+        bool patch=x>=100 && x<116 && y>=120 && y<128;
+        const uint8_t *got=r_at(x,shown+y),*want=expected+(size_t)y*device.pitch+x*2;
+        assert(patch ? got[0]==0xe0 && got[1]==0x07 : got[0]==want[0] && got[1]==want[1]);
+    }
+    /* A partial RAM FRAME afterwards homes the same picture. */
+    for (unsigned y=120;y<128;y++) for (unsigned x=100;x<116;x++) {
+        user_frame[(size_t)y*held.surface.pitch+x*2]=0xe0;user_frame[(size_t)y*held.surface.pitch+x*2+1]=0x07;
+    }
+    fill_damage(300,200,24,12);reference(NULL);assert(!present(pack(200,300),pack(12,24)));
+    assert(!flip_row_shown && !scanout_row);
+    same("partial RAM frame after a late resident primary");
+    unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
+    reserve_hook=NULL;capture_window=NULL;cache_alias_hook=NULL;
+}
+/* fx-hlblack2: the same start while the RAM frames were page-flipped. The
+ * stopped flip shows row 0, which can be a frame old where the last frame
+ * went to the other page: the next RAM FRAME is written whole even though
+ * resident state now exists (it used to be the handoff's partial frame). */
+static void run_late_primary_after_flip(void)
+{
+    lease_extra=0;
+    lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
+    struct accel_ops engine={.sync=fake_sync,.cpu_ready=fake_ready,.capabilities=fake_caps,.stop=fake_stop,
+        .copy_rect=r_copy,.fill_rect=r_fill,.write_rect=r_write,.offscreen=r_offscreen,
+        .flip=r_flip,.panic_home=fake_panic_home};
+    acceleration=&engine;r_end=device.height*3;r_error=0;
+    flip_vram_bytes=(size_t)device.pitch*(r_end-device.height);flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
+    fill_source();assert(!present(0,0));
+    assert(flip_on && flip_row_shown);
+    /* This frame's damage reaches only the page it is shown from. */
+    fill_damage(40,50,30,20);assert(!present(pack(50,40),pack(20,30)));
+    assert(flip_on && !flip_row_shown);
+    fill_damage(200,90,30,20);assert(!present(pack(90,200),pack(20,30)));
+    assert(flip_on && flip_row_shown && !flip_stale);
+    uint32_t id=r_create(CIUKI_PRESENT2D_PRIMARY,640,480);
+    assert(id && !flip_on && !flip_row_shown && flip_stale);
+    fill_damage(300,200,24,12);reference(NULL);assert(!present(pack(200,300),pack(12,24)));
+    assert(!flip_stale && !flip_row_shown && !scanout_row);
+    same("whole RAM frame after a flip stopped by resident storage");
+    unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
+    reserve_hook=NULL;capture_window=NULL;cache_alias_hook=NULL;
+}
+/* fx-hlblack2: the READ's row copy (aligned 32-bit loads from video memory)
+ * moves exactly the bytes asked for, at every source alignment. */
+static void run_read_rows(void)
+{
+    uint8_t source[64],out[64];
+    for (unsigned i=0;i<sizeof(source);i++) source[i]=(uint8_t)(i*37u+11u);
+    for (unsigned at=0;at<8;at++) for (unsigned n=0;n<40;n++) for (unsigned to=0;to<4;to++) {
+        memset(out,0xa5,sizeof(out));
+        vram_read_row(out+8+to,source+8+at,n);
+        assert(!memcmp(out+8+to,source+8+at,n));
+        for (unsigned i=0;i<8+to;i++) assert(out[i]==0xa5);
+        for (unsigned i=8+to+n;i<sizeof(out);i++) assert(out[i]==0xa5);
+    }
+}
 #ifndef DISPLAY_RESIDENT_MAIN
 #define DISPLAY_RESIDENT_MAIN main
 #endif
@@ -675,6 +769,8 @@ int DISPLAY_RESIDENT_MAIN(void)
     run_full_heap(true);run_full_heap(false);
     for (unsigned depth=16;depth<=32;depth*=2) { run_gamma_frame(depth,true);run_gamma_frame(depth,false); }
     for (unsigned bpp=8;bpp<=32;bpp*=2) { run_resident(bpp,true); run_resident(bpp,false); }
+    run_late_primary(true);run_late_primary(false);run_late_primary_after_flip();run_read_rows();
+    puts("PASS fx-hlblack2 late resident primary: a primary created after RAM frames starts as the screen's picture (flip and blit-only engines), a partial draw and SHOW keep the frame, a later partial RAM FRAME homes it, the first RAM FRAME after a stopped page flip is whole; READ rows in aligned words at every alignment");
     free(expected); free(aperture); free(window); free(firmware_window);
     puts("PASS fx-hlaccel resident primary: visible-only and offscreen 8/16/32-bpp engine fill/copy, hardware flips, blit-only engines, authenticated extended-VRAM readback with compatible WC/UC aliases, bounded native Lock read/write, three-buffer shared GDI/DD primary rotation, software gamma retains raw RAM-frame damage without double conversion, software pointer, RAM FRAME preserves all resident IDs and offscreen pixels, failed engine never replayed, bounds/epoch/revoke, GL query OPEN/CLOSE, zero CPU frame uploads");
     return 0;

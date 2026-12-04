@@ -23,7 +23,25 @@ BOOL dd_resident_ensure(struct dd_surface *s) {
   s->resident_id=q.id; s->resident_token=d->lease.token; s->resident_generation=d->lease.generation;
   /* The primary may already contain USER/GDI pixels. Attaching another
    * consumer must not replace the shared image with its new RAM staging. */
-  if (s->caps&DDSCAPS_PRIMARYSURFACE) { s->resident_stale=1; return 1; }
+  if (s->caps&DDSCAPS_PRIMARYSURFACE) {
+    s->resident_stale=1;
+    /* fx-hlblack2: a primary that becomes resident late (the accelerator
+     * finished after the program's first RAM frames: trial upd13f,
+     * "first-frame ... path=direct"). The kernel starts a new primary as a
+     * copy of the screen (display_present.c), but what the program drew in
+     * RAM since its last frame is only in this staging image, and after a
+     * RAM page flip the screen copy can be a frame old (display_present.c
+     * flip_stop). A program that then blits only parts of its primary kept
+     * cleared or old rows around them, and the readback of its next Lock
+     * replaced its own picture. A primary the program drew in RAM during
+     * this lease generation is therefore uploaded whole, as its next whole
+     * RAM frame would have been (surface.c dd_present, DD_WHOLE_REFRESH_NS).
+     * A primary it never drew in RAM stays as the screen (USER/GDI) left it. */
+    if (s->resident_ram && d->primary==s && s->resident_ram_token==d->lease.token &&
+        s->resident_ram_generation==d->lease.generation && dd_resident_write(s,0)<0) { dd_resident_forget(s); return 0; }
+    s->resident_ram=0;
+    return 1;
+  }
   if (dd_resident_write(s,0)<0) { dd_resident_forget(s); return 0; }
   return 1;
 }
