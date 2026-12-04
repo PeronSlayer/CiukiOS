@@ -135,6 +135,11 @@ int savage_ddx_wait_retrace(struct savage_ddx *);
 /* fx-deskaccel round 3: show the page at `row` (multiple of 32): engine
  * idle, upstream SavageAdjustFrame(0, row), then (wait) VerticalRetraceWait. */
 int savage_ddx_flip(struct savage_ddx *, uint32_t row, bool wait);
+/* fx-hlblack, diagnostic only: the primary stream's two frame-buffer address
+ * registers (MM81C0, MM81C4) as the chip returns them after a flip. Two
+ * reads, no write, no engine access; a read error is returned and never
+ * faults the DDX. */
+int savage_ddx_scanout_read(struct savage_ddx *, uint32_t address[2]);
 /* The display start back at row 0 (SavageAdjustFrame only: no engine access),
  * for a quarantine or a stop; nothing when the registers are not mapped. */
 void savage_ddx_scanout_home(struct savage_ddx *);

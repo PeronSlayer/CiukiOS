@@ -585,6 +585,9 @@ static struct {
   BOOL resident_refused;
   DWORD resident_due;
   DWORD compose_error,compose_primary,resident_error;
+  BOOL resident_lost; /* fx-hlblack: the kernel allocated a new primary; every older handle is gone */
+  UINT resident_recoveries; /* consecutive recoveries without a presented frame */
+  BOOL resident_fresh; /* fx-hlblack: a primary obtained after frames went another way; its rows hold none of them */
 } gdi;
 static DWORD app_serial,app_token,app_generation;
 static DWORD resident_submit(struct ciuki_present2d *q) {
@@ -593,6 +596,18 @@ static DWORD resident_submit(struct ciuki_present2d *q) {
   int32_t r=(int32_t)u32_backend.gate(CIUKI_SYS_W32,U32_PTR(&a),sizeof(a),0);
   return r<0 ? (DWORD)-r : a.error ? a.error : a.result ? 0u : 5u;
 }
+/* fx-hlblack: does the kernel still know this allocation? A one-pixel READ
+ * without a front proof: EACCES (no such handle, or no resident state at
+ * all after resident_forget) and EPERM (the tuple is no longer the
+ * holder's) say the VRAM image is gone for good; a busy or composing lease
+ * (EAGAIN/EBUSY) and an engine fault say nothing about the handle. */
+static BOOL resident_handle_lost(DWORD id) {
+  uint8_t pixel[4];
+  struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_READ,.id=id,.width=1,.height=1,
+      .address=U32_PTR(pixel),.pitch=4};
+  DWORD e=id ? resident_submit(&q) : 13u;
+  return e==13 || e==1;
+}
 static BOOL resident_begin(void) {
   DWORD serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST);
   if (gdi.resident_id && gdi.resident_serial==serial) { gdi.resident_error=0;return 1; }
@@ -600,6 +615,21 @@ static BOOL resident_begin(void) {
   struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,.width=gdi.width,.height=gdi.height};
   DWORD e=resident_submit(&q);
   if (e || !q.id) { gdi.resident_error=e ? e : 5u;gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100; return 0; }
+  /* fx-hlblack: a different primary is either the displayed member of a
+   * DirectDraw flip chain (the former id still exists: the kernel swaps
+   * records, it never frees one) or a new allocation after the kernel
+   * forgot the lease's resident storage (the desktop composed, the cache
+   * epoch changed, a 3D owner took the rows). In the second case no handle
+   * or VRAM image of this presenter survives; it recovers in USER context
+   * (resident_recover), never inside a GDI call. */
+  if (gdi.resident_id && gdi.resident_id!=q.id && resident_handle_lost(gdi.resident_id)) gdi.resident_lost=1;
+  /* The first primary of this generation may arrive after RAM frames were
+   * already shown at row 0 (the accelerator's initialisation outlasted the
+   * grace period: trial upd13f, the 1024x768x16 leases, first-frame
+   * path=direct). The kernel places it in the offscreen rows and clears
+   * it; SHOW then displays those rows, so the first composition onto it is
+   * complete, never only the next damage. */
+  if (!gdi.resident_id) gdi.resident_fresh=1;
   gdi.resident_id=q.id;
   gdi.resident_serial=serial;
   gdi.resident_refused=0;gdi.resident_error=0;
@@ -641,6 +671,11 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
                                    const void *input, const POINT *p, DWORD colour) {
   if (operation==~0u) return opaque ? 0 : (int)__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST);
   if (!opaque && !resident_begin()) return resident_reply(gdi.resident_error);
+  /* fx-hlblack: between the kernel's loss of the resident storage and the
+   * presenter's recovery no draw may read the new, cleared front into the
+   * staging image (the only picture left) or write a dead window handle
+   * (a latched fault). A transient refusal: the windows repaint afterwards. */
+  if (gdi.resident_lost) return -11;
   const struct resident_dib *s=input;
   RECT all;
   if (!operation) {
@@ -670,13 +705,28 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
   gdi.resident_error=e;
   return resident_reply(e);
 }
+/* The staging image of a lost allocation goes back to the window surface
+ * without a readback, and the window repaints (see resident_recover). */
+static void resident_abandon(struct u32_surface *native, struct u32_window *w) {
+  (void)u32_gdi_resident_surface(native,0,0);
+  if (!w) return;
+  if (!u32_gdi->move(native,&w->surface)) u32_dcs_retarget(w);
+  RedrawWindow(w->handle,0,0,0x1|0x4|0x80|0x400); /* RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME */
+}
 static BOOL resident_window_drop(struct resident_window *s) {
   if (!s->handle) return 1;
   struct u32_window *w=u32_window(s->handle);
   if (w && !w->destroying && w->surface.pixels==s->shared) {
     if (!u32_gdi->move(&s->native,&w->surface)) {
-      if (gdi.resident_error!=11 && gdi.resident_error!=16) gdi.halted=1;
-      return 0; /* retain the sole current image and every bound DC */
+      if (gdi.resident_error==11 || gdi.resident_error==16) return 0;
+      /* fx-hlblack: a failed readback of a handle the kernel no longer
+       * knows can never succeed later; halting on it left the presenter
+       * stopped for the rest of the lease and blocked the next grant. */
+      if (!resident_handle_lost(s->id)) {
+        gdi.halted=1;
+        return 0; /* retain the sole current image and every bound DC */
+      }
+      resident_abandon(&s->native,w);
     }
   }
   (void)u32_gdi_resident_surface(&s->native,0,0);
@@ -796,6 +846,14 @@ static uint64_t gdi_area(const RECT *r) {
  * than the four of composing XRGB8888 window surfaces. */
 static struct u32_surface primary;
 static HWND primary_root;
+/* fx-hlblack: which storage PRIMARY is. TRUE: the lease shadow bound to the
+ * resident front (gdi-resident-primary; every draw reaches VRAM through the
+ * GDI binding). FALSE: the RAM back buffer (gdi-primary), entered while the
+ * kernel offered no resident storage; its pixels reach the screen only
+ * through primary_swap. The resident id alone does not tell them apart: it
+ * can appear after the back buffer was entered (the accelerator finishes its
+ * initialisation after the grant). */
+static BOOL primary_resident;
 static BOOL primary_qualifies(struct u32_window *w) {
   struct dd_lease l;
   if (!w || !w->handle || w->parent || w->destroying || !w->surface.pixels ||
@@ -830,15 +888,21 @@ static BOOL primary_leave(void) {
   struct u32_window *w = u32_window(primary_root);
   if (!w || w->destroying || !w->surface.pixels) {
     primary_root = 0;
+    primary_resident = 0;
     (void)u32_gdi_resident_surface(&primary,0,0);
     return 1; /* destroyed: its DCs were released with it */
   }
   if (!u32_gdi->move(&primary, &w->surface)) {
-    if (gdi.resident_error!=11 && gdi.resident_error!=16) gdi.halted=1;
-    return 0;
+    if (gdi.resident_error==11 || gdi.resident_error==16) return 0;
+    if (!primary_resident || !resident_handle_lost(gdi.resident_id)) {
+      gdi.halted=1;
+      return 0;
+    }
+    resident_abandon(&primary,w); /* fx-hlblack: the front it was bound to is gone */
   }
   primary_root=0;
-  if (gdi.resident_id) (void)u32_gdi_resident_surface(&primary,0,0);
+  if (primary_resident || gdi.resident_id) (void)u32_gdi_resident_surface(&primary,0,0);
+  primary_resident=0;
   display_record("gdi-primary-leave", w->handle, gdi.width, gdi.height, gdi.bpp, 0, 0);
   return 1;
 }
@@ -853,6 +917,7 @@ static void primary_enter(struct u32_window *w) {
     if (!u32_gdi->move(&w->surface,&primary)) return;
     if (u32_gdi_resident_surface(&primary,resident_gdi_call,0)) {
       primary_root=w->handle;
+      primary_resident=1;
       display_record("gdi-resident-primary",w->handle,gdi.width,gdi.height,gdi.bpp,1,0);
       return;
     }
@@ -880,16 +945,73 @@ static void primary_enter(struct u32_window *w) {
     return;
   }
   primary_root = w->handle;
+  primary_resident = 0;
   display_record("gdi-primary", w->handle, gdi.width, gdi.height, gdi.bpp, 1, 0);
 }
 /* Before FRAME takes AREA of the screen copy: the back buffer's complete
  * blits, under the GDI lock. */
 static BOOL primary_swap(const RECT *area) {
-  if (primary_root && gdi.resident_id) return 1;
-  if (!primary_root)
+  if (!primary_root || primary_resident)
     return 1;
   struct u32_surface front = screen_surface(gdi.pixels);
-  return u32_gdi->copy(&primary, &front, area);
+  if (!u32_gdi->copy(&primary, &front, area))
+    return 0;
+  /* fx-hlblack: SHOW presents the resident front, which holds only what was
+   * written to it. A back-buffered primary is RAM: its damage is uploaded
+   * (the WRITE gdi_compose uses for a window without resident storage)
+   * before gdi_submit shows the front. Trial upd13f (Half-Life launcher,
+   * 640x480x16; Quake III's 800x600 GDI phase): the id appeared after
+   * gdi-primary, this function returned without a copy, and every SHOW
+   * flipped to the cleared allocation: a black screen for the whole session. */
+  if (gdi.resident_id) {
+    RECT r = {area->left < 0 ? 0 : area->left, area->top < 0 ? 0 : area->top,
+              area->right > (LONG)gdi.width ? (LONG)gdi.width : area->right,
+              area->bottom > (LONG)gdi.height ? (LONG)gdi.height : area->bottom};
+    gdi.compose_primary = gdi.resident_id;
+    gdi.compose_error = 0;
+    if (r.left < r.right && r.top < r.bottom) {
+      struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_WRITE,.id=gdi.resident_id,
+          .primary=gdi.resident_id,.x=r.left,.y=r.top,.width=(DWORD)(r.right-r.left),.height=(DWORD)(r.bottom-r.top),
+          .address=U32_PTR(gdi.pixels+(DWORD)r.top*gdi.pitch+(DWORD)r.left*(gdi.bpp/8)),.pitch=gdi.pitch};
+      gdi.compose_error = resident_primary_submit(&q);
+    }
+  }
+  return 1;
+}
+/* fx-hlblack: the kernel forgot this lease's resident allocations
+ * (display_present.c resident_forget: composition by the desktop, a cache
+ * epoch change, a 3D takeover) and resident_begin received a new primary.
+ * Windows model: the display surface was lost, so every window repaints
+ * (Microsoft Learn, WM_DISPLAYCHANGE / IDirectDrawSurface7::Restore: a lost
+ * surface's memory is undefined after it is restored and the owner redraws
+ * it; Windows 98 sends WM_PAINT to every window when the screen returns).
+ * The RAM staging image of each resident window is the last picture USER
+ * still owns: it goes back to the window surface without a readback (the
+ * handle is dead; a READ would fail and poison the binding), the bindings
+ * are detached (clearing any latched fault), the windows are invalidated
+ * and the next composition is complete. The trial showed the alternative:
+ * a COPY from a dead window handle is EINVAL, eight of them stopped the
+ * presenter (gdi-halted error=22) and the screen stayed black. */
+static void resident_recover(void) {
+  gdi.resident_lost=0;
+  gdi.resident_recoveries++;
+  for (UINT i=0;i<31;i++) {
+    struct resident_window *s=&resident_windows[i];
+    if (!s->handle) continue;
+    struct u32_window *w=u32_window(s->handle);
+    resident_abandon(&s->native,w && !w->destroying && w->surface.pixels==s->shared ? w : 0);
+    u32_free(s->native.pixels);
+    *s=(struct resident_window){0};
+  }
+  if (primary_root && primary_resident) {
+    struct u32_window *w=u32_window(primary_root);
+    resident_abandon(&primary,w && !w->destroying && w->surface.pixels ? w : 0);
+    primary_root=0;primary_resident=0;
+  }
+  /* A back-buffered primary keeps its whole image in RAM: upload it all. */
+  gdi.full=1;gdi.damaged=1;gdi.n=0;
+  gdi.retry=0;
+  display_record("gdi-resident-lost",0,gdi.width,gdi.height,gdi.bpp,1,0);
 }
 static void back_free(void) {
   u32_free(gdi.back);
@@ -1132,7 +1254,19 @@ static void gdi_compose(RECT area, BOOL black) {
           .id=primary,.primary=primary,.source=resident_window->id,.x=cut.left,.y=cut.top,
           .source_x=cut.left-o.x,.source_y=cut.top-o.y,
           .width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top)};
-      if ((gdi.compose_error=resident_primary_submit(&q))) return;
+      if ((gdi.compose_error=resident_primary_submit(&q))) {
+        /* fx-hlblack: any refusal that is not a busy or stale front means
+         * the copy cannot work as asked; when the kernel no longer knows
+         * this window's allocation (EINVAL for the missing source) it is a
+         * lost surface, recovered before the retry instead of counting the
+         * presenter towards its halt. Three recoveries without a presented
+         * frame leave the refusal to gdi_refused's limit. */
+        if (gdi.compose_error!=11 && gdi.compose_error!=16 && gdi.resident_recoveries<3 &&
+            resident_handle_lost(resident_window->id)) {
+          gdi.resident_lost=1;gdi.compose_error=11;
+        }
+        return;
+      }
       continue;
     }
     LONG count = cut.right - cut.left;
@@ -1258,6 +1392,7 @@ static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
   gdi.retry_at = u32_ticks() + GDI_RETRY_MS;
 }
 static void gdi_presented(void) {
+  gdi.resident_recoveries = 0;
   gdi.failures = 0;
   gdi.retry = 0;
 }
@@ -1313,7 +1448,7 @@ void u32_display_gdi_present(void) {
         return;
     }
     gdi.token = l.token; gdi.generation = l.generation;
-    gdi.resident_id=0; gdi.resident_refused=0;
+    gdi.resident_id=0; gdi.resident_refused=0; gdi.resident_lost=0; gdi.resident_recoveries=0; gdi.resident_fresh=0;
     gdi.width = l.width; gdi.height = l.height; gdi.bpp = l.bpp; gdi.pitch = l.pitch;
     gdi.x555 = dd_lease_555(&l);
     gdi.granted = u32_ticks();
@@ -1336,6 +1471,12 @@ void u32_display_gdi_present(void) {
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
   if (gdi.full && !app && gdi_gl_front()) { primary_leave(); return; }
   if (!resident_begin() && gdi.resident_id) return;
+  if (gdi.resident_lost) resident_recover();
+  if (gdi.resident_fresh) {
+    gdi.resident_fresh=0;
+    /* With program frames the front is the program's: only new GDI paints. */
+    if (!app) { gdi.full=1;gdi.damaged=1;gdi.n=0; }
+  }
   if (!primary_root) resident_windows_update();
   primary_update();
   gdi.compose_error=0;gdi.compose_primary=0;

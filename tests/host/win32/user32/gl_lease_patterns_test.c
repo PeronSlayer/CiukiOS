@@ -73,6 +73,15 @@ BOOL W32API IsIconic(HWND h) { (void)h; return 0; }
  * fixture, so the screen-primary path never qualifies (u32_gdi NULL). */
 const struct u32_gdi *u32_gdi;
 void u32_dcs_retarget(struct u32_window *root) { (void)root; assert(!"no primary surface here"); }
+/* fx-hlaccel, fx-hlblack (display.c resident windows and their recovery):
+ * unreachable without a GDI engine; the link still needs the symbols. */
+BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call call, void *opaque) {
+    (void)s; (void)call; (void)opaque; assert(!"no resident surface here"); return 0;
+}
+void u32_free(void *p) { (void)p; assert(!"no resident surface here"); }
+BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
+    (void)h; (void)r; (void)region; (void)flags; assert(!"no resident surface here"); return 0;
+}
 POINT u32_surface_origin(struct u32_window *w) { (void)w; return (POINT){0}; }
 BOOL W32API GetWindowRect(HWND h, RECT *r) { (void)h; (void)r; return 0; }
 BOOL W32API IsRectEmpty(const RECT *r) { return r->right <= r->left || r->bottom <= r->top; }
