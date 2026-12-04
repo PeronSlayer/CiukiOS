@@ -1822,11 +1822,36 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
     /* Include the application's command, including SW_SHOWDEFAULT, so a
      * hidden CREATE followed by an explicit show cannot be misattributed
      * to the window manager. No per-frame or child-control traffic. */
-    extern int wsprintfA(char *,const char *,...);
-    char line[160];
-    wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u",
-              U32_PTR(h),requested_cmd,cmd,old);
-    u32_debug_line(line);
+    /* fx-hlblack3: one record per change, never one per call. The record
+     * (fx-fslife, 2026-12-03) was written for every ShowWindow of a
+     * top-level window; the Half-Life launcher's idle loop calls
+     * ShowWindow(main, SW_SHOWNORMAL) and ShowWindow(game, SW_HIDE) on
+     * every turn, about 4800 turns a second, both without effect. Trial
+     * upd13g: 7900-10360 CIUKI_SYS_DEBUG_WRITE calls a second costing
+     * 155-204 ms a second under the USER lock ("[3d] ops ...
+     * 65535.2:8427/198"), 36510 such records received and about 59500
+     * records of every kind lost by the network log in 15 s. A call that
+     * repeats the last recorded (window, command, visibility) of one of
+     * the last four windows says nothing new. */
+    static struct { HWND h; int requested, effective; BOOL old; } shown[4];
+    static UINT shown_next;
+    BOOL repeated=0;
+    for (UINT i=0;i<4;i++)
+      if (shown[i].h==h) {
+        repeated=shown[i].requested==requested_cmd && shown[i].effective==cmd && shown[i].old==old;
+        shown[i].requested=requested_cmd;shown[i].effective=cmd;shown[i].old=old;
+        break;
+      } else if (i==3) {
+        shown[shown_next%4].h=h;shown[shown_next%4].requested=requested_cmd;
+        shown[shown_next%4].effective=cmd;shown[shown_next%4].old=old;shown_next++;
+      }
+    if (!repeated) {
+      extern int wsprintfA(char *,const char *,...);
+      char line[160];
+      wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u",
+                U32_PTR(h),requested_cmd,cmd,old);
+      u32_debug_line(line);
+    }
   }
   DWORD style = w->style;
   if (cmd && w->hidden_since) { /* fx-wormsplay: dialog.c u32_dialog_hidden_check */

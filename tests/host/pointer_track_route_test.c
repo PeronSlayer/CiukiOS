@@ -22,16 +22,40 @@ static unsigned irq_depth;
 void klog(const char *fmt, ...) { (void)fmt; }
 static struct fb_device fb={.width=640,.height=480,.generation=91};
 const struct fb_device *fbdev_get(void) { return &fb; }
-int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y) { (void)generation; (void)x; (void)y; return 0; }
+static unsigned tracked; static int32_t tracked_x, tracked_y; static uint32_t tracked_generation;
+int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
+{ tracked++; tracked_generation=generation; tracked_x=x; tracked_y=y; return 0; }
 static unsigned wakes;
 void kwait_init(struct kwait *q) { (void)q; }
 void kwait_wake_irq(struct kwait *q, bool io) { (void)q; (void)io; wakes++; }
 void kwait_wake_all(struct kwait *q) { (void)q; wakes++; }
-bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
-{ (void)q; (void)cond; (void)arg; (void)deadline; return false; }
+/* fx-hlblack3: the scheduler's rule for a created kernel task (core/task.c
+ * task_alloc: state T_BLOCKED, not on the run queue; task_start queues it).
+ * A wake of a wait queue reaches only tasks that already wait on it, so a
+ * task that was never started never runs. The model runs the mover's body
+ * for one turn when the task was started: its wait returns when its
+ * predicate holds and leaves the endless loop at the next wait. */
+#include <setjmp.h>
 static struct task fake_task;
+static void (*mover_fn)(void *);
+static bool mover_started;
+static jmp_buf mover_out;
+static unsigned mover_waits;
+bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
+{
+    (void)q; (void)deadline;
+    if (mover_waits++ || !cond(arg)) longjmp(mover_out,1);
+    return true;
+}
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
-{ (void)name; (void)fn; (void)arg; (void)prio; return &fake_task; }
+{ (void)name; (void)arg; (void)prio; mover_fn=fn; return &fake_task; }
+void task_start(struct task *t) { assert(t==&fake_task); mover_started=true; }
+static void scheduler_turn(void)
+{
+    if (!mover_started || !mover_fn) return;
+    mover_waits=0;
+    if (!setjmp(mover_out)) mover_fn(0);
+}
 
 int main(void)
 {
@@ -54,6 +78,17 @@ int main(void)
     unsigned before=wakes;
     pointer_track_route(500, 400);
     assert(pointer_track_position(91, &x, &y) && x==496 && y==397 && wakes==before+1);
+    /* fx-hlblack3: the mover task runs (it was never started: trial records
+     * ptrack=P/M/0/0/D, moves 0 for thousands of motions) and gives the
+     * display driver the routed position, once per change. */
+    unsigned moved=tracked;
+    scheduler_turn();
+    assert(tracked==moved+1 && tracked_generation==91 && tracked_x==496 && tracked_y==397);
+    scheduler_turn();
+    assert(tracked==moved+1);
+    struct ciuki_pointer_track_stats st; pointer_track_snapshot(&st);
+    assert(st.moves>=1 && !st.refused);
+    puts("PASS fx-hlblack3 pointer mover: the created task is started and moves the hardware pointer to the routed position");
     /* the same position wakes nobody; outside the mode is clamped */
     pointer_track_route(500, 400); assert(wakes==before+1);
     pointer_track_route(900, -5);

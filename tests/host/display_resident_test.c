@@ -758,6 +758,67 @@ static void run_read_rows(void)
         for (unsigned i=8+to+n;i<sizeof(out);i++) assert(out[i]==0xa5);
     }
 }
+/* fx-hlblack3: a resident primary shown by a display-start flip lives in the
+ * offscreen rows (trial upd13g: "present2d method=flip ... row=480").
+ *  - The lease's software pointer is drawn on the page the screen shows, not
+ *    on row 0 (it was invisible for the whole lease), follows every later
+ *    SHOW and leaves the shown page when hidden.
+ *  - When the desktop takes the screen (W32_DISPLAY_COMPOSE) the scanout
+ *    goes back to row 0: row 0 first receives the primary's picture, so the
+ *    screen never shows the rows nobody wrote (black on the trial). */
+static uint16_t r_px(unsigned x,unsigned y) { uint16_t v; memcpy(&v,r_at(x,y),2); return v; }
+static void run_shown_page_pointer_and_compose(void)
+{
+    lease_extra=0;
+    lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
+    struct accel_ops engine={.sync=fake_sync,.cpu_ready=fake_ready,.capabilities=fake_caps,.stop=fake_stop,
+        .copy_rect=r_copy,.fill_rect=r_fill,.write_rect=r_write,.offscreen=r_offscreen,
+        .flip=r_flip,.panic_home=fake_panic_home};
+    acceleration=&engine;r_end=device.height*3;r_error=0;
+    flip_vram_bytes=(size_t)device.pitch*(r_end-device.height);flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
+    capture_window=0;reserve_hook=capture_reserve;cache_alias_hook=r_cache_alias;
+    uint32_t id=r_create(CIUKI_PRESENT2D_PRIMARY,640,480);
+    assert(resident[0].id==id && resident[0].row==device.height);
+    struct ciuki_present2d fill={.size=sizeof(fill),.operation=CIUKI_PRESENT2D_FILL,.id=id,.primary=id,
+        .width=640,.height=480,.colour=0x1234};
+    assert(!r_call(&fill));
+    struct ciuki_present2d show={.size=sizeof(show),.operation=CIUKI_PRESENT2D_SHOW,.id=id,.primary=id,.width=640,.height=480};
+    assert(!r_call(&show) && scanout_row==device.height && flip_row_shown==device.height);
+    assert(r_px(12,device.height+10)==0x1234 && r_px(12,10)==0xa5a5);   /* row 0: the stale picture under the lease */
+    /* An opaque white 2x2 pointer at 12,10. */
+    uint32_t cursor[4]={0xffffffff,0xffffffff,0xffffffff,0xffffffff};
+    uint16_t white=(uint16_t)swdib_pack(&device,0xffffffu);
+    assert(!fbdev_cursor_argb(device.generation,12,10,2,2,true,cursor));
+    assert(lsc.sw && lsc.visible && !lsc.stats.errors);
+    assert(r_px(12,device.height+10)==white && r_px(13,device.height+11)==white);   /* on the shown page */
+    assert(r_px(14,device.height+10)==0x1234);
+    assert(r_px(12,10)==0xa5a5 && r_px(13,11)==0xa5a5);                             /* never on the hidden row 0 */
+    /* A draw under the pointer and its SHOW: the new pixels, the pointer over them. */
+    fill.x=0;fill.y=0;fill.width=64;fill.height=64;fill.colour=0x4321;
+    assert(!r_call(&fill) && !r_call(&show));
+    assert(r_px(12,device.height+10)==white && r_px(14,device.height+10)==0x4321 && r_px(12,10)==0xa5a5);
+    /* Moved by the motion-time tracker: the old place shows the program's pixels again. */
+    assert(!fbdev_cursor_track(device.generation,100,90));
+    assert(r_px(12,device.height+10)==0x4321 && r_px(100,device.height+90)==white && r_px(100,90)==0xa5a5);
+    /* Hidden: the shown page holds the program's pixels only. */
+    struct ciuki_accel_request hide={.size=sizeof(hide),.operation=CIUKI_ACCEL_CURSOR_SHOW,.generation=device.generation};
+    assert(!fbdev_accel_request(&hide));
+    assert(r_px(100,device.height+90)==0x1234 && !lsc.stats.errors);
+    puts("PASS fx-hlblack3 software pointer on a flipped resident primary (audit, unchanged code): drawn on the shown page, over later draws, moved and hidden there; row 0 untouched");
+    /* The desktop composes (a system dialog above the drawable). */
+    struct ciuki_w32_display_args c={.action=W32_DISPLAY_COMPOSE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.first=1};
+    unsigned copies=r_copies;
+    assert(!w32_display_call(&desk_thread,&c) && !c.error);
+    assert(composing && !resident_ready && r_copies==copies+1);
+    assert(!scanout_row && !flip_row_shown);
+    assert(r_px(12,10)==0x4321 && r_px(300,200)==0x1234 && r_px(639,479)==0x1234);   /* row 0 shows the primary's picture */
+    c.first=0;
+    assert(!w32_display_call(&desk_thread,&c) && !c.error && !composing);
+    puts("PASS fx-hlblack3 composition handover: row 0 receives the flipped primary's picture before the scanout returns to it");
+    unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
+    reserve_hook=NULL;capture_window=NULL;cache_alias_hook=NULL;
+}
 #ifndef DISPLAY_RESIDENT_MAIN
 #define DISPLAY_RESIDENT_MAIN main
 #endif
@@ -770,6 +831,7 @@ int DISPLAY_RESIDENT_MAIN(void)
     for (unsigned depth=16;depth<=32;depth*=2) { run_gamma_frame(depth,true);run_gamma_frame(depth,false); }
     for (unsigned bpp=8;bpp<=32;bpp*=2) { run_resident(bpp,true); run_resident(bpp,false); }
     run_late_primary(true);run_late_primary(false);run_late_primary_after_flip();run_read_rows();
+    run_shown_page_pointer_and_compose();
     puts("PASS fx-hlblack2 late resident primary: a primary created after RAM frames starts as the screen's picture (flip and blit-only engines), a partial draw and SHOW keep the frame, a later partial RAM FRAME homes it, the first RAM FRAME after a stopped page flip is whole; READ rows in aligned words at every alignment");
     free(expected); free(aperture); free(window); free(firmware_window);
     puts("PASS fx-hlaccel resident primary: visible-only and offscreen 8/16/32-bpp engine fill/copy, hardware flips, blit-only engines, authenticated extended-VRAM readback with compatible WC/UC aliases, bounded native Lock read/write, three-buffer shared GDI/DD primary rotation, software gamma retains raw RAM-frame damage without double conversion, software pointer, RAM FRAME preserves all resident IDs and offscreen pixels, failed engine never replayed, bounds/epoch/revoke, GL query OPEN/CLOSE, zero CPU frame uploads");

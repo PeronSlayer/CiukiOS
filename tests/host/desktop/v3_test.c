@@ -1113,7 +1113,11 @@ static void production_lease_replay(void)
     /* fx-hlvideo: the launcher's own dialog keeps the lease (same
      * application); another program's window takes it. */
     int own=create(hl_root,22,3,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,own);
-    assert(d.v3_lease_state==1 && d.v3_lease_composed && !presenter_adapter_suspended());
+    /* fx-hlblack3: and stays direct: the holder's USER presents that dialog
+     * on the leased screen (16-bit, not a CDS mode); the desktop does not
+     * compose it (fx-u13glerror did, upd13c..upd13g: a black screen on the
+     * trial machine, "turn-cost ... frames=0"). */
+    assert(d.v3_lease_state==1 && !d.v3_lease_composed && presenter_adapter_suspended());
     int prompt=create(peer(11,84),21,2,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,prompt);
     assert(d.v3_lease_state==2 && presenter_adapter_suspended());
     unsigned calls=presenter_adapter_mode_calls();
@@ -4073,6 +4077,59 @@ static void glerror_independent_origin(void)
     }
     puts("PASS fx-u13glerror independent origin: CDS 800x600x16 -> 640x480x32, different-thread console composes and resumes same tuple; ordinary DirectDraw still revokes");
 }
+/* fx-hlblack3: trial upd13g, the Half-Life launcher (a DirectDraw mode set,
+ * 640x480x16, drawn with GDI) opens its quit confirmation: the desktop paused
+ * the lease ("present_lease=compose ... desktop=1") and composed nothing
+ * ("turn-cost ... frames=0"): a black screen. The holder's own windows over a
+ * 16/32-bit lease that is not a ChangeDisplaySettings mode are put on the
+ * leased screen by the holder's USER; the lease stays direct, the mouse route
+ * ends while the dialog is active (the desktop's own input serves it) and
+ * returns with the launcher. Another process's system dialog still composes,
+ * and so does a window of the holder over a CDS mode (fx-u13glerror) or an
+ * 8-bit lease (asserted by the tests above). */
+static void hlblack3_holder_dialog(void)
+{
+    for (unsigned bpp=16;bpp<=32;bpp+=16) {
+        setup(); int root=peer(10,42);
+        int launcher=create_at(root,20,1,DESK_V3_POPUP,0,0,640,480);
+        df_tid(root,launcher,101,101);
+        d.v3_lease=glerror_layout_lease; d.lease_route=fake_lease_route; route_count=0; route_error=0;
+        desk_focus(&d,launcher); flush();
+        glerror_layout_request(root,1,1u,640,480,bpp);
+        assert(d.v3_lease_state==1 && !d.v3_lease_cds && d.v3_lease_drawable==d.clients[launcher].window_id);
+        desk_v3_present_update(&d); desk_lease_route_tick(&d);
+        assert(!d.v3_lease_composed && !strcmp(desk_lease_route_state(&d),"armed-cover"));
+        uint32_t token=d.v3_lease_tuple.token; unsigned returned=revokes;
+        /* The quit confirmation: owned by the launcher, same thread, above it. */
+        int dialog=create_size(root,21,2,1,DESK_V3_POPUP,1,318,198);
+        df_tid(root,dialog,102,101); desk_focus(&d,dialog); flush();
+        desk_v3_present_update(&d); desk_lease_route_tick(&d);
+        assert(d.v3_lease_state==1 && d.focus==dialog && d.clients[dialog].order>d.clients[launcher].order);
+        assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==returned);
+        assert(strcmp(desk_lease_route_state(&d),"armed-cover") && strcmp(desk_lease_route_state(&d),"armed"));
+        assert(!d.clients[launcher].minimized);
+        /* A system-modal error of another process is the desktop's to show. */
+        int other=peer(11,84);
+        int error=create(other,70,2,1,DESK_V3_SYSTEM_MODAL|DESK_V3_TOPMOST,0); flush();
+        desk_v3_present_update(&d);
+        assert(d.v3_lease_state==1 && d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==returned);
+        desk_drop_client(&d,error); flush(); desk_v3_present_update(&d);
+        assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token);
+        /* Closed: USER activates the owner before it destroys the dialog
+         * (EndDialog); the launcher covers the leased screen again. */
+        desk_focus(&d,launcher); flush();
+        assert(d.v3_lease_state==1 && !d.v3_lease_composed && revokes==returned);
+        desk_drop_client(&d,dialog); flush();
+        desk_v3_present_update(&d); desk_lease_route_tick(&d);
+        if (d.v3_lease_state!=1 || d.v3_lease_composed || revokes!=returned || strcmp(desk_lease_route_state(&d),"armed-cover"))
+            fprintf(stderr,"hlblack3 close: state=%u composed=%u revokes=%u/%u route=%s focus=%d\n",d.v3_lease_state,
+                    d.v3_lease_composed,revokes,returned,desk_lease_route_state(&d),d.focus);
+        assert(d.v3_lease_state==1 && !d.v3_lease_composed && revokes==returned &&
+               !strcmp(desk_lease_route_state(&d),"armed-cover"));
+        d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    }
+    puts("PASS fx-hlblack3 holder dialog: a window of the lease holder above its 16/32-bit GDI drawable keeps the lease direct (USER presents it), another process's system dialog still composes and resumes the same tuple");
+}
 static void glerror_recovery(void)
 {
     /* A process remains alive after renderer shutdown. Its helper's release
@@ -6135,6 +6192,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_retained_renderer(); glerror_hidden_and_replaced(); glerror_independent_origin(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_retained_renderer(); glerror_hidden_and_replaced(); glerror_independent_origin(); hlblack3_holder_dialog(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }
