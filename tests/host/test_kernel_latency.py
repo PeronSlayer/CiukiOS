@@ -453,7 +453,11 @@ static void test_irq_restore(uint32_t f) {
             first=mesa_owner.index('struct savage_mesa_client {')
             last=mesa_owner.index('\n};',first)+4
             (temp/'kstall_client.inc').write_text(mesa_owner[first:last])
-            (temp/'kstall_close.inc').write_text(function(mesa_owner,'lost_idle') +
+            # upd13h integration (fx-q3submit): this model runs without the deferred
+            # command queue; mesa_close's queue release must find none.
+            (temp/'kstall_close.inc').write_text(
+                'static void mesa_defer_end(struct savage_mesa_client *m) { CHECK(!m->defer_storage); }\n' +
+                function(mesa_owner,'lost_idle') +
                 function(mesa_owner,'mesa_close') +
                 function(mesa_owner[mesa_owner.index('static int mesa_terminal_retire(struct savage2d *engine)\n{'):], 'mesa_terminal_retire'))
             (temp / 'kstall_waits.inc').write_text(
@@ -463,7 +467,15 @@ static void test_irq_restore(uint32_t f) {
                 function((ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c').read_text(), 'status_read') +
                 function(platform, 'platform_checkpoint') + function(platform, 'platform_delay') +
                 function(owner, 'wait_may_sleep') + function(owner, 'stream_yield_slice') +
-                function(owner, 'wait_sleep') + function(owner, 'savage2d_drm_wait') +
+                function(owner, 'wait_sleep') +
+                # upd13h integration (fx-q3submit): the production ticket wait is
+                # drm_wait_written; savage2d_drm_wait only adds the deferred queue,
+                # which this model never fills (defer_drain must not run).
+                'enum { DEFER_NOWAIT, DEFER_ALL, DEFER_TICKET, DEFER_ROOM };\n'
+                'static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room)\n'
+                '{ (void)s;(void)mode;(void)ticket;(void)room; CHECK(false); return -EIO; }\n' +
+                function(owner, 'drm_unwritten') + function(owner, 'drm_wait_written') +
+                function(owner, 'savage2d_drm_wait') +
                 function(mesa_owner, 'memory_read').replace('memory_read(', 'owner_memory_read(').replace('savage2d_wait_point();', 'if (fixed) savage2d_wait_point(); cpu(20);') +
                 function(savage3d, 'memory_read') + function(savage3d, 'memory_write') +
                 function(savage3d, 'mesa_guards') + function(savage3d, 'savage3d_mesa_retire'))
