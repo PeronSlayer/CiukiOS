@@ -81,6 +81,12 @@ const struct u32_gdi *u32_gdi;
 BOOL u32_gdi_resident_surface(const struct u32_surface *s,u32_resident_call call,void *opaque)
 { (void)s;(void)call;(void)opaque; return 0; }
 void u32_free(void *p) { free(p); }
+/* fx-q3scanout: fx-hlblack's resident recovery (display.c resident_abandon)
+ * added two more references, which left the owner test unlinked on
+ * wt/upd13g. Unreachable here for the same reason (u32_gdi NULL). */
+void u32_dcs_retarget(struct u32_window *root) { (void)root; assert(!"no primary surface here"); }
+BOOL W32API RedrawWindow(HWND h,const RECT *r,HRGN region,UINT flags)
+{ (void)h;(void)r;(void)region;(void)flags; assert(!"no resident surface here"); return 0; }
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)

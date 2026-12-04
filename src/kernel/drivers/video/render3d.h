@@ -350,6 +350,15 @@ struct render3d_service {
      * open may lay the client out for its module's page flip
      * (CIUKI_DRM_INFO_PAGE_FLIP). false otherwise. */
     bool flip_lease;
+    /* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen
+     * front buffer"): during a DRM OPEN only, true when it came through the
+     * present lease (drm_dispatch_lease), the client is the leased mode's
+     * size and pixel format on a linear scanout and its frames need no
+     * conversion (drm_frame_conversion): the client of an exclusive
+     * full-screen lease, whose front buffer may be the scanout itself.
+     * flip_lease is this plus a record that can carry the flip flag. false
+     * otherwise (a window drawable, the desktop's client, a smaller mode). */
+    bool screen_lease;
     /* fx-gpuhist round 19 (decision 1): during a DRM OPEN only, true when it
      * came through a window drawable (core/display_drawable.c: not the
      * present lease, not the desktop's own token). a->token is then the
@@ -495,6 +504,14 @@ CKM_EXPORT void fbdev_render3d_park(void);
  * queued writes the scanout, so the desktop's CPU presents may go through
  * the parked claim (fbdev.c present_begin_cpu). */
 CKM_EXPORT void fbdev_render3d_park_screen(bool);
+/* fx-q3scanout: inside a claim (enter/resume .. park/leave, presenter held):
+ * the client queued or made a write of the whole visible scanout outside the
+ * band writers (the swap of an exclusive full-screen client whose front
+ * buffer is the scanout, a CPU write of that front buffer). The lease's
+ * software pointer drops its saved pixels, which that write makes stale, and
+ * is owed to the shown page (drawn again at the next proven park or the
+ * claim's release). */
+CKM_EXPORT void fbdev_render3d_scanout_written(void);
 CKM_EXPORT int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 CKM_EXPORT void fbdev_render3d_yield(void);

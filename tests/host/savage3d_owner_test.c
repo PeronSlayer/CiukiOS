@@ -33,7 +33,7 @@ static struct pci_func pci3={.vendor=0x5333,.device=0x8c2e,.revision=1,.command=
 static struct fb_device fb3={.width=1024,.height=768,.pitch=4096,.size=3145728,
     .phys=0xe0000000,.bpp=32,.present=true,.generation=42};
 static struct savage2d engine3;
-static struct resource claims3[64];
+static struct resource claims3[128];   /* fx-q3scanout: variant 92 opens four clients a mode */
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static unsigned shadow_screens3; /* fx-q3cpu round 5 */
 /* fx-q3cpu round 6: the shadow page's durable attempt and fallback records
@@ -46,10 +46,11 @@ static char display3d_agp3[160],display3d_shadow3[160];   /* fx-q3cpu round 7 */
  * reap and the lease revoke's accelerator stop closing one client, in both
  * orders, and a quarantined service whose claims must not outlive the stop. */
 static bool q3exit3(void) { return variant3==85 || variant3==86 || variant3==87; }   /* fx-q3exit round 2: 86 is 85 with a 3D fault; fx-glqual: 87 */
-static bool mesa_variant3(void) { return (variant3>=73 && variant3<=84) || q3exit3(); }
+static bool mesa_variant3(void) { return (variant3>=73 && variant3<=84) || q3exit3() || variant3==92; }   /* fx-q3scanout: 92 */
 /* fx-q3cpu round 7: 82 is 80 (both attempts left by one freeze) with a
  * DISPLAY3D change made earlier in the boot (present_overlap=1, shadow=1). */
 static bool both3(void) { return variant3==80 || variant3==82; }
+static char scanout92_line[4][256];   /* fx-q3scanout (variant 92): the last open, enter, leave and totals records */
 static bool prepared3, return_busy3;
 /* fx-revokebusy (variant 85): fbdev.c's mode change in its close wait or
  * admission (fbdev_change_pending: the reap leaves its client to the stop)
@@ -314,7 +315,7 @@ static void marker_deadline3(void)
         /* fx-q3exit round 2 (lead decision 2): never under the presenter. */
         assert(!presenter85);
         assert(!locked3 && !worker_running3 && mesa_client3 && r->background &&
-            (shadow ? variant3==77 || variant3==78 || both3() || variant3==81 || q3exit3() || (variant3>=88 && variant3<=91) :
+            (shadow ? variant3==77 || variant3==78 || both3() || variant3==81 || q3exit3() || (variant3>=88 && variant3<=92) :
                       (variant3>=74 && variant3<=76) || both3()));
         uint32_t left=blk_request_remaining_ms();
         assert(left>0 && left<=2000 && !blk_request_interrupted());
@@ -350,6 +351,10 @@ void klog(const char *fmt,...)
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     if (strstr(line,"[3d] mesa close_quarantined ")) mesa_quarantine_closes3++;
+    if (variant3==92 && strstr(line,"[3d] mesa scanout-front state=")) {   /* fx-q3scanout */
+        unsigned k=strstr(line,"state=open") ? 0 : strstr(line,"state=enter") ? 1 : strstr(line,"state=leave") ? 2 : 3;
+        snprintf(scanout92_line[k],sizeof(scanout92_line[k]),"%s",line);
+    }
     if (strstr(line,"[3d] display3d rewrite ")) snprintf(rewrite83,sizeof(rewrite83),"%s",line);
     if (strstr(line,"[3d] diagnostic ")) marker_diagnostics3++;
     if (strstr(line,"[3d] quarantined reason=engine_timeout") && strstr(line,"recovery=driver_reset hardware=0")) fault_messages3++;
@@ -390,6 +395,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
+        strstr(line,"[3d] mesa scanout-front ") ||   /* fx-q3scanout */
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
         strstr(line,"[3d] mesa close_quarantined ") || strstr(line,"[3d] engine_hang_reset3d ") ||
         strstr(line,"[3d] mesa zero ") || strstr(line,"[3d] texture-wc ") || strstr(line,"[3d] mesa texture ") ||
@@ -810,6 +816,17 @@ static void plane_note76(const uint32_t *words,unsigned n,bool queued)
             if (queued) plane_queued76++; else plane_packets76++;
         }
 }
+/* fx-q3scanout (variant 92): every word the Mesa client's ring receives, and
+ * the pointer hook of a claim that queued a write of the scanout. */
+static uint32_t log92[16384];
+static unsigned logged92,written92;
+static void note92(const uint32_t *words,unsigned n)
+{
+    if (variant3!=92) return;
+    for (unsigned i=0;i<n;i++) { assert(logged92<sizeof(log92)/sizeof(log92[0])); log92[logged92++]=words[i]; }
+}
+void fbdev_render3d_scanout_written(void);
+void fbdev_render3d_scanout_written(void) { assert(mesa_client3 && locked3); written92++; }
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 {
     if(mesa_client3) { assert(s==&engine3 && words && n && locked3);plane_note76(words,n,false);return 0; }
@@ -844,7 +861,7 @@ int savage2d_drm_validate(const uint32_t *words,unsigned n)
 int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
 {
     (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
-    plane_note76(words,n,true);
+    plane_note76(words,n,true); note92(words,n);
     *done=n;s->drm_tail++;s->drm_count++;s->event_pending=true;s->cpu_safe=false;return 0;
 }
 /* fx-q3cpu round 4: a continued faked-DMA flush, without a fence or ring
@@ -852,7 +869,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsig
 int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
 {
     (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
-    plane_note76(words,n,true);
+    plane_note76(words,n,true); note92(words,n);
     *done=n;s->drm_unfenced+=n;s->cpu_safe=false;return 0;
 }
 int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
@@ -1068,7 +1085,7 @@ static unsigned char agp_heap74[16u<<20];
 static void agp_note74(const char *what) { strncat(agp_trace74,what,sizeof(agp_trace74)-strlen(agp_trace74)-1); }
 /* display3d.cfg switches: AGP on in 74 (bridge up) and 75 (no bridge). */
 bool system_agp_enabled(void) { return variant3==74 || variant3==75 || variant3==76 || both3(); }
-bool system_present_overlap_enabled(void) { return variant3==74; }
+bool system_present_overlap_enabled(void) { return variant3==74 || variant3==92; }
 /* fx-q3cpu round 6: shadow=0 in 79, auto (the default) otherwise; round 8:
  * shadow=1 in 83 (the area's fallback runs only under shadow=1). */
 unsigned system_shadow_setting(void)
@@ -1891,9 +1908,283 @@ static void glqual87(struct render3d_service *client)
     assert(!savage3d_owner_attach(client,&host,fb3.generation) && !savage3d_owner_admission_pending(fb3.generation));
     finished85=true;
 }
+/* fx-q3scanout (variant 92; owner decision 2026-12-04): the client of an
+ * exclusive full-screen lease at the display mode through drm_dispatch_lease,
+ * the production savage_mesa_drm_driver, the pinned verifier and upstream's
+ * savage_dispatch_swap/clear/draw, present_overlap=1 (the trial machine's
+ * setting). Old code: every frame was two full-screen engine copies, Mesa's
+ * SAVAGE_CMD_SWAP into the private front plane and the kernel's copy of that
+ * plane to the scanout. Now the swap's destination is the scanout and the
+ * presentation copies nothing; a window drawable's client, a client whose 3D
+ * engine draws into its front buffer and a scanout that changed under the
+ * client keep the private plane and both copies. */
+struct copies92 { unsigned scanout,front,captures; uint32_t source,dest_bd,source_bd; };
+static struct copies92 count92(unsigned from,const struct ciuki_drm_info *info)
+{
+    struct copies92 c={0};
+    for (unsigned i=from;i+8<logged92;i++) {
+        if (log92[i]!=0x960400e2u || log92[i+5]!=0x4bcc0900u) continue;
+        if (!log92[i+1]) { c.scanout++; c.source=log92[i+3]; c.dest_bd=log92[i+2]; c.source_bd=log92[i+4]; }
+        else if (log92[i+1]==info->front && !log92[i+3]) { c.captures++; c.dest_bd=log92[i+2]; c.source_bd=log92[i+4]; }
+        else { assert(log92[i+1]==info->front && log92[i+3]==info->back); c.front++; }
+    }
+    return c;
+}
+static int control92(struct render3d_service *client,const struct ciuki_w32_render3d_args *open,const struct fb_device *fb,
+    const void *commands,unsigned command_bytes,const void *vertices,unsigned vertex_bytes,unsigned stride)
+{
+    static unsigned char buffer[1024];
+    struct ciuki_drm_cmdbuf h={.command_bytes=command_bytes,.vertex_bytes=vertex_bytes,.vertex_stride=stride,.box_count=1};
+    const uint16_t box[4]={0,0,(uint16_t)open->width,(uint16_t)open->height};
+    unsigned total=sizeof(h)+command_bytes+vertex_bytes+sizeof(box);
+    assert(total<=sizeof(buffer));
+    memcpy(buffer,&h,sizeof(h)); memcpy(buffer+sizeof(h),commands,command_bytes);
+    if (vertex_bytes) memcpy(buffer+sizeof(h)+command_bytes,vertices,vertex_bytes);
+    memcpy(buffer+sizeof(h)+command_bytes+vertex_bytes,box,sizeof(box));
+    struct ciuki_w32_render3d_args ctl=*open; ctl.kind=CIUKI_DRM_CONTROL; ctl.resource=1 /* DRM_SAVAGE_BCI_CMDBUF */;
+    ctl.format=0; ctl.bytes=total;
+    return drm_dispatch(client,7,&ctl,buffer,total,fb,true);
+}
+/* One frame as Mesa 7.11.2 savageSwapBuffers and the WGL front end send it:
+ * SAVAGE_CMD_SWAP with the drawable's clip rectangle, then PRESENT. */
+static int frame92(struct render3d_service *client,const struct ciuki_w32_render3d_args *open,const struct fb_device *fb)
+{
+    static const unsigned char swap[8]={6 /* SAVAGE_CMD_SWAP */};
+    int e=control92(client,open,fb,swap,sizeof(swap),0,0,0);
+    if (e) return e;
+    struct ciuki_w32_render3d_args p=*open; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0; p.resource=0;
+    return drm_dispatch(client,7,&p,0,0,fb,true);
+}
+static void open92(struct render3d_service *client,struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *info,
+                   const struct fb_device *fb,bool lease)
+{
+    const unsigned zbits=fb->bpp==16 ? 16 : 24;
+    *a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
+        .generation=fb->generation,.width=fb->width,.height=fb->height,.format=fb->bpp,.levels=zbits,.bytes=sizeof(*info)};
+    mesa_client3=true; scanout92_line[0][0]=0;
+    int e=lease ? drm_dispatch_lease(client,7,a,info,sizeof(*info),fb) : drm_dispatch(client,7,a,info,sizeof(*info),fb,true);
+    if (e) fprintf(stderr,"variant 92 %ux%ux%u: Mesa open=%d\n",fb->width,fb->height,fb->bpp,e);
+    assert(!e && client->drm);
+    char want[64]; snprintf(want,sizeof(want),"state=open admitted=%u route=%u ",lease ? 1u : 0u,lease ? 1u : 0u);
+    assert(strstr(scanout92_line[0],want));
+    struct ciuki_w32_render3d_args init=*a; init.kind=CIUKI_DRM_CONTROL; init.resource=0 /* DRM_SAVAGE_BCI_INIT */;
+    init.format=1 /* SAVAGE_INIT_BCI */; init.bytes=0;
+    assert(!drm_dispatch(client,7,&init,0,0,fb,true));
+}
+static void close92(struct render3d_service *client)
+{
+    mesa_teardown3=true; assert(!drm_close_service(client) && !client->drm); mesa_teardown3=false;
+}
+static void scanout92(struct render3d_service *client)
+{
+    const unsigned cpp=fb3.bpp/8;
+    struct fb_device shown=fb3;
+    shown.red_size=cpp==2 ? 5 : 8; shown.green_size=cpp==2 ? 6 : 8; shown.blue_size=cpp==2 ? 5 : 8;
+    shown.red_pos=cpp==2 ? 11 : 16; shown.green_pos=cpp==2 ? 5 : 8; shown.blue_pos=0;
+    shown.mapped=malloc(shown.size); assert(shown.mapped);
+    for (uint32_t i=0;i<shown.size;i++) shown.mapped[i]=(uint8_t)(i*131u+(i>>9)+7u);
+    const struct fb_device *engine_fb=engine3.fb; engine3.fb=&shown;
+    struct ciuki_drm_info info; struct ciuki_w32_render3d_args a;
+    const uint32_t tiled=0x11000000u|((uint32_t)shown.bpp<<16)|(((shown.width*cpp+127u)&~127u)/cpp);
+    const uint32_t linear=0x10000000u|((uint32_t)shown.bpp<<16)|(shown.pitch/cpp);
+    struct copies92 c;
+    unsigned mark;
+
+    /* A window drawable's client (not the present lease's OPEN): the two
+     * copies of before, swap into the private front and its presentation. */
+    const unsigned told_before=written92;
+    open92(client,&a,&info,&shown,false);
+    for (unsigned f=0;f<3;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info);
+        assert(c.front==1 && c.scanout==1 && !c.captures && c.source==info.front && c.dest_bd==linear && c.source_bd==tiled);
+    }
+    assert(written92==told_before);
+    close92(client);
+    assert(strstr(scanout92_line[3],"state=close admitted=0 active=0 enters=0 frames=0 swaps=0 ") && strstr(scanout92_line[3]," left=none"));
+
+    /* The lease's client: from its first swap of the whole drawable the
+     * swap's destination is the scanout (upstream's EXA copy words with the
+     * presentation copy's destination: offset 0, the linear descriptor; the
+     * back plane as source) and the presentation copies nothing. One
+     * full-screen engine copy a frame. */
+    open92(client,&a,&info,&shown,true);
+    const uint64_t scanouts=observed3->scanouts;
+    for (unsigned f=0;f<4;f++) {
+        mark=logged92=0;
+        unsigned told=written92;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info);
+        if (c.front || c.scanout!=1)
+            fprintf(stderr,"variant 92 %ux%ux%u frame %u: %u swap(s) into the private front, %u copies to the scanout (want 0 and 1)\n",
+                shown.width,shown.height,shown.bpp,f,c.front,c.scanout);
+        assert(!c.front && c.scanout==1 && !c.captures && c.source==info.back && c.dest_bd==linear && c.source_bd==tiled);
+        /* The batch is the engine's visible one and the presentation ticket;
+         * the lease's pointer was told inside the claim that queued it. */
+        assert(engine3.drm_visible==observed3->present_ticket && observed3->present_ticket && written92==told+1);
+    }
+    assert(observed3->scanouts==scanouts+4 && observed3->publishes>=4 && observed3->scanout_swaps>=4);
+    assert(strstr(scanout92_line[1],"state=enter ") && strstr(scanout92_line[1]," frame=1"));
+    printf("COPIES fx-q3scanout %ux%ux%u: lease client 1 full-screen engine copy a frame (before: 2); window client 2\n",
+        shown.width,shown.height,shown.bpp);
+
+    /* The front buffer is the scanout for the CPU too: READ returns the
+     * screen's linear rows, UPLOAD writes them (the engine drained first). */
+    {
+        const uint32_t row=info.width*cpp, at=row*3u+8u*cpp, n=row+16u*cpp;   /* across a row boundary */
+        uint8_t *got=malloc(n),*put=malloc(n); assert(got && put);
+        struct ciuki_w32_render3d_args io=a; io.kind=CIUKI_DRM_READ; io.format=CIUKI_DRM_FRONT; io.resource=at; io.bytes=n;
+        assert(!drm_dispatch(client,7,&io,got,n,&shown,true));
+        for (uint32_t i=0;i<n;i++) {
+            uint32_t pos=at+i;
+            assert(got[i]==shown.mapped[(size_t)(pos/row)*shown.pitch+pos%row]);
+        }
+        for (uint32_t i=0;i<n;i++) put[i]=(uint8_t)(0xc0u+i);
+        unsigned told=written92;
+        io.kind=CIUKI_DRM_UPLOAD;
+        assert(!drm_dispatch(client,7,&io,put,n,&shown,true) && written92==told+1);
+        for (uint32_t i=0;i<n;i++) {
+            uint32_t pos=at+i;
+            assert(shown.mapped[(size_t)(pos/row)*shown.pitch+pos%row]==put[i]);
+        }
+        io.resource=row*info.height-4u*cpp; io.bytes=8u*cpp;   /* past the plane: refused, nothing written */
+        assert(drm_dispatch(client,7,&io,put,io.bytes,&shown,true)==-EINVAL);
+        free(got); free(put);
+    }
+    /* A front clear is upstream's fill of front_offset/front_bd: the scanout. */
+    {
+        unsigned char clear[16]={5 /* SAVAGE_CMD_CLEAR */};
+        const uint32_t words[3]={1 /* SAVAGE_FRONT */,UINT32_MAX,0x00001234u};
+        memcpy(clear+4,words,sizeof(words));
+        mark=logged92=0;
+        assert(!control92(client,&a,&shown,clear,sizeof(clear),0,0,0));
+        bool found=false;
+        for (unsigned i=mark;i+5<logged92;i++)
+            if (!log92[i+1] && log92[i+2]==linear && log92[i+3]==0x1234u &&
+                log92[i+5]==((info.height<<16)|info.width)) found=true;
+        assert(found);
+        for (unsigned i=mark;i+2<logged92;i++) assert(!(log92[i+1]==info.front && log92[i+2]==tiled && log92[i+3]==0x1234u));
+    }
+    /* PRESENT_PLANE: the front plane is on the screen already (no copy);
+     * the back plane is copied as before. */
+    {
+        struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT_PLANE; p.bytes=0; p.format=0; p.resource=CIUKI_DRM_FRONT;
+        mark=logged92=0;
+        assert(!drm_dispatch(client,7,&p,0,0,&shown,true));
+        c=count92(mark,&info); assert(!c.scanout && !c.front && !c.captures);
+        p.resource=CIUKI_DRM_BACK; mark=logged92=0;
+        assert(!drm_dispatch(client,7,&p,0,0,&shown,true));
+        c=count92(mark,&info); assert(c.scanout==1 && c.source==info.back && !c.front);
+    }
+    /* The scanout changes under the client (a mode set: another display
+     * generation): no word reaches it any more. The swap goes to the private
+     * plane, the presentation is refused as before, and the client keeps the
+     * private plane when the display is its own again. */
+    {
+        struct fb_device moved=shown; moved.generation++;
+        engine3.fb=&moved;
+        mark=logged92=0; scanout92_line[2][0]=0;
+        static const unsigned char swap[8]={6};
+        assert(!control92(client,&a,&moved,swap,sizeof(swap),0,0,0));
+        c=count92(mark,&info); assert(c.front==1 && !c.scanout && !c.captures);
+        assert(strstr(scanout92_line[2],"state=leave reason=scanout_changed "));
+        struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0; p.resource=0;
+        mark=logged92=0;
+        assert(drm_dispatch(client,7,&p,0,0,&moved,true)==-EOPNOTSUPP && !logged92);
+        engine3.fb=&shown;
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front);
+    }
+    close92(client);
+    assert(strstr(scanout92_line[3],"state=close admitted=1 active=0 enters=1 frames=5 ") && strstr(scanout92_line[3]," left=scanout_changed"));
+
+    /* The lease lost and taken again (Alt-Tab: the client closed, a new one
+     * opened): the new client's first whole swap enters again. Then its 3D
+     * engine draws into the front buffer: the scanout's pixels are copied
+     * into the private front plane (destination the tiled plane, source the
+     * linear scanout) behind the swap already emitted and before the draw,
+     * and the client keeps the private plane and both copies. */
+    open92(client,&a,&info,&shown,true);
+    mark=logged92=0;
+    assert(!frame92(client,&a,&shown));
+    c=count92(mark,&info); assert(!c.front && c.scanout==1 && c.source==info.back);
+    {
+        const unsigned ctiles=(info.width+(cpp==2 ? 63u : 31u))/(cpp==2 ? 64u : 32u);
+        const unsigned ztiles=(info.width+(info.depth_bits==16 ? 63u : 31u))/(info.depth_bits==16 ? 64u : 32u);
+        const uint32_t dest=((info.front>>11)<<8)|ctiles|(cpp==4 ? 0x80000000u : 0)|0x80u;
+        const uint32_t zoff=(info.depth>>11)|(ztiles<<25)|(info.depth_bits==24 ? 0x80000000u : 0);
+        /* SWAP (to the scanout, still in the faked DMA when the draw is
+         * verified), STATE ZBUFOFF/DESTCTRL (0x33, 0x34), VB_PRIM of one
+         * triangle: 10-dword vertices, no skip. */
+        unsigned char cmd[32]={0};
+        cmd[0]=6;
+        cmd[8]=0 /* SAVAGE_CMD_STATE */; cmd[10]=2; cmd[12]=0x33;
+        const uint32_t regs[2]={zoff,dest}; memcpy(cmd+16,regs,sizeof(regs));
+        cmd[24]=2 /* SAVAGE_CMD_VB_PRIM */; cmd[25]=0 /* TRILIST */; cmd[28]=3;
+        float v[30]={0}; v[0]=10; v[1]=10; v[10]=100; v[11]=10; v[20]=10; v[21]=100;
+        mark=logged92=0; scanout92_line[2][0]=0;
+        const uint64_t captures=observed3->front_captures;
+        int e=control92(client,&a,&shown,cmd,sizeof(cmd),v,sizeof(v),10);
+        if (e) fprintf(stderr,"variant 92 front draw control=%d\n",e);
+        assert(!e);
+        c=count92(mark,&info);
+        assert(c.scanout==1 && c.captures==1 && !c.front && c.dest_bd==tiled && c.source_bd==linear);
+        assert(observed3->front_captures==captures+1 && strstr(scanout92_line[2],"state=leave reason=front_draw "));
+        /* The order in the ring: the swap, the capture, then the draw. */
+        unsigned swap_at=UINT32_MAX,capture_at=UINT32_MAX;
+        for (unsigned i=mark;i+8<logged92;i++) if (log92[i]==0x960400e2u && log92[i+5]==0x4bcc0900u) {
+            if (!log92[i+1]) swap_at=i; else capture_at=i;
+        }
+        assert(swap_at!=UINT32_MAX && capture_at!=UINT32_MAX && capture_at>swap_at && logged92>capture_at+9);
+    }
+    /* One front draw (a loading icon) does not cost the second copy for the
+     * rest of the session: after 120 whole swaps without a 3D draw into the
+     * front buffer the client enters again. A front draw meanwhile (into the
+     * private plane: no capture) starts the count again. */
+    for (unsigned f=0;f<60;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front && !c.captures);
+    }
+    {
+        const unsigned ctiles=(info.width+(cpp==2 ? 63u : 31u))/(cpp==2 ? 64u : 32u);
+        const unsigned ztiles=(info.width+(info.depth_bits==16 ? 63u : 31u))/(info.depth_bits==16 ? 64u : 32u);
+        const uint32_t regs[2]={(info.depth>>11)|(ztiles<<25)|(info.depth_bits==24 ? 0x80000000u : 0),
+            ((info.front>>11)<<8)|ctiles|(cpp==4 ? 0x80000000u : 0)|0x80u};
+        unsigned char cmd[24]={0};
+        cmd[2]=2; cmd[4]=0x33; memcpy(cmd+8,regs,sizeof(regs));
+        cmd[16]=2; cmd[20]=3;
+        float v[30]={0}; v[0]=10; v[1]=10; v[10]=100; v[11]=10; v[20]=10; v[21]=100;
+        mark=logged92=0;
+        const uint64_t captures=observed3->front_captures;
+        assert(!control92(client,&a,&shown,cmd,sizeof(cmd),v,sizeof(v),10));
+        c=count92(mark,&info); assert(!c.captures && !c.scanout && !c.front && observed3->front_captures==captures);
+    }
+    for (unsigned f=0;f<119;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front && !c.captures);
+    }
+    scanout92_line[1][0]=0;
+    for (unsigned f=0;f<3;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(!c.front && c.scanout==1 && c.source==info.back && !c.captures);
+    }
+    assert(strstr(scanout92_line[1],"state=enter enters=2 "));
+    close92(client);
+    assert(strstr(scanout92_line[3],"state=close admitted=1 active=1 enters=2 frames=4 ") && strstr(scanout92_line[3]," left=front_draw"));
+    assert(!observed3->lost && !engine3.quarantined);
+    engine3.fb=engine_fb; free(shown.mapped); mesa_client3=false;
+    printf("fx-q3scanout mode %ux%ux%u: front buffer = scanout for the lease client (swap -> screen, PRESENT without a copy), CPU front access, front clear, PRESENT_PLANE, scanout change, lease regain, 3D front draw capture, re-entry after 120 clean swaps PASS\n",
+        fb3.width,fb3.height,fb3.bpp);
+}
 static void mesa_mode73(struct render3d_service *client)
 {
     if (variant3==83) { anim3d83(client); return; }
+    if (variant3==92) { scanout92(client); return; }
     const unsigned cpp=fb3.bpp/8,zbits=fb3.bpp==16 ? 16 : 24,zpp=zbits==16 ? 2 : 4;
     const uint32_t rows=(fb3.height+15)&~15u;
     const uint32_t cp=(fb3.width*cpp+127)&~127u,dp=(fb3.width*zpp+127)&~127u;
@@ -2459,7 +2750,7 @@ int main(int argc,char **argv)
              * fx-savageagp: an agp=1 client writes its durable attempt
              * marker at open (74-76 keep the volume writable; a read-only
              * volume keeps AGP off, checked in 75's last cycle). */
-            volume.readonly=!((variant3>=74 && variant3<=78) || both3() || variant3==81 || q3exit3()) || (variant3==75 && cycle==7);
+            volume.readonly=!((variant3>=74 && variant3<=78) || both3() || variant3==81 || q3exit3() || variant3==92) || (variant3==75 && cycle==7);
             uint64_t started=now3;
             savage3d_boot_diagnostic(&engine3,&fb3);
             if (variant3==72 && cycle%2==0) {

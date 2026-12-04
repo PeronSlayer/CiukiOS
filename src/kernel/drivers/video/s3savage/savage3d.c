@@ -3456,6 +3456,137 @@ int savage3d_mesa_present_plane(struct savage3d_device *d,const struct mesa_drm_
     return c ? mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front,0) : -EOPNOTSUPP;
 }
 
+/* fx-q3scanout (savage3d.h; owner decision 2026-12-04). CiukiOS kept
+ * upstream's swap away from the screen (third_party/linux-savage-drm
+ * PATCHES.md item 5: a private front plane) and then copied that plane to
+ * the scanout: two full-screen engine copies a frame where Linux makes one
+ * (savage_state.c savage_dispatch_swap: back plane -> BCI_CMD_DEST_GBD, the
+ * screen; the DDX's front buffer is the screen, savage_accel.c 1322). For
+ * the client of an exclusive full-screen lease at the display mode the
+ * swap's destination is the scanout again: the words are upstream's EXA
+ * copy with the presentation copy's destination PBD (offset 0, the linear
+ * descriptor of mesa_present_from), and the source SBD the back plane, the
+ * very words CIUKI_DRM_PRESENT_PLANE of the back plane sends. */
+static struct render3d_resource mesa_plane_resource(const struct mesa_drm_config *c,uint32_t source)
+{
+    return (struct render3d_resource){.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
+        .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
+        .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
+        .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
+}
+int savage3d_mesa_scanout_front(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                                uint32_t *offset,uint32_t *bd)
+{
+    if(!d || !c || !fb || !mesa_qualified(d,d->generation) || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    struct render3d_resource r=mesa_plane_resource(c,c->back);
+    if(scanout_valid(d,&r,fb) || fb->width!=c->width || fb->height!=c->height || !fb->mapped || fb->windowed)
+        return -EOPNOTSUPP;
+    /* Mesa's stream reaches the engine through the retained ring only
+     * (mesa_queue); without its park/resume hooks no swap is ever queued. */
+    if(!d->mesa_park || !d->mesa_resume) return -EOPNOTSUPP;
+    if(offset) *offset=0;
+    if(bd) *bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/pixel_bytes(&r));
+    return 0;
+}
+int savage3d_mesa_queue_scanout(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
+{
+    if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    struct savage2d *s=d->engine;
+    /* The batch about to be written targets the scanout (savage2d.h), as
+     * the presentation copy's (mesa_present_from). */
+    uint64_t visible=s->drm_visible;
+    s->drm_visible=s->drm_tail+1;
+    /* After drm_visible: from here no park carries the proof that lets the
+     * lease's pointer be drawn, until this batch is proven complete; the
+     * owner's park (inside the claim mesa_queue takes) tells the pointer. */
+    d->scanout_written=true;
+    int e=mesa_queue(d,c,p,n,fence);
+    if(e) {
+        if(!s->quarantined) s->drm_visible=visible;
+        return e;
+    }
+    /* Words continued without a fence are covered by the control's later
+     * fence, ticket drm_tail+1: drm_visible already names it. */
+    if(fence) {
+        d->present_previous=d->present_ticket;
+        s->drm_visible=d->present_ticket=s->drm_tail;
+    }
+    return 0;
+}
+int savage3d_mesa_publish(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+{
+    int e=savage3d_mesa_scanout_front(d,c,fb,0,0); if(e) return e;
+    struct savage2d *s=d->engine;
+    /* The SuperSavage with present_overlap off keeps its synchronous
+     * presentation (mesa_present_from: one barrier and one claim a frame,
+     * the plane guards sampled on the drained engine): the frame, its swap
+     * included, is complete when this returns. */
+    const bool synchronous=!d->present_overlap && s->chip==SAVAGE_SUPER;
+    if(d->mesa_active && !synchronous) {
+        e=mesa_resume(d); if(e) return e;
+        /* The swap of the frame before (Mesa 7.11.2 savageSwapBuffers waited
+         * for it already, savageioctl.c 460-461): the moment the guard
+         * samples are proven for, one frame in flight. */
+        uint64_t previous=d->present_previous<=s->drm_tail ? d->present_previous : 0;
+        if(previous>s->drm_done) {
+            e=savage2d_drm_wait(s,previous);
+            if(e) return mesa_release(d,e);
+        }
+        e=present_guards(d,c);
+        if(e) {
+            int drained=savage2d_drm_finish(s);
+            return mesa_release(d,drained ? drained : e);
+        }
+        mesa_park(d);
+    } else {
+        /* Nothing retained, or the synchronous sequence: the engine is
+         * drained and its state given back. */
+        e=savage3d_mesa_sync(d); if(e) return e;
+        e=enter(d); if(e) return e;
+        e=mesa_guards(d,c,false,false,256);
+        leave(d); if(e) return e;
+    }
+    d->publishes++;
+    return 0;
+}
+int savage3d_mesa_capture(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+{
+    uint32_t bd=0;
+    int e=savage3d_mesa_scanout_front(d,c,fb,0,&bd); if(e) return e;
+    struct render3d_resource r=mesa_plane_resource(c,c->front);
+    /* capture()'s words (destination PBD the tiled front plane, source SBD
+     * the linear scanout, X.Org savage_exa.c SavagePrepareCopy/SavageCopy)
+     * behind the full write mask the presentation copy sets. */
+    const uint32_t words[]={0x960100d7u,UINT32_MAX,
+        0x960400e2u,base(&r),mesa_descriptor(d,&r),0,bd,0x4bcc0900u,0,0,(r.height<<16)|r.width};
+    e=savage3d_mesa_queue(d,c,words,sizeof(words)/sizeof(words[0]));
+    if(!e) { d->copies++; d->front_captures++; }
+    return e;
+}
+int savage3d_mesa_transfer_scanout(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                                   uint32_t first,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !c || !data || !bytes || bytes>262144u) return -EINVAL;
+    unsigned bpp=c->color_bits/8;
+    uint32_t row_bytes=c->width*bpp, count=row_bytes*c->height;
+    if(((first|bytes)&(bpp-1u)) || first>count || bytes>count-first) return -EINVAL;
+    int e=savage3d_mesa_scanout_front(d,c,fb,0,0); if(e) return e;
+    /* The engine's barrier before CPU access, as savage3d_mesa_transfer. */
+    e=savage3d_mesa_sync(d); if(e) return e;
+    e=enter(d); if(e) return e;
+    if(write) d->scanout_written=true;   /* the owner's leave tells the lease's pointer */
+    unsigned char *ram=data;
+    for(uint32_t done=0;done<bytes;) {
+        uint32_t pos=first+done, in_row=pos%row_bytes, n=row_bytes-in_row;
+        if(n>bytes-done) n=bytes-done;
+        uint8_t *line=fb->mapped+(size_t)(pos/row_bytes)*fb->pitch+in_row;
+        if(write) memcpy(line,ram+done,n); else memcpy(ram+done,line,n);
+        done+=n;
+    }
+    leave(d);
+    return 0;
+}
+
 /* fx-gpuhist round 26 (lead decision 2): the CPU copy of mesa_present_cpu for PRESENT (plane FRONT, no window),
  * PRESENT_PLANE (either plane) and PRESENT_WINDOW (w, its boxes). A window with no box is the desktop's finish and
  * is not a copy: it stays with savage3d_mesa_present_window. */

@@ -351,6 +351,8 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        # fx-q3scanout: a GL swap to the scanout queued inside the 3D claim.
+        self.assertIn('PASS fx-q3scanout lease pointer: a swap to the scanout queued inside the claim',result.stdout)
         self.assertIn('PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed',result.stdout)
         # fx-scperf: the 8-bpp INDEX8 lease goes direct (no conversion).
         self.assertIn('PASS fx-scperf 640x480x8 INDEX8 lease',result.stdout)

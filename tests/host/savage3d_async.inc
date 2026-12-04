@@ -478,6 +478,222 @@ static void present_overlap3d(void)
     }
     puts("fx-agpport presentation overlap: a hung ring with an unproven scanout copy is never classified offscreen-only PASS");
 }
+/* fx-q3scanout (owner decision 2026-12-04): the front buffer of an exclusive
+ * full-screen client is the scanout, on the timed serial GPU whose BCI model
+ * executes the copies. A frame is a clear of the back plane and Mesa's
+ * SAVAGE_CMD_SWAP. Before: the swap wrote the private front plane and the
+ * presentation copied that plane to the scanout (two full-screen engine
+ * copies a frame). Now the swap's destination words are the presentation
+ * copy's (offset 0, the linear descriptor) and the presentation copies
+ * nothing (one). */
+static struct mesa_drm_config scanout_config3d(void)
+{
+    /* The model's 96x64 mode exactly (device, savage2d_test.c prepare). */
+    return (struct mesa_drm_config){.width=96,.height=64,.color_bits=32,.depth_bits=16,
+        .heap_first=0x800000,.heap_bytes=sizeof(ram3d),.front=0x801000,.back=0x809000,
+        .depth=0x811000,.texture=0x817000,.texture_bytes=4096,.color_pitch=384,.depth_pitch=256};
+}
+static void scanout_frame3d(const struct mesa_drm_config *c,uint32_t colour,uint32_t to,uint32_t to_bd)
+{
+    const uint32_t tiled=0x11200060u;
+    const uint32_t frame[]={0x4bcc8c00u,c->back,tiled,colour,0,(c->height<<16)|c->width,
+        0x960400e2u,to,to_bd,c->back,tiled,0x4bcc0900u,0,0,(c->height<<16)|c->width};
+    if (to) CHECK(!savage3d_mesa_queue(&gpu3d,c,frame,ARRAY_SIZE(frame)));
+    else CHECK(!savage3d_mesa_queue_scanout(&gpu3d,c,frame,ARRAY_SIZE(frame),true));
+}
+/* The mode-sized client needs the owner's full-size admission (dimensions). */
+static void scanout_prepare3d(uint64_t gpu)
+{
+    async_prepare3d();async_hold3d=false;async_gpu_us3d=gpu;
+    gpu3d.fullsize_qualified=true;gpu3d.mode_width=device.width;gpu3d.mode_height=device.height;
+}
+static uint32_t scanout_pixel3d(unsigned x,unsigned y)
+{ uint32_t pixel;memcpy(&pixel,device.mapped+y*device.pitch+x*4,4);return pixel; }
+static void scanout_front3d(void)
+{
+    struct mesa_drm_config c=scanout_config3d();
+    const uint64_t gpu=5000;
+    const uint32_t tiled=0x11200060u;
+    uint32_t offset=7,bd=0;
+    unsigned at[8];
+    /* 1. The proof and its refusals (nothing touched by any of them). */
+    scanout_prepare3d(gpu);
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    unsigned emitted=writes3d;
+    CHECK(!savage3d_mesa_scanout_front(&gpu3d,&c,&device,&offset,&bd) && !offset && bd==(0x10200000u|(device.pitch/4)));
+    struct mesa_drm_config small=async_config3d();              /* 64x32 centred in the mode */
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&small,&device,&offset,&bd)==-EOPNOTSUPP);
+    struct fb_device other=device;other.generation++;            /* another display generation */
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&other,&offset,&bd)==-EOPNOTSUPP);
+    other=device;other.phys+=4096;                               /* not the engine's scanout */
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&other,&offset,&bd)==-EOPNOTSUPP);
+    other=device;other.mapped=NULL;                              /* no linear mapping for the CPU */
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&other,&offset,&bd)==-EOPNOTSUPP);
+    other=device;other.windowed=true;
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&other,&offset,&bd)==-EOPNOTSUPP);
+    other=device;other.red_pos=10;other.green_size=5;            /* not the client's pixel layout */
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&other,&offset,&bd)==-EOPNOTSUPP);
+    gpu3d.mesa_park=0;                                           /* no retained ring: no Mesa stream */
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&device,&offset,&bd)==-EOPNOTSUPP);
+    CHECK(savage3d_mesa_publish(&gpu3d,&c,&device)==-EOPNOTSUPP);
+    gpu3d.mesa_park=async_park3d;
+    gpu3d.lost=true;
+    CHECK(savage3d_mesa_scanout_front(&gpu3d,&c,&device,&offset,&bd)==-EOPNOTSUPP);
+    gpu3d.lost=false;
+    CHECK(writes3d==emitted && !gpu3d.mesa_active && !locks);
+    CHECK(!savage3d_mesa_scanout_front(&gpu3d,&c,&device,&offset,&bd));
+    /* 2. Before: two full-screen engine copies a frame. */
+    unsigned logged=async_logged3d,shown=scanout_copies3d;
+    scanout_frame3d(&c,0xff000011u,c.front,tiled);
+    CHECK(!savage3d_mesa_present(&gpu3d,&c,&device));
+    CHECK(!savage3d_mesa_sync(&gpu3d));
+    unsigned before=overlap_copies3d(c.front,at,8)+overlap_copies3d(0,at,8);
+    CHECK(before==2 && scanout_copies3d==shown+1 && scanout_pixel3d(0,0)==0xff000011u && scanout_pixel3d(95,63)==0xff000011u);
+    CHECK(load3d(destination3d(c.front,384,4,95,63),4)==0xff000011u);
+    (void)logged;
+    finish();
+    /* 3. Now: one. The presentation returns with the frame in flight, waits
+     * only for the swap of the frame before, samples the guards and sends
+     * no word; the private front plane is never written. */
+    scanout_prepare3d(gpu);
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    uint64_t t0=m.us;
+    shown=scanout_copies3d;
+    scanout_frame3d(&c,0xff000022u,0,bd);
+    uint64_t swap1=test_engine.drm_tail;
+    CHECK(gpu3d.present_ticket==swap1 && test_engine.drm_visible==swap1 && !gpu3d.present_previous);
+    CHECK(gpu3d.scanout_written);gpu3d.scanout_written=false;   /* for the owner's park: the lease's pointer */
+    emitted=writes3d;
+    unsigned guards=memory3d;
+    CHECK(!savage3d_mesa_publish(&gpu3d,&c,&device));
+    CHECK(writes3d==emitted && memory3d-guards==8*16 && gpu3d.publishes==1);
+    CHECK(test_engine.drm_done<swap1 && m.us-t0<gpu && gpu3d.mesa_active && gpu3d.mesa_parked && !locks);
+    CHECK(gpu3d.present_ticket==swap1 && test_engine.drm_visible==swap1);
+    /* Frame 2 queued behind frame 1: its presentation waits for swap 1 only. */
+    scanout_frame3d(&c,0xff000033u,0,bd);
+    uint64_t swap2=test_engine.drm_tail;
+    CHECK(swap2==swap1+1 && gpu3d.present_previous==swap1 && gpu3d.present_ticket==swap2 && test_engine.drm_done<swap1);
+    CHECK(!savage3d_mesa_publish(&gpu3d,&c,&device));
+    CHECK(test_engine.drm_done==swap1 && m.us>=t0+gpu && m.us<t0+2*gpu && test_engine.drm_count==1);
+    /* (the model executes a batch's words as they are written) */
+    CHECK(scanout_pixel3d(0,0)==0xff000033u && scanout_pixel3d(95,63)==0xff000033u && scanout_pixel3d(48,32)==0xff000033u);
+    CHECK(!savage3d_mesa_sync(&gpu3d));
+    CHECK(scanout_pixel3d(0,0)==0xff000033u && scanout_pixel3d(95,63)==0xff000033u);
+    unsigned now=overlap_copies3d(c.front,at,8)+overlap_copies3d(0,at,8);
+    CHECK(now==2 && !overlap_copies3d(c.front,at,8) && scanout_copies3d==shown+2);    /* two frames, two copies */
+    CHECK(load3d(destination3d(c.front,384,4,0,0),4)==0x71717171u);                    /* the private front untouched */
+    CHECK(!gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !locks && m.reg[0x8128/4]==0x12345678);
+    printf("COPIES fx-q3scanout full-screen engine copies a frame: before=%u after=%u (frames=2: %u)\n",before,now/2,now);
+    /* 4. A lease no longer this client's: refused before any wait or word. */
+    emitted=writes3d;
+    other=device;other.generation++;
+    CHECK(savage3d_mesa_publish(&gpu3d,&c,&other)==-EOPNOTSUPP);
+    uint32_t probe=0;
+    CHECK(savage3d_mesa_transfer_scanout(&gpu3d,&c,&other,0,&probe,4,false)==-EOPNOTSUPP);
+    CHECK(savage3d_mesa_capture(&gpu3d,&c,&other)==-EOPNOTSUPP && writes3d==emitted && !locks);
+    /* 5. CPU access to the front buffer: the scanout's linear rows after the
+     * engine's barrier (a frame still in flight completes first). */
+    scanout_frame3d(&c,0xff000044u,0,bd);
+    CHECK(test_engine.drm_done<test_engine.drm_tail);
+    uint32_t rows[2*96];
+    CHECK(!savage3d_mesa_transfer_scanout(&gpu3d,&c,&device,62*96*4,rows,sizeof(rows),false));
+    CHECK(test_engine.drm_done==test_engine.drm_tail && !gpu3d.mesa_active && !locks);
+    for (unsigned i=0;i<2*96;i++) CHECK(rows[i]==0xff000044u);
+    gpu3d.scanout_written=false;
+    for (unsigned i=0;i<2*96;i++) rows[i]=0x00c00000u+i;
+    CHECK(!savage3d_mesa_transfer_scanout(&gpu3d,&c,&device,62*96*4,rows,4,false) && !gpu3d.scanout_written);   /* a read tells nothing */
+    rows[0]=0x00c00000u;
+    CHECK(!savage3d_mesa_transfer_scanout(&gpu3d,&c,&device,10*96*4+8*4,rows,96*4,true) && gpu3d.scanout_written);
+    for (unsigned i=0;i<96;i++) CHECK(scanout_pixel3d((8+i)%96,10+(8+i)/96)==0x00c00000u+i);
+    CHECK(scanout_pixel3d(7,10)==0xff000044u && scanout_pixel3d(8,11)==0xff000044u);
+    CHECK(savage3d_mesa_transfer_scanout(&gpu3d,&c,&device,64*96*4-4,rows,8,false)==-EINVAL);   /* past the plane */
+    CHECK(savage3d_mesa_transfer_scanout(&gpu3d,&c,&device,2,rows,4,false)==-EINVAL);           /* not a pixel */
+    /* 6. The 3D engine is about to render into the front buffer: the
+     * scanout's pixels (the CPU's row among them) are copied into the tiled
+     * private plane, queued behind what was submitted. */
+    scanout_frame3d(&c,0xff000055u,0,bd);
+    logged=async_logged3d;
+    CHECK(!savage3d_mesa_capture(&gpu3d,&c,&device) && gpu3d.front_captures==1);
+    CHECK(test_engine.drm_visible==test_engine.drm_tail-1);      /* the capture writes the private heap only */
+    CHECK(!savage3d_mesa_sync(&gpu3d));
+    CHECK(overlap_copies3d(c.front,at,8)==1 && at[0]>=logged && async_log3d[at[0]+2]==tiled &&
+        !async_log3d[at[0]+3] && async_log3d[at[0]+4]==bd);
+    CHECK(at[0]>=2 && async_log3d[at[0]-2]==0x960100d7u && async_log3d[at[0]-1]==UINT32_MAX);
+    for (unsigned y=0;y<64;y+=9) for (unsigned x=0;x<96;x+=7)
+        CHECK(load3d(destination3d(c.front,384,4,x,y),4)==scanout_pixel3d(x,y) && scanout_pixel3d(x,y)==0xff000055u);
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,false) && !gpu3d.lost && !test_engine.quarantined);
+    /* 7. Words continued without a fence are the visible batch until the
+     * control's fence covers them. */
+    const uint32_t more[]={0x960400e2u,0,bd,c.back,tiled,0x4bcc0900u,0,0,(c.height<<16)|c.width};
+    uint64_t tail=test_engine.drm_tail,ticket=gpu3d.present_ticket;
+    CHECK(!savage3d_mesa_queue_scanout(&gpu3d,&c,more,ARRAY_SIZE(more),false));
+    CHECK(test_engine.drm_tail==tail && test_engine.drm_visible==tail+1 && gpu3d.present_ticket==ticket);
+    const uint32_t fence[]={0x4bcc8c00u,c.back,tiled,1,0,0x00010001u};
+    CHECK(!savage3d_mesa_queue(&gpu3d,&c,fence,ARRAY_SIZE(fence)));
+    CHECK(test_engine.drm_tail==tail+1 && test_engine.drm_visible==tail+1 && test_engine.drm_visible>test_engine.drm_done);
+    CHECK(!savage3d_mesa_sync(&gpu3d) && test_engine.drm_visible<=test_engine.drm_done);
+    finish();
+    puts("fx-q3scanout front = scanout: proof and refusals, one copy a frame (swap -> screen, presentation without a word), wait for the swap before, CPU rows, capture into the private plane, unfenced words visible PASS");
+    /* 7b. present_overlap off (the default): the SuperSavage's synchronous
+     * presentation, without its copy: one barrier, the frame and its swap
+     * complete when the presentation returns, nothing retained. */
+    scanout_prepare3d(gpu);
+    gpu3d.present_overlap=false;test_engine.drm_overlap=false;
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    CHECK(!savage3d_mesa_scanout_front(&gpu3d,&c,&device,&offset,&bd));
+    shown=scanout_copies3d;
+    scanout_frame3d(&c,0xff000066u,0,bd);
+    CHECK(test_engine.drm_done<test_engine.drm_tail);
+    emitted=writes3d;
+    CHECK(!savage3d_mesa_publish(&gpu3d,&c,&device));
+    CHECK(test_engine.drm_done==test_engine.drm_tail && !gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !locks);
+    CHECK(scanout_copies3d==shown+1 && scanout_pixel3d(0,0)==0xff000066u && scanout_pixel3d(95,63)==0xff000066u);
+    CHECK(!overlap_copies3d(c.front,at,8) && m.reg[0x8128/4]==0x12345678);
+    (void)emitted;
+    finish();
+    /* 8. A plane overrun by the frame in flight is caught at the next
+     * presentation, after the drain and the restore, as before. */
+    scanout_prepare3d(gpu);
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    scanout_frame3d(&c,0xff000011u,0,bd);
+    CHECK(!savage3d_mesa_publish(&gpu3d,&c,&device));
+    uint32_t back_tail=c.back+((c.color_pitch*((c.height+15)&~15u)+4095u)&~4095u);
+    scanout_frame3d(&c,0xff000022u,0,bd);
+    store3d(back_tail+256,0,4);
+    CHECK(savage3d_mesa_publish(&gpu3d,&c,&device)==-EIO && gpu3d.guard_offset==back_tail+256);
+    CHECK(gpu3d.lost && test_engine.quarantined && !gpu3d.mesa_active && !gpu3d.dirty && !locks);
+    CHECK(test_engine.drm_done==test_engine.drm_tail && m.reg[0x8128/4]==0x12345678);
+    CHECK(savage3d_mesa_publish(&gpu3d,&c,&device)==-EOPNOTSUPP);
+    finish();
+    /* 9. Hang classification: a hung swap to the scanout targets the scanout
+     * (never "offscreen only"); once it is proven complete a later batch of
+     * draws is offscreen again. */
+    for (unsigned variant=0;variant<2;variant++) {
+        scanout_prepare3d(gpu);
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+        if (!variant) async_stuck3d=true;
+        scanout_frame3d(&c,0xff000011u,0,bd);
+        if (variant) {
+            m.us+=gpu;CHECK(!savage3d_mesa_poll(&gpu3d) && test_engine.drm_done==gpu3d.present_ticket);
+            async_stuck3d=true;
+            const uint32_t draw[]={0x4bcc8c00u,c.back,tiled,2,0,(c.height<<16)|c.width};
+            CHECK(!savage3d_mesa_queue(&gpu3d,&c,draw,ARRAY_SIZE(draw)));
+        }
+        m.us+=600000;
+        CHECK(savage3d_mesa_poll(&gpu3d)==-EIO && test_engine.render3d_hang && gpu3d.lost);
+        uint32_t scanout_end=test_engine.offset+device.pitch*device.height;
+        if (!variant) {
+            CHECK(!test_engine.hang_offscreen && test_engine.hang_first==test_engine.offset &&
+                test_engine.hang_end==c.heap_first+c.heap_bytes && test_engine.drm_visible>test_engine.drm_done);
+        } else {
+            CHECK(test_engine.hang_first==c.heap_first && test_engine.hang_first>=scanout_end &&
+                test_engine.drm_visible<=test_engine.drm_done);
+        }
+        if (gpu3d.mesa_active && gpu3d.mesa_parked) { CHECK(!fbdev_render3d_resume(42));fbdev_render3d_leave(); }
+        async_gpu_us3d=0;finish();
+    }
+    puts("fx-q3scanout front = scanout: guard violation of the frame in flight quarantines at the next presentation; a hung swap's range includes the scanout PASS");
+}
 static void mesa_async3d(void)
 {
     struct mesa_drm_config c=async_config3d();
@@ -674,4 +890,5 @@ static void mesa_async3d(void)
     present_plane3d();
     present_window3d();
     present_convert3d();
+    scanout_front3d();   /* fx-q3scanout */
 }

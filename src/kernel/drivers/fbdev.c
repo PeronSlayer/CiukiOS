@@ -4760,6 +4760,25 @@ void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256]
     }
     presenter_unlock();
 }
+/* fx-q3scanout (render3d.h): the claim's client wrote, or queued a write of,
+ * the whole visible scanout: an exclusive full-screen GL client's swap, whose
+ * destination is the scanout itself (the primary surface of Windows'
+ * exclusive mode, the DRI1 front buffer). A PRESENT's copy is preceded by
+ * fbdev_lease_cursor_exclude, which puts the pointer's saved pixels back
+ * first; this write is queued inside a control, so the saved pixels are
+ * dropped unrestored (the frame covers them) and the pointer is owed: the
+ * next park with the owner's proof, or the claim's release, draws it over
+ * the new frame (lsc_settle). Presenter held (the claim's). */
+void fbdev_render3d_scanout_written(void);
+void fbdev_render3d_scanout_written(void)
+{
+    if (!lsc_lease(device.generation)) return;
+    if (lsc.page[0].drawn || lsc.page[1].drawn || lsc.page[2].drawn) {
+        lsc_forget(0); lsc_forget(1); lsc_forget(2);
+        lsc.stats.excludes++;
+    }
+    if (lsc.sw && lsc.visible && lsc.shape) lsc_owe();
+}
 /* The 3D paths write the scanout with the engine, outside the band
  * writers: the pointer leaves the screen before, and returns after. */
 void fbdev_lease_cursor_exclude(uint32_t generation)

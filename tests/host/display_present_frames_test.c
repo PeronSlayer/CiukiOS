@@ -1496,6 +1496,53 @@ static void soft_cursor(void)
         fbdev_render3d_leave();
         cursor_page_is(0,"paid at the claim's release");
         assert(!lsc.owed && lsc.stats.paid==paid+2 && lsc.stats.errors==errors);
+        /* fx-q3scanout (owner decision 2026-12-04): the front buffer of an
+         * exclusive full-screen GL client is the scanout, so its swap is a
+         * queued engine copy over the whole screen that no PRESENT precedes
+         * (fbdev_lease_cursor_exclude comes later, at the presentation). The
+         * owner says so inside the claim that queued it
+         * (fbdev_render3d_scanout_written): the pointer's saved pixels are
+         * dropped unrestored and the pointer is owed. Without that, the
+         * presentation's exclusion put the previous frame's pixels back over
+         * the new frame under the pointer. */
+        {
+            const struct fb_device *f=fbdev_get();
+            const size_t size=(size_t)f->pitch*f->height;
+            unsigned excludes=lsc.stats.excludes, owed=lsc.stats.deferred, settled=lsc.stats.paid, faults=lsc.stats.errors;
+            assert(!fbdev_render3d_enter(held.generation));
+            fbdev_render3d_park_screen(true); fbdev_render3d_park();
+            cursor_on=true; cursor_page_is(0,"shown before the swap"); assert(lsc.page[0].drawn);
+            /* The client's control: a swap to the scanout, a frame that differs everywhere. */
+            assert(!fbdev_render3d_resume(held.generation));
+            for (size_t i=0;i<size;i++) expected[i]^=0x10;
+            memcpy(f->mapped,expected,size);                       /* the engine's copy lands */
+            fbdev_render3d_scanout_written();
+            assert(!lsc.page[0].drawn && lsc.owed && lsc.stats.excludes==excludes+1 && lsc.stats.deferred==owed+1);
+            fbdev_render3d_park_screen(false); fbdev_render3d_park();   /* the swap not proven complete */
+            cursor_on=false; cursor_page_is(0,"the swap's frame, the pointer owed");
+            /* The swap is proven complete: the proven park draws the pointer over the new frame. */
+            assert(!fbdev_render3d_resume(held.generation));
+            fbdev_render3d_park_screen(true); fbdev_render3d_park();
+            cursor_on=true; cursor_page_is(0,"over the new frame at the proven park");
+            assert(!lsc.owed && lsc.stats.paid==settled+1 && lsc.stats.errors==faults);
+            /* The presentation (a publish: no copy) after the swap completed: its exclusion puts back the new
+             * frame's own pixels, never the frame before (the saved pixels the swap made stale were dropped). */
+            fbdev_lease_cursor_exclude(held.generation);
+            cursor_on=false; cursor_page_is(0,"no pixel of the frame before under the pointer");
+            fbdev_lease_cursor_include(held.generation);
+            cursor_on=true; cursor_page_is(0,"back after the presentation"); assert(lsc.stats.errors==faults);
+            assert(!fbdev_render3d_resume(held.generation));
+            fbdev_render3d_leave();
+            /* (the fixture's frame as it was: pointer off the screen, both images back, pointer on again) */
+            fbdev_lease_cursor_exclude(held.generation);
+            cursor_on=false; cursor_page_is(0,"excluded");
+            for (size_t i=0;i<size;i++) expected[i]^=0x10;
+            memcpy(f->mapped,expected,size);
+            fbdev_lease_cursor_include(held.generation);
+            cursor_on=true; cursor_page_is(0,"restored fixture frame"); assert(lsc.stats.errors==faults);
+            puts("PASS fx-q3scanout lease pointer: a swap to the scanout queued inside the claim drops the saved pixels unrestored, "
+                 "the proven park draws the pointer over the new frame, the presentation puts back that frame's pixels");
+        }
         /* An engine request is still refused under a parked claim. */
         assert(!fbdev_render3d_enter(held.generation));
         fbdev_render3d_park_screen(true); fbdev_render3d_park();

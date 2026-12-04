@@ -107,6 +107,30 @@ CKM_EXPORT unsigned drm_frame_conversion(const struct fb_device *,bool frame_x1r
 CKM_EXPORT unsigned drm_present_conversion(const struct render3d_service *,const struct fb_device *);
 CKM_EXPORT int drm_convert_copy(const struct fb_device *,const volatile void *plane,uint32_t plane_pitch,uint64_t plane_bytes,
                                 const uint32_t (*rect)[6],unsigned count,unsigned mode);
+/* fx-q3scanout (owner decision 2026-12-04, docs/validation/fx-q3scanout.md): the exclusive full-screen front buffer.
+ * In Windows the primary surface of an exclusive full-screen application is the visible screen, and in DRI1 the front
+ * buffer is the screen (the DDX places it at the framebuffer's offset; the kernel module's swap copies the back
+ * buffer there once a frame). CiukiOS gives every DRI1 client private planes, so a lease's frame used to cost two
+ * full-screen engine copies: the module's swap into the private front plane and the family's PRESENT copy of that
+ * plane to the scanout. The contract every family follows for the client of an exclusive full-screen lease:
+ *  - admission is common: render3d_service.screen_lease during the client's OPEN (drm_screen_lease: the present
+ *    lease's own dispatch, not a window drawable nor the desktop's client; the leased mode's size and pixel format
+ *    on a linear scanout; no 16-bit layout conversion). A family never widens it.
+ *  - a family whose module flips (CIUKI_DRM_INFO_PAGE_FLIP: rage128, radeon) already scans its planes out and
+ *    copies nothing; a family whose swap is a copy (Savage) points that copy's destination at the scanout
+ *    (the swap becomes back plane -> screen, upstream's own target) and its PRESENT publishes without a copy.
+ *    Mesa and the client's layout do not change; the private front plane stays allocated.
+ *  - PRESENT keeps every duty but the copy: the lease and generation proof, the wait that bounds the frames in
+ *    flight, the guard samples, the frame and first-frame records (core/display_present.c counts the same request).
+ *  - whatever else names the front buffer follows it: CPU reads and writes of CIUKI_DRM_FRONT address the scanout;
+ *    before the family's 3D engine renders into the front buffer, or the plane is presented into a window, the
+ *    scanout's pixels are copied into the private plane and the client continues with two copies.
+ *  - the family proves the scanout again at every swap (lease generation, geometry, layout) and treats each such
+ *    batch as a write of the visible screen (hang range, the desktop's CPU presents and the lease's software
+ *    pointer through a parked claim: fbdev_render3d_park_screen, fbdev_render3d_scanout_written).
+ *  - a family without the route keeps its private front and its copy: nothing changes for it. */
+CKM_EXPORT bool drm_screen_lease(const struct fb_device *fb,bool lease,bool desktop,uint32_t width,uint32_t height,
+                                 uint32_t bits,bool frame_x1r5g5b5);
 /* fx-gpuhist round 24 (lead decision 4): the admission every window present
  * of a family whose client planes have the window's size shares (the DRI1
  * swap of the classic drivers, one engine copy per cliprect: Linux v6.1

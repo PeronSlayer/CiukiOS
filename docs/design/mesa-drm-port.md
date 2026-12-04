@@ -309,6 +309,17 @@ Lead decisions of 2026-11-22 17:40 (directive `docs/directives/fx-anim3d.md`, it
   for the display worker's 20 ms release (`SAVAGE3D_MESA_HOLD_US`) after another process's copy. The client
   pays one claim entry at its next request a frame (it used to pay one a request before fx-q3mesa3, about
   22 a Quake III frame).
+- **The front buffer of an exclusive full-screen client is the scanout** (fx-q3scanout, owner decision
+  2026-12-04; `docs/validation/fx-q3scanout.md`, contract in `drm.h` "exclusive full-screen front buffer").
+  The client of the present lease at the leased mode (`render3d_service.screen_lease`, `drm.c
+  drm_screen_lease`) gets upstream's meaning of the front buffer: from its first swap of the whole drawable
+  `SAVAGE_CMD_SWAP` copies the back plane to the scanout (`mesa_drm_front_target`, `savage3d_owner.c
+  mesa_front2d`) and `CIUKI_DRM_PRESENT` publishes without a copy (`savage3d_mesa_publish`): one full-screen
+  engine copy a frame instead of two. CPU access to the front plane addresses the scanout; a 3D draw into the
+  front buffer first copies the scanout into the private plane (`savage3d_mesa_capture`). Each such swap is
+  the engine's visible batch (`drm_visible`) and tells the lease's software pointer
+  (`fbdev_render3d_scanout_written`). Window drawables, the desktop's client and smaller modes keep the
+  private front and the presentation copy.
 - **CPU presents through a parked claim.** Before the claim parks, `savage3d_owner.c mesa_park` tells fbdev
   whether anything queued writes the scanout (`fbdev_render3d_park_screen`: `drm_visible <= drm_done`, the
   engine not quarantined). While a claim is parked with that proof, `fbdev_present_native_rows`/`_spans` (the
