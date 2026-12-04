@@ -83,6 +83,9 @@ static bool lease_close_then_dead(uint32_t p,uint32_t t,uint32_t g) {
     lease_close_result=drm_close_service(lease_service); return false;
 }
 static int counted_poll(void *p) { (void)p; polls++; return 0; }
+/* fx-q3submit: a family's drain (drm.h drm_driver drain). */
+static unsigned drains; static int drain_answer;
+static int counted_drain(void *p) { (void)p; drains++; return drain_answer; }
 /* fx-q3exit round 3 (review finding 2): an owner whose heap is claimed and
  * mapped by the reserve and retired by the teardown's detach (Savage:
  * release_claims revokes the heap alias). The driver's open captures the
@@ -710,6 +713,20 @@ int main(void) {
     driver.poll=counted_poll; polls=0;
     drm_reap(u,live); assert(polls==1 && u->drm && m.closes==closes);
     driver.poll=NULL;
+    /* fx-q3submit: the submit worker's drain. A family without the hook is
+     * never called and nothing of it changes (every family but the PIO-fed
+     * ones); with it the answer is "words still wait" or not; a holder of
+     * the lifetime exclusion (a close, an OPEN, a teardown) is left alone;
+     * a fault the driver saw quarantines the service as a failed poll. */
+    assert(!drm_drains(u) && !drm_drain(u) && !drm_drain(NULL) && !u->quarantined && u->admission);
+    driver.drain=counted_drain; drains=0; drain_answer=1;
+    assert(drm_drains(u) && drm_drain(u)==1 && drains==1 && !u->drm_users);
+    drain_answer=0; assert(!drm_drain(u) && drains==2 && !u->quarantined && u->admission);
+    u->drm_exclusive=true; drain_answer=1; assert(!drm_drain(u) && drains==2 && !u->drm_users); u->drm_exclusive=false;
+    drain_answer=-EIO; assert(!drm_drain(u) && drains==3 && u->quarantined && !u->admission && u->faulted);
+    drain_answer=1; assert(!drm_drain(u) && drains==3);   /* a quarantined service is not drained */
+    u->quarantined=false; u->admission=true; u->faulted=false; driver.drain=NULL;
+    assert(!drm_drains(u));
     /* The change's stop closes the client itself (render3d_close), once;
      * the reap after it finds nothing. */
     assert(!render3d_close(u) && !u->drm && !u->admission && m.closes==closes+1);

@@ -1,0 +1,382 @@
+/* SPDX-License-Identifier: MIT
+ * fx-q3submit: the production Savage owner transport with the deferred
+ * submission queue (src/kernel/drivers/video/drm/submitq.h, owner.c
+ * defer_drain) on a timed bus/GPU model, the one of savage_cob_test.c: a
+ * BCI of 32 + 32768 entries the model GPU consumes at its own rate, the DRI
+ * shadow status page, and a runtime sleep hook that costs one 1 ms tick.
+ *
+ * What it proves against the code before fx-q3submit (run without the
+ * queue's queue_storage, which is that code path unchanged):
+ *  - the caller of a submission no longer sleeps for FIFO credit while the
+ *    engine works through the words before it (0 sleeps inside the
+ *    submission calls; the old path sleeps);
+ *  - the BCI receives exactly the same words in exactly the same order,
+ *    fences and tags included;
+ *  - a full queue still waits (back-pressure), never overflows the BCI and
+ *    never drops or reorders a word;
+ *  - a ticket whose fence still waits is handed over and completed by the
+ *    wait that names it, nothing after it is written early;
+ *  - words left deferred reach the engine through polls alone (the display
+ *    worker), without one wait;
+ *  - an engine that stops consuming is contained by the FIFO wait's own
+ *    bound across the hand-overs (fifo_timeout, quarantine, queue dropped).
+ * Model figures are not hardware measurements. */
+#include "savage2d_fixture.inc"
+
+#define RING (1u<<16)
+#define SURFACES 480u
+#define COB_ENTRIES (SAVAGE_COB_BYTES/4u)
+#define LOG_WORDS (1u<<20)
+static struct bus {
+    uint64_t cpu_ns, gpu_free_ns, write_ns, read_ns, parse_ns, raster_ns;
+    uint64_t finish[RING];
+    unsigned head, count, capacity, peak, overflow, left;
+    bool vertex, frozen;
+    struct { uint64_t at; uint16_t tag; } tags[256];
+    unsigned tag_head, tag_count;
+    uint16_t event;
+    uint64_t words, sleeps;
+    /* The frame's large operations first (the clears, the sky and the
+     * world's big surfaces: fill-rate work of milliseconds behind a few
+     * words), then many cheap words: the first `heavy` primitives of every
+     * SURFACES cost heavy_ns each, the others raster_ns. */
+    unsigned heavy, prims;
+    uint64_t heavy_ns;
+} bus;
+static uint32_t shadow_page[1024];
+static uint32_t *bci_log;
+static unsigned bci_logged;
+static void retire(void)
+{
+    if (bus.frozen) return;
+    while (bus.count && bus.finish[bus.head]<=bus.cpu_ns) { bus.head=(bus.head+1)%RING; bus.count--; }
+    while (bus.tag_count && bus.tags[bus.tag_head].at<=bus.cpu_ns) {
+        bus.event=bus.tags[bus.tag_head].tag; bus.tag_head=(bus.tag_head+1)%256u; bus.tag_count--;
+    }
+}
+/* Linux savage_bci.c status_ptr[0] the queue count, [1] the event tag. The
+ * model page is exact (the chip's threshold-crossing updates are bounded by
+ * the qualification, owner.c SHADOW_LATENCY_US). */
+static void shadow_refresh(void)
+{ shadow_page[0]=bus.count ? bus.count : 0x00e00000u; shadow_page[1]=bus.event; }
+static void bus_write(void *ctx,uint32_t offset,uint32_t value)
+{
+    if (offset<SAVAGE_BCI || offset>=SAVAGE_BCI+120*1024) { model_write(ctx,offset,value); return; }
+    bus.cpu_ns+=bus.write_ns; retire(); bus.words++;
+    CHECK(bci_logged<LOG_WORDS); bci_log[bci_logged++]=value;
+    if (bus.count>=bus.capacity) bus.overflow++;
+    uint64_t cost=bus.parse_ns;
+    if (!bus.left) {
+        unsigned size=mesa_packet_words(value);
+        CHECK(size!=0);
+        bus.left=size ? size : 1; bus.vertex=(value&0xf8000000u)==0x80000000u;
+    }
+    if (!--bus.left && bus.vertex) cost+=bus.prims++%SURFACES<bus.heavy ? bus.heavy_ns : bus.raster_ns;
+    uint64_t start=bus.gpu_free_ns>bus.cpu_ns ? bus.gpu_free_ns : bus.cpu_ns;
+    bus.gpu_free_ns=start+cost;
+    CHECK(bus.count<RING);
+    bus.finish[(bus.head+bus.count++)%RING]=bus.gpu_free_ns;
+    if (bus.count>bus.peak) bus.peak=bus.count;
+    if ((value&0xffff0000u)==0x98000000u) {
+        CHECK(bus.tag_count<256);
+        bus.tags[(bus.tag_head+bus.tag_count)%256u].at=bus.gpu_free_ns;
+        bus.tags[(bus.tag_head+bus.tag_count++)%256u].tag=(uint16_t)value;
+    }
+    shadow_refresh();
+}
+static uint32_t bus_read(void *ctx,uint32_t offset)
+{
+    if (offset!=SAVAGE_STATUS && offset!=SAVAGE_EVENT_STATUS) return model_read(ctx,offset);
+    bus.cpu_ns+=bus.read_ns; retire(); shadow_refresh();
+    if (offset==SAVAGE_EVENT_STATUS) return bus.event;
+    return bus.count ? 0x00000000u|bus.count : 0x00e00000u;
+}
+static uint64_t bus_now(void *ctx) { (void)ctx; retire(); shadow_refresh(); return bus.cpu_ns/1000u; }
+static int bus_delay(void *ctx,uint32_t us) { (void)ctx; bus.cpu_ns+=(uint64_t)us*1000u; return 0; }
+static void bus_drain(void *ctx) { (void)ctx; }
+/* fbdev_render3d_sleep: the job sleeps one scheduler tick. */
+static int bus_sleep(void *ctx) { (void)ctx; bus.cpu_ns+=1000000u; bus.sleeps++; return 0; }
+static void bus_yield(void *ctx) { (void)ctx; }
+
+/* One heavy frame: 480 surfaces of a 4-register state packet and a
+ * 12-vertex primitive of 10-word vertices = 60,480 words, the size of the
+ * trial machine's median Quake III frame at 1024x768 (boot 124: 7.5 MB of
+ * vertices a second at 33 frames). */
+#define SURFACE_WORDS (5u+1u+12u*10u)
+static uint32_t frame[SURFACES*SURFACE_WORDS];
+static unsigned frame_words(void)
+{
+    unsigned n=0;
+    for (unsigned i=0;i<SURFACES;i++) {
+        frame[n++]=0x96000000u|(4u<<16)|0x20u;
+        for (unsigned r=0;r<4;r++) frame[n++]=0x1000u*i+r;
+        frame[n++]=0x80000000u|(12u<<16);
+        for (unsigned v=0;v<120;v++) frame[n++]=0x3f800000u+v+(i<<8);
+    }
+    return n;
+}
+static uint32_t *queue_storage;
+static void start(uint32_t queue_words)
+{
+    prepare(32); m.exact_clock=true;
+    CHECK(!test_engine.ops.stop(&test_engine));
+    memset(&test_engine,0,sizeof(test_engine));
+    struct savage_io io=model_io();
+    CHECK(!savage2d_start_chip(&test_engine,&io,&device,SAVAGE_SUPER,m.cursor_page,0x100000,0x7e0000));
+    struct savage2d *s=&test_engine;
+    s->render3d_qualified=true;
+    memset(&bus,0,sizeof(bus)); bus.capacity=BCI_FIFO_WORDS+COB_ENTRIES; bus.event=(uint16_t)m.reg[SAVAGE_EVENT_STATUS/4];
+    s->io.write32=bus_write; s->io.read32=bus_read; s->io.now_us=bus_now; s->io.delay_us=bus_delay; s->io.drain=bus_drain;
+    bus.write_ns=110; bus.read_ns=1000; bus.parse_ns=50;
+    bci_logged=0;
+    /* The trial machine's state: one frame in flight, the shadow status
+     * page, a runtime job that may sleep. */
+    s->drm_overlap=true;
+    s->shadow=shadow_page; s->shadow_on=true; shadow_refresh();
+    s->stream_sleep=bus_sleep; s->stream_yield=bus_yield;
+    /* The feed rule's measured drain rate (owner.c feed_covers_sleep): the
+     * trial machine's [3d] feed drain_wpms=138, so a FIFO wait behind a
+     * queue above the shadow thresholds sleeps a tick, as there. */
+    s->drain_peak_wpms=138;
+    free(queue_storage); queue_storage=0;
+    if (queue_words) {
+        queue_storage=malloc(queue_words*sizeof(*queue_storage)); CHECK(queue_storage!=0);
+        CHECK(!savage2d_drm_defer_attach(s,queue_storage,queue_words));
+    }
+}
+static void stop(void)
+{
+    struct savage2d *s=&test_engine;
+    CHECK(!savage2d_drm_defer_attach(s,0,0));
+    s->shadow_on=false; s->shadow=0; s->stream_sleep=0; s->stream_yield=0;
+    free(queue_storage); queue_storage=0;
+    finish();
+}
+struct run {
+    uint64_t frame_us, submit_us, submit_sleeps, swap_sleeps, fifo_wait_us;
+    uint64_t deferred, returns, drains, backpressure;
+    unsigned peak, overflow, logged, high;
+    int error;
+};
+/* Mesa's frame on the production transport: the game's own work
+ * (logic_ns), then `chunks` command-buffer flushes with TNL work between
+ * them (the control's faked-DMA flushes: every second one unfenced,
+ * savage2d_drm_queue_more), then savageSwapBuffers (Mesa 7.11.2
+ * savageioctl.c 440-474): wait for the previous swap's event only, then the
+ * frame's last fence. The engine's time for the frame is heavy_ms in its
+ * first `heavy` primitives and light_ms in all the others. */
+static struct run run_frames(unsigned frames,unsigned heavy,uint64_t heavy_ms,uint64_t light_ms,
+                             uint64_t logic_ns,uint64_t cpu_ns,unsigned chunks)
+{
+    struct savage2d *s=&test_engine;
+    unsigned n=frame_words();
+    bus.heavy=heavy; bus.heavy_ns=heavy ? heavy_ms*1000000u/heavy : 0; bus.prims=0;
+    bus.raster_ns=(light_ms*1000000u-(uint64_t)n*bus.parse_ns)/(SURFACES-heavy);
+    struct run r={0};
+    uint64_t begin=bus.cpu_ns,wait0=s->fifo_wait_us,previous_swap=0;
+    const unsigned per=n/chunks;
+    for (unsigned f=0;f<frames && !r.error;f++) {
+        bus.cpu_ns+=logic_ns;
+        for (unsigned c=0;c<chunks && !r.error;c++) {
+            bus.cpu_ns+=cpu_ns/chunks;
+            unsigned from=c*per/SURFACE_WORDS*SURFACE_WORDS,to=c==chunks-1 ? n : (c+1)*per/SURFACE_WORDS*SURFACE_WORDS;
+            uint64_t t=bus.cpu_ns,sleeps=bus.sleeps;
+            for (unsigned at=from;at<to && !r.error;) {
+                unsigned done=0;
+                /* Every second flush closes a control (fenced). */
+                r.error=(c&1u) || c==chunks-1 ? savage2d_drm_queue(s,frame+at,to-at,&done,!f && !c && at==from) :
+                    savage2d_drm_queue_more(s,frame+at,to-at,&done,!f && !c && at==from);
+                if (!r.error && !done) r.error=-EIO;
+                at+=done;
+            }
+            r.submit_us+=(bus.cpu_ns-t)/1000u; r.submit_sleeps+=bus.sleeps-sleeps;
+        }
+        uint64_t swap=s->drm_tail,sleeps=bus.sleeps;
+        if (!r.error && previous_swap) r.error=savage2d_drm_wait(s,previous_swap);
+        r.swap_sleeps+=bus.sleeps-sleeps;
+        previous_swap=swap;
+    }
+    r.frame_us=(bus.cpu_ns-begin)/1000u/frames; r.submit_us/=frames;
+    r.fifo_wait_us=(s->fifo_wait_us-wait0)/frames;
+    r.deferred=s->defer.accepted_words; r.returns=s->defer_returns; r.drains=s->defer_drains;
+    r.backpressure=s->defer_backpressure; r.high=s->defer.high_water;
+    if (!r.error) r.error=savage2d_drm_finish(s);
+    r.peak=bus.peak; r.overflow=bus.overflow; r.logged=bci_logged;
+    return r;
+}
+static void report(const char *name,const struct run *r)
+{
+    printf("SAVAGE_DEFER_MODEL case=%s frame_us=%llu fps_x10=%llu submit_us=%llu submit_sleeps=%llu swap_sleeps=%llu fifo_wait_us=%llu deferred_words=%llu returns=%llu drains=%llu backpressure=%llu queue_high=%u fifo_peak=%u overflow=%u bci_words=%u\n",
+        name,(unsigned long long)r->frame_us,(unsigned long long)(r->frame_us ? 10000000u/r->frame_us : 0),
+        (unsigned long long)r->submit_us,(unsigned long long)r->submit_sleeps,(unsigned long long)r->swap_sleeps,
+        (unsigned long long)r->fifo_wait_us,(unsigned long long)r->deferred,(unsigned long long)r->returns,
+        (unsigned long long)r->drains,(unsigned long long)r->backpressure,r->high,r->peak,r->overflow,r->logged);
+}
+/* The shape of the trial machine's median second (boot 124, 1024x768x16,
+ * 33 frames): about 20 ms of game CPU outside the PIO a frame, of which
+ * 12 ms before the first flush, eleven controls, an engine that needs about
+ * 16 ms for the frame, most of it in the first large operations. */
+static void overlap(void)
+{
+    const unsigned frames=8,chunks=22;
+#define RUN_OVERLAP() run_frames(frames,12,12,4,12000000u,8000000u,chunks)
+    uint32_t *old_log=malloc(LOG_WORDS*sizeof(*old_log)); CHECK(old_log!=0);
+    start(0);
+    struct run old=RUN_OVERLAP();
+    CHECK(!old.error && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.event_pending);
+    unsigned old_logged=bci_logged; memcpy(old_log,bci_log,old_logged*sizeof(*old_log));
+    report("wait_in_caller",&old); stop();
+    start(262144);
+    struct run new=RUN_OVERLAP();
+    CHECK(!new.error && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.event_pending);
+    CHECK(!drm_submitq_pending(&test_engine.defer) && test_engine.drm_done==test_engine.drm_tail && !test_engine.drm_count);
+    report("deferred",&new);
+    /* Before: the caller slept for FIFO credit inside its submissions. */
+    CHECK(old.submit_sleeps>=frames && old.fifo_wait_us>=1000 && !old.deferred);
+    /* After: not once; the words waited in the queue instead. */
+    CHECK(!new.submit_sleeps && !new.fifo_wait_us && new.deferred>0 && new.returns>0 && new.drains>0);
+    CHECK(!new.backpressure || new.swap_sleeps);   /* only the swap's own wait may hand over with a wait */
+    /* Never beyond the engine's 32 + COB entries, in either path. */
+    CHECK(!old.overflow && !new.overflow && new.peak<=BCI_FIFO_WORDS+COB_ENTRIES);
+    /* The BCI stream is word for word the old one: order, fences, tags. */
+    CHECK(new.logged==old_logged && !memcmp(bci_log,old_log,old_logged*sizeof(*old_log)));
+    /* The waits overlap the game's work: the frame is shorter by about the
+     * time the caller used to sleep. */
+    CHECK(new.frame_us+old.submit_sleeps*1000u/frames*8u/10u<=old.frame_us);
+    CHECK(new.submit_us*2<old.submit_us+2000);
+    stop(); free(old_log);
+    puts("fx-q3submit: the caller no longer sleeps for FIFO credit while a batch drains; same BCI words, order, fences and tags; frame shorter by the waits PASS");
+}
+/* A queue too small for the backlog: the old bounded waits return
+ * (back-pressure), nothing overflows, nothing is lost or reordered. */
+static void backpressure(void)
+{
+    const uint64_t gpu=44000000u;   /* the engine far slower than the CPU: 40 + 4 ms a frame */
+#define RUN_GPU_BOUND() run_frames(8,40,40,4,1000000u,3000000u,22)
+    uint32_t *old_log=malloc(LOG_WORDS*sizeof(*old_log)); CHECK(old_log!=0);
+    start(0);
+    struct run old=RUN_GPU_BOUND();
+    CHECK(!old.error && !test_engine.quarantined);
+    unsigned old_logged=bci_logged; memcpy(old_log,bci_log,old_logged*sizeof(*old_log));
+    report("gpu_bound_wait_in_caller",&old); stop();
+    start(4096);
+    struct run small=RUN_GPU_BOUND();
+    CHECK(!small.error && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.event_pending);
+    report("gpu_bound_queue_4096",&small);
+    CHECK(small.backpressure>0 && small.submit_sleeps>0 && small.high<=4096 && test_engine.defer.refused==0);
+    CHECK(!small.overflow && small.peak<=BCI_FIFO_WORDS+COB_ENTRIES);
+    CHECK(small.logged==old_logged && !memcmp(bci_log,old_log,old_logged*sizeof(*old_log)));
+    /* A GPU-bound frame is the engine's: neither path is faster than it. */
+    CHECK(small.frame_us*10>=gpu/1000u*8 && old.frame_us*10>=gpu/1000u*8);
+    stop();
+    /* The full-size queue on the same load: bounded by the swap's wait for
+     * the previous frame (one frame in flight), same stream. */
+    start(262144);
+    struct run big=RUN_GPU_BOUND();
+    CHECK(!big.error && !test_engine.quarantined);
+    report("gpu_bound_queue_262144",&big);
+    CHECK(!big.overflow && big.high<=262144 && big.swap_sleeps>0);
+    CHECK(big.logged==old_logged && !memcmp(bci_log,old_log,old_logged*sizeof(*old_log)));
+    CHECK(big.frame_us*10>=gpu/1000u*8 && big.frame_us<=old.frame_us+old.frame_us/10);
+    stop(); free(old_log);
+    puts("fx-q3submit: a full queue waits as before (back-pressure), the BCI never overflows, the stream is unchanged; a GPU-bound frame stays the engine's PASS");
+}
+/* Tickets: a fence still in the queue is written and completed by the wait
+ * that names it, the batches behind it stay behind it; polls alone hand the
+ * rest over without a wait. */
+static void tickets(void)
+{
+    start(262144);
+    struct savage2d *s=&test_engine;
+    unsigned n=frame_words(),done=0;
+    bus.raster_ns=100000;   /* 48 ms a frame: the FIFO fills */
+    /* Three fenced batches of one frame each: the first overruns the FIFO. */
+    CHECK(!savage2d_drm_queue(s,frame,n,&done,true) && done==n);
+    CHECK(drm_submitq_pending(&s->defer) && s->drm_tail==1 && !s->drm_count && !bus.sleeps);
+    CHECK(!strcmp(s->stream.stage,"deferred") && s->drm_open && s->event_pending && !s->cpu_safe);
+    CHECK(!savage2d_drm_queue(s,frame,n,&done,false) && done==n && s->drm_tail==2);
+    CHECK(!savage2d_drm_queue_more(s,frame,SURFACE_WORDS*4u,&done,false) && done==SURFACE_WORDS*4u);
+    CHECK(!savage2d_drm_queue(s,frame,n,&done,false) && done==n && s->drm_tail==3);
+    CHECK(drm_submitq_fences(&s->defer)==3 && !bus.sleeps && !s->fifo_sleeps && !s->drm_count);
+    const unsigned total=3u*n+SURFACE_WORDS*4u+2u /* setup mask */;
+    CHECK(bus.words<total && bus.words+drm_submitq_words(&s->defer)==total);
+    /* The first ticket: its fence is written, it completes, the rest waits. */
+    CHECK(!savage2d_drm_wait(s,1));
+    CHECK(s->drm_done>=1 && bus.sleeps>0 && drm_submitq_pending(&s->defer) && drm_submitq_fences(&s->defer)<=2);
+    CHECK(bci_log[2+n]==(BCI_WAIT_2D|0x00010000u) && (bci_log[2+n+1]&0xffff0000u)==BCI_EVENT);
+    /* A ticket never issued is refused as before. */
+    CHECK(savage2d_drm_wait(s,4)==-EIO && !s->quarantined);
+    /* The display worker: polls alone, the model's time passing. */
+    uint64_t sleeps=bus.sleeps,waits=s->fifo_waits;
+    for (unsigned i=0;i<400 && drm_submitq_pending(&s->defer);i++) {
+        bus.cpu_ns+=1000000u;
+        CHECK(!savage2d_drm_poll(s));
+    }
+    CHECK(!drm_submitq_pending(&s->defer) && bus.sleeps==sleeps && s->fifo_waits==waits && s->defer_drains>0);
+    CHECK(bus.words==total+3u*2u && !bus.overflow);
+    /* Fences in ticket order with consecutive tags. */
+    const unsigned at[3]={2+n,2+n+2+n,2+n+2+n+SURFACE_WORDS*4u+2+n};
+    for (unsigned i=0;i<3;i++)
+        CHECK(bci_log[at[i]]==(BCI_WAIT_2D|0x00010000u) && bci_log[at[i]+1]==(BCI_EVENT|(uint16_t)(bci_log[at[0]+1]+i)));
+    CHECK(!savage2d_drm_finish(s) && s->drm_done==3 && s->cpu_safe && !s->event_pending && !s->drm_open);
+    /* The idle queue costs a submission nothing: it is written directly. */
+    uint64_t returns=s->defer_returns;
+    bus.raster_ns=0;
+    CHECK(!savage2d_drm_queue(s,frame,SURFACE_WORDS*8u,&done,false) && done==SURFACE_WORDS*8u);
+    CHECK(s->defer_returns==returns && !drm_submitq_pending(&s->defer) && s->drm_count==1 && !strcmp(s->stream.stage,"queued"));
+    CHECK(!savage2d_drm_finish(s));
+    stop();
+    puts("fx-q3submit: a queued fence is written and completed by the wait that names it, later batches stay behind; polls alone hand the rest over; fences in ticket order PASS");
+}
+/* Without one frame in flight (present_overlap off) or without a runtime
+ * sleep hook the path is the old one, queue_storage or not. */
+static void switches(void)
+{
+    for (unsigned i=0;i<2;i++) {
+        start(262144);
+        struct savage2d *s=&test_engine;
+        if (i) s->stream_sleep=0; else s->drm_overlap=false;
+        unsigned n=frame_words(),done=0;
+        bus.raster_ns=100000;
+        unsigned at=0;
+        while (at<n) { CHECK(!savage2d_drm_queue(s,frame+at,n-at,&done,!at) && done); at+=done; }
+        CHECK(!s->defer.accepted_words && !drm_submitq_pending(&s->defer) && s->fifo_waits>0 && s->drm_count>=1);
+        CHECK(strcmp(s->stream.stage,"deferred"));
+        CHECK(!savage2d_drm_finish(s));
+        stop();
+    }
+    puts("fx-q3submit: present_overlap off or no runtime sleep hook keeps the waiting submission PASS");
+}
+/* The engine stops consuming with words deferred: the hand-overs see no
+ * room for the FIFO wait's bound and contain it like that wait. */
+static void hang(void)
+{
+    start(262144);
+    struct savage2d *s=&test_engine;
+    unsigned n=frame_words(),done=0;
+    bus.raster_ns=100000;
+    CHECK(!savage2d_drm_queue(s,frame,n,&done,true) && done==n && drm_submitq_pending(&s->defer));
+    bus.frozen=true;
+    int e=0; unsigned polls=0;
+    for (;polls<1000 && !e;polls++) { bus.cpu_ns+=1000000u; e=savage2d_drm_poll(s); }
+    CHECK(e==-EIO && s->quarantined && s->render3d_hang && polls>=490 && polls<=520);
+    CHECK(!drm_submitq_pending(&s->defer) && !strcmp(s->hang_shadow ? "shadow" : "mmio","shadow"));
+    CHECK(savage2d_drm_wait(s,1)==-EIO && savage2d_drm_finish(s)==-EIO && !bus.overflow);
+    CHECK(savage2d_drm_queue(s,frame,n,&done,false)==-EIO);
+    bus.frozen=false;
+    CHECK(!savage2d_drm_defer_attach(s,0,0));
+    s->shadow_on=false; s->shadow=0; s->stream_sleep=0; s->stream_yield=0;
+    free(queue_storage); queue_storage=0;
+    puts("fx-q3submit: an engine that stops consuming is contained after the FIFO wait's bound (quarantine, queue dropped, tickets never complete) PASS");
+}
+int main(void)
+{
+    bci_log=malloc(LOG_WORDS*sizeof(*bci_log)); CHECK(bci_log!=0);
+    overlap();
+    backpressure();
+    tickets();
+    switches();
+    hang();
+    free(bci_log);
+    return failures ? 1 : 0;
+}

@@ -151,7 +151,11 @@ static bool idle_status(struct savage2d *s, uint32_t value) { return savage2d_st
  * deadline as before (render3d_hang). */
 #define RENDER3D_WAIT_US 500000u
 #define RENDER3D_POLLS (RENDER3D_WAIT_US / POLL_US + 1u)
-struct bci_budget { uint64_t start, last, max_gap, deadline, yield_after; unsigned reads; bool untimed; };
+struct bci_budget { uint64_t start, last, max_gap, deadline, yield_after; unsigned reads; bool untimed;
+    /* fx-q3submit: nowait = a FIFO credit read without room returns at once
+     * (blocked set, -EAGAIN, no wait counted) instead of waiting; wrote =
+     * the words fifo_send_budget has written under this budget. */
+    bool nowait, blocked; unsigned wrote; };
 /* fx-kstall: runtime waits yield from the first SLICE_US, including when
  * sleeping is unavailable/refused. No 20 ms grace in a kernel CPU hold. */
 static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budget, uint64_t now, uint64_t *last)
@@ -774,6 +778,10 @@ static bool stream_notice(struct savage2d *s, unsigned flush_ms, const char *fmt
 static int render3d_hang(struct savage2d *s)
 {
     if (s->quarantined) return -EIO;
+    /* fx-q3submit: words that never reached the engine are dropped with the
+     * hung stream; like the ring's tickets after a reset, theirs never
+     * complete (the 3D owner ends the client). */
+    drm_submitq_discard(&s->defer); s->defer_blocked=false;
     s->render3d_hang = true; s->render3d_reset = false; s->ge_idle = false;
     s->hang_shadow=s->shadow_on;
     /* The failing wait's own last read, not the retained completed status. */
@@ -1024,6 +1032,7 @@ static int fifo_space_shadow(struct savage2d *s, unsigned need, struct bci_budge
             return 0;
         }
         fifo_free = 0;
+        if (budget && budget->nowait) { budget->blocked = true; return -EAGAIN; }   /* fx-q3submit */
         s->fifo_waits++;                 /* a read without room, as the MMIO wait counts */
         if (!waited) s->shadow_waits++;  /* one credit wait answered from the page */
         waited = true;
@@ -1084,6 +1093,7 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
             if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
             return 0;
         }
+        if (budget && budget->nowait) { budget->blocked = true; return -EAGAIN; }   /* fx-q3submit */
         s->fifo_waits++;
         waited=true;
         sleeping = may_sleep && feed_covers_sleep(s, used);
@@ -1109,6 +1119,7 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
         if (s->io.write_bci) s->io.write_bci(s->io.ctx, words, chunk);
         else for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
         fifo_free -= chunk; words += chunk; n -= chunk;
+        if (budget) budget->wrote += chunk;
         feed_wrote(chunk);
     }
     return 0;
@@ -1259,7 +1270,17 @@ static uint32_t drm_event_word(struct savage2d *s)
     s->mmio_reads++;
     return s->io.read32(s->io.ctx,savage_family_event_reg(s->chip));
 }
-int savage2d_drm_poll(struct savage2d *s)
+static int defer_drain(struct savage2d *,int,uint64_t,unsigned);
+enum { DEFER_NOWAIT, DEFER_ALL, DEFER_TICKET, DEFER_ROOM };
+/* fx-q3submit: the ticket's fence still waits in the deferred queue (the
+ * queue's fences hold the newest tickets, drm_tail downwards). */
+static bool drm_unwritten(const struct savage2d *s,uint64_t ticket)
+{
+    const unsigned fences=drm_submitq_fences(&s->defer);
+    return fences && ticket>s->drm_tail-fences;
+}
+/* The ring alone: observed events retire tickets, the oldest batch's bound. */
+static int drm_poll_ring(struct savage2d *s)
 {
     if (!s || !s->active || s->quarantined) return -EIO;
     if (!s->drm_count) return 0;
@@ -1296,7 +1317,7 @@ int savage2d_drm_poll(struct savage2d *s)
             if (s->drm_ring[s->drm_head].deadline<bound) s->drm_ring[s->drm_head].deadline=bound;
         }
     }
-    s->event_pending=s->drm_count!=0;
+    s->event_pending=s->drm_count!=0 || drm_submitq_pending(&s->defer);
     if (s->gpu_pending_open) gpu_ring_read(s,s->io.now_us(s->io.ctx));
     /* Even an empty ring needs strict idle before CPU access/restoration. */
     if (s->drm_count && s->io.now_us(s->io.ctx)>=s->drm_ring[s->drm_head].deadline) {
@@ -1304,7 +1325,17 @@ int savage2d_drm_poll(struct savage2d *s)
     }
     return 0;
 }
-int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+/* fx-q3submit: every poll also hands the engine the deferred words that fit
+ * now (the display worker's poll, a wait's iterations: the engine stays fed
+ * while the caller waits for an older ticket). Never waits. */
+int savage2d_drm_poll(struct savage2d *s)
+{
+    int e=drm_poll_ring(s);
+    if (!e && drm_submitq_pending(&s->defer)) e=defer_drain(s,DEFER_NOWAIT,0,0);
+    return e;
+}
+/* The wait for a ticket whose fence the engine holds (!drm_unwritten). */
+static int drm_wait_written(struct savage2d *s,uint64_t ticket)
 {
     if (!s || !s->active || s->quarantined || ticket>s->drm_tail) return -EIO;
     if (ticket<=s->drm_done) return 0;
@@ -1358,8 +1389,186 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
     if (!e && s->drm_done<ticket) { s->reason="render3d_poll_limit"; e=render3d_hang(s); }
     return e;
 }
+/* fx-q3submit: the deferred queue (savage2d.h `defer`, ../drm/submitq.h).
+ *
+ * Upstream: Linux v6.1.100 savage_bci.c. With command DMA the ioctl copies
+ * its words into DMA pages (savage_dma_alloc 381-436), savage_dma_flush
+ * (438-520) tells the engine to fetch them and returns, and the caller
+ * waits only for a page the engine still owes (savage_dma_wait 353-378).
+ * On the SuperSavage command DMA is off (xf86-video-savage 2.3.9
+ * savage_driver.c 1598-1603: "DMA is not supported on SuperSavages"; Mesa
+ * 7.11.2 savage_xmesa.c 506-507), the pages are the faked buffer and
+ * savage_fake_dma_flush (523-558) writes them into the BCI in the caller,
+ * each behind BEGIN_BCI's savage_bci_wait_fifo_shadow (53-79). That wait is
+ * the caller's: on the trial machine about 5 ms of every Quake III frame at
+ * 1024x768 (boot 124, [3d] sleep), in which the game cannot prepare the
+ * next frame although the engine, not the CPU, is at work.
+ *
+ * Here the words the FIFO has no room for go into kernel memory, which
+ * stands for the DMA pages, and the submission returns as savage_dma_flush
+ * does. They reach the BCI later through the same fifo_send_budget (the
+ * same credit rule, page size and status source) in exactly the order
+ * upstream's flush would have written them, with the fence each batch was
+ * promised (its ticket and tag issued at acceptance, so every wait that
+ * names a ticket still means "this and everything before it"). Nothing
+ * else writes the BCI meanwhile: the retained Mesa claim is the only
+ * writer while it is active, and every path that needs the engine idle or
+ * the CPU in its memory goes through savage2d_drm_wait/_finish, which hand
+ * the queue over first with the old bounded waits.
+ *
+ * mode: DEFER_NOWAIT writes what fits and returns (a blocked FIFO for
+ * RENDER3D_WAIT_US across such calls without one word accepted is the
+ * FIFO wait's timeout: fifo_timeout, render3d_hang); DEFER_ALL until the
+ * queue is empty, DEFER_TICKET until `ticket`'s fence is written,
+ * DEFER_ROOM until `room` more words fit the queue: these wait as the
+ * direct submission did (sleeps counted in fifo_sleeps, each slice with its
+ * own RENDER3D_WAIT_US bound, the ring's oldest ticket when all
+ * SAVAGE_DRM_RING slots are owed). 0, or the hang's error. */
+#define DEFER_SLICE_WORDS 4096u   /* one faked-DMA buffer (SAVAGE_FAKE_DMA_SIZE dwords) per bounded wait */
+#define DEFER_CHECK_US 1000u      /* the dry check's status read, at most one a tick */
+static bool defer_active(const struct savage2d *s)
+{ return drm_submitq_ready(&s->defer) && s->drm_overlap && s->stream_sleep && !initializing && !probing; }
+static uint16_t drm_next_tag(const struct savage2d *s)
+{ uint16_t tag=(uint16_t)(s->event_tag+1u); return tag ? tag : 1; }
+static uint64_t defer_checked_us;
+static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room)
+{
+    struct drm_submitq *q=&s->defer;
+    static bool draining;   /* a wait inside the hand-over polls: no nested hand-over */
+    if (draining || !drm_submitq_pending(q)) return 0;
+    draining=true;
+    const bool wait=mode!=DEFER_NOWAIT;
+    uint64_t now=s->io.now_us(s->io.ctx);
+    /* Evidence for the records: words waited here while the engine had
+     * nothing left (idle engines, empty queue). One MM48C60 read, the
+     * register X's WaitQueue4 reads, at most once a tick. */
+    if (!wait && (!defer_checked_us || now-defer_checked_us>=DEFER_CHECK_US)) {
+        defer_checked_us=now;
+        uint32_t raw=s->io.read32(s->io.ctx,s->status_reg);
+        s->mmio_reads++; s->defer_checks++;
+        if (raw!=UINT32_MAX && !(raw&s->fifo_mask) && savage2d_status_idle(s,raw)) s->defer_dry++;
+    }
+    s->io.drain(s->io.ctx); fifo_free=0; fifo_busy=false;
+    int e=0; bool blocked=false; uint64_t words=0;
+    while (!e && drm_submitq_pending(q)) {
+        if (mode==DEFER_TICKET && !drm_unwritten(s,ticket)) break;
+        if (mode==DEFER_ROOM && drm_submitq_room(q,room)) break;
+        const struct drm_submitq_batch *b=drm_submitq_front(q);
+        now=s->io.now_us(s->io.ctx);
+        const uint64_t deadline=now+RENDER3D_WAIT_US;
+        struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=now+WAIT_US,.nowait=!wait};
+        uint32_t n=0; const uint32_t *span=drm_submitq_span(q,&n);
+        if (n) {
+            if (n>DEFER_SLICE_WORDS) n=DEFER_SLICE_WORDS;
+            int sent=fifo_send_budget(s,span,n,&budget);
+            if (budget.wrote) {
+                drm_submitq_consume(q,budget.wrote); words+=budget.wrote;
+                s->drm_open=true; s->defer_blocked=false;
+            }
+            if (sent && budget.blocked) { blocked=true; break; }
+            if (sent) e=render3d_hang(s);
+            continue;
+        }
+        if (b->fence) {
+            if (s->drm_count==SAVAGE_DRM_RING) {
+                if (wait) e=drm_wait_written(s,s->drm_ring[s->drm_head].ticket);
+                else {
+                    e=drm_poll_ring(s);
+                    if (!e && s->drm_count==SAVAGE_DRM_RING) break;   /* the ring's own deadline bounds this */
+                }
+                fifo_free=0; fifo_busy=false;
+                continue;
+            }
+            /* The fence goes whole: WAIT both engines, then the tag. */
+            int space=fifo_space(s,2,&budget);
+            if (space && budget.blocked) { blocked=true; break; }
+            const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|b->tag};
+            if (space || fifo_send_budget(s,fence,2,&budget)) { e=render3d_hang(s); continue; }
+            unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
+            s->drm_open=false; s->defer_blocked=false;
+            s->drm_ring[slot].tag=b->tag; s->drm_ring[slot].ticket=b->ticket;
+            s->drm_ring[slot].deadline=deadline; s->drm_count++;
+            if (s->drm_count>s->drm_high_water) s->drm_high_water=s->drm_count;
+            s->drm_ring[slot].queued_us=s->io.now_us(s->io.ctx);
+            gpu_ring_queued(s,s->drm_ring[slot].queued_us);
+        } else gpu_ring_queued(s,now);   /* the unfenced run has caught up */
+        (void)drm_submitq_pop(q);
+    }
+    if (!e) {
+        fifo_free=0; fifo_busy=false;
+        if (words) { s->defer_drained_words+=words; if (!wait) s->defer_drains++; }
+        if (blocked) {
+            now=s->io.now_us(s->io.ctx);
+            if (!s->defer_blocked) { s->defer_blocked=true; s->defer_blocked_since=now; }
+            else if (now-s->defer_blocked_since>=RENDER3D_WAIT_US) { s->reason="fifo_timeout"; e=render3d_hang(s); }
+        }
+    }
+    draining=false;
+    return e;
+}
+int savage2d_drm_defer_attach(struct savage2d *s,uint32_t *storage,uint32_t words)
+{
+    if (!s || (storage && !words)) return -EINVAL;
+    if (storage && drm_submitq_pending(&s->defer)) return -EBUSY;
+    /* Detaching drops what still waits (a client that ends on a lost
+     * engine; after a clean close's idle proof the queue is empty). */
+    drm_submitq_init(&s->defer,storage,storage ? words : 0);
+    s->defer_blocked=false;
+    return 0;
+}
+/* A batch accepted behind words that still wait: `fence` closes it with the
+ * next ticket and tag. The caller checked the room. */
+static int defer_accept(struct savage2d *s,const uint32_t *p,unsigned n,bool fence)
+{
+    const uint16_t tag=fence ? drm_next_tag(s) : 0;
+    if (!drm_submitq_push(&s->defer,p,n,fence,s->drm_tail+1u,tag)) return -ENOSPC;
+    if (fence) { s->drm_tail++; s->event_tag=tag; }
+    else s->drm_unfenced+=n;
+    s->event_pending=true; s->cpu_safe=false; s->submitted=true;
+    s->defer_returns++;
+    return 0;
+}
+/* Before a submission's own words: the older ones first. With the queue
+ * active they go without a wait and a batch that finds words still waiting
+ * joins them (*queued); a full queue is the back-pressure (the old bounded
+ * waits until the batch fits). */
+static int defer_before(struct savage2d *s,const uint32_t *p,unsigned n,bool fence,bool *queued)
+{
+    *queued=false;
+    if (!drm_submitq_pending(&s->defer)) return 0;
+    int e=defer_drain(s,defer_active(s) ? DEFER_NOWAIT : DEFER_ALL,0,0);
+    if (e || !drm_submitq_pending(&s->defer)) return e;
+    if (!drm_submitq_room(&s->defer,n)) {
+        s->defer_backpressure++;
+        e=defer_drain(s,DEFER_ROOM,0,n);
+        if (e || !drm_submitq_pending(&s->defer)) return e;
+    }
+    e=defer_accept(s,p,n,fence);
+    if (!e) *queued=true;
+    return e;
+}
+int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+{
+    if (!s || !s->active || s->quarantined || ticket>s->drm_tail) return -EIO;
+    if (ticket<=s->drm_done) return 0;
+    /* fx-q3submit: a ticket whose fence still waits in the queue. */
+    if (drm_unwritten(s,ticket)) {
+        s->defer_backpressure++;
+        int e=defer_drain(s,DEFER_TICKET,ticket,0);
+        if (e) return e;
+        if (drm_unwritten(s,ticket)) return -EIO;
+    }
+    return drm_wait_written(s,ticket);
+}
 int savage2d_drm_finish(struct savage2d *s)
 {
+    if (!s || !s->active || s->quarantined) return -EIO;
+    /* fx-q3submit: unfenced words too, which no ticket names. */
+    if (drm_submitq_pending(&s->defer)) {
+        s->defer_backpressure++;
+        int drained=defer_drain(s,DEFER_ALL,0,0);
+        if (drained) return drained;
+    }
     int e=savage2d_drm_wait(s,s->drm_tail);
     if (e) return e;
     uint64_t start=s->io.now_us(s->io.ctx);
@@ -1397,6 +1606,16 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     if (!s->render3d_qualified || !drm_chip(s)) return -EOPNOTSUPP;
     if (s->drm_tail==UINT64_MAX) return -ENOSPC;
     if (settle_marked(s)) return -EIO;   /* fx-deskmotion2: the queued copy first */
+    /* fx-q3submit: older deferred words first; behind words that still wait
+     * this batch is accepted whole, with its ticket and tag. */
+    bool queued=false;
+    int before=defer_before(s,p,n,true,&queued);
+    if (before) return before;
+    if (queued) {
+        s->stream=(struct savage_stream_record){.stage="deferred",.total=n,.event_expected=s->event_tag};
+        *done=n; return 0;
+    }
+    const bool defer=defer_active(s);
     if (s->drm_count==SAVAGE_DRM_RING) {
         int e=savage2d_drm_wait(s,s->drm_ring[s->drm_head].ticket);
         if (e) return e;
@@ -1428,18 +1647,51 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
         const uint32_t mask[]={0x960100d7u,UINT32_MAX};
         e=fifo_send_budget(s,mask,2,&budget);
     }
+    /* fx-q3submit: from here a FIFO without room ends the direct feed: the
+     * rest of the batch (from the very word, the BCI is one stream) and its
+     * fence wait in the queue and the caller returns. Only a rest larger
+     * than the whole queue is still fed with the old waits. */
+    bool deferred=false;
+    unsigned accepted=0;   /* words of this call the queue took */
+    budget.nowait=defer;
     while (!e && at<n) {
         if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
         unsigned size=mesa_packet_size(s,p+at,n-at);
+        budget.wrote=0;
         e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; continue; }
+        if (!budget.blocked) break;
+        const unsigned part=budget.wrote;
+        budget.blocked=false; e=0;
+        if (drm_submitq_push(&s->defer,p+at+part,n-at-part,true,s->drm_tail+1u,tag)) {
+            at+=part; accepted=n-at; deferred=true; break;
+        }
+        budget.nowait=false;
+        e=fifo_send_budget(s,p+at+part,size-part,&budget);
         if (!e) { at+=size; s->stream.commands++; }
     }
     const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|tag};
-    if (!e) e=fifo_send_budget(s,fence,2,&budget);
+    if (!e && !deferred && budget.nowait && fifo_space(s,2,&budget)) {
+        /* The fence alone waits (never half of it). */
+        if (!budget.blocked) e=-EIO;
+        else if (drm_submitq_push(&s->defer,0,0,true,s->drm_tail+1u,tag)) deferred=true;
+        else budget.nowait=false;
+        budget.blocked=false;
+    }
+    if (!e && !deferred) e=fifo_send_budget(s,fence,2,&budget);
     fifo_free=0; fifo_busy=false;
     stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
     s->stream.us=s->io.now_us(s->io.ctx)-start;
     if (e) return render3d_hang(s);
+    if (deferred) {
+        /* The ticket is issued now; the ring slot when the fence is written
+         * (defer_drain). Words already in the engine are unfenced until then. */
+        s->drm_tail++; s->drm_open=true; s->defer_returns++;
+        s->defer_blocked=true; s->defer_blocked_since=s->io.now_us(s->io.ctx);
+        /* A window that closed before the end leaves the rest to the
+         * caller's next call, as before; only its fence waits here. */
+        s->stream.stage="deferred"; *done=at+accepted; return 0;
+    }
     unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
     s->drm_open=false;   /* fx-q3cpu round 7: this fence covers the unfenced words before it */
     s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
@@ -1470,6 +1722,15 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
     if (!s->active || s->quarantined) return -EIO;
     if (!s->render3d_qualified || !drm_chip(s)) return -EOPNOTSUPP;
     if (settle_marked(s)) return -EIO;
+    /* fx-q3submit: as savage2d_drm_queue, without a fence. */
+    bool queued=false;
+    int before=defer_before(s,p,n,false,&queued);
+    if (before) return before;
+    if (queued) {
+        s->stream=(struct savage_stream_record){.stage="deferred",.total=n};
+        *done=n; return 0;
+    }
+    const bool defer=defer_active(s);
     if (s->cpu_safe) {
         /* fx-q3cpu round 5: the rebase after an idle proof stays on the
          * register (the engine's own tag, not a wait); counted. */
@@ -1490,16 +1751,31 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
         const uint32_t mask[]={0x960100d7u,UINT32_MAX};
         e=fifo_send_budget(s,mask,2,&budget);
     }
+    bool deferred=false;
+    budget.nowait=defer;   /* fx-q3submit */
     while (!e && at<n) {
         if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
         unsigned size=mesa_packet_size(s,p+at,n-at);
+        budget.wrote=0;
         e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; continue; }
+        if (!budget.blocked) break;
+        const unsigned part=budget.wrote;
+        budget.blocked=false; e=0;
+        if (drm_submitq_push(&s->defer,p+at+part,n-at-part,false,0,0)) { at+=part; deferred=true; break; }
+        budget.nowait=false;
+        e=fifo_send_budget(s,p+at+part,size-part,&budget);
         if (!e) { at+=size; s->stream.commands++; }
     }
     fifo_free=0; fifo_busy=false;
     stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
     s->stream.us=s->io.now_us(s->io.ctx)-start;
     if (e) return render3d_hang(s);
+    if (deferred) {
+        s->drm_unfenced+=n; s->drm_open=true; s->defer_returns++;
+        s->defer_blocked=true; s->defer_blocked_since=s->io.now_us(s->io.ctx);
+        s->stream.stage="deferred"; *done=n; return 0;
+    }
     s->drm_unfenced+=at;
     s->drm_open=true;    /* fx-q3cpu round 7: until a fence or an idle proof */
     gpu_ring_queued(s,s->io.now_us(s->io.ctx));
@@ -2092,6 +2368,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home,
         .crtc_lines=crtc_lines,.copy_mark=copy_mark,.offscreen_cpu=offscreen_cpu};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
+    drm_submitq_discard(&s->defer); s->defer_blocked=false;   /* fx-q3submit */
     s->area_on=false; s->drm_open=false; s->ddx_status=0;   /* fx-q3cpu round 7 */
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->flip_reported=0;

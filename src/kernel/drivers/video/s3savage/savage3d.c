@@ -3054,6 +3054,20 @@ int savage3d_mesa_poll(struct savage3d_device *d)
     }
     mesa_park(d); return 0;
 }
+/* fx-q3submit: the deferred words that fit the engine now, between the
+ * client's requests (the display worker, drm.h drm_driver drain). As
+ * savage3d_mesa_poll without the idle release: resume the parked claim,
+ * retire observed events, hand the words over without a wait, park. 1 while
+ * words still wait, 0 when none do, or the fault's error. */
+int savage3d_mesa_drain(struct savage3d_device *d)
+{
+    if (!d || !d->engine || !d->mesa_active || !drm_submitq_pending(&d->engine->defer)) return 0;
+    int e=mesa_resume(d); if (e) return e;
+    e=savage2d_drm_poll(d->engine);
+    if (e) return mesa_release(d,e);
+    mesa_park(d);
+    return drm_submitq_pending(&d->engine->defer) ? 1 : 0;
+}
 /* fx-q3cpu round 4: fence=false continues the control's stream without a
  * fence (savage2d_drm_queue_more); the control's last flush is fenced. */
 extern int savage2d_drm_validate_chip(const struct savage2d *,const uint32_t *,unsigned) __attribute__((weak));
