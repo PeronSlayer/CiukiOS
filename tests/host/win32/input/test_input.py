@@ -52,6 +52,7 @@ class InputTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps',result.stdout)
         self.assertIn('PASS fx-q3keys Quake III session',result.stdout)
+        self.assertIn('PASS fx-q3cin exclusive DirectInput mouse: one click is one K_MOUSE1',result.stdout)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
 
     def joystick_fixture(self):

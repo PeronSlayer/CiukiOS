@@ -655,11 +655,12 @@ static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_p
 static struct ciuki_input_event lease_queue[16];
 static UINT lease_queued, lease_reads;
 static UINT lease_cover, lease_cover_reads;   /* fx-scperf round 3: the route is a COVER route */
-static UINT lease_relative;
+static UINT lease_relative, lease_buttons;
 static void (*lease_read_hook)(void);
 static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
   (void)context; (void)h;
   if (kind == 1 && e && e->type == CIUKI_INPUT_MOTION && e->value == 3) lease_relative++;
+  if (e && e->type == CIUKI_INPUT_BUTTON) lease_buttons++;   /* fx-q3cin */
 }
 static void lease_race_press(void);
 /* fx-q3msg: this fixture's lease_queue stands for the kernel's lease ring
@@ -2502,16 +2503,18 @@ static void test_input(void) {
     puts("PASS fx-q3perf4 SetCursor: an unchanged cursor sends nothing, a new shape or visibility one message");
   }
   /* fx-dinputdirect: while the program holds the full-screen lease with the
-   * pointer taken (exclusive DirectInput), the kernel's routed records reach
-   * DirectInput and the USER queue with no desktop message at all. */
+   * pointer taken (SetCapture), the kernel's routed records reach
+   * DirectInput and the USER queue with no desktop message at all.
+   * fx-q3cin: the exclusive DirectInput case follows this block; it gets
+   * the device records and no mouse message. */
   {
     struct u32_window *lw = u32_window(windows[0]);
     HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture;
     discard();
     lease_relative = 0;
-    u32_capture = windows[0];   /* the game holds the mouse (SetCapture/exclusive DirectInput) */
+    u32_capture = windows[0];   /* the game holds the mouse (SetCapture) */
     CHECK(CiukiUserInputSubscribe(lease_sink, 0, 1));
-    lw->lease.active = 1; u32_input_exclusive = windows[0];
+    lw->lease.active = 1; u32_input_exclusive = 0;
     lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 1, .value = 3, .source = CIUKI_INPUT_SOURCE_LEASE};
     lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 40, .value2 = 50, .source = CIUKI_INPUT_SOURCE_LEASE};
     lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
@@ -2535,6 +2538,37 @@ static void test_input(void) {
     }
     CHECK(moves >= 1 && downs == 1 && ups == 1);
     CHECK(outgoing_count == sent_before);   /* zero desktop messages for four events */
+    /* fx-q3cin: the same four records with the DirectInput mouse acquired in
+     * exclusive mode. Windows generates no mouse messages then (Microsoft,
+     * DirectInput "Cooperative Levels"; Wine 10.0 RIDEV_NOLEGACY):
+     * the device gets the raw delta and both button transitions, the queue
+     * gets nothing, the cursor position and the key state stay current.
+     * Quake III reads both paths and ran every menu click twice. */
+    u32_input_exclusive = windows[0];
+    lease_relative = lease_buttons = 0;
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 1, .value = 3, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 44, .value2 = 52, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[3] = (struct ciuki_input_event){.type = CIUKI_INPUT_WHEEL, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 4;
+    sent_before = outgoing_count;
+    u32_pump();
+    CHECK(!lease_queued && lease_relative == 1 && lease_buttons == 1);
+    CHECK(u32_pointer.x == so.x + 44 && u32_pointer.y == so.y + 52);
+    CHECK(GetAsyncKeyState(1) & 0x8000);
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 1;
+    u32_pump();
+    CHECK(!lease_queued && lease_buttons == 2 && !(GetAsyncKeyState(1) & 0x8000));
+    UINT mouse_messages = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+      if ((m.message >= 0x200u && m.message <= 0x20eu) || (m.message >= 0xa0u && m.message <= 0xa9u) ||
+          m.message == 0x84u || m.message == 0x20u)   /* WM_NCHITTEST, WM_SETCURSOR */
+        mouse_messages++;
+    if (mouse_messages) printf("DBG fx-q3cin mouse messages under exclusive DirectInput: %u\n", mouse_messages);
+    CHECK(!mouse_messages && outgoing_count == sent_before);
+    u32_input_exclusive = 0;
+    puts("PASS fx-q3cin USER: exclusive DirectInput gets the routed records, the queue no mouse message; cursor position and key state stay current");
     /* Without the lease no read is made. */
     lw->lease.active = 0; reads_before = lease_reads; u32_pump(); CHECK(lease_reads == reads_before);
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture;
@@ -2551,7 +2585,7 @@ static void test_input(void) {
     HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture;
     discard();
     u32_capture = windows[0];
-    lw->lease.active = 1; u32_input_exclusive = windows[0];
+    lw->lease.active = 1; u32_input_exclusive = 0;   /* fx-q3cin: SetCapture; exclusive DirectInput queues no message */
     /* 1. Order: the desktop forwarded a press on its channel and armed the
      * route; the release is the kernel's first record. The press reaches the
      * channel while USER is already reading the ring: it must still be

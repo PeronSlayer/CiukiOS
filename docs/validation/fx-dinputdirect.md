@@ -54,7 +54,7 @@ Any change ends the route and takes the kernel's state back. The route is renewe
 
 **USER (`sdk/win32/user32/desktop.c` `lease_input_drain`).** Each pump reads the routed records, but only while a window of the program holds the lease and the pointer is exclusive or captured. The records are dispatched as the same `RELATIVE_EVENT`/`MOTION`/`BUTTON` packets the desktop sent, so DirectInput (`directinput.c` `receive`, which already pumps through `CiukiUserInputPump`) and the `WM_*` queue behave exactly as before.
 
-**Parity kept.** Like today, under exclusive DirectInput USER still receives client positions. Windows stops generating mouse messages in that mode. Removing them would be a separate change.
+**Parity kept.** Like today, under exclusive DirectInput USER still receives client positions. Windows stops generating mouse messages in that mode. Removing them would be a separate change. (Done by fx-q3cin, 2026-12-04: see `docs/validation/fx-q3cin.md`.)
 
 ## Tests (host)
 
