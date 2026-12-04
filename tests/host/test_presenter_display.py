@@ -79,6 +79,8 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlaccel resident primary:',result.stdout)
         self.assertIn('PASS fx-hlblack2 late resident primary:',result.stdout)
+        self.assertIn('PASS fx-hlblack3 software pointer on a flipped resident primary',result.stdout)
+        self.assertIn('PASS fx-hlblack3 composition handover',result.stdout)
         print(result.stdout,end='')
     def test_grant_handoff(self):
         program,env=self.build('tests/host/display_grant_handoff_test.c',['-fsanitize=address,undefined'])
@@ -101,6 +103,7 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-gamecursor pointer track route',result.stdout)
         self.assertIn('PASS fx-gamecursor2 pointer track map',result.stdout)
+        self.assertIn('PASS fx-hlblack3 pointer mover',result.stdout)
         print(result.stdout,end='')
     def test_lease_cursor_core(self):
         # fx-gamecursor2: the software lease pointer's pixel core.

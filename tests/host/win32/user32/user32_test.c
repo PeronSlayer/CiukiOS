@@ -404,10 +404,12 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
 static unsigned imm_diagnostics;
+static unsigned hlblack3_show_records; /* fx-hlblack3: "[user32] show" records (hlblack3_test.inc) */
 extern void host_play_input_observe(const char *,const char *,const char *) __attribute__((weak));
 void w32_diag(const char *a, const char *b, const char *c) {
   if (host_play_input_observe) host_play_input_observe(a,b,c);
   if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
+  if (!strncmp(c,"[user32] show hwnd=",19)) hlblack3_show_records++;
   printf("[win32] %s %s!%s\n", a, b, c);
 }
 /* This shared USER fixture models the English installation. The focused
@@ -5975,6 +5977,7 @@ static void hl_menu_run(BOOL x555) {
 #include "resident_test.inc"
 #include "hlblack_test.inc"
 #include "hlblack2_test.inc"
+#include "hlblack3_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9180,6 +9183,7 @@ static void run(void) {
   test_resident_overlapping_windows();
   test_hlblack();
   test_hlblack2();
+  test_hlblack3();
   test_glerror();
   test_startup_console_cost();
   test_q3load_console();

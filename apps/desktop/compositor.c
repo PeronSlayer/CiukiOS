@@ -8421,6 +8421,33 @@ void desk_lease_frame_skipped(struct desktop *d)
     d->engine_error=0; d->engine_op=d->engine_record=0;
     frame_outcome(d,0,0);
 }
+/* fx-hlblack3: what the desktop's frames did while it composed a paused
+ * lease (desk_v3_present_update), one record when the composition ends.
+ * Trial upd13f and upd13g have "[desktop] turn-cost ... frames=0" for every
+ * such composition (six of them, about 2 s each) and nothing that says at
+ * which step the frame stopped: every step below returns without a record.
+ * turns: frame attempts; then how many ended at each step (the display
+ * query refused, the composition surface not yet the leased mode's size, the
+ * pointer refused, a fence still pending, nothing damaged) and how many
+ * reached the composition. */
+static struct {
+    uint64_t begin_ns;
+    unsigned turns, info, size, pointer, fence, idle, frames;
+    uint64_t presents;
+} composed_frames;
+void desk_lease_compose_record(struct desktop *d, int begin)
+{
+    if (begin) {
+        memset(&composed_frames,0,sizeof(composed_frames));
+        composed_frames.begin_ns=time_now(d); composed_frames.presents=d->presents;
+        return;
+    }
+    fprintf(stderr,"[desktop] lease-compose ms=%u turns=%u frames=%u presents=%u info_refused=%u size_wait=%u "
+            "pointer_refused=%u fence_wait=%u no_damage=%u size=%ux%u\n",
+            (unsigned)((time_now(d)-composed_frames.begin_ns)/1000000u),composed_frames.turns,composed_frames.frames,
+            (unsigned)(d->presents-composed_frames.presents),composed_frames.info,composed_frames.size,
+            composed_frames.pointer,composed_frames.fence,composed_frames.idle,d->width,d->height);
+}
 static int redraw_frame(struct desktop *d)
 {
     frame_engine_allowed=0;
@@ -8432,10 +8459,15 @@ static int redraw_frame(struct desktop *d)
     /* Retain damage for lease return without cursor synchronization, fence
      * polls or composition against a display owned by another process. */
     if ((d->v3_lease_state && !d->v3_lease_composed)) return 0;
+    int composing=d->v3_lease_state && d->v3_lease_composed;
+    if (composing) composed_frames.turns++;
     if (d->v3_lease_composed && d->display_info) {
         struct ciuki_framebuffer_info fb;
-        if (d->display_info(d->display,&fb) || fb.width!=d->width || fb.height!=d->height)
+        if (d->display_info(d->display,&fb)) { if (composing) composed_frames.info++; return 0; }
+        if (fb.width!=d->width || fb.height!=d->height) {
+            if (composing) composed_frames.size++;
             return 0; /* display_poll must resize the composition surface first */
+        }
     }
     /* fx-lockspin: every refused or unfinished frame moves the deadline
      * forward. A session whose console is hidden (secure screen, lock,
@@ -8447,6 +8479,7 @@ static int redraw_frame(struct desktop *d)
      * kept; the retry follows the fx-fsload backoff and the RESYNC that
      * returns the console ends it (input.c). */
     int sync_error=desk_pointer_sync(d);
+    if (sync_error && composing) composed_frames.pointer++;
     if (sync_error) {
         if (sync_error==-EBUSY && d->pointer_position) (void)desk_reveal_concealed(d);   /* fx-animfluid round 5 */
         d->next_frame_ns=refused_frame_time(d,time_now(d)); errno=-sync_error; return -1;
@@ -8459,6 +8492,7 @@ static int redraw_frame(struct desktop *d)
         struct ciuki_batch_reply result;
         int e=d->fence(d->display,d->recovering_fence,CIUKI_FENCE_WAIT,1,&result);
         if (e || !(result.flags&CIUKI_FENCE_CPU_SAFE)) {
+            if (composing) composed_frames.fence++;
             /* fx-lockspin: a refused poll backs off; a busy engine is polled at the frame cadence. */
             d->next_frame_ns=e ? refused_frame_time(d,time_now(d)) : time_now(d)+DESK_FRAME_NS;
             return 0;
@@ -8502,7 +8536,10 @@ static int redraw_frame(struct desktop *d)
     desk_scene_reconcile(d);
     if (!d->damage.count && !d->move_damage.count && !d->present_damage.count && !d->cursor_dirty &&
         !(!d->animation.active && d->animation.hold.active) &&
-        !(d->animation.active && desk_hold_pending(d))) return 0;   /* a slice or final hold commit */
+        !(d->animation.active && desk_hold_pending(d))) {
+        if (composing) composed_frames.idle++;
+        return 0;   /* a slice or final hold commit */
+    }
     /* A RESYNC/damage can precede the mode-counter service turn. Refresh
      * the existing grant query before any generation-tagged engine request;
      * an unchanged layout can still have a new framebuffer lease. */
@@ -8510,8 +8547,14 @@ static int redraw_frame(struct desktop *d)
         /* f2-95: a refused query (display owned elsewhere, mode change) is
          * retried at the frame cadence, never on every 1 ms service turn. */
         struct ciuki_framebuffer_info fb;
-        if (d->display_info(d->display,&fb)) { int e=errno; d->next_frame_ns=refused_frame_time(d,time_now(d)); errno=e; return -1; }
-        if (fb.width!=d->width || fb.height!=d->height) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; errno=EAGAIN; return -1; }
+        if (d->display_info(d->display,&fb)) {
+            int e=errno; if (composing) composed_frames.info++;
+            d->next_frame_ns=refused_frame_time(d,time_now(d)); errno=e; return -1;
+        }
+        if (fb.width!=d->width || fb.height!=d->height) {
+            if (composing) composed_frames.size++;
+            d->next_frame_ns=time_now(d)+DESK_FRAME_NS; errno=EAGAIN; return -1;
+        }
         if (fb.generation!=d->accel_generation) {
             d->lfb_bytes_per_pixel=(fb.bpp+7)/8;
             desk_accel_reset(d,fb.generation);
@@ -8536,6 +8579,7 @@ static int redraw_frame(struct desktop *d)
     }
     struct desk_frame_stats *s=&d->frame_stats;
     memset(s,0,sizeof(*s)); s->frames=1;
+    if (composing) composed_frames.frames++;
     /* fx-anim3d round 3: the last frame's queued 3D copy completes (and the
      * engine goes back to the 2D owner) before this frame's first access to
      * the screen: one frame in flight, as a GL compositor's swap fence. */

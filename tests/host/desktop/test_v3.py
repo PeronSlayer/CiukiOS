@@ -40,6 +40,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
         self.assertIn('PASS fx-glerror desktop:', result.stdout)
+        self.assertIn('PASS fx-hlblack3 holder dialog:', result.stdout)
         self.assertIn('RESULT fx-w32resize desktop failures=0', result.stdout)   # fx-w32resize
         self.assertIn('PASS fx-w32resize desktop:', result.stdout)
         self.assertIn('PASS fx-mouseaccel volatile mouse tuple/speed', result.stdout)

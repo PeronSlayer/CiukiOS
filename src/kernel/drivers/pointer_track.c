@@ -137,8 +137,18 @@ int pointer_track_publish(const struct ciuki_pointer_track *p)
                  (uint32_t)p->clip_y + (uint32_t)p->clip_h > height)) return -EINVAL;
     if (!mover) {
         kwait_init(&changed);
-        mover = task_create_kernel("pointer", mover_main, 0, P_DEVICE);
-        if (!mover) return -ENOMEM;
+        struct task *created = task_create_kernel("pointer", mover_main, 0, P_DEVICE);
+        if (!created) return -ENOMEM;
+        /* fx-hlblack3: task_create_kernel returns a task that is not on the
+         * run queue (state T_BLOCKED, no waiter record); only task_start
+         * makes it run. Without it mover_main never executed: no wake of
+         * `changed` finds a waiter that never waited. Every trial log has
+         * ptrack=P/M/0/0/D (moves and refusals both 0 with thousands of
+         * motions) and no "[pointer] track" record; the pointer of a leased
+         * screen whose mouse is routed to the game (the desktop reads no
+         * motion then) stood where the lease began. */
+        mover = created;
+        task_start(created);
     }
     struct ptrack_publish q = { .armed = true, .clip = clip, .generation = p->generation, .sequence = p->sequence,
         .threshold1=p->size==sizeof(*p) ? p->threshold1 : 0,

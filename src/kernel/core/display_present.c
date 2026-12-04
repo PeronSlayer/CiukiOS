@@ -2416,7 +2416,29 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
     transfer=true;
     kmutex_unlock(&lease_lock);
     if (a->first) {
-        kmutex_lock(&lease_lock); resident_forget(); kmutex_unlock(&lease_lock);
+        /* fx-hlblack3: the screen keeps its picture across the handover.
+         * A resident primary shown by a display-start flip lives in the
+         * offscreen rows; row 0 holds whatever was there before the first
+         * resident SHOW (black after the lease's mode set: trial upd13g,
+         * "present2d method=flip ... row=480", every frame "path=resident
+         * ... bytes=0"). flip_stop below shows row 0 again, so the picture
+         * went black until the desktop's first frame. One engine copy of the
+         * primary to row 0 first, as resident_frame_home does for a RAM
+         * FRAME; the transfer flag excludes every other request of the
+         * lease. Not under software gamma (row 0 then holds converted
+         * pixels, the primary raw ones). A refused copy changes nothing:
+         * the desktop's frame follows. */
+        const struct fb_device f=*fbdev_get();
+        kmutex_lock(&lease_lock);
+        if (resident_ready && resident[0].id && resident[0].row && resident[0].width==f.width &&
+            resident[0].height==f.height && fbdev_resident_command &&
+            (f.bpp==8 || gamma_hw || resident_gamma_identity(&gamma))) {
+            struct fb_rect r={0,(int32_t)resident[0].row,(int32_t)f.width,(int32_t)f.height};
+            int copied=fbdev_resident_command(fb_generation,resident_epoch,CIUKI_PRESENT2D_COPY,&r,0,0,0,NULL,0);
+            klog("[display] present_lease=compose-home pid=%u token=%u row=%u result=%d",a->pid,a->token,resident[0].row,copied);
+        }
+        resident_forget();
+        kmutex_unlock(&lease_lock);
         if (lease_input_disarm) lease_input_disarm("compose");
         if (pointer_track_disarm) pointer_track_disarm();
         fbdev_cursor_hide();

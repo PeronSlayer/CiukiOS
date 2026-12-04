@@ -6810,6 +6810,38 @@ static void lease_drawable_select(struct desktop *d)
         else if (!d->v3_lease_drawable) d->v3_lease_drawable=fallback;
     }
 }
+/* fx-hlblack3: a window the lease holder's own USER puts on the leased
+ * screen. On Windows 98 a full-screen program that draws with GDI has one
+ * screen surface: its dialogs and message boxes are ordinary windows GDI
+ * draws on the same primary, with no change of display owner (Microsoft
+ * Learn, IDirectDraw7::GetGDISurface: "the surface memory that GDI is
+ * treating as the primary surface"; SetCooperativeLevel: GDI output goes to
+ * the primary surface). USER's exclusive GDI presenter does that here for a
+ * 16- or 32-bit lease: it composes every visible top-level window of the
+ * holder onto the leased screen, each kept in video memory and copied by
+ * the engine (sdk/win32/user32/display.c gdi_compose,
+ * resident_windows_update), and input.c lease_cover_why already treats such
+ * a window as part of the leased screen ("only that program's windows are
+ * shown on it ... USER's exclusive GDI presenter for its own dialogs").
+ * fx-u13glerror (upd13c) made every window above the drawable pause the
+ * lease, the holder's own included: the kernel then forgets the lease's
+ * resident storage and shows row 0, which a resident lease never wrote
+ * (black), and the desktop composes the whole session in the leased mode.
+ * Trial upd13g, the Half-Life launcher's quit confirmation (640x480x16):
+ * "present_lease=compose ... desktop=1", then "[desktop] turn-cost ...
+ * frames=0" for the 2 s the dialog was open (the same in upd13f, four
+ * times): a black screen, the dialog never drawn. That pause stays for what
+ * USER cannot show: a ChangeDisplaySettings mode with an OpenGL drawable
+ * (Quake III's error console, fx-u13glerror), a GPU-owned drawable, an 8-bit
+ * lease (USER leaves those to their program's palette), another process's
+ * window, a system dialog, a hidden or minimised drawable. */
+static int lease_holder_presents(const struct desktop *d, const struct desk_client *c, const struct desk_client *q)
+{
+    return !d->v3_lease_cds && (d->v3_lease_bpp==16 || d->v3_lease_bpp==32) &&
+        c->window_id==d->v3_lease_window && !c->gpu_state && !c->v3_cds_borrower &&
+        q->pid==d->v3_lease_pid && q->version==DESK_V3_VERSION && !q->internal && !q->gpu_state;
+}
+#pragma weak desk_lease_compose_record
 void desk_v3_present_update(struct desktop *d)
 {
     if (d->v3_lease_state!=1) return;
@@ -6826,13 +6858,15 @@ void desk_v3_present_update(struct desktop *d)
     for (int k=0;!pause && k<DESK_CLIENTS;k++) {
         const struct desk_client *q=&d->clients[k];
         if (k!=i && q->window_id!=d->v3_lease_window &&
-            (visible ? q->order>c->order : q->pid==d->v3_lease_pid || system_dialog(q)) &&
+            (visible ? q->order>c->order && !lease_holder_presents(d,c,q) :
+                       q->pid==d->v3_lease_pid || system_dialog(q)) &&
             desk_scene_visible(d,q))
             pause=1;
     }
     if (pause==!!d->v3_lease_composed) return;
     if (!d->v3_present_pause || d->v3_present_pause(d,pause)) return; /* busy: retry before repaint/heartbeat */
     d->v3_lease_composed=pause;
+    if (desk_lease_compose_record) desk_lease_compose_record(d,pause);
     if (pause) desk_v3_pointer_release(d);
     d->frame_valid=d->scanout_valid=d->cursor_valid=0;
     d->hw_cursor=d->hw_cursor_shown=0; d->cursor_dirty=1;
