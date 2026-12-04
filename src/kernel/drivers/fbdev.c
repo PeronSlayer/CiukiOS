@@ -3947,6 +3947,23 @@ int fbdev_resident_admit(uint32_t generation, uint32_t epoch)
     presenter_unlock();
     return e;
 }
+/* fx-hlblack2: one row out of video memory in aligned 32-bit loads: bytes
+ * up to the source's alignment, whole words, the tail in bytes (Linux
+ * arch/x86/lib/iomem.c memcpy_fromio: align the I/O side, then rep movs).
+ * The READ used to load byte by byte; on write-combined or uncached video
+ * memory every load is a bus access (trial upd13f: 640x480x16 read back in
+ * 396-468 ms, "syscall-slow ... Display op=513 action=9"). */
+static void vram_read_row(uint8_t *to, const volatile uint8_t *from, size_t bytes)
+{
+    while (bytes && ((uintptr_t)from&3u)) { *to++=*from++; bytes--; }
+    const volatile uint32_t *words=(const volatile uint32_t *)(const void *)from;
+    for (;bytes>=4;bytes-=4,to+=4) {
+        uint32_t value=*words++;
+        memcpy(to,&value,4);
+    }
+    from=(const volatile uint8_t *)(const void *)words;
+    while (bytes--) *to++=*from++;
+}
 int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
                            const struct fb_rect *r, int32_t x, int32_t y,
                            uint32_t colour, void *rows, uint32_t pitch)
@@ -4006,8 +4023,8 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
                     (uint32_t)r->height*device.pitch,first,end) : device.mapped+(size_t)r->y*device.pitch;
                 if (!src) e=-EIO;
                 else for (int32_t row=0;row<r->height;row++)
-                    for (int32_t b=0;b<r->width*(int32_t)bytes;b++)
-                        ((uint8_t *)rows)[(size_t)row*pitch+(unsigned)b]=src[(size_t)row*device.pitch+(size_t)r->x*bytes+(unsigned)b];
+                    vram_read_row((uint8_t *)rows+(size_t)row*pitch,
+                        src+(size_t)row*device.pitch+(size_t)r->x*bytes,(size_t)r->width*bytes);
                 if (windowed && src) vmm_revoke_mmio(capture_window,capture_capacity);
             } else e=-EINVAL;
         }

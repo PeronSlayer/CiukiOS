@@ -182,7 +182,8 @@ static const struct {
                EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,
                EXPORT(w32_gdi_resident_surface),
                EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */,
-               EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */};
+               EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */,
+               EXPORT(SetPixel) /* fx-hlblack2: a software primitive on a resident window */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

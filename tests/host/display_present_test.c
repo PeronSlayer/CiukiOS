@@ -181,9 +181,14 @@ int fbdev_resident_info(uint32_t generation,bool acquire,uint32_t *first,uint32_
 int fbdev_resident_command(uint32_t generation,uint32_t epoch,unsigned operation,const struct fb_rect *r,
                            int32_t x,int32_t y,uint32_t colour,void *rows,uint32_t pitch)
 {
-    (void)r;(void)x;(void)y;(void)colour;(void)rows;(void)pitch;
+    (void)colour;(void)rows;(void)pitch;
     assert(generation==device.generation && epoch==1 && suspended && lease_lock.owner);
-    assert(operation==CIUKI_PRESENT2D_FILL);
+    /* fx-hlblack2: a new primary in the offscreen rows starts as a copy of
+     * the screen (row 0); an offscreen allocation is cleared. */
+    if (operation==CIUKI_PRESENT2D_COPY)
+        assert(!r->x && !r->y && r->width==(int32_t)device.width && r->height==(int32_t)device.height &&
+               !x && y>=(int32_t)device.height);
+    else assert(operation==CIUKI_PRESENT2D_FILL);
     writes++;if(on_write)on_write();return 0;
 }
 int fbdev_capture(uint32_t generation,uint32_t *out,uint32_t n){

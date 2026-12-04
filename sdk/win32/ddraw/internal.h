@@ -94,6 +94,7 @@ struct dd_surface {
   DDCOLOR color;
   DDGAMMA gamma;
   DWORD resident_id, resident_token, resident_generation, resident_stale, resident_dc;
+  DWORD resident_ram, resident_ram_token, resident_ram_generation; /* fx-hlblack2: the lease during which CPU drawing reached this surface without resident storage */
 };
 struct dd_device {
   struct dd_object base;

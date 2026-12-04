@@ -113,6 +113,14 @@ static void test_resident_overlapping_windows(void) {
     CHECK(resident_model_reads==reads && resident_model_writes==writes);
     if (bpp==16) {
       const struct u32_surface *retained=u32_display_target(w);
+      /* fx-hlblack2: the staging image follows every engine draw, so a
+       * takeover has something to read back only after an upload the
+       * kernel refused (a busy frame): that software draw is not in VRAM. */
+      BOOL(W32API *move_to)(DWORD,int,int,POINT *)=host_gdi_proc("MoveToEx");
+      BOOL(W32API *line_to)(DWORD,int,int)=host_gdi_proc("LineTo");CHECK(move_to && line_to);
+      resident_model_error_id=root_id;resident_model_error=16;
+      CHECK(move_to(U32_PTR(held),7,7,0));(void)line_to(U32_PTR(held),9,7);
+      CHECK(!resident_model_error);
       resident_model_error_id=root_id;
       resident_model_error=5; /* first readback fails before GL takeover */
       CHECK(!u32_display_gpu_handoff());

@@ -3,13 +3,82 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <ciuki/abi.h>
+/* fx-hlblack2: STALE is the part of the staging image that VRAM changed
+ * and RAM did not follow (empty: the image is current). An engine fill or
+ * copy is repeated in the staging image (RAM to RAM), so the next software
+ * primitive needs no readback; what cannot be repeated is added to STALE and
+ * only that rectangle is read. Trial upd13f, the Half-Life launcher as a
+ * resident window: every software primitive after an engine draw read the
+ * whole window back from video memory ("syscall-slow ... Display op=513
+ * action=9 ... ms=396"). Windows 98 keeps this rule in the DIB engine: a
+ * driver that accelerates a primitive on a surface the engine also draws on
+ * owns the coherence of both (DDK, "DIB engine" / BeginAccess-EndAccess);
+ * DirectDraw's Lock on a video-memory surface is the only whole readback. */
 static struct resident_binding {
   const void *bits;
   gdi_resident_call call;
   void *opaque;
-  int stale, cpu, fault;
+  RECT stale;
+  int cpu, fault;
   int stamp;
 } resident_bindings[64];
+static int stale_any(const struct resident_binding *b) {
+  return b->stale.left<b->stale.right && b->stale.top<b->stale.bottom;
+}
+static void stale_all(struct resident_binding *b, const struct w32_dib *s) {
+  b->stale=(RECT){0,0,(LONG)s->width,(LONG)s->height};
+}
+static void stale_add(struct resident_binding *b, const struct w32_dib *s, const RECT *r) {
+  if (!s->top_down) { stale_all(b,s); return; }
+  RECT c={r->left<0 ? 0 : r->left,r->top<0 ? 0 : r->top,
+      r->right>(LONG)s->width ? (LONG)s->width : r->right,r->bottom>(LONG)s->height ? (LONG)s->height : r->bottom};
+  if (c.left>=c.right || c.top>=c.bottom) return;
+  if (!stale_any(b)) { b->stale=c; return; }
+  if (c.left<b->stale.left) b->stale.left=c.left;
+  if (c.top<b->stale.top) b->stale.top=c.top;
+  if (c.right>b->stale.right) b->stale.right=c.right;
+  if (c.bottom>b->stale.bottom) b->stale.bottom=c.bottom;
+}
+/* R of the staging image now equals VRAM: a stale part inside it is gone. */
+static void stale_covered(struct resident_binding *b, const RECT *r) {
+  if (stale_any(b) && r->left<=b->stale.left && r->top<=b->stale.top &&
+      r->right>=b->stale.right && r->bottom>=b->stale.bottom) b->stale=(RECT){0,0,0,0};
+}
+static int stale_hits(const struct resident_binding *b, const RECT *r) {
+  return stale_any(b) && r->left<b->stale.right && b->stale.left<r->right &&
+      r->top<b->stale.bottom && b->stale.top<r->bottom;
+}
+static int mirrors(const struct w32_dib *s, const RECT *r) {
+  return s->top_down && (s->bpp==8 || s->bpp==16 || s->bpp==24 || s->bpp==32) &&
+      r->left>=0 && r->top>=0 && r->right<=(LONG)s->width && r->bottom<=(LONG)s->height;
+}
+/* The engine's solid fill, repeated in RAM: the same device value in every
+ * byte the engine wrote. */
+static void mirror_fill(const struct w32_dib *s, const RECT *r, DWORD value) {
+  unsigned bytes=s->bpp/8, w=(unsigned)(r->right-r->left);
+  for (LONG y=r->top;y<r->bottom;y++) {
+    uint8_t *p=s->bits+(DWORD)y*s->pitch+(DWORD)r->left*bytes;
+    if (bytes==1) w32_fill(p,(uint8_t)value,w);
+    else if (bytes==2 && !((uintptr_t)p&1u)) { uint16_t *q=(uint16_t *)(void *)p; for (unsigned x=0;x<w;x++) q[x]=(uint16_t)value; }
+    else if (bytes==4 && !((uintptr_t)p&3u)) { uint32_t *q=(uint32_t *)(void *)p; for (unsigned x=0;x<w;x++) q[x]=value; }
+    else for (unsigned x=0;x<w;x++) for (unsigned c=0;c<bytes;c++) p[x*bytes+c]=(uint8_t)(value>>(c*8));
+  }
+}
+/* The engine's copy, repeated in RAM; rows in the order an overlapping
+ * screen-to-screen copy needs. */
+static void mirror_copy(const struct w32_dib *d, const RECT *r, const struct w32_dib *s, POINT p) {
+  unsigned bytes=d->bpp/8, w=(unsigned)(r->right-r->left)*bytes;
+  LONG h=r->bottom-r->top;
+  int up=d->bits==s->bits && r->top>p.y;
+  for (LONG i=0;i<h;i++) {
+    LONG y=up ? h-1-i : i;
+    uint8_t *to=d->bits+(DWORD)(r->top+y)*d->pitch+(DWORD)r->left*bytes;
+    const uint8_t *from=s->bits+(DWORD)(p.y+y)*s->pitch+(DWORD)p.x*bytes;
+    if ((uintptr_t)to>(uintptr_t)from && (uintptr_t)to-(uintptr_t)from<w)
+      for (unsigned n=w;n;n--) to[n-1]=from[n-1];
+    else w32_copy(to,from,w);
+  }
+}
 void gdi_resident_reset(void) {
   w32_fill(resident_bindings,0,sizeof(resident_bindings));
 }
@@ -33,26 +102,33 @@ BOOL W32API w32_gdi_resident_surface(const void *surface, gdi_resident_call call
   if (!b) return 0;
   /* Private attach notification, under GDI's lock. USER seeds a newly
    * moved window here, after the last CPU draw and before its first engine
-   * draw. DirectDraw already owns current VRAM and only binds it. */
-  if (call(opaque,0,0,s,0,0)<=0) return 0;
-  *b=(struct resident_binding){s->bits,call,opaque,1,0,0,call(opaque,~0u,0,s,0,0)};
+   * draw, and answers 2: VRAM is a copy of this staging image, nothing is
+   * stale. DirectDraw already owns current VRAM and only binds it (1): the
+   * staging image is unknown until its first readback. */
+  int attached=call(opaque,0,0,s,0,0);
+  if (attached<=0) return 0;
+  *b=(struct resident_binding){s->bits,call,opaque,{0,0,0,0},0,0,call(opaque,~0u,0,s,0,0)};
+  if (attached!=2) stale_all(b,s);
   return 1;
+}
+/* Another consumer's RAM FRAME can update the shared primary while its
+ * CPU staging image is idle. The private query carries no pixel data. */
+static void stamp_check(struct resident_binding *b, const struct w32_dib *s) {
+  int stamp=b->call(b->opaque,~0u,0,s,0,0);
+  if (stamp!=b->stamp) { b->stamp=stamp; stale_all(b,s); }
 }
 int gdi_resident_read(const struct w32_dib *s) {
   struct resident_binding *b=binding(s);
   if (!b) return 1;
   if (b->fault) return 0;
   if (b->cpu) return b->cpu>0;
-  /* Another consumer's RAM FRAME can update the shared primary while its
-   * CPU staging image is idle. The private query carries no pixel data. */
-  int stamp=b->call(b->opaque,~0u,0,s,0,0);
-  if (stamp!=b->stamp) { b->stamp=stamp; b->stale=1; }
-  RECT all={0,0,(LONG)s->width,(LONG)s->height};
-  if (b->stale && b->call(b->opaque,CIUKI_PRESENT2D_READ,&all,s,0,0)<=0) {
+  stamp_check(b,s);
+  /* Only what VRAM holds and RAM does not. */
+  if (stale_any(b) && b->call(b->opaque,CIUKI_PRESENT2D_READ,&b->stale,s,0,0)<=0) {
     b->cpu=-1; /* an aborted CPU primitive must not upload its old staging */
     return 0;
   }
-  b->stale=0; b->cpu=1;
+  b->stale=(RECT){0,0,0,0}; b->cpu=1;
   return 1;
 }
 int gdi_resident_written(const struct w32_dib *s, const RECT *r) {
@@ -64,7 +140,7 @@ int gdi_resident_written(const struct w32_dib *s, const RECT *r) {
       if (result!=-11 && result!=-16) b->fault=1;
       /* The failed CPU draw is not a new resident image. A later access
        * reads the current front instead of replaying this staging damage. */
-      b->stale=1;b->cpu=0;
+      stale_all(b,s);b->cpu=0;
       return 0;
     }
   }
@@ -75,10 +151,14 @@ int gdi_resident_fill(struct w32_dib *s, const RECT *r, DWORD value) {
   if (!b) return 0;
   if (b->fault) return -1;
   int result=b->call(b->opaque,CIUKI_PRESENT2D_FILL,r,0,0,value);
-  if (result>0) { b->stale=1; b->cpu=0; }
+  if (result>0) {
+    if (mirrors(s,r)) { mirror_fill(s,r,value); stale_covered(b,r); }
+    else stale_add(b,s,r);
+    b->cpu=0;
+  }
   else if (result<0) {
     if (result!=-11 && result!=-16) b->fault=1;
-    b->stale=1;b->cpu=0;
+    stale_all(b,s);b->cpu=0;
   }
   return result;
 }
@@ -94,10 +174,19 @@ int gdi_resident_copy(struct w32_dib *d, const RECT *r, const struct w32_dib *s,
   int video=source && source->call==b->call;
   if (!video && !gdi_resident_read(s)) return -1;
   int result=b->call(b->opaque,video ? CIUKI_PRESENT2D_COPY : CIUKI_PRESENT2D_WRITE,r,s,&p,0);
-  if (result>0) { b->stale=1; b->cpu=0; }
+  if (result>0) {
+    /* The source's staging image is the copied picture unless VRAM moved
+     * ahead of it inside the source rectangle. */
+    RECT from={p.x,p.y,p.x+(r->right-r->left),p.y+(r->bottom-r->top)};
+    if (video && source!=b) stamp_check(source,s);
+    if (mirrors(d,r) && mirrors(s,&from) && !(video && stale_hits(source,&from))) {
+      mirror_copy(d,r,s,p); stale_covered(b,r);
+    } else stale_add(b,d,r);
+    b->cpu=0;
+  }
   else if (result<0) {
     if (result!=-11 && result!=-16) b->fault=1;
-    b->stale=1;b->cpu=0;
+    stale_all(b,d);b->cpu=0;
   }
   return result;
 }

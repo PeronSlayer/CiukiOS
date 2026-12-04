@@ -66,7 +66,59 @@ DDRESULT dd_native_surface(const struct dd_lease *l,struct ciuki_present2d *q) {
   }
   return 0;
 }
+/* fx-hlblack2: a primary that becomes resident after the program's RAM
+ * frames (the accelerator finished its initialisation late: trial upd13f,
+ * "first-frame ... path=direct"). The picture the program drew in RAM is
+ * uploaded when the primary attaches; a Lock afterwards reads it back, and
+ * a partial Blt shows it around the blitted part. A primary the program
+ * never drew in RAM still takes the shared image as it is (the existing
+ * case below). */
+static void resident_late_primary_test(void) {
+  w32_ddraw_set_backend(&backend);
+  DD *root=device();
+  assert(!COOP(root,1,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN) && !SETMODE(root,640,480,16));
+  DD *front=primary(root,0);
+  struct dd_surface *f=front->owner;
+  /* RAM frames: no resident storage yet. */
+  DDDESC2 locked={.old.size=sizeof(locked)};
+  assert(!LOCK(front,0,&locked.old,DDLOCK_WAIT));
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++) {
+    uint16_t v=(uint16_t)(x*7u+y*13u+1u);memcpy((uint8_t *)locked.old.pixels+y*locked.old.pitch+x*2,&v,2);
+  }
+  assert(!UNLOCK(front,0) && !f->resident_id);
+  /* The accelerator is ready: the kernel hands out a primary (cleared in
+   * this model; a copy of the screen in the kernel). */
+  resident_model_enabled=1; dd_backend=&dd_native_backend;
+  unsigned writes=resident_model_writes,reads=resident_model_reads;
+  DDFX fx={.size=sizeof(fx),.fill=0x07e0};RECT patch={100,120,116,128};
+  f->device->next_frame=0; /* the frame slot is free */
+  assert(!BLT(front,&patch,0,0,DDBLT_COLORFILL|DDBLT_WAIT,&fx));
+  assert(f->resident_id && resident_model_writes==writes+1 && resident_model_fills && resident_model_reads==reads);
+  struct resident_model_surface *shown=resident_model_find(f->resident_id);
+  assert(shown && resident_model_shown==f->resident_id);
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++) {
+    uint16_t v;memcpy(&v,shown->bits+y*shown->pitch+x*2,2);
+    BOOL in=x>=100 && x<116 && y>=120 && y<128;
+    assert(v==(in ? 0x07e0 : (uint16_t)(x*7u+y*13u+1u)));
+  }
+  /* The program's next Lock sees its own picture, not cleared rows. */
+  assert(!LOCK(front,0,&locked.old,DDLOCK_READONLY|DDLOCK_WAIT));
+  uint16_t v;memcpy(&v,(uint8_t *)locked.old.pixels+479*locked.old.pitch+639*2,2);
+  assert(v==(uint16_t)(639u*7u+479u*13u+1u));
+  memcpy(&v,(uint8_t *)locked.old.pixels+121*locked.old.pitch+101*2,2);assert(v==0x07e0);
+  assert(!UNLOCK(front,0));
+  /* Attached once: nothing is uploaded again. */
+  writes=resident_model_writes;
+  assert(!BLT(front,&patch,0,0,DDBLT_COLORFILL|DDBLT_WAIT,&fx) && resident_model_writes==writes);
+  RELEASE(front);
+  dd_backend=&backend; clean(root);
+  for (unsigned i=0;i<16;i++) { free(resident_model_surfaces[i].bits); resident_model_surfaces[i]=(struct resident_model_surface){0}; }
+  resident_model_enabled=0;resident_model_shown=0;
+  resident_model_reads=resident_model_writes=resident_model_fills=resident_model_copies=resident_model_flips=0;
+  puts("PASS fx-hlblack2 DirectDraw late resident primary: the picture drawn through RAM frames is uploaded when the primary attaches, a partial Blt shows it whole and the next Lock reads it back");
+}
 static void resident_ddraw_test(void) {
+  resident_late_primary_test();
   w32_ddraw_set_backend(&backend);
   DD *root=device();
   assert(!COOP(root,1,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN) && !SETMODE(root,640,480,16));

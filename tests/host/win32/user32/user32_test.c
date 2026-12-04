@@ -1145,6 +1145,11 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       __atomic_add_fetch(&frames_refused, 1, __ATOMIC_SEQ_CST);
       return 0;
     }
+    if (resident_model_enabled && resident_model_composing && r->action==W32_DISPLAY_FRAME) {
+      r->error = 11; /* fx-hlblack2: the desktop composes (admission) */
+      resident_model_refused++;
+      return 0;
+    }
     if (r->action==W32_DISPLAY_SURFACE && resident_model_enabled) {
       r->error=resident_model_call((void *)(uintptr_t)r->address);
       r->result=!r->error;
@@ -5969,6 +5974,7 @@ static void hl_menu_run(BOOL x555) {
 #include "q3load_test.inc"
 #include "resident_test.inc"
 #include "hlblack_test.inc"
+#include "hlblack2_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9173,6 +9179,7 @@ static void run(void) {
   test_hl_primary_surface();
   test_resident_overlapping_windows();
   test_hlblack();
+  test_hlblack2();
   test_glerror();
   test_startup_console_cost();
   test_q3load_console();
