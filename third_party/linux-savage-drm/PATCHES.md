@@ -31,6 +31,10 @@ item 6; items 1-5 list the earlier lanes' changes, verified against the original
    X.Org EXA copy (E2/E3 destination PBD = `front_offset`/`front_bd`, E4/E5 source SBD =
    `back_offset`/`back_bd`, `RECT | DEST_PBD | SRC_SBD_COLOR`, ROP copy) replaces the GBD
    destination, because CiukiOS renders into a private front plane, not the X screen.
+   fx-q3scanout (2026-12-04, no code change): `front_offset`/`front_bd` are data the port supplies in the
+   DDX's place (`mesa_drm.c mesa_drm_front_target`). For the client of an exclusive full-screen lease they
+   name the scanout (offset 0, the linear descriptor), so this same copy writes the screen once a frame as
+   upstream's GBD blit does; for every other client they name the private front plane as before.
 6. **Savage3D state checks** (fx-savagefam). `savage_state.c savage_dispatch_state`:
    `ciuki_savage_state` after `savage_verify_state_s3d` too, so the Savage3D/MX/IX register set
    gets the same CiukiOS target/texture/palette checks as the Savage4 set

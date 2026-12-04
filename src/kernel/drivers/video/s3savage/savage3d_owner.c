@@ -580,7 +580,20 @@ static int memory_write_block(void *ctx,uint32_t offset,const void *src,uint32_t
 }
 static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
-static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+/* fx-q3scanout: a Mesa client whose front buffer is the scanout queued a
+ * swap, or wrote its front buffer with the CPU, in the claim that now parks
+ * or ends (savage3d.h scanout_written, raised after drm_visible names the
+ * batch, so no proven park can come between): the lease's software pointer
+ * drops its saved pixels (render3d.h fbdev_render3d_scanout_written;
+ * presenter held, the claim's). Weak for the fixtures without fbdev. */
+extern void fbdev_render3d_scanout_written(void) __attribute__((weak));
+static void scanout_written_tell(void)
+{
+    if (!device || !device->scanout_written) return;
+    device->scanout_written=false;
+    if (fbdev_render3d_scanout_written) fbdev_render3d_scanout_written();
+}
+static void leave(void *ctx) { (void)ctx; scanout_written_tell(); fbdev_render3d_leave(); }
 static void job_yield(void *ctx) { (void)ctx; fbdev_render3d_yield(); }
 /* fx-q3disp: GPU backpressure waits sleep a tick (savage2d.h stream_sleep). */
 static int job_sleep(void *ctx) { (void)ctx; return fbdev_render3d_sleep(); }
@@ -599,6 +612,7 @@ extern void fbdev_render3d_park_screen(bool) __attribute__((weak));
 static void mesa_park(void *ctx)
 {
     (void)ctx;
+    scanout_written_tell();   /* fx-q3scanout */
     if (fbdev_render3d_park_screen)
         fbdev_render3d_park_screen(device && device->engine && !device->engine->quarantined && device->engine->drm_visible<=device->engine->drm_done);
     fbdev_render3d_park();
@@ -2248,6 +2262,29 @@ struct savage_mesa_client {
     bool family_marker;
     uint8_t *capture_data;
     uint32_t capture_used,capture_records,capture_frames,capture_target;
+    /* fx-q3scanout (drm.h "exclusive full-screen front buffer"; owner
+     * decision 2026-12-04). screen_lease: the common admission at OPEN.
+     * scanout_front: SAVAGE_CMD_SWAP's destination is the scanout (entered
+     * at a swap of the whole drawable, proven again at every swap), the
+     * private front plane is unused and PRESENT copies nothing.
+     * scanout_refused: the client's 3D engine rendered into its front
+     * buffer (it keeps the private plane and both copies for the next
+     * SAVAGE_SCANOUT_RETRY_SWAPS frames) or, scanout_changed, the proof
+     * failed (until it closes). scanout_dirty: words that write the scanout
+     * wait in the verifier's faked DMA for the next flush. scanout_bd: the
+     * destination descriptor in use. */
+    bool screen_lease,scanout_front,scanout_refused,scanout_dirty,scanout_changed;
+    /* scanout_clean: whole-drawable swaps since the client's 3D engine last
+     * rendered into its front buffer; SAVAGE_SCANOUT_RETRY_SWAPS of them let
+     * a client that left for such a draw (never one whose scanout changed)
+     * enter again, so one front draw (a loading icon) does not cost the
+     * second copy for the rest of the session, and a client that draws into
+     * its front buffer regularly pays at most one capture per that many
+     * frames. */
+    uint32_t scanout_clean,scanout_enters;
+    uint32_t scanout_bd;
+    uint64_t scanout_swaps,scanout_frames,scanout_reads,scanout_writes;
+    const char *scanout_reason;
 };
 /* Only one hardware client can own this device. File/verifier storage is
  * destroyed on a terminal close; these GPU obligations outlive the file. */
@@ -2263,8 +2300,13 @@ static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     m->submit_jobs++;
-    int e=m->async_ready ? savage3d_mesa_queue(m->device,&m->config,words,count) :
+    /* fx-q3scanout: a flush that holds a swap to the scanout is the
+     * engine's visible batch and the presentation's ticket. */
+    bool visible=m->scanout_dirty && m->async_ready;
+    int e=visible ? savage3d_mesa_queue_scanout(m->device,&m->config,words,count,true) :
+        m->async_ready ? savage3d_mesa_queue(m->device,&m->config,words,count) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
+    if(visible && !e) m->scanout_dirty=false;
     m->submit_us+=mesa_clock(m)-start;return e;
 }
 /* fx-q3cpu round 4: a faked-DMA flush that the control continues; the
@@ -2274,7 +2316,11 @@ static int mesa_submit_more(void *ctx,const uint32_t *words,unsigned count)
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     m->submit_jobs++;
-    int e=m->async_ready ? savage3d_mesa_queue_more(m->device,&m->config,words,count) :
+    /* fx-q3scanout: unfenced words that write the scanout; the control's
+     * fence (mesa_submit) covers them and takes the flag. */
+    bool visible=m->scanout_dirty && m->async_ready;
+    int e=visible ? savage3d_mesa_queue_scanout(m->device,&m->config,words,count,false) :
+        m->async_ready ? savage3d_mesa_queue_more(m->device,&m->config,words,count) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
     m->submit_us+=mesa_clock(m)-start;return e;
 }
@@ -2531,13 +2577,123 @@ static int mesa_plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t
     }
     return 0;
 }
+/* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen
+ * front buffer"; docs/validation/fx-q3scanout.md). The front buffer of the
+ * client of an exclusive full-screen lease is the scanout, as upstream's
+ * front buffer is the screen (xf86-video-savage 2.3.9 savage_accel.c 1322
+ * frontOffset = pScrn->fbOffset; Linux v6.1.100 savage_state.c
+ * savage_dispatch_swap copies the back buffer to BCI_CMD_DEST_GBD). Mesa is
+ * unchanged: it queues SAVAGE_CMD_SWAP and calls the presentation.
+ *
+ * mesa_front2d (mesa_drm.h mesa_drm_front_hooks.front2d): a SWAP (kind 2: its box is the
+ * whole drawable; 1: partial) or a front CLEAR (0) is about to be emitted.
+ * - not yet on the scanout: a whole swap of an admitted client
+ *   (screen_lease, never refused) whose scanout is proven
+ *   (savage3d_mesa_scanout_front) enters: the swap overwrites every pixel
+ *   of the scanout, so nothing has to be moved, and from this command on
+ *   the verifier's front_offset/front_bd are the presentation copy's
+ *   destination words.
+ *   A client that left because its 3D engine drew into the front buffer
+ *   enters again after SAVAGE_SCANOUT_RETRY_SWAPS whole swaps without such
+ *   a draw.
+ * - on the scanout: the proof again, with the same descriptor. A failed
+ *   proof (the mode or generation changed under a client whose requests the
+ *   common layer is about to refuse) names the private plane again without
+ *   a capture (the scanout is no longer this client's to read); the pages
+ *   of that plane are stale and zeroed at their first use.
+ * The engine's scanout pointer is the lease's own: the 3D claim's enter
+ * homes the scanout to row 0 (fbdev.c scanout_home_locked), the offset the
+ * presentation copy writes. */
+#define SAVAGE_SCANOUT_RETRY_SWAPS 120u
+static void scanout_front_end(struct savage_mesa_client *m,const char *reason)
+{
+    mesa_drm_front_target(m->drm,0,0);
+    /* (scanout_dirty stays: words that write the scanout may still wait for
+     * their fence; the next fenced flush takes the flag) */
+    m->scanout_front=false; m->scanout_refused=true; m->scanout_reason=reason; m->scanout_clean=0;
+    /* (the first leaves and every 64th: a client that alternates is named, not logged every time) */
+    if(m->scanout_enters<=4 || !(m->scanout_enters&63u))
+        klog("[3d] mesa scanout-front state=leave reason=%s enters=%u frames=%llu swaps=%llu reads=%llu writes=%llu captures=%llu",
+            reason,m->scanout_enters,m->scanout_frames,m->scanout_swaps,m->scanout_reads,m->scanout_writes,m->device->front_captures);
+}
+static void scanout_front_stale(struct savage_mesa_client *m)
+{
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy) return;
+    uint32_t color=c->color_pitch*((c->height+15u)&~15u);
+    for(uint32_t at=c->front&~4095u;at<c->front+color;at+=4096u) {
+        uint32_t page=(at-c->heap_first)/4096u;
+        if(lazy_region(c,at)!=0 || (m->stale[page/32u]&(1u<<(page%32u)))) continue;
+        m->stale[page/32u]|=1u<<(page%32u); m->stale_pages[0]++;
+    }
+}
+static int mesa_front2d(void *ctx,int kind)
+{
+    struct savage_mesa_client *m=ctx;
+    struct savage3d_device *d=m->device;
+    const struct fb_device *fb=d->engine->fb;
+    uint32_t offset=0,bd=0;
+    /* (kind 3: a draw into the private front plane; the scanout is never
+     * named while one is in hand, mesa_front_leave came first) */
+    if(kind==3) { m->scanout_clean=0; return 0; }
+    if(m->scanout_front) {
+        if(savage3d_mesa_scanout_front(d,&m->config,fb,&offset,&bd) || bd!=m->scanout_bd) {
+            scanout_front_stale(m);
+            scanout_front_end(m,"scanout_changed");
+            m->scanout_changed=true;
+            return 0;
+        }
+    } else {
+        if(kind!=2 || !m->screen_lease || m->scanout_changed || !m->async_ready || !m->drm) return 0;
+        if(m->scanout_refused && ++m->scanout_clean<SAVAGE_SCANOUT_RETRY_SWAPS) return 0;
+        if(savage3d_mesa_scanout_front(d,&m->config,fb,&offset,&bd)) return 0;
+        mesa_drm_front_target(m->drm,offset,bd);
+        m->scanout_front=true; m->scanout_refused=false; m->scanout_bd=bd; m->scanout_enters++;
+        if(m->scanout_enters<=4 || !(m->scanout_enters&63u))
+            klog("[3d] mesa scanout-front state=enter enters=%u width=%u height=%u color=%u offset=%08x bd=%08x back=%08x frame=%llu",
+                m->scanout_enters,m->config.width,m->config.height,m->config.color_bits,offset,bd,m->config.back,m->frames+1);
+    }
+    m->scanout_dirty=true;
+    if(kind) { m->scanout_swaps++; d->scanout_swaps++; d->copies++; d->scanouts++; }
+    return 0;
+}
+/* mesa_drm.h mesa_drm_front_hooks.front_leave: a draw renders into the
+ * front buffer with the 3D engine, whose destination is a tiled plane. The verifier has handed
+ * over everything emitted before the draw (a swap to the scanout among it,
+ * mesa_submit_more); the scanout's pixels are copied into the private front
+ * plane behind it (savage3d_mesa_capture: every pixel of the plane, so the
+ * tiles wholly inside need no zeroing) and the client keeps that plane. */
+static int mesa_front_leave(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    if(!m->scanout_front) return 0;
+    const struct mesa_drm_config *c=&m->config;
+    int e=mesa_plane_use(m,CIUKI_DRM_FRONT,0,0,(int32_t)c->width,(int32_t)c->height,1);
+    if(!e) e=savage3d_mesa_capture(m->device,c,m->device->engine->fb);
+    if(e==-EOPNOTSUPP) {
+        /* The scanout is no longer this client's (mesa_front2d's failed
+         * proof): nothing is read from it; the draw goes to the private
+         * plane, whose pages are zeroed at their first use. */
+        scanout_front_stale(m);
+        scanout_front_end(m,"scanout_changed");
+        m->scanout_changed=true;
+        return 0;
+    }
+    if(e) return e;
+    scanout_front_end(m,"front_draw");
+    return 0;
+}
 /* X.Org DRI1 screen hooks are backed by the same verified Linux DRM
  * instance and authenticated display generation. No raw X client maps. */
 static int dri_screen(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
     struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait,mesa_submit_more,mesa_use,mesa_plane_use};
-    m->drm=mesa_drm_create(&host,&m->config);return m->drm?0:-ENOMEM;
+    m->drm=mesa_drm_create(&host,&m->config);
+    /* fx-q3scanout: the front-plane hooks (mesa_front2d, mesa_front_leave). */
+    const struct mesa_drm_front_hooks front={mesa_front2d,mesa_front_leave};
+    if(m->drm) mesa_drm_set_front(m->drm,&front);
+    return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)
 { return mesa_drm_start(((struct savage_mesa_client *)ctx)->drm); }
@@ -3215,6 +3371,9 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
      * written by savage3d_mesa_guards below, so they are never stale. The
      * fill loop stays for a client with no lazy rule (none today). */
     m->lazy=true;
+    /* fx-q3scanout: the common admission (drm.c drm_screen_lease), read
+     * while the OPEN holds it. */
+    m->screen_lease=s->screen_lease;
     uint32_t fill_end=m->lazy ? c->heap_first : c->heap_first+c->heap_bytes;
     if(m->lazy) {
         uint32_t pages=c->heap_bytes/4096u;
@@ -3301,6 +3460,11 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->texture_bytes,c->agp_texture_bytes,c->agp_texture,
         m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u);
+    /* fx-q3scanout: whether this client's front buffer may be the scanout
+     * (it becomes so at its first swap of the whole drawable). */
+    klog("[3d] mesa scanout-front state=open admitted=%u route=%u width=%u height=%u color=%u",
+        m->screen_lease ? 1u : 0u,
+        m->screen_lease && !savage3d_mesa_scanout_front(d,c,d->engine->fb,0,0) ? 1u : 0u,c->width,c->height,c->color_bits);
     *out=m; return 0;
 }
 static void mesa_totals(const struct savage_mesa_client *m,const char *state,int error)
@@ -3314,6 +3478,12 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
     klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
         m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial);
+    /* fx-q3scanout: frames presented without a copy (the swap wrote the
+     * scanout), swaps to the scanout, CPU front accesses served from it,
+     * and why the client left that state (none: it never did). */
+    klog("[3d] mesa scanout-front state=%s admitted=%u active=%u enters=%u frames=%llu swaps=%llu reads=%llu writes=%llu left=%s",
+        state,m->screen_lease ? 1u : 0u,m->scanout_front ? 1u : 0u,m->scanout_enters,m->scanout_frames,m->scanout_swaps,
+        m->scanout_reads,m->scanout_writes,m->scanout_reason ? m->scanout_reason : "none");
     klog("[3d] mesa cost transport=fake-dma submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
         m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
         m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);
@@ -3483,6 +3653,12 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
         /* fx-anim3d round 3: a plane's transfer (linear pixel rows through
          * the tiled aperture, savage3d_mesa_transfer) uses the whole rows it
          * touches; savage3d_mesa_transfer refuses a range outside the plane. */
+        /* fx-q3scanout: the front buffer is the scanout: its linear rows. */
+        if(!e && plane==CIUKI_DRM_FRONT && m->scanout_front) {
+            e=savage3d_mesa_transfer_scanout(m->device,&m->config,m->device->engine->fb,at,data,bytes,write);
+            if(!e) { if(write) { m->scanout_writes++; m->upload_bytes+=bytes; } else { m->scanout_reads++; m->read_bytes+=bytes; } }
+            m->transfer_us+=mesa_clock(m)-start; return e;
+        }
         if(!e && !texture && bytes && (plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK || plane==CIUKI_DRM_DEPTH)) {
             const struct mesa_drm_config *c=&m->config;
             uint32_t bpp=plane==CIUKI_DRM_DEPTH ? (c->depth_bits==16 ? 2u : 4u) : c->color_bits/8u, row=c->width*bpp;
@@ -3514,10 +3690,19 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
      * R3D_WINDOW_FINISH) is no frame. */
     if(w && !w->count) return savage3d_mesa_present_window(m->device,&m->config,fb,plane,w);
     uint64_t start=mesa_clock(m);
+    /* fx-q3scanout: the front buffer is the scanout. The lease's
+     * presentation of it copies nothing (savage3d_mesa_publish: the swap
+     * wrote the screen); a window's copy of it first brings the pixels back
+     * into the private plane, which the client then keeps. */
+    if(m->scanout_front && w && plane==CIUKI_DRM_FRONT) {
+        int left=mesa_front_leave(m);
+        if(left) return left;
+    }
+    const bool direct=m->scanout_front && !w && plane==CIUKI_DRM_FRONT;
     /* fx-anim3d round 3: the presented boxes of the plane (all of it for a
      * lease's presentation) are read by the copy: their stale pages, if
      * any (a box nothing was drawn into), are zeroed first. */
-    {
+    if(!direct) {
         int used=0;
         if(w) for(unsigned i=0;i<w->count && !used;i++)
             used=mesa_plane_use(m,plane,w->box[i].x1-w->x,w->box[i].y1-w->y,w->box[i].x2-w->x,w->box[i].y2-w->y,0);
@@ -3535,7 +3720,8 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
      * the 2D engine, which cannot convert (savage3d.c mesa_present_cpu); the same rectangles, guards and ordering. */
     unsigned mode=m->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
     struct convert_sink_context convert={fb,mode};
-    int e=mode ? savage3d_mesa_present_cpu(m->device,&m->config,fb,plane,w,convert_sink,&convert) :
+    int e=direct ? savage3d_mesa_publish(m->device,&m->config,fb) :
+          mode ? savage3d_mesa_present_cpu(m->device,&m->config,fb,plane,w,convert_sink,&convert) :
           w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
           named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
                 : savage3d_mesa_present(m->device,&m->config,fb);
@@ -3545,9 +3731,20 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
     uint64_t frame=++m->frames;
+    if(direct && !e) m->scanout_frames++;
     if(e || frame<=2 || frame==60 || !(frame%600)) {
         uint32_t front=0,back=0,screen=0; int read=0;
-        if(!e) {
+        if(!e && direct) {
+            /* fx-q3scanout: the front buffer is the screen: one sample of
+             * the scanout's centre is both; the back plane as before. */
+            int32_t cx=(int32_t)m->config.width/2, cy=(int32_t)m->config.height/2;
+            unsigned bytes=fb->bpp/8;
+            read=mesa_plane_use(m,CIUKI_DRM_BACK,cx,cy,cx+1,cy+1,0);
+            if(!read) read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_BACK,&back);
+            if(fb->mapped && (bytes==2 || bytes==4))
+                memcpy(&screen,fb->mapped+(size_t)cy*fb->pitch+(size_t)cx*bytes,bytes);
+            front=screen;
+        } else if(!e) {
             /* fx-anim3d round 3: the sampled centre pixels' pages are used
              * (a stale page is zeroed, never read into the record). */
             int32_t cx=(int32_t)m->config.width/2, cy=(int32_t)m->config.height/2;
@@ -3567,6 +3764,8 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,w->x,w->y,w->count);
         else if(named) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d plane=%s",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,plane==CIUKI_DRM_BACK ? "back" : "front");
+        else if(direct) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d front=scanout",
+            frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
         else klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
     }

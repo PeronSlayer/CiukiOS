@@ -86,6 +86,12 @@ struct mesa_drm {
      * which bounds the pixels a draw can touch (the scissor). */
     struct drm_clip_rect clip;
     int clip_valid;
+    /* fx-q3scanout: the private front plane's tiled descriptor (what
+     * mesa_drm_create computed) and whether upstream.front_offset/front_bd
+     * name the scanout instead (mesa_drm_front_target). */
+    uint32_t front_bd_private;
+    bool front_scanout;
+    struct mesa_drm_front_hooks front;
 };
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
     if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
@@ -431,7 +437,7 @@ static int32_t float_floor(uint32_t bits) {
     return neg ? -(int32_t)whole-(frac ? 1 : 0) : (int32_t)whole;
 }
 static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
-    if(!m->host.plane || !n) return 0;
+    if((!m->host.plane && !m->front_scanout && !m->front.front2d) || !n) return 0;
     int32_t x1=INT32_MAX,y1=INT32_MAX,x2=INT32_MIN,y2=INT32_MIN;
     for(unsigned i=0;i<n;i++) {
         const uint32_t *v=vtxbuf+(idx ? idx[i] : start+i)*vb_stride;
@@ -459,6 +465,16 @@ static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_str
     uint32_t dest=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u;
     /* (front first: with one colour plane, round 5, back names the front plane) */
     unsigned color=((dest>>8)&0x3fffu)==(c->front>>11) ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK;
+    if(color==CIUKI_DRM_FRONT && m->front_scanout) {
+        /* fx-q3scanout: the 3D engine renders into the tiled private plane
+         * (DESTCTRL), never into the linear scanout: the front plane's
+         * pixels come back first. Everything upstream emitted before this
+         * draw (a swap to the scanout among it) reaches the engine before
+         * the host's copy, in order. */
+        ciuki_fake_dma_flush(&m->upstream);
+        if(m->transport || !m->front.front_leave || m->front.front_leave(m->host.ctx) || m->front_scanout) return -EINVAL;
+    } else if(color==CIUKI_DRM_FRONT && m->front.front2d && m->front.front2d(m->host.ctx,3)) return -EINVAL;
+    if(!m->host.plane) return 0;
     int e=m->host.plane(m->host.ctx,color,x1,y1,x2,y2,0);
     if(!e && (m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5))) e=m->host.plane(m->host.ctx,CIUKI_DRM_DEPTH,x1,y1,x2,y2,0);
     return e ? -EINVAL : 0;
@@ -495,11 +511,17 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
 static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint32_t mask,unsigned nbox,
     const struct drm_clip_rect *boxes) {
     struct mesa_drm *m=dev_priv->port;
+    /* fx-q3scanout: a front clear is the 2D engine's fill of
+     * front_offset/front_bd (upstream's words): the host proves the scanout
+     * again, or names the private plane, before any word. */
+    if((flags&SAVAGE_FRONT) && nbox && m->front.front2d && m->front.front2d(m->host.ctx,0)) return -EINVAL;
     if(!m->host.plane) return 0;
     static const unsigned bits[3]={SAVAGE_FRONT,SAVAGE_BACK,SAVAGE_DEPTH};
     static const unsigned planes[3]={CIUKI_DRM_FRONT,CIUKI_DRM_BACK,CIUKI_DRM_DEPTH};
     for(unsigned i=0;i<nbox;i++) for(unsigned k=0;k<3;k++) {
         if(!(flags&bits[k])) continue;
+        /* (the scanout is not one of the lazily zeroed private planes) */
+        if(k==0 && m->front_scanout) continue;
         int e=m->host.plane(m->host.ctx,planes[k],boxes[i].x1,boxes[i].y1,boxes[i].x2,boxes[i].y2,mask==0xffffffffu);
         if(e) return e;
     }
@@ -508,11 +530,20 @@ static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint
 static int ciuki_savage_swap(drm_savage_private_t *dev_priv,unsigned nbox,const struct drm_clip_rect *boxes) {
     struct mesa_drm *m=dev_priv->port;
     m->capture_frame=true;
+    /* fx-q3scanout: the host of an exclusive full-screen client names the
+     * scanout as this swap's destination (mesa_drm.h mesa_drm_front_hooks): upstream's
+     * words below then copy the back plane to the screen, as Linux's
+     * BCI_CMD_DEST_GBD swap does, and the private front plane is not
+     * touched. */
+    if(m->front.front2d) {
+        int whole=nbox==1 && !boxes[0].x1 && !boxes[0].y1 && boxes[0].x2==m->config.width && boxes[0].y2==m->config.height;
+        if(m->front.front2d(m->host.ctx,whole ? 2 : 1)) return -EINVAL;
+    }
     if(!m->host.plane) return 0;
     for(unsigned i=0;i<nbox;i++) {
         const struct drm_clip_rect *b=boxes+i;
         int e=m->host.plane(m->host.ctx,CIUKI_DRM_BACK,b->x1,b->y1,b->x2,b->y2,0);
-        if(!e) e=m->host.plane(m->host.ctx,CIUKI_DRM_FRONT,b->x1,b->y1,b->x2,b->y2,1);
+        if(!e && !m->front_scanout) e=m->host.plane(m->host.ctx,CIUKI_DRM_FRONT,b->x1,b->y1,b->x2,b->y2,1);
         if(e) return e;
     }
     return 0;
@@ -566,11 +597,22 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
         (color_tile<<SAVAGE_BD_TILE_SHIFT);
     p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<SAVAGE_BD_BPP_SHIFT)|
         (depth_tile<<SAVAGE_BD_TILE_SHIFT);
+    m->front_bd_private=p->front_bd;   /* fx-q3scanout */
     p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
     p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=ciuki_fake_dma_flush;
     p->emit_clip_rect=ciuki_emit_clip_rect; p->wait_evnt=savage_bci_wait_event_reg;
     return m;
 }
+/* fx-q3scanout (mesa_drm.h). */
+void mesa_drm_front_target(struct mesa_drm *m,uint32_t offset,uint32_t bd) {
+    if(!m) return;
+    drm_savage_private_t *p=&m->upstream;
+    if(bd) { p->front_offset=offset; p->front_bd=bd; m->front_scanout=true; }
+    else { p->front_offset=m->config.front; p->front_bd=m->front_bd_private; m->front_scanout=false; }
+}
+bool mesa_drm_front_scanout(const struct mesa_drm *m) { return m && m->front_scanout; }
+void mesa_drm_set_front(struct mesa_drm *m,const struct mesa_drm_front_hooks *h)
+{ if(m) m->front=h ? *h : (struct mesa_drm_front_hooks){0}; }
 void mesa_drm_destroy(struct mesa_drm *m) {
     if(!m) return;
     struct mesa_drm_host h=m->host;

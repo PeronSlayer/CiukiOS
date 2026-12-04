@@ -433,6 +433,81 @@ static void rgb565_frame(void) {
     mesa_drm_destroy(m.drm); free(aperture); free(fb);
     printf("Mesa Savage RGB565/D16: complete driver at cpp=2, 16-bit destination/Z tiles, 16-bit texels, swap, no rejection PASS (%u words)\n",m.words);
 }
+/* fx-q3scanout (owner decision 2026-12-04): the unchanged Mesa 7.11.2 Savage
+ * driver against the front-plane hooks of the verifier (mesa_drm.h
+ * mesa_drm_front_hooks). savageSwapBuffers' SAVAGE_CMD_SWAP carries the
+ * drawable's one clip rectangle, the whole drawable (kind 2), so a host that
+ * names the scanout gets upstream's swap words with its destination
+ * (offset 0, the linear descriptor) and the back plane as source. When the
+ * application then draws into GL_FRONT, Mesa points DESTCTRL at the front
+ * plane (savagestate.c savageDDDrawBuffer) and the verifier asks the host
+ * to leave before that draw's words, after the swaps emitted so far; the
+ * next swap writes the private (tiled) plane again. Without hooks nothing
+ * changes (every other case of this file). */
+static struct { struct mesa_drm *drm; unsigned kinds[4],leaves,swaps_at_leave; uint32_t bd,dest,dest_bd,source; int admit; } sf;
+static int sf_front2d(void *ctx,int kind) {
+    (void)ctx; assert(kind>=0 && kind<=3); sf.kinds[kind]++;
+    if(kind==2 && sf.admit && !mesa_drm_front_scanout(sf.drm)) mesa_drm_front_target(sf.drm,0,sf.bd);
+    return 0;
+}
+static int sf_front_leave(void *ctx) {
+    struct mock *m=ctx; assert(mesa_drm_front_scanout(sf.drm));
+    sf.leaves++; sf.swaps_at_leave=m->swaps; sf.admit=0;
+    mesa_drm_front_target(sf.drm,0,0); return 0;
+}
+static void sf_on_swap(struct mock *m,const uint32_t *packet) {
+    (void)packet; sf.dest=m->bitmap[0]; sf.dest_bd=m->bitmap[1]; sf.source=m->bitmap[2];
+}
+static void scanout_front_frames(void) {
+    struct mock m={0};
+    struct mesa_drm_config c=layout();
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
+    m.drm=mesa_drm_create(&host,&c); assert(m.drm);
+    memset(&sf,0,sizeof(sf)); sf.drm=m.drm; sf.admit=1;
+    sf.bd=0x10000000u|(32u<<16)|640u;   /* a linear 640-pixel 32 bpp scanout */
+    const struct mesa_drm_front_hooks hooks={sf_front2d,sf_front_leave};
+    mesa_drm_set_front(m.drm,&hooks);
+    m.on_swap=sf_on_swap;
+    drm_savage_init_t i=init(&c);
+    assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
+    unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000); assert(fb && aperture);
+    struct cm_display d={.driver=1,.chipset=7,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
+        .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=8192,.opaque=&m,.ioctl=control};
+    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+    const uint32_t tiled=640u|0x10000000u|(32u<<16)|(1u<<24);
+    const uint32_t front_dest=((c.front>>11)<<8)|20u|0x80000000u, back_dest=((c.back>>11)<<8)|20u|0x80000000u;
+    glViewport(0,0,640,480); glDisable(GL_TEXTURE_2D);
+    for(unsigned frame=0;frame<2;frame++) {
+        glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT);
+        triangle();
+        assert(!cm_swap(ctx) && m.swaps==frame+1 && !m.rejected);
+        assert(sf.kinds[2]==frame+1 && !sf.kinds[1] && mesa_drm_front_scanout(m.drm));
+        assert(!sf.dest && sf.dest_bd==sf.bd && sf.source==c.back);
+        assert((m.state[SAVAGE_DESTCTRL_S4]&~0x80u)==back_dest);
+    }
+    assert(!sf.leaves && !sf.kinds[0]);
+    /* The application draws into the front buffer with the 3D engine. */
+    glDrawBuffer(GL_FRONT);
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR && !m.rejected);
+    struct cm_cost cost; cm_get_cost(ctx,&cost);
+    assert(!cost.error && !cost.software_spans);
+    assert(sf.leaves==1 && sf.swaps_at_leave==2 && !mesa_drm_front_scanout(m.drm) && !sf.kinds[3]);
+    assert((m.state[SAVAGE_DESTCTRL_S4]&~0x80u)==front_dest);
+    /* A further front draw, into the private plane now, is only announced (kind 3). */
+    triangle(); glFinish(); assert(sf.kinds[3]>=1 && sf.leaves==1 && !m.rejected);
+    /* A front clear is announced (kind 0) and, off the scanout, fills the private plane. */
+    glClear(GL_COLOR_BUFFER_BIT); glFinish();
+    assert(sf.kinds[0]>=1 && !m.rejected);
+    glDrawBuffer(GL_BACK);
+    triangle();
+    assert(!cm_swap(ctx) && m.swaps==3 && !m.rejected && sf.kinds[2]==3);
+    assert(sf.dest==c.front && sf.dest_bd==tiled && sf.source==c.back && sf.leaves==1);
+    cm_destroy(ctx);
+    mesa_drm_destroy(m.drm); free(aperture); free(fb);
+    printf("fx-q3scanout Mesa Savage unchanged: swap of the whole drawable -> the named scanout (2 frames), GL_FRONT draw leaves before its words, next swap -> private front PASS (%u words)\n",m.words);
+}
 /* fx-agpport: the complete Mesa 7.11.2 Savage driver with the AGP texture
  * heap the DDX sets up on an AGP SuperSavage (savage_dri.c
  * SAVAGEDRIAgpInit/SAVAGEDRIFinishScreenInit: agpTextureHandle = the AGP
@@ -542,6 +617,7 @@ int main(int argc,char **argv) {
     if(argc==1) preflight_memo();
     if(argc==1) clear_frames();
     if(argc==1) rgb565_frame();
+    if(argc==1) scanout_front_frames();   /* fx-q3scanout */
     if(argc==1) agp_heap_frame();
     if(argc==1) control_ref_path();
     if(argc==1) continued_flushes();

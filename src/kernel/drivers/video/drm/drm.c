@@ -214,6 +214,13 @@ static bool drm_admits(const struct render3d_service *s,const struct ciuki_w32_r
 static bool drm_info_bytes(uint32_t bytes) {
     return bytes==sizeof(struct ciuki_drm_info) || bytes==CIUKI_DRM_INFO_V1_BYTES;
 }
+/* fx-q3scanout (drm.h). */
+bool drm_screen_lease(const struct fb_device *fb,bool lease,bool desktop,uint32_t width,uint32_t height,uint32_t bits,
+                      bool frame_x1r5g5b5)
+{
+    return fb && lease && !desktop && !fb->windowed && width && width==fb->width && height==fb->height &&
+        bits==fb->bpp && drm_frame_conversion(fb,frame_x1r5g5b5)==DRM_CONVERT_NONE;
+}
 static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                              void *data,uint32_t bytes,const struct fb_device *fb,bool lease) {
     if(!drm_admits(s,a)) return -EACCES;
@@ -238,11 +245,15 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
      * that can receive the flag, may be laid out for the module's flip. */
     s->flip_lease=lease && !desktop && bytes==sizeof(struct ciuki_drm_info) && !fb->windowed &&
         a->width==fb->width && a->height==fb->height && a->format==fb->bpp;
+    /* fx-q3scanout (drm.h "exclusive full-screen front buffer"): the client
+     * of the present lease at the leased mode, in its format and layout: the
+     * family may make the scanout its front buffer. */
+    s->screen_lease=drm_screen_lease(fb,lease,desktop,a->width,a->height,a->format,s->backend->drm_window_x1r5g5b5);
     int e=s->backend->reserve ? s->backend->reserve(s->device) : 0;
-    if(e) { s->keep_rows=0; s->flip_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
+    if(e) { s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
     if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
-    s->keep_rows=0; s->flip_lease=false; s->window_open=false;
+    s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
     c->origin=a->generation;

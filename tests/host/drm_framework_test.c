@@ -306,7 +306,83 @@ static void window_clip_tests(void) {
          "family's refusal propagated, window_open set for a drawable's OPEN and not for the lease's or the desktop's PASS");
 }
 
+/* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen front
+ * buffer"): the common admission every family reads during its client's OPEN.
+ * Only the present lease's own OPEN of a client that is exactly the leased
+ * mode, in its pixel format and 16-bit layout, on a scanout that is not a RAM
+ * shadow, gets screen_lease; a window drawable's client, the desktop's, a
+ * smaller mode, another depth and a frame the family would have to convert
+ * never do. The flag is the OPEN's alone, and a family that ignores it (this
+ * model: private planes, PRESENT copies) is not affected: its PRESENT still
+ * reaches the driver once per request. */
+static bool open_saw_screen, open_saw_flip;
+static int screen_open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    open_saw_screen=s->screen_lease; open_saw_flip=s->flip_lease;
+    return open_device(s,a,i,p);
+}
+static bool screen_open(struct render3d_service *s,const struct fb_device *fb,uint32_t width,uint32_t height,uint32_t bits,
+                        uint32_t token,bool lease) {
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=token,
+        .generation=7,.width=width,.height=height,.format=bits,.bytes=sizeof(info)};
+    open_saw_screen=open_saw_flip=false;
+    int e=lease ? drm_dispatch_lease(s,10,&a,&info,sizeof(info),fb) : drm_dispatch(s,10,&a,&info,sizeof(info),fb,true);
+    assert(!e && s->drm && !s->screen_lease && !s->flip_lease);    /* the flags are the OPEN's alone */
+    bool seen=open_saw_screen;
+    /* PRESENT reaches the family once whatever the admission. */
+    struct model *m=s->device; unsigned presents=m->presents;
+    struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0;
+    assert(!drm_dispatch(s,10,&p,NULL,0,fb,true) && m->presents==presents+1);
+    struct ciuki_w32_render3d_args c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+    assert(!drm_dispatch(s,10,&c,NULL,0,fb,true) && !s->drm);
+    return seen;
+}
+static void screen_lease_tests(void) {
+    struct model m={.qualified=true};
+    struct drm_driver d={.id = 1, .open = screen_open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
+    struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
+    struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
+    s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
+    s->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    struct fb_device fb={.present=true,.width=1024,.height=768,.pitch=2048,.bpp=16,.generation=7,
+        .red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5};
+    /* the lease's client at the leased mode: admitted (and laid out for a flip where the family flips) */
+    assert(screen_open(s,&fb,1024,768,16,4,true) && open_saw_flip);
+    /* a window drawable's client of the same size: never */
+    assert(!screen_open(s,&fb,1024,768,16,4,false) && !open_saw_flip);
+    /* the desktop's own client: never, even through the lease's dispatch */
+    assert(!screen_open(s,&fb,1024,768,16,CIUKI_DRM_DESKTOP_TOKEN,true));
+    assert(!screen_open(s,&fb,1024,768,16,CIUKI_DRM_DESKTOP_TOKEN,false));
+    /* a client smaller than the mode (centred by PRESENT), another depth */
+    assert(!screen_open(s,&fb,800,600,16,4,true));
+    assert(!screen_open(s,&fb,1024,600,16,4,true));
+    assert(!screen_open(s,&fb,1024,768,32,4,true));
+    /* a RAM shadow is not a scanout */
+    struct fb_device shadow=fb; shadow.windowed=true;
+    assert(!screen_open(s,&shadow,1024,768,16,4,true));
+    /* a 16-bit desktop of the other layout: the family converts every frame, so its front is not the screen */
+    struct fb_device x555=fb; x555.red_pos=10; x555.green_size=5;
+    assert(drm_frame_conversion(&x555,false)!=DRM_CONVERT_NONE && !screen_open(s,&x555,1024,768,16,4,true));
+    b.drm_window_x1r5g5b5=true;                                   /* a family whose 16-bit frames are x1r5g5b5 */
+    assert(screen_open(s,&x555,1024,768,16,4,true) && !screen_open(s,&fb,1024,768,16,4,true));
+    b.drm_window_x1r5g5b5=false;
+    /* 32 bpp */
+    struct fb_device fb32={.present=true,.width=640,.height=480,.pitch=2560,.bpp=32,.generation=7,
+        .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8};
+    assert(screen_open(s,&fb32,640,480,32,4,true) && !screen_open(s,&fb32,640,480,16,4,true));
+    /* the pure admission */
+    assert(drm_screen_lease(&fb,true,false,1024,768,16,false) && !drm_screen_lease(NULL,true,false,1024,768,16,false) &&
+        !drm_screen_lease(&fb,false,false,1024,768,16,false) && !drm_screen_lease(&fb,true,true,1024,768,16,false) &&
+        !drm_screen_lease(&fb,true,false,0,0,16,false));
+    free(s);
+    puts("fx-q3scanout DRM framework: screen_lease for the present lease's client at the leased mode, format and layout only "
+         "(never a window drawable, the desktop, a smaller mode, a RAM shadow or a converted frame), set for the OPEN alone, "
+         "PRESENT still one driver call PASS");
+}
+
 int main(void) {
+    screen_lease_tests();
     window_clip_tests();
     ages_tests();
     wait_vblank_tests();

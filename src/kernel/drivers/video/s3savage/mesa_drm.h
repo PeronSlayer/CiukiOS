@@ -65,8 +65,47 @@ struct mesa_drm_config {
  * Linux; the client goes on). draws counts vertex-buffer draws as upstream
  * dispatches them, once per clip rectangle. */
 struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial; };
+/* fx-q3scanout (owner decision 2026-12-04; docs/validation/fx-q3scanout.md):
+ * the front-plane hooks of a host (mesa_drm_set_front), kept out of
+ * mesa_drm_host so its positional initializers stay valid. Both are called
+ * with the host's ctx; without them nothing changes. */
+struct mesa_drm_front_hooks {
+    /* The command buffer being verified writes the front plane with the 2D
+     * engine: a SAVAGE_CMD_SWAP (kind 2: its one box is the whole drawable;
+     * 1: any other boxes) or a SAVAGE_CMD_CLEAR with SAVAGE_FRONT (kind 0),
+     * called before any of its words is emitted. Kind 3 only tells the host
+     * that a draw renders into the private front plane with the 3D engine
+     * (the scanout is not named). The host of an exclusive
+     * full-screen client may answer a whole swap by naming the scanout as
+     * the front plane (mesa_drm_front_target), as upstream's swap writes the
+     * screen (Linux v6.1.100 savage_state.c savage_dispatch_swap,
+     * BCI_CMD_DEST_GBD); it proves the scanout again at every later call and
+     * may name the private plane again. 0, or an error that refuses the
+     * command. */
+    int (*front2d)(void *,int kind);
+    /* Required once front2d named the scanout: a
+     * draw is about to render into the front plane with the 3D engine, which
+     * needs a tiled destination (xf86-video-savage 2.3.9 savage_driver.c
+     * "Direct Rendering requires a tiled framebuffer"); the scanout is
+     * linear. The words upstream emitted so far have been handed to submit.
+     * The host copies the scanout into the private front plane, names it
+     * again (mesa_drm_front_target(m,0,0)) and keeps it for this client. 0,
+     * or an error that refuses the command. */
+    int (*front_leave)(void *);
+};
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
 void mesa_drm_destroy(struct mesa_drm *);
+/* fx-q3scanout: the front plane SAVAGE_CMD_SWAP and SAVAGE_CMD_CLEAR write
+ * (drm_savage_private_t front_offset/front_bd, which upstream takes from the
+ * DDX: savage_bci.c savage_do_init_bci). bd != 0: the scanout at `offset`
+ * with the linear bitmap descriptor `bd` (the owner's presentation copy's
+ * destination words). bd == 0: the client's private front plane again
+ * (config.front, its tiled descriptor). Data only: no upstream code path
+ * changes. The 3D destination (DESTCTRL, targets_valid) and the client's
+ * layout never change. */
+void mesa_drm_front_target(struct mesa_drm *,uint32_t offset,uint32_t bd);
+void mesa_drm_set_front(struct mesa_drm *,const struct mesa_drm_front_hooks *);
+bool mesa_drm_front_scanout(const struct mesa_drm *);
 /* Private UAPI command argument after the outer transport has copied it and
  * replaced all client pointers with checked kernel buffers. */
 int mesa_drm_ioctl(struct mesa_drm *,unsigned,void *,size_t);
