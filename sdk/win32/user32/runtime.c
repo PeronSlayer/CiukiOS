@@ -231,6 +231,8 @@ void u32_shared_input_answer(const struct ciuki_user_input *r,DWORD token) {
     threads[i].input_reply=*r;
   struct u32_thread *t=u32_existing_thread(r->tid);
   if(!t)return;
+  /* fx-q3fps30: CHECK's mask is its result, not the group's state. */
+  if(r->action!=CIUKI_USER_INPUT_CHECK)t->input_private=!!(r->mask&CIUKI_USER_INPUT_PRIVATE);
   t->input->focus=(HWND)(uintptr_t)r->focus;
   t->input->focus_tid=r->focus_tid;
   t->input->active=(HWND)(uintptr_t)r->active;
@@ -264,19 +266,46 @@ static BOOL shared_input_request(struct u32_thread *t,UINT action,DWORD from,DWO
   BOOL ok=u32_wire_token(0,DESK_V3_THREAD_INPUT,&q,sizeof(q),-1,&t->input_token);
   t->input_busy=0;t->input_target=0;t->input_token=0;
   BOOL complete=ok && (action==CIUKI_USER_INPUT_REMOVE || t->input_reply.action==action);
+  /* fx-q3fps30: a refused or lost request leaves the local record unproven;
+   * the next read asks the desktop again. */
+  if(!complete && from==t->id)t->input_private=0;
   UINT pending=t->input_pending;t->input_pending=0;
   struct ciuki_user_input answer=t->input_reply;
-  if(complete && pending && action!=CIUKI_USER_INPUT_REMOVE) {
+  if(complete && pending && action!=CIUKI_USER_INPUT_REMOVE &&
+     !(t->input_private && pending==CIUKI_USER_INPUT_KEYS)) {
     shared_input_request(t,CIUKI_USER_INPUT_SET,t->id,0,pending);
     t->input_reply=answer;
   }
   return complete;
 }
+/* fx-q3fps30: on Windows a thread's input state (focus, active window,
+ * capture, key state) belongs to the thread's own input queue: the key state
+ * "changes as a thread reads key messages from its message queue" (GetKeyState)
+ * and is shared only between attached threads (AttachThreadInput), so reading
+ * it is no request to another process; Wine likewise reads it from the thread
+ * input's shared memory instead of its server (win32u NtUserGetKeyState; see
+ * docs/validation/fx-q3fps30.md). The desktop holds that record here
+ * because attached threads of several processes share one. While the desktop
+ * reports the thread alone in its group (input_private), nothing but the
+ * thread's own requests can change the record, so a GET would return what the
+ * thread already has: it is answered locally (returns 0: no reply was read).
+ * Before, every key message cost two round trips (GET, SET KEYS) and each
+ * one a turn of the desktop while a game held the display. */
+unsigned u32_input_local_reads, u32_input_local_keys, u32_input_round_trips;
 BOOL u32_shared_input(struct u32_thread *t,UINT action,DWORD peer,UINT mask) {
-  return t && shared_input_request(t,action,t->id,peer,mask);
+  if(!t)return 0;
+  if(action==CIUKI_USER_INPUT_GET && t->input_registered && t->input_private && !t->input_busy && !t->input_pending) {
+    u32_input_local_reads++;return 0;
+  }
+  u32_input_round_trips++;
+  return shared_input_request(t,action,t->id,peer,mask);
 }
 void u32_shared_input_set(struct u32_thread *t,UINT mask) {
   if(t && t->input_busy) {t->pending_input=*t->input;t->input_pending|=mask;return;}
+  /* fx-q3fps30: the key state of a private input has no reader but its own
+   * thread (the desktop routes by focus, and an attach clears both groups'
+   * keys, as AttachThreadInput resets the key state on Windows). */
+  if(t && t->input_registered && t->input_private && mask==CIUKI_USER_INPUT_KEYS) { u32_input_local_keys++;return; }
   if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_SET,0,mask);
 }
 struct u32_thread *u32_existing_thread(DWORD id) {
@@ -293,6 +322,8 @@ BOOL u32_input_attached(DWORD a, DWORD b) {
   if(a==b)return 1;
   struct u32_thread *current=u32_existing_thread(u32_tid());
   if(current && current->input_registered && !current->input_busy) {
+    /* fx-q3fps30: a private input is attached to no other thread. */
+    if(current->input_private && (a==current->id || b==current->id))return 0;
     return shared_input_request(current,CIUKI_USER_INPUT_CHECK,a,b,0) && current->input_reply.mask;
   }
   struct u32_thread *x = u32_existing_thread(a), *y = u32_existing_thread(b);

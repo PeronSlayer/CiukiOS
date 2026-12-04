@@ -6505,6 +6505,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_USER_INPUT_ACTIVE", CIUKI_USER_INPUT_ACTIVE, 2u},
     {"constant.CIUKI_USER_INPUT_CAPTURE", CIUKI_USER_INPUT_CAPTURE, 4u},
     {"constant.CIUKI_USER_INPUT_KEYS", CIUKI_USER_INPUT_KEYS, 8u},
+    {"constant.CIUKI_USER_INPUT_PRIVATE", CIUKI_USER_INPUT_PRIVATE, 16u},
     {"sizeof.ciuki_user_input", sizeof(struct ciuki_user_input), 120u},
     {"alignof.ciuki_user_input", _Alignof(struct ciuki_user_input), 4u},
     {"offsetof.ciuki_user_input.version", __builtin_offsetof(struct ciuki_user_input, version), 0u},

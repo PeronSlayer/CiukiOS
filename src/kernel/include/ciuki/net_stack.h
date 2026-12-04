@@ -64,6 +64,9 @@ int net_socket_io(struct process *, int, void *, unsigned, unsigned,
                   struct ciuki_sockaddr_in *, bool, const struct net_socket_ref *);
 int net_socket_receive(struct process *, int, void *, unsigned, unsigned,
                        struct ciuki_sockaddr_in *, const struct net_socket_ref *, unsigned *);
+/* fx-q3fps30: nonblocking datagram receives answered -EAGAIN by the caller
+ * (nothing queued), and receives handed to the socket worker. */
+void net_socket_receive_stats(uint64_t *empty, uint64_t *worker);
 int net_socket_shutdown(struct process *, int, unsigned, const struct net_socket_ref *);
 int net_socket_name(struct process *, int, unsigned, struct ciuki_sockaddr_in *, const struct net_socket_ref *);
 int net_socket_option(struct process *, int, unsigned, int, int, void *, unsigned *, const struct net_socket_ref *);

@@ -178,6 +178,9 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-turncost empty-peek record written above',output)
         self.assertRegex(output,r'\[user32\] empty-peek pid=\d+ window_ms=2000 peeks=301 empty=301 polls=0 yields=0 calls=\d+ work_us=\d+ yield_us=\d+ max_us=\d+')
         self.assertIn('PASS fx-scperf round 3 USER: COVER route read without a capture',output)   # round 3: lease route without capture
+        # fx-q3fps30: a thread alone in its input group makes no desktop request for key messages and input-state reads.
+        self.assertIn('COST fx-q3fps30 thread input: 64 frames (2 key messages, 7 state reads each) sent 0 desktop requests',output)
+        self.assertIn('PASS fx-q3fps30 USER thread input:',output)
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
         self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
         self.assertIn('PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input',output)   # fx-deskfocus round 2

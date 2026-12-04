@@ -43,7 +43,7 @@ static void thread_input_publish(struct desktop *d,const uint8_t *changed,uint32
         unsigned peer=d->thread_inputs->queue[i].anchor;
         if(!q.tid || q.tid==skip || (changed && !changed[i]) || !peer || peer>DESK_CLIENTS)continue;
         if(d->clients[peer-1].channel<0 || !d->clients[peer-1].hello)continue;
-        q.action=CIUKI_USER_INPUT_GET;q.mask=0;q.peer_tid=0;
+        q.action=CIUKI_USER_INPUT_GET;q.mask=desk_ti_private(d->thread_inputs,i) ? CIUKI_USER_INPUT_PRIVATE : 0;q.peer_tid=0;
         struct ciuki_message event;
         desk_v3_message(&event,DESK_V3_THREAD_INPUT,sizeof(q),0,0,0);
         memcpy(event.data+16,&q,sizeof(q));desk_queue(d,(int)peer-1,&event);
@@ -3119,6 +3119,15 @@ int desk_lease_record_line(char *line, size_t size, uint64_t window_ns, const ch
                 "receives=%u skipped=%u renders_skipped=%u\n",t.turns,(unsigned long long)(t.busy_ns/1000ull),
                 t.wake_input,t.wake_ipc,t.wake_timer,t.wake_other,t.receives,t.skipped,t.renders_skipped);
             n=m>0 && (size_t)m<size-(size_t)(n-1) ? n-1+m : n;
+        }
+        /* fx-q3fps30: the "other" wakes by their source, when the buffer has room. */
+        if (t.wake_other && n>0 && (size_t)n<size) {
+            int m=snprintf(line+n,size-(size_t)n,"[desktop] lease-wakes window_ms=%llu completion=%u mixer=%u media=%u listen=%u "
+                "spool=%u session=%u net=%u links=%u misc=%u\n",(unsigned long long)(window_ns/1000000ull),
+                t.other[DESK_LEASE_WAKE_COMPLETION],t.other[DESK_LEASE_WAKE_MIXER],t.other[DESK_LEASE_WAKE_MEDIA],
+                t.other[DESK_LEASE_WAKE_LISTEN],t.other[DESK_LEASE_WAKE_SPOOL],t.other[DESK_LEASE_WAKE_SESSION],
+                t.other[DESK_LEASE_WAKE_NET],t.other[DESK_LEASE_WAKE_LINKS],t.other[DESK_LEASE_WAKE_MISC]);
+            if (m>0 && (size_t)m<size-(size_t)n) n+=m; else line[n]=0;
         }
     }
     memset(&lease_cost,0,sizeof(lease_cost));

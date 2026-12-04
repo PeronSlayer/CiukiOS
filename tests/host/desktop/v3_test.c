@@ -2982,6 +2982,15 @@ static void scperf_receive_skip_test(void)
         printf("%s",line); abort();
     }
     assert(!desk_lease_turns.turns && !desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover"));
+    /* fx-q3fps30: "other" wakes are named on a second line; none: the record is one line as before. */
+    assert(!strstr(line,"lease-wakes"));
+    desk_lease_turns=(struct desk_lease_turns){.turns=3,.wake_other=3,.other={[DESK_LEASE_WAKE_COMPLETION]=2,[DESK_LEASE_WAKE_NET]=1}};
+    n=desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover");
+    if (!n || !strstr(line,"other:3 receives=0 skipped=0 renders_skipped=0\n[desktop] lease-wakes window_ms=2000 completion=2 mixer=0 media=0 "
+                           "listen=0 spool=0 session=0 net=1 links=0 misc=0\n")) { printf("%s",line); abort(); }
+    char small[260]; desk_lease_turns=(struct desk_lease_turns){.turns=3,.wake_other=3,.other={[DESK_LEASE_WAKE_MISC]=3}};
+    n=desk_lease_record_line(small,sizeof(small),2000000000ull,"armed-cover");   /* no room: the first line alone, terminated */
+    assert(n && (size_t)n==strlen(small) && !strstr(small,"lease-wakes") && small[n-1]=='\n');
     /* The skipped no-op frame keeps desk_redraw's outcome under a lease. */
     assert(d.v3_lease_state==1 && !desk_redraw(&d));
     d.failing_since_ns=123; d.frame_error=EIO; d.watchdog_ns=7; d.present_error=EBUSY;

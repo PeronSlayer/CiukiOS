@@ -3398,6 +3398,12 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
 #define CIUKI_USER_INPUT_ACTIVE 2u
 #define CIUKI_USER_INPUT_CAPTURE 4u
 #define CIUKI_USER_INPUT_KEYS 8u
+/* fx-q3fps30: set by the desktop in the mask of an answer or notification
+ * (never CHECK, whose mask is its result; never accepted in a request): the
+ * thread is the only member of its input group. Its own record then changes
+ * only by its own requests, so USER reads it without a round trip, as
+ * Windows reads the calling thread's input queue. */
+#define CIUKI_USER_INPUT_PRIVATE 16u
 struct ciuki_user_input {
     uint32_t version;
     uint32_t size;

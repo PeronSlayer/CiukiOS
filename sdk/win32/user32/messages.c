@@ -679,6 +679,14 @@ static void peek_account(DWORD now, BOOL pub, BOOL empty, BOOL yielded, uint64_t
               peek_us(peek_cost.max, cycles, window));
     peek_cost.records++;
     u32_debug_line(line);
+    /* fx-q3fps30: the same window's thread-input traffic: reads and key
+     * updates answered in the process, and requests sent to the desktop. */
+    static UINT seen_reads, seen_keys, seen_trips;
+    wsprintfA(line, "[user32] thread-input pid=%u window_ms=%u local_reads=%u local_keys=%u round_trips=%u",
+              u32_pid(), window, u32_input_local_reads - seen_reads, u32_input_local_keys - seen_keys,
+              u32_input_round_trips - seen_trips);
+    seen_reads = u32_input_local_reads; seen_keys = u32_input_local_keys; seen_trips = u32_input_round_trips;
+    u32_debug_line(line);
   }
   UINT records = peek_cost.records;
   w32_fill(&peek_cost, 0, sizeof(peek_cost));

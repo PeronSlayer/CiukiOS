@@ -2413,7 +2413,7 @@ static void performance_sample(struct desktop *d, uint64_t now)
       char record[200]; int m=desk_turn_due_line(&turn_due,record,sizeof(record),d->sample_ns);
       if (due && m) (void)write(STDERR_FILENO,record,(size_t)m); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
-    { char line[400]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[560]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
         const struct desk_frame_stats *s=&d->sample;
         char line[CFG_LOG_MAX];
@@ -6552,7 +6552,21 @@ int main(int argc, char **argv)
                 if (!ready) desk_lease_turns.wake_timer++;
                 else if (fds[0].revents) desk_lease_turns.wake_input++;
                 else if (ipc) desk_lease_turns.wake_ipc++;
-                else desk_lease_turns.wake_other++;
+                else {
+                    desk_lease_turns.wake_other++;
+                    /* fx-q3fps30: which watch it was */
+                    int links=0;
+                    for (unsigned k=0;links_at>=0 && k<links_n;k++) links|=fds[links_at+(int)k].revents;
+                    unsigned kind=fds[1].revents ? DESK_LEASE_WAKE_COMPLETION :
+                        mixer_at>=0 && fds[mixer_at].revents ? DESK_LEASE_WAKE_MIXER :
+                        media_at>=0 && fds[media_at].revents ? DESK_LEASE_WAKE_MEDIA :
+                        listen_at>=0 && fds[listen_at].revents ? DESK_LEASE_WAKE_LISTEN :
+                        spool_at>=0 && fds[spool_at].revents ? DESK_LEASE_WAKE_SPOOL :
+                        session_at>=0 && fds[session_at].revents ? DESK_LEASE_WAKE_SESSION :
+                        net_at>=0 && fds[net_at].revents ? DESK_LEASE_WAKE_NET :
+                        links ? DESK_LEASE_WAKE_LINKS : DESK_LEASE_WAKE_MISC;
+                    desk_lease_turns.other[kind]++;
+                }
             }
         }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);
