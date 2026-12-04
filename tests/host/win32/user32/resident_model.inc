@@ -1,7 +1,10 @@
 /* Independent native VRAM transport for production USER/GDI window tests. */
-static BOOL resident_model_enabled,resident_model_refuse_offscreen;
+static BOOL resident_model_enabled,resident_model_refuse_offscreen,resident_model_refuse_primary;
 static DWORD resident_model_bpp, resident_model_shown, resident_model_serial;
 static unsigned resident_model_reads, resident_model_writes, resident_model_copies, resident_model_fills;
+/* fx-hlblack: USER's one-pixel handle probe (display.c resident_handle_lost)
+ * is not a window or screen readback; it is counted on its own. */
+static unsigned resident_model_probes;
 static DWORD resident_model_error;
 static DWORD resident_model_error_id;
 static DWORD resident_model_race_target,resident_model_race_source,resident_model_race_token,resident_model_race_generation;
@@ -17,8 +20,16 @@ static struct resident_model_surface *resident_model_find(DWORD id) {
 static void resident_model_reset(void) {
   for (unsigned i=0;i<32;i++) free(resident_model_surfaces[i].pixels);
   memset(resident_model_surfaces,0,sizeof(resident_model_surfaces));
-  resident_model_shown=resident_model_reads=resident_model_writes=resident_model_copies=resident_model_fills=0;
-  resident_model_refuse_offscreen=0;resident_model_race_target=resident_model_race_source=0;resident_model_stale_proofs=resident_model_stale_shows=0;
+  resident_model_shown=resident_model_reads=resident_model_writes=resident_model_copies=resident_model_fills=resident_model_probes=0;
+  resident_model_refuse_offscreen=resident_model_refuse_primary=0;resident_model_race_target=resident_model_race_source=0;resident_model_stale_proofs=resident_model_stale_shows=0;
+}
+/* display_present.c resident_forget (composition by the desktop, a cache
+ * epoch change, a 3D takeover): every handle and VRAM image is gone; ids are
+ * never reused. */
+static void resident_model_forget(void) {
+  for (unsigned i=0;i<32;i++) free(resident_model_surfaces[i].pixels);
+  memset(resident_model_surfaces,0,sizeof(resident_model_surfaces));
+  resident_model_shown=0;
 }
 static DWORD resident_model_call(struct ciuki_present2d *q) {
   unsigned bytes=resident_model_bpp/8;
@@ -30,6 +41,8 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
   }
   if (q->operation==CIUKI_PRESENT2D_CREATE) {
     if (q->source && resident_model_refuse_offscreen) return 12;
+    /* fbdev_resident_info while the accelerator is still initialising. */
+    if (!q->source && resident_model_refuse_primary) return 16;
     unsigned i=q->source ? 1 : 0;
     if (!q->source && resident_model_surfaces[0].id) { q->id=resident_model_surfaces[0].id;return 0; }
     while (i<32 && resident_model_surfaces[i].id) i++;
@@ -57,7 +70,9 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
   struct resident_model_surface *from=q->operation==CIUKI_PRESENT2D_COPY ? resident_model_find(q->source) : 0;
   if (q->operation==CIUKI_PRESENT2D_COPY && (!from || q->source_x<0 || q->source_y<0 ||
       (DWORD)q->source_x+q->width>from->width || (DWORD)q->source_y+q->height>from->height)) return 22;
-  resident_model_reads+=q->operation==CIUKI_PRESENT2D_READ;
+  BOOL probe=q->operation==CIUKI_PRESENT2D_READ && q->width==1 && q->height==1 && !q->primary;
+  resident_model_probes+=probe;
+  resident_model_reads+=q->operation==CIUKI_PRESENT2D_READ && !probe;
   resident_model_writes+=q->operation==CIUKI_PRESENT2D_WRITE;
   resident_model_copies+=q->operation==CIUKI_PRESENT2D_COPY;
   resident_model_fills+=q->operation==CIUKI_PRESENT2D_FILL;

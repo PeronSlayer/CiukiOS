@@ -71,6 +71,7 @@ struct savage2d {
      * and the display service's slice hook. */
     uint32_t rows, offscreen_first;
     uint32_t scanout_row;   /* fx-deskaccel round 3: the page shown (0: the visible frame) */
+    uint32_t flip_reported; /* fx-hlblack: the page whose display-start record was written */
     uint64_t writes, write_words, pauses, fifo_waits;
     uint64_t fifo_wait_us,fifo_used_sum,fifo_samples;
     unsigned fifo_used_last,fifo_used_max,drm_high_water;

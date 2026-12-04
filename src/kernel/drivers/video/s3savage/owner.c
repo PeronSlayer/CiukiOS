@@ -1649,7 +1649,17 @@ static int display_flip(void *ctx, uint32_t row, bool wait)   /* fx-hlplay round
         return -EINVAL;
     ddx_wake(s);
     int e=savage_ddx_flip(s->ddx,row,wait);
+    /* fx-hlblack: one record per shown page and mode set, so a trial log
+     * tells a display start the chip holds from a page nobody wrote. */
+    uint32_t stream[2]={0,0};
+    bool report=!e && row && s->flip_reported!=row;
+    int read=report ? savage_ddx_scanout_read(s->ddx,stream) : 0;
     ddx_block(s);
+    if (report) {
+        s->flip_reported=row;
+        klog("[accel] savage flip row=%u pitch=%u start=%08x mm81c0=%08x mm81c4=%08x read=%d source=xorg-2.3.9-SavageDoAdjustFrame",
+             row,savage_ddx_pitch(s->ddx),row*savage_ddx_pitch(s->ddx),stream[0],stream[1],read);
+    }
     if (e==-22) return -EINVAL;
     /* fx-hlplay round 5: the display start may already hold the new row
      * (an error after the AdjustFrame stores): the quarantine homes it. */
@@ -2084,6 +2094,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->area_on=false; s->drm_open=false; s->ddx_status=0;   /* fx-q3cpu round 7 */
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
+    s->flip_reported=0;
     s->event_pending=s->fault_owed=false;
     s->render3d_fault=s->render3d_hang=s->render3d_reset=false;
     s->hang_offscreen=s->lockup_confirmed=s->ge_idle=false;

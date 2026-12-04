@@ -5928,6 +5928,7 @@ static void hl_menu_run(BOOL x555) {
 #include "gamemenus_test.inc"
 #include "glerror_test.inc"
 #include "resident_test.inc"
+#include "hlblack_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9131,6 +9132,7 @@ static void run(void) {
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
   test_resident_overlapping_windows();
+  test_hlblack();
   test_glerror();
   test_startup_console_cost();
   test_quake3();

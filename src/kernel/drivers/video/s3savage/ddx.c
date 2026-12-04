@@ -697,6 +697,19 @@ int savage_ddx_flip(struct savage_ddx *d, uint32_t row, bool wait)
     if (wait) { SavagePtr psav=&d->sav; VerticalRetraceWait(); }
     return operation_done(d);
 }
+/* fx-hlblack: what the chip holds after SavageDoAdjustFrame's stores, for the
+ * owner's one record per shown page (savage_streams.h PRI_STREAM_FBUF_ADDR0
+ * 0x81c0, PRI_STREAM_FBUF_ADDR1 0x81c4). Diagnostic: nothing is decided on
+ * the values, and a failed read leaves the DDX active. */
+int savage_ddx_scanout_read(struct savage_ddx *d, uint32_t address[2])
+{
+    int e=active(d);if (e) return e;
+    SavagePtr psav=&d->sav;
+    address[0]=INREG32(PRI_STREAM_FBUF_ADDR0);
+    address[1]=INREG32(PRI_STREAM_FBUF_ADDR1);
+    e=d->error;d->error=0;
+    return e;
+}
 /* fx-hlplay round 5: also after a transport error. port_write drops every
  * register write once d->error holds the entry's first error (the X server
  * convention above), so a quarantine caused by a failed DDX request left the
