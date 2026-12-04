@@ -1559,6 +1559,41 @@ int net_socket_accept(struct process *p, int fd, struct ciuki_sockaddr_in *a, co
     if (e) return e;
     return slot;
 }
+/* fx-q3fps30: a nonblocking receive on a datagram socket with nothing queued
+ * is answered by the caller, as Linux's udp_recvmsg finds its receive queue
+ * empty under the socket lock and lwIP's own lwip_recvfrom finds the netconn
+ * mailbox empty in the caller's thread (netconn_recv_data, NETCONN_DONTBLOCK).
+ * Before, every such call was handed to the socket worker and waited for it:
+ * two task switches for -EAGAIN. A game polls each of its sockets several
+ * times a frame (Quake III's NET_GetPacket from every Sys_GetEvent: trial
+ * package upd13f, 227-312 calls a second, 211 us each, 48-66 ms a second).
+ * Only the plain empty case is taken here: the test is readiness()'s own
+ * POLLIN condition, and anything else a receive can report (pending error,
+ * shutdown, network down, close in progress, queued data) goes to the worker
+ * as before. IPX asks the endpoint itself (a zero-byte peek returns exactly
+ * what the receive would for an empty queue). */
+static uint64_t receive_empty_answers, receive_worker_calls;
+static unsigned mailbox_count(sys_mbox_t box);
+static bool receive_empty(struct socket_object *s)
+{
+    if (s->type != SOCK_DGRAM || s->control || s->closing || s->network_down || s->error || s->failed ||
+        (s->shut & 1) || s->eof) return false;
+    if (s->family == AF_IPX) {
+        unsigned out = 0;
+        return s->ipx && net_ipx_call(s->ipx, IPX_CALL_RECV, NULL, 0, MSG_PEEK, NULL, &out) == -EAGAIN;
+    }
+    /* lwIP 2.2.1 api_lib.c netconn_recv_data 597-611: an empty mailbox is
+     * ERR_WOULDBLOCK unless an error is pending or the mailbox is closed. */
+    return s->conn && !s->udp_rx && s->receive_events <= 0 && s->conn->pending_err == ERR_OK &&
+           !(s->conn->flags & NETCONN_FLAG_MBOXCLOSED) && !mailbox_count(s->conn->recvmbox);
+}
+void net_socket_receive_stats(uint64_t *empty, uint64_t *worker)
+{
+    sys_prot_t f = sys_arch_protect();
+    if (empty) *empty = receive_empty_answers;
+    if (worker) *worker = receive_worker_calls;
+    sys_arch_unprotect(f);
+}
 static int socket_io(struct process *p, int fd, void *buffer, unsigned bytes, unsigned flags,
                   struct ciuki_sockaddr_in *a, bool send, const struct net_socket_ref *ref, unsigned *output_flags)
 {
@@ -1573,6 +1608,12 @@ static int socket_io(struct process *p, int fd, void *buffer, unsigned bytes, un
     r->has_address = send && a;
     if (send && a) { e = s->family==AF_IPX ? 0 : address_check(a, false); if (e) { request_free(r); return e; } r->address = *a; }
     if (send && bytes) memcpy(r->buffer, buffer, bytes);
+    if (!send && !(flags & MSG_OOB) && ((s->flags & O_NONBLOCK) || (flags & MSG_DONTWAIT)) &&
+        still_open(p, fd, r->fd_generation, s) && !interrupted(p) && receive_empty(s)) {
+        sys_prot_t f = sys_arch_protect(); receive_empty_answers++; sys_arch_unprotect(f);
+        request_free(r); return -EAGAIN;
+    }
+    if (!send) { sys_prot_t f = sys_arch_protect(); receive_worker_calls++; sys_arch_unprotect(f); }
     e = retry(p, fd, r, send ? s->send_ms : s->receive_ms);
     if (!send && e >= 0) {
         if (e) memcpy(buffer, r->buffer, (unsigned)e);

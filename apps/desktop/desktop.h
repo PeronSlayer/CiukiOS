@@ -2019,10 +2019,18 @@ int desk_lease_record_line(char *, size_t, uint64_t window_ns, const char *route
  * the kernel route is off; ipc: a client channel; timer: a deadline; other:
  * completions and watches), client receives made and skipped, and frames
  * not composed. */
+#define DESK_LEASE_WAKE_KINDS 9
 struct desk_lease_turns {
     unsigned turns, wake_input, wake_ipc, wake_timer, wake_other, receives, skipped, renders_skipped;
     uint64_t busy_ns;
+    /* fx-q3fps30: what an "other" wake was (the first that applies): a
+     * worker's completion, the mixer, media, Win32 listen, spooler, session,
+     * network and shortcut-folder watches, or none of them. Reported on a
+     * line of its own ("[desktop] lease-wakes") when any occurred. */
+    unsigned other[DESK_LEASE_WAKE_KINDS];
 };
+enum { DESK_LEASE_WAKE_COMPLETION, DESK_LEASE_WAKE_MIXER, DESK_LEASE_WAKE_MEDIA, DESK_LEASE_WAKE_LISTEN,
+       DESK_LEASE_WAKE_SPOOL, DESK_LEASE_WAKE_SESSION, DESK_LEASE_WAKE_NET, DESK_LEASE_WAKE_LINKS, DESK_LEASE_WAKE_MISC };
 extern struct desk_lease_turns desk_lease_turns;
 void desk_lease_frame_skipped(struct desktop *);   /* compositor.c */
 void desk_receive_turn(struct desktop *, int index,

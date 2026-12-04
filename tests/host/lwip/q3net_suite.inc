@@ -188,10 +188,49 @@ static void q3net_discovery(void)
     q3net_active=false;CHECK(!closesocket(ipx) && !closesocket(s) && !closesocket(occupied));drain();
     puts("PASS fx-q3net hostname/local address, MOTD/master DNS, getservers protocols 43/66/68, 256 binary entries in two datagrams, challenge/connect and 1400-byte game transport, LAN broadcast, nonblocking drain");
 }
+/* fx-q3fps30: NET_GetPacket's poll of an idle game. Quake III calls recvfrom
+ * on its IP and IPX sockets from every Sys_GetEvent, several times a frame
+ * (trial package upd13f: 227-312 calls a second, 211 us each). An empty
+ * nonblocking datagram socket answers in the caller; data, a truncating
+ * buffer, a peek, a blocking receive and a shut socket still take the
+ * worker's path with unchanged results. */
+static void q3net_frame_poll(void)
+{
+    extern void net_socket_receive_stats(uint64_t *,uint64_t *);
+    uintptr_t s=q3net_open(AF_INET,27960,0),ipx=q3net_open(AF_IPX,27960,0),peer=q3net_open(AF_INET,27971,0);
+    CHECK(s && ipx && peer);
+    char data[16384];struct ciuki_sockaddr_in from;unsigned char ipx_from[16];int n;
+    uint64_t empty0,worker0,empty,worker;net_socket_receive_stats(&empty0,&worker0);
+    for(unsigned frame=0;frame<64;frame++)for(unsigned poll=0;poll<3;poll++) {
+        n=16;memset(&from,0x5a,sizeof(from));
+        CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035 && n==16);
+        n=14;CHECK(ws_recvfrom(ipx,data,sizeof(data),0,ipx_from,&n)==-1 && WSAGetLastError()==10035);
+    }
+    net_socket_receive_stats(&empty,&worker);
+    printf("COST fx-q3fps30 empty recvfrom: 64 frames, 3 polls of 2 sockets each: %llu answered by the caller, %llu handed to the socket worker (before: 384)\n",
+           (unsigned long long)(empty-empty0),(unsigned long long)(worker-worker0));
+    CHECK(empty-empty0==384 && worker==worker0);
+    /* A datagram that arrives is received on the very next poll, whole, with its sender. */
+    struct ciuki_sockaddr_in to={.family=AF_INET,.port=PP_HTONS(27960),.address=PP_HTONL(0x7f000001)};
+    CHECK(ws_sendto(peer,"snapshot",8,0,&to,16)==8);
+    CHECK(q3net_receive(s,data,sizeof(data),&from)==8 && !memcmp(data,"snapshot",8) && from.port==PP_HTONS(27971));
+    net_socket_receive_stats(&empty0,&worker0);CHECK(worker0==worker+1);
+    n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035);
+    /* A peek and a short buffer keep the worker's results (WSAEMSGSIZE). */
+    CHECK(ws_sendto(peer,"snapshot",8,0,&to,16)==8);
+    struct facade_set set={.count=1,.socket={s}};struct { int32_t seconds,microseconds; } timeout={1,0};
+    CHECK(ws_select(0,&set,0,0,&timeout)==1);
+    n=16;CHECK(ws_recvfrom(s,data,sizeof(data),2,&from,&n)==8);   /* MSG_PEEK */
+    n=16;CHECK(ws_recvfrom(s,data,4,0,&from,&n)==-1 && WSAGetLastError()==10040);
+    n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035);
+    net_socket_receive_stats(&empty,&worker);CHECK(worker==worker0+2);
+    CHECK(!closesocket(peer) && !closesocket(ipx) && !closesocket(s));drain();
+    puts("PASS fx-q3fps30 NET_GetPacket poll: empty nonblocking UDP and IPX receives answered without the socket worker; arrival, sender, peek and truncation unchanged");
+}
 static void q3net_tests(void)
 {
     unsigned fds=facade_fd_count();ws_test_enter();CHECK(!ws_test_startup());
-    q3net_addresses();q3net_invalid_addresses();q3net_discovery();
+    q3net_addresses();q3net_invalid_addresses();q3net_discovery();q3net_frame_poll();
     CHECK(!ws_test_leases() && !WSACleanup());ws_test_exit();
     CHECK(facade_fd_count()==fds && !ws_test_allocations() && !ws_test_pointer_tables());
     puts("PASS fx-q3net socket/lease/allocation/pointer-table baseline restored");

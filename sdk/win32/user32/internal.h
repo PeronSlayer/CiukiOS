@@ -279,6 +279,11 @@ struct u32_input_state {
 };
 struct u32_thread {
   BOOL input_registered, input_busy, input_attempted;
+  /* fx-q3fps30: the desktop's last answer or notification for this thread
+   * said that no other thread shares its input (CIUKI_USER_INPUT_PRIVATE).
+   * The local record is then the thread's whole input state: reads and
+   * key-state updates stay in the process (u32_shared_input). */
+  BOOL input_private;
   DWORD input_target;
   DWORD input_token;
   struct ciuki_user_input input_reply;
@@ -430,6 +435,7 @@ DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_repl
 
 BOOL u32_input_attached(DWORD, DWORD);
 BOOL u32_shared_input(struct u32_thread *, UINT, DWORD, UINT);
+extern unsigned u32_input_local_reads, u32_input_local_keys, u32_input_round_trips; /* fx-q3fps30 */
 void u32_shared_input_answer(const struct ciuki_user_input *,DWORD);
 void u32_shared_input_set(struct u32_thread *, UINT);
 void u32_input_detach(DWORD);

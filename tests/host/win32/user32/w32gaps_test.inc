@@ -72,6 +72,7 @@ static void wg_pump(void) {
     DispatchMessageA(&m);
 }
 #include "w32gaps_round2_test.inc"
+#include "q3fps30_test.inc" /* fx-q3fps30 */
 static void test_w32gaps(void) {
   fg_fixture_error = activate_fixture_error = 0;
   /* Earlier fixtures deliberately lose the native desktop. Reconnect through
@@ -295,4 +296,5 @@ static void test_w32gaps(void) {
        "disabled queues and hot/warm advise");
   test_w32gaps_round2_raw();
   test_w32gaps_round2_input();
+  test_q3fps30_private_input();
 }

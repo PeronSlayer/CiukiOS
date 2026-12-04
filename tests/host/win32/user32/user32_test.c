@@ -8,6 +8,7 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include "../../../../apps/desktop/keymap.h"
 #include "../../../../apps/desktop/thread_input.h"
 static struct desk_thread_inputs *wg_input_server;
+static unsigned wg_input_requests;
 static int wg_input_error;
 #include <w32/controls.h>
 #include <w32/input_bridge.h>
@@ -911,6 +912,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       }
     }
     if (sent->data[1]==DESK_V3_THREAD_INPUT && wg_input_server) {
+      wg_input_requests++;   /* fx-q3fps30: round trips to the desktop */
       struct ciuki_user_input q;memcpy(&q,sent->data+16,sizeof(q));
       wg_input_error=desk_ti_request(wg_input_server,ui_kernel_pid(),ui_kernel_tid(),ui_kernel_pid(),&q);
       if(!wg_input_error && q.action!=CIUKI_USER_INPUT_REMOVE) {
@@ -920,7 +922,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       }
       if(!wg_input_error && (q.action==CIUKI_USER_INPUT_SET || q.action==CIUKI_USER_INPUT_ATTACH || q.action==CIUKI_USER_INPUT_DETACH || q.action==CIUKI_USER_INPUT_REMOVE))for(UINT k=0;k<CIUKI_THREAD_MAX;k++)if(wg_input_server->queue[k].state.tid) {
         struct ciuki_user_input state=wg_input_server->queue[k].state;
-        state.action=CIUKI_USER_INPUT_GET;state.mask=state.peer_tid=0;
+        state.action=CIUKI_USER_INPUT_GET;state.peer_tid=0;
+        state.mask=desk_ti_private(wg_input_server,k) ? CIUKI_USER_INPUT_PRIVATE : 0;   /* as client.c thread_input_publish */
         CHECK(in_tail-in_head<256);struct ciuki_message *notification=&incoming[in_tail++%256];
         desk_v3_message(notification,DESK_V3_THREAD_INPUT,sizeof(state),0,0,0);
         memcpy(notification->data+16,&state,sizeof(state));
