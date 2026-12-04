@@ -1362,11 +1362,32 @@ BOOL W32API w32_user_display_format(DWORD *out) {
   memcpy(out + 3, q3_masks, sizeof(q3_masks));
   return 1;
 }
+/* fx-hltrain: USER's mode query is never made under GDI's lock (USER's
+ * order is USER -> GDI: Half-Life's ChoosePixelFormat deadlocked with the
+ * launcher's animation thread on the trial machine). */
+extern int gdi_lock_held(void);
+static unsigned q3_mode_queries, q3_mode_queries_locked;
 BOOL W32API w32_user_display_mode(DWORD *out) {
+  q3_mode_queries++;
+  if (gdi_lock_held())
+    q3_mode_queries_locked++;
   if (!q3_mode_on)
     return 0;
   if (out)
     memcpy(out, q3_mode, sizeof(q3_mode));
+  return 1;
+}
+/* fx-hltrain: the queries USER registers with GDI (w32_gdi_user_display)
+ * answer in place of a lookup through the loader. */
+static unsigned hltrain_registered_calls;
+static BOOL W32API hltrain_registered_format(DWORD *out) {
+  hltrain_registered_calls++;
+  out[0] = 800, out[1] = 600, out[2] = 16, out[3] = 0xf800, out[4] = 0x7e0, out[5] = 0x1f;
+  return 1;
+}
+static BOOL W32API hltrain_registered_caps(DWORD *out) {
+  hltrain_registered_calls++;
+  out[0] = 800, out[1] = 600, out[2] = 16;
   return 1;
 }
 static void demoshield(unsigned depth, int rgb565) {
@@ -1616,9 +1637,30 @@ static void quake3(void) {
   assert(w32_gdi_gamma_presenter(0) == 0);
   assert(!GetDeviceGammaRamp(screen, ramp) && !SetDeviceGammaRamp(screen, set));
   q3_mode_on = 0;
+  assert(q3_mode_queries >= 4 && !q3_mode_queries_locked);
+  {
+    extern void W32API w32_gdi_user_display(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *));
+    extern HDC W32API w32_gdi_display_dc(void);
+    HDC display = w32_gdi_display_dc();
+    BITMAP info;
+    q3_display_on = 1;
+    q3_display[0] = 1024, q3_display[1] = 768, q3_display[2] = 32;
+    HBITMAP before = CreateCompatibleBitmap(display, 4, 4);
+    assert(before && GetObjectA(before, sizeof(info), &info) && info.bmBitsPixel == 32);
+    w32_gdi_user_display(hltrain_registered_caps, hltrain_registered_format);
+    HBITMAP registered = CreateCompatibleBitmap(display, 4, 4);
+    assert(registered && GetObjectA(registered, sizeof(info), &info) && info.bmBitsPixel == 16 && hltrain_registered_calls);
+    w32_gdi_user_display(0, 0);
+    HBITMAP after = CreateCompatibleBitmap(display, 4, 4);
+    assert(after && GetObjectA(after, sizeof(info), &info) && info.bmBitsPixel == 32);
+    assert(DeleteObject(before) && DeleteObject(registered) && DeleteObject(after));
+    q3_display_on = 0;
+  }
   DeleteDC(window);
   DeleteDC(screen);
   puts("PASS quake3 display caps, driver pixel formats, device gamma ramps");
+  puts("PASS fx-hltrain GDI: ChoosePixelFormat, DescribePixelFormat and the device gamma ramps ask USER for the full-screen mode before GDI's lock; "
+       "the display queries USER registers answer without a loader lookup");
 }
 extern HGDIOBJ W32API CreateMetaFileA(const char *);
 extern HGDIOBJ W32API CloseMetaFile(HDC);

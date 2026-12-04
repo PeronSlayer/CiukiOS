@@ -363,6 +363,9 @@ struct fbdev_lease_cursor_stats {
      * pointer (a parked 3D claim without its owner's scanout proof), once
      * per wait, not per request; paid the times a later draw settled it. */
     uint32_t paid;
+    /* fx-hltrain: two-colour software pointers the hardware cursor took over
+     * once the leased mode's accelerator was ready (fbdev.c lsc_promote). */
+    uint32_t promoted;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

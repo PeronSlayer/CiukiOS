@@ -16,6 +16,7 @@ extern DWORD W32API SetWinMetaFileBits(unsigned,const void *,DWORD,const void *)
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
 extern DWORD W32API w32_gdi_display_dc(void);
+extern void W32API w32_gdi_user_display(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *)); /* fx-hltrain */
 extern BOOL W32API w32_gdi_resident_surface(const void *,
     int (W32API *)(void *,unsigned,const RECT *,const void *,const POINT *,DWORD),void *);
 extern LONG W32API GetBitmapBits(HBITMAP,LONG,void *);
@@ -183,7 +184,9 @@ static const struct {
                EXPORT(w32_gdi_resident_surface),
                EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */,
                EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */,
-               EXPORT(SetPixel) /* fx-hlblack2: a software primitive on a resident window */};
+               EXPORT(SetPixel) /* fx-hlblack2: a software primitive on a resident window */,
+               EXPORT(ChoosePixelFormat), EXPORT(DescribePixelFormat), EXPORT(GetDeviceGammaRamp) /* fx-hltrain */,
+               EXPORT(w32_gdi_user_display) /* fx-hltrain: USER registers its display queries */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

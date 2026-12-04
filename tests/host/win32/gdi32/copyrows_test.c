@@ -176,7 +176,12 @@ static void costs(void) {
                                             {&layouts[2], &layouts[7]},
                                             {&layouts[7], &layouts[7]},
                                             {&layouts[2], &layouts[3]},
-                                            {&layouts[3], &layouts[3]}};
+                                            {&layouts[3], &layouts[3]},
+                                            /* fx-hltrain: 24-bit bitmaps and video frames on a 16-bit screen */
+                                            {&layouts[6], &layouts[3]},
+                                            {&layouts[6], &layouts[4]},
+                                            {&layouts[7], &layouts[3]}};
+  unsigned long long row_cost[9] = {0};
   uint8_t *sbits = calloc(1, 640 * 480 * 4), *dbits = calloc(1, 640 * 480 * 4),
           *rbits = calloc(1, 640 * 480 * 4);
   assert(sbits && dbits && rbits);
@@ -199,6 +204,7 @@ static void costs(void) {
     uint64_t t2 = now_ns();
     assert(!memcmp(dbits, rbits, d.size));
     unsigned long long pixel = (t1 - t0) / 4, rows = (t2 - t1) / 4;
+    row_cost[k] = rows;
     printf("COST BitBlt-640x480-%s-to-%s per_pixel_ns=%llu rows_ns=%llu speedup=%llu.%llux\n",
            pairs[k][0]->name, pairs[k][1]->name, pixel, rows,
            rows ? pixel / rows : 0, rows ? (pixel * 10 / rows) % 10 : 0);
@@ -208,6 +214,11 @@ static void costs(void) {
     DeleteDC(src);
     DeleteDC(dst);
   }
+  /* fx-hltrain: a 24-bit source on a 16-bit screen is a row loop like the
+   * 32-bit source beside it (before: raw_rgb and w32_dib_encode calls per
+   * pixel, about five times the cost). */
+  assert(row_cost[6] < row_cost[8] * 5 / 2 && row_cost[7] < row_cost[8] * 5 / 2);
+  puts("PASS fx-hltrain copyrows 24-bit sources on 16-bit destinations: within 2.5 times the 32-bit source's row loop");
   free(sbits);
   free(dbits);
   free(rbits);

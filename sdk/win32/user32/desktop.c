@@ -379,6 +379,7 @@ BOOL u32_create_wire(struct u32_window *w) {
     w->wire = 0;
     return 0;
   }
+  if (!retained) w->drawn = (RECT){0, 0, 0, 0}; /* fx-hltrain: nothing drawn on it yet */
   uint8_t data[108];
   w32_fill(data, 0, sizeof(data));
   desk_put32(data, u32_style(w));
@@ -480,6 +481,7 @@ BOOL u32_resize(struct u32_window *w) {
   }
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
+  w->drawn = (RECT){0, 0, (LONG)replacement.width, (LONG)replacement.height}; /* fx-hltrain: the carried bits and the paper */
   w->damage.n = 0;
   w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
   if (w->dcs)

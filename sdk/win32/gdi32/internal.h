@@ -144,6 +144,7 @@ void gdi_resident_end_call(void);
 void gdi_unlock(int *);
 #define GDI_GUARD                                                              \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
+int gdi_lock_held(void); /* fx-hltrain */
 struct object *gdi_object(HGDIOBJ, unsigned);
 struct object *gdi_new(unsigned, HGDIOBJ *);
 struct dc *gdi_dc(HDC);
