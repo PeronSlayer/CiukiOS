@@ -195,6 +195,9 @@ int file_open(struct process *, const char *, uint32_t flags, uint32_t mode);
 /* Private Point and Print source, ordinary retained read-only/CLOEXEC fd. */
 int file_network_source_open(struct process *,const char *);
 int file_seek_locked(struct file_description *, int64_t off, uint32_t whence, int64_t *out);
+/* fx-q3load: cached read at the description's position under one namespace
+ * hold; false (nothing consumed) when file_io_locked must run instead. */
+bool file_read_cached_locked(struct file_description *, void *, size_t, size_t *done);
 int file_io_locked(struct file_description *, void *, size_t, bool write,
                     bool positioned, uint64_t offset, size_t *done);
 int file_truncate_locked(struct file_description *, uint64_t length);

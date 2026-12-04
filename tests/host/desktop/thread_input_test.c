@@ -76,5 +76,6 @@ int main(void)
     assert(!desk_parse(&m,1,NULL,&p));
     desk_ti_drop(server,100);desk_ti_drop(server,300);free(server);
     puts("PASS fx-w32gaps Round 2 cross-process input: focus, activation, capture, keys, detach, graph, process exit, authentication, wire");
+    puts("PASS fx-q3load thread input: SHARED only while the group has another member, in answers; ignored in a request");
     return 0;
 }

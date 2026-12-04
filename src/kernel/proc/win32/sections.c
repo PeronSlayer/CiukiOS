@@ -264,6 +264,18 @@ bool w32_file_needs_sync(struct px_node *node)
     }
     return false;
 }
+/* fx-q3load: any section of this file, whatever its protection: the complete
+ * read path flushes every one (w32_file_sync below); the cached read leaves
+ * such a file to it. Namespace held, as w32_file_needs_sync. */
+bool w32_file_mapped(struct px_node *node)
+{
+    for (struct w32_object *o=w32_objects;o;o=o->next) {
+        if (o->type!=W32_OBJ_SECTION || !o->u.section) continue;
+        struct section_data *s=o->u.section;
+        if (s->file && same_file(s->file->u.file.description->node,node)) return true;
+    }
+    return false;
+}
 int w32_file_sync(struct px_node *node)
 {
     struct w32_object *o = w32_objects;

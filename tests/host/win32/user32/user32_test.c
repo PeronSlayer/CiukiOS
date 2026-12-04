@@ -1230,10 +1230,12 @@ struct test_dc {
   RECT clip[64], excluded[128], touched[64];
   UINT clips, excludes, count;
 };
+static UINT gdi_acquires; /* fx-q3load: device contexts USER asked the graphics layer for */
 static HDC acquire(const struct u32_surface *s, POINT o, const RECT *r, UINT n,
                    const RECT *ex, UINT en) {
   struct test_dc *dc = HeapAlloc((HANDLE)1, 8, sizeof(*dc));
   CHECK(dc);
+  gdi_acquires++;
   dc->surface = *s;
   dc->origin = o;
   dc->clips = n;
@@ -5930,6 +5932,7 @@ static void hl_menu_run(BOOL x555) {
 #include "redraw_order_test.inc"
 #include "gamemenus_test.inc"
 #include "glerror_test.inc"
+#include "q3load_test.inc"
 #include "resident_test.inc"
 #include "hlblack_test.inc"
 static void test_hl_primary_surface(void) {
@@ -9138,6 +9141,7 @@ static void run(void) {
   test_hlblack();
   test_glerror();
   test_startup_console_cost();
+  test_q3load_console();
   test_quake3();
   test_demoshield_screen_dc();
   test_production_gdi();

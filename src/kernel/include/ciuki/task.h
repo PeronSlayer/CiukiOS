@@ -52,6 +52,7 @@ extern volatile bool g_measure_stop;     /* measured tasks are blocked once the 
 extern uint32_t g_starvation_boosts;
 
 struct cost_probe; /* fx-q3io: <ciuki/cost_probe.h> */
+struct fs_request_scope; /* fx-q3load: fs/fs_port.h */
 struct task {
     uint32_t id;
     uint32_t generation;
@@ -220,6 +221,10 @@ struct task {
     /* fx-q3io: this task's Win32 file calls in the current 4 s window. */
     uint32_t w32_sum_start, w32_sum_calls, w32_sum_ms, w32_sum_max, w32_sum_kernel;
     uint32_t w32_sum_steps, w32_sum_fat_reads, w32_sum_lookups, w32_sum_barriers;
+    /* fx-q3load: this task's innermost filesystem request scope (blkreq.c
+     * fs_request_enter/leave; read by fs_request_current without an IF-clear
+     * section). Scopes live on the task's own stack. */
+    struct fs_request_scope *fs_scope;
 };
 
 extern struct task *g_current;

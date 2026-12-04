@@ -41,6 +41,11 @@ struct control {
   UINT tab_count;
   UINT *lines;
   UINT line_count, line_capacity;
+  /* fx-q3load: the length of TEXT while text_known (cleared wherever TEXT is
+   * replaced); every EDIT message measured the whole buffer again. Wine's
+   * EDITSTATE keeps the same cache (get_text_length, text_buffer_changed). */
+  UINT text_len;
+  BOOL text_known;
   /* LISTBOX / COMBOBOX */
   struct item *items;
   UINT count, capacity, item_height, column_width;
@@ -612,7 +617,17 @@ static LRESULT static_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
 static BOOL multiline(struct u32_window *w) {
   return !!(w->style & ES_MULTILINE);
 }
-static UINT text_length(struct control *c) { return w32_strlen(c->text); }
+static UINT text_length(struct control *c) {
+#ifdef W32_HOST_MODEL
+  if (u32_before_q3load)
+    c->text_known = 0;
+#endif
+  if (!c->text_known) {
+    c->text_len = w32_strlen(c->text);
+    c->text_known = 1;
+  }
+  return c->text_len;
+}
 static UINT sel_low(struct control *c) {
   return c->anchor_pos < c->caret_pos ? c->anchor_pos : c->caret_pos;
 }
@@ -669,16 +684,51 @@ static int span_width(struct control *c, const struct u32_font_info *f,
   return x;
 }
 /* Line starts: hard breaks at CR LF; soft wrap when multiline without
- * ES_AUTOHSCROLL (word wrap at the formatting rectangle width). */
-static void layout(HWND h, struct control *c) {
+ * ES_AUTOHSCROLL (word wrap at the formatting rectangle width).
+ * fx-q3load: FROM is the first changed character of a text replacement, 0
+ * for everything else (a new text, font, size or formatting rectangle). The
+ * line starts before the paragraph that holds FROM are kept: a paragraph
+ * begins at the text start or after a hard break, and nothing before FROM
+ * changed, so its wrapping cannot have. Wine 10.0 dlls/user32/edit.c
+ * EDIT_BuildLineDefs_ML rebuilds from the line of the change, one line
+ * earlier when the text wraps ("the modifications may have caused the line
+ * to wrap upwards"); the paragraph start used here is at or before that
+ * line. A start right after a lone CR is kept only when it lies before
+ * FROM: at FROM itself the new text may begin with the LF of that pair.
+ * Quake III appends each console line to a 32 KB buffer (win_syscon.c
+ * Conbuf_AppendText); measuring and wrapping all of it for every line was
+ * most of the user time of a 21 s map-load phase on the trial machine. */
+#ifdef W32_HOST_MODEL
+UINT u32_edit_layout_chars;
+#endif
+static void layout_from(HWND h, struct control *c, UINT from) {
   struct u32_window *w = u32_window(h);
   const struct u32_font_info *f = font_of(c);
   RECT fr = edit_format(h, c);
   int width = fr.right - fr.left;
   BOOL wrap = multiline(w) && !(w->style & ES_AUTOHSCROLL);
   UINT len = text_length(c);
-  c->line_count = 0;
-  UINT at = 0;
+  UINT keep = 0;
+#ifdef W32_HOST_MODEL
+  if (u32_before_q3load)
+    from = 0;
+#endif
+  if (from && multiline(w) && c->lines)
+    for (UINT i = c->line_count; i-- > 1;) {
+      UINT start = c->lines[i];
+      if (start > from || start > len)
+        continue;
+      char before = c->text[start - 1];
+      if (before == '\n' || (before == '\r' && start < from)) {
+        keep = i;
+        break;
+      }
+    }
+  c->line_count = keep;
+  UINT at = keep ? c->lines[keep] : 0;
+#ifdef W32_HOST_MODEL
+  u32_edit_layout_chars += len - at; /* characters this layout examines (user32_test.c q3load) */
+#endif
   for (;;) {
     if (c->line_count == c->line_capacity) {
       UINT cap = c->line_capacity ? c->line_capacity * 2 : 16;
@@ -720,12 +770,18 @@ static void layout(HWND h, struct control *c) {
     at = end + (c->text[end] == '\r' && c->text[end + 1] == '\n' ? 2 : 1);
   }
 }
+static void layout(HWND h, struct control *c) { layout_from(h, c, 0); }
+/* The last line that starts at or before POS (line starts ascend). */
 static UINT line_of(struct control *c, UINT pos) {
-  UINT line = 0;
-  for (UINT i = 1; i < c->line_count; i++)
-    if (c->lines[i] <= pos)
-      line = i;
-  return line;
+  UINT low = 0, high = c->line_count;
+  while (high - low > 1) {
+    UINT middle = low + (high - low) / 2;
+    if (c->lines[middle] <= pos)
+      low = middle;
+    else
+      high = middle;
+  }
+  return low;
 }
 static UINT line_end(struct control *c, UINT line) {
   UINT end = line + 1 < c->line_count ? c->lines[line + 1] : text_length(c);
@@ -819,16 +875,17 @@ static void place_caret(HWND h) {
   POINT p = pos_point(h, c, c->caret_pos);
   SetCaretPos(p.x, p.y);
 }
-static void edit_refresh(HWND h) {
+static void edit_refresh_from(HWND h, UINT from) {
   struct control *c = control(h);
   if (!c)
     return;
-  layout(h, c);
+  layout_from(h, c, from);
   scroll_caret(h, c);
   edit_scrollbars(h, c);
   changed(h);
   place_caret(h);
 }
+static void edit_refresh(HWND h) { edit_refresh_from(h, 0); }
 static void set_selection(HWND h, UINT anchor, UINT caret) {
   struct control *c = control(h);
   UINT len = text_length(c);
@@ -879,9 +936,10 @@ static BOOL edit_replace(HWND h, const char *insert, UINT n, BOOL undoable,
   } else
     u32_free(c->text);
   c->text = p;
+  c->text_known = 0;
   c->anchor_pos = c->caret_pos = a + n;
   c->modified = 1;
-  edit_refresh(h);
+  edit_refresh_from(h, a);
   if (notify_change) {
     notify(h, EN_UPDATE);
     notify(h, EN_CHANGE);
@@ -1055,6 +1113,7 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     u32_free(c->text);
     u32_free(c->undo);
     c->text = p;
+    c->text_known = 0;
     c->undo = 0;
     c->anchor_pos = c->caret_pos = 0;
     c->first_line = c->xoffset = 0;
@@ -1143,6 +1202,7 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return 0;
     char *p = c->text;
     c->text = c->undo;
+    c->text_known = 0;
     c->undo = p;
     UINT ul = text_length(c);
     c->anchor_pos = c->undo_start <= ul ? c->undo_start : ul;
@@ -3319,6 +3379,7 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
       return 0;
     u32_free(c->text);
     c->text = p;
+    c->text_known = 0;
     DefWindowProcA(h, m, wp, lp && w32_strlen((const char *)lp) <= 255
                                  ? lp
                                  : (LPARAM) "");

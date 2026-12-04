@@ -360,6 +360,7 @@ struct vfs {
     bool hold_log_valid;
     struct vfs_pending_waits diagnostic_pending; /* namespace owner's values */
     struct vfs_contention_budget diagnostic_budget[27]; /* identity_lock; '-' is 26 */
+    bool diagnostic_owed; /* fx-q3load: a budget holds suppressed records (summary due); set under identity_lock */
     unsigned default_drive; /* operation's legacy path-resolution snapshot */
     struct fat_volume *volumes[26];
     uint32_t drive_flags[26];
@@ -490,6 +491,13 @@ int vfs_read_identity_locked(struct vfs *,struct vfs_file_identity *,struct fat_
 int vfs_read_identity_lent_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
     const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
     int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
+/* fx-q3load: the same read served only from resident cache sectors while the
+ * caller keeps the namespace (no drive reserved): 0, or -FS_EAGAIN with
+ * nothing consumed when the complete path above is needed (miss, in-flight
+ * I/O on the description, a conflicting reservation or mutation, any error). */
+int vfs_read_identity_cached_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
+    const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,const bool *,uint64_t,
+    void *,size_t,size_t *);
 /* Namespace/volume turn on entry and return. Native callers additionally
  * retain their px_node/description and borrowed parents across this call. */
 int vfs_fat_transaction_locked(struct vfs *,struct fat_volume *,struct fat_transaction_args);

@@ -138,6 +138,14 @@ static bool budget_allow(struct vfs_contention_budget *b,uint32_t ms,bool hold) 
  * A sink may yield/reenter VFS without borrowing this turn's snapshots. */
 static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,unsigned count,
                                 const struct vfs_pending_waits *pending) {
+    /* fx-q3load: an unlock with no long hold, no recorded wait, no suppressed
+     * record owed a summary and no new description fault has nothing to
+     * count or publish; the budgets it would only restart are restarted by
+     * the next call that uses them. This was an identity-lock round trip and
+     * a 27-budget scan in every vfs_unlock. A stale read only moves the
+     * record to the next unlock. */
+    if (!count && !pending->count && !__atomic_load_n(&v->diagnostic_owed,__ATOMIC_RELAXED) &&
+        __atomic_load_n(&v->slot_faults,__ATOMIC_RELAXED)==__atomic_load_n(&v->slot_faults_logged,__ATOMIC_RELAXED)) return;
     struct vfs_contention_budget summary[27];
     bool hold_allowed[27],hold_logged[27],wait_allowed[2]; uint32_t now=fs_now_ms();
     fs_lock_take(&v->identity_lock);
@@ -161,6 +169,9 @@ static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,un
     memcpy(fault_op,v->slot_fault_op,sizeof(fault_op)); fault_op[11]=0;
     struct fs_task_identity fault_task=v->slot_fault_task; fault_task.name[15]=0;
     bool fault_new=faults!=v->slot_faults_logged; v->slot_faults_logged=faults;
+    bool owed=false;
+    for (unsigned d=0;d<27;d++) owed|=v->diagnostic_budget[d].hold_suppressed || v->diagnostic_budget[d].wait_suppressed;
+    __atomic_store_n(&v->diagnostic_owed,owed,__ATOMIC_RELAXED);
     fs_lock_drop(&v->identity_lock);
     if (fault_new) DIAG_LOG(klog_periodic,"[storage] vfs_description fault count=%u slot=%u refs=%u site=%s task=%s#%u op=%s",
         faults,fault_index,fault_refs,fault_site,fault_task.name[0] ? fault_task.name : "none",fault_task.id,fault_op[0] ? fault_op : "-");
@@ -490,6 +501,10 @@ int vfs_reserve_request_locked(struct vfs *v,uint32_t mask,const struct vfs_requ
     return error;
 }
 void vfs_reserve_locked(struct vfs *v,uint32_t mask) {
+    /* fx-q3load: no new drive (the namespace-only hold of vfs_lock(v,0), or a
+     * set already active) reserves nothing: reserve_file_request returns
+     * before any ticket and the baseline below finds no new letter. */
+    if (!(mask&VFS_ALL_DRIVES&~v->active)) return;
     /* Legacy void helpers cannot return partial admission. They are also used
      * to retire published references; only int-returning admission may cancel. */
     const struct vfs_request *r=fs_request_current(); uint32_t prior=v->active;
@@ -3323,6 +3338,53 @@ int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,str
     }
     if (saved) vfs_reserve_locked(v,saved);
     return e;
+}
+/* fx-q3load: the cached read of an open file, as VFAT serves one from VCACHE
+ * (Windows 98 Resource Kit ch. 10, "Technical Notes on Disk Device Support":
+ * "The VCACHE driver uses an improved caching algorithm over SMARTDrive to
+ * cache information read from or written to a disk drive, and results in
+ * improved performance for reading information from the cache"; a resident
+ * block is copied to the caller with no disk
+ * request). The caller holds the namespace with no drive reserved and keeps
+ * it for the whole call: nothing is dropped, no reader record is published,
+ * no request scope is nested. Admission is reader_admitted(), the rule of the
+ * complete path: a reservation, mutation or serving waiter that conflicts
+ * with this identity refuses the read here. Every data sector comes from
+ * cache_peek through a cache-only private view, so no device request, fill,
+ * eviction or wait can start under the namespace; the clusters come from
+ * the cursor's runs, never from a FAT walk.
+ * -FS_EAGAIN: nothing was consumed (the cursor is as it was) and the caller
+ * takes vfs_read_identity_lent_locked, which also reports every error. */
+int vfs_read_identity_cached_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
+    const struct fat_entry *entry,struct fat_cursor *cursor,struct fat_points *lent,struct cache_stream *stream,
+    const bool *busy,uint64_t pos,void *buf,size_t n,size_t *done) {
+    *done=0;
+    if (v->active || *busy || !n) return -FS_EAGAIN;
+    unsigned drive=26;
+    for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; break; }
+    if (drive==26 || !vfs_identity_live(v,id) || vol->dev->logical) return -FS_EAGAIN;
+    struct file_wait_evidence evidence={0};
+    if (!reader_admitted(v,drive,id,&evidence)) return -FS_EAGAIN;
+    struct fat_volume view=read_view(vol); struct fat_entry snapshot=*entry;
+    view.points=lent; view.cache_only=true; view.cache_miss=UINT64_MAX;
+    /* No FAT link is decoded here: the cached-work budget of the view is
+     * spent (fat.c cache_charge refuses before the decode), so a read whose
+     * clusters the cursor's verified runs do not already map goes to the
+     * complete path, which walks once and teaches the cursor. A walk begun
+     * here and repeated there would be made twice (fx-q3io's per-read bound). */
+    view.cache_work=FAT_CACHED_BUDGET; view.cache_progress=true;
+    struct fat_cursor saved=*cursor;
+    int e=stream ? fat_read_stream(&view,&snapshot,pos,buf,n,done,stream,cursor) :
+        fat_read_cursor(&view,&snapshot,cursor,pos,buf,n,done);
+    /* A miss, a spent work budget, cancellation or anything the private view
+     * observed: the complete path repeats the read and owns the outcome. */
+    if (e || view.readonly_reason) { *cursor=saved; *done=0; return -FS_EAGAIN; }
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence && *done) {
+        uint32_t sectors=(uint32_t)((pos%512u+*done+511u)/512u);
+        r->read_evidence->hits=sectors>UINT32_MAX-r->read_evidence->hits ? UINT32_MAX : r->read_evidence->hits+sectors;
+    }
+    return 0;
 }
 int vfs_handle_stat(struct vfs_table *t,int h,struct fat_entry *entry,uint64_t *position) {
     int handled=0,net=vn_handle(t,h,4,entry,0,0,0,position,&handled); if(handled) return net;

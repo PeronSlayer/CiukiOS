@@ -9,6 +9,7 @@
 
 static struct fs_request_scope *contexts;
 #ifdef FS_HOST
+unsigned fs_host_request_lookups; /* fx-q3load: fs_request_current calls (tests/host/fs/q3load_paths.c) */
 static pthread_mutex_t context_lock=PTHREAD_MUTEX_INITIALIZER;
 static uintptr_t context_take(void) { pthread_mutex_lock(&context_lock); return 0; }
 static void context_drop(uintptr_t f) { (void)f; pthread_mutex_unlock(&context_lock); }
@@ -19,28 +20,48 @@ static void context_drop(uintptr_t f) { irq_restore(f); }
 static uintptr_t executor_id(void);
 void fs_request_enter(struct fs_request_scope *s,const struct vfs_request *r) {
     uintptr_t f=context_take();
-    *s=(struct fs_request_scope){contexts,executor_id(),r}; contexts=s;
+    *s=(struct fs_request_scope){contexts,executor_id(),r,0}; contexts=s;
+#ifndef FS_HOST
+    if (g_current) { s->outer=g_current->fs_scope; g_current->fs_scope=s; }
+#endif
     context_drop(f);
 }
 void fs_request_leave(struct fs_request_scope *s) {
     uintptr_t f=context_take(); struct fs_request_scope **at=&contexts;
     while (*at && *at!=s) at=&(*at)->next;
-    if (*at) *at=s->next;
+    if (*at) {
+        *at=s->next;
+#ifndef FS_HOST
+        /* The entering task's chain, innermost first; scopes normally leave in order. */
+        struct task *owner=(struct task *)s->task;
+        if (owner) {
+            struct fs_request_scope **link=&owner->fs_scope;
+            while (*link && *link!=s) link=&(*link)->outer;
+            if (*link) *link=s->outer;
+        }
+#endif
+    }
     context_drop(f);
 }
 const struct vfs_request *fs_request_current(void) {
-    uintptr_t f=context_take(), task=executor_id(); const struct vfs_request *r=0;
-    unsigned visits=0;
-    for (struct fs_request_scope *s=contexts;s;s=s->next) {
-        visits++;
-        if (s->task==task) { r=s->request; break; }
-    }
-    context_drop(f);
 #ifndef FS_HOST
-    /* fx-q3io: scope entries a measured caller visits (every request check). */
-    if (g_current && g_current->cost) g_current->cost->scopes+=visits;
-#else
-    (void)visits;
+    /* fx-q3load: the running task's innermost scope is the first entry the
+     * list walk below would match (enter pushes at the head of both). It is
+     * written only by that task's enter/leave with IF clear, so the read
+     * needs no section; a cached Win32 read made 30 of these lookups, each
+     * a timed IF-clear section. Before tasks exist the walk still serves. */
+    if (g_current) {
+        const struct fs_request_scope *own=g_current->fs_scope;
+        if (g_current->cost) g_current->cost->scopes+=own ? 1 : 0; /* fx-q3io */
+        return own ? own->request : 0;
+    }
+#endif
+    uintptr_t f=context_take(), task=executor_id(); const struct vfs_request *r=0;
+    for (struct fs_request_scope *s=contexts;s;s=s->next)
+        if (s->task==task) { r=s->request; break; }
+    context_drop(f);
+#ifdef FS_HOST
+    fs_host_request_lookups++; /* fx-q3load: host replays count the lookups */
 #endif
     return r;
 }

@@ -300,6 +300,36 @@ BOOL u32_shared_input(struct u32_thread *t,UINT action,DWORD peer,UINT mask) {
   u32_input_round_trips++;
   return shared_input_request(t,action,t->id,peer,mask);
 }
+/* fx-q3load: GetFocus, GetActiveWindow, GetCapture and GetKeyState read the
+ * calling thread's input state. Windows keeps that state with the thread's
+ * message queue (Microsoft Learn, GetFocus: the window with the focus "if
+ * the window is attached to the calling thread's message queue"); Wine 10.0
+ * reads the key state from the thread's shared input object and asks its
+ * server only when that object says so (dlls/win32u/input.c
+ * NtUserGetKeyState). Every
+ * such call was a synchronous request to the desktop here, 2-4 ms each on the
+ * trial machine with the desktop turn it wakes: Quake III's console window
+ * made about 270 a second for 21 s of a map load (EDIT asks for the focus on
+ * every EM_REPLACESEL, EM_LINESCROLL and EM_SCROLLCARET). The desktop's copy
+ * of a thread's record changes only by that thread's own SET or by a member
+ * of its attachment group; it notifies every other member of each change,
+ * and says in every answer and notice whether the group has another member
+ * (CIUKI_USER_INPUT_PRIVATE, fx-q3fps30).
+ * A thread alone in its group therefore holds the current record already.
+ * A thread in a shared group (AttachThreadInput) still asks, as before. */
+#ifdef W32_HOST_MODEL
+BOOL u32_before_q3load;
+#endif
+BOOL u32_input_current(struct u32_thread *t) {
+  if(!t || !t->input_registered)return 0;
+#ifdef W32_HOST_MODEL
+  if(u32_before_q3load)return shared_input_request(t,CIUKI_USER_INPUT_GET,t->id,0,0);
+#endif
+  /* upd13g integration: fx-q3fps30's CIUKI_USER_INPUT_PRIVATE carries the
+   * group state (a thread counts as alone only after the desktop said so);
+   * u32_shared_input answers a private thread's GET locally. */
+  return u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+}
 void u32_shared_input_set(struct u32_thread *t,UINT mask) {
   if(t && t->input_busy) {t->pending_input=*t->input;t->input_pending|=mask;return;}
   /* fx-q3fps30: the key state of a private input has no reader but its own

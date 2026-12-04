@@ -1827,7 +1827,10 @@ static int read_span(struct fat_volume *v, const struct fat_entry *file, struct 
     int e=read_cluster(v,file,cursor,index,&c); if (e) return e;
     unsigned off=(uint32_t)pos%cluster_bytes; uint32_t walked=0;
     while (size) {
-        if (off%512 || size<512) {
+        /* fx-q3load: a cache-only view (vfs_read_identity_cached_locked) takes
+         * every data sector through readsec, which only copies a resident,
+         * settled sector and answers -FS_EAGAIN for any other (cache_peek). */
+        if (off%512 || size<512 || v->cache_only) {
             uint8_t b[512]; if ((e=readsec(v,cluster_sector(v,c)+off/512,b))) return e;
             size_t n=512-off%512; if (n>size) n=size;
             memcpy((uint8_t *)buf+*done,b+off%512,n); *done+=n; size-=n; off+=(unsigned)n;
