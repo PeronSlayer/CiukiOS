@@ -292,6 +292,42 @@ static uint32_t mmio_read(struct savage3d_device *d,uint32_t reg)
 { return d->engine->io.read32(d->engine->io.ctx,reg); }
 static uint64_t now_us(struct savage3d_device *d)
 { return d->engine->io.now_us(d->engine->io.ctx); }
+static bool runtime_job(const struct savage3d_device *d);
+/* fx-savprobe (trial machine, package upd13d, boots 116 and 117: every
+ * qualification ended -110 with the engine idle, FIFO empty, the event
+ * counter advanced and the drawn and copied pixels right; upd13c boot 113
+ * failed the same way at boot and passed only its second run). A CPU
+ * window of at most 128 aperture or guard reads on a proven-idle engine
+ * was refused when its wall time reached 1 ms. Those reads had completed:
+ * the time belongs to interrupt, SMI or bus work beside them, not to the
+ * device (AGENTS.md driver rule 1). Upstream has no clock on CPU access:
+ * EXA waits for the engine (xf86-video-savage 2.3.9 savage_exa.c
+ * SavageEXASync -> WaitIdleEmpty) and then reads; the Linux DRM bounds
+ * only waits for the device itself (v6.1 savage_bci.c
+ * SAVAGE_DEFAULT_USEC_TIMEOUT 1 s, SAVAGE_EVENT_USEC_TIMEOUT 5 s). A late
+ * completed window is therefore counted (the probe record names it) and
+ * the work goes on from the next window; the caller's checkpoint, taken
+ * between windows with every borrowed register restored, yields and keeps
+ * the phase and total budgets. Only a single window that used a whole
+ * hardware phase allowance (SAVAGE3D_PROBE_PHASE_US) is a bus that does
+ * not answer. Every value check (guards, tile register, restore) stays. */
+static int cpu_window(struct savage3d_device *d,uint64_t start)
+{
+    uint64_t us=now_us(d)-start;
+    if (us<1000) return 0;
+    d->late_windows++;
+    if (us>d->late_window_us) d->late_window_us=us;
+    return us>=SAVAGE3D_PROBE_PHASE_US ? -ETIMEDOUT : 0;
+}
+/* The engine window of a job before its next command: 20 ms for a runtime
+ * job, which holds the presenter. A qualification packet has completed
+ * with its event observed before the next one is sent (packet() restarts
+ * the window then), so its window holds only the CPU time between two
+ * commands: the hardware phase allowance, as the 3D waits themselves
+ * (owner.c RENDER3D_WAIT_US). Boot 116 at the game's start: phase=3,
+ * packets=4, engine idle, engine_us=25104, -110 from this gate. */
+static bool slice_expired(struct savage3d_device *d)
+{ return now_us(d)-d->slice_started>=(runtime_job(d) ? 20000u : SAVAGE3D_PROBE_PHASE_US); }
 /* fx-savage3d2 trial evidence: the first qualification job, step by step.
  * Status/event are the 2D owner's own last reads (MM48C60/MM48C64), so the
  * trace adds no MMIO access; nothing is logged under the presenter. */
@@ -316,10 +352,12 @@ static int packet(struct savage3d_device *d,const uint32_t *words,unsigned n)
         d->record_count+=n;
         return 0;
     }
-    if (now_us(d)-d->slice_started>=20000) return -ETIMEDOUT;
+    if (slice_expired(d)) return -ETIMEDOUT;
     d->dirty|=SAVAGE3D_DIRTY_BCI; /* write mask and PBD/SBD may change */
     int e=savage2d_render3d_packet(d->engine,words,n);
     if (!e) d->packets++;
+    /* fx-savprobe: a completed packet is the engine's proof of progress. */
+    if (!e && !runtime_job(d)) d->slice_started=now_us(d);
     return e;
 }
 static int setreg(struct savage3d_device *d,unsigned selector,uint32_t value)
@@ -792,7 +830,6 @@ static int tile(struct savage3d_device *d,const struct render3d_resource *r)
     d->dirty|=SAVAGE3D_DIRTY_TILE;
     return checked_mmio(d,0x48c40,(depth ? 0x80000000u : 0xc0000000u)|(tiles<<20)|(base(r)>>6));
 }
-static bool runtime_job(const struct savage3d_device *d);
 static int guards(struct savage3d_device *d,struct render3d_resource *r,bool initialize)
 {
     uint64_t start=0;
@@ -809,11 +846,12 @@ static int guards(struct savage3d_device *d,struct render3d_resource *r,bool ini
             if (value!=0xa55ac33cu) { d->expected=0xa55ac33cu; d->actual=value; d->guard_offset=off; return -EIO; }
             if (i%512==508) {
                 uint64_t now=d->engine->io.now_us(d->engine->io.ctx);
-                /* A completed runtime read is proof of progress, even if
-                 * IRQ/SMI work interrupted it. Only qualification applies
-                 * the per-window timing gate; runtime uses its resumable
-                 * absolute transfer budget. Guard mismatches still fail. */
-                if ((!runtime_job(d) && now-start>=1000) ||
+                /* A completed read is proof of progress, even if IRQ/SMI
+                 * work interrupted it (fx-savprobe: qualification counts
+                 * the late window, cpu_window, and goes on); runtime uses
+                 * its resumable absolute transfer budget. Guard mismatches
+                 * still fail. */
+                if ((!runtime_job(d) && cpu_window(d,start)) ||
                     (d->readback_until && now>=d->readback_until)) return -ETIMEDOUT;
             }
         }
@@ -1144,9 +1182,10 @@ static int read_resource(struct savage3d_device *d,struct render3d_resource *r)
             /* X.Org/DRM wait on incomplete engine status/events. These
              * CPU reads have already completed on a proven-idle engine;
              * elapsed wall time includes IRQ/SMI work and is not a device
-             * fault. Keep qualification's timing gate, but let runtime
-             * retain every completed window at its transfer deadline. */
-            if (!runtime_job(d) && now-start>=1000) return -ETIMEDOUT;
+             * fault (fx-savprobe: qualification counts a late window,
+             * cpu_window). Runtime retains every completed window at its
+             * transfer deadline. */
+            if (!runtime_job(d) && cpu_window(d,start)) return -ETIMEDOUT;
             if (d->readback_until && now>=d->readback_until && y*r->width+end<r->width*r->height)
                 return transfer_slice(d,r,y*r->width+end,-ETIMEDOUT);
         }
@@ -1181,19 +1220,17 @@ static int sweep_sample(struct savage3d_device *d,struct render3d_resource *cons
             s->copy[i]=bytes==2 ? render3d_expand565(c) : c;
             s->linear[i]=memory_read(d,false,base(r[0])+(y*64+x)*bytes,bytes);
         }
-        if (now_us(d)-start>=1000) e=-ETIMEDOUT;
     }
     if (!e && after) e=tile(d,r[1]);
     for (unsigned i=0;!e && after && i<4;i++) {
         s->depth[i]=65535-(memory_read(d,true,xy[i][1]*4096+xy[i][0]*2,2)&65535);
-        if (now_us(d)-start>=1000) e=-ETIMEDOUT;
     }
     if (saved!=UINT32_MAX) {
         int restored=tile_restore(d,saved);
         if (!restored) d->dirty|=dirty;
         else e=restored;
     }
-    if (now_us(d)-start>=1000 && !e) e=-ETIMEDOUT;
+    if (!e) e=cpu_window(d,start);
     if (!e) s->valid|=after ? 2u : 1u;
     s->status=d->engine->status; s->event=d->engine->event_status;
     return e;
@@ -1223,7 +1260,6 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
         }
         for (unsigned i=0;!e && i<SAVAGE3D_PROBE_POINTS;i++) {
             unsigned x=xy[i][0],y=xy[i][1];
-            if (now_us(d)-start>=1000) { e=-ETIMEDOUT; break; }
             if (n==0) {
                 s->color[i]=memory_read(d,true,y*8192+x*4,4);
                 /* Fixed 64x64 ARGB probe: 32x16-pixel tiles containing
@@ -1252,7 +1288,7 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
     }
     uint64_t elapsed=now_us(d)-start;
     s->us=elapsed>UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
-    if (!e && elapsed>=1000) e=-ETIMEDOUT;
+    if (!e) e=cpu_window(d,start);
     s->error=e;
     return e;
 }
@@ -1302,7 +1338,7 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     d->engine->stream_notice=runtime && d->job_notice ? stream_notice_hook : 0;   /* fx-gq3 */
     d->engine->stream_notice_arg=d;
     while (!e && done<total) {
-        if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
+        if (slice_expired(d)) { e=-ETIMEDOUT; break; }
         if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
         unsigned consumed=0;
         d->stream_windows++;
@@ -1812,7 +1848,7 @@ static int probe_read(struct savage3d_device *d,struct render3d_resource *r)
             uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
             unsigned end=first+128; if (end>r->width) end=r->width;
             for (unsigned x=first;!e && x<end;x++) read_pixel(d,r,x,y);
-            if (!e && d->engine->io.now_us(d->engine->io.ctx)-start>=1000) e=-ETIMEDOUT;
+            if (!e) e=cpu_window(d,start);
             if (alias && (d->dirty&SAVAGE3D_DIRTY_TILE) && tile_restore(d,saved_tile)) { quarantine(d); e=-EIO; }
             if (lock) leave(d);
             if (e) return e;
@@ -2074,7 +2110,7 @@ static int sweep_seed(struct savage3d_device *d,struct render3d_resource *r,bool
             memory_write(d,!linear,linear ? base(r)+(y*64+x)*4 : y*8192+x*4,sweep_pattern(x,y),4);
         d->engine->io.drain(d->engine->io.ctx);
         if (saved!=UINT32_MAX && tile_restore(d,saved)) { quarantine(d); e=-EIO; }
-        if (!e && now_us(d)-start>=1000) e=-ETIMEDOUT;
+        if (!e) e=cpu_window(d,start);
         leave(d);
     }
     if (!e) r->resident=true;

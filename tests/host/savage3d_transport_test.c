@@ -131,28 +131,33 @@ static void clear_completion(unsigned variant,unsigned done_us)
     const uint32_t words[]={0x4bcc8c00,0x00301000,0x11200280,0xff102030,0,0x01e00280};
     unsigned delays=m.delays;
     int e=savage2d_render3d_packet(s,words,ARRAY_SIZE(words));
-    bool good=!variant && done_us<=20000;
-    /* fx-t26: after the 20 ms deadline the CR66 reset runs; the engine that
+    /* fx-savprobe: a 3D packet's completion has the 3D bound of a stream
+     * (RENDER3D_WAIT_US), not the 20 ms of a 2D fill: the 20005 us and 25 ms
+     * clears complete (the old code reset a working engine there). */
+    bool good=!variant && done_us<=RENDER3D_WAIT_US;
+    /* fx-t26: after the deadline the CR66 reset runs; the engine that
      * finished late (0) or only lost its event (1) proves idle again. */
     bool reset_ok=!good && variant<=1;
     CHECK((e==0)==good && stream_words==8 && !clear_pauses && s->pause==clear_pause);
     CHECK(s->quarantined==!good && s->active==good && s->cpu_safe==(good || reset_ok));
     if (good) {
         CHECK(!s->event_pending && s->event_status==0x8f && s->status==0x07e00000);
-        CHECK(m.us-clear_started>=done_us && m.us-clear_started<=20000);
+        CHECK(m.us-clear_started>=done_us && m.us-clear_started<=RENDER3D_WAIT_US+POLL_US);
         s->pause=0; s->io.write32=model_write; s->io.read32=model_read;
         m.reg[SAVAGE_EVENT_STATUS/4]=0x8f;
         struct fb_rect r={0,0,1,1}; CHECK(!s->ops.fill_rect(s,&r,0xabcdef));
     } else {
-        /* Bounded: the 20 ms wait, the 2D and (fx-t30 review H1) 3D resets
-         * of 2 x 10 ms each, and one 20 ms idle check. */
-        CHECK(!s->event_pending && m.us-clear_started<=410000+3*POLL_US && m.delays-delays<=4000+64+WAIT_POLLS);
+        /* Bounded: the 3D wait (RENDER3D_WAIT_US, fx-savprobe; 20 ms
+         * before), the 2D and (fx-t30 review H1) 3D resets of 2 x 10 ms
+         * each, and one 20 ms idle check. */
+        CHECK(!s->event_pending && m.us-clear_started<=390000+RENDER3D_WAIT_US+3*POLL_US &&
+            m.delays-delays<=4000+64+WAIT_POLLS+RENDER3D_POLLS);
         CHECK(s->render3d_hang && s->render3d_fault && s->render3d_reset==reset_ok &&
             s->hang_status==(variant==1 ? 0x07e00000u : 0x07400000u));
         CHECK(savage2d_render3d_packet(s,words,ARRAY_SIZE(words))==-EIO && stream_words==8);
     }
     finish();
-    printf("img26 clear status=07400000 completion=%u us variant=%u admitted=%u bounded=20000 us\n",done_us,variant,e==0);
+    printf("img26 clear status=07400000 completion=%u us variant=%u admitted=%u bounded=%u us\n",done_us,variant,e==0,RENDER3D_WAIT_US);
 }
 static unsigned batch_words,batch_variant,pressure_reads,command_left,partial_reads;
 static bool fence_wait,fence_ok;
@@ -480,6 +485,8 @@ int main(void)
     img30_shared();
     clear_completion(0,1702); clear_completion(0,4000);
     clear_completion(0,19995); clear_completion(0,20000); clear_completion(0,20005);
+    /* fx-savprobe: busy for 25 ms and up to the 3D bound completes; past it, and never, is a contained hang. */
+    clear_completion(0,25000); clear_completion(0,RENDER3D_WAIT_US-5); clear_completion(0,RENDER3D_WAIT_US+5000);
     for (unsigned i=1;i<=3;i++) clear_completion(i,1702);
     printf("shared 2D/3D FIFO, both-engine wait/event, 16-bit wrap, frozen clock, dead MMIO, quarantine and 2D return: %s\n",failures ? "FAIL" : "PASS");
     fflush(stdout);

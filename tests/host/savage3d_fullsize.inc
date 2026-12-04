@@ -161,7 +161,9 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
      * inside the seam cell of row 224; neither is documented. */
     if (fault==33) { sampling3d.bias=0.5L; gate_lod_bias3d=-0.3L; }
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
-    read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
+    /* fx-savprobe: 6 is a bus that does not answer (one 128-read window
+     * takes a whole phase allowance); 9 us a read was only a slow bus. */
+    read_delay3d=fault==5 ? 2 : fault==6 ? SAVAGE3D_PROBE_PHASE_US/128+1 : 0;
     qualification_yields3d=0;
     if (!fault || fault>=18) gpu3d.probe_checkpoint=qualification_checkpoint3d;
     uint64_t gate_start=m.us;
@@ -903,7 +905,7 @@ static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool pac
     if (fault==3) corruption3d=1;
     if (fault==4) corruption3d=2;
     if (fault==5) bad_restore3d=true;
-    if (fault==6) read_delay3d=9;
+    if (fault==6) read_delay3d=SAVAGE3D_PROBE_PHASE_US/64+1;   /* fx-savprobe: a stopped bus (64-read rows) */
     qualification_yields3d=attachment_phases3d=0;
     if (paced) { gpu3d.probe_checkpoint=qualification_checkpoint3d; gpu3d.probe_phase=attachment_phase3d; }
     int e=d24 ? savage3d_depth24_probe(&gpu3d,&reference3d) : savage3d_color565_probe(&gpu3d,&reference3d);

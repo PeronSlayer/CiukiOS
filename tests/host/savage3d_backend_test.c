@@ -87,6 +87,8 @@ static uint32_t read_t23_3d(void *ctx,uint32_t reg)
 static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d;
 /* A completed aperture read interrupted by firmware/IRQ work. */
 static unsigned read_stall_us3d,guard_stall_us3d;
+/* fx-savprobe (savage3d_savprobe.inc): the case, and time that passes after a completed clear. */
+static unsigned savprobe_case3d,savprobe_gap_us3d;
 /* fx-q3-savage: aperture/linear write cost in ns (the T23's estimated
  * ~0.4 us per uncached VRAM write), accumulated into the fake clock. */
 static unsigned write_delay_ns3d,write_carry_ns3d;
@@ -496,6 +498,8 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
             clear_busy_until3d=m.us+clear_busy_us3d; clear_busy_count3d++;
         }
         if (clear_hang3d && batch3d[0]==0x4bcc8c00) { m.stuck=true; clear_hang3d=false; clear_busy_count3d++; }
+        /* fx-savprobe: time passes after a clear that the engine completed at once. */
+        if (savprobe_gap_us3d && batch3d[0]==0x4bcc8c00) { m.us+=savprobe_gap_us3d; savprobe_gap_us3d=0; }
         if (batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) triangles_pending3d=true;
         if ((batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) && (stall_triangle3d || ge_triangle3d)) {
             ++triangles3d;
@@ -512,9 +516,13 @@ static uint32_t memory_read3d(void *ctx,bool alias,uint32_t offset,unsigned byte
     m.us+=read_delay3d;
     if (alias && read_stall_us3d) { m.us+=read_stall_us3d; read_stall_us3d=0; }
     if (!alias && guard_stall_us3d) { m.us+=guard_stall_us3d; guard_stall_us3d=0; }
-    if (sweep_expire3d && gpu3d.sweep_active==2) m.us+=1100;
-    if (sweep_bit7_expire3d && gpu3d.sweep_active==13) m.us+=1100;
-    if (probe_fault3d==17 && gpu3d.evidence.sample_count==1) m.us+=300;
+    /* fx-savprobe: a CPU window is refused only when it used a whole
+     * hardware phase allowance (a bus that does not answer); the 1.1 ms and
+     * 300 us models of before were late windows, which now complete
+     * (savage3d_savprobe.inc). */
+    if (sweep_expire3d && gpu3d.sweep_active==2) m.us+=SAVAGE3D_PROBE_PHASE_US+100;
+    if (sweep_bit7_expire3d && gpu3d.sweep_active==13) m.us+=SAVAGE3D_PROBE_PHASE_US+100;
+    if (probe_fault3d==17 && gpu3d.evidence.sample_count==1) m.us+=SAVAGE3D_PROBE_PHASE_US/8;
     if (slow_guard3d && !alias && offset>=gpu3d.heap.first && offset<gpu3d.heap.first+4096) m.us+=9;
     if (alias) {
         uint32_t desc=m.reg[0x48c40/4]; unsigned bpp=desc>>30,physical_pitch=(desc>>20&63)*128;
@@ -529,7 +537,7 @@ static void memory_write3d(void *ctx,bool alias,uint32_t offset,uint32_t value,u
     (void)ctx; CHECK(locks==1 || (gpu3d.probe_checkpoint && !alias)); memory3d++; memory_writes3d+=alias;
     if (write_delay_ns3d) { write_carry_ns3d+=write_delay_ns3d; m.us+=write_carry_ns3d/1000; write_carry_ns3d%=1000; }
     if (alias && gpu3d.sweep_active==11 && sweep_seed_expire3d && !sweep_seed_expired3d) {
-        m.us+=1100; sweep_seed_expired3d=true;
+        m.us+=SAVAGE3D_PROBE_PHASE_US+100; sweep_seed_expired3d=true;
     }
     if (alias) {
         uint32_t desc=m.reg[0x48c40/4]; unsigned bpp=desc>>30,pitch=bpp==2 ? 4096 : 8192;
@@ -699,6 +707,7 @@ static void variants3d(const struct render3d_host *host)
 #include "savage3d_fixed_function.inc"
 #include "savage3d_fullsize.inc"
 #include "savage3d_background.inc"
+#include "savage3d_savprobe.inc"
 static void backend3d(unsigned fault,bool variants)
 {
     CHECK(!allocations3d);
@@ -740,6 +749,7 @@ static void backend3d(unsigned fault,bool variants)
     CHECK(mode_wait_result==-ETIMEDOUT && g_ticks-before_mode_wait==5000);
     CHECK(render3d_preparing && !changing && !render3d_mode_waiting && device.present);
     if (fault==5) scratch3d.contexts[0].resources[1].offset=gpu3d.heap.first-4096;
+    if (savprobe_case3d) savprobe_arm3d();
     int e=savage3d_probe(&gpu3d);
     CHECK(fault!=4 || restore_drops3d);
     probe_power_writes3d=power_writes3d;
@@ -749,6 +759,11 @@ static void backend3d(unsigned fault,bool variants)
         printf("background minimum: desktop_frames=%u, three restored draws/copies PASS\n",background_frames3d);
     }
     fbdev_render3d_prepared();
+    if (savprobe_case3d) {
+        savprobe_check3d(e);
+        CHECK(!render3d_close(&scratch3d) && !allocations3d && !scratch3d.ram_bytes); finish();
+        return;
+    }
     bool color_refusal=probe_color_bias3d>3 || probe_color_bias3d< -3;
     if (!savage3d_precision_gate && !fault && color_refusal) {
         CHECK(!e && gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.lost && !gpu3d.refused);
@@ -799,7 +814,7 @@ static void backend3d(unsigned fault,bool variants)
             CHECK(sweep_seed_expired3d && v->sweep_error==-ETIMEDOUT && v->sweep_count==11);
             CHECK(v->sweep[10].error==-ETIMEDOUT && !v->sweep[10].valid && v->sweep_working==0x3fcu);
             CHECK(m.reg[0x48c40/4]==0 && !gpu3d.color565_testing);
-            puts("sweep CPU seed: 1 ms window timeout, tile/claim restored, no draw or later candidate PASS");
+            puts("sweep CPU seed: stopped-bus window timeout, tile/claim restored, no draw or later candidate PASS");
         } else if (sweep_bit7_expire3d) {
             CHECK(v->sweep_error==-ETIMEDOUT && v->sweep_count==13 && v->sweep_working==0xffcu);
             CHECK(v->sweep[12].error==-ETIMEDOUT && v->sweep[12].reset==1 && !v->sweep[13].name);
@@ -1341,6 +1356,15 @@ int main(int argc,char **argv)
         attachments3d(640,480,true,10,false); attachments3d(640,480,true,0,false);
         puts("owner decision 2026-11-10: precision mismatches are diagnostics, perspective stays qualified PASS");
         return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"savprobe")) {
+        background_minimum3d=true;
+        for (savprobe_case3d=SAVPROBE_GUARD_LATE;savprobe_case3d<=SAVPROBE_BUS_STOPPED;savprobe_case3d++) backend3d(0,false);
+        savprobe_case3d=0;
+        /* The full-size gate's readback: slow completed reads qualify (5),
+         * a bus that stops answering is refused at phase 8, engine kept (6). */
+        fullsize3d(64,64,5); fullsize3d(64,64,6);
+        return failures ? 1 : 0;
     }
     if (argc==2 && !strcmp(argv[1],"background")) {
         background_suite3d(); background_minimum3d=true; backend3d(0,false);

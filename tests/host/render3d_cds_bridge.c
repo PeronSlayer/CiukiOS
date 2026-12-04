@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 static void *query_pointer;
 static DWORD query_address(void *p) { query_pointer=p; return 1; }
@@ -73,6 +74,13 @@ BOOL W32API DestroyWindow(HWND h) {
     memset(w,0,sizeof(*w)); if (foreground==h) foreground=0; return 1;
 }
 BOOL u32_destroy(struct u32_window *w,UINT mode) { assert(mode==U32_TEARDOWN); return DestroyWindow(w->handle); }
+/* fx-savprobe: display.c's resident windows (fx-hlaccel) reference the GDI
+ * bridge; this fixture has no resident GDI surface (u32_gdi NULL: the
+ * resident paths return before any call), so the owner test links again. */
+const struct u32_gdi *u32_gdi;
+BOOL u32_gdi_resident_surface(const struct u32_surface *s,u32_resident_call call,void *opaque)
+{ (void)s;(void)call;(void)opaque; return 0; }
+void u32_free(void *p) { free(p); }
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)

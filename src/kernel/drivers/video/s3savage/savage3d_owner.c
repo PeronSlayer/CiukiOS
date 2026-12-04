@@ -436,6 +436,10 @@ static void log_costs(void)
     }
     klog("[3d] probe budget noncpu_us=%u cpu_us=%llu elapsed_us=%llu",SAVAGE3D_PROBE_TOTAL_US,
         cpu_credit,last_report.elapsed_us);
+    /* fx-savprobe: completed CPU windows that reached 1 ms of wall time
+     * (interrupt, SMI or bus work beside the reads); evidence only. */
+    klog("[3d] probe windows late=%u max_us=%llu limit_us=1000 refused_at_us=%u",device->late_windows,
+        (unsigned long long)device->late_window_us,SAVAGE3D_PROBE_PHASE_US);
 }
 /* The VFS request clock and deadline are microseconds; the block layer
  * converts the remainder to milliseconds itself (blkreq.c). */
@@ -1553,6 +1557,7 @@ static void qualification(void)
     device->hang_gate=0; device->optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
+    device->late_windows=0; device->late_window_us=0;   /* fx-savprobe */
     last_report=(struct render3d_qualification_report){.scheduled=true};
     optional_gate=optional_stop=false; optional_reason=0; phase_deadline=UINT64_MAX;
     probe_started=probe_now();

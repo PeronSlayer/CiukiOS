@@ -428,6 +428,12 @@ class RenderTests(unittest.TestCase):
     def test_background_qualification(self):
         self.run_shader_case("background")
 
+    def test_savprobe_wall_time_is_not_a_fault(self):
+        # fx-savprobe (trial machine, upd13d): late CPU windows, a 25 ms gap
+        # between completed commands and a 25 ms engine wait qualify; a stuck
+        # engine and a stopped bus are still refused.
+        self.run_shader_case("savprobe")
+
     def test_sampled_shaders(self):
         self.run_shader_case("shader")
 

@@ -438,7 +438,11 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             uint64_t now = s->io.now_us(s->io.ctx), elapsed = now - start;
             /* A stream wait is bounded by its window's shared deadline. */
             bool over = untimed ? now >= budget->deadline : elapsed >= bound;
-            if (over && !untimed) break;
+            /* fx-savprobe: a timed wait also ends on one last read taken
+             * after its bound, never on the clock alone: time taken from
+             * this loop between two reads (an interrupt, an SMI) is not
+             * the engine's, and upstream decides a timeout on a status
+             * read (Linux v6.1 savage_bci.c wait loops; X.Org WaitIdle). */
             final = over; /* paced, then one last read */
             if (sliced && now - slice >= SLICE_US) {
                 /* The engine runs on; the next read follows the usual pacing. */
@@ -448,7 +452,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             }
             stream_yield_slice(s, budget, now, &yielded);
             uint32_t delay = interval;
-            uint64_t left = untimed ? deadline_left(budget, now) : bound - elapsed;
+            uint64_t left = untimed ? deadline_left(budget, now) : elapsed < bound ? bound - elapsed : 0;
             if (!final && delay > left) delay = (uint32_t)left;
             /* fx-kstall: completion waits give up the CPU after a short
              * spin even when the FIFO is empty (raster work can remain). */
@@ -873,7 +877,27 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
         s->io.write32(s->io.ctx, SAVAGE_BCI + (n + 1) * 4, BCI_EVENT | s->event_tag);
     }
     /* UC read flushes posted command writes before observing completion. */
-    int err = wait_idle(s);
+    int err;
+    if (render3d) {
+        /* fx-savprobe: a 3D packet's completion is waited for like a 3D
+         * stream's (the block comment at RENDER3D_WAIT_US: upstream bounds
+         * a 3D wait by seconds, Linux v6.1 savage_bci.c
+         * SAVAGE_DEFAULT_USEC_TIMEOUT 1 s and SAVAGE_EVENT_USEC_TIMEOUT
+         * 5 s, never by the 20 ms of one 2D fill): one deadline of
+         * RENDER3D_WAIT_US and a last read after it. An engine that is
+         * still drawing after 20 ms (a clear right after a mode change, a
+         * triangle while the 2D engine finishes the desktop's fill) is
+         * working, not hung; one that never completes is contained by
+         * render3d_hang as before. No yield or sleep: the caller holds
+         * the presenter across this global-state transition. */
+        uint64_t start = s->io.now_us(s->io.ctx), last = s->stream.last_read_us;
+        void (*yield)(void *) = s->stream_yield;
+        int (*sleep)(void *) = s->stream_sleep;
+        s->stream_yield = 0; s->stream_sleep = 0; s->stream.last_read_us = 0;
+        struct bci_budget budget = {.untimed = true, .deadline = start + RENDER3D_WAIT_US, .yield_after = start + WAIT_US};
+        err = wait_idle_budget(s, &budget);
+        s->stream_yield = yield; s->stream_sleep = sleep; s->stream.last_read_us = last;
+    } else err = wait_idle(s);
     if (event && initializing)
         init_record("event", savage_family_event_reg(s->chip), 32, s->event_tag, s->event_status);
     if (err) return render3d ? render3d_hang(s) : fault(s);

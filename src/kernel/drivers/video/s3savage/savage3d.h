@@ -351,6 +351,11 @@ struct savage3d_device {
      * write-combined heap alias (savage3d_device.write_block), and word by word. */
     uint64_t texture_wc_bytes, texture_uc_bytes;
     uint64_t slice_started, readback_until;
+    /* fx-savprobe: completed qualification CPU windows (at most 128 reads
+     * or writes) whose wall time reached 1 ms, and the longest of them;
+     * evidence, not a refusal (savage3d.c cpu_window). */
+    uint32_t late_windows;
+    uint64_t late_window_us;
     uint32_t failed_phase, expected, actual, guard_offset;
     /* fx-t30: the sampled pixel a full-size/attachment comparison refused
      * (T23 img30: 15:0, a centre exactly on the hypotenuse of triangle 0). */
