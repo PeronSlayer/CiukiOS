@@ -8434,6 +8434,12 @@ static struct {
     uint64_t begin_ns;
     unsigned turns, info, size, pointer, fence, idle, frames;
     uint64_t presents;
+    /* fx-leasecompose: the framebuffer the last attempt saw (0x0: the query
+     * was refused, info_error says how), and the stall records. */
+    uint32_t fb_w, fb_h;
+    int info_error;
+    unsigned stalls;        /* stall records written (DESK_COMPOSE_STALL_RECORDS: it presented, or enough) */
+    uint64_t stall_ns;      /* the next one */
 } composed_frames;
 void desk_lease_compose_record(struct desktop *d, int begin)
 {
@@ -8447,6 +8453,37 @@ void desk_lease_compose_record(struct desktop *d, int begin)
             (unsigned)((time_now(d)-composed_frames.begin_ns)/1000000u),composed_frames.turns,composed_frames.frames,
             (unsigned)(d->presents-composed_frames.presents),composed_frames.info,composed_frames.size,
             composed_frames.pointer,composed_frames.fence,composed_frames.idle,d->width,d->height);
+    composed_frames.begin_ns=0;
+}
+/* fx-leasecompose: the same counters while the composition is still open,
+ * when it has presented nothing for DESK_COMPOSE_STALL_NS, and again every
+ * DESK_COMPOSE_STALL_AGAIN_NS while it presents nothing (the trial log loses
+ * records under load), DESK_COMPOSE_STALL_RECORDS times at most. The record
+ * above is written when the composition ends; a composition that shows
+ * nothing may never end (the window that needs it is not visible to be
+ * closed). size: the composition surface; fb: the framebuffer the last
+ * attempt was answered (0x0 with info_error: the query was refused); error:
+ * the last frame's own error; due, damage, refused, anim: what the next turn
+ * will do. Returns the line's length, 0 when there is nothing to record. */
+int desk_lease_compose_stall_line(struct desktop *d, char *line, size_t size)
+{
+    if (!line || !size) return 0;
+    line[0]=0;
+    if (d->v3_lease_state!=1 || !d->v3_lease_composed || !composed_frames.begin_ns ||
+        composed_frames.stalls>=DESK_COMPOSE_STALL_RECORDS) return 0;
+    uint64_t now=time_now(d);
+    if (d->presents!=composed_frames.presents) { composed_frames.stalls=DESK_COMPOSE_STALL_RECORDS; return 0; }   /* it presents: nothing to say */
+    if (now<composed_frames.begin_ns || now-composed_frames.begin_ns<DESK_COMPOSE_STALL_NS || now<composed_frames.stall_ns) return 0;
+    composed_frames.stalls++; composed_frames.stall_ns=now+DESK_COMPOSE_STALL_AGAIN_NS;
+    int n=snprintf(line,size,"[desktop] lease-compose-stall ms=%u turns=%u frames=%u info_refused=%u size_wait=%u "
+            "pointer_refused=%u fence_wait=%u no_damage=%u size=%ux%u fb=%ux%u info_error=%d error=%d due=%d damage=%u "
+            "refused=%u anim=%d/%d/%d",
+            (unsigned)((now-composed_frames.begin_ns)/1000000u),composed_frames.turns,composed_frames.frames,
+            composed_frames.info,composed_frames.size,composed_frames.pointer,composed_frames.fence,composed_frames.idle,
+            d->width,d->height,composed_frames.fb_w,composed_frames.fb_h,composed_frames.info_error,d->frame_error,
+            desk_frame_due(d,now),d->damage.count+d->move_damage.count+d->present_damage.count,d->refused_frames,
+            d->animation.active,d->animation.hold.active,d->animation.hold.preparing);
+    return n>0 && (size_t)n<size ? n : 0;
 }
 static int redraw_frame(struct desktop *d)
 {
@@ -8462,10 +8499,28 @@ static int redraw_frame(struct desktop *d)
     int composing=d->v3_lease_state && d->v3_lease_composed;
     if (composing) composed_frames.turns++;
     if (d->v3_lease_composed && d->display_info) {
+        /* fx-leasecompose: the composition surface is not the leased mode's
+         * yet (display_poll resizes it on the next service turn), or the
+         * display query was refused. The first such attempt of a composition
+         * leaves the frame due, so the turn that follows the resize presents
+         * at once. Every later one is a refused frame (fx-lockspin: the
+         * deadline moves, the damage is kept): when the surface cannot
+         * follow (no memory for it, a refused query) this returned with the
+         * old deadline on every 1 ms turn, with no record, for as long as the
+         * composition lasted. The frame's outcome stays "nothing owed": the
+         * display watchdog's reset cannot give the desktop a surface. */
         struct ciuki_framebuffer_info fb;
-        if (d->display_info(d->display,&fb)) { if (composing) composed_frames.info++; return 0; }
+        int refused=d->display_info(d->display,&fb), first=!composed_frames.info && !composed_frames.size;
+        if (refused) {
+            int e=errno;
+            if (composing) { composed_frames.info++; composed_frames.fb_w=composed_frames.fb_h=0; composed_frames.info_error=e ? e : refused<0 ? -refused : EIO; }
+            if (!first || !composing) d->next_frame_ns=refused_frame_time(d,time_now(d));
+            return 0;
+        }
+        if (composing) { composed_frames.fb_w=fb.width; composed_frames.fb_h=fb.height; composed_frames.info_error=0; }
         if (fb.width!=d->width || fb.height!=d->height) {
             if (composing) composed_frames.size++;
+            if (!first || !composing) d->next_frame_ns=refused_frame_time(d,time_now(d));
             return 0; /* display_poll must resize the composition surface first */
         }
     }
