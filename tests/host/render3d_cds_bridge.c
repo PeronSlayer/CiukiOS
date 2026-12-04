@@ -87,6 +87,9 @@ void u32_free(void *p) { free(p); }
 void u32_dcs_retarget(struct u32_window *root) { (void)root; assert(!"no primary surface here"); }
 BOOL W32API RedrawWindow(HWND h,const RECT *r,HRGN region,UINT flags)
 { (void)h;(void)r;(void)region;(void)flags; assert(!"no resident surface here"); return 0; }
+/* upd13g integration: fx-hlblack2's resident_abandon also adds whole-window
+ * damage; unreachable here for the same reason. */
+void u32_region_add(struct u32_region *region,RECT r) { (void)region;(void)r; assert(!"no resident surface here"); }
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)
