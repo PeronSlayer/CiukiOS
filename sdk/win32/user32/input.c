@@ -556,6 +556,29 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         u32_pointer = p;
       u32_input_notify(root->handle, e, 0);
     }
+    /* fx-q3cin: while a DirectInput mouse is acquired in exclusive mode
+     * Windows generates no mouse messages (Microsoft, DirectInput
+     * "Cooperative Levels": with exclusive access to the system mouse
+     * "Windows is not allowed any access and no mouse messages are
+     * generated"; Wine 10.0
+     * dlls/dinput/dinput_main.c input_thread_update_devices registers the
+     * exclusive mouse with RIDEV_NOLEGACY and server/queue.c
+     * queue_hardware_message frees the message for such a process). The
+     * device records above are the program's only view of the mouse: no
+     * hit test (WM_NCHITTEST), no WH_MOUSE hook, no WM_MOUSEMOVE, button,
+     * double-click or wheel message. A program that reads both paths
+     * (Quake III: win_input.c IN_DIMouse and win_wndproc.c WM_LBUTTONDOWN ->
+     * IN_MouseEvent each queue K_MOUSE1) saw every click twice. The cursor
+     * position and the buttons' key state stay current, so messages after
+     * the acquisition ends carry the true MK_* flags. */
+    if (u32_input_exclusive) {
+      if (e->type == CIUKI_INPUT_BUTTON) {
+        UINT button = e->code == 1 ? 1 : e->code == 2 ? 2 : 4;
+        async_keys[button] = e->value ? 129 : 0;
+        click_window = 0;   /* no double click across the acquisition */
+      }
+      return;
+    }
     pointer_message = 1;
     message_pt = p;
     /* fx-wormsmatch: the desktop sent this event to ROOT because a window

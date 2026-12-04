@@ -383,6 +383,7 @@ static void event_wrap(struct mock *m) {
 }
 #include "mesa_savage_frames.inc"
 #include "mesa_savage_family.inc"
+#include "mesa_q3cin.inc"
 /* fx-savage16: the complete Mesa 7.11.2 Savage driver on a 16 bpp screen
  * (savage_xmesa.c savageInitDriver cpp=2 -> frontFormat DV_PF_565,
  * savageInitScreen offers depth 16 / stencil 0, savage_dri.c zpp=cpp),
@@ -542,6 +543,7 @@ int main(int argc,char **argv) {
     if(argc==1) preflight_memo();
     if(argc==1) clear_frames();
     if(argc==1) rgb565_frame();
+    if(argc==1) q3cin_cinematic();   /* fx-q3cin */
     if(argc==1) agp_heap_frame();
     if(argc==1) control_ref_path();
     if(argc==1) continued_flushes();
