@@ -732,6 +732,21 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS fx-picfreeze:", picfreeze.stdout)
             self.assertIn("present-recover error=9 display=0 output=9 action=recreated", picfreeze.stderr)
             print(picfreeze.stdout, end="")
+            # fx-leasecompose: the desktop composes over a paused lease in another mode
+            # (the composition surface follows the leased mode), and a kernel that refuses
+            leasecompose = subprocess.run([str(binary), "--leasecompose"], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(leasecompose.returncode, 0, leasecompose.stdout + leasecompose.stderr)
+            self.assertIn("PASS fx-leasecompose:", leasecompose.stdout)
+            self.assertIn("PASS fx-leasecompose refusals:", leasecompose.stdout)
+            self.assertIn("[desktop] lease-compose-stall ", leasecompose.stdout)
+            self.assertIn(" poll=surface-create poll_error=12", leasecompose.stdout)
+            # every composition that ended had presented frames in the leased mode's size
+            ended = [line for line in leasecompose.stderr.splitlines() if line.startswith("[desktop] lease-compose ms=")]
+            self.assertEqual(len(ended), 5, leasecompose.stderr)
+            for line in ended:
+                self.assertNotIn(" frames=0 ", line)
+                self.assertNotIn(" presents=0 ", line)
+            print("\n".join(line for line in leasecompose.stdout.splitlines() if line.startswith(("PASS", "fx-leasecompose:"))))
             reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
                                     env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
             print(reopen.stdout, end="")

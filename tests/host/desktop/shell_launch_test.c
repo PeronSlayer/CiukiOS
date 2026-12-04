@@ -53,6 +53,11 @@ static int startup_refuse_threads; /* fx-acc27: every remaining process thread s
 static char startup_worker_programs[128];
 static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
+/* fx-leasecompose: a test's kernel model for the display grant and its surfaces. */
+static int (*display_info_hook)(int,struct ciuki_framebuffer_info *);
+static int (*surface_create_hook)(uint32_t,uint32_t,uint32_t);
+static void *(*surface_map_hook)(int,int);
+static int (*close_hook)(int);
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
 static uint16_t startup_display_last_mode;
@@ -391,7 +396,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 { return fake_ops.send(fd,m,flags); }
 int ciuki_surface_info(int fd,struct ciuki_surface_info *info)
 { return fake_ops.info(fd,info); }
-void *ciuki_surface_map(int fd,int prot) { return fake_ops.map(fd,prot); }
+void *ciuki_surface_map(int fd,int prot) { return surface_map_hook ? surface_map_hook(fd,prot) : fake_ops.map(fd,prot); }
 int ciuki_present(int fd,int surface,const struct ciuki_rect *rect)
 { return fake_ops.present(fd,surface,rect); }
 static int next_pair=20, last_child=-1;
@@ -472,6 +477,7 @@ int shell_open(const char *path, int flags, ...)
 }
 int shell_close(int fd)
 {
+    if (close_hook) { int e=close_hook(fd); if (e!=-2) return e; }   /* fx-leasecompose */
     if (fd==MEDIA_FD) { media_closes++; POLL_CLOSE(2); return 0; }
     if (fd==NETWORK_FD) { POLL_CLOSE(0); network_closes++; return 0; }
 #if defined(DESK_FOOTPRINT_TEST) || defined(DESK_POLL_LEDGER_TEST)
@@ -1907,6 +1913,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
 #include "lockspin_test.h"   /* fx-lockspin */
 #include "picfreeze_test.h"   /* fx-picfreeze */
+#include "leasecompose_test.h"   /* fx-leasecompose */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2877,6 +2884,7 @@ int main(int argc,char **argv)
 #endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
     if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
+    if (argc==2 && !strcmp(argv[1],"--leasecompose")) { test_leasecompose(); return 0; }   /* fx-leasecompose */
 #ifndef DESK_FOOTPRINT_TEST
     if (argc==2 && !strcmp(argv[1],"--deskspin")) { test_deskspin(); return 0; }   /* fx-deskspin */
 #endif
@@ -3086,9 +3094,9 @@ int main(int argc,char **argv)
 /* fx-dispmode made display_poll reachable from these harnesses; the startup
  * fixture never changes layout, so no lease or surface is ever needed. */
 __attribute__((weak)) int ciuki_display_info(int fd, struct ciuki_framebuffer_info *i)
-{ (void)fd; (void)i; return -ENOSYS; }
+{ if (display_info_hook) return display_info_hook(fd,i); (void)fd; (void)i; return -ENOSYS; }
 __attribute__((weak)) int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t format)
-{ (void)w; (void)h; (void)format; return -ENOSYS; }
+{ if (surface_create_hook) return surface_create_hook(w,h,format); (void)w; (void)h; (void)format; return -ENOSYS; }
 int ciuki_display_query(struct ciuki_display_info *i)
 {
     assert(i->version==CIUKI_DISPLAY_VERSION && i->size==sizeof(*i));

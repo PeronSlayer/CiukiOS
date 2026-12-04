@@ -2448,6 +2448,11 @@ static int display_apply(struct desktop *d, uint16_t id)
 /* Read the cheap notification counter on service turns; copy the inventory
  * only when it changes. Allocation failure keeps the old
  * surface private and lets the kernel watchdog restore its previous mode. */
+/* fx-leasecompose: where the last poll of a composed lease ended, for the
+ * stall record (desktop_compose_stall). */
+static const char *display_poll_step="none";
+static int display_poll_error;
+static void display_poll_at(const char *step,int error) { display_poll_step=step; display_poll_error=error; }
 static void display_poll(struct desktop *d)
 {
     /* fx-q3msg: a lease in another mode changed the counter, and every
@@ -2457,18 +2462,27 @@ static void display_poll(struct desktop *d)
      * desk_w32_presenter_poll, which then ends the lease state. */
     if ((d->v3_lease_state==1 && !d->v3_lease_composed)) return;
     uint32_t counter;
-    if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
+    if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) { display_poll_at("read",errno); return; }
     if (counter==d->display_counter && !d->v3_lease_composed) return;
-    /* fx-fsload: the display changed hands; a refused-frame wait ends now. */
-    if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }
+    /* fx-fsload: the display changed hands; a refused-frame wait ends now.
+     * fx-leasecompose: once for each change. A composed lease reaches this
+     * line on every turn (its counter is the one the lease's mode set left),
+     * and ending the wait every turn kept a refused composition at the frame
+     * rate, or at 1 ms, for as long as it lasted. The poll that adopts the
+     * display below ends the wait as well. */
+    static uint32_t wait_ended_counter; static int wait_ended;
+    if (d->refused_frames && (!wait_ended || wait_ended_counter!=counter)) { d->refused_frames=0; d->next_frame_ns=0; }
+    wait_ended=1; wait_ended_counter=counter;
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
-    if (ciuki_display_query(&info)) return;
+    int query=ciuki_display_query(&info);
+    if (query) { display_poll_at("query",query<0 ? -query : errno); return; }
     uint16_t mode = 0;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) mode = info.modes[i].id;
-    if (counter == d->display_counter && mode == d->display_mode && info.width==d->width && info.height==d->height) return;
-    if (!info.width || !info.height || info.width > 2048 || info.height > 2048) return;
+    if (counter == d->display_counter && mode == d->display_mode && info.width==d->width && info.height==d->height) { display_poll_at("same",0); return; }
+    if (!info.width || !info.height || info.width > 2048 || info.height > 2048) { display_poll_at("limits",0); return; }
     struct ciuki_framebuffer_info fb;
-    if (ciuki_display_info(d->display,&fb) || fb.width!=info.width || fb.height!=info.height) return;
+    if (ciuki_display_info(d->display,&fb)) { display_poll_at("info",errno); return; }
+    if (fb.width!=info.width || fb.height!=info.height) { display_poll_at("mismatch",0); return; }
     desktop_watchdog_resume(); /* ownership returned: observe the foreground turn */
     /* Full-screen return changes the lease, usually with the same layout.
      * Learn its generation and damage it without allocating another surface. */
@@ -2476,11 +2490,14 @@ static void display_poll(struct desktop *d)
         desk_accel_reset(d,fb.generation);
         d->display_counter=counter; d->display_mode=mode;
         d->lfb_bytes_per_pixel=(info.bpp+7)/8; d->display_pending=mode;
+        if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }   /* adopted: the frame is due */
+        display_poll_at("regenerated",0);
         return;
     }
     int output = ciuki_surface_create(info.width, info.height, CIUKI_SURFACE_XRGB8888);
+    if (output < 0) display_poll_at("surface-create",errno ? errno : -output);
     uint32_t *pixels = output < 0 ? MAP_FAILED : ciuki_surface_map(output, PROT_READ | PROT_WRITE);
-    if (pixels == MAP_FAILED) { if (output >= 0) close(output); return; }
+    if (pixels == MAP_FAILED) { if (output >= 0) { display_poll_at("surface-map",errno); close(output); } return; }
     munmap(d->pixels, ((size_t)d->width * d->height * 4 + CIUKI_PAGE_SIZE - 1) & ~(size_t)(CIUKI_PAGE_SIZE - 1));
     if (desk_fd_unguard) desk_fd_unguard(d->output);   /* fx-picfreeze round 2: the desktop's own replacement */
     close(d->output);
@@ -2494,6 +2511,20 @@ static void display_poll(struct desktop *d)
     d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     /* Includes rollback; observing scanout never changes the preference. */
     d->display_pending = mode;
+    if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }   /* adopted: the frame is due */
+    display_poll_at("resized",0);
+}
+/* fx-leasecompose: the stall record of a composition that presents nothing
+ * (compositor.c desk_lease_compose_stall_line), with the step the display
+ * poll of the same turns ended at: "resized" or "same" when the composition
+ * surface follows the leased mode, otherwise the call that refused. */
+static int desktop_compose_stall(struct desktop *d,char *line,size_t size)
+{
+    int n=desk_lease_compose_stall_line(d,line,size);
+    if (n<=0) return 0;
+    int m=snprintf(line+n,size-(size_t)n," poll=%s poll_error=%d\n",display_poll_step,display_poll_error);
+    if (m<=0 || (size_t)m>=size-(size_t)n) { line[0]=0; return 0; }
+    return n+m;
 }
 static void display_start(struct desktop *d)
 {
@@ -6303,6 +6334,10 @@ int main(int argc, char **argv)
         if (!gate) {
             char line[256];
             if (desk_display_watchdog(d,monotonic(),line,sizeof(line))>=0 && line[0]) (void)write(STDERR_FILENO,line,strlen(line));
+        }
+        if (!gate) {   /* fx-leasecompose: a composition over a lease that presents nothing */
+            char line[400]; int n=desktop_compose_stall(d,line,sizeof(line));
+            if (n>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }
         if (!gate && render_ready && !redraw && d->presents) startup_stage("first_frame_presented");
         if (!gate && d->shell && d->sh.start_open_ns && render_ready && !redraw) {

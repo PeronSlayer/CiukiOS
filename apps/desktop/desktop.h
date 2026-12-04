@@ -2034,6 +2034,13 @@ enum { DESK_LEASE_WAKE_COMPLETION, DESK_LEASE_WAKE_MIXER, DESK_LEASE_WAKE_MEDIA,
 extern struct desk_lease_turns desk_lease_turns;
 void desk_lease_frame_skipped(struct desktop *);   /* compositor.c */
 void desk_lease_compose_record(struct desktop *, int begin);   /* compositor.c, fx-hlblack3 */
+/* fx-leasecompose: a composition over a paused lease that has presented
+ * nothing for this long is recorded while it is still open, and again while
+ * it stays so. */
+#define DESK_COMPOSE_STALL_NS 500000000ull
+#define DESK_COMPOSE_STALL_AGAIN_NS 2000000000ull
+#define DESK_COMPOSE_STALL_RECORDS 8u
+int desk_lease_compose_stall_line(struct desktop *, char *line, size_t size);   /* compositor.c */
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
 /* fx-scperf round 3: a client's receive is skipped while the screen is
