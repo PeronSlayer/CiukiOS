@@ -42,6 +42,18 @@ static struct bus {
      * SURFACES cost heavy_ns each, the others raster_ns. */
     unsigned heavy, prims;
     uint64_t heavy_ns;
+    /* fx-q3cpu3, the chip as its drivers describe it (off in the fx-q3submit
+     * cases). threshold_page: status word 0 is rewritten only when the queue
+     * rises to bciThresholdHi or falls below bciThresholdLo (xf86-video-
+     * savage savage_accel.c 166-170), by a cycle of the chip's own that
+     * needs page_gap_ns without a BCI store on the bus. retry: a store the
+     * queue has no entry for is held until the engine frees one (X's
+     * pci_retry option; WaitQueue4 returns at once without NoPCIRetry),
+     * counted in stalled / stall_ns. The gap is the model's assumption for
+     * the trial machine's slow hand-overs, not a measured chip figure. */
+    bool threshold_page, retry, page_high;
+    uint64_t page_gap_ns, last_store_ns, stall_ns;
+    unsigned stalled, status_reads;
 } bus;
 static uint32_t shadow_page[1024];
 static uint32_t *bci_log;
@@ -58,13 +70,25 @@ static void retire(void)
  * model page is exact (the chip's threshold-crossing updates are bounded by
  * the qualification, owner.c SHADOW_LATENCY_US). */
 static void shadow_refresh(void)
-{ shadow_page[0]=bus.count ? bus.count : 0x00e00000u; shadow_page[1]=bus.event; }
+{
+    shadow_page[1]=bus.event;
+    if (!bus.threshold_page) { shadow_page[0]=bus.count ? bus.count : 0x00e00000u; return; }
+    const bool high=bus.count>=test_engine.shadow_hi ? true : bus.count<test_engine.shadow_lo ? false : bus.page_high;
+    if (high==bus.page_high || bus.cpu_ns-bus.last_store_ns<bus.page_gap_ns) return;
+    bus.page_high=high; shadow_page[0]=bus.count ? bus.count : 0x00e00000u;
+}
 static void bus_write(void *ctx,uint32_t offset,uint32_t value)
 {
     if (offset<SAVAGE_BCI || offset>=SAVAGE_BCI+120*1024) { model_write(ctx,offset,value); return; }
     bus.cpu_ns+=bus.write_ns; retire(); bus.words++;
     CHECK(bci_logged<LOG_WORDS); bci_log[bci_logged++]=value;
+    if (bus.retry && bus.count>=bus.capacity && !bus.frozen) {
+        /* The chip holds the store until its engine frees an entry. */
+        uint64_t held=bus.finish[bus.head]>bus.cpu_ns ? bus.finish[bus.head]-bus.cpu_ns : 0;
+        bus.cpu_ns+=held; bus.stall_ns+=held; bus.stalled++; retire();
+    }
     if (bus.count>=bus.capacity) bus.overflow++;
+    bus.last_store_ns=bus.cpu_ns;
     uint64_t cost=bus.parse_ns;
     if (!bus.left) {
         unsigned size=mesa_packet_words(value);
@@ -89,6 +113,7 @@ static uint32_t bus_read(void *ctx,uint32_t offset)
     if (offset!=SAVAGE_STATUS && offset!=SAVAGE_EVENT_STATUS) return model_read(ctx,offset);
     bus.cpu_ns+=bus.read_ns; retire(); shadow_refresh();
     if (offset==SAVAGE_EVENT_STATUS) return bus.event;
+    bus.status_reads++;
     return bus.count ? 0x00000000u|bus.count : 0x00e00000u;
 }
 static uint64_t bus_now(void *ctx) { (void)ctx; retire(); shadow_refresh(); return bus.cpu_ns/1000u; }
@@ -155,6 +180,9 @@ static void stop(void)
 struct run {
     uint64_t frame_us, submit_us, submit_sleeps, swap_sleeps, fifo_wait_us;
     uint64_t deferred, returns, drains, backpressure;
+    /* fx-q3cpu3: stores the model chip held (bus.retry) inside the calls
+     * that must not wait for the engine: the submissions. */
+    uint64_t submit_stalled, submit_stall_us;
     unsigned peak, overflow, logged, high;
     int error;
 };
@@ -180,7 +208,7 @@ static struct run run_frames(unsigned frames,unsigned heavy,uint64_t heavy_ms,ui
         for (unsigned c=0;c<chunks && !r.error;c++) {
             bus.cpu_ns+=cpu_ns/chunks;
             unsigned from=c*per/SURFACE_WORDS*SURFACE_WORDS,to=c==chunks-1 ? n : (c+1)*per/SURFACE_WORDS*SURFACE_WORDS;
-            uint64_t t=bus.cpu_ns,sleeps=bus.sleeps;
+            uint64_t t=bus.cpu_ns,sleeps=bus.sleeps,stalled=bus.stalled,stall_ns=bus.stall_ns;
             for (unsigned at=from;at<to && !r.error;) {
                 unsigned done=0;
                 /* Every second flush closes a control (fenced). */
@@ -190,6 +218,7 @@ static struct run run_frames(unsigned frames,unsigned heavy,uint64_t heavy_ms,ui
                 at+=done;
             }
             r.submit_us+=(bus.cpu_ns-t)/1000u; r.submit_sleeps+=bus.sleeps-sleeps;
+            r.submit_stalled+=bus.stalled-stalled; r.submit_stall_us+=(bus.stall_ns-stall_ns)/1000u;
         }
         uint64_t swap=s->drm_tail,sleeps=bus.sleeps;
         if (!r.error && previous_swap) r.error=savage2d_drm_wait(s,previous_swap);
@@ -369,10 +398,97 @@ static void hang(void)
     free(queue_storage); queue_storage=0;
     puts("fx-q3submit: an engine that stops consuming is contained after the FIFO wait's bound (quarantine, queue dropped, tickets never complete) PASS");
 }
+/* fx-q3cpu3: the feed that does not wait takes its credit from the exact
+ * count (owner.c fifo_space), so it never writes a word the queue has no
+ * entry for, whatever the age of the status page's word.
+ *
+ * The chip of this case rewrites the page only at a threshold crossing and
+ * only in a gap between BCI stores, and holds a store it has no entry for.
+ * A feed that trusts the page writes on through the crossing, page after
+ * page, until the queue is full and every further store costs the engine's
+ * time for an entry: the code before fx-q3cpu3 fails the `stalled`
+ * assertions here. */
+static struct run run_chip(uint32_t queue_words,bool gpu_bound,unsigned *stalled,uint64_t *stall_us,
+                           unsigned *status_reads,unsigned *peak)
+{
+    start(queue_words);
+    struct savage2d *s=&test_engine;
+    bus.threshold_page=true; bus.retry=true; bus.page_gap_ns=3000; bus.page_high=false;
+    shadow_page[0]=0x00e00000u;
+    struct run r=gpu_bound ? run_frames(8,40,40,4,1000000u,3000000u,22) : run_frames(8,12,12,4,12000000u,8000000u,22);
+    CHECK(!r.error && !s->quarantined && s->cpu_safe && !s->event_pending && !drm_submitq_pending(&s->defer));
+    *stalled=bus.stalled; *stall_us=bus.stall_ns/1000u; *status_reads=bus.status_reads; *peak=bus.peak;
+    return r;
+}
+static void exact_credit(void)
+{
+    uint32_t *plain=malloc(LOG_WORDS*sizeof(*plain)); CHECK(plain!=0);
+    start(262144);
+    struct run reference=run_frames(8,12,12,4,12000000u,8000000u,22);
+    CHECK(!reference.error);
+    unsigned plain_logged=bci_logged; memcpy(plain,bci_log,plain_logged*sizeof(*plain));
+    stop();
+    for (unsigned gpu_bound=0;gpu_bound<2;gpu_bound++) {
+        unsigned stalled=0,reads=0,peak=0; uint64_t stall_us=0;
+        struct run r=run_chip(262144,gpu_bound,&stalled,&stall_us,&reads,&peak);
+        struct savage2d *s=&test_engine;
+        report(gpu_bound ? "chip_gpu_bound" : "chip_overlap",&r);
+        printf("SAVAGE_EXACT_CREDIT case=%s submit_stalled=%llu submit_stall_us=%llu all_stalled=%u all_stall_us=%llu status_reads=%u exact_reads=%llu exact_blocked=%llu fifo_peak=%u hi=%u queue_words=%llu queue_us=%llu queue_slow=%u queue_stalled=%u wait_words=%llu wait_us=%llu wait_stalled=%u\n",
+            gpu_bound ? "gpu_bound" : "overlap",(unsigned long long)r.submit_stalled,(unsigned long long)r.submit_stall_us,
+            stalled,(unsigned long long)stall_us,reads,
+            (unsigned long long)s->exact_reads,(unsigned long long)s->exact_blocked,peak,s->shadow_hi,
+            (unsigned long long)s->store[SAVAGE_STORE_QUEUE].words,(unsigned long long)s->store[SAVAGE_STORE_QUEUE].us,
+            s->store[SAVAGE_STORE_QUEUE].slow,s->store[SAVAGE_STORE_QUEUE].stalled,
+            (unsigned long long)s->store[SAVAGE_STORE_QUEUE_WAIT].words,(unsigned long long)s->store[SAVAGE_STORE_QUEUE_WAIT].us,
+            s->store[SAVAGE_STORE_QUEUE_WAIT].stalled);
+        /* Not one store of a submission was held by the chip: the game's
+         * call never pays the engine's time for an entry. (The hand-overs
+         * that wait, the swap's and the finish's, keep the page rule and
+         * are the engine's time by definition.) */
+        CHECK(!r.submit_stalled && !r.submit_stall_us && !r.overflow);
+        /* The same stream as with an exact page: order, fences, tags. */
+        if (!gpu_bound) CHECK(r.logged==plain_logged && !memcmp(bci_log,plain,plain_logged*sizeof(*plain)));
+        /* The words were deferred and handed over without a wait in the
+         * submissions, as before. */
+        CHECK(r.deferred>0 && r.returns>0 && !r.submit_sleeps);
+        /* The store record: the hand-overs without a wait were timed and
+         * cost the bus (110 ns a word in this model: slow by the record's
+         * 100 ns rule, never stalled). */
+        const struct savage_store_stats *q=&s->store[SAVAGE_STORE_QUEUE];
+        CHECK(q->words>0 && !q->stalled && q->us*1000u<=q->words*(bus.write_ns+20u));
+        /* The credit reads are bursts apart, not entries apart: a queue at
+         * its bound is refused once per hand-over, never fed word by word. */
+        CHECK(s->exact_reads>0 && s->exact_blocked>0 && s->exact_reads<=reads);
+        CHECK((uint64_t)s->exact_reads*64u<=bus.words);
+        stop();
+    }
+    /* A hand-over in front of a queue with less than a burst of room writes
+     * nothing: no partial page at the engine's pace. */
+    start(262144);
+    struct savage2d *s=&test_engine;
+    bus.threshold_page=true; bus.retry=true; bus.page_gap_ns=3000; shadow_page[0]=0x00e00000u;
+    unsigned n=frame_words(),done=0;
+    bus.raster_ns=100000;
+    CHECK(!savage2d_drm_queue(s,frame,n,&done,true) && done==n && drm_submitq_pending(&s->defer));
+    CHECK(bus.count<=s->shadow_hi && bus.count+DMA_PAGE_WORDS>s->shadow_hi && !bus.stalled);
+    for (unsigned i=0;i<40;i++) {
+        /* The engine frees a few entries between two hand-overs. */
+        bus.cpu_ns+=300000u;
+        uint64_t words=bus.words; unsigned waiting=drm_submitq_words(&s->defer);
+        CHECK(!savage2d_drm_poll(s));
+        uint64_t wrote=bus.words-words;
+        CHECK(!wrote || wrote>=DMA_PAGE_WORDS || wrote>=waiting);
+        CHECK(bus.count<=s->shadow_hi && !bus.stalled);
+    }
+    CHECK(!savage2d_drm_finish(s) && !bus.overflow);
+    stop(); free(plain);
+    puts("fx-q3cpu3: the feed that does not wait writes only what the exact count proves: no store held by the chip behind a stale status page, bursts admitted whole, same BCI stream PASS");
+}
 int main(void)
 {
     bci_log=malloc(LOG_WORDS*sizeof(*bci_log)); CHECK(bci_log!=0);
     overlap();
+    exact_credit();
     backpressure();
     tickets();
     switches();

@@ -2493,6 +2493,26 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
             drm_submitq_words(&s->defer),s->defer.high_water,drm_submitq_fences(&s->defer),s->defer.capacity);
         mesa_defer_bases(m); s->defer.high_water=drm_submitq_words(&s->defer);
     }
+    /* fx-q3cpu3: the BCI stores' cost where they were written (owner.c
+     * store_sample; bursts of 256 words or more). direct: the feed in front
+     * of an empty queue; queue: the deferred queue's hand-overs that do not
+     * wait; wait: its hand-overs that wait (a ticket, a finish, a full
+     * queue). words/us: the timed words and their time; slow: bursts at
+     * 100 ns a word or more; stalled: at 400 ns or more (the chip holding
+     * the bus, or the writer preempted at its safe point: compare the
+     * classes). exact_reads: MM48C60 credit reads of the feed that does not
+     * wait (part of [3d] feed mmio_reads); exact_blocked: those that found
+     * no room for a burst. */
+    {
+        const struct savage_store_stats *d=&s->store[SAVAGE_STORE_DIRECT],*q=&s->store[SAVAGE_STORE_QUEUE],
+            *w=&s->store[SAVAGE_STORE_QUEUE_WAIT];
+        uint64_t max=d->max_us>q->max_us ? d->max_us : q->max_us; if (w->max_us>max) max=w->max_us;
+        klog_periodic("[3d] store pid=%u direct_words=%llu direct_us=%llu direct_slow=%u direct_stalled=%u queue_words=%llu queue_us=%llu queue_slow=%u queue_stalled=%u wait_words=%llu wait_us=%llu wait_slow=%u wait_stalled=%u bursts=%u max_us=%llu exact_reads=%llu exact_blocked=%llu",
+            pid,d->words,d->us,d->slow,d->stalled,q->words,q->us,q->slow,q->stalled,
+            w->words,w->us,w->slow,w->stalled,d->bursts+q->bursts+w->bursts,max,s->exact_reads,s->exact_blocked);
+    }
+    for (unsigned i=0;i<3;i++) s->store[i]=(struct savage_store_stats){0};
+    s->exact_reads=s->exact_blocked=0;
     m->shadow_reads_base=s->shadow_reads; m->mmio_reads_base=s->mmio_reads; m->shadow_waits_base=s->shadow_waits;
     m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
     m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;

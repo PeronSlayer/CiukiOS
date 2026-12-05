@@ -136,6 +136,17 @@ struct savage2d {
     bool defer_blocked;
     uint64_t defer_blocked_since;
     uint64_t defer_drains, defer_drained_words, defer_backpressure, defer_dry, defer_checks, defer_returns;
+    /* fx-q3cpu3: the cost of BCI stores where they are written (owner.c
+     * store_sample): the direct feed, the deferred queue's hand-overs that
+     * do not wait, and those that wait; exact_reads / exact_blocked:
+     * MM48C60 credit reads of the feed that does not wait, and those that
+     * found no room for a burst. The 3D owner prints and clears them every
+     * second. */
+#define SAVAGE_STORE_DIRECT 0u
+#define SAVAGE_STORE_QUEUE 1u
+#define SAVAGE_STORE_QUEUE_WAIT 2u
+    struct savage_store_stats { uint64_t words, us, max_us; uint32_t bursts, slow, stalled; } store[3];
+    uint64_t exact_reads, exact_blocked;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * 3D owner per Mesa client. Off: the ring deadlines of before Part B
      * (a batch inherits the oldest pending batch's deadline, no renewal on
