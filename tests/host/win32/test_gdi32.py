@@ -215,6 +215,19 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS copyrows costs', p.stdout)
         self.assertIn('PASS fx-hltrain copyrows 24-bit sources on 16-bit destinations:', p.stdout)  # fx-hltrain
         self.assertIn('COST BitBlt-640x480-24-to-565', p.stdout)
+        # fx-hltrain round 2: text through clip rectangles (same binaries: the gdi_visible wrap proves "no per-pixel
+        # region test"; the scalar build prices it), and the census of requests that reach a per-pixel path.
+        p = subprocess.run([str(binary), 'text', str(FONT)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS fx-hltrain round 2 text rows:', p.stdout)
+        p = subprocess.run([str(scalar), 'text-cost', str(FONT)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS fx-hltrain round 2 text cost:', p.stdout)
+        print(p.stdout, end='')
+        p = subprocess.run([str(binary), 'slow'], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS fx-hltrain round 2 slow census:', p.stdout)
+        print(p.stdout, end='')
         print(p.stdout, end='')
 
     def test_colour_to_mono_key_in_source_encoding(self):

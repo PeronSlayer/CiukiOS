@@ -454,15 +454,17 @@ HRESULT W32API ScriptStringXtoCP(void *p, int x, int *cp, int *trailing) {
 /* Selection: the selected characters are drawn on the highlight colours
  * (COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT from USER32 when loaded; the
  * Windows 98 defaults otherwise). */
+static DWORD(W32API *system_color_get)(int);
+static int system_color_looked;
+static void system_color_lookup(void) {
+  void *user = LoadLibraryA("user32.dll");
+  system_color_get = user ? (DWORD(W32API *)(int))GetProcAddress(user, "GetSysColor") : 0;
+  system_color_looked = 1;
+}
 static COLORREF system_color(int index, COLORREF fallback) {
-  static DWORD(W32API * get)(int);
-  static int looked;
-  if (!looked) {
-    looked = 1;
-    void *user = LoadLibraryA("user32.dll");
-    get = user ? (DWORD(W32API *)(int))GetProcAddress(user, "GetSysColor") : 0;
-  }
-  return get ? get(index) : fallback;
+  if (!system_color_looked)
+    gdi_outside_lock(system_color_lookup); /* fx-hltrain round 2 */
+  return system_color_get ? system_color_get(index) : fallback;
 }
 HRESULT W32API ScriptStringOut(void *p, int x, int y, unsigned options,
                                const RECT *rect, int min_sel, int max_sel,

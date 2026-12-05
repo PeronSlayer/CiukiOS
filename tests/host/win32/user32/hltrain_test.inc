@@ -105,6 +105,21 @@ static void test_hltrain_unpainted(DWORD bpp) {
   hltrain_draw(section, (RECT){50, 400, 246, 426}, 0xff0000);
   gm_settle();
   BOOL control = gm_scan_is((RECT){50, 400, 246, 426}, 0xff0000) && gm_scan_is((RECT){0, 0, 640, 200}, 0x00ff00);
+  /* Round 2: between and beside the two painted parts the launcher stays
+   * (before: the page's fresh surface, black, inside their bounding box). */
+  BOOL between = gm_scan_is((RECT){0, 200, 640, 400}, 0x203040) && gm_scan_is((RECT){246, 400, 640, 426}, 0x203040) &&
+                 gm_scan_is((RECT){0, 400, 50, 426}, 0x203040) && gm_scan_is((RECT){0, 426, 640, 480}, 0x203040);
+  /* A message box over that gap, shown, painted and closed: what it covered
+   * is composed again, the launcher where the page has drawn nothing (the
+   * page's black surface before). */
+  HWND note = gm_window(WS_POPUP, 100, 250, 200, 50, 0, 0x445566);
+  ShowWindow(note, 5);
+  gm_settle();
+  between = between && gm_scan_is((RECT){100, 250, 300, 300}, 0x445566);
+  CHECK(DestroyWindow(note));
+  gm_settle();
+  between = between && gm_scan_is((RECT){0, 200, 640, 400}, 0x203040) && gm_scan_is((RECT){50, 400, 246, 426}, 0xff0000) &&
+            gm_scan_is((RECT){0, 0, 640, 200}, 0x00ff00);
   /* ... and the rest. */
   hltrain_draw(section, (RECT){0, 200, 640, 400}, 0x00ff00);
   hltrain_draw(section, (RECT){0, 426, 640, 480}, 0x00ff00);
@@ -124,9 +139,9 @@ static void test_hltrain_unpainted(DWORD bpp) {
   CHECK(DestroyWindow(section));
   gm_settle();
   BOOL destroyed = gm_scan_is((RECT){0, 0, 640, 480}, 0x203040);
-  printf("TRACE fx-hltrain section %u bpp: kept=%d upper=%d control=%d whole=%d closed=%d again=%d destroyed=%d\n",
-         (unsigned)bpp, kept, upper, control, whole, closed, again, destroyed);
-  CHECK(kept && upper && control && whole && closed && again && destroyed);
+  printf("TRACE fx-hltrain section %u bpp: kept=%d upper=%d control=%d between=%d whole=%d closed=%d again=%d destroyed=%d\n",
+         (unsigned)bpp, kept, upper, control, between, whole, closed, again, destroyed);
+  CHECK(kept && upper && control && between && whole && closed && again && destroyed);
   w32_user_display_release((uintptr_t)page);
   u32_flush_now();
   gm_scanout_pitch = 0;
@@ -160,9 +175,16 @@ static void test_hltrain_unpainted_resident(unsigned bpp, DWORD(W32API *brush)(D
   hl_flushes(6,20);
   BOOL part=resident_model_pixel(5,5)==green && resident_model_pixel(600,190)==green && resident_model_pixel(320,240)==red &&
       resident_model_pixel(639,479)==red;
-  RECT lower={0,200,640,480};
-  CHECK(u32_gdi->fill(dc,&lower,(HBRUSH)(uintptr_t)b));u32_damage(d,lower);
+  /* Round 2: a control painted before the background around it. */
   CHECK(remove(b));b=brush(0xff0000);RECT button={50,400,246,426};
+  CHECK(b && u32_gdi->fill(dc,&button,(HBRUSH)(uintptr_t)b));u32_damage(d,button);
+  hl_flushes(6,20);
+  BOOL between=resident_model_pixel(100,410)==blue && resident_model_pixel(5,5)==green && resident_model_pixel(320,300)==red &&
+      resident_model_pixel(300,410)==red && resident_model_pixel(639,479)==red;
+  CHECK(remove(b));b=brush(0x00ff00);
+  RECT lower={0,200,640,480};
+  CHECK(b && u32_gdi->fill(dc,&lower,(HBRUSH)(uintptr_t)b));u32_damage(d,lower);
+  CHECK(remove(b));b=brush(0xff0000);
   CHECK(b && u32_gdi->fill(dc,&button,(HBRUSH)(uintptr_t)b));u32_damage(d,button);
   hl_flushes(6,20);
   BOOL whole=resident_model_pixel(5,5)==green && resident_model_pixel(320,240)==green && resident_model_pixel(639,479)==green &&
@@ -172,10 +194,59 @@ static void test_hltrain_unpainted_resident(unsigned bpp, DWORD(W32API *brush)(D
   hl_flushes(6,20);
   BOOL closed=resident_model_shown && resident_model_pixel(5,5)==red && resident_model_pixel(320,240)==red &&
       resident_model_pixel(100,410)==red && resident_model_pixel(639,479)==red;
-  printf("TRACE fx-hltrain resident section %u bpp: kept=%d part=%d whole=%d closed=%d\n",bpp,kept,part,whole,closed);
-  CHECK(kept && part && whole && closed);
+  printf("TRACE fx-hltrain resident section %u bpp: kept=%d part=%d between=%d whole=%d closed=%d\n",bpp,kept,part,between,whole,closed);
+  CHECK(kept && part && between && whole && closed);
   w32_user_display_release(U32_PTR(root));
   CHECK(DestroyWindow(root));u32_pump();discard();
+}
+/* Round 2: the game runs (hw.dll's OpenGL window covers the leased screen
+ * and presents its own frames) while the launcher's window is still there
+ * below it and its animation thread still draws into it with GetDC. Nothing
+ * of the launcher may reach the screen: on Windows 98 a window covered by
+ * another has an empty visible region and its DC draws nothing. */
+static void test_hltrain_covered_launcher(DWORD bpp) {
+  gm_brush = host_gdi_proc("CreateSolidBrush");
+  gm_delete = host_gdi_proc("DeleteObject");
+  WNDCLASSA wc = {0};
+  wc.lpfnWndProc = gm_proc;
+  wc.lpszClassName = "gamemenus page";
+  RegisterClassA(&wc);
+  HWND page = gm_window(WS_VISIBLE | WS_POPUP | WS_CLIPCHILDREN, 0, 0, 640, 480, 0, 0x203040);
+  HWND logo = gm_window(WS_CHILD | WS_VISIBLE, 20, 20, 200, 60, page, 0x101010);
+  u32_pump();
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)page, 640, 480, bpp, &l) == 0 && l.active);
+  gm_scanout_pitch = l.pitch; gm_scanout_bpp = bpp; gm_scanout_w = 640; gm_scanout_h = 480;
+  InvalidateRect(page, 0, 1);
+  gm_settle(); ui_kernel_pause(300); gm_settle();
+  /* The engine's window: full screen, a pixel format selected, frames presented. */
+  HWND game = gm_window(WS_POPUP, 0, 0, 640, 480, 0, 0x000000);
+  struct u32_window *gw = u32_window(game);
+  CHECK(gw); gw->pixel_format = 1;
+  ShowWindow(game, 5);
+  gm_settle();
+  w32_user_display_presented(l.token, l.generation);
+  gm_settle();
+  memset(gm_scanout, 0x77, sizeof(gm_scanout)); /* the game's frame, as the kernel shows it */
+  UINT frames = gm_scanout_frames;
+  for (UINT i = 0; i < 6; i++) { /* the animation thread's frames */
+    hltrain_draw(logo, (RECT){0, 0, 200, 60}, 0x00ff00 + i);
+    hltrain_draw(page, (RECT){300, 300, 400, 340}, 0xff0000 + i);
+    gm_settle();
+    w32_user_display_presented(l.token, l.generation);
+  }
+  BOOL untouched = gm_scanout_frames == frames;
+  for (size_t i = 0; untouched && i < (size_t)l.pitch * 480; i++)
+    if (gm_scanout[i] != 0x77) untouched = 0;
+  printf("TRACE fx-hltrain covered launcher %u bpp: frames=%u untouched=%d\n", (unsigned)bpp, gm_scanout_frames - frames, untouched);
+  CHECK(untouched);
+  CHECK(DestroyWindow(game));
+  w32_user_display_release((uintptr_t)page);
+  u32_flush_now();
+  gm_scanout_pitch = 0;
+  CHECK(DestroyWindow(page));
+  discard();
+  UnregisterClassA("gamemenus page", 0);
 }
 static void test_hltrain_sections(void) {
   if (!host_gdi_proc) return;
@@ -185,6 +256,9 @@ static void test_hltrain_sections(void) {
   CHECK(u32_gdi && u32_gdi!=&test_gdi);
   test_hltrain_unpainted(16);
   test_hltrain_unpainted(32);
+  test_hltrain_covered_launcher(16);
+  test_hltrain_covered_launcher(32);
+  puts("PASS fx-hltrain round 2 USER covered launcher: drawing into a window the game's OpenGL window covers never reaches the leased screen");
   resident_model_enabled=1;
   DWORD(W32API *brush)(DWORD)=host_gdi_proc("CreateSolidBrush");
   BOOL(W32API *remove)(DWORD)=host_gdi_proc("DeleteObject");
@@ -193,7 +267,8 @@ static void test_hltrain_sections(void) {
   resident_model_reset();resident_model_enabled=0;
   u32_set_gdi(&test_gdi);host_modules=saved_modules;real_gdi=saved_real;
   puts("PASS fx-hltrain USER sections: a full-screen page shown above the leased launcher leaves the screen as it is until "
-       "its handlers draw, appears where they have drawn, uncovers the launcher when closed (RAM and resident composition, 16/32 bpp)");
+       "its handlers draw, appears exactly where they have drawn (the launcher stays between separately painted parts), "
+       "uncovers the launcher when closed (RAM and resident composition, 16/32 bpp)");
 }
 static void test_hltrain(void) {
   if (!host_gdi_proc) return;

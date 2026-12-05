@@ -199,6 +199,17 @@ static void solid_rect(void *opaque, const RECT *r) {
         w32_dib_put(s, x, y, fill->value);
   }
 }
+/* fx-hltrain round 2: a solid fill in an already encoded colour through
+ * the DC's clip rectangles (the engine's fill on a resident surface, row
+ * fills otherwise), for text backgrounds. No damage is recorded. */
+int gdi_fill_value(struct dc *d, RECT r, DWORD value) {
+  struct w32_dib *s = gdi_target_raw(d);
+  if (!s)
+    return 0;
+  struct solid_fill fill = {s, value, 0};
+  gdi_clip_rects(d, r, solid_rect, &fill);
+  return !fill.failed;
+}
 int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
   struct w32_dib *s = gdi_target_raw(d);
   struct object *brush = invert ? 0 : gdi_object(b, GDI_BRUSH);
@@ -221,12 +232,14 @@ int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
     return 1;
   }
   if (!gdi_resident_read(s)) return 0;
+  uint64_t began = gdi_slow_begin(); /* fx-hltrain round 2 */
   for (int y = r.top; y < r.bottom; y++)
     for (int x = r.left; x < r.right; x++) {
       DWORD c = 0;
       if (invert || gdi_brush_pixel(d, b, x, y, &c))
         paint(d, x, y, c, invert, 0);
     }
+  gdi_slow_note(GDI_SLOW_BRUSH, began, d, &(struct gdi_slow_request){invert ? 0x55u : 0xf0u, 0, 0, r.right - r.left, r.bottom - r.top, 0, 0});
   gdi_damage(d, r);
   return 1;
 }

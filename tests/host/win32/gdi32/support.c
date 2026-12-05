@@ -87,7 +87,9 @@ int w32_stricmp(const char *a, const char *b) {
   }
   return (unsigned char)*a - (unsigned char)*b;
 }
+extern unsigned test_loader_calls_locked;
 void test_reset(void) {
+  assert(!test_loader_calls_locked); /* fx-hltrain round 2 */
   test_fail_after = -1;
   w32_gdi_process_exit();
   assert(w32_gdi_live_objects() == 0);
@@ -186,12 +188,24 @@ BOOL W32API DeleteFileA(const char *a) {
   (void)a;
   return 0;
 }
+/* fx-hltrain round 2: gdi32 never reaches the loader with its own lock held
+ * (the loader's lock comes first: a DllMain may draw). test_reset asserts it
+ * at the end of every test program. */
+extern int gdi_lock_held(void);
+unsigned test_loader_calls, test_loader_calls_locked;
+void test_loader_call(void) {
+  test_loader_calls++;
+  if (gdi_lock_held())
+    test_loader_calls_locked++;
+}
 void *W32API LoadLibraryA(const char *a) {
   (void)a;
+  test_loader_call();
   return 0;
 }
 void *W32API GetProcAddress(void *m, const char *a) {
   (void)m, (void)a;
+  test_loader_call();
   return 0;
 }
 __attribute__((weak)) BOOL W32API FreeLibrary(void *module){(void)module;return 1;}

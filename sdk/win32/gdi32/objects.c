@@ -249,6 +249,149 @@ static void init(void) {
                                              .color_count = 2};
   stocks[20].u.bitmap.mono = 1;
 }
+/* fx-hltrain round 2: which requests reach the per-pixel engine, and what
+ * they cost. The trial's profile names pages of gdi32 ("[3d] prof ...
+ * 703b1000:91,703b2000:89"), never the request that made the engine run.
+ * Every entry into a pixel-by-pixel path counts under its reason; at most
+ * once a second (and only when something was counted) one line reports the
+ * window: per reason calls/pixels/thousands of TSC cycles, and the costliest
+ * request with its raster operation, stretch mode, sizes, depths and the
+ * destination surface (size and the DC's origin on it: which window).
+ *   [gdi32] slow window_ms=1012 calls=37 px=91200 kcyc=48211 key=0/0/0 ...
+ *   worst=rop:5a mode=1 size=196x26 from=196x26@8 to=640x480@16 at=50,180 kcyc=901
+ * Dividing kcyc by the machine's "tsc_per_ms" gives milliseconds. */
+#ifndef W32_HOST_MODEL
+#include <ciuki/abi.h>
+extern DWORD w32r_gate(DWORD, DWORD, DWORD, DWORD);
+#endif
+static const char *const slow_names[GDI_SLOW_COUNT] = {"key", "coverage", "mirror", "shrink", "halftone", "outside",
+    "overlap", "depth", "stretch-rop", "rop", "copy", "maskblt", "dibits", "brush"};
+static struct {
+  uint32_t calls[GDI_SLOW_COUNT], pixels[GDI_SLOW_COUNT];
+  uint64_t cycles[GDI_SLOW_COUNT];
+  unsigned total[GDI_SLOW_COUNT];
+  DWORD started;
+  int any;
+  uint64_t worst_cycles;
+  enum gdi_slow worst;
+  struct gdi_slow_request request;
+  unsigned to_width, to_height, to_bpp;
+  int at_x, at_y;
+} slow;
+uint64_t gdi_slow_begin(void) { return __builtin_ia32_rdtsc(); }
+unsigned gdi_slow_calls(enum gdi_slow reason) { return reason < GDI_SLOW_COUNT ? slow.total[reason] : 0; }
+static unsigned slow_text(char *out, unsigned at, unsigned cap, const char *s) {
+  while (*s && at + 1 < cap)
+    out[at++] = *s++;
+  return at;
+}
+static unsigned slow_number(char *out, unsigned at, unsigned cap, uint64_t v, unsigned base) {
+  char digits[24];
+  unsigned n = 0;
+  do {
+    unsigned k = (unsigned)(v % base);
+    digits[n++] = (char)(k < 10 ? '0' + k : 'a' + k - 10);
+    v /= base;
+  } while (v && n < sizeof(digits));
+  while (n && at + 1 < cap)
+    out[at++] = digits[--n];
+  return at;
+}
+static void slow_report(DWORD now) {
+  char line[420];
+  unsigned at = 0, cap = sizeof(line);
+  uint64_t calls = 0, pixels = 0, cycles = 0;
+  for (unsigned i = 0; i < GDI_SLOW_COUNT; i++)
+    calls += slow.calls[i], pixels += slow.pixels[i], cycles += slow.cycles[i];
+#define T(s) at = slow_text(line, at, cap, s)
+#define N(v) at = slow_number(line, at, cap, (uint64_t)(v), 10)
+  T("[gdi32] slow window_ms="); N(now - slow.started);
+  T(" calls="); N(calls); T(" px="); N(pixels); T(" kcyc="); N(cycles / 1000);
+  for (unsigned i = 0; i < GDI_SLOW_COUNT; i++) {
+    if (!slow.calls[i])
+      continue;
+    T(" "); T(slow_names[i]); T("="); N(slow.calls[i]); T("/"); N(slow.pixels[i]); T("/"); N(slow.cycles[i] / 1000);
+  }
+  T(" worst="); T(slow_names[slow.worst]); T(" rop="); at = slow_number(line, at, cap, slow.request.rop, 16);
+  T(" mode="); N(slow.request.mode);
+  T(" size="); N(slow.request.width < 0 ? -slow.request.width : slow.request.width); T("x");
+  N(slow.request.height < 0 ? -slow.request.height : slow.request.height);
+  T(" from="); N(slow.request.source_width < 0 ? -slow.request.source_width : slow.request.source_width); T("x");
+  N(slow.request.source_height < 0 ? -slow.request.source_height : slow.request.source_height); T("@"); N(slow.request.source_bpp);
+  T(" to="); N(slow.to_width); T("x"); N(slow.to_height); T("@"); N(slow.to_bpp);
+  T(" at="); if (slow.at_x < 0) T("-"); N(slow.at_x < 0 ? -slow.at_x : slow.at_x); T(",");
+  if (slow.at_y < 0) T("-"); N(slow.at_y < 0 ? -slow.at_y : slow.at_y);
+  T(" kcyc="); N(slow.worst_cycles / 1000);
+#undef T
+#undef N
+  line[at] = 0;
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s = w32_get_services();
+  if (s && s->diagnostic)
+    s->diagnostic(s->opaque, "info", "gdi32.dll", line);
+#else
+  (void)w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, at, 0);
+#endif
+}
+void gdi_slow_note(enum gdi_slow reason, uint64_t began, struct dc *d, const struct gdi_slow_request *q) {
+  uint64_t cycles = __builtin_ia32_rdtsc() - began;
+  DWORD now = GetTickCount();
+  if (reason >= GDI_SLOW_COUNT)
+    return;
+  /* The window that ended before this request is reported first. */
+  if (slow.any && (DWORD)(now - slow.started) >= 1000u) {
+    slow_report(now);
+    w32_fill(slow.calls, 0, sizeof(slow.calls));
+    w32_fill(slow.pixels, 0, sizeof(slow.pixels));
+    w32_fill(slow.cycles, 0, sizeof(slow.cycles));
+    slow.any = 0;
+    slow.worst_cycles = 0;
+  }
+  if (!slow.any) {
+    slow.any = 1;
+    slow.started = now;
+  }
+  int64_t area = (int64_t)(q->width < 0 ? -q->width : q->width) * (q->height < 0 ? -q->height : q->height);
+  slow.calls[reason]++;
+  slow.total[reason]++;
+  slow.pixels[reason] += area > 0x7fffffff ? 0x7fffffffu : (uint32_t)area;
+  slow.cycles[reason] += cycles;
+  if (cycles >= slow.worst_cycles) {
+    const struct w32_dib *to = d ? gdi_target_raw(d) : 0;
+    slow.worst_cycles = cycles;
+    slow.worst = reason;
+    slow.request = *q;
+    slow.to_width = to ? to->width : 0;
+    slow.to_height = to ? to->height : 0;
+    slow.to_bpp = to ? to->bpp : 0;
+    slow.at_x = d ? d->origin.x : 0;
+    slow.at_y = d ? d->origin.y : 0;
+  }
+}
+/* fx-hltrain round 2: a first-use lookup through the loader (LoadLibraryA,
+ * GetProcAddress) runs with GDI's lock released. The loader's lock comes
+ * before GDI's (a DllMain runs under the loader's lock and may draw); a
+ * lookup made under GDI's lock is the inverse order, the same class as the
+ * GDI -> USER wait that stopped Half-Life's start. The lock is given up
+ * for the lookup only, once per table and process: no unlock hook and no
+ * end-of-call work run (the caller's GDI call is not over), and the nesting
+ * depth is restored. Another thread's GDI call may run meanwhile, as it may
+ * before any GDI call begins; the callers look up before they change state. */
+void gdi_outside_lock(void (*lookup)(void)) {
+  if (!gdi_lock_held()) {
+    lookup();
+    return;
+  }
+  unsigned depth = lock_depth;
+  lock_depth = 0;
+  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
+  const struct w32_services *s = w32_get_services();
+  if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
+    s->wake_word(s->opaque, &lock_owner);
+  lookup();
+  gdi_lock();
+  lock_depth = depth;
+}
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
 /* fx-pointprint c35: the GetStockObject index of a stock object (the EMF recorder references it, metafile.c), -1 for any
  * other object (a system-colour brush marked stock by w32_gdi_system_brush is not one). */
@@ -937,6 +1080,21 @@ void W32API w32_gdi_user_display(BOOL(W32API *caps)(DWORD *), BOOL(W32API *forma
   __atomic_store_n(&user_format, format, __ATOMIC_SEQ_CST);
 }
 typedef BOOL(W32API *user_query)(DWORD *);
+#ifndef W32_HOST_MODEL
+/* Without USER's registration: both queries, once, outside GDI's lock. A
+ * process whose USER is not loaded yet asks again at the next call. */
+static void user_seam_lookup(void) {
+  void *m = GetModuleHandleA("user32.dll");
+  if (!m)
+    return;
+  user_query caps = (user_query)GetProcAddress(m, "w32_user_display_caps"),
+             format = (user_query)GetProcAddress(m, "w32_user_display_format");
+  if (caps && !__atomic_load_n(&user_caps, __ATOMIC_SEQ_CST))
+    __atomic_store_n(&user_caps, caps, __ATOMIC_SEQ_CST);
+  if (format && !__atomic_load_n(&user_format, __ATOMIC_SEQ_CST))
+    __atomic_store_n(&user_format, format, __ATOMIC_SEQ_CST);
+}
+#endif
 static user_query user_seam(user_query volatile *slot, const char *name) {
   user_query f = __atomic_load_n(slot, __ATOMIC_SEQ_CST);
   if (f)
@@ -945,10 +1103,9 @@ static user_query user_seam(user_query volatile *slot, const char *name) {
   (void)name;
   f = slot == &user_caps ? w32_user_display_caps : w32_user_display_format;
 #else
-  void *m = GetModuleHandleA("user32.dll");
-  f = m ? (user_query)GetProcAddress(m, name) : 0;
-  if (f)
-    __atomic_store_n(slot, f, __ATOMIC_SEQ_CST);
+  (void)name;
+  gdi_outside_lock(user_seam_lookup);
+  f = __atomic_load_n(slot, __ATOMIC_SEQ_CST);
 #endif
   return f;
 }

@@ -213,11 +213,14 @@ static BOOL W32API fake_create(const char *app, char *command, void *pa, void *t
 }
 static DWORD W32API fake_wait(void *h, DWORD ms) { (void)h; (void)ms; return 0; }
 static BOOL W32API fake_code(void *h, DWORD *code) { (void)h; *code = (DWORD)ps_exit; return 1; }
+extern void test_loader_call(void); /* fx-hltrain round 2: counts loader calls made under GDI's lock (support.c) */
 void *W32API LoadLibraryA(const char *name){
+  test_loader_call();
   if (!strcmp(name,"kernel32.dll")) return (void *)3;
   return !strcmp(name,"comdlg32.dll")?(void *)1:!strcmp(name,"user32.dll")?(void *)2:unused_LoadLibraryA(name);
 }
 void *W32API GetProcAddress(void *module,const char *name){
+  test_loader_call();
   if (module==(void *)3) return !strcmp(name,"GetProfileStringA") ? (void *)profile_get
                                : !strcmp(name,"WriteProfileStringA") ? (void *)profile_put
                                : !strcmp(name,"GetLocaleInfoA") ? (void *)paper_locale

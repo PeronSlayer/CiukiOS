@@ -17,16 +17,17 @@ extern void *W32API GetProcAddress(void *, const char *);
 #endif
 /* Process-heap memory a caller releases with HeapFree(GetProcessHeap()),
  * through KERNEL32 resolved once by name. */
+static void *(W32API *process_heap)(void);
+static void *(W32API *process_alloc)(void *, DWORD, DWORD);
+static void process_heap_lookup(void) {
+  void *k = LoadLibraryA("kernel32.dll");
+  process_heap = k ? (void *(W32API *)(void))GetProcAddress(k, "GetProcessHeap") : 0;
+  process_alloc = k ? (void *(W32API *)(void *, DWORD, DWORD))GetProcAddress(k, "HeapAlloc") : 0;
+}
 static void *process_heap_alloc(DWORD n) {
-  static void *(W32API *heap)(void);
-  static void *(W32API *alloc)(void *, DWORD, DWORD);
-  if (!heap || !alloc) {
-    void *k = LoadLibraryA("kernel32.dll");
-    heap = k ? (void *(W32API *)(void))GetProcAddress(k, "GetProcessHeap") : 0;
-    alloc = k ? (void *(W32API *)(void *, DWORD, DWORD))GetProcAddress(k, "HeapAlloc")
-              : 0;
-  }
-  return heap && alloc ? alloc(heap(), 8 /* HEAP_ZERO_MEMORY */, n) : 0;
+  if (!process_heap || !process_alloc)
+    gdi_outside_lock(process_heap_lookup); /* fx-hltrain round 2 */
+  return process_heap && process_alloc ? process_alloc(process_heap(), 8 /* HEAP_ZERO_MEMORY */, n) : 0;
 }
 
 /* ---- regions, pens, lines ------------------------------------------------- */

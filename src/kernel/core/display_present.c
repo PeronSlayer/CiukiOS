@@ -942,10 +942,10 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
         klog("[display] lease-cursor token=%u software=%d shapes=%u colour=%u shows=%u hides=%u moves=%u tracked=%u draws=%u restores=%u excludes=%u errors=%u last_error=%d",
              key,(int)pointer.software,pointer.shapes,pointer.colour,pointer.shows,pointer.hides,pointer.moves,
              pointer.tracked,pointer.draws,pointer.restores,pointer.excludes,pointer.errors,pointer.last_error);
-        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u promoted=%u",
+        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u promoted=%u same=%u",
              key,pointer.hw_shapes,pointer.hw_shows,pointer.hw_hides,pointer.hw_moves,pointer.hw_tracked,pointer.parked,
              pointer.busy,pointer.deferred,final_names[pointer.final<3u ? pointer.final : 0u],
-             track.publications,track.motions,track.moves,track.refused,track.disarms,pointer.promoted);
+             track.publications,track.motions,track.moves,track.refused,track.disarms,pointer.promoted,pointer.hw_same);
     }
     /* fx-glqual: the waits of the pointer under a parked 3D claim, and how
      * many a later draw settled (its own line: klog keeps 256 bytes). */
