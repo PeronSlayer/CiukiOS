@@ -1885,7 +1885,7 @@ static void test_dir_watch(void)
     /* Validation. */
     CHECK(files_arm(fd, 0, 0, NULL) == -EINVAL);
     CHECK(files_arm(fd, 0x80000000u, 0, NULL) == -EINVAL);
-    CHECK(files_arm(fd, names, 2, NULL) == -EINVAL);
+    CHECK(files_arm(fd, names, CIUKI_DIR_WATCH_LEVELS + 1, NULL) == -EINVAL);   /* fx-q3cpu2 round 2: 2..LEVELS are level counts */
     struct ciuki_dir_watch w = { .version = 2, .size = sizeof(w), .filter = names };
     CHECK(!ua_write(client->memory, USER, &w, sizeof(w)));
     CHECK(call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, USER, sizeof(w), 0) == -EOPNOTSUPP);

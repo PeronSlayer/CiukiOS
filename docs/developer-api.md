@@ -6323,7 +6323,11 @@ descriptor, the twin of the Win32 W32_F_WATCH (FindFirstChangeNotification
 / FindNextChangeNotification) over the same VFS watch service (FAT, NTFS,
 CD-ROM media, network shares). ciuki_devctl(dirfd, CIUKI_DIR_WATCH, record,
 sizeof): the first call arms a watch of the directory for `filter`
-(CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0 or 1);
+(CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0, 1 or,
+fx-q3cpu2 round 2, a number of levels up to CIUKI_DIR_WATCH_LEVELS: the
+directory and that many levels of directories counted from it as level 1,
+for a caller that shows a tree to a fixed depth; a kernel without it
+answers EINVAL and the caller asks for 1);
 every later call re-arms it (FindNextChangeNotification; filter and
 subtree of the first call stay). Once armed, poll() on the descriptor
 reports POLLIN after a matching change until the next re-arm (an unarmed
@@ -6347,6 +6351,7 @@ of its volume (spurious, never lost).
 #define CIUKI_DIR_NOTIFY_SECURITY 0x100u
 #define CIUKI_DIR_NOTIFY_ALL 0x17fu
 #define CIUKI_DIR_WATCH_WIDE 1u
+#define CIUKI_DIR_WATCH_LEVELS 8u
 struct ciuki_dir_watch {
     uint32_t version;
     uint32_t size;
@@ -6359,7 +6364,7 @@ CIUKI_DIR_NOTIFY_*
 uint32_t subtree;
 ```
 
-0 or 1
+0, 1 (the whole subtree) or 2..CIUKI_DIR_WATCH_LEVELS levels
 
 ```c
 uint32_t flags;
@@ -11678,6 +11683,13 @@ copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
 bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
 display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
 the inline ciuki_drm_cmdbuf record stays accepted.
+fx-q3cpu2 round 2: for a Savage command buffer, format (0 before, and
+still valid) is the skipped vertex prefix: the number of leading bytes
+of the vertex range, a multiple of 4 and at most vertex_bytes, that no
+draw of this command buffer names (the bytes below its lowest vertex).
+The kernel does not read them. A draw that names a vertex below the
+prefix all the same is checked against whatever the client's earlier
+command buffers left at that offset, or zeros.
 fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
 a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
 kernel copies its argument once (Linux drm_ioctl's copy of the ioctl

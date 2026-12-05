@@ -179,6 +179,10 @@ struct vfs_watch {
     uint64_t dirs[VFS_WATCH_DIRS]; /* subtree: FAT clusters (root = 0) or fs_ro ids, dirs[0] = dir */
     uint32_t scan_entries, scan_services; /* fx-duke3dperf: the arming walk (entries read, checkpoints) */
     bool subtree, pending, wide;
+    /* fx-q3cpu2 round 2: levels > 0 bounds a subtree watch to that many
+     * directory levels (the watched directory is level 1); level[i] is the
+     * level of dirs[i]. 0: the whole subtree. */
+    uint8_t levels, level[VFS_WATCH_DIRS];
     void (*signal)(void *);
     void *context;
 };
@@ -566,17 +570,23 @@ uint64_t vfs_directory_generation(struct vfs *, struct fat_volume *, uint32_t di
  * subtree is read here). Fails -FS_ENOSPC at VFS_WATCH_OWNER watches of one
  * owner or VFS_WATCHES in all, -FS_EINVAL for an empty filter. signal(context)
  * runs under the identity lock, from the mutating task, and must not block. */
-int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, bool subtree, uint32_t filter,
+/* fx-q3cpu2 round 2: `subtree` is 0 (the directory alone), 1 (the whole
+ * subtree) or 2..VFS_WATCH_LEVELS levels of directories counted from the
+ * watched one. A bounded watch follows only those directories: it goes wide
+ * only if they outnumber VFS_WATCH_DIRS, not because the tree below them is
+ * large. A network watch treats every nonzero value as the whole subtree. */
+#define VFS_WATCH_LEVELS 8u
+int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, unsigned subtree, uint32_t filter,
                          uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 /* fx-gap61 w32r4: watch the fs_ro directory id `dir` of drive `drive`
  * (NTFS, CD-ROM), same rules; a subtree of a writable volume is read here. */
-int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, bool subtree, uint32_t filter,
+int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, unsigned subtree, uint32_t filter,
                             uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 /* fx-gap61 w32r4: watch a network directory: unc is its canonical UNC (np_resolve), display the caller's path
  * (listed through the caller's connection), uid/session the caller's np_identity. Takes no I/O; any lock may be
  * held. vfs_watch_prime_network then takes the first listing: call it with no VFS or router lock held, before
  * the watch is visible to anyone who could remove it. */
-int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, bool subtree,
+int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, unsigned subtree,
                           uint32_t filter, uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 void vfs_watch_prime_network(struct vfs *, struct vfs_watch *);
 /* fx-gap61 w32r4: list the next due network watch (at most VFS_WATCH_NET_DIRS directories) and signal it when a

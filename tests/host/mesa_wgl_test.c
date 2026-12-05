@@ -846,6 +846,16 @@ int main(int argc,char **argv) {
 #else
     assert(model.inline_controls && !model.ref_controls);
 #endif
+    /* fx-q3cpu2 round 2: the skipped vertex prefix on Mesa's own command
+     * buffers. On this host model the wire replaces every skipped prefix
+     * with NaNs before the kernel verifier sees it, so one draw naming a
+     * skipped vertex would have been refused above (zero rejected
+     * submissions is every case's gate). */
+    extern unsigned long long cm_savage_vertex_named,cm_savage_vertex_skipped;
+    printf("fx-q3cpu2 vertex prefix through Mesa: %llu of %llu vertex bytes skipped (%llu%%), no draw named one PASS\n",
+        cm_savage_vertex_skipped,cm_savage_vertex_named,
+        cm_savage_vertex_named ? cm_savage_vertex_skipped*100u/cm_savage_vertex_named : 0u);
+    assert(cm_savage_vertex_skipped && cm_savage_vertex_skipped<cm_savage_vertex_named);
     printf("Savage wire: %u CONTROL_REF, %u inline CONTROL (%s build) PASS\n",model.ref_controls,model.inline_controls,
         UINTPTR_MAX<=0xffffffffu ? "32-bit" : "64-bit");
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");

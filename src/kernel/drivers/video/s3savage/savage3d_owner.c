@@ -3587,9 +3587,12 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
      * write-combined alias (wc_bytes) and word by word (uc_bytes: no MTRR
      * range over the heap); lazy_zeroed_bytes, the stale texture-heap bytes
      * zeroed at their first use (lazy_use). */
-    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu",
+    /* fx-q3cpu2 round 2 (the close record has no room left): vertex_bytes,
+     * the vertex data the command buffers named, and vertex_skipped, its
+     * unnamed leading part that was not copied (mesa_drm.c stage_copy). */
+    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu vertex_bytes=%llu vertex_skipped=%llu",
         m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u,
-        m->plane_zeroed);
+        m->plane_zeroed,t.vertex_bytes,t.vertex_skipped);
 }
 static int mesa_close(void *ctx)
 {

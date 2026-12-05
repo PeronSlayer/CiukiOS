@@ -226,6 +226,83 @@ static void control_ref_path(void) {
     printf("CONTROL_REF: %u words per buffer in %u fake-DMA flushes (largest %u), identical to the inline record; one copy per range (%llu bytes, 0 recopied); fault, malformed; a refusal after a flush leaves the client usable PASS\n",
         (unsigned)(sb.words/2),(unsigned)sb.flushes,ref_capture.largest,(unsigned long long)sb.copied_bytes);
 }
+/* fx-q3cpu2 round 2: the skipped vertex prefix of a CONTROL_REF command
+ * buffer (abi.h: format). The bytes below a buffer's lowest named vertex
+ * are not read from the client; the engine receives the same words. A
+ * client that skips vertices its draws name gets its own earlier bytes or
+ * zeros, checked as always, and no fault. Malformed prefixes are refused. */
+static void vertex_skip_path(void) {
+    struct mesa_drm_config c=layout();
+    struct ref_capture whole={0},skipped={0},liar={0};
+    struct mesa_drm_host hw={&whole,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
+    struct mesa_drm_host hs={&skipped,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
+    struct mesa_drm_host hl={&liar,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
+    struct mesa_drm *a=mesa_drm_create(&hw,&c),*b=mesa_drm_create(&hs,&c),*l=mesa_drm_create(&hl,&c);
+    assert(a && b && l && !mesa_drm_start(a) && !mesa_drm_start(b) && !mesa_drm_start(l));
+    static drm_savage_cmd_header_t commands[64]; static uint32_t vertices[200*10];
+    for(unsigned i=0;i<200*10;i++) vertices[i]=i%10<2 ? 0x43000000u+(i%7)*0x10000u+i : 0x3f000000u+i;
+    const uint32_t front=((c.front>>11)<<8)|20u|0x80000000u;
+    struct drm_clip_rect clip={0,0,640,480};
+    uint32_t event=0;
+    /* Three command buffers as Mesa sends them while it keeps the client
+     * buffer: each names the buffer from its start, its draw begins where
+     * the previous one ended (vertices 0-59, 60-149, 150-199). */
+    static const unsigned first[3]={0,60,150},count[3]={60,90,48},used[3]={60,150,200};
+    uint64_t read_whole=0,read_skipped=0;
+    for(unsigned k=0;k<3;k++) {
+        memset(commands,0,sizeof(commands));
+        unsigned at=memo_buffer(commands,&c,0,0,200,front);
+        commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;
+        commands[at].prim.start=(uint16_t)first[k];commands[at].prim.count=(uint16_t)count[k];at++;
+        uint32_t bytes=used[k]*40u,skip=first[k]*40u;
+        struct ref_space u={.range={{0x10000,commands,at*8},{0x40000,vertices,bytes},{0x80000,&clip,8}}};
+        struct ciuki_drm_cmdbuf_ref r={0x10000,at*8,0x40000,bytes,10,0x80000,1};
+        assert(!mesa_drm_wire_control_ref(a,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event));
+        read_whole+=u.bytes-at*8-8;
+        u.bytes=0;u.reads=0;
+        assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,skip,&r,ref_read,&u,&event));
+        assert(u.bytes==at*8+(bytes-skip)+8);
+        read_skipped+=u.bytes-at*8-8;
+        /* Unaligned, or beyond the range: refused before any copy. */
+        u.reads=0;
+        assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,skip+2,&r,ref_read,&u,&event)==-22 && !u.reads);
+        assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,bytes+4,&r,ref_read,&u,&event)==-22 && !u.reads);
+    }
+    struct mesa_drm_stats sa,sb; mesa_drm_get_stats(a,&sa); mesa_drm_get_stats(b,&sb);
+    assert(whole.count==skipped.count && whole.count && !memcmp(whole.words,skipped.words,whole.count*4));
+    assert(whole.m.draws==3 && skipped.m.draws==3 && !skipped.m.rejected);
+    assert(read_whole==(60u+150u+200u)*40u && read_skipped==(60u+90u+50u)*40u);
+    assert(sa.vertex_bytes==read_whole && !sa.vertex_skipped && sb.vertex_bytes==read_whole && sb.vertex_skipped==(60u+150u)*40u);
+    assert(!sb.recopied_bytes && !sa.recopied_bytes);
+    /* A client that skips what it draws: a new client's vertices are the
+     * zeros of its creation (a valid, degenerate vertex), nothing of the
+     * client's range is read and nothing of another owner is emitted; then
+     * the stale bytes of its own earlier buffer. No fault either way. */
+    memset(commands,0,sizeof(commands));
+    unsigned at=memo_buffer(commands,&c,0,0,200,front);
+    commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;commands[at].prim.count=3;at++;
+    struct ref_space u={.range={{0x10000,commands,at*8},{0x40000,vertices,120},{0x80000,&clip,8}}};
+    struct ciuki_drm_cmdbuf_ref r={0x10000,at*8,0x40000,120,10,0x80000,1};
+    unsigned before=liar.count;
+    assert(!mesa_drm_wire_control_ref(l,DRM_SAVAGE_BCI_CMDBUF,120,&r,ref_read,&u,&event) && u.bytes==at*8+8);
+    unsigned zero_run=0,best=0;
+    for(unsigned i=before;i<liar.count;i++) { zero_run=liar.words[i] ? 0 : zero_run+1; if(zero_run>best) best=zero_run; }
+    assert(liar.m.draws==1 && best>=30);   /* three vertices of ten zero dwords */
+    for(unsigned i=before;i<liar.count;i++) for(unsigned v=0;v<30;v++) assert(liar.words[i]!=vertices[v] || !vertices[v]);
+    u.bytes=0;
+    assert(!mesa_drm_wire_control_ref(l,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event) && u.bytes==at*8+120+8);
+    vertices[0]^=0x00100000u;   /* the client changes vertex 0 and skips it */
+    before=liar.count; u.bytes=0;
+    assert(!mesa_drm_wire_control_ref(l,DRM_SAVAGE_BCI_CMDBUF,40,&r,ref_read,&u,&event) && u.bytes==at*8+80+8);
+    unsigned stale=0;
+    for(unsigned i=before;i<liar.count;i++) { stale|=liar.words[i]==(vertices[0]^0x00100000u); assert(liar.words[i]!=vertices[0]); }
+    assert(stale && liar.m.draws==3 && !liar.m.rejected);
+    vertices[0]^=0x00100000u;
+    mesa_drm_destroy(a); mesa_drm_destroy(b); mesa_drm_destroy(l); free(whole.words); free(skipped.words); free(liar.words);
+    printf("fx-q3cpu2 vertex prefix: %llu of %llu vertex bytes read for three command buffers on a kept client buffer, the same %u BCI words; "
+        "malformed prefixes refused; a skipped vertex that is drawn is the client's own stale bytes or zeros PASS\n",
+        (unsigned long long)read_skipped,(unsigned long long)read_whole,whole.count);
+}
 /* fx-q3cpu round 4 (lead decision item 3): with host.submit_more, a buffer
  * larger than the faked DMA is one stream behind one fence, as Linux's
  * faked DMA writes it into the BCI (savage_bci.c savage_dma_alloc flushes
@@ -621,7 +698,7 @@ int main(int argc,char **argv) {
     if(argc==1) q3cin_cinematic();   /* fx-q3cin */
     if(argc==1) scanout_front_frames();   /* fx-q3scanout */
     if(argc==1) agp_heap_frame();
-    if(argc==1) control_ref_path();
+    if(argc==1) { control_ref_path(); vertex_skip_path(); }
     if(argc==1) continued_flushes();
     if(argc==1) s3d_rejections();
     if(argc==1) family_frames();

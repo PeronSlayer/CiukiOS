@@ -41,6 +41,11 @@ static struct dir *find(const char *path)
 struct fake_io {
     int next_fd, live[64];
     unsigned opens, closes, arms, walk_entries, walk_max;
+    /* fx-q3cpu2 round 2: the kernel's answer for a subtree it cannot
+     * follow (wide_levels: at this many levels or as a whole subtree, 0:
+     * never), the arms by filter and the levels asked for /Games. */
+    int wide_levels, games_levels;
+    unsigned names_arms, write_arms, wide_write_live;
 };
 static int fake_open(void *ctx, const char *path)
 {
@@ -56,8 +61,17 @@ static int fake_arm(void *ctx, int fd, int ancestor, int subtree, int *wide)
 {
     struct fake_io *f = ctx;
     CHECK(fd >= 0 && fd < 64 && f->live[fd]);
-    (void)ancestor; *wide = 0;
+    *wide = 0;
     f->arms++;
+    if (ancestor) f->names_arms++; else f->write_arms++;
+    if (fd_dir[fd] && !strcmp(fd_dir[fd], "/Games")) {
+        f->games_levels = subtree;
+        /* (1: the whole subtree; n > 1: n levels) */
+        if (f->wide_levels && (subtree == 1 || subtree >= f->wide_levels)) {
+            *wide = 1;
+            if (!ancestor) f->wide_write_live++;
+        }
+    }
     if (subtree) {
         const struct dir *d = find(fd_dir[fd] ? fd_dir[fd] : "");
         CHECK(d);
@@ -71,6 +85,7 @@ static void fake_close(void *ctx, int fd)
     struct fake_io *f = ctx;
     CHECK(fd >= 0 && fd < 64 && f->live[fd]);
     f->live[fd] = 0; f->closes++;
+    if (fd_dir[fd] && !strcmp(fd_dir[fd], "/Games") && f->wide_write_live) f->wide_write_live--;
 }
 static unsigned live_fds(const struct fake_io *f)
 {
@@ -221,6 +236,42 @@ int main(void)
     unsigned opens = io_state.opens;
     scan = signal_watch(slot_of(R_GAMES), POLLHUP, 0, &forced);
     CHECK(set.unwatched == 1 && io_state.opens > opens + 1);   /* /Games and the absent root again */
+
+    /* 10. fx-q3cpu2 round 2 (trial machine, boot 128: `links watch ...
+     * wide=1`). The roots are asked for the levels the scan walks
+     * (desktop.c links_watch_roots: 3), which the kernel follows exactly
+     * where it could not follow the whole of C:/Games. */
+    snprintf(roots[R_BUILTIN], LINKS_WATCH_PATH, "%s", "/Windows/System/Shortcuts");
+    subtree[R_USER] = subtree[R_COMMON] = subtree[R_GAMES] = subtree[R_PROGRAMS] = 3;
+    io_state.wide_levels = 4;    /* this kernel cannot follow four levels of /Games, nor all of it */
+    links_watch_build(&io, roots, subtree, ROOTS, &set, 0, 0, 1, &fresh);
+    set = fresh;
+    CHECK(io_state.games_levels == 3 && set.wide == 0 && !set.names_only && set.unwatched == 0 && links_watch_complete(&set));
+    /* The rule before: the whole subtree, wide, with the write classes: the
+     * state in which every write on the volume signalled the watch. */
+    subtree[R_GAMES] = 1;
+    unsigned names_before = io_state.names_arms;
+    links_watch_build(&io, roots, subtree, ROOTS, &set, 0, 0, 1, &fresh);
+    set = fresh;
+    /* A root that is wide all the same (more directories in its levels than
+     * the kernel follows): armed again for names only on a new description,
+     * no wide watch with the write classes left, the root counted as not
+     * completely watched so that the periodic rescan stays. */
+    CHECK(io_state.games_levels == 1 && set.wide == 1 && set.names_only == 1 && io_state.names_arms == names_before + 2);
+    CHECK(io_state.wide_write_live == 0 && set.unwatched == 0 && !links_watch_complete(&set));
+    CHECK(!set.ancestor[slot_of(R_GAMES)] && set.wide_at[slot_of(R_GAMES)] && live_fds(&io_state) == set.count);
+    /* Its signal still paces a scan (a shortcut created, renamed, removed);
+     * an ancestor's signal keeps it as it is. */
+    scan = signal_watch(slot_of(R_GAMES), POLLIN, 0, &forced);
+    CHECK(scan && !forced);
+    unsigned arms10 = io_state.arms;
+    scan = signal_watch(slot_of(R_BUILTIN), POLLHUP, 0, &forced);
+    CHECK(set.wide == 1 && io_state.arms == arms10 + 1 && !links_watch_complete(&set));
+    subtree[R_GAMES] = 3; io_state.wide_levels = 0;
+    links_watch_build(&io, roots, subtree, ROOTS, &set, 0, 0, 1, &fresh);
+    set = fresh;
+    CHECK(set.wide == 0 && links_watch_complete(&set) && live_fds(&io_state) == set.count);
+    puts("fx-q3cpu2 links watch: three levels asked and exact; a root still wide is watched for names only and keeps the rescan");
 
     /* 9. The end of the session: every descriptor closed exactly once. */
     for (unsigned k = 0; k < set.count; k++) fake_close(&io_state, set.fd[k]);

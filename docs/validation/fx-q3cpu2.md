@@ -220,3 +220,146 @@ Quake III at 800x600x32, the same map as boot 128:
   error=0`, `[3d] mesa defer state=close ... dropped_words=0`, no `[audio] transport error-halt` during play
   (the safe points of the store loop are fewer; the audio refill must still find one every 0.5 ms).
 - Visible: frame order, menus and pointer, level load, Alt-Tab and quit as before.
+
+## Round 2 (2026-12-05)
+
+Lead's request after round 1 (`e7a9496a1`): the re-copied vertex prefix, the wide shortcut-folder watch, and
+anything else of ours in the budget that does not touch `sdk/win32/user32/display.c`. Same evidence (boot 128),
+nothing run in QEMU or on hardware; "expected" is not a measurement.
+
+### R2.1 Correction to section 5
+
+Section 5 said at least half of the copied vertex bytes were copied again, by comparing them with the *deferred*
+BCI words. The session's totals say less: `[3d] mesa close words=259,496,816` (1038 MB of BCI words, all paths),
+`vertex_checks=23,901,056` (each vertex once per command buffer and layout: at most 956 MB at ten dwords), and
+`[gl] second vertex_bytes` summing to 1273 MB. So **at least a quarter** of the copied vertex bytes named no vertex
+of their command buffer; the Quake-like host test measures 49 %. The cost is 7 - 14 ms a second, not 15 - 18.
+
+### R2.2 Sources added
+
+- Mesa 7.11.2 `savageioctl.h` 67-127 and `savageioctl.c` 621-631: `savageFlushCmdBufLocked` resets the client
+  vertex buffer only `if (!savageHaveIndexedVerts(imesa))`; `savagerender.c` 147-156 `savage_run_render` releases
+  the indexed vertices of a draw only when the *next* draw starts. Between two draws every flush (a state change:
+  `FLUSH_BATCH`) therefore keeps the buffer, the next draw's vertices are appended (`savageAllocVtxBuf`), and each
+  command buffer names the buffer from its start (`vb_addr = clientVtxBuf.buf`) although its draws begin where the
+  previous ones ended. Linux `savage_bci_cmdbuf` copies all of `vb_size` every time (`memdup_user`,
+  `savage_state.c` 1090-1097) and reads only the vertices the draws name (`savage_dispatch_vb_prim`,
+  `savage_dispatch_vb_idx`).
+- Windows shell notifications: `SHChangeNotifyRegister` takes one `SHChangeNotifyEntry` per folder with
+  `fRecursive` chosen by the caller
+  (<https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotifyregister>);
+  `FindFirstChangeNotification` watches one directory, or its tree with `bWatchSubtree`
+  (<https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationa>). The shell
+  registers the folders it shows; it does not ask for every write of a volume.
+- CiukiOS `src/kernel/fs/vfs.c` `watch_event`: a watch is told of `FAT_ID_WRITE`/`FAT_ID_TRUNCATE` (SIZE,
+  LAST_WRITE), creations, removals, renames and time changes of the directory the entry lives in; `watch_has`
+  answers "every directory" for a wide watch. `src/kernel/core/bootlog.c` writes the system log's segment files
+  through that same FAT path.
+
+### R2.3 The skipped vertex prefix
+
+The client knows which vertices a command buffer names: they are in its own commands. Everything below the lowest
+of them need not reach the kernel.
+
+- `sdk/mesa/drivers/savage/savage.c` `savage_vertex_skip` (40-82), called from `savage_command` (106-107): the
+  walk of Linux `savage_bci_cmdbuf` over Mesa's commands (STATE, CLEAR, SWAP, VB_PRIM start, VB_IDX indices);
+  the lowest vertex times the stride is the skipped prefix; a command it does not know means no prefix. It does
+  not depend on how Mesa manages the buffer: a buffer Mesa reset and refilled, or an indexed batch continued
+  across a flush, simply names low vertices and nothing is skipped.
+- Wire: no record changes. For a Savage command buffer the `format` member of the request (0 until now, still
+  valid) is the skipped prefix in bytes (`abi.h` CIUKI_DRM_CONTROL_REF text; `savage_wire.c` 36-50). No ABI
+  oracle row: no layout changed.
+- `src/kernel/drivers/video/s3savage/mesa_drm.c` `stage_copy` (709-733): the vertex range is staged in a place
+  of its own (`vertex_keep`, zeroed at create) at its own offsets, without the skipped bytes; upstream's
+  `memdup_user` finds it there (`mesa_drm_memdup` 121-124). `mesa_drm_wire_control_ref` (890-893) refuses a
+  prefix that is unaligned or longer than the range.
+- Security model unchanged: every vertex a draw names is still checked in this buffer's walk. A client that skips
+  a vertex it draws gets its own earlier bytes at that offset, or zeros: no fault, nothing of another client.
+- Record: `[3d] mesa texture ... vertex_bytes= vertex_skipped=` (the close record is at the log line's length).
+- Mesa and the Linux DRM are untouched.
+
+Expected: 25 - 50 % of the 9 MB a second not copied: **7 - 14 ms a second, 0.3 - 0.55 ms a frame**; the walk of
+the indices costs under 0.5 ms a second.
+
+### R2.4 The shortcut-folder watches
+
+Confirmed in the code and by a host test, not on hardware: the desktop armed its shortcut roots as whole
+subtrees; C:/Games holds the installed games' own trees, more than the 64 directories a watch follows, so that
+watch was `wide` and matched every directory of the volume; its filter has the write classes, so every write of
+every file signalled it. The log's steady writer is the system itself (`[storage] barrier task=storage-writer`:
+685 of the 694 barriers during the game, 3.2 a second; at the idle desktop two every 4 - 5 s), i.e. the boot log
+segments. At the idle desktop each signal became a scan of 42 directories about a second later (`links-scan`
+n=30 -> 54 in 26 s, 230 - 260 ms each): the idle CPU use seen on the trial machine. Which file each signal came
+from is not in the log; the test shows a log write does it and the trial records below will show the rate.
+
+- Kernel: a subtree watch bounded to a number of levels. `vfs.h` 180-185, 573-579 (`VFS_WATCH_LEVELS` 8);
+  `vfs.c` `watch_added_key` (1088-1100: a directory below the last level is not followed; one moved in at the
+  last level is exact), `watch_removed_key`, `watch_new`, the two arming walks (1302, 1338: the last level's
+  directories are not read); `dirwatch.c` 68 and `abi.h` 4047-4051, 4073, 4078: `subtree` 0, 1 (whole) or
+  2..8 levels. No layout change.
+- Desktop: `desktop.c` `links_watch_roots` (5177-5186) asks for the levels `links_list` walks (3 for the Programs
+  folders, C:/Games and C:/Programs); `links_watch_arm` (5227-5238) falls back to the whole subtree on a kernel
+  that refuses a level count.
+- Desktop, for a root that is wide all the same (more directories in its three levels than a watch follows):
+  `links_watch.h` `links_watch_add` (115-131) arms it again for names only on a new description, and
+  `links_watch_complete` (63-67) counts it as not completely watched, so the 60 s rescan that serves an unwatched
+  root finds a shortcut rewritten in place. `[desktop] links watch ... names_only=`.
+
+Expected: no watch signal from the system's writes; at the idle desktop no `links-scan` unless a shortcut folder
+changes (from about one a second: **about 200 - 250 ms of a low-priority thread per second, and the desktop's
+turn for each**); nothing for the game beyond round 1 (the watch was already left out of the poll set under the
+lease), except that no scan is owed when the lease ends.
+
+### R2.5 The vertex check
+
+`mesa_drm.c` `vertex_floats` and `vertex_valid` (342-362), `ciuki_savage_draw` (538-545): the dwords of a vertex
+that must be finite depend only on the draw's skip mask, so they are listed once per draw instead of walking the
+eight skip bits for each of the about 118,000 vertices a second. Same checks. Expected: **3 - 6 ms a second,
+0.1 - 0.2 ms a frame.**
+
+### R2.6 Host tests added in round 2
+
+- `tests/host/mesa_savage_test.c` `vertex_skip_path`: three command buffers on a kept client buffer read 8000 of
+  16,400 vertex bytes and emit the same 2004 BCI words as without a prefix; unaligned and oversized prefixes are
+  refused before any copy; a skipped vertex that is drawn is zeros for a new client and the client's own stale
+  bytes afterwards, never the bytes it withheld. **Fails on the round 1 code** (a nonzero `format` is `-EINVAL`).
+- `sdk/mesa/drivers/savage/savage_wire.c`, 64-bit host model: the inline record carries the skipped prefix as
+  quiet NaNs, which the verifier refuses in any vertex a draw names. Every host test that draws through Mesa
+  (`mesa_savage_test`, `mesa_anim3d_test`, `mesa_wgl_test`) thereby proves the prefix exact;
+  `mesa_wgl_test` reports 1,264,032 of 2,543,284 vertex bytes skipped (49 %) with zero refused submissions.
+- `tests/host/fs/test_fsnotify.c` `level_tests` (FAT12/16/32): 81 directories; the whole-subtree watch is wide
+  and signals 42 times for 41 log writes and one file elsewhere; the three-level watch follows 41 directories,
+  signals for none of them, for every name and write inside its levels, for nothing below; directories created,
+  removed and moved keep the levels; the arming walk reads 82 entries instead of 156. **Fails on the round 1
+  code** (no `levels`).
+- `tests/host/desktop/links_watch_test.c` case 10: three levels asked; a root still wide is armed for names
+  only, no wide watch with the write classes is left, the rescan stays. `tests/host/proc/files_test.c`: the
+  devctl refuses a level count above 8.
+
+### R2.7 Named, not removed (round 2)
+
+- `user32` `u32_display_cache` (`sdk/win32/user32/display.c:239`, about 14 ms a second): left for after
+  fx-hltrain's merge, as agreed.
+- A desktop worker thread (`d:desktop#129` in `[3d] tasks`) uses 7 ms of kernel time every second of play and
+  inherits priority from the game for the drive (`[sched] inherit from=quake3.exe to=desktop#129 reason=drive`):
+  file I/O once a second by a thread the record does not name (the roles of `desk_worker_role` are not in the
+  kernel's task name). To name it, the record needs the role.
+- Completion wakes under the lease (478 in boot 128): the trial's `lease-wakes completion=` after round 1 says
+  whether they followed the mixer and folder wakes.
+- The deferred queue's copy (about 8 ms a second) and the game's own share.
+
+### R2.8 To check on the trial machine (round 2)
+
+- `[3d] mesa texture ... vertex_bytes=V vertex_skipped=S` at the game's close: S/V between a quarter and a half;
+  `[3d] calls kernel_ms` a further 10 - 20 ms lower than with round 1 alone; the profile's `memcpy` share down.
+- No picture change at all: a wrong prefix would show as missing or torn geometry in the first seconds of a map;
+  `[3d] mesa close ... rejected=0 control_errors=0`.
+- `[desktop] links watch roots=6 watched=6 unwatched=0 wide=0 ... names_only=0` at logon (with `wide=1
+  names_only=1` the Games folder has more than 64 directories in three levels: still no storm, and a rescan every
+  60 s).
+- At the idle desktop for five minutes: no `links-scan` record (boot 128: one about every second); the desktop
+  near 0 % in the task list; `[storage] vfs_watch_arm` (if printed) with fewer entries than before.
+- A shortcut created in the Start menu's Programs, on the desktop, in C:/Games/<title> and in
+  C:/Games/<title>/<folder> appears within two seconds, one `links-scan` each; a file written deeper does not
+  start a scan.
+- No `[desktop] links watch levels=3 refused` record (the kernel and the desktop are of the same package).

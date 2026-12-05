@@ -65,7 +65,7 @@ static int dir_watch_locked_call(struct process *p, struct file_description *d, 
     int e = copy_from_user(&q, address, sizeof(q));
     if (e) return e;
     if (q.version != CIUKI_DIR_WATCH_VERSION) return -EOPNOTSUPP;
-    if (q.size != sizeof(q) || q.flags || q.reserved || q.subtree > 1 ||
+    if (q.size != sizeof(q) || q.flags || q.reserved || q.subtree > CIUKI_DIR_WATCH_LEVELS ||
         !q.filter || (q.filter & ~CIUKI_DIR_NOTIFY_ALL)) return -EINVAL;
     struct px_node *n = d->node;
     if (n->kind == PX_MNT || n->kind == PX_DEV) return -EOPNOTSUPP;
@@ -84,16 +84,16 @@ static int dir_watch_locked_call(struct process *p, struct file_description *d, 
         if (n->generation != v->generation[n->drive] || n->volume != v->volumes[n->drive]) e = -EIO;
         else {
             vfs_reserve_locked(v, vfs_drive_mask(n->drive));
-            e = watch_error(vfs_watch_add_locked(v, n->volume, n->entry.first, q.subtree != 0, q.filter, p->pid,
+            e = watch_error(vfs_watch_add_locked(v, n->volume, n->entry.first, q.subtree, q.filter, p->pid,
                                                  dir_signal, d, &added));
         }
     } else if (!e && n->ro && n->drive < 26) {
         vfs_reserve_locked(v, vfs_drive_mask(n->drive));
-        e = watch_error(vfs_watch_add_ro_locked(v, n->drive, n->ro, n->ro_id, q.subtree != 0, q.filter, p->pid,
+        e = watch_error(vfs_watch_add_ro_locked(v, n->drive, n->ro, n->ro_id, q.subtree, q.filter, p->pid,
                                                 dir_signal, d, &added));
     } else if (!e && n->network) {
         e = watch_error(vfs_watch_add_network(v, n->network->id.uid, n->network->id.session, n->network->path,
-                                              n->network->display, q.subtree != 0, q.filter, p->pid, dir_signal, d,
+                                              n->network->display, q.subtree, q.filter, p->pid, dir_signal, d,
                                               &added));
     } else if (!e) e = -EOPNOTSUPP; /* a device-provider directory never changes through the VFS */
     if (!e && added) {

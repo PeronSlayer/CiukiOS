@@ -14,7 +14,7 @@
 
 static unsigned hit[8];
 static void bump(void *context) { (*(unsigned *)context)++; }
-static struct vfs_watch *watch_dir(uint32_t dir, bool subtree, uint32_t filter, uint32_t owner, unsigned *counter) {
+static struct vfs_watch *watch_dir(uint32_t dir, unsigned subtree, uint32_t filter, uint32_t owner, unsigned *counter) {
     struct vfs_watch *w = 0;
     vfs_lock(&vfs, vfs_drive_mask(2));
     OK(vfs_watch_add_locked(&vfs, &vol, dir, subtree, filter, owner, bump, counter, &w));
@@ -252,6 +252,96 @@ static void arm_cost_tests(struct fake *f) {
     for (unsigned i = 0; i < VFS_WATCHES; i++) CHECK(!vfs.watches[i]);
     unmounted(); groups++;
     printf("PASS FAT%u fx-duke3dperf subtree watch arming reaches a preemption checkpoint every <=32 entries\n", vol.type);
+}
+/* ---- fx-q3cpu2 round 2: a subtree watch bounded to a number of levels ----
+ * Trial machine, boot 128: the desktop watches its shortcut roots as whole
+ * subtrees although its scan reads three levels of them; C:/Games holds the
+ * installed games' own trees, more directories than a watch follows
+ * (VFS_WATCH_DIRS), so that watch was wide and signalled every write on the
+ * volume, the system log's among them, several times a second. Windows
+ * registers the folders its shell shows (SHChangeNotifyRegister with a
+ * non-recursive entry per folder, or FindFirstChangeNotification on each);
+ * a watch of `levels` levels follows exactly the directories of those
+ * levels. Modelled tree: 20 titles, each Data/Maps/Deep (81 directories). */
+static unsigned level_of(const struct vfs_watch *w, uint32_t cluster) {
+    for (unsigned i = 0; i < w->ndirs; i++) if (w->dirs[i] == cluster) return w->level[i];
+    return 0;
+}
+static void level_tests(struct fake *f) {
+    mounted(f, true);
+    enum { TITLES = 20 };
+    char path[FS_PATH_BYTES];
+    OK(vfs_mkdir(&table, "C:/Lv", 0)); OK(vfs_mkdir(&table, "C:/Logs", 0)); OK(vfs_mkdir(&table, "C:/Away", 0));
+    touch("C:/Logs/boot.log");
+    for (unsigned g = 0; g < TITLES; g++) {
+        static const char *below[] = {"", "/Data", "/Data/Maps", "/Data/Maps/Deep"};
+        for (unsigned k = 0; k < 4; k++) { snprintf(path, sizeof(path), "C:/Lv/T%02u%s", g, below[k]); OK(vfs_mkdir(&table, path, 0)); }
+    }
+    touch("C:/Lv/T03/Data/play.lnk"); touch("C:/Lv/T03/Data/Maps/deep.txt");
+    const uint32_t filter = VFS_NOTIFY_FILE_NAME | VFS_NOTIFY_DIR_NAME | VFS_NOTIFY_LAST_WRITE;
+    uint32_t lv = cluster_of("C:/Lv");
+    memset(hit, 0, sizeof(hit));
+    unsigned scanned = vfs.watch_scan_entries;
+    struct vfs_watch *whole = watch_dir(lv, 1, filter, 5, &hit[0]);
+    unsigned whole_entries = vfs.watch_scan_entries - scanned; scanned = vfs.watch_scan_entries;
+    struct vfs_watch *three = watch_dir(lv, 3, filter, 5, &hit[1]);
+    unsigned three_entries = vfs.watch_scan_entries - scanned;
+    /* The whole subtree cannot be followed; three levels are 41 directories. */
+    CHECK(whole->wide && !three->wide && three->ndirs == 1 + 2 * TITLES && three->levels == 3);
+    CHECK(level_of(three, lv) == 1 && level_of(three, cluster_of("C:/Lv/T07")) == 2 && level_of(three, cluster_of("C:/Lv/T07/Data")) == 3);
+    CHECK(!level_of(three, cluster_of("C:/Lv/T07/Data/Maps")));
+    /* The arming walk does not read the last level's directories. */
+    CHECK(three_entries && three_entries < whole_entries + 2 * TITLES);
+    /* The system's log and a file elsewhere: only the wide watch signals. */
+    wr("C:/Logs/boot.log", 512); touch("C:/Away/x.txt");
+    CHECK(hit[0] == 2 && hit[1] == 0);
+    for (unsigned k = 0; k < 40; k++) wr("C:/Logs/boot.log", 512);   /* ten seconds of log writes at four a second */
+    CHECK(hit[0] == 42 && hit[1] == 0 && !three->pending);
+    /* Inside the three levels: names and writes; below them: nothing. */
+    touch("C:/Lv/new.lnk"); touch("C:/Lv/T05/new.lnk"); touch("C:/Lv/T05/Data/new.lnk"); wr("C:/Lv/T03/Data/play.lnk", 64);
+    CHECK(hit[1] == 4);
+    touch("C:/Lv/T05/Data/Maps/new.txt"); wr("C:/Lv/T03/Data/Maps/deep.txt", 64); touch("C:/Lv/T05/Data/Maps/Deep/d.txt");
+    CHECK(hit[1] == 4);
+    /* New directories: followed down to level 3, named but not followed below. */
+    OK(vfs_mkdir(&table, "C:/Lv/T05/Extra", 0));
+    CHECK(hit[1] == 5 && three->ndirs == 2 + 2 * TITLES && level_of(three, cluster_of("C:/Lv/T05/Extra")) == 3);
+    touch("C:/Lv/T05/Extra/e.lnk"); CHECK(hit[1] == 6);
+    OK(vfs_mkdir(&table, "C:/Lv/T05/Extra/Below", 0));
+    CHECK(hit[1] == 7 && three->ndirs == 2 + 2 * TITLES && !three->wide);
+    touch("C:/Lv/T05/Extra/Below/b.txt"); CHECK(hit[1] == 7);
+    /* A removal keeps every other directory's level. */
+    OK(vfs_delete(&table, "C:/Lv/T05/Extra/Below/b.txt")); OK(vfs_rmdir(&table, "C:/Lv/T05/Extra/Below"));
+    OK(vfs_delete(&table, "C:/Lv/T05/Extra/e.lnk"));
+    unsigned before = hit[1];
+    OK(vfs_rmdir(&table, "C:/Lv/T05/Extra"));
+    CHECK(hit[1] == before + 1 && three->ndirs == 1 + 2 * TITLES);
+    for (unsigned g = 0; g < TITLES; g++) {
+        snprintf(path, sizeof(path), "C:/Lv/T%02u", g); CHECK(level_of(three, cluster_of(path)) == 2);
+        snprintf(path, sizeof(path), "C:/Lv/T%02u/Data", g); CHECK(level_of(three, cluster_of(path)) == 3);
+    }
+    OK(vfs_mkdir(&table, "C:/Lv/Late", 0)); OK(vfs_mkdir(&table, "C:/Lv/Late/Sub", 0)); OK(vfs_mkdir(&table, "C:/Lv/Late/Sub/X", 0));
+    CHECK(three->ndirs == 3 + 2 * TITLES && level_of(three, cluster_of("C:/Lv/Late")) == 2 &&
+          level_of(three, cluster_of("C:/Lv/Late/Sub")) == 3 && !level_of(three, cluster_of("C:/Lv/Late/Sub/X")));
+    /* A directory moved in at the last level has no followed subdirectory:
+     * exact. One moved in above it has unknown ones: wide, as before. */
+    OK(vfs_mkdir(&table, "C:/Away/M3", 0)); OK(vfs_mkdir(&table, "C:/Away/M3/In", 0)); OK(vfs_mkdir(&table, "C:/Away/M2", 0));
+    OK(vfs_rename(&table, "C:/Away/M3", "C:/Lv/T09/M3"));
+    CHECK(!three->wide && level_of(three, cluster_of("C:/Lv/T09/M3")) == 3);
+    before = hit[1];
+    touch("C:/Lv/T09/M3/m.lnk"); touch("C:/Lv/T09/M3/In/i.txt");
+    CHECK(hit[1] == before + 1);
+    wr("C:/Logs/boot.log", 512); CHECK(hit[1] == before + 1);
+    OK(vfs_rename(&table, "C:/Away/M2", "C:/Lv/M2"));
+    CHECK(three->wide);
+    /* A level count beyond the bound is the whole subtree (the devctl
+     * refuses it before; vfs.h VFS_WATCH_LEVELS). */
+    struct vfs_watch *all = watch_dir(cluster_of("C:/Logs"), VFS_WATCH_LEVELS + 1, filter, 5, &hit[2]);
+    CHECK(all->subtree && !all->levels);
+    vfs_watch_remove(&vfs, all); vfs_watch_remove(&vfs, three); vfs_watch_remove(&vfs, whole);
+    for (unsigned i = 0; i < VFS_WATCHES; i++) CHECK(!vfs.watches[i]);
+    unmounted(); groups++;
+    printf("PASS FAT%u fx-q3cpu2 level watch: 81 directories, whole subtree wide (42 signals for 41 log writes and one file elsewhere), "
+           "three levels exact (41 directories, 0 signals), arming read %u entries instead of %u\n", vol.type, three_entries, whole_entries);
 }
 /* ---- fx-gap61 w32r4: fs_ro volumes (NTFS-like writable, CD-like read-only) ----
  * An in-memory fs_ro driver with the fx-bc-ntfsw write operations, mounted
@@ -625,6 +715,7 @@ int main(int argc, char **argv) {
         for (unsigned k = 0; k < sizeof(big); k++) big[k] = seed(k);
         notify_tests(&f);
         arm_cost_tests(&f);
+        level_tests(&f);   /* fx-q3cpu2 round 2 */
         if (i == 1) {
             /* fx-gap61 w32r4: fs_ro and network providers, once (the FAT image only hosts C:). */
             struct fake cd; OK(fake_open(&cd, argv[i]));

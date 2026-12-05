@@ -4479,6 +4479,7 @@ static int link_read(struct desktop *d, const char *path, struct desk_launch_rec
  * and program tree six times a minute at an otherwise idle desktop. */
 #define DESK_LINKS_RESCAN_NS 60000000000ull
 struct link_stamp { uint64_t size; int64_t mtime; };
+#define LINKS_PROGRAMS_DEPTH 3u   /* the user's Programs: links_list's walk and its watch (links_watch_roots) */
 static const char *links_roots[]={"/Windows/Start Menu/Programs","/Windows/Desktop","/Games","/Programs"};
 static const unsigned links_depth[]={3,1,3,3}, links_budget[]={128,128,256,256}, links_on_desktop[]={0,1,0,0};
 struct links_scan {
@@ -4593,7 +4594,7 @@ static int links_list(struct links_scan *s)
     if (s->programs[0] && strcmp(s->programs,common)) {
         /* sec-user-05: the user's Programs leave the All Users Start Menu at
          * least a quarter of the snapshot (Quake III, installed games). */
-        s->budget=128; links_directory(s,s->programs,0,s->cap/4,3);
+        s->budget=128; links_directory(s,s->programs,0,s->cap/4,LINKS_PROGRAMS_DEPTH);
     }
     for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots);r++) {
         s->budget=links_budget[r];
@@ -5173,11 +5174,16 @@ static unsigned links_watch_roots(const char *programs, char out[][260], unsigne
 {
     unsigned n=0;
     const char *common=profile_common_folder(36);
-    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) { snprintf(out[n],260,"%s",programs); subtree[n++]=1; }
+    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) { snprintf(out[n],260,"%s",programs); subtree[n++]=LINKS_PROGRAMS_DEPTH; }
     for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots) && n<cap;r++) {
         const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
         if (!root) continue;
-        snprintf(out[n],260,"%s",root); subtree[n++]=links_depth[r]>1;
+        /* fx-q3cpu2 round 2: the levels links_list walks under this root
+         * (links_directory's depth), not its whole subtree: C:/Games holds
+         * installed games' own trees, far more directories than the kernel
+         * follows exactly, and a watch that cannot follow its tree signals
+         * every write on the volume (abi.h CIUKI_DIR_WATCH_WIDE). */
+        snprintf(out[n],260,"%s",root); subtree[n++]=(unsigned char)(links_depth[r]>1 ? links_depth[r] : 0);
     }
     if (n<cap && links_builtin_path(programs,out[n],260)) subtree[n++]=0;
     return n;
@@ -5218,9 +5224,18 @@ static int links_watch_open_dir(void *ctx, const char *path)
 static int links_watch_arm(void *ctx, int fd, int ancestor, int subtree, int *wide)
 {
     (void)ctx;
+    /* fx-q3cpu2 round 2: subtree is the number of levels the scan walks
+     * (links_watch_roots); a kernel that knows only the whole subtree
+     * refuses a level count with EINVAL and gets the old request. */
     struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
-        .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=subtree ? 1u : 0u};
-    if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) return errno ? -errno : -EIO;
+        .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=(uint32_t)subtree};
+    if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) {
+        if (errno!=EINVAL || subtree<2) return errno ? -errno : -EIO;
+        w=(struct ciuki_dir_watch){.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+            .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=1u};
+        fprintf(stderr,"[desktop] links watch levels=%d refused: whole subtree\n",subtree);
+        if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) return errno ? -errno : -EIO;
+    }
     *wide=!!(w.flags&CIUKI_DIR_WATCH_WIDE);
     return 0;
 }
@@ -5254,13 +5269,13 @@ static void links_watch_turn(struct desktop *d)
     if (cp_job_ready(&j->job)) {
         cp_job_finish(&j->job);
         links_watch=j->fresh; j->fresh=(struct links_watch_set){0};
-        d->links_watched=links_watch.count && !links_watch.unwatched;
+        d->links_watched=links_watch_complete(&links_watch);   /* fx-q3cpu2 round 2: a wide root keeps the rescan */
         char missing[16];
         links_watch_missing(&links_watch,j->programs,missing,sizeof(missing));
-        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u reason=%s kept=%u probed=%u armed=%u closed=%u ms=%llu missing=%s\n",
+        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u reason=%s kept=%u probed=%u armed=%u closed=%u ms=%llu missing=%s names_only=%u\n",
                 links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors,
                 links_watch_why(links_watch.why),links_watch.kept,links_watch.probed,links_watch.armed,links_watch.closed,
-                (unsigned long long)j->ms,missing);
+                (unsigned long long)j->ms,missing,links_watch.names_only);   /* fx-q3cpu2 round 2 */
         /* A change between the last scan and the arming of a new watch is
          * not lost. Kept watches stayed armed, and a probe that found its
          * roots still missing armed nothing: no scan (fx-duke3dperf). */
