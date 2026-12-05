@@ -92,6 +92,7 @@ struct mesa_drm {
     uint32_t front_bd_private;
     bool front_scanout;
     struct mesa_drm_front_hooks front;
+    int (*plane_pending)(void *,unsigned);   /* fx-q3cpu2 (mesa_drm_set_plane_pending) */
 };
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
     if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
@@ -363,13 +364,6 @@ static int targets_cached(struct mesa_drm *m) {
     if(m->targets<0) { m->stats.target_checks++; m->targets=targets_valid(m); }
     return m->targets;
 }
-static int vertex_cached(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_stride,unsigned index,unsigned skip) {
-    uint32_t stamp=(m->vertex_generation<<8)|skip;
-    if(m->vertex_stamp[index]==stamp) return 1;
-    m->stats.vertex_checks++;
-    if(!vertex_valid(vtxbuf+index*vb_stride,skip)) return 0;
-    m->vertex_stamp[index]=stamp; return 1;
-}
 /* Once per command buffer, before upstream's walk: CiukiOS's bound on the
  * stride (the vertex memo and vertex_valid read at most ten dwords of a
  * vertex), dword-sized vertex data, and every clip rectangle inside the
@@ -438,6 +432,22 @@ static int32_t float_floor(uint32_t bits) {
 }
 static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
     if((!m->host.plane && !m->front_scanout && !m->front.front2d) || !n) return 0;
+    /* fx-q3cpu2: the bounds serve the lazily zeroed planes (host.plane) and
+     * the empty-box rule of a front-plane draw's hooks below. A draw into
+     * the back plane of a host whose planes have all been used
+     * (mesa_drm_set_plane_pending) needs neither: no walk over its indices. */
+    {
+        uint32_t target=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u;
+        int front=((target>>8)&0x3fffu)==(m->config.front>>11);
+        int hooks=front && (m->front_scanout || m->front.front2d);
+        /* (the planes host.plane would be called for below: the colour
+         * target and, with zBufEn, the depth plane) */
+        unsigned color=front ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK;
+        int planes=m->host.plane && (!m->plane_pending || m->plane_pending(m->host.ctx,color) ||
+            ((m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5)) && m->plane_pending(m->host.ctx,CIUKI_DRM_DEPTH)));
+        if(!hooks && !planes) { m->stats.bounds_skipped++; return 0; }
+    }
+    m->stats.bounds++;
     int32_t x1=INT32_MAX,y1=INT32_MAX,x2=INT32_MIN,y2=INT32_MIN;
     for(unsigned i=0;i<n;i++) {
         const uint32_t *v=vtxbuf+(idx ? idx[i] : start+i)*vb_stride;
@@ -497,10 +507,22 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
     int s3d=S3_SAVAGE3D_SERIES(dev_priv->chipset);
     if(skip>(s3d ? SAVAGE_SKIP_ALL_S3D : SAVAGE_SKIP_ALL_S4) || !targets_cached(m)) return -EINVAL;
     if(s3d) skip|=0xc0u;
+    /* fx-q3cpu2: the memo's table and stamp are loop constants (the loop
+     * read both from the client record for every index: an indexed list
+     * names each vertex several times, and the stores to the table made
+     * the compiler reload them). Same checks in the same order. */
+    uint32_t *const stamps=m->vertex_stamp;
+    const uint32_t stamp=(m->vertex_generation<<8)|skip;
+    unsigned checked=0;
     for(unsigned i=0;i<n;i++) {
         unsigned v=idx ? idx[i] : start+i;
-        if(v>=nv || !vertex_cached(m,vtxbuf,vb_stride,v,skip)) return -EINVAL;
+        if(v>=nv) { m->stats.vertex_checks+=checked; return -EINVAL; }
+        if(stamps[v]==stamp) continue;
+        checked++;
+        if(!vertex_valid(vtxbuf+v*vb_stride,skip)) { m->stats.vertex_checks+=checked; return -EINVAL; }
+        stamps[v]=stamp;
     }
+    m->stats.vertex_checks+=checked;
     m->draws++;
     return draw_planes(m,vtxbuf,vb_stride,start,n,idx);
 }
@@ -772,6 +794,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
 void mesa_drm_set_capture(struct mesa_drm *m,mesa_drm_capture_fn fn,void *ctx)
 { m->capture=fn; m->capture_ctx=ctx; }
 void mesa_drm_get_stats(const struct mesa_drm *m,struct mesa_drm_stats *s) { *s=m->stats; }
+void mesa_drm_set_plane_pending(struct mesa_drm *m,int (*pending)(void *,unsigned)) { if(m) m->plane_pending=pending; }
 
 int mesa_drm_start(struct mesa_drm *m)
 {

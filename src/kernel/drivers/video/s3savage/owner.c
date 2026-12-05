@@ -2611,9 +2611,12 @@ static void hw_write_bci(void *ctx, const uint32_t *words, unsigned count)
     if (!registers) return;
     volatile uint32_t *bci = (volatile uint32_t *)(registers + SAVAGE_BCI);
     /* Linux savage_fake_dma_flush: one ascending MMIO store per word.
-     * No status read, WC alias or SIMD; the caller owns proven FIFO credit. */
+     * No status read, WC alias or SIMD; the caller owns proven FIFO credit.
+     * fx-q3cpu2: upstream's loop has nothing between the stores; the safe
+     * point is offered once per HW_POLL_BULK_WORDS of them (hw_delay.h). */
     for (unsigned i = 0; i < count; i++) {
-        owner_wait_point();
+        if (!(i & (HW_POLL_BULK_WORDS - 1u)))
+            hw_poll_bulk_point(&owner_poll_budget, count - i < HW_POLL_BULK_WORDS ? count - i : HW_POLL_BULK_WORDS);
         bci[i] = words[i];
     }
 }
