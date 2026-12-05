@@ -34,7 +34,9 @@ class Q3Perf3Tests(unittest.TestCase):
         (OUT / 'mesa_perf_production.inc').write_text(source[begin:end] + source[emit:emit_end])
         san = 'undefined' if os.environ.get('Q3PERF3_UBSAN') else 'address,undefined'
         binary = OUT / 'driver_records'
-        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+        # The extracted client region also carries static helpers the records test does not call (fx-q3submit's
+        # mesa_defer_begin/mesa_defer_end since 2026-12-04).
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                         '-fsanitize=' + san, '-fno-sanitize-recover=undefined',
                         '-I', str(OUT), '-I', str(ROOT / 'src/kernel/include'),
                         str(ROOT / 'tests/host/mesa_perf_records_test.c'), '-o', str(binary)], check=True)
