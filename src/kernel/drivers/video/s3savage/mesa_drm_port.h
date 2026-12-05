@@ -35,7 +35,11 @@ uint32_t mesa_drm_read(struct mesa_drm *,uint32_t);
 #define udelay(n) ((void)0)
 #define mb() __asm__ volatile("" ::: "memory")
 #define DRM_DEBUG(...) ((void)0)
-#define DRM_ERROR(...) ((void)0)
+/* fx-hlstep: upstream's refusal text reaches the port's refusal record
+ * (mesa_drm.h mesa_drm_refusal) instead of the Linux kernel log. Every
+ * DRM_ERROR of the compiled upstream code has dev_priv in scope. */
+void mesa_drm_error(struct mesa_drm *,const char *,unsigned,const char *,...) __attribute__((format(printf,4,5)));
+#define DRM_ERROR(...) mesa_drm_error(dev_priv->port,__func__,(unsigned)__LINE__,__VA_ARGS__)
 #define DRM_INFO(...) ((void)0)
 #define GFP_KERNEL 0
 #define EINVAL 22

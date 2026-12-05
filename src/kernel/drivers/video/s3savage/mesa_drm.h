@@ -124,6 +124,32 @@ struct ciuki_drm_cmdbuf_ref;
 int mesa_drm_wire_control_ref(struct mesa_drm *,unsigned,unsigned,const struct ciuki_drm_cmdbuf_ref *,
     int (*)(void *,void *,uintptr_t,uint32_t),void *,uint32_t *);
 void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
+/* fx-hlstep (diagnostic only, driver rule 1): what refused the last control.
+ * Mesa's savage driver ends the program on a refused command buffer
+ * (savageioctl.c savageFlushCmdBufLocked: "cmdbuf ioctl returned", exit),
+ * and Linux names the refusing check in the kernel log (DRM_ERROR); this is
+ * that text. One record per refused control, the first check that refused:
+ * - site/line: the function, upstream's (third_party/linux-savage-drm:
+ *   its DRM_ERROR, line = the line in that file) or the port's own check
+ *   (mesa_drm.c, line 0);
+ * - text: upstream's DRM_ERROR text, or the port's offending values;
+ * - at/header: the command being dispatched (index in 64-bit units and the
+ *   two words of its drm_savage_cmd_header_t: cmd, prim or global, skip or
+ *   count, count or start, start), at = UINT32_MAX before upstream's walk;
+ * - size, vb_size, vb_stride, nbox, prefix: the buffer (64-bit command
+ *   units, vertex bytes, stride in dwords, boxes, the skipped vertex prefix);
+ * - words: what the control handed to the engine before the refusal.
+ * count is the number of refused controls so far; 0 = none yet. */
+struct mesa_drm_refusal {
+    uint64_t count;
+    int error;
+    unsigned command,line;
+    const char *site;
+    char text[120];
+    uint32_t at,header[2];
+    uint32_t size,vb_size,vb_stride,nbox,prefix,words;
+};
+void mesa_drm_get_refusal(const struct mesa_drm *,struct mesa_drm_refusal *);
 /* fx-q3cpu2, optional companion of host.plane (a call of its own, so the
  * positional host tables of the tests and of the owner stay as they are):
  * pending(ctx, plane) is nonzero while a host.plane call naming that plane

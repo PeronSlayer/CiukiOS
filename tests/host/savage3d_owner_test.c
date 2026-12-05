@@ -82,6 +82,9 @@ static unsigned plane_records76;
 /* fx-savage16 (variant 73): the last [3d] mesa open record. */
 static char mesa_open73[256];
 static char mesa_zero83[160];   /* fx-anim3d round 2: the last [3d] mesa zero record */
+/* fx-hlstep: the last [3d] mesa refusal and refusal-buffer records, and their count. */
+static char refusal_line93[2][256];
+static unsigned refusals93;
 static unsigned mesa_fill_count3,mesa_fail_fill3;
 static unsigned mesa_entries3;
 static unsigned take_busy3;
@@ -408,6 +411,7 @@ void klog(const char *fmt,...)
         (variant3==86 && (!strcmp(line,"[3d] shadow fault reason=engine_fault shadow=1 marker=retained next=shadow_off") ||
                          !strcmp(line,"[3d] family fault reason=engine_fault marker=retained next=software"))) ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
+        strstr(line,"[3d] mesa refusal ") || strstr(line,"[3d] mesa refusal-buffer ") ||   /* fx-hlstep */
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
         strstr(line,"[3d] shadow fault ") || strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
         strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ") ||
@@ -449,6 +453,11 @@ void klog(const char *fmt,...)
             if (reentry_close85) { void (*other)(void)=reentry_close85; reentry_close85=0; reentries85++; other(); }
         }
         if (strstr(line,"[3d] mesa attempt_end ")) snprintf(attempt_end85,sizeof(attempt_end85),"%s",line);
+        /* fx-hlstep: the pair, the refusal first. */
+        if (strstr(line,"[3d] mesa refusal ")) { snprintf(refusal_line93[0],sizeof(refusal_line93[0]),"%s",line); refusals93++; }
+        if (strstr(line,"[3d] mesa refusal-buffer ")) {
+            assert(refusals93); snprintf(refusal_line93[1],sizeof(refusal_line93[1]),"%s",line);
+        }
     }
     if (strstr(line,"[3d] engine_hang_cleanup ")) memcpy(cleanup_record3,line,strlen(line)+1);
     if (strstr(line,"[agp] fallback ")) {
@@ -2098,6 +2107,29 @@ static void scanout92(struct render3d_service *client)
         assert(!frame92(client,&a,&shown));
         c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front);
     }
+    /* fx-hlstep: the command buffer the trial machine refused (boot 131):
+     * its first command the whole Savage4 state with the unit enabled and
+     * texAddr0 = ffffffff. Refused as Linux refuses it, no word on the
+     * engine, and the owner names the check, the command and the buffer. */
+    {
+        unsigned char state[8+28*4]={0 /* SAVAGE_CMD_STATE */,1 /* global */};
+        state[2]=28; state[4]=0x1e;
+        uint32_t regs[28]={0};
+        regs[0x27-0x1e]=0x02000000u|9u|(9u<<4)|(3u<<8);
+        regs[0x22-0x1e]=0xffffffffu;
+        memcpy(state+8,regs,sizeof(regs));
+        unsigned named=refusals93;
+        mark=logged92=0;
+        assert(control92(client,&a,&shown,state,sizeof(state),0,0,0)==-EINVAL && !logged92);
+        assert(refusals93==named+1);
+        assert(strstr(refusal_line93[0]," command=1 error=-22 site=savage_verify_texaddr line="));
+        assert(strstr(refusal_line93[0]," words=0 text=\"bad texAddr0 ffffffff (reserved bits)\""));
+        assert(strstr(refusal_line93[1]," at=0 header=001c0100:0000001e cmd=0 prim=1 skip=001c count=30 start=0 size=15 vb_size=0 vb_stride=0 nbox=1 prefix=0"));
+        /* The client goes on, as on Linux. */
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front);
+    }
     close92(client);
     assert(strstr(scanout92_line[3],"state=close admitted=1 active=0 enters=1 frames=5 ") && strstr(scanout92_line[3]," left=scanout_changed"));
 
@@ -2283,10 +2315,15 @@ static void mesa_mode73(struct render3d_service *client)
          * not bound/pinned/written back refuses it with a record. */
         struct ciuki_w32_render3d_args ctl=a; ctl.kind=CIUKI_DRM_CONTROL; ctl.resource=0x7fff; ctl.bytes=0;
         unsigned gates=agp_ready74;
+        unsigned named=refusals93;
         int ce=drm_dispatch(client,7,&ctl,0,0,&fb3,true);
         assert(agp_ready74==gates+1 && ce && ce!=-EIO);
+        /* fx-hlstep: the verifier's refusal is named; the AGP gate's own
+         * refusal below never reached the verifier and adds no record. */
+        assert(refusals93==named+1 && strstr(refusal_line93[0]," command=32767 error=-22 site=wire_command line=0 words=0 "));
+        assert(strstr(refusal_line93[1]," at=-1 header=00000000:00000000 "));
         agp_unready74=true;
-        assert(drm_dispatch(client,7,&ctl,0,0,&fb3,true)==-EIO && agp_ready74==gates+2);
+        assert(drm_dispatch(client,7,&ctl,0,0,&fb3,true)==-EIO && agp_ready74==gates+2 && refusals93==named+1);
         agp_unready74=false;
         static bool refusal_seen;
         if (!refusal_seen) { assert(agp_refusals74==1); refusal_seen=true; }

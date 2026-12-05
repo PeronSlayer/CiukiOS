@@ -2220,6 +2220,7 @@ struct savage_mesa_client {
     bool async_ready;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
     uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
+    uint64_t refusals_seen,refusals_logged;   /* fx-hlstep: mesa_drm refusal records seen and offered to the log */
     /* fx-anim3d round 2: the device's texture upload counters at OPEN. */
     uint64_t wc_at_open,uc_at_open;
     /* fx-anim3d round 2 (lead decision 2026-11-22 item 4): a client whose
@@ -3720,6 +3721,25 @@ static int mesa_control_run(struct savage_mesa_client *m,struct ciuki_w32_render
         if(!(m->control_errors++&1023u))
             klog("[3d] mesa control_error count=%llu command=%u flags=%u bytes=%u error=%d",
                 m->control_errors,a->resource,a->format,bytes,e);
+        /* fx-hlstep (diagnostic only): which check refused it, as Linux's
+         * DRM_ERROR names it in the kernel log (mesa_drm.h mesa_drm_refusal):
+         * the first four refused controls of a client and every 256th. The
+         * header is the refused command's drm_savage_cmd_header_t (decoded
+         * as a draw: cmd, prim, skip, count, start; a STATE reads global,
+         * count, start in the same places). No record: the refusal came
+         * before the verifier (the resume or the AGP check above). */
+        struct mesa_drm_refusal r={0};
+        if(m->drm) mesa_drm_get_refusal(m->drm,&r);
+        if(r.count!=m->refusals_seen && (m->refusals_logged<4u || !(m->refusals_logged&255u))) {
+            /* (two records: klog lines hold 254 characters) */
+            klog("[3d] mesa refusal count=%llu command=%u error=%d site=%s line=%u words=%u text=\"%s\"",
+                r.count,r.command,r.error,r.site ? r.site : "none",r.line,r.words,r.text);
+            klog("[3d] mesa refusal-buffer count=%llu at=%d header=%08x:%08x cmd=%u prim=%u skip=%04x count=%u start=%u size=%u vb_size=%u vb_stride=%u nbox=%u prefix=%u",
+                r.count,(int)r.at,r.header[0],r.header[1],
+                r.header[0]&255u,(r.header[0]>>8)&255u,r.header[0]>>16,r.header[1]&65535u,r.header[1]>>16,
+                r.size,r.vb_size,r.vb_stride,r.nbox,r.prefix);
+        }
+        if(r.count!=m->refusals_seen) { m->refusals_seen=r.count; m->refusals_logged++; }
     }
     return e;
 }

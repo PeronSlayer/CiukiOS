@@ -31,6 +31,13 @@
 #define CIUKI_DRM_PORT 1
 #include "mesa_drm_port.h"
 #include "../../../../../third_party/linux-savage-drm/savage_drv.h"
+#if __STDC_HOSTED__
+#include <stdio.h>
+#include <stdarg.h>
+#define cm_vsnprintf vsnprintf
+#else
+#define cm_vsnprintf kvsnprintf
+#endif
 #define CM_COMMAND_BYTES 65536u
 #define CM_VERTEX_BYTES 262144u
 #define CM_BOXES 64u
@@ -99,10 +106,54 @@ struct mesa_drm {
      * is that prefix, in bytes, for the ioctl being run. */
     unsigned char *vertex_keep;
     uint32_t vertex_request;
+    /* fx-hlstep (mesa_drm.h mesa_drm_refusal, diagnostic only): the record
+     * of the last refused control; refused = this control has its record
+     * (the first check that refused wins); cmd_base/cmd_now, the staged
+     * command buffer and the command upstream's walk is dispatching
+     * (ciuki_savage_command); dims, the buffer being verified (size,
+     * vb_size, vb_stride, nbox, skipped prefix). */
+    struct mesa_drm_refusal refusal;
+    unsigned refused;
+    const drm_savage_cmd_header_t *cmd_base,*cmd_now;
+    uint32_t dims[5];
 };
+/* fx-hlstep: the refusal record. Written only on a refusing path. */
+static void refusal_note(struct mesa_drm *m,const char *site,unsigned line,const char *fmt,va_list ap) {
+    if(m->refused) return;
+    m->refused=1;
+    struct mesa_drm_refusal *r=&m->refusal;
+    r->site=site; r->line=line;
+    if(cm_vsnprintf(r->text,sizeof(r->text),fmt,ap)<0) r->text[0]=0;
+    r->text[sizeof(r->text)-1]=0;
+    size_t n=strlen(r->text);
+    for(size_t i=0;i<n;i++) if(r->text[i]=='\n' || r->text[i]=='\r' || r->text[i]=='"') r->text[i]=' ';
+    while(n && r->text[n-1]==' ') r->text[--n]=0;
+    r->at=UINT32_MAX; r->header[0]=r->header[1]=0;
+    if(m->cmd_now) { memcpy(r->header,m->cmd_now,sizeof(r->header)); r->at=(uint32_t)(m->cmd_now-m->cmd_base); }
+}
+void mesa_drm_error(struct mesa_drm *m,const char *site,unsigned line,const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); refusal_note(m,site,line,fmt,ap); va_end(ap);
+}
+/* The port's own refusing checks: names the check and returns -EINVAL. */
+static int refuse(struct mesa_drm *m,const char *site,const char *fmt,...) __attribute__((format(printf,3,4)));
+static int refuse(struct mesa_drm *m,const char *site,const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); refusal_note(m,site,0,fmt,ap); va_end(ap);
+    return -EINVAL;
+}
+static void refusal_begin(struct mesa_drm *m) {
+    m->refused=0; m->cmd_base=m->cmd_now=NULL; memset(m->dims,0,sizeof(m->dims));
+}
+static void refusal_end(struct mesa_drm *m,unsigned command,int e,unsigned words) {
+    if(!e) return;
+    if(!m->refused) (void)refuse(m,"unnamed","command=%u",command);
+    struct mesa_drm_refusal *r=&m->refusal;
+    r->count++; r->error=e; r->command=command; r->words=words;
+    r->size=m->dims[0]; r->vb_size=m->dims[1]; r->vb_stride=m->dims[2]; r->nbox=m->dims[3]; r->prefix=m->dims[4];
+}
+void mesa_drm_get_refusal(const struct mesa_drm *m,struct mesa_drm_refusal *r) { *r=m->refusal; }
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
     if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
-    else m->error=EINVAL;
+    else { m->error=EINVAL; (void)refuse(m,"bci_write","direct BCI word %08x beyond %u",word,CM_BCI_WORDS); }
 }
 void *mesa_drm_tmp_alloc(struct mesa_drm *m,size_t n,size_t size) {
     if (size && n>(CM_TEMP_BYTES-m->temp_used)/size) return NULL;
@@ -141,6 +192,10 @@ static int ciuki_savage_clear(drm_savage_private_t *,unsigned,uint32_t,unsigned,
 static int ciuki_savage_swap(drm_savage_private_t *,unsigned,const struct drm_clip_rect *);
 static void ciuki_fake_dma_flush(drm_savage_private_t *);
 static void ciuki_fake_dma_flush_last(drm_savage_private_t *);
+/* fx-hlstep: the command upstream's walk is dispatching (savage_state.c
+ * under CIUKI_DRM_PORT), for the refusal record only. */
+static inline void ciuki_savage_command(drm_savage_private_t *dev_priv,const drm_savage_cmd_header_t *h)
+{ ((struct mesa_drm *)dev_priv->port)->cmd_now=h; }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #pragma clang diagnostic ignored "-Wunused-variable"
@@ -173,17 +228,28 @@ static void fake_flush(drm_savage_private_t *dev_priv,int last)
     unsigned first=dev_priv->first_dma_page,current=dev_priv->current_dma_page,count=0;
     if (first==current && !dev_priv->dma_pages[current].used) return;
     for (unsigned i=first;i<=current && dev_priv->dma_pages[i].used;i++) {
-        if (i<current && dev_priv->dma_pages[i].used!=SAVAGE_DMA_PAGE_SIZE) m->transport=EINVAL;
+        if (i<current && dev_priv->dma_pages[i].used!=SAVAGE_DMA_PAGE_SIZE) {
+            m->transport=EINVAL;
+            (void)refuse(m,"fake_flush_page","partial DMA page %u: used=%u current=%u",i,dev_priv->dma_pages[i].used,current);
+        }
         count+=dev_priv->dma_pages[i].used;
         dev_priv->dma_pages[i].used=0;
     }
     const uint32_t *words=(const uint32_t *)dev_priv->cmd_dma->handle+first*SAVAGE_DMA_PAGE_SIZE;
     dev_priv->first_dma_page=dev_priv->current_dma_page=0;
     if (m->transport || !count) return;
-    if (count>CM_OUTPUT_WORDS-m->submitted) { m->transport=EINVAL; return; }
+    if (count>CM_OUTPUT_WORDS-m->submitted) {
+        m->transport=EINVAL;
+        (void)refuse(m,"fake_flush_bound","flush of %u words after %u exceeds %u a control",count,m->submitted,CM_OUTPUT_WORDS);
+        return;
+    }
     int more=!last && m->host.submit_more;
     int e=more ? m->host.submit_more(m->host.ctx,words,count) : m->host.submit(m->host.ctx,words,count);
-    if (e) { m->transport=(unsigned)-e; return; }
+    if (e) {
+        m->transport=(unsigned)-e;
+        (void)refuse(m,more ? "host_submit_more" : "host_submit","error=%d words=%u after=%u first=%08x",e,count,m->submitted,words[0]);
+        return;
+    }
     m->submitted+=count; m->stats.flushes++; m->open=more;
     if (!more) m->stats.fences++;
 }
@@ -241,15 +307,20 @@ static unsigned image_size(unsigned w,unsigned h,unsigned bpp,int compressed) {
  * savagetex.c ORs 0x1 for SAVAGE_AGP_HEAP). */
 static int texture_in_heap(struct mesa_drm *m,uint32_t address,unsigned bytes) {
     uint32_t base=m->config.texture,size=m->config.texture_bytes;
+    const uint32_t named=address;
     if((address&7u)==3u) { base=m->config.agp_texture; size=m->config.agp_texture_bytes; }
-    else if((address&7u)!=2u) return 0;
-    if(!size) return 0;
+    else if((address&7u)!=2u) return refuse(m,"texture_location","texAddr %08x location bits",named),0;
+    if(!size) return refuse(m,"texture_heap_absent","texAddr %08x names a heap of 0 bytes",named),0;
     int agp=(address&7u)==3u;
     address&=~7u;
-    if(!(address>=base && bytes<=size && address-base<=size-bytes)) return 0;
+    if(!(address>=base && bytes<=size && address-base<=size-bytes))
+        return refuse(m,"texture_footprint","texAddr %08x footprint %u bytes outside heap %08x+%u",named,bytes,base,size),0;
     /* fx-anim3d round 2: a lazily zeroed card heap zeroes what this
      * footprint has not written yet (mesa_drm.h host.use). */
-    return agp || !m->host.use || !m->host.use(m->host.ctx,address,bytes);
+    if(agp || !m->host.use) return 1;
+    int e=m->host.use(m->host.ctx,address,bytes);
+    if(e) return refuse(m,"texture_host_use","texAddr %08x footprint %u bytes host error=%d",named,bytes,e),0;
+    return 1;
 }
 /* fx-savagefam: the Savage3D/MX/IX texture unit (Mesa 7.11.2 savage_3d_reg.h
  * savageRegTexDescr_s3d / savageRegTexCtrl_s3d, savagetex.c
@@ -270,13 +341,13 @@ static int texture_valid_s3d(struct mesa_drm *m) {
     if (!(ctl&SAVAGE_TEXCTRL_TEXEN_MASK)) return 1;
     uint32_t desc=m->registers[SAVAGE_TEXDESCR_S3D];
     unsigned wlog=desc&15u,hlog=(desc>>8)&15u,fmt=(desc>>16)&7u;
-    if (wlog>11 || hlog>11) return 0;
+    if (wlog>11 || hlog>11) return refuse(m,"texture_size_s3d","texDescr %08x texCtrl %08x size 2^%u x 2^%u",desc,ctl,wlog,hlog),0;
     unsigned bpp,compressed=0;
     switch(fmt) {
     case 0: bpp=8; compressed=1; break;
     case 3: bpp=4; break;
     case 4: case 5: case 6: bpp=2; break;
-    default: return 0;
+    default: return refuse(m,"texture_format_s3d","texDescr %08x texCtrl %08x format %u",desc,ctl,fmt),0;
     }
     unsigned max_level=(ctl&4u) ? 0 : (wlog>hlog ? wlog : hlog);
     unsigned w=1u<<wlog,h=1u<<hlog,offset=0,last=0,reach=0;
@@ -299,7 +370,9 @@ static int texture_valid(struct mesa_drm *m,unsigned unit) {
     if (!(desc&(1u<<(25+unit)))) return 1;
     unsigned shift=unit?12:0;
     unsigned wlog=(desc>>shift)&15,hlog=(desc>>(shift+4))&15,fmt=(desc>>(shift+8))&15;
-    if (wlog>11 || hlog>11) return 0;
+    uint32_t ctl=m->registers[SAVAGE_TEXCTRL0_S4+unit];
+    if (wlog>11 || hlog>11)
+        return refuse(m,"texture_size","unit %u texDescr %08x texCtrl %08x size 2^%u x 2^%u",unit,desc,ctl,wlog,hlog),0;
     unsigned bpp,compressed=0;
     switch(fmt) {
     case 0: bpp=8; compressed=1; break;
@@ -307,12 +380,13 @@ static int texture_valid(struct mesa_drm *m,unsigned unit) {
     case 4: case 5: case 6: bpp=2; break;
     case 8: case 9: bpp=16; compressed=1; break;
     case 12: case 14: case 15: bpp=1; break;
-    default: return 0; /* Mesa never chooses paletted/reserved formats. */
+    default: /* Mesa never chooses paletted/reserved formats. */
+        return refuse(m,"texture_format","unit %u texDescr %08x texCtrl %08x format %u",unit,desc,ctl,fmt),0;
     }
     unsigned w=1u<<wlog,h=1u<<hlog,bytes=0,last=0;
-    uint32_t ctl=m->registers[SAVAGE_TEXCTRL0_S4+unit];
     unsigned max_level=(ctl&4u)?(ctl>>12)&15u:0;
-    if(max_level>(wlog>hlog?wlog:hlog)) return 0;
+    if(max_level>(wlog>hlog?wlog:hlog))
+        return refuse(m,"texture_levels","unit %u texDescr %08x texCtrl %08x dMax %u above 2^%u x 2^%u",unit,desc,ctl,max_level,wlog,hlog),0;
     for(unsigned level=0;;level++) {
         last=image_size(w,h,bpp,compressed); bytes+=last;
         if(level==max_level) break;
@@ -335,7 +409,9 @@ static int targets_valid(struct mesa_drm *m) {
     /* fx-savagefam: DestCtrl and ZBufOffset "have the same position and
      * layout on savage4 and savage3d" (Mesa 7.11.2 savagestate.c 1627-1628,
      * SAVAGE_DESTCTRL_S3D/S4 = 0x34, SAVAGE_ZBUFOFF_S3D/S4 = 0x33). */
-    if (!(dest==front || dest==back) || z!=depth) return 0;
+    if (!(dest==front || dest==back) || z!=depth)
+        return refuse(m,"draw_targets","destCtrl %08x zBufOffset %08x, client front %08x back %08x depth %08x",
+            m->registers[SAVAGE_DESTCTRL_S4],z,front,back,depth),0;
     if (S3_SAVAGE3D_SERIES(c->chipset)) return texture_valid_s3d(m);
     return texture_valid(m,0) && texture_valid(m,1);
 }
@@ -393,10 +469,13 @@ static int targets_cached(struct mesa_drm *m) {
  * scissor, so they must stay inside the client's own buffers). The sizes
  * and pointers were bounded by stage_copy. */
 static int buffer_checks(struct mesa_drm *m,const drm_savage_cmdbuf_t *b) {
-    if(b->vb_stride>10 || (b->vb_size&3u)) return -EINVAL;
+    if(b->vb_stride>10) return refuse(m,"buffer_stride","vb_stride %u dwords above 10",b->vb_stride);
+    if(b->vb_size&3u) return refuse(m,"buffer_vertex_bytes","vb_size %u not in dwords",b->vb_size);
     for(unsigned i=0;i<b->nbox;i++) {
         const struct drm_clip_rect *r=b->box_addr+i;
-        if(r->x1>=r->x2 || r->y1>=r->y2 || r->x2>m->config.width || r->y2>m->config.height) return -EINVAL;
+        if(r->x1>=r->x2 || r->y1>=r->y2 || r->x2>m->config.width || r->y2>m->config.height)
+            return refuse(m,"buffer_clip_rect","box %u of %u: %u,%u-%u,%u outside drawable %ux%u",i,b->nbox,
+                r->x1,r->y1,r->x2,r->y2,m->config.width,m->config.height);
     }
     if(++m->vertex_generation>=(1u<<24)) {
         /* Stamps carry 24 generation bits: forget every old one at the wrap. */
@@ -421,12 +500,13 @@ static int ciuki_savage_state(drm_savage_private_t *dev_priv,unsigned start,unsi
     unsigned end=s3d ? SAVAGE_DESTTEXRWWATERMARK_S3D+1u : SAVAGE_TEXBLENDCOLOR_S4+1u;
     unsigned pal=s3d ? SAVAGE_TEXPALADDR_S3D : SAVAGE_TEXPALADDR_S4;
     /* The mirror's bounds (upstream refused anything outside them already). */
-    if(start<first || start+count>end) return -EINVAL;
+    if(start<first || start+count>end) return refuse(m,"state_range","registers %02x+%u outside %02x..%02x",start,count,first,end-1u);
     uint32_t palette=m->registers[pal];
     if(start<=pal && start+count>pal) palette=regs[pal-start];
     /* Palette fetches never escape the private pool, even if a malformed
      * stream changes only the palette register. */
-    if(palette && (palette<m->config.texture || palette>m->config.texture+m->config.texture_bytes-1024u)) return -EINVAL;
+    if(palette && (palette<m->config.texture || palette>m->config.texture+m->config.texture_bytes-1024u))
+        return refuse(m,"state_palette","texPalAddr %08x outside texture heap %08x+%u",palette,m->config.texture,m->config.texture_bytes);
     memcpy(m->registers+start,regs,count*sizeof(*regs));
     m->targets=-1; /* any register write revalidates targets and textures */
     return 0;
@@ -503,12 +583,23 @@ static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_str
          * draw (a swap to the scanout among it) reaches the engine before
          * the host's copy, in order. */
         ciuki_fake_dma_flush(&m->upstream);
-        if(m->transport || !m->front.front_leave || m->front.front_leave(m->host.ctx) || m->front_scanout) return -EINVAL;
-    } else if(color==CIUKI_DRM_FRONT && m->front.front2d && m->front.front2d(m->host.ctx,3)) return -EINVAL;
+        if(m->transport) return refuse(m,"front_draw_flush","transport error=%u before a front-plane draw",m->transport);
+        if(!m->front.front_leave) return refuse(m,"front_draw_leave","no front_leave hook with the scanout as front plane");
+        int left=m->front.front_leave(m->host.ctx);
+        if(left) return refuse(m,"front_draw_leave","host error=%d leaving the scanout for a front-plane draw",left);
+        if(m->front_scanout) return refuse(m,"front_draw_leave","the scanout is still the front plane after front_leave");
+    } else if(color==CIUKI_DRM_FRONT && m->front.front2d) {
+        int front=m->front.front2d(m->host.ctx,3);
+        if(front) return refuse(m,"front_draw_hook","host error=%d for a front-plane draw",front);
+    }
     if(!m->host.plane) return 0;
     int e=m->host.plane(m->host.ctx,color,x1,y1,x2,y2,0);
-    if(!e && (m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5))) e=m->host.plane(m->host.ctx,CIUKI_DRM_DEPTH,x1,y1,x2,y2,0);
-    return e ? -EINVAL : 0;
+    if(e) return refuse(m,"draw_plane","host error=%d plane=%u box %d,%d-%d,%d",e,color,(int)x1,(int)y1,(int)x2,(int)y2);
+    if(m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5)) {
+        e=m->host.plane(m->host.ctx,CIUKI_DRM_DEPTH,x1,y1,x2,y2,0);
+        if(e) return refuse(m,"draw_plane","host error=%d plane=%u box %d,%d-%d,%d",e,(unsigned)CIUKI_DRM_DEPTH,(int)x1,(int)y1,(int)x2,(int)y2);
+    }
+    return 0;
 }
 /* A vertex-buffer draw (SAVAGE_CMD_VB_PRIM: idx NULL, vertices start..start+n-1;
  * SAVAGE_CMD_VB_IDX: the n indices) that upstream accepted, before any of
@@ -526,7 +617,10 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
      * pair (8 dwords, SAVAGE_SKIP_ALL_S3D): its absent U1/V1 are "skipped"
      * for the layout the vertex check walks. */
     int s3d=S3_SAVAGE3D_SERIES(dev_priv->chipset);
-    if(skip>(s3d ? SAVAGE_SKIP_ALL_S3D : SAVAGE_SKIP_ALL_S4) || !targets_cached(m)) return -EINVAL;
+    if(skip>(s3d ? SAVAGE_SKIP_ALL_S3D : SAVAGE_SKIP_ALL_S4)) return refuse(m,"draw_skip","skip flags %04x",skip);
+    if(!targets_cached(m))   /* (named by targets_valid when it was computed; a later draw of the same state: this) */
+        return refuse(m,"draw_targets","targets or textures of the current state were refused (destCtrl %08x texDescr %08x)",
+            m->registers[SAVAGE_DESTCTRL_S4],m->registers[s3d ? SAVAGE_TEXDESCR_S3D : SAVAGE_TEXDESCR_S4]);
     if(s3d) skip|=0xc0u;
     /* fx-q3cpu2: the memo's table and stamp are loop constants (the loop
      * read both from the client record for every index: an indexed list
@@ -539,10 +633,22 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
     const unsigned nfloats=vertex_floats(skip,floats);
     for(unsigned i=0;i<n;i++) {
         unsigned v=idx ? idx[i] : start+i;
-        if(v>=nv) { m->stats.vertex_checks+=checked; return -EINVAL; }
+        if(v>=nv) {
+            m->stats.vertex_checks+=checked;
+            return refuse(m,"draw_index","vertex %u (element %u of %u, start %u) not below %u (vb_size %u stride %u)",v,i,n,start,nv,vb_size,vb_stride);
+        }
         if(stamps[v]==stamp) continue;
         checked++;
-        if(!vertex_valid(vtxbuf+v*vb_stride,floats,nfloats)) { m->stats.vertex_checks+=checked; return -EINVAL; }
+        if(!vertex_valid(vtxbuf+v*vb_stride,floats,nfloats)) {
+            m->stats.vertex_checks+=checked;
+            const uint32_t *w=vtxbuf+v*vb_stride;
+            unsigned bad=0;   /* the first refused dword: 0/1 the position, else a non-finite float */
+            if((w[0]&0x7fffffffu)<=0x45800000u) {
+                bad=1;
+                if((w[1]&0x7fffffffu)<=0x45800000u) for(unsigned k=0;k<nfloats;k++) if((w[floats[k]]&0x7f800000u)==0x7f800000u) { bad=floats[k]; break; }
+            }
+            return refuse(m,"draw_vertex","vertex %u (element %u of %u) skip %02x dword %u = %08x (x %08x y %08x)",v,i,n,skip,bad,w[bad],w[0],w[1]);
+        }
         stamps[v]=stamp;
     }
     m->stats.vertex_checks+=checked;
@@ -559,7 +665,10 @@ static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint
     /* fx-q3scanout: a front clear is the 2D engine's fill of
      * front_offset/front_bd (upstream's words): the host proves the scanout
      * again, or names the private plane, before any word. */
-    if((flags&SAVAGE_FRONT) && nbox && m->front.front2d && m->front.front2d(m->host.ctx,0)) return -EINVAL;
+    if((flags&SAVAGE_FRONT) && nbox && m->front.front2d) {
+        int front=m->front.front2d(m->host.ctx,0);
+        if(front) return refuse(m,"clear_front_hook","host error=%d flags %x",front,flags);
+    }
     if(!m->host.plane) return 0;
     static const unsigned bits[3]={SAVAGE_FRONT,SAVAGE_BACK,SAVAGE_DEPTH};
     static const unsigned planes[3]={CIUKI_DRM_FRONT,CIUKI_DRM_BACK,CIUKI_DRM_DEPTH};
@@ -568,7 +677,8 @@ static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint
         /* (the scanout is not one of the lazily zeroed private planes) */
         if(k==0 && m->front_scanout) continue;
         int e=m->host.plane(m->host.ctx,planes[k],boxes[i].x1,boxes[i].y1,boxes[i].x2,boxes[i].y2,mask==0xffffffffu);
-        if(e) return e;
+        if(e) return refuse(m,"clear_plane","host error=%d plane=%u box %u: %u,%u-%u,%u",e,planes[k],i,
+            boxes[i].x1,boxes[i].y1,boxes[i].x2,boxes[i].y2);
     }
     return 0;
 }
@@ -582,14 +692,15 @@ static int ciuki_savage_swap(drm_savage_private_t *dev_priv,unsigned nbox,const 
      * touched. */
     if(m->front.front2d) {
         int whole=nbox==1 && !boxes[0].x1 && !boxes[0].y1 && boxes[0].x2==m->config.width && boxes[0].y2==m->config.height;
-        if(m->front.front2d(m->host.ctx,whole ? 2 : 1)) return -EINVAL;
+        int front=m->front.front2d(m->host.ctx,whole ? 2 : 1);
+        if(front) return refuse(m,"swap_front_hook","host error=%d whole=%d boxes=%u",front,whole,nbox);
     }
     if(!m->host.plane) return 0;
     for(unsigned i=0;i<nbox;i++) {
         const struct drm_clip_rect *b=boxes+i;
         int e=m->host.plane(m->host.ctx,CIUKI_DRM_BACK,b->x1,b->y1,b->x2,b->y2,0);
         if(!e && !m->front_scanout) e=m->host.plane(m->host.ctx,CIUKI_DRM_FRONT,b->x1,b->y1,b->x2,b->y2,1);
-        if(e) return e;
+        if(e) return refuse(m,"swap_plane","host error=%d box %u: %u,%u-%u,%u",e,i,b->x1,b->y1,b->x2,b->y2);
     }
     return 0;
 }
@@ -700,12 +811,18 @@ static int stage_read(struct mesa_drm *m,void *dst,const void *src,uint32_t byte
 }
 static int stage_copy(struct mesa_drm *m,drm_savage_cmdbuf_t *b)
 {
-    if(b->size>CM_COMMAND_BYTES/8 || b->vb_size>CM_VERTEX_BYTES || b->nbox>CM_BOXES ||
-        (b->size && !b->cmd_addr) || (b->vb_size && !b->vb_addr) || (b->nbox && !b->box_addr)) return -EINVAL;
+    m->dims[0]=b->size; m->dims[1]=b->vb_size; m->dims[2]=b->vb_stride; m->dims[3]=b->nbox; m->dims[4]=m->vertex_request;
+    if(b->size>CM_COMMAND_BYTES/8 || b->vb_size>CM_VERTEX_BYTES || b->nbox>CM_BOXES)
+        return refuse(m,"stage_bounds","size %u (max %u) vb_size %u (max %u) nbox %u (max %u)",b->size,CM_COMMAND_BYTES/8,
+            b->vb_size,CM_VERTEX_BYTES,b->nbox,CM_BOXES);
+    if((b->size && !b->cmd_addr) || (b->vb_size && !b->vb_addr) || (b->nbox && !b->box_addr))
+        return refuse(m,"stage_null","a named range has no address: commands %d vertices %d boxes %d",
+            b->size && !b->cmd_addr,b->vb_size && !b->vb_addr,b->nbox && !b->box_addr);
     m->temp_used=0;
     void *cmd=b->size ? mesa_drm_tmp_alloc(m,b->size,8) : NULL;
-    if (b->size && !cmd) return -ENOMEM;
+    if (b->size && !cmd) return refuse(m,"stage_memory","no room for %u command units",b->size),-ENOMEM;
     int e=stage_read(m,cmd,b->cmd_addr,b->size*8);
+    if (e) (void)refuse(m,"stage_read","commands: %u bytes unreadable",b->size*8);
     /* fx-q3cpu2 round 2: the vertex buffer is staged in its own place, at
      * its own offsets, without the leading bytes the client says no draw
      * of this command buffer names (the wire's skipped prefix). Mesa keeps
@@ -728,10 +845,14 @@ static int stage_copy(struct mesa_drm *m,drm_savage_cmdbuf_t *b)
     if (!e && vb) {
         e=stage_read(m,vb+skip,(const unsigned char *)b->vb_addr+skip,b->vb_size-skip);
         if (!e) { m->stats.vertex_bytes+=b->vb_size; m->stats.vertex_skipped+=skip; }
+        else (void)refuse(m,"stage_read","vertices: %u bytes after a prefix of %u unreadable",b->vb_size-skip,skip);
     }
     void *box=!e && b->nbox ? mesa_drm_tmp_alloc(m,b->nbox,sizeof(struct drm_clip_rect)) : NULL;
-    if (!e && b->nbox && !box) e=-ENOMEM;
-    if (!e) e=stage_read(m,box,b->box_addr,b->nbox*(uint32_t)sizeof(struct drm_clip_rect));
+    if (!e && b->nbox && !box) { e=-ENOMEM; (void)refuse(m,"stage_memory","no room for %u boxes",b->nbox); }
+    if (!e) {
+        e=stage_read(m,box,b->box_addr,b->nbox*(uint32_t)sizeof(struct drm_clip_rect));
+        if (e) (void)refuse(m,"stage_read","boxes: %u unreadable",b->nbox);
+    }
     if (e) return e;
     if (b->size) b->cmd_addr=cmd;
     if (b->vb_size) b->vb_addr=(void *)vb;
@@ -740,8 +861,12 @@ static int stage_copy(struct mesa_drm *m,drm_savage_cmdbuf_t *b)
 }
 int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) {
     if(!m || !data) return -EINVAL;
+    refusal_begin(m);
     /* A transport failure ended the client's command stream (file header). */
-    if(m->failed) return -EIO;
+    if(m->failed) {
+        (void)refuse(m,"client_failed","an earlier control of this client lost words in the transport");
+        refusal_end(m,command,-EIO,0); return -EIO;
+    }
     int e=0;
     drm_savage_cmdbuf_t captured={0};
     m->capture_frame=false;
@@ -749,7 +874,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     struct drm_device device={.dev_private=&m->upstream}; struct drm_file file={0};
     switch(command) {
     case DRM_SAVAGE_BCI_INIT: {
-        if(bytes!=sizeof(drm_savage_init_t)) { e=-EINVAL; break; }
+        if(bytes!=sizeof(drm_savage_init_t)) { e=refuse(m,"init_argument","%u bytes",(unsigned)bytes); break; }
         const drm_savage_init_t *i=data;
         if(i->func==SAVAGE_CLEANUP_BCI) { m->initialized=0; break; }
         if(i->func!=SAVAGE_INIT_BCI || i->dma_type!=(m->config.agp_texture_bytes ? SAVAGE_DMA_AGP : 0u) ||
@@ -759,12 +884,14 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
             i->depth_offset!=m->config.depth || i->fb_bpp!=m->config.color_bits ||
             i->depth_bpp!=m->upstream.depth_bpp || i->front_pitch!=m->config.color_pitch ||
             i->back_pitch!=m->config.color_pitch || i->depth_pitch!=m->config.depth_pitch ||
-            i->texture_offset!=m->config.texture || i->texture_size!=m->config.texture_bytes) e=-EINVAL;
+            i->texture_offset!=m->config.texture || i->texture_size!=m->config.texture_bytes)
+            e=refuse(m,"init_layout","func %u: a field differs from the client's layout",(unsigned)i->func);
         else m->initialized=1;
         break;
     }
     case DRM_SAVAGE_BCI_CMDBUF: {
-        if(!m->initialized || bytes!=sizeof(drm_savage_cmdbuf_t)) { e=-EINVAL; break; }
+        if(!m->initialized) { e=refuse(m,"not_initialized","command buffer before DRM_SAVAGE_BCI_INIT"); break; }
+        if(bytes!=sizeof(drm_savage_cmdbuf_t)) { e=refuse(m,"cmdbuf_argument","%u bytes",(unsigned)bytes); break; }
         drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
         e=stage_copy(m,&b);
         if(!e) e=buffer_checks(m,&b);
@@ -775,7 +902,10 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
          * conservatively invalidate its clip cache on every command buffer;
          * the original emitter then establishes both registers again. */
         forget_scissor(&m->upstream);
-        if(!e) e=savage_bci_cmdbuf(&device,&b,&file);
+        if(!e) {
+            m->cmd_base=b.cmd_addr;   /* (the staged copy upstream walks) */
+            e=savage_bci_cmdbuf(&device,&b,&file);
+        }
         break;
     }
     case DRM_SAVAGE_BCI_EVENT_EMIT:
@@ -817,8 +947,9 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     if(!e && m->error) e=-(int)m->error;
     /* Every emitted word went through the fake DMA; a direct BCI word
      * (other than the event's, dropped above) has no place to go. */
-    if(!e && m->bci_count) e=-EINVAL;
+    if(!e && m->bci_count) e=refuse(m,"bci_words","%u direct BCI words, first %08x",m->bci_count,m->bci[0]);
     if(!e && m->transport) e=-(int)m->transport;
+    refusal_end(m,command,e,m->submitted);
     if(e) {
         /* As Linux: the prefix upstream emitted is on the engine and the
          * client goes on. A transport failure lost words upstream emitted:
@@ -853,17 +984,29 @@ int mesa_drm_start(struct mesa_drm *m)
     return mesa_drm_ioctl(m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i));
 }
 
+/* fx-hlstep: a control the wire layer refuses before mesa_drm_ioctl. */
+static int wire_refuse(struct mesa_drm *m,unsigned command,const char *site,const char *fmt,...) __attribute__((format(printf,4,5)));
+static int wire_refuse(struct mesa_drm *m,unsigned command,const char *site,const char *fmt,...)
+{
+    if(!m) return -EINVAL;
+    refusal_begin(m);
+    va_list ap; va_start(ap,fmt); refusal_note(m,site,0,fmt,ap); va_end(ap);
+    refusal_end(m,command,-EINVAL,0);
+    return -EINVAL;
+}
 int mesa_drm_wire_control(struct mesa_drm *m,unsigned command,unsigned flags,void *data,uint32_t bytes,uint32_t *event)
 {
     if(command==DRM_SAVAGE_BCI_INIT) {
-        if(bytes || flags!=SAVAGE_INIT_BCI) return -EINVAL;
+        if(bytes || flags!=SAVAGE_INIT_BCI) return wire_refuse(m,command,"wire_init","bytes %u flags %u",bytes,flags);
         return mesa_drm_start(m);
     }
     if(command==DRM_SAVAGE_BCI_CMDBUF) {
-        if(bytes<sizeof(struct ciuki_drm_cmdbuf) || flags) return -EINVAL;
+        if(bytes<sizeof(struct ciuki_drm_cmdbuf) || flags) return wire_refuse(m,command,"wire_record","bytes %u flags %u",bytes,flags);
         const struct ciuki_drm_cmdbuf *h=data;
         uint64_t total=sizeof(*h)+(uint64_t)h->command_bytes+h->vertex_bytes+(uint64_t)h->box_count*8;
-        if(total!=bytes || (h->command_bytes&7u) || (h->vertex_bytes&3u) || h->box_count>CM_BOXES) return -EINVAL;
+        if(total!=bytes || (h->command_bytes&7u) || (h->vertex_bytes&3u) || h->box_count>CM_BOXES)
+            return wire_refuse(m,command,"wire_record","record of %u bytes: command_bytes %u vertex_bytes %u boxes %u",bytes,
+                h->command_bytes,h->vertex_bytes,h->box_count);
         unsigned char *p=(unsigned char *)data+sizeof(*h);
         drm_savage_cmdbuf_t b={.cmd_addr=(void *)p,.size=h->command_bytes/8,
             .vb_addr=(void *)(p+h->command_bytes),.vb_size=h->vertex_bytes,.vb_stride=h->vertex_stride,
@@ -871,13 +1014,13 @@ int mesa_drm_wire_control(struct mesa_drm *m,unsigned command,unsigned flags,voi
         return mesa_drm_ioctl(m,command,&b,sizeof(b));
     }
     if(command==DRM_SAVAGE_BCI_EVENT_EMIT || command==DRM_SAVAGE_BCI_EVENT_WAIT) {
-        if(bytes) return -EINVAL;
+        if(bytes) return wire_refuse(m,command,"wire_event","bytes %u",bytes);
         drm_savage_event_emit_t e={.count=*event,.flags=flags};
         int error=mesa_drm_ioctl(m,command,&e,sizeof(e));
         if(!error) *event=e.count;
         return error;
     }
-    return -EINVAL;
+    return wire_refuse(m,command,"wire_command","unknown command, flags %u bytes %u",flags,bytes);
 }
 
 /* fx-q3cpu round 3: CONTROL_REF. A command buffer names its three ranges
@@ -889,10 +1032,13 @@ int mesa_drm_wire_control_ref(struct mesa_drm *m,unsigned command,unsigned flags
     if(command!=DRM_SAVAGE_BCI_CMDBUF) return r ? -EINVAL : mesa_drm_wire_control(m,command,flags,NULL,0,event);
     /* fx-q3cpu2 round 2: a command buffer's flags are its skipped vertex
      * prefix in bytes (abi.h CIUKI_DRM_CONTROL_REF). */
-    if(!r || !read || (flags&3u) || flags>r->vertex_bytes || (r->command_bytes&7u) || (r->vertex_bytes&3u) || r->box_count>CM_BOXES ||
+    if(!r || !read) return wire_refuse(m,command,"wire_ref","no record or reader");
+    if((flags&3u) || flags>r->vertex_bytes || (r->command_bytes&7u) || (r->vertex_bytes&3u) || r->box_count>CM_BOXES ||
         r->command_bytes>CM_COMMAND_BYTES || r->vertex_bytes>CM_VERTEX_BYTES ||
         (r->command_bytes && !r->command_address) || (r->vertex_bytes && !r->vertex_address) ||
-        (r->box_count && !r->box_address)) return -EINVAL;
+        (r->box_count && !r->box_address))
+        return wire_refuse(m,command,"wire_ref","prefix %u command_bytes %u@%08x vertex_bytes %u@%08x stride %u boxes %u@%08x",flags,
+            r->command_bytes,r->command_address,r->vertex_bytes,r->vertex_address,r->vertex_stride,r->box_count,r->box_address);
     drm_savage_cmdbuf_t b={.cmd_addr=(void *)(uintptr_t)r->command_address,.size=r->command_bytes/8,
         .vb_addr=(void *)(uintptr_t)r->vertex_address,.vb_size=r->vertex_bytes,.vb_stride=r->vertex_stride,
         .box_addr=(void *)(uintptr_t)r->box_address,.nbox=r->box_count};

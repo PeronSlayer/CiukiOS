@@ -39,3 +39,10 @@ item 6; items 1-5 list the earlier lanes' changes, verified against the original
    `ciuki_savage_state` after `savage_verify_state_s3d` too, so the Savage3D/MX/IX register set
    gets the same CiukiOS target/texture/palette checks as the Savage4 set
    (`docs/design/savage-family-3d.md` section 4).
+7. **The command being dispatched, for the refusal record** (fx-hlstep, 2026-12-05, diagnostic only).
+   `savage_state.c`: three calls of `ciuki_savage_command` (`mesa_drm.c`, stores one pointer): in
+   `savage_dispatch_draw` for each draw of a group, and in `savage_bci_cmdbuf` where the walk reads a
+   command header and again before it dispatches a STATE, CLEAR or SWAP. No check and no emitted word
+   changes. `DRM_ERROR` (defined by the port header `mesa_drm_port.h`, not by these files) now records
+   upstream's text, function and line in the port's refusal record (`mesa_drm.h mesa_drm_refusal`),
+   which the owner writes to the log as `[3d] mesa refusal` where Linux writes the kernel log.

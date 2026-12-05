@@ -458,6 +458,64 @@ static void event_wrap(struct mock *m) {
     assert(!control(m,DRM_SAVAGE_BCI_EVENT_WAIT,&event,sizeof(event)) && m->submits==submits);
     puts("DRM logical completion: 65540 events, original 16-bit wrap/aging, zero redundant GPU fences PASS");
 }
+/* fx-hlstep: the command buffers of a client whose context is lost at
+ * every ioctl (sdk/mesa/drivers/savage/savage.c savage_command, fx-q3mesa2),
+ * when the command buffer fills while the register changes are being emitted
+ * with the texture address unchanged (savagestate.c savageUpdateRegister_s4
+ * and _s3d hold oldRegs.texAddr = ffffffff until its chunk is emitted;
+ * savageEmitContiguousRegs -> savageAllocCmdBuf -> savageFlushCmdBuf ->
+ * savageEmitOldState copied that marker as the state of a lost context).
+ * The buffer after it then began with texAddr = ffffffff and the kernel
+ * refused it as Linux does: Mesa printed "cmdbuf ioctl returned -22" and
+ * left the program (Half-Life in Training, trial boot 131). The saved state
+ * now holds the address the engine has. s3d: the Savage3D register set (one
+ * unit at 0x1a, state saved as 0x18..0x1c); else the Savage4 set (units at
+ * 0x22/0x23, state saved as 0x1e..0x39); units: the enabled texture units. */
+static struct { unsigned buffers,full,after,s3d; uint32_t texaddr[2]; } lost;
+static void lost_capture(void *ctx,const uint32_t h[4],const void *commands,const void *vertices,const void *boxes,bool frame) {
+    (void)ctx; (void)vertices; (void)boxes; (void)frame;
+    const drm_savage_cmd_header_t *c=commands; unsigned units=h[0]/8;
+    lost.buffers++;
+    if(units>=SAVAGE_CMDBUF_SIZE-1) { lost.full++; return; }
+    if(lost.full!=1 || lost.after) return;
+    /* The buffer after the full one: its first command is the saved state. */
+    const unsigned start=lost.s3d ? 0x18 : 0x1e,count=lost.s3d ? 5 : 28;
+    assert(units>(count+1)/2 && c->state.cmd==SAVAGE_CMD_STATE && c->state.global && c->state.start==start && c->state.count==count);
+    const uint32_t *regs=(const uint32_t *)(c+1);
+    lost.texaddr[0]=regs[(lost.s3d ? 0x1a : 0x22)-start]; lost.texaddr[1]=lost.s3d ? 0 : regs[0x23-start]; lost.after=1;
+}
+static void lost_context_state(struct mock *m,struct cm_context *ctx,unsigned s3d,unsigned units,void (*draw)(void)) {
+    savageContextPtr s=SAVAGE_CONTEXT(_mesa_get_current_context());
+    glFinish();
+    unsigned rejected=m->rejected,triangles=m->triangles,submits=m->submits;
+    const uint32_t texaddr0=m->state[s3d ? 0x1a : 0x22],texaddr1=m->state[0x23];
+    assert((texaddr0&7u)==2u && (s3d ? (m->state[0x1c]&0x10000u) : (m->state[0x27]&0x02000000u)));
+    assert(units==1 || (!s3d && (texaddr1&7u)==2u && (m->state[0x27]&0x04000000u)));
+    memset(&lost,0,sizeof(lost)); lost.s3d=s3d; mesa_drm_set_capture(m->drm,lost_capture,NULL);
+    /* One free unit: the next register chunk does not fit (empty STATE
+     * commands, which savage_dispatch_state returns from at once, stand
+     * for the draws and state changes of a frame of small surfaces). */
+    while((unsigned)(s->cmdBuf.write-s->cmdBuf.base)<s->cmdBuf.size-1u) {
+        drm_savage_cmd_header_t *h=savageAllocCmdBuf(s,0);
+        memset(h,0,sizeof(*h)); h->state.cmd=SAVAGE_CMD_STATE;
+    }
+    assert(m->submits==submits);
+    /* The same textures, another texture environment: the texture state is
+     * revalidated (SAVAGE_UPLOAD_TEX0 | TEX1) with the addresses the engine
+     * has. */
+    glActiveTextureARB(GL_TEXTURE0_ARB); glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    draw(); glFinish(); assert(glGetError()==GL_NO_ERROR);
+    mesa_drm_set_capture(m->drm,NULL,NULL);
+    struct cm_cost cost; cm_get_cost(ctx,&cost);
+    assert(!cost.error && m->rejected==rejected && m->triangles==triangles+1 && m->submits==submits+2);
+    assert(lost.full==1 && lost.after && lost.buffers==2);
+    assert(lost.texaddr[0]==texaddr0 && (s3d || units==1 || lost.texaddr[1]==texaddr1));
+    assert(s3d || lost.texaddr[1]!=0xffffffffu);   /* (a disabled unit's saved address is no marker either) */
+    assert(m->state[s3d ? 0x1a : 0x22]==texaddr0 && (units==1 || m->state[0x23]==texaddr1));
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    draw(); glFinish(); assert(glGetError()==GL_NO_ERROR && m->rejected==rejected && m->triangles==triangles+2);
+    struct mesa_drm_refusal r; mesa_drm_get_refusal(m->drm,&r); assert(!r.count);
+}
 #include "mesa_savage_frames.inc"
 #include "mesa_savage_family.inc"
 #include "mesa_q3cin.inc"
@@ -688,6 +746,76 @@ static void agp_heap_frame(void) {
     mesa_drm_destroy(m.drm); free(agp); free(aperture); free(fb);
     printf("Mesa Savage AGP heap: 512^2 texture in SAVAGE_AGP_HEAP (texAddr %08x, %u AGP uploads), verifier bounds, init map, swap PASS\n",addr,env.u.agp);
 }
+/* fx-hlstep: the refusal record (mesa_drm.h mesa_drm_refusal). The first
+ * buffer is the shape the trial machine refused (boot 131: error -22, no word
+ * of it on the engine): its first command is the whole Savage4 register
+ * state with the texture unit enabled and texAddr0 = ffffffff, which Linux
+ * savage_verify_texaddr refuses ("reserved bits"). That refusal is upstream's
+ * and stays; the record names it. Then one of the port's own per-buffer
+ * checks, one of its draw checks behind an accepted STATE, and an upstream
+ * draw check, each with the command it refused. */
+static void refusal_records(void) {
+    struct mock m={0}; struct mesa_drm_config c=layout();
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
+    m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
+    struct mesa_drm_refusal r; mesa_drm_get_refusal(m.drm,&r); assert(!r.count);
+    drm_savage_cmd_header_t cmds[20]={0};
+    cmds[0].state.cmd=SAVAGE_CMD_STATE; cmds[0].state.global=1; cmds[0].state.start=0x1e; cmds[0].state.count=28u;
+    uint32_t *regs=(uint32_t *)(cmds+1);
+    regs[0x33-0x1e]=(c.depth>>11)|(20u<<25)|0x80000000u;
+    regs[0x34-0x1e]=((c.back>>11)<<8)|20u|0x80000000u;
+    regs[0x27-0x1e]=0x02000000u|9u|(9u<<4)|(3u<<8);   /* tex0En, 512x512 ARGB8888 */
+    regs[0x22-0x1e]=0xffffffffu;                      /* savagestate.c's forced-emit marker */
+    cmds[15].prim.cmd=SAVAGE_CMD_VB_PRIM; cmds[15].prim.prim=SAVAGE_PRIM_TRILIST; cmds[15].prim.count=3;
+    uint32_t vertices[40]={0};
+    struct drm_clip_rect box={0,0,640,480};
+    drm_savage_cmdbuf_t b={.cmd_addr=cmds,.size=16,.vb_addr=vertices,.vb_size=sizeof(vertices),.vb_stride=10,.box_addr=&box,.nbox=1};
+    struct mesa_drm_stats t;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && !m.submits);
+    mesa_drm_get_stats(m.drm,&t); assert(t.rejected==1 && !t.partial && !t.words);
+    mesa_drm_get_refusal(m.drm,&r);
+    assert(r.count==1 && r.error==-22 && r.command==DRM_SAVAGE_BCI_CMDBUF && r.line && !strcmp(r.site,"savage_verify_texaddr"));
+    assert(!strcmp(r.text,"bad texAddr0 ffffffff (reserved bits)"));
+    assert(!r.at && (r.header[0]&255u)==SAVAGE_CMD_STATE && (r.header[0]>>16)==28u && (r.header[1]&65535u)==0x1e);
+    assert(r.size==16 && r.vb_size==sizeof(vertices) && r.vb_stride==10 && r.nbox==1 && !r.prefix && !r.words);
+    /* The state Mesa emits now (the address the engine holds) is accepted. */
+    regs[0x22-0x1e]=c.texture|2u;
+    assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)) && m.submits==1 && m.triangles==1);
+    mesa_drm_get_refusal(m.drm,&r); assert(r.count==1);
+    /* A per-buffer check of the port: before upstream's walk, no command. */
+    box.x2=641;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==1);
+    mesa_drm_get_refusal(m.drm,&r);
+    assert(r.count==2 && !r.line && !strcmp(r.site,"buffer_clip_rect") && r.at==UINT32_MAX && !r.header[0] && !r.words);
+    assert(!strcmp(r.text,"box 0 of 1: 0,0-641,480 outside drawable 640x480"));
+    box.x2=640;
+    /* A draw check of the port behind the accepted STATE: the prefix is on
+     * the engine (words), the record names the draw and the vertex dword. */
+    vertices[10+6]=0x7fc00000u;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==2 && m.triangles==1);
+    mesa_drm_get_refusal(m.drm,&r);
+    assert(r.count==3 && !r.line && !strcmp(r.site,"draw_vertex") && r.at==15 && r.words);
+    assert((r.header[0]&255u)==SAVAGE_CMD_VB_PRIM && (r.header[1]&65535u)==3 && !(r.header[1]>>16));
+    assert(!strcmp(r.text,"vertex 1 (element 1 of 3) skip 00 dword 6 = 7fc00000 (x 00000000 y 00000000)"));
+    mesa_drm_get_stats(m.drm,&t); assert(t.rejected==3 && t.partial==1);
+    vertices[10+6]=0;
+    /* An upstream draw check: its DRM_ERROR text and line. */
+    cmds[15].prim.count=4;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.triangles==1);
+    mesa_drm_get_refusal(m.drm,&r);
+    assert(r.count==4 && r.line && !strcmp(r.site,"savage_dispatch_vb_prim") && r.at==15 && (r.header[1]&65535u)==4);
+    assert(!strcmp(r.text,"wrong number of vertices 4 in TRILIST"));
+    /* A footprint outside the heap: named when the targets are computed. */
+    cmds[15].prim.count=3; regs[0x22-0x1e]=(c.texture+c.texture_bytes-2048u)|2u;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.triangles==1);
+    mesa_drm_get_refusal(m.drm,&r);
+    assert(r.count==5 && !strcmp(r.site,"texture_footprint") && r.at==15 && strstr(r.text,"footprint 1048576 bytes outside heap"));
+    regs[0x22-0x1e]=c.texture|2u;
+    assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)) && m.triangles==2);
+    mesa_drm_get_refusal(m.drm,&r); assert(r.count==5);
+    mesa_drm_destroy(m.drm);
+    puts("fx-hlstep refusal record: upstream texAddr marker refusal (first command, no word emitted), port buffer/draw/texture checks and an upstream draw check named with their command PASS");
+}
 int main(int argc,char **argv) {
     setbuf(stdout,NULL);
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
@@ -700,6 +828,7 @@ int main(int argc,char **argv) {
     if(argc==1) agp_heap_frame();
     if(argc==1) { control_ref_path(); vertex_skip_path(); }
     if(argc==1) continued_flushes();
+    if(argc==1) refusal_records();   /* fx-hlstep */
     if(argc==1) s3d_rejections();
     if(argc==1) family_frames();
     option_defaults();
@@ -754,6 +883,8 @@ int main(int argc,char **argv) {
     /* fx-agpport: without an AGP heap every texture stays in card memory. */
     assert((m.state[SAVAGE_TEXADDR0_S4]&7u)==2u && SAVAGE_CONTEXT(_mesa_get_current_context())->lastTexHeap==1);
     assert(!cm_swap(ctx)); assert(m.swaps);
+    lost_context_state(&m,ctx,0,2,triangle);   /* fx-hlstep */
+    puts("fx-hlstep lost-context state: a command buffer that fills while Mesa emits register changes saves the texture addresses the engine holds, the next buffer is accepted (SuperSavage, 2 units, real GL) PASS");
     verifier_rejections(&m);
     unsigned q3words=m.words;
     event_wrap(&m);
