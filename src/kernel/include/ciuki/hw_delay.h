@@ -47,6 +47,28 @@ static inline void hw_poll_point(struct hw_poll_budget *b)
     hw_delay_point();
     b->start = ktime_cycles(); b->reads = 0;
 }
+/* fx-q3cpu2: a bulk store loop (the Savage's faked-DMA page into the BCI,
+ * Linux v6.1.100 savage_fake_dma_flush, savage_bci.c 523-558: one BEGIN_BCI
+ * per page, then one store per word with nothing between the stores). The
+ * loop offers this point once per HW_POLL_BULK_WORDS stores instead of
+ * hw_poll_point before every store: on the trial machine the two clock
+ * calls a word and the safe point every 64 words cost more than the stores
+ * (docs/validation/fx-q3cpu2.md). The R1 bound is the elapsed one,
+ * unchanged: a safe point once half a millisecond has passed since the
+ * last, observed at most HW_POLL_BULK_WORDS stores late (under 0.5 us a
+ * store on the UC bus: 16 us). The access cap of hw_poll_point remains the
+ * rule only while the TSC is not calibrated, when no elapsed time can be
+ * read; with a calibrated TSC the stores are not counted as accesses. */
+#define HW_POLL_BULK_WORDS 32u
+static inline void hw_poll_bulk_point(struct hw_poll_budget *b, unsigned stores)
+{
+    uint64_t per_ms = ktime_tsc_per_ms();
+    if (per_ms) {
+        if (ktime_cycles() - b->start < per_ms / 2u) return;
+    } else if ((b->reads += stores) < 64u) return;
+    hw_delay_point();
+    b->start = ktime_cycles(); b->reads = 0;
+}
 static inline int hw_delay_us(uint32_t us, uint32_t step_us, int (*checkpoint)(void))
 {
     if (!step_us || step_us > HW_DELAY_STEP_US) step_us = HW_DELAY_STEP_US;

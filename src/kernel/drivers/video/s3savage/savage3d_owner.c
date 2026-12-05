@@ -2657,6 +2657,19 @@ static int mesa_plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t
     }
     return 0;
 }
+/* fx-q3cpu2 (mesa_drm.h mesa_drm_set_plane_pending): mesa_plane_use returns 0
+ * without an effect unless the client is lazy and the plane it names has a
+ * stale page: the tests at its head, repeated here with its plane mapping.
+ * Per plane: the private front plane of a client that draws to its back
+ * plane and swaps to the scanout is never used and stays stale. */
+static int mesa_plane_pending(void *ctx,unsigned plane)
+{
+    const struct savage_mesa_client *m=ctx;
+    if(!m->lazy) return 0;
+    if(plane==CIUKI_DRM_BACK && m->config.back==m->config.front) plane=CIUKI_DRM_FRONT;
+    unsigned r=plane==CIUKI_DRM_FRONT ? 0 : plane==CIUKI_DRM_BACK ? 1 : plane==CIUKI_DRM_DEPTH ? 2 : 4;
+    return r>2 || m->stale_pages[r]!=0;   /* (an unknown plane: let mesa_plane_use refuse it) */
+}
 /* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen
  * front buffer"; docs/validation/fx-q3scanout.md). The front buffer of the
  * client of an exclusive full-screen lease is the scanout, as upstream's
@@ -2773,6 +2786,7 @@ static int dri_screen(void *ctx)
     /* fx-q3scanout: the front-plane hooks (mesa_front2d, mesa_front_leave). */
     const struct mesa_drm_front_hooks front={mesa_front2d,mesa_front_leave};
     if(m->drm) mesa_drm_set_front(m->drm,&front);
+    if(m->drm) mesa_drm_set_plane_pending(m->drm,mesa_plane_pending);   /* fx-q3cpu2 */
     return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)
@@ -3556,9 +3570,10 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
      * fx-q3cpu round 4: flushes/fences (faked-DMA flushes, of which fenced:
      * one per control that emitted words) and partial (refused command
      * buffers whose prefix reached the engine, as Linux). */
-    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu",
+    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu bounds=%llu bounds_skipped=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
-        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial);
+        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial,
+        t.bounds,t.bounds_skipped);   /* fx-q3cpu2: draws with and without a pixel-bounds walk */
     /* fx-q3scanout: frames presented without a copy (the swap wrote the
      * scanout), swaps to the scanout, CPU front accesses served from it,
      * and why the client left that state (none: it never did). */

@@ -64,7 +64,10 @@ struct mesa_drm_config {
  * the refused command buffers whose emitted prefix reached the engine (as
  * Linux; the client goes on). draws counts vertex-buffer draws as upstream
  * dispatches them, once per clip rectangle. */
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial; };
+/* fx-q3cpu2: bounds counts the draws whose pixel bounds were computed for
+ * host.plane or a front-plane hook, bounds_skipped the draws that needed
+ * none (mesa_drm_set_plane_pending). */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped; };
 /* fx-q3scanout (owner decision 2026-12-04; docs/validation/fx-q3scanout.md):
  * the front-plane hooks of a host (mesa_drm_set_front), kept out of
  * mesa_drm_host so its positional initializers stay valid. Both are called
@@ -118,6 +121,18 @@ struct ciuki_drm_cmdbuf_ref;
 int mesa_drm_wire_control_ref(struct mesa_drm *,unsigned,unsigned,const struct ciuki_drm_cmdbuf_ref *,
     int (*)(void *,void *,uintptr_t,uint32_t),void *,uint32_t *);
 void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
+/* fx-q3cpu2, optional companion of host.plane (a call of its own, so the
+ * positional host tables of the tests and of the owner stay as they are):
+ * pending(ctx, plane) is nonzero while a host.plane call naming that plane
+ * (CIUKI_DRM_FRONT, BACK or DEPTH) could still do something, i.e. while a
+ * page of it waits for its first use. Zero for every plane a draw touches
+ * (its colour target and, with zBufEn, the depth plane): the host.plane
+ * calls would return 0 without an effect, so the verifier does not compute
+ * the draw's pixel bounds for them (two float conversions per index of
+ * every draw; once the planes have been used, which a game's first frames
+ * do, nothing reads the result). Not set: host.plane is asked for every
+ * draw, as before. */
+void mesa_drm_set_plane_pending(struct mesa_drm *,int (*pending)(void *,unsigned));
 
 /* Private diagnostic observer: only successful, fully staged/verified buffers.
  * The callback must consume borrowed bytes before returning. */

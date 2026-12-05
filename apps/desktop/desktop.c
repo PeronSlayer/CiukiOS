@@ -298,6 +298,7 @@ static int links_starting;   /* the shell thread's desk_launch_starting, read by
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 #include "links_watch.h"            /* fx-duke3dperf: what a folder signal re-arms */
+#include "lease_watch.h"            /* fx-q3cpu2: the watches polled under an exclusive lease */
 #include "settings_memo.h"          /* fx-duke3dperf round 3: desktop.cfg only when its text changed */
 static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
@@ -6526,7 +6527,11 @@ int main(int argc, char **argv)
         }
         /* fx-26: state-change watches (mixer master, drive namespace). */
         unsigned watched=nfds; int mixer_at=-1, media_at=-1;
-        int watch=gate ? -1 : mixer_watch_fd(d);
+        /* fx-q3cpu2: under an exclusive lease the mixer and shortcut-folder
+         * watches stay signalled in the kernel and are read on the first
+         * turn after it (lease_watch.h). */
+        const int lease_quiet=!gate && d->v3_lease_state==1 && !d->v3_lease_composed;
+        int watch=gate || !desk_lease_watch_polled(lease_quiet,DESK_WATCH_MIXER) ? -1 : mixer_watch_fd(d);
         if (watch>=0) { mixer_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         watch=gate ? -1 : media_watch_fd(d);
         if (watch>=0) { media_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
@@ -6547,7 +6552,8 @@ int main(int argc, char **argv)
         if (watch>=0) { session_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         watch=gate ? -1 : net_watch_fd(d);
         if (watch>=0) { net_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
-        unsigned links_n=gate ? 0 : links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
+        unsigned links_n=gate || !desk_lease_watch_polled(lease_quiet,DESK_WATCH_LINKS) ? 0 :
+            links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
         desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
         turn_mark_sleep();
