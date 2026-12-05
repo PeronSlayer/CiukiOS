@@ -58,7 +58,13 @@ struct links_watch_set {
     unsigned count, roots, unwatched, wide, ancestors;
     /* What the build that made this set did. */
     unsigned kept, probed, armed, closed, why;
+    unsigned names_only;   /* fx-q3cpu2 round 2: wide roots armed for names only by this build */
 };
+/* fx-q3cpu2 round 2: every root has a watch that reports each change of its
+ * shortcuts: none unwatched and none wide (a wide root is watched for names
+ * only; the periodic rescan covers its rewritten files). */
+static inline int links_watch_complete(const struct links_watch_set *s)
+{ return s->count && !s->unwatched && !s->wide; }
 /* The job's I/O: open a directory (descriptor, or -errno), arm a watch on
  * it (0, or -errno; *wide when the kernel watches more than asked), close. */
 struct links_watch_io {
@@ -105,6 +111,24 @@ static inline void links_watch_add(const struct links_watch_io *io, struct links
     int wide = 0;
     if (set->count >= LINKS_WATCH_MAX || io->arm(io->ctx, fd, ancestor, ancestor ? 0 : subtree, &wide)) {
         io->close_fd(io->ctx, fd); return;
+    }
+    /* fx-q3cpu2 round 2: a root's own watch the kernel could not follow
+     * exactly signals every change of its volume (CIUKI_DIR_WATCH_WIDE).
+     * With the write classes in its filter that is every write of every
+     * file: the system's log alone woke the desktop about four times a
+     * second and started a scan of the shortcut folders a second (trial
+     * machine, boot 128). Such a root is watched for names only (creations,
+     * removals and renames on the volume are rare) and counts as not
+     * completely watched (links_watch_complete), so the periodic rescan
+     * that serves an unwatched root finds a shortcut rewritten in place.
+     * The filter is fixed at a description's first arming: a new one. */
+    if (wide && !ancestor) {
+        io->close_fd(io->ctx, fd);
+        fd = io->open_dir(io->ctx, at);
+        if (fd < 0) return;
+        int still = 0;
+        if (io->arm(io->ctx, fd, 1, subtree, &still)) { io->close_fd(io->ctx, fd); return; }
+        set->names_only++;
     }
     unsigned n = set->count++;
     set->fd[n] = fd; set->ancestor[n] = (unsigned char)ancestor; set->wide_at[n] = (unsigned char)!!wide;

@@ -37,6 +37,44 @@ static struct savage_loader_context *by_fd(int fd) {
     for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->screen.fd==fd) return slots[i];
     return NULL;
 }
+/* fx-q3cpu2 round 2: the leading bytes of a command buffer's vertex range
+ * that none of its draws names: everything below its lowest vertex.
+ * Mesa keeps the client vertex buffer across a flush while it still holds
+ * indexed vertices (savageFlushCmdBufLocked resets it only when
+ * !savageHaveIndexedVerts, and savage_run_render releases the last draw's
+ * only when the next draw starts), so the next draw's vertices land behind
+ * the dead ones and every command buffer names the buffer from its start.
+ * The kernel need not copy what no draw names (abi.h CONTROL_REF format).
+ * The walk is the one of Linux savage_bci_cmdbuf over Mesa's own commands;
+ * anything it does not know ends it with no prefix (everything copied).
+ * dma_idx (0 from Mesa: this port has no DMA buffers) carries the result
+ * to the wire (savage_wire.c). */
+static unsigned savage_vertex_skip(const drm_savage_cmdbuf_t *b) {
+    if(!b->vb_size || !b->vb_stride || !b->cmd_addr) return 0;
+    unsigned lowest=b->vb_size/(b->vb_stride*4u);   /* no draw: nothing is named */
+    for(unsigned at=0;at<b->size;) {
+        const drm_savage_cmd_header_t *h=b->cmd_addr+at++;
+        switch(h->cmd.cmd) {
+        case SAVAGE_CMD_STATE: at+=(h->state.count+1u)/2u; break;
+        case SAVAGE_CMD_CLEAR: at++; break;
+        case SAVAGE_CMD_SWAP: break;
+        case SAVAGE_CMD_VB_PRIM:
+            if(h->prim.count && h->prim.start<lowest) lowest=h->prim.start;
+            break;
+        case SAVAGE_CMD_VB_IDX: {
+            unsigned n=h->idx.count;
+            if(at+(n+3u)/4u>b->size) return 0;
+            const uint16_t *index=(const uint16_t *)(b->cmd_addr+at);
+            for(unsigned i=0;i<n;i++) if(index[i]<lowest) lowest=index[i];
+            at+=(n+3u)/4u;
+            break;
+        }
+        default: return 0;
+        }
+    }
+    uint64_t bytes=(uint64_t)lowest*b->vb_stride*4u;
+    return bytes<b->vb_size ? (unsigned)bytes : b->vb_size;
+}
 static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
     struct savage_loader_context *c=ctx;
     if (!c || !c->display.ioctl) return -ENODEV;
@@ -65,6 +103,8 @@ static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
         if(s && trimmed.vb_addr==s->clientVtxBuf.buf &&
            s->clientVtxBuf.used<=trimmed.vb_size/4)
             trimmed.vb_size=s->clientVtxBuf.used*4;
+        /* fx-q3cpu2 round 2: the skipped prefix (savage_vertex_skip). */
+        trimmed.dma_idx=(int)savage_vertex_skip(&trimmed);
         data=&trimmed;
     }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);

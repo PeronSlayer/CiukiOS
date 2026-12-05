@@ -67,7 +67,10 @@ struct mesa_drm_config {
 /* fx-q3cpu2: bounds counts the draws whose pixel bounds were computed for
  * host.plane or a front-plane hook, bounds_skipped the draws that needed
  * none (mesa_drm_set_plane_pending). */
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped; };
+/* Round 2: vertex_bytes is the vertex data the command buffers named,
+ * vertex_skipped the leading part of it that was not copied because no
+ * draw of its command buffer named it (stage_copy). */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped,vertex_bytes,vertex_skipped; };
 /* fx-q3scanout (owner decision 2026-12-04; docs/validation/fx-q3scanout.md):
  * the front-plane hooks of a host (mesa_drm_set_front), kept out of
  * mesa_drm_host so its positional initializers stay valid. Both are called

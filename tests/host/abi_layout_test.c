@@ -3668,6 +3668,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DIR_NOTIFY_CREATION", CIUKI_DIR_NOTIFY_CREATION, 64u},
     {"constant.CIUKI_DIR_NOTIFY_SECURITY", CIUKI_DIR_NOTIFY_SECURITY, 256u},
     {"constant.CIUKI_DIR_NOTIFY_ALL", CIUKI_DIR_NOTIFY_ALL, 383u},
+    {"constant.CIUKI_DIR_WATCH_LEVELS", CIUKI_DIR_WATCH_LEVELS, 8u},   /* fx-q3cpu2 round 2 */
     {"constant.CIUKI_DIR_WATCH_WIDE", CIUKI_DIR_WATCH_WIDE, 1u},
     {"constant.CIUKI_PPP_VERSION", CIUKI_PPP_VERSION, 1u},
     {"constant.CIUKI_PPP_CHUNK", CIUKI_PPP_CHUNK, 1024u},

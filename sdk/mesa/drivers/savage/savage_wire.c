@@ -24,13 +24,29 @@
  * resume between EMIT and WAIT and is never submitted to the kernel. All
  * such fences may share a tag because none has outstanding hardware work. */
 #define CM_SAVAGE_COMPLETED_EVENT 0x10000u
+/* fx-q3cpu2 round 2: vertex bytes the command buffers named and, of them,
+ * the skipped prefixes (diagnostics and host tests; WGL serializes entry). */
+unsigned long long cm_savage_vertex_named,cm_savage_vertex_skipped;
 int cm_savage_wire_control(void *opaque,cm_exchange exchange,unsigned command,void *data,size_t bytes) {
     struct ciuki_w32_render3d_args a={.kind=CM_SAVAGE_KIND,.resource=command};
     if(command==DRM_SAVAGE_BCI_CMDBUF) {
         if(bytes!=sizeof(drm_savage_cmdbuf_t)) return -22;
         const drm_savage_cmdbuf_t *b=data;
         uint64_t size=sizeof(struct ciuki_drm_cmdbuf)+(uint64_t)b->size*8+b->vb_size+(uint64_t)b->nbox*8;
-        if(size>327680 || b->dma_idx || b->discard) return -22;
+        /* fx-q3cpu2 round 2: this port has no DMA buffers; in the glue's own
+         * copy of the argument (savage.c savage_command) dma_idx carries
+         * the skipped vertex prefix in bytes, the CONTROL_REF's format
+         * (abi.h). The inline record of a 64-bit host model carries the
+         * whole range, with the skipped prefix replaced by quiet NaNs: the
+         * kernel's vertex check refuses a non-finite position, so on the
+         * host model every draw that named a skipped vertex would be
+         * refused, and every host test that draws through Mesa proves the
+         * prefix exact. */
+        if(size>327680 || (b->dma_idx&3) || (unsigned)b->dma_idx>b->vb_size || b->discard) return -22;
+#if UINTPTR_MAX<=0xffffffffu
+        a.format=(unsigned)b->dma_idx;
+#endif
+        cm_savage_vertex_named+=b->vb_size; cm_savage_vertex_skipped+=(unsigned)b->dma_idx;
 #if UINTPTR_MAX<=0xffffffffu
         struct ciuki_drm_cmdbuf_ref r={(uint32_t)(uintptr_t)b->cmd_addr,b->size*8,(uint32_t)(uintptr_t)b->vb_addr,
             b->vb_size,b->vb_stride,(uint32_t)(uintptr_t)b->box_addr,b->nbox};
@@ -41,7 +57,9 @@ int cm_savage_wire_control(void *opaque,cm_exchange exchange,unsigned command,vo
         memcpy(buffer,&header,sizeof(header));
         unsigned at=sizeof(header);
         if(b->size) memcpy(buffer+at,b->cmd_addr,b->size*8); at+=b->size*8;
-        if(b->vb_size) memcpy(buffer+at,b->vb_addr,b->vb_size); at+=b->vb_size;
+        if(b->vb_size) memcpy(buffer+at,b->vb_addr,b->vb_size);
+        for(unsigned i=0;i+4u<=(unsigned)b->dma_idx;i+=4) memcpy(buffer+at+i,&(uint32_t){0x7fc00000u},4);
+        at+=b->vb_size;
         if(b->nbox) memcpy(buffer+at,b->box_addr,b->nbox*8);
         a.bytes=(unsigned)size; return exchange(opaque,&a,buffer);
 #endif

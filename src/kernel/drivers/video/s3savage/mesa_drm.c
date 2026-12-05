@@ -93,6 +93,12 @@ struct mesa_drm {
     bool front_scanout;
     struct mesa_drm_front_hooks front;
     int (*plane_pending)(void *,unsigned);   /* fx-q3cpu2 (mesa_drm_set_plane_pending) */
+    /* fx-q3cpu2 round 2: the staged vertex buffer has a place of its own
+     * (CM_VERTEX_BYTES, zeroed at create), so that a command buffer's
+     * unnamed leading vertices need no copy (stage_copy); vertex_request
+     * is that prefix, in bytes, for the ioctl being run. */
+    unsigned char *vertex_keep;
+    uint32_t vertex_request;
 };
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
     if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
@@ -113,6 +119,9 @@ void mesa_drm_copy(struct mesa_drm *m,void *d,const void *s,size_t bytes) {
     memcpy(d,s,bytes); m->stats.recopied_bytes+=bytes;
 }
 void *mesa_drm_memdup(struct mesa_drm *m,const void *p,size_t bytes) {
+    /* fx-q3cpu2 round 2: the vertex buffer is staged in its own place,
+     * not in the arena; upstream's memdup_user of it is that copy. */
+    if (p==m->vertex_keep && bytes<=CM_VERTEX_BYTES) return m->vertex_keep;
     void *d=mesa_drm_tmp_alloc(m,bytes,1);
     if (!d) return (void *)(intptr_t)-ENOMEM;
     mesa_drm_copy(m,d,p,bytes); return d;
@@ -330,14 +339,26 @@ static int targets_valid(struct mesa_drm *m) {
     if (S3_SAVAGE3D_SERIES(c->chipset)) return texture_valid_s3d(m);
     return texture_valid(m,0) && texture_valid(m,1);
 }
-static int vertex_valid(const uint32_t *v,unsigned skip) {
-    if((v[0]&0x7fffffffu)>0x45800000u || (v[1]&0x7fffffffu)>0x45800000u) return 0; /* 4096, including the hardware subpixel bias at the right edge. */
-    unsigned at=2;
+/* A vertex is valid when its position is within 4096 in magnitude
+ * (including the hardware subpixel bias at the right edge; a NaN or an
+ * infinity is above it) and every float it carries besides is finite: of
+ * the eight optional dwords after X and Y (Z, W, the two colours, U0, V0,
+ * U1, V1; a set skip bit leaves one out) all but the colours.
+ * fx-q3cpu2 round 2: the layout is the same for every vertex of a draw, so
+ * the dwords to test are listed once per draw (vertex_floats) instead of
+ * walking the eight skip bits for every vertex. */
+static unsigned vertex_floats(unsigned skip,uint8_t at[8]) {
+    unsigned n=0,dword=2;
     for(unsigned i=0;i<8;i++) {
         if(skip&(1u<<i)) continue;
-        if(i!=2 && i!=3 && (v[at]&0x7f800000u)==0x7f800000u) return 0;
-        at++;
+        if(i!=2 && i!=3) at[n++]=(uint8_t)dword;
+        dword++;
     }
+    return n;
+}
+static inline int vertex_valid(const uint32_t *v,const uint8_t *at,unsigned n) {
+    if((v[0]&0x7fffffffu)>0x45800000u || (v[1]&0x7fffffffu)>0x45800000u) return 0;
+    for(unsigned k=0;k<n;k++) if((v[at[k]]&0x7f800000u)==0x7f800000u) return 0;
     return 1;
 }
 /* fx-q3perf4: a vertex is validated once per command buffer and layout
@@ -514,12 +535,14 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
     uint32_t *const stamps=m->vertex_stamp;
     const uint32_t stamp=(m->vertex_generation<<8)|skip;
     unsigned checked=0;
+    uint8_t floats[8];
+    const unsigned nfloats=vertex_floats(skip,floats);
     for(unsigned i=0;i<n;i++) {
         unsigned v=idx ? idx[i] : start+i;
         if(v>=nv) { m->stats.vertex_checks+=checked; return -EINVAL; }
         if(stamps[v]==stamp) continue;
         checked++;
-        if(!vertex_valid(vtxbuf+v*vb_stride,skip)) { m->stats.vertex_checks+=checked; return -EINVAL; }
+        if(!vertex_valid(vtxbuf+v*vb_stride,floats,nfloats)) { m->stats.vertex_checks+=checked; return -EINVAL; }
         stamps[v]=stamp;
     }
     m->stats.vertex_checks+=checked;
@@ -593,7 +616,9 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
     m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
     m->vertex_stamp=h->alloc(h->ctx,CM_VERTICES*sizeof(*m->vertex_stamp));
-    if(!m->temp || !m->vertex_stamp) { mesa_drm_destroy(m); return NULL; }
+    m->vertex_keep=h->alloc(h->ctx,CM_VERTEX_BYTES);   /* fx-q3cpu2 round 2 */
+    if(!m->temp || !m->vertex_stamp || !m->vertex_keep) { mesa_drm_destroy(m); return NULL; }
+    memset(m->vertex_keep,0,CM_VERTEX_BYTES);   /* (a skipped prefix never shows another owner's bytes) */
     memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp));
     drm_savage_private_t *p=&m->upstream;
     p->port=m; p->chipset=c->chipset; p->fb_bpp=c->color_bits; p->depth_bpp=c->depth_bits==16?16:32;
@@ -640,6 +665,7 @@ void mesa_drm_destroy(struct mesa_drm *m) {
     struct mesa_drm_host h=m->host;
     if(m->temp) h.free(h.ctx,m->temp);
     if(m->vertex_stamp) h.free(h.ctx,m->vertex_stamp);
+    if(m->vertex_keep) h.free(h.ctx,m->vertex_keep);
     h.free(h.ctx,m);
 }
 static int wait_logical(struct mesa_drm *m,uint32_t count)
@@ -680,15 +706,35 @@ static int stage_copy(struct mesa_drm *m,drm_savage_cmdbuf_t *b)
     void *cmd=b->size ? mesa_drm_tmp_alloc(m,b->size,8) : NULL;
     if (b->size && !cmd) return -ENOMEM;
     int e=stage_read(m,cmd,b->cmd_addr,b->size*8);
-    void *vb=!e && b->vb_size ? mesa_drm_tmp_alloc(m,b->vb_size,1) : NULL;
-    if (!e && b->vb_size && !vb) e=-ENOMEM;
-    if (!e) e=stage_read(m,vb,b->vb_addr,b->vb_size);
+    /* fx-q3cpu2 round 2: the vertex buffer is staged in its own place, at
+     * its own offsets, without the leading bytes the client says no draw
+     * of this command buffer names (the wire's skipped prefix). Mesa keeps
+     * the client buffer across a flush while it still holds indexed
+     * vertices (savageFlushCmdBufLocked resets it only when
+     * !savageHaveIndexedVerts; savage_run_render releases the last draw's
+     * only when the next one starts) and appends the next draw's vertices
+     * behind them, so a command buffer names its vertex data from the
+     * start of the buffer although its draws begin far into it; Linux
+     * copies the dead prefix again every time (memdup_user of vb_size).
+     * The bytes below the skipped prefix are whatever an earlier command
+     * buffer of this client left there, or the zeros of mesa_drm_create.
+     * A draw that names one of them all the same gets the usual checks
+     * (ciuki_savage_draw: every vertex a draw names, in this buffer's
+     * walk) on the client's own stale or zero bytes. */
+    unsigned char *vb=!e && b->vb_size ? m->vertex_keep : NULL;
+    uint32_t skip=m->vertex_request;
+    m->vertex_request=0;
+    if (skip>b->vb_size || (skip&3u)) skip=0;
+    if (!e && vb) {
+        e=stage_read(m,vb+skip,(const unsigned char *)b->vb_addr+skip,b->vb_size-skip);
+        if (!e) { m->stats.vertex_bytes+=b->vb_size; m->stats.vertex_skipped+=skip; }
+    }
     void *box=!e && b->nbox ? mesa_drm_tmp_alloc(m,b->nbox,sizeof(struct drm_clip_rect)) : NULL;
     if (!e && b->nbox && !box) e=-ENOMEM;
     if (!e) e=stage_read(m,box,b->box_addr,b->nbox*(uint32_t)sizeof(struct drm_clip_rect));
     if (e) return e;
     if (b->size) b->cmd_addr=cmd;
-    if (b->vb_size) b->vb_addr=vb;
+    if (b->vb_size) b->vb_addr=(void *)vb;
     if (b->nbox) b->box_addr=box;
     return 0;
 }
@@ -841,14 +887,16 @@ int mesa_drm_wire_control_ref(struct mesa_drm *m,unsigned command,unsigned flags
     const struct ciuki_drm_cmdbuf_ref *r,int (*read)(void *,void *,uintptr_t,uint32_t),void *ctx,uint32_t *event)
 {
     if(command!=DRM_SAVAGE_BCI_CMDBUF) return r ? -EINVAL : mesa_drm_wire_control(m,command,flags,NULL,0,event);
-    if(!r || !read || flags || (r->command_bytes&7u) || (r->vertex_bytes&3u) || r->box_count>CM_BOXES ||
+    /* fx-q3cpu2 round 2: a command buffer's flags are its skipped vertex
+     * prefix in bytes (abi.h CIUKI_DRM_CONTROL_REF). */
+    if(!r || !read || (flags&3u) || flags>r->vertex_bytes || (r->command_bytes&7u) || (r->vertex_bytes&3u) || r->box_count>CM_BOXES ||
         r->command_bytes>CM_COMMAND_BYTES || r->vertex_bytes>CM_VERTEX_BYTES ||
         (r->command_bytes && !r->command_address) || (r->vertex_bytes && !r->vertex_address) ||
         (r->box_count && !r->box_address)) return -EINVAL;
     drm_savage_cmdbuf_t b={.cmd_addr=(void *)(uintptr_t)r->command_address,.size=r->command_bytes/8,
         .vb_addr=(void *)(uintptr_t)r->vertex_address,.vb_size=r->vertex_bytes,.vb_stride=r->vertex_stride,
         .box_addr=(void *)(uintptr_t)r->box_address,.nbox=r->box_count};
-    m->read=read; m->read_ctx=ctx;
+    m->read=read; m->read_ctx=ctx; m->vertex_request=flags;
     int e=mesa_drm_ioctl(m,command,&b,sizeof(b));
     m->read=NULL; m->read_ctx=NULL;
     return e;

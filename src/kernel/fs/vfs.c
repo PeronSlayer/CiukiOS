@@ -1087,9 +1087,17 @@ static void watch_added_key(struct vfs *v, struct fat_volume *vol, struct fs_ro_
     for (unsigned i=0;i<VFS_WATCHES;i++) {
         struct vfs_watch *w=v->watches[i];
         if (!w || !watch_on(w,vol,ro) || !w->subtree || w->wide || !watch_has(w,parent)) continue;
-        if (!exact) w->wide=true;
+        /* fx-q3cpu2 round 2: a bounded watch does not follow a directory
+         * below its last level; one that arrives at the last level has no
+         * watched subdirectories, so a moved one is exact there. */
+        unsigned level=0;
+        if (w->levels) {
+            for (unsigned k=0;k<w->ndirs;k++) if (w->dirs[k]==parent) { level=w->level[k]+1u; break; }
+            if (!level || level>w->levels) continue;
+        }
+        if (!exact && (!w->levels || level<w->levels)) w->wide=true;
         if (!child || watch_has(w,child)) continue;
-        if (w->ndirs<VFS_WATCH_DIRS) w->dirs[w->ndirs++]=child; else w->wide=true;
+        if (w->ndirs<VFS_WATCH_DIRS) { w->level[w->ndirs]=(uint8_t)level; w->dirs[w->ndirs++]=child; } else w->wide=true;
     }
 }
 static void watch_dir_added(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t child, bool exact) {
@@ -1100,7 +1108,9 @@ static void watch_removed_key(struct vfs *v, struct fat_volume *vol, struct fs_r
     for (unsigned i=0;i<VFS_WATCHES;i++) {
         struct vfs_watch *w=v->watches[i];
         if (!w || !watch_on(w,vol,ro) || !w->subtree) continue;
-        for (unsigned k=1;k<w->ndirs;k++) if (w->dirs[k]==child) { w->dirs[k]=w->dirs[--w->ndirs]; break; }
+        for (unsigned k=1;k<w->ndirs;k++) if (w->dirs[k]==child) {
+            w->dirs[k]=w->dirs[--w->ndirs]; w->level[k]=w->level[w->ndirs]; break;
+        }
     }
 }
 static void watch_dir_removed(struct vfs *v, struct fat_volume *vol, uint32_t child) {
@@ -1219,12 +1229,13 @@ static int watch_insert(struct vfs *v, struct vfs_watch *w) {
     fs_lock_drop(&v->identity_lock);
     return 0;
 }
-static struct vfs_watch *watch_new(uint64_t dir, bool subtree, uint32_t filter, uint32_t owner, void (*signal)(void *), void *context) {
+static struct vfs_watch *watch_new(uint64_t dir, unsigned subtree, uint32_t filter, uint32_t owner, void (*signal)(void *), void *context) {
     if (!filter || (filter&~VFS_NOTIFY_ALL)) return 0;
     struct vfs_watch *w=fs_alloc(sizeof(*w)); if (!w) return 0;
     memset(w,0,sizeof(*w));
     w->dir=dir; w->filter=filter; w->owner=owner; w->drive=26;
-    w->subtree=subtree; w->dirs[0]=w->dir; w->ndirs=1; w->signal=signal; w->context=context;
+    w->subtree=subtree!=0; w->dirs[0]=w->dir; w->ndirs=1; w->signal=signal; w->context=context;
+    w->levels=(uint8_t)(subtree>1 && subtree<=VFS_WATCH_LEVELS ? subtree : 0); w->level[0]=1;
     return w;
 }
 /* fx-duke3dperf: the arming walk of a subtree watch reads up to
@@ -1274,7 +1285,7 @@ static void watch_scan_publish(struct vfs *v, struct vfs_watch *w, const struct 
     if (s->run_max>v->watch_scan_run_max) v->watch_scan_run_max=s->run_max;
     fs_lock_drop(&v->identity_lock);
 }
-int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bool subtree, uint32_t filter,
+int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, unsigned subtree, uint32_t filter,
                          uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
     if (!vol || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
     struct vfs_watch *w=watch_new(watch_key(vol,dir),subtree,filter,owner,signal,context); if (!w) return -FS_ENOMEM;
@@ -1288,8 +1299,10 @@ int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bo
     for (unsigned i=0;subtree && i<VFS_WATCH_DIRS;) {
         fs_lock_take(&v->identity_lock);
         bool more=i<w->ndirs && !w->wide; uint32_t cluster=more ? (uint32_t)w->dirs[i] : 0;
+        bool last=more && w->levels && w->level[i]>=w->levels;   /* fx-q3cpu2: nothing below it is followed */
         fs_lock_drop(&v->identity_lock);
         if (!more) break;
+        if (last) { i++; continue; }
         uint32_t cursor=0; struct fat_entry e; int resume=0;
         while (!vfs_dir_step_locked(v,vol,cluster ? cluster : vol->root,0,&cursor,&e,false)) {
             if (watch_scan_step(&scan) && drive<26) {
@@ -1310,7 +1323,7 @@ int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bo
     *out=w;
     return 0;
 }
-int vfs_watch_add_ro_locked(struct vfs *v, unsigned drive, struct fs_ro_volume *ro, uint64_t dir, bool subtree, uint32_t filter,
+int vfs_watch_add_ro_locked(struct vfs *v, unsigned drive, struct fs_ro_volume *ro, uint64_t dir, unsigned subtree, uint32_t filter,
                             uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
     if (!ro || drive>=26 || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
     struct vfs_watch *w=watch_new(dir,subtree,filter,owner,signal,context); if (!w) return -FS_ENOMEM;
@@ -1322,8 +1335,10 @@ int vfs_watch_add_ro_locked(struct vfs *v, unsigned drive, struct fs_ro_volume *
     for (unsigned i=0;scan && i<VFS_WATCH_DIRS;) {
         fs_lock_take(&v->identity_lock);
         bool more=i<w->ndirs && !w->wide; uint64_t id=more ? w->dirs[i] : 0;
+        bool last=more && w->levels && w->level[i]>=w->levels;   /* fx-q3cpu2 */
         fs_lock_drop(&v->identity_lock);
         if (!more) break;
+        if (last) { i++; continue; }
         uint32_t cursor=0; struct fs_ro_node n; int resume=0;
         while (!VFS_IO(v,fs_ro_next(ro,id,&cursor,&n))) {
             if (watch_scan_step(&walk)) {   /* fx-duke3dperf: as the FAT walk */
@@ -1373,12 +1388,13 @@ void vfs_watch_network_changed(void *ctx, const char *root, unsigned root_bytes,
     }
     fs_lock_drop(&v->identity_lock);
 }
-int vfs_watch_add_network(struct vfs *v, uint32_t uid, uint32_t session, const char *unc, const char *display, bool subtree,
+int vfs_watch_add_network(struct vfs *v, uint32_t uid, uint32_t session, const char *unc, const char *display, unsigned subtree,
                           uint32_t filter, uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
     if (!unc || !display || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
     size_t un=strlen(unc), dn=strlen(display);
     if (un<2 || un>=VFS_WATCH_NET_PATH || dn>=VFS_WATCH_NET_PATH) return -FS_ENAMETOOLONG;
     struct vfs_watch *w=watch_new(0,subtree,filter,owner,signal,context); if (!w) return -FS_ENOMEM;
+    w->levels=0;   /* (fx-q3cpu2: a share's listing is not bounded by levels) */
     w->net=fs_contig_alloc(sizeof(*w->net));
     if (!w->net) { watch_free(w); return -FS_ENOMEM; }
     memset(w->net,0,sizeof(*w->net));
