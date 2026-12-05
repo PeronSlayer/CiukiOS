@@ -517,6 +517,12 @@ void u32_gdi_ensure(void) {
   *(void **)(&unlock_hook) = GetProcAddress(module, "w32_gdi_unlock_hook");
   if (unlock_hook)
     unlock_hook(drawn);
+  /* fx-hltrain, optional: GDI gets USER's display queries here, once, and
+   * never looks them up through the loader inside its own lock. */
+  void(W32API * user_display)(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *));
+  *(void **)(&user_display) = GetProcAddress(module, "w32_gdi_user_display");
+  if (user_display)
+    user_display(w32_user_display_caps, w32_user_display_format);
 }
 
 /* Owner-display renders in the owner's local GDI DC, then the viewer draws

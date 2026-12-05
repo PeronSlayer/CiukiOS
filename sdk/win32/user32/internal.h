@@ -131,6 +131,11 @@ struct u32_window {
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
   struct u32_region update, damage;
+  /* fx-hltrain: the bounding box (surface coordinates) of everything drawn
+   * on this root's surface since the surface was made; empty: nothing yet
+   * (a fresh kernel surface is zero, black). The lease composition shows a
+   * top-level window only inside it (display.c u32_display_drawn). */
+  RECT drawn;
   /* fx-deskaccel round 2: a scroll of the root surface not yet published
    * (DESK_SCROLL, sent by the flush before this window's DAMAGE batch):
    * scroll_dest (root-surface coordinates) holds what was at
@@ -502,6 +507,7 @@ void u32_caret_input(void);
 void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
+void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */
 BOOL u32_try_lock(void); /* fx-hlplay: USER lock only if free; u32_unlock releases */
 void u32_pump_without_session(void); /* fx-hlplay: u32_pump minus the session poll */
 void u32_yield(void); /* fx-hlplay: give up the processor, USER lock released */

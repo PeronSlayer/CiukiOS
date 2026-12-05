@@ -218,6 +218,8 @@ static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err);
 static uint32_t lsc_native(uint32_t rgb);
 static void lsc_forget(unsigned slot);
 static void lsc_page_ready(unsigned slot);
+static bool lsc_promote(void);
+static bool live(void);
 /* fx-hlcursor: the pointer during a parked 3D claim, and its evidence. */
 static bool lsc_parked_claim(void);
 /* fx-gldemo2: any 3D client's claim parked between its requests (the
@@ -855,6 +857,9 @@ static void accel_marker_step(void)
     stub_attempt_clear();
     kmutex_lock(&presenter);
     accel_initializing = false;
+    /* fx-hltrain: the accelerator of a leased mode is ready: its hardware
+     * cursor takes the pointer the desktop set at the grant. */
+    if (live() && !changing) (void)lsc_promote();
     presenter_unlock();
     accel_queued = false;
     accel_class_end();
@@ -1398,6 +1403,7 @@ int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
         lsc_busy(generation); err = -EBUSY; goto done;
     }
     if (generation != device.generation) { err = -EAGAIN; goto done; }
+    (void)lsc_promote();   /* fx-hltrain: the hardware cursor takes a pointer it could not show at its SET */
     if (lsc_track(generation,x,y,&err)) goto done;   /* fx-gamecursor2: the lease's software pointer */
     if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
         err = -EOPNOTSUPP; goto done;
@@ -1658,6 +1664,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
          * in software until a two-colour shape hands it back. 1: continue
          * with the hardware cursor below. */
         bool hardware = acceleration && !policy_software_cursor() && (acceleration->capabilities(acceleration->ctx)&2u);
+        if (hardware && q->operation != CIUKI_ACCEL_CURSOR_SET) (void)lsc_promote();   /* fx-hltrain */
         err = lsc_request(q,hardware);
         if (err != 1) goto done;
         err = -ENODEV; lease_hw = true;
@@ -4393,6 +4400,10 @@ static struct {
     uint32_t w, h, serial;
     uint32_t *palette, *argb;
     struct lcur_saved *page;    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
+    /* fx-hltrain: the two-colour shape a software pointer was made from,
+     * kept so the hardware cursor can take it over (lsc_promote). */
+    bool mono;
+    uint32_t mono_mask[32], mono_image[32], mono_fg, mono_bg;
     struct fbdev_lease_cursor_stats stats;
 } lsc;
 static struct lease_cursor_backing {
@@ -4597,6 +4608,62 @@ static int lsc_sync(unsigned slot)
     if (!e) lsc_paid(slot);
     return e;
 }
+/* fx-hltrain: a two-colour pointer that went to software only because no
+ * hardware cursor was usable when its shape arrived goes to the hardware
+ * cursor as soon as one is. Presenter held, no drawing claim.
+ *
+ * A lease is granted with its mode set, and the mode's accelerator starts
+ * after the grant (the driver's engine initialisation: 106 ms on the trial
+ * Savage, then the 3D probe). The desktop sets the lease's pointer at the
+ * grant, so that first shape was always drawn in software, and stayed so
+ * until the program changed the cursor shape. A software pointer leaves the
+ * page for every frame that overlaps it and returns after it: over a
+ * program that repaints continuously (the Half-Life launcher's animation)
+ * it blinked from the start (trial upd13h boot 128: "lease-cursor
+ * token=7880 software=1 ... draws=379 restores=379 excludes=165" beside
+ * "lease-cursor-hw ... hw_shapes=42 ... final=hw").
+ *
+ * Windows 98: the display driver decides for each SetCursor whether its
+ * hardware cursor can show the shape and falls back to the DIB engine's
+ * software cursor otherwise (Windows 95 DDK, Display Drivers, "Cursor
+ * Support": SetCursor/MoveCursor/CheckCursor); the driver is loaded and its
+ * hardware initialised before the first cursor is set, so a two-colour
+ * 32x32 pointer is never in software on a chip with a hardware cursor. */
+static bool lsc_hardware(void)
+{
+    return acceleration && !accel_initializing && !policy_software_cursor() &&
+        (acceleration->capabilities(acceleration->ctx)&2u);
+}
+static bool lsc_promote(void)
+{
+    if (!lsc_lease(device.generation) || !lsc.sw || !lsc.shape || !lsc.mono || !lsc_hardware()) return false;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    bool claimed=present_begin(&device,&busy);
+    if (!claimed && !render3d_claim_parked()) return false;
+    struct accel_cursor cursor;
+    memcpy(cursor.mask,lsc.mono_mask,sizeof(cursor.mask)); memcpy(cursor.image,lsc.mono_image,sizeof(cursor.image));
+    cursor.foreground=lsc_native(lsc.mono_fg); cursor.background=lsc_native(lsc.mono_bg);
+    cursor.foreground_rgb=lsc.mono_fg&0xffffffu; cursor.background_rgb=lsc.mono_bg&0xffffffu; cursor.exact_rgb=true;
+    int err=acceleration->cursor_show(acceleration->ctx,false);
+    if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
+    if (!err) batch_cursor_shape=true;
+    if (!err && lsc.visible) {
+        err=acceleration->cursor_move(acceleration->ctx,lsc.x,lsc.y);
+        if (!err) err=acceleration->cursor_show(acceleration->ctx,true);
+    }
+    /* A refused hardware cursor leaves the software pointer as it was. */
+    if (err) (void)acceleration->cursor_show(acceleration->ctx,false);
+    if (claimed) (void)present_end(&device,&busy,false);
+    if (err) { lsc.mono=false; return false; }
+    lsc.sw=false; lsc.mono=false; lsc.hw_visible=lsc.visible;
+    lsc.stats.promoted++; lsc.stats.hw_shapes++;
+    if (lsc.visible) lsc.stats.hw_shows++;
+    /* The software pixels leave the shown page now, or at the next frame. */
+    bool borrowed;
+    if (lsc_begin(&busy,&borrowed)) { (void)lsc_sync(lsc_shown()); lsc_end(&busy,borrowed); }
+    else if (!lsc_current(lsc_shown())) lsc_owe();
+    return true;
+}
 static void lsc_forget(unsigned slot) { if (cursor_backing) lsc.page[slot].drawn=false; }
 /* Before a band is written to SLOT at x,y,w,h (caller: presenter, drawing
  * claim): the pointer's saved pixels go back where the band overlaps it. */
@@ -4622,6 +4689,7 @@ static void lsc_page_ready(unsigned slot)
      * with the pointer hidden: Quake III's errors=2183..9771); a busy one
      * leaves the change for the next frame, flip or request (deferred). */
     if (!lsc_lease(device.generation)) return;
+    (void)lsc_promote();   /* fx-hltrain: before the page gets a software pointer the hardware cursor can show */
     if (lsc_current(slot)) { lsc_paid(slot); return; }
     struct fb_rect busy; bool borrowed;
     if (!lsc_begin(&busy,&borrowed)) { lsc_owe(); return; }
@@ -4677,9 +4745,11 @@ static int lsc_request(const struct ciuki_accel_request *q, bool hardware)
         /* A two-colour shape goes back to the hardware cursor; the software
          * pixels leave the shown page now (a hidden page's before it is
          * shown, lsc_page_ready), or at the next frame when busy. */
-        lsc.sw=false; handed=true;
+        lsc.sw=false; lsc.mono=false; handed=true;
     } else if (q->operation==CIUKI_ACCEL_CURSOR_SET) {
         lcur_from_mono(q->cursor_mask,q->cursor_image,q->colour&0xffffffu,q->background&0xffffffu,lsc.argb);
+        memcpy(lsc.mono_mask,q->cursor_mask,sizeof(lsc.mono_mask)); memcpy(lsc.mono_image,q->cursor_image,sizeof(lsc.mono_image));
+        lsc.mono_fg=q->colour; lsc.mono_bg=q->background; lsc.mono=true;   /* fx-hltrain: lsc_promote */
         lsc.w=lsc.h=32; lsc.shape=lsc.sw=true; lsc.serial++; lsc.stats.shapes++; lsc.hw_visible=false;
         if (q->rect.width&CIUKI_CURSOR_SET_SHOW) {
             lsc_position(q->rect.dst_x,q->rect.dst_y);
@@ -4716,7 +4786,7 @@ void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
     if (!cursor_backing) return;
     kmutex_lock(&presenter);
     lsc.generation=generation==device.generation ? generation : 0;
-    lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.indexed=indexed; lsc.excluded=0;
+    lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=lsc.mono=false; lsc.indexed=indexed; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false; lsc.serial++;
     memset(lsc.palette,0,sizeof(cursor_backing->palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
@@ -4746,7 +4816,7 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
         }
     }
     if (out) *out=lsc.stats;
-    lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.excluded=0;
+    lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=lsc.mono=false; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false;
     presenter_unlock();
 }
@@ -4843,7 +4913,7 @@ int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uin
     else if (!lsc.sw && acceleration && acceleration->cursor_off) e=acceleration->cursor_off(acceleration->ctx);
     if (!e) {
         memcpy(lsc.argb,pixels,(size_t)w*h*4u);
-        lsc.w=w; lsc.h=h; lsc.shape=lsc.sw=true; lsc.serial++; lsc.stats.colour++; lsc.stats.software=true;
+        lsc.w=w; lsc.h=h; lsc.shape=lsc.sw=true; lsc.mono=false; lsc.serial++; lsc.stats.colour++; lsc.stats.software=true;
         lsc.hw_visible=false;
         if (show) {
             lsc_position(x,y);

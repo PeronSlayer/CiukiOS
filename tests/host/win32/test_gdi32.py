@@ -213,6 +213,8 @@ class Gdi32Tests(unittest.TestCase):
         p = subprocess.run([str(scalar), 'costs'], capture_output=True, text=True, env=self.env, timeout=300)
         self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
         self.assertIn('PASS copyrows costs', p.stdout)
+        self.assertIn('PASS fx-hltrain copyrows 24-bit sources on 16-bit destinations:', p.stdout)  # fx-hltrain
+        self.assertIn('COST BitBlt-640x480-24-to-565', p.stdout)
         print(p.stdout, end='')
 
     def test_colour_to_mono_key_in_source_encoding(self):
@@ -351,7 +353,9 @@ class Gdi32Tests(unittest.TestCase):
     def test_concurrent_object_and_dc_lifetime(self): self.execute('concurrency')
     def test_reflections_clip_phase_mask_transparency_mono_conversion_and_pattern_origin(self): self.execute('transfers')
     def test_transactional_region_dc_oom_and_fixed_point_xform(self): self.execute('faults')
-    def test_quake3_display_caps_driver_formats_and_gamma_ramps(self): self.execute('quake3')
+    def test_quake3_display_caps_driver_formats_and_gamma_ramps(self):
+        # fx-hltrain: the USER mode query is made before GDI's lock (lock order USER -> GDI).
+        self.assertIn('PASS fx-hltrain GDI:', self.execute('quake3'))
     def test_demoshield_display_dc_without_desktop_surface(self):
         for mode in ('demoshield', 'demoshield-16', 'demoshield-565', 'demoshield-8'):
             with self.subTest(mode=mode): self.execute(mode)

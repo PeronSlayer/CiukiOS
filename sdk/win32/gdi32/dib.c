@@ -561,6 +561,15 @@ void gdi_dib_copy_rect(void *opaque, const RECT *r) {
     COPY_CASE(S_X888, D_565)
     COPY_CASE(S_X888, D_555)
     COPY_CASE(S_888, D_X8888)
+    /* fx-hltrain: 24-bit sources on a 16-bit screen (the launcher's intro
+     * videos and bitmaps on the RGB565 resident primary went through
+     * raw_rgb/w32_dib_encode calls per pixel: trial upd13h, "[3d] prof
+     * pid=26 ... 703b3000:225,703b1000:200" of 1067 samples a second while
+     * the intro played), and 16-bit sources on a 24-bit DIB. */
+    COPY_CASE(S_888, D_565)
+    COPY_CASE(S_888, D_555)
+    COPY_CASE(S_565, D_888)
+    COPY_CASE(S_555, D_888)
     COPY_CASE(S_X888, D_888)
     COPY_CASE(S_565, D_555)
     COPY_CASE(S_555, D_565)

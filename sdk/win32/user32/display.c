@@ -50,6 +50,21 @@ static struct {
   DWORD width, height, bpp;
   HWND carrier;
 } cds_mode;
+/* fx-hltrain: the full-screen mode as one published word (bit 31 active,
+ * bpp << 24, height << 12, width; every accepted mode is at most 2048 wide
+ * and high), read by w32_user_display_mode without USER's lock. gdi32 and
+ * opengl32 ask for it inside their own locks (ChoosePixelFormat and
+ * DescribePixelFormat under GDI's): a query that took USER there inverted
+ * the USER -> GDI order against any thread drawing from inside USER. Trial
+ * upd13h, Half-Life's Training: the main thread in ChoosePixelFormat held
+ * GDI and waited for USER ("warning check=user-lock-wait"), the launcher's
+ * animation thread held USER and waited for GDI (kind=word in gdi32's
+ * data), for 60 s until the owner ended the task. */
+static volatile DWORD cds_published;
+static void cds_publish(void) {
+  __atomic_store_n(&cds_published, cds_mode.active ? 0x80000000u | (cds_mode.bpp & 0x7fu) << 24 |
+      (cds_mode.height & 0xfffu) << 12 | (cds_mode.width & 0xfffu) : 0u, __ATOMIC_RELEASE);
+}
 static void release_window(struct u32_window *);
 static void cds_release(void);
 static BOOL subtract(struct u32_region *r, RECT cut) {
@@ -236,6 +251,7 @@ static void primary_check(void); /* fx-hlplay round 2 */
 static void resident_windows_check(void);
 static BOOL resident_windows_drop(void);
 static void placement_check(void); /* fx-gamemenus */
+static void placement_drawn(struct u32_window *root); /* fx-hltrain */
 void u32_display_cache(void) {
   u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
   gdi_leased = 0;
@@ -448,6 +464,7 @@ static void release_window(struct u32_window *w) {
   if (w->destroying && w->handle == cds_mode.carrier) {
     cds_mode.active = 0;
     cds_mode.carrier = 0;
+    cds_publish();
   }
   w->lease_wanted = 0; w32_fill(&w->lease, 0, sizeof(w->lease)); u32_display_cache();
   if (wanted && w->wire && !u32_exiting) { uint8_t b[16] = {0}; u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1); }
@@ -1167,6 +1184,59 @@ static void gdi_dirty(RECT r, RECT inside) {
   else
     gdi.full = 1; /* too many separate updates: recompose the whole screen */
 }
+/* fx-hltrain: a top-level window is on the leased screen only where its
+ * program has drawn.
+ *
+ * Windows 98 has one screen surface. A window that is shown changes no
+ * pixel by itself: the screen keeps what was there until the window's
+ * WM_ERASEBKGND and WM_PAINT handlers draw (Microsoft Learn, "When to Draw
+ * in a Window": the system "marks the affected portion of the window as
+ * ready for updating and, at the next opportunity, sends a WM_PAINT
+ * message"; the drawing is the application's,
+ * https://learn.microsoft.com/en-us/windows/win32/gdi/when-to-draw-in-a-window).
+ * Here every top-level window has its own
+ * surface, zero (black) when the kernel makes it, and the presenter
+ * composes the surfaces: a window composed at its show put a black
+ * rectangle on the screen until its handlers had drawn. Trial upd13h, the
+ * Half-Life launcher: every section of the menu is a 640x480 dialog; the
+ * owner saw the screen "refresh" and the new section arrive late (the
+ * handlers load and blit their bitmaps for several hundred milliseconds:
+ * "[3d] prof pid=26 ... user=583" in the second the New Game page opened).
+ *
+ * DRAWN is the bounding box of the window's damage since its surface was
+ * made (paint.c flush; the whole surface after a resize, whose new surface
+ * carries the old bits and the class background). The composition takes a
+ * window's pixels inside it only: outside it the windows below stay, as
+ * the screen under an unpainted window does on Windows. A window whose
+ * pixels belong to an OpenGL driver is exempt (it occludes with the
+ * neutral picture until its first frame, gdi_compose). */
+void u32_display_drawn(struct u32_window *root, RECT r) {
+  if (!root || root->parent || IsRectEmpty(&r))
+    return;
+  RECT whole = {0, 0, (LONG)root->surface.width, (LONG)root->surface.height};
+  if (!IntersectRect(&r, &r, &whole))
+    return;
+  RECT before = root->drawn;
+  if (IsRectEmpty(&root->drawn))
+    root->drawn = r;
+  else
+    UnionRect(&root->drawn, &root->drawn, &r);
+  /* The window's place on the leased screen changed (it appeared, or grew):
+   * recorded now, so that hiding it later exposes what it covered. Nothing
+   * is exposed here: the damage that made it grow is composed anyway. */
+  if (gdi_leased && !EqualRect(&before, &root->drawn))
+    placement_drawn(root);
+}
+/* The screen rectangle of W's drawn pixels; FALSE: none yet. */
+static BOOL drawn_rect(const struct u32_window *w, RECT *out) {
+  POINT o = u32_surface_origin((struct u32_window *)w);
+  RECT r = w->pixel_format ? (RECT){0, 0, (LONG)w->surface.width, (LONG)w->surface.height} : w->drawn;
+  if (IsRectEmpty(&r))
+    return 0;
+  OffsetRect(&r, o.x, o.y);
+  *out = r;
+  return 1;
+}
 /* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
 void u32_display_gdi_damage(struct u32_window *root, RECT r) {
   if (!gdi_leased || !root || root->parent)
@@ -1209,9 +1279,8 @@ static void gdi_expose(RECT r) {
     if (!w->handle || w->parent || w->destroying || !w->surface.pixels ||
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
-    POINT o = u32_surface_origin(w);
-    RECT inside = {o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height}, cut;
-    if (IntersectRect(&cut, &r, &inside))
+    RECT inside, cut;
+    if (drawn_rect(w, &inside) && IntersectRect(&cut, &r, &inside)) /* fx-hltrain */
       gdi_dirty(cut, inside);
   }
 }
@@ -1226,6 +1295,14 @@ static struct {
   BOOL shown;
 } placed[U32_WINDOWS];
 static BOOL placed_valid;
+static void placement_drawn(struct u32_window *root) {
+  UINT i = (UINT)(root - u32_windows);
+  if (!placed_valid || i >= U32_WINDOWS || placed[i].handle != root->handle || !placed[i].shown)
+    return;
+  RECT r = {0, 0, 0, 0};
+  (void)drawn_rect(root, &r);
+  placed[i].rect = r;
+}
 static void placement_check(void) {
   /* Only while this process holds the lease; its grant composes the whole
    * screen, so the first look under a lease only records. */
@@ -1243,10 +1320,11 @@ static void placement_check(void) {
     shown[i] = w->handle && !w->parent && !w->destroying && w->surface.pixels &&
                IsWindowVisible(w->handle) && !IsIconic(w->handle);
     rect[i] = (RECT){0, 0, 0, 0};
-    if (shown[i]) {
-      POINT o = u32_surface_origin(w);
-      rect[i] = (RECT){o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height};
-    }
+    /* fx-hltrain: a window is on the screen where it has drawn; one that
+     * has drawn nothing yet has an empty rectangle there (its rank among
+     * the visible windows is its own all the same). */
+    if (shown[i])
+      (void)drawn_rect(w, &rect[i]);
   }
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
@@ -1319,8 +1397,8 @@ static void gdi_compose(RECT area, BOOL black) {
   for (UINT k = 0; k < n; k++) {
     struct u32_window *w = order[k];
     POINT o = u32_surface_origin(w);
-    RECT r = {o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height}, cut;
-    if (!IntersectRect(&cut, &r, &area))
+    RECT r, cut;
+    if (!drawn_rect(w, &r) || !IntersectRect(&cut, &r, &area)) /* fx-hltrain: only what the program drew */
       continue;
     struct resident_window *resident_window=resident_window_find(w->handle);
     if (primary && resident_window) {
@@ -1733,6 +1811,7 @@ static void cds_release(void) {
   HWND carrier = cds_mode.carrier;
   cds_mode.active = 0;
   cds_mode.carrier = 0;
+  cds_publish();
   if (carrier) {
     struct u32_window *w = u32_window(carrier);
     if (w) {
@@ -1828,6 +1907,7 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   cds_mode.width = w;
   cds_mode.height = h;
   cds_mode.bpp = bpp;
+  cds_publish();
   cds_mode.changing = 0;
   return DISP_SUCCESSFUL;
 }
@@ -1887,13 +1967,14 @@ BOOL W32API w32_user_display_format(DWORD *out) {
 /* Value-only query for gdi32 (device gamma ramps): the full-screen mode this
  * process set with ChangeDisplaySettings, if any (width, height, bpp). */
 BOOL W32API w32_user_display_mode(DWORD *out) {
-  U32_GUARD;
-  if (!cds_mode.active)
+  /* fx-hltrain: never USER's lock; the callers hold GDI's or opengl32's. */
+  DWORD m = __atomic_load_n(&cds_published, __ATOMIC_ACQUIRE);
+  if (!(m & 0x80000000u))
     return 0;
   if (out) {
-    out[0] = cds_mode.width;
-    out[1] = cds_mode.height;
-    out[2] = cds_mode.bpp;
+    out[0] = m & 0xfffu;
+    out[1] = m >> 12 & 0xfffu;
+    out[2] = m >> 24 & 0x7fu;
   }
   return 1;
 }

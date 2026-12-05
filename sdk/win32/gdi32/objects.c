@@ -164,6 +164,14 @@ void gdi_lock(void) {
  * should not be locked"). USER registers HOOK; it runs after the outermost
  * GDI call of a thread has released the GDI lock, so it may take USER's lock
  * without inverting the USER -> GDI order. */
+/* fx-hltrain: does the calling thread hold GDI's lock? A seam into USER
+ * must not be crossed while it does (pixelformat.c screen_depth); the host
+ * tests' USER stand-ins check it. */
+int gdi_lock_held(void) {
+  const struct w32_services *s = w32_get_services();
+  DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
+  return __atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE) == (tid ? tid : 1);
+}
 static void(W32API *volatile unlock_hook)(void);
 void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
   __atomic_store_n(&unlock_hook, hook, __ATOMIC_SEQ_CST);
@@ -909,6 +917,41 @@ extern BOOL W32API w32_user_display_format(DWORD *) __attribute__((weak));
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
 #endif
+/* fx-hltrain: USER's two value-only display queries, registered by USER
+ * when it binds gdi32 (user32 gdi_bridge.c u32_gdi_ensure) and kept.
+ *
+ * GDI asks for them inside its own lock. Looking them up there on every
+ * call (GetModuleHandleA + GetProcAddress) took the loader's lock under
+ * GDI's, while a DllMain, which runs under the loader's lock, may call GDI
+ * (see user32 paint.c u32_held_drawn): the same inversion as GDI -> USER,
+ * open exactly while a program loads a DLL and another of its threads
+ * draws (Half-Life: hw.dll's load against the launcher's animation
+ * thread). Windows: a DLL finds another DLL's entry points once, through
+ * its import table at load, never per call. A process without USER's
+ * registration (a GDI-only program) still resolves them itself, once per
+ * query, and keeps the answer. */
+static BOOL(W32API *volatile user_caps)(DWORD *);
+static BOOL(W32API *volatile user_format)(DWORD *);
+void W32API w32_gdi_user_display(BOOL(W32API *caps)(DWORD *), BOOL(W32API *format)(DWORD *)) {
+  __atomic_store_n(&user_caps, caps, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&user_format, format, __ATOMIC_SEQ_CST);
+}
+typedef BOOL(W32API *user_query)(DWORD *);
+static user_query user_seam(user_query volatile *slot, const char *name) {
+  user_query f = __atomic_load_n(slot, __ATOMIC_SEQ_CST);
+  if (f)
+    return f;
+#ifdef W32_HOST_MODEL
+  (void)name;
+  f = slot == &user_caps ? w32_user_display_caps : w32_user_display_format;
+#else
+  void *m = GetModuleHandleA("user32.dll");
+  f = m ? (user_query)GetProcAddress(m, name) : 0;
+  if (f)
+    __atomic_store_n(slot, f, __ATOMIC_SEQ_CST);
+#endif
+  return f;
+}
 /* Private USER query: width, height, bpp, red/green/blue masks. Keep the
  * older three-value caps query as a fallback for older USER binaries. */
 static int display_format(DWORD *out, int fresh) {
@@ -919,15 +962,8 @@ static int display_format(DWORD *out, int fresh) {
     w32_copy(out, cached, sizeof(cached));
     return 1;
   }
-  BOOL(W32API * query)(DWORD *) = 0, (W32API *format)(DWORD *) = 0;
-#ifdef W32_HOST_MODEL
-  query = w32_user_display_caps;
-  format = w32_user_display_format;
-#else
-  void *m = GetModuleHandleA("user32.dll");
-  query = m ? GetProcAddress(m, "w32_user_display_caps") : 0;
-  format = m ? GetProcAddress(m, "w32_user_display_format") : 0;
-#endif
+  user_query query = user_seam(&user_caps, "w32_user_display_caps"),
+             format = user_seam(&user_format, "w32_user_display_format");
   DWORD v[6] = {0};
   if (!(format && format(v)) && !(query && query(v)))
     return 0;

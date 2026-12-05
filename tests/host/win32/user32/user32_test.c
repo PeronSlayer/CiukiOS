@@ -5978,6 +5978,7 @@ static void hl_menu_run(BOOL x555) {
 #include "hlblack_test.inc"
 #include "hlblack2_test.inc"
 #include "hlblack3_test.inc"
+#include "hltrain_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9184,10 +9185,12 @@ static void run(void) {
   test_hlblack();
   test_hlblack2();
   test_hlblack3();
+  test_hltrain_sections();
   test_glerror();
   test_startup_console_cost();
   test_q3load_console();
   test_quake3();
+  test_hltrain();
   test_demoshield_screen_dc();
   test_production_gdi();
   /* Optional adapter replay shares the production USER/GDI transports. */

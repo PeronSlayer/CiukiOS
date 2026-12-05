@@ -1846,6 +1846,82 @@ static void lease_cursor_parked_3d(void)
          "hardware cursor and software pointer answered through a parked 3D claim (pixels only once the scanout is idle, "
          "the client's engine never synchronised), no error when nothing needs drawing");
 }
+/* --- fx-hltrain: the hardware cursor takes over the pointer of a lease ---
+ * Trial upd13h boot 128, Half-Life's launcher (640x480x16 Savage lease):
+ * "lease-cursor token=7880 software=1 shapes=1 ... tracked=251 draws=379
+ * restores=379 excludes=165" beside "lease-cursor-hw ... hw_shapes=42 ...
+ * final=hw". The desktop sets the pointer at the grant, before the leased
+ * mode's accelerator is ready, so the first shape was a software pointer
+ * until the program changed the cursor; every frame over it removed and
+ * redrew it (the owner: "the cursor blinks from Half-Life's start"). */
+static int hwc_refuse_set(void *c, const struct accel_cursor *k) { (void)c; (void)k; return -EIO; }
+static const struct accel_ops refusing_hw={.sync=parked_sync,.capabilities=hwc_caps,.cpu_ready=fake_ready,.stop=fake_stop,
+    .cursor_set=hwc_refuse_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+static void lease_cursor_promoted(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    /* 1. The pointer moves after the accelerator arrived: the motion-time
+     *    tracker hands it to the hardware cursor, shape and position. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"promotion: software at the grant");
+    assert(lsc.sw && lsc.mono && lsc.stats.draws==1);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60));
+    assert(!lsc.sw && lsc.hw_visible && hwc.sets==1 && hwc.shown && hwc.x==110 && hwc.y==60);
+    assert(!memcmp(hwc.last.mask,cursor_mask,sizeof(cursor_mask)) && !memcmp(hwc.last.image,cursor_image,sizeof(cursor_image)) &&
+           hwc.last.foreground_rgb==0xffffff && hwc.last.background_rgb==0 && hwc.last.exact_rgb);
+    assert(lsc.stats.promoted==1 && lsc.stats.hw_shapes==1 && lsc.stats.hw_shows==1 && lsc.stats.hw_tracked==1 && lsc.stats.tracked==0);
+    cursor_on=false; cursor_page_is(0,"promotion: the software pixels left the page");
+    /* Frames over the pointer no longer remove and redraw anything. */
+    unsigned draws=lsc.stats.draws, restores=lsc.stats.restores, excludes=lsc.stats.excludes;
+    for (unsigned i=0;i<8;i++) assert(!present_damage(96,46,48,48));
+    assert(lsc.stats.draws==draws && lsc.stats.restores==restores && lsc.stats.excludes==excludes);
+    cursor_page_is(0,"promotion: frames under the hardware cursor");
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"final=hw") && strstr(lease_cursor_hw_record,"promoted=1"));
+    cursor_on=true;
+
+    /* 2. A pointer loaded hidden: the next request (SHOW) finds it promoted
+     *    and the hardware cursor shows it. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,0) && lsc.sw && !lsc.visible);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    struct ciuki_accel_request show={.size=sizeof(show),.operation=CIUKI_ACCEL_CURSOR_SHOW,.generation=held.generation,.colour=1};
+    assert(!fbdev_accel_request(&show) && !lsc.sw && hwc.sets==1 && hwc.shown && lsc.stats.promoted==1 && lsc.stats.draws==0);
+    acceleration=NULL; unlease();
+
+    /* 3. A page flip is the third point (a program that presents while the
+     *    pointer rests): covered by lsc_page_ready's call; here the plain
+     *    frame path keeps a resting software pointer exact until then. */
+    /* 4. A colour pointer stays in software: the hardware cursor has two colours. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    static uint32_t argb[32*32];
+    for (unsigned i=0;i<32*32;i++) argb[i]=0xff000000u|(i*2654435761u>>8);
+    assert(!fbdev_cursor_argb(held.generation,100,50,32,32,true,argb) && lsc.sw && !lsc.mono);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60) && lsc.sw && !hwc.sets && !lsc.stats.promoted && lsc.stats.tracked==1);
+    acceleration=NULL; unlease();
+
+    /* 5. A hardware cursor that refuses the shape leaves the software pointer
+     *    in place, asked once. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"refusal: software at the grant");
+    acceleration=&refusing_hw; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60) && lsc.sw && !lsc.mono && !hwc.shown && !lsc.stats.promoted && lsc.stats.tracked==1);
+    cursor_x=110; cursor_y=60; cursor_page_is(0,"refusal: the software pointer moved");
+    assert(!fbdev_cursor_track(held.generation,120,70) && lsc.sw && lsc.stats.tracked==2);
+    acceleration=NULL; unlease();
+    free(with_cursor); with_cursor=0;
+    puts("PASS fx-hltrain lease pointer: a two-colour software pointer set before the leased mode's accelerator was ready "
+         "goes to the hardware cursor at the next motion or request (shape, colours, position, visibility), frames no longer "
+         "remove and redraw it, a colour pointer and a refused shape stay in software");
+}
 #endif
 #ifndef FLIP_VBE_FIXTURE
 /* --- fx-legacydrm round 6 (lead decision R5-6; docs/design/mesa-drm-port.md
@@ -2493,6 +2569,7 @@ int DISPLAY_FRAMES_MAIN(int argc, char **argv)
     soft_cursor_flip();
 #ifndef FLIP_VBE_FIXTURE
     lease_cursor_parked_3d();
+    lease_cursor_promoted();
     module_flip();
     refresh_query_test();
     marker_test();

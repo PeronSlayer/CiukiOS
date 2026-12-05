@@ -983,6 +983,7 @@ static BOOL send_scroll(struct u32_window *w) {
         u32_region_sub(&rest, moved);
         for (UINT i = 0; i < rest.n; i++)
           u32_region_add(&w->damage, rest.r[i]);
+        u32_display_drawn(w, moved); /* fx-hltrain */
         u32_display_gdi_damage(w, moved);
         return 1;
       }
@@ -1069,8 +1070,10 @@ static void flush(BOOL force) {
       any = 1;
     /* fx-hlvideo: while this process holds the full-screen lease, the same
      * GDI updates also reach the leased screen (display.c). */
-    for (UINT k = 0; k < w->damage.n; k++)
+    for (UINT k = 0; k < w->damage.n; k++) {
+      u32_display_drawn(w, w->damage.r[k]); /* fx-hltrain */
       u32_display_gdi_damage(w, w->damage.r[k]);
+    }
     /* fx-hlplay round 2: a primary window draws on the screen copy, not on
      * its window surface; the desktop gets the whole surface when it stops
      * (display.c primary_leave). */
