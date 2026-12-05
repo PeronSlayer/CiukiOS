@@ -253,3 +253,162 @@ Suite results are in `build/codex/hltrain-report.md`.
    `present-cadence avg_us` near the video's frame interval.
 5. If a section still arrives late: the `[3d] prof` line of that second, to see whether
    `gdi_dib_blt_covered` (gdi32 base + 0x1950..0x2a80 in this build) is still at the top.
+
+## Round 2 (2026-12-05)
+
+Requested by the lead after round 1 was committed (a0756f866). Same limits: host models and the
+records of boot 128 and boot 113; nothing ran on the trial machine or in QEMU.
+
+### R2.1 Which requests reach a per-pixel path, and the costs removed
+
+**Diagnostic.** Every entry into a pixel-by-pixel path of gdi32 is counted under a reason
+(`gdi_slow_note`, `sdk/win32/gdi32/objects.c`; reasons in `internal.h enum gdi_slow`). At most once a
+second, and only when something was counted, one line is written:
+
+```
+[gdi32] slow window_ms=1102 calls=5 px=29696 kcyc=7328 key=1/4096/1169 mirror=1/4096/1207
+ shrink=1/1024/363 outside=1/4096/436 stretch-rop=1/16384/4150 worst=stretch-rop rop=88 mode=1
+ size=128x128 from=64x64@8 to=640x480@16 at=50,180 kcyc=4150
+```
+
+Per reason: calls / destination pixels / thousands of TSC cycles. `worst=` is the costliest request
+of the window with its raster operation, stretch mode, sizes and depths, and the destination: the
+surface size and depth and the DC's origin on it, which identify the window or control (gdi32 does
+not know window handles). `kcyc` divided by the machine's cycles per millisecond gives milliseconds.
+
+| Reason | Request |
+| --- | --- |
+| `key` | colour key (`TransparentBlt`) |
+| `coverage` | RLE bitmaps whose skipped pixels keep the destination |
+| `mirror` | negative extents |
+| `shrink` | shrinking outside `COLORONCOLOR` (sampled averages) |
+| `halftone` | `HALFTONE` with a size change |
+| `outside` | source rectangle partly outside its bitmap |
+| `overlap` | source and destination share storage |
+| `depth` | 1- or 4-bit destination |
+| `stretch-rop` | raster operation with a size change |
+| `rop` | raster operation the row engine refused |
+| `copy` | plain copy refused by the row paths for another reason |
+| `maskblt` | `MaskBlt` (two passes over a copy of the source) |
+| `dibits` | `SetDIBits`/`GetDIBits` pixel by pixel |
+| `brush` | pattern or hatch fill |
+
+**Costs removed.** Three per-pixel paths the launcher uses were identified from the code and the
+profile pages (`703b1000` = `w32_dib_put`/`rgb`/`encode`, `703b4000` = `region.c`):
+
+1. **Text.** A text background and every glyph were drawn pixel by pixel: per pixel a point test
+   against the DC's regions (`gdi_visible` -> `region.c`), two 64-bit divisions for the glyph
+   coordinate, and one to three out-of-line pixel helpers. Now (`sdk/win32/gdi32/text.c`): the
+   background is a solid fill of the clip rectangles (the `FillRect` path, the accelerator's fill on
+   a resident surface), and a glyph is visited per clip rectangle with one loop for XRGB8888, RGB565
+   and XRGB1555 and the general helpers for other formats. The per-pixel code stays as the reference
+   (`gdi_text_rows = 0`). Wine draws glyphs the same way: the glyph box is intersected with the clip
+   rectangles once, then one loop per pixel format runs
+   ([dlls/win32u/dibdrv/graphics.c](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/win32u/dibdrv/graphics.c),
+   `render_string`/`draw_glyph`; `primitives.c draw_glyph_*`). Host cost of 24 lines of 61
+   characters, opaque, on a 640x480 RGB565 surface (scalar build): 1.84 ms before, 0.63 ms after.
+2. **`SetDIBits`/`GetDIBits` with matching 8-bit palettes** copied each pixel through `w32_dib_raw`
+   and `w32_dib_put`. The launcher reads back and rewrites the bitmaps of its owner-drawn buttons
+   this way (fx-hlrun). Now a row copy (`bitmap.c scan_transfer`).
+3. **24-bit sources on a 16-bit destination** (round 1).
+
+What the diagnostic is for: the general engine's share in a page's opening second
+(`703b2000:89`) is still not attributed to a request. The first trial run names it.
+
+### R2.2 No black between separately painted parts
+
+Round 1 composed a newly shown window inside the bounding box of what it had drawn. Two defects
+remained and are fixed:
+
+- **Exact region.** While a top-level window's surface is only partly drawn, the rectangles drawn so
+  far are kept as an exact union (`drawn_parts`, 16 entries, `display.c`) and the composition copies
+  those only. Between them the windows below stay, as the old screen contents do on Windows until
+  `WM_ERASEBKGND` paints the class background brush. The entry goes when the union covers the surface.
+- **The primary surface.** A full-screen window with nothing above it became the "primary" window,
+  whose whole surface is the screen, also when it had drawn nothing or only parts: black. Boot 113
+  shows it at a page's show (`gdi-primary-leave hwnd=51435`, then `gdi-primary hwnd=51466`). Now a
+  window that has not drawn all of its surface while another window of the program shows below it
+  is not the primary window until it has (`drawn_over_others`). The lease's own window is exempt: a
+  game's window that only blits frames is the primary surface from the grant, as before.
+
+Limit: past 64 separate pieces, or with more than 16 partly drawn top-level windows at once, the
+bounding box decides again.
+
+### R2.3 Loader lookups under GDI's lock
+
+`gdi_outside_lock` (`objects.c`) runs a first-use lookup with GDI's lock released and restores the
+nesting depth; no unlock hook and no end-of-call work run. Applied to every lazy lookup:
+`font.c registry`, `printing.c` (profile, locale, process functions, `Sleep`), `upper.c` (heap),
+`uniscribe.c` (`GetSysColor`), and the fallback of the USER display queries in `objects.c`. Another
+thread's GDI call may run during the lookup, as it may before any GDI call begins; each caller looks
+up before it changes state.
+
+Not done as import-table entries: gdi32 already imports kernel32, and the kernel32 names could be
+imports (as a Windows DLL binds them); advapi32 and user32 cannot (advapi32 may be absent, user32
+depends on gdi32). One mechanism for all was chosen; the host harnesses' loader stand-ins keep
+working unchanged.
+
+### R2.4 Hardware cursor shape changes
+
+- The 42 "shape changes" of boot 128 are mostly not shape changes. The desktop names the lease
+  holder's shape again whenever another window of the program becomes the cursor's source
+  (`apps/desktop/compositor.c lease_pointer_source`: the key holds the client), and each request hid
+  the hardware cursor, loaded the image and showed it again.
+- Now `fbdev.c` remembers the two-colour shape the hardware cursor holds (driver, framebuffer
+  generation, mask, image, colours as RGB and as native values). A request for that shape touches
+  nothing on the chip. The lease record gains `same=N`.
+- Windows: `SetCursor` sets the cursor "only if the new cursor is different from the previous
+  cursor; otherwise, the function returns immediately"
+  ([SetCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcursor)).
+- A real shape change keeps the upstream order (xf86-video-savage `SavageHideCursor`,
+  `SavageLoadCursorImage`, `SavageSetCursorColors`, then position and show). On the Savage these are
+  register writes and one 1 KiB copy with no wait between them (`s3savage/ddx.c
+  savage_ddx_cursor_image`, `operation_done`), so the cursor is off for microseconds of a 16.7 ms
+  refresh. Aligning the load to the vertical blank was considered and not done: it would hold the
+  presenter for up to one refresh per shape change, also for animated cursors.
+
+### R2.5 The game path after the engine starts
+
+No record of Half-Life's game phase exists: on boot 128 it stopped at pixel format selection, and
+the two Half-Life runs of boot 113 (pids 189 and 195, the area self-test) ended in the launcher (a
+page and an Ok/Cancel dialog, no `[gl]` record). The same common layers did run a game on boot 113:
+Quake III (pid 280) shows `display phase=cds-ready`, `gdi-primary`, `[3d] admission
+source=functional_cache`, `[gl] admission phase=wait result=qualified`, `[gl] mesa phase=open
+result=opened`, `wgl phase=make-current reason=ready` and 26-64 frames a second. Half-Life's records
+on boot 128 are the same sequence up to `[3d] admission`.
+
+One defect of ours on that path was proven on the host and fixed:
+
+- **A covered window's drawing reached the screen.** Under a lease, the damage of a top-level window
+  was composed even where a window above covers it. Half-Life keeps its launcher window and its
+  animation thread while the game runs; with the game's OpenGL window above, each animation frame
+  sent the launcher's pixels to the leased screen over the game's picture (host model: six frames
+  for six animation frames, `covered launcher ... frames=6 untouched=0` before the fix). Now damage
+  and exposure are clipped to what each window shows: its rectangle less what the windows above
+  cover (`uncovered`, `display.c`). Windows 98: a window's visible region excludes the windows above
+  it (Wine 10.0 `server/window.c get_visible_region`).
+
+Not examined further for lack of records: the in-game menu, Alt-Tab out and back, quit. Their common
+layer has host tests (`fx-alttab` in the USER fixture, `test_fullscreen_lifecycle_families` for every
+family's driver model), which pass.
+
+### R2.6 Tests added in round 2
+
+| Test | Asserts | Before |
+| --- | --- | --- |
+| gdi32 `support.c test_reset` (every gdi32 and printing test program) | no loader call is made with GDI's lock held | the printing suite fails this assertion with the lookups left under the lock |
+| `copyrows_test.c text` | 56 cases equal to the per-pixel reference; no per-pixel region test; a page of text costs less than two thirds of the reference (scalar build) | new code path (reference kept) |
+| `copyrows_test.c slow` | row paths uncounted; shrink, mirror, key, stretched ROP and outside counted by reason; one line a second; 8-bit same-palette `SetDIBits`/`GetDIBits` not counted | new |
+| `display_present_frames_test.c` case 6 | the loaded shape is neither hidden nor reloaded; new shape, colours and mode load it; `same=3` in the record | new |
+| `hltrain_test.inc` sections, `between` | after a message box over the unpainted gap closes, the launcher shows there | scanout 0x0000 at 102,251 |
+| `hltrain_test.inc test_hltrain_covered_launcher` | drawing into a window the OpenGL window covers sends no frame | 6 frames |
+
+### R2.7 What the trial machine must show (round 2)
+
+1. `[gdi32] slow ...` lines of hl.exe while a menu page opens: the reasons and the `worst=` request
+   name what is left to speed up. No line means nothing reaches a per-pixel path.
+2. `lease-cursor-hw ... same=N`: N close to `hw_shapes` minus the real shape changes.
+3. A page's show: `gdi-primary hwnd=<page>` only after the page is drawn, never at its show.
+4. In the game: no launcher pixels over the picture; `present at=periodic` frames of the GDI path
+   stop once `[gl]` frames run.
+5. Section 6 of round 1 still applies.

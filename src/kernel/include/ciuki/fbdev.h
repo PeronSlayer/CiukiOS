@@ -366,6 +366,9 @@ struct fbdev_lease_cursor_stats {
     /* fx-hltrain: two-colour software pointers the hardware cursor took over
      * once the leased mode's accelerator was ready (fbdev.c lsc_promote). */
     uint32_t promoted;
+    /* fx-hltrain round 2: requests for the shape the hardware cursor already
+     * held (nothing hidden, loaded or shown again). */
+    uint32_t hw_same;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

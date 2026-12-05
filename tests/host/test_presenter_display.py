@@ -384,6 +384,7 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-hlcursor lease pointer:',result.stdout)
         # fx-hltrain: the hardware cursor takes over a pointer set before the accelerator was ready.
         self.assertIn('PASS fx-hltrain lease pointer:',result.stdout)
+        self.assertIn('PASS fx-hltrain round 2 hardware cursor:',result.stdout)
         # fx-legacydrm round 6 (R5-6): captures and the pointer follow a DRI1 module's flipped plane.
         self.assertIn('PASS fx-legacydrm round 6 (R5-6) module page flip:',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):

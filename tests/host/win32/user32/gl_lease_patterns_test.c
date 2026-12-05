@@ -82,6 +82,10 @@ void u32_free(void *p) { (void)p; assert(!"no resident surface here"); }
 BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
     (void)h; (void)r; (void)region; (void)flags; assert(!"no resident surface here"); return 0;
 }
+/* fx-hltrain round 2 (display.c drawn regions, uncovered): no window draws
+ * with GDI in this fixture, so no drawn rectangle is ever recorded or cut. */
+void u32_region_add(struct u32_region *r, RECT add) { (void)r; (void)add; assert(!"no GDI drawing here"); }
+void u32_region_sub(struct u32_region *r, RECT cut) { (void)r; (void)cut; assert(!"no GDI drawing here"); }
 POINT u32_surface_origin(struct u32_window *w) { (void)w; return (POINT){0}; }
 BOOL W32API GetWindowRect(HWND h, RECT *r) { (void)h; (void)r; return 0; }
 BOOL W32API IsRectEmpty(const RECT *r) { return r->right <= r->left || r->bottom <= r->top; }

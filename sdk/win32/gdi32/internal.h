@@ -145,6 +145,7 @@ void gdi_unlock(int *);
 #define GDI_GUARD                                                              \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
 int gdi_lock_held(void); /* fx-hltrain */
+void gdi_outside_lock(void (*lookup)(void)); /* fx-hltrain round 2: loader lookups never under GDI's lock */
 struct object *gdi_object(HGDIOBJ, unsigned);
 struct object *gdi_new(unsigned, HGDIOBJ *);
 struct dc *gdi_dc(HDC);
@@ -182,6 +183,34 @@ DWORD gdi_device_bpp(struct dc *);
 void gdi_brush_pattern(struct dc *, struct w32_dib *, void *);
 COLORREF gdi_colorref(DWORD);
 int gdi_fill(struct dc *, RECT, HBRUSH, int);
+int gdi_fill_value(struct dc *, RECT, DWORD); /* fx-hltrain round 2 */
+/* fx-hltrain round 2: the requests that reach the per-pixel engine, named
+ * (objects.c gdi_slow_note; one "[gdi32] slow" line a second at most). */
+enum gdi_slow {
+  GDI_SLOW_KEY,      /* colour key (TransparentBlt, GdiTransparentBlt) */
+  GDI_SLOW_COVERAGE, /* RLE coverage (skipped pixels keep the destination) */
+  GDI_SLOW_MIRROR,   /* negative extents */
+  GDI_SLOW_SHRINK,   /* shrinking outside COLORONCOLOR (sampled averages) */
+  GDI_SLOW_HALFTONE, /* HALFTONE with a size change */
+  GDI_SLOW_OUTSIDE,  /* source rectangle partly outside its bitmap */
+  GDI_SLOW_OVERLAP,  /* source and destination share storage */
+  GDI_SLOW_DEPTH,    /* a 1- or 4-bit destination */
+  GDI_SLOW_STRETCH_ROP, /* a raster operation with a size change */
+  GDI_SLOW_ROP,      /* a raster operation the row engine refused */
+  GDI_SLOW_COPY,     /* a plain copy the row paths refused for another reason */
+  GDI_SLOW_MASKBLT,  /* MaskBlt: two per-pixel passes over a copy of the source */
+  GDI_SLOW_DIBITS,   /* SetDIBits/GetDIBits pixel by pixel */
+  GDI_SLOW_BRUSH,    /* a pattern or hatch fill pixel by pixel */
+  GDI_SLOW_COUNT
+};
+struct gdi_slow_request {
+  unsigned rop, mode, source_bpp;
+  int width, height, source_width, source_height;
+};
+uint64_t gdi_slow_begin(void);
+void gdi_slow_note(enum gdi_slow, uint64_t began, struct dc *, const struct gdi_slow_request *);
+unsigned gdi_slow_calls(enum gdi_slow); /* since the process started (tests) */
+extern int gdi_text_rows;                     /* fx-hltrain round 2: 0 keeps the per-pixel text reference */
 int gdi_brush_pixel(struct dc *, HBRUSH, int, int, DWORD *);
 BOOL gdi_blt(struct dc *, int, int, int, int, const struct w32_dib *, int, int,
              int, int, DWORD, int64_t);

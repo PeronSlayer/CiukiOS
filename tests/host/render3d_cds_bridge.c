@@ -90,6 +90,8 @@ BOOL W32API RedrawWindow(HWND h,const RECT *r,HRGN region,UINT flags)
 /* upd13g integration: fx-hlblack2's resident_abandon also adds whole-window
  * damage; unreachable here for the same reason. */
 void u32_region_add(struct u32_region *region,RECT r) { (void)region;(void)r; assert(!"no resident surface here"); }
+/* fx-hltrain round 2: display.c's uncovered() (windows above a GDI window); no GDI window draws here. */
+void u32_region_sub(struct u32_region *region,RECT r) { (void)region;(void)r; assert(!"no GDI drawing here"); }
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)

@@ -331,10 +331,7 @@ static const char FONTS_KEY[] = "Software\\Microsoft\\Windows\\CurrentVersion\\F
 static const char ORIGIN_KEY[] = "Software\\CiukiOS\\Win32\\Fonts";
 static const char SUBST_KEY[] =
     "Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes";
-static void registry(void) {
-  if (R.tried)
-    return;
-  R.tried = 1;
+static void registry_lookup(void) {
   void *a = LoadLibraryA("advapi32.dll");
   if (a) {
     *(void **)&R.open = GetProcAddress(a, "RegOpenKeyExA");
@@ -352,6 +349,11 @@ static void registry(void) {
     *(void **)&R.find_next = GetProcAddress(k, "FindNextFileA");
     *(void **)&R.find_close = GetProcAddress(k, "FindClose");
   }
+  R.tried = 1;
+}
+static void registry(void) {
+  if (!R.tried)
+    gdi_outside_lock(registry_lookup); /* fx-hltrain round 2 */
 }
 static void *key_open(const char *path, int create) {
   registry();

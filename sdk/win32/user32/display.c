@@ -883,8 +883,19 @@ static HWND primary_root;
  * can appear after the back buffer was entered (the accelerator finishes its
  * initialisation after the grant). */
 static BOOL primary_resident;
+static BOOL drawn_over_others(const struct u32_window *w); /* fx-hltrain round 2 */
 static BOOL primary_qualifies(struct u32_window *w) {
   struct dd_lease l;
+  /* fx-hltrain round 2: the primary window's surface becomes the screen,
+   * every pixel of it. A window that has not drawn all of its surface yet
+   * while another window of the program shows below it (a page just shown
+   * above the launcher: the fresh surface is black) stays composed by what
+   * it has drawn until it has drawn everything (the presenter looks again
+   * at every frame). The window that holds the lease is the primary surface
+   * from the grant (a game's window that only ever blits frames), and so is
+   * a window with nothing below it. */
+  if (w && w->handle && !w->parent && !w->pixel_format && drawn_over_others(w))
+    return 0;
   if (!w || !w->handle || w->parent || w->destroying || !w->surface.pixels ||
       w->pixel_format || w->surface.format != U32_SURFACE_XRGB8888 || !IsWindowVisible(w->handle) ||
       IsIconic(w->handle) || !gdi_leased || !gdi.token || !gdi.pixels || gdi.halted ||
@@ -1210,6 +1221,75 @@ static void gdi_dirty(RECT r, RECT inside) {
  * the screen under an unpainted window does on Windows. A window whose
  * pixels belong to an OpenGL driver is exempt (it occludes with the
  * neutral picture until its first frame, gdi_compose). */
+/* Round 2: inside the box, exactly what was drawn. A window that paints its
+ * controls one by one before (or without) its background showed its fresh
+ * surface, black, between them. While a top-level window's surface is only
+ * partly drawn, the rectangles drawn so far are kept here (an exact union,
+ * paint.c u32_region_add) and the composition copies those only: between
+ * them the windows below stay, as the old screen contents do on Windows
+ * until WM_ERASEBKGND paints the class background brush there. The entry
+ * goes when the union covers the surface (the usual case: one background
+ * erase), when the surface is replaced or the window is gone. Without a
+ * free entry, or past U32_RECTS separate pieces, the box alone decides. */
+#define DRAWN_PARTS 16
+static struct drawn_part {
+  HWND handle;
+  const void *pixels;
+  struct u32_region region;
+} drawn_parts[DRAWN_PARTS];
+static struct drawn_part *drawn_part_of(const struct u32_window *w) {
+  for (UINT i = 0; i < DRAWN_PARTS; i++)
+    if (drawn_parts[i].handle && drawn_parts[i].handle == w->handle) {
+      if (drawn_parts[i].pixels == w->surface.pixels)
+        return &drawn_parts[i];
+      drawn_parts[i].handle = 0; /* another surface: its box is what counts */
+    }
+  return 0;
+}
+static BOOL drawn_rect(const struct u32_window *w, RECT *out);
+/* W has not drawn its whole surface and another window shows below it. */
+static BOOL drawn_over_others(const struct u32_window *w) {
+  RECT whole = {0, 0, (LONG)w->surface.width, (LONG)w->surface.height}, below, hit;
+  if (EqualRect(&w->drawn, &whole) && !drawn_part_of(w))
+    return 0;
+  if (w->lease.active)
+    return 0; /* the lease's own window: the leased screen is its surface from the grant */
+  POINT o = u32_surface_origin((struct u32_window *)w);
+  OffsetRect(&whole, o.x, o.y);
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *q = &u32_windows[i];
+    if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels || q->z >= w->z ||
+        !IsWindowVisible(q->handle) || IsIconic(q->handle))
+      continue;
+    if (drawn_rect(q, &below) && IntersectRect(&hit, &below, &whole))
+      return 1;
+  }
+  return 0;
+}
+static void drawn_part_add(struct u32_window *w, RECT r, RECT whole, BOOL first) {
+  struct drawn_part *p = drawn_part_of(w);
+  if (first) {
+    if (p) p->handle = 0;
+    p = 0;
+    if (EqualRect(&r, &whole))
+      return;
+    for (UINT i = 0; i < DRAWN_PARTS && !p; i++) {
+      struct u32_window *other = drawn_parts[i].handle ? u32_window(drawn_parts[i].handle) : 0;
+      if (!other || other->destroying || other->surface.pixels != drawn_parts[i].pixels)
+        p = &drawn_parts[i];
+    }
+    if (!p)
+      return;
+    p->handle = w->handle;
+    p->pixels = w->surface.pixels;
+    p->region.n = 0;
+  }
+  if (!p)
+    return;
+  u32_region_add(&p->region, r);
+  if (p->region.n == 1 && EqualRect(&p->region.r[0], &whole))
+    p->handle = 0; /* complete */
+}
 void u32_display_drawn(struct u32_window *root, RECT r) {
   if (!root || root->parent || IsRectEmpty(&r))
     return;
@@ -1217,6 +1297,7 @@ void u32_display_drawn(struct u32_window *root, RECT r) {
   if (!IntersectRect(&r, &r, &whole))
     return;
   RECT before = root->drawn;
+  drawn_part_add(root, r, whole, IsRectEmpty(&before));
   if (IsRectEmpty(&root->drawn))
     root->drawn = r;
   else
@@ -1237,6 +1318,51 @@ static BOOL drawn_rect(const struct u32_window *w, RECT *out) {
   *out = r;
   return 1;
 }
+/* fx-hltrain round 2: the part of screen rectangle R that top-level window
+ * W shows: R less what the windows above W cover (an OpenGL window its
+ * whole rectangle, a GDI window what it has drawn). Windows 98: a window's
+ * visible region excludes the windows above it, and a DC draws only inside
+ * it (Wine 10.0 server/window.c get_visible_region subtracts the windows
+ * above from a window's visible region). Before, the
+ * damage of a covered window was composed all the same: with the game's
+ * OpenGL window above the Half-Life launcher, each frame of the launcher's
+ * animation thread sent the launcher's pixels to the leased screen, over
+ * the game's picture (host model: six frames for six animation frames).
+ * Scratch under the USER lock. */
+static struct u32_region uncovered_scratch;
+static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
+  struct u32_region *out = &uncovered_scratch;
+  out->n = 0;
+  if (IsRectEmpty(&r))
+    return out;
+  out->r[0] = r;
+  out->n = 1;
+  BOOL ours = !!(w->exstyle & WS_EX_TOPMOST);
+  for (UINT j = 0; j < U32_WINDOWS && out->n; j++) {
+    struct u32_window *q = &u32_windows[j];
+    if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
+        !IsWindowVisible(q->handle) || IsIconic(q->handle))
+      continue;
+    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
+    if (top < ours || (top == ours && q->z <= w->z))
+      continue;
+    RECT box;
+    if (!drawn_rect(q, &box))
+      continue;
+    const struct drawn_part *part = q->pixel_format ? 0 : drawn_part_of(q);
+    if (!part) {
+      u32_region_sub(out, box);
+      continue;
+    }
+    POINT o = u32_surface_origin(q);
+    for (UINT k = 0; k < part->region.n && out->n; k++) {
+      RECT piece = part->region.r[k];
+      OffsetRect(&piece, o.x, o.y);
+      u32_region_sub(out, piece);
+    }
+  }
+  return out;
+}
 /* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
 void u32_display_gdi_damage(struct u32_window *root, RECT r) {
   if (!gdi_leased || !root || root->parent)
@@ -1244,7 +1370,9 @@ void u32_display_gdi_damage(struct u32_window *root, RECT r) {
   POINT o = u32_surface_origin(root);
   OffsetRect(&r, o.x, o.y);
   RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
-  gdi_dirty(r, inside);
+  const struct u32_region *shown = uncovered(root, r); /* fx-hltrain round 2 */
+  for (UINT i = 0; i < shown->n; i++)
+    gdi_dirty(shown->r[i], inside);
 }
 static BOOL app_frames(void) {
   return gdi.token && __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
@@ -1280,8 +1408,14 @@ static void gdi_expose(RECT r) {
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
     RECT inside, cut;
-    if (drawn_rect(w, &inside) && IntersectRect(&cut, &r, &inside)) /* fx-hltrain */
-      gdi_dirty(cut, inside);
+    if (!drawn_rect(w, &inside) || !IntersectRect(&cut, &r, &inside)) /* fx-hltrain */
+      continue;
+    /* Round 2: only where W is the window on top; under a window above it
+     * the exposed pixels are that window's (the program's frame under an
+     * OpenGL window). */
+    const struct u32_region *shown = w->pixel_format ? 0 : uncovered(w, cut);
+    for (UINT k = 0; shown && k < shown->n; k++)
+      gdi_dirty(shown->r[k], inside);
   }
 }
 /* Where each top-level window was on the screen the last time USER looked:
@@ -1397,9 +1531,20 @@ static void gdi_compose(RECT area, BOOL black) {
   for (UINT k = 0; k < n; k++) {
     struct u32_window *w = order[k];
     POINT o = u32_surface_origin(w);
-    RECT r, cut;
-    if (!drawn_rect(w, &r) || !IntersectRect(&cut, &r, &area)) /* fx-hltrain: only what the program drew */
+    RECT r, whole_cut;
+    if (!drawn_rect(w, &r) || !IntersectRect(&whole_cut, &r, &area)) /* fx-hltrain: only what the program drew */
       continue;
+    /* Round 2: the pieces drawn so far while the surface is partly drawn. */
+    const struct drawn_part *part = w->pixel_format ? 0 : drawn_part_of(w);
+    UINT pieces = part ? part->region.n : 1;
+    for (UINT piece = 0; piece < pieces; piece++) {
+    RECT cut = whole_cut;
+    if (part) {
+      RECT on_screen = part->region.r[piece];
+      OffsetRect(&on_screen, o.x, o.y);
+      if (!IntersectRect(&cut, &on_screen, &area))
+        continue;
+    }
     struct resident_window *resident_window=resident_window_find(w->handle);
     if (primary && resident_window) {
       struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_COPY,
@@ -1464,6 +1609,7 @@ static void gdi_compose(RECT area, BOOL black) {
           .address=U32_PTR(gdi.pixels+(DWORD)cut.top*gdi.pitch+(DWORD)cut.left*bytes),.pitch=gdi.pitch};
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
     }
+    } /* piece */
   }
 }
 /* 0 presented; otherwise the native errno of the refusal. */

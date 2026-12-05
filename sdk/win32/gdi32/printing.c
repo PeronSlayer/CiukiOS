@@ -194,15 +194,18 @@ static int profile_ours(const char *value) {
   }
   return !*driver && *value == ',';
 }
+static void profile_lookup(void) {
+  void *k = LoadLibraryA("kernel32.dll");
+  if (k) {
+    *(void **)&profile_get = GetProcAddress(k, "GetProfileStringA");
+    *(void **)&profile_put = GetProcAddress(k, "WriteProfileStringA");
+  }
+}
 static void profile_sync(const struct cp_config *c) {
   if (!c)
     return;
   if (!profile_get || !profile_put) {
-    void *k = LoadLibraryA("kernel32.dll");
-    if (k) {
-      *(void **)&profile_get = GetProcAddress(k, "GetProfileStringA");
-      *(void **)&profile_put = GetProcAddress(k, "WriteProfileStringA");
-    }
+    gdi_outside_lock(profile_lookup); /* fx-hltrain round 2 */
     if (!profile_get || !profile_put)
       return;
   }
@@ -263,15 +266,16 @@ static int printer_config_read(const char *leaf,void *data,DWORD size) {
   return read_record(path,data,size);
 }
 /* Regional paper remains independent of the UI language and driver binding. */
+static int locale_info_looked;
+static int(W32API *locale_info)(DWORD,DWORD,char *,int);
+static void locale_info_lookup(void){
+  void *kernel=LoadLibraryA("kernel32.dll");
+  if(kernel)*(void **)&locale_info=GetProcAddress(kernel,"GetLocaleInfoA");
+  locale_info_looked=1;
+}
 static void regional_paper(struct cp_page *page) {
   char value[16]={0};
-  static int initialized;
-  static int(W32API *locale_info)(DWORD,DWORD,char *,int);
-  if(!initialized){
-    void *kernel=LoadLibraryA("kernel32.dll");
-    if(kernel)*(void **)&locale_info=GetProcAddress(kernel,"GetLocaleInfoA");
-    initialized=1;
-  }
+  if(!locale_info_looked)gdi_outside_lock(locale_info_lookup); /* fx-hltrain round 2 */
   int a4=locale_info && locale_info(0x400,0x100a,value,sizeof(value))>1 && value[0]=='9' && !value[1];
   page->width=a4?595:612;page->height=a4?842:792;
 }
@@ -778,18 +782,34 @@ static void append_number(char *out, unsigned cap, unsigned v)
   do { digits[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < sizeof(digits));
   char text[12]; for (unsigned k = 0; k < n; k++) text[k] = digits[n - 1 - k]; text[n] = 0; append(out, cap, text);
 }
+static struct {
+  int looked;
+  BOOL (W32API *create)(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, struct w32_startup *,
+                        struct w32_process_info *);
+  DWORD (W32API *wait)(void *, DWORD);
+  BOOL (W32API *code)(void *, DWORD *);
+  BOOL (W32API *terminate)(void *, unsigned);
+} prerender;
+static void prerender_lookup(void) {
+  void *k = LoadLibraryA("kernel32.dll");
+  if (k) {
+    *(void **)&prerender.create = GetProcAddress(k, "CreateProcessA");
+    *(void **)&prerender.wait = GetProcAddress(k, "WaitForSingleObject");
+    *(void **)&prerender.code = GetProcAddress(k, "GetExitCodeProcess");
+    *(void **)&prerender.terminate = GetProcAddress(k, "TerminateProcess");
+  }
+  prerender.looked = 1;
+}
 static void postscript_prerender(struct printer_handle *h) {
   struct cp_binding binding;
   if (!h->emf || printer_binding(h->index, h->printer.name, &binding) != 1) return;
   if (tech_cached(&binding) == 0) return;          /* c30: known not to be a PostScript driver: the EMF stays, no host start */
-  void *k = LoadLibraryA("kernel32.dll");
-  if (!k) return;
+  if (!prerender.looked) gdi_outside_lock(prerender_lookup); /* fx-hltrain round 2 */
   BOOL (W32API *create)(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, struct w32_startup *,
-                        struct w32_process_info *) = (BOOL (W32API *)(const char *, char *, void *, void *, BOOL, DWORD, void *,
-                        const char *, struct w32_startup *, struct w32_process_info *))GetProcAddress(k, "CreateProcessA");
-  DWORD (W32API *wait)(void *, DWORD) = (DWORD (W32API *)(void *, DWORD))GetProcAddress(k, "WaitForSingleObject");
-  BOOL (W32API *code)(void *, DWORD *) = (BOOL (W32API *)(void *, DWORD *))GetProcAddress(k, "GetExitCodeProcess");
-  BOOL (W32API *terminate)(void *, unsigned) = (BOOL (W32API *)(void *, unsigned))GetProcAddress(k, "TerminateProcess");
+                        struct w32_process_info *) = prerender.create;
+  DWORD (W32API *wait)(void *, DWORD) = prerender.wait;
+  BOOL (W32API *code)(void *, DWORD *) = prerender.code;
+  BOOL (W32API *terminate)(void *, unsigned) = prerender.terminate;
   if (!create || !wait || !code) return;
   char input[300], output[300], type[300];
   static char command[1200];
@@ -1458,10 +1478,11 @@ void *W32API AddPrinterW(WCHAR *n,DWORD l,void *d){GDI_GUARD;return add_printer(
  * this machine. */
 static int driver_environment(const char *environment);
 unsigned gdi_printer_relay_wait_ms=30000u;
+static void (W32API *relay_sleep)(DWORD);
+static void relay_sleep_lookup(void){void *k=LoadLibraryA("kernel32.dll");if(k)*(void **)&relay_sleep=GetProcAddress(k,"Sleep");}
 static void relay_pause(void){
-  static void (W32API *pause)(DWORD);
-  if(!pause){void *k=LoadLibraryA("kernel32.dll");if(k)*(void **)&pause=GetProcAddress(k,"Sleep");}
-  if(pause)pause(100);
+  if(!relay_sleep)gdi_outside_lock(relay_sleep_lookup); /* fx-hltrain round 2 */
+  if(relay_sleep)relay_sleep(100);
 }
 static DWORD relay_call(unsigned index,uint32_t key,uint32_t flags,const char *path,const char *name,struct w32r_reply *reply){
   struct {struct w32r_request h;char tail[W32R_PC_PATH+W32R_PC_NAME];} q;

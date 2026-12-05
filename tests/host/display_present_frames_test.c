@@ -1587,7 +1587,8 @@ static void soft_cursor(void)
     memcpy(cursor_argb,colour,sizeof(colour)); cursor_w=24; cursor_h=20; cursor_x=250; cursor_y=120; cursor_on=true;
     assert(lsc.sw && hwc.hides==hides+1 && !hwc.shown); cursor_page_is(0,"colour replaces the hardware cursor");
     assert(!fbdev_accel_request(&set)); cursor_on=false;
-    assert(!lsc.sw && hwc.sets==2 && hwc.shown); cursor_page_is(0,"hardware cursor again");
+    /* fx-hltrain round 2: the chip still holds this shape; it is shown, not loaded again. */
+    assert(!lsc.sw && hwc.sets==1 && hwc.shown); cursor_page_is(0,"hardware cursor again");
     acceleration=NULL;
     cursor_on=true; cursor_x=60; cursor_y=60;
     lcur_from_mono(cursor_mask,cursor_image,0xffffffu,0,cursor_argb); cursor_w=cursor_h=32;
@@ -1917,7 +1918,40 @@ static void lease_cursor_promoted(void)
     cursor_x=110; cursor_y=60; cursor_page_is(0,"refusal: the software pointer moved");
     assert(!fbdev_cursor_track(held.generation,120,70) && lsc.sw && lsc.stats.tracked==2);
     acceleration=NULL; unlease();
+
+    /* 6. Round 2: the shape the hardware cursor already holds is not hidden,
+     *    loaded and shown again (the desktop names the same arrow again when
+     *    another window of the program becomes the cursor's source). A new
+     *    shape, new colours and a new lease are loaded. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    struct ciuki_accel_request same=mono_set(40,30);
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && hwc.shown && hwc.x==40);
+    unsigned hides=hwc.hides, shows=hwc.shows;
+    same=mono_set(44,33);
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && hwc.hides==hides && hwc.shown && hwc.x==44 && hwc.y==33);
+    assert(hwc.shows==shows+1);   /* the model counts the (idempotent) show request; no hide came before it */
+    same=mono_set(44,33); same.rect.width=0;   /* the same shape, loaded hidden */
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && !hwc.shown);
+    same=mono_set(50,35);
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && hwc.shown && hwc.x==50);
+    same.cursor_image[3]^=0x00ff0000u;   /* another shape */
+    assert(!fbdev_accel_request(&same) && hwc.sets==2 && hwc.shown);
+    same.colour=0x00ff00;                /* other colours */
+    assert(!fbdev_accel_request(&same) && hwc.sets==3 && hwc.shown);
+    assert(lsc.stats.hw_same==3 && lsc.stats.hw_shapes==6);
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"same=3"));
+    lease_mode(0x111,s,1);               /* a new mode set: the chip's cursor memory is not trusted */
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw;
+    assert(!fbdev_accel_request(&same) && hwc.sets==4 && hwc.shown);
+    acceleration=NULL; unlease();
     free(with_cursor); with_cursor=0;
+    puts("PASS fx-hltrain round 2 hardware cursor: a request for the shape already loaded neither hides nor reloads it; "
+         "a new shape, new colours and a new mode load it");
     puts("PASS fx-hltrain lease pointer: a two-colour software pointer set before the leased mode's accelerator was ready "
          "goes to the hardware cursor at the next motion or request (shape, colours, position, visibility), frames no longer "
          "remove and redraw it, a colour pointer and a refused shape stay in software");

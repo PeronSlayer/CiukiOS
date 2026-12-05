@@ -224,8 +224,180 @@ static void costs(void) {
   free(rbits);
   puts("PASS copyrows costs");
 }
+/* --- fx-hltrain round 2 ---------------------------------------------------
+ * Text through clip rectangles equals the per-pixel reference for every
+ * destination layout, row order, clip shape, background mode and smoothing
+ * threshold, never asks gdi_visible about a pixel, and costs a fraction. */
+extern int gdi_text_rows;
+extern HFONT W32API w32_gdi_native_font_open(const char *, int);
+static void text_case(const struct layout *dl, int dtop, HFONT font, int opaque, int clipped, uint64_t *rows_ns,
+                      uint64_t *reference_ns) {
+  static uint8_t bits[2][W * H * 4 + 512], before[W * H * 4 + 512];
+  for (size_t i = 0; i < sizeof(before); i++)
+    before[i] = next();
+  for (int pass = 0; pass < 2; pass++) {
+    memcpy(bits[pass], before, sizeof(before));
+    struct w32_dib d = make(bits[pass], W, H, dl, dtop, 1);
+    HDC dc = w32_gdi_surface_dc(&d, (POINT){0, 0}, no_damage, 0);
+    assert(dc && SelectObject(dc, font));
+    HRGN visible = CreateRectRgn(1, 2, 22, 25), other = CreateRectRgn(25, 0, 39, 20);
+    assert(visible && other && CombineRgn(visible, visible, other, RGN_OR));
+    assert(w32_gdi_set_visible_region(dc, visible));
+    HRGN clip = CreateRectRgn(0, 0, W, H), hole = CreateRectRgn(0, 11, W, 14);
+    assert(clip && hole && CombineRgn(clip, clip, hole, RGN_DIFF));
+    assert(SelectClipRgn(dc, clip) == COMPLEXREGION);
+    SetTextColor(dc, RGB(250, 120, 30));
+    SetBkColor(dc, RGB(10, 40, 200));
+    SetBkMode(dc, opaque ? OPAQUE : TRANSPARENT);
+    RECT box = {3, 1, 36, 23};
+    gdi_text_rows = !pass;
+    unsigned tests = visible_tests;
+    uint64_t t0 = now_ns();
+    assert(ExtTextOutA(dc, -2, 3, clipped ? ETO_CLIPPED | (opaque ? ETO_OPAQUE : 0) : 0, clipped ? &box : 0, "Ciuki Wq", 8, 0));
+    assert(TextOutA(dc, 4, 14, "gj[]", 4));
+    uint64_t t1 = now_ns();
+    if (!pass) {
+      assert(visible_tests == tests); /* no pixel is tested against the regions */
+      *rows_ns += t1 - t0;
+    } else
+      *reference_ns += t1 - t0;
+    gdi_text_rows = 1;
+    DeleteObject(visible); DeleteObject(other); DeleteObject(clip); DeleteObject(hole);
+    DeleteDC(dc);
+  }
+  if (memcmp(bits[0], bits[1], sizeof(bits[0]))) {
+    fprintf(stderr, "TEXT MISMATCH dst=%s/%d opaque=%d clipped=%d\n", dl->name, dtop, opaque, clipped);
+    abort();
+  }
+  assert(memcmp(bits[0], before, sizeof(before))); /* something was drawn */
+}
+static void text_rows(const char *font_path, int priced) {
+  HFONT font = w32_gdi_native_font_open(font_path, 12 * 64);
+  assert(font);
+  const unsigned n = sizeof(layouts) / sizeof(layouts[0]);
+  unsigned compared = 0;
+  uint64_t rows_ns = 0, reference_ns = 0;
+  for (unsigned j = 0; j < n; j++) {
+    if (layouts[j].bpp < 8)
+      continue;
+    for (int dtop = 0; dtop < 2; dtop++)
+      for (int opaque = 0; opaque < 2; opaque++)
+        for (int clipped = 0; clipped < 2; clipped++) {
+          text_case(&layouts[j], dtop, font, opaque, clipped, &rows_ns, &reference_ns);
+          compared++;
+        }
+  }
+  printf("PASS fx-hltrain round 2 text rows: %u cases equal to the per-pixel reference (8-, 16-, 24- and 32-bit layouts, "
+         "both row orders, complex clip, opaque and clipped), no per-pixel region test\n", compared);
+  if (!priced) { /* the sanitizer build compares; the scalar build prices */
+    assert(DeleteObject(font));
+    return;
+  }
+  /* The launcher's page: lines of help text on a 640x480 RGB565 surface. */
+  static uint8_t page[2][640 * 480 * 2];
+  uint64_t cost[2] = {0, 0};
+  for (int pass = 0; pass < 2; pass++) {
+    struct w32_dib d = make(page[pass], 640, 480, &layouts[3], 1, 0);
+    HDC dc = w32_gdi_surface_dc(&d, (POINT){0, 0}, no_damage, 0);
+    assert(dc && SelectObject(dc, font));
+    SetBkMode(dc, OPAQUE);
+    SetTextColor(dc, RGB(255, 180, 0));
+    SetBkColor(dc, RGB(20, 20, 20));
+    gdi_text_rows = !pass;
+    uint64_t best = ~0ull;
+    for (unsigned round = 0; round < 7; round++) {
+      uint64_t t0 = now_ns();
+      for (int line = 0; line < 24; line++)
+        assert(TextOutA(dc, 8, 8 + line * 18, "Start a new game of Half-Life at the chosen difficulty level.", 61));
+      uint64_t t1 = now_ns();
+      if (t1 - t0 < best) best = t1 - t0;
+    }
+    cost[pass] = best;
+    gdi_text_rows = 1;
+    DeleteDC(dc);
+  }
+  assert(!memcmp(page[0], page[1], sizeof(page[0])));
+  printf("COST text 24 lines of 61 characters, opaque, 640x480 RGB565: per_pixel_ns=%llu rows_ns=%llu\n",
+         (unsigned long long)cost[1], (unsigned long long)cost[0]);
+  fflush(stdout);
+  assert(cost[0] * 3 < cost[1] * 2);
+  assert(DeleteObject(font));
+  puts("PASS fx-hltrain round 2 text cost: a page of opaque text costs less than two thirds of the per-pixel reference");
+}
+/* The census of requests that reach a pixel-by-pixel path: each is counted
+ * under its reason and one line a second names them. */
+static char slow_line[512];
+static unsigned slow_lines;
+void test_gl_diagnostic(const char *line) {
+  if (!strncmp(line, "[gdi32] slow ", 13)) {
+    snprintf(slow_line, sizeof(slow_line), "%s", line);
+    slow_lines++;
+  }
+}
+enum { SLOW_KEY, SLOW_COVERAGE, SLOW_MIRROR, SLOW_SHRINK, SLOW_HALFTONE, SLOW_OUTSIDE, SLOW_OVERLAP, SLOW_DEPTH,
+       SLOW_STRETCH_ROP, SLOW_ROP, SLOW_COPY, SLOW_MASKBLT, SLOW_DIBITS, SLOW_BRUSH };
+extern unsigned gdi_slow_calls(int);
+static void slow_census(void) {
+  static uint8_t sbits[64 * 64 * 4], dbits[640 * 480 * 2];
+  for (size_t i = 0; i < sizeof(sbits); i++)
+    sbits[i] = next();
+  struct w32_dib s = make(sbits, 64, 64, &layouts[2], 0, 0), d = make(dbits, 640, 480, &layouts[3], 1, 0);
+  HDC src = w32_gdi_surface_dc(&s, (POINT){0, 0}, no_damage, 0), dst = w32_gdi_surface_dc(&d, (POINT){50, 180}, no_damage, 0);
+  assert(src && dst);
+  /* The row paths: counted nowhere. */
+  assert(BitBlt(dst, 0, 0, 64, 64, src, 0, 0, SRCCOPY));
+  assert(SetStretchBltMode(dst, COLORONCOLOR) && StretchBlt(dst, 0, 0, 32, 32, src, 0, 0, 64, 64, SRCCOPY));
+  assert(BitBlt(dst, 0, 0, 64, 64, src, 0, 0, SRCINVERT));
+  for (int r = 0; r <= SLOW_BRUSH; r++)
+    assert(!gdi_slow_calls(r));
+  /* The engine's: a shrink that averages, a mirrored copy, a colour key, a
+   * stretched raster operation, a source partly outside its bitmap. */
+  assert(SetStretchBltMode(dst, BLACKONWHITE) && StretchBlt(dst, 0, 0, 32, 32, src, 0, 0, 64, 64, SRCCOPY));
+  assert(gdi_slow_calls(SLOW_SHRINK) == 1);
+  assert(StretchBlt(dst, 63, 0, -64, 64, src, 0, 0, 64, 64, SRCCOPY) && gdi_slow_calls(SLOW_MIRROR) == 1);
+  assert(TransparentBlt(dst, 0, 0, 64, 64, src, 0, 0, 64, 64, 0x00ff00ff) && gdi_slow_calls(SLOW_KEY) == 1);
+  assert(StretchBlt(dst, 0, 0, 128, 128, src, 0, 0, 64, 64, SRCAND) && gdi_slow_calls(SLOW_STRETCH_ROP) == 1);
+  assert(SetStretchBltMode(dst, COLORONCOLOR));
+  (void)BitBlt(dst, 0, 0, 64, 64, src, 32, 32, SRCCOPY);
+  assert(gdi_slow_calls(SLOW_OUTSIDE) == 1);
+  assert(!slow_lines); /* nothing is written inside the first second */
+  struct timespec pause = {1, 100000000};
+  nanosleep(&pause, 0);
+  assert(StretchBlt(dst, 63, 0, -64, 64, src, 0, 0, 64, 64, SRCCOPY) && gdi_slow_calls(SLOW_MIRROR) == 2);
+  assert(slow_lines == 1);
+  printf("TRACE %s\n", slow_line);
+  assert(strstr(slow_line, " calls=5 ") && strstr(slow_line, " key=1/4096/") && strstr(slow_line, " mirror=1/4096/") &&
+         strstr(slow_line, " shrink=1/1024/") && strstr(slow_line, " stretch-rop=1/16384/") && strstr(slow_line, " outside=1/4096/") &&
+         strstr(slow_line, " worst=") && strstr(slow_line, " to=640x480@16 at=50,180 "));
+  /* An index-preserving 8-bit transfer is a row copy, not a counted pixel loop. */
+  struct { BITMAPINFOHEADER h; RGBQUAD c[256]; } info = {{40, 16, -4, 1, 8, 0, 0, 0, 0, 256, 0}, {{0}}};
+  for (unsigned i = 0; i < 256; i++)
+    info.c[i] = (RGBQUAD){(uint8_t)i, (uint8_t)(i * 3), (uint8_t)(255 - i), 0};
+  uint8_t in[64], out[64];
+  void *section = 0;
+  HDC memory = CreateCompatibleDC(0);
+  HBITMAP bitmap = CreateDIBSection(memory, (BITMAPINFO *)&info, DIB_RGB_COLORS, &section, 0, 0);
+  assert(bitmap && memory && section);
+  for (unsigned i = 0; i < 64; i++)
+    in[i] = (uint8_t)(i * 7 + 3), out[i] = 0;
+  unsigned counted = gdi_slow_calls(SLOW_DIBITS);
+  assert(SetDIBits(memory, bitmap, 0, 4, in, (BITMAPINFO *)&info, DIB_RGB_COLORS) == 4);
+  assert(GetDIBits(memory, bitmap, 0, 4, out, (BITMAPINFO *)&info, DIB_RGB_COLORS) == 4);
+  assert(!memcmp(in, out, sizeof(in)) && !memcmp(in, section, sizeof(in)));
+  assert(gdi_slow_calls(SLOW_DIBITS) == counted);
+  DeleteDC(memory); DeleteObject(bitmap);
+  DeleteDC(src); DeleteDC(dst);
+  puts("PASS fx-hltrain round 2 slow census: row paths uncounted, shrink/mirror/key/stretched-rop/outside counted by reason, "
+       "one line a second with the costliest request and its destination; 8-bit same-palette SetDIBits/GetDIBits copy rows");
+}
 int main(int argc, char **argv) {
-  if (argc == 2 && !strcmp(argv[1], "costs"))
+  if (argc == 3 && !strcmp(argv[1], "text"))
+    text_rows(argv[2], 0);
+  else if (argc == 3 && !strcmp(argv[1], "text-cost"))
+    text_rows(argv[2], 1);
+  else if (argc == 2 && !strcmp(argv[1], "slow"))
+    slow_census();
+  else if (argc == 2 && !strcmp(argv[1], "costs"))
     costs();
   else
     equivalence();

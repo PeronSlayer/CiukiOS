@@ -198,6 +198,23 @@ static const struct accel_ops *scanout_ops;
 static bool scanout_uncertain;
 static struct display_batch *batch_owner;
 static bool batch_cursor_shape;
+/* fx-hltrain round 2: the two-colour shape the hardware cursor holds (valid
+ * while batch_cursor_shape says a shape is loaded, for the same driver and
+ * framebuffer generation). A request for the shape already loaded changes
+ * nothing on the chip: no hide, no image upload, no show. The desktop sends
+ * the lease holder's shape again whenever another of the program's windows
+ * becomes the cursor's source (apps/desktop compositor.c lease_pointer_source:
+ * the key holds the client), so the same arrow was hidden, loaded and shown
+ * again each time (trial upd13h boot 128, the Half-Life launcher: hw_shapes=42
+ * in 21 s). Windows 98: USER calls the display driver's SetCursor only when
+ * the cursor changes (Microsoft Learn, SetCursor: "the cursor is set only if
+ * the new cursor is different from the previous cursor; otherwise, the
+ * function returns immediately",
+ * https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcursor). */
+static struct {
+    const void *ops;
+    uint32_t generation, mask[32], image[32], foreground, background, native_foreground, native_background;
+} hw_cursor_loaded;
 static uint64_t batch_slice_start;
 static bool batch_recovery_active;
 static struct task *batch_recovery_task;
@@ -226,6 +243,7 @@ static bool lsc_parked_claim(void);
  * desktop's pointer passes it too, not only a lease's). */
 static bool render3d_claim_parked(void);
 static void lsc_busy(uint32_t generation);
+static void lsc_hw_same(uint32_t generation);
 static void lsc_hw_count(const struct ciuki_accel_request *q, int err);
 static void lsc_hw_tracked(uint32_t generation);
 /* fx-glqual: a pointer owed under a parked 3D claim, paid at the claim's
@@ -1482,6 +1500,20 @@ static int copy_marked(const struct fb_rect *r, int32_t x, int32_t y)
     (void)present_end(&device,&busy,false);
     return e;
 }
+static bool hw_cursor_same(const struct accel_cursor *c)
+{
+    return batch_cursor_shape && hw_cursor_loaded.ops==acceleration && hw_cursor_loaded.generation==device.generation &&
+        hw_cursor_loaded.foreground==c->foreground_rgb && hw_cursor_loaded.background==c->background_rgb &&
+        hw_cursor_loaded.native_foreground==c->foreground && hw_cursor_loaded.native_background==c->background &&
+        !memcmp(hw_cursor_loaded.mask,c->mask,sizeof(c->mask)) && !memcmp(hw_cursor_loaded.image,c->image,sizeof(c->image));
+}
+static void hw_cursor_remember(const struct accel_cursor *c)
+{
+    hw_cursor_loaded.ops=acceleration; hw_cursor_loaded.generation=device.generation;
+    hw_cursor_loaded.foreground=c->foreground_rgb; hw_cursor_loaded.background=c->background_rgb;
+    hw_cursor_loaded.native_foreground=c->foreground; hw_cursor_loaded.native_background=c->background;
+    memcpy(hw_cursor_loaded.mask,c->mask,sizeof(c->mask)); memcpy(hw_cursor_loaded.image,c->image,sizeof(c->image));
+}
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
     if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH &&
@@ -1675,7 +1707,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         err=-EOPNOTSUPP;
         if (q->operation==CIUKI_ACCEL_CURSOR_SHOW && !q->colour && acceleration && acceleration->cursor_off) {
             if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
-            err=acceleration->cursor_off(acceleration->ctx);
+            err=acceleration->cursor_off(acceleration->ctx); hw_cursor_loaded.ops=0;
             (void)present_end(&device,&busy,false);
         }
         goto done;
@@ -1692,10 +1724,17 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         /* fx-gamecursor2: the exact colours for cursor colour registers that
          * take RGB (an 8-bpp lease's packed value is a palette index). */
         cursor.foreground_rgb=q->colour&0xffffffu; cursor.background_rgb=q->background&0xffffffu; cursor.exact_rgb=true;
-        err=acceleration->cursor_show(acceleration->ctx,false);
-        if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
-        if (!err) batch_cursor_shape=true;
-        if (!err && (q->rect.width & CIUKI_CURSOR_SET_SHOW)) {
+        bool show=(q->rect.width & CIUKI_CURSOR_SET_SHOW)!=0;
+        if (hw_cursor_same(&cursor)) {
+            /* fx-hltrain round 2: the shape is on the chip already. */
+            if (lease_hw) lsc_hw_same(q->generation);
+            err=show ? 0 : acceleration->cursor_show(acceleration->ctx,false);
+        } else {
+            err=acceleration->cursor_show(acceleration->ctx,false);
+            if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
+            if (!err) { batch_cursor_shape=true; hw_cursor_remember(&cursor); } else hw_cursor_loaded.ops=0;
+        }
+        if (!err && show) {
             /* fx-t31-ui review: the next animation frame, shown at once at
              * the tracker's position (or the request's). */
             int32_t x=q->rect.dst_x, y=q->rect.dst_y;
@@ -2032,7 +2071,7 @@ void fbdev_cursor_hide(void)
     if (acceleration && !changing && !accel_inflight) {
         /* fx-accellost: a lease or grant also takes the cursor a quarantine owes. */
         if (acceleration->capabilities(acceleration->ctx)&2u) (void)acceleration->cursor_show(acceleration->ctx,false);
-        else if (acceleration->cursor_off) (void)acceleration->cursor_off(acceleration->ctx);
+        else if (acceleration->cursor_off) { (void)acceleration->cursor_off(acceleration->ctx); hw_cursor_loaded.ops=0; }
     }
     presenter_unlock();
 }
@@ -4512,6 +4551,7 @@ static bool render3d_claim_parked(void)
 static bool lsc_parked_claim(void) { return lsc_lease(device.generation) && render3d_claim_parked(); }
 /* A lease's pointer request refused busy (T23 evidence; presenter held). */
 static void lsc_busy(uint32_t generation) { if (lsc_lease(generation)) lsc.stats.busy++; }
+static void lsc_hw_same(uint32_t generation) { if (lsc_lease(generation)) lsc.stats.hw_same++; }
 /* fx-glqual (upd12p: lease-cursor draws=0 errors=582/2183 on every Mesa
  * lease): the pointer's state changed but the shown page could not follow
  * (a parked 3D claim without its owner's proof that nothing queued writes
@@ -4646,7 +4686,7 @@ static bool lsc_promote(void)
     cursor.foreground_rgb=lsc.mono_fg&0xffffffu; cursor.background_rgb=lsc.mono_bg&0xffffffu; cursor.exact_rgb=true;
     int err=acceleration->cursor_show(acceleration->ctx,false);
     if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
-    if (!err) batch_cursor_shape=true;
+    if (!err) { batch_cursor_shape=true; hw_cursor_remember(&cursor); } else hw_cursor_loaded.ops=0;
     if (!err && lsc.visible) {
         err=acceleration->cursor_move(acceleration->ctx,lsc.x,lsc.y);
         if (!err) err=acceleration->cursor_show(acceleration->ctx,true);
@@ -4910,7 +4950,7 @@ int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uin
     e=0;
     if (!lsc.sw && acceleration && (acceleration->capabilities(acceleration->ctx)&2u))
         e=acceleration->cursor_show(acceleration->ctx,false);   /* the hardware cursor gives way */
-    else if (!lsc.sw && acceleration && acceleration->cursor_off) e=acceleration->cursor_off(acceleration->ctx);
+    else if (!lsc.sw && acceleration && acceleration->cursor_off) { e=acceleration->cursor_off(acceleration->ctx); hw_cursor_loaded.ops=0; }
     if (!e) {
         memcpy(lsc.argb,pixels,(size_t)w*h*4u);
         lsc.w=w; lsc.h=h; lsc.shape=lsc.sw=true; lsc.mono=false; lsc.serial++; lsc.stats.colour++; lsc.stats.software=true;

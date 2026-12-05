@@ -345,16 +345,28 @@ static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
   if (!raw && wine_transfer(dst, start, lines, src, get))
     return (int)lines;
   const struct w32_dib *dib = get ? dst : src;
-  for (unsigned i = 0; i < lines; i++)
-    for (unsigned x = 0; x < width; x++) {
-      unsigned sy =
-          get ? (dib->top_down ? start + i : src->height - 1 - start - i)
-              : (dib->top_down ? i : lines - 1 - i);
-      unsigned dy =
-          get ? (dib->top_down ? i : lines - 1 - i)
-              : (dib->top_down ? start + i : dst->height - 1 - start - i);
-      w32_dib_put(dst, (int)x, (int)dy, transfer_value(dst, src, raw, (int)x, (int)sy));
+  for (unsigned i = 0; i < lines; i++) {
+    unsigned sy =
+        get ? (dib->top_down ? start + i : src->height - 1 - start - i)
+            : (dib->top_down ? i : lines - 1 - i);
+    unsigned dy =
+        get ? (dib->top_down ? i : lines - 1 - i)
+            : (dib->top_down ? start + i : dst->height - 1 - start - i);
+    /* fx-hltrain round 2: an index-preserving 8-bit transfer is a row copy
+     * (Wine 10.0 dlls/win32u/dib.c: matching colour tables copy the bits).
+     * Half-Life's launcher reads back and rewrites the 8-bit bitmaps of its
+     * owner-drawn buttons with GetDIBits/SetDIBits; each pixel went through
+     * w32_dib_raw and w32_dib_put. */
+    if (raw && dst->bpp == 8 && sy < src->height && dy < dst->height) {
+      w32_copy(dst->bits + (dst->top_down ? dy : dst->height - 1 - dy) * dst->pitch,
+               src->bits + (src->top_down ? sy : src->height - 1 - sy) * src->pitch, width);
+      continue;
     }
+    uint64_t began = gdi_slow_begin(); /* fx-hltrain round 2 */
+    for (unsigned x = 0; x < width; x++)
+      w32_dib_put(dst, (int)x, (int)dy, transfer_value(dst, src, raw, (int)x, (int)sy));
+    gdi_slow_note(GDI_SLOW_DIBITS, began, 0, &(struct gdi_slow_request){0xcc, 0, src->bpp, (int)width, 1, (int)width, 1});
+  }
   return (int)lines;
 }
 /* fx-hlrun: SetDIBits/GetDIBits also work on a bitmap that is selected into
@@ -659,11 +671,29 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
   if (uses_pattern)
     gdi_brush_pattern(d, &pattern, pixels);
   struct blt_clip clip = {d, d->s.brush, uses_pattern};
+  /* fx-hltrain round 2: why this request is the per-pixel engine's. */
+  const struct w32_dib *to = gdi_target_raw(d);
+  int sized = src && (sw != dw || sh != dh), uses_source = ((r ^ (r >> 2)) & 0x33) != 0;
+  enum gdi_slow why =
+      key >= 0 ? GDI_SLOW_KEY : coverage ? GDI_SLOW_COVERAGE
+      : dw < 0 || dh < 0 || (uses_source && (sw < 0 || sh < 0)) ? GDI_SLOW_MIRROR
+      : to && to->bpp < 8 ? GDI_SLOW_DEPTH
+      : r != 0xcc ? (uses_source && sized ? GDI_SLOW_STRETCH_ROP : GDI_SLOW_ROP)
+      : sized && d->s.stretch == HALFTONE ? GDI_SLOW_HALFTONE
+      : sized && d->s.stretch != COLORONCOLOR && (sw > dw || sh > dh) ? GDI_SLOW_SHRINK
+      : src && (sx < 0 || sy < 0 || (int64_t)sx + sw > (int64_t)src->width || (int64_t)sy + sh > (int64_t)src->height)
+            ? GDI_SLOW_OUTSIDE
+      : src && to && (uintptr_t)src->bits < (uintptr_t)to->bits + to->size &&
+            (uintptr_t)to->bits < (uintptr_t)src->bits + src->size ? GDI_SLOW_OVERLAP
+      : GDI_SLOW_COPY;
+  uint64_t began = gdi_slow_begin();
   BOOL good = gdi_dib_blt_covered(
       gdi_target(d), p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh, r,
       (unsigned)d->s.stretch, uses_pattern ? &pattern : 0,
       (POINT){d->s.brush_org.x + d->origin.x, d->s.brush_org.y + d->origin.y},
       0, key, blt_visible, &clip, coverage);
+  gdi_slow_note(why, began, d, &(struct gdi_slow_request){r, (unsigned)d->s.stretch, src ? src->bpp : 0, dw, dh,
+                                                           src ? sw : 0, src ? sh : 0});
   if (good)
     gdi_damage(d, (RECT){p[0].x < p[1].x ? p[0].x : p[1].x,
                          p[0].y < p[1].y ? p[0].y : p[1].y,
@@ -885,6 +915,7 @@ BOOL W32API MaskBlt(HDC dst, int x, int y, int w, int height, HDC source,
       my,
       0};
   int good = 1;
+  uint64_t began = gdi_slow_begin(); /* fx-hltrain round 2 */
   for (int value = 0; value < 2; value++) {
     clip.value = value;
     unsigned r = value ? (rop >> 16) & 255 : rop >> 24;
@@ -897,6 +928,7 @@ BOOL W32API MaskBlt(HDC dst, int x, int y, int w, int height, HDC source,
                      0, -1, mask_visible, &clip))
       good = 0;
   }
+  gdi_slow_note(GDI_SLOW_MASKBLT, began, d, &(struct gdi_slow_request){rop >> 16 & 0xffff, COLORONCOLOR, src.bpp, w, height, w, height});
   gdi_free(copy, src.size);
   if (good)
     gdi_damage(d, (RECT){clip.x, clip.y, clip.x + w, clip.y + height});
