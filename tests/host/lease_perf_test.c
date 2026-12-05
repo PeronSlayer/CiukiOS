@@ -8,14 +8,14 @@
 #include "../../src/kernel/drivers/video/drm/frame_perf.h"
 volatile uint64_t g_ticks;
 static unsigned records;
-static char lines[40][256];
+static char lines[48][256];
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
 static uint64_t per_ms(void) { return 1000; }
 void cpu_account(void) { }
 void klog_periodic(const char *format,...)
 {
-    assert(records<40);
+    assert(records<48);
     va_list args; va_start(args,format);
     int n=vsnprintf(lines[records++],256,format,args);
     va_end(args); assert(n>0 && n<256);
@@ -61,7 +61,7 @@ int main(void)
     for (unsigned i=0;i<3;i++) lease_perf_syscall(53,0,W32_COUNTER,0);
     lease_perf_syscall(53,1,W32_OBJECT,7);
     lease_perf_poll();assert(!records);
-    g_ticks=1100;lease_perf_poll();assert(records==7);
+    g_ticks=1100;lease_perf_poll();assert(records==8);
     assert(strstr(lines[0],"game_us=600000 desktop_us=70000 display_us=110000"));
     assert(strstr(lines[1],"syscalls=6 wall_ms=171 user_ms=6 kernel_ms=4 faults=1 barriers=4"));
     assert(strstr(lines[1],"reads=1 writes=1 seeks=1 flushes=1"));
@@ -75,23 +75,55 @@ int main(void)
     assert(strstr(lines[5],"d:desktop#48:1/1") && strstr(lines[5],"k:display-#76:0/1"));
     /* Ties keep slot order: Render3D was seen before SetEvent-class 256.7. */
     assert(!strcmp(lines[6],"[3d] ops pid=53 other=0 top=2.0:4/50,514.0:1/120,256.7:1/1"));
+    /* fx-q3cpu3: every sample of the game by 1 MiB region, exact; the
+     * desktop's, the display worker's and other processes' are not in it. */
+    assert(!strcmp(lines[7],"[3d] prof-regions pid=53 samples=10 exe=1 dll=5 gate=0 kernel=4 rest=0 top=760:5,c04:3,004:1,c01:1"));
     assert(!lease_cpu.game && !lease_cpu.calls && !lease_cpu.leaf[0] && !lease_prof.samples && !lease_prof.ops[0].count);
+    assert(!lease_prof.regions[0x760] && !lease_prof.regions[0xc04]);
     /* Bounded tables: 70 distinct pages and 20 operations in one window. */
     for (unsigned i=0;i<70;i++) lease_perf_sample(&a,true,i<<12);
     for (unsigned i=0;i<20;i++) lease_perf_syscall(53,0,W32_FILE,i);
     for (unsigned i=0;i<30;i++) lease_perf_syscall(53,0,0x80000000u,27); /* native call 27 */
-    g_ticks=2100;lease_perf_poll();assert(records==13); /* idle game still reported */
-    assert(strstr(lines[9],"samples=70 user=70 kernel=0 replaced=6 top="));
-    assert(strstr(lines[10],"[3d] prof64 pid=53 replaced=0 top="));
-    assert(strstr(lines[12],"[3d] ops pid=53 other=5 top=65535.27:31/0,"));
-    for (unsigned i=0;i<13;i++) assert(strlen(lines[i])<240);
+    /* fx-q3cpu3: 700 samples in 20 regions (the page list above replaces
+     * most of its 70 pages; the regions lose none), the system-call gate. */
+    for (unsigned i=0;i<20;i++) for (unsigned k=0;k<35+i;k++) lease_perf_sample(&a,i>=10,(0x700u+i*0x12u)<<20|k<<6);
+    for (unsigned k=0;k<9;k++) lease_perf_sample(&a,true,0x7FFE0100u);
+    g_ticks=2100;lease_perf_poll();assert(records==15); /* idle game still reported */
+    assert(strstr(lines[10],"samples=969 user="));
+    assert(strstr(lines[11],"[3d] prof64 pid=53 replaced="));
+    assert(strstr(lines[13],"[3d] ops pid=53 other=5 top=65535.27:31/0,"));
+    {
+        /* exe: the 70 pages below 10000000; dll: regions 700..7fd; gate: 7ff;
+         * kernel: the rest. The 16 largest are printed and `rest` is exactly
+         * what the others hold: nothing is replaced or lost. */
+        unsigned samples=0,exe=0,dll=0,gate=0,kernel=0,rest=0,expect_dll=0,expect_kernel=0,all=0;
+        unsigned count[21]; unsigned regions=0;
+        for (unsigned i=0;i<20;i++) { unsigned r=0x700u+i*0x12u; if (r<0x7FEu) expect_dll+=35+i; else expect_kernel+=35+i; count[regions++]=35+i; }
+        count[regions++]=9;
+        assert(sscanf(lines[14],"[3d] prof-regions pid=53 samples=%u exe=%u dll=%u gate=%u kernel=%u rest=%u top=",
+            &samples,&exe,&dll,&gate,&kernel,&rest)==6);
+        assert(samples==969 && exe==70 && dll==expect_dll && gate==9 && kernel==expect_kernel);
+        assert(exe+dll+gate+kernel==samples);
+        const char *top=strstr(lines[14],"top="); assert(top); top+=4;
+        unsigned printed=0,shown=0,last=UINT32_MAX;
+        for (const char *q=top;*q;) {
+            unsigned region=0,c=0; int used=0;
+            assert(sscanf(q,"%x:%u%n",&region,&c,&used)==2 && c<=last);
+            last=c; printed++; shown+=c; q+=used; if (*q==',') q++;
+        }
+        assert(printed==16 && shown+rest==samples);
+        assert(!strncmp(top,"000:70,856:54,844:53,832:52,",28));   /* largest first */
+        for (unsigned i=0;i<regions;i++) all+=count[i];
+        assert(all+70==samples);
+    }
+    for (unsigned i=0;i<15;i++) assert(strlen(lines[i])<240);
     lease_perf_end(76);assert(lease_cpu.active);
     lease_perf_fault(53);lease_perf_end(77);assert(!lease_cpu.active);
     lease_perf_fault(53);lease_perf_charge(&a,999);lease_perf_sample(&a,true,0x400000u);
-    g_ticks=2110;lease_perf_poll();assert(records==19 && strstr(lines[13],"ended=1"));
-    assert(strstr(lines[15],"samples=0 user=0 kernel=0 replaced=0 top=-"));
-    assert(!strcmp(lines[16],"[3d] prof64 pid=53 replaced=0 top=-"));
-    lease_perf_poll();assert(records==19);
+    g_ticks=2110;lease_perf_poll();assert(records==21 && strstr(lines[15],"ended=1"));
+    assert(strstr(lines[17],"samples=0 user=0 kernel=0 replaced=0 top=-"));
+    assert(!strcmp(lines[18],"[3d] prof64 pid=53 replaced=0 top=-"));
+    lease_perf_poll();assert(records==21);   /* no sample: no prof-regions record */
     lease_perf_begin(54,9,78,43);assert(!lease_cpu.calls && !lease_cpu.faults);
     lease_perf_path(54,W32_F_OPEN,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     assert(strlen(lease_cpu.leaf)==47);
@@ -107,15 +139,16 @@ int main(void)
     for (unsigned i=0;i<3;i++) lease_perf_vm(54,W32_VM_FREE,W32_MEM_RELEASE,0x00700000u,0,0);
     lease_perf_vm(54,W32_VM_ALLOC,rc,0,4096,(int32_t)0xc0000017u);
     lease_perf_vm(7,W32_VM_ALLOC,rc|W32_MEM_TOP_DOWN,0,4096,0); /* another process */
-    g_ticks=3200;lease_perf_poll();assert(records==27);
-    assert(!strcmp(lines[26],"[3d] vm pid=54 runtime=3 commit=2 reserve=1 app=2 release=3 decommit=2 failed=1 "
+    g_ticks=3200;lease_perf_poll();assert(records==29);
+    assert(!strcmp(lines[28],"[3d] vm pid=54 runtime=3 commit=2 reserve=1 app=2 release=3 decommit=2 failed=1 "
                               "page=6 small=1 large=1 alloc_kib=1112"));
-    g_ticks=4300;lease_perf_poll();assert(records==33 && strstr(lines[32],"[3d] ops pid=54")); /* no VM call: no vm record */
+    g_ticks=4300;lease_perf_poll();assert(records==35 && strstr(lines[34],"[3d] ops pid=54")); /* no VM call: no vm record */
     /* fx-q3cpu: one page, two 64-byte functions: one prof entry, two prof64 entries. */
     struct task q={.id=161,.name="quake3.exe",.process=&(struct process){.pid=54}};
     lease_perf_sample(&q,true,0x76013044u);lease_perf_sample(&q,true,0x7601307cu);lease_perf_sample(&q,true,0x76013080u);
-    g_ticks=5400;lease_perf_poll();assert(records==39);
-    assert(strstr(lines[35],"samples=3 user=3 kernel=0 replaced=0 top=76013000:3"));
-    assert(!strcmp(lines[36],"[3d] prof64 pid=54 replaced=0 top=76013040:2,76013080:1"));
-    puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation, page/64-byte/task/operation profile and bounded records PASS");
+    g_ticks=5400;lease_perf_poll();assert(records==42);
+    assert(strstr(lines[37],"samples=3 user=3 kernel=0 replaced=0 top=76013000:3"));
+    assert(!strcmp(lines[38],"[3d] prof64 pid=54 replaced=0 top=76013040:2,76013080:1"));
+    assert(!strcmp(lines[41],"[3d] prof-regions pid=54 samples=3 exe=0 dll=3 gate=0 kernel=0 rest=0 top=760:3"));
+    puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation, page/64-byte/task/operation profile, exact 1 MiB regions and bounded records PASS");
 }

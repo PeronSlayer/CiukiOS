@@ -1043,10 +1043,46 @@ failed:
     if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx) - start);
     return -EIO;
 }
+/* fx-q3cpu3 (docs/validation/fx-q3cpu3.md): the credit of a feed that does
+ * not wait (bci_budget.nowait: the deferred queue's hand-overs and the
+ * direct feed in front of it).
+ *
+ * Upstream has two FIFO rules. savage_bci_wait_fifo_shadow (Linux v6.1.100
+ * savage_bci.c 53-79) admits a faked-DMA page whenever status word 0 of the
+ * page is below bci_threshold_hi; the chip rewrites that word only when the
+ * queue crosses a threshold, so the rule never learns how much room there
+ * is and writes its page on a word that may be a threshold crossing old.
+ * savage_bci_wait_fifo_s4 (103-123) and X's WaitQueue4 (xf86-video-savage
+ * 2.3.9 savage_driver.c 501-516) read MM48C60 and admit n words at
+ * used <= cob_size + 32 - n. A waiting caller may use either: it has
+ * nothing else to do. The feed that does not wait exists to hand the CPU
+ * back to the game, and on the trial machine its words were the slow ones:
+ * about 55 ns a word written in front of an empty queue, about 100 ns a
+ * word handed over from the queue, rising with the engine's busy share
+ * (upd13k, boot 131). The chip holds the bus when it cannot take a word
+ * (X's pci_retry option relies on that: WaitQueue4 returns at once without
+ * NoPCIRetry), so a word sent without room costs the engine's time for an
+ * entry, not the bus's.
+ *
+ * So this feed writes only what the exact count proves, and the rest stays
+ * queued:
+ *   - one MM48C60 read gives the used entries; the room is counted down by
+ *     the words written since (only this CPU adds words), so no word is
+ *     written on an old observation and a new read is needed only when the
+ *     counted room is gone;
+ *   - with the status page on, the room ends at bci_threshold_hi, the
+ *     bound of the page rule, so no word is written that either upstream
+ *     rule would refuse (the 2560 entries above it stay free);
+ *   - a burst is admitted whole (the faked-DMA page, or the rest of the
+ *     batch when shorter), as BEGIN_BCI(n) admits n: a queue at its bound
+ *     is not fed entry by entry at the engine's pace.
+ * Waiting callers keep the page rule unchanged. */
+static bool feed_nowait(const struct bci_budget *budget) { return budget && budget->nowait; }
 static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budget)
 {
     if (fifo_free >= need) return 0;
-    if (s->shadow_on) return fifo_space_shadow(s, need, budget);
+    const bool nowait = feed_nowait(budget);
+    if (s->shadow_on && !nowait) return fifo_space_shadow(s, need, budget);
     uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
     bool sliced = s->pause && !initializing && !probing;
     const bool untimed = final_observation(budget);
@@ -1071,10 +1107,13 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         /* Busy reads keep the completion wait's pacing; a queue that covers
          * two ticks of engine work sleeps (fx-q3disp, fx-savageagp). */
         if (i && sleeping && !final && wait_sleep(s, &s->fifo_sleeps)) yielded = s->io.now_us(s->io.ctx);
-        else if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
+        /* fx-q3cpu3: the read of a feed that does not wait is paced by the
+         * burst written before it, not by a delay in the caller. */
+        else if ((i || fifo_busy) && !nowait && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
         if (!budget_read(s,budget)) goto failed;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
         s->mmio_reads++;
+        if (nowait) s->exact_reads++;
         s->last_raw = status;
         if (status == UINT32_MAX) { s->reason = "dead_mmio"; goto failed; }
         uint32_t used = status & s->fifo_mask;
@@ -1086,6 +1125,9 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         fifo_busy = used != 0;
         const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
         fifo_free = used < capacity ? capacity - used : 0;
+        /* fx-q3cpu3: with the status page on, the non-waiting feed stops
+         * at the page rule's bound. */
+        if (nowait && s->shadow_on) fifo_free = used < s->shadow_hi ? s->shadow_hi - used : 0;
         /* fx-savageagp: Linux savage_bci_wait_fifo_s4 returns as soon as
          * the words fit (used <= cob_size + 32 - n); the fx-q3disp
          * low-water mark (refill only from half) is gone. */
@@ -1093,7 +1135,7 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
             if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
             return 0;
         }
-        if (budget && budget->nowait) { budget->blocked = true; return -EAGAIN; }   /* fx-q3submit */
+        if (nowait) { s->exact_blocked++; budget->blocked = true; return -EAGAIN; }   /* fx-q3submit */
         s->fifo_waits++;
         waited=true;
         sleeping = may_sleep && feed_covers_sleep(s, used);
@@ -1104,6 +1146,27 @@ failed:
     if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
     return -EIO;
 }
+/* fx-q3cpu3: what a BCI store costs, measured where it is written. Bursts
+ * of STORE_SAMPLE_WORDS or more are timed (two clock reads a burst) and
+ * counted apart for the direct feed, for the deferred queue's hand-overs
+ * that do not wait and for those that wait: a burst at 100 ns a word or
+ * more is slow (about twice the cost of a word in front of an empty queue
+ * on the trial machine), at 400 ns or more stalled (the engine's pace for
+ * an entry, or the writer preempted at the loop's safe point: the classes
+ * are preempted alike, so the difference between them is the bus).
+ * Evidence for [3d] store (savage3d_owner.c); nothing is decided from it. */
+#define STORE_SAMPLE_WORDS 256u
+#define STORE_SLOW_NS 100u
+#define STORE_STALLED_NS 400u
+static unsigned store_class;   /* SAVAGE_STORE_*: where the burst comes from */
+static void store_sample(struct savage2d *s, unsigned words, uint64_t us)
+{
+    struct savage_store_stats *t = &s->store[store_class];
+    t->words += words; t->us += us; t->bursts++;
+    if (us > t->max_us) t->max_us = us;
+    if (us * 1000u >= (uint64_t)words * STORE_STALLED_NS) t->stalled++;
+    else if (us * 1000u >= (uint64_t)words * STORE_SLOW_NS) t->slow++;
+}
 /* Chunked BCI writes, each chunk from the window start like every packet
  * here (X.Org rewinds with BCI_RESET, savage_bci.h:48; the queue does not
  * decode the offset). */
@@ -1111,13 +1174,19 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
                             struct bci_budget *budget)
 {
     while (n) {
-        /* As many entries as the last read proved free, at least one. */
-        if (budget_expired(s,budget) || fifo_space(s,1,budget)) return -EIO;
-        unsigned chunk = n < fifo_free ? n : fifo_free;
+        /* As many entries as the last read proved free, at least one.
+         * fx-q3cpu3: a feed that does not wait asks for its whole burst
+         * (fifo_space), a page or the rest of the words. */
         const unsigned page = s->cob_entries ? DMA_PAGE_WORDS : FIFO_CHUNK;
+        const unsigned need = feed_nowait(budget) ? (n < page ? n : page) : 1u;
+        if (budget_expired(s,budget) || fifo_space(s,need,budget)) return -EIO;
+        unsigned chunk = n < fifo_free ? n : fifo_free;
         if (chunk > page) chunk = page;
+        const bool timed = chunk >= STORE_SAMPLE_WORDS;
+        const uint64_t before = timed ? s->io.now_us(s->io.ctx) : 0;
         if (s->io.write_bci) s->io.write_bci(s->io.ctx, words, chunk);
         else for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
+        if (timed) store_sample(s, chunk, s->io.now_us(s->io.ctx) - before);
         fifo_free -= chunk; words += chunk; n -= chunk;
         if (budget) budget->wrote += chunk;
         feed_wrote(chunk);
@@ -1460,7 +1529,9 @@ static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room
         uint32_t n=0; const uint32_t *span=drm_submitq_span(q,&n);
         if (n) {
             if (n>DEFER_SLICE_WORDS) n=DEFER_SLICE_WORDS;
+            store_class=wait ? SAVAGE_STORE_QUEUE_WAIT : SAVAGE_STORE_QUEUE;
             int sent=fifo_send_budget(s,span,n,&budget);
+            store_class=SAVAGE_STORE_DIRECT;
             if (budget.wrote) {
                 drm_submitq_consume(q,budget.wrote); words+=budget.wrote;
                 s->drm_open=true; s->defer_blocked=false;
