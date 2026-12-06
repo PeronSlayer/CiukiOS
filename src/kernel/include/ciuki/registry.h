@@ -102,7 +102,8 @@ void registry_inventory_changed(void);
  * An IRQ an exclusive legacy owner uses (12: PS/2; 14/15: an IDE channel
  * not proven native; 3/4: a COM port the BIOS data area lists; an
  * exclusive registry claim) is never programmed, made level, held or
- * written to a line. A compatibility-mode IDE function is not steered.
+ * written to a line by steering; resume restores a function's boot line,
+ * whatever it is. A compatibility-mode IDE function is not steered.
  * Safe mode only records: no hardware write, no inventory change, no
  * holder; its records name the IRQ a boot with steering gives each link.
  * The boot log gets the table, its entries, the router and one

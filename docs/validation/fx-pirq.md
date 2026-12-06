@@ -92,7 +92,8 @@ What each source says, as far as the implementation depends on it:
   swizzling), keeps what the router already routes ("found"), else programs the device's line or,
   without one, the bitmap's IRQ with the lowest penalty that `can_request_irq` accepts
   ("assigned"), never for a VGA class device, accepts a link of F0h-FFh as fixed ("hardcoded"),
-  takes the single IRQ of a one-bit bitmap when the router cannot be read ("guessed"), sets the IRQ
+  takes the single IRQ of a one-bit bitmap when the link is left unrouted ("guessed"; for
+  CiukiOS's narrower use see decision 17), sets the IRQ
   level-triggered in the ELCR, and gives the IRQ to every device on the same link whose line is
   empty or equal ("IRQ routing conflict: have IRQ %d, want IRQ %d" otherwise: the device keeps
   its line).
@@ -174,7 +175,16 @@ What each source says, as far as the implementation depends on it:
    **Round 3 (N6): a legacy owner's line (decision 10) is not a usable line.** Before, the driver
    of a function the firmware left on 12, 14 or 15 tried a shared claim and was refused only
    because input and ATA start first (`init.c`); now the answer does not depend on that order.
-   The outcome is the same: the driver polls.
+   The outcome is the same as before this work: a driver that can poll polls. **Round 4 (R2): a
+   native-mode or add-in IDE/SATA controller cannot poll.** `drivers/ata_chipset.c:38-40` returns
+   `-FS_EOPNOTSUPP` for a native channel whose function `pci_irq_routed` refuses and
+   `drivers/sata_native.c:170-171` marks the controller failed, so its disks are missing. Before this work
+   the same controller's shareable claim was refused because the owner starts first
+   (`init.c`, `ata.c:2592`), and the channel was quarantined: not a regression. The likely case is
+   a desktop without a PS/2 mouse whose BIOS routed the disk controller's link to IRQ 12. On the
+   hardware, a `class=01xx` function with `reason=legacy_owner` means that controller's disks are
+   missing; the remedy (i8042 not owning IRQ 12 when no auxiliary device answers) is outside this
+   work.
 9. **`pci_scan` reads 3Ch/3Dh for PCI-PCI and CardBus bridge headers too**, as Linux
    `pci_read_irq`.
 
@@ -201,7 +211,8 @@ What each source says, as far as the implementation depends on it:
     function's own line); a link that reads it back is not adopted (no ELCR write, the IRQ is not
     given to functions without a line); no `pci-steering` holder; no 3Ch write. The function keeps
     the line the firmware gave it and its record says `reason=legacy_owner wanted=N`. A PCI driver
-    on such a line shares or polls exactly as before this work.
+    on such a line shares or polls exactly as before this work; a native or add-in disk controller
+    is unusable, as before (decision 8, round 4).
 11. **IRQ 5 has the typical-ISA penalty** (round 2, F3; the BDA's COM ports, penalised in round 2,
     are legacy owners since round 3, decision 10).
     Steering runs right after `registry_init`, before any ISA device is known: ISA PnP isolation
@@ -277,6 +288,24 @@ What each source says, as far as the implementation depends on it:
     given an IRQ by another function's guess was recorded as `route=firmware`. Now every lookup
     runs before any line is written, and the function that routes a link records the route for
     every function without a line on it, as Linux sets `dev2->irq` for all of them.
+    **Round 4 (R4), the rule is general:** it is not limited to display functions. Any function
+    without a line that could not route its link itself takes the IRQ a later function on the
+    link programmed, for example one whose bitmap holds only IRQs of legacy owners (bitmap C000h:
+    14 and 15) and that gets line 9 from a slot card on the same link. Such a line can be outside
+    the function's own bitmap; the record's `mask_mismatch` stays 0 for it, because the field
+    compares only the firmware's line with the bitmap.
+17. **No guessed line for a display function on a link a router can program** (round 4, R1).
+    Linux's "guessed" branch (`irq.c:1502-1504`) gives a function without a route the single IRQ
+    of a one-bit bitmap. In this implementation the branch runs whenever the link stays
+    unrouted: no router, a router without a write method, a router that refused the value, or a
+    display function the VGA rule kept from programming the link. The last case is now excluded
+    when the router can program links (`!(vga && pirq_router.set)` at the guess). The router has
+    just read the link as unrouted, so a guess would hold an IRQ nothing is routed to (bitmap
+    0020h: IRQ 5, refusing an ISA sound card's exclusive claim) and hand it, as the link's IRQ, to
+    a later function on the link, which would program the link to it around the penalties: the
+    class N2 closed for the sibling line. The display function's record says
+    `route=none reason=vga_not_assigned`; it takes the link's IRQ if another function routes the
+    link (decision 16). Without a router the guess stays, display functions included.
 
 Not ported from Linux (round 2, F9), and why it is acceptable:
 
@@ -328,7 +357,8 @@ All at boot, in this order, bounded by the table and the inventory (at most 3 + 
   not take: the link's on a conflict, the link's or the one steering would have programmed for
   `safe_mode` (the IRQ a boot with steering gives the link, decision 7), `legacy_owner` and
   `compat_ide`, the readback for `reserved_irq`;
-  `mask_mismatch=1` when the firmware's line is not in the link's bitmap; `claim` one of `held`,
+  `mask_mismatch=1` when the firmware's line is not in the link's bitmap (0 for a line the
+  function gained from its link outside its own bitmap, decision 16); `claim` one of `held`,
   `none`, `exclusive_owner`, `refused`.
 - `done`: the counts, the number of hardware writes, the held lines and the ELCR before and after.
   `unrouted` counts the functions with a pin left without a line, a compatibility-mode IDE
@@ -442,6 +472,12 @@ that commit's `pci_irq.c`):
   and without their owners.
 - Decision 16 (`test_link_order`): a display function without a line before the slot card that
   programs their link gets the line, the 3Ch write, the record and the holder.
+- Round 4, R1 (`test_vga_guess_alone`, `test_vga_guess_before_card`: the round 3 review's probes
+  G1 and G2): a display function without a line, bitmap 0020h, on an unrouted PIIX4 link. Alone
+  on the link: no line, no holder, ELCR bit 5 edge, `pci_irq_routed` false, `reason=vga_not_assigned`,
+  the ISA sound card's exclusive claim of 5 granted. Before a slot card with a full bitmap on the
+  same link: the card programs 9 and the display takes 9. With no known router the display's
+  line is still guessed (5). Both functions fail (exit 134) on the round 3 source.
 
 A bounded mutation run of the round 3 code (31 single-change mutants, one at a time, each compiled
 and run once under a time limit, only the exit code and the last 4 KiB of output kept): 29 failed

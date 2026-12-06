@@ -1649,6 +1649,57 @@ static void test_routed_legacy(void)
     assert(!pci_irq_routed(&inventory[3]));
 }
 
+/* Round 4, R1 (the review's probes G1, G2): a display function without a
+ * line, whose bitmap holds one IRQ, on a link the router reads as unrouted.
+ * The VGA rule keeps it from programming the link; it must not take the
+ * "guessed" line either, or it holds IRQ 5 with nothing routed there and a
+ * later slot card programs the link to 5 around the penalties. */
+static uint8_t *vga_and_card(unsigned rtr_vendor, unsigned rtr_device, unsigned card_link)
+{
+    machine();
+    add(0, 0, 0, 0x8086, 0x7190, 6, 0, 0, 0);
+    add(0, 7, 0, rtr_vendor, rtr_device, 6, 1, 0, 0);
+    add(0, 7, 1, 0x8086, 0x7111, 1, 1, 0, 0)->prog_if = 0x80;
+    add(0, 8, 0, 0x121a, 0x0005, 3, 0, 1, 0xff);
+    add(0, 9, 0, 0x10ec, 0x8139, 2, 0, 1, 0xff);
+    uint8_t *r = cfg[0][7 << 3];
+    memset(r + 0x60, 0x80, 4);
+    pir(0, 7 << 3, 0, rtr_vendor, rtr_device);
+    slot(0, 8 << 3, LINKS(0x60, 0, 0, 0), 0x0020, 1);
+    slot(0, 9 << 3, LINKS((uint8_t)card_link, 0, 0, 0), 0xdef8, 2);
+    pir_install(0xd000);
+    return r;
+}
+
+/* G1: the display alone on unrouted PIRQA (bitmap 0020h), the card on
+ * PIRQB. */
+static void test_vga_guess_alone(void)
+{
+    uint8_t *r = vga_and_card(0x8086, 0x7110, 0x61);
+    run();
+    assert(r[0x60] == 0x80 && r[0x61] == 9 && line(0, 8, 0) == 0xff && !held(5) && !(elcr[0] & 0x20));
+    assert(fn_has(0, 8, 0, "route=none irq=0 wanted=0 reason=vga_not_assigned") && fn_has(0, 8, 0, "claim=none"));
+    assert(!pci_irq_routed(&inventory[3]));
+    assert(record("[pirq] done kept=0 programmed=1 other=0 unrouted=1 writes=3 held=0200 elcr=0000->0200"));
+    assert(registry_claim(RES_IRQ, 5, 6, "audio-sb16", false) >= 0 && !conflicts);
+}
+
+/* G2: the display before a slot card (full bitmap, no line) on the same
+ * link: the card chooses by the penalties, and the display uses the link
+ * the card programmed (decision 16). */
+static void test_vga_guess_before_card(void)
+{
+    uint8_t *r = vga_and_card(0x8086, 0x7110, 0x60);
+    run();
+    assert(r[0x60] == 9 && line(0, 8, 0) == 9 && line(0, 9, 0) == 9 && !held(5) && held(9) && elcr[0] == 0 && elcr[1] == 0x02);
+    assert(fn_has(0, 8, 0, "route=programmed irq=9 wanted=0 reason=ok") && fn_has(0, 9, 0, "route=programmed irq=9 wanted=0 reason=ok"));
+    assert(registry_claim(RES_IRQ, 5, 6, "audio-sb16", false) >= 0 && !conflicts);
+    /* Without a router Linux's guess stays, for a display function too. */
+    r = vga_and_card(0x1234, 0x5678, 0x61);
+    run();
+    assert(record("[pirq] router=none") && fn_has(0, 8, 0, "route=guessed irq=5") && line(0, 8, 0) == 5 && !elcr_writes);
+}
+
 int main(void)
 {
     test_e500();
@@ -1675,11 +1726,13 @@ int main(void)
     test_dry_run();
     test_link_order();
     test_routed_legacy();
+    test_vga_guess_alone();
+    test_vga_guess_before_card();
     puts("PCI interrupt steering: E500 shape (unrouted CardBus links and e100 programmed, USB kept, Safe mode records only), "
          "ICH, VIA, SiS, ALi, AMD and the other Linux routers, compatible-router entry, docking-station bridges, "
          "bad/absent tables and $IRT, ISA conflicts and penalties, QEMU PIIX3/PIIX4 and T23 routes kept with no write, "
          "bounded records; round 2: IRQ 12 and IDE 14/15 never steered, IRQ 5 and BDA COM penalties, root-bus stop, "
          "resume re-route, compatibility-mode IDE left alone, sibling line; round 3: BDA COM IRQs never steered, "
          "sibling line only 9-11, IRQ 5 by the exclusive list, 3Ch after resume, Safe mode dry run equals steering on "
-         "3000 generated machines, legacy lines not reported routed PASS");
+         "3000 generated machines, legacy lines not reported routed; round 4: no guessed line for a display function on a routable link PASS");
 }

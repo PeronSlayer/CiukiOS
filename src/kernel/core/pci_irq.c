@@ -31,7 +31,9 @@
  *    them exclusively as com-isa), and the registry's exclusive claims
  *    (timer, cascade, the logger's UART). Such an IRQ is never programmed
  *    into a link, never taken from a link that reads it back, never made
- *    level-triggered, never held and never written to a function's line:
+ *    level-triggered, never held and never written by steering to a
+ *    function's line (pci_irq_resume only writes back the boot value of
+ *    3Ch, which may be a legacy owner's line the firmware left there):
  *    Linux's own IDE, i8042 and 8250 handlers survive what Linux does
  *    there, these owners do not. Linux only penalises an active ISA IRQ
  *    (pirq_penalize_isa_irq) because it assigns after the ISA PnP and
@@ -830,8 +832,15 @@ static int pirq_lookup(unsigned index, bool assign)
         if (st->reason == PIRQ_R_LEGACY_OWNER) st->wanted = (uint8_t)newirq;
     }
     if (!irq) {
-        /* "guessed": one IRQ in the bitmap and no answer from a router. */
-        if (!ide && newirq && mask == (1u << newirq) && pirq_can_request(newirq)) {
+        /* "guessed": one IRQ in the bitmap and no answer from a router.
+         * Not for a display function on a link a router can program (round
+         * 4, R1): the router has just read the link as unrouted, the VGA
+         * rule kept the function from programming it, and a guess would
+         * hold an IRQ nothing is routed to and hand it to the link's later
+         * functions around the penalties (as N2 closed for the sibling
+         * line). Linux guesses there (irq.c:1502-1504); without a router
+         * the guess stays. */
+        if (!ide && !(vga && pirq_router.set) && newirq && mask == (1u << newirq) && pirq_can_request(newirq)) {
             route = PIRQ_GUESSED;
             irq = newirq;
             dry = !pirq_steer;
