@@ -2454,6 +2454,7 @@ static int display_apply(struct desktop *d, uint16_t id)
 static const char *display_poll_step="none";
 static int display_poll_error;
 static void display_poll_at(const char *step,int error) { display_poll_step=step; display_poll_error=error; }
+static unsigned display_poll_cached;   /* fx-hlquit round 2: composed turns answered without the inventory */
 static void display_poll(struct desktop *d)
 {
     /* fx-q3msg: a lease in another mode changed the counter, and every
@@ -2465,6 +2466,17 @@ static void display_poll(struct desktop *d)
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) { display_poll_at("read",errno); return; }
     if (counter==d->display_counter && !d->v3_lease_composed) return;
+    /* fx-hlquit round 2: a composed lease reached the 128-mode inventory copy
+     * below on every turn (fx-q3msg warned about that cost). With the counter
+     * unchanged, the framebuffer query (the one redraw_frame makes for every
+     * composed frame) says whether the surface already follows the leased
+     * mode; only a mismatch, a new generation or a refusal reads the
+     * inventory. */
+    if (counter==d->display_counter) {
+        struct ciuki_framebuffer_info now;
+        if (!ciuki_display_info(d->display,&now) && now.width==d->width && now.height==d->height &&
+            now.generation==d->accel_generation) { display_poll_at("same",0); display_poll_cached++; return; }
+    }
     /* fx-fsload: the display changed hands; a refused-frame wait ends now.
      * fx-leasecompose: once for each change. A composed lease reaches this
      * line on every turn (its counter is the one the lease's mode set left),
@@ -2485,12 +2497,20 @@ static void display_poll(struct desktop *d)
     if (ciuki_display_info(d->display,&fb)) { display_poll_at("info",errno); return; }
     if (fb.width!=info.width || fb.height!=info.height) { display_poll_at("mismatch",0); return; }
     desktop_watchdog_resume(); /* ownership returned: observe the foreground turn */
+    /* fx-hlquit round 2: a mode in force while a program holds the display
+     * (or a DOS session is full screen) is temporary. It never acknowledges a
+     * pending Display Properties or boot-time request (desk_display_frame_commit
+     * would answer the applet with the game's mode, or save the game's mode
+     * as the owner's preference); the request stays pending until the mode
+     * it asked for is in force. */
+    int temporary=desk_display_temporary(d);
     /* Full-screen return changes the lease, usually with the same layout.
      * Learn its generation and damage it without allocating another surface. */
     if (info.width==d->width && info.height==d->height) {
         desk_accel_reset(d,fb.generation);
         d->display_counter=counter; d->display_mode=mode;
-        d->lfb_bytes_per_pixel=(info.bpp+7)/8; d->display_pending=mode;
+        d->lfb_bytes_per_pixel=(info.bpp+7)/8;
+        if (!temporary) d->display_pending=mode;
         if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }   /* adopted: the frame is due */
         display_poll_at("regenerated",0);
         return;
@@ -2504,26 +2524,31 @@ static void display_poll(struct desktop *d)
     close(d->output);
     d->pixels = pixels; d->output = output;
     if (desk_fd_guard) desk_fd_guard(d->output, DESK_FD_OUTPUT);
-    desk_display_relayout(d, info.width, info.height);
+    /* fx-hlquit round 2: a temporary mode resizes the drawing surface only;
+     * the session's windows, restore rectangles and icons keep the layout
+     * of its own mode, which the return to that mode finds unchanged. */
+    int how=desk_display_resize(d, info.width, info.height, temporary);
     desk_accel_reset(d,fb.generation);
     if (d->shell) wallpaper_update(d);
     d->display_counter = counter;
     d->display_mode = mode;
     d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     /* Includes rollback; observing scanout never changes the preference. */
-    d->display_pending = mode;
+    if (!temporary) d->display_pending = mode;
     if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }   /* adopted: the frame is due */
-    display_poll_at("resized",0);
+    display_poll_at(how==DESK_DISPLAY_TEMPORARY ? "resized-temporary" : how==DESK_DISPLAY_RESTORED ? "resized-restored" : "resized",0);
 }
 /* fx-leasecompose: the stall record of a composition that presents nothing
  * (compositor.c desk_lease_compose_stall_line), with the step the display
- * poll of the same turns ended at: "resized" or "same" when the composition
- * surface follows the leased mode, otherwise the call that refused. */
+ * poll of the same turns ended at: "resized", "resized-temporary" or "same"
+ * when the composition surface follows the leased mode, otherwise the call
+ * that refused. poll_cached: composed turns that found the surface current
+ * without the mode inventory (fx-hlquit round 2). */
 static int desktop_compose_stall(struct desktop *d,char *line,size_t size)
 {
     int n=desk_lease_compose_stall_line(d,line,size);
     if (n<=0) return 0;
-    int m=snprintf(line+n,size-(size_t)n," poll=%s poll_error=%d\n",display_poll_step,display_poll_error);
+    int m=snprintf(line+n,size-(size_t)n," poll=%s poll_error=%d poll_cached=%u\n",display_poll_step,display_poll_error,display_poll_cached);
     if (m<=0 || (size_t)m>=size-(size_t)n) { line[0]=0; return 0; }
     return n+m;
 }

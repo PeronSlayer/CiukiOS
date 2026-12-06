@@ -60,6 +60,7 @@ static void *(*surface_map_hook)(int,int);
 static int (*close_hook)(int);
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
+static unsigned startup_display_queries;   /* fx-hlquit round 2: mode inventory copies */
 static uint16_t startup_display_last_mode;
 /* Keep the cfg_writer.write member out of the write() syscall macro below. */
 #include "../../../apps/desktop/settings_io.h"
@@ -3101,6 +3102,7 @@ int ciuki_display_query(struct ciuki_display_info *i)
 {
     assert(i->version==CIUKI_DISPLAY_VERSION && i->size==sizeof(*i));
     if (!startup_display_enabled) return -ENOSYS;
+    startup_display_queries++;
     *i=startup_display_info; return 0;
 }
 /* No recovery provider is installed in this startup/launcher fixture. */

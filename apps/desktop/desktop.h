@@ -1627,6 +1627,13 @@ struct desktop {
     uint32_t display_requested_rate;
     uint16_t display_mode, display_pending;
     uint16_t display_start_mode; /* saved startup request awaiting a complete frame */
+    /* fx-hlquit round 2: the size the session's window geometry, icons and
+     * shell layout were made for, kept while a temporary mode is in force
+     * (a full-screen program's lease or a DOS full-screen session: Windows'
+     * ChangeDisplaySettings without CDS_UPDATEREGISTRY, a DirectDraw
+     * exclusive mode). 0x0 when the composition surface is that size.
+     * desk_display_resize. */
+    uint32_t layout_w, layout_h;
     int (*display_set)(struct desktop *, uint16_t);
     int display_reply_client; uint32_t display_reply_pid, display_reply_serial;
     uint16_t display_reply_mode; int display_reply_preview;
@@ -2279,6 +2286,16 @@ enum { DESK_DISPLAY_NO_FRAME, DESK_DISPLAY_COMPLETE_FRAME, DESK_DISPLAY_PREVIEW_
 void desk_display_start_recover(struct desktop *);
 int desk_display_frame_commit(struct desktop *, int redraw_result);
 void desk_display_relayout(struct desktop *, uint32_t width, uint32_t height);
+/* fx-hlquit round 2: adopt a new display size. A permanent change re-lays
+ * out the session (desk_display_relayout); a temporary one (temporary != 0)
+ * resizes only the composition surface and keeps every window, restore
+ * rectangle and icon where it was; the return to the session's size ends it.
+ * Returns how the size was adopted. */
+enum { DESK_DISPLAY_RELAID, DESK_DISPLAY_TEMPORARY, DESK_DISPLAY_RESTORED };
+int desk_display_resize(struct desktop *, uint32_t width, uint32_t height, int temporary);
+/* A temporary mode is in force: a program holds the display (any lease
+ * state) or a DOS session is full screen. */
+int desk_display_temporary(const struct desktop *);
 void desk_zoom(struct desktop *, int index);
 unsigned desk_resize_hit(const struct desk_client *, int32_t x, int32_t y);
 /* A captionless WS_POPUP|WS_THICKFRAME window is sized by dragging its

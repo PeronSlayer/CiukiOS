@@ -101,6 +101,10 @@ static void lc_mode(uint32_t w, uint32_t h, uint32_t bpp, uint32_t mode)
         .width=w,.height=h,.bpp=(uint8_t)bpp,.pitch=w*(bpp/8),.mode_count=2};
     startup_display_info.modes[0]=(struct ciuki_display_mode){.id=280,.width=1024,.height=768,.bpp=32,.pitch=4096,.current=mode==280};
     startup_display_info.modes[1]=(struct ciuki_display_mode){.id=273,.width=640,.height=480,.bpp=16,.pitch=1280,.current=mode==273};
+    if (mode!=280 && mode!=273) {   /* fx-hlquit round 2: another mode of the inventory, in force */
+        startup_display_info.modes[2]=(struct ciuki_display_mode){.id=(uint16_t)mode,.width=w,.height=h,.bpp=(uint8_t)bpp,.pitch=w*(bpp/8),.current=1};
+        startup_display_info.mode_count=3;
+    }
 }
 /* One service turn in the production order (desktop.c main loop): the
  * display poll, the scene, the frame decision and the frame, the pause. */
@@ -186,6 +190,13 @@ static void lc_begin(struct desk_ops *ops)
     memset(&turn_due,0,sizeof(turn_due));
     lc_run(d,200);
     assert(lc_presents && lc_full && !lc_wrong_size && d->width==1024 && d->height==768);
+}
+static void lc_lease_mode(uint32_t w, uint32_t h, uint32_t bpp, uint32_t mode)
+{
+    struct desktop *d=&lc_d;
+    lc_mode(w,h,bpp,mode); lc_suspended=1;
+    d->v3_lease_state=1; d->v3_lease_pid=28; d->v3_lease_w=w; d->v3_lease_h=h; d->v3_lease_bpp=bpp;
+    d->v3_lease_tuple.token=19442; d->v3_lease_tuple.generation=lc_fb.generation;
 }
 static void lc_lease(uint32_t w, uint32_t h, uint32_t bpp)
 {
@@ -335,6 +346,239 @@ static void test_hlquit_compose(void)
     lc_compose(d,0); lc_end();
     puts("PASS fx-hlquit mode change with a dialog open: 640x480 -> 800x600 -> 640x480 while composed, each mode followed and presented whole, never a frame of the old size");
 }
+/* fx-hlquit round 2 (independent review, finding 1): a temporary mode
+ * resizes only the desktop's drawing surface. Since the display counter is
+ * readable (round 1), every composition over a lease of another size ran
+ * desk_display_relayout: each resizable window was shrunk and moved into the
+ * leased screen, every client got a re-layout CONFIGURE, the icons were laid
+ * out (and their positions saved) for the game's mode, and when the game
+ * ended only maximised windows grew back. Windows: a temporary change (no
+ * CDS_UPDATEREGISTRY; a DirectDraw exclusive mode) repositions nothing
+ * (R. Chen 2008-01-04, "squished into the corner"). The session here: a
+ * resizable 900x650 window at (100,60) and a maximised window. */
+struct lc_geometry { struct desk_box frame[2], restore[2]; int zoomed[2]; uint32_t serial[2]; struct desk_box icon[8]; int icons; char extra[CFG_EXTRA_MAX]; };
+static void lc_geometry_take(const struct desktop *d, struct lc_geometry *g)
+{
+    memset(g,0,sizeof(*g));
+    for (int i=0;i<2;i++) { g->frame[i]=d->clients[i].frame; g->restore[i]=d->clients[i].restore; g->zoomed[i]=d->clients[i].zoomed; g->serial[i]=d->clients[i].resize_serial; }
+    g->icons=d->sh.icon_count<8 ? d->sh.icon_count : 8;
+    for (int k=0;k<g->icons;k++) g->icon[k]=d->sh.icons[k].box;
+    snprintf(g->extra,sizeof(g->extra),"%s",d->sh.cfg.extra);
+}
+static int lc_box_same(struct desk_box a, struct desk_box b) { return a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h; }
+static int lc_geometry_same(const struct desktop *d, const struct lc_geometry *g)
+{
+    struct lc_geometry now; lc_geometry_take(d,&now);
+    for (int i=0;i<2;i++) if (!lc_box_same(now.frame[i],g->frame[i]) || !lc_box_same(now.restore[i],g->restore[i]) ||
+                             now.zoomed[i]!=g->zoomed[i] || now.serial[i]!=g->serial[i]) return 0;
+    if (now.icons!=g->icons) return 0;
+    for (int k=0;k<g->icons;k++) if (!lc_box_same(now.icon[k],g->icon[k])) return 0;
+    return !strcmp(now.extra,g->extra);
+}
+/* DESK_CONFIGURE messages to a slot's channel: sent since the index, and still queued. */
+static unsigned lc_configures(const struct desktop *d, int slot, unsigned since)
+{
+    unsigned n=0; int channel=FAKE_SLOT_CHANNEL(slot);
+    for (unsigned k=since;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_CONFIGURE) n++;
+    const struct desk_client *c=&d->clients[slot];
+    for (unsigned k=0;c->tx && k<c->tx_count;k++) if (c->tx[(c->tx_head+k)%DESK_TX_MAX].data[1]==DESK_CONFIGURE) n++;
+    return n;
+}
+/* The last DESK_TASK_RESULT of a slot (sent or queued): its result, or -1000 when none. */
+static int lc_task_result(const struct desktop *d, int slot)
+{
+    int result=-1000, channel=FAKE_SLOT_CHANNEL(slot);
+    for (unsigned k=0;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_TASK_RESULT)
+        result=(int)desk_get32(fake_messages[k].data+12);
+    const struct desk_client *c=&d->clients[slot];
+    for (unsigned k=0;c->tx && k<c->tx_count;k++) {
+        const struct ciuki_message *m=&c->tx[(c->tx_head+k)%DESK_TX_MAX];
+        if (m->data[1]==DESK_TASK_RESULT) result=(int)desk_get32(m->data+12);
+    }
+    return result;
+}
+static void lc_session(struct desktop *d)
+{
+    lc_window(d,0,900,650);
+    struct desk_client *c=&d->clients[0];
+    c->resizable=1; c->min_width=c->min_height=100; c->max_width=1600; c->max_height=1200; c->step_width=c->step_height=1;
+    desk_move(d,0,100,60);
+    lc_window(d,1,400,300);
+    c=&d->clients[1];
+    c->resizable=1; c->min_width=c->min_height=100; c->max_width=1600; c->max_height=1200; c->step_width=c->step_height=1;
+    desk_move(d,1,50,80);
+    desk_zoom(d,1);
+    assert(d->clients[1].zoomed && d->clients[0].frame.w>640 && d->clients[0].frame.x==100);
+    lc_run(d,300);
+}
+/* The lease ends: the kernel restores the desktop's mode (display_present.c revoke). */
+static void lc_lease_end(struct desktop *d)
+{
+    lc_mode(1024,768,32,280); lc_suspended=0;
+    d->v3_lease_state=0; d->v3_lease_pid=0; d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0;
+    d->frame_valid=d->scanout_valid=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+}
+static void test_hlquit_geometry(void)
+{
+    struct desktop *d=&lc_d; struct desk_ops ops;
+    static const struct { uint32_t w,h,bpp,mode; const char *what; } leases[]={
+        {640,480,16,273,"640x480x16 (Half-Life's launcher)"}, {640,480,8,281,"640x480x8 (Worms Armageddon)"},
+        {1280,1024,16,283,"1280x1024x16 (larger than the desktop)"},
+    };
+    for (unsigned k=0;k<sizeof(leases)/sizeof(leases[0]);k++) {
+        lc_begin(&ops); lc_session(d);
+        struct lc_geometry before; lc_geometry_take(d,&before);
+        unsigned sent=fake_sent, queries=startup_display_queries, cached=display_poll_cached;
+        unsigned queued0=lc_configures(d,0,sent), queued1=lc_configures(d,1,sent);   /* the session's own, not flushed yet */
+        lc_lease_mode(leases[k].w,leases[k].h,leases[k].bpp,leases[k].mode); lc_run(d,300);
+        lc_compose(d,1); d->now_ns=monotonic(); lc_window(d,2,318,198);   /* the program's dialog */
+        unsigned presents=lc_presents, full=lc_full;
+        lc_run(d,2000);
+        unsigned during=startup_display_queries-queries;
+        printf("fx-hlquit geometry: %s composed size=%ux%u layout=%ux%u window0=%d,%d %dx%d configures=%u/%u queries=%u cached=%u pending=%u\n",
+               leases[k].what,d->width,d->height,d->layout_w,d->layout_h,d->clients[0].frame.x,d->clients[0].frame.y,
+               d->clients[0].frame.w,d->clients[0].frame.h,lc_configures(d,0,sent),lc_configures(d,1,sent),during,
+               display_poll_cached-cached,d->display_pending);
+        assert(d->width==leases[k].w && d->height==leases[k].h && lc_presents>presents && lc_full>full && !lc_wrong_size);
+        assert(d->layout_w==1024 && d->layout_h==768);
+        assert(lc_geometry_same(d,&before) && lc_configures(d,0,sent)==queued0 && lc_configures(d,1,sent)==queued1);
+        /* The mode inventory is read when the composition adopts the mode, not on every composed turn. */
+        assert(during<=2 && display_poll_cached-cached>=10);
+        /* The game's mode acknowledges nothing (no Display Properties reply, no saved preference). */
+        assert(d->display_pending!=leases[k].mode && desk_display_frame_commit(d,0)==DESK_DISPLAY_NO_FRAME && d->sh.cfg.display_mode!=leases[k].mode);
+        lc_compose(d,0); desk_drop_client(d,2);
+        lc_lease_end(d);
+        presents=lc_presents; full=lc_full;
+        lc_run(d,500);
+        assert(d->width==1024 && d->height==768 && !d->layout_w && !d->layout_h && lc_presents>presents && lc_full>full && !lc_wrong_size);
+        assert(!strcmp(display_poll_step,"resized-restored"));
+        assert(lc_geometry_same(d,&before) && lc_configures(d,0,sent)==queued0 && lc_configures(d,1,sent)==queued1);
+        assert(strcmp(d->sh.message_title,"Display Settings"));
+        lc_end();
+        printf("PASS fx-hlquit temporary mode %s: windows, restore rectangles, maximised state and icons unchanged during and after the game, no CONFIGURE, the inventory read once\n",leases[k].what);
+    }
+    /* A permanent change (Display Properties, keep): the session is laid out
+     * for the new mode and the applet's reply comes with its first frame;
+     * then the user's revert, then a change the kernel's watchdog rolls back. */
+    lc_begin(&ops); lc_session(d);
+    unsigned sent=fake_sent; uint32_t serial0=d->clients[0].resize_serial;
+    unsigned queued=lc_configures(d,0,sent);
+    d->display_requested_rate=0;
+    assert(!display_apply(d,273) && d->display_pending==273);
+    d->display_reply_client=0; d->display_reply_pid=d->clients[0].pid; d->display_reply_serial=77; d->display_reply_mode=273; d->display_reply_preview=0;
+    lc_mode(640,480,16,273);   /* the kernel sets it */
+    lc_run(d,500);
+    printf("fx-hlquit display properties: size=%ux%u window0=%d,%d %dx%d window1=%dx%d configures=%u step=%s\n",d->width,d->height,
+           d->clients[0].frame.x,d->clients[0].frame.y,d->clients[0].frame.w,d->clients[0].frame.h,d->clients[1].frame.w,d->clients[1].frame.h,
+           lc_configures(d,0,sent),display_poll_step);
+    assert(d->width==640 && d->height==480 && !d->layout_w && d->display_mode==273);
+    assert(d->clients[0].frame.x+d->clients[0].frame.w<=640 && d->clients[0].resize_serial!=serial0 && lc_configures(d,0,sent)>queued);
+    assert(d->clients[1].zoomed && d->clients[1].frame.w==640);
+    d->damage.count=0;
+    assert(desk_display_frame_commit(d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
+    assert(lc_task_result(d,0)==0 && !d->display_reply_mode);
+    /* Revert (the applet sets the previous mode). */
+    assert(!display_apply(d,280));
+    d->display_reply_client=0; d->display_reply_pid=d->clients[0].pid; d->display_reply_serial=78; d->display_reply_mode=280;
+    lc_mode(1024,768,32,280);
+    lc_run(d,500);
+    assert(d->width==1024 && d->height==768 && d->clients[1].zoomed && d->clients[1].frame.w==1024);
+    d->damage.count=0;
+    assert(desk_display_frame_commit(d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
+    assert(lc_task_result(d,0)==0);
+    /* Not confirmed: the kernel's watchdog restores the previous mode
+     * (core/display.c display_watchdog_poll); the applet hears EIO. */
+    assert(!display_apply(d,273));
+    d->display_reply_client=0; d->display_reply_pid=d->clients[0].pid; d->display_reply_serial=79; d->display_reply_mode=273;
+    lc_mode(1024,768,32,280);
+    lc_run(d,500);
+    assert(d->width==1024 && !strcmp(display_poll_step,"regenerated") && d->display_pending==280);
+    d->damage.count=0;
+    assert(desk_display_frame_commit(d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
+    assert(lc_task_result(d,0)==-EIO);
+    lc_end();
+    puts("PASS fx-hlquit Display Properties: a permanent change still re-lays out the session (CONFIGURE, maximised refit) and answers the applet with its first frame; revert re-lays out back; a watchdog rollback answers EIO");
+
+    /* The saved display mode applied at boot (display_start), then the same
+     * with a game's lease composed before the desktop adopted it. */
+    for (unsigned game=0;game<2;game++) {
+        lc_begin(&ops);
+        d->sh.cfg.display_mode=273; d->sh.want_save=0; d->sh.message_title[0]=0;
+        unsigned sets=startup_display_sets;
+        display_start(d);
+        assert(startup_display_sets==sets+1 && startup_display_last_mode==273 && d->display_start_mode==273 && d->display_pending==273);
+        if (game) {
+            /* A game started at logon takes the display in 800x600 before the
+             * desktop's first poll of the new mode, and a dialog is composed. */
+            lc_lease_mode(800,600,16,274); lc_run(d,300);
+            lc_compose(d,1); d->now_ns=monotonic(); lc_window(d,0,318,198);
+            lc_run(d,500);
+            assert(d->width==800 && d->layout_w==1024 && d->display_mode==274);
+            d->damage.count=0;
+            assert(desk_display_frame_commit(d,0)==DESK_DISPLAY_NO_FRAME);
+            assert(d->display_start_mode==273 && d->sh.cfg.display_mode==273 && !d->sh.want_save);
+            lc_compose(d,0); desk_drop_client(d,0);
+            d->v3_lease_state=0; d->v3_lease_pid=0; lc_suspended=0;   /* the kernel returns the desktop's (saved) mode */
+        }
+        lc_mode(640,480,16,273);
+        lc_run(d,500);
+        assert(d->width==640 && d->height==480 && !d->layout_w && d->display_mode==273 && !lc_wrong_size);
+        d->damage.count=0;
+        assert(desk_display_frame_commit(d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+        assert(!d->display_start_mode && d->sh.cfg.display_mode==273 && !d->sh.want_save && strcmp(d->sh.message_title,"Display Settings"));
+        lc_end();
+    }
+    puts("PASS fx-hlquit saved boot mode: display_start's request is adopted and acknowledged by its first frame; a game's lease composed first neither acknowledges it nor saves the game's mode");
+
+    /* The "regenerated" path: the desktop's mode returns at the same size
+     * after a game (a new framebuffer generation) and after DOS full screen;
+     * a DOS full-screen mode the desktop can see is temporary as well. */
+    lc_begin(&ops); lc_session(d);
+    struct lc_geometry before; lc_geometry_take(d,&before);
+    sent=fake_sent; unsigned queued0=lc_configures(d,0,sent), queued1=lc_configures(d,1,sent);
+    lc_lease_mode(1024,768,16,277); lc_run(d,300);   /* not composed: the desktop draws nothing */
+    lc_lease_end(d);
+    unsigned presents=lc_presents, full=lc_full;
+    lc_run(d,300);
+    assert(!strcmp(display_poll_step,"regenerated") && d->accel_generation==lc_fb.generation && lc_presents>presents && lc_full>full);
+    assert(lc_geometry_same(d,&before) && lc_configures(d,0,sent)==queued0 && lc_configures(d,1,sent)==queued1);
+    d->damage.count=0; (void)desk_display_frame_commit(d,0);
+    assert(d->sh.cfg.display_mode!=277 && !d->display_start_mode);
+    d->sh.lowres.memory.fullscreen=1;                  /* DOS full screen: the session owns another mode */
+    lc_mode(640,480,16,273); lc_suspended=1;           /* refused to the desktop */
+    lc_run(d,300);
+    assert(d->width==1024 && lc_geometry_same(d,&before));
+    lc_suspended=0; lc_run(d,300);                     /* a DOS mode the desktop can see: temporary */
+    assert(d->width==640 && d->layout_w==1024 && lc_geometry_same(d,&before) && !strcmp(display_poll_step,"resized-temporary"));
+    d->sh.lowres.memory.fullscreen=0;
+    lc_mode(1024,768,32,280);                          /* back to the desktop */
+    presents=lc_presents;
+    lc_run(d,300);
+    assert(d->width==1024 && !d->layout_w && lc_presents>presents && lc_geometry_same(d,&before) && lc_configures(d,0,sent)==queued0 && lc_configures(d,1,sent)==queued1);
+    lc_end();
+    puts("PASS fx-hlquit regenerated: the desktop's mode back at the same size after a game and after DOS full screen (new generation, full frame), geometry unchanged, no CONFIGURE");
+
+    /* A permanent change while a temporary mode is in force: the lease ends
+     * in another mode than the session's (a rollback to 800x600): the
+     * session is laid out from its own 1024x768 geometry. */
+    lc_begin(&ops); lc_session(d);
+    lc_lease_mode(640,480,16,273); lc_run(d,300);
+    lc_compose(d,1); d->now_ns=monotonic(); lc_window(d,2,318,198); lc_run(d,500);
+    assert(d->width==640 && d->layout_w==1024);
+    lc_compose(d,0); desk_drop_client(d,2);
+    d->v3_lease_state=0; d->v3_lease_pid=0; lc_suspended=0;
+    sent=fake_sent; queued=lc_configures(d,0,sent);
+    lc_mode(800,600,32,274);
+    lc_run(d,500);
+    assert(d->width==800 && d->height==600 && !d->layout_w && !strcmp(display_poll_step,"resized"));
+    assert(d->clients[0].frame.x+d->clients[0].frame.w<=800 && lc_configures(d,0,sent)>queued && d->clients[1].zoomed && d->clients[1].frame.w==800);
+    lc_end();
+    puts("PASS fx-hlquit temporary then permanent: a lease that ends in another mode re-lays out the session from its own geometry");
+}
 static void test_leasecompose(void)
 {
     static struct desktop d; struct desk_ops ops;
@@ -419,6 +663,7 @@ static void test_leasecompose(void)
     }
     test_leasecompose_refusals();
     test_hlquit_compose();   /* fx-hlquit */
+    test_hlquit_geometry();  /* fx-hlquit round 2 */
     native_close(lc_pipe[0]); native_close(lc_pipe[1]); lc_pipe[0]=lc_pipe[1]=-1;
     timing_model=0;
     puts("PASS fx-leasecompose: the composed desktop follows the leased mode and presents the whole screen (16/32/8 bit, other sizes), no 1 ms turns");

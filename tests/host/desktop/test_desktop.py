@@ -745,9 +745,14 @@ class DesktopTests(unittest.TestCase):
             self.assertIn(" poll=read poll_error=9", leasecompose.stdout)
             self.assertIn("PASS fx-hlquit larger lease:", leasecompose.stdout)
             self.assertIn("PASS fx-hlquit mode change with a dialog open:", leasecompose.stdout)
+            # fx-hlquit round 2: a temporary mode keeps the session's geometry; the revived display poll paths
+            for what in ("640x480x16", "640x480x8", "1280x1024x16"):
+                self.assertIn("PASS fx-hlquit temporary mode " + what, leasecompose.stdout)
+            for name in ("Display Properties:", "saved boot mode:", "regenerated:", "temporary then permanent:"):
+                self.assertIn("PASS fx-hlquit " + name, leasecompose.stdout)
             # every composition that ended had presented frames in the leased mode's size
             ended = [line for line in leasecompose.stderr.splitlines() if line.startswith("[desktop] lease-compose ms=")]
-            self.assertEqual(len(ended), 8, leasecompose.stderr)   # five leases, three fx-hlquit cases
+            self.assertEqual(len(ended), 13, leasecompose.stderr)   # five leases, three fx-hlquit cases, five fx-hlquit round 2 compositions
             for line in ended:
                 self.assertNotIn(" frames=0 ", line)
                 self.assertNotIn(" presents=0 ", line)

@@ -2839,6 +2839,59 @@ void desk_display_relayout(struct desktop *d, uint32_t width, uint32_t height)
     desk_damage_add(&d->damage, (struct desk_box){0, 0, (int32_t)width, (int32_t)height}, width, height);
 }
 
+/* fx-hlquit round 2: a temporary display mode resizes only the desktop's
+ * drawing surface. Windows: "if you say that the change is temporary, then
+ * the window manager and Explorer won't reposition anything" (R. Chen, "What
+ * does it mean when a display change is temporary?", 2008-01-04); a program's
+ * ChangeDisplaySettings without CDS_UPDATEREGISTRY (CDS_FULLSCREEN) or a
+ * DirectDraw exclusive SetDisplayMode is such a change, and the windows of
+ * the session are where they were when the program restores the mode. Before
+ * this, a dialog composed over Half-Life's 640x480 lease shrank and moved
+ * every session window into 640x480 for good (desk_display_relayout). The
+ * windows outside the smaller surface are clipped by the composition; the
+ * holder's own windows are placed in the leased coordinates by its USER. */
+int desk_display_temporary(const struct desktop *d)
+{
+    return d->v3_lease_state!=0 || d->sh.lowres.memory.fullscreen;
+}
+static void display_surface_resize(struct desktop *d, uint32_t width, uint32_t height)
+{
+    desk_render_release(d);
+    d->width=width; d->height=height;
+    d->drag=-1; d->resize_edges=0; d->geometry_outline=0;
+    d->title_hot=d->title_down=0;
+    if (d->mouse_x>=(int32_t)width) d->mouse_x=(int32_t)width-1;
+    if (d->mouse_y>=(int32_t)height) d->mouse_y=(int32_t)height-1;
+    d->sh.wall_valid=0; d->sh.background_valid=0;
+    d->damage.count=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)width,(int32_t)height},width,height);
+}
+int desk_display_resize(struct desktop *d, uint32_t width, uint32_t height, int temporary)
+{
+    if (d->layout_w && d->layout_h) {
+        if (width==d->layout_w && height==d->layout_h) {
+            /* The session's own size is back: its layout was never changed. */
+            d->layout_w=d->layout_h=0;
+            display_surface_resize(d,width,height);
+            return DESK_DISPLAY_RESTORED;
+        }
+        if (temporary) { display_surface_resize(d,width,height); return DESK_DISPLAY_TEMPORARY; }
+        /* A permanent change while a temporary mode was in force (the
+         * program's mode ended in another one, a rollback): lay out from the
+         * size the geometry was made for. */
+        d->width=d->layout_w; d->height=d->layout_h; d->layout_w=d->layout_h=0;
+        desk_display_relayout(d,width,height);
+        return DESK_DISPLAY_RELAID;
+    }
+    if (temporary && d->width && d->height && (width!=d->width || height!=d->height)) {
+        d->layout_w=d->width; d->layout_h=d->height;
+        display_surface_resize(d,width,height);
+        return DESK_DISPLAY_TEMPORARY;
+    }
+    desk_display_relayout(d,width,height);
+    return DESK_DISPLAY_RELAID;
+}
+
 void desk_zoom(struct desktop *d, int i)
 {
     if (i < 0 || i >= DESK_CLIENTS || !d->clients[i].window) return;
