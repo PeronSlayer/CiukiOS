@@ -34,6 +34,12 @@ uint32_t display_refresh_millihz(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);
+/* fx-hlshell round 2: how many times display_power_resume has run since boot
+ * (every resume path: driver hook, firmware, KMS, retained native console,
+ * an unwound suspend). A driver keeping firmware answers for the boot (the
+ * Savage BIOS mode list) forgets them when the count moves. Weak, so a
+ * module host without the display service reads none. */
+CKM_EXPORT uint32_t display_power_resumes(void) __attribute__((weak));
 /* Adopt the bound native provider for the ordinary console before render
  * initialization. Publishes a fresh framebuffer generation; callers must
  * obtain fresh grants, never retag an existing drawable/present token. */

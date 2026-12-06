@@ -58,4 +58,19 @@ int main(void)
     before = writes;
     assert(display3d(1, rate_bad) == 2 && writes == before);
     puts("round 9 display3d CLI: auto/on/off, default, preserve overlap/shadow/agp_rate, agp_rate=auto|1x, invalid value refused PASS");
+    /* fx-hlshell round 2 (H6): panel=expand|center. A rewrite for another
+     * key dropped panel=center (it rebuilt the file from the keys it knew);
+     * now it is kept as read, written only when center, and settable. */
+    char *center[] = {"panel=center"}, *expand[] = {"panel=expand"}, *panel_bad[] = {"panel=stretch"};
+    current = "agp=1\npresent_overlap=0\npanel=center\n";
+    assert(!display3d(1, overlap) && !strcmp(written, "agp=1\npresent_overlap=1\npanel=center\n"));
+    assert(!display3d(1, automatic) && !strcmp(written, "agp=auto\npresent_overlap=0\npanel=center\n"));
+    current = "agp=auto\npresent_overlap=0\n";
+    assert(!display3d(1, center) && !strcmp(written, "agp=auto\npresent_overlap=0\npanel=center\n"));
+    current = "agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\npanel=center\ncapture=120\n";
+    assert(!display3d(1, force) && !strcmp(written, "agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\npanel=center\ncapture=120\n"));
+    assert(!display3d(1, expand) && !strcmp(written, "agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\ncapture=120\n"));
+    before = writes;
+    assert(display3d(1, panel_bad) == 2 && writes == before);
+    puts("fx-hlshell round 2 display3d CLI: panel=center kept when another key is rewritten, panel=expand|center set, invalid value refused PASS");
 }

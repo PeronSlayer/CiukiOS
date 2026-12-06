@@ -107,6 +107,11 @@ int savage_ddx_panel(const struct savage_ddx *, unsigned *width, unsigned *heigh
  * SuperSavage: S3_SAVAGE_MOBILE_SERIES) as SavageGetPanelInfo found it;
  * -ENODEV (-19) for a CRT, a TV, a DFP or another family. */
 int savage_ddx_panel_active(const struct savage_ddx *, unsigned *width, unsigned *height);
+/* fx-hlshell round 2 (H1): SR54-SR57 as SavageSave captured them at
+ * ScreenInit/EnterVT (psav->SavedReg.SR54[0..3]: the desktop's values, the
+ * ones upstream LeaveVT writes back through SavageWriteMode's register
+ * branch); -ENODEV without a complete snapshot or on another family. */
+int savage_ddx_saved_panel(const struct savage_ddx *, uint8_t out[4]);
 /* fx-hlshell: the BIOS catalogue in use (the depth it was built for and up
  * to `capacity` entries); the count, 0 when none was enumerated. */
 unsigned savage_ddx_catalogue(const struct savage_ddx *, unsigned *depth, struct savage_ddx_bios_mode *out,

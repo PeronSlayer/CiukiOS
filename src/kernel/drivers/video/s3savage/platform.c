@@ -17,6 +17,7 @@
 #include "panel_fit.h"
 #include <ciuki/vga_ports.h>
 #include <ciuki/system_settings.h>
+#include <ciuki/panel.h>
 enum {MONO,COLOR,APERTURE,REGISTERS,CURSOR,COB,EXTRA,RESOURCE_COUNT};
 static struct xddx_resource resources[RESOURCE_COUNT]={
     {.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1}};
@@ -435,6 +436,14 @@ static int platform_memory_config(enum savage_chip chip,uint8_t *cr36,uint8_t *c
  * state may differ after the power transition). */
 static struct {
     bool valid;unsigned count;uint16_t ids[257];
+    /* fx-hlshell round 2 (H5): the state the list was read in. output: the
+     * video BIOS's active-display bits (CR6B, the ACTIVE_DISPLAYS enum of
+     * upstream SavageGetPanelInfo: CRT 01h, LCD 02h, TV 04h, CRT2 20h, DUO
+     * 80h), which Fn+F7 or docking change and with them the modes and
+     * refresh lists the BIOS reports (the S3 4F14h/0201h list is the active
+     * device's); resumes: display_power_resumes() (every resume of the
+     * display, whichever path ran it). Either differing forgets the list. */
+    uint8_t output;uint32_t resumes;
     struct {unsigned depth,count;struct savage_ddx_bios_mode modes[SAVAGE_DDX_MAX_BIOS_MODES];} depth[4];
 } *catalogue_cache;
 static const char *catalogue_source;
@@ -453,11 +462,22 @@ static void catalogue_keep(void)
     memcpy(catalogue_cache->depth[slot].modes,modes,n*sizeof(modes[0]));
 }
 /* fx-hlshell: flat-panel expansion (panel_fit.h) after each mode set of a
- * transaction, the previous SR54-SR57 kept for LeaveVT. Through the claimed
- * VGA ports with the extended sequencer unlocked (SR08=06h, which upstream
- * SavageWriteMode leaves set after the BIOS mode set). */
-static struct savage_panel_regs panel_previous;
-static bool panel_written;
+ * lease. Through the claimed VGA ports with the extended sequencer unlocked
+ * (SR08=06h, which upstream SavageWriteMode leaves set after the BIOS mode
+ * set).
+ * Round 2 (H1): nothing is written back at the end. Upstream LeaveVT
+ * (SavageWriteMode on psav->SavedReg, whose mode is 0, so its register
+ * branch) already restores the SR54-SR5B SavageSave captured at ScreenInit,
+ * before the lease's first write: the desktop's own values. Round 1 also
+ * wrote back values it read after the lease's BIOS mode set (the BIOS's
+ * values for the lease mode, which a BIOS that programs SR54-SR57 on every
+ * 4F02h, as the T23's does, had already changed) over them. Only the
+ * firmware recovery, whose BIOS 4F02h of the desktop replaces LeaveVT, gives
+ * the ScreenInit snapshot back (panel_firmware_restore).
+ * Round 2 (H3): expansion is for the lease transactions only; the power and
+ * DPMS transactions this file opens itself on the desktop mode never write
+ * it, and every transaction starts with panel_written false. */
+static bool panel_written,transaction_lease;
 static uint8_t panel_seq(uint8_t index)
 { platform_vout(NULL,0x3c4,index);return platform_vin(NULL,0x3c5); }
 static void panel_seq_set(uint8_t index,uint8_t value)
@@ -469,17 +489,14 @@ static void panel_regs_write(const struct savage_panel_regs *r)
 static int panel_fit_apply(void)
 {
     unsigned pw=0,ph=0;
-    if(!ddx || savage_ddx_panel_active(ddx,&pw,&ph))return 0;
+    if(!ddx || !transaction_lease || savage_ddx_panel_active(ddx,&pw,&ph))return 0;
     int e=platform_checkpoint();if(e)return e;
     uint8_t index=platform_vin(NULL,0x3c4),sr08=panel_seq(0x08);
     if(sr08!=0x06)panel_seq_set(0x08,0x06);
     struct savage_panel_regs in,out;panel_regs_read(&in);
     bool center=system_panel_center_switch();
     bool change=savage_panel_fit(pw,ph,scanout.width,scanout.height,center,&in,&out);
-    if(change){
-        if(!panel_written){panel_previous=in;panel_written=true;}
-        panel_regs_write(&out);
-    }
+    if(change){panel_written=true;panel_regs_write(&out);}
     struct savage_panel_regs now;panel_regs_read(&now);
     uint8_t sr59=panel_seq(0x59),sr5b=panel_seq(0x5b);
     if(sr08!=0x06)panel_seq_set(0x08,sr08);
@@ -492,32 +509,45 @@ static int panel_fit_apply(void)
         in.sr54,now.sr54,in.sr55,now.sr55,in.sr56,now.sr56,in.sr57,now.sr57,sr59,sr5b);
     return platform_checkpoint();
 }
-/* After LeaveVT restored the desktop mode: the panel registers as they were
- * before the lease (SavageWriteMode's BIOS branch does not write SR54-SR5B;
- * its register branch writes the saved SR54[]). */
-static void panel_fit_restore(void)
+/* After the firmware recovery's BIOS 4F02h of the desktop mode (LeaveVT did
+ * not complete): the SR54-SR57 SavageSave captured at ScreenInit, as the
+ * LeaveVT it replaces would have written them, when this lease wrote
+ * expansion. Without a complete snapshot the BIOS's fresh values stay. */
+static void panel_firmware_restore(void)
 {
-    if(!panel_written)return;
-    panel_written=false;
-    if(platform_checkpoint())return;
+    uint8_t saved[4];
+    bool wrote=panel_written;panel_written=false;
+    if(!wrote || !ddx || savage_ddx_saved_panel(ddx,saved) || platform_checkpoint())return;
+    struct savage_panel_regs r={saved[0],saved[1],saved[2],saved[3]};
     uint8_t index=platform_vin(NULL,0x3c4),sr08=panel_seq(0x08);
     if(sr08!=0x06)panel_seq_set(0x08,0x06);
-    panel_regs_write(&panel_previous);
+    panel_regs_write(&r);
     if(sr08!=0x06)panel_seq_set(0x08,sr08);
     platform_vout(NULL,0x3c4,index);
-    klog("[savage-ddx] step=panel-restore mode=%u sr54=%02x sr55=%02x sr56=%02x sr57=%02x",transaction_mode,
-        panel_previous.sr54,panel_previous.sr55,panel_previous.sr56,panel_previous.sr57);
+    klog("[savage-ddx] step=panel-restore mode=%u source=screen-init sr54=%02x sr55=%02x sr56=%02x sr57=%02x",
+        transaction_mode,r.sr54,r.sr55,r.sr56,r.sr57);
 }
+/* fx-hlshell round 2 (H5): the active-display bits, read only (the panel.h
+ * reader restores the CR38/CR39/SR08 locks and both indexes). */
+static uint8_t platform_vin_io(void *arg,uint16_t port){return platform_vin(arg,port);}
+static uint8_t platform_output(void)
+{
+    const struct ciuki_panel_io io={NULL,platform_vin_io,platform_vout};
+    struct ciuki_panel_power p;(void)ciuki_panel_savage_power(&io,CIUKI_PANEL_POWER_READ,&p);
+    return (uint8_t)(p.cr6b&0xa7u);
+}
+static uint32_t platform_resumes(void){return display_power_resumes ? display_power_resumes() : 0;}
 static void cost_record(const char *op,uint64_t start,int e)
 {
     klog("[savage-ddx] step=cost op=%s mode=%u error=%d ms=%llu bios_calls=%u bios_ms=%llu catalogue=%s waited_us=%u",
         op,transaction_mode,e,(unsigned long long)(ktime_ticks()-start),transaction_bios_calls,
         (unsigned long long)transaction_bios_ms,catalogue_source?catalogue_source:"-",transaction_waited_us);
 }
-int savage_display_begin(uint16_t id)
+static int display_begin(uint16_t id,bool lease)
 {
     transaction_mode=id;
     if(!gpu || ddx || !store)return step("begin-busy",-EBUSY);
+    transaction_lease=lease;panel_written=false; /* fx-hlshell round 2 (H3) */
     uint64_t started=ktime_ticks();
     transaction_bios_calls=0;transaction_bios_ms=0;transaction_waited_us=0;catalogue_source="none";
     transaction_error=0;published=away=abandoned=false;store->vga.fonts=false;
@@ -525,6 +555,17 @@ int savage_display_begin(uint16_t id)
     int e=step("claim",platform_claim());if(e){(void)platform_release();return e;}
     struct xddx_crtc_mode m;e=step("tuple",platform_tuple(id,&scanout,&m));if(e)goto failed;
     unsigned count=0;
+    if(catalogue_cache && catalogue_cache->valid){
+        /* fx-hlshell round 2 (H5): another output or a resume since the
+         * list was read: ask the firmware again. */
+        uint8_t output=platform_output();uint32_t resumes=platform_resumes();
+        if(output!=catalogue_cache->output || resumes!=catalogue_cache->resumes){
+            klog("[savage-ddx] step=catalogue-forget mode=%u reason=%s output=%02x->%02x resumes=%u->%u",transaction_mode,
+                output!=catalogue_cache->output?"output":"resume",catalogue_cache->output,output,
+                (unsigned)catalogue_cache->resumes,(unsigned)resumes);
+            catalogue_forget();
+        }
+    }
     if(catalogue_cache && catalogue_cache->valid){
         count=catalogue_cache->count;memcpy(ids,catalogue_cache->ids,sizeof(ids));
     } else {
@@ -534,8 +575,15 @@ int savage_display_begin(uint16_t id)
         if(e)goto failed;
         if((uint16_t)query.ax==0x004f) for(;count<256;count++){memcpy(&ids[count],info+512+count*2,2);if(ids[count]==0xffff)break;}
         if(count==256)ids[256]=0xffff;
+        /* fx-hlshell round 2 (H5): only a list the BIOS gave (004Fh and at
+         * least one mode) is kept; a refusal or an empty answer is asked
+         * again by the next transaction, as before the cache. */
         if(catalogue_cache){
-            catalogue_forget();catalogue_cache->valid=true;catalogue_cache->count=count;memcpy(catalogue_cache->ids,ids,sizeof(ids));
+            catalogue_forget();
+            if((uint16_t)query.ax==0x004f && count){
+                catalogue_cache->valid=true;catalogue_cache->count=count;memcpy(catalogue_cache->ids,ids,sizeof(ids));
+                catalogue_cache->output=platform_output();catalogue_cache->resumes=platform_resumes();
+            }
         }
     }
     uint32_t vram=bootinfo_get()->display.vram_bytes,cob=0;
@@ -582,6 +630,8 @@ failed:
     cost_record("begin",started,e);
     return e; /* display.c invokes end even for a partial transaction */
 }
+int savage_display_begin(uint16_t id)
+{ return display_begin(id,true); }
 int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
 {
     transaction_mode=id;
@@ -667,15 +717,14 @@ int savage_display_end(void)
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */
     int e=vt_step_measured("leave_vt",savage_ddx_close,ddx);
-    if(!e)panel_fit_restore();
     if(e && !firmware_desktop()){
         /* fx-q3front: the video BIOS restored the desktop mode on the same
          * pinned transaction. The DDX snapshot is abandoned (its LeaveVT did
          * not complete); the next lease opens a fresh context. */
         e=0;
-        panel_fit_restore();
+        panel_firmware_restore();
     }
-    if(!e){ddx=NULL;away=false;}
+    if(!e){ddx=NULL;away=false;panel_written=false;}
     else {
         /* A failed partial snapshot/restore that the firmware could not
          * repair either cannot authorize the generic firmware fallback
@@ -841,7 +890,7 @@ int savage_display_publish(struct fb_device *out)
 int savage_display_dpms(const struct fb_device *f,unsigned mode)
 {
     if(mode>3)return -EINVAL;
-    if(!ddx){int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=savage_display_begin(f->mode_id);if(e)return e;}
+    if(!ddx){int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=display_begin(f->mode_id,false);if(e)return e;}
     bios_lease.deadline_ms=deadline_after_ms(4500);
     int e=savage_ddx_dpms(ddx,mode);
     if(!e && !mode)e=savage_display_end();
@@ -850,15 +899,19 @@ int savage_display_dpms(const struct fb_device *f,unsigned mode)
 int savage_display_power(const struct fb_device *f,bool resume)
 {
     if(!resume){
-        int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=savage_display_begin(f->mode_id);if(e)return e;
+        int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=display_begin(f->mode_id,false);if(e)return e;
         e=vt_step_measured("leave_vt",savage_ddx_leave_vt,ddx);if(!e){away=true;power_saved=true;}return e;
     }
     if(!power_saved || !ddx || !away)return -EIO;
     catalogue_forget(); /* fx-hlshell: the firmware is asked again after a resume */
     bios_lease.deadline_ms=deadline_after_ms(4500);
     int e=vt_step_measured("enter_vt",savage_ddx_enter_vt,ddx);
+    /* fx-hlshell round 2 (H4): EnterVT is SavageModeInit and the BIOS 4F02h,
+     * which leaves the BIOS's own panel values: a lease transaction gets its
+     * expansion again (a no-op for the desktop transactions of this path). */
+    if(!e)e=step("enter-panel-fit",panel_fit_apply());
     if(!e)e=step("enter-palette",platform_palette()); /* CMapEnterVT: reload the colormap */
-    if(!e){away=false;e=step("commit",savage_ddx_commit(ddx));if(!e){ddx=NULL;e=step("power-release",platform_release());}}
+    if(!e){away=false;e=step("commit",savage_ddx_commit(ddx));if(!e){ddx=NULL;panel_written=false;e=step("power-release",platform_release());}}
     if(!e)power_saved=false;return e;
 }
 /* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns the DOS full-screen window and the permanent

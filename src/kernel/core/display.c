@@ -1936,8 +1936,11 @@ static int power_render_console_resume(int error)
     klog("[display] render_console phase=resume result=%d generation=%u",e,fbdev_get()->generation);
     return e && !fbdev_get()->present ? e : 0; /* clean refusal keeps software console */
 }
+static uint32_t power_resumes;
+uint32_t display_power_resumes(void) { return __atomic_load_n(&power_resumes,__ATOMIC_ACQUIRE); }
 int display_power_resume(void)
 {
+    __atomic_add_fetch(&power_resumes,1,__ATOMIC_RELEASE); /* fx-hlshell round 2: before any path below */
     if (power_kms) {
         int e=kms_firmware_guarded(false,true);
         power_kms=power_display_saved=false;

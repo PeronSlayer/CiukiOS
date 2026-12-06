@@ -921,8 +921,15 @@ static HWND primary_root;
  * initialisation after the grant). */
 static BOOL primary_resident;
 static BOOL drawn_over_others(const struct u32_window *w); /* fx-hltrain round 2 */
+#ifdef W32_HOST_MODEL
+UINT u32_primary_evaluations; /* host tests: primary_qualifies runs */
+BOOL u32_primary_memo_off;    /* host tests: the answer recomputed on every call (before fx-hlshell round 2) */
+#endif
 static BOOL primary_qualifies(struct u32_window *w) {
   struct dd_lease l;
+#ifdef W32_HOST_MODEL
+  if (w && w->handle) u32_primary_evaluations++;
+#endif
   /* fx-hltrain round 2: the primary window's surface becomes the screen,
    * every pixel of it. A window that has not drawn all of its surface yet
    * while another window of the program shows below it (a page just shown
@@ -1182,22 +1189,116 @@ BOOL u32_display_gpu_handoff(void) {
   gdi.resident_id=0;
   return 1;
 }
+/* fx-hlshell round 2: primary_qualifies' answer per generation of its inputs.
+ *
+ * Trial boot 141, Half-Life's launcher menu and settings dialogs:
+ * user32.dll!primary_qualifies was user32's largest item (7377 samples in the
+ * prof64 top lists, absent from boot 137's). primary_update ran it for every
+ * window slot at every present and at every u32_display_cache call, and each
+ * run walked every window again (drawn_over_others and the windows above),
+ * through IsWindowVisible, IsIconic and GetWindowRect, which find a window by
+ * a linear search of the 512 slots. The answer changes only when one of its
+ * inputs does: the stacking, placement, style (shown, minimized), surface,
+ * drawn state and lease of a top-level window, or the GDI lease state. The
+ * generation below is those inputs, compared exactly at every present (one
+ * pass over the slots, no lookup); a qualifying primary window and "no window
+ * qualifies" are kept for the generation they were computed in, as Wine 10.0
+ * keeps a DC's visible region: dlls/win32u/dce.c recomputes it
+ * (update_visible_region) only from update_dc when the DC is dirty, and
+ * invalidate_dce ("called from SetWindowPos()") marks it dirty; a paint alone
+ * reuses it. A child window counts only by its existence: every loop of
+ * primary_qualifies skips children. */
+struct primary_input {
+  HWND handle, parent;
+  const void *pixels, *menu;
+  RECT rect, drawn;
+  UINT z;
+  DWORD style, exstyle, width, height, format, lease_active, lease_token, lease_generation;
+  BOOL destroying, partial;
+  int pixel_format;
+};
+static struct primary_input primary_inputs[U32_WINDOWS];
+static struct {
+  UINT end;
+  BOOL leased, halted, resident_windows;
+  DWORD token, generation, width, height, bpp;
+  const void *pixels, *ops;
+} primary_state;
+static UINT primary_generation = 1;
+static struct { UINT generation; HWND root; } primary_root_memo;
+static UINT primary_none_memo; /* the generation in which no window qualified (0: none) */
+static struct drawn_part *drawn_part_of(const struct u32_window *w);
+static BOOL primary_inputs_changed(void) {
+  BOOL changed = 0;
+  BOOL resident = 0;
+  for (UINT i = 0; i < 31; i++) if (resident_windows[i].handle) resident = 1;
+  if (primary_state.end != u32_window_end || primary_state.leased != gdi_leased ||
+      primary_state.halted != gdi.halted || primary_state.resident_windows != resident ||
+      primary_state.token != gdi.token || primary_state.generation != gdi.generation ||
+      primary_state.width != gdi.width || primary_state.height != gdi.height || primary_state.bpp != gdi.bpp ||
+      primary_state.pixels != gdi.pixels || primary_state.ops != (const void *)u32_gdi) {
+    primary_state.end = u32_window_end; primary_state.leased = gdi_leased; primary_state.halted = gdi.halted;
+    primary_state.resident_windows = resident; primary_state.token = gdi.token; primary_state.generation = gdi.generation;
+    primary_state.width = gdi.width; primary_state.height = gdi.height; primary_state.bpp = gdi.bpp;
+    primary_state.pixels = gdi.pixels; primary_state.ops = u32_gdi;
+    changed = 1;
+  }
+  for (UINT i = 0; i < u32_window_end && i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    struct primary_input now;
+    w32_fill(&now, 0, sizeof(now));
+    now.handle = w->handle; now.parent = w->parent;
+    if (w->handle && !w->parent) {
+      now.pixels = w->surface.pixels; now.menu = w->menu; now.rect = w->rect; now.drawn = w->drawn; now.z = w->z;
+      now.style = w->style; now.exstyle = w->exstyle; now.width = w->surface.width; now.height = w->surface.height;
+      now.format = (DWORD)w->surface.format; now.lease_active = w->lease.active; now.lease_token = w->lease.token;
+      now.lease_generation = w->lease.generation; now.destroying = w->destroying; now.pixel_format = w->pixel_format;
+      now.partial = drawn_part_of(w) != 0;
+    }
+    const uint8_t *a = (const uint8_t *)&now, *b = (const uint8_t *)&primary_inputs[i];
+    BOOL same = 1;
+    for (UINT k = 0; k < sizeof(now) && same; k++) same = a[k] == b[k];
+    if (!same) { primary_inputs[i] = now; changed = 1; }
+  }
+  if (changed && !++primary_generation) primary_generation = 1;
+  return changed;
+}
+static BOOL primary_memo_on(void) {
+#ifdef W32_HOST_MODEL
+  if (u32_primary_memo_off) return 0;
+#endif
+  return 1;
+}
 /* A window above, a move, a hide: stop drawing on the screen copy at once
- * (u32_display_cache runs after every z-order, placement and lease change). */
+ * (u32_display_cache runs after every z-order, placement and lease change;
+ * the generation sees the change there or at the next present). */
 static void primary_check(void) {
-  if (primary_root && !primary_qualifies(u32_window(primary_root)))
-    primary_leave();
+  if (!primary_root)
+    return;
+  (void)primary_inputs_changed();
+  if (primary_memo_on() && primary_root_memo.generation == primary_generation && primary_root_memo.root == primary_root)
+    return;
+  if (primary_qualifies(u32_window(primary_root))) {
+    primary_root_memo.generation = primary_generation; primary_root_memo.root = primary_root;
+    return;
+  }
+  primary_root_memo.root = 0;
+  primary_leave();
 }
 static void primary_update(void) {
   primary_check();
   for (UINT i=0;i<31;i++) if (resident_windows[i].handle) return;
   if (primary_root || !gdi_leased || !gdi.pixels || (gdi.bpp != 16 && gdi.bpp != 32))
     return;
+  (void)primary_inputs_changed();
+  if (primary_memo_on() && primary_none_memo == primary_generation)
+    return;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (primary_qualifies(&u32_windows[i])) {
       primary_enter(&u32_windows[i]);
       return;
     }
+  primary_none_memo = primary_generation;
 }
 /* Screen damage R of the lease. Merge only while the union stays inside
  * INSIDE (a union across windows could cover pixels no GDI window owns: the

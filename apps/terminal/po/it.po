@@ -413,8 +413,8 @@ msgstr "Programmi avviati con CiukiOS (Configurazione di sistema, Avvio).\n\nSTA
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X]\n"
-msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X]\n"
+msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X] [PANEL=EXPAND|CENTER]\n"
+msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X] [PANEL=EXPAND|CENTER]\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
