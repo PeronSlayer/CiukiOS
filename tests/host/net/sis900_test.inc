@@ -205,7 +205,8 @@ static void sis_model_rx(struct sis_model *h, const uint8_t *frame, unsigned len
 static void test_sis900_traffic(unsigned revision)
 {
     struct sis_model h; struct netif d; sis_model_setup(&h, &d, revision);
-    CHECK(!sis_model_attach(&h, &d) && d.ready && d.running && (d.irq_attached || revision == 0x81) && !d.quarantined);
+    /* fx-pirq: no route oracle; the SiS 630E (ISA bridge 1039:0008) attaches its line like the others. */
+    CHECK(!sis_model_attach(&h, &d) && d.ready && d.running && d.irq_attached && !d.quarantined);
     CHECK(!memcmp(d.address, second_mac, 6) && d.link == NET_LINK_UP && d.speed == 100 && d.duplex == 2);
     CHECK(h.filter[0] == 0x5452 && h.filter[1] == 0x1200 && h.filter[2] == 0x5634);
     CHECK(model_get(h.fixture.reg + 0x48, 4) == 0xe0000000u); /* broadcast + ALLMULTI */
@@ -254,7 +255,7 @@ static void test_sis900_traffic(unsigned revision)
     h.phy[1][1] |= 4; h.phy[1][5] = 0xa1; g_ticks += 1000; netif_poll(&d);
     CHECK(d.link == NET_LINK_UP && d.speed == 100 && d.duplex == 1);
     CHECK(!(model_get(h.fixture.reg + 0x24, 4) & 0xc0000000));
-    CHECK(!netif_stop(&d) && !page_count && releases == (revision == 0x81 ? 2u : 3u) && !d.running && !d.irq_attached);
+    CHECK(!netif_stop(&d) && !page_count && releases == 3u && !d.running && !d.irq_attached);
     CHECK(!model_get(h.fixture.reg + 0x20, 4) && !model_get(h.fixture.reg + 0x30, 4));
     if (revision == 0x81) CHECK(h.bridge48 == 0x12 && test_cmos_index == 0x8b && rtc_index_shadow == 0x8b);
     if (revision == 0x91) CHECK(h.requests == 1 && h.dones == 1 && !h.granted);

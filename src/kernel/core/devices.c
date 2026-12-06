@@ -337,7 +337,7 @@ static const char *driver_for(const char *owner)
     if (equal(owner, "timer") || equal(owner, "timer/speaker")) return "pit";
     if (equal(owner, "rtc")) return "rtc";
     if (equal(owner, "pic") || equal(owner, "pic-cascade")) return "pic";
-    if (equal(owner, "pci")) return "pci-inventory";
+    if (equal(owner, "pci") || equal(owner, "pci-steering")) return "pci-inventory";
     if (equal(owner, "uart")) return "uart";
     if (equal(owner, "fdc")) return "fdc";
     if (equal(owner, "dma") || equal(owner, "dma-page") || equal(owner, "dma-cascade")) return "isa-dma-guard";
@@ -349,6 +349,8 @@ static const char *legacy_name(const char *owner)
     if (equal(owner, "rtc")) return "Real-time clock (CMOS calendar)";
     if (equal(owner, "pic")) return "8259 interrupt controllers";
     if (equal(owner, "uart")) return "16550 serial port";
+    /* fx-pirq: the lines PCI interrupt steering holds (pci_irq.c). */
+    if (equal(owner, "pci-steering")) return "IRQ holder for PCI steering";
     return owner;
 }
 /* No driver callbacks or hardware access: only pinned boot NIC contexts.
@@ -809,7 +811,8 @@ void devices_snapshot(struct ciuki_devices_info *out)
             if (out->devices[j].bus_type==CIUKI_BUS_PCI && equal(out->devices[j].driver,r->owner)) seen=true;
         if (seen) continue;
         const char *driver = driver_for(r->owner);
-        bool core = equal(driver, "pit") || equal(driver, "pic") || equal(driver, "rtc") || equal(driver, "isa-dma-guard");
+        bool core = equal(driver, "pit") || equal(driver, "pic") || equal(driver, "rtc") || equal(driver, "isa-dma-guard") ||
+                    equal(r->owner, "pci-steering");
         bool uart = equal(driver, "uart") && (g_boot.flags & CBI_F_SERIAL_LOG);
         struct ciuki_device_record *d = append(out, 0x20000u + k, equal(r->owner, "uart") ? CIUKI_DEVICE_PORT : CIUKI_DEVICE_SYSTEM,
             CIUKI_BUS_LEGACY, legacy_name(r->owner), driver,

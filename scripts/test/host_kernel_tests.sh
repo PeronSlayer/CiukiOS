@@ -544,6 +544,8 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pci_irq_test.c" -o "$out/pci_irq_test"
 "$out/pci_irq_test"
+# fx-pirq round 3: the resume call sites (ACPI and APM) in source order.
+python3 -B "$root/tests/host/pci_irq_sources_test.py"
 
 # f1-18/f1-19 do not authorize edits to i8042_test.c. Adapt its old adapter-only
 # fakes in build/host, preserving every input/probe count assertion. Its
