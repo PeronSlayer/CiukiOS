@@ -537,6 +537,7 @@ static void q3_world(void) {
 }
 #include "mesa_q3perf.inc"
 #include "mesa_hlgl.inc" /* fx-hlplay-gl */
+#include "mesa_hldecal.inc" /* fx-hldecal */
 #include "mesa_q3gl16.inc" /* q3gl16 */
 #include "mesa_q3vid.inc" /* q3vid */
 #include "mesa_glfast.inc" /* fx-glfast */
@@ -776,6 +777,8 @@ int main(int argc,char **argv) {
     }
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
+    hl_decal(32); /* fx-hldecal */
+    hl_decal(16);
     q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */
     {   /* A live Savage application keeps issuing actual Mesa commands
          * behind its console. The production kernel refuses those commands,
