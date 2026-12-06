@@ -1290,6 +1290,11 @@ struct desktop {
     uint64_t chrome_rebuilds;
     int frame_valid, scanout_valid;
     int restore_cpu_frame; /* a changed display lease needs one full CPU present */
+    /* fx-animhw2 round 10: this display generation has not had its first
+     * complete frame. That frame's whole-output rectangle is one present
+     * call of the RAM frame, whatever would cut it (compositor.c
+     * present_box): the kernel takes a desktop frame only so. */
+    int generation_frame;
     struct desk_damage move_damage;
     /* fx-doswin3 round 3: screen boxes presented straight from an unobscured
      * DOS window's surface (compositor.c direct_present), whose RAM frame

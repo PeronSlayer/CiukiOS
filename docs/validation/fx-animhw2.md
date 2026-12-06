@@ -1231,3 +1231,157 @@ during the playback of a minimise or close image leaves part of the hold's
 box unpainted for up to two refreshes (11,880 px in one stress run), because
 that hold's rows are still paid in slices in the recovery frame. F4 as
 decided ends a preparing hold only.
+
+## Round 10: the whole frame as one call, what a copy really carries, the staged scene and the moves, the rate kept
+
+The seventh ship review (of `011f6fdf2`) found one P1 that blocks (a mode
+set at the same resolution during a window motion never gets its
+whole-frame call), one P2 (a stale strip under an imageless minimise or
+close), and three P3: 876 pixels stale in one stress run, older than the
+lane (finding 3); two frames the measured rate did not size (finding 5);
+animations off (finding 4, the owner's decision, not in this round).
+Finding 6 (raise, moves without a copy, moves during another window's
+hold) stays known.
+
+### Sources and what they decide
+
+- This repository, `src/kernel/proc/grants.c` `grant_present`:
+  `full_frame` is true for one call whose surface has the framebuffer's
+  size and whose clipped rectangle is the whole framebuffer; it is passed
+  to `display_frame_complete` and starts the pager, the entropy and DOS
+  image milestones, the boot statistics and the hang-diagnosis phase.
+  `src/kernel/core/display.c` `display_frame_complete` (line 695): a
+  desktop frame is counted, the display driver is told
+  (`display_driver_desktop_presented`) and `awaiting_frame` is cleared only
+  `if (full_frame || awaiting_restored_frame)`; a mode set leaves
+  `awaiting_frame = !delegated; awaiting_restored_frame = false;
+  frame_deadline = deadline_after_ms(10000)` (lines 966-972), and
+  `display_watchdog_poll` restores the previous mode when the deadline
+  passes (lines 756-767). Decision (P1): a present rectangle that is the
+  whole output is one call whatever is in motion, and the first complete
+  frame of a display generation is that call whatever owns part of the
+  screen.
+- Microsoft, [ChangeDisplaySettings](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa):
+  "When the display mode is changed dynamically, the WM_DISPLAYCHANGE
+  message is sent to all running applications", and
+  [WM_DISPLAYCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange):
+  "The WM_DISPLAYCHANGE message is sent to all windows when the display
+  resolution has changed." A mode change is followed by a repaint of
+  everything; nothing of the old mode's screen is kept. Decision (P1): in
+  the first frame of a generation the boxes a GL window's swaps own and the
+  box the 3D engine draws a window image into are repainted from the RAM
+  frame with the rest (the new framebuffer has none of their frames); the
+  GL program is told the new generation and draws again
+  (`desk_gpu_window_regenerated`), and its boxes are its own again from its
+  next swap.
+- Microsoft, [ScrollWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrollwindow):
+  "The area uncovered by ScrollWindow is not repainted, but it is combined
+  into the window's update region." What a copy does not carry is invalid.
+  Decision (P2): the pieces of a frozen box released under a window moved by
+  copy leave out only the pixels the copy carries (the window's visible
+  part at its destination, and the same pixels at their source); everything
+  else of the piece is composed. Decision (finding 3): a move by copy
+  invalidates both places for every saved picture of the scene, the scene
+  staged ahead for the next close or minimise included.
+- The trial machine's `turn-cost` percentiles (Round 9: composition
+  43/83/123 ns a pixel, the present of a composed pixel dearer and more
+  variable): the cost of a pixel is a property of the machine, not of one
+  episode. Decision (finding 5): the rate the debt's own frames measured is
+  kept when the budgeted mode ends, at the weight of one measurement
+  (4,096 pixels); an ordinary frame that composes at least 16,384 pixels
+  measures it too; and with such a rate a hold still preparing its motion
+  shares its frames as a completing one does.
+
+### Decisions
+
+1. **One call for the whole output** (`present_call`). The split into
+   64 KiB calls during a motion (Round 3) does not apply to a rectangle that
+   is the whole output from the desktop's own surface. Such a frame is one
+   system call of the whole framebuffer, as it is without a motion.
+2. **The generation's first frame** (`desk_accel_reset`, `present_box`,
+   `generation_frame` in `desktop.h`). A new generation marks its first
+   frame. That frame's whole-output box is presented as the RAM frame's
+   rows in one call before anything can cut it: the 3D engine's image box,
+   the GL windows' boxes, a hold's rows in video memory, the moving image's
+   own present. The mark is cleared by the whole-output call itself
+   (`present_one`) or by the first complete frame. A complete first frame
+   that did not go out as one call writes
+   `[desktop] generation-frame generation=N presents=P whole=0` (not
+   written for the one case that is in parts by design, the desktop rising
+   out of LOGON's screen in strips, whose generation LOGON's own whole
+   frames already confirmed).
+3. **Every other frame that repaints a lost screen is one call too.** The
+   end of a display lease (generation 0, then the display's own: a
+   generation frame), a failed engine or a flip taken back (scanout not
+   trusted, whole damage, `restore_cpu_frame`: the whole-output rectangle
+   reaches `present_call`) and the display watchdog (`display_repaint`,
+   the same). For these the kernel does not wait for a whole call (a lease
+   or full-screen return is confirmed by any present,
+   `awaiting_restored_frame`), but `desktop_frames` and the driver's
+   `desktop_presented` count only whole calls.
+4. **A copy leaves out what it carries, no more** (`hold_frame_work`, the
+   drag across a closing or minimising window's box). Without memory for
+   the regions the pieces are composed whole.
+5. **The staged scene hears of moves** (`desk_damage_add`: the move list is
+   noted like the damage list). The cause of finding 3, in code older than
+   the lane (fx-animsmooth, fx-anim3d round 3): `desk_move` puts a copied
+   window's two outer boxes in `move_damage`, which `prestage_note` did not
+   see. A window opened over another seeds the staged scene from its
+   underlay; the lower window is dragged by copy; the upper window's
+   minimise adopts the stale scene (`desk_hold_adopt_prestage`) and its
+   image uncovers the lower window's old place, which nothing repaints.
+6. **The measured rate outlives the budgeted mode** (`redraw_frame`), and
+   **a preparing hold shares its frames by it** (`hold_frame_work`): the
+   repaint outside the box that does not fit the refresh at the measured
+   rate is composed in part and the rest is debt; the staging slice
+   reserves that repaint at the same rate, an unmeasured hold does not
+   take a pixel for cheaper than that rate, and the slice of the scene
+   staged ahead that ends an open's preparation (`prestage_step`) is
+   counted at what that scene's own slices measured (before its first
+   sample, at the measured frame rate), never at a cheaper default.
+   Without a measurement nothing changes: a default rate is no reason to
+   show a repaint in parts.
+7. **An ordinary frame measures the rate too** (`redraw_frame`,
+   `DESK_COMPLETION_PLAIN_PX`). The review's rows for finding 5 are opens
+   on a desktop that never had a debt, and only a debt's own frames
+   measured the rate: keeping it across episodes changed none of those
+   rows. A frame with no hold, no motion and no debt that composes at
+   least 16,384 pixels now measures as a debt's frame does (the whole
+   frame's work less the waits for the display and a window copy's own
+   time, over the pixels it composed). The threshold keeps the frame's
+   fixed work a small part of what it teaches. Outside the budgeted mode
+   the earlier measurements weigh one measurement (4,096 pixels), so the
+   rate follows the machine with the next such frame. A desktop with no
+   such frame yet (the first refresh after it starts) still composes an
+   open's first frame whole.
+
+What the review's finding 5 attributes to the first debt slice is a
+different thing. The default rate is the cautious one: on `011f6fdf2` the
+debt's first share at 300 ns a pixel was 1,826 us of work of the 2,385 us
+quarter it is guaranteed, not more than its share. The frame the review
+measured at 21,900 us is the one in which a second window is shown at
+once, and its time is the requested repaint outside the debt (the taskbar,
+40,960 px, and the strips the damage list merges to: 67,000 px and more),
+which rule 5 composes whole in its frame. That frame is unchanged; see the
+report's decisions needed.
+
+### Regressions
+
+All through production code (`desk_receive`, `desk_move`, `desk_minimize`,
+`desk_drop_client`, `desk_focus`, `desk_accel_reset`,
+`desk_display_relayout`, `desk_v3_revoke`, `desk_display_watchdog`,
+`desk_redraw`); 100 ns a pixel and 2 ns a copied byte unless said.
+
+| Finding | Regression | On `011f6fdf2` | Now |
+|---|---|---|---|
+| P1 | `DESKOPEN_ONLY=round10-modeset`: a new generation (and a new layout) while an open prepares or plays, a minimise or close is in its first refresh or plays, an open's hold completes, a debt is owed, and a minimise, close or open that begins before the first frame; 1024x768 and 1280x1024; the mode-set call taking 0, 100 and 400 ms: 72 states | open, minimise and close in playback: 48 calls of at most 16,384 px at 1024x768 (86 at 1280x1024, past the fake display's 64), none whole | one call of the whole output in every state, nothing of the old screen left, exact scene |
+| P1 | `DESKOPEN_ONLY=round10-loss`: end of a display lease, failed engine, display watchdog in the same eight motion states, both sizes: 48 states | lease end and failed engine during an open, minimise or close in playback: 48 calls, none whole | one call, exact scene |
+| P1 | `gpu_window_test.c` `generation_frame` (`tests.host.desktop.test_gpu_window`): a new generation while a GL window owns a 160x120 box, CPU and engine presenters | 4 calls around the box, none whole | one call; the drawable republished; the next swap's box kept by later RAM presents |
+| P2 | `DESKOPEN_ONLY=round10-dragmin`: the review's probe (five windows, the one under two others dragged 9 or 14 px a refresh across a 500x350 or 760x520 window minimised without an image; 3 and 8 refreshes; both sizes) | 412, 206, 412, 515, 412 px not the scene with nothing pending | 0 in all five |
+| 3 | `DESKOPEN_ONLY=round10-prestage-move`: a 300x200 window partly under a 400x300 window opened over it is dragged from the last refresh of the open's preparation; the upper one is minimised 12 refreshes later (focused before, closed while minimising, in two of four cases) | 1,175, 1,168 and 48 px not the scene with nothing pending (the fourth case passes) | 0 in all four |
+| 5 | `DESKOPEN_ONLY=round10-plain`: 200 and 300 ns a pixel; one ordinary repaint of a 200x150 window (30,000 px), then the desktop's first open; the same with a 120x100 window (12,000 px, too small to measure); and twelve repaints at 100 ns followed by twelve at 300 ns before the open | the open's first frame 17,696 us (200 ns) and 26,545 us (300 ns) | every frame of the open within the budget (longest 9,504 and 13,033 us; 13,033 us after the price rose); after the small repaint the first frame is whole as before (17,204 and 25,807 us) |
+| 5 | `DESKOPEN_ONLY=round10-rate`: 200 and 300 ns a pixel; a debt episode (two windows, both closed), then an open on its own, then the two windows again | the open's first frame 20,288 us (200 ns) and 30,433 us (300 ns); the next debt's first share 1,552 and 1,826 us of work of its 2,385 us quarter | every frame of the open within the budget (longest 11,775 and 13,507 us), its motion begins after 11 and 15 refreshes (12 and 17 before) and it is at rest after 24 and 28 (25 and 30); the first share 2,304 and 2,347 us |
+
+`build/codex/animhw2-r10-negative.py` (not tracked) builds the whole
+`apps/desktop` of `011f6fdf2` beside this tree's tests and runs every case
+of rounds 6 to 10 on both.

@@ -29,6 +29,9 @@ class GpuWindowTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS fx-glwindow desktop GPU window regions", result.stdout)
+            self.assertIn("PASS fx-animhw2 round 10: a new display generation's first frame is one whole present call", result.stdout)
+            # the record of a generation whose first frame went out in parts (compositor.c redraw_frame)
+            self.assertNotIn("generation-frame", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()
