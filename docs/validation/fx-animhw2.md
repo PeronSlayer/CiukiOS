@@ -1004,3 +1004,230 @@ removed, see the mutants in `build/codex/animhw2-report.md`):
 `build/codex/animhw2-r8-negative.py` (not tracked) builds the whole
 `apps/desktop` of `0b940506b` beside this tree's tests and runs every case
 on both.
+
+## Round 9: pending rows under a restore, changes without their motion, the copy's own price, a lost screen while preparing
+
+The sixth ship review (of `2e6c07fb8`, 1280x1024 and 1024x768, 100 ns a
+pixel, 2 ns a copied byte, tracing off and on) found one P1 (F1), two P2
+(F2, F3) and one P3 (F4), and asked for one measurement (the number of
+present calls in a frame).
+
+### Sources and what they decide
+
+- Microsoft, [InvalidateRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-invalidaterect):
+  "The invalidated areas accumulate in the update region until the region is
+  processed when the next WM_PAINT message occurs". A pending area stays
+  pending until it is painted, whatever happens over it meanwhile. Decision
+  (F1): a hold that freezes rows whose repaint is pending owes them to its
+  commit. A restore out of its taskbar button presents only what changed
+  (the window, the button, later paints); the damage and the debt inside its
+  box when it begins are part of what changed.
+- Microsoft, [WM_PAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-paint):
+  "The system sends this message when there are no other messages in the
+  application's message queue." and
+  [UpdateWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-updatewindow):
+  "updates the client area of the specified window by sending a WM_PAINT
+  message to the window if the window's update region is not empty."
+  A window that is shown is painted as pending work, after what cannot
+  wait. Decision (F2): a window shown (or removed) without its motion is
+  pending repaint like any other: its box joins the completion debt and is
+  painted in slices inside the frame budget, not composed whole in the
+  frame of the change.
+- Microsoft, [DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects):
+  "Animates the caption of a window to indicate the opening of an icon or
+  the minimizing or maximizing of a window." and
+  [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa),
+  `SPI_SETANIMATION`: "Sets the animation effects associated with user
+  actions." The motion indicates the change and can be absent. Decision
+  (F2): a change whose motion cannot run (another hold's frozen image under
+  its box, no image size that fits a refresh) still happens at once, as
+  before; only its painting is budgeted. With animations switched off
+  nothing is owed (the window appears complete in one frame, as the
+  committed fx-deskopen test requires); see the report's decisions needed.
+- Microsoft, [ScrollWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrollwindow)
+  (as in Round 8): the bits are moved and "invalid (unpainted) areas in the
+  window are also offset", and `SystemParametersInfo`,
+  `SPI_GETDRAGFULLWINDOWS`: "Determines whether dragging of full windows is
+  enabled." A dragged window is moved as bits, every step, and its unpainted
+  part moves with it. Decision (F3): the pixels a frame carries are priced
+  as a copy (what copies were measured to cost on this display), the ring it
+  composes as composition; a window carried across a completing hold's box
+  keeps its copy and the hold ends, its unpublished part becoming debt that
+  travels with the window (Round 8 gave the copy up there).
+- Microsoft, [IDirectDrawSurface7::Restore](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-restore):
+  "Restore restores the memory that was allocated for a surface, but does
+  not reload any bitmaps that might have existed in the surface before it
+  was lost." What a lost screen showed is gone. Decision (F4): a hold still
+  preparing its motion keeps a frozen picture of that screen; on a lost
+  screen it ends, and the recovery frame paints its box from the scene with
+  everything else.
+- The Windows 98 Resource Kit text (`build/rskt`, searched for "animat",
+  "dragging" and "window contents") has no passage on window animation,
+  full-window drag or pending repaint: its hits are the animated start-up
+  logo (`wrkc05_4`), the animated pointer and MouseKeys dragging
+  (`wrkapph_3`) and the DirectX component descriptions (`wrkc12_1`). The
+  Win32 pages above are the source.
+- Hardware log (the directive's netlog, 259 `turn-cost` windows before line
+  34400 with at least 200,000 composed pixels and 5 frames): composition
+  43/83/123 ns a pixel at the 10th/50th/90th percentile, present
+  76/118/194, both together 124/200/307. The present of a composed pixel
+  costs more than its composition and varies more. Decision (F3): the
+  debt's rate is the whole measured frame (composition, present and fixed
+  work, less display waits and a window copy's own time) for each composed
+  pixel, not the composition alone plus the image-rate floor of 90 ns.
+- Repository, `src/kernel/proc/grants.c` `grant_present` and
+  `apps/desktop/compositor.c` `present_call`: see "Present calls in a frame"
+  below.
+- No hardware programming, kernel ABI, SDK header or AWL1 record changed.
+
+### Decisions
+
+1. **A partial commit presents the repaint that was pending when its hold
+   began** (`desk_hold_changed_pending`, called by `desk_minimize` after it
+   marks the restore's hold partial): every damage box and every debt box
+   inside the hold's box is added to `h->changed`. The reviewer's probe
+   needed a debt; the same loss happened with an ordinary repaint that had
+   not been drawn yet (`round9-restore-damage`, 109,200 px for good on
+   `2e6c07fb8`). The same call is made when the hold's box grows
+   (`hold_extend`: the restored window's program gives it a new frame while
+   the hold is active): the part frozen from then on may hold pending
+   repaint too. `test_window_model` found it (batch16, randomized sequence
+   2: a task button under the grown box stayed old); that sequence passes
+   on the lane's parent `db7d46ed6` and on `68ccb591b` and `835c71565`, and
+   fails from `6001e9461` (Round 2, part 2) to `2e6c07fb8`. The code that
+   loses the rows is older than the lane (the partial commit of
+   fx-animfluid round 2).
+2. **A change shown without its motion is owed** (`animation_at_once` at the
+   four exits of `animation_start_held` where a motion was asked for and
+   none runs; `desk_completion_owe`). A restore out of the button owes the
+   window and the button, not the path between them.
+3. **The rest of that class** (found with the reviewer's stress probe): a
+   window that appeared at once has `animated` clear and so closes without
+   a motion: `desk_animate_close` owes its box. A minimised or hidden
+   window that is closed is not on the screen: `desk_drop_client` no longer
+   damages its old place (one frame of 18 to 47 ms for no visible change).
+4. **A window carried by copy across a completing hold's box ends the
+   hold** (`completion_release`): the hold's frozen pieces become damage and
+   debt, the copy stays, and the debt is planned around it as Round 8
+   decided for kept-back rows. Only when that copy frame fits the budget
+   without the hold (`completion_release_fits`): what the move uncovers
+   around the carried pixels is composed whole by a copy frame, so at the
+   debt's rate it must leave the debt its guaranteed quarter. A drag's step
+   does; a window put elsewhere in one move does not. Then, and for a
+   prepared close and for a hold whose motion was cancelled while it was
+   still preparing, the Round 8 rule stays (the copy is given up, the move
+   is composed inside the hold in slices). What the copy carries is what
+   the screen shows: the rows of the window not painted yet travel as they
+   are until the debt paints them, as Windows moves the bits of a window
+   whose client area is still invalid.
+5. **A copy frame is priced by what it does**: `(outside + ring) * rate +
+   carried * copy price`, the ring and the carried pixels taken from the
+   frame's own regions (`completion_copy_px`). The copy price is measured
+   on every copy frame of at least 4,096 carried pixels (`copy_ps`: the
+   copy's own time, the RAM move, and its share of the present); a dearer
+   measurement is taken at once, a cheaper one by a quarter; never under
+   1 ns a pixel. Before the first measurement it is the image rate, as in
+   Round 8.
+6. **Copy frames teach the debt's rate** (the reverse of Round 8's decision
+   6): the frame's composed pixels are the ring and the damage outside the
+   move, and the copy's time is taken out of the frame's.
+7. **Rows of the debt that stay in place keep up to half of a copy frame's
+   share**; Round 8 gave the rows the copy would carry the first call on
+   all of it, and the new window's task button waited 29 refreshes behind
+   them.
+8. **A preparing hold ends on a lost screen**; a hold in playback repaints
+   its frozen image with the recovery frame and goes on, as before.
+
+### Present calls in a frame
+
+The review counted up to 87 present calls in one frame at 1280x1024 (51 at
+1024x768) against 32 on the merge-base. They come from one place:
+`present_call` (Round 3, `d16f6b1e1`) splits every CPU present into calls of
+at most 16,384 pixels (64 KiB) while a motion or a hold is active. A
+whole-screen repaint in that state (the recovery frame after a lost screen,
+Show Desktop during a motion) is 1,310,720 / 15,360 = 86 calls at 1280x1024
+(12 full rows a call) and 786,432 / 16,384 = 48 at 1024x768. No other frame
+of the stress runs exceeds 37; the ordinary motions issue at most 13.
+
+What a call costs beyond its pixels (`grant_present`): the system call, two
+grant checks, the clip, one page from the physical allocator and its
+return, two reference counts and the frame counters. It takes no lock for
+its whole length, waits for no retrace and touches no cursor; the copy
+itself runs in 4 KiB tiles with a preemption point after each, the same
+for one call or many. That is a few microseconds a call by the code, about
+half a millisecond in a frame that composes the whole screen (over 100 ms
+on the trial machine by the percentiles above). It is not measured: the
+hardware log's `turn-cost` record has `present_ms` but no call count, so
+no record separates the per-call part. Nothing was bounded.
+
+One effect of the split that is not a cost: the kernel recognises the
+desktop's full frame as one call covering the whole framebuffer
+(`grants.c`: `full_frame`, passed to `display_frame_complete`). A whole
+screen presented in 86 calls is not recognised. After a mode set the kernel
+waits 10 s for that frame and restores the previous mode if it does not
+come (`display.c`, `awaiting_frame` without `awaiting_restored_frame`).
+`desk_render_release` ends the running motion and its hold on a mode
+change, so the first frame of a new mode is normally one call; a motion
+that starts before that frame is drawn would split it. Not changed in this
+round; it is listed under decisions needed in the report.
+
+### Regressions
+
+All through production code (`desk_receive`, `desk_move`, `desk_minimize`,
+`desk_drop_client`, `desk_v3_revoke`, `desk_redraw`); 100 ns a pixel, 2 ns a
+copied byte, 1280x1024 unless said. The Round 9 cases hold every frame to
+the lane's budget (13/16 of the refresh, 13,541 us), not to the refresh.
+
+| Finding | Regression (`DESKOPEN_ONLY=`) | On `2e6c07fb8` | Now |
+|---|---|---|---|
+| F1 | `round9-restore-debt`: a 300x200 window restored out of its task button over a 500x350 window whose rows are owed | 87,360 px of that window not the scene with nothing pending, for good | 0; 19 frames, longest 9,585 us |
+| F1 | `round9-restore-damage`: the same over a window whose ordinary repaint has not been drawn | 109,200 px, for good | 0; 19 frames, longest 10,365 us |
+| F1 | `round9-restore-grown`: a restored window given a new frame by its program while its hold is active; the box grows over a third window whose repaint is pending | 62,874 px of that window not the scene, for good | 0; 25 frames, longest 9,549 us |
+| F2 | `round9-second-open`: a second window's first frame 5 to 14 refreshes into the first one's open zoom (760x520 after 320x240 and after 640x480, 1000x700, 760x520 at 1024x768) | first frame 43,382 us (first case) | 6 to 10 frames, longest 9,528 us, exact scene |
+| F2 | `round9-gone-minimise`: a 760x520 window minimised during another's open zoom over it | first frame 16,338 us | 6 frames, longest 9,540 us |
+| F2 | `round9-gone-close`: a window that appeared at once is closed | (fails at its appearance, 43,382 us; the close alone is 47 ms in the stress probe) | 6 frames, longest 9,528 us |
+| F2 | `round9-gone-minimised`: a minimised 760x520 window is closed | 473,192 px composed in one frame | the taskbar only, 4,096 us |
+| F3 | `round9-dragtrail`: 640x480 window opened with a late paint and dragged at once, 120 refreshes | old content for 40 refreshes, longest frame 7,791 us | 14 refreshes, copy kept 120/120, longest 9,300 us, copy price learnt 16,000 ps a pixel (the model's 8 bytes at 2 ns) |
+| F3 | `round9-drag-engine`: the same with a copy that costs nothing (an engine) | 40 refreshes | 6 refreshes, longest 9,200 us, price at its 1,000 ps floor |
+| F3 | `round9-drag-dearer`: the same; the copy costs nothing for two refreshes, then 2 ns a byte | 40 refreshes | 12 refreshes; the frame that meets the dearer copy 13,773 us, every later one inside completion's own time (9,541 us) |
+| F4 | `round9-loss-open`: lease end or failed engine while a 640x480 open prepares | 339,152 px of the lost screen until refresh 26 | none after the recovery frame |
+| F4 | `round9-loss-restore`: the same while a restore out of the button prepares | 706,752 px until refresh 24 | none after the recovery frame |
+
+Guards (pass on both sources; they pin where the Round 8 rule stays):
+
+- `round9-drag-jump`: the window of `round9-dragtrail` put 300 pixels away
+  in one move while its hold completes: 15 frames, longest 5,389 us. It
+  fails when the hold is released to any copy (no fit test).
+- `round9-restore-nudged`: a restored window its program moves 6 pixels
+  while its hold is still preparing: the hold stays and the copy is given
+  up, 16 frames, longest 2,884 us. It fails when a preparing hold is
+  released to a copy that fits.
+- `round9-restore-placed`: a restored window its program places elsewhere
+  while its hold prepares: 13 frames, longest 5,408 us. It failed (one
+  frame of 14,984 us, 140,694 px composed) while the release had neither
+  condition; either condition alone keeps it passing.
+
+`round6-drag` follows the debt to its end when its hold ends at the drag
+(it passes on both sources). `build/codex/animhw2-r9-negative.py` (not
+tracked) builds the whole `apps/desktop` of `2e6c07fb8` beside this tree's
+tests and runs every case on both.
+
+Mutants of the Round 9 rules (seventeen, one at a time): sixteen are killed
+by the cases above; the one that adds only the damage list to a restore's
+hold and not the debt survives, because in every state the cases reach the
+owed rows are in the damage list too.
+
+Host builds: `apps/desktop/animation_trace.inc` (Round 3) included the
+host's `<unistd.h>` after the ABI header and used `clock_gettime`,
+`nanosleep` and `strnlen`. Suites that compile `client.c` with `-std=c17`,
+no feature macro and without `tests/host/desktop/replay_base.h`
+(`test_taskbar`, `test_transients`, `test_deskurgent`) did not compile from
+`d16f6b1e1` on. The file now drops the five ABI macros the host declares as
+enumerators and declares the three functions, on host builds only
+(`__linux__`; the target build is unchanged).
+
+Not covered by Round 9, measured the same on `2e6c07fb8`: a screen lost
+during the playback of a minimise or close image leaves part of the hold's
+box unpainted for up to two refreshes (11,880 px in one stress run), because
+that hold's rows are still paid in slices in the recovery frame. F4 as
+decided ends a preparing hold only.

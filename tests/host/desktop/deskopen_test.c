@@ -277,16 +277,19 @@ static void completion_round6(int moving)
         assert(d.animation.hold.active && !d.animation.hold.finishing);
     }
     unsigned frames=0; uint64_t maximum=0;
-    while (d.animation.hold.active) {
+    /* Round 9: a window carried by copy across the completing hold's box
+     * ends the hold (what it had not published is debt); the same checks
+     * follow the debt to its end. */
+    while (d.animation.hold.active || (moving && (d.completion_slicing || d.damage.count))) {
         if (moving && frames==1) {
             desk_move(&d,i,80,120);
             if (!d.copy_pending) fprintf(stderr,"copy refused: valid=%d pd=%u damage=%u power=%d outline=%d order=%llu visible=%d frame=%d,%d\n",d.frame_valid,d.present_damage.count,d.damage.count,d.power.state,d.geometry_outline,(unsigned long long)d.clients[i].order,desk_scene_visible(&d,&d.clients[i]),d.clients[i].frame.x,d.clients[i].frame.y);
             assert(d.copy_pending);
         }
         if (moving && frames==2) { desk_focus(&d,target); desk_animation_finish(&d); }
-        if (moving && frames==3) assert(!desk_hold_begin(&d,held,1));
+        if (moving && frames==3 && d.animation.hold.active) assert(!desk_hold_begin(&d,held,1));
         if (!moving) desk_damage_add(&d.damage,held,W,H); /* repeated late damage cannot restart a partial row */
-        uint64_t before=d.animation.hold.staged_px;
+        uint64_t before=d.animation.hold.staged_px; int held_before=d.animation.hold.active;
         d.animation.hold.stage_ns=moving ? 3000000 : 40000000;
         d.animation.hold.rate_px=10000;
         memset(&d.frame_stats,0,sizeof(d.frame_stats));
@@ -295,8 +298,10 @@ static void completion_round6(int moving)
         if (cost>maximum) maximum=cost;
         assert(cost<DESK_FRAME_NS && !d.frame_stats.dropped);
         if (d.animation.hold.active) assert(d.animation.hold.staged_px>before);
+        else if (moving && !held_before && (d.completion_slicing || d.damage.count)) assert(d.frame_stats.scene_px);   /* the debt shrinks every redraw */
         assert(frames<600);
     }
+    if (moving==1) assert(frames>4);
     d.time_ns=NULL; settle();
     assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
     printf("PASS Round 6 completion %s: frames=%u max_us=%llu progress every redraw, no drops, exact scene\n",
@@ -1042,6 +1047,419 @@ static void completion_round8_scanout_debt(void)
     round8_done();
     puts("PASS Round 8 untrusted screen with a debt open: the recovery frame pays the whole debt, exact scene");
 }
+/* Round 9 (sixth ship review): the reviewer's production-path scenarios.
+ * DESKOPEN_ONLY=round9-<name> runs one against the frozen Round 8 source. */
+/* The lane's frame budget (compositor.c DESK_HOLD_FRAME_NS): 13/16 of the refresh. */
+#define ROUND9_BUDGET_NS (DESK_FRAME_NS*13u/16u)
+/* The measured price of a pixel carried by a window copy (Round 9; the
+ * frozen Round 8 source, built with -DDESKOPEN_ROUND8, has none). */
+#ifdef DESKOPEN_ROUND8
+#define round9_copy_price() 0ull
+#else
+#define round9_copy_price() (d.copy_ps)
+#endif
+/* A distinct pattern a window: a stale row anywhere differs from the scene. */
+static void round9_paint(int i, uint32_t gen)
+{
+    struct desk_client *c=&d.clients[i];
+    for (uint32_t r=0;r<c->info.height;r++) {
+        uint32_t *p=(uint32_t *)((uint8_t *)c->pixels+(size_t)r*c->info.stride);
+        for (uint32_t col=0;col<c->info.width;col++)
+            p[col]=(((gen+1u)*0x9e3779b1u)^(r*0x010305u)^(col*0x070b0du)^((uint32_t)i<<20))&0xfefefeu;
+    }
+}
+static int round9_window(int channel, unsigned w, unsigned h, int x, int y, uint32_t gen)
+{
+    int i=launched_slot(channel); create(i,channel+1,w,h); round9_paint(i,gen); damage(i); settle();
+    desk_move(&d,i,x,y); settle();
+    return i;
+}
+/* Pixels of the screen that are not the scene (an oracle composition),
+ * inside `box` and (if asked) outside it. */
+static uint64_t round9_wrong(struct desk_box box, uint64_t *outside)
+{
+    uint32_t *want=calloc((size_t)W*H,4); struct desktop *o=malloc(sizeof(d)); assert(want && o);
+    *o=d; o->pixels=want;
+    desk_composite(o,ROUND8_FULL);
+    uint64_t in=0, out=0;
+    for (int y=0;y<(int)H;y++) for (int x=0;x<(int)W;x++) {
+        if (x>=d.mouse_x-40 && x<=d.mouse_x+40 && y>=d.mouse_y-40 && y<=d.mouse_y+40) continue;   /* the pointer is not the scene's */
+        if ((want[(size_t)y*W+(size_t)x]&0xffffffu)==(screen[(size_t)y*W+(size_t)x]&0xffffffu)) continue;
+        if (x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h) in++; else out++;
+    }
+    free(o); free(want);
+    if (outside) *outside=out;
+    return in;
+}
+static int round9_pending(void)
+{
+    return d.animation.active || d.animation.hold.active || d.completion_slicing || d.damage.count ||
+        d.move_damage.count || d.present_damage.count || d.copy_pending;
+}
+/* Every refresh until nothing is pending; each within the lane's frame
+ * budget (DESK_HOLD_FRAME_NS, 13/16 of the refresh). */
+static unsigned round9_drain(const char *name, uint64_t *maximum)
+{
+    unsigned frames=0, over=0;
+    while (round9_pending()) {
+        uint64_t cost=round7_frame(); frames++;
+        if (cost>*maximum) *maximum=cost;
+        if (cost>=ROUND9_BUDGET_NS) {
+            over++;
+            fprintf(stderr,"round9 %s: frame %u work_us=%llu scene_px=%llu\n",name,frames,
+                (unsigned long long)(cost/1000u),(unsigned long long)d.frame_stats.scene_px);
+        }
+        assert(frames<3000);
+    }
+    assert(!over);
+    return frames;
+}
+/* With nothing pending the screen is the scene: no settle in between, a
+ * row a hold or the debt forgot stays wrong. */
+static void round9_exact(const char *name)
+{
+    uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+    if (in) fprintf(stderr,"round9 %s: %llu pixels are not the scene with nothing pending\n",name,(unsigned long long)in);
+    assert(!round9_pending() && !in && !out);
+}
+/* F1: a restore out of its taskbar button begins while repaint is pending
+ * inside the box of its path: completion debt of the window under the path
+ * (0), or that window's ordinary repaint not yet drawn (1). The restore's
+ * hold presents only what changed; the pending rows are part of that. */
+static void completion_round9_restore(int plain)
+{
+    W=1280; H=1024; setup(); settle();
+    int b=round9_window(12,300,200,43,54,1);
+    int a=round9_window(14,500,350,40,(int)H-560,2);
+    desk_minimize(&d,b); settle();
+    assert(d.clients[b].minimized && box_complete(ROUND8_FULL));
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    struct desk_box held=desk_outer(&d.clients[a]);
+    if (plain!=1) {
+        /* A motion replaced before its commit leaves its box owed. */
+        d.animation.client=a;
+        assert(desk_hold_begin(&d,held,1)); d.animation.active=1;
+        d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=30000;
+        desk_hold_commit(&d); d.animation.active=0; d.animation.client=-1;
+        round9_paint(a,77); damage(a);   /* the window's program repaints it: rows still owed, rationed with the debt */
+        assert(round7_frame()<ROUND9_BUDGET_NS);
+        assert(d.completion_owed.count && d.completion_slicing && round9_wrong(held,NULL));
+    } else if (plain==1) { round9_paint(a,78); damage(a); assert(d.damage.count); }
+    desk_minimize(&d,b);   /* restore B out of its taskbar button */
+    struct desk_hold *h=&d.animation.hold; struct desk_box in;
+    assert(!d.clients[b].minimized && d.animation.active && h->active && h->partial && desk_intersect(h->box,held,&in));
+    uint64_t maximum=0;
+    if (plain==2) {
+        /* the restored window's program places it elsewhere while the hold prepares, and the window under the path repaints */
+        (void)round7_frame();
+        desk_move(&d,b,700,300); round9_paint(a,79); damage(a);
+    }
+    static const char *names[]={"restore over a debt","restore over a pending repaint","restore of a window placed elsewhere meanwhile"};
+    unsigned frames=round9_drain(names[plain],&maximum);
+    round9_exact(names[plain]);
+    round8_done();
+    printf("PASS Round 9 restore out of the taskbar button over %s: frames=%u max_us=%llu, every frame within the budget, no pixel left stale\n",
+        plain==2 ? "a window, placed elsewhere while its hold prepares" : plain ? "a window whose repaint is pending" : "a window whose rows are owed",frames,(unsigned long long)(maximum/1000u));
+}
+static void completion_round9_restore_debt(void) { completion_round9_restore(0); }
+static void completion_round9_restore_damage(void) { completion_round9_restore(1); }
+static void completion_round9_restore_placed(void) { completion_round9_restore(2); }
+/* A restored window its program moves a few pixels while its hold is
+ * still preparing (the motion never played: the window is not on the
+ * screen, and a copy would carry what is behind it). The copy planned for
+ * that move is given up and the hold stays, as in round 8; the scene is
+ * completed inside the hold, in slices. */
+static void completion_round9_restore_nudged(void)
+{
+    W=1280; H=1024; setup(); settle();
+    (void)round9_window(14,500,350,380,280,2);
+    int b=round9_window(12,300,200,400,300,1);
+    desk_minimize(&d,b); settle();
+    assert(d.clients[b].minimized && box_complete(ROUND8_FULL));
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    desk_minimize(&d,b);
+    (void)round7_frame();
+    assert(d.animation.active && d.animation.hold.active && d.animation.hold.preparing);
+    desk_move(&d,b,d.clients[b].frame.x+6,d.clients[b].frame.y+4);
+    assert(d.copy_pending);
+    uint64_t maximum=round7_frame();
+    assert(d.animation.hold.active && !d.copy_pending && maximum<ROUND9_BUDGET_NS);   /* the hold stays, the copy is given up */
+    unsigned frames=1+round9_drain("restored window moved while its hold prepares",&maximum);
+    assert(frames>4);
+    round9_exact("restored window moved while its hold prepares");
+    round8_done();
+    printf("PASS Round 9 restored window moved 6 pixels by its program while its hold prepares: the hold stays, frames=%u max_us=%llu, exact scene\n",frames,(unsigned long long)(maximum/1000u));
+}
+/* F1, the same loss when the hold's box grows: the restored window's
+ * program gives it a new frame while its hold is active (no copy: the
+ * window is not on the screen), the box grows around the new place and
+ * freezes a third window whose repaint was pending there. The partial
+ * commit presents those rows with what changed. Found by
+ * window_model_test.c (batch16, sequence 2: a task button under the grown
+ * box stayed old). */
+static void completion_round9_restore_grown(void)
+{
+    W=1280; H=1024; setup(); settle();
+    int b=round9_window(12,300,200,43,54,1);
+    int c=round9_window(16,300,200,420,700,3);
+    desk_minimize(&d,b); settle();
+    assert(d.clients[b].minimized && box_complete(ROUND8_FULL));
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    desk_minimize(&d,b);   /* restore B out of its taskbar button */
+    struct desk_hold *h=&d.animation.hold; struct desk_box in, was=h->box, far=desk_outer(&d.clients[c]);
+    assert(!d.clients[b].minimized && d.animation.active && h->active && h->partial && !desk_intersect(was,far,&in));
+    uint64_t maximum=round7_frame();
+    round9_paint(c,81); damage(c);   /* the third window repaints: pending, outside the hold */
+    assert(d.damage.count);
+    {   /* a resizable window, as its CREATE would declare it */
+        struct desk_client *w=&d.clients[b];
+        w->resizable=1; w->min_width=w->min_height=64; w->max_width=w->max_height=4096; w->step_width=w->step_height=1;
+    }
+    struct desk_box f=d.clients[b].frame; f.x=760; f.y=400;
+    desk_resize(&d,b,f);             /* B's program places it elsewhere in the same refresh */
+    assert(d.clients[b].frame.x==760 && !d.copy_pending);
+    uint64_t cost=round7_frame(); if (cost>maximum) maximum=cost;
+    assert(h->active && h->partial && h->box.w>was.w && desk_intersect(h->box,far,&in) && in.w==far.w && in.h==far.h);
+    unsigned frames=2+round9_drain("restore whose box grows over a pending repaint",&maximum);
+    round9_exact("restore whose box grows over a pending repaint");
+    round8_done();
+    printf("PASS Round 9 restore out of the taskbar button, window placed elsewhere by its program, box grown over a window whose repaint is pending: frames=%u max_us=%llu, no pixel left stale\n",frames,(unsigned long long)(maximum/1000u));
+}
+/* F2: a second window's first frame comes while the first one's open zoom
+ * plays over its place (a program's dialog then its main window, two
+ * launches in a row). It gets no hold and no motion (client.c
+ * animation_start_held); it appears in slices within the budget, never in
+ * one frame composing it whole (760x520: 47 ms at 100 ns a pixel). */
+static void completion_round9_second_open(void)
+{
+    static const struct { unsigned sw, sh, aw, ah, bw, bh, at; } cases[]={
+        {1280,1024,320,240,760,520,5},{1280,1024,640,480,760,520,11},{1280,1024,640,480,1000,700,8},{1024,768,640,480,760,520,14}};
+    for (unsigned q=0;q<sizeof(cases)/sizeof(cases[0]);q++) {
+        W=cases[q].sw; H=cases[q].sh; setup(); settle();
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        int a=launched_slot(10); create(a,11,cases[q].aw,cases[q].ah); round9_paint(a,2); damage(a);
+        uint64_t maximum=0;
+        for (unsigned n=0;n<cases[q].at;n++) { uint64_t cost=round7_frame(); assert(cost<ROUND9_BUDGET_NS); }
+        struct desk_box in;
+        assert(d.animation.active && d.animation.hold.active);   /* A's zoom plays */
+        int b=launched_slot(12); create(b,13,cases[q].bw,cases[q].bh); round9_paint(b,3);
+        assert(desk_intersect(d.animation.hold.box,desk_outer(&d.clients[b]),&in));
+        damage(b);
+        assert(!d.animation.active && !d.clients[b].animated);   /* shown at once: no motion of its own */
+        unsigned frames=round9_drain("second window during the first one's zoom",&maximum);
+        assert(frames>1);
+        round9_exact("second window during the first one's zoom");
+        round8_done();
+        printf("PASS Round 9 window %ux%u shown without a motion %u refreshes into the open of a %ux%u window (%ux%u): frames=%u max_us=%llu, every frame within the budget, exact scene\n",
+            cases[q].bw,cases[q].bh,cases[q].at,cases[q].aw,cases[q].ah,cases[q].sw,cases[q].sh,frames,(unsigned long long)(maximum/1000u));
+    }
+}
+/* F2, the rest of its class: a window that goes without a motion. (0) A
+ * large window is minimised during another's open zoom over it (no image
+ * of it fits a refresh: it goes at once). (1) A window that appeared at
+ * once is closed: it goes at once too. (2) A minimised window is closed:
+ * nothing at its old place changes, so nothing there is composed. */
+static void completion_round9_gone(int what)
+{
+    static const char *names[]={"large window minimised during another's open zoom","window that appeared at once, closed","minimised window closed"};
+    W=1280; H=1024; setup(); settle();
+    int b=-1;
+    if (what!=1) b=round9_window(12,760,520,60,80,1);
+    if (what==2) { desk_minimize(&d,b); settle(); assert(d.clients[b].minimized); }
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    uint64_t maximum=0, composed=0; unsigned frames=0;
+    if (what==0) {
+        int a=launched_slot(10); create(a,11,640,480); round9_paint(a,2); damage(a);
+        unsigned n=0, playing=0;
+        while (playing<3) {
+            (void)round7_frame(); n++; assert(n<400);
+            if (d.animation.active && d.animation.hold.active && !d.animation.hold.preparing) playing++;
+        }
+        struct desk_box in;
+        assert(desk_intersect(d.animation.hold.box,desk_outer(&d.clients[b]),&in));
+        desk_minimize(&d,b);
+        assert(d.clients[b].minimized && !d.animation.active);
+    } else if (what==1) {
+        int a=launched_slot(10); create(a,11,320,240); round9_paint(a,2); damage(a);
+        for (unsigned n=0;n<5;n++) (void)round7_frame();
+        assert(d.animation.active && d.animation.hold.active);
+        b=launched_slot(12); create(b,13,760,520); round9_paint(b,3); damage(b);
+        assert(!d.clients[b].animated);
+        (void)round9_drain(names[what],&maximum);
+        round9_exact(names[what]);
+        desk_drop_client(&d,b);
+        assert(!d.animation.active && !d.animation.hold.active);
+    } else {
+        struct desk_box o=desk_outer(&d.clients[b]), bar=desk_taskbar(&d);
+        desk_drop_client(&d,b);
+        while (round9_pending()) {
+            uint64_t cost=round7_frame(); frames++; assert(frames<600);
+            if (cost>maximum) maximum=cost;
+            composed+=d.frame_stats.scene_px;
+        }
+        if (composed>(uint64_t)bar.w*(uint64_t)bar.h)
+            fprintf(stderr,"round9 %s: %llu pixels composed (the window's box is %dx%d, the taskbar %dx%d)\n",names[what],
+                (unsigned long long)composed,o.w,o.h,bar.w,bar.h);
+        assert(composed<=(uint64_t)bar.w*(uint64_t)bar.h && maximum<ROUND9_BUDGET_NS);
+    }
+    if (what!=2) { frames=round9_drain(names[what],&maximum); assert(frames>1); }
+    round9_exact(names[what]);
+    round8_done();
+    printf("PASS Round 9 %s: frames=%u max_us=%llu, every frame within the budget, exact scene\n",names[what],frames,(unsigned long long)(maximum/1000u));
+}
+static void completion_round9_gone_minimise(void) { completion_round9_gone(0); }
+static void completion_round9_gone_close(void) { completion_round9_gone(1); }
+static void completion_round9_gone_minimised(void) { completion_round9_gone(2); }
+/* F3: a 640x480 window is opened with a late paint and dragged at once,
+ * 120 refreshes (round7-drag, every pixel followed). It keeps its screen
+ * copy in every refresh; its late paint is paid beside the copy with the
+ * frame time the copy leaves, priced by what the frame does (the ring it
+ * composes, the pixels it carries at the copy's measured price), and the
+ * copy frames teach the debt's rate. Round 8 priced the carried window at
+ * the image rate and learned nothing from copy frames: the old picture
+ * stayed for 40 refreshes with half of each idle. `copy_ns`: what the
+ * display's copy costs a byte in this model (2: a CPU copy within the
+ * frame buffer; 0: an engine that moves the window for nothing).
+ * `dearer_at`: the refresh from which a copy that cost nothing costs 2 ns
+ * a byte (the engine gives way to the CPU copy). The frame that meets the
+ * dearer copy was planned with the old price; the next ones are planned
+ * with the new one at once, not approached by a quarter a frame, so they
+ * are back inside completion's own time (the budget less the 4 ms kept
+ * for the rest of the frame, compositor.c DESK_HOLD_OTHER_NS). */
+static uint64_t round9_copy_ns=2;
+static uint64_t round9_clock(void)
+{ return d.now_ns+d.frame_stats.scene_px*completion_pixel_ns+d.frame_stats.copy_bytes*round9_copy_ns; }
+static void completion_round9_drag(uint64_t copy_ns, unsigned limit, unsigned dearer_at)
+{
+    W=1280; H=1024; setup(); settle();
+    int i=launched_slot(10); create(i,11,640,480); round9_paint(i,1);
+    completion_pixel_ns=100; round9_copy_ns=copy_ns; d.time_ns=round9_clock;
+    damage(i); round9_paint(i,2); damage(i);   /* late damage over the prefilled opening image */
+    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    d.now_ns+=DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+    (void)round7_frame();   /* completion's first redraw */
+    assert(d.completion_slicing);
+    int x=d.clients[i].frame.x, y=d.clients[i].frame.y;
+    unsigned stale=0, last_stale=0, trail=0, last_trail=0, copies=0, over=0, worst_at=0, late=0; uint64_t worst=0, price=0;
+    for (unsigned k=1;k<=120;k++) {
+        if (dearer_at && k==dearer_at) { assert(d.completion_slicing); copy_ns=round9_copy_ns=2; }
+        desk_move(&d,i,x+3*(int)k,y+(int)k);
+        copies+=d.copy_pending!=0;
+        int owed=d.completion_slicing;
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        d.now_ns+=DESK_FRAME_NS; desk_animation_tick(&d); d.next_frame_ns=d.now_ns;
+        assert(frame());
+        uint64_t cost=d.frame_stats.scene_px*completion_pixel_ns+d.frame_stats.copy_bytes*copy_ns;
+        if (cost>worst) { worst=cost; worst_at=k; }
+        if (dearer_at && k==dearer_at) assert(cost<DESK_FRAME_NS);   /* (planned before the dearer copy was met) */
+        else if (cost>=ROUND9_BUDGET_NS) over++;
+        if (dearer_at && k>dearer_at && owed && cost>ROUND9_BUDGET_NS-4000000ull) {
+            late++;
+            fprintf(stderr,"round9 drag: refresh %u, %u after the copy became dearer, work_us=%llu with a debt open (completion's time is %llu)\n",
+                k,k-dearer_at,(unsigned long long)(cost/1000u),(unsigned long long)((ROUND9_BUDGET_NS-4000000ull)/1000u));
+        }
+        /* the window is where the pointer put it, in every refresh */
+        assert(d.clients[i].frame.x==x+3*(int)k && d.clients[i].frame.y==y+(int)k);
+        uint64_t out=0, in=round9_wrong(desk_outer(&d.clients[i]),&out);
+        if (in || out) { stale++; last_stale=k; }
+        if (out) { trail++; last_trail=k; }
+        if (k==30) price=round9_copy_price();
+    }
+    if (last_stale>limit || last_trail>8 || copies!=120 || over)
+        fprintf(stderr,"round9 drag (copy %llu ns a byte): stale refreshes=%u/120 (last %u, limit %u), with stale pixels outside the window=%u (last %u), copies planned=%u/120, frames over the budget=%u, longest frame %u work_us=%llu, copy price %llu ps a pixel\n",
+            (unsigned long long)copy_ns,stale,last_stale,limit,trail,last_trail,copies,over,worst_at,(unsigned long long)(worst/1000u),(unsigned long long)price);
+    assert(copies==120 && !over && !late && last_stale<=limit && last_trail<=8);
+    /* The price of a carried pixel is what this display's copies cost
+     * (DESK_COPY_BYTES_PX bytes at copy_ns each), learnt from the frames. */
+    uint64_t real=DESK_COPY_BYTES_PX*copy_ns*1000ull;
+    if (copy_ns) assert(price>=real-real/8u && price<=real+real/8u);
+    else assert(price && price<=2000u);
+    round8_done();
+    printf("PASS Round 9 window dragged right after its open with a late paint (copy %s%llu ns a byte): stale refreshes=%u/120 (none after %u), copies=120/120, max_us=%llu, copy price learnt %llu ps a pixel\n",
+        dearer_at ? "0 then " : "",(unsigned long long)copy_ns,stale,last_stale,(unsigned long long)(worst/1000u),(unsigned long long)price);
+}
+static void completion_round9_dragtrail(void) { completion_round9_drag(2,20,0); }
+static void completion_round9_drag_engine(void) { completion_round9_drag(0,8,0); }
+static void completion_round9_drag_dearer(void) { completion_round9_drag(0,20,3); }
+/* F3, the other side: the same window put 300 pixels away in one move
+ * while its hold completes (its program places it, the pointer jumps). A
+ * copy frame would compose the whole place it leaves at once; the copy is
+ * given up for the hold, as in round 8, and every frame stays inside the
+ * budget. */
+static void completion_round9_drag_jump(void)
+{
+    W=1280; H=1024; setup(); settle();
+    int i=launched_slot(10); create(i,11,640,480); round9_paint(i,1);
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    damage(i); round9_paint(i,2); damage(i);
+    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    d.now_ns+=DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+    (void)round7_frame();
+    assert(d.completion_slicing && d.animation.hold.active);
+    desk_move(&d,i,d.clients[i].frame.x+300,d.clients[i].frame.y+200);
+    assert(d.copy_pending);
+    uint64_t maximum=0;
+    unsigned frames=round9_drain("window put 300 pixels away while its hold completes",&maximum);
+    assert(frames>4);
+    round9_exact("window put 300 pixels away while its hold completes");
+    round8_done();
+    printf("PASS Round 9 window put 300 pixels away in one move while its hold completes: frames=%u max_us=%llu, every frame within the budget, exact scene\n",
+        frames,(unsigned long long)(maximum/1000u));
+}
+/* F4: the screen stops being trusted while a hold is still preparing its
+ * motion (0: an open, 1: a restore out of the taskbar button; `how` as in
+ * round8-scanout: the end of a display lease, a failed engine). The
+ * recovery frame repaints everything; nothing of the hold's frozen image
+ * may be kept, because the display shows none of it. */
+static void completion_round9_loss(int restore)
+{
+    for (int how=0;how<2;how++) {
+        W=1280; H=1024; setup(); settle();
+        int i;
+        if (restore) {
+            i=round9_window(10,640,480,200,160,1);
+            desk_minimize(&d,i); settle(); assert(d.clients[i].minimized);
+            completion_pixel_ns=100; d.time_ns=completion_clock;
+            desk_minimize(&d,i);
+        } else {
+            i=launched_slot(10); create(i,11,640,480); round9_paint(i,1);
+            completion_pixel_ns=100; d.time_ns=completion_clock;
+            damage(i);
+        }
+        (void)round7_frame();
+        struct desk_box box=d.animation.hold.box;
+        assert(d.animation.active && d.animation.hold.active && d.animation.hold.preparing);
+        if (!how) {
+            d.v3_lease_state=1; d.v3_lease_window=0x7ffffff0u; d.v3_lease_pid=0; d.v3_lease=NULL;
+            desk_v3_revoke(&d);
+            assert(!d.v3_lease_state);
+        } else {
+            d.scanout_valid=0; d.restore_cpu_frame=1; d.cursor_dirty=1;
+            desk_damage_add(&d.damage,ROUND8_FULL,W,H);
+        }
+        assert(d.frame_valid && !d.scanout_valid);
+        for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;   /* the display shows something else now */
+        (void)round7_frame();
+        uint64_t garbage=count_colour(ROUND8_FULL,0xff00ffu);
+        unsigned frames=1, shown=0;
+        while (round9_pending()) {
+            (void)round7_frame(); frames++; assert(frames<600);
+            if (count_colour(ROUND8_FULL,0xff00ffu)) shown=frames;
+        }
+        if (garbage || shown)
+            fprintf(stderr,"round9 loss while a %s prepares (%s): garbage_px=%llu after the recovery frame (hold box %dx%d), on the screen until refresh %u\n",
+                restore ? "restore" : "open",how ? "engine" : "lease",(unsigned long long)garbage,box.w,box.h,shown);
+        assert(!garbage && !shown);
+        round9_exact("loss while a hold prepares");
+        round8_done();
+        printf("PASS Round 9 untrusted screen while %s prepares (%s): the recovery frame leaves no pixel of the lost screen, exact scene\n",
+            restore ? "a restore" : "an open",how ? "failed engine" : "end of a display lease");
+    }
+}
+static void completion_round9_loss_open(void) { completion_round9_loss(0); }
+static void completion_round9_loss_restore(void) { completion_round9_loss(1); }
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
     {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
@@ -1053,7 +1471,12 @@ static const struct { const char *name; void (*run)(void); } completion_round6_m
     {"round8-midchange",completion_round8_midchange},
     {"round8-otherdrag",completion_round8_otherdrag_idle},{"round8-otherdrag-busy",completion_round8_otherdrag_busy},
     {"round8-scanout-lease",completion_round8_scanout_lease},{"round8-scanout-engine",completion_round8_scanout_engine},
-    {"round8-scanout-debt",completion_round8_scanout_debt}};
+    {"round8-scanout-debt",completion_round8_scanout_debt},
+    {"round9-restore-debt",completion_round9_restore_debt},{"round9-restore-damage",completion_round9_restore_damage},{"round9-restore-placed",completion_round9_restore_placed},{"round9-restore-grown",completion_round9_restore_grown},{"round9-restore-nudged",completion_round9_restore_nudged},
+    {"round9-second-open",completion_round9_second_open},
+    {"round9-gone-minimise",completion_round9_gone_minimise},{"round9-gone-close",completion_round9_gone_close},{"round9-gone-minimised",completion_round9_gone_minimised},
+    {"round9-dragtrail",completion_round9_dragtrail},{"round9-drag-engine",completion_round9_drag_engine},{"round9-drag-dearer",completion_round9_drag_dearer},{"round9-drag-jump",completion_round9_drag_jump},
+    {"round9-loss-open",completion_round9_loss_open},{"round9-loss-restore",completion_round9_loss_restore}};
 #endif
 static void closing_completion_slices(void)
 {

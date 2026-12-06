@@ -883,7 +883,10 @@ void desk_drop_client(struct desktop *d, int i)
     /* fx-anim3d round 3: the window's removal changes nothing of the scene
      * behind it inside its frame (the hold that took the scene staged ahead
      * composes only the rest again: compositor.c desk_damage_owner). */
-    if (c->window) {
+    /* fx-animhw2 round 9 (F2 audit): a minimised or hidden window is not on
+     * the screen; its going changes its task button, nothing at its place
+     * (that repaint was one frame of 18 to 47 ms for no visible change). */
+    if (c->window && !c->minimized) {
         if (desk_damage_owner) desk_damage_owner(d,i);
         desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
         if (desk_damage_owner) desk_damage_owner(d,-1);
@@ -2098,6 +2101,22 @@ static void animation_prepared(struct desktop *d, uint64_t click)
     d->animation.started=ready;
     d->animation.stats.prep_ns=ready-click;
 }
+/* fx-animhw2 round 9 (F2): a change that was to move and does not (no hold
+ * for it: another hold's frozen image lies under its box, a window is being
+ * dragged, no image size fits a refresh) is on the screen with the next
+ * frame. Its box is owed to completion (compositor.c desk_completion_owe)
+ * and painted in slices within the refresh, as an abandoned hold's box is:
+ * a second window opened during another's zoom was composed whole in one
+ * frame of 19 to 52 ms. `hold` is the box of the change (both outer boxes
+ * of a maximise); a restore out of its taskbar button changes the window
+ * and the button, not the path between them. */
+static void animation_at_once(struct desktop *d, struct desk_box from, int kind, struct desk_box hold, int index)
+{
+    struct desk_box btn=desk_task_button(d,index);
+    if (kind==DESK_ANIM_RESTORE && from.x==btn.x && from.y==btn.y && from.w==btn.w && from.h==btn.h) {
+        desk_completion_owe(d,desk_outer(&d->clients[index])); desk_completion_owe(d,btn);
+    } else if (hold.w>0 && hold.h>0) desk_completion_owe(d,hold);
+}
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
@@ -2127,7 +2146,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.sheet_out=0; d->animation.from_button=0; d->animation.last_age=0;
     if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return 0;
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
-    if (stale && need_hold) return 0;
+    if (stale && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
     if (desk_accel_prepare_timing) {
         if (desk_anim3d_fence) (void)desk_anim3d_fence(d);
         desk_accel_prepare_timing(d);
@@ -2160,7 +2179,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
          * fx-animsmooth: every close or minimise, on every path. */
         if (held && !at_end && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
     }
-    if (!held && need_hold) return 0;
+    if (!held && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
     /* The image: from the screen (what it shows now) or the window drawn alone. */
     /* Without its hold (an interrupted hold over the box: the screen there
      * still shows that hold's frozen image, not this window) the image is the
@@ -2180,6 +2199,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     if (!taken) {
         if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: the device prepare opened goes back */
         if (held) desk_hold_commit(d);
+        else animation_at_once(d,from,kind,hold,index);
         return 0;
     }
     struct desk_sprite *s=&d->animation.sprite;
@@ -2221,7 +2241,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
          * frame composing it all. Without a hold the change appears at once. */
         desk_sprite_drop(d);
         if (desk_anim3d_end) desk_anim3d_end(d);
-        if (!d->animation.hold.active) { d->animation.active=0; return 0; }
+        if (!d->animation.hold.active) { d->animation.active=0; animation_at_once(d,from,kind,hold,index); return 0; }
         desk_hold_plain(d);
         d->animation.stats.cap_permille=0;
         if (at_end) d->animation.duration=DESK_ANIM_DIALOG_NS;
@@ -2365,7 +2385,19 @@ void desk_animate_open(struct desktop *d, int i)
 void desk_animate_close(struct desktop *d, int i)
 {
     struct desk_client *c=&d->clients[i]; struct desk_box edge;
-    if (!animation_window(d,c) || !c->animated) return;
+    if (!animation_window(d,c)) return;
+    if (!c->animated) {
+        /* fx-animhw2 round 9 (F2): a window that appeared at once (no hold
+         * for its open, animation_at_once) goes at once too. What it
+         * uncovers is owed like the box of any change shown without its
+         * motion, not composed in one frame (a 760x520 window: 47 ms).
+         * Not when a hold already keeps the whole box off the screen (an
+         * owned dialog hidden with its motion, then destroyed). */
+        struct desk_box o=desk_outer(c), in; const struct desk_hold *h=&d->animation.hold;
+        int held=h->active && desk_intersect(h->box,o,&in) && in.w==o.w && in.h==o.h;
+        if (d->shell && d->now_ns && desk_animations_enabled(d) && !held) desk_completion_owe(d,o);
+        return;
+    }
     if (animation_sheet(d,c,&edge)) animation_sheet_start(d,i,edge,1);
     else animation_start_held(d,c->frame,animation_centre(c->frame),DESK_ANIM_CLOSE,desk_outer(c),0,0,i,c->frame);
     animation_shorten(d,c);
@@ -4624,6 +4656,15 @@ void desk_minimize(struct desktop *d, int i)
         h->partial=1; h->changed.count=0;
         desk_damage_add(&h->changed,desk_outer(c),d->width,d->height);
         desk_damage_add(&h->changed,from,d->width,d->height);
+        /* fx-animhw2 round 9 (F1): and what was already waiting to be painted
+         * inside the box when the hold began. The partial commit rests on the
+         * screen showing the scene everywhere else in the box; rows whose
+         * repaint is pending (completion debt above all: it stays pending for
+         * many refreshes) are not that. The hold freezes them, the debt's
+         * frame then finds them in no damage list and forgets them, and the
+         * commit never presented them: a band of an older picture stayed in
+         * a window under the restore's path for good. */
+        desk_hold_changed_pending(d);
     }
     if (!c->minimized && d->animation.active) d->animation.client=i;
     desk_cursor_update(d);

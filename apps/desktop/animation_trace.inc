@@ -13,11 +13,32 @@
  * on in the next refreshes).
  */
 #include "animation_trace.h"
+#ifdef __linux__
+/* Host suites compile client.c with their own flags, and not all of them
+ * with the header order of tests/host/desktop/replay_base.h: the ABI's
+ * plain macros for names the host's <unistd.h> declares as enumerators are
+ * dropped here as that header drops them (test_taskbar, test_transients and
+ * test_deskurgent did not compile since this file was added). */
+#undef _SC_ARG_MAX
+#undef _SC_OPEN_MAX
+#undef _SC_PAGESIZE
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
 #include <sys/mman.h>
+#ifdef __linux__
+/* The same suites use -std=c17 with no feature macro; the host's headers
+ * then hide these three POSIX 2008 declarations (their types are visible).
+ * Repeating a visible declaration is harmless. */
+#include <sys/types.h>
+int clock_gettime(clockid_t, struct timespec *);
+int nanosleep(const struct timespec *, struct timespec *);
+size_t strnlen(const char *, size_t);
+#endif
 #include "worker_role.h"
 extern void desk_anim3d_trace(struct desktop *) __attribute__((weak));
 #define TRACE_PIXEL_JOBS 64u

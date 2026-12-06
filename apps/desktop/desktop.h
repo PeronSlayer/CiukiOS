@@ -955,6 +955,11 @@ struct desktop {
     /* fx-animhw2 round 8: damage added since this desktop's window copy was
      * planned (desk_copy_planned), until the frame makes the copy. */
     struct desk_damage copy_changed;
+    /* fx-animhw2 round 9: what a pixel carried by a window copy cost the
+     * frames that made one (the copy itself and the present of what it
+     * moved; picoseconds, 0 until one is measured). The debt's share of a
+     * copy frame is sized with it (compositor.c completion_pay). */
+    uint64_t copy_ps;
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
     void (*system_paint)(struct desktop *, struct desk_box);
@@ -2260,6 +2265,17 @@ void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen roun
  * interrupted motion still owes; pending in `damage`, and no change of what
  * a window shows). Never more than the box. */
 uint64_t desk_completion_owed_px(const struct desktop *, struct desk_box box);
+/* fx-animhw2 round 9: a hold marked partial just now (client.c
+ * desk_minimize, a restore out of the taskbar button) takes the repaint
+ * already pending inside its box (damage, completion debt) for a change
+ * its commit presents. */
+void desk_hold_changed_pending(struct desktop *);
+/* fx-animhw2 round 9: a change that was to move and cannot (its hold was
+ * refused: another hold's frozen image is under it, a window is dragged,
+ * no image size fits) is shown at once; its box is completion debt, paid
+ * in slices within the refresh like an abandoned hold's box, not composed
+ * in one frame. Nothing is owed without a clock or on a lost screen. */
+void desk_completion_owe(struct desktop *, struct desk_box box);
 /* fx-animhw2 round 8: a window copy was planned just now (client.c
  * desk_move); whether damage was added inside `box` since. */
 void desk_copy_planned(struct desktop *);
