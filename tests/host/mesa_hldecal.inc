@@ -28,7 +28,7 @@
  * separation against that formula (HLDECAL_UNIT_STEPS 0: upstream Mesa;
  * 1: the GL 1.1 r of one step, the proposal in docs/validation/fx-hldecal.md). */
 #ifndef HLDECAL_UNIT_STEPS
-#define HLDECAL_UNIT_STEPS 0
+#define HLDECAL_UNIT_STEPS 1
 #endif
 static struct {
     unsigned phase,vertices[3],draws[3];
