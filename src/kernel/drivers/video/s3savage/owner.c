@@ -13,6 +13,7 @@
 #include "savage2d.h"
 #include "savage_family.h"
 #include "engine_ddx.h"
+#include "bci_wc.h"
 #include <ciuki/display_driver.h>
 #include <ciuki/task.h>
 #include <ciuki/hw_delay.h>
@@ -107,6 +108,7 @@ static void init_record(const char *, uint32_t, unsigned, uint32_t, uint32_t);
 static void init_failure_readback(struct savage2d *);
 static void relinquish_access(void);
 static void runtime_fault(struct savage2d *);
+static void bciwc_contain(struct savage2d *, const char *);
 static bool lockup_fallback(const struct savage2d *);
 static bool raw_observed(const struct savage2d *);
 static void note_used(void);
@@ -525,6 +527,7 @@ static int fault(struct savage2d *s)
          * This buffers reads: no serial output or yield inside a probe. */
         if (initializing) init_failure_readback(s);
         s->quarantined = true; s->active = false; s->timeouts++;
+        bciwc_contain(s, s->render3d_hang ? "runtime_hang" : "runtime_fault");   /* fx-bciwc round 2 */
         /* Cursor is not an engine writer; hide it without touching scanout.
          * Never reset/re-enable or release an engine with unproven idle. */
         if (s->ddx) (void)savage_ddx_cursor_quiesce(s->ddx);
@@ -778,6 +781,7 @@ static bool stream_notice(struct savage2d *s, unsigned flush_ms, const char *fmt
 static int render3d_hang(struct savage2d *s)
 {
     if (s->quarantined) return -EIO;
+    bciwc_contain(s, "runtime_hang");   /* fx-bciwc round 2: before the reset and the state replay */
     /* fx-q3submit: words that never reached the engine are dropped with the
      * hung stream; like the ring's tickets after a reset, theirs never
      * complete (the 3D owner ends the client). */
@@ -1167,6 +1171,11 @@ static void store_sample(struct savage2d *s, unsigned words, uint64_t us)
     if (us * 1000u >= (uint64_t)words * STORE_STALLED_NS) t->stalled++;
     else if (us * 1000u >= (uint64_t)words * STORE_SLOW_NS) t->slow++;
 }
+/* fx-bciwc: the feed's words take the write-combining path once this
+ * machine qualified (state 1) or during the qualification's own WC bursts,
+ * while the alias is mapped. */
+static bool bciwc_use(const struct savage2d *s)
+{ return (s->bciwc.state > 0 || s->bciwc.testing) && s->bciwc.mapped && s->bciwc.write; }
 /* Chunked BCI writes, each chunk from the window start like every packet
  * here (X.Org rewinds with BCI_RESET, savage_bci.h:48; the queue does not
  * decode the offset). */
@@ -1184,8 +1193,16 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
         if (chunk > page) chunk = page;
         const bool timed = chunk >= STORE_SAMPLE_WORDS;
         const uint64_t before = timed ? s->io.now_us(s->io.ctx) : 0;
-        if (s->io.write_bci) s->io.write_bci(s->io.ctx, words, chunk);
+        /* fx-bciwc: on a machine that passed the word-order qualification
+         * the whole buffer lines of the chunk go through the write-combining
+         * alias (bci_wc.h); nothing is left in a WC buffer when the call
+         * returns, so the credit read, the fence and every wait below and
+         * in the callers see the engine with all these words. */
+        unsigned combined = 0;
+        if (bciwc_use(s)) combined = s->bciwc.write(s->io.ctx, words, chunk);
+        else if (s->io.write_bci) s->io.write_bci(s->io.ctx, words, chunk);
         else for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
+        s->bciwc.wc_words += combined; s->bciwc.uc_words += chunk - combined; s->bciwc.wc_total += combined;
         if (timed) store_sample(s, chunk, s->io.now_us(s->io.ctx) - before);
         fifo_free -= chunk; words += chunk; n -= chunk;
         if (budget) budget->wrote += chunk;
@@ -1244,7 +1261,10 @@ static unsigned mesa_packet_size(const struct savage2d *s,const uint32_t *w,unsi
     if(w[0]==0x960400e2u && left>=9 && w[5]==0x4bcc0900u) return 9;
     return mesa_packet_words_chip(w[0],s && savage_family_s3d(s->chip));
 }
-static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask)
+/* fx-bciwc: span = the validated packets handed to the FIFO as one span of
+ * words (as the deferred queue hands over its spans) instead of packet by
+ * packet, never cut by the window: the qualification's bursts. */
+static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask,bool span)
 {
     if (consumed) *consumed=0;
     /* Only validated triangle-list packets may enter this stream. Validate
@@ -1289,7 +1309,7 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
-            unsigned size=mesa ? mesa_packet_size(s,words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
+            unsigned size=span ? n : mesa ? mesa_packet_size(s,words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
             struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
             e=fifo_send_budget(s,words+at,size,&command);
             stream_merge(s,&command);
@@ -1318,11 +1338,182 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
     s->pause=pause; return e;
 }
 int savage2d_render3d_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,false,false); }
+{ return render3d_stream(s,p,n,done,false,false,false); }
 int savage2d_drm_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,true,true); }
+{ return render3d_stream(s,p,n,done,true,true,false); }
 int savage2d_drm_continue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,true,false); }
+{ return render3d_stream(s,p,n,done,true,false,false); }
+/* fx-bciwc (owner decision 2026-12-06 11:25; docs/validation/fx-bciwc.md;
+ * a deviation from upstream, listed in docs/validation/fx-mesasavage.md):
+ * the word-order qualification of the write-combining BCI path, run once a
+ * boot by the 3D owner inside its qualification (savage3d_owner.c
+ * bciwc_step) before any client's words can take that path.
+ *
+ * The test is functional (driver rule 1): bursts of Mesa's clear, the
+ * rectangle fill to an explicit destination of Linux v6.1.100
+ * savage_state.c savage_dispatch_clear (0x4bcc8c00, offset, descriptor,
+ * colour, X_Y, W_H: six words), into one row the caller owns. Command i of
+ * a burst of n fills the pixels [i, n) with colour i, so the row reads
+ * colour(x) at every x only if every command ran, complete, after all the
+ * commands before it: two commands exchanged leave the earlier colour on a
+ * pixel, a command whose words arrived mixed draws something else or stops
+ * the engine. Six-word commands in eight- or sixteen-word buffer lines put
+ * the line boundaries at every position inside a command. Each burst goes
+ * to the FIFO as one span through the production feed (fifo_send_budget,
+ * the store of bci_wc.h), is fenced (WAIT, event tag) and proven complete
+ * like any stream, then read back. Sizes: from three lines to more than a
+ * faked-DMA page (two chunks, the second with an uncached tail).
+ *
+ * Round 0 sends the bursts through the uncached path: if the row is wrong
+ * there, the test does not hold on this chip and the write-combining path
+ * stays off without a word having been combined (reason=control). Then
+ * BCIWC_ROUNDS rounds through the alias, smallest bursts first, stopped at
+ * the first burst with a wrong pixel (reason=word_order) or at an engine
+ * that did not complete (reason=timeout: render3d_hang contained it, the
+ * error is returned and the caller withdraws 3D as for any hang). The
+ * colours are 16-bit values (0x0000ssii): read as a size they have no rows,
+ * read as a position they are in row 0.
+ *
+ * The test leaves the engine as it found it: the write mask and the PBD/SBD
+ * descriptors are read before the first burst and given back after the
+ * last with the packet every 3D job uses (savage2d_drm_restore).
+ *
+ * Returns 0 with bciwc.state decided (1 on, -1 off, reason), -EBUSY with
+ * nothing decided (work in flight), or the engine's fault. */
+#define BCIWC_ROUNDS 6u
+#define BCIWC_MAX_COMMANDS 255u
+static uint32_t bciwc_words[BCIWC_MAX_COMMANDS * 6u];
+static uint32_t bciwc_colour(unsigned seed, unsigned i) { return ((seed & 255u) << 8) | ((i * 37u + seed) & 255u); }
+static int bciwc_off(struct savage2d *s, const char *reason)
+{
+    if (s->bciwc.mapped && s->bciwc.map) (void)s->bciwc.map(s->io.ctx, false, 0);
+    s->bciwc.mapped = false; s->bciwc.testing = false;
+    s->bciwc.state = -1; s->bciwc.reason = reason;
+    return 0;
+}
+/* Round 2 (review F6): a qualification that refuses the path also gives
+ * back what the mapping took (the device MTRR pair of the MTRR method). */
+static int bciwc_refuse(struct savage2d *s, const char *reason)
+{
+    (void)bciwc_off(s, reason);
+    if (s->bciwc.release) s->bciwc.release(s->io.ctx);
+    return 0;
+}
+/* Round 2 (review F3, driver rule 1: contain real faults): a hang or an
+ * engine fault on a machine whose words went write-combined this boot
+ * switches the feed to the uncached path for the rest of the boot, before
+ * the reset and the replay of the shared state. The 3D owner keeps the
+ * durable attempt it holds open while the path is on, so the next boots run
+ * uncached (reason=previous_attempt) until bciwc=1; the record says so
+ * (bciwc_fault_record, outside the presenter). Whether the write-combined
+ * words caused it is not known: every such fault counts. The device MTRR
+ * pair is given back later, outside the hang path (savage3d_owner.c). */
+static void bciwc_contain(struct savage2d *s, const char *why)
+{
+    if (s->bciwc.state <= 0 || !s->bciwc.wc_total) return;
+    (void)bciwc_off(s, why);
+    s->bciwc.fault = why;
+}
+/* The boot switch: "bciwc=0" forces the uncached path (-1), "bciwc=1" asks
+ * for the qualification again although an earlier attempt's marker is
+ * retained (1); 0 without either. */
+int savage2d_bciwc_switch(void)
+{
+    const char *o = bootinfo_get()->options;
+    const unsigned size = sizeof(bootinfo_get()->options);
+    for (unsigned i = 0; i < size && o[i];) {
+        unsigned start = i;
+        while (i < size && o[i] && o[i] != ' ' && o[i] != '\r' && o[i] != '\n') i++;
+        if (i - start == 7 && !memcmp(o + start, "bciwc=", 6) && (o[start + 6] == '0' || o[start + 6] == '1'))
+            return o[start + 6] == '0' ? -1 : 1;
+        if (i < size && o[i]) i++;
+    }
+    return 0;
+}
+int savage2d_bciwc_qualify(struct savage2d *s, const struct savage_bciwc_target *t)
+{
+    if (!s || !t || !t->read || t->width < 16u || (t->bd & 0x00ff0000u) != 0x00200000u) return -EINVAL;
+    struct savage_bciwc *b = &s->bciwc;
+    if (b->state) return 0;   /* decided for the boot */
+    b->method = BCI_WC_NONE; b->line_words = 0;
+    b->bursts = b->mismatches = b->control_bursts = 0; b->test_us = b->test_words = 0;
+    if (savage2d_bciwc_switch() < 0) return bciwc_refuse(s, "switch_off");
+    if (!s->bciwc.map || !s->bciwc.write) return bciwc_refuse(s, "no_transport");
+    if (!s->active || s->quarantined) return -EIO;
+    if (!s->render3d_qualified || !savage_family_dri(s->chip)) return -EOPNOTSUPP;
+    if (!s->cpu_safe || s->event_pending || s->drm_count || drm_submitq_pending(&s->defer)) return -EBUSY;
+    unsigned line = 0;
+    int method = s->bciwc.map(s->io.ctx, true, &line);
+    b->line_words = line;
+    /* Round 2 (review F6): the mapping refuses an unknown line itself. */
+    if (method <= 0)
+        return bciwc_refuse(s, method < 0 ? "map_failed" : line != 8u && line != 16u ? "wc_line" : "no_wc_mapping");
+    b->mapped = true; b->method = method;
+    if (line != 8u && line != 16u) return bciwc_refuse(s, "wc_line");
+    static const uint16_t sizes[] = {4, 12, 20, 44, 84, 170, 171, BCIWC_MAX_COMMANDS};
+    /* The bursts load the write mask and the PBD (their explicit
+     * destination): the shared 2D state every 3D job reads first and gives
+     * back (savage3d.c save_state, mesa_restore_state; halfword readback). */
+    const uint32_t saved_mask = read_2d(s, 0x8128);
+    uint32_t saved_bitmap[4];
+    for (unsigned i = 0; i < 4; i++) saved_bitmap[i] = read_2d(s, 0x8170 + i * 4);
+    const uint64_t start = s->io.now_us(s->io.ctx);
+    const char *reason = 0;
+    int e = 0;
+    bool combined = false;
+    for (unsigned round = 0; round <= BCIWC_ROUNDS && !e && !reason; round++) {
+        unsigned last = 0;
+        combined = round != 0;
+        for (unsigned k = 0; k < ARRAY_SIZE(sizes) && !e && !reason; k++) {
+            unsigned n = sizes[k] < t->width ? sizes[k] : t->width;
+            if (n == last) break;   /* the row is narrower than the remaining sizes */
+            last = n;
+            const unsigned seed = round * ARRAY_SIZE(sizes) + k + 1u;
+            for (unsigned i = 0; i < n; i++) {
+                uint32_t *w = bciwc_words + i * 6u;
+                w[0] = 0x4bcc8c00u; w[1] = t->base; w[2] = t->bd; w[3] = bciwc_colour(seed, i);
+                w[4] = i; w[5] = (1u << 16) | (n - i);
+            }
+            unsigned done = 0;
+            b->testing = round != 0;
+            e = render3d_stream(s, bciwc_words, n * 6u, &done, true, true, true);
+            b->testing = false;
+            if (e) break;
+            unsigned wrong = 0;
+            for (unsigned x = 0; x < n; x++)
+                if ((t->read(t->ctx, x) & 0x00ffffffu) != bciwc_colour(seed, x)) wrong++;
+            if (!round) { b->control_bursts++; if (wrong) reason = "control"; }
+            else { b->bursts++; b->test_words += n * 6u; b->mismatches += wrong; if (wrong) reason = "word_order"; }
+        }
+    }
+    b->test_us = s->io.now_us(s->io.ctx) - start;
+    if (e) {
+        /* The engine did not complete a burst (render3d_hang ran). During
+         * the control round the write-combining path is not the cause. */
+        (void)bciwc_refuse(s, combined ? "timeout" : "control_engine");
+        return e;
+    }
+    /* Give the shared state back with the jobs' own packet (uncached,
+     * completion proven); an engine that does not take it has faulted. */
+    e = sync_engine(s);
+    if (!e) e = savage2d_drm_restore(s, saved_mask, saved_bitmap);
+    if (e) { (void)bciwc_refuse(s, "restore"); return e; }
+    if (reason) return bciwc_refuse(s, reason);
+    b->state = 1; b->reason = "pass";
+    return 0;
+}
+/* The register mapping went (a stop) or came back (an activation): the
+ * alias goes and comes with it; a machine that qualified stays qualified. */
+static void bciwc_registers(struct savage2d *s, bool live)
+{
+    if (!s->bciwc.map) return;
+    if (!live) { if (s->bciwc.mapped) (void)s->bciwc.map(s->io.ctx, false, 0); s->bciwc.mapped = false; return; }
+    if (s->bciwc.state <= 0 || s->bciwc.mapped) return;
+    unsigned line = 0;
+    int method = s->bciwc.map(s->io.ctx, true, &line);
+    if (method == s->bciwc.method && line == s->bciwc.line_words) s->bciwc.mapped = true;
+    else if (method > 0) (void)s->bciwc.map(s->io.ctx, false, 0);
+}
 /* The retained Mesa owner is the only writer of these tags. A tag proves
  * its ordered prefix (WAIT both engines precedes it), never later work.
  * Do not use Linux's BIOS-zero shortcut: a reset invalidates our tickets. */
@@ -2455,6 +2646,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     if (savage_ddx_sync(s->ddx)) return fail(s,"upstream_idle");
     if(wait_idle(s))return fail(s,"upstream_owner_idle");
     s->cpu_safe=true;
+    bciwc_registers(s,true);   /* fx-bciwc: a qualified machine gets its alias back */
     /* fx-q3cpu round 5: the attach reprogrammed the page; prove it again.
      * fx-q3cpu round 7: or, with shadow=1 and no page, X's frame-buffer
      * area (SavageInitShadowStatus before SavageInitialize2DEngine). */
@@ -2690,6 +2882,96 @@ static void hw_write_bci(void *ctx, const uint32_t *words, unsigned count)
             hw_poll_bulk_point(&owner_poll_budget, count - i < HW_POLL_BULK_WORDS ? count - i : HW_POLL_BULK_WORDS);
         bci[i] = words[i];
     }
+}
+/* fx-bciwc: the write-combining alias of the BCI window (BAR0 + 0x10000,
+ * 64 KiB) beside the uncached register mapping, and the store through it.
+ * See bci_wc.h for the rules and docs/validation/fx-bciwc.md for the
+ * sources; a deviation from upstream by the owner's decision of 2026-12-06.
+ * bciwc_alias is NULL whenever the alias is not mapped: the store then is
+ * the uncached loop above. */
+extern void *vmm_alias_device_wc(void *, uint32_t, uint32_t, uint32_t, int *) __attribute__((weak));
+#pragma weak mtrr_device_release
+#pragma weak hangdiag_nmi_counter
+static void *bciwc_window;
+static volatile uint32_t *bciwc_alias;
+static unsigned bciwc_line;
+static bool bciwc_sfence;
+static uint32_t register_base;   /* bus address of `registers` */
+static void hw_bciwc_unmap(void)
+{
+    volatile uint32_t *alias = bciwc_alias;
+    bciwc_alias = 0;
+    __asm__ volatile("" ::: "memory");
+    if (alias) vmm_revoke_mmio((void *)alias, BCI_WC_WINDOW_BYTES);
+}
+/* fx-bciwc round 2 (review F6): the one device MTRR pair the MTRR method
+ * took (mtrr_device_write_combining) goes back once the path is refused for
+ * the boot or the device goes away, so a Voodoo board can still have it.
+ * The alias is revoked first; the register mapping is PCD|PWT, UC under
+ * either MTRR type (Intel SDM Vol. 3A Tables 12-6, 12-7). */
+static uint32_t bciwc_pair_phys;   /* nonzero while this driver holds the pair */
+static void hw_bciwc_release(void *ctx)
+{
+    (void)ctx;
+    hw_bciwc_unmap();
+    const uint32_t phys = bciwc_pair_phys;
+    bciwc_pair_phys = 0;
+    if (phys && mtrr_device_release) mtrr_device_release(phys, BCI_WC_WINDOW_BYTES);
+}
+static int hw_bciwc_map(void *ctx, bool on, unsigned *line_words)
+{
+    (void)ctx;
+    if (!on) { hw_bciwc_unmap(); return 0; }
+    if (line_words) *line_words = bciwc_line;
+    if (bciwc_alias) return engine.bciwc.method;
+    if (!registers || !register_base || !vmm_alias_device_wc) return BCI_WC_NONE;
+    /* The line of this CPU's WC buffers and its fence (bci_wc.h). */
+    uint32_t a, b, c, d, vendor[3] = {0};
+    cpuid(0, &a, &vendor[0], &vendor[2], &vendor[1]);
+    if (a < 1) return BCI_WC_NONE;
+    const bool intel = !memcmp(vendor, "GenuineIntel", 12), amd = !memcmp(vendor, "AuthenticAMD", 12);
+    cpuid(1, &a, &b, &c, &d);
+    engine.bciwc.cpu = a;   /* round 2: the record names the CPU (the PAT erratum, review F2) */
+    const unsigned family = ((a >> 8) & 15u) + (((a >> 8) & 15u) == 15u ? (a >> 20) & 255u : 0u);
+    bciwc_line = bci_wc_line_words(intel, amd, family, (d >> 19) & 1u, ((b >> 8) & 255u) * 8u);
+    /* The fence of Linux v6.1 wmb() on 32-bit x86 (arch/x86/include/asm/
+     * barrier.h): SFENCE with SSE2, a locked add otherwise (a Pentium III
+     * takes the locked add, as it does under Linux and under Glide). */
+    bciwc_sfence = (d >> 26) & 1u;
+    if (line_words) *line_words = bciwc_line;
+    /* Round 2 (review F6): an unknown line never takes a mapping, nor the
+     * device MTRR pair of the MTRR method (the caller says wc_line). */
+    if (bciwc_line != 8u && bciwc_line != 16u) return BCI_WC_NONE;
+    if (!bciwc_window) bciwc_window = vmm_reserve_mmio(BCI_WC_WINDOW_BYTES);
+    if (!bciwc_window) return -ENOMEM;
+    int method = VMM_DEVICE_WC_NONE;
+    volatile uint32_t *alias = vmm_alias_device_wc(bciwc_window, BCI_WC_WINDOW_BYTES, register_base + SAVAGE_BCI,
+                                                   BCI_WC_WINDOW_BYTES, &method);
+    if (!alias) return BCI_WC_NONE;
+    bciwc_alias = alias;
+    if (method == VMM_DEVICE_WC_MTRR) bciwc_pair_phys = register_base + SAVAGE_BCI;
+    return method == VMM_DEVICE_WC_PAT ? BCI_WC_PAT : BCI_WC_MTRR;
+}
+static unsigned hw_write_bci_wc(void *ctx, const uint32_t *words, unsigned count)
+{
+    volatile uint32_t *wc = bciwc_alias;
+    if (!registers || !wc || !bciwc_line || count > BCI_WC_WINDOW_BYTES / 4u) { hw_write_bci(ctx, words, count); return 0; }
+    volatile uint32_t *uc = (volatile uint32_t *)(registers + SAVAGE_BCI);
+    /* Round 2 (review F4): the kernel's NMI count, read around every line. */
+    const volatile uint32_t *nmi = hangdiag_nmi_counter ? hangdiag_nmi_counter() : 0;
+    unsigned done = 0;
+    /* Whole buffer lines: write-combined, each drained by its fence before
+     * the next store (bci_wc.h). The safe point of hw_write_bci, between
+     * lines only, once per HW_POLL_BULK_WORDS stores. */
+    while (count - done >= bciwc_line) {
+        unsigned part = count - done < HW_POLL_BULK_WORDS ? count - done : HW_POLL_BULK_WORDS;
+        hw_poll_bulk_point(&owner_poll_budget, part);
+        done += bci_wc_lines(wc + done, words + done, part, bciwc_line, bciwc_sfence, nmi, &engine.bciwc.nmi_in_line);
+    }
+    /* The rest of the burst (less than a line): uncached, as upstream. */
+    if (done < count) hw_poll_bulk_point(&owner_poll_budget, count - done);
+    for (unsigned i = done; i < count; i++) BCI_UC_STORE(uc, i, words[i]);
+    return done;
 }
 static uint16_t hw_read16(void *ctx, uint32_t offset)
 {
@@ -2943,7 +3225,8 @@ static bool register_idle(int handle, gen_t generation)
      * it from an NMI or the timer interrupt and must never see a revoked
      * window. */
     volatile uint8_t *window=registers;
-    registers=0;
+    hw_bciwc_unmap(); engine.bciwc.mapped=false;   /* fx-bciwc: the alias goes with the registers */
+    registers=0; register_base=0;
     __asm__ volatile("" ::: "memory");
     if (window) vmm_revoke_mmio((void *)window,SAVAGE_MMIO_BYTES);
     return true;
@@ -3342,8 +3625,22 @@ static void runtime_fault(struct savage2d *s)
     summary_state.fault_pending = true;
     summary_state.fault_us = s->io.now_us ? s->io.now_us(s->io.ctx) : 0;
 }
+/* fx-bciwc round 2 (review F3): the containment's record, once, outside
+ * the presenter like the quarantine record. "fault" and "marker=retained"
+ * in a [3d] record also tell the next boot's attempt recovery that this
+ * boot's attempt is not to be retried (attempt_recovery.h). */
+static bool bciwc_fault_logged;
+static void bciwc_fault_record(void)
+{
+    if (!engine.bciwc.fault || bciwc_fault_logged) return;
+    bciwc_fault_logged = true;
+    klog("[3d] bciwc fault reason=%s method=%s wc_words=%llu nmi_in_line=%u path=uc next=uncached marker=retained",
+        engine.bciwc.fault, engine.bciwc.method == BCI_WC_PAT ? "pat" : engine.bciwc.method == BCI_WC_MTRR ? "mtrr" : "none",
+        (unsigned long long)engine.bciwc.wc_total, engine.bciwc.nmi_in_line);
+}
 static void fault_record(void)
 {
+    bciwc_fault_record();
     if (!summary_state.fault_pending) return;
     summary_state.fault_pending = false;
     const char *reason = engine.reason ? engine.reason : "engine_fault";
@@ -3636,6 +3933,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
         if (hangdiag_display_reporter) hangdiag_display_reporter(hang_report);   /* fx-hangdiag */
         if (!register_window) register_window=vmm_reserve_mmio(SAVAGE_MMIO_BYTES);
         registers = register_window ? vmm_replace_mmio(register_window,SAVAGE_MMIO_BYTES,base,SAVAGE_MMIO_BYTES) : 0;
+        register_base = base;   /* fx-bciwc: the BCI window's alias maps base + SAVAGE_BCI */
         if (!registers || registry_activate(reg_claim, reg_generation)) {
             hw_fault(0); engine.quarantined = true; return decline("register_map_failed");
         }
@@ -4036,6 +4334,8 @@ const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs
     if (savage_display_reserve) (void)savage_display_reserve();
     const struct savage_io io = {0, hw_read, hw_write, hw_now, hw_delay,
         hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16, NULL, hw_write_bci};
+    engine.bciwc.map = hw_bciwc_map; engine.bciwc.write = hw_write_bci_wc;   /* fx-bciwc */
+    engine.bciwc.release = hw_bciwc_release;
     return init_with_io(d, vfs, &io);
 }
 
@@ -4172,7 +4472,8 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     if (safe) {
         if (scratch) vmm_revoke_mmio(scratch,SAVAGE_SWEEP_BYTES);
         volatile uint8_t *window=registers;   /* fx-hangdiag2: as register_idle */
-        registers=0;
+        hw_bciwc_unmap(); engine.bciwc.mapped=false;
+        registers=0; register_base=0;
         __asm__ volatile("" ::: "memory");
         if (window) vmm_revoke_mmio((void *)window,SAVAGE_MMIO_BYTES);
     }
@@ -4225,8 +4526,11 @@ static int hang_report(char *out, size_t cap, bool live)
  * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
 void savage2d_module_release(void)
 {
-    if (registers || cursor_mapping || offscreen_alias || reg_claim >= 0 || cursor_claim >= 0 ||
+    if (registers || cursor_mapping || offscreen_alias || bciwc_alias || reg_claim >= 0 || cursor_claim >= 0 ||
         port_claim >= 0 || offscreen_claim >= 0 || cob_claim >= 0) return;
+    if (bciwc_window) vmm_release_mmio(bciwc_window, BCI_WC_WINDOW_BYTES);   /* fx-bciwc */
+    bciwc_window = 0;
+    hw_bciwc_release(0);   /* fx-bciwc round 2 (review F6): the device MTRR pair goes with the device */
     if (register_window) vmm_release_mmio(register_window, SAVAGE_MMIO_BYTES);
     if (cursor_window) vmm_release_mmio(cursor_window, PAGE_SIZE);
     if (mmio_window) vmm_release_mmio(mmio_window, SAVAGE_MMIO_BYTES);

@@ -96,6 +96,16 @@ all fatal submission/allocation/event branches. A fresh archive comparison
 confirms that every remaining changed Mesa file/hunk appears in the inventory
 above. No Linux vendor file changed during Round 2.
 
+## Deviations from upstream driver behaviour
+
+Changes of behaviour that are not changes to an upstream file: the upstream sources are compiled as listed above,
+and the platform glue programs the hardware differently from upstream in the points below. Each needs the owner's
+permission (driver rule 3).
+
+| Deviation | Upstream | CiukiOS | Permission and record |
+| --- | --- | --- | --- |
+| **Write-combining mapping of the BCI command window** (fx-bciwc) | Linux v6.1.100 `savage_bci.c` `savage_driver_firstopen` maps the MMIO range, BCI window included, `_DRM_REGISTERS` (uncached; 641-643) and keeps write-combining MTRRs off it ("Don't make MMIO write-cobining!", 600-601); xf86-video-savage 2.3.9 maps it `VIDMEM_MMIO` (`savage_driver.c` 3039-3052). `savage_fake_dma_flush` writes one uncached word at a time (549-551) | On a machine that passes a word-order qualification inside the 3D probe, the faked-DMA feed writes the whole CPU write-combining buffer lines of each burst through a second, write-combining mapping of the first 64 KiB of the window (PAT, or a WC MTRR over exactly that range: the only method on the Intel PAT-erratum CPUs, family 6 model < 15, as Linux v6.1 `intel.c`), one line at a time, each followed by Linux's `wmb()` fence with interrupts off; the rest of a burst, the 2D words and every register keep the uncached mapping. Same words, same order, same offsets. Uncached as upstream when the qualification fails, hangs or was left unfinished by an earlier boot, when the machine has no such mapping, for the rest of a boot and the next boots after a runtime hang or engine fault on that path (round 2), and with the boot option `bciwc=0` | Owner decision 2026-12-06 11:25 (directive `fx-bciwc`). Sources, ordering argument, tests and open risks: `docs/validation/fx-bciwc.md`. Code: `src/kernel/drivers/video/s3savage/bci_wc.h`, `owner.c` `hw_write_bci_wc` / `savage2d_bciwc_qualify`, `savage3d_owner.c` `bciwc_step`, `src/kernel/core/vmm.c` `vmm_alias_device_wc` |
+
 ## Platform boundary
 
 - `sdk/mesa/build.py` selects the original classic/GLSL lists and all eight

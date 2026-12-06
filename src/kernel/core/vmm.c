@@ -459,6 +459,54 @@ void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, u
     return (void *)(uintptr_t)(va + off);
 }
 
+/* fx-bciwc (owner decision 2026-12-06, docs/validation/fx-bciwc.md): a
+ * second, write-combining kernel alias of device memory whose first mapping
+ * stays uncached (the S3 Savage BCI command window inside the register
+ * BAR). Unlike vmm_ioremap this deliberately creates a mixed alias, UC and
+ * WC of the same frames: neither is cacheable, so the hazard Intel names for
+ * aliases with different types (SDM Vol. 3A 12.12.4: "a WC page must never
+ * be aliased to a cacheable page because WC writes may not check the
+ * processor caches") does not arise, and the caller orders the two views
+ * itself (s3savage/bci_wc.h). Never RAM: a frame of the direct map is
+ * refused. The type, in this order:
+ *   VMM_DEVICE_WC_PAT   PTE PWT, once PAT index 1 is write-combining
+ *                       (mtrr_pat_write_combining; SDM Table 12-7: PAT WC is
+ *                       WC under every MTRR type), except on the CPUs whose
+ *                       PAT erratum may turn WC under an MTRR UC range into
+ *                       UC (round 2: mtrr_pat_wc_erratum, Linux v6.1
+ *                       intel.c 309-319; Pentium Pro to Core Duo);
+ *   VMM_DEVICE_WC_MTRR  a WC variable MTRR over exactly [phys, phys+bytes)
+ *                       (mtrr_device_write_combining: a power of two,
+ *                       aligned, one device a boot) and a UC- PTE (PCD) under
+ *                       it; the first mapping's PCD|PWT stays UC under that
+ *                       MTRR (Table 12-6 without PAT, PAT index 3 with it).
+ * NULL, nothing mapped and *method = VMM_DEVICE_WC_NONE otherwise. The
+ * pointer addresses `phys`. Thread context. */
+void *vmm_alias_device_wc(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, int *method)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    int ignored;
+    if (!method) method = &ignored;
+    *method = VMM_DEVICE_WC_NONE;
+    if (!bytes || (bytes & (bytes - 1)) || bytes < PAGE_SIZE || (phys & (bytes - 1)) || bytes > capacity ||
+        va < MMIO_REGION || (va & (PAGE_SIZE - 1)) || (uint64_t)va + capacity > MMIO_END ||
+        (uint64_t)phys + bytes > 0x100000000ull) return 0;
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE)
+        if (phys + i < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + phys + i) & PTE_P)) return 0;
+    uint32_t pte;
+    /* fx-bciwc round 2 (review F2): not PAT on the erratum parts, as Linux
+     * (mtrr.c mtrr_pat_wc_erratum): the WC MTRR, or nothing. */
+    if (!mtrr_pat_wc_erratum() && mtrr_pat_write_combining()) { pte = PTE_PWT; *method = VMM_DEVICE_WC_PAT; }
+    else if (mtrr_device_write_combining(phys, bytes, 0)) { pte = PTE_PCD; *method = VMM_DEVICE_WC_MTRR; }
+    else return 0;
+    vmm_revoke_mmio(window, capacity);
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE) {
+        kmap(va + i, phys + i, PTE_W | pte);
+        invlpg(va + i);
+    }
+    return window;
+}
+
 void *kstack_alloc(void)
 {
     for (unsigned s = 0; s < STACK_SLOTS; s++) {

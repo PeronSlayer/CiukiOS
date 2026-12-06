@@ -560,6 +560,7 @@ static void watchdog_nmi(struct trap_frame *tf)
     disk(nmi_buffers.line);
     (void)push();
 }
+const volatile uint32_t *hangdiag_nmi_counter(void) { return &hd.nmis; }
 void hangdiag_nmi(struct trap_frame *tf)
 {
     static volatile bool inside;

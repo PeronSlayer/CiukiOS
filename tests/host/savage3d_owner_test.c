@@ -40,6 +40,14 @@ static unsigned shadow_screens3; /* fx-q3cpu round 5 */
  * (variants 77-80), and the variants that open Mesa clients per mode. */
 static unsigned shadow_attempts3,shadow_fallbacks3;
 static char shadow_screen3[256],shadow_fallback3[256];
+static char bciwc_line3[256]; static unsigned bciwc_records3;   /* fx-bciwc */
+#define BCIWC_KEY "C:/system/settings/accel-bciwc-5333-8a22.cfg"
+/* fx-bciwc round 2: the variant's second argument (93 fault, 97
+ * control_engine|restore, 65 bciwc: the SuperSavage probe's call site), the
+ * attempt's later records, and the SuperSavage's key. */
+static const char *bciwc_arg3; static char bciwc_attempt3[256]; static unsigned bciwc_releases3;
+#define BCIWC_SUPER_KEY "C:/system/settings/accel-bciwc-5333-8c2e.cfg"
+static bool bciwc_variant3(void) { return (variant3>=93 && variant3<=99) || (variant3==65 && bciwc_arg3); }
 static char display3d_agp3[160],display3d_shadow3[160];   /* fx-q3cpu round 7 */
 /* fx-q3exit: 85 is 77 (agp=0, the shadow page under its durable attempt)
  * with the trial's Quake III closes (upd12o boot 62): the display worker's
@@ -296,10 +304,20 @@ void task_sleep_ms(uint32_t ms)
  * deadline exactly as the block layer does for every marker VFS operation. */
 uint32_t blk_request_remaining_ms(void);
 bool blk_request_interrupted(void);
+static unsigned bciwc_marker_ops3;
 static void marker_deadline3(void)
 {
     const struct vfs_request *r=fs_request_current();
     if (!r) { assert(!worker_running3); return; } /* fixture-side retry setup */
+    if (!strcmp(r->operation,"bciwc-marker")) {
+        /* fx-bciwc (93-98): the write-combining qualification's attempt, from
+         * the boot worker around its step, never under the presenter. */
+        assert(bciwc_variant3() && !presenter85 && !locked3 && worker_running3 && r->background);
+        uint32_t left=blk_request_remaining_ms();
+        assert(left>0 && left<=2000 && !blk_request_interrupted());
+        bciwc_marker_ops3++;
+        return;
+    }
     if (!strcmp(r->operation,"3d-family-marker")) {
         /* fx-savagefam (88, 89): the family session attempt, at a Mesa OPEN or
          * its clean close (display worker), never from the boot worker nor
@@ -416,6 +434,13 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] shadow fault ") || strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
         strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ") ||
         ((variant3==88 || variant3==89 || variant3==90 || variant3==91) && (strstr(line,"[3d] family ") || strstr(line,"[accel] attempt ") || strstr(line,"[3d] shadow screen on=0 reason=chip ")));   /* fx-savagefam: the session attempt */
+    if (strstr(line,"[3d] bciwc attempt ")) {   /* fx-bciwc round 2: the open attempt's END or annotation */
+        assert(bciwc_variant3() && strlen(line)<254);
+        snprintf(bciwc_attempt3,sizeof(bciwc_attempt3),"%s",line); known=true;
+    } else if (strstr(line,"[3d] bciwc ")) {   /* fx-bciwc (93-98) */
+        assert(bciwc_variant3() && strlen(line)<254);
+        snprintf(bciwc_line3,sizeof(bciwc_line3),"%s",line); bciwc_records3++; known=true;
+    }
     if (strstr(line,"[3d] family ") || strstr(line,"source=upstream_dri")) assert(strlen(line)<254);
     /* fx-q3cpu round 5: the host owner has no shadow status page (hosted
      * builds take it only from savage3d_shadow_test_platform, which declines
@@ -771,7 +796,11 @@ int fbdev_render3d_enter(uint32_t generation)
         assert(!mesa_teardown3 && !locked3 && generation==fb3.generation);
         mesa_entries3++;locked3=1;return 0;
     }
-    assert(!locked3 && prepared3 && generation==fb3.generation && size_of(THREE_KEY)==14 && !opened && !table_open);
+    assert(!locked3 && prepared3 && generation==fb3.generation &&
+        /* fx-bciwc (93-98): the family admission has no probe marker; the step enters under its own attempt */
+        (size_of(THREE_KEY)==14 || (variant3>=93 && variant3<=99 && size_of(BCIWC_KEY)) ||
+         /* fx-bciwc round 2 (review F7): the SuperSavage's step, after the probe's marker CLEAR */
+         (variant3==65 && bciwc_arg3 && size_of(BCIWC_SUPER_KEY))) && !opened && !table_open);
     if (variant3==6) return -EBUSY;
     locked3=1; return 0;
 }
@@ -2531,6 +2560,124 @@ static void family88(void)
     assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
     puts("fx-savagefam: Savage4 admitted as upstream DRI (no probe or probe marker, BAR1+32 MiB aperture proved and given back), Mesa OPEN chipset 3 with zpp=cpp, desktop client admitted, shadow page on, session attempt begun/ended, an earlier unfinished session runs the boot on software PASS");
 }
+/* fx-bciwc (93-98): the 3D owner's step around the write-combining BCI
+ * qualification (savage3d_owner.c bciwc_step), on the family admission of
+ * a Savage4. The qualification itself is the 2D owner's (owner.c, tested on
+ * the production owner by savage_bciwc_owner_test.c); here it is a stand-in
+ * that answers what the variant says, and the checks are the step's: the
+ * row it lends (the heap's first page, mapped), the presenter section, the
+ * durable attempt (begun before, ended unless write-combined words went
+ * wrong), the record, the retained attempt of an earlier boot, the boot
+ * switches, and 3D withdrawn after a burst that did not complete.
+ *   93 pass                      94 a wrong pixel (word_order)
+ *   95 an earlier boot's attempt 96 the same with bciwc=1 (tested again)
+ *   97 a burst that hung         98 bciwc=0 (no test, no attempt)
+ *   99 work in flight: nothing decided, attempt ended */
+static unsigned bciwc_calls3,bciwc_maps3;
+static int bciwc_map3(void *ctx,bool on,unsigned *line) { (void)ctx; bciwc_maps3++; if (on && line) *line=8; return on ? 1 : 0; }
+static void bciwc_release3(void *ctx) { (void)ctx; bciwc_releases3++; }
+static unsigned bciwc_write3(void *ctx,const uint32_t *p,unsigned n) { (void)ctx;(void)p;(void)n; assert(!"no client words in this variant"); return 0; }
+int savage2d_bciwc_switch(void) { return variant3==98 ? -1 : variant3==96 ? 1 : 0; }
+int savage2d_bciwc_qualify(struct savage2d *s,const struct savage_bciwc_target *t)
+{
+    assert(bciwc_variant3() && s==&engine3 && !s->bciwc.state);
+    assert(locked3 && worker_running3 && s->render3d_qualified);        /* the presenter's 3D section, 3D admitted */
+    assert(t && t->read && t->width==1024 && t->bd==0x10200400u && !(t->base&4095u));
+    (void)t->read(t->ctx,0); (void)t->read(t->ctx,1023);                /* the row is mapped */
+    /* the attempt is on disk before the first word, except with bciwc=0 */
+    assert(variant3!=98 && size_of(variant3==65 ? BCIWC_SUPER_KEY : BCIWC_KEY));
+    bciwc_calls3++;
+    if (variant3==99) return -EBUSY;
+    s->bciwc.method=1; s->bciwc.line_words=8;
+    s->bciwc.control_bursts=8;
+    if (variant3==94) { s->bciwc.bursts=1; s->bciwc.mismatches=3; s->bciwc.state=-1; s->bciwc.reason="word_order"; return 0; }
+    /* round 2 (review F5): the control round's and the give-back's hangs too */
+    if (variant3==97) { s->bciwc.bursts=2; s->bciwc.state=-1; s->bciwc.reason=bciwc_arg3 ? bciwc_arg3 : "timeout"; return -EIO; }
+    s->bciwc.bursts=48; s->bciwc.test_words=29000; s->bciwc.test_us=900; s->bciwc.state=1; s->bciwc.mapped=true; s->bciwc.reason="pass";
+    return 0;
+}
+static void bciwc93(void)
+{
+    family_boot3.boots=100;
+    pci3.device=0x8a22; pci3.bar[2]=0; alias3=0xe2000000;
+    engine3.chip=SAVAGE_4; engine3.cob_entries=SAVAGE_COB_BYTES/4; engine3.cob_offset=0xfe0000;
+    engine3.bciwc.map=bciwc_map3; engine3.bciwc.write=bciwc_write3; engine3.bciwc.release=bciwc_release3;
+    if (variant3==95 || variant3==96) put(BCIWC_KEY,"accel=attempt\n");
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(worker3 && !claimed3 && !prepared3);
+    worker_running3=true; worker3(0); worker_running3=false;
+    struct display_3d_report report; savage3d_qualification_report(&report);
+    assert(bciwc_records3==1 && !locked3 && !bciwc_maps3);   /* the mapping is the qualification's, not the step's */
+    const bool tested=variant3!=95 && variant3!=98;
+    assert(bciwc_calls3==(variant3==95 || variant3==98 ? 0u : 1u));
+    assert((bciwc_marker_ops3!=0)==(variant3!=98));   /* the attempt store is used unless bciwc=0 */
+    /* kept after a wrong pixel, a hang (round 2: of any burst, review F5)
+     * and for an earlier boot's; round 2 (review F3): held open after a pass */
+    assert((size_of(BCIWC_KEY)!=0)==(variant3==93 || variant3==94 || variant3==95 || variant3==96 || variant3==97));
+    const char *expect=variant3==93 || variant3==96 ?
+            "[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 mismatches=0 control=8 words=29000 us=900 " :
+        variant3==94 ? "[3d] bciwc result=off reason=word_order method=pat line=8 bursts=1 mismatches=3 control=8 " :
+        variant3==95 ? "[3d] bciwc result=off reason=previous_attempt method=none line=0 bursts=0 mismatches=0 control=0 " :
+        variant3==97 && bciwc_arg3 && !strcmp(bciwc_arg3,"restore") ? "[3d] bciwc result=off reason=restore method=pat line=8 bursts=2 mismatches=0 control=8 " :
+        variant3==97 && bciwc_arg3 ? "[3d] bciwc result=off reason=control_engine method=pat line=8 bursts=2 mismatches=0 control=8 " :
+        variant3==97 ? "[3d] bciwc result=off reason=timeout method=pat line=8 bursts=2 mismatches=0 control=8 " :
+        variant3==99 ? "[3d] bciwc result=deferred reason=busy method=none line=0 bursts=0 mismatches=0 control=0 " :
+                       "[3d] bciwc result=off reason=switch_off method=none line=0 bursts=0 mismatches=0 control=0 ";
+    if (strncmp(bciwc_line3,expect,strlen(expect))) fprintf(stderr,"bciwc record: %s\n",bciwc_line3);
+    assert(!strncmp(bciwc_line3,expect,strlen(expect)));
+    assert(strstr(bciwc_line3,variant3==98 ? " switch=0 marker=none " : variant3==96 ? " switch=1 marker=open " :
+        variant3==93 ? " switch=auto marker=open " : variant3==99 ? " switch=auto marker=clear " : " switch=auto marker=retained "));
+    assert(strstr(bciwc_line3,variant3==97 ? " error=-5" : variant3==99 ? " error=-16" : " error=0"));
+    assert(engine3.bciwc.state==(variant3==93 || variant3==96 ? 1 : variant3==99 ? 0 : -1));
+    (void)tested;
+    if (variant3==97) {
+        /* the burst that did not complete: 3D is withdrawn for the boot, the claims stay with the lost device */
+        assert(!engine3.render3d_qualified && report.finished && !report.qualified && !strcmp(report.reason,"bciwc_hang"));
+        printf("fx-bciwc: a %s burst that did not complete withdraws 3D for the boot and keeps the attempt PASS\n",
+            !bciwc_arg3 ? "write-combined" : !strcmp(bciwc_arg3,"restore") ? "give-back" : "control-round");
+        return;
+    }
+    /* every other outcome leaves the admission as it was: 3D on, claims given back */
+    assert(engine3.render3d_qualified && report.finished && report.qualified && !strcmp(report.reason,"upstream_dri"));
+    assert(claimed3==2 && released3==2 && !page_live3);
+    worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1 && !worker3);
+    /* decided for the boot: a later admission does not test again */
+    unsigned calls=bciwc_calls3,ops=bciwc_marker_ops3,records=bciwc_records3;
+    /* Round 2 (review F3): the open attempt outside the presenter. An
+     * activation leaves it open; after a runtime containment (owner.c
+     * bciwc_contain) the device pair goes back and the attempt is annotated
+     * with the reason, once, and never ended; else a clean shutdown ends it. */
+    if (variant3==93 || variant3==96) {
+        worker_running3=true;
+        assert(!savage3d_attempt_owed(&storage,false) && size_of(BCIWC_KEY) && !bciwc_attempt3[0] && bciwc_marker_ops3==ops);
+        if (bciwc_arg3 && !strcmp(bciwc_arg3,"fault")) {
+            engine3.bciwc.state=-1; engine3.bciwc.reason=engine3.bciwc.fault="runtime_hang"; engine3.bciwc.mapped=false;
+            assert(!savage3d_attempt_owed(&storage,false) && bciwc_releases3==1);
+            assert(!strcmp(files[file(BCIWC_KEY)].disk,"accel=attempt\nbciwc=runtime_hang\n"));
+            assert(strstr(bciwc_attempt3,"[3d] bciwc attempt fault reason=runtime_hang why=activation marker=retained annotated=1 error=0"));
+            unsigned annotated=bciwc_marker_ops3;
+            assert(!savage3d_attempt_owed(&storage,true) && bciwc_marker_ops3==annotated && size_of(BCIWC_KEY));
+            worker_running3=false;
+            assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+            puts("fx-bciwc round 2: a runtime fault on the write-combining path keeps the attempt, annotated once, pair released PASS");
+            return;
+        }
+        assert(!savage3d_attempt_owed(&storage,true) && !size_of(BCIWC_KEY) && !bciwc_releases3);
+        assert(strstr(bciwc_attempt3,"[3d] bciwc attempt end why=shutdown ") && strstr(bciwc_attempt3," marker=clear error=0"));
+        assert(!savage3d_attempt_owed(&storage,true));   /* once */
+        worker_running3=false;
+        ops=bciwc_marker_ops3;
+    }
+    assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+    assert(bciwc_calls3==calls && bciwc_marker_ops3==ops && bciwc_records3==records);
+    printf("fx-bciwc owner step %u: %s PASS\n",variant3,
+        variant3==93 ? "pass, attempt held open and ended at a clean shutdown, 3D admitted, record" :
+        variant3==94 ? "wrong pixel, uncached for the boot, attempt kept, 3D admitted" :
+        variant3==95 ? "an earlier boot's attempt: no test, uncached, attempt kept" :
+        variant3==96 ? "bciwc=1 over an earlier attempt: tested again, attempt held open, ended at shutdown" :
+        variant3==99 ? "work in flight: nothing decided, attempt ended, 3D admitted" :
+                       "bciwc=0: no test, no attempt, uncached");
+}
 /* fx-savagefam (89): a Savage3D (8a20, Linux chipset 1, the S3D register
  * set) admitted the same way. Framebuffer and MMIO share BAR0 (fb3.phys);
  * the tiled aperture is BAR0 + 32 MiB (Linux savage_driver_firstopen,
@@ -2597,10 +2744,14 @@ int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
     agp_open_fault3=variant3==76 && argc==3 && !strcmp(argv[2],"open-fault");
+    /* fx-bciwc round 2: 93 fault, 97 control_engine|restore, 65 bciwc */
+    if (argc==3 && ((variant3==93 && !strcmp(argv[2],"fault")) || (variant3==65 && !strcmp(argv[2],"bciwc")) ||
+                    (variant3==97 && (!strcmp(argv[2],"control_engine") || !strcmp(argv[2],"restore")))))
+        bciwc_arg3=argv[2];
     /* The variants test the oracle gates; 65 runs the owner's 2026-11-10
      * default (oracles off: the minimum qualifies every target mode). */
     savage3d_precision_gate=variant3<65 && variant3!=2 && variant3!=5 && variant3!=11 && variant3!=14;
-    if (argc==3 && !agp_open_fault3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
+    if (argc==3 && !agp_open_fault3 && !bciwc_arg3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     /* fx-t30 review 4: the activated engine knows its status register and
@@ -2643,7 +2794,10 @@ int main(int argc,char **argv)
     }
     if (variant3==88 || variant3==90 || variant3==91) { family88(); return 0; }
     if (variant3==89) { family89(); return 0; }
+    if (variant3>=93 && variant3<=99) { bciwc93(); return 0; }
     if (variant3==18) { frame3=true; savage3d_desktop_presented(42); }
+    /* fx-bciwc round 2 (review F7): the SuperSavage probe's call site of the step */
+    if (variant3==65 && bciwc_arg3) { engine3.bciwc.map=bciwc_map3; engine3.bciwc.write=bciwc_write3; engine3.bciwc.release=bciwc_release3; }
     savage3d_boot_diagnostic(&engine3,&fb3);
     unsigned previous_logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);
     assert(!claimed3 && !commits && !stores3 && !prepared3 && !engine3.render3d_qualified);
@@ -2731,6 +2885,18 @@ int main(int argc,char **argv)
         savage3d_desktop_presented(42); assert(reaped3==1);
         savage3d_boot_diagnostic(&engine3,&fb3); savage3d_desktop_presented(42); assert(reaped3==1);
         assert(worker_task3.state==T_DEAD);
+    }
+    if (variant3==65 && bciwc_arg3) {
+        /* The step ran after the probe's qualification and its marker CLEAR,
+         * inside the presenter's 3D section (not deferred): on, the attempt
+         * held open, 3D admitted, the claims given back. */
+        if (strncmp(bciwc_line3,"[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 ",61)) fprintf(stderr,"bciwc record: %s\n",bciwc_line3);
+        assert(bciwc_records3==1 && bciwc_calls3==1 && !strncmp(bciwc_line3,"[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 ",61));
+        assert(strstr(bciwc_line3," switch=auto marker=open ") && strstr(bciwc_line3," error=0"));
+        assert(engine3.bciwc.state==1 && engine3.render3d_qualified && !locked3 && !prepared3);
+        assert(size_of(BCIWC_SUPER_KEY) && !size_of(THREE_KEY) && claimed3==released3 && !page_live3);
+        puts("fx-bciwc round 2: SuperSavage probe call site: the step runs after the probe (result=on, not deferred), attempt open, 3D admitted PASS");
+        goto teardown;
     }
     if (variant3==41) {
         assert(fullsize_calls3==3 && optional_calls3[1]==3 && paced_yields3<400 && now3<SAVAGE3D_PROBE_TOTAL_US);

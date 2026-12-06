@@ -150,6 +150,10 @@ struct trap_frame;
 void hangdiag_start(void);                     /* drivers_init, task context */
 void hangdiag_tick(const struct trap_frame *); /* PIT interrupt */
 void hangdiag_nmi(struct trap_frame *);        /* vector 2, before anything else */
+/* fx-bciwc round 2: the count of NMIs taken (every source), for a caller
+ * that measures how often an NMI lands inside an interrupts-off section
+ * (s3savage write-combined BCI lines). Never NULL. */
+CKM_EXPORT const volatile uint32_t *hangdiag_nmi_counter(void);
 void hangdiag_soft_lockup(const struct trap_frame *, bool first); /* sched_watchdog */
 void hangdiag_touch(void);                     /* a legitimate long IF-off section */
 void hangdiag_phase(enum hd_phase, const char *detail);

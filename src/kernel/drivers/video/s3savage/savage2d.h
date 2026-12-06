@@ -52,6 +52,15 @@ struct savage_io {
      * only inside FIFO credit already proved by the owner. */
     void (*write_bci)(void *, const uint32_t *, unsigned);
 };
+/* fx-bciwc: the word-order qualification's target, a linear 32-bit row the
+ * caller owns exclusively: `width` pixels at VRAM offset `base` with the
+ * destination descriptor `bd` (the Mesa clear's explicit PBD), and how the
+ * CPU reads pixel x of it back once the engine is idle. */
+struct savage_bciwc_target {
+    uint32_t base, bd, width;
+    uint32_t (*read)(void *ctx, uint32_t x);
+    void *ctx;
+};
 struct savage2d {
     struct savage_ddx *ddx;
     _Alignas(8) uint8_t ddx_storage[32768];
@@ -147,6 +156,55 @@ struct savage2d {
 #define SAVAGE_STORE_QUEUE_WAIT 2u
     struct savage_store_stats { uint64_t words, us, max_us; uint32_t bursts, slow, stalled; } store[3];
     uint64_t exact_reads, exact_blocked;
+    /* fx-bciwc (owner.c savage2d_bciwc_qualify, docs/validation/fx-bciwc.md):
+     * state 0 = not decided this boot, 1 = the WC path is on (the
+     * qualification passed on this machine), -1 = uncached for the boot
+     * (reason). mapped: the WC alias is live (it goes with the register
+     * mapping at a stop and comes back at the next activation); testing:
+     * the qualification's own WC bursts. method/line_words: the mapping and
+     * the CPU's WC buffer line. bursts/mismatches/control_bursts: the last
+     * qualification's WC bursts, their wrong pixels, and the uncached
+     * control bursts before them. wc_words/uc_words: BCI words of the feed
+     * by path, cleared by the 3D owner every second ([3d] store). */
+    struct savage_bciwc {
+        /* The transport, set by the production init (hw_bciwc_map,
+         * hw_write_bci_wc) or a host model; NULL: no write-combining path.
+         * map: on = a second, write-combining mapping of the BCI window
+         * beside the uncached registers; returns the method (BCI_WC_PAT,
+         * BCI_WC_MTRR), 0 when the machine has none, or a negative error,
+         * and the words of one WC buffer line; off = that mapping revoked.
+         * write: the same ascending words as io.write_bci; the whole buffer
+         * lines go through the WC mapping, each drained by its fence before
+         * the next store, the rest through the uncached one; returns the
+         * words that went write-combined. No word is left in a WC buffer
+         * when it returns. Both take io.ctx. */
+        int (*map)(void *, bool on, unsigned *line_words);
+        unsigned (*write)(void *, const uint32_t *, unsigned);
+        /* fx-bciwc round 2 (review F6): give back what map(on) took beyond
+         * the page tables (the one device MTRR pair of the MTRR method),
+         * once the path is refused for the boot. NULL: nothing to give. */
+        void (*release)(void *);
+        int state;
+        bool mapped, testing;
+        int method;
+        unsigned line_words;
+        const char *reason;
+        uint32_t bursts, mismatches, control_bursts;
+        uint64_t test_us, test_words;
+        uint64_t wc_words, uc_words;
+        /* fx-bciwc round 2: cpu = CPUID.1:EAX of the machine (the PAT
+         * erratum decision, review F2), set by map(on); wc_total = words
+         * sent write-combined this boot (never cleared); fault = the
+         * runtime reason that switched a qualified machine to uncached
+         * (review F3: a hang or fault with WC words this boot), the 3D
+         * owner keeps the durable attempt for it; nmi_in_line = NMIs taken
+         * between the first store and the fence of a WC line this boot
+         * (review F4, hw_write_bci_wc). */
+        uint32_t cpu;
+        uint64_t wc_total;
+        const char *fault;
+        uint32_t nmi_in_line;
+    } bciwc;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * 3D owner per Mesa client. Off: the ring deadlines of before Part B
      * (a batch inherits the oldest pending batch's deadline, no renewal on
@@ -463,6 +521,16 @@ int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
  * may continue in a new window); an error only for an unproven completion
  * (render3d_hang) or a refused/invalid request. */
 int savage2d_render3d_stream(struct savage2d *, const uint32_t *, unsigned, unsigned *consumed);
+/* fx-bciwc (owner.c; docs/validation/fx-bciwc.md): the word-order
+ * qualification of the write-combining BCI path, once a boot, inside the 3D
+ * owner's presenter section with 3D qualified and nothing in flight. 0 with
+ * bciwc.state decided (1 on, -1 off and bciwc.reason), -EBUSY with nothing
+ * decided, or the engine's fault after a burst that did not complete
+ * (contained by the stream's hang path; the caller withdraws 3D).
+ * savage2d_bciwc_switch: the boot option, -1 "bciwc=0" (uncached), 1
+ * "bciwc=1" (qualify again over a retained attempt marker), else 0. */
+int savage2d_bciwc_qualify(struct savage2d *, const struct savage_bciwc_target *);
+int savage2d_bciwc_switch(void);
 /* A disjoint driver-owned 128 KiB VRAM COB: required on early chips and
  * Savage2000, the upstream default on Savage4-class parts (fx-savagecob).
  * Zero means none. No register access on invalid family/geometry/reservation. */

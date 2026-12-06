@@ -504,6 +504,32 @@ done:
     return wc;
 }
 
+/* fx-bciwc round 2 (review F2): the CPUs on which Linux does not use PAT
+ * write-combining at all. Linux v6.1 arch/x86/kernel/cpu/intel.c
+ * early_init_intel 309-319: "There is a known erratum on Pentium III and
+ * Core Solo and Core Duo CPUs. " Page with PAT set to WC while associated
+ * MTRR is UC may consolidate to UC " Because of this erratum, it is better
+ * to stick with setting WC in MTRR rather than using PAT on these CPUs.
+ * Enable PAT WC only on P4, Core 2 or later CPUs." and clears
+ * X86_FEATURE_PAT when c->x86 == 6 && c->x86_model < 15 (the model with
+ * the extended-model bits, Intel SDM Vol. 2A CPUID: DisplayModel for
+ * family 6 and 15). That is the Pentium Pro, II, III (the trial machine's
+ * Pentium III-M, model 0xB), Pentium M and Core Solo/Duo. A device range
+ * in the PCI hole is UC by MTRR (the default type or a BIOS UC pair), the
+ * erratum's case, so a PAT WC alias of it may run uncached there. The
+ * existing PAT layout (mtrr_pat_write_combining) is unchanged; only the
+ * device alias (vmm_alias_device_wc) consults this. Read-only, no MSR. */
+bool mtrr_pat_wc_erratum(void)
+{
+    uint32_t a, b, c, d, vendor[3];
+    cpuid(0, &a, &vendor[0], &vendor[2], &vendor[1]);
+    if (a < 1 || memcmp(vendor, "GenuineIntel", 12)) return false;
+    cpuid(1, &a, &b, &c, &d);
+    const unsigned family = (a >> 8) & 15u;
+    const unsigned model = ((a >> 4) & 15u) | (family == 6u || family == 15u ? ((a >> 16) & 15u) << 4 : 0u);
+    return family == 6u && model < 15u;
+}
+
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Kernel:
  * detection at QUERY and write combining without PAT"): the variable pairs
  * Glide programs for a Voodoo add-in board, used on CPUs whose PAT cannot
@@ -521,7 +547,7 @@ done:
  * free. One device (the first Voodoo board); a repeated call answers the
  * first result. Same SDM 12.11.8 sequence as the framebuffer's pairs. */
 static struct mtrr_state device_state;
-static struct { uint32_t phys, wc_bytes, uc_bytes; bool tried, ok; } device;
+static struct { uint32_t phys, wc_bytes, uc_bytes; bool tried, ok; unsigned programmed, slot[2]; } device;
 static bool exact_pair(const struct mtrr_state *s, const struct mtrr_pair *p, uint64_t base, uint64_t size,
                        unsigned type)
 {
@@ -621,12 +647,49 @@ bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_b
     }
     ok = why[0] == 'o';
     device.ok = ok;
+    if (ok) { device.programmed = programmed; device.slot[0] = r[0].slot; device.slot[1] = r[1].slot; }
 done:
     irq_restore(flags);
     klog("[mm] mtrr device wc base=%08x size=%u uc=%u result=%s programmed=%u reused=%u",
          phys, wc_bytes, uc_bytes, why, (programmed & 1u) + (programmed >> 1 & 1u),
          (unsigned)r[0].have + (unsigned)(n > 1 && r[1].have));
     return ok;
+}
+
+/* fx-bciwc round 2 (review F6): give the device range back. Only the
+ * holder of exactly [phys, phys + wc_bytes) without a UC part releases it:
+ * the pair this module programmed is disabled again (same SDM 12.11.8
+ * sequence; a pair that was already present, BIOS or earlier, is left as it
+ * was), and the device is untried, so the next request (a Voodoo board's)
+ * is decided afresh. The caller has revoked its write-combining aliases;
+ * an uncached alias stays UC (Table 12-7). Thread context, UP. */
+bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes)
+{
+    uint32_t flags = irq_save();
+    if (!device.tried || !device.ok || device.phys != phys || device.wc_bytes != wc_bytes || device.uc_bytes) {
+        irq_restore(flags);
+        return false;
+    }
+    const char *why = "ok";
+    unsigned released = 0;
+    if (device.programmed & 1u) {
+        const uint32_t msr = MTRR_BASE + 2 * device.slot[0];
+        const uint64_t def = rdmsr(MTRR_DEF);
+        /* Only the pair as this module wrote it. */
+        if (rdmsr(msr) != (phys | TYPE_WC) || !(rdmsr(msr + 1) & MTRR_VALID)) why = "changed";
+        else {
+            struct set_regs regs = set_begin(def);
+            wrmsr(msr + 1, 0);
+            wrmsr(msr, 0);
+            set_end(def, regs);
+            released = 1;
+            if ((rdmsr(msr + 1) & MTRR_VALID) || rdmsr(MTRR_DEF) != def) why = "readback-failed";
+        }
+    }
+    memset(&device, 0, sizeof(device));
+    irq_restore(flags);
+    klog("[mm] mtrr device wc release base=%08x size=%u result=%s released=%u", phys, wc_bytes, why, released);
+    return why[0] == 'o';
 }
 
 void framebuffer_write_drain(void) { if (enabled) cpu_write_drain(); }
