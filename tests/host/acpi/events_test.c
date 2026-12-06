@@ -166,7 +166,7 @@ static int sleep_enter(int (*enter)(void *),void *arg) {
     return e;
 }
 static const struct fw_ops ops={allocate,release,charge,map,unmap,clock100ns,pause_ms,stall,thread,lock,unlock,access,
-    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice,wake_prepare,wake_finish,sleep_enter};
+    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice,wake_prepare,wake_finish,sleep_enter,NULL};
 static void fire(void)
 { assert(irq_fn); fw_interrupt=true; (void)irq_fn(irq_context); fw_interrupt=false; }
 static void repeat(void *arg)
@@ -289,6 +289,17 @@ int main(int argc, char **argv)
         !strcmp(scenario,"init-failure") || !strcmp(scenario,"global-lock") || !strcmp(scenario,"shared-power") || !strcmp(scenario,"battery-limit") ||
         !strcmp(scenario,"provider-busy") || !strcmp(scenario,"t23-legacy");
     assert(publishes && !activations == !fw_owned);
+    if (!strcmp(scenario,"partial-load")) {
+        /* fx-e500in: a partial namespace (a refused module-level read) is
+         * described but never owned: no provider reservation, no enable or
+         * port write; the firmware (APM) keeps power. */
+        struct fw_budget_report b; fw_budget_snapshot(&b);
+        assert(!s && !fw_owned && !reserves && !enables && !writes && p.ownership==CIUKI_POWER_FIRMWARE);
+        assert(b.denied>=1 && b.load_tolerated>=1 && !strcmp(b.denied_kind,"io") && b.denied_address==0x72 && !strcmp(b.denied_stage,"load"));
+        assert(!live && !maps);
+        printf("PASS power %s: refused io:72 at load, namespace described, power stays with the firmware\n",scenario);
+        return 0;
+    }
     if (fails) {
         assert(s && !fw_owned && !acpi_power_can_off());
         assert(finish_called && !live && !maps);

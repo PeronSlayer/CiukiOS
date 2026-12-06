@@ -12,6 +12,7 @@
 #define I8042_EIO 5
 #define I8042_ETIMEDOUT 110
 #define I8042_EPROTO 71
+#define I8042_ENODEV 19             /* fx-e500in: no controller (Linux i8042_flush) */
 /* Bounded, retained native activation evidence. Repeated step names describe
  * separate sequence phases; index is their chronological order. reset_* are
  * device configuration stages, never an unqualified FF/BAT reset. */
@@ -42,12 +43,18 @@ struct i8042_stats {
     int last_error;
     uint8_t initial_config, config, aux_id; /* last proven PS/2 protocol: 0/3/4 */
     bool active, pending_command, quarantined, firmware;
+    /* fx-e500in: a native-first failure released the claims to the firmware
+     * path; handback_error is the CTR restore/keyboard F4 result. */
+    bool handback;
+    int handback_error;
 };
 
 /* Thread context with IF=1, after registry/scheduler initialization.
  * Firmware-first returns -ENOSYS before claims, PIC changes or port I/O.
  * Native activation transfers only the registry's exact "input" leases.
- * Failure after hardware access retains all claims in quarantine. */
+ * Failure after hardware access retains all claims in quarantine, except on
+ * the native-first path (fx-e500in), where the initial CTR is restored and
+ * the claims are released for the firmware input fallback (stats.handback). */
 int i8042_init(void);
 int i8042_stop(gen_t generation);
 const char *i8042_backend(void);

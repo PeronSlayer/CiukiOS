@@ -27,6 +27,7 @@ static unsigned checks, failures;
 static uint8_t ram[4 * 1024 * 1024];
 static uint8_t physical[65536];
 static bool cmos_model;
+static uint8_t cmos2_index, cmos2_values[128]; static unsigned cmos2_reads; /* fx-e500in */
 static uint8_t cmos_index, cmos_values[128];
 static unsigned cmos_data_reads, cmos_data_writes, cmos_nmi_cycles;
 static unsigned hw_reads, hw_writes, enters;
@@ -188,6 +189,11 @@ static uint8_t inb(uint16_t p) {
     case 0x3d5: return panel_cr[panel_ci];
     default: break;
     }
+    if (cmos_model && p==0x73) {                 /* fx-e500in: upper bank */
+        CHECK(!(flags&V86_IF));
+        cmos2_reads++;
+        return cmos2_values[cmos2_index&0x7F];
+    }
     if (cmos_model && (p==0x70 || p==0x71)) {
         CHECK(!(flags&V86_IF) && p==0x71);
         cmos_data_reads++;
@@ -201,6 +207,11 @@ static void outb(uint16_t p, uint8_t b)
     if (panel_model && (p==0x3c4 || p==0x3c5 || p==0x3d4 || p==0x3d5)) {
         if (p==0x3c4) panel_si=b; else if (p==0x3c5) panel_sr[panel_si]=b;
         else if (p==0x3d4) panel_ci=b; else panel_cr[panel_ci]=b;
+        return;
+    }
+    if (cmos_model && (p==0x72 || p==0x73)) {   /* fx-e500in: upper bank */
+        CHECK(!(flags&V86_IF));
+        if (p==0x72) cmos2_index=b; else cmos2_values[cmos2_index&0x7F]=b;
         return;
     }
     if (cmos_model && (p==0x70 || p==0x71)) {
@@ -1174,6 +1185,23 @@ static void test_observed_input(void)
     switch_fake(&caller);
     CHECK(fwinput_poll(ev, ARRAY_SIZE(ev)) == 3 && decoder.stats.packets == 1);
     CHECK(ev[0].type == FWINPUT_REL && ev[0].value == 2 && ev[1].value == 1 && ev[2].type == FWINPUT_BUTTON);
+    /* fx-e500in: BIOS-framed packets without bit 3: button bits with zero
+     * motion are published (right pressed, left released, then right
+     * released); motion without bit 3 is rejected and recorded. */
+    static const uint8_t framed[3][3] = { {0x02, 0, 0}, {0x01, 5, 0}, {0x00, 0, 0} };
+    for (unsigned i = 0; i < 3; i++)
+        for (unsigned j = 0; j < 3; j++) ring->packets[1 + i][j] = framed[i][j];
+    ring->head = 4;
+    switch_fake(vm_thread);
+    service_input();
+    service_input();
+    switch_fake(&caller);
+    CHECK(fwinput_poll(ev, ARRAY_SIZE(ev)) == 3 && decoder.stats.packets == 3);
+    CHECK(ev[0].type == FWINPUT_BUTTON && ev[0].code == 0 && !ev[0].value);
+    CHECK(ev[1].type == FWINPUT_BUTTON && ev[1].code == 1 && ev[1].value == 1);
+    CHECK(ev[2].type == FWINPUT_BUTTON && ev[2].code == 1 && !ev[2].value);
+    CHECK(decoder.stats.nobit3_packets == 2 && decoder.stats.rejected_packets == 1 && decoder.stats.last_rejected == 0x000501);
+    CHECK(logged("[fwinput] mouse packet rejected bytes=01,05,00 count=1 nobit3_accepted=1"));
     backend.mouse = false;
 
     /* Status errors and malformed sequences reset held state; a fresh make
@@ -1247,6 +1275,8 @@ static void test_worker(void)
     g_boot.input_policy = CBI_INPUT_FIRMWARE;
     CHECK(biosvm_init() == -V86_EPERM); /* policy alone has no provenance */
     g_boot.flags |= CBI_F_INPUT_DETECTED;
+    CHECK(biosvm_init() == -V86_EPERM); /* fx-e500in: a platform match probes native first */
+    g_boot.flags |= CBI_F_INPUT_FORCED;
     CHECK(!biosvm_init() && biosvm_backend_state() == BIOSVM_READY);
     test_runtime_mappings();
     CHECK(vm_memory(0, 0, 4, true) == ram);
@@ -1362,6 +1392,7 @@ static void boot_fixture(bool irq_reservations)
     memset(ram, 0, sizeof(ram));
     memset(&firmware, 0, sizeof(firmware));
     memset(&decoder, 0, sizeof(decoder));
+    logged_rejections = 0;
     memset(&backend, 0, sizeof(backend));
     memset(&state, 0, sizeof(state));
     memset(&public_input, 0, sizeof(public_input));
@@ -1371,6 +1402,7 @@ static void boot_fixture(bool irq_reservations)
     memset(public_delivered, 0, sizeof(public_delivered));
     physical[0x21] = physical[0xA1] = 0xFF;
     cmos_model=false; rtc_index_shadow=rtc_saved_index=cmos_index=0;
+    cmos2_index=0; cmos2_reads=0; memset(cmos2_values,0,sizeof(cmos2_values)); apm_cmos2_index=0;
     cmos_data_reads=cmos_data_writes=cmos_nmi_cycles=0;
     memset(cmos_values,0,sizeof(cmos_values));
     input_wait = 0; input_reflections = 0;
@@ -1776,6 +1808,81 @@ static void test_input_fallback(void)
     continuation = 0;
     CHECK(biosvm_input_fallback() == -V86_EIO && lease_count == 4);
     puts("BIOS input fallback: clean software lease release, adapter failure and busy/quarantined refusal PASS");
+}
+
+/* fx-e500in: the native-first driver (i8042.c handback) transferred the
+ * exact "input" reservations and released them after a native failure. The
+ * firmware fallback then claims the ports and IRQs anew; without a handback
+ * the missing reservations still refuse the lease. */
+static void native_handback_release(void)
+{
+    for (unsigned i = 0; i < registry_count(); i++) {
+        const struct resource *r = registry_get(i);
+        if (r->state != RS_FIRMWARE || strcmp(r->owner, "input")) continue;
+        CHECK(!registry_claim_reserved((int)i, r->generation, "i8042"));
+        CHECK(!registry_release((int)i, registry_get(i)->generation));
+    }
+}
+static void test_native_first_handback(void)
+{
+    boot_fixture(true);
+    native_handback_release();
+    state.initialized = state.firmware = true;          /* init.c after the handback */
+    CHECK(biosvm_init() == -V86_EPERM && logged("input_reservations_missing") && !lease_count);
+    boot_fixture(true);
+    native_handback_release();
+    state.initialized = state.firmware = state.native_first = state.input_handback = true;
+    CHECK(!biosvm_init() && lease_count == 4 && input_enabled && logged("step=lease_claim type=0 start=60"));
+    CHECK(logged("step=lease_claim type=0 start=64") && irq_fake[1] && irq_fake[12]);
+    unsigned owned = 0;
+    for (unsigned i = 0; i < registry_count(); i++)
+        if (!strcmp(registry_get(i)->owner, "firmware-input")) { owned++; CHECK(registry_get(i)->state == RS_ACTIVE); }
+    CHECK(owned == 4 && !counters.quarantines);
+    puts("BIOS input after a native-first handback: fresh port/IRQ leases, refusal without a handback PASS");
+}
+
+/* fx-e500in: the E500 APM BIOS (5300) selects index 78h in the upper CMOS
+ * bank; the monitor keeps that index private and serializes the data cycle
+ * through the native accessor, as for 70h/71h. */
+static void test_apm_cmos_bank2(void)
+{
+    boot_fixture(true);
+    cmos_model = true; cmos2_values[0x78] = 0x5A;
+    uint32_t v = 0x78;
+    unsigned writes = hw_writes;
+    CHECK(!apm_io(0, 0x72, 1, true, &v) && apm_cmos2_index == 0x78 && hw_writes == writes);
+    v = 0;
+    CHECK(!apm_io(0, 0x73, 1, false, &v) && v == 0x5A && cmos2_reads == 1 && cmos2_index == 0x78);
+    v = 0x33;
+    CHECK(!apm_io(0, 0x73, 1, true, &v) && cmos2_values[0x78] == 0x33);
+    v = 0;
+    CHECK(!apm_io(0, 0x72, 1, false, &v) && v == 0x78 && (flags & V86_IF));
+    CHECK(apm_io(0, 0x72, 2, false, &v) == -ENOSYS);      /* byte pair only, no window */
+    puts("APM CMOS upper bank: private 72h index, 73h data through the native accessor PASS");
+}
+
+/* fx-e500in: fwinput_decode_packet, the BIOS-framed packet form. */
+static void test_framed_packets(void)
+{
+    struct fwinput_decoder d = {0};
+    struct fwinput_event ev[8];
+    static const uint8_t press[3] = {0x01, 0, 0}, release[3] = {0, 0, 0}, moving[3] = {0x01, 5, 0};
+    static const uint8_t signed_hdr[3] = {0x11, 0, 0}, normal[3] = {0x2A, 3, 0xFE}, overflow[3] = {0x48, 0, 0};
+    fwinput_decode_mouse(&d, 0x08, 1);                     /* a stale partial stream */
+    fwinput_decode_packet(&d, press, 2);
+    CHECK(!d.mouse_count && fwinput_decode_poll(&d, ev, 8) == 1 && ev[0].type == FWINPUT_BUTTON && !ev[0].code && ev[0].value == 1);
+    fwinput_decode_packet(&d, release, 3);
+    CHECK(fwinput_decode_poll(&d, ev, 8) == 1 && !ev[0].code && !ev[0].value && d.stats.nobit3_packets == 2);
+    fwinput_decode_packet(&d, moving, 4);
+    fwinput_decode_packet(&d, signed_hdr, 4);
+    CHECK(!fwinput_decode_poll(&d, ev, 8) && d.stats.rejected_packets == 2 && d.stats.last_rejected == 0x11);
+    CHECK(d.stats.malformed == 2 && !d.stats.loss);
+    fwinput_decode_packet(&d, normal, 5);
+    CHECK(fwinput_decode_poll(&d, ev, 8) == 3 && ev[0].code == FWINPUT_X && ev[0].value == 3);
+    CHECK(ev[1].code == FWINPUT_Y && ev[1].value == 2 && ev[2].type == FWINPUT_BUTTON && ev[2].code == 1);
+    fwinput_decode_packet(&d, overflow, 6);
+    CHECK(fwinput_decode_poll(&d, ev, 8) == 1 && ev[0].type == FWINPUT_RESYNC && d.stats.rejected_packets == 3);
+    puts("firmware framed mouse packets: button-only without bit 3, motion/sign without bit 3 rejected, overflow loss PASS");
 }
 
 static void test_pm_timer(void)
@@ -3355,6 +3462,9 @@ int main(int argc,char **argv)
     test_lease_failures();
     test_ebda_extents();
     test_input_fallback();
+    test_native_first_handback();
+    test_framed_packets();
+    test_apm_cmos_bank2();
     test_pm_timer();
     test_port61_refresh();
     test_dpms();

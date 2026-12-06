@@ -41,6 +41,22 @@ uint8_t fs_cmos_read(uint8_t reg)
     rtc_end(0);
     return value;
 }
+/* fx-e500in: the PIIX4/ICH upper 128 bytes behind 72h/73h, one index/data
+ * cycle with IRQs off. The callers keep their own index shadow: the APM BIOS
+ * monitor (vm/biosvm.c apm_io) and ACPI AML reads (acpi/osl.c). */
+uint8_t fs_cmos_bank2_data(uint8_t index, bool write, uint8_t value)
+{
+    uint32_t f = irq_save();
+    outb(0x72, index);
+    if (write) outb(0x73, value);
+    else value = inb(0x73);
+    irq_restore(f);
+    return value;
+}
+uint8_t fs_cmos_read_bank(unsigned bank, uint8_t index)
+{
+    return bank ? fs_cmos_bank2_data(index, false, 0) : fs_cmos_read(index);
+}
 uint8_t fs_floppy_cmos_types(void) { return fs_cmos_read(0x10); }
 uint8_t fs_cmos_bios_data(uint8_t index, bool write, uint8_t value)
 {

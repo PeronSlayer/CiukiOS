@@ -47,6 +47,17 @@ Safe mode starts with firmware regardless of the policy byte. The copied
 boot-info and flags remain evidence of the request; drivers use the effective
 selection.
 
+**fx-e500in amendment (2026-12-06, pending the owner's confirmation).** The
+platform match no longer selects firmware first: `CBI_F_INPUT_DETECTED`
+without FORCED or Safe mode probes the native driver first, as Linux probes
+the 8042 directly when no PnP node describes it (`i8042-acpipnpio.h`). The
+native driver adds a read-only presence stage (Linux
+`i8042_controller_check`) and, on failure, restores the CTR it read and
+releases its claims instead of quarantining them; the kernel then uses the
+firmware path, whose leases biosvm claims anew. FORCED and Safe mode keep
+firmware first; the T23 sequence is unchanged. Evidence and sources:
+[fx-e500in](../validation/fx-e500in.md).
+
 Activation order is framebuffer, input, ATA, then the existing services.
 Input tries BIOS VM then firmware adapter. Either failure records the
 firmware error, detaches the firmware software producers and attempts native

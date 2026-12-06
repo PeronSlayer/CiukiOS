@@ -46,7 +46,8 @@ def generate(out):
              'serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable',
              'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over',
              'ddc', 'ddc-extensions', 'ddc-short', 'ddc-checksum', 'ddc-inactive', 'ddc-base-only',
-             'ddc-crt-panel', 'ddc-two-panels')
+             'ddc-crt-panel', 'ddc-two-panels', 'module-read', 'module-memory',
+             'e500-region', 'e500-region-denied')
     for case in cases:
         aml = base
         if case.startswith('ddc'):
@@ -103,6 +104,41 @@ def generate(out):
             region = b'\x5b\x80IO00' + bytes([3 if case == 'ec' else 1]) + integer(0x80) + integer(1)
             field = pkg(b'\x5b\x81', b'IO00\x01REG0\x08')
             aml = scope(b'\\_SB_', region + field + (device('BAD0', method('_HID', b'\xa4REG0')) if case == 'ec' else b'\x70\x01REG0'))
+        if case in ('module-read', 'module-memory'):
+            # fx-e500in: module-level AML that reads hardware during the table
+            # load, as 1999-2000 notebook DSDTs do: If (LEqual (REG0, One))
+            # { Store (One, FLAG) } over CMOS bank 2 (SystemIO 72h, the port
+            # the Armada E500's APM BIOS uses) or the BDA's EBDA segment word
+            # (SystemMemory 40Eh). No lease exists at load: the read is
+            # refused, ACPICA continues, the devices are still described.
+            if case == 'module-read':
+                region = b'\x5b\x80CMS2\x01' + integer(0x72) + integer(2)
+                field = pkg(b'\x5b\x81', b'CMS2\x01REG0\x08')
+            else:
+                region = b'\x5b\x80BDA0\x00' + integer(0x40e) + integer(2)
+                field = pkg(b'\x5b\x81', b'BDA0\x02REG0\x10')
+            mlc = pkg(b'\xa0', b'\x93REG0\x01' + b'\x70\x01FLAG')
+            aml = base + name('FLAG', integer(0)) + region + field + mlc
+        if case in ('e500-region', 'e500-region-denied'):
+            # fx-e500in: the Armada E500 DSDT shape (COMPAQ ARMADAE7, acpi4linux
+            # 2004-01-12). OperationRegion (C0E7, SystemMemory, C0E6 (), 0x100)
+            # takes its base from CMOS: extended CMOS 01h/02h behind 72h/73h
+            # and standard 30h/31h behind 70h/71h (\_SB.C011). C041 takes its
+            # base from a ROM word at F8000h (C03E, C040). ACPICA executes the
+            # table as a method, so dswexec.c evaluates these operands during
+            # the load; a failing method there aborts the whole table.
+            cms1 = b'\x5b\x80CMS1\x01' + integer(0x70) + integer(2)
+            fld1 = pkg(b'\x5b\x81', b'CMS1\x01IDX1\x08DAT1\x08')
+            cms2 = b'\x5b\x80CMS2\x01' + integer(0x72) + integer(2)
+            fld2 = pkg(b'\x5b\x81', b'CMS2\x01IDX2\x08DAT2\x08')
+            topm = method('TOPM', b'\x70' + integer(1) + b'IDX2' + b'\x70' + integer(0x30) + b'IDX1' +
+                          b'\xa4\x72\x79DAT2' + integer(16) + b'\x00\x79DAT1' + integer(10) + b'\x00\x00')
+            mbox = b'\x5b\x80MBOX\x00TOPM' + integer(0x100)
+            romw = b'\x5b\x80ROMW\x00' + integer(0xf8000) + integer(2)
+            fldr = pkg(b'\x5b\x81', b'ROMW\x02ROMP\x10')
+            romb = method('ROMB', b'\xa4\x72ROMP' + integer(0xf0000) + b'\x00')
+            rbox = b'\x5b\x80RBOX\x00ROMB' + integer(5)
+            aml = base + cms1 + fld1 + cms2 + fld2 + topm + mbox + romw + fldr + romb + rbox
         if case == 'aml': aml = b'\x5b\x82\x4f'  # Truncated device/PkgLength.
         dsdt = sdt('DSDT', aml)
         if case == 'checksum': dsdt[-1] ^= 1
@@ -137,7 +173,8 @@ def generate(out):
                      'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback',
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-                     'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')
+                     'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout',
+                     'partial-load')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4
@@ -220,6 +257,10 @@ def generate(out):
         aml += name('\\PTSV',integer(0)) + pkg(b'\x14',b'_PTS\x01'+pts)
         if case.startswith('video'):
             aml += name('\\DOSV',integer(7)) + name('\\BRTV',integer(30)) + name('\\BIDX',integer(2))
+        if case == 'partial-load':
+            # fx-e500in: a module-level CMOS bank-2 read (no lease at load).
+            aml += name('FLAG',integer(0)) + b'\x5b\x80CMS2\x01' + integer(0x72) + integer(2)
+            aml += pkg(b'\x5b\x81', b'CMS2\x01REG0\x08') + pkg(b'\xa0', b'\x93REG0\x01' + b'\x70\x01FLAG')
         aml += scope(b'\\_GPE',method('_L00',pkg(b'\xa2',b'\x01\xa3') if case == 'gpe-loop' else b'\x86\\\x2e_SB_PWRB\x0a\x80'))
         image = bytearray(0x100000)
         dsdt = sdt('DSDT',aml); image[0x10000:0x10000+len(dsdt)] = dsdt

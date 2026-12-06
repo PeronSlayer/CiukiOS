@@ -281,7 +281,7 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
     fw_budget_stage("tables", NULL);
     fw_pnp_discover();
     status = fw_tables_discover(rsdp);
-    bool initialized = false;
+    bool initialized = false, partial = false;
     if (!status) {
         fw_budget_stage("load", NULL);
         fw_budget_begin(100000, FW_LOAD_RUN_MS);
@@ -289,8 +289,14 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
         AcpiGbl_EnableInterpreterSlack = FALSE;
         AcpiGbl_EnableTableValidation = TRUE;
         if (!status) status = AcpiInitializeTables(NULL, FW_MAX, FALSE);
-        if (!status) status = AcpiLoadTables();
+        /* fx-e500in: a Compaq Armada E500 (ACPI 1.0 tables) failed here with
+         * AE_ACCESS: its DSDT computes OperationRegion bases from CMOS and
+         * BIOS ROM words while it loads (osl.c CMOS shim and ROM window now
+         * serve those reads). A refusal that remains is recorded instead of
+         * failing the whole inventory; the namespace is then partial. */
+        if (!status) { fw_load_tolerance(true); status = AcpiLoadTables(); fw_load_tolerance(false); }
         if (fw_error()) status = fw_error();
+        partial = !status && fw_load_tolerated();
         fw_budget_end();
         if (!status) fw_pm_blocks_capture(); /* fx-18: APM BIOS port window */
         if (!status) fw_s5_hint_capture();   /* fx-acpioff: \_S5 for the S5 register fallback */
@@ -306,7 +312,9 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
             fw_budget_stage("walk", NULL);
             status = AcpiWalkNamespace(ACPI_TYPE_ANY, ACPI_ROOT_OBJECT, 64, device, NULL, NULL, NULL);
         }
-        if (!status && power) {
+        /* A partial namespace is described, never owned: battery, thermal,
+         * lid and soft-off stay with the firmware (APM on such a machine). */
+        if (!status && power && !partial) {
             if (flags & CIUKI_FIRMWARE_TRUNCATED) status = AE_LIMIT;
             fw_budget_stage("collect", NULL);
             /* Bind EC first, before dependent thermal/battery AML. */
@@ -327,12 +335,12 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
         if (initialized && !fw_owned) (void)AcpiTerminate();
     }
     if (!power && !status && fw_run_error()) status = fw_run_error();
-    if (power && status && !fw_owned) {
-        fw_power.error = status;
+    if (power && (status || partial) && !fw_owned) {
+        fw_power.error = status ? status : AE_ACCESS;
         if (fw_power.ownership == CIUKI_POWER_PENDING) fw_power.ownership = CIUKI_POWER_FIRMWARE;
         fw_power_publish();
     }
-    if (status) flags |= CIUKI_FIRMWARE_INCOMPLETE;
+    if (status || partial) flags |= CIUKI_FIRMWARE_INCOMPLETE;
     fw_budget_end();
     fw_scan_end();
     if (!fw_owned) { fw_os_cleanup(); fw_runtime = false; }

@@ -47,6 +47,9 @@ struct fw_ops {
     int (*wake_prepare)(uint32_t facs);
     void (*wake_finish)(void);
     int (*sleep_enter)(int (*)(void *),void *);
+    /* fx-e500in: read one CMOS byte; bank 0 = 70h/71h, bank 1 = 72h/73h.
+     * NULL: AML CMOS access is refused like any unleased port. */
+    uint8_t (*cmos_read)(unsigned bank, uint8_t index);
 };
 extern const struct fw_ops fw_kernel_ops;
 extern const struct fw_ops *fw_os;
@@ -83,7 +86,26 @@ struct fw_budget_report {
     uint32_t run_us, wall_us, steps, run_limit_ms, wall_cap_ms;
     uint32_t scan_run_us, scan_wall_us, first_error, semaphore_timeouts;
     bool expired, run_clock;
+    /* fx-e500in: accesses the region policy refused (map = AcpiOsMapMemory
+     * outside a validated table, io/mem/pci = an OSL read or write), the
+     * first one's place, and the runtime errors the load stage tolerated. */
+    uint32_t denied, denied_address, denied_width, load_tolerated, cmos_reads, rom_maps;
+    const char *denied_kind, *denied_stage;
+    char denied_node[5];
+    bool denied_write;
 };
+/* fx-e500in: ACPICA ignores a runtime error in module-level code during the
+ * table load ("One runtime error during the table load should not cause the
+ * entire table to not be loaded", psobject.c AcpiPsCompleteOp) and in object
+ * initialization (nsinit.c); a failing method called from a region operand
+ * still aborts and unloads its table (psparse.c, nsload.c), which the
+ * inventory then reports as incomplete. Around AcpiLoadTables only, a policy refusal
+ * (AE_ACCESS) and the AE_NO_MEMORY/AE_NOT_EXIST ACPICA derives from it are
+ * recorded, not made sticky; malformed AML, budget expiry and allocation
+ * failures stay fatal. fw_load_tolerated() > 0 marks the namespace partial. */
+void fw_load_tolerance(bool on);
+uint32_t fw_load_tolerated(void);
+void fw_deny(const char *kind, uint64_t address, unsigned width, bool write);
 void fw_budget_snapshot(struct fw_budget_report *);
 void fw_budget_cancel(void);
 void fw_budget_end(void);

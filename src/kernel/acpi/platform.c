@@ -100,6 +100,9 @@ static void pause_ms(uint32_t n) { if (n) task_sleep_ms(n); else task_yield(); }
 static uint64_t thread(void) { return g_current ? g_current->id : 1; }
 static uint32_t lock(void) { return irq_save(); }
 static void unlock(uint32_t f) { irq_restore(f); }
+/* fx-e500in: AML CMOS reads through the sole native accessor (fs_cmos.inc). */
+extern uint8_t fs_cmos_read_bank(unsigned bank, uint8_t index);
+static uint8_t cmos_read(unsigned bank, uint8_t index) { return fs_cmos_read_bank(bank, index); }
 static ACPI_STATUS access(unsigned space, uint64_t a, unsigned width, UINT64 *value, const ACPI_PCI_ID *pci)
 {
     if (!fw_region_check(space, a, width, pci)) return AE_ACCESS;
@@ -286,7 +289,7 @@ static void wake_finish(void)
 }
 const struct fw_ops fw_kernel_ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, udelay, thread, lock, unlock, access,
     write_access, claim_port, sci, unsci, finish, provider_reserve, provider_activate, provider_retire, provider_publish,
-    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter};
+    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter, cmos_read};
 void *fw_inventory_storage(size_t bytes) { return kpages_alloc(bytes); }
 static void com_pnp_thread(void *unused)
 {
@@ -318,6 +321,14 @@ static void inventory_thread(void *unused)
     klog("[acpi] scan run_us=%u wall_us=%u run_clock=%s first_error=%u first_stage=%s first_node=%s semaphore_timeouts=%u",
          b.scan_run_us, b.scan_wall_us, b.run_clock ? "task" : "wall", b.first_error, b.first_stage,
          b.first_node[0] ? b.first_node : "-", b.semaphore_timeouts);
+    /* fx-e500in: the first refused access (kind:address/width) and the
+     * load-stage runtime errors tolerated as ACPICA tolerates them. */
+    if (b.denied || b.load_tolerated)
+        klog("[acpi] denied count=%u first=%s:%x/%u write=%u stage=%s node=%s load_tolerated=%u partial=%u",
+             b.denied, b.denied_kind, b.denied_address, b.denied_width, b.denied_write ? 1u : 0u, b.denied_stage,
+             b.denied_node[0] ? b.denied_node : "-", b.load_tolerated, b.load_tolerated && !s ? 1u : 0u);
+    if (b.cmos_reads || b.rom_maps)
+        klog("[acpi] aml cmos_reads=%u rom_maps=%u", b.cmos_reads, b.rom_maps);
     if (b.expired)
         klog("[acpi] budget expired reason=%s stage=%s node=%s run_us=%u wall_us=%u steps=%u run_limit_ms=%u wall_cap_ms=%u scan_cap_ms=%u",
              b.reason, b.stage, b.node[0] ? b.node : "-", b.run_us, b.wall_us, b.steps, b.run_limit_ms, b.wall_cap_ms, FW_SCAN_WALL_MS);

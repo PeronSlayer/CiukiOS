@@ -442,6 +442,9 @@ static int map_firmware(void)
     return 0;
 }
 
+/* fx-e500in: weak so fixtures without the activation owner keep the rule. */
+extern bool drivers_input_handback(void) __attribute__((weak));
+
 static int claim_input(void)
 {
     static const struct { enum res_type type; uint32_t start; } wanted[] = {
@@ -477,15 +480,18 @@ static int claim_input(void)
             }
         }
     }
-    if (handles[0] < 0 || handles[1] < 0)
+    /* fx-e500in: a native-first attempt that failed released the transferred
+     * port reservations (i8042 handback); only then are they claimed anew. */
+    bool handback = drivers_input_handback && drivers_input_handback();
+    if ((handles[0] < 0 || handles[1] < 0) && !(handback && handles[0] < 0 && handles[1] < 0))
         return init_error("input_reservations_missing", -V86_EPERM);
     for (unsigned n = 0; n < ARRAY_SIZE(wanted); n++) {
         int h = handles[n], rc;
         if (h >= 0) {
             rc = registry_claim_reserved(h, generations[n], "firmware-input");
         } else {
-            unsigned irq = wanted[n].start;
-            h = registry_claim(RES_IRQ, irq, irq + 1, "firmware-input", false);
+            uint32_t start = wanted[n].start;
+            h = registry_claim(wanted[n].type, start, start + 1, "firmware-input", false);
             rc = h < 0 ? h : 0;
         }
         klog("[biosvm] step=lease_%s type=%u start=%x handle=%d old_generation=%u result=%d",
@@ -762,6 +768,7 @@ static void apm_note(uint16_t port, unsigned width, bool write, uint8_t kind)
     klog("[apm] io port=%04x width=%u write=%u fn=%04x kind=%s", port, width, (unsigned)write,
          apm_function, apm_port_kind_name(kind));
 }
+static uint8_t apm_cmos2_index; /* fx-e500in: the APM BIOS's private 72h index */
 static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     (void)arg;
@@ -779,6 +786,18 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
             if (write) firmware.rtc_index = (uint8_t)*value;
             else *value = firmware.rtc_index;
         } else *value = fs_cmos_bios_data(firmware.rtc_index, write, (uint8_t)*value);
+        return 0;
+    }
+    /* fx-e500in: the Compaq Armada E500 APM BIOS (function 5300) selects an
+     * index in the upper CMOS bank (72h/73h; its DSDT uses the same pair).
+     * Same rule as 70h/71h: a private index, data through the native CMOS
+     * accessor. */
+    if (width == 1 && (port == 0x72 || port == 0x73)) {
+        firmware.stats.io[V86_RTC]++;
+        if (port == 0x72) {
+            if (write) apm_cmos2_index = (uint8_t)*value;
+            else *value = apm_cmos2_index;
+        } else *value = fs_cmos_bank2_data(apm_cmos2_index, write, (uint8_t)*value);
         return 0;
     }
     if (!delay_io(arg, port, width, write, value)) {

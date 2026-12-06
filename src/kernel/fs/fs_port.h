@@ -105,6 +105,8 @@ int fs_request_check(void);
  * read of port 70h (not a readable index register on the PC/AT). */
 uint8_t fs_floppy_cmos_types(void);
 uint8_t fs_cmos_read(uint8_t reg); /* fx-26: native only (no FS_HOST definition) */
+uint8_t fs_cmos_read_bank(unsigned bank, uint8_t index); /* fx-e500in: ACPI AML, native only */
+uint8_t fs_cmos_bank2_data(uint8_t index, bool write, uint8_t value); /* fx-e500in: APM BIOS, native only */
 /* Kernel APM broker only: one byte under the RTC lock, with the firmware's
  * full index/NMI byte applied temporarily and native index restored. */
 uint8_t fs_cmos_bios_data(uint8_t index, bool write, uint8_t value);
@@ -473,6 +475,13 @@ struct fs_rtc_ops {
 };
 struct fs_rtc_sample { uint8_t second, minute, hour, day, month, year, control, valid; };
 bool fs_rtc_decode(const struct fs_rtc_sample *, uint16_t *, uint16_t *, uint8_t *);
+/* fx-e500in: the last sample fs_rtc_read took, register A, and the verdict:
+ * ok, no UIP-stable sample in 100 ms, a non-BCD digit, or a calendar field
+ * out of range. VRT and SET are recorded in sample.valid/control only. */
+enum { FS_RTC_OK, FS_RTC_UNSTABLE, FS_RTC_DIGIT, FS_RTC_RANGE };
+struct fs_rtc_report { struct fs_rtc_sample sample; uint8_t freq, result; bool sampled; };
+void fs_rtc_last(struct fs_rtc_report *);
+const char *fs_rtc_result_name(unsigned);
 bool fs_rtc_read(const struct fs_rtc_ops *, void *, uint16_t *, uint16_t *, uint8_t *);
 struct fs_rtc_writer { struct fs_rtc_ops sample; void (*write)(void *, uint8_t, uint8_t); };
 bool fs_rtc_write(const struct fs_rtc_writer *, void *, uint16_t, uint16_t, uint8_t);
