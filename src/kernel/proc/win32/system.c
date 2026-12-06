@@ -6,6 +6,7 @@
 #include <ciuki/security.h>
 #include <ciuki/security_device.h>
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
+extern void gameport_demand(void) __attribute__((weak));
 extern int joystick_identity_query(struct ciuki_joystick_identity *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak));
@@ -142,8 +143,10 @@ uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
   if (a->action == W32_S_JOYSTICK) {
     struct ciuki_joystick_control q;
-    if(!security_process_live(t->process) ||
-       (!security_device_session(t->process) && !security_device_system(t->process))) a->error=5;
+    bool allowed=security_process_live(t->process) &&
+       (security_device_session(t->process) || security_device_system(t->process));
+    if(allowed && gameport_demand) gameport_demand(); /* fx-kstart: a joystick client read */
+    if(!allowed) a->error=5;
     else if(a->value==CIUKI_JOY_IDENTITY_QUERY) {
       struct ciuki_joystick_identity id;
       if(a->extra!=sizeof(id) || copy_from_user(&id,a->low,sizeof(id))) a->error=998;

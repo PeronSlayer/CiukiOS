@@ -933,6 +933,40 @@ static void test_task_scanners(void)
     done("kmod shared: task_references (entry, argument, control block, stack) and task_stack_references (saved EIP, EBP chain; caller and zombies skipped) PASS");
 }
 
+/* fx-kstart: never-started kernel workers are reported from 30 s of uptime:
+ * one pass always, then only on a count change at least 60 s later, four
+ * passes at most; started, running, zombie and user tasks are not named. */
+static void test_unstarted_report(void)
+{
+    fresh();
+    build_tasks();
+    g_current = &scan[2];
+    strcpy(scan[0].name, "gameport"); scan[0].id = 41;
+    strcpy(scan[1].name, "busy"); strcpy(scan[2].name, "self");
+    task_unstarted_report(29999);
+    CHECK(!log_count("[kstart]"));
+    task_unstarted_report(30000);
+    CHECK(log_count("[kstart] blocked_before_first_run count=1 uptime_ms=30000") == 1);
+    CHECK(log_count("[kstart] blocked_before_first_run worker=gameport id=41") == 1);
+    CHECK(log_count("worker=busy") == 0 && log_count("worker=self") == 0);
+    task_unstarted_report(200000);                     /* same count: no repeat */
+    CHECK(log_count("[kstart]") == 2);
+    scan[0].state = T_READY;                           /* task_start: queued, not blocked */
+    task_unstarted_report(200000);
+    CHECK(log_count("count=0 uptime_ms=200000") == 1 && log_count("[kstart]") == 3);
+    scan[0].state = T_BLOCKED; scan[0].user = true;    /* user payloads are started by their owners */
+    task_unstarted_report(400000);
+    CHECK(log_count("[kstart]") == 3);
+    scan[0].user = false;
+    task_unstarted_report(400000 + 30000);             /* changed, 230 s after the last pass */
+    CHECK(log_count("count=1 uptime_ms=430000") == 1);
+    scan[0].state = T_ZOMBIE; task_unstarted_report(600000);
+    CHECK(log_count("count=0 uptime_ms=600000") == 1);
+    scan[0].state = T_BLOCKED; task_unstarted_report(900000); /* fifth pass refused */
+    CHECK(log_count("uptime_ms=900000") == 0);
+    done("kmod shared: fx-kstart blocked-before-first-run record (30 s, change-driven, capped, kernel tasks only) PASS");
+}
+
 int main(void)
 {
     current(0);
@@ -953,6 +987,7 @@ int main(void)
     test_order_names();
     test_sync_scanner();
     test_task_scanners();
+    test_unstarted_report();
     if (failures) { printf("kmod shared: %u FAILURES\n", failures); return 1; }
     puts("kmod shared: PASS (0 failures)");
     return 0;

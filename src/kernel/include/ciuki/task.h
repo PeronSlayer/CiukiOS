@@ -47,6 +47,9 @@ void task_stack_init(void *base);  /* unused stack only, before its first frame 
 unsigned task_stack_high_water(const struct task *t);
 unsigned task_canary_errors(void);
 unsigned task_present_guards(void);
+/* fx-kstart: diagnostic record of named kernel workers still blocked before
+ * their first run (created, never task_start) 30 s or more after boot. */
+void task_unstarted_report(uint64_t now_ms);
 extern uint64_t g_task_switches_other;   /* user -> user switches not caused by the timer */
 extern volatile bool g_measure_stop;     /* measured tasks are blocked once the target is reached */
 extern uint32_t g_starvation_boosts;

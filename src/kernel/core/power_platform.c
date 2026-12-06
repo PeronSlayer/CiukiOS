@@ -172,7 +172,11 @@ int power_platform_start(void)
     static const struct power_source_platform services = {
         .quiesce_dma = platform_quiesce_dma, .resume = platform_resume, .suspend_dma = platform_suspend_dma};
     int e = power_source_set_platform(&services);
-    if (e) { klog("[power] platform owner=none error=%d", e); return e; } /* worker never started */
+    if (e) {
+        /* fx-kstart: the worker never started: reap it, so a retry creates one task. */
+        task_kill(quiesce_worker, e); task_reap(quiesce_worker); quiesce_worker = 0;
+        klog("[power] platform owner=none error=%d", e); return e;
+    }
     task_start(quiesce_worker);
     owner_installed = true;
     klog("[power] platform owner=installed services=quiesce_dma,resume,suspend_dma acpi_tables=%u", g_boot.acpi_rsdp_phys != 0);

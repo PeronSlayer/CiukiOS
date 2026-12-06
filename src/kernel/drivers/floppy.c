@@ -3,6 +3,7 @@
  * rel-1.16.3 src/hw/floppy.c. No donor implementation copied.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "floppy.h"
+#include <ciuki/firmware_abi.h>
 #define FDC_TIMEOUT 8000u
 #define FDC_COMMAND 2000u
 
@@ -23,6 +24,48 @@ int fdc_pnp(struct fdc_evidence *e, const char *id, uint64_t base,
     /* Secondary controllers need separate routing evidence; never truncate. */
     if (base!=0x3f0 || length<6 || irq!=6 || dma!=2) { e->routed=false; return -FS_EOPNOTSUPP; }
     e->base=(uint16_t)base; e->irq=irq; e->dma=dma; e->routed=true; return 0;
+}
+/* fx-kstart: the ACPI inventory (acpi/inventory.c extent) marks every record
+ * with an IRQ ROUTING_UNQUALIFIED and gives the IRQ descriptor's flags (an
+ * ISA IRQNoFlags/IRQ(Edge,ActiveHigh,Exclusive) descriptor is 7), as the COM
+ * owner accepts (com.c com_firmware_assigned). Requiring DISCOVERED and zero
+ * IRQ flags refused every described controller. The legacy ISA route stays
+ * the only one accepted: 3F0h-3F5h/3F7h, edge active-high IRQ 6, DMA 2.
+ * Firmware resource types 0..2 are the registry's RES_PORT/IRQ/DMA (com.c). */
+static bool fdc_record_id(const struct ciuki_firmware_record *r)
+{
+    if (!strncmp(r->hid,"PNP0700",8)) return true;
+    for (unsigned i=0;i<r->cid_count && i<4;i++) if (!strncmp(r->cid[i],"PNP0700",8)) return true;
+    return false;
+}
+bool fdc_firmware_record(struct fdc_evidence *e, const struct ciuki_firmware_record *r, bool found)
+{
+    if (!e || !r || !fdc_record_id(r)) return false;
+    if (found) { e->routed=false; return true; } /* ambiguous controllers are not probed */
+    bool main=false, dir=false, irq=false, dma=false;
+    for (unsigned i=0;i<r->resource_count && i<8;i++) {
+        const struct ciuki_firmware_resource *s=&r->resources[i];
+        if (s->end<=s->start) continue;
+        if (s->type==RES_PORT && !s->flags) {
+            if (s->start<=0x3f2 && s->end>=0x3f6) main=true;
+            if (s->start<=0x3f7 && s->end>=0x3f8) dir=true;
+        }
+        if (s->type==RES_IRQ && s->start==6 && s->end==7 && s->flags==7) irq=true;
+        if (s->type==RES_DMA && !s->flags && s->start==2 && s->end==3) dma=true;
+    }
+    e->pnp=true;
+    e->routed=main && dir && irq && dma && !r->flags &&
+        (r->state==CIUKI_FIRMWARE_DISCOVERED || r->state==CIUKI_FIRMWARE_ROUTING_UNQUALIFIED);
+    return true;
+}
+const char *fdc_boot_gate(const struct fdc_evidence *e, int discovery, bool found, bool irq6_level, uint8_t cmos)
+{
+    if (!(cmos>>4) && !(cmos&15)) return "fdc_not_present";
+    if ((cmos>>4)>5 || (cmos&15)>5) return "fdc_cmos_type_unsupported";
+    if (!found && discovery) return "fdc_not_present";
+    if (!e || !e->routed) return found ? "fdc_firmware_resources_unqualified" : "fdc_not_present";
+    if (irq6_level) return "fdc_irq6_level_triggered";
+    return 0;
 }
 static uint8_t rd(struct fdc *c, unsigned r) { return c->io.read(c->io.ctx,c->evidence.base+r); }
 static void wr(struct fdc *c, unsigned r, uint8_t b) { c->io.write(c->io.ctx,c->evidence.base+r,b); }

@@ -36,6 +36,7 @@ CKM_EXPORT_RETAINS(gameport, gameport_withdraw) int gameport_admit_borrowed(uint
 CKM_EXPORT void gameport_withdraw(uint16_t,const void *);
 int gameport_pci_base(const struct pci_func *, uint16_t *);
 void gameport_poll(void);
+void gameport_demand(void); /* fx-kstart: a client read joysticks (no port access) */
 void gameport_init(void);
 int gameport_hid_query(uint32_t, void *);
 int joystick_hid_query(uint32_t, void *);

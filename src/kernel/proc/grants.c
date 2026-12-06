@@ -907,6 +907,7 @@ extern int input_keyboard_settings(const struct ciuki_keyboard_settings *) __att
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
+extern void gameport_demand(void) __attribute__((weak));
 extern int joystick_settings_calibrate(const struct ciuki_joystick_control *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak)); /* sec-user-05 */
 extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
@@ -1048,6 +1049,7 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
     }
     if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
     if (!err && !security_process_live(p)) err=-EACCES;
+    if (!err && gameport_demand) gameport_demand(); /* fx-kstart: rediscover empty game ports */
     if (!err) {
         uint32_t flags=irq_save();
         if (command==INPUT_HID_CALIBRATE && joystick_settings_calibrate) {

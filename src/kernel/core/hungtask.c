@@ -24,6 +24,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/sync.h>
 #pragma weak channel_process_backlog
+#pragma weak task_unstarted_report /* core/task_scan.c; reduced host harnesses omit it */
 #pragma weak input_pending_age
 #pragma weak task_input_reader_task
 
@@ -371,6 +372,7 @@ static void scan(uint64_t now)
     }
     if (dump) auto_dump(now, "hung");
     desktop_scan(now);
+    if (task_unstarted_report) task_unstarted_report(now); /* fx-kstart */
 }
 
 static void sysrq_dump(uint32_t request)
