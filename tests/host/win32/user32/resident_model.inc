@@ -2,6 +2,7 @@
 static BOOL resident_model_enabled,resident_model_refuse_offscreen,resident_model_refuse_primary;
 static DWORD resident_model_bpp, resident_model_shown, resident_model_serial;
 static unsigned resident_model_reads, resident_model_writes, resident_model_copies, resident_model_fills;
+static uint64_t resident_model_fill_px; /* fx-hlquit: pixels filled */
 /* fx-hlblack: USER's one-pixel handle probe (display.c resident_handle_lost)
  * is not a window or screen readback; it is counted on its own. */
 static unsigned resident_model_probes;
@@ -22,7 +23,7 @@ static struct resident_model_surface *resident_model_find(DWORD id) {
 static void resident_model_reset(void) {
   for (unsigned i=0;i<32;i++) free(resident_model_surfaces[i].pixels);
   memset(resident_model_surfaces,0,sizeof(resident_model_surfaces));
-  resident_model_shown=resident_model_reads=resident_model_writes=resident_model_copies=resident_model_fills=resident_model_probes=0;
+  resident_model_shown=resident_model_reads=resident_model_writes=resident_model_copies=resident_model_fills=resident_model_probes=0;resident_model_fill_px=0;
   resident_model_refuse_offscreen=resident_model_refuse_primary=0;resident_model_composing=0;resident_model_refused=0;resident_model_race_target=resident_model_race_source=0;resident_model_stale_proofs=resident_model_stale_shows=0;
 }
 /* display_present.c resident_forget (composition by the desktop, a cache
@@ -86,6 +87,7 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
   resident_model_writes+=q->operation==CIUKI_PRESENT2D_WRITE;
   resident_model_copies+=q->operation==CIUKI_PRESENT2D_COPY;
   resident_model_fills+=q->operation==CIUKI_PRESENT2D_FILL;
+  if (q->operation==CIUKI_PRESENT2D_FILL) resident_model_fill_px+=(uint64_t)q->width*q->height;
   for (DWORD row=0;row<q->height;row++) {
     DWORD y=from==s && q->y>q->source_y ? q->height-1-row : row;
     uint8_t *dst=s->pixels+((DWORD)q->y+y)*s->pitch+(DWORD)q->x*bytes;

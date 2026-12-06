@@ -622,6 +622,25 @@ bool file_syscall(struct trap_frame *tf)
         tf->eax != CIUKI_SYS_FILE_INFO) return false;
     struct process *p = proc_current();
     if(p&&channel_is_pipe&&desktop_fd_syscall&&channel_is_pipe(desktop_fd(p,(int32_t)tf->ebx))&&desktop_fd_syscall(tf))return true;
+    /* fx-hlquit: read() of the display descriptor is the mode-change counter
+     * (execution-abi.md, f1-23: "Reading exactly four bytes from the owner's
+     * display fd returns its current nonblocking u32 mode-change counter"),
+     * answered by the desktop descriptor layer (syscalls_desktop.c). This
+     * dispatcher claims every call of rows 29..51 first and file_dispatch
+     * knows no display descriptor: the read was -EBADF on every integrated
+     * kernel since f1-23, and the session desktop's display_poll returned at
+     * its first step on every turn. The desktop therefore never followed a
+     * mode it had not set itself: composing over a lease in another mode
+     * (trial upd13m, boot 137: "lease-compose-stall ... size_wait=71
+     * size=1024x768 fb=640x480 ... poll=read poll_error=9", Half-Life's quit
+     * confirmation never drawn; six of six such records in two boots). Only
+     * READ differs between the two layers for a display descriptor (close,
+     * dup and fcntl are the descriptor table's; every other row is an error
+     * in both). */
+    if(p&&tf->eax==CIUKI_SYS_READ&&desktop_fd_syscall){
+        const struct desktop_description *display=desktop_fd(p,(int32_t)tf->ebx);
+        if(display&&display->kind==DESKTOP_DISPLAY&&desktop_fd_syscall(tf))return true;
+    }
     tf->eax = (uint32_t)(p ? file_dispatch(p, tf) : -ENOSYS);
     return true;
 }

@@ -40,6 +40,19 @@ class LogonFrameTests(unittest.TestCase):
                         str(ROOT / 'tests/host/security/pointer_dispatch_test.c'), '-o', str(program)], check=True)
         subprocess.run([str(program)], check=True)
 
+    def test_display_read_dispatch(self):
+        # fx-hlquit: read(display) reaches the desktop descriptor layer through the real dispatcher.
+        out = ROOT / 'build/host/security/logon_frames'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'display-read-dispatch'
+        subprocess.run(['clang', '-std=c17', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                        '-flto', '-fuse-ld=lld', '-mllvm', '-inline-threshold=10000',
+                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I', str(ROOT / 'src/kernel/include'),
+                        str(ROOT / 'tests/host/security/display_read_dispatch_test.c'), '-o', str(program)], check=True)
+        subprocess.run([str(program)], check=True, timeout=120)
+
     def test_i686(self):
         out = ROOT / 'build/host/security/logon_frames'
         out.mkdir(parents=True, exist_ok=True)

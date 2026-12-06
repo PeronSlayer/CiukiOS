@@ -81,6 +81,7 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-hlblack2 late resident primary:',result.stdout)
         self.assertIn('PASS fx-hlblack3 software pointer on a flipped resident primary',result.stdout)
         self.assertIn('PASS fx-hlblack3 composition handover',result.stdout)
+        self.assertIn('PASS fx-hlquit late visible resident primary',result.stdout)
         print(result.stdout,end='')
     def test_grant_handoff(self):
         program,env=self.build('tests/host/display_grant_handoff_test.c',['-fsanitize=address,undefined'])

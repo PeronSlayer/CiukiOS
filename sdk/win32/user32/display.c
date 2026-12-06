@@ -1521,9 +1521,43 @@ static void gdi_compose(RECT area, BOOL black) {
   }
   UINT bytes = gdi.bpp / 8;
   if (black && primary) {
-    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
-        .x=area.left,.y=area.top,.width=(DWORD)(area.right-area.left),.height=(DWORD)(area.bottom-area.top)};
-    if ((gdi.compose_error=resident_primary_submit(&q))) return;
+    /* fx-hlquit: black only where no window's pixels follow. The resident
+     * primary can be the page on the screen (a primary on the visible rows,
+     * or the flipped page it shows), and the whole AREA filled black before
+     * the windows were copied over it was seen: the launcher menu blanked
+     * and redrew itself in steps (trial upd13m, boot 137, Half-Life's
+     * launcher after the game, "present2d method=visible ... row=0", every
+     * window composed by WRITE because the engine had no offscreen rows
+     * yet). Windows 98 GDI draws each window straight over the old pixels
+     * and paints the background only where no window is. What a GDI window
+     * has drawn (drawn_rect and its pieces, exactly what the loop below
+     * writes) is taken out; an OpenGL window keeps the black neutral
+     * picture (its ICD owns the pixels). u32_region_sub may merge pieces
+     * into their bounding box: the fill is then larger, never smaller. */
+    static struct u32_region fill;
+    fill.n = 1; fill.r[0] = area;
+    for (UINT k = 0; k < n && fill.n; k++) {
+      struct u32_window *w = order[k];
+      RECT box;
+      if (w->pixel_format || !drawn_rect(w, &box))
+        continue;
+      const struct drawn_part *part = drawn_part_of(w);
+      if (!part) { u32_region_sub(&fill, box); continue; }
+      POINT o = u32_surface_origin(w);
+      for (UINT j = 0; j < part->region.n && fill.n; j++) {
+        RECT piece = part->region.r[j];
+        OffsetRect(&piece, o.x, o.y);
+        u32_region_sub(&fill, piece);
+      }
+    }
+    for (UINT j = 0; j < fill.n; j++) {
+      RECT r = fill.r[j];
+      if (!IntersectRect(&r, &r, &area))
+        continue;
+      struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
+          .x=r.left,.y=r.top,.width=(DWORD)(r.right-r.left),.height=(DWORD)(r.bottom-r.top)};
+      if ((gdi.compose_error=resident_primary_submit(&q))) return;
+    }
   } else if (black)
     for (LONG y = area.top; y < area.bottom; y++)
       __builtin_memset(gdi.pixels + y * gdi.pitch + area.left * bytes, 0,

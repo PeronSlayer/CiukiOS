@@ -1453,7 +1453,25 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
         struct fb_rect screen={0,0,(int32_t)f.width,(int32_t)f.height};
         kmutex_lock(&lease_lock);
         e=admission(t->process,a);
-        if (!e) e=!fbdev_resident_command ? -EOPNOTSUPP : seed ?
+        /* fx-hlquit: the same holds for a primary placed on the visible
+         * rows (no offscreen rows for it: the engine offers none, a 3D
+         * owner holds them, or their proof is still owed). Once this lease
+         * has shown a frame, row 0 is the screen's picture and the primary
+         * simply is that picture; clearing it blanked the whole screen
+         * between the last RAM FRAME and the consumer's first upload, which
+         * then redrew the screen band by band in view (trial upd13m, boot
+         * 137: Half-Life's launcher after the game, "first-frame ...
+         * path=direct", the accelerator ready 1.4 s later, "present2d
+         * method=visible ... row=0"; the owner: "the menu keeps drawing
+         * itself, flashing, then settles"). Before the first frame the rows
+         * hold the mode set's neutral picture and the clear defines them. */
+        bool kept=!seed && !q.source && !dst.row && !awaiting_first_frame && !epoch_lost &&
+            dst.width==f.width && dst.height==f.height &&
+            (f.bpp==8 || gamma_hw || resident_gamma_identity(&gamma));
+        if (!e && !q.source)
+            klog("[display] present2d primary generation=%u row=%u first=%u end=%u start=%s",
+                 a->generation,dst.row,resident_next,resident_end,seed ? "seed" : kept ? "kept" : "clear");
+        if (!e && !kept) e=!fbdev_resident_command ? -EOPNOTSUPP : seed ?
             fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_COPY,&screen,0,(int32_t)dst.row,0,NULL,0) :
             fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_FILL,&clear,0,0,0,NULL,0);
         kmutex_unlock(&lease_lock);

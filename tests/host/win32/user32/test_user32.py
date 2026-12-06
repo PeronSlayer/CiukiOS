@@ -170,6 +170,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlblack2 USER resident coherence:',output)
         self.assertIn('PASS fx-hlblack3 USER:',output)
         self.assertIn('PASS fx-hlblack3 USER resident dialog:',output)
+        self.assertIn('PASS fx-hlquit USER composition on a shown resident primary:',output)
         self.assertIn('PASS fx-hltrain USER:',output)
         self.assertIn('PASS fx-hltrain USER sections:',output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)

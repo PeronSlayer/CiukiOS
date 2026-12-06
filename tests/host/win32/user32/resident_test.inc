@@ -34,6 +34,44 @@ static void test_resident_primary_attach(void) {
     CHECK(DestroyWindow(root));u32_pump();discard();
   }
 }
+/* fx-hlquit: trial upd13m (boot 137), Half-Life's launcher after the game:
+ * a resident primary on the visible rows and no offscreen rows for windows
+ * ("present2d method=visible ... row=0"), so every complete composition
+ * went through gdi_compose with black: the whole screen was filled black,
+ * then each window was written over it, in view. Only the pixels no window
+ * has drawn are filled now; a launcher that covers the screen is never
+ * blanked, and the composed picture is the same. */
+static void test_resident_compose_no_blank(void) {
+  for (unsigned bpp=16;bpp<=32;bpp+=16) for (unsigned covered=0;covered<2;covered++) {
+    resident_model_reset();resident_model_bpp=bpp;resident_model_refuse_offscreen=1;
+    HWND root=CreateWindowExA(0,"USER fixture","HL launcher",WS_VISIBLE|WS_POPUP,0,0,640,480,0,0,0,0);
+    HWND dialog=CreateWindowExA(0,"USER fixture","Quit",WS_VISIBLE|WS_POPUP,161,141,318,198,root,0,0,0);
+    CHECK(root && dialog);u32_pump();ValidateRect(root,0);ValidateRect(dialog,0);
+    struct u32_window *w=u32_window(root),*d=u32_window(dialog);CHECK(w && d);
+    struct dd_lease l;CHECK(!w32_user_display_lease(U32_PTR(root),640,480,bpp,&l) && l.active);
+    hl_fill(w,covered ? (RECT){0,0,640,480} : (RECT){0,0,320,240},0xff0000);
+    hl_fill(d,(RECT){0,0,318,198},0x00ff00);
+    u32_flush_now();
+    resident_model_fill_px=0;unsigned fills=resident_model_fills;
+    CHECK(MsgWaitForMultipleObjects(0,0,0,1000,QS_ALLINPUT)==W32_WAIT_TIMEOUT);   /* the grace period's complete composition */
+    u32_flush_now();
+    CHECK(resident_model_shown);
+    /* Uncovered: the screen less the launcher's drawn 320x240 and the
+     * dialog (161,141 318x198), whose 159x99 overlap counts once. */
+    uint64_t want=covered ? 0 : (uint64_t)640*480-(uint64_t)320*240-((uint64_t)318*198-(uint64_t)159*99);
+    if (resident_model_fill_px!=want)
+      printf("fx-hlquit compose fill bpp=%u covered=%u: %llu px filled in %u FILL(s), expected %llu\n",bpp,covered,
+             (unsigned long long)resident_model_fill_px,resident_model_fills-fills,(unsigned long long)want);
+    CHECK(resident_model_fill_px==want);
+    DWORD red=bpp==16 ? 0xf800u : 0xff0000u, green=bpp==16 ? 0x7e0u : 0xff00u;
+    CHECK(resident_model_pixel(5,5)==red && resident_model_pixel(200,200)==green);
+    CHECK(resident_model_pixel(630,470)==(covered ? red : 0u) && resident_model_pixel(400,100)==(covered ? red : 0u));
+    w32_user_display_release(U32_PTR(root));
+    CHECK(DestroyWindow(dialog) && DestroyWindow(root));u32_pump();discard();
+  }
+  resident_model_reset();
+  puts("PASS fx-hlquit USER composition on a shown resident primary: a launcher that covers the screen is never blanked (no FILL), otherwise only the pixels no window drew are filled black; 16/32 bpp");
+}
 static void test_resident_overlapping_windows(void) {
   if (!host_gdi_proc) return;
   BOOL saved_modules=host_modules,saved_real=real_gdi;
@@ -42,6 +80,7 @@ static void test_resident_overlapping_windows(void) {
   DWORD(W32API *brush)(DWORD)=host_gdi_proc("CreateSolidBrush");
   BOOL(W32API *remove)(DWORD)=host_gdi_proc("DeleteObject");
   test_resident_primary_attach();
+  test_resident_compose_no_blank();
   for (unsigned bpp=16;bpp<=32;bpp+=16) {
     resident_model_reset();resident_model_bpp=bpp;
     HWND root=CreateWindowExA(0,"USER fixture","Resident root",WS_VISIBLE|WS_POPUP,0,0,640,480,0,0,0,0);

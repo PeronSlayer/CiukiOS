@@ -6834,12 +6834,34 @@ static void lease_drawable_select(struct desktop *d)
  * USER cannot show: a ChangeDisplaySettings mode with an OpenGL drawable
  * (Quake III's error console, fx-u13glerror), a GPU-owned drawable, an 8-bit
  * lease (USER leaves those to their program's palette), another process's
- * window, a system dialog, a hidden or minimised drawable. */
+ * window, a system dialog, a hidden or minimised drawable.
+ *
+ * fx-hlquit: a ChangeDisplaySettings mode whose drawable is a plain GDI
+ * window is the same case. Trial upd13m (boot 137): Half-Life's launcher
+ * takes 640x480x16 with DirectDraw at its first start (the lease is the
+ * launcher window's: its dialogs were shown, "gdi-resident-window
+ * hwnd=... size=318x198x16") and with ChangeDisplaySettings when the game
+ * returns to it (the lease is USER's private carrier, "cds-ready"; the
+ * launcher is the drawable by its size, and USER's GDI presenter shows it,
+ * "gdi-primary hwnd=59393"). Its quit confirmation then paused the lease
+ * ("present_lease=compose ... desktop=1"), USER's own frame for it was
+ * refused ("gdi-refused-partial ... error=11", the kernel's answer to the
+ * holder during a composition) and the dialog was never drawn. A drawable
+ * that never took the frame tuple (no BORROW, not the lease's own window,
+ * not GPU-owned) has no DirectDraw or OpenGL presenter: what the leased
+ * screen shows of it is USER's GDI composition, which includes every
+ * visible top-level window of the process. Windows of the drawable's own
+ * GUI thread (its dialogs, menus, drop-downs) stay there; a window of
+ * another thread of the program (Quake III's error console beside its
+ * OpenGL window, fx-u13glerror) keeps the composition, and so does every
+ * window above a drawable that borrowed or holds the tuple. */
 static int lease_holder_presents(const struct desktop *d, const struct desk_client *c, const struct desk_client *q)
 {
-    return !d->v3_lease_cds && (d->v3_lease_bpp==16 || d->v3_lease_bpp==32) &&
-        c->window_id==d->v3_lease_window && !c->gpu_state && !c->v3_cds_borrower &&
-        q->pid==d->v3_lease_pid && q->version==DESK_V3_VERSION && !q->internal && !q->gpu_state;
+    if ((d->v3_lease_bpp!=16 && d->v3_lease_bpp!=32) || c->gpu_state || c->v3_cds_borrower ||
+        q->pid!=d->v3_lease_pid || q->version!=DESK_V3_VERSION || q->internal || q->gpu_state) return 0;
+    if (!d->v3_lease_cds) return c->window_id==d->v3_lease_window;
+    return c->window_id!=d->v3_lease_window && c->pid==d->v3_lease_pid && c->version==DESK_V3_VERSION &&
+        !c->internal && c->v3_win32_tid && q->v3_win32_tid==c->v3_win32_tid;
 }
 #pragma weak desk_lease_compose_record
 void desk_v3_present_update(struct desktop *d)

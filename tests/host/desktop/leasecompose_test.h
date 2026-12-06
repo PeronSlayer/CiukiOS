@@ -264,6 +264,77 @@ static void test_leasecompose_refusals(void)
     lc_end();
     puts("PASS fx-leasecompose refusals: no surface, busy display, refused pointer: refused-frame pace, a stall record with its step (again every 2 s), presents when the refusal ends");
 }
+/* fx-hlquit: trial upd13m (boot 137), Half-Life's quit confirmation over its
+ * launcher's 640x480x16 mode on a 1024x768x32 desktop. The kernel answered
+ * the display descriptor's read() with EBADF (the file syscall dispatcher
+ * never reached the desktop descriptor layer, src/kernel/proc/
+ * syscalls_file.c), so display_poll stopped at its first step and the
+ * composition surface never followed the leased mode:
+ *   "[desktop] lease-compose-stall ms=6597 turns=71 frames=0 ... size_wait=71
+ *    ... size=1024x768 fb=640x480 ... poll=read poll_error=9".
+ * This model's descriptor is a pipe and always answered, so the defect was
+ * invisible here. The cases:
+ *   1. the trial's descriptor (read: EBADF): the stall names the step; when
+ *      read answers (the fixed kernel) the dialog is presented at 640x480;
+ *   2. a lease larger than the desktop (1280x1024x16 over 1024x768x32);
+ *   3. a mode change while the dialog is composed (640x480 -> 800x600 ->
+ *      640x480): each mode is followed and presented whole, nothing in the
+ *      old size reaches the new mode. */
+static void test_hlquit_compose(void)
+{
+    struct desktop *d=&lc_d; struct desk_ops ops;
+    /* 1. */
+    lc_begin(&ops); lc_lease(640,480,16); lc_run(d,300);
+    lc_compose(d,1); d->now_ns=monotonic(); lc_window(d,0,318,198);
+    int display=d->display; d->display=-1;   /* read(): EBADF, as the dispatcher answered */
+    unsigned presents=lc_presents, turns=lc_turns; lc_stall_records=0;
+    lc_run(d,2000);
+    printf("fx-hlquit: unread counter turns=%u presents=%u stall_records=%u size=%ux%u last=%s",lc_turns-turns,
+           lc_presents-presents,lc_stall_records,d->width,d->height,lc_stall_last);
+    assert(lc_presents==presents && !lc_wrong_size && d->width==1024 && d->height==768);
+    assert(lc_stall_records==1 && strstr(lc_stall_last," poll=read poll_error=9") &&
+           strstr(lc_stall_last,"size=1024x768 fb=640x480") && strstr(lc_stall_last,"size_wait="));
+    d->display=display;                      /* the fixed kernel: read() is the change counter */
+    unsigned full=lc_full; presents=lc_presents;
+    lc_run(d,300);
+    assert(d->width==640 && d->height==480 && lc_presents>presents && lc_full>full && !lc_wrong_size);
+    lc_compose(d,0); lc_end();
+    puts("PASS fx-hlquit unread display counter: the trial's stall (poll=read poll_error=9, size=1024x768 fb=640x480) is reproduced; with the counter readable the dialog is composed and presented whole at 640x480");
+    /* 2. */
+    lc_begin(&ops); lc_lease(1280,1024,16); lc_run(d,300);
+    lc_compose(d,1); d->now_ns=monotonic(); lc_window(d,0,318,198);
+    presents=lc_presents; full=lc_full; lc_stall_records=0;
+    lc_run(d,1000);
+    assert(d->width==1280 && d->height==1024 && lc_presents>presents && lc_full>full && !lc_wrong_size && !lc_refused);
+    assert(!lc_stall_records);
+    lc_compose(d,0);
+    lc_mode(1024,768,32,280); lc_suspended=0; d->v3_lease_state=0; d->v3_lease_pid=0;
+    d->frame_valid=d->scanout_valid=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+    presents=lc_presents; full=lc_full;
+    lc_run(d,500);
+    assert(d->width==1024 && d->height==768 && lc_presents>presents && lc_full>full && !lc_wrong_size);
+    lc_end();
+    puts("PASS fx-hlquit larger lease: 1280x1024x16 over a 1024x768x32 desktop, the dialog composed and presented whole at 1280x1024; the desktop's size returns with its mode");
+    /* 3. */
+    lc_begin(&ops); lc_lease(640,480,16); lc_run(d,300);
+    lc_compose(d,1); d->now_ns=monotonic(); lc_window(d,0,318,198);
+    lc_run(d,500);
+    assert(d->width==640 && d->height==480 && !lc_wrong_size);
+    static const uint32_t sizes[][2]={{800,600},{640,480}};
+    for (unsigned k=0;k<2;k++) {
+        lc_mode(sizes[k][0],sizes[k][1],16,273);   /* the holder's new mode; the grant stays resumed while composed */
+        d->v3_lease_w=sizes[k][0]; d->v3_lease_h=sizes[k][1]; d->v3_lease_tuple.generation=lc_fb.generation;
+        presents=lc_presents; full=lc_full; lc_stall_records=0; unsigned wrong=lc_wrong_size;
+        lc_run(d,500);
+        printf("fx-hlquit: mode change with the dialog open %ux%u presents=%u full=%u wrong_size=%u\n",sizes[k][0],sizes[k][1],
+               lc_presents-presents,lc_full-full,lc_wrong_size-wrong);
+        assert(d->width==sizes[k][0] && d->height==sizes[k][1] && lc_presents>presents && lc_full>full);
+        assert(lc_wrong_size==wrong && !lc_stall_records && !lc_refused);
+    }
+    lc_compose(d,0); lc_end();
+    puts("PASS fx-hlquit mode change with a dialog open: 640x480 -> 800x600 -> 640x480 while composed, each mode followed and presented whole, never a frame of the old size");
+}
 static void test_leasecompose(void)
 {
     static struct desktop d; struct desk_ops ops;
@@ -347,6 +418,7 @@ static void test_leasecompose(void)
         startup_display_enabled=0;
     }
     test_leasecompose_refusals();
+    test_hlquit_compose();   /* fx-hlquit */
     native_close(lc_pipe[0]); native_close(lc_pipe[1]); lc_pipe[0]=lc_pipe[1]=-1;
     timing_model=0;
     puts("PASS fx-leasecompose: the composed desktop follows the leased mode and presents the whole screen (16/32/8 bit, other sizes), no 1 ms turns");

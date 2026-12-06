@@ -740,9 +740,14 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS fx-leasecompose refusals:", leasecompose.stdout)
             self.assertIn("[desktop] lease-compose-stall ", leasecompose.stdout)
             self.assertIn(" poll=surface-create poll_error=12", leasecompose.stdout)
+            # fx-hlquit: the trial's unread counter, a larger lease, a mode change with the dialog open
+            self.assertIn("PASS fx-hlquit unread display counter:", leasecompose.stdout)
+            self.assertIn(" poll=read poll_error=9", leasecompose.stdout)
+            self.assertIn("PASS fx-hlquit larger lease:", leasecompose.stdout)
+            self.assertIn("PASS fx-hlquit mode change with a dialog open:", leasecompose.stdout)
             # every composition that ended had presented frames in the leased mode's size
             ended = [line for line in leasecompose.stderr.splitlines() if line.startswith("[desktop] lease-compose ms=")]
-            self.assertEqual(len(ended), 5, leasecompose.stderr)
+            self.assertEqual(len(ended), 8, leasecompose.stderr)   # five leases, three fx-hlquit cases
             for line in ended:
                 self.assertNotIn(" frames=0 ", line)
                 self.assertNotIn(" presents=0 ", line)

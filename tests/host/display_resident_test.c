@@ -716,6 +716,53 @@ static void run_late_primary(bool flips)
     unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
     reserve_hook=NULL;capture_window=NULL;cache_alias_hook=NULL;
 }
+/* fx-hlquit: the same start on an engine with no offscreen rows for the
+ * primary (none offered, a 3D owner holds them, their proof still owed): it
+ * is placed on the visible rows. Trial upd13m (boot 137, Half-Life's launcher
+ * after the game): RAM frames ("first-frame ... path=direct"), the
+ * accelerator ready 1.4 s later, "present2d method=visible ... row=0". The
+ * creation cleared those rows: the screen went black between the last RAM
+ * frame and the consumer's first upload. Once a frame was shown the visible
+ * rows are the primary's picture; before the first frame the clear stays. */
+static void run_late_visible_primary(void)
+{
+    for (unsigned shown_first=0;shown_first<2;shown_first++) {
+        lease_extra=0;
+        lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
+        struct accel_ops engine={.sync=fake_sync,.cpu_ready=fake_ready,.capabilities=fake_caps,.stop=fake_stop,
+            .fill_rect=r_fill,.copy_rect=r_copy};
+        if (shown_first) {
+            fill_source();reference(NULL);assert(!present(0,0));same("RAM frame before a visible resident primary");
+            fill_damage(40,50,30,20);reference(NULL);assert(!present(pack(50,40),pack(20,30)));
+        } else memset(device.mapped,0x6b,(size_t)device.pitch*device.height);   /* whatever the mode set left */
+        acceleration=&engine;
+        unsigned fills=r_fills,copies=r_copies;
+        uint32_t id=r_create(CIUKI_PRESENT2D_PRIMARY,640,480);
+        assert(id && !resident_find(id)->row && !scanout_row);
+        if (shown_first) {
+            if (r_fills!=fills) fprintf(stderr,"late visible primary: %u fill(s) of the shown screen\n",r_fills-fills);
+            assert(r_fills==fills && r_copies==copies);
+            same("the screen after a visible resident primary is created over shown frames");
+            /* The consumer draws a part and shows it: the rest is still the frame. */
+            struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=id,.primary=id,
+                .x=100,.y=120,.width=16,.height=8,.colour=0x07e0};
+            assert(!r_call(&q));
+            q=(struct ciuki_present2d){.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=id,.primary=id,.width=640,.height=480};
+            assert(!r_call(&q) && !scanout_row);
+            for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+                bool patch=x>=100 && x<116 && y>=120 && y<128;
+                const uint8_t *got=device.mapped+(size_t)y*device.pitch+x*2,*want=expected+(size_t)y*device.pitch+x*2;
+                assert(patch ? got[0]==0xe0 && got[1]==0x07 : got[0]==want[0] && got[1]==want[1]);
+            }
+        } else {
+            /* No frame yet: the primary starts cleared, as before. */
+            assert(r_fills==fills+1);
+            for (unsigned y=0;y<device.height;y+=97) for (unsigned x=0;x<device.width*2;x+=61)
+                assert(!device.mapped[(size_t)y*device.pitch+x]);
+        }
+        acceleration=0;unlease();
+    }
+}
 /* fx-hlblack2: the same start while the RAM frames were page-flipped. The
  * stopped flip shows row 0, which can be a frame old where the last frame
  * went to the other page: the next RAM FRAME is written whole even though
@@ -831,6 +878,8 @@ int DISPLAY_RESIDENT_MAIN(void)
     for (unsigned depth=16;depth<=32;depth*=2) { run_gamma_frame(depth,true);run_gamma_frame(depth,false); }
     for (unsigned bpp=8;bpp<=32;bpp*=2) { run_resident(bpp,true); run_resident(bpp,false); }
     run_late_primary(true);run_late_primary(false);run_late_primary_after_flip();run_read_rows();
+    run_late_visible_primary();
+    puts("PASS fx-hlquit late visible resident primary: created on the visible rows after RAM frames it keeps the shown picture (no clear, no copy), a partial draw and SHOW keep the frame; before the first frame it starts cleared");
     run_shown_page_pointer_and_compose();
     puts("PASS fx-hlblack2 late resident primary: a primary created after RAM frames starts as the screen's picture (flip and blit-only engines), a partial draw and SHOW keep the frame, a later partial RAM FRAME homes it, the first RAM FRAME after a stopped page flip is whole; READ rows in aligned words at every alignment");
     free(expected); free(aperture); free(window); free(firmware_window);
