@@ -335,9 +335,9 @@ scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.b
 
 #### 3D hardware-path switches
 
-Four switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+Five switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
 `C:\CiukiOS\System\Settings` on a native layout), read at boot
-(`[settings] display3d agp= present_overlap= shadow= agp_rate= source=`). `agp` is
+(`[settings] display3d agp= present_overlap= shadow= agp_rate= panel= source=`). `agp` is
 `auto` by default: each family's own default, on for the R300/R4xx module
 and the Intel740, off for the Savage and the other classic Mesa clients
 (for those, off is exactly the behaviour before fx-agpport).
@@ -387,9 +387,19 @@ and the Intel740, off for the Savage and the other classic Mesa clients
   acceleration and the 3D page's own attempt kept (`[accel] savage shadow
   area fallback ...`, `[3d] display3d rewrite op=area-fallback ...`).
   `ciuki-update display3d shadow=1` enables it again.
+- `panel=expand|center` (fx-hlshell): a full-screen mode smaller than a
+  laptop's flat panel. `expand` (the default, never written to the file)
+  stretches it over the panel and centres it, as the Windows 98 S3 driver
+  does by default (its Center/Expand choice); `center` keeps the mode 1:1 in
+  the middle of the panel, with black borders. Today only the mobile Savage
+  (Savage/MX, IX, SuperSavage on an active LCD) uses it
+  (`[savage-ddx] step=panel-fit ... policy=`). During a full-screen program
+  this setting decides, not the ThinkPad's Fn+F8. Set it with
+  `ciuki-update display3d panel=center` or `DISPLAY3D PANEL=CENTER`;
+  `panel=expand` removes it.
 
 Set them over SSH as an administrator, with `ciuki-update display3d` or the
-command prompt's `DISPLAY3D` (no argument shows the three values). Both go
+command prompt's `DISPLAY3D` (no argument shows the values). Both go
 through the SYSTEM setting service. A key you do not name keeps its value.
 Changes take effect at the next boot.
 

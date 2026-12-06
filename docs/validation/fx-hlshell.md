@@ -64,8 +64,10 @@ DOS modes. It writes this only when:
 - the mode is smaller than the panel;
 - display3d.cfg does not say `panel=center`.
 
-The previous SR54-SR57 values are kept and written back when the lease ends
-(LeaveVT), the same save/restore upstream does for the mobile series. With
+When the lease ends, upstream LeaveVT restores the desktop's SR54-SR5B,
+which SavageSave captured at ScreenInit. Round 1 also wrote back values it
+had read after the lease's BIOS mode set. Round 2 (section 4, H1) removed
+that write. With
 `panel=center` nothing is written: the BIOS's own choice stays, which is the
 1:1 centred picture the netlog shows today.
 
@@ -134,3 +136,82 @@ cycles per call. The stretched ROP blit is now done as Wine's dibdrv
 StretchBlt does it: stretch the source into a temporary DIB of the source
 format, then apply the ROP with the Wine blt. On the host this takes 0.56 ms
 instead of 4.51 ms (8.1x), with byte-equal output.
+
+## 4. Round 2 (2026-12-06): fixes from the independent review of 9544b016e
+
+The review (lead scratch `hlq3-review.md`, verdict SHIP WITH FIXES) found six
+defects (H1-H6) and the open user32 addendum. Each fix below has a host case
+that fails with that fix reverted. The mutant runs are recorded in
+`build/codex/hlshell-report.md`, Round 2.
+
+### Sources
+
+- xf86-video-savage 2.3.9 (`third_party/xf86-video-savage-2.3.9/upstream/src`):
+  - `savage_driver.c` 2239-2264, SavageLeaveVT: `SavageWriteMode(pScrn,
+    vgaSavePtr, SavageSavePtr, FALSE)` on `psav->SavedReg`. Its `mode` is 0,
+    so SavageWriteMode takes its register branch. That branch writes
+    `restore->SR54[0..7]` ("Restore flat panel expansion registers", 2726).
+  - `savage_driver.c` 2269, SavageSave: it saves SR54-SR5B on the mobile
+    series, and it runs in ScreenInit before the first mode set. So upstream
+    already gives the desktop its own panel values back at LeaveVT.
+  - `savage_driver.c` 2207-2236, SavageEnterVT: SavageSave, then
+    SavageModeInit (the BIOS 4F02h on the mobile series).
+  - `savage_driver.c` 982-988, SavageGetPanelInfo: the CR6B ACTIVE_DISPLAYS
+    bits (CRT 01h, LCD 02h, TV 04h, CRT2 20h, DUO 80h).
+  - `savage_streams.c` 492, InitStreamsForExpansion: `if( PanelSizeX == 1408 )
+    PanelSizeX = 1400;`.
+- The T23's video BIOS programs SR54-SR57 on every mode set: after mode 0Dh
+  they read `1f/1f/1f/7f`, and after the VESA modes the centred values
+  (private physical logs, `[dosvm] fullscreen_s3_mode`). The reviewer's probe
+  modelled exactly this.
+- Wine 10.0 `dlls/win32u/dce.c` (GitHub mirror `wine-mirror/wine`, tag
+  wine-10.0):
+  - `update_visible_region(struct dce *)` runs only from `update_dc` when
+    `dc->dirty` is set.
+  - `invalidate_dce(WND *win, const RECT *old_rect)` sets the dirty flag. Its
+    comment says it is "called from SetWindowPos()".
+  - A paint therefore reuses the cached visible region.
+
+### Decisions
+
+- **H1.** Nothing of ours is written to SR54-SR57 when a lease ends; upstream
+  LeaveVT restores the ScreenInit snapshot. The firmware recovery replaces
+  LeaveVT with a BIOS 4F02h of the desktop mode. There, and only when the
+  lease wrote expansion, the platform writes the same ScreenInit snapshot,
+  read from the DDX (`savage_ddx_saved_panel`). The host BIOS model now
+  programs SR54-SR57 on every 4F02h, as the T23 BIOS does.
+- **H2.** `savage_ddx_panel_active` applies upstream's 1408 -> 1400 fix-up.
+  An SXGA+ panel's native 1400x1050 mode is therefore native, and no
+  expansion is written for it.
+- **H3.** Expansion belongs to lease transactions only. The DPMS and
+  suspend/resume transactions the platform opens itself on the desktop mode
+  never write it. Every transaction starts with no expansion written.
+- **H4.** After EnterVT (SavageModeInit and the BIOS 4F02h), a lease
+  transaction gets its expansion again.
+- **H5.** The boot's BIOS mode list is kept with the CR6B active-display bits
+  and with the display resume count (`display_power_resumes`, counted at the
+  entry of `display_power_resume`, so every resume path counts). If either
+  differs, the list is forgotten. A refused or empty 4F00h answer is never
+  kept.
+- **H6.** `ciuki-update display3d` and the terminal's `DISPLAY3D` keep the
+  file's `panel=` value when they rewrite another key. They also accept
+  `panel=expand|center`, and write the key only when it is `center`.
+- **Addendum (user32 `primary_qualifies`).**
+  - The leased screen's primary-window check is now kept for the generation
+    of its exact inputs. Those inputs are, for each top-level window: its
+    stacking, rectangle, style, surface, drawn state, partial-drawn state,
+    menu and lease. The GDI lease state is also an input.
+  - The inputs are compared at every present, in one pass over the slots
+    with no handle lookups.
+  - When nothing but pixels changes, the check does not run. Any change
+    computes it again, so a window shown above the primary still takes the
+    screen at once.
+  - Host model (launcher page, 24 controls, a settings section with 16
+    controls, 8 hidden top-level windows, an animated control):
+    - 108 `primary_qualifies` runs per animation frame before, 0 after;
+    - per present, 54 runs and 9.69 us (16 bpp) / 10.08 us (32 bpp)
+      before, 0 runs and 3.58 us / 4.37 us after (ASan -O1 host build;
+      timings vary between runs, the run counts do not).
+- **Information (H8).** During a lease the `panel=` setting decides, not the
+  ThinkPad's own Fn+F8 state. The owner is to be asked about a Center/Expand
+  control.

@@ -374,6 +374,18 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("DISPLAY3D present_overlap=0", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\n")); free(o);
     SINGLE("DISPLAY3D agp_rate=2x", 2); free(o);
     SINGLE("DISPLAY3D agp_rate=auto shadow=auto", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
+    /* fx-hlshell round 2 (H6): panel=expand|center is kept as read when
+     * another key changes (DISPLAY3D rebuilt the file from the keys it knew
+     * and dropped panel=center), written only when center. */
+    strcpy(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\npanel=center\n");
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp_rate=auto\npanel=center\n"); free(o);
+    SINGLE("DISPLAY3D shadow=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\nshadow=1\npanel=center\n")); free(o);
+    HAS(audit_log, "display3d agp=auto present_overlap=0 shadow=1 agp_rate=auto panel=center");
+    SINGLE("DISPLAY3D panel=stretch", 2); free(o);
+    SINGLE("DISPLAY3D PANEL=EXPAND SHADOW=AUTO", 0); HAS(o, "panel=expand\n");
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
+    SINGLE("DISPLAY3D panel=center", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\npanel=center\n")); free(o);
+    SINGLE("DISPLAY3D panel=expand", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
 
     SINGLE("BOOTCFG", 0); HAS(o, "Startup selection: Normal startup"); HAS(o, "ScanDisk after an improper shutdown: Ask"); free(o);
     SINGLE("BOOTCFG /STARTUP SELECTIVE -NETWORK -SOUND /MENU ON", 0);

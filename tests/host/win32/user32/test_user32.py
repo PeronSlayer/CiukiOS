@@ -173,6 +173,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlquit USER composition on a shown resident primary:',output)
         self.assertIn('PASS fx-hltrain USER:',output)
         self.assertIn('PASS fx-hltrain USER sections:',output)
+        self.assertIn('PASS fx-hlshell round 2 USER:',output)   # primary_qualifies kept per window-tree generation
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS fx-cxstackrec clipboard: terminated RPC',output)

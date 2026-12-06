@@ -163,7 +163,11 @@ static int trial(int argc, char **argv)
  * Savage shadow status page (default auto, which is not written, so the file
  * stays valid for kernels that predate the key; system_settings.h).
  * fx-i740 round 5: [agp_rate=auto|1x], Intel's Force1XRate (default auto,
- * not written either). */
+ * not written either).
+ * fx-hlshell round 2: [panel=expand|center], the flat-panel choice for a
+ * full-screen mode smaller than the panel (the S3 driver's Center/Expand;
+ * default expand, not written). A key this command does not set keeps the
+ * file's value: before, a rewrite dropped panel=center. */
 static int display3d(int argc, char **argv)
 {
     const char *values[2] = { "auto", "0" };
@@ -173,6 +177,8 @@ static int display3d(int argc, char **argv)
     unsigned capture=0;
     static const char *const rates[] = { "auto", "1x" };
     const char *rate = rates[0];
+    static const char *const panels[] = { "expand", "center" };
+    const char *panel = panels[0];
     char spelled[96]; /* fx-folderids */
     FILE *f = fopen(ciuki_settings_path("/System/Settings/display3d.cfg", spelled, sizeof(spelled)), "r");
     if (f) {
@@ -190,6 +196,8 @@ static int display3d(int argc, char **argv)
                 if (!strncmp(line, "shadow=", 7) && !strcmp(line + 7, shadows[i])) shadow = shadows[i];
             for (unsigned i = 0; i < 2; i++)
                 if (!strncmp(line, "agp_rate=", 9) && !strcmp(line + 9, rates[i])) rate = rates[i];
+            for (unsigned i = 0; i < 2; i++)
+                if (!strncmp(line, "panel=", 6) && !strcmp(line + 6, panels[i])) panel = panels[i];
         }
         fclose(f);
     }
@@ -210,13 +218,17 @@ static int display3d(int argc, char **argv)
         }
         for (unsigned v = 0; v < 2; v++)
             if (!strncmp(argv[i], "agp_rate=", 9) && !strcmp(argv[i] + 9, rates[v])) { rate = rates[v]; known = true; }
+        for (unsigned v = 0; v < 2; v++)
+            if (!strncmp(argv[i], "panel=", 6) && !strcmp(argv[i] + 6, panels[v])) { panel = panels[v]; known = true; }
         if (!known) return 2;
     }
     bool explicit_shadow = strcmp(shadow, shadows[0]) != 0, explicit_rate = strcmp(rate, rates[0]) != 0;
-    char text[96];
-    snprintf(text, sizeof(text), "agp=%s\npresent_overlap=%s\n%s%s%s%s%s%s", values[0], values[1],
+    bool explicit_panel = strcmp(panel, panels[0]) != 0;
+    char text[128];
+    snprintf(text, sizeof(text), "agp=%s\npresent_overlap=%s\n%s%s%s%s%s%s%s%s%s", values[0], values[1],
              explicit_shadow ? "shadow=" : "", explicit_shadow ? shadow : "", explicit_shadow ? "\n" : "",
-             explicit_rate ? "agp_rate=" : "", explicit_rate ? rate : "", explicit_rate ? "\n" : "");
+             explicit_rate ? "agp_rate=" : "", explicit_rate ? rate : "", explicit_rate ? "\n" : "",
+             explicit_panel ? "panel=" : "", explicit_panel ? panel : "", explicit_panel ? "\n" : "");
     if (capture) {
         size_t used=strlen(text);
         snprintf(text+used,sizeof(text)-used,"capture=%u\n",capture);
@@ -225,7 +237,7 @@ static int display3d(int argc, char **argv)
         printf("display3d=refused error=%d\n", errno);
         return 1;
     }
-    printf("display3d=written (next boot)\nagp=%s\npresent_overlap=%s\nshadow=%s\nagp_rate=%s\n", values[0], values[1], shadow, rate); /* l10n-ignore: machine-readable CLI record */
+    printf("display3d=written (next boot)\nagp=%s\npresent_overlap=%s\nshadow=%s\nagp_rate=%s\npanel=%s\n", values[0], values[1], shadow, rate, panel); /* l10n-ignore: machine-readable CLI record */
     printf("capture=%u\n",capture); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }

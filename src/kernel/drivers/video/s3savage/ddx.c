@@ -599,6 +599,20 @@ int savage_ddx_panel_active(const struct savage_ddx *d, unsigned *width, unsigne
     if (d->sav.DisplayType!=MT_LCD || !S3_SAVAGE_MOBILE_SERIES(d->sav.Chipset) ||
         d->sav.PanelX<=0 || d->sav.PanelY<=0) return -19;
     *width=(unsigned)d->sav.PanelX; *height=(unsigned)d->sav.PanelY;
+    /* fx-hlshell round 2 (H2): SavageGetPanelInfo's (SR61 + (SR66&2)<<7 + 1)
+     * * 8 reads an SXGA+ panel as 1408 wide; upstream corrects it where it
+     * uses the panel size for expansion (xf86-video-savage 2.3.9
+     * savage_streams.c 492 InitStreamsForExpansion: "if( PanelSizeX == 1408 )
+     * PanelSizeX = 1400;"). Without it the panel's native 1400x1050 mode
+     * counted as a smaller mode and got expansion written. */
+    if (*width==1408) *width=1400;
+    return 0;
+}
+int savage_ddx_saved_panel(const struct savage_ddx *d, uint8_t out[4])
+{
+    if (!d || !out) return -22;
+    if (!d->saved || !S3_SAVAGE_MOBILE_SERIES(d->sav.Chipset)) return -19;
+    memcpy(out,d->sav.SavedReg.SR54,4);
     return 0;
 }
 unsigned savage_ddx_catalogue(const struct savage_ddx *d, unsigned *depth, struct savage_ddx_bios_mode *out,
