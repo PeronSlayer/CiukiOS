@@ -6090,6 +6090,30 @@ static void test_display(void) {
     area += (r[i].right - r[i].left) * (r[i].bottom - r[i].top);
   }
   CHECK(area == 320 * 200 - 50 * 50);
+  {
+    /* fx-q3fps4: an unchanged USER state republishes no display-cache slot
+     * (Quake III's frames refreshed all 512 every call); a change still
+     * republishes the slots it alters, and readers see the new tuple. */
+    extern UINT u32_display_cache_writes;
+    u32_display_cache();
+    UINT before = u32_display_cache_writes;
+    u32_display_cache();
+    u32_display_cache();
+    CHECK(u32_display_cache_writes == before);
+    n = 8;
+    CHECK(w32_user_display_clip((uintptr_t)g, r, &n) == 0 && n == 4);
+    w32_user_display_poll((uintptr_t)g, &p);
+    CHECK(p.active && p.width == 320);
+    CHECK(SetWindowPos(cover, 0, 400, 300, 50, 50, SWP_NOZORDER | SWP_NOACTIVATE));
+    CHECK(u32_display_cache_writes > before);
+    n = 8;
+    CHECK(w32_user_display_clip((uintptr_t)g, r, &n) == 0 && n == 1 && r[0].right == 320 && r[0].bottom == 200);
+    before = u32_display_cache_writes;
+    CHECK(SetWindowPos(cover, 0, 100, 50, 50, 50, SWP_NOZORDER | SWP_NOACTIVATE));
+    CHECK(u32_display_cache_writes > before);
+    n = 8;
+    CHECK(w32_user_display_clip((uintptr_t)g, r, &n) == 0 && n == 4);
+  }
   CHECK(w32_user_display_clip((uintptr_t)g, r, 0) == SEAM_INVALID);
   CHECK(w32_user_display_clip(0x7777, r, &n) == SEAM_NOCLIP && !n);
   /* A child window's list is clipped by its parent's client area. */

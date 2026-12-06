@@ -103,25 +103,25 @@ int main(void)
      * second's words by path follow the store record; no such record before. */
     for (unsigned i=0;i<40;i++) assert(!strstr(lines[i],"[3d] store-path"));
     engine.bciwc.state=1; engine.bciwc.mapped=true; engine.bciwc.method=1; engine.bciwc.line_words=8;
-    engine.bciwc.wc_words=1040000; engine.bciwc.uc_words=15000;
+    engine.bciwc.wc_words=1040000; engine.bciwc.uc_words=15000; engine.bciwc.sfence=true;   /* fx-q3fps4: an SSE CPU */
     clock_us=6000100;mesa_perf_emit(&m);assert(records==49);   /* the second's eight records and the path */
     {
         unsigned store=0,path=0;
         for (unsigned i=40;i<49;i++) { if (!strncmp(lines[i],"[3d] store pid=77 ",18)) store=i; if (!strncmp(lines[i],"[3d] store-path ",16)) path=i; }
         assert(store && path==store+1);
         /* fx-bciwc round 2 (review F4): the boot's NMIs inside a write-combined line */
-        assert(!strcmp(lines[path],"[3d] store-path pid=77 path=wc method=pat line=8 wc_words=1040000 uc_words=15000 nmi_in_line=0"));
+        assert(!strcmp(lines[path],"[3d] store-path pid=77 path=wc method=pat line=8 wc_words=1040000 uc_words=15000 nmi_in_line=0 fence=sfence"));
         assert(!engine.bciwc.wc_words && !engine.bciwc.uc_words);   /* per second */
     }
     /* Round 2 (review F3): a machine contained after a runtime fault keeps
      * the record for the boot, path=uc, with the NMIs counted so far. */
     engine.bciwc.state=-1; engine.bciwc.mapped=false; engine.bciwc.fault="runtime_hang"; engine.bciwc.nmi_in_line=3;
-    engine.bciwc.uc_words=2000;
+    engine.bciwc.uc_words=2000; engine.bciwc.sfence=false;   /* fx-q3fps4: a CPU without SSE */
     clock_us=7000100;mesa_perf_emit(&m);assert(records==58);
     {
         unsigned path=0;
         for (unsigned i=49;i<58;i++) if (!strncmp(lines[i],"[3d] store-path ",16)) path=i;
-        assert(path && !strcmp(lines[path],"[3d] store-path pid=77 path=uc method=pat line=8 wc_words=0 uc_words=2000 nmi_in_line=3"));
+        assert(path && !strcmp(lines[path],"[3d] store-path pid=77 path=uc method=pat line=8 wc_words=0 uc_words=2000 nmi_in_line=3 fence=lock"));
     }
     puts("Mesa second records: bounded actual-window/frame/driver/control/FIFO/GPU deltas, zero-frame gap, retained totals, fake-DMA identity, gpu/cpu/mixed bound, status-word feed (fed/starved sleeps, sleep/stall side); no MMIO observations added PASS");
 }

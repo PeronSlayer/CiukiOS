@@ -74,6 +74,12 @@ struct task {
      * owns the focused thread receives the foreground base (+2, task.c
      * priority_base), as the whole Win32 process's priority class does. */
     const struct process *process;
+    /* fx-q3fps4: the published proc_thread whose task this is (proc/
+     * thread.c sets it with t->task and clears it before the task is
+     * reaped or the thread unpublished), so proc_thread_for, which every
+     * Win32 and native system call makes, is a field read instead of a
+     * scan of the CIUKI_THREAD_MAX slots. Null for every other task. */
+    struct proc_thread *proc_thread;
     uint32_t device_worker_site; /* active deferred callback; zero outside it */
     uint64_t input_expiry, service_deadline;
     uint64_t frame_expiry;         /* fx-animsmooth: the tick the frame boost ends */

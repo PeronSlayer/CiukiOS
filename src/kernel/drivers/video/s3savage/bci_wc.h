@@ -45,18 +45,31 @@
  *      unordered chunks). One line: eight or sixteen stores and one burst
  *      on the bus; a safe point (hw_poll_bulk_point) only between lines;
  *   4. the fence follows the last store of every line, and it is Linux's
- *      wmb() for 32-bit x86 (v6.1 arch/x86/include/asm/barrier.h:
- *      ALTERNATIVE("lock; addl $0,-4(%%esp)", "sfence", X86_FEATURE_XMM2),
- *      "Force strict CPU ordering. And yes, this might be required on UP
- *      too when we're talking to devices"): SFENCE on a CPU with SSE2 (SDM
- *      Vol. 2B SFENCE: "Orders processor execution relative to all memory
- *      stores prior to the SFENCE instruction"), a locked add on the
- *      others, the Pentium III included. The locked operation is also what
- *      3dfx Glide fences its command FIFO with on the P6 (P6FENCE, xchg
- *      with memory, glide3x cvg/init/sst1init.h 116-145: "P6 Fencing ...
- *      required for certain things on the P6"; every other word of a packet
- *      in the Voodoo2 FIFO writers, cvg/glide3/src/fxglide.h 445), and both
- *      are in the SDM's list of events that write the WC buffers out.
+ *      wmb() for 32-bit x86 ("Force strict CPU ordering. And yes, this
+ *      might be required on UP too when we're talking to devices"): SFENCE
+ *      on a CPU with SSE, a locked add on the others (bci_wc_use_sfence).
+ *      fx-q3fps4: SSE is the key Linux used from 2.6.24 until 2016 (v2.6.24
+ *      include/asm-x86/system_32.h, v2.6.32 arch/x86/include/asm/system.h,
+ *      v3.4 arch/x86/include/asm/barrier.h: `#define wmb()
+ *      alternative("lock; addl $0,0(%%esp)", "sfence", X86_FEATURE_XMM)`;
+ *      v2.6.12 include/asm-i386/system.h the same under CONFIG_X86_OOSTORE).
+ *      Commit bd922477d935 ("locking/x86: Add cc clobber for ADDL", 2016)
+ *      raised it to X86_FEATURE_XMM2 (SSE2) without saying so, which is
+ *      what v6.1 has; commit d824ed130768 ("x86/locking: Use sfence for
+ *      wmb() if SSE is available", 2026, Fixes: bd922477, Cc: stable)
+ *      restored it: "the alternative() condition to use sfence was
+ *      incorrectly raised from X86_FEATURE_XMM to X86_FEATURE_XMM2.
+ *      Restore the correct constraint for potential better performance on
+ *      machines without SSE2". X86_FEATURE_XMM is CPUID.1:EDX[25] (v6.1
+ *      arch/x86/include/asm/cpufeatures.h). SFENCE is an SSE instruction
+ *      (SDM Vol. 2B SFENCE: "Orders processor execution relative to all
+ *      memory stores prior to the SFENCE instruction"; CPUID feature flag
+ *      SSE), so the Pentium III (CPUID 0x6b1 on the trial T23) runs it.
+ *      The locked operation stays for a CPU without SSE (Pentium Pro and
+ *      II, the AMD K7 before the Athlon XP); it is also what 3dfx Glide
+ *      fences its command FIFO with on the P6 (P6FENCE, xchg with memory,
+ *      glide3x cvg/init/sst1init.h 116-145), and both are in the SDM's list
+ *      of events that write the WC buffers out (12.3 above).
  * After bci_wc_lines returns no word is in a WC buffer: every later access
  * of the driver (a FIFO credit read, the shadow status load, an event or
  * idle wait, a 2D word, a hand-over to another task) finds the engine with
@@ -107,6 +120,11 @@ static inline unsigned bci_wc_line_words(bool intel, bool amd, unsigned family, 
     return 0u;
 }
 
+/* fx-q3fps4: the fence of bci_wc_fence for a CPU, from CPUID.1:EDX: SFENCE
+ * when SSE (bit 25, Linux X86_FEATURE_XMM) is present, else the locked add
+ * (rule 4 above). */
+static inline bool bci_wc_use_sfence(uint32_t cpuid1_edx) { return (cpuid1_edx >> 25) & 1u; }
+
 #ifndef BCI_WC_STORE
 #define BCI_WC_STORE(line, index, value) ((line)[index] = (value))
 #endif
@@ -125,7 +143,7 @@ __attribute__((always_inline)) static inline void bci_wc_fence(bool sfence)
 {
     if (sfence) __asm__ volatile("sfence" ::: "memory");
     else {
-        /* Linux wmb() without X86_FEATURE_XMM2; ciuki/cpu.h cpu_write_drain. */
+        /* Linux wmb() without X86_FEATURE_XMM (SSE); ciuki/cpu.h cpu_write_drain. */
         uint32_t fence = 0;
         __asm__ volatile("lock; addl $0, %0" : "+m"(fence) :: "memory", "cc");
     }

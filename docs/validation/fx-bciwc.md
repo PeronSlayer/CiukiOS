@@ -115,8 +115,8 @@ buffer leave:
 1. **Whole lines only.** Only groups of `line_words` words at a line-aligned offset go through the alias (the
    window is page aligned and every burst starts at the window, as upstream's). A burst shorter than a line, and
    the tail of a longer one, are written through the uncached mapping, after the last line's fence.
-2. **A fence after every line**, before the next store: Linux's `wmb()` (SFENCE with SSE2, a locked add
-   otherwise; both are in the SDM's and AMD's lists of events that write the buffers out). With one buffer in use
+2. **A fence after every line**, before the next store: Linux's `wmb()` (SFENCE with SSE since fx-q3fps4,
+   SSE2 before it; a locked add otherwise; see "fx-q3fps4: SFENCE keyed on SSE" below; both are in the SDM's and AMD's lists of events that write the buffers out). With one buffer in use
    and all its bytes valid, what leaves is one burst transaction (SDM 11.3.1; AMD Table 10 rule 1).
 3. **Nothing between the stores of a line.** The line's words are loaded into locals before the first store, so
    no cache miss or page walk of the source falls inside the line. Interrupts are off from the first store to the
@@ -333,4 +333,45 @@ Records changed: `[3d] bciwc ... marker=clear|retained|open|none|error|end_error
 `[3d] store-path ... nmi_in_line=N`; new `[3d] bciwc fault ...`, `[3d] bciwc attempt fault|kept|end ...`,
 `[mm] mtrr device wc release base=... size=... result=ok|changed|readback-failed released=0|1`.
 `apps/hwreport/log_schema.inc` regenerated (`--check` clean). Suite results: `build/codex/bciwc-report.md`.
+
+## fx-q3fps4: SFENCE keyed on SSE (2026-12-06)
+
+The fence of rule 2 is now SFENCE on every CPU with SSE (CPUID.1:EDX bit 25), the locked add only without SSE
+(`bci_wc.h` `bci_wc_use_sfence`, `owner.c` `hw_bciwc_map`). The Pentium III (trial T23, `cpu=6b1`: SSE, no
+SSE2) changes from the locked add to SFENCE.
+
+Sources (verbatim, fetched 2026-12-06):
+
+- Linux v2.6.24 `include/asm-x86/system_32.h`
+  (<https://github.com/torvalds/linux/blob/v2.6.24/include/asm-x86/system_32.h>), v2.6.32
+  `arch/x86/include/asm/system.h` and v3.4 `arch/x86/include/asm/barrier.h`:
+  `#define wmb() alternative("lock; addl $0,0(%%esp)", "sfence", X86_FEATURE_XMM)`; v2.6.12
+  `include/asm-i386/system.h` the same line under `CONFIG_X86_OOSTORE`.
+- Commit bd922477d9350a3006d73dabb241400e6c4181b0, "locking/x86: Add cc clobber for ADDL" (2016): the rewrite
+  of the macros into `asm volatile(ALTERNATIVE(...) ::: "memory", "cc")` changed `wmb()`'s key to
+  `X86_FEATURE_XMM2`; its message does not mention that change. This is the v6.1 text the section above cites.
+- Commit d824ed1307680dd482f607b0e707c575f70668c4, "x86/locking: Use sfence for wmb() if SSE is available"
+  (2026, `Fixes: bd922477d935`, `Cc: stable@vger.kernel.org`): "When adding cc clobber to wmb()'s definition,
+  the alternative() condition to use sfence was incorrectly raised from X86_FEATURE_XMM to X86_FEATURE_XMM2.
+  Restore the correct constraint for potential better performance on machines without SSE2."
+- v6.1 `arch/x86/include/asm/cpufeatures.h`: `X86_FEATURE_XMM ( 0*32+25) /* "sse" */`,
+  `X86_FEATURE_XMM2 ( 0*32+26) /* "sse2" */`. SFENCE is an SSE instruction (Intel SDM Vol. 2B SFENCE, CPUID
+  feature flag SSE).
+
+What does not change: the ordering argument (SFENCE and a locked operation are both in the SDM's list of
+events that write the WC buffers out, 12.3); one buffer in use, whole lines only, interrupts off from the first
+store to the fence. The interrupt masking stays because it still buys what nothing else gives: an interrupt
+between two stores of a line writes the part line out as chunks the SDM leaves unordered (the bus model's
+"no interrupt masking" runs catch it), and the qualification only proves lines written with interrupts off.
+NMIs cannot be masked; they remain counted (`nmi_in_line`, 0 throughout boot 141's 225 play seconds).
+
+The qualification still exercises the production sequence: it streams through `render3d_stream`, whose
+transport is `hw_write_bci_wc`, which passes the fence `hw_bciwc_map` chose to every line. A T23 boot with this
+change therefore re-qualifies the SFENCE sequence (`[3d] bciwc result=on ... fence=sfence`).
+
+Records changed: `[3d] bciwc ... error=E fence=sfence|lock`, `[3d] store-path ... nmi_in_line=N fence=sfence|lock`.
+Tests: `savage_bciwc_fence_test.c` (choice by CPUID.1:EDX for Pentium Pro, II, III, 4, M, Athlon, Athlon XP,
+K6-2; both real fences store every word; host timing printed), `savage_bciwc_test.c` (every line ends with the
+chosen fence), `test_savage_bciwc.py` (map(on) takes the fence from `bci_wc_use_sfence`), `savage3d_owner_test.c`
+variants 93-99 and `mesa_perf_records_test.c` (the `fence=` fields).
 

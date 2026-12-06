@@ -252,23 +252,60 @@ static void resident_windows_check(void);
 static BOOL resident_windows_drop(void);
 static void placement_check(void); /* fx-gamemenus */
 static void placement_drawn(struct u32_window *root); /* fx-hltrain */
+#ifdef W32_HOST_MODEL
+UINT u32_display_cache_writes; /* host tests: cache slots republished */
+#endif
+/* fx-q3fps4: true when slot c already holds what a reader would get from
+ * this tuple (handle, lease words, visible count and rectangles: all that
+ * snapshot reads). Only the USER thread holding the lock writes cached[],
+ * so its own relaxed loads see its last stores. */
+static BOOL cache_same(const struct cached *c, uintptr_t handle, const DWORD *lease,
+                       const struct u32_region *visible) {
+  if (__atomic_load_n(&c->handle, __ATOMIC_RELAXED) != handle ||
+      __atomic_load_n(&c->count, __ATOMIC_RELAXED) != visible->n)
+    return 0;
+  for (UINT k = 0; k < DD_LEASE_WORDS; k++)
+    if (__atomic_load_n(&c->lease[k], __ATOMIC_RELAXED) != lease[k])
+      return 0;
+  for (UINT k = 0; k < visible->n * 4; k++) {
+    DWORD word;
+    w32_copy(&word, (const uint8_t *)visible->r + k * 4, 4);
+    if (__atomic_load_n(&c->rects[k], __ATOMIC_RELAXED) != word)
+      return 0;
+  }
+  return 1;
+}
 void u32_display_cache(void) {
   u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
   gdi_leased = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].lease.active)
       gdi_leased = 1;
+  /* fx-q3fps4: a slot whose tuple did not change is not rewritten. Every
+   * call used to zero a 1028-byte region and make about a dozen sequentially
+   * consistent stores (each a locked XCHG on i686) for all 512 slots, empty
+   * ones included: on the T23, Quake III's full-screen frames spent about
+   * 2,900 IRQ0 samples of 233 seconds in this function and the memset
+   * (w32_fill) it called (boot 141). Readers (snapshot) see the same values
+   * either way; visible_area sets the count before any rectangle. */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     struct cached *c = &cached[i];
-    struct u32_region visible = {0};
+    struct u32_region visible;
     visible_area(w, &visible);
     DWORD values[DD_LEASE_WORDS];
     w32_copy(values, &w->lease, sizeof(values));
+    if (w->parent)
+      w32_fill(values, 0, sizeof(values));
+    if (cache_same(c, (uintptr_t)w->handle, values, &visible))
+      continue;
+#ifdef W32_HOST_MODEL
+    u32_display_cache_writes++;
+#endif
     __atomic_add_fetch(&c->seq, 1, __ATOMIC_SEQ_CST);
     __atomic_store_n(&c->handle, (uintptr_t)w->handle, __ATOMIC_SEQ_CST);
     for (UINT k = 0; k < DD_LEASE_WORDS; k++)
-      __atomic_store_n(&c->lease[k], w->parent ? 0 : values[k], __ATOMIC_SEQ_CST);
+      __atomic_store_n(&c->lease[k], values[k], __ATOMIC_SEQ_CST);
     __atomic_store_n(&c->count, visible.n, __ATOMIC_SEQ_CST);
     for (UINT k = 0; k < visible.n * 4; k++) {
       DWORD word;

@@ -13,6 +13,11 @@
    SAVAGE.CKM is, passes the module FPU/SIMD audit (build_kernel.py
    module_audit): the one SFENCE is inside hw_write_bci_wc, at -O2 and -O0
    (always_inline), and the audit without that allowance rejects it.
+4. fx-q3fps4: savage_bciwc_fence_test.c, the fence choice by CPU feature
+   (SFENCE with SSE, as Linux's 32-bit wmb() before 2016 and after commit
+   d824ed130768; the locked add without) and both real fences, timed on the
+   host; the production map(on) takes the fence from bci_wc_use_sfence on
+   CPUID.1:EDX and the store and the boot qualification use it.
 The mapping itself (PAT, MTRR, none) is mtrr_test.c device_alias_tests
 (scripts/test/host_kernel_tests.sh), built and run here too; the 3D owner's
 step is test_render3d.py RenderTests.test_owner variants 93-99."""
@@ -35,6 +40,22 @@ def main():
     store=OUT/'savage_bciwc_test'
     subprocess.run([*base,str(ROOT/'tests/host/savage_bciwc_test.c'),'-o',str(store)],check=True)
     subprocess.run([str(store)],check=True)
+    # fx-q3fps4: the fence by CPU feature, with the production hooks (real
+    # SFENCE / lock; addl), no sanitizer so the timed loop is the module's.
+    fence=OUT/'savage_bciwc_fence_test'
+    subprocess.run(['clang','-std=c17','-O2','-Wall','-Wextra','-Werror','-I',str(ROOT/'src/kernel/include'),
+        str(ROOT/'tests/host/savage_bciwc_fence_test.c'),'-o',str(fence)],check=True)
+    subprocess.run([str(fence)],check=True)
+    # map(on) chooses the fence from CPUID.1:EDX through bci_wc_use_sfence;
+    # hw_write_bci_wc passes that choice to every line; the production
+    # transport is that store, so the qualification streams through it.
+    mapper=owner[owner.index('static int hw_bciwc_map('):owner.index('static unsigned hw_write_bci_wc(')]
+    assert re.search(r'cpuid\(1, &a, &b, &c, &d\);',mapper) and 'bciwc_sfence = bci_wc_use_sfence(d);' in mapper,mapper
+    assert 'engine.bciwc.sfence = bciwc_sfence;' in mapper and '(d >> 26)' not in mapper
+    assert re.search(r'bci_wc_lines\([^;]*bciwc_line, bciwc_sfence,',body),body
+    assert 'engine.bciwc.write = hw_write_bci_wc;' in owner
+    assert 'render3d_stream(s, bciwc_words' in owner[owner.index('int savage2d_bciwc_qualify('):]
+    print('fx-q3fps4: map(on) takes the fence from CPUID SSE; the store and the qualification use it PASS')
     fixture=(ROOT/'tests/host/savage2d_test.c').read_text().replace('\nint main(void)\n','\nint frozen_2d_main(void)\n')
     (OUT/'savage2d_fixture.inc').write_text(fixture)
     binary=OUT/'savage_bciwc_owner_test'

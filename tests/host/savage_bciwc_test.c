@@ -38,6 +38,7 @@ static struct bus {
     uint32_t fifo[8192];             /* what the chip received, in bus order */
     unsigned count;
     unsigned bursts, partials, fence_count, interrupts, pending_at_access;
+    unsigned sfences, locked;        /* fx-q3fps4: the fences by kind (bci_wc_fence's argument) */
     uint32_t seed;
     /* what the code under test is allowed to rely on */
     bool fences, masking, whole_lines;
@@ -111,7 +112,7 @@ static void fence(void) { bus.fence_count++; drain(); }
 
 #define BCI_WC_STORE(line, index, value) wc_store(line, index, value)
 #define BCI_UC_STORE(window, index, value) uc_store(window, index, value)
-#define BCI_WC_FENCE(sfence) do { (void)(sfence); if (bus.fences) fence(); } while (0)
+#define BCI_WC_FENCE(sfence) do { if (sfence) bus.sfences++; else bus.locked++; if (bus.fences) fence(); } while (0)
 #define BCI_WC_IRQ_OFF(flags) do { (flags) = 0; if (bus.masking) bus.irq_off = true; } while (0)
 #define BCI_WC_IRQ_ON(flags) do { (void)(flags); bus.irq_off = false; } while (0)
 #include "../../src/kernel/drivers/video/s3savage/bci_wc.h"
@@ -226,6 +227,16 @@ int main(void)
         reset(line, 7); bus.whole_lines = false; naive_store(pattern, 6); wait_point();
         assert(!ordered(6) && bus.partials == 1);   /* six words alone: three chunks, reversed */
     }
+    /* fx-q3fps4: every line ends with the fence map(on) chose for the CPU
+     * (bciwc_sfence = bci_wc_use_sfence(CPUID.1:EDX)), never the other. */
+    for (unsigned line = 8; line <= 16; line += 8) for (unsigned kind = 0; kind < 2; kind++) {
+        reset(line, 5); bciwc_sfence = kind != 0;
+        assert(hw_write_bci_wc(NULL, pattern, 1000) == 1000 - 1000 % line);
+        wait_point();
+        assert(ordered(1000) && bus.fence_count == 1000 / line);
+        assert(kind ? bus.sfences == 1000 / line && !bus.locked : bus.locked == 1000 / line && !bus.sfences);
+    }
+    bciwc_sfence = true;
     /* the line of a CPU (bci_wc_line_words) */
     assert(bci_wc_line_words(true, false, 6, false, 0) == 8);      /* Pentium Pro, II, III */
     assert(bci_wc_line_words(true, false, 6, true, 64) == 16);     /* Pentium M */
@@ -260,6 +271,7 @@ int main(void)
         hangdiag_nmi_counter = nmi_counter;
     }
     printf("Savage BCI write-combining store: %u ordered runs on a reordering bus (4 buffers, 32- and 64-byte lines); "
-           "no fence, no interrupt masking and no whole-line rule are each caught; NMIs inside a line counted PASS\n", checks);
+           "no fence, no interrupt masking and no whole-line rule are each caught; NMIs inside a line counted; "
+           "each line ends with the CPU's fence (SFENCE or locked add) PASS\n", checks);
     return 0;
 }
