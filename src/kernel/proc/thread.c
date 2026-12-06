@@ -32,14 +32,24 @@ struct proc_thread *proc_thread_slot(unsigned slot)
     return slot < CIUKI_THREAD_MAX ? threads[slot] : 0;
 }
 
+/* fx-q3fps4: the slot a task's thread is published in, kept in the task
+ * (task->proc_thread) from t->task's assignment to the thread's
+ * unpublication or the task's reap, whichever comes first. The scan of all
+ * CIUKI_THREAD_MAX slots it replaces ran on every system call (w32_syscall,
+ * the native call paths): about 500 IRQ0 samples of Quake III's 233 play
+ * seconds on the T23 (boot 141). The checks keep the scan's answer: only a
+ * published thread that still names this task. */
 struct proc_thread *proc_thread_for(const struct task *task)
 {
     if (!task)
         return 0;
-    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
-        if (threads[i] && threads[i]->task == task)
-            return threads[i];
-    return 0;
+    struct proc_thread *t = task->proc_thread;
+    return t && t->task == task && t->slot < CIUKI_THREAD_MAX && threads[t->slot] == t ? t : 0;
+}
+static void thread_task_unlink(struct proc_thread *t)
+{
+    if (t->task && t->task->proc_thread == t)
+        t->task->proc_thread = 0;
 }
 
 struct proc_thread *proc_thread_find(struct process *p, uint32_t tid)
@@ -240,6 +250,8 @@ int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
     }
     if (!err && !(t->task = task_create_native(p, entry, esp)))
         err = -ENOMEM;
+    if (t->task)
+        t->task->proc_thread = t;   /* fx-q3fps4: proc_thread_for */
     if (!err && p->personality != PROC_WIN32) {
         /* fx-threadprio: a new thread starts at its creator's nice value
          * (Linux/NPTL inherits the creating thread's nice); a main thread
@@ -307,6 +319,7 @@ void proc_thread_discard(struct proc_thread *t)
     if (t->task) {
         fpu_task_release(t->task);
         memset(&t->task->as, 0, sizeof(t->task->as));
+        thread_task_unlink(t);
         task_reap(t->task);
     }
     if (!t->stopped)
@@ -332,6 +345,7 @@ void proc_thread_collect(struct proc_thread *t)
     fpu_task_release(t->task);
     ua_release_owner(u, t->tid);
     memset(&t->task->as, 0, sizeof(t->task->as));
+    thread_task_unlink(t);
     task_reap(t->task);
     t->task = 0;
     t->tls = t->stack_base = t->stack_bytes = 0;

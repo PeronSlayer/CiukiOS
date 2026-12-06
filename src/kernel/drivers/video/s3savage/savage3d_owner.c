@@ -1676,12 +1676,14 @@ static int bciwc_step(struct savage2d *engine,const struct fb_device *fb,const s
     } else if (begun) marker="retained";
     /* cpu: CPUID.1:EAX (family, model, stepping), which the mapping method
      * depends on (round 2, review F2: PAT is not used on the erratum parts). */
-    klog("[3d] bciwc result=%s reason=%s method=%s line=%u bursts=%u mismatches=%u control=%u words=%llu us=%llu switch=%s marker=%s cpu=%x error=%d",
+    /* fx-q3fps4: fence = the instruction that ended every line the
+     * qualification streamed (bci_wc.h rule 4), the one production uses. */
+    klog("[3d] bciwc result=%s reason=%s method=%s line=%u bursts=%u mismatches=%u control=%u words=%llu us=%llu switch=%s marker=%s cpu=%x error=%d fence=%s",
         b->state>0 ? "on" : b->state<0 ? "off" : "deferred",
         b->state ? (b->reason ? b->reason : "none") : undecided ? undecided : "none",
         bciwc_method(engine),b->line_words,b->bursts,b->mismatches,b->control_bursts,
         (unsigned long long)b->test_words,(unsigned long long)b->test_us,
-        sw<0 ? "0" : sw>0 ? "1" : "auto",marker,b->cpu,e);
+        sw<0 ? "0" : sw>0 ? "1" : "auto",marker,b->cpu,e,b->sfence ? "sfence" : "lock");
     /* Only a burst that did not complete is the caller's to act on (the
      * stream's hang path ran): in a combined round, in the control round,
      * or the give-back of the shared 2D state after them. */
@@ -2658,9 +2660,10 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
          * fault (review F3) shows path=uc and keeps the record for the
          * boot. */
         if (s->bciwc.state>0 || s->bciwc.fault)
-            klog_periodic("[3d] store-path pid=%u path=%s method=%s line=%u wc_words=%llu uc_words=%llu nmi_in_line=%u",
+            klog_periodic("[3d] store-path pid=%u path=%s method=%s line=%u wc_words=%llu uc_words=%llu nmi_in_line=%u fence=%s",
                 pid,s->bciwc.mapped ? "wc" : "uc",s->bciwc.method==1 ? "pat" : s->bciwc.method==2 ? "mtrr" : "none",
-                s->bciwc.line_words,s->bciwc.wc_words,s->bciwc.uc_words,s->bciwc.nmi_in_line);
+                s->bciwc.line_words,s->bciwc.wc_words,s->bciwc.uc_words,s->bciwc.nmi_in_line,
+                s->bciwc.sfence ? "sfence" : "lock");   /* fx-q3fps4: bci_wc.h rule 4 */
     }
     for (unsigned i=0;i<3;i++) s->store[i]=(struct savage_store_stats){0};
     s->exact_reads=s->exact_blocked=0;

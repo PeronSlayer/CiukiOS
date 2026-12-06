@@ -2934,10 +2934,14 @@ static int hw_bciwc_map(void *ctx, bool on, unsigned *line_words)
     engine.bciwc.cpu = a;   /* round 2: the record names the CPU (the PAT erratum, review F2) */
     const unsigned family = ((a >> 8) & 15u) + (((a >> 8) & 15u) == 15u ? (a >> 20) & 255u : 0u);
     bciwc_line = bci_wc_line_words(intel, amd, family, (d >> 19) & 1u, ((b >> 8) & 255u) * 8u);
-    /* The fence of Linux v6.1 wmb() on 32-bit x86 (arch/x86/include/asm/
-     * barrier.h): SFENCE with SSE2, a locked add otherwise (a Pentium III
-     * takes the locked add, as it does under Linux and under Glide). */
-    bciwc_sfence = (d >> 26) & 1u;
+    /* The fence of Linux's 32-bit wmb() (bci_wc.h rule 4): SFENCE with SSE,
+     * a locked add otherwise. fx-q3fps4: SSE, not SSE2, as Linux from
+     * 2.6.24 to 2016 and its 2026 fix d824ed130768; the Pentium III takes
+     * SFENCE. The qualification (savage2d_bciwc_qualify) streams through
+     * this same store, so the boot test exercises the fence production
+     * uses. */
+    bciwc_sfence = bci_wc_use_sfence(d);
+    engine.bciwc.sfence = bciwc_sfence;   /* the records' fence= */
     if (line_words) *line_words = bciwc_line;
     /* Round 2 (review F6): an unknown line never takes a mapping, nor the
      * device MTRR pair of the MTRR method (the caller says wc_line). */

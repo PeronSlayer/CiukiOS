@@ -204,6 +204,9 @@ struct savage2d {
         uint64_t wc_total;
         const char *fault;
         uint32_t nmi_in_line;
+        /* fx-q3fps4: the fence that ends every WC line, set by map(on):
+         * true = SFENCE (CPUID SSE), false = a locked add (bci_wc.h). */
+        bool sfence;
     } bciwc;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * 3D owner per Mesa client. Off: the ring deadlines of before Part B

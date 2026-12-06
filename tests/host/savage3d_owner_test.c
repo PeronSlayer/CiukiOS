@@ -2594,6 +2594,7 @@ int savage2d_bciwc_qualify(struct savage2d *s,const struct savage_bciwc_target *
     /* round 2 (review F5): the control round's and the give-back's hangs too */
     if (variant3==97) { s->bciwc.bursts=2; s->bciwc.state=-1; s->bciwc.reason=bciwc_arg3 ? bciwc_arg3 : "timeout"; return -EIO; }
     s->bciwc.bursts=48; s->bciwc.test_words=29000; s->bciwc.test_us=900; s->bciwc.state=1; s->bciwc.mapped=true; s->bciwc.reason="pass";
+    s->bciwc.sfence=true;   /* fx-q3fps4: an SSE CPU's map(on) */
     return 0;
 }
 static void bciwc93(void)
@@ -2628,6 +2629,8 @@ static void bciwc93(void)
     assert(strstr(bciwc_line3,variant3==98 ? " switch=0 marker=none " : variant3==96 ? " switch=1 marker=open " :
         variant3==93 ? " switch=auto marker=open " : variant3==99 ? " switch=auto marker=clear " : " switch=auto marker=retained "));
     assert(strstr(bciwc_line3,variant3==97 ? " error=-5" : variant3==99 ? " error=-16" : " error=0"));
+    /* fx-q3fps4: the fence the qualified lines ended with (bci_wc.h rule 4) */
+    assert(strstr(bciwc_line3,variant3==93 || variant3==96 ? " fence=sfence" : " fence=lock"));
     assert(engine3.bciwc.state==(variant3==93 || variant3==96 ? 1 : variant3==99 ? 0 : -1));
     (void)tested;
     if (variant3==97) {
