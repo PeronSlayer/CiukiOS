@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""fx-bciwc: the write-combining mapping of the Savage BCI window.
+
+1. savage_bciwc_test.c: the production store (owner.c hw_write_bci_wc, cut
+   out of the source, with s3savage/bci_wc.h) on a bus model that reorders
+   WC buffers and partial writes wherever the Intel SDM allows it; the same
+   code without its fence, its interrupt masking or its whole-line rule must
+   be caught.
+2. savage_bciwc_owner_test.c: the word-order qualification on the
+   production 2D owner (mapping choice, pass, fail, timeout, forced
+   uncached), ASan/UBSan.
+The mapping itself (PAT, MTRR, none) is mtrr_test.c device_alias_tests
+(scripts/test/host_kernel_tests.sh), built and run here too; the 3D owner's
+step is test_render3d.py RenderTests.test_owner variants 93-99."""
+from pathlib import Path
+import re, runpy, subprocess, sys
+ROOT=Path(__file__).resolve().parents[2]
+OUT=ROOT/'build/host/savage-bciwc'
+def main():
+    OUT.mkdir(parents=True,exist_ok=True)
+    sanitizer='undefined' if '--ubsan' in sys.argv else 'address,undefined'
+    base=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize='+sanitizer,
+          '-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'tests/host'),'-I',str(OUT)]
+    owner=(ROOT/'src/kernel/drivers/video/s3savage/owner.c').read_text()
+    at=re.search(r'^static unsigned hw_write_bci_wc\([^\n]*\)\n\{',owner,re.M)
+    assert at,'hw_write_bci_wc'
+    body=owner[at.start():owner.index('\n}\n',at.start())+3]
+    # The production store uses only the hooks of bci_wc.h: no plain store to either mapping.
+    assert body.count('bci_wc_lines(')==1 and body.count('BCI_UC_STORE(')==1 and '] =' not in body,body
+    (OUT/'savage_bciwc_store.inc').write_text(body)
+    store=OUT/'savage_bciwc_test'
+    subprocess.run([*base,str(ROOT/'tests/host/savage_bciwc_test.c'),'-o',str(store)],check=True)
+    subprocess.run([str(store)],check=True)
+    fixture=(ROOT/'tests/host/savage2d_test.c').read_text().replace('\nint main(void)\n','\nint frozen_2d_main(void)\n')
+    (OUT/'savage2d_fixture.inc').write_text(fixture)
+    binary=OUT/'savage_bciwc_owner_test'
+    sources=runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()
+    subprocess.run([*base,'-Wno-unused-function','-Wno-unused-parameter',str(ROOT/'tests/host/savage_bciwc_owner_test.c'),
+        str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in sources],'-o',str(binary)],check=True)
+    subprocess.run([str(binary)],check=True)
+    mtrr=OUT/'mtrr_test'
+    subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-pointer-to-int-cast',
+        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined',
+        '-I',str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/mtrr_test.c'),'-o',str(mtrr)],check=True)
+    subprocess.run([str(mtrr)],check=True,stdout=subprocess.DEVNULL)
+    print('fx-bciwc: vmm_alias_device_wc PAT / MTRR / none (mtrr_test.c) PASS')
+if __name__=='__main__':
+    main()

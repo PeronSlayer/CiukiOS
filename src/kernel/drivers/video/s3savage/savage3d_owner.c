@@ -1570,6 +1570,101 @@ void savage3d_qualification_report(struct display_3d_report *out)
         out->phases[i].us=r->phases[i].us; out->phases[i].error=r->phases[i].error;
     }
 }
+/* fx-bciwc (owner decision 2026-12-06 11:25, directive fx-bciwc,
+ * docs/validation/fx-bciwc.md; a deviation from upstream listed in
+ * docs/validation/fx-mesasavage.md): the write-combining mapping of the BCI
+ * command window is qualified here, as the last step of the 3D
+ * qualification of either admission (the SuperSavage's raster probe, the
+ * family's SavageScreenInit admission), while the claims and the linear
+ * mapping of the 3D heap are still the probe's and no client exists. The
+ * test and its rules are the 2D owner's (owner.c savage2d_bciwc_qualify,
+ * bci_wc.h); this step gives it a row of the heap (the first page: 32-bit
+ * linear, the descriptor of the heap's own fills) and the presenter's 3D
+ * section, and keeps the result as the probe keeps its own:
+ *   - for the boot in the engine (bciwc.state: later modes, cached
+ *     admissions and every client use it without a new test);
+ *   - across boots by a durable attempt, key "bciwc"
+ *     (accel-bciwc-<vendor>-<device>.cfg in the SETTINGS folder, like the
+ *     shadow page's): begun before the first word, ended when the test ran
+ *     to a result that combined no word wrongly (pass, or a refusal before
+ *     any write-combined word). A machine that froze in the test, whose
+ *     engine did not complete a combined burst, or that showed a wrong
+ *     pixel keeps the marker: the next boots use the uncached path without
+ *     testing (reason=previous_attempt), so wrong words are sent to that
+ *     engine once, not at every boot. The boot option bciwc=1 tests again
+ *     over a retained marker; bciwc=0 forces the uncached path.
+ * A burst that did not complete was contained by the stream's hang path;
+ * the engine's fault is returned and the caller withdraws 3D for the boot,
+ * as for any hang of the qualification. A step that could not start (the
+ * presenter's section, work in flight) decides nothing: the record says
+ * result=deferred and the boot stays uncached unless a later full
+ * admission runs the step again (the cached admission of a later mode does
+ * no hardware or marker I/O, by its own rule). */
+extern int savage2d_bciwc_qualify(struct savage2d *,const struct savage_bciwc_target *) __attribute__((weak));
+extern int savage2d_bciwc_switch(void) __attribute__((weak));
+#define SAVAGE_BCIWC_MARKER_US 2000000u
+#define SAVAGE_BCIWC_ROW_PIXELS 1024u
+static int bciwc_marker(struct savage2d *engine,const struct pci_func *pci,bool clear,bool *previous)
+{
+    if (!marker_vfs || !pci) return -ENODEV;
+    struct vfs_request request={.arg=engine,.deadline=marker_now(0)+SAVAGE_BCIWC_MARKER_US,
+        .now=marker_now,.pause=marker_pause,.operation="bciwc-marker",.site="native",.background=true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope,&request);
+    int e=display_attempt_marker(marker_vfs,"bciwc",pci->vendor,pci->device,0,clear,previous,0);
+    fs_request_leave(&scope);
+    return e;
+}
+static uint32_t bciwc_read(void *ctx,uint32_t x) { return memory_read(0,false,*(const uint32_t *)ctx+x*4u,4); }
+static const char *bciwc_method(const struct savage2d *engine)
+{ return engine->bciwc.method==1 ? "pat" : engine->bciwc.method==2 ? "mtrr" : "none"; }
+/* 0, or the engine's fault (3D is to be withdrawn). */
+static int bciwc_step(struct savage2d *engine,const struct fb_device *fb,const struct pci_func *pci)
+{
+    struct savage_bciwc *b=&engine->bciwc;
+    if (!savage2d_bciwc_qualify || !savage2d_bciwc_switch || b->state) return 0;
+    /* No transport (a host model of the engine alone): nothing to decide, no record. */
+    if (!b->map || !b->write) { b->state=-1; b->reason="no_transport"; return 0; }
+    const int sw=savage2d_bciwc_switch();
+    const char *marker="none";
+    bool begun=false,previous=false;
+    const char *undecided=0;   /* nothing decided this time (state stays 0): uncached until a later full admission */
+    int e=0;
+    if (sw<0) { b->state=-1; b->reason="switch_off"; }   /* no word, no attempt */
+    else {
+        int m=bciwc_marker(engine,pci,false,&previous);
+        if (m) { b->state=-1; b->reason="marker_store"; marker="error"; }
+        else if (previous && sw<=0) { b->state=-1; b->reason="previous_attempt"; marker="retained"; }
+        else begun=true;
+    }
+    if (!b->state) {
+        uint32_t base=device->heap.first;
+        const struct savage_bciwc_target target={.base=base,.bd=0x10200000u|SAVAGE_BCIWC_ROW_PIXELS,
+            .width=SAVAGE_BCIWC_ROW_PIXELS,.read=bciwc_read,.ctx=&base};
+        e=enter(0,fb->generation);
+        if (!e) { e=savage2d_bciwc_qualify(engine,&target); leave(0); }
+        else undecided="enter";   /* the presenter's 3D section was not to be had: nothing sent */
+        if (!b->state && !undecided) undecided=e==-EBUSY ? "busy" : "refused";
+    }
+    /* The attempt ends unless write-combined words went wrong on this machine. */
+    const bool keep=b->state<0 && b->reason && (!strncmp(b->reason,"word_order",11) || !strncmp(b->reason,"timeout",8));
+    if (begun && !keep) {
+        int m=bciwc_marker(engine,pci,true,0);
+        marker=m ? "end_error" : "clear";
+    } else if (begun) marker="retained";
+    klog("[3d] bciwc result=%s reason=%s method=%s line=%u bursts=%u mismatches=%u control=%u words=%llu us=%llu switch=%s marker=%s error=%d",
+        b->state>0 ? "on" : b->state<0 ? "off" : "deferred",
+        b->state ? (b->reason ? b->reason : "none") : undecided ? undecided : "none",
+        bciwc_method(engine),b->line_words,b->bursts,b->mismatches,b->control_bursts,
+        (unsigned long long)b->test_words,(unsigned long long)b->test_us,
+        sw<0 ? "0" : sw>0 ? "1" : "auto",marker,e);
+    /* Only a burst that did not complete is the caller's to act on (the
+     * stream's hang path ran): in a combined round, in the control round,
+     * or the give-back of the shared 2D state after them. */
+    const bool hung=e && b->state<0 && b->reason &&
+        (!strncmp(b->reason,"timeout",8) || !strncmp(b->reason,"control_engine",15) || !strncmp(b->reason,"restore",8));
+    return hung ? e : 0;
+}
 static void qualification(void)
 {
     struct savage2d *engine=pending_engine;
@@ -1842,6 +1937,16 @@ static void qualification(void)
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
     engine->render3d_qualified=device->qualified && !e;
+    /* fx-bciwc: the write-combining BCI path is qualified on the engine the
+     * probe just admitted, before the claims go back. A burst that hung
+     * withdraws 3D for the boot like any qualification hang. */
+    if (engine->render3d_qualified && !device->lost && bciwc_step(engine,fb,pci)) {
+        e=-EIO; reason="bciwc_hang"; layout_key.valid=false;
+        device->qualified=device->fullsize_qualified=device->perspective_qualified=
+            device->depth24_qualified=device->color565_qualified=false;
+        engine->render3d_qualified=false;
+        device->refused=false; savage3d_backend()->quarantine(device); device->lost=true;
+    }
     /* fx-t29: a ge_pending hang keeps its claims and the borrowed cache
      * until the re-initialised engine proves idle (ge_cleanup). */
     if (!device->lost && device->engine && !device->ge_pending) {
@@ -2022,6 +2127,12 @@ static void family_admission(void)
         layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=bootinfo_get()->display.vram_bytes;
         layout_key.cursor=engine->cursor_offset; layout_key.cob=engine->cob_offset; layout_key.generation++;
         layout_key.valid=true;
+        /* fx-bciwc: as the SuperSavage's probe, before the claims go back. */
+        if (bciwc_step(engine,fb,pci)) {
+            e=-EIO; reason="bciwc_hang"; layout_key.valid=false;
+            device->qualified=engine->render3d_qualified=false;
+            savage3d_backend()->quarantine(device); device->lost=true;
+        }
     } else device->qualified=engine->render3d_qualified=false;
     if (device->engine==engine && !device->lost) {
         int released=release_claims();
@@ -2510,9 +2621,21 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
         klog_periodic("[3d] store pid=%u direct_words=%llu direct_us=%llu direct_slow=%u direct_stalled=%u queue_words=%llu queue_us=%llu queue_slow=%u queue_stalled=%u wait_words=%llu wait_us=%llu wait_slow=%u wait_stalled=%u bursts=%u max_us=%llu exact_reads=%llu exact_blocked=%llu",
             pid,d->words,d->us,d->slow,d->stalled,q->words,q->us,q->slow,q->stalled,
             w->words,w->us,w->slow,w->stalled,d->bursts+q->bursts+w->bursts,max,s->exact_reads,s->exact_blocked);
+        /* fx-bciwc: which path the words of [3d] store took, on a machine
+         * that passed the qualification ([3d] bciwc result=on; every other
+         * machine writes uncached and has no such record: the store record
+         * is at its length limit). path=wc: the whole buffer lines of every
+         * burst through the write-combining alias, the rest uncached;
+         * path=uc: the alias is not mapped. wc_words / uc_words: every BCI
+         * word of the feed this second by path, the short bursts too. */
+        if (s->bciwc.state>0)
+            klog_periodic("[3d] store-path pid=%u path=%s method=%s line=%u wc_words=%llu uc_words=%llu",
+                pid,s->bciwc.mapped ? "wc" : "uc",s->bciwc.method==1 ? "pat" : s->bciwc.method==2 ? "mtrr" : "none",
+                s->bciwc.line_words,s->bciwc.wc_words,s->bciwc.uc_words);
     }
     for (unsigned i=0;i<3;i++) s->store[i]=(struct savage_store_stats){0};
     s->exact_reads=s->exact_blocked=0;
+    s->bciwc.wc_words=s->bciwc.uc_words=0;
     m->shadow_reads_base=s->shadow_reads; m->mmio_reads_base=s->mmio_reads; m->shadow_waits_base=s->shadow_waits;
     m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
     m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;

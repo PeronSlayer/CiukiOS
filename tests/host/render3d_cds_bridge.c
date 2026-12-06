@@ -43,11 +43,9 @@ BOOL W32API IsWindow(HWND h) { return u32_window(h)!=0; }
 static DWORD ticks;
 DWORD u32_ticks(void) { return ticks+=10; }
 const struct u32_gdi *u32_gdi;
-BOOL u32_gdi_resident_surface(const struct u32_surface *s,u32_resident_call call,void *opaque)
-{
-    (void)s;(void)call;(void)opaque; assert(!"no resident surface without a GDI engine"); return 0;
-}
-void u32_free(void *p) { assert(!p); }
+/* (fx-bciwc, base repair: the merge of upd13m left this fixture with two
+ * definitions of u32_gdi_resident_surface and u32_free; the ones below,
+ * fx-savprobe's, are kept.) */
 BOOL W32API IsWindowVisible(HWND h) { (void)h; return 0; /* hidden carrier */ }
 BOOL W32API IsIconic(HWND h) { (void)h; return 0; }
 BOOL W32API IsRectEmpty(const RECT *r) { return r->right<=r->left || r->bottom<=r->top; }

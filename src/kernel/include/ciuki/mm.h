@@ -107,6 +107,14 @@ CKM_EXPORT void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32
  * inside the current framebuffer WC range, or 0 (nothing mapped) when the
  * range is not wholly write-combined. Revoke with vmm_revoke_mmio. */
 CKM_EXPORT void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+/* fx-bciwc (core/vmm.c): a second, write-combining alias of device memory
+ * whose first mapping stays uncached; bytes a power of two, phys aligned to
+ * it. *method tells how (PAT index 1, or a WC MTRR with a UC- PTE); NULL
+ * and VMM_DEVICE_WC_NONE when neither is available. */
+#define VMM_DEVICE_WC_NONE 0
+#define VMM_DEVICE_WC_PAT 1
+#define VMM_DEVICE_WC_MTRR 2
+CKM_EXPORT void *vmm_alias_device_wc(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, int *method);
 CKM_EXPORT uint32_t vmm_kernel_pte(uint32_t va);      /* raw PTE or 0; a 4 MiB page as its 4 KiB view */
 /* fx-kmod KM6: change the write permission of kernel 4 KiB direct-map
  * leaves of module-band frames, with one INVLPG per page (CR0.WP makes a

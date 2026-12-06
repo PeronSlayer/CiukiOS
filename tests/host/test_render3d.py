@@ -339,7 +339,10 @@ class RenderTests(unittest.TestCase):
         # transient until the lease's activation is reported and admitted.
         # fx-q3scanout: 92 the exclusive full-screen lease client whose front
         # buffer is the scanout (one full-screen engine copy a frame, not two).
-        for variant in range(1,93):
+        # fx-bciwc: 93-99 the owner's step around the write-combining BCI
+        # qualification (pass, wrong pixel, an earlier attempt, bciwc=1, a hung
+        # burst, bciwc=0, work in flight).
+        for variant in range(1,100):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         subprocess.run([str(OUT/'owner'),'76','open-fault'],check=True)
         # Initial service/resources, both full-size services, texture staging,

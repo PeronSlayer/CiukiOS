@@ -713,9 +713,65 @@ static void window_release_tests(void)
     CHECK(mmio_next == settled && mmio_next <= next);
 }
 
+/* fx-bciwc: the second, write-combining alias of the Savage BCI window
+ * (vmm_alias_device_wc): PAT index 1 where the PAT gives WC, else a WC MTRR
+ * over exactly the window with a UC- PTE, else nothing; the register
+ * mapping keeps PCD|PWT (UC) in every case. */
+static void device_alias_tests(void)
+{
+    const uint32_t bar = 0xC0100000u, bci = bar + 0x10000u, bytes = 0x10000u;
+    int method = -1;
+    /* PAT: PWT pages, no MTRR pair written */
+    fresh(); pat_state = 0;
+    void *regs = vmm_reserve_mmio(0x80000), *window = vmm_reserve_mmio(bytes);
+    CHECK(regs && window && vmm_replace_mmio(regs, 0x80000, bar, 0x80000) == regs);
+    unsigned pairs_before = 0, pairs_after = 0;
+    for (unsigned i = 0; i < 8; i++) pairs_before += !!(msrs[0x201 + 2 * i] & MTRR_VALID);
+    CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window && method == VMM_DEVICE_WC_PAT);
+    for (unsigned i = 0; i < 8; i++) pairs_after += !!(msrs[0x201 + 2 * i] & MTRR_VALID);
+    CHECK(pairs_after == pairs_before && msrs[PAT_MSR] == PAT_CIUKI);
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE) {
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window + i) == (bci + i + PTE_P + PTE_W + PTE_PWT));
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)regs + 0x10000u + i) == (bci + i + PTE_P + PTE_W + PTE_PCD + PTE_PWT));
+    }
+    vmm_revoke_mmio(window, bytes);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window) && vmm_kernel_pte((uint32_t)(uintptr_t)regs + 0x10000u));
+    /* no PAT: one WC pair over exactly the 64 KiB window, UC- pages */
+    fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
+    regs = vmm_reserve_mmio(0x80000); window = vmm_reserve_mmio(bytes);
+    CHECK(vmm_replace_mmio(regs, 0x80000, bar, 0x80000) == regs);
+    CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window && method == VMM_DEVICE_WC_MTRR);
+    CHECK(msrs[0x202] == (bci | TYPE_WC) && msrs[0x203] == ((address_mask(36) & ~(uint64_t)(bytes - 1)) | MTRR_VALID));
+    CHECK(msrs[PAT_MSR] == PAT_POWER_ON);
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE) {
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window + i) == (bci + i + PTE_P + PTE_W + PTE_PCD));
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)regs + 0x10000u + i) == (bci + i + PTE_P + PTE_W + PTE_PCD + PTE_PWT));
+    }
+    /* neither PAT nor MTRRs: nothing mapped */
+    fresh(); pat_state = 0; leaf_features &= ~((1u << 16) | (1u << 12));
+    window = vmm_reserve_mmio(bytes); method = -1;
+    CHECK(!vmm_alias_device_wc(window, bytes, bci, bytes, &method) && method == VMM_DEVICE_WC_NONE);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window) && !msr_writes);
+    /* no PAT and the one device pair already another board's: nothing */
+    fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
+    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));
+    window = vmm_reserve_mmio(bytes);
+    CHECK(!vmm_alias_device_wc(window, bytes, bci, bytes, &method) && method == VMM_DEVICE_WC_NONE);
+    /* refused shapes: not a power of two, unaligned, larger than the window, RAM */
+    fresh(); pat_state = 0;
+    window = vmm_reserve_mmio(bytes);
+    CHECK(!vmm_alias_device_wc(window, bytes, bci, 0x3000, &method));
+    CHECK(!vmm_alias_device_wc(window, bytes, bci + 0x1000, bytes, &method));
+    CHECK(!vmm_alias_device_wc(window, 0x1000, bci, bytes, &method));
+    CHECK(!vmm_alias_device_wc(0, bytes, bci, bytes, &method) && method == VMM_DEVICE_WC_NONE);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window));
+    pat_state = 0;
+}
+
 int main(void)
 {
     window_release_tests();
+    device_alias_tests();
     pat_tests();
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
