@@ -23,9 +23,15 @@
 static struct ciuki_message tc_inbox[4];
 static unsigned tc_inbox_n;
 static int tc_inbox_fd = -1;
+static unsigned tc_receive_cost_us, tc_receives[64];
 int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
 {
     (void)flags;
+    if (tc_receive_cost_us) {
+        assert(fd>=0 && fd<64);
+        tc_receives[fd]++; model_us+=tc_receive_cost_us;
+        errno=EAGAIN; return -1;
+    }
     if (fd == tc_inbox_fd && tc_inbox_n) { *m = tc_inbox[--tc_inbox_n]; return 1; }
     errno = EAGAIN; return -1;
 }
@@ -80,6 +86,56 @@ static int tc_composed_timeout(struct desktop *d)
     assert(!ready || (!result && fake_presents));
     return ready;
 }
+static void tc_animation_ipc(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,320,240);
+    for (int fd=20;fd<23;fd++) { fake_channel(fd); assert(desk_add_client(&d,fd)>=0); }
+    timing_model=1; model_us=50000000; d.time_ns=tc_frame_clock;
+    memset(&precise_clock,0,sizeof(precise_clock)); /* a new fixture's clock epoch */
+    d.animation.active=1; d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+    tc_receive_cost_us=6000; memset(tc_receives,0,sizeof(tc_receives));
+    /* A slow transport consumes the time budget. Resume after it next
+     * turn, including across elapsed frame deadlines; no channel starves. */
+    for (unsigned turn=0;turn<6;turn++) {
+        /* Each fresh render phase leaves a service slot. */
+        d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+        uint64_t before=model_us;
+        desktop_receive_clients(&d,0);
+        if (model_us-before!=tc_receive_cost_us)
+            fprintf(stderr,"animation IPC turn=%u elapsed_us=%llu expected=%u now=%llu next=%u\n",
+                turn,(unsigned long long)(model_us-before),tc_receive_cost_us,
+                (unsigned long long)monotonic(),d.receive_next);
+        assert(model_us-before==tc_receive_cost_us);
+    }
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
+    /* A due frame admits zero requests, even if the first would stall.
+     * Fairness cursor and EAGAIN/PONG evidence survive the deferral. */
+    d.next_frame_ns=monotonic();
+    unsigned next=d.receive_next; uint64_t before=model_us;
+    tc_receive_cost_us=51091;
+    desktop_receive_clients(&d,0);
+    assert(model_us==before && d.receive_next==next);
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
+    tc_receive_cost_us=6000;
+    d.animation.active=0;
+    d.animation.hold.active=1;
+    /* Decoration ended, but the final staging still owns refresh slots. */
+    for (unsigned turn=0;turn<3;turn++) {
+        d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+        uint64_t start=model_us;
+        desktop_receive_clients(&d,0);
+        assert(model_us-start==tc_receive_cost_us);
+    }
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==3);
+    d.animation.hold.active=0;
+    desktop_receive_clients(&d,0);
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==4);
+    tc_receive_cost_us=0; timing_model=0;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
+    fake_reset();
+    puts("PASS fx-animhw2 production IPC: animation time budget, fair resumption, ordinary drain restored");
+}
 static void tc_composed_frames(void)
 {
     static struct desktop d;
@@ -109,6 +165,16 @@ static void tc_composed_frames(void)
         moved+=d.animation.box.x>d.animation.from.x;
         for(unsigned i=0;i<d.width*d.height;i++) if(d.pixels[i]==0x1234ab) { images++; break; }
         assert(!d.damage.count && !d.move_damage.count && !d.present_damage.count);
+        if (turn==1 && d.animation.active) {
+            /* Hardware upd13c: post-render work crosses the planned wake
+             * after damage drained. The next image is due, not an empty
+             * slot to discard. Exercise the actual native pause decision. */
+            model_us=(d.next_frame_ns+1000999ull)/1000ull;
+            uint64_t late=monotonic(), old_turn=d.now_ns;
+            uint64_t wait=desktop_pause_ns(&d,late,0,UINT64_MAX);
+            assert(wait<=1000000ull && d.next_frame_ns<=late);
+            assert(desk_frame_due(&d,late) && d.now_ns==old_turn);
+        }
     }
     assert(!d.animation.active && frames>=4 && moved>=3 && images>=3);
     /* A real hover deadline opens the clock tooltip. Later internal
@@ -254,6 +320,7 @@ static void tc_policy(void)
     assert(!desk_w32_poll_owed(&d));
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;
     tc_composed_frames();
+    tc_animation_ipc();
     puts("PASS fx-turncost policy: full wakes, first runs, owed work and planned deadlines run a service at once; "
          "client-only turns defer it to their first turn after 100 ms, a timer at 200 ms at the latest; "
          "hang-up, error, input, completion and watch wakes are full turns; "

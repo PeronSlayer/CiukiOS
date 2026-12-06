@@ -19,7 +19,7 @@
 
 const char *desk_bridge_op_name(uint32_t op)
 {
-    static const char *const names[] = {"?", "launch", "reload", "sound-reload", "display", "volume", "power", "query", "fonts", "joystick"};
+    static const char *const names[] = {"?", "launch", "reload", "sound-reload", "display", "volume", "power", "query", "fonts", "joystick", "animation-trace"};
     return op < sizeof(names) / sizeof(*names) ? names[op] : "?";
 }
 static int terminated(const char *s, size_t cap) { return memchr(s, 0, cap) != NULL; }
@@ -88,6 +88,9 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
         return q->values[0] >= DESK_BRIDGE_POWER_STANDBY && q->values[0] <= DESK_BRIDGE_POWER_LOGOFF &&
                !(q->values[1] & ~DESK_BRIDGE_POWER_FORCE) && !(q->values[0] == DESK_BRIDGE_POWER_LOGOFF && q->values[1]) ? 0 : -EINVAL;
     case DESK_BRIDGE_FONTS: return q->values[0] <= DESK_BRIDGE_FONTS_REMOVE && (q->values[0] == DESK_BRIDGE_FONTS_LIST || q->argument[0]) ? 0 : -EINVAL;
+    case DESK_BRIDGE_ANIMATION_TRACE:
+        return q->values[0] <= 256u && !q->values[1] && !q->values[2] && !q->values[3] &&
+            !q->program[0] && !q->argument[0] ? 0 : -EINVAL;
     default: return 0;
     }
 }

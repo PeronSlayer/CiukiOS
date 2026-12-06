@@ -84,6 +84,7 @@ int desk_accel_idle(struct desktop *, uint64_t now, struct desk_box *slice);
  * `top` is the first scanout row the frame's copy writes: a frame woken just
  * after a blank skips the wait only while the beam is still above it. */
 void desk_accel_vblank(struct desktop *, int top);
+void desk_accel_prepare_timing(struct desktop *);
 uint64_t desk_accel_frame_deadline(struct desktop *, uint64_t frame_begin, uint64_t frame_end, uint64_t deadline);
 /* fx-deskaccel round 6 (T23 a92b2aa0: waits=13 wait_us=131605 for 13 moves,
  * refresh_us=0): the move copy's wait, scheduled against the beam. The

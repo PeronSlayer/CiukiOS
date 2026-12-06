@@ -337,12 +337,7 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
     /* u13anim: sample motion on the compositor's frame phase. Composition
      * in a held CDS mode needs the same wake even after damage drains. */
     if ((!d->v3_lease_state || d->v3_lease_composed) && d->animation.active) {
-        /* A sampled position can round to the same pixels, or an imageless
-         * close can commit before its clock ends. No redraw advances the
-         * phase then. Skip elapsed slots once, retaining the frame phase. */
-        if (!desk_frame_due(d,now) && d->next_frame_ns<=now)
-            d->next_frame_ns+=(1+(now-d->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
-        loop_deadline(now,desk_frame_time(d,now),&wait);
+        loop_deadline(now,desk_animation_wake(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */
     if ((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
@@ -363,6 +358,8 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
+    /* fx-animhw2 round 7: an armed capture waiting for its worker or copying a snapshot across refreshes */
+    if (d->workload_trace) loop_deadline(now,desk_trace_wake(d,now),&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
     /* fx-idlework2: the saver (idle deadlines, its frames, a due policy
@@ -5833,6 +5830,10 @@ static void shell_setup(struct desktop *d, int gate)
     } else if (!gate) { desktop_watchdog_arm(d); desktop_watchdog_start(d); }   /* sec-user-03: LOGON authenticated this session */
     /* fx-8: ordinary desktops spawn on the launcher worker. */
     if (!gate) { int error=launcher_start(d); if (error) desk_shell_notify_error(d,_("Program launcher unavailable"),error); }
+    /* fx-animhw2 round 7: the animation capture's worker exists before any
+     * capture is armed (SSH `desktop trace=N`): it sleeps on its condition
+     * and costs no wake-up. Without it arming answers EAGAIN. */
+    if (!gate) (void)desk_trace_prepare();
 }
 extern void desk_recovery_init(struct desktop *, int, int) __attribute__((weak));
 extern void desk_recovery_start(struct desktop *) __attribute__((weak));
@@ -5857,13 +5858,29 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
 static void desktop_receive_clients(struct desktop *d,int gate)
 {
     int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;
-    for (int i=0; i<DESK_CLIENTS; i++) {
+    int motion=!gate && (d->animation.active || d->animation.hold.active) && (!d->v3_lease_state || d->v3_lease_composed);
+    uint64_t until=0;
+    if (motion) {
+        uint64_t now=monotonic();
+        until=now+DESK_FRAME_NS/8u;
+        if (d->next_frame_ns<until) until=d->next_frame_ns;
+    }
+    unsigned first=motion ? d->receive_next%DESK_CLIENTS : 0;
+    for (unsigned n=0; n<DESK_CLIENTS; n++) {
+        unsigned i=(first+n)%DESK_CLIENTS;
         int open=d->clients[i].channel>=0;
         if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
             desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
         if (!open) continue;
+        /* A ready frame runs before any new potentially blocking request.
+         * Leave the cursor and unread/PONG state intact until service resumes. */
+        if (motion && (d->animation.active || d->animation.hold.active) && monotonic()>=until) break;
         if (lease_turn_start && open) desk_lease_turns.receives++;
         desk_receive_turn(d,i,desktop_receive);
+        d->receive_next=(i+1)%DESK_CLIENTS;
+        /* Preserve progress of every channel without letting a collection
+         * of individually bounded receives consume the animation frame. */
+        if (motion && (d->animation.active || d->animation.hold.active) && monotonic()>=until) break;
     }
     rx_polled_valid=0;
 }
@@ -6424,9 +6441,11 @@ int main(int argc, char **argv)
                 (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskmotion: one record per finished window animation. */
             if ((n=desk_animation_line(d,line,sizeof(line)))>0) {
+                if (d->workload_trace) desk_trace_bytes(d,DT_RESULT,line,(size_t)n);
                 (void)write(STDERR_FILENO,line,(size_t)n);
                 /* fx-animsmooth: its frames' time attributed, a line of its own */
                 if ((n=desk_animation_time_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+                if ((n=desk_animation_worst_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
             }
             /* fx-animfluid: the desktop's rise out of LOGON's screen. */
             if ((n=desk_reveal_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
@@ -6518,6 +6537,7 @@ int main(int argc, char **argv)
         /* fx-gamecursor2: the lease pointer's animation, shape and tracker
          * without waiting for a frame (a lease composes none). */
         if ((d->v3_lease_state==1 && !d->v3_lease_composed)) desk_lease_pointer_turn(d);
+        if (d->workload_trace) desk_trace_idle(d);
         uint64_t sleep_now=monotonic();
         if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
@@ -6596,8 +6616,10 @@ int main(int argc, char **argv)
             links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
         desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
+        uint64_t trace_wait_begin=d->workload_trace ? monotonic() : 0;
         turn_mark_sleep();
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
+        DESK_TRACE(d,DT_WAIT,trace_wait_begin,monotonic(),wait,ready);
         if (ready<0) {
             int saved=errno;
             if (saved==EINTR) continue;

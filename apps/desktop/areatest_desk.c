@@ -530,6 +530,20 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         if(p->values[0]) d->sh.want_reload|=1;
         reply(d,i,p->serial,p->request,0,NULL,0);return;
     case DESK_AT_OBSERVE: {
+        /* Authorized self-test channel only (checked above this switch).
+         * 10 arms N animations, 11 tags the stream with a test id/phase. */
+        if(p->values[0]==10) {
+            if (p->values[1]==UINT32_MAX) {
+                desk_put32(payload,desk_trace_remaining(d));
+                reply(d,i,p->serial,p->request,0,payload,4);return;
+            }
+            int e=desk_trace_arm(d,p->values[1]);
+            reply(d,i,p->serial,p->request,e,NULL,0);return;
+        }
+        if(p->values[0]==11) {
+            DESK_TRACE(d,DT_CHECK,p->values[1],p->values[2]);
+            reply(d,i,p->serial,p->request,0,NULL,0);return;
+        }
         if(p->values[0]==9) {
             unsigned pending=desk_area_fault_pending ? desk_area_fault_pending():0;
             int n=snprintf((char *)payload,sizeof(payload),"faultio=%u",pending);

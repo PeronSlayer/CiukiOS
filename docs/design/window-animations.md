@@ -2349,3 +2349,69 @@ boost only after that preparation (`desk_animation_boost`, the first motion turn
   the commit.
 - **Verification.** `tests.host.desktop.test_deskaccel` (9 tests, every animsmooth case on time),
   `test_deskopen`, `test_desktop`; the trial record `prep_us` of the next Files open is the measure.
+
+## fx-animhw2: completion work after the decoration ends
+
+Research checked on 2026-12-03: Microsoft's [DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects)
+specifies caption motion; [ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo)
+specifies the animation preference. Neither specifies a frame count or makes a
+synchronous presenter interruptible. The supplied Windows 98 Resource Kit,
+`wrkc28_4.htm:37–55` and `wrkc28_8.htm:73–94`, describes background shell
+threads and the DIB engine/minidriver division. The preserved upstream
+[Savage 2.3.9](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2)
+`src/savage_exa.c:352–459` requires queue admission for copies and synchronization
+before CPU uploads; these requirements remain. Online retrieval of the upstream
+archive and source mirrors was unavailable; the repository copy was read.
+
+Repository inspection found that the ordinary redraw after a motion ended
+called `hold_commit` or `hold_commit_sprite`, both of which drained staging and
+uploads without a budget. A late client repaint could therefore turn the final
+frame into a whole-window composition. The drain was also absent from
+`frame_stage_ns`, so the worst-frame stage breakdown could not explain it.
+
+The ordinary end-of-motion path must continue bounded offscreen staging, keep
+the frozen region unpublished, and commit on a separate frame after staging
+and upload finish. Its elapsed staging and upload work belongs in the stage
+statistics. Explicit finish/arrange retains its existing synchronous
+cancellation contract. Interruption paths that drain a hold synchronously
+must also account for that work. This bounds the
+amount of composition entered per service slice; it does not preempt a single
+adapter call, allocation, or scanline. Continuous producer invalidation and
+presenter contention still require separate evidence. In particular this source
+defect is not proof of the cause of the trial's 51,091 us folder commit, and it
+does not explain the GL window's 24,365 us present.
+
+A closing hold can already expose parts of its staged scene. Completion
+slices must publish changes to those exposed pixels in the same frame and
+reserve their copy/present work as well as composition. Only unrevealed
+parts stay frozen. The original delayed-fence/replacement pixel oracle must
+remain green; hiding all completion damage would leave stale pixels after
+a replacement motion.
+
+A prepared close replacing an opening's final queued GPU frame has no
+closing revealed-region proof: the GPU has just overwritten the opening's
+frozen image on scanout. It retains its existing immediate prepared-scene
+commit; deferring it against that old frozen image is invalid. The delayed
+fence/revocation/replacement battery checks both its pixels and its existing
+one-refresh recovery limit. This exception does not waive limits for an
+ordinary dirty closing hold with a valid revealed-region proof.
+
+The static 320x240 replay also exposed a separate rounding/pacing defect:
+near the end of easing, two samples can have the same integer geometry. The
+wake policy skipped a whole refresh, passing over the next distinct pixel
+and producing a 29.715 ms completed-motion gap despite sub-refresh draws.
+When a sampled motion has no damage, search the next refresh for its next
+distinct geometry/alpha at the poll clock's 1 ms resolution (at most 17 pure
+placement probes), and wake there or at the motion's end. Do not redraw a
+duplicate image, shorten the path, or relax the cadence gate. The host loop
+must use the same production wake function in its no-redraw turn too; the
+frozen parent's adapter retains its original wake policy.
+
+`animate-worst`, emitted after motion completion beside `animate-time`, ties
+the longest completed frame's monotonic start, wall duration, process CPU
+time, longest synchronous adapter call and opcode, scene pixels, RAM-copy
+bytes and scanout bytes together. These are measurements from that frame,
+not maxima independently selected across the motion. Process CPU time can
+include other desktop threads and is not a measurement of one blocked
+thread. Timing remains active through the final commit's presenter calls.
+IPC budgets remain in force while completion staging owns the held region.

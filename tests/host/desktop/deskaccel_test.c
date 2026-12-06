@@ -38,6 +38,17 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef ANIMHW2_PARENT
+/* The only adapter for the API absent from the frozen parent. This is the
+ * parent's desktop.c:334-342 wake policy, not a production source patch. */
+static uint64_t desk_animation_wake(struct desktop *dp, uint64_t now)
+{
+    if (!desk_frame_due(dp,now) && dp->next_frame_ns<=now)
+        dp->next_frame_ns+=(1+(now-dp->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
+    return desk_frame_time(dp,now);
+}
+#endif
+
 /* Account for actual allocation/free calls, independent of LeakSanitizer's
  * ptrace-dependent process-exit check. Keep only the two implicated sites;
  * fixture surfaces and unrelated caches are outside this ledger. */
@@ -45,6 +56,11 @@
 #undef calloc
 #undef free
 enum { ALLOC_HALF, ALLOC_STATE, ALLOC_KINDS };
+static uint64_t reduced_outputs, reduced_outputs0;
+#ifndef ANIMHW2_PARENT
+extern void (*desk_sprite_reduce_hook)(uint64_t);
+static void reduced_work(uint64_t outputs) { reduced_outputs+=outputs; }
+#endif
 static struct { void *p; size_t bytes; unsigned kind; } live_allocs[64];
 static struct { unsigned allocated, freed; size_t live_bytes; } alloc_counts[ALLOC_KINDS];
 static void allocation_balanced(void)
@@ -65,7 +81,12 @@ static void *allocation_record(void *p, size_t bytes, const char *file, const ch
 {
     unsigned kind;
     if (!p) return p;
-    if (strstr(file,"apps/desktop/compositor.c") && !strcmp(function,"sprite_half")) kind=ALLOC_HALF;
+    if (strstr(file,"apps/desktop/compositor.c") && !strcmp(function,"sprite_half")) {
+        kind=ALLOC_HALF;
+#ifdef ANIMHW2_PARENT
+        reduced_outputs+=bytes/4u; /* the parent computes every row at allocation */
+#endif
+    }
     else if (strstr(file,"apps/desktop/accel_backend.c") && !strcmp(function,"state")) kind=ALLOC_STATE;
     else return p;
     for (unsigned i=0;i<sizeof(live_allocs)/sizeof(*live_allocs);i++) if (!live_allocs[i].p) {
@@ -146,6 +167,20 @@ static int smooth_boost, smooth_boosted;
  * delay. The older replay advanced straight to exact ns deadlines and
  * charged no time for the image/hold captured outside a frame. */
 static int u13_replay, u13_preparing, u13_cold, u13_prep_only;
+/* upd13c netlog 3501-3502: 149142 image pixels, sprite_max_us=13858;
+ * 7 frames in 203 ms, busy_us=81931, gap_max_us=22242. Count scalar
+ * sampling/blending as well as RAM traffic; reproduce the native sleep
+ * decision after post-render work crosses its next-frame deadline. */
+static int animhw2_replay, animhw2_diagnostic;
+static uint64_t injected_present_ns, injected_present_cost;
+static uint64_t diagnostic_producer_ns=300000000ull;
+static int qualified_rgb565; /* admitted-GPU regressions, separate from the 32-bit hardware replay */
+static const uint64_t animhw2_sprite_ps=45000;
+static unsigned animhw2_overdue;
+#ifndef ANIMHW2_PARENT
+static void trace_flush_wait(void);
+static void trace_arm_wait(void);
+#endif
 static unsigned u13_queued;
 static unsigned u13_exact_queued;
 static int u13_composed, u13_browser, u13_repaint;
@@ -177,10 +212,9 @@ static void u13_displayed(struct desk_box box, int alpha, uint64_t at)
 }
 static uint64_t u13_sprite_px0, u13_sprite_extra_ps;
 static uint64_t u13_prepare_ns;
-static void u13_prepare_begin(void)
-{ if (u13_replay) u13_preparing=1; }
-static void u13_prepare_end(void)
-{ if (u13_preparing) { vnow+=u13_prepare_ns; u13_preparing=0; } }
+static void u13_prepare_begin(void);
+static void u13_prepare_end(void);
+static uint64_t smooth_wall_of(uint64_t start, uint64_t work);
 static int smooth_frame_boost(unsigned ms) { smooth_boosted=ms>0; return 0; }
 static uint32_t *video;              /* 1024 x 4096 video memory (rows [0, vram_rows) offered) */
 /* fx-anim3d round 4: the video rows the fake kernel offers (OFFSCREEN, FLIP,
@@ -230,14 +264,42 @@ static double frame_cost_ns(void)
         (double)(k.replay_bytes-t0.replay_bytes)*replay_ns_b+(double)(k.spin_ns-t0.spin_ns)+
         (double)(k.records-t0.records)*record_us*1000.0+(double)(k.marker_ns-t0.marker_ns)+
         (double)(k.wc_px-t0.wc_px)*4.0*(LFB_NS_B+RAM_NS_B)+(double)(k.wc_bands-t0.wc_bands)*WC_BAND_US*1000.0+
-        (double)(k.gpu_ns-t0.gpu_ns)+
-        (double)(d.animation.sprite.px>u13_sprite_px0 ? d.animation.sprite.px-u13_sprite_px0 : 0)*u13_sprite_extra_ps/1000.0;
+        (double)(k.gpu_ns-t0.gpu_ns)+(double)injected_present_cost+
+        /* Source reduction: 4 reads + 1 write per output, plus scalar
+         * arithmetic. 45 ns/output is an explicit estimate, not a measured
+         * reduction benchmark. Count source area even for a tiny first frame. */
+        (animhw2_replay ? (double)(reduced_outputs-reduced_outputs0)*(20.0*RAM_NS_B+45.0) : 0)+
+        /* An opaque sheet uses row memcpy, not the scalar scaler/blender. */
+        (double)(d.animation.sprite.px>u13_sprite_px0 ? d.animation.sprite.px-u13_sprite_px0 : 0)*
+        (d.animation.sprite.slide && d.animation.sprite.alpha>=256 ? 0 : u13_sprite_extra_ps)/1000.0;
 }
 /* fx-anim3d: the 3D backend's work in an idle turn (the calibration) takes
  * that turn's time (idle below); its work in the click's turn (the device's
  * OPEN in desk_anim3d_prepare) delays the first frame (animation_run). */
 static int idle_step;
 static uint64_t idle_gpu_ns, click_gpu_ns;
+static uint64_t preparation_work_ns, preparation_source_px;
+static void u13_prepare_begin(void)
+{
+    if (!u13_replay) return;
+    u13_preparing=1;
+    if (animhw2_replay) {
+        t0=k; f0=d.frame_stats; cmp0=memcmp_bytes;
+        u13_sprite_px0=d.animation.sprite.px; reduced_outputs0=reduced_outputs;
+        timed_frame=1;
+    }
+}
+static void u13_prepare_end(void)
+{
+    if (!u13_preparing) return;
+    if (animhw2_replay) {
+        uint64_t work=(uint64_t)frame_cost_ns(); timed_frame=0;
+        preparation_work_ns=work;
+        preparation_source_px=(reduced_outputs-reduced_outputs0)*4u;
+        vnow=smooth_wall_of(vnow,work);
+    } else vnow+=u13_prepare_ns;
+    u13_preparing=0;
+}
 static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow+idle_gpu_ns+click_gpu_ns; }
 /* fbdev's exaWaitSync: the kernel waits for a queued marked copy before any
  * CPU access to the frame buffer or another synchronous engine request. */
@@ -365,6 +427,9 @@ static int present(int display, int surface, const struct ciuki_rect *r)
 {
     if (fgl_cpu_refused()) return -EBUSY;
     (void)display; k.entries++; model_settle(); gpu_2d();
+    if (injected_present_ns && timed_frame && d.animation.active && !d.animation.hold.preparing) {
+        injected_present_cost+=injected_present_ns; injected_present_ns=0;
+    }
     unsigned stride; const uint32_t *src=surface_of(surface,&stride);
     assert(r->dst_y>=0 && r->dst_y+(int64_t)r->height<=768);   /* the CPU present reaches visible rows only */
     front_check(r->dst_y,r->height);
@@ -399,7 +464,7 @@ static int display_info(int display, struct ciuki_framebuffer_info *out)
 {
     (void)display; k.entries++;
     *out=(struct ciuki_framebuffer_info){.size=sizeof(*out),.width=d.width,.height=d.height,
-        .bpp=u13_replay || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 16u : 32u,.generation=55};
+        .bpp=qualified_rgb565 || (u13_replay && !animhw2_replay) || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 16u : 32u,.generation=55};
     if (batch_on) {
         out->red_size=out->blue_size=out->bpp==16 ? 5 : 8;
         out->green_size=out->bpp==16 ? 6 : 8;
@@ -585,16 +650,26 @@ static struct {
     unsigned queued_exact, published_exact, discarded;
 } gk;
 static uint64_t gpu_extra_delay_ns;
-static int u13_fence_error, u13_interrupt;
+static int u13_fence_error, u13_interrupt, u13_late_damage;
 static uint32_t gpu_before_exact[1024u*768u];
 static struct desk_box u13_gpu_box;
 static int u13_gpu_alpha, u13_gpu_motion;
+static uint32_t *animhw2_gpu_before, *animhw2_gpu_expected;
+static unsigned animhw2_gpu_oracles;
 static void gpu_copy(int32_t x1, int32_t y1, int32_t x2, int32_t y2);
 static void gpu_publish(void)
 {
     struct desk_box b=gk.pending_copy;
     if (!b.w) return;
     gpu_copy(b.x,b.y,b.x+b.w,b.y+b.h);
+    if (animhw2_gpu_expected) {
+        for (int y=0;y<b.h;y++) for (int x=0;x<b.w;x++)
+            assert((video[(display_row+(unsigned)(b.y+y))*1024u+(unsigned)(b.x+x)]&0xffffffu)==
+                   (animhw2_gpu_expected[(size_t)y*(size_t)b.w+(size_t)x]&0xffffffu));
+        animhw2_gpu_oracles++;
+    }
+    free(animhw2_gpu_before); free(animhw2_gpu_expected);
+    animhw2_gpu_before=animhw2_gpu_expected=NULL;
     if (u13_gpu_motion) u13_displayed(u13_gpu_box,u13_gpu_alpha,gk.completed_ns);
     u13_gpu_motion=0;
     gk.pending_copy=(struct desk_box){0};
@@ -603,6 +678,8 @@ static void gpu_publish(void)
 static void gpu_revoke_pending(void)
 {
     if (!gk.pending_copy.w) return;
+    free(animhw2_gpu_before); free(animhw2_gpu_expected);
+    animhw2_gpu_before=animhw2_gpu_expected=NULL;
     gk.pending_copy=(struct desk_box){0}; gk.queued_exact=0; gk.discarded++;
     u13_gpu_motion=0; gk.engine_until=0;
 }
@@ -830,6 +907,13 @@ static int gpu_present_async(void *c, int32_t x1, int32_t y1, int32_t x2, int32_
     assert(!gk.pending_copy.w);
     gk.engine_until=start+gk.engine_pending+ENGINE_US*1000.0+(double)(x2-x1)*(y2-y1)*engine_ns_px+gpu_extra_delay_ns; gk.engine_pending=0;
     gk.pending_copy=(struct desk_box){x1,y1,x2-x1,y2-y1};
+    if (u13_replay) {
+        assert(!animhw2_gpu_before && !animhw2_gpu_expected);
+        animhw2_gpu_before=malloc((size_t)(x2-x1)*(size_t)(y2-y1)*4u); assert(animhw2_gpu_before);
+        for (int y=y1;y<y2;y++)
+            memcpy(animhw2_gpu_before+(size_t)(y-y1)*(size_t)(x2-x1),
+                   video+(display_row+(unsigned)y)*1024u+(unsigned)x1,(size_t)(x2-x1)*4u);
+    }
     u13_gpu_box=d.animation.box; u13_gpu_alpha=d.animation.sprite.alpha;
     u13_gpu_motion=u13_motion.observing && !d.animation.hold.preparing;
     gk.submitted_ns=(uint64_t)gpu_now(); gk.completed_ns=(uint64_t)gk.engine_until;
@@ -927,6 +1011,7 @@ static int service(int display, const struct ciuki_accel_request *q)
         /* VerticalRetraceWait: out of a retrace in progress, then to the next start. */
         uint64_t wait=REFRESH_NS-phase;
         k.vblank_ns+=wait; k.vblanks++;
+        if (!timed_frame) vnow+=wait; /* real preparation/idle wait, never free */
         return (int)(wait/1000u);
     }
     case CIUKI_ACCEL_REFRESH:
@@ -1089,7 +1174,7 @@ static void setup(int engine)
     if (&desk_accel_spin_hook) desk_accel_spin_hook=model_spin;
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=present;
     desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
-    d.lfb_bytes_per_pixel=u13_replay || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 2 : 4;
+    d.lfb_bytes_per_pixel=qualified_rgb565 || (u13_replay && !animhw2_replay) || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 2 : 4;
     if (u13_replay) {
         d.ops.map=model_output_map; d.output_create=model_output_create;
         d.output=model_output_create(d.width,d.height,CIUKI_SURFACE_XRGB8888);
@@ -1129,7 +1214,7 @@ static void check(const char *where)
 {
     /* Check completed scanout, never queue admission. The animation replay
      * separately accounts for this completion time against its frame period. */
-    if (gk.pending_copy.w) {
+    if (gk.pending_copy.w && !u13_replay) {
         if (vnow<gk.completed_ns) vnow=gk.completed_ns;
         gpu_display_at(vnow);
     }
@@ -1137,10 +1222,28 @@ static void check(const char *where)
     struct desktop *o=malloc(sizeof(d)); assert(o); *o=d;
     o->pixels=expected; o->accel_state=NULL; o->hw_cursor=d.hw_cursor;
     desk_composite(o,(struct desk_box){0,0,(int)d.width,(int)d.height});
+    struct desk_box pending=u13_replay ? gk.pending_copy : (struct desk_box){0};
+    if (pending.w) {
+        /* Checking a queued image must not make the CPU wait for it.
+         * Snapshot its pixel oracle now, compare scanout at the real
+         * completion event, and prove that its pixels have not arrived yet.
+         * Native turn work can then overlap the outstanding GPU job. */
+        assert(animhw2_gpu_before && !animhw2_gpu_expected);
+        animhw2_gpu_expected=malloc((size_t)pending.w*(size_t)pending.h*4u); assert(animhw2_gpu_expected);
+        for (int y=0;y<pending.h;y++)
+            memcpy(animhw2_gpu_expected+(size_t)y*(size_t)pending.w,
+                   expected+(size_t)(pending.y+y)*d.width+(size_t)pending.x,(size_t)pending.w*4u);
+    }
     /* fx-deskopen: an active hold is part of the scene (its frozen image and
      * the bands), so the oracle composes exactly what the screen must show. */
     for (unsigned y=0;y<d.height;y++) for (unsigned x=0;x<d.width;x++) {
         uint32_t want=expected[y*d.width+x]&0xffffffu, got=video[(display_row+y)*1024u+x];   /* the page shown */
+        if (pending.w && x>=(unsigned)pending.x && x<(unsigned)(pending.x+pending.w) &&
+            y>=(unsigned)pending.y && y<(unsigned)(pending.y+pending.h)) {
+            size_t p=(size_t)(y-(unsigned)pending.y)*(size_t)pending.w+x-(unsigned)pending.x;
+            assert((got&0xffffffu)==(animhw2_gpu_before[p]&0xffffffu));
+            got=gk.front[(size_t)y*1024u+x]&0xffffffu; /* queued pixels, not scanout coverage */
+        }
         if (want!=got) {
             fprintf(stderr,"%s: scanout %u,%u got=%06x expected=%06x caps=%u page=%u\n",where,x,y,got,want,caps,display_row);
             fprintf(stderr,"  hold active=%d sprite=%d box=%d,%d %dx%d anim active=%d box=%d,%d %dx%d alpha=%d shown=%d,%d %dx%d held=%u\n",
@@ -1163,8 +1266,8 @@ static void check(const char *where)
         }
         abort();
     }
-    /* The shallow oracle borrows the live sprite. Rendering can lazily build
-     * its own half image: release that image only, never the borrowed one. */
+    /* The shallow oracle borrows the live sprite. Release only an image
+     * owned by its copy, never the borrowed prepared half image. */
     if (o->animation.sprite.half!=d.animation.sprite.half) free(o->animation.sprite.half);
     free(o); free(expected); oracle_checks++;
 }
@@ -1183,7 +1286,7 @@ static void idle(uint64_t ns)
 static uint64_t smooth_wall_of(uint64_t start, uint64_t work);   /* fx-animsmooth (below) */
 static double timed(void)    /* one frame on the virtual clock; returns its cost in ns */
 {
-    u13_sprite_px0=d.animation.sprite.px;
+    u13_sprite_px0=d.animation.sprite.px; reduced_outputs0=reduced_outputs; injected_present_cost=0;
     memset(&d.frame_stats,0,sizeof(d.frame_stats)); f0=d.frame_stats; t0=k; cmp0=memcmp_bytes; timed_frame=1;
     int e=desk_redraw(&d);
     double cost=frame_cost_ns(); timed_frame=0;
@@ -1856,7 +1959,7 @@ static void anim_resizable(int i)
 struct anim_result {
     unsigned frames, playback_frames, repeated, empty_turns;
     double span_ms, first_ms, max_ms, avg_ms, scene_px, replay_bytes, engine_ops, lag_max_ms, commit_ms, work_max_ms, wait_max_ms;
-    double progress_gap_ms, playback_ms, completion_max_ms, sample_gap_ms, preparation_max_ms;
+    double progress_gap_ms, playback_ms, completion_max_ms, sample_gap_ms, preparation_max_ms, preparation_work_ms;
     unsigned preparation_frames;
 };
 /* fx-animhw: the last "[desktop] animate" record, as the T23 console shows it. */
@@ -1864,7 +1967,7 @@ struct anim_result {
  * this harness replay the code before fx-animsmooth too (SMOOTH_TAG=before) */
 __attribute__((weak)) int desk_animation_time_line(struct desktop *dp, char *line, size_t size) { (void)dp; (void)line; (void)size; return 0; }
 static char anim_record[768];
-static char anim_time_record[384];   /* fx-animsmooth: "[desktop] animate-time" */
+static char anim_time_record[512];   /* fx-animsmooth: "[desktop] animate-time" */
 static unsigned long long record_field(const char *line, const char *name)
 {
     char key[32]; snprintf(key,sizeof(key)," %s=",name);
@@ -1876,9 +1979,29 @@ static int anim_open_paints;       /* fx-animsmooth: the opened program paints i
 static int anim_close_removes;     /* fx-anim3d round 3: a close removes the window as client.c does (anim3d_hw) */
 static uint64_t anim_tail_ns=300000000ull;   /* fx-anim3d round 4: the idle time after a row (item 5: a close right after) */
 enum { ANIM_MINIMISE, ANIM_RESTORE, ANIM_MAXIMISE, ANIM_UNMAXIMISE, ANIM_OPEN, ANIM_CLOSE, ANIM_SHEET, ANIM_MINIMISE_DRAG };
+#ifndef ANIMHW2_PARENT
+static void check_reduced_image(const struct desk_sprite *s)
+{
+    assert(s->half && !s->half_pending && s->half_rows==s->half_h);
+    for (int y=0;y<s->half_h;y++) for (int x=0;x<s->half_w;x++) {
+        uint32_t expected=0;
+        for (unsigned shift=0;shift<24;shift+=8) {
+            unsigned sum=2;
+            for (int j=0;j<2;j++) for (int i=0;i<2;i++)
+                sum+=(s->img[(size_t)(y*2+j)*(size_t)s->img_w+(size_t)(x*2+i)]>>shift)&255u;
+            expected|=(sum/4u)<<shift;
+        }
+        assert(s->half[(size_t)y*(size_t)s->half_w+(size_t)x]==expected);
+    }
+}
+#endif
 static struct anim_result animation_run(int win, int what, int other)
 {
     struct anim_result r={0};
+    uint64_t source_begin=reduced_outputs;
+#ifndef ANIMHW2_PARENT
+    desk_sprite_reduce_hook=reduced_work;
+#endif
     int replaced=0;
     d.now_ns=vnow;
     if (what!=ANIM_SHEET && what!=ANIM_RESTORE) desk_focus(&d,win);   /* a taskbar click minimises the active window */
@@ -1891,8 +2014,9 @@ static struct anim_result animation_run(int win, int what, int other)
          * frame, opens when its first DAMAGE arrives (client_frame_ready). */
         struct desk_client *c=&d.clients[win];
         c->awaiting_frame=1; c->placeholder=0; c->animated=0; c->launch_zoomed=0; c->window_ns=vnow;
+        if (animhw2_diagnostic) { c->launched_ns=vnow; c->launch_frame_pending=0; c->shown_ns=c->damage_ns=0; }
         desk_damage_add(&d.damage,desk_outer(c),d.width,d.height);
-        idle(300000000ull); check("open: hidden before its first frame");
+        idle(animhw2_diagnostic ? diagnostic_producer_ns : 300000000ull); check("open: hidden before its first frame");
         d.now_ns=vnow; u13_prepare_begin(); client_damage(win,(struct desk_box){0,0,(int)c->info.width,(int)c->info.height});
         if (anim_open_paints) {
             /* fx-animsmooth: the program paints again in the open's own turn
@@ -1919,11 +2043,15 @@ static struct anim_result animation_run(int win, int what, int other)
         } else desk_animate_close(&d,win);
         break;
     }
-    if (u13_replay && what==ANIM_OPEN && d.animation.hold.prefill==1 && d.animation.hold.vram_slot) {
+    if (u13_replay && !animhw2_diagnostic && what==ANIM_OPEN && d.animation.hold.prefill==1 && d.animation.hold.vram_slot) {
         assert(d.animation.hold.upload.count); /* no cache upload on the first frame's preparation path */
         u13_queued++;
     }
     u13_prepare_end();
+#ifndef ANIMHW2_PARENT
+    if (u13_replay && d.animation.hold.active && d.animation.sprite.img)
+        assert(reduced_outputs==source_begin && !d.animation.sprite.half_pending);
+#endif
     vnow+=click_gpu_ns; click_gpu_ns=0;   /* fx-anim3d: the click's 3D work before the first frame */
     if (!d.animation.active && anim_allow_immediate) {
         /* fx-animfluid round 2: an image larger than a refresh's budget: the
@@ -1970,11 +2098,29 @@ static struct anim_result animation_run(int win, int what, int other)
             int held=d.animation.hold.active;
             int preparing=d.animation.hold.preparing;
             int playing=d.animation.active && !preparing;
-            if (smooth_turn_ns) { vnow+=smooth_turn_ns; d.now_ns=vnow; }   /* fx-animsmooth: the turn's work before its frame */
+#ifndef ANIMHW2_PARENT
+            if (u13_replay && playing && d.animation.sprite.img && !d.animation.sprite.slide &&
+                d.animation.sprite.img_w>=4 && d.animation.sprite.img_h>=4)
+                assert(d.animation.sprite.half && !d.animation.sprite.half_pending);
+#endif
+            if (smooth_turn_ns) {
+                vnow+=smooth_turn_ns;
+                /* Native now_ns belongs to the service sample, not the
+                 * later renderer entry. Retain the measured service lead. */
+            }
             struct timespec hc0, hc1; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&hc0);
             uint64_t staged0=d.animation.hold.staged_px, hold0=d.animation.stats.hold_ns;
+#ifndef ANIMHW2_PARENT
+            int had_half=d.animation.sprite.half!=NULL;
+#endif
             (void)staged0; (void)hold0;
             double c=timed();
+#ifndef ANIMHW2_PARENT
+            if (u13_replay && !had_half && d.animation.sprite.half)
+                check_reduced_image(&d.animation.sprite);
+            if (u13_replay && d.animation.sprite.half_pending)
+                assert(!d.animation.sprite.half && d.animation.hold.preparing);
+#endif
             uint64_t complete=gk.pending_copy.w && gk.completed_ns>vnow ? gk.completed_ns : vnow;
             double completion_ms=(double)(complete-begin-smooth_turn_ns)/1e6;
             if (getenv("U13_TRACE"))
@@ -1986,6 +2132,7 @@ static struct anim_result animation_run(int win, int what, int other)
                        (unsigned long long)d.frame_stats.lfb_bytes,(unsigned long long)(k.replay_bytes-rep),(double)(k.gpu_ns-t0.gpu_ns)/1e6);
             if (preparing) {
                 r.preparation_frames++;
+                r.preparation_work_ms+=c/1e6;
                 if (completion_ms>r.preparation_max_ms) r.preparation_max_ms=completion_ms;
             }
             if (completion_ms>r.completion_max_ms) r.completion_max_ms=completion_ms;
@@ -2039,6 +2186,16 @@ static struct anim_result animation_run(int win, int what, int other)
                     d.clients[win].window=0;
                     u13_interrupt=0; replaced=1;
                 }
+                if (u13_late_damage) {
+                    /* A real first paint can arrive after the exact GPU
+                     * frame was queued. Keep its original workload and
+                     * invalidate the whole backing before completion. */
+                    struct desk_client *late=&d.clients[win];
+                    ((uint32_t *)late->pixels)[0]^=0x00ffffffu;
+                    client_damage(win,(struct desk_box){0,0,(int)late->info.width,(int)late->info.height});
+                    assert(d.animation.hold.todo.count);
+                    u13_late_damage=0; replaced=1;
+                }
                 if (u13_fence_error || replaced) continue; /* next frame observes the new scene/fence */
             }
             clock_gettime(CLOCK_THREAD_CPUTIME_ID,&hc1);
@@ -2058,6 +2215,11 @@ static struct anim_result animation_run(int win, int what, int other)
                         (unsigned long long)((k.replay_bytes-rep)/1024),(unsigned long long)(k.engine_ops-ops),(unsigned long long)(k.engine_px-t0.engine_px),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1000),
                         (unsigned long long)(d.frame_stats.lfb_bytes/1024),(unsigned long long)(k.entries-t0.entries),(unsigned long long)(k.wc_px-t0.wc_px));
             double waited=(double)(k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1e6;
+            if (getenv("ANIM_DEBUG") && waited>16.0)
+                fprintf(stderr,"WAIT kind=%d total_us=%.0f vblank_us=%llu spin_us=%llu marker_us=%llu\n",what,waited*1000.0,
+                        (unsigned long long)((k.vblank_ns-t0.vblank_ns)/1000u),
+                        (unsigned long long)((k.spin_ns-t0.spin_ns)/1000u),
+                        (unsigned long long)((k.marker_ns-t0.marker_ns)/1000u));
             if (waited>r.wait_max_ms) r.wait_max_ms=waited;
             if (c/1e6-waited>r.work_max_ms) r.work_max_ms=c/1e6-waited;
             /* Preparation has its own cost gate, but is not a playback
@@ -2101,13 +2263,33 @@ static struct anim_result animation_run(int win, int what, int other)
                     }
                 }
             }
+            if (animhw2_replay && d.animation.active) {
+                /* turn-cost 3494: frame-prep=125ms/258, pause=122ms/258;
+                 * use 1 ms after the frame, including poll rounding.
+                 * No tick between redraw and this native sleep decision. */
+                vnow+=1000000ull;
+                int overdue=d.next_frame_ns<=vnow;
+                if (overdue) animhw2_overdue++;
+                uint64_t wake;
+                if (getenv("ANIMHW2_OLD_WAKE")) {
+                    /* Negative control: the former production policy. */
+                    if (!desk_frame_due(&d,vnow) && d.next_frame_ns<=vnow)
+                        d.next_frame_ns+=(1+(vnow-d.next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
+                    wake=desk_frame_time(&d,vnow);
+                } else wake=desk_animation_wake(&d,vnow);
+                if (wake>vnow) vnow+=(uint64_t)du_wait_ms(vnow,wake)*1000000ull;
+                else vnow+=1000000ull; /* production overdue poll timeout */
+            }
             continue;
         }
         uint64_t wake=desk_frame_time(&d,vnow);
         if (u13_replay && wake<=vnow) {
             /* Same production no-redraw phase rule as desktop_pause_ns. */
-            d.next_frame_ns+=(1+(vnow-d.next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
-            wake=desk_frame_time(&d,vnow); r.empty_turns++;
+            if (getenv("ANIMHW2_OLD_WAKE")) {
+                d.next_frame_ns+=(1+(vnow-d.next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
+                wake=desk_frame_time(&d,vnow);
+            } else wake=desk_animation_wake(&d,vnow);
+            r.empty_turns++;
         }
         if (d.animation.active && !u13_replay) {
             uint64_t age=vnow>=d.animation.started ? vnow-d.animation.started : 0;
@@ -2130,22 +2312,33 @@ static struct anim_result animation_run(int win, int what, int other)
         r.playback_ms=playback_start && u13_motion.last>=playback_start ? (double)(u13_motion.last-playback_start)/1e6 : 0;
     }
     u13_motion.observing=0;
+    preparation_source_px=(reduced_outputs-source_begin)*4u;
     assert(!d.animation.hold.active);   /* fx-deskopen: the held change is on the screen by the end */
     if (shown_early) fprintf(stderr,"animation %d: %llu pixels of the new scene shown before the bands ended\n",what,(unsigned long long)shown_early);
     assert(!shown_early);
     r.span_ms=(double)(last>first ? last-first : 0)/1e6+r.first_ms; r.lag_max_ms=(double)lag_max/1e6;
     if (r.frames>1) { unsigned n=r.frames-1; r.avg_ms=sum/1e6/n; r.scene_px/=n; r.replay_bytes/=n; r.engine_ops/=n; }
     /* The desktop's "[desktop] animate" record (desktop.c writes it to the console). */
-    char line[sizeof(anim_record)]; int n=desk_animation_line(&d,line,sizeof(line));
+    char line[sizeof(anim_record)];
+    unsigned ready=d.animation.stats.ready, closing=d.animation.stats.closing;
+    uint64_t recorded=d.animation.stats.frames, prepared=d.animation.stats.prep_ns;
+    int n=desk_animation_line(&d,line,sizeof(line));
     /* A replacement can cancel the old record before a new motion is
      * admitted. This case checks ownership/pixels, not a timing verdict. */
     if (!n && replaced) n=snprintf(line,sizeof(line),"[desktop] animate kind=interrupted\n");
+    if (!n) fprintf(stderr,"animation record missing: kind=%d ready=%u closing=%u frames=%llu prep_us=%llu active=%d hold=%d preparing=%d\n",
+        what,ready,closing,(unsigned long long)recorded,(unsigned long long)(prepared/1000u),d.animation.active,
+        d.animation.hold.active,d.animation.hold.preparing);
     assert(n>0 && strstr(line,"[desktop] animate kind=") && !desk_animation_line(&d,line,sizeof(line)));
     printf("RECORD %s",line);
     memcpy(anim_record,line,sizeof(anim_record));
     /* fx-animsmooth: the attribution line desktop.c writes after it */
     anim_time_record[0]=0;
     if (desk_animation_time_line(&d,anim_time_record,sizeof(anim_time_record))>0) printf("RECORD %s",anim_time_record);
+#ifndef ANIMHW2_PARENT
+    char worst[512];
+    if (desk_animation_worst_line(&d,worst,sizeof(worst))>0) printf("RECORD %s",worst);
+#endif
     idle(anim_tail_ns); check("animation end");
     assert(!d.animation.active);
     if (what==ANIM_CLOSE && anim_close_removes && !d.clients[win].window) {
@@ -2166,6 +2359,9 @@ static void print_anim(const char *name, const char *tag, const struct anim_resu
 }
 static void animations(const char *tag)
 {
+    /* Current Savage capability (N905/N3250), not the pre-WC kernel.
+     * The historical upload path remains covered by animations_hw. */
+    int saved_wc=offscreen_wc; offscreen_wc=1;
     /* The switch: Safe Mode and Effects' "Animate windows, menus and lists" off. */
     /* fx-animfluid round 2: a window whose maximised image fits a refresh in part
      * (an 800x600 one is never drawn smaller than its frame: no part of its
@@ -2200,6 +2396,7 @@ static void animations(const char *tag)
     anim_resizable(other);
     r[2]=animation_run(other,ANIM_MAXIMISE,-1);
     r[3]=animation_run(other,ANIM_UNMAXIMISE,-1);
+    /* The same 400x300 window remains the drag workload below. */
     r[4]=animation_run(win,ANIM_OPEN,-1);
     r[5]=animation_run(win,ANIM_CLOSE,-1);
     d.clients[owned].owner_id=d.clients[win].window_id;   /* owned only for its sheet (it would make win modal) */
@@ -2244,6 +2441,7 @@ static void animations(const char *tag)
     /* Every record carries the image's figures. */
     if (strict) puts("PASS fx-animfluid window image motions: minimise, restore, maximise, open, close and sheet at the refresh rate, every frame within one refresh on the T23 profile, frames equal the software scene");
     if (strict) puts("PASS fx-deskopen held animations: no pixel of a window before its motion ends, the change composed off screen and committed in one frame (a drag across a minimising window keeps moving)");
+    offscreen_wc=saved_wc;
 }
 /* ---- fx-animhw: the trial machine as upd12j measured it ----
  * T23 upd12j (identity dc333585, build 1dd6a41d74fe), boot netlog
@@ -2933,6 +3131,9 @@ static int anim3d_nofit(void)
 static int fs_noanim;
 static int anim3d_hw(int strict)
 {
+    /* Retain the original XRGB8888 resource, fault and fence workload. */
+    int saved_rgb565=qualified_rgb565; qualified_rgb565=0;
+    puts("PROFILE anim3d scanout_bpp=32 purpose=admitted-GPU-regression");
     if (getenv("GPU_FILL_PS")) gpu_fill_ps=atof(getenv("GPU_FILL_PS"));
     gpu_upload_uc=getenv("GPU_UPLOAD_UC") && atoi(getenv("GPU_UPLOAD_UC"));
     gpu_async=!getenv("GPU_ASYNC") || atoi(getenv("GPU_ASYNC"));
@@ -3051,6 +3252,10 @@ static int anim3d_hw(int strict)
     idle(1000000000ull);
     /* A 3D fault in the third 3D frame: the motion ends (the window goes),
      * the next close takes the CPU paths: off for the rest of the session. */
+    /* Calibrate this fault fixture independently: earlier image/copy
+     * samples can legitimately reject a full-size GPU motion as too slow. */
+    desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
+    idle(1000000000ull);
     gk.draw_error=-EIO; gk.fail_frame=(int)gk.frames+3;
     r=animation_run(win,ANIM_CLOSE,-1);
     anim3d_row("close-maximised-fault",&r);
@@ -3188,6 +3393,7 @@ done:
     offscreen_wc=0; anim_close_removes=0; t23hw_profile_end(native);
     free(gk.front); gk.front=NULL; free(gk.tex); gk.tex=NULL;
     printf("anim3d missed=%d\n",missed);
+    qualified_rgb565=saved_rgb565;
     if (strict) assert(!missed);
     if (strict) puts("PASS fx-anim3d maximised and 800x600 close/minimise through the 3D engine: every frame within one refresh on the T23 model, image moved, window gone at the end, frames equal the software scene; fault falls back for the session, a yield for one motion, refusals keep round 4; round 2: write-combined uploads, an 800x600 window keeps round 4 when the 3D start would exceed two refreshes, maximise, restore and open of a maximised window through the 3D engine with an exact last frame and a commit of the rest; round 3: the maximised close and minimise move within two refreshes of the click (resident strips, plane pages used and scene staged in idle turns, asynchronous frames), planes zeroed at first use, no 2D request while the 3D claim is parked");
     return missed;
@@ -3341,7 +3547,7 @@ static uint64_t smooth_wall_of(uint64_t start, uint64_t work) { return smooth_wa
 static uint64_t smooth_clock(void)
 {
     uint64_t t=timed_frame ? smooth_wall(vnow,(uint64_t)frame_cost_ns()) : vclock();
-    if (u13_preparing && d.animation.hold.active) t+=u13_prepare_ns;
+    if (u13_preparing && d.animation.hold.active && !animhw2_replay) t+=u13_prepare_ns;
     return smooth_trial ? t/1000000ull*1000000ull : t;   /* the 1 ms clock, or the sub-millisecond one (precise_clock.h) */
 }
 struct smooth_case { const char *name; unsigned w, h; int what, dialog; const char *trial; };
@@ -3358,7 +3564,10 @@ static const struct smooth_case smooth_cases[]={
     {"open-msgbox-426x127",420,97,ANIM_OPEN,0,"frames=12 ms=196 fps=61 frame_max_us=21000 extend_ms=0 (19495)"},
     {"sheet-licence-448x329",442,299,ANIM_SHEET,1,"frames=6-19 ms=111-403 fps=41-54 frame_max_us=19000-49000 (17513-17898)"},
 };
-struct smooth_row { unsigned long long frames, fps, frame_max, extend, held, cap, commit; double work_max_ms, wait_max_ms, span_ms; int ok; };
+struct smooth_row { unsigned long long frames, fps, frame_max, extend, held, cap, commit;
+    double work_max_ms, wait_max_ms, span_ms;
+    uint64_t first_damage_us, first_publish_us, prepare_work_us, source_px;
+    int ok; };
 /* One logged case on a fresh desktop: a wallpaper, the self-test's window and
  * a photograph window behind, the case's window centred as Win32 and the
  * desktop place new windows. Returns the row; prints the record. */
@@ -3366,7 +3575,8 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
 {
     struct smooth_row row={0};
     setup(1);
-    if (u13_replay) d.lfb_bytes_per_pixel=2; /* 1024x768 RGB565 scanout, XRGB8888 scene */
+    if (u13_replay && !animhw2_replay) d.lfb_bytes_per_pixel=2; /* older RGB565 sensitivity replay */
+    if (animhw2_replay) assert(d.lfb_bytes_per_pixel==4);
     if (smooth_trial || intf_period || peer_period) d.time_ns=smooth_clock;
     smooth_boosted=0;
 #ifdef DESK_HAS_FRAME_BOOST
@@ -3386,17 +3596,27 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
          * a preceding fixture may have taught a very different CPU rate. */
         for (unsigned pass=0;pass<6;pass++) {
             (void)animation_run(sample,ANIM_OPEN,-1);
-            if (DESK_SPRITE_FRAME_NS*1000ull/desk_sprite_budget_px(&d)>=87234) break;
+            if (DESK_SPRITE_CPU_FRAME_NS*1000ull/desk_sprite_budget_px(&d)>=87234) break;
         }
         d.clients[sample].animated=0; desk_drop_client(&d,sample);
         idle(300000000ull);
-        printf("BROWSER learned_cpu_ps=%llu\n",(unsigned long long)(DESK_SPRITE_FRAME_NS*1000ull/desk_sprite_budget_px(&d)));
+        printf("BROWSER learned_cpu_ps=%llu\n",(unsigned long long)(DESK_SPRITE_CPU_FRAME_NS*1000ull/desk_sprite_budget_px(&d)));
     }
     (void)window_new(12,22,400,300,520,DESK_TOPBAR+300,1);
     (void)window_new(13,23,656,477,40,DESK_TOPBAR+40,0);
     int x=(int)(1024u-c->w)/2, y=DESK_TOPBAR+(int)(700u-c->h)/2;
     u13_producer=u13_repaint ? window_new(16,26,120,600,0,DESK_TOPBAR+40,0) : -1;
     int win=window_new(10,20,c->w,c->h,x,y,1), owner=-1;
+    /* Optional private evidence is decoded by the host runner. It never
+     * enters tracked assets. These are settled client pixels, not a trace
+     * of the program's paints or a substitute for its launch workload. */
+    const char *pixels=animhw2_diagnostic ? getenv("ANIMHW2_PIXELS") : NULL;
+    if (pixels) {
+        FILE *input=fopen(pixels,"rb"); assert(input);
+        size_t count=(size_t)c->w*c->h;
+        assert(fread((void *)d.clients[win].pixels,4,count,input)==count);
+        assert(fgetc(input)==EOF); assert(!fclose(input));
+    }
     if (c->dialog) owner=window_new(14,24,c->w+120,c->h+160,x-60,y-60,0);
     if (u13_replay && c->w==1018 && c->h==685) {
         /* Browser/DOS maximised size class: make the real maximised state,
@@ -3418,7 +3638,7 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     }
     if (u13_browser) {
         assert(!d.clients[win].zoomed);
-        uint64_t cpu=DESK_SPRITE_FRAME_NS*1000ull/desk_sprite_budget_px(&d);
+        uint64_t cpu=DESK_SPRITE_CPU_FRAME_NS*1000ull/desk_sprite_budget_px(&d);
         struct desk_box outer=desk_outer(&d.clients[win]);
         uint64_t fixed=(uint64_t)outer.w*(512u*DESK_RING_PS+(uint64_t)(outer.h-512)*cpu);
         assert(cpu>=87234 && fixed>=DESK_SPRITE_CPU_FRAME_NS*1000ull);
@@ -3430,8 +3650,25 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     }
     if (u13_cold) desk_damage_add(&d.damage,desk_outer(&d.clients[win]),d.width,d.height);
     if (c->dialog) d.clients[win].owner_id=d.clients[owner].window_id;
+#ifndef ANIMHW2_PARENT
+    const char *trace_dir=getenv("ANIMHW2_TRACE_DIR");
+    if (trace_dir) {
+        snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",trace_dir);
+        trace_arm_wait();
+    }
+#endif
     struct anim_result r=animation_run(win,c->what,-1);
+#ifndef ANIMHW2_PARENT
+    if (trace_dir) trace_flush_wait();
+#endif
     if (c->dialog) d.clients[win].owner_id=0;
+    if (animhw2_diagnostic && c->what==ANIM_OPEN) {
+        const struct desk_client *me=&d.clients[win];
+        row.first_damage_us=me->damage_ns>=me->launched_ns ? (me->damage_ns-me->launched_ns)/1000u : 0;
+        row.first_publish_us=me->shown_ns>=me->launched_ns ? (me->shown_ns-me->launched_ns)/1000u : 0;
+    }
+    row.prepare_work_us=preparation_work_ns/1000u+(uint64_t)(r.preparation_work_ms*1000.0);
+    row.source_px=preparation_source_px;
     row.frames=record_field(anim_record,"frames"); row.fps=record_field(anim_record,"fps");
     row.frame_max=record_field(anim_record,"frame_max_us"); row.extend=record_field(anim_record,"extend_ms");
     row.held=record_field(anim_record,"held_frames"); row.cap=record_field(anim_record,"cap"); row.commit=record_field(anim_record,"commit_us");
@@ -3477,7 +3714,7 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
         d.animation.active=0; d.v3_lease_state=d.v3_lease_composed=0;
         puts("PASS composed boost: competing game excluded, exclusive lease unboosted, 600 ms limit ends renewal");
     }
-    u13_sprite_extra_ps=0;
+    u13_sprite_extra_ps=animhw2_replay ? animhw2_sprite_ps : 0;
     teardown();
     return row;
 }
@@ -3573,7 +3810,7 @@ static int u13anim(void)
         {"sheet-open",442,299,ANIM_SHEET,1,"owned dialog"},
     };
     uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1; anim_close_removes=1;
-    u13_replay=1; u13_prepare_ns=72000000ull;
+    u13_replay=1; u13_prepare_ns=animhw2_replay ? 0 : 72000000ull;
     smooth_boost=1; smooth_turn_ns=1500000ull;
     intf_period=15000000ull; intf_burst=1500000ull;
     peer_period=20000000ull; peer_burst=10000000ull;
@@ -3582,18 +3819,29 @@ static int u13anim(void)
     for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
         if (only && !strstr(cases[i].name,only)) continue;
         tested++;
+        if (animhw2_replay) u13_sprite_extra_ps=animhw2_sprite_ps;
         u13_repaint=strstr(cases[i].name,"repainting-")!=NULL; u13_repaints=0;
         u13_browser=strstr(cases[i].name,"browser-")!=NULL;
         u13_composed=strstr(cases[i].name,"composed-")!=NULL;
         gpu_fill_ps=u13_browser ? 22272.0 : 7000.0;
         if (cases[i].w==1018 && cases[i].what==ANIM_OPEN) exact_expected=1;
+        /* Also qualify a later calibrated GPU on the recorded 32-bit mode.
+         * Its cold close must reserve the CPU work or keep the 2D ring. */
         desk_anim3d_reset(); desk_gpu_backend_override=cases[i].w==1018 || u13_browser ? &fake_gpu : NULL;
-        struct smooth_row r=smooth_run(&cases[i],"u13anim-16bpp-poll-ms");
+        struct smooth_row r=smooth_run(&cases[i],animhw2_replay ? "animhw2-32bpp-poll-ms" : "u13anim-16bpp-poll-ms");
         if (!r.ok && !u13_prep_only) missed++;
         if (cases[i].what==ANIM_CLOSE) {
             desk_anim3d_reset();
             u13_cold=1;
             r=smooth_run(&cases[i],"u13anim-cold-close");
+            if (animhw2_replay && cases[i].w==1018) {
+                /* Retained textures may now wait for background staging,
+                 * then move on the GPU. Keep the same cold damage, format,
+                 * completed-pixel oracle and every timing gate. */
+                assert(record_field(anim_record,"image"));
+                assert((strstr(anim_record," path=blit") && strstr(anim_record," gpu=slow")) ||
+                       (strstr(anim_record," path=3d") && record_field(anim_record,"gpu_frames")));
+            }
             if (!r.ok) missed++;
             u13_cold=0;
         }
@@ -3607,6 +3855,36 @@ static int u13anim(void)
     u13_replay=0; u13_prepare_ns=0; anim_close_removes=0;
     offscreen_wc=0; t23hw_profile_end(native);
     return missed;
+}
+
+/* An openly synthetic diagnostic. Inputs never contain fps/frame maxima:
+ * they are compared by Python after this unmodified production path runs.
+ * Unknown application content and scheduling traces stay unknown. */
+static void animhw2_check(void)
+{
+    animhw2_replay=animhw2_diagnostic=u13_replay=1;
+    offscreen_wc=1; anim_close_removes=1; u13_prepare_ns=0;
+    unsigned w=0,h=0,close=0;
+    const char *spec=getenv("ANIMHW2_SIZE");
+    assert(spec && sscanf(spec,"%u,%u,%u",&w,&h,&close)==3 && w && h && close<=1);
+    if (getenv("ANIMHW2_PRODUCER_US")) diagnostic_producer_ns=strtoull(getenv("ANIMHW2_PRODUCER_US"),NULL,10)*1000u;
+    if (getenv("ANIMHW2_PRESENT_US")) injected_present_ns=strtoull(getenv("ANIMHW2_PRESENT_US"),NULL,10)*1000u;
+    struct smooth_case c={"diagnostic",w,h,close ? ANIM_CLOSE : ANIM_OPEN,0,"content=synthetic geometry=source-default"};
+    uint32_t native=batch_native; t23hw_profile_begin();
+    u13_sprite_extra_ps=animhw2_sprite_ps;
+    smooth_boost=1; smooth_turn_ns=1500000ull;
+    intf_period=15000000ull; intf_burst=1500000ull;
+    peer_period=20000000ull; peer_burst=10000000ull;
+    desk_anim3d_reset(); desk_gpu_backend_override=NULL; /* boot-113 gpu=off/uncalibrated */
+    struct smooth_row r=smooth_run(&c,"animhw2-diagnostic");
+    printf("DIAGNOSTIC w=%u h=%u close=%u frames=%llu fps=%llu frame_max_us=%llu "
+           "first_damage_us=%llu first_publish_us=%llu prepare_work_us=%llu source_px=%llu "
+           "image=%llu area=%s refresh=%s\n",w,h,close,r.frames,r.fps,r.frame_max,
+           (unsigned long long)r.first_damage_us,(unsigned long long)r.first_publish_us,
+           (unsigned long long)r.prepare_work_us,(unsigned long long)r.source_px,
+           record_field(anim_record,"image"),r.fps<50 ? "F" : r.frame_max>=20000 ? "T" : r.frames<11 ? "N" : "pass",
+           r.ok ? "pass" : "fail");
+    t23hw_profile_end(native);
 }
 
 /* Explicit finish/arrange must also drain a partly prepared GPU image,
@@ -3650,7 +3928,8 @@ static void u13anim_fences(void)
     u13_replay=1; smooth_boost=1; anim_close_removes=1;
     u13anim_finish_preparation();
     gpu_extra_delay_ns=500000ull;
-    for (unsigned mode=0;mode<5;mode++) {
+    unsigned modes=getenv("U13_LATE_DAMAGE") ? 1u : 5u;
+    for (unsigned mode=0;mode<modes;mode++) {
         desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
         setup(1); d.time_ns=smooth_clock; d.frame_boost=smooth_frame_boost;
         int win=window_new(10,20,1018,685,3,DESK_TOPBAR,1);
@@ -3662,13 +3941,18 @@ static void u13anim_fences(void)
         d.clients[win].animated=1; idle(3000000000ull);
         unsigned queued=u13_exact_queued, published=gk.published_exact, discarded=gk.discarded;
         u13_fence_error=errors[mode]; u13_interrupt=mode==4;
+        u13_late_damage=!mode && getenv("U13_LATE_DAMAGE");
         struct anim_result r=animation_run(win,ANIM_OPEN,-1);
         assert(u13_exact_queued>queued && !gk.pending_copy.w);
         if (mode==3) assert(gk.discarded==discarded+1 && gk.published_exact==published);
+        else if (!mode && getenv("U13_LATE_DAMAGE")) {
+            assert(u13_exact_queued==queued+2 && gk.published_exact==published+2);
+        }
         else assert(gk.published_exact==published+1);
         if (!mode) assert(r.completion_max_ms<=(double)DESK_FRAME_NS/1e6);
         else if (r.completion_max_ms>(double)DESK_FRAME_NS/1e6) recovery_missed++;
         if (mode==4) assert(!u13_interrupt);
+        assert(!u13_late_damage);
         printf("FENCE mode=%u error=%d queued_exact=%u published_exact=%u discarded=%u completion_max_ms=%.3f hold=%d\n",
                mode,errors[mode],u13_exact_queued-queued,gk.published_exact-published,gk.discarded-discarded,
                r.completion_max_ms,d.animation.hold.active);
@@ -3920,8 +4204,152 @@ static void cached_rows_refused(void)
 #endif
     teardown(); batch_on=0;
 }
+/* AWL replay prices the captured operation counters with the SAME cost
+ * function as the existing host model. Recorded waits stay a separate
+ * observed input; they are not fitted into a predicted production fix. */
+#ifndef ANIMHW2_PARENT
+static void trace_arm_wait(void)
+{
+    assert(!desk_trace_prepare());   /* desktop start (desktop.c) */
+    assert(!desk_trace_arm(&d,1));
+    for (unsigned ready=0;!desk_trace_ready(&d);ready++) {
+        assert(ready<5000); desk_trace_idle(&d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+}
+static void trace_flush_wait(void)
+{
+    for (unsigned i=0;d.workload_trace;i++) {
+        assert(i<5000);
+        desk_trace_idle(&d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+}
+static void trace_gpu_residency(void)
+{
+    uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1;
+    for (unsigned warm=0;warm<2;warm++) {
+        desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
+        setup(1); d.time_ns=smooth_clock;
+        int win=window_new(10,20,1018,685,3,DESK_TOPBAR,0); anim_resizable(win);
+        snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s/%u",getenv("ANIMHW2_TRACE_DIR"),warm);
+        idle(200000000ull);
+        if (!warm) trace_arm_wait();
+        int active=desk_appearance_active; unsigned effects=desk_appearance.effects;
+        desk_appearance_active=1; desk_appearance.effects|=AP_NO_WINDOW_ANIMATION;
+        d.now_ns=vnow; desk_zoom(&d,win);
+        desk_appearance_active=active; desk_appearance.effects=effects;
+        d.clients[win].animated=1;
+        idle(3000000000ull);
+        assert(gk.open && gk.strips && gk.loads);
+        if (warm) trace_arm_wait();
+        (void)animation_run(win,ANIM_CLOSE,-1);
+        trace_flush_wait(); teardown();
+    }
+    desk_anim3d_reset(); desk_gpu_backend_override=NULL;
+    offscreen_wc=0; t23hw_profile_end(native);
+    puts("PASS GPU warm operations and pre-existing residency captured");
+}
+#endif
+static void trace_workload_cost(void)
+{
+    uint32_t native=batch_native; t23hw_profile_begin();
+    animhw2_replay=1; u13_sprite_extra_ps=animhw2_sprite_ps;
+    unsigned long long v[16];
+    for (;;) {
+        int n=scanf("%llu",&v[0]);
+        if (n==EOF) break;
+        assert(n==1);
+        for (unsigned i=1;i<16;i++) assert(scanf("%llu",&v[i])==1);
+        memset(&k,0,sizeof(k)); memset(&t0,0,sizeof(t0)); memset(&f0,0,sizeof(f0));
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        struct desk_frame_stats *f=&d.frame_stats;
+        f->scene_px=v[0]; f->lfb_bytes=v[1]; f->copy_bytes=v[2]; f->compare_px=v[3];
+        k.replay_bytes=v[4]; d.animation.sprite.px=v[5]; u13_sprite_px0=0;
+        reduced_outputs=v[6]; reduced_outputs0=0;
+        k.entries=v[7]; k.engine_ops=v[8]; k.engine_px=v[9];
+        k.write_px=v[10]; k.write_bands=v[11]; k.records=v[12];
+        k.wc_px=v[14]; k.wc_bands=v[15];
+        d.animation.sprite.slide=(int)v[13]; d.animation.sprite.alpha=256;
+        printf("%.0f\n",frame_cost_ns());
+    }
+    t23hw_profile_end(native);
+}
+/* fx-animhw2 round 11 (F1, the eighth ship review's `scroll` probe): what an
+ * ordinary frame teaches the completion rate when it carries most of its
+ * damage instead of composing it. T23 price list (compose 43.2 ns, engine
+ * 13 ns a pixel): window A (800x600) scrolls by 16 rows with the engine (a
+ * hinted scroll: 12,800 px composed, 467,200 carried) `scrolls` times, then
+ * window B (700x500), shown at once, closes: what it uncovers is owed
+ * (client.c desk_animate_close) and paid in slices. Round 10 counted a
+ * scroll frame's whole damage as composed, learnt 39 ns a pixel where
+ * composition costs 70 and gave the debt's first share 242,556 px:
+ * 17,053 us, over the refresh. The scroll frames teach nothing, and every
+ * debt frame stays within the lane's budget (13/16 of the refresh)
+ * whatever came before it. */
+static void round11_scroll(void)
+{
+    static const struct { unsigned full, scrolls, rows; } cases[]={{0,0,16},{1,0,16},{0,10,16},{1,10,16},{0,1,16},{0,10,32}};
+    uint32_t native=batch_native; unsigned failed=0;
+    t23_profile_begin();
+    for (unsigned q=0;q<sizeof(cases)/sizeof(cases[0]);q++) {
+        setup(1);
+        int a=window_new(10,20,800,600,100,DESK_TOPBAR+20,1);
+        for (unsigned t=0;t<120;t++) { d.now_ns=vnow; if (d.damage.count || d.present_damage.count || d.animation.active || d.animation.hold.active || d.completion_slicing) (void)timed(); vnow+=REFRESH_NS; }
+        int b=window_new(12,22,700,500,300,DESK_TOPBAR+150,1);
+        client_damage(b,(struct desk_box){0,0,700,500});
+        for (unsigned t=0;t<120;t++) { d.now_ns=vnow; if (d.damage.count || d.present_damage.count || d.animation.active || d.animation.hold.active || d.completion_slicing) (void)timed(); vnow+=REFRESH_NS; }
+        desk_focus(&d,a);
+        for (unsigned t=0;t<60;t++) { d.now_ns=vnow; if (d.damage.count || d.present_damage.count || d.animation.active || d.animation.hold.active || d.completion_slicing) (void)timed(); vnow+=REFRESH_NS; }
+        uint32_t *p=(uint32_t *)d.clients[a].pixels;
+        if (cases[q].full) {
+            photo(p,800,600,777u); client_damage(a,(struct desk_box){0,0,800,600});
+            d.now_ns=vnow; desk_animation_tick(&d); (void)timed(); vnow+=REFRESH_NS;
+        }
+        uint64_t hinted=d.stats.scroll_hinted, kept_ns=d.completion_ns, kept_px=d.completion_px;
+        static uint32_t fresh[800*32];
+        unsigned rows=cases[q].rows;
+        for (unsigned f=0;f<cases[q].scrolls;f++) {
+            memmove(p,p+rows*800,(size_t)(600-rows)*800*4);
+            photo(fresh,800,rows,1000u+f); memcpy(p+(600-rows)*800,fresh,(size_t)800*rows*4);
+            client_scroll(a,(struct desk_box){0,0,800,(int)(600-rows)},0,-(int)rows); client_damage(a,(struct desk_box){0,(int)(600-rows),800,(int)rows});
+            d.now_ns=vnow; desk_animation_tick(&d); (void)timed(); vnow+=REFRESH_NS;
+        }
+        assert(d.stats.scroll_hinted-hinted==cases[q].scrolls);   /* every scroll went by the engine's copy */
+        /* A frame that carried its damage taught nothing (compositor.c redraw_frame: completion_carried). */
+        if (d.completion_ns!=kept_ns || d.completion_px!=kept_px) {
+            failed++;
+            fprintf(stderr,"round11 scroll (full repaint %u, %u scrolls of %u rows): the scroll frames moved the kept rate from %llu/%llu to %llu/%llu ns/px\n",cases[q].full,cases[q].scrolls,rows,
+                (unsigned long long)kept_ns,(unsigned long long)kept_px,(unsigned long long)d.completion_ns,(unsigned long long)d.completion_px);
+        }
+        check("round11 scroll: before the debt");
+        desk_animate_close(&d,b); desk_drop_client(&d,b);
+        assert(d.completion_slicing && d.completion_owed.count);
+        unsigned frames=0, over=0; double worst=0;
+        while (d.damage.count || d.completion_slicing || d.animation.active || d.animation.hold.active) {
+            d.now_ns=vnow; desk_animation_tick(&d);
+            double c=timed(); vnow+=REFRESH_NS; frames++; assert(frames<600);
+            if (c>worst) worst=c;
+            if (c>=(double)REFRESH_NS*13.0/16.0) {
+                over++;
+                fprintf(stderr,"round11 scroll (full repaint %u, %u scrolls of %u rows): debt frame %u cost_us=%.0f scene_px=%llu\n",
+                    cases[q].full,cases[q].scrolls,rows,frames,c/1000.0,(unsigned long long)d.frame_stats.scene_px);
+            }
+        }
+        check("round11 scroll: after the debt");
+        if (over || frames<2) failed++;
+        else printf("PASS fx-animhw2 round 11 scroll: full repaint %u, %u engine scrolls of 800x600 by %u rows, then a 700x500 window shown at once closes: %u debt frames, worst %.0f us, every one within 13/16 of the refresh, the kept rate untouched by the scrolls\n",
+            cases[q].full,cases[q].scrolls,rows,frames,worst/1000.0);
+        teardown();
+    }
+    t23_profile_end(native);
+    assert(!failed);
+}
 int main(void)
 {
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-workload")) {
+        trace_workload_cost(); return 0;
+    }
     assert(!atexit(allocation_report));   /* also catches resets after the final teardown */
     setvbuf(stdout,NULL,_IONBF,0);
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"fullsurf")) {
@@ -3935,6 +4363,15 @@ int main(void)
     }
     video=calloc((size_t)1024*4096,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
+#ifndef ANIMHW2_PARENT
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-residency")) {
+        trace_gpu_residency(); free(video); return 0;
+    }
+#endif
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"round11-scroll")) { round11_scroll(); free(video); return 0; }   /* fx-animhw2 round 11 */
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw2-check")) {
+        animhw2_check(); free(video); return 0;
+    }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"savage-recovery")) { fallback_quarantine(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"picfreeze")) { picfreeze_refused(); free(video); return 0; }   /* fx-picfreeze round 3 */
@@ -3954,11 +4391,15 @@ int main(void)
         u13_prep_only=1; assert(!setenv("U13_CASE","repainting-",1));
         assert(!u13anim()); free(video); return 0;
     }
-    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"u13anim")) {
+    if (getenv("DESKACCEL_ONLY") && (!strcmp(getenv("DESKACCEL_ONLY"),"u13anim") ||
+                                    !strcmp(getenv("DESKACCEL_ONLY"),"animhw2"))) {
+        animhw2_replay=!strcmp(getenv("DESKACCEL_ONLY"),"animhw2");
         int missed=u13anim();
-        printf("u13anim missed=%d\n",missed);
+        printf("u13anim missed=%d overdue=%u gpu_oracles=%u\n",missed,animhw2_overdue,animhw2_gpu_oracles);
+        assert(!animhw2_gpu_before && !animhw2_gpu_expected);
         assert(!missed);
-        puts("PASS fx-u13anim RGB565 animation replay with preparation, poll rounding and task interference");
+        puts(animhw2_replay ? "PASS fx-animhw2 XRGB8888 hardware-calibrated animation replay" :
+                             "PASS fx-u13anim RGB565 animation replay with preparation, poll rounding and task interference");
         free(video); return 0;
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animsmooth")) {   /* fx-animsmooth: the logged cases alone */
@@ -3975,12 +4416,14 @@ int main(void)
             printf("TABLE animsmooth calibration-under-load %s first_rate_ps=%llu rate_ps_after_61s=%llu close: %s",
                    getenv("SMOOTH_TAG") ? getenv("SMOOTH_TAG") : "model",(unsigned long long)first,(unsigned long long)later,rec);
             if (getenv("SMOOTH_STRICT") && *getenv("SMOOTH_STRICT")) {
-                /* the later samples bring the rate back to the engine's, and the
-                 * maximised close moves its image through the 3D engine, every
-                 * frame within a refresh */
-                assert(first>later*3/2 && later<21000u && strstr(rec," path=3d") && strstr(rec," gpu=on") &&
+                /* Later samples replace the loaded rate. A prepared image
+                 * may fit the combined budget; otherwise the ring carries
+                 * it. Calibration and every image/timing gate are unchanged. */
+                assert(first>later*3/2 && later<21000u &&
+                       ((strstr(rec," path=blit") && strstr(rec," gpu=slow")) ||
+                        (strstr(rec," path=3d") && strstr(rec," gpu=on") && record_field(rec,"gpu_frames"))) &&
                        record_field(rec,"image")==1 && record_field(rec,"frame_max_us")<=DESK_FRAME_NS/1000u && record_field(rec,"fps")>=55);
-                puts("PASS fx-animsmooth calibration under load: the first sample (2.56 times slow) is replaced by the best of the later ones; the maximised close moves through the 3D engine");
+                puts("PASS fx-animsmooth calibration under load: the first sample (2.56 times slow) is replaced by the best of the later ones; the 32-bit close retains its image within the combined GPU/CPU budget");
             }
             free(video); return 0;
         }

@@ -662,12 +662,18 @@ static void test_modkeys(void)
 }
 static struct ciuki_message drain_backlog[17];
 static unsigned drain_at, drain_count;
-static int drain_fd, drain_interrupt;
+static int drain_fd, drain_interrupt, drain_start_motion;
+static uint64_t drain_clock_ns, drain_step_ns;
+static uint64_t drain_clock(void) { return drain_clock_ns; }
 static int receive_backlog(int fd, struct ciuki_message *m, uint32_t flags)
 {
     assert(flags==DONTWAIT);
     if (drain_interrupt) { errno=EINTR; return -1; }
-    if (fd==drain_fd && drain_at<drain_count) { *m=drain_backlog[drain_at++]; return 1; }
+    if (fd==drain_fd && drain_at<drain_count) {
+        *m=drain_backlog[drain_at++]; drain_clock_ns+=drain_step_ns;
+        if (drain_start_motion) d.animation.active=1;
+        return 1;
+    }
     errno=EAGAIN; return -1;
 }
 static void test_ping_receive_budget(void)
@@ -717,6 +723,36 @@ static void test_ping_receive_budget(void)
     desk_receive_turn(&d,target,receive_backlog);desk_heartbeat(&d,d.now_ns);
     assert(drain_at==16 && !c->unresponsive);
     desk_receive_turn(&d,target,receive_backlog);assert(!c->ping_pending);
+    /* A hardware-priced handler takes 1.5 ms. Stop between requests at
+     * the animation's time budget without falsely claiming EAGAIN. Keep
+     * the queued PONG alive until a later turn actually reads it. */
+    c->ping_owed=1; desk_heartbeat(&d,20000000000ull); flush_all();
+    assert(c->ping_pending && !c->ping_queued);
+    for (unsigned n=0;n<16;n++) request(&drain_backlog[n],DESK_PING,8);
+    request(&drain_backlog[16],DESK_PONG,8); desk_put32(drain_backlog[16].data+4,c->serial);
+    drain_at=0; drain_count=17; drain_clock_ns=25000000000ull; drain_step_ns=1500000ull;
+    d.time_ns=drain_clock; d.animation.active=1; d.next_frame_ns=drain_clock_ns+DESK_FRAME_NS;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==2 && !c->rx_empty_ns && c->ping_pending && !c->unresponsive);
+    /* Inject a 51 ms receive to test severity, not attribution: N3953
+     * measures a frame, not a handler. A due frame admits no request. */
+    d.next_frame_ns=drain_clock_ns;
+    drain_step_ns=51091000ull;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==2 && !c->rx_empty_ns && c->ping_pending && !c->unresponsive);
+    d.animation.active=0; drain_step_ns=0;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==17 && !c->ping_pending && !c->unresponsive);
+    /* A request that starts a motion is already in progress when active
+     * changes. Its full synchronous cost must be reported, even though
+     * no animation existed at entry; never pretend the slice preempted it. */
+    d.animation.active=0; d.animation.stats.receive_max_ns=0;
+    drain_at=0; drain_count=2; drain_step_ns=25000000ull; drain_start_motion=1;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==1 && d.animation.stats.receive_max_ns==25000000ull);
+    assert(d.animation.stats.receive_type==DESK_PING && !c->rx_empty_ns);
+    drain_start_motion=0; drain_step_ns=0; d.animation.active=0;
+    d.time_ns=NULL;
     cleanup();
     puts("PASS ping receive budget: queued PONG, channel isolation, EINTR, exact 5 s timeout and recovery");
 }

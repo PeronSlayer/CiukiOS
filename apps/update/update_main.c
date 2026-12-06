@@ -22,6 +22,36 @@
 #include <unistd.h>
 #include "../../src/kernel/include/ciuki/system_settings.h"
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
+#include "../desktop/console_bridge.h"
+#include "../desktop/animation_trace.h"
+#include "../logon/logon_proto.h"
+#include "../logon/sys_ciuki.h"
+
+static int desktop_trace(int argc, char **argv)
+{
+    if (argc!=1 || strncmp(argv[0],"trace=",6)) return 2;
+    const char *s=argv[0]+6;
+    unsigned n=0;
+    if (!*s) return 2;
+    for (;*s;s++) {
+        if (*s<'0' || *s>'9' || n>DESK_TRACE_MAX_ANIMATIONS/10u) return 2;
+        n=n*10u+(unsigned)(*s-'0');
+        if (n>DESK_TRACE_MAX_ANIMATIONS) return 2;
+    }
+    struct desk_bridge_request q={.magic=DESK_BRIDGE_MAGIC,.version=DESK_BRIDGE_VERSION,
+        .op=DESK_BRIDGE_ANIMATION_TRACE,.serial=1,.values={n}};
+    struct desk_bridge_reply r={0};
+    struct lgn_client link;
+    lgn_client_init(&link,&lgn_client_ciuki,CIUKI_SECURITY_SERVICE_DESKTOP,CIUKI_SECURITY_ROLE_DESKTOP);
+    size_t used=0; int status=0;
+    int e=lgn_client_call(&link,q.op,0,&q,sizeof(q),&r,sizeof(r),&used,&status,DESK_BRIDGE_TIMEOUT_MS);
+    lgn_client_close(&link);
+    if (!e) e=status;
+    if (!e && (used!=sizeof(r) || r.magic!=q.magic || r.version!=q.version || r.op!=q.op || r.serial!=q.serial)) e=-EIO;
+    if (!e) e=r.result;
+    printf("desktop trace=%u result=%d\n",n,e); /* l10n-ignore: machine-readable CLI record */
+    return e ? 1 : 0;
+}
 
 static const char *state_name(uint32_t s)
 {
@@ -208,8 +238,10 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "rollback")) return run(CIUKI_UPDATE_ROLLBACK, 0);
     if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "display3d")) return display3d(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "desktop")) return desktop_trace(argc - 2, argv + 2);
     const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
+    fprintf(stderr,"       ciuki-update desktop trace=0..256\n"); /* l10n-ignore: diagnostic command syntax */
     return 2;
 }

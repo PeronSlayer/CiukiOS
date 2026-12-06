@@ -29,7 +29,7 @@ static int fake_drawable(struct desktop *dp, struct ciuki_w32_display_args *a, s
         assert(!r && a->token==drawable_handle && live_drawables==1);
         destroys++; live_drawables=0; return 0;
     }
-    assert(r && a->generation==55 && !r->stamp);
+    assert(r && a->generation==expected_generation && !r->stamp);
     assert(!ciuki_present_drawable_valid(r,d.width,d.height));
     if (drawable_error) { int e=drawable_error; drawable_error=0; return e; }
     if (!a->token) { assert(!live_drawables); live_drawables=1; drawable_handle+=11; drawable_pid=a->pid; }
@@ -241,11 +241,52 @@ static void scenario_gpu(int engine)
     assert(destroys==destroyed+1 && !live_drawables && !d.gpu_windows);
     end_gpu();
 }
+/* fx-animhw2 round 10: the display mode is set again at the same
+ * resolution (another colour depth or refresh rate: a new generation,
+ * desktop.c display_poll) while a GL window owns part of the screen. The
+ * kernel confirms the mode only on one present call of the whole
+ * framebuffer (src/kernel/proc/grants.c grant_present, full_frame;
+ * src/kernel/core/display.c display_frame_complete) and restores the
+ * previous mode after 10 s without one. The generation's first frame is
+ * that call, over the GL window's boxes too: the new framebuffer has none
+ * of its frames. The program draws again (its drawable is republished for
+ * the new generation), and from its next swap the boxes are its own again. */
+static void generation_frame(int engine)
+{
+    begin_gpu(engine);
+    int g=window(10,20,300,200,100,100);
+    frame_only();
+    gpu_message(g,1,20,30,160,120); gpu_message(g,2,0,0,0,0);
+    assert(d.clients[g].gpu_state==2 && published.count==1);
+    gpu_swap(); native_damage(g,0,0,300,200); frame_only();
+    struct desk_box content=desk_content(&d.clients[g]);
+    assert(scanout[(size_t)(content.y+90)*d.width+(unsigned)(content.x+100)]==GPU_COLOUR);
+    for (size_t k=0;k<(size_t)d.width*d.height;k++) scanout[k]=0x00ff00ffu;   /* the new mode's framebuffer shows nothing of the desktop */
+    expected_generation=56; unsigned before=publishes, uploaded=uploads; full_uploads=0;
+    desk_accel_reset(&d,56);
+    frame_only();
+    if (full_uploads!=1) fprintf(stderr,"round10 GL window (%s presenter): the first frame of the new generation has %u whole-output calls in %u\n",engine ? "engine" : "CPU",full_uploads,uploads-uploaded);
+    assert(full_uploads==1 && uploads==uploaded+1);
+    for (size_t k=0;k<(size_t)d.width*d.height;k++) assert(scanout[k]!=0x00ff00ffu);
+    assert(publishes>before && d.clients[g].gpu_state==2 && published.count==1);   /* republished for the new generation */
+    /* the program's next swap, then a whole-window client update: around the swap as before */
+    gpu_swap(); native_damage(g,0,0,300,200); frame_only();
+    for (int y=content.y;y<content.y+content.h;y++) for (int x=content.x;x<content.x+content.w;x++) {
+        uint32_t got=scanout[(size_t)y*d.width+(unsigned)x];
+        if (in_published(x,y)) assert(got==GPU_COLOUR);
+        else assert(got==surface_pixel(g,x,y));
+    }
+    desk_drop_client(&d,g);
+    end_gpu(); expected_generation=55;
+}
 int main(void)
 {
     protocol_rules();
     scenario_gpu(0);
     scenario_gpu(1);
+    generation_frame(0);
+    generation_frame(1);
+    puts("PASS fx-animhw2 round 10: a new display generation's first frame is one whole present call over a GL window's boxes (CPU and engine presenters)");
     puts("PASS fx-glwindow desktop GPU window regions");
     return 0;
 }

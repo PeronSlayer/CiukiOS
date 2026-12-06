@@ -68,7 +68,7 @@ struct app {
     char run[16], build[48];
     uint64_t started_ns, started_unix;
     uint32_t serial, self;
-    int closed,cleaning;
+    int closed,cleaning,animation_trace;
     /* the pending request */
     uint32_t want, want_op; int got; int32_t result; unsigned payload_n; char payload[DESK_AT_PAYLOAD_MAX + 1];
     /* FRAMES answer */
@@ -1528,10 +1528,16 @@ int main(int argc, char **argv)
     mark("start", a->run, started);
     (void)unlink(AT_SHOT_REQUEST_PATH); (void)unlink(AT_SHOT_ACK_PATH);   /* fx-areashots: no stale request or ack */
     shots.serial = at_fnv1a(a->run, strlen(a->run), AT_FNV_SEED) >> 1;
+    /* A capture armed from SSH tags only its own run. The ordinary check
+     * loop issues no extra per-check requests when tracing is disabled. */
+    if (!at_call(a,DESK_AT_OBSERVE,10,UINT32_MAX,0,3000) && a->payload_n==4)
+        a->animation_trace=desk_get32(a->payload)!=0;
     for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
         struct at_check *c = &a->m->checks[i];
         if (c->kind == AT_KIND_KERNEL || c->kind == AT_KIND_LOGON || c->kind == AT_KIND_SESSION || c->status == AT_SKIP) continue;
+        if (a->animation_trace) (void)at_call(a,DESK_AT_OBSERVE,11,at_fnv1a(c->id,strlen(c->id),AT_FNV_SEED),0,3000);
         run_check(a, c);
+        if (a->animation_trace) (void)at_call(a,DESK_AT_OBSERVE,11,at_fnv1a(c->id,strlen(c->id),AT_FNV_SEED),1,3000);
         struct at_counts k; at_counts(a->m, &k);
         char line[96]; snprintf(line, sizeof(line), _("%u passed, %u failed, %u skipped"), k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP]);
         status(a, ID_COUNTS, line);

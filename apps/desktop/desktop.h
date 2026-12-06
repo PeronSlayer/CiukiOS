@@ -7,6 +7,7 @@
  * of the T23's measured 13.4 ns a pixel (window-animations.md 13.2). */
 #define DESK_COPY_BYTES_PX 8u
 #include "protocol.h"
+#include "animation_trace.h"
 #include "theme.h"
 struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "start-orb.h"
@@ -180,30 +181,19 @@ struct desk_vram_entry {
  * hold (compositor.c hold_fit) before the rest is composed at once. */
 #define DESK_ANIM_EXTEND_NS 250000000ull
 #define DESK_ANIM_TRAIL 2
-/* fx-animfluid round 2 (docs/design/window-animations.md section 12): the
- * window image's cost a drawn pixel on the CPU path, before the frames of this
- * machine are measured: nearest sampling into the RAM frame (about 10 ns on the
- * T23's Pentium III-M at PC133) plus the kernel's row present (6.33 ns a byte
- * measured on the T23, fx-deskmotion: 25.3 ns a pixel at 32 bpp), rounded up.
- * DESK_SPRITE_FRAME_NS: the part of a refresh the image may take; a larger
- * image is capped (its full-size end is not drawn: desk_sprite_cap). */
-#define DESK_SPRITE_RATE_PS 40000ull
+/* Image scaling, blending and row present (ps/pixel). upd13c's live path
+ * costs about 78-93 ns/pixel; the earlier traffic-only estimate omitted
+ * scalar work. See fx-animhw2 validation. Keep the 90 ns floor even after
+ * a cheap opaque or small cached frame; learn slower paths at run time. */
+#define DESK_SPRITE_RATE_PS 90000ull
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
-/* fx-animsmooth: what the CPU path's image may take of a refresh when its
- * motion's whole path does not fit (the cap, compositor.c desk_sprite_cap_px,
- * desk_ring_first_px): 13/16, so 3.1 ms stay for what no frame plan sees on
- * the trial machine (device-level work such as a starting program's PIO
- * reads, SMIs of about 2 ms, interrupts): a capped Files open planned to
- * 15/16 was 17.1 ms in the trial-condition model (deskaccel_test.c
- * animsmooth). The completion-aware replay also needs the margin at the
- * 32-bit CPU fade handoff. Paths that fit whole at DESK_SPRITE_FRAME_NS
- * and the 3D path's engine-bound frames (anim3d.c) keep 15/16. */
-#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*13u/16u)
-/* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
- * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
- * sampling on the T23 (two blends a pixel, three loads, plus the vertical
- * pass), measured like the plain rate once drawn (its own smoothed value). */
-#define DESK_SPRITE_FILTER_RATE_PS 72000ull
+/* Every CPU path reserves a quarter refresh for native turn work, poll
+ * rounding and device bursts. A nominally uncapped path needs that margin
+ * too. GPU openings keep 15/16; 32-bit closes also reserve uncovered rows. */
+#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*12u/16u)
+/* Bilinear upscaling keeps the former 32 ns/pixel surcharge over the new
+ * plain seed, and its own live learner. This surcharge is an estimate. */
+#define DESK_SPRITE_FILTER_RATE_PS 122000ull
 /* fx-animfluid round 4: in a ring hold (compositor.c present_ring), a pixel the image
  * uncovers costs the CPU its RAM copy from the staged scene (8 bytes at 1.67 ns on the
  * T23) plus a share of the engine copy's request; the engine copies it from the
@@ -880,6 +870,7 @@ struct desk_fg_chain {
     int input_alive;                  /* the process of the last press still runs */
 };
 struct desktop {
+    struct desk_workload_trace *workload_trace; /* null until explicitly armed */
     struct desk_thread_inputs *thread_inputs;
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel
@@ -892,6 +883,7 @@ struct desktop {
     unsigned mailbox_retry; /* UI-only debt: retry a contended mailbox next turn */
     unsigned pointer_reload_pending;
     uint64_t drain_ns;  /* direct protocol fixtures only; live receive turns track each transport */
+    unsigned receive_next; /* resume a frame-limited IPC pass fairly */
     unsigned games_removed;
     int (*install_program)(struct desktop *,const char *);
     int (*cancel_link)(struct desktop *);
@@ -951,6 +943,30 @@ struct desktop {
     int (*v3_fault_close)(uint32_t);
     int (*v3_hard_error)(uint32_t id, uint32_t response); /* fx-peimage round 2: W32_REPORT_ANSWER */
     uint32_t width, height, *pixels;
+    uint32_t completion_row; /* fair service of coalesced outside repaint */
+    int completion_slicing; /* drain retained completion repaint within frame budgets */
+    uint64_t completion_ns, completion_px; /* fx-animhw2 round 6: this episode's measured outside repaint */
+    /* fx-animhw2 round 7: the debt of ended holds (an abandoned box, the rest
+     * of a prepared commit, what a completing hold kept back). It stays in
+     * `damage` between frames, so every reader sees it as pending; this list
+     * says which part of the damage is rationed (round 8: whoever requests
+     * those rows again; repaint outside it is composed whole). */
+    struct desk_damage completion_owed;
+    int completion_paid; /* this frame's share of the debt is admitted */
+    /* fx-animhw2 round 8, one frame only (compositor.c completion_copy_share):
+     * rows of the debt admitted at the destination of this frame's window
+     * copy (the copy leaves them out, the move composes them), and the rows
+     * as they were before they were planned around that copy (owed again
+     * as they were when the frame makes no copy after all). */
+    struct desk_damage completion_landed, completion_carry;
+    /* fx-animhw2 round 8: damage added since this desktop's window copy was
+     * planned (desk_copy_planned), until the frame makes the copy. */
+    struct desk_damage copy_changed;
+    /* fx-animhw2 round 9: what a pixel carried by a window copy cost the
+     * frames that made one (the copy itself and the present of what it
+     * moved; picoseconds, 0 until one is measured). The debt's share of a
+     * copy frame is sized with it (compositor.c completion_pay). */
+    uint64_t copy_ps;
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
     void (*system_paint)(struct desktop *, struct desk_box);
@@ -1064,6 +1080,19 @@ struct desktop {
                   * over the record, 0 without CLOCK_PROCESS_CPUTIME_ID),
                   * extend_ns (the zoom held at its end for the last slices). */
                  uint64_t hold_ns, gap_max_ns, cpu_ns, cpu_start_ns, extend_ns;
+                 uint64_t interval_max_ns; /* completed redraw interval, includes work and turn gaps */
+                 /* Largest individual synchronous adapter/IPC calls while a
+                  * motion/hold is active. call_op: 0=CPU present, 1+CIUKI_ACCEL_*,
+                  * 65536=command query, 65537=batch, 65538=fence release. */
+                 uint64_t call_max_ns, receive_max_ns;
+                 unsigned call_op, receive_type;
+                 /* The longest completed frame's own calls and traffic,
+                  * correlated by its monotonic start (not motion maxima). */
+                 uint64_t frame_call_ns, frame_cpu_ns;
+                 unsigned frame_call_op;
+                 uint64_t worst_begin_ns, worst_cpu_ns, worst_call_ns;
+                 uint64_t worst_scene_px, worst_copy_bytes, worst_lfb_bytes;
+                 unsigned worst_call_op;
                  /* fx-animfluid round 2: the planned duration, the largest image drawn in
                   * one frame (pixels), the scale cap (permille of the full-size end, 1000:
                   * none) and the refreshes the image waited for its staging. */
@@ -1187,6 +1216,13 @@ struct desktop {
              * frame_stage_ns: this frame's; other_ns: the frames' other
              * work, smoothed. */
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
+            int finishing, finish_y, finish_x; /* published raster prefix, including partial rows */
+            /* fx-animhw2 round 6: what a prepared scene could not stage in
+             * its commit frame; repainted after it as budgeted damage. */
+            struct desk_damage late;
+            /* Owned by the completion dispatch (compositor.c hold_frame)
+             * until it ends, whatever motion starts meanwhile. */
+            int completing;
             uint64_t stage_deadline_ns; /* finite staging stops between row bands */
             uint64_t outside_px; /* outside work paired with the measured other_ns */
         } hold;
@@ -1194,8 +1230,9 @@ struct desktop {
         /* fx-animfluid round 2 (lead decision 2026-11-21, docs/design/window-animations.md
          * section 12): the window's own image replaces the caption bands. img is the
          * window's frame box (img_w x img_h, no shadow) as the screen shows it at the
-         * full-size end of the motion; half the same box filtered to half size (built
-         * when the motion first draws it under half scale). box (above) is where the
+         * full-size end of the motion; half is that box filtered to half size during
+         * preparation (half_pending/half_rows own the incomplete reduction).
+         * box (above) is where the
          * image is drawn now, alpha its opacity (0..256); shown is the box composed with
          * the last frame (its pixels are damaged when the image moves). slide: a sheet,
          * whose image slides out of the owner's title bar (clipped at edge.y), unscaled.
@@ -1203,8 +1240,9 @@ struct desktop {
          * whose reveal is not staged yet stays there (compositor.c sprite_gate). cap: the
          * largest scale (1/4096) whose image fits the frame budget (4096: none). */
         struct desk_sprite {
-            uint32_t *img, *half;
+            uint32_t *img, *half, *half_pending;
             int img_w, img_h, half_w, half_h, slide, alpha, prev_alpha;
+            int half_rows;
             int32_t edge_y;
             struct desk_box shown, prev_box, prev_shown;
             uint64_t prev_age;
@@ -1259,6 +1297,11 @@ struct desktop {
     uint64_t chrome_rebuilds;
     int frame_valid, scanout_valid;
     int restore_cpu_frame; /* a changed display lease needs one full CPU present */
+    /* fx-animhw2 round 10: this display generation has not had its first
+     * complete frame. That frame's whole-output rectangle is one present
+     * call of the RAM frame, whatever would cut it (compositor.c
+     * present_box): the kernel takes a desktop frame only so. */
+    int generation_frame;
     struct desk_damage move_damage;
     /* fx-doswin3 round 3: screen boxes presented straight from an unobscured
      * DOS window's surface (compositor.c direct_present), whose RAM frame
@@ -1309,6 +1352,8 @@ struct desktop {
     uint64_t pointer_started, pointer_next;
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
+    uint64_t frame_service_ns; /* last service lead before renderer entry, capped at 1/4 refresh */
+    int frame_service_valid;
     unsigned refused_frames; /* fx-fsload: consecutive frames the display refused */
     /* fx-picfreeze (compositor.c present_error/desk_present_recover):
      * present_error: errno of the last refused present (0 after a
@@ -2148,6 +2193,7 @@ void desk_animate_kind(struct desktop *, struct desk_box from, struct desk_box t
 /* fx-deskmotion: one "[desktop] animate" record per finished animation. */
 int desk_animation_line(struct desktop *, char *line, size_t size);
 int desk_animation_time_line(struct desktop *, char *line, size_t size);   /* fx-animsmooth: after desk_animation_line */
+int desk_animation_worst_line(struct desktop *, char *line, size_t size);
 /* fx-deskmotion: window animations are on (Display Properties > Effects,
  * not in Safe Mode). */
 int desk_animations_enabled(const struct desktop *);
@@ -2168,6 +2214,7 @@ void desk_animate_open(struct desktop *, int index);    /* zoom from the centre,
 void desk_animate_close(struct desktop *, int index);
 int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
+uint64_t desk_animation_wake(struct desktop *, uint64_t now);
 void desk_animation_boost(struct desktop *);   /* fx-animsmooth: the compositor's frame boost while a motion runs */
 /* fx-followups1: tooltip fades (client.c; the blend is compositor.c). desk_tip_in: a tooltip window
  * appeared; desk_tip_out: it is going (hidden or closed), keeping its pixels to fade out;
@@ -2198,6 +2245,7 @@ int desk_sprite_take_screen(struct desktop *, struct desk_box);
 void desk_sprite_damage_clear(struct desktop *);
 void desk_damage_cut_box(struct desktop *, struct desk_box);
 void desk_sprite_drop(struct desktop *);
+void desk_sprite_prepare(struct desktop *);
 void desk_sprite_damage(struct desktop *);
 int desk_sprite_active(const struct desktop *);
 int desk_sprite_cover(const struct desktop *, struct desk_box *);
@@ -2259,6 +2307,25 @@ void desk_hold_seed_prestage(struct desktop *, int client);
 void desk_present_now(struct desktop *, struct desk_box);   /* fx-anim3d: composed and presented at once */
 void desk_hold_drop(struct desktop *);
 void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen round 2: a moved window's places */
+/* fx-animhw2 round 8: the pixels of `box` that are completion debt (rows an
+ * interrupted motion still owes; pending in `damage`, and no change of what
+ * a window shows). Never more than the box. */
+uint64_t desk_completion_owed_px(const struct desktop *, struct desk_box box);
+/* fx-animhw2 round 9: a hold marked partial just now (client.c
+ * desk_minimize, a restore out of the taskbar button) takes the repaint
+ * already pending inside its box (damage, completion debt) for a change
+ * its commit presents. */
+void desk_hold_changed_pending(struct desktop *);
+/* fx-animhw2 round 9: a change that was to move and cannot (its hold was
+ * refused: another hold's frozen image is under it, a window is dragged,
+ * no image size fits) is shown at once; its box is completion debt, paid
+ * in slices within the refresh like an abandoned hold's box, not composed
+ * in one frame. Nothing is owed without a clock or on a lost screen. */
+void desk_completion_owe(struct desktop *, struct desk_box box);
+/* fx-animhw2 round 8: a window copy was planned just now (client.c
+ * desk_move); whether damage was added inside `box` since. */
+void desk_copy_planned(struct desktop *);
+int desk_copy_changed(const struct desktop *, struct desk_box box);
 /* fx-deskopen: a launch zoom from the click, before the program's window
  * exists (desktop.c launch_program); the window takes it over. */
 void desk_animate_launch(struct desktop *, int index, struct desk_box source);
