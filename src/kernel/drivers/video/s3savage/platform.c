@@ -14,7 +14,9 @@
 #include "../xddx/include/resources.h"
 #include "../xddx/include/vgahw.h"
 #include "permanent.h"
+#include "panel_fit.h"
 #include <ciuki/vga_ports.h>
+#include <ciuki/system_settings.h>
 enum {MONO,COLOR,APERTURE,REGISTERS,CURSOR,COB,EXTRA,RESOURCE_COUNT};
 static struct xddx_resource resources[RESOURCE_COUNT]={
     {.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1}};
@@ -192,11 +194,17 @@ static int platform_vrestore(void *arg,const struct xddx_vga *r,unsigned flags)
 { (void)arg;int e=platform_checkpoint();if(!e)e=xddx_vga_restore(&store->vga,r,flags);return e?e:platform_checkpoint(); }
 static int platform_protect(void *arg,bool on)
 { (void)arg;int e=platform_checkpoint();if(!e)e=xddx_vga_protect(&store->vga,on);return e?e:platform_checkpoint(); }
+/* fx-hlshell: the video BIOS calls of the open transaction and their time,
+ * for the [savage-ddx] step=cost record (the trial's per-step timings). */
+static unsigned transaction_bios_calls;
+static uint64_t transaction_bios_ms;
 static int platform_firmware(void *arg,struct xddx_int10 *r,void *data,unsigned bytes)
 {
     (void)arg;int e=platform_checkpoint();if(e)return e;
     struct xddx_services service;biosvm_xddx_services(&bios_lease,&service);
+    uint64_t start=ktime_ticks();
     e=service.int10_data(service.ctx,r,data,bytes);
+    transaction_bios_calls++;transaction_bios_ms+=ktime_ticks()-start;
     return e;
 }
 static int platform_int10(void *arg,struct xddx_int10 *r)
@@ -416,19 +424,120 @@ static int platform_memory_config(enum savage_chip chip,uint8_t *cr36,uint8_t *c
     outb(0x3d4,0x38);outb(0x3d5,lock);outb(0x3d4,index);
     return platform_checkpoint();
 }
+/* fx-hlshell: the video BIOS's mode list (4F00h) and the per-depth
+ * catalogue SavageGetBIOSModes built from it (one 4F01h per listed mode and
+ * one or more 4F14h/0201h per match: about seventy firmware calls on the T23,
+ * where every lease paid them again, inside the 0.6-0.9 s of each game-to-menu
+ * mode set). Upstream X asks once, at PreInit (savage_driver.c SavagePreInit:
+ * VBEGetVBEInfo, then SavageGetBIOSModes for the server's depth), and every
+ * later SwitchMode/EnterVT reuses that table. Kept for the boot like X's;
+ * dropped after a failed transaction and at a resume (the firmware's device
+ * state may differ after the power transition). */
+static struct {
+    bool valid;unsigned count;uint16_t ids[257];
+    struct {unsigned depth,count;struct savage_ddx_bios_mode modes[SAVAGE_DDX_MAX_BIOS_MODES];} depth[4];
+} *catalogue_cache;
+static const char *catalogue_source;
+static unsigned catalogue_slot(unsigned depth)
+{ return depth==8?0u:depth==15?1u:depth==16?2u:depth==32?3u:4u; }
+static void catalogue_forget(void)
+{ if(catalogue_cache)memset(catalogue_cache,0,sizeof(*catalogue_cache)); }
+static void catalogue_keep(void)
+{
+    unsigned depth=0,slot;
+    if(!catalogue_cache || !catalogue_cache->valid || !ddx)return;
+    struct savage_ddx_bios_mode modes[SAVAGE_DDX_MAX_BIOS_MODES];
+    unsigned n=savage_ddx_catalogue(ddx,&depth,modes,SAVAGE_DDX_MAX_BIOS_MODES);
+    if(!n || (slot=catalogue_slot(depth))>3)return;
+    catalogue_cache->depth[slot].depth=depth;catalogue_cache->depth[slot].count=n;
+    memcpy(catalogue_cache->depth[slot].modes,modes,n*sizeof(modes[0]));
+}
+/* fx-hlshell: flat-panel expansion (panel_fit.h) after each mode set of a
+ * transaction, the previous SR54-SR57 kept for LeaveVT. Through the claimed
+ * VGA ports with the extended sequencer unlocked (SR08=06h, which upstream
+ * SavageWriteMode leaves set after the BIOS mode set). */
+static struct savage_panel_regs panel_previous;
+static bool panel_written;
+static uint8_t panel_seq(uint8_t index)
+{ platform_vout(NULL,0x3c4,index);return platform_vin(NULL,0x3c5); }
+static void panel_seq_set(uint8_t index,uint8_t value)
+{ platform_vout(NULL,0x3c4,index);platform_vout(NULL,0x3c5,value); }
+static void panel_regs_read(struct savage_panel_regs *r)
+{ *r=(struct savage_panel_regs){panel_seq(0x54),panel_seq(0x55),panel_seq(0x56),panel_seq(0x57)}; }
+static void panel_regs_write(const struct savage_panel_regs *r)
+{ panel_seq_set(0x54,r->sr54);panel_seq_set(0x55,r->sr55);panel_seq_set(0x56,r->sr56);panel_seq_set(0x57,r->sr57); }
+static int panel_fit_apply(void)
+{
+    unsigned pw=0,ph=0;
+    if(!ddx || savage_ddx_panel_active(ddx,&pw,&ph))return 0;
+    int e=platform_checkpoint();if(e)return e;
+    uint8_t index=platform_vin(NULL,0x3c4),sr08=panel_seq(0x08);
+    if(sr08!=0x06)panel_seq_set(0x08,0x06);
+    struct savage_panel_regs in,out;panel_regs_read(&in);
+    bool center=system_panel_center_switch();
+    bool change=savage_panel_fit(pw,ph,scanout.width,scanout.height,center,&in,&out);
+    if(change){
+        if(!panel_written){panel_previous=in;panel_written=true;}
+        panel_regs_write(&out);
+    }
+    struct savage_panel_regs now;panel_regs_read(&now);
+    uint8_t sr59=panel_seq(0x59),sr5b=panel_seq(0x5b);
+    if(sr08!=0x06)panel_seq_set(0x08,sr08);
+    platform_vout(NULL,0x3c4,index);
+    /* A register that does not keep the value is recorded, never a failed
+     * lease: the picture is then the firmware's centring, as before. */
+    bool kept=!change || (now.sr54==out.sr54 && now.sr55==out.sr55 && now.sr56==out.sr56 && now.sr57==out.sr57);
+    klog("[savage-ddx] step=panel-fit mode=%u size=%ux%u panel=%ux%u policy=%s written=%u kept=%u sr54=%02x->%02x sr55=%02x->%02x sr56=%02x->%02x sr57=%02x->%02x sr59=%02x sr5b=%02x",
+        transaction_mode,scanout.width,scanout.height,pw,ph,center?"center":"expand",(unsigned)change,(unsigned)kept,
+        in.sr54,now.sr54,in.sr55,now.sr55,in.sr56,now.sr56,in.sr57,now.sr57,sr59,sr5b);
+    return platform_checkpoint();
+}
+/* After LeaveVT restored the desktop mode: the panel registers as they were
+ * before the lease (SavageWriteMode's BIOS branch does not write SR54-SR5B;
+ * its register branch writes the saved SR54[]). */
+static void panel_fit_restore(void)
+{
+    if(!panel_written)return;
+    panel_written=false;
+    if(platform_checkpoint())return;
+    uint8_t index=platform_vin(NULL,0x3c4),sr08=panel_seq(0x08);
+    if(sr08!=0x06)panel_seq_set(0x08,0x06);
+    panel_regs_write(&panel_previous);
+    if(sr08!=0x06)panel_seq_set(0x08,sr08);
+    platform_vout(NULL,0x3c4,index);
+    klog("[savage-ddx] step=panel-restore mode=%u sr54=%02x sr55=%02x sr56=%02x sr57=%02x",transaction_mode,
+        panel_previous.sr54,panel_previous.sr55,panel_previous.sr56,panel_previous.sr57);
+}
+static void cost_record(const char *op,uint64_t start,int e)
+{
+    klog("[savage-ddx] step=cost op=%s mode=%u error=%d ms=%llu bios_calls=%u bios_ms=%llu catalogue=%s waited_us=%u",
+        op,transaction_mode,e,(unsigned long long)(ktime_ticks()-start),transaction_bios_calls,
+        (unsigned long long)transaction_bios_ms,catalogue_source?catalogue_source:"-",transaction_waited_us);
+}
 int savage_display_begin(uint16_t id)
 {
     transaction_mode=id;
     if(!gpu || ddx || !store)return step("begin-busy",-EBUSY);
+    uint64_t started=ktime_ticks();
+    transaction_bios_calls=0;transaction_bios_ms=0;transaction_waited_us=0;catalogue_source="none";
     transaction_error=0;published=away=abandoned=false;store->vga.fonts=false;
+    if(!catalogue_cache)catalogue_cache=savage_permanent(sizeof(*catalogue_cache)); /* NULL: no cache, upstream per call */
     int e=step("claim",platform_claim());if(e){(void)platform_release();return e;}
     struct xddx_crtc_mode m;e=step("tuple",platform_tuple(id,&scanout,&m));if(e)goto failed;
-    uint8_t info[XDDX_VBE_INFO_BYTES];
-    struct xddx_regs query={.num=0x10,.ax=0x4f00};
-    e=step("vbe-info",platform_firmware(NULL,&query,info,sizeof(info)));
-    if(e)goto failed;
     unsigned count=0;
-    if((uint16_t)query.ax==0x004f) for(;count<256;count++){memcpy(&ids[count],info+512+count*2,2);if(ids[count]==0xffff)break;}
+    if(catalogue_cache && catalogue_cache->valid){
+        count=catalogue_cache->count;memcpy(ids,catalogue_cache->ids,sizeof(ids));
+    } else {
+        uint8_t info[XDDX_VBE_INFO_BYTES];
+        struct xddx_regs query={.num=0x10,.ax=0x4f00};
+        e=step("vbe-info",platform_firmware(NULL,&query,info,sizeof(info)));
+        if(e)goto failed;
+        if((uint16_t)query.ax==0x004f) for(;count<256;count++){memcpy(&ids[count],info+512+count*2,2);if(ids[count]==0xffff)break;}
+        if(count==256)ids[256]=0xffff;
+        if(catalogue_cache){
+            catalogue_forget();catalogue_cache->valid=true;catalogue_cache->count=count;memcpy(catalogue_cache->ids,ids,sizeof(ids));
+        }
+    }
     uint32_t vram=bootinfo_get()->display.vram_bytes,cob=0;
     /* fx-savagecob: the upstream default, DisableCOB off ("3D requires the
      * COB", xf86-video-savage 2.3.9 savage.man), laid out over the memory
@@ -452,17 +561,25 @@ int savage_display_begin(uint16_t id)
         .usable_fb_bytes=layout.usable,.cursor_offset=cursor,.cob_offset=cob,.cob_index=layout.cob_index,.disable_cob=!cob,
         .bci_threshold_lo=layout.threshold_lo,.bci_threshold_hi=layout.threshold_hi,.use_bios=true,.disable_tile=true,
         .bios_mode_ids=ids,.bios_mode_id_count=count,.edid=bootinfo_get()->edid};
+    unsigned depth=savage_ddx_depth(&scanout),slot=catalogue_slot(depth);
+    if(catalogue_cache && slot<4 && catalogue_cache->depth[slot].count && catalogue_cache->depth[slot].depth==depth){
+        c.bios_modes=catalogue_cache->depth[slot].modes;c.bios_mode_count=catalogue_cache->depth[slot].count;
+        c.bios_modes_depth=depth;catalogue_source="reused";
+    } else if(count)catalogue_source="enumerated";
     for(unsigned i=0;i<3;i++){c.bar[i]=gpu->bar[i]&~15u;c.bar_bytes[i]=i==0?32u<<20:128u<<20;}
     struct savage_ddx_services svc={.checked_map=platform_map,.checked_unmap=platform_unmap,.read=platform_read,.write=platform_write,.checked_delay_us=platform_delay,
         .vga_init=platform_vinit,.vga_save=platform_vsave,.vga_restore=platform_vrestore,.vga_protect=platform_protect,
         .int10=platform_int10,.int10_data=platform_firmware,.fb_write=platform_fb_write};
     e=step("open",savage_ddx_open(store->ddx,sizeof(store->ddx),&c,&svc,&ddx));if(e)goto failed;
     bpp=scanout.bpp;e=step("screen-init",savage_ddx_screen_init(ddx,&m,savage_ddx_depth(&scanout)));
+    if(!e)catalogue_keep();
+    if(!e)e=step("panel-fit",panel_fit_apply());
     if(!e)e=step("palette",platform_palette());
     if(!e)e=step("sync",savage_ddx_sync(ddx)); /* upstream completion before CPU/publication */
     if(!e){scanout.pitch=savage_ddx_pitch(ddx);scanout.size=scanout.pitch*scanout.height;e=step("alias",platform_alias());}
 failed:
-    transaction_error=e;if(e)strike();
+    transaction_error=e;if(e){strike();catalogue_forget();}
+    cost_record("begin",started,e);
     return e; /* display.c invokes end even for a partial transaction */
 }
 int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
@@ -482,11 +599,15 @@ int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
         m.Flags=((crtc[12]&1)?0x20:0)|((crtc[12]&2)?0x10:0)|((crtc[12]&4)?2:1)|((crtc[12]&8)?8:4);
     }
     bios_lease.deadline_ms=deadline_after_ms(4500);bpp=next.bpp;
+    uint64_t started=ktime_ticks();transaction_bios_calls=0;transaction_bios_ms=0;transaction_waited_us=0;
+    catalogue_source="kept";
     e=step("switch-mode",savage_ddx_switch_mode(ddx,&m,savage_ddx_depth(&next)));
-    if(!e){scanout=next;e=step("set-palette",platform_palette());}
+    if(!e){scanout=next;catalogue_keep();e=step("set-panel-fit",panel_fit_apply());}
+    if(!e)e=step("set-palette",platform_palette());
     if(!e)e=step("set-sync",savage_ddx_sync(ddx));
     if(!e){scanout.pitch=savage_ddx_pitch(ddx);scanout.size=scanout.pitch*scanout.height;e=step("set-alias",platform_alias());}
-    if(e){transaction_error=e;strike();}return e;
+    if(e){transaction_error=e;strike();catalogue_forget();}
+    cost_record("set",started,e);return e;
 }
 int savage_display_set_mode(uint16_t id)
 { return savage_display_set_timing(id,NULL); }
@@ -542,14 +663,17 @@ int savage_display_end(void)
         int e=step("end-claim",platform_claim());if(e)return e;
     }
     bios_lease.deadline_ms=deadline_after_ms(4500);
+    uint64_t started=ktime_ticks();transaction_bios_calls=0;transaction_bios_ms=0;catalogue_source="-";
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */
     int e=vt_step_measured("leave_vt",savage_ddx_close,ddx);
+    if(!e)panel_fit_restore();
     if(e && !firmware_desktop()){
         /* fx-q3front: the video BIOS restored the desktop mode on the same
          * pinned transaction. The DDX snapshot is abandoned (its LeaveVT did
          * not complete); the next lease opens a fresh context. */
         e=0;
+        panel_fit_restore();
     }
     if(!e){ddx=NULL;away=false;}
     else {
@@ -567,11 +691,14 @@ int savage_display_end(void)
             if(resources[i].mapped){vmm_revoke_mmio((void *)resources[i].mapped,resources[i].bytes);resources[i].mapped=NULL;}
             resources[i].handle=-1;
         }
-        ddx=NULL;away=false;published=false;abandoned=true;
+        ddx=NULL;away=false;published=false;abandoned=true;panel_written=false;catalogue_forget();
         klog("[savage-ddx] step=abandon mode=%u error=%d",transaction_mode,e);
+        cost_record("end",started,e);
         return e;
     }
-    int released=step("end-release",platform_release());return e?e:released;
+    int released=step("end-release",platform_release());
+    cost_record("end",started,e?e:released);
+    return e?e:released;
 }
 void savage_display_complete(bool recovered)
 {
@@ -727,6 +854,7 @@ int savage_display_power(const struct fb_device *f,bool resume)
         e=vt_step_measured("leave_vt",savage_ddx_leave_vt,ddx);if(!e){away=true;power_saved=true;}return e;
     }
     if(!power_saved || !ddx || !away)return -EIO;
+    catalogue_forget(); /* fx-hlshell: the firmware is asked again after a resume */
     bios_lease.deadline_ms=deadline_after_ms(4500);
     int e=vt_step_measured("enter_vt",savage_ddx_enter_vt,ddx);
     if(!e)e=step("enter-palette",platform_palette()); /* CMapEnterVT: reload the colormap */
@@ -742,4 +870,6 @@ void savage_platform_module_release(void)
     linear_window = NULL; linear_capacity = 0;
     if (store) savage_permanent_free(store, sizeof(*store));
     store = NULL;
+    if (catalogue_cache) savage_permanent_free(catalogue_cache, sizeof(*catalogue_cache));
+    catalogue_cache = NULL;
 }

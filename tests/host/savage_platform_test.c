@@ -205,6 +205,7 @@ static void reset_platform(void)
         (uint16_t)(i/3==0?640:i/3==1?800:1024),(uint16_t)(i/3==0?480:i/3==1?600:768),
         (uint16_t)(i%3==0?8:i%3==1?16:32),(uint16_t)((i/3==0?640:i/3==1?800:1024)*(i%3==0?1:i%3==1?2:4)),1,0};
     init_model(&card_model,0x8c2e,true);g_ticks=0;
+    catalogue_forget();panel_written=false; /* fx-hlshell: every case starts with a fresh boot's catalogue */
 }
 static void panel_platform(void)
 {
@@ -232,6 +233,7 @@ static void lease_gamma_cases(void); /* fx-d3dsav round 2 */
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 static void exit_release_cases(void);
+static void hlshell_cases(void);
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);reset_platform();struct fb_device f=initial();
@@ -291,6 +293,7 @@ int main(void)
     assert(strstr(klog_text,"[savage-ddx] step=vbe-info mode=273 error=-5"));assert(!savage_display_end());all_released();
     puts("Runtime Savage DDX: partial claims/maps, firmware failure and release quarantine PASS");
     panel_lease();
+    hlshell_cases();
     q3front_cases();
     savagecob_cases();
     lease8_cases();
@@ -709,4 +712,137 @@ static void lease8_cases(void)
     puts("Runtime Savage DDX: fx-ddraw8b in-lease DAC failure and failed 8-bpp return charge only the 8-bpp path; DAC hook refuses outside an 8-bpp lease PASS");
     puts("Runtime Savage DDX: fx-wormsflick 8-bpp lease retrace wait (VerticalRetraceWait) claims and releases the registers only, refuses outside an 8-bpp lease, a failed wait never strikes the 8-bpp path PASS");
     puts("Runtime Savage DDX: fx-wormsflick round 2 lease retrace wait answers 0 only for an observed retrace: CRTC off -ENODEV, stuck 3DAh -ETIMEDOUT, no fault, no strike PASS");
+}
+
+/* fx-hlshell: the display3d.cfg panel= switch the platform reads. */
+static unsigned panel_policy=SYSTEM_PANEL_EXPAND;
+unsigned system_panel_setting(void){return panel_policy;}
+static void panel_set(uint8_t sr54,uint8_t sr55,uint8_t sr56,uint8_t sr57)
+{card_model.sr[0x54]=sr54;card_model.sr[0x55]=sr55;card_model.sr[0x56]=sr56;card_model.sr[0x57]=sr57;}
+static bool panel_is(uint8_t sr54,uint8_t sr55,uint8_t sr56,uint8_t sr57)
+{return card_model.sr[0x54]==sr54 && card_model.sr[0x55]==sr55 && card_model.sr[0x56]==sr56 && card_model.sr[0x57]==sr57;}
+/* One lease of the trial machine's panel model: begin (the BIOS calls it
+ * cost), publish, then the return to the desktop's mode (the calls of that). */
+static unsigned hl_lease(uint16_t id,unsigned *end_calls,bool check_panel_before_end,
+                         uint8_t sr54,uint8_t sr55,uint8_t sr56,uint8_t sr57)
+{
+    /* Between leases every claim is released: start the ledger again (the
+     * model's 64 entries) without touching the platform's boot state. */
+    all_released();ledger_count=1;
+    for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
+    struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,id));
+    unsigned before=bios_calls;
+    int e=savage_display_begin(id);
+    if(e){printf("hlshell lease %#x begin=%d\n%s",id,e,klog_text);abort();}
+    unsigned calls=bios_calls-before;
+    if(check_panel_before_end && !panel_is(sr54,sr55,sr56,sr57)){
+        printf("hlshell lease %#x panel sr54..57=%02x %02x %02x %02x, expected %02x %02x %02x %02x\n%s",id,
+            card_model.sr[0x54],card_model.sr[0x55],card_model.sr[0x56],card_model.sr[0x57],sr54,sr55,sr56,sr57,klog_text);
+        abort();
+    }
+    struct fb_device next;assert(!savage_display_publish(&next));
+    struct fb_device desktop_fb=current_fb;
+    current_fb=next;current_fb.handle=0;current_fb.generation=44;ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+    before=bios_calls;
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!ddx && !strikes);
+    if(end_calls)*end_calls=bios_calls-before;
+    current_fb=desktop_fb;ledger[0].generation=desktop_fb.generation;ledger[0].end=ledger[0].start+desktop_fb.size;
+    return calls;
+}
+static void hlshell_cases(void)
+{
+    /* 1. The pure register computation (panel_fit.h, S3 RE046-B SR54-SR57). */
+    {
+        struct savage_panel_regs in={0x10,0,0x10,0},out;
+        assert(savage_panel_fit(1024,768,640,480,false,&in,&out) && out.sr54==0x1c && out.sr55==0x04 &&
+               out.sr56==0x1c && out.sr57==0x10);
+        assert(savage_panel_fit(1024,768,800,600,false,&in,&out) && out.sr55==0x08 && out.sr57==0x20);
+        assert(savage_panel_fit(1024,768,320,200,false,&in,&out) && out.sr55==0x04 && out.sr57==0x08);
+        assert(savage_panel_fit(1024,768,640,400,false,&in,&out) && out.sr57==0x08);
+        assert(savage_panel_fit(1024,768,512,384,false,&in,&out) && out.sr54==0x1c && !out.sr55 && out.sr56==0x1c && !out.sr57);
+        assert(savage_panel_fit(1400,1050,1024,768,false,&in,&out) && out.sr55==0x10 && out.sr57==0x40);
+        assert(savage_panel_fit(1024,768,1024,600,false,&in,&out) && out.sr54==0x10 && out.sr56==0x1c && out.sr57==0x20);
+        assert(!savage_panel_fit(1024,768,1024,768,false,&in,&out) && !memcmp(&in,&out,sizeof(in)));  /* native: untouched */
+        assert(!savage_panel_fit(1024,768,1280,1024,false,&in,&out));                                 /* larger: untouched */
+        assert(!savage_panel_fit(1024,768,640,480,true,&in,&out) && !memcmp(&in,&out,sizeof(in)));   /* center: firmware's */
+        assert(!savage_panel_fit(0,0,640,480,false,&in,&out));                                        /* no panel */
+        struct savage_panel_regs bios={0x1f,0x1f,0x1f,0x7f};                                          /* the T23 BIOS, mode 0Dh */
+        assert(!savage_panel_fit(1024,768,640,480,false,&bios,&out));                                 /* already expanded */
+    }
+    puts("Runtime Savage DDX: fx-hlshell panel expansion values (GRAPH EXP 11b + HCE/VCE, 640C/800C/1024C, 200G-768G) PASS");
+
+    /* 2. The SuperSavage at 640x480 on its 1024x768 panel: the firmware's
+     * centred mode (SR54/56 GRAPH EXP off) becomes the expanded one after
+     * the mode set; LeaveVT gives the desktop's values back. */
+    panel_platform();panel_policy=SYSTEM_PANEL_EXPAND;panel_set(0x10,0x00,0x10,0x00);
+    klog_used=0;klog_text[0]=0;
+    hl_lease(0x111,NULL,true,0x1c,0x04,0x1c,0x10);
+    assert(strstr(klog_text,"[savage-ddx] step=panel-fit mode=273 size=640x480 panel=1024x768 policy=expand written=1 kept=1 sr54=10->1c sr55=00->04 sr56=10->1c sr57=00->10"));
+    assert(strstr(klog_text,"[savage-ddx] step=panel-restore mode=273 sr54=10 sr55=00 sr56=10 sr57=00"));
+    assert(panel_is(0x10,0x00,0x10,0x00));
+    klog_used=0;klog_text[0]=0;
+    hl_lease(0x114,NULL,true,0x1c,0x08,0x1c,0x20);                         /* 800x600x16 */
+    assert(panel_is(0x10,0x00,0x10,0x00));
+    klog_used=0;klog_text[0]=0;
+    hl_lease(0x117,NULL,true,0x10,0x00,0x10,0x00);                         /* 1024x768x16: native, untouched */
+    assert(strstr(klog_text,"policy=expand written=0") && !strstr(klog_text,"step=panel-restore"));
+    /* panel=center: the firmware's 1:1 centring stays (the earlier behaviour). */
+    panel_policy=SYSTEM_PANEL_CENTER;klog_used=0;klog_text[0]=0;
+    hl_lease(0x111,NULL,true,0x10,0x00,0x10,0x00);
+    assert(strstr(klog_text,"policy=center written=0") && !strstr(klog_text,"step=panel-restore"));
+    panel_policy=SYSTEM_PANEL_EXPAND;
+    /* A mode change inside the lease (SwitchMode) expands the new size too
+     * and LeaveVT still restores the values from before the lease. */
+    {
+        panel_set(0x10,0x00,0x10,0x00);struct fb_device f=current_fb;
+        assert(!savage_display_prepare(&f,0x117) && !savage_display_begin(0x117) && panel_is(0x10,0,0x10,0));
+        assert(!savage_display_set_mode(0x111) && panel_is(0x1c,0x04,0x1c,0x10));
+        assert(!savage_display_set_mode(0x114) && panel_is(0x1c,0x0c,0x1c,0x30));
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        assert(panel_is(0x10,0x00,0x10,0x00));
+    }
+    panel_restore();
+    puts("Runtime Savage DDX: fx-hlshell SuperSavage 640x480/800x600 expanded on the 1024x768 panel, native and panel=center untouched, desktop values restored at LeaveVT PASS");
+
+    /* 3. Half-Life's game-to-menu switch (T23 boot 141): the game's lease
+     * (1024x768x16) returns to the desktop, then the launcher's 640x480x16
+     * lease; menu-to-game the reverse. The first lease of the boot asks the
+     * BIOS for its catalogue as upstream PreInit does; every later lease of
+     * the same depth reuses it (upstream SwitchMode/EnterVT), so a lease
+     * costs only its mode-set calls. */
+    panel_platform();panel_set(0x10,0x00,0x10,0x00);
+    klog_used=0;klog_text[0]=0;
+    unsigned end_first=0,end_later=0;
+    unsigned first=hl_lease(0x117,&end_first,false,0,0,0,0);              /* the game, first lease of the boot */
+    assert(strstr(klog_text,"[savage-ddx] step=cost op=begin mode=279 error=0") && strstr(klog_text,"catalogue=enumerated"));
+    assert(strstr(klog_text,"[savage-ddx] step=cost op=end mode=279 error=0"));
+    klog_used=0;klog_text[0]=0;
+    unsigned menu=hl_lease(0x111,&end_later,true,0x1c,0x04,0x1c,0x10);   /* the launcher's menu */
+    assert(strstr(klog_text,"catalogue=reused") && !strstr(klog_text,"catalogue=enumerated"));
+    klog_used=0;klog_text[0]=0;
+    unsigned game=hl_lease(0x117,NULL,false,0,0,0,0);                      /* back to the game */
+    assert(strstr(klog_text,"catalogue=reused"));
+    printf("fx-hlshell BIOS calls per lease: first=%u (end %u) menu=%u (end %u) game=%u\n",first,end_first,menu,end_later,game);
+    assert(first>=30 && menu<=8 && game<=8 && menu*4<first && end_later==end_first);
+    /* Another depth is enumerated once, then reused as well. */
+    klog_used=0;klog_text[0]=0;unsigned depth32=hl_lease(0x112,NULL,false,0,0,0,0);
+    assert(strstr(klog_text,"catalogue=enumerated") && depth32>=30);
+    klog_used=0;klog_text[0]=0;assert(hl_lease(0x112,NULL,false,0,0,0,0)<=8 && strstr(klog_text,"catalogue=reused"));
+    /* A failed transaction asks the firmware again next time. */
+    {
+        struct fb_device f=current_fb;assert(!savage_display_prepare(&f,0x111));
+        fail_bios=bios_calls+1;assert(savage_display_begin(0x111)<0);fail_bios=UINT32_MAX;
+        assert(!savage_display_end());all_released();assert(!catalogue_cache->valid);
+        strikes=0; /* the injected fault was a device fault (a strike); this case is about the catalogue */
+        klog_used=0;klog_text[0]=0;assert(hl_lease(0x111,NULL,false,0,0,0,0)>=30 && strstr(klog_text,"catalogue=enumerated"));
+    }
+    /* A resume asks the firmware again. */
+    {
+        struct fb_device f=current_fb;assert(catalogue_cache->valid);
+        assert(!savage_display_power(&f,false));assert(!savage_display_power(&f,true));all_released();
+        assert(!catalogue_cache->valid);
+    }
+    panel_restore();
+    puts("Runtime Savage DDX: fx-hlshell game-to-menu lease pair reuses the boot's BIOS catalogue (upstream PreInit once), per-depth, dropped after a failure and a resume PASS");
 }

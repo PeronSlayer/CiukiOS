@@ -946,6 +946,10 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         kms->mode_valid && kms->mode && !requested_refresh && !kms->mode_valid(kms->ctx,&kms_target);
     const char *path = kms_mode ? "kms-randr" : !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
     switching = true;
+    /* fx-hlshell: the phases of this transition, for one cost record (T23
+     * boot 141: a game-to-menu switch spent 272 ms in the desktop's restore
+     * and 906 ms in the launcher's 640x480 mode set without a breakdown). */
+    uint64_t cost_start=g_ticks,cost_begin=cost_start,cost_provider=cost_start,cost_clear=cost_start;
     previous = *fbdev_get();previous_refresh=current_refresh_request;
     if(provider && !returning) {
         present_previous=previous;
@@ -975,6 +979,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         }
     } else
     e = change_begin_firmware(fbdev_change_begin,true);
+    cost_begin=cost_provider=cost_clear=g_ticks;
     /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a KMS provider keeps
      * its module across a hand-back (as Linux keeps it across a VT switch).
      * A present lease's mode may give the lease's 3D to the 2D owner the
@@ -1054,11 +1059,13 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                 }
             }
         }
+        cost_provider=g_ticks;
         if (!e) {
             /* The native provider may preserve VRAM on entry and restore.
              * Use the same common neutral frame as apply()'s VBE path,
              * before publishing presentation authority to either owner. */
             if (provider) fbdev_change_clear();
+            cost_clear=g_ticks;
             klog("[display] transition mode=%u reused=0 neutral=black result=0 ms=%llu",
                  id,(unsigned long long)g_ticks);
             changed();
@@ -1068,11 +1075,19 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             awaiting_present_frame = false;
             frame_deadline = deadline_after_ms(10000);
         }
+        if (cost_clear<cost_provider) cost_clear=cost_provider;
         fbdev_change_end();
     }
     switching = false;
     if (e && !retry_prepare) e = -EIO;
     klog("[display] mode_path mode=%u path=%s result=%d",id,path,e);
+    {
+        uint64_t done=g_ticks;
+        klog("[display] transition-cost mode=%u path=%s result=%d begin_ms=%llu provider_ms=%llu clear_ms=%llu end_ms=%llu total_ms=%llu",
+             id,path,e,(unsigned long long)(cost_begin-cost_start),(unsigned long long)(cost_provider-cost_begin),
+             (unsigned long long)(cost_clear-cost_provider),(unsigned long long)(done>cost_clear?done-cost_clear:0),
+             (unsigned long long)(done-cost_start));
+    }
     log_mode(id, e);
     return e;
 }

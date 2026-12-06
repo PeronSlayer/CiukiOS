@@ -624,6 +624,53 @@ int gdi_wine_alpha(struct dc *d, RECT r, const struct w32_dib *src, int sx, int 
     gdi_free(clips.r, clips.cap * sizeof(*clips.r));
   return good;
 }
+/* fx-hlshell: a stretched blit with a raster operation that reads the
+ * source (Half-Life's launcher draws its 196x26 title with SRCPAINT into a
+ * 460x193 box: T23 boot 141 "[gdi32] slow ... stretch-rop rop=ee ... from=
+ * 196x26@16 to=460x193@16 kcyc=39394", about 900 cycles a pixel in the
+ * per-pixel engine, 35 ms a request on each menu section change). Wine 10.0
+ * does what Windows' DIB engine does: it stretches the source into a
+ * temporary bitmap of the source's format first, then runs the ROP
+ * unstretched (dlls/win32u/dibdrv/bitblt.c dibdrv_StretchBlt -> stretch_bits:
+ * "if (rop != SRCCOPY) ... a temporary bitmap", stretch_bitmapinfo, then
+ * blit with the ROP). Here the stretch is the row copy engine
+ * (gdi_dib_copy_prepare/gdi_dib_copy_rect, the same sample() mapping as the
+ * per-pixel engine) into a 16/24/32-bit temporary of the source's own layout
+ * (kind 2: every value copied unchanged), then wine_blt. Anything else
+ * (indexed sources, 1- and 4-bit destinations, averaging stretch modes when
+ * shrinking, mirrored or clipped sources, colour keys, RLE coverage) keeps
+ * the per-pixel engine.
+ * Its own frame: the temporary's descriptor and the copy table are 2 KiB. */
+static __attribute__((noinline)) int blt_stretch_rop(struct dc *d, int x, int y, int w, int h,
+                                                     const struct w32_dib *src, int sx, int sy, int sw,
+                                                     int sh, unsigned r) {
+  const struct w32_dib *to = gdi_target_raw(d);
+  if (!gdi_wine_engine || !src || !to || to->bpp < 8 || w <= 0 || h <= 0 || sw <= 0 || sh <= 0 ||
+      (sw == w && sh == h) || !w32_dib_validate(src) || src->bpp < 16 || sx < 0 || sy < 0 ||
+      (int64_t)sx + sw > (int64_t)src->width || (int64_t)sy + sh > (int64_t)src->height)
+    return 0;
+  uint64_t pitch = ((uint64_t)(unsigned)w * src->bpp + 31) / 32 * 4, bytes = pitch * (uint64_t)(unsigned)h;
+  if (bytes > (16u << 20))
+    return 0;
+  struct w32_dib temp = *src;
+  temp.width = (DWORD)w;
+  temp.height = (DWORD)h;
+  temp.pitch = (DWORD)pitch;
+  temp.size = (DWORD)bytes;
+  temp.top_down = 1;
+  temp.bits = gdi_alloc((DWORD)bytes);
+  if (!temp.bits)
+    return 0;
+  struct gdi_dib_copy copy;
+  int good = gdi_dib_copy_prepare(&copy, &temp, 0, 0, w, h, src, sx, sy, sw, sh, (unsigned)d->s.stretch) &&
+             copy.kind == 2;
+  if (good) {
+    gdi_dib_copy_rect(&copy, &(RECT){0, 0, w, h});
+    good = wine_blt(d, x, y, w, h, &temp, 0, 0, r);
+  }
+  gdi_free(temp.bits, (DWORD)bytes);
+  return good;
+}
 static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
              const struct w32_dib *src, int sx, int sy, int sw, int sh,
              DWORD rop, int64_t key, const struct w32_dib *coverage) {
@@ -664,6 +711,10 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
   if (!coverage && key < 0 && dw > 0 && dh > 0 && (!((r ^ (r >> 2)) & 0x33) || (sw == dw && sh == dh)) &&
       p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT && p[0].y >= -GDI_LIMIT && p[0].y <= GDI_LIMIT &&
       wine_blt(d, p[0].x, p[0].y, dw, dh, src, sx, sy, r))
+    return 1;
+  if (src && !coverage && key < 0 && r != 0xcc && ((r ^ (r >> 2)) & 0x33) && (sw != dw || sh != dh) &&
+      p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT && p[0].y >= -GDI_LIMIT && p[0].y <= GDI_LIMIT &&
+      blt_stretch_rop(d, p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh, r))
     return 1;
   DWORD pixels[64];
   struct w32_dib pattern;
