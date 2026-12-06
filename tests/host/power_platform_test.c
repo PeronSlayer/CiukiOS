@@ -70,6 +70,10 @@ struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg,
     return fail_platform_task ? NULL : &fake_tasks[1];
 }
 void task_start(struct task *t) { CHECK(t == &fake_tasks[0] || t == &fake_tasks[1]); if (t == &fake_tasks[1]) started++; }
+/* fx-kstart: a created worker that will never start is reaped. */
+static unsigned killed, reaped;
+void task_kill(struct task *t, int code) { CHECK(t == &fake_tasks[1] && code); killed++; }
+void task_reap(struct task *t) { CHECK(t == &fake_tasks[1] && killed == reaped + 1); reaped++; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 void kwait_wake_all(struct kwait *q) { (void)q; wakes++; }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d) { (void)q; (void)d; return cond(arg); }
@@ -121,11 +125,16 @@ int main(void)
     CHECK(power_platform_start() == -ENOMEM && platform_tasks == 1 && !power_source_platform_ready());
     CHECK(discover() == -ENOTSUP && !connects && strstr(log_line, "platform_quiesce_owner"));
     fail_platform_task = false;
+    /* fx-kstart: the owner slot is refused after the worker exists: the
+     * never-started worker is reaped; the retry below creates exactly one. */
+    platform_ready = true;
+    CHECK(power_platform_start() == -EBUSY && platform_tasks == 2 && killed == 1 && reaped == 1 && !started);
+    platform_ready = false;
 
     /* Installed once, before APM: APM now connects on a pre-ACPI machine. */
-    CHECK(!power_platform_start() && platform_tasks == 2 && started == 1 && power_source_platform_ready());
-    CHECK(strstr(log_line, "owner=installed"));
-    CHECK(!power_platform_start() && platform_tasks == 2 && started == 1);
+    CHECK(!power_platform_start() && platform_tasks == 3 && started == 1 && power_source_platform_ready());
+    CHECK(strstr(log_line, "owner=installed") && reaped == 1);
+    CHECK(!power_platform_start() && platform_tasks == 3 && started == 1);
     const struct power_source_platform other = {.quiesce_dma = platform_quiesce_dma, .resume = platform_resume};
     CHECK(power_source_set_platform(&other) == -EBUSY);
     g_current = &fake_tasks[2]; apm_worker = &fake_tasks[0];

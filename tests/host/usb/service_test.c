@@ -83,6 +83,10 @@ struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,en
     worker.state=T_BLOCKED;worker.prio=prio;worker_fn=fn;worker_arg=arg;return &worker;
 }
 void task_start(struct task *t) { assert((t==&worker || t==&input_worker) && t->state==T_BLOCKED);t->state=T_READY;started++; }
+/* fx-kstart: the threads created before a failed creation never start and are reaped. */
+static unsigned reaped;
+void task_kill(struct task *t,int code) { assert((t==&worker || t==&input_worker) && t->state==T_BLOCKED && code);t->state=T_ZOMBIE; }
+void task_reap(struct task *t) { assert((t==&worker || t==&input_worker) && t->state==T_ZOMBIE);t->state=T_DEAD;reaped++; }
 void task_sleep_ms(uint32_t ms)
 {
     assert(flags&0x200);
@@ -404,6 +408,7 @@ int main(int argc,char **argv)
         assert(!usb_count() && !created && !started && !allocations && writes==before && claims==c);
     } else if(create_failed || input_create_failed) {
         assert(created==2 && !started && usb_count()==1 && usb_get(0)->quarantined);
+        assert(reaped==1 && (create_failed ? input_worker.state : worker.state)==T_DEAD); /* fx-kstart */
         assert(!usb_get(0)->ready && !(m.config[1]&4) && !strcmp(usb_get(0)->reason,"service_thread_failed"));
     } else {
         assert(created==2 && started==2 && worker.state==T_READY);

@@ -91,6 +91,10 @@ static bool lpt_epp_clear(struct lpt_port *p)
 static int lpt_probe(struct lpt_port *p)
 {
     p->saved_control=lr(p,2); p->saved_data=lr(p,0);
+    /* fx-kstart: a port disabled in the BIOS or absent floats (all ones);
+     * Linux parport_SPP_supported reports no port when neither the control
+     * nor the data register keeps a written value. No write is made here. */
+    if (p->saved_control==0xff && p->saved_data==0xff) return -ENODEV;
     if (p->saved_control==0xff || (p->saved_control&0x31)) return -EBUSY;
     if (p->resource.base_hi) {
         p->saved_ecr=lr(p,10);
@@ -217,43 +221,61 @@ void lpt_pci_discover(const struct pci_func *f)
         (void)lpt_admit(&r,&lpt_real);
     }
 }
+/* fx-kstart: firmware PnP discovery of parallel ports, now started at boot.
+ * As Linux parport_pc_pnp_probe: port 0 is required, port 1 (ECP high
+ * block), IRQ and DMA are optional. The ACPI inventory gives the IRQ
+ * descriptor's flags (edge 1 | exclusive 2 | active-high 4) and marks such a
+ * record ROUTING_UNQUALIFIED (acpi/inventory.c); only the ISA form (7) is
+ * used, any other IRQ form leaves the port polled without ECP DMA. Before,
+ * any flagged resource discarded the whole record. 10 ms waits, 30 s bound. */
 static void lpt_firmware(void *unused)
 {
     (void)unused;
     struct ciuki_firmware_page *page=desktop_buffer_alloc(sizeof(*page),MM_IO_REQUEST);
     if (!page) { klog("[lpt] firmware discovery unavailable: allocation"); return; }
-    for (unsigned wait=0;wait<30000;wait++) {
+    for (unsigned wait=0;wait<3000;wait++) {
         *page=(struct ciuki_firmware_page){.version=CIUKI_FIRMWARE_VERSION,.size=sizeof(*page)};
         if (firmware_inventory_page(page)) break;
         if (!(page->flags&CIUKI_FIRMWARE_PENDING)) break;
-        task_sleep_ms(1);
+        task_sleep_ms(10);
     }
+    unsigned records=0, admitted=0;
     if (!(page->flags&CIUKI_FIRMWARE_PENDING)) do {
-        for (unsigned i=0;i<page->count;i++) {
+        for (unsigned i=0;i<page->count && i<CIUKI_FIRMWARE_PAGE_RECORDS;i++) {
             const struct ciuki_firmware_record *r=&page->records[i];
             const char *id=r->hid;
             for (unsigned c=0;c<r->cid_count && c<4;c++)
                 if (!strncmp(r->cid[c],"PNP040",6)) id=r->cid[c];
             if (strncmp(id,"PNP0400",8) && strncmp(id,"PNP0401",8)) continue;
             if (r->flags || r->state==CIUKI_FIRMWARE_UNSUPPORTED) continue;
+            records++;
             uint32_t base=0,len=0,high=0,irq=0,dma=CIUKI_LPT_NO_DMA; bool invalid=false;
             for (unsigned n=0;n<r->resource_count && n<8;n++) {
                 const struct ciuki_firmware_resource *e=&r->resources[n];
-                if (e->flags || e->end<=e->start || e->end>UINT32_MAX) { invalid=true; break; }
+                if (e->end<=e->start || e->end>UINT32_MAX) { invalid=true; break; }
+                if (e->type==CIUKI_RESOURCE_IRQ) {
+                    if (e->end==e->start+1 && e->flags==7) irq=e->start;
+                    continue;
+                }
+                if (e->flags) { invalid=true; break; }
                 if (e->type==CIUKI_RESOURCE_IO) {
                     if (!base) { base=e->start; len=e->end-e->start; }
                     else if (!high && e->end-e->start==3) high=e->start;
                     else invalid=true;
-                } else if (e->type==CIUKI_RESOURCE_IRQ && e->end==e->start+1) irq=e->start;
-                else if (e->type==CIUKI_RESOURCE_DMA && e->end==e->start+1) dma=e->start;
+                } else if (e->type==CIUKI_RESOURCE_DMA && e->end==e->start+1) dma=e->start;
             }
-            if (!invalid) (void)lpt_pnp_assigned(id,base,len,high,irq,dma);
+            bool ecp=!strncmp(id,"PNP0401",8);
+            int result=invalid ? -EINVAL : lpt_pnp_assigned(id,base,len,high,irq,dma);
+            admitted+=result>=0;
+            klog("[lpt] pnp id=%s base=0x%x high=0x%x irq=%u dma=%u result=%d",ecp ? "PNP0401" : "PNP0400",
+                 base,high,irq,dma,result);
         }
         if (!page->next) break;
         page->cursor=page->next;
         if (firmware_inventory_page(page)) break;
     } while (true);
     else klog("[lpt] firmware discovery still pending; no PnP activation");
+    klog("[lpt] pnp discovery done records=%u admitted=%u",records,admitted);
     desktop_buffer_free(page,sizeof(*page),MM_IO_REQUEST);
 }
 void lpt_init(void)
@@ -262,8 +284,12 @@ void lpt_init(void)
     lpt_initialized=true;
     uint16_t bases[3]; memcpy(bases,P2V(0x408),sizeof(bases)); lpt_bda_discover(bases);
     for (unsigned i=0;i<pci_count();i++) lpt_pci_discover(pci_get(i));
-    if (firmware_inventory_page && !task_create_kernel("lpt-pnp",lpt_firmware,0,P_DEVICE))
-        klog("[lpt] firmware discovery worker unavailable");
+    /* fx-kstart: started; before, the T_BLOCKED task never ran. */
+    if (firmware_inventory_page) {
+        struct task *t=task_create_kernel("lpt-pnp",lpt_firmware,0,P_DEVICE);
+        if (!t) klog("[lpt] firmware discovery worker unavailable");
+        else task_start(t);
+    }
     struct registry_stats s; registry_snapshot(&s);
     klog("[lpt] metadata_bytes=%u registry_live=%u limit=64 dma_bounce_per_open=4096",
          (unsigned)sizeof(lpts),s.live);

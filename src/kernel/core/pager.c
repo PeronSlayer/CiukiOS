@@ -828,7 +828,11 @@ void pager_init(void)
     if (!resources()) { klog("[pager] resources unavailable"); return; }
     struct task *out = task_create_kernel("pager", pageout_worker, 0, P_NORMAL);
     struct task *man = out ? task_create_kernel("pagerman", manager_worker, 0, P_NORMAL) : 0;
-    if (!out || !man) { klog("[pager] workers unavailable"); return; }
+    if (!out || !man) {
+        /* fx-kstart: a created, never started task is reaped (biosvm.c). */
+        if (out) { task_kill(out, -ENOMEM); task_reap(out); }
+        klog("[pager] workers unavailable"); return;
+    }
     pin_stack(out, &stack_pins[0]); pin_stack(man, &stack_pins[1]);
     pager.workers = true;
     task_start(out); task_start(man);

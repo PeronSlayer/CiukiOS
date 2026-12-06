@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../desktop/replay_base.h"
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -14,8 +15,17 @@ unsigned joystick_irq_depth;
 unsigned gameport_references(uint32_t lo,uint32_t hi);   /* kmod.h declares it (weak) for the loader */
 volatile uint64_t g_ticks;
 uint64_t arch_w32_counter(void) { assert(!"physical clock access"); return 0; }
-unsigned settings_logs;
-void klog(const char *format, ...) { if (!strncmp(format,"[joystick-settings]",19)) settings_logs++; }
+unsigned settings_logs, gameport_records;
+static char last_gameport_record[200];
+void klog(const char *format, ...)
+{
+    if (!strncmp(format,"[joystick-settings]",19)) settings_logs++;
+    if (!strncmp(format,"[gameport] port=",16)) {
+        va_list a; va_start(a,format);
+        vsnprintf(last_gameport_record,sizeof(last_gameport_record),format,a); va_end(a);
+        gameport_records++;
+    }
+}
 static bool entropy_ready;
 int entropy_get(void *out,size_t bytes) { assert(!joystick_irq_depth && bytes==4);if (!entropy_ready) return -EAGAIN;*(uint32_t *)out=123456;return 0; }
 static unsigned assertions;
@@ -36,7 +46,27 @@ int registry_activate(int h,gen_t g) { CHECK(g==claims[h].generation && claims[h
 int registry_release(int h,gen_t g) { CHECK(g==claims[h].generation && claims[h].state==RS_CLAIMED); claims[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t g) { CHECK(g==claims[h].generation); claims[h].state=RS_QUARANTINED; return 0; }
 bool registry_valid(int h,gen_t g) { return valid && claims[h].generation==g && claims[h].state==RS_ACTIVE; }
-void kpreempt_point(void) { CHECK(!joystick_irq_depth); }
+/* fx-kstart: safe-point observer. While `active` is set, records the model
+ * clock spacing between safe points, can inject a scheduler switch (clock gap)
+ * and can run a hook, as another task would at that point. */
+struct rc_model;
+static struct rc_model *active;
+static unsigned points;
+static uint64_t last_point, max_interval, preempt_gap;
+static void (*point_hook)(void);
+static uint64_t model_now(const struct rc_model *m);
+static void model_advance(struct rc_model *m, uint64_t clocks);
+void kpreempt_point(void)
+{
+    CHECK(!joystick_irq_depth);
+    if (!active) return;
+    points++;
+    uint64_t now=model_now(active);
+    if (now-last_point>max_interval) max_interval=now-last_point;
+    if (preempt_gap) { model_advance(active,preempt_gap); preempt_gap=0; }
+    last_point=model_now(active);
+    if (point_hook) point_hook();
+}
 void input_hid_event(uint16_t type,uint16_t code,int32_t value,uint32_t device,gen_t generation,uint64_t tick)
 {
     (void)code;(void)value;(void)tick;
@@ -54,11 +84,14 @@ struct rc_model {
     int32_t duration[4];
     uint8_t buttons;
     unsigned jitter, gap_at, gap, reads;
-    bool frozen, absent;
+    bool frozen, absent, withdrawn;
 };
+static uint64_t model_now(const struct rc_model *m) { return m->clock; }
+static void model_advance(struct rc_model *m, uint64_t clocks) { m->clock+=clocks; }
 static uint8_t model_read(void *context,uint16_t base)
 {
     struct rc_model *m=context; CHECK(!joystick_irq_depth && (base==0x201 || base==0x300));
+    CHECK(!m->withdrawn); /* fx-kstart: no callback after withdrawal */
     m->reads++; uint8_t value=(uint8_t)(~(unsigned)m->buttons<<4)&0xf0;
     if (m->absent) return 0xff;
     for (unsigned a=0;a<4;a++) if (m->duration[a]<0 || m->clock-m->trigger<(unsigned)m->duration[a]) value|=1u<<a;
@@ -66,7 +99,7 @@ static uint8_t model_read(void *context,uint16_t base)
 }
 static void model_trigger(void *context,uint16_t base)
 {
-    struct rc_model *m=context; CHECK(!joystick_irq_depth);
+    struct rc_model *m=context; CHECK(!joystick_irq_depth && !m->withdrawn);
     CHECK(base==0x201 || base==0x300);
     if (claim_count) CHECK(claims[0].state==RS_ACTIVE);
     m->trigger=m->clock; m->reads=0; triggers++;
@@ -271,4 +304,126 @@ static void borrowed_audio_port(void)
  CHECK(gameport_references(0,UINT32_MAX)==all0);
  puts("PASS borrowed audio gameport lease, withdrawal and generation retirement");
 }
-int main(void) { settings();pci();CHECK(!joystick_session());gameport_poll();CHECK(!joystick_session());entropy_ready=true;analog();usb_and_vm();printf("PASS joystick: %u assertions\n",assertions);fflush(stdout);return 0; }
+/* fx-kstart: the sampler now runs (task_start). Safe point at least every
+ * 1 ms of PIT input clocks or 512 reads; a switch at a safe point abandons
+ * the sample (-EINTR) with no further port access and no timing fault. */
+static void measure_safe_points(void)
+{
+    struct rc_model m={.duration={-1,-1,-1,-1}};
+    struct gameport_io io={model_read,model_trigger,model_clock,&m};
+    struct gameport_sample sample;
+    active=&m; points=0; max_interval=0; last_point=m.clock;
+    CHECK(!gameport_measure(&io,0x201,&sample) && !sample.axes);
+    if (m.clock-last_point>max_interval) max_interval=m.clock-last_point;
+    CHECK(points>=3 && max_interval<=1193); /* 3 ms timeout, <= 1 ms spacing */
+    m.frozen=true; points=0;
+    CHECK(gameport_measure(&io,0x201,&sample)==-ETIMEDOUT && points>=16384/512);
+    m.frozen=false;
+    struct rc_model j={.duration={1500,1600,1700,1800},.buttons=3};
+    io.context=&j; active=&j; last_point=j.clock; points=0; preempt_gap=5000;
+    CHECK(gameport_measure(&io,0x201,&sample)==-EINTR && points==1);
+    unsigned reads=j.reads; CHECK(reads>=300 && reads<=340); /* stopped at the first read after the point */
+    CHECK(!gameport_measure(&io,0x201,&sample) && sample.axes==15 && sample.buttons==3);
+    active=0;
+    puts("PASS fx-kstart RC safe points: <=1 ms of PIT clocks, 512-read bound, switch abandons the sample");
+}
+static struct rc_model *withdraw_target;
+static void withdraw_at_point(void) { gameport_withdraw(0x300,withdraw_target); withdraw_target->withdrawn=true; point_hook=0; }
+static void withdraw_during_sample(void)
+{
+    /* The legacy port of analog() kept a dead stack model: retire its lease. */
+    claims[0].generation+=100; valid=true;
+    struct rc_model m={.duration={-1,-1,-1,-1}};
+    struct gameport_io io={model_read,model_trigger,model_clock,&m};
+    CHECK(claims[1].type==RES_MMIO && claims[1].state==RS_ACTIVE);
+    CHECK(!gameport_admit_borrowed(0x300,0,&io,1,claims[1].generation));
+    withdraw_target=&m; point_hook=withdraw_at_point; active=&m; last_point=m.clock;
+    g_ticks+=1001; gameport_poll(); /* withdrawn at the first safe point */
+    CHECK(m.withdrawn && !point_hook && m.reads<400);
+    g_ticks+=1001; gameport_poll(); /* nothing left to sample */
+    active=0;
+    puts("PASS fx-kstart borrowed port withdrawn at a sampler safe point: no callback afterwards");
+}
+static void empty_port_and_demand(void)
+{
+    struct rc_model m={.absent=true};
+    struct gameport_io io={model_read,model_trigger,model_clock,&m};
+    unsigned records=gameport_records;
+    g_ticks+=6000; /* the earlier DOS VM fixture's client demand has expired */
+    CHECK(!gameport_admit(0x300,0,&io));
+    unsigned before=triggers; g_ticks+=1; gameport_poll();
+    CHECK(triggers==before+1 && gameport_records==records+1);
+    CHECK(strstr(last_gameport_record,"event=detect ") && strstr(last_gameport_record,"axes=0x0 ") &&
+          strstr(last_gameport_record,"sampling=idle") && strstr(last_gameport_record,"source=legacy"));
+    /* A floating or empty port costs nothing more without a client. */
+    for (unsigned i=0;i<10;i++) { g_ticks+=1001; gameport_poll(); }
+    CHECK(triggers==before+1);
+    /* A client read (here the DOS VM's snapshot) asks for rediscovery. */
+    struct joystick_route none={0}; int32_t axes[4]; uint8_t mask,buttons;
+    joystick_snapshot(&none,axes,&mask,&buttons);
+    g_ticks+=1001; gameport_poll(); CHECK(triggers==before+2);
+    g_ticks+=1001; gameport_poll(); CHECK(triggers==before+3);
+    g_ticks+=5000; gameport_poll(); CHECK(triggers==before+3); /* demand expired */
+    /* Joystick plugged; Game Controllers asks; it is found and sampled at 20 ms. */
+    m.absent=false; m.duration[0]=300; m.duration[1]=400; m.duration[2]=m.duration[3]=-1; m.buttons=1;
+    gameport_demand(); g_ticks+=1001; gameport_poll();
+    CHECK(triggers==before+4 && strstr(last_gameport_record,"event=attach ") && strstr(last_gameport_record,"axes=0x3 "));
+    struct ciuki_joystick_control c=request(CIUKI_JOY_NEXT,258,0);
+    CHECK(!joystick_control(&c) && c.device>=259);
+    unsigned device=c.device;
+    CHECK(query(device).attached && query(device).axes==3);
+    g_ticks+=6000; gameport_poll(); g_ticks+=21; gameport_poll();
+    CHECK(triggers==before+6); /* connected: sampled without demand */
+    /* A switch at a safe point keeps the published state and retries. */
+    m.duration[0]=1300; m.duration[1]=1400; active=&m; last_point=m.clock;
+    unsigned failures_before=gameport_records;
+    preempt_gap=5000; g_ticks+=21; gameport_poll();
+    CHECK(query(device).attached && gameport_records==failures_before);
+    preempt_gap=5000; gameport_poll(); preempt_gap=5000; gameport_poll(); /* third: back to the cadence */
+    CHECK(query(device).attached && gameport_records==failures_before);
+    unsigned t=triggers; gameport_poll(); CHECK(triggers==t); /* next sample 20 ms later */
+    g_ticks+=21; gameport_poll(); CHECK(triggers==t+1 && query(device).attached);
+    active=0;
+    /* Unplugged: detach record, then idle without a client. */
+    m.absent=true; for (unsigned i=0;i<3;i++) { g_ticks+=1001; gameport_poll(); }
+    struct ciuki_joystick_control gone=request(CIUKI_JOY_QUERY,device,0);
+    CHECK(strstr(last_gameport_record,"event=detach ") && joystick_control(&gone)==-ENODEV);
+    t=triggers; for (unsigned i=0;i<5;i++) { g_ticks+=1001; gameport_poll(); } CHECK(triggers==t);
+    puts("PASS fx-kstart empty/floating port: one detection, idle without a client, demand-driven rediscovery, attach/detach records");
+}
+#ifndef main /* persistence_test.c includes this file with the real settings service */
+/* fx-kstart: gameport_init creates both workers and starts them. Before,
+ * task_create_kernel's T_BLOCKED tasks were never queued (fx-hlblack3). */
+static unsigned tasks_created, tasks_started, storage_starts, settings_passes;
+static struct { const char *name; void (*fn)(void *); enum task_prio prio; bool started; } fake_task[4];
+struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
+{
+    (void)arg; CHECK(tasks_created<4);
+    fake_task[tasks_created]=(__typeof__(fake_task[0])){name,fn,prio,false};
+    return (struct task *)&fake_task[tasks_created++];
+}
+void task_start(struct task *t)
+{
+    CHECK((void *)t>=(void *)&fake_task[0] && (void *)t<(void *)&fake_task[tasks_created]);
+    __typeof__(fake_task[0]) *f=(void *)t; CHECK(!f->started); f->started=true; tasks_started++;
+}
+void task_sleep_ms(uint32_t ms) { (void)ms; }
+unsigned pci_count(void) { return 0; }
+const struct pci_func *pci_get(unsigned i) { (void)i; return 0; }
+void (*joystick_settings_pause)(uint32_t ms);
+void joystick_storage_start(void) { storage_starts++; }
+void joystick_settings_service(void) { settings_passes++; }
+static void workers_started(void)
+{
+    gameport_init();
+    CHECK(tasks_created==2 && tasks_started==2);
+    CHECK(!strcmp(fake_task[0].name,"gameport") && fake_task[0].started && fake_task[0].prio==P_NORMAL);
+    CHECK(!strcmp(fake_task[1].name,"joystick-settings") && fake_task[1].started && fake_task[1].prio==P_NORMAL);
+    CHECK(!storage_starts && !settings_passes); /* the storage pass runs on the worker, not the caller */
+    puts("PASS fx-kstart gameport_init starts the RC sampler and the joystick settings storage worker");
+}
+#define KSTART_WORKERS workers_started();
+#else
+#define KSTART_WORKERS
+#endif
+int main(void) { KSTART_WORKERS settings();pci();CHECK(!joystick_session());gameport_poll();CHECK(!joystick_session());entropy_ready=true;analog();usb_and_vm();measure_safe_points();withdraw_during_sample();empty_port_and_demand();printf("PASS joystick: %u assertions\n",assertions);fflush(stdout);return 0; }
