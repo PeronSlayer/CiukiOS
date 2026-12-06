@@ -273,6 +273,15 @@ class DeskAccelTests(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0, "former wake policy must miss hardware-calibrated cadence")
         self.assertIn("target=missed", bad.stdout)
 
+    def test_round11_scroll(self):
+        """fx-animhw2 round 11 (F1): frames that carry their damage by the engine teach the completion rate nothing."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "round11-scroll"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertEqual(result.stdout.count("PASS fx-animhw2 round 11 scroll:"), 6)
+
     def test_u13anim_reveal(self):
         """The reveal budget is checked even when window cadence fails."""
         binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))

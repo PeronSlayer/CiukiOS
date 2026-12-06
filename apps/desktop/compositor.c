@@ -7945,7 +7945,7 @@ static void motion_end_now(struct desktop *d)
     d->animation.active=0; d->animation.count=0; d->animation.stats.closing=1;
 }
 /* fx-animhw2 round 6: THE COMPLETION INVARIANT (scope and reset rules
- * added in round 7, made exact in round 8, the cases of rounds 9 and 10 added). Everything a finished or
+ * added in round 7, made exact in round 8, the cases of rounds 9 to 11 added). Everything a finished or
  * interrupted motion still owes the screen (its held scene, and the debt:
  * completion_owed) is paid here and nowhere else:
  *
@@ -8017,7 +8017,14 @@ static void motion_end_now(struct desktop *d)
  *     (hold_frame_work). Without a measurement that repaint stays whole.
  *     An ordinary frame that composes enough measures the rate too
  *     (DESK_COMPLETION_PLAIN_PX), so a desktop that never had a debt
- *     knows it before its first open.
+ *     knows it before its first open. Round 11: such a frame teaches
+ *     only by the pixels it composed, never when it carried its damage
+ *     (a scroll or a move by copy, a DOS window presented from its
+ *     surface), and moves the kept rate by a quarter of a sample held
+ *     within twice that rate (DESK_COMPLETION_ORDINARY_WEIGHT): one
+ *     frame never dominates it. A debt's first share is sized by the
+ *     dearer of the kept rate and the default (completion_pay), and a
+ *     preparing hold gives a rest already owed the frame's room.
  *  6. Reset. A screen that cannot be trusted shows nothing completion
  *     could keep: the hold's box and every debt are repainted whole with
  *     that frame (completion_screen_lost; hold_frame_work, redraw_frame).
@@ -8031,7 +8038,10 @@ static void motion_end_now(struct desktop *d)
  *     also while a motion runs (present_call), and the first frame of a
  *     display generation is one whatever owns part of the screen
  *     (present_box, generation_frame): the kernel counts a desktop frame
- *     and confirms a mode set only on such a call.
+ *     and confirms a mode set only on such a call. Round 11: a
+ *     generation that begins while the session rises out of LOGON's
+ *     screen keeps the mark over the strips; the last strip's frame is
+ *     that call.
  *
  * hold_finish_slice (the held scene), completion_limit_damage (the frame
  * shared with a completing hold) and completion_pay (the debt) are the
@@ -8065,6 +8075,10 @@ static uint64_t completion_rate_ps(struct desktop *d)
  * the machine (another depth, the engine lost) with the next such frame
  * and a debt's own frames still correct it inside their episode. */
 #define DESK_COMPLETION_PLAIN_PX 16384ull
+/* fx-animhw2 round 11 (F2): an ordinary frame moves the kept rate by
+ * 1/DESK_COMPLETION_ORDINARY_WEIGHT of the difference, its sample held
+ * within a factor of two of that rate (redraw_frame's end). */
+#define DESK_COMPLETION_ORDINARY_WEIGHT 4u
 static uint64_t completion_outside_rate_ps(struct desktop *d)
 {
     if (d->completion_px<DESK_COMPLETION_MEASURED_PX) return completion_rate_ps(d);
@@ -8460,6 +8474,14 @@ static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_
     pixman_region32_fini(&damage); pixman_region32_fini(&debt);
     if (pending.count) {
         uint64_t rate=completion_outside_rate_ps(d), available=completion_available_ns(d,frame_begin,NULL);
+        /* fx-animhw2 round 11 (F1): a debt's first share, before its own
+         * frames measured anything, is sized by the dearer of the kept rate
+         * and the default. The kept rate is what ordinary frames taught;
+         * their pixels may be cheaper than the debt's (a window's repaint
+         * against the wallpaper and shadows a closed window uncovers). Too
+         * small a first share costs the slack of one refresh; too large,
+         * a dropped frame (17,053 us at the T23 price list). */
+        if (d->completion_px<=DESK_COMPLETION_MEASURED_PX && completion_rate_ps(d)>rate) rate=completion_rate_ps(d);
         uint64_t requested=frame_damage_px(d)*rate/1000ull, share=available/4u;
         if (d->copy_pending) {
             /* fx-animhw2 round 9 (F3): a frame that carries a window by
@@ -8892,7 +8914,11 @@ static void hold_frame_work(struct desktop *d, uint64_t frame_begin, struct desk
         uint64_t learnt=d->time_ns ? completion_learnt_ps(d) : 0;
         if (learnt) {
             uint64_t room=completion_available_ns(d,frame_begin,NULL);
-            if (deferred->count || frame_damage_px(d)*learnt/1000ull>room) {
+            /* Round 11 (F3): a rest already owed has the frame's room too,
+             * not the quarter completion_pay leaves it beside the hold: at
+             * 200-300 ns a pixel the taskbar was shown in strips for 12-16
+             * refreshes. */
+            if (deferred->count || d->completion_owed.count || frame_damage_px(d)*learnt/1000ull>room) {
                 completion_limit_damage(d,completion_fit(room,learnt),deferred);
                 if (deferred->count) d->completion_slicing=1;
             }
@@ -9678,6 +9704,11 @@ static int redraw_frame(struct desktop *d)
      * composed whole at any price (18 and 27 ms at 200 and 300 ns a pixel). */
     int completion_plain=d->time_ns && !d->completion_slicing && frame_damage_px(d)>=DESK_COMPLETION_PLAIN_PX;
     int completion_measures=completion_alone && (d->completion_paid==2 || completion_plain);
+    /* fx-animhw2 round 11 (F1): an ordinary frame teaches only when it
+     * composed what it shows. A scroll by copy, a DOS window presented from
+     * its surface or a window moved by copy carry most of their damage and
+     * taught a rate as cheap as 39 ns where composition costs 70. */
+    int completion_ordinary=completion_measures && d->completion_paid!=2, completion_carried=d->copy_pending;
     if (completion_measures && !d->copy_pending) completion_frame_px=frame_damage_px(d);
     uint64_t copy_px=0, copy_ns=0, copy_ram_ns=0, moved_px=0;   /* this frame's window copy */
     uint64_t begin=time_now(d);
@@ -9726,6 +9757,14 @@ static int redraw_frame(struct desktop *d)
      * (the desktop out of LOGON's screen, whose own frames were whole) is
      * not one call by design. */
     int generation_strips=d->generation_frame && d->reveal.armed==1 && d->reveal.top>0;
+    /* fx-animhw2 round 11 (F4): the frame of the last strip. A session that
+     * set the user's mode at its start (desktop.c display_start:
+     * display_start_mode) owes the kernel one call of the whole framebuffer
+     * for that mode (src/kernel/core/display.c: a mode set awaits a
+     * full_frame, display_frame_complete; the old mode returns after 10 s);
+     * the strips are not that call. redraw_frame's end keeps the mark over
+     * the strips and asks the next frame for it. */
+    int generation_reveal=d->generation_frame && d->reveal.armed==1 && d->reveal.top<=0 && d->reveal.frames;
     /* fx-doswin3 round 3: only an unobscured DOS window changed: present
      * its damage straight from its surface (direct_present). Otherwise a
      * frame that touches its older RAM pixels recomposes them first. */
@@ -9736,6 +9775,7 @@ static int redraw_frame(struct desktop *d)
     if (direct<0 && desk_accel_settle) desk_accel_settle(d);   /* fx-deskaccel */
     if (direct>=0 && d->flip_front && flip_land(d,frame_begin)) flip_reset(d);   /* fx-deskaccel round 3: page 0 */
     if (direct>=0) {
+        completion_carried=1;
         scroll_hints_clear(d);
         begin=time_now(d);
         if (direct_present(d,direct)) complete=0;
@@ -9765,6 +9805,7 @@ static int redraw_frame(struct desktop *d)
     pixman_region32_t copied;pixman_region32_init(&copied);
     int scrolling=!moving && !d->direct_settling && !d->restore_cpu_frame && scroll_plan(d,&copy,&copied);
     scroll_hints_clear(d);   /* fx-deskaccel: a hint describes the frame being composed */
+    if (scrolling) completion_carried=1;
     engine_copy|=scrolling;
     if (moving) {
         pixman_region32_fini(&copied);
@@ -10003,10 +10044,27 @@ static int redraw_frame(struct desktop *d)
          * done. Its whole-output call cleared the mark (present_one); a
          * frame that went out in parts leaves a record, because the kernel
          * then has no desktop frame for this generation. */
-        if (d->generation_frame) {
-            if (!generation_strips)
-                fprintf(stderr,"[desktop] generation-frame generation=%u presents=%llu whole=0\n",d->accel_generation,(unsigned long long)s->presents);
-            d->generation_frame=0;
+        if (d->generation_frame && !generation_strips) {   /* round 11 (F4): kept over LOGON's strips */
+            if (generation_reveal && d->display_start_mode && d->frame_valid && !d->animation.active && !d->animation.hold.active) {
+                /* The screen is the desktop's now and RAM holds it (every
+                 * strip was composed or precomposed into it): the next frame
+                 * presents the whole output as one call (present_box) and
+                 * composes nothing. Not in the last strip's own frame: on the
+                 * T23 model that call is 20 ms of the 23.5 ms frame, and no
+                 * strip of the reveal may run past the refresh. The pixels
+                 * are those already shown: nothing on the screen moves. */
+                d->direct_settling=1;   /* through the composition path, whose presents carry present_damage */
+                desk_damage_add(&d->present_damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+            } else {
+                /* The strips of a generation the kernel waits for no whole
+                 * call of (the session's own first frames, a lease return:
+                 * display_present_returned accepts any present) are not
+                 * recorded; any other frame that went out in parts is, a
+                 * session mode set whose call could not follow is too. */
+                if (!generation_reveal || d->display_start_mode)
+                    fprintf(stderr,"[desktop] generation-frame generation=%u presents=%llu whole=0\n",d->accel_generation,(unsigned long long)s->presents);
+                d->generation_frame=0;
+            }
         }
         reveal_end(d,frame_begin,end,1);   /* fx-animfluid */
         {   /* fx-animfluid: the image's place the screen shows now (desk_animation_hold_back's) */
@@ -10174,7 +10232,29 @@ static int redraw_frame(struct desktop *d)
         uint64_t work=end>frame_begin ? end-frame_begin : 0, waited=desk_accel_waited_ns(d);
         waited=waited>completion_waited ? waited-completion_waited : 0;
         work=work>waited ? work-waited : 0;
-        d->completion_ns+=work>copy_ns ? work-copy_ns : 0; d->completion_px+=completion_frame_px;
+        work=work>copy_ns ? work-copy_ns : 0;
+        if (completion_ordinary) {
+            /* Round 11 (F1, F2): by the pixels it composed (scene_px, not
+             * its damage), and one frame never dominates what was kept: a
+             * frame preempted or on a cold path measured 2-40 times the
+             * usual price and throttled the next open for 8-33 refreshes.
+             * Its sample is held within a factor of two of the kept rate
+             * and moves that rate by a quarter (DESK_COMPLETION_ORDINARY_WEIGHT),
+             * as copy_ps follows a cheaper copy. A machine that really
+             * changed (another depth, the engine lost) is followed within a
+             * few frames: twelve frames reach 98 % of a threefold price. */
+            uint64_t px=s->scene_px, kept=completion_learnt_ps(d);
+            if (!completion_carried && px>=DESK_COMPLETION_PLAIN_PX) {
+                uint64_t ps=work*1000ull/px;
+                if (!kept) { d->completion_ns+=ps*px/1000ull; d->completion_px+=px; }
+                else {
+                    if (ps>kept*2u) ps=kept*2u;
+                    if (ps<kept/2u) ps=kept/2u;
+                    ps=(kept*(DESK_COMPLETION_ORDINARY_WEIGHT-1u)+ps)/DESK_COMPLETION_ORDINARY_WEIGHT;
+                    d->completion_ns=ps*d->completion_px/1000ull;
+                }
+            }
+        } else { d->completion_ns+=work; d->completion_px+=completion_frame_px; }
     }
     /* fx-animhw2 round 9 (F3): the price of a carried pixel, from every
      * frame that moved a window by copy. A dearer frame counts at once, a

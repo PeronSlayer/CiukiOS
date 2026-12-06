@@ -1385,3 +1385,119 @@ All through production code (`desk_receive`, `desk_move`, `desk_minimize`,
 `build/codex/animhw2-r10-negative.py` (not tracked) builds the whole
 `apps/desktop` of `011f6fdf2` beside this tree's tests and runs every case
 of rounds 6 to 10 on both.
+
+## Round 11: what an ordinary frame may teach, and the mode set at a session's start
+
+The eighth ship review (of `9fb0a7655`) confirmed Round 10's P1, P2 and
+finding 3 and found three regressions of Round 10's rate memory against
+`011f6fdf2`, all in about ten lines: a frame that carries pixels instead of
+composing them teaches a rate that is too cheap (F1); one slow ordinary
+frame becomes at least 80 % of the kept rate (F2); at a true 200-300 ns a
+pixel an open's requested repaint is drawn in strips for 12 / 16 refreshes
+(F3). F4 (P3): a session that sets the user's mode at its start can spend
+the generation mark on LOGON's strips. F5 (animations off, frames over a
+refresh outside the four motions, a lost screen repainted whole) stays for
+the fluidity round the owner approved after this package.
+
+### Sources and what they decide
+
+- IETF, [RFC 6298](https://www.rfc-editor.org/rfc/rfc6298), *Computing
+  TCP's Retransmission Timer*, the standard estimator of a measured time
+  that varies from sample to sample. Section 2.2: "When the first RTT
+  measurement R is made, the host MUST set SRTT <- R". Section 2.3: "When a
+  subsequent RTT measurement R' is made, a host MUST set ... SRTT <- (1 -
+  alpha) * SRTT + alpha * R'", and "The above SHOULD be computed using
+  alpha=1/8 and beta=1/4". A single sample never replaces the estimate; it
+  moves it by a fixed fraction. Decision (F2): the first ordinary
+  measurement is taken whole (as Round 10 did), and each later one moves
+  the kept rate by a quarter (DESK_COMPLETION_ORDINARY_WEIGHT; a quarter,
+  not an eighth, because the desktop's samples are tens of thousands of
+  pixels each and the rate must follow a changed depth or a lost engine in
+  a few frames: twelve frames reach 98 % of a threefold price, which
+  `round10-plain` checks). Its sample is held within a factor of two of the
+  kept rate first, as the review's `fixr` does, so a preempted frame (40
+  times the usual price at the clamp) moves the rate by at most a quarter.
+  The desktop's copy price (`copy_ps`, Round 9) already follows a cheaper
+  copy by a quarter a frame.
+- The trial machine's `turn-cost` percentiles (Round 9: frames at
+  124/200/307 ns a pixel at the 10th, 50th and 90th percentile): a 2-2.5
+  times spread between ordinary frames is normal there, so an estimator
+  that one frame dominates is wrong on that machine (the review's decision
+  2).
+- Microsoft, [ScrollWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrollwindow)
+  (quoted in Round 10): "The area uncovered by ScrollWindow is not
+  repainted, but it is combined into the window's update region." A scroll
+  moves the window's pixels; only the uncovered strip is drawn again. A
+  scrolled frame's damage is mostly carried, not composed. Decision (F1): an ordinary frame teaches by the
+  pixels it composed (`scene_px`), and not at all when it carried its
+  damage: a scroll by copy, a window moved by copy, a DOS window presented
+  from its surface (`dos_window_replay.c`: such a frame has `scene_px=0`).
+- This repository, `src/kernel/core/display.c`: a mode set leaves
+  `awaiting_frame = !delegated; awaiting_restored_frame = false;
+  frame_deadline = deadline_after_ms(10000)` (lines 966-972), and
+  `display_frame_complete` (line 695) clears it only
+  `if (... (full_frame || awaiting_restored_frame) ...)`; a lease or
+  full-screen return (`display_present_returned`, line 231) sets
+  `awaiting_restored_frame=true`, so any present confirms it; the console
+  renderer's return (line 560) sets it true as well. `apps/desktop/desktop.c`
+  `display_start` applies the user's saved mode at the session's start and
+  sets `display_start_mode` on success; `client.c`
+  `desk_display_frame_commit` clears it at the first complete frame of that
+  mode. Decision (F4): only that case owes the kernel a whole call after
+  the strips; a session that set no mode of its own keeps Round 10's
+  behaviour (no whole call is owed, none is added, no record).
+
+### Decisions
+
+1. **Start from the review's `fixr`**, as the directive says, with three
+   changes. (a) Its "no pending copy" test read `d->copy_pending` after the
+   frame had cleared it (`redraw_frame`: `d->copy_pending=0` comes before
+   the measurement), so it never acted; the flag is now taken at the
+   frame's start (`completion_carried`). (b) It added an ordinary sample at
+   its pixels' weight against a history of 4,096 px, so one frame of
+   16,384 px or more was still at least 80 % of the rate, only held within
+   a factor of two; now a sample moves the rate by a quarter (RFC 6298
+   above). (c) Names and comments instead of the candidate's `r11_` marks.
+2. **The first debt share of an episode is sized by the dearer of the kept
+   rate and the default** (`completion_pay`), the review's `fixr` line. The
+   kept rate is taught by ordinary frames whose pixels may be cheaper than
+   the debt's; a first share that is too small costs the slack of one
+   refresh, one that is too large a dropped frame. **`round10-rate` is
+   relaxed** from "within one eighth of the quarter" to "makes progress and
+   is not above the quarter", as the review recommends: the old bound could
+   only be met by a share sized by the kept rate alone, which is what F1
+   showed to be wrong when that rate came from cheaper pixels. The measured
+   shares are 1,574 and 1,771 us of the 2,385 us quarter at 200 and 300 ns
+   (Round 10: 2,304 and 2,347).
+3. **A rest already owed has the preparing frame's room** (`hold_frame_work`,
+   the review's `fixq` line): Round 10 left the open's own outside debt to
+   the quarter `completion_pay` gives a debt beside a running hold.
+4. **The mode set's whole call comes in the frame after the last strip**,
+   not in the last strip's own frame. A first pass put it in that frame;
+   the T23 reveal row of `deskaccel_test.c` (`reveal_hw`) then had one
+   strip of 23.5 ms (the whole 1024x768 present is about 20 ms of it on the
+   T23 model). The frame after composes nothing and presents pixels the
+   screen already shows, so nothing on the screen moves. The call is added
+   only when `display_start_mode` is set; if a hold or a motion keeps the
+   frame from presenting it, the record line is written.
+
+### Regressions
+
+All through production code (`desk_receive`, `desk_redraw`,
+`desk_drop_client`, `desk_animate_close`, `desk_accel_reset`,
+`desk_input`); the CPU harness at 1280x1024 and 100 ns a pixel unless said,
+the engine harness at the T23 price list.
+
+| Finding | Regression | On `9fb0a7655` | Now |
+|---|---|---|---|
+| F1 | `DESKACCEL_ONLY=round11-scroll` (`tests.host.desktop.test_deskaccel` `test_round11_scroll`): window A 800x600 scrolled by the engine 0, 1 or 10 times by 16 rows (and 10 times by 32 rows), with or without a full repaint first, then a 700x500 window shown at once closes; T23 price list | the scroll frames move the kept rate (70 to 39 ns a pixel); the debt's first frame 17,053 us (242,556 px), over the refresh | the scroll frames leave the kept rate as it was; 4 debt frames, worst 9,474 us, in all six |
+| F1 | `DESKOPEN_ONLY=round11-cheap`: 1 ordinary frame at 100, 50, 30, 10 ns a pixel, and 12 at 50 and 30, then a 640x480 open and, five refreshes into it, a 760x520 window shown at once; true price 100 ns | the first frame after the window is shown: 18,463 us at 50 ns (the 100 ns control passes) | every frame within the budget; longest 9,601 us (one frame), 9,735 us (twelve) |
+| F2 | `DESKOPEN_ONLY=round11-noise`: three repaints of a 400x300 window at 100 ns, one at 200, 400, 1,000 or 4,000 ns, then a 640x480 open | motion begins after 8, 10, 16 refreshes, never at 4,000 ns (7 without the slow frame); 8 to 33 refreshes with stale pixels outside the box | motion begins after 7 refreshes in every case; 1 refresh with stale pixels outside the box (3,778 px); worst 9,577 us |
+| F3 | `DESKOPEN_ONLY=round11-price`: the same open at a true 200 and 300 ns a pixel | 12 and 16 refreshes with stale pixels outside the box | 1 and 2; worst 11,743 and 13,486 us, within the budget |
+| F4 | `DESKOPEN_ONLY=round11-logon-mode`: a new generation while the session is concealed, the desktop rising out of LOGON's screen in strips; frames refused at the present, or at the pointer sync and precomposed; with and without a mode set of the session's own (`display_start_mode`) | 0 whole-output calls; the mark cleared at the first strip | with the mode set: 13 strips, none whole, then one whole-output call in the next frame and the mark cleared; without: no whole call added and no record line |
+| F1 decision | `DESKOPEN_ONLY=round10-rate`, relaxed (decision 2) | passes (first share 2,304 / 2,347 us) | passes (1,574 / 1,771 us of the 2,385 us quarter) |
+
+`build/codex/animhw2-r11-negative.py` (not tracked) builds the whole
+`apps/desktop` of `9fb0a7655` beside this tree's tests and runs every case
+of rounds 6 to 11 on both; `build/codex/animhw2-r11-mutants.py` pins each
+rule of this round (the report lists the survivors and why).

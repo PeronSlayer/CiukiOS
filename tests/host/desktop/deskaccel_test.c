@@ -4275,6 +4275,76 @@ static void trace_workload_cost(void)
     }
     t23hw_profile_end(native);
 }
+/* fx-animhw2 round 11 (F1, the eighth ship review's `scroll` probe): what an
+ * ordinary frame teaches the completion rate when it carries most of its
+ * damage instead of composing it. T23 price list (compose 43.2 ns, engine
+ * 13 ns a pixel): window A (800x600) scrolls by 16 rows with the engine (a
+ * hinted scroll: 12,800 px composed, 467,200 carried) `scrolls` times, then
+ * window B (700x500), shown at once, closes: what it uncovers is owed
+ * (client.c desk_animate_close) and paid in slices. Round 10 counted a
+ * scroll frame's whole damage as composed, learnt 39 ns a pixel where
+ * composition costs 70 and gave the debt's first share 242,556 px:
+ * 17,053 us, over the refresh. The scroll frames teach nothing, and every
+ * debt frame stays within the lane's budget (13/16 of the refresh)
+ * whatever came before it. */
+static void round11_scroll(void)
+{
+    static const struct { unsigned full, scrolls, rows; } cases[]={{0,0,16},{1,0,16},{0,10,16},{1,10,16},{0,1,16},{0,10,32}};
+    uint32_t native=batch_native; unsigned failed=0;
+    t23_profile_begin();
+    for (unsigned q=0;q<sizeof(cases)/sizeof(cases[0]);q++) {
+        setup(1);
+        int a=window_new(10,20,800,600,100,DESK_TOPBAR+20,1);
+        for (unsigned t=0;t<120;t++) { d.now_ns=vnow; if (d.damage.count || d.present_damage.count || d.animation.active || d.animation.hold.active || d.completion_slicing) (void)timed(); vnow+=REFRESH_NS; }
+        int b=window_new(12,22,700,500,300,DESK_TOPBAR+150,1);
+        client_damage(b,(struct desk_box){0,0,700,500});
+        for (unsigned t=0;t<120;t++) { d.now_ns=vnow; if (d.damage.count || d.present_damage.count || d.animation.active || d.animation.hold.active || d.completion_slicing) (void)timed(); vnow+=REFRESH_NS; }
+        desk_focus(&d,a);
+        for (unsigned t=0;t<60;t++) { d.now_ns=vnow; if (d.damage.count || d.present_damage.count || d.animation.active || d.animation.hold.active || d.completion_slicing) (void)timed(); vnow+=REFRESH_NS; }
+        uint32_t *p=(uint32_t *)d.clients[a].pixels;
+        if (cases[q].full) {
+            photo(p,800,600,777u); client_damage(a,(struct desk_box){0,0,800,600});
+            d.now_ns=vnow; desk_animation_tick(&d); (void)timed(); vnow+=REFRESH_NS;
+        }
+        uint64_t hinted=d.stats.scroll_hinted, kept_ns=d.completion_ns, kept_px=d.completion_px;
+        static uint32_t fresh[800*32];
+        unsigned rows=cases[q].rows;
+        for (unsigned f=0;f<cases[q].scrolls;f++) {
+            memmove(p,p+rows*800,(size_t)(600-rows)*800*4);
+            photo(fresh,800,rows,1000u+f); memcpy(p+(600-rows)*800,fresh,(size_t)800*rows*4);
+            client_scroll(a,(struct desk_box){0,0,800,(int)(600-rows)},0,-(int)rows); client_damage(a,(struct desk_box){0,(int)(600-rows),800,(int)rows});
+            d.now_ns=vnow; desk_animation_tick(&d); (void)timed(); vnow+=REFRESH_NS;
+        }
+        assert(d.stats.scroll_hinted-hinted==cases[q].scrolls);   /* every scroll went by the engine's copy */
+        /* A frame that carried its damage taught nothing (compositor.c redraw_frame: completion_carried). */
+        if (d.completion_ns!=kept_ns || d.completion_px!=kept_px) {
+            failed++;
+            fprintf(stderr,"round11 scroll (full repaint %u, %u scrolls of %u rows): the scroll frames moved the kept rate from %llu/%llu to %llu/%llu ns/px\n",cases[q].full,cases[q].scrolls,rows,
+                (unsigned long long)kept_ns,(unsigned long long)kept_px,(unsigned long long)d.completion_ns,(unsigned long long)d.completion_px);
+        }
+        check("round11 scroll: before the debt");
+        desk_animate_close(&d,b); desk_drop_client(&d,b);
+        assert(d.completion_slicing && d.completion_owed.count);
+        unsigned frames=0, over=0; double worst=0;
+        while (d.damage.count || d.completion_slicing || d.animation.active || d.animation.hold.active) {
+            d.now_ns=vnow; desk_animation_tick(&d);
+            double c=timed(); vnow+=REFRESH_NS; frames++; assert(frames<600);
+            if (c>worst) worst=c;
+            if (c>=(double)REFRESH_NS*13.0/16.0) {
+                over++;
+                fprintf(stderr,"round11 scroll (full repaint %u, %u scrolls of %u rows): debt frame %u cost_us=%.0f scene_px=%llu\n",
+                    cases[q].full,cases[q].scrolls,rows,frames,c/1000.0,(unsigned long long)d.frame_stats.scene_px);
+            }
+        }
+        check("round11 scroll: after the debt");
+        if (over || frames<2) failed++;
+        else printf("PASS fx-animhw2 round 11 scroll: full repaint %u, %u engine scrolls of 800x600 by %u rows, then a 700x500 window shown at once closes: %u debt frames, worst %.0f us, every one within 13/16 of the refresh, the kept rate untouched by the scrolls\n",
+            cases[q].full,cases[q].scrolls,rows,frames,worst/1000.0);
+        teardown();
+    }
+    t23_profile_end(native);
+    assert(!failed);
+}
 int main(void)
 {
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-workload")) {
@@ -4298,6 +4368,7 @@ int main(void)
         trace_gpu_residency(); free(video); return 0;
     }
 #endif
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"round11-scroll")) { round11_scroll(); free(video); return 0; }   /* fx-animhw2 round 11 */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw2-check")) {
         animhw2_check(); free(video); return 0;
     }

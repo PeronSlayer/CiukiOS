@@ -1743,9 +1743,13 @@ static void completion_round10_rate(void)
             desk_drop_client(&d,a);
             { unsigned n=0; while (round9_pending()) { (void)round7_frame(); n++; assert(n<3000); } }
         }
-        /* a quarter of the frame's completion time (compositor.c completion_pay): 13/16 of the refresh less 4 ms, by four */
+        /* a quarter of the frame's completion time (compositor.c completion_pay): 13/16 of the refresh less 4 ms, by four.
+         * Round 11 (eighth ship review, F1): the first share of an episode is sized by the dearer of the kept rate and
+         * the default (the kept rate may come from ordinary frames whose pixels were cheaper than the debt's), so it
+         * may use less than its quarter; it must make progress and never exceed the quarter. Round 10 asserted it
+         * within one eighth of the quarter, which only a share sized by the kept rate alone could meet. */
         uint64_t quarter=(ROUND9_BUDGET_NS-4000000ull)/4u;
-        if (over || quarter_ns<quarter-quarter/8u || quarter_ns>quarter+quarter/8u) {
+        if (over || !quarter_ns || quarter_ns>quarter) {
             failed++;
             fprintf(stderr,"round10 rate (%u ns a pixel): after a learnt rate an open has %u frames over the budget (worst %llu us); the debt's first share is %llu us of work (its quarter is %llu)\n",
                 prices[q],over,(unsigned long long)(worst/1000u),(unsigned long long)(quarter_ns/1000u),(unsigned long long)(quarter/1000u));
@@ -1810,6 +1814,190 @@ static void completion_round10_plain(void)
     }
     assert(!failed);
 }
+/* Round 11 (eighth ship review): the rate kept across episodes (Round 10)
+ * must not be dominated by one frame, nor taught by pixels a frame did not
+ * compose. DESKOPEN_ONLY=round11-<name> runs one against the Round 10
+ * source. One ordinary repaint of window `w` at `price` ns a pixel. */
+static void round11_ordinary(int w, uint32_t gen, uint64_t price)
+{
+    uint64_t keep=completion_pixel_ns; completion_pixel_ns=price;
+    round9_paint(w,gen); damage(w);
+    uint64_t c=0;
+    for (unsigned tries=0;!c && tries<4;tries++) c=round7_frame();   /* (a program's repaint may wait a refresh) */
+    assert(c && !round9_pending());
+    completion_pixel_ns=keep;
+}
+static struct desk_box round11_union(struct desk_box a, struct desk_box b)
+{
+    int x0=a.x<b.x?a.x:b.x, y0=a.y<b.y?a.y:b.y, x1=a.x+a.w>b.x+b.w?a.x+a.w:b.x+b.w, y1=a.y+a.h>b.y+b.h?a.y+a.h:b.y+b.h;
+    return (struct desk_box){x0,y0,x1-x0,y1-y0};
+}
+struct round11_open { unsigned begins, frames, stale, over; uint64_t worst, most; };
+/* Three repaints of a 400x300 window at `usual` ns a pixel, one at `noise`,
+ * then a 640x480 window opens at `usual` (1280x1024). Every refresh: the
+ * pixels outside the motion's box that are not the scene (the taskbar, the
+ * title bar that lost the focus, kept back as debt). */
+static struct round11_open round11_open_after(uint64_t usual, uint64_t noise)
+{
+    W=1280; H=1024; setup(); settle();
+    int a=round9_window(12,400,300,(int)W-460,(int)H-420,1);
+    completion_pixel_ns=usual; d.time_ns=completion_clock;
+    for (unsigned k=0;k<3;k++) round11_ordinary(a,10+k,usual);
+    round11_ordinary(a,50,noise);
+    int i=launched_slot(10); create(i,11,640,480); round9_paint(i,1); damage(i);
+    struct round11_open r={0};
+    while (round9_pending()) {
+        struct desk_box hb=d.animation.hold.active ? d.animation.hold.box : desk_outer(&d.clients[i]);
+        uint64_t c=round7_frame(); r.frames++; assert(r.frames<3000);
+        if (c>r.worst) r.worst=c;
+        if (c>=ROUND9_BUDGET_NS) r.over++;
+        if (!r.begins && d.animation.active && d.animation.hold.active && !d.animation.hold.preparing) r.begins=r.frames;
+        uint64_t out=0; (void)round9_wrong(round11_union(hb,desk_outer(&d.clients[i])),&out);
+        if (out) { r.stale++; if (out>r.most) r.most=out; }
+    }
+    round9_exact("a window opened after ordinary repaints");
+    round8_done();
+    return r;
+}
+/* F2: one slow ordinary frame (preempted, a cold path) taught Round 10 at
+ * least 80 % of the kept rate: the next open showed the taskbar and the
+ * title bar in strips for 8 to 33 refreshes, began its motion up to 9
+ * refreshes late, and at the clamp (4,000 ns) never played it. The open
+ * after it must begin when it begins without the slow frame, show what
+ * lies outside its box within two refreshes, and fit the budget in every
+ * frame. */
+static void completion_round11_noise(void)
+{
+    static const unsigned noise[]={200,400,1000,4000};
+    struct round11_open control=round11_open_after(100,100);
+    assert(control.begins && !control.over);
+    unsigned failed=0;
+    for (unsigned q=0;q<4;q++) {
+        struct round11_open r=round11_open_after(100,noise[q]);
+        int bad=!r.begins || r.begins>control.begins || r.stale>2 || r.over;
+        if (bad) failed++;
+        fprintf(bad ? stderr : stdout,"%s Round 11 one ordinary frame at %u ns a pixel among frames at 100, then a 640x480 open: motion begins after %u refreshes (%u without it), at rest after %u, %u refreshes with stale pixels outside its box (most %llu px), worst %llu us, %u frames over the budget\n",
+            bad ? "round11 noise FAIL" : "PASS",noise[q],r.begins,control.begins,r.frames,r.stale,(unsigned long long)r.most,(unsigned long long)(r.worst/1000u),r.over);
+    }
+    assert(!failed);
+}
+/* F3: where a pixel really costs 200-300 ns, Round 10 shared the open's
+ * first preparation frame and left the rest of its outside repaint (the
+ * taskbar, the deactivated title bar) a debt beside the hold, paid by the
+ * quarter completion_pay gives a debt beside a running hold: in strips for
+ * 12 / 16 refreshes. A rest already owed has the frame's room. */
+static void completion_round11_price(void)
+{
+    static const unsigned prices[]={200,300};
+    unsigned failed=0;
+    for (unsigned q=0;q<2;q++) {
+        struct round11_open r=round11_open_after(prices[q],prices[q]);
+        int bad=!r.begins || r.stale>2 || r.over;
+        if (bad) failed++;
+        fprintf(bad ? stderr : stdout,"%s Round 11 open at a true %u ns a pixel: motion begins after %u refreshes, at rest after %u, %u refreshes with stale pixels outside its box (most %llu px), worst %llu us, %u frames over the budget\n",
+            bad ? "round11 price FAIL" : "PASS",prices[q],r.begins,r.frames,r.stale,(unsigned long long)r.most,(unsigned long long)(r.worst/1000u),r.over);
+    }
+    assert(!failed);
+}
+/* F1 on the CPU presenter: one ordinary frame cheaper than the machine
+ * (what a frame teaches whose damage is mostly carried, not composed),
+ * then a 640x480 window opens and, five refreshes into its open, a 760x520
+ * one is shown at once over it (its box owed: Round 9's second-open). The
+ * true price is 100 ns a pixel. Round 10's first frame after it: 18,463 /
+ * 29,499 / 54,247 us at 50 / 30 / 10 ns. Also after twelve such frames:
+ * the kept rate then believes them, and the debt's first share is sized
+ * by the default rate where that is dearer (completion_pay). */
+static void completion_round11_cheap(void)
+{
+    static const unsigned cheap[]={100,50,30,10,50,30}, count[]={1,1,1,1,12,12};
+    unsigned failed=0;
+    for (unsigned q=0;q<6;q++) {
+        W=1280; H=1024; setup(); settle();
+        int s0=round9_window(14,400,300,(int)W-460,(int)H-420,1);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        for (unsigned k=0;k<3;k++) round11_ordinary(s0,10+k,100);
+        for (unsigned k=0;k<count[q];k++) round11_ordinary(s0,50+k,cheap[q]);
+        int a=launched_slot(10); create(a,11,640,480); round9_paint(a,2); damage(a);
+        unsigned frames=0, over=0; uint64_t worst=0;
+        for (unsigned k=0;k<5;k++) { uint64_t c=round7_frame(); frames++; if (c>worst) worst=c; if (c>=ROUND9_BUDGET_NS) over++; }
+        assert(d.animation.active && d.animation.hold.active);
+        int b=launched_slot(12); create(b,13,760,520); round9_paint(b,3); damage(b);
+        assert(!d.animation.active && !d.clients[b].animated);   /* shown at once */
+        while (round9_pending()) {
+            uint64_t c=round7_frame(); frames++; assert(frames<3000);
+            if (c>worst) worst=c;
+            if (c>=ROUND9_BUDGET_NS) {
+                over++;
+                fprintf(stderr,"round11 cheap (%u ns a pixel taught by %u frames): frame %u work_us=%llu scene_px=%llu\n",cheap[q],count[q],frames,(unsigned long long)(c/1000u),(unsigned long long)d.frame_stats.scene_px);
+            }
+        }
+        round9_exact("a window shown at once after a cheap ordinary frame");
+        round8_done();
+        if (over) failed++;
+        else printf("PASS Round 11 %u ordinary frame(s) at %u ns a pixel (true price 100), then a window shown at once during another's open: frames=%u max_us=%llu, every frame within the budget\n",
+            count[q],cheap[q],frames,(unsigned long long)(worst/1000u));
+    }
+    assert(!failed);
+}
+/* F4: a session that sets the user's mode at its start (desktop.c
+ * display_start: a new display generation, display_start_mode) rises out
+ * of LOGON's screen in strips. The kernel confirms that mode only on one
+ * present call of the whole framebuffer (src/kernel/core/display.c: a
+ * mode set awaits a full_frame in display_frame_complete) and restores the
+ * old mode after 10 s without one. Round 10 cleared the generation's mark
+ * at the first strip: no whole call and no record line. The frame after
+ * the last strip is that call (the strips themselves stay within the
+ * refresh). (0) frames refused at the present while concealed; (1)
+ * refused at the pointer sync and precomposed, the RESYNC activating; (2)
+ * as (0) without a mode set of the session's own: the kernel waits for no
+ * whole call (a session's first frames, display_present_returned), and
+ * none is added. */
+#define ROUND11_LOGON 0x203040u
+static int round11_refuse(int display, int output, const struct ciuki_rect *r) { (void)display; (void)output; (void)r; return -1; }
+static int round11_pointer_hidden(struct desktop *dp, int publish) { (void)dp; (void)publish; errno=EBUSY; return -EBUSY; }
+static int round11_pointer_shown(struct desktop *dp, int publish) { (void)dp; (void)publish; return 0; }
+static void completion_round11_logon_mode(void)
+{
+    static const char *const hows[]={"frames refused at the present","frames refused at the pointer sync, precomposed","no mode set of its own"};
+    unsigned failed=0;
+    for (unsigned how=0;how<3;how++) {
+        setup(); desk_accel_reset(&d,7); settle();
+        int (*present)(int,int,const struct ciuki_rect *)=d.ops.present;
+        d.logon_session=1; d.reveal=(struct desk_reveal){.armed=-1};
+        for (size_t k=0;k<(size_t)W*H;k++) screen[k]=ROUND11_LOGON;   /* LOGON_UI's frame */
+        desk_accel_reset(&d,8);   /* the session's first generation, or the user's mode set at its start */
+        if (how!=2) d.display_start_mode=0x117;   /* display_start: the saved mode applied, awaiting a complete frame */
+        assert(d.generation_frame);
+        if (how!=1) d.ops.present=round11_refuse;
+        else { d.pointer_position=round11_pointer_hidden; d.pointer_resync=1; }
+        desk_damage_add(&d.damage,(struct desk_box){0,0,(int)W,(int)H},W,H);
+        for (unsigned k=0;k<6;k++) { d.now_ns+=DESK_FRAME_NS; desk_animation_tick(&d); if (desk_frame_due(&d,d.now_ns)) (void)desk_redraw(&d); }
+        assert(count_colour((struct desk_box){0,0,(int)W,(int)H},ROUND11_LOGON)==(uint64_t)W*H);   /* concealed */
+        if (how!=1) d.ops.present=present;
+        else { d.pointer_position=round11_pointer_shown; struct ciuki_input_event e={.type=CIUKI_INPUT_RESYNC}; desk_input(&d,&e); }
+        unsigned frames=0, strips=0, whole=0, whole_at=0, last=0, strip_whole=0;
+        for (unsigned k=0;k<60 && (!last || frames<last+3);k++) {
+            if (!turn()) continue;
+            frames++;
+            unsigned w=round10_whole();
+            if (w) { whole+=w; whole_at=frames; }
+            if (d.reveal.armed==1) { strips++; strip_whole+=w; }
+            else if (!last) { last=frames; strip_whole+=w; }
+        }
+        int bad=strips<2 || !last || strip_whole || d.generation_frame || !box_complete((struct desk_box){0,0,(int)W,(int)H}) ||
+            (how!=2 ? whole!=1 || whole_at!=last+1 : whole!=0);
+        if (bad) {
+            failed++;
+            fprintf(stderr,"round11 logon mode set (%s): %u frames, %u in strips, the reveal ended at frame %u; %u whole-output calls (the last at frame %u, %u during the reveal), mark=%d\n",
+                hows[how],frames,strips,last,whole,whole_at,strip_whole,d.generation_frame);
+        } else printf("PASS Round 11 a session's start (%s): the desktop rises out of LOGON's screen in %u strips, none of them whole; %s\n",
+            hows[how],strips+1,how!=2 ? "the frame after the last strip is the one whole-output call" : "no whole-output call is added and no record");
+        settle(); assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+        d.display_start_mode=0;
+        cleanup();
+    }
+    assert(!failed);
+}
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
     {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
@@ -1829,7 +2017,9 @@ static const struct { const char *name; void (*run)(void); } completion_round6_m
     {"round9-loss-open",completion_round9_loss_open},{"round9-loss-restore",completion_round9_loss_restore},
     {"round10-modeset",completion_round10_modeset},{"round10-loss",completion_round10_loss},
     {"round10-dragmin",completion_round10_dragmin},{"round10-prestage-move",completion_round10_prestage_move},{"round10-rate",completion_round10_rate},
-    {"round10-plain",completion_round10_plain}};
+    {"round10-plain",completion_round10_plain},
+    {"round11-noise",completion_round11_noise},{"round11-price",completion_round11_price},{"round11-cheap",completion_round11_cheap},
+    {"round11-logon-mode",completion_round11_logon_mode}};
 #endif
 static void closing_completion_slices(void)
 {
