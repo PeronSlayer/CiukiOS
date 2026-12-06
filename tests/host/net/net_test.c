@@ -627,8 +627,14 @@ static void test_admission(enum model_kind kind)
         model_setup(&h, &d, kind); claim_fail = 3;
         CHECK(model_attach(&h, &d) == -16 && releases == 2 && !page_count && !h.writes);
     }
-    model_setup(&h, &d, kind); g_boot.flags = 0; functions[1].bus = 1;
+    /* fx-pirq (docs/validation/fx-pirq.md): no route oracle. The line the
+     * inventory holds is used, on any bus and with or without a table
+     * entry; a function without a usable line is polled. */
+    model_setup(&h, &d, kind); g_boot.flags = 0; functions[1].irq_line = 0xff;
     CHECK(!model_attach(&h, &d) && !d.irq_attached && !irq_adds);
+    CHECK(!netif_stop(&d));
+    model_setup(&h, &d, kind); g_boot.flags = 0; functions[1].bus = 1;
+    CHECK(!model_attach(&h, &d) && d.irq_attached && irq_adds == 1);
     CHECK(!netif_stop(&d));
     model_setup(&h, &d, kind); g_boot.flags=0; functions[1].bus=2;
     functions[0].device=0x248c;

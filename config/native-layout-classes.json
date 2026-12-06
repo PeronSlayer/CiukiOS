@@ -28721,7 +28721,8 @@
     "src/kernel/core/pci_irq.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["7a9cc8262cf983e5f4e352ab1f44431016d198ae07a4df9dcc1d16e04a1f251a", [68]]
+         ["01a4a09ae6221299040a825dee77a16055dbcc5dccfa1aa48162b605031e9f6e", [893]],
+         ["0505895786689ea086a8f57a6b6305f8a4699fa32362d8367cc9b55d89fd3faf", [897]]
        ]}
     ],
     "src/kernel/core/power.c": [

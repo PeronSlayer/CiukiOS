@@ -168,6 +168,8 @@ void kmain(uint32_t magic, uint32_t bi_phys)
      * The live outcome is vm_perf_pvi (checks, enabled, refusal reasons). */
     klog("[cpu] vme=%s pvi=per-return cpuid_vme_pvi=%u dos_policy=native-default pvi_policy=guarded-cli-nop-run", (read_cr4() & 1) ? "on" : "off", g_cpu_vme);
     registry_init();
+    /* fx-pirq: PCI interrupt steering, before any driver reads a line. */
+    pci_irq_init();
     display_detect_panel();
     fpu_init();
     sched_init();

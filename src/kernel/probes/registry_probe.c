@@ -263,6 +263,8 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define registry_pci_add fixture_registry_pci_add
 #define registry_pci_remove fixture_registry_pci_remove
 #define registry_pci_remove_bus fixture_registry_pci_remove_bus
+/* fx-pirq: the steered line of an inventory function (registry.c). */
+#define registry_pci_set_irq_line fixture_registry_pci_set_irq_line
 #define registry_inventory_changed fixture_registry_inventory_changed
 #define pic_mask fixture_mask
 #define pic_unmask fixture_unmask
@@ -285,6 +287,7 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #undef registry_pci_add
 #undef registry_pci_remove
 #undef registry_pci_remove_bus
+#undef registry_pci_set_irq_line
 #undef registry_inventory_changed
 int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef res

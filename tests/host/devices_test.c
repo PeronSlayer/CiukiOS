@@ -817,6 +817,9 @@ int main(void)
     res[nres++]=(struct resource){RES_PORT,0x920,0x923,"lpt1",91,RS_ACTIVE,false};
     res[nres++]=(struct resource){RES_DMA,1,2,"lpt1",92,RS_ACTIVE,false};
     res[nres++]=(struct resource){RES_IRQ,7,8,"lpt1",94,RS_ACTIVE,false};
+    /* fx-pirq: the lines PCI steering holds are one legacy row, as Windows 98 shows its holder. */
+    res[nres++]=(struct resource){RES_IRQ,10,11,"pci-steering",95,RS_CLAIMED,true};
+    res[nres++]=(struct resource){RES_IRQ,11,12,"pci-steering",96,RS_CLAIMED,true};
     lpt_record=(struct ciuki_lpt_status){.number=1,.base=0x378,.base_hi=0x920,.origin=CIUKI_LPT_PNP,
         .flags=CIUKI_LPT_READY|CIUKI_LPT_OPEN|CIUKI_LPT_VM|CIUKI_LPT_RAW,.generation=93,
         .capabilities=31,.owner_id=2,.owner_generation=9,.dma_channel=1};
@@ -828,6 +831,11 @@ int main(void)
     assert(lpt->resource_count==4 && lpt->resources[0].end==0x380 && lpt->resources[1].start==0x920);
     assert(lpt->resources[3].type==RES_IRQ && lpt->resources[3].start==7);
     assert(lpt->generation==93 && strstr(lpt->reason,"VM raw") && strstr(lpt->reason,"2:9"));
+    const struct ciuki_device_record *holder=device(0x20000u+4);
+    assert(!strcmp(holder->name,"IRQ holder for PCI steering") && !strcmp(holder->driver,"pci-inventory"));
+    assert(holder->bus_type==CIUKI_BUS_LEGACY && holder->state==CIUKI_DEVICE_READY && holder->resource_count==2);
+    assert(holder->resources[0].type==RES_IRQ && holder->resources[0].start==10 && holder->resources[1].start==11);
+    for (unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id!=0x20000u+5); /* one row for both lines */
     bool driver=false;
     for (unsigned i=0;i<snapshot.driver_count;i++) if (!strcmp(snapshot.drivers[i].name,"lpt"))
         { assert(snapshot.drivers[i].bound_devices==1); driver=true; }

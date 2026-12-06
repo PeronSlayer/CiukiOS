@@ -543,6 +543,23 @@ static int pci_index(const struct pci_func *f)
 
 bool pci_inventory_complete(void) { return !inventory_truncated; }
 
+/* fx-pirq: the line PCI interrupt steering resolved for a function (Linux
+ * dev->irq after pcibios_lookup_irq). Device Manager's view follows the
+ * inventory generation. */
+int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line)
+{
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < npci; i++)
+        if (pci[i].bus == bus && pci[i].dev == dev && pci[i].fn == fn && pci[i].vendor != 0xffff) {
+            pci[i].irq_line = line;
+            inventory_generation++;
+            irq_restore(f);
+            return 0;
+        }
+    irq_restore(f);
+    return -ENOENT;
+}
+
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
     int i = pci_index(f);
@@ -877,13 +894,21 @@ static void pci_scan(void)
                 pci_size_bars(p, pci_bar_size[p - pci], pci_bar_flag[p - pci]);
                 for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
                 pci_roms_sized += pci_bar_size[p - pci][PCI_BAR_ROM] != 0;
+                /* fx-pirq: the interrupt pin and line of every header type,
+                 * as Linux v6.12 drivers/pci/probe.c pci_setup_device calls
+                 * pci_read_irq for a normal function, a PCI-PCI bridge and
+                 * a CardBus bridge (3Ch/3Dh in all three layouts). A
+                 * CardBus bridge's pin was never read, so its line was 0
+                 * and yenta had "no PCI interrupts" on every machine. */
+                if ((p->header_type & 0x7F) <= 2) {
+                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
+                    p->irq_line = il & 0xFF;
+                    p->irq_pin = (il >> 8) & 0xFF;
+                }
                 if ((p->header_type & 0x7F) == 0) {
                     uint32_t ss = pci_read(bus, dev, fn, 0x2C);
                     p->sub_vendor = ss & 0xFFFF;
                     p->sub_device = ss >> 16;
-                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
-                    p->irq_line = il & 0xFF;
-                    p->irq_pin = (il >> 8) & 0xFF;
                 } else if ((p->header_type & 0x7F) == 1) {
                     uint8_t sec = (pci_read(bus, dev, fn, 0x18) >> 8) & 0xFF;
                     bool seen = false;
