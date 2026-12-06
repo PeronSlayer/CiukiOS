@@ -49,6 +49,8 @@ static int mouse_error_function = -1;
 static uint16_t mouse_error_ax, mouse_error_flags;
 static unsigned mouse_calls;
 static bool video_rom;
+static uint16_t video_probe_port; /* fx-e500vid: 4F00h reads this port first */
+static unsigned video_probes;
 static unsigned dpms_caps=5, dpms_set;
 static bool dpms_set_failure;
 static uint16_t video_fail_ax, video_current_mode;
@@ -218,8 +220,12 @@ static void outb(uint16_t p, uint8_t b)
 }
 static uint16_t cpu_inw(uint16_t p) { hw_reads++; return physical[p] | (uint16_t)physical[p + 1] << 8; }
 static void cpu_outw(uint16_t p, uint16_t v) { hw_writes++; physical[p] = v; physical[p + 1] = v >> 8; }
-static uint32_t inl(uint16_t p) { (void)p; CHECK(false); return UINT32_MAX; }
-static void outl(uint16_t p, uint32_t value) { (void)p; (void)value; CHECK(false); }
+/* fx-e500vid: only the adapter's I/O BAR (2000h-20FFh) is read or written
+ * as dwords; any other doubleword port access is a test failure. */
+static uint32_t inl(uint16_t p)
+{ CHECK(p>=0x2000 && p<=0x20FC); hw_reads++; return physical[p]|(uint32_t)physical[p+1]<<8|(uint32_t)physical[p+2]<<16|(uint32_t)physical[p+3]<<24; }
+static void outl(uint16_t p, uint32_t value)
+{ CHECK(p>=0x2000 && p<=0x20FC); hw_writes++; for (unsigned i=0;i<4;i++) physical[p+i]=(uint8_t)(value>>(8*i)); }
 
 void klog(const char *fmt, ...)
 {
@@ -438,7 +444,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
     CHECK(cr3 == vm_as.pd_phys);
     for (unsigned p=0;p<65536;p++) {
         bool direct=fullscreen_io && video_active && !synthetic &&
-            (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2));
+            (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2) || video_bar_port((uint16_t)p,1));
         for (unsigned i=0;apm_call_running && !synthetic && i<apm_native_count;i++)
             direct=direct || p==apm_native[i];
         CHECK(!!(firmware_bitmap[p/8]&(1u<<(p%8)))!=direct);
@@ -469,6 +475,13 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
         uint8_t *buffer = ram + buffer_at;
         if (ax == video_fail_ax) { if (!video_fail_sticky) video_fail_ax = 0; }
         else if (ax==0x4F00) {
+            if (video_probe_port) {
+                /* fx-e500vid: the Rage Mobility BIOS body of 4F00h reads its
+                 * chip ID first (c000:2112 in ax,dx with DX=20E0h, boot 138):
+                 * mov dx,port; in ax,dx; mov ax,004Fh; iret. */
+                const uint8_t probe[]={0xBA,(uint8_t)video_probe_port,(uint8_t)(video_probe_port>>8),0xED,0xB8,0x4F,0x00,0xCF};
+                memcpy(ram+0xF0780,probe,sizeof(probe)); live.tf.eip=0x780; video_probes++;
+            }
             CHECK(driver_page && !memcmp(buffer,"VBE2",4));
             memset(buffer,0,512); memcpy(buffer,"VESA",4); putword(buffer+4,2,video_vbe_version);
             putword(buffer+6,4,0xF0000800u); buffer[10]=video_dac8 ? 1 : 0;
@@ -2019,6 +2032,90 @@ static void test_fullscreen_calls(void)
     CHECK(logged("fullscreen_begin mode=112 screen=kept") && logged("bios_calls=3 desktop_sets=0 panel_calls=0 client_sets=1"));
     puts("PASS biosvm full-screen: desktop leaves without its LeaveVT restore (ScreenInit snapshot once) and returns by EnterVT, direct DOS VBE ID/depth, persistent snapshot/leases, oversized state and failed-set return");
 }
+/* fx-e500vid (Compaq Armada E500, Rage Mobility 1002:4C4Dh, boot 138): the
+ * video BIOS's INT 10h 4F00h reads CONFIG_CHIP_ID through its Mach64 block
+ * I/O BAR1 (2000h + E0h, atiregs.h IOPortTag(1Bh, 38h), ATIIOPort with
+ * CPIOBase = PCI BAR1, atiprobe.c). The broker leases the adapter's own I/O
+ * BARs with the VGA ranges: the read reaches the hardware, the transaction
+ * completes, the family stays healthy. Another device's I/O BAR (a NIC at
+ * 3000h) is still refused, as is the adapter's BAR when the PCI function's
+ * I/O decode is off or two VGA functions make the owner ambiguous. */
+static void e500_fixture(void)
+{
+    video_fixture();
+    memset(pci_bar_size,0,sizeof(pci_bar_size)); memset(pci_bar_flag,0,sizeof(pci_bar_flag));
+    pci[0]=(struct pci_func){.bus=1,.vendor=0x1002,.device=0x4c4d,.class_code=3,.command=7,
+        .bar={0x40000000,0x2001,0x41000000}};
+    pci[1]=(struct pci_func){.dev=9,.vendor=0x8086,.device=0x1229,.class_code=2,.command=7,.bar={0x41100000,0x3001}};
+    npci=2;
+    pci_bar_size[0][0]=0x1000000; pci_bar_flag[0][0]=PCI_RES_MEM;
+    pci_bar_size[0][1]=256; pci_bar_flag[0][1]=PCI_RES_IO;
+    pci_bar_size[0][2]=4096; pci_bar_flag[0][2]=PCI_RES_MEM;
+    pci_bar_size[1][1]=64; pci_bar_flag[1][1]=PCI_RES_IO;
+    physical[0x20e0]=0x4d; physical[0x20e1]=0x4c; physical[0x3000]=0x5a;
+    video_probes=0; diagnostic_count=0; memset(diagnostic,0,sizeof(diagnostic));
+}
+static void test_e500_adapter_io(void)
+{
+    uint8_t info[256];
+    e500_fixture(); video_probe_port=0x20e0;
+    unsigned reads=hw_reads;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && video_probes>=1 && hw_reads>reads);
+    CHECK(!family_disabled(BIOS_VIDEO) && fullscreen_video && video_claimed);
+    CHECK(video_bar_count==1 && video_bars[0].first==0x2000 && video_bars[0].end==0x2100);
+    CHECK(logged("step=adapter_io bdf=01:00.0 id=1002:4c4d bar=1 port=2000-20ff result=leased"));
+    CHECK(!logged("fullscreen_port_fault port=20e0") && !logged("reason=port_denied"));
+    bool leased=false;
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (r->type==RES_PORT && r->start==0x2000 && r->end==0x2100 && r->state==RS_ACTIVE &&
+            !strcmp(r->owner,"firmware-video")) leased=true;
+        CHECK(!(r->type==RES_PORT && r->start==0x3000 && r->state!=RS_RELEASED && !strcmp(r->owner,"firmware-video")));
+    }
+    CHECK(leased);
+    /* Every width inside the BAR reaches the adapter; an access that runs
+     * past its end, or any other device's port, does not. */
+    video_active=true;
+    uint32_t value=0;
+    CHECK(!video_io(0,0x20e0,2,false,&value) && value==0x4c4d);
+    value=0x11223344; CHECK(!video_io(0,0x20f0,4,true,&value) && physical[0x20f0]==0x44 && physical[0x20f3]==0x11);
+    value=0; CHECK(!video_io(0,0x20f0,4,false,&value) && value==0x11223344);
+    value=0; CHECK(!video_io(0,0x20ff,1,false,&value));
+    CHECK(video_io(0,0x20fe,4,false,&value)==-ENOSYS && logged("fullscreen_port_fault port=20fe width=4"));
+    CHECK(video_io(0,0x3000,1,false,&value)==-ENOSYS && logged("fullscreen_port_fault port=3000 width=1"));
+    video_active=false;
+    /* The DOS mode chain keeps the BAR natively in the TSS bitmap (the
+     * v86_enter fixture checks the bitmap on every entry). */
+    CHECK(!biosvm_video_fullscreen_set_mode(0x13,info));
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && !video_claimed && !video_bar_count && !video_lease_count);
+    for (unsigned i=0;i<registry_count();i++)
+        if (registry_get(i)->type==RES_PORT && registry_get(i)->start==0x2000) CHECK(registry_get(i)->state==RS_RELEASED);
+    printf("PASS fx-e500vid biosvm: INT 10h 4F00h reads the Rage Mobility's CONFIG_CHIP_ID at BAR1+E0h (20E0h) through the leased adapter I/O BAR, all widths inside it, released at the return\n");
+    /* Another device's port stays refused: the old E500 failure, now only
+     * for a port that is not the adapter's. */
+    e500_fixture(); video_probe_port=0x3000;
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && family_disabled(BIOS_VIDEO));
+    CHECK(logged("fullscreen_port_fault port=3000 width=2") && logged("reason=port_denied"));
+    CHECK(biosvm_video_fullscreen_intact()); /* no mode set, no port write: the desktop mode is in force */
+    CHECK(!biosvm_video_fullscreen_intact()); /* read once */
+    /* I/O decode off, or two VGA functions: no BAR is lent. */
+    e500_fixture(); pci[0].command=6; video_probe_port=0x20e0;
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && logged("fullscreen_port_fault port=20e0 width=2"));
+    e500_fixture(); video_probe_port=0x20e0;
+    pci[2]=(struct pci_func){.bus=2,.vendor=0x5333,.device=0x8a22,.class_code=3,.command=7,.bar={0x50000000,0x4001}};
+    pci_bar_size[2][1]=256; pci_bar_flag[2][1]=PCI_RES_IO; npci=3;
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && logged("step=adapter_io adapters=2 result=ambiguous"));
+    /* A BAR still held by another owner is skipped; the family is not
+     * quarantined for it (the BIOS then faults as before). */
+    e500_fixture(); video_probe_port=0;
+    int held=registry_claim(RES_PORT,0x2000,0x2100,"mach64",false); CHECK(held>=0);
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && !video_bar_count && logged("port=2000-20ff result=busy"));
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    CHECK(!registry_release(held,registry_get((unsigned)held)->generation));
+    video_probe_port=0; npci=1; pci[0]=(struct pci_func){.vendor=0x1234,.device=0x1111,.class_code=3};
+    memset(pci_bar_size,0,sizeof(pci_bar_size)); memset(pci_bar_flag,0,sizeof(pci_bar_flag));
+    printf("PASS fx-e500vid biosvm: another device's I/O BAR, a function without I/O decode, two VGA owners and a BAR another owner holds stay refused; a refused entry without writes reports the desktop mode in force once\n");
+}
 static void test_fullscreen_mode_chain(void)
 {
     video_fixture();
@@ -3364,6 +3461,7 @@ int main(int argc,char **argv)
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();
+    test_e500_adapter_io();
     test_fullscreen_vbe_services();
     test_fullscreen_large_state();
     test_window_sync();

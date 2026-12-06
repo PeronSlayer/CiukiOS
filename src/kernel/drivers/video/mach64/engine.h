@@ -41,6 +41,7 @@ void m64_attach(struct m64_engine *, const struct fb_device *, const struct m64_
 void m64_quarantine(struct m64_engine *, const char *);
 int m64_idle_proof(struct m64_engine *);
 bool m64_format(const struct fb_device *);
+bool m64_format_3d(const struct fb_device *); /* fx-e500vid: 16/32 bpp only */
 
 /* f7-27 3D transport: CPU MMIO register writes only (no bus-master DMA,
  * no AGP). Offsets use the 2D driver's BAR2-page convention (registers.h);

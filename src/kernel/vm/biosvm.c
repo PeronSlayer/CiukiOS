@@ -60,6 +60,32 @@ static bool family_quarantined[BIOS_FAMILIES];
 static bool video_resetting;
 static bool fullscreen_video;
 static bool fullscreen_io, video_direct_running, video_dispi;
+/* fx-e500vid: the I/O BARs of the display adapter whose video BIOS runs in
+ * this VM, leased with the VGA ranges for every video transaction
+ * (claim_video, video_io_policy). The Compaq Armada E500's Rage Mobility
+ * BIOS reads its Mach64 block I/O register CONFIG_CHIP_ID at BAR1 + E0h
+ * (in ax,20E0h) inside INT 10h 4F00h; refusing it quarantined the whole
+ * video family (boot 138). Windows 98's VMM passes every port no VxD traps
+ * to the hardware (IOPM clear at VMM init, Microsoft KB 100947; a trap is
+ * an explicit Install_IO_Handler, Win95 DDK) and the X server's int10
+ * (xorg-server 1.7.7 hw/xfree86/int10/helper_exec.c x_inb..x_outl) forwards
+ * every non-config port to inb(ioBase + port) after iopl(3); CiukiOS keeps
+ * the narrower rule: VGA ranges plus the BIOS's own adapter's I/O BARs,
+ * never another device's ports. docs/validation/fx-e500vid.md. */
+#define VIDEO_BAR_RANGES 2u
+static struct arch_io_range video_bars[VIDEO_BAR_RANGES];
+static unsigned video_bar_count;
+/* fx-e500vid containment: what the current full-screen entry did to the
+ * adapter: port writes that reached it, and whether a call ran with the
+ * native VGA bitmap (writes unseen). */
+static uint32_t video_hw_writes;
+static bool video_native_seen;
+static bool video_bar_port(uint16_t port, unsigned width)
+{
+    for (unsigned i=0;i<video_bar_count;i++)
+        if (port>=video_bars[i].first && (uint32_t)port+width<=video_bars[i].end) return true;
+    return false;
+}
 /* fx-apm2: the APM BIOS's software-SMI command ports run natively during an
  * APM call (apm_port_window_native): the SMI must save and return to the
  * BIOS's own V86 context, as on bare metal, under DOS with EMM386 and under
@@ -82,12 +108,14 @@ static bool apm_entered;
 void biosvm_task_switch(const struct task *t)
 {
     if (t!=vm_thread || (!video_direct_running && !apm_direct_running)) return;
-    struct arch_io_range ports[3+APM_NATIVE_PORTS];
+    struct arch_io_range ports[3+VIDEO_BAR_RANGES+APM_NATIVE_PORTS];
     unsigned n=0;
     if (video_direct_running) {
         ports[n++]=(struct arch_io_range){CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END};
         ports[n++]=(struct arch_io_range){CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END};
         if (video_dispi) ports[n++]=(struct arch_io_range){0x1CE,0x1D2};
+        /* fx-e500vid: the adapter's own I/O BARs run natively too. */
+        for (unsigned i=0;i<video_bar_count;i++) ports[n++]=video_bars[i];
     }
     if (apm_direct_running)
         for (unsigned i=0;i<apm_native_count;i++)
@@ -140,7 +168,7 @@ static void bda_tick(void)
     if (count >= 0x1800B0u) { count %= 0x1800B0u; *(uint8_t *)P2V(0x470) = 1; }
     memcpy(P2V(0x46C), &count, 4);
 }
-static struct { int handle; gen_t generation; } video_leases[4];
+static struct { int handle; gen_t generation; } video_leases[4+VIDEO_BAR_RANGES]; /* VGA, A0000h, DISPI, adapter I/O BARs */
 static unsigned video_lease_count;
 static bool request_pending, request_done;
 static unsigned request_test;
@@ -659,6 +687,7 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         write_cr3(vm_as.pd_phys);
         cli();
         video_direct_running=fullscreen_io && video_active && !synthetic;
+        if (video_direct_running) video_native_seen=true;
         apm_direct_running=apm_call_running && apm_native_count && !synthetic;
         biosvm_task_switch(vm_thread);
         v86_enter(&frame, &continuation);
@@ -1388,9 +1417,72 @@ int biosvm_selftest(struct biosvm_selftest_report *r)
            r->disallowed == 1 && r->timeouts == 1 ? 0 : -EFAULT;
 }
 
+/* fx-e500vid: the adapter the video BIOS at C0000h belongs to: the one PCI
+ * VGA-compatible function (class 03h subclass 00h, normal header) with I/O
+ * decode enabled, the legacy VGA owner as Linux's VGA arbiter defines it
+ * (drivers/pci/vgaarb.c vga_arbiter_add_pci_device: PCI_COMMAND_IO decodes
+ * the legacy VGA ports). Two or more candidates: no BAR is lent (fails
+ * closed; the BIOS keeps the VGA ranges only). */
+static const struct pci_func *video_adapter(unsigned *candidates)
+{
+    const struct pci_func *found = 0;
+    unsigned n = 0;
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *p = pci_get(i);
+        if (!p || p->vendor == 0xffff || p->class_code != 3 || p->subclass != 0 ||
+            (p->header_type & 0x7f) || !(p->command & 1u)) continue;
+        found = p; n++;
+    }
+    *candidates = n;
+    return n == 1 ? found : 0;
+}
+static bool vga_range_overlap(uint32_t first, uint32_t end)
+{
+    return (first < CIUKI_VGA_MONO_END && end > CIUKI_VGA_MONO_FIRST) ||
+           (first < CIUKI_VGA_COLOR_END && end > CIUKI_VGA_COLOR_FIRST) || (first < 0x1D2 && end > 0x1CE);
+}
+/* Each I/O BAR the registry sized (Linux __pci_read_base: IORESOURCE_IO,
+ * neither disabled nor unset), exactly its decoded extent, above the
+ * motherboard range 0-FFh and away from the VGA ranges. A BAR another
+ * owner still holds (an accelerator's application-mode lease) is skipped:
+ * the BIOS then faults on it exactly as before, the family is not touched.
+ * An activation failure is a registry fault, quarantined like the VGA. */
+static int claim_video_bars(void)
+{
+    video_bar_count = 0;
+    unsigned candidates = 0;
+    const struct pci_func *p = video_adapter(&candidates);
+    if (!p) {
+        if (candidates > 1) klog("[biosvm] step=adapter_io adapters=%u result=ambiguous", candidates);
+        return 0;
+    }
+    for (unsigned b = 0; b < 6; b++) {
+        uint32_t flags = pci_bar_flags(p, b), bytes = pci_bar_bytes(p, b), base = p->bar[b] & ~3u;
+        if (!(flags & PCI_RES_IO) || (flags & (PCI_RES_DISABLED | PCI_RES_UNSET)) || !(p->bar[b] & 1u) || !bytes || !base)
+            continue;
+        uint32_t end = base + bytes;
+        const char *why = 0;
+        int h = -1;
+        if (base < 0x100 || end > 0x10000 || end <= base) why = "range";
+        else if (vga_range_overlap(base, end)) why = "vga_overlap";
+        else if (video_bar_count == VIDEO_BAR_RANGES || video_lease_count == ARRAY_SIZE(video_leases)) why = "limit";
+        else if ((h = registry_claim(RES_PORT, base, end, "firmware-video", false)) < 0) why = "busy";
+        if (!why) {
+            gen_t gen = registry_get((unsigned)h)->generation;
+            video_leases[video_lease_count].handle = h;
+            video_leases[video_lease_count++].generation = gen;
+            if (registry_activate(h, gen)) { quarantine_family(BIOS_VIDEO, "video_lease_claim"); return -V86_EIO; }
+            video_bars[video_bar_count++] = (struct arch_io_range){base, end};
+        }
+        klog("[biosvm] step=adapter_io bdf=%02x:%02x.%u id=%04x:%04x bar=%u port=%04x-%04x result=%s",
+             p->bus, p->dev, p->fn, p->vendor, p->device, b, base, end - 1, why ? why : "leased");
+    }
+    return 0;
+}
 /* Runtime video gets exclusive leases only after fbdev stops acceleration.
  * Release after the serialized call and temporary aperture are inactive;
- * unexpected BAR/chipset I/O stays denied.
+ * other devices' BAR and chipset I/O stays denied (fx-e500vid: the
+ * adapter's own I/O BARs are leased, claim_video_bars).
  * QEMU std VGA uses Bochs DISPI index/data words at 1CEh/1CFh. */
 static int claim_video(void)
 {
@@ -1412,6 +1504,8 @@ static int claim_video(void)
         video_leases[video_lease_count++].generation = gen;
         if (registry_activate(h, gen)) { quarantine_family(BIOS_VIDEO, "video_lease_claim"); return -V86_EIO; }
     }
+    int e = claim_video_bars();
+    if (e) return e;
     video_claimed = true;
     return 0;
 }
@@ -1481,6 +1575,7 @@ static int release_video(void)
     }
     video_claimed = false;
     video_lease_count = 0;
+    video_bar_count = 0;
     return 0;
 }
 
@@ -1508,7 +1603,7 @@ int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_do
     if (quarantined || synthetic || fullscreen_video || video_resetting || !video_reset_idle(0,0)) { e=-EBUSY; goto done_reset; }
     if (video_hardware_resets>=2) { e=-EAGAIN; goto done_reset; }
     /* Check every retained generation before transferring any access. */
-    struct resource saved[4];
+    struct resource saved[ARRAY_SIZE(video_leases)];
     for (unsigned i=0;i<video_lease_count;i++) {
         const struct resource *r=registry_get(video_leases[i].handle);
         if (!r || r->generation!=video_leases[i].generation || !r->owner ||
@@ -1609,7 +1704,18 @@ static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write,
     if (vga || dispi) {
         if (write) {
             if (width == 1) outb(port, (uint8_t)*value); else cpu_outw(port, (uint16_t)*value);
+            video_hw_writes++;
         } else *value = width == 1 ? inb(port) : cpu_inw(port);
+        return 0;
+    }
+    /* fx-e500vid: the adapter's own I/O BARs, any width, whole access inside. */
+    if ((width == 1 || width == 2 || width == 4) && video_bar_port(port, width)) {
+        if (write) {
+            if (width == 1) outb(port, (uint8_t)*value);
+            else if (width == 2) cpu_outw(port, (uint16_t)*value);
+            else outl(port, *value);
+            video_hw_writes++;
+        } else *value = width == 1 ? inb(port) : width == 2 ? cpu_inw(port) : inl(port);
         return 0;
     }
     /* Native input remains its sole consumer, even during INT10. */
@@ -2477,6 +2583,20 @@ static int ddx_hand_over(const char **screen)
     if (!e && vesa_ddx_release()) e=-V86_EIO;
     return e;
 }
+/* fx-e500vid containment: the last full-screen entry failed and left the
+ * adapter exactly as the desktop had it: no mode set, state restore or
+ * panel call was issued (video_tx), no port write reached the adapter
+ * (video_io_policy) and no call ran with the native VGA bitmap. The mode in
+ * force is then still the desktop's. Read once by the display's return. */
+static bool fullscreen_untouched;
+bool biosvm_video_fullscreen_intact(void)
+{
+    kmutex_lock(&request_mutex);
+    bool intact=fullscreen_untouched && !fullscreen_video;
+    fullscreen_untouched=false;
+    kmutex_unlock(&request_mutex);
+    return intact;
+}
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
 {
     bool packed;
@@ -2487,6 +2607,7 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     const char *screen="-";
     uint64_t began=g_ticks;
     memset(&video_tx,0,sizeof(video_tx));
+    video_hw_writes=0; video_native_seen=false; fullscreen_untouched=false;
     if (fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)) { e=-EBUSY; goto done_fs; }
     if ((e=video_owner("fullscreen_begin"))) goto done_fs;
     if ((e=display_fullscreen_checkpoint("video-claim",0))) goto done_fs;
@@ -2503,9 +2624,11 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     fullscreen_video=!family_disabled(BIOS_VIDEO);
     ddx_leave();
     if (!fullscreen_video && !family_disabled(BIOS_VIDEO) && release_video()) e=-V86_EIO;
-    klog("[biosvm] fullscreen_begin mode=%x screen=%s ms=%llu bios_calls=%u desktop_sets=%u panel_calls=%u client_sets=%u panel_bios=%s result=%d",
+    fullscreen_untouched=e && !video_tx.desktop_sets && !video_tx.client_sets && !video_tx.panel &&
+        !video_hw_writes && !video_native_seen;
+    klog("[biosvm] fullscreen_begin mode=%x screen=%s ms=%llu bios_calls=%u desktop_sets=%u panel_calls=%u client_sets=%u panel_bios=%s result=%d port_writes=%u untouched=%u",
          mode,screen,g_ticks-began,video_tx.calls,video_tx.desktop_sets,video_tx.panel,video_tx.client_sets,
-         panel_bios_dark ? "dark" : "asked",e);
+         panel_bios_dark ? "dark" : "asked",e,video_hw_writes,(unsigned)fullscreen_untouched);
 done_fs:
     kmutex_unlock(&request_mutex);
     return e;

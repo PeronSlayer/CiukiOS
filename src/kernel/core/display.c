@@ -77,6 +77,8 @@ extern void power_devices_resume_failed(void) __attribute__((weak));
 extern bool display_present_active(void) __attribute__((weak));
 extern int display_present_revoke_kernel(void) __attribute__((weak));
 extern void display_present_poll(void) __attribute__((weak));
+/* fx-e500vid: host fixtures without the BIOS broker see a null symbol. */
+extern bool biosvm_video_fullscreen_intact(void) __attribute__((weak));
 static uint32_t changes;
 /* A native mode inventory is an optional operation of the one owner. */
 static bool kms_inventory(void) { return kms && kms->query; }
@@ -2522,6 +2524,17 @@ int display_fullscreen_end(void)
     } else {
         e=biosvm_video_fullscreen_end(previous.mode_id,info);
         if (!e) e=fbdev_mode_decode(previous.mode_id,info,&next);
+        else if (!kms_returned && biosvm_video_fullscreen_intact && biosvm_video_fullscreen_intact()) {
+            /* fx-e500vid (Armada E500 boot 138): the entry's BIOS faulted
+             * before any mode set or port write (INT 10h 4F00h refused
+             * port 20E0h), the family was quarantined and the firmware
+             * return failed with it; the old fallback asked the same BIOS
+             * again and left the desktop with no frame (present failed,
+             * errno 19, last DOS image frozen). The adapter still scans
+             * out the desktop mode: commit it as the mode in force. */
+            klog("[display] fullscreen_restore provider=mode-in-force mode=%u firmware_result=%d",previous.mode_id,e);
+            next=previous; e=0;
+        }
     }
     /* Continuation 20: after a KMS hand-back the firmware restores the
      * frame the hand-over replaced (kms_firmware_frame), not the module's front. */
