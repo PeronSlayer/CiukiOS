@@ -89,11 +89,13 @@ class MesaX86AsmTests(unittest.TestCase):
         out = OUT / 'coff-vs-elf'; out.mkdir(parents=True, exist_ok=True)
         cc, flags, env = mesa.compile_flags(extra_flags=I686, x86_asm=True)
         header = mesa.matypes(out, cc, flags + ['-std=gnu99'], env)
-        # The PE configuration on both sides: non-threaded (the PE flags have
-        # no PTHREADS, so glapi_x86.S's plain stubs; its threaded stubs call
-        # _x86_get_dispatch without GLNAME, an ELF-only spelling) and
-        # non-PIC (x86_cliptest.S's ELF-PIC GOT variant, lines 98-117).
-        flags = [f for f in flags if f not in ('-DPTHREADS', '-DHAVE_PTHREAD')]
+        # The PE configuration on both sides: PTHREADS (fx-glfast: the PE
+        # flags enable Mesa's thread support, so glapi_x86.S's threaded
+        # stubs) and non-PIC (x86_cliptest.S's ELF-PIC GOT variant, lines
+        # 98-117).
+        self.assertIn('-DPTHREADS', flags)
+        self.assertIn('-DPTHREADS', mesa.compile_flags(pe=True, x86_asm=True)[1])
+        flags = [f for f in flags if f != '-DHAVE_PTHREAD']
         elf = mesa.asm_flags(False, flags, I686, header) + ['-fno-pic']
         # The same defines on both sides; only the object format and
         # upstream's __MINGW32__ COFF spelling differ.
@@ -105,6 +107,18 @@ class MesaX86AsmTests(unittest.TestCase):
             subprocess.run([cc, *elf, '-c', str(src), '-o', str(a)], check=True, env=env)
             subprocess.run([cc, *coff, '-c', str(mesa.adapt_asm(out, src)), '-o', str(b)], check=True, env=env)
             ia, ib = instructions(a), instructions(b)
+            if src.name == 'glapi_x86.S':
+                # The threaded stubs call _x86_get_dispatch by its bare name
+                # (glapi_x86.S 70, 83) and define it through GLNAME (134):
+                # one symbol on ELF, where the call resolves to the local
+                # definition; on COFF the call is to the C function
+                # x86_get_dispatch (sdk/mesa/pe_runtime.c, upstream's body).
+                nm = subprocess.check_output(['llvm-nm', str(a)], text=True)
+                local = hex(int(re.search(r'^([0-9a-f]+) [tT] _x86_get_dispatch$', nm, re.M)[1], 16))
+                calls = [i for i in ia if i.startswith('call') and i.endswith(' ' + local)]
+                self.assertGreater(len(calls), 300)
+                ia = [i[:-len(local)] + 'x86_get_dispatch' if i.startswith('call') and i.endswith(' ' + local) else i for i in ia]
+                self.assertEqual(len([i for i in ib if i.endswith(' x86_get_dispatch')]), len(calls))
             self.assertTrue(ia, src.name)
             self.assertEqual(ia, ib, src.name)
             symbols = subprocess.check_output(['llvm-nm', '--defined-only', str(b)], text=True)

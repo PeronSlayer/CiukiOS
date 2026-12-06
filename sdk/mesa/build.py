@@ -278,6 +278,11 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
         flags += ['--target=i686-pc-windows-msvc','-march=pentiumpro','-fgnuc-version=4.2.1',
                   '-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-sse','-mno-sse2','-mno-mmx',
                   '-fno-vectorize','-fno-slp-vectorize','-fno-jump-tables','-U_WIN32','-U__WIN32__','-UWIN32','-DCIUKI_MESA_PE=1','-D__CIUKIOS__=1',
+                  # fx-glfast: Mesa's own thread support (u_thread.h PTHREADS:
+                  # per-thread current context and dispatch once a second
+                  # thread appears), on compat-pe/threads/pthread.h. No source
+                  # change.
+                  '-DPTHREADS','-I',str(HERE/'compat-pe/threads'),
                   '-I',str(HERE/'compat-pe'),'-include',str(HERE/'compat-pe/pe_config.h'),'-nostdinc','-isystem',str(ROOT/'third_party/wine/mesa-headers'),
                   '-isystem',subprocess.check_output([cc,'-print-resource-dir'],text=True).strip()+'/include']
     else:
@@ -339,7 +344,10 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
     cc, flags, env = compile_flags(sdk, sanitize, pe, extra_flags, x86_asm)
     objs = []
     selected = sources()
-    if pe: selected.append(HERE / "pe_runtime.c")
+    # fx-glfast round 2: pe_threads.c (the PTHREADS platform side) is this
+    # recipe's alone; sdk/mesa-historical/target.py compiles pe_runtime.c for
+    # Mesa cores without thread support.
+    if pe: selected += [HERE / "pe_runtime.c", HERE / "pe_threads.c"]
     if x86_asm:
         assembler = asm_flags(pe, flags, extra_flags, matypes(folder, cc, flags + ['-std=gnu99'], env))
         selected += x86_sources()
