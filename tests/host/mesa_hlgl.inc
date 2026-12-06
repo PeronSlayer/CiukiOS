@@ -254,15 +254,15 @@ static void hl_gl(unsigned bpp)
         for(unsigned i=0;i<6;i++) hl_polygon(-30+i*12.f,-5,-40-i*2.f,10,5+i%3);
         w32_glDisable(GL_BLEND);w32_glDepthMask(GL_TRUE);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         failures+=q3_fallback_check("HL two-pass lightmaps with glTexSubImage2D update");
-        /* Decals: multiplicative blend, polygon offset, alpha test. */
-        w32_glEnable(GL_POLYGON_OFFSET_FILL);w32_glPolygonOffset(-1,-2);
-        w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_DST_COLOR,GL_SRC_COLOR);w32_glDepthMask(GL_FALSE);
-        w32_glEnable(GL_ALPHA_TEST);w32_glAlphaFunc(GL_GREATER,0);
+        /* Decals: hw.dll's decal pass (fx-hldecal, 0x100863d0): alpha blend
+         * and alpha test, no depth writes, glPolygonOffset(1,+/-gl_polyoffset)
+         * with the sign of the gl_ztrick half (gldepthmin >= 0.5: +), default 4. */
+        w32_glEnable(GL_BLEND);w32_glEnable(GL_ALPHA_TEST);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);w32_glDepthMask(GL_FALSE);
+        w32_glEnable(GL_POLYGON_OFFSET_FILL);w32_glPolygonOffset(1,ztrick && !(frame&1) ? 4.0f : -4.0f);
         w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);w32_glColor4f(1,1,1,1);
         hl_bind(GL_TEXTURE_2D,decal);hl_polygon(-6,-5,-40,3,4);
-        w32_glDisable(GL_POLYGON_OFFSET_FILL);w32_glDisable(GL_ALPHA_TEST);w32_glAlphaFunc(GL_GREATER,.666f);
-        w32_glDisable(GL_BLEND);w32_glDepthMask(GL_TRUE);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-        failures+=q3_fallback_check("HL decal DST_COLOR/SRC_COLOR with polygon offset");
+        w32_glDisable(GL_POLYGON_OFFSET_FILL);w32_glDisable(GL_ALPHA_TEST);w32_glDisable(GL_BLEND);w32_glDepthMask(GL_TRUE);
+        failures+=q3_fallback_check("HL decal SRC_ALPHA blend with polygon offset");
         /* Studio models: smooth shading, MODULATE, lit vertex colours. */
         w32_glShadeModel(GL_SMOOTH);w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
         w32_glPushMatrix();w32_glTranslatef(5,-3,-30);w32_glRotatef(30,0,0,1);
