@@ -777,7 +777,7 @@ static void test_kept(void)
     for (unsigned i = 0; i < functions; i++) assert(pci_irq_routed(&inventory[i]) == (inventory[i].irq_pin != 0 && i != 7));
     /* A firmware resume that kept its routes: nothing is written. */
     resume();
-    assert(!cfg_writes && !elcr_writes && record("[pirq] resume links=5 reapplied=0 mismatch=0 refused=0 writes=0 elcr=0800->0800"));
+    assert(!cfg_writes && !elcr_writes && record("[pirq] resume links=5 reapplied=0 mismatch=0 refused=0 lines=0 writes=0 elcr=0800->0800"));
 
     /* Any machine whose firmware routed every link and gave every function
      * its link's IRQ is left exactly as it was: 2000 generated machines
@@ -847,9 +847,12 @@ static void test_records(void)
     assert(pci_irq_routed(&p));
     p.command = 0x400; assert(!pci_irq_routed(&p)); p.command = 0;
     p.irq_pin = 0; assert(!pci_irq_routed(&p)); p.irq_pin = 5; assert(!pci_irq_routed(&p)); p.irq_pin = 4;
+    /* Round 3, N6: nor a legacy owner's line. This machine has no IDE
+     * function, so 14 and 15 are the ISA channels'; 12 is the PS/2
+     * controller's (test_routed_legacy has the other cases). */
     for (unsigned l = 0; l < 256; l++) {
         p.irq_line = (uint8_t)l;
-        assert(pci_irq_routed(&p) == (l < 16 && l != 0 && l != 1 && l != 2 && l != 8 && l != 13));
+        assert(pci_irq_routed(&p) == (l < 16 && l != 0 && l != 1 && l != 2 && l != 8 && l != 13 && l != 12 && l != 14 && l != 15));
     }
     assert(!pci_irq_routed(NULL));
 }
@@ -983,10 +986,10 @@ static void test_ide_irqs(void)
 /* F3: the typical ISA IRQs. Steering runs before any ISA device is known,
  * so IRQ 5 (an ISA Sound Blaster) loses to 9, 10 and 11, and the legacy COM
  * ports the BIOS data area lists are penalised as active ISA users. */
-static void test_isa_typical(void)
+/* The review's probe D: a desktop whose BIOS left every link unrouted
+ * ("PnP OS installed"), full bitmaps, no exclusive list. */
+static void unrouted_agp_desktop(void)
 {
-    /* The review's probe D: a desktop whose BIOS left every link unrouted
-     * ("PnP OS installed"), full bitmaps, no exclusive list. */
     machine();
     add(0, 0, 0, 0x8086, 0x7190, 6, 0, 0, 0);
     add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0);
@@ -995,14 +998,18 @@ static void test_isa_typical(void)
     add(0, 10, 0, 0x1274, 0x1371, 4, 1, 1, 0xff);
     add(1, 0, 0, 0x121a, 0x0005, 3, 0, 1, 0xff);
     bridge(0, 1, 1, 1, 0, 0);
-    uint8_t *r = cfg[0][7 << 3];
-    memset(r + 0x60, 0x80, 4);
+    memset(cfg[0][7 << 3] + 0x60, 0x80, 4);
     pir(0, 7 << 3, 0, 0x8086, 0x7110);
     slot(0, 7 << 3, LINKS(0, 0, 0, 0x63), 0xdef8, 0);
     slot(0, 9 << 3, LINKS(0x60, 0x61, 0x62, 0x63), 0xdef8, 1);
     slot(0, 10 << 3, LINKS(0x61, 0x62, 0x63, 0x60), 0xdef8, 2);
     slot(0, 1 << 3, LINKS(0x60, 0x61, 0, 0), 0xdef8, 0);
     pir_install(0xd000);
+}
+static void test_isa_typical(void)
+{
+    unrouted_agp_desktop();
+    uint8_t *r = cfg[0][7 << 3];
     run();
     assert(r[0x63] == 9 && r[0x60] == 10 && r[0x61] == 11 && r[0x62] == 0x80);
     assert(elcr[0] == 0x00 && elcr[1] == 0x0e && !held(5) && held(9) && held(10) && held(11));
@@ -1025,8 +1032,9 @@ static void test_isa_typical(void)
     run();
     assert(cfg[0][7 << 3][0x60] == 5 && fn_has(0, 11, 0, "route=kept irq=5"));
     /* The BIOS data area's COM ports (com.c com_bda_discover: 3F8h/3E8h on
-     * 4, 2F8h/2E8h on 3) count as active ISA users: with COM2 present a
-     * link that can take 3 or 4 takes 4; with COM1 it takes 3. */
+     * 4, 2F8h/2E8h on 3) own their IRQs (round 3, N1; round 2 penalised
+     * them): with COM2 present a link that can take 3 or 4 takes 4; with
+     * COM1 it takes 3; with both and 5 in the bitmap, 5. */
     one_link(0x8086, 0x7110, 0x8086, 0x7110, 0x60, 0x0018); cfg[0][7 << 3][0x60] = 0x80;
     lowmem[0x402] = 0xf8; lowmem[0x403] = 0x02;
     run();
@@ -1105,12 +1113,13 @@ static void test_resume(void)
     resume();
     assert(r[0x60] == 11 && r[0x61] == 9 && r[0x62] == 11 && r[0x63] == 11 && elcr[0] == 0 && elcr[1] == 0x0a);
     assert(cfg_writes == 3 && elcr_writes == 1 && address == 0x80001234);
-    assert(record("[pirq] resume links=4 reapplied=3 mismatch=0 refused=0 writes=4 elcr=0800->0a00"));
-    /* No Interrupt Line is rewritten: arch/sleep.c restores the headers. */
+    assert(record("[pirq] resume links=4 reapplied=3 mismatch=0 refused=0 lines=0 writes=4 elcr=0800->0a00"));
+    /* No Interrupt Line is rewritten: the firmware left them (after ACPI
+     * S3 arch/sleep.c restores the headers). */
     for (unsigned i = 0; i < cfg_writes; i++) assert(cfg_log[i].off >= 0x60 && cfg_log[i].off <= 0x63 && cfg_log[i].devfn == 7 << 3);
     /* A second resume, and one after the ACPI path restored the ELCR. */
     resume();
-    assert(!cfg_writes && !elcr_writes && record("links=4 reapplied=0 mismatch=0 refused=0 writes=0"));
+    assert(!cfg_writes && !elcr_writes && record("links=4 reapplied=0 mismatch=0 refused=0 lines=0 writes=0"));
     r[0x61] = 0x80;
     resume();
     assert(r[0x61] == 9 && cfg_writes == 1 && !elcr_writes && record("reapplied=1"));
@@ -1142,6 +1151,14 @@ static void test_resume(void)
     pcconf[0x43] = 0; pcconf[0x44] = 0x0f; elcr[1] = 0;
     resume();
     assert(pcconf[0x43] == 0x03 && pcconf[0x44] == 0x0d && pcconf[0x03] == 0 && elcr[1] == 0x04 && record("reapplied=1"));
+    /* Round 3, N6: a resume that finds the router as it was writes
+     * nothing, the sensitivity register included; a register the firmware
+     * reset alone is written back, once. */
+    resume();
+    assert(pcconf[0x44] == 0x0d && pcconf[0x03] == 0 && record("links=1 reapplied=0 mismatch=0 refused=0 lines=0 writes=0 elcr=0400->0400"));
+    pcconf[0x44] = 0x0f;
+    resume();
+    assert(pcconf[0x44] == 0x0d && pcconf[0x03] == 0 && record("links=1 reapplied=0 mismatch=0 refused=0 lines=0 writes=1"));
 }
 
 /* F6: Safe mode only records. F7: a compatibility-mode IDE function is not
@@ -1241,6 +1258,397 @@ static void test_sibling_line(void)
     assert(r[0x60] == 9 && line(0, 9, 0) == 9 && line(0, 10, 0) == 12 && !held(12) && legacy_owners_can_claim());
 }
 
+/* ---- round 3: the second review's findings (docs/directives/fx-pirq.md) ---- */
+
+/* The BDA's COM1 (3F8h, IRQ 4) and COM2 (2F8h, IRQ 3). */
+static void bda_com(bool com1, bool com2)
+{
+    if (com1) { lowmem[0x400] = 0xf8; lowmem[0x401] = 0x03; }
+    if (com2) { lowmem[0x402] = 0xf8; lowmem[0x403] = 0x02; }
+}
+/* com.c reserve_route(): the exclusive com-isa claims of IRQ 4 and 3. */
+static bool com_can_claim(void)
+{
+    unsigned before = claim_count, refused = conflicts;
+    bool ok = registry_claim(RES_IRQ, 4, 5, "com-isa", false) >= 0 && registry_claim(RES_IRQ, 3, 4, "com-isa", false) >= 0;
+    claim_count = before; conflicts = refused;
+    return ok;
+}
+/* N1: the IRQ of a COM port the BIOS data area lists is its owner's. com.c
+ * claims it exclusively and the port fails when the claim is refused, so a
+ * link never takes it: not adopted from a readback, not programmed from a
+ * function's line or from the bitmap, never level, never held. */
+static void test_com_owner(void)
+{
+    /* The review's probe Q1: PIRQA reads back 4, the ELCR bit is edge. */
+    uint8_t *r = desktop(11, 0xff); r[0x60] = 4; r[0x63] = 11; elcr[1] = 0x08; bda_com(true, true);
+    run();
+    assert(record("legacy_isa=0018") && fn_has(0, 9, 0, "readback=4 route=none irq=0 wanted=4 reason=legacy_owner") && fn_has(0, 9, 0, "claim=none"));
+    assert(elcr[0] == 0 && elcr[1] == 0x08 && !elcr_writes && !cfg_writes && line(0, 9, 0) == 0xff && !held(4) && !held(3) && com_can_claim());
+    /* The same with the ELCR bit already level: still not adopted. */
+    r = desktop(11, 0xff); r[0x60] = 4; r[0x63] = 11; elcr[0] = 0x10; elcr[1] = 0x08; bda_com(true, false);
+    run();
+    assert(fn_has(0, 9, 0, "route=none irq=0 wanted=4 reason=legacy_owner") && !elcr_writes && !cfg_writes && !held(4) && com_can_claim());
+    /* Without the port in the BDA the firmware's route is kept as before. */
+    r = desktop(11, 0xff); r[0x60] = 4; r[0x63] = 11; elcr[1] = 0x08; bda_com(false, true);
+    run();
+    assert(fn_has(0, 9, 0, "route=kept irq=4") && line(0, 9, 0) == 4 && elcr[0] == 0x10 && held(4) && !held(3));
+    /* Q2: the function's own stale line 4 on an unrouted link (Linux
+     * "assigned" with dev->irq): the link stays unrouted, the line stays. */
+    r = desktop(11, 4); r[0x63] = 11; elcr[1] = 0x08; bda_com(true, true);
+    run();
+    assert(r[0x60] == 0x80 && fn_has(0, 9, 0, "firmware_line=4 readback=0 route=firmware irq=4 wanted=4 reason=legacy_owner"));
+    assert(elcr[0] == 0 && !elcr_writes && !cfg_writes && !held(4) && com_can_claim());
+    /* Such a line is not a usable PCI line (N6): the driver polls, whatever
+     * the start order of com.c and the driver. */
+    assert(!pci_irq_routed(&inventory[3]) && pci_irq_routed(&inventory[2]));
+    /* Q3: a bitmap of 3 and 4 only, both ports present: not programmed. */
+    r = desktop(11, 0xff); r[0x63] = 11; elcr[1] = 0x08;
+    table[32 + 16 + 3] = 0x18; table[32 + 16 + 4] = 0x00; pir_install(0xd000); bda_com(true, true);
+    run();
+    assert(r[0x60] == 0x80 && fn_has(0, 9, 0, "route=none irq=0 wanted=0 reason=no_irq") && line(0, 9, 0) == 0xff);
+    assert(elcr[0] == 0 && !elcr_writes && !cfg_writes && !held(3) && !held(4) && com_can_claim());
+    /* A hardcoded link to 4 and a one-IRQ bitmap without a router. */
+    one_link(0x8086, 0x7110, 0x8086, 0x7110, 0xf4, 0x0010); bda_com(true, false); run();
+    assert(fn_has(0, 10, 0, "route=none irq=0 wanted=4 reason=legacy_owner") && line(0, 10, 0) == 0 && !cfg_writes && !elcr_writes && !held(4));
+    one_link(0x1234, 0x5678, 0x1234, 0x5678, 3, 0x0008); bda_com(false, true); run();
+    assert(fn_has(0, 10, 0, "route=none irq=0") && line(0, 10, 0) == 0 && !cfg_writes && !held(3) && com_can_claim());
+    /* A link kept on 3 at boot whose IRQ an exclusive owner has at resume
+     * is covered by test_resume; a link on a BDA port's IRQ is never
+     * recorded for resume at all. */
+    r = desktop(11, 0xff); r[0x60] = 4; r[0x63] = 11; elcr[1] = 0x08; bda_com(true, true);
+    run(); r[0x63] = 0x80;
+    resume();
+    assert(r[0x60] == 4 && r[0x63] == 11 && record("links=1 reapplied=1"));
+}
+
+/* N2: the sibling rule (F8) goes around the penalties, so it takes only 9,
+ * 10 or 11. The review's probe P4: an AGP card with a stale firmware line 5
+ * on unrouted PIRQA and a slot card without a line on the same link. */
+static void agp_sibling(unsigned vga_line)
+{
+    uint8_t *r = desktop(11, 0xff); r[0x63] = 11; elcr[1] = 0x08;
+    bridge(0, 1, 1, 1, 0, 0);
+    add(1, 0, 0, 0x121a, 0x0005, 3, 0, 1, vga_line);
+    slot(0, 1 << 3, LINKS(0x60, 0x61, 0, 0), 0xdef8, 0); pir_install(0xd000);
+}
+static void test_sibling_limit(void)
+{
+    uint8_t *r = cfg[0][7 << 3];
+    agp_sibling(5); run();
+    assert(r[0x60] == 9 && line(0, 9, 0) == 9 && fn_has(0, 9, 0, "route=programmed irq=9") && fn_has(1, 0, 0, "route=conflict irq=5 wanted=9"));
+    assert(elcr[0] == 0 && elcr[1] == 0x0a && !held(5) && held(9));
+    /* The ISA sound card's exclusive claim of IRQ 5 is still granted. */
+    assert(registry_claim(RES_IRQ, 5, 6, "audio-sb16", false) >= 0 && !conflicts);
+    /* The other typical-ISA lines of a sibling, display or not. */
+    static const uint8_t isa_lines[] = { 3, 4, 5, 6, 7 };
+    for (unsigned i = 0; i < ARRAY_SIZE(isa_lines); i++) {
+        agp_sibling(isa_lines[i]); run();
+        assert(r[0x60] == 9 && !(elcr[0] & (1u << isa_lines[i])) && !held(isa_lines[i]));
+        /* A slot card as the sibling, later in the inventory: the function
+         * without a line chooses from the bitmap, the sibling's conflict is
+         * recorded. */
+        desktop(11, 0xff); r[0x63] = 11; elcr[1] = 0x08;
+        add(0, 10, 0, 0x1274, 0x1371, 4, 1, 1, isa_lines[i]);
+        slot(0, 10 << 3, LINKS(0x60, 0x61, 0x62, 0x63), 0xdef8, 2); pir_install(0xd000);
+        run();
+        assert(r[0x60] == 9 && line(0, 9, 0) == 9 && line(0, 10, 0) == isa_lines[i] && records_with("route=conflict") == 1);
+    }
+    /* Above 11 too: with both IDE channels native 14 is a PCI IRQ, and a
+     * sibling's line 14 is still not taken before the bitmap's choice. */
+    desktop(11, 0xff); r[0x63] = 11; elcr[1] = 0x08;
+    add(0, 7, 1, 0x8086, 0x7111, 1, 1, 0, 0)->prog_if = 0x8f;
+    add(0, 10, 0, 0x1274, 0x1371, 4, 1, 1, 14);
+    slot(0, 10 << 3, LINKS(0x60, 0x61, 0x62, 0x63), 0xdef8, 2); pir_install(0xd000);
+    run();
+    assert(r[0x60] == 9 && line(0, 9, 0) == 9 && line(0, 10, 0) == 14 && !(elcr[1] & 0x40) && !held(14));
+    /* 9, 10 and 11 are taken, from a display function too: the E500 shape
+     * (socket 0 and the display on PIRQA) depends on it. */
+    for (unsigned irq = 9; irq <= 11; irq++) {
+        agp_sibling(irq); run();
+        assert(r[0x60] == irq && line(0, 9, 0) == irq && line(1, 0, 0) == irq && !records_with("route=conflict"));
+    }
+}
+
+/* N3: the table's PCI-exclusive list names the IRQs without an ISA user.
+ * IRQ 5's typical-ISA penalty (not in Linux's irq.c table) yields to it.
+ * The review's probe P1: every link unrouted, full bitmaps. */
+static void unrouted_desktop(unsigned exclusive, unsigned mask)
+{
+    machine();
+    add(0, 0, 0, 0x8086, 0x7190, 6, 0, 0, 0);
+    add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0);
+    add(0, 7, 1, 0x8086, 0x7111, 1, 1, 0, 0)->prog_if = 0x80;
+    add(0, 7, 2, 0x8086, 0x7112, 12, 3, 4, 0xff);
+    add(0, 9, 0, 0x10ec, 0x8139, 2, 0, 1, 0xff);
+    memset(cfg[0][7 << 3] + 0x60, 0x80, 4);
+    pir(0, 7 << 3, exclusive, 0x8086, 0x7110);
+    slot(0, 7 << 3, LINKS(0, 0, 0, 0x63), mask, 0);
+    slot(0, 9 << 3, LINKS(0x60, 0x61, 0x62, 0x63), mask, 1);
+    pir_install(0xd000);
+}
+static void test_exclusive_list(void)
+{
+    uint8_t *r = cfg[0][7 << 3];
+    /* exclusive=0020h: IRQ 5 is PCI-only, 9-11 are not. Linux gives both
+     * links 5 (penalty 0 and 1 against 100). */
+    unrouted_desktop(0x0020, 0xdef8); run();
+    assert(record("exclusive=0020") && r[0x63] == 5 && r[0x60] == 5 && elcr[0] == 0x20 && elcr[1] == 0 && held(5));
+    /* 5, 10 and 11 exclusive: 5, then 10 (Linux: the same). */
+    unrouted_desktop(0x0c20, 0xdef8); run();
+    assert(r[0x63] == 5 && r[0x60] == 10 && elcr[0] == 0x20 && elcr[1] == 0x04);
+    /* A list without 5, and no list: 5 keeps the typical-ISA penalty. */
+    unrouted_desktop(0x0e00, 0xdef8); run();
+    assert(r[0x63] == 9 && r[0x60] == 10 && elcr[0] == 0);
+    unrouted_desktop(0, 0xdef8); run();
+    assert(r[0x63] == 9 && r[0x60] == 10 && elcr[0] == 0);
+    /* The penalties Linux's own table keeps for a listed IRQ stay: 3 and 7
+     * in the list do not come before 9. */
+    unrouted_desktop(0x0e88, 0xdef8); run();
+    assert(r[0x63] == 9 && r[0x60] == 10 && elcr[0] == 0);
+    /* A listed 5 that an exclusive owner holds is still refused. */
+    unrouted_desktop(0x0020, 0xdef8); (void)registry_claim(RES_IRQ, 5, 6, "audio-sb16", false); run();
+    assert(r[0x63] == 9 && r[0x60] == 10 && elcr[0] == 0 && !conflicts);
+}
+
+/* N5: the Interrupt Line register after a resume. A VIA south bridge routes
+ * its internal devices by it, and the APM path restores no header. The
+ * review's probe P7: VIA 686, the internal USB function without a line. */
+static void test_resume_lines(void)
+{
+    machine();
+    add(0, 0, 0, 0x1106, 0x0305, 6, 0, 0, 0);
+    add(0, 7, 0, 0x1106, 0x0686, 6, 1, 0, 0);
+    add(0, 7, 2, 0x1106, 0x3038, 12, 3, 4, 0xff);
+    uint8_t *r = cfg[0][7 << 3];
+    r[0x55] = 0; r[0x56] = 0; r[0x57] = 0;
+    pir(0, 7 << 3, 0, 0x1106, 0x0686);
+    slot(0, 7 << 3, LINKS(1, 2, 3, 4), 0xdef8, 0);
+    pir_install(0xd000);
+    run();
+    assert(r[0x57] == 0x90 && line(0, 7, 2) == 9 && elcr[1] == 0x02);
+    /* The firmware's APM resume: the link, the ELCR and 3Ch as at POST. */
+    r[0x57] = 0; cfg[0][7 << 3 | 2][0x3c] = 0xff; elcr[0] = elcr[1] = 0;
+    address = 0x80004321;
+    resume();
+    assert(r[0x57] == 0x90 && elcr[1] == 0x02 && cfg[0][7 << 3 | 2][0x3c] == 9 && inventory[2].irq_line == 9 && address == 0x80004321);
+    assert(wrote(0, 7 << 3 | 2, 0x3c, 9) && cfg_writes == 2 && elcr_writes == 1);
+    assert(record("[pirq] resume links=1 reapplied=1 mismatch=0 refused=0 lines=1 writes=3 elcr=0000->0200"));
+    resume();
+    assert(!cfg_writes && !elcr_writes && record("links=1 reapplied=0 mismatch=0 refused=0 lines=0 writes=0"));
+    /* The E500 shape: the lines steering wrote and the firmware's own are
+     * written back where the register differs; a function that is not there
+     * now (a card without power, an undocked device) is not written. */
+    e500(); run();
+    cfg[0][4 << 3][0x3c] = 0xff; cfg[0][4 << 3 | 1][0x3c] = 0; cfg[0][9 << 3][0x3c] = 0;
+    memset(cfg[1][0], 0xff, 256);
+    resume();
+    assert(cfg[0][4 << 3][0x3c] == 11 && cfg[0][4 << 3 | 1][0x3c] == 9 && cfg[0][9 << 3][0x3c] == 11 && cfg[1][0][0x3c] == 0xff);
+    assert(cfg_writes == 3 && !elcr_writes && record("links=4 reapplied=0 mismatch=0 refused=0 lines=3 writes=3"));
+    /* A compatibility-mode IDE function's register is never written (F7),
+     * nor one of a function without a pin or without a valid line. */
+    uint8_t *d = desktop(11, 10); d[0x60] = 10; d[0x63] = 11; elcr[1] = 0x0c;
+    add(0, 7, 1, 0x8086, 0x7111, 1, 1, 1, 14)->prog_if = 0x8a;
+    add(0, 12, 0, 0x1274, 0x1371, 4, 1, 0, 5);
+    run();
+    assert(!cfg_writes);
+    cfg[0][7 << 3 | 1][0x3c] = 0; cfg[0][12 << 3][0x3c] = 0; cfg[0][7 << 3 | 2][0x3c] = 0;
+    resume();
+    assert(cfg[0][7 << 3 | 1][0x3c] == 0 && cfg[0][12 << 3][0x3c] == 0 && cfg[0][7 << 3 | 2][0x3c] == 11 && cfg_writes == 1 && record("lines=1 writes=1"));
+    /* A table without a known router: a guessed line is written back. */
+    one_link(0x1234, 0x5678, 0x1234, 0x5678, 3, 0x0400); run();
+    assert(fn_has(0, 10, 0, "route=guessed irq=10") && cfg[0][10 << 3][0x3c] == 10);
+    cfg[0][10 << 3][0x3c] = 0;
+    resume();
+    assert(cfg[0][10 << 3][0x3c] == 10 && record("links=0 reapplied=0 mismatch=0 refused=0 lines=1 writes=1"));
+    /* Safe mode and a machine without a table: nothing, not even a record. */
+    e500(); g_boot.flags = CBI_F_SAFE_MODE; run();
+    cfg[0][9 << 3][0x3c] = 0;
+    resume();
+    assert(!cfg_writes && !record_count && cfg[0][9 << 3][0x3c] == 0);
+    e500(); memset(bios, 0, sizeof(bios)); run();
+    cfg[0][9 << 3][0x3c] = 0;
+    resume();
+    assert(!cfg_writes && !record_count && cfg[0][9 << 3][0x3c] == 0);
+}
+
+/* N6: the Safe mode records are a dry run of steering: for every function
+ * the link's IRQ in a Safe mode boot (`wanted`, or the line kept) is the one
+ * a boot with steering gives it, and Safe mode still writes nothing. */
+static void two_unrouted_links(void) { unrouted_desktop(0, 0xdef8); }
+static void agp_sibling_5(void) { agp_sibling(5); }
+static void agp_sibling_11(void) { agp_sibling(11); }
+static void com_stale_line(void) { uint8_t *r = desktop(11, 4); r[0x63] = 11; elcr[1] = 0x08; bda_com(true, true); }
+/* Two functions without a line on a kept link, three with line 10 on
+ * another, and first in the inventory a function on an unrouted link that
+ * can take 9 or 10: its choice depends on how often the kept link's
+ * functions were counted before it (once each, as with steering on). */
+static void counted_once(void)
+{
+    machine();
+    add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0);
+    add(0, 8, 0, 0x10ec, 0x8139, 2, 0, 1, 0xff);
+    add(0, 9, 0, 0x1274, 0x1371, 4, 1, 1, 0xff);
+    add(0, 10, 0, 0x1274, 0x1371, 4, 1, 1, 0xff);
+    for (unsigned dev = 11; dev <= 13; dev++) add(0, dev, 0, 0x1274, 0x1371, 4, 1, 1, 10);
+    uint8_t *r = cfg[0][7 << 3];
+    r[0x60] = 9; r[0x61] = 10; r[0x62] = 0x80; r[0x63] = 0x80; elcr[1] = 0x06;
+    pir(0, 7 << 3, 0, 0x8086, 0x7110);
+    slot(0, 8 << 3, LINKS(0x62, 0, 0, 0), 0x0600, 1);
+    slot(0, 9 << 3, LINKS(0x60, 0, 0, 0), 0x0600, 2);
+    slot(0, 10 << 3, LINKS(0x60, 0, 0, 0), 0x0600, 3);
+    for (unsigned dev = 11; dev <= 13; dev++) slot(0, dev << 3, LINKS(0x61, 0, 0, 0), 0x0600, dev);
+    pir_install(0xd000);
+}
+static uint32_t dry_seed;
+#define DRY_RND() (dry_seed = dry_seed * 1664525u + 1013904223u, dry_seed >> 8)
+/* A generated PIIX4 machine: some links routed, some not, functions with
+ * and without a firmware line, a display and an IDE function among them. */
+static void generated(void)
+{
+    static const uint8_t lines[] = { 0xff, 0xff, 0xff, 0, 3, 4, 5, 7, 9, 10, 11, 12, 14 };
+    static const uint8_t routed[] = { 0x80, 0x80, 0x80, 0, 5, 9, 10, 11, 12, 3 };
+    static const uint16_t masks[] = { 0xdef8, 0x0e20, 0x0c00, 0x0e00, 0x0020, 0x0038, 0x1e00, 0x0200 };
+    static const uint16_t lists[] = { 0, 0, 0x0e00, 0x0020, 0x0c20, 0x0e20 };
+    machine();
+    add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0);
+    uint8_t *r = cfg[0][7 << 3];
+    for (unsigned i = 0; i < 4; i++) r[0x60 + i] = routed[DRY_RND() % ARRAY_SIZE(routed)];
+    pir(0, 7 << 3, lists[DRY_RND() % ARRAY_SIZE(lists)], 0x8086, 0x7110);
+    unsigned devices = 2 + DRY_RND() % 5;
+    for (unsigned d = 0; d < devices; d++) {
+        unsigned dev = 8 + d, kind = DRY_RND() % 8, pin = 1 + DRY_RND() % 4;
+        struct pci_func *p = add(0, dev, 0, 0x1234, 0x1000 + d, kind == 0 ? 3 : kind == 1 ? 1 : 2, kind == 1 ? 1 : 0, pin,
+                                 lines[DRY_RND() % ARRAY_SIZE(lines)]);
+        if (kind == 1) p->prog_if = (uint8_t)(0x80 | (DRY_RND() % 3 ? 0 : 5));
+        unsigned first = DRY_RND() % 4;
+        slot(0, dev << 3, LINKS((uint8_t)(0x60 + first), (uint8_t)(0x60 + (first + 1) % 4), (uint8_t)(0x60 + (first + 2) % 4),
+                                (uint8_t)(0x60 + (first + 3) % 4)), masks[DRY_RND() % ARRAY_SIZE(masks)], d + 1);
+    }
+    pir_install(0xd000);
+    bool com1 = DRY_RND() % 3 == 0, com2 = DRY_RND() % 3 == 0;
+    bda_com(com1, com2);
+}
+static void dry_run_matches(void (*build)(void), const char *name)
+{
+    uint8_t real[ARRAY_SIZE(inventory)];
+    uint32_t seed = dry_seed;
+    build(); run();
+    assert(functions <= PIRQ_FUNCS);
+    for (unsigned i = 0; i < functions; i++) {
+        real[i] = pirq_fn[i].wanted ? pirq_fn[i].wanted : pirq_fn[i].irq;
+        /* What steering gave a function is in the inventory and in its
+         * Interrupt Line register, whichever function routed the link. */
+        if (pirq_fn[i].irq) assert(inventory[i].irq_line == pirq_fn[i].irq && cfg[inventory[i].bus][inventory[i].dev << 3 | inventory[i].fn][0x3c] == pirq_fn[i].irq);
+    }
+    dry_seed = seed;
+    build(); g_boot.flags = CBI_F_SAFE_MODE; run();
+    assert(!cfg_writes && !elcr_writes && claim_count == 2 && record("held=0000"));
+    for (unsigned i = 0; i < functions; i++) {
+        unsigned dry = pirq_fn[i].wanted ? pirq_fn[i].wanted : pirq_fn[i].irq;
+        if (dry != real[i]) {
+            fprintf(stderr, "%s: function %u (%02x:%02x.%u): Safe mode says IRQ %u, steering gives %u\n", name, i, inventory[i].bus,
+                    inventory[i].dev, inventory[i].fn, dry, real[i]);
+            assert(!"the Safe mode dry run differs from a boot with steering");
+        }
+        /* Safe mode leaves the inventory and the register as they were. */
+        assert(inventory[i].irq_line == pirq_fn[i].firmware_line && cfg[inventory[i].bus][inventory[i].dev << 3 | inventory[i].fn][0x3c] == inventory[i].irq_line);
+    }
+}
+static void test_dry_run(void)
+{
+    /* The review's probe P9: two unrouted links. A boot with steering gives
+     * 9 and 10; round 2's Safe mode records said 9 for both. */
+    two_unrouted_links(); g_boot.flags = CBI_F_SAFE_MODE; run();
+    assert(fn_has(0, 7, 2, "route=none irq=0 wanted=9 reason=safe_mode") && fn_has(0, 9, 0, "route=none irq=0 wanted=10 reason=safe_mode"));
+    assert(!cfg_writes && !elcr_writes && claim_count == 2);
+    /* A function with a line on a link another function chose for: its
+     * record names the link's IRQ, and the route is not called a conflict
+     * (the link is not routed). */
+    agp_sibling(5); g_boot.flags = CBI_F_SAFE_MODE; run();
+    assert(fn_has(0, 9, 0, "route=none irq=0 wanted=9 reason=safe_mode") && fn_has(1, 0, 0, "route=firmware irq=5 wanted=9 reason=safe_mode"));
+    /* A refusal is recorded as on a boot with steering. */
+    com_stale_line(); g_boot.flags = CBI_F_SAFE_MODE; run();
+    assert(fn_has(0, 9, 0, "route=firmware irq=4 wanted=4 reason=legacy_owner"));
+    dry_run_matches(e500, "E500");
+    dry_run_matches(t23, "T23");
+    dry_run_matches(qemu_piix3, "QEMU PIIX3");
+    dry_run_matches(two_unrouted_links, "two unrouted links");
+    dry_run_matches(unrouted_agp_desktop, "unrouted AGP desktop");
+    dry_run_matches(agp_sibling_5, "AGP sibling on 5");
+    dry_run_matches(agp_sibling_11, "AGP sibling on 11");
+    dry_run_matches(com_stale_line, "stale line on a COM IRQ");
+    counted_once(); run();
+    assert(cfg[0][7 << 3][0x62] == 9 && line(0, 8, 0) == 9);
+    dry_run_matches(counted_once, "kept link counted once");
+    dry_seed = 0x2468ace;
+    for (unsigned round = 0; round < 3000; round++) dry_run_matches(generated, "generated machine");
+}
+
+/* Found by the dry-run comparison: a function that cannot program its link
+ * (a display function, Linux's VGA rule) and comes before the function
+ * that does. Round 1 and 2 wrote each function's line in its own turn, so
+ * the display was left without one although its link was routed. Linux
+ * gives every function on the link the IRQ (dev2->irq). */
+static void test_link_order(void)
+{
+    machine();
+    add(0, 0, 0, 0x8086, 0x7190, 6, 0, 0, 0);
+    add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0);
+    add(0, 8, 0, 0x121a, 0x0005, 3, 0, 1, 0xff);
+    add(0, 9, 0, 0x10ec, 0x8139, 2, 0, 1, 0xff);
+    uint8_t *r = cfg[0][7 << 3];
+    memset(r + 0x60, 0x80, 4);
+    pir(0, 7 << 3, 0, 0x8086, 0x7110);
+    slot(0, 8 << 3, LINKS(0x60, 0x61, 0x62, 0x63), 0xdef8, 1);
+    slot(0, 9 << 3, LINKS(0x60, 0x61, 0x62, 0x63), 0xdef8, 2);
+    pir_install(0xd000);
+    run();
+    assert(r[0x60] == 9 && line(0, 9, 0) == 9 && line(0, 8, 0) == 9 && wrote(0, 8 << 3, 0x3c, 9) && wrote(0, 9 << 3, 0x3c, 9));
+    assert(fn_has(0, 8, 0, "route=programmed irq=9 wanted=0 reason=ok") && fn_has(0, 8, 0, "claim=held") && fn_has(0, 9, 0, "route=programmed irq=9"));
+    assert(record("[pirq] done kept=0 programmed=2 other=0 unrouted=0 writes=4 held=0200 elcr=0000->0200") && pci_irq_routed(&inventory[2]));
+    /* Alone on its link the display function still gets nothing. */
+    table[32 + 16 + 2] = 0x61; pir_install(0xd000);     /* the card's INTA on PIRQB */
+    memset(r + 0x60, 0x80, 4); cfg[0][8 << 3][0x3c] = cfg[0][9 << 3][0x3c] = 0xff; inventory[2].irq_line = inventory[3].irq_line = 0xff;
+    elcr[1] = 0; claim_count = 2;
+    run();
+    assert(r[0x60] == 0x80 && r[0x61] == 9 && line(0, 8, 0) == 0xff && fn_has(0, 8, 0, "route=none irq=0 wanted=0 reason=vga_not_assigned"));
+    /* Safe mode names the same IRQ for it. */
+    table[32 + 16 + 2] = 0x60; pir_install(0xd000);
+    memset(r + 0x60, 0x80, 4); cfg[0][9 << 3][0x3c] = 0xff; inventory[3].irq_line = 0xff; elcr[1] = 0; claim_count = 2;
+    g_boot.flags = CBI_F_SAFE_MODE;
+    run();
+    assert(fn_has(0, 8, 0, "route=none irq=0 wanted=9 reason=safe_mode") && fn_has(0, 9, 0, "route=none irq=0 wanted=9 reason=safe_mode") && !cfg_writes);
+}
+
+/* N6: a line of a legacy owner is not reported as a usable PCI line. */
+static void test_routed_legacy(void)
+{
+    static const struct { uint8_t line, ide_prog_if; bool com1, routed; } cases[] = {
+        { 12, 0x80, false, false },     /* the PS/2 controller's */
+        { 14, 0x80, false, false },     /* a compatibility-mode primary channel */
+        { 15, 0x80, false, false },
+        { 14, 0x8f, false, true },      /* both channels native: a PCI IRQ */
+        { 15, 0x81, false, false },     /* primary native, secondary compatibility */
+        { 4, 0x80, true, false },       /* COM1 in the BDA */
+        { 4, 0x80, false, true },
+        { 5, 0x80, true, true }, { 9, 0x80, true, true }, { 11, 0x80, true, true },
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        uint8_t *r = desktop(11, cases[i].line); r[0x63] = 11; elcr[1] = 0x08; bda_com(cases[i].com1, false);
+        add(0, 7, 1, 0x8086, 0x7111, 1, 1, 0, 0)->prog_if = cases[i].ide_prog_if;
+        run();
+        if (pci_irq_routed(&inventory[3]) != cases[i].routed) {
+            fprintf(stderr, "case %u: line %u\n", i, cases[i].line);
+            assert(!"pci_irq_routed on a legacy owner's line");
+        }
+        assert(pci_irq_routed(&inventory[2]));
+    }
+    /* No IDE function at all: ata.c probes the ISA channels on 14 and 15. */
+    desktop(11, 14); run();
+    assert(!pci_irq_routed(&inventory[3]));
+}
+
 int main(void)
 {
     test_e500();
@@ -1260,9 +1668,18 @@ int main(void)
     test_resume();
     test_safe_mode_and_ide();
     test_sibling_line();
+    test_com_owner();
+    test_sibling_limit();
+    test_exclusive_list();
+    test_resume_lines();
+    test_dry_run();
+    test_link_order();
+    test_routed_legacy();
     puts("PCI interrupt steering: E500 shape (unrouted CardBus links and e100 programmed, USB kept, Safe mode records only), "
          "ICH, VIA, SiS, ALi, AMD and the other Linux routers, compatible-router entry, docking-station bridges, "
          "bad/absent tables and $IRT, ISA conflicts and penalties, QEMU PIIX3/PIIX4 and T23 routes kept with no write, "
          "bounded records; round 2: IRQ 12 and IDE 14/15 never steered, IRQ 5 and BDA COM penalties, root-bus stop, "
-         "resume re-route, compatibility-mode IDE left alone, sibling line PASS");
+         "resume re-route, compatibility-mode IDE left alone, sibling line; round 3: BDA COM IRQs never steered, "
+         "sibling line only 9-11, IRQ 5 by the exclusive list, 3Ch after resume, Safe mode dry run equals steering on "
+         "3000 generated machines, legacy lines not reported routed PASS");
 }

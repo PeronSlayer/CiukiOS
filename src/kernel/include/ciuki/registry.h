@@ -100,22 +100,26 @@ void registry_inventory_changed(void);
  * the inventory, and holds each steered line with a shareable registry
  * claim of owner "pci-steering" (Windows 98 "IRQ Holder for PCI Steering").
  * An IRQ an exclusive legacy owner uses (12: PS/2; 14/15: an IDE channel
- * not proven native; an exclusive registry claim) is never programmed,
- * made level, held or written to a line. A compatibility-mode IDE function
- * is not steered. Safe mode only records: no hardware write, no inventory
- * change, no holder. The boot log gets the table, its entries, the router
- * and one `[pirq] fn=` record per function. */
+ * not proven native; 3/4: a COM port the BIOS data area lists; an
+ * exclusive registry claim) is never programmed, made level, held or
+ * written to a line. A compatibility-mode IDE function is not steered.
+ * Safe mode only records: no hardware write, no inventory change, no
+ * holder; its records name the IRQ a boot with steering gives each link.
+ * The boot log gets the table, its entries, the router and one
+ * `[pirq] fn=` record per function. */
 void pci_irq_init(void);
 /* After a firmware suspend, before the devices resume: the links steering
  * found routed or programmed at boot that the firmware left unrouted get
- * their IRQ back, and their ELCR bits are level again. One `[pirq] resume`
- * record. Nothing in Safe mode. */
+ * their IRQ back, their ELCR bits are level again, and a present
+ * function's Interrupt Line register is written back where it differs
+ * from the inventory. One `[pirq] resume` record. Nothing in Safe mode. */
 void pci_irq_resume(void);
 /* The inventory's line for a function; -ENOENT when it is not there. */
 int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line);
-/* The function has a usable INTx line (a pin, a line a PCI link can take,
- * INTx not disabled; a CardBus function: its bridge's line). No route
- * oracle: a driver whose functional test sees no interrupt falls back. */
+/* The function has a usable INTx line (a pin, a line a PCI link can take
+ * and no exclusive legacy owner has, INTx not disabled; a CardBus
+ * function: its bridge's line). No route oracle: a driver whose functional
+ * test sees no interrupt falls back. */
 bool pci_irq_routed(const struct pci_func *function);
 
 /* ICH3-M only, read-only H-page inspection. PCI address selection writes

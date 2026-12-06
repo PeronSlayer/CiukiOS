@@ -1,7 +1,8 @@
 # fx-pirq: PCI interrupt steering ($PIR table, PIRQ router programming)
 
 Directive `docs/directives/fx-pirq.md`, base upd13l (370c20f90). Written 2026-12-06; round 2 (the
-independent review's findings F1-F9 on commit 2cf530caf) added the same day and marked "round 2".
+independent review's findings F1-F9 on commit 2cf530caf) added the same day and marked "round 2";
+round 3 (the second review's findings N1-N6 on commit 0a3dd194a) likewise, marked "round 3".
 The hardware logs are private (`legacy/local/physical/e500-2026-12-04/`); only record grammar is
 quoted here. Host evidence only: no QEMU run and no hardware run belongs to this record.
 
@@ -40,6 +41,8 @@ quoted here. Host evidence only: no QEMU run and no hardware run belongs to this
 | Linux `drivers/acpi/pci_link.c` | v6.12 | <https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/acpi/pci_link.c> lines 425-449, 825-832 | round 2: `acpi_isa_irq_penalty` (the typical ISA IRQs), `acpi_penalize_isa_irq` |
 | Linux `arch/x86/pci/common.c` | v6.12 | <https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/x86/pci/common.c> lines 691-701 | round 2: `pcibios_enable_device` calls `pcibios_enable_irq` (the re-route when a driver re-enables its device) |
 | Linux `arch/x86/kernel/i8259.c` | v6.12 | <https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/x86/kernel/i8259.c> lines 236-258 | round 2: `save_ELCR`/`restore_ELCR` in `i8259A_suspend`/`i8259A_resume` |
+| Linux `drivers/pci/pci.c` | v6.12 | <https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/pci.c>, functions `pci_restore_state`, `pci_restore_config_space`, `pci_restore_config_space_range` (text read on 2026-12-06; no line numbers taken) | round 3: every resume restores configuration dwords 0-15, so 3Ch, for normal, bridge and CardBus headers |
+| Linux `drivers/pci/quirks.c` | v6.12 | <https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/quirks.c>, function `quirk_via_vlink` and its `DECLARE_PCI_FIXUP_ENABLE(PCI_VENDOR_ID_VIA, PCI_ANY_ID, quirk_via_vlink)` (text read on 2026-12-06; no line numbers taken) | round 3: a VIA south bridge's internal devices route by 3Ch; Linux rewrites it at every `pci_enable_device` |
 | Microsoft, PCI IRQ Routing Table Specification | 1.0, 27 February 1996 | <https://web.archive.org/web/20050906105729id_/http://www.microsoft.com/whdc/archive/pciirq.mspx> | the table and slot layouts, link and bitmap meaning |
 | Intel 82371AB PIIX4 data sheet | 290562-001, April 1997 | <https://web.archive.org/web/20080218160203id_/http://download.intel.com/design/intarch/datashts/29056201.pdf> | PIRQRC[A:D] (4.1.10), ELCR1/ELCR2 (4.2.2.9-10), interrupt steering (8.6.8) |
 | Microsoft KB 182604, Description of PCI Bus IRQ Steering | rev. 2.1 | <https://web.archive.org/web/20070205082434id_/http://support.microsoft.com:80/kb/182604> | the IRQ holder, "generally does not" change the BIOS's settings |
@@ -103,6 +106,19 @@ What each source says, as far as the implementation depends on it:
   serial", "IRQ5 sometimes SoundBlaster", "IRQ6", "IRQ7 parallel, spurious", "IRQ8 rtc, sometimes";
   0 for 9, 10, 11; `PIRQ_PENALTY_ISA_USED` for "IRQ12 mouse", "IRQ13 fpe, sometimes", "IRQ14
   ide0", "IRQ15 ide1". `irq.c`'s own table has 1000 for 3, 4, 6, 7, 12 and 0 for 5.
+- **Linux, round 3.** `irq.c:45-48`: `pirq_penalty` is 0 for IRQ 5. `irq.c:1662-1668`: with a
+  non-empty exclusive list only the IRQs outside it get +100; nothing is cleared. `irq.c:1467-1474`:
+  the bitmap choice is the first IRQ with the lowest penalty that `can_request_irq` accepts.
+  `irq.c:1489-1490`: "assigned" needs `(dev->class >> 8) != PCI_CLASS_DISPLAY_VGA`; a display
+  function's own line never programs a link, but the loop after it gives every device on the link
+  the IRQ another device's lookup found or assigned (`dev2->irq = irq`). `pci.c`
+  `pci_restore_config_space` restores dwords 10-15, 4-9 and 0-3 of a normal header, 12-15, 9-11
+  and 0-8 of a bridge header and 0-15 of any other (CardBus), each only where the register
+  differs from the saved value; `pci_restore_state` calls it. `quirks.c` `quirk_via_vlink`: "This
+  is an internal VLink device on a PIC interrupt. The BIOS ought to have set this but may not
+  have, so we redo it", then `pci_write_config_byte(dev, PCI_INTERRUPT_LINE, new_irq)` when the
+  register differs from `dev->irq`; it is an enable fixup, so it runs again when a driver
+  re-enables its device after a resume.
 
 ## Decisions
 
@@ -126,8 +142,8 @@ What each source says, as far as the implementation depends on it:
    writing it for every function covers that case too. A function that has a line keeps it, also
    when its link routes elsewhere (Linux's conflict rule); the record says `route=conflict`.
 4. **`can_request_irq`** (`pirq_can_request`) is the registry's exclusive IRQ claims present at
-   that point (timer, cascade, the logger's UART) and the legacy owners of decision 10. The other
-   legacy users are covered by penalties (decision 11).
+   that point (timer, cascade, the logger's UART) and the legacy owners of decision 10
+   (`pirq_legacy_owned`). The other legacy users are covered by penalties (decision 11).
 5. **IRQ 0, 1, 2, 8 and 13 are never assigned and never made level-triggered** (PIIX4 4.1.10 and
    4.2.2.9-10; the same set `irq_chain_add` refuses). A router that reads back one of them is
    recorded (`reason=reserved_irq`) and left alone. Linux excludes 0-2 by `pcibios_irq_mask` and
@@ -144,10 +160,21 @@ What each source says, as far as the implementation depends on it:
    irq=0 wanted=N reason=safe_mode`, `wanted` being the IRQ its link has or steering would have
    programmed. This is the "Use IRQ Steering" check box of Windows 98 cleared: "Windows 98 will no
    longer dynamically allocate interrupts but will instead rely on your BIOS to do so".
+   **Round 3 (N6): the Safe mode records are a dry run.** The choice made for an unrouted link is
+   remembered (in memory only) and the penalties count as on a boot with steering, so `wanted` is
+   that boot's IRQ for every link: two unrouted links show 9 and 10, where round 2 showed 9
+   twice. A function with a line on a link another function would have routed elsewhere shows
+   `route=firmware irq=<its line> wanted=<the link's> reason=safe_mode` (not `conflict`: the link
+   is not routed). A refusal shows `reason=legacy_owner` as on a boot with steering. The dry run
+   assumes the router accepts the write.
 8. **`pci_irq_routed` is no longer an oracle** (directive item 3). It is true for a function with
    a pin, a line a PCI link can take and INTx not disabled; a CardBus card's function goes through
    its bridge as before. The drivers' own functional tests (yenta's `yenta_probe_cb_irq`, the
    network worker's missed-interrupt detection) decide the fallback, as today.
+   **Round 3 (N6): a legacy owner's line (decision 10) is not a usable line.** Before, the driver
+   of a function the firmware left on 12, 14 or 15 tried a shared claim and was refused only
+   because input and ATA start first (`init.c`); now the answer does not depend on that order.
+   The outcome is the same: the driver polls.
 9. **`pci_scan` reads 3Ch/3Dh for PCI-PCI and CardBus bridge headers too**, as Linux
    `pci_read_irq`.
 
@@ -162,13 +189,21 @@ What each source says, as far as the implementation depends on it:
       the ISA channels on 14 and 15. **IRQ 14 (15) is a PCI IRQ only on evidence**: at least one IDE
       function (class 01/01) and every one with the primary (secondary) channel in native mode.
     - an exclusive registry claim (timer, cascade, the logger's UART).
+    - **round 3 (N1): the IRQ of a legacy COM port the BIOS data area lists** (40:00h; 3F8h/3E8h:
+      4, 2F8h/2E8h: 3, the mapping of `com.c` `com_bda_discover`). `com.c` `reserve_route()` claims
+      it exclusively as `com-isa` and the port fails when the claim is refused. Round 2 only
+      penalised it, so a link that read back 4, a function's stale line 4 or a bitmap of 3 and 4
+      alone still took the IRQ, made it level and held it. A BIOS lists a port only when it is
+      enabled, so a PCI route on its IRQ is a firmware inconsistency; the PCI function keeps its
+      line and polls, as before this work. The record field `legacy_isa=` is their bitmap.
 
     For such an IRQ: an unrouted link is not programmed with it (not from the bitmap, not from the
     function's own line); a link that reads it back is not adopted (no ELCR write, the IRQ is not
     given to functions without a line); no `pci-steering` holder; no 3Ch write. The function keeps
     the line the firmware gave it and its record says `reason=legacy_owner wanted=N`. A PCI driver
     on such a line shares or polls exactly as before this work.
-11. **IRQ 5 has the typical-ISA penalty, and the BDA's COM ports are penalised** (round 2, F3).
+11. **IRQ 5 has the typical-ISA penalty** (round 2, F3; the BDA's COM ports, penalised in round 2,
+    are legacy owners since round 3, decision 10).
     Steering runs right after `registry_init`, before any ISA device is known: ISA PnP isolation
     (`drivers/audiomore/isapnp.c`, `drivers/netlinux/isa.c`) and the ACPI `_CRS` inventory start
     with the drivers, so their IRQs cannot be fed in yet. Linux has those scans behind it when a
@@ -179,10 +214,15 @@ What each source says, as far as the implementation depends on it:
       other IRQs `pci_link.c` lists need no change: 3, 4, 6, 7 already carry 1000; 8 and 13 are
       never PCI IRQs (decision 5); 12, 14, 15 fall under decision 10;
     - the legacy owners known at boot are fed in: the COM ports of the BIOS data area (40:00h),
-      with the IRQs `com.c` `com_bda_discover` gives them (3F8h/3E8h: 4; 2F8h/2E8h: 3), each +1000
-      as Linux `pirq_penalize_isa_irq(irq, 1)`. The record field `legacy_isa=` is their bitmap. The
+      with the IRQs `com.c` `com_bda_discover` gives them (3F8h/3E8h: 4; 2F8h/2E8h: 3). Round 2
+      added 1000 as Linux `pirq_penalize_isa_irq(irq, 1)`; round 3 refuses them (decision 10). The
       BDA's LPT ports carry no IRQ in `lpt.c`; the floppy controller's 6 and the parallel port's 7
-      keep the static 1000.
+      keep the static 1000;
+    - **round 3 (N3): the table's PCI-exclusive list outranks the typical-ISA guess for IRQ 5.**
+      The list is the firmware's statement of the IRQs without an ISA user. When it names 5, IRQ
+      5's penalty is 0, as in `irq.c`'s own table, and steering chooses what Linux chooses (with
+      `exclusive=0020h`: 5; round 2 chose 9 and 10). The penalties Linux itself keeps for a listed
+      IRQ (1000 for 3, 4, 6, 7, 12) stay, so a list that names 3 or 7 does not put them before 9.
 
     What remains uncovered is a jumpered or PnP ISA card on 9, 10 or 11, as under Linux without
     `pci=irqmask` or a BIOS "reserved for legacy ISA" setting (which shows in the table's bitmaps
@@ -200,7 +240,16 @@ What each source says, as far as the implementation depends on it:
 14. **A function without a line takes a sibling's firmware line** (round 2, F8) when another
     function on the same unrouted link has one that the bitmap and decision 10 allow. In Linux the
     first driver to enable its device chooses for the link and a sibling with another line is left
-    in "IRQ routing conflict"; this is Linux's outcome when the sibling's driver loads first.
+    in "IRQ routing conflict".
+    **Round 3 (N2): only when that line is 9, 10 or 11.** The rule goes around the penalties, and
+    the sibling may be a display function, whose line Linux never lets program a link and which
+    may be stale: an AGP card on a stale line 5 made a slot card on the same link take IRQ 5 from
+    an ISA sound card. Among 9, 10 and 11 the bitmap choice could have given the same IRQ. Round
+    2's sentence "this is Linux's outcome when the sibling's driver loads first" does not hold for
+    a display sibling and is withdrawn. A display sibling's line 9, 10 or 11 is still taken: the
+    E500 model (socket 0 and the display on PIRQA, the display on 11) depends on it. Consequence:
+    a sibling on 3-7 that comes later in the inventory is left in `route=conflict`, where round 2
+    gave the link its line; when it comes first, its own line programs the link as in Linux.
 15. **A firmware resume re-applies the links** (round 2, F5). `arch/sleep.c` restores the ELCR and
     configuration bytes 00h-3Fh; the router's link registers are above that, and the firmware's
     resume code writes its own values there. `pci_irq_resume` (called after `pic_pit_resume` on the
@@ -211,6 +260,23 @@ What each source says, as far as the implementation depends on it:
     is left and counted. Linux does the same in two places: `i8259A_resume` restores the ELCR, and
     a driver's `pci_enable_device` on resume reaches `pcibios_lookup_irq(dev, 1)`, which finds the
     link unrouted and programs `dev->irq` ("assigned").
+    **Round 3 (N5): the Interrupt Line register is written back too.** For every function of the
+    inventory that is present (its vendor ID reads back), has a pin and a valid line and is not a
+    compatibility-mode IDE function, 3Ch is written where it differs from the inventory's line.
+    A VIA south bridge routes its internal devices by that register, and the APM path restores no
+    header (after ACPI S3 `arch/sleep.c` does, so nothing is written there). Linux:
+    `pci_restore_state` and `quirk_via_vlink`. The record counts them (`lines=`). This also runs
+    on a machine whose table names no known router (a guessed or hardcoded line).
+    **Round 3 (N6):** FinALi's sensitivity register 44h is written only when a bit changes, so a
+    resume that finds the router as it was reports `writes=0`.
+    **Round 3 (N4):** `tests/host/pci_irq_sources_test.py` fixes both call sites in source order.
+16. **A function takes its link's IRQ whichever function routed the link** (round 3, found by the
+    dry-run comparison). Rounds 1 and 2 wrote each function's line in its own turn of one loop. A
+    function that cannot program its link (a display function, Linux's VGA rule) and comes before
+    the function that does was left without a line although its link was now routed; a function
+    given an IRQ by another function's guess was recorded as `route=firmware`. Now every lookup
+    runs before any line is written, and the function that routes a link records the route for
+    every function without a line on it, as Linux sets `dev2->irq` for all of them.
 
 Not ported from Linux (round 2, F9), and why it is acceptable:
 
@@ -242,14 +308,14 @@ All at boot, in this order, bounded by the table and the inventory (at most 3 + 
 [pirq] entry=0 dev=00:04.0 slot=0 a=60/0e20 b=61/0e20 c=00/0e20 d=00/0e20
 [pirq] fn=00:04.0 id=104c:ac1b class=0607 pin=A entry=00:04/A link=60 mask=0e20 firmware_line=255 readback=0 route=programmed irq=11 wanted=0 reason=ok mask_mismatch=0 claim=held
 [pirq] done kept=1 programmed=4 other=0 unrouted=0 writes=6 held=0a00 elcr=0800->0a00
-[pirq] resume links=4 reapplied=3 mismatch=0 refused=0 writes=4 elcr=0800->0a00
+[pirq] resume links=4 reapplied=3 mismatch=0 refused=0 lines=0 writes=4 elcr=0800->0a00
 ```
 
 (The values are those of the host test's E500 model, not of the machine.)
 
 - `table=none` when there is no valid table; `table=$IRT` for a converted AMI table.
 - `legacy_isa=` (on the `router=` line, or on the `table=none` line): the IRQs of the BDA's COM
-  ports, penalised as active ISA users.
+  ports, which no link takes (decision 10).
 - `router=none` with the address the table names when no handler accepts the device.
 - `entry=`: one line per table entry, the first 32; `entries_omitted=N` after them.
 - `fn=`: one line per function with a pin. `pin` is the function's, `entry=bus:dev/pin` the table
@@ -260,16 +326,18 @@ All at boot, in this order, bounded by the table and the inventory (at most 3 + 
   `not_connected`, `no_router`, `no_irq`, `vga_not_assigned`, `safe_mode`, `reserved_irq`,
   `legacy_owner` (decision 10), `compat_ide` (decision 13); `wanted` is the IRQ the function did
   not take: the link's on a conflict, the link's or the one steering would have programmed for
-  `safe_mode`, `legacy_owner` and `compat_ide`, the readback for `reserved_irq`;
+  `safe_mode` (the IRQ a boot with steering gives the link, decision 7), `legacy_owner` and
+  `compat_ide`, the readback for `reserved_irq`;
   `mask_mismatch=1` when the firmware's line is not in the link's bitmap; `claim` one of `held`,
   `none`, `exclusive_owner`, `refused`.
 - `done`: the counts, the number of hardware writes, the held lines and the ELCR before and after.
   `unrouted` counts the functions with a pin left without a line, a compatibility-mode IDE
   function included.
-- `resume`: one line per firmware resume when steering is on and a router is known. `links` is the
+- `resume`: one line per firmware resume when steering is on and a table was found. `links` is the
   number of links found routed or programmed at boot, `reapplied` those written back, `mismatch`
   those the firmware routed to another IRQ (left), `refused` those whose IRQ an exclusive owner
-  has by now or the router would not take.
+  has by now or the router would not take, `lines` the Interrupt Line registers written back
+  (round 3), `writes` every hardware write of the resume.
 
 The schema table (`apps/hwreport/log_schema.inc`) carries the tag with every string value as an
 enumeration.
@@ -340,6 +408,46 @@ holder's own legacy check (the lookup refuses first), the bus-0 stop (the bus-or
 it), the bitmap choice for a compatibility-mode IDE function (the programming step refuses it), the
 Safe mode gate on the 3Ch write (no IRQ is assigned in Safe mode).
 
+Round 3 changed these expectations: the `resume` record has `lines=`; `pci_irq_routed` is false
+for a line of a legacy owner. The E500, T23 and QEMU models give the same routes and writes as in
+round 2. Round 3 tests, each failing on commit 0a3dd194a (every function was run alone against
+that commit's `pci_irq.c`):
+
+- N1 (`test_com_owner`): the review's probes Q1 (a link that reads back 4, ELCR edge or level),
+  Q2 (a function's stale line 4 on an unrouted link) and Q3 (a bitmap of 3 and 4 only), a
+  hardcoded link to 4, a one-IRQ bitmap without a router: nothing adopted, programmed, made level
+  or held, and the `com-isa` claims of 3 and 4 succeed in the model's registry. Without the port
+  in the BDA the firmware's route on 4 is kept as before.
+- N2 (`test_sibling_limit`): the review's probe P4 (an AGP card on a stale line 5): the slot card
+  takes 9 and an ISA sound card's claim of 5 succeeds; the same for sibling lines 3, 4, 6, 7 of a
+  display or a slot card, and for 14 with native IDE channels; 9, 10 and 11 are taken.
+- N3 (`test_exclusive_list`): the review's probe P1 (`exclusive=0020h`: both links take 5;
+  `0c20h`: 5 then 10), lists without 5 and no list (9 and 10), a list that names 3 and 7, a
+  listed 5 an exclusive owner holds.
+- N4 (`tests/host/pci_irq_sources_test.py`): `acpi_sleep` calls `pci_irq_resume()` once, as its
+  own statement at the function's brace depth, after the sleep call and `pic_pit_resume()` and
+  before `power_devices_resume()`; `platform_resume` calls it after `pic_pit_resume()` inside
+  `if(timers)` and before the worker is woken. Ten mutated copies of the two files (call removed,
+  moved, made conditional, commented out) all fail it.
+- N5 (`test_resume_lines`): the review's probe P7 (VIA 686, the internal USB function): link, ELCR
+  bit and 3Ch come back; the E500 model with three registers reset; an absent function, a
+  compatibility-mode IDE function and a function without a pin are not written; a guessed line on
+  a machine without a known router; Safe mode and no table do nothing.
+- N6: FinALi on a resume that changed nothing (`writes=0`) and one that reset 44h alone
+  (`test_resume`); `test_dry_run`: the review's probe P9 (two unrouted links: 9 and 10), and for
+  the E500, T23, QEMU and five other models and 3000 generated PIIX4 machines (routed and
+  unrouted links, lines 0-14, display and IDE functions, exclusive lists, BDA COM ports) the IRQ
+  the Safe mode records name for each function equals the one a boot with steering gives it,
+  while Safe mode writes nothing; `test_routed_legacy`: `pci_irq_routed` on 12, 14, 15, 4 with
+  and without their owners.
+- Decision 16 (`test_link_order`): a display function without a line before the slot card that
+  programs their link gets the line, the 3Ch write, the record and the holder.
+
+A bounded mutation run of the round 3 code (31 single-change mutants, one at a time, each compiled
+and run once under a time limit, only the exit code and the last 4 KiB of output kept): 29 failed
+the suite at once; tests were added for the other two (a sibling's line above 11; the Safe mode
+pre-pass counting a kept link's functions once) and all 31 fail it now.
+
 These machine models are built from public register layouts; the real tables of the T23 and the
 E500 are not in the tree. The first boot of each gives them (`[pirq] entry=` records).
 
@@ -354,11 +462,16 @@ E500 are not in the tree. The first boot of each gives them (`[pirq] entry=` rec
   function with a pin and `firmware_line=255` (or 0) other than the IDE one would take its link's
   IRQ and add one write; the host model has none. The CardBus bridges now have a line, so the PC
   Card port uses the PCI interrupt where it polled. After a standby: `[pirq] resume ...
-  reapplied=0 mismatch=0`.
+  reapplied=0 mismatch=0 refused=0 lines=0 writes=0`. A non-zero `lines` would mean the firmware
+  changed an Interrupt Line register over the suspend and CiukiOS put the boot value back.
 - E500, after a standby: `[pirq] resume` with `reapplied=` equal to the links programmed at boot
   (or 0 if its firmware restores them), then the CardBus sockets and the e100 still in IRQ mode.
 - Any machine: no `fn=` line with `irq=12`, `irq=14` or `irq=15` and `route=kept`/`programmed`;
-  `held=` without bits 12, 14, 15; keyboard, PS/2 mouse and the boot disk as before.
+  `held=` without bits 12, 14, 15; keyboard, PS/2 mouse and the boot disk as before. Round 3: the
+  same for the bits of `legacy_isa=` (IRQ 3 and 4 with COM1 and COM2 enabled), and the COM ports
+  as before.
+- A Safe mode boot (round 3): the same records with `steering=safe_mode`, `writes=0`,
+  `held=0000`; each `wanted=` is the IRQ the next boot with steering gives that function's link.
 
 ## Statements this record supersedes
 

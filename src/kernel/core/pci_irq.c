@@ -26,21 +26,25 @@
  *    (i8042 and the firmware-input fallback claim 1 and 12 together and
  *    fail whole on a foreign reservation), IRQ 14/15 unless every IDE
  *    function of the inventory has that channel in native mode (ata.c
- *    claims a compatibility-mode or ISA channel's IRQ exclusively), and
- *    the registry's exclusive claims (timer, cascade, the logger's UART).
- *    Such an IRQ is never programmed into a link, never taken from a link
- *    that reads it back, never made level-triggered, never held and never
- *    written to a function's line: Linux's own IDE and i8042 handlers
- *    survive what Linux does there, these owners do not;
+ *    claims a compatibility-mode or ISA channel's IRQ exclusively), the
+ *    IRQs of the legacy COM ports the BIOS data area lists (com.c claims
+ *    them exclusively as com-isa), and the registry's exclusive claims
+ *    (timer, cascade, the logger's UART). Such an IRQ is never programmed
+ *    into a link, never taken from a link that reads it back, never made
+ *    level-triggered, never held and never written to a function's line:
+ *    Linux's own IDE, i8042 and 8250 handlers survive what Linux does
+ *    there, these owners do not. Linux only penalises an active ISA IRQ
+ *    (pirq_penalize_isa_irq) because it assigns after the ISA PnP and
+ *    ACPI resource scans; steering runs before them;
  *  - IRQ 5 carries the "typical ISA" penalty of Linux
  *    drivers/acpi/pci_link.c (acpi_isa_irq_penalty: "IRQ5 sometimes
- *    SoundBlaster"), and the legacy COM ports of the BIOS data area are
- *    penalised as Linux penalises an active ISA PnP IRQ
- *    (pirq_penalize_isa_irq): steering runs before the ISA PnP and ACPI
- *    resource scans, which Linux has behind it when it assigns;
+ *    SoundBlaster") unless the table's PCI-exclusive list names it: then
+ *    it is 0 as in irq.c's own table, and steering chooses what Linux
+ *    chooses;
  *  - a function without a line on an unrouted link takes the firmware's
- *    line of another function on that link before a bitmap choice (in
- *    Linux the first driver to enable its device decides);
+ *    line of another function on that link before a bitmap choice, when
+ *    that line is 9, 10 or 11 (in Linux the first driver to enable its
+ *    device decides);
  *  - a compatibility-mode IDE function (class 01/01, both channels on
  *    14/15) is not steered: no link is programmed for it and its 3Ch is
  *    not written;
@@ -48,11 +52,14 @@
  *    and 4.2.2.9-10) is never assigned and never made level-triggered;
  *  - Safe mode only records (the "Use IRQ Steering" check box of Windows
  *    98 cleared: the firmware's routes are used as they are): no hardware
- *    write, no inventory change, no holder, no guessed line;
+ *    write, no inventory change, no holder, no guessed line. Its records
+ *    are a dry run: `wanted` is the IRQ a boot with steering gives the
+ *    function's link;
  *  - pci_irq_resume re-applies after a firmware suspend what Linux
  *    re-routes when a driver re-enables its device (pci_enable_device ->
  *    pcibios_enable_irq -> pcibios_lookup_irq "assigned") and restores
- *    with the ELCR (i8259A_resume, restore_ELCR).
+ *    with the ELCR (i8259A_resume, restore_ELCR) and with the saved
+ *    header (pci_restore_state: the Interrupt Line register).
  * Not ported from Linux: the two DMI quirks (broken_hp_bios_irq9 for HP
  * Pavilion N5400 notebooks, acer_tm360_irqrouting for the TravelMate 360),
  * pci=usepirqmask (PCI_USE_PIRQ_MASK; a line outside the bitmap is kept
@@ -97,6 +104,7 @@ struct pirq_fn {
     uint8_t readback;                   /* the router's answer before any write */
     uint8_t mismatch;                   /* the firmware's line is not in the bitmap */
     uint8_t wanted;                     /* the link's IRQ the function did not take (conflict, Safe mode, legacy) */
+    uint8_t dry;                        /* Safe mode: the IRQ a boot with steering gives a function without a line */
     uint16_t mask;
 };
 /* The routers of Linux's pirq_routers table, by its names. */
@@ -126,8 +134,10 @@ static const struct pci_func *pirq_router_dev;
 static unsigned pirq_penalty[16];
 static struct pirq_fn pirq_fn[PIRQ_FUNCS];
 static uint8_t pirq_set_links[32];      /* links this boot programmed */
-static uint8_t pirq_link_irq[256];      /* the IRQ of each link found routed or programmed (for resume) */
-static uint16_t pirq_legacy_isa;        /* IRQs of the legacy ports the BIOS data area lists */
+/* The IRQ of each link found routed or programmed (for resume); in Safe
+ * mode also the one steering would have programmed (for the records). */
+static uint8_t pirq_link_irq[256];
+static uint16_t pirq_legacy_isa;        /* IRQs of the legacy COM ports the BIOS data area lists */
 static uint16_t pirq_level_done;        /* elcr_set_level_irq's elcr_irq_mask */
 static uint16_t pirq_held;              /* lines with a pci-steering claim */
 static bool pirq_steer;
@@ -241,10 +251,14 @@ static void pirq_finali_lvl(unsigned pirq, unsigned irq)
     uint32_t f = irq_save();
     pc_conf_set(0x03, 0xc5);
     uint8_t trig = pc_conf_get(0x44);
-    pc_conf_set(0x44, trig & mask);
+    bool change = (trig & mask) != trig;
+    /* Linux writes the register back unconditionally; the value is the
+     * same. Written only when a bit changes, so that a resume that finds
+     * the router as it was counts no write. */
+    if (change) pc_conf_set(0x44, trig & mask);
     pc_conf_set(0x03, 0);
     irq_restore(f);
-    pirq_writes++;
+    if (change) pirq_writes++;
 }
 
 /* "ALI pirq entries are damn ugly": nibbles at 48h, IRQ numbers mapped. */
@@ -665,9 +679,8 @@ static const uint8_t *pirq_get_info(const struct pci_func *dev, unsigned *pin)
  * a native-mode channel. */
 static bool pirq_compat_ide(const struct pci_func *p)
 { return p->class_code == 1 && p->subclass == 1 && !(p->prog_if & 5); }
-/* Linux can_request_irq(irq, IRQF_SHARED) for the lines of this kernel: a
- * PCI link may take the IRQ only when no legacy owner claims it
- * exclusively, now or when its driver starts.
+/* An IRQ (below 16) of a legacy owner whose claim is exclusive in this
+ * kernel, whenever that owner starts:
  *  - IRQ 12: i8042.c acquire() and biosvm.c claim_input() claim IRQ 1 and
  *    12 as one transaction and refuse any other reservation on them, so a
  *    PCI claim of 12 takes the keyboard too;
@@ -676,26 +689,41 @@ static bool pirq_compat_ide(const struct pci_func *p)
  *    when the inventory has no IDE function at all. The IRQ is free only
  *    on evidence: at least one IDE function (class 01/01) and each one
  *    with that channel in native mode (bit 0 / bit 2 set);
- *  - an exclusive registry claim (timer, cascade, the logger's UART). */
-static bool pirq_can_request(unsigned irq)
+ *  - the IRQ of a legacy COM port the BIOS data area lists: com.c
+ *    reserve_route() claims it exclusively as com-isa and the port fails
+ *    when the claim is refused. A BIOS lists a port only when it is
+ *    enabled, so a PCI route on its IRQ is a firmware inconsistency. */
+static bool pirq_legacy_owned(unsigned irq)
 {
-    if (irq >= 16 || !(PIRQ_VALID & (1u << irq)) || irq == 12) return false;
-    for (unsigned i = 0; i < registry_count(); i++) {
-        const struct resource *r = registry_get(i);
-        if (r && r->type == RES_IRQ && r->state != RS_RELEASED && r->start == irq && !r->shareable) return false;
-    }
+    if (irq == 12 || (pirq_legacy_isa & (1u << irq))) return true;
     if (irq == 14 || irq == 15) {
         bool native = false;
         for (unsigned i = 0; i < pci_count(); i++) {
             const struct pci_func *p = pci_get(i);
             if (!p || p->vendor == 0xffff || p->class_code != 1 || p->subclass != 1) continue;
-            if (!(p->prog_if & (irq == 14 ? 1u : 4u))) return false;
+            if (!(p->prog_if & (irq == 14 ? 1u : 4u))) return true;
             native = true;
         }
-        return native;
+        return !native;
+    }
+    return false;
+}
+/* Linux can_request_irq(irq, IRQF_SHARED) for the lines of this kernel: a
+ * PCI link may take the IRQ only when no legacy owner claims it
+ * exclusively, now (an exclusive registry claim: timer, cascade, the
+ * logger's UART) or when its driver starts (pirq_legacy_owned). */
+static bool pirq_can_request(unsigned irq)
+{
+    if (irq >= 16 || !(PIRQ_VALID & (1u << irq)) || pirq_legacy_owned(irq)) return false;
+    for (unsigned i = 0; i < registry_count(); i++) {
+        const struct resource *r = registry_get(i);
+        if (r && r->type == RES_IRQ && r->state != RS_RELEASED && r->start == irq && !r->shareable) return false;
     }
     return true;
 }
+/* Linux dev->irq: the function's line, or in Safe mode (which assigns
+ * nothing) the one a boot with steering would have given it by now. */
+static unsigned pirq_line_of(const struct pirq_fn *f) { return f->irq ? f->irq : f->dry; }
 static void pirq_level(unsigned pirq, unsigned irq)
 {
     if (pirq_router.lvl) pirq_router.lvl(pirq, irq);
@@ -706,15 +734,20 @@ static void pirq_level(unsigned pirq, unsigned irq)
  * line is one the link may take. Linux has no such step: there the first
  * driver to enable its device chooses for the link, and a function whose
  * line differs is left with "IRQ routing conflict". Taking the line the
- * firmware already gave a sibling is the outcome of Linux when the
- * sibling's driver loads first, without the dependence on order. */
+ * firmware already gave a sibling removes the dependence on order.
+ * Only 9, 10 or 11: a sibling's line goes around the penalties, and the
+ * sibling may be a display function, whose line Linux never lets program
+ * a link ("assigned" excludes PCI_CLASS_DISPLAY_VGA) and which may be
+ * stale. A stale line 5 on an AGP card must not take IRQ 5 from an ISA
+ * sound card; among 9, 10 and 11 the bitmap choice could have given the
+ * same IRQ. */
 static unsigned pirq_sibling_line(unsigned index, unsigned pirq, unsigned mask)
 {
     for (unsigned j = 0; j < pci_count() && j < PIRQ_FUNCS; j++) {
         const struct pci_func *dev2 = pci_get(j);
-        unsigned line = pirq_fn[j].irq;
-        if (j == index || !dev2 || dev2->vendor == 0xffff || !dev2->irq_pin || dev2->irq_pin > 4 || !line ||
-            !(mask & (1u << line)) || pirq_compat_ide(dev2) || !pirq_can_request(line)) continue;
+        unsigned line = pirq_line_of(&pirq_fn[j]);
+        if (j == index || !dev2 || dev2->vendor == 0xffff || !dev2->irq_pin || dev2->irq_pin > 4 || line < 9 ||
+            line > 11 || !(mask & (1u << line)) || pirq_compat_ide(dev2) || !pirq_can_request(line)) continue;
         unsigned pin2 = dev2->irq_pin;
         const uint8_t *info2 = pirq_get_info(dev2, &pin2);
         if (info2 && info2[2 + (pin2 - 1) * 3] == pirq) return line;
@@ -728,6 +761,7 @@ static int pirq_lookup(unsigned index, bool assign)
     const struct pci_func *dev = pci_get(index);
     struct pirq_fn *st = &pirq_fn[index];
     unsigned dpin = dev->irq_pin, irq = 0;
+    const struct pirq_fn before = *st;
     st->route = st->irq ? PIRQ_FIRMWARE : PIRQ_NONE;
     st->wanted = 0; st->mismatch = 0;
     if (!dpin || dpin > 4) { st->reason = PIRQ_R_NO_PIN; return 0; }
@@ -743,7 +777,7 @@ static int pirq_lookup(unsigned index, bool assign)
     bool ide = pirq_compat_ide(dev), vga = dev->class_code == 3 && dev->subclass == 0;
     /* "Find the best IRQ to assign: use the one reported by the device if
      * possible." */
-    unsigned newirq = st->irq;
+    unsigned newirq = pirq_line_of(st);
     st->mismatch = newirq && !((1u << newirq) & mask);
     if (!newirq && assign && !ide && !(newirq = pirq_sibling_line(index, pirq, mask)))
         for (unsigned i = 0; i < 16; i++) {
@@ -759,6 +793,13 @@ static int pirq_lookup(unsigned index, bool assign)
     } else if (pirq_router.get && (irq = (unsigned)pirq_router.get(pirq)) != 0) {
         route = (pirq_set_links[pirq >> 3] & (1u << (pirq & 7))) ? PIRQ_PROGRAMMED : PIRQ_KEPT;
     }
+    /* Safe mode writes nothing, so its records are a dry run: the IRQ an
+     * earlier function chose for this unrouted link stands in for the
+     * router's answer, and the penalties count as on a boot with steering,
+     * so that `wanted` is that boot's IRQ for every link. `dry`: the link
+     * is not routed and the function's route stays what the firmware left. */
+    bool dry = false;
+    if (!irq && !fixed && !pirq_steer && pirq_link_irq[pirq]) { irq = pirq_link_irq[pirq]; dry = true; }
     if (irq) {
         /* What the link gives is used only when a PCI link may have that
          * IRQ. Otherwise nothing is touched: no ELCR bit, no line, no
@@ -769,8 +810,12 @@ static int pirq_lookup(unsigned index, bool assign)
             pirq_link_irq[pirq] = (uint8_t)irq;
             pirq_level(pirq, irq);
         }
-    } else if (!fixed && newirq && pirq_router.set && !vga && !ide && pirq_steer && pirq_can_request(newirq)) {
-        if (pirq_router.set(pirq, newirq)) {
+    } else if (!fixed && newirq && pirq_router.set && !vga && !ide && pirq_can_request(newirq)) {
+        if (!pirq_steer) {
+            pirq_link_irq[pirq] = (uint8_t)newirq;
+            irq = newirq;
+            dry = true;
+        } else if (pirq_router.set(pirq, newirq)) {
             pirq_set_links[pirq >> 3] |= (uint8_t)(1u << (pirq & 7));
             pirq_link_irq[pirq] = (uint8_t)newirq;
             pirq_level(pirq, newirq);
@@ -779,20 +824,33 @@ static int pirq_lookup(unsigned index, bool assign)
         }
     } else if (!fixed) {
         st->reason = !pirq_router.get && !pirq_router.set ? PIRQ_R_NO_ROUTER : ide ? PIRQ_R_COMPAT_IDE :
-                     !newirq ? PIRQ_R_NO_IRQ : vga ? PIRQ_R_VGA : !pirq_steer ? PIRQ_R_SAFE_MODE :
+                     !newirq ? PIRQ_R_NO_IRQ : vga ? PIRQ_R_VGA :
                      !pirq_can_request(newirq) ? PIRQ_R_LEGACY_OWNER : PIRQ_R_NO_IRQ;
-        /* What steering would have programmed, or was refused. */
-        if (st->reason == PIRQ_R_SAFE_MODE || st->reason == PIRQ_R_LEGACY_OWNER) st->wanted = (uint8_t)newirq;
+        /* What steering was refused. */
+        if (st->reason == PIRQ_R_LEGACY_OWNER) st->wanted = (uint8_t)newirq;
     }
     if (!irq) {
         /* "guessed": one IRQ in the bitmap and no answer from a router. */
-        if (pirq_steer && !ide && newirq && mask == (1u << newirq) && pirq_can_request(newirq)) {
+        if (!ide && newirq && mask == (1u << newirq) && pirq_can_request(newirq)) {
             route = PIRQ_GUESSED;
             irq = newirq;
-        } else return 0;
+            dry = !pirq_steer;
+        } else {
+            /* Nothing for the link from this function. What another
+             * function's guess for the link already gave it stays (a link
+             * that reads unrouted has an IRQ only by a guess). */
+            if (before.route == PIRQ_GUESSED || (!pirq_steer && before.dry)) {
+                st->route = before.route; st->reason = before.reason; st->wanted = before.wanted;
+            }
+            return 0;
+        }
     }
     /* "Update IRQ for all devices with the same pirq value"; "We refuse to
-     * override the dev->irq information." */
+     * override the dev->irq information." A function without a line takes
+     * the IRQ whichever function's lookup routed the link (Linux sets
+     * dev2->irq for all of them), so its route is recorded here too: a
+     * display function never programs a link, but it uses the one a later
+     * function programmed. */
     for (unsigned j = 0; j < pci_count() && j < PIRQ_FUNCS; j++) {
         const struct pci_func *dev2 = pci_get(j);
         if (!dev2 || dev2->vendor == 0xffff || !dev2->irq_pin || dev2->irq_pin > 4) continue;
@@ -803,19 +861,27 @@ static int pirq_lookup(unsigned index, bool assign)
             if (j == index) { st->wanted = (uint8_t)irq; st->reason = PIRQ_R_COMPAT_IDE; }
             continue;
         }
-        if (pirq_fn[j].irq && pirq_fn[j].irq != irq) {
-            if (j == index) { st->route = PIRQ_CONFLICT; st->wanted = (uint8_t)irq; st->reason = PIRQ_R_OK; }
+        if (pirq_line_of(&pirq_fn[j]) && pirq_line_of(&pirq_fn[j]) != irq) {
+            if (j != index) continue;
+            st->wanted = (uint8_t)irq;
+            if (dry) st->reason = PIRQ_R_SAFE_MODE;
+            else { st->route = PIRQ_CONFLICT; st->reason = PIRQ_R_OK; }
             continue;
         }
-        if (!pirq_fn[j].irq && !pirq_steer) {
+        pirq_penalty[irq]++;
+        struct pirq_fn *to = &pirq_fn[j];
+        if (!to->irq && !pirq_steer) {
             /* Safe mode: the link's IRQ is recorded, the function is left
              * without a line as the firmware left it. */
-            if (j == index) { st->wanted = (uint8_t)irq; st->reason = PIRQ_R_SAFE_MODE; }
+            to->dry = to->wanted = (uint8_t)irq;
+            to->reason = PIRQ_R_SAFE_MODE;
             continue;
         }
-        pirq_fn[j].irq = (uint8_t)irq;
-        pirq_penalty[irq]++;
-        if (j == index) { st->route = (uint8_t)route; st->reason = PIRQ_R_OK; }
+        if (!to->irq || j == index) {
+            if (dry) { to->wanted = (uint8_t)irq; to->reason = PIRQ_R_SAFE_MODE; }
+            else { to->route = (uint8_t)route; to->wanted = 0; to->reason = PIRQ_R_OK; }
+        }
+        to->irq = (uint8_t)irq;
     }
     return 1;
 }
@@ -871,22 +937,21 @@ static int pirq_hold(unsigned irq)
 }
 static unsigned pirq_elcr(void) { return inb(0x4d0) | (unsigned)inb(0x4d1) << 8; }
 
-/* Linux pirq_penalize_isa_irq(irq, active = 1), which its ISA PnP, PnP
- * BIOS and ACPI resource code call before any PCI IRQ is assigned. Here
- * steering runs before those scans (ISA PnP isolation and the ACPI _CRS
- * inventory start with the drivers), so the only ISA users known are the
- * legacy COM ports of the BIOS data area (40:00h), with the IRQs com.c
- * com_bda_discover gives them. The BDA's LPT ports carry no IRQ in lpt.c. */
-static void pirq_penalize_legacy(void)
+/* The ISA users known when steering runs. Linux's ISA PnP, PnP BIOS and
+ * ACPI resource code report theirs (pirq_penalize_isa_irq) before any PCI
+ * IRQ is assigned; here steering runs before those scans (ISA PnP
+ * isolation and the ACPI _CRS inventory start with the drivers), so the
+ * only ones known are the legacy COM ports of the BIOS data area (40:00h),
+ * with the IRQs com.c com_bda_discover gives them. They are legacy owners
+ * (pirq_legacy_owned). The BDA's LPT ports carry no IRQ in lpt.c. */
+static void pirq_legacy_ports(void)
 {
     uint16_t bases[4];
     memcpy(bases, P2V(0x400), sizeof(bases));
     pirq_legacy_isa = 0;
     for (unsigned i = 0; i < 4; i++) {
         unsigned irq = bases[i] == 0x3f8 || bases[i] == 0x3e8 ? 4 : bases[i] == 0x2f8 || bases[i] == 0x2e8 ? 3 : 0;
-        if (!irq) continue;
-        pirq_penalty[irq] += 1000;
-        pirq_legacy_isa |= (uint16_t)(1u << irq);
+        if (irq) pirq_legacy_isa |= (uint16_t)(1u << irq);
     }
 }
 
@@ -904,7 +969,7 @@ void pci_irq_init(void)
     memset(pirq_fn, 0, sizeof(pirq_fn));
     memset(pirq_set_links, 0, sizeof(pirq_set_links));
     memset(pirq_link_irq, 0, sizeof(pirq_link_irq));
-    pirq_penalize_legacy();
+    pirq_legacy_ports();
     pirq_level_done = 0; pirq_held = 0; pirq_writes = 0;
     pirq_router = (struct pirq_router){ .kind = PIRQ_K_NONE };
     pirq_router_dev = NULL;
@@ -916,8 +981,12 @@ void pci_irq_init(void)
     if (pirq_table) {
         pirq_find_router();
         unsigned exclusive = pirq_le16(pirq_table + 10);
-        /* pcibios_irq_init: an IRQ outside the table's PCI-exclusive list
-         * may have an ISA user. */
+        /* The table's PCI-exclusive list is the firmware's statement of
+         * the IRQs without an ISA user. IRQ 5's typical-ISA penalty, which
+         * irq.c's own table does not have, yields to it; the penalties
+         * Linux itself keeps for a listed IRQ (3, 4, 6, 7, 12) stay. */
+        if (exclusive & (1u << 5)) pirq_penalty[5] = 0;
+        /* pcibios_irq_init: an IRQ outside the list may have an ISA user. */
         if (exclusive)
             for (unsigned i = 0; i < 16; i++)
                 if (!(exclusive & (1u << i))) pirq_penalty[i] += 100;
@@ -973,16 +1042,21 @@ void pci_irq_init(void)
     /* "Still no IRQ? Try to lookup one..." (no assignment yet). */
     for (unsigned i = 0; i < count; i++) {
         const struct pci_func *p = pci_get(i);
-        if (p && p->vendor != 0xffff && p->irq_pin && !pirq_fn[i].irq) (void)pirq_lookup(i, false);
+        if (p && p->vendor != 0xffff && p->irq_pin && !pirq_fn[i].irq && !pirq_fn[i].dry) (void)pirq_lookup(i, false);
     }
     /* pirq_enable_irq for every function, at boot (a CiukiOS choice: Linux
-     * in PIC mode does it at pci_enable_device). */
+     * in PIC mode does it at pci_enable_device). All the lookups come
+     * before any function's line is written: a link may be programmed by a
+     * function later in the inventory than one that shares it. */
+    for (unsigned i = 0; i < count; i++) {
+        const struct pci_func *p = pci_get(i);
+        if (p && p->vendor != 0xffff && p->irq_pin) (void)pirq_lookup(i, true);
+    }
     unsigned kept = 0, programmed = 0, other = 0, none = 0;
     for (unsigned i = 0; i < count; i++) {
         const struct pci_func *p = pci_get(i);
         if (!p || p->vendor == 0xffff || !p->irq_pin) continue;
         struct pirq_fn *st = &pirq_fn[i];
-        (void)pirq_lookup(i, true);
         unsigned irq = st->irq;
         if (irq && !(PIRQ_VALID & (1u << irq))) irq = 0;
         int claim = 0;
@@ -1023,16 +1097,25 @@ void pci_irq_init(void)
  * i8259A_resume, restore_ELCR). Here: every link found routed or
  * programmed at boot that reads unrouted gets its IRQ back, and the IRQs
  * steering made level are level again. A link the firmware routed
- * elsewhere is left and counted (Linux "IRQ routing conflict"). Called
- * with the devices still quiesced, before they resume. */
+ * elsewhere is left and counted (Linux "IRQ routing conflict").
+ * The Interrupt Line register of every present function is written back
+ * where it differs from the inventory: a VIA south bridge routes its
+ * internal devices by it (quirk_via_vlink, an enable fixup, so Linux runs
+ * it again on resume), and Linux restores it with the header on every
+ * resume (pci_restore_state -> pci_restore_config_space, dword 15 of all
+ * three header types). arch/sleep.c restores the header after ACPI S3;
+ * nothing does on the APM path. A compatibility-mode IDE function's
+ * register is never written.
+ * Called with the devices still quiesced, before they resume. */
 void pci_irq_resume(void)
 {
-    if (!pirq_steer || !pirq_table || !pirq_router.get || !pirq_router.set) return;
-    unsigned links = 0, reapplied = 0, mismatch = 0, refused = 0, writes = pirq_writes, elcr_before = pirq_elcr();
+    if (!pirq_steer || !pirq_table) return;
+    unsigned links = 0, reapplied = 0, mismatch = 0, refused = 0, lines = 0, writes = pirq_writes;
+    unsigned elcr_before = pirq_elcr();
     uint32_t f = irq_save();
     uint32_t selector = inl(0xcf8);
     irq_restore(f);
-    for (unsigned link = 1; link < 0xf0; link++) {
+    for (unsigned link = 1; pirq_router.get && pirq_router.set && link < 0xf0; link++) {
         unsigned irq = pirq_link_irq[link];
         if (!irq) continue;
         links++;
@@ -1043,15 +1126,28 @@ void pci_irq_resume(void)
             if (!pirq_router.set(link, irq)) { refused++; continue; }
             reapplied++;
         }
-        /* The ELCR bit, and a router's own sensitivity register (FinALi). */
+        /* The ELCR bit, and a router's own sensitivity register (FinALi):
+         * each written only where the firmware changed it. */
         if (pirq_router.lvl) pirq_router.lvl(link, irq);
         pirq_elcr_set(irq);
+    }
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *p = pci_get(i);
+        if (!p || p->vendor == 0xffff || !p->irq_pin || p->irq_pin > 4 || p->irq_line >= 16 ||
+            !(PIRQ_VALID & (1u << p->irq_line)) || pirq_compat_ide(p)) continue;
+        unsigned devfn = pirq_devfn(p);
+        /* A function that is not there now (undocked, a card without
+         * power) reads FFFFh. */
+        if ((pirq_cfg32(p->bus, devfn, 0) & 0xffff) != p->vendor) continue;
+        if (pirq_cfg8(p->bus, devfn, 0x3c) == p->irq_line) continue;
+        pirq_cfg8_write(p->bus, devfn, 0x3c, p->irq_line);
+        lines++;
     }
     f = irq_save();
     outl(0xcf8, selector);
     irq_restore(f);
-    klog("[pirq] resume links=%u reapplied=%u mismatch=%u refused=%u writes=%u elcr=%04x->%04x", links, reapplied,
-         mismatch, refused, pirq_writes - writes, elcr_before, pirq_elcr());
+    klog("[pirq] resume links=%u reapplied=%u mismatch=%u refused=%u lines=%u writes=%u elcr=%04x->%04x", links,
+         reapplied, mismatch, refused, lines, pirq_writes - writes, elcr_before, pirq_elcr());
 }
 
 /* fx-ndis round 17: the PCI-to-CardBus bridge whose CardBus bus (config
@@ -1071,12 +1167,17 @@ static const struct pci_func *cardbus_bridge(const struct pci_func *p)
  * (the firmware's, or the one it routed) is used as Linux uses dev->irq,
  * and a driver whose own functional test sees no interrupt falls back by
  * itself. What remains is what makes a line unusable at all: no pin, a
- * line the 8259 pair cannot give a PCI link (PIIX4 4.1.10), INTx disabled
+ * line the 8259 pair cannot give a PCI link (PIIX4 4.1.10), a line of an
+ * exclusive legacy owner (pirq_legacy_owned), INTx disabled
  * in the command register. */
 bool pci_irq_routed(const struct pci_func *p)
 {
     if (!p || !p->irq_pin || p->irq_pin > 4 || p->irq_line >= 16 ||
         !(PIRQ_VALID & (1u << p->irq_line)) || (p->command & 0x400)) return false;
+    /* A line of a legacy owner (pirq_legacy_owned) is not a PCI line here:
+     * its owner's exclusive claim refuses the driver's shared one, and the
+     * answer must not depend on which of the two starts first. */
+    if (pirq_legacy_owned(p->irq_line)) return false;
     /* A CardBus function interrupts through its bridge (the card's CINT#):
      * its line is the bridge's. */
     const struct pci_func *bridge = cardbus_bridge(p);
