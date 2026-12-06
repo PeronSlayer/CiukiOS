@@ -54,6 +54,15 @@ static volatile uint32_t mutex;
 #include "gl_lock.inc"
 static volatile DWORD lock_owner;
 static unsigned lock_depth;
+/* fx-fixa: gdi_unlock ends the resident surfaces' CPU snapshot (fx-hlaccel,
+ * gdi32/resident.c gdi_resident_end_call) before it releases the lock. The
+ * model checks that boundary: only at the outermost unlock, lock still held
+ * by the caller, so the shared count below is exclusive. */
+static unsigned long resident_ends;
+static void gdi_resident_end_call(void) {
+  CHECK(!lock_depth && __atomic_load_n(&lock_owner, __ATOMIC_SEQ_CST) == thread_id(0));
+  resident_ends++;
+}
 #include "gdi_lock.inc"
 #define lock_owner dd_owner
 #define lock_depth dd_depth
@@ -113,6 +122,9 @@ int main(void) {
     for (unsigned i = 0; i < THREADS; i++) CHECK(!pthread_create(&t[i], 0, worker, &job));
     for (unsigned i = 0; i < THREADS; i++) CHECK(!pthread_join(t[i], 0));
     CHECK(shared_count == (unsigned long)THREADS * ROUNDS);
+    if (kind == KIND_GDI) { /* one end per outermost unlock: 100000 uncontended, then every exclusive entry */
+      take(kind); CHECK(resident_ends == 100000ul + shared_count); give(kind);
+    } else if (kind < KIND_GDI) CHECK(!resident_ends);
     if (kind == KIND_CS) CHECK(!section.OwningThread && section.LockCount == -1 && !section.RecursionCount);
     printf("%s: uncontended 0 wakes; contended %u waits, %u wakes, %lu exclusive entries\n",
            names[kind], waits - s0, wakes - w0, shared_count);

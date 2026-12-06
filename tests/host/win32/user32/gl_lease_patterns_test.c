@@ -72,6 +72,15 @@ BOOL W32API IsIconic(HWND h) { (void)h; return 0; }
 /* fx-hlplay-soft round 4 (display.c primary surface): no GDI engine in this
  * fixture, so the screen-primary path never qualifies (u32_gdi NULL). */
 const struct u32_gdi *u32_gdi;
+/* fx-fixa (display.c after fx-hlaccel): the records' now_ms, and the lease release that first drops resident VRAM
+ * window surfaces. Without a GDI engine no surface is made resident, so the surface hook and the heap are never
+ * reached. */
+static DWORD fixture_ticks;
+DWORD u32_ticks(void) { return fixture_ticks += 10; }
+BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call call, void *opaque) {
+    (void)s; (void)call; (void)opaque; assert(!"no resident surface without a GDI engine"); return 0;
+}
+void u32_free(void *p) { assert(!p); }
 void u32_dcs_retarget(struct u32_window *root) { (void)root; assert(!"no primary surface here"); }
 /* fx-hlaccel, fx-hlblack (display.c resident windows and their recovery):
  * unreachable without a GDI engine; the link still needs the symbols. */

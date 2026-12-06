@@ -933,8 +933,15 @@ static void cache_epoch3d(void)
     prepare(32); m.exact_clock=true;
     test_engine.rows=test_engine.height+16; test_engine.offscreen_first=test_engine.height;
     test_engine.write_state=1; test_engine.offscreen_ok=true;
-    kmutex_lock(&presenter); presenter_unlock();
+    /* fx-fixa: the batch preflight reads only rows an operation proved under
+     * the presenter (fx-hlaccel: presenter_unlock no longer asks the owner,
+     * which could claim a heap outside a request's admission). The client's
+     * own OFFSCREEN query publishes them, as the desktop's does. */
+    struct ciuki_accel_request rows={.size=sizeof(rows),.generation=42,.operation=CIUKI_ACCEL_OFFSCREEN};
+    uint32_t band=((test_engine.height+16u)<<16)|test_engine.height;
     struct swdib_target old;
+    CHECK(fbdev_batch_video_target(42,&old)==-EAGAIN);
+    CHECK(fbdev_accel_request(&rows)==(int)band);
     CHECK(!fbdev_batch_video_target(42,&old));
     struct display_batch *b=calloc(1,sizeof(*b)); CHECK(b);
     b->header.generation=42; b->header.target_count=1; b->targets[0]=old;
@@ -951,6 +958,7 @@ static void cache_epoch3d(void)
     CHECK(fbdev_accel_request(&q)==-EAGAIN && m.packets==packets);
     uint32_t pixels[8]={0}; struct fb_rect dst={0,(int32_t)test_engine.height,8,1};
     CHECK(fbdev_accel_write_epoch(42,&dst,&dst,pixels,sizeof(pixels),epoch)==-EAGAIN && m.packets==packets);
+    /* The refused COPY above republished the rows under the new epoch. */
     CHECK(!fbdev_batch_video_target(42,&b->targets[0]) && !batch_begin(0,b)); batch_end(b);
     free(b); finish();
     puts("cache epoch: active batch excludes transfer; old batch/COPY/WRITE refused before pixels; fresh generation admits PASS");

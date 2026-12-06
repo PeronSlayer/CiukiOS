@@ -220,14 +220,14 @@ int main(void) {
      * and BO bytes copied by the port itself. */
     /* fx-integfix10 (704724430): the model answers the board token on the
      * add-in route (display_addin_route, ENODEV) before the DRM wire, as
-     * w32_render3d_call does: counted in addin_refused, never in controls. */
+     * w32_render3d_call does: counted in addin_probes, never in controls. */
     unsigned wire_controls=drm_model.controls;
     printf("Nouveau wire: %u CONTROL_REF, %u inline CONTROL, %u replies (%llu bytes), %llu data bytes read, %llu written (%s build); "
         "%u refused add-in board queries\n",
         drm_model.refs,wire_controls,drm_model.replies,(unsigned long long)drm_model.replied,
         (unsigned long long)drm_model.data_read,(unsigned long long)drm_model.data_written,sizeof(void *)==4 ? "32-bit" : "64-bit",
         board_probes);
-    assert(board_probes==drm_model.addin_refused);
+    assert(board_probes==drm_model.addin_probes);
     assert(drm_model.replies && (sizeof(void *)==4 ? drm_model.refs && !wire_controls && drm_model.data_read :
                                                    wire_controls && !drm_model.refs));
     assert(DeleteDC(model.dc));test_reset();free(model.service);
