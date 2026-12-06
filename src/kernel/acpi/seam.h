@@ -18,4 +18,5 @@ static inline UINT32 AcpiCiukiName32(const char *p)
 #define ACPI_COMPARE_NAMESEG(a, b) (AcpiCiukiName32((const char *)(a)) == AcpiCiukiName32((const char *)(b)))
 ACPI_STATUS AcpiCiukiBudgetStep(void);
 ACPI_STATUS AcpiCiukiParseResult(ACPI_STATUS status);
+ACPI_STATUS AcpiCiukiMemoryWrite(UINT64 address, UINT32 width); /* fx-e500in: SystemMemory stores */
 #endif

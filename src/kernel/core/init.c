@@ -55,6 +55,7 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #include <ciuki/display_addin.h>
 #pragma weak display_addin_boot   /* fx-integfix6 (DM12): 3D add-in boards, drivers/video/addin.c */
 extern void apm_start(void) __attribute__((weak));
+extern void fs_rtc_describe(char *, size_t) __attribute__((weak)); /* fx-e500in */
 extern int power_platform_start(void) __attribute__((weak));
 #pragma weak entropy_start
 #pragma weak console_splash_phase
@@ -105,11 +106,24 @@ static void boot_log_checkpoint(void)
 static void splash_report(enum splash_phase phase) { if (console_splash_phase) console_splash_phase(phase); }
 
 void drivers_snapshot(struct drivers_state *out) { if (out) *out = state; }
+/* fx-e500in: a loader platform match (CBI_F_INPUT_DETECTED) no longer
+ * selects firmware input first. As Linux probes the 8042 directly when no
+ * PnP node describes it (i8042-acpipnpio.h "Probing ports directly"), the
+ * native driver runs first and the BIOS INT 15h C2/INT 16h path is used only
+ * after the driver handed the controller back. FORCED and Safe mode keep the
+ * firmware-first rule. */
 bool drivers_input_firmware(void)
 {
     if (state.initialized) return state.firmware;
-    return !!(g_boot.flags & (CBI_F_INPUT_FORCED | CBI_F_INPUT_DETECTED | CBI_F_SAFE_MODE));
+    return !!(g_boot.flags & (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
 }
+bool drivers_input_native_first(void)
+{
+    if (state.initialized) return state.native_first;
+    return (g_boot.flags & CBI_F_INPUT_DETECTED) &&
+           !(g_boot.flags & (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
+}
+bool drivers_input_handback(void) { return state.input_handback; }
 unsigned drivers_activation_count(void) { return activation_count; }
 const struct activation_entry *drivers_activation_get(unsigned index)
 {
@@ -205,7 +219,8 @@ void drivers_init(void)
     state.initialized = true;        /* one attempt, including failed activation */
     state.boot_flags = g_boot.flags;
     state.safe = !!(state.boot_flags & CBI_F_SAFE_MODE);
-    state.firmware = !!(state.boot_flags & (CBI_F_INPUT_FORCED | CBI_F_INPUT_DETECTED | CBI_F_SAFE_MODE));
+    state.firmware = !!(state.boot_flags & (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
+    state.native_first = !state.firmware && (state.boot_flags & CBI_F_INPUT_DETECTED);
     state.flag_sequence = 1;
     klog("[init] flag safe_mode=%u boot_flags=%08x activation_seq=%u",
          state.safe, state.boot_flags, state.flag_sequence);
@@ -215,7 +230,10 @@ void drivers_init(void)
         bootlog_set_diagnostic(true);
         klog("[bootlog] diagnostic logging on: immediate drains, verbose records, black box every 250 ms");
     }
-    if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
+    if (state.native_first)
+        klog("[init] input_policy=%s source=platform action=native_first fallback=firmware",
+             g_boot.input_policy == CBI_INPUT_FIRMWARE ? "firmware" : "native");
+    else if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
         klog("[init] input_policy=firmware source=unknown action=native");
 
     state.fb_sequence = 2;
@@ -249,10 +267,27 @@ void drivers_init(void)
         }
     } else {
         state.input_error = i8042_init();
+        struct i8042_stats native = { 0 };
+        if (state.input_error && state.native_first) i8042_snapshot(&native);
+        if (native.handback) {
+            /* fx-e500in: the controller did not answer the native driver,
+             * which restored the firmware CTR and released its claims. */
+            state.native_error = state.input_error;
+            state.input_handback = state.firmware = true;
+            state.input_error = biosvm_init();
+            if (!state.input_error) state.input_error = fwinput_adapter_init();
+            state.firmware_error = state.input_error;
+            klog("[init] input fallback=firmware native_error=%d handback_error=%d firmware_error=%d",
+                 state.native_error, native.handback_error, state.firmware_error);
+        } else if (state.input_error && state.native_first) {
+            klog("[init] input fallback=none native_error=%d handback=0", state.input_error);
+        }
     }
+    const char *input_reason = state.input_fallback ? "firmware_failed_native_fallback" :
+                               state.input_handback ? "native_failed_firmware_fallback" :
+                               state.firmware ? "firmware" : state.native_first ? "native_first" : "native";
     activation_add((struct activation_entry){ .seq = state.input_sequence, .device = "input",
-        .result = state.input_error ? "failed" : "ready",
-        .reason = state.input_fallback ? "firmware_failed_native_fallback" : state.firmware ? "firmware" : "native",
+        .result = state.input_error ? "failed" : "ready", .reason = input_reason,
         .error = state.input_error, .tick = tick, .safe_flag_before = safe_flag_before, .required = true });
     splash_report(SPLASH_PHASE_INPUT);
     /* fx-vesaddx: an adapter without a linear frame buffer boots on the
@@ -335,7 +370,10 @@ void drivers_init(void)
          * before the first path lookup. */
         struct clock_seed seed;
         file_clock_snapshot(&seed);
-        klog("[time] step=boot rtc_valid=%u clock=%s", seed.valid ? 1u : 0u, seed.source ? "rtc" : "build_epoch");
+        /* fx-e500in: the sample's registers and verdict (fs_port.c). */
+        char rtc[160] = "";
+        if (fs_rtc_describe) fs_rtc_describe(rtc, sizeof(rtc));
+        klog("[time] step=boot rtc_valid=%u clock=%s %s", seed.valid ? 1u : 0u, seed.source ? "rtc" : "build_epoch", rtc);
     }
     /* fx-ota: pending update or rollback set, before any system file opens
      * (the apply restarts the machine; the rollback continues this start). */

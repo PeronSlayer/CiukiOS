@@ -26,7 +26,7 @@ static void test_stuckfire_sources(void)
     /* A packet boundary lost while left is held: the hold ends, the next
      * aligned packet presses again, its release follows. */
     stuckfire_ps2(0x09, 0, 0, t += 10);
-    mouse_byte(native_storage, 0x05, t += 10);          /* a delta byte where a header belongs */
+    mouse_byte(native_storage, 0x15, t += 10);          /* a delta byte where a header belongs (fx-e500in: not button-only) */
     CHECK(!dukekeys_input.buttons && dukekeys_input.releases[0] == 3);
     stuckfire_ps2(0x09, 0, 0, t += 10);
     CHECK(dukekeys_input.buttons == 1);

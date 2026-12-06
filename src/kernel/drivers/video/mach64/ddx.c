@@ -87,13 +87,17 @@ bool m64ddx_describe(uint16_t device, const struct fb_device *f, uint32_t vram_b
 {
     if (!f || !f->present || !f->width || !f->height || !f->pitch || f->blue_pos) return false;
     /* Depths the CiukiOS presenter draws in, in the default PC channel order:
-     * 5-6-5, 5-5-5 and x8-8-8-8. (Packed 24 bpp is accelerated by the driver
-     * through its 3x pixel modifier, but has no colour expansion.) */
+     * 5-6-5, 5-5-5, x8-8-8-8 and packed 8-8-8. fx-e500vid: packed 24 bpp is
+     * depth 24 at 24 bits per pixel (Pix24Use24), which the driver
+     * accelerates through its 3x pixel modifier: fills, copies and 8x8
+     * patterns, no colour expansion (TRIPLE_BITS_24BPP) and no lines,
+     * offscreen pixmaps or pixmap cache (ATIMach64AccelInit). */
     if (f->bpp == 16 && f->blue_size == 5 && f->green_pos == 5 && f->red_size == 5 &&
         ((f->green_size == 6 && f->red_pos == 11) || (f->green_size == 5 && f->red_pos == 10)))
         *l = (struct xddx_layout){16, f->green_size == 6 ? 16u : 15u, f->pitch / 2};
-    else if (f->bpp == 32 && f->blue_size == 8 && f->green_size == 8 && f->green_pos == 8 && f->red_size == 8 && f->red_pos == 16)
-        *l = (struct xddx_layout){32, 24, f->pitch / 4};
+    else if ((f->bpp == 32 || f->bpp == 24) && f->blue_size == 8 && f->green_size == 8 && f->green_pos == 8 &&
+             f->red_size == 8 && f->red_pos == 16)
+        *l = (struct xddx_layout){f->bpp, 24, f->pitch / (f->bpp / 8)};
     else return false;
     if (f->pitch % (f->bpp / 8) || (uint64_t)f->pitch * f->height > f->size || (vram_bytes && f->size > vram_bytes)) return false;
     *m = (struct xddx_mode){f->width, f->height, 0};

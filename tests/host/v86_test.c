@@ -49,6 +49,31 @@ static int mouse_error_function = -1;
 static uint16_t mouse_error_ax, mouse_error_flags;
 static unsigned mouse_calls;
 static bool video_rom;
+static uint16_t video_probe_port; /* fx-e500vid: 4F00h reads this port first */
+static unsigned video_probes;
+/* fx-e500vid round 2: a replacement body for 4F00h (the probe's place),
+ * the upper CMOS bank (72h/73h), and PCI configuration space behind
+ * CF8h/CFCh for up to four functions (bus/dev/fn, 256 bytes each). */
+static const uint8_t *video_probe_body;
+static unsigned video_probe_bytes;
+static uint8_t cmos_upper_index, cmos_upper[128];
+static unsigned cmos_upper_cycles;
+static uint32_t cfg_latch;
+static struct { uint8_t bus, dev, fn, used; uint8_t space[256]; } cfg_fn[4];
+static unsigned cfg_cycles, cfg_writes;
+static uint8_t *cfg_byte(unsigned offset)
+{
+    if (!(cfg_latch & 0x80000000u)) return 0;
+    for (unsigned i = 0; i < 4; i++)
+        if (cfg_fn[i].used && cfg_fn[i].bus == (uint8_t)(cfg_latch >> 16) && cfg_fn[i].dev == (cfg_latch >> 11 & 31u) &&
+            cfg_fn[i].fn == (cfg_latch >> 8 & 7u)) return &cfg_fn[i].space[((cfg_latch & 0xFCu) + offset) & 255u];
+    return 0;
+}
+static void cfg_set(unsigned slot, uint8_t bus, uint8_t dev, uint8_t fn, unsigned reg, uint32_t value)
+{
+    cfg_fn[slot].used = 1; cfg_fn[slot].bus = bus; cfg_fn[slot].dev = dev; cfg_fn[slot].fn = fn;
+    for (unsigned i = 0; i < 4; i++) cfg_fn[slot].space[(reg + i) & 255u] = (uint8_t)(value >> (8 * i));
+}
 static unsigned dpms_caps=5, dpms_set;
 static bool dpms_set_failure;
 static uint16_t video_fail_ax, video_current_mode;
@@ -193,6 +218,12 @@ static uint8_t inb(uint16_t p) {
         cmos_data_reads++;
         return cmos_values[cmos_index&0x7F];
     }
+    if (cmos_model && (p==0x72 || p==0x73)) {
+        CHECK(!(flags&V86_IF) && p==0x73);
+        cmos_upper_cycles++;
+        return cmos_upper[cmos_upper_index&0x7F];
+    }
+    if (p>=0xCFC && p<=0xCFF) { CHECK(!(flags&V86_IF)); cfg_cycles++; uint8_t *b=cfg_byte(p-0xCFC); return b ? *b : 0xFF; }
     return physical[p];
 }
 static void outb(uint16_t p, uint8_t b)
@@ -209,6 +240,16 @@ static void outb(uint16_t p, uint8_t b)
         else { cmos_values[cmos_index&0x7F]=b; cmos_data_writes++; }
         return;
     }
+    if (cmos_model && (p==0x72 || p==0x73)) {
+        CHECK(!(flags&V86_IF));
+        if (p==0x72) cmos_upper_index=b; else { cmos_upper[cmos_upper_index&0x7F]=b; cmos_upper_cycles++; }
+        return;
+    }
+    if (p>=0xCFC && p<=0xCFF) {
+        CHECK(!(flags&V86_IF)); cfg_cycles++; cfg_writes++;
+        uint8_t *at=cfg_byte(p-0xCFC); if (at) *at=b;
+        return;
+    }
     /* Status-only readback is a latch, not PIT reprogramming. */
     if (p == 0x43 && b == 0xE2) return;
     /* The monitor's own OUT: the SMI saves the kernel's registers; the
@@ -216,10 +257,31 @@ static void outb(uint16_t p, uint8_t b)
     if (smi_model && p == 0xb2) smi_monitor++;
     physical[p] = b;
 }
-static uint16_t cpu_inw(uint16_t p) { hw_reads++; return physical[p] | (uint16_t)physical[p + 1] << 8; }
-static void cpu_outw(uint16_t p, uint16_t v) { hw_writes++; physical[p] = v; physical[p + 1] = v >> 8; }
-static uint32_t inl(uint16_t p) { (void)p; CHECK(false); return UINT32_MAX; }
-static void outl(uint16_t p, uint32_t value) { (void)p; (void)value; CHECK(false); }
+static uint16_t cpu_inw(uint16_t p)
+{
+    if (p>=0xCFC && p<=0xCFE) return (uint16_t)(inb(p)|(uint16_t)inb((uint16_t)(p+1))<<8);
+    hw_reads++; return physical[p] | (uint16_t)physical[p + 1] << 8;
+}
+static void cpu_outw(uint16_t p, uint16_t v)
+{
+    if (p>=0xCFC && p<=0xCFE) { outb(p,(uint8_t)v); outb((uint16_t)(p+1),(uint8_t)(v>>8)); return; }
+    hw_writes++; physical[p] = v; physical[p + 1] = v >> 8;
+}
+/* fx-e500vid: only the adapter's I/O BAR (2000h-20FFh) and (round 2) the
+ * PCI configuration mechanism (CF8h address, CFCh data) are read or written
+ * as dwords; any other doubleword port access is a test failure. */
+static uint32_t inl(uint16_t p)
+{
+    if (p==0xCF8) { CHECK(!(flags&V86_IF)); return cfg_latch; }
+    if (p==0xCFC) return inb(0xCFC)|(uint32_t)inb(0xCFD)<<8|(uint32_t)inb(0xCFE)<<16|(uint32_t)inb(0xCFF)<<24;
+    CHECK(p>=0x2000 && p<=0x20FC); hw_reads++; return physical[p]|(uint32_t)physical[p+1]<<8|(uint32_t)physical[p+2]<<16|(uint32_t)physical[p+3]<<24;
+}
+static void outl(uint16_t p, uint32_t value)
+{
+    if (p==0xCF8) { CHECK(!(flags&V86_IF)); cfg_latch=value; return; }
+    if (p==0xCFC) { for (unsigned i=0;i<4;i++) outb((uint16_t)(0xCFC+i),(uint8_t)(value>>(8*i))); return; }
+    CHECK(p>=0x2000 && p<=0x20FC); hw_writes++; for (unsigned i=0;i<4;i++) physical[p+i]=(uint8_t)(value>>(8*i));
+}
 
 void klog(const char *fmt, ...)
 {
@@ -266,6 +328,9 @@ void kmutex_lock(struct kmutex *m) { CHECK(flags & V86_IF); CHECK(!m->owner); m-
 bool kmutex_lock_until(struct kmutex *m, uint64_t end)
 {
     if (deadline_passed(end)) return false;
+    /* Combined round (VID-1): another holder that never releases. The
+     * waiter sleeps until its deadline (the fake clock jumps there). */
+    if (m->owner && m->owner != g_current) { g_ticks = end + 1; return false; }
     kmutex_lock(m); return true;
 }
 void kmutex_unlock(struct kmutex *m) { CHECK(m->owner == g_current); m->owner = 0; }
@@ -340,6 +405,15 @@ static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 #include "../../src/kernel/vm/v86.c"
 #include "../../src/kernel/fs/fs_cmos.inc"
 #include "../../src/kernel/vm/biosvm.c"
+/* Combined round, VID-3: the inventory's FADT blocks (acpi/events.c). */
+#include <ciuki/apm_ports.h>
+static bool fadt_fixture;
+static struct apm_pm_blocks fadt_blocks;
+int acpi_pm_blocks(struct apm_pm_blocks *out)
+{
+    if (!out || !fadt_fixture) return -2;
+    *out = fadt_blocks; return 0;
+}
 void *(kmalloc)(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
 uint32_t pmm_alloc_contig(uint32_t pages) { uint32_t p=alloc_page; alloc_page+=pages*PAGE_SIZE; CHECK(alloc_page<sizeof(ram)); return p; }
@@ -438,7 +512,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
     CHECK(cr3 == vm_as.pd_phys);
     for (unsigned p=0;p<65536;p++) {
         bool direct=fullscreen_io && video_active && !synthetic &&
-            (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2));
+            (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2) || video_bar_port((uint16_t)p,1));
         for (unsigned i=0;apm_call_running && !synthetic && i<apm_native_count;i++)
             direct=direct || p==apm_native[i];
         CHECK(!!(firmware_bitmap[p/8]&(1u<<(p%8)))!=direct);
@@ -469,6 +543,15 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
         uint8_t *buffer = ram + buffer_at;
         if (ax == video_fail_ax) { if (!video_fail_sticky) video_fail_ax = 0; }
         else if (ax==0x4F00) {
+            if (video_probe_body) {
+                memcpy(ram+0xF0780,video_probe_body,video_probe_bytes); live.tf.eip=0x780; video_probes++;
+            } else if (video_probe_port) {
+                /* fx-e500vid: the Rage Mobility BIOS body of 4F00h reads its
+                 * chip ID first (c000:2112 in ax,dx with DX=20E0h, boot 138):
+                 * mov dx,port; in ax,dx; mov ax,004Fh; iret. */
+                const uint8_t probe[]={0xBA,(uint8_t)video_probe_port,(uint8_t)(video_probe_port>>8),0xED,0xB8,0x4F,0x00,0xCF};
+                memcpy(ram+0xF0780,probe,sizeof(probe)); live.tf.eip=0x780; video_probes++;
+            }
             CHECK(driver_page && !memcmp(buffer,"VBE2",4));
             memset(buffer,0,512); memcpy(buffer,"VESA",4); putword(buffer+4,2,video_vbe_version);
             putword(buffer+6,4,0xF0000800u); buffer[10]=video_dac8 ? 1 : 0;
@@ -721,7 +804,8 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
         biosvm_trap(&live.tf);
         if (!execution_fault && code[0] == 0xE4)
             CHECK((live.tf.eax & 0xFF) == ((code[1]==0x80 || code[1]==0xED) ? 255 :
-                cmos_model && code[1]==0x71 ? cmos_values[firmware.rtc_index&0x7F] : physical[code[1]]));
+                cmos_model && code[1]==0x71 ? cmos_values[firmware.rtc_index&0x7F] :
+                cmos_model && code[1]==0x73 ? cmos_upper[apm_cmos_upper_index&0x7F] : physical[code[1]]));
         sti();
     }
     CHECK(false);
@@ -1174,6 +1258,23 @@ static void test_observed_input(void)
     switch_fake(&caller);
     CHECK(fwinput_poll(ev, ARRAY_SIZE(ev)) == 3 && decoder.stats.packets == 1);
     CHECK(ev[0].type == FWINPUT_REL && ev[0].value == 2 && ev[1].value == 1 && ev[2].type == FWINPUT_BUTTON);
+    /* fx-e500in: BIOS-framed packets without bit 3: button bits with zero
+     * motion are published (right pressed, left released, then right
+     * released); motion without bit 3 is rejected and recorded. */
+    static const uint8_t framed[3][3] = { {0x02, 0, 0}, {0x01, 5, 0}, {0x00, 0, 0} };
+    for (unsigned i = 0; i < 3; i++)
+        for (unsigned j = 0; j < 3; j++) ring->packets[1 + i][j] = framed[i][j];
+    ring->head = 4;
+    switch_fake(vm_thread);
+    service_input();
+    service_input();
+    switch_fake(&caller);
+    CHECK(fwinput_poll(ev, ARRAY_SIZE(ev)) == 3 && decoder.stats.packets == 3);
+    CHECK(ev[0].type == FWINPUT_BUTTON && ev[0].code == 0 && !ev[0].value);
+    CHECK(ev[1].type == FWINPUT_BUTTON && ev[1].code == 1 && ev[1].value == 1);
+    CHECK(ev[2].type == FWINPUT_BUTTON && ev[2].code == 1 && !ev[2].value);
+    CHECK(decoder.stats.nobit3_packets == 2 && decoder.stats.rejected_packets == 1 && decoder.stats.last_rejected == 0x000501);
+    CHECK(logged("[fwinput] mouse packet rejected bytes=01,05,00 count=1 nobit3_accepted=1"));
     backend.mouse = false;
 
     /* Status errors and malformed sequences reset held state; a fresh make
@@ -1247,6 +1348,8 @@ static void test_worker(void)
     g_boot.input_policy = CBI_INPUT_FIRMWARE;
     CHECK(biosvm_init() == -V86_EPERM); /* policy alone has no provenance */
     g_boot.flags |= CBI_F_INPUT_DETECTED;
+    CHECK(biosvm_init() == -V86_EPERM); /* fx-e500in: a platform match probes native first */
+    g_boot.flags |= CBI_F_INPUT_FORCED;
     CHECK(!biosvm_init() && biosvm_backend_state() == BIOSVM_READY);
     test_runtime_mappings();
     CHECK(vm_memory(0, 0, 4, true) == ram);
@@ -1362,6 +1465,7 @@ static void boot_fixture(bool irq_reservations)
     memset(ram, 0, sizeof(ram));
     memset(&firmware, 0, sizeof(firmware));
     memset(&decoder, 0, sizeof(decoder));
+    logged_rejections = 0;
     memset(&backend, 0, sizeof(backend));
     memset(&state, 0, sizeof(state));
     memset(&public_input, 0, sizeof(public_input));
@@ -1371,6 +1475,7 @@ static void boot_fixture(bool irq_reservations)
     memset(public_delivered, 0, sizeof(public_delivered));
     physical[0x21] = physical[0xA1] = 0xFF;
     cmos_model=false; rtc_index_shadow=rtc_saved_index=cmos_index=0;
+    cmos_upper_index=0; cmos_upper_cycles=0; memset(cmos_upper,0,sizeof(cmos_upper)); apm_cmos_upper_index=0;
     cmos_data_reads=cmos_data_writes=cmos_nmi_cycles=0;
     memset(cmos_values,0,sizeof(cmos_values));
     input_wait = 0; input_reflections = 0;
@@ -1778,6 +1883,83 @@ static void test_input_fallback(void)
     puts("BIOS input fallback: clean software lease release, adapter failure and busy/quarantined refusal PASS");
 }
 
+/* fx-e500in: the native-first driver (i8042.c handback) transferred the
+ * exact "input" reservations and released them after a native failure. The
+ * firmware fallback then claims the ports and IRQs anew; without a handback
+ * the missing reservations still refuse the lease. */
+static void native_handback_release(void)
+{
+    for (unsigned i = 0; i < registry_count(); i++) {
+        const struct resource *r = registry_get(i);
+        if (r->state != RS_FIRMWARE || strcmp(r->owner, "input")) continue;
+        CHECK(!registry_claim_reserved((int)i, r->generation, "i8042"));
+        CHECK(!registry_release((int)i, registry_get(i)->generation));
+    }
+}
+static void test_native_first_handback(void)
+{
+    boot_fixture(true);
+    native_handback_release();
+    state.initialized = state.firmware = true;          /* init.c after the handback */
+    CHECK(biosvm_init() == -V86_EPERM && logged("input_reservations_missing") && !lease_count);
+    boot_fixture(true);
+    native_handback_release();
+    state.initialized = state.firmware = state.native_first = state.input_handback = true;
+    CHECK(!biosvm_init() && lease_count == 4 && input_enabled && logged("step=lease_claim type=0 start=60"));
+    CHECK(logged("step=lease_claim type=0 start=64") && irq_fake[1] && irq_fake[12]);
+    unsigned owned = 0;
+    for (unsigned i = 0; i < registry_count(); i++)
+        if (!strcmp(registry_get(i)->owner, "firmware-input")) { owned++; CHECK(registry_get(i)->state == RS_ACTIVE); }
+    CHECK(owned == 4 && !counters.quarantines);
+    puts("BIOS input after a native-first handback: fresh port/IRQ leases, refusal without a handback PASS");
+}
+
+/* fx-e500in: the E500 APM BIOS (5300) selects index 78h in the upper CMOS
+ * bank; the monitor keeps that index private and serializes the data cycle
+ * through the native accessor, as for 70h/71h. Combined round: the same
+ * upper-bank model as test_apm_e500_upper_cmos (one model, both tests). */
+static void test_apm_cmos_bank2(void)
+{
+    boot_fixture(true);
+    cmos_model = true; cmos_upper[0x78] = 0x5A;
+    uint32_t v = 0x78;
+    unsigned writes = hw_writes;
+    CHECK(!apm_io(0, 0x72, 1, true, &v) && apm_cmos_upper_index == 0x78 && hw_writes == writes);
+    v = 0;
+    CHECK(!apm_io(0, 0x73, 1, false, &v) && v == 0x5A && cmos_upper_cycles == 1 && cmos_upper_index == 0x78);
+    v = 0x33;
+    CHECK(!apm_io(0, 0x73, 1, true, &v) && cmos_upper[0x78] == 0x33 && cmos_upper_cycles == 2);
+    v = 0;
+    CHECK(!apm_io(0, 0x72, 1, false, &v) && v == 0x78 && (flags & V86_IF));
+    CHECK(apm_io(0, 0x72, 2, false, &v) == -ENOSYS);      /* byte pair only, no window */
+    cmos_model = false;
+    puts("APM CMOS upper bank: private 72h index, 73h data through the native accessor PASS");
+}
+
+/* fx-e500in: fwinput_decode_packet, the BIOS-framed packet form. */
+static void test_framed_packets(void)
+{
+    struct fwinput_decoder d = {0};
+    struct fwinput_event ev[8];
+    static const uint8_t press[3] = {0x01, 0, 0}, release[3] = {0, 0, 0}, moving[3] = {0x01, 5, 0};
+    static const uint8_t signed_hdr[3] = {0x11, 0, 0}, normal[3] = {0x2A, 3, 0xFE}, overflow[3] = {0x48, 0, 0};
+    fwinput_decode_mouse(&d, 0x08, 1);                     /* a stale partial stream */
+    fwinput_decode_packet(&d, press, 2);
+    CHECK(!d.mouse_count && fwinput_decode_poll(&d, ev, 8) == 1 && ev[0].type == FWINPUT_BUTTON && !ev[0].code && ev[0].value == 1);
+    fwinput_decode_packet(&d, release, 3);
+    CHECK(fwinput_decode_poll(&d, ev, 8) == 1 && !ev[0].code && !ev[0].value && d.stats.nobit3_packets == 2);
+    fwinput_decode_packet(&d, moving, 4);
+    fwinput_decode_packet(&d, signed_hdr, 4);
+    CHECK(!fwinput_decode_poll(&d, ev, 8) && d.stats.rejected_packets == 2 && d.stats.last_rejected == 0x11);
+    CHECK(d.stats.malformed == 2 && !d.stats.loss);
+    fwinput_decode_packet(&d, normal, 5);
+    CHECK(fwinput_decode_poll(&d, ev, 8) == 3 && ev[0].code == FWINPUT_X && ev[0].value == 3);
+    CHECK(ev[1].code == FWINPUT_Y && ev[1].value == 2 && ev[2].type == FWINPUT_BUTTON && ev[2].code == 1);
+    fwinput_decode_packet(&d, overflow, 6);
+    CHECK(fwinput_decode_poll(&d, ev, 8) == 1 && ev[0].type == FWINPUT_RESYNC && d.stats.rejected_packets == 3);
+    puts("firmware framed mouse packets: button-only without bit 3, motion/sign without bit 3 rejected, overflow loss PASS");
+}
+
 static void test_pm_timer(void)
 {
     FIX(0x66,0xED);
@@ -1902,6 +2084,8 @@ static void test_video_calls(void)
         uint32_t value = 0x1234;
         CHECK(!video_io(0, 0x1CE, 2, true, &value));
         value = 0; CHECK(!video_io(0, 0x1CE, 2, false, &value) && value == 0x1234);
+        /* Outside a broker video transaction (no claim) configuration
+         * ports stay refused (fx-e500vid round 2 emulates them inside one). */
         CHECK(video_io(0, 0xCF8, 4, true, &value) == -ENOSYS);
         CHECK(logged("fullscreen_port_fault port=0cf8 width=4 write=1"));
         if (native) CHECK(video_io(0, 0x60, 1, false, &value) == -V86_EPERM);
@@ -2018,6 +2202,366 @@ static void test_fullscreen_calls(void)
     CHECK(!ddx_ran(VESA_DDX_LEAVEVT) && ddx_ran(VESA_DDX_ENTERVT) && !ddx_ran(VESA_DDX_SWITCHMODE));
     CHECK(logged("fullscreen_begin mode=112 screen=kept") && logged("bios_calls=3 desktop_sets=0 panel_calls=0 client_sets=1"));
     puts("PASS biosvm full-screen: desktop leaves without its LeaveVT restore (ScreenInit snapshot once) and returns by EnterVT, direct DOS VBE ID/depth, persistent snapshot/leases, oversized state and failed-set return");
+}
+/* fx-e500vid (Compaq Armada E500, Rage Mobility 1002:4C4Dh, boot 138): the
+ * video BIOS's INT 10h 4F00h reads CONFIG_CHIP_ID through its Mach64 block
+ * I/O BAR1 (2000h + E0h, atiregs.h IOPortTag(1Bh, 38h), ATIIOPort with
+ * CPIOBase = PCI BAR1, atiprobe.c). The broker leases the adapter's own I/O
+ * BARs with the VGA ranges: the read reaches the hardware, the transaction
+ * completes, the family stays healthy. Another device's I/O BAR (a NIC at
+ * 3000h) is still refused, as is the adapter's BAR when the PCI function's
+ * I/O decode is off or two VGA functions make the owner ambiguous. */
+static void e500_fixture(void)
+{
+    video_fixture();
+    memset(pci_bar_size,0,sizeof(pci_bar_size)); memset(pci_bar_flag,0,sizeof(pci_bar_flag));
+    pci[0]=(struct pci_func){.bus=1,.vendor=0x1002,.device=0x4c4d,.class_code=3,.command=7,
+        .bar={0x40000000,0x2001,0x41000000}};
+    pci[1]=(struct pci_func){.dev=9,.vendor=0x8086,.device=0x1229,.class_code=2,.command=7,.bar={0x41100000,0x3001}};
+    npci=2;
+    pci_bar_size[0][0]=0x1000000; pci_bar_flag[0][0]=PCI_RES_MEM;
+    pci_bar_size[0][1]=256; pci_bar_flag[0][1]=PCI_RES_IO;
+    pci_bar_size[0][2]=4096; pci_bar_flag[0][2]=PCI_RES_MEM;
+    pci_bar_size[1][1]=64; pci_bar_flag[1][1]=PCI_RES_IO;
+    physical[0x20e0]=0x4d; physical[0x20e1]=0x4c; physical[0x3000]=0x5a;
+    video_probes=0; diagnostic_count=0; memset(diagnostic,0,sizeof(diagnostic));
+    video_probe_body=0; video_probe_bytes=0; memset(cfg_fn,0,sizeof(cfg_fn)); cfg_latch=0; cfg_cycles=cfg_writes=0;
+}
+static void test_e500_adapter_io(void)
+{
+    uint8_t info[256];
+    e500_fixture(); video_probe_port=0x20e0;
+    unsigned reads=hw_reads;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && video_probes>=1 && hw_reads>reads);
+    CHECK(!family_disabled(BIOS_VIDEO) && fullscreen_video && video_claimed);
+    CHECK(video_bar_count==1 && video_bars[0].first==0x2000 && video_bars[0].end==0x2100);
+    CHECK(logged("step=adapter_io bdf=01:00.0 id=1002:4c4d bar=1 port=2000-20ff result=leased"));
+    CHECK(!logged("fullscreen_port_fault port=20e0") && !logged("reason=port_denied"));
+    bool leased=false;
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (r->type==RES_PORT && r->start==0x2000 && r->end==0x2100 && r->state==RS_ACTIVE &&
+            !strcmp(r->owner,"firmware-video")) leased=true;
+        CHECK(!(r->type==RES_PORT && r->start==0x3000 && r->state!=RS_RELEASED && !strcmp(r->owner,"firmware-video")));
+    }
+    CHECK(leased);
+    /* Every width inside the BAR reaches the adapter; an access that runs
+     * past its end, or any other device's port, does not. */
+    video_active=true;
+    uint32_t value=0;
+    CHECK(!video_io(0,0x20e0,2,false,&value) && value==0x4c4d);
+    value=0x11223344; CHECK(!video_io(0,0x20f0,4,true,&value) && physical[0x20f0]==0x44 && physical[0x20f3]==0x11);
+    value=0; CHECK(!video_io(0,0x20f0,4,false,&value) && value==0x11223344);
+    value=0; CHECK(!video_io(0,0x20ff,1,false,&value));
+    CHECK(video_io(0,0x20fe,4,false,&value)==-ENOSYS && logged("fullscreen_port_fault port=20fe width=4"));
+    CHECK(video_io(0,0x3000,1,false,&value)==-ENOSYS && logged("fullscreen_port_fault port=3000 width=1"));
+    video_active=false;
+    /* The DOS mode chain keeps the BAR natively in the TSS bitmap (the
+     * v86_enter fixture checks the bitmap on every entry). */
+    CHECK(!biosvm_video_fullscreen_set_mode(0x13,info));
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && !video_claimed && !video_bar_count && !video_lease_count);
+    for (unsigned i=0;i<registry_count();i++)
+        if (registry_get(i)->type==RES_PORT && registry_get(i)->start==0x2000) CHECK(registry_get(i)->state==RS_RELEASED);
+    printf("PASS fx-e500vid biosvm: INT 10h 4F00h reads the Rage Mobility's CONFIG_CHIP_ID at BAR1+E0h (20E0h) through the leased adapter I/O BAR, all widths inside it, released at the return\n");
+    /* Another device's port stays refused: the old E500 failure, now only
+     * for a port that is not the adapter's. */
+    e500_fixture(); video_probe_port=0x3000;
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && family_disabled(BIOS_VIDEO));
+    CHECK(logged("fullscreen_port_fault port=3000 width=2") && logged("reason=port_denied"));
+    CHECK(logged("step=free_io port=3000-3001 result=pci_bar"));
+    /* no mode set, no port write: the desktop mode is in force; read once */
+    CHECK(!biosvm_video_fullscreen_reapply() && logged("reason=untouched result=0"));
+    CHECK(biosvm_video_fullscreen_reapply()==-EINVAL);
+    /* I/O decode off, or two VGA functions: no BAR is lent. */
+    e500_fixture(); pci[0].command=6; video_probe_port=0x20e0;
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && logged("fullscreen_port_fault port=20e0 width=2"));
+    e500_fixture(); video_probe_port=0x20e0;
+    pci[2]=(struct pci_func){.bus=2,.vendor=0x5333,.device=0x8a22,.class_code=3,.command=7,.bar={0x50000000,0x4001}};
+    pci_bar_size[2][1]=256; pci_bar_flag[2][1]=PCI_RES_IO; npci=3;
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && logged("step=adapter_io adapters=2 result=ambiguous"));
+    /* A BAR still held by another owner is skipped; the family is not
+     * quarantined for it (the BIOS then faults as before). */
+    e500_fixture(); video_probe_port=0;
+    int held=registry_claim(RES_PORT,0x2000,0x2100,"mach64",false); CHECK(held>=0);
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && !video_bar_count && logged("port=2000-20ff result=busy"));
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    CHECK(!registry_release(held,registry_get((unsigned)held)->generation));
+    video_probe_port=0; npci=1; pci[0]=(struct pci_func){.vendor=0x1234,.device=0x1111,.class_code=3};
+    memset(pci_bar_size,0,sizeof(pci_bar_size)); memset(pci_bar_flag,0,sizeof(pci_bar_flag));
+    printf("PASS fx-e500vid biosvm: another device's I/O BAR, a function without I/O decode, two VGA owners and a BAR another owner holds stay refused; a refused entry without writes reports the desktop mode in force once\n");
+}
+/* fx-e500vid round 2 (lead decision: follow Windows 9x and the X server).
+ * A video BIOS reaches every port at or above 100h that no registry owner
+ * holds and no other PCI function decodes (Trident's MCLK/VCLK port 43C6h,
+ * which no BAR describes); a port another driver claimed stays refused;
+ * configuration mechanism #1 is emulated as X's int10 does, with real
+ * cycles only for the BIOS's own card; with two cards the boot card is the
+ * BIOS's (firmware framebuffer, else the legacy VGA route); a failed entry
+ * that wrote only journaled VGA registers is put back by the kernel. */
+static void test_e500_round2(void)
+{
+    uint8_t info[256];
+    uint32_t value=0;
+    /* Unclaimed fixed port (Trident 43C6h shape): leased by 4-port block. */
+    e500_fixture(); video_probe_port=0x43c6; physical[0x43c6]=0x12; physical[0x43c7]=0x34;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && video_probes>=1 && !family_disabled(BIOS_VIDEO));
+    CHECK(logged("step=free_io port=43c4-43c7 result=leased") && !logged("fullscreen_port_fault port=43c6"));
+    bool held=false;
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (r->type==RES_PORT && r->start==0x43c4 && r->end==0x43c8 && r->state==RS_ACTIVE && !strcmp(r->owner,"firmware-video")) held=true;
+    }
+    CHECK(held && video_free_count==1);
+    video_active=true;
+    value=0x5a; CHECK(!video_io(0,0x43c8,1,true,&value) && physical[0x43c8]==0x5a && logged("port=43c8-43cb result=leased"));
+    value=0; CHECK(!video_io(0,0x43c6,2,false,&value) && value==0x3412);
+    /* the motherboard range keeps its virtual devices: no lease below 100h */
+    value=0; CHECK(video_io(0,0xb2,1,true,&value)==-ENOSYS && !logged("step=free_io port=00b0"));
+    video_active=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && !video_free_count && !video_claimed);
+    for (unsigned i=0;i<registry_count();i++)
+        if (registry_get(i)->type==RES_PORT && (registry_get(i)->start==0x43c4 || registry_get(i)->start==0x43c8))
+            CHECK(registry_get(i)->state==RS_RELEASED);
+    printf("PASS fx-e500vid round 2 biosvm: an unclaimed fixed port (Trident 43C6h) is leased to the video BIOS for the transaction and released at the return; the motherboard range is not\n");
+    /* A port another driver claimed stays refused (ATA 1F0h). */
+    e500_fixture(); video_probe_port=0x1f0;
+    int ata=registry_claim(RES_PORT,0x1f0,0x1f8,"ata",false); CHECK(ata>=0);
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && family_disabled(BIOS_VIDEO));
+    CHECK(logged("step=free_io port=01f0-01f1 result=claimed") && logged("fullscreen_port_fault port=01f0 width=2"));
+    CHECK(!biosvm_video_fullscreen_reapply());
+    CHECK(!registry_release(ata,registry_get((unsigned)ata)->generation));
+    /* Configuration mechanism #1: the BIOS's own card only, X's latch. */
+    e500_fixture(); video_probe_port=0;
+    cfg_set(0,1,0,0,0x00,0x4c4d1002u); cfg_set(0,1,0,0,0x04,0x02000007u); cfg_set(1,0,9,0,0x00,0x12298086u);
+    cfg_set(0,1,0,0,0x10,0x40000008u); cfg_set(0,1,0,0,0x14,0x00002001u);
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && video_card.valid && video_cfg_snapshot_valid);
+    CHECK(video_cfg_saved[0]==0x02000007u && video_cfg_saved[1]==0x40000008u && video_cfg_saved[2]==0x2001u);
+    video_active=true;
+    uint32_t addr=0x80010000u, latch=cfg_latch; unsigned cycles=cfg_cycles, writes=cfg_writes;
+    CHECK(!video_io(0,0xcf8,4,true,&addr) && cfg_latch==latch && cfg_cycles==cycles);
+    value=0; CHECK(!video_io(0,0xcf8,4,false,&value) && value==0x80010000u);
+    value=0; CHECK(!video_io(0,0xcfc,4,false,&value) && value==0x4c4d1002u && cfg_cycles==cycles+4 && cfg_latch==0x80010000u);
+    value=0; CHECK(!video_io(0,0xcfe,2,false,&value) && value==0x4c4d);
+    value=0; CHECK(!video_io(0,0xcfe,1,false,&value) && value==0x4d);
+    addr=0x80010004u; CHECK(!video_io(0,0xcf8,4,true,&addr));
+    value=0x0003; CHECK(!video_io(0,0xcfc,2,true,&value) && cfg_fn[0].space[4]==3 && logged("step=pci_config bdf=01:00.0 reg=04 width=2 write=1 value=00000003 result=own"));
+    /* Combined round VID-4: the BIOS's write to its own command register
+     * (and BAR0) is put back after the call from the claim-time snapshot,
+     * logged; the status half (06h, write-one-to-clear) is not written. */
+    CHECK(video_cfg_dirty);
+    addr=0x80010010u; CHECK(!video_io(0,0xcf8,4,true,&addr));
+    value=0x50000000u; CHECK(!video_io(0,0xcfc,4,true,&value) && cfg_fn[0].space[0x13]==0x50);
+    writes=cfg_writes;
+    CHECK(video_cfg_check()==2 && cfg_fn[0].space[4]==7 && cfg_fn[0].space[6]==0 && cfg_fn[0].space[7]==2);
+    CHECK(cfg_fn[0].space[0x10]==8 && cfg_fn[0].space[0x13]==0x40 && cfg_writes>writes && !video_cfg_dirty);
+    CHECK(logged("step=pci_config_restored bdf=01:00.0 reg=04 was=00000007 bios=00000003 now=00000007 result=restored"));
+    CHECK(logged("step=pci_config_restored bdf=01:00.0 reg=10 was=40000008 bios=50000000 now=40000008 result=restored"));
+    CHECK(video_cfg_check()==0); /* nothing written since: no cycle */
+    /* another function present in the inventory (the NIC at 00:09.0):
+     * reads reach it, as X int10 does; writes are dropped, no cycle */
+    addr=0x80004800u; CHECK(!video_io(0,0xcf8,4,true,&addr));
+    cycles=cfg_cycles; writes=cfg_writes;
+    value=0; CHECK(!video_io(0,0xcfc,4,false,&value) && value==0x12298086u && cfg_cycles>cycles);
+    value=0; CHECK(!video_io(0,0xcfe,2,false,&value) && value==0x1229u);
+    value=0; CHECK(!video_io(0,0xcfc,4,true,&value) && cfg_writes==writes && cfg_fn[1].space[0]==0x86 && !video_cfg_dirty);
+    /* a function absent from the inventory: all ones, no cycle */
+    addr=0x80008800u; CHECK(!video_io(0,0xcf8,4,true,&addr));
+    cycles=cfg_cycles;
+    value=0; CHECK(!video_io(0,0xcfc,4,false,&value) && value==0xffffffffu && cfg_cycles==cycles);
+    CHECK(logged("step=pci_config_restored") && video_cfg_logged==4);
+    /* a byte at 0CF9h (Intel reset control) is the emulated latch's byte 1 */
+    physical[0xcf9]=0; value=0x06; CHECK(!video_io(0,0xcf9,1,true,&value) && video_cfg_addr==0x80000600u && !physical[0xcf9]);
+    CHECK(video_io(0,0xcfb,2,false,&value)==-ENOSYS); /* straddles the latch and the data port */
+    video_active=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    printf("PASS fx-e500vid round 2 biosvm: PCI configuration mechanism #1 emulated as X int10 (private CONFIG_ADDRESS, all widths), own-card writes only, reads for every inventoried function, absent elsewhere, own command/BARs put back after the call (VID-4), 0CF9h never reaches the chipset\n");
+    /* Two cards. The firmware framebuffer's card is the BIOS's. */
+    uint32_t fb=g_boot.fb_phys, boot_flags=g_boot.flags;
+    e500_fixture(); video_probe_port=0x20e0;
+    pci[2]=(struct pci_func){.bus=2,.vendor=0x5333,.device=0x8a22,.class_code=3,.command=7,.bar={0x50000000,0x4001}};
+    pci_bar_size[2][0]=0x1000000; pci_bar_flag[2][0]=PCI_RES_MEM; pci_bar_size[2][1]=256; pci_bar_flag[2][1]=PCI_RES_IO; npci=3;
+    g_boot.fb_phys=0x40000000u; g_boot.flags&=~CBI_F_TEXT_MODE;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && !family_disabled(BIOS_VIDEO));
+    CHECK(logged("adapters=2 bdf=01:00.0 id=1002:4c4d result=boot_card how=firmware_fb") && logged("bar=1 port=2000-20ff result=leased"));
+    video_active=true;
+    value=0; CHECK(video_io(0,0x4000,1,false,&value)==-ENOSYS && logged("step=free_io port=4000-4000 result=pci_bar"));
+    video_active=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    /* No framebuffer: the first legacy VGA device, whose bridges forward
+     * VGA (here the second card behind 00:1E.0; 00:01.0 does not forward). */
+    e500_fixture(); video_probe_port=0;
+    pci[2]=(struct pci_func){.bus=2,.vendor=0x5333,.device=0x8a22,.class_code=3,.command=7,.bar={0x50000000,0x4001}};
+    pci[3]=(struct pci_func){.dev=1,.vendor=0x8086,.device=0x7191,.class_code=6,.subclass=4,.header_type=1,.command=7};
+    pci[4]=(struct pci_func){.dev=0x1e,.vendor=0x8086,.device=0x244e,.class_code=6,.subclass=4,.header_type=1,.command=7};
+    pci_bar_size[2][0]=0x1000000; pci_bar_flag[2][0]=PCI_RES_MEM; pci_bar_size[2][1]=256; pci_bar_flag[2][1]=PCI_RES_IO; npci=5;
+    cfg_set(0,0,1,0,0x18,0x00010100u); cfg_set(0,0,1,0,0x3c,0);
+    cfg_set(1,0,0x1e,0,0x18,0x00020200u); cfg_set(1,0,0x1e,0,0x3c,8u<<16);
+    g_boot.fb_phys=0;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info));
+    CHECK(logged("adapters=2 bdf=02:00.0 id=5333:8a22 result=boot_card how=legacy_vga") && logged("bar=1 port=4000-40ff result=leased"));
+    video_active=true;
+    value=0; CHECK(!video_io(0,0x4010,1,false,&value));
+    value=0; CHECK(video_io(0,0x20e0,2,false,&value)==-ENOSYS && logged("step=free_io port=20e0-20e1 result=pci_bar"));
+    video_active=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    g_boot.fb_phys=fb; g_boot.flags=boot_flags;
+    printf("PASS fx-e500vid round 2 biosvm: with two VGA cards the boot card's BIOS gets its BARs (firmware framebuffer first, else the VGA route), the other card's ports stay refused\n");
+    /* Recovery: SR01 written (screen off), then a refused port. The journal
+     * puts SR01 and the sequencer index back; the desktop mode is in force. */
+    e500_fixture(); g_boot.panel_source=0;
+    panel_model=true; memset(panel_sr,0,sizeof(panel_sr)); memset(panel_cr,0,sizeof(panel_cr));
+    panel_sr[1]=0x01; panel_si=0x02;
+    static const uint8_t blank_then_fault[]={0xBA,0xC4,0x03,0xB0,0x01,0xEE,0xBA,0xC5,0x03,0xB0,0x21,0xEE,
+                                             0xBA,0xF0,0x01,0xED,0xB8,0x4F,0x00,0xCF};
+    video_probe_body=blank_then_fault; video_probe_bytes=sizeof(blank_then_fault);
+    ata=registry_claim(RES_PORT,0x1f0,0x1f8,"ata",false); CHECK(ata>=0);
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && panel_sr[1]==0x21 && panel_si==1);
+    CHECK(logged("port_writes=2 untouched=0 journal=2 reapply=yes"));
+    CHECK(!biosvm_video_fullscreen_reapply() && panel_sr[1]==0x01 && panel_si==0x02 && logged("reason=replayed result=0"));
+    CHECK(biosvm_video_fullscreen_reapply()==-EINVAL);
+    /* An extended index or an adapter register is not put back. */
+    e500_fixture(); panel_model=true; memset(panel_sr,0,sizeof(panel_sr)); panel_si=0;
+    ata=registry_claim(RES_PORT,0x1f0,0x1f8,"ata",false); CHECK(ata>=0);
+    static const uint8_t unlock_then_fault[]={0xBA,0xC4,0x03,0xB0,0x0B,0xEE,0xBA,0xC5,0x03,0xB0,0x21,0xEE,
+                                              0xBA,0xF0,0x01,0xED,0xB8,0x4F,0x00,0xCF};
+    video_probe_body=unlock_then_fault; video_probe_bytes=sizeof(unlock_then_fault);
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && logged("reapply=extended"));
+    CHECK(biosvm_video_fullscreen_reapply()==-EIO && logged("port=03c5 reason=extended result=-5") && panel_sr[0x0b]==0x21);
+    e500_fixture(); panel_model=false;
+    ata=registry_claim(RES_PORT,0x1f0,0x1f8,"ata",false); CHECK(ata>=0);
+    static const uint8_t chip_then_fault[]={0xBA,0xE0,0x20,0xB0,0x01,0xEE,0xBA,0xF0,0x01,0xED,0xB8,0x4F,0x00,0xCF};
+    video_probe_body=chip_then_fault; video_probe_bytes=sizeof(chip_then_fault);
+    CHECK(biosvm_video_fullscreen_begin(0x13,info)<0 && physical[0x20e0]==1);
+    CHECK(biosvm_video_fullscreen_reapply()==-EIO && logged("port=20e0 reason=register result=-5"));
+    CHECK(!registry_release(ata,registry_get((unsigned)ata)->generation));
+    panel_model=false; video_probe_body=0; video_probe_bytes=0;
+    video_probe_port=0; npci=1; pci[0]=(struct pci_func){.vendor=0x1234,.device=0x1111,.class_code=3};
+    memset(pci_bar_size,0,sizeof(pci_bar_size)); memset(pci_bar_flag,0,sizeof(pci_bar_flag)); memset(cfg_fn,0,sizeof(cfg_fn));
+    printf("PASS fx-e500vid round 2 biosvm: a failed entry that wrote only journaled VGA registers is put back by the kernel and read back (mode in force); an extended index or an adapter register write is not reapplicable\n");
+}
+/* Combined round, review VID-3: an APM-only machine (no ACPI owner, nothing
+ * claims the power ports). The video BIOS still may not reach PM1_CNT, the
+ * PM timer, the GPE block, an SMI command port at or above 100h (VIA
+ * PMBASE+2Fh shape: 402Fh) or ELCR 4D0h-4D1h; an unclaimed fixed port
+ * elsewhere (Trident 43C6h) is still lent. The APM broker's installed
+ * window is honoured the same way. */
+static void test_video_power_ports(void)
+{
+    uint8_t info[256];
+    e500_fixture(); video_probe_port=0; apm_window_set=false;
+    fadt_fixture=true;
+    fadt_blocks=(struct apm_pm_blocks){.pm1a_evt=0x1000,.pm1a_cnt=0x1004,.pm_tmr=0x1008,.gpe0=0x1028,.smi_cmd=0x402f,
+                                       .pm1_evt_len=4,.pm1_cnt_len=2,.pm_tmr_len=4,.gpe0_len=8};
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && !family_disabled(BIOS_VIDEO));
+    video_active=true;
+    uint32_t value=0x2001;
+    CHECK(video_io(0,0x1004,2,true,&value)==-ENOSYS && logged("step=free_io port=1004-1005 result=power"));
+    value=0; CHECK(video_io(0,0x1008,4,false,&value)==-ENOSYS);
+    value=0; CHECK(video_io(0,0x102a,1,true,&value)==-ENOSYS);
+    value=0x55; CHECK(video_io(0,0x402f,1,true,&value)==-ENOSYS && logged("step=free_io port=402f-402f result=power"));
+    value=0; CHECK(video_io(0,0x4d0,1,true,&value)==-ENOSYS && logged("step=free_io port=04d0-04d0 result=power"));
+    value=0; CHECK(video_io(0,0x4d1,1,false,&value)==-ENOSYS);
+    /* a block that only touches the window's edge is not lent as a whole */
+    value=0; CHECK(video_io(0,0x402c,1,false,&value)==0 && logged("step=free_io port=402c-402c result=leased"));
+    value=0x5a; CHECK(!video_io(0,0x43c6,1,true,&value) && physical[0x43c6]==0x5a);
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (r->type==RES_PORT && !strcmp(r->owner,"firmware-video") && r->state==RS_ACTIVE)
+            CHECK(!(r->start<0x100c && r->end>0x1000) && !(r->start<0x4030 && r->end>0x402f) && !(r->start<0x4d2 && r->end>0x4d0));
+    }
+    video_active=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    /* No FADT at all: ELCR still refused; the APM broker's own window (a
+     * chipset PMBASE at 8000h) when it is installed. */
+    fadt_fixture=false;
+    struct apm_port_window w; apm_port_window_build(&w,NULL,0x8000,128);
+    CHECK(!biosvm_apm_set_window(&w));
+    e500_fixture(); video_probe_port=0;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info));
+    video_active=true;
+    value=0; CHECK(video_io(0,0x8004,2,true,&value)==-ENOSYS && logged("step=free_io port=8004-8005 result=power"));
+    value=0; CHECK(video_io(0,0x4d0,1,true,&value)==-ENOSYS);
+    value=0; CHECK(video_io(0,0x8080,1,false,&value)==0);
+    video_active=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    apm_window_set=false; memset(&apm_window,0,sizeof(apm_window));
+    printf("PASS combined VID-3: on an APM-only machine the video BIOS cannot reach PM1_CNT, PM_TMR, GPE0, SMI_CMD 402Fh or ELCR 4D0h-4D1h (unclaimed but power-owned); the APM broker's window is honoured; other free ports still leased\n");
+}
+/* Combined round, review VID-1: a broker holder that never releases. The
+ * DOS return times out after its bound (fx-q3lease item 6) and the
+ * mode-in-force step that follows it is bounded the same way, so the
+ * display reaches its restore() fallback; neither waits forever.
+ * Review VID-2: an entry that fails with the family still enabled is
+ * followed by the return's BIOS desktop set (unjournaled); the entry's
+ * journal is then void and the replay is refused (reason=end), so a
+ * stale read-back cannot report a verified mode in force. */
+static void test_fullscreen_return_bounds(void)
+{
+    uint8_t info[256];
+    video_fixture();
+    CHECK(!biosvm_video_fullscreen_begin(0x101,info) && fullscreen_video);
+    struct task *saved=g_current;
+    request_mutex.owner=&worker_fake; diagnostic_count=0; memset(diagnostic,0,sizeof(diagnostic));
+    uint64_t start=g_ticks;
+    CHECK(biosvm_video_fullscreen_end(0x118,info)==-V86_ETIMEDOUT && logged("step=fullscreen_end state=broker-timeout"));
+    CHECK(g_ticks-start<=FULLSCREEN_END_LOCK_MS+1u);
+    start=g_ticks;
+    CHECK(biosvm_video_fullscreen_reapply()==-V86_ETIMEDOUT && logged("step=mode_in_force state=broker-timeout"));
+    CHECK(g_ticks-start<=FULLSCREEN_END_LOCK_MS+1u && g_current==saved);
+    request_mutex.owner=0;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && !fullscreen_video && !video_claimed);
+    printf("PASS combined VID-1: a held broker bounds both the DOS return and the mode-in-force step (%u ms each), no unbounded wait before the display's fallback\n",
+           FULLSCREEN_END_LOCK_MS);
+    /* VID-2 */
+    video_fixture(); video_call_count=0; video_fail_ax=0x4F02; video_fail_sticky=true;
+    CHECK(biosvm_video_fullscreen_begin(0x101,info)==-V86_EIO && fullscreen_video && !family_disabled(BIOS_VIDEO));
+    CHECK(fullscreen_failed);
+    /* The fixture's ScreenInit writes the attribute controller (3C0h), so
+     * this entry is already non-reapplicable; make it the strongest case
+     * the review names: an entry recorded as untouched with a clean
+     * journal, whose verdict the return's BIOS set must void. */
+    fullscreen_untouched=true; video_undo_why=0; video_undo_count=0;
+    CHECK(biosvm_video_fullscreen_end(0x118,info)==-V86_EIO && !fullscreen_video);
+    CHECK(biosvm_video_fullscreen_reapply()==-EIO && logged("reason=end result=-5"));
+    CHECK(!logged("reason=replayed result=0") && !logged("reason=untouched result=0"));
+    CHECK(biosvm_video_fullscreen_reapply()==-EINVAL);
+    video_fail_ax=0; video_fail_sticky=false;
+    /* A failed entry with the family quarantined skips the return's BIOS:
+     * its journal stays valid (the E500 untouched case, unchanged). */
+    printf("PASS combined VID-2: after a failed entry the return's unjournaled BIOS set voids the journal; the replay is refused (reason=end) and the display's restore() runs\n");
+}
+/* fx-e500vid round 2: the Armada E500's APM BIOS (INT 15h 5300h at
+ * F000:72AE..72BE, boot 138: out 72h,al; out EDh,al x2; in al,73h) reads
+ * the PIIX4 upper CMOS bank. 72h is its private index, 73h one serialized
+ * cycle through the CMOS owner, the standard index restored after it. */
+static void test_apm_e500_upper_cmos(void)
+{
+    boot_fixture(true); CHECK(!biosvm_init()); cmos_model=true;
+    memset(cmos_upper,0,sizeof(cmos_upper)); cmos_upper_index=0; cmos_upper_cycles=0; apm_cmos_upper_index=0;
+    cmos_upper[0x78]=0xA5;
+    uint32_t f=irq_save(); rtc_select(0x09); irq_restore(f);
+    const uint8_t code[]={0xB0,0x78,0xE6,0x72,0xE6,0xED,0xE6,0xED,0xE4,0x73,0xCF};
+    ivt(0x15,0xF000,0x72AE); memcpy(ram+0xF72AE,code,sizeof(code));
+    struct biosvm_regs r={.interrupt=0x15,.eax=0x5300};
+    CHECK(!biosvm_apm_call(&r,2000));
+    CHECK((uint8_t)r.eax==0xA5 && cmos_upper_cycles==1 && apm_cmos_upper_index==0x78 && cmos_upper_index==0x78);
+    CHECK(cmos_index==0x09 && rtc_index_shadow==0x09);
+    CHECK(!family_quarantined[BIOS_APM] && !logged("port=0072"));
+    uint32_t value=0x10; CHECK(!apm_io(0,0x72,1,true,&value));
+    value=0x3c; CHECK(!apm_io(0,0x73,1,true,&value) && cmos_upper[0x10]==0x3c);
+    value=0; CHECK(!apm_io(0,0x72,1,false,&value) && value==0x10);
+    value=0; CHECK(!apm_io(0,0x73,1,false,&value) && value==0x3c);
+    CHECK(apm_io(0,0x73,2,false,&value)==-ENOSYS);
+    /* fx-e500in combined round: ACPI AML's CMOS reads take the same upper
+     * accessor (fs_cmos_read_bank), index bit 7 masked on both banks, the
+     * standard 70h index restored after the upper cycle. */
+    cmos_upper[0x01]=0x5e; cmos_values[0x30]=0x77; cmos_upper_cycles=0;
+    f=irq_save(); rtc_select(0x0b); irq_restore(f);
+    CHECK(fs_cmos_read_bank(1,0x81)==0x5e && cmos_upper_index==0x01 && cmos_upper_cycles==1);
+    CHECK(cmos_index==0x0b && rtc_index_shadow==0x0b);
+    CHECK(fs_cmos_read_bank(0,0xb0)==0x77 && cmos_index==0x0b);
+    cmos_model=false;
+    printf("PASS fx-e500vid round 2 APM: INT 15h 5300h reads the upper CMOS bank (72h private index, 73h one serialized cycle, standard index restored); no port fault, APM not quarantined\n");
 }
 static void test_fullscreen_mode_chain(void)
 {
@@ -3355,6 +3899,9 @@ int main(int argc,char **argv)
     test_lease_failures();
     test_ebda_extents();
     test_input_fallback();
+    test_native_first_handback();
+    test_framed_packets();
+    test_apm_cmos_bank2();
     test_pm_timer();
     test_port61_refresh();
     test_dpms();
@@ -3364,6 +3911,8 @@ int main(int argc,char **argv)
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();
+    test_e500_adapter_io();
+    test_e500_round2();
     test_fullscreen_vbe_services();
     test_fullscreen_large_state();
     test_window_sync();
@@ -3375,6 +3924,9 @@ int main(int argc,char **argv)
     test_delay_and_family_isolation();
     test_t23_power_sequence();
     test_apm_cmos();
+    test_apm_e500_upper_cmos();
+    test_fullscreen_return_bounds();
+    test_video_power_ports();
     test_apm_t23_window();
     test_apm_t23_retf();
     test_apm_t23_smi_context();

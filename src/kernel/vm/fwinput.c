@@ -18,6 +18,7 @@
 #include <ciuki/timing.h>
 
 static struct fwinput_decoder decoder;
+static uint64_t logged_rejections; /* fx-e500in: rate limit of the rejected-packet record */
 static struct fwinput_backend_state backend;
 static bool started;
 static bool keyboard_ready;
@@ -132,6 +133,7 @@ void fwinput_decode_bios(struct fwinput_decoder *d, uint16_t ax, uint64_t tick)
     }
 }
 
+static void mouse_packet(struct fwinput_decoder *d, uint64_t tick);
 void fwinput_decode_mouse(struct fwinput_decoder *d, uint8_t byte, uint64_t tick)
 {
     d->last_tick = tick;
@@ -144,9 +146,40 @@ void fwinput_decode_mouse(struct fwinput_decoder *d, uint8_t byte, uint64_t tick
     if (d->mouse_count != 3)
         return;
     d->mouse_count = 0;
+    mouse_packet(d, tick);
+}
+
+/* fx-e500in: the BIOS frames packets (INT 15h C207 far call with status, X,
+ * Y words; RBIL, SeaBIOS mouse.c, which forwards bytes unchecked). A status
+ * without the always-one bit 3 is published only as a button-only packet:
+ * button bits alone and zero motion, the shape a keyboard controller that
+ * merges a touchpad's physical buttons can emit (Linux psmouse_process_byte
+ * does not check bit 3 either). Anything else is rejected and recorded. */
+void fwinput_decode_packet(struct fwinput_decoder *d, const uint8_t packet[3], uint64_t tick)
+{
+    d->last_tick = tick;
+    d->mouse_count = 0;
+    if (!(packet[0] & 8)) {
+        if ((packet[0] & 0xF8) || packet[1] || packet[2]) {
+            d->stats.malformed++;           /* framed: no stream resync */
+            d->stats.rejected_packets++;
+            d->stats.last_rejected = packet[0] | (uint32_t)packet[1] << 8 | (uint32_t)packet[2] << 16;
+            return;
+        }
+        d->stats.nobit3_packets++;
+    }
+    memcpy(d->mouse_bytes, packet, 3);
+    mouse_packet(d, tick);
+}
+
+static void mouse_packet(struct fwinput_decoder *d, uint64_t tick)
+{
     uint8_t flags = d->mouse_bytes[0];
     if (flags & 0xC0) {
         d->stats.malformed++;
+        d->stats.rejected_packets++;
+        d->stats.last_rejected = d->mouse_bytes[0] | (uint32_t)d->mouse_bytes[1] << 8 |
+                                 (uint32_t)d->mouse_bytes[2] << 16;
         fwinput_decoder_loss(d, 1);
         return;
     }
@@ -250,9 +283,16 @@ static void service_input(void)
         unsigned n = biosvm_mouse_packets(packet, 1, &lost);
         if (lost) fwinput_decoder_loss(&decoder, lost);
         if (!n) break;
-        for (unsigned j = 0; j < 3; j++)
-            fwinput_decode_mouse(&decoder, packet[0][j], deadline_after_ms(0));
+        fwinput_decode_packet(&decoder, packet[0], deadline_after_ms(0));
         produced += 5;
+        /* fx-e500in: rejected BIOS packets, first eight then every 256th. */
+        uint64_t rejected = decoder.stats.rejected_packets;
+        if (rejected != logged_rejections && (rejected <= 8 || !(rejected % 256))) {
+            logged_rejections = rejected;
+            uint32_t b = decoder.stats.last_rejected;
+            klog("[fwinput] mouse packet rejected bytes=%02x,%02x,%02x count=%llu nobit3_accepted=%llu",
+                 b & 0xFF, (b >> 8) & 0xFF, (b >> 16) & 0xFF, rejected, decoder.stats.nobit3_packets);
+        }
         mouse = biosvm_mouse_pending();
     }
     if (!biosvm_keyboard_pending() && !keyboard_ready)

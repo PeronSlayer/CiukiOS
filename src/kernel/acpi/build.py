@@ -101,6 +101,27 @@ def prepare(out):
             data = data.replace(marker, b'#undef return_ACPI_STATUS\n#define return_ACPI_STATUS(s) return (AcpiCiukiParseResult(s))\n\n' + marker)
             dst.write_bytes(data)
             sources.append(dst)
+        elif p.name == 'exregion.c':
+            # fx-e500in combined round (review IN-3): every SystemMemory
+            # mapping the OSL hands out is a read-only firmware window
+            # (validated tables, and the BIOS ROM window during the load),
+            # but ACPICA's default handler stores through the cached
+            # mapping. The OSL refuses and logs the store first, so it fails
+            # with AE_ACCESS instead of a kernel page fault.
+            old = b'    case ACPI_WRITE:\n\n        switch (BitWidth)\n'
+            assert data.count(old) == 1
+            data = data.replace(old, b'''    case ACPI_WRITE:
+
+        Status = AcpiCiukiMemoryWrite (Address, BitWidth);
+        if (ACPI_FAILURE (Status))
+        {
+            break;
+        }
+        switch (BitWidth)
+''')
+            dst = out / 'exregion.c'
+            dst.write_bytes(data)
+            sources.append(dst)
         elif p.name not in ('rsdump.c', 'rsdumpinfo.c'):
             # Upstream debugger-only resource dump is not guarded as a whole
             # and refers to debug-only tables. Retain its audited bytes, but

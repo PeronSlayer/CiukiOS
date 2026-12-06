@@ -145,6 +145,17 @@ static void chip_pixel(struct chip *c, int x, int y, int sx, int sy, bool mono)
     else if (src == SRC_BKGD) s = reg(c, DP_BKGD_CLR);
     else if (src == SRC_BLIT) s = chip_px_read(c, (sop & 0xfffff) * 8 + (uint32_t)sy * spitch + (uint32_t)sx * bytes, bytes);
     else { CHIP_BAD(c, "colour source %u", src); return; }
+    /* fx-e500vid: packed 24 bpp draws with the engine at 8 bpp and x tripled
+     * (atimach64.c dp_pix_width 8 bpp, DP_CHAIN_24BPP_888); a solid colour is
+     * rotated across the bytes (DST_24_ROT_EN): destination byte x of a row
+     * (pixel n starts at byte 3n) takes byte x % 3 of the colour. A solid
+     * colour on a 24 bpp scanout without the rotation would be wrong. */
+    if (src != SRC_BLIT && (reg(c, DST_CNTL) & DST_24_ROT_EN)) {
+        if (bytes != 1) { CHIP_BAD(c, "DST_24_ROT_EN at %u bpp", bpp); return; }
+        s = s >> (8 * ((unsigned)x % 3)) & 0xff;
+    } else if (src != SRC_BLIT && GetBits(reg(c, CRTC_GEN_CNTL), CRTC_PIX_WIDTH) == 5) {
+        CHIP_BAD(c, "24 bpp colour without DST_24_ROT_EN"); return;
+    }
     uint32_t d = chip_px_read(c, at, bytes);
     uint32_t mask = reg(c, DP_WRITE_MASK) & (bytes == 4 ? ~0u : (1u << bpp) - 1);
     uint32_t v = chip_mix(mono ? dp_mix >> 16 : dp_mix, s, d);
@@ -167,6 +178,12 @@ static void chip_rectangle(struct chip *c)
     unsigned mono = (reg(c, DP_SRC) >> 16) & 3;
     c->commands++;
     if (!w || !h) return;
+    /* fx-e500vid: the rotation the DDX programs for a 24 bpp fill
+     * (atimach64accel.c: SetBits((x / 4) % 6, DST_24_ROT), x tripled). */
+    if ((cntl & DST_24_ROT_EN) && (reg(c, DP_SRC) >> 8 & 7) != SRC_BLIT && mono != 2 &&
+        ((cntl >> 8 & 7) != (unsigned)(x0 / 4) % 6 || x0 % 3 || w % 3)) {
+        CHIP_BAD(c, "24 bpp fill x=%d w=%d cntl 0x%x", x0, w, cntl); return;
+    }
     if (mono == 2) { /* DP_MONO_SRC_HOST: pixels arrive with the host data */
         c->host = (struct chip_host){true, x0, y0, w, h, 0, 0};
         return;
@@ -457,7 +474,7 @@ static void chip_init(struct chip *c, uint16_t device, bool panel, unsigned bpp)
     if (!c->vram) abort();
     memset(c->vram, 0, c->vram_bytes);
     memset(c->vram + c->vram_bytes, 0xA5, CHIP_GUARD);
-    unsigned pix = bpp == 8 ? 2 : bpp == 16 ? 4 : 6, pitch = 1024 / 8;
+    unsigned pix = bpp == 8 ? 2 : bpp == 16 ? 4 : bpp == 24 ? 5 : 6, pitch = 1024 / 8; /* fx-e500vid: BIOS mode 118h */
     chip_set(c, CONFIG_CHIP_ID, (uint32_t)device | 0x64u << 24);   /* CFG_CHIP_REV */
     chip_set(c, CONFIG_STATUS64_0, SetBits(5, CFG_MEM_TYPE_T) | (panel ? SetBits(4, CFG_PANEL_ID) : 0));
     chip_set(c, MEM_CNTL, 11);                    /* 8 MiB (CTL_MEM_SIZEB 11) */

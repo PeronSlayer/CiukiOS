@@ -28,12 +28,20 @@ struct drivers_state {
     int fb_error, input_error, ata_error, firmware_error;
     bool initialized, safe, fb_called, ata_called, firmware;
     bool input_fallback;
+    /* fx-e500in: platform-detected input probes native first; handback is
+     * the firmware fallback after the native driver released the 8042. */
+    bool native_first, input_handback;
+    int native_error;
 };
 void drivers_init(void);
 void drivers_snapshot(struct drivers_state *out);
 /* Effective input owner during and after activation. The copied loader
  * request/flags remain unchanged, including when native fallback is used. */
 bool drivers_input_firmware(void);
+/* fx-e500in: native-first activation (loader platform match without FORCED
+ * or Safe mode) and whether the native driver handed the 8042 back. */
+bool drivers_input_native_first(void);
+bool drivers_input_handback(void);
 /* Boot-task-owned, append-only ledger; immutable after drivers_init returns.
  * The flag snapshot precedes its driver entries in activation sequence. */
 unsigned drivers_activation_count(void);

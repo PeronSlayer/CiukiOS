@@ -149,6 +149,8 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 static void fixture_system_volume_settle(struct storage *s, struct storage_volume *v)
 { (void)s; (void)v; CHECK(false); }
 #include "src/kernel/core/init.c"
+/* fx-e500in: init.c reads the native result after a native-first failure. */
+void i8042_snapshot(struct i8042_stats *out) { *out = (struct i8042_stats){0}; } /* fx-e500in */
 ''' + mount[option:option_end] + r'''
 #define storage_system_volume_settle fixture_system_volume_settle
 ''' + mount[begin:end] + r'''

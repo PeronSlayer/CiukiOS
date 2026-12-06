@@ -605,7 +605,7 @@ static bool qualified(void *device,uint32_t generation)
     return d && d->qualified && !d->lost && d->generation==generation && d->engine &&
         d->engine->active && !d->engine->quarantined && d->engine->render3d_qualified &&
         d->engine->fb.generation==generation && d->engine->fb.width==d->mode_width &&
-        d->engine->fb.height==d->mode_height && m64_format(&d->engine->fb);
+        d->engine->fb.height==d->mode_height && m64_format_3d(&d->engine->fb);
 }
 static int enter(void *device)
 {
@@ -719,7 +719,7 @@ const struct render3d_backend *mach64_3d_backend(void)
 int mach64_3d_mode_heap(const struct m64_engine *s,const struct fb_device *fb,
                         struct render3d_extent *heap,uint32_t *minimum,uint32_t *full)
 {
-    if (!s || !fb || !heap || !minimum || !full || !m64_format(fb) || !fb->width || !fb->height ||
+    if (!s || !fb || !heap || !minimum || !full || !m64_format_3d(fb) || !fb->width || !fb->height ||
         fb->width>1024 || fb->height>1024 || !s->vram_bytes || s->vram_bytes>16u*1024*1024) return -EOPNOTSUPP;
     uint32_t top=s->vram_bytes;
     if (top>0x7ff000u) top=0x7ff000u;

@@ -38,6 +38,10 @@ static uint32_t continuation,low_pt=1,table[1024];
 static struct { void *io; unsigned state; } firmware;
 static struct { int handle; gen_t generation; } video_leases[4];
 static unsigned video_lease_count;
+static unsigned video_bar_count; /* fx-e500vid: release_video clears the adapter I/O BAR leases */
+/* fx-e500vid round 2: and the unclaimed-port leases and the BIOS's card. */
+static unsigned video_free_count;
+static struct { uint8_t bus, dev, fn; bool valid; } video_card;
 static struct resource resources[16];
 static const char *offers[16];
 static unsigned slots,next_generation,offer_count,reset_calls;
@@ -145,8 +149,9 @@ static void fixture(bool disabled)
 }
 int main(void)
 {
-    fixture(false);
-    assert(!biosvm_video_handoff_finish(0x114) && !locked && !video_claimed && !video_lease_count);
+    fixture(false);video_bar_count=1;video_free_count=2;video_card.valid=true;
+    assert(!biosvm_video_handoff_finish(0x114) && !locked && !video_claimed && !video_lease_count && !video_bar_count &&
+           !video_free_count && !video_card.valid);
     for(unsigned i=0;i<3;i++)assert(resources[i].state==RS_RELEASED);
     assert(!biosvm_video_handoff_finish(0x114)); /* aborted entry with no broker claims */
     for(unsigned fault=0;fault<4;fault++) {

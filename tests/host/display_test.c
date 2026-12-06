@@ -299,6 +299,7 @@ static char panel_failure_line[256],panel_commit_line[256],panel_recovery_line[2
 /* fx-kmod K1: the [kmod] records of the display class (kmod_display_test.c). */
 static char kmod_records[8][200];
 static unsigned kmod_record_count;
+static char mode_in_force_record[256]; /* fx-e500vid: the last mode-in-force restore */
 void klog(const char *fmt, ...) {
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
@@ -326,7 +327,8 @@ void klog(const char *fmt, ...) {
         strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
         strstr(fmt,"lease_return_ms=") ? return_timing :
-        strstr(fmt,"desktop_frame_ms=") ? frame_timing : NULL;
+        strstr(fmt,"desktop_frame_ms=") ? frame_timing :
+        strstr(fmt,"fullscreen_restore provider=mode-in-force") ? mode_in_force_record : NULL;
     if (out) { va_list ap;va_start(ap,fmt);vsnprintf(out,256,fmt,ap);va_end(ap); }
 }
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
@@ -536,6 +538,13 @@ int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
 }
 int biosvm_video_handoff_finish(uint16_t mode)
 { uint8_t info[256]; return biosvm_video_fullscreen_end(mode,info); }
+/* fx-e500vid: the broker's answer that a failed entry left the desktop's
+ * mode in force, untouched or (round 2) put back from its register journal
+ * (one answer per failed entry, as biosvm.c). */
+static bool fs_intact;
+static unsigned fs_intact_reads;
+int biosvm_video_fullscreen_reapply(void) __attribute__((weak)); /* display.c's declaration */
+int biosvm_video_fullscreen_reapply(void) { bool v=fs_intact; fs_intact=false; fs_intact_reads++; return v ? 0 : -EIO; }
 uint32_t supervisor_desktop_pid(void) { return 2; }
 /* sec-k04: display.c asks the retained subject (security_device.h). The
  * fixture models the k01 interim desktop: one interactive session, no roles. */
@@ -631,7 +640,7 @@ static void fixture(void)
     fullscreen_banked=firmware_banked=false;banked_writes=0;banked_write_error=0;
     fullscreen_display=fullscreen_native=awaiting_native_frame=suspended=fs_begin_failure=fs_end_failure=false;
     native_supported=false;native_begin_error=native_end_error=native_publish_error=0;
-    ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;fs_end_error=0;
+    ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;fs_end_error=0;fs_intact=false;fs_intact_reads=0;
     indexed_fixture=false;lease_prepares=lease_palettes=lease_palette_first=lease_palette_count=0;
     lease_prepare_error=lease_palette_error=0;indexed_begun=0;
     present_provider=0; native_publishes=0;
@@ -1150,14 +1159,18 @@ static void fullscreen_tests(void)
     g_ticks+=10000;display_watchdog_poll();assert(switches==1);
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13));native_end_error=-EIO;fail_restore=true;
-    assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && !fbdev_get()->mapped && switches==1);
-    assert(!suspended && !fullscreen_display && !awaiting_frame);
+    /* fx-e500vid round 2 (no frozen screen in any failure case): with the
+     * native end and the firmware restore refused, the desktop's frame is
+     * committed again, unverified; the provider hears no recovery. */
+    assert(!display_fullscreen_end() && fbdev_get()->present && fbdev_get()->mapped && switches==1);
+    assert(!suspended && !fullscreen_display && awaiting_frame);
     assert(native_completes==1 && !native_recovered);
-    assert(strstr(native_results,"native_result=-5 fallback_attempted=1 fallback_result=-5 result=-5"));
+    assert(strstr(native_results,"native_result=-5 fallback_attempted=1 fallback_result=-5 result=0"));
+    display_frame_complete(fbdev_get()->generation, true);
     g_ticks+=10000;display_watchdog_poll();assert(switches==1);
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13));native_end_error=-EIO;bad_info=true;
-    assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && switches==1 && !suspended);
+    assert(!display_fullscreen_end() && fbdev_get()->present && switches==1 && !suspended);
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EIO;native_end_error=-EIO;
     assert(display_fullscreen_begin(0x13)==DISPLAY_FULLSCREEN_WINDOWED && fbdev_get()->present && !suspended && switches==1);
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;
@@ -1200,7 +1213,44 @@ static void fullscreen_tests(void)
     fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=true;
     assert(!display_fullscreen_end() && !suspended && fbdev_get()->present && switches==1);
     fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=fail_restore=true;
-    assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && !fbdev_get()->mapped);
+    assert(!display_fullscreen_end() && fbdev_get()->present && fbdev_get()->mapped); /* round 2: unverified frame */
+    /* fx-e500vid (Armada E500 boot 138): the entry's BIOS faulted before any
+     * mode set or port write, which quarantined the family; the firmware
+     * return and the restore through the same BIOS fail. The desktop's
+     * mode is still in force: it is committed again, the desktop gets its
+     * frame back and the DOS session continues windowed. Without the
+     * broker's record the old outcome stays: no frame (the frozen image). */
+    fixture();dos_physical_fixture(); fs_begin_failure=fs_end_failure=fail_restore=fs_intact=true;
+    struct fb_device desktop_frame=*fbdev_get();
+    assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && fs_intact_reads==1 && !fs_intact);
+    assert(!suspended && !fullscreen_display && fbdev_get()->present && fbdev_get()->mapped && awaiting_frame);
+    assert(fbdev_get()->mode_id==desktop_frame.mode_id && fbdev_get()->pitch==desktop_frame.pitch &&
+           fbdev_get()->phys==desktop_frame.phys && fbdev_get()->bpp==desktop_frame.bpp);
+    assert(fullscreen_refusal==-EIO);
+    display_frame_complete(fbdev_get()->generation, true); assert(!awaiting_frame);
+    assert(strstr(mode_in_force_record,"fullscreen_restore provider=mode-in-force mode="));
+    /* Round 2: an entry the broker cannot put back (fs_intact false: a
+     * write outside its journal) tries the firmware restore first; that
+     * failing too, the desktop's frame is committed unverified, so the
+     * desktop draws again and the DOS session continues windowed. */
+    fixture();dos_physical_fixture(); fs_begin_failure=fs_end_failure=fail_restore=true;
+    assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && fs_intact_reads==1 && fbdev_get()->present);
+    assert(fbdev_get()->phys==desktop_frame.phys && fbdev_get()->pitch==desktop_frame.pitch && awaiting_frame && !suspended);
+    assert(strstr(mode_in_force_record,"fullscreen_restore provider=mode-in-force verified=0"));
+    display_frame_complete(fbdev_get()->generation, true);
+    /* A successful entry whose return fails is never the mode in force
+     * (no journal question), and still never leaves the desktop frameless. */
+    fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=fail_restore=true;
+    assert(!display_fullscreen_end() && fs_intact_reads==1 && fbdev_get()->present);
+    /* Combined round, review VID-1: a broker timeout on the return
+     * (-V86_ETIMEDOUT, a holder that never released) skips the reapply,
+     * which needs the same broker, and goes to the restore() fallback. */
+    fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(3)); fs_end_error=-V86_ETIMEDOUT;fail_restore=true;fs_intact=true;
+    assert(!display_fullscreen_end() && !fs_intact_reads && fs_intact && fbdev_get()->present);
+    assert(strstr(mode_in_force_record,"fullscreen_restore provider=mode-in-force verified=0"));
+    fs_intact=false;fs_end_error=0;
+    puts("PASS combined VID-1 display: a broker timeout on the DOS return skips the mode-in-force step and reaches the restore fallback");
+    puts("PASS fx-e500vid display: a failed entry that left the adapter in the desktop mode (untouched or journal put back) restores it without the BIOS, returns windowed and resumes presents; any other failure tries the firmware restore, then commits the desktop frame unverified (never frozen)");
     /* fx-acc4: a desktop present still in flight after 250 ms refuses as before
      * (one 1 ms wait per check); one that ends meanwhile is waited for. */
     fixture();dos_physical_fixture(); busy=true; present_wait=true; present_sleeps=0;

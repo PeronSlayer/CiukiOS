@@ -14,6 +14,10 @@ struct fwinput_stats {
     uint64_t text_matched, text_unmatched, agreement_overflow;
     uint32_t mouse_functions; /* bit AL records successful INT15/C2 subfunctions */
     uint64_t service_budget_violations, max_service_us;
+    /* fx-e500in: BIOS-framed packets published without bit 3 (button-only,
+     * zero motion) and rejected ones; last_rejected packs bytes 0..2. */
+    uint64_t nobit3_packets, rejected_packets;
+    uint32_t last_rejected;
 };
 struct fwinput_backend_state {
     bool keyboard, mouse, disabled, key_releases;
@@ -36,6 +40,8 @@ struct fwinput_decoder {
 void fwinput_decode_scan(struct fwinput_decoder *d, uint8_t byte, uint64_t tick);
 void fwinput_decode_bios(struct fwinput_decoder *d, uint16_t ax, uint64_t tick);
 void fwinput_decode_mouse(struct fwinput_decoder *d, uint8_t byte, uint64_t tick);
+/* fx-e500in: one packet as the INT 15h C207 handler received it (framed). */
+void fwinput_decode_packet(struct fwinput_decoder *d, const uint8_t packet[3], uint64_t tick);
 void fwinput_decoder_loss(struct fwinput_decoder *d, unsigned lost);
 unsigned fwinput_decode_poll(struct fwinput_decoder *d, struct fwinput_event *out, unsigned max);
 int fwinput_init(void);

@@ -79,6 +79,8 @@ extern void pointer_track_motion(unsigned, int32_t, uint32_t) __attribute__((wea
 #endif
 extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/init.h>
+/* fx-e500in: weak so standalone controller fixtures keep the old policy. */
+extern bool drivers_input_native_first(void) __attribute__((weak));
 #include <ciuki/timing.h>
 #include <ciuki/work.h>
 #include <ciuki/touchpad.h>
@@ -826,7 +828,22 @@ static void mouse_byte(struct controller *c, uint8_t b, uint64_t tick)
         q->stats.resync++;
     }
     q->mouse_tick = tick;
-    if (!q->mouse_pos && (!(b & 8) || (b & 0xC0))) {
+    /* fx-e500in: a button-only packet without the always-one bit 3. Linux
+     * psmouse (psmouse_process_byte) never checks bit 3 for bare PS/2 and
+     * SeaBIOS forwards packets unchecked; notebook keyboard controllers that
+     * merge the touchpad's physical buttons can emit such packets with zero
+     * motion. The header is held only when it carries button bits alone, and
+     * the packet is published only when every following byte is zero: a
+     * misframed triple always has a real header (bit 3 set, non-zero) in its
+     * second or third byte, so it is rejected here as before. */
+    if (q->mouse_pos && !(q->packet[0] & 8) && b) {
+        q->stats.resync++;
+        ps2_desync(c, "nobit3", b, tick);
+        ps2_resync_flush();
+        mouse_byte(c, b, tick);          /* mouse_pos is 0: one level */
+        return;
+    }
+    if (!q->mouse_pos && (!(b & 8) || (b & 0xC0)) && (b & 0xF8)) {
         q->stats.resync++;              /* count every rejected candidate header */
         ps2_desync(c, (b & 8) ? "overflow" : "sync", b, tick);
         ps2_resync_flush();
@@ -1299,6 +1316,7 @@ static int device_command(struct controller *c, bool aux, uint8_t b, uint64_t ou
 /* Thread consumer only. The command engine needs the input worker to drain
  * IRQ replies, so never execute transactions from that same worker or IRQ. */
 static void quarantine(struct controller *, int);
+static bool idle_proof(int handle, gen_t generation);
 static int keyboard_program(unsigned repeat, unsigned leds)
 {
     if (!native_storage->stats.active || native_storage->stats.firmware || native_storage->stats.quarantined)
@@ -1380,7 +1398,7 @@ const char *i8042_init_step_name(enum i8042_init_step step)
 {
     static const char *const names[] = {
         "self_test", "iface_kbd", "iface_aux", "config_read", "config_write",
-        "flush", "enable", "reset_kbd", "reset_aux",
+        "flush", "enable", "reset_kbd", "reset_aux", "irq_proof",
     };
     return (unsigned)step < ARRAY_SIZE(names) ? names[step] : "none";
 }
@@ -1761,6 +1779,133 @@ static void controller_init(struct controller *c, const struct i8042_test_io *io
     c->initialized = true;
 }
 
+/* fx-e500in: Linux i8042_controller_check()/i8042_flush() (drivers/input/
+ * serio/i8042.c): a floating bus reads FF and an absent controller never
+ * drains; Linux reads at most I8042_BUFFER_SIZE (16) bytes and then reports
+ * "No controller found" (-ENODEV) before any command is written. Used only
+ * on the native-first path, so the T23 command sequence is unchanged. */
+static int presence_check(struct controller *c)
+{
+    for (unsigned i = 0; i <= 16; i++) {
+        uint8_t status = read_port(c, STATUS_PORT);
+        if (status == 0xFF) return -I8042_ENODEV;
+        if (!(status & OBF)) return 0;
+        if (i == 16) break;
+        (void)read_port(c, DATA_PORT);
+        c->stats.drained++;
+    }
+    return -I8042_ENODEV;
+}
+
+/* fx-e500in: native-first failure hands the controller back to the firmware
+ * instead of quarantining it. Linux i8042_controller_reset() restores the
+ * firmware's initial CTR (i8042_initial_ctr) on probe failure. Linux reads
+ * that CTR before inhibiting anything; ours is read after AD/A7, so its
+ * interface-disable bits (4, 5) are ours and are cleared: the BIOS INT 09h
+ * and INT 15h C2 services expect enabled interfaces. The restore runs only
+ * when the CTR was read, and a keyboard left with scanning disabled (F5)
+ * gets F4 back. The claims are then quiesced and released so biosvm can take
+ * fresh leases. A claim that cannot be released falls back to quarantine. */
+static void handback(struct controller *c, int cause, bool config_known, bool kbd_off)
+{
+    uint64_t end = physical_now(0) + I8042_SETUP_MS;
+    int restore = 0, keyboard = 0;
+    c->accepting = c->stats.active = false;
+    if (config_known) {
+        restore = config_write(c, c->stats.initial_config & ~DISABLED, end);
+        if (!restore && kbd_off) keyboard = device_exchange(c, false, 0xF4, end, 0);
+        struct poll_deadline d = limit(c, end, I8042_REPLY_MS);
+        if (!restore) (void)drain(c, &d, true);
+    }
+    /* Bounded transactions above have expired or completed; the firmware
+     * resets its devices (INT 15h C201/C205) before it uses them. */
+    c->stats.pending_command = false;
+    int err = 0;
+    for (unsigned i = 0; !err && i < ARRAY_SIZE(c->handle); i++) {
+        if (c->handle[i] < 0) continue;
+        const struct resource *r = registry_get((unsigned)c->handle[i]);
+        if (r && r->state == RS_ACTIVE) err = registry_quiesce(c->handle[i], c->claim_gen[i], idle_proof);
+        if (!err) err = registry_release(c->handle[i], c->claim_gen[i]);
+        if (!err) c->handle[i] = -1;
+    }
+    klog("[i8042] handback cause=%d restore=%d keyboard_enable=%d release=%d config=%02x",
+         cause, restore, keyboard, err, config_known ? c->stats.initial_config & ~DISABLED : 0xffu);
+    if (err) { quarantine(c, cause); return; }
+    c->stats.handback = true;
+    c->stats.handback_error = restore ? restore : keyboard;
+    c->stats.last_error = cause;
+}
+
+/* fx-e500in combined round (review IN-1): native-first commits only after
+ * the interrupts are proven to arrive. The archived 0.8 record R17
+ * (notebook-input-boot-policy.md) saw the direct-controller backend on the
+ * Armada E500 acknowledge every command and then deliver no input at all
+ * (IRQ1/IRQ12 unmasked, vectors stable, status 3Ch): polled setup cannot
+ * see that. Linux i8042_check_aux() (drivers/input/serio/i8042.c) proves
+ * AUX delivery the same way before it trusts the port: with a temporary
+ * handler on IRQ12 it writes I8042_CMD_AUX_LOOP (D3h) and waits for the
+ * echo to raise the interrupt ("Testing AUX port ... no IRQ"). Here both
+ * lines: D2h (write keyboard output buffer) must raise IRQ1 with an
+ * untagged A5h, D3h (write auxiliary output buffer) IRQ12 with a tagged
+ * 5Ah. The stage runs with the final CTR (IRQ bits on) and both devices
+ * still disabled (F5), so no scan code or packet can race the echo; the
+ * lines are masked again before the regular IRQ path is attached. Any
+ * failure, silence included, hands the controller back to the firmware. */
+static volatile unsigned loop_hits[2];
+static volatile uint8_t loop_byte[2], loop_status[2];
+static void loop_capture(unsigned line)
+{
+    uint8_t status = read_port(native_storage, STATUS_PORT);
+    if (!(status & OBF)) return;
+    loop_status[line] = status;
+    loop_byte[line] = read_port(native_storage, DATA_PORT);
+    loop_hits[line]++;
+}
+static void loop_irq1(struct trap_frame *tf) { (void)tf; loop_capture(0); }
+static void loop_irq12(struct trap_frame *tf) { (void)tf; loop_capture(1); }
+static int loop_one(struct controller *c, bool aux, uint64_t end)
+{
+    unsigned line = aux ? 1u : 0u;
+    uint8_t value = aux ? 0x5A : 0xA5;
+    init_command(c, aux ? 0xD3 : 0xD2);
+    struct poll_deadline d = limit(c, end, I8042_REPLY_MS);
+    int err = drain(c, &d, true);
+    /* A byte latched before the lines were unmasked has been taken by the
+     * temporary handlers or the drain: only the echo counts. */
+    loop_hits[0] = loop_hits[1] = 0;
+    if (!err) err = write_when_ready(c, &d, STATUS_PORT, aux ? 0xD3 : 0xD2);
+    if (!err) err = controller_ack_drain(c, &d);
+    if (!err) err = write_when_ready(c, &d, DATA_PORT, value);
+    while (!err && !loop_hits[line] && !loop_hits[line ^ 1u]) {
+        err = poll_check(c, &d);
+        if (!err) poll_pause(c, &d);
+    }
+    if (!err && (loop_hits[line ^ 1u] || loop_byte[line] != value || !(loop_status[line] & AUX) != !aux))
+        err = -I8042_EIO;
+    return err;
+}
+static int irq_proof(struct controller *c, uint64_t end)
+{
+    loop_hits[0] = loop_hits[1] = 0;
+    uint32_t f = irq_save();
+    irq_set_handler(1, loop_irq1);
+    irq_set_handler(12, loop_irq12);
+    irq_restore(f);
+    pic_unmask(1);
+    pic_unmask(12);
+    int err = loop_one(c, false, end);
+    if (!err) err = loop_one(c, true, end);
+    pic_mask(1);
+    pic_mask(12);
+    f = irq_save();
+    irq_set_handler(1, 0);
+    irq_set_handler(12, 0);
+    irq_restore(f);
+    klog("[i8042] irq_proof irq1=%u irq12=%u kbd=%02x/%02x aux=%02x/%02x result=%d",
+         loop_hits[0], loop_hits[1], loop_byte[0], loop_status[0], loop_byte[1], loop_status[1], err);
+    return err;
+}
+
 int i8042_init(void)
 {
     if (!native_storage) return -ENOMEM;
@@ -1796,15 +1941,25 @@ int i8042_init(void)
     /* IBM controller command-byte bits 0/1 gate IRQs; AD/A7 inhibit the
      * interfaces. Keep PIC lines open across clean stop/reactivation. */
     uint8_t cfg = 0, reply = 0;
-    init_begin(native_storage, I8042_INIT_FLUSH, 0xAD);
-    err = init_ctl_write(native_storage, 0xAD, end);
-    if (!err) err = init_ctl_write(native_storage, 0xA7, end);
-    if (!err) err = init_idle(native_storage, end);
-    init_finish(native_storage, err);
+    bool native_first = drivers_input_native_first && drivers_input_native_first();
+    bool config_known = false, kbd_off = false;
+    if (native_first) {
+        init_begin(native_storage, I8042_INIT_FLUSH, 0x00);
+        err = presence_check(native_storage);
+        init_finish(native_storage, err);
+    }
+    if (!err) {
+        init_begin(native_storage, I8042_INIT_FLUSH, 0xAD);
+        err = init_ctl_write(native_storage, 0xAD, end);
+        if (!err) err = init_ctl_write(native_storage, 0xA7, end);
+        if (!err) err = init_idle(native_storage, end);
+        init_finish(native_storage, err);
+    }
     if (!err) {
         init_begin(native_storage, I8042_INIT_CONFIG_READ, 0x20);
         err = init_config_read(native_storage, &cfg, end);
         native_storage->stats.initial_config = cfg;
+        config_known = !err;
         init_finish(native_storage, err);
     }
     cfg = (cfg | DISABLED) & ~(IRQ_BITS | TRANSLATE);
@@ -1850,6 +2005,7 @@ int i8042_init(void)
     if (!err) {
         init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF5);
         err = init_device(native_storage, false, 0xF5, end, 0); /* disable scanning */
+        kbd_off = !err;
         if (!err) err = init_device(native_storage, false, 0xF0, end, 0);
         if (!err) err = init_device(native_storage, false, 0x02, end, 0); /* raw set 2 */
         init_finish(native_storage, err);
@@ -1892,9 +2048,15 @@ int i8042_init(void)
             err = registry_activate(native_storage->handle[i], native_storage->claim_gen[i]);
         init_finish(native_storage, err);
     }
+    if (!err && native_first) {
+        init_begin(native_storage, I8042_INIT_IRQ_PROOF, 0xD2);
+        err = irq_proof(native_storage, end);
+        init_finish(native_storage, err);
+    }
     if (!err) {
         init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF4);
         err = init_device(native_storage, false, 0xF4, end, 0);
+        if (!err) kbd_off = false;
         init_finish(native_storage, err);
     }
     if (!err) {
@@ -1907,7 +2069,8 @@ int i8042_init(void)
         err = init_idle(native_storage, end);
         init_finish(native_storage, err);
     }
-    if (err) quarantine(native_storage, err);
+    if (err && native_first) handback(native_storage, err, config_known, kbd_off);
+    else if (err) quarantine(native_storage, err);
     else {
         uint32_t f = irq_save();
         native_storage->accepting = native_storage->stats.active = true;
