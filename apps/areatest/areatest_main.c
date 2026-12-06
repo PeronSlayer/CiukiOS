@@ -1531,7 +1531,7 @@ int main(int argc, char **argv)
     /* A capture armed from SSH tags only its own run. The ordinary check
      * loop issues no extra per-check requests when tracing is disabled. */
     if (!at_call(a,DESK_AT_OBSERVE,10,UINT32_MAX,0,3000) && a->payload_n==4)
-        a->animation_trace=desk_get32(a->payload)!=0;
+        a->animation_trace=desk_get32((const uint8_t *)a->payload)!=0;
     for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
         struct at_check *c = &a->m->checks[i];
         if (c->kind == AT_KIND_KERNEL || c->kind == AT_KIND_LOGON || c->kind == AT_KIND_SESSION || c->status == AT_SKIP) continue;
