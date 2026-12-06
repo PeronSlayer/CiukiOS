@@ -43,6 +43,10 @@ struct fake_bus {
     bool aux, config_next, missing, stuck_ibf, stuck_obf, stalled, bad_selftest;
     bool wrong_aux, mixed, irq_reply, stop_stuck, selftest_reenable, bad_ack;
     bool loop_next, loop_untagged, sticky_translation, ignore_enable_config;
+    /* fx-e500in combined round: D2h echo, per-line IRQ delivery from the
+     * CTR's IRQ enables and the PIC mask, and the R17 shape (every command
+     * answered, no interrupt ever raised). */
+    bool loop_kbd_next, irq_lines, irq_dead_kbd, irq_dead_aux, loop_kbd_silent;
     bool ignore_enable_commands, drop_irq_config, unstable_config, missing_aux;
     bool final_obf, obf_after_ack, bad_selftest_status;
     bool silent_kbd_test, silent_aux_test, config_ack, t23;
@@ -178,6 +182,7 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
             if (!b->silent_aux_test) fake_push(b, false, b->aux_test_reply, b->iface_delay);
             break;
         case 0xD3: b->loop_next = true; break;
+        case 0xD2: b->loop_kbd_next = true; break;
         case 0xD4: b->aux = true; break;
         default: CHECK(false); break;
         }
@@ -194,6 +199,12 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
         b->config_writes++;
         if (b->t23) b->status_base = b->config_writes == 1 ? 0x14 : 0x1C;
         if (b->config_ack) fake_push(b, false, 0xFA, b->controller_ack_delay);
+        return;
+    }
+    if (b->loop_kbd_next) {
+        b->loop_kbd_next = false;
+        CHECK(data == 0xA5);
+        if (!b->loop_kbd_silent) fake_push(b, false, data, 0);
         return;
     }
     if (b->loop_next) {
@@ -305,7 +316,19 @@ static void fake_pause(void *arg)
     if (!b->stalled) b->now += b->pause_step;
     if (b == &hw) {
         g_ticks = b->now;
-        if (b->irq_reply && host_handlers[1] && b->count && b->bytes[b->head].ready <= b->now) {
+        if (b->irq_lines && b->count && b->bytes[b->head].ready <= b->now) {
+            bool aux = b->bytes[b->head].status & 0x20;
+            unsigned line = aux ? 12u : 1u;
+            if ((b->config & (aux ? 2u : 1u)) && !(aux ? b->irq_dead_aux : b->irq_dead_kbd) && host_handlers[line] &&
+                !host_masked[line] && !(aux && host_masked[2])) {
+                uint32_t f = irq_save();
+                struct trap_frame tf = { .vector = 0x20 + line };
+                host_in_irq = true;
+                host_handlers[line](&tf);
+                host_in_irq = false;
+                irq_restore(f);
+            }
+        } else if (b->irq_reply && host_handlers[1] && b->count && b->bytes[b->head].ready <= b->now) {
             uint32_t f = irq_save();
             struct trap_frame tf = { .vector = 0x21 };
             host_in_irq = true;
@@ -913,13 +936,69 @@ static void test_native_first(void)
     reset_native();
     g_boot.flags = CBI_F_INPUT_DETECTED;
     native_first_policy = true;
+    hw.irq_lines = true;
     CHECK(!drivers_input_firmware() && !i8042_init());
     i8042_snapshot(&s);
-    CHECK(s.active && !s.firmware && !s.handback && !s.quarantined && native_storage->init_count == 16);
+    CHECK(s.active && !s.firmware && !s.handback && !s.quarantined && native_storage->init_count == 17);
     struct i8042_init_record r;
     CHECK(i8042_init_record(0, &r) && r.step == I8042_INIT_FLUSH && r.command == 0x00 && !r.result);
     CHECK(i8042_init_record(1, &r) && r.step == I8042_INIT_FLUSH && r.command == 0xA7); /* AD,A7 group */
+    /* Combined round IN-1: the loopback raised IRQ1 (A5h untagged) and
+     * IRQ12 (5Ah tagged) before F4; the regular handlers came after it. */
+    bool proof = false;
+    for (unsigned i = 0; i < native_storage->init_count; i++)
+        if (i8042_init_record(i, &r) && r.step == I8042_INIT_IRQ_PROOF) {
+            proof = !r.result && r.command == 0xD3 && r.reply == 0x5A;
+            CHECK(i + 4 == native_storage->init_count); /* then F4 kbd, F4 aux, flush */
+        }
+    CHECK(proof && loop_hits[0] == 0 && loop_hits[1] == 1 && loop_byte[0] == 0xA5 && loop_byte[1] == 0x5A);
+    CHECK(strstr(init_logs[13], "step=irq_proof") != 0);
     CHECK(i8042_live_claims() == 4 && !host_masked[1] && !host_masked[12]);
+    CHECK(host_handlers[1] == input_irq && host_handlers[12] == input_irq);
+    /* R17 (0.8 notebook input record, Armada E500): every command answered,
+     * no interrupt ever arrives. Without proof the boot would have no input;
+     * the loopback times out and the controller goes back to the firmware. */
+    reset_native();
+    g_boot.flags = CBI_F_INPUT_DETECTED;
+    native_first_policy = true;
+    hw.irq_lines = true; hw.irq_dead_kbd = hw.irq_dead_aux = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.quarantined && !s.active && !s.handback_error && i8042_live_claims() == 0);
+    CHECK(host_masked[1] && host_masked[12] && !host_handlers[1] && !host_handlers[12]);
+    CHECK(i8042_init_record(native_storage->init_count - 1, &r) && r.step == I8042_INIT_IRQ_PROOF &&
+          r.command == 0xD2 && r.result == -I8042_ETIMEDOUT);
+    CHECK(hw.keyboard_trace[hw.keyboard_sends - 1] == 0xF4); /* scanning re-enabled for the BIOS */
+    CHECK(hw.last_config == (s.initial_config & ~0x30u));
+    /* Keyboard interrupt fine, AUX interrupt dead (IRQ12 not routed). */
+    reset_native();
+    native_first_policy = true;
+    hw.irq_lines = true; hw.irq_dead_aux = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.active && i8042_live_claims() == 0);
+    CHECK(i8042_init_record(native_storage->init_count - 1, &r) && r.command == 0xD3 && loop_hits[0] == 0);
+    /* The controller ignores D2h (no echo at all): refused. */
+    reset_native();
+    native_first_policy = true;
+    hw.irq_lines = true; hw.loop_kbd_silent = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.active && i8042_live_claims() == 0);
+    /* The AUX echo comes back untagged, so it raises IRQ1, not IRQ12:
+     * the wrong line is refused at once, not trusted. */
+    reset_native();
+    native_first_policy = true;
+    hw.irq_lines = true; hw.loop_untagged = true;
+    CHECK(i8042_init() == -I8042_EIO);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.active && i8042_live_claims() == 0 && loop_hits[0] == 1 && !loop_hits[1]);
+    /* Without the platform match the stage does not exist (T23 unchanged). */
+    reset_native();
+    hw.irq_lines = true;
+    CHECK(!i8042_init() && native_storage->init_count == 15);
+    for (unsigned i = 0; i < native_storage->init_count; i++)
+        CHECK(i8042_init_record(i, &r) && r.step != I8042_INIT_IRQ_PROOF);
     /* Floating bus (status FF): Linux i8042_controller_check "No controller
      * found". No command is written; the claims are released, not pinned. */
     reset_native();
@@ -968,7 +1047,7 @@ static void test_native_first(void)
     i8042_snapshot(&s);
     CHECK(s.quarantined && !s.handback && i8042_live_claims() == 4);
     CHECK(i8042_init_record(0, &r) && r.step == I8042_INIT_FLUSH && r.command == 0xA7 && native_storage->init_count < 16);
-    printf("i8042 native-first: working 8042 native, absent/stuck controller and device failures handed back, T23 path unchanged: PASS\n");
+    printf("i8042 native-first: working 8042 native after the IRQ1/IRQ12 loopback proof, silent interrupts (R17), absent/stuck controller and device failures handed back, T23 path unchanged: PASS\n");
 }
 
 static struct i8042_init_record init_failure(enum i8042_init_step step, int result)

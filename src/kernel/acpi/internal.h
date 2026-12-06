@@ -104,6 +104,23 @@ struct fw_budget_report {
  * recorded, not made sticky; malformed AML, budget expiry and allocation
  * failures stay fatal. fw_load_tolerated() > 0 marks the namespace partial. */
 void fw_load_tolerance(bool on);
+/* fx-e500in combined round (review IN-2): Windows 98's rule for who owns
+ * power. Windows 98 (Resource Kit, chapter 30 "ACPI and APM": "ACPI is
+ * installed only on systems that are listed on the retail compact disc as
+ * good ACPI systems", ACPIOption 0 = good list only) and Windows 98 SE/Me
+ * (BIOS dated 12/01/1999 or later, bad list excepted) run APM on an older
+ * BIOS that has one. fw_bios_date_value parses "mm/dd/yy" or "mm/dd/yyyy"
+ * (two-digit years 80-99 are 19xx) into yyyymmdd, 0 when unparseable.
+ * fw_power_rule: FW_RULE_ACPI (dated at or after FW_RULE_ACPI_DATE, or no
+ * APM BIOS to fall back on, or no usable date: unchanged behaviour) or
+ * FW_RULE_APM (older BIOS with an APM BIOS: the firmware keeps power, the
+ * namespace still describes the devices). The platform supplies the inputs
+ * through fw_power_rule_inputs (weak: absent = ACPI rule, unchanged). */
+#define FW_RULE_ACPI_DATE 19991201u
+enum { FW_RULE_ACPI, FW_RULE_APM };
+uint32_t fw_bios_date_value(const char *date);
+int fw_power_rule(const char *date, unsigned apm_version, uint32_t *value);
+int fw_power_rule_inputs(char date[16], unsigned *apm_version) __attribute__((weak));
 uint32_t fw_load_tolerated(void);
 void fw_deny(const char *kind, uint64_t address, unsigned width, bool write);
 void fw_budget_snapshot(struct fw_budget_report *);

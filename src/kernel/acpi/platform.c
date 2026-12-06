@@ -100,6 +100,39 @@ static void pause_ms(uint32_t n) { if (n) task_sleep_ms(n); else task_yield(); }
 static uint64_t thread(void) { return g_current ? g_current->id : 1; }
 static uint32_t lock(void) { return irq_save(); }
 static void unlock(uint32_t f) { irq_restore(f); }
+/* fx-e500in combined round (review IN-2): the inputs of Windows 98's power
+ * rule (internal.h fw_power_rule). The BIOS date is the SMBIOS type 0
+ * release date when the SMBIOS identity is already retained, else the ROM
+ * date string at F000:FFF5 (8 bytes, mm/dd/yy, IBM PC/AT BIOS convention);
+ * the APM BIOS version is the loader's INT 15h 5300h installation check
+ * (boot_info apm, 0 = none). */
+#pragma weak thinkpad_ec_smbios_snapshot
+int fw_power_rule_inputs(char date[16], unsigned *apm)
+{
+    const char *source = "none";
+    date[0] = 0;
+    *apm = g_boot.apm & 0xffffu;
+    struct thinkpad_ec_smbios id;
+    memset(&id, 0, sizeof(id));
+    if (thinkpad_ec_smbios_snapshot) thinkpad_ec_smbios_snapshot(&id);
+    if (id.valid && fw_bios_date_value(id.bios_date)) {
+        for (unsigned i = 0; i < 15 && id.bios_date[i]; i++) { date[i] = id.bios_date[i]; date[i + 1] = 0; }
+        source = "smbios";
+    } else {
+        const uint8_t *rom = map(0xffff0, 16);
+        if (rom) {
+            for (unsigned i = 0; i < 8; i++) date[i] = rom[5 + i] >= 0x20 && rom[5 + i] < 0x7f ? (char)rom[5 + i] : '?';
+            date[8] = 0;
+            unmap(rom, 16);
+            source = "rom";
+        }
+    }
+    uint32_t value = 0;
+    int rule = fw_power_rule(date, *apm, &value);
+    klog("[acpi] power_rule bios_date=%s source=%s value=%u apm=%04x threshold=%u verdict=%s",
+         date[0] ? date : "-", source, value, *apm, FW_RULE_ACPI_DATE, rule == FW_RULE_APM ? "apm" : "acpi");
+    return 0;
+}
 /* fx-e500in: AML CMOS reads through the sole native accessor (fs_cmos.inc). */
 extern uint8_t fs_cmos_read_bank(unsigned bank, uint8_t index);
 static uint8_t cmos_read(unsigned bank, uint8_t index) { return fs_cmos_read_bank(bank, index); }

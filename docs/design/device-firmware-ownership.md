@@ -302,6 +302,13 @@ releases its claims instead of quarantining them; the kernel then uses the
 firmware path, whose leases biosvm claims anew. FORCED and Safe mode keep
 firmware first; the T23 sequence is unchanged. Evidence and sources:
 [fx-e500in](../validation/fx-e500in.md).
+Combined round (2026-12-06 19:26): native-first commits only after an
+interrupt-delivery proof, because the R17 record above failed with every
+command acknowledged. With the final CTR (IRQ bits on) and both devices still
+disabled, D2h must raise IRQ1 with the untagged echo and D3h must raise IRQ12
+with the tagged echo (Linux `i8042_check_aux` does the AUX half); silence, a
+wrong line or a wrong byte hands the controller back to the firmware
+(`irq_proof` stage).
 
 **[F0]** Loader-menu input MAY use firmware before handoff. The kernel MUST
 support preselected probes without runtime keyboard/mouse service.

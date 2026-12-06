@@ -351,10 +351,26 @@ void AcpiOsStall(UINT32 us)
     if (us && fw_os->stall(us)) fw_fail(AE_TIME);
     (void)AcpiCiukiBudgetStep();
 }
+/* fx-e500in combined round (review IN-4): the shim serves AcpiLoadTables
+ * only, like the ROM window, so AML evaluated after the load (the T23's
+ * _STA/_BST/_TMP...) sees the same refusals as before this branch. */
 static int cmos_port(unsigned space, uint64_t address, unsigned width)
 {
-    if (space || width != 8 || address < 0x70 || address > 0x73 || !fw_os->cmos_read) return -1;
+    if (!load_tolerant || space || width != 8 || address < 0x70 || address > 0x73 || !fw_os->cmos_read) return -1;
     return (int)(address - 0x70);
+}
+/* fx-e500in combined round (review IN-3): ACPICA's SystemMemory handler
+ * (exregion.c, patched by build.py) asks before it stores through its
+ * cached mapping. Every mapping AcpiOsMapMemory returns is a read-only
+ * firmware window (fw_os->table_map: validated tables, and the BIOS ROM
+ * window E0000h-FFFFFh during the load), so a store would be a kernel page
+ * fault (CR0.WP). It is refused and logged (denied ... write=1) and fails
+ * with AE_ACCESS, which the load tolerates like any other refusal and which
+ * stays sticky afterwards. */
+ACPI_STATUS AcpiCiukiMemoryWrite(UINT64 address, UINT32 width)
+{
+    fw_deny("mem", address, width, true);
+    return AE_ACCESS;
 }
 static ACPI_STATUS access(unsigned space, uint64_t address, unsigned width, UINT64 *value, const ACPI_PCI_ID *pci)
 {
@@ -367,7 +383,10 @@ static ACPI_STATUS access(unsigned space, uint64_t address, unsigned width, UINT
     if (cmos >= 0) {
         unsigned bank = (unsigned)cmos >> 1;
         if (!(cmos & 1)) { *value = cmos_index[bank]; return AE_OK; }
-        if (cmos_selected[bank] && (bank || cmos_index[0] != 0x0c)) {
+        /* Register C (0Ch, read-to-clear interrupt flags) is refused on
+         * both banks: a chipset that aliases 72h/73h onto the standard
+         * bank would clear it from bank 1 too. */
+        if (cmos_selected[bank] && cmos_index[bank] != 0x0c) {
             *value = fw_os->cmos_read(bank, cmos_index[bank]);
             report.cmos_reads++;
             return AE_OK;
@@ -390,7 +409,9 @@ static ACPI_STATUS write(unsigned space, uint64_t a, unsigned w, UINT64 v, const
     if (cmos >= 0 && !(cmos & 1)) {
         if ((budget = AcpiCiukiBudgetStep())) return budget;
         unsigned bank = (unsigned)cmos >> 1;
-        cmos_index[bank] = (uint8_t)(bank ? v : v & 0x7f); /* NMI mask stays the kernel's */
+        /* Bank 0: bit 7 is the NMI mask, which stays the kernel's. Bank 1:
+         * the extended bank has 128 bytes (PIIX4 RTC extended index). */
+        cmos_index[bank] = (uint8_t)(v & 0x7f);
         cmos_selected[bank] = true;
         return AE_OK;
     }

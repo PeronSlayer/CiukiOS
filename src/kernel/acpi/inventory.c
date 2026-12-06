@@ -271,6 +271,28 @@ void fw_pnp_discover(void)
     }
     fw_os->table_unmap(rom, 65536);
 }
+uint32_t fw_bios_date_value(const char *d)
+{
+    if (!d) return 0;
+    unsigned part[3] = {0, 0, 0}, digits[3] = {0, 0, 0}, n = 0;
+    for (; *d == ' '; d++) {}
+    for (; *d && n < 3; d++) {
+        if (*d >= '0' && *d <= '9') { part[n] = part[n] * 10u + (unsigned)(*d - '0'); if (++digits[n] > 4) return 0; }
+        else if (*d == '/' && digits[n]) n++;
+        else break;
+    }
+    if (n < 2 || !digits[2] || (digits[2] != 2 && digits[2] != 4) || digits[0] > 2 || digits[1] > 2) return 0;
+    unsigned year = part[2], month = part[0], day = part[1];
+    if (digits[2] == 2) year += year >= 80 ? 1900u : 2000u;
+    if (year < 1980 || year > 2099 || !month || month > 12 || !day || day > 31) return 0;
+    return year * 10000u + month * 100u + day;
+}
+int fw_power_rule(const char *date, unsigned apm_version, uint32_t *value)
+{
+    uint32_t v = fw_bios_date_value(date);
+    if (value) *value = v;
+    return v && v < FW_RULE_ACPI_DATE && apm_version ? FW_RULE_APM : FW_RULE_ACPI;
+}
 static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool power)
 {
     complete = false; count = 0; flags = 0; status = 0; memset(handles, 0, sizeof(handles));
@@ -281,7 +303,7 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
     fw_budget_stage("tables", NULL);
     fw_pnp_discover();
     status = fw_tables_discover(rsdp);
-    bool initialized = false, partial = false;
+    bool initialized = false, partial = false, apm_rule = false;
     if (!status) {
         fw_budget_stage("load", NULL);
         fw_budget_begin(100000, FW_LOAD_RUN_MS);
@@ -313,8 +335,14 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
             status = AcpiWalkNamespace(ACPI_TYPE_ANY, ACPI_ROOT_OBJECT, 64, device, NULL, NULL, NULL);
         }
         /* A partial namespace is described, never owned: battery, thermal,
-         * lid and soft-off stay with the firmware (APM on such a machine). */
-        if (!status && power && !partial) {
+         * lid and soft-off stay with the firmware (APM on such a machine).
+         * Combined round (IN-2): so is the namespace of a BIOS on which
+         * Windows 98 would run APM (fw_power_rule). */
+        if (!status && power && fw_power_rule_inputs) {
+            char date[16] = ""; unsigned apm = 0;
+            if (!fw_power_rule_inputs(date, &apm)) apm_rule = fw_power_rule(date, apm, NULL) == FW_RULE_APM;
+        }
+        if (!status && power && !partial && !apm_rule) {
             if (flags & CIUKI_FIRMWARE_TRUNCATED) status = AE_LIMIT;
             fw_budget_stage("collect", NULL);
             /* Bind EC first, before dependent thermal/battery AML. */
@@ -335,8 +363,8 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
         if (initialized && !fw_owned) (void)AcpiTerminate();
     }
     if (!power && !status && fw_run_error()) status = fw_run_error();
-    if (power && (status || partial) && !fw_owned) {
-        fw_power.error = status ? status : AE_ACCESS;
+    if (power && (status || partial || apm_rule) && !fw_owned) {
+        fw_power.error = status ? status : partial ? AE_ACCESS : AE_OK;
         if (fw_power.ownership == CIUKI_POWER_PENDING) fw_power.ownership = CIUKI_POWER_FIRMWARE;
         fw_power_publish();
     }

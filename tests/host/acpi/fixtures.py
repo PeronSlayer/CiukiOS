@@ -47,7 +47,7 @@ def generate(out):
              'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over',
              'ddc', 'ddc-extensions', 'ddc-short', 'ddc-checksum', 'ddc-inactive', 'ddc-base-only',
              'ddc-crt-panel', 'ddc-two-panels', 'module-read', 'module-memory',
-             'e500-region', 'e500-region-denied')
+             'e500-region', 'e500-region-denied', 'e500-rom-write')
     for case in cases:
         aml = base
         if case.startswith('ddc'):
@@ -139,6 +139,13 @@ def generate(out):
             romb = method('ROMB', b'\xa4\x72ROMP' + integer(0xf0000) + b'\x00')
             rbox = b'\x5b\x80RBOX\x00ROMB' + integer(5)
             aml = base + cms1 + fld1 + cms2 + fld2 + topm + mbox + romw + fldr + romb + rbox
+        if case == 'e500-rom-write':
+            # fx-e500in combined round (review IN-3): a module-level store to
+            # a SystemMemory field inside the BIOS ROM window (F8000h, the
+            # E500's C03E region), which the load maps read-only.
+            romw = b'\x5b\x80ROMW\x00' + integer(0xf8000) + integer(2)
+            fldr = pkg(b'\x5b\x81', b'ROMW\x02ROMP\x10')
+            aml = base + romw + fldr + b'\x70' + integer(0x1234) + b'ROMP'
         if case == 'aml': aml = b'\x5b\x82\x4f'  # Truncated device/PkgLength.
         dsdt = sdt('DSDT', aml)
         if case == 'checksum': dsdt[-1] ^= 1
@@ -174,7 +181,7 @@ def generate(out):
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
                      'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout',
-                     'partial-load')
+                     'partial-load', 'apm-rule')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4

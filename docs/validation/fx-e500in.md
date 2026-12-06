@@ -111,3 +111,105 @@ tests. No QEMU or hardware run belongs to this record.
   writes stay refused. With the DSDT now loaded, check the power owner the
   next E500 boot reports before relying on ACPI power.
 - Hardware evidence on the E500 and the T23 is required for every item.
+
+## Combined round (2026-12-06 19:26): merge with fx-e500vid and the review
+
+The worktree merges wt/e500vid (rounds 1-2). The independent review of both
+branches named VID-1..VID-4, IN-1..IN-4 and X-1.
+
+### Merge (X-1)
+
+Both branches fixed the same APM 72h/73h fault. Only fx-e500vid's
+`fs_cmos_bios_upper` remains (`fs/fs_cmos.inc`): it selects the native 70h
+index again through `rtc_end`. The e500in `fs_cmos_bank2_data` is gone. ACPI
+AML reads use `fs_cmos_read_bank`, which goes through that accessor. Index
+bit 7 is masked on both banks: bank 0's bit 7 is the NMI mask, and bank 1 has
+128 bytes (PIIX4 extended index). Item 5 above now runs through
+`fs_cmos_bios_upper`. `v86_test.c` keeps one upper-bank model, and both APM
+tests run against it.
+
+### Sources
+
+- Linux `drivers/input/serio/i8042.c`, `i8042_check_aux()`: it writes
+  `I8042_CMD_AUX_LOOP` (D3h) with a temporary IRQ12 handler, waits for the
+  interrupt and logs "no IRQ" when none arrives. The same file has
+  `I8042_CMD_KBD_LOOP` (D2h).
+- Archived 0.8 record R17
+  (`legacy/CiukiOS-docs-legacy-2026-10-09.zip:docs/design/notebook-input-boot-policy.md`):
+  on this Armada E500, every command was acknowledged and then no input
+  arrived (status 3Ch).
+- Microsoft Windows 98 Resource Kit, chapter 30, "ACPI and APM"
+  (`build/rskt/wrkc30_4.htm`): "During Windows 98 Setup, ACPI is installed
+  only on systems that are listed on the retail compact disc as good ACPI
+  systems". The `ACPIOption` setting has three values: 0 = good list only,
+  1 = any ACPI BIOS, 2 = none. Under APM, "the BIOS controls system power
+  management".
+- Windows 98 Second Edition date rule: Setup enables ACPI on a BIOS dated
+  12/01/1999 or later unless the BIOS is on the bad list. The sources are
+  secondary: https://www.minitool.com/lib/acpi.html. A search result also
+  attributes an INF line for dates "after 12/02/99" to an MSFN post
+  (https://msfn.org/board/topic/177106-running-windows-98-in-2020-and-beyond/page/72/).
+  The page was unreachable, so that line is unverified. No Microsoft
+  primary document for 98 SE was found. Windows 2000 uses 1/1/1999
+  (KB 216573, https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/216/573.HTM,
+  `ACPIBiosDate` default and good/bad lists). Linux 2.6 uses ACPI only for
+  a BIOS dated 2001 or later (https://en.wikipedia.org/wiki/ACPI,
+  `CONFIG_ACPI_BLACKLIST_YEAR`).
+- ACPICA `source/components/executer/exregion.c`,
+  `AcpiExSystemMemorySpaceHandler`: it stores through the cached mapping
+  (`ACPI_SET8..64`) and has no OS hook before the store.
+- X.Org `hw/xfree86/int10/helper_exec.c` (`pci_device_for_cfg_address`,
+  `pciCfg1in`/`pciCfg1out`): the int10 emulation reaches every existing PCI
+  function.
+
+### Decisions implemented
+
+1. **VID-1.** `biosvm_video_fullscreen_reapply` waits for the broker for at
+   most `FULLSCREEN_END_LOCK_MS`. On timeout it logs `step=mode_in_force
+   state=broker-timeout` and returns `-V86_ETIMEDOUT`. When the DOS return
+   itself timed out, `display.c` skips the reapply and goes straight to
+   `restore()`.
+2. **VID-2.** A failed entry that left the family enabled is followed by
+   the return's unjournaled BIOS desktop set. That voids the entry's journal
+   and its "untouched" verdict, so the replay is refused with `reason=end`
+   and the display's `restore()` runs.
+3. **VID-3.** The video BIOS's free-port rule also refuses the power owner's
+   window, whether or not anything has claimed it. The window is the one the
+   APM broker builds (`apm_port_window_build`: PM1 event/control, PM2,
+   PM_TMR, GPE, FADT SMI_CMD, the chipset PMBASE block and SMI_EN). Without
+   APM it is built from the same sources. ELCR 4D0h-4D1h is refused too.
+   The window is snapshot at each video claim.
+4. **VID-4 (lead decision).** Configuration reads reach every function in
+   the PCI inventory; functions absent from the inventory read as all ones
+   with no cycle. Writes reach the BIOS's own card only. The card's command
+   register, BAR0-5 and ROM BAR are snapshot at the claim and restored after
+   any BIOS call that wrote them; each restore is logged as
+   `step=pci_config_restored`. Status (06h) is never written back.
+5. **IN-1.** Native-first adds an `irq_proof` stage before the devices are
+   enabled. D2h A5h must raise IRQ1 untagged, and D3h 5Ah must raise IRQ12
+   tagged. Silence, a wrong line or a wrong byte hands the controller back
+   to the firmware. The T23 path has no such stage.
+6. **IN-2 (owner question pending; reference behaviour implemented).** The
+   inventory keeps power with the firmware (APM) on a BIOS dated before
+   12/01/1999 that has an APM BIOS (loader INT 15h 5300h), the Windows 98 SE
+   rule. The namespace still describes the devices. An unknown date, a later
+   date, or no APM BIOS leaves the behaviour unchanged. The date is the
+   SMBIOS type 0 release date, else the ROM date at F000:FFF5. The boot logs
+   it: `[acpi] power_rule bios_date=... verdict=...`. The good/bad BIOS
+   lists of Windows 98 are not reproduced; the media were not available.
+7. **IN-3.** Every SystemMemory store ACPICA would make through an OSL
+   mapping is refused before the store. All those mappings are read-only
+   firmware windows. A refused store is logged as `[acpi] denied ...
+   first=mem:<address>/<width> write=1`, returns AE_ACCESS (tolerated at load, sticky after) and
+   never page-faults. The hook is the `exregion.c` patch in
+   `src/kernel/acpi/build.py`.
+8. **IN-4.** The CMOS shim serves only the table load, like the ROM window.
+   Runtime AML (the T23 included) sees the refusals it saw before this
+   branch. RTC register C is refused on bank 1 as well.
+
+### Host evidence
+
+`tests/host/acpi/run.py`: 387 cases, 0 failures. The new cases are
+`e500-rom-write` and `apm-rule`. A mutant without the store hook segfaults
+`e500-rom-write` under ASan. The other suites are listed in
+`build/codex/e500in-report.md` (Combined round).

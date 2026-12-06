@@ -58,12 +58,12 @@ def main():
     cases += [[OUT / 'events_test', OUT, case] for case in ('events', 'no-crt', 'passive', 'hot', 'unit', 'unknown', 'bix',
         'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback', 'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
         'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-        'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout', 'partial-load')]
+        'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout', 'partial-load', 'apm-rule')]
     cases += [[OUT / 'test', OUT, case] for case in ('inventory', 'ssdt', 'checksum', 'root64', 'dsdt64', 'length', 'aml', 'loop', 'sleep', 'write', 'region', 'osl', 'broker', 'pnp', 'page')]
     cases += [[OUT / 'test', OUT, case] for case in ('crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure')]
     cases += [[OUT / 'test', OUT, case] for case in ('serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable')]
     cases += [[OUT / 'test', OUT, case] for case in ('preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over')]
-    cases += [[OUT / 'test', OUT, case] for case in ('module-read', 'module-memory', 'e500-region', 'e500-region-denied')]
+    cases += [[OUT / 'test', OUT, case] for case in ('module-read', 'module-memory', 'e500-region', 'e500-region-denied', 'e500-rom-write')]
     cases += [[OUT / 'test', OUT, case] for case in ('ddc','ddc-extensions','ddc-short','ddc-checksum','ddc-inactive','ddc-base-only','ddc-crt-panel','ddc-two-panels')]
     failures = blocked = 0
     fault_count = 96

@@ -324,9 +324,14 @@ static void selection(void)
     CHECK(attempt_begin(&test_vfs) && !start(&device, &test_vfs) && !claimed && !fx_accesses() && !marker_writes);
     setup(); strcpy(g_boot.options, "accel=0"); CHECK(display_driver_bind(&device) == &mach64_driver);
     CHECK(attempt_begin(&test_vfs) && !start(&device, &test_vfs) && !claimed && !fx_accesses());
-    /* a frame the DDX cannot describe (24-bit packed) */
-    setup(); device.bpp = 24; device.pitch = 3072; device.size = 3072 * 768;
-    CHECK(!eligible(&device) && !claimed && !fx_accesses());
+    /* fx-e500vid: packed 24 bpp (the Armada E500 BIOS's mode 118h) is a DDX
+     * frame now; a 24 bpp pitch the engine's 10-bit 8 bpp DST_PITCH cannot
+     * hold (more than 8184 bytes) or a 5-5-5 colour order at 24 bpp is not. */
+    setup_chip(0x4c4d, true, 24, 0x64, 11, true);
+    CHECK(device.bpp == 24 && device.pitch == 3072 && eligible(&device) && !claimed && !fx_accesses());
+    device.pitch = 8208; device.size = 8208 * 768; CHECK(!m64_format(&device) && !eligible(&device));
+    device.pitch = 3072; device.size = 3072 * 768;
+    device.red_pos = 10; CHECK(!eligible(&device) && !fx_accesses());
     puts("selection: 34 upstream ids, BAR/IO/E820/ownership refusals, safe mode and accel=0 read-only PASS");
 }
 
@@ -374,6 +379,64 @@ static void lifecycle(void)
     stop_engine();
     CHECK(leases_released());
     puts("lifecycle: marker, leases, kept picture, DDX drawing, LeaveVT, release, restart PASS");
+}
+
+/* ---- fx-e500vid: packed 24 bpp, as the DDX accelerates it ---- */
+static bool rgb24_at(unsigned x, unsigned y, uint32_t colour)
+{
+    const uint8_t *p = fx_vram() + y * 3072u + x * 3u;
+    return p[0] == (uint8_t)colour && p[1] == (uint8_t)(colour >> 8) && p[2] == (uint8_t)(colour >> 16);
+}
+static void packed24(void)
+{
+    setup_chip(0x4c4d, true, 24, 0x64, 11, true);
+    device.mode_id = 0x118;
+    const struct accel_ops *ops = activate();
+    if (!ops) dump_log();
+    CHECK(ops == &engine.ops && engine.active && !engine.quarantined && engine.cpu_safe);
+    CHECK(logged("[mach64] ddx start result=0 reason=active chip=4c4d class=21 vram=8192K mode=1024x768x24 pitch=3072 kept=1"));
+    CHECK(fx_picture_kept() && !fx_scanout_events());
+    CHECK(ops->capabilities(ops->ctx) & 1u);
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 64, 64}));
+    /* x 5: tripled 15, DST_24_ROT (15 / 4) % 6 = 3 (the model checks it) */
+    struct fb_rect r = {5, 3, 7, 2};
+    CHECK(!ops->fill_rect(ops->ctx, &r, 0x00a1b2c3u));
+    CHECK(!ops->copy_rect(ops->ctx, &r, 21, 10));
+    CHECK(!ops->sync(ops->ctx));
+    for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 7; x++)
+        CHECK(rgb24_at(5 + x, 3 + y, 0xa1b2c3u) && rgb24_at(21 + x, 10 + y, 0xa1b2c3u));
+    CHECK(rgb24_at(4, 3, 0) && rgb24_at(12, 3, 0) && rgb24_at(5, 5, 0) && rgb24_at(20, 10, 0) && rgb24_at(28, 11, 0));
+    /* the 8x8 mono pattern stays with the software renderer, nothing submitted */
+    const uint8_t bits[8] = {0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81};
+    unsigned writes = fx_writes();
+    CHECK(ops->pattern_rect(ops->ctx, &r, bits, 1, 2) == -EOPNOTSUPP && fx_writes() == writes && !engine.quarantined);
+    /* round 2: rows all ones or all zeros take the upstream Mono8x8 path
+     * (x and width tripled, DST_24_ROT; the model checks the rotation and
+     * selects the pattern bit by byte): same pixels as the software path. */
+    const uint8_t stripes[8] = {0xff, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0x00};
+    struct fb_rect band = {33, 16, 5, 9};
+    CHECK(!ops->pattern_rect(ops->ctx, &band, stripes, 0x00112233u, 0x00445566u) && fx_writes() > writes);
+    CHECK(!ops->sync(ops->ctx));
+    for (int32_t y = 0; y < band.height; y++) for (int32_t x = 0; x < band.width; x++)
+        CHECK(rgb24_at(band.x + x, band.y + y, stripes[(band.y + y) & 7] ? 0x112233u : 0x445566u));
+    CHECK(rgb24_at(32, 16, 0) && rgb24_at(38, 16, 0) && !engine.quarantined);
+    /* no offscreen rows at 24 bpp (the DDX keeps no offscreen pixmaps) */
+    uint32_t first = 1;
+    CHECK(!ops->offscreen || !ops->offscreen(ops->ctx, &first));
+    (void)present_end(&device, &(struct fb_rect){0, 0, 64, 64}, false);
+    presenter_unlock();
+    CHECK(fx_picture_kept() && !fx_scanout_events());
+    record();
+    CHECK(logged("[accel] mach64 ready=1 quarantine=0 cpu_ready=1"));
+    /* 3D stays 16/32 bpp */
+    CHECK(!m64_format_3d(&engine.fb) && m64_format(&engine.fb) && !mach64_mesa_display(42));
+    const char *what = "";
+    CHECK(!fx_bad(&what));
+    if (fx_bad(&what)) fprintf(stderr, "unexpected register access at 24 bpp: %s\n", what);
+    stop_engine();
+    CHECK(logged("[mach64] ddx LeaveVT result=0 picture=kept") && fx_picture_kept() && leases_released());
+    puts("fx-e500vid packed 24 bpp: BIOS mode 118h kept, DDX fills/copies with XModifier 3 and DST_24_ROT, activation, row-uniform patterns upstream, other patterns/offscreen/3D refused, LeaveVT PASS");
 }
 
 /* ---- every refusal leaves the firmware picture and the software renderer ---- */
@@ -578,6 +641,7 @@ int main(void)
     selection();
     lifecycle();
     if (getenv("MACH64_ONLY_LIFECYCLE")) return failures != 0;
+    packed24();
     fallbacks();
     variants();
     provider();

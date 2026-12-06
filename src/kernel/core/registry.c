@@ -76,6 +76,21 @@ static bool matches(int h, gen_t generation)
     return h >= 0 && (unsigned)h < nres && gen_matches(res[h].generation, generation);
 }
 
+/* fx-e500vid round 2: no live reservation (any state but released: the
+ * boot-time firmware and discovered ones included) overlaps the I/O range,
+ * except those of `except` when it is not NULL. A quiet query, for the
+ * video BIOS's unclaimed-port rule: claim() logs every conflict. */
+bool registry_port_free(uint32_t start, uint32_t end, const char *except)
+{
+    if (!res || end <= start) return false;
+    uint32_t f = irq_save();
+    bool free = true;
+    for (unsigned i = 0; i < nres && free; i++)
+        if (overlaps(&res[i], RES_PORT, start, end) && !(except && same_owner(except, res[i].owner))) free = false;
+    irq_restore(f);
+    return free;
+}
+
 bool registry_valid(int h, gen_t generation)
 {
     uint32_t f = irq_save();

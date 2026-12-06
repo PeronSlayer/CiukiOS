@@ -268,6 +268,15 @@ static void video_checks(void)
     printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87\n",
            scenario,video_method.levels.count,index ? " index quirk" : "");
 }
+/* fx-e500in combined round (IN-2): the platform's rule inputs per scenario. */
+int fw_power_rule_inputs(char date[16], unsigned *apm)
+{
+    /* Every other scenario: a BIOS dated 2001 with APM 1.2 (the ACPI rule,
+     * so their ownership expectations are unchanged). */
+    snprintf(date,16,"%s",!strcmp(scenario,"apm-rule") ? "06/15/99" : "05/14/01");
+    *apm = 0x0102;
+    return 0;
+}
 int main(int argc, char **argv)
 {
     assert(argc==3); scenario=argv[2];
@@ -289,6 +298,21 @@ int main(int argc, char **argv)
         !strcmp(scenario,"init-failure") || !strcmp(scenario,"global-lock") || !strcmp(scenario,"shared-power") || !strcmp(scenario,"battery-limit") ||
         !strcmp(scenario,"provider-busy") || !strcmp(scenario,"t23-legacy");
     assert(publishes && !activations == !fw_owned);
+    if (!strcmp(scenario,"apm-rule")) {
+        /* Combined round IN-2: a complete namespace on a BIOS dated before
+         * 12/01/1999 with an APM BIOS (where Windows 98 runs APM): described,
+         * not owned; no reservation, no ACPI enable, no port write. */
+        assert(!s && !fw_owned && !reserves && !enables && !writes && p.ownership==CIUKI_POWER_FIRMWARE);
+        assert(!live && !maps);
+        assert(fw_power_rule("06/15/99",0x102,NULL)==FW_RULE_APM && fw_power_rule("11/30/1999",0x102,NULL)==FW_RULE_APM);
+        assert(fw_power_rule("12/01/99",0x102,NULL)==FW_RULE_ACPI && fw_power_rule("01/15/02",0x102,NULL)==FW_RULE_ACPI);
+        assert(fw_power_rule("06/15/99",0,NULL)==FW_RULE_ACPI && fw_power_rule("",0x102,NULL)==FW_RULE_ACPI);
+        assert(fw_power_rule("xx/yy/zz",0x102,NULL)==FW_RULE_ACPI && fw_power_rule("13/01/99",0x102,NULL)==FW_RULE_ACPI);
+        assert(fw_bios_date_value("08/24/2000")==20000824u && fw_bios_date_value("08/24/00")==20000824u);
+        assert(!fw_bios_date_value("8/24") && !fw_bios_date_value("08/24/200") && !fw_bios_date_value("00/10/99"));
+        printf("PASS power %s: BIOS 06/15/99 with APM 1.2 (Windows 98 runs APM): namespace described, power stays with the firmware; date rule table\n",scenario);
+        return 0;
+    }
     if (!strcmp(scenario,"partial-load")) {
         /* fx-e500in: a partial namespace (a refused module-level read) is
          * described but never owned: no provider reservation, no enable or

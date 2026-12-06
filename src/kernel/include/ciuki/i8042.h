@@ -16,12 +16,13 @@
 /* Bounded, retained native activation evidence. Repeated step names describe
  * separate sequence phases; index is their chronological order. reset_* are
  * device configuration stages, never an unqualified FF/BAT reset. */
-#define I8042_INIT_STEPS 16u
+#define I8042_INIT_STEPS 17u   /* fx-e500in combined round: + the native-first irq_proof stage */
 #define I8042_INIT_LINE 192u
 enum i8042_init_step {
     I8042_INIT_SELF_TEST, I8042_INIT_IFACE_KBD, I8042_INIT_IFACE_AUX,
     I8042_INIT_CONFIG_READ, I8042_INIT_CONFIG_WRITE, I8042_INIT_FLUSH,
     I8042_INIT_ENABLE, I8042_INIT_RESET_KBD, I8042_INIT_RESET_AUX,
+    I8042_INIT_IRQ_PROOF,               /* fx-e500in: D2h/D3h loopback raised IRQ1/IRQ12 */
 };
 struct i8042_init_record {
     enum i8042_init_step step;

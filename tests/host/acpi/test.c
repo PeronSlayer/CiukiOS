@@ -319,19 +319,50 @@ int main(int argc, char **argv)
             /* The shim: index writes are private, data writes and RTC register
              * C (read-to-clear) are refused, an unselected bank is refused. */
             UINT32 v = 0;
-            fw_bind(&cmos_ops); fw_budget_begin(100, 10);
-            assert(AcpiOsWritePort(0x72, 0x85, 8) == AE_OK && !AcpiOsReadPort(0x72, &v, 8) && v == 0x85u);
-            assert(!AcpiOsReadPort(0x73, &v, 8) && v == 0x01u && cmos_last[1] == 0x85u);
+            /* The shim serves the table load only (combined round, IN-4):
+             * these direct calls open the load's tolerance window. */
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); fw_load_tolerance(true);
+            assert(AcpiOsWritePort(0x72, 0x85, 8) == AE_OK && !AcpiOsReadPort(0x72, &v, 8) && v == 0x05u);
+            assert(!AcpiOsReadPort(0x73, &v, 8) && v == 0x01u && cmos_last[1] == 0x05u); /* bank 1 index masked to 7 bits */
             assert(AcpiOsWritePort(0x70, 0x8b, 8) == AE_OK && !AcpiOsReadPort(0x71, &v, 8) && v == 0x40u && cmos_last[0] == 0x0bu);
+            /* Register C on bank 1 too (an aliasing chipset would clear it):
+             * refused, recorded as tolerated within the load window. */
+            unsigned seen = cmos_reads_seen;
+            assert(AcpiOsWritePort(0x72, 0x8c, 8) == AE_OK && AcpiOsReadPort(0x73, &v, 8) == AE_ACCESS && cmos_reads_seen == seen);
+            fw_load_tolerance(false);
             /* Each refusal is sticky for its operation (fw_fail): rebind. */
-            fw_bind(&cmos_ops); fw_budget_begin(100, 10); assert(AcpiOsReadPort(0x73, &v, 8) == AE_ACCESS);
-            fw_bind(&cmos_ops); fw_budget_begin(100, 10);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); fw_load_tolerance(true); assert(AcpiOsReadPort(0x73, &v, 8) == AE_ACCESS);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); fw_load_tolerance(true);
             assert(AcpiOsWritePort(0x70, 0x8c, 8) == AE_OK && AcpiOsReadPort(0x71, &v, 8) == AE_ACCESS);
-            fw_bind(&cmos_ops); fw_budget_begin(100, 10); assert(AcpiOsWritePort(0x71, 1, 8) == AE_ACCESS);
-            fw_bind(&cmos_ops); fw_budget_begin(100, 10); assert(AcpiOsWritePort(0x73, 1, 8) == AE_ACCESS);
-            fw_bind(&cmos_ops); fw_budget_begin(100, 10);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); fw_load_tolerance(true); assert(AcpiOsWritePort(0x71, 1, 8) == AE_ACCESS);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); fw_load_tolerance(true); assert(AcpiOsWritePort(0x73, 1, 8) == AE_ACCESS);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); fw_load_tolerance(true);
             assert(AcpiOsWritePort(0x72, 1, 8) == AE_OK && AcpiOsReadPort(0x73, &v, 16) == AE_ACCESS); /* bytes only */
+            /* Combined round, IN-4: after the load (the T23's runtime AML)
+             * the CMOS ports are refused as before this branch: no shim, no
+             * accessor call, the refusal sticky. */
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10); seen = cmos_reads_seen;
+            assert(AcpiOsWritePort(0x72, 1, 8) == AE_ACCESS && fw_error() == AE_ACCESS);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10);
+            assert(AcpiOsWritePort(0x70, 0x30, 8) == AE_ACCESS);
+            fw_bind(&cmos_ops); fw_budget_begin(100, 10);
+            assert(AcpiOsReadPort(0x71, &v, 8) == AE_ACCESS && AcpiOsReadPort(0x73, &v, 8) == AE_ACCESS && cmos_reads_seen == seen);
             printf("PASS acpi %s: region address methods read CMOS 72h/01 70h/30 and ROM F8000h at load, devices=%u complete\n",
+                   scenario, p.total);
+        } else if (!strcmp(scenario, "e500-rom-write")) {
+            /* Combined round, review IN-3: the store to the read-only ROM
+             * window is refused by the OSL before ACPICA's handler writes
+             * through its mapping (in the kernel a page fault): logged as a
+             * write denial, tolerated at load (the namespace is partial and
+             * still described), the ROM bytes untouched. After the load the
+             * same refusal is sticky (AE_ACCESS). */
+            assert(!s && (p.flags & CIUKI_FIRMWARE_INCOMPLETE) && p.total == 10u);
+            assert(b.denied >= 1 && b.denied_write && !strcmp(b.denied_kind, "mem") && b.denied_address == 0xf8000u);
+            assert(b.denied_width == 16u && b.rom_maps >= 1u && b.load_tolerated >= 1u && !strcmp(b.denied_stage, "load"));
+            assert(rom[0xf8000] == 0x00 && rom[0xf8001] == 0x00);
+            fw_bind(&ops); fw_budget_begin(100, 10);
+            assert(AcpiCiukiMemoryWrite(0xf8000, 8) == AE_ACCESS && fw_error() == AE_ACCESS);
+            printf("PASS acpi %s: store to ROM F8000h refused (mem write denial, no fault), load tolerated, devices=%u partial\n",
                    scenario, p.total);
         } else if (!strcmp(scenario, "e500-region-denied")) {
             /* Without the shim the refused CMOS index write fails the method

@@ -1398,7 +1398,7 @@ const char *i8042_init_step_name(enum i8042_init_step step)
 {
     static const char *const names[] = {
         "self_test", "iface_kbd", "iface_aux", "config_read", "config_write",
-        "flush", "enable", "reset_kbd", "reset_aux",
+        "flush", "enable", "reset_kbd", "reset_aux", "irq_proof",
     };
     return (unsigned)step < ARRAY_SIZE(names) ? names[step] : "none";
 }
@@ -1836,6 +1836,76 @@ static void handback(struct controller *c, int cause, bool config_known, bool kb
     c->stats.last_error = cause;
 }
 
+/* fx-e500in combined round (review IN-1): native-first commits only after
+ * the interrupts are proven to arrive. The archived 0.8 record R17
+ * (notebook-input-boot-policy.md) saw the direct-controller backend on the
+ * Armada E500 acknowledge every command and then deliver no input at all
+ * (IRQ1/IRQ12 unmasked, vectors stable, status 3Ch): polled setup cannot
+ * see that. Linux i8042_check_aux() (drivers/input/serio/i8042.c) proves
+ * AUX delivery the same way before it trusts the port: with a temporary
+ * handler on IRQ12 it writes I8042_CMD_AUX_LOOP (D3h) and waits for the
+ * echo to raise the interrupt ("Testing AUX port ... no IRQ"). Here both
+ * lines: D2h (write keyboard output buffer) must raise IRQ1 with an
+ * untagged A5h, D3h (write auxiliary output buffer) IRQ12 with a tagged
+ * 5Ah. The stage runs with the final CTR (IRQ bits on) and both devices
+ * still disabled (F5), so no scan code or packet can race the echo; the
+ * lines are masked again before the regular IRQ path is attached. Any
+ * failure, silence included, hands the controller back to the firmware. */
+static volatile unsigned loop_hits[2];
+static volatile uint8_t loop_byte[2], loop_status[2];
+static void loop_capture(unsigned line)
+{
+    uint8_t status = read_port(native_storage, STATUS_PORT);
+    if (!(status & OBF)) return;
+    loop_status[line] = status;
+    loop_byte[line] = read_port(native_storage, DATA_PORT);
+    loop_hits[line]++;
+}
+static void loop_irq1(struct trap_frame *tf) { (void)tf; loop_capture(0); }
+static void loop_irq12(struct trap_frame *tf) { (void)tf; loop_capture(1); }
+static int loop_one(struct controller *c, bool aux, uint64_t end)
+{
+    unsigned line = aux ? 1u : 0u;
+    uint8_t value = aux ? 0x5A : 0xA5;
+    init_command(c, aux ? 0xD3 : 0xD2);
+    struct poll_deadline d = limit(c, end, I8042_REPLY_MS);
+    int err = drain(c, &d, true);
+    /* A byte latched before the lines were unmasked has been taken by the
+     * temporary handlers or the drain: only the echo counts. */
+    loop_hits[0] = loop_hits[1] = 0;
+    if (!err) err = write_when_ready(c, &d, STATUS_PORT, aux ? 0xD3 : 0xD2);
+    if (!err) err = controller_ack_drain(c, &d);
+    if (!err) err = write_when_ready(c, &d, DATA_PORT, value);
+    while (!err && !loop_hits[line] && !loop_hits[line ^ 1u]) {
+        err = poll_check(c, &d);
+        if (!err) poll_pause(c, &d);
+    }
+    if (!err && (loop_hits[line ^ 1u] || loop_byte[line] != value || !(loop_status[line] & AUX) != !aux))
+        err = -I8042_EIO;
+    return err;
+}
+static int irq_proof(struct controller *c, uint64_t end)
+{
+    loop_hits[0] = loop_hits[1] = 0;
+    uint32_t f = irq_save();
+    irq_set_handler(1, loop_irq1);
+    irq_set_handler(12, loop_irq12);
+    irq_restore(f);
+    pic_unmask(1);
+    pic_unmask(12);
+    int err = loop_one(c, false, end);
+    if (!err) err = loop_one(c, true, end);
+    pic_mask(1);
+    pic_mask(12);
+    f = irq_save();
+    irq_set_handler(1, 0);
+    irq_set_handler(12, 0);
+    irq_restore(f);
+    klog("[i8042] irq_proof irq1=%u irq12=%u kbd=%02x/%02x aux=%02x/%02x result=%d",
+         loop_hits[0], loop_hits[1], loop_byte[0], loop_status[0], loop_byte[1], loop_status[1], err);
+    return err;
+}
+
 int i8042_init(void)
 {
     if (!native_storage) return -ENOMEM;
@@ -1976,6 +2046,11 @@ int i8042_init(void)
         }
         for (unsigned i = 0; !err && i < ARRAY_SIZE(native_storage->handle); i++)
             err = registry_activate(native_storage->handle[i], native_storage->claim_gen[i]);
+        init_finish(native_storage, err);
+    }
+    if (!err && native_first) {
+        init_begin(native_storage, I8042_INIT_IRQ_PROOF, 0xD2);
+        err = irq_proof(native_storage, end);
         init_finish(native_storage, err);
     }
     if (!err) {
