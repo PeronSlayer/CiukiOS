@@ -121,3 +121,138 @@ stays first). See the report for the trade-off.
 ## Host evidence
 
 See `build/codex/e500vid-report.md` (verification table).
+
+## Round 2 (2026-12-06 17:57): the video BIOS's port access follows Windows 9x and X
+
+Lead decision on the Round 1 report (directive section "Round 2"). Host
+evidence only; no image, no QEMU.
+
+### Sources
+
+- Windows 9x: the VMM's I/O permission map starts clear and only ports a
+  VxD traps with Install_IO_Handler are virtualised; every other port is
+  accessed directly (Microsoft KB 100947; Windows 95 DDK Install_IO_Handler,
+  links above). The video BIOS therefore reaches every port no VxD owns.
+- X server int10 (xorg-server 1.7.7 `hw/xfree86/int10/helper_exec.c`):
+  `x_inb`/`x_inw`/`x_inl`/`x_outb`/`x_outw`/`x_outl` forward every port to
+  `inb(Int10Current->ioBase + port)` (the `port < 0x0100` "Don't interfere
+  with mainboard" branch is compiled out, `#ifdef __NOT_YET__`), except PIT
+  channel 0 reads and the 43h latch (emulated) and PCI configuration
+  mechanism #1 (`pciCfg1in`, `pciCfg1out`, `pciCfg1inw`, `pciCfg1outw`,
+  `pciCfg1inb`, `pciCfg1outb`): 0CF8h-0CFBh update a private `PciCfg1Addr`
+  at any width, 0CFCh-0CFFh read or write the configuration space of the
+  function `pci_device_for_cfg_address(PciCfg1Addr)` through libpciaccess.
+- PCI Local Bus Specification 3.0, 3.2.2.3.2 (CONFIG_ADDRESS/CONFIG_DATA;
+  a master abort reads all ones); PCI-to-PCI Bridge Architecture
+  Specification 1.2, 3.2.5.18 (Bridge Control bit 3, VGA Enable).
+- Linux `drivers/pci/vgaarb.c` v6.1 `vga_is_boot_device`: the default VGA
+  device is the firmware framebuffer's device (`vga_is_firmware_default`),
+  else the first legacy VGA device (I/O and memory decode on, every bridge
+  above it with VGA Enable).
+- FreeVGA (http://www.osdever.net/FreeVGA/vga/vga.htm): the standard
+  sequencer (SR00-04), graphics (GR00-08) and CRT controller (CR00-18)
+  registers, the index registers, and the Miscellaneous Output register
+  (written at 3C2h, read at 3CCh); CR11 bit 7 protects CR00-07.
+- Intel 82371AB PIIX4 datasheet, Real Time Clock: 256 bytes of CMOS RAM, the
+  extended (upper) 128-byte bank at index 72h / data 73h, enabled by RTCCFG
+  U128E. The E500 boot log names the PIIX4 ISA bridge (`[pirq] router=PIIX/ICH
+  at=00:07.0 id=8086:7110`).
+- xf86-video-mach64 6.9.7 `atimach64accel.c`: `ATIMach64AccelInit` registers
+  the Mono8x8 pattern hooks at every XModifier
+  (`HARDWARE_PATTERN_PROGRAMMED_BITS | HARDWARE_PATTERN_SCREEN_ORIGIN`);
+  `ATIMach64SubsequentMono8x8PatternFillRect` triples x and width and sets
+  `DST_24_ROT_EN | SetBits((x / 4) % 6, DST_24_ROT)` at 24 bpp; only
+  colour expansion gets `TRIPLE_BITS_24BPP`.
+
+### Decisions implemented
+
+1. **Unclaimed ports** (`src/kernel/vm/biosvm.c` `video_free_claim`,
+   `video_other_bar`, `video_io_policy`; `src/kernel/core/registry.c`
+   `registry_port_free`). In the broker's own video transactions a port at
+   or above 100h that no registry reservation overlaps (driver, firmware or
+   discovered, any state but released) and that no other PCI function
+   decodes in a sized I/O BAR reaches the hardware at widths 1, 2 and 4. The
+   4-port block around the access is leased to `firmware-video` when free as
+   a whole, else the access alone, at most 8 ranges, released with the other
+   leases. Ports claimed by other drivers (ATA, i8042, COM/LPT, audio, the
+   PIC/PIT/DMA/RTC reservations, PCI configuration) stay refused. Ports
+   below 100h keep the monitor's virtual devices (PIC, PIT, 61h, delay
+   ports) and fault otherwise: the motherboard range belongs to the
+   kernel's owners as Windows 9x's VPICD/VTD/VDMAD/VKD trap it, and the APM
+   SMI command port must not be raised from the monitor (fx-apm2). This is
+   the one remaining restriction against X (which forwards that range too).
+2. **PCI configuration mechanism #1** (`video_pci_config`), emulated as X
+   does: a private CONFIG_ADDRESS updated at any width (a byte at 0CF9h,
+   the Intel reset control register, never reaches the chipset), data
+   cycles issued with interrupts off only when the address names the
+   BIOS's own card; any other function reads all ones and its writes are
+   dropped (X would reach every device; the directive limits it to the
+   card). Own-card writes pass through as in X and are logged
+   (`[biosvm] step=pci_config ... result=own`, first four per transaction).
+   A borrowed Savage DDX call runs on that driver's leases and keeps the
+   old refusal for configuration and unclaimed ports (no change on the T23).
+3. **Two video cards** (`video_adapter`, `video_vga_routed`,
+   `video_framebuffer_bar`): with several I/O-decoding VGA functions the
+   BIOS's card is the boot card as Linux picks it (firmware framebuffer
+   first, then the first legacy VGA route); `[biosvm] step=adapter_io
+   adapters=N bdf=.. result=boot_card how=firmware_fb|legacy_vga`. The other
+   card's BARs are another device's ports. Only when neither rule names a
+   card is no BAR lent; the unclaimed-port rule applies in every case.
+4. **Recovery after harmless writes** (`undo_note_vga`, `undo_replay`,
+   `biosvm_video_fullscreen_reapply`; `display.c display_fullscreen_end`).
+   The decisive criterion is that the mode in force can be re-applied
+   natively. During a full-screen entry every write to a register whose
+   prior value reads back without side effects (the VGA index registers,
+   SR00-04, GR00-08, CR00-18, Miscellaneous Output) is journaled with that
+   value, the VESA driver's and the panel repair's own VGA writes included.
+   A failed entry whose writes are all journaled is put back by the kernel,
+   newest first (a CR11 protection change or an I/O-select change is undone
+   after the registers written under it), then read back; on success the
+   display commits the desktop frame as the mode in force
+   (`[biosvm] step=mode_in_force ... reason=replayed result=0`,
+   `[display] fullscreen_restore provider=mode-in-force`). Any other write
+   (attribute controller, DAC, extended index, adapter BAR, unclaimed or
+   configuration port), a call with the native VGA bitmap or a journal
+   overflow (48 registers) makes the entry non-reapplicable
+   (`reason=extended|register|config|native|overflow`); the display then
+   asks the firmware restore as before. Extended indices are not pre-read
+   because chip extensions have read side effects (Trident SR0B selects the
+   old/new register bank on a read).
+5. **No frozen screen** (`display.c`, after the restores): when the
+   firmware restore (or a native provider's end and the firmware restore)
+   fails too, the desktop's own frame is committed again, unverified
+   (`[display] fullscreen_restore provider=mode-in-force verified=0`). The
+   frame buffer is the card's memory whatever the mode; the accelerator's
+   start checks the scanout before using the engine; the desktop runs and
+   draws instead of failing every present with errno 19 behind the DOS
+   program's last picture. A native provider is told the end did not
+   recover. A KMS hand-back keeps its own restore.
+6. **APM port 0072h** (`apm_io`, `src/kernel/fs/fs_cmos.inc`
+   `fs_cmos_bios_upper`). Boot 138: `[v86] step=io error=-1 port=0072
+   width=1 write=1 value=00000078 reason=policy`, fault at F000:72B6, bytes
+   `9c fa 3d 80 00 73 08 e6 72 e6 ed e6 ed e4 73 9d c3`: pushf; cli;
+   cmp ax,80h; jae; out 72h,al; out EDh,al (x2); in al,73h; popf; ret, a
+   read of the PIIX4 upper CMOS bank inside INT 15h 5300h (installation
+   check). `apm_io` passed 70h/71h through the CMOS owner but refused
+   72h/73h, so APM was quarantined (`state=1 ... connected=0`). Same class as
+   the video refusal (an unclaimed chipset port the firmware needs); fixed
+   the same way as 70h/71h: 72h is the call's private index, each 73h access
+   is one index/data cycle with interrupts off through the sole CMOS
+   accessor, which selects the standard index again afterwards (a chipset
+   that aliases 72h/73h onto 70h/71h keeps the kernel's index). The wider
+   unclaimed-port rule is not applied to APM: its port window is fx-18's
+   FADT-derived policy (decision for the lead).
+7. **Mach64 24 bpp patterns** (`drivers/video/mach64/driver.c op_pattern`).
+   The upstream path is kept where it is exact: a pattern whose every row
+   is all ones or all zeros draws the same whichever x (byte or pixel)
+   selects the bit, so it goes through the unchanged upstream Mono8x8 hooks
+   (x and width tripled, DST_24_ROT). Other patterns stay in software: at
+   24 bpp the engine indexes the 8-bit pattern row by its x, a byte, while
+   an 8-pixel pattern repeats every 24 bytes; only uniform rows are periodic
+   in 8 bytes. Upstream XAA submits them anyway (its output then depends on
+   the chip's unverified 24 bpp pattern indexing); CiukiOS does not.
+8. **Default depth** unchanged (lead: owner decision pending).
+
+### Host evidence
+
+`build/codex/e500vid-report.md`, Round 2 verification table.

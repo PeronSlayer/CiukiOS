@@ -443,13 +443,24 @@ static int op_fill(void *ctx,const struct fb_rect *r,uint32_t c)
 static int op_copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
 { (void)ctx; if (!admitted()) return -EIO; engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_copy(&ddx,r,x,y)); }
 /* fx-e500vid: at 24 bpp the engine runs at 8 bpp with x tripled, and the
- * programmed 8x8 mono pattern then selects per byte, not per pixel (the
- * DDX triples only colour-expansion source bits, TRIPLE_BITS_24BPP): the
- * pattern stays with the software renderer there (nothing submitted). */
+ * programmed 8x8 mono pattern is indexed by the engine's x, a byte, not a
+ * pixel (the DDX triples only colour-expansion source bits,
+ * TRIPLE_BITS_24BPP; xf86-video-mach64 6.9.7 atimach64accel.c registers the
+ * same Mono8x8 hooks at XModifier 3 and only triples x and width in
+ * ATIMach64SubsequentMono8x8PatternFillRect). Round 2: a pattern whose
+ * every row is all ones or all zeros draws the same whichever x selects the
+ * bit, so it takes the upstream path unchanged; any other pattern stays
+ * with the software renderer (nothing submitted): its 8-pixel period is 24
+ * bytes, which an 8-bit pattern row cannot hold. */
+static bool rows_uniform(const uint8_t bits[8])
+{
+    for (unsigned i=0;i<8;i++) if (bits[i]!=0 && bits[i]!=0xff) return false;
+    return true;
+}
 static int op_pattern(void *ctx,const struct fb_rect *r,const uint8_t bits[8],uint32_t fg,uint32_t bg)
 {
     (void)ctx; if (!admitted()) return -EIO;
-    if (engine.fb.bpp==24) return -EOPNOTSUPP;
+    if (engine.fb.bpp==24 && (!bits || !rows_uniform(bits))) return -EOPNOTSUPP;
     engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_pattern(&ddx,r,bits,fg,bg));
 }
 static int op_cursor_set(void *ctx,const struct accel_cursor *c)

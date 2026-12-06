@@ -411,6 +411,16 @@ static void packed24(void)
     const uint8_t bits[8] = {0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81};
     unsigned writes = fx_writes();
     CHECK(ops->pattern_rect(ops->ctx, &r, bits, 1, 2) == -EOPNOTSUPP && fx_writes() == writes && !engine.quarantined);
+    /* round 2: rows all ones or all zeros take the upstream Mono8x8 path
+     * (x and width tripled, DST_24_ROT; the model checks the rotation and
+     * selects the pattern bit by byte): same pixels as the software path. */
+    const uint8_t stripes[8] = {0xff, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0x00};
+    struct fb_rect band = {33, 16, 5, 9};
+    CHECK(!ops->pattern_rect(ops->ctx, &band, stripes, 0x00112233u, 0x00445566u) && fx_writes() > writes);
+    CHECK(!ops->sync(ops->ctx));
+    for (int32_t y = 0; y < band.height; y++) for (int32_t x = 0; x < band.width; x++)
+        CHECK(rgb24_at(band.x + x, band.y + y, stripes[(band.y + y) & 7] ? 0x112233u : 0x445566u));
+    CHECK(rgb24_at(32, 16, 0) && rgb24_at(38, 16, 0) && !engine.quarantined);
     /* no offscreen rows at 24 bpp (the DDX keeps no offscreen pixmaps) */
     uint32_t first = 1;
     CHECK(!ops->offscreen || !ops->offscreen(ops->ctx, &first));
@@ -426,7 +436,7 @@ static void packed24(void)
     if (fx_bad(&what)) fprintf(stderr, "unexpected register access at 24 bpp: %s\n", what);
     stop_engine();
     CHECK(logged("[mach64] ddx LeaveVT result=0 picture=kept") && fx_picture_kept() && leases_released());
-    puts("fx-e500vid packed 24 bpp: BIOS mode 118h kept, DDX fills/copies with XModifier 3 and DST_24_ROT, activation, pattern/offscreen/3D refused, LeaveVT PASS");
+    puts("fx-e500vid packed 24 bpp: BIOS mode 118h kept, DDX fills/copies with XModifier 3 and DST_24_ROT, activation, row-uniform patterns upstream, other patterns/offscreen/3D refused, LeaveVT PASS");
 }
 
 /* ---- every refusal leaves the firmware picture and the software renderer ---- */

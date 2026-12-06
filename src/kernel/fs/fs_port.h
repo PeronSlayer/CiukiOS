@@ -108,6 +108,7 @@ uint8_t fs_cmos_read(uint8_t reg); /* fx-26: native only (no FS_HOST definition)
 /* Kernel APM broker only: one byte under the RTC lock, with the firmware's
  * full index/NMI byte applied temporarily and native index restored. */
 uint8_t fs_cmos_bios_data(uint8_t index, bool write, uint8_t value);
+uint8_t fs_cmos_bios_upper(uint8_t index, bool write, uint8_t value); /* fx-e500vid: 72h/73h */
 void fs_request_wait(enum vfs_wait_reason,uint64_t begin,int outcome);
 /* f1-98 (R2): a waiter that polls (request pause, event wait) for a drive's
  * reservation, guard or writer turn, or for a lock, names the holder (an

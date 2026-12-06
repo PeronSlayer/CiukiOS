@@ -117,10 +117,13 @@ int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_
  * data is 256-byte mode info, a 59-byte CRTC, or up to 256 BGR0 entries. */
 int biosvm_video_fullscreen_vbe(struct biosvm_regs *, void *data, unsigned bytes);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
-/* fx-e500vid: once, after a failed begin: true when that entry issued no
- * mode set, state restore or panel call and no port write reached the
- * adapter, so the desktop's mode is still the one in force. */
-bool biosvm_video_fullscreen_intact(void);
+/* fx-e500vid: once, after a failed begin: 0 when the desktop's mode is
+ * still the one in force, because that entry issued no mode set, state
+ * restore or panel call and no port write reached the adapter, or (round 2)
+ * because every register it wrote was journaled and the kernel has just
+ * written the prior values back and read them back. Negative otherwise
+ * (-EINVAL: no failed entry to answer for). */
+int biosvm_video_fullscreen_reapply(void);
 int biosvm_video_power_state(bool restore);
 /* Present a windowed desktop's RAM shadow through the VESA driver's bank
  * window; -EBUSY while a lease, recovery or mode transaction owns video. */

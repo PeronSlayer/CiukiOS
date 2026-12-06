@@ -51,3 +51,19 @@ uint8_t fs_cmos_bios_data(uint8_t index, bool write, uint8_t value)
     rtc_end(0);
     return value;
 }
+/* fx-e500vid round 2: the extended (upper) 128-byte bank, index 72h, data
+ * 73h (Intel 82371AB PIIX4 datasheet, Real Time Clock: the extended RAM
+ * bank, enabled by RTCCFG U128E; the ICH families keep 72h/73h). The
+ * Armada E500's APM BIOS keeps its state there (INT 15h 5300h at
+ * F000:72B6: out 72h,al; in al,73h). One index/data cycle with interrupts
+ * off, like the standard bank; the standard index is selected again after
+ * it, for a chipset that aliases 72h/73h onto 70h/71h. */
+uint8_t fs_cmos_bios_upper(uint8_t index, bool write, uint8_t value)
+{
+    rtc_begin(0);
+    outb(0x72, index);
+    if (write) outb(0x73, value);
+    else value = inb(0x73);
+    rtc_end(0);
+    return value;
+}
