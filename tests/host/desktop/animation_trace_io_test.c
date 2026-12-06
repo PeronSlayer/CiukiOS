@@ -74,6 +74,15 @@ static void counted_free(void *p)
     pthread_mutex_unlock(&buffer_lock);
     free(p);
 }
+/* Round 8: the worker's sleeps (it polled every millisecond while a capture
+ * was armed; it waits on its condition now). */
+static unsigned worker_sleeps;
+static int counted_sleep(const struct timespec *t, struct timespec *left)
+{
+    if (!pthread_equal(pthread_self(),frame_thread)) __atomic_add_fetch(&worker_sleeps,1,__ATOMIC_RELAXED);
+    return nanosleep(t,left);
+}
+#define nanosleep counted_sleep
 #define malloc slow_allocate
 #define free counted_free
 #define pthread_create create_writer
@@ -81,6 +90,7 @@ static void counted_free(void *p)
 #define write slow_write
 #define close(...) slow_close(__VA_ARGS__)
 #include "../../../apps/desktop/animation_trace.inc"
+#undef nanosleep
 #undef malloc
 #undef free
 #undef pthread_create
@@ -147,6 +157,27 @@ int main(int argc, char **argv)
     if (input_frees || worker_frees!=3) { fprintf(stderr,"ROUND7 capture buffers freed: input thread=%u worker=%u\n",input_frees,worker_frees); round7++; }
     assert(!round7);
     puts("PASS capture allocation: input_allocations=0 worker_allocations=3 controls=100 cancel during preparation, buffers freed by the worker");
+    /* Round 8: a capture armed and ready with nothing to record, as on the
+     * trial machine between `ciuki-update desktop trace=N` and the first
+     * motion. The worker makes no timed wake-up meanwhile (the reviewed
+     * source: one a millisecond), and still hears the capture's end: the
+     * motion's END is written at once. */
+    mode=9; entered=released=0; opened=closed=0;
+    assert(!desk_trace_arm(&d,1));
+    desk_trace_idle(&d);
+    for (unsigned k=0;k<20;k++) nap();   /* the worker has reached its wait */
+    unsigned slept=__atomic_load_n(&worker_sleeps,__ATOMIC_RELAXED);
+    { struct timespec quiet={0,200000000}; nanosleep(&quiet,NULL); }
+    slept=__atomic_load_n(&worker_sleeps,__ATOMIC_RELAXED)-slept;
+    if (slept) fprintf(stderr,"ROUND8 capture worker made %u timed wake-ups in 200 ms, armed with nothing to record\n",slept);
+    desk_trace_begin(&d,1,0,(struct desk_box){0,0,1,1},(struct desk_box){0,0,8,4});
+    uint64_t sealed_at=wall_ns(); desk_trace_idle(&d);   /* END and the hand-over */
+    while (d.workload_trace) { assert(wall_ns()<sealed_at+2000000000ull); desk_trace_idle(&d); nap(); }
+    uint64_t heard=wall_ns()-sealed_at;
+    assert(opened==1 && closed==1);
+    assert(!slept);
+    printf("PASS capture worker asleep while armed: timed wake-ups in 200 ms=0, END written and capture ended %llu us after the seal\n",
+        (unsigned long long)(heard/1000u));
     for (mode=0;mode<4;mode++) {
         entered=released=off_thread=calls=opened=closed=0;
         assert(!desk_trace_arm(&d,2));

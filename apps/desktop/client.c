@@ -2885,9 +2885,20 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
      * and recomposed both outer boxes in software (T23 model: 34-71 ms
      * frames for an 800x560 drag). */
     struct desk_box carried={frame.x,frame.y+desk_theme->radius,frame.w,frame.h-desk_theme->radius};
+    /* fx-animhw2 round 8: pending damage that is only completion debt (rows
+     * an interrupted motion still owes, compositor.c completion_owed) and
+     * was there when the copy was planned is no change of the window: the
+     * screen shows those rows as they were, the copy carries them and the
+     * debt goes with them (compositor.c completion_copy_share). Counting
+     * it gave up the copy at the second motion of every refresh of a
+     * window dragged over its own debt, and composed the window whole at
+     * both places. Damage added since the copy was planned stays a
+     * change, on owed rows too: a program's repaint at the intermediate
+     * place is not where the copy's source is owed. */
     for (unsigned k=0;continuing && k<d->damage.count;k++) {
         struct desk_box touched;
-        if (desk_intersect(d->damage.boxes[k],carried,&touched)) continuing=0;
+        if (desk_intersect(d->damage.boxes[k],carried,&touched) &&
+            (desk_completion_owed_px(d,touched)<(uint64_t)touched.w*(uint64_t)touched.h || desk_copy_changed(d,touched))) continuing=0;
     }
     /* fx-deskurgent: a new copy no longer needs a clean source. Damage inside
      * the carried rectangle at the position this move starts from (a picture
@@ -2912,7 +2923,8 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         uint64_t dirty_px=0;
         for (unsigned k=0;k<d->damage.count;k++) {
             struct desk_box touched;
-            if (desk_intersect(d->damage.boxes[k],carried,&touched)) dirty_px+=(uint64_t)touched.w*(uint64_t)touched.h;
+            if (desk_intersect(d->damage.boxes[k],carried,&touched))
+                dirty_px+=(uint64_t)touched.w*(uint64_t)touched.h-desk_completion_owed_px(d,touched);   /* round 8: debt is not a change */
         }
         clean=dirty_px*2<=(uint64_t)carried.w*(uint64_t)carried.h;
     }
@@ -2947,7 +2959,10 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
     else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
     if (copy) {
         if (continuing) { d->copy_rect.dst_x=x; d->copy_rect.dst_y=y+desk_theme->radius; }
-        else d->copy_rect=(struct ciuki_rect){frame.x,frame.y+desk_theme->radius,x,y+desk_theme->radius,(uint32_t)frame.w,(uint32_t)(frame.h-desk_theme->radius)};
+        else {
+            d->copy_rect=(struct ciuki_rect){frame.x,frame.y+desk_theme->radius,x,y+desk_theme->radius,(uint32_t)frame.w,(uint32_t)(frame.h-desk_theme->radius)};
+            desk_copy_planned(d);   /* fx-animhw2 round 8: damage from now on is a change at an intermediate place */
+        }
         d->copy_pending=1; d->copy_client=i;
     }
     struct desk_damage *damage=copy ? &d->move_damage : &d->damage;

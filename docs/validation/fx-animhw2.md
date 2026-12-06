@@ -857,3 +857,150 @@ All through production code; numbers from the virtual cost model of
 
 `build/codex/animhw2-r7-negative.py` (not tracked) runs every case against
 the frozen sources and this tree.
+
+## Round 8: the debt is rows, copies planned around it, an untrusted screen
+
+The fifth ship review (of `0b940506b`, 1280x1024, 100 ns a pixel, tracing off)
+found one P1, two P2 and one minor item. Round 7 had made the debt a list of
+its own but still treated *requests*: a repaint asked for on rows that were
+already owed took them out of the debt and drew them whole.
+
+### Sources and what they decide
+
+- Microsoft, [InvalidateRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-invalidaterect):
+  "The invalidated areas accumulate in the update region until the region is
+  processed when the next WM_PAINT message occurs". Invalidating an area that
+  is already invalid adds nothing to what has to be painted. Decision: the
+  debt is rows. A repaint requested on rows still owed (the interrupted
+  window closed, repainted or dragged) changes neither their number nor
+  their budget; only a repaint outside the debt is composed whole.
+- Microsoft, [ScrollWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrollwindow):
+  "The area uncovered by ScrollWindow is not repainted, but it is combined
+  into the window's update region", and when the whole window is scrolled
+  "invalid (unpainted) areas in the window are also offset". Windows moves
+  the bits and moves the pending invalid area with them. Decision: a window
+  copy stays when it crosses rows still owed; the rows the copy carries are
+  owed where the copy puts them, the rows it uncovers are composed with the
+  move, and rows it neither carries nor uncovers stay owed in place.
+- Microsoft, [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos),
+  `SWP_NOCOPYBITS`: "If this flag is not specified, the valid contents of the
+  client area are saved and copied back into the client area after the window
+  is sized or repositioned." Only *valid* contents are copied. Decision (as
+  fx-2 and fx-deskurgent before): a change of the window recorded after its
+  copy was planned is not carried; `desk_move` tells that change from debt
+  that was there when the copy was planned (`copy_changed`).
+- POSIX, [pthread_cond_wait](https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_cond_wait.html):
+  "These functions atomically release mutex and cause the calling thread to
+  block on the condition variable cond"; spurious wake-ups may occur and "the
+  predicate should be re-evaluated upon such return".
+  [pthread_cond_signal](https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_cond_signal.html):
+  the call "shall have no effect if there are no threads currently blocked
+  on" the condition, and the mutex is to be held by the signalling thread "if
+  predictable scheduling behavior is required". Decision: the worker of a
+  running capture waits on its condition for a publication count that the
+  input thread increments under the mutex after every store the worker
+  reads; the count is read under the mutex before the worker looks, so a
+  publication between its look and its sleep cannot be missed.
+- Repository: `apps/desktop/compositor.c` `engine_failed`, `flip_reset`,
+  `vram_query` (lost page), the fence recovery in `redraw_frame`,
+  `screen_copy`'s refused copy and `apps/desktop/client.c` `desk_v3_revoke`
+  all clear `scanout_valid` and damage the whole screen while `frame_valid`
+  stays set; a refused present and the pointer's hand-over clear
+  `scanout_valid` too but keep their own damage. Decision:
+  `completion_screen_lost` is "frame not valid, or scanout not trusted and
+  the whole screen damaged"; `scanout_valid` alone is not the test.
+- Repository: `redraw_frame` computes what a move copies (`copy_region`: the
+  window's visible part, every occluder cut at both ends) and what it
+  composes (`region_uncovered`: the move damage less the opaque interior of
+  windows above). Rows under a window above the moved one are inside the
+  move's boxes and are neither composed nor copied. Decision: the plan of a
+  frame's debt around its copy uses those two regions, not the boxes.
+- The Windows 98 Resource Kit text (`build/rskt`, searched for dragging,
+  window contents and animation) has no passage on moving a window whose
+  update region is pending; the Win32 pages above are the source.
+- No hardware programming, kernel ABI, SDK header or AWL1 record changed.
+
+### Decisions
+
+1. **Requested repaint on owed rows is the debt.** `completion_fresh` and
+   `completion_owner` are gone. `completion_pay` rations `debt ∩ damage`,
+   whoever damaged it again, and composes the rest of the damage whole.
+2. **A copy is given up only across a completing hold's box**
+   (`completion_copy_meets` in the dispatch: source, destination or move
+   damage). Kept-back rows never cost the copy. The review asked to give
+   the copy up also where it meets kept-back rows; that composes a dragged
+   window whole at both places in every refresh until the debt is paid
+   (30 ms for 640x480 at 100 ns a pixel), which is the P1 again from the
+   other side. Instead the frame's share is planned around the copy
+   (`completion_copy_share`, `completion_copy_plan`): rows the copy would
+   carry are admitted first, at the copy's destination, where the frame
+   leaves them out of the copy and the move's composition paints them once
+   (`completion_landed`); what the share does not cover travels with the
+   copy and is owed there; rows inside the composed part of the move are
+   paid by the move; all others stay owed where they are.
+3. **A copy the frame does not make after all** (the engine was reset
+   between the plan and the copy) puts every planned row back where it was
+   (`completion_carry`).
+4. **`desk_move` and the debt.** Pending damage that is only debt is no
+   change of the window when a copy is planned (it does not count towards
+   the "more than half is dirty" rule) nor at a later motion of the same
+   refresh, unless damage was added there since the copy was planned.
+5. **An untrusted screen is a lost screen** for completion: the dispatch
+   gives the hold up, `completion_abandon` creates no debt and
+   `redraw_frame` clears every debt; the recovery frame paints everything.
+6. **Copy frames do not teach the debt its rate.** Their damage lists hold
+   both outer boxes and their composition time includes the copy.
+7. **The capture worker waits** on `trace_worker.changed` for
+   `trace_worker.events`; `trace_worker_wake` follows every store of `jobs`,
+   a job's `ready`, `sealed` and `cancelled`. The two remaining worker
+   sleeps are the cooperative yield of the encoder past its slice and the
+   `EINTR` back-off of a write, neither a poll for state.
+
+### What the earlier Round 8 pass had wrong
+
+The uncommitted pass this continues kept the copy and moved the debt with
+it, but from the move's boxes: `owed after = (owed - move damage) + (owed in
+the source, moved)`. Three defects; the first and the third were reproduced
+before they were fixed, the second follows from the frame's composition rule
+(a damaged source row is composed at both ends of the copy):
+
+- Rows of the debt under a window above the moved one were dropped as
+  "composed or overwritten" although the frame does neither there. A window
+  moved under the interrupted window left 31 of 128 eight-row strips wrong
+  with nothing pending (`round8-under`).
+- Rows admitted inside the copy's source were composed twice (the frame
+  composes a damaged source row there and where the copy would have put
+  it), outside the budget, and the place composed first was owed again by
+  the carried debt. Admission at the destination composes each row once.
+- `desk_move` took any damage on owed rows for debt at the second motion of
+  a refresh. A program's repaint between two motions, on rows owed where the
+  window stood but paid where the copy read, was carried old and never
+  repainted (`round8-midchange` with the `copy_changed` test removed).
+
+### Regressions
+
+All through production code (`desk_receive`, `desk_move`, `desk_minimize`,
+`desk_drop_client`, `desk_v3_revoke`, `desk_redraw`); 1280x1024, 100 ns a
+pixel, 2 ns a copied byte, refresh 16,666 us.
+
+| Finding | Regression (`DESKOPEN_ONLY=`) | On `0b940506b` | Now |
+|---|---|---|---|
+| P1 | `round8-close`: window closed during its open zoom (656x517 owed) | first frame 38,011 us (`c97614e66`: 9 frames, longest 4,985 us) | 8 frames, longest 4,985 us |
+| P1 | `round8-repaint`: `round7-newhold` plus one DAMAGE from the opening program | first frame 52,777 us | 24 frames, longest 6,273 us |
+| P1 | `round8-move`: `round7-newhold` plus a 6-pixel drag of the interrupted window | first frame 56,781 us | 25 frames, longest 15,008 us (the 800x600 copy is 7.7 ms of it in this model) |
+| P1 | `round8-carry`, `round8-carry2`: the interrupted 640x480 window dragged for 90 refreshes, one or two motions a refresh | first frame 38,180 us; with two motions no copy is planned at all | copy kept 90/90, debt (339,152 px) paid at refresh 40 during the drag, longest 13,152 us |
+| P1 | `round7-drag` with the check on every refresh | refresh 16: 35,013 us (the Round 7 test read only the last 60) | longest 7,791 us; the rows owed travel with the window until refresh 40 |
+| P1 | `round8-under`: a window below the interrupted one moved 12 times | 12 frames over the refresh (18 to 22 ms) | copy kept 12/12, longest 6,020 us, nothing left unpainted |
+| P2 drag | `round8-otherdrag`: 300x200 window dragged 600 px from a 656x517 opening box | torn 15/60, 1 copy in 15 completing frames | torn 0/60, 15 copies, longest 7,140 us |
+| P2 drag | `round8-otherdrag-busy`: the same beside a 500x250 window repainting every frame | torn 15/60 | torn 0/60, 15 copies |
+| P2 screen | `round8-scanout-lease` (`desk_v3_revoke`), `round8-scanout-engine` (the state `engine_failed` and `flip_reset` leave) during completion of 1264x900 | 1,261,480 wrong pixels after the recovery frame | whole screen exact in the recovery frame, hold and debt gone |
+| minor | `animation_trace_io_test.c`: worker sleeps counted for 200 ms with a capture armed and nothing to record | one timed wake-up a millisecond | none; END written at once when the motion ends |
+
+Guards (pass on both sources; each fails when the Round 8 code it covers is
+removed, see the mutants in `build/codex/animhw2-report.md`):
+`round8-close-completing`, `round8-double`, `round8-scatter`,
+`round8-scanout-debt`, `round8-midchange`.
+
+`build/codex/animhw2-r8-negative.py` (not tracked) builds the whole
+`apps/desktop` of `0b940506b` beside this tree's tests and runs every case
+on both.

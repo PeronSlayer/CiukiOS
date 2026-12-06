@@ -739,10 +739,23 @@ static void damage_reduce(struct desk_damage *d, pixman_box32_t *r, unsigned n)
  * inside the held box is noted as rows to compose off screen again (todo),
  * except the bands' own rows (hold.mute: client.c animation_damage). */
 static struct desktop *hold_owner;
-/* fx-animhw2 round 7: the desktop with a completion debt open
- * (completion_owe). Damage added to its list meanwhile is noted as fresh:
- * requested repaint, composed whole in its frame, unlike the debt. */
-static struct desktop *completion_owner;
+/* fx-animhw2 round 8: the desktop with a window copy planned (client.c
+ * desk_move). Damage added to its list until the frame makes the copy is
+ * noted (copy_changed): a later motion of the same refresh tells a change
+ * of the window at its intermediate place (the copy is given up, fx-2)
+ * from completion debt that was there before the copy was planned (rows
+ * the copy carries as they are; the debt goes with them). */
+static struct desktop *copy_watch;
+void desk_copy_planned(struct desktop *d)
+{
+    copy_watch=d; d->copy_changed.count=0;
+}
+int desk_copy_changed(const struct desktop *d, struct desk_box box)
+{
+    struct desk_box in;
+    for (unsigned k=0;k<d->copy_changed.count;k++) if (desk_intersect(d->copy_changed.boxes[k],box,&in)) return 1;
+    return 0;
+}
 /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 1, section 16.9):
  * the scene behind the focused large window (anim3d.c desk_anim3d_candidate)
  * composed ahead in the desktop's idle turns, as the hold of its close or
@@ -1051,8 +1064,8 @@ void desk_damage_add(struct desk_damage *d, struct desk_box b, uint32_t w, uint3
         } else hold_note(ho,b);
     }
     if (pre.d && d==&pre.d->damage && !pre.d->animation.hold.mute) prestage_note(b);   /* image damage leaves the scene behind unchanged */
-    if (completion_owner && d==&completion_owner->damage)
-        desk_damage_add(&completion_owner->completion_fresh,b,w,h);
+    if (copy_watch && d==&copy_watch->damage && copy_watch->copy_pending)
+        desk_damage_add(&copy_watch->copy_changed,b,w,h);
     pixman_box32_t boxes[DESK_DAMAGE_MAX+1];
     unsigned count=d->count<=DESK_DAMAGE_MAX ? d->count : DESK_DAMAGE_MAX;
     for (unsigned i=0;i<count;i++) boxes[i]=region_box(d->boxes[i]);
@@ -6576,9 +6589,9 @@ static void damage_cut(struct desktop *d, struct desk_damage *damage, struct des
     if (pixman_region32_subtract(&region,&region,&hole)) {
         int n; const pixman_box32_t *r=pixman_region32_rectangles(&region,&n);
         damage->count=0;
-        struct desktop *debtor=completion_owner; completion_owner=NULL;   /* the same damage, not a new request */
+        struct desktop *watch=copy_watch; copy_watch=NULL;   /* the same damage, not a new request */
         for (int k=0;k<n;k++) desk_damage_add(damage,box_region(r[k]),d->width,d->height);
-        completion_owner=debtor;
+        copy_watch=watch;
     }
     pixman_region32_fini(&hole); pixman_region32_fini(&region);
 }
@@ -7874,9 +7887,9 @@ static void motion_end_now(struct desktop *d)
     d->animation.active=0; d->animation.count=0; d->animation.stats.closing=1;
 }
 /* fx-animhw2 round 6: THE COMPLETION INVARIANT (scope and reset rules
- * added in round 7). Everything a finished or interrupted motion still
- * owes the screen (its held scene, and the debt: completion_owed) is paid
- * here and nowhere else:
+ * added in round 7, made exact in round 8). Everything a finished or
+ * interrupted motion still owes the screen (its held scene, and the debt:
+ * completion_owed) is paid here and nowhere else:
  *
  *  1. Progress. Every redraw with completion pending stages at least one
  *     unit of the held scene and admits at least one unit of the debt. A
@@ -7902,13 +7915,31 @@ static void motion_end_now(struct desktop *d)
  *     While a hold completes, the repaint outside it shares the frame
  *     with the hold's slice (completion_limit_damage) and what is kept
  *     back joins the debt. Once the hold is done only the debt is
- *     rationed: every repaint requested meanwhile is composed whole in
- *     its frame and a dragged window keeps its screen copy unless the
- *     copy touches rows still owed (completion_pay). The mode is off
- *     when the debt is paid, whatever keeps repainting.
- *  6. Reset. A frame that is not valid (the display was reset) shows
- *     nothing completion could keep: the hold's box and every debt are
- *     repainted whole with that frame (hold_frame_work, redraw_frame).
+ *     rationed, and the debt is rows, not requests: a repaint requested
+ *     on rows still owed is rationed with them (it adds no rows to the
+ *     debt), every repaint outside them is composed whole in its frame
+ *     (completion_pay). A dragged window keeps its screen copy unless
+ *     the copy's source, destination or own damage meets the hold's box
+ *     (completion_copy_meets): a window elsewhere on the screen moves as
+ *     without completion. Rows kept back never cost it the copy
+ *     (completion_copy_share): those the copy would carry have the first
+ *     call on the frame's share and are composed where the copy puts
+ *     them, once (the title bar a focus change left to repaint, the rows
+ *     of the window's own interrupted open); what the share does not
+ *     cover travels with the copy, still owed there; rows the frame
+ *     neither composes nor carries (outside the move, under a window
+ *     above the moved one) stay owed where they are. The lists come from
+ *     the frame's own copy and move regions (completion_copy_plan), so
+ *     the debt's area never grows, nothing owed is forgotten and no
+ *     frame composes a moved window whole for it. The mode is off when
+ *     the debt is paid, whatever keeps repainting.
+ *  6. Reset. A screen that cannot be trusted shows nothing completion
+ *     could keep: the hold's box and every debt are repainted whole with
+ *     that frame (completion_screen_lost; hold_frame_work, redraw_frame).
+ *     That is a frame that is not valid (mode change, display watchdog,
+ *     output re-created) and equally a valid frame whose scanout is not
+ *     trusted and is repainted whole (a failed engine, a page flip taken
+ *     back, the end of a display lease).
  *
  * hold_finish_slice (the held scene), completion_limit_damage (the frame
  * shared with a completing hold) and completion_pay (the debt) are the
@@ -7942,8 +7973,39 @@ static uint64_t completion_outside_rate_ps(struct desktop *d)
     uint64_t r=d->completion_ns*1000ull/d->completion_px+sprite_frame_rate_ps(d);
     return r<DESK_HOLD_RATE_MIN_PS ? DESK_HOLD_RATE_MIN_PS : r>DESK_HOLD_RATE_MAX_PS ? DESK_HOLD_RATE_MAX_PS : r;
 }
-/* A copy plan reads the screen. While completion owes rows there it would
- * carry stale pixels; the move is composed as damage instead. */
+/* Rule 6: the screen holds nothing a later refresh could keep. Either the
+ * frame is not valid, or scanout is not trusted and the whole screen is
+ * damaged for it (engine_failed, flip_reset, vram_query's lost page, the
+ * fence recovery, client.c display_v3_revoked: all of them clear
+ * scanout_valid and damage the whole screen). scanout_valid alone is not
+ * the test: a refused present or the pointer's hand-over clear it too and
+ * keep their damage, and the screen is then still what completion left. */
+static int completion_screen_lost(const struct desktop *d)
+{
+    if (!d->frame_valid) return 1;
+    if (d->scanout_valid) return 0;
+    for (unsigned k=0;k<d->damage.count;k++) {
+        struct desk_box b=d->damage.boxes[k];
+        if (b.x<=0 && b.y<=0 && b.x+b.w>=(int)d->width && b.y+b.h>=(int)d->height) return 1;
+    }
+    return 0;
+}
+/* The planned copy (its source, its destination, the move's own damage)
+ * meets `box`: it would read stale pixels there, or overwrite rows whose
+ * repaint is kept for a later refresh. */
+static int completion_copy_meets(const struct desktop *d, struct desk_box box)
+{
+    if (!d->copy_pending) return 0;
+    const struct ciuki_rect *c=&d->copy_rect; struct desk_box in;
+    struct desk_box ends[2]={{c->src_x,c->src_y,(int)c->width,(int)c->height},{c->dst_x,c->dst_y,(int)c->width,(int)c->height}};
+    for (unsigned e=0;e<2;e++) if (desk_intersect(box,ends[e],&in)) return 1;
+    for (unsigned m=0;m<d->move_damage.count;m++) if (desk_intersect(box,d->move_damage.boxes[m],&in)) return 1;
+    return 0;
+}
+/* A copy plan reads the screen. Across a completing hold's box (frozen
+ * rows, not the scene) it would carry what the hold has not published;
+ * the move is composed as damage instead. So is a move whose rows cannot
+ * be planned around the copy for want of memory (completion_copy_share). */
 static void completion_absorb_copy(struct desktop *d)
 {
     if (!d->copy_pending) return;
@@ -7955,55 +8017,125 @@ static void completion_absorb_copy(struct desktop *d)
 /* fx-animhw2 round 7: THE DEBT. What an ended hold still owes the screen
  * is a list of its own (completion_owed), not "all damage while a flag is
  * set". Only the debt is rationed; a repaint a program or the user asks
- * for meanwhile is composed in its frame, as without completion. The debt
- * is finite and every frame pays part of it, so the budgeted mode ends
- * with it whatever keeps repainting. */
+ * for outside it is composed in its frame, as without completion. Round 8:
+ * the debt is the rows, whoever asks for them again. A repaint requested
+ * on rows still owed (the interrupted window closed, repainted or dragged)
+ * is paid with them under the budget; taking it out of the debt composed
+ * the whole abandoned box in one frame. The debt is finite and every frame
+ * pays part of it, so the budgeted mode ends with it whatever keeps
+ * repainting. */
 static void completion_settle(struct desktop *d)
 {
-    d->completion_owed.count=d->completion_fresh.count=0;
-    if (completion_owner==d) completion_owner=NULL;
+    d->completion_owed.count=0;
 }
 static void completion_owe(struct desktop *d, struct desk_box box)
 {
     desk_damage_add(&d->completion_owed,box,d->width,d->height);
     if (!d->completion_owed.count) return;
-    d->completion_slicing=1; completion_owner=d;
+    d->completion_slicing=1;
 }
-/* The planned copy reads or overwrites rows still owed. */
-static int completion_copy_owed(const struct desktop *d)
+uint64_t desk_completion_owed_px(const struct desktop *d, struct desk_box box)
 {
-    if (!d->copy_pending) return 0;
-    const struct ciuki_rect *c=&d->copy_rect; struct desk_box in;
-    struct desk_box ends[2]={{c->src_x,c->src_y,(int)c->width,(int)c->height},{c->dst_x,c->dst_y,(int)c->width,(int)c->height}};
-    for (unsigned k=0;k<d->completion_owed.count;k++) {
-        for (unsigned e=0;e<2;e++) if (desk_intersect(d->completion_owed.boxes[k],ends[e],&in)) return 1;
-        for (unsigned m=0;m<d->move_damage.count;m++)
-            if (desk_intersect(d->completion_owed.boxes[k],d->move_damage.boxes[m],&in)) return 1;
+    uint64_t px=0, all=box.w>0 && box.h>0 ? (uint64_t)box.w*(uint64_t)box.h : 0;
+    for (unsigned k=0;k<d->completion_owed.count;k++) {   /* disjoint boxes, as every damage list */
+        struct desk_box in;
+        if (desk_intersect(d->completion_owed.boxes[k],box,&in)) px+=(uint64_t)in.w*(uint64_t)in.h;
     }
-    return 0;
+    return px<all ? px : all;
+}
+/* fx-animhw2 round 8: a planned copy and the rows completion has pending
+ * (`pending`: not in this frame's damage unless admitted below). The
+ * frame will carry the visible part of the window on the screen
+ * (copy_region: C, in destination coordinates) and compose the rest of
+ * the move's damage that no window above covers (region_uncovered: M).
+ * A pending row therefore ends the frame in one of three ways:
+ *   - inside M and outside C it is composed with the move: paid, at the
+ *     move's own cost;
+ *   - its pixels are carried: the row is owed where the copy puts it
+ *     ((pending moved by the copy's offset) within C: `landed`);
+ *   - anywhere else (outside the move, or under a window above the moved
+ *     one, which the frame neither composes nor copies) it stays owed
+ *     where it is (what is left in `pending`).
+ * So the debt's area never grows (rule 4) and nothing owed is forgotten.
+ * Both lists are taken from the same regions the frame computes, not from
+ * the move's boxes: a row under a window above the moved one is in those
+ * boxes and is neither composed nor carried. Returns 0 without memory for
+ * the regions: the caller gives the copy up. */
+static void completion_region_list(struct desktop *d, pixman_region32_t *region, struct desk_damage *out)
+{
+    int n; const pixman_box32_t *r=pixman_region32_rectangles(region,&n);
+    out->count=0;
+    for (int k=0;k<n;k++) desk_damage_add(out,box_region(r[k]),d->width,d->height);
+}
+static int completion_copy_plan(struct desktop *d, struct desk_damage *pending, struct desk_damage *landed)
+{
+    const struct ciuki_rect *c=&d->copy_rect;
+    pixman_region32_t debt, copied, move, moved;
+    region_load(d,&debt,pending); region_load(d,&move,&d->move_damage);
+    (void)copy_region(d,&copied,c,d->copy_client);
+    if (!region_uncovered(d,&move,d->copy_client,0,0)) {   /* as the frame: then the whole move damage is composed */
+        pixman_region32_fini(&move); region_load(d,&move,&d->move_damage);
+    }
+    pixman_region32_init(&moved);
+    int ok=pixman_region32_copy(&moved,&debt);
+    if (ok) {
+        pixman_region32_translate(&moved,c->dst_x-c->src_x,c->dst_y-c->src_y);
+        ok=pixman_region32_intersect(&moved,&moved,&copied);
+    }
+    if (ok) ok=pixman_region32_subtract(&debt,&debt,&move) && pixman_region32_subtract(&debt,&debt,&copied);
+    if (ok) { completion_region_list(d,&moved,landed); completion_region_list(d,&debt,pending); }
+    pixman_region32_fini(&debt); pixman_region32_fini(&copied); pixman_region32_fini(&move); pixman_region32_fini(&moved);
+    return ok;
+}
+static uint64_t completion_ration_to(struct desktop *d, const struct desk_damage *pending, uint64_t fit,
+    struct desk_damage *deferred, struct desk_damage *into, int ordered);
+/* fx-animhw2 round 8: the share of a frame that carries a window by copy.
+ * The rows that will be owed under the carried window come first: what
+ * `fit` covers of them is admitted at the copy's destination
+ * (completion_landed: the frame leaves those rows out of the copy and
+ * composes them there, once), the rest travels with the copy, still owed.
+ * Round 7 gave the copy up whenever it met owed rows, and the window was
+ * composed whole at both places in every frame; admitting the rows at
+ * their source instead composed each of them twice (the frame composes a
+ * damaged source row there and where the copy would have put it), outside
+ * the budget. Returns what is left of `fit` for the rows that stay in
+ * place (0: none; they are all kept back). The caller has suspended
+ * hold_owner. */
+static uint64_t completion_copy_share(struct desktop *d, struct desk_damage *pending, uint64_t fit, struct desk_damage *deferred)
+{
+    struct desk_damage landed={0};
+    /* A copy the frame does not make after all (the engine was reset, the
+     * frame is presented another way) leaves every row where it was. */
+    d->completion_carry=*pending;
+    if (!completion_copy_plan(d,pending,&landed)) {
+        d->completion_carry.count=0; completion_absorb_copy(d);
+        return fit;
+    }
+    if (!landed.count) return fit;
+    uint64_t admitted=completion_ration_to(d,&landed,fit,deferred,&d->completion_landed,0);
+    return fit>admitted ? fit-admitted : 0;
 }
 /* A hold given up outside its completion (another motion replaces it, its
  * geometry is lost, the magnifier reads RAM): its box is owed, repainted
- * under the per-refresh budget instead of in one frame. A frame that is
- * not valid (the display was reset: engine watchdog, output re-created,
- * a lease ended) is repainted whole in that frame, the box with it: the
- * screen holds nothing a later refresh could keep. */
+ * under the per-refresh budget instead of in one frame. A screen that is
+ * lost (rule 6) is repainted whole in that frame, the box with it: it
+ * holds nothing a later refresh could keep. */
 static void completion_abandon(struct desktop *d, struct desk_box box)
 {
     desk_hold_drop(d);
-    struct desktop *debtor=completion_owner; completion_owner=NULL;   /* the debt itself, no requested repaint */
     desk_damage_add(&d->damage,box,d->width,d->height);
-    completion_owner=debtor;
-    if (d->time_ns && d->frame_valid) completion_owe(d,box);
+    if (d->time_ns && !completion_screen_lost(d)) completion_owe(d,box);
 }
-/* Admit `fit` pixels of `pending` into this frame's damage, in raster
- * order from the service cursor; the rest goes to `deferred`. Every call
- * admits at least one unit (a part of one row when no row fits). The
- * caller has suspended hold_owner and completion_owner. */
-static void completion_ration(struct desktop *d, const struct desk_damage *pending, uint64_t fit, struct desk_damage *deferred)
+/* Admit `fit` pixels of `pending` into `into` (this frame's damage, or the
+ * rows composed at a copy's destination), in raster order from the
+ * service cursor (`ordered`) or from the top; the rest goes to `deferred`.
+ * Every call admits at least one unit (a part of one row when no row
+ * fits). Returns the pixels admitted. The caller has suspended hold_owner. */
+static uint64_t completion_ration_to(struct desktop *d, const struct desk_damage *pending, uint64_t fit,
+    struct desk_damage *deferred, struct desk_damage *into, int ordered)
 {
-    unsigned admitted=0;
-    int cursor=(int)d->completion_row, next=cursor;
+    unsigned admitted=0; uint64_t px=0;
+    int cursor=ordered ? (int)d->completion_row : 0, next=cursor;
     for (unsigned pass=0;pass<2;pass++) for (unsigned k=0;k<pending->count;k++) {
         struct desk_box b=pending->boxes[k];
         if (!pass) {
@@ -8021,7 +8153,8 @@ static void completion_ration(struct desktop *d, const struct desk_damage *pendi
         if (!rows && !admitted && fit && b.h>0 && pending->count>=DESK_DAMAGE_MAX) { rows=1; fit=(uint64_t)b.w; }
         if (rows>0) {
             struct desk_box part=b; part.h=rows;
-            desk_damage_add(&d->damage,part,d->width,d->height);
+            desk_damage_add(into,part,d->width,d->height);
+            px+=(uint64_t)part.w*part.h;
             fit-=(uint64_t)part.w*part.h; b.y+=rows; b.h-=rows;
             next=b.y; admitted++;
         } else if (!admitted && fit && b.w>0 && b.h>0) {
@@ -8029,13 +8162,22 @@ static void completion_ration(struct desktop *d, const struct desk_damage *pendi
              * unit is the left part of its first row. The service cursor
              * stays on that row, so the next refresh continues it. */
             struct desk_box part={b.x,b.y,(int)fit,1}, right={b.x+(int)fit,b.y,b.w-(int)fit,1};
-            desk_damage_add(&d->damage,part,d->width,d->height);
+            desk_damage_add(into,part,d->width,d->height);
             desk_damage_add(deferred,right,d->width,d->height);
+            px+=fit;
             next=b.y; fit=0; admitted++; b.y++; b.h--;
         }
         if (b.h>0) desk_damage_add(deferred,b,d->width,d->height);
     }
-    d->completion_row=(uint32_t)(next<(int)d->height ? next : 0);
+    if (ordered) d->completion_row=(uint32_t)(next<(int)d->height ? next : 0);
+    return px;
+}
+/* `fit` pixels of `pending` into this frame's damage; with none left (a
+ * copy's rows took the share) everything is kept back. */
+static void completion_ration(struct desktop *d, const struct desk_damage *pending, uint64_t fit, struct desk_damage *deferred)
+{
+    if (fit) { (void)completion_ration_to(d,pending,fit,deferred,&d->damage,1); return; }
+    for (unsigned k=0;k<pending->count;k++) desk_damage_add(deferred,pending->boxes[k],d->width,d->height);
 }
 /* While a hold completes (hold_finish_slice), its scene has the first
  * call on the frame: all repaint outside it shares the rest, and what
@@ -8043,30 +8185,39 @@ static void completion_ration(struct desktop *d, const struct desk_damage *pendi
  * discarded, and every call admits at least one unit. */
 static void completion_limit_damage(struct desktop *d, uint64_t fit, struct desk_damage *deferred)
 {
-    d->completion_paid=1; d->completion_fresh.count=0;
-    /* A frame that is not valid is repainted whole (mode change, lease
-     * end): that is no completion work and cannot be shown in parts. */
-    if (!d->frame_valid) return;
+    d->completion_paid=1;
+    /* A lost screen is repainted whole (mode change, lease end, failed
+     * engine): that is no completion work and cannot be shown in parts. */
+    if (completion_screen_lost(d)) return;
     if (fit<DESK_COMPLETION_UNIT_PX) fit=DESK_COMPLETION_UNIT_PX;
     /* Everything fits: nothing is kept back, and a planned copy is safe. */
     if (!deferred->count && frame_damage_px(d)<=fit) return;
-    completion_absorb_copy(d);
+    /* fx-animhw2 round 8: something will be kept back, and a planned copy
+     * stays (round 7 gave it up in every such frame: a window dragged
+     * anywhere was shown in parts for the whole completion; the copy that
+     * meets the hold's box was given up by the dispatch). The rows that
+     * would be owed under the carried window have the first call on the
+     * share (completion_copy_share). */
     struct desk_damage pending=d->damage;
+    struct desktop *owner=hold_owner; hold_owner=NULL;
     d->damage.count=0;
-    struct desktop *owner=hold_owner, *debtor=completion_owner; hold_owner=NULL; completion_owner=NULL;
+    if (d->copy_pending) fit=completion_copy_share(d,&pending,fit,deferred);
     completion_ration(d,&pending,fit,deferred);
-    hold_owner=owner; completion_owner=debtor;
+    hold_owner=owner;
 }
 /* The debt's share of a frame without a completing hold: after the hold
  * ended, or beside another motion and its hold (fx-animhw2 round 7: a new
  * motion's hold no longer composes the abandoned box in one frame). Runs
  * once a frame, after the hold's own work (hold_frame), so a box given up
  * in this very frame is budgeted as well.
- *   - Requested repaint (everything in the damage list that is not debt,
- *     and any part of the debt requested again since the last frame) is
- *     composed whole: a window that repaints every frame is never shown
- *     in parts, and a dragged window keeps its screen copy unless the
- *     copy would read or overwrite rows still owed.
+ *   - Requested repaint outside the debt (everything in the damage list
+ *     that is not on rows still owed) is composed whole: a window that
+ *     repaints every frame beside the debt is never shown in parts, and
+ *     a dragged window keeps its screen copy (rows still owed under it
+ *     are paid first or travel with it).
+ *   - Requested repaint on rows still owed is the debt (round 8): those
+ *     rows are stale already and are paid under the budget, whoever
+ *     asked for them again.
  *   - The debt gets what the refresh has left beside that, and never
  *     less than a quarter of the frame's completion time: sustained
  *     repaint cannot starve it, and the quarter fits the reserve the
@@ -8077,30 +8228,41 @@ static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_
 {
     if (d->completion_paid) return;
     d->completion_paid=1;
-    if (!d->completion_owed.count || !d->frame_valid) { d->completion_fresh.count=0; return; }
-    if (completion_copy_owed(d)) completion_absorb_copy(d);
-    pixman_region32_t damage, debt, fresh;
-    region_load(d,&damage,&d->damage); region_load(d,&debt,&d->completion_owed); region_load(d,&fresh,&d->completion_fresh);
-    d->completion_fresh.count=0;
-    pixman_region32_intersect(&debt,&debt,&damage);   /* what is still pending of it */
-    pixman_region32_subtract(&debt,&debt,&fresh);     /* requested again since: composed now, owed no more */
+    if (!d->completion_owed.count || completion_screen_lost(d)) return;
+    pixman_region32_t damage, debt;
+    region_load(d,&damage,&d->damage); region_load(d,&debt,&d->completion_owed);
+    pixman_region32_intersect(&debt,&debt,&damage);   /* what is still pending of it, whoever asked again */
     pixman_region32_subtract(&damage,&damage,&debt);
-    struct desktop *owner=hold_owner, *debtor=completion_owner; hold_owner=NULL; completion_owner=NULL;
+    struct desktop *owner=hold_owner; hold_owner=NULL;
     struct desk_damage pending={0};
     int n; const pixman_box32_t *r=pixman_region32_rectangles(&damage,&n);
     d->damage.count=0;
     for (int k=0;k<n;k++) desk_damage_add(&d->damage,box_region(r[k]),d->width,d->height);
     r=pixman_region32_rectangles(&debt,&n);
     for (int k=0;k<n;k++) desk_damage_add(&pending,box_region(r[k]),d->width,d->height);
-    pixman_region32_fini(&damage); pixman_region32_fini(&debt); pixman_region32_fini(&fresh);
+    pixman_region32_fini(&damage); pixman_region32_fini(&debt);
     if (pending.count) {
         uint64_t rate=completion_outside_rate_ps(d), available=completion_available_ns(d,frame_begin,NULL);
         uint64_t requested=frame_damage_px(d)*rate/1000ull, share=available/4u;
+        if (d->copy_pending) {
+            /* fx-animhw2 round 8: a move's damage is both of the window's
+             * outer boxes; the frame composes what the copy does not fill
+             * and moves the rest, an image blit priced at the image rate. */
+            uint64_t outside=0, move=0, carried=(uint64_t)d->copy_rect.width*(uint64_t)d->copy_rect.height;
+            for (unsigned k=0;k<d->damage.count;k++) outside+=(uint64_t)d->damage.boxes[k].w*(uint64_t)d->damage.boxes[k].h;
+            for (unsigned k=0;k<d->move_damage.count;k++) move+=(uint64_t)d->move_damage.boxes[k].w*(uint64_t)d->move_damage.boxes[k].h;
+            if (carried>move) carried=move;
+            requested=(outside+move-carried)*rate/1000ull+carried*sprite_frame_rate_ps(d)/1000ull;
+        }
         if (!d->animation.active && !d->animation.hold.active && available>requested+share) share=available-requested;
-        completion_ration(d,&pending,completion_fit(share,rate),deferred);
+        uint64_t fit=completion_fit(share,rate);
+        /* The copy stays: the rows of the debt it would carry are paid
+         * first, at its destination; the others where they are. */
+        if (d->copy_pending) fit=completion_copy_share(d,&pending,fit,deferred);
+        completion_ration(d,&pending,fit,deferred);
         d->completion_paid=2;
     }
-    hold_owner=owner; completion_owner=debtor;
+    hold_owner=owner;
 }
 static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct desk_damage *deferred)
 {
@@ -8316,15 +8478,25 @@ static void hold_frame_work(struct desktop *d, uint64_t frame_begin, struct desk
     }
     adopt_check=0;
     /* The completion invariant's single dispatch: before any interruption
-     * handling below can commit, drop or release the hold. Not on a frame
-     * that is not valid (fx-animhw2 round 7): the display was reset and
-     * shows nothing of the frozen scene, so the whole box is repainted
-     * with the rest of that frame (the branch below), not kept back. */
+     * handling below can commit, drop or release the hold. Not on a lost
+     * screen (fx-animhw2 round 7: a frame that is not valid; round 8: a
+     * valid frame whose scanout is not trusted, rule 6): it shows nothing
+     * of the frozen scene, so the whole box is repainted with the rest of
+     * that frame (the branch below), not kept back. */
+    if ((h->completing || !d->animation.active) && d->frame_valid && completion_screen_lost(d)) {
+        struct desk_box b=h->box;
+        if (h->at_end && d->animation.client>=0 && d->animation.client<DESK_CLIENTS) d->clients[d->animation.client].zoom_end_ns=d->now_ns;
+        if (h->at_end && d->animation.active) motion_end_now(d);
+        completion_abandon(d,b); h->commits++;
+        return;
+    }
     if ((h->completing || !d->animation.active) && d->frame_valid) {
         /* With nothing owed the hold ends in this frame by its commit (a
-         * present), and a drag keeps its copy as before. */
+         * present), and a drag keeps its copy as before. With rows owed
+         * the copy is given up only when it meets the hold's box (round
+         * 8): a window dragged elsewhere is not shown in parts for it. */
         int owed=h->finishing || h->todo.count || h->upload.count;
-        if (owed && d->time_ns && d->frame_valid) completion_absorb_copy(d);
+        if (owed && d->time_ns && completion_copy_meets(d,h->box)) completion_absorb_copy(d);
         if (hold_finish_slice(d,frame_begin,deferred)) return;
         /* A hold completion owns stays its own even when a newer motion
          * (one without a hold) runs meanwhile: it is never taken for that
@@ -9177,7 +9349,7 @@ static int redraw_frame(struct desktop *d)
         d->scanout_valid=0; d->cursor_valid=0;
         completion_settle(d);   /* fx-animhw2 round 7: the whole frame pays every debt */
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
-    }
+    } else if (completion_screen_lost(d)) completion_settle(d);   /* round 8: so does the recovery frame of an untrusted screen */
     struct desk_frame_stats *s=&d->frame_stats;
     memset(s,0,sizeof(*s)); s->frames=1;
     d->animation.stats.frame_call_ns=0; d->animation.stats.frame_call_op=0;
@@ -9194,10 +9366,17 @@ static int redraw_frame(struct desktop *d)
     struct desk_damage completion_deferred={0};
     uint64_t completion_frame_px=0;   /* admitted outside repaint this frame measures */
     d->completion_paid=0;
+    d->completion_landed.count=d->completion_carry.count=0;
+    int completion_moved=0;   /* this frame made the copy completion planned its rows around */
     int completion_alone=!d->animation.hold.active && !d->animation.active;
     hold_frame(d,frame_begin,&completion_deferred);   /* fx-deskopen: its slice and its commit are this frame's work */
     /* The debt's own frames (no hold, no motion) measure its rate. */
-    if (d->completion_paid==2 && completion_alone) completion_frame_px=frame_damage_px(d);
+    /* fx-animhw2 round 8: not a frame that carries a window by copy. Its
+     * damage list holds both of the window's outer boxes while the copy
+     * leaves a ring to compose, and its composition time is the copy's:
+     * neither is the rate of composing pixels. Counting the boxes taught
+     * a rate four times too fast and the next frames admitted that much. */
+    if (d->completion_paid==2 && completion_alone && !d->copy_pending) completion_frame_px=frame_damage_px(d);
     uint64_t begin=time_now(d);
     int offscreen=0;
     if (d->accel) {
@@ -9295,6 +9474,21 @@ static int redraw_frame(struct desktop *d)
         }
         if (!region_uncovered(d,&move_region,d->copy_client,0,0)) {
             pixman_region32_fini(&move_region);region_load(d,&move_region,&d->move_damage);
+        }
+        /* fx-animhw2 round 8: rows of the completion debt admitted where the
+         * copy would put them (completion_copy_share). The copy leaves them
+         * out and the move's own composition paints them, once: they are
+         * no change of the source, so nothing further along is cut. */
+        completion_moved=1;
+        for (unsigned i=0;i<d->completion_landed.count;i++) {
+            struct desk_box b=d->completion_landed.boxes[i];
+            if (!region_cut(&copied,b) ||
+                !pixman_region32_union_rect(&move_region,&move_region,b.x,b.y,(unsigned)b.w,(unsigned)b.h)) {
+                /* No memory: nothing is copied and the whole move damage is composed. */
+                pixman_region32_clear(&copied);
+                pixman_region32_fini(&move_region);region_load(d,&move_region,&d->move_damage);
+                break;
+            }
         }
     }
     /* fx-deskaccel: an engine move carries the window on the scanout only;
@@ -9512,6 +9706,7 @@ static int redraw_frame(struct desktop *d)
          * composes and presents the same region, not a full frame. */
     }
     d->copy_pending=0; d->move_damage.count=0;
+    if (copy_watch==d) { copy_watch=NULL; d->copy_changed.count=0; }   /* fx-animhw2 round 8: the planned copy is made or given up */
     s->input_ns=d->pending_input_ns; s->input_lag_ns=d->pending_input_lag_ns;
     d->pending_input_ns=d->pending_input_lag_ns=0;
     d->stats.frames++; d->stats.damage_px+=s->damage_px; d->stats.scene_px+=s->scene_px;
@@ -9623,16 +9818,22 @@ static int redraw_frame(struct desktop *d)
     if (d->animation.hold.committed) desk_hold_drop(d);
     if (d->workload_trace) desk_trace_frame(d,1,end);
     /* What this frame kept back is the debt from now on. It goes back
-     * into the damage list too (no requested repaint: not noted fresh),
-     * so everything that asks whether the screen is settled sees it. A
-     * refused frame showed nothing: what it admitted stays owed. */
-    completion_owner=completion_owner==d ? NULL : completion_owner;
+     * into the damage list too, so everything that asks whether the
+     * screen is settled sees it. A refused frame showed nothing: what it
+     * admitted stays owed. */
+    /* fx-animhw2 round 8: rows were planned around a copy (some admitted at
+     * its destination, some booked as carried there) and the frame made
+     * no copy (the engine was reset, the frame went another way): every
+     * one of those rows is still owed where it was. */
+    if (!completion_moved)
+        for (unsigned k=0;k<d->completion_carry.count;k++)
+            desk_damage_add(&completion_deferred,d->completion_carry.boxes[k],d->width,d->height);
+    d->completion_landed.count=d->completion_carry.count=0;
     for (unsigned k=0;k<completion_deferred.count;k++)
         desk_damage_add(&d->damage,completion_deferred.boxes[k],d->width,d->height);
     if (complete) d->completion_owed=completion_deferred;
     else for (unsigned k=0;k<completion_deferred.count;k++)
         desk_damage_add(&d->completion_owed,completion_deferred.boxes[k],d->width,d->height);
-    if (d->completion_owed.count) completion_owner=d; else completion_settle(d);
     if (completion_frame_px && complete) {
         d->completion_ns+=d->frame_stats.composite_ns; d->completion_px+=completion_frame_px;
     }

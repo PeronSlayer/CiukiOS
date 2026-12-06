@@ -942,10 +942,19 @@ struct desktop {
     /* fx-animhw2 round 7: the debt of ended holds (an abandoned box, the rest
      * of a prepared commit, what a completing hold kept back). It stays in
      * `damage` between frames, so every reader sees it as pending; this list
-     * says which part of the damage is rationed. completion_fresh is the
-     * repaint requested since the last frame: composed whole, never rationed. */
-    struct desk_damage completion_owed, completion_fresh;
+     * says which part of the damage is rationed (round 8: whoever requests
+     * those rows again; repaint outside it is composed whole). */
+    struct desk_damage completion_owed;
     int completion_paid; /* this frame's share of the debt is admitted */
+    /* fx-animhw2 round 8, one frame only (compositor.c completion_copy_share):
+     * rows of the debt admitted at the destination of this frame's window
+     * copy (the copy leaves them out, the move composes them), and the rows
+     * as they were before they were planned around that copy (owed again
+     * as they were when the frame makes no copy after all). */
+    struct desk_damage completion_landed, completion_carry;
+    /* fx-animhw2 round 8: damage added since this desktop's window copy was
+     * planned (desk_copy_planned), until the frame makes the copy. */
+    struct desk_damage copy_changed;
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
     void (*system_paint)(struct desktop *, struct desk_box);
@@ -2247,6 +2256,14 @@ void desk_hold_seed_prestage(struct desktop *, int client);
 void desk_present_now(struct desktop *, struct desk_box);   /* fx-anim3d: composed and presented at once */
 void desk_hold_drop(struct desktop *);
 void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen round 2: a moved window's places */
+/* fx-animhw2 round 8: the pixels of `box` that are completion debt (rows an
+ * interrupted motion still owes; pending in `damage`, and no change of what
+ * a window shows). Never more than the box. */
+uint64_t desk_completion_owed_px(const struct desktop *, struct desk_box box);
+/* fx-animhw2 round 8: a window copy was planned just now (client.c
+ * desk_move); whether damage was added inside `box` since. */
+void desk_copy_planned(struct desktop *);
+int desk_copy_changed(const struct desktop *, struct desk_box box);
 /* fx-deskopen: a launch zoom from the click, before the program's window
  * exists (desktop.c launch_program); the window takes it over. */
 void desk_animate_launch(struct desktop *, int index, struct desk_box source);

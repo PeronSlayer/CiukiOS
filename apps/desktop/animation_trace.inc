@@ -88,6 +88,7 @@ static struct {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     unsigned started, run, release;
+    unsigned events;   /* what the input thread has published to the running capture (trace_worker_wake) */
 } trace_worker={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
 static int trace_priority_error;
 static void *trace_worker_main(void *);
@@ -107,6 +108,22 @@ static void trace_worker_signal(int release)
 {
     pthread_mutex_lock(&trace_worker.lock);
     if (release) trace_worker.release=1; else trace_worker.run=1;
+    pthread_cond_signal(&trace_worker.changed);
+    pthread_mutex_unlock(&trace_worker.lock);
+}
+/* fx-animhw2 round 8: the worker of a running capture sleeps on the same
+ * condition until the input thread publishes something it reads: a job
+ * queued or made ready, the seal, a cancellation (trace_write's wait). It
+ * polled these every millisecond for as long as a capture was armed, a
+ * thousand wake-ups a second beside the motions being measured. Every
+ * store the wait reads is followed by this call; the count, read under the
+ * lock before the worker looks, makes a publication between its look and
+ * its sleep wake it. The lock is held for these few instructions only,
+ * never across I/O, encoding or allocation. */
+static void trace_worker_wake(void)
+{
+    pthread_mutex_lock(&trace_worker.lock);
+    trace_worker.events++;
     pthread_cond_signal(&trace_worker.changed);
     pthread_mutex_unlock(&trace_worker.lock);
 }
@@ -203,6 +220,7 @@ static void trace_snapshot_step(struct desktop *d)
     uint64_t allowance=TRACE_SLICE_NS/2u;
     if (t->snapshot_spent_ns>=allowance) return;
     uint64_t until=start+(allowance-t->snapshot_spent_ns), now=start;
+    unsigned finished=0;
     for (unsigned i=0;i<t->jobs && now<until;i++) {
         struct trace_pixel_job *j=&t->job[i];
         if (!j->pending) continue;
@@ -219,8 +237,9 @@ static void trace_snapshot_step(struct desktop *d)
             if (j->next_row<j->height) break;
         }
         j->pending=0; j->copied_ns=now; t->snapshot_pending--;
-        __atomic_store_n(&j->ready,1,__ATOMIC_RELEASE);
+        __atomic_store_n(&j->ready,1,__ATOMIC_RELEASE); finished++;
     }
+    if (finished) trace_worker_wake();
     uint64_t spent=now>=start ? now-start : 0;
     t->snapshot_spent_ns+=spent; t->overhead_ns+=spent;
 }
@@ -237,6 +256,7 @@ int desk_trace_adopt(struct desktop *d, void *pixels)
         j->owned=pixels; j->pixels=pixels; j->stride=j->source_stride;
         j->pending=0; j->copied_ns=trace_clock(d); t->snapshot_pending--;
         __atomic_store_n(&j->ready,1,__ATOMIC_RELEASE);
+        trace_worker_wake();
         return 1;
     }
     return 0;
@@ -304,6 +324,7 @@ static void trace_pixels_queue(struct desktop *d, int slot, const uint32_t *pixe
     unsigned index=t->jobs; trace_u64(ref,index); t->job[index]=job;
     __atomic_store_n(&t->jobs,index+1u,__ATOMIC_RELEASE);
     if (job.pending) { t->snapshot_pending++; trace_snapshot_step(d); }
+    else trace_worker_wake();   /* a pending snapshot wakes the worker when its last row is copied */
 }
 static void trace_pixels(struct desktop *d, int slot, const uint32_t *pixels,
     uint32_t width, uint32_t height, uint32_t stride)
@@ -366,7 +387,7 @@ static void trace_encode(struct desk_workload_trace *t, struct trace_pixel_job *
         if (__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) break;
         uint64_t now=trace_worker_clock();
         if (now>=deadline) {
-            struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+            struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
             deadline=trace_worker_clock()+TRACE_SLICE_NS;
         }
         memcpy(t->row,(const uint8_t *)j->pixels+(size_t)y*j->stride,(size_t)j->width*4u);
@@ -450,6 +471,7 @@ int desk_trace_arm(struct desktop *d, unsigned n)
             if (d->workload_trace->worker) {
                 __atomic_store_n(&d->workload_trace->cancelled,1,__ATOMIC_RELEASE);
                 __atomic_store_n(&d->workload_trace->sealed,1,__ATOMIC_RELEASE);
+                trace_worker_wake();
             }
             if (d->workload_trace->motions) desk_trace_idle(d);
             else desk_trace_dispose(d);
@@ -490,6 +512,7 @@ void desk_trace_dispose(struct desktop *d)
         t->remaining=0;
         __atomic_store_n(&t->cancelled,1,__ATOMIC_RELEASE);
         __atomic_store_n(&t->sealed,1,__ATOMIC_RELEASE);
+        trace_worker_wake();
         return; /* Never join or free a blocked writer's buffer. */
     }
     /* The buffers (32 MiB) go back on the worker: unmapping them here
@@ -565,7 +588,7 @@ static int trace_write_bytes(struct desk_workload_trace *t, int fd, const uint8_
         size_t chunk=bytes>65536u ? 65536u : bytes;
         ssize_t n=write(fd,p,chunk);
         if (n<0 && errno==EINTR && ++interruptions<1024u) {
-            struct timespec retry={0,1000000}; nanosleep(&retry,NULL); continue;
+            struct timespec retry={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&retry,NULL); continue;
         }
         if (n<=0) return n<0 ? errno : EIO;
         interruptions=0; p+=n; bytes-=(size_t)n;
@@ -608,6 +631,10 @@ static void trace_write(struct desk_workload_trace *t)
     __atomic_store_n(&t->ready,1,__ATOMIC_RELEASE);
     unsigned processed=0;
     for (;;) {
+        /* What the input thread had published before this look. */
+        pthread_mutex_lock(&trace_worker.lock);
+        unsigned seen=trace_worker.events;
+        pthread_mutex_unlock(&trace_worker.lock);
         /* In stream order; a snapshot the input thread is still copying
          * is waited for (a capture is sealed only with none pending). */
         unsigned count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
@@ -627,7 +654,13 @@ static void trace_write(struct desk_workload_trace *t)
             if (processed==count) break;
             if (__atomic_load_n(&t->job[processed].ready,__ATOMIC_ACQUIRE)) continue;
         }
-        struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+        /* Nothing to encode, not sealed, not cancelled: asleep until the
+         * input thread publishes again (fx-animhw2 round 8; a 1 ms poll
+         * before). Anything published since the look above is in the
+         * count already, so it cannot be slept through. */
+        pthread_mutex_lock(&trace_worker.lock);
+        while (trace_worker.events==seen) pthread_cond_wait(&trace_worker.changed,&trace_worker.lock);
+        pthread_mutex_unlock(&trace_worker.lock);
     }
     /* Expand private pixel references in stream order. The worker's encoded
      * rows never race the frame thread's small event append buffer. */
@@ -720,4 +753,5 @@ void desk_trace_idle(struct desktop *d)
     t->incomplete=incomplete; t->write_remaining=t->remaining;
     t->writing=1;
     __atomic_store_n(&t->sealed,1,__ATOMIC_RELEASE);
+    trace_worker_wake();
 }
