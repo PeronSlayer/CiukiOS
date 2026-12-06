@@ -231,6 +231,10 @@ static int acpi_sleep(bool hibernate)
     e=hibernate ? acpi_power_hibernate_owned() : acpi_power_standby_owned();
     if(deep)ata_power_context_lost();
     pic_pit_resume();
+    /* fx-pirq: the firmware's resume code left the PIRQ router with its own
+     * values; the links steering programmed get their IRQ back before any
+     * device resumes (arch/sleep.c restored the ELCR and the headers). */
+    pci_irq_resume();
     (void)file_clock_resync();
     int resumed=power_devices_resume();
     int input=input_power_resume();if(!resumed)resumed=input;

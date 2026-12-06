@@ -12,6 +12,7 @@
 #include <ciuki/power_sleep.h>
 #include <ciuki/input.h>
 #include <ciuki/display.h>
+#include <ciuki/registry.h>
 
 extern int power_devices_quiesce(void);
 
@@ -136,7 +137,10 @@ static int platform_resume(void *ctx, uint16_t event, uint16_t info)
     if(sleeping && timers)time_restored=true;
     irq_restore(f);
     if(sync_time) {
-        if(timers)pic_pit_resume();
+        /* fx-pirq: an APM resume may also have reset the PIRQ router and
+         * the ELCR to the firmware's values (Linux re-routes and restores
+         * the ELCR on every resume, APM included). */
+        if(timers){pic_pit_resume();pci_irq_resume();}
         bool clock=file_clock_resync();
         klog("[power] platform resume event=%u timers=%u clock=%s devices=%s",event,timers,
              clock ? "rtc" : "unchanged",sleeping ? "restoring" :

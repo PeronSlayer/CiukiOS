@@ -82,6 +82,10 @@ bool deadline_passed(uint64_t end) { return ticks >= end; }
 /* The call-73 stop path (network, audio, USB) and the time base. */
 int power_devices_quiesce(void) { stops++; return stop_error; }
 void pic_pit_resume(void) { timers++; }
+/* fx-pirq round 2 (F5): the PIRQ links are re-applied with every firmware
+ * resume that restores the PIC, and only then. */
+static unsigned reroutes;
+void pci_irq_resume(void) { reroutes++; CHECK(reroutes==timers); }
 bool file_clock_resync(void) { clocks++; return clock_ok; }
 void klog(const char *fmt, ...)
 {
@@ -144,7 +148,7 @@ int main(void)
     service_once();CHECK(suspend_stage==SLEEP_REQUESTED && wakes && !device_sleeps && !acks);
     quiesce_step();CHECK(device_sleeps==1 && suspend_stage==SLEEP_PREPARED && !stops);
     service_once();CHECK(acks==1 && backend.emergency && backend.stage==APM_RESUME);
-    CHECK(timers==1 && clocks==1 && !device_resumes);
+    CHECK(timers==1 && reroutes==1 && clocks==1 && !device_resumes);
     unsigned polled=backend.events;
     next_event=6;ticks+=1000;service_once();CHECK(backend.events==polled+1 && acks==1 && timers==1);
     quiesce_step();service_once();
@@ -166,10 +170,10 @@ int main(void)
     CHECK(stops==1 && platform_quiesce_dma(NULL,ticks+100)==0);
     CHECK(platform_suspend_dma(NULL,ticks+100)==-EBUSY);
     unsigned r=device_resumes,t=timers,c=clocks;
-    next_event=3;ticks+=1000;service_once();CHECK(timers==t+1 && clocks==c+1 && device_resumes==r);
-    next_event=7;ticks+=1000;service_once();CHECK(timers==t+1 && clocks==c+2 && device_resumes==r);
+    next_event=3;ticks+=1000;service_once();CHECK(timers==t+1 && reroutes==timers && clocks==c+1 && device_resumes==r);
+    next_event=7;ticks+=1000;service_once();CHECK(timers==t+1 && reroutes==timers && clocks==c+2 && device_resumes==r);
     clock_ok=false;next_event=11;ticks+=1000;service_once();
-    CHECK(timers==t+2 && clocks==c+3 && strstr(resume_line,"devices=terminal"));
+    CHECK(timers==t+2 && reroutes==timers && clocks==c+3 && strstr(resume_line,"devices=terminal"));
     CHECK(backend.state==APM_CONNECTED);
     next_event=2;ticks+=1000;service_once();CHECK(rejects==1 && stops==1);
     /* Failed entry still acknowledges firmware and invokes rollback. A

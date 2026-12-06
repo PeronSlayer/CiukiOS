@@ -31,10 +31,11 @@ static bool sleep_hook_active;
 #define HOST_DMA_PAGES 256u
 static uint8_t memory[HOST_DMA_PAGES * PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
 static uint8_t route_bios[0x10000];
+static uint8_t route_bda[0x100];        /* 40:00h, read by pci_irq_init (fx-pirq round 2): no legacy COM port */
 static bool allocated[HOST_DMA_PAGES];
 #define HOST_PHYS 0x1000000u
 #define V2P(p) ((uint32_t)((uint8_t *)(p) - memory) + HOST_PHYS)
-#define P2V(p) ((void *)((p) == 0xf0000 ? route_bios : memory + ((p) - HOST_PHYS)))
+#define P2V(p) ((void *)((p) == 0xf0000 ? route_bios : (p) == 0x400 ? route_bda : memory + ((p) - HOST_PHYS)))
 static uint32_t irq_save(void) { uint32_t f = host_flags; host_flags &= ~0x200u; return f; }
 static void irq_restore(uint32_t f) { host_flags = f; }
 static uint32_t route_read(uint16_t p, unsigned width);
