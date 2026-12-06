@@ -68,6 +68,13 @@ struct savage_ddx_config {
     unsigned bios_mode_id_count;
     const struct savage_ddx_bios_mode *bios_modes;
     unsigned bios_mode_count;
+    /* fx-hlshell: bios_modes is the catalogue SavageGetBIOSModes built for
+     * this depth (8, 15, 16 or 32) over the same 4F00h mode list in an
+     * earlier transaction of this boot (savage_ddx_catalogue), not a fixed
+     * table. 0: a fixed table (the earlier behaviour). Upstream X builds the
+     * catalogue once, at PreInit (savage_driver.c SavagePreInit ->
+     * SavageGetBIOSModes), and every later SwitchMode/EnterVT reuses it. */
+    unsigned bios_modes_depth;
 };
 enum savage_ddx_state {
     SAVAGE_DDX_NEW, SAVAGE_DDX_READY, SAVAGE_DDX_ACTIVE,
@@ -96,6 +103,14 @@ enum savage_ddx_state savage_ddx_state(const struct savage_ddx *);
 uint32_t savage_ddx_pitch(const struct savage_ddx *);
 bool savage_ddx_tiled(const struct savage_ddx *);
 int savage_ddx_panel(const struct savage_ddx *, unsigned *width, unsigned *height);
+/* fx-hlshell: the active flat panel of a mobile chip (Savage/MX, IX,
+ * SuperSavage: S3_SAVAGE_MOBILE_SERIES) as SavageGetPanelInfo found it;
+ * -ENODEV (-19) for a CRT, a TV, a DFP or another family. */
+int savage_ddx_panel_active(const struct savage_ddx *, unsigned *width, unsigned *height);
+/* fx-hlshell: the BIOS catalogue in use (the depth it was built for and up
+ * to `capacity` entries); the count, 0 when none was enumerated. */
+unsigned savage_ddx_catalogue(const struct savage_ddx *, unsigned *depth, struct savage_ddx_bios_mode *out,
+                              unsigned capacity);
 /* Copy/invert ROPs are X11 GXcopy=3 and GXinvert=10. Full plane masks only. */
 int savage_ddx_fill(struct savage_ddx *, int x, int y, int w, int h, uint32_t color, bool invert);
 int savage_ddx_copy(struct savage_ddx *, int sx, int sy, int dx, int dy, int w, int h, int key);

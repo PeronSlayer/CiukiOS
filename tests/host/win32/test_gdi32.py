@@ -281,8 +281,8 @@ class Gdi32Tests(unittest.TestCase):
                         *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
         p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=500)
         self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
-        for line in ('PASS wineblt rops', 'PASS wineblt transfers', 'PASS wineblt mono', 'PASS wineblt overlap',
-                     'PASS wineblt alpha'):
+        for line in ('PASS wineblt rops', 'PASS fx-hlshell stretched ROP blits', 'PASS wineblt transfers',
+                     'PASS wineblt mono', 'PASS wineblt overlap', 'PASS wineblt alpha'):
             self.assertIn(line, p.stdout)
         print(p.stdout, end='')
 

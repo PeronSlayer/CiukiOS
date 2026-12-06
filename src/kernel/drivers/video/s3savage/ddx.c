@@ -322,6 +322,13 @@ int savage_ddx_open(void *memory, size_t bytes, const struct savage_ddx_config *
     }
     _Static_assert(offsetof(SavageModeTableRec,Modes)==offsetof(struct savage_ddx,table.Modes)-offsetof(struct savage_ddx,table),"DDX BIOS table prefix");
     d->sav.ModeTable=(SavageModeTablePtr)&d->table;
+    /* fx-hlshell: a catalogue enumerated earlier in this boot for this depth
+     * (upstream builds it once, at PreInit): catalogue() keeps it. */
+    if (count && c->bios_modes_depth) {
+        if (c->bios_modes_depth!=8 && c->bios_modes_depth!=15 && c->bios_modes_depth!=16 && c->bios_modes_depth!=32)
+            return -22;
+        d->catalogue_bpp=c->bios_modes_depth;
+    }
     d->page_phys=c->shadow_status ? c->shadow_physical : 0;
     d->entity_private.ptr=&d->entity;
     d->entity.HasSecondary=c->primary || c->secondary;
@@ -585,6 +592,30 @@ int savage_ddx_panel(const struct savage_ddx *d, unsigned *width, unsigned *heig
     if (!d || !width || !height) return -22;
     *width=(unsigned)d->sav.PanelX; *height=(unsigned)d->sav.PanelY;
     return 0;
+}
+int savage_ddx_panel_active(const struct savage_ddx *d, unsigned *width, unsigned *height)
+{
+    if (!d || !width || !height) return -22;
+    if (d->sav.DisplayType!=MT_LCD || !S3_SAVAGE_MOBILE_SERIES(d->sav.Chipset) ||
+        d->sav.PanelX<=0 || d->sav.PanelY<=0) return -19;
+    *width=(unsigned)d->sav.PanelX; *height=(unsigned)d->sav.PanelY;
+    return 0;
+}
+unsigned savage_ddx_catalogue(const struct savage_ddx *d, unsigned *depth, struct savage_ddx_bios_mode *out,
+                              unsigned capacity)
+{
+    if (!d || !depth || !d->catalogue_bpp || !d->sav.UseBIOS) return 0;
+    unsigned n=d->table.NumModes;
+    if (n>SAVAGE_DDX_MAX_BIOS_MODES || n>capacity || (n && !out)) return 0;
+    for (unsigned i=0;i<n;i++) {
+        const SavageModeEntry *m=&d->table.Modes[i];
+        if (!m->RefreshCount || m->RefreshCount>SAVAGE_DDX_MAX_REFRESH || !m->RefreshRate) return 0;
+        out[i]=(struct savage_ddx_bios_mode){(uint16_t)m->Width,(uint16_t)m->Height,(uint16_t)m->VesaMode,
+            (uint8_t)m->RefreshCount,{0}};
+        memcpy(out[i].refresh,m->RefreshRate,m->RefreshCount);
+    }
+    *depth=d->catalogue_bpp;
+    return n;
 }
 
 static int active(struct savage_ddx *d)

@@ -58,7 +58,7 @@ static unsigned ddx_timings,ddx_vbe_calls;
 static unsigned native_prepares,native_begins,native_ends,native_completes,native_publishes,native_mode_sets;
 static int native_publish_error;
 static bool native_recovered;
-static char native_results[256],return_timing[256],frame_timing[256],mode_paths[256];
+static char native_results[256],return_timing[256],frame_timing[256],mode_paths[256],transition_costs[256];
 static char mode_failure_record[256];
 /* fx-hlcursor: the lease's [display] lease-cursor-hw record (display_present.c revoke). */
 static char lease_cursor_hw_record[256];
@@ -325,6 +325,7 @@ void klog(const char *fmt, ...) {
         strstr(fmt,"present_lease=revoke-loader ") ? revoke_loader_record :
         strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
+        strstr(fmt,"transition-cost ") ? transition_costs :
         strstr(fmt,"lease_return_ms=") ? return_timing :
         strstr(fmt,"desktop_frame_ms=") ? frame_timing : NULL;
     if (out) { va_list ap;va_start(ap,fmt);vsnprintf(out,256,fmt,ap);va_end(ap); }
@@ -833,6 +834,10 @@ static void present_indexed_tests(void)
     assert(!switches && lease_prepares==1 && !native_prepares && native_begins==1 && native_publishes==1);
     assert(present_provider==&indexed_modes && fbdev_get()->bpp==8 && fbdev_get()->pitch==640);
     assert(strstr(mode_paths,"mode=261 path=native-driver result=0"));
+    /* fx-hlshell: every transition records its phases (begin, provider, the
+     * neutral clear, end) after its mode_path record. */
+    assert(strstr(transition_costs,"[display] transition-cost mode=261 path=native-driver result=0 begin_ms=") &&
+           strstr(transition_costs," total_ms="));
     assert(!display_present_palette(16,4,dac,&route) && !strcmp(route,"native-dac"));
     assert(lease_palettes==1 && lease_palette_first==16 && lease_palette_count==4);
     /* fx-gamesquit round 3: the provider's lease precision, else its packed one. */
