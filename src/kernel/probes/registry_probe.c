@@ -225,6 +225,7 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define registry_smi_snapshot fixture_registry_smi_snapshot
 #define registry_count fixture_registry_count
 #define registry_get fixture_registry_get
+#define registry_port_free fixture_registry_port_free   /* fx-e500vid round 2 export */
 #define pci_count fixture_pci_count
 #define pci_get fixture_pci_get
 #define pci_inventory_complete fixture_pci_inventory_complete
@@ -369,6 +370,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef registry_smi_snapshot
 #undef registry_count
 #undef registry_get
+#undef registry_port_free
 #undef pci_count
 #undef pci_get
 #undef pci_inventory_complete
