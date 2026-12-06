@@ -2,6 +2,7 @@
  * are selected only inside the common lock. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include "fast.h"
 #include "mesa.h"
 static struct gl_context *contexts[16];
 static unsigned serial, owner, depth;
@@ -10,8 +11,71 @@ static volatile uint32_t mutex;
  * Keep this generation even after the exit thread releases the lock. */
 static uint32_t abandonment_generation;
 static unsigned tid(void) {
+#ifdef W32_HOST_MODEL
   const struct w32_services *s = w32_get_services();
   return s->thread_id(s->opaque);
+#else
+  /* fx-glfast: TEB.ClientId.UniqueThread, the value the thread_id service
+   * returns (sdk/win32/services/ciuki.c tid), without the two calls into
+   * ntdll that each GL call paid for it. */
+  return *(const uint32_t __seg_fs *)0x24u;
+#endif
+}
+/* fx-glfast (fast.h): the fast-call records, one per context slot, and
+ * the one that is armed. `armed` and the records' tables change only under
+ * the lock. */
+#ifdef W32_HOST_MODEL
+_Thread_local struct gl_fast *gl_fast_thread;
+#endif
+static struct gl_fast fast[16];
+static struct gl_fast *armed;
+void gl_fast_wake(struct gl_fast *f) {
+  const struct w32_services *s = w32_get_services();
+  s->wake_word(s->opaque, &f->inside);
+}
+/* The caller holds the lock (depth 1). No other thread may be inside Mesa
+ * while it does: the armed thread loses its table and, when it is inside a
+ * call, is waited for. keep: the caller touches neither Mesa nor the
+ * current-context mapping, so its own armed state survives. */
+static void gl_fast_revoke(int keep) {
+  struct gl_fast *mine = GL_FAST_GET(), *f = armed;
+  if (keep && f && f == mine)
+    return;
+  GL_FAST_SET(0);
+  if (!f)
+    return;
+  armed = 0;
+  (void)__atomic_exchange_n(&f->table, 0, __ATOMIC_SEQ_CST);
+  if (f == mine)
+    return; /* this thread is not inside a fast call: it is here */
+  while (__atomic_load_n(&f->inside, __ATOMIC_SEQ_CST)) {
+    /* fx-exitq3b: ExitProcess terminated the armed thread inside its
+     * call. Its context is half updated, like a dead lock owner's. */
+    if (w32_exit_takeover()) {
+      if (!++abandonment_generation)
+        abandonment_generation = 1;
+      break;
+    }
+    const struct w32_services *s = w32_get_services();
+    s->wait_word(s->opaque, &f->inside, 1);
+  }
+}
+void gl_fast_arm(struct gl_context *c, unsigned index, void *entry) {
+  unsigned t = tid();
+  /* Only the outermost locked call of the context's own thread arms: a
+   * bridge function that issues GL calls of its own (fonts, list replay)
+   * may change Mesa's current context after them. */
+  if (!c || !entry || depth != 1 || __atomic_load_n(&owner, __ATOMIC_ACQUIRE) != t ||
+      c->tid != t || !c->mesa_private || c->capability)
+    return;
+  void **entries = gl_fast_entries(gl_mesa_board(c) ? 1u : 0u);
+  if (!entries)
+    return;
+  entries[index] = entry;
+  struct gl_fast *f = &fast[c->handle & 15];
+  __atomic_store_n(&f->table, (void *const *)entries, __ATOMIC_SEQ_CST);
+  armed = f;
+  GL_FAST_SET(f);
 }
 /* fx-q3mesa: the lock word is 0 free, 1 held, 2 held with possible waiters
  * (Drepper, "Futexes Are Tricky", 2011, mutex3). An uncontended unlock no
@@ -19,7 +83,16 @@ static unsigned tid(void) {
  * frame and each one ended in an int 0x80 wake with nobody waiting. A
  * waiter publishes 2 before it sleeps on that value, so the unlock that
  * replaces 2 by 0 is the one that must wake. */
-void gl_lock(void) {
+static void lock(int keep) {
+  /* fx-glfast: a locked call made from inside this thread's own fast call
+   * (a Mesa callback into the bridge). The thread is the only one inside
+   * Mesa and every other locker waits for it in gl_fast_revoke, so it must
+   * not wait for the lock word; as before, such a call nests. */
+  struct gl_fast *mine = GL_FAST_GET();
+  if (mine && mine->inside) {
+    mine->nested++;
+    return;
+  }
   unsigned t = tid();
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == t) {
     depth++;
@@ -46,9 +119,20 @@ void gl_lock(void) {
   }
   depth = 1;
   __atomic_store_n(&owner, t, __ATOMIC_RELEASE);
+  gl_fast_revoke(keep);
 }
+void gl_lock(void) { lock(0); }
+/* Readers of the current-context mapping only (wglGetCurrentContext,
+ * wglGetCurrentDC): WineD3D asks at every context acquisition. */
+static void gl_lock_keep(void) { lock(1); }
+#define GL_GUARD_KEEP int guard __attribute__((cleanup(gl_unlock))) = (gl_lock_keep(), 0)
 void gl_unlock(int *unused) {
   (void)unused;
+  struct gl_fast *mine = GL_FAST_GET();
+  if (mine && mine->nested) {
+    mine->nested--;
+    return;
+  }
   if (--depth)
     return;
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
@@ -186,6 +270,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
     return 0;
   }
   c->handle = (++serial << 4) | slot;
+  fast[slot] = (struct gl_fast){0}; /* fx-glfast: nobody is armed here (lock held) */
   c->dc = dc;
   c->format = format;
   gl_selected_context = &c->tiny;
@@ -332,12 +417,12 @@ void *gl_mesa_share_peer(struct gl_context *c) {
   return 0;
 }
 HGLRC W32API wglGetCurrentContext(void) {
-  GL_GUARD;
+  GL_GUARD_KEEP;
   struct gl_context *c = gl_current();
   return c ? c->handle : 0;
 }
 HDC W32API wglGetCurrentDC(void) {
-  GL_GUARD;
+  GL_GUARD_KEEP;
   struct gl_context *c = gl_current();
   return c ? c->dc : 0;
 }
@@ -521,7 +606,12 @@ void W32API CiukiGlThreadExit(void) {
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
   if (why == 0 && reserved) {
-    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE) || abandonment_generation)
+    /* fx-glfast: a thread inside a lock-free call when the process ended
+     * (terminated there, or this very thread: Mesa's own exit()) held the
+     * lock before; its context is as half updated now. */
+    struct gl_fast *busy = armed;
+    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE) || abandonment_generation ||
+        (busy && __atomic_load_n(&busy->inside, __ATOMIC_ACQUIRE)))
       return 1;
     GL_GUARD;
     if (abandonment_generation)

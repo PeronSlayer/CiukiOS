@@ -3,6 +3,7 @@
  * behind the copied device protocol and sdk/mesa's adapter registry. */
 #define GL_MESA_IMPLEMENTATION 1   /* fx-voodoo12 round 3: this unit sets the module slot itself */
 #include "internal.h"
+#include "fast.h"
 #include "mesa.h"
 #if defined(W32_HOST_MODEL) && !defined(CIUKI_MESA_HOST)
 /* Existing provider fixtures supply their own simulated GL driver. The real
@@ -663,9 +664,28 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
     struct mesa_state *m=use(c);
     if(!cm_make_current(m->context)) { gl_error(c,GL_INVALID_OPERATION); return 1; }
     if(id==ID_glGetError && c->error) { result->i=c->error; c->error=0; error_record(c,m,(unsigned)result->i); return 1; }
+    /* fx-glfast: the device's cost and error state is read where it can
+     * change what the program sees (glGetError, glFlush, glFinish; the
+     * swap reads it in gl_mesa_present), not after every call. A failed
+     * submission is sticky in the family's cost record (cm_cost.error), so
+     * the glGetError that follows it still answers GL_INVALID_OPERATION, as
+     * it did when every call raised it. */
+    const int boundary=id==ID_glGetError || id==ID_glFlush || id==ID_glFinish;
+    if(id==ID_glGetError) {
+        struct cm_cost cost; cm_get_cost(m->context,&cost);
+        if(cost.error) cm_error(GL_INVALID_OPERATION);
+    }
+    void **entries=gl_fast_entries(dispatch_slot);
+    void *called=0;
     switch(id) {
 #include "mesa_dispatch.inc"
     default: cm_error(GL_INVALID_OPERATION); break;
+    }
+    if(!boundary) {
+        /* The call ran on this thread's current context, current in Mesa:
+         * the thread's next calls go straight to Mesa (fast.h). */
+        gl_fast_arm(c,id,called);
+        return 1;
     }
     if(id==ID_glGetError) error_record(c,m,(unsigned)result->i);
     struct cm_cost cost; cm_get_cost(m->context,&cost);

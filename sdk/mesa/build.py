@@ -278,6 +278,11 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
         flags += ['--target=i686-pc-windows-msvc','-march=pentiumpro','-fgnuc-version=4.2.1',
                   '-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-sse','-mno-sse2','-mno-mmx',
                   '-fno-vectorize','-fno-slp-vectorize','-fno-jump-tables','-U_WIN32','-U__WIN32__','-UWIN32','-DCIUKI_MESA_PE=1','-D__CIUKIOS__=1',
+                  # fx-glfast: Mesa's own thread support (u_thread.h PTHREADS:
+                  # per-thread current context and dispatch once a second
+                  # thread appears), on compat-pe/threads/pthread.h. No source
+                  # change.
+                  '-DPTHREADS','-I',str(HERE/'compat-pe/threads'),
                   '-I',str(HERE/'compat-pe'),'-include',str(HERE/'compat-pe/pe_config.h'),'-nostdinc','-isystem',str(ROOT/'third_party/wine/mesa-headers'),
                   '-isystem',subprocess.check_output([cc,'-print-resource-dir'],text=True).strip()+'/include']
     else:

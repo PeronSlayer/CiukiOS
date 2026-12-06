@@ -60,6 +60,18 @@ every non-generated changed hunk in the vendored tree.
 | `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:39`, `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:73` | Use Ciuki/newlib fpclassify and avoid the legacy MSVC-only classification branch under Clang. |
 | `third_party/mesa-7.11.2/src/mesa/vbo/vbo_exec_draw.c:248` | Unsigned bit-31 vertex-attribute mask (UBSan). |
 
+### Build configuration: Mesa's thread support in the PE profile (fx-glfast, 2026-12-06)
+
+No hunk of the vendored tree changes. The PE (opengl32.dll) profile now builds Mesa 7.11.2 with its
+own thread support, as the native and host profiles always did (`docs/validation/fx-glfast.md`
+section 5):
+
+| Item | Change |
+| --- | --- |
+| `sdk/mesa/build.py` `compile_flags(pe=True)` | adds `-DPTHREADS`: `src/mapi/mapi/u_thread.h` PTHREADS, `u_current.c` thread-specific current context and dispatch (single-thread fast path kept), `src/mapi/glapi/glapi_x86.S` PTHREADS stubs, `glapi_priv.h` `DISPATCH_FUNCTION_SIZE` 32. `-U_WIN32`/`-UWIN32` stay: upstream's WIN32 thread variant is not selected |
+| `sdk/mesa/compat-pe/threads/pthread.h` (new, platform glue) | the `<pthread.h>` upstream includes under PTHREADS: thread id and thread-specific data from the TEB (`fs:0x24`; `glReserved1` slots at `fs:0xb68`), 4-byte bookkeeping mutexes (the WGL front end admits one thread at a time, as before), `pthread_once` as a flag |
+| `sdk/mesa/pe_runtime.c` (platform glue) | `pthread_key_create`, `pthread_getspecific`, `pthread_setspecific`; `x86_get_dispatch`, the COFF name of the `_x86_get_dispatch` that `glapi_x86.S` lines 70 and 83 call without `GLNAME` (defined with `GLNAME` at line 134: the same symbol on ELF only), with upstream's body |
+
 ## Linux and declaration-header modifications
 
 | File and new line | Platform reason |

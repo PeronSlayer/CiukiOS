@@ -24,6 +24,9 @@ static unsigned mesa_open_records;
 static char mesa_open_last[128];
 static unsigned provider_records; /* fx-hlplay-gl round 2 */
 static void q3vid_record(const char *line); /* mesa_q3vid.inc */
+/* fx-glfast (mesa_glfast.inc): what a request made from inside Mesa does. */
+static void glfast_exchange(const struct ciuki_w32_render3d_args *a);
+static int glfast_fail_read;
 static void q3vid_after_open(void);
 static char provider_last[256];
 /* fx-glqual: the selection record that follows a context onto Mesa. */
@@ -200,6 +203,8 @@ static int presenter_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_arg
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     open_sequence_note(a); /* fx-i740 round 6 */
+    glfast_exchange(a);
+    if(glfast_fail_read && a->kind==CIUKI_DRM_READ) return -5;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
      * 2D activation answered EBUSY (w32_render3d_call native prepare). */
@@ -534,6 +539,7 @@ static void q3_world(void) {
 #include "mesa_hlgl.inc" /* fx-hlplay-gl */
 #include "mesa_q3gl16.inc" /* q3gl16 */
 #include "mesa_q3vid.inc" /* q3vid */
+#include "mesa_glfast.inc" /* fx-glfast */
 static void q3vid_after_open(void) { if(q3vid_revoke_after_open) { q3vid_revoke_after_open=0; q3vid_revoke(); } }
 int main(int argc,char **argv) {
     (void)argv;
@@ -582,6 +588,12 @@ int main(int argc,char **argv) {
     printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
     w32_glViewport(0,0,640,480);
     if (getenv("Q3MESA_BENCH")) { q3_bench(); return 0; } /* fx-q3mesa host microbenchmark */
+    if (getenv("GLFAST_BENCH")) { glfast_bench(); glfast_services_on(); q3_bench(); glfast_services_off(); return 0; } /* fx-glfast host microbenchmark */
+    if (getenv("GLFAST_TEST")) { /* tests/host/test_glfast.py: one case per process */
+        glfast_case(getenv("GLFAST_TEST"),rc);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+        return 0;
+    }
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glEnable(GL_BLEND);
     w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     GLuint textures[2];w32_glGenTextures(2,textures);
@@ -618,7 +630,7 @@ int main(int argc,char **argv) {
     assert((model.gpu.state[0x27]&255u)==0x99u && ((model.gpu.state[0x27]>>12)&255u)==0x33u);
     assert((model.gpu.state[0x32]&7u)==6u); /* Mesa reverses LEQUAL to GEQUAL. */
     assert((model.gpu.state[0x1e]&0x77u)==0x45u); /* SAM_SrcAlpha / DAM_1SrcAlpha. */
-    { unsigned t=model.gpu.triangles,p=model.presents; q3_2d(); q3_world(); q3_perf(); model.gpu.triangles=t;model.presents=p; }
+    { unsigned t=model.gpu.triangles,p=model.presents; q3_2d(); q3_world(); q3_perf(); glfast_case("threads",rc); model.gpu.triangles=t;model.presents=p; }
     HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
     w32_glViewport(0,0,640,480);w32_glBindTexture(GL_TEXTURE_2D,textures[0]);w32_glEnable(GL_TEXTURE_2D);
