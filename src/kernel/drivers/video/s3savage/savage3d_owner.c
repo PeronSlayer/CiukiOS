@@ -1585,14 +1585,24 @@ void savage3d_qualification_report(struct display_3d_report *out)
  *     admissions and every client use it without a new test);
  *   - across boots by a durable attempt, key "bciwc"
  *     (accel-bciwc-<vendor>-<device>.cfg in the SETTINGS folder, like the
- *     shadow page's): begun before the first word, ended when the test ran
- *     to a result that combined no word wrongly (pass, or a refusal before
- *     any write-combined word). A machine that froze in the test, whose
- *     engine did not complete a combined burst, or that showed a wrong
+ *     shadow page's): begun before the first word. A machine that froze in
+ *     the test, whose engine did not complete a burst of the test (combined,
+ *     control or the give-back: round 2, review F5) or that showed a wrong
  *     pixel keeps the marker: the next boots use the uncached path without
- *     testing (reason=previous_attempt), so wrong words are sent to that
- *     engine once, not at every boot. The boot option bciwc=1 tests again
- *     over a retained marker; bciwc=0 forces the uncached path.
+ *     testing (reason=previous_attempt) and keep 3D, so wrong words are
+ *     sent to that engine once, not at every boot. A refusal before any
+ *     write-combined word (no mapping, an unknown line, a control round
+ *     that does not hold, work in flight) ends it.
+ *   - round 2 (review F3): a pass keeps the attempt open while the
+ *     write-combining path runs (record marker=open). A runtime hang or
+ *     engine fault on that path (owner.c bciwc_contain) switches the boot
+ *     to uncached and keeps it, annotated outside the presenter
+ *     (bciwc_owed); a clean shutdown ends it, so the next boot tests again.
+ *     A boot that ends otherwise leaves it plain: the registry's recovery
+ *     (attempt.c, attempt_recovery.h) retries it only when the previous
+ *     boot shows no display fault, else the next boots stay uncached.
+ *   The boot option bciwc=1 tests again over a retained marker; bciwc=0
+ *   forces the uncached path.
  * A burst that did not complete was contained by the stream's hang path;
  * the engine's fault is returned and the caller withdraws 3D for the boot,
  * as for any hang of the qualification. A step that could not start (the
@@ -1604,17 +1614,24 @@ extern int savage2d_bciwc_qualify(struct savage2d *,const struct savage_bciwc_ta
 extern int savage2d_bciwc_switch(void) __attribute__((weak));
 #define SAVAGE_BCIWC_MARKER_US 2000000u
 #define SAVAGE_BCIWC_ROW_PIXELS 1024u
-static int bciwc_marker(struct savage2d *engine,const struct pci_func *pci,bool clear,bool *previous)
+/* The engine's clock: the step runs in the boot worker, the round-2 END
+ * and annotation in the display worker or the power task (bciwc_owed). */
+static uint64_t bciwc_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
+static int bciwc_marker(struct savage2d *engine,const struct pci_func *pci,bool clear,bool *previous,const char *note)
 {
     if (!marker_vfs || !pci) return -ENODEV;
-    struct vfs_request request={.arg=engine,.deadline=marker_now(0)+SAVAGE_BCIWC_MARKER_US,
-        .now=marker_now,.pause=marker_pause,.operation="bciwc-marker",.site="native",.background=true};
+    struct vfs_request request={.arg=engine,.deadline=bciwc_marker_now(engine)+SAVAGE_BCIWC_MARKER_US,
+        .now=bciwc_marker_now,.pause=marker_pause,.operation="bciwc-marker",.site="native",.background=true};
     struct fs_request_scope scope;
     fs_request_enter(&scope,&request);
-    int e=display_attempt_marker(marker_vfs,"bciwc",pci->vendor,pci->device,0,clear,previous,0);
+    int e=display_attempt_marker(marker_vfs,"bciwc",pci->vendor,pci->device,0,clear,previous,note);
     fs_request_leave(&scope);
     return e;
 }
+/* Round 2 (review F3): the step's attempt is held open while the
+ * write-combining path runs (a pass); bciwc_noted once its runtime fault is
+ * written into it. */
+static bool bciwc_open,bciwc_noted;
 static uint32_t bciwc_read(void *ctx,uint32_t x) { return memory_read(0,false,*(const uint32_t *)ctx+x*4u,4); }
 static const char *bciwc_method(const struct savage2d *engine)
 { return engine->bciwc.method==1 ? "pat" : engine->bciwc.method==2 ? "mtrr" : "none"; }
@@ -1632,7 +1649,7 @@ static int bciwc_step(struct savage2d *engine,const struct fb_device *fb,const s
     int e=0;
     if (sw<0) { b->state=-1; b->reason="switch_off"; }   /* no word, no attempt */
     else {
-        int m=bciwc_marker(engine,pci,false,&previous);
+        int m=bciwc_marker(engine,pci,false,&previous,0);
         if (m) { b->state=-1; b->reason="marker_store"; marker="error"; }
         else if (previous && sw<=0) { b->state=-1; b->reason="previous_attempt"; marker="retained"; }
         else begun=true;
@@ -1646,18 +1663,25 @@ static int bciwc_step(struct savage2d *engine,const struct fb_device *fb,const s
         else undecided="enter";   /* the presenter's 3D section was not to be had: nothing sent */
         if (!b->state && !undecided) undecided=e==-EBUSY ? "busy" : "refused";
     }
-    /* The attempt ends unless write-combined words went wrong on this machine. */
-    const bool keep=b->state<0 && b->reason && (!strncmp(b->reason,"word_order",11) || !strncmp(b->reason,"timeout",8));
-    if (begun && !keep) {
-        int m=bciwc_marker(engine,pci,true,0);
+    /* The attempt is kept for a wrong pixel and for every reason that
+     * returns an engine error (round 2, review F5: a hung control round or
+     * give-back no longer ends it, so such a machine keeps 3D on the next
+     * boots), and held open while the path runs (round 2, review F3). */
+    const bool keep=b->state<0 && b->reason && (!strncmp(b->reason,"word_order",11) || !strncmp(b->reason,"timeout",8) ||
+        !strncmp(b->reason,"control_engine",15) || !strncmp(b->reason,"restore",8));
+    if (begun && b->state>0) { bciwc_open=true; bciwc_noted=false; marker="open"; }
+    else if (begun && !keep) {
+        int m=bciwc_marker(engine,pci,true,0,0);
         marker=m ? "end_error" : "clear";
     } else if (begun) marker="retained";
-    klog("[3d] bciwc result=%s reason=%s method=%s line=%u bursts=%u mismatches=%u control=%u words=%llu us=%llu switch=%s marker=%s error=%d",
+    /* cpu: CPUID.1:EAX (family, model, stepping), which the mapping method
+     * depends on (round 2, review F2: PAT is not used on the erratum parts). */
+    klog("[3d] bciwc result=%s reason=%s method=%s line=%u bursts=%u mismatches=%u control=%u words=%llu us=%llu switch=%s marker=%s cpu=%x error=%d",
         b->state>0 ? "on" : b->state<0 ? "off" : "deferred",
         b->state ? (b->reason ? b->reason : "none") : undecided ? undecided : "none",
         bciwc_method(engine),b->line_words,b->bursts,b->mismatches,b->control_bursts,
         (unsigned long long)b->test_words,(unsigned long long)b->test_us,
-        sw<0 ? "0" : sw>0 ? "1" : "auto",marker,e);
+        sw<0 ? "0" : sw>0 ? "1" : "auto",marker,b->cpu,e);
     /* Only a burst that did not complete is the caller's to act on (the
      * stream's hang path ran): in a combined round, in the control round,
      * or the give-back of the shared 2D state after them. */
@@ -2628,10 +2652,15 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
          * burst through the write-combining alias, the rest uncached;
          * path=uc: the alias is not mapped. wc_words / uc_words: every BCI
          * word of the feed this second by path, the short bursts too. */
-        if (s->bciwc.state>0)
-            klog_periodic("[3d] store-path pid=%u path=%s method=%s line=%u wc_words=%llu uc_words=%llu",
+        /* Round 2 (review F4): nmi_in_line = the boot's NMIs that landed
+         * between the first store and the fence of a write-combined line
+         * (owner.c hw_write_bci_wc); a machine contained after a runtime
+         * fault (review F3) shows path=uc and keeps the record for the
+         * boot. */
+        if (s->bciwc.state>0 || s->bciwc.fault)
+            klog_periodic("[3d] store-path pid=%u path=%s method=%s line=%u wc_words=%llu uc_words=%llu nmi_in_line=%u",
                 pid,s->bciwc.mapped ? "wc" : "uc",s->bciwc.method==1 ? "pat" : s->bciwc.method==2 ? "mtrr" : "none",
-                s->bciwc.line_words,s->bciwc.wc_words,s->bciwc.uc_words);
+                s->bciwc.line_words,s->bciwc.wc_words,s->bciwc.uc_words,s->bciwc.nmi_in_line);
     }
     for (unsigned i=0;i<3;i++) s->store[i]=(struct savage_store_stats){0};
     s->exact_reads=s->exact_blocked=0;
@@ -3289,10 +3318,47 @@ static void attempt_end_owe(bool agp,bool shadow)
     if (shadow) __atomic_store_n(&owed_shadow_end,true,__ATOMIC_RELEASE);
     klog("[3d] mesa attempt_end deferred agp=%u shadow=%u reason=accelerator_stop",agp ? 1u : 0u,shadow ? 1u : 0u);
 }
+/* fx-bciwc round 2 (review F3, F6): the write-combining path's open
+ * attempt, outside the presenter. After a runtime containment (owner.c
+ * bciwc_contain) the device MTRR pair goes back and the attempt is
+ * annotated with the reason (a diagnostic payload is never retried by the
+ * registry's recovery, attempt.c marker_resettable), once; it stays on
+ * disk. Without a fault, a clean shutdown ends it (the next boot tests
+ * again); an activation leaves it open. No device fault may end it. */
+static int bciwc_owed(struct savage2d *engine,bool shutdown)
+{
+    if (!bciwc_open) return 0;
+    struct savage_bciwc *b=&engine->bciwc;
+    const struct pci_func *pci=display_driver_owner();
+    if (b->fault) {
+        if (b->release) b->release(engine->io.ctx);
+        if (bciwc_noted) return 0;
+        char note[48];
+        ksnprintf(note,sizeof(note),"accel=attempt\nbciwc=%s\n",b->fault);
+        int e=bciwc_marker(engine,pci,false,0,note);
+        if (!e) bciwc_noted=true;
+        klog("[3d] bciwc attempt fault reason=%s why=%s marker=retained annotated=%u error=%d",
+            b->fault,shutdown ? "shutdown" : "activation",e ? 0u : 1u,e);
+        return e==-EBUSY ? -EBUSY : 0;
+    }
+    if (!shutdown) return 0;
+    if (engine->quarantined || (device && device->lost)) {
+        bciwc_open=false;
+        klog("[3d] bciwc attempt kept why=shutdown reason=%s marker=retained",engine->reason ? engine->reason : "engine_fault");
+        return 0;
+    }
+    int e=bciwc_marker(engine,pci,true,0,0);
+    if (!e) bciwc_open=false;
+    klog("[3d] bciwc attempt end why=shutdown wc_words=%llu nmi_in_line=%u marker=%s error=%d",
+        (unsigned long long)b->wc_total,b->nmi_in_line,e ? "end_error" : "clear",e);
+    return e==-EBUSY ? -EBUSY : 0;
+}
 /* No presenter. 0, or -EBUSY when an END found the attempt store busy (it
  * stays owed; the power settle calls again within its bound). */
 static int attempt_end_owed(struct savage2d *engine,const char *why)
 {
+    /* fx-bciwc round 2: the write-combining path's attempt first. */
+    const int bciwc=bciwc_owed(engine,!strncmp(why,"shutdown",9));
     /* fx-savagefam: the family session's END, owed the same way. */
     if (__atomic_exchange_n(&owed_family_end,false,__ATOMIC_ACQ_REL)) {
         int family=savage_family_marker(engine,true,0);
@@ -3302,14 +3368,14 @@ static int attempt_end_owed(struct savage2d *engine,const char *why)
     }
     bool agp=__atomic_exchange_n(&owed_agp_end,false,__ATOMIC_ACQ_REL);
     bool shadow=__atomic_exchange_n(&owed_shadow_end,false,__ATOMIC_ACQ_REL);
-    if (!agp && !shadow) return 0;
+    if (!agp && !shadow) return bciwc;
     int agp_error=agp ? savage_agp_marker(engine,true,0) : 0;
     int shadow_error=shadow ? savage_shadow_marker(engine,true,0) : 0;
     if (agp_error) __atomic_store_n(&owed_agp_end,true,__ATOMIC_RELEASE);
     if (shadow_error) __atomic_store_n(&owed_shadow_end,true,__ATOMIC_RELEASE);
     klog("[3d] mesa attempt_end owed why=%s agp=%u agp_error=%d shadow=%u shadow_error=%d",
         why,agp ? 1u : 0u,agp_error,shadow ? 1u : 0u,shadow_error);
-    return agp_error==-EBUSY || shadow_error==-EBUSY ? -EBUSY : 0;
+    return agp_error==-EBUSY || shadow_error==-EBUSY || bciwc==-EBUSY ? -EBUSY : 0;
 }
 /* owner.c savage2d_attempt_retire (shutdown=false) and savage2d_attempt_settle
  * (shutdown=true): display marker worker or power task, no presenter. */

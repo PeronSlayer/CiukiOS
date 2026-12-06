@@ -28,7 +28,7 @@ static struct chip {
     bool ignore_fills, hang;
     /* the transport */
     int method; unsigned line; int map_error;
-    unsigned maps, unmaps, wc_calls, uc_calls, wc_words, uc_words;
+    unsigned maps, unmaps, wc_calls, uc_calls, wc_words, uc_words, releases;
     bool mapped;
     /* injections into the write-combined path */
     bool swap;            /* the next WC call of four lines or more delivers its lines 0 and 3 exchanged */
@@ -81,6 +81,8 @@ static int chip_map(void *ctx,bool on,unsigned *line)
     chip.mapped=chip.method>0;
     return chip.method;
 }
+/* Round 2 (review F6): what map(on) took beyond the page tables goes back. */
+static void chip_release(void *ctx) { (void)ctx; chip.releases++; chip.unmaps+=chip.mapped; chip.mapped=false; }
 static unsigned chip_wc(void *ctx,const uint32_t *p,unsigned n)
 {
     (void)ctx;
@@ -107,7 +109,7 @@ static struct savage2d *start(int method,unsigned line,bool cob)
     memset(&chip,0,sizeof(chip)); chip.method=method; chip.line=line;
     memset(g_boot.options,0,sizeof(g_boot.options));
     s->io.write32=chip_write; s->io.write_bci=chip_bulk;
-    s->bciwc.map=chip_map; s->bciwc.write=chip_wc;
+    s->bciwc.map=chip_map; s->bciwc.write=chip_wc; s->bciwc.release=chip_release;
     s->render3d_qualified=true;
     /* the shared 2D state the test must give back: the write mask and PBD/SBD (MM8128, MM8170-817C) */
     m.reg[0x8128/4]=0x00abcdefu;
@@ -135,7 +137,8 @@ int main(void)
         assert(s->bciwc.method==method && s->bciwc.line_words==line);
         assert(s->bciwc.control_bursts==8 && s->bciwc.bursts==8*BCIWC_ROUNDS && !s->bciwc.mismatches);
         assert(s->bciwc.test_words==BCIWC_ROUNDS*6u*(4+12+20+44+84+170+171+255));
-        assert(chip.maps==1 && !chip.unmaps && !chip.garbage && !chip.triangles);
+        assert(chip.maps==1 && !chip.unmaps && !chip.garbage && !chip.triangles && !chip.releases);
+        assert(!s->bciwc.fault && s->bciwc.wc_total==chip.wc_words);
         /* the engine as the test found it: the jobs' give-back packet, once, after the last burst */
         assert(chip.restores==1 && chip.mask==0x00abcdefu);
         for (unsigned i=0;i<4;i++) assert(chip.restored[i]==0x10100000u+i);
@@ -170,14 +173,16 @@ int main(void)
         assert(s->bciwc.control_bursts==6 && s->bciwc.bursts==6*BCIWC_ROUNDS);   /* 4 12 20 44 84 96 */
         finish();
     }
-    /* No write-combining mapping on this machine, a failed mapping, an unknown buffer line. */
-    for (unsigned v=0;v<3;v++) {
-        struct savage2d *s=start(v==2 ? BCI_WC_PAT : BCI_WC_NONE,v==2 ? 0 : 8,false);
+    /* No write-combining mapping on this machine, a failed mapping, an
+     * unknown buffer line (mapped anyway: the owner's own refusal; and,
+     * round 2, review F6, the mapping's refusal before it maps anything). */
+    for (unsigned v=0;v<4;v++) {
+        struct savage2d *s=start(v==2 ? BCI_WC_PAT : BCI_WC_NONE,v>=2 ? 0 : 8,false);
         if (v==1) chip.map_error=-ENOMEM;
         assert(!savage2d_bciwc_qualify(s,&target));
         assert(s->bciwc.state==-1 && !s->bciwc.mapped && !chip.mapped && !chip.clears && !chip.wc_calls);
         assert(!strcmp(s->bciwc.reason,v==0 ? "no_wc_mapping" : v==1 ? "map_failed" : "wc_line"));
-        assert(chip.unmaps==(v==2 ? 1u : 0u));
+        assert(chip.unmaps==(v==2 ? 1u : 0u) && chip.maps==1 && chip.releases==1);
         triangle(s,&wc,&uc); assert(!wc && uc==24 && !chip.wc_calls);
         finish();
     }
@@ -187,7 +192,7 @@ int main(void)
         strcpy(g_boot.options,"3d=probe bciwc=0");
         assert(savage2d_bciwc_switch()==-1);
         assert(!savage2d_bciwc_qualify(s,&target) && s->bciwc.state==-1 && !strcmp(s->bciwc.reason,"switch_off"));
-        assert(!chip.maps && !chip.clears);
+        assert(!chip.maps && !chip.clears && chip.releases==1);
         triangle(s,&wc,&uc); assert(!wc && !chip.wc_calls);
         strcpy(g_boot.options,"bciwc=1"); assert(savage2d_bciwc_switch()==1);
         strcpy(g_boot.options,"xbciwc=0 bciwc=01 bciwc="); assert(!savage2d_bciwc_switch());
@@ -211,7 +216,7 @@ int main(void)
         assert(!savage2d_bciwc_qualify(s,&target));
         assert(s->bciwc.state==-1 && !strcmp(s->bciwc.reason,"word_order"));
         assert(s->bciwc.mismatches && s->bciwc.bursts==2 && s->bciwc.control_bursts==8);
-        assert(!s->bciwc.mapped && chip.unmaps==1 && !chip.garbage);
+        assert(!s->bciwc.mapped && chip.unmaps==1 && !chip.garbage && chip.releases==1);
         assert(s->active && !s->quarantined);                 /* the engine is fine: only the path is refused */
         assert(chip.restores==1 && chip.mask==0x00abcdefu && chip.restored[3]==0x10100003u);   /* and has its state back */
         unsigned calls=chip.wc_calls;
@@ -226,7 +231,7 @@ int main(void)
         chip.ignore_fills=true;
         assert(!savage2d_bciwc_qualify(s,&target));
         assert(s->bciwc.state==-1 && !strcmp(s->bciwc.reason,"control") && s->bciwc.control_bursts==1 && !s->bciwc.bursts);
-        assert(!chip.wc_words && chip.unmaps==1 && s->active && !s->quarantined);
+        assert(!chip.wc_words && chip.unmaps==1 && s->active && !s->quarantined && chip.releases==1);
         finish();
     }
     /* A write-combined burst that never completes: the stream's hang path
@@ -238,7 +243,8 @@ int main(void)
         int e=savage2d_bciwc_qualify(s,&target);
         assert(e && e!=-EBUSY);
         assert(s->bciwc.state==-1 && !strcmp(s->bciwc.reason,"timeout") && !s->bciwc.mapped && chip.unmaps==1);
-        assert(s->render3d_hang && s->render3d_fault && !s->event_pending);
+        assert(s->render3d_hang && s->render3d_fault && !s->event_pending && chip.releases==1);
+        assert(!s->bciwc.fault);   /* the qualification's own hang is not a runtime containment */
         finish();
     }
     /* The same in the control round is not the write-combining path's doing. */
@@ -247,6 +253,48 @@ int main(void)
         m.clear_on_reset=true; chip.hang=true; m.stuck=true;
         int e=savage2d_bciwc_qualify(s,&target);
         assert(e && s->bciwc.state==-1 && !strcmp(s->bciwc.reason,"control_engine") && !chip.wc_words);
+        assert(chip.releases==1 && !s->bciwc.fault);
+        finish();
+    }
+    /* Round 2 (review F3): a hang on a qualified machine during play. The
+     * stream's hang path switches the feed to the uncached path before the
+     * reset (alias revoked, state -1, fault named for the 3D owner's
+     * attempt); the device pair is not reprogrammed from the hang path. */
+    {
+        struct savage2d *s=start(BCI_WC_PAT,8,false);
+        m.clear_on_reset=true;
+        assert(!savage2d_bciwc_qualify(s,&target) && s->bciwc.state==1 && s->bciwc.wc_total);
+        triangle(s,&wc,&uc); assert(wc==16);
+        chip.hang_call=chip.wc_calls+1;                        /* the next client burst never completes */
+        uint32_t words[22]={0x800300c8u}; unsigned done=0;
+        assert(savage2d_render3d_stream(s,words,22,&done));
+        assert(s->bciwc.state==-1 && !strcmp(s->bciwc.reason,"runtime_hang") && !strcmp(s->bciwc.fault,"runtime_hang"));
+        assert(!s->bciwc.mapped && !chip.mapped && chip.unmaps==1 && !chip.releases);
+        assert(s->render3d_hang && s->quarantined);
+        bciwc_registers(s,true); assert(!s->bciwc.mapped && chip.maps==1);   /* never mapped again this boot */
+        finish();
+    }
+    /* ... and an engine fault outside a 3D stream (a 2D wait that timed
+     * out): the same containment, reason runtime_fault. */
+    {
+        struct savage2d *s=start(BCI_WC_MTRR,16,false);
+        assert(!savage2d_bciwc_qualify(s,&target) && s->bciwc.state==1);
+        (void)fail(s,"test_timeout");
+        assert(s->bciwc.state==-1 && !strcmp(s->bciwc.fault,"runtime_fault") && !s->bciwc.mapped && !chip.releases);
+        finish();
+    }
+    /* A fault on a machine that never qualified, or before any word was
+     * combined, changes nothing about the path. */
+    {
+        struct savage2d *s=start(BCI_WC_NONE,8,false);
+        assert(!savage2d_bciwc_qualify(s,&target) && s->bciwc.state==-1);
+        (void)fail(s,"test_timeout");
+        assert(!s->bciwc.fault && !strcmp(s->bciwc.reason,"no_wc_mapping"));
+        finish();
+        s=start(BCI_WC_PAT,8,false);
+        s->bciwc.state=1; s->bciwc.mapped=true; chip.mapped=true;   /* qualified, but no word combined yet */
+        (void)fail(s,"test_timeout");
+        assert(!s->bciwc.fault && s->bciwc.state==1);
         finish();
     }
     /* Work in flight: nothing decided, nothing mapped; refused shapes. */
@@ -266,6 +314,7 @@ int main(void)
     }
     if (failures) { printf("fx-bciwc owner: %u fixture checks failed\n",failures); return 1; }
     puts("fx-bciwc Savage owner: PAT/MTRR/none/unknown-line mapping, pass (8- and 16-word lines, COB pages), wrong pixel, "
-         "failing control, hung burst, bciwc=0, busy; client words combined only after a pass and while mapped PASS");
+         "failing control, hung burst, bciwc=0, busy; client words combined only after a pass and while mapped; "
+         "round 2: device pair released on every refusal, runtime hang/fault contained PASS");
     return 0;
 }

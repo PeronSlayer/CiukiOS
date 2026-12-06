@@ -16,6 +16,7 @@ static uint32_t host_cr0, host_cr3, host_cr4, host_flags;
 static unsigned msr_reads, msr_writes, cpuid_reads;
 static uint32_t revoked_aliases[3];
 static uint32_t leaf_max, leaf_features, leaf_ecx, extended_max, physical_bits;
+static uint32_t leaf_signature, vendor_words[3];   /* fx-bciwc round 2: CPUID.0 vendor, CPUID.1:EAX */
 static bool tcg, ignored_writes;
 static char log_line[240];
 static unsigned logs;
@@ -35,8 +36,8 @@ static void host_irq_restore(uint32_t flags) { host_flags = flags; event('i', 0,
 static void host_cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
 {
     cpuid_reads++; *a = *b = *c = *d = 0;
-    if (!leaf) *a = leaf_max;
-    else if (leaf == 1) { *d = leaf_features; *c = leaf_ecx; }
+    if (!leaf) { *a = leaf_max; *b = vendor_words[0]; *d = vendor_words[1]; *c = vendor_words[2]; }
+    else if (leaf == 1) { *a = leaf_signature; *d = leaf_features; *c = leaf_ecx; }
     else if (leaf == 0x80000000) *a = extended_max;
     else if (leaf == 0x80000008) *a = physical_bits;
     else if (leaf == 0x40000000 && tcg) {
@@ -108,6 +109,7 @@ static void fresh(void)
     host_cr0 = CR0_PE | CR0_PG | CR0_WP; host_cr3 = 0x1000; host_cr4 = CR4_PGE | CR4_PSE;
     host_flags = 0x202; leaf_max = 1; leaf_features = (1u << 5) | (1u << 12) | (1u << 16);
     leaf_ecx = 0; extended_max = 0x80000008; physical_bits = 36; tcg = ignored_writes = false;
+    leaf_signature = 0; memset(vendor_words, 0, sizeof(vendor_words));
     msr_reads = msr_writes = cpuid_reads = event_count = logs = 0; log_line[0] = 0;
     msrs[MTRR_CAP] = 8 | MTRR_CAP_FIXED | MTRR_CAP_WC;
     msrs[MTRR_DEF] = MTRR_ENABLE | MTRR_FIXED | TYPE_WB;
@@ -768,10 +770,88 @@ static void device_alias_tests(void)
     pat_state = 0;
 }
 
+/* fx-bciwc round 2 (review F2): no PAT write-combining for the device alias
+ * on the CPUs Linux v6.1 turns PAT off for (intel.c 309-319: Intel family
+ * 6, model < 15); review F6: the device pair given back. */
+static void cpu(const char *vendor, uint32_t signature)
+{
+    memcpy(vendor_words, vendor, 12); leaf_signature = signature;
+}
+static void pat_erratum_tests(void)
+{
+    const uint32_t bar = 0xC0100000u, bci = bar + 0x10000u, bytes = 0x10000u;
+    static const struct { const char *vendor; uint32_t signature; bool erratum; } cpus[] = {
+        {"GenuineIntel", 0x00000611u, true},    /* Pentium Pro */
+        {"GenuineIntel", 0x00000652u, true},    /* Pentium II */
+        {"GenuineIntel", 0x000006B1u, true},    /* Pentium III-M (Tualatin), the trial machine */
+        {"GenuineIntel", 0x000006D8u, true},    /* Pentium M (Dothan) */
+        {"GenuineIntel", 0x000006E8u, true},    /* Core Duo (Yonah) */
+        {"GenuineIntel", 0x000006F6u, false},   /* Core 2 (Merom): model 15 */
+        {"GenuineIntel", 0x00010676u, false},   /* Core 2 (Penryn): model 0x17 */
+        {"GenuineIntel", 0x00000F29u, false},   /* Pentium 4 (Northwood) */
+        {"AuthenticAMD", 0x00000681u, false},   /* Athlon XP */
+        {"CentaurHauls", 0x00000698u, false},   /* VIA C3: not Intel */
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cpus); i++) {
+        fresh(); pat_state = 0; cpu(cpus[i].vendor, cpus[i].signature);
+        CHECK(mtrr_pat_wc_erratum() == cpus[i].erratum);
+        void *regs = vmm_reserve_mmio(0x80000), *window = vmm_reserve_mmio(bytes);
+        CHECK(vmm_replace_mmio(regs, 0x80000, bar, 0x80000) == regs);
+        int method = -1;
+        CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window);
+        if (cpus[i].erratum) {
+            /* the WC MTRR over the window and UC- pages; the PAT is not touched */
+            CHECK(method == VMM_DEVICE_WC_MTRR && msrs[PAT_MSR] == PAT_POWER_ON);
+            CHECK(msrs[0x202] == (bci | TYPE_WC) && (msrs[0x203] & MTRR_VALID));
+            CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window) == (bci + PTE_P + PTE_W + PTE_PCD));
+        } else {
+            CHECK(method == VMM_DEVICE_WC_PAT && msrs[PAT_MSR] == PAT_CIUKI && !(msrs[0x203] & MTRR_VALID));
+            CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window) == (bci + PTE_P + PTE_W + PTE_PWT));
+        }
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)regs + 0x10000u) == (bci + PTE_P + PTE_W + PTE_PCD + PTE_PWT));
+    }
+    /* the erratum part whose BIOS covers the PCI hole with a UC pair: no WC at all (safe) */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    bios_range(1, 0xC0000000u, 0x40000000u, TYPE_UC);
+    void *window = vmm_reserve_mmio(bytes); int method = -1;
+    CHECK(!vmm_alias_device_wc(window, bytes, bci, bytes, &method) && method == VMM_DEVICE_WC_NONE);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window) && msrs[PAT_MSR] == PAT_POWER_ON);
+    /* review F6: the holder gives the pair back; a Voodoo board can then have it */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    window = vmm_reserve_mmio(bytes);
+    CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window && method == VMM_DEVICE_WC_MTRR);
+    CHECK(!mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));        /* taken */
+    CHECK(!mtrr_device_release(bci + 0x1000u, bytes) && !mtrr_device_release(bci, bytes * 2));   /* not the holder */
+    CHECK(msrs[0x203] & MTRR_VALID);
+    vmm_revoke_mmio(window, bytes);
+    unsigned writes = msr_writes;
+    CHECK(mtrr_device_release(bci, bytes));
+    CHECK(!(msrs[0x203] & MTRR_VALID) && !msrs[0x202] && msr_writes > writes && msrs[MTRR_DEF] == (MTRR_ENABLE | MTRR_FIXED | TYPE_WB));
+    CHECK(strstr(log_line, "release base=c0110000 size=65536 result=ok released=1"));
+    CHECK(!mtrr_device_release(bci, bytes));                               /* once */
+    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));         /* the Voodoo's now */
+    CHECK(msrs[0x202] == (0xD8000000u | TYPE_WC));
+    /* a pair that was already there (the BIOS's, exact) is reused and left in place */
+    fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
+    bios_range(1, bci, bytes, TYPE_WC);
+    window = vmm_reserve_mmio(bytes);
+    CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window && method == VMM_DEVICE_WC_MTRR);
+    vmm_revoke_mmio(window, bytes);
+    writes = msr_writes;
+    CHECK(mtrr_device_release(bci, bytes) && msr_writes == writes && (msrs[0x203] & MTRR_VALID));
+    CHECK(strstr(log_line, "result=ok released=0"));
+    /* a Glide-style holder with its UC part is not released by this call */
+    fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
+    CHECK(mtrr_device_write_combining(0xD8000000u, 8u << 20, 4096));
+    CHECK(!mtrr_device_release(0xD8000000u, 8u << 20) && device.tried && device.ok);
+    pat_state = 0;
+}
+
 int main(void)
 {
     window_release_tests();
     device_alias_tests();
+    pat_erratum_tests();
     pat_tests();
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)

@@ -180,6 +180,10 @@ struct savage2d {
          * when it returns. Both take io.ctx. */
         int (*map)(void *, bool on, unsigned *line_words);
         unsigned (*write)(void *, const uint32_t *, unsigned);
+        /* fx-bciwc round 2 (review F6): give back what map(on) took beyond
+         * the page tables (the one device MTRR pair of the MTRR method),
+         * once the path is refused for the boot. NULL: nothing to give. */
+        void (*release)(void *);
         int state;
         bool mapped, testing;
         int method;
@@ -188,6 +192,18 @@ struct savage2d {
         uint32_t bursts, mismatches, control_bursts;
         uint64_t test_us, test_words;
         uint64_t wc_words, uc_words;
+        /* fx-bciwc round 2: cpu = CPUID.1:EAX of the machine (the PAT
+         * erratum decision, review F2), set by map(on); wc_total = words
+         * sent write-combined this boot (never cleared); fault = the
+         * runtime reason that switched a qualified machine to uncached
+         * (review F3: a hang or fault with WC words this boot), the 3D
+         * owner keeps the durable attempt for it; nmi_in_line = NMIs taken
+         * between the first store and the fence of a WC line this boot
+         * (review F4, hw_write_bci_wc). */
+        uint32_t cpu;
+        uint64_t wc_total;
+        const char *fault;
+        uint32_t nmi_in_line;
     } bciwc;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * 3D owner per Mesa client. Off: the ring deadlines of before Part B

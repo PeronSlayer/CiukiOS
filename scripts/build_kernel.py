@@ -56,8 +56,12 @@ FPU_ALLOWED = {"fpu_fxsave", "fpu_fxrstor", "fpu_fnsave", "fpu_frstor", "fpu_res
 FPU_ALLOWED_MNEMONICS = {"fxsave", "fxrstor", "fnsave", "frstor", "fninit", "ldmxcsr", "xorps", "fnclex"}
 # Per-function admissions outside the FPU context switch. intel2d flushes CPU
 # cache lines only after its probe saw CPUID.1:EDX[19] (CLFSH); no other
-# function may contain CLFLUSH.
-FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}}
+# function may contain CLFLUSH. fx-bciwc round 2: the Savage store into the
+# write-combining BCI alias (SAVAGE.CKM, s3savage/owner.c hw_write_bci_wc,
+# bci_wc.h bci_wc_fence always_inline) drains each WC line with SFENCE only
+# where CPUID.1:EDX[26] (SSE2) is set, as Linux v6.1 wmb() on 32-bit x86;
+# every other CPU takes the locked add.
+FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}, "hw_write_bci_wc": {"sfence"}}
 
 
 def frame_flags(source: Path) -> list[str]:

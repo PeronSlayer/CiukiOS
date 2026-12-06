@@ -225,10 +225,14 @@ Suite results: `build/codex/bciwc-report.md`.
 
 ## 9. What the trial machine has to show
 
-1. Boot log: `[mm] pat write-combining result=ok` (the Pentium III has the PAT), then, after the 3D probe,
-   `[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 mismatches=0 control=8 words=27360 ... marker=clear
-   error=0`. Any `result=off` names why; `word_order`, `timeout` and a freeze leave
+1. Boot log (round 2, section 11): the trial machine's Pentium III-M (family 6, model 0xB) is a PAT-erratum part,
+   so the alias takes the WC MTRR: `[mm] mtrr device wc base=c0110000 size=65536 uc=0 result=ok programmed=1`, then,
+   after the 3D probe, `[3d] bciwc result=on reason=pass method=mtrr line=8 bursts=48 mismatches=0 control=8
+   words=27360 ... marker=open cpu=6b<stepping> error=0`. `result=off reason=no_wc_mapping` after
+   `[mm] mtrr device wc ... result=range-in-use` means the BIOS covers the window with its own MTRR: no WC, safe.
+   Any `result=off` names why; `word_order`, `timeout`, `control_engine`, `restore` and a freeze leave
    `accel-bciwc-5333-<device>.cfg` in the SETTINGS folder and the machine on the uncached path.
+   `result=deferred` fails the trial item (the step must run on the SuperSavage path).
 2. Quake III and Half-Life: `[3d] store-path ... path=wc` every second, `wc_words` far above `uc_words`.
 3. `[3d] store`: `direct_us * 1000 / direct_words` and `queue_us * 1000 / queue_words` against upd13k/upd13m
    (about 55 and 99 ns a word). The expectation is 15-25 ns; the number decides whether the deviation stays.
@@ -244,16 +248,89 @@ Suite results: `build/codex/bciwc-report.md`.
   is a few tens of nanoseconds per line and the loads are done before it; whether the chunks of such an eviction
   do leave in order on a given CPU is not known and is not tested (it cannot be provoked from software). If the
   trial shows rare, unexplained engine hangs or wrong primitives only with `path=wc`, this is the first suspect.
+  Round 2: NMIs are counted (`nmi_in_line=`) and a runtime fault on a qualified machine is contained (section 11).
 - **The qualification is a sample.** 48 bursts prove that this bridge and chip took these bursts in order at
   boot, not every future burst under every bus condition (AGP traffic, a busy engine). The runtime evidence is
   item 5 of section 9.
 - **The mixed alias** (UC and WC of the same device frames) is "not recommended" by the SDM; its stated hazard
   (a cacheable alias) does not apply, and the two views are ordered by the fence. `vmm_ioremap`'s rule against
   mixed aliases is deliberately not applied by `vmm_alias_device_wc`.
-- **Without PAT** the method needs the single device MTRR pair (`mtrr_device_write_combining`: one device a
-  boot). A machine that also carries a Voodoo board gets it for whichever driver asks first; the other runs
-  uncached.
-- **The SuperSavage call site** of the step is covered by compilation and by the shared function's tests on the
-  family admission, not by a variant of its own.
+- **Without PAT, or on a PAT-erratum CPU** (round 2: Intel family 6 model < 15, the trial machine included) the
+  method needs the single device MTRR pair (`mtrr_device_write_combining`: one device at a time). While the Savage
+  path is on, a Voodoo board fitted in the same machine runs its FIFO uncached. A refused or faulted Savage path
+  gives the pair back (section 11), so a Voodoo that asks later can still have it. A Voodoo that asked earlier
+  keeps it, and the Savage then runs uncached.
+- **The SuperSavage call site** of the step: covered since round 2 by `owner 65 bciwc` (section 11).
 - **Suspend/resume:** the PAT is restored by the suspend path; a device MTRR pair lost over a resume would leave
   the UC- alias uncached, which is slower and still ordered.
+
+## 11. Round 2 (2026-12-06): the independent review's findings
+
+Review: `build/lead-scratch/bciwc-review.md` (SHIP WITH FIXES, commit `3b7d71fdf`). Each finding, the change and
+its host test (every new test fails on the round-1 code; the two containment ones were checked by mutation).
+
+- **F1 (build).** SAVAGE.CKM's FPU/SIMD audit (`scripts/build_kernel.py` `module_audit`) rejected the SFENCE of
+  `hw_write_bci_wc`. `FPU_ALLOWED_PER_FUNCTION` now allows `sfence` in `hw_write_bci_wc` only (it runs only with
+  CPUID.1:EDX[26], as Linux v6.1 `wmb()`), and `bci_wc_fence`, `bci_wc_line`, `bci_wc_lines` are
+  `always_inline`, so the instruction stays in that function at every optimisation level. Test:
+  `test_savage_bciwc.py` `audit_module` compiles `owner.c` with the kernel `CFLAGS` at `-O2` and `-O0`, runs
+  `module_audit` (clean), and the audit without the new allowance reports exactly `hw_write_bci_wc: ... sfence`.
+- **F2 (PAT erratum).** Linux v6.1 `arch/x86/kernel/cpu/intel.c` `early_init_intel` 309-319 clears
+  `X86_FEATURE_PAT` on Intel family 6, model < 15 ("Page with PAT set to WC while associated MTRR is UC may
+  consolidate to UC ... it is better to stick with setting WC in MTRR rather than using PAT on these CPUs";
+  <https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kernel/cpu/intel.c?h=v6.1>,
+  fetched 2026-12-06). `mtrr_pat_wc_erratum` (`src/kernel/core/mtrr.c`) gives the same answer (the model with the
+  extended-model bits), and `vmm_alias_device_wc` uses the WC MTRR, never PAT, on those CPUs. A BIOS MTRR over the
+  window (`range-in-use`) leaves the machine without WC, which is safe. `[3d] bciwc` now carries `cpu=` (CPUID.1:EAX)
+  and the method that was really used. The other PAT-WC users (`vmm.c` `VMM_CACHE_WC`, `linuxdrm/kernel.c`,
+  `radeon2d/kms_host.c`, the framebuffer's PAT path) have the same exposure on P6 machines and are not changed
+  here (a class audit for the lead). Test: `mtrr_test.c` `pat_erratum_tests` (Pentium Pro, II, III-M, Pentium M,
+  Core Duo -> MTRR with the PAT MSR untouched; Core 2 Merom and Penryn, Pentium 4, Athlon XP, VIA C3 -> PAT; the
+  BIOS UC pair over the PCI hole -> nothing).
+- **F3 (runtime containment).** A pass keeps the durable attempt open (`marker=open`). On a qualified machine
+  with write-combined words this boot, `render3d_hang` (before its reset and state replay) and `fault()` switch
+  the feed to uncached for the boot (`owner.c` `bciwc_contain`: alias revoked, `state=-1`, `fault=runtime_hang|
+  runtime_fault`). Outside the presenter, `[3d] bciwc fault reason=... method=... wc_words=N nmi_in_line=N
+  path=uc next=uncached marker=retained` is recorded once (`bciwc_fault_record`), and the 3D owner's
+  `bciwc_owed` (from `savage3d_attempt_owed`: the next 2D activation or the shutdown settle) gives the device
+  MTRR pair back and writes `accel=attempt` + `bciwc=<reason>` into the attempt, which the registry's recovery
+  never retries (`attempt.c` `marker_resettable`); the record's `fault` and `marker=retained` words make
+  `attempt_recovery.h` refuse the retry even if the file write failed. Next boots: `reason=previous_attempt`,
+  uncached, 3D kept, until `bciwc=1`. Without a fault, a clean shutdown ends the attempt
+  (`[3d] bciwc attempt end why=shutdown ... marker=clear`); a boot that ends otherwise leaves it plain, and
+  the registry retries it only after a previous boot without a display fault. Every hang or fault on a
+  qualified machine counts, whether or not the WC words caused it (it cannot be told apart). Tests:
+  `savage_bciwc_owner_test.c` (a client burst that hangs after a pass; a 2D fault after a pass; no change on a
+  machine that never qualified or before any combined word); `test_render3d.py` `owner 93 fault` (annotation
+  once, pair released, never ended) and variants 93/96 (open after the pass, not ended at an activation, ended at
+  the shutdown settle).
+- **F4 (NMI inside a line).** `hangdiag_nmi_counter()` (`core/hangdiag.c`, exported) gives the kernel's NMI count;
+  `bci_wc_line` reads it after CLI and before the first store, and again after the fence (two cacheable loads, not
+  serialising events), and `hw_write_bci_wc` counts the lines in which it moved into `bciwc.nmi_in_line`, shown
+  as `nmi_in_line=` in `[3d] store-path` (now also printed for the rest of a boot contained under F3), the fault
+  record and the shutdown END. The trial evidence must also say whether `[hangdiag] nmi watchdog checking` or
+  `... off reason=` was logged. SMIs cannot be counted on the P6 (no MSR_SMI_COUNT). Test: the bus model gets an
+  NMI that masking does not stop; each interrupted line is counted once, and the order can break (the residual
+  risk the count measures).
+- **F5 (regression).** The attempt is kept for every reason that returns an engine error (`timeout`,
+  `control_engine`, `restore`) and for `word_order`, so a Savage whose control round or give-back hangs keeps 3D
+  on the next boots (`previous_attempt`, no test). Test: `owner 97 control_engine`, `owner 97 restore`.
+- **F6 (device pair).** `hw_bciwc_map` computes the line first and maps nothing (no MTRR pair) when it is unknown
+  (`reason=wc_line`). `mtrr_device_release` (`core/mtrr.c`, exported) disables the pair this module programmed
+  (the SDM 12.11.8 sequence; a pair already present is left alone) and makes the device untried, so a Voodoo
+  board can take it. It is called by every refusal of the qualification (`bciwc_refuse`, through the new
+  `bciwc.release` hook), after a runtime fault (outside the hang path, `bciwc_owed`) and at module exit. The pair
+  stays while the path is on (also across stops: the alias is mapped again over it). Tests: `mtrr_test.c`
+  (release by the holder, the Voodoo's request granted afterwards, a reused BIOS pair untouched, a non-holder and a
+  Glide-style holder refused); `savage_bciwc_owner_test.c` (one release on every refusal, none on a pass or at a
+  runtime containment).
+- **F7 (SuperSavage call site).** `owner 65 bciwc`: the SuperSavage's raster-probe admission (variant 65's
+  default, oracles off) with the transport set; the step runs after the probe's qualification and marker CLEAR,
+  in the presenter's 3D section, and records `result=on ... marker=open`, not `deferred`; 3D admitted, claims
+  given back.
+
+Records changed: `[3d] bciwc ... marker=clear|retained|open|none|error|end_error cpu=%x error=E`;
+`[3d] store-path ... nmi_in_line=N`; new `[3d] bciwc fault ...`, `[3d] bciwc attempt fault|kept|end ...`,
+`[mm] mtrr device wc release base=... size=... result=ok|changed|readback-failed released=0|1`.
+`apps/hwreport/log_schema.inc` regenerated (`--check` clean). Suite results: `build/codex/bciwc-report.md`.
+

@@ -10,7 +10,10 @@
  *     newest first as its favourite);
  *   - a full buffer leaves as one burst, its words ascending; a part buffer
  *     leaves as 8-byte chunks in ANY order (here: descending);
- *   - a fence, an uncached access and an interrupt write everything out.
+ *   - a fence, an uncached access and an interrupt write everything out;
+ *   - round 2 (review F4): an NMI, which interrupt masking does not stop,
+ *     writes everything out too; the store counts the lines it landed in
+ *     (the kernel's NMI count read around each line).
  * The "device" is the Savage BCI: a FIFO port that takes the words in the
  * order they reach the bus, whatever their offset.
  *
@@ -40,7 +43,9 @@ static struct bus {
     bool fences, masking, whole_lines;
     bool irq_off;
     unsigned irq_every, stores;      /* an interrupt before every Nth WC store, when not masked */
+    unsigned nmi_every, nmi_stores, nmis;   /* an NMI before every Nth WC store, masked or not */
 } bus;
+static volatile uint32_t nmi_count;   /* core/hangdiag.c hd.nmis */
 static uint32_t wc_window[WINDOW_WORDS], uc_window[WINDOW_WORDS];
 static uint32_t rnd(void) { bus.seed = bus.seed * 1664525u + 1013904223u; return bus.seed >> 8; }
 static void deliver(uint32_t value) { assert(bus.count < 8192u); bus.fifo[bus.count++] = value; }
@@ -78,6 +83,7 @@ static void wc_store(volatile uint32_t *line, unsigned index, uint32_t value)
     unsigned word = (unsigned)(line - wc_window) + index;
     assert(word < WINDOW_WORDS);
     if (!bus.irq_off && bus.irq_every && !(++bus.stores % bus.irq_every)) { bus.interrupts++; drain(); }
+    if (bus.nmi_every && !(++bus.nmi_stores % bus.nmi_every)) { bus.nmis++; nmi_count++; drain(); }
     unsigned l = word / bus.line_words, b;
     for (b = 0; b < WC_BUFFERS; b++) if (bus.wc[b].used && bus.wc[b].line == l) break;
     if (b == WC_BUFFERS) {
@@ -126,6 +132,10 @@ static volatile uint32_t *bciwc_alias = wc_window;
 static unsigned bciwc_line;
 static bool bciwc_sfence = true;
 static unsigned uc_calls;
+/* Round 2: the names of the NMI count (weak in owner.c). */
+static struct { struct { uint32_t nmi_in_line; } bciwc; } engine;
+static const volatile uint32_t *nmi_counter(void) { return &nmi_count; }
+static const volatile uint32_t *(*hangdiag_nmi_counter)(void) = nmi_counter;
 static void hw_write_bci(void *ctx, const uint32_t *words, unsigned count)
 {
     (void)ctx; uc_calls++;
@@ -226,7 +236,30 @@ int main(void)
     assert(bci_wc_line_words(false, false, 6, false, 0) == 0);     /* another vendor's family 6 */
     assert(bci_wc_line_words(true, false, 5, false, 0) == 0);      /* Pentium MMX */
     assert(bci_wc_line_words(true, false, 6, true, 128) == 0);
+    /* Round 2 (review F4): NMIs land inside lines whatever the masking;
+     * each one is counted (it may break the order: that is the residual
+     * risk the count measures and the owner contains). */
+    for (unsigned line = 8; line <= 16; line += 8) {
+        reset(line, 3); bus.nmi_every = 7; engine.bciwc.nmi_in_line = 0;
+        unsigned wc = hw_write_bci_wc(NULL, pattern, 512);
+        wait_point();
+        /* every line an NMI landed in (before its first store or between two
+         * of its stores) counts once; such a line leaves as part writes */
+        unsigned lines = 0, last = ~0u;
+        for (unsigned k = 7; k <= 512; k += 7) if ((k - 1) / line != last) { last = (k - 1) / line; lines++; }
+        assert(wc == 512 && bus.nmis == 512 / 7 && engine.bciwc.nmi_in_line == lines && bus.partials);
+        wait_point(); assert(!ordered(512));   /* the residual risk the count measures */
+        /* none: nothing counted, the order holds */
+        reset(line, 3); engine.bciwc.nmi_in_line = 0;
+        assert(hw_write_bci_wc(NULL, pattern, 512) == 512 && !engine.bciwc.nmi_in_line);
+        wait_point(); assert(ordered(512));
+        /* a kernel without the counter: the store still works, nothing counted */
+        hangdiag_nmi_counter = 0;
+        reset(line, 3); bus.nmi_every = 7;
+        assert(hw_write_bci_wc(NULL, pattern, 512) == 512 && !engine.bciwc.nmi_in_line && bus.nmis);
+        hangdiag_nmi_counter = nmi_counter;
+    }
     printf("Savage BCI write-combining store: %u ordered runs on a reordering bus (4 buffers, 32- and 64-byte lines); "
-           "no fence, no interrupt masking and no whole-line rule are each caught PASS\n", checks);
+           "no fence, no interrupt masking and no whole-line rule are each caught; NMIs inside a line counted PASS\n", checks);
     return 0;
 }

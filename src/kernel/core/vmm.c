@@ -471,7 +471,10 @@ void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, u
  * refused. The type, in this order:
  *   VMM_DEVICE_WC_PAT   PTE PWT, once PAT index 1 is write-combining
  *                       (mtrr_pat_write_combining; SDM Table 12-7: PAT WC is
- *                       WC under every MTRR type);
+ *                       WC under every MTRR type), except on the CPUs whose
+ *                       PAT erratum may turn WC under an MTRR UC range into
+ *                       UC (round 2: mtrr_pat_wc_erratum, Linux v6.1
+ *                       intel.c 309-319; Pentium Pro to Core Duo);
  *   VMM_DEVICE_WC_MTRR  a WC variable MTRR over exactly [phys, phys+bytes)
  *                       (mtrr_device_write_combining: a power of two,
  *                       aligned, one device a boot) and a UC- PTE (PCD) under
@@ -491,7 +494,9 @@ void *vmm_alias_device_wc(void *window, uint32_t capacity, uint32_t phys, uint32
     for (uint32_t i = 0; i < bytes; i += PAGE_SIZE)
         if (phys + i < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + phys + i) & PTE_P)) return 0;
     uint32_t pte;
-    if (mtrr_pat_write_combining()) { pte = PTE_PWT; *method = VMM_DEVICE_WC_PAT; }
+    /* fx-bciwc round 2 (review F2): not PAT on the erratum parts, as Linux
+     * (mtrr.c mtrr_pat_wc_erratum): the WC MTRR, or nothing. */
+    if (!mtrr_pat_wc_erratum() && mtrr_pat_write_combining()) { pte = PTE_PWT; *method = VMM_DEVICE_WC_PAT; }
     else if (mtrr_device_write_combining(phys, bytes, 0)) { pte = PTE_PCD; *method = VMM_DEVICE_WC_MTRR; }
     else return 0;
     vmm_revoke_mmio(window, capacity);

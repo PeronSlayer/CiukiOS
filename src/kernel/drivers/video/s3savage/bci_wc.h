@@ -66,7 +66,13 @@
  *
  * Not excluded by construction: an SMI or NMI between the stores of a line
  * (it writes the part line out as up to four or eight chunks, whose order
- * the SDM does not guarantee). See docs/validation/fx-bciwc.md, open risks.
+ * the SDM does not guarantee). CiukiOS's own P6 NMI watchdog (core/
+ * hangdiag.c) fires about once a second, so round 2 counts the lines an NMI
+ * interrupted (bci_wc_line `nmi`, record [3d] store-path nmi_in_line=) and
+ * the owner contains a runtime hang or fault on a qualified machine: the
+ * path goes uncached for the boot and the durable attempt keeps the next
+ * boots uncached (owner.c bciwc_contain, savage3d_owner.c). SMIs cannot be
+ * counted on the P6 (no MSR_SMI_COUNT). See docs/validation/fx-bciwc.md.
  *
  * Host tests replace the three hooks below with a bus model that reorders
  * buffers and chunks wherever the SDM allows it (tests/host/savage_bciwc_test.c). */
@@ -111,7 +117,11 @@ static inline unsigned bci_wc_line_words(bool intel, bool amd, unsigned family, 
 #endif
 #ifndef BCI_WC_FENCE
 #if defined(__i386__) || defined(__x86_64__)
-static inline void bci_wc_fence(bool sfence)
+/* always_inline (round 2, review F1): the SFENCE must stay inside
+ * hw_write_bci_wc, the one SAVAGE.CKM function the FPU/SIMD audit allows it
+ * in (scripts/build_kernel.py FPU_ALLOWED_PER_FUNCTION), at every
+ * optimisation level. */
+__attribute__((always_inline)) static inline void bci_wc_fence(bool sfence)
 {
     if (sfence) __asm__ volatile("sfence" ::: "memory");
     else {
@@ -136,8 +146,16 @@ static inline void bci_wc_fence(bool sfence) { (void)sfence; }
 #endif
 #endif
 
-/* One buffer line: `line_words` (8 or 16) words to the line-aligned `line`. */
-static inline void bci_wc_line(volatile uint32_t *line, const uint32_t *words, unsigned line_words, bool sfence)
+/* One buffer line: `line_words` (8 or 16) words to the line-aligned `line`.
+ * Round 2 (review F4): `nmi`, when not NULL, is the kernel's count of NMIs
+ * taken (core/hangdiag.c hangdiag_nmi_counter; the P6 watchdog fires about
+ * once a second). It is read after CLI and before the first store, and
+ * again after the fence; true when it moved, that is when an NMI may have
+ * written this line out as partial chunks. Two loads of cacheable memory:
+ * not one of the SDM's serialising events, so the line is not disturbed. */
+__attribute__((always_inline)) static inline bool bci_wc_line(volatile uint32_t *line, const uint32_t *words,
+                                                              unsigned line_words, bool sfence,
+                                                              const volatile uint32_t *nmi)
 {
     uint32_t t[BCI_WC_LINE_MAX];
     for (unsigned k = 0; k < line_words; k++) t[k] = words[k];
@@ -145,20 +163,25 @@ static inline void bci_wc_line(volatile uint32_t *line, const uint32_t *words, u
     __asm__ volatile("" : : "r"(t) : "memory");
     uint32_t flags;
     BCI_WC_IRQ_OFF(flags);
+    const uint32_t before = nmi ? *nmi : 0u;
     for (unsigned k = 0; k < line_words; k++) BCI_WC_STORE(line, k, t[k]);
     BCI_WC_FENCE(sfence);
+    const bool hit = nmi && *nmi != before;
     BCI_WC_IRQ_ON(flags);
+    return hit;
 }
 /* The whole lines of words[0..count) at `window + done`; returns how many
  * words that is (a multiple of line_words). The caller writes the rest
- * uncached and offers its safe point between calls. */
-static inline unsigned bci_wc_lines(volatile uint32_t *window, const uint32_t *words, unsigned count,
-                                    unsigned line_words, bool sfence)
+ * uncached and offers its safe point between calls. *nmi_hits (optional)
+ * counts the lines an NMI interrupted. */
+__attribute__((always_inline)) static inline unsigned bci_wc_lines(volatile uint32_t *window, const uint32_t *words,
+                                                                   unsigned count, unsigned line_words, bool sfence,
+                                                                   const volatile uint32_t *nmi, uint32_t *nmi_hits)
 {
     unsigned done = 0;
     if (line_words != 8u && line_words != 16u) return 0;
     for (; count - done >= line_words; done += line_words)
-        bci_wc_line(window + done, words + done, line_words, sfence);
+        if (bci_wc_line(window + done, words + done, line_words, sfence, nmi) && nmi_hits) (*nmi_hits)++;
     return done;
 }
 #endif

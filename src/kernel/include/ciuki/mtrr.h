@@ -41,6 +41,14 @@ CKM_EXPORT bool mtrr_pat_write_combining(void);
  * present); a UC- PTE (PCD) under it is then WC (SDM Table 12-7). Once per
  * boot; later calls answer the first result. Thread context, UP. */
 CKM_EXPORT bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes);
+/* fx-bciwc round 2: the holder of exactly [phys, phys + wc_bytes) (no UC
+ * part) gives it back: the pair it programmed is disabled (a pair already
+ * present is kept) and the next request is decided afresh. Its WC aliases
+ * are revoked first. True when released cleanly. Thread context, UP. */
+CKM_EXPORT bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes);
+/* fx-bciwc round 2: true on the Intel CPUs on which Linux v6.1 turns PAT
+ * off for its WC erratum (family 6, model < 15; mtrr.c). Read-only. */
+bool mtrr_pat_wc_erratum(void);
 CKM_EXPORT void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif

@@ -341,10 +341,15 @@ class RenderTests(unittest.TestCase):
         # buffer is the scanout (one full-screen engine copy a frame, not two).
         # fx-bciwc: 93-99 the owner's step around the write-combining BCI
         # qualification (pass, wrong pixel, an earlier attempt, bciwc=1, a hung
-        # burst, bciwc=0, work in flight).
+        # burst, bciwc=0, work in flight). Round 2: 93 fault (a runtime fault
+        # keeps the open attempt, annotated), 97 control_engine and restore
+        # (every hung burst keeps the attempt), 65 bciwc (the SuperSavage
+        # probe's call site of the step).
         for variant in range(1,100):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         subprocess.run([str(OUT/'owner'),'76','open-fault'],check=True)
+        for variant,arg in (('93','fault'),('97','control_engine'),('97','restore'),('65','bciwc')):
+            subprocess.run([str(OUT/'owner'),variant,arg],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
         for failure in range(24):
