@@ -344,7 +344,10 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
     cc, flags, env = compile_flags(sdk, sanitize, pe, extra_flags, x86_asm)
     objs = []
     selected = sources()
-    if pe: selected.append(HERE / "pe_runtime.c")
+    # fx-glfast round 2: pe_threads.c (the PTHREADS platform side) is this
+    # recipe's alone; sdk/mesa-historical/target.py compiles pe_runtime.c for
+    # Mesa cores without thread support.
+    if pe: selected += [HERE / "pe_runtime.c", HERE / "pe_threads.c"]
     if x86_asm:
         assembler = asm_flags(pe, flags, extra_flags, matypes(folder, cc, flags + ['-std=gnu99'], env))
         selected += x86_sources()

@@ -70,7 +70,7 @@ section 5):
 | --- | --- |
 | `sdk/mesa/build.py` `compile_flags(pe=True)` | adds `-DPTHREADS`: `src/mapi/mapi/u_thread.h` PTHREADS, `u_current.c` thread-specific current context and dispatch (single-thread fast path kept), `src/mapi/glapi/glapi_x86.S` PTHREADS stubs, `glapi_priv.h` `DISPATCH_FUNCTION_SIZE` 32. `-U_WIN32`/`-UWIN32` stay: upstream's WIN32 thread variant is not selected |
 | `sdk/mesa/compat-pe/threads/pthread.h` (new, platform glue) | the `<pthread.h>` upstream includes under PTHREADS: thread id and thread-specific data from the TEB (`fs:0x24`; `glReserved1` slots at `fs:0xb68`), 4-byte bookkeeping mutexes (the WGL front end admits one thread at a time, as before), `pthread_once` as a flag |
-| `sdk/mesa/pe_runtime.c` (platform glue) | `pthread_key_create`, `pthread_getspecific`, `pthread_setspecific`; `x86_get_dispatch`, the COFF name of the `_x86_get_dispatch` that `glapi_x86.S` lines 70 and 83 call without `GLNAME` (defined with `GLNAME` at line 134: the same symbol on ELF only), with upstream's body |
+| `sdk/mesa/pe_threads.c` (platform glue, compiled by `sdk/mesa/build.py` for the classic PE profile only; `pe_runtime.c`, which the historical Mesa 6.5.3 modules also compile, is unchanged) | `pthread_key_create`, `pthread_getspecific`, `pthread_setspecific`; `x86_get_dispatch`, the COFF name of the `_x86_get_dispatch` that `glapi_x86.S` lines 70 and 83 call without `GLNAME` (defined with `GLNAME` at line 134: the same symbol on ELF only), with upstream's body |
 
 ## Linux and declaration-header modifications
 

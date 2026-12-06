@@ -28,44 +28,97 @@
  *    exchange (Dekker): either the caller sees the revocation and takes the
  *    lock, or the revoker sees the caller and waits.
  *
- * The record of a thread is its current context's slot (bridge memory, so a
- * terminated thread's TEB is never read); the thread's own pointer to it is
- * TEB.glTable on CiukiOS and a thread-local in the host model. */
+ * Round 2. A thread's record is its own for as long as the thread lives: it
+ * takes one from the pool the first time it is armed and gives it back in
+ * CiukiGlThreadExit; revocation only clears the table. The thread names its
+ * record by a token in TEB.glTable (a thread-local in the host model): the
+ * record's index plus one, never an address, and it is the thread's record
+ * only while the record's owner word is the thread's own id
+ * (TEB.ClientId.UniqueThread). So nothing a thread finds in its TEB can
+ * make it enter, mark or count in a record that is not its own: not a
+ * token left by an earlier load of this DLL (FreeLibrary and LoadLibrary:
+ * the new image's records start without owners), and not one whose slot
+ * went to another thread, because a held record is never given to another
+ * thread. The record is bridge memory: a terminated thread's TEB is never
+ * read. */
 struct gl_fast {
   void *const *volatile table; /* entry table while armed, NULL when revoked */
-  volatile uint32_t inside;    /* the owning thread is inside a fast call */
+  volatile uint32_t inside;    /* the owner is inside a fast call */
+  volatile uintptr_t owner;    /* GL_FAST_SELF() of the holding thread; 0: free */
+  uintptr_t frame;             /* frame of the entry point of the owner's fast call */
   unsigned nested;             /* gl_lock depth taken from inside that call */
+  unsigned unused[3];          /* 32 bytes on i386 */
 };
+#define GL_FAST_RECORDS 16u /* a power of two: the token is masked, not checked */
+extern struct gl_fast gl_fast_records[GL_FAST_RECORDS];
 #ifdef W32_HOST_MODEL
-extern _Thread_local struct gl_fast *gl_fast_thread;
-#define GL_FAST_GET() gl_fast_thread
+extern _Thread_local uintptr_t gl_fast_thread;
+#define GL_FAST_TOKEN() gl_fast_thread
 #define GL_FAST_SET(value) (gl_fast_thread = (value))
+#define GL_FAST_SELF() ((uintptr_t)&gl_fast_thread)
 #else
-#define GL_FAST_GET() (*(struct gl_fast *__seg_fs *)0xbe8u)
-#define GL_FAST_SET(value) (*(struct gl_fast *__seg_fs *)0xbe8u = (value))
+/* sdk/win32/include/w32/ntdll.h struct w32_teb: glTable, ClientId.UniqueThread
+ * (context.c asserts both offsets against that structure). */
+#define GL_FAST_TEB_TABLE 0xbe8u
+#define GL_FAST_TEB_THREAD 0x24u
+#define GL_FAST_TOKEN() (*(const uintptr_t __seg_fs *)GL_FAST_TEB_TABLE)
+#define GL_FAST_SET(value) (*(uintptr_t __seg_fs *)GL_FAST_TEB_TABLE = (value))
+#define GL_FAST_SELF() (*(const uintptr_t __seg_fs *)GL_FAST_TEB_THREAD)
 #endif
+/* The calling thread's record, or NULL: no token, or a token that does not
+ * name a record this thread holds. */
+static inline __attribute__((always_inline)) struct gl_fast *gl_fast_mine(void) {
+  uintptr_t token = GL_FAST_TOKEN();
+  if (!token)
+    return 0;
+  struct gl_fast *f = &gl_fast_records[(token - 1) & (GL_FAST_RECORDS - 1)];
+  return __atomic_load_n(&f->owner, __ATOMIC_RELAXED) == GL_FAST_SELF() ? f : 0;
+}
 void gl_fast_wake(struct gl_fast *);
-static inline void gl_fast_leave(struct gl_fast *f) {
-  __atomic_store_n(&f->inside, 0, __ATOMIC_RELEASE);
-  /* Revoked during the call: the revoker sleeps on "inside". */
-  if (!__atomic_load_n(&f->table, __ATOMIC_ACQUIRE))
+/* The owner found "inside" set at an entry point whose frame is not below
+ * the frame of the call that set it: that call never returned (a fault the
+ * program's own handler unwound out of Mesa). context.c. */
+void gl_fast_unwound(struct gl_fast *);
+/* Round 2: the leaving side is the same handshake as the entering side. A
+ * locked exchange clears "inside" before the table is read, so either this
+ * thread sees the revocation and wakes the revoker, or the revoker, whose
+ * exchange then came later, reads "inside" clear and does not sleep. With a
+ * plain store (round 1) the store could still be in this CPU's store buffer
+ * when the revoker's wait compared the word: the revoker slept on a flag
+ * that was cleared with no wake to follow (seen on the multiprocessor host
+ * once F5 had removed the wake a revoked thread's next call used to make:
+ * the two-thread case hung in four of about 150 runs). */
+static inline __attribute__((always_inline)) void gl_fast_leave(struct gl_fast *f) {
+  (void)__atomic_exchange_n(&f->inside, 0, __ATOMIC_SEQ_CST);
+  if (!__atomic_load_n(&f->table, __ATOMIC_SEQ_CST))
     gl_fast_wake(f);
 }
 /* The Mesa entry point of INDEX when this thread is armed, with "inside"
- * published; NULL: take the locked path. A call made from inside a fast
- * call (old value 1) takes the locked path and leaves "inside" set. */
-static inline void *gl_fast_enter(unsigned index, struct gl_fast **record) {
-  struct gl_fast *f = GL_FAST_GET();
+ * published; NULL: take the locked path.
+ *  - A thread revoked since its last call finds no table and has changed
+ *    nothing: no exchange to undo and no wake for a revoker that never
+ *    waited for it.
+ *  - A call made from inside a fast call (a Mesa callback that calls GL)
+ *    takes the locked path and leaves "inside" set; its frame is below the
+ *    fast call's. At or above it, the fast call was unwound. */
+static inline __attribute__((always_inline)) void *gl_fast_enter(unsigned index, struct gl_fast **record) {
+  struct gl_fast *f = gl_fast_mine();
   if (!f)
     return 0;
-  if (__atomic_exchange_n(&f->inside, 1, __ATOMIC_SEQ_CST))
+  uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
+  void *const *table = __atomic_load_n(&f->table, __ATOMIC_RELAXED);
+  if (!table || __atomic_exchange_n(&f->inside, 1, __ATOMIC_SEQ_CST)) {
+    if (f->inside && frame >= f->frame)
+      gl_fast_unwound(f);
     return 0;
-  void *const *table = __atomic_load_n(&f->table, __ATOMIC_SEQ_CST);
+  }
+  table = __atomic_load_n(&f->table, __ATOMIC_SEQ_CST);
   void *entry = table ? table[index] : 0;
   if (!entry) {
     gl_fast_leave(f);
     return 0;
   }
+  f->frame = frame;
   *record = f;
   return entry;
 }
@@ -75,4 +128,8 @@ struct gl_context;
  * module and arm the calling thread. mesa_extensions.c owns the tables. */
 void gl_fast_arm(struct gl_context *c, unsigned index, void *entry);
 void **gl_fast_entries(unsigned module_slot);
+/* mesa.c: the entry table of C's module, or NULL when the module boundary
+ * (module.c board_active) is not on that module, so that an entry point
+ * resolved through another module is never kept. */
+void **gl_mesa_fast_entries(struct gl_context *c);
 #endif

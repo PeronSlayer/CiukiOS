@@ -21,27 +21,92 @@ static unsigned tid(void) {
   return *(const uint32_t __seg_fs *)0x24u;
 #endif
 }
-/* fx-glfast (fast.h): the fast-call records, one per context slot, and
- * the one that is armed. `armed` and the records' tables change only under
- * the lock. */
+/* fx-glfast (fast.h): the fast-call records, one per thread that was ever
+ * armed, and the one that is armed. `armed`, the records' tables and their
+ * owner words change only under the lock. */
 #ifdef W32_HOST_MODEL
-_Thread_local struct gl_fast *gl_fast_thread;
+_Thread_local uintptr_t gl_fast_thread;
+#else
+#include <w32/ntdll.h>
+_Static_assert(offsetof(struct w32_teb, glTable) == GL_FAST_TEB_TABLE, "fast.h: TEB.glTable");
+_Static_assert(offsetof(struct w32_teb, ClientId.UniqueThread) == GL_FAST_TEB_THREAD, "fast.h: TEB thread id");
 #endif
-static struct gl_fast fast[16];
+_Static_assert(!(GL_FAST_RECORDS & (GL_FAST_RECORDS - 1)), "fast.h masks the token");
+struct gl_fast gl_fast_records[GL_FAST_RECORDS];
 static struct gl_fast *armed;
 void gl_fast_wake(struct gl_fast *f) {
   const struct w32_services *s = w32_get_services();
   s->wake_word(s->opaque, &f->inside);
+}
+/* Round 2 (F4): a fault that the program's own handler unwound out of a
+ * fast call left "inside" set. On the base commit the same fault left the
+ * lock held by the faulting thread, which went on at full speed (the lock
+ * recurses) while every other thread waited for good. Here the owner, back
+ * at an entry point whose frame is at or above the lost call's, takes its
+ * mark back: it is not inside Mesa, so a waiting revoker may go on, and the
+ * thread locks and arms again like any other. The context is as half
+ * updated as a dead lock owner's: the next lock holder counts it as an
+ * abandonment (no census at exit) and writes the record. Called without the
+ * lock, by the record's owner only. */
+static volatile uint32_t unwound_pending;
+static uint32_t unwound_total;
+void gl_fast_unwound(struct gl_fast *f) {
+  f->nested = 0;
+  (void)__atomic_fetch_add(&unwound_pending, 1, __ATOMIC_SEQ_CST);
+  (void)__atomic_exchange_n(&f->inside, 0, __ATOMIC_SEQ_CST);
+  gl_fast_wake(f);
+}
+/* One line at the 1st, 2nd, 4th, 8th... unwound call of the process: at
+ * most 32 lines however often a program faults inside GL. The text and its
+ * one key are what scripts/gen_log_schema.py declares for the log filter. */
+static void unwound_record(uint32_t total) {
+  char line[48];
+  unsigned at = 0;
+  for (const char *t = "[gl] fast-call unwound count="; *t; t++)
+    line[at++] = *t;
+  char digits[10];
+  unsigned count = 0;
+  do {
+    digits[count++] = (char)('0' + total % 10u);
+    total /= 10u;
+  } while (total);
+  while (count)
+    line[at++] = digits[--count];
+  line[at++] = '\n';
+  line[at] = 0;
+  gl_debug_write(line, at);
+}
+static void unwound_note(void) {
+  uint32_t n = __atomic_exchange_n(&unwound_pending, 0, __ATOMIC_SEQ_CST);
+  if (!n)
+    return;
+  if (!++abandonment_generation)
+    abandonment_generation = 1;
+  uint32_t before = unwound_total;
+  unwound_total += n;
+  if (unwound_total < before)
+    unwound_total = 0xffffffffu;
+  /* A power of two lies in (before, total]. */
+  uint32_t top = unwound_total;
+  while (top & (top - 1))
+    top &= top - 1;
+  if (top > before)
+    unwound_record(unwound_total);
 }
 /* The caller holds the lock (depth 1). No other thread may be inside Mesa
  * while it does: the armed thread loses its table and, when it is inside a
  * call, is waited for. keep: the caller touches neither Mesa nor the
  * current-context mapping, so its own armed state survives. */
 static void gl_fast_revoke(int keep) {
-  struct gl_fast *mine = GL_FAST_GET(), *f = armed;
+  struct gl_fast *mine = gl_fast_mine(), *f = armed;
+  if (__atomic_load_n(&unwound_pending, __ATOMIC_RELAXED))
+    unwound_note();
+  /* A token that names no record of this thread (an earlier load of this
+   * DLL wrote it) is dropped; gl_fast_mine never trusted it. */
+  if (!mine && GL_FAST_TOKEN())
+    GL_FAST_SET(0);
   if (keep && f && f == mine)
     return;
-  GL_FAST_SET(0);
   if (!f)
     return;
   armed = 0;
@@ -60,6 +125,44 @@ static void gl_fast_revoke(int keep) {
     s->wait_word(s->opaque, &f->inside, 1);
   }
 }
+/* The calling thread's record, taking a free one the first time (lock
+ * held). A record stays its thread's until CiukiGlThreadExit: no other
+ * thread is ever given a record whose owner may still hold its token. A
+ * thread that ended without that call leaves its record taken; a later
+ * thread with the same id finds it again. NULL: all taken (the thread
+ * stays on the locked path). */
+static struct gl_fast *fast_hold(void) {
+  struct gl_fast *f = gl_fast_mine();
+  if (f)
+    return f;
+  const uintptr_t self = GL_FAST_SELF();
+  struct gl_fast *spare = 0;
+  for (unsigned i = 0; i < GL_FAST_RECORDS && !f; i++) {
+    uintptr_t holder = __atomic_load_n(&gl_fast_records[i].owner, __ATOMIC_RELAXED);
+    if (holder == self)
+      f = &gl_fast_records[i];
+    else if (!holder && !spare)
+      spare = &gl_fast_records[i];
+  }
+  if (!f)
+    f = spare;
+  /* "inside" set in a record nobody is armed on: its thread was terminated
+   * inside a call (the exit takeover got past it). Not reused. */
+  if (!f || __atomic_load_n(&f->inside, __ATOMIC_ACQUIRE))
+    return 0;
+  f->nested = 0;
+  f->frame = 0;
+  __atomic_store_n(&f->owner, self, __ATOMIC_RELEASE);
+  GL_FAST_SET((uintptr_t)(f - gl_fast_records) + 1);
+  return f;
+}
+/* CiukiGlThreadExit, under the lock (which revoked the caller). */
+static void fast_release(void) {
+  struct gl_fast *f = gl_fast_mine();
+  GL_FAST_SET(0);
+  if (f && !__atomic_load_n(&f->inside, __ATOMIC_ACQUIRE))
+    __atomic_store_n(&f->owner, 0, __ATOMIC_RELEASE);
+}
 void gl_fast_arm(struct gl_context *c, unsigned index, void *entry) {
   unsigned t = tid();
   /* Only the outermost locked call of the context's own thread arms: a
@@ -68,14 +171,14 @@ void gl_fast_arm(struct gl_context *c, unsigned index, void *entry) {
   if (!c || !entry || depth != 1 || __atomic_load_n(&owner, __ATOMIC_ACQUIRE) != t ||
       c->tid != t || !c->mesa_private || c->capability)
     return;
-  void **entries = gl_fast_entries(gl_mesa_board(c) ? 1u : 0u);
-  if (!entries)
+  /* Round 2 (F2): NULL when the module boundary is not on C's module. */
+  void **entries = gl_mesa_fast_entries(c);
+  struct gl_fast *f = entries ? fast_hold() : 0;
+  if (!f)
     return;
   entries[index] = entry;
-  struct gl_fast *f = &fast[c->handle & 15];
   __atomic_store_n(&f->table, (void *const *)entries, __ATOMIC_SEQ_CST);
   armed = f;
-  GL_FAST_SET(f);
 }
 /* fx-q3mesa: the lock word is 0 free, 1 held, 2 held with possible waiters
  * (Drepper, "Futexes Are Tricky", 2011, mutex3). An uncontended unlock no
@@ -88,10 +191,15 @@ static void lock(int keep) {
    * (a Mesa callback into the bridge). The thread is the only one inside
    * Mesa and every other locker waits for it in gl_fast_revoke, so it must
    * not wait for the lock word; as before, such a call nests. */
-  struct gl_fast *mine = GL_FAST_GET();
+  struct gl_fast *mine = gl_fast_mine();
   if (mine && mine->inside) {
-    mine->nested++;
-    return;
+    /* Round 2 (F4): below the fast call's frame this is a call from inside
+     * it; at or above it, that call was unwound (gl_fast_unwound). */
+    if ((uintptr_t)__builtin_frame_address(0) < mine->frame) {
+      mine->nested++;
+      return;
+    }
+    gl_fast_unwound(mine);
   }
   unsigned t = tid();
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == t) {
@@ -128,7 +236,7 @@ static void gl_lock_keep(void) { lock(1); }
 #define GL_GUARD_KEEP int guard __attribute__((cleanup(gl_unlock))) = (gl_lock_keep(), 0)
 void gl_unlock(int *unused) {
   (void)unused;
-  struct gl_fast *mine = GL_FAST_GET();
+  struct gl_fast *mine = gl_fast_mine();
   if (mine && mine->nested) {
     mine->nested--;
     return;
@@ -270,7 +378,6 @@ HGLRC W32API wglCreateContext(HDC dc) {
     return 0;
   }
   c->handle = (++serial << 4) | slot;
-  fast[slot] = (struct gl_fast){0}; /* fx-glfast: nobody is armed here (lock held) */
   c->dc = dc;
   c->format = format;
   gl_selected_context = &c->tiny;
@@ -590,6 +697,7 @@ void W32API CiukiGlThreadExit(void) {
     gl_mesa_unbind(c);
     c->tid = 0;
   }
+  fast_release(); /* fx-glfast round 2: the thread's fast-call record */
 }
 /* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
  * terminated, perhaps inside GL with a context half updated. Microsoft,

@@ -9,7 +9,7 @@
  *   reserves for its OpenGL client (glReserved1[29] at 0xb68, Wine 10.0
  *   include/winternl.h; sdk/win32/include/w32/ntdll.h keeps them in
  *   `reserved`, zero in a new thread). Keys are slot numbers
- *   (sdk/mesa/pe_runtime.c). No kernel32 TLS index is involved, so a GL
+ *   (sdk/mesa/pe_threads.c). No kernel32 TLS index is involved, so a GL
  *   call in per-thread mode reads its dispatch table with one fs: load.
  * - The thread id: TEB.ClientId.UniqueThread (fs:0x24).
  * - Mutexes stay what they were without PTHREADS: bookkeeping. Ciuki's

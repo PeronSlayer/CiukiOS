@@ -25,6 +25,7 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;r
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
 int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
+void **gl_mesa_fast_entries(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_window_16bit_family(struct gl_context *c) { (void)c; return 0; }
 BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
 BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
@@ -65,6 +66,15 @@ static struct mesa_state *use(struct gl_context *c) {
 int gl_mesa_board(struct gl_context *c) {
     struct mesa_state *m=c?c->mesa_private:0;
     return m && m->board;
+}
+/* fx-glfast round 2 (F2, fast.h): the fast-call entry table of C's module,
+ * only while the boundary calls go to that module. The generated thunks
+ * resolve through gl_mesa_current_proc and gl_mesa_dispatch through use(),
+ * so the two agree after every call that arms; an entry point resolved with
+ * the boundary on the other module is refused here instead of kept. */
+void **gl_mesa_fast_entries(struct gl_context *c) {
+    const unsigned slot=gl_mesa_board(c)?1u:0u;
+    return (unsigned)gl_module_board_active()==slot ? gl_fast_entries(slot) : 0;
 }
 void *gl_mesa_current_proc(const char *name) {
     (void)use(gl_current());
@@ -698,6 +708,15 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
         if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !(m->software || m->board?gl_present(c,1):gl_mesa_present(c,1)))
             cm_error(GL_INVALID_OPERATION);
     }
+    /* Round 2 (F6): glGetError is itself always a locked call, but it leaves
+     * the thread armed like any other call on its current context (nothing
+     * above changes Mesa's current context or the module boundary). WineD3D
+     * asks glGetError after its GL calls (checkGLcall, active in this
+     * build): when glGetError disarmed the thread, the call after each check
+     * took the lock too, and a checked call cost more than before fx-glfast
+     * (host: 76 ns against 60 ns). glFlush and glFinish may present and do
+     * not arm. */
+    if(id==ID_glGetError) gl_fast_arm(c,id,called);
     return 1;
 }
 static void text(char *line,unsigned *at,const char *s) {
