@@ -2010,8 +2010,16 @@ static void gdi_presented(void) {
 /* A selected GL pixel format is already a rendering target before its ICD
  * has produced a frame. Do not substitute the unrendered GDI backing store
  * after a timer expires. GDI dialogs above that target may still paint.
- * This is only consulted before the first app frame, never per game frame. */
+ * This is only consulted before the first app frame, never per game frame.
+ * fx-ddrawtop round 3 (lead decision 1): "above" is the composition order
+ * (compose_key), as in gdi_compose, primary_qualifies, drawn_over_others
+ * and placement_check: the foreground lease peer (Quake III's console, a
+ * MessageBox(NULL)) that the desktop shows above the WS_EX_TOPMOST GL
+ * window covers it here too, so USER composes and presents it before the
+ * first GL frame instead of keeping the unrendered GL front. */
 static BOOL gdi_gl_front(void) {
+  UINT above;
+  const struct u32_window *peer = compose_peer(&above);
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
     RECT r;
@@ -2020,9 +2028,10 @@ static BOOL gdi_gl_front(void) {
         r.left || r.top || r.right!=(LONG)gdi.width || r.bottom!=(LONG)gdi.height)
       continue;
     BOOL covered=0;
+    uint64_t key=compose_key(w,peer,above);
     for (UINT j=0;j<u32_window_end;j++) {
       struct u32_window *q=&u32_windows[j]; RECT a,cut;
-      if (q!=w && q->handle && !q->parent && !q->destroying && q->z>w->z &&
+      if (q!=w && q->handle && !q->parent && !q->destroying && compose_key(q,peer,above)>key &&
           IsWindowVisible(q->handle) && !IsIconic(q->handle) && client_screen(q,&a) &&
           IntersectRect(&cut,&r,&a)) { covered=1; break; }
     }

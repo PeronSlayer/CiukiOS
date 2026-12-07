@@ -7703,6 +7703,7 @@ static void test_production_gdi(void) {
   test_wormsmouse(); /* fx-wormsmouse */
   test_ddrawtop(&hooks); /* fx-ddrawtop */
   test_ddrawtop_box(); /* fx-ddrawtop round 2 */
+  test_ddrawtop_glfront(); /* fx-ddrawtop round 3 */
 #ifdef U32_TEST_GL
   test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
 #endif

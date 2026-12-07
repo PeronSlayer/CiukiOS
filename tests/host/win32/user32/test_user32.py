@@ -223,6 +223,7 @@ class User32Tests(unittest.TestCase):
         # fx-ddrawtop: the exclusive full-screen window is topmost as on Windows; the bounded band record.
         self.assertIn('PASS fx-ddrawtop DirectDraw exclusive window band:',output)
         self.assertIn('PASS fx-ddrawtop round 2 unowned MessageBox over the exclusive window:',output)
+        self.assertIn('PASS fx-ddrawtop round 3 GL front before the first frame:',output)
         for change in (1,2,3,4):
             self.assertRegex(output,r'\[ddraw\] exclusive-band hwnd=\d+ change=%d exstyle=\d+'%change)
             self.assertLessEqual(len(re.findall(r'\[ddraw\] exclusive-band hwnd=\d+ change=%d '%change,output)),4)

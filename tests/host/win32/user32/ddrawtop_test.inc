@@ -388,3 +388,82 @@ static void test_ddrawtop_box(void) {
        "the desktop stacks it), off the screen again once the game is active (16/32 bpp, program frames and "
        "GDI only)");
 }
+/* fx-ddrawtop round 3 (lead decision 1): the OpenGL front before the first
+ * GL frame (display.c gdi_gl_front) ranks windows in the composition order
+ * as the other presenter paths do. Quake III (id Software's GPL release,
+ * code/win32/win_glimp.c GLW_SetMode and GLW_CreateWindow) calls
+ * ChangeDisplaySettings(CDS_FULLSCREEN), creates its full-screen window
+ * with WS_EX_TOPMOST, selects the pixel format and presents its first frame
+ * only later (GLimp_EndFrame); its console "Quake 3 Console"
+ * (win_syscon.c Sys_CreateConsole, WS_POPUPWINDOW | WS_CAPTION |
+ * WS_MINIMIZEBOX, no extended style) is shown again by Sys_ShowConsole(1)
+ * from Sys_Error (win_main.c). While the console is not the foreground
+ * window it is below the topmost GL window everywhere and USER keeps the
+ * unrendered GL front (nothing reaches the screen). Once the desktop
+ * activates it, it is the lease peer (round 2): the desktop shows it above
+ * the GL window, so USER presents it there before any GL frame. */
+static void ddt_glfront_run(DWORD bpp) {
+  gm_brush = host_gdi_proc("CreateSolidBrush");
+  gm_delete = host_gdi_proc("DeleteObject");
+  CHECK(gm_brush && gm_delete);
+  WNDCLASSA wc = {0};
+  wc.lpfnWndProc = gm_proc;
+  wc.lpszClassName = "gamemenus page";
+  RegisterClassA(&wc);
+  /* The GL window: full screen, WS_EX_TOPMOST, a pixel format selected,
+   * the foreground window and the lease holder; no GL frame yet. */
+  HWND game = gm_window(WS_VISIBLE | WS_POPUP, 0, 0, 640, 480, 0, 0x102030);
+  CHECK(SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE));
+  struct u32_window *gw = u32_window(game);
+  CHECK(gw);
+  gw->pixel_format = 1;
+  u32_pump();
+  alttab_active(game);
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)game, 640, 480, bpp, &l) == 0 && l.active && l.bpp == bpp);
+  gm_scanout_pitch = l.pitch; gm_scanout_bpp = bpp; gm_scanout_w = 640; gm_scanout_h = 480;
+  memset(gm_scanout, 0x5a, sizeof(gm_scanout));
+  UINT frames = gm_scanout_frames;
+  InvalidateRect(game, 0, 1);
+  gm_settle(); ui_kernel_pause(300); gm_settle(); /* past the grace period */
+  BOOL front = gm_scanout_frames == frames && ddt_scan_bytes((RECT){0, 0, 640, 480}, bpp, 0x5a);
+  /* The console, shown without activation: below the topmost GL window in
+   * USER's order and on the desktop; the GL front stays. */
+  RECT inside = {50, 40, 590, 440};
+  HWND console = gm_window(WS_POPUP, 50, 40, 540, 400, 0, 0x383838);
+  ShowWindow(console, 4 /* SW_SHOWNOACTIVATE */);
+  gm_settle(); ui_kernel_pause(300); gm_settle();
+  BOOL inactive = GetForegroundWindow() == game && gm_scanout_frames == frames &&
+                  ddt_scan_bytes((RECT){0, 0, 640, 480}, bpp, 0x5a);
+  /* Sys_ShowConsole(1): the desktop activates it. USER's order is still
+   * Windows' (below the GL window); the screen shows it, before any GL frame. */
+  alttab_active(console);
+  BOOL order = !ddt_topmost(console) && ddt_above(game, console);
+  gm_settle(); ui_kernel_pause(300); gm_settle();
+  struct u32_window *cw = u32_window(console);
+  CHECK(cw);
+  BOOL painted = !u32_display_obscured(cw);
+  BOOL shown = gm_scanout_frames != frames && gm_scan_is(inside, 0x383838);
+  /* Its next paint (a new line in the log) reaches the screen too. */
+  SetWindowLongA(console, GWL_USERDATA, (LONG)0x606060);
+  InvalidateRect(console, 0, 1);
+  gm_settle();
+  BOOL repaint = gm_scan_is(inside, 0x606060);
+  printf("TRACE fx-ddrawtop round 3 GL front %u bpp: front=%d inactive=%d order=%d painted=%d shown=%d repaint=%d\n",
+         (unsigned)bpp, front, inactive, order, painted, shown, repaint);
+  CHECK(front && inactive && order && painted && shown && repaint);
+  CHECK(DestroyWindow(console));
+  w32_user_display_release((uintptr_t)game);
+  u32_flush_now();
+  gm_scanout_pitch = 0;
+  CHECK(DestroyWindow(game));
+  discard();
+  UnregisterClassA("gamemenus page", 0);
+}
+static void test_ddrawtop_glfront(void) {
+  ddt_glfront_run(16);
+  ddt_glfront_run(32);
+  puts("PASS fx-ddrawtop round 3 GL front before the first frame: a console below the topmost GL window keeps the "
+       "unrendered GL front; activated (the lease peer the desktop shows above it), it is presented and repainted "
+       "above the GL window before any GL frame (16/32 bpp)");
+}

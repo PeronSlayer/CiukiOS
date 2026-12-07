@@ -209,3 +209,24 @@ Lead decisions on the round-1 report:
 2. **Restore timer scope:** confirmed narrower than Wine. The timer is armed only when DirectDraw set the bit.
 3. **Exclusive level without `SetDisplayMode`:** Windows would minimise the window on deactivation. This is left
    to a separate directive; no change here.
+
+### Round 3 (2026-12-07): the OpenGL front before the first frame
+
+Lead decisions on the round-2 report:
+
+1. **`gdi_gl_front` uses the composition order.** Before an OpenGL window's first frame, USER keeps the
+   unrendered GL front unless a window above the GL window covers part of it. "Above" is now `compose_key`, as in
+   `gdi_compose`, `primary_qualifies`, `drawn_over_others` and `placement_check`. So a console or dialog that the
+   desktop shows above the GL window (the foreground lease peer) is composed and presented before the first GL
+   frame. A window that is below the GL window and not the foreground window still leaves the GL front in place.
+   Quake III is the reference shape (id Software's GPL source,
+   [`code/win32/win_glimp.c`](https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_glimp.c)
+   and [`win_syscon.c`](https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_syscon.c)):
+   - `GLW_SetMode` calls `ChangeDisplaySettings(CDS_FULLSCREEN)` first;
+   - `GLW_CreateWindow` then creates the `WS_EX_TOPMOST` window and selects the pixel format;
+   - the first `SwapBuffers` comes later, in `GLimp_EndFrame`;
+   - the console (`WS_POPUPWINDOW | WS_CAPTION | WS_MINIMIZEBOX`, no extended style) is shown again by
+     `Sys_ShowConsole(1)` from `Sys_Error` (`win_main.c`).
+   - USER's own order is unchanged: the console is still below the GL window there.
+2. **The whole-rectangle exposure of the game** when a window below it is shown stays as it is. It is a separate
+   item.
