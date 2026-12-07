@@ -4597,6 +4597,27 @@ and the aperture is quiesced with that proof.
   idle check answers 0 (every fence was waited for or forced), its polled
   interrupt progress is skipped. The DDX's in-kernel libdrm (`radeon_drm.c`
   `drmIoctl`) does not repeat: the server never spins.
+- Amendment (fx-hostfail, 2026-12-07): the gate also admits
+  `DROP_MASTER`. Since fx-gpumerge round 6 (0eb305d3b) ATI's private
+  `radeon_drm.c` is gone and the server uses the shared libdrm-2.4.110 core
+  (`xddx/drm.c` `drmIoctl`). That core repeats EINTR/EAGAIN as upstream
+  libdrm does, within a 4096-try and `XDDX_ENGINE_BUDGET_US` budget, and then
+  records `xddx_drm_retry_timeout`. A frozen `-EAGAIN` for the release's
+  CloseScreen `drmDropMaster` (`radeon_kms.c` 898) therefore faulted the
+  server, refused the release and left the module bound. Linux 6.1.100
+  `drm_dropmaster_ioctl` (`drm_auth.c` 298-331) touches no hardware: it
+  checks permission, current master, `dev->master` and the lessor, then
+  calls `drm_drop_master`. That function runs `driver->master_drop`, which
+  radeon does not define, and then `drm_master_put`. So the frozen module
+  passes the request to upstream and upstream's answers apply. A file that
+  was master and dropped it at LeaveVT gets `-EINVAL` (CloseScreen's normal
+  case). The current master drops (0). A file that was never master gets
+  `-EACCES`, because this port grants no `CAP_SYS_ADMIN` (`capable()` is
+  false). No lessee can exist here: `file_clone_open` refuses
+  (`ciuki_linuxdrm.h`), so `CREATE_LEASE` never yields one, and while frozen
+  `CREATE_LEASE` waits like every other request. Every other DRM request,
+  `SET_MASTER` included, still answers `-EAGAIN`. Host test:
+  `radeon_kms_cp_test.c` `rk_provider_keep_away`.
 - `radeon_kms_provider_suspend`: freeze, no aperture mapping of the module
   live (counted around the platform's `io_map`/`io_unmap`), the PCI
   command word saved, bus mastering off and read back (Linux's suspend

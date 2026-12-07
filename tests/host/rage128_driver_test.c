@@ -155,6 +155,15 @@ int r128_ddx_start(struct r128_engine *e,const struct xddx_pci *p,const struct x
     ddx_starts++;return r128_engine_init(e,f,io,cursor_mapping,e->cursor_offset);
 }
 void r128_ddx_close(void){ddx_lease=false;}
+/* 745fa6515 (fx-hlaccel round 2 part 3): the driver tells the DDX which
+ * rows its resident heap occupies, and (0,0) when it releases them. Model
+ * the DDX's recording (ddx.c r128_ddx_resident_rows) without the port. */
+int r128_ddx_resident_rows(struct r128_engine *s,uint32_t first,uint32_t end)
+{
+    if(!s || !s->active || s->quarantined)return -EOPNOTSUPP;
+    CHECK(first<=end);
+    s->resident_first=first;s->resident_end=end;return 0;
+}
 bool r128_ddx_leased(void){return ddx_lease;}
 int r128_ddx_mode(const struct xddx_pci *p,const struct xddx_services *sv,unsigned w,unsigned h,unsigned bpp,unsigned pitch)
 { CHECK(p && sv && w && h && (bpp==8 || bpp==16) && pitch);ddx_modes++;ddx_lease=true;return 0; }

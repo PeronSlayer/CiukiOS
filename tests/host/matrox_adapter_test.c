@@ -25,6 +25,15 @@ int matrox_ddx_start(struct matrox_engine *s,const struct fb_device *f,const str
                     const struct pci_func *p,uint32_t ram)
 { (void)regs;(void)p;(void)ram;return matrox_engine_init(s,f,io,cursor,page); }
 int matrox_ddx_stop(struct matrox_engine *s) { (void)s;return 0; }
+/* 745fa6515 (fx-hlaccel round 2 part 3): the adapter tells the DDX which
+ * rows its resident heap occupies, and (0,0) when it releases them. Model
+ * the DDX's recording (ddx.c matrox_ddx_resident_rows) without the port. */
+int matrox_ddx_resident_rows(struct matrox_engine *s,uint32_t first,uint32_t end)
+{
+    if(!s->active || s->quarantined)return -EOPNOTSUPP;
+    assert(first<=end);
+    s->resident_first=first;s->resident_end=end;return 0;
+}
 const struct display_mode_provider matrox_ddx_modes={0};
 /* fx-kmod K2: the DDX glue's and the 3D owner's windows are released by their own hooks (own tests). */
 static unsigned ddx_releases, owner3d_releases;

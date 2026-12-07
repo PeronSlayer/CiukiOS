@@ -74,6 +74,11 @@ struct linuxdrm_file;
 int rk_layer_gem_open(struct linuxdrm_file *lf, unsigned int name, unsigned int *handle, unsigned long long *size);
 int rk_layer_gem_mmap(struct linuxdrm_file *lf, unsigned int handle, unsigned long long *offset);
 int rk_layer_gem_close(struct linuxdrm_file *lf, unsigned int handle);
+/* fx-hostfail round 2: DROP_MASTER, SET_MASTER and an empty CREATE_LEASE
+ * through the same path (the frozen gate's admitted and waiting requests). */
+int rk_layer_drop_master(struct linuxdrm_file *lf);
+int rk_layer_set_master(struct linuxdrm_file *lf);
+int rk_layer_create_lease(struct linuxdrm_file *lf);
 int rk_prime_export(struct radeon_kms_file *f, unsigned int handle);
 int rk_cp_init(struct radeon_kms_file *f);   /* a DRI1 DRM_ROOT_ONLY number */
 int rk_cp_idle(struct radeon_kms_file *f);   /* a DRI1 number answered by drm_invalid_op */

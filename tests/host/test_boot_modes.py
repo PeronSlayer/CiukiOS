@@ -567,8 +567,12 @@ int main(void)
     enum { PITCH=80, HEIGHT=35, SIZE=PITCH*HEIGHT };
     fake_lfb=malloc(SIZE);uint8_t *saved=malloc(SIZE);CHECK(fake_lfb && saved);
     boot_fixture(true);g_boot.flags|=CBI_F_VERBOSE;
-    /* fx-hostfail: kmain's permanent HIST_LINES backing is reserved below,
-     * after the early 32-line fallback has been exercised (fx-r300). */
+    /* fx-hostfail: kmain (main.c) reserves the permanent HIST_LINES backing
+     * in its residents loop, before console_init_lfb; only klog lines
+     * written before that loop use the early 32-line fallback. This test
+     * is a superset in another order: the fallback runs with the LFB console
+     * already up and owned by the desktop, then the reservation (fx-r300),
+     * so both phases must keep desktop ownership. */
     g_boot.fb_height=HEIGHT;g_boot.fb_pitch=PITCH;
     g_boot.vbe_mode_info[20]=HEIGHT;g_boot.vbe_mode_info[50]=PITCH;
     reservation.end=g_boot.fb_phys+SIZE;
@@ -576,8 +580,8 @@ int main(void)
     console_display_owned(true);memset(fake_lfb,0x5a,SIZE);memcpy(saved,fake_lfb,SIZE);
     for(unsigned i=0;i<64;i++)console_write("early history\n",14);
     CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==32 && hist_capacity==32 && !drawing);
-    /* Match main.c's boot-buffer reservation before expecting full history.
-     * The early fallback must preserve desktop ownership too. */
+    /* The permanent reservation of kmain's residents loop (in main.c it runs
+     * before console_init_lfb): full history, the early lines kept. */
     CHECK(!console_history_reserve() && hist_capacity==HIST_LINES && hist_count==32);
     for(unsigned i=0;i<5000;i++)console_write("a verbose USB/CPU record wraps and scrolls history\n",49);
     CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==HIST_LINES && !drawing);
