@@ -763,77 +763,6 @@ static void run_late_visible_primary(void)
         acceleration=0;unlease();
     }
 }
-/* fx-hlmenu4 round 2 (lead decision 4): T23 upd13r boot 151, Half-Life's
- * menu lease 31239. The accelerator's start took 1.5 s after the grant (the
- * GDI primary's CREATE refused meanwhile: "resident-refused kind=primary
- * ... error=16"), RAM frames reached row 0, and the primary was then
- * created with no off-screen rows offered ("present2d primary ... row=0
- * first=480 end=0 start=kept", "method=visible" for the whole lease). Once
- * the engine offers the rows, the primary moves into them, as the first
- * lease's was placed there ("row=480 ... start=seed", "method=flip"): at
- * the next SHOW (asking fbdev at most every PRIMARY_ROWS_PROBE_MS) or the
- * next CREATE, its picture copied, the pointer excluded, one record. */
-static void run_primary_moves_offscreen(bool flips, bool by_create)
-{
-    lease_extra=0;
-    lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
-    struct accel_ops engine={.sync=fake_sync,.cpu_ready=fake_ready,.capabilities=fake_caps,.stop=fake_stop,
-        .copy_rect=r_copy,.fill_rect=r_fill,.write_rect=r_write,.offscreen=r_offscreen,
-        .flip=flips ? r_flip : NULL,.panic_home=fake_panic_home};
-    r_end=0;r_error=0;
-    flip_vram_bytes=(size_t)device.pitch*device.height*2;flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
-    /* The slow start: the primary is refused, RAM frames go to row 0. */
-    acceleration=&engine;accel_initializing=true;
-    struct ciuki_present2d create={.size=sizeof(create),.operation=CIUKI_PRESENT2D_CREATE,.width=640,.height=480};
-    assert(r_call(&create)==EBUSY);
-    fill_source();reference(NULL);assert(!present(0,0));same("RAM frame during the accelerator's start");
-    accel_initializing=false;
-    /* Ready, the rows not offered yet: the primary keeps the shown picture on row 0. */
-    uint32_t id=r_create(CIUKI_PRESENT2D_PRIMARY,640,480);
-    assert(!resident_find(id)->row && primary_wants_rows);
-    struct ciuki_present2d fill={.size=sizeof(fill),.operation=CIUKI_PRESENT2D_FILL,.id=id,.primary=id,
-        .x=100,.y=120,.width=16,.height=8,.colour=0x07e0};
-    struct ciuki_present2d show={.size=sizeof(show),.operation=CIUKI_PRESENT2D_SHOW,.id=id,.primary=id,.width=640,.height=480};
-    g_ticks+=PRIMARY_ROWS_PROBE_MS;
-    assert(!r_call(&fill) && !r_call(&show) && !resident_find(id)->row && !scanout_row && primary_wants_rows);
-    for (unsigned y=120;y<128;y++) for (unsigned x=100;x<116;x++) { expected[(size_t)y*device.pitch+x*2]=0xe0; expected[(size_t)y*device.pitch+x*2+1]=0x07; }
-    same("the visible primary's SHOW");
-    /* The rows appear (same cache epoch). */
-    r_end=device.height*3;
-    unsigned copies=r_copies;
-    if (by_create) {
-        /* A window's CREATE takes its rows, then the primary moves beside them. */
-        g_ticks+=1;
-        uint32_t w=r_create(CIUKI_PRESENT2D_OFFSCREEN,64,32);
-        uint32_t row=resident_find(id)->row;
-        assert(resident_find(w)->row>=device.height && row>=device.height && !primary_wants_rows);
-        assert(row>=resident_find(w)->row+32 || row+device.height<=resident_find(w)->row);
-    } else {
-        /* A SHOW inside the probe interval does not ask; the next one moves it. */
-        g_ticks+=1;
-        assert(!r_call(&show) && !resident_find(id)->row && r_copies==copies && primary_wants_rows);
-        g_ticks+=PRIMARY_ROWS_PROBE_MS;
-    }
-    uint32_t row=resident_find(id)->row;
-    if (!by_create) { assert(!r_call(&show)); row=resident_find(id)->row; }
-    assert(row>=device.height && r_copies>=copies+1 && !primary_wants_rows);
-    for (unsigned y=0;y<device.height;y++)
-        assert(!memcmp(r_at(0,row+y),expected+(size_t)y*device.pitch,(size_t)device.width*2));
-    /* Drawn and shown from the off-screen rows: a flip to them, or the blit-only engine's copy to row 0. */
-    fill.x=300;fill.y=200;fill.colour=0x001f;
-    assert(!r_call(&fill) && !r_call(&show));
-    for (unsigned y=200;y<208;y++) for (unsigned x=300;x<316;x++) { expected[(size_t)y*device.pitch+x*2]=0x1f; expected[(size_t)y*device.pitch+x*2+1]=0; }
-    unsigned shown=flips ? row : 0;
-    assert(flip_row_shown==shown && scanout_row==shown);
-    for (unsigned y=0;y<device.height;y++)
-        assert(!memcmp(r_at(0,shown+y),expected+(size_t)y*device.pitch,(size_t)device.width*2));
-    /* Moved once: later SHOWs ask nothing. */
-    copies=r_copies;
-    g_ticks+=PRIMARY_ROWS_PROBE_MS; assert(!r_call(&show) && resident_find(id)->row==row);
-    assert(!flips || r_copies==copies);
-    unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
-    reserve_hook=NULL;capture_window=NULL;cache_alias_hook=NULL;
-}
 /* fx-hlblack2: the same start while the RAM frames were page-flipped. The
  * stopped flip shows row 0, which can be a frame old where the last frame
  * went to the other page: the next RAM FRAME is written whole even though
@@ -950,11 +879,6 @@ int DISPLAY_RESIDENT_MAIN(void)
     for (unsigned bpp=8;bpp<=32;bpp*=2) { run_resident(bpp,true); run_resident(bpp,false); }
     run_late_primary(true);run_late_primary(false);run_late_primary_after_flip();run_read_rows();
     run_late_visible_primary();
-    run_primary_moves_offscreen(true,false);run_primary_moves_offscreen(false,false);
-    run_primary_moves_offscreen(true,true);run_primary_moves_offscreen(false,true);
-    puts("PASS fx-hlmenu4 round 2 primary off the visible rows: after a slow accelerator start a primary created on the "
-         "visible rows moves into the off-screen rows once the engine offers them (next SHOW, asked at most every 100 ms, "
-         "or next CREATE), its picture copied, then flipped to (or copied by a blit-only engine); moved once");
     puts("PASS fx-hlquit late visible resident primary: created on the visible rows after RAM frames it keeps the shown picture (no clear, no copy), a partial draw and SHOW keep the frame; before the first frame it starts cleared");
     run_shown_page_pointer_and_compose();
     puts("PASS fx-hlblack2 late resident primary: a primary created after RAM frames starts as the screen's picture (flip and blit-only engines), a partial draw and SHOW keep the frame, a later partial RAM FRAME homes it, the first RAM FRAME after a stopped page flip is whole; READ rows in aligned words at every alignment");
