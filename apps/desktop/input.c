@@ -409,12 +409,13 @@ void desk_focus(struct desktop *d, int i)
         (i<0 || (!d->clients[i].taskman && !d->clients[i].internal))) d->sh.close_program=0;
     if (i == d->focus) {
         if (i>=0 && d->shell && desk_taskbar_above(d,i)) {
+            /* fx-animoff: what the order change uncovers (the window over
+             * a lower window or the taskbar it was under) is reconciled by
+             * desk_stack_damage before the next frame; a window already on
+             * top changes no pixel. Its whole outer box was composed here
+             * on every click into the focused window (a 760x520 window:
+             * 44 ms, and the copy of a drag that followed was given up). */
             d->clients[i].order=++d->order; desk_v3_restack(d);
-            /* fx-anim3d round 3: raising the window changes nothing of the
-             * scene behind it inside its frame (desk_damage_owner). */
-            if (desk_damage_owner) desk_damage_owner(d,i);
-            desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
-            if (desk_damage_owner) desk_damage_owner(d,-1);
         }
         return;
     }
@@ -525,9 +526,6 @@ void desk_focus(struct desktop *d, int i)
             e.type=CIUKI_INPUT_KEY; e.code=(int)modifier_keys[k]; e.value=2;
             d->keys[e.code]=1; route(d,i,DESK_KEY,&e);
         }
-        int raised=0;
-        for (int k=0;k<DESK_CLIENTS;k++) if (k!=i && d->clients[k].window && !d->clients[k].minimized &&
-            d->clients[k].order>d->clients[i].order) raised=1;
         d->clients[i].order = ++d->order;
         if (d->clients[i].version==DESK_V3_VERSION) {
             struct desk_client *next=&d->clients[i]; struct ciuki_message active;
@@ -536,7 +534,11 @@ void desk_focus(struct desktop *d, int i)
             if (next->v3_win32_tid) desk_put32(active.data+24,old_tid);
             desk_queue(d,i,&active);
         } else { desk_put32(m.data + 4, 1); desk_queue(d, i, &m); }
-        if (raised) desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+        /* fx-animoff: what the raise uncovers is the overlap with the
+         * windows that were above it, which desk_stack_damage invalidates
+         * (and owes, Windows' paint order) before the next frame; the rest
+         * of the window is on the screen already. The whole outer box was
+         * composed here in one frame (44 to 57 ms for a 760x520 window). */
         focus_damage(d,i);
     }
     desk_v3_restack(d);

@@ -657,6 +657,11 @@ static void foreign_regions(void)
     desk_menu_close(&d);redraw();
     /* A z-order change in the same batch cannot reuse stale copy sources. */
     desk_move(&d,low,48,76);desk_focus(&d,low);redraw();
+    /* fx-animoff: the raise repaints only what it uncovers (desk_stack_damage),
+     * no longer the raised window whole; the engine's move left the RAM frame
+     * older under the window (desk_accel_lazy_move) until the idle turns
+     * refresh it, as after the moves above. A scroll is planned from RAM. */
+    accel_idle_settle();
     content=desk_content(&d.clients[low]);
     before=window_copies;
     memmove(p+5*400,p,(260-5)*400*4);

@@ -190,6 +190,33 @@ static void test_actions(void)
     du_clipboard_path(NULL); unlink(clip);
     cleanup(); puts("PASS About actions: System Information, Copy (clipboard report), Licence files, tabs, OK");
 }
+/* fx-animoff: a click no longer repaints the whole window it activates, so
+ * a control whose look changes invalidates itself. Moving the focus to a
+ * command button moves the default-button frame (Windows' default push
+ * button follows the focused button): the buttons must be damaged. */
+static int damaged(struct desk_box b)
+{
+    for (int y = b.y; y < b.y + b.h; y++) for (int x = b.x; x < b.x + b.w; x++) {
+        int in = 0;
+        for (unsigned k = 0; k < d.damage.count && !in; k++) in = desk_contains(d.damage.boxes[k], x, y);
+        if (!in) return 0;
+    }
+    return 1;
+}
+static void test_focus_damage(void)
+{
+    setup(800, 600);
+    open_about();
+    const int buttons[] = {ABOUT_CTL_SYSINFO, ABOUT_CTL_COPY, ABOUT_CTL_OK};
+    d.sh.about_focus = 0; d.damage.count = 0;
+    click(desk_about_control(&d, ABOUT_CTL_SYSINFO)); assert(d.sh.about_focus == 1);
+    for (unsigned k = 0; k < 3; k++) assert(damaged(desk_about_control(&d, buttons[k])));
+    assert(damaged(desk_about_control(&d, ABOUT_CTL_TAB)));          /* the tab strip loses its focus ring */
+    d.sh.about_focus = 0; d.damage.count = 0;
+    key(0x2e); assert(d.sh.about_focus == 2);                        /* C: Copy by its access key */
+    for (unsigned k = 0; k < 3; k++) assert(damaged(desk_about_control(&d, buttons[k])));
+    cleanup(); puts("PASS About focus damage: a click or access key that moves the default button repaints the buttons");
+}
 static void test_placement(void)
 {
     static const unsigned sizes[][2] = {{640, 480}, {800, 600}, {1024, 768}};
@@ -411,6 +438,6 @@ static void test_last_window_rescan(void)
 int main(void)
 {
     test_last_window_rescan();
-    test_v3_wire(); test_keyboard(); test_scrolling(); test_actions(); test_placement(); test_protocol(); test_program_about(); test_icon_wire(); test_program_modal();
+    test_v3_wire(); test_keyboard(); test_scrolling(); test_actions(); test_focus_damage(); test_placement(); test_protocol(); test_program_about(); test_icon_wire(); test_program_modal();
     return 0;
 }

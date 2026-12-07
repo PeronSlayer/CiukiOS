@@ -256,7 +256,7 @@ class AboutTests(unittest.TestCase):
         binary = self.build("about_ui", [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/about_ui_test.c"])
         result = subprocess.run([str(binary)], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for passed in ("About keyboard", "About lists", "About actions", "About placement", "About protocol", "About program", "About v3 wire"):
+        for passed in ("About keyboard", "About lists", "About actions", "About focus damage", "About placement", "About protocol", "About program", "About v3 wire"):
             self.assertIn("PASS " + passed, result.stdout)
 
     def test_summary_model(self):

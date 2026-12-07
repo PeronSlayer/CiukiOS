@@ -2415,3 +2415,99 @@ not maxima independently selected across the motion. Process CPU time can
 include other desktop threads and is not a measurement of one blocked
 thread. Timing remains active through the final commit's presenter calls.
 IPC budgets remain in force while completion staging owns the held region.
+
+## 19. Window changes without animation within the refresh (fx-animoff, 2026-12-07)
+
+Owner decision of 2026-12-06 11:25 (directive `docs/directives/fx-animoff.md`):
+with window animations off, and for the other changes shown without a motion,
+no frame may compose more than the per-refresh budget (`DESK_HOLD_FRAME_NS`,
+13/16 of the refresh). Before this change each of these was composed whole in
+one frame (host model, 100 ns a composed pixel): a 760x520 open 52-55 ms at
+1280x1024, a minimise, restore or close 47-48 ms, a maximise 74-125 ms, a raise
+44-46 ms, a lost screen 79 ms (1024x768) and 131 ms (1280x1024).
+
+### 19.1 Sources (researched 2026-12-07)
+
+- WM_NCPAINT: "The DefWindowProc function paints the window frame."
+  <https://learn.microsoft.com/en-us/windows/win32/gdi/wm-ncpaint>
+- WM_PAINT: "The system sends this message when there are no other messages
+  in the application's message queue." <https://learn.microsoft.com/en-us/windows/win32/gdi/wm-paint>
+- The WM_PAINT Message: "The system can also send WM_NCPAINT and
+  WM_ERASEBKGND messages to the window procedure before BeginPaint returns."
+  <https://learn.microsoft.com/en-us/windows/win32/gdi/the-wm-paint-message>,
+  <https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-erasebkgnd>,
+  <https://learn.microsoft.com/en-us/windows/win32/gdi/invalidating-the-client-area>
+- SetWindowPos: without SWP_NOCOPYBITS "the valid contents of the client area
+  are saved and copied back into the client area"; a change of Z order
+  invalidates what it uncovers. <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos>
+- ShowWindow and SystemParametersInfo (SPI_SETANIMATION) say nothing about the
+  order of painting. <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow>,
+  <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa>
+- Windows 98 Resource Kit (`build/rskt`): no statement on repaint order;
+  User.exe/User32.exe provide the user interface (`wrkc05_3.htm`), the display
+  path is the DIB engine and minidriver (`wrkc24_3.htm`). Section 9.2 above
+  already recorded that it has nothing on animation and paint order.
+
+So Windows 98 with animations off shows a window that opens, is restored or
+raised as its frame first (the non-client area, painted by DefWindowProc in
+the same message turn as the change) and then its client area, erased and
+painted when the program's queue is idle, from what the program draws; a
+window that disappears leaves an invalid region that each window under it
+repaints the same way. On a slow machine that is a visible top-down fill;
+nothing is shown that is not either the old screen or the new scene.
+
+### 19.2 Design
+
+- **Debt in Windows' order** (`compositor.c desk_completion_owe_framed`): the
+  change is damage as before, and what lies outside the frames of the
+  windows concerned is owed (`completion_owe`) from its top row. The frame
+  (outer box less client area) is composed in the change's own frame; the
+  client area is paid by `completion_pay` in raster order within the budget.
+  Used by animations off (`client.c animation_off`, from
+  `animation_start_held`, and `desk_animate_close` for a window without an
+  animation) and by the raise (`desk_stack_damage`).
+- **Raster order across boxes** (`completion_ration_to`): owed boxes are
+  served by their top row and nothing below the first row a box leaves
+  unpaid is admitted. Round 8 served them in list order, and a narrower box
+  lower down could be painted before the rows above it.
+- **Raise** (`input.c desk_focus`): the whole outer box of the raised window
+  is no longer damaged (also on a click into the focused window);
+  `desk_stack_damage` repaints the overlaps whose order changed (the
+  SetWindowPos rule), and for a window carried by the screen copy in the
+  same refresh also the overlap at its old place and where the copy puts it.
+  The whole-window damage had hidden a missing invalidation: the About
+  window's mouse and access-key paths moved the default-button frame and
+  the focus ring (`about_focus`) without damage, and the window-model fuzz
+  (engine mode, run 1 step 150) found the stale button frame once a click
+  no longer repainted the window. `about_set_focus` (`about_ui.inc`) now
+  damages the tab strip and the command buttons when the focused control
+  changes (Windows: a control that changes its look invalidates itself).
+- **Moves**: a move by copy is kept unless damage added after the copy was
+  planned meets what it carries (`client.c desk_move`); a window not yet
+  shown (CREATE_WINDOW's cascade) damages nothing; a motion's window image
+  is a copy occluder (`copy_region`) instead of dropping the copy.
+- **Lost screen at rest** (`completion_repair_begin/_end`): outside a motion,
+  hold, reveal, screen saver, magnifier, flip or lease, the whole screen is
+  owed from row 0 and repaired as debt; the generation mark (the kernel's
+  mode confirmation, `display.c display_frame_complete`) is kept over the
+  strips and the frame after the repair is one present call of the whole
+  output, as round 11 did after LOGON's reveal strips. During a motion or a
+  hold rule 6 is kept (one whole frame).
+
+### 19.3 Measurements (host, 100 ns a composed pixel; `deskopen_test.c` animoff-*)
+
+| Change | HEAD 924fbebf5 | fx-animoff |
+| --- | --- | --- |
+| 760x520 open, 1280x1024 / 1024x768 | 52,963 / 51,795 us, 1 frame | 6 frames, max 9,500 us |
+| minimise / restore | 48,265 / 47,097 us | 6 frames, max 9,533 us |
+| maximise / restore from maximised | 125,184 / 73,932 us | 14 / 9 frames, max 9,541 us |
+| close (desktop / program) | 47,319-48,265 us | 6 frames, max 9,539 us |
+| raise of a 760x520 window | 44,729-46,076 us | 5 frames, max 9,506 us |
+| drag of the focused window clicked every refresh | 12 of 12 moves without copy, 43,788 us | 12 copies, max 8,720 us |
+| lost screen at rest | 78,643 / 131,072 us | 9 / 15 frames, max 9,523 us |
+| stress, animations off (12 seeds) | 35-60 frames over the refresh | 0-2 over the refresh |
+
+The stress frames still over the refresh are a drag step in the same refresh
+as another window's open, close or minimise (the move's ring and the copy
+are composed whole, `completion_pay`'s guaranteed quarter beside them) and
+whole-window program repaints, which are composed whole as before.
