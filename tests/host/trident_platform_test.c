@@ -53,6 +53,7 @@ static unsigned window_releases; static uint32_t window_released_bytes;
  * reservation above 1 MiB; PROT_NONE host pages stand for the kernel's
  * never-mapped window, so a store through it ends this test. */
 static void *trap_window; static uint32_t trap_bytes; static unsigned trap_reserves,trap_releases;
+static bool trap_fail;   /* fx-followups7 (e500cursor L2): a crowded MMIO region */
 void vmm_release_mmio(void *w,uint32_t bytes)
 {
     if(w && w==trap_window) { assert(bytes==trap_bytes && !munmap(w,bytes)); trap_window=NULL; trap_releases++; return; }
@@ -61,6 +62,7 @@ void vmm_release_mmio(void *w,uint32_t bytes)
 void *vmm_reserve_mmio(uint32_t bytes)
 {
     if(bytes<=0x100000u) return calloc(1,bytes);   /* the DOS window is 1 MiB */
+    if(trap_fail) return NULL;
     assert(!trap_window);
     void *at=mmap(NULL,bytes,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); assert(at!=MAP_FAILED);
     trap_window=at; trap_bytes=bytes; trap_reserves++; return at;
@@ -159,12 +161,26 @@ static void cursor_cases(void)
     assert(trap_base && trap_base==trap_window && trap_base!=(void *)&state && trap_reserves==1);
     assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&trap_base) && trap_base==trap_window && trap_reserves==1);
     assert(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,8u<<20,&trap_base)==-ENOMEM);   /* larger than reserved: refused */
+    /* fx-followups7 (e500cursor L2): the refusal is remembered by size and names the trap as the reason;
+     * a request served, or the start of an attempt, clears it */
+    assert(aperture_trap_refused(&trap)==8u<<20 && !strcmp(aperture_trap_reason(&trap,"mode_refused"),"aperture_trap_enomem"));
+    assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&trap_base) && !aperture_trap_refused(&trap));
+    assert(!strcmp(aperture_trap_reason(&trap,"mode_refused"),"mode_refused"));
     fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=0x3fe000u,.cursor_image=(uint8_t *)trap_window+0x3fe000u};
     assert(!strcmp(cursor_mismatch(&fake_info),"unmapped"));
     assert(!release());
     unsigned before=window_releases;
     trident_module_exit();
     assert(!trap_window && trap_releases==1 && window_releases==before+2);   /* registers, VGA; the trap apart */
+    /* fx-followups7 (e500cursor L2): the reservation itself fails (crowded MMIO region) */
+    reset(); fail_claim=4;
+    assert(!acquire(NULL,1024*600*2) && !state.cursor_page);
+    void *none=&state; unsigned reserved=trap_reserves; trap_fail=true;
+    assert(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&none)==-ENOMEM && !trap_window && trap_reserves==reserved);
+    trap_fail=false;
+    assert(aperture_trap_refused(&trap)==4u<<20 && !strcmp(aperture_trap_reason(&trap,"mode_refused"),"aperture_trap_enomem"));
+    aperture_trap_clear_refusal(&trap);
+    assert(!release());
     reset();
     puts("Trident cursor: mapped page = port CursorOffset (9880 clamp, vram-4K), offset/outside/unmapped refusals, sticky guard, never-mapped SWCursor base PASS");
 }

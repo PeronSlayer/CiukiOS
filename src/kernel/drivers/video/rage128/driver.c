@@ -237,9 +237,10 @@ static void cursor_record(void)
     if(!cursor_pending)return;
     const struct r128_port_info *i=&cursor_pending_info;
     klog("[rage128] cursor refused reason=%s ddx_offset=%x ddx_bytes=%u ddx_image=%x mapped_offset=%x tail=%x video_ram=%uK "
-         "memsize=%u restart=%d hw_cursor=%u",
+         "memsize=%u restart=%d hw_cursor=%u trap_refused=%u",
          cursor_pending,i->cursor_offset,i->cursor_bytes,(unsigned)(uintptr_t)i->cursor_image,engine.cursor_offset,
-         (unsigned)(uintptr_t)cursor_mapping,i->video_ram_kb,ddx_vram,cursor_restart,(unsigned)cursor_restart_hw);
+         (unsigned)(uintptr_t)cursor_mapping,i->video_ram_kb,ddx_vram,cursor_restart,(unsigned)cursor_restart_hw,
+         aperture_trap_refused(&trap));
     cursor_pending=0;
 }
 static const char *cursor_mismatch(const struct r128_port_info *i)
@@ -254,6 +255,11 @@ static const char *cursor_mismatch(const struct r128_port_info *i)
 static void cursor_refuse(const char *why,const struct r128_port_info *i)
 {
     cursor_refused=true;
+    /* fx-followups7 (e500cursor N1): every refusal, also one found at upload
+     * time, opens the next port of this load with Option "SWcursor", so a
+     * later r128_ddx_mode reopen cannot come up with a hardware cursor while
+     * sv_map hands the trap. */
+    r128_ddx_software_cursor(true);
     if(!cursor_pending && cursor_refusals++<4){cursor_pending=why;cursor_pending_info=*i;cursor_restart=1;cursor_restart_hw=false;}
 }
 static bool cursor_guard(void)
@@ -331,7 +337,7 @@ static int setup(void *ctx)
 {
     (void)ctx;
     struct r128_io io={0,read_reg,write_reg,now_us,drain,access_valid};
-    cursor_refused=false;r128_ddx_software_cursor(false);
+    cursor_refused=false;r128_ddx_software_cursor(false);aperture_trap_clear_refusal(&trap);
     int e=r128_ddx_start(&engine,&xpci,&services,&active_fb,io);
     /* fx-e500cursor round 2: the port's own cursor offset after start
      * decides; an image outside the mapped tail is refused before any
@@ -339,12 +345,14 @@ static int setup(void *ctx)
     struct r128_port_info info;r128_ddx_info(&info);
     const char *why_cursor=e?0:cursor_mismatch(&info);
     if(why_cursor){
-        cursor_refuse(why_cursor,&info);
+        cursor_refuse(why_cursor,&info);   /* also selects Option "SWcursor" */
         e=engine.ops.stop(&engine);
-        r128_ddx_software_cursor(true);
         if(!e)e=r128_ddx_start(&engine,&xpci,&services,&active_fb,io);
         r128_ddx_info(&info);
         cursor_restart=e;cursor_restart_hw=info.hw_cursor;
+        /* fx-followups7 (e500cursor L2): a restart lost to the trap's
+         * reservation names it (the record above carries the size). */
+        if(e)engine.reason=aperture_trap_reason(&trap,engine.reason);
     }
     if(!e && engine.ops.cursor_set!=guarded_cursor_set){
         ddx_cursor_set=engine.ops.cursor_set;ddx_cursor_move=engine.ops.cursor_move;
@@ -615,13 +623,20 @@ static int mode_enter(uint16_t id)
     const struct dos_video_mode *m=dos_video_mode(id);
     if(!m || !mode_gpu || !dos_video_native_legacy(id) || !mode_frame_leased())return -EOPNOTSUPP;
     int e=register_claim>=0?0:acquire(mode_gpu,&mode_desktop);
-    if(!e)e=r128_ddx_mode(&xpci,&services,m->width,m->height,m->bpp,m->pitch);
+    if(!e){
+        aperture_trap_clear_refusal(&trap);
+        e=r128_ddx_mode(&xpci,&services,m->width,m->height,m->bpp,m->pitch);
+        if(e && aperture_trap_refused(&trap)){
+            engine.reason=APERTURE_TRAP_REASON;
+            klog("[rage128] mode=%x result=%d reason=%s trap_refused=%u",id,e,engine.reason,aperture_trap_refused(&trap));
+        }
+    }
     if(!e){
         /* fx-e500cursor round 2: as at start; the application's mode stays,
          * without a hardware cursor. */
         struct r128_port_info info;r128_ddx_info(&info);
         const char *why_cursor=cursor_mismatch(&info);
-        if(why_cursor){cursor_refuse(why_cursor,&info);r128_ddx_software_cursor(true);cursor_record();}
+        if(why_cursor){cursor_refuse(why_cursor,&info);cursor_record();}
     }
     if(e && e!=-EOPNOTSUPP)mode_strikes++;
     return e;

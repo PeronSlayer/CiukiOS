@@ -751,6 +751,7 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     logs=log_panning=0;
     engine.touched=true; engine.cpu_safe=false;
     ddx_ran=true;
+    aperture_trap_clear_refusal(&trap);
     e=m64ddx_start(&ddx,&pci_id,d,vram,cursor_ok);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
@@ -769,12 +770,12 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     }
     klog("[mach64] ddx start result=%d reason=%s chip=%04x class=%d vram=%uK mode=%ux%ux%u pitch=%u kept=%u panel=%d %ux%u "
          "clock=%ukHz bios=%u/%s refclk=%ukHz cursor=%u@%x mmio=%x cpio=%x wake=%u arena_peak=%u "
-         "cursor_page=%x hw_cursor=%u cursor_refused=%u firmware_vram=%u",
-         e,ddx.reason ? ddx.reason : "none",p->device,chip,info.video_ram_kb,d->width,d->height,d->bpp,d->pitch,
+         "cursor_page=%x hw_cursor=%u cursor_refused=%u firmware_vram=%u trap_refused=%u",
+         e,e ? aperture_trap_reason(&trap,ddx.reason ? ddx.reason : "none") : ddx.reason ? ddx.reason : "none",p->device,chip,info.video_ram_kb,d->width,d->height,d->bpp,d->pitch,
          (unsigned)info.scanout_kept,info.panel_id,info.panel_width,info.panel_height,info.panel_clock_khz,info.bios_bytes,
          rom_reason,info.ref_clock_khz,(unsigned)cursor_ok,info.cursor_offset,register_phys,info.cpio_base,
          (unsigned)wake_ports,arena.peak,cursor_ok ? cursor_page_offset : 0u,(unsigned)info.hw_cursor,
-         (unsigned)cursor_refused,bootinfo_get()->display.vram_bytes);
+         (unsigned)cursor_refused,bootinfo_get()->display.vram_bytes,aperture_trap_refused(&trap));
     if (e) {
         /* The port left the adapter in the firmware's mode: kept, never
          * reprogrammed, and a failed ScreenInit was undone by LeaveVT. Only
@@ -786,7 +787,8 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
             klog("[mach64] fallback=firmware reason=engine_timeout picture=%s",picture());
             return 0;
         }
-        const char *why=ddx.reason ? ddx.reason : "mode_refused";
+        /* fx-followups7 (e500cursor L2): a refused trap reservation is named. */
+        const char *why=aperture_trap_reason(&trap,ddx.reason ? ddx.reason : "mode_refused");
         if (!ddx.lease) m64ddx_close(&ddx);
         engine.touched=false; engine.cpu_safe=true;
         return firmware_fallback(why);
@@ -937,6 +939,7 @@ static int enter(uint16_t mode)
         return e==-EINVAL || e==-ENODEV ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
     }
     logs=log_panning=0;
+    aperture_trap_clear_refusal(&trap);
     e=m64ddx_lease_begin(&ddx,&pci_id,m->width,m->height,m->bpp,m->pitch,vram,cursor_ok);
     if (e) m64ddx_arena_trim(&arena);
     struct m64_info info;
@@ -945,9 +948,10 @@ static int enter(uint16_t mode)
      * hardware cursor. */
     const char *why_cursor=e ? 0 : cursor_mismatch(&info);
     if (why_cursor) cursor_refuse(why_cursor,&info);
-    klog("[display] native_mach64 phase=enter mode=%x %ux%ux%u result=%d panel=%d stretch=%u clock=%ukHz",
+    klog("[display] native_mach64 phase=enter mode=%x %ux%ux%u result=%d panel=%d stretch=%u clock=%ukHz trap_refused=%u",
          mode,m->width,m->height,m->bpp,e,info.panel_id,
-         (unsigned)(info.panel_id>=0 && (m->width<info.panel_width || m->height<info.panel_height)),info.clock_khz);
+         (unsigned)(info.panel_id>=0 && (m->width<info.panel_width || m->height<info.panel_height)),info.clock_khz,
+         aperture_trap_refused(&trap));   /* fx-followups7 (e500cursor L2) */
     return e;
 }
 static int provider_begin(uint16_t mode)

@@ -6,6 +6,7 @@
  * the DDX port, the DRI owner and the 3D frontend are not linked and never run
  * (the harness passes --unresolved-symbols=ignore-all, as for Trident).
  * SPDX-License-Identifier: MIT */
+#include <string.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,9 +46,11 @@ int registry_quarantine(int h,gen_t g)
 /* MMIO windows: ordinary host memory; the trap (the only reservation of
  * more than 1 MiB) is PROT_NONE, so a store through it ends this test. */
 static void *trap_window; static uint32_t trap_bytes; static unsigned trap_reserves,trap_releases,window_releases;
+static bool trap_fail;   /* fx-followups7 (e500cursor L2): a crowded MMIO region */
 void *vmm_reserve_mmio(uint32_t bytes)
 {
     if(bytes<=0x100000u) return calloc(1,bytes);   /* the DOS window is 1 MiB */
+    if(trap_fail) return NULL;
     assert(!trap_window);
     void *at=mmap(NULL,bytes,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); assert(at!=MAP_FAILED);
     trap_window=at; trap_bytes=bytes; trap_reserves++; return at;
@@ -91,6 +94,11 @@ int main(void)
     assert(aperture_trap_holds(&trap,trap_base) && aperture_trap_holds(&trap,(uint8_t *)trap_base+(4u<<20)-1));
     assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,2u<<20,&trap_base) && trap_base==trap_window && trap_reserves==1);
     assert(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,8u<<20,&trap_base)==-ENOMEM);   /* larger than reserved: refused */
+    /* fx-followups7 (e500cursor L2): the refusal is remembered by size and names the trap as the reason;
+     * a request served, or the start of an attempt, clears it */
+    assert(aperture_trap_refused(&trap)==8u<<20 && !strcmp(aperture_trap_reason(&trap,"mode_refused"),"aperture_trap_enomem"));
+    assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&trap_base) && !aperture_trap_refused(&trap));
+    assert(!strcmp(aperture_trap_reason(&trap,"mode_refused"),"mode_refused"));
     assert(!release());
     /* the frame reaches the last page: no cursor page, the trap again */
     reset(2u<<20);
@@ -101,6 +109,17 @@ int main(void)
     unsigned before=window_releases;
     s3virge_module_release();
     assert(!trap_window && trap_releases==1 && window_releases==before+2);   /* registers, VGA */
+    /* fx-followups7 (e500cursor L2): the reservation itself fails (crowded MMIO region): the map is
+     * refused with -ENOMEM and the trap is named as the reason; the next attempt starts clean */
+    reset(4u<<20); fail_claim=4;
+    assert(!acquire(NULL,1024*768*2) && !state.cursor_page);
+    void *none=&state; unsigned reserved=trap_reserves; trap_fail=true;
+    assert(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&none)==-ENOMEM && !trap_window && trap_reserves==reserved);
+    trap_fail=false;
+    assert(aperture_trap_refused(&trap)==4u<<20 && !strcmp(aperture_trap_reason(&trap,"mode_refused"),"aperture_trap_enomem"));
+    aperture_trap_clear_refusal(&trap);
+    assert(!strcmp(aperture_trap_reason(&trap,"mode_refused"),"mode_refused"));
+    assert(!release());
     reset(0);
     puts("S3 ViRGE platform: cursor page = FBCursorOffset page, CR36 size check, never-mapped SWCursor base, exit release PASS");
     return 0;

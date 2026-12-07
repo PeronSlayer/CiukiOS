@@ -326,7 +326,13 @@ python3 -B "$root/tests/host/test_display_driver_names.py"
 python3 -B "$root/tests/host/test_savage_family.py"
 python3 -B "$root/tests/host/test_savage_ddx.py"
 python3 -B "$root/tests/host/test_savage_reset.py"
-python3 -B "$root/tests/host/test_render3d.py"
+# fx-followups7: the 3D service suite takes about 88 minutes whole and two single
+# tests exceed 15 minutes, so it runs in the parts of tests/host/test_render3d.py
+# (--check-parts verifies that they cover every test and call exactly once).
+python3 -B "$root/tests/host/test_render3d.py" --check-parts
+for part in $(python3 -B "$root/tests/host/test_render3d.py" --list-parts | cut -d' ' -f1); do
+    python3 -B "$root/tests/host/test_render3d.py" --part "$part"
+done
 python3 -B "$root/tests/host/test_mesa_savage.py"
 python3 -B "$root/tests/host/test_q3perf3.py"
 # fx-q3cpu round 5/6: the Savage DRI shadow status page on the production
