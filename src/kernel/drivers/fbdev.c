@@ -1943,6 +1943,11 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
         if (e) break;
         *tested|=1u<<kind;
     }
+    /* fx-hostfail: per-operation refusals (fx-hlaccel round 2) leave single
+     * operations untested, but a driver that refused every operation proved
+     * nothing. The H page reports that as a skip and the family selftests as
+     * a refusal, never as a pass (the f2-101 contract). */
+    if (!e && !*tested) e=-EOPNOTSUPP;
     if (saved_ok && !acceleration->sync(acceleration->ctx) && fbdev_cpu_ready()) {
         for (unsigned y=0;y<16;y++) memcpy(device.mapped+y*device.pitch,saved+y*ref.pitch,ref.pitch);
         framebuffer_write_drain();

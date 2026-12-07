@@ -31,10 +31,11 @@ CONSOLE_HARNESS = r'''
 #define main framebuffer_fixture_main
 /* Supply the console harness's sleep stub instead of the framebuffer stub. */
 #define FBDEV_FIXTURE_SLEEP
-/* fx-u13integ2: the console fixture supplies this boundary below too. */
-#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
+/* fx-hostfail: fbdev_test.c supplies the one kpreempt_point stub for both the
+ * framebuffer and console code (u13pp2 removed the console copy; merge
+ * 57486d9f4 had also kept fx-u13integ2's external-preempt switch, so neither
+ * stub was compiled). */
 #include "tests/host/fbdev_test.c"
-#undef FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #undef FBDEV_FIXTURE_SLEEP
 #undef main
 #undef GUARD
@@ -566,7 +567,8 @@ int main(void)
     enum { PITCH=80, HEIGHT=35, SIZE=PITCH*HEIGHT };
     fake_lfb=malloc(SIZE);uint8_t *saved=malloc(SIZE);CHECK(fake_lfb && saved);
     boot_fixture(true);g_boot.flags|=CBI_F_VERBOSE;
-    CHECK(!console_history_reserve()); /* fx-bootmap2: kmain's permanent HIST_LINES backing */
+    /* fx-hostfail: kmain's permanent HIST_LINES backing is reserved below,
+     * after the early 32-line fallback has been exercised (fx-r300). */
     g_boot.fb_height=HEIGHT;g_boot.fb_pitch=PITCH;
     g_boot.vbe_mode_info[20]=HEIGHT;g_boot.vbe_mode_info[50]=PITCH;
     reservation.end=g_boot.fb_phys+SIZE;

@@ -581,8 +581,14 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
     /* c22 (design 21.35): while the firmware has the device the request
      * waits for the thaw as a frozen process would: EAGAIN, which libdrm's
      * drmIoctl repeats (xf86drm.c 624-632). GEM_CLOSE needs no hardware:
-     * every fence was waited for or forced by the freeze. */
-    if (dev.frozen && cmd != DRM_IOCTL_GEM_CLOSE) return -EAGAIN;
+     * every fence was waited for or forced by the freeze. Neither does
+     * DROP_MASTER (fx-hostfail): drm_dropmaster_ioctl (drm_auth.c) only
+     * changes the DRM core's master and radeon has no master_drop hook. The
+     * kept server dropped master at LeaveVT before the freeze, so the
+     * release's CloseScreen (drmDropMaster, radeon_kms.c 898) gets upstream's -EINVAL
+     * at once instead of an EAGAIN that the shared libdrm core (xddx drm.c,
+     * since fx-gpumerge round 6) repeats until its retry budget faults. */
+    if (dev.frozen && cmd != DRM_IOCTL_GEM_CLOSE && cmd != DRM_IOCTL_DROP_MASTER) return -EAGAIN;
     /* A request of another type than DRM's own ('d'): -ENOTTY (drm_ioctl
      * would index its table by the number alone). Round 7: the private
      * MAP/UNMAP/PRESENT of abi.h are the adapter's (fx-gpuplat round 5,
