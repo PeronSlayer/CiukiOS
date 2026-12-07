@@ -30,6 +30,7 @@ void dd_native_stop(void) {}
 void dd_native_frame_release(void) {}
 DDRESULT dd_native_exclusive_window(uintptr_t h,BOOL c) {(void)h;(void)c;return 0;}
 DDRESULT dd_native_fullscreen_window(uintptr_t h,DWORD w,DWORD y) {(void)h;(void)w;(void)y;return 0;}
+void dd_native_exclusive_end(uintptr_t o,uintptr_t h,BOOL c) {(void)o;(void)h;(void)c;}
 DDRESULT dd_native_window_mode(uintptr_t h,DWORD w,DWORD y) {(void)h;(void)w;(void)y;return 0;}
 BOOL dd_native_window_live(uintptr_t h) {return !!h;}
 void dd_native_record_modes(DWORD g,DWORD f,DWORD w,DWORD h,DWORD b,DWORD n,DWORD s)

@@ -556,3 +556,16 @@ void host_ddraw_worms_end(void *p) {
   CHECK(!RELEASE(d));
   w32_ddraw_process_exit();
 }
+/* fx-ddrawtop: one DirectDraw object driven step by step by the USER side
+ * (ddrawtop_test.inc), which checks the window's band after each call. */
+void *host_ddraw_object(void) {
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  return d;
+}
+DWORD host_ddraw_coop(void *o, uintptr_t hwnd, DWORD flags) { return COOP((DD *)o, hwnd, flags); }
+DWORD host_ddraw_mode(void *o, DWORD w, DWORD h, DWORD bpp) { return SETMODE((DD *)o, w, h, bpp); }
+void host_ddraw_free(void *o) {
+  CHECK(!RELEASE((DD *)o));
+  w32_ddraw_process_exit();
+}

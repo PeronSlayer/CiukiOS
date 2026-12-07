@@ -128,3 +128,58 @@ The existing restore behavior is consistent with Microsoft's
 [RestoreDisplayMode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-restoredisplaymode)
 and [ChangeDisplaySettings](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
 contracts, rechecked for this integration. The rename changes only the fixtures.
+
+## fx-ddrawtop: the exclusive window's band
+
+Windows' DirectDraw makes the exclusive full-screen window topmost. Sources:
+
+- Wine 10.0 [`dlls/ddraw/tests/ddraw7.c`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ddraw/tests/ddraw7.c)
+  `test_window_style` (the same rows in `ddraw1.c`, `ddraw2.c`, `ddraw4.c`), the rows that pass on Windows
+  (no `todo_wine`):
+  - `SetCooperativeLevel(DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)` on the foreground window adds `WS_EX_TOPMOST`;
+  - with `DDSCL_NOWINDOWCHANGES`, or with another window in the foreground, the extended style is unchanged;
+  - hiding the window, or the minimise of a deactivation, keeps the bit;
+  - `DDSCL_NORMAL | DDSCL_NOWINDOWCHANGES` keeps it, and so does a later `DDSCL_NORMAL` on an object that is
+    already normal; `DDSCL_NORMAL` from exclusive removes it;
+  - a bit removed by the program (`SetWindowPos(HWND_NOTOPMOST)`) is back about 1.5 s later.
+- Wine 10.0 [`dlls/ddraw/ddraw.c`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ddraw/ddraw.c):
+  `ddraw_attach_d3d_device` asks for `WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES` with `DDSCL_NOWINDOWCHANGES` or when
+  `window != GetForegroundWindow()`; `ddraw_set_cooperative_level` calls
+  `SetWindowPos(window, HWND_NOTOPMOST, ...)` on the window of the `DDSCL_NORMAL` call unless that call has
+  `DDSCL_NOWINDOWCHANGES`; `ddraw_destroy` calls `SetCooperativeLevel(NULL, DDSCL_NORMAL)`, which names no window;
+  `device_parent_mode_changed` places the window with `HWND_TOP`, which keeps its band.
+- Wine 10.0 [`dlls/wined3d/swapchain.c`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/wined3d/swapchain.c):
+  `wined3d_swapchain_state_setup_fullscreen` uses `SetWindowPos(HWND_TOPMOST, ..., SWP_NOACTIVATE)`
+  (`SWP_NOZORDER` with `NO_WINDOW_CHANGES`) and arms `topmost_timer_proc` (1.5 s, one shot);
+  `wined3d_swapchain_state_restore_from_fullscreen` kills the timer and leaves the bit
+  ("Direct3D ... leaves these flags alone when returning to windowed mode").
+- Microsoft Learn, [SetCooperativeLevel](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setcooperativelevel):
+  `DDSCL_NOWINDOWCHANGES`, "DirectDraw is not allowed to minimize or restore the application window on
+  activation". The page says nothing about the z-order.
+- Microsoft Learn, [Window Features](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features):
+  "All topmost windows appear in the z-order before any non-topmost windows"; "An owned window is always above
+  its owner in the z-order".
+- OpenGL: Windows' `opengl32` does not change a window's z-order. Quake III makes its own full-screen window
+  topmost at creation ([`win_glimp.c`](https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_glimp.c)
+  `GLW_CreateWindow`: `exstyle = WS_EX_TOPMOST` with `cdsFullscreen`, and no `SetWindowPos`). The WGL path is
+  therefore unchanged.
+- The Windows 98 Resource Kit (local text, chapter 30 `wrkc30_3.htm`) describes the DirectDraw HAL and AGP only,
+  nothing about window order.
+
+Decisions (`sdk/win32/ddraw/native.c`, `device.c`):
+
+- The exclusive window becomes topmost (`SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)`)
+  without `DDSCL_NOWINDOWCHANGES`, when it is the foreground window: it already was, or DirectDraw's own
+  activation of an inactive program succeeded. A window of an already active program that is not the foreground
+  window keeps its band.
+- `DDSCL_NORMAL` from exclusive applies `HWND_NOTOPMOST` to the window of that call unless the call has
+  `DDSCL_NOWINDOWCHANGES`. Release leaves the bit.
+- The 1.5 s restore timer (`SetTimer` id `0x4242`, one shot) is armed only when DirectDraw set the bit. Wine arms
+  it with every full-screen swapchain, so it would also add the bit to a `NOWINDOWCHANGES` window; the Windows
+  test shows only the restoring of a bit DirectDraw set. The timer ends at `DDSCL_NORMAL` and when the exclusive
+  level moves to another window.
+- Owned windows (Storm dialogs, `MessageBox(hwnd, ...)`) follow USER's owner rule and are topmost above it
+  (fx-hlmenu3). Unowned windows and `MessageBox(NULL, ...)` without `MB_TOPMOST` go below it, as on Windows.
+- One bounded record, `[ddraw] exclusive-band hwnd= change= exstyle=` (at most 4 per kind and process): 1 made
+  topmost, 2 left alone (not the foreground window), 3 made non-topmost by `DDSCL_NORMAL`, 4 given back by the
+  timer.

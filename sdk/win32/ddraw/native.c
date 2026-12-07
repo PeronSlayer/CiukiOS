@@ -27,6 +27,9 @@ static struct {
   void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
+  uintptr_t(API *set_timer)(uintptr_t, uintptr_t, uint32_t,
+                            void(API *)(uintptr_t, uint32_t, uintptr_t, DWORD)); /* fx-ddrawtop */
+  BOOL(API *kill_timer)(uintptr_t, uintptr_t);
 } user;
 static BOOL bind_user(void) {
   if (user.get_dc)
@@ -54,6 +57,8 @@ static BOOL bind_user(void) {
   user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
+  user.set_timer = GetProcAddress(module, "SetTimer");
+  user.kill_timer = GetProcAddress(module, "KillTimer");
   return user.get_dc && user.release_dc && user.client_to_screen;
 }
 static BOOL display(struct dd_display *out) {
@@ -406,6 +411,79 @@ DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {
              : DDERR_INVALIDPARAMS;
 }
 
+/* fx-ddrawtop: Windows' DirectDraw makes the exclusive full-screen window
+ * topmost. Wine 10.0 dlls/ddraw/tests/ddraw7.c test_window_style (run on
+ * Windows; the TOPMOST checks there without todo_wine): the window that is
+ * the foreground window at SetCooperativeLevel(DDSCL_EXCLUSIVE |
+ * DDSCL_FULLSCREEN) gets WS_EX_TOPMOST; with DDSCL_NOWINDOWCHANGES, or when
+ * another window is the foreground one, its extended style is unchanged;
+ * hiding or minimising it (the deactivation's SW_MINIMIZE) keeps the bit.
+ * Wine sets it with SetWindowPos(HWND_TOPMOST, ..., SWP_NOACTIVATE)
+ * (dlls/wined3d/swapchain.c wined3d_swapchain_state_setup_fullscreen; the
+ * swapchain is created with WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES when
+ * DDSCL_NOWINDOWCHANGES is given or window != GetForegroundWindow(),
+ * dlls/ddraw/ddraw.c ddraw_attach_d3d_device, and NO_WINDOW_CHANGES leaves
+ * the z-order alone). It also arms a 1.5 s timer that gives the bit back if
+ * the program removed it (DDRAW_WINED3D_SWAPCHAIN_FLAGS has
+ * WINED3D_SWAPCHAIN_REGISTER_TOPMOST_TIMER; topmost_timer_proc; the same
+ * Windows test removes the bit with SetWindowPos(HWND_NOTOPMOST) and finds
+ * it again after Sleep(2000)). Here the timer is armed only with the bit
+ * (Wine arms it with every full-screen swapchain): the test shows Windows
+ * restoring the bit it set, never adding it to a window it left alone.
+ * Owned windows created later (Storm dialogs, MessageBox(hwnd, ...)) are
+ * topmost above it by USER's owner rule (fx-hlmenu3, windows.c link_top);
+ * unowned ones go below it, as on Windows. */
+#define DD_WS_EX_TOPMOST 0x00000008u
+#define DD_HWND_TOPMOST ((uintptr_t)-1)
+#define DD_HWND_NOTOPMOST ((uintptr_t)-2)
+#define DD_SWP_BAND (0x0001u | 0x0002u | 0x0010u) /* SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE */
+#define DD_TOPMOST_TIMER 0x4242u /* Wine's WINED3D_WINDOW_TOPMOST_TIMER_ID */
+#define DD_TOPMOST_MS 1500u
+static void band_record(uintptr_t hwnd, DWORD change, DWORD exstyle);
+static BOOL topmost(uintptr_t hwnd) {
+  return user.get_window_long && (user.get_window_long(hwnd, -20 /* GWL_EXSTYLE */) & DD_WS_EX_TOPMOST);
+}
+static void API topmost_timer(uintptr_t hwnd, uint32_t message, uintptr_t id, DWORD time) {
+  (void)message;
+  (void)time;
+  if (!topmost(hwnd) && user.place && user.place(hwnd, DD_HWND_TOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
+    band_record(hwnd, 4, (DWORD)user.get_window_long(hwnd, -20));
+  if (user.kill_timer)
+    user.kill_timer(hwnd, id);
+}
+static void exclusive_topmost(uintptr_t hwnd) {
+  if (!user.place || !user.get_window_long)
+    return;
+  BOOL was = topmost(hwnd);
+  if (!user.place(hwnd, DD_HWND_TOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
+    return;
+  if (user.set_timer)
+    user.set_timer(hwnd, DD_TOPMOST_TIMER, DD_TOPMOST_MS, topmost_timer);
+  if (!was)
+    band_record(hwnd, 1, (DWORD)user.get_window_long(hwnd, -20));
+}
+/* fx-ddrawtop: the way back. Wine 10.0 ddraw.c ddraw_set_cooperative_level:
+ * "When going from exclusive mode to normal, ddraw removes the topmost bit
+ * unless the DDSCL_NOWINDOWCHANGES flag is set in this call that sets it to
+ * normal, not in the old coop level": SetWindowPos(window, HWND_NOTOPMOST,
+ * SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) on the window of the DDSCL_NORMAL
+ * call (none: nothing to change; Release's own SetCooperativeLevel(NULL,
+ * DDSCL_NORMAL) therefore leaves the bit, ddraw_destroy). The Windows test
+ * agrees: NORMAL | NOWINDOWCHANGES keeps WS_EX_TOPMOST, a later NORMAL with
+ * the object already normal keeps it too, NORMAL from exclusive removes it.
+ * The exclusive window's restore timer ends with its full-screen state
+ * (wined3d_swapchain_state_restore_from_fullscreen: KillTimer), also when
+ * the exclusive level moves to another window (OLD then keeps its bit). */
+void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
+  if (!bind_user())
+    return;
+  if (old && user.kill_timer)
+    user.kill_timer(old, DD_TOPMOST_TIMER);
+  if (!changes || !hwnd || !user.place || !topmost(hwnd))
+    return;
+  if (user.place(hwnd, DD_HWND_NOTOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
+    band_record(hwnd, 3, (DWORD)user.get_window_long(hwnd, -20));
+}
 /* DirectDraw may receive the hidden launcher before the rendering window.
  * Unless NOWINDOWCHANGES was requested, show it (Wine 10.0 wined3d
  * swapchain.c sets up the full-screen window with SWP_SHOWWINDOW |
@@ -434,10 +512,22 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
   user.window_thread(hwnd, &own); /* HWND belongs to this thread (checked above) */
   if (active && user.window_thread(active, &pid) && own && pid == own) {
     user.show(hwnd, 8 /* SW_SHOWNA */);
+    /* fx-ddrawtop: topmost only as the foreground window (Windows test:
+     * SetActiveWindow alone, or another foreground window, leaves the
+     * extended style unchanged). */
+    if (active == hwnd)
+      exclusive_topmost(hwnd);
+    else
+      band_record(hwnd, 2, (DWORD)user.get_window_long(hwnd, -20));
     return 0;
   }
   user.show(hwnd, 5 /* SW_SHOW */);
-  return user.foreground(hwnd) ? 0 : DDERR_NOEXCLUSIVEMODE;
+  if (!user.foreground(hwnd))
+    return DDERR_NOEXCLUSIVEMODE;
+  /* fx-ddrawtop: the activation was granted (the desktop's answer moves
+   * GetForegroundWindow later): the window is the foreground window. */
+  exclusive_topmost(hwnd);
+  return 0;
 }
 /* fx-wormsplay: Windows' DirectDraw gives the exclusive full-screen window
  * the size of the display mode SetDisplayMode sets. Wine 9.0 dlls/ddraw/
@@ -489,6 +579,26 @@ static char *put_number(char *at, char *end, DWORD value) {
   while (n && at < end)
     *at++ = digits[--n];
   return at;
+}
+/* fx-ddrawtop: "[ddraw] exclusive-band hwnd= change= exstyle=", one line
+ * when DirectDraw decides the exclusive window's band, at most 4 per kind
+ * and process, never per frame. change: 1 made topmost at the exclusive
+ * level, 2 left alone (not the foreground window), 3 made non-topmost at
+ * DDSCL_NORMAL, 4 given back by the restore timer. */
+static void band_record(uintptr_t hwnd, DWORD change, DWORD exstyle) {
+  static DWORD written[5];
+  if (change >= 5 || written[change] >= 4)
+    return;
+  written[change]++;
+  char line[120], *at = line, *end = line + sizeof(line) - 1;
+  const char *names[] = {"[ddraw] exclusive-band hwnd=", " change=", " exstyle="};
+  DWORD values[] = {(DWORD)hwnd, change, exstyle};
+  for (unsigned i = 0; i < 3; i++) {
+    at = put_text(at, end, names[i]);
+    at = put_number(at, end, values[i]);
+  }
+  *at = 0;
+  w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, (DWORD)(at - line), 0);
 }
 void dd_native_record_modes(DWORD generation, DWORD flags, DWORD width,
                             DWORD height, DWORD bpp, DWORD given, DWORD stopped) {
