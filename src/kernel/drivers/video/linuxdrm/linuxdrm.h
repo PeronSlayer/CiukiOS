@@ -77,7 +77,8 @@ struct linuxdrm_platform {
      * NULL: the pages stay write-back (recorded once; doc 4.6). Round 6
      * (lead decision N7): LINUXDRM_CACHING_KEPT_WB when a write-combining
      * request leaves the pages write-back because the CPU has no PAT
-     * (never UC- instead); the layer then records them as cached (client
+     * (never UC- instead; fx-patwc round 2: the kernel makes them UC- and
+     * answers 0 on the PAT-erratum CPUs, as Linux); the layer then records them as cached (client
      * mappings and views follow, no mixed alias) and writes the CPU caches
      * back before each request while such pages are bound in the AGP
      * aperture (doc 16.3). */

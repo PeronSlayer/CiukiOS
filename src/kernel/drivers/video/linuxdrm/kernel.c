@@ -253,15 +253,36 @@ static void ldk_dma_free(void *ctx, void *page, uint32_t bus) { ldk_dma_free_run
  * CPU without PAT keeps them write-back (Linux would make them UC-) and the
  * layer writes the caches back around AGP use. Uncached and write-back
  * requests change the direct map on every CPU (PCD|PWT is UC without PAT). */
+/* fx-patwc round 2 (lead decision 1, review F1): on the CPUs Linux turns
+ * PAT off for its WC erratum (mtrr_pat_wc_erratum: Intel family 6, model
+ * < 15, Pentium Pro to Core Duo) the request takes Linux's own no-PAT path
+ * instead of N7: set_pages_array_wc makes the pages UC- ("If WC, set to UC-
+ * first and then WC", set_memory.c _set_pages_array 2171-2182, and WC is
+ * itself UC- without PAT: memtype.c init_cache_modes 297-317, "When WC or
+ * WP is used, it is redirected to UC-"). vmm_cache_pte(WC) is PCD there, so
+ * the direct map, the layer's vmaps (the pages' own type) and the client
+ * frames (frame_bits, vmm_cache_pte of the recorded WC) all agree; the
+ * request answers 0, nothing is kept write-back, and the per-request cache
+ * write-back of N7 (device.c, agp.c ldrm_agp_coherence) does not run for
+ * these pages. Uncached RAM under the WB MTRR is UC (Intel SDM Vol. 3A
+ * Table 12-7), coherent for the bus master without a flush. N7 stays for
+ * every other CPU whose PAT gives no WC. */
 static int ldk_set_caching(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching)
 {
     (void)ctx; (void)virt;
+    bool uc_minus = false;
     if (caching == LINUXDRM_CACHING_WC && !mtrr_pat_write_combining()) {
-        ldk.stats.caching_kept_wb++;
-        return LINUXDRM_CACHING_KEPT_WB;
+        if (!mtrr_pat_wc_erratum()) {
+            ldk.stats.caching_kept_wb++;
+            return LINUXDRM_CACHING_KEPT_WB;
+        }
+        uc_minus = true;
     }
     int e = vmm_direct_caching(bus, pages, vmm_cache_pte(caching));
     if (e) ldk.stats.caching_refused++;
+    else if (uc_minus && !ldk.stats.caching_uc_minus++)
+        klog("[linuxdrm] write-combining of RAM pages unavailable (PAT erratum CPU): pages uncached (UC-), "
+             "as Linux without PAT");
     return e;
 }
 
@@ -426,8 +447,8 @@ static void ldk_phys_wc_del(void *ctx, int handle)
 {
     (void)ctx;
     if (handle < MTRR_PHYS_WC_OFFSET) return;
-    mtrr_phys_wc_del(handle);
-    if (ldk.stats.phys_wc_pairs) ldk.stats.phys_wc_pairs--;
+    /* Round 2 (review F5): only a handle that named a live use counts. */
+    if (mtrr_phys_wc_del(handle) && ldk.stats.phys_wc_pairs) ldk.stats.phys_wc_pairs--;
 }
 
 static const struct linuxdrm_platform platform = {

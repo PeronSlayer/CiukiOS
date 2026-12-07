@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mtrr.h>
+#include <ciuki/registry.h>
 
 #define MTRR_CAP       0xFEu
 #define MTRR_BASE      0x200u
@@ -38,6 +39,13 @@ static bool attempted, enabled;
 static uint32_t framebuffer_phys, framebuffer_bytes;
 
 static bool power_of_two(uint64_t n) { return n && !(n & (n - 1)); }
+/* fx-patwc round 2: result names compared (the kernel library has only
+ * the bounded string compare). */
+static bool is(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
 static uint64_t round_power(uint64_t n)
 {
     uint64_t size = PAGE_SIZE;
@@ -571,11 +579,23 @@ static struct mtrr_state device_state;
  * range overlapping any valid pair (BIOS, framebuffer, another device) is
  * refused unless one exactly equal pair of the same type is there already
  * and nobody here owns it, as Linux mtrr_add_page refuses an overlap
- * ("overlaps existing", mtrr/mtrr.c 341-379). An entry is one holder (no
- * reference count): a repeated identical request answers its first result,
- * and mtrr_device_release gives its pairs back. */
+ * ("overlaps existing", mtrr/mtrr.c 341-379). A repeated identical
+ * request answers its first result (round 2: a use more, below), and the
+ * last use's release gives the pairs back. */
 #define DEVICE_RANGES 8u
-struct device_range { uint32_t phys, wc_bytes, uc_bytes; bool tried, ok; unsigned programmed, slot[2]; };
+/* fx-patwc round 2 (review F5): Linux counts the uses of an MTRR (mtrr_add_page
+ * "++mtrr_usage_table[i]" for an identical or enclosing range of the same
+ * type, mtrr_del_page clears it at zero, mtrr.c 366-394, 518-519).
+ * arch_phys_wc_add/del callers are symmetric (radeon_bo_init/fini, i915,
+ * nouveau): each counts one use (phys_uses). The direct holders (the Savage
+ * BCI alias re-asks at every remap and releases once, Voodoo binds once) keep
+ * one flag: a repeated request is not a second use. The pairs go back when
+ * the last use of either kind does. */
+struct device_range {
+    uint32_t phys, wc_bytes, uc_bytes;
+    bool tried, ok, direct;
+    unsigned programmed, slot[2], phys_uses;
+};
 static struct device_range devices[DEVICE_RANGES];
 static bool exact_pair(const struct mtrr_state *s, const struct mtrr_pair *p, uint64_t base, uint64_t size,
                        unsigned type)
@@ -601,7 +621,21 @@ static struct device_range *device_find(uint32_t phys, uint32_t wc_bytes, uint32
             devices[i].uc_bytes == uc_bytes) return &devices[i];
     return 0;
 }
+/* fx-patwc round 2 (review F4): refusals that can change while the system
+ * runs (another holder gives its pairs back, caches are re-enabled) are not
+ * cached: the entry is freed and the next request is decided afresh. The
+ * others (CPU, MTRR capability, shape, firmware ranges, a failed readback)
+ * stay cached, and a cached refusal's entry is the first one a new range
+ * takes, so failures never fill the table. */
+static bool device_refusal_transient(const char *why)
+{
+    return is(why, "no-free-range") || is(why, "range-in-use") || is(why, "caches-disabled");
+}
+static int device_wc(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes, bool phys_wc);
 bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
+{ return device_wc(phys, wc_bytes, uc_bytes, false) >= 0; }
+/* The entry index on success (the pairs are held for this use), -1 refused. */
+static int device_wc(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes, bool phys_wc)
 {
     uint32_t flags = irq_save();
     struct mtrr_state *s = &device_state;
@@ -613,9 +647,11 @@ bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_b
     uint32_t a, b, c, d;
     struct device_range *dev = device_find(phys, wc_bytes, uc_bytes);
     if (dev) {
-        ok = dev->ok;
+        int index = dev->ok ? (int)(dev - devices) : -1;
+        if (dev->ok && phys_wc) dev->phys_uses++;
+        else if (dev->ok) dev->direct = true;
         irq_restore(flags);
-        return ok;
+        return index;
     }
     if (!power_of_two(wc_bytes) || wc_bytes < PAGE_SIZE || (phys & (wc_bytes - 1)) || phys < 0x100000u ||
         (uint64_t)phys + wc_bytes > 0x100000000ull ||
@@ -623,6 +659,8 @@ bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_b
     why = "no-entry";
     for (unsigned i = 0; i < DEVICE_RANGES && !dev; i++)
         if (!devices[i].tried) dev = &devices[i];
+    for (unsigned i = 0; i < DEVICE_RANGES && !dev; i++)
+        if (!devices[i].ok) dev = &devices[i];   /* round 2 (F4): a cached refusal gives way */
     if (!dev) goto done;
     *dev = (struct device_range){.phys = phys, .wc_bytes = wc_bytes, .uc_bytes = uc_bytes, .tried = true};
     why = "no-cpuid";
@@ -698,13 +736,20 @@ bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_b
     }
     ok = why[0] == 'o';
     dev->ok = ok;
-    if (ok) { dev->programmed = programmed; dev->slot[0] = r[0].slot; dev->slot[1] = r[1].slot; }
+    if (ok) {
+        dev->programmed = programmed; dev->slot[0] = r[0].slot; dev->slot[1] = r[1].slot;
+        if (phys_wc) dev->phys_uses = 1;
+        else dev->direct = true;
+    }
 done:
+    if (!ok && dev && device_refusal_transient(why)) memset(dev, 0, sizeof(*dev));   /* round 2 (F4) */
     irq_restore(flags);
     klog("[mm] mtrr device wc base=%08x size=%u uc=%u result=%s programmed=%u reused=%u",
-         phys, wc_bytes, uc_bytes, why, (programmed & 1u) + (programmed >> 1 & 1u),
+         phys, wc_bytes, uc_bytes, why,
+         /* round 2: pairs written (a refusal before the writes wrote none) */
+         ok || is(why, "readback-failed") ? (programmed & 1u) + (programmed >> 1 & 1u) : 0u,
          (unsigned)r[0].have + (unsigned)(n > 1 && r[1].have));
-    return ok;
+    return ok && dev ? (int)(dev - devices) : -1;
 }
 
 /* fx-bciwc round 2 (review F6), fx-patwc: give a device range back. The
@@ -717,18 +762,15 @@ done:
  * with enable FALSE). The entry is then free: the next request for the
  * range is decided afresh. The caller has revoked its write-combining
  * aliases; an uncached alias stays UC (Table 12-7). Thread context, UP. */
-bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes)
+/* Interrupts are off. The pairs of `dev` go back (each only as this module
+ * wrote it) and the entry is freed; *released counts the pairs cleared. */
+static const char *device_release_pairs(struct device_range *dev, unsigned *released)
 {
-    uint32_t flags = irq_save();
-    struct device_range *dev = 0;
-    for (unsigned i = 0; i < DEVICE_RANGES && !dev; i++)
-        if (devices[i].tried && devices[i].ok && devices[i].phys == phys && devices[i].wc_bytes == wc_bytes)
-            dev = &devices[i];
-    if (!dev) { irq_restore(flags); return false; }
     const char *why = "ok";
-    unsigned released = 0, clear = 0;
-    const uint32_t size[2] = {dev->wc_bytes, dev->uc_bytes};
+    unsigned clear = 0;
+    const uint32_t phys = dev->phys, size[2] = {dev->wc_bytes, dev->uc_bytes};
     const unsigned type[2] = {TYPE_WC, TYPE_UC};
+    *released = 0;
     for (unsigned k = 0; k < 2; k++) {
         if (!(dev->programmed & (1u << k))) continue;
         const uint32_t msr = MTRR_BASE + 2 * dev->slot[k];
@@ -746,7 +788,7 @@ bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes)
             const uint32_t msr = MTRR_BASE + 2 * dev->slot[k];
             wrmsr(msr + 1, 0);
             wrmsr(msr, 0);
-            released++;
+            (*released)++;
         }
         set_end(def, regs);
         for (unsigned k = 0; k < 2; k++)
@@ -754,9 +796,26 @@ bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes)
         if (rdmsr(MTRR_DEF) != def) why = "readback-failed";
     }
     memset(dev, 0, sizeof(*dev));
+    return why;
+}
+/* Round 2 (F5): the direct holder's use goes; the pairs stay while an
+ * arch_phys_wc_add use of the same range remains (result=shared). */
+bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes)
+{
+    uint32_t flags = irq_save();
+    struct device_range *dev = 0;
+    for (unsigned i = 0; i < DEVICE_RANGES && !dev; i++)
+        if (devices[i].tried && devices[i].ok && devices[i].phys == phys && devices[i].wc_bytes == wc_bytes)
+            dev = &devices[i];
+    if (!dev) { irq_restore(flags); return false; }
+    const char *why = "shared";
+    unsigned released = 0, users = dev->phys_uses;
+    dev->direct = false;
+    if (!users) why = device_release_pairs(dev, &released);
     irq_restore(flags);
-    klog("[mm] mtrr device wc release base=%08x size=%u result=%s released=%u", phys, wc_bytes, why, released);
-    return why[0] == 'o';
+    klog("[mm] mtrr device wc release base=%08x size=%u result=%s released=%u users=%u", phys, wc_bytes, why,
+         released, users);
+    return why[0] == 'o' || why[0] == 's';
 }
 
 /* fx-patwc: true when every page of [phys, phys + bytes) is write-combined
@@ -772,6 +831,10 @@ bool mtrr_wc_covers(uint32_t phys, uint32_t bytes)
     uint32_t flags = irq_save();
     bool inside = false;
     const uint64_t end = (uint64_t)phys + bytes;
+    /* Round 2: inside one of the framebuffer's pairs (an enclosing pair,
+     * framebuffer_enclose, may start below the frame). */
+    for (unsigned i = 0; enabled && i < owned.count && !inside; i++)
+        inside = phys >= owned.range[i].base && end <= owned.range[i].base + owned.range[i].size;
     for (unsigned i = 0; i < DEVICE_RANGES && !inside; i++) {
         const struct device_range *dev = &devices[i];
         if (!dev->tried || !dev->ok) continue;
@@ -782,47 +845,226 @@ bool mtrr_wc_covers(uint32_t phys, uint32_t bytes)
     return inside;
 }
 
+/* fx-patwc round 2 (review F2): Linux mtrr_add_page (v6.1 arch/x86/kernel/
+ * cpu/mtrr/mtrr.c 341-394): a new range that encloses an existing range of
+ * the same type replaces it ("New region encloses an existing region",
+ * replace = i; get_free_region hands back that register, which takes the
+ * new range and the old one's use count). Here the new WC range encloses
+ * every pair the framebuffer holds and the whole frame: those pairs are
+ * retired and the one pair is written in the same SDM 12.11.8 sequence
+ * (program_wc), so the frame goes from WC to WC, never through UC outside
+ * the sequence itself. Only one naturally aligned power of two (Linux
+ * generic_validate_add_page, generic.c 862-898) that range_safe accepts
+ * (no other valid pair, no E820 range other than reserved). The new pair
+ * is the framebuffer's: mtrr_framebuffer_covers and a later reconfigure see
+ * it. Thread context, UP. True when the range is WC afterwards. */
+static bool framebuffer_enclose(uint32_t phys, uint32_t bytes)
+{
+    uint32_t flags = irq_save();
+    const char *why = "not-enabled";
+    struct wc_plan plan = {0};
+    bool done_ok = false, programmed = false;
+    const uint64_t end = (uint64_t)phys + bytes;
+    if (!enabled) goto done;
+    why = "invalid-range";
+    if (!power_of_two(bytes) || bytes < PAGE_SIZE || (phys & (bytes - 1)) || phys < 0x100000u ||
+        end > 0x100000000ull) goto done;
+    why = "not-enclosing";
+    if (framebuffer_phys < phys || (uint64_t)framebuffer_phys + framebuffer_bytes > end) goto done;
+    for (unsigned i = 0; i < owned.count; i++)
+        if (owned.range[i].base < phys || owned.range[i].base + owned.range[i].size > end) goto done;
+    why = "caches-disabled";
+    if (read_cr0() & (CR0_CD | CR0_NW)) goto done;
+    state.def = rdmsr(MTRR_DEF);
+    for (unsigned i = 0; i < state.count; i++) {
+        state.pair[i].base = rdmsr(MTRR_BASE + 2 * i);
+        state.pair[i].mask = rdmsr(MTRR_BASE + 2 * i + 1);
+    }
+    for (unsigned i = 0; i < owned.count; i++) {
+        const struct wc_range *r = &owned.range[i];
+        const struct mtrr_pair *pair = &state.pair[r->slot];
+        why = "owned-range-changed";
+        if (r->slot >= state.count || pair->base != (r->base | TYPE_WC) ||
+            pair->mask != ((address_mask(state.bits) & ~(r->size - 1)) | MTRR_VALID)) goto done;
+    }
+    for (unsigned i = 0; i < owned.count; i++)
+        state.pair[owned.range[i].slot] = original[i];
+    why = plan_wc(&state, phys, bytes, bytes, &plan);
+    if (!is(why, "ok") || plan.count != 1 || plan.range[0].base != phys || plan.range[0].size != bytes) {
+        if (is(why, "ok") || is(why, "partial")) why = "unsafe-range";   /* not one pair */
+        plan.count = 0;
+        goto done;
+    }
+    plan.covered = end - framebuffer_phys;   /* the prefix from the frame's base */
+    programmed = true;
+    done_ok = program_wc(&state, &plan);
+    for (unsigned i = 0; i < plan.count; i++)
+        original[i] = state.pair[plan.range[i].slot];
+    owned = plan;
+    if (!done_ok) { enabled = false; why = "readback-failed"; }
+done:
+    irq_restore(flags);
+    klog("[display] mtrr wc enclose base=%08x size=%u result=%s ranges=%u covered=%llu",
+         phys, bytes, why, programmed ? plan.count : 0u, done_ok ? plan.covered : 0ull);
+    if (done_ok)
+        klog("[display] mtrr wc base=%08x size=%llu result=ok slot=%u",
+             (uint32_t)plan.range[0].base, plan.range[0].size, plan.range[0].slot);
+    return done_ok;
+}
+
+/* fx-patwc round 2: the PCI memory BARs (BARs 0-5 of normal-header
+ * functions, registry.c's sizes and flags). display_only: true when a BAR
+ * of a display controller (class 03h) overlaps [phys, phys + bytes) (review
+ * F3: such memory may hold the framebuffer later, a text-mode boot's first
+ * mode set or a display owner that moves the frame there, and a device pair
+ * over it would make the framebuffer's plan refuse, range_safe, and its
+ * scanout stay UC). Otherwise: true when one memory BAR of any function
+ * holds all of it (review F2: an enclosing pair covers device memory only,
+ * never the chipset's, APIC or firmware ranges around it, which E820 may
+ * list as reserved, a type range_safe lets through for the PCI hole). */
+static bool pci_memory_bar(uint32_t phys, uint32_t bytes, bool display_only)
+{
+    const uint64_t end = (uint64_t)phys + bytes;
+    for (unsigned i = 0, n = pci_count(); i < n; i++) {
+        const struct pci_func *f = pci_get(i);
+        if (!f || f->vendor == 0xffffu || (f->header_type & 0x7fu)) continue;
+        if (display_only && f->class_code != 0x03u) continue;
+        for (unsigned b = 0; b < 6; b++) {
+            const uint32_t size = pci_bar_bytes(f, b);
+            if (!size || (f->bar[b] & 1u) || !(pci_bar_flags(f, b) & PCI_RES_MEM)) continue;
+            const uint64_t base = f->bar[b] & ~0xFu;
+            if (display_only ? overlaps(phys, bytes, base, size) : phys >= base && end <= base + size) return true;
+        }
+    }
+    return false;
+}
+
 /* fx-patwc: Linux arch_phys_wc_add/arch_phys_wc_del (v6.1 arch/x86/kernel/
  * cpu/mtrr/mtrr.c 565-598) for the Linux DRM ports (radeon_bo_init's VRAM
- * aperture, radeon's AGP aperture, i915's GMADR): nothing to do (0) where
- * the PAT gives WC ("if (pat_enabled() || !mtrr_enabled()) return 0"),
- * else a WC variable MTRR, the handle MTRR_PHYS_WC_OFFSET + the device
- * entry, as Linux returns its register + MTRR_TO_PHYS_WC_OFFSET. A range
- * that starts at the framebuffer's base grows the framebuffer's own pairs
- * instead (mtrr_framebuffer_extend, as radeon2d and nouveau61 do; Linux's
- * mtrr_add_page lets a new WC range enclose an existing WC one, 352-358),
- * a range the framebuffer pairs already cover needs nothing; both answer
- * 0 and stay with the framebuffer. Any other range that holds the frame's
- * first byte is refused rather than given a device pair the framebuffer's
- * later plan would collide with. A refusal answers a negative errno
- * (Linux: "Failed to add WC MTRR ... performance may suffer"): the mapping
- * stays UC-, which is UC there. Thread context, UP. */
+ * aperture, radeon's AGP aperture, i915's GMADR, nouveau's BAR1): nothing
+ * to do (0) where the PAT gives WC ("if (pat_enabled() || !mtrr_enabled())
+ * return 0"), else a WC variable MTRR, the handle MTRR_PHYS_WC_OFFSET + the
+ * device entry, as Linux returns its register + MTRR_TO_PHYS_WC_OFFSET.
+ * A range the framebuffer's pairs already cover needs nothing (0). Round 2,
+ * a range over the frame or its pairs (review F2), in this order, all
+ * answering 0 (the pairs stay the framebuffer's, nothing to delete):
+ *   enclosed  one aligned power-of-two pair over the whole request, inside
+ *             one PCI memory BAR, that encloses the frame and its pairs
+ *             replaces them (framebuffer_enclose: Linux's replacement in
+ *             mtrr_add_page);
+ *   extended  a request at the frame's base grows its pairs
+ *             (mtrr_framebuffer_extend: radeon2d's and nouveau61's way);
+ *   partial   else, at the frame's base, the pairs grow to the video memory
+ *             really there (aperture_extent: bootinfo/VBE) when that adds
+ *             to them; the rest of the request stays UC- (UC).
+ * Any other range over the frame is refused (framebuffer-range), as is a
+ * range over a display controller's memory BAR (display-bar, review F3:
+ * that memory may hold the framebuffer later, whose plan a device pair
+ * would block). A refusal answers a negative errno (Linux: "Failed to add
+ * WC MTRR ... performance may suffer") and the mapping stays UC-, UC there.
+ * Every outcome but a device pair (its own record) is recorded once per call
+ * as `[mm] mtrr phys wc ... result=`. Thread context, UP. */
 int mtrr_phys_wc_add(uint32_t phys, uint32_t bytes)
 {
     if (mtrr_pat_write_combining()) return 0;
     if (!bytes || (uint64_t)phys + bytes > 0x100000000ull) return -EINVAL;
     uint32_t flags = irq_save();
-    const bool frame = enabled && phys == framebuffer_phys;
+    const uint64_t end = (uint64_t)phys + bytes;
+    uint64_t lo = framebuffer_phys, hi = (uint64_t)framebuffer_phys + framebuffer_bytes, before = owned.covered;
+    bool in_pair = false;
+    for (unsigned i = 0; enabled && i < owned.count; i++) {
+        const struct wc_range *r = &owned.range[i];
+        if (r->base < lo) lo = r->base;
+        if (r->base + r->size > hi) hi = r->base + r->size;
+        if (phys >= r->base && end <= r->base + r->size) in_pair = true;
+    }
+    const bool frame = enabled && phys < hi && lo < end;
+    const bool at_base = frame && phys == framebuffer_phys;
     /* The frame's range belongs to the framebuffer's pairs: a device pair
      * there would make the framebuffer's (re)plan refuse it (range_safe). */
     const bool holds_frame = (attempted && framebuffer_phys && overlaps(phys, bytes, framebuffer_phys, 1)) ||
         (!(g_boot.flags & CBI_F_TEXT_MODE) && g_boot.fb_phys && overlaps(phys, bytes, g_boot.fb_phys, 1));
     irq_restore(flags);
-    if (frame) return mtrr_framebuffer_extend(phys, bytes) ? 0 : -ENOSPC;
-    if (mtrr_framebuffer_covers(phys, bytes)) return 0;
-    if (holds_frame) {
-        klog("[mm] mtrr phys wc base=%08x size=%u result=framebuffer-range", phys, bytes);
-        return -ENOSPC;
+    const char *why = "framebuffer";
+    if (in_pair || mtrr_framebuffer_covers(phys, bytes)) goto frame_done;
+    if (frame) {
+        why = "enclosed";
+        if (power_of_two(bytes) && !(phys & (bytes - 1)) && phys <= lo && hi <= end &&
+            pci_memory_bar(phys, bytes, false) && framebuffer_enclose(phys, bytes)) goto frame_done;
+        why = "framebuffer-range";
+        if (!at_base) goto refused;
+        /* mtrr_framebuffer_extend's own limit: the bootinfo/VBE video
+         * memory, else the request (aperture_extent). */
+        const uint64_t extent = aperture_extent(bytes) & ~(uint64_t)(PAGE_SIZE - 1);
+        why = "extended";
+        if ((uint64_t)bytes <= extent) {
+            if (mtrr_framebuffer_extend(phys, bytes)) goto frame_done;
+        } else {
+            /* A BAR larger than the video memory: the pairs grow over the
+             * memory really there, the rest of the request stays UC. */
+            why = "partial";
+            if (extent > before && mtrr_framebuffer_extend(phys, (uint32_t)extent)) goto frame_done;
+        }
+        why = "kept";   /* nothing added: the frame keeps its pairs, the rest is UC */
+        goto frame_done;
     }
-    if (!mtrr_device_write_combining(phys, bytes, 0)) return -ENOSPC;
-    const struct device_range *dev = device_find(phys, bytes, 0);
-    return dev ? MTRR_PHYS_WC_OFFSET + (int)(dev - devices) : 0;
+    why = "framebuffer-range";
+    if (holds_frame) goto refused;
+    why = "display-bar";
+    if (pci_memory_bar(phys, bytes, true)) goto refused;
+    /* Linux counts a use of an existing pair that encloses the request
+     * ("New region is enclosed by an existing region", mtrr.c 366-378):
+     * an identical range (device_wc) or one inside a device pair. */
+    flags = irq_save();
+    for (unsigned i = 0; i < DEVICE_RANGES; i++) {
+        struct device_range *dev = &devices[i];
+        if (!dev->tried || !dev->ok || dev->uc_bytes || (dev->phys == phys && dev->wc_bytes == bytes) ||
+            phys < dev->phys || end > (uint64_t)dev->phys + dev->wc_bytes) continue;
+        dev->phys_uses++;
+        const uint32_t pair = dev->phys, pair_bytes = dev->wc_bytes;
+        const unsigned users = dev->phys_uses + (dev->direct ? 1u : 0u);
+        irq_restore(flags);
+        klog("[mm] mtrr phys wc base=%08x size=%u result=device-range pair=%08x/%u users=%u", phys, bytes, pair,
+             pair_bytes, users);
+        return MTRR_PHYS_WC_OFFSET + (int)i;
+    }
+    irq_restore(flags);
+    int index = device_wc(phys, bytes, 0, true);
+    return index >= 0 ? MTRR_PHYS_WC_OFFSET + index : -ENOSPC;
+frame_done:;
+    uint64_t covered = bytes;   /* inside one pair, or an enclosing pair below the frame's base */
+    flags = irq_save();
+    if (!enabled) covered = 0;
+    else if (!in_pair && phys >= framebuffer_phys) {
+        const uint64_t top = (uint64_t)framebuffer_phys + owned.covered;
+        covered = top > phys ? top - phys : 0;
+        if (covered > bytes) covered = bytes;
+    }
+    irq_restore(flags);
+    klog("[mm] mtrr phys wc base=%08x size=%u result=%s covered=%llu", phys, bytes, why, covered);
+    return is(why, "kept") ? -ENOSPC : 0;
+refused:
+    klog("[mm] mtrr phys wc base=%08x size=%u result=%s covered=0", phys, bytes, why);
+    return -ENOSPC;
 }
-void mtrr_phys_wc_del(int handle)
+/* Round 2 (F5): one arch_phys_wc_add use goes back; the pairs with the
+ * last use (and no direct holder), as Linux mtrr_del_page (mtrr.c 514-519).
+ * True when the handle named a live use. 0 and negative handles, and
+ * handles of entries without such a use, are ignored. */
+bool mtrr_phys_wc_del(int handle)
 {
-    if (handle < MTRR_PHYS_WC_OFFSET || handle >= MTRR_PHYS_WC_OFFSET + (int)DEVICE_RANGES) return;
-    const struct device_range *dev = &devices[handle - MTRR_PHYS_WC_OFFSET];
-    if (dev->tried && dev->ok && !dev->uc_bytes) (void)mtrr_device_release(dev->phys, dev->wc_bytes);
+    if (handle < MTRR_PHYS_WC_OFFSET || handle >= MTRR_PHYS_WC_OFFSET + (int)DEVICE_RANGES) return false;
+    uint32_t flags = irq_save();
+    struct device_range *dev = &devices[handle - MTRR_PHYS_WC_OFFSET];
+    if (!dev->tried || !dev->ok || dev->uc_bytes || !dev->phys_uses) { irq_restore(flags); return false; }
+    const uint32_t phys = dev->phys, bytes = dev->wc_bytes;
+    const char *why = "shared";
+    unsigned released = 0, users = --dev->phys_uses + (dev->direct ? 1u : 0u);
+    if (!users) why = device_release_pairs(dev, &released);
+    irq_restore(flags);
+    klog("[mm] mtrr device wc release base=%08x size=%u result=%s released=%u users=%u", phys, bytes, why,
+         released, users);
+    return true;
 }
 
 void framebuffer_write_drain(void) { if (enabled) cpu_write_drain(); }

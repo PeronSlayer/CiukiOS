@@ -140,6 +140,10 @@ uint32_t ldk_test_direct_type(uint32_t p) { return *type_slot(p); }
  * fixture's CPU has PAT unless a case clears it. */
 static bool cpu_pat = true;
 bool mtrr_pat_write_combining(void) { return cpu_pat; }
+/* fx-patwc round 2: an Intel family 6 model < 15 part (mtrr.c), where
+ * mtrr_pat_write_combining is false too. */
+static bool cpu_erratum;
+bool mtrr_pat_wc_erratum(void) { return cpu_erratum; }
 /* fx-patwc: core/mtrr.c mtrr_phys_wc_add/del (Linux arch_phys_wc_add/del),
  * as the kernel answers: 0 with PAT WC, a handle >= 1000 or a refusal. */
 static int phys_wc_answer;
@@ -148,9 +152,13 @@ static uint32_t phys_wc_base, phys_wc_bytes;
 static int phys_wc_deleted;
 int mtrr_phys_wc_add(uint32_t phys, uint32_t bytes)
 { phys_wc_adds++; phys_wc_base = phys; phys_wc_bytes = bytes; return cpu_pat ? 0 : phys_wc_answer; }
-void mtrr_phys_wc_del(int handle) { phys_wc_dels++; phys_wc_deleted = handle; }
-/* PAT index 1 is WC (mtrr.c): PWT; UC: PCD|PWT; WB: 0 (vmm_cache_pte). */
-uint32_t vmm_cache_pte(int mode) { return mode == 2 ? PTE_PCD | PTE_PWT : mode == 1 ? PTE_PWT : 0; }
+/* Round 2 (F5): true when the handle named a live use. */
+static bool phys_wc_del_answer = true;
+bool mtrr_phys_wc_del(int handle) { phys_wc_dels++; phys_wc_deleted = handle; return phys_wc_del_answer; }
+/* PAT index 1 is WC (mtrr.c): PWT; without PAT WC: PCD (UC-); UC: PCD|PWT;
+ * WB: 0 (vmm_cache_pte). */
+uint32_t vmm_cache_pte(int mode)
+{ return mode == 2 ? PTE_PCD | PTE_PWT : mode == 1 ? (cpu_pat ? PTE_PWT : PTE_PCD) : 0; }
 int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache)
 {
     caching_calls++;
@@ -291,9 +299,12 @@ int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end)
 }
 int linuxdrm_user_release(uint32_t pid) { CHECK(locked); releases++; inv_pid = pid; return 0; }
 static char last_log[200];
+static unsigned klogs;
+#define klog_last last_log
 void klog(const char *fmt, ...)
 {
     va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof(last_log), fmt, ap); va_end(ap);
+    klogs++;
 }
 int udelay(uint32_t us) { (void)us; return 0; }
 void kpreempt_point(void) { }
@@ -529,11 +540,29 @@ int main(void)
     CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_UC) && caching_calls == c0 + 1 &&
           ldk_test_direct_type(bus) == (PTE_PCD | PTE_PWT));
     CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_CACHED) && ldk_test_direct_type(bus) == 0);
+    /* fx-patwc round 2 (lead decision 1, review F1): on a PAT-erratum part
+     * (Pentium III-M 6b1) a WC request follows Linux without PAT: the
+     * direct map becomes UC- (PCD), the request answers 0 (nothing kept
+     * write-back, so no per-request cache write-back), recorded once. */
+    cpu_erratum = true;
+    c0 = caching_calls;
+    unsigned logs0 = klogs;
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) && caching_calls == c0 + 1 &&
+          ldk_test_direct_type(bus) == PTE_PCD);
+    CHECK(klogs == logs0 + 1 && strstr(klog_last, "pages uncached (UC-), as Linux without PAT"));
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_CACHED) && ldk_test_direct_type(bus) == 0);
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) && ldk_test_direct_type(bus) == PTE_PCD &&
+          klogs == logs0 + 1);                                  /* the record once */
+    caching_error = -ENOMEM;                                    /* a refused change is not counted as UC- */
+    CHECK(p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_CACHED) == -ENOMEM);
+    caching_error = 0;
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_CACHED) && ldk_test_direct_type(bus) == 0);
+    cpu_erratum = false;
     cpu_pat = true;
     CHECK(type0 == PTE_PWT && !p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) &&
           ldk_test_direct_type(bus) == type0);                 /* back to the WC page the next case frees */
     linuxdrm_kernel_get_stats(&st);
-    CHECK(st.caching_kept_wb == 1 && st.caching_refused == 1);
+    CHECK(st.caching_kept_wb == 1 && st.caching_refused == 2 && st.caching_uc_minus == 2);
     /* A run still not write-back at its free (a refused restore) is kept:
      * never handed to the PMM with another type. */
     p->dma_free_run(p->ctx, wc, bus, 2);
@@ -711,8 +740,17 @@ int main(void)
         struct linuxdrm_kernel_stats wst;
         linuxdrm_kernel_get_stats(&wst);
         CHECK(wst.phys_wc_pairs == 1 && wst.phys_wc_refused == 0);
+        /* Round 2 (F5): a del the kernel says named no live use (a stale
+         * handle) leaves the count alone. */
+        phys_wc_del_answer = false;
+        p->phys_wc_del(p->ctx, 1003);
+        linuxdrm_kernel_get_stats(&wst);
+        CHECK(phys_wc_dels == 1 && wst.phys_wc_pairs == 1);
+        phys_wc_del_answer = true; phys_wc_dels = 0;
         p->phys_wc_del(p->ctx, 1003);
         CHECK(phys_wc_dels == 1 && phys_wc_deleted == 1003);
+        linuxdrm_kernel_get_stats(&wst);
+        CHECK(wst.phys_wc_pairs == 0);
         phys_wc_answer = -28;
         CHECK(p->phys_wc_add(p->ctx, 0xa0000000u, 64u << 20) == -28);
         p->phys_wc_del(p->ctx, -28); p->phys_wc_del(p->ctx, 0);
