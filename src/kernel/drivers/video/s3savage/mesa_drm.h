@@ -43,6 +43,9 @@ struct mesa_drm_host {
      * the command. */
     int (*plane)(void *,unsigned,int32_t,int32_t,int32_t,int32_t,int);
 };
+/* The faked-DMA buffer of Linux savage_bci.c (SAVAGE_FAKE_DMA_SIZE bytes:
+ * four pages of SAVAGE_DMA_PAGE_SIZE dwords). */
+#define MESA_DRM_DMA_WORDS 4096u
 struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
     uint32_t heap_first,heap_bytes;
@@ -70,7 +73,9 @@ struct mesa_drm_config {
 /* Round 2: vertex_bytes is the vertex data the command buffers named,
  * vertex_skipped the leading part of it that was not copied because no
  * draw of its command buffer named it (stage_copy). */
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped,vertex_bytes,vertex_skipped; };
+/* fx-q3net2: host_buffers, flushes (and control starts) that took the
+ * host's faked-DMA buffer (mesa_drm_set_dma_buffer). */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped,vertex_bytes,vertex_skipped,host_buffers; };
 /* fx-q3scanout (owner decision 2026-12-04; docs/validation/fx-q3scanout.md):
  * the front-plane hooks of a host (mesa_drm_set_front), kept out of
  * mesa_drm_host so its positional initializers stay valid. Both are called
@@ -162,6 +167,15 @@ void mesa_drm_get_refusal(const struct mesa_drm *,struct mesa_drm_refusal *);
  * do, nothing reads the result). Not set: host.plane is asked for every
  * draw, as before. */
 void mesa_drm_set_plane_pending(struct mesa_drm *,int (*pending)(void *,unsigned));
+/* fx-q3net2, optional (kept out of mesa_drm_host so its positional
+ * initializers stay valid): the buffer (MESA_DRM_DMA_WORDS words) upstream
+ * writes its next faked-DMA words into, or NULL for the verifier's own.
+ * Asked with no word in the faked buffer: when a control starts and after
+ * every flush handed to submit/submit_more. A buffer the host keeps after a
+ * flush (lent to its queue, submitq.h drm_submitq_lend) is never returned
+ * again before every word of it was handed to the engine, so the words the
+ * engine reads are those the verifier wrote. */
+void mesa_drm_set_dma_buffer(struct mesa_drm *,uint32_t *(*buffer)(void *));
 
 /* Private diagnostic observer: only successful, fully staged/verified buffers.
  * The callback must consume borrowed bytes before returning. */

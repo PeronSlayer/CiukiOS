@@ -111,9 +111,100 @@ static void bounds(void)
     CHECK(!drm_submitq_ready(&none) && !drm_submitq_room(&none,1));
     puts("drm submitq: ring wrap keeps order, word and fence bounds refuse without a side effect, discard, no storage PASS");
 }
+/* fx-q3net2: lent chunks. The emitter writes into drm_submitq_buffer; a
+ * batch from there is lent (no copy), the emitter gets another chunk, and
+ * the lent chunk is free again only after its batch is popped or the queue
+ * discarded. Free chunks are poisoned after every step: a word handed over
+ * from a chunk nobody owns would show the poison. */
+#define CHUNK 16u
+#define CHUNKS 4u
+static uint32_t chunk_store[CHUNK*CHUNKS];
+static void poison_free(const struct drm_submitq *q)
+{
+    for (unsigned c=0;c<q->chunk_count;c++)
+        if (q->free_chunks&(1u<<c)) for (unsigned i=0;i<CHUNK;i++) chunk_store[c*CHUNK+i]=0xdead0000u|c;
+}
+/* The emitter's next n words, numbered on, in its current chunk. */
+static uint32_t *emit(struct drm_submitq *q,uint32_t n)
+{
+    uint32_t *b=drm_submitq_buffer(q);
+    CHECK(b && n<=CHUNK);
+    for (uint32_t i=0;i<n;i++) b[i]=next_in+i;
+    next_in+=n;
+    return b;
+}
+static void lending(void)
+{
+    uint32_t ring[32];
+    struct drm_submitq q;
+    drm_submitq_init(&q,ring,32);
+    CHECK(!drm_submitq_buffer(&q) && !drm_submitq_lendable(&q,ring,1));
+    CHECK(!drm_submitq_chunks(&q,chunk_store,CHUNK,1) && !drm_submitq_chunks(&q,chunk_store,CHUNK,DRM_SUBMITQ_CHUNKS+1));
+    CHECK(drm_submitq_chunks(&q,chunk_store,CHUNK,CHUNKS));
+    CHECK(drm_submitq_buffer(&q)==chunk_store && q.free_chunks==0xeu);
+    next_in=next_out=5000;
+    /* A batch from the emitter's chunk is lent: no copy, a new emitter
+     * chunk, its words handed over from where the emitter wrote them. */
+    uint32_t *b=emit(&q,10);
+    CHECK(drm_submitq_accept(&q,b,10,true,1,0x11));
+    CHECK(q.lent_total==10 && !q.copied_words && !q.used && drm_submitq_words(&q)==10 && drm_submitq_fences(&q)==1);
+    CHECK(drm_submitq_buffer(&q)!=b && !(q.free_chunks&1u));
+    uint32_t n=0; CHECK(drm_submitq_span(&q,&n)==b && n==10);
+    poison_free(&q);
+    /* The emitter's next words go to the other chunk; the lent ones stay. */
+    uint32_t *c=emit(&q,6);
+    for (unsigned i=0;i<10;i++) CHECK(b[i]==5000+i);
+    /* Part of a chunk (the feed took its first words) can be lent too. */
+    CHECK(drm_submitq_accept(&q,c+2,4,false,0,0) && q.lent_total==14);
+    next_out=5000;
+    /* Words from elsewhere are copied into the ring, behind, in order. */
+    push(&q,3,true,2,0x12);
+    CHECK(q.copied_words==3 && q.batch_count==3 && drm_submitq_fences(&q)==2);
+    poison_free(&q);
+    /* Hand-over in order: the lent batch, the lent part, the ring batch. */
+    CHECK(take(&q,4)==4 && !drm_submitq_pop(&q) && take(&q,100)==6 && drm_submitq_pop(&q));
+    CHECK(q.free_chunks&1u);   /* chunk 0 back only now, after its last word */
+    poison_free(&q);
+    next_out=5012;   /* the feed wrote c[0..1] directly */
+    CHECK(take(&q,100)==4 && drm_submitq_pop(&q) && take(&q,100)==3 && drm_submitq_pop(&q));
+    CHECK(!drm_submitq_pending(&q) && !drm_submitq_words(&q) && !drm_submitq_fences(&q));
+    CHECK(__builtin_popcount(q.free_chunks)==CHUNKS-1 && !(q.free_chunks&(1u<<q.emitter)));
+    /* A fence alone closes an open lent batch (no second record). */
+    b=emit(&q,5); CHECK(drm_submitq_accept(&q,b,5,false,0,0));
+    CHECK(drm_submitq_push(&q,NULL,0,true,3,0x13) && q.batch_count==1 && drm_submitq_fences(&q)==1);
+    /* An unfenced ring run never joins an open lent batch (its own record). */
+    b=emit(&q,5); CHECK(drm_submitq_accept(&q,b,5,false,0,0) && q.batch_count==2);
+    push(&q,2,false,0,0); CHECK(q.batch_count==3 && drm_submitq_fences(&q)==1);
+    while (drm_submitq_pending(&q)) { (void)take(&q,100); CHECK(drm_submitq_pop(&q)); poison_free(&q); }
+    CHECK(next_out==next_in && __builtin_popcount(q.free_chunks)==CHUNKS-1);
+    /* No free chunk: the batch is copied, the emitter keeps its chunk. */
+    for (unsigned i=0;i<CHUNKS-1;i++) { b=emit(&q,4); CHECK(drm_submitq_accept(&q,b,4,true,10+i,0)); }
+    CHECK(!q.free_chunks);
+    uint64_t copied=q.copied_words; b=emit(&q,4);
+    CHECK(!drm_submitq_lendable(&q,b,4) && drm_submitq_room_for(&q,b,4));
+    CHECK(drm_submitq_accept(&q,b,4,true,20,0) && q.copied_words==copied+4 && drm_submitq_buffer(&q)==b);
+    /* Words outside the emitter's chunk, or past its end, are never lent. */
+    CHECK(!drm_submitq_lendable(&q,ring,1));
+    /* A fault mid-feed: discard returns every lent chunk; nothing of them
+     * is handed over later. */
+    CHECK(take(&q,2)==2);
+    drm_submitq_discard(&q);
+    CHECK(!drm_submitq_pending(&q) && !drm_submitq_words(&q) && !q.lent_words && !drm_submitq_fences(&q));
+    CHECK(__builtin_popcount(q.free_chunks)==CHUNKS-1 && !(q.free_chunks&(1u<<q.emitter)));
+    n=1; CHECK(!drm_submitq_span(&q,&n) && !n);
+    next_out=next_in;
+    b=emit(&q,CHUNK); CHECK(!drm_submitq_lendable(&q,b,CHUNK+1) && drm_submitq_lendable(&q,b+CHUNK,0)==false);
+    CHECK(drm_submitq_accept(&q,b,CHUNK,true,30,0) && take(&q,100)==CHUNK && drm_submitq_pop(&q));
+    /* Records: lending needs one; a full table refuses (the caller waits). */
+    for (unsigned i=0;i<DRM_SUBMITQ_BATCHES;i++) push(&q,0,true,100+i,0);
+    b=emit(&q,2); CHECK(!drm_submitq_lendable(&q,b,2) && !drm_submitq_room_for(&q,b,2));
+    drm_submitq_discard(&q);
+    puts("drm submitq: lent chunks hand over the emitter's own words without a copy, in order with ring batches; a chunk is free only after its batch or a discard; copy without a free chunk PASS");
+}
 int main(void)
 {
     basics();
     bounds();
+    lending();
     return 0;
 }

@@ -141,6 +141,9 @@ static unsigned frame_words(void)
     return n;
 }
 static uint32_t *queue_storage;
+/* fx-q3net2: lendable chunks at the end of the storage (0: none), as the
+ * 3D owner attaches them (savage3d_owner.c SAVAGE_DEFER_CHUNKS). */
+static unsigned queue_chunks;
 static void start(uint32_t queue_words)
 {
     prepare(32); m.exact_clock=true;
@@ -166,13 +169,13 @@ static void start(uint32_t queue_words)
     free(queue_storage); queue_storage=0;
     if (queue_words) {
         queue_storage=malloc(queue_words*sizeof(*queue_storage)); CHECK(queue_storage!=0);
-        CHECK(!savage2d_drm_defer_attach(s,queue_storage,queue_words));
+        CHECK(!savage2d_drm_defer_attach(s,queue_storage,queue_words,queue_chunks ? 4096u : 0u,queue_chunks));
     }
 }
 static void stop(void)
 {
     struct savage2d *s=&test_engine;
-    CHECK(!savage2d_drm_defer_attach(s,0,0));
+    CHECK(!savage2d_drm_defer_attach(s,0,0,0,0));
     s->shadow_on=false; s->shadow=0; s->stream_sleep=0; s->stream_yield=0;
     free(queue_storage); queue_storage=0;
     finish();
@@ -185,7 +188,31 @@ struct run {
     uint64_t submit_stalled, submit_stall_us;
     unsigned peak, overflow, logged, high;
     int error;
+    /* fx-q3net2: deferred words copied into the ring and lent (no copy). */
+    uint64_t copied, lent;
 };
+/* fx-q3net2: the verifier's emission. Each flush's words are first written
+ * into the faked-DMA buffer, as mesa_drm.c does: the queue's emitter chunk
+ * (savage2d_drm_defer_buffer) or, without one, the verifier's own buffer,
+ * and submitted from there. After every flush every free chunk is poisoned:
+ * a word handed to the engine from a chunk the queue did not own would
+ * change the BCI stream, which every case compares word for word. */
+static bool emit_mode;
+static uint32_t own_buffer[4096];
+static void poison_free_chunks(void)
+{
+    const struct drm_submitq *q=&test_engine.defer;
+    for (unsigned c=0;c<q->chunk_count;c++)
+        if (q->free_chunks&(1u<<c)) for (unsigned i=0;i<q->chunk_words;i++) q->chunks[c*q->chunk_words+i]=0xdeadbe00u|c;
+}
+static const uint32_t *emit_flush(const uint32_t *words,unsigned n)
+{
+    uint32_t *b=savage2d_drm_defer_buffer(&test_engine,queue_storage);
+    if (!b) b=own_buffer;
+    CHECK(n<=4096u);
+    memcpy(b,words,n*sizeof(*words));
+    return b;
+}
 /* Mesa's frame on the production transport: the game's own work
  * (logic_ns), then `chunks` command-buffer flushes with TNL work between
  * them (the control's faked-DMA flushes: every second one unfenced,
@@ -209,14 +236,16 @@ static struct run run_frames(unsigned frames,unsigned heavy,uint64_t heavy_ms,ui
             bus.cpu_ns+=cpu_ns/chunks;
             unsigned from=c*per/SURFACE_WORDS*SURFACE_WORDS,to=c==chunks-1 ? n : (c+1)*per/SURFACE_WORDS*SURFACE_WORDS;
             uint64_t t=bus.cpu_ns,sleeps=bus.sleeps,stalled=bus.stalled,stall_ns=bus.stall_ns;
+            const uint32_t *source=emit_mode ? emit_flush(frame+from,to-from) : frame+from;
             for (unsigned at=from;at<to && !r.error;) {
                 unsigned done=0;
                 /* Every second flush closes a control (fenced). */
-                r.error=(c&1u) || c==chunks-1 ? savage2d_drm_queue(s,frame+at,to-at,&done,!f && !c && at==from) :
-                    savage2d_drm_queue_more(s,frame+at,to-at,&done,!f && !c && at==from);
+                r.error=(c&1u) || c==chunks-1 ? savage2d_drm_queue(s,source+(at-from),to-at,&done,!f && !c && at==from) :
+                    savage2d_drm_queue_more(s,source+(at-from),to-at,&done,!f && !c && at==from);
                 if (!r.error && !done) r.error=-EIO;
                 at+=done;
             }
+            if (emit_mode) poison_free_chunks();
             r.submit_us+=(bus.cpu_ns-t)/1000u; r.submit_sleeps+=bus.sleeps-sleeps;
             r.submit_stalled+=bus.stalled-stalled; r.submit_stall_us+=(bus.stall_ns-stall_ns)/1000u;
         }
@@ -229,6 +258,7 @@ static struct run run_frames(unsigned frames,unsigned heavy,uint64_t heavy_ms,ui
     r.fifo_wait_us=(s->fifo_wait_us-wait0)/frames;
     r.deferred=s->defer.accepted_words; r.returns=s->defer_returns; r.drains=s->defer_drains;
     r.backpressure=s->defer_backpressure; r.high=s->defer.high_water;
+    r.copied=s->defer.copied_words; r.lent=s->defer.lent_total;
     if (!r.error) r.error=savage2d_drm_finish(s);
     r.peak=bus.peak; r.overflow=bus.overflow; r.logged=bci_logged;
     return r;
@@ -393,7 +423,7 @@ static void hang(void)
     CHECK(savage2d_drm_wait(s,1)==-EIO && savage2d_drm_finish(s)==-EIO && !bus.overflow);
     CHECK(savage2d_drm_queue(s,frame,n,&done,false)==-EIO);
     bus.frozen=false;
-    CHECK(!savage2d_drm_defer_attach(s,0,0));
+    CHECK(!savage2d_drm_defer_attach(s,0,0,0,0));
     s->shadow_on=false; s->shadow=0; s->stream_sleep=0; s->stream_yield=0;
     free(queue_storage); queue_storage=0;
     puts("fx-q3submit: an engine that stops consuming is contained after the FIFO wait's bound (quarantine, queue dropped, tickets never complete) PASS");
@@ -484,9 +514,120 @@ static void exact_credit(void)
     stop(); free(plain);
     puts("fx-q3cpu3: the feed that does not wait writes only what the exact count proves: no store held by the chip behind a stale status page, bursts admitted whole, same BCI stream PASS");
 }
+/* fx-q3net2: the deferred words without their second copy. The same
+ * frames as overlap() (and the GPU-bound load of backpressure()) on the
+ * verifier's emission path: before, the words the FIFO had no room for were
+ * copied from the faked-DMA buffer into the ring; with lendable chunks they
+ * are lent where the verifier wrote them. Same BCI stream as the caller
+ * that waits, word for word, with every free chunk poisoned after every
+ * flush (a lent chunk handed back to the emitter early, or a word fed from
+ * a chunk the queue did not own, would change it). */
+static void lent_case(const char *name,struct run (*load)(void),const uint32_t *reference,unsigned reference_logged,
+                      struct run *copied,struct run *lent)
+{
+    emit_mode=true;
+    queue_chunks=0; start(262144);
+    *copied=load();
+    CHECK(!copied->error && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.event_pending);
+    CHECK(copied->logged==reference_logged && !memcmp(bci_log,reference,reference_logged*sizeof(*reference)));
+    CHECK(copied->deferred>0 && copied->copied==copied->deferred && !copied->lent);
+    stop();
+    queue_chunks=32; start(262144);
+    *lent=load();
+    struct drm_submitq *q=&test_engine.defer;
+    CHECK(!lent->error && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.event_pending);
+    CHECK(lent->logged==reference_logged && !memcmp(bci_log,reference,reference_logged*sizeof(*reference)));
+    CHECK(lent->deferred>0 && lent->lent>0 && lent->copied+lent->lent==lent->deferred);
+    CHECK(!drm_submitq_pending(q) && __builtin_popcount(q->free_chunks)==31 && !(q->free_chunks&(1u<<q->emitter)));
+    printf("SAVAGE_LENT case=%s deferred_words=%llu copied_before=%llu copied_after=%llu lent=%llu copied_bytes_per_frame_before=%llu after=%llu frame_us_before=%llu after=%llu submit_us_before=%llu after=%llu queue_high=%u\n",
+        name,(unsigned long long)lent->deferred,(unsigned long long)copied->copied,(unsigned long long)lent->copied,
+        (unsigned long long)lent->lent,(unsigned long long)(copied->copied*4u/8u),(unsigned long long)(lent->copied*4u/8u),
+        (unsigned long long)copied->frame_us,(unsigned long long)lent->frame_us,
+        (unsigned long long)copied->submit_us,(unsigned long long)lent->submit_us,lent->high);
+    stop(); queue_chunks=0; emit_mode=false;
+}
+static struct run load_overlap(void) { return run_frames(8,12,12,4,12000000u,8000000u,22); }
+static struct run load_gpu_bound(void) { return run_frames(8,40,40,4,1000000u,3000000u,22); }
+static void lent_buffers(void)
+{
+    uint32_t *reference=malloc(LOG_WORDS*sizeof(*reference)); CHECK(reference!=0);
+    struct run (*loads[2])(void)={load_overlap,load_gpu_bound};
+    static const char *const names[2]={"overlap","gpu_bound"};
+    for (unsigned i=0;i<2;i++) {
+        start(0);
+        struct run old=loads[i]();
+        CHECK(!old.error);
+        unsigned logged=bci_logged; memcpy(reference,bci_log,logged*sizeof(*reference));
+        stop();
+        struct run copied,lent;
+        lent_case(names[i],loads[i],reference,logged,&copied,&lent);
+        /* The overlap frames: every deferred word is lent, none copied. */
+        if (!i) CHECK(!lent.copied);
+        /* The deferral itself is unchanged: the same words wait and the
+         * caller never sleeps for FIFO credit in either variant. */
+        CHECK(lent.deferred==copied.deferred && lent.submit_sleeps==copied.submit_sleeps);
+    }
+    /* Host cost of the copy that is gone (this host, not a Pentium III):
+     * the deferred words of one modelled overlap frame, copied 2000 times. */
+    {
+        queue_chunks=0; emit_mode=true; start(262144);
+        struct run r=load_overlap(); CHECK(!r.error);
+        stop(); emit_mode=false;
+        const unsigned words=(unsigned)(r.copied/8u);
+        uint32_t *a=malloc(words*4u),*b=malloc(words*4u); CHECK(a && b);
+        for (unsigned i=0;i<words;i++) a[i]=i;
+        struct timespec t0,t1; clock_gettime(CLOCK_MONOTONIC,&t0);
+        for (unsigned k=0;k<2000;k++) { memcpy(b,a,words*4u); __asm__ volatile("" ::"r"(b):"memory"); a[k%words]^=b[(k*7)%words]; }
+        clock_gettime(CLOCK_MONOTONIC,&t1);
+        uint64_t ns=(uint64_t)(t1.tv_sec-t0.tv_sec)*1000000000u+(uint64_t)(t1.tv_nsec-t0.tv_nsec);
+        printf("SAVAGE_LENT_COPY_COST words_per_frame=%u bytes_per_frame=%u host_ns_per_frame=%llu (removed)\n",
+            words,words*4u,(unsigned long long)(ns/2000u));
+        free(a); free(b);
+    }
+    /* A fault mid-feed with lent batches: the engine stops consuming, the
+     * hand-overs contain it after the FIFO wait's bound, the queue is
+     * dropped and every lent chunk is free again; the emitter's chunk is
+     * valid and the next submission is refused (quarantine). */
+    queue_chunks=32; start(262144);
+    struct savage2d *s=&test_engine;
+    unsigned n=frame_words(),done=0;
+    bus.raster_ns=100000;
+    unsigned lent_batches=0;
+    const unsigned slice=32u*SURFACE_WORDS;
+    for (unsigned at=0;at+slice<=n && lent_batches<6;at+=slice) {
+        const uint32_t *b=emit_flush(frame+at,slice);
+        int q=savage2d_drm_queue_more(s,b,slice,&done,!at);
+        if (q || done!=slice) printf("fault-case queue_more=%d done=%u at=%u\n",q,done,at);
+        CHECK(!q && done==slice);
+        lent_batches=(unsigned)(31-__builtin_popcount(s->defer.free_chunks));
+        poison_free_chunks();
+    }
+    CHECK(lent_batches>=2 && s->defer.lent_words>0 && drm_submitq_pending(&s->defer));
+    bus.frozen=true;
+    int e=0;
+    for (unsigned polls=0;polls<1000 && !e;polls++) { bus.cpu_ns+=1000000u; e=savage2d_drm_poll(s); }
+    CHECK(e==-EIO && s->quarantined && !drm_submitq_pending(&s->defer) && !s->defer.lent_words);
+    CHECK(__builtin_popcount(s->defer.free_chunks)==31 && savage2d_drm_defer_buffer(s,queue_storage));
+    CHECK(savage2d_drm_queue(s,frame,n,&done,false)==-EIO && !bus.overflow);
+    bus.frozen=false;
+    stop(); queue_chunks=0;
+    /* Attach refuses chunks that leave the ring less than half. */
+    start(0);
+    uint32_t *small=malloc(8192*4u); CHECK(small!=0);
+    CHECK(savage2d_drm_defer_attach(&test_engine,small,8192,4096,2)==-EINVAL);
+    CHECK(savage2d_drm_defer_attach(&test_engine,small,8192,4096,33)==-EINVAL);
+    CHECK(!savage2d_drm_defer_attach(&test_engine,small,8192,2048,2) && test_engine.defer.capacity==4096);
+    CHECK(savage2d_drm_defer_buffer(&test_engine,small)==small+4096 && !savage2d_drm_defer_buffer(&test_engine,small+1));
+    CHECK(!savage2d_drm_defer_attach(&test_engine,0,0,0,0));
+    free(small);
+    stop();
+    free(reference);
+    puts("fx-q3net2: deferred words are lent in the verifier's buffer instead of copied (0 bytes copied on the overlap frames), same BCI stream with free chunks poisoned, a fault drops the queue and frees every lent chunk PASS");
+}
 int main(void)
 {
     bci_log=malloc(LOG_WORDS*sizeof(*bci_log)); CHECK(bci_log!=0);
+    lent_buffers();
     overlap();
     exact_credit();
     backpressure();

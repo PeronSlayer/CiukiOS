@@ -158,7 +158,8 @@ static int overlapped_io(uintptr_t socket_,struct ws_buffer *buffers,unsigned co
 BOOL W32API WSAGetOverlappedResult(uintptr_t socket_,OVERLAPPED *ov,DWORD *bytes,BOOL wait,DWORD *flags)
 {
     if(overlapped_capable(socket_))return 0;
-    int fd=acquire(socket_,0);if(fd<0)return 0;release(fd);
+    /* fx-q3net2: the handle check pins (no native call). */
+    struct ws_hold h;if(hold(socket_,&h,HOLD_PIN)<0)return 0;(void)unhold(&h);
     if(!ov || !bytes || !flags) { fail(10014);return 0; }
     for(;;) {
         uintptr_t status=__atomic_load_n(&ov->internal,__ATOMIC_ACQUIRE);

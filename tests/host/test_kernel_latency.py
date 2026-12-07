@@ -476,8 +476,9 @@ static void test_irq_restore(uint32_t f) {
                 # drm_wait_written; savage2d_drm_wait only adds the deferred queue,
                 # which this model never fills (defer_drain must not run).
                 'enum { DEFER_NOWAIT, DEFER_ALL, DEFER_TICKET, DEFER_ROOM };\n'
-                'static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room)\n'
-                '{ (void)s;(void)mode;(void)ticket;(void)room; CHECK(false); return -EIO; }\n' +
+                # fx-q3net2: room_words, the batch a DEFER_ROOM drain makes room for.
+                'static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room,const uint32_t *room_words)\n'
+                '{ (void)s;(void)mode;(void)ticket;(void)room;(void)room_words; CHECK(false); return -EIO; }\n' +
                 function(owner, 'drm_unwritten') + function(owner, 'drm_wait_written') +
                 function(owner, 'savage2d_drm_wait') +
                 function(mesa_owner, 'memory_read').replace('memory_read(', 'owner_memory_read(').replace('savage2d_wait_point();', 'if (fixed) savage2d_wait_point(); cpu(20);') +

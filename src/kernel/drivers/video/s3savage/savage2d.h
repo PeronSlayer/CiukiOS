@@ -509,7 +509,14 @@ int savage2d_drm_finish(struct savage2d *);
  * refused -EBUSY while words wait; detaching drops them (the client's end:
  * after its idle proof none are left). Without storage every submission
  * waits for its own FIFO credit as before. */
-int savage2d_drm_defer_attach(struct savage2d *,uint32_t *storage,uint32_t words);
+int savage2d_drm_defer_attach(struct savage2d *,uint32_t *storage,uint32_t words,uint32_t chunk_words,unsigned chunks);
+/* fx-q3net2: with chunks (chunk_words each, at the end of the storage; at
+ * most half of it) the verifier writes its faked-DMA words into the chunk
+ * savage2d_drm_defer_buffer returns, and a batch the FIFO has no room for
+ * is lent to the queue instead of copied (submitq.h drm_submitq_lend). The
+ * chunk returned is valid until the next submission or poll returns; NULL
+ * when `storage` is not the attached queue's. */
+uint32_t *savage2d_drm_defer_buffer(struct savage2d *,const uint32_t *storage);
 /* fx-savage16: closes the proven/pending GPU intervals at `now` for a
  * per-second record; open intervals continue from there. */
 void savage2d_gpu_split(struct savage2d *,uint64_t now);

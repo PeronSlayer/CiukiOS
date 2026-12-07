@@ -101,6 +101,16 @@ unsigned ws_test_blocked(void)
 unsigned ws_test_leases(void)
 { unsigned n=0;lock();for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)n+=leases[i].used;unlock();return n; }
 int ws_test_startup(void) { struct ws_data d;return WSAStartup(0x101,&d); }
+/* fx-q3net2: pinned calls in flight, the pin table's fallback to a
+ * duplicated lease, and a table filled by foreign owners for that test. */
+unsigned ws_test_pins(void) { unsigned n=0;lock();for(unsigned i=0;i<WS_PINS;i++)n+=pins[i].used;unlock();return n; }
+unsigned ws_test_pin_fallbacks(void) { lock();unsigned n=pin_fallbacks;unlock();return n; }
+unsigned ws_test_pin_capacity(void) { return WS_PINS; }
+void ws_test_pin_fill(int on)
+{
+    lock();for(unsigned i=0;i<WS_PINS;i++)pins[i]=on?(struct ws_pin){.owner=1,.tid=0x7fff0000u+i,.socket=1,.generation=generation,.used=1}:(struct ws_pin){0};
+    unlock();
+}
 void ws_test_exit(void) { CiukiWinsockThreadExit();clear_pointer_table(); }
 int ws_test_socket_fd(uintptr_t h)
 {

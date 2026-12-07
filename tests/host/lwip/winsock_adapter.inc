@@ -2,8 +2,19 @@
 extern void *ws_test_pointer(uint32_t);
 static void (*facade_close_option)(void);
 void ws_test_close_probe(void (*probe)(void)) { facade_close_option=probe; }
+/* fx-q3net2: native calls the facade made, by syscall number, and a probe
+ * that runs inside a selected thread's next receive (before the transfer). */
+static _Atomic unsigned ws_native_counts[128];
+static void (*_Atomic ws_receive_probe)(void);
+static _Atomic uintptr_t ws_receive_probe_thread;
+static void ws_native_counts_clear(void) { for(unsigned i=0;i<128;i++)atomic_store(&ws_native_counts[i],0); }
+static unsigned ws_native_total(void) { unsigned n=0;for(unsigned i=0;i<128;i++)n+=atomic_load(&ws_native_counts[i]);return n; }
 int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d)
 {
+    if(op<128 && op!=CIUKI_SYS_SLEEP_MS)atomic_fetch_add(&ws_native_counts[op],1);
+    if(op==CIUKI_SYS_RECVFROM && atomic_load(&ws_receive_probe) && atomic_load(&ws_receive_probe_thread)==(uintptr_t)pthread_self()) {
+        void (*probe)(void)=atomic_exchange(&ws_receive_probe,NULL);probe();
+    }
     if(op==CIUKI_SYS_SLEEP_MS) { cu_sleep((unsigned)a);return 0; }
     if(op==CIUKI_SYS_CLOCK_GETTIME) {
         struct ciuki_timespec *t=(void *)b;uint64_t now=cu_now();
