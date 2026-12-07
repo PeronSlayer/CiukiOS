@@ -143,6 +143,9 @@ int r128_port_wait_vblank(struct xddx *p)
     R128WaitForVerticalSync(p->current->scrn);
     return p->fault?-5:0;
 }
+/* The bytes r128_crtc_load_cursor_image copies per CRTC:
+ * CURSOR_WIDTH * CURSOR_HEIGHT / 4 (r128_cursor.c 62-63, 187). */
+#define R128_PORT_CURSOR_IMAGE (64u*64u/4u)
 void r128_port_info(const struct xddx *p,struct r128_port_info *out)
 {
     if(!out)return;memset(out,0,sizeof(*out));if(!p)return;
@@ -153,6 +156,19 @@ void r128_port_info(const struct xddx *p,struct r128_port_info *out)
     out->accel=s->xaa!=NULL;out->hw_cursor=s->cursor!=NULL;
     R128EntPtr e=R128EntPriv(s->scrn);
     if(e && e->Controller[0])out->cursor_offset=e->Controller[0]->cursor_offset;
+    R128InfoPtr i=R128PTR(s->scrn);
+    xf86CrtcConfigPtr c=XF86_CRTC_CONFIG_PTR(s->scrn);
+    if(out->hw_cursor && i && i->FB && c) {
+        unsigned end=out->cursor_offset;
+        for(int n=0;n<c->num_crtc;n++) {
+            R128CrtcPrivatePtr r=c->crtc[n]?c->crtc[n]->driver_private:NULL;
+            if(!r)continue;
+            if(r->cursor_offset<out->cursor_offset){end=0;break;}   /* not R128CursorInit's layout */
+            if(r->cursor_offset+R128_PORT_CURSOR_IMAGE>end)end=r->cursor_offset+R128_PORT_CURSOR_IMAGE;
+        }
+        out->cursor_image=(const volatile unsigned char *)i->FB+out->cursor_offset+s->scrn->fbOffset;
+        out->cursor_bytes=end>out->cursor_offset?end-out->cursor_offset:0;
+    }
 }
 uint32_t ciuki_r128_bios(const unsigned char *rom,unsigned at,unsigned bytes)
 {

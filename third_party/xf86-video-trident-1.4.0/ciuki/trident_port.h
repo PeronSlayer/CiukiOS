@@ -15,6 +15,10 @@ struct trident_info {
     unsigned panel_width, panel_height;
 
     uint32_t cursor_offset;
+    /* fx-e500cursor round 2: FbBase + CursorOffset, where
+     * TridentLoadCursorImage stores the 1 KiB image (trident_dac.c); NULL
+     * without a hardware cursor. */
+    const volatile void *cursor_image;
     unsigned scissor_bottom;
     unsigned engine_timeouts, retrace_timeouts, messages;
 };

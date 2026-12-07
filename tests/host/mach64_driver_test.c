@@ -156,8 +156,23 @@ static uint32_t fixture_window_phys[8];
  * linked here, their release hooks are counted (their own tests cover them). */
 static unsigned window_releases, owner3d_releases, mesa_releases;
 static uint32_t window_released_bytes;
+/* fx-e500cursor round 2: the aperture trap (aperture_trap.h) is the one
+ * reservation larger than 64 KiB besides the DOS window. The fixture backs
+ * it with PROT_NONE host pages, so a store by the port through the base it
+ * was given ends this test with SIGSEGV, as it would fault in the kernel. */
+static void *trap_window;
+static uint32_t trap_capacity;
+static unsigned trap_reserves, trap_releases;
+static bool is_trap_size(uint32_t capacity) { return capacity >= 0x100000u && capacity <= 0x1000000u && capacity != DOS_VBE_LEGACY_BYTES; }
 void vmm_release_mmio(void *window, uint32_t capacity)
-{ CHECK(window && (capacity == PAGE_SIZE || capacity == 0x10000u || capacity == DOS_VBE_LEGACY_BYTES)); window_releases++; window_released_bytes += capacity; }
+{
+    if (window && window == trap_window) {
+        CHECK(capacity == trap_capacity && !munmap(window, capacity));
+        trap_window = 0; trap_capacity = 0; trap_releases++;
+        return;
+    }
+    CHECK(window && (capacity == PAGE_SIZE || capacity == 0x10000u || capacity == DOS_VBE_LEGACY_BYTES)); window_releases++; window_released_bytes += capacity;
+}
 void mach64_3d_module_release(void) { owner3d_releases++; }
 /* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
 static unsigned joins3d;
@@ -165,13 +180,20 @@ int mach64_3d_probe_join(void) { joins3d++; return 0; }
 void mach64_mesa_module_release(void) { mesa_releases++; }
 void *vmm_reserve_mmio(uint32_t capacity)
 {
+    if (is_trap_size(capacity)) {
+        CHECK(!locks && !trap_window);
+        void *at = mmap(NULL, capacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(at != MAP_FAILED);
+        trap_window = at; trap_capacity = capacity; trap_reserves++;
+        return at;
+    }
     CHECK(!locks && (capacity <= 0x10000u || capacity == DOS_VBE_LEGACY_BYTES));
     if (mapping_failed || windows_reserved == 8) return 0;
     return window_pool[windows_reserved++];
 }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
-    CHECK(window && capacity == bytes);
+    CHECK(window && capacity == bytes && window != trap_window);   /* the trap is never mapped */
     unsigned n = (unsigned)(((uint8_t *)window - window_pool[0]) / sizeof(window_pool[0]));
     CHECK(n < 8);
     uint32_t page = pci.bar[2] ? pci.bar[2] & ~15u : (pci.bar[0] & ~15u) + 0x7ff000u;
@@ -530,6 +552,12 @@ static void e500cursor(void)
     m64_port_info(ddx.port, &info);
     CHECK(!info.hw_cursor && ops->capabilities(ops->ctx) == 1u);
     for (unsigned n = 0; n < 8; n++) if (n != 1) CHECK(!memcmp(window_pool[n], before[n], sizeof(before[n])));
+    /* round 2: the restarted port's aperture base is the reserved, never
+     * mapped trap (PROT_NONE here), not a live driver object */
+    void *base = 0;
+    CHECK(!sv_map(NULL, XDDX_MAP_FRAMEBUFFER, pci_id.bar0, vram, &base));
+    CHECK(base && base == trap_window && base != (void *)&engine && aperture_trap_holds(&trap, base));
+    CHECK(info.linear_size <= trap_capacity && trap_reserves == 1);
     kmutex_lock(&presenter);
     CHECK(present_begin(&device, &(struct fb_rect){0, 0, 1, 1}));
     CHECK(ops->cursor_set(ops->ctx, &c) == -EOPNOTSUPP && ops->cursor_show(ops->ctx, true) == -EOPNOTSUPP);
@@ -612,6 +640,9 @@ static void fallbacks(void)
     setup(); refused_owner_range = "cursor";
     const struct accel_ops *ops = activate();
     CHECK(ops && ops->capabilities(ops->ctx) == 1u && claims[C_CURSOR] < 0 && fx_picture_kept());
+    void *base = 0;   /* fx-e500cursor round 2: the never-mapped trap, reused across starts */
+    CHECK(!sv_map(NULL, XDDX_MAP_FRAMEBUFFER, pci_id.bar0, vram, &base) && base == trap_window && trap_reserves == 1);
+    CHECK(sv_map(NULL, XDDX_MAP_FRAMEBUFFER, pci_id.bar0, trap_capacity + PAGE_SIZE, &base) == -ENOMEM || trap_capacity >= 0x1000000u);
     stop_engine(); CHECK(leases_released());
     /* the engine stops answering during the activation: quarantined, the
      * picture is still the firmware's, a rejecting guard stays */
@@ -744,6 +775,7 @@ static void module_lifecycle(void)
     CHECK(leases_released() && released == claimed && !acquired);
     mach64_module_exit();
     CHECK(window_releases == 3 && window_released_bytes == 2 * PAGE_SIZE + 0x10000u);
+    CHECK(!trap_window && !trap.window && trap_releases == trap_reserves);   /* fx-e500cursor round 2: the trap goes back too */
     for (unsigned i = 0; i < NCLAIMS; i++) CHECK(!windows[i]);
     mach64_module_exit(); CHECK(window_releases == 3);                         /* nothing left to give back */
     line_count = 0; marker_writes = 0; accel_initializing = true; windows_reserved = 0;   /* reload */

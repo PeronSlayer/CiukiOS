@@ -55,7 +55,14 @@ tail. The DDX receives a synthetic framebuffer base whose only dereferenceable
 part is that tail (the established tdfx mapping convention). The shared fb
 service only registers scanout; X clients cannot request pixmaps or Xv video.
 The cursor allocator uses complete-pitch rows inside the tail; the existing
-Mesa heap ends at its start. Normal pages back a 256 KiB first-fit allocation
+Mesa heap ends at its start. fx-e500cursor round 2: after start, on every
+image upload and in a DOS mode lease the glue checks the port's own images
+(`r128_port_info.cursor_image`, `cursor_bytes`: `cursor_offset + c * 1 KiB`
+per CRTC, stored at `info->FB + cursor_offset + fbOffset`) against the mapped
+tail; a mismatch is refused with a `[rage128] cursor refused` record (written
+after the presenter's exclusion) and the port restarts with upstream's
+Option "SWcursor", whose framebuffer base is a reserved, never-mapped window
+(`drivers/video/aperture_trap.h`). Normal pages back a 256 KiB first-fit allocation
 arena while the DDX is open, returned when its final allocation is freed.
 
 `rage128/ddx.c` maps presenter events onto r128_port_* and validates the

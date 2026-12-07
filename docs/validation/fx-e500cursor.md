@@ -66,3 +66,69 @@ Host evidence and the full audit table: `build/codex/e500cursor-report.md`.
 No `[mach64] cursor refused` line is expected; if one appears, the desktop
 still starts with the software pointer and the line carries the port's offset,
 image address, the mapped page, `video_ram` and `firmware_vram`.
+
+## Round 2 (2026-12-07): the class rule for Rage 128 and Trident, and a never-mapped SWCursor base
+
+Lead decisions on round 1: Rage 128 and Trident get the same after-start
+cursor check as Mach64; with the software cursor no family hands a DDX the
+address of a live kernel object as its video memory; the cursor in the top
+64 KiB the E500 VBE BIOS does not report follows upstream (confirmed on the
+next E500 boot, no change).
+
+- **Rage 128** (`src/kernel/drivers/video/rage128/driver.c`, `ddx.c`;
+  `third_party/xf86-video-r128-6.12.1/ciuki/r128_port.c`). Upstream
+  `R128CursorInit` (`r128_cursor.c` 196-265) places one 1 KiB image per CRTC at
+  `cursor_offset + c * 1 KiB` in an offscreen area (here
+  `ciuki_r128_cursor_area`, at the top of `videoRam`), and
+  `r128_crtc_load_cursor_image` (159-193) stores at
+  `info->FB + cursor_offset + fbOffset`. The port now reports that image
+  pointer and the span of every CRTC's image (`r128_port_info.cursor_image`,
+  `cursor_bytes`). After start the glue requires the span inside the 16 KiB
+  tail it mapped and the pointer at the matching place; a mismatch is refused,
+  the port is stopped (LeaveVT) and restarted with upstream's Option
+  "SWcursor" (`r128_driver.c` 1239-1244, `info->swCursor`), and the record
+  `[rage128] cursor refused reason=... restart=<result> hw_cursor=0` is
+  written after the presenter's exclusion ends. Every upload is checked first;
+  a refusal masks the cursor capability. A DOS mode lease refuses the cursor
+  and opens its next port with "SWcursor".
+- **Trident** (`trident/driver.c`; `ciuki/trident_port.c`).
+  `TridentHWCursorInit` (CiukiOS view `ciuki/gen/trident_dac.c` 1183-1186)
+  sets `CursorOffset = videoRam * 1024 - 4096`, clamped to 0x3FE000 below the
+  CyberBlade E4; `TridentLoadCursorImage` (1108-1124) stores 1 KiB at
+  `FbBase + CursorOffset`. The port reports that pointer; after start and on
+  every upload it must be the mapped page (`state.cursor_page_offset`). A
+  mismatch is refused (`[trident] cursor refused reason=...`), the port
+  restarts with Option "SWcursor" (`trident_driver.c` 228, 2067), and the
+  `[trident] start` record gains `hw_cursor`, `cursor` and `cursor_refused`.
+- **Never-mapped base** (`src/kernel/drivers/video/aperture_trap.h`). When no
+  aperture page is mapped for the port (Option "SWCursor", or the Mach64 image
+  in the register page), Mach64, Trident, S3 ViRGE and the Rage 128 SWcursor
+  restart now answer the framebuffer map with a kernel MMIO window reserved by
+  `vmm_reserve_mmio` and never mapped (`core/vmm.c`: reservations come from
+  F8000000h-FF800000h with 4 KiB leaves and a guard page after each, and are
+  handed to nobody else until `vmm_release_mmio`). A stray store is a
+  not-present supervisor write, a #PF whose record names the module's frame
+  (Intel SDM Vol. 3A section 4.7, page-fault error code P=0, W/R=1), instead
+  of silently changing `engine`/`state`. One window per load, the size of the
+  first request; a larger later request fails the map; the module's exit
+  releases it.
+- **Other families' framebuffer answers** (decision 2's check): Matrox
+  (`matrox/ddx.c` 51), tdfx (`tdfx/driver.c` 222-229), i740
+  (`i740/platform.c` 114), SiS (`sis/register.c` 413), Cirrus
+  (`cirrus/driver.c` 189) and VMware (`vmwaresvga/driver.c` 196) map real
+  pages or refuse the map; Radeon and nouveau refuse it. Riva128
+  (`riva128/engine.c` 18-28), Savage (`s3savage/engine_ddx.c` 19-26,
+  `platform.c` 127-139) and vesa (`vm/biosvm.c` 2376-2384) hand a physical
+  address token by design: their generated views route every access through
+  bounded read/write services and never dereference it. Such a token is not
+  guaranteed unmapped (used as a pointer, C0000000h-EFFFFFFFh is the kernel
+  direct map, F0000000h-F7FFFFFFh the kernel stacks, F8000000h up the MMIO
+  windows, and below C0000000h the current process; Savage's register token
+  is 10000000h), so a defect in a generated view would not fault visibly;
+  left for the lead (report, decisions).
+
+Host evidence: `build/codex/e500cursor-report.md`, Round 2.
+
+Records to check on a Rage 128 or Trident boot: no `cursor refused` line;
+`[trident] start ... hw_cursor=1 cursor=<page> cursor_refused=0` on a
+Trident with a hardware cursor.

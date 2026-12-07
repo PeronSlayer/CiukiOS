@@ -22,6 +22,7 @@
  * upstream DRI rule); after each submission the DDX restores its 2D context
  * (m64_port_dri_sync). */
 #include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -95,6 +96,9 @@ static bool acquired,cursor_ok,cursor_in_registers,blocked,marker_owned,wake_por
  * (start cross-check or an upload guard): no hardware cursor this binding. */
 static bool cursor_refused;
 static unsigned cursor_refusals;
+/* fx-e500cursor round 2: the aperture base the port gets when no page of
+ * the aperture is mapped for it (aperture_trap.h); never &engine again. */
+static struct aperture_trap trap;
 /* The firmware scanout the driver found (CRTC_GEN_CNTL, CRTC_OFF_PITCH) and
  * re-reads after every DDX exit: the evidence that the picture was kept. */
 static uint32_t firmware_crtc,firmware_pitch;
@@ -309,9 +313,12 @@ static int sv_map(void *ctx,enum xddx_map_kind kind,uint64_t physical,uint32_t b
     if (kind==XDDX_MAP_FRAMEBUFFER && physical==pci_id.bar0 && bytes>=vram && bytes<=0x1000000u) {
         /* The driver dereferences the linear aperture only for the cursor
          * image at CursorOffset; that page alone is mapped. Without it the
-         * port runs with Option "SWCursor" and never dereferences this. */
-        *out=cursor_ok && !cursor_in_registers ? (void *)((uintptr_t)mapped[C_CURSOR]-cursor_page_offset) : (void *)&engine;
-        return 0;
+         * port runs with Option "SWCursor" (or keeps the image in the
+         * register page) and never dereferences this: it gets a reserved,
+         * never-mapped window, so a stray store faults in this module. */
+        *out=cursor_ok && !cursor_in_registers ? (void *)((uintptr_t)mapped[C_CURSOR]-cursor_page_offset) :
+             aperture_trap_base(&trap,bytes);
+        return *out ? 0 : -ENOMEM;
     }
     return -EINVAL;
 }
@@ -1063,6 +1070,7 @@ void mach64_module_exit(void)
         }
         if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
         linear_window=0;
+        aperture_trap_release(&trap);
     }
     mach64_3d_module_release();
     mach64_mesa_module_release();
