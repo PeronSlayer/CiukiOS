@@ -1143,7 +1143,10 @@ static void test_advpack_process_flags(struct proc_thread *parent)
     const char command[]="\"C:\\fixture.exe\" /from-inf",env[]="A=B\0\0";
     CHECK(!ua_write(parent->process->memory,scratch.address+256,command,sizeof(command)));
     CHECK(!ua_write(parent->process->memory,scratch.address+512,env,sizeof(env)));
-    const uint32_t flags[]={0,0x04000000,0x200,0x04000200,0x04000210};
+    /* fx-oopcom: DETACHED_PROCESS (0x8; Wine 10.0 combase starts RPCSS and every LocalServer32 EXE with it) and
+     * CREATE_NO_WINDOW (0x08000000; GDI32's print spooler start) are accepted; before, both were error 87 and every
+     * CLSCTX_LOCAL_SERVER activation failed with E_INVALIDARG (InstallShield 6: "iKernel.exe could not be launched"). */
+    const uint32_t flags[]={0,0x04000000,0x200,0x04000200,0x04000210,0x8,0x208,0x04000008,0x08000000,0x08000020};
     for(unsigned i=0;i<ARRAY_SIZE(flags);i++){
         struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
             .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=flags[i]};
@@ -1158,6 +1161,18 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,command,sizeof(command)));
         CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
         proc_discard(child);
+    }
+    /* The mask is W32_SPAWN_CREATION_FLAGS: DEBUG_PROCESS, CREATE_SEPARATE_WOW_VDM, a private bit and two priority
+     * classes at once stay ERROR_INVALID_PARAMETER with no child. */
+    {
+        const uint32_t refused[]={0x1,0x2,0x800,0x00010000,0x60,0x8|0x60};
+        for(unsigned i=0;i<ARRAY_SIZE(refused);i++){
+            struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=refused[i]};
+            CHECK(!w32_process_call(parent,&a) && a.error==87 && !a.pid && !a.process_handle);
+        }
+        CHECK((W32_SPAWN_CREATION_FLAGS&0x0fffffffu)==0x0c0003fcu);
+        puts("PASS fx-oopcom W32_PROCESS: DETACHED_PROCESS and CREATE_NO_WINDOW start the child, other flags stay 87");
     }
     /* fx-installcompat: a bare image name found by the CreateProcess search
      * (here in the parent's current directory, the root) reaches the child

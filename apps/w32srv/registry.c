@@ -627,10 +627,18 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
      * take the parent with get_hkey_obj(handle, 0)); Windows 9x checks
      * nothing. wr_key_policy still decides every new or opened key for the
      * subject. Wine's MSI walks Registry-table paths one component at a time
-     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key). */
+     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key).
+     * fx-oopcom: the same holds for deleting a named subkey. Wine 10.0
+     * kernelbase RegDeleteKeyExW opens the subkey with DELETE and calls
+     * NtDeleteKey on that new handle (server/registry.c delete_key checks
+     * DELETE on it), so DELETE is checked on the target below, never on the
+     * parent handle. Wine's UnRegisterTypeLib deletes "0\\win32", "0",
+     * "FLAGS" and "HELPDIR" through a KEY_READ|KEY_WRITE handle; it used to
+     * get 5 here and left the TypeLib tree behind. An empty name is
+     * NtDeleteKey on the handle itself and still needs DELETE on it. */
     uint32_t required = a.op == W32R_SET || a.op == W32R_DELETE_VALUE ? 2 :
                         a.op == W32R_QUERY || a.op == W32R_ENUM_VALUE || a.op == W32R_INFO ? 1 :
-                        a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? 0x10000 : 0;
+                        a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? (*path ? 0 : 0x10000) : 0;
     if (a.op == W32R_CLOSE) {
         if (a.key & 0x80000000u) { r.error = resolve(s, pid, a.key, 0, &k); goto done; }
         struct wr_handle **at = &s->handles;
@@ -640,7 +648,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         goto done;
     }
     r.error = resolve(s, pid, a.key, required, &k); if (r.error) goto done;
-    if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&required&~0x20019u){r.error=5;goto done;}
+    if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&(required&~0x20019u||a.op==W32R_DELETE_KEY)){r.error=5;goto done;}
     if((s->secured ? !wr_administrator(s) : pid!=s->compat_writer_pid) &&
        (a.op==W32R_CREATE||a.op==W32R_SET||a.op==W32R_DELETE_VALUE||a.op==W32R_DELETE_KEY)&&
        compat_protected(s,k,(a.op==W32R_CREATE||a.op==W32R_DELETE_KEY)?path:"",a.op==W32R_DELETE_KEY)){
@@ -679,6 +687,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
          * handle opened on the key a root names) is never deleted. */
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
+        r.error = wr_key_policy(s, k, 0x10000); if (r.error) goto done;   /* DELETE on the target */
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
         /* fx-instacc round 6: never the broker's subtree, nor an ancestor holding it */
         if(reserved_subtree(s,k)){r.error=5;goto done;}

@@ -1738,6 +1738,52 @@ static void create_under_read_handle(void)
     wr_destroy(&s);clear(&d);
     puts("PASS fx-inst-engines RegCreateKeyEx ignores the access mask of the parent handle");
 }
+/* fx-oopcom: RegDeleteKey(handle, "sub\\key") checks DELETE on the key it
+ * deletes, never on the handle (Wine 10.0 kernelbase RegDeleteKeyExW opens
+ * the subkey with DELETE, then NtDeleteKey). Wine's UnRegisterTypeLib
+ * deletes "0\\win32", "0", "FLAGS" and "HELPDIR" through a KEY_READ|KEY_WRITE
+ * handle. The empty name (NtDeleteKey on the handle) keeps needing DELETE on
+ * the handle; the target policy, the compatibility tree and the HKU root keep
+ * refusing. */
+static void subkey_delete_target_access(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    create(&s,"Software\\Classes\\TypeLib\\{Lib}\\1.0\\0\\win32");
+    create(&s,"Software\\Classes\\TypeLib\\{Lib}\\1.0\\FLAGS");
+    create(&s,"Software\\Classes\\TypeLib\\{Lib}\\1.0\\HELPDIR");
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software\\Classes\\TypeLib\\{Lib}\\1.0",0x2001f));uint32_t lib=r.key;
+    CHECK(!rpc_access(&s,W32R_DELETE_KEY,lib,"0\\win32",0));
+    CHECK(rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Classes\\TypeLib\\{Lib}\\1.0\\0\\win32","",0,NULL,0,0)==2);
+    CHECK(!rpc_access(&s,W32R_DELETE_KEY,lib,"0",0));
+    CHECK(!rpc_access(&s,W32R_DELETE_KEY,lib,"FLAGS",0));
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,lib,"FLAGS",0)==2);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,lib,"",0)==5);   /* the handle itself: no DELETE right */
+    /* A query-only handle deletes a child as well; its own key stays. */
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software\\Classes\\TypeLib\\{Lib}",0x1));uint32_t reader=r.key;
+    CHECK(!rpc_access(&s,W32R_DELETE_KEY,reader,"1.0",0));
+    CHECK(rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Classes\\TypeLib\\{Lib}\\1.0\\HELPDIR","",0,NULL,0,0)==2);
+    CHECK(get(&s,lib,"x")==1018);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Classes\\TypeLib\\{Lib}","",0,NULL,0,0));
+    /* The compatibility tree (AppCompat and its ancestors) stays protected
+     * from a non-writer through any parent. */
+    s.compat_writer_pid=99;CHECK(!rpc(&s,99,W32R_CREATE,W32R_HKLM,"Software\\CiukiOS\\Win32\\AppCompat\\Leaf","",0,NULL,0,0));
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software",0x20019));uint32_t software=r.key;
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,software,"CiukiOS\\Win32\\AppCompat\\Leaf",0)==5);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,software,"CiukiOS\\Win32",0)==5);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\CiukiOS\\Win32\\AppCompat\\Leaf","",0,NULL,0,0));
+    /* Secured, standard user: the target's policy refuses HKLM and the HKU root's children. */
+    create(&s,"Software\\Game\\Old");CHECK(!rpc(&s,10,W32R_CREATE,W32R_HKU,".DEFAULT","",0,NULL,0,0));
+    s.secured=1;s.subject.uid=1000;s.subject.session=1;s.subject.group_count=1;s.subject.groups[0]=545;
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software\\Game",0x20019));
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,r.key,"Old",0)==5);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKLM,"Software\\Game\\Old",0)==5);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKU,".DEFAULT",0)==5);
+    s.secured=0;
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Game\\Old","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKU,".DEFAULT","",0,NULL,0,0));
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-oopcom RegDeleteKey of a named subkey checks DELETE on the target, not on the parent handle");
+}
 static void user_profiles(void)
 {
     struct disk d={0}; struct wr_server s; start(&s,&d); s.compat_writer_pid=99;
@@ -2097,6 +2143,6 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

@@ -27,6 +27,7 @@ struct w32_diagnostic_state {
     uint32_t startup_stage;
     uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
     uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
+    uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -192,7 +193,11 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
     /* fx-dplaylan round 4: a Winsock call that failed (wsock32 fail_at,
      * sdk/win32/offline/wsock.c), "SITE:ERROR" from the wsock32 image. */
     bool winsock=!diag_cmp(event,"winsock");
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    /* fx-oopcom: a reused Wine DLL reached an ERR or FIXME message
+     * (sdk/win32/ntdll/wine_debug.c): "err:FUNCTION" or "fixme:FUNCTION" from
+     * the debug channel MODULE. Never the message text. */
+    bool wine=!diag_cmp(event,"wine");
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -233,6 +238,21 @@ demand_overflow:
         }
         s->winsock++;reason[colon]=0;
         klog("[win32] winsock pid=%u tid=%u site=%s error=%s",t->process->pid,t->tid,reason,reason+colon+1);
+        return;
+    }
+    if(wine){
+        /* Bounded per process: 64 records, then one suppressed line. The
+         * payload is untrusted: a class, a colon and a function token. */
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!reason[colon]||!reason[colon+1])return;
+        reason[colon]=0;
+        if(diag_cmp(reason,"err")&&diag_cmp(reason,"fixme"))return;
+        if(s->wine>=64){
+            if(s->wine==64){s->wine++;klog("[win32] wine pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->wine++;
+        klog("[win32] wine pid=%u tid=%u class=%s channel=%s function=%s",t->process->pid,t->tid,reason,module,reason+colon+1);
         return;
     }
     if(is5){

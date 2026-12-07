@@ -115,7 +115,10 @@ BOOL W32API CreateProcessA(const char *application, char *command,
                                    .output = K32_PTR(startup->output),
                                    .error = K32_PTR(startup->error),
                                    .title = K32_PTR(startup->title)};
-  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x10u);
+  /* fx-oopcom: neither CREATE_NEW_CONSOLE (0x10) nor DETACHED_PROCESS (0x8)
+   * children share the caller's console (Microsoft Learn, Process Creation
+   * Flags; Wine 10.0 dlls/kernelbase/process.c create_process_params). */
+  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x18u);
   int inherit_std=0;
   if(console_inherit && inherit && !(wire.flags&0x100u) && GetStdHandle){
     wire.flags|=0x100u;

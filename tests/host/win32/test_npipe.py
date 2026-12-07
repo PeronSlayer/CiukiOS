@@ -21,5 +21,6 @@ class Kernel32NamedPipeTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         for part in ('parameters','TransactNamedPipe','overlapped','workers='):
             self.assertIn('PASS kernel32 npipe '+part,result.stdout)
+        self.assertIn('PASS fx-oopcom kernel32 npipe during DLL detach',result.stdout)
         print(result.stdout,end='')
 if __name__=='__main__':unittest.main()

@@ -10,6 +10,7 @@ int32_t h1_installer_clip(const void *,uint32_t,void *,uint32_t,uint32_t *);   /
 int32_t h1_installer_rpc(uint32_t,const void *,uint32_t,void *,uint32_t,uint32_t *); /* fx-inst-ikernel: kind-6 pipe calls */
 void h1_installer_parameters(const char *);
 void h1_installer_providers(const struct w32_builtin *,uint32_t);
+void h1_installer_builtin_paths(struct w32_builtin *,uint32_t); /* fx-oopcom: image names C:\\System\\Win32\\<name> */
 /* f7 game mode (h1_game.c): desktop, surfaces, display, message queue. */
 void h1_game_init(int32_t (*)(void *,uint32_t));
 int h1_game_enabled(void);
