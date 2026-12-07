@@ -451,16 +451,34 @@ static void API topmost_timer(uintptr_t hwnd, uint32_t message, uintptr_t id, DW
   if (user.kill_timer)
     user.kill_timer(hwnd, id);
 }
-static void exclusive_topmost(uintptr_t hwnd) {
+/* fx-ddrawtop round 4 (review F6): the window whose band DirectDraw set at
+ * the exclusive level (Wine: the swapchain without
+ * WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES); 0 when the band was left alone. One
+ * exclusive object per process (device.c `exclusive`), so one window. */
+static uintptr_t band_window;
+static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
   if (!user.place || !user.get_window_long)
     return;
   BOOL was = topmost(hwnd);
   if (!user.place(hwnd, DD_HWND_TOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
     return;
+  band_window = hwnd;
   if (user.set_timer)
     user.set_timer(hwnd, DD_TOPMOST_TIMER, DD_TOPMOST_MS, topmost_timer);
   if (!was)
-    band_record(hwnd, 1, (DWORD)user.get_window_long(hwnd, -20));
+    band_record(hwnd, change, (DWORD)user.get_window_long(hwnd, -20));
+}
+/* fx-ddrawtop round 4 (review F6): the exclusive primary surface was
+ * created. Wine 10.0 resets the device there (dlls/ddraw/surface.c
+ * ddraw_surface_create, DDSCAPS_PRIMARYSURFACE at DDSCL_EXCLUSIVE ->
+ * wined3d_device_reset -> wined3d_swapchain_state_setup_fullscreen):
+ * SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE) and the 1.5 s timer again,
+ * unless NO_WINDOW_CHANGES was captured at SetCooperativeLevel. This is
+ * the path of wined3d's Deus Ex comment (the bit removed after a
+ * resolution change). Change 5 in the record: the bit was missing. */
+void dd_native_exclusive_primary(uintptr_t hwnd) {
+  if (hwnd && hwnd == band_window && bind_user())
+    exclusive_topmost(hwnd, 5);
 }
 /* fx-ddrawtop: the way back. Wine 10.0 ddraw.c ddraw_set_cooperative_level:
  * "When going from exclusive mode to normal, ddraw removes the topmost bit
@@ -475,6 +493,8 @@ static void exclusive_topmost(uintptr_t hwnd) {
  * (wined3d_swapchain_state_restore_from_fullscreen: KillTimer), also when
  * the exclusive level moves to another window (OLD then keeps its bit). */
 void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
+  if (old && old == band_window)
+    band_window = 0;
   if (!bind_user())
     return;
   if (old && user.kill_timer)
@@ -492,7 +512,7 @@ void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
  * the active application. Re-activating the cooperative window every time
  * moved Half-Life's activation off its engine window and back, and each
  * move cost the mode (trial upd6: 19 grants and revokes). */
-DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
+DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {
   extern DWORD API GetCurrentThreadId(void);
   if (!bind_user() || !user.show || !user.foreground || !user.window_thread || !user.get_window_long)
     return DDERR_UNSUPPORTED;
@@ -506,6 +526,11 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
    * passes the choice with the lease request. */
   if (user.window_changes)
     user.window_changes(hwnd, changes);
+  /* fx-ddrawtop round 4: each exclusive call decides the band again (Wine
+   * captures NO_WINDOW_CHANGES per swapchain). BAND is FALSE under the
+   * ddraw-windowed shim (review F4): a desktop window keeps its band. */
+  if (band_window == hwnd)
+    band_window = 0;
   if (!changes) return 0;
   uintptr_t active = user.get_foreground ? user.get_foreground() : 0;
   DWORD pid = 0, own = 0;
@@ -515,9 +540,9 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
     /* fx-ddrawtop: topmost only as the foreground window (Windows test:
      * SetActiveWindow alone, or another foreground window, leaves the
      * extended style unchanged). */
-    if (active == hwnd)
-      exclusive_topmost(hwnd);
-    else
+    if (active == hwnd && band)
+      exclusive_topmost(hwnd, 1);
+    else if (band)
       band_record(hwnd, 2, (DWORD)user.get_window_long(hwnd, -20));
     return 0;
   }
@@ -526,7 +551,8 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
     return DDERR_NOEXCLUSIVEMODE;
   /* fx-ddrawtop: the activation was granted (the desktop's answer moves
    * GetForegroundWindow later): the window is the foreground window. */
-  exclusive_topmost(hwnd);
+  if (band)
+    exclusive_topmost(hwnd, 1);
   return 0;
 }
 /* fx-wormsplay: Windows' DirectDraw gives the exclusive full-screen window
@@ -584,10 +610,11 @@ static char *put_number(char *at, char *end, DWORD value) {
  * when DirectDraw decides the exclusive window's band, at most 4 per kind
  * and process, never per frame. change: 1 made topmost at the exclusive
  * level, 2 left alone (not the foreground window), 3 made non-topmost at
- * DDSCL_NORMAL, 4 given back by the restore timer. */
+ * DDSCL_NORMAL, 4 given back by the restore timer, 5 given back when the
+ * exclusive primary surface was created (fx-ddrawtop round 4). */
 static void band_record(uintptr_t hwnd, DWORD change, DWORD exstyle) {
-  static DWORD written[5];
-  if (change >= 5 || written[change] >= 4)
+  static DWORD written[6];
+  if (change >= 6 || written[change] >= 4)
     return;
   written[change]++;
   char line[120], *at = line, *end = line + sizeof(line) - 1;

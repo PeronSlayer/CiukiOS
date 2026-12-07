@@ -209,22 +209,45 @@ static BOOL lease_holder(const struct u32_window *q) {
 static BOOL lease_peer(const struct u32_window *root) {
   return u32_display_leased() && root->handle && !root->parent && !lease_holder(root) && root->handle == u32_foreground;
 }
-/* The lease peer, if any, and the highest stacking serial among the visible
- * lease holders: the peer is composed just above that holder. */
+/* fx-ddrawtop round 4 (review F1, F8): the lease peer, if any, and the
+ * highest stacking serial among the visible, not minimised top-level windows
+ * the desktop puts in the band it raises the peer into; the peer is composed
+ * just above that window. The desktop (client.c stack_band, leased state):
+ * when the drawable is DESK_V3_TOPMOST, the focused window of the leasing
+ * program is band 3, and so is every WS_EX_TOPMOST window of the program
+ * (2 + TOPMOST); inside a band the last activated window is on top. So
+ * with a topmost lease holder the peer is above every topmost window of the
+ * process (the game's owned 640x480 pages: Storm's SDlg dialogs, the
+ * Half-Life launcher's pages, which link_top makes topmost above their
+ * frame), not only above the holders: a MessageBox(NULL) activated over a
+ * Storm page is shown and painted there. Without a topmost holder the peer
+ * shares band 2 with the holders and stays below the topmost windows. */
+static BOOL compose_shown(const struct u32_window *q) {
+  return q->handle && !q->parent && !q->destroying && (q->style & WS_VISIBLE) && !(q->style & WS_MINIMIZE);
+}
 static struct u32_window *compose_peer(UINT *above) {
   *above = 0;
   struct u32_window *peer = u32_foreground ? u32_window(u32_foreground) : 0;
   if (!peer || !lease_peer(peer))
     return 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  BOOL band = 0; /* a shown lease holder is WS_EX_TOPMOST: the desktop's band 3 */
+  for (UINT i = 0; i < u32_window_end && !band; i++) {
     const struct u32_window *q = &u32_windows[i];
-    if (q->handle && !q->parent && !q->destroying && lease_holder(q) && q->z > *above)
+    band = compose_shown(q) && lease_holder(q) && (q->exstyle & WS_EX_TOPMOST);
+  }
+  for (UINT i = 0; i < u32_window_end; i++) {
+    const struct u32_window *q = &u32_windows[i];
+    if (q != peer && compose_shown(q) && (lease_holder(q) || (band && (q->exstyle & WS_EX_TOPMOST))) &&
+        q->z > *above)
       *above = q->z;
   }
   return *above > peer->z ? peer : 0;
 }
+/* fx-ddrawtop round 4: paint.c's DC clipping asks the same question. */
+const struct u32_window *u32_display_peer(UINT *above) { return compose_peer(above); }
 /* Composition order (bottom first): the stacking serial, with the peer moved
- * just above the highest lease holder. A total order: serials are unique. */
+ * just above the highest window of its band (compose_peer). A total order:
+ * serials are unique. */
 static uint64_t compose_key(const struct u32_window *w, const struct u32_window *peer, UINT above) {
   return w == peer ? ((uint64_t)above << 1) | 1u : (uint64_t)w->z << 1;
 }
@@ -235,7 +258,14 @@ static BOOL root_obscured(struct u32_window *root) {
   if (lease_screen(&screen) && !IntersectRect(&r, &r, &screen))
     return 1;
   struct u32_region left = {.r = {r}, .n = 1};
-  BOOL peer = lease_peer(root);
+  /* fx-ddrawtop round 4 (review F1): for the lease peer the desktop shows
+   * above part of the program's windows, covered is decided by the
+   * composition order (compose_key), as gdi_compose draws it. */
+  UINT above;
+  const struct u32_window *peer = compose_peer(&above);
+  if (peer != root)
+    peer = 0;
+  uint64_t key = peer ? compose_key(root, peer, above) : 0;
   for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
@@ -251,8 +281,8 @@ static BOOL root_obscured(struct u32_window *root) {
     /* DESKTOP raises the foreground GDI peer into the retained drawable's
      * effective band. Keep screen/other-window clipping, but do not let the
      * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
-    if (peer && lease_holder(q)) continue;
-    if (!stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
+    if (peer ? compose_key(q, peer, above) < key
+             : !stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
       continue;
     if (!subtract(&left, q->rect))
       return 0; /* too many pieces to follow: treated as visible */
@@ -300,7 +330,7 @@ static void placement_check(void); /* fx-gamemenus */
 /* fx-ddrawtop round 2: the foreground window changed. On the leased screen
  * the foreground peer is composed above the lease holders (compose_key), so
  * an activation without a restack can still change what shows where: the
- * placement ranks follow the composition order and expose what changed. */
+ * placement check follows the composition order and exposes what changed. */
 void u32_display_foreground(void) {
   if (gdi_leased)
     placement_check();
@@ -1596,20 +1626,25 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
     return out;
   out->r[0] = r;
   out->n = 1;
-  BOOL peer = lease_peer(w); /* fx-ddrawtop round 2: as root_obscured */
+  /* fx-ddrawtop round 4 (review F1): as root_obscured, the peer is
+   * covered only by what is above it in the composition order. */
+  UINT above;
+  const struct u32_window *peer = compose_peer(&above);
+  if (peer != w)
+    peer = 0;
+  uint64_t key = peer ? compose_key(w, peer, above) : 0;
   for (UINT j = 0; j < U32_WINDOWS && out->n; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
     /* fx-ddrawtop round 2: the desktop shows the foreground peer above the
-     * lease holders (lease_peer); their GDI pixels do not hide its paints. */
-    if (peer && lease_holder(q))
-      continue;
-    /* fx-hlmenu3: Windows' stacking (stacked_above). Band first alone, a
-     * WS_EX_TOPMOST frame covered the dialog it owns, and every paint of
-     * that dialog was dropped here (trial upd13q, boot 147). */
-    if (!stacked_above(q, w))
+     * lease holders and, round 4, the program's other windows of their
+     * band (compose_peer); their GDI pixels do not hide its paints.
+     * fx-hlmenu3: otherwise Windows' stacking (stacked_above). Band first
+     * alone, a WS_EX_TOPMOST frame covered the dialog it owns, and every
+     * paint of that dialog was dropped here (trial upd13q, boot 147). */
+    if (peer ? compose_key(q, peer, above) < key : !stacked_above(q, w))
       continue;
     RECT box;
     if (!drawn_rect(q, &box))
@@ -1684,13 +1719,13 @@ static void gdi_expose(RECT r) {
   }
 }
 /* Where each top-level window was on the screen the last time USER looked:
- * its surface rectangle, whether it was composed, and its rank among the
- * composed windows (z values are renumbered on every restack, ranks are
- * not). */
+ * its surface rectangle, whether it was composed, and its composition key
+ * then (compose_key). Keys are renumbered on every restack, so only two
+ * keys of the same look are compared: every look stores every key. */
 static struct {
   HWND handle;
   RECT rect;
-  UINT rank;
+  uint64_t key;
   BOOL shown;
 } placed[U32_WINDOWS];
 static BOOL placed_valid;
@@ -1712,40 +1747,61 @@ static void placement_check(void) {
   BOOL expose = placed_valid;
   placed_valid = 1;
   /* Scratch tables, under the USER lock like cached[] (4 KiB frame limit). */
-  static BOOL shown[U32_WINDOWS];
+  static BOOL shown[U32_WINDOWS], kept[U32_WINDOWS], restacked[U32_WINDOWS];
   static RECT rect[U32_WINDOWS];
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
-    struct u32_window *w = &u32_windows[i];
-    shown[i] = w->handle && !w->parent && !w->destroying && w->surface.pixels &&
-               IsWindowVisible(w->handle) && !IsIconic(w->handle);
-    rect[i] = (RECT){0, 0, 0, 0};
-    /* fx-hltrain: a window is on the screen where it has drawn; one that
-     * has drawn nothing yet has an empty rectangle there (its rank among
-     * the visible windows is its own all the same). */
-    if (shown[i])
-      (void)drawn_rect(w, &rect[i]);
-  }
-  /* fx-ddrawtop round 2: ranks in the composition order (compose_key), so
-   * that the peer's activation, which moves it above the game on the
-   * screen without a restack, exposes its rectangle. */
+  static uint64_t key[U32_WINDOWS];
+  /* fx-ddrawtop round 2: the composition order (compose_key), so that the
+   * peer's activation, which moves it above the game on the screen without
+   * a restack, exposes what it changed. */
   UINT above;
   const struct u32_window *peer = compose_peer(&above);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     HWND handle = w->handle && !w->parent ? w->handle : 0;
-    UINT rank = 0;
-    if (shown[i]) {
-      uint64_t key = compose_key(w, peer, above);
-      for (UINT j = 0; j < U32_WINDOWS; j++)
-        if (j != i && shown[j] && compose_key(&u32_windows[j], peer, above) < key)
-          rank++;
-    }
-    if (placed[i].handle == handle && placed[i].shown == shown[i] &&
-        (!shown[i] || (EqualRect(&placed[i].rect, &rect[i]) && placed[i].rank == rank)))
+    shown[i] = w->handle && !w->parent && !w->destroying && w->surface.pixels &&
+               IsWindowVisible(w->handle) && !IsIconic(w->handle);
+    rect[i] = (RECT){0, 0, 0, 0};
+    /* fx-hltrain: a window is on the screen where it has drawn; one that
+     * has drawn nothing yet has an empty rectangle there. */
+    if (shown[i])
+      (void)drawn_rect(w, &rect[i]);
+    key[i] = shown[i] ? compose_key(w, peer, above) : 0;
+    kept[i] = shown[i] && placed[i].shown && placed[i].handle == handle;
+    restacked[i] = 0;
+  }
+  /* fx-ddrawtop round 4 (review F2): what a change of order shows anew.
+   * A z-order change exposes only what it uncovers: Wine 10.0
+   * server/window.c set_window_pos -> expose_window invalidates the new
+   * visible region less the old one. A window shown or raised *below* W
+   * uncovers nothing of W, and two windows still shown whose order swapped
+   * exchange only their common rectangle. Ranks used to expose a window's
+   * whole rectangle when any window appeared below it, so a MessageBox(NULL)
+   * shown under a topmost DirectDraw game, and every activation of it, put
+   * the game's GDI backing store over its last frame. */
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    if (!kept[i])
       continue;
-    if (expose && placed[i].shown)
+    for (UINT j = i + 1; j < U32_WINDOWS; j++) {
+      if (!kept[j] || (placed[i].key < placed[j].key) == (key[i] < key[j]))
+        continue;
+      restacked[i] = restacked[j] = 1;
+      RECT both;
+      if (expose && IntersectRect(&both, &rect[i], &rect[j]))
+        gdi_expose(both);
+    }
+  }
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    HWND handle = w->handle && !w->parent ? w->handle : 0;
+    BOOL moved = !(placed[i].handle == handle && placed[i].shown == shown[i] &&
+                   (!shown[i] || EqualRect(&placed[i].rect, &rect[i])));
+    placed[i].key = key[i];
+    if (!moved && !restacked[i])
+      continue;
+    /* A window shown, hidden, moved or resized: its old and new places. */
+    if (moved && expose && placed[i].shown)
       gdi_expose(placed[i].rect);
-    if (expose && shown[i])
+    if (moved && expose && shown[i])
       gdi_expose(rect[i]);
     /* T23 evidence, at most 48 per process: which window changed and how
      * (0 hidden or destroyed, 1 shown, 2 moved or resized, 3 restacked). */
@@ -1765,7 +1821,6 @@ static void placement_check(void) {
     }
     placed[i].handle = handle;
     placed[i].rect = rect[i];
-    placed[i].rank = rank;
     placed[i].shown = shown[i];
   }
 }

@@ -285,9 +285,10 @@ DDRESULT dd_resident_blt(struct dd_surface *, const RECT *, struct dd_surface *,
 void dd_resident_forget(struct dd_surface *);
 void dd_resident_dc(struct dd_surface *, BOOL);
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
-DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
+DDRESULT dd_native_exclusive_window(uintptr_t, BOOL, BOOL); /* window, changes, band (fx-ddrawtop round 4) */
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 void dd_native_exclusive_end(uintptr_t, uintptr_t, BOOL); /* fx-ddrawtop */
+void dd_native_exclusive_primary(uintptr_t); /* fx-ddrawtop round 4 */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 /* fx-wormsmatch (surface.c): the window of D's lease-frames counters opens

@@ -569,3 +569,9 @@ void host_ddraw_free(void *o) {
   CHECK(!RELEASE((DD *)o));
   w32_ddraw_process_exit();
 }
+/* fx-ddrawtop round 4: the exclusive primary surface (review F6) and the
+ * ddraw-windowed shim's device flag (review F4; w32_shim_current sets it from
+ * SHIMS.INI at DirectDrawCreate, the fixture sets it directly). */
+void *host_ddraw_primary(void *o) { return primary((DD *)o, 0); }
+void host_ddraw_surface_free(void *s) { (void)RELEASE((DD *)s); }
+void host_ddraw_windowed_shim(void *o, int on) { ((struct dd_device *)((DD *)o)->owner)->windowed_shim = !!on; }

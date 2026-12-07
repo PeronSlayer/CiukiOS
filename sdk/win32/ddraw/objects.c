@@ -230,6 +230,14 @@ DWORD API dd_release(DD *c) {
   if (o->kind == 1) {
     struct dd_device *d = (void *)o;
     dd_provider_close(d);
+    /* fx-ddrawtop round 4 (review F5): Wine 10.0 ddraw_destroy leaves the
+     * exclusive level with SetCooperativeLevel(NULL, DDSCL_NORMAL); the
+     * swapchain's teardown (wined3d_swapchain_cleanup ->
+     * wined3d_swapchain_state_restore_from_fullscreen) kills the 1.5 s
+     * topmost timer and keeps WS_EX_TOPMOST. A timer left armed would call
+     * native.c's TIMERPROC after FreeLibrary("ddraw.dll"). */
+    if ((d->coop & DDSCL_EXCLUSIVE) && dd_backend == &dd_native_backend)
+      dd_native_exclusive_end(d->hwnd, 0, 0);
     if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
       dd_backend->release(d->hwnd);
     struct dd_device **p = &dd_devices;

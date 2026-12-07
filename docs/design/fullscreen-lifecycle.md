@@ -230,3 +230,50 @@ Lead decisions on the round-2 report:
    - USER's own order is unchanged: the console is still below the GL window there.
 2. **The whole-rectangle exposure of the game** when a window below it is shown stays as it is. It is a separate
    item.
+
+### Round 4 (2026-12-07): review fixes (SHIP WITH FIXES of round 3)
+
+1. **The peer above the game's own topmost windows (review F1).** The desktop (`apps/desktop/client.c`
+   `stack_band`, leased state) puts the focused window of the leasing program in band 3 when the drawable is
+   `DESK_V3_TOPMOST`, and every `WS_EX_TOPMOST` window of that program too; the last activated window is on top
+   inside the band. So a `MessageBox(NULL)` activated over a Storm `SDlg` page or a Half-Life launcher page (both
+   owned by the topmost frame, therefore topmost themselves by `link_top`) is shown above the page.
+   - `compose_peer` now places the peer above the highest shown, not minimised top-level window of that band: the
+     lease holders and, when a shown holder is `WS_EX_TOPMOST`, every `WS_EX_TOPMOST` top-level window.
+   - For the peer, `root_obscured` and `uncovered` count a window as covering only when it is above in the
+     composition order (`compose_key`), and `paint.c` `acquire` (the DC's sibling clipping) asks the same question
+     through `u32_display_peer`. Without it the box was focused on the desktop but obscured for USER (no
+     WM_PAINT) and clipped out of its own DC.
+   - **F8:** hidden or minimised holders no longer raise the peer's position (the comment said "visible"; the loop
+     did not check it).
+2. **No whole-rectangle exposure of the game (review F2, lead decision).** `placement_check` used to expose a
+   window's whole rectangle whenever its rank changed, which includes a window shown *below* it. Now it follows
+   Wine 10.0 `server/window.c` `set_window_pos` -> `expose_window` (the exposed region is the new visible region
+   less the old one): a window shown, hidden, moved or resized exposes its old and new places, and two windows
+   still shown whose order swapped expose only their common rectangle. A `MessageBox(NULL)` shown under the
+   topmost DirectDraw game, and every later activation of the box or the game, leave the game's last frame on the
+   screen outside the box. When the game is active again, the box's rectangle shows the game's GDI pixels until its
+   next frame, as Windows repaints the part of a window that a z-order change uncovers. Placement keys are stored
+   at every look (keys are renumbered on each restack; only keys of one look are compared).
+3. **`ddraw-windowed` shim (review F4).** `dd_native_exclusive_window` takes a `band` argument; the shim passes
+   FALSE: no `WS_EX_TOPMOST`, no timer, no record. NORMAL under the shim leaves the program's own bit. The
+   activation policy is unchanged.
+4. **Release while exclusive (review F5).** The device's final Release (`objects.c`) calls
+   `dd_native_exclusive_end(hwnd, 0, 0)`: the 1.5 s timer ends and the bit stays, as Wine 10.0 `ddraw_destroy` ->
+   `wined3d_swapchain_cleanup` -> `wined3d_swapchain_state_restore_from_fullscreen` (`KillTimer`). A timer left
+   armed would call `native.c`'s TIMERPROC after `FreeLibrary("ddraw.dll")`.
+5. **The exclusive primary surface (review F6).** Wine 10.0 resets the device when the primary is created at the
+   exclusive level (`dlls/ddraw/surface.c` `ddraw_surface_create` -> `wined3d_device_reset` ->
+   `wined3d_swapchain_state_setup_fullscreen`): `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` and the timer again,
+   unless `NO_WINDOW_CHANGES` was captured at SetCooperativeLevel. `surface.c` calls `dd_native_exclusive_primary`,
+   which does the same for the window whose band DirectDraw set (`band_window`, cleared by every new exclusive call,
+   by NORMAL, by Release and when the level moves to another window). Record `change=5`: the bit was missing and
+   came back at the primary's creation.
+6. **Known deviation (review F8, the inactive-program row).** Windows' test row "SetActiveWindow only, the desktop
+   in the foreground" leaves the extended style unchanged. CiukiOS's DirectDraw first calls its own
+   `SetForegroundWindow` (fx-hlvideo activation policy) and then makes the now-foreground window topmost. This is
+   consistent with the rule "the foreground window becomes topmost" and is kept.
+7. **Later directives:** F3 (a topmost exclusive window without a lease hides the program's own
+   `MessageBox(NULL)`, no Alt-Tab escape) and F7 (a holder re-raised while a peer exists: the desktop puts the
+   holder above, USER keeps the peer above; also reachable from F6's re-raise if a primary is created while a box
+   is the foreground window).
