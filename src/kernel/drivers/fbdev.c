@@ -183,6 +183,11 @@ static bool close_stuck;
 /* The task whose request or 3D job holds accel_inflight: a mode change asked
  * on that task (inside its own yield) is refused at once, never waited for. */
 static struct task *inflight_owner;
+/* fx-modeset round 3 (N1): the accelerator stop of a mode change's own
+ * admission (change_admit, presenter held) and its task. Every other stop
+ * (fbdev_power_stop, recoveries, diagnostics) runs with it clear. */
+static bool mode_stop;
+static struct task *mode_stop_task;
 /* fx-t34-reboot: call 73 settles the acceleration attempts before the final
  * flush: no new 3D pin, and the one in progress is asked to cancel. */
 static bool render3d_shutdown;
@@ -2364,6 +2369,10 @@ bool fbdev_change_pending(void)
 {
     return __atomic_load_n(&change_pending,__ATOMIC_SEQ_CST)!=0;
 }
+bool fbdev_change_stopping(void)
+{
+    return mode_stop && mode_stop_task==g_current;
+}
 static int change_begin(bool recovery, bool reset)
 {
     if (native_front.busy) return -EBUSY;
@@ -2467,7 +2476,9 @@ static int change_admit(bool recovery, bool reset)
             kmod_unbind_commit_point(unbind_binding);
             kmutex_lock(&presenter);
         }
+        mode_stop=!recovery; mode_stop_task=g_current; /* fx-modeset round 3 (N1) */
         int e=acceleration->stop(acceleration->ctx);
+        mode_stop=false; mode_stop_task=0;
         /* fx-accellost (T23 74f361b1: one refused stop failed every later
          * mode set for three hours). A busy owner (EBUSY/EAGAIN/EINTR) still
          * refuses this change, and so does a writer the driver could not

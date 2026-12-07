@@ -918,6 +918,18 @@ static int held_pause(void *arg) { (void)arg; return 0; }
 static bool lease_restores_fixture;
 __attribute__((weak)) bool savage_display_lease_restores(const struct fb_device *f)
 { return lease_restores_fixture && f==&device; }
+/* fx-modeset round 3 (N1): the stop as fbdev.c change_admit runs it, with
+ * fbdev_change_stopping true on this task (fbdev.c is part of this unit);
+ * acceleration->stop alone is any other stop (a power stop, a recovery or a
+ * diagnostic), which never hands over. modeset_round3 drives the real
+ * fbdev_change_begin, fbdev_change_recover_begin and fbdev_power_stop. */
+static int admission_stop(void)
+{
+    mode_stop=true; mode_stop_task=g_current;
+    int e=acceleration->stop(acceleration->ctx);
+    mode_stop=false; mode_stop_task=0;
+    return e;
+}
 /* The owner's stop on such a lease scanout: idle proof, cursor hidden, no
  * LeaveVT of its own (no SavageGEReset: the model has CR66 bit 0 set, so a
  * LeaveVT waits 40.1 ms of model time); without it, the LeaveVT as before. */
@@ -935,7 +947,7 @@ static void modeset_owner_stop(unsigned bpp)
         lease_restores_fixture=handover!=0;
         unsigned logged=log_matches("[accel] savage stop leave_vt=provider");
         uint64_t before=m.us;
-        CHECK(!acceleration->stop(acceleration->ctx));
+        CHECK(!admission_stop());
         uint64_t waited=m.us-before;
         CHECK(!s->ddx && !s->active && !s->touched);
         CHECK(!(m.cr[0x45]&1));                                                  /* cursor off either way */
@@ -956,7 +968,7 @@ static void modeset_owner_stop(unsigned bpp)
     struct fb_device other=device; struct savage2d *s=acceleration->ctx; s->fb=&other;
     lease_restores_fixture=true;
     uint64_t before=m.us;
-    CHECK(!acceleration->stop(acceleration->ctx) && m.us-before>=40100);
+    CHECK(!admission_stop() && m.us-before>=40100);
     lease_restores_fixture=false;
     finish();
 }
@@ -966,7 +978,7 @@ static void modeset_owner_stop(unsigned bpp)
 static uint64_t modeset_stop(bool *ok)
 {
     uint64_t before=m.us;
-    *ok=!acceleration->stop(acceleration->ctx);
+    *ok=!admission_stop();
     return m.us-before;
 }
 static void modeset_round2(unsigned bpp)
@@ -1075,6 +1087,93 @@ static void modeset_round2(unsigned bpp)
     }
     puts("PASS fx-modeset round 2 Savage owner: no handover for a quarantined/faulted/render3d-faulted or hung engine, the display reset or a diagnostic (F1); a failed hide or unmap falls back to its own LeaveVT with its own record (F3, F6); a failed provider LeaveVT makes the next attach reset the engine once (F4)");
 }
+/* fx-modeset round 3 (review 2 of 590e8bd11), through the real fbdev.c entry
+ * points. The provider's answer is still the fixture (an open return on
+ * this scanout); the end-to-end case with the real provider is
+ * savage_platform_test.c modeset_round3. */
+static void modeset_round3(unsigned bpp)
+{
+    /* N1: a restart's fbdev_power_stop while a return's window is open
+     * keeps the DDX's own LeaveVT (SavageGEReset before the video POST),
+     * and so do a recovery's admission (fbdev_change_recover_begin) and a
+     * bare stop. */
+    for (unsigned how=0;how<3;how++) {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        unsigned provider=log_matches("[accel] savage stop leave_vt=provider");
+        uint64_t before=m.us;
+        int e=how==0 ? fbdev_power_stop(2000) : how==1 ? fbdev_change_recover_begin() : acceleration->stop(acceleration->ctx);
+        uint64_t waited=m.us-before;
+        lease_restores_fixture=false;
+        CHECK(!s->ddx && !s->active && !handover_reset_owed && !fbdev_change_stopping());
+        CHECK(log_matches("[accel] savage stop leave_vt=provider")==provider && !strcmp(stop_leave_vt,"own"));
+        CHECK(waited>=40100);                                           /* the DDX's own SavageGEReset */
+        if (how==0) CHECK(!e && !acceleration && changing);
+        if (how==1) CHECK(e==-ENOMEM && !acceleration && !changing);    /* the fixture has no change window */
+        printf("fx-modeset round 3 N1 at %u bpp: %s during an open return result=%d leave_vt=own model_us=%llu\n",bpp,
+               how==0 ? "fbdev_power_stop" : how==1 ? "fbdev_change_recover_begin" : "a bare stop",e,(unsigned long long)waited);
+        render3d_shutdown=false; changing=false; acceleration=&s->ops;
+        finish();
+    }
+    /* N4: the return's own admission (the real fbdev_change_begin) hands
+     * over; that admission then fails after the stop (no change window:
+     * -ENOMEM, as an allocation, scanout_revoke or registry_quiesce failure
+     * would), so no provider end runs. The debt stays, and the owner's next
+     * activation on the lease resets the engine first, once. */
+    {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        unsigned provider=log_matches("[accel] savage stop leave_vt=provider");
+        uint64_t before=m.us;
+        int e=fbdev_change_begin();
+        uint64_t waited=m.us-before;
+        lease_restores_fixture=false;
+        CHECK(e==-ENOMEM && !acceleration && !changing && !fbdev_change_stopping());
+        CHECK(!s->ddx && !s->active && handover_reset_owed && !strcmp(stop_leave_vt,"provider"));
+        CHECK(log_matches("[accel] savage stop leave_vt=provider")==provider+1 && waited<40000);
+        finish();
+        unsigned resets=log_matches("[accel] savage attach-reset reason=handover error=0");
+        prepare(bpp);                                                   /* the next activation on the lease */
+        uint64_t with_reset=m.us;
+        CHECK(!handover_reset_owed && log_matches("[accel] savage attach-reset reason=handover error=0")==resets+1);
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x4321));
+        finish();
+        prepare(bpp);
+        CHECK(log_matches("[accel] savage attach-reset reason=handover")==resets+1 && with_reset>=m.us+40000);
+        printf("fx-modeset round 3 N4 at %u bpp: handover in fbdev_change_begin model_us=%llu, failed admission (%d), next activation resets model_us=%llu\n",
+               bpp,(unsigned long long)waited,e,(unsigned long long)with_reset);
+        finish();
+    }
+    /* N3: the F3 fallback's own LeaveVT fails: the stop's failure is
+     * recorded as upstream_leave_vt (the LeaveVT failed), not
+     * upstream_unmap. */
+    {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true; modeset_quiesce_fault=-EIO;
+        m.delay_failed=true;                                             /* the fallback LeaveVT's SavageGEReset wait fails */
+        unsigned failed=log_matches("[accel] savage stop handover=failed step=quiesce");
+        s->reason=NULL;
+        int e=admission_stop();
+        m.delay_failed=false; modeset_quiesce_fault=0; lease_restores_fixture=false;
+        CHECK(e && log_matches("[accel] savage stop handover=failed step=quiesce")==failed+1);
+        bool seen=false;
+        for (unsigned i=0;i<accel_count && i<ACCEL_LOG_CAP;i++)
+            if (strstr(accel_log[i],"handover=failed step=quiesce") && strstr(accel_log[i],"fallback=leave_vt") && !strstr(accel_log[i],"result=0")) seen=true;
+        CHECK(seen && s->reason && !strcmp(s->reason,"upstream_leave_vt"));
+        printf("fx-modeset round 3 N3 at %u bpp: failed fallback LeaveVT stop=%d reason=%s\n",bpp,e,s->reason ? s->reason : "-");
+        if (s->ddx) { s->quarantined=false; (void)savage_ddx_close(s->ddx); s->ddx=NULL; }
+        finish();
+    }
+}
 int main(void)
 {
     CHECK(!framebuffer_regression_main());
@@ -1111,6 +1210,8 @@ int main(void)
     modeset_owner_stop(16); modeset_owner_stop(32);
     puts("PASS fx-modeset Savage owner stop on a native lease scanout the provider restores: idle, cursor off, unmapped without its own LeaveVT (no 40.1 ms SavageGEReset); any other scanout keeps the LeaveVT");
     modeset_round2(16); modeset_round2(32);
+    modeset_round3(16); modeset_round3(32);
+    puts("PASS fx-modeset round 3 Savage owner: the handover only in the return's own admission (fbdev_change_begin), never in fbdev_power_stop, a recovery's admission or a bare stop (N1); a failed admission after a handover leaves the reset to the next activation, once (N4); a failed fallback LeaveVT is recorded as upstream_leave_vt (N3)");
     for(unsigned bpp=16;bpp<=32;bpp+=16){
         prepare(bpp);struct fb_rect r={2,3,4,2};
         CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x12345678));

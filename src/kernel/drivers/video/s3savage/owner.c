@@ -94,6 +94,9 @@ extern int savage3d_attempt_owed(struct vfs *, bool shutdown) __attribute__((wea
  * the owner alone: whether the published native lease shown on `fb` will be
  * restored by the provider's own LeaveVT at its end. */
 extern bool savage_display_lease_restores(const struct fb_device *) __attribute__((weak));
+/* fx-modeset round 3 (N1): drivers/fbdev.c (<ciuki/fbdev.h>), weak for the
+ * fixtures that link the owner without fbdev (no answer: no handover). */
+#pragma weak fbdev_change_stopping
 /* fx-modeset round 2 (F4): a handover stop left this engine to the
  * provider's LeaveVT (its SavageGEReset); until that LeaveVT is confirmed
  * (savage2d_lease_end), the next attach resets the engine first. */
@@ -2401,7 +2404,8 @@ static int cursor_move(void *ctx,int32_t x,int32_t y)
  * quarantined, no owed fault, no render3d fault or hang: those stops are
  * recoveries whose reset is this DDX's own LeaveVT), and only while the
  * provider has a return transaction open (platform.c return_window: never
- * a fault recovery, power stop or diagnostic). A failed cursor hide or
+ * a fault recovery, power stop or diagnostic) and only in the stop of that
+ * return's own admission (round 3, N1: stop_engine). A failed cursor hide or
  * unmap falls back to the DDX's own LeaveVT (F3) and has its own record
  * (F6); a handover owes the next attach a reset until the provider's
  * LeaveVT is confirmed (F4, savage2d_lease_end). */
@@ -2443,7 +2447,7 @@ static int stop_engine_as(struct savage2d *s, bool handover_allowed)
             stop_leave_vt=restored ? "own" : "provider";
             klog("[accel] savage stop handover=failed step=%s mode=%ux%ux%u error=%d fallback=%s result=%d",
                  step,s->fb->width,s->fb->height,s->fb->bpp,e,leave ? "leave_vt" : "unmap",own);
-            if (own) return fail(s,"upstream_unmap");
+            if (own) return fail(s,leave ? "upstream_leave_vt" : "upstream_unmap"); /* round 3 (N3) */
             e=0;
         }
     } else if (s->ddx) { e=savage_ddx_close(s->ddx); stop_leave_vt="own"; }
@@ -2460,7 +2464,16 @@ void savage2d_lease_end(int leave_vt_error)
     if (!leave_vt_error) { handover_reset_owed=false; return; }
     klog("[accel] savage handover reset=owed reason=provider_leave_vt error=%d",leave_vt_error);
 }
-static int stop_engine(void *ctx) { return stop_engine_as(ctx,true); }
+/* fx-modeset round 3 (N1): accel_ops.stop. The handover is allowed only
+ * for the stop inside a mode change's own admission (fbdev change_admit,
+ * on its task): the return window opens before fbdev_change_begin, whose
+ * waits can sleep up to 5 s, and a restart's fbdev_power_stop meanwhile
+ * keeps the DDX's own LeaveVT (its SavageGEReset before the video POST). */
+static int stop_engine(void *ctx)
+{
+    bool (*const stopping)(void)=fbdev_change_stopping;
+    return stop_engine_as(ctx,stopping && stopping());
+}
 /* fx-accellost: a 3D quarantine taken without the presenter left the cursor
  * enabled and the leases held (savage2d_render3d_fault). Presenter held:
  * what fault() would have done, after the one final idle observation. */

@@ -48,8 +48,9 @@ def main():
          '-Wl,--wrap=savage2d_lease_end',  # fx-modeset round 2: the end's LeaveVT result to owner.c
          'tests/host/savage_platform_test.c', OUT/'port.o', OUT/'reference.o',
          ROOT/'src/kernel/drivers/video/s3savage/owner.c',
+         ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c',  # fx-modeset round 3: the owner end to end
          *[ROOT/'src/kernel/drivers/video/xddx'/p for p in ('services.c','vga_mode.c','vgahw.c','resources.c')],
-         ROOT/'src/kernel/vm/vga_hardware.c',ROOT/'src/kernel/vm/virtual_vga.c','-o',platform])
+         ROOT/'src/kernel/vm/vga_hardware.c',ROOT/'src/kernel/vm/virtual_vga.c',ROOT/'src/kernel/lib/fmt.c','-o',platform])
     run([platform])
     broker_source=(ROOT/'src/kernel/vm/biosvm.c').read_text()
     first=broker_source.index('/* Kernel display driver firmware calls')
