@@ -98,6 +98,31 @@ static BOOL client_screen(struct u32_window *w, RECT *out) {
   *out = r;
   return !IsRectEmpty(&r);
 }
+/* Whether OWNER is W's owner, or its owner's owner, and so on. */
+static BOOL owns(const struct u32_window *owner, const struct u32_window *w) {
+  UINT depth = 0;
+  for (struct u32_window *o = u32_window(w->owner); o && depth < U32_WINDOWS; o = u32_window(o->owner), depth++)
+    if (o == owner)
+      return 1;
+  return 0;
+}
+/* fx-hlmenu3: whether top-level window Q is above top-level window W.
+ * "An owned window is always above its owner in the z-order", and "All
+ * topmost windows appear in the z-order before any non-topmost windows"
+ * (Microsoft Learn, Window Features); then the order inside the band. The
+ * owner rule comes first: a dialog owned by a WS_EX_TOPMOST frame is above
+ * the frame whatever its own bit says (fx-wormsmatch, root_obscured). Every
+ * question "what of W does Q cover" asks this one rule; the band-first
+ * comparison alone made a TOPMOST launcher cover its own dialog (uncovered,
+ * trial upd13q boot 147). */
+static BOOL stacked_above(const struct u32_window *q, const struct u32_window *w) {
+  if (owns(q, w))
+    return 0;
+  if (owns(w, q))
+    return 1;
+  BOOL top = !!(q->exstyle & WS_EX_TOPMOST), ours = !!(w->exstyle & WS_EX_TOPMOST);
+  return top > ours || (top == ours && q->z > w->z);
+}
 /* Screen-coordinate visible client area of W: its client rectangle clipped
  * by every ancestor's client area and the screen, minus this process's
  * visible top-level windows above its root. Other processes' windows are
@@ -118,14 +143,12 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
       return;
   visible->r[0] = r;
   visible->n = 1;
-  BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
   for (UINT j = 0; j < U32_WINDOWS; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == root || !q->handle || q->parent || q->destroying ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
-    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
-    if (top < ours || (top == ours && q->z <= root->z))
+    if (!stacked_above(q, root)) /* fx-hlmenu3 */
       continue;
     if (!subtract(visible, q->rect)) {
       visible->n = 0;
@@ -168,14 +191,6 @@ static BOOL lease_screen(RECT *out) {
   }
   return 0;
 }
-/* Whether OWNER is W's owner, or its owner's owner, and so on. */
-static BOOL owns(const struct u32_window *owner, const struct u32_window *w) {
-  UINT depth = 0;
-  for (struct u32_window *o = u32_window(w->owner); o && depth < U32_WINDOWS; o = u32_window(o->owner), depth++)
-    if (o == owner)
-      return 1;
-  return 0;
-}
 static BOOL root_obscured(struct u32_window *root) {
   RECT r = root->rect, screen;
   if (IsRectEmpty(&r))
@@ -183,7 +198,6 @@ static BOOL root_obscured(struct u32_window *root) {
   if (lease_screen(&screen) && !IntersectRect(&r, &r, &screen))
     return 1;
   struct u32_region left = {.r = {r}, .n = 1};
-  BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
   BOOL lease_peer=u32_display_leased() && !root->lease_wanted && !root->lease_cds &&
                   !root->lease.active && root->handle==GetForegroundWindow();
   for (UINT j = 0; j < u32_window_end; j++) {
@@ -202,8 +216,7 @@ static BOOL root_obscured(struct u32_window *root) {
      * effective band. Keep screen/other-window clipping, but do not let the
      * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
     if (lease_peer && (q->lease_wanted || q->lease_cds || q->lease.active)) continue;
-    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
-    if (!owns(root, q) && (top < ours || (top == ours && q->z <= root->z)))
+    if (!stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
       continue;
     if (!subtract(&left, q->rect))
       return 0; /* too many pieces to follow: treated as visible */
@@ -655,6 +668,37 @@ static DWORD resident_submit(struct ciuki_present2d *q) {
   if (e==11) gdi.again=1; /* fx-hlblack2: perhaps the desktop composes (desktop_composes) */
   return e;
 }
+/* fx-hlmenu3 round 2 (lead decision 3): a refused offscreen allocation of
+ * this lease, resident primary or resident window storage, with its reason.
+ * Which path a window takes on the trial machine (the page as the resident
+ * primary in boot 141, resident windows in boot 147) depends on these
+ * refusals, which USER dropped silently. Bounded: one record per kind,
+ * reason and error in the process (a lease generation's refusal that
+ * repeats an earlier one, as on hardware with no offscreen storage at all,
+ * is not recorded again), at most 8 per process; never per frame. The
+ * record names the generation of the first refusal. */
+static void resident_refused_record(const char *kind, const char *reason, HWND hwnd,
+                                    DWORD width, DWORD height, DWORD error) {
+  static UINT records;
+  static DWORD seen[8];
+  static const char *const reasons[] = {"create", "slots", "memory", "move", "bind"};
+  UINT why = 0;
+  for (; why + 1 < sizeof(reasons) / sizeof(reasons[0]); why++) {
+    UINT k = 0;
+    while (reasons[why][k] && reasons[why][k] == reason[k]) k++;
+    if (reasons[why][k] == reason[k]) break;
+  }
+  DWORD key = ((kind[0] == 'w' ? 1u : 2u) << 28) | (why << 24) | (error & 0xffffffu);
+  for (UINT i = 0; i < records; i++)
+    if (seen[i] == key) return;
+  if (records >= 8) return;
+  seen[records++] = key;
+  extern int wsprintfA(char *, const char *, ...);
+  char line[160];
+  wsprintfA(line, "[user32] resident-refused kind=%s reason=%s hwnd=%u size=%ux%ux%u error=%u generation=%u",
+            kind, reason, U32_PTR(hwnd), width, height, gdi.bpp, error, gdi.generation);
+  u32_debug_line(line);
+}
 /* fx-hlblack: does the kernel still know this allocation? A one-pixel READ
  * without a front proof: EACCES (no such handle, or no resident state at
  * all after resident_forget) and EPERM (the tuple is no longer the
@@ -673,7 +717,11 @@ static BOOL resident_begin(void) {
   if (gdi.resident_refused && (int32_t)(u32_ticks()-gdi.resident_due)<0) return 0;
   struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,.width=gdi.width,.height=gdi.height};
   DWORD e=resident_submit(&q);
-  if (e || !q.id) { gdi.resident_error=e ? e : 5u;gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100; return 0; }
+  if (e || !q.id) {
+    gdi.resident_error=e ? e : 5u;gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100;
+    resident_refused_record("primary","create",0,gdi.width,gdi.height,gdi.resident_error);
+    return 0;
+  }
   /* fx-hlblack: a different primary is either the displayed member of a
    * DirectDraw flip chain (the former id still exists: the kernel swaps
    * records, it never frees one) or a new allocation after the kernel
@@ -831,14 +879,22 @@ static void resident_windows_update(void) {
     if (!resident_window_eligible(w) || resident_window_find(w->handle)) continue;
     UINT slot=0;
     while (slot<31 && resident_windows[slot].handle) slot++;
-    if (slot==31) return;
+    if (slot==31) {
+      resident_refused_record("window","slots",w->handle,w->surface.width,w->surface.height,0);
+      return;
+    }
     struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,
         .source=CIUKI_PRESENT2D_OFFSCREEN,.width=w->surface.width,.height=w->surface.height};
-    if (resident_submit(&q) || !q.id) continue;
+    DWORD e=resident_submit(&q);
+    if (e || !q.id) {
+      resident_refused_record("window","create",w->handle,w->surface.width,w->surface.height,e ? e : 5u);
+      continue;
+    }
     struct resident_window *s=&resident_windows[slot];
     DWORD pitch=(q.width*(gdi.bpp/8)+3u)&~3u;
     void *pixels=u32_alloc(pitch*q.height);
     if (!pixels) {
+      resident_refused_record("window","memory",w->handle,q.width,q.height,8);
       q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q); continue;
     }
     *s=(struct resident_window){.handle=w->handle,.shared=w->surface.pixels,.id=q.id,
@@ -846,6 +902,7 @@ static void resident_windows_update(void) {
             gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565,-1}};
     BOOL moved=u32_gdi->move(&w->surface,&s->native);
     if (!moved || !u32_gdi_resident_surface(&s->native,resident_gdi_call,&s->id)) {
+      resident_refused_record("window",moved ? "bind" : "move",w->handle,q.width,q.height,0);
       if (moved && !u32_gdi->move(&s->native,&w->surface)) u32_dcs_retarget(w);
       (void)u32_gdi_resident_surface(&s->native,0,0);
       q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q);
@@ -998,13 +1055,17 @@ static struct u32_surface screen_surface(uint8_t *pixels) {
 static void primary_enter(struct u32_window *w) {
   if (gdi.resident_id) {
     primary=screen_surface(gdi.pixels);
-    if (!u32_gdi->move(&w->surface,&primary)) return;
+    if (!u32_gdi->move(&w->surface,&primary)) {
+      resident_refused_record("primary","move",w->handle,gdi.width,gdi.height,0);
+      return;
+    }
     if (u32_gdi_resident_surface(&primary,resident_gdi_call,0)) {
       primary_root=w->handle;
       primary_resident=1;
       display_record("gdi-resident-primary",w->handle,gdi.width,gdi.height,gdi.bpp,1,0);
       return;
     }
+    resident_refused_record("primary","bind",w->handle,gdi.width,gdi.height,0);
     if (!u32_gdi->move(&primary,&w->surface)) u32_dcs_retarget(w);
     return;
   }
@@ -1475,14 +1536,15 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
     return out;
   out->r[0] = r;
   out->n = 1;
-  BOOL ours = !!(w->exstyle & WS_EX_TOPMOST);
   for (UINT j = 0; j < U32_WINDOWS && out->n; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
-    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
-    if (top < ours || (top == ours && q->z <= w->z))
+    /* fx-hlmenu3: Windows' stacking (stacked_above). Band first alone, a
+     * WS_EX_TOPMOST frame covered the dialog it owns, and every paint of
+     * that dialog was dropped here (trial upd13q, boot 147). */
+    if (!stacked_above(q, w))
       continue;
     RECT box;
     if (!drawn_rect(q, &box))

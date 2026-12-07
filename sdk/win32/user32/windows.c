@@ -58,22 +58,125 @@ void u32_restack(struct u32_window *w, HWND after) {
   if (a) for (at = 0; at < n && order[at] != a; at++);
   for (UINT i = n; i > at; i--) order[i] = order[i-1];
   order[at] = w; n++;
-  for (UINT pass = 0; pass < n; pass++) for (UINT i = 0; i < n; i++) {
-    struct u32_window *o = u32_window(order[i]->owner);
-    if (o && (o->exstyle & WS_EX_TOPMOST)) order[i]->exstyle |= WS_EX_TOPMOST;
+  /* fx-hlmenu3 round 2 (review F4): each pass below stops once a pass
+   * changed nothing (the next one would be identical), so a sibling list
+   * that is already ordered costs one pass instead of n. */
+  BOOL changed = 1;
+  for (UINT pass = 0; pass < n && changed; pass++) {
+    changed = 0;
+    for (UINT i = 0; i < n; i++) {
+      struct u32_window *o = u32_window(order[i]->owner);
+      if (o && (o->exstyle & WS_EX_TOPMOST) && !(order[i]->exstyle & WS_EX_TOPMOST)) {
+        order[i]->exstyle |= WS_EX_TOPMOST;
+        changed = 1;
+      }
+    }
   }
-  for (UINT pass = 0; pass < n; pass++) for (UINT i = 0; i + 1 < n; i++)
-    if ((order[i]->exstyle & WS_EX_TOPMOST) && !(order[i+1]->exstyle & WS_EX_TOPMOST)) {
-      struct u32_window *q = order[i]; order[i] = order[i+1]; order[i+1] = q;
-    }
-  for (UINT pass = 0; pass < n; pass++) for (UINT i = 0; i < n; i++)
-    for (UINT j = i+1; j < n; j++) if (order[i]->owner == order[j]->handle) {
-      struct u32_window *q = order[i];
-      for (UINT k = i; k < j; k++) order[k] = order[k+1];
-      order[j] = q; break;
-    }
+  changed = 1;
+  for (UINT pass = 0; pass < n && changed; pass++) {
+    changed = 0;
+    for (UINT i = 0; i + 1 < n; i++)
+      if ((order[i]->exstyle & WS_EX_TOPMOST) && !(order[i+1]->exstyle & WS_EX_TOPMOST)) {
+        struct u32_window *q = order[i]; order[i] = order[i+1]; order[i+1] = q;
+        changed = 1;
+      }
+  }
+  changed = 1;
+  for (UINT pass = 0; pass < n && changed; pass++) {
+    changed = 0;
+    for (UINT i = 0; i < n; i++)
+      for (UINT j = i+1; j < n; j++) if (order[i]->owner == order[j]->handle) {
+        struct u32_window *q = order[i];
+        for (UINT k = i; k < j; k++) order[k] = order[k+1];
+        order[j] = q; changed = 1; break;
+      }
+  }
   for (UINT i = 0; i < n; i++) order[i]->z = ++zserial;
   u32_display_cache();
+}
+/* fx-hlmenu3: where CreateWindowEx puts a new top-level window. Windows
+ * links it at HWND_TOP of its band: "When an application creates a window,
+ * the system puts it at the top of the z-order for windows of the same
+ * type", "All topmost windows appear in the z-order before any non-topmost
+ * windows" and "An owned window is always above its owner in the z-order"
+ * (Microsoft Learn, Window Features). Wine 10.0 server/window.c link_window
+ * (WINPTR_TOP, from create_window's first apply_window_pos) walks the
+ * topmost windows from the top and, meeting the new window's owner among
+ * them, makes the window WS_EX_TOPMOST above it ("keep it above owner").
+ * USER gave every new window the highest z and left its extended style as
+ * created: a dialog owned by a WS_EX_TOPMOST frame stayed non-topmost above
+ * it, a state Windows never has. The leased-screen presenter ranks windows
+ * by band first (display.c uncovered): it took the frame for the window
+ * above and dropped all of the dialog's paints (trial upd13q, boot 147,
+ * Half-Life's Load Game page: one frame at the show, then none for 24 s;
+ * upd13o boot 143, its New Game page). Without a topmost window in the
+ * process the highest z already is HWND_TOP of the only band.
+ *
+ * Round 2 (review F4): one linear pass over the windows instead of
+ * u32_restack, whose sort and owner passes grow with the cube of the
+ * top-level windows (a process with a hidden topmost helper, a ComboLBox or
+ * a menu popup, paid it at every creation). The sibling order already keeps
+ * the invariant u32_restack establishes (topmost above non-topmost, owned
+ * above owner), so the window only needs a z at the top of its band: above
+ * every window when it is topmost, else just below the lowest topmost
+ * window, the topmost band shifted up by one common amount when no serial
+ * is free between the two bands. A window that already owns top-level
+ * windows (SetParent of a former owner) keeps the full restack, which also
+ * raises what it owns. Returns whether the window's band changed. */
+static BOOL link_top(struct u32_window *w) {
+  BOOL banded = 0, owns = 0;
+  UINT low_top = ~0u, high_rest = 0, high_all = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    const struct u32_window *q = &u32_windows[i];
+    if (q == w || !q->handle || q->parent)
+      continue;
+    owns |= q->owner == w->handle;
+    if (q->exstyle & WS_EX_TOPMOST) {
+      banded = 1;
+      if (q->z < low_top) low_top = q->z;
+    } else if (q->z > high_rest)
+      high_rest = q->z;
+    if (q->z > high_all) high_all = q->z;
+  }
+  if (!banded)
+    return 0;
+  DWORD was = w->exstyle;
+  if (owns) {
+    u32_restack(w, HWND_TOP);
+  } else {
+    const struct u32_window *o = u32_window(w->owner);
+    if (o && (o->exstyle & WS_EX_TOPMOST))
+      w->exstyle |= WS_EX_TOPMOST;
+    if (w->exstyle & WS_EX_TOPMOST) {
+      if (w->z <= high_all) w->z = ++zserial;
+    } else if (w->z <= high_rest || w->z >= low_top) {
+      if (high_rest + 1u < low_top) {
+        w->z = low_top - 1u;
+      } else {
+        UINT shift = high_rest + 2u - low_top;
+        for (UINT i = 0; i < U32_WINDOWS; i++) {
+          struct u32_window *q = &u32_windows[i];
+          if (q == w || !q->handle || q->parent || !(q->exstyle & WS_EX_TOPMOST))
+            continue;
+          q->z += shift;
+          if (q->z > zserial) zserial = q->z;
+        }
+        w->z = high_rest + 1u;
+      }
+    }
+    u32_display_cache();
+  }
+  /* Trial evidence, at most 16 per process: a window that became topmost
+   * because its owner is (it shows on the next boot that the case occurs). */
+  static UINT records;
+  if (!(was & WS_EX_TOPMOST) && (w->exstyle & WS_EX_TOPMOST) && records < 16) {
+    extern int wsprintfA(char *, const char *, ...);
+    char line[120];
+    wsprintfA(line, "[user32] topmost-owned hwnd=%u owner=%u", U32_PTR(w->handle), U32_PTR(w->owner));
+    u32_debug_line(line);
+    records++;
+  }
+  return ((was ^ w->exstyle) & WS_EX_TOPMOST) != 0;
 }
 static BOOL atom_name(const char *name) { return (uintptr_t)name <= 65535; }
 static void property_release(struct u32_prop *p);
@@ -473,6 +576,12 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   /* Wine create_window: clamp the requested size only after the application's
    * answer, including normal sizable children. CBT sees the original styles. */
   BOOL tracked = (style & WS_THICKFRAME) || !(style & (WS_CHILD | WS_POPUP));
+  /* fx-hlmenu3: the band before this sync and the desktop's CREATE, so the
+   * window server's record (another process's GetWindowLong, EnumWindows)
+   * and the desktop both have the final WS_EX_TOPMOST of a window created
+   * hidden (round 2, review F2). */
+  if (!w->parent)
+    link_top(w);
   if (!u32_sync_window(w))
     goto fail_hooked;
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
@@ -2241,6 +2350,16 @@ HWND W32API SetParent(HWND h, HWND parent) {
     w->parent = old;
     return 0;
   }
+  /* fx-hlmenu3: HWND_TOP of its band, as CreateWindowEx; only once the
+   * window is a top-level window for good (round 2, review F3: a failed
+   * CREATE left a stray WS_EX_TOPMOST and renumbered siblings). The
+   * desktop's CREATE above had the window's own band; a band taken from a
+   * topmost owner reaches it with the placement. */
+  if (!w->parent && link_top(w) && w->wire) {
+    u32_place(w);
+    if (u32_window(h) != w)
+      return old;
+  }
   w->client = u32_client_in_parent(w); /* fx-winpos: the new parent's coordinates */
   u32_sync_window(w);
   u32_invalidate_frame(h); /* fx-bc-w32q round 6: with its frame */
@@ -2380,6 +2499,28 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
       w->style = value;
       u32_sync_window(w);
     } else {
+      /* fx-hlmenu3: WS_EX_TOPMOST changes only through SetWindowPos
+       * (Microsoft Learn, Extended Window Styles: "To add or remove this
+       * style, use the SetWindowPos function"; Wine 10.0 win32u/window.c
+       * set_window_long GWL_EXSTYLE keeps the bit). Set here, a window
+       * became topmost without its owned windows (u32_restack). */
+      if (((DWORD)value ^ w->exstyle) & WS_EX_TOPMOST) {
+        /* Round 2 (review F1): trial evidence, at most 8 per process, of a
+         * program that asked for the band this way (the Half-Life launcher
+         * may be topmost through SetWindowPos, which "topmost-owned" shows
+         * at its pages' creation, or ask for it here and stay non-topmost,
+         * as on Windows). */
+        static UINT kept;
+        if (kept < 8) {
+          extern int wsprintfA(char *, const char *, ...);
+          char line[120];
+          wsprintfA(line, "[user32] exstyle-topmost-kept hwnd=%u old=%x requested=%x", U32_PTR(h),
+                    (unsigned)w->exstyle, (unsigned)(DWORD)value);
+          u32_debug_line(line);
+          kept++;
+        }
+      }
+      value = (LONG)(((DWORD)value & ~(DWORD)WS_EX_TOPMOST) | (w->exstyle & WS_EX_TOPMOST));
       if (!w->parent && ((w->exstyle^(DWORD)value)&0x10u)) {
         uint8_t b[4]; desk_put32(b,!!((DWORD)value&0x10u));
         if (!u32_wire(w,DESK_ACCEPT_FILES,b,4,-1)) return 0;

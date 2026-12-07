@@ -8,6 +8,7 @@ static uint64_t resident_model_fill_px; /* fx-hlquit: pixels filled */
 static unsigned resident_model_probes;
 static BOOL resident_model_composing;
 static unsigned resident_model_refused;
+static unsigned resident_model_offscreen_refused; /* fx-hlmenu3 round 2: offscreen CREATEs refused (never reset) */
 static DWORD resident_model_error;
 static DWORD resident_model_error_id;
 static DWORD resident_model_race_target,resident_model_race_source,resident_model_race_token,resident_model_race_generation;
@@ -51,7 +52,7 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
     DWORD e=resident_model_error;resident_model_error=resident_model_error_id=0;return e;
   }
   if (q->operation==CIUKI_PRESENT2D_CREATE) {
-    if (q->source && resident_model_refuse_offscreen) return 12;
+    if (q->source && resident_model_refuse_offscreen) { resident_model_offscreen_refused++;return 12; } /* fx-hlmenu3 round 2: counted */
     /* fbdev_resident_info while the accelerator is still initialising. */
     if (!q->source && resident_model_refuse_primary) return 16;
     unsigned i=q->source ? 1 : 0;

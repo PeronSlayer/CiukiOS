@@ -486,6 +486,16 @@ BOOL u32_resize(struct u32_window *w) {
   w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
   if (w->dcs)
     u32_dcs_retarget(w);
+  /* fx-hlmenu3: the window's place on a leased screen changed with its
+   * surface (another size, and everything of it drawn). The presenter learns
+   * it from placement_check (display.c): the old and the new rectangle are
+   * exposed, so the new surface (the carried bits, the paper, and what the
+   * damage dropped above had drawn) is composed, and hiding the window later
+   * uncovers all of it. A surface that catches up with a SetWindowPos only
+   * when a DC is released (paint.c, the erase of a page shown right after
+   * MoveWindow) ran no placement_check: the page's background never reached
+   * the lease and its closing left it there (host model fx-hlmenu3). */
+  u32_display_cache();
   /* fx-w32resize: set_pos invalidates what a plain resize exposed itself. */
   if (!w->resize_keep)
     u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
