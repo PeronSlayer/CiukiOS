@@ -161,7 +161,9 @@ void kmain(uint32_t magic, uint32_t bi_phys)
      * PAT, as Linux programs it in the boot CPU's MTRR initialisation
      * (arch/x86/kernel/cpu/mtrr/mtrr.c mtrr_bp_init -> mtrr_bp_pat_init ->
      * pat_init), before any driver asks for a WC page; refused (and
-     * logged) on CPUs without PAT or with another owner's layout. */
+     * logged) on CPUs without PAT or with another owner's layout, and
+     * (fx-patwc) on the PAT-erratum parts Linux turns PAT off for
+     * (result=pat-erratum cpu=<CPUID.1:EAX>). */
     (void)mtrr_pat_write_combining();
     /* fx-claude-exitcost: PVI is installed per PM return (dosvm_vme.inc
      * pvi_eligible); this boot line reports the policy, not a measurement.
