@@ -42,6 +42,12 @@ static void hlmenu4_frame(void) {
     }
   }
 }
+/* Round 4 (F1): when the held drawing first reaches the leased screen. */
+static DWORD hlmenu4_f1_at;
+static void hlmenu4_f1_frame(void) {
+  if (!hlmenu4_f1_at && gm_scan(310, 210) == hl_pack(gm_scanout_bpp, 0x00ffffu))
+    hlmenu4_f1_at = ui_kernel_ticks();
+}
 static LRESULT W32API hlmenu4_page_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (m == WM_ERASEBKGND) {
     PAINTSTRUCT ps;
@@ -155,6 +161,49 @@ static void test_hlmenu4(void) {
          u32_paint_holds - holds, u32_paint_hold_expired - expired);
   CHECK(!hlmenu4_bad && !hlmenu4_hover_bad && shown && hovered && switch_frames && hover_frames);
   CHECK(held && released && record && u32_paint_holds > holds);
+  /* Round 4 (review F1): the hold's 200 ms deadline bounds the message
+   * wait. The pending child belongs to another thread (busy or hung), so
+   * this thread has no WM_PAINT to dispatch and blocks with no timer and no
+   * message: the page's drawing is still published at the deadline, by the
+   * wait itself (MsgWaitForMultipleObjectsEx, as GetMessage blocks).
+   * Before the fix the wait slept its whole timeout with the page held. */
+  {
+    DWORD helper = 77005;
+    CHECK(u32_thread_for(helper));
+    struct u32_window *iw = u32_window(idle);
+    CHECK(iw);
+    DWORD saved_tid = iw->tid;
+    discard(); u32_flush_now();
+    iw->tid = helper;
+    InvalidateRect(idle, 0, 0);
+    dc = GetDC(page);
+    CHECK(dc);
+    gm_fill(dc, (RECT){300, 200, 340, 240}, 0x00ffff);
+    CHECK(ReleaseDC(page, dc));
+    u32_flush_now();
+    struct u32_window *pw4 = u32_window(page);
+    DWORD hold_at = pw4 ? pw4->paint_hold_at : 0, due = u32_paint_hold_due();
+    BOOL held4 = hold_at && due && due <= 200 && !gm_scan_is((RECT){300, 200, 340, 240}, 0x00ffff);
+    hlmenu4_f1_at = 0;
+    gm_frame_hook = hlmenu4_f1_frame;
+    uint64_t first_deadline;
+    ui_kernel_idle_begin(UINT32_MAX); /* the wait sleeps to its deadline: no message, no timer */
+    DWORD start = ui_kernel_ticks(), r = MsgWaitForMultipleObjectsEx(0, 0, 1000, QS_ALLINPUT, 0);
+    unsigned waits = ui_kernel_idle_end(&first_deadline);
+    gm_frame_hook = 0;
+    BOOL published = gm_scan_is((RECT){300, 200, 340, 240}, 0x00ffff);
+    DWORD at = hlmenu4_f1_at ? hlmenu4_f1_at - hold_at : 0xffffffffu;
+    printf("TRACE fx-hlmenu4 round 4 F1: held=%d due=%u result=%u waits=%u first_deadline=+%u published=%d "
+           "at=+%u ms after the hold began\n", held4, (unsigned)due, (unsigned)r, waits,
+           (unsigned)(first_deadline - start), published, (unsigned)at);
+    CHECK(held4 && r == W32_WAIT_TIMEOUT && waits >= 2 && first_deadline - start <= 200);
+    CHECK(published && at >= 200 && at <= 220);
+    iw->tid = saved_tid;
+    discard(); u32_flush_now();
+    CHECK(!pw4->paint_hold_at && u32_paint_hold_due() == 0xffffffffu);
+    puts("PASS fx-hlmenu4 round 4 hold deadline: a page whose pending window belongs to another thread is published "
+         "at the 200 ms deadline by the blocked thread's own wait, with no message and no timer");
+  }
   gm_frame_hook = 0;
   w32_user_display_release((uintptr_t)launcher);
   u32_flush_now();

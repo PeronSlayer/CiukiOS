@@ -379,6 +379,11 @@ struct fbdev_lease_cursor_stats {
      * accelerator's start instead of being refused busy (queued), and the
      * times the kept state was applied (replayed: once a start at most). */
     uint32_t queued, replayed;
+    /* fx-hlmenu4 round 4 (fbdev.c lsc_queue_apply): replays of the kept
+     * state refused busy and kept again (kept_busy), refused otherwise
+     * (kept_lost, also in errors=), and the desktop requests answered
+     * -ESTALE so that it sent its pointer again (kept_stale). */
+    uint32_t kept_busy, kept_lost, kept_stale;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

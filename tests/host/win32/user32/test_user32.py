@@ -183,6 +183,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlmenu3 round 2 refused:',output)
         # fx-hlmenu4: a page and a hovered button reach the leased screen whole (bounded paint hold).
         self.assertIn('PASS fx-hlmenu4 USER:',output)
+        # fx-hlmenu4 round 4 (review F1): the hold's deadline bounds the blocked thread's message wait.
+        self.assertIn('PASS fx-hlmenu4 round 4 hold deadline:',output)
         self.assertIn('[user32] exstyle-topmost-kept hwnd=',output)
         self.assertLessEqual(output.count('[user32] exstyle-topmost-kept '),8)
         self.assertLessEqual(output.count('[user32] resident-refused '),8)

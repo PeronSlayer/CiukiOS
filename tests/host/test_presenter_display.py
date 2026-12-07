@@ -106,6 +106,7 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-gamecursor2 pointer track map',result.stdout)
         self.assertIn('PASS fx-hlblack3 pointer mover',result.stdout)
         self.assertIn('PASS fx-hlmenu4 pointer track route',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 round 4 pointer track absolute',result.stdout)   # review F2: USB tablet under a route
         print(result.stdout,end='')
     def test_lease_cursor_core(self):
         # fx-gamecursor2: the software lease pointer's pixel core.

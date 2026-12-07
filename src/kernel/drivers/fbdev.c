@@ -256,6 +256,7 @@ static void lsc_hw_tracked(uint32_t generation);
 static bool lsc_enqueue(const struct ciuki_accel_request *q);
 static bool lsc_enqueue_track(uint32_t generation, int32_t x, int32_t y);
 static void lsc_queue_apply(void);
+static int lsc_resend_check(const struct ciuki_accel_request *q);
 /* fx-glqual: a pointer owed under a parked 3D claim, paid at the claim's
  * proven park or its release (implementation below). */
 static void lsc_settle(bool released);
@@ -1796,6 +1797,9 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     /* fx-hlmenu4 round 2: a request queued during the accelerator's start
      * goes first (the latest state wins), then this one. */
     lsc_queue_apply();
+    /* fx-hlmenu4 round 4: a kept pointer that did not reach the screen is
+     * reported at the desktop's next MOVE/SHOW of the lease (-ESTALE). */
+    if (cursor_request && (err=lsc_resend_check(q))) goto done;
     err=cursor_request_locked(q,&lease_hw);
 done:
     if (lease_hw) lsc_hw_count(q,err);
@@ -3471,12 +3475,14 @@ void fbdev_render3d_leave(void)
     framebuffer_write_drain(); accel_inflight=false; inflight_owner=0;
     __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
     lsc_settle(true);   /* fx-glqual: a pointer owed during the claim, now the display is free */
+    lsc_queue_apply();  /* fx-hlmenu4 round 4: a kept pointer refused busy by this claim */
     presenter_unlock();
 }
 void fbdev_render3d_park(void)
 {
     framebuffer_write_drain(); render3d_parked=true;
     lsc_settle(false);   /* fx-glqual: a pointer owed, once the owner proved the scanout written */
+    lsc_queue_apply();   /* fx-hlmenu4 round 4: a kept pointer refused busy, through the parked claim */
     presenter_unlock();
 }
 /* fx-anim3d round 4 (present_begin_cpu): the owner says, just before it
@@ -4182,6 +4188,10 @@ static void flip_take(int *handle, gen_t *generation, void **mapped)
 {
     *handle=lease_flip.handle; *generation=lease_flip.handle_generation; *mapped=lease_flip.mapped;
     lease_flip=(struct flip_state){.handle=-1};
+    /* fx-hlmenu4 round 4 (review F5): the second page is gone, and the
+     * pointer drawn into it with it; lsc_promote never restores a page
+     * lsc_map no longer reaches (it counted a spurious -EIO). */
+    lsc_forget(1);
 }
 static bool flip_engine_ready(const struct accel_ops *ops)
 {
@@ -4778,8 +4788,13 @@ static bool lsc_promote(void)
         unsigned shown=lsc_shown();
         (void)lsc_sync(shown);
         int e=0;
-        for (unsigned slot=0;slot<3 && !e;slot++) {
-            if (slot==shown || !lsc.page[slot].drawn || (slot==2 && !(module_page_live() && module_page.settled))) continue;
+        /* Slots 0 and 1: a live module plane is the shown page (lsc_shown
+         * is 2 whenever module_page_live()), restored by lsc_sync above. A
+         * second page that is gone or of another generation holds nothing
+         * to restore (review F5): forgotten, no error. */
+        for (unsigned slot=0;slot<2 && !e;slot++) {
+            if (slot==shown || !lsc.page[slot].drawn) continue;
+            if (slot==1 && (!lease_flip.row || lease_flip.generation!=device.generation)) { lsc_forget(1); continue; }
             e=lsc_cpu();
             if (!e) e=lsc_restore(slot);
         }
@@ -4918,7 +4933,22 @@ static struct {
     bool shape, position, visibility, visible;
     int32_t x, y;
     struct ciuki_accel_request set;
+    unsigned failures;            /* fx-hlmenu4 round 4: replays answered neither 0 nor busy */
 } lsc_queue;
+/* fx-hlmenu4 round 4 (review F4). The desktop was answered 0 when its
+ * request was kept, so it believes the pointer loaded and shown and sends
+ * nothing more until it changes. A replay refused busy (a drawing claim:
+ * a 3D client's, unparked) is kept and tried again when that claim parks
+ * or ends (fbdev_render3d_park/leave) and at the next request or tracker
+ * move. A replay refused otherwise is counted (lease-cursor errors=,
+ * lease-cursor-kept lost=), tried again at those same points up to
+ * LSC_QUEUE_TRIES times, and reported: lsc_resend names the lease, and the
+ * desktop's next MOVE or SHOW of it is answered -ESTALE ("the pointer you
+ * set did not reach the screen"), on which the desktop sends its shape
+ * again (apps/desktop/compositor.c lease_pointer_refused) and gets the
+ * real answer. A SET or a colour pointer supersedes both. */
+#define LSC_QUEUE_TRIES 3u
+static uint32_t lsc_resend;
 static bool lsc_queue_open(uint32_t generation)
 {
     if (!accel_initializing || !lsc_lease(generation)) return false;
@@ -4954,9 +4984,10 @@ static bool lsc_enqueue_track(uint32_t generation, int32_t x, int32_t y)
 static void lsc_queue_apply(void)
 {
     if (!lsc_queue.generation) return;
+    if (accel_initializing || !live() || changing) return;   /* kept: a later point applies it */
     __typeof__(lsc_queue) k = lsc_queue;
     lsc_queue.generation = 0;
-    if (accel_initializing || !live() || changing || !lsc_lease(k.generation)) return;
+    if (!lsc_lease(k.generation)) return;
     struct ciuki_accel_request r[3];
     unsigned n = 0;
     if (k.shape) {
@@ -4976,11 +5007,30 @@ static void lsc_queue_apply(void)
         int e = cursor_request_locked(&r[i], &hw);
         if (hw) lsc_hw_count(&r[i], e);
         /* The requester was answered already: a busy drawing claim keeps
-         * the state for the next request or tracker move (both apply it
-         * first). Other answers are the ones the request would have had. */
-        if (e == -EBUSY) { lsc_queue = k; return; }
+         * the state for the claim's park or end, the next request or
+         * tracker move (all apply it first). fx-hlmenu4 round 4: another
+         * refusal is counted, reported to the desktop (lsc_resend) and
+         * tried again a bounded number of times. */
+        if (e == -EBUSY) { lsc_queue = k; lsc.stats.kept_busy++; return; }
+        if (e) {
+            lsc_error(e); lsc.stats.kept_lost++;
+            lsc_resend = k.generation;
+            if (++k.failures < LSC_QUEUE_TRIES) lsc_queue = k;
+            return;
+        }
     }
     if (n) lsc.stats.replayed++;
+    if (lsc_resend == k.generation) lsc_resend = 0;   /* a retry reached the screen */
+}
+/* The desktop's MOVE or SHOW of a lease whose kept pointer did not reach
+ * the screen: -ESTALE once, so it sends the shape again (presenter held). */
+static int lsc_resend_check(const struct ciuki_accel_request *q)
+{
+    if (!lsc_resend || lsc_resend != q->generation) return 0;
+    if (q->operation == CIUKI_ACCEL_CURSOR_SET || q->operation == CIUKI_ACCEL_CURSOR_ARGB) { lsc_resend = 0; return 0; }
+    if (q->operation == CIUKI_ACCEL_CURSOR_SHOW && !q->colour) return 0;   /* a hide stands; the next show is told */
+    lsc_resend = 0; lsc.stats.kept_stale++;
+    return -ESTALE;
 }
 /* The motion-time tracker's move (fbdev_cursor_track, presenter held). */
 static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
@@ -5004,6 +5054,7 @@ void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
     memset(lsc.palette,0,sizeof(cursor_backing->palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
     lsc_queue.generation=0;   /* fx-hlmenu4 round 2: nothing kept from another lease */
+    lsc_resend=0;             /* fx-hlmenu4 round 4 */
     presenter_unlock();
 }
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
@@ -5031,6 +5082,7 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
     }
     if (out) *out=lsc.stats;
     lsc_queue.generation=0;   /* fx-hlmenu4 round 2: a start that outlived the lease applies nothing */
+    lsc_resend=0;             /* fx-hlmenu4 round 4 */
     lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=lsc.mono=false; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false;
     presenter_unlock();
@@ -5117,6 +5169,13 @@ int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uin
         lsc_busy(generation); e=-EBUSY; goto done;
     }
     if (generation!=device.generation) { e=-EAGAIN; goto done; }
+    /* fx-hlmenu4 round 4 (review F3): the colour pointer supersedes the
+     * shape, position and visibility kept during the accelerator's start;
+     * replayed later, the old two-colour SET took the pointer back to the
+     * hardware cursor with the old shape, and the desktop, which believes
+     * the colour shape loaded, never sent it again. */
+    if (lsc_queue.generation==generation) lsc_queue.generation=0;
+    if (lsc_resend==generation) lsc_resend=0;
     if (!lsc_lease(generation) || !lsc_usable()) { e=-EOPNOTSUPP; goto done; }
     bool borrowed;
     bool claimed=lsc_begin(&busy,&borrowed);

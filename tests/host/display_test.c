@@ -62,6 +62,7 @@ static char native_results[256],return_timing[256],frame_timing[256],mode_paths[
 static char mode_failure_record[256];
 /* fx-hlcursor: the lease's [display] lease-cursor-hw record (display_present.c revoke). */
 static char lease_cursor_hw_record[256];
+static char lease_cursor_kept_record[256];   /* fx-hlmenu4 round 4: [display] lease-cursor-kept */
 static char present_cadence_record[256]; /* fx-scperf round 2 */
 static char present_palette_record[256]; /* fx-wormsflick */
 static char present_palette_sync_record[256], revoke_loader_record[256]; /* fx-wormsflick round 2 */
@@ -326,6 +327,7 @@ void klog(const char *fmt, ...) {
         strstr(fmt,"panel_power phase=boot-bios method=") ? panel_failure_line :
         strstr(fmt,"mode_failure mode=") ? mode_failure_record :
         strstr(fmt,"lease-cursor-hw ") ? lease_cursor_hw_record :
+        strstr(fmt,"lease-cursor-kept ") ? lease_cursor_kept_record :
         strstr(fmt,"present-cadence ") ? present_cadence_record :
         strstr(fmt,"present-palette ") ? present_palette_record :
         strstr(fmt,"present-palette-sync ") ? present_palette_sync_record :

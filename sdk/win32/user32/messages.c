@@ -1115,6 +1115,11 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
       due = u32_geometry_due();
       if (due != 0xffffffffu && (due ? due : 1) < slice)
         slice = due ? due : 1;
+      /* fx-hlmenu4 round 4 (review F1): a lease's paint hold publishes at
+       * its 200 ms deadline even when no message wakes this thread. */
+      due = u32_paint_hold_due();
+      if (due != 0xffffffffu && (due ? due : 1) < slice)
+        slice = due ? due : 1;
     }
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),

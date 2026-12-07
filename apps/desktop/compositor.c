@@ -6154,6 +6154,12 @@ static void lease_pointer_refused(struct desktop *d, int e)
 {
     struct desk_lease_pointer *lp=&d->lease_pointer;
     lp->errors++; lp->last_error=e;
+    /* fx-hlmenu4 round 4: -ESTALE, the pointer the kernel accepted (kept
+     * during the accelerator's start after the grant) did not reach the
+     * screen when it was applied (drivers/fbdev.c lsc_resend_check): the
+     * shape goes again at once, in this turn (desk_lease_pointer_turn), and
+     * its own answer decides as any other. */
+    if (e==-ESTALE) { lp->loaded=0; lp->retry_ns=0; lp->resend=1; return; }
     if (accel_retry(e)) { lp->refused++; lp->retry_ns=d->now_ns+100000000ull; return; }
     lp->unsupported=1; lp->loaded=lp->tracked=0;
     /* A hard replacement failure also gives no proof that the old cursor
@@ -6294,9 +6300,16 @@ void desk_lease_pointer_tick(struct desktop *d)
 /* fx-gamecursor2: the lease pointer between frames: the main loop runs it on
  * every turn of a lease (an animation frame, a new shape or count) and
  * publishes the tracker state with it. */
-void desk_lease_pointer_turn(struct desktop *d)
+/* fx-hlmenu4 round 4: a pointer the kernel lost (-ESTALE) is sent again in
+ * the same turn, once. */
+static void lease_pointer_tick_resend(struct desktop *d)
 {
     desk_lease_pointer_tick(d);
+    if (d->lease_pointer.resend) { d->lease_pointer.resend=0; d->lease_pointer.resends++; desk_lease_pointer_tick(d); }
+}
+void desk_lease_pointer_turn(struct desktop *d)
+{
+    lease_pointer_tick_resend(d);
     pointer_track_state(d);
 }
 /* --- fx-gamecursor (end) --- */
@@ -9873,7 +9886,7 @@ static int redraw_frame(struct desktop *d)
 {
     frame_engine_allowed=0;
     desk_v3_present_update(d);
-    desk_lease_pointer_tick(d);   /* fx-gamecursor: also records a lease that ended */
+    lease_pointer_tick_resend(d);   /* fx-gamecursor: also records a lease that ended */
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
         d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
     }

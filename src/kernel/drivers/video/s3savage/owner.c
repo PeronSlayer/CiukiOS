@@ -3851,7 +3851,8 @@ bool savage2d_summary(bool *accelerated, bool *used, const char **reason)
  * full-screen drawing claim held by the caller): a 4x2 image write into
  * its right half, then, with offscreen rows, the same image written to the
  * first offscreen row and copied into the left half; each read back exactly
- * through the LFB, the 16 pixels restored after proven idle. A mismatch
+ * through the LFB, the 16 pixels restored after proven idle (fx-hlmenu4
+ * round 4: and the 4x2 off-screen block, written back by the engine). A mismatch
  * disables only writes (and offscreen rows), or only offscreen rows; an
  * engine fault quarantines like any drawing request. */
 struct write_record { bool pending, write_ok, offscreen_ok; const char *phase; uint32_t wrote, read, first, rows; int error; };
@@ -3892,7 +3893,25 @@ static int verify_write(void *ctx)
     if (!err && offscreen) {
         write_test.phase = "offscreen";
         struct fb_rect below = {0, (int32_t)s->offscreen_first, (int32_t)PROBE_W, (int32_t)PROBE_H};
-        err = write_rect(s, &below, &below, rows, PROBE_W * bytes);
+        /* fx-hlmenu4 round 4 (review F6): the off-screen block's own pixels
+         * go back after the proof, as the visible block's do. They are read
+         * through the visible block's left half (saved above): copied there
+         * first, then written back from that copy. The proof runs at every
+         * activation; at a lease's second page (fbdev_flip_page) these rows
+         * can be the page still shown, and the 4x2 probe stayed on it. */
+        uint8_t below_saved[PROBE_W * PROBE_H * 4];
+        err = copy_rect(s, &below, left.x, left.y);
+        bool below_read = !err;
+        if (below_read) {
+            s->io.drain(s->io.ctx);
+            for (unsigned i = 0; i < PROBE_PIXELS; i++) {
+                if (i % (2u * PROBE_W) >= PROBE_W) continue;
+                uint32_t v = probe_read(d, i);
+                unsigned at = ((i / (2u * PROBE_W)) * PROBE_W + i % (2u * PROBE_W)) * bytes;
+                for (unsigned b = 0; b < bytes; b++) below_saved[at + b] = (uint8_t)(v >> (8 * b));
+            }
+        }
+        if (!err) err = write_rect(s, &below, &below, rows, PROBE_W * bytes);
         if (!err) err = copy_rect(s, &below, left.x, left.y);
         offscreen_ok = !err;
         for (unsigned i = 0; offscreen_ok && i < PROBE_PIXELS; i++) {
@@ -3900,6 +3919,10 @@ static int verify_write(void *ctx)
             uint32_t want = image[(i / (2u * PROBE_W)) * PROBE_W + i % (2u * PROBE_W)];
             uint32_t got = probe_read(d, i) & mask;
             if (got != want) { offscreen_ok = false; write_test.wrote = want; write_test.read = got; }
+        }
+        if (below_read && !s->quarantined) {
+            int restored = write_rect(s, &below, &below, below_saved, PROBE_W * bytes);
+            if (!err) err = restored;
         }
     }
     probing = was;

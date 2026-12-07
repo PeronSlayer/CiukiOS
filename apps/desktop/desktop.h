@@ -1022,6 +1022,11 @@ struct desktop {
         /* fx-hlmenu4: the holder's pointer is to be shown this turn (the
          * tracker is armed before the SET/MOVE that shows it). */
         int wanted;
+        /* fx-hlmenu4 round 4: the kernel answered -ESTALE (a kept pointer
+         * did not reach the screen): send the shape again in this turn;
+         * resends counts them (errors= and last_error=-116 show it too). */
+        int resend;
+        unsigned resends;
     } lease_pointer;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;

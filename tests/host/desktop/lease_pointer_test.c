@@ -71,6 +71,11 @@ static int suspended, no_hw, old_kernel, mode_w=640, mode_h=480;
 static int dead_tracker;
 static unsigned publications;
 static int cursor_contention;
+/* fx-hlmenu4 round 4 (fbdev.c lsc_resend_check): the kernel kept the
+ * desktop's pointer during the accelerator's start, its replay failed
+ * (the shape never reached the screen), and the desktop's next MOVE or SHOW
+ * of the lease is answered -ESTALE once. */
+static int stale_once;
 /* fx-hlmenu4: the kernel's lease route (proc/lease_input.c) carries the
  * mouse: the desktop reads no motion, pointer_track_route moves an armed
  * tracker, and a publication takes the route's position
@@ -94,6 +99,12 @@ static int service(int display,const struct ciuki_accel_request *q)
         if (no_hw && old_kernel) return -EOPNOTSUPP;
         hw.software=no_hw || q->operation==CIUKI_ACCEL_CURSOR_ARGB || (hw.software && q->operation!=CIUKI_ACCEL_CURSOR_SET);
     } else if (q->generation!=55) return -EAGAIN;
+    if (suspended && stale_once && (q->operation==CIUKI_ACCEL_CURSOR_SET || q->operation==CIUKI_ACCEL_CURSOR_ARGB))
+        stale_once=0;   /* a new shape supersedes the report */
+    if (suspended && stale_once && (q->operation==CIUKI_ACCEL_CURSOR_MOVE ||
+                                    (q->operation==CIUKI_ACCEL_CURSOR_SHOW && q->colour))) {
+        stale_once=0; hw.refused++; return -ESTALE;
+    }
     int tracked=kernel.armed && kernel.generation==q->generation;
     switch (q->operation) {
     case CIUKI_ACCEL_QUERY: return 3;
@@ -516,6 +527,43 @@ static void routed_holder(void)
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     puts("PASS fx-hlmenu4 routed holder: with the lease route armed the pointer is shown, reshaped and shown again at the routed position, never at the desktop's stale centre");
 }
+/* fx-hlmenu4 round 4 (review F4): a pointer the kernel kept during the
+ * accelerator's start and then failed to apply (not busy) is reported at
+ * the desktop's next MOVE or SHOW (-ESTALE): the desktop sends its shape
+ * again in the same turn, shown at the pointer, and the lease keeps its
+ * pointer (no "unsupported"). Before, the desktop believed it loaded and
+ * shown and the pointer stayed hidden until the next shape change. */
+static void stale_resend(void)
+{
+    int root=peer(17,42), a=create(root,27,1,640,480);
+    desk_focus(&d,a); for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    d.mouse_x=320; d.mouse_y=240; d.cursor_dirty=1; turn();
+    request_lease(root,1,640,480); turn();
+    assert(hw.shown && d.lease_pointer.loaded && d.lease_pointer.shown);
+    /* the kept SET_SHOW was answered 0, its replay at the accelerator's ready failed */
+    hw.shown=0; hw.loaded=0; stale_once=1;
+    unsigned sets=hw.sets, resends=d.lease_pointer.resends;
+    motion(0,9); read_queue(); turn();
+    int hx=(int)d.lease_pointer.hot_x, hy=(int)d.lease_pointer.hot_y;
+    printf("TRACE fx-hlmenu4 round 4 stale: shown=%d sets=+%u resends=+%u errors=%u last_error=%d unsupported=%d\n",
+           hw.shown,hw.sets-sets,d.lease_pointer.resends-resends,d.lease_pointer.errors,d.lease_pointer.last_error,
+           d.lease_pointer.unsupported);
+    assert(!stale_once && hw.shown && hw.loaded && hw.sets==sets+1 && d.lease_pointer.resends==resends+1);
+    assert(hw.x==d.mouse_x-hx && hw.y==d.mouse_y-hy && !d.lease_pointer.unsupported && d.lease_pointer.last_error==-ESTALE);
+    /* hidden (ShowCursor FALSE) while the report is owed: the hide passes,
+     * the show that follows gets -ESTALE and sends the shape */
+    set_cursor(root,DESK_CURSOR_ARROW,0,-1); turn(); assert(!hw.shown);
+    hw.loaded=0; stale_once=1; sets=hw.sets;
+    set_cursor(root,DESK_CURSOR_ARROW,0,0); turn();
+    assert(!stale_once && hw.shown && hw.loaded && hw.sets==sets+1 && !d.lease_pointer.unsupported);
+    /* a new shape before any report: the SET supersedes it, nothing refused */
+    stale_once=1; unsigned refused=hw.refused;
+    set_cursor(root,DESK_CURSOR_BUSY,0,0); turn();
+    assert(!stale_once && hw.shown && hw.refused==refused);
+    end_lease();
+    for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
+    puts("PASS fx-hlmenu4 round 4 stale pointer: a kept pointer the kernel failed to apply is reported (-ESTALE) and the desktop sends it again in the same turn; the lease keeps its pointer");
+}
 static void dead_tracker_lease(void)
 {
     dead_tracker=1;
@@ -562,6 +610,7 @@ int main(void)
     refused_replacement_hide();
     dead_tracker_lease();
     routed_holder();
+    stale_resend();   /* fx-hlmenu4 round 4 */
     desk_render_release(&d);
     sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;

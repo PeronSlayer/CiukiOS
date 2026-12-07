@@ -198,6 +198,47 @@ int main(void)
         assert(!irq_depth);
         puts("PASS fx-hlmenu4 pointer track route: a publication during the lease route keeps the routed position (no jump to the desktop's stale centre at each SetCursor), no replay; the desktop's position again after the route");
     }
+    {
+        /* fx-hlmenu4 round 4 (review F2): an absolute pointer (USB tablet)
+         * under an armed route. Its motion is not routed: the desktop and the
+         * tracker follow it, and proc/lease_input.c then answers no route
+         * position (lease.absolute). The route stays armed at the centre;
+         * each SetCursor publication over the menu's texts is the desktop's
+         * tablet point, so the pointer never alternates with the centre. */
+        struct ciuki_pointer_track h={.size=sizeof(h),.generation=91,
+            .flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP|CIUKI_POINTER_TRACK_MAP,
+            .sequence=100,.x=320,.y=240,.hot_x=0,.hot_y=0,.speed=8,.clip_x=0,.clip_y=0,.clip_w=640,.clip_h=480,
+            .map_x=0,.map_y=0,.origin_x=0,.origin_y=0,.divisor=1,.scale=1,.space_width=640,.space_height=480};
+        route_armed=true; route_x=320; route_y=240;
+        assert(!pointer_track_publish(&h));
+        assert(pointer_track_position(91, &x, &y) && x==320 && y==240);
+        /* the tablet moves to (159,359): i8042.c enqueue logs it; lease_input
+         * saw INPUT_POINTER_ABS and gives no route position any more */
+        route_armed=false;
+        pointer_track_motion(PTRACK_ABSOLUTE, (int32_t)(16384u | 49152u << 16), 101);
+        assert(pointer_track_position(91, &x, &y) && x==159 && y==359);
+        scheduler_turn();
+        assert(tracked_x==159 && tracked_y==359);
+        struct ciuki_pointer_track_stats s0; pointer_track_snapshot(&s0);
+        for (int k=0;k<16;k++) {
+            /* even k: the desktop has not read the tablet's motion yet (its
+             * sequence and position are older): the tracker replays it */
+            h.hot_x=k&1 ? 6 : 0; h.hot_y=k&1 ? 1 : 0;
+            if (k&1) { h.sequence=101; h.x=159; h.y=359; } else { h.sequence=100; h.x=320; h.y=240; }
+            assert(!pointer_track_publish(&h));
+            assert(pointer_track_position(91, &x, &y) && x==159-h.hot_x && y==359-h.hot_y);
+            scheduler_turn();
+            assert(tracked_x==159-h.hot_x && tracked_y==359-h.hot_y);
+        }
+        /* the next tablet point, then a publication: still the tablet's */
+        pointer_track_motion(PTRACK_ABSOLUTE, (int32_t)(32768u | 16384u << 16), 102);
+        h.hot_x=h.hot_y=0; h.sequence=101; h.x=159; h.y=359;
+        assert(!pointer_track_publish(&h) && pointer_track_position(91, &x, &y) && x==319 && y==119);
+        struct ciuki_pointer_track_stats s1; pointer_track_snapshot(&s1);
+        assert(s1.routed==s0.routed && s1.publications==s0.publications+17);
+        assert(!irq_depth);
+        puts("PASS fx-hlmenu4 round 4 pointer track absolute: with a tablet under an armed route every publication keeps the tablet's point (the desktop's, with its unread motion replayed), never the route's centre");
+    }
     puts("PASS fx-gamecursor2 pointer track map: a scaled, centred lease maps the desktop's position (motion, route, window scale) onto the leased mode; the 60-byte record still works; map validation");
     return 0;
 }

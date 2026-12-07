@@ -67,6 +67,8 @@ class LeaseInputTests(unittest.TestCase):
         # fx-w32wake round 3: the PS/2 interrupt's hand-off (drivers/i8042.c
         # input_irq -> input_work) through the same queue, ring forced full.
         self.assertIn('lease input: PASS fx-w32wake round 3 (PS/2 hand-off with the work ring full', result.stdout)
+        # fx-hlmenu4 round 4 (review F2): a tablet's motion during the route ends the route's position.
+        self.assertIn('lease input: PASS fx-hlmenu4 round 4 absolute pointer', result.stdout)
         self.assertIn(', 0 failures', result.stdout)
 
     def test_desktop_lease_turn(self):

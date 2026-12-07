@@ -509,6 +509,7 @@ void u32_caret_sync(void);
 void u32_caret_input(void);
 void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
+DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
 void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */
 BOOL u32_try_lock(void); /* fx-hlplay: USER lock only if free; u32_unlock releases */

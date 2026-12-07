@@ -1105,6 +1105,30 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
     root->paint_hold_at = now ? now : 1u;
   return (int32_t)(now - root->paint_hold_at) < (int32_t)PAINT_HOLD_MS;
 }
+/* fx-hlmenu4 round 4 (review F1): milliseconds until the first running hold
+ * runs out, or 0xffffffff when none runs. The hold is checked only when a
+ * flush runs; a thread about to block in its message wait (MsgWait,
+ * GetMessage) bounds the wait by it, so a page whose pending window belongs
+ * to another thread (busy, hung, or excluded by a GetMessage filter) is
+ * published at the deadline without another message. An expired hold
+ * (paint_hold_at kept until the tree is clean) no longer holds anything and
+ * does not bound the wait. */
+DWORD u32_paint_hold_due(void) {
+  if (!u32_display_leased())
+    return 0xffffffffu;
+  DWORD now = u32_ticks(), due = 0xffffffffu;
+  for (UINT i = 0; i < u32_window_end; i++) {
+    const struct u32_window *w = &u32_windows[i];
+    if (!w->handle || w->destroying || !w->paint_hold_at)
+      continue;
+    DWORD held = now - w->paint_hold_at;
+    if (held >= PAINT_HOLD_MS)
+      continue;
+    if (PAINT_HOLD_MS - held < due)
+      due = PAINT_HOLD_MS - held;
+  }
+  return due;
+}
 static void flush(BOOL force) {
   if (u32_flush_hold)
     return;
