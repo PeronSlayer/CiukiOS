@@ -492,6 +492,51 @@ static void test_merge(void)
     printf("lease input: PASS fx-phantomclick merge (USB release with a quiet stick, sync loss under a USB hold)\n");
 }
 
+/* fx-hlmenu4 round 4 (review F2): an absolute pointer (USB tablet) is not
+ * routed, so the desktop and the tracker follow it while the route's
+ * position stays where it was armed. From its first motion the route no
+ * longer gives its position to the tracker's publications
+ * (lease_input_route_position false), until the next arm; a relative mouse
+ * on the route keeps the route's position (boot-151 fix). */
+static void test_absolute_route(void)
+{
+    struct input_event e;
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 28, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    struct ciuki_input_lease s = arm_state(0);
+    int32_t x = -1, y = -1;
+    CHECK(!lease_input_route_position(&x, &y));
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    /* relative motion: the route carries the pointer (the boot-151 path) */
+    packet(5, 0, false);
+    CHECK(lease_input_route_position(&x, &y) && x > 400 && y == 300);
+    int32_t routed_x = x;
+    /* the tablet moves: its event goes to the desktop, the route's position is not the pointer's */
+    unsigned pending = native_pending();
+    input_usb_event(INPUT_POINTER_ABS, 0, (int32_t)(16384u | 49152u << 16), 73, 30);
+    CHECK(native_pending() == pending + 1);
+    CHECK(input_read(&e) && e.type == INPUT_POINTER_ABS && e.value == (int32_t)(16384u | 49152u << 16));
+    x = y = -1;
+    CHECK(!lease_input_route_position(&x, &y) && x == -1 && y == -1);
+    /* relative motion of a second device still goes to the program; the
+     * publication keeps the desktop's position for the rest of this arm */
+    packet(1, 0, false);
+    CHECK(!lease_input_route_position(&x, &y) && x == -1);
+    /* a renewal of the same holder keeps it; a new arm starts clean */
+    s = arm_state(0); CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(!lease_input_route_position(&x, &y));
+    lease_input_disarm("test");
+    CHECK(!lease_input_route_position(&x, &y));
+    s = arm_state(0); CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(lease_input_route_position(&x, &y) && x == 400 && y == 300);
+    lease_input_disarm("test"); drain_native();
+    while (read_lease(&game_proc) > 0) ;
+    printf("lease input: PASS fx-hlmenu4 round 4 absolute pointer (a tablet's motion during the route ends the "
+           "route's position for publications until the next arm; relative mice keep it; routed x was %d)\n",
+           (int)routed_x);
+}
+
 /* q3vid (trial log a92b2aa0, Quake III on the Savage): the route was refused
  * with EBUSY for the whole game ("[desktop] lease ... route=refused:-16")
  * because the native driver's present lease counted as a full screen. */
@@ -1521,6 +1566,7 @@ int main(void)
     test_wormsmouse();
     test_wormsmouse_sclat();
     test_wormsmouse_copy_stats();
+    test_absolute_route();   /* fx-hlmenu4 round 4 */
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -105,6 +105,8 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-gamecursor pointer track route',result.stdout)
         self.assertIn('PASS fx-gamecursor2 pointer track map',result.stdout)
         self.assertIn('PASS fx-hlblack3 pointer mover',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 pointer track route',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 round 4 pointer track absolute',result.stdout)   # review F2: USB tablet under a route
         print(result.stdout,end='')
     def test_lease_cursor_core(self):
         # fx-gamecursor2: the software lease pointer's pixel core.
@@ -355,6 +357,8 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        # fx-hlmenu4 round 2: the lease's pointer during the accelerator's start.
+        self.assertIn('PASS fx-hlmenu4 round 2 queued start',result.stdout)
         # fx-q3scanout: a GL swap to the scanout queued inside the 3D claim.
         self.assertIn('PASS fx-q3scanout lease pointer: a swap to the scanout queued inside the claim',result.stdout)
         self.assertIn('PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed',result.stdout)
@@ -386,6 +390,7 @@ class PresenterTests(unittest.TestCase):
         # fx-hltrain: the hardware cursor takes over a pointer set before the accelerator was ready.
         self.assertIn('PASS fx-hltrain lease pointer:',result.stdout)
         self.assertIn('PASS fx-hltrain round 2 hardware cursor:',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 promotion:',result.stdout)
         # fx-legacydrm round 6 (R5-6): captures and the pointer follow a DRI1 module's flipped plane.
         self.assertIn('PASS fx-legacydrm round 6 (R5-6) module page flip:',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):

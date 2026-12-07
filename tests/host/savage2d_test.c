@@ -1269,6 +1269,66 @@ int main(void)
         service_finish(512);
         puts("PASS fx-hlaccel Savage indexed activation: native 8-bpp fill, overlapping copy, odd-pitch upload, hardware flip, bounds and stop");
     }
+    {
+        /* fx-hlmenu4 round 2 (T23 upd13r boot 151): a write proof taken while
+         * the 3D owner held the off-screen rows ("savage write_test result=ok
+         * ... offscreen=0 rows=768-768", Half-Life's GL game) carried into the
+         * next activation (the menu's 640x480 lease, "savage offscreen
+         * first=480 end=2048 claim=1"): verify_write answered from the old
+         * proof and offscreen_rows 0 for the whole lease ("present2d primary
+         * ... row=0 first=480 end=0"). Each activation proves its own rows;
+         * a failed gate stays failed. */
+        service_prepare(16,512,96);
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        test_engine.rows=device.height;   /* the rows are the 3D owner's (savage2d_cache_transfer take) */
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,test_engine.rows));
+        CHECK(!acceleration->verify_write(acceleration->ctx));
+        CHECK(test_engine.write_state==1 && !test_engine.offscreen_ok);
+        uint32_t first=0;
+        CHECK(!acceleration->offscreen(acceleration->ctx,&first));
+        CHECK(!acceleration->stop(acceleration->ctx));
+        struct savage_io io=model_io();
+        CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000));
+        m.ddx_reprogramming=false; acceleration=&test_engine.ops;
+        test_engine.rows=512; test_engine.offscreen_first=96;   /* init_with_io's claim of the new layout's rows */
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        CHECK(!test_engine.write_state && !test_engine.offscreen_ok);
+        CHECK(!acceleration->offscreen(acceleration->ctx,&first));   /* unproven until the proof runs */
+        /* fx-hlmenu4 round 4 (review F6): the proof's 4x2 off-screen block
+         * (0,96) is restored like its visible 8x2 block: on a lease's
+         * second page these rows can be the page shown. */
+        uint8_t offscreen_before[2][4*2], visible_before[2][8*2];
+        for (unsigned y=0;y<2;y++) {
+            for (unsigned b=0;b<8;b++) device.mapped[(96+y)*device.pitch+b]=(uint8_t)(0x31+y*16+b*7);
+            memcpy(offscreen_before[y],device.mapped+(96+y)*device.pitch,8);
+            memcpy(visible_before[y],device.mapped+(device.height-2+y)*device.pitch+(device.width-8)*2,16);
+        }
+        CHECK(!acceleration->verify_write(acceleration->ctx));
+        CHECK(test_engine.write_state==1 && test_engine.offscreen_ok);
+        bool offscreen_restored=true, visible_restored=true;
+        for (unsigned y=0;y<2;y++) {
+            offscreen_restored=offscreen_restored && !memcmp(offscreen_before[y],device.mapped+(96+y)*device.pitch,8);
+            visible_restored=visible_restored &&
+                !memcmp(visible_before[y],device.mapped+(device.height-2+y)*device.pitch+(device.width-8)*2,16);
+        }
+        printf("TRACE fx-hlmenu4 round 4 Savage write proof probes: off-screen restored=%d visible restored=%d\n",
+               offscreen_restored,visible_restored);
+        CHECK(offscreen_restored && visible_restored);
+        CHECK(acceleration->offscreen(acceleration->ctx,&first)==512 && first==96);
+        CHECK(!acceleration->stop(acceleration->ctx));
+        test_engine.write_state=-1;   /* a failed hardware gate */
+        CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000));
+        m.ddx_reprogramming=false; acceleration=&test_engine.ops;
+        test_engine.rows=512; test_engine.offscreen_first=96;
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        CHECK(test_engine.write_state==-1 && acceleration->verify_write(acceleration->ctx)==-ENODEV);
+        CHECK(!acceleration->offscreen(acceleration->ctx,&first));
+        CHECK(!acceleration->stop(acceleration->ctx));
+        service_finish(512);
+        puts("PASS fx-hlmenu4 round 2 Savage write proof: each activation proves its own off-screen rows (a proof taken "
+             "while the 3D owner held them no longer hides them from the next lease); a failed gate stays failed");
+        puts("PASS fx-hlmenu4 round 4 Savage write proof probes: the 4x2 off-screen probe block is written back after the proof, as the visible 8x2 block");
+    }
     modeset_owner_stop(16); modeset_owner_stop(32);
     puts("PASS fx-modeset Savage owner stop on a native lease scanout the provider restores: idle, cursor off, unmapped without its own LeaveVT (no 40.1 ms SavageGEReset); any other scanout keeps the LeaveVT");
     modeset_round2(16); modeset_round2(32);

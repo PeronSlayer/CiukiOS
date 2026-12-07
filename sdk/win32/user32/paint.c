@@ -1040,6 +1040,95 @@ static BOOL harvest_held(struct u32_window *root) {
  * as one update, never a frame with the background erased and the controls
  * not yet drawn. */
 UINT u32_flush_hold;
+/* fx-hlmenu4 (T23 upd13r boot 151, Half-Life's launcher under its
+ * 640x480x16 lease: "the menu flashes while it is drawn after a switch and
+ * while it is used"). A page of the launcher is a 640x480 dialog whose
+ * background, owner-drawn buttons (one WM_DRAWITEM each, loading their
+ * bitmaps: "[user32] resource module=... type=6" per button), list and
+ * scroll bar paint in separate WM_PAINT dispatches; a hovered button is
+ * erased (WM_ERASEBKGND, also outside BeginPaint: u32_erase_window) and
+ * painted in its own WM_PAINT. Each EndPaint or held DC published its piece
+ * at the next 17 ms frame, so the leased screen showed the page assembling
+ * piece by piece and a hovered button erased before it was drawn again.
+ * Windows 98 has no such intermediate picture worth a frame: the erase and
+ * the paint of one update run back to back in the application's thread
+ * (BeginPaint: "If the update region is marked for erasing, BeginPaint
+ * sends a WM_ERASEBKGND message to the window"; "BeginPaint sets the update
+ * region of a window to NULL"; "The system sends the message only if there
+ * are no other messages in the application message queue", so every
+ * pending paint of a window tree runs before the thread waits again:
+ * learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint
+ * and .../win32/gdi/the-wm-paint-message). While this process holds the lease, a top-level window's
+ * pieces are therefore published once no visible window of its tree has
+ * an update region, an internal paint or a frame left to paint, so a whole
+ * update reaches the screen as one frame; at most PAINT_HOLD_MS after the
+ * first held piece (a window that never validates, or a paint answered on
+ * another thread that is busy), the pieces go as they are. */
+#define PAINT_HOLD_MS 200u
+static UINT paint_hold_records;
+/* Holds that delayed a publication by at least one frame (17 ms), those that
+ * ran out, and the longest (host fixtures read them). */
+UINT u32_paint_holds, u32_paint_hold_expired, u32_paint_hold_max_ms;
+static BOOL tree_paint_pending(struct u32_window *root) {
+  for (UINT i = 0; i < u32_window_end; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (!c->handle || c->destroying || !u32_needs_paint(c))
+      continue;
+    if (u32_root(c) != root || !IsWindowVisible(c->handle) || IsIconic(c->handle))
+      continue;
+    return 1;
+  }
+  return 0;
+}
+static BOOL paint_hold(struct u32_window *root, DWORD now) {
+  if (!u32_display_leased() || !tree_paint_pending(root)) {
+    DWORD held = root->paint_hold_at ? now - root->paint_hold_at : 0;
+    BOOL expired = held >= PAINT_HOLD_MS;
+    if (held >= 17) {
+      u32_paint_holds++;
+      if (expired) u32_paint_hold_expired++;
+      if (held > u32_paint_hold_max_ms) u32_paint_hold_max_ms = held;
+      /* Trial evidence, bounded: the first 16 holds, then only expired ones (16 more). */
+      if (paint_hold_records < 16 || (expired && paint_hold_records < 32)) {
+        paint_hold_records++;
+        extern int wsprintfA(char *, const char *, ...);
+        char line[120];
+        wsprintfA(line, "[user32] paint-hold hwnd=%u ms=%u expired=%u holds=%u", U32_PTR(root->handle), (UINT)held,
+                  expired ? 1u : 0u, u32_paint_holds);
+        u32_debug_line(line);
+      }
+    }
+    root->paint_hold_at = 0;
+    return 0;
+  }
+  if (!root->paint_hold_at)
+    root->paint_hold_at = now ? now : 1u;
+  return (int32_t)(now - root->paint_hold_at) < (int32_t)PAINT_HOLD_MS;
+}
+/* fx-hlmenu4 round 4 (review F1): milliseconds until the first running hold
+ * runs out, or 0xffffffff when none runs. The hold is checked only when a
+ * flush runs; a thread about to block in its message wait (MsgWait,
+ * GetMessage) bounds the wait by it, so a page whose pending window belongs
+ * to another thread (busy, hung, or excluded by a GetMessage filter) is
+ * published at the deadline without another message. An expired hold
+ * (paint_hold_at kept until the tree is clean) no longer holds anything and
+ * does not bound the wait. */
+DWORD u32_paint_hold_due(void) {
+  if (!u32_display_leased())
+    return 0xffffffffu;
+  DWORD now = u32_ticks(), due = 0xffffffffu;
+  for (UINT i = 0; i < u32_window_end; i++) {
+    const struct u32_window *w = &u32_windows[i];
+    if (!w->handle || w->destroying || !w->paint_hold_at)
+      continue;
+    DWORD held = now - w->paint_hold_at;
+    if (held >= PAINT_HOLD_MS)
+      continue;
+    if (PAINT_HOLD_MS - held < due)
+      due = PAINT_HOLD_MS - held;
+  }
+  return due;
+}
 static void flush(BOOL force) {
   if (u32_flush_hold)
     return;
@@ -1064,6 +1153,8 @@ static void flush(BOOL force) {
     /* fx-hlplay: a held DC no longer hides the window's updates; a DC in
      * BeginPaint still does, until EndPaint. */
     if (w->dcs && (!harvest_held(w) || painting(w)))
+      continue;
+    if (paint_hold(w, now)) /* fx-hlmenu4: the tree's pending paints first */
       continue;
     UINT sent = 0;
     if (w->scroll_pending && send_scroll(w))

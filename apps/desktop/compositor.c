@@ -5888,7 +5888,15 @@ static void pointer_track_state(struct desktop *d)
      * leased screen where the desktop confines its pointer (input.c
      * desk_lease_pointer_confine) and to the holder's ClipCursor. */
     const struct desk_lease_pointer *lp=&d->lease_pointer;
-    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && lp->generation && lp->shown && lp->tracked && d->input_sequence && !d->power.state) {
+    /* fx-hlmenu4 (T23 upd13r boot 151): armed from the turn the pointer is
+     * to be shown, not only once shown, so the SET_SHOW or MOVE+SHOW that
+     * shows it (a new lease, ShowCursor back to 0, a DirectInput release)
+     * takes the kernel's position (fbdev.c: the tracker's position wins):
+     * while the lease route carries the mouse, mouse_x/mouse_y are where
+     * the route was armed, and the pointer appeared there (the centre) for
+     * a turn before the tracker moved it to where the mouse is. */
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && lp->generation && (lp->shown || lp->wanted) && lp->tracked &&
+        d->input_sequence && !d->power.state) {
         struct desk_box lc=lp->clip;
         if (!(v && v->pid==d->v3_lease_pid && (v->v3_pointer&DESK_V3_CLIP) && !desk_intersect(v->v3_clip,lp->clip,&lc))) {
             armed=1;
@@ -6146,6 +6154,12 @@ static void lease_pointer_refused(struct desktop *d, int e)
 {
     struct desk_lease_pointer *lp=&d->lease_pointer;
     lp->errors++; lp->last_error=e;
+    /* fx-hlmenu4 round 4: -ESTALE, the pointer the kernel accepted (kept
+     * during the accelerator's start after the grant) did not reach the
+     * screen when it was applied (drivers/fbdev.c lsc_resend_check): the
+     * shape goes again at once, in this turn (desk_lease_pointer_turn), and
+     * its own answer decides as any other. */
+    if (e==-ESTALE) { lp->loaded=0; lp->retry_ns=0; lp->resend=1; return; }
     if (accel_retry(e)) { lp->refused++; lp->retry_ns=d->now_ns+100000000ull; return; }
     lp->unsupported=1; lp->loaded=lp->tracked=0;
     /* A hard replacement failure also gives no proof that the old cursor
@@ -6187,6 +6201,7 @@ void desk_lease_pointer_tick(struct desktop *d)
     lp->hidden=v && (v->v3_pointer&DESK_V3_HIDDEN);
     lp->visibility=c ? (c->version==DESK_V3_VERSION ? c->v3_visibility : 0) : -1;
     int want=c && lp->visibility>=0 && !lp->hidden && !lp->unsupported;
+    lp->wanted=want;   /* fx-hlmenu4: pointer_track_state */
     if (lp->retry_ns && d->now_ns<lp->retry_ns) return;
     lp->retry_ns=0;
     if (!want) {
@@ -6285,9 +6300,16 @@ void desk_lease_pointer_tick(struct desktop *d)
 /* fx-gamecursor2: the lease pointer between frames: the main loop runs it on
  * every turn of a lease (an animation frame, a new shape or count) and
  * publishes the tracker state with it. */
-void desk_lease_pointer_turn(struct desktop *d)
+/* fx-hlmenu4 round 4: a pointer the kernel lost (-ESTALE) is sent again in
+ * the same turn, once. */
+static void lease_pointer_tick_resend(struct desktop *d)
 {
     desk_lease_pointer_tick(d);
+    if (d->lease_pointer.resend) { d->lease_pointer.resend=0; d->lease_pointer.resends++; desk_lease_pointer_tick(d); }
+}
+void desk_lease_pointer_turn(struct desktop *d)
+{
+    lease_pointer_tick_resend(d);
     pointer_track_state(d);
 }
 /* --- fx-gamecursor (end) --- */
@@ -9864,7 +9886,7 @@ static int redraw_frame(struct desktop *d)
 {
     frame_engine_allowed=0;
     desk_v3_present_update(d);
-    desk_lease_pointer_tick(d);   /* fx-gamecursor: also records a lease that ended */
+    lease_pointer_tick_resend(d);   /* fx-gamecursor: also records a lease that ended */
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
         d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
     }

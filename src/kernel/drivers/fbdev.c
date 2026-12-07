@@ -251,6 +251,12 @@ static void lsc_busy(uint32_t generation);
 static void lsc_hw_same(uint32_t generation);
 static void lsc_hw_count(const struct ciuki_accel_request *q, int err);
 static void lsc_hw_tracked(uint32_t generation);
+/* fx-hlmenu4 round 2: the lease's pointer requests kept during the
+ * accelerator's start and applied when it is ready (implementation below). */
+static bool lsc_enqueue(const struct ciuki_accel_request *q);
+static bool lsc_enqueue_track(uint32_t generation, int32_t x, int32_t y);
+static void lsc_queue_apply(void);
+static int lsc_resend_check(const struct ciuki_accel_request *q);
 /* fx-glqual: a pointer owed under a parked 3D claim, paid at the claim's
  * proven park or its release (implementation below). */
 static void lsc_settle(bool released);
@@ -631,6 +637,9 @@ static void accel_initialize(void)
         kmutex_lock(&presenter);
         acceleration = ops;
         accel_initializing = ready;
+        /* fx-hlmenu4 round 2: a failed start shows the kept pointer now
+         * (software, or a fallback's cursor), not at the next motion. */
+        if (!ready && live() && !changing) lsc_queue_apply();
         presenter_unlock();
     }
     accel_marker_request = ready ? ACCEL_MARKER_CLEAR : ACCEL_MARKER_STATUS;
@@ -838,6 +847,17 @@ static void accel_begin_normal(gen_t generation, bool prepared)
     }
     accel_marker_request = ACCEL_MARKER_INIT;
 }
+/* The accelerator's start completed (its attempt marker cleared). */
+static void accel_ready(void)
+{
+    kmutex_lock(&presenter);
+    accel_initializing = false;
+    /* fx-hltrain: the accelerator of a leased mode is ready: its hardware
+     * cursor takes the pointer the desktop set at the grant.
+     * fx-hlmenu4 round 2: then the requests kept during the start. */
+    if (live() && !changing) { (void)lsc_promote(); lsc_queue_apply(); }
+    presenter_unlock();
+}
 static void accel_marker_step(void)
 {
     if (accel_marker_request == ACCEL_MARKER_IDLE) return;
@@ -878,12 +898,7 @@ static void accel_marker_step(void)
     if (!adapter->attempt_end || adapter->attempt_end(accel_vfs))
         klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged");
     stub_attempt_clear();
-    kmutex_lock(&presenter);
-    accel_initializing = false;
-    /* fx-hltrain: the accelerator of a leased mode is ready: its hardware
-     * cursor takes the pointer the desktop set at the grant. */
-    if (live() && !changing) (void)lsc_promote();
-    presenter_unlock();
+    accel_ready();
     accel_queued = false;
     accel_class_end();
     /* Activation, not the first draw, nominates the driver's boot work.
@@ -1423,9 +1438,12 @@ int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
      * is parked (lsc_parked_claim); fx-gldemo2: the desktop's pointer too
      * (render3d_claim_parked). */
     if (accel_initializing || (accel_inflight && !(generation == device.generation && render3d_claim_parked()))) {
+        /* fx-hlmenu4 round 2: the position is kept for the accelerator's ready. */
+        if (accel_initializing && lsc_enqueue_track(generation,x,y)) { err = 0; goto done; }
         lsc_busy(generation); err = -EBUSY; goto done;
     }
     if (generation != device.generation) { err = -EAGAIN; goto done; }
+    lsc_queue_apply();     /* fx-hlmenu4 round 2: what the accelerator's start kept, first */
     (void)lsc_promote();   /* fx-hltrain: the hardware cursor takes a pointer it could not show at its SET */
     if (lsc_track(generation,x,y,&err)) goto done;   /* fx-gamecursor2: the lease's software pointer */
     if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
@@ -1519,6 +1537,80 @@ static void hw_cursor_remember(const struct accel_cursor *c)
     hw_cursor_loaded.native_foreground=c->foreground; hw_cursor_loaded.native_background=c->background;
     memcpy(hw_cursor_loaded.mask,c->mask,sizeof(c->mask)); memcpy(hw_cursor_loaded.image,c->image,sizeof(c->image));
 }
+/* The cursor operations of fbdev_accel_request (CURSOR_SET, MOVE, SHOW),
+ * presenter held, liveness, engine admission and generation checked.
+ * fx-hlmenu4 round 2: also the replay of the requests queued during the
+ * accelerator's start (lsc_queue_apply). *lease_hw: the lease's request
+ * reached the hardware cursor (lsc_hw_count). */
+static int cursor_request_locked(const struct ciuki_accel_request *q, bool *lease_hw)
+{
+    int err = -ENODEV;
+    struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (lsc_lease(q->generation)) {
+        /* fx-gamecursor2: during a present lease a mode without a usable
+         * hardware cursor shows the pointer in software (Windows 95 DDK
+         * "Cursor Support": DIB engine cursor), and a colour pointer stays
+         * in software until a two-colour shape hands it back. 1: continue
+         * with the hardware cursor below. */
+        bool hardware = acceleration && !policy_software_cursor() && (acceleration->capabilities(acceleration->ctx)&2u);
+        if (hardware && q->operation != CIUKI_ACCEL_CURSOR_SET) (void)lsc_promote();   /* fx-hltrain */
+        err = lsc_request(q,hardware);
+        if (err != 1) return err;
+        err = -ENODEV; *lease_hw = true;
+    }
+    if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+        /* fx-accellost: the desktop hides a pointer it abandons before it
+         * draws the software one; a quarantine may still owe that hide. */
+        err=-EOPNOTSUPP;
+        if (q->operation==CIUKI_ACCEL_CURSOR_SHOW && !q->colour && acceleration && acceleration->cursor_off) {
+            if (!present_begin(&device,&busy)) return -EBUSY;
+            err=acceleration->cursor_off(acceleration->ctx); hw_cursor_loaded.ops=0;
+            (void)present_end(&device,&busy,false);
+        }
+        return err;
+    }
+    /* fx-hlcursor: a lease's hardware cursor through a parked 3D claim:
+     * registers and the cursor's own image area only (fbdev_cursor_track).
+     * fx-gldemo2: the desktop's hardware cursor likewise. */
+    bool claimed = present_begin(&device,&busy);
+    if (!claimed && !render3d_claim_parked()) { if (*lease_hw) lsc_busy(q->generation); return -EBUSY; }
+    if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
+        struct accel_cursor cursor;
+        memcpy(cursor.mask,q->cursor_mask,sizeof(cursor.mask)); memcpy(cursor.image,q->cursor_image,sizeof(cursor.image));
+        cursor.foreground=lsc_native(q->colour); cursor.background=lsc_native(q->background);
+        /* fx-gamecursor2: the exact colours for cursor colour registers that
+         * take RGB (an 8-bpp lease's packed value is a palette index). */
+        cursor.foreground_rgb=q->colour&0xffffffu; cursor.background_rgb=q->background&0xffffffu; cursor.exact_rgb=true;
+        bool show=(q->rect.width & CIUKI_CURSOR_SET_SHOW)!=0;
+        if (hw_cursor_same(&cursor)) {
+            /* fx-hltrain round 2: the shape is on the chip already. */
+            if (*lease_hw) lsc_hw_same(q->generation);
+            err=show ? 0 : acceleration->cursor_show(acceleration->ctx,false);
+        } else {
+            err=acceleration->cursor_show(acceleration->ctx,false);
+            if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
+            if (!err) { batch_cursor_shape=true; hw_cursor_remember(&cursor); } else hw_cursor_loaded.ops=0;
+        }
+        if (!err && show) {
+            /* fx-t31-ui review: the next animation frame, shown at once at
+             * the tracker's position (or the request's). */
+            int32_t x=q->rect.dst_x, y=q->rect.dst_y;
+            if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+            err=acceleration->cursor_move(acceleration->ctx,x,y);
+            if (!err) err=acceleration->cursor_show(acceleration->ctx,true);
+        }
+    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE) {
+        /* fx-t31-ui: while the motion-time tracker is armed it owns the
+         * position: the desktop's frame may lag the motion it has not read
+         * yet, and must not pull the pointer back to an older place. */
+        int32_t x=q->rect.dst_x, y=q->rect.dst_y;
+        if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+        err=acceleration->cursor_move(acceleration->ctx,x,y);
+    }
+    else err=acceleration->cursor_show(acceleration->ctx,q->colour!=0);
+    if (claimed) (void)present_end(&device,&busy,false);
+    return err;
+}
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
     if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH &&
@@ -1543,6 +1635,15 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     if ((accel_inflight || accel_initializing) && q->operation != CIUKI_ACCEL_QUERY &&
         q->operation != CIUKI_ACCEL_CACHE_EPOCH &&
         !(cursor_request && !accel_initializing && q->generation == device.generation && render3d_claim_parked())) {
+        /* fx-hlmenu4 round 2 (T23 upd13r boot 151, lease 31239: the Savage's
+         * start took 1.5 s after the grant, "busy=149", the desktop's
+         * "refused=6 last_error=-16"): a lease's pointer request during the
+         * accelerator's start is kept, the latest shape, position and
+         * visibility winning, and applied once the accelerator is ready
+         * (lsc_queue_apply), as Windows 9x loads the display driver and its
+         * hardware before the first SetCursor reaches it (Windows 95 DDK
+         * "Cursor Support"); refused, the pointer stood still. */
+        if (cursor_request && accel_initializing && lsc_enqueue(q)) { err = 0; goto done; }
         if (cursor_request) lsc_busy(q->generation);
         err = -EBUSY; goto done;
     }
@@ -1693,70 +1794,13 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         }
         (void)present_end(&device,&c,false); goto done;
     }
-    struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
-    if (lsc_lease(q->generation)) {
-        /* fx-gamecursor2: during a present lease a mode without a usable
-         * hardware cursor shows the pointer in software (Windows 95 DDK
-         * "Cursor Support": DIB engine cursor), and a colour pointer stays
-         * in software until a two-colour shape hands it back. 1: continue
-         * with the hardware cursor below. */
-        bool hardware = acceleration && !policy_software_cursor() && (acceleration->capabilities(acceleration->ctx)&2u);
-        if (hardware && q->operation != CIUKI_ACCEL_CURSOR_SET) (void)lsc_promote();   /* fx-hltrain */
-        err = lsc_request(q,hardware);
-        if (err != 1) goto done;
-        err = -ENODEV; lease_hw = true;
-    }
-    if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
-        /* fx-accellost: the desktop hides a pointer it abandons before it
-         * draws the software one; a quarantine may still owe that hide. */
-        err=-EOPNOTSUPP;
-        if (q->operation==CIUKI_ACCEL_CURSOR_SHOW && !q->colour && acceleration && acceleration->cursor_off) {
-            if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
-            err=acceleration->cursor_off(acceleration->ctx); hw_cursor_loaded.ops=0;
-            (void)present_end(&device,&busy,false);
-        }
-        goto done;
-    }
-    /* fx-hlcursor: a lease's hardware cursor through a parked 3D claim:
-     * registers and the cursor's own image area only (fbdev_cursor_track).
-     * fx-gldemo2: the desktop's hardware cursor likewise. */
-    bool claimed = present_begin(&device,&busy);
-    if (!claimed && !render3d_claim_parked()) { if (lease_hw) lsc_busy(q->generation); err=-EBUSY; goto done; }
-    if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
-        struct accel_cursor cursor;
-        memcpy(cursor.mask,q->cursor_mask,sizeof(cursor.mask)); memcpy(cursor.image,q->cursor_image,sizeof(cursor.image));
-        cursor.foreground=lsc_native(q->colour); cursor.background=lsc_native(q->background);
-        /* fx-gamecursor2: the exact colours for cursor colour registers that
-         * take RGB (an 8-bpp lease's packed value is a palette index). */
-        cursor.foreground_rgb=q->colour&0xffffffu; cursor.background_rgb=q->background&0xffffffu; cursor.exact_rgb=true;
-        bool show=(q->rect.width & CIUKI_CURSOR_SET_SHOW)!=0;
-        if (hw_cursor_same(&cursor)) {
-            /* fx-hltrain round 2: the shape is on the chip already. */
-            if (lease_hw) lsc_hw_same(q->generation);
-            err=show ? 0 : acceleration->cursor_show(acceleration->ctx,false);
-        } else {
-            err=acceleration->cursor_show(acceleration->ctx,false);
-            if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
-            if (!err) { batch_cursor_shape=true; hw_cursor_remember(&cursor); } else hw_cursor_loaded.ops=0;
-        }
-        if (!err && show) {
-            /* fx-t31-ui review: the next animation frame, shown at once at
-             * the tracker's position (or the request's). */
-            int32_t x=q->rect.dst_x, y=q->rect.dst_y;
-            if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
-            err=acceleration->cursor_move(acceleration->ctx,x,y);
-            if (!err) err=acceleration->cursor_show(acceleration->ctx,true);
-        }
-    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE) {
-        /* fx-t31-ui: while the motion-time tracker is armed it owns the
-         * position: the desktop's frame may lag the motion it has not read
-         * yet, and must not pull the pointer back to an older place. */
-        int32_t x=q->rect.dst_x, y=q->rect.dst_y;
-        if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
-        err=acceleration->cursor_move(acceleration->ctx,x,y);
-    }
-    else err=acceleration->cursor_show(acceleration->ctx,q->colour!=0);
-    if (claimed) (void)present_end(&device,&busy,false);
+    /* fx-hlmenu4 round 2: a request queued during the accelerator's start
+     * goes first (the latest state wins), then this one. */
+    lsc_queue_apply();
+    /* fx-hlmenu4 round 4: a kept pointer that did not reach the screen is
+     * reported at the desktop's next MOVE/SHOW of the lease (-ESTALE). */
+    if (cursor_request && (err=lsc_resend_check(q))) goto done;
+    err=cursor_request_locked(q,&lease_hw);
 done:
     if (lease_hw) lsc_hw_count(q,err);
     presenter_unlock();
@@ -3431,12 +3475,14 @@ void fbdev_render3d_leave(void)
     framebuffer_write_drain(); accel_inflight=false; inflight_owner=0;
     __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
     lsc_settle(true);   /* fx-glqual: a pointer owed during the claim, now the display is free */
+    lsc_queue_apply();  /* fx-hlmenu4 round 4: a kept pointer refused busy by this claim */
     presenter_unlock();
 }
 void fbdev_render3d_park(void)
 {
     framebuffer_write_drain(); render3d_parked=true;
     lsc_settle(false);   /* fx-glqual: a pointer owed, once the owner proved the scanout written */
+    lsc_queue_apply();   /* fx-hlmenu4 round 4: a kept pointer refused busy, through the parked claim */
     presenter_unlock();
 }
 /* fx-anim3d round 4 (present_begin_cpu): the owner says, just before it
@@ -4142,6 +4188,10 @@ static void flip_take(int *handle, gen_t *generation, void **mapped)
 {
     *handle=lease_flip.handle; *generation=lease_flip.handle_generation; *mapped=lease_flip.mapped;
     lease_flip=(struct flip_state){.handle=-1};
+    /* fx-hlmenu4 round 4 (review F5): the second page is gone, and the
+     * pointer drawn into it with it; lsc_promote never restores a page
+     * lsc_map no longer reaches (it counted a spurious -EIO). */
+    lsc_forget(1);
 }
 static bool flip_engine_ready(const struct accel_ops *ops)
 {
@@ -4174,6 +4224,14 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
     else if (live() && generation==device.generation && !device.windowed && !changing &&
              (device.bpp==8 || device.bpp==16 || device.bpp==32) && device.pitch && device.height) {
         if (lease_flip.row) flip_take(&old_handle,&old_generation,&old_mapped);
+        /* fx-hlmenu4 round 2: each activation proves its own rows (the
+         * Savage owner's start_engine drops the last layout's proof), as
+         * the OFFSCREEN query and the resident info do before they read
+         * them; cached once it ran, under the drawing claim it needs. */
+        if (flip_engine_ready(acceleration)) {
+            struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+            if (present_begin(&device,&busy)) { verify_writes(); (void)present_end(&device,&busy,false); }
+        }
         uint32_t first=0, end=offscreen_end(&first);
         uint32_t at=(device.height>first ? device.height : first)+FLIP_ALIGN-1;
         at-=at%FLIP_ALIGN;
@@ -4714,9 +4772,36 @@ static bool lsc_promote(void)
     lsc.sw=false; lsc.mono=false; lsc.hw_visible=lsc.visible;
     lsc.stats.promoted++; lsc.stats.hw_shapes++;
     if (lsc.visible) lsc.stats.hw_shows++;
-    /* The software pixels leave the shown page now, or at the next frame. */
+    /* The software pixels leave the shown page now, or at the next frame.
+     * fx-hlmenu4: and every other page they were drawn into (the flip's
+     * back page, a settled module plane), so no later flip, copy or seed
+     * shows a second, stale pointer beside the hardware one (Windows 95 DDK
+     * "Cursor Support": "A driver has to dynamically 'turn off' its
+     * hardware cursor and 'turn on' the DIB Engine's software cursor", and
+     * the reverse here: the software cursor's screen bits are restored, as
+     * Windows 3.1 DDK MoveCursor restores "screen bits under the current
+     * cursor position"). A page left drawn because the claim is busy is still
+     * restored before it is shown (lsc_page_ready) or written
+     * (lsc_exclude, fbdev_lease_cursor_exclude). */
     bool borrowed;
-    if (lsc_begin(&busy,&borrowed)) { (void)lsc_sync(lsc_shown()); lsc_end(&busy,borrowed); }
+    if (lsc_begin(&busy,&borrowed)) {
+        unsigned shown=lsc_shown();
+        (void)lsc_sync(shown);
+        int e=0;
+        /* Slots 0 and 1: a live module plane is the shown page (lsc_shown
+         * is 2 whenever module_page_live()), restored by lsc_sync above. A
+         * second page that is gone or of another generation holds nothing
+         * to restore (review F5): forgotten, no error. */
+        for (unsigned slot=0;slot<2 && !e;slot++) {
+            if (slot==shown || !lsc.page[slot].drawn) continue;
+            if (slot==1 && (!lease_flip.row || lease_flip.generation!=device.generation)) { lsc_forget(1); continue; }
+            e=lsc_cpu();
+            if (!e) e=lsc_restore(slot);
+        }
+        framebuffer_write_drain();
+        lsc_error(e);
+        lsc_end(&busy,borrowed);
+    }
     else if (!lsc_current(lsc_shown())) lsc_owe();
     return true;
 }
@@ -4825,6 +4910,128 @@ static int lsc_request(const struct ciuki_accel_request *q, bool hardware)
     if (lsc.sw) lsc.stats.software=true;
     return handed && !e ? 1 : e;
 }
+/* fx-hlmenu4 round 2 (lead decision 2, 2026-12-07): the lease's pointer
+ * requests during the accelerator's start after a grant. fbdev refused them
+ * (-EBUSY) while accel_initializing: on T23 boot 151 (lease 31239, "savage
+ * ready us=1523157") the pointer could not be drawn or moved for 1.5 s
+ * ("busy=149", the desktop's "refused=6 last_error=-16"). They are now kept:
+ * the latest shape (CURSOR_SET), position (SET with SHOW, MOVE, the
+ * motion-time tracker) and visibility (SET's SHOW bit, SHOW) win, and the
+ * resulting state is applied once, through the ordinary path, when the
+ * accelerator is ready (accel_marker_step), when its start failed
+ * (accel_initialize) or at the next request. Windows 98 loads the display
+ * minidriver and initialises its hardware before USER's first SetCursor
+ * reaches it (Windows 95 DDK "Cursor Support": SetCursor/MoveCursor are
+ * display-driver entry points); the Savage X driver likewise sets up its
+ * hardware cursor only after the mode and the 2D engine (xf86-video-savage
+ * 2.3.9 SavageScreenInit: SavageModeInit, savage_driver.c:3320, then
+ * SavageInitAccel, :3416, then SavageHWCursorInit, :3427, which calls
+ * xf86InitCursor, savage_cursor.c:155), so no request meets a half-started
+ * engine there either. Presenter held throughout. */
+static struct {
+    uint32_t generation;          /* the lease the state belongs to; 0: nothing kept */
+    bool shape, position, visibility, visible;
+    int32_t x, y;
+    struct ciuki_accel_request set;
+    unsigned failures;            /* fx-hlmenu4 round 4: replays answered neither 0 nor busy */
+} lsc_queue;
+/* fx-hlmenu4 round 4 (review F4). The desktop was answered 0 when its
+ * request was kept, so it believes the pointer loaded and shown and sends
+ * nothing more until it changes. A replay refused busy (a drawing claim:
+ * a 3D client's, unparked) is kept and tried again when that claim parks
+ * or ends (fbdev_render3d_park/leave) and at the next request or tracker
+ * move. A replay refused otherwise is counted (lease-cursor errors=,
+ * lease-cursor-kept lost=), tried again at those same points up to
+ * LSC_QUEUE_TRIES times, and reported: lsc_resend names the lease, and the
+ * desktop's next MOVE or SHOW of it is answered -ESTALE ("the pointer you
+ * set did not reach the screen"), on which the desktop sends its shape
+ * again (apps/desktop/compositor.c lease_pointer_refused) and gets the
+ * real answer. A SET or a colour pointer supersedes both. */
+#define LSC_QUEUE_TRIES 3u
+static uint32_t lsc_resend;
+static bool lsc_queue_open(uint32_t generation)
+{
+    if (!accel_initializing || !lsc_lease(generation)) return false;
+    if (lsc_queue.generation != generation) lsc_queue = (__typeof__(lsc_queue)){.generation = generation};
+    lsc.stats.queued++;
+    return true;
+}
+static bool lsc_enqueue(const struct ciuki_accel_request *q)
+{
+    if (!lsc_queue_open(q->generation)) return false;
+    if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
+        lsc_queue.set = *q; lsc_queue.shape = true;
+        lsc_queue.visible = (q->rect.width & CIUKI_CURSOR_SET_SHOW) != 0; lsc_queue.visibility = true;
+        if (lsc_queue.visible) { lsc_queue.x = q->rect.dst_x; lsc_queue.y = q->rect.dst_y; lsc_queue.position = true; }
+    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE) {
+        lsc_queue.x = q->rect.dst_x; lsc_queue.y = q->rect.dst_y; lsc_queue.position = true;
+    } else {
+        lsc_queue.visible = q->colour != 0; lsc_queue.visibility = true;
+    }
+    return true;
+}
+static bool lsc_enqueue_track(uint32_t generation, int32_t x, int32_t y)
+{
+    if (!lsc_queue_open(generation)) return false;
+    lsc_queue.x = x; lsc_queue.y = y; lsc_queue.position = true;
+    return true;
+}
+/* Presenter held, accelerator not starting. One request a kept field:
+ * the shape with its visibility and position (a SET loads a shape hidden
+ * unless SHOW is set, as the hardware cursor_set), else a move and a show.
+ * The tracker's position, when armed, still overrides (lsc_position, the
+ * hardware SET/MOVE). */
+static void lsc_queue_apply(void)
+{
+    if (!lsc_queue.generation) return;
+    if (accel_initializing || !live() || changing) return;   /* kept: a later point applies it */
+    __typeof__(lsc_queue) k = lsc_queue;
+    lsc_queue.generation = 0;
+    if (!lsc_lease(k.generation)) return;
+    struct ciuki_accel_request r[3];
+    unsigned n = 0;
+    if (k.shape) {
+        r[n] = k.set;
+        r[n].rect.width = (r[n].rect.width & ~CIUKI_CURSOR_SET_SHOW) | (k.visible ? CIUKI_CURSOR_SET_SHOW : 0u);
+        if (k.position) { r[n].rect.dst_x = k.x; r[n].rect.dst_y = k.y; }
+        n++;
+    } else {
+        if (k.position) r[n++] = (struct ciuki_accel_request){.size = sizeof(r[0]), .operation = CIUKI_ACCEL_CURSOR_MOVE,
+            .rect = {.dst_x = k.x, .dst_y = k.y}};
+        if (k.visibility) r[n++] = (struct ciuki_accel_request){.size = sizeof(r[0]), .operation = CIUKI_ACCEL_CURSOR_SHOW,
+            .colour = k.visible ? 1u : 0u};
+    }
+    for (unsigned i = 0; i < n; i++) {
+        r[i].generation = k.generation;
+        bool hw = false;
+        int e = cursor_request_locked(&r[i], &hw);
+        if (hw) lsc_hw_count(&r[i], e);
+        /* The requester was answered already: a busy drawing claim keeps
+         * the state for the claim's park or end, the next request or
+         * tracker move (all apply it first). fx-hlmenu4 round 4: another
+         * refusal is counted, reported to the desktop (lsc_resend) and
+         * tried again a bounded number of times. */
+        if (e == -EBUSY) { lsc_queue = k; lsc.stats.kept_busy++; return; }
+        if (e) {
+            lsc_error(e); lsc.stats.kept_lost++;
+            lsc_resend = k.generation;
+            if (++k.failures < LSC_QUEUE_TRIES) lsc_queue = k;
+            return;
+        }
+    }
+    if (n) lsc.stats.replayed++;
+    if (lsc_resend == k.generation) lsc_resend = 0;   /* a retry reached the screen */
+}
+/* The desktop's MOVE or SHOW of a lease whose kept pointer did not reach
+ * the screen: -ESTALE once, so it sends the shape again (presenter held). */
+static int lsc_resend_check(const struct ciuki_accel_request *q)
+{
+    if (!lsc_resend || lsc_resend != q->generation) return 0;
+    if (q->operation == CIUKI_ACCEL_CURSOR_SET || q->operation == CIUKI_ACCEL_CURSOR_ARGB) { lsc_resend = 0; return 0; }
+    if (q->operation == CIUKI_ACCEL_CURSOR_SHOW && !q->colour) return 0;   /* a hide stands; the next show is told */
+    lsc_resend = 0; lsc.stats.kept_stale++;
+    return -ESTALE;
+}
 /* The motion-time tracker's move (fbdev_cursor_track, presenter held). */
 static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
 {
@@ -4846,6 +5053,8 @@ void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false; lsc.serial++;
     memset(lsc.palette,0,sizeof(cursor_backing->palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
+    lsc_queue.generation=0;   /* fx-hlmenu4 round 2: nothing kept from another lease */
+    lsc_resend=0;             /* fx-hlmenu4 round 4 */
     presenter_unlock();
 }
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
@@ -4872,6 +5081,8 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
         }
     }
     if (out) *out=lsc.stats;
+    lsc_queue.generation=0;   /* fx-hlmenu4 round 2: a start that outlived the lease applies nothing */
+    lsc_resend=0;             /* fx-hlmenu4 round 4 */
     lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=lsc.mono=false; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false;
     presenter_unlock();
@@ -4958,6 +5169,13 @@ int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uin
         lsc_busy(generation); e=-EBUSY; goto done;
     }
     if (generation!=device.generation) { e=-EAGAIN; goto done; }
+    /* fx-hlmenu4 round 4 (review F3): the colour pointer supersedes the
+     * shape, position and visibility kept during the accelerator's start;
+     * replayed later, the old two-colour SET took the pointer back to the
+     * hardware cursor with the old shape, and the desktop, which believes
+     * the colour shape loaded, never sent it again. */
+    if (lsc_queue.generation==generation) lsc_queue.generation=0;
+    if (lsc_resend==generation) lsc_resend=0;
     if (!lsc_lease(generation) || !lsc_usable()) { e=-EOPNOTSUPP; goto done; }
     bool borrowed;
     bool claimed=lsc_begin(&busy,&borrowed);

@@ -144,6 +144,10 @@ static bool key_record_due;
 #define LEASE_RING 1024u
 static struct {
     bool armed, relative, swap, cover;
+    /* fx-hlmenu4 round 4 (review F2): an absolute pointer (USB tablet,
+     * INPUT_POINTER_ABS) moved since the arm. It is not routed: the desktop
+     * and the tracker follow it, and lease.pos does not. */
+    bool absolute;
     uint32_t holder, buttons, read_buttons, sequence, delivered, lost, arms, window;
     uint64_t tick;
     int32_t origin_x, origin_y;
@@ -366,11 +370,32 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
         uint32_t mask = 1u << (button - 1);
         if (value) lease.buttons |= mask; else lease.buttons &= ~mask;
         push(CIUKI_INPUT_BUTTON, button, value ? 1 : 0, 0, tick);
-    } else return false;   /* keys, text, extra buttons, absolute tablets: the desktop */
+    } else {
+        /* keys, text, extra buttons, absolute tablets: the desktop. A tablet's
+         * position is then the desktop's, not the route's (fx-hlmenu4 round 4). */
+        if (type == INPUT_POINTER_ABS) lease.absolute = true;
+        return false;
+    }
     if (was_empty) wake_locked();
     return true;
 }
 
+/* fx-hlmenu4: the routed pointer's position while the route carries the
+ * mouse (drivers/pointer_track.c pointer_track_publish takes it instead of
+ * the desktop's, which reads no motion meanwhile). Any context.
+ * Round 4 (review F2): not once an absolute pointer moved during the route.
+ * Its motion is not diverted (lease_input_divert), so the desktop's
+ * mouse_x/mouse_y and the tracker follow the tablet while lease.pos stays
+ * where the route was armed; the desktop's publication is right then (and
+ * the tracker replays the tablet's unread positions after it). */
+bool lease_input_route_position(int32_t *x, int32_t *y)
+{
+    uint32_t f = irq_save();
+    bool armed = lease.armed && !lease.absolute;
+    if (armed) { *x = lease.pos.x; *y = lease.pos.y; }
+    irq_restore(f);
+    return armed;
+}
 static void state_out(struct ciuki_input_lease *s)
 {
     s->flags = (lease.armed ? CIUKI_INPUT_LEASE_ARM : 0) | (lease.relative ? CIUKI_INPUT_LEASE_RELATIVE : 0) |
@@ -497,6 +522,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         lat_window = lat_total = (struct lease_latency){ .start = g_ticks };   /* fx-scperf */
         cur_window = cur_total = (struct lease_cursor_stats){ .start = g_ticks };   /* fx-wormsmouse */
         lease.warped = false;
+        lease.absolute = false;   /* fx-hlmenu4 round 4 */
     }
     /* fx-scperf: COVER (the target covers the leased screen) or a captured
      * route; a change of kind is a renewal like any other. */

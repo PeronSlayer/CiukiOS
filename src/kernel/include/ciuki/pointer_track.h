@@ -5,7 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 struct ciuki_pointer_track;
-struct ciuki_pointer_track_stats { uint32_t publications, motions, moves, refused, disarms; };
+/* fx-hlmenu4: routed counts the publications that took the lease route's
+ * position (pointer_track_publish). */
+struct ciuki_pointer_track_stats { uint32_t publications, motions, moves, refused, disarms, routed; };
 /* A relative motion (axis 0 x, 1 y) queued for the desktop, with its input
  * sequence; any context, interrupts may be off. fx-usbhid: axis
  * PTRACK_ABSOLUTE carries an absolute position, delta = x | y << 16 on

@@ -935,10 +935,20 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     static const char *const final_names[]={"none","sw","hw"};
     /* ptrack=: the motion-time tracker since boot (publications, motions,
      * moves, refused, disarms): no T23 log has its own "[pointer] track"
-     * record (fx-nsresponsive), so the lease says where it stops. */
+     * record (fx-nsresponsive), so the lease says where it stops.
+     * fx-hlmenu4 round 4 (review F7): the fields fx-hlmenu4 added go on a
+     * line of their own, lease-cursor-kept (the -hw line of a long session
+     * reached about 240 of klog's 256 bytes and its tail was cut):
+     * routed= the publications that took the lease route's position instead
+     * of the desktop's (pointer_track_publish); queued=Q/R, the requests and
+     * tracker moves kept during the accelerator's start (Q) and the times
+     * the kept state was applied (R), refused ones still counting in busy=;
+     * busy=, lost=, stale=: replays refused busy and kept, refused
+     * otherwise, and desktop requests answered -ESTALE to resend the
+     * pointer (fbdev.c lsc_queue_apply). */
     struct ciuki_pointer_track_stats track={0};
     if (pointer_track_snapshot) pointer_track_snapshot(&track);
-    if (retiring && (pointer.shapes || pointer.colour || pointer.hw_shapes || pointer.busy)) {
+    if (retiring && (pointer.shapes || pointer.colour || pointer.hw_shapes || pointer.busy || pointer.queued)) {
         klog("[display] lease-cursor token=%u software=%d shapes=%u colour=%u shows=%u hides=%u moves=%u tracked=%u draws=%u restores=%u excludes=%u errors=%u last_error=%d",
              key,(int)pointer.software,pointer.shapes,pointer.colour,pointer.shows,pointer.hides,pointer.moves,
              pointer.tracked,pointer.draws,pointer.restores,pointer.excludes,pointer.errors,pointer.last_error);
@@ -946,6 +956,8 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
              key,pointer.hw_shapes,pointer.hw_shows,pointer.hw_hides,pointer.hw_moves,pointer.hw_tracked,pointer.parked,
              pointer.busy,pointer.deferred,final_names[pointer.final<3u ? pointer.final : 0u],
              track.publications,track.motions,track.moves,track.refused,track.disarms,pointer.promoted,pointer.hw_same);
+        klog("[display] lease-cursor-kept token=%u routed=%u queued=%u/%u busy=%u lost=%u stale=%u",
+             key,track.routed,pointer.queued,pointer.replayed,pointer.kept_busy,pointer.kept_lost,pointer.kept_stale);
     }
     /* fx-glqual: the waits of the pointer under a parked 3D claim, and how
      * many a later draw settled (its own line: klog keeps 256 bytes). */
