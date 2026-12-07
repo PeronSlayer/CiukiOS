@@ -189,7 +189,11 @@ static void lc_begin(struct desk_ops *ops)
     timing_model=1; model_us=50000000; d->now_ns=monotonic();
     memset(&turn_due,0,sizeof(turn_due));
     lc_run(d,200);
-    assert(lc_presents && lc_full && !lc_wrong_size && d->width==1024 && d->height==768);
+    /* fx-animoff (c907edbca): the first frame is a screen that cannot be trusted, repaired from row 0 over several
+     * refreshes (compositor.c completion_repair_begin); with no display generation to confirm it ends without a
+     * whole-output call, so the start asks for the repair to finish, not for one full present. */
+    for (int i=0;i<40 && d->completion_repair;i++) lc_run(d,50);
+    assert(lc_presents && !d->completion_repair && !lc_wrong_size && d->width==1024 && d->height==768);
 }
 static void lc_lease_mode(uint32_t w, uint32_t h, uint32_t bpp, uint32_t mode)
 {
@@ -605,7 +609,8 @@ static void test_leasecompose(void)
         timing_model=1; model_us=50000000; d.now_ns=monotonic();
         memset(&turn_due,0,sizeof(turn_due));
         lc_run(&d,200);
-        assert(lc_presents && lc_full && !lc_wrong_size && d.width==1024 && d.height==768);
+        for (int i=0;i<40 && d.completion_repair;i++) lc_run(&d,50);   /* fx-animoff: see lc_begin */
+        assert(lc_presents && !d.completion_repair && !lc_wrong_size && d.width==1024 && d.height==768);
 
         /* The lease: the kernel sets the leased mode and suspends the grant
          * (display_present.c grant; win32_presenter.c). */

@@ -136,7 +136,16 @@ static void replay_trace(const char *portrait, const char *store, const char *th
     virtual_ns=1000000000ull; host_begin=ns(); d->now_ns=virtual_ns;
     scanout=calloc(W*H,4); assert(scanout);
     if (engine_caps) desk_accel_reset(d,55);
-    desk_damage_add(&d->damage,screen,W,H); assert(!desk_redraw(d)); verify(d); desk_stats_sample(d);
+    desk_damage_add(&d->damage,screen,W,H); assert(!desk_redraw(d));
+    /* fx-animoff (c907edbca): a screen that cannot be trusted, here the first frame, is repaired from row 0 over
+     * several refreshes (compositor.c completion_repair_begin, as Windows 98 repaints after a mode change); the
+     * reference comparison waits for the last row. */
+    for (unsigned k=0;k<64 && d->completion_repair;k++) {
+        virtual_ns=d->next_frame_ns>virtual_ns ? d->next_frame_ns : virtual_ns+DESK_FRAME_NS; host_begin=ns();
+        d->now_ns=realtime_clock(); assert(!desk_redraw(d));
+    }
+    assert(!d->completion_repair && !d->completion_owed.count);
+    verify(d); desk_stats_sample(d);
     uint64_t latencies[128], nominal[128]; unsigned frames=0, event=0;
     uint64_t nominal_by_action[3][128]; unsigned action_counts[3]={0};
     unsigned turns=0;
