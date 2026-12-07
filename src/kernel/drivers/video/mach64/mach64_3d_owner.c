@@ -310,17 +310,19 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
     (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0;
     struct render3d_service *reference=0;
     device->fullsize_testing=true;
-    int e=scratch_create(scratch,device->mode_width,device->mode_height,true,true);
+    uint32_t width=device->qualify_width ? device->qualify_width : device->mode_width;
+    uint32_t height=device->qualify_height ? device->qualify_height : device->mode_height;
+    int e=scratch_create(scratch,width,height,true,true);
     device->fullsize_testing=false;
-    if (!e) e=scratch_create(&reference,device->mode_width,device->mode_height,true,false);
+    if (!e) e=scratch_create(&reference,width,height,true,false);
     if (!e) {
         device->consumer=*scratch;
         e=mach64_3d_fullsize_probe(device,reference);
         device->consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u oracle=%s oracle_mismatches=%u",
-        !e ? "qualified" : "refused",e,device->mode_width,device->mode_height,device->sample_count,
+    klog("[3d] fullsize result=%s error=%d width=%u height=%u scanout=%ux%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u oracle=%s oracle_mismatches=%u",
+        !e ? "qualified" : "refused",e,width,height,device->mode_width,device->mode_height,device->sample_count,
         device->reference_checksum,device->hardware_checksum,device->max_channel_error,device->max_depth_error,
         device->fullsize_us,device->failed_phase,device->guard_offset,device->lost,
         mach64_3d_precision_gate ? "gate" : "diagnostic",device->oracle_mismatches);
@@ -388,14 +390,21 @@ static void qualification(void *arg)
         available_heap(fb,&heap,&free_bytes,&largest_bytes);
         if (largest_bytes<minimum) e=-ENOMEM;
     }
-    bool fits_full=!e && largest_bytes>=full;
+    /* fx-m64true round 2: Q2 at the largest geometry that fits (the
+     * scanout's when its buffers fit): the card is 3D-capable when the
+     * engine passes its functional test at a size it can hold (driver rule
+     * 1); an application whose own surfaces do not fit is refused per
+     * context and goes on in software, as on the ATI Windows driver. */
+    uint32_t fit_width=fb ? fb->width : 0,fit_height=fb ? fb->height : 0;
+    bool fits_full=!e && fb && !mach64_3d_fit(fb->width,fb->height,largest_bytes,&fit_width,&fit_height,&full);
     if (!e && (!pci || pci->vendor!=0x1002 || !fb || fb->generation==0 ||
         fb->phys>UINT32_MAX-heap.first || !safe_extent(fb->phys+heap.first,heap.bytes))) {
         e=-ENODEV; reason="identity";
     }
-    klog("[3d] probe phase=preflight vram=%u scanout=%u bpp=%u mode=%ux%u cursor=%u free_vram=%u largest_vram=%u minimum=%u full=%u fullsize=%u host_free_pages=%u",
+    klog("[3d] probe phase=preflight vram=%u scanout=%u bpp=%u mode=%ux%u cursor=%u free_vram=%u largest_vram=%u minimum=%u full=%u fullsize=%u qualify=%ux%u host_free_pages=%u",
         engine->vram_bytes,fb ? fb->size : 0,fb ? fb->bpp : 0,fb ? fb->width : 0,fb ? fb->height : 0,
-        engine->cursor ? engine->cursor_offset : 0,free_bytes,largest_bytes,minimum,full,fits_full,pmm_free_count());
+        engine->cursor ? engine->cursor_offset : 0,free_bytes,largest_bytes,minimum,full,fits_full,
+        fits_full ? fit_width : 0,fits_full ? fit_height : 0,pmm_free_count());
     bool pinned=false;
     if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
     uint32_t chip=0,chip_low=0,bus=0,fifo=0;
@@ -413,6 +422,7 @@ static void qualification(void *arg)
         device->qualification=&bg.control;
         device->engine=engine; device->generation=fb->generation; device->heap=heap;
         device->mode_width=fb->width; device->mode_height=fb->height;
+        device->qualify_width=fits_full ? fit_width : 0; device->qualify_height=fits_full ? fit_height : 0;
         device->texture_bytes=(heap.bytes-nontexture)&~4095u;
         device->memory=(struct mach64_3d_memory){0,memory_read,memory_write,enter,leave};
         device->lost_notify=lost_notify; device->reserve=reserve_heap; device->unreserve=return_heap;

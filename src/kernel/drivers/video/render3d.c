@@ -203,6 +203,14 @@ static bool software_before_submit(struct render3d_context *c)
     }
     c->hardware=false; return true;
 }
+/* A context moved to software holds no device memory: the backend's
+ * context reservation (taken for the first hardware context) goes back
+ * when no hardware context remains, as collect() does on destruction. */
+static void demoted(struct render3d_service *s)
+{
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) if (s->contexts[i].live && s->contexts[i].hardware) return;
+    if (s->backend && s->backend->unreserve) s->backend->unreserve(s->device);
+}
 /* Only completed, unbound textures can be evicted. Their immutable canonical
  * data remains charged in RAM; the next referencing job reuploads it. */
 static int texture_reserve(struct render3d_service *s, struct render3d_resource *r)
@@ -317,8 +325,17 @@ static int create_resource(struct render3d_service *s, uint32_t p, uint32_t id,
         /* Layout must not change the canonical RAM extent or kind. */
         if (r.bytes!=size || r.pitch!=pitch || r.width!=w || r.height!=h || r.kind!=(uint32_t)kind) return -EINVAL;
         /* Texture residency is established at submission, after validation.
-         * Resource creation never overwrites an in-flight device allocation. */
-        if (c->hardware && kind!=R3D_TEXTURE) { e=reserve_vram(s,&r); if (e) return e; }
+         * Resource creation never overwrites an in-flight device allocation.
+         * fx-m64true round 2: a render target or depth buffer that does not
+         * fit the free device heap moves an AUTO context to software before
+         * its first frame, as a Direct3D/OpenGL application whose surfaces
+         * did not fit video memory went on in software on Windows 98/2000. */
+        if (c->hardware && kind!=R3D_TEXTURE) {
+            e=reserve_vram(s,&r);
+            if (e==-ENOMEM && software_before_submit(c)) { r.hardware=false; r.offset=r.reserved=0; e=0; }
+            if (e) return e;
+        }
+        if (!c->hardware) demoted(s);
     }
     r.handle=handle(s); if (!r.handle) return -ENOSPC;
     r.shadow=allocate(s,size); if (!r.shadow) return -ENOMEM;

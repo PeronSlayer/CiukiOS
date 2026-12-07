@@ -2921,6 +2921,8 @@ int desk_display_frame_commit(struct desktop *d, int redraw)
     if (d->display_start_mode) {
         /* fx-m64true: a default the kernel replaced by its fallback is no
          * saved choice to recover (nothing to save, no notice). */
+        /* fx-m64true round 2: the default's test outcome, for its record. */
+        if (d->display_start_default) d->display_default_outcome=(int8_t)(mode==d->display_start_mode ? 1 : -1);
         if (mode!=d->display_start_mode && !d->display_start_default) desk_display_start_recover(d);
         else d->display_start_mode=0;
         d->display_start_default=0;

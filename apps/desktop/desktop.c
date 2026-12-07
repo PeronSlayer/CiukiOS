@@ -21,6 +21,7 @@
 #include "sound_storage.h"
 #include "media_notice.h"
 #include "settings_io.h"
+#include "display_default.h"   /* fx-m64true round 2 */
 #include "users_worker.h"
 #include "shortcut_io.h"
 #include "schedsvc.h"
@@ -2553,18 +2554,68 @@ static int desktop_compose_stall(struct desktop *d,char *line,size_t size)
  * display driver marks preferred (the Mach64 DDX: 32 bpp at the panel size
  * when its native set qualifies, else 16 bpp). It is never saved: Display
  * Properties owns the durable choice, and a refusal or the kernel's
- * firmware fallback leaves the mode in force without a notice. */
+ * firmware fallback leaves the mode in force without a notice.
+ * Round 2 (decision 4): a natively set default that failed its test on an
+ * earlier boot of the same adapter and driver is not applied again; its
+ * firmware 16 bpp mode is used instead (display_default.h). */
+static struct desk_display_default display_default_record;
+static int display_default_armed;
+static void display_default_store(const struct desk_display_default *r,const char *why)
+{
+    char text[DESK_DISPLAY_DEFAULT_TEXT];
+    int n=desk_dd_format(r,text,sizeof(text));
+    int e=n>0 ? cfg_write_at(DESK_DISPLAY_DEFAULT_PATH,DESK_DISPLAY_DEFAULT_TEMP,text,(size_t)n) : EINVAL;
+    fprintf(stderr,"[desktop] display_default record=%s mode=%ux%ux%u why=%s error=%d\n",
+        r->state==DESK_DD_FAILED ? "failed" : "attempt",r->width,r->height,r->bpp,why,e);
+}
+static void display_default_remove(const char *why)
+{
+    char spelled[256];
+    const char *path=ciuki_settings_path(DESK_DISPLAY_DEFAULT_PATH,spelled,sizeof(spelled));
+    int e=unlink(path) && errno!=ENOENT ? errno : 0;
+    fprintf(stderr,"[desktop] display_default record=removed why=%s error=%d\n",why,e);
+}
 static void display_start_preferred(struct desktop *d,const struct ciuki_display_info *info)
 {
-    for (unsigned i=0;i<info->mode_count && i<CIUKI_DISPLAY_MAX_MODES;i++) {
-        const struct ciuki_display_mode *m=&info->modes[i];
-        if (!(m->linear & CIUKI_DISPLAY_MODE_PREFERRED)) continue;
-        if (m->current || (m->width==info->width && m->height==info->height && m->bpp==info->bpp && m->pitch==info->pitch))
-            return;
-        if (display_apply(d,m->id)) return;
-        d->display_start_mode=m->id; d->display_start_default=1;
+    char text[DESK_DISPLAY_DEFAULT_TEXT];
+    size_t n=0;
+    struct desk_display_default record,next;
+    int have=!cfg_read_at(DESK_DISPLAY_DEFAULT_PATH,text,sizeof(text),&n);
+    int malformed=have && desk_dd_parse(text,n,&record);
+    if (malformed) { display_default_remove("malformed"); have=0; }
+    int action,skipped;
+    uint16_t mode=desk_dd_choose(info,&record,have,d->build_identity,&action,&next,&skipped);
+    if (skipped) fprintf(stderr,"[desktop] display_default skipped mode=%ux%ux%u state=%s instead=%u\n",
+        record.width,record.height,record.bpp,record.state==DESK_DD_ATTEMPT ? "attempt-unended" : "failed",mode);
+    if (action==DESK_DD_REMOVE) display_default_remove("identity");
+    else if (action==DESK_DD_WRITE && next.state==DESK_DD_FAILED) display_default_store(&next,"unended");
+    if (!mode) return;
+    /* The attempt is durable before the mode is set: a boot that never
+     * finishes it leaves it, and the next boot counts it as failed. */
+    int armed=action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT;
+    if (armed) display_default_store(&next,"before-set");
+    int e=display_apply(d,mode);
+    if (e) {
+        /* A refusal before any change is no failed test; -EIO is the
+         * kernel's failed set without a fallback in force. */
+        if (armed && e==-EIO) { next.state=DESK_DD_FAILED; display_default_store(&next,"set"); }
+        else if (armed) display_default_remove("refused");
         return;
     }
+    d->display_start_mode=mode; d->display_start_default=1;
+    display_default_record=next; display_default_armed=armed;
+}
+/* After a complete frame (desk_display_frame_commit): the record of a
+ * natively set default is removed when the frame showed it, turned into
+ * "failed" when the kernel's fallback replaced it. */
+static void display_default_settle(struct desktop *d)
+{
+    int outcome=d->display_default_outcome;
+    d->display_default_outcome=0;
+    if (!outcome || !display_default_armed) return;
+    display_default_armed=0;
+    if (outcome>0) display_default_remove("shown");
+    else { display_default_record.state=DESK_DD_FAILED; display_default_store(&display_default_record,"fallback"); }
 }
 static void display_start(struct desktop *d)
 {
@@ -6447,6 +6498,7 @@ int main(int argc, char **argv)
         desk_upper_fixture_tick(d);
         desk_w32_fixture_tick(d);
         int mode_frame=desk_display_frame_commit(d,redraw);
+        display_default_settle(d);   /* fx-m64true round 2 */
         if (mode_frame) {
             desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
         }

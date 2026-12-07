@@ -242,8 +242,53 @@ int main(int argc,char **argv)
         }
         break;
     case 18:
-        assert(attached==-ENODEV && claimed3==1 && released3==1 && !quarantined3 && m64m.draws);
-        assert(!size_of(THREE_KEY) && logged("reason=fullsize_heap") && logged("fullsize=0"));
+        /* fx-m64true round 2 (owner decision 2026-12-07 19:57): 1024x768x32
+         * on 8 MiB leaves no room for its own Q2 surfaces (atiscreen.c:153-163);
+         * the engine is qualified at the largest classic geometry the free
+         * run holds (800x600: 5173248 of 5238784 bytes), the
+         * card counts as 3D-capable, and larger surfaces are refused per
+         * context (an AUTO context goes on in software). */
+        assert(!attached && claimed3==1 && released3==1 && !quarantined3 && m64m.draws && !size_of(THREE_KEY));
+        assert(logged("full=5173248 fullsize=1 qualify=800x600") && logged("[3d] fullsize result=qualified error=0 width=800 height=600 scanout=1024x768"));
+        assert(m64m.engine.render3d_qualified && logged("result=qualified") && !logged("reason=fullsize_heap"));
+        {
+            struct ciuki_r3d_caps caps; render3d_backend_caps(consumer,&caps);
+            assert(caps.max_width==800 && caps.max_height==600 && caps.max_pixel_work==2*800*600);
+            uint32_t big,small,res;
+            assert(!render3d_create_context(consumer,9,R3D_AUTO,&big) && consumer->contexts[0].hardware);
+            /* A 1024x768 colour buffer is above the qualified envelope:
+             * software for this context, before its first frame. */
+            assert(!render3d_create_resource(consumer,9,big,R3D_COLOR,1024,768,NULL,0,&res));
+            assert(!consumer->contexts[0].hardware);
+            assert(render3d_create_context(consumer,9,R3D_HARDWARE_REQUIRED,&small)==0);
+            assert(!render3d_create_resource(consumer,9,small,R3D_COLOR,800,600,NULL,0,&res));
+            assert(render3d_create_resource(consumer,9,small,R3D_COLOR,1024,768,NULL,0,&res)==-EOPNOTSUPP);
+            assert(!render3d_destroy_context(consumer,9,small) && !render3d_destroy_context(consumer,9,big));
+            /* Surfaces inside the envelope that the free heap no longer
+             * holds: the third 800x600 colour buffer of an AUTO context
+             * (two colour and one depth plane fill the non-texture heap)
+             * moves it to software before its first frame, and its heap
+             * reservation goes back. */
+            unsigned before=released3;
+            uint32_t fill; struct render3d_context *f=0;
+            assert(!render3d_create_context(consumer,9,R3D_AUTO,&fill));
+            for (unsigned i=0;i<R3D_CONTEXTS;i++) if (consumer->contexts[i].live && consumer->contexts[i].handle==fill) f=&consumer->contexts[i];
+            assert(f && f->hardware);
+            assert(!render3d_create_resource(consumer,9,fill,R3D_COLOR,800,600,NULL,0,&res));
+            assert(!render3d_create_resource(consumer,9,fill,R3D_D16,800,600,NULL,0,&res));
+            assert(!render3d_create_resource(consumer,9,fill,R3D_COLOR,800,600,NULL,0,&res) && f->hardware);
+            assert(!render3d_create_resource(consumer,9,fill,R3D_COLOR,800,600,NULL,0,&res));
+            assert(!f->hardware && released3==before+1 && claim3.state==RS_RELEASED);
+            for (unsigned i=0;i<R3D_RESOURCES;i++) assert(!f->resources[i].hardware && !f->resources[i].offset);
+            assert(!render3d_destroy_context(consumer,9,fill) && released3==before+1);
+            /* A context that requires the hardware gets the refusal. */
+            assert(!render3d_create_context(consumer,9,R3D_HARDWARE_REQUIRED,&fill));
+            assert(!render3d_create_resource(consumer,9,fill,R3D_COLOR,800,600,NULL,0,&res));
+            assert(!render3d_create_resource(consumer,9,fill,R3D_D16,800,600,NULL,0,&res));
+            assert(!render3d_create_resource(consumer,9,fill,R3D_COLOR,800,600,NULL,0,&res));
+            assert(render3d_create_resource(consumer,9,fill,R3D_COLOR,800,600,NULL,0,&res)==-ENOMEM);
+            assert(!render3d_destroy_context(consumer,9,fill));
+        }
         break;
     default: assert(0);
     }

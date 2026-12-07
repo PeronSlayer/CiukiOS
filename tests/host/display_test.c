@@ -190,6 +190,7 @@ static struct display_native_desktop desk_list[3];
 static unsigned desk_count,desk_sets,desk_leaves,desk_releases;
 static uint16_t desk_preferred,desk_in_force,desk_struck;
 static int desk_set_error,desk_leave_error;
+static uint16_t desk_fail_id;   /* when set, only this ID fails with desk_set_error */
 static bool desk_supported(const struct fb_device *f,uint16_t mode) { (void)f;(void)mode;return false; }
 static unsigned desk_modes(struct display_native_desktop *out,unsigned cap,uint16_t *preferred)
 {
@@ -201,7 +202,9 @@ static int desk_set(uint16_t id,struct fb_device *out)
 {
     assert(!fbdev_get()->present && !fbdev_get()->mapped && !accel_ports_owned);
     desk_sets++;
-    if (desk_set_error) { int e=desk_set_error; if (e==-EIO) desk_struck=id; return e; }
+    /* A failed set leaves the firmware mode in force, also from another
+     * native mode (driver.c provider_desktop_set: LeaveVT first). */
+    if (desk_set_error && (!desk_fail_id || desk_fail_id==id)) { int e=desk_set_error; if (e==-EIO) desk_struck=id; desk_in_force=0; return e; }
     for (unsigned i=0;i<desk_count;i++) if (desk_list[i].id==id) {
         const struct display_native_desktop *d=&desk_list[i];
         *out=(struct fb_device){.phys=0xE0000000,.width=d->width,.height=d->height,.pitch=d->pitch,.bpp=(uint8_t)d->bpp,
@@ -1625,7 +1628,7 @@ static void desk_fixture(void)
     desk_list[0]=(struct display_native_desktop){0x7c00,1280,1024,32,5120,0x111};
     desk_list[1]=(struct display_native_desktop){0x7c01,800,600,32,3200,0x111};
     desk_count=2; desk_preferred=0x7c00; desk_struck=0; desk_in_force=0;
-    desk_sets=desk_leaves=desk_releases=0; desk_set_error=desk_leave_error=0;
+    desk_sets=desk_leaves=desk_releases=0; desk_set_error=desk_leave_error=0; desk_fail_id=0;
     native_provider=native_cached=0; native_count=0; native_capacity=0; native_base=0; native_preferred=0;
     memset(&native_last,0,sizeof(native_last)); power_native_desktop=false;
 }
