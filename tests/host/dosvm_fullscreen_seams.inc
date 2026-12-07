@@ -25,6 +25,14 @@ static unsigned fs_recovery_ms;
 static unsigned fs_end_sleeps; /* fx-22: safe points inside the native restore */
 static bool fs_vbe_available;
 static unsigned fs_dac_bits=8;
+/* fx-e500dos: the firmware's DAC as on the Armada E500 trial (upd13r boot
+ * 152): fs_vbe_dac_reset returns it to 6 bits at every VBE mode set (VBE
+ * 3.0 p. 26, biosvm.c fullscreen_set_mode); fs_dac_fixed answers 4F08h with
+ * the next lower width it has, 6 (VBE 3.0 Function 08h, p. 53). fs_lfb_bytes
+ * is the BIOS's TotalMemory figure when it differs from the aperture
+ * (8323072 = 127 x 64 KiB on the E500's 8 MiB Rage Mobility). */
+static bool fs_vbe_dac_reset,fs_dac_fixed;
+static unsigned fs_lfb_bytes;
 static unsigned fs_palette_writes;
 static unsigned fs_mask_writes;
 static uint8_t fs_palette_bytes[256*3];
@@ -50,7 +58,7 @@ int display_fullscreen_lfb(struct display_lfb *out)
     const struct dos_video_mode *m=dos_video_mode(fs_expected_owner->vbe_mode);
     CHECK(fs_display && m);
     *out=(struct display_lfb){.physical=fs_direct_phys,.mapped=fs_direct_mmio ? fs_direct_mmio : P2V(fs_direct_phys),
-        .bytes=fs_direct_bad==1 ? PAGE_SIZE : DOS_VBE_BYTES,.width=m->width,
+        .bytes=fs_direct_bad==1 ? PAGE_SIZE : fs_lfb_bytes ? fs_lfb_bytes : DOS_VBE_BYTES,.width=m->width,
         .height=m->height,.pitch=m->pitch,.bpp=m->bpp,.cache_flags=fs_direct_cache};
     if (g_boot.flags&CBI_F_VBE_CTRL_VALID) for (unsigned i=0;i<g_boot.display.mode_count;i++)
         if (g_boot.display.modes[i].id==m->number && !g_boot.display.modes[i].linear) {
@@ -234,6 +242,7 @@ int display_fullscreen_begin(uint16_t mode)
 { CHECK(cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))); fs_begins++;
   if (fs_begin_busy) { fs_begin_busy--; return -EBUSY; }
   if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true;fs_current_mode=mode;
+  if (fs_vbe_dac_reset && dos_video_mode(mode)) fs_dac_bits=6;
   fs_card.dac_mask=255; if (!display_fullscreen_native()) fs_firmware_mode_set(mode); return 0; }
 int display_fullscreen_set_mode(uint16_t mode)
 {
@@ -242,6 +251,7 @@ int display_fullscreen_set_mode(uint16_t mode)
     fs_mode_sets++;
     if (fs_mode_busy) { fs_mode_busy--; return -EBUSY; }
     if (!fs_mode_error) { fs_current_mode=mode;fs_card.dac_mask=255; if (!display_fullscreen_native()) fs_firmware_mode_set(mode); }
+    if (!fs_mode_error && fs_vbe_dac_reset && dos_video_mode(mode)) fs_dac_bits=6;
     return fs_mode_error;
 }
 int display_fullscreen_vbe_prepare(uint16_t mode)
@@ -298,7 +308,7 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
             if (!(bl&2) || (bl&0x80)) fs_bios_start=fs_bios_pending;
         }
     } else if (ax==0x4F08) {
-        if (!bl) fs_dac_bits=(r->ebx>>8)>=8 ? 8 : 6;
+        if (!bl) fs_dac_bits=(r->ebx>>8)>=8 && !fs_dac_fixed ? 8 : 6;
         r->ebx=(fs_dac_bits<<8)|bl;
     } else if (ax==0x4F09) {
         CHECK(bytes==r->ecx*4);if (bl==0x80) task_sleep_ms(17);

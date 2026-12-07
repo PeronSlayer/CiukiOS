@@ -534,8 +534,14 @@ static void test_dosvesa(void)
     (void)vesa_call(v,0x4F02,3,0,0); CHECK(v->fullscreen && !v->vbe_mode && !v->vbe_flip_pending);
     CHECK(!dosvm_fullscreen_leave(key,false));
     (void)vesa_call(v,0x4F02,0x4101,0,0);
-    fs_bios_fail=0x4F09;
+    /* fx-e500dos: a firmware without Function 09h still refuses a mode
+     * whose DAC is not VGA compatible (ModeAttributes D5); a VGA-compatible
+     * mode's palette is loaded through 3C8h/3C9h instead. */
+    fs_bios_fail=0x4F09; fs_bios_mode_flags=0x049B|0x20;
     CHECK(dosvm_fullscreen_enter(key)==DISPLAY_FULLSCREEN_WINDOWED && v->fullscreen_refusal==-EOPNOTSUPP && !v->fullscreen && !fs_display && !v->vbe_direct.pages);
+    fs_bios_mode_flags=0x049B;
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && linear_palette_ports && v->vbe_direct.pages);
+    CHECK(!dosvm_fullscreen_leave(key,false));
     fs_bios_fail=0;
     destroy(v,true); empty(); fs_expected_owner=0; fs_direct_available=false; fs_vbe_available=false;
     fs_vbe_passthrough=false;edid_inventory=false; g_boot=saved;

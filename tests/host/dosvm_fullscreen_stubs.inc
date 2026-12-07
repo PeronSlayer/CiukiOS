@@ -40,6 +40,8 @@ int display_fullscreen_vbe_prepare(uint16_t mode) { (void)mode;return -EOPNOTSUP
 int display_fullscreen_vbe_mode(uint16_t mode,const uint8_t crtc[59])
 { (void)mode;(void)crtc;return -EOPNOTSUPP; }
 int display_fullscreen_lfb(struct display_lfb *lfb) { (void)lfb;return -EOPNOTSUPP; }
+/* fx-e500dos: no adapter DAC outside a full screen (display.c answers 0). */
+unsigned display_fullscreen_dac_bits(void) { return 0; }
 bool vmm_cache_alias_ok(uint32_t p,uint32_t n,uint32_t f) { (void)p;(void)n;(void)f;return false; }
 void framebuffer_write_drain(void) { }
 int display_fullscreen_write(uint32_t off,const void *p,uint32_t n)

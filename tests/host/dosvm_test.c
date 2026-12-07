@@ -318,9 +318,18 @@ static char area_runtime_log[256], area_proof_log[256];
  * pmw-vesa (scripts/test/dos_extender_matrix.py), in order of emission. */
 static char fs_mode_records[8][96];
 static unsigned fs_mode_record_count;
+/* fx-e500dos: the restore's firmware decisions (dosvm_vga_vbe.c vbe_restore_record). */
+static char vbe_restore_log[192];
+static unsigned vbe_restore_logs;
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt,"[dosvm] vbe_restore ",20)) {
+        va_list ap;va_start(ap,fmt);
+        int n=vsnprintf(vbe_restore_log,sizeof(vbe_restore_log),fmt,ap);va_end(ap);
+        CHECK(n>0 && n<(int)sizeof(vbe_restore_log)); vbe_restore_logs++;
+        if (getenv("CIUKI_VM_E500DOS_TRACE")) puts(vbe_restore_log);
+    }
     if (!strncmp(fmt,"[dosvm] fullscreen=1 vm=",24) || !strncmp(fmt,"[dosvm] fullscreen_mode vm=",27)) {
         va_list ap;va_start(ap,fmt);
         int n=vsnprintf(fs_mode_records[fs_mode_record_count++%ARRAY_SIZE(fs_mode_records)],96,fmt,ap);va_end(ap);
@@ -1545,7 +1554,11 @@ static void test_t23dosperf(void) {}
 #include "dosvm_101_video_test.inc"
 #include "dosvm_vbe_window_test.inc"  /* war2vbe: windowed VBE without a native provider */
 #include "dosvm_edid_test.inc"
+#ifdef E500DOS_BASELINE /* fx-e500dos reproduction against the source before the fix */
+static bool linear_palette_ports;
+#endif
 #include "dosvm_dosvesa_test.inc"
+#include "dosvm_e500dos_test.inc"
 #include "dosvm_dosvga_test.inc"
 #include "dosvm_101_revoke_race_test.inc"
 #include "dosvm_101_native_test.inc"
@@ -1660,7 +1673,8 @@ int main(void)
     }
     if (getenv("CIUKI_VM_VESA_BANKED")) { setvbuf(stdout,NULL,_IOLBF,0); test_vesa_banked_transport(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSFSMODE")) { setvbuf(stdout,NULL,_IOLBF,0); test_fullscreen_vbe(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_DOSVESA")) { setvbuf(stdout,NULL,_IOLBF,0); test_dosvesa(); test_edid_vbe(); test_vbe_window(); test_fullscreen_vbe(); test_101_native(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_E500DOS")) { setvbuf(stdout,NULL,_IOLBF,0); test_e500dos(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSVESA")) { setvbuf(stdout,NULL,_IOLBF,0); test_dosvesa(); test_edid_vbe(); test_vbe_window(); test_fullscreen_vbe(); test_101_native(); test_e500dos(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EDID")) { setvbuf(stdout,NULL,_IOLBF,0); test_edid_vbe(); test_vbe_window(); test_vbe_coverage(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_T30DOSVGA")) { test_t30dosvga(); printf("fx-t30-dosvga checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1903,6 +1917,7 @@ int main(void)
     test_fullscreen_dosfull();
     test_fullscreen_snapshot();
     test_dosvesa();
+    test_e500dos(); /* fx-e500dos */
     test_edid_vbe();
     test_fullscreen_vbe();
     test_vbe_window();

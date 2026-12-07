@@ -1029,6 +1029,9 @@ bool dosvm_fullscreen_dac_write(struct dosvm *v, uint16_t port, uint8_t byte)
  * sequencer and graphics register writes, which this transport does not
  * scan out: they load nothing and are no frame evidence (Codex review of
  * 1bb063bd0, P2: a CRTC cursor-register loop held the first-frame credit). */
+/* fx-e500dos: this entry's firmware refused VBE Function 09h; a
+ * VGA-compatible mode's palette goes through the DAC ports instead. */
+static bool linear_palette_ports;
 static bool linear_palette(struct dosvm *v,bool force)
 {
     const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
@@ -1040,18 +1043,30 @@ static bool linear_palette(struct dosvm *v,bool force)
     uint32_t changes=v->vga.display_changes;
     if (!force && fullscreen_guest_dac_bits==v->vga.dac_bits && fullscreen_mask==v->vga.dac_mask &&
         !memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac))) { fullscreen_palette=changes; return false; }
-    if (v->vbe_hardware) {
+    bool vga=v->vbe_hardware && !(vm_u16(v->vbe_hw_info)&0x20);
+    if (v->vbe_hardware && !(vga && linear_palette_ports)) {
         uint8_t palette[1024];
-        bool vga=!(vm_u16(v->vbe_hw_info)&0x20);
+        /* fx-e500dos: entries at the adapter's width (dac_native), which
+         * can stay narrower than the guest's (dosvm_vga_vbe.c vbe_restore_dac). */
         for (unsigned i=0;i<256;i++) {
             unsigned index=vga ? i : i&v->vga.dac_mask;
-            for (unsigned k=0;k<3;k++) palette[4*i+k]=v->vga.dac[index][2-k];
+            for (unsigned k=0;k<3;k++) palette[4*i+k]=dac_native(v,v->vga.dac[index][2-k]);
             palette[4*i+3]=0;
         }
         struct biosvm_regs r={.eax=0x4F09,.ecx=256};
         int e=display_fullscreen_vbe(&r,palette,sizeof(palette));
         fullscreen_dac_cursor=false;
-        if (e || (uint16_t)r.eax!=0x004F) { v->fullscreen_error=e ? e : -EOPNOTSUPP;return false; }
+        /* fx-e500dos: a VGA-compatible mode (ModeAttributes D5 clear, VBE
+         * 3.0 p. 30) keeps its DAC at 3C8h/3C9h, where the guest's own port
+         * writes already go (dosvm_fullscreen_dac_write). A firmware without
+         * Function 09h (VBE 2.0+) is loaded there, once decided per entry. */
+        if (!e && (uint16_t)r.eax!=0x004F && vga) {
+            linear_palette_ports=true;
+            klog("[dosvm] fullscreen_palette vm=%u generation=%u fn=4f09 ax=%04x decision=dac-ports",
+                v->info.key.id,v->info.key.generation,(unsigned)(uint16_t)r.eax);
+        } else if (e || (uint16_t)r.eax!=0x004F) { v->fullscreen_error=e ? e : -EOPNOTSUPP;return false; }
+    }
+    if (v->vbe_hardware && !(vga && linear_palette_ports)) {
         if (vga) {
             uint32_t flags=irq_save();
             outb(0x3C6,v->vga.dac_mask);
@@ -1083,8 +1098,8 @@ static bool linear_palette(struct dosvm *v,bool force)
  * keeps in the display's framebuffer, and in an 8-bit mode the colour of
  * every index as the DAC shows it. The table is the copy of what the last
  * loads put on the DAC (fullscreen_dac at the guest's precision then,
- * fullscreen_mask), converted as each load converted it (4F09h passes the
- * bytes unchanged; the port path through dac_native) and expanded from a
+ * fullscreen_mask), converted as each load converted it (4F09h and the
+ * port path both through dac_native, fx-e500dos) and expanded from a
  * six-bit DAC by bit replication, as the window presenter expands the same
  * guest DAC (vga_presenter.c pack, dosvm_vga.c rgb). 0, or:
  * -EOPNOTSUPP: no linear full screen (a VGA mode's pixels are the adapter's
@@ -1116,8 +1131,7 @@ int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256])
                 uint32_t colour=0;
                 for (unsigned k=0;k<3;k++) {
                     unsigned loaded;
-                    if (v->vbe_hardware) loaded=c[k]&(hw==8 ? 255u : 63u);
-                    else if (guest==8) loaded=hw==8 ? c[k] : c[k]>>2;
+                    if (guest==8) loaded=hw==8 ? c[k] : c[k]>>2;
                     else loaded=hw==8 ? (unsigned)((c[k]<<2)|(c[k]>>4)) : c[k]&63u;
                     unsigned shown=hw==8 ? loaded : (loaded<<2)|(loaded>>4);
                     colour=colour<<8|shown;
@@ -1559,6 +1573,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false; fullscreen_status_virtual=false;
     fullscreen_direct=false; /* decided once the provider is known, before any grant */
     linear_ports=linear_dac=linear_stale=linear_logged=false; linear_grants=linear_reclaims=0;
+    linear_palette_ports=false;
     fullscreen_park_timeout=false;
     v->fullscreen_error=0; v->fullscreen_retry=false;
     v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
