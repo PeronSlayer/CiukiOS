@@ -86,6 +86,14 @@ struct display_mode_provider {
      * for fbdev_change_commit, never revives an old framebuffer grant. */
     int (*suspend)(void);
     int (*resume)(struct fb_device *);
+    /* fx-modeset round 2, optional: display.c calls return_open(true) just
+     * before the framebuffer stop of a native return (the transaction whose
+     * next provider call is end) and return_open(false) once that end ran or
+     * the transaction failed before it. Only while it is open may the
+     * provider let its own accelerator's stop leave the register restore to
+     * end. Never opened for a recovery ladder, a power stop, an accelerator
+     * fault recovery or a diagnostic. */
+    void (*return_open)(bool open);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

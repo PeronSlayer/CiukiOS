@@ -45,6 +45,7 @@ def main():
     run([shared])
     platform=OUT/'savage_platform_test'
     run(['clang', *flags, '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+         '-Wl,--wrap=savage2d_lease_end',  # fx-modeset round 2: the end's LeaveVT result to owner.c
          'tests/host/savage_platform_test.c', OUT/'port.o', OUT/'reference.o',
          ROOT/'src/kernel/drivers/video/s3savage/owner.c',
          *[ROOT/'src/kernel/drivers/video/xddx'/p for p in ('services.c','vga_mode.c','vgahw.c','resources.c')],

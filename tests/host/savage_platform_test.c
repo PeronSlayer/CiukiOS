@@ -156,13 +156,29 @@ static void panel_bios_mode_set(uint16_t id)
         card_model.sr[0x56]=0x10;card_model.sr[0x57]=savage_panel_vclass(panel_modes[i].h);
     }
 }
+/* fx-modeset round 2: firmware state A (T23 boot 141): the BIOS 4F02h
+ * darkens the panel (SR31 bit 4) and the biosvm guard relights it, one
+ * panel power cycle per mode set; state B (boot 143): the BIOS keeps it lit. */
+static bool modeset_state_a;
+static unsigned modeset_panel_cycles;
 static int panel_firmware(struct xddx_regs *r,void *data,unsigned bytes)
 {
     uint8_t *p=data;
     if(r->ax==0x4f00 && panel_vbe_refuse){panel_vbe_refuse--;memset(p,0,bytes);r->ax=0x14f;return 0;}
     if(r->ax==0x4f02 && panel_refuse_mode && (r->bx&0x1ff)==panel_refuse_mode){
         panel_refuse_mode=0;int e=record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);r->ax=0x14f;return e;}
-    if(r->ax==0x4f02){int e=bios(&card_model,r);if(!e && r->ax==0x4f)panel_bios_mode_set(r->bx);return e;}
+    if(r->ax==0x4f02){
+        int e=bios(&card_model,r);
+        if(!e && r->ax==0x4f){
+            panel_bios_mode_set(r->bx);
+            if(modeset_state_a && (card_model.sr[0x31]&0x10)){
+                card_model.sr[0x31]&=(uint8_t)~0x10u; /* state A: the BIOS darkens the panel */
+                card_model.sr[0x31]|=0x10;            /* the guard's SR31 relight */
+                modeset_panel_cycles++;
+            }
+        }
+        return e;
+    }
     if(r->ax==0x4f00){
         memset(p,0,bytes);
         unsigned n=0;
@@ -1204,13 +1220,23 @@ static void panelfix_cases(void)
  * VerticalRetraceWait) and the provider's end ran LeaveVT again from the
  * desktop's ScreenInit snapshot. After: while the provider restores the
  * desktop (savage_display_lease_restores) the owner hides the cursor and
- * unmaps only (savage_ddx_commit). The model shows the screen state after
- * the return is the same register for register, and what the change saves.
- * path 0: before (engine LeaveVT); path 1: after (handover). */
+ * unmaps only (savage_ddx_commit).
+ * Round 2 (review of e91ea99fc): only inside an open return
+ * (savage_display_return_open, F1) and never for a reduced lease on the
+ * panel, whose end sets the desktop through the BIOS first (F2): that
+ * 4F02h keeps the qualified order, after the owner's own LeaveVT. Every
+ * case runs in firmware state B and A. The owner's stop below is the
+ * owner's decision (owner.c stop_engine_as) on the engine DDX:
+ * path 0 forces the LeaveVT (before this lane), path 1 follows the answer.
+ * The end's LeaveVT result reaches owner.c savage2d_lease_end (wrapped). */
 static _Alignas(64) uint8_t modeset_engine_storage[32768];
 static struct { uint8_t cr[2][256],sr[256],misc,enable,dac[768]; uint32_t mmio[0x80000/4]; } modeset_state[2];
-static uint64_t modeset_engine_us[2],modeset_end_us[2];
-static unsigned modeset_engine_retrace[2],modeset_end_bios[2];
+static unsigned modeset_lease_end_calls;
+static int modeset_lease_end_error;
+void __real_savage2d_lease_end(int);
+void __wrap_savage2d_lease_end(int e)
+{ modeset_lease_end_calls++;modeset_lease_end_error=e;__real_savage2d_lease_end(e); }
+struct modeset_result { bool handover; uint64_t engine_us,end_us; unsigned engine_retrace,end_bios,cycles; int lease_end; };
 static unsigned modeset_retrace_reads(void)
 {
     unsigned n=0;
@@ -1230,87 +1256,146 @@ static struct savage_ddx *modeset_engine(const struct fb_device *f,unsigned bpp)
     assert(!savage_ddx_attach(e,&m,bpp,f->pitch) && savage_ddx_state(e)==SAVAGE_DDX_ACTIVE);
     return e;
 }
-static void modeset_return(unsigned path)
+static struct modeset_result modeset_return(uint16_t id,unsigned bpp,unsigned path,bool state_a,bool fail_leave,int slot)
 {
-    panel_platform();panel_bios_t23=true;fp_boot_desktop();
+    struct modeset_result r={0};
+    panel_platform();panel_bios_t23=true;
+    modeset_state_a=false;card_model.sr[0x31]|=0x10; /* the boot lit the panel */
+    fp_boot_desktop();
     /* The T23's BIOS modes run with CR66 bit 0 set: every LeaveVT of its
      * logs waited 40100 us (SavageWriteMode calls SavageGEReset on it). */
     card_model.cr[0][0x66]|=1;
+    modeset_state_a=state_a;modeset_panel_cycles=0;
     all_released();ledger_count=1;
     for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
     struct fb_device f=current_fb,next,desktop_fb=current_fb;klog_used=0;klog_text[0]=0;
-    assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));
+    assert(!savage_display_prepare(&f,id) && !savage_display_begin(id));
+    savage_display_return_open(true);assert(!return_window);     /* nothing published: nothing to return */
     assert(!savage_display_lease_restores(&f));                 /* the desktop's scanout */
-    assert(!savage_display_lease_restores(&scanout));           /* the lease's, not published: no handover */
     assert(!savage_display_publish(&next));
     current_fb=next;current_fb.handle=0;current_fb.generation=44;ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
-    assert(savage_display_lease_restores(&next));
+    /* F1: the published lease alone (a fault recovery, power stop or
+     * diagnostic stop during it) is no return. */
+    assert(!savage_display_lease_restores(&next));
+    savage_display_return_open(true);assert(return_window);
+    bool same=next.width==desktop_fb.width && next.height==desktop_fb.height;
+    r.handover=savage_display_lease_restores(&next);
+    if(r.handover!=same){printf("fx-modeset: mode %x handover=%u same_size=%u\n%s",id,r.handover,same,klog_text);abort();}
     struct fb_device other=next;other.width=800;assert(!savage_display_lease_restores(&other));
-    other=next;other.pitch=2048;assert(!savage_display_lease_restores(&other));
+    other=next;other.pitch=next.pitch*2;assert(!savage_display_lease_restores(&other));
     assert(!savage_display_lease_restores(&desktop_fb) && !savage_display_lease_restores(NULL));
-    struct savage_ddx *e=modeset_engine(&next,16);
+    struct savage_ddx *e=modeset_engine(&next,bpp);
     /* The owner's stop. */
     clear_trace(&card_model);
-    if(!path)assert(!savage_ddx_close(e));
-    else {assert(!savage_ddx_cursor_quiesce(e));assert(!savage_ddx_commit(e));}
+    if(path && r.handover){assert(!savage_ddx_cursor_quiesce(e));assert(!savage_ddx_commit(e));}
+    else assert(!savage_ddx_close(e));
     assert(savage_ddx_state(e)==SAVAGE_DDX_CLOSED);
-    modeset_engine_us[path]=card_model.delay;modeset_engine_retrace[path]=modeset_retrace_reads();
-    /* The provider's end: panel-return 4F02h, then its LeaveVT. */
-    clear_trace(&card_model);unsigned before=bios_calls;
-    int r=savage_display_end();
-    if(r){printf("modeset path %u end=%d\n%s",path,r,klog_text);abort();}
+    r.engine_us=card_model.delay;r.engine_retrace=modeset_retrace_reads();
+    /* The provider's end: panel-return 4F02h (reduced lease), its LeaveVT. */
+    clear_trace(&card_model);unsigned before=bios_calls,cycles=modeset_panel_cycles,calls=modeset_lease_end_calls;
+    if(fail_leave){delay_calls=0;fail_delay_at=1;}
+    int end=savage_display_end();fail_delay_at=UINT32_MAX;
+    if(end){printf("modeset %x path %u end=%d\n%s",id,path,end,klog_text);abort();}
+    assert(!return_window);                                      /* closed by the end */
+    assert(modeset_lease_end_calls==calls+1);r.lease_end=modeset_lease_end_error;
     savage_display_complete(true);all_released();assert(!ddx && !strikes);
-    modeset_end_us[path]=card_model.delay;modeset_end_bios[path]=bios_calls-before;
+    r.end_us=card_model.delay;r.end_bios=bios_calls-before;r.cycles=modeset_panel_cycles-cycles;
     assert(!savage_display_lease_restores(&next));              /* the lease is over */
+    savage_display_return_open(true);assert(!return_window);     /* no lease: no return */
     current_fb=desktop_fb;ledger[0].generation=desktop_fb.generation;ledger[0].end=ledger[0].start+desktop_fb.size;
     if(!fp_is_desktop()){fp_dump("modeset return");abort();}
-    assert(panel_log_has("[savage-ddx] step=panel-return mode=273") && panel_log_has("[savage-ddx] step=leave_vt mode=273 error=0"));
-    memcpy(modeset_state[path].cr,card_model.cr,sizeof(card_model.cr));memcpy(modeset_state[path].sr,card_model.sr,sizeof(card_model.sr));
-    modeset_state[path].misc=card_model.misc;modeset_state[path].enable=card_model.enable;
-    memcpy(modeset_state[path].dac,card_model.dac,sizeof(card_model.dac));
-    memcpy(modeset_state[path].mmio,card_model.mmio,sizeof(card_model.mmio));
+    char want[64];
+    if(fail_leave){
+        snprintf(want,sizeof(want),"[savage-ddx] step=leave_vt mode=%u error=-14",id);
+        assert(panel_log_has(want) && panel_log_has("[savage-ddx] step=firmware-restore mode=280 ax=004f"));
+    } else {
+        snprintf(want,sizeof(want),"[savage-ddx] step=leave_vt mode=%u error=0",id);assert(panel_log_has(want));
+        snprintf(want,sizeof(want),"[savage-ddx] step=panel-return mode=%u",id);assert(panel_log_has(want)==!same);
+    }
+    if(slot>=0){
+        memcpy(modeset_state[slot].cr,card_model.cr,sizeof(card_model.cr));memcpy(modeset_state[slot].sr,card_model.sr,sizeof(card_model.sr));
+        modeset_state[slot].misc=card_model.misc;modeset_state[slot].enable=card_model.enable;
+        memcpy(modeset_state[slot].dac,card_model.dac,sizeof(card_model.dac));
+        memcpy(modeset_state[slot].mmio,card_model.mmio,sizeof(card_model.mmio));
+    }
+    modeset_state_a=false;
     panel_restore();
+    return r;
+}
+static void modeset_compare(const char *what)
+{
+    for(unsigned g=0;g<2;g++)for(unsigned i=0;i<256;i++)if(modeset_state[0].cr[g][i]!=modeset_state[1].cr[g][i]){
+        printf("fx-modeset %s: CR%02x (bank %u) %02x before, %02x after\n",what,i,g,modeset_state[0].cr[g][i],modeset_state[1].cr[g][i]);abort();}
+    for(unsigned i=0;i<256;i++)if(modeset_state[0].sr[i]!=modeset_state[1].sr[i]){
+        printf("fx-modeset %s: SR%02x %02x before, %02x after\n",what,i,modeset_state[0].sr[i],modeset_state[1].sr[i]);abort();}
+    for(unsigned i=0;i<0x80000/4;i++)if(modeset_state[0].mmio[i]!=modeset_state[1].mmio[i]){
+        printf("fx-modeset %s: MMIO %05x %08x before, %08x after\n",what,i*4,modeset_state[0].mmio[i],modeset_state[1].mmio[i]);abort();}
+    assert(modeset_state[0].misc==modeset_state[1].misc && modeset_state[0].enable==modeset_state[1].enable);
+    assert(!memcmp(modeset_state[0].dac,modeset_state[1].dac,sizeof(modeset_state[0].dac)));
 }
 static void modeset_cases(void)
 {
-    /* 1. Half-Life's menu return on the T23 model, before and after. */
-    for(unsigned path=0;path<2;path++)modeset_return(path);
-    for(unsigned g=0;g<2;g++)for(unsigned i=0;i<256;i++)if(modeset_state[0].cr[g][i]!=modeset_state[1].cr[g][i]){
-        printf("fx-modeset: CR%02x (bank %u) %02x before, %02x after\n",i,g,modeset_state[0].cr[g][i],modeset_state[1].cr[g][i]);abort();}
-    for(unsigned i=0;i<256;i++)if(modeset_state[0].sr[i]!=modeset_state[1].sr[i]){
-        printf("fx-modeset: SR%02x %02x before, %02x after\n",i,modeset_state[0].sr[i],modeset_state[1].sr[i]);abort();}
-    for(unsigned i=0;i<0x80000/4;i++)if(modeset_state[0].mmio[i]!=modeset_state[1].mmio[i]){
-        printf("fx-modeset: MMIO %05x %08x before, %08x after\n",i*4,modeset_state[0].mmio[i],modeset_state[1].mmio[i]);abort();}
-    assert(modeset_state[0].misc==modeset_state[1].misc && modeset_state[0].enable==modeset_state[1].enable);
-    assert(!memcmp(modeset_state[0].dac,modeset_state[1].dac,sizeof(modeset_state[0].dac)));
-    /* The saving: the engine's LeaveVT (SavageGEReset: 10 ms, then 10+10 ms
-     * reset pulse and 10 ms settle, plus the 100 us PLL load) and its two
-     * retrace waits; the provider's end is unchanged (one 4F02h, its own
-     * LeaveVT with the same waits). */
-    printf("fx-modeset model, 640x480x16 menu lease -> 1024x768x32 desktop: owner engine stop before waits_us=%llu retrace_reads=%u, after waits_us=%llu retrace_reads=%u; provider end bios_calls=%u/%u waits_us=%llu/%llu\n",
-        (unsigned long long)modeset_engine_us[0],modeset_engine_retrace[0],(unsigned long long)modeset_engine_us[1],modeset_engine_retrace[1],
-        modeset_end_bios[0],modeset_end_bios[1],(unsigned long long)modeset_end_us[0],(unsigned long long)modeset_end_us[1]);
-    assert(modeset_engine_us[0]==40100 && modeset_engine_retrace[0]>=2 && !modeset_engine_us[1] && !modeset_engine_retrace[1]);
-    assert(modeset_end_bios[0]==1 && modeset_end_bios[1]==1 && modeset_end_us[0]==modeset_end_us[1] && modeset_end_us[0]==40100);
-    puts("Runtime Savage DDX: fx-modeset lease return with the owner's engine DDX on the lease: one LeaveVT (the provider's), the same CR/SR/MMIO/DAC state as two, 40.1 ms and two retrace waits less PASS");
+    static const char *const fw[2]={"B","A"};
+    for(unsigned a=0;a<2;a++){
+        /* 1. Half-Life's game lease (1024x768x16, the panel's size) on the
+         * T23 model, before and after: the same final state, one LeaveVT. */
+        struct modeset_result before=modeset_return(0x117,16,0,a,false,0),after=modeset_return(0x117,16,1,a,false,1);
+        modeset_compare("1024x768x16 return");
+        printf("fx-modeset model, firmware state %s, 1024x768x16 game lease -> 1024x768x32 desktop: owner engine stop before waits_us=%llu retrace_reads=%u, after waits_us=%llu retrace_reads=%u; provider end bios_calls=%u/%u waits_us=%llu/%llu panel_cycles=%u/%u\n",
+            fw[a],(unsigned long long)before.engine_us,before.engine_retrace,(unsigned long long)after.engine_us,after.engine_retrace,
+            before.end_bios,after.end_bios,(unsigned long long)before.end_us,(unsigned long long)after.end_us,before.cycles,after.cycles);
+        assert(after.handover && before.engine_us==40100 && before.engine_retrace>=2 && !after.engine_us && !after.engine_retrace);
+        assert(!before.end_bios && !after.end_bios && before.end_us==after.end_us && after.end_us==40100);
+        assert(!before.cycles && !after.cycles && !after.lease_end);   /* no BIOS call, no panel cycle; LeaveVT confirmed */
+        /* 2. Half-Life's 640x480x16 menu lease (F2): no handover; the
+         * owner's LeaveVT (engine reset, registers restored) precedes the
+         * end's BIOS 4F02h, then the provider's LeaveVT, as fx-panelfix
+         * qualified. State A: one panel cycle (that 4F02h), state B: none. */
+        struct modeset_result menu=modeset_return(0x111,16,1,a,false,-1);
+        printf("fx-modeset model, firmware state %s, 640x480x16 menu lease -> desktop: handover=%u owner engine stop waits_us=%llu retrace_reads=%u; provider end bios_calls=%u waits_us=%llu panel_cycles=%u\n",
+            fw[a],menu.handover,(unsigned long long)menu.engine_us,menu.engine_retrace,menu.end_bios,(unsigned long long)menu.end_us,menu.cycles);
+        assert(!menu.handover && menu.engine_us==40100 && menu.engine_retrace>=2);
+        assert(menu.end_bios==1 && menu.end_us==40100 && menu.cycles==a && !menu.lease_end);
+        /* 3. F4: the provider's LeaveVT fails after a handover: the firmware
+         * restore gives the desktop back and the owner learns the failure
+         * (savage2d_lease_end(-14): its next attach resets the engine). */
+        struct modeset_result fault=modeset_return(0x117,16,1,a,true,-1);
+        printf("fx-modeset model, firmware state %s, 1024x768x16 return with a failed provider LeaveVT: handover=%u lease_end=%d bios_calls=%u panel_cycles=%u\n",
+            fw[a],fault.handover,fault.lease_end,fault.end_bios,fault.cycles);
+        assert(fault.handover && fault.lease_end==-14 && fault.end_bios==1 && fault.cycles==a);
+    }
+    puts("Runtime Savage DDX: fx-modeset same-size lease return with the owner's engine DDX on the lease: one LeaveVT (the provider's), the same CR/SR/MMIO/DAC state as two, 40.1 ms and two retrace waits less, firmware states A and B PASS");
+    puts("Runtime Savage DDX: fx-modeset round 2 F2 reduced (640x480) lease on the panel keeps the owner's LeaveVT before the BIOS 4F02h, one panel cycle in state A and none in B PASS");
+    puts("Runtime Savage DDX: fx-modeset round 2 F4 a failed provider LeaveVT after a handover reaches the owner (savage2d_lease_end) and the firmware restore, states A and B PASS");
 
-    /* 2. No handover outside a published, healthy lease of this provider. */
-    {
-        panel_platform();panel_bios_t23=true;fp_boot_desktop();
+    /* 4. No handover outside an open return of a published, healthy lease. */
+    for(unsigned a=0;a<2;a++){
+        panel_platform();panel_bios_t23=true;fp_boot_desktop();modeset_state_a=a;
         all_released();ledger_count=1;
         for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
         struct fb_device f=current_fb;
         assert(!savage_display_lease_restores(&f));                 /* no transaction */
-        assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));
+        savage_display_return_open(true);assert(!return_window);
+        assert(!savage_display_prepare(&f,0x117) && !savage_display_begin(0x117));
         transaction_error=-EIO;struct fb_device next;assert(!savage_display_publish(&next));
+        savage_display_return_open(true);
         assert(!savage_display_lease_restores(&next));              /* a failed transaction */
         transaction_error=0;assert(savage_display_lease_restores(&next));
+        savage_display_return_open(false);
+        assert(!savage_display_lease_restores(&next));              /* F1: the window closed (recovery, power stop, diagnostic) */
+        savage_display_return_open(true);
         transaction_lease=false;assert(!savage_display_lease_restores(&next)); /* a desktop (power/DPMS) transaction */
         transaction_lease=true;
         current_fb=next;current_fb.handle=0;current_fb.generation=44;ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
         assert(!savage_display_end());savage_display_complete(true);all_released();
+        assert(!return_window);
         current_fb=f;ledger[0].generation=f.generation;ledger[0].end=ledger[0].start+f.size;
+        /* A new transaction never inherits an open window. */
+        return_window=true;
+        assert(!savage_display_prepare(&f,0x117) && !savage_display_begin(0x117) && !return_window);
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        modeset_state_a=false;
         panel_restore();
     }
-    puts("Runtime Savage DDX: fx-modeset handover only for a published lease of this provider (not before publish, after a failure, for a desktop transaction, another scanout or after the end) PASS");
+    puts("Runtime Savage DDX: fx-modeset handover only inside an open return of a published lease of this provider (not before publish, without the return window, after a failure, for a desktop transaction, another scanout, after the end or in a new transaction) PASS");
 }

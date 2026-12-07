@@ -39,6 +39,12 @@ static unsigned linear_capacity;
 static volatile uint8_t *linear_mapping;
 static unsigned bpp;
 static bool published,away,power_saved,abandoned;
+/* fx-modeset round 2 (F1): display.c opened a native return whose next
+ * provider call is savage_display_end (savage_display_return_open). */
+static bool return_window;
+/* owner.c (the same module), weak for the fixtures that link this file
+ * without the owner: the end's LeaveVT result for a handover's engine. */
+extern void savage2d_lease_end(int) __attribute__((weak));
 static unsigned strikes;
 static int transaction_error;
 /* fx-ddraw8b: an 8-bpp Win32 present lease (Worms Armageddon, every
@@ -557,7 +563,7 @@ static int display_begin(uint16_t id,bool lease)
     transaction_lease=lease;panel_written=false; /* fx-hlshell round 2 (H3) */
     uint64_t started=ktime_ticks();
     transaction_bios_calls=0;transaction_bios_ms=0;transaction_waited_us=0;catalogue_source="none";
-    transaction_error=0;published=away=abandoned=false;store->vga.fonts=false;
+    transaction_error=0;published=away=abandoned=return_window=false;store->vga.fonts=false;
     if(!catalogue_cache)catalogue_cache=savage_permanent(sizeof(*catalogue_cache)); /* NULL: no cache, upstream per call */
     int e=step("claim",platform_claim());if(e){(void)platform_release();return e;}
     struct xddx_crtc_mode m;e=step("tuple",platform_tuple(id,&scanout,&m));if(e)goto failed;
@@ -791,6 +797,7 @@ static void panel_native_return(bool *recorded)
 }
 int savage_display_end(void)
 {
+    return_window=false; /* fx-modeset round 2: the owner's stop is over */
     /* fx-q3front: after an abandoned head the provider owns nothing; -ENODEV
      * tells the display service to continue its own recovery (qualified
      * reset, firmware desktop) instead of waiting for this provider. */
@@ -812,6 +819,7 @@ int savage_display_end(void)
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */
     int e=vt_step_measured("leave_vt",savage_ddx_close,ddx);
+    if(savage2d_lease_end)savage2d_lease_end(e); /* fx-modeset round 2 (F4) */
     if(!e && panel_recorded){struct panel_block now;panel_block_read(&now);panel_block_record("desktop",&now);}
     if(e && !firmware_desktop()){
         /* fx-q3front: the video BIOS restored the desktop mode on the same
@@ -859,11 +867,28 @@ int savage_display_end(void)
  * only unmaps its DDX (SavageUnmapMem, as savage_ddx_commit) after its idle
  * proof and cursor hide; the end below stays the one LeaveVT (or the
  * firmware recovery when it fails). */
+/* fx-modeset round 2 (review of e91ea99fc):
+ * F1: only inside an open return (return_window), so the stop that precedes
+ *     this end; never a fault recovery (owner.c recover_pending ->
+ *     fbdev_accel_recover), fbdev_power_stop, a diagnostic or the display
+ *     service's recovery ladder: those keep the owner's own LeaveVT.
+ * F2: never when the end sets the desktop through the BIOS first
+ *     (panel_return_wanted, a reduced lease on the LCD): that 4F02h keeps
+ *     its qualified order, after the owner's LeaveVT (engine reset,
+ *     registers restored: docs/validation/fx-q3vbe.md, Decisions 2) and
+ *     before this end's LeaveVT. Same-size leases keep the saving. */
 bool savage_display_lease_restores(const struct fb_device *f)
 {
-    return f && ddx && transaction_lease && published && !away && !abandoned && !transaction_error &&
+    unsigned pw=0,ph=0;
+    return f && ddx && return_window && transaction_lease && published && !away && !abandoned && !transaction_error &&
         savage_ddx_state(ddx)==SAVAGE_DDX_ACTIVE && f->phys==scanout.phys && f->width==scanout.width &&
-        f->height==scanout.height && f->bpp==scanout.bpp && f->pitch==scanout.pitch;
+        f->height==scanout.height && f->bpp==scanout.bpp && f->pitch==scanout.pitch &&
+        !panel_return_wanted(&pw,&ph);
+}
+void savage_display_return_open(bool open)
+{
+    return_window=open && ddx && published && transaction_lease;
+    if(open)klog("[savage-ddx] step=return-window mode=%u open=%u",transaction_mode,(unsigned)return_window);
 }
 void savage_display_complete(bool recovered)
 {

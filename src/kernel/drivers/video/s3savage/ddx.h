@@ -89,6 +89,10 @@ int savage_ddx_open(void *storage, size_t bytes, const struct savage_ddx_config 
 /* Attach acceleration to an already programmed scanout; runs the upstream
  * ScreenInit engine/GBD portion, preserving the firmware display mode. */
 int savage_ddx_attach(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp, unsigned pitch);
+/* fx-modeset round 2: the same attach with upstream EnterVT's engine reset
+ * (SavageGEReset) after the snapshot and before the 2D engine set-up, for an
+ * engine whose last restore did not complete (owner.c handover_reset_owed). */
+int savage_ddx_attach_reset(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp, unsigned pitch);
 /* `bpp` of these entries: 8, 16, 32, or 15 for depth 15 (RGB 5-5-5 at 16 bits per pixel, fx-gpuhist round 27). */
 int savage_ddx_screen_init(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
 int savage_ddx_valid_mode(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);

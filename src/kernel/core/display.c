@@ -950,6 +950,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
      * boot 141: a game-to-menu switch spent 272 ms in the desktop's restore
      * and 906 ms in the launcher's 640x480 mode set without a breakdown). */
     uint64_t cost_start=g_ticks,cost_begin=cost_start,cost_provider=cost_start,cost_clear=cost_start;
+    bool return_window=false; /* fx-modeset round 2: provider->return_open is open */
     previous = *fbdev_get();previous_refresh=current_refresh_request;
     if(provider && !returning) {
         present_previous=previous;
@@ -977,8 +978,13 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             klog("[display] kms_mode provider=%s mode=%u %ux%ux%u result=%d attached=%u modes=%u",kms->id,id,
                  m->width,m->height,m->bpp,e,(unsigned)fbdev_native_attached(),kms_modes);
         }
-    } else
-    e = change_begin_firmware(fbdev_change_begin,true);
+    } else {
+        /* fx-modeset round 2: a native return tells its provider that the
+         * framebuffer stop below precedes its end (the only stop whose
+         * register restore the end's own may replace); closed after end. */
+        if (returning && provider->return_open) { provider->return_open(true); return_window=true; }
+        e = change_begin_firmware(fbdev_change_begin,true);
+    }
     cost_begin=cost_provider=cost_clear=g_ticks;
     /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a KMS provider keeps
      * its module across a hand-back (as Linux keeps it across a VT switch).
@@ -1004,6 +1010,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             if (e) restore();
         } else if (returning) {
             e=provider->end();
+            if (return_window) { provider->return_open(false); return_window=false; }
             if (!e) e=fbdev_change_commit(&present_previous);
             if (!e) {current_refresh=present_refresh_actual;current_refresh_request=present_refresh_request;}
             if (e && !biosvm_video_prepare()) { path="native-return-firmware-vbe"; e=apply(id,&next); }
@@ -1078,6 +1085,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         if (cost_clear<cost_provider) cost_clear=cost_provider;
         fbdev_change_end();
     }
+    if (return_window) provider->return_open(false); /* fx-modeset round 2: no end ran */
     switching = false;
     if (e && !retry_prepare) e = -EIO;
     klog("[display] mode_path mode=%u path=%s result=%d",id,path,e);

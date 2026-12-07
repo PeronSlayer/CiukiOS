@@ -76,6 +76,9 @@ struct savage2d {
     uint64_t marked;   /* fx-deskmotion2: copies returned before the engine finished (copy_mark) */
     bool mark_pending;   /* fx-deskmotion2: a marked copy may still run (owner.c settle_marked) */
     uint64_t reset_us, poll_us;
+    /* fx-modeset round 2 (F4): the next attach (engine_ddx.c) runs upstream
+     * EnterVT's SavageGEReset before the 2D engine set-up. */
+    bool attach_reset;
     /* f2-92: engine-only rows [offscreen_first, rows) beyond the visible
      * height (rows == height without an offscreen lease), service counters
      * and the display service's slice hook. */

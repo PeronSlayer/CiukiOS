@@ -31,4 +31,6 @@ int savage_display_power(const struct fb_device *,bool resume);
  * desktop. owner.c then stops its engine DDX on that scanout without a
  * second LeaveVT (savage_ddx_commit), as X does one LeaveVT per switch. */
 bool savage_display_lease_restores(const struct fb_device *f);
+/* fx-modeset round 2: display_mode_provider.return_open. */
+void savage_display_return_open(bool open);
 #endif
