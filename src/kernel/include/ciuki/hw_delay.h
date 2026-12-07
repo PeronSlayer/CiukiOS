@@ -60,6 +60,19 @@ static inline void hw_poll_point(struct hw_poll_budget *b)
  * rule only while the TSC is not calibrated, when no elapsed time can be
  * read; with a calibrated TSC the stores are not counted as accesses. */
 #define HW_POLL_BULK_WORDS 32u
+/* fx-q3dm17: the same point in the write-combining store (owner.c
+ * hw_write_bci_wc, bci_wc.h), once per HW_POLL_BULK_WC_WORDS stores. Each
+ * point is two kernel calls (ktime_tsc_per_ms, ktime_cycles: RDTSC). The
+ * T23 writes whole lines through the alias at 44-52 ns a word (boot 147
+ * [3d] store, both maps), so 32 words were 1.5 us of stores per point and
+ * 170k words a frame on q3dm17 took about 5,300 points. The lateness bound
+ * of the uncached loop above (32 stores of under 0.5 us: 16 us) is kept:
+ * 256 lined stores are 11-13 us at the measured rate, and 102 us at the
+ * owner's own "stalled" rate (STORE_STALLED_NS, 400 ns a word), well inside
+ * R1's half millisecond. Upstream's loop (savage_fake_dma_flush) has no
+ * point at all between the stores of a page. A multiple of both lines (8
+ * and 16 words). */
+#define HW_POLL_BULK_WC_WORDS 256u
 static inline void hw_poll_bulk_point(struct hw_poll_budget *b, unsigned stores)
 {
     uint64_t per_ms = ktime_tsc_per_ms();

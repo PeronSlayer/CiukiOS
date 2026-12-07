@@ -18,6 +18,7 @@
 #include <ciuki/task.h>
 #include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
+#include <ciuki/tsc_scale.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
@@ -2757,12 +2758,33 @@ static struct {
 } init_records[INIT_RECORDS];
 static unsigned init_count;
 static bool init_failure_fresh;
+/* fx-q3dm17: the owner's microsecond clock by multiply and shift
+ * (ciuki/tsc_scale.h, Linux cycles_2_ns), computed once from the boot
+ * calibration. It read the calibration three times and divided by it three
+ * times per call (two __udivdi3, one __umoddi3); the submission path reads
+ * this clock per job, chunk and credit wait (about 0.57 ms of udivmod64 a
+ * frame on the T23 q3dm17 segment of boot 147). The scale is written once
+ * (the calibration never changes after boot): a second writer stores the
+ * same values, and per_ms goes last, so a reader that sees it sees mult
+ * and shift. A machine without a scale (TSC under 1 MHz) keeps the exact
+ * division. */
+static struct tsc_scale hw_scale;
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks() * 1000;
-    uint64_t cycles = ktime_cycles();
-    return cycles / ktime_tsc_per_ms() * 1000 + cycles % ktime_tsc_per_ms() * 1000 / ktime_tsc_per_ms();
+    const uint64_t per_ms = cpu_tsc_available() ? ktime_tsc_per_ms() : 0;
+    if (!per_ms) return ktime_ticks() * 1000;
+    const uint64_t cycles = ktime_cycles();
+    if (hw_scale.per_ms != per_ms) {
+        struct tsc_scale s;
+        if (!tsc_scale_init(&s, per_ms))
+            return cycles / per_ms * 1000 + cycles % per_ms * 1000 / per_ms;
+        hw_scale.mult = s.mult; hw_scale.shift = s.shift;
+        __asm__ volatile("" ::: "memory");
+        hw_scale.per_ms = per_ms;
+        return tsc_scale_us(&s, cycles);
+    }
+    return tsc_scale_us(&hw_scale, cycles);
 }
 static uint64_t (*activation_now)(void *) = hw_now;
 static void *activation_ctx;
@@ -2976,9 +2998,11 @@ static unsigned hw_write_bci_wc(void *ctx, const uint32_t *words, unsigned count
     unsigned done = 0;
     /* Whole buffer lines: write-combined, each drained by its fence before
      * the next store (bci_wc.h). The safe point of hw_write_bci, between
-     * lines only, once per HW_POLL_BULK_WORDS stores. */
+     * lines only, once per HW_POLL_BULK_WC_WORDS stores (fx-q3dm17,
+     * hw_delay.h: the lined stores are about ten times faster than the
+     * uncached ones the 32-word interval was set for). */
     while (count - done >= bciwc_line) {
-        unsigned part = count - done < HW_POLL_BULK_WORDS ? count - done : HW_POLL_BULK_WORDS;
+        unsigned part = count - done < HW_POLL_BULK_WC_WORDS ? count - done : HW_POLL_BULK_WC_WORDS;
         hw_poll_bulk_point(&owner_poll_budget, part);
         done += bci_wc_lines(wc + done, words + done, part, bciwc_line, bciwc_sfence, nmi, &engine.bciwc.nmi_in_line);
     }

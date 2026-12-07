@@ -116,7 +116,9 @@ static uint32_t bus_read(void *ctx,uint32_t offset)
     bus.status_reads++;
     return bus.count ? 0x00000000u|bus.count : 0x00e00000u;
 }
-static uint64_t bus_now(void *ctx) { (void)ctx; retire(); shadow_refresh(); return bus.cpu_ns/1000u; }
+/* fx-q3dm17: owner clock readings (io.now_us, owner.c hw_now on the T23). */
+static uint64_t clock_reads;
+static uint64_t bus_now(void *ctx) { (void)ctx; clock_reads++; retire(); shadow_refresh(); return bus.cpu_ns/1000u; }
 static int bus_delay(void *ctx,uint32_t us) { (void)ctx; bus.cpu_ns+=(uint64_t)us*1000u; return 0; }
 static void bus_drain(void *ctx) { (void)ctx; }
 /* fbdev_render3d_sleep: the job sleeps one scheduler tick. */
@@ -624,9 +626,33 @@ static void lent_buffers(void)
     free(reference);
     puts("fx-q3net2: deferred words are lent in the verifier's buffer instead of copied (0 bytes copied on the overlap frames), same BCI stream with free chunks poisoned, a fault drops the queue and frees every lent chunk PASS");
 }
+/* fx-q3dm17: how often the production transport reads the owner's clock
+ * (io.now_us, owner.c hw_now on the hardware: three 64-bit divisions each
+ * before fx-q3dm17, none after) for a Quake III frame, with the 3D owner's
+ * configuration (32 lent chunks, 262144-word queue, emitter buffers). The
+ * calls of savage3d.c/savage3d_owner.c around each job (mesa_clock twice,
+ * mesa_queued_us) and around each control come on top. */
+static void clock_count(void)
+{
+    struct run (*loads[2])(void)={load_overlap,load_gpu_bound};
+    static const char *const names[2]={"overlap","gpu_bound"};
+    for (unsigned i=0;i<2;i++) {
+        queue_chunks=32; emit_mode=true; start(262144);
+        const uint64_t before=clock_reads;
+        struct run r=loads[i](); CHECK(!r.error);
+        const uint64_t reads=(clock_reads-before)/8u;
+        const unsigned words=frame_words();
+        CHECK(reads>0);
+        printf("SAVAGE_CLOCK_READS case=%s words_per_frame=%u flushes_per_frame=22 now_us_per_frame=%llu per_1000_words_x10=%llu per_flush_x10=%llu udiv_helper_calls_per_frame_before=%llu after=0\n",
+            names[i],words,(unsigned long long)reads,(unsigned long long)(reads*10000u/words),
+            (unsigned long long)(reads*10u/22u),(unsigned long long)(reads*3u));
+        stop(); queue_chunks=0; emit_mode=false;
+    }
+}
 int main(void)
 {
     bci_log=malloc(LOG_WORDS*sizeof(*bci_log)); CHECK(bci_log!=0);
+    clock_count();
     lent_buffers();
     overlap();
     exact_credit();

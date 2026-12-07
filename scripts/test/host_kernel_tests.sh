@@ -500,6 +500,12 @@ clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -fno-builtin -mno-sse -mno-
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_string_test.c" -o "$out/kernel_string_test"
 "$out/kernel_string_test"
+# fx-q3dm17: TSC cycles to microseconds by multiply and shift (ciuki/tsc_scale.h,
+# the Savage owner's clock) against the exact division, built for i386.
+clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/tsc_scale_test.c" -o "$out/tsc_scale_test"
+"$out/tsc_scale_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/runtime_init_test.c" -o "$out/runtime_init_test"
