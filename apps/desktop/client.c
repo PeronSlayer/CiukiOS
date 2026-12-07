@@ -2919,8 +2919,13 @@ int desk_display_frame_commit(struct desktop *d, int redraw)
     uint16_t mode=d->display_pending;
     d->display_pending = 0;
     if (d->display_start_mode) {
-        if (mode!=d->display_start_mode) desk_display_start_recover(d);
+        /* fx-m64true: a default the kernel replaced by its fallback is no
+         * saved choice to recover (nothing to save, no notice). */
+        /* fx-m64true round 2: the default's test outcome, for its record. */
+        if (d->display_start_default) d->display_default_outcome=(int8_t)(mode==d->display_start_mode ? 1 : -1);
+        if (mode!=d->display_start_mode && !d->display_start_default) desk_display_start_recover(d);
         else d->display_start_mode=0;
+        d->display_start_default=0;
     }
     if (d->display_reply_mode && d->display_reply_preview) return DESK_DISPLAY_PREVIEW_FRAME;
     return DESK_DISPLAY_COMPLETE_FRAME;

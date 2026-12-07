@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include "display_default.h"
 
 static struct desktop d;
 /* Preference notifications may follow CONFIGURE after a mode change. */
@@ -117,7 +118,108 @@ int main(void)
     d.display_start_mode=d.display_mode=d.display_pending=280;
     assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME);
     assert(!d.display_start_mode && !d.sh.want_save && d.sh.cfg.display_mode==280);
-    puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once");
+    /* fx-m64true: the driver's preferred default (no saved choice) that the
+     * kernel replaced by its firmware fallback saves nothing, shows nothing. */
+    d.sh.cfg.display_mode=0; d.sh.want_save=0; d.sh.message_title[0]=0; d.damage.count=0;
+    d.display_start_mode=0x7c02; d.display_start_default=1; d.display_mode=d.display_pending=0x117;
+    assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    assert(!d.display_start_mode && !d.display_start_default && !d.sh.want_save && !d.sh.cfg.display_mode && !d.sh.message_title[0]);
+    assert(d.display_default_outcome==-1); d.display_default_outcome=0;   /* round 2: the fallback is a failed test */
+    d.display_start_mode=0x7c02; d.display_start_default=1; d.display_mode=d.display_pending=0x7c02;
+    assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    assert(!d.display_start_mode && !d.display_start_default && !d.sh.want_save && !d.sh.cfg.display_mode);
+    assert(d.display_default_outcome==1); d.display_default_outcome=0;    /* round 2: a complete frame showed it */
+    d.display_start_mode=280; d.display_mode=d.display_pending=280;      /* a saved choice: no record outcome */
+    assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME && !d.display_default_outcome);
+    d.sh.cfg.display_mode=280;
+    {
+        /* fx-m64true round 2 (decision 4): the durable record of the
+         * preferred default (display_default.h), on the Armada E500's
+         * inventory: firmware 1024x768x16 (117h) and x24 (118h, in force),
+         * native 1024x768x32 (7C02h, preferred). */
+        static struct ciuki_display_info info;
+        memset(&info,0,sizeof(info));
+        info.width=1024; info.height=768; info.bpp=24; info.pitch=3072; info.vram_bytes=8323072;
+        info.pci_vendor=0x1002; info.pci_device=0x4c4d; info.mode_count=4;
+        info.modes[0]=(struct ciuki_display_mode){0x111,640,480,16,1280,CIUKI_DISPLAY_MODE_LINEAR,0};
+        info.modes[1]=(struct ciuki_display_mode){0x117,1024,768,16,2048,CIUKI_DISPLAY_MODE_LINEAR,0};
+        info.modes[2]=(struct ciuki_display_mode){0x118,1024,768,24,3072,CIUKI_DISPLAY_MODE_LINEAR,1};
+        info.modes[3]=(struct ciuki_display_mode){0x7c02,1024,768,32,4096,
+            CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|CIUKI_DISPLAY_MODE_PREFERRED,0};
+        struct desk_display_default rec,next,back; int action,skipped; char text[DESK_DISPLAY_DEFAULT_TEXT];
+        memset(&rec,0,sizeof(rec));
+        /* First boot: no record; the attempt is written before the set. */
+        assert(desk_dd_choose(&info,&rec,0,"upd13r",&action,&next,&skipped)==0x7c02 && !skipped);
+        assert(action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT && next.width==1024 && next.bpp==32);
+        int n=desk_dd_format(&next,text,sizeof(text));
+        assert(n>0 && !strcmp(text,"schema=1\nstate=attempt\nmode=1024x768x32\npci=1002:4c4d\nvram=8323072\nbuild=upd13r\n"));
+        assert(!desk_dd_parse(text,(size_t)n,&back) && back.state==DESK_DD_ATTEMPT && back.vram==8323072 &&
+               back.vendor==0x1002 && back.device==0x4c4d && !strcmp(back.build,"upd13r"));
+        /* An attempt left by a boot that never finished counts as failed:
+         * the firmware 16 bpp mode instead, the record becomes "failed". */
+        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0x117 && skipped);
+        assert(action==DESK_DD_WRITE && next.state==DESK_DD_FAILED);
+        /* A failed record is kept and keeps the default off. */
+        assert(desk_dd_choose(&info,&next,1,"upd13r",&action,&next,&skipped)==0x117 && skipped && action==DESK_DD_KEEP);
+        back.state=DESK_DD_FAILED;
+        info.modes[1].current=1; info.modes[2].current=0; info.bpp=16; info.pitch=2048;
+        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0 && skipped && action==DESK_DD_KEEP);
+        info.modes[1].current=0; info.modes[2].current=1; info.bpp=24; info.pitch=3072;
+        /* A new kernel build (driver) or another adapter tests it again. */
+        assert(desk_dd_choose(&info,&back,1,"upd14",&action,&next,&skipped)==0x7c02 && !skipped);
+        assert(action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT && !strcmp(next.build,"upd14"));
+        info.vram_bytes=16u*1024*1024;
+        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0x7c02 && !skipped && action==DESK_DD_WRITE);
+        info.vram_bytes=8323072;
+        /* A record of another mode does not keep this default off. */
+        back.bpp=16;
+        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0x7c02 && !skipped && action==DESK_DD_WRITE);
+        /* A firmware default needs no record. */
+        info.modes[3].linear=CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE;
+        info.modes[1].linear=CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_PREFERRED;
+        assert(desk_dd_choose(&info,&rec,0,"upd13r",&action,&next,&skipped)==0x117 && action==DESK_DD_KEEP);
+        /* Malformed records are refused (the desktop removes them). */
+        static const char *bad[]={"schema=2\nstate=failed\nmode=1024x768x32\npci=1002:4c4d\nvram=1\nbuild=x\n",
+            "schema=1\nstate=failed\nmode=1024x768x8\npci=1002:4c4d\nvram=1\nbuild=x\n",
+            "schema=1\nstate=failed\nmode=1024x768x32\npci=1002-4c4d\nvram=1\nbuild=x\n",
+            "schema=1\nstate=failed\nmode=1024x768x32\npci=1002:4c4d\nvram=1\n",
+            "schema=1\nstate=failed\nmode=1024x768x32\npci=1002:4c4d\nvram=1\nbuild=x",
+            "schema=1\nstate=maybe\nmode=1024x768x32\npci=1002:4c4d\nvram=1\nbuild=x\n"};
+        for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) assert(desk_dd_parse(bad[i],strlen(bad[i]),&back)==-1);
+        puts("PASS fx-m64true round 2 display default record: attempt before the native set, unended or fallback is failed, "
+             "failed keeps the default off (firmware 16 bpp instead), new build or adapter retests, malformed refused");
+        /* Round 3 (review F2b): "failed" only for a mode the driver struck.
+         * A transient refusal (out of memory, busy) leaves 7C02h listed. */
+        struct desk_display_default tried;
+        memset(&tried,0,sizeof(tried)); tried.width=1024; tried.height=768; tried.bpp=32;
+        info.modes[3].linear=CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|CIUKI_DISPLAY_MODE_PREFERRED;
+        assert(!desk_dd_struck(&info,&tried));
+        info.mode_count=3;   /* struck: the driver withdrew it, its fallback 117h stays */
+        assert(desk_dd_struck(&info,&tried));
+        info.modes[3]=(struct ciuki_display_mode){0x7c01,800,600,32,3200,CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE,0};
+        info.mode_count=4;   /* another native mode left: still struck */
+        assert(desk_dd_struck(&info,&tried));
+        info.modes[3]=(struct ciuki_display_mode){0x7c02,1024,768,32,4096,CIUKI_DISPLAY_MODE_LINEAR,0};
+        assert(desk_dd_struck(&info,&tried));   /* a firmware entry of that geometry is not the native mode */
+        /* Round 3 (review F1): the attempt ends on the first user input
+         * after the frame that showed the default, not on the frame. */
+        struct desk_dd_pending pending={0};
+        assert(desk_dd_settle(&pending,1,7)==DESK_DD_SETTLE_NONE);          /* nothing armed */
+        pending=(struct desk_dd_pending){.armed=1};
+        assert(desk_dd_settle(&pending,0,7)==DESK_DD_SETTLE_NONE);          /* no frame yet; input during boot */
+        assert(desk_dd_settle(&pending,0,8)==DESK_DD_SETTLE_NONE);
+        assert(desk_dd_settle(&pending,1,9)==DESK_DD_SETTLE_SHOWN && pending.shown && pending.inputs==9);
+        for (int turn=0;turn<5;turn++) assert(desk_dd_settle(&pending,0,9)==DESK_DD_SETTLE_NONE);   /* dark panel: no input */
+        assert(pending.armed);   /* the attempt stays: a power-off makes the next boot skip it */
+        assert(desk_dd_settle(&pending,0,10)==DESK_DD_SETTLE_CONFIRMED && !pending.armed);
+        assert(desk_dd_settle(&pending,0,11)==DESK_DD_SETTLE_NONE);
+        pending=(struct desk_dd_pending){.armed=1};
+        assert(desk_dd_settle(&pending,-1,3)==DESK_DD_SETTLE_REPLACED && !pending.armed);   /* kernel fallback */
+        assert(desk_dd_settle(&pending,0,4)==DESK_DD_SETTLE_NONE);
+        puts("PASS fx-m64true round 3 display default record: failed only when the driver struck the mode, "
+             "removed on the first input after the frame that showed it, kept while no input arrives");
+    }
+    puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once; a preferred default is never saved");
     static struct ciuki_settings saver_config, saver_roundtrip;
     static char saver_text[CFG_TEXT_MAX];
     cfg_defaults(&saver_config);

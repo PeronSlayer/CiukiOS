@@ -269,6 +269,20 @@ bool m64ddx_app_mode(uint16_t device, unsigned width, unsigned height, unsigned 
     *m = (struct xddx_mode){width, height, 0};
     return !m64_port_mode_valid(device, l, m, vram_bytes / 1024);
 }
+/* fx-m64true: a desktop mode the driver sets itself because the video BIOS
+ * lists none at that depth (Armada E500: no 32 bpp VBE mode). Depth 16
+ * (5-6-5) or depth 24 at 32 bits per pixel, the X server's DefaultDepth 24
+ * with DefaultFbBpp 32: ATIMach64Calculate programs CRTC_PIX_WIDTH 32BPP
+ * (atimach64.c 795-797) and the panel expansion of ATIModeCalculate
+ * (atimode.c 566-664), exactly as for an X server started at that depth. */
+bool m64ddx_desktop_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
+                         uint32_t vram_bytes, struct xddx_layout *l, struct xddx_mode *m)
+{
+    if ((bpp != 16 && bpp != 32) || !pitch || pitch % (bpp / 8)) return false;
+    *l = (struct xddx_layout){bpp, bpp == 32 ? 24u : 16u, pitch / (bpp / 8)};
+    *m = (struct xddx_mode){width, height, 0};
+    return !m64_port_mode_valid(device, l, m, vram_bytes / 1024);
+}
 int m64ddx_lease_begin(struct m64ddx *d, const struct xddx_pci *pci, unsigned width, unsigned height,
                        unsigned bpp, unsigned pitch, uint32_t vram_bytes, bool cursor_page)
 {
@@ -276,7 +290,8 @@ int m64ddx_lease_begin(struct m64ddx *d, const struct xddx_pci *pci, unsigned wi
     struct xddx_mode m;
     if (!d || !pci || !d->services || d->screen) return -EBUSY;
     if (!m64ddx_device(pci->vendor, pci->device)) return -ENODEV;
-    if (!m64ddx_app_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m)) return -EOPNOTSUPP;
+    if (!m64ddx_app_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m) &&
+        !m64ddx_desktop_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m)) return -EOPNOTSUPP;
     int e = opened(d, pci, cursor_page);
     if (e) return e;
     /* An explicit mode change: the driver programs the application's mode

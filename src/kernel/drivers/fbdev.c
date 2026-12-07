@@ -30,6 +30,9 @@ static inline uint64_t fb_read_tsc(void)
 #include <ciuki/kmod.h>
 #include <ciuki/hangdiag.h>
 #pragma weak hangdiag_display_reporter
+uint32_t display_native_capacity(void);   /* fx-m64true: ciuki/display.h (core/display.c) */
+#pragma weak display_native_capacity       /* absent in fbdev-only harnesses */
+#pragma weak vmm_release_mmio              /* fx-m64true: window growth (host harnesses may lack it) */
 #pragma weak kmod_bind
 #pragma weak kmod_binding_commit
 #pragma weak kmod_binding_reject
@@ -2562,6 +2565,10 @@ static int change_admit(bool recovery, bool reset)
             uint32_t size = (uint32_t)g_boot.display.modes[i].pitch * g_boot.display.modes[i].height;
             if (size > capacity) capacity = size;
         }
+        /* fx-m64true: the driver's own desktop modes (display.c's cached
+         * inventory; no call into a provider under the presenter). */
+        uint32_t native = display_native_capacity ? display_native_capacity() : 0;
+        if (native > capacity && native <= g_boot.display.vram_bytes) capacity = native;
         change_capacity = PAGE_ALIGN_UP(capacity + PAGE_SIZE); /* nonaligned physical base */
         change_window = vmm_reserve_mmio(change_capacity);
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
@@ -2608,10 +2615,32 @@ int fbdev_change_reset_begin(void)
     presenter_unlock(); return e;
 }
 
+/* fx-m64true: the change window was reserved at the first change, maybe
+ * before the display driver published its native desktop modes. A frame
+ * the driver declared (display_native_capacity, within the VBE total) gets
+ * a larger window here, where the old frame's mapping is already revoked;
+ * any other oversize frame is still refused. */
+static int change_window_fit(const struct fb_device *next)
+{
+    uint64_t need = (uint64_t)next->size + (next->phys & 0xfff);
+    if (next->windowed || need <= change_capacity) return 0;
+    uint32_t native = display_native_capacity ? display_native_capacity() : 0;
+    if (!change_window || need > (uint64_t)native + 0xfff || native > g_boot.display.vram_bytes) return -EINVAL;
+    uint32_t capacity = PAGE_ALIGN_UP(native + PAGE_SIZE);
+    void *window = vmm_reserve_mmio(capacity);
+    if (!window) return -ENOMEM;
+    if (vmm_release_mmio) vmm_release_mmio(change_window, change_capacity);
+    klog("[display] change_window grown from=%u to=%u", change_capacity, capacity);
+    change_window = window; change_capacity = capacity;
+    return 0;
+}
+
 int fbdev_change_commit(const struct fb_device *next)
 {
     if (aperture_phase != APERTURE_NONE) return -EBUSY;
     if (!changing || !layout_valid(next)) return -EINVAL;
+    int grown = change_window_fit(next);
+    if (grown) return grown;
     if (next->windowed ? next->phys != window_phys || !window_phys || next->size > window_bytes :
         (uint64_t)next->size + (next->phys & 0xfff) > change_capacity) return -EINVAL;
     struct fb_device d = *next;

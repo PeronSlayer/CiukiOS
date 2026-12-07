@@ -244,6 +244,60 @@ static void finish_probe(void)
     if (probe_frozen_clock) g_ticks--;
     if (++probe_waits==probe_release_after) { fbdev_render3d_prepared(); probe_sleep=0; }
 }
+/* fx-m64true round 2 (lead decision 3): a DirectDraw game's
+ * SetDisplayMode to a natively set 32 bpp mode (the Mach64 DDX's, which the
+ * VBE BIOS lacks) is the same Win32 lease: the grant sets it through the
+ * driver without INT 10h, the revoke leaves it (LeaveVT) before the BIOS
+ * restores the desktop; from a native desktop the revoke sets the desktop's
+ * own native mode again. */
+static void native_lease_cases(void)
+{
+    desk_fixture();
+    desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+    struct proc_thread thread={.process=&desktop};
+    uint32_t before=fbdev_get()->generation;
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x7c01,.scale=1,
+        .surface={800,600,3200,800*600*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result && a.generation!=before);
+    assert(display_present_active() && suspended && desk_sets==1 && desk_in_force==0x7c01 && !switches);
+    assert(fbdev_get()->mode_id==0x7c01 && fbdev_get()->width==800 && fbdev_get()->bpp==32 && fbdev_get()->pitch==3200);
+    assert(frame_black());
+    a.action=W32_DISPLAY_REVOKE;
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(!display_present_active() && !suspended && desk_leaves==1 && !desk_in_force);
+    assert(fbdev_get()->mode_id==0x118 && fbdev_get()->present && frame_black());
+    g_ticks+=10000; display_watchdog_poll();
+    assert(fbdev_get()->mode_id==0x118 && !desk_in_force);
+    /* A native desktop (1280x1024x32) and the game's native 800x600x32. */
+    desk_fixture();
+    assert(!display_set(&desktop,0x7c00) && desk_in_force==0x7c00); desk_frame();
+    unsigned sets=desk_sets,leaves=desk_leaves,calls=switches;
+    a=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x7c01,.scale=1,
+        .surface={800,600,3200,800*600*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(desk_sets==sets+1 && desk_in_force==0x7c01 && switches==calls && fbdev_get()->mode_id==0x7c01);
+    a.action=W32_DISPLAY_REVOKE;
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(desk_sets==sets+2 && desk_in_force==0x7c00 && desk_leaves==leaves && switches==calls);
+    assert(fbdev_get()->mode_id==0x7c00 && fbdev_get()->width==1280 && fbdev_get()->pitch==5120 && frame_black());
+    g_ticks+=10000; display_watchdog_poll();
+    assert(fbdev_get()->mode_id==0x7c00 && desk_in_force==0x7c00);
+    /* The game's native mode failing its check: the driver strikes it, the
+     * kernel's fallback (640x480x16 here) cannot hold the game's 800x600
+     * surface, so SetDisplayMode fails and the grant rolls the desktop's
+     * own native mode back; the struck mode leaves the inventory. */
+    desk_set_error=-EIO; desk_fail_id=0x7c01;
+    a=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x7c01,.scale=1,
+        .surface={800,600,3200,800*600*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && a.error==EOPNOTSUPP && !a.result);
+    desk_set_error=0; desk_fail_id=0;
+    assert(!display_present_active() && !suspended && fbdev_get()->present);
+    assert(fbdev_get()->mode_id==0x7c00 && desk_in_force==0x7c00 && fbdev_get()->width==1280);
+    struct ciuki_display_info q={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(q)};
+    assert(!display_query(&q));
+    for (unsigned i=0;i<q.mode_count;i++) assert(q.modes[i].id!=0x7c01);
+    puts("PASS fx-m64true round 2 DirectDraw lease: native 32 bpp game mode set by the driver without INT 10h, LeaveVT before the BIOS desktop, native desktop set again on return, failed game mode struck and the desktop rolled back");
+}
 #ifndef DISPLAY_MODE_TEST_MAIN
 #define DISPLAY_MODE_TEST_MAIN main
 #endif
@@ -497,6 +551,7 @@ int DISPLAY_MODE_TEST_MAIN(void)
     suspended=false; present_step=0; present_wait=false;
     q3front_cases();
     orphan_proof_cases();
+    native_lease_cases();
     free(aperture);free(window);
     free(firmware_window);
     puts("PASS fx-selftest2 lease transaction: native packed set and restore, repaint request, refusals before any step");

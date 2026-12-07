@@ -107,6 +107,14 @@ static const char *reason="pending";
 static bool recorded,last_active,last_quarantined,last_safe;
 static const char *last_reason;
 static unsigned logs,log_panning,dropped_ports;
+/* fx-m64true: the native desktop (below the provider). desktop_in_force:
+ * index of the desktop mode the DDX set; desktop_suspended: an application
+ * or DOS mode of this provider replaced it, provider end sets it again. */
+static int desktop_in_force=-1;
+static bool desktop_suspended;
+static bool desktop_native(void) { return desktop_in_force>=0 && !desktop_suspended; }
+static int desktop_enter(unsigned index);
+static int desktop_suspend(void);
 /* 32-bit access to the leased register page (host fixtures route it to the
  * register model). */
 #ifndef MACH64_REG_READ
@@ -770,12 +778,14 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     }
     klog("[mach64] ddx start result=%d reason=%s chip=%04x class=%d vram=%uK mode=%ux%ux%u pitch=%u kept=%u panel=%d %ux%u "
          "clock=%ukHz bios=%u/%s refclk=%ukHz cursor=%u@%x mmio=%x cpio=%x wake=%u arena_peak=%u "
-         "cursor_page=%x hw_cursor=%u cursor_refused=%u firmware_vram=%u trap_refused=%u",
+         "cursor_page=%x hw_cursor=%u cursor_refused=%u firmware_vram=%u trap_refused=%u method=%s",
          e,e ? aperture_trap_reason(&trap,ddx.reason ? ddx.reason : "none") : ddx.reason ? ddx.reason : "none",p->device,chip,info.video_ram_kb,d->width,d->height,d->bpp,d->pitch,
          (unsigned)info.scanout_kept,info.panel_id,info.panel_width,info.panel_height,info.panel_clock_khz,info.bios_bytes,
          rom_reason,info.ref_clock_khz,(unsigned)cursor_ok,info.cursor_offset,register_phys,info.cpio_base,
          (unsigned)wake_ports,arena.peak,cursor_ok ? cursor_page_offset : 0u,(unsigned)info.hw_cursor,
-         (unsigned)cursor_refused,bootinfo_get()->display.vram_bytes,aperture_trap_refused(&trap));
+         (unsigned)cursor_refused,bootinfo_get()->display.vram_bytes,aperture_trap_refused(&trap),
+         /* fx-m64true: who set the mode the engine starts on */
+         !ddx.lease ? "firmware" : desktop_native() ? "native" : "application");
     if (e) {
         /* The port left the adapter in the firmware's mode: kept, never
          * reprogrammed, and a failed ScreenInit was undone by LeaveVT. Only
@@ -904,7 +914,7 @@ static bool supported(const struct fb_device *f,uint16_t mode)
 static int prepare(const struct fb_device *f,uint16_t mode)
 {
     if (!supported(f,mode)) return -EOPNOTSUPP;
-    if (ddx.lease || linear) return -EBUSY;
+    if ((ddx.lease && !desktop_native()) || linear) return -EBUSY;
     mode_pci=single_adapter();
     linear_phys=f->phys;
     frame_handle=f->handle; frame_generation=f->generation;
@@ -958,10 +968,18 @@ static int provider_begin(uint16_t mode)
 {
     linear_mode=0; published=false; restore_failed=false;
     if (strikes>=NATIVE_STRIKES) return -EOPNOTSUPP;
-    if (!mode_pci || !linear_window || ddx.lease || ddx.screen) return -EBUSY;
+    if (!mode_pci || !linear_window || (ddx.lease && !desktop_native()) || ddx.screen) return -EBUSY;
     int e=display_fullscreen_checkpoint("native-claim",0);
     if (e) return e;
     if (!frame_leased()) return -EIO;
+    /* fx-m64true: the application's ScreenInit must save the firmware's
+     * state (its LeaveVT restores it), so the native desktop leaves first;
+     * provider end sets it again. */
+    if (desktop_native()) {
+        e=desktop_suspend();
+        if (e) return e;
+        m64ddx_close(&ddx); /* a new server for the application's layout (arena room) */
+    }
     e=enter(mode);
     if (e) {
         if (e!=-EOPNOTSUPP) strikes++;
@@ -988,7 +1006,8 @@ static int provider_end(void)
     linear_mode=0;
     if (linear) vmm_revoke_mmio((void *)linear,DOS_VBE_LEGACY_BYTES);
     linear=0;
-    if (!ddx.lease && !acquired) return 0; /* begin never reached the mode_pci */
+    bool desktop=desktop_in_force>=0 && desktop_suspended;
+    if (!ddx.lease && !acquired && !desktop) return 0; /* begin never reached the mode_pci */
     int e=0;
     const char *seen="untouched";
     if (ddx.lease) {
@@ -997,6 +1016,11 @@ static int provider_end(void)
         if (!e) e=m64ddx_lease_end(&ddx); /* LeaveVT: the saved firmware mode, panel and DAC */
         if (!e && firmware_known) seen=picture()[0]=='k' ? "restored" : "changed";
         else if (!e) seen="restored";
+    }
+    /* fx-m64true: the desktop this lease replaced was the driver's own. */
+    if (!e && desktop) {
+        e=desktop_enter((unsigned)desktop_in_force);
+        seen=e ? "native_failed" : "native";
     }
     klog("[display] native_mach64 phase=restore result=%d picture=%s",e,seen);
     restore_failed=e!=0;
@@ -1043,7 +1067,349 @@ static int provider_publish(struct fb_device *out)
     /* fbdev claims the layout next; the engine's start takes the leases again. */
     return release();
 }
+/* ---- fx-m64true: the native desktop ----
+ * Lead decision 2026-12-07 (owner request 16:17): the Mach64 desktop runs at
+ * 32 bpp (depth 24) where the DDX's own mode set qualifies, else 16 bpp;
+ * packed 24 bpp only when the user chooses it. The Armada E500's VBE BIOS
+ * lists no 32 bpp mode (Rage Mobility 4c4d, modes 100h-118h); Windows 98's
+ * ATI driver offers True Color there by programming the chip itself. So
+ * does this one: a desktop layout the BIOS lacks is a lease of the DDX
+ * (m64ddx_lease_begin: ATIPreInit, ATIScreenInit with ATIModeSet of
+ * ATIModeCalculate/ATIMach64Calculate, panel expansion included), entered
+ * inside the display service's change and kept while the engine stops and
+ * starts on it. Its LeaveVT restores the firmware mode its ScreenInit saved
+ * (OldHW): that is how every video BIOS call finds the BIOS's own mode
+ * (desktop_leave; display.c calls it before INT 10h), and how an
+ * application or DOS lease of this provider starts from it.
+ * Driver rule 1: a mode is offered once the DDX validates it; it stays only
+ * if it scans out as asked (register read-back after the set), draws (the
+ * engine's activation on the next start) and restores (the firmware's
+ * CRTC after LeaveVT); a failed check strikes it for the boot and the
+ * display service takes its firmware 16 bpp fallback. */
+#define M64_DESKTOP_FIRST 0x7c00u     /* outside VBE (<= 7FFFh OEM, 140h-1FFh detected) and KMS (8000h+) */
+#define M64_DESKTOP_MAX 12u
+#define M64_DESKTOP_RESERVE 0x10000u  /* cursor page and the resident minimum above the frame */
+static struct m64_desktop {
+    uint16_t width,height,bpp,pitch,fallback;
+    bool failed;
+} desktops[M64_DESKTOP_MAX];
+static unsigned desktop_count;
+static bool desktops_built;
+static uint32_t desktop_crtc,desktop_off_pitch;   /* the firmware scanout the set replaced */
+static bool desktop_reference;
+/* fx-m64true round 3 (review F1): the panel side of the functional check.
+ * On the LT/LT Pro/XL/Mobility, ATIModeSet also rewrites the panel
+ * interface (atimode.c 870-894 and 985-1042: LCD_CONFIG_PANEL,
+ * LCD_GEN_CNTL with LCD_ON/CRT_ON, the stretch registers, LCD_INDEX
+ * without LCD_DISPLAY_DIS), with values ATIModePreInit/ATIModeCalculate
+ * derive from the firmware's (atimode.c 286-334, 540-664: the panel size
+ * fields, the outputs lit, the panel configuration are kept; stretching is
+ * on exactly when the mode is smaller than the panel). A CRTC that reads
+ * back right says nothing about a panel left dark or mistimed, so the
+ * check also compares those registers with the firmware's values read
+ * before the set. Register file: atiregs.h LCD_INDEX 29h, LCD_DATA 2Ah
+ * (LT Pro and later, index in bits 0-5, ATIMach64GetLCDReg of
+ * atimach64io.h), the 264LT's HORZ_STRETCHING 32h, VERT_STRETCHING 33h,
+ * LCD_GEN_CTRL 35h; block 0 at page + C00h as registers.h. */
+#define M64_LCD_INDEX (0x0c00+0x29u*4u)
+#define M64_LCD_DATA (0x0c00+0x2au*4u)
+#define M64_LT_HORZ_STRETCHING (0x0c00+0x32u*4u)
+#define M64_LT_VERT_STRETCHING (0x0c00+0x33u*4u)
+#define M64_LT_LCD_GEN_CTRL (0x0c00+0x35u*4u)
+#define M64_LCD_REG_INDEX 0x3fu
+#define M64_LCD_DISPLAY_DIS 0x100u
+#define M64_LCD_CRT_ON 0x1u
+#define M64_LCD_LCD_ON 0x2u
+#define M64_LCD_STRETCH_EN 0x80000000u   /* HORZ_STRETCH_EN, VERT_STRETCH_EN */
+#define M64_LCD_HORZ_PANEL_SIZE 0x0ff00000u
+#define M64_LCD_VERT_PANEL_SIZE 0x003ff800u
+#define M64_LCD_DONT_SHADOW_HEND 0x4000u
+/* LCD register indices (atiregs.h 2295-2301). */
+enum { M64_LCD_CONFIG_PANEL=0, M64_LCD_GEN_CNTL=1, M64_LCD_HORZ_STRETCHING=4, M64_LCD_VERT_STRETCHING=5,
+       M64_LCD_EXT_VERT_STRETCH=6 };
+struct m64_panel_regs { uint32_t index,config,gen,horz,vert,ext_vert; };
+static struct m64_panel_regs desktop_panel;   /* the firmware's, read before the set */
+static int desktop_panel_io;                  /* m64_port_chip_panel_io of the chip; 0: none read */
+static uint32_t desktop_panel_gen;            /* LCD_GEN_CNTL after the set (the record) */
+/* The firmware's linear mode with this geometry (16 bpp means 5:6:5). */
+static uint16_t firmware_mode(unsigned width,unsigned height,unsigned bpp)
+{
+    const struct ciuki_boot_display *b=&bootinfo_get()->display;
+    for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *m=&b->modes[i];
+        if (m->linear && m->width==width && m->height==height && m->bpp==bpp && (bpp!=16 || m->green_size!=5))
+            return m->id;
+    }
+    return 0;
+}
+static void desktops_build(void)
+{
+    if (desktops_built) return;
+    desktops_built=true; desktop_count=0;
+    const struct pci_func *p=single_adapter();
+    const struct ciuki_boot_display *b=&bootinfo_get()->display;
+    uint32_t vram_bytes=b->vram_bytes;
+    /* The 88800GX/CX: depth 8 only (ATIPreInit NoDepth24Support, 6-bit DAC). */
+    if (!p || !vram_bytes || m64_port_chip_dac_bits(m64_port_chip(p->device,p->device))!=8) return;
+    for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *s=&b->modes[i];
+        /* Desktop sizes only (Windows 98 Display Properties starts at 640x480). */
+        bool seen=!s->linear || s->bpp<8 || s->width<640 || s->height<480;
+        for (unsigned j=0;j<i && !seen;j++)
+            seen=b->modes[j].linear && b->modes[j].width==s->width && b->modes[j].height==s->height;
+        if (seen) continue;
+        /* Sizes the firmware lists (the panel or monitor shows them), at the
+         * depths it lacks; the VBE path stays for the modes it has. */
+        for (unsigned bpp=32;bpp>=16;bpp-=16) {
+            struct xddx_layout l;
+            struct xddx_mode m;
+            unsigned pitch=(s->width*(bpp/8u)+63u)&~63u;   /* pitchInc 64 bytes (264VT-B and later) */
+            if (firmware_mode(s->width,s->height,bpp) || (uint64_t)pitch*s->height+M64_DESKTOP_RESERVE>vram_bytes ||
+                !m64ddx_desktop_mode(p->device,s->width,s->height,bpp,pitch,vram_bytes,&l,&m)) continue;
+            if (desktop_count==M64_DESKTOP_MAX) return;
+            uint16_t fallback=firmware_mode(s->width,s->height,16);
+            desktops[desktop_count++]=(struct m64_desktop){(uint16_t)s->width,(uint16_t)s->height,(uint16_t)bpp,
+                (uint16_t)pitch,fallback ? fallback : s->id,false};
+        }
+    }
+}
+static int desktop_index(uint16_t id)
+{
+    desktops_build();
+    unsigned i=(unsigned)id-M64_DESKTOP_FIRST;
+    return id>=M64_DESKTOP_FIRST && i<desktop_count ? (int)i : -1;
+}
+/* The default depth (Windows 98 Setup's choice) at the loader's size:
+ * 32 bpp, set natively while it qualifies, else 16 bpp. */
+static uint16_t desktop_preferred(void)
+{
+    const struct ciuki_boot_info *bi=bootinfo_get();
+    for (unsigned bpp=32;bpp>=16;bpp-=16) {
+        uint16_t id=firmware_mode(bi->fb_width,bi->fb_height,bpp);
+        if (id) return id;
+        for (unsigned i=0;i<desktop_count;i++)
+            if (!desktops[i].failed && desktops[i].width==bi->fb_width && desktops[i].height==bi->fb_height &&
+                desktops[i].bpp==bpp) return (uint16_t)(M64_DESKTOP_FIRST+i);
+    }
+    return 0;
+}
+static unsigned provider_desktop_modes(struct display_native_desktop *out,unsigned cap,uint16_t *preferred)
+{
+    desktops_build();
+    unsigned n=0;
+    *preferred=0;
+    /* A quarantined owner programs no new mode (contain real faults). */
+    if (engine.quarantined && !desktop_native()) return 0;
+    for (unsigned i=0;i<desktop_count && n<cap;i++) {
+        const struct m64_desktop *d=&desktops[i];
+        if (d->failed) continue;
+        out[n++]=(struct display_native_desktop){(uint16_t)(M64_DESKTOP_FIRST+i),d->width,d->height,d->bpp,d->pitch,d->fallback};
+    }
+    *preferred=desktop_preferred();
+    return n;
+}
+/* Scans out as asked: the CRTC the DDX programmed, read back (PIX_WIDTH of
+ * atiregs.h: 16 bpp 4, 32 bpp 6; CRTC_OFF_PITCH pitch in 8-pixel units,
+ * offset 0) and the port's own screen. */
+static const char *desktop_check(const struct m64_desktop *d,const struct m64_info *info)
+{
+    if (info->state!=XDDX_ACTIVE || info->width!=d->width || info->height!=d->height || info->bpp!=d->bpp ||
+        info->pitch_bytes!=d->pitch) return "geometry";
+    uint32_t gen=hw_peek(CRTC_GEN_CNTL),pitch=hw_peek(CRTC_OFF_PITCH);
+    if ((gen&(M64_CRTC_EN|M64_CRTC_EXT_DISP_EN))!=(M64_CRTC_EN|M64_CRTC_EXT_DISP_EN)) return "crtc_disabled";
+    if ((gen&M64_CRTC_PIX_WIDTH)!=(d->bpp==32 ? 6u : 4u)<<8) return "pixel_width";
+    if (pitch!=(uint32_t)(d->pitch/(d->bpp/8u)/8u)<<22) return "pitch";
+    return 0;
+}
+static uint32_t panel_reg(uint32_t index,unsigned which)
+{
+    hw_write(0,M64_LCD_INDEX,(index&~M64_LCD_REG_INDEX)|which);
+    return hw_peek(M64_LCD_DATA);
+}
+/* The panel registers as ATIModeSave reads them; LCD_INDEX is given back. */
+static void panel_read(int io,struct m64_panel_regs *r)
+{
+    *r=(struct m64_panel_regs){0};
+    if (io==1) {
+        r->gen=hw_peek(M64_LT_LCD_GEN_CTRL);
+        r->horz=hw_peek(M64_LT_HORZ_STRETCHING); r->vert=hw_peek(M64_LT_VERT_STRETCHING);
+    } else if (io==2) {
+        uint32_t index=hw_peek(M64_LCD_INDEX);
+        r->index=index;
+        r->config=panel_reg(index,M64_LCD_CONFIG_PANEL); r->gen=panel_reg(index,M64_LCD_GEN_CNTL);
+        r->horz=panel_reg(index,M64_LCD_HORZ_STRETCHING); r->vert=panel_reg(index,M64_LCD_VERT_STRETCHING);
+        r->ext_vert=panel_reg(index,M64_LCD_EXT_VERT_STRETCH);
+        hw_write(0,M64_LCD_INDEX,index);
+    }
+}
+/* After the set: every output the firmware lit is still lit, the panel is
+ * not display-disabled, its configuration and size are the firmware's, and
+ * stretching is on exactly when the mode is smaller than the panel (and the
+ * driver drives it, OptionPanelDisplay). 0 when the panel is as asked. */
+static const char *panel_check(const struct m64_desktop *d,const struct m64_info *info)
+{
+    if (info->panel_id<0 || !desktop_panel_io) return 0;
+    struct m64_panel_regs now;
+    panel_read(desktop_panel_io,&now);
+    desktop_panel_gen=now.gen;
+    const struct m64_panel_regs *was=&desktop_panel;
+    uint32_t lit=was->gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON);
+    if ((now.gen&lit)!=lit) return "panel_off";
+    if (desktop_panel_io==2) {
+        if (!(was->index&M64_LCD_DISPLAY_DIS) && (now.index&M64_LCD_DISPLAY_DIS)) return "panel_disabled";
+        if ((now.config^was->config)&~M64_LCD_DONT_SHADOW_HEND) return "panel_config";
+        if (((now.horz^was->horz)&M64_LCD_HORZ_PANEL_SIZE) || ((now.ext_vert^was->ext_vert)&M64_LCD_VERT_PANEL_SIZE))
+            return "panel_size";
+    }
+    bool h=info->panel_display && d->width<info->panel_width, v=info->panel_display && d->height<info->panel_height;
+    if (!!(now.horz&M64_LCD_STRETCH_EN)!=h || !!(now.vert&M64_LCD_STRETCH_EN)!=v) return "panel_stretch";
+    return 0;
+}
+/* After LeaveVT: the firmware's outputs and stretching are back. */
+static bool panel_restored(void)
+{
+    if (!desktop_panel_io) return true;
+    struct m64_panel_regs now;
+    panel_read(desktop_panel_io,&now);
+    const struct m64_panel_regs *was=&desktop_panel;
+    return !((now.gen^was->gen)&(M64_LCD_LCD_ON|M64_LCD_CRT_ON)) && !((now.horz^was->horz)&M64_LCD_STRETCH_EN) &&
+           !((now.vert^was->vert)&M64_LCD_STRETCH_EN) && !((now.index^was->index)&M64_LCD_DISPLAY_DIS);
+}
+static void desktop_pci(const struct pci_func *p)
+{
+    pci_id=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=p->bar[0]&~15u,.primary=true};
+    pci_id.bar[0]=pci_id.bar0; pci_id.bar_bytes[0]=0x1000000u;
+    pci_id.bar[1]=p->bar[1]&~3u; pci_id.bar_bytes[1]=256;
+    pci_id.bar[2]=p->bar[2]&~15u; pci_id.bar_bytes[2]=p->bar[2] ? PAGE_SIZE : 0;
+}
+/* LeaveVT of the screen in force (the desktop's or, for desktop_suspend,
+ * the desktop's before an application lease): the firmware mode back. */
+static int desktop_leave_vt(const char *why)
+{
+    const struct pci_func *p=single_adapter();
+    const struct m64_desktop *d=&desktops[desktop_in_force];
+    int e=p ? acquire(p,p->bar[0]&~15u,(uint32_t)d->pitch*d->height) : -ENODEV;
+    if (!e) e=m64ddx_lease_end(&ddx);
+    const char *seen=e ? "failed" : !desktop_reference ? "unproved" :
+        !((hw_peek(CRTC_GEN_CNTL)^desktop_crtc)&M64_CRTC_DISPLAY_BITS) && hw_peek(CRTC_OFF_PITCH)==desktop_off_pitch &&
+        panel_restored() ? "restored" : "changed";
+    klog("[mach64] desktop leave mode=%ux%ux%u why=%s result=%d picture=%s",d->width,d->height,d->bpp,why,e,seen);
+    /* Restores: a LeaveVT that left another scanout strikes the mode. */
+    if (!e && seen[0]=='c') desktops[desktop_in_force].failed=true;
+    (void)release();
+    return e;
+}
+static int desktop_suspend(void)
+{
+    int e=desktop_leave_vt("application");
+    if (!e) desktop_suspended=true;
+    else { m64_quarantine(&engine,"desktop_leave_failed"); desktop_in_force=-1; desktop_suspended=false; }
+    return e;
+}
+/* Inside an admitted change (or a provider end): the engine is stopped. */
+static int desktop_enter(unsigned index)
+{
+    struct m64_desktop *d=&desktops[index];
+    const struct pci_func *p=single_adapter();
+    if (!p || engine.active) return -EBUSY;
+    uint32_t bytes=(uint32_t)d->pitch*d->height;
+    desktop_pci(p);
+    ddx.services=&services;
+    if (m64ddx_arena_reserve(&arena)) {
+        klog("[mach64] desktop mode=%ux%ux%u method=native result=%d reason=arena_no_memory",d->width,d->height,d->bpp,-ENOMEM);
+        return -ENOMEM;
+    }
+    int e=acquire(p,pci_id.bar0,bytes);
+    if (e) {
+        m64ddx_arena_trim(&arena);
+        return e==-EINVAL || e==-ENODEV ? -EOPNOTSUPP : e;
+    }
+    /* The firmware scanout this set replaces: LeaveVT must give it back. */
+    desktop_crtc=hw_peek(CRTC_GEN_CNTL); desktop_off_pitch=hw_peek(CRTC_OFF_PITCH); desktop_reference=true;
+    desktop_panel_io=m64_port_chip_panel_io(chip);
+    panel_read(desktop_panel_io,&desktop_panel);
+    /* A new X server for the new configuration: the screens the idle port
+     * retains (the firmware's kept one, an earlier desktop or application
+     * layout) would not leave the arena room for a third PreInit. Nothing
+     * of them is on the screen: their LeaveVT already ran. */
+    if (ddx.port && !ddx.lease && !ddx.screen) m64ddx_close(&ddx);
+    if (m64ddx_arena_reserve(&arena)) { (void)release(); return -ENOMEM; }   /* the close may have returned it */
+    logs=log_panning=0;
+    ddx_ran=true;
+    e=m64ddx_lease_begin(&ddx,&pci_id,d->width,d->height,d->bpp,d->pitch,vram,cursor_ok);
+    struct m64_info info;
+    m64_port_info(ddx.port,&info);
+    desktop_panel_gen=0;
+    const char *check=e ? "enter" : desktop_check(d,&info);
+    if (!check) check=panel_check(d,&info);   /* round 3 (F1) */
+    int left=0;
+    if (!e && check) {
+        e=-EIO;
+        left=m64ddx_lease_end(&ddx);   /* LeaveVT: the firmware mode back */
+        if (left) m64_quarantine(&engine,"desktop_restore_failed");
+    }
+    /* fx-e500cursor: as at start; the desktop stays, without a hardware cursor. */
+    const char *why_cursor=e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) cursor_refuse(why_cursor,&info);
+    klog("[mach64] desktop mode=%ux%ux%u id=%x method=native result=%d check=%s panel=%d %ux%u stretch=%u clock=%ukHz "
+         "pitch=%u fallback=%x leave=%d lcd=%x/%x",d->width,d->height,d->bpp,M64_DESKTOP_FIRST+index,e,
+         check ? check : "pass",info.panel_id,info.panel_width,info.panel_height,
+         (unsigned)(info.panel_id>=0 && (d->width<info.panel_width || d->height<info.panel_height)),info.clock_khz,
+         d->pitch,d->fallback,left,desktop_panel.gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON),
+         desktop_panel_gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON));
+    if (e) {
+        /* A refusal before any register write (-EOPNOTSUPP, -ENOMEM,
+         * -EBUSY) is not a fault; anything after is (driver rule 1). */
+        if (e!=-EOPNOTSUPP && e!=-ENOMEM && e!=-EBUSY) d->failed=true;
+        if (desktop_in_force==(int)index) { desktop_in_force=-1; desktop_suspended=false; }
+        (void)release();
+        m64ddx_arena_trim(&arena);
+        return e;
+    }
+    desktop_in_force=(int)index; desktop_suspended=false;
+    /* The engine's start (fbdev's commit) takes the leases again. */
+    return release();
+}
+static int provider_desktop_set(uint16_t id,struct fb_device *out)
+{
+    int index=desktop_index(id);
+    if (index<0 || desktops[index].failed || !out) return -EOPNOTSUPP;
+    if (engine.quarantined) return -EOPNOTSUPP;
+    if (engine.active || ddx.screen || linear || (ddx.lease && !desktop_native())) return -EBUSY;
+    int e=0;
+    if (desktop_native()) {   /* another native mode: the firmware's first */
+        e=desktop_leave_vt("switch");
+        desktop_in_force=-1;
+        if (e) return e;
+    }
+    e=desktop_enter((unsigned)index);
+    if (e) return e;
+    const struct m64_desktop *d=&desktops[index];
+    const struct pci_func *p=single_adapter();
+    *out=(struct fb_device){.phys=p->bar[0]&~15u,.size=(uint32_t)d->pitch*d->height,.pitch=d->pitch,
+        .width=d->width,.height=d->height,.bpp=(uint8_t)d->bpp,.mode_id=id};
+    if (d->bpp==32) { out->red_size=out->green_size=out->blue_size=8; out->red_pos=16; out->green_pos=8; }
+    else { out->red_size=5; out->red_pos=11; out->green_size=6; out->green_pos=5; out->blue_size=5; }
+    return 0;
+}
+static int provider_desktop_leave(void)
+{
+    if (desktop_in_force<0) return 0;
+    if (desktop_suspended) {
+        /* An application lease holds the screen; its end restores the
+         * firmware mode and no desktop is set again. */
+        desktop_in_force=-1; desktop_suspended=false;
+        return 0;
+    }
+    if (engine.active) return -EBUSY;
+    int e=desktop_leave_vt("firmware");
+    desktop_in_force=-1;
+    if (e) m64_quarantine(&engine,"desktop_leave_failed");
+    return e;
+}
+
 static const struct display_mode_provider modes={
+    .desktop_modes=provider_desktop_modes,.desktop_set=provider_desktop_set,.desktop_leave=provider_desktop_leave,
     .supported=supported,.prepare=prepare,.begin=provider_begin,
     .write=provider_write,.end=provider_end,.complete=provider_complete,
     .lfb=provider_lfb,.publish=provider_publish,

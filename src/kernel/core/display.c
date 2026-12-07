@@ -48,6 +48,29 @@ static uint32_t render_console_refresh,render_console_request;
 static int render_console_retire(void);
 static struct fb_device present_previous;
 static uint32_t present_refresh_actual,present_refresh_request;
+/* fx-m64true: a desktop mode the display driver sets itself
+ * (display_mode_provider desktop_*). native_provider: the provider whose
+ * mode is in force (a slot reference like present_provider); native_base:
+ * the firmware mode its first set replaced, which the video BIOS still
+ * believes in (a DOS session ends there before the native set returns). */
+static const struct display_mode_provider *native_provider, *native_cached;
+static uint16_t native_base;
+static struct display_native_desktop native_list[DISPLAY_NATIVE_DESKTOP_MAX];
+static unsigned native_count;
+static uint16_t native_preferred;
+static uint32_t native_capacity;   /* largest native frame seen (fbdev's change window) */
+static bool power_native_desktop;
+/* The last native desktop set (or tried): a mode restored after the driver
+ * struck it from its inventory (or unbound) goes to its firmware fallback,
+ * never to an INT 10h set of an ID the BIOS does not know. */
+static struct display_native_desktop native_last;
+static const struct display_native_desktop *native_find(uint16_t id);
+static unsigned native_inventory(void);
+static int native_leave(void);
+/* As the loader would list it: linear, 5:6:5 at 16 bpp. */
+static struct ciuki_boot_display_mode native_entry(const struct display_native_desktop *n)
+{ return (struct ciuki_boot_display_mode){n->id,n->width,n->height,n->bpp,n->pitch,1,(uint8_t)(n->bpp==16 ? 6 : 0)}; }
+static int native_set(const struct display_native_desktop *, struct fb_device *, uint16_t known_base);
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
 static bool fullscreen_banked;
@@ -391,7 +414,13 @@ int display_refresh_query(struct ciuki_display_refresh *out)
         const struct ciuki_boot_display_mode *v=&g_boot.display.modes[i];
         if (v->id==mode && monitor_allows(&m,v)) { out->width=v->width;out->height=v->height;break; }
     }
-    if (!out->width) return -EINVAL;
+    if (!out->width) {
+        /* fx-m64true: the driver's own timings; no rate to choose. */
+        const struct display_native_desktop *n=native_find((uint16_t)mode);
+        if (!n) return -EINVAL;
+        out->width=n->width; out->height=n->height;
+        return 0;
+    }
     if (mode==fbdev_get()->mode_id) out->current_millihz=current_refresh;
     for(unsigned i=0;i<m.timing_count;i++) if(m.timings[i].width==out->width && m.timings[i].height==out->height) {
         uint32_t rate=m.timings[i].refresh_millihz; unsigned j=0;
@@ -419,6 +448,7 @@ int display_query(struct ciuki_display_info *out)
         memcpy(out->oem, b->oem, 64); memcpy(out->vendor, b->vendor, 64); memcpy(out->product, b->product, 64);
         struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
         (void)display_monitor_query(&monitor);
+        unsigned natives=native_inventory();   /* fx-m64true */
         for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
             const struct ciuki_boot_display_mode *m=&b->modes[i];
             if (!monitor_allows(&monitor,m)) continue;
@@ -426,8 +456,21 @@ int display_query(struct ciuki_display_info *out)
              * 1:5:5:5 16-bit modes (CIUKI_DISPLAY_MODE_X1R5G5B5). */
             uint8_t flags=m->linear ? (uint8_t)(CIUKI_DISPLAY_MODE_LINEAR |
                 (m->bpp==16 && m->green_size==5 ? CIUKI_DISPLAY_MODE_X1R5G5B5 : 0u)) : 0u;
+            if (natives && m->id==native_preferred && m->linear) flags|=CIUKI_DISPLAY_MODE_PREFERRED;
             out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,m->bpp,
                 m->pitch,flags,f->present && m->id==f->mode_id};
+        }
+        /* fx-m64true: the driver's own desktop modes, after the firmware's
+         * (Display Properties offers 16, 24 and 32 bpp on a Mach64 whose
+         * BIOS has no 32 bpp mode, as the Windows 98 ATI driver does). */
+        for (unsigned i=0;i<natives && out->mode_count<CIUKI_DISPLAY_MAX_MODES;i++) {
+            const struct display_native_desktop *n=&native_list[i];
+            struct ciuki_boot_display_mode entry=native_entry(n);
+            if (f->windowed || !monitor_allows(&monitor,&entry)) continue;
+            out->modes[out->mode_count++]=(struct ciuki_display_mode){n->id,n->width,n->height,n->bpp,n->pitch,
+                (uint8_t)(CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|
+                          (n->id==native_preferred ? CIUKI_DISPLAY_MODE_PREFERRED : 0u)),
+                f->present && n->id==f->mode_id};
         }
     } else if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
         out->vbe_version = g_boot.vbe_ctrl[4] | (uint32_t)g_boot.vbe_ctrl[5] << 8;
@@ -453,7 +496,145 @@ static const struct ciuki_boot_display_mode *listed(uint16_t id)
         if (g_boot.display.modes[i].id == id && (g_boot.display.modes[i].linear != fbdev_get()->windowed) &&
             monitor_allows(&monitor,&g_boot.display.modes[i]))
             return &g_boot.display.modes[i];
+    /* fx-m64true: a native desktop mode, as the firmware would list it. A
+     * caller holds one result while asking for another (display_set_impl:
+     * the target, then the mode in force), hence a small ring of entries. */
+    static struct ciuki_boot_display_mode native[4];
+    static unsigned next;
+    const struct display_native_desktop *n=fbdev_get()->windowed ? 0 : native_find(id);
+    if (!n) return 0;
+    struct ciuki_boot_display_mode *slot=&native[next++%4u];
+    *slot=native_entry(n);
+    return monitor_allows(&monitor,slot) ? slot : 0;
+}
+
+/* ---- fx-m64true: desktop modes the display driver sets itself ----
+ * The provider is bound on a present frame (the binding proves the frame's
+ * lease, display_driver_select/owns); inside a change, where that lease is
+ * quiescing, the last bound one answers. Calls run with the bound module
+ * pinned (display_driver_enter), as the KMS provider's do. */
+static bool native_capable(const struct display_mode_provider *p)
+{ return p && p->desktop_modes && p->desktop_set && p->desktop_leave; }
+static bool native_enter(struct display_binding_ref *ref)
+{
+    memset(ref,0,sizeof(*ref));
+    return !display_driver_enter || display_driver_enter(ref);
+}
+static void native_exit(const struct display_binding_ref *ref) { if (display_driver_leave) display_driver_leave(ref); }
+static const struct display_mode_provider *native_bind(void)
+{
+    if (kms_inventory() || kms_attached || kms_returned || fbdev_get()->windowed) return 0;
+    if (native_provider) return native_provider;
+    if (fbdev_get()->present) {
+        const struct display_mode_provider *p=0;
+        native_cached=!display_driver_mode_bind(fbdev_get(),&p) && native_capable(p) ? p : 0;
+    }
+    return native_cached;
+}
+static bool boot_listed_id(uint16_t id)
+{
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) if (g_boot.display.modes[i].id==id) return true;
+    return false;
+}
+static unsigned native_inventory(void)
+{
+    native_count=0; native_preferred=0;
+    const struct display_mode_provider *p=native_bind();
+    struct display_binding_ref ref;
+    if (!p || !native_enter(&ref)) return 0;
+    uint16_t preferred=0;
+    unsigned n=p->desktop_modes(native_list,DISPLAY_NATIVE_DESKTOP_MAX,&preferred);
+    native_exit(&ref);
+    if (n>DISPLAY_NATIVE_DESKTOP_MAX) n=DISPLAY_NATIVE_DESKTOP_MAX;
+    unsigned kept=0;
+    for (unsigned i=0;i<n;i++) {
+        struct display_native_desktop m=native_list[i];
+        /* A native ID never aliases a firmware one; its fallback is one. */
+        if (!m.id || boot_listed_id(m.id) || !m.width || !m.height || m.width>2048 || m.height>2048 ||
+            (m.bpp!=16 && m.bpp!=32) || m.pitch<m.width*(m.bpp/8u)) continue;
+        if (m.fallback && !boot_listed_id(m.fallback)) m.fallback=0;
+        uint32_t bytes=(uint32_t)m.pitch*m.height;
+        if (bytes>native_capacity) native_capacity=bytes;
+        native_list[kept++]=m;
+    }
+    native_count=kept;
+    native_preferred=preferred;
+    return kept;
+}
+/* fbdev's change window covers the largest frame a change may commit. */
+uint32_t display_native_capacity(void) { return native_capacity; }
+static const struct display_native_desktop *native_find(uint16_t id)
+{
+    if (!id || boot_listed_id(id)) return 0;
+    native_inventory();
+    for (unsigned i=0;i<native_count;i++) if (native_list[i].id==id) return &native_list[i];
     return 0;
+}
+static bool native_former(uint16_t id) { return id && id==native_last.id && !boot_listed_id(id) && !native_find(id); }
+/* fx-m64true round 3 (review F5): a LeaveVT that failed leaves the driver
+ * with nothing in force (it quarantined its engine) while the provider stays
+ * here; the next leave then returns 0 without giving the BIOS its mode back.
+ * That is the recovery ladder's containment, recorded as such. */
+static bool native_leave_failed;
+static int native_leave(void)
+{
+    const struct display_mode_provider *p=native_provider;
+    if (!p) return 0;
+    struct display_binding_ref ref;
+    if (!native_enter(&ref)) return -EBUSY;
+    int e=p->desktop_leave();
+    native_exit(&ref);
+    klog("[display] native_desktop phase=leave base=%u result=%d%s",native_base,e,
+         !e && native_leave_failed ? " after=failed restored=none" : "");
+    native_leave_failed=e!=0;
+    if (!e) native_provider=0;
+    return e;
+}
+/* Programs the native mode (no commit): desktop_set inside the admitted
+ * change. The firmware mode in force is the base the BIOS believes in.
+ * Round 3 (review F6): a caller that knows it (the DOS session's return
+ * through native_base) passes it; a native mode recorded in fbdev after a
+ * LeaveVT (power resume) means the BIOS holds the base that LeaveVT gave
+ * back, not the loader's boot mode. */
+static int native_set(const struct display_native_desktop *n,struct fb_device *out,uint16_t known_base)
+{
+    const struct display_mode_provider *p=native_bind();
+    if (!p) return -ENODEV;
+    if (requested_refresh) return -EOPNOTSUPP; /* the driver's own timings, no EDID rate */
+    uint16_t current=fbdev_get()->mode_id;
+    uint16_t base=native_provider ? native_base : known_base ? known_base : boot_listed_id(current) ? current :
+        native_base && current && current==native_last.id ? native_base : g_boot.vbe_mode;
+    struct display_binding_ref ref;
+    if (!native_enter(&ref)) return -EBUSY;
+    memset(out,0,sizeof(*out));
+    native_last=*n;
+    int e=p->desktop_set(n->id,out);
+    native_exit(&ref);
+    if (e) { native_provider=0; return e; } /* the firmware mode is back */
+    native_provider=p; native_base=base;
+    out->mode_id=n->id;
+    if (out->width!=n->width || out->height!=n->height || out->bpp!=n->bpp || out->pitch!=n->pitch) return -EIO;
+    return 0;
+}
+/* apply() of a native ID: set, commit, else the driver rule 1 fallback to
+ * the firmware path (its 16 bpp mode at the same size). */
+static int apply(uint16_t id, struct fb_device *out);
+static int mode_failure(uint16_t id, const char *stage, int error);
+static int apply_native(const struct display_native_desktop *wanted,struct fb_device *out)
+{
+    const struct display_native_desktop n=*wanted;
+    int e=native_set(&n,out,0);
+    if (!e) e=frame_commit(out);
+    if (!e) {current_refresh=current_refresh_request=0;fbdev_change_clear();}
+    klog("[display] native_desktop phase=set mode=%u %ux%ux%u base=%u result=%d",n.id,n.width,n.height,n.bpp,
+         native_base,e);
+    if (!e) return 0;
+    int failed=mode_failure(n.id,"native-set",e);
+    if (!n.fallback) return failed;
+    e=biosvm_video_prepare();
+    if (!e) e=apply(n.fallback,out); /* leaves a native mode in force first */
+    klog("[display] native_desktop phase=fallback mode=%u fallback=%u result=%d",n.id,n.fallback,e);
+    return e;
 }
 
 static void log_mode(uint16_t mode, int result)
@@ -484,6 +665,19 @@ static int apply(uint16_t id, struct fb_device *out)
     uint8_t info[256];
     uint32_t rate=requested_refresh;
     int e;
+    const struct display_native_desktop *native=native_find(id);
+    if (native) return apply_native(native,out);
+    if (native_former(id)) {
+        klog("[display] native_desktop phase=withdrawn mode=%u fallback=%u",id,native_last.fallback);
+        if (!native_last.fallback) return mode_failure(id,"native-withdrawn",-EOPNOTSUPP);
+        id=native_last.fallback;
+    }
+    /* fx-m64true (fx-q3vbe rule): the BIOS's view is its own last mode;
+     * LeaveVT gives that mode back before INT 10h runs. */
+    if (native_provider) {
+        e=native_leave();
+        if (e) return mode_failure(id,"native-leave",e);
+    }
     if(rate && !kms_inventory()) {
         const struct ciuki_boot_display_mode *m=listed(id);uint8_t timing[59];
         if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
@@ -944,7 +1138,10 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                                  .present=true};
     bool kms_mode=delegated && !provider && !returning && kms_attached && !kms_returned && !kms_latched && kms &&
         kms->mode_valid && kms->mode && !requested_refresh && !kms->mode_valid(kms->ctx,&kms_target);
-    const char *path = kms_mode ? "kms-randr" : !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
+    /* fx-m64true: a desktop mode the driver sets itself (no INT 10h). */
+    bool native_target=!kms_mode && !provider && native_find(id);
+    const char *path = kms_mode ? "kms-randr" : native_target ? "native-desktop" : !provider ? "firmware-vbe" :
+        returning ? "native-return" : "native-driver";
     switching = true;
     /* fx-hlshell: the phases of this transition, for one cost record (T23
      * boot 141: a game-to-menu switch spent 272 ms in the desktop's restore
@@ -956,7 +1153,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         present_previous=previous;
         present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
     }
-    int e = provider || kms_mode ? 0 : biosvm_video_prepare();
+    int e = provider || kms_mode || native_target ? 0 : biosvm_video_prepare();
     if (e) {
         switching = false;
         int result=mode_failure(id,"bios-prepare",e);
@@ -1519,6 +1716,9 @@ int display_handback_admit(void)
     /* The stop may unregister the provider. Preserve its firmware ID
      * before then: the published console ID belongs to the KMS inventory. */
     handback_mode=kms_inventory() ? kms->firmware_mode : fbdev_get()->mode_id;
+    /* fx-m64true: a native desktop's module is going; the ladder sets the
+     * firmware mode the native set replaced (apply leaves it first). */
+    if (native_provider) handback_mode=native_base;
     handback_admitted=false;
     int e=change_begin_firmware(fbdev_change_recover_begin,true);
     if (!e) { handback_admitted=true; return 0; }
@@ -1561,12 +1761,15 @@ unsigned display_slot_references(uint32_t lo, uint32_t hi)
     if (present_provider && b>=lo && b<hi) n++;
     uint32_t c=(uint32_t)(uintptr_t)render_console_provider;
     if (render_console_provider && c>=lo && c<hi) n++;
+    uint32_t d=(uint32_t)(uintptr_t)native_provider;   /* fx-m64true */
+    if (native_provider && d>=lo && d<hi) n++;
     return n+display_kms_references(lo,hi);
 }
 void display_unbind_clear(void)
 {
     fullscreen_provider=0; present_provider=0; render_console_provider=0;
     kms=0;
+    native_provider=native_cached=0; native_count=0; /* fx-m64true */
 }
 
 static bool recovery_retry_pending,recovery_retry_running;
@@ -1732,6 +1935,18 @@ static int monitor_power_run(int state)
         int slept=display_monitor_power_native(state==1 ? 1 : 3);
         if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
         if (slept!=-EOPNOTSUPP) return slept;
+    }
+    /* fx-m64true round 3 (review F3): a desktop mode the display driver set
+     * itself is no mode the video BIOS knows (fx-q3vbe rule), so its DPMS
+     * (VBE 4F10h, or a firmware-backed driver's) never runs on it: only
+     * the driver's own (upstream ATIMach64SetDPMSMode: LCD_ON on a panel,
+     * the CRTC sync disables), above. When that one cannot serve (no
+     * engine, quarantined, a change or a 2D operation in flight) the
+     * monitor stays on, as for a monitor without DPMS; the desktop's next
+     * idle period asks again. */
+    if (!monitor_asleep && native_provider) {
+        klog("[display] monitor_power state=%d provider=native-desktop result=%d reason=no_firmware_dpms",state,-EOPNOTSUPP);
+        return -EOPNOTSUPP;
     }
     int e=biosvm_video_prepare();
     if (e) return e;
@@ -1916,17 +2131,25 @@ int display_power_suspend(void)
         power_kms=power_display_saved=true;
         return 0;
     }
-    e=power_suspend_kept();
+    /* fx-m64true: a native desktop is never kept by the firmware's state
+     * save: LeaveVT gives the BIOS its mode first, the resume sets it again. */
+    power_native_desktop=native_provider!=0;
+    e=power_native_desktop ? 1 : power_suspend_kept();
     if(e<=0){if(e)(void)grants_display_suspend(false);else power_render_console=native_console;return e;}
     e=change_begin_firmware(fbdev_change_begin,false);if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
     const struct display_driver *driver=display_driver_bound();
-    e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
+    e=native_leave();
+    if(!e)e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
     power_video_valid=!e;
     /* VBE state save is optional. A normalized mode/CRTC reprogram is a
      * supported fallback; an execution fault remains a hard refusal. */
     if(e && e!=-EOPNOTSUPP){
-        int restored=fbdev_change_commit(&power_display);
+        struct fb_device again;
+        /* fx-m64true: the native desktop left (or not): set it again. */
+        int restored=power_native_desktop ? apply(power_display.mode_id,&again) :
+            fbdev_change_commit(&power_display);
+        power_native_desktop=false;
         if(restored && power_devices_resume_failed)power_devices_resume_failed();
         switching=false;fbdev_change_end();(void)grants_display_suspend(false);changed();
         return restored ? restored : e;
@@ -1998,6 +2221,10 @@ int display_power_resume(void)
         changed();return power_render_console_resume(e);
     }
     int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
+    /* fx-m64true: the firmware's state is its own mode; the native desktop
+     * is set again (apply: native set, else its firmware fallback). */
+    if(power_native_desktop)e=-EOPNOTSUPP; /* apply: native set, or the withdrawn mode's fallback */
+    power_native_desktop=false;
     if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
         e=apply(power_display.mode_id,&restored);requested_refresh=request;}
     else e=fbdev_change_commit(&power_display);
@@ -2403,7 +2630,9 @@ int display_fullscreen_begin(uint16_t mode)
         uint8_t info[256];
         const struct dos_video_mode *packed=dos_video_mode(mode);
         uint16_t firmware=packed ? fullscreen_firmware(mode) : mode;
-        e=biosvm_video_fullscreen_begin(firmware,info);
+        /* fx-m64true: the video BIOS takes over from its own mode (LeaveVT). */
+        e=native_leave();
+        if (!e) e=biosvm_video_fullscreen_begin(firmware,info);
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */
@@ -2450,7 +2679,9 @@ static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force
             fullscreen_provider->complete(true);
             fullscreen_provider=0; fullscreen_native=false;
             uint8_t info[256];
-            e=biosvm_video_fullscreen_begin(m ? fullscreen_firmware(mode) : mode,info);
+            /* fx-m64true: the provider's end set the native desktop again. */
+            e=native_leave();
+            if (!e) e=biosvm_video_fullscreen_begin(m ? fullscreen_firmware(mode) : mode,info);
             if (!e && crtc) e=biosvm_video_fullscreen_timing(fullscreen_firmware(mode),crtc,info);
             if (!e && m) e=fullscreen_map(mode,info);
         }
@@ -2544,16 +2775,28 @@ int display_fullscreen_end(void)
      * between the local releases above and the owner that restores the
      * desktop, so the next log names the step that did not finish. */
     display_fullscreen_checkpoint(fullscreen_native ? "native-restore" : "firmware-restore",0);
+    /* fx-m64true: a native desktop returns through the BIOS's own mode
+     * (the one its LeaveVT restored before the session) and its native set. */
+    const struct display_native_desktop *native_desktop=fullscreen_native ? 0 : native_find(previous.mode_id);
     if (fullscreen_native) {
         e=native_result=fullscreen_provider->end();
         next=previous; /* only remap the saved layout after native proof */
+    } else if (native_desktop) {
+        struct display_native_desktop wanted=*native_desktop;
+        e=biosvm_video_fullscreen_end(native_base,info);
+        if (!e) e=native_set(&wanted,&next,native_base);   /* round 3 (F6): the BIOS's mode is native_base */
+        klog("[display] fullscreen_restore provider=native-desktop mode=%u base=%u result=%d",previous.mode_id,native_base,e);
     } else {
-        e=biosvm_video_fullscreen_end(previous.mode_id,info);
-        if (!e) e=fbdev_mode_decode(previous.mode_id,info,&next);
+        /* A withdrawn native desktop: the BIOS's mode, then restore()'s
+         * apply() to the fallback (the geometry check below fails). */
+        bool former=native_former(previous.mode_id);
+        uint16_t firmware_id=former ? native_base : previous.mode_id;
+        e=biosvm_video_fullscreen_end(firmware_id,info);
+        if (!e) e=fbdev_mode_decode(firmware_id,info,&next);
         /* Combined round (review VID-1): a broker timeout on the return
          * skips the reapply (it needs the same broker) and goes straight to
          * the restore() fallback, as fx-q3lease intended. */
-        else if (!kms_returned && e!=-V86_ETIMEDOUT && biosvm_video_fullscreen_reapply &&
+        else if (!former && !kms_returned && e!=-V86_ETIMEDOUT && biosvm_video_fullscreen_reapply &&
                  !biosvm_video_fullscreen_reapply()) {
             /* fx-e500vid (Armada E500 boot 138): the entry's BIOS faulted
              * before any mode set or port write (INT 10h 4F00h refused

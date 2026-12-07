@@ -439,6 +439,38 @@ static void qualification(void)
         M.device.sample_count,M.device.max_channel_error,M.device.max_depth_error,MACH64_3D_PHASES,M.device.precision_samples,
         M.device.measured_filter_levels[0],M.device.measured_filter_levels[1],(unsigned long long)M.writes);
     m64m_destroy();
+    /* fx-m64true: the Armada E500 heap (upd13r boot 152 "[3d] probe
+     * result=blocked reason=mode_heap"): Rage Mobility, VBE total 8323072
+     * bytes, cursor image at ATIPreInit's 7FFC00h. Packed 24 bpp (mode 118h)
+     * stays refused (the Mesa mach64 driver renders 16/32 bpp only); the
+     * native 1024x768x32 desktop leaves the heap above its 3 MiB frame and
+     * below the VBE total, room for the minimum qualification. */
+    {
+        struct m64_engine e500={.vram_bytes=8323072u,.cursor=(uint8_t *)1,.cursor_offset=0x7ffc00u};
+        struct fb_device packed={.present=true,.width=1024,.height=768,.bpp=24,.pitch=3072,.size=3072u*768,
+            .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.phys=0xe0000000,.mapped=(uint8_t *)0x1000};
+        struct fb_device native=packed; native.bpp=32; native.pitch=4096; native.size=4096u*768;
+        struct fb_device high=packed; high.bpp=16; high.pitch=2048; high.size=2048u*768;
+        high.red_size=5; high.red_pos=11; high.green_size=6; high.green_pos=5; high.blue_size=5;
+        struct render3d_extent heap; uint32_t minimum=0,full=0;
+        CHECK(mach64_3d_mode_heap(&e500,&packed,&heap,&minimum,&full)==-EOPNOTSUPP);
+        CHECK(!mach64_3d_mode_heap(&e500,&native,&heap,&minimum,&full));
+        CHECK(heap.first==3u*1024*1024 && heap.first+heap.bytes==0x7f0000u && heap.bytes>=minimum);
+        /* Q2 at 1024x768x32 does not fit 8 MiB: front 3 MiB, back 3 MiB,
+         * depth 1.5 MiB leave no texture heap, the case where upstream
+         * disables DRI on PCI (atiscreen.c 160-161 layout comment,
+         * atimach64exa.c 470-511 "Not enough memory for local textures").
+         * The owner's probe then ends at reason=fullsize_heap after Q1. */
+        CHECK(full>heap.bytes);
+        uint32_t heap_1024=heap.bytes;
+        struct fb_device svga=native; svga.width=800; svga.height=600; svga.pitch=3200; svga.size=3200u*600;
+        CHECK(!mach64_3d_mode_heap(&e500,&svga,&heap,&minimum,&full) && full<=heap.bytes);
+        printf("PASS fx-m64true E500 800x600x32: full %u bytes fits heap %u\n",full,heap.bytes);
+        CHECK(!mach64_3d_mode_heap(&e500,&native,&heap,&minimum,&full) && heap.bytes==heap_1024);
+        CHECK(!mach64_3d_mode_heap(&e500,&high,&heap,&minimum,&full) && heap.first==1536u*1024);
+        printf("PASS fx-m64true E500 heap: 24 bpp refused, 1024x768x32 heap %u bytes at %x (minimum %u, full %u)\n",
+            (unsigned)(0x7f0000u-3u*1024*1024),3u*1024*1024,minimum,full);
+    }
     /* Depth truncation instead of rounding stays inside the +-1 envelope. */
     m64m_init(320,240); M.depth_truncate=true;
     CHECK(!qualify(320,240,before) && M.device.qualified); m64m_destroy();

@@ -9168,6 +9168,20 @@ program can tell it from a 5:6:5 mode before setting it.
 ```c
 #define CIUKI_DISPLAY_MODE_LINEAR 1u
 #define CIUKI_DISPLAY_MODE_X1R5G5B5 2u
+```
+
+fx-m64true: the display driver sets this mode itself (its DDX's mode
+set), not the video BIOS, which does not list it (Mach64 32 bpp).
+
+```c
+#define CIUKI_DISPLAY_MODE_NATIVE 4u
+```
+
+fx-m64true: the display driver's default desktop mode for a user who has
+chosen none (Windows 98 Setup's depth choice): at most one entry.
+
+```c
+#define CIUKI_DISPLAY_MODE_PREFERRED 8u
 struct ciuki_display_mode {
     uint16_t id;
     uint16_t width;

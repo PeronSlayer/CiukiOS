@@ -31,6 +31,9 @@ CKM_EXPORT int display_monitor_acpi_panel_edid(uint8_t *out, unsigned bytes);
 int display_refresh_query(struct ciuki_display_refresh *);
 /* fx-hlplay round 5: refresh of the programmed CRTC timing in mHz, 0 unknown. */
 uint32_t display_refresh_millihz(void);
+/* fx-m64true: the largest frame of the display driver's own desktop modes
+ * (display.c's cached inventory), for fbdev's change window. */
+uint32_t display_native_capacity(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);

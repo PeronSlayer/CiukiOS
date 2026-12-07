@@ -21,6 +21,7 @@
 #include "sound_storage.h"
 #include "media_notice.h"
 #include "settings_io.h"
+#include "display_default.h"   /* fx-m64true round 2 */
 #include "users_worker.h"
 #include "shortcut_io.h"
 #include "schedsvc.h"
@@ -2549,6 +2550,114 @@ static int desktop_compose_stall(struct desktop *d,char *line,size_t size)
     if (m<=0 || (size_t)m>=size-(size_t)n) { line[0]=0; return 0; }
     return n+m;
 }
+/* fx-m64true: with no saved choice, the desktop starts in the mode the
+ * display driver marks preferred (the Mach64 DDX: 32 bpp at the panel size
+ * when its native set qualifies, else 16 bpp). It is never saved: Display
+ * Properties owns the durable choice, and a refusal or the kernel's
+ * firmware fallback leaves the mode in force without a notice.
+ * Round 2 (decision 4): a natively set default that failed its test on an
+ * earlier boot of the same adapter and driver is not applied again; its
+ * firmware 16 bpp mode is used instead (display_default.h). */
+static struct desk_display_default display_default_record;
+static struct desk_dd_pending display_default_pending;
+static void display_default_store(const struct desk_display_default *r,const char *why)
+{
+    char text[DESK_DISPLAY_DEFAULT_TEXT];
+    int n=desk_dd_format(r,text,sizeof(text));
+    int e=n>0 ? cfg_write_at(DESK_DISPLAY_DEFAULT_PATH,DESK_DISPLAY_DEFAULT_TEMP,text,(size_t)n) : EINVAL;
+    fprintf(stderr,"[desktop] display_default record=%s mode=%ux%ux%u why=%s error=%d\n",
+        r->state==DESK_DD_FAILED ? "failed" : "attempt",r->width,r->height,r->bpp,why,e);
+}
+/* Round 3 (review F2a): the removal is as durable as the attempt it ends:
+ * a power cut after it must not leave the attempt on disk (the next boot
+ * would count it as failed). The parent directory's fsync commits the FAT
+ * volume's directory entry, as the settings writers' (wallpaper_io.c,
+ * dialup.c). */
+static void display_default_remove(const char *why)
+{
+    char spelled[256];
+    const char *path=ciuki_settings_path(DESK_DISPLAY_DEFAULT_PATH,spelled,sizeof(spelled));
+    int e=unlink(path) ? errno : 0, synced=0;
+    if (e==ENOENT) e=0;
+    else if (!e) {
+        char parent[256];
+        size_t n=strlen(path);
+        const char *slash=strrchr(path,'/');
+        if (!slash || n>=sizeof(parent)) synced=EINVAL;
+        else {
+            size_t keep=slash==path ? 1 : (size_t)(slash-path);
+            memcpy(parent,path,keep); parent[keep]=0;
+            int dir=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+            if (dir<0) synced=errno;
+            else { if (fsync(dir)) synced=errno; if (close(dir) && !synced) synced=errno; }
+        }
+    }
+    fprintf(stderr,"[desktop] display_default record=removed why=%s error=%d sync=%d\n",why,e,synced);
+}
+/* The kernel replaced the default (its fallback) or refused it: "failed"
+ * only when the driver struck the mode (desk_dd_struck); otherwise the
+ * refusal was no failed test and the record goes. An inventory that cannot
+ * be read keeps the safe answer (failed). */
+static void display_default_replaced(const char *why)
+{
+    struct ciuki_display_info info={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(info)};
+    int queried=!ciuki_display_query(&info);
+    int struck=!queried || desk_dd_struck(&info,&display_default_record);
+    fprintf(stderr,"[desktop] display_default replaced mode=%ux%ux%u why=%s struck=%d queried=%d\n",
+        display_default_record.width,display_default_record.height,display_default_record.bpp,why,struck,queried);
+    if (struck) { display_default_record.state=DESK_DD_FAILED; display_default_store(&display_default_record,why); }
+    else display_default_remove("not-struck");
+}
+static void display_start_preferred(struct desktop *d,const struct ciuki_display_info *info)
+{
+    char text[DESK_DISPLAY_DEFAULT_TEXT];
+    size_t n=0;
+    struct desk_display_default record,next;
+    int have=!cfg_read_at(DESK_DISPLAY_DEFAULT_PATH,text,sizeof(text),&n);
+    int malformed=have && desk_dd_parse(text,n,&record);
+    if (malformed) { display_default_remove("malformed"); have=0; }
+    int action,skipped;
+    uint16_t mode=desk_dd_choose(info,&record,have,d->build_identity,&action,&next,&skipped);
+    if (skipped) fprintf(stderr,"[desktop] display_default skipped mode=%ux%ux%u state=%s instead=%u\n",
+        record.width,record.height,record.bpp,record.state==DESK_DD_ATTEMPT ? "attempt-unended" : "failed",mode);
+    if (action==DESK_DD_REMOVE) display_default_remove("identity");
+    else if (action==DESK_DD_WRITE && next.state==DESK_DD_FAILED) display_default_store(&next,"unended");
+    if (!mode) return;
+    /* The attempt is durable before the mode is set: a boot that never
+     * finishes it leaves it, and the next boot counts it as failed. */
+    int armed=action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT;
+    if (armed) display_default_store(&next,"before-set");
+    display_default_record=next;
+    int e=display_apply(d,mode);
+    if (e) {
+        /* A refusal before any change is no failed test; -EIO is the
+         * kernel's failed set without a fallback in force, a failure only
+         * when the driver struck the mode (round 3). */
+        if (armed && e==-EIO) display_default_replaced("set");
+        else if (armed) display_default_remove("refused");
+        return;
+    }
+    d->display_start_mode=mode; d->display_start_default=1;
+    display_default_pending=(struct desk_dd_pending){.armed=armed};
+}
+/* Each turn, after the frame commit (desk_display_frame_commit): the record
+ * of a natively set default is removed on the first user input after a
+ * complete frame showed it (round 3, review F1), and is "failed" when the
+ * kernel's fallback replaced a mode the driver struck (review F2b). */
+static void display_default_settle(struct desktop *d)
+{
+    int outcome=d->display_default_outcome;
+    d->display_default_outcome=0;
+    switch (desk_dd_settle(&display_default_pending,outcome,d->inputs)) {
+    case DESK_DD_SETTLE_SHOWN:
+        fprintf(stderr,"[desktop] display_default shown mode=%ux%ux%u until=first_input\n",
+            display_default_record.width,display_default_record.height,display_default_record.bpp);
+        break;
+    case DESK_DD_SETTLE_CONFIRMED: display_default_remove("input"); break;
+    case DESK_DD_SETTLE_REPLACED: display_default_replaced("fallback"); break;
+    default: break;
+    }
+}
 static void display_start(struct desktop *d)
 {
     d->display_set = display_apply;
@@ -2560,7 +2669,9 @@ static void display_start(struct desktop *d)
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) == sizeof(counter)) d->display_counter = counter;
     uint16_t wanted = d->sh.cfg.display_mode;
-    if (d->safe_mode || d->sh.gate || !wanted || (wanted == d->display_mode && !d->sh.cfg.display_refresh)) return;
+    if (d->safe_mode || d->sh.gate) return;
+    if (!wanted) { display_start_preferred(d,&info); return; }
+    if (wanted == d->display_mode && !d->sh.cfg.display_refresh) return;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].id == wanted) {
         const struct ciuki_display_mode *m=&info.modes[i];
         /* The kernel skips identical layouts even when firmware IDs alias.
@@ -6428,6 +6539,7 @@ int main(int argc, char **argv)
         desk_upper_fixture_tick(d);
         desk_w32_fixture_tick(d);
         int mode_frame=desk_display_frame_commit(d,redraw);
+        display_default_settle(d);   /* fx-m64true round 2 */
         if (mode_frame) {
             desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
         }

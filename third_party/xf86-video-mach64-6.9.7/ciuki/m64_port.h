@@ -96,6 +96,12 @@ bool m64_port_chip_dri(int chip);
 bool m64_port_chip_early(int chip);
 /* ATIPreInit rgbBits: 6 on the 88800GX/CX, 8 on the 264CT and later. */
 unsigned m64_port_chip_dac_bits(int chip);
+/* fx-m64true round 3: how `chip` exposes its LCD panel interface
+ * (atiregs.h; atimode.c ATIModePreInit/ATIModeSet): 1 on the 264LT (block
+ * registers LCD_GEN_CTRL 35h, HORZ_STRETCHING 32h, VERT_STRETCHING 33h),
+ * 2 on the 264LT Pro, XL and Mobility (indexed through LCD_INDEX 29h and
+ * LCD_DATA 2Ah), 0 on chips without one. */
+int m64_port_chip_panel_io(int chip);
 int m64_port_leave(struct xddx *);
 int m64_port_close(struct xddx *);
 void m64_port_destroy(struct xddx *);
