@@ -87,6 +87,12 @@ int fbdev_change_begin(void);
  * (drivers/video/drm/drm.c drm_reap). An atomic read, no lock: callable in
  * any context. */
 CKM_EXPORT bool fbdev_change_pending(void);
+/* fx-modeset round 3 (N1): true only on the task running the accelerator
+ * stop inside a mode change's own admission (fbdev_change_begin, not a
+ * recovery): never for fbdev_power_stop, a recovery or a diagnostic stop.
+ * The Savage owner gives a native lease's return to the provider's LeaveVT
+ * only in that stop (s3savage/owner.c lease_handover). No lock. */
+CKM_EXPORT bool fbdev_change_stopping(void);
 /* fx-kmod K2: a display attempt (marker worker) is queued or running (drivers/fbdev.c). */
 CKM_EXPORT bool fbdev_attempts_busy(void);
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P3):

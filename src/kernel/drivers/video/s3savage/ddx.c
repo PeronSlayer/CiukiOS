@@ -491,7 +491,7 @@ int savage_ddx_screen_init(struct savage_ddx *d, const struct savage_ddx_mode *m
     d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_ACTIVE;
     return d->error;
 }
-int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+static int attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch,bool reset)
 {
     if (!d || d->state!=SAVAGE_DDX_READY || !m || m->HDisplay<1 || m->VDisplay<1 ||
         m->HDisplay>2048 || m->VDisplay>2048 || (bpp!=8 && bpp!=15 && bpp!=16 && bpp!=32) ||
@@ -506,6 +506,11 @@ int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsig
     d->screen.virtualX=d->screen.displayWidth=(int)(pitch/(storage_bits(bpp)/8u));
     d->sav.Bpl=(int)pitch;
     SavageSave(&d->screen);
+    /* fx-modeset round 2 (F4): upstream EnterVT's order, SavageModeInit ->
+     * SavageWriteMode(..., TRUE): SavageGEReset "if (Entering)" before
+     * SavageInitialize2DEngine and SavageSetGBD (xf86-video-savage 2.3.9
+     * savage_driver.c 2875-2876, 2904-2909); from_timeout 0 as there. */
+    if (!d->error && reset) SavageGEReset(&d->screen,0,__LINE__,__FILE__);
     if (!d->error) {
         shadow_program(d);
         SavageInitialize2DEngine(&d->screen);
@@ -514,6 +519,10 @@ int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsig
     d->state=d->error?SAVAGE_DDX_FAULT:SAVAGE_DDX_ACTIVE;
     return d->error;
 }
+int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+{ return attach(d,m,bpp,pitch,false); }
+int savage_ddx_attach_reset(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+{ return attach(d,m,bpp,pitch,true); }
 int savage_ddx_switch_mode(struct savage_ddx *d, const struct savage_ddx_mode *m, unsigned bpp)
 {
     if (!d || d->state!=SAVAGE_DDX_ACTIVE) return -16;

@@ -137,12 +137,18 @@ static int ddx_timing(uint16_t mode,const uint8_t crtc[59])
 {assert(crtc);ddx_timings++;return native_set_mode(mode);}
 static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
+/* fx-modeset round 2: the provider's return window (display_mode_provider
+ * return_open): opened just before the framebuffer stop of a native
+ * return, closed after its end or when the transaction failed before it. */
+static unsigned return_opens,return_closes,return_open_stops,return_open_ends;
+static bool return_is_open;
+static void fixture_return_open(bool open); /* after display.c (its state) */
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank; fx-modeset round 2: no return_open */
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,fixture_return_open
 };
 /* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
 static bool indexed_fixture;
@@ -175,7 +181,7 @@ static int indexed_vblank(void)
 { assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
-    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL};
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL,NULL};
 static const struct display_mode_provider *provider_override;
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 { (void)fb; return provider_override ? provider_override : is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
@@ -580,6 +586,13 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t n) { copies++; if (dst 
 #include "../../src/kernel/drivers/fbdev.c"
 #include "display_driver_software_fixture.h"
 #include "../../src/kernel/core/display.c"
+static void fixture_return_open(bool open)
+{
+    assert(open!=return_is_open && switching && present_provider);
+    return_is_open=open;
+    if(open){assert(fbdev_get()->present);return_opens++;return_open_stops=accel_stops;return_open_ends=native_ends;event(13);}
+    else{return_closes++;event(14);}
+}
 /* The base panel-port fix made monitor logging use this metadata helper.
  * The early physical detector is never called by this host fixture. */
 #include "../../src/kernel/drivers/video/panelprobe/panel_detect.c"
@@ -645,6 +658,7 @@ static void fixture(void)
     indexed_fixture=false;lease_prepares=lease_palettes=lease_palette_first=lease_palette_count=0;
     lease_prepare_error=lease_palette_error=0;indexed_begun=0;
     present_provider=0; native_publishes=0;
+    return_opens=return_closes=return_open_stops=return_open_ends=0;return_is_open=false; /* fx-modeset round 2 */
     fullscreen_return_timed=false;fullscreen_return_tick=0;
     fullscreen_recovering=fullscreen_log_failed=false;
     native_prepares=native_begins=native_ends=native_completes=blackbox_syncs=0;native_recovered=false;blackbox_error=0;
@@ -788,6 +802,34 @@ static void present_mode_tests(void)
     assert(!display_set_for_present(&desktop,0x118,true));
     assert(!switches && native_ends==1 && native_completes==1 && native_recovered && !present_provider);
     assert(fbdev_get()->present && fbdev_get()->mode_id==0x118 && fbdev_get()->pitch==4112);
+    /* fx-modeset round 2: the grant opens no return window; the return
+     * opens it before the accelerator stop and closes it after the end; a
+     * stop the owner refuses closes it with no end; a recovery or power
+     * stop never opens it. */
+    {
+        fixture(); is_supersavage=native_supported=prepare_failure=suspended=true;
+        g_boot.display.modes[1].pitch=1280;
+        acceleration=&test_acceleration;accel_ports_owned=true;
+        assert(!display_set_for_present(&desktop,0x111,true) && present_provider && !return_opens);
+        /* The desktop's owner re-activated on the lease scanout. */
+        acceleration=&test_acceleration;accel_ports_owned=true;accel_stop_error=-EBUSY;
+        sequence_count=0;
+        assert(display_set_for_present(&desktop,0x118,true) && present_provider && native_ends==0);
+        assert(return_opens==1 && return_closes==1 && !return_is_open && accel_stops==2);
+        assert(sequence_count>=3 && sequence[0]==13 && sequence[1]==0 && sequence[sequence_count-1]==14);
+        accel_stop_error=0;sequence_count=0;
+        assert(!display_set_for_present(&desktop,0x118,true) && !present_provider && native_ends==1);
+        assert(return_opens==2 && return_closes==2 && !return_is_open && return_open_stops==2 && return_open_ends==0);
+        int open_at=-1,stop_at=-1,end_at=-1,close_at=-1;
+        for(unsigned i=0;i<sequence_count;i++){
+            if(sequence[i]==13 && open_at<0)open_at=(int)i;
+            if(sequence[i]==0 && stop_at<0)stop_at=(int)i;
+            if(sequence[i]==12 && end_at<0)end_at=(int)i;
+            if(sequence[i]==14 && close_at<0)close_at=(int)i;
+        }
+        assert(open_at>=0 && open_at<stop_at && stop_at<end_at && end_at<close_at);
+        puts("PASS fx-modeset round 2 display: a native return opens the provider's return window before the accelerator stop and closes it after the end (or at once when the stop is refused); the grant opens none");
+    }
     /* Entry/readback and publication failures restore natively with BIOS off. */
     for (unsigned publish=0;publish<2;publish++) {
         fixture(); is_supersavage=native_supported=prepare_failure=suspended=true;
