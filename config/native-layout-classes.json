@@ -27621,7 +27621,10 @@
          ["0a3b0fe74bf61ff6868d1dbf756343c657e27d432cf1d5b1cb3e971fd30be547", [960]],
          ["6df2784588f3a1cb53ab920c075b0cb155e4df63e9270328152c2fa4b3456a39", [964]],
          ["10829477b766bfdb0ccf8a78bef999c6e21acba4266a2e07e77e929d8d0af6f2", [1223]],
-         ["b80b363d35d98b2db13c752426553771cef526c824701aac1e43549d3ef2d1a3", [1834]]
+         ["b80b363d35d98b2db13c752426553771cef526c824701aac1e43549d3ef2d1a3", [1834]],
+         ["13763e2ae7f9cf8ee950148a73106e1093b63a8f3cd78678ed946ae8f15395fa", [581]],
+         ["90dae6bb0a5e4dec6f13f6fa6a9b166c99ba954a457c611d396c2a68a5a3376e", [2356]],
+         ["93115cb0a7b938b676aa8e0a851d8332b12477a7c28eb3ab60c58b3e17e9b197", [579]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
