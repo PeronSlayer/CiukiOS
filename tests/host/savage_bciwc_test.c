@@ -120,6 +120,7 @@ static void fence(void) { bus.fence_count++; drain(); }
 /* The names hw_write_bci_wc uses in owner.c. */
 #define SAVAGE_BCI 0u
 #define HW_POLL_BULK_WORDS 32u
+#define HW_POLL_BULK_WC_WORDS 256u   /* fx-q3dm17 (hw_delay.h): the lined store's interval */
 struct hw_poll_budget { unsigned points, stores; };
 static struct hw_poll_budget owner_poll_budget;
 static void hw_poll_bulk_point(struct hw_poll_budget *b, unsigned stores)
@@ -193,7 +194,15 @@ int main(void)
             unsigned bad = run(line, seed, n, true, true, true, 3, &wc);
             assert(!bad && !bus.pending_at_access && !bus.partials && !bus.interrupts);
             assert(wc == n - n % line && bus.bursts == n / line && bus.fence_count == n / line);
-            assert(owner_poll_budget.points >= (n + 31u) / 32u);
+            /* fx-q3dm17: one safe point per HW_POLL_BULK_WC_WORDS lined
+             * stores, one more before an uncached tail; never more than
+             * HW_POLL_BULK_WC_WORDS stores between two points. */
+            {
+                const unsigned lined = n - n % line;
+                assert(owner_poll_budget.points == (lined + HW_POLL_BULK_WC_WORDS - 1u) / HW_POLL_BULK_WC_WORDS + (n % line ? 1u : 0u));
+                /* (the last lined part is passed whole, its tail again: as before) */
+                assert(owner_poll_budget.stores >= n && owner_poll_budget.stores < n + line);
+            }
             checks++;
         }
         /* the alias gone (a revoked mapping, an unknown line): the uncached loop */
@@ -270,6 +279,13 @@ int main(void)
         assert(hw_write_bci_wc(NULL, pattern, 512) == 512 && !engine.bciwc.nmi_in_line && bus.nmis);
         hangdiag_nmi_counter = nmi_counter;
     }
+    /* fx-q3dm17: the safe points (two kernel clock calls each) of one
+     * 1024-word burst, the size of the transport's page, before and after. */
+    reset(8, 1); bciwc_alias = wc_window; (void)hw_write_bci_wc(NULL, pattern, 1024);
+    wait_point(); assert(ordered(1024));
+    assert(owner_poll_budget.points == 1024u / HW_POLL_BULK_WC_WORDS);
+    printf("COST fx-q3dm17 wc_safe_points_per_1024_words before=%u after=%u clock_calls_before=%u after=%u\n",
+           1024u / HW_POLL_BULK_WORDS, owner_poll_budget.points, 2u * 1024u / HW_POLL_BULK_WORDS, 2u * owner_poll_budget.points);
     printf("Savage BCI write-combining store: %u ordered runs on a reordering bus (4 buffers, 32- and 64-byte lines); "
            "no fence, no interrupt masking and no whole-line rule are each caught; NMIs inside a line counted; "
            "each line ends with the CPU's fence (SFENCE or locked add) PASS\n", checks);

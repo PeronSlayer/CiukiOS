@@ -302,3 +302,11 @@ without `CIUKI_GL_CENSUS` (figures of that one frame).
   object built with other sanitizer or target flags is recompiled), and renames a
   freshly written archive into place, so a concurrent link never reads a partial
   `libmesa-savage.a`.
+
+## Proposed upstream modifications awaiting the owner (fx-q3dm17, 2026-12-07)
+
+Not applied. Each one needs the owner's approval before any upstream line changes.
+
+| File and line | Proposed change | Reason |
+| --- | --- | --- |
+| `third_party/linux-savage-drm/savage_state.c:818-821` (`savage_dispatch_vb_idx`, unreordered case) | Copy each run of consecutive indices with one `DMA_COPY` when `vb_stride == vtx_size`, as `savage_dispatch_vb_prim` already does for a whole range (`savage_state.c:549`). The emitted words are the same. | On boot 147 q3dm17 the verifier copies about 17k vertices a frame one `memcpy` each (`DMA_COPY`, `savage_drv.h:556`). The gain depends on Quake III's index run lengths; a trace should come first (`docs/validation/fx-q3dm17.md` P1). |
