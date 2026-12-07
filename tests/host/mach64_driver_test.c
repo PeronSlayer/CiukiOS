@@ -41,7 +41,15 @@
 
 /* ---- the driver's hardware boundary routed to the register model ---- */
 static uint8_t bios_image[0x10000];
-static uint32_t fx_page_read(const volatile uint8_t *page, uint32_t offset) { (void)page; return fx_reg_read(offset); }
+/* fx-m64true: a CRTC that scans out another pitch than the DDX programmed
+ * (the native desktop's functional check must refuse it). */
+static bool skew_scanout_pitch;
+static uint32_t fx_page_read(const volatile uint8_t *page, uint32_t offset)
+{
+    (void)page;
+    uint32_t v = fx_reg_read(offset);
+    return skew_scanout_pitch && offset == 0x0c00 + 0x0014 ? v ^ (1u << 22) : v;
+}
 static void fx_page_write(const volatile uint8_t *page, uint32_t offset, uint32_t v) { (void)page; fx_reg_write(offset, v); }
 #define inb fx_inb
 #define outb fx_outb
@@ -752,6 +760,161 @@ static void provider(void)
     puts("provider: legacy modes, panel stretch, set_mode, LFB, restore of the firmware mode, refusals PASS");
 }
 
+/* ---- fx-m64true: the native 32 bpp desktop on the Armada E500 ----
+ * Rage Mobility 1002:4c4d, 8 MiB, 1024x768 panel, firmware mode 118h
+ * (packed 24 bpp) and the VBE BIOS's list of upd13r boot 152 (no 32 bpp
+ * mode). The display service's change is modelled as in provider(): the
+ * engine stopped, fbdev's frame lease quiescing, then the commit. */
+static void e500_inventory(void)
+{
+    static const struct ciuki_boot_display_mode list[] = {
+        {0x100, 640, 400, 8, 640, 1, 0},    {0x101, 640, 480, 8, 640, 1, 0},   {0x110, 640, 480, 16, 1280, 1, 5},
+        {0x111, 640, 480, 16, 1280, 1, 6},  {0x112, 640, 480, 24, 1920, 1, 0}, {0x103, 800, 600, 8, 800, 1, 0},
+        {0x113, 800, 600, 16, 1600, 1, 5},  {0x114, 800, 600, 16, 1600, 1, 6}, {0x115, 800, 600, 24, 2400, 1, 0},
+        {0x105, 1024, 768, 8, 1024, 1, 0},  {0x116, 1024, 768, 16, 2048, 1, 5}, {0x117, 1024, 768, 16, 2048, 1, 6},
+        {0x118, 1024, 768, 24, 3072, 1, 0}, {0x10d, 320, 200, 16, 640, 1, 5}, {0x10e, 320, 200, 16, 640, 1, 6},
+        {0x10f, 320, 200, 24, 960, 1, 0}};
+    g_boot.display.mode_count = ARRAY_SIZE(list);
+    memcpy(g_boot.display.modes, list, sizeof(list));
+    g_boot.fb_width = 1024; g_boot.fb_height = 768;
+    desktops_built = false; desktop_count = 0; desktop_in_force = -1; desktop_suspended = false; desktop_reference = false;
+}
+/* fbdev's commit of the frame the native set returned: a new lease and generation. */
+static void commit_frame(const struct fb_device *next, gen_t generation)
+{
+    device = *next;
+    device.mapped = fx_vram(); device.present = true; device.handle = 0; device.generation = generation;
+    resources[0] = (struct resource){.type = RES_MMIO, .start = device.phys, .end = device.phys + device.size,
+        .owner = "fbdev", .generation = generation, .state = RS_ACTIVE};
+    reservation = resources[0];
+    line_count = 0; accel_initializing = true; acceleration = 0; marker_writes = 0;
+}
+static uint32_t pixel32(unsigned x, unsigned y) { uint32_t v; memcpy(&v, fx_vram() + y * 4096u + x * 4u, 4); return v; }
+static void m64true(void)
+{
+    e500_setup();
+    e500_inventory();
+    CHECK(display_driver_bind(&device) == &mach64_driver);
+    /* Display Properties: 16 and 24 bpp stay the BIOS's, 32 bpp at every
+     * size the BIOS lists is the DDX's own; the default is 1024x768x32. */
+    struct display_native_desktop list[DISPLAY_NATIVE_DESKTOP_MAX];
+    uint16_t preferred = 0;
+    unsigned n = modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred);
+    CHECK(n == 3);   /* 640x400 and 320x200 are no desktop sizes */
+    CHECK(list[0].id == 0x7c00 && list[0].width == 640 && list[0].height == 480 && list[0].bpp == 32 && list[0].pitch == 2560 &&
+          list[0].fallback == 0x111);
+    CHECK(list[1].id == 0x7c01 && list[1].width == 800 && list[1].bpp == 32 && list[1].pitch == 3200 && list[1].fallback == 0x114);
+    CHECK(list[2].id == 0x7c02 && list[2].width == 1024 && list[2].height == 768 && list[2].bpp == 32 && list[2].pitch == 4096 &&
+          list[2].fallback == 0x117);
+    CHECK(preferred == 0x7c02);
+    for (unsigned i = 0; i < n; i++) CHECK(list[i].bpp == 32);   /* every 16 bpp size has a VBE mode */
+    /* boot: the engine starts on the firmware's packed 24 bpp mode, kept */
+    CHECK(activate() == &engine.ops && logged("mode=1024x768x24 pitch=3072 kept=1") && logged("method=firmware"));
+    stop_engine();
+    CHECK(fx_picture_kept() && leases_released());
+    /* the change: fbdev's frame lease quiesces, the DDX sets 1024x768x32 */
+    resources[0].state = RS_QUIESCING;
+    line_count = 0; fx_clear_events();
+    struct fb_device next;
+    CHECK(!modes.desktop_set(0x7c02, &next));
+    if (!logged("[mach64] desktop mode=1024x768x32 id=7c02 method=native result=0 check=pass")) dump_log();
+    CHECK(logged("[mach64] desktop mode=1024x768x32 id=7c02 method=native result=0 check=pass panel=4 1024x768 stretch=0"));
+    CHECK(next.width == 1024 && next.height == 768 && next.bpp == 32 && next.pitch == 4096 && next.size == 4096u * 768 &&
+          next.phys == 0xe0000000u && next.red_pos == 16 && next.green_pos == 8 && !next.blue_pos && next.red_size == 8);
+    CHECK((fx_get_reg(FX_CRTC_GEN_CNTL) & 0x700u) == 0x600u && fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 128);
+    CHECK(!fx_picture_kept() && fx_scanout_events() && leases_released() && desktop_native());
+    /* the commit; the engine starts on the native mode: draws, cursor */
+    commit_frame(&next, 43);
+    const struct accel_ops *ops = activate();
+    if (!ops) dump_log();
+    CHECK(ops == &engine.ops && engine.active && !engine.quarantined);
+    CHECK(logged("[mach64] ddx start result=0 reason=active chip=4c4d class=21 vram=8192K mode=1024x768x32 pitch=4096 kept=0"));
+    CHECK(logged("method=native") && logged("hw_cursor=1 cursor_refused=0"));
+    CHECK((ops->capabilities(ops->ctx) & 3u) == 3u);
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 64, 64}));
+    struct fb_rect r = {5, 3, 7, 2};
+    CHECK(!ops->fill_rect(ops->ctx, &r, 0x00a1b2c3u));
+    CHECK(!ops->copy_rect(ops->ctx, &r, 21, 10));
+    CHECK(!ops->sync(ops->ctx));
+    for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 7; x++)
+        CHECK(pixel32(5 + x, 3 + y) == 0xa1b2c3u && pixel32(21 + x, 10 + y) == 0xa1b2c3u);
+    CHECK(pixel32(4, 3) == 0 && pixel32(12, 3) == 0);
+    struct accel_cursor arrow = {0};
+    for (unsigned y = 0; y < 16; y++) { arrow.mask[y] = 0xffff0000u; arrow.image[y] = 0xff000000u; }
+    arrow.foreground = 0x00ffffffu;
+    CHECK(!ops->cursor_set(ops->ctx, &arrow) && !ops->cursor_move(ops->ctx, 512, 384) && !ops->cursor_show(ops->ctx, true));
+    CHECK(!ops->cursor_show(ops->ctx, false));
+    (void)present_end(&device, &(struct fb_rect){0, 0, 64, 64}, false);
+    presenter_unlock();
+    /* 3D: the Mesa mach64 driver renders 32 bpp; the owner is offered */
+    CHECK(m64_format_3d(&engine.fb) && mach64_mesa_display(43) == &engine);
+    /* the engine's stop keeps the native mode (its LeaveVT is the desktop's leave) */
+    stop_engine();
+    CHECK(logged("[mach64] ddx LeaveVT result=0 picture=application") || logged("ddx LeaveVT result=0"));
+    CHECK((fx_get_reg(FX_CRTC_GEN_CNTL) & 0x700u) == 0x600u && desktop_native());
+    /* DOS full screen through the video BIOS: the BIOS's own mode first */
+    resources[0].state = RS_QUIESCING; line_count = 0;
+    CHECK(!modes.desktop_leave());
+    if (!logged("why=firmware result=0 picture=restored")) dump_log();
+    CHECK(logged("[mach64] desktop leave mode=1024x768x32 why=firmware result=0 picture=restored"));
+    CHECK(fx_picture_kept() && leases_released() && desktop_in_force < 0);
+    CHECK(!modes.desktop_leave());   /* nothing in force: nothing to do */
+    /* ... the return: the native set again, same frame */
+    line_count = 0;
+    CHECK(!modes.desktop_set(0x7c02, &next) && (fx_get_reg(FX_CRTC_GEN_CNTL) & 0x700u) == 0x600u);
+    commit_frame(&next, 44);
+    CHECK(activate() == &engine.ops && logged("mode=1024x768x32 pitch=4096 kept=0") && logged("method=native"));
+    stop_engine();
+    /* a DOS mode of this provider (640x480x16 legacy VBE): the desktop
+     * leaves for the firmware state, the DOS mode is set, the end sets
+     * the desktop again */
+    device.size = 4096u * 768; resources[0].state = RS_QUIESCING; line_count = 0;
+    CHECK(mode_adapter(&pci) && supported(&device, 0x111));
+    CHECK(!prepare(&device, 0x111));
+    int begun = provider_begin(0x111);
+    if (begun) { fprintf(stderr, "  provider_begin=%d\n", begun); dump_log(); }
+    CHECK(!begun);
+    CHECK(logged("why=application result=0 picture=restored") && logged("phase=enter mode=111 640x480x16 result=0 panel=4 stretch=1"));
+    CHECK(fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 80 && desktop_in_force == 2 && desktop_suspended);
+    CHECK(!provider_end());
+    if (!logged("phase=restore result=0 picture=native")) dump_log();
+    CHECK(logged("[display] native_mach64 phase=restore result=0 picture=native"));
+    CHECK((fx_get_reg(FX_CRTC_GEN_CNTL) & 0x700u) == 0x600u && fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 128 && desktop_native());
+    provider_complete(true);
+    CHECK(leases_released());
+    /* 800x600x32 from the native desktop: through the firmware state, panel expansion */
+    line_count = 0;
+    CHECK(!modes.desktop_set(0x7c01, &next) && next.width == 800 && next.pitch == 3200);
+    CHECK(logged("why=switch result=0 picture=restored"));
+    CHECK(logged("[mach64] desktop mode=800x600x32 id=7c01 method=native result=0 check=pass panel=4 1024x768 stretch=1"));
+    CHECK(fx_panel_stretched() && fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 100);
+    CHECK(!modes.desktop_leave() && fx_picture_kept());
+    /* the functional check: a CRTC scanning out another pitch strikes the
+     * mode, LeaveVT gives the firmware's picture back, the default turns
+     * to the BIOS's 16 bpp mode */
+    line_count = 0; skew_scanout_pitch = true;
+    CHECK(modes.desktop_set(0x7c02, &next) == -EIO);
+    skew_scanout_pitch = false;
+    if (!logged("result=-5 check=pitch")) dump_log();
+    CHECK(logged("[mach64] desktop mode=1024x768x32 id=7c02 method=native result=-5 check=pitch"));
+    CHECK(fx_picture_kept() && leases_released() && desktop_in_force < 0 && !engine.quarantined);
+    n = modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred);
+    CHECK(n == 2 && preferred == 0x117);
+    for (unsigned i = 0; i < n; i++) CHECK(list[i].id != 0x7c02);
+    CHECK(modes.desktop_set(0x7c02, &next) == -EOPNOTSUPP && fx_picture_kept());   /* struck for the boot */
+    /* a refusal before any write is no strike (chip id not this function's) */
+    fx_set_reg(FX_CONFIG_CHIP_ID, 0x5245);
+    CHECK(modes.desktop_set(0x7c01, &next) == -EOPNOTSUPP && fx_picture_kept());
+    CHECK(modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred) == 2);
+    const char *what = "";
+    CHECK(!fx_bad(&what));
+    if (fx_bad(&what)) fprintf(stderr, "unexpected register access (m64true): %s\n", what);
+    puts("fx-m64true E500: inventory (32 bpp native, 16/24 BIOS), default 1024x768x32, native set by the DDX, engine draws "
+         "and cursor at 32 bpp, 3D owner offered, LeaveVT restores the BIOS mode, DOS lease round trip, panel stretch, "
+         "functional-check strike with the 16 bpp default PASS");
+}
+
 /* fx-kmod K2: MACH64.CKM. The stub is nominated from the manifest alone; the fake load binds the real
  * provider; start works on the fake chip; the unload query refuses during a DOS full screen; stop leaves
  * no claim or alias; exit returns the windows (registers, VGA, cursor; later the DOS full-screen window)
@@ -812,6 +975,7 @@ int main(void)
     fallbacks();
     variants();
     provider();
+    m64true();
     module_lifecycle();
     if (ddx.port) m64ddx_close(&ddx);
     const char *what = "";

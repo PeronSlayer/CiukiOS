@@ -2549,6 +2549,23 @@ static int desktop_compose_stall(struct desktop *d,char *line,size_t size)
     if (m<=0 || (size_t)m>=size-(size_t)n) { line[0]=0; return 0; }
     return n+m;
 }
+/* fx-m64true: with no saved choice, the desktop starts in the mode the
+ * display driver marks preferred (the Mach64 DDX: 32 bpp at the panel size
+ * when its native set qualifies, else 16 bpp). It is never saved: Display
+ * Properties owns the durable choice, and a refusal or the kernel's
+ * firmware fallback leaves the mode in force without a notice. */
+static void display_start_preferred(struct desktop *d,const struct ciuki_display_info *info)
+{
+    for (unsigned i=0;i<info->mode_count && i<CIUKI_DISPLAY_MAX_MODES;i++) {
+        const struct ciuki_display_mode *m=&info->modes[i];
+        if (!(m->linear & CIUKI_DISPLAY_MODE_PREFERRED)) continue;
+        if (m->current || (m->width==info->width && m->height==info->height && m->bpp==info->bpp && m->pitch==info->pitch))
+            return;
+        if (display_apply(d,m->id)) return;
+        d->display_start_mode=m->id; d->display_start_default=1;
+        return;
+    }
+}
 static void display_start(struct desktop *d)
 {
     d->display_set = display_apply;
@@ -2560,7 +2577,9 @@ static void display_start(struct desktop *d)
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) == sizeof(counter)) d->display_counter = counter;
     uint16_t wanted = d->sh.cfg.display_mode;
-    if (d->safe_mode || d->sh.gate || !wanted || (wanted == d->display_mode && !d->sh.cfg.display_refresh)) return;
+    if (d->safe_mode || d->sh.gate) return;
+    if (!wanted) { display_start_preferred(d,&info); return; }
+    if (wanted == d->display_mode && !d->sh.cfg.display_refresh) return;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].id == wanted) {
         const struct ciuki_display_mode *m=&info.modes[i];
         /* The kernel skips identical layouts even when firmware IDs alias.

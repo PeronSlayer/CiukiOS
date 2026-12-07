@@ -145,10 +145,10 @@ static bool return_is_open;
 static void fixture_return_open(bool open); /* after display.c (its state) */
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank; fx-modeset round 2: no return_open */
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank; fx-modeset round 2: no return_open */
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,fixture_return_open
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,fixture_return_open,NULL,NULL,NULL
 };
 /* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
 static bool indexed_fixture;
@@ -181,7 +181,47 @@ static int indexed_vblank(void)
 { assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
-    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL,NULL};
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL,NULL,NULL,NULL,NULL};
+/* fx-m64true: a display driver with its own desktop modes (the Mach64
+ * DDX's 32 bpp desktops on a BIOS without them). Its mode is in force
+ * between a successful desktop_set and desktop_leave; the video BIOS never
+ * runs meanwhile (the fx-q3vbe rule). */
+static struct display_native_desktop desk_list[3];
+static unsigned desk_count,desk_sets,desk_leaves,desk_releases;
+static uint16_t desk_preferred,desk_in_force,desk_struck;
+static int desk_set_error,desk_leave_error;
+static bool desk_supported(const struct fb_device *f,uint16_t mode) { (void)f;(void)mode;return false; }
+static unsigned desk_modes(struct display_native_desktop *out,unsigned cap,uint16_t *preferred)
+{
+    unsigned n=0;
+    for (unsigned i=0;i<desk_count && n<cap;i++) if (desk_list[i].id!=desk_struck) out[n++]=desk_list[i];
+    *preferred=desk_preferred; return n;
+}
+static int desk_set(uint16_t id,struct fb_device *out)
+{
+    assert(!fbdev_get()->present && !fbdev_get()->mapped && !accel_ports_owned);
+    desk_sets++;
+    if (desk_set_error) { int e=desk_set_error; if (e==-EIO) desk_struck=id; return e; }
+    for (unsigned i=0;i<desk_count;i++) if (desk_list[i].id==id) {
+        const struct display_native_desktop *d=&desk_list[i];
+        *out=(struct fb_device){.phys=0xE0000000,.width=d->width,.height=d->height,.pitch=d->pitch,.bpp=(uint8_t)d->bpp,
+            .size=(uint32_t)d->pitch*d->height,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,
+            .rsvd_size=8,.rsvd_pos=24};
+        desk_in_force=id; return 0;
+    }
+    return -EINVAL;
+}
+static int desk_leave(void)
+{
+    assert(desk_in_force && !fbdev_get()->present);
+    desk_leaves++;
+    if (desk_leave_error) return desk_leave_error;
+    desk_in_force=0; return 0;
+}
+static int desk_prepare(const struct fb_device *f,uint16_t mode) { (void)f;(void)mode;return -EOPNOTSUPP; }
+static const struct display_mode_provider desk_provider={.supported=desk_supported,.prepare=desk_prepare,
+    .desktop_modes=desk_modes,.desktop_set=desk_set,.desktop_leave=desk_leave};
+void vmm_release_mmio(void *w,uint32_t cap) { assert(w && cap); desk_releases++; }
 static const struct display_mode_provider *provider_override;
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 { (void)fb; return provider_override ? provider_override : is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
@@ -270,12 +310,14 @@ void power_devices_resume_failed(void) { power_failed_rollbacks++; }
 static bool kept_firmware_check; /* fx-legacydrm round 5: firmware video allowed by the power transaction */
 bool fbdev_firmware_ready(void);
 int biosvm_video_power_state(bool restore) {
+    assert(!desk_in_force);
     assert(suspended);if(kept_firmware_check)assert(fbdev_firmware_ready());
     if(restore)power_state_restores++;else power_state_saves++;return power_state_error;
 }
 int biosvm_video_switch(uint16_t id, uint8_t m[256])
 {
     assert(!accel_ports_owned);
+    assert(!desk_in_force); /* fx-m64true: LeaveVT before INT 10h */
     /* The video BIOS never runs under a native provider that still holds
      * the head (a mode no provider implements never began one). */
     if (is_supersavage) assert(native_ends>=native_begins && suspended);
@@ -502,6 +544,7 @@ int biosvm_video_fullscreen_write(uint32_t offset,const void *data,uint32_t byte
     return 0;
 }
 int biosvm_video_fullscreen_begin(uint16_t mode,uint8_t info[256]) {
+    assert(!desk_in_force);
     assert(suspended && !fbdev_get()->present && !accel_ports_owned && (mode==3 || mode==0x13 || dos_video_mode(mode)));
     const struct dos_video_mode *m=dos_video_mode(mode);
     if (m) {
@@ -538,6 +581,7 @@ int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 }
 static int fs_end_error;
 int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
+    assert(!desk_in_force);
     assert(suspended && !fbdev_get()->present && mode==0x118); event(10);
     if (fs_end_error) return fs_end_error;
     if (fs_end_failure) return -EIO;
@@ -1574,6 +1618,99 @@ static void rounded_refresh_tests(void)
     assert(current_refresh==60013 && programmed_rate==60004 && fbdev_get()->present && fbdev_get()->mapped);
     puts("PASS rounded refresh: delegated return and sleep fallback reuse EDID request, retain actual rate and mapping");
 }
+/* fx-m64true: native desktop modes through the display driver. */
+static void desk_fixture(void)
+{
+    fixture(); provider_override=&desk_provider;
+    desk_list[0]=(struct display_native_desktop){0x7c00,1280,1024,32,5120,0x111};
+    desk_list[1]=(struct display_native_desktop){0x7c01,800,600,32,3200,0x111};
+    desk_count=2; desk_preferred=0x7c00; desk_struck=0; desk_in_force=0;
+    desk_sets=desk_leaves=desk_releases=0; desk_set_error=desk_leave_error=0;
+    native_provider=native_cached=0; native_count=0; native_capacity=0; native_base=0; native_preferred=0;
+    memset(&native_last,0,sizeof(native_last)); power_native_desktop=false;
+}
+static void desk_frame(void) { display_frame_complete(fbdev_get()->generation,true); assert(!awaiting_frame); }
+static void native_desktop_tests(void)
+{
+    /* Inventory: firmware modes first, then the driver's, flagged. */
+    desk_fixture();
+    struct ciuki_display_info q={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(q)};
+    assert(!display_query(&q) && q.mode_count==4);
+    assert(q.modes[0].id==0x118 && q.modes[0].linear==CIUKI_DISPLAY_MODE_LINEAR && q.modes[0].current);
+    assert(q.modes[2].id==0x7c00 && q.modes[2].width==1280 && q.modes[2].height==1024 && q.modes[2].bpp==32 &&
+           q.modes[2].pitch==5120 && !q.modes[2].current &&
+           q.modes[2].linear==(CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|CIUKI_DISPLAY_MODE_PREFERRED));
+    assert(q.modes[3].id==0x7c01 && q.modes[3].linear==(CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE));
+    desk_preferred=0x111; assert(!display_query(&q) && q.modes[1].linear==(CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_PREFERRED));
+    desk_preferred=0x7c00;
+    struct ciuki_display_refresh refresh={.version=CIUKI_MONITOR_VERSION,.size=sizeof(refresh),.mode_id=0x7c01};
+    assert(!display_refresh_query(&refresh) && !refresh.supported_count);
+    /* A boot-listed or invalid ID never enters the native inventory. */
+    desk_list[2]=(struct display_native_desktop){0x111,640,480,32,2560,0}; desk_count=3;
+    assert(!display_query(&q) && q.mode_count==4); desk_count=2;
+    puts("PASS fx-m64true inventory: native desktops after the firmware list, NATIVE/PREFERRED flags, no alias of a firmware ID");
+
+    /* Set from a firmware mode whose change window was reserved before the
+     * inventory: the window grows at commit, no INT 10h for the native set. */
+    desk_fixture();
+    assert(!display_set(&desktop,0x111) && switches==1 && fbdev_get()->mode_id==0x111); desk_frame();
+    uint32_t small=change_capacity;
+    assert(!display_set(&desktop,0x7c00) && switches==1 && desk_sets==1 && desk_in_force==0x7c00);
+    assert(fbdev_get()->mode_id==0x7c00 && fbdev_get()->width==1280 && fbdev_get()->bpp==32 && fbdev_get()->pitch==5120);
+    assert(fbdev_get()->present && fbdev_get()->mapped && change_capacity>small && desk_releases==1 && native_base==0x111);
+    assert(!display_query(&q) && q.modes[2].current && !q.modes[1].current); desk_frame();
+    /* Native to native: the driver switches itself, the BIOS base stays. */
+    assert(!display_set(&desktop,0x7c01));
+    assert(switches==1 && desk_sets==2 && desk_in_force==0x7c01 && native_base==0x111);
+    assert(fbdev_get()->width==800 && fbdev_get()->pitch==3200); desk_frame();
+    /* Back to a firmware mode: LeaveVT first (the switch asserts it). */
+    assert(!display_set(&desktop,0x118) && desk_leaves==1 && !desk_in_force && switches==2 && called[1]==0x118);
+    assert(!native_provider && fbdev_get()->mode_id==0x118); desk_frame();
+    puts("PASS fx-m64true set: native set without the BIOS, change window grown for a larger native frame, LeaveVT before INT 10h");
+
+    /* A failing native set falls back to the firmware 16 bpp mode. */
+    desk_fixture(); desk_set_error=-EIO;
+    assert(!display_set(&desktop,0x7c00) && desk_sets==1 && switches==1 && called[0]==0x111);
+    assert(fbdev_get()->mode_id==0x111 && fbdev_get()->bpp==16 && !native_provider);
+    assert(strstr(mode_failure_record,"stage=native-set error=-5"));
+    assert(!display_query(&q) && q.mode_count==3); /* the driver struck it */
+    desk_frame(); desk_set_error=-ENOMEM;
+    assert(display_set(&desktop,0x7c00)==-EINVAL && desk_sets==1);
+    assert(!display_set(&desktop,0x7c01) && desk_sets==2 && switches==2 && fbdev_get()->mode_id==0x111);
+    /* A requested refresh rate is not a native mode's (driver timings). */
+    desk_fixture(); requested_refresh=60000;
+    assert(native_set(&desk_list[0],&(struct fb_device){0})==-EOPNOTSUPP && !desk_sets); requested_refresh=0;
+    puts("PASS fx-m64true fallback: failed native set to the firmware 16 bpp mode, struck mode gone from the list");
+
+    /* DOS full screen: LeaveVT before the BIOS, then the BIOS's base and
+     * the native set again. */
+    desk_fixture(); dos_physical_fixture();
+    assert(!display_set(&desktop,0x7c00) && native_base==0x118 && !switches); desk_frame();
+    assert(!display_fullscreen_begin(0x13) && suspended && desk_leaves==1 && !desk_in_force);
+    assert(!display_fullscreen_end() && desk_sets==2 && desk_in_force==0x7c00 && fbdev_get()->mode_id==0x7c00);
+    assert(fbdev_get()->present && fbdev_get()->width==1280); desk_frame();
+    /* The driver withdrew the mode while DOS ran: the BIOS base, then the fallback. */
+    assert(!display_fullscreen_begin(0x13) && desk_leaves==2);
+    desk_struck=0x7c00;
+    assert(!display_fullscreen_end() && desk_sets==2 && fbdev_get()->mode_id==0x111 && called[switches-1]==0x111);
+    puts("PASS fx-m64true DOS full screen: LeaveVT before the BIOS session, BIOS base then native set on return, withdrawn mode to its fallback");
+
+    /* Suspend/resume: never kept by the firmware save; set again. */
+    desk_fixture();
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    assert(!display_power_suspend() && suspended && desk_leaves==1 && !desk_in_force && power_state_saves==1);
+    assert(!display_power_resume() && !suspended && desk_sets==2 && desk_in_force==0x7c00 && fbdev_get()->mode_id==0x7c00);
+    desk_frame();
+    assert(!display_power_suspend() && desk_leaves==2); desk_struck=0x7c00;
+    assert(!display_power_resume() && fbdev_get()->mode_id==0x111 && !desk_in_force && desk_sets==2);
+    /* A refused LeaveVT refuses the suspend and keeps the native desktop. */
+    desk_fixture();
+    assert(!display_set(&desktop,0x7c00)); desk_frame(); desk_leave_error=-EBUSY;
+    assert(display_power_suspend()==-EBUSY && !suspended && !switching && desk_in_force==0x7c00);
+    assert(fbdev_get()->present && fbdev_get()->mode_id==0x7c00 && power_state_saves==0);
+    desk_leave_error=0;
+    puts("PASS fx-m64true power: LeaveVT before the firmware save, native set on resume, withdrawn mode to its fallback, refused LeaveVT keeps the desktop");
+}
 static void power_display_tests(void)
 {
     fixture();unsigned before=display_change_counter();
@@ -2030,6 +2167,7 @@ int DISPLAY_TEST_MAIN(int argc,char **argv)
     puts("PASS f1-69 display check watchdog: independent restore, late sweep refusal, lease pin, unsafe writer refusal, failed restore not retried");
     puts("PASS hardware display check: H-only access, no owner, 16bpp switch and verified original mode restore");
     worker_tests();
+    native_desktop_tests();
     fullscreen_tests(); panel_firmware_tests(); query_tests(); detected_inventory_tests(); switch_tests(); watchdog_tests(); free(aperture); free(window); free(firmware_window);
     puts("display host tests: PASS"); return 0;
 }

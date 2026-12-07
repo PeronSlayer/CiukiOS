@@ -117,7 +117,17 @@ int main(void)
     d.display_start_mode=d.display_mode=d.display_pending=280;
     assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME);
     assert(!d.display_start_mode && !d.sh.want_save && d.sh.cfg.display_mode==280);
-    puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once");
+    /* fx-m64true: the driver's preferred default (no saved choice) that the
+     * kernel replaced by its firmware fallback saves nothing, shows nothing. */
+    d.sh.cfg.display_mode=0; d.sh.want_save=0; d.sh.message_title[0]=0; d.damage.count=0;
+    d.display_start_mode=0x7c02; d.display_start_default=1; d.display_mode=d.display_pending=0x117;
+    assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    assert(!d.display_start_mode && !d.display_start_default && !d.sh.want_save && !d.sh.cfg.display_mode && !d.sh.message_title[0]);
+    d.display_start_mode=0x7c02; d.display_start_default=1; d.display_mode=d.display_pending=0x7c02;
+    assert(desk_display_frame_commit(&d,0)==DESK_DISPLAY_COMPLETE_FRAME);
+    assert(!d.display_start_mode && !d.display_start_default && !d.sh.want_save && !d.sh.cfg.display_mode);
+    d.sh.cfg.display_mode=280;
+    puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once; a preferred default is never saved");
     static struct ciuki_settings saver_config, saver_roundtrip;
     static char saver_text[CFG_TEXT_MAX];
     cfg_defaults(&saver_config);

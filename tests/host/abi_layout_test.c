@@ -2593,6 +2593,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DISPLAY_MAX_MODES",CIUKI_DISPLAY_MAX_MODES,128u},
     {"constant.CIUKI_DISPLAY_MODE_LINEAR",CIUKI_DISPLAY_MODE_LINEAR,1u},       /* fx-hlplay round 5 */
     {"constant.CIUKI_DISPLAY_MODE_X1R5G5B5",CIUKI_DISPLAY_MODE_X1R5G5B5,2u},   /* fx-hlplay round 5 */
+    {"constant.CIUKI_DISPLAY_MODE_NATIVE",CIUKI_DISPLAY_MODE_NATIVE,4u},       /* fx-m64true */
+    {"constant.CIUKI_DISPLAY_MODE_PREFERRED",CIUKI_DISPLAY_MODE_PREFERRED,8u}, /* fx-m64true */
     {"constant.CIUKI_MONITOR_MAX_TIMINGS",CIUKI_MONITOR_MAX_TIMINGS,128u},
     {"constant.CIUKI_MONITOR_PANEL",CIUKI_MONITOR_PANEL,4u},
     {"constant.CIUKI_MONITOR_ACPI",CIUKI_MONITOR_ACPI,8u},

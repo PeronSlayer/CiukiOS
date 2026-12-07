@@ -12,6 +12,8 @@
  *                                   write; draw engine and cursor only)
  *   driver stop, exclusive lease    m64_port_leave: LeaveVT (engine and cursor
  *                                   state back; the mode was never changed)
+ *   native desktop (fx-m64true)     m64_port_enter on a desktop layout the
+ *                                   BIOS lacks (32 bpp): the same lease path
  *   application mode (provider)     m64_port_enter on the application's layout:
  *                                   an explicit mode change, programmed by the
  *                                   driver incl. the LCD panel stretch
@@ -87,6 +89,10 @@ int m64ddx_dri_sync(struct m64ddx *);
  * (5-6-5), pitch in bytes. */
 bool m64ddx_app_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
                      uint32_t vram_bytes, struct xddx_layout *, struct xddx_mode *);
+/* fx-m64true: a native desktop layout, bpp 16 (depth 16) or 32 (depth 24),
+ * entered through m64ddx_lease_begin like an application mode. */
+bool m64ddx_desktop_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
+                         uint32_t vram_bytes, struct xddx_layout *, struct xddx_mode *);
 int m64ddx_lease_begin(struct m64ddx *, const struct xddx_pci *, unsigned width, unsigned height,
                        unsigned bpp, unsigned pitch, uint32_t vram_bytes, bool cursor_page);
 int m64ddx_lease_end(struct m64ddx *);

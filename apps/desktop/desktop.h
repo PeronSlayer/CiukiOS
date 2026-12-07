@@ -1676,6 +1676,7 @@ struct desktop {
     uint32_t display_requested_rate;
     uint16_t display_mode, display_pending;
     uint16_t display_start_mode; /* saved startup request awaiting a complete frame */
+    uint8_t display_start_default; /* fx-m64true: display_start_mode is the driver's preferred default, not a saved choice */
     /* fx-hlquit round 2: the size the session's window geometry, icons and
      * shell layout were made for, kept while a temporary mode is in force
      * (a full-screen program's lease or a DOS full-screen session: Windows'
