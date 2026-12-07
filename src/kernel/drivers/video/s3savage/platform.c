@@ -474,6 +474,9 @@ static void catalogue_keep(void)
  * 4F02h, as the T23's does, had already changed) over them. Only the
  * firmware recovery, whose BIOS 4F02h of the desktop replaces LeaveVT, gives
  * the ScreenInit snapshot back (panel_firmware_restore).
+ * fx-panelfix: SR54-SR5B are not the whole panel state the BIOS programs per
+ * mode; after a lease smaller than the desktop the end sets the desktop's
+ * mode through the BIOS before LeaveVT (panel_native_return).
  * Round 2 (H3): expansion is for the lease transactions only; the power and
  * DPMS transactions this file opens itself on the desktop mode never write
  * it, and every transaction starts with panel_written false. */
@@ -697,6 +700,89 @@ static int firmware_desktop(void)
     klog("[savage-ddx] step=firmware-restore mode=%u ax=%04x sr1b=%02x error=%d",desktop.mode_id,(unsigned)(uint16_t)r.ax,sr1b,e);
     return e;
 }
+/* fx-panelfix (T23 boot 143, upd13o): the flat panel after a lease whose
+ * mode was smaller than the desktop. The mobile Savage's video BIOS programs
+ * the flat-panel logic at every 4F02h: the expansion/centring of a smaller
+ * mode and the panel-side state of the S3 RE046-B "Flat Panel Registers"
+ * block (SR54-SR6F: compensation, borders and factors, display-enable and
+ * sync position, the BIOS scratch SR5E/SR5F, the FP timing SR60-SR6F).
+ * Upstream SavageSave/SavageWriteMode save and restore only SR54-SR5B of
+ * that block, and LeaveVT's register branch issues no BIOS call for a
+ * graphics desktop. Upstream never returns from a game mode to a graphics
+ * desktop through LeaveVT: X's way back is SwitchMode, i.e. SavageModeInit,
+ * whose SavageWriteMode takes the BIOS branch (SavageSetVESAMode, the 4F02h
+ * of the desktop mode) on the mobile series; LeaveVT goes to the console,
+ * whose text mode the register branch sets through the BIOS as well
+ * (SavageSetTextMode). Here the native return is LeaveVT to the graphics
+ * desktop, so after a reduced lease nothing reprogrammed the panel for the
+ * desktop's mode: the panel kept the lease mode's flat-panel state under
+ * the desktop's 1024x768 CRTC (the owner's photo: a dark rectangle in the
+ * upper left and an undriven, moire area elsewhere; the framebuffer was
+ * intact). The return therefore sets the desktop mode through the BIOS
+ * first, the call the boot loader and this file's firmware recovery make
+ * (4F02h, linear, memory kept), and LeaveVT then writes the ScreenInit
+ * snapshot of the desktop's registers over it (SR54-SR5B, CRTC, CR67, SR1B,
+ * the colormap) exactly as before. Only for an LCD panel and a lease whose
+ * current mode differs in size from the desktop's: a same-size lease (the
+ * 1024x768x16 game mode) leaves the panel at the desktop's geometry, as the
+ * boot logs show. The S3 BIOS writes nothing of this block publicly
+ * documented per mode, so the block is recorded around the return (lease,
+ * after the BIOS, after LeaveVT) for the trial's evidence. */
+#define PANEL_BLOCK_FIRST 0x54u
+#define PANEL_BLOCK_COUNT 28u /* SR54-SR6F */
+struct panel_block { uint8_t sr30,sr31,sr[PANEL_BLOCK_COUNT]; };
+static void panel_block_read(struct panel_block *b)
+{
+    memset(b,0,sizeof(*b));
+    if(platform_checkpoint())return;
+    uint8_t index=platform_vin(NULL,0x3c4),sr08=panel_seq(0x08);
+    if(sr08!=0x06)panel_seq_set(0x08,0x06);
+    b->sr30=panel_seq(0x30);b->sr31=panel_seq(0x31);
+    for(unsigned i=0;i<PANEL_BLOCK_COUNT;i++)b->sr[i]=panel_seq((uint8_t)(PANEL_BLOCK_FIRST+i));
+    if(sr08!=0x06)panel_seq_set(0x08,sr08);
+    platform_vout(NULL,0x3c4,index);
+}
+static uint32_t panel_word(const struct panel_block *b,unsigned reg)
+{
+    unsigned i=reg-PANEL_BLOCK_FIRST;
+    return (uint32_t)b->sr[i]<<24|(uint32_t)b->sr[i+1]<<16|(uint32_t)b->sr[i+2]<<8|b->sr[i+3];
+}
+static void panel_block_record(const char *phase,const struct panel_block *b)
+{
+    klog("[savage-ddx] step=panel-regs mode=%u phase=%s sr30=%02x sr31=%02x sr54=%08x sr58=%08x sr5c=%08x sr60=%08x sr64=%08x sr68=%08x sr6c=%08x",
+        transaction_mode,phase,b->sr30,b->sr31,panel_word(b,0x54),panel_word(b,0x58),panel_word(b,0x5c),
+        panel_word(b,0x60),panel_word(b,0x64),panel_word(b,0x68),panel_word(b,0x6c));
+}
+/* True when this end must give the panel the desktop's mode through the
+ * BIOS before LeaveVT (see above). */
+static bool panel_return_wanted(unsigned *pw,unsigned *ph)
+{
+    return ddx && transaction_lease && savage_ddx_state(ddx)==SAVAGE_DDX_ACTIVE && desktop.mode_id>=0x100 &&
+        !savage_ddx_panel_active(ddx,pw,ph) && (scanout.width!=desktop.width || scanout.height!=desktop.height);
+}
+/* The BIOS 4F02h of the desktop mode on the open lease. A refusal or a
+ * transport failure is recorded and LeaveVT still runs (the register
+ * restore of before fx-panelfix); a broker failure that quarantined the
+ * lease makes LeaveVT fail and the existing recovery take over. */
+static void panel_native_return(bool *recorded)
+{
+    unsigned pw=0,ph=0;
+    *recorded=false;
+    if(!panel_return_wanted(&pw,&ph))return;
+    struct panel_block lease,bios;
+    panel_block_read(&lease);
+    struct xddx_regs r={.num=0x10,.ax=0x4f02,.bx=(uint16_t)(desktop.mode_id|0xc000u)};
+    int e=platform_checkpoint();
+    if(!e)e=platform_int10(NULL,&r);
+    if(!e && (uint16_t)r.ax!=0x004f)e=-EIO;
+    panel_block_read(&bios);
+    klog("[savage-ddx] step=panel-return mode=%u desktop=%u size=%ux%u desktop_size=%ux%u panel=%ux%u ax=%04x error=%d",
+        transaction_mode,desktop.mode_id,scanout.width,scanout.height,desktop.width,desktop.height,pw,ph,
+        (unsigned)(uint16_t)r.ax,e);
+    panel_block_record("lease",&lease);
+    panel_block_record("bios",&bios);
+    *recorded=true;
+}
 int savage_display_end(void)
 {
     /* fx-q3front: after an abandoned head the provider owns nothing; -ENODEV
@@ -714,9 +800,13 @@ int savage_display_end(void)
     }
     bios_lease.deadline_ms=deadline_after_ms(4500);
     uint64_t started=ktime_ticks();transaction_bios_calls=0;transaction_bios_ms=0;catalogue_source="-";
+    /* fx-panelfix: after a reduced lease on the LCD the BIOS sets the
+     * desktop's mode first (the panel's state for it), then LeaveVT. */
+    bool panel_recorded=false;panel_native_return(&panel_recorded);
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */
     int e=vt_step_measured("leave_vt",savage_ddx_close,ddx);
+    if(!e && panel_recorded){struct panel_block now;panel_block_read(&now);panel_block_record("desktop",&now);}
     if(e && !firmware_desktop()){
         /* fx-q3front: the video BIOS restored the desktop mode on the same
          * pinned transaction. The DDX snapshot is abandoned (its LeaveVT did

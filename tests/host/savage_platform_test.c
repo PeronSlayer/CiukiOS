@@ -125,10 +125,33 @@ static bool panel_catalogue;
 static bool panel_bios_fp=true;
 static unsigned panel_vbe_refuse; /* 4F00h answers 014Fh this many times */
 static bool panel_sxga; /* round 2 (H2): the BIOS also lists 1A0h, 1400x1050x16 (an SXGA+ panel's native mode) */
+/* fx-panelfix (T23 boot 143): the BIOS also programs the rest of the S3
+ * RE046-B flat-panel block for each mode, registers upstream's SavageSave/
+ * SavageWriteMode do not cover (SR5C/SR5D display-enable and sync position,
+ * the FP blank/sync SR62-SR65 and SR6A-SR6D). Which of them the T23's BIOS
+ * changes is not logged; the model gives each mode size its own values
+ * there, so a return that never reprograms the panel keeps the lease mode's
+ * state. panel_bios_t23: SR54-SR57 as the T23's BIOS really leaves them for
+ * every mode, desktop included (1f 1f 1f 7f, [dosvm] fullscreen_s3_mode and
+ * the boot 143 step=panel-fit record). panel_refuse_mode: the 4F02h of that
+ * mode answers 014Fh once. */
+static bool panel_bios_block=true,panel_bios_t23;
+static unsigned panel_refuse_mode;
+static void panel_bios_block_set(unsigned w,unsigned h)
+{
+    bool native=w==1024 && h==768;
+    card_model.sr[0x5c]=(uint8_t)(native?0x07:0x05);card_model.sr[0x5d]=(uint8_t)(native?0x07:0x04);
+    card_model.sr[0x62]=(uint8_t)(w/8-1);card_model.sr[0x63]=(uint8_t)((1024-w)/8);
+    card_model.sr[0x64]=(uint8_t)(w/8+2);card_model.sr[0x65]=(uint8_t)(w/8+14);
+    card_model.sr[0x6a]=(uint8_t)(h-1);card_model.sr[0x6b]=(uint8_t)((768-h)/2);
+    card_model.sr[0x6c]=(uint8_t)(h+2);card_model.sr[0x6d]=(uint8_t)(h+6);
+}
 static void panel_bios_mode_set(uint16_t id)
 {
-    if(!panel_bios_fp)return;
     for(unsigned i=0;i<PANEL_MODES;i++)if(panel_modes[i].id==(id&0x1ff)){
+        if(panel_bios_block)panel_bios_block_set(panel_modes[i].w,panel_modes[i].h);
+        if(!panel_bios_fp)continue;
+        if(panel_bios_t23){card_model.sr[0x54]=0x1f;card_model.sr[0x55]=0x1f;card_model.sr[0x56]=0x1f;card_model.sr[0x57]=0x7f;continue;}
         card_model.sr[0x54]=0x10;card_model.sr[0x55]=savage_panel_hclass(panel_modes[i].w);
         card_model.sr[0x56]=0x10;card_model.sr[0x57]=savage_panel_vclass(panel_modes[i].h);
     }
@@ -137,6 +160,8 @@ static int panel_firmware(struct xddx_regs *r,void *data,unsigned bytes)
 {
     uint8_t *p=data;
     if(r->ax==0x4f00 && panel_vbe_refuse){panel_vbe_refuse--;memset(p,0,bytes);r->ax=0x14f;return 0;}
+    if(r->ax==0x4f02 && panel_refuse_mode && (r->bx&0x1ff)==panel_refuse_mode){
+        panel_refuse_mode=0;int e=record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);r->ax=0x14f;return e;}
     if(r->ax==0x4f02){int e=bios(&card_model,r);if(!e && r->ax==0x4f)panel_bios_mode_set(r->bx);return e;}
     if(r->ax==0x4f00){
         memset(p,0,bytes);
@@ -233,6 +258,7 @@ static void reset_platform(void)
     init_model(&card_model,0x8c2e,true);g_ticks=0;
     catalogue_forget();panel_written=false;transaction_lease=false; /* fx-hlshell: every case starts with a fresh boot's catalogue */
     panel_bios_fp=true;panel_vbe_refuse=0;panel_sxga=false;
+    panel_bios_block=true;panel_bios_t23=false;panel_refuse_mode=0; /* fx-panelfix */
 }
 static void panel_platform(void)
 {
@@ -261,6 +287,7 @@ static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 static void exit_release_cases(void);
 static void hlshell_cases(void);
+static void panelfix_cases(void);
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);reset_platform();struct fb_device f=initial();
@@ -321,6 +348,7 @@ int main(void)
     puts("Runtime Savage DDX: partial claims/maps, firmware failure and release quarantine PASS");
     panel_lease();
     hlshell_cases();
+    panelfix_cases();
     q3front_cases();
     savagecob_cases();
     lease8_cases();
@@ -467,7 +495,9 @@ static void q3front_cases(void)
     /* 4. Neither restore works: the provider lets go of the head (resources
      * quarantined) and answers -ENODEV, so the display recovery continues
      * instead of retrying this end for ever (q3-stuck: end-claim -16 loop). */
-    q3front_lease(0x112,&next);delay_calls=0;fail_delay_at=1;fail_bios=bios_calls+1;
+    /* fx-panelfix: the 640x480 lease's end first sets the desktop mode
+     * through the BIOS (call 1); the firmware restore is call 2. */
+    q3front_lease(0x112,&next);delay_calls=0;fail_delay_at=1;fail_bios=bios_calls+2;
     e=savage_display_end();fail_delay_at=UINT32_MAX;fail_bios=UINT32_MAX;
     assert(e<0 && strstr(klog_text,"[savage-ddx] step=abandon mode=274"));
     assert(!ddx && savage_display_end()==-ENODEV);
@@ -857,7 +887,10 @@ static void hlshell_cases(void)
     unsigned game=hl_lease(0x117,NULL,false,0,0,0,0);                      /* back to the game */
     assert(strstr(klog_text,"catalogue=reused"));
     printf("fx-hlshell BIOS calls per lease: first=%u (end %u) menu=%u (end %u) game=%u\n",first,end_first,menu,end_later,game);
-    assert(first>=30 && menu<=8 && game<=8 && menu*4<first && end_later==end_first);
+    /* fx-panelfix: the menu's return (640x480 on the 1024x768 panel) sets
+     * the desktop mode through the BIOS once before LeaveVT; the game's
+     * (1024x768, the desktop's size) makes no call. */
+    assert(first>=30 && menu<=8 && game<=8 && menu*4<first && end_later==end_first+1);
     /* Another depth is enumerated once, then reused as well. */
     klog_used=0;klog_text[0]=0;unsigned depth32=hl_lease(0x112,NULL,false,0,0,0,0);
     assert(strstr(klog_text,"catalogue=enumerated") && depth32>=30);
@@ -1017,4 +1050,145 @@ static void hlshell_round2_cases(void)
         panel_restore();
     }
     puts("Runtime Savage DDX: fx-hlshell round 2 H5 BIOS list forgotten on an output change (CR6B) and on any display resume, a refused 4F00h never cached PASS");
+}
+
+/* fx-panelfix (T23 boot 143, upd13o): after Half-Life's 640x480x16 menu
+ * lease (mode 111h, BIOS catalogue enumerated, step=panel-fit written=0
+ * sr54..57=1f/1f/1f/7f) the native return to the 1024x768x32 desktop (mode
+ * 118h, LeaveVT, bios_calls=0) left the panel garbled. The model's BIOS
+ * programs the whole flat-panel block per mode (panel_bios_block_set); the
+ * desktop is the boot loader's BIOS 4F02h of 118h. Every return from a
+ * lease smaller than the desktop must leave the block as the desktop's mode
+ * set did. Fails on 924fbebf5 (the block keeps the 640x480 values). */
+static uint8_t fp_desktop[0x70-0x54],fp_desktop30,fp_desktop31;
+static void fp_boot_desktop(void)
+{
+    struct xddx_regs r={.num=0x10,.ax=0x4f02,.bx=0xc118};
+    assert(!panel_firmware(&r,NULL,0) && r.ax==0x4f);
+    memcpy(fp_desktop,&card_model.sr[0x54],sizeof(fp_desktop));
+    fp_desktop30=card_model.sr[0x30];fp_desktop31=card_model.sr[0x31];
+}
+static bool fp_is_desktop(void)
+{
+    return !memcmp(fp_desktop,&card_model.sr[0x54],sizeof(fp_desktop)) &&
+           card_model.sr[0x30]==fp_desktop30 && card_model.sr[0x31]==fp_desktop31;
+}
+static void fp_dump(const char *what)
+{
+    printf("%s: sr54..6f=",what);
+    for(unsigned i=0;i<sizeof(fp_desktop);i++)printf("%02x",card_model.sr[0x54+i]);
+    printf(" desktop=");for(unsigned i=0;i<sizeof(fp_desktop);i++)printf("%02x",fp_desktop[i]);
+    printf("\n%s",klog_text);
+}
+/* The lease of hl_lease, with the block checked while the lease's mode is
+ * shown and after the return. set_id: a SwitchMode inside the lease first
+ * (0: none). */
+static void fp_lease(uint16_t id,uint16_t set_id,unsigned w,unsigned h,const char *what)
+{
+    all_released();ledger_count=1;
+    for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
+    struct fb_device f=current_fb;klog_used=0;klog_text[0]=0;
+    assert(!savage_display_prepare(&f,id));
+    if(savage_display_begin(id)){printf("%s begin\n%s",what,klog_text);abort();}
+    if(set_id && savage_display_set_mode(set_id)){printf("%s set %#x\n%s",what,set_id,klog_text);abort();}
+    /* The lease's mode is shown with its own panel state (expanded by the
+     * BIOS on the T23). */
+    if(card_model.sr[0x62]!=(uint8_t)(w/8-1) || card_model.sr[0x6a]!=(uint8_t)(h-1)){fp_dump(what);abort();}
+    struct fb_device next;assert(!savage_display_publish(&next));
+    struct fb_device desktop_fb=current_fb;
+    current_fb=next;current_fb.handle=0;current_fb.generation=44;ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+    int e=savage_display_end();
+    if(e){printf("%s end=%d\n",what,e);fp_dump(what);abort();}
+    savage_display_complete(true);all_released();assert(!ddx && !strikes);
+    current_fb=desktop_fb;ledger[0].generation=desktop_fb.generation;ledger[0].end=ledger[0].start+desktop_fb.size;
+    if(!fp_is_desktop()){fp_dump(what);abort();}
+}
+static void panelfix_cases(void)
+{
+    /* 1. Boot 143: the first lease of the boot, 640x480x16 at 1f/1f/1f/7f,
+     * then the desktop; panel=expand (display3d.cfg) and panel=center. */
+    for(unsigned policy=0;policy<2;policy++){
+        panel_platform();panel_bios_t23=true;fp_boot_desktop();
+        panel_policy=policy?SYSTEM_PANEL_CENTER:SYSTEM_PANEL_EXPAND;
+        fp_lease(0x111,0,640,480,policy?"boot 143 640x480 center":"boot 143 640x480 expand");
+        char want[160];
+        snprintf(want,sizeof(want),"[savage-ddx] step=panel-fit mode=273 size=640x480 panel=1024x768 policy=%s written=0 kept=1 sr54=1f->1f sr55=1f->1f sr56=1f->1f sr57=7f->7f",
+            policy?"center":"expand");
+        if(!panel_log_has(want) ||
+           !panel_log_has("[savage-ddx] step=panel-return mode=273 desktop=280 size=640x480 desktop_size=1024x768 panel=1024x768 ax=004f error=0") ||
+           !panel_log_has("step=panel-regs mode=273 phase=lease") || !panel_log_has("step=panel-regs mode=273 phase=bios") ||
+           !panel_log_has("step=panel-regs mode=273 phase=desktop") || !panel_log_has("[savage-ddx] step=leave_vt mode=273 error=0")){
+            printf("panelfix records (policy %u):\n%s",policy,klog_text);abort();}
+        /* The BIOS's desktop set precedes LeaveVT: the register restore
+         * stays last. */
+        assert(strstr(klog_text,"step=panel-return")<strstr(klog_text,"step=leave_vt"));
+        /* The cost record counts that one call. */
+        assert(panel_log_has("[savage-ddx] step=cost op=end mode=273 error=0") && panel_log_has("bios_calls=1 "));
+        /* A second menu lease (catalogue reused) returns the same way. */
+        fp_lease(0x111,0,640,480,"second 640x480 lease");
+        assert(panel_log_has("catalogue=reused") && panel_log_has("step=panel-return mode=273"));
+        panel_restore();
+    }
+    panel_policy=SYSTEM_PANEL_EXPAND;
+    puts("Runtime Savage DDX: fx-panelfix boot 143 640x480x16 menu lease (BIOS 1f/1f/1f/7f) returns to the 1024x768x32 desktop with the desktop's whole flat-panel block (BIOS 4F02h 118h, then LeaveVT), panel=expand and panel=center PASS");
+
+    /* 2. The menu then the game mode: 640x480x16, then SwitchMode to
+     * 1024x768x16 (the BIOS programs the panel for it), then the desktop
+     * (same size: no extra BIOS call); and the game's own lease after a menu
+     * lease. */
+    for(unsigned policy=0;policy<2;policy++){
+        panel_platform();panel_bios_t23=true;fp_boot_desktop();
+        panel_policy=policy?SYSTEM_PANEL_CENTER:SYSTEM_PANEL_EXPAND;
+        fp_lease(0x111,0x117,1024,768,"640x480 then 1024x768x16 in one lease");
+        if(panel_log_has("step=panel-return")){printf("same-size return made a BIOS call:\n%s",klog_text);abort();}
+        fp_lease(0x111,0,640,480,"menu lease");
+        assert(panel_log_has("step=panel-return mode=273"));
+        fp_lease(0x117,0,1024,768,"game lease 1024x768x16");
+        if(panel_log_has("step=panel-return") || !panel_log_has("bios_calls=0 ")){printf("game return:\n%s",klog_text);abort();}
+        /* 800x600x16 (Quake III's mode 276 on the same panel). */
+        fp_lease(0x114,0,800,600,"800x600x16 lease");
+        assert(panel_log_has("step=panel-return mode=276 desktop=280 size=800x600"));
+        panel_restore();
+    }
+    panel_policy=SYSTEM_PANEL_EXPAND;
+    puts("Runtime Savage DDX: fx-panelfix 640x480 then 1024x768x16 (game mode) in one lease and as separate leases, and 800x600x16: the desktop's flat-panel block after each return, no BIOS call for a same-size return PASS");
+
+    /* 3. A BIOS that refuses the desktop's 4F02h: recorded, LeaveVT still
+     * restores the desktop registers, no strike, the next lease is normal. */
+    {
+        panel_platform();panel_bios_t23=true;fp_boot_desktop();
+        all_released();ledger_count=1;
+        for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
+        struct fb_device f=current_fb,next,desktop_fb=current_fb;klog_used=0;klog_text[0]=0;
+        assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111) && !savage_display_publish(&next));
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        panel_refuse_mode=0x118;
+        int e=savage_display_end();
+        if(e || !panel_log_has("step=panel-return mode=273 desktop=280 size=640x480 desktop_size=1024x768 panel=1024x768 ax=014f error=-5") ||
+           !panel_log_has("step=leave_vt mode=273 error=0") || !panel_log_has("step=panel-regs mode=273 phase=desktop")){
+            printf("refused desktop set: end=%d\n%s",e,klog_text);abort();}
+        savage_display_complete(true);all_released();assert(!ddx && !strikes);
+        current_fb=desktop_fb;ledger[0].generation=desktop_fb.generation;ledger[0].end=ledger[0].start+desktop_fb.size;
+        fp_lease(0x111,0,640,480,"lease after a refused desktop set");
+        panel_restore();
+    }
+    puts("Runtime Savage DDX: fx-panelfix a refused desktop 4F02h is recorded, LeaveVT still restores the desktop, no strike PASS");
+
+    /* 4. No flat panel (CR6B: CRT only): the return stays the register
+     * restore alone, as before. */
+    {
+        panel_platform();panel_bios_t23=true;fp_boot_desktop();card_model.cr[0][0x6b]=0x01;card_model.cr[1][0x6b]=0x01;
+        all_released();ledger_count=1;
+        for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
+        struct fb_device f=current_fb,next,desktop_fb=current_fb;klog_used=0;klog_text[0]=0;
+        assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111) && !savage_display_publish(&next));
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        unsigned before=bios_calls;
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        if(panel_log_has("step=panel-return") || bios_calls!=before){printf("CRT return:\n%s",klog_text);abort();}
+        current_fb=desktop_fb;ledger[0].generation=desktop_fb.generation;ledger[0].end=ledger[0].start+desktop_fb.size;
+        card_model.cr[0][0x6b]=card_model.cr[1][0x6b]=3;
+        panel_restore();
+    }
+    puts("Runtime Savage DDX: fx-panelfix no flat panel (CRT only): the return makes no BIOS call PASS");
 }
