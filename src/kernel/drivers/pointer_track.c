@@ -28,6 +28,9 @@
 #include <ciuki/pointer_track.h>
 #include "pointer_track_core.h"
 
+/* fx-hlmenu4: the full-screen lease route's position while it carries the
+ * mouse (proc/lease_input.c); weak for the host fixtures without it. */
+extern bool lease_input_route_position(int32_t *x, int32_t *y) __attribute__((weak));
 static struct ptrack track;
 static struct kwait changed;
 static struct task *mover;
@@ -161,6 +164,28 @@ int pointer_track_publish(const struct ciuki_pointer_track *p)
         .origin_x = map ? p->origin_x : 0, .origin_y = map ? p->origin_y : 0,
         .divisor = map ? (int32_t)p->divisor : 1, .scale = map ? (int32_t)p->scale : 1 };
     uint32_t f = irq_save();
+    /* fx-hlmenu4 (T23 upd13r boot 151, Half-Life's launcher: "the cursor is
+     * seen both where it is and at the centre of the screen" over the menu's
+     * texts; lease-cursor-hw ptrack=419/2211/1414/0/3, 419 publications in
+     * one lease). While the lease route carries the mouse the desktop reads
+     * no motion (lease_input_divert takes it before pointer_track_motion
+     * logs it), so its mouse_x/mouse_y stay where the route was armed (the
+     * centre, where the program put the pointer) until the route ends
+     * (input.c lease_route_apply). Every publication during the route (a
+     * new hotspot at each SetCursor over the owner-drawn buttons, a clip, a
+     * sequence) set the tracker to that stale position and the mover put
+     * the hardware cursor there, until the next routed motion put it back.
+     * The position is the route's then: a shape change never moves the
+     * pointer (Win32 SetCursor: "Sets the cursor shape.",
+     * learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcursor;
+     * the display driver's SetCursor and MoveCursor are separate entries,
+     * Windows 95 DDK "Cursor Support"). Read with interrupts off, so no
+     * routed motion falls between the read and the set. */
+    int32_t route_x, route_y;
+    if (lease_input_route_position && lease_input_route_position(&route_x, &route_y)) {
+        q.x = route_x; q.y = route_y; q.exact = true;
+        stats.routed++;
+    }
     int32_t x, y, nx, ny;
     ptrack_top_left(&track, &x, &y);
     bool was = track.armed && track.generation == q.generation;

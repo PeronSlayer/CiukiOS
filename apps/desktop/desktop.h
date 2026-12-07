@@ -1019,6 +1019,9 @@ struct desktop {
         const struct desk_pointer_image *anim;
         uint64_t anim_started_ns, next_ns;
         int32_t map_x, map_y, origin_x, origin_y, divisor, scale;
+        /* fx-hlmenu4: the holder's pointer is to be shown this turn (the
+         * tracker is armed before the SET/MOVE that shows it). */
+        int wanted;
     } lease_pointer;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;

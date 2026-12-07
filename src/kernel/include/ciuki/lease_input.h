@@ -10,6 +10,8 @@ struct process;
 /* IRQ context, IRQs disabled, merged native queue only, never with the
  * trusted console: true when the event went to the armed holder. */
 bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t tick);
+/* fx-hlmenu4: the route's position (desktop space) while it is armed. */
+bool lease_input_route_position(int32_t *x, int32_t *y);
 /* The session desktop's ROUTE (grants.c, input grant checked). */
 int lease_input_route(struct process *desktop, struct ciuki_input_lease *state);
 /* The holder's read (CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_FD). */

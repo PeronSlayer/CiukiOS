@@ -181,6 +181,8 @@ class User32Tests(unittest.TestCase):
         # fx-hlmenu3 round 2: the creation cost model, the bounded SetWindowLong and refused-allocation records.
         self.assertIn('PASS fx-hlmenu3 round 2 creation:',output)
         self.assertIn('PASS fx-hlmenu3 round 2 refused:',output)
+        # fx-hlmenu4: a page and a hovered button reach the leased screen whole (bounded paint hold).
+        self.assertIn('PASS fx-hlmenu4 USER:',output)
         self.assertIn('[user32] exstyle-topmost-kept hwnd=',output)
         self.assertLessEqual(output.count('[user32] exstyle-topmost-kept '),8)
         self.assertLessEqual(output.count('[user32] resident-refused '),8)

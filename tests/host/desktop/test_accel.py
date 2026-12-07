@@ -178,8 +178,10 @@ class AccelerationTests(unittest.TestCase):
             # kernel's motion-time mover (T23: it never moved).
             self.assertIn("PASS fx-hlcursor dead tracker", result.stdout)
             self.assertIn("PASS fx-cxrevdisp cursor:", result.stdout)
+            # fx-hlmenu4: the routed pointer is never shown at the desktop's stale position.
+            self.assertIn("PASS fx-hlmenu4 routed holder", result.stdout)
             records = [line for line in result.stderr.splitlines() if line.startswith("[desktop] lease-pointer ")]
-            self.assertEqual(len(records), 8, result.stderr[-4000:])   # one per lease
+            self.assertEqual(len(records), 9, result.stderr[-4000:])   # one per lease
             for line in records:
                 self.assertLessEqual(len(line), 240)
             self.assertIn("pid=42 generation=91 cursor=shown shows=", records[0])

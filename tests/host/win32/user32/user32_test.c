@@ -5986,6 +5986,7 @@ static void hl_menu_run(BOOL x555) {
 #include "hltrain_test.inc"
 #include "hlshell_test.inc" /* fx-hlshell round 2 */
 #include "hlmenu3_test.inc" /* fx-hlmenu3 */
+#include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9219,6 +9220,7 @@ static void run(void) {
   test_hltrain_sections();
   test_hlshell_menu();
   test_hlmenu3(); /* fx-hlmenu3 */
+  test_hlmenu4(); /* fx-hlmenu4 */
   test_glerror();
   test_startup_console_cost();
   test_q3load_console();

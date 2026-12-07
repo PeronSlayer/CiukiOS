@@ -935,17 +935,20 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     static const char *const final_names[]={"none","sw","hw"};
     /* ptrack=: the motion-time tracker since boot (publications, motions,
      * moves, refused, disarms): no T23 log has its own "[pointer] track"
-     * record (fx-nsresponsive), so the lease says where it stops. */
+     * record (fx-nsresponsive), so the lease says where it stops.
+     * fx-hlmenu4: routed= the publications that took the lease route's
+     * position instead of the desktop's (pointer_track_publish). */
     struct ciuki_pointer_track_stats track={0};
     if (pointer_track_snapshot) pointer_track_snapshot(&track);
     if (retiring && (pointer.shapes || pointer.colour || pointer.hw_shapes || pointer.busy)) {
         klog("[display] lease-cursor token=%u software=%d shapes=%u colour=%u shows=%u hides=%u moves=%u tracked=%u draws=%u restores=%u excludes=%u errors=%u last_error=%d",
              key,(int)pointer.software,pointer.shapes,pointer.colour,pointer.shows,pointer.hides,pointer.moves,
              pointer.tracked,pointer.draws,pointer.restores,pointer.excludes,pointer.errors,pointer.last_error);
-        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u promoted=%u same=%u",
+        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u promoted=%u same=%u routed=%u",
              key,pointer.hw_shapes,pointer.hw_shows,pointer.hw_hides,pointer.hw_moves,pointer.hw_tracked,pointer.parked,
              pointer.busy,pointer.deferred,final_names[pointer.final<3u ? pointer.final : 0u],
-             track.publications,track.motions,track.moves,track.refused,track.disarms,pointer.promoted,pointer.hw_same);
+             track.publications,track.motions,track.moves,track.refused,track.disarms,pointer.promoted,pointer.hw_same,
+             track.routed);
     }
     /* fx-glqual: the waits of the pointer under a parked 3D claim, and how
      * many a later draw settled (its own line: klog keeps 256 bytes). */

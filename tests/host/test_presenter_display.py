@@ -105,6 +105,7 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-gamecursor pointer track route',result.stdout)
         self.assertIn('PASS fx-gamecursor2 pointer track map',result.stdout)
         self.assertIn('PASS fx-hlblack3 pointer mover',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 pointer track route',result.stdout)
         print(result.stdout,end='')
     def test_lease_cursor_core(self):
         # fx-gamecursor2: the software lease pointer's pixel core.
@@ -386,6 +387,7 @@ class PresenterTests(unittest.TestCase):
         # fx-hltrain: the hardware cursor takes over a pointer set before the accelerator was ready.
         self.assertIn('PASS fx-hltrain lease pointer:',result.stdout)
         self.assertIn('PASS fx-hltrain round 2 hardware cursor:',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 promotion:',result.stdout)
         # fx-legacydrm round 6 (R5-6): captures and the pointer follow a DRI1 module's flipped plane.
         self.assertIn('PASS fx-legacydrm round 6 (R5-6) module page flip:',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):

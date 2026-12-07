@@ -141,6 +141,9 @@ struct u32_window {
    * scroll_dest (root-surface coordinates) holds what was at
    * scroll_dest - (scroll_dx, scroll_dy). */
   BOOL scroll_pending;
+  /* fx-hlmenu4: a top-level window's publication held since this tick
+   * (paint.c paint_hold), 0 when not held. */
+  DWORD paint_hold_at;
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;
@@ -600,6 +603,7 @@ void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process dest
 BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
+extern UINT u32_paint_holds, u32_paint_hold_expired, u32_paint_hold_max_ms; /* fx-hlmenu4: paint.c paint_hold */
 /* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c);
  * round 4: FROM is the cursor before the warp, where the events pending from before it start. Round 5:
  * called at the warp's RESULT (u32_warp_result) with ROOT, the receiver the desktop named (0: none here). */

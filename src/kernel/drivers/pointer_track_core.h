@@ -54,6 +54,10 @@ struct ptrack_publish {
     int32_t clip_x, clip_y, clip_w, clip_h;
     bool map;   /* fx-gamecursor2 */
     int32_t map_x, map_y, origin_x, origin_y, divisor, scale;
+    /* fx-hlmenu4: x/y are the full-screen lease route's own position (the
+     * kernel's, proc/lease_input.c): taken as they are, no replay of the
+     * desktop's unread motion (the route consumed it). */
+    bool exact;
 };
 
 static inline int32_t ptrack_clamp(int64_t v, int32_t lo, int32_t hi)
@@ -122,7 +126,7 @@ static inline bool ptrack_after(uint32_t a, uint32_t b) { return (int32_t)(a - b
  * desktop's stale position made the pointer jump back, then forward). */
 static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
 {
-    bool lost = t->lost_valid && ptrack_after(t->lost, p->sequence);
+    bool lost = !p->exact && t->lost_valid && ptrack_after(t->lost, p->sequence);
     bool keep = lost && t->armed && p->armed && t->generation == p->generation &&
                 t->width == p->width && t->height == p->height;
     t->armed = p->armed; t->clip = p->clip && p->clip_w > 0 && p->clip_h > 0;
@@ -140,7 +144,13 @@ static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
         }
     } else {
         t->x = p->x; t->y = p->y; t->rx = p->rx; t->ry = p->ry;
-        if (t->armed && !lost)
+        if (p->exact) {
+            t->x = ptrack_clamp(t->x, 0, t->width - 1); t->y = ptrack_clamp(t->y, 0, t->height - 1);
+            if (t->clip) {
+                t->x = ptrack_clamp(t->x, t->clip_x, t->clip_x + t->clip_w - 1);
+                t->y = ptrack_clamp(t->y, t->clip_y, t->clip_y + t->clip_h - 1);
+            }
+        } else if (t->armed && !lost)
             for (unsigned k = 0; k < t->count; k++) {
                 const struct ptrack_entry *e = &t->log[(t->head + k) % PTRACK_LOG];
                 if (ptrack_after(e->sequence, p->sequence) && (e->delta || e->axis == PTRACK_ABSOLUTE)) ptrack_apply(t, e->axis, e->delta);

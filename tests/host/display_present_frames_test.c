@@ -1858,6 +1858,64 @@ static void lease_cursor_parked_3d(void)
 static int hwc_refuse_set(void *c, const struct accel_cursor *k) { (void)c; (void)k; return -EIO; }
 static const struct accel_ops refusing_hw={.sync=parked_sync,.capabilities=hwc_caps,.cpu_ready=fake_ready,.stop=fake_stop,
     .cursor_set=hwc_refuse_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+#ifndef FLIP_VBE_FIXTURE
+/* fx-hlmenu4: the flip engine with a hardware cursor that arrives later. */
+static bool flip_hw_cursor;
+static unsigned flip_cursor_caps(void *c) { (void)c; return flip_hw_cursor ? 3u : 1u; }
+static const struct accel_ops flip_cursor_engine={.sync=fake_sync,.capabilities=flip_cursor_caps,.cpu_ready=fake_ready,
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
+    .panic_home=fake_panic_home,.cursor_set=hwc_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+/* The pointer's rectangle of a page against the newest frame without it. */
+static void cursor_box_clean(uint32_t row, int32_t x0, int32_t y0, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    const uint8_t *page=row ? flip_vram+(size_t)(row-f->height)*f->pitch : f->mapped;
+    unsigned b=f->bpp/8;
+    for (int32_t y=y0;y<y0+(int32_t)cursor_h && y<(int32_t)f->height;y++)
+        for (unsigned x=(unsigned)x0*b;x<((unsigned)x0+cursor_w)*b && x<f->width*b;x++)
+            if ((page[(size_t)y*f->pitch+x]^expected[(size_t)y*f->pitch+x])&~reserved_bits(f,x)) {
+                printf("FAIL fx-hlmenu4 %s: page %u row %d byte %u got %02x expected %02x\n",what,row,y,x,
+                       page[(size_t)y*f->pitch+x],expected[(size_t)y*f->pitch+x]);
+                exit(1);
+            }
+}
+/* T23 upd13r boot 151 (Half-Life's launcher, 640x480x16 Savage lease
+ * 6735): "lease-cursor ... software=1 ... draws=1 restores=1" beside
+ * "lease-cursor-hw ... final=hw promoted=1". A software pointer drawn on
+ * both pages of a flip before the hardware cursor took it over: promotion
+ * restores the save-under of the page on screen and of the back page, so
+ * the next flip to the back page shows one pointer, the hardware one. */
+static void lease_cursor_promoted_flip(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
+    flip_hw_cursor=false; acceleration=&flip_cursor_engine; reserve_hook=capture_reserve;
+    flip_row_shown=flip_calls=0;
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!strcmp(record.path,"flip") && flip_row_shown==480);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW) && lsc.sw && lsc.mono);
+    cursor_x=100; cursor_y=100; cursor_on=true; cursor_page_is(480,"promotion flip: software on the second page");
+    /* A frame elsewhere goes to row 0, which gets the pointer before it is shown. */
+    assert(!present_damage(500,10,10,10) && flip_row_shown==0);
+    cursor_page_is(0,"promotion flip: software on row 0");
+    assert(lsc.page[0].drawn && lsc.page[1].drawn);
+    /* The accelerator's hardware cursor is ready: the next motion promotes. */
+    flip_hw_cursor=true; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60));
+    assert(!lsc.sw && hwc.sets==1 && hwc.shown && hwc.x==110 && hwc.y==60 && lsc.stats.promoted==1);
+    assert(!lsc.page[0].drawn && !lsc.page[1].drawn);
+    cursor_on=false;
+    cursor_page_is(0,"promotion flip: the shown page without the software pointer");
+    cursor_box_clean(480,100,100,"promotion flip: the back page without the software pointer");
+    acceleration=NULL; unlease();
+    free(flip_vram); flip_vram=0; reserve_hook=0; flip_hw_cursor=false;
+    free(with_cursor); with_cursor=0; cursor_on=true;
+    puts("PASS fx-hlmenu4 promotion: the software pointer's save-under is restored on the shown page and the flip's back page when the hardware cursor takes it over");
+}
+#endif
 static void lease_cursor_promoted(void)
 {
     cursor_shape();
@@ -2604,6 +2662,7 @@ int DISPLAY_FRAMES_MAIN(int argc, char **argv)
 #ifndef FLIP_VBE_FIXTURE
     lease_cursor_parked_3d();
     lease_cursor_promoted();
+    lease_cursor_promoted_flip();
     module_flip();
     refresh_query_test();
     marker_test();

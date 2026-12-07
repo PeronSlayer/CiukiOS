@@ -4714,9 +4714,31 @@ static bool lsc_promote(void)
     lsc.sw=false; lsc.mono=false; lsc.hw_visible=lsc.visible;
     lsc.stats.promoted++; lsc.stats.hw_shapes++;
     if (lsc.visible) lsc.stats.hw_shows++;
-    /* The software pixels leave the shown page now, or at the next frame. */
+    /* The software pixels leave the shown page now, or at the next frame.
+     * fx-hlmenu4: and every other page they were drawn into (the flip's
+     * back page, a settled module plane), so no later flip, copy or seed
+     * shows a second, stale pointer beside the hardware one (Windows 95 DDK
+     * "Cursor Support": "A driver has to dynamically 'turn off' its
+     * hardware cursor and 'turn on' the DIB Engine's software cursor", and
+     * the reverse here: the software cursor's screen bits are restored, as
+     * Windows 3.1 DDK MoveCursor restores "screen bits under the current
+     * cursor position"). A page left drawn because the claim is busy is still
+     * restored before it is shown (lsc_page_ready) or written
+     * (lsc_exclude, fbdev_lease_cursor_exclude). */
     bool borrowed;
-    if (lsc_begin(&busy,&borrowed)) { (void)lsc_sync(lsc_shown()); lsc_end(&busy,borrowed); }
+    if (lsc_begin(&busy,&borrowed)) {
+        unsigned shown=lsc_shown();
+        (void)lsc_sync(shown);
+        int e=0;
+        for (unsigned slot=0;slot<3 && !e;slot++) {
+            if (slot==shown || !lsc.page[slot].drawn || (slot==2 && !(module_page_live() && module_page.settled))) continue;
+            e=lsc_cpu();
+            if (!e) e=lsc_restore(slot);
+        }
+        framebuffer_write_drain();
+        lsc_error(e);
+        lsc_end(&busy,borrowed);
+    }
     else if (!lsc_current(lsc_shown())) lsc_owe();
     return true;
 }

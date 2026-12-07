@@ -371,6 +371,17 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
     return true;
 }
 
+/* fx-hlmenu4: the routed pointer's position while the route carries the
+ * mouse (drivers/pointer_track.c pointer_track_publish takes it instead of
+ * the desktop's, which reads no motion meanwhile). Any context. */
+bool lease_input_route_position(int32_t *x, int32_t *y)
+{
+    uint32_t f = irq_save();
+    bool armed = lease.armed;
+    if (armed) { *x = lease.pos.x; *y = lease.pos.y; }
+    irq_restore(f);
+    return armed;
+}
 static void state_out(struct ciuki_input_lease *s)
 {
     s->flags = (lease.armed ? CIUKI_INPUT_LEASE_ARM : 0) | (lease.relative ? CIUKI_INPUT_LEASE_RELATIVE : 0) |
