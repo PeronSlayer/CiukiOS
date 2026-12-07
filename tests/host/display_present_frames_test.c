@@ -1916,6 +1916,99 @@ static void lease_cursor_promoted_flip(void)
     puts("PASS fx-hlmenu4 promotion: the software pointer's save-under is restored on the shown page and the flip's back page when the hardware cursor takes it over");
 }
 #endif
+#ifndef FLIP_VBE_FIXTURE
+/* fx-hlmenu4 round 2 (lead decision 2): the lease's pointer during the
+ * accelerator's start after a grant. T23 upd13r boot 151, Half-Life's
+ * launcher lease 31239: "savage ready us=1523157" after the grant, the
+ * pointer requests and tracker moves refused -EBUSY meanwhile ("busy=149",
+ * the desktop's "lease-pointer ... refused=6 last_error=-16"). They are now
+ * kept (the latest shape, position and visibility win) and applied once the
+ * accelerator is ready; nothing is drawn in software meanwhile. */
+static void lease_cursor_queued_start(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    /* 1. The start of boot 151: no driver yet, then the driver's set-up,
+     *    then ready. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=NULL; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,320,240,CIUKI_CURSOR_SET_SHOW));   /* the desktop's grant-time SET */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,200,120,0));
+    assert(!fbdev_cursor_track(held.generation,210,130));
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0) && !cursor_call(CIUKI_ACCEL_CURSOR_SHOW,1,0,0,0));
+    acceleration=&parked_hw;   /* adapter->start returned; accel_initializing stays until the marker clears */
+    struct ciuki_accel_request move={.size=sizeof(move),.operation=CIUKI_ACCEL_CURSOR_MOVE,.generation=held.generation,.rect={0,0,220,140,0,0}};
+    assert(!fbdev_accel_request(&move));
+    assert(lsc.stats.queued==6 && !lsc.stats.busy && !lsc.stats.shapes && !lsc.stats.draws && !lsc.sw && !hwc.sets);
+    cursor_on=false; cursor_page_is(0,"queued start: nothing drawn while the accelerator starts");
+    accel_ready();
+    assert(hwc.sets==1 && hwc.shown && hwc.x==220 && hwc.y==140 && !lsc.sw && lsc.hw_visible);
+    assert(!memcmp(hwc.last.mask,cursor_mask,sizeof(cursor_mask)) && hwc.last.foreground_rgb==0xffffff);
+    assert(lsc.stats.replayed==1 && lsc.stats.hw_shapes==1 && lsc.stats.hw_shows==1 && !lsc.stats.draws && !lsc.stats.promoted);
+    cursor_page_is(0,"queued start: the hardware cursor only");
+    move.rect.dst_x=230; assert(!fbdev_accel_request(&move) && hwc.x==230 && hwc.sets==1 && lsc.stats.replayed==1);
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record," busy=0 ") && strstr(lease_cursor_hw_record,"queued=6/1") &&
+           strstr(lease_cursor_hw_record,"final=hw"));
+    /* 2. Hidden last: the shape is loaded hidden. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,320,240,CIUKI_CURSOR_SET_SHOW));
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0));
+    accel_ready();
+    assert(hwc.sets==1 && !hwc.shown && !lsc.hw_visible && lsc.stats.replayed==1);
+    acceleration=NULL; unlease();
+    /* 3. A busy drawing claim at the ready keeps the state for the next
+     *    tracker move, which applies it first. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    __atomic_store_n(&drawing,PRESENT_BUSY,__ATOMIC_RELEASE);
+    accel_ready();
+    assert(!hwc.sets && !lsc.stats.replayed && lsc_queue.generation==held.generation);
+    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    assert(!fbdev_cursor_track(held.generation,150,90));
+    assert(hwc.sets==1 && hwc.shown && hwc.x==150 && hwc.y==90 && lsc.stats.replayed==1 && !lsc_queue.generation);
+    acceleration=NULL; unlease();
+    /* 4. A start that ends without a hardware cursor (a failed start, a
+     *    software-only driver): the next motion draws the software pointer
+     *    with the kept shape at its position. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=NULL; accel_initializing=true;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW));
+    accel_initializing=false;   /* accel_defer / a binding refusal: no apply at that point */
+    assert(!fbdev_cursor_track(held.generation,140,70));
+    assert(lsc.sw && lsc.visible && lsc.stats.replayed==1 && lsc.stats.shapes==1);
+    cursor_x=140; cursor_y=70; cursor_on=true; cursor_page_is(0,"queued start: software pointer after a start without hardware cursor");
+    acceleration=NULL; unlease();
+    /* 5. A lease that ends during the start applies nothing to the next one;
+     *    another generation's request is still refused. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW));
+    move.generation=held.generation+1u; assert(fbdev_accel_request(&move)==-EBUSY && lsc.stats.queued==1);
+    /* The revoke's mode set waits for the start; a start deferred by it
+     * (accel_defer) applies nothing, and the lease's end forgets the state. */
+    accel_initializing=false;
+    acceleration=NULL; unlease();
+    assert(!lsc_queue.generation);
+    lease_mode(0x111,s,1);
+    acceleration=&parked_hw; accel_initializing=true;
+    accel_ready();
+    assert(!hwc.sets && !lsc.stats.replayed && !lsc.stats.queued);
+    acceleration=NULL; unlease();
+    free(with_cursor); with_cursor=0; cursor_on=true;
+    puts("PASS fx-hlmenu4 round 2 queued start: the lease's pointer requests and tracker moves during the accelerator's "
+         "start are kept (latest shape, position and visibility), applied at its ready or the next request, kept again "
+         "when busy, never refused busy, nothing drawn meanwhile; lease-cursor-hw queued=Q/R");
+}
+#endif
 static void lease_cursor_promoted(void)
 {
     cursor_shape();
@@ -2663,6 +2756,7 @@ int DISPLAY_FRAMES_MAIN(int argc, char **argv)
     lease_cursor_parked_3d();
     lease_cursor_promoted();
     lease_cursor_promoted_flip();
+    lease_cursor_queued_start();
     module_flip();
     refresh_query_test();
     marker_test();

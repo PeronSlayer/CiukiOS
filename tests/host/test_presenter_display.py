@@ -82,6 +82,7 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-hlblack3 software pointer on a flipped resident primary',result.stdout)
         self.assertIn('PASS fx-hlblack3 composition handover',result.stdout)
         self.assertIn('PASS fx-hlquit late visible resident primary',result.stdout)
+        self.assertIn('PASS fx-hlmenu4 round 2 primary off the visible rows',result.stdout)
         print(result.stdout,end='')
     def test_grant_handoff(self):
         program,env=self.build('tests/host/display_grant_handoff_test.c',['-fsanitize=address,undefined'])
@@ -356,6 +357,8 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        # fx-hlmenu4 round 2: the lease's pointer during the accelerator's start.
+        self.assertIn('PASS fx-hlmenu4 round 2 queued start',result.stdout)
         # fx-q3scanout: a GL swap to the scanout queued inside the 3D claim.
         self.assertIn('PASS fx-q3scanout lease pointer: a swap to the scanout queued inside the claim',result.stdout)
         self.assertIn('PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed',result.stdout)

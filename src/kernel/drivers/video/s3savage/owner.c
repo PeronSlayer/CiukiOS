@@ -2710,6 +2710,19 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         !io->read_port || !io->write_port || !io->now_us || !io->delay_us || !io->drain ||
         !mode_supported(d) || chip==SAVAGE_UNKNOWN) return -EINVAL;
     s->io=*io;s->fb=d;s->width=d->width;s->height=d->height;s->rows=d->height;
+    /* fx-hlmenu4 round 2 (T23 upd13r boot 151): the write proof belongs to
+     * the frame buffer layout it ran on. A proof taken while the 3D owner
+     * held the off-screen rows (the GL game's lease: "savage write_test
+     * result=ok ... offscreen=0 rows=768-768") stayed write_state=1 with
+     * offscreen_ok=false into the next activation, so verify_write never
+     * ran again and offscreen_rows answered 0 for the whole Half-Life menu
+     * lease after it ("savage offscreen first=480 end=2048 claim=1", then
+     * "present2d primary ... row=0 first=480 end=0": the menu composed in
+     * view, its windows refused "resident-refused kind=window ... error=12").
+     * Each activation proves its own layout, as savage2d_cache_transfer
+     * does when the rows come back; a failed gate is never retried. */
+    if (s->write_state>0) s->write_state=0;
+    s->offscreen_ok=false;
     s->cursor=cursor;s->cursor_offset=cursor_offset;s->chip=chip;s->supersavage=chip==SAVAGE_SUPER;
     s->cob_offset=cob_offset;s->status_reg=early_chip(chip)?SAVAGE_EARLY_STATUS:SAVAGE_STATUS;
     s->cob_entries=cob_offset && chip!=SAVAGE_2000 ? SAVAGE_COB_BYTES/4u : 0;

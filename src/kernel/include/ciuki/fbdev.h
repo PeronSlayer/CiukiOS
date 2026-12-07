@@ -375,6 +375,10 @@ struct fbdev_lease_cursor_stats {
     /* fx-hltrain round 2: requests for the shape the hardware cursor already
      * held (nothing hidden, loaded or shown again). */
     uint32_t hw_same;
+    /* fx-hlmenu4 round 2: requests and tracker moves kept during the
+     * accelerator's start instead of being refused busy (queued), and the
+     * times the kept state was applied (replayed: once a start at most). */
+    uint32_t queued, replayed;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

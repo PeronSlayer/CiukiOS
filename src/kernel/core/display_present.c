@@ -777,10 +777,18 @@ static bool resident_ready;
 static unsigned resident_gpu_opens;
 /* No pointer into these allocations escapes the kernel. A 3D takeover,
  * composition, revoke or cache-epoch change makes old handles unusable. */
+/* fx-hlmenu4 round 2 (lead decision 4): the primary was placed on the
+ * visible rows because the engine offered no off-screen rows at its
+ * CREATE (fx-hlquit "start=kept"); it moves into them once they appear
+ * (resident_call). primary_rows_probe: the last SHOW that asked fbdev. */
+static bool primary_wants_rows;
+static uint64_t primary_rows_probe;
+#define PRIMARY_ROWS_PROBE_MS 100u
 static void resident_forget(void)
 {
     memset(resident,0,sizeof(resident));
     resident_ready=false;
+    primary_wants_rows=false;
 }
 static void flip_add(struct flip_damage *p, bool whole, const unsigned d[4])
 {
@@ -937,18 +945,21 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
      * moves, refused, disarms): no T23 log has its own "[pointer] track"
      * record (fx-nsresponsive), so the lease says where it stops.
      * fx-hlmenu4: routed= the publications that took the lease route's
-     * position instead of the desktop's (pointer_track_publish). */
+     * position instead of the desktop's (pointer_track_publish).
+     * fx-hlmenu4 round 2: queued=Q/R, the requests and tracker moves kept
+     * during the accelerator's start (Q) and the times the kept state was
+     * applied (R); refused ones still count in busy=. */
     struct ciuki_pointer_track_stats track={0};
     if (pointer_track_snapshot) pointer_track_snapshot(&track);
-    if (retiring && (pointer.shapes || pointer.colour || pointer.hw_shapes || pointer.busy)) {
+    if (retiring && (pointer.shapes || pointer.colour || pointer.hw_shapes || pointer.busy || pointer.queued)) {
         klog("[display] lease-cursor token=%u software=%d shapes=%u colour=%u shows=%u hides=%u moves=%u tracked=%u draws=%u restores=%u excludes=%u errors=%u last_error=%d",
              key,(int)pointer.software,pointer.shapes,pointer.colour,pointer.shows,pointer.hides,pointer.moves,
              pointer.tracked,pointer.draws,pointer.restores,pointer.excludes,pointer.errors,pointer.last_error);
-        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u promoted=%u same=%u routed=%u",
+        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u promoted=%u same=%u routed=%u queued=%u/%u",
              key,pointer.hw_shapes,pointer.hw_shows,pointer.hw_hides,pointer.hw_moves,pointer.hw_tracked,pointer.parked,
              pointer.busy,pointer.deferred,final_names[pointer.final<3u ? pointer.final : 0u],
              track.publications,track.motions,track.moves,track.refused,track.disarms,pointer.promoted,pointer.hw_same,
-             track.routed);
+             track.routed,pointer.queued,pointer.replayed);
     }
     /* fx-glqual: the waits of the pointer under a parked 3D claim, and how
      * many a later draw settled (its own line: klog keeps 256 bytes). */
@@ -1341,6 +1352,11 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     bool creating=q.operation==CIUKI_PRESENT2D_CREATE;
     bool initialize=!resident_ready && creating;
     if (!e && !resident_ready && !creating) e=-EACCES;
+    /* fx-hlmenu4 round 2: a SHOW of a primary that waits for off-screen
+     * rows asks fbdev again, at most every PRIMARY_ROWS_PROBE_MS. */
+    bool probe=!e && q.operation==CIUKI_PRESENT2D_SHOW && primary_wants_rows && resident[0].id &&
+        !resident[0].row && g_ticks-primary_rows_probe>=PRIMARY_ROWS_PROBE_MS;
+    if (probe) primary_rows_probe=g_ticks;
     if (!e) frame_running=true;
     kmutex_unlock(&lease_lock);
     if (e) return e;
@@ -1358,11 +1374,17 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
         }
         e=fbdev_resident_info ? fbdev_resident_info(a->generation,initialize,&first,&end,&epoch) : -EOPNOTSUPP;
     }
+    /* A refused probe (busy engine, another epoch) changes nothing: the SHOW
+     * goes on, the next probe asks again. */
+    bool probed=probe && fbdev_resident_info && !fbdev_resident_info(a->generation,false,&first,&end,&epoch);
     kmutex_lock(&lease_lock);
     if (!e) e=admission(t->process,a);
     if (!e && creating) {
         if (resident_ready && epoch!=resident_epoch) { resident_forget(); epoch_lost=true; }
         resident_ready=true; resident_epoch=epoch;
+        resident_next=first>f.height ? first : f.height; resident_end=end;
+    }
+    if (!e && probed && resident_ready && epoch==resident_epoch && end>resident_end) {
         resident_next=first>f.height ? first : f.height; resident_end=end;
     }
     struct resident_surface *s=NULL, *src=NULL;
@@ -1393,6 +1415,7 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
                 else {
                     s=&resident[i]; *s=(struct resident_surface){id,row,q.width,q.height};
                     created=true;
+                    if (visible) primary_wants_rows=true;   /* fx-hlmenu4 round 2 */
                 }
             }
         }
@@ -1411,6 +1434,18 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
             if (!resident_rect(src,q.source_x,q.source_y,q.width,q.height)) e=-EINVAL;
         }
     }
+    /* fx-hlmenu4 round 2 (lead decision 4, T23 upd13r boot 151: Half-Life's
+     * menu lease 31239 "present2d primary ... row=0 first=480 end=0",
+     * "method=visible" for the whole lease): a primary on the visible rows
+     * moves into the off-screen rows once the engine offers them, as the
+     * first lease's primary was placed there ("row=480 ... start=seed",
+     * "method=flip"). After this request's own allocation (a window CREATE
+     * keeps the rows it took); the move itself runs below, with the software
+     * pointer excluded. Same gamma condition as the seed copy (row 0 holds
+     * the primary's raw pixels). */
+    bool relocate=!e && (probed || creating) && primary_wants_rows && resident_ready && resident[0].id &&
+        !resident[0].row && resident_end && resident[0].width==f.width && resident[0].height==f.height &&
+        (f.bpp==8 || gamma_hw || resident_gamma_identity(&gamma));
     struct resident_surface dst=s ? *s : (struct resident_surface){0}, source=src ? *src : (struct resident_surface){0};
     epoch=resident_epoch;
     /* Removing a drawn software pointer synchronously drains the engine.
@@ -1423,8 +1458,27 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     bool software_gamma=!e && q.operation==CIUKI_PRESENT2D_SHOW && f.bpp!=8 && !gamma_hw && !resident_gamma_identity(&gamma);
     uint64_t started_cycles=present_cycles(), started_ticks=g_ticks;
     uint32_t row_bytes=q.width*(f.bpp/8);
-    bool cursor_excluded=!e && (created || q.operation>CIUKI_PRESENT2D_DESTROY) && fbdev_lease_cursor_exclude;
+    bool cursor_excluded=!e && (created || relocate || q.operation>CIUKI_PRESENT2D_DESTROY) && fbdev_lease_cursor_exclude;
     if (cursor_excluded) fbdev_lease_cursor_exclude(a->generation);
+    if (relocate) {
+        /* resident_preserve_row0 copies the full-screen row-0 owner (the
+         * primary) into a free off-screen band and publishes its new row
+         * only after the copy succeeded. The scanout keeps row 0 until this
+         * or the next SHOW flips to it; both show the same picture. A full
+         * band (ENOMEM) waits for more rows; another refusal ends the wait. */
+        kmutex_lock(&lease_lock);
+        uint32_t moved=resident[0].id;
+        int r=admission(t->process,a);
+        if (!r && (resident[0].id!=moved || resident[0].row || resident_epoch!=epoch)) r=-EAGAIN;
+        if (!r) r=resident_preserve_row0(a,&f,0,epoch);
+        if (!r && dst.id==moved) dst.row=resident[0].row;
+        if (r!=-ENOMEM && r!=-EAGAIN) {
+            primary_wants_rows=false;   /* one record a primary: moved, or the reason it stays */
+            klog("[display] present2d primary-moved generation=%u row=%u first=%u end=%u error=%d",
+                 a->generation,!r ? resident[0].row : 0u,resident_next,resident_end,r);
+        }
+        kmutex_unlock(&lease_lock);
+    }
     if (!e && q.operation==CIUKI_PRESENT2D_SHOW) {
         kmutex_lock(&lease_lock);
         e=admission(t->process,a);
