@@ -870,6 +870,7 @@ HWND u32_set_active(HWND h, BOOL flash) {
     if (u32_foreground == old) {
       u32_foreground = 0;
       t->app_active = 0;
+      u32_display_foreground(); /* fx-ddrawtop round 2 */
     }
   }
   if (h && w) {
@@ -1185,14 +1186,17 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
     }
     if (u32_foreground != h) {
       u32_foreground = h;
+      u32_display_foreground(); /* fx-ddrawtop round 2 */
       u32_winevent(3 /* EVENT_SYSTEM_FOREGROUND */, h, 0);
     }
     capture_wake(t);
   } else {
     if (t->input->active == h)
       t->input->active = 0;
-    if (!active && u32_foreground == h)
+    if (!active && u32_foreground == h) {
       u32_foreground = 0;
+      u32_display_foreground(); /* fx-ddrawtop round 2 */
+    }
   }
   u32_input_focus();
   /* fx-bc-w32q round 5: the activation messages in Windows order (Wine

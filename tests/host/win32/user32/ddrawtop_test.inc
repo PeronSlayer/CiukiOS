@@ -256,3 +256,135 @@ static void test_ddrawtop(const struct seam_hooks *hooks) {
        "Storm dialogs and owned/MB_TOPMOST MessageBox above it, unowned MessageBox and windows below it; "
        "Half-Life launcher/engine and Worms WAGame/Worms2 orders");
 }
+/* fx-ddrawtop round 2 (lead decision 1): an unowned MessageBox(NULL) of a
+ * program whose DirectDraw exclusive window holds the lease. USER keeps
+ * Windows' order (the box below the WS_EX_TOPMOST game, round 1 step 6);
+ * the desktop shows the foreground window of the leasing program in the
+ * drawable's topmost band (apps/desktop/client.c stack_band). What the
+ * screen shows must be what USER paints: the box gets WM_PAINT
+ * (root_obscured), its paints are not clipped away by the game's GDI pixels
+ * (uncovered) and it is composed above the game (gdi_compose, the primary
+ * window and the placement ranks). Once the game is the foreground window
+ * again the desktop puts the box below it: its paints stay off the screen.
+ * FRAMES: the program presents its own frames (DirectDraw Blt/Flip), else
+ * only GDI has drawn yet (the game's window is the RAM primary window). */
+static BOOL ddt_scan_bytes(RECT r, DWORD bpp, uint8_t byte) {
+  for (LONG y = r.top; y < r.bottom; y += 7)
+    for (LONG x = r.left; x < r.right; x += 7)
+      for (DWORD k = 0; k < bpp / 8; k++)
+        if (gm_scanout[y * gm_scanout_pitch + x * (bpp / 8) + k] != byte) {
+          printf("ddrawtop: scanout %ld,%ld byte %u is %02x, want %02x\n", (long)x, (long)y, (unsigned)k,
+                 gm_scanout[y * gm_scanout_pitch + x * (bpp / 8) + k], byte);
+          return 0;
+        }
+  return 1;
+}
+static BOOL ddt_scan_none(RECT r, uint32_t rgb) {
+  uint32_t no = hl_pack(gm_scanout_bpp, rgb);
+  for (LONG y = r.top; y < r.bottom; y += 3)
+    for (LONG x = r.left; x < r.right; x += 3)
+      if (gm_scan(x, y) == no) {
+        printf("ddrawtop: scanout %ld,%ld shows %06x\n", (long)x, (long)y, (unsigned)rgb);
+        return 0;
+      }
+  return 1;
+}
+static void ddt_present(const struct dd_lease *l, BOOL frames) {
+  gm_settle();
+  if (frames) w32_user_display_presented(l->token, l->generation);
+  gm_settle();
+}
+/* The program presents (FRAMES) until USER sends no more GDI updates
+ * (bounded); then, with FRAMES, the program's next frame is what the
+ * kernel shows (0x77 bytes). */
+static void ddt_idle(const struct dd_lease *l, BOOL frames) {
+  UINT idle = 0;
+  for (UINT i = 0; i < 16 && idle < 3; i++) {
+    UINT before = gm_scanout_frames;
+    ddt_present(l, frames);
+    ui_kernel_pause(100);
+    idle = gm_scanout_frames == before ? idle + 1 : 0;
+  }
+  CHECK(idle == 3);
+  if (frames)
+    memset(gm_scanout, 0x77, (size_t)l->pitch * 480);
+}
+static void ddt_box_run(DWORD bpp, BOOL frames) {
+  gm_brush = host_gdi_proc("CreateSolidBrush");
+  gm_delete = host_gdi_proc("DeleteObject");
+  CHECK(gm_brush && gm_delete);
+  WNDCLASSA wc = {0};
+  wc.lpfnWndProc = gm_proc;
+  wc.lpszClassName = "gamemenus page";
+  RegisterClassA(&wc);
+  /* The game's window: topmost (round 1: DirectDraw's exclusive level),
+   * the foreground window, the lease holder; its class brush painted it. */
+  HWND game = gm_window(WS_VISIBLE | WS_POPUP, 0, 0, 640, 480, 0, 0x102030);
+  CHECK(SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE));
+  u32_pump();
+  alttab_active(game);
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)game, 640, 480, bpp, &l) == 0 && l.active && l.bpp == bpp);
+  gm_scanout_pitch = l.pitch; gm_scanout_bpp = bpp; gm_scanout_w = 640; gm_scanout_h = 480;
+  memset(gm_scanout, 0x5a, sizeof(gm_scanout));
+  InvalidateRect(game, 0, 1);
+  gm_settle(); ui_kernel_pause(300); gm_settle();
+  CHECK(gm_scan_is((RECT){0, 0, 640, 480}, 0x102030));
+  RECT above = {0, 0, 640, 140}, inside = {160, 140, 480, 340};
+  ddt_idle(&l, frames);
+  /* MessageBox(NULL, ...): an unowned, non-topmost popup, shown and
+   * activated by the desktop (the foreground window). */
+  HWND box = gm_window(WS_POPUP, 160, 140, 320, 200, 0, 0x383838);
+  ShowWindow(box, 5 /* SW_SHOW */);
+  u32_pump();
+  alttab_active(box);
+  struct u32_window *bw = u32_window(box);
+  CHECK(bw);
+  BOOL order = !ddt_topmost(box) && ddt_above(game, box); /* USER's order stays Windows' */
+  ddt_present(&l, frames);
+  BOOL painted = !u32_display_obscured(bw) && bw->surface.pixels &&
+                 (w32_u32((uint8_t *)bw->surface.pixels + 20 * bw->surface.pitch + 20 * 4) & 0xffffffu) == 0x383838;
+  BOOL shown = gm_scan_is(inside, 0x383838);
+  /* Its appearance exposes the game's rectangle once (the game's rank among
+   * the composed windows changed: placement_check, as before this change);
+   * the program's next frame replaces it. */
+  ddt_idle(&l, frames);
+  /* The box repaints (its text changes): the new pixels reach the screen,
+   * above the game, and nothing else does. */
+  SetWindowLongA(box, GWL_USERDATA, (LONG)0x606060);
+  InvalidateRect(box, 0, 1);
+  ddt_present(&l, frames);
+  BOOL repaint = gm_scan_is(inside, 0x606060);
+  BOOL kept = frames ? ddt_scan_bytes(above, bpp, 0x77) : gm_scan_is(above, 0x102030);
+  /* The game is the foreground window again: on the desktop and in USER
+   * the box is below it; no paint of the box reaches the screen. */
+  alttab_active(game);
+  ddt_idle(&l, frames);
+  BOOL covered = u32_display_obscured(bw);
+  SetWindowLongA(box, GWL_USERDATA, (LONG)0x909090);
+  InvalidateRect(box, 0, 1);
+  RedrawWindow(box, 0, 0, 0x1 /* RDW_INVALIDATE */ | 0x100 /* RDW_UPDATENOW */); /* even a forced paint */
+  ddt_present(&l, frames);
+  BOOL below = ddt_scan_none(inside, 0x909090) &&
+               (frames ? ddt_scan_bytes(above, bpp, 0x77) && ddt_scan_bytes(inside, bpp, 0x77)
+                       : gm_scan_is(inside, 0x102030));
+  printf("TRACE fx-ddrawtop round 2 unowned box %u bpp frames=%d: order=%d painted=%d shown=%d repaint=%d kept=%d "
+         "covered=%d below=%d\n", (unsigned)bpp, frames, order, painted, shown, repaint, kept, covered, below);
+  CHECK(order && painted && shown && kept && repaint && covered && below);
+  CHECK(DestroyWindow(box));
+  w32_user_display_release((uintptr_t)game);
+  u32_flush_now();
+  gm_scanout_pitch = 0;
+  CHECK(DestroyWindow(game));
+  discard();
+  UnregisterClassA("gamemenus page", 0);
+}
+static void test_ddrawtop_box(void) {
+  ddt_box_run(16, 1);
+  ddt_box_run(32, 1);
+  ddt_box_run(16, 0);
+  puts("PASS fx-ddrawtop round 2 unowned MessageBox over the exclusive window: below the game in USER's order, "
+       "painted, presented and repainted above it on the leased screen while it is the foreground window (as "
+       "the desktop stacks it), off the screen again once the game is active (16/32 bpp, program frames and "
+       "GDI only)");
+}

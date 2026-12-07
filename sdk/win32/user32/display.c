@@ -191,6 +191,43 @@ static BOOL lease_screen(RECT *out) {
   }
   return 0;
 }
+/* fx-ddrawtop round 2: the desktop's lease band rule, as USER sees it.
+ * While a top-level window of this process holds the full-screen lease
+ * (LEASE_HOLDER: the drawable, wanted, CDS or active), the desktop raises
+ * the foreground window of the leasing program into the drawable's
+ * topmost band (apps/desktop/client.c stack_band, the Quake III console
+ * rule of fx-q3load). Windows ranks an unowned MessageBox(NULL) of a
+ * WS_EX_TOPMOST DirectDraw window below it (fx-ddrawtop round 1, Wine
+ * 10.0 ddraw7.c test_window_style); the desktop shows it above, which is
+ * the lead's decision (round 2, decision 1): USER clips and composes the
+ * LEASE_PEER as the desktop shows it, so that what the screen shows is
+ * what USER paints. It is not above a lease holder in USER's own order
+ * (EnumWindows, GetWindow and stacked_above keep Windows' order). */
+static BOOL lease_holder(const struct u32_window *q) {
+  return q->lease_wanted || q->lease_cds || q->lease.active;
+}
+static BOOL lease_peer(const struct u32_window *root) {
+  return u32_display_leased() && root->handle && !root->parent && !lease_holder(root) && root->handle == u32_foreground;
+}
+/* The lease peer, if any, and the highest stacking serial among the visible
+ * lease holders: the peer is composed just above that holder. */
+static struct u32_window *compose_peer(UINT *above) {
+  *above = 0;
+  struct u32_window *peer = u32_foreground ? u32_window(u32_foreground) : 0;
+  if (!peer || !lease_peer(peer))
+    return 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    const struct u32_window *q = &u32_windows[i];
+    if (q->handle && !q->parent && !q->destroying && lease_holder(q) && q->z > *above)
+      *above = q->z;
+  }
+  return *above > peer->z ? peer : 0;
+}
+/* Composition order (bottom first): the stacking serial, with the peer moved
+ * just above the highest lease holder. A total order: serials are unique. */
+static uint64_t compose_key(const struct u32_window *w, const struct u32_window *peer, UINT above) {
+  return w == peer ? ((uint64_t)above << 1) | 1u : (uint64_t)w->z << 1;
+}
 static BOOL root_obscured(struct u32_window *root) {
   RECT r = root->rect, screen;
   if (IsRectEmpty(&r))
@@ -198,8 +235,7 @@ static BOOL root_obscured(struct u32_window *root) {
   if (lease_screen(&screen) && !IntersectRect(&r, &r, &screen))
     return 1;
   struct u32_region left = {.r = {r}, .n = 1};
-  BOOL lease_peer=u32_display_leased() && !root->lease_wanted && !root->lease_cds &&
-                  !root->lease.active && root->handle==GetForegroundWindow();
+  BOOL peer = lease_peer(root);
   for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
@@ -215,7 +251,7 @@ static BOOL root_obscured(struct u32_window *root) {
     /* DESKTOP raises the foreground GDI peer into the retained drawable's
      * effective band. Keep screen/other-window clipping, but do not let the
      * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
-    if (lease_peer && (q->lease_wanted || q->lease_cds || q->lease.active)) continue;
+    if (peer && lease_holder(q)) continue;
     if (!stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
       continue;
     if (!subtract(&left, q->rect))
@@ -260,10 +296,18 @@ BOOL u32_display_obscured(struct u32_window *w) {
  * process holds an active full-screen lease (the GDI presenter's gate). */
 static BOOL gdi_leased;
 BOOL u32_display_leased(void) { return gdi_leased; }
+static void placement_check(void); /* fx-gamemenus */
+/* fx-ddrawtop round 2: the foreground window changed. On the leased screen
+ * the foreground peer is composed above the lease holders (compose_key), so
+ * an activation without a restack can still change what shows where: the
+ * placement ranks follow the composition order and expose what changed. */
+void u32_display_foreground(void) {
+  if (gdi_leased)
+    placement_check();
+}
 static void primary_check(void); /* fx-hlplay round 2 */
 static void resident_windows_check(void);
 static BOOL resident_windows_drop(void);
-static void placement_check(void); /* fx-gamemenus */
 static void placement_drawn(struct u32_window *root); /* fx-hltrain */
 #ifdef W32_HOST_MODEL
 UINT u32_display_cache_writes; /* host tests: cache slots republished */
@@ -1008,10 +1052,15 @@ static BOOL primary_qualifies(struct u32_window *w) {
   if (o.x || o.y || w->surface.width != gdi.width || w->surface.height != gdi.height)
     return 0;
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
+  /* fx-ddrawtop round 2: "above" in the composition order (compose_key):
+   * the lease holder under the foreground peer is not the whole screen. */
+  UINT above;
+  const struct u32_window *peer = compose_peer(&above);
+  uint64_t key = compose_key(w, peer, above);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *q = &u32_windows[i];
     RECT r, hit;
-    if (q == w || !q->handle || q->parent || q->destroying || q->z <= w->z ||
+    if (q == w || !q->handle || q->parent || q->destroying || compose_key(q, peer, above) <= key ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle) || !GetWindowRect(q->handle, &r))
       continue;
     if (IntersectRect(&hit, &r, &screen))
@@ -1284,6 +1333,7 @@ static struct {
   BOOL leased, halted, resident_windows;
   DWORD token, generation, width, height, bpp;
   const void *pixels, *ops;
+  HWND peer; /* fx-ddrawtop round 2: the composition order's foreground peer */
 } primary_state;
 static UINT primary_generation = 1;
 static struct { UINT generation; HWND root; } primary_root_memo;
@@ -1293,6 +1343,13 @@ static BOOL primary_inputs_changed(void) {
   BOOL changed = 0;
   BOOL resident = 0;
   for (UINT i = 0; i < 31; i++) if (resident_windows[i].handle) resident = 1;
+  UINT above;
+  const struct u32_window *peer_window = compose_peer(&above);
+  HWND peer = peer_window ? peer_window->handle : 0;
+  if (primary_state.peer != peer) {
+    primary_state.peer = peer;
+    changed = 1;
+  }
   if (primary_state.end != u32_window_end || primary_state.leased != gdi_leased ||
       primary_state.halted != gdi.halted || primary_state.resident_windows != resident ||
       primary_state.token != gdi.token || primary_state.generation != gdi.generation ||
@@ -1455,9 +1512,12 @@ static BOOL drawn_over_others(const struct u32_window *w) {
     return 0; /* the lease's own window: the leased screen is its surface from the grant */
   POINT o = u32_surface_origin((struct u32_window *)w);
   OffsetRect(&whole, o.x, o.y);
+  UINT above; /* fx-ddrawtop round 2: below in the composition order */
+  const struct u32_window *peer = compose_peer(&above);
+  uint64_t key = compose_key(w, peer, above);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *q = &u32_windows[i];
-    if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels || q->z >= w->z ||
+    if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels || compose_key(q, peer, above) >= key ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
     if (drawn_rect(q, &below) && IntersectRect(&hit, &below, &whole))
@@ -1536,10 +1596,15 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
     return out;
   out->r[0] = r;
   out->n = 1;
+  BOOL peer = lease_peer(w); /* fx-ddrawtop round 2: as root_obscured */
   for (UINT j = 0; j < U32_WINDOWS && out->n; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
+      continue;
+    /* fx-ddrawtop round 2: the desktop shows the foreground peer above the
+     * lease holders (lease_peer); their GDI pixels do not hide its paints. */
+    if (peer && lease_holder(q))
       continue;
     /* fx-hlmenu3: Windows' stacking (stacked_above). Band first alone, a
      * WS_EX_TOPMOST frame covered the dialog it owns, and every paint of
@@ -1660,14 +1725,21 @@ static void placement_check(void) {
     if (shown[i])
       (void)drawn_rect(w, &rect[i]);
   }
+  /* fx-ddrawtop round 2: ranks in the composition order (compose_key), so
+   * that the peer's activation, which moves it above the game on the
+   * screen without a restack, exposes its rectangle. */
+  UINT above;
+  const struct u32_window *peer = compose_peer(&above);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     HWND handle = w->handle && !w->parent ? w->handle : 0;
     UINT rank = 0;
-    if (shown[i])
+    if (shown[i]) {
+      uint64_t key = compose_key(w, peer, above);
       for (UINT j = 0; j < U32_WINDOWS; j++)
-        if (j != i && shown[j] && u32_windows[j].z < w->z)
+        if (j != i && shown[j] && compose_key(&u32_windows[j], peer, above) < key)
           rank++;
+    }
     if (placed[i].handle == handle && placed[i].shown == shown[i] &&
         (!shown[i] || (EqualRect(&placed[i].rect, &rect[i]) && placed[i].rank == rank)))
       continue;
@@ -1706,14 +1778,18 @@ static void gdi_compose(RECT area, BOOL black) {
   DWORD primary=gdi.resident_id;gdi.compose_primary=primary;
   gdi.compose_error=0;
   struct u32_window *order[U32_WINDOWS];
-  UINT n = 0;
+  UINT n = 0, above;
+  /* fx-ddrawtop round 2: the foreground peer is composed above the lease
+   * holders, as the desktop stacks it (lease_peer). */
+  const struct u32_window *peer = compose_peer(&above);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (!w->handle || w->parent || w->destroying || !w->surface.pixels || w->surface.format != 1 ||
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
     UINT at = n++;
-    while (at && order[at - 1]->z > w->z) {
+    uint64_t key = compose_key(w, peer, above);
+    while (at && compose_key(order[at - 1], peer, above) > key) {
       order[at] = order[at - 1];
       at--;
     }

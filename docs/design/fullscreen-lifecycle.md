@@ -183,3 +183,29 @@ Decisions (`sdk/win32/ddraw/native.c`, `device.c`):
 - One bounded record, `[ddraw] exclusive-band hwnd= change= exstyle=` (at most 4 per kind and process): 1 made
   topmost, 2 left alone (not the foreground window), 3 made non-topmost by `DDSCL_NORMAL`, 4 given back by the
   timer.
+
+### Round 2 (2026-12-07): what the desktop shows is what USER paints
+
+Lead decisions on the round-1 report:
+
+1. **`MessageBox(NULL, ...)` of a full-screen DirectDraw program.** In USER's order the box stays below the
+   topmost game window, as on Windows. The desktop's rule stays too: during a lease it raises the focused window
+   of the leasing program into the drawable's topmost band (`apps/desktop/client.c` `stack_band`, the Quake III
+   console rule). So USER now clips and composes that window the way the desktop shows it.
+   - `sdk/win32/user32/display.c` `lease_holder` / `lease_peer`: the rule `root_obscured` already had, in one
+     place. The peer is the foreground top-level window of this process while the process holds the lease and
+     the window is not a lease holder (drawable, wanted, CDS or active).
+   - `uncovered()`: a lease holder's GDI pixels no longer hide the peer's paints (the same exception as
+     `root_obscured`).
+   - `compose_peer` / `compose_key`: the composition order is the stacking serial, with the peer moved just above
+     the highest lease holder. The same order is used by `gdi_compose`, by `primary_qualifies` (a lease holder
+     under the peer is not the whole screen, so it stops being the RAM primary window), by `drawn_over_others`,
+     and by the placement ranks of `placement_check`.
+   - `u32_display_foreground()` (called where `u32_foreground` changes in `input.c` and `windows.c`) runs
+     `placement_check`. An activation alone moves the peer above or below the game on the screen, and the
+     exposure follows it.
+   - USER's own order is unchanged: `EnumWindows`, `GetWindow` and `stacked_above` keep Windows' order.
+   - `gdi_gl_front` (before an OpenGL window's first frame) is unchanged.
+2. **Restore timer scope:** confirmed narrower than Wine. The timer is armed only when DirectDraw set the bit.
+3. **Exclusive level without `SetDisplayMode`:** Windows would minimise the window on deactivation. This is left
+   to a separate directive; no change here.

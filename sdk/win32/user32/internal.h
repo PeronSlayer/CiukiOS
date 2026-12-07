@@ -600,6 +600,7 @@ void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process dest
 BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
+void u32_display_foreground(void); /* fx-ddrawtop round 2: u32_foreground changed (lease composition order) */
 /* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c);
  * round 4: FROM is the cursor before the warp, where the events pending from before it start. Round 5:
  * called at the warp's RESULT (u32_warp_result) with ROOT, the receiver the desktop named (0: none here). */
