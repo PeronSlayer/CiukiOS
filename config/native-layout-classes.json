@@ -30817,7 +30817,9 @@
          ["abb504682f1157de0a606b2f307581f8844939f9624cb38f0533487c11e394b1", [1359]],
          ["42917bae307fe57722e994c2623ae71294c78846e96229d145548b4ae54d07c2", [1361]],
          ["cb8cd6a915a595156e36515e21c8218750feeab3439e81eba769b15033d0452f", [1654]],
-         ["cff5655812eecfba8cf2858fb94977d3c83b9e6cdca4afd9cb34d0ea50b23c3f", [1658]]
+         ["cff5655812eecfba8cf2858fb94977d3c83b9e6cdca4afd9cb34d0ea50b23c3f", [1658]],
+         ["3d9213d6263358420148197167be92dec2f57974548fc0d4bd924c855d9fdf00", [2391]],
+         ["905ed85e65609b38c61ac96ff3d74e7512aaee5b61f6310f61e0fe703356b65b", [3560]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
@@ -30884,10 +30886,14 @@
          ["f5b104b85e91e3f4b333bdecfeb47a543c256f576717f761cb5d7e746a001a3c", [760]],
          ["ec45d5ec6d5d7193bb2f2d68982177aec9c43a52cb45183efcded021706f539f", [761]],
          ["dbf6b021dd94e52723e9faa63975f3cafb985f49f22b012d34fd84a3f624e951", [763]],
-         ["9cdccc790b882702198b3e33488e8e797aae0f4bfc6de6aea17071218921d3a9", [779]],
          ["60ba882788fca3d12b80bffdf138daa48b24e63baa44a457db9b6c8ec427918f", [780]],
          ["71409bdc99bfa02abc82974657084f51e2311985c71d82e764b64d0fa38aee6d", [804]],
-         ["eb9b8ed0bfcfcad687fbcb5710dbddf203218244e32c00e72bcaa16380ee3d5e", [809]]
+         ["eb9b8ed0bfcfcad687fbcb5710dbddf203218244e32c00e72bcaa16380ee3d5e", [809]],
+         ["45b6eea22e51d211b3c38970127971af1c8880e13adeb4170019a26b1a722387", [856]],
+         ["7ff181e7d91b198de6db6d47f8af9192a0b4c31b45f7353d1e039a38a7df98d5", [858]],
+         ["a70d11c9e1ad936954243d0b689d53a8301be84d0dd39b63a37985786c9d2d55", [791]],
+         ["efce99bd1505f9ec0ba11d22b813369991ff37b246d29b294788b0f2596299eb", [865]],
+         ["f09072f466e9ceb1452704e64da96fcec9e7476111afa6c770ce69363b34dc59", [875]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -41095,6 +41101,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["f1b05cc9d6feaba34de00438e2b84b33bb21694b6aff3f6367e6ce95f019497c", [88]]
+       ]}
+    ],
+    "src/kernel/drivers/video/s3savage/platform.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4484a5a3498fe61edf9e452ca7f41adcce62c8334743f140fc3d35bfbc967c2e", [31]]
        ]}
     ]
   }
