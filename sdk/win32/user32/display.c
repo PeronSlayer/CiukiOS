@@ -98,6 +98,31 @@ static BOOL client_screen(struct u32_window *w, RECT *out) {
   *out = r;
   return !IsRectEmpty(&r);
 }
+/* Whether OWNER is W's owner, or its owner's owner, and so on. */
+static BOOL owns(const struct u32_window *owner, const struct u32_window *w) {
+  UINT depth = 0;
+  for (struct u32_window *o = u32_window(w->owner); o && depth < U32_WINDOWS; o = u32_window(o->owner), depth++)
+    if (o == owner)
+      return 1;
+  return 0;
+}
+/* fx-hlmenu3: whether top-level window Q is above top-level window W.
+ * "An owned window is always above its owner in the z-order", and "All
+ * topmost windows appear in the z-order before any non-topmost windows"
+ * (Microsoft Learn, Window Features); then the order inside the band. The
+ * owner rule comes first: a dialog owned by a WS_EX_TOPMOST frame is above
+ * the frame whatever its own bit says (fx-wormsmatch, root_obscured). Every
+ * question "what of W does Q cover" asks this one rule; the band-first
+ * comparison alone made a TOPMOST launcher cover its own dialog (uncovered,
+ * trial upd13q boot 147). */
+static BOOL stacked_above(const struct u32_window *q, const struct u32_window *w) {
+  if (owns(q, w))
+    return 0;
+  if (owns(w, q))
+    return 1;
+  BOOL top = !!(q->exstyle & WS_EX_TOPMOST), ours = !!(w->exstyle & WS_EX_TOPMOST);
+  return top > ours || (top == ours && q->z > w->z);
+}
 /* Screen-coordinate visible client area of W: its client rectangle clipped
  * by every ancestor's client area and the screen, minus this process's
  * visible top-level windows above its root. Other processes' windows are
@@ -118,14 +143,12 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
       return;
   visible->r[0] = r;
   visible->n = 1;
-  BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
   for (UINT j = 0; j < U32_WINDOWS; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == root || !q->handle || q->parent || q->destroying ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
-    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
-    if (top < ours || (top == ours && q->z <= root->z))
+    if (!stacked_above(q, root)) /* fx-hlmenu3 */
       continue;
     if (!subtract(visible, q->rect)) {
       visible->n = 0;
@@ -168,14 +191,6 @@ static BOOL lease_screen(RECT *out) {
   }
   return 0;
 }
-/* Whether OWNER is W's owner, or its owner's owner, and so on. */
-static BOOL owns(const struct u32_window *owner, const struct u32_window *w) {
-  UINT depth = 0;
-  for (struct u32_window *o = u32_window(w->owner); o && depth < U32_WINDOWS; o = u32_window(o->owner), depth++)
-    if (o == owner)
-      return 1;
-  return 0;
-}
 static BOOL root_obscured(struct u32_window *root) {
   RECT r = root->rect, screen;
   if (IsRectEmpty(&r))
@@ -183,7 +198,6 @@ static BOOL root_obscured(struct u32_window *root) {
   if (lease_screen(&screen) && !IntersectRect(&r, &r, &screen))
     return 1;
   struct u32_region left = {.r = {r}, .n = 1};
-  BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
   BOOL lease_peer=u32_display_leased() && !root->lease_wanted && !root->lease_cds &&
                   !root->lease.active && root->handle==GetForegroundWindow();
   for (UINT j = 0; j < u32_window_end; j++) {
@@ -202,8 +216,7 @@ static BOOL root_obscured(struct u32_window *root) {
      * effective band. Keep screen/other-window clipping, but do not let the
      * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
     if (lease_peer && (q->lease_wanted || q->lease_cds || q->lease.active)) continue;
-    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
-    if (!owns(root, q) && (top < ours || (top == ours && q->z <= root->z)))
+    if (!stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
       continue;
     if (!subtract(&left, q->rect))
       return 0; /* too many pieces to follow: treated as visible */
@@ -1475,14 +1488,15 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
     return out;
   out->r[0] = r;
   out->n = 1;
-  BOOL ours = !!(w->exstyle & WS_EX_TOPMOST);
   for (UINT j = 0; j < U32_WINDOWS && out->n; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
-    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
-    if (top < ours || (top == ours && q->z <= w->z))
+    /* fx-hlmenu3: Windows' stacking (stacked_above). Band first alone, a
+     * WS_EX_TOPMOST frame covered the dialog it owns, and every paint of
+     * that dialog was dropped here (trial upd13q, boot 147). */
+    if (!stacked_above(q, w))
       continue;
     RECT box;
     if (!drawn_rect(q, &box))

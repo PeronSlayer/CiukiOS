@@ -75,6 +75,44 @@ void u32_restack(struct u32_window *w, HWND after) {
   for (UINT i = 0; i < n; i++) order[i]->z = ++zserial;
   u32_display_cache();
 }
+/* fx-hlmenu3: where CreateWindowEx puts a new top-level window. Windows
+ * links it at HWND_TOP of its band: "When an application creates a window,
+ * the system puts it at the top of the z-order for windows of the same
+ * type", "All topmost windows appear in the z-order before any non-topmost
+ * windows" and "An owned window is always above its owner in the z-order"
+ * (Microsoft Learn, Window Features). Wine 10.0 server/window.c link_window
+ * (WINPTR_TOP, from create_window's first apply_window_pos) walks the
+ * topmost windows from the top and, meeting the new window's owner among
+ * them, makes the window WS_EX_TOPMOST above it ("keep it above owner").
+ * USER gave every new window the highest z and left its extended style as
+ * created: a dialog owned by a WS_EX_TOPMOST frame stayed non-topmost above
+ * it, a state Windows never has. The leased-screen presenter ranks windows
+ * by band first (display.c uncovered): it took the frame for the window
+ * above and dropped all of the dialog's paints (trial upd13q, boot 147,
+ * Half-Life's Load Game page: one frame at the show, then none for 24 s;
+ * upd13o boot 143, its New Game page). Without a topmost window in the
+ * process the highest z already is HWND_TOP of the only band. */
+static void link_top(struct u32_window *w) {
+  BOOL banded = 0;
+  for (UINT i = 0; i < U32_WINDOWS && !banded; i++) {
+    const struct u32_window *q = &u32_windows[i];
+    banded = q != w && q->handle && !q->parent && (q->exstyle & WS_EX_TOPMOST);
+  }
+  if (!banded)
+    return;
+  DWORD was = w->exstyle;
+  u32_restack(w, HWND_TOP);
+  /* Trial evidence, at most 16 per process: a window that became topmost
+   * because its owner is (it shows on the next boot that the case occurs). */
+  static UINT records;
+  if (!(was & WS_EX_TOPMOST) && (w->exstyle & WS_EX_TOPMOST) && records < 16) {
+    extern int wsprintfA(char *, const char *, ...);
+    char line[120];
+    wsprintfA(line, "[user32] topmost-owned hwnd=%u owner=%u", U32_PTR(w->handle), U32_PTR(w->owner));
+    u32_debug_line(line);
+    records++;
+  }
+}
 static BOOL atom_name(const char *name) { return (uintptr_t)name <= 65535; }
 static void property_release(struct u32_prop *p);
 static void minmax_offer(struct u32_window *w, MINMAXINFO *out);
@@ -476,6 +514,8 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   if (!u32_sync_window(w))
     goto fail_hooked;
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
+  if (!w->parent)
+    link_top(w); /* fx-hlmenu3: before the desktop's CREATE carries the band */
   if (!w->parent && !u32_create_wire(w))
     goto fail_hooked;
   /* The desktop must accept CREATE before messages reach the procedure.
@@ -2237,6 +2277,8 @@ HWND W32API SetParent(HWND h, HWND parent) {
    * NtUserSetParent: set_window_pos with HWND_TOP). */
   w->z = ++zserial;
   if (parent == HWND_MESSAGE) w->owner = 0;
+  if (!w->parent)
+    link_top(w); /* fx-hlmenu3: HWND_TOP of its band, as CreateWindowEx */
   if (!parent && !was_top && !u32_create_wire(w)) {
     w->parent = old;
     return 0;
@@ -2380,6 +2422,12 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
       w->style = value;
       u32_sync_window(w);
     } else {
+      /* fx-hlmenu3: WS_EX_TOPMOST changes only through SetWindowPos
+       * (Microsoft Learn, Extended Window Styles: "To add or remove this
+       * style, use the SetWindowPos function"; Wine 10.0 win32u/window.c
+       * set_window_long GWL_EXSTYLE keeps the bit). Set here, a window
+       * became topmost without its owned windows (u32_restack). */
+      value = (LONG)(((DWORD)value & ~(DWORD)WS_EX_TOPMOST) | (w->exstyle & WS_EX_TOPMOST));
       if (!w->parent && ((w->exstyle^(DWORD)value)&0x10u)) {
         uint8_t b[4]; desk_put32(b,!!((DWORD)value&0x10u));
         if (!u32_wire(w,DESK_ACCEPT_FILES,b,4,-1)) return 0;
