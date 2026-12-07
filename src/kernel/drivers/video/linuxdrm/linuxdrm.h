@@ -166,6 +166,16 @@ struct linuxdrm_platform {
      * a module directly. NULL: host/polled deferred-work service. */
     int (*irq_thread_queue)(void *ctx, uint32_t irq);
     void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
+    /* ---- fx-patwc (appended, optional) -------------------------------------
+     * x86 arch_phys_wc_add/arch_phys_wc_del (arch/x86/kernel/cpu/mtrr/
+     * mtrr.c): a write-combining variable MTRR over [base, base + size)
+     * when the PAT gives no WC (no PAT, or the PAT-erratum CPUs Linux turns
+     * PAT off for). The answer is the handle: 0 nothing needed, >= 1000 a
+     * pair to give back with phys_wc_del, negative a refusal (the range
+     * stays UC-, which is UC there). phys_wc_del ignores 0 and negative
+     * handles. NULL: 0, nothing done (Linux without MTRRs). */
+    int (*phys_wc_add)(void *ctx, linuxdrm_u64 base, linuxdrm_u64 size);
+    void (*phys_wc_del)(void *ctx, int handle);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -396,6 +406,10 @@ int linuxdrm_user_release(uint32_t pid);
 uint32_t linuxdrm_user_watched(void);
 /* x86 pat_enabled() for the modules: 1 or 0 (the platform's pat_enabled). */
 int linuxdrm_pat_enabled(void);
+/* fx-patwc: x86 arch_phys_wc_add/arch_phys_wc_del for the modules (the
+ * platform's phys_wc_add/phys_wc_del; 0 and nothing without them). */
+int linuxdrm_phys_wc_add(linuxdrm_u64 base, linuxdrm_u64 size);
+void linuxdrm_phys_wc_del(int handle);
 /* Binds the module to the owner's device: the module's probe (or the
  * generic device), which must leave exactly one registered drm_device.
  * One bound device at a time (one display owner per boot). */

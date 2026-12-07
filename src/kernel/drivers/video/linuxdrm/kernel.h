@@ -69,7 +69,10 @@
  *                     and the destroy to linuxdrm_user_invalidate/_release
  *                     under the DRM reservation (w32_render3d_locked)
  *   pat_enabled       fx-i915 round 9: mtrr_pat_write_combining (core/mtrr.c,
- *                     PAT programmed at boot)
+ *                     PAT programmed at boot; fx-patwc: 0 on the PAT-erratum
+ *                     CPUs, as Linux)
+ *   phys_wc_add/del   fx-patwc: arch_phys_wc_add/del, core/mtrr.c
+ *                     mtrr_phys_wc_add/mtrr_phys_wc_del
  *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
  *                     thread's own step. hotplug: no PROVIDER module is
  *                     linked yet. */
@@ -89,6 +92,7 @@ struct linuxdrm_kernel_stats {
     uint32_t caching_kept_wb;   /* round 6 (N7): write-combining requests left write-back (no PAT) */
     uint32_t ioremaps, ioremap_refused;   /* fx-r300 round 8 (D24): the platform's ioremap */
     uint32_t user_notifications;          /* fx-i915 round 9: memory changes forwarded to the layer */
+    uint32_t phys_wc_pairs, phys_wc_refused;   /* fx-patwc: arch_phys_wc_add device pairs held, refusals */
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */

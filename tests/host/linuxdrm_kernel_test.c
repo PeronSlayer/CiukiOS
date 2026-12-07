@@ -140,6 +140,15 @@ uint32_t ldk_test_direct_type(uint32_t p) { return *type_slot(p); }
  * fixture's CPU has PAT unless a case clears it. */
 static bool cpu_pat = true;
 bool mtrr_pat_write_combining(void) { return cpu_pat; }
+/* fx-patwc: core/mtrr.c mtrr_phys_wc_add/del (Linux arch_phys_wc_add/del),
+ * as the kernel answers: 0 with PAT WC, a handle >= 1000 or a refusal. */
+static int phys_wc_answer;
+static unsigned phys_wc_adds, phys_wc_dels;
+static uint32_t phys_wc_base, phys_wc_bytes;
+static int phys_wc_deleted;
+int mtrr_phys_wc_add(uint32_t phys, uint32_t bytes)
+{ phys_wc_adds++; phys_wc_base = phys; phys_wc_bytes = bytes; return cpu_pat ? 0 : phys_wc_answer; }
+void mtrr_phys_wc_del(int handle) { phys_wc_dels++; phys_wc_deleted = handle; }
 /* PAT index 1 is WC (mtrr.c): PWT; UC: PCD|PWT; WB: 0 (vmm_cache_pte). */
 uint32_t vmm_cache_pte(int mode) { return mode == 2 ? PTE_PCD | PTE_PWT : mode == 1 ? PTE_PWT : 0; }
 int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache)
@@ -689,10 +698,35 @@ int main(void)
         cpu_pat = false;
         CHECK(p->pat_enabled(p->ctx) == 0);
         cpu_pat = true;
+        /* fx-patwc: arch_phys_wc_add/del through the platform (the layer's
+         * linuxdrm_phys_wc_add): nothing with PAT WC; without it (no PAT,
+         * or the PAT-erratum CPUs) the kernel's device pair, its handle
+         * given back at del; a refusal counted, never deleted; ranges past
+         * 4 GiB or empty refused before the kernel is asked. */
+        CHECK(p->phys_wc_add && p->phys_wc_del);
+        CHECK(p->phys_wc_add(p->ctx, 0xd0000000u, 128u << 20) == 0 && phys_wc_adds == 1);
+        CHECK(phys_wc_base == 0xd0000000u && phys_wc_bytes == 128u << 20);
+        cpu_pat = false; phys_wc_answer = 1003;
+        CHECK(p->phys_wc_add(p->ctx, 0xa0000000u, 64u << 20) == 1003 && phys_wc_adds == 2);
+        struct linuxdrm_kernel_stats wst;
+        linuxdrm_kernel_get_stats(&wst);
+        CHECK(wst.phys_wc_pairs == 1 && wst.phys_wc_refused == 0);
+        p->phys_wc_del(p->ctx, 1003);
+        CHECK(phys_wc_dels == 1 && phys_wc_deleted == 1003);
+        phys_wc_answer = -28;
+        CHECK(p->phys_wc_add(p->ctx, 0xa0000000u, 64u << 20) == -28);
+        p->phys_wc_del(p->ctx, -28); p->phys_wc_del(p->ctx, 0);
+        CHECK(phys_wc_dels == 1);
+        CHECK(p->phys_wc_add(p->ctx, 0x100000000ull, 4096) == -EINVAL && p->phys_wc_add(p->ctx, 0xfffff000u, 8192) == -EINVAL);
+        CHECK(p->phys_wc_add(p->ctx, 0xa0000000u, 0) == -EINVAL && phys_wc_adds == 3);
+        linuxdrm_kernel_get_stats(&wst);
+        CHECK(wst.phys_wc_pairs == 0 && wst.phys_wc_refused == 1);
+        cpu_pat = true; phys_wc_answer = 0;
     }
     printf("linuxdrm kernel platform (fx-i915 round 9): user_pin/user_unpin/user_plain on the live process's long-lived "
            "pins (not live, no process, past 4 GiB, the core's error), the memory core's notifier forwarded under the "
-           "reservation only while watched (invalidate, release at destroy), pat_enabled from the kernel's PAT PASS\n");
+           "reservation only while watched (invalidate, release at destroy), pat_enabled from the kernel's PAT, "
+           "fx-patwc arch_phys_wc_add/del (handles, refusals, bounds) PASS\n");
     printf("linuxdrm kernel platform (fx-r300 round 8, D24): ioremap/iounmap through the kernel's freeable "
            "device-memory mappings (WC/UC, applied type, cached and 64-bit refused) PASS\n");
     printf("linuxdrm kernel platform (round 5): memory types, vmap with the pages' own type, non-WB runs retained, "

@@ -105,7 +105,7 @@ static void fresh(void)
 {
     memset(&g_boot, 0, sizeof(g_boot)); memset(msrs, 0, sizeof(msrs));
     memset(revoked_aliases, 0, sizeof(revoked_aliases)); memset(&state, 0, sizeof(state)); memset(&owned, 0, sizeof(owned)); memset(original, 0, sizeof(original)); attempted = enabled = false;
-    memset(&device, 0, sizeof(device)); memset(&device_state, 0, sizeof(device_state));
+    memset(devices, 0, sizeof(devices)); memset(&device_state, 0, sizeof(device_state)); erratum_state = 0;
     host_cr0 = CR0_PE | CR0_PG | CR0_WP; host_cr3 = 0x1000; host_cr4 = CR4_PGE | CR4_PSE;
     host_flags = 0x202; leaf_max = 1; leaf_features = (1u << 5) | (1u << 12) | (1u << 16);
     leaf_ecx = 0; extended_max = 0x80000008; physical_bits = 36; tcg = ignored_writes = false;
@@ -633,7 +633,12 @@ static void device_tests(void)
     CHECK(strstr(log_line, "[mm] mtrr device wc base=d8000000 size=8388608 uc=4096 result=ok programmed=2 reused=0"));
     unsigned writes = msr_writes, reads = msr_reads;
     CHECK(mtrr_device_write_combining((uint32_t)board, 8u << 20, 4096) && msr_writes == writes && msr_reads == reads);
-    CHECK(!mtrr_device_write_combining(0xD9000000u, 16u << 20, 0) && msr_writes == writes);      /* one device */
+    /* fx-patwc: another device range has its own pair; an overlapping one is refused */
+    CHECK(!mtrr_device_write_combining((uint32_t)board, 16u << 20, 0) && msr_writes == writes &&
+          strstr(log_line, "result=range-in-use"));
+    CHECK(mtrr_device_write_combining(0xD9000000u, 16u << 20, 0) && msrs[0x206] == (0xD9000000u | TYPE_WC) &&
+          msrs[0x207] == (0xFFF000800ull));
+    CHECK(msrs[0x202] == (board | TYPE_WC) && msrs[0x204] == (board | TYPE_UC));   /* the first's pairs kept */
     /* Voodoo Graphics, sst1InitCachingOn: one WC pair over 16 MiB */
     fresh(); leaf_features &= ~(1u << 16);
     CHECK(mtrr_device_write_combining((uint32_t)board, 16u << 20, 0) && msr_writes == 5);
@@ -663,7 +668,7 @@ static void device_tests(void)
         }
         CHECK(!mtrr_device_write_combining(base, wc, uc) && !msr_writes && strstr(log_line, reason));
         CHECK(host_flags == 0x202);
-        if (n == 7) CHECK(!device.tried && !cpuid_reads);     /* a bad request leaves the device untried */
+        if (n == 7) CHECK(!devices[0].tried && !cpuid_reads);     /* a bad request takes no entry */
     }
     /* one free pair still serves a Voodoo Graphics */
     fresh(); leaf_features &= ~(1u << 16);
@@ -754,11 +759,18 @@ static void device_alias_tests(void)
     window = vmm_reserve_mmio(bytes); method = -1;
     CHECK(!vmm_alias_device_wc(window, bytes, bci, bytes, &method) && method == VMM_DEVICE_WC_NONE);
     CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window) && !msr_writes);
-    /* no PAT and the one device pair already another board's: nothing */
+    /* fx-patwc: no PAT and a Voodoo board's pair held: the window has its own pair */
     fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
-    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));
+    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0) && msrs[0x202] == (0xD8000000u | TYPE_WC));
+    window = vmm_reserve_mmio(bytes);
+    CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window && method == VMM_DEVICE_WC_MTRR);
+    CHECK(msrs[0x204] == (bci | TYPE_WC) && msrs[0x202] == (0xD8000000u | TYPE_WC));
+    /* no PAT and every free pair taken: nothing */
+    fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
+    for (unsigned i = 1; i < 8; i++) bios_range(i, (uint64_t)(i + 1) << 32, 1u << 20, TYPE_WB);
     window = vmm_reserve_mmio(bytes);
     CHECK(!vmm_alias_device_wc(window, bytes, bci, bytes, &method) && method == VMM_DEVICE_WC_NONE);
+    CHECK(strstr(log_line, "result=no-free-range") && !vmm_kernel_pte((uint32_t)(uintptr_t)window));
     /* refused shapes: not a power of two, unaligned, larger than the window, RAM */
     fresh(); pat_state = 0;
     window = vmm_reserve_mmio(bytes);
@@ -820,7 +832,8 @@ static void pat_erratum_tests(void)
     fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
     window = vmm_reserve_mmio(bytes);
     CHECK(vmm_alias_device_wc(window, bytes, bci, bytes, &method) == window && method == VMM_DEVICE_WC_MTRR);
-    CHECK(!mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));        /* taken */
+    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));         /* fx-patwc: a pair of its own */
+    CHECK(msrs[0x204] == (0xD8000000u | TYPE_WC) && (msrs[0x205] & MTRR_VALID));
     CHECK(!mtrr_device_release(bci + 0x1000u, bytes) && !mtrr_device_release(bci, bytes * 2));   /* not the holder */
     CHECK(msrs[0x203] & MTRR_VALID);
     vmm_revoke_mmio(window, bytes);
@@ -828,9 +841,9 @@ static void pat_erratum_tests(void)
     CHECK(mtrr_device_release(bci, bytes));
     CHECK(!(msrs[0x203] & MTRR_VALID) && !msrs[0x202] && msr_writes > writes && msrs[MTRR_DEF] == (MTRR_ENABLE | MTRR_FIXED | TYPE_WB));
     CHECK(strstr(log_line, "release base=c0110000 size=65536 result=ok released=1"));
+    CHECK(msrs[0x204] == (0xD8000000u | TYPE_WC) && (msrs[0x205] & MTRR_VALID));   /* the Voodoo's kept */
     CHECK(!mtrr_device_release(bci, bytes));                               /* once */
-    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));         /* the Voodoo's now */
-    CHECK(msrs[0x202] == (0xD8000000u | TYPE_WC));
+    CHECK(mtrr_device_write_combining(bci, bytes, 0) && msrs[0x202] == (bci | TYPE_WC));   /* decided afresh */
     /* a pair that was already there (the BIOS's, exact) is reused and left in place */
     fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
     bios_range(1, bci, bytes, TYPE_WC);
@@ -840,10 +853,170 @@ static void pat_erratum_tests(void)
     writes = msr_writes;
     CHECK(mtrr_device_release(bci, bytes) && msr_writes == writes && (msrs[0x203] & MTRR_VALID));
     CHECK(strstr(log_line, "result=ok released=0"));
-    /* a Glide-style holder with its UC part is not released by this call */
+    /* fx-patwc: a Glide-style holder gives both pairs back (sst1InitCaching FALSE) */
     fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
     CHECK(mtrr_device_write_combining(0xD8000000u, 8u << 20, 4096));
-    CHECK(!mtrr_device_release(0xD8000000u, 8u << 20) && device.tried && device.ok);
+    CHECK((msrs[0x203] & MTRR_VALID) && (msrs[0x205] & MTRR_VALID));
+    CHECK(mtrr_device_release(0xD8000000u, 8u << 20) && !devices[0].tried);
+    CHECK(!(msrs[0x203] & MTRR_VALID) && !(msrs[0x205] & MTRR_VALID) && strstr(log_line, "released=2"));
+    /* a pair changed under the holder (another owner rewrote it) is left alone */
+    fresh(); pat_state = 0; leaf_features &= ~(1u << 16);
+    CHECK(mtrr_device_write_combining(0xD8000000u, 16u << 20, 0));
+    msrs[0x202] = 0xD8000000u | TYPE_UC;
+    CHECK(!mtrr_device_release(0xD8000000u, 16u << 20) && strstr(log_line, "result=changed released=0"));
+    CHECK(msrs[0x202] == (0xD8000000u | TYPE_UC) && (msrs[0x203] & MTRR_VALID) && !devices[0].tried);
+    pat_state = 0;
+}
+
+/* fx-patwc: the class audit of the PAT write-combining users. On the CPUs
+ * Linux v6.1 turns PAT off for (intel.c 309-319: Intel family 6, model <
+ * 15) mtrr_pat_write_combining refuses, nothing written, so every user
+ * takes its no-PAT path: vmm_cache_pte gives UC- (PCD), vmm_ioremap
+ * reports WC only under a WC MTRR this kernel holds, arch_phys_wc_add
+ * (mtrr_phys_wc_add) takes a device pair; on the others PAT WC as before. */
+static const struct { const char *vendor; uint32_t signature; bool erratum; } patwc_cpus[] = {
+    {"GenuineIntel", 0x00000611u, true},    /* Pentium Pro */
+    {"GenuineIntel", 0x00000652u, true},    /* Pentium II */
+    {"GenuineIntel", 0x00000683u, true},    /* Pentium III (Katmai/Coppermine) */
+    {"GenuineIntel", 0x000006B1u, true},    /* Pentium III-M (Tualatin), the trial machine */
+    {"GenuineIntel", 0x000006D8u, true},    /* Pentium M (Dothan) */
+    {"GenuineIntel", 0x000006E8u, true},    /* Core Duo (Yonah) */
+    {"GenuineIntel", 0x000006F6u, false},   /* Core 2 (Merom): model 15 */
+    {"GenuineIntel", 0x00010676u, false},   /* Core 2 (Penryn): model 0x17 */
+    {"GenuineIntel", 0x00000F29u, false},   /* Pentium 4 (Northwood) */
+    {"AuthenticAMD", 0x00000681u, false},   /* Athlon XP */
+    {"CentaurHauls", 0x00000698u, false},   /* VIA C3 */
+};
+static void patwc_pat_tests(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(patwc_cpus); i++) {
+        fresh(); pat_state = 0; cpu(patwc_cpus[i].vendor, patwc_cpus[i].signature);
+        char want[32];
+        snprintf(want, sizeof(want), "cpu=%08x", patwc_cpus[i].signature);
+        const bool wc = mtrr_pat_write_combining();
+        CHECK(strstr(log_line, want) != NULL);
+        if (patwc_cpus[i].erratum) {
+            CHECK(!wc && !msr_writes && msrs[PAT_MSR] == PAT_POWER_ON && strstr(log_line, "result=pat-erratum"));
+            event_count = 0; CHECK(vmm_cache_pte(VMM_CACHE_WC) == PTE_PCD && mtrr_pat_wc_erratum());
+        } else {
+            CHECK(wc && msrs[PAT_MSR] == PAT_CIUKI && strstr(log_line, "result=ok"));
+            event_count = 0; CHECK(vmm_cache_pte(VMM_CACHE_WC) == PTE_PWT && !mtrr_pat_wc_erratum());
+        }
+    }
+    /* an erratum part whose PAT already holds the CiukiOS layout (a resume,
+     * another loader): still refused, nothing written */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u); msrs[PAT_MSR] = PAT_CIUKI;
+    event_count = 0; CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=pat-erratum"));
+    /* the answer is read once: CPUID is not asked again */
+    unsigned reads = cpuid_reads;
+    event_count = 0; CHECK(mtrr_pat_wc_erratum() && cpuid_reads == reads);
+    pat_state = 0;
+}
+/* vmm_ioremap (Linux ioremap_wc) on an erratum part and on a modern one:
+ * outside every WC MTRR, under the framebuffer's pairs, under a device
+ * pair taken by mtrr_phys_wc_add (Linux arch_phys_wc_add). */
+static void patwc_ioremap_tests(void)
+{
+    const uint32_t vram = 0xD0000000u;
+    for (unsigned modern = 0; modern < 2; modern++) {
+        fresh(); pat_state = 0; cpu("GenuineIntel", modern ? 0x6F6u : 0x6B1u);
+        (void)mtrr_pat_write_combining();
+        event_count = 0; CHECK(mtrr_framebuffer_enable(g_boot.fb_phys, 3u << 20));
+        int applied = -1;
+        event_count = 0; char *outside = vmm_ioremap(vram + 0x123, 8192, VMM_CACHE_WC, &applied);
+        uint32_t va = (uint32_t)(uintptr_t)outside & ~0xFFFu;
+        CHECK(outside && ((uintptr_t)outside & 0xFFFu) == 0x123);
+        if (modern) CHECK(applied == VMM_CACHE_WC && (vmm_kernel_pte(va) & (PTE_PCD | PTE_PWT)) == PTE_PWT);
+        else CHECK(applied == VMM_CACHE_UC && (vmm_kernel_pte(va) & (PTE_PCD | PTE_PWT)) == PTE_PCD);
+        event_count = 0; char *frame = vmm_ioremap(g_boot.fb_phys + (1u << 20), 4096, VMM_CACHE_WC, &applied);
+        CHECK(frame && applied == VMM_CACHE_WC && !(vmm_kernel_pte((uint32_t)(uintptr_t)frame) & (PTE_PCD | PTE_PWT)));
+        unsigned writes = msr_writes;
+        event_count = 0; const int handle = mtrr_phys_wc_add(vram, 16u << 20);
+        if (modern) {
+            CHECK(handle == 0 && msr_writes == writes);                    /* pat_enabled(): nothing to do */
+        } else {
+            CHECK(handle == MTRR_PHYS_WC_OFFSET && msr_writes > writes);
+            CHECK(msrs[0x204] == (vram | TYPE_WC) && msrs[0x205] == (0xFFF000800ull));
+            event_count = 0; CHECK(mtrr_phys_wc_add(vram, 16u << 20) == handle);            /* the same range: the same entry */
+        }
+        /* a new mapping under the pair: UC- (PCD), reported WC on the erratum part */
+        event_count = 0; char *under = vmm_ioremap(vram + (1u << 20), 4096, VMM_CACHE_WC, &applied);
+        CHECK(under && applied == VMM_CACHE_WC);
+        CHECK((vmm_kernel_pte((uint32_t)(uintptr_t)under) & (PTE_PCD | PTE_PWT)) == (modern ? PTE_PWT : PTE_PCD));
+        vmm_iounmap(outside, 8192); vmm_iounmap(frame, 4096); vmm_iounmap(under, 4096);
+        writes = msr_writes;
+        event_count = 0; mtrr_phys_wc_del(handle);
+        if (!modern) {
+            CHECK(!(msrs[0x205] & MTRR_VALID) && !msrs[0x204] && msr_writes > writes);
+            event_count = 0; CHECK(!mtrr_wc_covers(vram, 4096));
+            event_count = 0; char *after = vmm_ioremap(vram, 4096, VMM_CACHE_WC, &applied);
+            CHECK(after && applied == VMM_CACHE_UC);                       /* UC- outside any WC MTRR: UC */
+            vmm_iounmap(after, 4096);
+        }
+        writes = msr_writes;
+        mtrr_phys_wc_del(0); mtrr_phys_wc_del(-ENOSPC); mtrr_phys_wc_del(MTRR_PHYS_WC_OFFSET + 99);
+        CHECK(msr_writes == writes);
+    }
+    pat_state = 0;
+}
+/* mtrr_phys_wc_add's rules on an erratum part: the framebuffer's base
+ * grows its own pairs, a covered range needs nothing, a range holding the
+ * frame elsewhere is refused, a BIOS pair or full pairs refuse, a bad
+ * shape refuses; the entries are a budget of their own. */
+static void patwc_budget_tests(void)
+{
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    event_count = 0; CHECK(mtrr_framebuffer_enable(g_boot.fb_phys, 3u << 20) && owned.count == 1 && owned.range[0].slot == 1);
+    /* the framebuffer's own pair, even an exact copy of the request, is never reused */
+    CHECK(owned.range[0].base == g_boot.fb_phys && owned.range[0].size == (4u << 20));
+    event_count = 0; CHECK(!mtrr_device_write_combining(g_boot.fb_phys, 4u << 20, 0) && strstr(log_line, "result=range-in-use"));
+    unsigned writes = msr_writes;
+    event_count = 0; CHECK(mtrr_phys_wc_add(g_boot.fb_phys + (1u << 20), 4096) == 0 && msr_writes == writes);   /* covered */
+    event_count = 0; CHECK(mtrr_phys_wc_add(g_boot.fb_phys, 8u << 20) == 0 && owned.covered >= (8u << 20));     /* extended */
+    event_count = 0; CHECK(mtrr_wc_covers(g_boot.fb_phys + (7u << 20), 4096));
+    event_count = 0; CHECK(mtrr_phys_wc_add(0xC0000000u, 1u << 30) == -ENOSPC && strstr(log_line, "result=framebuffer-range"));
+    event_count = 0; CHECK(mtrr_phys_wc_add(0xD0000000u, 0) == -EINVAL && mtrr_phys_wc_add(0xFFFFF000u, 8192) == -EINVAL);
+    event_count = 0; CHECK(mtrr_phys_wc_add(0xD0100000u, 16u << 20) == -ENOSPC && strstr(log_line, "result=invalid-range"));
+    /* a BIOS UC pair over the range: refused, nothing written */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    bios_range(1, 0xC0000000u, 0x20000000u, TYPE_UC);
+    event_count = 0; CHECK(mtrr_phys_wc_add(0xD0000000u, 16u << 20) == -ENOSPC && !msr_writes && strstr(log_line, "result=range-in-use"));
+    /* MTRR exhaustion: every pair valid */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    for (unsigned i = 1; i < 8; i++) bios_range(i, (uint64_t)(i + 1) << 32, 1u << 20, TYPE_WB);
+    event_count = 0; CHECK(mtrr_phys_wc_add(0xD0000000u, 16u << 20) == -ENOSPC && !msr_writes && strstr(log_line, "result=no-free-range"));
+    /* the pairs shared out: Savage BCI window, Voodoo2 (WC + UC), an AGP
+     * aperture, until none is free; releases give them back */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    event_count = 0; CHECK(mtrr_framebuffer_enable(g_boot.fb_phys, 3u << 20));                     /* slot 1 */
+    event_count = 0; CHECK(mtrr_device_write_combining(0xC0110000u, 0x10000u, 0));                 /* slot 2 */
+    event_count = 0; CHECK(mtrr_device_write_combining(0xD8000000u, 8u << 20, 4096));              /* slots 3, 4 */
+    event_count = 0; const int agp = mtrr_phys_wc_add(0xA0000000u, 64u << 20);                     /* slot 5 */
+    CHECK(agp >= MTRR_PHYS_WC_OFFSET && msrs[0x20A] == (0xA0000000u | TYPE_WC));
+    event_count = 0; CHECK(mtrr_device_write_combining(0xD9000000u, 16u << 20, 0));                /* slot 6 */
+    event_count = 0; CHECK(mtrr_device_write_combining(0xDA000000u, 16u << 20, 0));                /* slot 7 */
+    event_count = 0; CHECK(!mtrr_device_write_combining(0xDB000000u, 16u << 20, 0) && strstr(log_line, "no-free-range"));
+    event_count = 0; CHECK(mtrr_wc_covers(0xD8001000u, 4096) && !mtrr_wc_covers(0xD8000000u, 4096));   /* the UC part wins */
+    event_count = 0; CHECK(!mtrr_wc_covers(0xD8000000u + (8u << 20) - 4096u, 8192));
+    event_count = 0; CHECK(mtrr_device_release(0xD8000000u, 8u << 20) && strstr(log_line, "released=2"));
+    CHECK(!(msrs[0x207] & MTRR_VALID) && !(msrs[0x209] & MTRR_VALID));
+    event_count = 0; CHECK(mtrr_device_write_combining(0xDC000000u, 16u << 20, 0) && msrs[0x206] == (0xDC000000u | TYPE_WC));
+    /* the framebuffer's replan keeps every device pair */
+    uint64_t kept[14];
+    for (unsigned i = 0; i < 14; i++) kept[i] = msrs[0x204 + i];
+    event_count = 0; CHECK(mtrr_framebuffer_extend(g_boot.fb_phys, 6u << 20));
+    for (unsigned i = 0; i < 14; i++) CHECK(msrs[0x204 + i] == kept[i]);
+    event_count = 0; mtrr_phys_wc_del(agp);
+    CHECK(!(msrs[0x20B] & MTRR_VALID));
+    /* the entry budget: refused requests keep their answer, a ninth range has no entry */
+    fresh(); pat_state = 0; cpu("GenuineIntel", 0x6B1u);
+    bios_range(1, 0xC0000000u, 0x20000000u, TYPE_UC);
+    for (unsigned i = 0; i < 8; i++) {
+        event_count = 0; CHECK(!mtrr_device_write_combining(0xC0000000u + i * (16u << 20), 16u << 20, 0) && strstr(log_line, "range-in-use"));
+    }
+    unsigned reads = msr_reads, logged = logs;
+    event_count = 0; CHECK(!mtrr_device_write_combining(0xC0000000u, 16u << 20, 0) && msr_reads == reads && logs == logged);
+    event_count = 0; CHECK(!mtrr_device_write_combining(0x80000000u, 16u << 20, 0) && strstr(log_line, "result=no-entry") && !msr_writes);
     pat_state = 0;
 }
 
@@ -853,6 +1026,11 @@ int main(void)
     device_alias_tests();
     pat_erratum_tests();
     pat_tests();
+    patwc_pat_tests();
+    patwc_ioremap_tests();
+    patwc_budget_tests();
+    printf("MTRR fx-patwc: no PAT WC on the PAT-erratum CPUs (nothing written, record), ioremap type under "
+           "framebuffer and device pairs, arch_phys_wc_add/del, pair and entry budget, overlap, release\n");
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
         sequence_tests(g, i, s);

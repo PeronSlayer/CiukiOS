@@ -406,7 +406,29 @@ static void ldk_user_notify(void *identity, uint32_t base, uint32_t end, bool ex
 }
 /* x86 pat_enabled(): core/mtrr.c programmed PAT index 1 as write-combining
  * at boot (gpu-platform-complete.md 14.6); the answer is that state. */
+/* fx-patwc: false on the PAT-erratum CPUs too (mtrr_pat_write_combining
+ * refuses them), as Linux's pat_enabled() is false there (intel.c 309-319
+ * clears X86_FEATURE_PAT; memtype.c pat_bp_init 247-249). */
 static int ldk_pat_enabled(void *ctx) { (void)ctx; return mtrr_pat_write_combining() ? 1 : 0; }
+/* fx-patwc: arch_phys_wc_add/del (core/mtrr.c mtrr_phys_wc_add: nothing
+ * with PAT WC, the framebuffer's pairs grown at its base, else a device
+ * pair given back at del). */
+static int ldk_phys_wc_add(void *ctx, linuxdrm_u64 base, linuxdrm_u64 size)
+{
+    (void)ctx;
+    if (!size || base > 0xffffffffull || size > 0x100000000ull - base) return -EINVAL;
+    int handle = mtrr_phys_wc_add((uint32_t)base, (uint32_t)size);
+    if (handle >= MTRR_PHYS_WC_OFFSET) ldk.stats.phys_wc_pairs++;
+    else if (handle < 0) ldk.stats.phys_wc_refused++;
+    return handle;
+}
+static void ldk_phys_wc_del(void *ctx, int handle)
+{
+    (void)ctx;
+    if (handle < MTRR_PHYS_WC_OFFSET) return;
+    mtrr_phys_wc_del(handle);
+    if (ldk.stats.phys_wc_pairs) ldk.stats.phys_wc_pairs--;
+}
 
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
@@ -426,6 +448,8 @@ static const struct linuxdrm_platform platform = {
     /* fx-i915 round 9: user memory (USERPTR) and PAT. */
     .user_pin = ldk_user_pin, .user_unpin = ldk_user_unpin, .user_plain = ldk_user_plain,
     .pat_enabled = ldk_pat_enabled,
+    /* fx-patwc: arch_phys_wc_add/del. */
+    .phys_wc_add = ldk_phys_wc_add, .phys_wc_del = ldk_phys_wc_del,
 };
 
 int linuxdrm_kernel_init(void)

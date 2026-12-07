@@ -30,25 +30,40 @@ bool mtrr_range_uniform(uint32_t base, uint32_t size);
 /* fx-gpuplat round 4: PAT index 1 (PWT alone) made write-combining once,
  * lazily (Linux v6.1.100 pat_init's errata-safe layout; mtrr.c). True when
  * a PWT-only entry is WC; false keeps the power-on PAT (no WC for RAM
- * pages: callers fall back to UC-, PCD alone, as Linux without PAT). Thread
- * context, UP; interrupts are off while it programs. */
+ * pages: callers fall back to UC-, PCD alone, as Linux without PAT).
+ * fx-patwc: false, nothing written, on the PAT-erratum CPUs
+ * (mtrr_pat_wc_erratum), where Linux turns PAT off. Thread context, UP;
+ * interrupts are off while it programs. */
 CKM_EXPORT bool mtrr_pat_write_combining(void);
 /* fx-voodoo12 round 3: the variable pairs Glide programs for a 3dfx
  * Voodoo add-in board on a CPU whose PAT gives no WC (mtrr.c): WC over
  * [phys, phys + wc_bytes) and, when uc_bytes is nonzero, UC over
  * [phys, phys + uc_bytes); both or nothing. Powers of two, phys aligned.
  * True when the range is write-combined (pairs programmed or already
- * present); a UC- PTE (PCD) under it is then WC (SDM Table 12-7). Once per
- * boot; later calls answer the first result. Thread context, UP. */
+ * present); a UC- PTE (PCD) under it is then WC (SDM Table 12-7).
+ * fx-patwc: one entry per range (up to eight); a repeated call for the
+ * same range answers its first result. Thread context, UP. */
 CKM_EXPORT bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes);
-/* fx-bciwc round 2: the holder of exactly [phys, phys + wc_bytes) (no UC
- * part) gives it back: the pair it programmed is disabled (a pair already
- * present is kept) and the next request is decided afresh. Its WC aliases
- * are revoked first. True when released cleanly. Thread context, UP. */
+/* fx-bciwc round 2, fx-patwc: the holder of [phys, phys + wc_bytes) gives
+ * it back with its UC part: the pairs it programmed are disabled (a pair
+ * already present is kept) and the next request is decided afresh. Its WC
+ * aliases are revoked first. True when released cleanly. Thread context. */
 CKM_EXPORT bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes);
 /* fx-bciwc round 2: true on the Intel CPUs on which Linux v6.1 turns PAT
- * off for its WC erratum (family 6, model < 15; mtrr.c). Read-only. */
+ * off for its WC erratum (family 6, model < 15; mtrr.c). Read-only; since
+ * fx-patwc mtrr_pat_write_combining is false on them. */
 bool mtrr_pat_wc_erratum(void);
+/* fx-patwc: every page of [phys, phys + bytes) write-combined by a variable
+ * MTRR this module holds (the framebuffer's or a device entry's WC range
+ * outside its UC part). Read-only, no MSR access. */
+bool mtrr_wc_covers(uint32_t phys, uint32_t bytes);
+/* fx-patwc: Linux arch_phys_wc_add/arch_phys_wc_del (mtrr.c): 0 when no
+ * MTRR is needed (the PAT gives WC, or the framebuffer's pairs hold the
+ * range), MTRR_PHYS_WC_OFFSET + n for a device pair, negative errno when
+ * refused (the range then stays UC). del ignores 0 and negative handles. */
+#define MTRR_PHYS_WC_OFFSET 1000
+CKM_EXPORT int mtrr_phys_wc_add(uint32_t phys, uint32_t bytes);
+CKM_EXPORT void mtrr_phys_wc_del(int handle);
 CKM_EXPORT void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif
