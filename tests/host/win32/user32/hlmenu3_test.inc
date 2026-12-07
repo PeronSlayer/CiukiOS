@@ -12,6 +12,7 @@
  * gdi32 against the independent VRAM model (resident_model.inc) and against
  * the RAM FRAME scanout model (gamemenus_test.inc).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
+static BOOL directory_record(HWND h, struct w32r_window *v, char *title); /* user32_test.c (fx-w32first) */
 static DWORD hlmenu3_pixel_rgb(unsigned bpp, uint32_t rgb) { return hl_pack(bpp, rgb); }
 /* Every third pixel of R on the shown resident surface is RGB. */
 static BOOL hlmenu3_shown_is(unsigned bpp, RECT r, uint32_t rgb) {
@@ -270,6 +271,14 @@ static void test_hlmenu3_stacking(void) {
   CHECK(page && GetWindow(page, 4 /* GW_OWNER */) == frame);
   CHECK(GetWindowLongA(page, GWL_EXSTYLE) & WS_EX_TOPMOST);
   CHECK(u32_window(page)->z > u32_window(frame)->z);
+  /* Round 2 (review F2): the window server's record of the hidden page,
+   * what another process's GetWindowLong(GWL_EXSTYLE) reads, has the band
+   * already, before any show. */
+  {
+    struct w32r_window v; char title[64];
+    CHECK(directory_record(page, &v, title) && (v.exstyle & WS_EX_TOPMOST) && v.owner == U32_PTR(frame));
+  }
+  unsigned owned = hlmenu3_owned_records;
   /* The band-first rankings (EnumWindows, WindowFromPoint, the presenter)
    * put the page above the frame too: before fx-hlmenu3 they listed the
    * topmost frame first. */
@@ -280,11 +289,37 @@ static void test_hlmenu3_stacking(void) {
   HWND other = CreateWindowExA(0, "USER fixture", "other", WS_POPUP, 0, 0, 100, 100, 0, 0, 0, 0);
   CHECK(other && !(GetWindowLongA(other, GWL_EXSTYLE) & WS_EX_TOPMOST));
   CHECK(u32_window(other)->z < u32_window(frame)->z && u32_window(other)->z < u32_window(page)->z);
-  /* SetWindowLong does not change the band. */
+  CHECK(hlmenu3_owned_records == owned); /* the unowned window took no band: no record */
+  /* SetWindowLong does not change the band. Round 2 (review F1): each
+   * refused change is recorded, at most 8 per process; the same value
+   * (the bit unchanged) is not. */
+  unsigned kept = hlmenu3_kept_records;
   SetWindowLongA(other, GWL_EXSTYLE, GetWindowLongA(other, GWL_EXSTYLE) | WS_EX_TOPMOST);
   CHECK(!(GetWindowLongA(other, GWL_EXSTYLE) & WS_EX_TOPMOST));
   SetWindowLongA(frame, GWL_EXSTYLE, GetWindowLongA(frame, GWL_EXSTYLE) & ~WS_EX_TOPMOST);
   CHECK(GetWindowLongA(frame, GWL_EXSTYLE) & WS_EX_TOPMOST);
+  SetWindowLongA(frame, GWL_EXSTYLE, GetWindowLongA(frame, GWL_EXSTYLE));
+  CHECK(hlmenu3_kept_records == (kept + 2 < 8 ? kept + 2 : 8));
+  for (UINT i = 0; i < 10; i++)
+    SetWindowLongA(other, GWL_EXSTYLE, GetWindowLongA(other, GWL_EXSTYLE) | WS_EX_TOPMOST);
+  CHECK(hlmenu3_kept_records == 8 && !(GetWindowLongA(other, GWL_EXSTYLE) & WS_EX_TOPMOST));
+  /* Round 2 (review F3): SetParent to the desktop takes the band only once
+   * the desktop accepted the window. A refused CREATE leaves the window a
+   * child, without WS_EX_TOPMOST, and its siblings' order as it was. The
+   * child is given the topmost frame as its owner directly (a state only a
+   * reparented window has: the band then comes from the owner). */
+  HWND child = CreateWindowExA(0, "USER fixture", "child", WS_CHILD, 0, 0, 20, 20, other, 0, 0, 0);
+  CHECK(child);
+  u32_window(child)->owner = frame;
+  UINT frame_z = u32_window(frame)->z, page_z = u32_window(page)->z, other_z = u32_window(other)->z;
+  reject_opcode = DESK_CREATE_WINDOW;
+  CHECK(!SetParent(child, 0));
+  reject_opcode = 0;
+  CHECK(u32_window(child)->parent == other && !(u32_window(child)->exstyle & WS_EX_TOPMOST));
+  CHECK(u32_window(frame)->z == frame_z && u32_window(page)->z == page_z && u32_window(other)->z == other_z);
+  CHECK(SetParent(child, 0) == other && !u32_window(child)->parent && u32_window(child)->wire);
+  CHECK((GetWindowLongA(child, GWL_EXSTYLE) & WS_EX_TOPMOST) && u32_window(child)->z > u32_window(frame)->z);
+  CHECK(DestroyWindow(child));
   /* SetWindowPos(HWND_NOTOPMOST) takes the owned windows along. */
   CHECK(SetWindowPos(frame, HWND_NOTOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010));
   CHECK(!(GetWindowLongA(frame, GWL_EXSTYLE) & WS_EX_TOPMOST) && !(GetWindowLongA(page, GWL_EXSTYLE) & WS_EX_TOPMOST));
@@ -294,6 +329,110 @@ static void test_hlmenu3_stacking(void) {
   puts("PASS fx-hlmenu3 stacking: a window owned by a topmost window is created topmost above it, an unowned one "
        "below the topmost band, SetWindowLong keeps WS_EX_TOPMOST, HWND_NOTOPMOST takes the owned windows along");
 }
+/* Round 2 (review F4): the cost of placing a new top-level window in a
+ * process with several hundred of them and a hidden topmost helper (a
+ * ComboLBox kept after its first drop-down, a tracked menu popup). Before,
+ * every creation ran u32_restack, whose owner pass grows with the cube of
+ * the top-level windows; link_top is one pass now. Each new window is
+ * checked at the top of its band, above its owner. */
+static BOOL hlmenu3_band_top(HWND h) {
+  const struct u32_window *w = u32_window(h), *o = w ? u32_window(w->owner) : 0;
+  if (!w || (o && (o->exstyle & WS_EX_TOPMOST) && !(w->exstyle & WS_EX_TOPMOST)) || (o && o->z >= w->z))
+    return 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    const struct u32_window *q = &u32_windows[i];
+    if (q == w || !q->handle || q->parent)
+      continue;
+    BOOL top = (w->exstyle & WS_EX_TOPMOST) != 0, qtop = (q->exstyle & WS_EX_TOPMOST) != 0;
+    if (q->z == w->z || (top == qtop && q->z > w->z) || (qtop && !top && q->z < w->z) ||
+        (top && !qtop && q->z > w->z))
+      return 0;
+  }
+  return 1;
+}
+static void test_hlmenu3_many(void) {
+  enum { MANY = 200 };
+  static HWND made[MANY];
+  discard();
+  outgoing_count = 0;
+  traces = 0;
+  HWND helper = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "helper", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND frame = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "frame", WS_POPUP, 0, 0, 640, 480, 0, 0, 0, 0);
+  CHECK(helper && frame && hlmenu3_band_top(frame));
+  UINT top_level = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) top_level += u32_windows[i].handle && !u32_windows[i].parent;
+  struct timespec begin, end;
+  unsigned long create_ns = 0;
+  for (UINT i = 0; i < MANY; i++) {
+    /* a third owned by the topmost frame, a third unowned, a third owned by the unowned one before */
+    HWND owner = i % 3 == 0 ? frame : i % 3 == 2 ? made[i - 1] : 0;
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &begin));
+    made[i] = CreateWindowExA(0, "USER fixture", "many", WS_POPUP, 0, 0, 20, 20, owner, 0, 0, 0);
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &end));
+    create_ns += (unsigned long)((end.tv_sec - begin.tv_sec) * 1000000000L + (end.tv_nsec - begin.tv_nsec));
+    CHECK(made[i] && hlmenu3_band_top(made[i]));
+    CHECK(!(i % 3 == 0) == !(GetWindowLongA(made[i], GWL_EXSTYLE) & WS_EX_TOPMOST));
+    if (outgoing_count > 3000) outgoing_count = 0; /* histories, not the channel */
+    if (traces > 1500) traces = 0;
+  }
+  /* The order u32_restack keeps for the whole list: topmost above the rest, owned above owner. */
+  for (UINT i = 0; i < MANY; i++) {
+    const struct u32_window *w = u32_window(made[i]), *o = u32_window(w->owner);
+    CHECK(!o || o->z < w->z);
+    for (UINT j = 0; j < MANY; j++) {
+      const struct u32_window *q = u32_window(made[j]);
+      CHECK(!(q->exstyle & WS_EX_TOPMOST) || (w->exstyle & WS_EX_TOPMOST) || q->z > w->z);
+    }
+  }
+  /* SetWindowPos's restack at the same size, for comparison (early exits). */
+  CHECK(!clock_gettime(CLOCK_MONOTONIC, &begin));
+  for (UINT i = 0; i < 10; i++) u32_restack(u32_window(made[MANY - 1]), HWND_TOP);
+  CHECK(!clock_gettime(CLOCK_MONOTONIC, &end));
+  unsigned long restack_ns = (unsigned long)((end.tv_sec - begin.tv_sec) * 1000000000L + (end.tv_nsec - begin.tv_nsec)) / 10;
+  CHECK(hlmenu3_band_top(made[MANY - 1]));
+  printf("COST fx-hlmenu3 round 2 creation (ASan fixture): top-level windows %u to %u, CreateWindowEx mean %lu us, "
+         "u32_restack(HWND_TOP) at %u windows %lu us\n", top_level, top_level + MANY, create_ns / MANY / 1000,
+         top_level + MANY, restack_ns / 1000);
+  CHECK(DestroyWindow(frame) && DestroyWindow(helper));
+  for (UINT i = 0; i < MANY; i++) if (IsWindow(made[i])) CHECK(DestroyWindow(made[i]));
+  discard();
+  outgoing_count = 0;
+  traces = 0;
+  puts("PASS fx-hlmenu3 round 2 creation: with a hidden topmost helper, each of 200 new top-level windows is placed at "
+       "the top of its band and above its owner in one pass");
+}
+/* Lead decision 3 (round 2): a refused offscreen allocation is recorded with
+ * its reason, once per kind, reason and error in the process, at most 8.
+ * The launcher is not the primary (the quit box above it), so USER asks
+ * for resident window storage, which the model refuses (ENOMEM) in two
+ * lease generations: at most one record (none when an earlier fixture
+ * already recorded the same refusal or the bound is reached). */
+static void test_hlmenu3_refused(void) {
+  BOOL saved = resident_model_enabled;
+  resident_model_enabled = 1;
+  resident_model_reset(); resident_model_bpp = 16; resident_model_refuse_offscreen = 1;
+  HWND root = CreateWindowExA(0, "USER fixture", "refused launcher", WS_VISIBLE | WS_POPUP, 0, 0, 640, 480, 0, 0, 0, 0);
+  HWND box = CreateWindowExA(0, "USER fixture", "refused quit", WS_VISIBLE | WS_POPUP, 161, 141, 318, 198, root, 0, 0, 0);
+  CHECK(root && box);
+  u32_pump();
+  unsigned records[3] = {hlmenu3_refused_records, 0, 0}, attempts = resident_model_offscreen_refused;
+  for (UINT generation = 1; generation < 3; generation++) {
+    struct dd_lease l;
+    CHECK(!w32_user_display_lease(U32_PTR(root), 640, 480, 16, &l) && l.active);
+    for (UINT i = 0; i < 4; i++) { InvalidateRect(box, 0, 1); InvalidateRect(root, 0, 1); hlmenu3_settle(); }
+    records[generation] = hlmenu3_refused_records;
+    w32_user_display_release(U32_PTR(root));
+    u32_flush_now();
+  }
+  printf("TRACE fx-hlmenu3 round 2 refused records: before=%u first lease=%u second lease=%u refusals=%u\n",
+         records[0], records[1], records[2], resident_model_offscreen_refused - attempts);
+  CHECK(resident_model_offscreen_refused - attempts >= 2); /* USER did ask, more than once */
+  CHECK(records[2] - records[0] <= 1 && records[2] <= 8);
+  CHECK(DestroyWindow(root));
+  discard();
+  resident_model_reset(); resident_model_enabled = saved;
+  puts("PASS fx-hlmenu3 round 2 refused: a repeated refusal of resident window storage is recorded at most once");
+}
 static void test_hlmenu3(void) {
   if (!host_gdi_proc) return;
   BOOL saved_modules = host_modules, saved_real = real_gdi;
@@ -301,7 +440,9 @@ static void test_hlmenu3(void) {
   u32_gdi = 0; u32_gdi_ensure(); /* the production gdi32 adapter, as test_hltrain_sections */
   CHECK(u32_gdi && u32_gdi != &test_gdi);
   UINT failed = 0;
+  test_hlmenu3_many();
   test_hlmenu3_stacking();
+  test_hlmenu3_refused();
   /* MFC 0: shown at its final size; 1: resized while hidden (boot 147);
    * 2: resized when shown (the surface catches up at the erase's
    * ReleaseDC). Cases 3 and 4: case 1 under a WS_EX_TOPMOST owner (boot

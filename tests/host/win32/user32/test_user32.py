@@ -178,6 +178,13 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlmenu3 stacking:',output)
         self.assertIn('PASS fx-hlmenu3 USER:',output)
         self.assertIn('[user32] topmost-owned hwnd=',output)
+        # fx-hlmenu3 round 2: the creation cost model, the bounded SetWindowLong and refused-allocation records.
+        self.assertIn('PASS fx-hlmenu3 round 2 creation:',output)
+        self.assertIn('PASS fx-hlmenu3 round 2 refused:',output)
+        self.assertIn('[user32] exstyle-topmost-kept hwnd=',output)
+        self.assertLessEqual(output.count('[user32] exstyle-topmost-kept '),8)
+        self.assertLessEqual(output.count('[user32] resident-refused '),8)
+        self.assertIn('[user32] resident-refused kind=window reason=create ',output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS fx-cxstackrec clipboard: terminated RPC',output)

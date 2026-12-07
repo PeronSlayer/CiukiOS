@@ -668,6 +668,37 @@ static DWORD resident_submit(struct ciuki_present2d *q) {
   if (e==11) gdi.again=1; /* fx-hlblack2: perhaps the desktop composes (desktop_composes) */
   return e;
 }
+/* fx-hlmenu3 round 2 (lead decision 3): a refused offscreen allocation of
+ * this lease, resident primary or resident window storage, with its reason.
+ * Which path a window takes on the trial machine (the page as the resident
+ * primary in boot 141, resident windows in boot 147) depends on these
+ * refusals, which USER dropped silently. Bounded: one record per kind,
+ * reason and error in the process (a lease generation's refusal that
+ * repeats an earlier one, as on hardware with no offscreen storage at all,
+ * is not recorded again), at most 8 per process; never per frame. The
+ * record names the generation of the first refusal. */
+static void resident_refused_record(const char *kind, const char *reason, HWND hwnd,
+                                    DWORD width, DWORD height, DWORD error) {
+  static UINT records;
+  static DWORD seen[8];
+  static const char *const reasons[] = {"create", "slots", "memory", "move", "bind"};
+  UINT why = 0;
+  for (; why + 1 < sizeof(reasons) / sizeof(reasons[0]); why++) {
+    UINT k = 0;
+    while (reasons[why][k] && reasons[why][k] == reason[k]) k++;
+    if (reasons[why][k] == reason[k]) break;
+  }
+  DWORD key = ((kind[0] == 'w' ? 1u : 2u) << 28) | (why << 24) | (error & 0xffffffu);
+  for (UINT i = 0; i < records; i++)
+    if (seen[i] == key) return;
+  if (records >= 8) return;
+  seen[records++] = key;
+  extern int wsprintfA(char *, const char *, ...);
+  char line[160];
+  wsprintfA(line, "[user32] resident-refused kind=%s reason=%s hwnd=%u size=%ux%ux%u error=%u generation=%u",
+            kind, reason, U32_PTR(hwnd), width, height, gdi.bpp, error, gdi.generation);
+  u32_debug_line(line);
+}
 /* fx-hlblack: does the kernel still know this allocation? A one-pixel READ
  * without a front proof: EACCES (no such handle, or no resident state at
  * all after resident_forget) and EPERM (the tuple is no longer the
@@ -686,7 +717,11 @@ static BOOL resident_begin(void) {
   if (gdi.resident_refused && (int32_t)(u32_ticks()-gdi.resident_due)<0) return 0;
   struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,.width=gdi.width,.height=gdi.height};
   DWORD e=resident_submit(&q);
-  if (e || !q.id) { gdi.resident_error=e ? e : 5u;gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100; return 0; }
+  if (e || !q.id) {
+    gdi.resident_error=e ? e : 5u;gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100;
+    resident_refused_record("primary","create",0,gdi.width,gdi.height,gdi.resident_error);
+    return 0;
+  }
   /* fx-hlblack: a different primary is either the displayed member of a
    * DirectDraw flip chain (the former id still exists: the kernel swaps
    * records, it never frees one) or a new allocation after the kernel
@@ -844,14 +879,22 @@ static void resident_windows_update(void) {
     if (!resident_window_eligible(w) || resident_window_find(w->handle)) continue;
     UINT slot=0;
     while (slot<31 && resident_windows[slot].handle) slot++;
-    if (slot==31) return;
+    if (slot==31) {
+      resident_refused_record("window","slots",w->handle,w->surface.width,w->surface.height,0);
+      return;
+    }
     struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,
         .source=CIUKI_PRESENT2D_OFFSCREEN,.width=w->surface.width,.height=w->surface.height};
-    if (resident_submit(&q) || !q.id) continue;
+    DWORD e=resident_submit(&q);
+    if (e || !q.id) {
+      resident_refused_record("window","create",w->handle,w->surface.width,w->surface.height,e ? e : 5u);
+      continue;
+    }
     struct resident_window *s=&resident_windows[slot];
     DWORD pitch=(q.width*(gdi.bpp/8)+3u)&~3u;
     void *pixels=u32_alloc(pitch*q.height);
     if (!pixels) {
+      resident_refused_record("window","memory",w->handle,q.width,q.height,8);
       q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q); continue;
     }
     *s=(struct resident_window){.handle=w->handle,.shared=w->surface.pixels,.id=q.id,
@@ -859,6 +902,7 @@ static void resident_windows_update(void) {
             gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565,-1}};
     BOOL moved=u32_gdi->move(&w->surface,&s->native);
     if (!moved || !u32_gdi_resident_surface(&s->native,resident_gdi_call,&s->id)) {
+      resident_refused_record("window",moved ? "bind" : "move",w->handle,q.width,q.height,0);
       if (moved && !u32_gdi->move(&s->native,&w->surface)) u32_dcs_retarget(w);
       (void)u32_gdi_resident_surface(&s->native,0,0);
       q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q);
@@ -1011,13 +1055,17 @@ static struct u32_surface screen_surface(uint8_t *pixels) {
 static void primary_enter(struct u32_window *w) {
   if (gdi.resident_id) {
     primary=screen_surface(gdi.pixels);
-    if (!u32_gdi->move(&w->surface,&primary)) return;
+    if (!u32_gdi->move(&w->surface,&primary)) {
+      resident_refused_record("primary","move",w->handle,gdi.width,gdi.height,0);
+      return;
+    }
     if (u32_gdi_resident_surface(&primary,resident_gdi_call,0)) {
       primary_root=w->handle;
       primary_resident=1;
       display_record("gdi-resident-primary",w->handle,gdi.width,gdi.height,gdi.bpp,1,0);
       return;
     }
+    resident_refused_record("primary","bind",w->handle,gdi.width,gdi.height,0);
     if (!u32_gdi->move(&primary,&w->surface)) u32_dcs_retarget(w);
     return;
   }
