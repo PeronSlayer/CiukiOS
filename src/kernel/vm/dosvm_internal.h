@@ -1154,6 +1154,7 @@ int dosvm_vbe_bios(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_window(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_start(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_palette(struct dosvm *, struct v86_frame *);
+bool dosvm_fullscreen_palette_ports(const struct dosvm *, bool refused);
 bool dosvm_fullscreen_vbe_status(struct dosvm *, uint8_t *);
 void dosvm_vbe_update(struct dosvm *);
 int dosvm_vbe_fullscreen_restore(struct dosvm *, bool restore_crtc);

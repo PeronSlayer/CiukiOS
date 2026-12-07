@@ -26,6 +26,7 @@ const struct task *dosvm_fullscreen_presenter(const struct dosvm *v) { (void)v;r
 bool dosvm_fullscreen_dac_write(struct dosvm *v,uint16_t p,uint8_t b) { (void)v;(void)p;(void)b;return false; }
 bool dosvm_fullscreen_linear_port(struct dosvm *v,unsigned p,bool w,uint8_t *b) { (void)v;(void)p;(void)w;(void)b;return false; }
 void dosvm_fullscreen_linear_reclaim(struct dosvm *v) { (void)v; }
+bool dosvm_fullscreen_palette_ports(const struct dosvm *v,bool r) { (void)v;(void)r;return false; } /* fx-e500dos round 3 */
 bool dosvm_fullscreen_active(struct dosvm_key key) { (void)key;return false; }
 bool dosvm_fullscreen_vga_lease(const struct dosvm *v) { (void)v;return false; }
 bool dosvm_fullscreen_service(void) { return false; }

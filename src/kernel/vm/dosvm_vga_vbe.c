@@ -435,13 +435,18 @@ int dosvm_vbe_pm_palette(struct dosvm *v,struct v86_frame *f)
     uint8_t palette[1024];
     if (dosvm_read(v,address,palette,cx*4)) return -EFAULT;
     if (v->fullscreen) dosvm_fullscreen_linear_reclaim(v); /* fx-dosvesa: model first */
-    if (v->fullscreen && v->vbe_hardware) {
+    /* fx-e500dos round 3 (review 2 N1): under the 3C8h/3C9h fallback for a
+     * firmware without Function 09h, this entry (CiukiOS's own, with no
+     * status for the client) updates the model, which the worker loads
+     * through the DAC ports; a call the firmware refuses first does the
+     * same when the fallback applies. It no longer drops the palette. */
+    if (v->fullscreen && v->vbe_hardware && !dosvm_fullscreen_palette_ports(v,false)) {
         /* fx-e500dos round 2 (review F3): entries at the adapter's width,
          * as the real-mode 4F09h below; the shadow keeps the guest's own
          * values, read again. */
         bool converted=vbe_dac_hardware(v,palette,cx);
         int e=vbe_hardware_call(v,0x4F09,bl,cx,dx,palette,cx*4,NULL);
-        if (e) return e==-EOPNOTSUPP ? 0 : e;
+        if (e && !(e==-EOPNOTSUPP && dosvm_fullscreen_palette_ports(v,true))) return e==-EOPNOTSUPP ? 0 : e;
         if (converted && dosvm_read(v,address,palette,cx*4)) return -EFAULT;
     } else if (bl==0x80 && m) vbe_wait_retrace(vbe_next_retrace(v));
     for (unsigned i=0;i<cx;i++) for (unsigned k=0;k<3;k++)

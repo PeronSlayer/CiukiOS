@@ -1032,6 +1032,31 @@ bool dosvm_fullscreen_dac_write(struct dosvm *v, uint16_t port, uint8_t byte)
 /* fx-e500dos: this entry's firmware refused VBE Function 09h; a
  * VGA-compatible mode's palette goes through the DAC ports instead. */
 static bool linear_palette_ports;
+/* fx-e500dos round 2 (review F4): the 3C8h/3C9h fallback also needs a
+ * VGA-compatible controller, VbeInfoBlock Capabilities D1 clear (VBE 3.0
+ * p. 26), as biosvm.c biosvm_video_text requires; the mode itself is
+ * VGA compatible when ModeAttributes D5 is clear (VBE 3.0 p. 30). */
+static bool linear_vga_mode(const struct dosvm *v)
+{
+    return v->vbe_hardware && !(vm_u16(v->vbe_hw_info)&0x20);
+}
+static bool linear_vga_ports(const struct dosvm *v)
+{
+    return linear_vga_mode(v) && (g_boot.flags&CBI_F_VBE_CTRL_VALID) && !(g_boot.vbe_ctrl[10]&2);
+}
+/* fx-e500dos round 3 (review 2 N1): whether the worker loads this full
+ * screen's palette through 3C8h/3C9h. The VBE 2.0 protected-mode palette
+ * entry (Function 0Ah, dosvm_vga_vbe.c dosvm_vbe_pm_palette) then skips the
+ * refusing firmware and only updates the guest's model, which
+ * linear_palette loads at the adapter's width. refused: the firmware has
+ * just refused 4F09h for this call; the next linear_palette asks again
+ * and takes the ports if it is refused there too. */
+bool dosvm_fullscreen_palette_ports(const struct dosvm *v,bool refused)
+{
+    if (!v->fullscreen || !v->vbe_hardware || !linear_vga_ports(v)) return false;
+    const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
+    return m && m->bpp==8 && (refused || linear_palette_ports);
+}
 static bool linear_palette(struct dosvm *v,bool force)
 {
     const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
@@ -1049,11 +1074,7 @@ static bool linear_palette(struct dosvm *v,bool force)
     uint32_t changes=v->vga.display_changes;
     if (!force && width && fullscreen_guest_dac_bits==v->vga.dac_bits && fullscreen_mask==v->vga.dac_mask &&
         !memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac))) { fullscreen_palette=changes; return false; }
-    /* fx-e500dos round 2 (review F4): the 3C8h/3C9h fallback also needs a
-     * VGA-compatible controller, VbeInfoBlock Capabilities D1 clear (VBE
-     * 3.0 p. 26), as biosvm.c biosvm_video_text requires. */
-    bool vga=v->vbe_hardware && !(vm_u16(v->vbe_hw_info)&0x20);
-    bool vga_ports=vga && (g_boot.flags&CBI_F_VBE_CTRL_VALID) && !(g_boot.vbe_ctrl[10]&2);
+    bool vga=linear_vga_mode(v), vga_ports=linear_vga_ports(v);
     if (v->vbe_hardware && !(vga && linear_palette_ports)) {
         uint8_t palette[1024];
         /* fx-e500dos: entries at the adapter's width (dac_native), which

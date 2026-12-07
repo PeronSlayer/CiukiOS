@@ -31,15 +31,24 @@ static bool e500_model(const struct dosvm *v,unsigned index,uint8_t red,uint8_t 
 static uint8_t e500_up(uint8_t c) { return (uint8_t)((c&63)<<2|(c&63)>>4); }
 /* Review F3: the VBE 2.0 protected-mode palette entry (Function 0Ah's
  * table), one entry at ES:0 through a DPMI selector, as fx-rfix-vesa does. */
-static void e500_pm_palette(struct dosvm *v,unsigned index,const uint8_t entry[4])
+static void e500_pm_palette_bl(struct dosvm *v,unsigned bl,unsigned index,const uint8_t entry[4])
 {
     CHECK(!dosvm_write(v,0x20000,entry,4));
     v->dpmi.clients=1;v->dpmi.active=true;
     int ldt=dpmi_alloc_ldt(v,1,DPMI_CLIENT,0);CHECK(ldt>=0);
     dpmi_desc_set(v->dpmi.ldt[ldt],0x20000,3,0xF2,0);
-    struct v86_frame f=vf(0,0,1,index);f.tf.es=DPMI_SEL(ldt);
+    struct v86_frame f=vf(0,bl,1,index);f.tf.es=DPMI_SEL(ldt);
     CHECK(!dosvm_vbe_pm_palette(v,&f));
     dpmi_free_ldt(v,(unsigned)ldt);v->dpmi.clients=0;v->dpmi.active=false;
+}
+static void e500_pm_palette(struct dosvm *v,unsigned index,const uint8_t entry[4])
+{ e500_pm_palette_bl(v,0,index,entry); }
+/* Round 3 (review 2 N1): a firmware that refuses Function 09h only with
+ * the retrace wait (BL=80h) and answers BL=00h. */
+static int e500_refuses_09_retrace(struct biosvm_regs *r)
+{
+    if ((uint16_t)r->eax==0x4F09) fs_bios_fail=(r->ebx&255)==0x80 ? 0x4F09 : 0;
+    return 0;
 }
 /* The display layer refuses the call itself: no firmware status in AX. */
 static int e500_display_refuses_08(struct biosvm_regs *r) { return (uint16_t)r->eax==0x4F08 ? -EOPNOTSUPP : 0; }
@@ -232,10 +241,43 @@ static void test_e500dos(void)
     CHECK(!dosvm_write(v,0x20000,refused,4));
     struct v86_frame pal=vf(0x4F09,0,1,5); pal.es=0x2000;
     CHECK(!dosvm_vga_bios(v,&pal) && (uint16_t)pal.tf.eax==0x014F && e500_model(v,5,0x2A,0x15,0x07));
+    /* Round 3 (review 2 N1, the reviewer's probe_pm_ports): the VBE 2.0
+     * protected-mode palette entry (Function 0Ah) has no status for its
+     * client; under the port fallback it skips the refusing firmware, the
+     * model takes the entry and the worker loads it through 3C8h/3C9h,
+     * with and without the retrace wait. Before: dropped (model 00 00 3f,
+     * card 00 00 00). */
+    const uint8_t pm_ports[4]={0x10,0x20,0x30,0}; /* blue, green, red */
+    const uint8_t pm_wait[4]={0x05,0x2B,0x3E,0};
+    unsigned calls09=fs_bios_calls[9];
+    memset(fs_card.dac[9],0,3); memset(fs_card.dac[10],0,3);
+    e500_pm_palette(v,9,pm_ports);
+    e500_pm_palette_bl(v,0x80,10,pm_wait);
+    CHECK(fs_bios_calls[9]==calls09 && e500_model(v,9,0x30,0x20,0x10) && e500_model(v,10,0x3E,0x2B,0x05));
+    for (unsigned i=0;i<4;i++) dosvm_fullscreen_poll();
+    CHECK(v->fullscreen && linear_palette_ports && !fullscreen_return && !v->fullscreen_error && fs_bios_calls[9]==calls09);
+    CHECK(e500_card(9,0x30,0x20,0x10) && e500_card(10,0x3E,0x2B,0x05) && e500_card(5,0x2A,0x15,0x07) &&
+          fs_card.dac_mask==0x7F);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(e500_model(v,9,0x30,0x20,0x10) && e500_model(v,10,0x3E,0x2B,0x05));
+    /* A refusal seen first by this entry (the firmware answers 4F09h BL=00h
+     * but refuses BL=80h): the model takes the entry and the worker's own
+     * BL=00h load puts it on the card through the firmware; no fallback. */
+    fs_bios_fail=0;
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_hardware && !linear_palette_ports);
+    for (unsigned i=0;i<2;i++) dosvm_fullscreen_poll();
+    fs_bios_hook=e500_refuses_09_retrace;
+    const uint8_t pm_first[4]={0x11,0x22,0x33,0};
+    memset(fs_card.dac[11],0,3);
+    e500_pm_palette_bl(v,0x80,11,pm_first);
+    CHECK(e500_model(v,11,0x33,0x22,0x11));
+    for (unsigned i=0;i<4;i++) dosvm_fullscreen_poll();
+    CHECK(v->fullscreen && !linear_palette_ports && !fullscreen_return && !v->fullscreen_error && e500_card(11,0x33,0x22,0x11));
+    fs_bios_hook=0;
     CHECK(!dosvm_fullscreen_leave(key,false));
     fs_bios_fail=0;
     g_boot.flags&=~CBI_F_VBE_CTRL_VALID; port_out(v,0x3C6,1,0xFF); g_boot.flags|=CBI_F_VBE_CTRL_VALID;
-    printf("PASS fx-e500dos real faults: refused non-zero display start, 4F08h without a firmware answer, non-VGA mode or controller with 4F09h refused still windowed; VGA DAC through ports\n");
+    printf("PASS fx-e500dos real faults: refused non-zero display start, 4F08h without a firmware answer, non-VGA mode or controller with 4F09h refused still windowed; VGA DAC through ports, 4F0Ah PM palette included\n");
     /* 6. VGA mode 13h full screen is untouched by the VBE services. */
     (void)vesa_call(v,0x4F02,3,0,0);
     fs_bios_fail=0x4F08;
