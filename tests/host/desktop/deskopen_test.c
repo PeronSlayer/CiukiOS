@@ -2361,6 +2361,155 @@ static void animoff_stress(void)
     for (unsigned seed=1;seed<=4;seed++) animoff_stress_one(seed,1024,768,1);
     for (unsigned seed=1;seed<=4;seed++) { animoff_stress_one(seed,1280,1024,0); animoff_stress_one(seed,1024,768,0); }
 }
+/* fx-animoff round 2 (ship review of c907edbca, findings 1-3): what a close
+ * or a minimise uncovers. Finding 1: the frames left out of the debt
+ * (compositor.c desk_completion_owe_framed) were subtracted from a region
+ * of the fixed pool (512 rectangles) and a failed subtract was ignored:
+ * over ten staggered windows nothing was owed and the change was composed
+ * in one frame (122 ms at 1280x1024); with the region intact, the frames
+ * composed with the change had no cap (33-37 ms at 1024x768). Finding 2:
+ * the service cursor moved past the first row a box left unpaid, so the
+ * top of a window's client area beside it waited for the wrap, 6
+ * refreshes. Finding 3: the fragmented debt filled the 32-box list and a
+ * drag in the same refresh lost its copy (54-81 ms). Checked here screen
+ * wide: every frame within the budget, everything the change uncovers
+ * outside the windows' frames painted from the top across the windows
+ * (none of it the scene more than one row below the first row that still
+ * is not), the drag carried by copy, the exact scene at rest (a restored
+ * window's frame coming first is animoff-window's check). */
+static uint8_t *animoff_uncover_mask;
+static unsigned animoff_uncover_order(const char *what, unsigned frame_no)
+{
+    uint32_t *want=calloc((size_t)W*H,4); struct desktop *t=malloc(sizeof(d)); assert(want && t);
+    *t=d; t->pixels=want; desk_composite(t,ROUND8_FULL);
+    uint8_t *ring=calloc((size_t)W*H,1); assert(ring);
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d.clients[i];
+        if (!desk_scene_visible(&d,c)) continue;
+        struct desk_box o=desk_outer(c), n=desk_content(c);
+        for (int y=o.y<0?0:o.y;y<o.y+o.h && y<(int)H;y++) for (int x=o.x<0?0:o.x;x<o.x+o.w && x<(int)W;x++)
+            if (!(n.w>0 && x>=n.x && x<n.x+n.w && y>=n.y && y<n.y+n.h)) ring[(size_t)y*W+(size_t)x]=1;
+    }
+    int first=-1, last=-1, bottom=(int)H-DESK_TASKBAR_H-8;   /* the taskbar is composed with the change */
+    for (int y=0;y<bottom;y++) for (int x=0;x<(int)W;x++) {
+        size_t at=(size_t)y*W+(size_t)x;
+        if (!animoff_uncover_mask[at] || ring[at]) continue;
+        if (!(x<d.mouse_x-40 || x>d.mouse_x+40 || y<d.mouse_y-40 || y>d.mouse_y+40)) continue;
+        if ((want[at]&0xffffffu)!=(screen[at]&0xffffffu)) { if (first<0) first=y; }
+        else last=y;
+    }
+    free(ring); free(t); free(want);
+    unsigned bad=first>=0 && last>first+1;
+    if (bad) fprintf(stderr,"animoff %s %ux%u frame %u: row %d is painted below the first unpainted row %d\n",what,W,H,frame_no,last,first);
+    return bad;
+}
+/* The change was just made: what is not the scene now is what it changes. */
+static void animoff_uncover_begin(void)
+{
+    uint32_t *want=calloc((size_t)W*H,4); struct desktop *t=malloc(sizeof(d)); assert(want && t);
+    *t=d; t->pixels=want; desk_composite(t,ROUND8_FULL);
+    free(animoff_uncover_mask); animoff_uncover_mask=calloc((size_t)W*H,1); assert(animoff_uncover_mask);
+    for (size_t k=0;k<(size_t)W*H;k++) animoff_uncover_mask[k]=(uint8_t)((want[k]&0xffffffu)!=(screen[k]&0xffffffu));
+    free(t); free(want);
+}
+static void animoff_uncover_drain(const char *what, unsigned *failed)
+{
+    unsigned frames=0, over=0, order=0; uint64_t worst=0;
+    animoff_uncover_begin();
+    while (round9_pending() || d.completion_owed.count || d.completion_repair) {
+        uint64_t c=round7_frame(); frames++; assert(frames<3000);
+        if (c>worst) worst=c;
+        if (c>ROUND9_BUDGET_NS) {
+            over++;
+            fprintf(stderr,"animoff %s %ux%u frame %u: work_us=%llu scene_px=%llu\n",what,W,H,frames,(unsigned long long)(c/1000u),(unsigned long long)d.frame_stats.scene_px);
+        }
+        order+=animoff_uncover_order(what,frames);
+    }
+    uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+    if (over || order || in || out) {
+        (*failed)++;
+        fprintf(stderr,"animoff %s %ux%u: %u frames, %u over the budget (worst %llu us), %u out of order, %llu pixels not the scene at rest\n",
+            what,W,H,frames,over,(unsigned long long)(worst/1000u),order,(unsigned long long)(in+out));
+    } else printf("PASS fx-animoff %ux%u %s: %u frames, max_us=%llu within the budget, painted from the top, exact scene\n",W,H,what,frames,(unsigned long long)(worst/1000u));
+}
+static void animoff_uncover(void)
+{
+    unsigned failed=0;
+    for (unsigned q=0;q<2;q++) {
+        /* Two windows side by side under an 1100x700 window (finding 2). */
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        (void)round9_window(12,560,500,60,100,1); (void)round9_window(14,360,460,640,120,2);
+        int i=round9_window(20,1100,700,40,60,5);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_minimize(&d,i); animoff_uncover_drain("minimise over two windows side by side",&failed);
+        desk_minimize(&d,i); animoff_uncover_drain("restore over two windows side by side",&failed);
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over two windows side by side",&failed);
+        round8_done();
+        /* Ten staggered 600x420 windows under a (W-40)x(H-120) window (findings 1 and 3). */
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        int under[10];
+        for (int k=0;k<10;k++) under[k]=round9_window(40+2*k,600,420,20+k*60,20+k*50,10u+(uint32_t)k);
+        i=round9_window(70,W-40,H-120,10,10,5);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_minimize(&d,i); animoff_uncover_drain("minimise over ten windows",&failed);
+        desk_minimize(&d,i); animoff_uncover_drain("restore over ten windows",&failed);
+        /* A drag of an uncovered window (the sixth: wholly on the screen at
+         * both sizes, as a copy needs) from the refresh of the minimise on:
+         * the debt leaves room in its list for the copy. */
+        desk_minimize(&d,i);
+        unsigned nocopy=0, over=0; uint64_t worst=0;
+        for (unsigned k=0;k<12;k++) {
+            struct desk_client *c=&d.clients[under[5]];
+            desk_move(&d,under[5],c->frame.x+6,c->frame.y+3);
+            nocopy+=!(d.copy_pending && d.copy_client==under[5]);
+            uint64_t w=round7_frame(); if (w>worst) worst=w; if (w>ROUND9_BUDGET_NS) over++;
+        }
+        (void)animoff_drain("drag after a minimise over ten windows",-1,&failed);
+        if (nocopy || over) { failed++; fprintf(stderr,"animoff drag beside a minimise over ten windows %ux%u: %u moves without a copy, %u frames over the budget (worst %llu us)\n",W,H,nocopy,over,(unsigned long long)(worst/1000u)); }
+        else printf("PASS fx-animoff %ux%u drag beside a minimise over ten windows: 12 moves by copy, max_us=%llu within the budget, exact scene\n",W,H,(unsigned long long)(worst/1000u));
+        desk_minimize(&d,i); animoff_uncover_drain("restore over ten windows",&failed);
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over ten windows",&failed);
+        round8_done();
+        /* Ten small windows (240x160): cheap frames, a debt in many pieces.
+         * The debt keeps room in its list for the drag's copy. */
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        for (int k=0;k<10;k++) under[k]=round9_window(40+2*k,240,160,30+k*70,30+k*45,20u+(uint32_t)k);
+        i=round9_window(70,W-40,H-120,10,10,5);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_minimize(&d,i);
+        nocopy=0; over=0; worst=0;
+        for (unsigned k=0;k<12;k++) {
+            struct desk_client *c=&d.clients[under[5]];
+            desk_move(&d,under[5],c->frame.x+6,c->frame.y+3);
+            nocopy+=!(d.copy_pending && d.copy_client==under[5]);
+            uint64_t w=round7_frame(); if (w>worst) worst=w; if (w>ROUND9_BUDGET_NS) over++;
+        }
+        (void)animoff_drain("drag after a minimise over ten small windows",-1,&failed);
+        if (nocopy || over) { failed++; fprintf(stderr,"animoff drag beside a minimise over ten small windows %ux%u: %u moves without a copy, %u frames over the budget (worst %llu us)\n",W,H,nocopy,over,(unsigned long long)(worst/1000u)); }
+        else printf("PASS fx-animoff %ux%u drag beside a minimise over ten small windows: 12 moves by copy, max_us=%llu within the budget, exact scene\n",W,H,(unsigned long long)(worst/1000u));
+        desk_minimize(&d,i); animoff_uncover_drain("restore over ten small windows",&failed);
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over ten small windows",&failed);
+        round8_done();
+    }
+    /* A slower machine (400 ns a pixel, the rate learnt first): the frames
+     * a close or a minimise uncovers stop at half the frame's budget at
+     * that rate (the front-most one alone is 8.5 ms here). */
+    W=1024; H=768; setup(); settle(); d.safe_mode=1;
+    (void)round9_window(12,560,500,60,100,1); (void)round9_window(14,360,460,640,120,2);
+    int i=round9_window(20,1100,700,40,60,5);
+    completion_pixel_ns=400; d.time_ns=completion_clock;
+    for (uint32_t k=0;k<16;k++) {   /* program repaints (not this lane's: composed whole) teach the rate */
+        round9_paint(i,6u+k); damage(i);
+        unsigned n=0; while (round9_pending() || d.completion_owed.count) { (void)round7_frame(); assert(++n<3000); }
+    }
+    assert(d.completion_px && d.completion_ns*1000u/d.completion_px>=300000u);
+    desk_minimize(&d,i); animoff_uncover_drain("minimise over two windows side by side at 400 ns a pixel",&failed);
+    desk_minimize(&d,i);   /* (the restored window's own frame comes with the change at any rate: not checked here) */
+    { unsigned n=0; while (round9_pending() || d.completion_owed.count) { (void)round7_frame(); assert(++n<3000); } }
+    desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over two windows side by side at 400 ns a pixel",&failed);
+    round8_done();
+    assert(!failed);
+}
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
     {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
@@ -2384,7 +2533,7 @@ static const struct { const char *name; void (*run)(void); } completion_round6_m
     {"round11-noise",completion_round11_noise},{"round11-price",completion_round11_price},{"round11-cheap",completion_round11_cheap},
     {"round11-logon-mode",completion_round11_logon_mode},
     {"animoff-window",animoff_window},{"animoff-raise",animoff_raise},{"animoff-move",animoff_move},{"animoff-lost",animoff_lost},
-    {"animoff-stress",animoff_stress}};
+    {"animoff-stress",animoff_stress},{"animoff-uncover",animoff_uncover}};
 #endif
 static void closing_completion_slices(void)
 {

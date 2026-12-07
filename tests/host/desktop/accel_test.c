@@ -658,9 +658,15 @@ static void foreign_regions(void)
     /* A z-order change in the same batch cannot reuse stale copy sources. */
     desk_move(&d,low,48,76);desk_focus(&d,low);redraw();
     /* fx-animoff: the raise repaints only what it uncovers (desk_stack_damage),
-     * no longer the raised window whole; the engine's move left the RAM frame
-     * older under the window (desk_accel_lazy_move) until the idle turns
-     * refresh it, as after the moves above. A scroll is planned from RAM. */
+     * no longer the raised window whole. With the real engine backend
+     * (accel_backend.c: test_deskaccel's test_visible_frames_with_backend)
+     * the move is lazy (desk_accel_lazy_move) and leaves the RAM frame older
+     * under the window until the idle turns refresh it, as after the moves
+     * above; a scroll is planned from RAM, so it would be composed instead of
+     * copied. The stub backend (test_accel) copies it without the settle.
+     * Round 2: kept against the ship review's finding 5, which ran the stub
+     * build only; without it the real-backend build fails here on c907edbca
+     * too. */
     accel_idle_settle();
     content=desk_content(&d.clients[low]);
     before=window_copies;

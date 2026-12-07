@@ -2511,3 +2511,53 @@ The stress frames still over the refresh are a drag step in the same refresh
 as another window's open, close or minimise (the move's ring and the copy
 are composed whole, `completion_pay`'s guaranteed quarter beside them) and
 whole-window program repaints, which are composed whole as before.
+
+### 19.4 Round 2: what a close or a minimise uncovers (ship review of c907edbca)
+
+Sources: pixman 0.46.4 (`build/external/pixman-0.46.4/pixman/pixman-region.c`):
+a region operation that cannot allocate calls `pixman_break` (`:466-474`),
+which frees the region's data, sets its extents to the empty box and returns
+FALSE; `pixman_region32_subtract` (`:2032`) reports it the same way. The
+desktop's regions come from a fixed pool of at most 512 rectangles
+(`compositor.c` `region_malloc`), so an ignored failed subtract leaves an
+empty region. The Windows reading is unchanged (§19.1: WM_NCPAINT with the
+change, WM_PAINT when the queue is idle).
+
+Decisions (`compositor.c` `desk_completion_owe_framed`, `completion_ration_to`):
+
+- The frames composed with a close or minimise (every uncovered window's)
+  are priced with box arithmetic before any region is built, front-most
+  first, and stop at half of `DESK_HOLD_FRAME_NS` at the debt's rate (the
+  rate `completion_pay` sizes the debt's first share with). The frames left
+  over are owed with the rest and painted from the top with their client
+  areas. The frame of the one window an open, restore or raise names is
+  always composed with the change (USER's WM_NCPAINT to that window), as in
+  round 1.
+- The owed region stops at 16 rectangles (half the 32-box debt list), and a
+  failed subtract keeps what was owed before it. With the cost cap above
+  both are defensive: the debt's rate is never below the default
+  (`completion_pay`'s "dearer of the kept rate and the default", whose kept
+  measurement is normalised to `DESK_COMPLETION_MEASURED_PX`), so the cost
+  cap binds first in every measured case.
+- The debt's boxes that begin on the same row are admitted together, as
+  many rows as the share pays across the band's width (at least one row of
+  each while it lasts), and the service cursor stays at the first row left
+  unpaid. Round 1 painted a narrow box beside a window to its full height,
+  or moved the cursor past the top of a neighbouring client area, which then
+  waited for the wrap (6 refreshes).
+
+Measured (host, 100 ns a composed pixel; `deskopen_test.c` animoff-uncover
+and the review's probes):
+
+| Change | c907edbca | Round 2 |
+| --- | --- | --- |
+| close / minimise of a (W-40)x(H-120) window over ten 600x420 windows, 1280x1024 | 122,285 / 120,846 us, 1 frame | 14 frames, max 9,545 us |
+| the same, 1024x768 | 36,534 / 33,224 us | 8-9 frames, max 9,600 us |
+| close / minimise of an 1100x700 window over two windows side by side | 7-8 frames out of order (a gap of up to 683 rows) | 0 out of order, max 9,728 us |
+| the same at 400 ns a pixel (rate learnt), 1024x768 | 26,377 us, 26 frames out of order | 33 frames, max 9,420 us |
+| a drag beside the minimise over ten windows | 1 move without copy, 122,285 us (1280x1024); 39,778 us (1024x768) | 12 copies, max 9,540 us |
+| animations-off stress (review probe), worst frame | 54-81 ms (seeds 4, 5, 16) | 17-23 ms |
+
+Not covered: an open, restore or raise of a large window on a slow machine.
+Its own frame is composed with the change at any rate (at 400 ns a pixel the
+frame of a 1100x700 window alone is 16 ms).

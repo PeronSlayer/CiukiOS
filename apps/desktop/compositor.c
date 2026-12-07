@@ -8236,6 +8236,11 @@ void desk_completion_owe(struct desktop *d, struct desk_box box)
  * USER sends WM_NCPAINT to that window alone), DESK_OWE_EVERY_FRAME every
  * window's (what a close or minimise uncovers), DESK_OWE_NO_FRAMES none;
  * `except` is a window leaving the screen with the change. */
+/* Round 2: the most rectangles a change's debt may have once the frames are
+ * left out of it: half the debt list, so a change does not fill the list a
+ * drag's copy needs (completion_copy_share) with the fragments around many
+ * frames. */
+#define DESK_OWE_FRAME_RECTS ((int)DESK_DAMAGE_MAX/2)
 void desk_completion_owe_framed(struct desktop *d, struct desk_box box, int only, int except)
 {
     if (!d->time_ns || completion_screen_lost(d)) return;
@@ -8243,17 +8248,54 @@ void desk_completion_owe_framed(struct desktop *d, struct desk_box box, int only
     if (!desk_intersect(box,(struct desk_box){0,0,(int)d->width,(int)d->height},&box)) return;
     int fresh=!d->completion_owed.count;
     pixman_region32_t owed; pixman_region32_init_rect(&owed,box.x,box.y,(unsigned)box.w,(unsigned)box.h);
+    /* Round 2 (review finding 1): the frames composed with the change are
+     * priced before any region is built (box arithmetic: each frame's part
+     * of `box` less its client area), front-most first, and they stop at
+     * half the frame's budget (DESK_HOLD_FRAME_NS) at the rate the debt
+     * is paid at (completion_pay's first share: the dearer of the kept
+     * rate and the default). The frame of the one window `only` names
+     * (an open, a restore, a raise: USER sends WM_NCPAINT to it) always
+     * comes with the change, as in round 1. The frames left over are owed
+     * with the rest, from the top. The owed region also stops growing at
+     * DESK_OWE_FRAME_RECTS rectangles, and a subtract that fails (the fixed
+     * region pool, 512 rectangles) keeps what was owed before it. Round 1 subtracted every frame and ignored
+     * the result: ten staggered windows uncovered by a close broke the
+     * region, nothing was owed and the close was composed in one frame
+     * (122 ms at 1280x1024); with the region intact the frames alone took
+     * 33-37 ms at 1024x768, and the fragmented debt filled the 32-box list
+     * and gave a drag's copy up (54-81 ms). */
+    unsigned char pick[DESK_CLIENTS]; unsigned picks=0;
     for (int i=0;only!=DESK_OWE_NO_FRAMES && i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
         if (i==except || (only>=0 && i!=only) || !desk_scene_visible(d,c)) continue;
-        struct desk_box o=desk_outer(c), n=desk_content(c);
-        if (!desk_intersect(o,box,&in)) continue;
-        pixman_region32_t ring; pixman_region32_init_rect(&ring,o.x,o.y,(unsigned)o.w,(unsigned)o.h);
-        if (n.w>0 && n.h>0) {
-            pixman_region32_t client; pixman_region32_init_rect(&client,n.x,n.y,(unsigned)n.w,(unsigned)n.h);
-            pixman_region32_subtract(&ring,&ring,&client); pixman_region32_fini(&client);
+        if (!desk_intersect(desk_outer(c),box,&in)) continue;
+        unsigned j=picks++;
+        while (j>0 && desk_layer_above(c,&d->clients[pick[j-1]])) { pick[j]=pick[j-1]; j--; }
+        pick[j]=(unsigned char)i;
+    }
+    uint64_t rate=completion_outside_rate_ps(d), framed=0;
+    if (d->completion_px<=DESK_COMPLETION_MEASURED_PX && completion_rate_ps(d)>rate) rate=completion_rate_ps(d);
+    uint64_t room=(DESK_HOLD_FRAME_NS/2u)*1000ull/(rate ? rate : 1u);
+    for (unsigned k=0;k<picks;k++) {
+        const struct desk_client *c=&d->clients[pick[k]];
+        struct desk_box o=desk_outer(c), n=desk_content(c), inner;
+        (void)desk_intersect(o,box,&in);
+        uint64_t cost=(uint64_t)in.w*(uint64_t)in.h;
+        int hole=n.w>0 && n.h>0 && desk_intersect(n,in,&inner);
+        if (hole) cost-=(uint64_t)inner.w*(uint64_t)inner.h;
+        if (only<0 && framed+cost>room) break;
+        pixman_region32_t ring, next; pixman_region32_init_rect(&ring,in.x,in.y,(unsigned)in.w,(unsigned)in.h);
+        pixman_region32_init(&next);
+        int ok=1;
+        if (hole) {
+            pixman_region32_t client; pixman_region32_init_rect(&client,inner.x,inner.y,(unsigned)inner.w,(unsigned)inner.h);
+            ok=pixman_region32_subtract(&ring,&ring,&client); pixman_region32_fini(&client);
         }
-        pixman_region32_subtract(&owed,&owed,&ring); pixman_region32_fini(&ring);
+        if (ok) ok=pixman_region32_subtract(&next,&owed,&ring);
+        pixman_region32_fini(&ring);
+        if (!ok || pixman_region32_n_rects(&next)>DESK_OWE_FRAME_RECTS) { pixman_region32_fini(&next); break; }
+        pixman_region32_fini(&owed); owed=next;   /* the region moves: its data is not self-referencing */
+        framed+=cost;
     }
     int n; const pixman_box32_t *r=pixman_region32_rectangles(&owed,&n);
     for (int k=0;k<n;k++) completion_owe(d,box_region(r[k]));
@@ -8454,6 +8496,19 @@ static void completion_release(struct desktop *d)
         completion_owe(d,frozen[k]);
     }
 }
+/* The part of `b` served in `pass` of completion_ration_to: the rows from
+ * the service cursor down (pass 0), then the rows above it (pass 1). */
+static int completion_ration_clip(struct desk_box *b, unsigned pass, int cursor)
+{
+    if (!pass) {
+        if (b->y+b->h<=cursor) return 0;
+        if (b->y<cursor) { b->h-=cursor-b->y; b->y=cursor; }
+    } else {
+        if (b->y>=cursor) return 0;
+        if (b->y+b->h>cursor) b->h=cursor-b->y;
+    }
+    return 1;
+}
 /* Admit `fit` pixels of `pending` into `into` (this frame's damage, or the
  * rows composed at a copy's destination), in raster order from the
  * service cursor (`ordered`) or from the top; the rest goes to `deferred`.
@@ -8481,18 +8536,30 @@ static uint64_t completion_ration_to(struct desktop *d, const struct desk_damage
         }
         order[j]=(unsigned char)k;
     }
-    int frontier=0x7fffffff, wrapped=0x7fffffff;
+    int frontier=0x7fffffff, wrapped=0x7fffffff, band_y=-1, band_rows=0x7fffffff;
     for (unsigned pass=0;pass<2;pass++) for (unsigned n=0;n<count;n++) {
         struct desk_box b=pending->boxes[order[n]];
-        if (pass && !n) wrapped=frontier;   /* rows above the cursor come after every row below it */
-        if (!pass) {
-            if (b.y+b.h<=cursor) continue;
-            if (b.y<cursor) { b.h-=cursor-b.y; b.y=cursor; }
-        } else {
-            if (b.y>=cursor) continue;
-            if (b.y+b.h>cursor) b.h=cursor-b.y;
-        }
+        if (pass && !n) { wrapped=frontier; band_y=-1; }   /* rows above the cursor come after every row below it */
+        if (!completion_ration_clip(&b,pass,cursor)) continue;
         if (ordered && pass && wrapped!=0x7fffffff) { desk_damage_add(deferred,b,d->width,d->height); continue; }
+        /* Round 2 (review finding 2, the rest): the boxes that begin on the
+         * same row (a band: two client areas side by side and the gap
+         * between them) are admitted row by row together, as many rows as
+         * the share pays across the band's whole width, at least one row
+         * of each while it lasts. Round 1 gave each box what the share had
+         * left in turn: a 20-pixel gap left of a window was painted to its
+         * full height while the window beside it got 40 rows. */
+        if (ordered && b.y!=band_y) {
+            uint64_t width=0;
+            for (unsigned m=n;m<count;m++) {
+                struct desk_box e=pending->boxes[order[m]];
+                if (!completion_ration_clip(&e,pass,cursor)) continue;
+                if (e.y!=b.y) break;
+                width+=(uint64_t)e.w;
+            }
+            band_y=b.y;
+            band_rows=width && fit/width ? (int)(fit/width<0x7fffffffu ? fit/width : 0x7fffffffu) : 1;
+        }
         if (ordered && b.y+b.h>frontier) {
             struct desk_box low=b;
             if (b.y<frontier) { low.y=frontier; low.h=b.y+b.h-frontier; b.h=frontier-b.y; }
@@ -8502,6 +8569,7 @@ static uint64_t completion_ration_to(struct desktop *d, const struct desk_damage
         }
         int rows=fit/(uint64_t)b.w;
         if (rows>b.h) rows=b.h;
+        if (ordered && rows>band_rows) rows=band_rows;
         /* A full list cannot keep the rest of a divided row apart (the
          * list would merge it back and the unit would be lost every
          * frame): the unit is then the whole first row. */
@@ -8527,6 +8595,13 @@ static uint64_t completion_ration_to(struct desktop *d, const struct desk_damage
             if (ordered && b.y<frontier) frontier=b.y;
         }
     }
+    /* Round 2 (review finding 2): the cursor stays at the frontier, the
+     * first row a box left unpaid. Round 1 put it at the end of the last
+     * admitted box: a box beside it in the same band, left unpaid above
+     * that row, then waited for the wrap, and the top of a window's client
+     * area stayed unpainted for 6 refreshes while the rows below it were
+     * painted. */
+    if (ordered && frontier<next) next=frontier;
     if (ordered) d->completion_row=(uint32_t)(next<(int)d->height ? next : 0);
     return px;
 }

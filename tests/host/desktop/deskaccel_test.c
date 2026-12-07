@@ -1242,6 +1242,7 @@ static void check(const char *where)
      * rows still owed show what the lost screen held, on the scanout and in
      * the RAM frame. Every other pixel is the scene. */
     uint8_t *owed=NULL;
+#ifndef ANIMHW2_PARENT   /* the frozen parent (test_animhw2.py) has no debt and no repair */
     if (d.completion_repair) {
         owed=calloc((size_t)d.width*d.height,1); assert(owed);
         for (unsigned i=0;i<d.completion_owed.count;i++) {
@@ -1250,6 +1251,7 @@ static void check(const char *where)
         }
         for (size_t p=0;p<(size_t)d.width*d.height;p++) if (owed[p]) expected[p]=d.pixels[p];   /* (the RAM check below) */
     }
+#endif
     for (unsigned y=0;y<d.height;y++) for (unsigned x=0;x<d.width;x++) {
         if (owed && owed[y*d.width+x]) continue;
         uint32_t want=expected[y*d.width+x]&0xffffffu, got=video[(display_row+y)*1024u+x];   /* the page shown */
@@ -4320,6 +4322,7 @@ static void trace_workload_cost(void)
  * 17,053 us, over the refresh. The scroll frames teach nothing, and every
  * debt frame stays within the lane's budget (13/16 of the refresh)
  * whatever came before it. */
+#ifndef ANIMHW2_PARENT   /* the frozen parent (test_animhw2.py) has no completion rate */
 static void round11_scroll(void)
 {
     static const struct { unsigned full, scrolls, rows; } cases[]={{0,0,16},{1,0,16},{0,10,16},{1,10,16},{0,1,16},{0,10,32}};
@@ -4378,6 +4381,7 @@ static void round11_scroll(void)
     t23_profile_end(native);
     assert(!failed);
 }
+#endif
 int main(void)
 {
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-workload")) {
@@ -4401,7 +4405,9 @@ int main(void)
         trace_gpu_residency(); free(video); return 0;
     }
 #endif
+#ifndef ANIMHW2_PARENT
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"round11-scroll")) { round11_scroll(); free(video); return 0; }   /* fx-animhw2 round 11 */
+#endif
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw2-check")) {
         animhw2_check(); free(video); return 0;
     }
