@@ -2423,6 +2423,7 @@ struct savage_mesa_client {
      * FIFO credit) and the queue's counters at the window start. */
     uint32_t *defer_storage;
     uint64_t defer_words_base,defer_returns_base,defer_drains_base,defer_drained_base;
+    uint64_t defer_copied_base,defer_lent_base;   /* fx-q3net2 */
     uint64_t defer_back_base,defer_dry_base,defer_checks_base;
     /* scanout_clean: whole-drawable swaps since the client's 3D engine last
      * rendered into its front buffer; SAVAGE_SCANOUT_RETRY_SWAPS of them let
@@ -2454,15 +2455,25 @@ static uint64_t mesa_clock(const struct savage_mesa_client *m)
  * before. Charged to the service's ledger like every client allocation; a
  * refused allocation only leaves the old waits. The desktop's own client
  * (animation frames of a few hundred words) keeps them. owner.c is absent
- * from the backend-only fixtures (weak). */
+ * from the backend-only fixtures (weak).
+ * fx-q3net2: the same storage holds SAVAGE_DEFER_CHUNKS faked-DMA buffers
+ * (MESA_DRM_DMA_WORDS each, half of it) the verifier emits into
+ * (mesa_dma_buffer); a batch the FIFO has no room for is lent to the queue
+ * in its buffer instead of copied into the ring (submitq.h). Words waiting
+ * at most: the ring's 131072 (other sources, or no free buffer) plus 31
+ * lent buffers. */
 #define SAVAGE_DEFER_WORDS 262144u
-extern int savage2d_drm_defer_attach(struct savage2d *,uint32_t *,uint32_t) __attribute__((weak));
+#define SAVAGE_DEFER_CHUNKS 32u
+_Static_assert(SAVAGE_DEFER_CHUNKS*MESA_DRM_DMA_WORDS*2u==SAVAGE_DEFER_WORDS,"half of the queue storage is lendable buffers");
+extern int savage2d_drm_defer_attach(struct savage2d *,uint32_t *,uint32_t,uint32_t,unsigned) __attribute__((weak));
+extern uint32_t *savage2d_drm_defer_buffer(struct savage2d *,const uint32_t *) __attribute__((weak));
 static void mesa_defer_bases(struct savage_mesa_client *m)
 {
     const struct savage2d *s=m->device->engine;
     m->defer_words_base=s->defer.accepted_words; m->defer_returns_base=s->defer_returns;
     m->defer_drains_base=s->defer_drains; m->defer_drained_base=s->defer_drained_words;
     m->defer_back_base=s->defer_backpressure; m->defer_dry_base=s->defer_dry; m->defer_checks_base=s->defer_checks;
+    m->defer_copied_base=s->defer.copied_words; m->defer_lent_base=s->defer.lent_total;
 }
 static void mesa_defer_begin(struct savage_mesa_client *m,bool desktop)
 {
@@ -2470,14 +2481,14 @@ static void mesa_defer_begin(struct savage_mesa_client *m,bool desktop)
     m->defer_storage=0;
     if (!desktop && d->present_overlap && savage2d_drm_defer_attach) {
         m->defer_storage=m->service->host.alloc(m->service->host.ctx,SAVAGE_DEFER_WORDS*sizeof(uint32_t));
-        if (m->defer_storage && savage2d_drm_defer_attach(d->engine,m->defer_storage,SAVAGE_DEFER_WORDS)) {
+        if (m->defer_storage && savage2d_drm_defer_attach(d->engine,m->defer_storage,SAVAGE_DEFER_WORDS,MESA_DRM_DMA_WORDS,SAVAGE_DEFER_CHUNKS)) {
             m->service->host.free(m->service->host.ctx,m->defer_storage); m->defer_storage=0;
         }
     }
     mesa_defer_bases(m);
-    klog("[3d] mesa defer state=open capacity_words=%u fences=%u overlap=%u desktop=%u",
+    klog("[3d] mesa defer state=open capacity_words=%u fences=%u overlap=%u desktop=%u buffers=%u",
         m->defer_storage ? SAVAGE_DEFER_WORDS : 0u,m->defer_storage ? DRM_SUBMITQ_BATCHES : 0u,
-        d->present_overlap ? 1u : 0u,desktop ? 1u : 0u);
+        d->present_overlap ? 1u : 0u,desktop ? 1u : 0u,m->defer_storage ? d->engine->defer.chunk_count : 0u);
 }
 /* The client's end (after its idle proof the queue is empty; on a lost
  * engine what waited is dropped with it). */
@@ -2485,10 +2496,20 @@ static void mesa_defer_end(struct savage_mesa_client *m)
 {
     if (!m->defer_storage) return;
     const struct savage2d *s=m->device->engine;
-    klog("[3d] mesa defer state=close words=%llu fences=%llu refused=%llu dropped_words=%u",
-        s->defer.accepted_words,s->defer.accepted_fences,s->defer.refused,drm_submitq_words(&s->defer));
-    if (savage2d_drm_defer_attach) (void)savage2d_drm_defer_attach(m->device->engine,0,0);
+    klog("[3d] mesa defer state=close words=%llu fences=%llu refused=%llu dropped_words=%u copied=%llu lent=%llu",
+        s->defer.accepted_words,s->defer.accepted_fences,s->defer.refused,drm_submitq_words(&s->defer),
+        s->defer.copied_words,s->defer.lent_total);
+    if (savage2d_drm_defer_attach) (void)savage2d_drm_defer_attach(m->device->engine,0,0,0,0);
     m->service->host.free(m->service->host.ctx,m->defer_storage); m->defer_storage=0;
+}
+/* fx-q3net2 (mesa_drm.h mesa_drm_set_dma_buffer): this client's queue's emitter
+ * buffer; NULL (the verifier's own buffer) without a queue of its own. Only
+ * the client's control thread changes the emitter (a lend inside its
+ * submission), so reading it here needs no claim. */
+static uint32_t *mesa_dma_buffer(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    return m->defer_storage && savage2d_drm_defer_buffer ? savage2d_drm_defer_buffer(m->device->engine,m->defer_storage) : 0;
 }
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 {
@@ -2621,13 +2642,16 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * bounded waits kept (a full queue, a ticket still queued, a finish);
      * dry of checks: status reads at a hand-over that found the engine
      * idle and empty while words waited (the engine ran out of work);
-     * queued/high: words waiting now and at most in this second. */
+     * queued/high: words waiting now and at most in this second.
+     * fx-q3net2: copied / lent: of `words`, those copied into the ring and
+     * those lent in the verifier's buffer (no copy). */
     if (m->defer_storage) {
-        klog_periodic("[3d] defer pid=%u words=%llu returns=%llu drains=%llu drained_words=%llu backpressure=%llu dry=%llu checks=%llu queued=%u high=%u fences=%u capacity=%u",
+        klog_periodic("[3d] defer pid=%u words=%llu returns=%llu drains=%llu drained_words=%llu backpressure=%llu dry=%llu checks=%llu queued=%u high=%u fences=%u capacity=%u copied=%llu lent=%llu",
             pid,s->defer.accepted_words-m->defer_words_base,s->defer_returns-m->defer_returns_base,
             s->defer_drains-m->defer_drains_base,s->defer_drained_words-m->defer_drained_base,
             s->defer_backpressure-m->defer_back_base,s->defer_dry-m->defer_dry_base,s->defer_checks-m->defer_checks_base,
-            drm_submitq_words(&s->defer),s->defer.high_water,drm_submitq_fences(&s->defer),s->defer.capacity);
+            drm_submitq_words(&s->defer),s->defer.high_water,drm_submitq_fences(&s->defer),s->defer.capacity,
+            s->defer.copied_words-m->defer_copied_base,s->defer.lent_total-m->defer_lent_base);
         mesa_defer_bases(m); s->defer.high_water=drm_submitq_words(&s->defer);
     }
     /* fx-q3cpu3: the BCI stores' cost where they were written (owner.c
@@ -2963,6 +2987,7 @@ static int dri_screen(void *ctx)
     const struct mesa_drm_front_hooks front={mesa_front2d,mesa_front_leave};
     if(m->drm) mesa_drm_set_front(m->drm,&front);
     if(m->drm) mesa_drm_set_plane_pending(m->drm,mesa_plane_pending);   /* fx-q3cpu2 */
+    if(m->drm) mesa_drm_set_dma_buffer(m->drm,mesa_dma_buffer);         /* fx-q3net2 */
     return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)

@@ -100,6 +100,7 @@ struct mesa_drm {
     bool front_scanout;
     struct mesa_drm_front_hooks front;
     int (*plane_pending)(void *,unsigned);   /* fx-q3cpu2 (mesa_drm_set_plane_pending) */
+    uint32_t *(*dma_buffer)(void *);          /* fx-q3net2 (mesa_drm_set_dma_buffer) */
     /* fx-q3cpu2 round 2: the staged vertex buffer has a place of its own
      * (CM_VERTEX_BYTES, zeroed at create), so that a command buffer's
      * unnamed leading vertices need no copy (stage_copy); vertex_request
@@ -222,6 +223,17 @@ static inline void ciuki_savage_command(drm_savage_private_t *dev_priv,const drm
  * not age: savage_dma_wait returns for &dev_priv->fake_dma); DMA_FLUSH
  * (last=true, the end of savage_bci_cmdbuf or its error paths) and the
  * ioctl's own final flush are fenced (host.submit). */
+/* fx-q3net2 (mesa_drm.h mesa_drm_set_dma_buffer): the buffer the next faked-DMA
+ * words go to. Only with the faked buffer empty (pages reset): upstream
+ * reads cmd_dma->handle afresh at every BEGIN_DMA, savage_dma_alloc and
+ * DMA_COMMIT, and keeps no pointer into the buffer across a flush. */
+_Static_assert(MESA_DRM_DMA_WORDS*4u==SAVAGE_FAKE_DMA_SIZE,"faked DMA size");
+static void dma_target(struct mesa_drm *m)
+{
+    uint32_t *b=m->dma_buffer ? m->dma_buffer(m->host.ctx) : NULL;
+    m->upstream.fake_dma.handle=b ? b : m->fake;
+    if (b) m->stats.host_buffers++;
+}
 static void fake_flush(drm_savage_private_t *dev_priv,int last)
 {
     struct mesa_drm *m=dev_priv->port;
@@ -246,12 +258,14 @@ static void fake_flush(drm_savage_private_t *dev_priv,int last)
     int more=!last && m->host.submit_more;
     int e=more ? m->host.submit_more(m->host.ctx,words,count) : m->host.submit(m->host.ctx,words,count);
     if (e) {
+        dma_target(m);   /* fx-q3net2: the host may have kept the buffer before the failure */
         m->transport=(unsigned)-e;
         (void)refuse(m,more ? "host_submit_more" : "host_submit","error=%d words=%u after=%u first=%08x",e,count,m->submitted,words[0]);
         return;
     }
     m->submitted+=count; m->stats.flushes++; m->open=more;
     if (!more) m->stats.fences++;
+    dma_target(m);
 }
 static void ciuki_fake_dma_flush(drm_savage_private_t *dev_priv) { fake_flush(dev_priv,0); }
 static void ciuki_fake_dma_flush_last(drm_savage_private_t *dev_priv) { fake_flush(dev_priv,1); }
@@ -871,6 +885,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     drm_savage_cmdbuf_t captured={0};
     m->capture_frame=false;
     m->bci_count=m->temp_used=m->submitted=m->open=m->transport=m->draws=0; m->error=0;
+    dma_target(m);   /* fx-q3net2: the faked buffer is empty between controls */
     struct drm_device device={.dev_private=&m->upstream}; struct drm_file file={0};
     switch(command) {
     case DRM_SAVAGE_BCI_INIT: {
@@ -972,6 +987,8 @@ void mesa_drm_set_capture(struct mesa_drm *m,mesa_drm_capture_fn fn,void *ctx)
 { m->capture=fn; m->capture_ctx=ctx; }
 void mesa_drm_get_stats(const struct mesa_drm *m,struct mesa_drm_stats *s) { *s=m->stats; }
 void mesa_drm_set_plane_pending(struct mesa_drm *m,int (*pending)(void *,unsigned)) { if(m) m->plane_pending=pending; }
+/* fx-q3net2: taken at the next control's start (dma_target). */
+void mesa_drm_set_dma_buffer(struct mesa_drm *m,uint32_t *(*buffer)(void *)) { if(m) m->dma_buffer=buffer; }
 
 int mesa_drm_start(struct mesa_drm *m)
 {

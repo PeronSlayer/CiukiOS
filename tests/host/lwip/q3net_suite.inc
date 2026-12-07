@@ -227,10 +227,206 @@ static void q3net_frame_poll(void)
     CHECK(!closesocket(peer) && !closesocket(ipx) && !closesocket(s));drain();
     puts("PASS fx-q3fps30 NET_GetPacket poll: empty nonblocking UDP and IPX receives answered without the socket worker; arrival, sender, peek and truncation unchanged");
 }
+/* fx-q3net2: native calls per Winsock call (Quake III's per-frame calls on
+ * its nonblocking UDP sockets), and the pinned descriptor's close,
+ * cleanup and termination rules. */
+extern unsigned ws_test_pins(void),ws_test_pin_fallbacks(void),ws_test_pin_capacity(void);
+extern void ws_test_pin_fill(int);
+static unsigned q3net2_count(unsigned op) { return atomic_load(&ws_native_counts[op]); }
+static void q3net2_counts_print(const char *what,unsigned calls,unsigned total)
+{
+    printf("CALLS fx-q3net2 %s: %u native call%s per call (FCNTL %u RECVFROM %u SENDTO %u SOCKOPT %u POLL %u CLOSE %u CLOCK %u)\n",
+        what,total/calls,total/calls==1?"":"s",q3net2_count(CIUKI_SYS_FCNTL)/calls,q3net2_count(CIUKI_SYS_RECVFROM)/calls,
+        q3net2_count(CIUKI_SYS_SENDTO)/calls,q3net2_count(CIUKI_SYS_SOCKOPT)/calls,q3net2_count(CIUKI_SYS_POLL)/calls,
+        q3net2_count(CIUKI_SYS_CLOSE)/calls,q3net2_count(CIUKI_SYS_CLOCK_GETTIME)/calls);
+}
+struct q3net2_job { uintptr_t socket;int result,error;unsigned tid;_Atomic int inside,go,done; };
+static _Thread_local struct q3net2_job *q3net2_self;
+static void q3net2_hold(void)
+{
+    struct q3net2_job *j=q3net2_self;atomic_store(&j->inside,1);
+    while(!atomic_load(&j->go)) { pthread_testcancel();cu_sleep(1); }
+}
+static void *q3net2_receiver(void *arg)
+{
+    struct q3net2_job *j=arg;ws_test_enter();j->tid=ws_test_tid();q3net2_self=j;
+    atomic_store(&ws_receive_probe_thread,(uintptr_t)pthread_self());atomic_store(&ws_receive_probe,q3net2_hold);
+    char data[64];struct ciuki_sockaddr_in from;int n=16;
+    j->result=ws_recvfrom(j->socket,data,sizeof(data),0,&from,&n);j->error=WSAGetLastError();
+    ws_test_exit();atomic_store(&j->done,1);return NULL;
+}
+static void *q3net2_closer(void *arg)
+{
+    struct q3net2_job *j=arg;ws_test_enter();
+    j->result=closesocket(j->socket);j->error=WSAGetLastError();
+    ws_test_exit();atomic_store(&j->done,1);return NULL;
+}
+static void *q3net2_cleaner(void *arg)
+{
+    struct q3net2_job *j=arg;ws_test_enter();
+    j->result=WSACleanup();j->error=WSAGetLastError();
+    ws_test_exit();atomic_store(&j->done,1);return NULL;
+}
+static void q3net2_wait(_Atomic int *flag)
+{ uint64_t until=cu_now()+3000;while(!atomic_load(flag) && cu_now()<until)cu_sleep(1);CHECK(atomic_load(flag)); }
+/* fx-q3net2: host time of `count` empty nonblocking receives (ASan host
+ * model: the native calls are function calls into the real stack, no
+ * system-call gate; a relative figure only). ns per call. */
+static unsigned q3net2_poll_ns(uintptr_t s,unsigned count)
+{
+    char data[64];struct ciuki_sockaddr_in from;int n;
+    uint64_t begin=cu_now();
+    for(unsigned i=0;i<count;i++) { n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035); }
+    return (unsigned)((cu_now()-begin)*1000000u/count);
+}
+static void q3net2_call_counts(void)
+{
+    uintptr_t s=q3net_open(AF_INET,27960,0),ipx=q3net_open(AF_IPX,27960,0),peer=q3net_open(AF_INET,27971,0);
+    CHECK(s && ipx && peer);
+    char data[1500];struct ciuki_sockaddr_in from;unsigned char ipx_from[16];int n;
+    struct ciuki_sockaddr_in to={.family=AF_INET,.port=PP_HTONS(27960),.address=PP_HTONL(0x7f000001)};
+    const unsigned polls=64;
+    /* Sys_GetPacket on an empty socket: WSAEWOULDBLOCK, one native receive. */
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++) { n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035); }
+    q3net2_counts_print("empty nonblocking recvfrom",polls,ws_native_total());
+    CHECK(ws_native_total()==polls && q3net2_count(CIUKI_SYS_RECVFROM)==polls);
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++) { n=14;CHECK(ws_recvfrom(ipx,data,sizeof(data),0,ipx_from,&n)==-1 && WSAGetLastError()==10035); }
+    q3net2_counts_print("empty nonblocking IPX recvfrom",polls,ws_native_total());
+    CHECK(ws_native_total()==polls && q3net2_count(CIUKI_SYS_RECVFROM)==polls);
+    /* Sys_SendPacket: one native send. A datagram that arrived: one receive. */
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++)CHECK(ws_sendto(peer,"snapshot",8,0,&to,16)==8);
+    q3net2_counts_print("nonblocking sendto",polls,ws_native_total());
+    CHECK(ws_native_total()==polls && q3net2_count(CIUKI_SYS_SENDTO)==polls);
+    struct facade_set set={.count=1,.socket={s}};struct { int32_t seconds,microseconds; } zero={0,0},second={1,0};
+    CHECK(ws_select(0,&set,0,0,&second)==1);
+    uint32_t pending=0;ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++) CHECK(!ioctlsocket(s,0x4004667f,&pending) && pending>=8);   /* FIONREAD */
+    q3net2_counts_print("ioctlsocket FIONREAD",polls,ws_native_total());
+    CHECK(ws_native_total()==polls && q3net2_count(CIUKI_SYS_SOCKOPT)==polls);
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++) { set=(struct facade_set){.count=1,.socket={s}};CHECK(ws_select(0,&set,0,0,&zero)==1 && set.socket[0]==s); }
+    q3net2_counts_print("zero-timeout select",polls,ws_native_total());
+    CHECK(ws_native_total()==polls && q3net2_count(CIUKI_SYS_POLL)==polls);
+    /* (drain what the receive queue kept of the burst above) */
+    for(;;) { n=16;if(ws_recvfrom(s,data,sizeof(data),0,&from,&n)<0) { CHECK(WSAGetLastError()==10035);break; } }
+    unsigned received_calls=0,received_reads=0;
+    for(unsigned i=0;i<polls;i++) {
+        /* (one datagram at a time; the loopback delivers asynchronously:
+         * send and wait outside the count) */
+        CHECK(ws_sendto(peer,"snapshot",8,0,&to,16)==8);
+        set=(struct facade_set){.count=1,.socket={s}};CHECK(ws_select(0,&set,0,0,&second)==1);
+        unsigned before=ws_native_total(),reads=q3net2_count(CIUKI_SYS_RECVFROM);
+        n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==8 && from.port==PP_HTONS(27971));
+        received_calls+=ws_native_total()-before;received_reads+=q3net2_count(CIUKI_SYS_RECVFROM)-reads;
+    }
+    printf("CALLS fx-q3net2 nonblocking recvfrom with a datagram: %u native call per call (RECVFROM %u)\n",received_calls/polls,received_reads/polls);
+    CHECK(received_calls==polls && received_reads==polls);
+    uint32_t nonblock=1;ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++)CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock));
+    q3net2_counts_print("ioctlsocket FIONBIO",polls,ws_native_total());
+    CHECK(!ws_native_total());
+    /* A blocking socket keeps the duplicated lease (its wait is the
+     * cancellation boundary): the cost every call had before fx-q3net2. */
+    nonblock=0;CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock));
+    CHECK(ws_sendto(peer,"x",1,0,&to,16)==1);CHECK(ws_select(0,&(struct facade_set){.count=1,.socket={s}},0,0,&second)==1);
+    ws_native_counts_clear();n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==1);
+    q3net2_counts_print("blocking recvfrom (duplicated lease, as every call before)",1,ws_native_total());
+    CHECK(ws_native_total()==3 && q3net2_count(CIUKI_SYS_FCNTL)==1 && q3net2_count(CIUKI_SYS_CLOSE)==1);
+    int timeout=30;CHECK(!ws_setsockopt(s,0xffff,0x1006,(char *)&timeout,4));
+    n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10060);
+    timeout=0;CHECK(!ws_setsockopt(s,0xffff,0x1006,(char *)&timeout,4));
+    nonblock=1;CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock));
+    n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035);
+    const unsigned pinned_ns=q3net2_poll_ns(s,20000);
+    /* A full pin table falls back to the duplicated lease, never fails. */
+    unsigned fallbacks=ws_test_pin_fallbacks();ws_test_pin_fill(1);ws_native_counts_clear();
+    n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035);
+    CHECK(ws_native_total()==3 && ws_test_pin_fallbacks()==fallbacks+1);
+    /* The same calls on the duplicated lease (the full table forces it):
+     * the per-call cost before fx-q3net2, measured on the unchanged lease
+     * path (the old select also read the clock once). */
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++) { n=16;CHECK(ws_recvfrom(s,data,sizeof(data),0,&from,&n)==-1 && WSAGetLastError()==10035); }
+    q3net2_counts_print("before (duplicated lease) empty recvfrom",polls,ws_native_total());
+    CHECK(ws_native_total()==3*polls);
+    {
+        const unsigned leased_ns=q3net2_poll_ns(s,20000);
+        printf("NS fx-q3net2 empty nonblocking recvfrom (ASan host model, no gate): pinned %u ns, duplicated lease %u ns per call; "
+               "12 polls a frame: %u ns before, %u ns after\n",pinned_ns,leased_ns,12u*leased_ns,12u*pinned_ns);
+    }
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++)CHECK(ws_sendto(peer,"x",1,0,&to,16)==1);
+    q3net2_counts_print("before (duplicated lease) sendto",polls,ws_native_total());
+    CHECK(ws_native_total()==3*polls);
+    ws_native_counts_clear();
+    for(unsigned i=0;i<polls;i++) CHECK(!ioctlsocket(s,0x4004667f,&pending));
+    q3net2_counts_print("before (duplicated lease) FIONREAD",polls,ws_native_total());
+    CHECK(ws_native_total()==3*polls);
+    ws_test_pin_fill(0);CHECK(!ws_test_pins() && !ws_test_leases());
+    for(;;) { n=16;if(ws_recvfrom(s,data,sizeof(data),0,&from,&n)<0) { CHECK(WSAGetLastError()==10035);break; } }
+    CHECK(!closesocket(peer) && !closesocket(ipx) && !closesocket(s));drain();
+    puts("PASS fx-q3net2 per-frame calls: nonblocking recvfrom/sendto, FIONREAD and zero-timeout select make one native call, FIONBIO none; blocking calls and a full pin table keep the duplicated lease (3 calls)");
+}
+static void q3net2_close_rules(void)
+{
+    unsigned fds=facade_fd_count();
+    /* closesocket from another thread while a nonblocking receive holds the
+     * pin: the close waits for it, the descriptor is neither closed nor
+     * reused meanwhile, and the receive reports WSAEINTR. */
+    struct q3net2_job rx={.socket=q3net_open(AF_INET,27980,0)},closer={0};CHECK(rx.socket);
+    int native_fd=ws_test_socket_fd(rx.socket);CHECK(native_fd>=0);
+    pthread_t receiver,close_thread;CHECK(!pthread_create(&receiver,NULL,q3net2_receiver,&rx));
+    q3net2_wait(&rx.inside);CHECK(ws_test_pins()==1);
+    closer.socket=rx.socket;CHECK(!pthread_create(&close_thread,NULL,q3net2_closer,&closer));
+    uint64_t until=cu_now()+3000;while(ws_test_socket_fd(rx.socket)>=0 && cu_now()<until)cu_sleep(1);
+    cu_sleep(30);CHECK(!atomic_load(&closer.done));
+    sys_prot_t f=sys_arch_protect();bool open=client.fds[native_fd].object!=NULL;sys_arch_unprotect(f);CHECK(open);
+    uintptr_t other=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);CHECK(other!=UINTPTR_MAX && ws_test_socket_fd(other)!=native_fd);
+    CHECK(ws_recvfrom(rx.socket,(char *)&fds,1,0,0,0)==-1 && WSAGetLastError()==10038);
+    atomic_store(&rx.go,1);CHECK(!pthread_join(receiver,NULL) && !pthread_join(close_thread,NULL));
+    CHECK(rx.result==-1 && rx.error==10004 && closer.result==0);
+    CHECK(!ws_test_pins() && !ws_test_leases() && !closesocket(other));drain();CHECK(facade_fd_count()==fds);
+    puts("PASS fx-q3net2 closesocket from another thread waits for a pinned receive: descriptor kept and not reused, receive WSAEINTR, close 0");
+    /* A thread terminated inside its pinned call (TerminateThread, kernel32's
+     * cleanup callout): its pin is dropped and the close completes. */
+    struct q3net2_job victim={.socket=q3net_open(AF_INET,27981,0)};CHECK(victim.socket);
+    pthread_t worker;CHECK(!pthread_create(&worker,NULL,q3net2_receiver,&victim));
+    q3net2_wait(&victim.inside);
+    void *status=0;CHECK(!pthread_cancel(worker) && !pthread_join(worker,&status) && status==PTHREAD_CANCELED);
+    atomic_store(&ws_receive_probe,NULL);CHECK(ws_test_pins()==1);
+    ws_test_terminated(victim.tid);CHECK(!ws_test_pins());
+    CHECK(!closesocket(victim.socket));drain();CHECK(facade_fd_count()==fds);
+    puts("PASS fx-q3net2 a thread terminated inside a pinned call: thread cleanup drops the pin, closesocket completes");
+    /* Final WSACleanup from another thread while a receive holds a pin:
+     * cleanup waits for it before closing descriptors, the receive reports
+     * WSAEINTR, and Winsock restarts cleanly. */
+    struct q3net2_job held={.socket=q3net_open(AF_INET,27982,0)},cleaner={0};CHECK(held.socket);
+    pthread_t holder,cleaner_thread;CHECK(!pthread_create(&holder,NULL,q3net2_receiver,&held));
+    q3net2_wait(&held.inside);
+    CHECK(!pthread_create(&cleaner_thread,NULL,q3net2_cleaner,&cleaner));
+    until=cu_now()+3000;while(!ws_test_draining() && cu_now()<until)cu_sleep(1);CHECK(ws_test_draining());
+    cu_sleep(30);CHECK(!atomic_load(&cleaner.done));
+    atomic_store(&held.go,1);CHECK(!pthread_join(holder,NULL) && !pthread_join(cleaner_thread,NULL));
+    CHECK(held.result==-1 && held.error==10004 && cleaner.result==0);
+    CHECK(!ws_test_pins() && !ws_test_leases());drain();CHECK(facade_fd_count()==fds);
+    CHECK(!ws_test_startup());
+    puts("PASS fx-q3net2 final WSACleanup waits for a pinned receive before closing descriptors, receive WSAEINTR, restart");
+    /* WSACancelBlockingCall cancels blocking calls only: a nonblocking call
+     * is never the thread's blocking call (WSAEINVAL, nothing cancelled). */
+    uintptr_t u=q3net_open(AF_INET,27983,0);CHECK(u);char byte;int n=16;struct ciuki_sockaddr_in from;
+    CHECK(WSACancelBlockingCall()==-1 && WSAGetLastError()==10022);
+    CHECK(ws_recvfrom(u,&byte,1,0,&from,&n)==-1 && WSAGetLastError()==10035 && !WSAIsBlocking());
+    CHECK(!closesocket(u));drain();CHECK(facade_fd_count()==fds);
+    puts("PASS fx-q3net2 WSACancelBlockingCall leaves nonblocking calls alone (WSAEINVAL), WSAIsBlocking false");
+}
 static void q3net_tests(void)
 {
     unsigned fds=facade_fd_count();ws_test_enter();CHECK(!ws_test_startup());
     q3net_addresses();q3net_invalid_addresses();q3net_discovery();q3net_frame_poll();
+    q3net2_call_counts();q3net2_close_rules();
     CHECK(!ws_test_leases() && !WSACleanup());ws_test_exit();
     CHECK(facade_fd_count()==fds && !ws_test_allocations() && !ws_test_pointer_tables());
     puts("PASS fx-q3net socket/lease/allocation/pointer-table baseline restored");

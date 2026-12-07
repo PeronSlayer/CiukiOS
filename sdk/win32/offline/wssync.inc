@@ -9,6 +9,29 @@ struct ws_lease {
 };
 static struct ws_lease leases[CIUKI_OPEN_MAX];
 static uint64_t lease_serial;
+/* fx-q3net2: a call that makes exactly one native call and never waits
+ * (a nonblocking transfer, FIONREAD/FIONBIO, a zero-timeout select, the
+ * option, name and shutdown calls) pins the socket's own descriptor
+ * instead of duplicating it, as Wine 10.0 uses its cached unix fd
+ * (dlls/ntdll/unix/server.c server_get_unix_fd/get_cached_fd) and Windows
+ * references the handle's object inside the one system call. The pin keeps
+ * the descriptor number from being closed, and so from being reused for
+ * another socket, until the call returns: closesocket and final WSACleanup
+ * wait for the pins of a descriptor before closing it (close_pins_wait),
+ * and a pinned call that a close or cleanup overtook returns WSAEINTR, as a
+ * duplicated lease did (close_finish, WSACleanup mark both). A terminated
+ * thread's pins are dropped by thread_cleanup. Calls that may wait keep the
+ * duplicated lease: their wait is the cancellation boundary. */
+#define WS_PINS 64u
+struct ws_pin {
+    uintptr_t owner,tid,socket;
+    uint32_t generation;
+    uint8_t used,cancelled;
+};
+static struct ws_pin pins[WS_PINS];
+#ifdef W32_HOST_MODEL
+static unsigned pin_peak,pin_fallbacks;
+#endif
 static void *async_proc(const char *,const char *);
 /* Share these repeated wait/ownership boundaries to retain wsock32's 64 KiB
  * image slot at the production -O1 setting. */
@@ -111,6 +134,9 @@ static void thread_cleanup(uintptr_t owner,uintptr_t tid)
         for(unsigned j=0;j<WS_SLOTS;j++)if(sockets[j].handle==leases[i].socket && sockets[j].fd<0)sockets[j].handle=0;
         (void)native(CIUKI_SYS_CLOSE,i,0,0,0);leases[i].used=0;
     }
+    /* fx-q3net2: a pin owns no descriptor; dropping it lets a waiting
+     * closesocket or WSACleanup close the socket's own one. */
+    for(unsigned i=0;i<WS_PINS;i++)if(pins[i].used && (!owner || pins[i].owner==owner) && pins[i].tid==tid)pins[i].used=0;
     for(unsigned i=0;i<64;i++)if(threads[i] && (!owner || threads[i]->owner==owner) && threads[i]->tid==tid) {
         if(threads[i]->dns_token) {
             struct ciuki_resolve_query q={.size=sizeof(q),.version=2,.action=CIUKI_RESOLVE_CANCEL,.token=threads[i]->dns_token};

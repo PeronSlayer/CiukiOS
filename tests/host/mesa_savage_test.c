@@ -154,12 +154,38 @@ static int ref_submit(void *ctx,const uint32_t *words,unsigned count) {
     memcpy(r->words+r->count,words,count*4); r->count+=count; r->chunks++; if(count>r->largest) r->largest=count;
     return submit(&r->m,words,count);
 }
+/* fx-q3net2 (mesa_drm_set_dma_buffer): a host that hands upstream its own
+ * faked-DMA buffers, alternating two, as the 3D owner lends its queue's
+ * chunks. Every flush must come from the buffer last handed out; the
+ * buffer of the previous flush is poisoned when it is handed back and must
+ * stay poisoned (upstream keeps no pointer into a buffer across a flush). */
+struct lend_capture { struct ref_capture r; uint32_t buffer[2][4096]; unsigned current,flushes,stale; int started; };
+static uint32_t *lend_buffer(void *ctx) {
+    struct lend_capture *l=ctx;
+    l->current^=1u; l->started=1;
+    return l->buffer[l->current];
+}
+static int lend_submit(void *ctx,const uint32_t *words,unsigned count) {
+    struct lend_capture *l=ctx;
+    const uint32_t *own=l->buffer[l->current],*other=l->buffer[l->current^1u];
+    assert(l->started && words>=own && words+count<=own+4096);
+    for(unsigned i=0;i<4096;i++) if(other[i]!=0xdead0000u) { l->stale++; break; }
+    int e=ref_submit(&l->r,words,count);
+    for(unsigned i=0;i<4096;i++) l->buffer[l->current][i]=0xdead0000u;   /* fed: it is the queue's until handed back */
+    l->flushes++;
+    return e;
+}
 static void control_ref_path(void) {
     struct mesa_drm_config c=layout();
     struct ref_capture inline_capture={0},ref_capture={0};
     struct mesa_drm_host hi={&inline_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
     struct mesa_drm_host hr={&ref_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
     struct mesa_drm *a=mesa_drm_create(&hi,&c),*b=mesa_drm_create(&hr,&c); assert(a && b && !mesa_drm_start(a) && !mesa_drm_start(b));
+    static struct lend_capture lent; memset(&lent,0,sizeof(lent));
+    for(unsigned i=0;i<2*4096;i++) lent.buffer[i/4096][i%4096]=0xdead0000u;
+    struct mesa_drm_host hl={&lent,allocate,deallocate,lend_submit,NULL,NULL,NULL,NULL,NULL};
+    struct mesa_drm *l=mesa_drm_create(&hl,&c); assert(l && !mesa_drm_start(l));
+    mesa_drm_set_dma_buffer(l,lend_buffer);
     static drm_savage_cmd_header_t commands[2048]; static uint32_t vertices[200*10];
     memset(commands,0,sizeof(commands));
     for(unsigned i=0;i<200*10;i++) vertices[i]=i%10<2 ? 0x43000000u+(i%7)*0x10000u : 0x3f000000u;
@@ -176,6 +202,7 @@ static void control_ref_path(void) {
         memcpy(record+sizeof(h)+size*8,vertices,sizeof(vertices)); memcpy(record+sizeof(h)+size*8+sizeof(vertices),&clip,8);
         uint32_t event=0;
         assert(!mesa_drm_wire_control(a,DRM_SAVAGE_BCI_CMDBUF,0,record,(uint32_t)total,&event));
+        assert(!mesa_drm_wire_control(l,DRM_SAVAGE_BCI_CMDBUF,0,record,(uint32_t)total,&event));
         free(record);
         struct ref_space u={.range={{0x10000,commands,size*8},{0x40000,vertices,sizeof(vertices)},{0x80000,&clip,8}}};
         struct ciuki_drm_cmdbuf_ref r={0x10000,size*8,0x40000,sizeof(vertices),10,0x80000,1};
@@ -184,6 +211,13 @@ static void control_ref_path(void) {
     }
     struct mesa_drm_stats sa,sb; mesa_drm_get_stats(a,&sa); mesa_drm_get_stats(b,&sb);
     assert(inline_capture.count==ref_capture.count && !memcmp(inline_capture.words,ref_capture.words,ref_capture.count*4));
+    {
+        struct mesa_drm_stats sl; mesa_drm_get_stats(l,&sl);
+        assert(lent.r.count==inline_capture.count && !memcmp(lent.r.words,inline_capture.words,inline_capture.count*4));
+        assert(lent.flushes==sa.flushes && lent.flushes>2 && !lent.stale && sl.host_buffers>=lent.flushes && !sa.host_buffers);
+        printf("fx-q3net2 DMA_BUFFER: %u flushes written into the host's buffers, identical words, no write after a flush PASS\n",lent.flushes);
+        mesa_drm_destroy(l); free(lent.r.words);
+    }
     assert(sb.copied_bytes==2*((uint64_t)size*8+sizeof(vertices)+8) && !sb.recopied_bytes && !sa.recopied_bytes);
     assert(ref_capture.chunks==sb.flushes && ref_capture.chunks>2 && ref_capture.largest<=4096u);
     assert(sb.words==ref_capture.count && ref_capture.m.draws>=80 && !ref_capture.m.rejected);
