@@ -51,7 +51,7 @@ static void fx_page_write(const volatile uint8_t *page, uint32_t offset, uint32_
 #define MACH64_REG_WRITE(page, offset, value) fx_page_write((page), (offset), (value))
 #define MACH64_VIDEO_BIOS ((const volatile uint8_t *)bios_image)
 /* Every driver message is kept for the log-line checks. */
-static char lines[64][256];
+static char lines[64][512];
 static unsigned line_count;
 static void fixture_klog(const char *fmt, ...)
 {
@@ -64,8 +64,19 @@ static void fixture_klog(const char *fmt, ...)
 /* fx-kmod K1 gave registry.c a file-scope `recorded` too (KM10.7 rule 3): the
  * driver's own record cache is renamed in this single translation unit. */
 #define recorded mach64_recorded
+/* fx-e500cursor: the driver's cursor page rule, optionally skewed to the
+ * pre-fix clamp (VBE total - 1 KiB) to prove the start cross-check. */
+#define m64_port_cursor_offset fixture_cursor_offset
 #include "../../src/kernel/drivers/video/mach64/driver.c"
+#undef m64_port_cursor_offset
 #undef recorded
+uint32_t m64_port_cursor_offset(int chip, uint32_t mem_cntl, uint32_t config_cntl, bool mmio_in_linear);
+static bool skew_cursor;
+uint32_t fixture_cursor_offset(int c, uint32_t mem_cntl, uint32_t config_cntl, bool mmio_in_linear)
+{
+    uint32_t upstream = m64_port_cursor_offset(c, mem_cntl, config_cntl, mmio_in_linear);
+    return skew_cursor && upstream ? bootinfo_get()->display.vram_bytes - 1024u : upstream;
+}
 #undef klog
 #undef inb
 #undef outb
@@ -145,8 +156,23 @@ static uint32_t fixture_window_phys[8];
  * linked here, their release hooks are counted (their own tests cover them). */
 static unsigned window_releases, owner3d_releases, mesa_releases;
 static uint32_t window_released_bytes;
+/* fx-e500cursor round 2: the aperture trap (aperture_trap.h) is the one
+ * reservation larger than 64 KiB besides the DOS window. The fixture backs
+ * it with PROT_NONE host pages, so a store by the port through the base it
+ * was given ends this test with SIGSEGV, as it would fault in the kernel. */
+static void *trap_window;
+static uint32_t trap_capacity;
+static unsigned trap_reserves, trap_releases;
+static bool is_trap_size(uint32_t capacity) { return capacity >= 0x100000u && capacity <= 0x1000000u && capacity != DOS_VBE_LEGACY_BYTES; }
 void vmm_release_mmio(void *window, uint32_t capacity)
-{ CHECK(window && (capacity == PAGE_SIZE || capacity == 0x10000u || capacity == DOS_VBE_LEGACY_BYTES)); window_releases++; window_released_bytes += capacity; }
+{
+    if (window && window == trap_window) {
+        CHECK(capacity == trap_capacity && !munmap(window, capacity));
+        trap_window = 0; trap_capacity = 0; trap_releases++;
+        return;
+    }
+    CHECK(window && (capacity == PAGE_SIZE || capacity == 0x10000u || capacity == DOS_VBE_LEGACY_BYTES)); window_releases++; window_released_bytes += capacity;
+}
 void mach64_3d_module_release(void) { owner3d_releases++; }
 /* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
 static unsigned joins3d;
@@ -154,13 +180,20 @@ int mach64_3d_probe_join(void) { joins3d++; return 0; }
 void mach64_mesa_module_release(void) { mesa_releases++; }
 void *vmm_reserve_mmio(uint32_t capacity)
 {
+    if (is_trap_size(capacity)) {
+        CHECK(!locks && !trap_window);
+        void *at = mmap(NULL, capacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(at != MAP_FAILED);
+        trap_window = at; trap_capacity = capacity; trap_reserves++;
+        return at;
+    }
     CHECK(!locks && (capacity <= 0x10000u || capacity == DOS_VBE_LEGACY_BYTES));
     if (mapping_failed || windows_reserved == 8) return 0;
     return window_pool[windows_reserved++];
 }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
-    CHECK(window && capacity == bytes);
+    CHECK(window && capacity == bytes && window != trap_window);   /* the trap is never mapped */
     unsigned n = (unsigned)(((uint8_t *)window - window_pool[0]) / sizeof(window_pool[0]));
     CHECK(n < 8);
     uint32_t page = pci.bar[2] ? pci.bar[2] & ~15u : (pci.bar[0] & ~15u) + 0x7ff000u;
@@ -439,6 +472,135 @@ static void packed24(void)
     puts("fx-e500vid packed 24 bpp: BIOS mode 118h kept, DDX fills/copies with XModifier 3 and DST_24_ROT, activation, row-uniform patterns upstream, other patterns/offscreen/3D refused, LeaveVT PASS");
 }
 
+/* ---- fx-e500cursor: Armada E500 boot 148 (upd13q 42ea8bde8) ----
+ * Rage Mobility 1002:4c4d, MEM_CNTL size 11 (8 MiB), CONFIG_CNTL 8 MiB
+ * aperture, auxiliary BAR2, firmware mode 118h (1024x768 packed 24 bpp) and
+ * VBE TotalMemory 127 x 64 KiB = 8323072 bytes ([dosvm] vbe_map
+ * hardware_bytes=8323072, e500-2026-12-06 boot1). ATIPreInit's CursorOffset
+ * is 7FFC00h; the pre-fix driver mapped 7EF000h (the VBE total - 1 KiB) and
+ * the activation's cursor upload stored 10C00h past that page: kernel page
+ * fault in ATIMach64LoadCursorImage, task display-marker. */
+static unsigned window_of(const volatile uint8_t *p)
+{
+    for (unsigned n = 0; n < 8; n++)
+        if (p >= window_pool[n] && p < window_pool[n] + sizeof(window_pool[n])) return n;
+    return 8;
+}
+static void e500_setup(void)
+{
+    setup_chip(0x4c4d, true, 24, 0x64, 11, true);
+    device.mode_id = 0x118;
+    g_boot.display.vram_bytes = 8323072u;
+    memset(window_pool, 0, sizeof(window_pool));
+}
+static void e500cursor(void)
+{
+    e500_setup();
+    const struct accel_ops *ops = activate();
+    if (!ops) dump_log();
+    CHECK(ops == &engine.ops && engine.active && !engine.quarantined && engine.cpu_safe);
+    struct m64_info info;
+    m64_port_info(ddx.port, &info);
+    CHECK(info.video_ram_kb == 8192 && info.hw_cursor && info.cursor_offset == 0x7ffc00u);
+    /* the leased and mapped page is the one holding the DDX's CursorOffset */
+    CHECK(claims[C_CURSOR] >= 0 && resources[claims[C_CURSOR]].start == device.phys + 0x7ff000u);
+    unsigned w = window_of(mapped[C_CURSOR]);
+    CHECK(w < 8 && fixture_window_phys[w] == device.phys + 0x7ff000u);
+    CHECK(window_of((const volatile uint8_t *)info.cursor_image) == w);
+    CHECK((const volatile uint8_t *)info.cursor_image == mapped[C_CURSOR] + 0xc00);
+    /* the register alias at the aperture tail is off before any store there */
+    CHECK(fx_get_reg(FX_BUS_CNTL) & 0x10u /* BUS_APER_REG_DIS */);
+    CHECK(ops->capabilities(ops->ctx) == 3u);
+    CHECK(logged("[mach64] ddx start result=0 reason=active chip=4c4d class=21 vram=8192K mode=1024x768x24 pitch=3072 kept=1"));
+    CHECK(logged("cursor=1@7ffc00"));
+    CHECK(logged("cursor_page=7ff000 hw_cursor=1 cursor_refused=0 firmware_vram=8323072"));
+    if (!logged("cursor_page=7ff000")) dump_log();
+    /* a desktop cursor upload: the 1 KiB image lands at +C00h of that page,
+     * nothing else in any window changes */
+    static uint8_t before[8][0x10000];
+    memcpy(before, window_pool, sizeof(before));
+    struct accel_cursor c;
+    memset(&c, 0, sizeof(c));
+    for (unsigned y = 0; y < 32; y++) { c.image[y] = 0x80000000u >> (y & 31); c.mask[y] = 0xffff0000u; }
+    c.foreground = 0xffffff; c.background = 0;
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 1, 1}));
+    CHECK(!ops->cursor_set(ops->ctx, &c) && !ops->cursor_move(ops->ctx, 10, 10) && !ops->cursor_show(ops->ctx, true));
+    (void)present_end(&device, &(struct fb_rect){0, 0, 1, 1}, false);
+    presenter_unlock();
+    CHECK(memcmp(window_pool[w] + 0xc00, before[w] + 0xc00, 1024) != 0);
+    CHECK(!memcmp(window_pool[w], before[w], 0xc00));
+    for (unsigned n = 0; n < 8; n++) if (n != w && n != 1 /* A0000h */) CHECK(!memcmp(window_pool[n], before[n], sizeof(before[n])));
+    /* the resident rows and the 3D heaps stay inside the VBE total */
+    CHECK(engine.vram_bytes == 8323072u && engine.cursor_offset == 0x7ff000u);
+    CHECK(!engine.cursor || engine.cursor_offset >= engine.vram_bytes);
+    CHECK(fx_picture_kept() && !fx_scanout_events());
+    stop_engine();
+    CHECK(fx_picture_kept() && leases_released());
+
+    /* start cross-check: a glue page that is not the DDX's CursorOffset (the
+     * pre-fix rule) is refused before any upload; the port restarts with
+     * Option "SWCursor", the desktop keeps the accelerated rectangles. */
+    e500_setup(); skew_cursor = true;
+    memcpy(before, window_pool, sizeof(before));
+    ops = activate();
+    skew_cursor = false;
+    if (!ops) dump_log();
+    CHECK(ops == &engine.ops && engine.active && !engine.quarantined);
+    CHECK(logged("[mach64] cursor refused reason=offset ddx_offset=7ffc00"));
+    CHECK(logged("hw_cursor=0 cursor_refused=1 firmware_vram=8323072"));
+    m64_port_info(ddx.port, &info);
+    CHECK(!info.hw_cursor && ops->capabilities(ops->ctx) == 1u);
+    for (unsigned n = 0; n < 8; n++) if (n != 1) CHECK(!memcmp(window_pool[n], before[n], sizeof(before[n])));
+    /* round 2: the restarted port's aperture base is the reserved, never
+     * mapped trap (PROT_NONE here), not a live driver object */
+    void *base = 0;
+    CHECK(!sv_map(NULL, XDDX_MAP_FRAMEBUFFER, pci_id.bar0, vram, &base));
+    CHECK(base && base == trap_window && base != (void *)&engine && aperture_trap_holds(&trap, base));
+    CHECK(info.linear_size <= trap_capacity && trap_reserves == 1);
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 1, 1}));
+    CHECK(ops->cursor_set(ops->ctx, &c) == -EOPNOTSUPP && ops->cursor_show(ops->ctx, true) == -EOPNOTSUPP);
+    (void)present_end(&device, &(struct fb_rect){0, 0, 1, 1}, false);
+    presenter_unlock();
+    stop_engine();
+    CHECK(fx_picture_kept() && leases_released());
+
+    /* upload guard: an image address outside the mapped page is refused
+     * with a record, never stored */
+    e500_setup();
+    ops = activate();
+    CHECK(ops == &engine.ops && ops->capabilities(ops->ctx) == 3u);
+    cursor_offset ^= 0x1000u; /* the page the driver believes it mapped no longer holds the image */
+    memcpy(before, window_pool, sizeof(before));
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 1, 1}));
+    CHECK(ops->cursor_set(ops->ctx, &c) == -EOPNOTSUPP);
+    CHECK(ops->cursor_show(ops->ctx, true) == -EOPNOTSUPP && !ops->cursor_show(ops->ctx, false));
+    (void)present_end(&device, &(struct fb_rect){0, 0, 1, 1}, false);
+    presenter_unlock();
+    cursor_offset ^= 0x1000u;
+    CHECK(logged("[mach64] cursor refused reason=offset"));
+    CHECK(ops->capabilities(ops->ctx) == 1u);
+    for (unsigned n = 0; n < 8; n++) if (n != 1) CHECK(!memcmp(window_pool[n], before[n], sizeof(before[n])));
+    stop_engine();
+    CHECK(fx_picture_kept() && leases_released());
+
+    /* the same chip at 16 and 32 bpp under the same VBE total */
+    for (unsigned bpp = 16; bpp <= 32; bpp += 16) {
+        setup_chip(0x4c4d, true, bpp, 0x64, 11, true);
+        g_boot.display.vram_bytes = 8323072u;
+        ops = activate();
+        m64_port_info(ddx.port, &info);
+        CHECK(ops && info.cursor_offset == 0x7ffc00u && claims[C_CURSOR] >= 0 &&
+              resources[claims[C_CURSOR]].start == device.phys + 0x7ff000u &&
+              (const volatile uint8_t *)info.cursor_image == mapped[C_CURSOR] + 0xc00 && ops->capabilities(ops->ctx) == 3u);
+        stop_engine();
+    }
+    puts("fx-e500cursor: E500 VBE 8323072 / MEM_CNTL 8 MiB at 24 bpp: cursor page 7FF000h = ATIPreInit's CursorOffset, upload in the page, "
+         "BUS_APER_REG_DIS, heaps under the VBE total; skewed page refused at start (SWCursor restart); upload guard; 16/32 bpp PASS");
+}
+
 /* ---- every refusal leaves the firmware picture and the software renderer ---- */
 static void fallbacks(void)
 {
@@ -478,6 +640,9 @@ static void fallbacks(void)
     setup(); refused_owner_range = "cursor";
     const struct accel_ops *ops = activate();
     CHECK(ops && ops->capabilities(ops->ctx) == 1u && claims[C_CURSOR] < 0 && fx_picture_kept());
+    void *base = 0;   /* fx-e500cursor round 2: the never-mapped trap, reused across starts */
+    CHECK(!sv_map(NULL, XDDX_MAP_FRAMEBUFFER, pci_id.bar0, vram, &base) && base == trap_window && trap_reserves == 1);
+    CHECK(sv_map(NULL, XDDX_MAP_FRAMEBUFFER, pci_id.bar0, trap_capacity + PAGE_SIZE, &base) == -ENOMEM || trap_capacity >= 0x1000000u);
     stop_engine(); CHECK(leases_released());
     /* the engine stops answering during the activation: quarantined, the
      * picture is still the firmware's, a rejecting guard stays */
@@ -610,6 +775,7 @@ static void module_lifecycle(void)
     CHECK(leases_released() && released == claimed && !acquired);
     mach64_module_exit();
     CHECK(window_releases == 3 && window_released_bytes == 2 * PAGE_SIZE + 0x10000u);
+    CHECK(!trap_window && !trap.window && trap_releases == trap_reserves);   /* fx-e500cursor round 2: the trap goes back too */
     for (unsigned i = 0; i < NCLAIMS; i++) CHECK(!windows[i]);
     mach64_module_exit(); CHECK(window_releases == 3);                         /* nothing left to give back */
     line_count = 0; marker_writes = 0; accel_initializing = true; windows_reserved = 0;   /* reload */
@@ -642,6 +808,7 @@ int main(void)
     lifecycle();
     if (getenv("MACH64_ONLY_LIFECYCLE")) return failures != 0;
     packed24();
+    e500cursor();
     fallbacks();
     variants();
     provider();

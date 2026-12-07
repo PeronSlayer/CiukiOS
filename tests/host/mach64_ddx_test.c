@@ -335,6 +335,20 @@ static void test_attach(const char *name, uint16_t device, bool panel, unsigned 
     CHECK_EQ(i.width, 1024); CHECK_EQ(i.height, 768); CHECK_EQ(i.pitch_bytes, 1024 * bpp / 8);
     CHECK_EQ(i.panel_id, panel ? 4 : -1);
     CHECK(i.accel && i.solid_fill && i.copy);
+    /* fx-e500cursor: the kernel driver's m64_port_cursor_offset is the
+     * CursorOffset this PreInit chose, from the same MEM_CNTL and
+     * CONFIG_CNTL; the image is that offset in the mapped aperture (or the
+     * register page when the registers are at the aperture tail). With the
+     * auxiliary aperture on a 264VT-B or later the kept ModeSet disables
+     * the register alias at the aperture tail (BUS_APER_REG_DIS, ATIMach64Set
+     * "Load draw engine" with ATIMach64PreInit's bus_cntl) before any image
+     * is stored there. */
+    CHECK(i.hw_cursor);
+    CHECK_EQ(m64_port_cursor_offset(i.chip, reg(&chip, MEM_CNTL), reg(&chip, CONFIG_CNTL), variant_no_bar2), i.cursor_offset);
+    if ((i.cursor_offset & ~0xfffu) != 0x7ff000u || !variant_no_bar2)
+        CHECK(i.cursor_image == (const volatile void *)(chip.vram + i.cursor_offset));
+    else CHECK(i.cursor_image != NULL); /* inside the register page (ATIMapApertures) */
+    if (!variant_no_bar2 && i.chip >= 11 /* ATI_CHIP_264VTB */) CHECK(reg(&chip, BUS_CNTL) & BUS_APER_REG_DIS);
     CHECK(same_picture(&entry, "attach"));
     no_scanout_event("attach");
     /* the engine context the driver loaded matches the firmware frame */
@@ -481,6 +495,29 @@ static void test_chip_ids(void)
           !m64_port_chip_dri(m64_port_chip(0x4756, 0x4756)));
     CHECK_EQ(m64_port_video_ram_kb(m64_port_chip(0x4354, 0x4354), 3), 4096);
     CHECK_EQ(m64_port_video_ram_kb(m64_port_chip(0x4c4d, 0x4c4d), 11), 8192);
+    /* fx-e500cursor: ATIPreInit's CursorOffset (atipreinit.c 1783-1852). */
+    {
+        int mobility = m64_port_chip(0x4c4d, 0x4c4d), ct = m64_port_chip(0x4354, 0x4354);
+        uint32_t ap8 = SetBits(CHIP_BAR0 >> 22, CFG_MEM_AP_LOC) | 2, ap4 = SetBits(CHIP_BAR0 >> 22, CFG_MEM_AP_LOC) | 1;
+        /* Armada E500: 8 MiB (MEM_CNTL size 11), 8 MiB aperture, BAR2 */
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, ap8, false), 0x7ffc00);
+        /* the same chip with its registers at the aperture tail */
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, ap8, true), 0x7ff400);
+        /* 4 MiB on an 8 MiB aperture: the top of the memory */
+        CHECK_EQ(m64_port_cursor_offset(mobility, 7, ap8, false), 0x3ffc00);
+        /* a 4 MiB aperture caps it, MMIO tail or not */
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, ap4, false), 0x3ffc00);
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, ap4, true), 0x3ff400);
+        /* chips before the 264VT-B keep the MMIO area even with BAR2 */
+        CHECK_EQ(m64_port_cursor_offset(ct, 5, ap8, false), 0x7ff400);
+        CHECK_EQ(m64_port_cursor_offset(ct, 3, ap8, false), 0x3ffc00);
+        /* aperture disabled but assigned by the BIOS: 8 MiB (1800-1807) */
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, ap8 & ~3u, false), 0x7ffc00);
+        /* no aperture: PreInit fails, no cursor */
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, ap8 | 3, false), 0);
+        CHECK_EQ(m64_port_cursor_offset(mobility, 11, 2, false), 0);
+        CHECK_EQ(m64_port_cursor_offset(-1, 11, ap8, false), 0);
+    }
     CHECK_EQ(m64_port_chip_dac_bits(m64_port_chip(0x4758, 0x4758)), 6);
     CHECK_EQ(m64_port_chip_dac_bits(m64_port_chip(0x4354, 0x4354)), 8);
 }

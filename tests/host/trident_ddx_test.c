@@ -179,6 +179,14 @@ int main(void)
         assert(!trident_port_sync(port));
         for(int d=0;d<4;d++) { assert(!trident_port_dpms(port,d)); assert((chip.gr[0x23]&3)==(unsigned)d); }
         assert(!trident_port_dpms(port,0));
+        /* fx-e500cursor round 2: the image pointer the glue checks against its
+         * mapped page is FbBase + CursorOffset, at the top page (3FE000h when
+         * the pre-E4 clamp applies) */
+        if(info.hw_cursor) {
+            uint32_t top=chip.vram_bytes-4096;
+            assert(info.cursor_offset==top || (info.cursor_offset==0x3fe000u && top>=0x3ff000u));
+            assert((const volatile uint8_t *)info.cursor_image==chip.vram+info.cursor_offset);
+        } else assert(!info.cursor_image);
         if(info.hw_cursor) {
             uint8_t source[512]={1},mask[512]={255};
             assert(!trident_port_cursor_image(port,source,mask));

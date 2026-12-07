@@ -136,6 +136,7 @@ void trident_port_info(const struct xddx *p, struct trident_info *out)
     out->panel_width = t->panelWidth; out->panel_height = t->panelHeight;
     if (!s->open) return;
     out->accel = s->xaa != NULL || s->exa != NULL; out->hw_cursor = s->cursor != NULL && !(t->MUX && s->layout.bpp == 8);
+    if (out->hw_cursor && t->FbBase) out->cursor_image = (const volatile unsigned char *)t->FbBase + t->CursorOffset;
     out->solid_fill = s->exa || (s->xaa && s->xaa->SetupForSolidFill && s->xaa->SubsequentSolidFillRect);
     out->pattern_fill = s->xaa && s->xaa->SetupForMono8x8PatternFill && s->xaa->SubsequentMono8x8PatternFillRect;
 }

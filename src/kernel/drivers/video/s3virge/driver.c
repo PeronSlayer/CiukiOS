@@ -29,6 +29,7 @@
 #include "../render3d.h"
 #include <ciuki/mtrr.h>
 #include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
@@ -571,6 +572,10 @@ static int acquire(const struct fb_device *f, uint32_t frame_bytes)
 }
 
 /* ---- platform services of the port ---- */
+/* fx-e500cursor round 2: the aperture base of a port that has no mapped
+ * page (Option "SWCursor"): reserved, never mapped (aperture_trap.h), so a
+ * stray store faults in this module instead of landing in `state`. */
+static struct aperture_trap trap;
 static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)
 {
     (void)ctx;
@@ -587,7 +592,7 @@ static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_
         /* The driver dereferences this mapping only for the cursor image in
          * the last 1024 bytes of video memory; that page alone is mapped.
          * The size it probed (CR36) must be the size the leases cover. */
-        if (!state.cursor_page) { *out = (void *)&state; return 0; } /* Option "SWCursor": never dereferenced */
+        if (!state.cursor_page) { *out = aperture_trap_base(&trap, bytes); return *out ? 0 : -ENOMEM; } /* Option "SWCursor": never dereferenced */
         if (bytes != state.vram) return -ENODEV;
         *out = (void *)((uintptr_t)state.mapped[C_CURSOR] - (bytes - PAGE_SIZE));
         return 0;
@@ -1229,6 +1234,7 @@ void s3virge_module_release(void)
     }
     if (linear_window) vmm_release_mmio(linear_window, DOS_VBE_LEGACY_BYTES);
     linear_window = 0;
+    aperture_trap_release(&trap);
 }
 /* fx-gpuhist round 20: the ViRGE's hardware 3D is the Mesa 6.5.3 client on the historical DRI1 owner, behind the
  * shared DRM transport (s3v_3d_drm.c: backend, drm_driver 20, client authentication by the display lease,

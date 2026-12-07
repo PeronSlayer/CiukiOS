@@ -30,13 +30,13 @@ uint8_t *fx_vram(void) { return chip.vram; }
 uint8_t *fx_vga(void) { return chip.vga; }
 void fx_set_reg(unsigned which, uint32_t v)
 {
-    static const unsigned tags[] = {CONFIG_CHIP_ID, CRTC_OFF_PITCH, CRTC_GEN_CNTL, MEM_CNTL, SCRATCH_REG1};
+    static const unsigned tags[] = {CONFIG_CHIP_ID, CRTC_OFF_PITCH, CRTC_GEN_CNTL, MEM_CNTL, SCRATCH_REG1, CONFIG_CNTL, BUS_CNTL};
     chip.regs[DW(tags[which])] = v;
     chip_display(&chip, &entry);
 }
 uint32_t fx_get_reg(unsigned which)
 {
-    static const unsigned tags[] = {CONFIG_CHIP_ID, CRTC_OFF_PITCH, CRTC_GEN_CNTL, MEM_CNTL, SCRATCH_REG1};
+    static const unsigned tags[] = {CONFIG_CHIP_ID, CRTC_OFF_PITCH, CRTC_GEN_CNTL, MEM_CNTL, SCRATCH_REG1, CONFIG_CNTL, BUS_CNTL};
     return chip.regs[DW(tags[which])];
 }
 void fx_hang(bool hang) { chip.hang_engine = hang; }

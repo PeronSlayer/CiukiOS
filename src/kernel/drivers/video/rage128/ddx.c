@@ -72,6 +72,15 @@ void r128_arena_free(struct r128_arena *a, void *p)
 
 static struct xddx *port;
 static bool mode_lease;
+/* fx-e500cursor round 2: upstream's own switch (r128_driver.c 1239-1244:
+ * info->swCursor, no R128CursorInit), so the port never stores a cursor
+ * image through the aperture. Options must outlive the port. */
+static bool software_cursor;
+static const struct xddx_option software_cursor_option[]={{"SWcursor","on"}};
+static int port_open(const struct xddx_pci *pci,const struct xddx_services *sv)
+{ return r128_port_open(pci,sv,software_cursor?software_cursor_option:NULL,software_cursor?1:0,&port); }
+void r128_ddx_software_cursor(bool on){software_cursor=on;}
+void r128_ddx_info(struct r128_port_info *out){r128_port_info(port,out);}
 static uint8_t source_bits[512],mask_bits[512];
 static int finish(struct r128_engine *s,int e)
 {
@@ -186,7 +195,7 @@ int r128_ddx_mode(const struct xddx_pci *pci,const struct xddx_services *sv,unsi
             int e=r128_port_leave(port);if(e)return e;r128_ddx_close();
         }
     }
-    if(!port){int e=r128_port_open(pci,sv,NULL,0,&port);if(e)return e;}
+    if(!port){int e=port_open(pci,sv);if(e)return e;}
     mode_lease=true;return r128_port_enter(port,&l,&m);
 }
 int r128_ddx_mode_end(void)
@@ -285,7 +294,7 @@ int r128_ddx_start(struct r128_engine *s,const struct xddx_pci *pci,const struct
     s->fb=*fb;s->io=io;s->ddx_reclaim=reclaim_ddx;
     struct xddx_layout l={fb->bpp,fb->bpp==32||fb->bpp==24?24:fb->bpp==16&&fb->green_size==5?15:fb->bpp,fb->pitch/(fb->bpp/8)};
     struct xddx_mode m={fb->width,fb->height,0};
-    int e=mode_lease?0:r128_port_open(pci,sv,NULL,0,&port);
+    int e=mode_lease?0:port_open(pci,sv);
     if(!e && !mode_lease){s->touched=true;s->cpu_safe=false;e=r128_port_attach(port,&l,&m);}
     if(e){s->reason="ddx_start_refused";if(!port || !r128_port_fault(port)){r128_ddx_close();s->touched=false;s->cpu_safe=true;}return e;}
     struct r128_port_info i;r128_port_info(port,&i);

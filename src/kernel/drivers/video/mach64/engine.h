@@ -30,7 +30,7 @@ struct m64_engine {
     int (*dri_sync)(struct m64_engine *);
     /* f7-27: optional 3D owner, closed before the 2D stop proof runs. */
     int (*render3d_stop)(struct m64_engine *);
-    uint32_t vram_bytes;  /* MEM_CNTL size the driver already validated */
+    uint32_t vram_bytes;  /* MEM_CNTL size within the firmware VBE total (driver.c acquire) */
     uint32_t mem_cntl;    /* Read-only boot evidence, before size caps. */
     bool render3d_qualified;
     uint64_t render3d_writes;

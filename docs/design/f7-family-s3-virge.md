@@ -103,7 +103,8 @@ Display ownership, leases, the activation marker, quarantine and the
 security model stay above the driver, unchanged. `driver.c` claims the VGA
 port ranges, the 64 KiB register window (BAR0 + 16 MiB), the last page of
 video memory (cursor image; without it the port runs with Option
-`SWCursor`) and the A0000h window (font planes; without it the port reports
+`SWCursor` and its framebuffer base is a reserved, never-mapped window,
+`aperture_trap.h`, fx-e500cursor round 2) and the A0000h window (font planes; without it the port reports
 a secondary head and upstream saves the mode only). The reserved windows
 keep their addresses across stop/start, so `LeaveVT`/`EnterVT` need no
 remapping; all leases are released at stop, before the firmware may run.

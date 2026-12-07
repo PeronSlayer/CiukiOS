@@ -530,9 +530,14 @@ static int prepare(uint32_t generation)
     if (!engine || platform.lost) return -ENODEV;
     if (platform.engine && platform.owner.generation!=generation) return -EBUSY;
     /* Unused VRAM after the scanout, below the cursor page (driver.c keeps
-     * the cursor in the last page under the 0x7ff000 register alias). */
+     * the cursor in the last page under the 0x7ff000 register alias) and
+     * inside the firmware's VBE total (fx-e500cursor: the cursor page is
+     * ATIPreInit's, from MEM_CNTL; on the Armada E500 it lies above the
+     * 8323072-byte VBE total, which stays the bound). */
     uint32_t first=(engine->fb.size+4095u)&~4095u;
-    uint32_t end=(engine->cursor ? engine->cursor_offset : engine->vram_bytes)&~4095u;
+    uint32_t end=engine->vram_bytes;
+    if (engine->cursor && engine->cursor_offset<end) end=engine->cursor_offset;
+    end&=~4095u;
     if (end<=first || end-first<2u*1024u*1024u) return -ENOMEM;
     uint32_t bus=engine->io.read(engine->io.ctx,0x800u+0x4a0u); /* BUS_CNTL */
     if (bus==UINT32_MAX) return -EIO;

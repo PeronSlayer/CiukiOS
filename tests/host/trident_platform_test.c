@@ -7,6 +7,12 @@
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/trident/module.c"
 #include "kmod_family_fixture.h"
+/* The included kernel uses Ciuki's ABI constants; the host mmap constants
+ * come after it (as fbdev_test.c does). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#include <sys/mman.h>
+#pragma clang diagnostic pop
 struct ciuki_boot_info g_boot;
 static struct resource resources[NCLAIMS];
 static unsigned taken,fail_claim,mapped_count,fail_map,unmapped,syncs;
@@ -43,10 +49,24 @@ int registry_quarantine(int h,gen_t g)
 volatile uint64_t g_ticks; bool g_cpu_tsc; uint64_t g_tsc_per_ms;
 void klog(const char *fmt,...) { (void)fmt; }
 static unsigned window_releases; static uint32_t window_released_bytes;
-void vmm_release_mmio(void *w,uint32_t bytes) { assert(w && bytes); window_releases++; window_released_bytes+=bytes; free(w); }
-void *vmm_reserve_mmio(uint32_t bytes) { return calloc(1,bytes); }
+/* fx-e500cursor round 2: the aperture trap (aperture_trap.h) is the only
+ * reservation above 1 MiB; PROT_NONE host pages stand for the kernel's
+ * never-mapped window, so a store through it ends this test. */
+static void *trap_window; static uint32_t trap_bytes; static unsigned trap_reserves,trap_releases;
+void vmm_release_mmio(void *w,uint32_t bytes)
+{
+    if(w && w==trap_window) { assert(bytes==trap_bytes && !munmap(w,bytes)); trap_window=NULL; trap_releases++; return; }
+    assert(w && bytes); window_releases++; window_released_bytes+=bytes; free(w);
+}
+void *vmm_reserve_mmio(uint32_t bytes)
+{
+    if(bytes<=0x100000u) return calloc(1,bytes);   /* the DOS window is 1 MiB */
+    assert(!trap_window);
+    void *at=mmap(NULL,bytes,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); assert(at!=MAP_FAILED);
+    trap_window=at; trap_bytes=bytes; trap_reserves++; return at;
+}
 void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
-{ (void)physical; assert(cap==bytes); return ++mapped_count==fail_map?NULL:w; }
+{ (void)physical; assert(cap==bytes && w!=trap_window); return ++mapped_count==fail_map?NULL:w; }
 void vmm_revoke_mmio(void *w,uint32_t bytes) { assert(w && bytes); unmapped++; }
 static void reset(void)
 {
@@ -96,6 +116,58 @@ static void module_lifecycle(void)
     assert(!release()); trident_module_exit(); assert(window_releases==6);
     display_driver_unbind(); assert(drivers[0]==&stubs[0].driver);
 }
+/* fx-e500cursor round 2: the port's view of its cursor, set per case. */
+static struct trident_info fake_info;
+void trident_port_info(const struct xddx *p,struct trident_info *out) { (void)p; *out=fake_info; }
+static void cursor_cases(void)
+{
+    /* 9880 with 4 MiB: the page trident_dac.c clamps to (3FE000h) is mapped
+     * and the framebuffer base the port gets puts CursorOffset on it */
+    memset(&g_boot,0,sizeof(g_boot)); reset(); assert(!acquire(NULL,1024*600*2) && state.cursor_page && state.cursor_page_offset==0x3fe000u);
+    uint8_t *base=NULL;
+    assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,(void **)&base) && base+0x3fe000u==state.mapped[C_CURSOR]);
+    assert(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,2u<<20,(void **)&base)==-ENODEV);
+    base=(uint8_t *)state.mapped[C_CURSOR]-0x3fe000u;
+    fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=0x3fe000u,.cursor_image=base+0x3fe000u};
+    assert(!cursor_mismatch(&fake_info) && cursor_guard() && !state.cursor_refused);
+    fake_info.hw_cursor=false; fake_info.cursor_image=NULL; assert(!cursor_mismatch(&fake_info));   /* SWCursor */
+    /* the upstream offset without the clamp (videoRam*1024-4096): not the mapped page */
+    fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=0x3ff000u,.cursor_image=base+0x3ff000u};
+    assert(!strcmp(cursor_mismatch(&fake_info),"offset"));
+    /* the right offset, an image pointer elsewhere */
+    fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=0x3fe000u,.cursor_image=base+0x3fe400u};
+    assert(!strcmp(cursor_mismatch(&fake_info),"outside_page"));
+    /* the upload guard refuses with a record; the refusal holds for the binding */
+    state.native.cursor_available=true;
+    assert(!cursor_guard() && state.cursor_refused && !state.native.cursor_available && state.cursor_refusals==1);
+    fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=0x3fe000u,.cursor_image=base+0x3fe000u};
+    assert(!cursor_guard() && state.cursor_refusals==1);
+    assert(!release());
+    /* other chips: the page is vram-4096, as TridentHWCursorInit computes it */
+    reset(); state.pci.device=0x9910; state.vram=8u<<20;
+    assert(!acquire(NULL,1024*600*2) && state.cursor_page && state.cursor_page_offset==(8u<<20)-PAGE_SIZE);
+    assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,8u<<20,(void **)&base) && base+(8u<<20)-PAGE_SIZE==state.mapped[C_CURSOR]);
+    fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=(8u<<20)-PAGE_SIZE,.cursor_image=state.mapped[C_CURSOR]};
+    assert(!cursor_mismatch(&fake_info));
+    assert(!release());
+    /* no cursor page (the optional lease refused): Option "SWCursor"; the
+     * aperture base is the reserved, never-mapped trap, never `state` */
+    reset(); fail_claim=4;
+    assert(!acquire(NULL,1024*600*2) && !state.cursor_page);
+    void *trap_base=NULL;
+    assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&trap_base));
+    assert(trap_base && trap_base==trap_window && trap_base!=(void *)&state && trap_reserves==1);
+    assert(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,4u<<20,&trap_base) && trap_base==trap_window && trap_reserves==1);
+    assert(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,0xe0000000,8u<<20,&trap_base)==-ENOMEM);   /* larger than reserved: refused */
+    fake_info=(struct trident_info){.hw_cursor=true,.cursor_offset=0x3fe000u,.cursor_image=(uint8_t *)trap_window+0x3fe000u};
+    assert(!strcmp(cursor_mismatch(&fake_info),"unmapped"));
+    assert(!release());
+    unsigned before=window_releases;
+    trident_module_exit();
+    assert(!trap_window && trap_releases==1 && window_releases==before+2);   /* registers, VGA; the trap apart */
+    reset();
+    puts("Trident cursor: mapped page = port CursorOffset (9880 clamp, vram-4K), offset/outside/unmapped refusals, sticky guard, never-mapped SWCursor base PASS");
+}
 int main(void)
 {
     (void)kfam_bind; (void)kfam_nominate;   /* the fb-lease path is not modelled by this fixture */
@@ -141,5 +213,6 @@ int main(void)
     assert(acquire(NULL,1024*600*2)==-ENODEV);
     for(unsigned i=0;i<NCLAIMS;i++)assert(resources[i].state==RS_RELEASED);
     reset();
+    cursor_cases();
     puts("Trident platform: leases, stale generations, unaligned MMIO, partial failures, fallback guard PASS");
 }

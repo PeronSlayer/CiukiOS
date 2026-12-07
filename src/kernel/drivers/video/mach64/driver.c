@@ -22,6 +22,7 @@
  * upstream DRI rule); after each submission the DDX restores its 2D context
  * (m64_port_dri_sync). */
 #include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -88,9 +89,16 @@ static int claims[NCLAIMS]={-1,-1,-1,-1,-1,-1,-1,-1};
 static gen_t generations[NCLAIMS];
 static void *windows[NCLAIMS];
 static volatile uint8_t *mapped[NCLAIMS];
-static uint32_t register_phys,io_base,vram,cursor_page_offset;
+static uint32_t register_phys,io_base,vram,cursor_page_offset,cursor_offset;
 static int chip=-1;               /* upstream ATI_CHIP_* of the bound adapter */
 static bool acquired,cursor_ok,cursor_in_registers,blocked,marker_owned,wake_ports;
+/* fx-e500cursor: the port's cursor image was found outside the mapped page
+ * (start cross-check or an upload guard): no hardware cursor this binding. */
+static bool cursor_refused;
+static unsigned cursor_refusals;
+/* fx-e500cursor round 2: the aperture base the port gets when no page of
+ * the aperture is mapped for it (aperture_trap.h); never &engine again. */
+static struct aperture_trap trap;
 /* The firmware scanout the driver found (CRTC_GEN_CNTL, CRTC_OFF_PITCH) and
  * re-reads after every DDX exit: the evidence that the picture was kept. */
 static uint32_t firmware_crtc,firmware_pitch;
@@ -243,20 +251,29 @@ static int acquire(const struct pci_func *p,uint32_t frame_phys,uint32_t frame_b
      * has block 0 at +C00h. The chip ID rule is upstream ATIMach64ChipID's. */
     chip=m64_port_chip(p->device,MACH64_REG_READ(mapped[C_REGISTERS],CONFIG_CHIP_ID));
     if (chip<0) { (void)release(); return -ENODEV; }
-    vram=m64_port_video_ram_kb(chip,MACH64_REG_READ(mapped[C_REGISTERS],MEM_CNTL))*1024u;
+    uint32_t mem_cntl=MACH64_REG_READ(mapped[C_REGISTERS],MEM_CNTL);
+    /* vram: what this driver lets the presenter, the resident rows and the
+     * 3D heaps use, MEM_CNTL's size within the firmware's VBE total. */
+    vram=m64_port_video_ram_kb(chip,mem_cntl)*1024u;
     if (vram>bootinfo_get()->display.vram_bytes && bootinfo_get()->display.vram_bytes) vram=bootinfo_get()->display.vram_bytes;
     if (frame_bytes>vram || vram<2*PAGE_SIZE) { (void)release(); return -EINVAL; }
-    /* The 1 KiB cursor image ATIPreInit places at the top of the usable
-     * aperture: VideoRAM - 1 KiB, or below the MMIO area when the registers
-     * live in the linear aperture or the chip predates the 264VT-B
-     * (AcceleratorVideoRAM - 2 KiB). */
-    uint32_t top=vram;
-    if ((!p->bar[2] || m64_port_chip_early(chip)) && top>0x800000u-2048u) top=0x800000u-2048u;
-    uint32_t cursor=top-1024u;
-    cursor_page_offset=cursor&~(PAGE_SIZE-1u);
+    /* fx-e500cursor: the 1 KiB cursor image is where ATIPreInit puts it
+     * (CursorOffset, atipreinit.c 1783-1852): from MEM_CNTL's VideoRAM and
+     * CONFIG_CNTL's LinearSize, never from the firmware's VBE total. The
+     * Armada E500 (Rage Mobility 4c4d, 8 MiB, auxiliary BAR2) reports
+     * TotalMemory 127 x 64 KiB (8323072 bytes): a cursor page computed from
+     * that clamp was 7EF000h while the DDX stored at 7FFC00h, 10C00h past
+     * the mapped page (boot 148, kernel page fault in
+     * ATIMach64LoadCursorImage). The page is checked against the port's own
+     * CursorOffset after the start (cursor_mismatch). */
+    cursor_refused=false;
+    cursor_offset=m64_port_cursor_offset(chip,mem_cntl,MACH64_REG_READ(mapped[C_REGISTERS],CONFIG_CNTL),!p->bar[2]);
+    cursor_page_offset=cursor_offset&~(PAGE_SIZE-1u);
     uint32_t phys=frame_phys+cursor_page_offset;
     cursor_ok=cursor_in_registers=false;
-    if (cursor_page_offset>=frame_bytes && phys==register_phys) {
+    if (!cursor_offset || (cursor_offset&(PAGE_SIZE-1u))>PAGE_SIZE-1024u || cursor_offset>0x800000u-1024u) {
+        cursor_page_offset=0;   /* no image PreInit could place: SWCursor */
+    } else if (cursor_page_offset>=frame_bytes && phys==register_phys) {
         cursor_ok=cursor_in_registers=true;   /* ATIMapApertures: pCursorImage inside pMMIO */
     } else if (cursor_page_offset>=frame_bytes && (uint64_t)frame_phys+cursor_page_offset+PAGE_SIZE<=UINT32_MAX &&
                safe_extent(phys,PAGE_SIZE) && !claim(C_CURSOR,RES_MMIO,phys,PAGE_SIZE) && !window(C_CURSOR,phys,PAGE_SIZE)) {
@@ -296,11 +313,49 @@ static int sv_map(void *ctx,enum xddx_map_kind kind,uint64_t physical,uint32_t b
     if (kind==XDDX_MAP_FRAMEBUFFER && physical==pci_id.bar0 && bytes>=vram && bytes<=0x1000000u) {
         /* The driver dereferences the linear aperture only for the cursor
          * image at CursorOffset; that page alone is mapped. Without it the
-         * port runs with Option "SWCursor" and never dereferences this. */
-        *out=cursor_ok && !cursor_in_registers ? (void *)((uintptr_t)mapped[C_CURSOR]-cursor_page_offset) : (void *)&engine;
-        return 0;
+         * port runs with Option "SWCursor" (or keeps the image in the
+         * register page) and never dereferences this: it gets a reserved,
+         * never-mapped window, so a stray store faults in this module. */
+        *out=cursor_ok && !cursor_in_registers ? (void *)((uintptr_t)mapped[C_CURSOR]-cursor_page_offset) :
+             aperture_trap_base(&trap,bytes);
+        return *out ? 0 : -ENOMEM;
     }
     return -EINVAL;
+}
+/* fx-e500cursor: the port's own cursor image (pATI->pCursorImage, where
+ * ATIMach64LoadCursorImage stores 1 KiB) must be the CursorOffset this
+ * driver mapped: inside the cursor page, or the register page when
+ * ATIMapApertures found the image there. 0: consistent (or no hardware
+ * cursor, Option "SWCursor": the port never dereferences the aperture). */
+static const char *cursor_mismatch(const struct m64_info *info)
+{
+    if (!info->hw_cursor) return 0;
+    if (!cursor_ok) return "unmapped";
+    if (info->cursor_offset!=cursor_offset) return "offset";
+    uintptr_t page=(uintptr_t)(cursor_in_registers ? mapped[C_REGISTERS] : mapped[C_CURSOR]);
+    uintptr_t image=(uintptr_t)info->cursor_image;
+    if (!page || image<page || image-page>PAGE_SIZE-1024u || image-page!=(cursor_offset&(PAGE_SIZE-1u)))
+        return "outside_page";
+    return 0;
+}
+/* A refusal is a record, never a store: the hardware cursor stays off. */
+static void cursor_refuse(const char *why,const struct m64_info *info)
+{
+    cursor_refused=true;
+    if (cursor_refusals++<4)
+        klog("[mach64] cursor refused reason=%s ddx_offset=%x ddx_image=%x mapped_offset=%x page=%x in_registers=%u "
+             "video_ram=%uK vram=%u firmware_vram=%u",why,info->cursor_offset,(unsigned)(uintptr_t)info->cursor_image,
+             cursor_offset,(unsigned)(uintptr_t)(cursor_in_registers ? mapped[C_REGISTERS] : mapped[C_CURSOR]),
+             (unsigned)cursor_in_registers,info->video_ram_kb,vram,bootinfo_get()->display.vram_bytes);
+}
+static bool cursor_guard(void)
+{
+    if (cursor_refused) return false;
+    struct m64_info info;
+    m64_port_info(ddx.port,&info);
+    const char *why=cursor_mismatch(&info);
+    if (why) cursor_refuse(why,&info);
+    return !why;
 }
 static void sv_unmap(void *ctx,enum xddx_map_kind kind,void *address,uint32_t bytes)
 { (void)ctx; (void)kind; (void)address; (void)bytes; /* leases end in release() */ }
@@ -463,14 +518,20 @@ static int op_pattern(void *ctx,const struct fb_rect *r,const uint8_t bits[8],ui
     if (engine.fb.bpp==24 && (!bits || !rows_uniform(bits))) return -EOPNOTSUPP;
     engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_pattern(&ddx,r,bits,fg,bg));
 }
+/* fx-e500cursor: every image upload is checked against the mapped page
+ * first (cursor_guard); a refused cursor is not offered again. */
 static int op_cursor_set(void *ctx,const struct accel_cursor *c)
-{ (void)ctx; if (!admitted()) return -EIO; return m64ddx_cursor_set(&ddx,c); }
+{ (void)ctx; if (!admitted()) return -EIO; if (!cursor_guard()) return -EOPNOTSUPP; return m64ddx_cursor_set(&ddx,c); }
 static int op_cursor_move(void *ctx,int32_t x,int32_t y)
-{ (void)ctx; if (!admitted()) return -EIO; return m64ddx_cursor_move(&ddx,x,y); }
+{ (void)ctx; if (!admitted()) return -EIO; if (cursor_refused) return -EOPNOTSUPP; return m64ddx_cursor_move(&ddx,x,y); }
 static int op_cursor_show(void *ctx,bool show)
-{ (void)ctx; if (show && !admitted()) return -EIO; return m64ddx_cursor_show(&ddx,show); }
+{
+    (void)ctx; if (show && !admitted()) return -EIO;
+    if (cursor_refused && show) return -EOPNOTSUPP;
+    return m64ddx_cursor_show(&ddx,show);
+}
 static int op_dpms(void *ctx,int mode) { (void)ctx; return admitted() ? m64ddx_dpms(&ddx,mode) : -EOPNOTSUPP; }
-static unsigned op_caps(void *ctx) { (void)ctx; return admitted() ? m64ddx_capabilities(&ddx) : 0; }
+static unsigned op_caps(void *ctx) { (void)ctx; return admitted() ? m64ddx_capabilities(&ddx)&(cursor_refused ? ~2u : ~0u) : 0; }
 static bool op_cpu_ready(void *ctx) { (void)ctx; return engine.cpu_safe; }
 static void op_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; engine.pause=pause; engine.pause_arg=arg; }
 /* Both 3D owners close before the 2D stop; either refusing keeps the 2D
@@ -678,7 +739,8 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     m64_attach(&engine,d,&io,cursor_ok && !cursor_in_registers ? (uint8_t *)mapped[C_CURSOR] : 0,cursor_page_offset);
     engine.vram_bytes=vram;
     engine.mem_cntl=hw_read(0,MEM_CNTL);
-    resident_heap_init(&resident,d,cursor_ok?cursor_page_offset:vram,16384,"mach64-resident");
+    /* Below the cursor page and inside the firmware's VBE total. */
+    resident_heap_init(&resident,d,cursor_ok && cursor_page_offset<vram ? cursor_page_offset : vram,16384,"mach64-resident");
     engine.render3d_stop=0; /* op_stop closes the 3D owners itself */
     engine.idle=owner_idle; engine.hide=owner_hide; engine.dri_sync=owner_dri_sync;
     engine.ops=(struct accel_ops){.ctx=&engine,.sync=op_sync,.fill_rect=op_fill,.copy_rect=op_copy,.pattern_rect=op_pattern,
@@ -692,12 +754,27 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     e=m64ddx_start(&ddx,&pci_id,d,vram,cursor_ok);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
+    /* fx-e500cursor: the port's own CursorOffset after PreInit decides. A
+     * cursor image outside the mapped page is refused before any upload;
+     * the port restarts with Option "SWCursor" (no aperture dereference). */
+    const char *why_cursor=e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) {
+        cursor_refuse(why_cursor,&info);
+        if (!ddx.lease) {
+            e=m64ddx_stop(&ddx);
+            cursor_ok=false;
+            if (!e) e=m64ddx_start(&ddx,&pci_id,d,vram,false);
+            m64_port_info(ddx.port,&info);
+        }
+    }
     klog("[mach64] ddx start result=%d reason=%s chip=%04x class=%d vram=%uK mode=%ux%ux%u pitch=%u kept=%u panel=%d %ux%u "
-         "clock=%ukHz bios=%u/%s refclk=%ukHz cursor=%u@%x mmio=%x cpio=%x wake=%u arena_peak=%u",
+         "clock=%ukHz bios=%u/%s refclk=%ukHz cursor=%u@%x mmio=%x cpio=%x wake=%u arena_peak=%u "
+         "cursor_page=%x hw_cursor=%u cursor_refused=%u firmware_vram=%u",
          e,ddx.reason ? ddx.reason : "none",p->device,chip,info.video_ram_kb,d->width,d->height,d->bpp,d->pitch,
          (unsigned)info.scanout_kept,info.panel_id,info.panel_width,info.panel_height,info.panel_clock_khz,info.bios_bytes,
          rom_reason,info.ref_clock_khz,(unsigned)cursor_ok,info.cursor_offset,register_phys,info.cpio_base,
-         (unsigned)wake_ports,arena.peak);
+         (unsigned)wake_ports,arena.peak,cursor_ok ? cursor_page_offset : 0u,(unsigned)info.hw_cursor,
+         (unsigned)cursor_refused,bootinfo_get()->display.vram_bytes);
     if (e) {
         /* The port left the adapter in the firmware's mode: kept, never
          * reprogrammed, and a failed ScreenInit was undone by LeaveVT. Only
@@ -864,6 +941,10 @@ static int enter(uint16_t mode)
     if (e) m64ddx_arena_trim(&arena);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
+    /* fx-e500cursor: as at start; the application's mode stays, without a
+     * hardware cursor. */
+    const char *why_cursor=e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) cursor_refuse(why_cursor,&info);
     klog("[display] native_mach64 phase=enter mode=%x %ux%ux%u result=%d panel=%d stretch=%u clock=%ukHz",
          mode,m->width,m->height,m->bpp,e,info.panel_id,
          (unsigned)(info.panel_id>=0 && (m->width<info.panel_width || m->height<info.panel_height)),info.clock_khz);
@@ -989,6 +1070,7 @@ void mach64_module_exit(void)
         }
         if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
         linear_window=0;
+        aperture_trap_release(&trap);
     }
     mach64_3d_module_release();
     mach64_mesa_module_release();

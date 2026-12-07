@@ -13,6 +13,9 @@
               kernel's configuration);
   softfloat   differential test of that arithmetic against the host CPU;
   glue        the kernel-side event mapping (ddx.c) on the same model;
+  platform    the owner's aperture answers to the port (driver.c sv_map):
+              the cursor page, and the never-mapped trap base under
+              Option "SWCursor" (fx-e500cursor round 2);
   target      every source compiles with the kernel's flags, the combined
               object exports only s3v_port_*, needs nothing but the kernel's
               C subset, and contains no FPU/SSE instruction;
@@ -139,6 +142,17 @@ class S3VirgeDdx(unittest.TestCase):
 
     def test_kernel_glue(self):
         binary = self.build('glue', 64, 's3virge_glue_test.c', [VIDEO / 's3virge/ddx.c'])
+        run([binary])
+
+    def test_platform(self):
+        # fx-e500cursor round 2: the production owner (driver.c) on model
+        # leases; the port, DRI owner and 3D frontend are not linked and
+        # never run, as in the Trident platform fixture.
+        binary = self.out / 'platform'
+        run(['clang', '-std=c17', '-O1', '-g', *STRICT, '-fsanitize=undefined', '-fno-sanitize-recover=all',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-fno-pie', '-no-pie',
+             '-Wl,--unresolved-symbols=ignore-all',
+             '-I', ROOT / 'src/kernel/include', HOST / 's3virge_platform_test.c', '-o', binary])
         run([binary])
 
     def test_retained_restore2d(self):

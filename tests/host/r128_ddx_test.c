@@ -150,6 +150,10 @@ static void run_mode(unsigned bpp,unsigned depth)
     CHECK(!e);
     struct r128_port_info i;r128_port_info(port,&i);
     CHECK(i.accel && i.hw_cursor && i.scanout_kept);CHECK(i.cursor_offset>=VRAM-R128_PORT_TAIL_BYTES);
+    /* fx-e500cursor round 2: what the glue checks against its tail: the
+     * image at info->FB + cursor_offset, every CRTC's 1 KiB inside VRAM */
+    CHECK((const volatile uint8_t *)i.cursor_image==m.fb+i.cursor_offset);
+    CHECK(i.cursor_bytes>=1024 && i.cursor_bytes%1024==0 && i.cursor_offset+i.cursor_bytes<=VRAM);
     CHECK(!m.pll_writes);CHECK(m.regs[0x200/4]==79u<<16);
     CHECK(!r128_port_fill(port,2,3,8,7,0x12345678));CHECK(!r128_port_sync(port));
     uint32_t pixel=0;memcpy(&pixel,m.fb+3*m.pitch+2*(bpp/8),bpp/8);
@@ -356,6 +360,20 @@ static void binding(void)
     CHECK(!r128_ddx_mode(&pci,&sv,640,480,8,640));
     CHECK(!r128_ddx_mode(&pci,&sv,800,600,8,800));
     CHECK(!r128_ddx_mode_end());CHECK(!arena.bytes && !arena.in_use);
+    /* fx-e500cursor round 2: the glue's restart after a refused cursor:
+     * upstream's Option "SWcursor" (info->swCursor), no cursor, the tail
+     * untouched by uploads, rectangles still accelerated */
+    memset(&engine,0,sizeof(engine));engine.cpu_safe=engine.cursor_hidden=true;engine.cursor_offset=VRAM-R128_PORT_TAIL_BYTES;
+    static uint8_t tail[R128_PORT_TAIL_BYTES];memcpy(tail,m.fb+VRAM-R128_PORT_TAIL_BYTES,sizeof(tail));
+    r128_ddx_software_cursor(true);
+    CHECK(!r128_ddx_start(&engine,&pci,&sv,&fb,io));CHECK(engine.ops.capabilities(&engine)==1);
+    struct r128_port_info sw;r128_ddx_info(&sw);CHECK(!sw.hw_cursor && !sw.cursor_image && !sw.cursor_bytes);
+    CHECK(engine.ops.cursor_set(&engine,&cursor)<0 && engine.ops.cursor_show(&engine,true)<0);
+    CHECK(!memcmp(tail,m.fb+VRAM-R128_PORT_TAIL_BYTES,sizeof(tail)));
+    CHECK(!engine.ops.fill_rect(&engine,&r,0x2468));
+    CHECK(!engine.ops.stop(&engine));r128_ddx_close();r128_ddx_software_cursor(false);
+    r128_ddx_info(&sw);CHECK(!sw.hw_cursor && !sw.state);
+    CHECK(!arena.in_use && !arena.bytes);
     fprintf(stderr,"r128 native DDX binding: arena peak=%u/%u bytes, guarded callbacks PASS\n",arena.peak,R128_ARENA_BYTES);
     free(m.fb);
 }

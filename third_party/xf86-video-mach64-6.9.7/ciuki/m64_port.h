@@ -38,6 +38,9 @@ struct m64_info {
     bool hw_cursor;
     bool mmio_cache;                   /* OptionMMIOCache */
     uint32_t cursor_offset;            /* CursorOffset in video memory */
+    /* fx-e500cursor: pATI->pCursorImage, where ATIMach64LoadCursorImage
+     * stores the 1 KiB image (atividmem.c ATIMapApertures); NULL: none. */
+    const volatile void *cursor_image;
     uint32_t linear_base, linear_size; /* aperture the driver mapped */
     uint32_t cpio_base;                /* block I/O base (BAR1) */
     unsigned scissor_bottom;
@@ -81,6 +84,11 @@ int m64_port_attach(struct xddx *, const struct xddx_layout *, const struct xddx
 int m64_port_chip(uint16_t device, uint32_t config_chip_id);
 /* Upstream ATIPreInit's video memory size decode of MEM_CNTL for `chip`. */
 unsigned m64_port_video_ram_kb(int chip, uint32_t mem_cntl);
+/* fx-e500cursor: upstream ATIPreInit's hardware cursor image offset in the
+ * linear aperture (CursorOffset) from the same MEM_CNTL and CONFIG_CNTL
+ * values PreInit reads; mmio_in_linear: no auxiliary register aperture
+ * (BAR2). 0 when PreInit would find no linear aperture. */
+uint32_t m64_port_cursor_offset(int chip, uint32_t mem_cntl, uint32_t config_cntl, bool mmio_in_linear);
 /* Upstream's DRI rule (atiscreen.c): 3D Rage Pro and later. */
 bool m64_port_chip_dri(int chip);
 /* Chips before the 264VT-B (atipreinit.c): MMIO area kept at the tail of the

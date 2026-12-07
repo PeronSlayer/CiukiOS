@@ -25,6 +25,7 @@
 #define GEN_TEST_CNTL			(0x0c00 + 0x00D0)	// Dword offset 34
 #define CONFIG_CHIP_ID			(0x0c00 + 0x00E0)	// Dword offset 38
 #define MEM_CNTL				(0x0c00 + 0x00B0)	// Dword offset 2C
+#define CONFIG_CNTL				(0x0c00 + 0x00DC)	// Dword offset 37 (atiregs.h IOPortTag(0x1a, 0x37))
 #define DST_OFF_PITCH			(0x0c00 + 0x0100)	// Dword offset 40
 #define DST_Y_X 				(0x0c00 + 0x010C)	// Dword offset 43
 #define DST_HEIGHT				(0x0c00 + 0x0114)	// Dword offset 45
