@@ -94,3 +94,55 @@ is never a present check.
   bpp=8`, with no `fullscreen_watchdog` and no `fullscreen_refused`.
 - The `[dosvm] vbe_restore ... fn=... ax=... decision=...` record names the
   firmware service the Rage Mobility BIOS refuses.
+
+## Round 2 (2026-12-07): review fixes
+
+The review of fe0389fcd (SHIP WITH FIXES) found one regression and four
+follow-ups. All are fixed and have host cases in
+`tests/host/dosvm_e500dos_test.inc` and `tests/host/dosvm_dosvesa_test.inc`.
+
+- **F1, palette reloads at a stale DAC width (every firmware-video machine,
+  the T23 included).** A game's own 4F08h inside the VBE full screen changes
+  the adapter's width, which display.c records. `linear_palette` used the width
+  cached at entry, so the display worker reloaded an 8-bit DAC at a quarter of
+  its intensity (`c>>2`). Going back from 8 to 6 bits did the reverse, writing
+  expanded values into a 6-bit DAC.
+  - Fix: when the firmware drives the DAC, `linear_palette` reads
+    `display_fullscreen_dac_bits()`, as `dosvm_fullscreen_dac_write` does.
+  - A width change also defeats the "nothing changed" shortcut.
+  - With the cache current, `linear_grant` again gives the owner the DAC ports
+    once the widths agree. Before, a stale cache withheld them for the rest of
+    the session (the review's side effect). The host case shows the guest's
+    3C6h mask reaching the card directly, and the model catching up at the
+    reclaim.
+- **F2, assumed width after a refused 4F08h set.** The restore now asks
+  4F08h BL=01 (get), which VBE 3.0 p. 53 defines, and display.c records a
+  004Fh answer.
+  - A refused get falls back to the mode set's 6 bits (VBE 3.0 p. 26).
+  - A transport fault, or a width other than 6 or 8, still returns the session.
+  - Record:
+    `[dosvm] vbe_restore ... fn=4f08 ax= bx= error= get_ax= get_bx= get_error= width= decision=queried-width|mode-set-width|fault`.
+- **F3, protected-mode palette.** The VBE 2.0 PM palette entry (Function 0Ah
+  table, `dosvm_vbe_pm_palette`) converts entries to the adapter's width with
+  `vbe_dac_hardware()`, as the real-mode 4F09h does. The guest's model keeps
+  its own values.
+- **F4, port fallback.** Loading the palette through 3C8h/3C9h after a refused
+  4F09h now also requires a VGA-compatible controller: a valid VbeInfoBlock
+  with Capabilities D1 clear (VBE 3.0 p. 26), the same test as
+  `biosvm_video_text` (`src/kernel/vm/biosvm.c:2610`). Otherwise the refusal
+  stays a fault.
+- **F5, test depth.** DAC checks compare red, green and blue, and the 3C6h
+  mask. The guest's own 4F09h after the port fallback receives the firmware's
+  refusal.
+
+New host cases:
+
+- the guest's 4F08h 6->8 and 8->6 inside the VBE full screen, with worker
+  reloads;
+- a refused set whose get answers 8 bits (adapter 8, guest 6, expanded by bit
+  replication);
+- the PM palette at 8->6 and 6->8;
+- a non-VGA controller (D1=1) with 4F09h refused, which stays windowed.
+
+Each of the four code fixes was reverted on its own, and each time the new
+cases failed.

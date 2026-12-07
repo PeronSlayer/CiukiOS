@@ -319,7 +319,7 @@ static char area_runtime_log[256], area_proof_log[256];
 static char fs_mode_records[8][96];
 static unsigned fs_mode_record_count;
 /* fx-e500dos: the restore's firmware decisions (dosvm_vga_vbe.c vbe_restore_record). */
-static char vbe_restore_log[192];
+static char vbe_restore_log[256];
 static unsigned vbe_restore_logs;
 void klog(const char *fmt, ...)
 {

@@ -180,10 +180,10 @@ static int vbe_hardware_call(struct dosvm *v,unsigned ax,unsigned bx,uint32_t cx
  * the hardware-report schema keeps them (scripts/gen_log_schema.py). */
 enum vbe_restore_decision {
     VBE_RESTORE_FAULT,VBE_RESTORE_FIXED_DAC,VBE_RESTORE_ADAPTER_WIDTH,
-    VBE_RESTORE_MODE_SET_WIDTH,VBE_RESTORE_MODE_SET_START
+    VBE_RESTORE_MODE_SET_WIDTH,VBE_RESTORE_MODE_SET_START,VBE_RESTORE_QUERIED_WIDTH
 };
 static const char *const vbe_restore_decisions[]={
-    "fault","fixed-dac","adapter-width","mode-set-width","mode-set-start"
+    "fault","fixed-dac","adapter-width","mode-set-width","mode-set-start","queried-width"
 };
 static void vbe_restore_record(const struct dosvm *v,unsigned fn,const struct biosvm_regs *r,int e,enum vbe_restore_decision decision)
 {
@@ -191,16 +191,28 @@ static void vbe_restore_record(const struct dosvm *v,unsigned fn,const struct bi
         v->info.key.id,v->info.key.generation,v->vbe_mode,fn,(unsigned)(uint16_t)r->eax,
         (unsigned)(uint16_t)r->ebx,e,vbe_restore_decisions[decision]);
 }
+/* fx-e500dos round 2 (review F2): a refused 4F08h set is followed by the
+ * 4F08h get (BL=01); the record carries both answers and the width the
+ * palette loads then use. get ax=0000: no firmware answer to the get. */
+static void vbe_restore_dac_record(const struct dosvm *v,const struct biosvm_regs *set,int e,
+    const struct biosvm_regs *get,int ge,unsigned width,enum vbe_restore_decision decision)
+{
+    klog("[dosvm] vbe_restore vm=%u generation=%u mode=%x fn=%04x ax=%04x bx=%04x error=%d get_ax=%04x get_bx=%04x get_error=%d width=%u decision=%s",
+        v->info.key.id,v->info.key.generation,v->vbe_mode,0x4F08u,(unsigned)(uint16_t)set->eax,
+        (unsigned)(uint16_t)set->ebx,e,(unsigned)(uint16_t)get->eax,(unsigned)(uint16_t)get->ebx,ge,width,
+        vbe_restore_decisions[decision]);
+}
 /* VBE 3.0 Function 08h (p. 53) and VbeInfoBlock Capabilities D0 (p. 26):
  * a mode set returns the DAC to 6 bits per primary, D0=0 means a DAC fixed
  * at 6 bits, and a controller that cannot give the requested width selects
  * the next lower one it can. X.Org vesa asks 4F08h only when D0 is set
  * (vesa.c VESASetMode) and ignores its answer. The restore asks the guest's
- * width as before, except of a fixed DAC; a refusal or a narrower answer
- * keeps the width the adapter has (still 6 or 8) and the palette is loaded
- * converted to it (dosvm_fullscreen.c dac_native, and vbe_dac_hardware
- * below for the guest's 4F09h). Only a transport fault or a width outside
- * 6/8 ends the full screen. */
+ * width as before, except of a fixed DAC; a narrower answer, or a refusal
+ * followed by the width the firmware reports (4F08h BL=01), keeps the width
+ * the adapter has (still 6 or 8) and the palette is loaded converted to it
+ * (dosvm_fullscreen.c dac_native, and vbe_dac_hardware below for the
+ * guest's 4F09h and 4F0Ah palette entries). Only a transport fault or a
+ * width outside 6/8 ends the full screen. */
 static int vbe_restore_dac(struct dosvm *v)
 {
     unsigned want=v->vga.dac_bits==8 ? 8 : 6, have=display_fullscreen_dac_bits();
@@ -212,10 +224,26 @@ static int vbe_restore_dac(struct dosvm *v)
     int e=vbe_hardware_call(v,0x4F08,want<<8,0,0,NULL,0,&r);
     /* A refusal is the firmware's status in AX; anything else is a fault. */
     if (e && (e!=-EOPNOTSUPP || !(uint16_t)r.eax)) { vbe_restore_record(v,0x4F08,&r,e,VBE_RESTORE_FAULT); return e; }
+    if (e) {
+        /* Review F2: a firmware that refuses the set (with D0=1 already
+         * outside VBE 3.0) need not have reset its DAC at the mode set,
+         * e.g. an 8-bit DAC kept from a 24 bpp desktop. Ask the width it
+         * has (Function 08h BL=01, VBE 3.0 p. 53); display.c records a
+         * 004Fh answer's BH. Only a refused get falls back to the mode
+         * set's 6 bits (VBE 3.0 p. 26), which display.c already holds. */
+        struct biosvm_regs get={.ebx=1};
+        int ge=vbe_hardware_call(v,0x4F08,1,0,0,NULL,0,&get);
+        have=display_fullscreen_dac_bits();
+        if (ge && (ge!=-EOPNOTSUPP || !(uint16_t)get.eax)) {
+            vbe_restore_dac_record(v,&r,e,&get,ge,have,VBE_RESTORE_FAULT); return ge;
+        }
+        if (have!=6 && have!=8) { vbe_restore_dac_record(v,&r,e,&get,ge,have,VBE_RESTORE_FAULT); return -EOPNOTSUPP; }
+        vbe_restore_dac_record(v,&r,e,&get,ge,have,ge ? VBE_RESTORE_MODE_SET_WIDTH : VBE_RESTORE_QUERIED_WIDTH);
+        return 0;
+    }
     have=display_fullscreen_dac_bits();
     if (have!=6 && have!=8) { vbe_restore_record(v,0x4F08,&r,-EOPNOTSUPP,VBE_RESTORE_FAULT); return -EOPNOTSUPP; }
     if (have!=want) vbe_restore_record(v,0x4F08,&r,e,VBE_RESTORE_ADAPTER_WIDTH);
-    else if (e) vbe_restore_record(v,0x4F08,&r,e,VBE_RESTORE_MODE_SET_WIDTH);
     return 0;
 }
 /* The guest's palette entries at the adapter's DAC width (6 or 8). */
@@ -408,8 +436,13 @@ int dosvm_vbe_pm_palette(struct dosvm *v,struct v86_frame *f)
     if (dosvm_read(v,address,palette,cx*4)) return -EFAULT;
     if (v->fullscreen) dosvm_fullscreen_linear_reclaim(v); /* fx-dosvesa: model first */
     if (v->fullscreen && v->vbe_hardware) {
+        /* fx-e500dos round 2 (review F3): entries at the adapter's width,
+         * as the real-mode 4F09h below; the shadow keeps the guest's own
+         * values, read again. */
+        bool converted=vbe_dac_hardware(v,palette,cx);
         int e=vbe_hardware_call(v,0x4F09,bl,cx,dx,palette,cx*4,NULL);
         if (e) return e==-EOPNOTSUPP ? 0 : e;
+        if (converted && dosvm_read(v,address,palette,cx*4)) return -EFAULT;
     } else if (bl==0x80 && m) vbe_wait_retrace(vbe_next_retrace(v));
     for (unsigned i=0;i<cx;i++) for (unsigned k=0;k<3;k++)
         v->vga.dac[dx+i][k]=palette[4*i+2-k]&(v->vga.dac_bits==8 ? 255 : 63);

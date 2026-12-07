@@ -1036,14 +1036,24 @@ static bool linear_palette(struct dosvm *v,bool force)
 {
     const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
     if (!m || m->bpp!=8) return false;
-    unsigned bits=fullscreen_dac_bits;
+    /* fx-e500dos round 2 (review F1): the firmware holds the DAC width; a
+     * guest's own 4F08h changes it (display.c records the answer), so read
+     * it here as dosvm_fullscreen_dac_write does. A cached 6 after the
+     * guest selected 8 bits reloaded every palette change at a quarter of
+     * its intensity (c>>2) on every firmware-video machine. */
+    unsigned bits=v->vbe_hardware ? display_fullscreen_dac_bits() : fullscreen_dac_bits;
     if (bits!=6 && bits!=8) return false;
     if (!force && fullscreen_palette==v->vga.display_changes) return false;
+    bool width=bits==fullscreen_dac_bits;
     fullscreen_dac_bits=bits;
     uint32_t changes=v->vga.display_changes;
-    if (!force && fullscreen_guest_dac_bits==v->vga.dac_bits && fullscreen_mask==v->vga.dac_mask &&
+    if (!force && width && fullscreen_guest_dac_bits==v->vga.dac_bits && fullscreen_mask==v->vga.dac_mask &&
         !memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac))) { fullscreen_palette=changes; return false; }
+    /* fx-e500dos round 2 (review F4): the 3C8h/3C9h fallback also needs a
+     * VGA-compatible controller, VbeInfoBlock Capabilities D1 clear (VBE
+     * 3.0 p. 26), as biosvm.c biosvm_video_text requires. */
     bool vga=v->vbe_hardware && !(vm_u16(v->vbe_hw_info)&0x20);
+    bool vga_ports=vga && (g_boot.flags&CBI_F_VBE_CTRL_VALID) && !(g_boot.vbe_ctrl[10]&2);
     if (v->vbe_hardware && !(vga && linear_palette_ports)) {
         uint8_t palette[1024];
         /* fx-e500dos: entries at the adapter's width (dac_native), which
@@ -1060,7 +1070,7 @@ static bool linear_palette(struct dosvm *v,bool force)
          * 3.0 p. 30) keeps its DAC at 3C8h/3C9h, where the guest's own port
          * writes already go (dosvm_fullscreen_dac_write). A firmware without
          * Function 09h (VBE 2.0+) is loaded there, once decided per entry. */
-        if (!e && (uint16_t)r.eax!=0x004F && vga) {
+        if (!e && (uint16_t)r.eax!=0x004F && vga_ports) {
             linear_palette_ports=true;
             klog("[dosvm] fullscreen_palette vm=%u generation=%u fn=4f09 ax=%04x decision=dac-ports",
                 v->info.key.id,v->info.key.generation,(unsigned)(uint16_t)r.eax);

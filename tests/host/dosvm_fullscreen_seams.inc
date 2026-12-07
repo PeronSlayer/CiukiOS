@@ -32,12 +32,19 @@ static unsigned fs_dac_bits=8;
  * is the BIOS's TotalMemory figure when it differs from the aperture
  * (8323072 = 127 x 64 KiB on the E500's 8 MiB Rage Mobility). */
 static bool fs_vbe_dac_reset,fs_dac_fixed;
+/* fx-e500dos round 2 (review F2): fs_dac_set_refused refuses the 4F08h set
+ * (BL=00) and still answers the get (BL=01). fs_dac_display_model makes
+ * display_fullscreen_dac_bits() answer what display.c knows rather than the
+ * card's width: 6 after a VBE mode set (biosvm's VBE reset rule), then the
+ * BH of each 004Fh answer to 4F08h (display.c display_fullscreen_vbe). */
+static bool fs_dac_set_refused,fs_dac_display_model;
+static unsigned fs_dac_recorded=6;
 static unsigned fs_lfb_bytes;
 static unsigned fs_palette_writes;
 static unsigned fs_mask_writes;
 static uint8_t fs_palette_bytes[256*3];
 static void (*fs_dac_hook)(void);
-unsigned display_fullscreen_dac_bits(void) { CHECK(fs_display); return fs_dac_bits; }
+unsigned display_fullscreen_dac_bits(void) { CHECK(fs_display); return fs_dac_display_model ? fs_dac_recorded : fs_dac_bits; }
 static uint8_t fs_linear[DOS_VBE_BYTES];
 static unsigned fs_linear_writes;
 static unsigned fs_linear_bytes;
@@ -243,6 +250,7 @@ int display_fullscreen_begin(uint16_t mode)
   if (fs_begin_busy) { fs_begin_busy--; return -EBUSY; }
   if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true;fs_current_mode=mode;
   if (fs_vbe_dac_reset && dos_video_mode(mode)) fs_dac_bits=6;
+  if (dos_video_mode(mode)) fs_dac_recorded=6;
   fs_card.dac_mask=255; if (!display_fullscreen_native()) fs_firmware_mode_set(mode); return 0; }
 int display_fullscreen_set_mode(uint16_t mode)
 {
@@ -252,6 +260,7 @@ int display_fullscreen_set_mode(uint16_t mode)
     if (fs_mode_busy) { fs_mode_busy--; return -EBUSY; }
     if (!fs_mode_error) { fs_current_mode=mode;fs_card.dac_mask=255; if (!display_fullscreen_native()) fs_firmware_mode_set(mode); }
     if (!fs_mode_error && fs_vbe_dac_reset && dos_video_mode(mode)) fs_dac_bits=6;
+    if (!fs_mode_error && dos_video_mode(mode)) fs_dac_recorded=6;
     return fs_mode_error;
 }
 int display_fullscreen_vbe_prepare(uint16_t mode)
@@ -308,8 +317,9 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
             if (!(bl&2) || (bl&0x80)) fs_bios_start=fs_bios_pending;
         }
     } else if (ax==0x4F08) {
+        if (!bl && fs_dac_set_refused) { r->eax=0x014F;return 0; }
         if (!bl) fs_dac_bits=(r->ebx>>8)>=8 && !fs_dac_fixed ? 8 : 6;
-        r->ebx=(fs_dac_bits<<8)|bl;
+        r->ebx=(fs_dac_bits<<8)|bl; fs_dac_recorded=fs_dac_bits;
     } else if (ax==0x4F09) {
         CHECK(bytes==r->ecx*4);if (bl==0x80) task_sleep_ms(17);
         /* SeaBIOS vbe_104f09/stdvga_dac_write: each entry selects 3C8h,
