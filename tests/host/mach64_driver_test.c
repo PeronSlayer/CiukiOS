@@ -163,6 +163,7 @@ static uint32_t window_released_bytes;
 static void *trap_window;
 static uint32_t trap_capacity;
 static unsigned trap_reserves, trap_releases;
+static bool trap_fail;   /* fx-followups7 (e500cursor L2): a crowded MMIO region */
 static bool is_trap_size(uint32_t capacity) { return capacity >= 0x100000u && capacity <= 0x1000000u && capacity != DOS_VBE_LEGACY_BYTES; }
 void vmm_release_mmio(void *window, uint32_t capacity)
 {
@@ -181,6 +182,7 @@ void mach64_mesa_module_release(void) { mesa_releases++; }
 void *vmm_reserve_mmio(uint32_t capacity)
 {
     if (is_trap_size(capacity)) {
+        if (trap_fail) return 0;
         CHECK(!locks && !trap_window);
         void *at = mmap(NULL, capacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(at != MAP_FAILED);
@@ -636,6 +638,15 @@ static void fallbacks(void)
     /* memory smaller than the frame */
     setup(); fx_set_reg(FX_MEM_CNTL, 1); /* 1 MiB */
     CHECK(!activate() && logged("reason=lease_refused picture=untouched") && leases_released());
+    /* fx-followups7 (e500cursor L2): the cursor page is refused and the trap's own reservation fails
+     * (crowded MMIO region, the module holds none yet): the DDX is lost, and the start record and the
+     * fallback name the trap, not a bare -ENOMEM. The trap held by this load is set aside meanwhile. */
+    setup(); refused_owner_range = "cursor";
+    struct aperture_trap held_trap = trap; trap = (struct aperture_trap){0}; trap_fail = true;
+    const struct accel_ops *lost = activate();
+    CHECK(!lost && logged("[mach64] ddx start result=-19 reason=aperture_trap_enomem") && logged("trap_refused=8388608") &&
+          logged("[mach64] fallback=firmware reason=aperture_trap_enomem") && leases_released());
+    trap_fail = false; trap = held_trap;
     /* no free page for the cursor image: SWCursor, rectangles only */
     setup(); refused_owner_range = "cursor";
     const struct accel_ops *ops = activate();

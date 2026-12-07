@@ -982,16 +982,20 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms,
         .offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
         .panic_home=panic_home,.resident_release=resident_release};
+    aperture_trap_clear_refusal(&trap);
     int e = virge_ddx_start(&state.ddx, &state.pci, f, state.vram, state.cursor_page);
-    klog("[s3virge] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u",
-         e, state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
-         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak);
+    /* fx-followups7 (e500cursor L2): a refused trap reservation is named. */
+    const char *start_reason = e ? aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "none")
+                                 : state.ddx.reason ? state.ddx.reason : "none";
+    klog("[s3virge] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u trap_refused=%u",
+         e, start_reason, f->width, f->height, f->bpp, f->pitch,
+         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak, aperture_trap_refused(&trap));
     if (e) {
         /* The port left the adapter in the firmware's mode (a refused mode
          * never reached it; a failed ScreenInit was undone by LeaveVT). Only
          * an engine that stopped answering leaves an unproved state. */
         if (e == -ETIMEDOUT) { s->touched = true; (void)video_fault(s, "engine_timeout", e); return 0; }
-        s->reason = state.ddx.reason ? state.ddx.reason : "mode_refused";
+        s->reason = aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "mode_refused");
         (void)release();
         virge_arena_trim(&state.arena); /* lowmem2: no live port block, no backing */
         s->attempted = s->armed = false;

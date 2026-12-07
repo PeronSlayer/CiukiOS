@@ -58,7 +58,15 @@ static inline void hw_poll_point(struct hw_poll_budget *b)
  * last, observed at most HW_POLL_BULK_WORDS stores late (under 0.5 us a
  * store on the UC bus: 16 us). The access cap of hw_poll_point remains the
  * rule only while the TSC is not calibrated, when no elapsed time can be
- * read; with a calibrated TSC the stores are not counted as accesses. */
+ * read; with a calibrated TSC the stores are not counted as accesses.
+ * Uncalibrated, the cap is counted in the stores each call passes
+ * (`reads += stores`, a yield from 64): the uncached loop passes at most
+ * HW_POLL_BULK_WORDS per call, so it yields every 64 stores (every second
+ * point); the write-combining store below passes HW_POLL_BULK_WC_WORDS
+ * per full part (256 >= 64) and so yields at every such point, every 256
+ * stores, not every 64 (a shorter last part only adds to the count).
+ * fx-followups7 (q3dm17 review F2): that is the code's real behaviour; it
+ * is kept and documented, the bound for that caller being 256 stores. */
 #define HW_POLL_BULK_WORDS 32u
 /* fx-q3dm17: the same point in the write-combining store (owner.c
  * hw_write_bci_wc, bci_wc.h), once per HW_POLL_BULK_WC_WORDS stores. Each
@@ -71,7 +79,10 @@ static inline void hw_poll_point(struct hw_poll_budget *b)
  * owner's own "stalled" rate (STORE_STALLED_NS, 400 ns a word), well inside
  * R1's half millisecond. Upstream's loop (savage_fake_dma_flush) has no
  * point at all between the stores of a page. A multiple of both lines (8
- * and 16 words). */
+ * and 16 words). With no TSC calibration (before timing_calibrate, which
+ * runs before the first dispatch, so not on a booted i686 machine) the
+ * access cap decides instead: the point yields every 256 stores, at most
+ * 256 x 0.4 us = 102 us apart at the stalled rate, still inside R1. */
 #define HW_POLL_BULK_WC_WORDS 256u
 static inline void hw_poll_bulk_point(struct hw_poll_budget *b, unsigned stores)
 {

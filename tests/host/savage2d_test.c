@@ -348,7 +348,9 @@ static struct model m;
 static struct savage2d test_engine;
 /* f1-95 self-test: prime 8x2 fill, marker 4x2 fill, 4x2 BitBLT. */
 #define PROBE_DRAWS 3u
-uint64_t ktime_cycles(void) { return m.us * 1000; }
+/* fx-followups7 (q3dm17 F1): hw_clock_case reads the TSC from this value. */
+static bool tsc_override; static uint64_t tsc_override_cycles;
+uint64_t ktime_cycles(void) { return tsc_override ? tsc_override_cycles : m.us * 1000; }
 static __attribute__((unused)) void marker_delay(void) { CHECK(!locks && !initializing); m.us+=marker_cost_us; }
 static __attribute__((unused)) void marker_before_register(void)
 {
@@ -1174,9 +1176,69 @@ static void modeset_round3(unsigned bpp)
         finish();
     }
 }
+/* fx-followups7 (q3dm17 F1): the owner's clock with a calibrated TSC. owner.c
+ * hw_now caches a multiply-and-shift scale (ciuki/tsc_scale.h) of the boot
+ * calibration lazily; every other case here forces the TSC off, so the
+ * lazy cache (compare, publish, steady path, fallback) ran in no host test.
+ * The reference is the exact formula the clock used before fx-q3dm17,
+ * cycles / per_ms * 1000 + cycles % per_ms * 1000 / per_ms (floor); the
+ * header's bound is |scaled - exact| <= 1 + exact * 2^-32. */
+static __attribute__((unused)) uint64_t hw_exact_us(uint64_t cycles, uint64_t per_ms)
+{ return cycles / per_ms * 1000 + cycles % per_ms * 1000 / per_ms; }
+static __attribute__((unused)) void hw_clock_check(uint64_t cycles, uint64_t per_ms)
+{
+    tsc_override_cycles=cycles;
+    const uint64_t got=hw_now(0), exact=hw_exact_us(cycles,per_ms);
+    const uint64_t bound=1+(exact>>32);
+    CHECK(got<=exact+bound && got+bound>=exact);
+}
+static __attribute__((unused)) void hw_clock_case(void)
+{
+    const uint64_t t23=1130000;   /* the T23's Pentium III-M, 1.13 GHz (per_ms, kHz) */
+    const bool saved_tsc=g_cpu_tsc; const uint64_t saved_per_ms=g_tsc_per_ms, saved_ticks=g_ticks;
+    struct tsc_scale reference;
+    CHECK(tsc_scale_init(&reference,t23) && reference.mult==3892076558u && reference.shift==42);
+    memset(&hw_scale,0,sizeof(hw_scale));
+    tsc_override=true; g_cpu_tsc=true; g_tsc_per_ms=t23;
+    /* the first call computes and publishes the scale, and returns the
+     * scaled value; per_ms is published after mult and shift */
+    tsc_override_cycles=0; CHECK(hw_now(0)==0);
+    CHECK(hw_scale.per_ms==t23 && hw_scale.mult==reference.mult && hw_scale.shift==reference.shift);
+    /* readings across the first call and the steady path: boot, 1 us, a
+     * millisecond, a second, a minute, an hour, a day, a year of uptime */
+    static const uint64_t readings[]={1,999,1130,1129999,1130000,113000000ull,1130000000ull,67800000000ull,
+        4068000000000ull,97632000000000ull,35635680000000000ull,0x7fffffffffffffffull,UINT64_MAX};
+    uint64_t last=0;
+    for (unsigned i=0;i<sizeof(readings)/sizeof(*readings);i++) {
+        hw_clock_check(readings[i],t23);
+        const uint64_t at=hw_now(0); CHECK(at>=last); last=at;   /* nondecreasing */
+    }
+    /* the very first reading of a fresh cache is the exact value too */
+    memset(&hw_scale,0,sizeof(hw_scale));
+    hw_clock_check(4068000000000ull,t23); CHECK(hw_scale.per_ms==t23);
+    /* the steady path uses the cached pair: a zeroed multiplier reads zero
+     * (nothing recomputed from per_ms), then it is restored */
+    const uint32_t mult=hw_scale.mult; hw_scale.mult=0;
+    tsc_override_cycles=4068000000000ull; CHECK(hw_now(0)==0);
+    hw_scale.mult=mult;
+    hw_clock_check(4068000000000ull,t23);
+    /* a different calibration is recomputed (the cache keys on per_ms) */
+    g_tsc_per_ms=2000000; hw_clock_check(7200000000000ull,2000000);
+    CHECK(hw_scale.per_ms==2000000 && hw_scale.mult!=reference.mult);
+    /* a calibration below 1 MHz has no scale: the exact division, nothing cached */
+    memset(&hw_scale,0,sizeof(hw_scale)); g_tsc_per_ms=999;
+    tsc_override_cycles=1234567890123ull; CHECK(hw_now(0)==hw_exact_us(1234567890123ull,999));
+    tsc_override_cycles=999; CHECK(hw_now(0)==1000 && !hw_scale.per_ms && !hw_scale.mult);
+    /* before calibration, or without a TSC: the tick clock, as before */
+    g_tsc_per_ms=0; g_ticks=77; CHECK(hw_now(0)==77000);
+    g_tsc_per_ms=t23; g_cpu_tsc=false; g_ticks=91; CHECK(hw_now(0)==91000);
+    tsc_override=false; g_cpu_tsc=saved_tsc; g_tsc_per_ms=saved_per_ms; g_ticks=saved_ticks;
+    memset(&hw_scale,0,sizeof(hw_scale));
+}
 int main(void)
 {
     CHECK(!framebuffer_regression_main());
+    hw_clock_case();
     {
         /* Real owner activation -> imported XAA/EXA packets at indexed
          * depth. Native values are palette indices, never RGB colours. */

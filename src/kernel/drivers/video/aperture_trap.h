@@ -17,6 +17,14 @@
  * released by the module's exit with its other windows. A later request
  * larger than the reservation is refused (the port's map fails, the DDX is
  * not started) rather than handing a pointer whose tail could be mapped.
+ *
+ * fx-followups7 (e500cursor L2): the window is as large as the aperture the
+ * port asked for (Rage 128 up to 32 MiB, Mach64 8-16 MiB of the MMIO region),
+ * so on a crowded region (DOS VBE windows, the Mesa aperture, AGP) the
+ * reservation can fail, and a refused map then reads as a bare -ENOMEM that
+ * loses the DDX. `refused_bytes` keeps the size of the last refused request
+ * (0 after a request that was served) so the driver can name the cause in
+ * its start record and reason (aperture_trap_refused, aperture_trap_reason).
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_VIDEO_APERTURE_TRAP_H
 #define CIUKI_VIDEO_APERTURE_TRAP_H
@@ -24,7 +32,8 @@
 #include <stdbool.h>
 #include <ciuki/mm.h>
 
-struct aperture_trap { void *window; uint32_t bytes; };
+struct aperture_trap { void *window; uint32_t bytes; uint32_t refused_bytes; };
+#define APERTURE_TRAP_REASON "aperture_trap_enomem"
 
 /* The never-mapped base for an aperture of `bytes`, or 0 (refuse the map). */
 static inline void *aperture_trap_base(struct aperture_trap *t, uint32_t bytes)
@@ -34,8 +43,19 @@ static inline void *aperture_trap_base(struct aperture_trap *t, uint32_t bytes)
         t->window = vmm_reserve_mmio(bytes);
         t->bytes = t->window ? bytes : 0;
     }
-    return t->window && bytes <= t->bytes ? t->window : 0;
+    if (t->window && bytes <= t->bytes) { t->refused_bytes = 0; return t->window; }
+    t->refused_bytes = bytes;   /* reservation failed, or larger than the one held */
+    return 0;
 }
+/* The size of the last request refused, 0 when none (cleared by a request
+ * served and by aperture_trap_clear_refusal at the start of an attempt). */
+static inline uint32_t aperture_trap_refused(const struct aperture_trap *t)
+{ return t ? t->refused_bytes : 0; }
+static inline void aperture_trap_clear_refusal(struct aperture_trap *t)
+{ if (t) t->refused_bytes = 0; }
+/* The start-failure reason when the trap's refusal caused it, else `other`. */
+static inline const char *aperture_trap_reason(const struct aperture_trap *t, const char *other)
+{ return aperture_trap_refused(t) ? APERTURE_TRAP_REASON : other; }
 /* True when p is inside the trap window: the port was given no mapping. */
 static inline bool aperture_trap_holds(const struct aperture_trap *t, const void *p)
 {

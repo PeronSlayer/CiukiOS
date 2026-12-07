@@ -88,9 +88,11 @@ static unsigned windows;
  * never-mapped window (a store through it ends this test). sv_map may run
  * under the presenter's exclusion, as the port's map does. */
 static void *trap_window; static uint32_t trap_bytes; static unsigned trap_reserves,trap_releases;
+static bool trap_fail;   /* fx-followups7 (e500cursor L2): a crowded MMIO region */
 void *vmm_reserve_mmio(uint32_t size)
 {
     if(size>DOS_VBE_LEGACY_BYTES){
+        if(trap_fail)return NULL;
         CHECK(!trap_window);
         void *at=mmap(NULL,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);CHECK(at!=MAP_FAILED);
         trap_window=at;trap_bytes=size;trap_reserves++;return at;
@@ -193,6 +195,11 @@ int r128_ddx_start(struct r128_engine *e,const struct xddx_pci *p,const struct x
 {
     CHECK(p->vendor==0x1002 && p->bar[2]==0xf0000000 && sv->map && sv->rom);
     ddx_starts++;port_open=true;if(software)software_starts++;
+    if(software){   /* Option "SWcursor": the port maps the aperture, getting the trap (sv_map) */
+        void *base=NULL;
+        int m=sv->map(NULL,XDDX_MAP_FRAMEBUFFER,p->bar0,p->bar_bytes[0],&base);
+        if(m)return m;
+    }
     return r128_engine_init(e,f,io,cursor_mapping,e->cursor_offset);
 }
 void r128_ddx_close(void){ddx_lease=false;}
@@ -427,6 +434,19 @@ static void module_lifecycle(void)
 static void cursor_check(void)
 {
     struct accel_cursor c={0};c.mask[0]=c.image[0]=0x80000000u;
+    /* fx-followups7 (e500cursor L2): the SWcursor restart cannot reserve the
+     * trap (crowded MMIO region): the DDX is lost, and the reason and the
+     * record name the trap instead of a bare -ENOMEM. First, before any
+     * reservation succeeded in this load. */
+    fixture(); port_offset=-0x10000; trap_fail=true;
+    CHECK(display_driver_bind(&fb)==&rage128_driver && rage128_driver.eligible(&fb));
+    CHECK(!rage128_driver.attempt_begin(&filesystem));
+    CHECK(!rage128_driver.start(&fb,NULL));
+    trap_fail=false;
+    CHECK(!trap_window && !trap_reserves && cursor_refused && software && software_starts==1);
+    CHECK(engine.reason && !strcmp(engine.reason,"aperture_trap_enomem") && aperture_trap_refused(&trap)==ddx_vram);
+    rage128_driver.record();
+    CHECK(strstr(last_log,"[rage128] cursor refused reason=offset") && strstr(last_log,"restart=-12 hw_cursor=0 trap_refused=8388608"));
     /* consistent, two CRTCs (R128CursorInit: cursor_offset + c * 1 KiB) */
     fixture(); port_crtcs=2;
     const struct accel_ops *ops=activate();
@@ -464,13 +484,16 @@ static void cursor_check(void)
     CHECK(!ops->stop(ops->ctx));
     /* upload guard: consistent at start, skewed later: refused, never stored */
     fixture();
-    ops=activate(); CHECK(!cursor_refused && ops->capabilities(ops->ctx)==3);
+    ops=activate(); CHECK(!cursor_refused && !software && ops->capabilities(ops->ctx)==3);
     port_image=-0x400;
     memcpy(before,cursor_page,sizeof(before));
     exclusive=true;   /* uploads run under the presenter: no log line there */
     CHECK(ops->cursor_set(ops->ctx,&c)==-EOPNOTSUPP && ops->cursor_show(ops->ctx,true)==-EOPNOTSUPP);
     exclusive=false;
     CHECK(!memcmp(before,cursor_page,sizeof(before)) && ops->capabilities(ops->ctx)==1 && !software_starts);
+    /* fx-followups7 (e500cursor N1): the refusal at upload time selects the
+     * SWcursor option for the next port of this load. */
+    CHECK(software);
     CHECK(!strstr(last_log,"cursor refused"));
     rage128_driver.record();
     CHECK(strstr(last_log,"[rage128] cursor refused reason=outside_page") && strstr(last_log,"restart=1"));

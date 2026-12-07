@@ -1339,6 +1339,7 @@ static void mesa_submit3d(void)
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+    shard_parse3d();   /* fx-followups7: SAVAGE3D_SHARD, see savage3d_fullsize.inc */
 #ifdef SAVAGE_ASYNC_TEST
     if(argc==2 && !strcmp(argv[1],"mesa-async")) { mesa_async3d();return failures?1:0; }
     if(argc==2 && !strcmp(argv[1],"glperf2")) { glperf23d();return failures?1:0; }
@@ -1438,6 +1439,7 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"shader")) shader_precision3d();
     else if (argc==2 && !strcmp(argv[1],"variants")) backend3d(0,true);
     else for (unsigned i=0;i<6;i++) backend3d(i,i==0);
+    shard_report3d();
     printf("Savage shaded fragments=%llu\n",(unsigned long long)fragments3d);
     printf("Savage production packets/owner: positive textured Gouraud D16 probe, conversion, guards, restoration, rejection/fault containment: %s\n",failures ? "FAIL" : "PASS");
     fflush(stdout); return failures ? 1 : 0;

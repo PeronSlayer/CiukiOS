@@ -18,9 +18,16 @@ Host evidence and the full audit table: `build/codex/e500cursor-report.md`.
     Extension Core Functions 3.0, Function 00h, `TotalMemory`: number of 64 KiB
     memory blocks).
   - Rage Mobility 1002:4c4d with the auxiliary register aperture (BAR2), 8 MiB
-    (`MEM_CNTL` size 11, the E500's `vram=8192K` in
-    `docs/validation/fx-gap61-mach64ddx.md`; the boot-148 log ends before the
-    `[mach64] ddx start` record, so `MEM_CNTL` itself is not in the log).
+    (`MEM_CNTL` size 11). **Expected, not measured.** The value comes from the
+    panic arithmetic (CR2 ends in `c00`, the 0x10C00 overshoot) and from the
+    `vram=8192K` of the expected-record template in
+    `docs/validation/fx-gap61-mach64ddx.md:48` (values in angle brackets come
+    from the unit; that line is a template, not a hardware log). No E500 log
+    has a `[mach64] ddx start` record: the boot-148 log ends before it, so
+    `MEM_CNTL` itself is not in any log. The next E500 `ddx start` record is
+    the first direct evidence. Safety does not depend on it: the port's
+    `CursorOffset`/`pCursorImage` are compared with the mapped page after
+    every start and lease and before every upload.
 - `driver.c acquire` clamped the `MEM_CNTL` size to the VBE total
   (8 MiB -> 0x7F0000) and mapped the cursor page at
   `0x7F0000 - 1 KiB` -> page **0x7EF000**; `sv_map` handed the DDX
@@ -57,6 +64,10 @@ Host evidence and the full audit table: `build/codex/e500cursor-report.md`.
   at the aperture tail; the host model checks it on the E500 scenario.
 
 ## Records to check on the next E500 boot
+
+The `vram=8192K` and `cursor=1@7ffc00` values below are expected values (see
+the note on `MEM_CNTL` above), not measurements; this record is the first
+direct evidence of the E500's `MEM_CNTL` size.
 
 ```
 [mach64] ddx start result=0 reason=active chip=4c4d class=21 vram=8192K mode=1024x768x24 pitch=3072 kept=1 panel=<id> 1024x768 clock=<~65000>kHz bios=<size>/c0000 refclk=<n>kHz cursor=1@7ffc00 mmio=<BAR2> cpio=<BAR1> wake=<0|1> arena_peak=<n> cursor_page=7ff000 hw_cursor=1 cursor_refused=0 firmware_vram=8323072
@@ -132,3 +143,34 @@ Host evidence: `build/codex/e500cursor-report.md`, Round 2.
 Records to check on a Rage 128 or Trident boot: no `cursor refused` line;
 `[trident] start ... hw_cursor=1 cursor=<page> cursor_refused=0` on a
 Trident with a hardware cursor.
+
+## Follow-ups (fx-followups7, 2026-12-07)
+
+Items of the lead's review of this lane (`docs/directives/fx-followups7.md`):
+
+- **L1 (evidence wording).** The E500's `MEM_CNTL` size (8 MiB, `vram=8192K`)
+  is expected, not measured; see the note at the top of this file and the
+  one before the records to check. No E500 log has a `[mach64] ddx start`
+  record yet.
+- **N1 (Rage 128).** `cursor_refuse` now selects Option "SWcursor" itself
+  (`r128_ddx_software_cursor(true)`), so a refusal found at upload time also
+  makes the next port of the load (a `r128_ddx_mode` reopen at another bpp)
+  open without a hardware cursor, as the start and mode paths already did.
+- **L2 (trap reservation).** `aperture_trap.h` keeps the size of a refused
+  request (`refused_bytes`) when `vmm_reserve_mmio` fails or a request
+  exceeds the reservation held. Each family that uses the trap clears it at
+  the start of an attempt and, when the start fails with it set, names the
+  cause: reason `aperture_trap_enomem` (Rage 128 `engine.reason` after the
+  SWcursor restart and after a mode lease; Mach64 `ddx start` record and
+  `fallback=firmware`; S3 ViRGE and Trident `start` record and
+  `s->reason`) and a `trap_refused=<bytes>` field on the Mach64, S3 ViRGE,
+  Trident and Rage 128 (`cursor refused`) records. A lost DDX on a crowded
+  MMIO region is therefore diagnosable from the log.
+
+Records (new field, always present): `[mach64] ddx start ... firmware_vram=<n>
+trap_refused=<bytes>` (0 normally), `[s3virge] start ... trap_refused=<bytes>`,
+`[display] native_mach64 phase=enter ... clock=<n>kHz trap_refused=<bytes>`,
+`[trident] start ... cursor_refused=<n> trap_refused=<bytes>`,
+`[rage128] cursor refused ... hw_cursor=<n> trap_refused=<bytes>` and, in a
+mode lease that loses the trap, `[rage128] mode=<id> result=<e>
+reason=aperture_trap_enomem trap_refused=<bytes>`.

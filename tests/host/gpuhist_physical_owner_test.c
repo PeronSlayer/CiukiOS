@@ -38,6 +38,7 @@ const struct render3d_backend *s3virge_3d_backend(void) { return 0; }
 #define FAULT s3v_port_fault
 #define INFO s3v_port_info
 #define RESTORE2D s3v_port_restore2d
+#define PORT(name) s3v_port_##name
 #define INFO_RECORD struct s3v_info
 #define ARENA struct virge_arena
 #define ARENA_FN(name) virge_arena_##name
@@ -69,6 +70,7 @@ unsigned gpuhist_trident_sarea_bytes(void) { return 12; }
 #define FAULT trident_port_fault
 #define INFO trident_port_info
 #define RESTORE2D trident_port_restore2d
+#define PORT(name) trident_port_##name
 #define INFO_RECORD struct trident_info
 #define ARENA struct trident_arena
 #define ARENA_FN(name) trident_arena_##name
@@ -302,6 +304,14 @@ int DDX(cursor_set)(RECORD *d, const struct accel_cursor *c) { (void)d; (void)c;
 int DDX(cursor_move)(RECORD *d, int32_t x, int32_t y) { (void)d; (void)x; (void)y; ++touches; return 0; }
 int DDX(cursor_show)(RECORD *d, bool show) { (void)d; (void)show; ++touches; return 0; }
 int DDX(dpms)(RECORD *d, int m) { (void)d; (void)m; ++touches; return 0; }
+/* fx-followups7 (item 6): the port entries the owner's offscreen/flip path has called since
+ * 745fa6515 (fx-hlaccel round 2 part 3, which added s3v_port_* and trident_port_*
+ * {resident_rows, adjust_frame, wait_vblank} and their callers in s3virge/driver.c and
+ * trident/driver.c, wait_vblank/flip/resident_release, without a fixture update here). They are
+ * port-boundary calls like the DDX ones above: no hardware, a counted touch, success. */
+int PORT(resident_rows)(struct xddx *p, unsigned rows) { (void)p; (void)rows; ++touches; return 0; }
+int PORT(adjust_frame)(struct xddx *p, unsigned row) { (void)p; (void)row; ++touches; return 0; }
+int PORT(wait_vblank)(struct xddx *p) { (void)p; ++touches; return 0; }
 
 bool MATCH(void *ctx, struct xddx *p, unsigned device, unsigned bus, unsigned slot, unsigned function)
 {

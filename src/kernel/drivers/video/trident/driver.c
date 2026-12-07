@@ -1203,6 +1203,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         .offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
         .panic_home=panic_home,.resident_release=resident_release};
     state.cursor_refused = false;
+    aperture_trap_clear_refusal(&trap);
     int e = trident_ddx_start(&state.ddx, &state.pci, f, state.vram, state.cursor_page);
     /* fx-e500cursor round 2: the port's own CursorOffset after start decides.
      * An image outside the mapped page is refused before any upload and the
@@ -1221,14 +1222,14 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         }
     }
     klog("[trident] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u "
-         "hw_cursor=%u cursor=%x cursor_refused=%u",
-         e, state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
+         "hw_cursor=%u cursor=%x cursor_refused=%u trap_refused=%u",
+         e, e ? aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "none") : state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
          (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak,
-         (unsigned)info.hw_cursor, info.cursor_offset, (unsigned)state.cursor_refused);
+         (unsigned)info.hw_cursor, info.cursor_offset, (unsigned)state.cursor_refused, aperture_trap_refused(&trap));
     if (e) {
 
         if (e == -ETIMEDOUT || (state.ddx.port && trident_port_fault(state.ddx.port))) { s->touched = true; (void)video_fault(s, "engine_timeout", e); return 0; }
-        s->reason = state.ddx.reason ? state.ddx.reason : "mode_refused";
+        s->reason = aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "mode_refused");
         (void)release();
         trident_arena_trim(&state.arena);
         s->attempted = s->armed = false;
