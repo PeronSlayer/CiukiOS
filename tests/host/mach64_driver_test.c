@@ -44,10 +44,21 @@ static uint8_t bios_image[0x10000];
 /* fx-m64true: a CRTC that scans out another pitch than the DDX programmed
  * (the native desktop's functional check must refuse it). */
 static bool skew_scanout_pitch;
+/* fx-m64true round 3 (review F1): a CRTC set right but a panel the set left
+ * dark (LCD_ON clear) or unstretched, as the driver's own +C00h view reads
+ * it while a 32 bpp CRTC is in force (the firmware's reference before the
+ * set and the read-back after LeaveVT see the true registers). */
+static bool dark_panel, unstretched_panel;
 static uint32_t fx_page_read(const volatile uint8_t *page, uint32_t offset)
 {
     (void)page;
     uint32_t v = fx_reg_read(offset);
+    if (offset == 0x0c00 + 0x2a * 4 && (dark_panel || unstretched_panel) &&
+        (fx_reg_read(0x0c00 + 0x001c) & 0x700u) == 0x600u) {
+        unsigned index = fx_reg_read(0x0c00 + 0x29 * 4) & 0x3fu;
+        if (dark_panel && index == 1) v &= ~2u;                       /* LCD_GEN_CNTL: LCD_ON */
+        if (unstretched_panel && index == 4) v &= ~0x80000000u;       /* LCD_HORZ_STRETCHING: HORZ_STRETCH_EN */
+    }
     return skew_scanout_pitch && offset == 0x0c00 + 0x0014 ? v ^ (1u << 22) : v;
 }
 static void fx_page_write(const volatile uint8_t *page, uint32_t offset, uint32_t v) { (void)page; fx_reg_write(offset, v); }
@@ -104,7 +115,7 @@ static bool logged(const char *text)
 static void dump_log(void) { for (unsigned i = 0; i < line_count && i < 64; i++) fprintf(stderr, "    %s\n", lines[i]); }
 
 /* ---- registry: the framebuffer lease (handle 0) and the driver's claims ---- */
-static struct resource resources[96];
+static struct resource resources[160];   /* fx-m64true round 3: the panel-check cases claim more */
 static unsigned resource_count, claimed, released, revoked, pcis;
 static struct pci_func pci, other_display;
 static const char *refused_owner_range; /* "registers", "cursor", "io" */
@@ -819,6 +830,7 @@ static void m64true(void)
     CHECK(!modes.desktop_set(0x7c02, &next));
     if (!logged("[mach64] desktop mode=1024x768x32 id=7c02 method=native result=0 check=pass")) dump_log();
     CHECK(logged("[mach64] desktop mode=1024x768x32 id=7c02 method=native result=0 check=pass panel=4 1024x768 stretch=0"));
+    CHECK(logged("leave=0 lcd=3/3"));   /* round 3 (F1): panel and CRT lit as the firmware had them */
     CHECK(next.width == 1024 && next.height == 768 && next.bpp == 32 && next.pitch == 4096 && next.size == 4096u * 768 &&
           next.phys == 0xe0000000u && next.red_pos == 16 && next.green_pos == 8 && !next.blue_pos && next.red_size == 8);
     CHECK((fx_get_reg(FX_CRTC_GEN_CNTL) & 0x700u) == 0x600u && fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 128);
@@ -903,16 +915,38 @@ static void m64true(void)
     CHECK(n == 2 && preferred == 0x117);
     for (unsigned i = 0; i < n; i++) CHECK(list[i].id != 0x7c02);
     CHECK(modes.desktop_set(0x7c02, &next) == -EOPNOTSUPP && fx_picture_kept());   /* struck for the boot */
-    /* a refusal before any write is no strike (chip id not this function's) */
+    /* round 3 (F1): the CRTC reads back right but the set left the panel
+     * dark: the panel check strikes the mode as well */
+    line_count = 0; dark_panel = true;
+    CHECK(modes.desktop_set(0x7c01, &next) == -EIO);
+    dark_panel = false;
+    if (!logged("result=-5 check=panel_off")) dump_log();
+    CHECK(logged("[mach64] desktop mode=800x600x32 id=7c01 method=native result=-5 check=panel_off panel=4 1024x768 stretch=1"));
+    CHECK(logged("lcd=3/1"));   /* the firmware lit panel and CRT; after the set only the CRT */
+    CHECK(fx_picture_kept() && leases_released() && desktop_in_force < 0 && !engine.quarantined);
+    n = modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred);
+    CHECK(n == 1 && list[0].id == 0x7c00 && preferred == 0x117);
+    /* ... and a panel left unstretched below its size (a mistimed picture) */
+    line_count = 0; unstretched_panel = true;
+    CHECK(modes.desktop_set(0x7c00, &next) == -EIO);
+    unstretched_panel = false;
+    if (!logged("result=-5 check=panel_stretch")) dump_log();
+    CHECK(logged("[mach64] desktop mode=640x480x32 id=7c00 method=native result=-5 check=panel_stretch"));
+    CHECK(fx_picture_kept() && desktop_in_force < 0 && !engine.quarantined);
+    CHECK(!modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred) && preferred == 0x117);
+    /* a new boot (a new inventory): a refusal before any write is no strike
+     * (chip id not this function's) */
+    e500_inventory();
+    CHECK(modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred) == 3 && preferred == 0x7c02);
     fx_set_reg(FX_CONFIG_CHIP_ID, 0x5245);
     CHECK(modes.desktop_set(0x7c01, &next) == -EOPNOTSUPP && fx_picture_kept());
-    CHECK(modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred) == 2);
+    CHECK(modes.desktop_modes(list, DISPLAY_NATIVE_DESKTOP_MAX, &preferred) == 3);
     const char *what = "";
     CHECK(!fx_bad(&what));
     if (fx_bad(&what)) fprintf(stderr, "unexpected register access (m64true): %s\n", what);
     puts("fx-m64true E500: inventory (32 bpp native, 16/24 BIOS), default 1024x768x32, native set by the DDX, engine draws "
          "and cursor at 32 bpp, 3D owner offered, LeaveVT restores the BIOS mode, DOS lease round trip, panel stretch, "
-         "functional-check strike with the 16 bpp default PASS");
+         "functional-check strike with the 16 bpp default, panel check (dark, unstretched) strikes PASS");
 }
 
 /* fx-kmod K2: MACH64.CKM. The stub is nominated from the manifest alone; the fake load binds the real

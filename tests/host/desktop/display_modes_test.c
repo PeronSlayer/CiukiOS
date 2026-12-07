@@ -188,6 +188,36 @@ int main(void)
         for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) assert(desk_dd_parse(bad[i],strlen(bad[i]),&back)==-1);
         puts("PASS fx-m64true round 2 display default record: attempt before the native set, unended or fallback is failed, "
              "failed keeps the default off (firmware 16 bpp instead), new build or adapter retests, malformed refused");
+        /* Round 3 (review F2b): "failed" only for a mode the driver struck.
+         * A transient refusal (out of memory, busy) leaves 7C02h listed. */
+        struct desk_display_default tried;
+        memset(&tried,0,sizeof(tried)); tried.width=1024; tried.height=768; tried.bpp=32;
+        info.modes[3].linear=CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|CIUKI_DISPLAY_MODE_PREFERRED;
+        assert(!desk_dd_struck(&info,&tried));
+        info.mode_count=3;   /* struck: the driver withdrew it, its fallback 117h stays */
+        assert(desk_dd_struck(&info,&tried));
+        info.modes[3]=(struct ciuki_display_mode){0x7c01,800,600,32,3200,CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE,0};
+        info.mode_count=4;   /* another native mode left: still struck */
+        assert(desk_dd_struck(&info,&tried));
+        info.modes[3]=(struct ciuki_display_mode){0x7c02,1024,768,32,4096,CIUKI_DISPLAY_MODE_LINEAR,0};
+        assert(desk_dd_struck(&info,&tried));   /* a firmware entry of that geometry is not the native mode */
+        /* Round 3 (review F1): the attempt ends on the first user input
+         * after the frame that showed the default, not on the frame. */
+        struct desk_dd_pending pending={0};
+        assert(desk_dd_settle(&pending,1,7)==DESK_DD_SETTLE_NONE);          /* nothing armed */
+        pending=(struct desk_dd_pending){.armed=1};
+        assert(desk_dd_settle(&pending,0,7)==DESK_DD_SETTLE_NONE);          /* no frame yet; input during boot */
+        assert(desk_dd_settle(&pending,0,8)==DESK_DD_SETTLE_NONE);
+        assert(desk_dd_settle(&pending,1,9)==DESK_DD_SETTLE_SHOWN && pending.shown && pending.inputs==9);
+        for (int turn=0;turn<5;turn++) assert(desk_dd_settle(&pending,0,9)==DESK_DD_SETTLE_NONE);   /* dark panel: no input */
+        assert(pending.armed);   /* the attempt stays: a power-off makes the next boot skip it */
+        assert(desk_dd_settle(&pending,0,10)==DESK_DD_SETTLE_CONFIRMED && !pending.armed);
+        assert(desk_dd_settle(&pending,0,11)==DESK_DD_SETTLE_NONE);
+        pending=(struct desk_dd_pending){.armed=1};
+        assert(desk_dd_settle(&pending,-1,3)==DESK_DD_SETTLE_REPLACED && !pending.armed);   /* kernel fallback */
+        assert(desk_dd_settle(&pending,0,4)==DESK_DD_SETTLE_NONE);
+        puts("PASS fx-m64true round 3 display default record: failed only when the driver struck the mode, "
+             "removed on the first input after the frame that showed it, kept while no input arrives");
     }
     puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once; a preferred default is never saved");
     static struct ciuki_settings saver_config, saver_roundtrip;

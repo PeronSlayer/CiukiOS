@@ -44,10 +44,10 @@ driver and lists no modes), and an ATI readme that describes the ICD's behaviour
 | --- | --- | --- |
 | Default mode | The preferred default stays round 1's: the panel/boot size at 32 bpp where the DDX's native set qualifies, else 16 bpp. Windows itself has no fixed default for this chip (finding 1), and because 3D is decided per application (finding 3), True Color on the desktop costs no game its acceleration. The literal Windows 98 inbox value (640x480x8) is **not** applied; see the report's decision D1. | `src/kernel/drivers/video/mach64/driver.c` `desktop_preferred` (unchanged), `apps/desktop/desktop.c` `display_start_preferred` |
 | Display Properties | Lists every eligible linear mode: 8, 16 and 24 bpp (BIOS) and 32 bpp (native) at the panel's sizes, as S1. | `apps/control/display.c` (unchanged) |
-| 3D per application, native R3D path | A surface above the qualified envelope is refused at layout (`-EOPNOTSUPP`). A render target or depth buffer that the free heap no longer holds (`-ENOMEM`) also moves an AUTO context to software before its first frame. A context that requires hardware gets the error. A demoted context returns the backend's heap reservation. | `src/kernel/drivers/video/render3d.c:209` `demoted`, `:335`; `mach64/mach64_3d.c:129` `dimensions` |
+| 3D per application, native R3D path | A surface above the qualified envelope is refused at layout (`-EOPNOTSUPP`); a render target or depth buffer the free heap no longer holds gets `-ENOMEM`. **Corrected in round 3 (review F7):** every real program opens its context with `R3D_HARDWARE_REQUIRED` (the wire `CIUKI_R3D_OPEN`, `render3d_transport.c:78`), so it receives that error, and the per-program software fallback is `opengl32`'s (`sdk/win32/opengl32/backend.c:370-380`: a refused `open` selects the software provider for that context, `reason=provider_open_failed`, or `provider_open_busy` for a transient refusal). The `render3d.c` branch that moves a context to software itself (`:335`, with `demoted` at `:209` returning the heap reservation) is reached only by `R3D_AUTO` contexts, which no production caller creates (kernel probes use `R3D_SOFTWARE`). | `sdk/win32/opengl32/backend.c:370-380`; `src/kernel/drivers/video/render3d.c:209,335`; `mach64/mach64_3d.c:129` `dimensions` |
 | 3D per application, Mesa DRM path (GL and D3D programs) | Already per client: `mach64_mesa_layout` sizes front, back, depth and the DDX's minimum textures for the program's own drawable. A client that does not fit gets `-ENOMEM`, and `opengl32` keeps that context on the software provider (`sdk/win32/opengl32/mesa.c`, `provider=software`). A full-screen game's own mode frees the desktop's frame. Host-checked at E500 geometry. | `src/kernel/drivers/video/mach64/mesa_owner.c:38` (unchanged), `tests/host/mesa_mach64_test.c` |
 | Hardware qualification | Q2 (full size) runs at the largest geometry whose budget fits the free heap. That is the scanout's size when it fits, else 1024x768, 800x600, 640x480, 512x384, 400x300 or 320x240, no larger than the scanout. The card is 3D-capable when the engine passes there (driver rule 1). The qualified envelope bounds hardware surfaces (caps `max_width/height`). The device stays bound to the scanout generation, as before. | `mach64/mach64_3d.c:748` `mach64_3d_full_bytes`, `:760` `mach64_3d_fit`; `mach64/mach64_3d_owner.c:399` |
-| Failed default (decision 4) | A machine record `/system/settings/display-default.cfg` is written before a natively set default is applied. It is removed when a complete frame shows the mode. It becomes `failed` when the kernel's fallback replaces the mode, or when a boot never finished the attempt. A matching record keeps the default off, and the desktop then uses the firmware 16 bpp mode of that size. A different PCI id, video memory size or kernel build (the drivers are built with it) removes the record, so new hardware or a new driver tests the default again. | `apps/desktop/display_default.h`, `apps/desktop/desktop.c` `display_start_preferred`/`display_default_settle`, `apps/desktop/client.c` `desk_display_frame_commit` |
+| Failed default (decision 4) | A machine record `/system/settings/display-default.cfg` is written before a natively set default is applied. **Round 3:** it is removed, with the directory fsync'd, on the first user input after a complete frame showed the mode (not on the frame itself). It becomes `failed` when the kernel's fallback replaced a mode the driver struck, or when a boot never got as far as that input; a refusal that struck nothing (out of memory, busy) removes it. A matching record keeps the default off, and the desktop then uses the firmware 16 bpp mode of that size. A different PCI id, video memory size or kernel build (the drivers are built with it) removes the record, so new hardware or a new driver tests the default again. | `apps/desktop/display_default.h`, `apps/desktop/desktop.c` `display_start_preferred`/`display_default_settle`, `apps/desktop/client.c` `desk_display_frame_commit` |
 
 ## 3. Armada E500 numbers (host model; hardware evidence pending)
 
@@ -73,5 +73,57 @@ that case the record names `qualify=640x480` or smaller. `fullsize=0` with `reas
 Desktop records for the default:
 
 - `[desktop] display_default record=attempt mode=1024x768x32 why=before-set error=0`
-- then `record=removed why=shown`, or `record=failed ... why=fallback`
+- then `[desktop] display_default shown mode=1024x768x32 until=first_input` and, on the first key or mouse input,
+  `record=removed why=input error=0 sync=0` (round 3);
+- or `[desktop] display_default replaced ... why=fallback struck=1` and `record=failed ... why=fallback`
+  (`struck=0` removes the record instead: `why=not-struck`);
 - on a later boot after a failure: `[desktop] display_default skipped mode=1024x768x32 state=failed instead=279`
+
+## 4. Round 3 (review SHIP WITH FIXES of c4252a14d, 2026-12-08)
+
+### 4.1 Panel-aware functional check (review F1)
+
+`ATIModeSet` rewrites the LT/LT Pro/XL/Mobility panel interface as well as the CRTC: `LCD_CONFIG_PANEL`,
+`LCD_GEN_CNTL` (`LCD_ON`, `CRT_ON`), the horizontal and vertical stretch registers and `LCD_INDEX` without
+`LCD_DISPLAY_DIS` (xf86-video-mach64 6.9.7 `atimode.c` 286-334 `ATIModePreInit`, 540-664 `ATIModeCalculate`,
+870-894 and 985-1042 `ATIModeSet`; register file `atiregs.h` 1012-1030, 1136-1218, 2295-2306; index/data access
+`atimach64io.h` 363-373 `ATIMach64GetLCDReg`). Those values derive from the firmware's: the panel size fields,
+the outputs lit and the panel configuration are kept, and stretching is on exactly when the mode is smaller than the
+panel. The check after the set (`driver.c` `panel_check`) therefore compares them with the firmware's values read
+before the set, and a mismatch strikes the mode (`check=panel_off|panel_disabled|panel_config|panel_size|
+panel_stretch`), as a CRTC mismatch does; the display service then uses the firmware 16 bpp mode. LeaveVT's
+`picture=restored` also requires the firmware's outputs and stretching back (`panel_restored`). The desktop record
+gains `lcd=<firmware>/<after>` (the `LCD_ON|CRT_ON` bits: `3/3` is panel and CRT lit before and after).
+
+Limit: a register read-back proves what the chip was told, not what the panel shows. A panel the set leaves dark with
+registers that read back right is caught by the failed-default record: it ends only on a user input after the frame,
+so a user who powers off a dark panel gets the firmware 16 bpp mode on the next boot.
+
+### 4.2 Firmware DPMS (review F3)
+
+While a native desktop is in force, `monitor_power_run` uses only the driver's DPMS (`display_monitor_power_native`,
+upstream `ATISetDPMSMode` (`aticonsole.c` 97) and `ATIMach64SetDPMSMode` (`atimach64.c` 1206-1345): `LCD_ON` on a panel, the CRTC sync disables). When that
+cannot serve, the monitor stays on (`[display] monitor_power ... provider=native-desktop result=-95
+reason=no_firmware_dpms`); VBE 4F10h never runs on a natively programmed chip.
+
+### 4.3 32-bit 3D games on the E500 (review F4)
+
+Native 640x480x32, 800x600x32 and 1024x768x32 are exact matches for an XRGB8888 surface
+(`ciuki_present_choose_mode`), so every 32-bit DirectDraw or full-screen game on the E500 takes the DDX native set; on
+upd13r it took the firmware 16 bpp mode with conversion. A Direct3D or OpenGL game whose own full-screen mode is
+1024x768x32 does not fit the Mesa layout in 8 MiB (front, back, depth and the minimum textures exceed the 5 MiB heap)
+and runs in software, where a 16 bpp mode would have been accelerated. This matches the owner's decision ("as Windows
+98/2000 did": the HAL refused surfaces that did not fit, S7-S9) and is a known trial item, not a defect.
+
+### 4.4 E500 trial items
+
+1. First boot with no saved display choice: `[mach64] desktop mode=1024x768x32 ... check=pass ... lcd=3/3` (or the
+   panel's real outputs, e.g. `lcd=2/2`), the picture visible on the panel, then `display_default ... why=input` after
+   the first key or mouse input.
+2. DOS full screen and back: `[mach64] desktop leave ... picture=restored`, `[display] fullscreen_restore
+   provider=native-desktop ... base=280 result=0`, the desktop picture back.
+3. Suspend and resume: the picture back at 1024x768x32.
+4. Monitor off and on (Power Management): no `biosvm` DPMS record; the panel blanks through the DDX or stays on with
+   `reason=no_firmware_dpms`.
+5. A 32-bit DirectDraw game (native 32 bpp mode, picture visible) and a 16 bpp game (firmware mode).
+6. A 3D game at 1024x768x32 (software, F4) and at 640x480 (hardware).

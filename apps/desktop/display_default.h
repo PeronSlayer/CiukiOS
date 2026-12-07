@@ -15,9 +15,10 @@
  *   vram=<bytes>
  *   build=<kernel release>
  * "attempt" is written before the desktop applies a natively set default
- * (CIUKI_DISPLAY_MODE_NATIVE|PREFERRED) and removed once a complete frame
- * shows it; the kernel's firmware fallback turns it into "failed", and an
- * attempt left by a boot that never finished counts as failed. A record
+ * (CIUKI_DISPLAY_MODE_NATIVE|PREFERRED) and removed, durably, on the first
+ * user input after a complete frame showed it (round 3); the kernel's
+ * firmware fallback turns it into "failed" when the driver struck the mode,
+ * and an attempt left by a boot that never got that far counts as failed. A record
  * whose adapter (PCI id, video memory) or kernel build (the display driver
  * is part of it) differs from this boot's is removed: new hardware or a new
  * driver gets its default tested again. Pure functions, host-tested by
@@ -164,5 +165,41 @@ static inline uint16_t desk_dd_choose(const struct ciuki_display_info *info, con
         *action=DESK_DD_WRITE;
     }
     return preferred->id;
+}
+/* fx-m64true round 3 (review F2b): was the record's native mode struck?
+ * The display driver withdraws a native mode that failed its functional
+ * check from the inventory (and offers none once its engine is
+ * quarantined); a refusal that is no fault (out of memory, busy, a lease
+ * it could not take) leaves the mode listed. Only a struck mode is
+ * recorded as failed. */
+static inline int desk_dd_struck(const struct ciuki_display_info *info, const struct desk_display_default *r)
+{
+    for (unsigned i=0;i<info->mode_count && i<CIUKI_DISPLAY_MAX_MODES;i++) {
+        const struct ciuki_display_mode *m=&info->modes[i];
+        if ((m->linear & CIUKI_DISPLAY_MODE_NATIVE) && m->width==r->width && m->height==r->height && m->bpp==r->bpp)
+            return 0;
+    }
+    return 1;
+}
+/* Round 3 (review F1): the attempt ends when the user has handled the
+ * picture, not when a frame was committed: the first user input after the
+ * first complete frame of the default (the desktop's first_input_handled).
+ * A panel left dark shows no picture to act on; the user powers off, the
+ * attempt stays, and the next boot uses the firmware 16 bpp mode.
+ * desk_dd_settle runs once per desktop turn with the frame commit's
+ * outcome (+1 the default shown, -1 the kernel's fallback replaced it, 0
+ * none) and the desktop's count of handled inputs. */
+enum { DESK_DD_SETTLE_NONE, DESK_DD_SETTLE_SHOWN, DESK_DD_SETTLE_CONFIRMED, DESK_DD_SETTLE_REPLACED };
+struct desk_dd_pending {
+    int armed, shown;
+    uint64_t inputs;     /* handled inputs when the frame showed the default */
+};
+static inline int desk_dd_settle(struct desk_dd_pending *p, int outcome, uint64_t inputs)
+{
+    if (!p->armed) return DESK_DD_SETTLE_NONE;
+    if (outcome<0) { p->armed=p->shown=0; return DESK_DD_SETTLE_REPLACED; }
+    if (outcome>0 && !p->shown) { p->shown=1; p->inputs=inputs; return DESK_DD_SETTLE_SHOWN; }
+    if (p->shown && inputs!=p->inputs) { p->armed=p->shown=0; return DESK_DD_SETTLE_CONFIRMED; }
+    return DESK_DD_SETTLE_NONE;
 }
 #endif

@@ -244,6 +244,11 @@ uint32_t m64_port_cursor_offset(int chip, uint32_t mem_cntl, uint32_t config_cnt
 bool m64_port_chip_dri(int chip) { return chip >= ATI_CHIP_264GTPRO && chip <= ATI_CHIP_MOBILITY; }
 bool m64_port_chip_early(int chip) { return chip < ATI_CHIP_264VTB; }
 unsigned m64_port_chip_dac_bits(int chip) { return chip >= ATI_CHIP_264CT ? 8 : 6; }
+int m64_port_chip_panel_io(int chip)
+{
+    return chip == ATI_CHIP_264LT ? 1 :
+           chip == ATI_CHIP_264LTPRO || chip == ATI_CHIP_264XL || chip == ATI_CHIP_MOBILITY ? 2 : 0;
+}
 int m64_port_leave(struct xddx *p) { return xddx_leave(p); }
 int m64_port_close(struct xddx *p) { return xddx_close(p); }
 int m64_port_sync(struct xddx *p) { return xddx_sync(p); }

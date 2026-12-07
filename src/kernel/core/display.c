@@ -70,7 +70,7 @@ static int native_leave(void);
 /* As the loader would list it: linear, 5:6:5 at 16 bpp. */
 static struct ciuki_boot_display_mode native_entry(const struct display_native_desktop *n)
 { return (struct ciuki_boot_display_mode){n->id,n->width,n->height,n->bpp,n->pitch,1,(uint8_t)(n->bpp==16 ? 6 : 0)}; }
-static int native_set(const struct display_native_desktop *, struct fb_device *);
+static int native_set(const struct display_native_desktop *, struct fb_device *, uint16_t known_base);
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
 static bool fullscreen_banked;
@@ -571,6 +571,11 @@ static const struct display_native_desktop *native_find(uint16_t id)
     return 0;
 }
 static bool native_former(uint16_t id) { return id && id==native_last.id && !boot_listed_id(id) && !native_find(id); }
+/* fx-m64true round 3 (review F5): a LeaveVT that failed leaves the driver
+ * with nothing in force (it quarantined its engine) while the provider stays
+ * here; the next leave then returns 0 without giving the BIOS its mode back.
+ * That is the recovery ladder's containment, recorded as such. */
+static bool native_leave_failed;
 static int native_leave(void)
 {
     const struct display_mode_provider *p=native_provider;
@@ -579,19 +584,26 @@ static int native_leave(void)
     if (!native_enter(&ref)) return -EBUSY;
     int e=p->desktop_leave();
     native_exit(&ref);
-    klog("[display] native_desktop phase=leave base=%u result=%d",native_base,e);
+    klog("[display] native_desktop phase=leave base=%u result=%d%s",native_base,e,
+         !e && native_leave_failed ? " after=failed restored=none" : "");
+    native_leave_failed=e!=0;
     if (!e) native_provider=0;
     return e;
 }
 /* Programs the native mode (no commit): desktop_set inside the admitted
- * change. The firmware mode in force is the base the BIOS believes in. */
-static int native_set(const struct display_native_desktop *n,struct fb_device *out)
+ * change. The firmware mode in force is the base the BIOS believes in.
+ * Round 3 (review F6): a caller that knows it (the DOS session's return
+ * through native_base) passes it; a native mode recorded in fbdev after a
+ * LeaveVT (power resume) means the BIOS holds the base that LeaveVT gave
+ * back, not the loader's boot mode. */
+static int native_set(const struct display_native_desktop *n,struct fb_device *out,uint16_t known_base)
 {
     const struct display_mode_provider *p=native_bind();
     if (!p) return -ENODEV;
     if (requested_refresh) return -EOPNOTSUPP; /* the driver's own timings, no EDID rate */
-    uint16_t base=native_provider ? native_base : boot_listed_id(fbdev_get()->mode_id) ? fbdev_get()->mode_id :
-        g_boot.vbe_mode;
+    uint16_t current=fbdev_get()->mode_id;
+    uint16_t base=native_provider ? native_base : known_base ? known_base : boot_listed_id(current) ? current :
+        native_base && current && current==native_last.id ? native_base : g_boot.vbe_mode;
     struct display_binding_ref ref;
     if (!native_enter(&ref)) return -EBUSY;
     memset(out,0,sizeof(*out));
@@ -611,7 +623,7 @@ static int mode_failure(uint16_t id, const char *stage, int error);
 static int apply_native(const struct display_native_desktop *wanted,struct fb_device *out)
 {
     const struct display_native_desktop n=*wanted;
-    int e=native_set(&n,out);
+    int e=native_set(&n,out,0);
     if (!e) e=frame_commit(out);
     if (!e) {current_refresh=current_refresh_request=0;fbdev_change_clear();}
     klog("[display] native_desktop phase=set mode=%u %ux%ux%u base=%u result=%d",n.id,n.width,n.height,n.bpp,
@@ -1924,6 +1936,18 @@ static int monitor_power_run(int state)
         if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
         if (slept!=-EOPNOTSUPP) return slept;
     }
+    /* fx-m64true round 3 (review F3): a desktop mode the display driver set
+     * itself is no mode the video BIOS knows (fx-q3vbe rule), so its DPMS
+     * (VBE 4F10h, or a firmware-backed driver's) never runs on it: only
+     * the driver's own (upstream ATIMach64SetDPMSMode: LCD_ON on a panel,
+     * the CRTC sync disables), above. When that one cannot serve (no
+     * engine, quarantined, a change or a 2D operation in flight) the
+     * monitor stays on, as for a monitor without DPMS; the desktop's next
+     * idle period asks again. */
+    if (!monitor_asleep && native_provider) {
+        klog("[display] monitor_power state=%d provider=native-desktop result=%d reason=no_firmware_dpms",state,-EOPNOTSUPP);
+        return -EOPNOTSUPP;
+    }
     int e=biosvm_video_prepare();
     if (e) return e;
     if (!monitor_asleep) {
@@ -2760,7 +2784,7 @@ int display_fullscreen_end(void)
     } else if (native_desktop) {
         struct display_native_desktop wanted=*native_desktop;
         e=biosvm_video_fullscreen_end(native_base,info);
-        if (!e) e=native_set(&wanted,&next);
+        if (!e) e=native_set(&wanted,&next,native_base);   /* round 3 (F6): the BIOS's mode is native_base */
         klog("[display] fullscreen_restore provider=native-desktop mode=%u base=%u result=%d",previous.mode_id,native_base,e);
     } else {
         /* A withdrawn native desktop: the BIOS's mode, then restore()'s

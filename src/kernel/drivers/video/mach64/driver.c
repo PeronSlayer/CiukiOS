@@ -1093,6 +1093,40 @@ static unsigned desktop_count;
 static bool desktops_built;
 static uint32_t desktop_crtc,desktop_off_pitch;   /* the firmware scanout the set replaced */
 static bool desktop_reference;
+/* fx-m64true round 3 (review F1): the panel side of the functional check.
+ * On the LT/LT Pro/XL/Mobility, ATIModeSet also rewrites the panel
+ * interface (atimode.c 870-894 and 985-1042: LCD_CONFIG_PANEL,
+ * LCD_GEN_CNTL with LCD_ON/CRT_ON, the stretch registers, LCD_INDEX
+ * without LCD_DISPLAY_DIS), with values ATIModePreInit/ATIModeCalculate
+ * derive from the firmware's (atimode.c 286-334, 540-664: the panel size
+ * fields, the outputs lit, the panel configuration are kept; stretching is
+ * on exactly when the mode is smaller than the panel). A CRTC that reads
+ * back right says nothing about a panel left dark or mistimed, so the
+ * check also compares those registers with the firmware's values read
+ * before the set. Register file: atiregs.h LCD_INDEX 29h, LCD_DATA 2Ah
+ * (LT Pro and later, index in bits 0-5, ATIMach64GetLCDReg of
+ * atimach64io.h), the 264LT's HORZ_STRETCHING 32h, VERT_STRETCHING 33h,
+ * LCD_GEN_CTRL 35h; block 0 at page + C00h as registers.h. */
+#define M64_LCD_INDEX (0x0c00+0x29u*4u)
+#define M64_LCD_DATA (0x0c00+0x2au*4u)
+#define M64_LT_HORZ_STRETCHING (0x0c00+0x32u*4u)
+#define M64_LT_VERT_STRETCHING (0x0c00+0x33u*4u)
+#define M64_LT_LCD_GEN_CTRL (0x0c00+0x35u*4u)
+#define M64_LCD_REG_INDEX 0x3fu
+#define M64_LCD_DISPLAY_DIS 0x100u
+#define M64_LCD_CRT_ON 0x1u
+#define M64_LCD_LCD_ON 0x2u
+#define M64_LCD_STRETCH_EN 0x80000000u   /* HORZ_STRETCH_EN, VERT_STRETCH_EN */
+#define M64_LCD_HORZ_PANEL_SIZE 0x0ff00000u
+#define M64_LCD_VERT_PANEL_SIZE 0x003ff800u
+#define M64_LCD_DONT_SHADOW_HEND 0x4000u
+/* LCD register indices (atiregs.h 2295-2301). */
+enum { M64_LCD_CONFIG_PANEL=0, M64_LCD_GEN_CNTL=1, M64_LCD_HORZ_STRETCHING=4, M64_LCD_VERT_STRETCHING=5,
+       M64_LCD_EXT_VERT_STRETCH=6 };
+struct m64_panel_regs { uint32_t index,config,gen,horz,vert,ext_vert; };
+static struct m64_panel_regs desktop_panel;   /* the firmware's, read before the set */
+static int desktop_panel_io;                  /* m64_port_chip_panel_io of the chip; 0: none read */
+static uint32_t desktop_panel_gen;            /* LCD_GEN_CNTL after the set (the record) */
 /* The firmware's linear mode with this geometry (16 bpp means 5:6:5). */
 static uint16_t firmware_mode(unsigned width,unsigned height,unsigned bpp)
 {
@@ -1183,6 +1217,60 @@ static const char *desktop_check(const struct m64_desktop *d,const struct m64_in
     if (pitch!=(uint32_t)(d->pitch/(d->bpp/8u)/8u)<<22) return "pitch";
     return 0;
 }
+static uint32_t panel_reg(uint32_t index,unsigned which)
+{
+    hw_write(0,M64_LCD_INDEX,(index&~M64_LCD_REG_INDEX)|which);
+    return hw_peek(M64_LCD_DATA);
+}
+/* The panel registers as ATIModeSave reads them; LCD_INDEX is given back. */
+static void panel_read(int io,struct m64_panel_regs *r)
+{
+    *r=(struct m64_panel_regs){0};
+    if (io==1) {
+        r->gen=hw_peek(M64_LT_LCD_GEN_CTRL);
+        r->horz=hw_peek(M64_LT_HORZ_STRETCHING); r->vert=hw_peek(M64_LT_VERT_STRETCHING);
+    } else if (io==2) {
+        uint32_t index=hw_peek(M64_LCD_INDEX);
+        r->index=index;
+        r->config=panel_reg(index,M64_LCD_CONFIG_PANEL); r->gen=panel_reg(index,M64_LCD_GEN_CNTL);
+        r->horz=panel_reg(index,M64_LCD_HORZ_STRETCHING); r->vert=panel_reg(index,M64_LCD_VERT_STRETCHING);
+        r->ext_vert=panel_reg(index,M64_LCD_EXT_VERT_STRETCH);
+        hw_write(0,M64_LCD_INDEX,index);
+    }
+}
+/* After the set: every output the firmware lit is still lit, the panel is
+ * not display-disabled, its configuration and size are the firmware's, and
+ * stretching is on exactly when the mode is smaller than the panel (and the
+ * driver drives it, OptionPanelDisplay). 0 when the panel is as asked. */
+static const char *panel_check(const struct m64_desktop *d,const struct m64_info *info)
+{
+    if (info->panel_id<0 || !desktop_panel_io) return 0;
+    struct m64_panel_regs now;
+    panel_read(desktop_panel_io,&now);
+    desktop_panel_gen=now.gen;
+    const struct m64_panel_regs *was=&desktop_panel;
+    uint32_t lit=was->gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON);
+    if ((now.gen&lit)!=lit) return "panel_off";
+    if (desktop_panel_io==2) {
+        if (!(was->index&M64_LCD_DISPLAY_DIS) && (now.index&M64_LCD_DISPLAY_DIS)) return "panel_disabled";
+        if ((now.config^was->config)&~M64_LCD_DONT_SHADOW_HEND) return "panel_config";
+        if (((now.horz^was->horz)&M64_LCD_HORZ_PANEL_SIZE) || ((now.ext_vert^was->ext_vert)&M64_LCD_VERT_PANEL_SIZE))
+            return "panel_size";
+    }
+    bool h=info->panel_display && d->width<info->panel_width, v=info->panel_display && d->height<info->panel_height;
+    if (!!(now.horz&M64_LCD_STRETCH_EN)!=h || !!(now.vert&M64_LCD_STRETCH_EN)!=v) return "panel_stretch";
+    return 0;
+}
+/* After LeaveVT: the firmware's outputs and stretching are back. */
+static bool panel_restored(void)
+{
+    if (!desktop_panel_io) return true;
+    struct m64_panel_regs now;
+    panel_read(desktop_panel_io,&now);
+    const struct m64_panel_regs *was=&desktop_panel;
+    return !((now.gen^was->gen)&(M64_LCD_LCD_ON|M64_LCD_CRT_ON)) && !((now.horz^was->horz)&M64_LCD_STRETCH_EN) &&
+           !((now.vert^was->vert)&M64_LCD_STRETCH_EN) && !((now.index^was->index)&M64_LCD_DISPLAY_DIS);
+}
 static void desktop_pci(const struct pci_func *p)
 {
     pci_id=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=p->bar[0]&~15u,.primary=true};
@@ -1199,8 +1287,8 @@ static int desktop_leave_vt(const char *why)
     int e=p ? acquire(p,p->bar[0]&~15u,(uint32_t)d->pitch*d->height) : -ENODEV;
     if (!e) e=m64ddx_lease_end(&ddx);
     const char *seen=e ? "failed" : !desktop_reference ? "unproved" :
-        !((hw_peek(CRTC_GEN_CNTL)^desktop_crtc)&M64_CRTC_DISPLAY_BITS) && hw_peek(CRTC_OFF_PITCH)==desktop_off_pitch ?
-        "restored" : "changed";
+        !((hw_peek(CRTC_GEN_CNTL)^desktop_crtc)&M64_CRTC_DISPLAY_BITS) && hw_peek(CRTC_OFF_PITCH)==desktop_off_pitch &&
+        panel_restored() ? "restored" : "changed";
     klog("[mach64] desktop leave mode=%ux%ux%u why=%s result=%d picture=%s",d->width,d->height,d->bpp,why,e,seen);
     /* Restores: a LeaveVT that left another scanout strikes the mode. */
     if (!e && seen[0]=='c') desktops[desktop_in_force].failed=true;
@@ -1234,6 +1322,8 @@ static int desktop_enter(unsigned index)
     }
     /* The firmware scanout this set replaces: LeaveVT must give it back. */
     desktop_crtc=hw_peek(CRTC_GEN_CNTL); desktop_off_pitch=hw_peek(CRTC_OFF_PITCH); desktop_reference=true;
+    desktop_panel_io=m64_port_chip_panel_io(chip);
+    panel_read(desktop_panel_io,&desktop_panel);
     /* A new X server for the new configuration: the screens the idle port
      * retains (the firmware's kept one, an earlier desktop or application
      * layout) would not leave the arena room for a third PreInit. Nothing
@@ -1245,7 +1335,9 @@ static int desktop_enter(unsigned index)
     e=m64ddx_lease_begin(&ddx,&pci_id,d->width,d->height,d->bpp,d->pitch,vram,cursor_ok);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
+    desktop_panel_gen=0;
     const char *check=e ? "enter" : desktop_check(d,&info);
+    if (!check) check=panel_check(d,&info);   /* round 3 (F1) */
     int left=0;
     if (!e && check) {
         e=-EIO;
@@ -1256,10 +1348,11 @@ static int desktop_enter(unsigned index)
     const char *why_cursor=e ? 0 : cursor_mismatch(&info);
     if (why_cursor) cursor_refuse(why_cursor,&info);
     klog("[mach64] desktop mode=%ux%ux%u id=%x method=native result=%d check=%s panel=%d %ux%u stretch=%u clock=%ukHz "
-         "pitch=%u fallback=%x leave=%d",d->width,d->height,d->bpp,M64_DESKTOP_FIRST+index,e,check ? check : "pass",
-         info.panel_id,info.panel_width,info.panel_height,
+         "pitch=%u fallback=%x leave=%d lcd=%x/%x",d->width,d->height,d->bpp,M64_DESKTOP_FIRST+index,e,
+         check ? check : "pass",info.panel_id,info.panel_width,info.panel_height,
          (unsigned)(info.panel_id>=0 && (d->width<info.panel_width || d->height<info.panel_height)),info.clock_khz,
-         d->pitch,d->fallback,left);
+         d->pitch,d->fallback,left,desktop_panel.gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON),
+         desktop_panel_gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON));
     if (e) {
         /* A refusal before any register write (-EOPNOTSUPP, -ENOMEM,
          * -EBUSY) is not a fault; anything after is (driver rule 1). */

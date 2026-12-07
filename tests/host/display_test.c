@@ -351,6 +351,7 @@ static char panel_failure_line[256],panel_commit_line[256],panel_recovery_line[2
 static char kmod_records[8][200];
 static unsigned kmod_record_count;
 static char mode_in_force_record[256]; /* fx-e500vid: the last mode-in-force restore */
+static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true round 3 */
 void klog(const char *fmt, ...) {
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
@@ -380,7 +381,9 @@ void klog(const char *fmt, ...) {
         strstr(fmt,"transition-cost ") ? transition_costs :
         strstr(fmt,"lease_return_ms=") ? return_timing :
         strstr(fmt,"desktop_frame_ms=") ? frame_timing :
-        strstr(fmt,"fullscreen_restore provider=mode-in-force") ? mode_in_force_record : NULL;
+        strstr(fmt,"fullscreen_restore provider=mode-in-force") ? mode_in_force_record :
+        strstr(fmt,"native_desktop phase=leave ") ? native_leave_record :
+        strstr(fmt,"provider=native-desktop result=") ? native_dpms_record : NULL;
     if (out) { va_list ap;va_start(ap,fmt);vsnprintf(out,256,fmt,ap);va_end(ap); }
 }
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
@@ -583,9 +586,10 @@ int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     r->eax=0x004F;return 0;
 }
 static int fs_end_error;
+static uint16_t fs_end_mode=0x118;   /* fx-m64true round 3: the BIOS mode a native desktop replaced */
 int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
     assert(!desk_in_force);
-    assert(suspended && !fbdev_get()->present && mode==0x118); event(10);
+    assert(suspended && !fbdev_get()->present && mode==fs_end_mode); event(10);
     if (fs_end_error) return fs_end_error;
     if (fs_end_failure) return -EIO;
     mode_info(mode,info); if (firmware_banked) banked_reply(info); return 0;
@@ -1682,7 +1686,7 @@ static void native_desktop_tests(void)
     assert(!display_set(&desktop,0x7c01) && desk_sets==2 && switches==2 && fbdev_get()->mode_id==0x111);
     /* A requested refresh rate is not a native mode's (driver timings). */
     desk_fixture(); requested_refresh=60000;
-    assert(native_set(&desk_list[0],&(struct fb_device){0})==-EOPNOTSUPP && !desk_sets); requested_refresh=0;
+    assert(native_set(&desk_list[0],&(struct fb_device){0},0)==-EOPNOTSUPP && !desk_sets); requested_refresh=0;
     puts("PASS fx-m64true fallback: failed native set to the firmware 16 bpp mode, struck mode gone from the list");
 
     /* DOS full screen: LeaveVT before the BIOS, then the BIOS's base and
@@ -1713,6 +1717,53 @@ static void native_desktop_tests(void)
     assert(fbdev_get()->present && fbdev_get()->mode_id==0x7c00 && power_state_saves==0);
     desk_leave_error=0;
     puts("PASS fx-m64true power: LeaveVT before the firmware save, native set on resume, withdrawn mode to its fallback, refused LeaveVT keeps the desktop");
+
+    /* Round 3 (review F6): the BIOS mode a native desktop replaced is
+     * remembered across a DOS session and a suspend: the user's firmware
+     * 640x480x16 (111h), not the loader's boot mode 118h. */
+    desk_fixture(); dos_physical_fixture();
+    assert(!display_set(&desktop,0x111)); desk_frame();
+    assert(!display_set(&desktop,0x7c00) && native_base==0x111); desk_frame();
+    assert(!display_fullscreen_begin(0x13) && !desk_in_force && !native_provider);
+    fs_end_mode=0x111;   /* the BIOS returns to 111h, not the boot mode */
+    assert(!display_fullscreen_end() && desk_in_force==0x7c00 && native_base==0x111); desk_frame();
+    fs_end_mode=0x118;
+    assert(!display_power_suspend() && !desk_in_force);
+    assert(!display_power_resume() && desk_in_force==0x7c00 && native_base==0x111); desk_frame();
+    assert(!display_set(&desktop,0x118) && !native_provider && fbdev_get()->mode_id==0x118); desk_frame();
+    assert(!display_set(&desktop,0x7c00) && native_base==0x118); desk_frame();
+    puts("PASS fx-m64true round 3 BIOS base: the firmware mode a native desktop replaced survives a DOS session and a suspend");
+
+    /* Round 3 (review F3): no firmware DPMS (VBE 4F10h) on a natively set
+     * desktop; without the driver's own DPMS the monitor stays on. */
+    desk_fixture(); current=&desktop; dpms_calls=0; dpms_error=0; native_dpms_record[0]=0;
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    assert(monitor_power(&desktop,2)==-EOPNOTSUPP && !dpms_calls && !monitor_asleep && !switching && !suspended);
+    assert(desk_in_force==0x7c00 && !desk_leaves && fbdev_get()->present && fbdev_get()->mode_id==0x7c00);
+    assert(strstr(native_dpms_record,"provider=native-desktop result=-95 reason=no_firmware_dpms"));
+    assert(!monitor_power(&desktop,-1) && !dpms_calls);   /* awake already */
+    /* A firmware desktop keeps the firmware DPMS. */
+    assert(!display_set(&desktop,0x118)); desk_frame();
+    assert(!monitor_power(&desktop,2) && dpms_calls==1 && monitor_asleep);
+    assert(!monitor_power(&desktop,-1) && !monitor_asleep);
+    puts("PASS fx-m64true round 3 DPMS: no VBE 4F10h while a native desktop is in force");
+
+    /* Round 3 (review F5): a failed LeaveVT, then a leave with nothing in
+     * force is recorded as such (the recovery ladder's containment). */
+    desk_fixture(); native_leave_record[0]=0;
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    desk_leave_error=-EIO;
+    assert(display_set(&desktop,0x118) && native_provider && strstr(native_leave_record,"result=-5"));
+    desk_leave_error=0;
+    /* the next change's leave: the driver has nothing in force (it
+     * quarantined its engine) and answers 0 */
+    assert(!display_set(&desktop,0x118) && !native_provider && fbdev_get()->mode_id==0x118);
+    assert(strstr(native_leave_record,"result=0 after=failed restored=none")); desk_frame();
+    native_leave_record[0]=0;
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    assert(!display_set(&desktop,0x118) && strstr(native_leave_record,"result=0") &&
+           !strstr(native_leave_record,"after=failed"));   /* an ordinary leave again */
+    puts("PASS fx-m64true round 3 hand-back: a leave after a failed LeaveVT is recorded");
 }
 static void power_display_tests(void)
 {
