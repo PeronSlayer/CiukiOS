@@ -158,6 +158,17 @@ void fbdev_render3d_scanout(uint32_t offset,bool settled) {
     assert(in_section);shown_offset_seen=offset;shown_settled_seen=settled;shown_calls++;
 }
 bool fbdev_render3d_pointer_owed(void) { assert(in_section);return pointer_owed_model && shown_offset_seen && !shown_settled_seen; }
+/* fx-hostfail: drivers/fbdev.c fbdev_render3d_prepare/_prepared (fx-hlaccel round 2, 745fa6515): the
+ * owner's heap reservation is bracketed by the display's preparation, which retires an idle 2D
+ * resident lease of this mode generation first; refused while a 3D section or claim is held, a
+ * preparation is open or the generation is not the display's. */
+static int preparing;
+static unsigned prepares;
+int fbdev_render3d_prepare(uint32_t generation) {
+    if(preparing || in_section || claim_held || generation!=engine_model.fb.generation)return -EBUSY;
+    preparing=1;prepares++;return 0;
+}
+void fbdev_render3d_prepared(void) { assert(preparing);preparing=0; }
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags) { assert(phys && bytes && !flags);return true; }
 int mm_pin(struct mm_pin *p) { assert(p->generation==7 && p->alignment==4096 && p->address_mask==UINT32_MAX);p->ticket=++held_pins;return 0; }
 int mm_unpin(struct mm_pin *p,uint32_t generation) { assert(!(pci_command&4) && p->ticket && generation==7 && held_pins);p->ticket=0;held_pins--;return 0; }
@@ -494,6 +505,7 @@ int main(void) {
     assert(window_releases==(window ? 1u : 0u) && !platform.window && !platform.capacity);
     rage128_mesa_module_release(); assert(window_releases==(window ? 1u : 0u));
     puts("RAGE128.CKM exit: the Mesa platform's aperture window given back once, kept while the heap is held PASS");
+    assert(prepares && !preparing);   /* every heap reservation closed its display preparation */
     puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, "
          "power pass keeping the client (fx-legacydrm round 3), quarantine and deferred release PASS");
     puts("r128 asynchronous CCE (fx-legacydrm round 4): retained claim parked between requests with the CCE running, "
