@@ -488,16 +488,31 @@ static void about_page(struct desktop *d, struct du_canvas *c, struct desk_box c
 }
 
 /* ---- input ------------------------------------------------------------------------------------- */
+/* fx-animoff: a change of the focused control moves the default-button
+ * frame and the focus ring (about_paint): the tab strip, the command
+ * buttons and the licence button are repainted. The mouse and access-key
+ * paths changed about_focus without any damage; a click was covered only
+ * by the whole-window repaint that every activation click used to cause. */
+static void about_set_focus(struct desktop *d, int index, int control)
+{
+    if (d->sh.about_focus == control) return;
+    d->sh.about_focus = control;
+    struct desk_box content = desk_content(&d->clients[index]);
+    struct about_layout g; about_layout(content, &g);
+    for (int k = 0; k < ABOUT_TABS; k++) damage(d, about_tab(content, k));
+    damage(d, g.sysinfo); damage(d, g.copy); damage(d, g.ok);
+    if (d->sh.about_tab == ABOUT_LICENCES) damage(d, g.licences);
+}
 /* Returns 1 when the click was handled (the window swallows every click). */
 static int about_click(struct desktop *d, int index, struct desk_box content, int x, int y)
 {
     struct about_layout g; about_layout(content, &g);
     for (int k = 0; k < ABOUT_TABS; k++)
         if (desk_contains(about_tab(content, k), x, y)) { d->sh.about_focus = ABOUT_FOCUS_TABS; about_select_tab(d, index, k); damage(d, desk_outer(&d->clients[index])); return 1; }
-    if (desk_contains(g.sysinfo, x, y)) { d->sh.about_focus = ABOUT_FOCUS_SYSINFO; about_activate(d, index, ABOUT_FOCUS_SYSINFO); return 1; }
-    if (desk_contains(g.copy, x, y)) { d->sh.about_focus = ABOUT_FOCUS_COPY; about_activate(d, index, ABOUT_FOCUS_COPY); return 1; }
+    if (desk_contains(g.sysinfo, x, y)) { about_set_focus(d, index, ABOUT_FOCUS_SYSINFO); about_activate(d, index, ABOUT_FOCUS_SYSINFO); return 1; }
+    if (desk_contains(g.copy, x, y)) { about_set_focus(d, index, ABOUT_FOCUS_COPY); about_activate(d, index, ABOUT_FOCUS_COPY); return 1; }
     if (desk_contains(g.ok, x, y)) { desk_request_close(d, index); return 1; }
-    if (d->sh.about_tab == ABOUT_LICENCES && desk_contains(g.licences, x, y)) { d->sh.about_focus = ABOUT_FOCUS_LICENCES; about_open_licences(d); return 1; }
+    if (d->sh.about_tab == ABOUT_LICENCES && desk_contains(g.licences, x, y)) { about_set_focus(d, index, ABOUT_FOCUS_LICENCES); about_open_licences(d); return 1; }
     if (d->sh.about_tab != ABOUT_GENERAL && desk_contains(g.view, x, y) && x >= g.view.x + g.view.w - ABOUT_SCROLL_W - 1) {
         int max = about_scroll_max(content), span = g.view.h > 2 ? g.view.h - 2 : 1;
         about_scroll_to(d, index, max ? (y - g.view.y - 1) * (max + g.rows) / span - g.rows / 2 : 0);   /* the thumb centres on the click */
@@ -556,8 +571,8 @@ static int about_key(struct desktop *d, int index, unsigned code)
                                    code == DU_KEY_PGDN ? at + g.rows - 1 : code == DU_KEY_HOME ? 0 : max);
         return 1;
     }
-    if (label_key(_("&System Information..."), code)) { d->sh.about_focus = ABOUT_FOCUS_SYSINFO; about_activate(d, index, ABOUT_FOCUS_SYSINFO); }
-    else if (label_key(_("&Copy"), code)) { d->sh.about_focus = ABOUT_FOCUS_COPY; about_activate(d, index, ABOUT_FOCUS_COPY); }
-    else if (d->sh.about_tab == ABOUT_LICENCES && label_key(_("&License files..."), code)) { d->sh.about_focus = ABOUT_FOCUS_LICENCES; about_open_licences(d); }
+    if (label_key(_("&System Information..."), code)) { about_set_focus(d, index, ABOUT_FOCUS_SYSINFO); about_activate(d, index, ABOUT_FOCUS_SYSINFO); }
+    else if (label_key(_("&Copy"), code)) { about_set_focus(d, index, ABOUT_FOCUS_COPY); about_activate(d, index, ABOUT_FOCUS_COPY); }
+    else if (d->sh.about_tab == ABOUT_LICENCES && label_key(_("&License files..."), code)) { about_set_focus(d, index, ABOUT_FOCUS_LICENCES); about_open_licences(d); }
     return 1;
 }

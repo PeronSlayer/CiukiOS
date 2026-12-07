@@ -953,6 +953,10 @@ struct desktop {
      * those rows again; repaint outside it is composed whole). */
     struct desk_damage completion_owed;
     int completion_paid; /* this frame's share of the debt is admitted */
+    /* fx-animoff: a lost screen is being repainted as debt (compositor.c
+     * completion_repair_begin): 1 while its rows are owed, 2 in the frame
+     * that began it (that frame's screen is lost by definition). */
+    int completion_repair;
     /* fx-animhw2 round 8, one frame only (compositor.c completion_copy_share):
      * rows of the debt admitted at the destination of this frame's window
      * copy (the copy leaves them out, the move composes them), and the rows
@@ -2322,6 +2326,14 @@ void desk_hold_changed_pending(struct desktop *);
  * in slices within the refresh like an abandoned hold's box, not composed
  * in one frame. Nothing is owed without a clock or on a lost screen. */
 void desk_completion_owe(struct desktop *, struct desk_box box);
+/* fx-animoff: the same in Windows' paint order: the frame of window `only`
+ * (or of every window inside `box`: DESK_OWE_EVERY_FRAME; none:
+ * DESK_OWE_NO_FRAMES) is composed with the change (WM_NCPAINT) and only
+ * the rest is debt, paid from the box's top (WM_PAINT); `except` is a
+ * window that leaves the screen with the change (-1: none). */
+#define DESK_OWE_EVERY_FRAME (-1)
+#define DESK_OWE_NO_FRAMES (-2)
+void desk_completion_owe_framed(struct desktop *, struct desk_box box, int only, int except);
 /* fx-animhw2 round 8: a window copy was planned just now (client.c
  * desk_move); whether damage was added inside `box` since. */
 void desk_copy_planned(struct desktop *);

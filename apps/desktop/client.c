@@ -2235,6 +2235,23 @@ static void animation_at_once(struct desktop *d, struct desk_box from, int kind,
         desk_completion_owe(d,desk_outer(&d->clients[index])); desk_completion_owe(d,btn);
     } else if (hold.w>0 && hold.h>0) desk_completion_owe(d,hold);
 }
+/* fx-animoff (owner decision 2026-12-06): with animations off (Effects,
+ * Safe Mode) the change is on the screen with the next frame, as on
+ * Windows 98, and painted in Windows' order within the refresh
+ * (compositor.c desk_completion_owe_framed): the frames of the windows
+ * there with the change, the client areas from their top as debt. A
+ * 760x520 window was composed whole in one frame of 47 to 53 ms. A window
+ * leaving the screen (`closing`: close, minimise, a sheet put away) has no
+ * frame of its own to keep; a restore out of its taskbar button changes
+ * the window and the button, not the path between them. */
+static void animation_off(struct desktop *d, struct desk_box from, int kind, struct desk_box hold, int index, int closing)
+{
+    if (!d->shell || !d->now_ns || index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return;
+    struct desk_box btn=desk_task_button(d,index);
+    if (kind==DESK_ANIM_RESTORE && from.x==btn.x && from.y==btn.y && from.w==btn.w && from.h==btn.h)
+        hold=desk_outer(&d->clients[index]);
+    if (hold.w>0 && hold.h>0) desk_completion_owe_framed(d,hold,closing ? DESK_OWE_EVERY_FRAME : index,closing ? index : -1);
+}
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
@@ -2262,7 +2279,14 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     desk_sprite_drop(d);
     d->animation.active=0; d->animation.count=0; d->animation.client=-1; d->animation.launch=0;
     d->animation.sheet_out=0; d->animation.from_button=0; d->animation.last_age=0;
-    if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return 0;
+    /* fx-animoff: also while a lost screen is repainted as debt
+     * (compositor.c completion_repair_begin): no hold or image can be
+     * taken from a RAM frame whose rows are still owed. */
+    if (!desk_animations_enabled(d) || d->completion_repair) {
+        animation_off(d,from,kind,hold,index,!at_end || kind==DESK_ANIM_MINIMISE || kind==DESK_ANIM_CLOSE);
+        return 0;
+    }
+    if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0) return 0;
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
     if (stale && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
     if (desk_accel_prepare_timing) {
@@ -2513,7 +2537,11 @@ void desk_animate_close(struct desktop *d, int i)
          * owned dialog hidden with its motion, then destroyed). */
         struct desk_box o=desk_outer(c), in; const struct desk_hold *h=&d->animation.hold;
         int held=h->active && desk_intersect(h->box,o,&in) && in.w==o.w && in.h==o.h;
-        if (d->shell && d->now_ns && desk_animations_enabled(d) && !held) desk_completion_owe(d,o);
+        if (d->shell && d->now_ns && !held) {
+            /* fx-animoff: with animations off as well, in Windows' order. */
+            if (desk_animations_enabled(d)) desk_completion_owe(d,o);
+            else desk_completion_owe_framed(d,o,DESK_OWE_EVERY_FRAME,i);
+        }
         return;
     }
     if (animation_sheet(d,c,&edge)) animation_sheet_start(d,i,edge,1);
@@ -3098,10 +3126,16 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
      * both places. Damage added since the copy was planned stays a
      * change, on owed rows too: a program's repaint at the intermediate
      * place is not where the copy's source is owed. */
+    /* fx-animoff: nor is damage that was there when the copy was planned:
+     * the first move accepted it (`clean` below) and the compositor cuts
+     * it out of the copy at the destination and at its translated source
+     * with the final rectangle (compositor.c copy_cut), wherever the
+     * window ends. Only damage added since the plan is at an intermediate
+     * place. A program's 33-row repaint before a drag's two moves in one
+     * refresh composed the window at both places (34,771 us). */
     for (unsigned k=0;continuing && k<d->damage.count;k++) {
         struct desk_box touched;
-        if (desk_intersect(d->damage.boxes[k],carried,&touched) &&
-            (desk_completion_owed_px(d,touched)<(uint64_t)touched.w*(uint64_t)touched.h || desk_copy_changed(d,touched))) continuing=0;
+        if (desk_intersect(d->damage.boxes[k],carried,&touched) && desk_copy_changed(d,touched)) continuing=0;
     }
     /* fx-deskurgent: a new copy no longer needs a clean source. Damage inside
      * the carried rectangle at the position this move starts from (a picture
@@ -3168,6 +3202,13 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         }
         d->copy_pending=1; d->copy_client=i;
     }
+    /* fx-animoff: a window the scene does not show (launched and waiting
+     * for its first frame, minimised, hidden) changes no pixel when it
+     * moves. desk_scene_reconcile damages its outer box when it appears
+     * and the place it was shown at when it disappeared. CREATE_WINDOW's
+     * move to the cascade place damaged both boxes of a window nobody had
+     * seen: 49,000 px composed with the next frame for nothing. */
+    if (!copy && !desk_scene_visible(d,c)) return;
     struct desk_damage *damage=copy ? &d->move_damage : &d->damage;
     /* Drop intermediate move footprints: RAM/scanout still hold the original. */
     if (copy && continuing) {

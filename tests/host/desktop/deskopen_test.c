@@ -1024,7 +1024,14 @@ static void completion_round8_scanout(int how)
 }
 static void completion_round8_scanout_lease(void) { completion_round8_scanout(0); }
 static void completion_round8_scanout_engine(void) { completion_round8_scanout(1); }
-/* The same with a debt and no hold: the recovery frame pays it whole. */
+/* The same with a debt and no hold. Round 8 had the recovery frame pay it
+ * whole (rule 6: 131 ms at 1280x1024 and 100 ns a pixel). fx-animoff (owner
+ * decision 2026-12-06, absolute fluidity also without animations): a lost
+ * screen is repainted as debt (compositor.c completion_repair_begin), as
+ * Windows 98 repaints every invalidated window after a mode change or a
+ * full-screen program: every frame within the budget, the screen painted
+ * from its top (no garbage above a painted row), and the old debt is part
+ * of it (paid with the screen, not left over it). */
 static void completion_round8_scanout_debt(void)
 {
     W=1280; H=1024; setup(); settle();
@@ -1039,13 +1046,22 @@ static void completion_round8_scanout_debt(void)
     d.scanout_valid=0; d.restore_cpu_frame=1; d.cursor_dirty=1;
     desk_damage_add(&d.damage,ROUND8_FULL,W,H);
     for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;
-    memset(&d.frame_stats,0,sizeof(d.frame_stats));
-    d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame());
-    uint64_t garbage=count_colour(ROUND8_FULL,0xff00ffu);
-    if (garbage) fprintf(stderr,"round8 scanout (debt): garbage_px=%llu after the recovery frame\n",(unsigned long long)garbage);
-    assert(!garbage && box_complete(ROUND8_FULL) && !d.completion_slicing && !d.completion_owed.count);
+    unsigned frames=0; uint64_t worst=0, garbage=(uint64_t)W*H;
+    while ((d.completion_owed.count || d.completion_repair || d.damage.count || d.present_damage.count) && frames<200) {
+        uint64_t cost=round7_frame(); frames++;
+        if (cost>worst) worst=cost;
+        assert(cost<=DESK_FRAME_NS*13u/16u);   /* compositor.c DESK_HOLD_FRAME_NS */
+        uint64_t left=count_colour(ROUND8_FULL,0xff00ffu);
+        assert(left<=garbage); garbage=left;
+        int first=-1;   /* top first: no garbage above the first row that still shows it */
+        for (int y=0;y<(int)H && first<0;y++) for (int x=0;x<(int)W;x++) if ((screen[(size_t)y*W+(size_t)x]&0xffffffu)==0xff00ffu) { first=y; break; }
+        if (first>0) assert(box_complete((struct desk_box){0,0,(int)W,first}));
+    }
+    if (garbage) fprintf(stderr,"round8 scanout (debt): garbage_px=%llu after %u frames\n",(unsigned long long)garbage,frames);
+    assert(frames>1 && !garbage && box_complete(ROUND8_FULL) && !d.completion_slicing && !d.completion_owed.count && !d.completion_repair);
     round8_done();
-    puts("PASS Round 8 untrusted screen with a debt open: the recovery frame pays the whole debt, exact scene");
+    printf("PASS Round 8 untrusted screen with a debt open: repainted as debt from the top in %u frames, max_us=%llu within the budget, exact scene (fx-animoff)\n",
+        frames,(unsigned long long)(worst/1000u));
 }
 /* Round 9 (sixth ship review): the reviewer's production-path scenarios.
  * DESKOPEN_ONLY=round9-<name> runs one against the frozen Round 8 source. */
@@ -1465,6 +1481,7 @@ static void completion_round9_loss_restore(void) { completion_round9_loss(1); }
 /* The present calls of the last frame that are the whole output from the
  * desktop's own surface: what the kernel takes as a desktop frame
  * (src/kernel/proc/grants.c grant_present, full_frame). */
+static unsigned round10_repaired, round10_single;   /* fx-animoff: recoveries of each kind */
 static unsigned round10_whole(void)
 {
     unsigned whole=0;
@@ -1509,24 +1526,61 @@ static void round10_state(unsigned s)
     if (s==4) assert(!d.animation.active && d.animation.hold.active);
     if (s==5) assert(!d.animation.active && !d.animation.hold.active && d.completion_slicing);
 }
-/* The frame after the display stopped showing the desktop: one call of
- * the whole output, nothing of the lost screen left; then the exact scene. */
+/* The frame after the display stopped showing the desktop. Round 10: one
+ * call of the whole output, nothing of the lost screen left; then the exact
+ * scene. fx-animoff (owner decision 2026-12-06: no frame over the refresh,
+ * also without animations): outside a motion or hold the lost screen is
+ * repainted as debt (compositor.c completion_repair_begin), the way Windows
+ * 98 repaints every invalidated window after a mode change or the end of a
+ * full-screen program (WM_NCPAINT, WM_ERASEBKGND, then WM_PAINT when the
+ * queue is idle), so the recovery is either the Round 10 single frame
+ * (a motion or hold: rule 6) or a repair in which every frame stays within
+ * the budget, the lost screen shrinks from the top, and, while the kernel
+ * waits for its mode confirmation (generation_frame,
+ * src/kernel/core/display.c display_frame_complete), exactly one present
+ * call of the whole output arrives once the repair ends, far within the
+ * kernel's 10 s watchdog. Then the exact scene. */
 static int round10_recovery(const char *what, const char *state, unsigned extra)
 {
     int anim=d.animation.active, hold=d.animation.hold.active, preparing=d.animation.hold.preparing;
+    int marked=d.generation_frame;
     for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;   /* the display shows nothing of the desktop */
     memset(&d.frame_stats,0,sizeof(d.frame_stats));
     d.now_ns+=DESK_FRAME_NS; desk_animation_tick(&d); d.next_frame_ns=d.now_ns; assert(frame());
     unsigned calls=fake_presents, whole=round10_whole();
     uint64_t largest=0, garbage=count_colour(ROUND8_FULL,0xff00ffu);
     for (unsigned k=0;k<calls && k<64;k++) if ((uint64_t)fake_rects[k].width*fake_rects[k].height>largest) largest=(uint64_t)fake_rects[k].width*fake_rects[k].height;
-    int bad=whole!=1 || garbage;
-    if (bad) fprintf(stderr,"round10 %s %ux%u while %s (+%u ms; anim=%d hold=%d preparing=%d): the frame after it has %u whole-output calls in %u (largest %llu px), garbage_px=%llu\n",
+    int repair=d.completion_repair!=0, bad=0;
+    if (!repair) bad=whole!=1 || garbage;
+    else {
+        /* the repair: the first frame and each one after it within the budget */
+        unsigned frames=1, wholes=whole, mark_frame=marked && !d.generation_frame ? 1u : 0u;
+        uint64_t worst=completion_work(), left=garbage;
+        while ((d.completion_repair || d.generation_frame) && frames<600u) {
+            uint64_t cost=round7_frame(); frames++;
+            if (cost>worst) worst=cost;
+            wholes+=round10_whole();
+            if (marked && !mark_frame && !d.generation_frame) mark_frame=frames;
+            uint64_t now=count_colour(ROUND8_FULL,0xff00ffu);
+            if (now>left) { bad=1; fprintf(stderr,"round10 %s %ux%u while %s: the lost screen grew from %llu to %llu px in repair frame %u\n",what,W,H,state,(unsigned long long)left,(unsigned long long)now,frames); }
+            left=now;
+            int first=-1;   /* from the top: nothing lost above the first row that still shows it */
+            for (int y=0;y<(int)H && first<0;y++) for (int x=0;x<(int)W;x++) if ((screen[(size_t)y*W+(size_t)x]&0xffffffu)==0xff00ffu) { first=y; break; }
+            if (first>0 && !box_complete((struct desk_box){0,0,(int)W,first})) { bad=1; fprintf(stderr,"round10 %s %ux%u while %s: rows above %d are not the scene in repair frame %u\n",what,W,H,state,first,frames); }
+        }
+        if (worst>ROUND9_BUDGET_NS || left || d.completion_repair || (marked && (wholes!=1 || d.generation_frame))) {
+            bad=1;
+            fprintf(stderr,"round10 %s %ux%u while %s (+%u ms): repair of %u frames, worst %llu us, %llu px lost left, %u whole-output calls (marked %d, confirmed at frame %u)\n",
+                what,W,H,state,extra,frames,(unsigned long long)(worst/1000u),(unsigned long long)left,wholes,marked,mark_frame);
+        }
+    }
+    if (bad && !repair) fprintf(stderr,"round10 %s %ux%u while %s (+%u ms; anim=%d hold=%d preparing=%d): the frame after it has %u whole-output calls in %u (largest %llu px), garbage_px=%llu\n",
         what,W,H,state,extra,anim,hold,preparing,whole,calls,(unsigned long long)largest,(unsigned long long)garbage);
     unsigned frames=0;
     while (round9_pending()) { (void)round7_frame(); frames++; assert(frames<3000); }
     uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
     if (in || out) { bad=1; fprintf(stderr,"round10 %s %ux%u while %s: %llu pixels are not the scene with nothing pending\n",what,W,H,state,(unsigned long long)(in+out)); }
+    if (repair) round10_repaired++; else round10_single++;
     round8_done();
     return bad;
 }
@@ -1567,7 +1621,8 @@ static void completion_round10_modeset(void)
         }
         assert(!failed);
     }
-    printf("PASS Round 10 mode set at the same resolution during a window motion: %u states (open preparing and playing, minimise and close in their first refresh and playing, hold completing, debt, new layout; 1024x768 and 1280x1024; the call taking 0, 100, 400 ms): the next frame is one present call of the whole output, exact scene\n",rows);
+    printf("PASS Round 10 mode set at the same resolution during a window motion: %u states (open preparing and playing, minimise and close in their first refresh and playing, hold completing, debt, new layout; 1024x768 and 1280x1024; the call taking 0, 100, 400 ms): %u recover in one present call of the whole output, %u are repaired as debt within the budget and confirm the mode with one whole-output call (fx-animoff), exact scene\n",rows,round10_single,round10_repaired);
+    round10_single=round10_repaired=0;
 }
 /* P1, the other frames that repaint a screen holding nothing of the
  * desktop: the end of a display lease (client.c desk_v3_revoke: generation
@@ -1610,7 +1665,8 @@ static void completion_round10_loss(void)
         }
         assert(!failed);
     }
-    printf("PASS Round 10 screen lost during a window motion (end of a display lease, failed engine, display watchdog): %u states: the recovery frame is one present call of the whole output, exact scene\n",rows);
+    printf("PASS Round 10 screen lost during a window motion (end of a display lease, failed engine, display watchdog): %u states: %u recover in one present call of the whole output, %u are repaired as debt within the budget (fx-animoff), exact scene\n",rows,round10_single,round10_repaired);
+    round10_single=round10_repaired=0;
 }
 /* P2: a window lying under two others is dragged by the screen copy, nine
  * pixels a refresh, across the box of a window that is being minimised
@@ -1787,6 +1843,7 @@ static void completion_round10_plain(void)
             plain_px=d.frame_stats.scene_px;
             assert(plain && !round9_pending());
         }
+        uint64_t taught=d.completion_px;   /* fx-animoff: what the repaint taught, read before the open */
         int a=launched_slot(10); create(a,11,640,480); round9_paint(a,2); damage(a);
         unsigned frames=0, over=0, to_playback=0; uint64_t worst=0, first=0;
         while (round9_pending()) {
@@ -1797,7 +1854,13 @@ static void completion_round10_plain(void)
             if (c>=ROUND9_BUDGET_NS) over++;
         }
         round9_exact("a window opened after an ordinary repaint");
-        if (small ? first<ROUND9_BUDGET_NS : over!=0) {
+        /* fx-animoff: a small repaint is checked by what it taught (nothing:
+         * completion_px stays 0), not by the open's first frame being over the
+         * budget. Round 10 read "taught nothing" from a first frame of 17 and
+         * 26 ms; with animations off fixed, CREATE_WINDOW's cascade move no
+         * longer damages the window's places while it is not yet shown
+         * (client.c desk_move), and that frame is 11 ms at 200 ns a pixel. */
+        if (small ? taught!=0 : over!=0) {
             failed++;
             fprintf(stderr,"round10 plain (%u ns a pixel, repaint of %llu px%s): the first open has %u frames over the budget (first %llu us, worst %llu us)%s\n",
                 price,(unsigned long long)plain_px,dearer ? ", twelve at 100 ns before twelve at this price" : "",over,(unsigned long long)(first/1000u),(unsigned long long)(worst/1000u),
@@ -1809,7 +1872,7 @@ static void completion_round10_plain(void)
         if (!failed && !small) printf("PASS Round 10 rate learnt from %s (%u ns a pixel, a repaint of %llu px): the first open has every frame within the budget (max_us=%llu, motion begins after %u refreshes, at rest after %u)\n",
             dearer ? "ordinary frames after the pixel became dearer (twelve at 100 ns, twelve at this price)" : "an ordinary frame",
             price,(unsigned long long)plain_px,(unsigned long long)(worst/1000u),to_playback,frames);
-        if (!failed && small) printf("PASS Round 10 a repaint of %llu px teaches no rate (%u ns a pixel): the first open's first frame is whole (%llu us)\n",
+        if (!failed && small) printf("PASS Round 10 a repaint of %llu px teaches no rate (%u ns a pixel): nothing measured, the first open's first frame is %llu us\n",
             (unsigned long long)plain_px,price,(unsigned long long)(first/1000u));
     }
     assert(!failed);
@@ -1874,7 +1937,16 @@ static void completion_round11_noise(void)
     unsigned failed=0;
     for (unsigned q=0;q<4;q++) {
         struct round11_open r=round11_open_after(100,noise[q]);
-        int bad=!r.begins || r.begins>control.begins || r.stale>2 || r.over;
+        /* fx-animoff: within one refresh of the open without the slow frame.
+         * Round 11 measured 7 and 7 refreshes. CREATE_WINDOW's cascade move
+         * no longer damages a window not yet shown (client.c desk_move), so
+         * the control now begins after 6; the slow frame moves the kept
+         * rate by a quarter and the first preparation frame reserves the
+         * outside repaint at twice the staging rate, which still costs the
+         * noisy open its seventh refresh. Reserving it at the learnt rate
+         * alone made deskaccel's T23 preparation frames 17.5 ms
+         * (test_animhw2, test_u13anim_preparation), so the reserve stays. */
+        int bad=!r.begins || r.begins>control.begins+1u || r.stale>2 || r.over;
         if (bad) failed++;
         fprintf(bad ? stderr : stdout,"%s Round 11 one ordinary frame at %u ns a pixel among frames at 100, then a 640x480 open: motion begins after %u refreshes (%u without it), at rest after %u, %u refreshes with stale pixels outside its box (most %llu px), worst %llu us, %u frames over the budget\n",
             bad ? "round11 noise FAIL" : "PASS",noise[q],r.begins,control.begins,r.frames,r.stale,(unsigned long long)r.most,(unsigned long long)(r.worst/1000u),r.over);
@@ -1998,6 +2070,446 @@ static void completion_round11_logon_mode(void)
     }
     assert(!failed);
 }
+/* fx-animoff (owner decision 2026-12-06, absolute fluidity also without
+ * animations): with window animations off a window that opens, is
+ * minimised, restored, maximised or closed, a window raised, a window
+ * moved and a screen repainted after it was lost must never compose more
+ * than the refresh's budget (compositor.c DESK_HOLD_FRAME_NS, 13/16 of the
+ * refresh) in one frame. Round 6-11 composed such a change whole: 52 ms
+ * for a 760x520 open at 1280x1024 and 100 ns a pixel, 131 ms for a lost
+ * screen. The change is now owed as debt (compositor.c
+ * desk_completion_owe_framed, completion_repair_begin) in Windows 98's
+ * order: the window's frame first (WM_NCPAINT, painted by DefWindowProc),
+ * then its client area from the top (WM_ERASEBKGND and WM_PAINT, sent when
+ * the queue is idle; learn.microsoft.com gdi/wm-ncpaint, gdi/wm-paint,
+ * gdi/the-wm-paint-message). DESKOPEN_ONLY=animoff-<name> runs one. */
+/* Window i in Windows' order: its frame (the outer box less the client
+ * area) is the scene in every frame, and the part of its client area the
+ * first frame left unpainted (`animoff_mask`) is painted from the top: no
+ * pixel of it is the scene in a row below the first row that still is not,
+ * beyond one row's worth (a pattern pixel equal to what lay there). */
+static uint8_t *animoff_mask;
+static int animoff_order(int i, const char *what, unsigned frame_no)
+{
+    struct desk_box o=desk_outer(&d.clients[i]), c=desk_content(&d.clients[i]);
+    uint32_t *want=calloc((size_t)W*H,4); struct desktop *t=malloc(sizeof(d)); assert(want && t);
+    *t=d; t->pixels=want; desk_composite(t,ROUND8_FULL);
+    if (frame_no==1) { free(animoff_mask); animoff_mask=calloc((size_t)W*H,1); assert(animoff_mask); }
+    int x0=o.x<0?0:o.x, y0=o.y<0?0:o.y, x1=o.x+o.w>(int)W?(int)W:o.x+o.w, y1=o.y+o.h>(int)H?(int)H:o.y+o.h;
+    uint64_t ring=0, below=0; int first=-1;
+    for (int y=y0;y<y1;y++) for (int x=x0;x<x1;x++) {
+        if (!(x<d.mouse_x-40 || x>d.mouse_x+40 || y<d.mouse_y-40 || y>d.mouse_y+40)) continue;   /* the pointer is not the scene's */
+        size_t at=(size_t)y*W+(size_t)x;
+        int same=(want[at]&0xffffffu)==(screen[at]&0xffffffu);
+        int inside=x>=c.x && x<c.x+c.w && y>=c.y && y<c.y+c.h;
+        if (!inside) { ring+=!same; continue; }
+        if (frame_no==1) { animoff_mask[at]=(uint8_t)!same; continue; }
+        if (!animoff_mask[at]) continue;
+        if (!same && first<0) first=y;
+        if (same && first>=0 && y>first) below++;
+    }
+    free(t); free(want);
+    int bad=ring || below>(uint64_t)c.w;
+    if (bad) fprintf(stderr,"animoff %s %ux%u frame %u: %llu frame pixels are not the scene, %llu client pixels below its first unpainted row %d are\n",
+        what,W,H,frame_no,(unsigned long long)ring,(unsigned long long)below,first);
+    return bad;
+}
+struct animoff_phase { unsigned frames, over, bad; uint64_t worst; };
+/* Every refresh until nothing is pending: each within the budget, window
+ * `order` (if >= 0) in Windows' order from the second frame on (the first
+ * composes the frame and owes the rest), and the exact scene at rest. */
+static struct animoff_phase animoff_drain(const char *what, int order, unsigned *failed)
+{
+    struct animoff_phase p={0};
+    unsigned before=*failed;
+    while (round9_pending() || d.completion_owed.count || d.completion_repair) {
+        uint64_t c=round7_frame(); p.frames++; assert(p.frames<3000);
+        if (c>p.worst) p.worst=c;
+        if (c>ROUND9_BUDGET_NS) p.over++;
+        if (order>=0 && animoff_order(order,what,p.frames)) (*failed)++;
+    }
+    uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+    if (p.over || in || out) {
+        (*failed)++;
+        fprintf(stderr,"animoff %s %ux%u: %u frames, %u over the budget (worst %llu us), %llu pixels not the scene at rest\n",
+            what,W,H,p.frames,p.over,(unsigned long long)(p.worst/1000u),(unsigned long long)(in+out));
+    }
+    p.bad=*failed!=before;
+    return p;
+}
+static void animoff_print(const char *what, struct animoff_phase p)
+{
+    if (!p.bad) printf("PASS fx-animoff %ux%u %s: %u frames, max_us=%llu within the budget, exact scene\n",W,H,what,p.frames,(unsigned long long)(p.worst/1000u));
+}
+/* A 760x520 window opened, minimised, restored, maximised, restored and
+ * closed with animations off (also by its program, after a late paint). */
+static void animoff_window(void)
+{
+    static const struct { unsigned w, h; } sizes[]={{1024,768},{1280,1024}};
+    unsigned failed=0;
+    for (unsigned q=0;q<2;q++) {
+        W=sizes[q].w; H=sizes[q].h; setup(); settle(); d.safe_mode=1;
+        assert(!desk_animations_enabled(&d));
+        int b=round9_window(12,300,200,(int)W-340,(int)H-330,1);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        int i=launched_slot(10); create(i,11,760,520); round9_paint(i,1); damage(i);
+        animoff_print("open",animoff_drain("open",i,&failed));
+        assert(d.clients[i].window && !d.clients[i].minimized);
+        desk_minimize(&d,i); animoff_print("minimise",animoff_drain("minimise",-1,&failed));
+        assert(d.clients[i].minimized);
+        desk_minimize(&d,i); animoff_print("restore",animoff_drain("restore",i,&failed));
+        assert(!d.clients[i].minimized);
+        d.clients[i].resizable=1; d.clients[i].min_width=64; d.clients[i].min_height=48; d.clients[i].max_width=4096; d.clients[i].max_height=4096;
+        d.clients[i].step_width=d.clients[i].step_height=1;
+        desk_zoom(&d,i); animoff_print("maximise",animoff_drain("maximise",-1,&failed));
+        desk_zoom(&d,i); animoff_print("restore from maximised",animoff_drain("unmaximise",-1,&failed));
+        desk_minimize(&d,b); animoff_print("minimise of the other window",animoff_drain("minimise other",-1,&failed));
+        desk_minimize(&d,b); animoff_print("restore of the other window",animoff_drain("restore other",b,&failed));
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_print("close",animoff_drain("close",-1,&failed));
+        i=launched_slot(20); create(i,21,760,520); round9_paint(i,3); damage(i); round9_paint(i,4); damage(i);
+        animoff_print("open with a late paint",animoff_drain("open, late paint",i,&failed));
+        desk_drop_client(&d,i); animoff_print("close by its program",animoff_drain("close by the program",-1,&failed));
+        round8_done();
+    }
+    assert(!failed);
+}
+/* Raise: windows A and B (760x520) overlap, C does not overlap B much;
+ * each focused in turn. Round 11 damaged the raised window's whole outer
+ * box (input.c desk_focus): 44-46 ms. Windows repaints only what was
+ * covered (SetWindowPos: the overlaps whose stacking changed), the frame
+ * first. */
+static void animoff_raise(void)
+{
+    static const struct { unsigned w, h; } sizes[]={{1024,768},{1280,1024}};
+    unsigned failed=0;
+    for (unsigned q=0;q<4;q++) {
+        W=sizes[q&1u].w; H=sizes[q&1u].h; setup(); settle();
+        if (q>=2) d.safe_mode=1;
+        int a=round9_window(12,760,520,40,60,1), b=round9_window(14,760,520,100,120,2), c=round9_window(16,400,300,(int)W-440,(int)H-360,3);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        static const char *const names[]={"raise A over B and C","raise B over A","raise C","raise A again"};
+        int order[]={a,b,c,a};
+        for (unsigned k=0;k<4;k++) {
+            desk_focus(&d,order[k]);
+            struct animoff_phase p=animoff_drain(names[k],order[k],&failed);
+            if (!p.bad) printf("PASS fx-animoff %ux%u %s (animations %s): %u frames, max_us=%llu within the budget, frame first, exact scene\n",
+                W,H,names[k],q>=2 ? "off" : "on",p.frames,(unsigned long long)(p.worst/1000u));
+        }
+        round8_done();
+    }
+    assert(!failed);
+}
+/* Moves: the focused window dragged by copy with a click on it in every
+ * refresh (focus on the focused window repaints nothing: Round 11 damaged
+ * its whole box and gave the copy up, 22-60 ms), then another window
+ * raised in every refresh of the drag (the copy stays: only damage added
+ * after the copy was planned can cancel it, client.c desk_move). */
+static void animoff_move(void)
+{
+    unsigned failed=0;
+    for (unsigned q=0;q<2;q++) {
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        int a=round9_window(12,760,520,40,60,1), b=round9_window(14,500,350,(int)W-560,(int)H-420,2);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_focus(&d,a); (void)animoff_drain("focus",-1,&failed);
+        unsigned nocopy=0, over=0; uint64_t worst=0;
+        for (unsigned k=0;k<12;k++) {
+            desk_focus(&d,a);
+            struct desk_client *c=&d.clients[a];
+            desk_move(&d,a,c->frame.x+6,c->frame.y+3);
+            nocopy+=!(d.copy_pending && d.copy_client==a);
+            uint64_t w=round7_frame(); if (w>worst) worst=w; if (w>ROUND9_BUDGET_NS) over++;
+        }
+        (void)animoff_drain("drag with clicks",-1,&failed);
+        if (nocopy || over) { failed++; fprintf(stderr,"animoff drag with clicks %ux%u: %u moves without a copy, %u frames over the budget (worst %llu us)\n",W,H,nocopy,over,(unsigned long long)(worst/1000u)); }
+        else printf("PASS fx-animoff %ux%u drag of the focused window, clicked in every refresh: 12 moves by copy, max_us=%llu within the budget, exact scene\n",W,H,(unsigned long long)(worst/1000u));
+        nocopy=0; worst=0;
+        for (unsigned k=0;k<12;k++) {
+            desk_focus(&d,(k&1u) ? a : b);
+            struct desk_client *c=&d.clients[a];
+            desk_move(&d,a,c->frame.x+6,c->frame.y+3);
+            nocopy+=!(d.copy_pending && d.copy_client==a);
+            uint64_t w=round7_frame(); if (w>worst) worst=w;
+        }
+        (void)animoff_drain("drag with raises",-1,&failed);
+        if (nocopy) { failed++; fprintf(stderr,"animoff drag with raises %ux%u: %u moves without a copy\n",W,H,nocopy); }
+        else printf("PASS fx-animoff %ux%u drag with another window raised in every refresh: 12 moves by copy (max_us=%llu), exact scene\n",W,H,(unsigned long long)(worst/1000u));
+        round8_done();
+    }
+    assert(!failed);
+}
+/* A screen lost at rest (the end of a display lease, a failed engine, the
+ * display watchdog's repaint): repaired as debt from the top, every frame
+ * within the budget, the lost screen never growing. */
+static void animoff_lost(void)
+{
+    unsigned failed=0, rows=0;
+    for (unsigned q=0;q<4;q++) for (unsigned how=0;how<3;how++) {
+        W=(q&1u) ? 1280 : 1024; H=(q&1u) ? 1024 : 768; setup(); settle();
+        if (q>=2) d.safe_mode=1;
+        (void)round9_window(12,760,520,40,60,1); (void)round9_window(14,500,350,(int)W-560,(int)H-420,2);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        if (how==0) { d.v3_lease_state=1; d.v3_lease_window=0x7ffffff0u; d.v3_lease_pid=0; d.v3_lease=NULL; desk_v3_revoke(&d); }
+        else if (how==1) { d.scanout_valid=0; d.restore_cpu_frame=1; d.cursor_dirty=1; desk_damage_add(&d.damage,ROUND8_FULL,W,H); }
+        else { d.frame_valid=0; d.scanout_valid=0; d.cursor_valid=0; d.cursor_dirty=1; d.restore_cpu_frame=1; d.copy_pending=0; d.move_damage.count=0; desk_damage_add(&d.damage,ROUND8_FULL,W,H); }
+        for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;
+        unsigned frames=0, over=0; uint64_t worst=0, left=(uint64_t)W*H;
+        while (round9_pending() || d.completion_owed.count || d.completion_repair) {
+            uint64_t c=round7_frame(); frames++; assert(frames<3000);
+            if (c>worst) worst=c;
+            if (c>ROUND9_BUDGET_NS) over++;
+            uint64_t now=count_colour(ROUND8_FULL,0xff00ffu);
+            if (now>left) { failed++; fprintf(stderr,"animoff lost %u %ux%u: the lost screen grew in frame %u\n",how,W,H,frames); }
+            left=now;
+        }
+        uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+        if (over || left || in || out || frames<2) {
+            failed++;
+            fprintf(stderr,"animoff lost %u %ux%u: %u frames, %u over the budget (worst %llu us), %llu px lost left, %llu not the scene\n",how,W,H,frames,over,(unsigned long long)(worst/1000u),(unsigned long long)left,(unsigned long long)(in+out));
+        } else printf("PASS fx-animoff %ux%u screen lost at rest (%s, animations %s): repaired in %u frames, max_us=%llu within the budget, exact scene\n",
+            W,H,how==0 ? "end of a display lease" : how==1 ? "failed engine" : "display repaint",q>=2 ? "off" : "on",frames,(unsigned long long)(worst/1000u));
+        rows++;
+        round8_done();
+    }
+    assert(!failed && rows==12);
+}
+/* Stress: random interleavings of opens, closes, minimise and maximise
+ * toggles, raises, drags, program repaints and lost screens, in bursts;
+ * after each burst the desktop is drained and must show the scene exactly
+ * (no stale pixel at rest), with no stall. Animations off (safe mode) and
+ * on, at 1280x1024 and 1024x768. */
+static uint32_t animoff_seed;
+static unsigned animoff_rand(void) { animoff_seed=animoff_seed*1664525u+1013904223u; return animoff_seed>>10; }
+static void animoff_stress_one(unsigned seed, unsigned w, unsigned h, int safe)
+{
+    W=w; H=h; setup(); settle();
+    if (safe) d.safe_mode=1;
+    animoff_seed=seed*2654435761u+12345u;
+    enum { N=5 };
+    static const unsigned dims[][2]={{300,200},{400,300},{640,480},{500,350},{760,520}};
+    int slot[N]; int alive[N]={0}; uint32_t gen[N]={0}; int next=10;
+    for (int k=0;k<3;k++) { slot[k]=round9_window(next,dims[k+2][0],dims[k+2][1],40+k*150,60+k*100,(uint32_t)k+1u); alive[k]=1; gen[k]=(uint32_t)k+1u; next+=2; }
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    unsigned frames=0, over=0, wrong=0; int drag=-1, left=0, vx=0, vy=0;
+    for (unsigned burst=0;burst<10;burst++) {
+        unsigned n=20+animoff_rand()%20u;
+        for (unsigned step=0;step<n;step++) {
+            unsigned r=animoff_rand()%1000u; int pick=-1, count=0;
+            for (int k=0;k<N;k++) if (alive[k]) count++;
+            if (count) { int m=(int)(animoff_rand()%(unsigned)count); for (int k=0;k<N;k++) if (alive[k] && m--==0) { pick=k; break; } }
+            if (r<120 && drag<0 && pick>=0) { drag=pick; left=4+(int)(animoff_rand()%20u); vx=(int)(animoff_rand()%15u)-7; vy=(int)(animoff_rand()%11u)-5; if (!vx && !vy) vx=3; }
+            else if (r<220 && pick>=0 && !d.clients[slot[pick]].minimized) {   /* a program repaints a band of 4-40 rows */
+                struct desk_client *c=&d.clients[slot[pick]];
+                uint32_t rows=4u+animoff_rand()%37u, y0=rows>=c->info.height ? 0 : animoff_rand()%(c->info.height-rows);
+                gen[pick]++;
+                for (uint32_t y=y0;y<y0+rows && y<c->info.height;y++) {
+                    uint32_t *px=(uint32_t *)((uint8_t *)c->pixels+(size_t)y*c->info.stride);
+                    for (uint32_t x=0;x<c->info.width;x++) px[x]=(((gen[pick]+1u)*0x9e3779b1u)^(y*0x010305u)^(x*0x070b0du)^((uint32_t)slot[pick]<<20))&0xfefefeu;
+                }
+                struct ciuki_message m; request(&m,DESK_DAMAGE,20); m.sender_pid=42+slot[pick];
+                desk_put32(m.data+4,0); desk_put32(m.data+8,y0); desk_put32(m.data+12,c->info.width); desk_put32(m.data+16,rows);
+                desk_receive(&d,slot[pick],&m);
+            }
+            else if (r<270 && pick>=0) { desk_minimize(&d,slot[pick]); if (drag==pick) drag=-1; }
+            else if (r<300 && pick>=0 && !d.clients[slot[pick]].minimized) {
+                struct desk_client *c=&d.clients[slot[pick]];
+                c->resizable=1; c->min_width=64; c->min_height=48; c->max_width=4096; c->max_height=4096; c->step_width=c->step_height=1;
+                desk_zoom(&d,slot[pick]); if (drag==pick) drag=-1;
+            } else if (r<330 && pick>=0 && count>1) {
+                if (animoff_rand()&1u) desk_animate_close(&d,slot[pick]);
+                desk_drop_client(&d,slot[pick]); alive[pick]=0; if (drag==pick) drag=-1;
+            } else if (r<365) {
+                for (int k=0;k<N;k++) if (!alive[k]) {
+                    unsigned s=animoff_rand()%5u; next+=2; if (next>=250) next=10;
+                    slot[k]=launched_slot(next); create(slot[k],next+1,dims[s][0],dims[s][1]); gen[k]=animoff_rand(); round9_paint(slot[k],gen[k]); damage(slot[k]); alive[k]=1; break;
+                }
+            } else if (r<395 && pick>=0) desk_focus(&d,slot[pick]);
+            else if (r<403) {
+                d.scanout_valid=0; d.restore_cpu_frame=1; d.cursor_dirty=1; desk_damage_add(&d.damage,ROUND8_FULL,W,H);
+                for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;
+            }
+            if (drag>=0 && alive[drag] && !d.clients[slot[drag]].minimized && !d.clients[slot[drag]].zoomed) {
+                struct desk_client *c=&d.clients[slot[drag]];
+                desk_move(&d,slot[drag],c->frame.x+vx,c->frame.y+vy);
+                if (--left<=0) drag=-1;
+            } else drag=-1;
+            uint64_t c=round7_frame(); frames++; if (c>=DESK_FRAME_NS) over++;
+        }
+        drag=-1;
+        unsigned k=0;
+        while (round9_pending() || d.completion_owed.count || d.completion_repair) { uint64_t c=round7_frame(); frames++; if (c>=DESK_FRAME_NS) over++; assert(++k<900); }
+        uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+        if (in || out) {
+            wrong++;
+            uint32_t *want=calloc((size_t)W*H,4); struct desktop *t=malloc(sizeof(d)); assert(want && t);
+            *t=d; t->pixels=want; desk_composite(t,ROUND8_FULL);
+            int x0=(int)W, y0=(int)H, x1=-1, y1=-1;
+            for (int y=0;y<(int)H;y++) for (int x=0;x<(int)W;x++) if ((want[(size_t)y*W+(size_t)x]&0xffffffu)!=(screen[(size_t)y*W+(size_t)x]&0xffffffu) &&
+                (x<d.mouse_x-40 || x>d.mouse_x+40 || y<d.mouse_y-40 || y>d.mouse_y+40)) { if (x<x0) x0=x; if (y<y0) y0=y; if (x>x1) x1=x; if (y>y1) y1=y; }
+            free(t); free(want);
+            fprintf(stderr,"animoff stress seed %u %ux%u %s burst %u: %llu pixels are not the scene at rest, within %d,%d..%d,%d\n",seed,W,H,safe ? "off" : "on",burst,(unsigned long long)(in+out),x0,y0,x1,y1);
+        }
+    }
+    printf("%s fx-animoff stress seed %u %ux%u animations %s: 10 bursts, %u frames (%u over the refresh, reported), %u bursts with stale pixels at rest\n",
+        wrong ? "FAIL" : "PASS",seed,W,H,safe ? "off" : "on",frames,over,wrong);
+    round8_done();
+    assert(!wrong);
+}
+static void animoff_stress(void)
+{
+    for (unsigned seed=1;seed<=8;seed++) animoff_stress_one(seed,1280,1024,1);
+    for (unsigned seed=1;seed<=4;seed++) animoff_stress_one(seed,1024,768,1);
+    for (unsigned seed=1;seed<=4;seed++) { animoff_stress_one(seed,1280,1024,0); animoff_stress_one(seed,1024,768,0); }
+}
+/* fx-animoff round 2 (ship review of c907edbca, findings 1-3): what a close
+ * or a minimise uncovers. Finding 1: the frames left out of the debt
+ * (compositor.c desk_completion_owe_framed) were subtracted from a region
+ * of the fixed pool (512 rectangles) and a failed subtract was ignored:
+ * over ten staggered windows nothing was owed and the change was composed
+ * in one frame (122 ms at 1280x1024); with the region intact, the frames
+ * composed with the change had no cap (33-37 ms at 1024x768). Finding 2:
+ * the service cursor moved past the first row a box left unpaid, so the
+ * top of a window's client area beside it waited for the wrap, 6
+ * refreshes. Finding 3: the fragmented debt filled the 32-box list and a
+ * drag in the same refresh lost its copy (54-81 ms). Checked here screen
+ * wide: every frame within the budget, everything the change uncovers
+ * outside the windows' frames painted from the top across the windows
+ * (none of it the scene more than one row below the first row that still
+ * is not), the drag carried by copy, the exact scene at rest (a restored
+ * window's frame coming first is animoff-window's check). */
+static uint8_t *animoff_uncover_mask;
+static unsigned animoff_uncover_order(const char *what, unsigned frame_no)
+{
+    uint32_t *want=calloc((size_t)W*H,4); struct desktop *t=malloc(sizeof(d)); assert(want && t);
+    *t=d; t->pixels=want; desk_composite(t,ROUND8_FULL);
+    uint8_t *ring=calloc((size_t)W*H,1); assert(ring);
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d.clients[i];
+        if (!desk_scene_visible(&d,c)) continue;
+        struct desk_box o=desk_outer(c), n=desk_content(c);
+        for (int y=o.y<0?0:o.y;y<o.y+o.h && y<(int)H;y++) for (int x=o.x<0?0:o.x;x<o.x+o.w && x<(int)W;x++)
+            if (!(n.w>0 && x>=n.x && x<n.x+n.w && y>=n.y && y<n.y+n.h)) ring[(size_t)y*W+(size_t)x]=1;
+    }
+    int first=-1, last=-1, bottom=(int)H-DESK_TASKBAR_H-8;   /* the taskbar is composed with the change */
+    for (int y=0;y<bottom;y++) for (int x=0;x<(int)W;x++) {
+        size_t at=(size_t)y*W+(size_t)x;
+        if (!animoff_uncover_mask[at] || ring[at]) continue;
+        if (!(x<d.mouse_x-40 || x>d.mouse_x+40 || y<d.mouse_y-40 || y>d.mouse_y+40)) continue;
+        if ((want[at]&0xffffffu)!=(screen[at]&0xffffffu)) { if (first<0) first=y; }
+        else last=y;
+    }
+    free(ring); free(t); free(want);
+    unsigned bad=first>=0 && last>first+1;
+    if (bad) fprintf(stderr,"animoff %s %ux%u frame %u: row %d is painted below the first unpainted row %d\n",what,W,H,frame_no,last,first);
+    return bad;
+}
+/* The change was just made: what is not the scene now is what it changes. */
+static void animoff_uncover_begin(void)
+{
+    uint32_t *want=calloc((size_t)W*H,4); struct desktop *t=malloc(sizeof(d)); assert(want && t);
+    *t=d; t->pixels=want; desk_composite(t,ROUND8_FULL);
+    free(animoff_uncover_mask); animoff_uncover_mask=calloc((size_t)W*H,1); assert(animoff_uncover_mask);
+    for (size_t k=0;k<(size_t)W*H;k++) animoff_uncover_mask[k]=(uint8_t)((want[k]&0xffffffu)!=(screen[k]&0xffffffu));
+    free(t); free(want);
+}
+static void animoff_uncover_drain(const char *what, unsigned *failed)
+{
+    unsigned frames=0, over=0, order=0; uint64_t worst=0;
+    animoff_uncover_begin();
+    while (round9_pending() || d.completion_owed.count || d.completion_repair) {
+        uint64_t c=round7_frame(); frames++; assert(frames<3000);
+        if (c>worst) worst=c;
+        if (c>ROUND9_BUDGET_NS) {
+            over++;
+            fprintf(stderr,"animoff %s %ux%u frame %u: work_us=%llu scene_px=%llu\n",what,W,H,frames,(unsigned long long)(c/1000u),(unsigned long long)d.frame_stats.scene_px);
+        }
+        order+=animoff_uncover_order(what,frames);
+    }
+    uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+    if (over || order || in || out) {
+        (*failed)++;
+        fprintf(stderr,"animoff %s %ux%u: %u frames, %u over the budget (worst %llu us), %u out of order, %llu pixels not the scene at rest\n",
+            what,W,H,frames,over,(unsigned long long)(worst/1000u),order,(unsigned long long)(in+out));
+    } else printf("PASS fx-animoff %ux%u %s: %u frames, max_us=%llu within the budget, painted from the top, exact scene\n",W,H,what,frames,(unsigned long long)(worst/1000u));
+}
+static void animoff_uncover(void)
+{
+    unsigned failed=0;
+    for (unsigned q=0;q<2;q++) {
+        /* Two windows side by side under an 1100x700 window (finding 2). */
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        (void)round9_window(12,560,500,60,100,1); (void)round9_window(14,360,460,640,120,2);
+        int i=round9_window(20,1100,700,40,60,5);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_minimize(&d,i); animoff_uncover_drain("minimise over two windows side by side",&failed);
+        desk_minimize(&d,i); animoff_uncover_drain("restore over two windows side by side",&failed);
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over two windows side by side",&failed);
+        round8_done();
+        /* Ten staggered 600x420 windows under a (W-40)x(H-120) window (findings 1 and 3). */
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        int under[10];
+        for (int k=0;k<10;k++) under[k]=round9_window(40+2*k,600,420,20+k*60,20+k*50,10u+(uint32_t)k);
+        i=round9_window(70,W-40,H-120,10,10,5);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_minimize(&d,i); animoff_uncover_drain("minimise over ten windows",&failed);
+        desk_minimize(&d,i); animoff_uncover_drain("restore over ten windows",&failed);
+        /* A drag of an uncovered window (the sixth: wholly on the screen at
+         * both sizes, as a copy needs) from the refresh of the minimise on:
+         * the debt leaves room in its list for the copy. */
+        desk_minimize(&d,i);
+        unsigned nocopy=0, over=0; uint64_t worst=0;
+        for (unsigned k=0;k<12;k++) {
+            struct desk_client *c=&d.clients[under[5]];
+            desk_move(&d,under[5],c->frame.x+6,c->frame.y+3);
+            nocopy+=!(d.copy_pending && d.copy_client==under[5]);
+            uint64_t w=round7_frame(); if (w>worst) worst=w; if (w>ROUND9_BUDGET_NS) over++;
+        }
+        (void)animoff_drain("drag after a minimise over ten windows",-1,&failed);
+        if (nocopy || over) { failed++; fprintf(stderr,"animoff drag beside a minimise over ten windows %ux%u: %u moves without a copy, %u frames over the budget (worst %llu us)\n",W,H,nocopy,over,(unsigned long long)(worst/1000u)); }
+        else printf("PASS fx-animoff %ux%u drag beside a minimise over ten windows: 12 moves by copy, max_us=%llu within the budget, exact scene\n",W,H,(unsigned long long)(worst/1000u));
+        desk_minimize(&d,i); animoff_uncover_drain("restore over ten windows",&failed);
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over ten windows",&failed);
+        round8_done();
+        /* Ten small windows (240x160): cheap frames, a debt in many pieces.
+         * The debt keeps room in its list for the drag's copy. */
+        W=q ? 1280 : 1024; H=q ? 1024 : 768; setup(); settle(); d.safe_mode=1;
+        for (int k=0;k<10;k++) under[k]=round9_window(40+2*k,240,160,30+k*70,30+k*45,20u+(uint32_t)k);
+        i=round9_window(70,W-40,H-120,10,10,5);
+        completion_pixel_ns=100; d.time_ns=completion_clock;
+        desk_minimize(&d,i);
+        nocopy=0; over=0; worst=0;
+        for (unsigned k=0;k<12;k++) {
+            struct desk_client *c=&d.clients[under[5]];
+            desk_move(&d,under[5],c->frame.x+6,c->frame.y+3);
+            nocopy+=!(d.copy_pending && d.copy_client==under[5]);
+            uint64_t w=round7_frame(); if (w>worst) worst=w; if (w>ROUND9_BUDGET_NS) over++;
+        }
+        (void)animoff_drain("drag after a minimise over ten small windows",-1,&failed);
+        if (nocopy || over) { failed++; fprintf(stderr,"animoff drag beside a minimise over ten small windows %ux%u: %u moves without a copy, %u frames over the budget (worst %llu us)\n",W,H,nocopy,over,(unsigned long long)(worst/1000u)); }
+        else printf("PASS fx-animoff %ux%u drag beside a minimise over ten small windows: 12 moves by copy, max_us=%llu within the budget, exact scene\n",W,H,(unsigned long long)(worst/1000u));
+        desk_minimize(&d,i); animoff_uncover_drain("restore over ten small windows",&failed);
+        desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over ten small windows",&failed);
+        round8_done();
+    }
+    /* A slower machine (400 ns a pixel, the rate learnt first): the frames
+     * a close or a minimise uncovers stop at half the frame's budget at
+     * that rate (the front-most one alone is 8.5 ms here). */
+    W=1024; H=768; setup(); settle(); d.safe_mode=1;
+    (void)round9_window(12,560,500,60,100,1); (void)round9_window(14,360,460,640,120,2);
+    int i=round9_window(20,1100,700,40,60,5);
+    completion_pixel_ns=400; d.time_ns=completion_clock;
+    for (uint32_t k=0;k<16;k++) {   /* program repaints (not this lane's: composed whole) teach the rate */
+        round9_paint(i,6u+k); damage(i);
+        unsigned n=0; while (round9_pending() || d.completion_owed.count) { (void)round7_frame(); assert(++n<3000); }
+    }
+    assert(d.completion_px && d.completion_ns*1000u/d.completion_px>=300000u);
+    desk_minimize(&d,i); animoff_uncover_drain("minimise over two windows side by side at 400 ns a pixel",&failed);
+    desk_minimize(&d,i);   /* (the restored window's own frame comes with the change at any rate: not checked here) */
+    { unsigned n=0; while (round9_pending() || d.completion_owed.count) { (void)round7_frame(); assert(++n<3000); } }
+    desk_animate_close(&d,i); desk_drop_client(&d,i); animoff_uncover_drain("close over two windows side by side at 400 ns a pixel",&failed);
+    round8_done();
+    assert(!failed);
+}
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
     {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
@@ -2019,7 +2531,9 @@ static const struct { const char *name; void (*run)(void); } completion_round6_m
     {"round10-dragmin",completion_round10_dragmin},{"round10-prestage-move",completion_round10_prestage_move},{"round10-rate",completion_round10_rate},
     {"round10-plain",completion_round10_plain},
     {"round11-noise",completion_round11_noise},{"round11-price",completion_round11_price},{"round11-cheap",completion_round11_cheap},
-    {"round11-logon-mode",completion_round11_logon_mode}};
+    {"round11-logon-mode",completion_round11_logon_mode},
+    {"animoff-window",animoff_window},{"animoff-raise",animoff_raise},{"animoff-move",animoff_move},{"animoff-lost",animoff_lost},
+    {"animoff-stress",animoff_stress},{"animoff-uncover",animoff_uncover}};
 #endif
 static void closing_completion_slices(void)
 {
