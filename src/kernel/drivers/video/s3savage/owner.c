@@ -90,6 +90,10 @@ extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
 /* fx-q3exit round 2: the attempt ENDs the 3D owner's Mesa close owed while it
  * ran inside the accelerator stop (savage3d_owner.c attempt_end_owed). */
 extern int savage3d_attempt_owed(struct vfs *, bool shutdown) __attribute__((weak));
+/* fx-modeset: platform.c (the same module), weak for the fixtures that link
+ * the owner alone: whether the published native lease shown on `fb` will be
+ * restored by the provider's own LeaveVT at its end. */
+extern bool savage_display_lease_restores(const struct fb_device *) __attribute__((weak));
 static bool recover_pending;
 static unsigned recoveries;
 /* fx-t29: the next activation re-initialises an engine whose 3D unit only
@@ -2376,20 +2380,46 @@ static int cursor_move(void *ctx,int32_t x,int32_t y)
     int e=savage_ddx_cursor_move(s->ddx,x,y);
     return e ? fail(s,"upstream_cursor_move") : 0;
 }
-static int stop_engine(void *ctx)
+/* fx-modeset: the engine DDX on a native lease scanout whose provider
+ * restores the desktop with its own LeaveVT (platform.c
+ * savage_display_lease_restores). That LeaveVT rewrites every register this
+ * DDX's LeaveVT would (the same SavageWriteMode register branch, from the
+ * provider's ScreenInit snapshot) and resets the engine (SavageGEReset), so
+ * the engine DDX ends as X ends a screen that does not own the VT: idle
+ * proven (sync_engine above), the hardware cursor hidden (what its LeaveVT's
+ * CR45 restore gave: the lease mode starts with the cursor off,
+ * SavageWriteMode's BIOS branch "Disable HW cursor"), then SavageUnmapMem
+ * (SavageDisableMMIO and the unmaps, savage_ddx_commit). This saves one
+ * SavageGEReset (40.1 ms) and two VerticalRetraceWait per return. Any other
+ * state (no such lease, a faulted DDX, the display reset's stop) keeps the
+ * LeaveVT. */
+static const char *stop_leave_vt="none"; /* fx-modeset: for runtime_stop's cost record */
+static bool lease_handover(const struct savage2d *s, bool allowed)
 {
-    struct savage2d *s=ctx;
+    return allowed && s->ddx && s->fb && savage_display_lease_restores &&
+        savage_ddx_state(s->ddx)==SAVAGE_DDX_ACTIVE && savage_display_lease_restores(s->fb);
+}
+static int stop_engine_as(struct savage2d *s, bool handover_allowed)
+{
     if (!s->touched) return s->cpu_safe ? 0 : sync_engine(s);
     /* fx-deskaccel round 3; fx-hlplay round 5: before the idle proof, so a
      * stop that fails it (-EIO, the engine kept) still shows row 0, which
      * the CPU fallback draws. A display start write is no engine access. */
     if (s->scanout_row && s->ddx) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
     if (sync_engine(s)) return -EIO;
-    int e=s->ddx ? savage_ddx_close(s->ddx) : 0;
+    int e=0;
+    if (lease_handover(s,handover_allowed)) {
+        e=savage_ddx_cursor_quiesce(s->ddx);
+        if (!e) e=savage_ddx_commit(s->ddx);
+        stop_leave_vt="provider";
+        klog("[accel] savage stop leave_vt=provider mode=%ux%ux%u error=%d",
+             s->fb->width,s->fb->height,s->fb->bpp,e);
+    } else if (s->ddx) { e=savage_ddx_close(s->ddx); stop_leave_vt="own"; }
     if (e) return fail(s,"upstream_leave_vt");
     s->active=false;s->touched=false;s->cursor_loaded=false;s->mmio_saved=false;s->ddx=NULL;
     return 0;
 }
+static int stop_engine(void *ctx) { return stop_engine_as(ctx,true); }
 /* fx-accellost: a 3D quarantine taken without the presenter left the cursor
  * enabled and the leases held (savage2d_render3d_fault). Presenter held:
  * what fault() would have done, after the one final idle observation. */
@@ -3458,21 +3488,33 @@ void savage2d_evidence(struct display_driver_evidence *out, bool read_cursor)
     out->recoveries = recoveries;
     out->cursor = read_cursor ? cursor_readback() : -ENODEV;
 }
+/* fx-modeset: the phases of a successful stop, for one cost record per
+ * mode transaction (T23 boot 143: the framebuffer stop took 91 ms before
+ * the 640x480 lease and 118 ms before the desktop restore, with no
+ * breakdown). leave_vt: own (upstream LeaveVT of the engine DDX), provider
+ * (the native lease's end restores, see stop_engine_as) or none. */
+static uint64_t stop_now(const struct savage2d *s) { return s->io.now_us ? s->io.now_us(s->io.ctx) : 0; }
 static int runtime_stop(void *ctx)
 {
     /* fx-war2fs: the shared 3D owner requires proven idle, whereas its stop
      * check does not drain the 2D engine. Prove completion while fbdev has
      * excluded new submissions, before releasing either owner's resources.
      * Linux savagefb_set_par_int likewise waits before mode programming. */
+    struct savage2d *cost=ctx;
+    uint64_t t0=stop_now(cost),t1,t2,t3;
     owed_fault(ctx);
     int err=sync_engine(ctx);
     if (err && ctx==&engine && engine.touched && activated) err=stop_reset(ctx);
     if (err) { stop_failure("engine-idle",err,reg_claim,reg_generation); hw_fault(0); return err; }
+    t1=stop_now(cost);
     if (savage3d_owner_stop) {
         int e=savage3d_owner_stop(ctx);
         if (e) return stop_failure("render3d-owner",e,reg_claim,reg_generation);
     }
+    t2=stop_now(cost);
+    stop_leave_vt="none";
     err = stop_engine(ctx);
+    t3=stop_now(cost);
     if (err || engine.quarantined) {
         if (err) stop_failure("engine-restore",err,reg_claim,reg_generation);
         /* fx-t29 review: the stop's final observation kept the 3D-only
@@ -3524,6 +3566,10 @@ static int runtime_stop(void *ctx)
      * dump can enter hang_report (the Linux analogue: a notifier is
      * unregistered before its module text goes, kernel/notifier.c v6.12). */
     if (hangdiag_display_reporter) hangdiag_display_reporter(0);
+    uint64_t t4=stop_now(cost);
+    klog("[accel] savage stop-cost us=%llu sync_us=%llu render3d_us=%llu engine_us=%llu release_us=%llu leave_vt=%s",
+         (unsigned long long)(t4-t0),(unsigned long long)(t1-t0),(unsigned long long)(t2-t1),
+         (unsigned long long)(t3-t2),(unsigned long long)(t4-t3),stop_leave_vt);
     return 0;
 }
 /* Private migration mapping; generic storage and filename policy live in the
@@ -4367,7 +4413,7 @@ int savage2d_display_reset(const struct fb_device *d)
     display_resets++;activated=false;
     int e=reset_engine(&engine);
     if (!e) { engine.event_pending=false;e=wait_idle(&engine); }
-    if (!e) e=stop_engine(&engine);
+    if (!e) e=stop_engine_as(&engine,false); /* fx-modeset: the reset keeps its LeaveVT */
     if (!e) { display_reset_rearm=true;recover_pending=false; }
     else { engine.quarantined=true;engine.cpu_safe=false; }
     relinquish_access();return e;

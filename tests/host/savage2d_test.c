@@ -894,6 +894,50 @@ static __attribute__((unused)) uint64_t log_number(const char *line,const char *
 
 /* fx-gq3b: the pause hook of a sliced request between two slices. */
 static int held_pause(void *arg) { (void)arg; return 0; }
+/* fx-modeset: platform.c's answer (weak: the fixtures that also link
+ * platform.c keep its definition): a published native lease of the Savage
+ * provider shows `f` and its end restores the desktop with its LeaveVT. */
+static bool lease_restores_fixture;
+__attribute__((weak)) bool savage_display_lease_restores(const struct fb_device *f)
+{ return lease_restores_fixture && f==&device; }
+/* The owner's stop on such a lease scanout: idle proof, cursor hidden, no
+ * LeaveVT of its own (no SavageGEReset: the model has CR66 bit 0 set, so a
+ * LeaveVT waits 40.1 ms of model time); without it, the LeaveVT as before. */
+static void modeset_owner_stop(unsigned bpp)
+{
+    for (unsigned handover=0;handover<2;handover++) {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));            /* touched */
+        struct accel_cursor cursor={.mask={0x80000000},.image={0x80000000},.foreground=0xffffff};
+        CHECK(!acceleration->cursor_set(acceleration->ctx,&cursor));
+        CHECK(!acceleration->cursor_show(acceleration->ctx,true) && (m.cr[0x45]&1));
+        CHECK(m.cr[0x66]&1);
+        lease_restores_fixture=handover!=0;
+        unsigned logged=log_matches("[accel] savage stop leave_vt=provider");
+        uint64_t before=m.us;
+        CHECK(!acceleration->stop(acceleration->ctx));
+        uint64_t waited=m.us-before;
+        CHECK(!s->ddx && !s->active && !s->touched);
+        CHECK(!(m.cr[0x45]&1));                                                  /* cursor off either way */
+        if (handover) CHECK(waited<40000 && log_matches("[accel] savage stop leave_vt=provider")==logged+1);
+        else CHECK(waited>=40100 && log_matches("[accel] savage stop leave_vt=provider")==logged);
+        printf("fx-modeset owner stop at %u bpp handover=%u model_us=%llu\n",bpp,handover,(unsigned long long)waited);
+        lease_restores_fixture=false;
+        finish();
+    }
+    /* Another scanout than the lease's: the LeaveVT stays. */
+    prepare(bpp);
+    struct fb_rect r={2,3,4,2};
+    CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+    struct fb_device other=device; struct savage2d *s=acceleration->ctx; s->fb=&other;
+    lease_restores_fixture=true;
+    uint64_t before=m.us;
+    CHECK(!acceleration->stop(acceleration->ctx) && m.us-before>=40100);
+    lease_restores_fixture=false;
+    finish();
+}
 int main(void)
 {
     CHECK(!framebuffer_regression_main());
@@ -927,6 +971,8 @@ int main(void)
         service_finish(512);
         puts("PASS fx-hlaccel Savage indexed activation: native 8-bpp fill, overlapping copy, odd-pitch upload, hardware flip, bounds and stop");
     }
+    modeset_owner_stop(16); modeset_owner_stop(32);
+    puts("PASS fx-modeset Savage owner stop on a native lease scanout the provider restores: idle, cursor off, unmapped without its own LeaveVT (no 40.1 ms SavageGEReset); any other scanout keeps the LeaveVT");
     for(unsigned bpp=16;bpp<=32;bpp+=16){
         prepare(bpp);struct fb_rect r={2,3,4,2};
         CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x12345678));
@@ -1347,7 +1393,9 @@ int main(void)
     CHECK(display_ops_query(bound_module,&why)==1 && !strcmp(why,"busy_change"));
     changing=false; window_releases=0;
     savage2d_module_release(); CHECK(!window_releases && register_window);         /* live: the windows stay */
+    unsigned stop_costs=log_matches("[accel] savage stop-cost us=");
     CHECK(!acceleration->stop(acceleration->ctx)); acceleration=NULL;
+    CHECK(log_matches("[accel] savage stop-cost us=")==stop_costs+1 && log_matches("leave_vt=own")>=1);   /* fx-modeset */
     CHECK(reg_claim<0 && cursor_claim<0 && port_claim<0 && offscreen_claim<0 && cob_claim<0 && !registers && !cursor_mapping);
     savage2d_module_release();
     CHECK(window_releases>=1 && !register_window && !cursor_window && !mmio_window && !scratch_window && !offscreen_window);

@@ -74,12 +74,16 @@ static int step(const char *name,int e)
 static uint32_t transaction_waited_us,transaction_points;
 /* fx-q3audio: waited_us is the upstream usleep() time of this VT step (busy
  * udelay steps), points the kernel safe points offered during it. */
+/* fx-modeset: ms, the step's own wall time (T23 boot 143's 117 ms end had
+ * only waited_us=40100 inside it). */
 static int vt_step_measured(const char *name,int (*run)(struct savage_ddx *),struct savage_ddx *d)
 {
     transaction_waited_us=transaction_points=0;
+    uint64_t start=ktime_ticks();
     int e=run(d);
-    klog("[savage-ddx] step=%s mode=%u error=%d state=%d waited_us=%u points=%u",name,transaction_mode,e,
-        ddx?(int)savage_ddx_state(ddx):-1,transaction_waited_us,transaction_points);
+    klog("[savage-ddx] step=%s mode=%u error=%d state=%d waited_us=%u points=%u ms=%llu",name,transaction_mode,e,
+        ddx?(int)savage_ddx_state(ddx):-1,transaction_waited_us,transaction_points,
+        (unsigned long long)(ktime_ticks()-start));
     return e;
 }
 static void lease8_strike(const char *where,int e)
@@ -772,13 +776,15 @@ static void panel_native_return(bool *recorded)
     struct panel_block lease,bios;
     panel_block_read(&lease);
     struct xddx_regs r={.num=0x10,.ax=0x4f02,.bx=(uint16_t)(desktop.mode_id|0xc000u)};
+    uint64_t start=ktime_ticks(); /* fx-modeset: the BIOS set's time (state A relight included) */
     int e=platform_checkpoint();
     if(!e)e=platform_int10(NULL,&r);
     if(!e && (uint16_t)r.ax!=0x004f)e=-EIO;
+    uint64_t took=ktime_ticks()-start;
     panel_block_read(&bios);
-    klog("[savage-ddx] step=panel-return mode=%u desktop=%u size=%ux%u desktop_size=%ux%u panel=%ux%u ax=%04x error=%d",
+    klog("[savage-ddx] step=panel-return mode=%u desktop=%u size=%ux%u desktop_size=%ux%u panel=%ux%u ax=%04x error=%d ms=%llu",
         transaction_mode,desktop.mode_id,scanout.width,scanout.height,desktop.width,desktop.height,pw,ph,
-        (unsigned)(uint16_t)r.ax,e);
+        (unsigned)(uint16_t)r.ax,e,(unsigned long long)took);
     panel_block_record("lease",&lease);
     panel_block_record("bios",&bios);
     *recorded=true;
@@ -838,6 +844,26 @@ int savage_display_end(void)
     int released=step("end-release",platform_release());
     cost_record("end",started,e?e:released);
     return e?e:released;
+}
+/* fx-modeset (T23 boot 143: the 255 ms desktop restore spent 118 ms in the
+ * framebuffer stop before this provider's end). During a published lease
+ * the desktop's 2D owner attaches its own engine DDX to the lease scanout
+ * (owner.c start_engine, engine_ddx.c savage_ddx_attach: SavageSave of the
+ * lease mode's registers). At the return its stop ran upstream LeaveVT on
+ * that snapshot (SavageGEReset, 4 x usleep(10000), and two
+ * VerticalRetraceWait in SavageWriteMode's register branch,
+ * xf86-video-savage 2.3.9 savage_driver.c 2239-2264, 2726-2860, 4370-4440)
+ * and this provider's end then ran LeaveVT again on the ScreenInit snapshot
+ * of the desktop, over the same registers. Upstream X runs one LeaveVT per
+ * VT switch: the screen's own. While this returns true, the owner's stop
+ * only unmaps its DDX (SavageUnmapMem, as savage_ddx_commit) after its idle
+ * proof and cursor hide; the end below stays the one LeaveVT (or the
+ * firmware recovery when it fails). */
+bool savage_display_lease_restores(const struct fb_device *f)
+{
+    return f && ddx && transaction_lease && published && !away && !abandoned && !transaction_error &&
+        savage_ddx_state(ddx)==SAVAGE_DDX_ACTIVE && f->phys==scanout.phys && f->width==scanout.width &&
+        f->height==scanout.height && f->bpp==scanout.bpp && f->pitch==scanout.pitch;
 }
 void savage_display_complete(bool recovered)
 {
