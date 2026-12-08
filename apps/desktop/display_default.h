@@ -156,9 +156,11 @@ static inline uint16_t desk_dd_choose(const struct ciuki_display_info *info, con
     if (!preferred) return 0;
     int failed=have && (rec->state==DESK_DD_ATTEMPT || rec->state==DESK_DD_FAILED) &&
         rec->width==preferred->width && rec->height==preferred->height && rec->bpp==preferred->bpp;
+    /* Round 2 (review F2): the resume asks for the native mode itself in force. The kernel always fills "current"
+     * (display.c), and a firmware mode of the native geometry (the 16 bpp fallback of the same size, which can be
+     * marked preferred too) must not look like the attempt's mode: the native mode that just failed would be re-armed. */
     if (failed && boot && rec->state==DESK_DD_ATTEMPT && rec->boot==boot &&
-        (preferred->current || (preferred->width==info->width && preferred->height==info->height &&
-         preferred->bpp==info->bpp && preferred->pitch==info->pitch))) {
+        (preferred->linear & CIUKI_DISPLAY_MODE_NATIVE) && preferred->current) {
         memset(next,0,sizeof(*next));
         *next=*rec; *resumed=1;
         return 0;

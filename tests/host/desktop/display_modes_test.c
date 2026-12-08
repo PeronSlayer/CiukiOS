@@ -253,8 +253,26 @@ int main(void)
             desk_input_unfiltered(&d,&e1); desk_input_unfiltered(&d,&e2); desk_input_unfiltered(&d,&e3);
             assert(d.inputs==all+3 && d.confirm_inputs==base);
             struct ciuki_input_event e4={.source=1,.type=CIUKI_INPUT_KEY,.code=0x7e,.value=1};
+            uint64_t presents=d.presents;
+            /* Round 2 (review F1): a press before this desktop instance drew its first frame confirms nothing. */
+            d.presents=0;
             desk_input_unfiltered(&d,&e4);
-            assert(d.inputs==all+4 && d.confirm_inputs==base+1);
+            assert(d.inputs==all+4 && d.confirm_inputs==base);
+            d.presents=1;
+            desk_input_unfiltered(&d,&e4);
+            assert(d.inputs==all+5 && d.confirm_inputs==base+1);
+            d.presents=presents;
+            /* A desktop restarted within the start resumes the attempt (display_start_preferred): its pending
+             * record counts from the restart, so a press before the first present leaves the attempt standing,
+             * and the first press after a frame ends it. */
+            struct desk_dd_pending resumed_pending={.armed=1,.shown=1,.inputs=d.confirm_inputs};
+            d.presents=0;
+            desk_input_unfiltered(&d,&e4); desk_input_unfiltered(&d,&e4);
+            assert(desk_dd_settle(&resumed_pending,0,d.confirm_inputs)==DESK_DD_SETTLE_NONE && resumed_pending.armed);
+            d.presents=1;
+            desk_input_unfiltered(&d,&e4);
+            assert(desk_dd_settle(&resumed_pending,0,d.confirm_inputs)==DESK_DD_SETTLE_CONFIRMED && !resumed_pending.armed);
+            d.presents=presents;
         }
         puts("PASS fx-followups8 display default input rule: only a hardware key or button press confirms, "
              "not motion, release, repeat, text, accessibility or lease events");
@@ -295,13 +313,37 @@ int main(void)
         /* A "failed" record is never resumed, whatever the start. */
         back.boot=41; back.state=DESK_DD_FAILED;
         assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0x117 && skipped && !resumed && action==DESK_DD_KEEP);
+        /* Round 2 (review F2): a firmware mode of the native geometry in force is no resumed attempt. The kernel's
+         * fallback of a failed 16 bpp native default is the firmware 16 bpp mode of the same size, which may carry
+         * the preferred mark and the same pitch. */
+        back.boot=41; back.state=DESK_DD_ATTEMPT; back.bpp=16;
+        info.width=1024; info.height=768; info.bpp=16; info.pitch=2048;
+        info.modes[2]=(struct ciuki_display_mode){0x117,1024,768,16,2048,CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_PREFERRED,1};
+        info.modes[3]=(struct ciuki_display_mode){0x7c02,1024,768,16,2048,CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE,0};
+        info.mode_count=4;
+        {   /* firmware entry marked preferred and current, geometry equal to the record's: not resumed */
+            assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0 && skipped && !resumed);
+            assert(action==DESK_DD_WRITE && next.state==DESK_DD_FAILED);
+            /* the same entry, not current but with the geometry in force (the old geometry clause): not resumed */
+            info.modes[2].current=0;
+            assert(!desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed) && !resumed && skipped);
+            assert(next.state==DESK_DD_FAILED);
+            /* the native entry preferred and current: resumed */
+            info.modes[2].linear=CIUKI_DISPLAY_MODE_LINEAR; info.modes[2].current=0;
+            info.modes[3].linear|=CIUKI_DISPLAY_MODE_PREFERRED; info.modes[3].current=1;
+            assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0 && resumed && !skipped);
+            /* the native entry preferred, geometry in force but not marked current: not resumed */
+            info.modes[3].current=0;
+            assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0 && skipped && !resumed);
+        }
         /* The start number comes from the recovery status only when it is valid. */
         struct ciuki_recovery_status status; memset(&status,0,sizeof(status)); status.boots=57;
         assert(desk_dd_boot_number(0,&status)==0 && desk_dd_boot_number(1,&status)==0);   /* flags without VALID */
         status.flags=CIUKI_RECOVERY_VALID;
         assert(desk_dd_boot_number(1,&status)==57 && desk_dd_boot_number(0,&status)==0);
         puts("PASS fx-followups8 display default boot identity: an attempt of this start with the native mode in force is "
-             "resumed, an attempt of an earlier start (or an unknown one) is failed, the number is optional in the record");
+             "resumed, an attempt of an earlier start (or an unknown one) is failed, the number is optional in the record; "
+             "round 2: a firmware mode of the native geometry is never a resumed attempt, no press before a drawn frame confirms");
     }
     puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once; a preferred default is never saved");
     static struct ciuki_settings saver_config, saver_roundtrip;

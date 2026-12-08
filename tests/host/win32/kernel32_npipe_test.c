@@ -43,7 +43,17 @@ int k32_status(int32_t s) { if (!s) return 1; SetLastError(87); return 0; }
 int32_t w32_ciuki_call(void *record, uint32_t bytes) { (void)record; (void)bytes; return -38; }
 void *k32_alloc(DWORD n) { return calloc(1, n); }
 void k32_free(void *p, DWORD n) { (void)n; free(p); }
-void W32API Sleep(DWORD ms) { struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&t, 0); }
+static DWORD tick_fake_ms;   /* fx-followups8 round 2: when non-zero GetTickCount runs this model clock (advanced by Sleep) */
+DWORD W32API GetTickCount(void) {
+  if (tick_fake_ms) return tick_fake_ms;
+  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+  return (DWORD)(t.tv_sec * 1000UL + t.tv_nsec / 1000000UL);
+}
+static unsigned tick_sleeps;
+void W32API Sleep(DWORD ms) {
+  if (tick_fake_ms) { tick_sleeps++; tick_fake_ms += ms * 40; return; }   /* a loaded machine: each turn costs 40 ms */
+  struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&t, 0);
+}
 struct event { int magic, manual, set; pthread_mutex_t m; pthread_cond_t c; };
 #define EVENT_MAGIC 0x45564e54
 HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *sa, BOOL manual, BOOL initial, const char *name) {
@@ -395,6 +405,21 @@ static void shutdown_io(void) {
     CHECK(ReadFile(s, buffer, sizeof(buffer), &n, 0) && n == 4);
     CHECK(PeekNamedPipe(s, buffer, sizeof(buffer), &n, &available, &left) && available == 0);     /* the request went out once */
   }
+  {
+    /* Round 2 (review F3): the bound is milliseconds of the tick clock, not loop turns. A model clock where every
+     * Sleep(1) turn costs 40 ms gives up after about bound/40 turns (a turn count of 120 would have waited 4.8 s),
+     * and the difference is unsigned, so a bound that spans the wrap of the 32-bit tick still holds. */
+    DWORD starts[2] = { 1000, 0xFFFFFFC0u };
+    for (int i = 0; i < 2; i++) {
+      tick_fake_ms = starts[i]; tick_sleeps = 0;
+      memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+      expect_error(ReadFile(s, buffer, sizeof(buffer), &n, &ov), 997);
+      DWORD spent = tick_fake_ms - starts[i];
+      CHECK(tick_sleeps >= 2 && tick_sleeps <= 4 && spent >= 120 && spent < 120 + 40 + 1);
+      CHECK(ov.internal == 0x103 && !event_set(event));
+    }
+    tick_fake_ms = 0;
+  }
   k32_npipe_shutdown_ms = 2000;
   /* A listen on a free instance: aborted at once. */
   HANDLE second = CreateNamedPipeA(NAME, DUPLEX | OVL, MSG, 2, 512, 512, 0, 0);
@@ -409,7 +434,7 @@ static void shutdown_io(void) {
   event_free(event);
   CHECK(!npg_live_ends && !npg_open_fds());
   puts("PASS fx-oopcom kernel32 npipe during DLL detach: transact, read and listen complete on the caller, no worker thread");
-  puts("PASS fx-followups8 kernel32 npipe during DLL detach: a peer silent past the bound leaves the call pending, nothing consumed or sent twice");
+  puts("PASS fx-followups8 kernel32 npipe during DLL detach: a peer silent past the bound leaves the call pending, nothing consumed or sent twice, bound counted in tick-clock milliseconds across the wrap");
 }
 
 int main(void) {

@@ -271,7 +271,8 @@ static BOOL np_finish(uint32_t action, int32_t r, DWORD result, int more, DWORD 
   if (more) { SetLastError(ERROR_MORE_DATA); return 0; }
   return 1;
 }
-/* How long an overlapped call made during the process's DLL detach waits for its peer (np_io); a test hook. */
+/* How long, in milliseconds by the tick clock, an overlapped call made during the process's DLL detach waits for its
+ * peer (np_io); a test hook. */
 DWORD k32_npipe_shutdown_ms = 2000;
 static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out, DWORD out_bytes, DWORD *done, OVERLAPPED *ov) {
   int kind = np_kind_of(fd);
@@ -332,7 +333,9 @@ static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out,
     if (action == CIUKI_NPIPE_LISTEN)
       r = -125;
     else {
-      DWORD waited = 0;
+      /* Round 2 (review F3): a tick deadline (GetTickCount, unsigned difference: safe across the wrap), not a count
+       * of loop turns, each of which costs a Sleep(1) quantum and a syscall: the bound is k32_npipe_shutdown_ms. */
+      DWORD started = GetTickCount();
       for (;;) {
         int sent = 0;
         r = np_blocking(fd, action, buffer, bytes, out, out_bytes, generation, CIUKI_NPIPE_NOWAIT, &result, &more, 0, &sent);
@@ -342,10 +345,9 @@ static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out,
           buffer = out;
           bytes = out_bytes;
         }
-        if (r != -11 || waited >= k32_npipe_shutdown_ms)
+        if (r != -11 || (DWORD)(GetTickCount() - started) >= k32_npipe_shutdown_ms)
           break;
         Sleep(1);
-        waited++;
       }
       if (r == -11) {
         SetLastError(ERROR_IO_PENDING);

@@ -151,6 +151,12 @@ keeps the record and waits for the next confirming input, instead of reading its
 record from another boot, one without `boot=` (older kernels: boot 0) or an unknown counter takes the old path (an
 unfinished attempt is `failed`).
 
+Round 2 (review of 9ea415ed5): the resume asks for the *native* preferred mode in force (`CIUKI_DISPLAY_MODE_NATIVE`
+and `current`, which the kernel always fills), so a firmware mode of the native geometry (the 16 bpp fallback of the
+same size) never counts as the attempt's mode. A resumed desktop counts a confirming press only once it has drawn a
+frame (`d->presents`, `apps/desktop/input.c`): a press at the frozen screen of the crashed instance, or one queued
+before the restarted desktop showed anything, leaves the attempt standing.
+
 ### 5.3 Monitor power-off retry (R4) and hand-back flag (R5)
 
 `display_monitor_power_native` answers `-EBUSY` while a mode change or a 2D operation is in flight (it answered
