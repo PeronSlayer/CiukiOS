@@ -11,6 +11,7 @@
 #define close rp_close
 #define munmap rp_munmap
 #include "replay_display.h"
+#include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #undef desk_init
 #undef main

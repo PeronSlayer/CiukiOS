@@ -67,6 +67,7 @@ __attribute__((unused)) static uint32_t gate_display_call(uintptr_t op,uintptr_t
 #define mmap gate_mmap
 #define main desktop_main
 #define profile_common_folder gate_profile_common_folder
+#include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #undef profile_common_folder
 /* The deterministic gate has no bundled-volume backend. */
