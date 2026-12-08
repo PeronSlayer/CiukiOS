@@ -24,7 +24,11 @@ if str(ROOT) not in sys.path:
 from scripts.win32 import wine_upper  # noqa: E402
 
 FILES = ('dlls/rpcrt4/rpc_transport.c', 'dlls/combase/rpc.c', 'programs/rpcss/rpcss_main.c',
-         'programs/rpcss/Makefile.in', 'include/wine/list.h')
+         'programs/rpcss/Makefile.in', 'include/wine/list.h',
+         # fx-comclean: the rest of what patches 0040 and 0054 touch beside rpc.c
+         # and rpcss_main.c, so that every patch reaching this set applies whole.
+         'dlls/combase/combase_private.h', 'dlls/combase/apartment.c', 'dlls/combase/stubmanager.c',
+         'dlls/combase/marshal.c', 'include/wine/irpcss.idl')
 
 
 def patched_sources(out):
@@ -104,6 +108,11 @@ class RpcLocalTransportTests(unittest.TestCase):
         self.assertIn('int WINAPI wWinMain(', rpcss)
         self.assertIn('CreateMutexW( NULL, FALSE, L"CiukiOS.RpcSs" )', rpcss)
         self.assertNotIn('StartServiceCtrlDispatcherW', rpcss)
+        # fx-comclean (patch 0054): RPCSS gives back what an ended client held.
+        self.assertIn('void __RPC_USER irpcss_ref_set_rundown(irpcss_ref_set set)', rpcss)
+        self.assertIn('typedef [context_handle] void *irpcss_ref_set;',
+                      (tree / 'include/wine/irpcss.idl').read_text())
+        self.assertIn('ifproxy_note_refs(This, NORMALEXTREFS);', (tree / 'dlls/combase/marshal.c').read_text())
         makefile = (tree / 'programs/rpcss/Makefile.in').read_text()
         self.assertIn('IMPORTS   = rpcrt4 advapi32 msvcrt', makefile)
         self.assertIn('-mwindows', makefile)

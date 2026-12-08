@@ -27,6 +27,21 @@
  *   quit        the server exits without registering: E_NOINTERFACE at once;
  *   silent      the server never registers: E_NOINTERFACE after Wine's 30
  *               one-second tries (rpc_get_local_class_object), not a hang;
+ *   orphan      fx-comclean: a client process that ends while it holds
+ *               references (an object and its IDispatch) of a single-threaded
+ *               apartment server with a message loop (the IKernel model):
+ *               orphan-killed  the holder is ended by TerminateProcess;
+ *               orphan-exit    the holder calls ExitProcess without Release
+ *                              or CoUninitialize (a client that ends
+ *                              without its own cleanup);
+ *                              in both the server's last Release runs, it
+ *                              revokes and leaves within the bound;
+ *               orphan-stays   this client holds an object of the same
+ *                              server while a second holder is killed: the
+ *                              server stays and serves this client;
+ *               orphan-shared  the server leaves after this client's own
+ *                              release (the dead holder's references were
+ *                              released);
  *   unregserver "<self> /UnregServer": classes, type library and the
  *               interface's marshaller keys are gone.
  * Each server ("/mode:<role> -Embedding", as combase starts LocalServer32)
@@ -34,6 +49,8 @@
  * Each step is one OutputDebugStringA line "OOPCOM <role> <step> hr=0x...
  * [value]"; the client exits 0 only when every step passed.
  * Sources: Microsoft Learn "LocalServer32", "CoRegisterClassObject" (REGCLS),
+ * [MS-DCOM] 3.2.6.1 and 3.1.2.6 (a client's references are released when
+ * its pings stop; here the client process's end is seen directly),
  * "Out-of-process server implementation", "CoCreateInstanceEx",
  * "CreateTypeLib2", "ICreateTypeInfo::AddFuncDesc", "RegisterTypeLib";
  * Wine 10.0 dlls/combase/rpc.c (create_server, rpc_get_local_class_object),
@@ -128,6 +145,7 @@ __declspec(dllimport) DWORD WINAPI WaitForSingleObject(HANDLE, DWORD);
 __declspec(dllimport) BOOL WINAPI CreateProcessA(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *,
                                                  STARTUPINFOA *, PROCESS_INFORMATION *);
 __declspec(dllimport) BOOL WINAPI GetExitCodeProcess(HANDLE, DWORD *);
+__declspec(dllimport) BOOL WINAPI TerminateProcess(HANDLE, DWORD);
 __declspec(dllimport) BOOL WINAPI CloseHandle(HANDLE);
 __declspec(dllimport) DWORD WINAPI GetTickCount(void);
 __declspec(dllimport) DWORD WINAPI GetCurrentProcessId(void);
@@ -148,13 +166,17 @@ static const GUID LIBID_stdole2 = {0x00020430, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x
 #define FIXTURE_GUID(last) {0x7c0f3a10, 0x5b1e, 0x4e2a, {0x9d, 0x11, 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, last}}
 static const GUID LIBID_Oopcom = FIXTURE_GUID(0x01);
 static const GUID IID_IOopTest = FIXTURE_GUID(0x02);
-enum { MODE_STA, MODE_SINGLE, MODE_CRASH, MODE_SILENT, MODE_QUIT, MODES };
+enum { MODE_STA, MODE_SINGLE, MODE_CRASH, MODE_SILENT, MODE_QUIT, MODE_ORPHAN, MODES };
 static const struct { const char *name; GUID clsid; const char *key; } classes[MODES] = {
     {"sta", FIXTURE_GUID(0x10), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E10}"},
     {"single", FIXTURE_GUID(0x11), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E11}"},
     {"crash", FIXTURE_GUID(0x12), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E12}"},
     {"silent", FIXTURE_GUID(0x13), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E13}"},
-    {"quit", FIXTURE_GUID(0x14), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E14}"}};
+    {"quit", FIXTURE_GUID(0x14), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E14}"},
+    {"orphan", FIXTURE_GUID(0x15), "CLSID\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E15}"}};
+/* fx-comclean: named auto-reset events of the orphan scenarios. */
+static const char ORPHAN_GONE[] = "OopcomOrphanGone";     /* the orphan server has left */
+static const char HOLDER_READY[] = "OopcomHolderReady";   /* a holder holds its references */
 static const char TYPELIB_KEY[] = "TypeLib\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E01}";
 static const char INTERFACE_KEY[] = "Interface\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3D4E02}";
 
@@ -232,7 +254,7 @@ static void maybe_done(void) {
     if (__atomic_load_n(&live, __ATOMIC_SEQ_CST) || __atomic_load_n(&locks, __ATOMIC_SEQ_CST)) return;
     /* The single-threaded apartment's calls arrive on its thread, through its
      * message loop: leave the loop there. The others wake their main thread. */
-    if (mode == MODE_STA) PostQuitMessage(0);
+    if (mode == MODE_STA || mode == MODE_ORPHAN) PostQuitMessage(0);
     else SetEvent(done);
 }
 #define FROM(field, iface) ((struct object *)((char *)(iface) - __builtin_offsetof(struct object, field)))
@@ -366,7 +388,8 @@ static DWORD server(void) {
         return 0;
     }
     done = CreateEventA(0, 1, 0, 0);
-    HRESULT hr = CoInitializeEx(0, mode == MODE_STA ? COINIT_APARTMENTTHREADED : COINIT_MULTITHREADED);
+    HRESULT hr = CoInitializeEx(0, mode == MODE_STA || mode == MODE_ORPHAN ? COINIT_APARTMENTTHREADED
+                                                                         : COINIT_MULTITHREADED);
     report(role, "init", hr, 0, 0);
     if (hr < 0) return 1;
     DWORD cookie = 0;
@@ -375,7 +398,7 @@ static DWORD server(void) {
     report(role, "register", hr, 1, GetCurrentProcessId());
     if (hr < 0) { CoUninitialize(); return 2; }
     DWORD result = 0;
-    if (mode == MODE_STA) {
+    if (mode == MODE_STA || mode == MODE_ORPHAN) {
         /* The IKernel model: an apartment thread serving calls from its
          * message loop until the last object goes (bounded at 90 s). */
         MSG msg;
@@ -390,6 +413,10 @@ static DWORD server(void) {
     hr = CoRevokeClassObject(cookie);
     report(role, "revoke", hr, 0, 0);
     CoUninitialize();
+    if (mode == MODE_ORPHAN) {
+        HANDLE gone = CreateEventA(0, 0, 0, ORPHAN_GONE);
+        if (gone) { SetEvent(gone); CloseHandle(gone); }
+    }
     return result ? result : hr < 0 ? 3 : 0;
 }
 
@@ -555,6 +582,49 @@ static DWORD client2(uint32_t expected) {
     CoUninitialize();
     return hr < 0 || sum != 42 || (uint32_t)pid != expected ? 40 : 0;
 }
+/* fx-comclean: a client that ends while it holds an orphan object and its
+ * IDispatch (two interface proxies of one object). "/holder:kill" waits to
+ * be terminated; "/holder:exit" calls ExitProcess without Release or
+ * CoUninitialize (a crashed or abandoned client). */
+static DWORD holder(int wait_for_kill) {
+    HANDLE ready = CreateEventA(0, 0, 0, HOLDER_READY);
+    HRESULT hr = CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    void *t = 0, *d = 0;
+    LONG pid = 0;
+    if (hr >= 0) hr = activate(MODE_ORPHAN, &t);
+    if (hr >= 0) hr = test_pid(t, &pid);
+    if (hr >= 0) hr = QI(t, &IID_IDispatch, &d);
+    report("holder", wait_for_kill ? "hold-kill" : "hold-exit", hr, 1, (uint32_t)pid);
+    if (hr < 0 || !ready) return 70;
+    SetEvent(ready);
+    if (wait_for_kill)
+        for (DWORD start = GetTickCount(); GetTickCount() - start < 60000;) Sleep(100);
+    return wait_for_kill ? 71 : 0;   /* t and d are never released */
+}
+/* Runs a holder and ends it ("kill": TerminateProcess once it holds its
+ * references; otherwise it exits by itself). Returns 1 when the holder held
+ * its references and is gone. */
+static int run_holder(int kill) {
+    char line[400];
+    char *p = put(line, "\"");
+    DWORD n = module_path(p, 300);
+    if (!n) return 0;
+    put(p + n, kill ? "\" /holder:kill" : "\" /holder:exit")[0] = 0;
+    HANDLE ready = CreateEventA(0, 0, 0, HOLDER_READY);
+    STARTUPINFOA si = {0};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {0};
+    if (!ready || !CreateProcessA(0, line, 0, 0, 0, 0, 0, 0, &si, &pi)) return 0;
+    int held = WaitForSingleObject(ready, 60000) == 0;
+    if (kill) TerminateProcess(pi.process, 99);
+    int gone = WaitForSingleObject(pi.process, 60000) == 0;
+    DWORD code = 259;
+    GetExitCodeProcess(pi.process, &code);
+    CloseHandle(pi.thread);
+    CloseHandle(pi.process);
+    CloseHandle(ready);
+    return held && gone && code == (kill ? 99u : 0u);
+}
 static DWORD failures;
 static void step(const char *name, HRESULT hr, int ok, int with_value, uint32_t value) {
     report("client", name, ok ? hr : (hr < 0 ? hr : E_FAIL), with_value, value);
@@ -676,6 +746,37 @@ static DWORD client(void) {
     took = GetTickCount() - start;
     step("silent", hr, hr < 0 && !z && took >= 20000 && took < 60000, 1, took);
     if (z) RELEASE(z);
+
+    /* orphan (fx-comclean): a holder ends without releasing; the server's
+     * last Release runs and it leaves within 20 s. */
+    HANDLE gone = CreateEventA(0, 0, 0, ORPHAN_GONE);
+    int held = run_holder(1);
+    start = GetTickCount();
+    DWORD waited = gone ? WaitForSingleObject(gone, 20000) : 1;
+    took = GetTickCount() - start;
+    step("orphan-killed", held ? S_OK : E_FAIL, held && waited == 0, 1, took);
+    held = run_holder(0);
+    start = GetTickCount();
+    waited = gone ? WaitForSingleObject(gone, 20000) : 1;
+    took = GetTickCount() - start;
+    step("orphan-exit", held ? S_OK : E_FAIL, held && waited == 0, 1, took);
+    /* orphan-shared: this client keeps its own object of the same server
+     * while a holder is killed; the server stays (4 s) and serves it. */
+    void *o = 0;
+    LONG opid = 0;
+    hr = activate(MODE_ORPHAN, &o);
+    if (hr >= 0) hr = test_pid(o, &opid);
+    held = hr >= 0 && run_holder(1);
+    waited = gone ? WaitForSingleObject(gone, 4000) : 0;
+    sum = 0;
+    if (o && hr >= 0) hr = test_add(o, 20, 22, &sum);
+    step("orphan-stays", hr, held && waited == 258 && sum == 42, 1, (uint32_t)opid);
+    if (o) RELEASE(o);
+    start = GetTickCount();
+    waited = gone ? WaitForSingleObject(gone, 20000) : 1;
+    took = GetTickCount() - start;
+    step("orphan-shared", S_OK, o && waited == 0, 1, took);
+    if (gone) CloseHandle(gone);
     CoUninitialize();
 
     /* unregserver: nothing of the registration remains. */
@@ -708,5 +809,7 @@ void WINAPI entry(void) {
     if (after(line, "/RegServer")) ExitProcess(regserver());
     if (after(line, "/UnregServer")) ExitProcess(unregserver());
     if (after(line, "/client2")) ExitProcess(client2(number(after(line, "/client2"))));
+    if (after(line, "/holder:kill")) ExitProcess(holder(1));
+    if (after(line, "/holder:exit")) ExitProcess(holder(0));
     ExitProcess(client());
 }

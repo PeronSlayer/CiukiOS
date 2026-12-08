@@ -1,0 +1,468 @@
+CiukiOS Wine 10.0: combase-client-rundown
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-12-08 (fx-comclean). LGPL-2.1-or-later.
+A client process that ends while it holds references on another process's
+objects no longer keeps that server alive: combase notes the public
+references it holds at RPCSS in a per-process set (a context handle), and
+when the process ends the set runs down and RPCSS gives the references back
+with IRemUnknown::RemRelease, as the Windows OXID resolver releases a
+client's references when its pings stop ([MS-DCOM] 3.2.6.1, 3.1.2.6).
+The RemRelease call is built the way combase's client channel builds one
+(version 0.0, empty transfer syntax, ORPCTHIS prefix), because combase
+registers its interfaces without the NDR transfer syntax a MIDL stub binds
+with.
+
+--- a/include/wine/irpcss.idl
++++ b/include/wine/irpcss.idl
+@@ -47,4 +47,24 @@
+     HRESULT irpcss_get_thread_seq_id(
+         [in] handle_t handle,
+         [out] DWORD *sequence_id);
++
++    /* CiukiOS (fx-comclean): the public references a process holds on
++     * objects that other processes export, kept by RPCSS as the OXID
++     * resolver keeps a client's ping set ([MS-DCOM] 3.2.6.1). The set's
++     * context handle runs down when the client process ends (its
++     * connections close); RPCSS then releases what it still held
++     * ([MS-DCOM] 3.1.2.6, 3.1.1.6.2), so the server's last Release runs. */
++    typedef [context_handle] void *irpcss_ref_set;
++
++    HRESULT irpcss_refs_open(
++        [in] handle_t handle,
++        [out] irpcss_ref_set *set);
++
++    HRESULT irpcss_refs_note(
++        [in] handle_t handle,
++        [in] irpcss_ref_set set,
++        [in] OXID oxid,
++        [in] const IPID *remunknown,
++        [in] const IPID *ipid,
++        [in] LONG delta);
+ }
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -130,6 +130,8 @@
+ HRESULT rpc_register_interface(REFIID riid);
+ void rpc_unregister_interface(REFIID riid, BOOL wait);
+ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info);
++/* CiukiOS (fx-comclean) */
++void rpcss_note_refs(OXID oxid, const IPID *remunknown, const IPID *ipid, LONG delta);
+ void rpc_start_remoting(struct apartment *apt);
+ HRESULT rpc_register_channel_hook(REFGUID rguid, IChannelHook *hook);
+ void rpc_unregister_channel_hooks(void);
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -960,6 +960,7 @@
+ /* Client-side identity of the server object */
+ 
+ static HRESULT proxy_manager_get_remunknown(struct proxy_manager * This, IRemUnknown **remunk);
++static void ifproxy_note_refs(struct ifproxy *This, LONG delta);
+ static void proxy_manager_destroy(struct proxy_manager * This);
+ static HRESULT proxy_manager_find_ifproxy(struct proxy_manager * This, REFIID riid, struct ifproxy ** ifproxy_found);
+ static HRESULT proxy_manager_query_local_interface(struct proxy_manager * This, REFIID riid, void ** ppv);
+@@ -1184,6 +1185,8 @@
+                 cPublicRefs = InterlockedCompareExchange(
+                     (LONG *)&ifproxy->refs, cPublicRefsNew, cPublicRefsOld);
+             } while (cPublicRefs != cPublicRefsOld);
++            /* the shared references now belong to whoever unmarshals them */
++            ifproxy_note_refs(ifproxy, -(LONG)stdobjref.cPublicRefs);
+         }
+ 
+         /* normal and table-strong marshaling need at least one reference */
+@@ -1423,6 +1426,28 @@
+     ProxyCliSec_CopyProxy
+ };
+ 
++/* CiukiOS (fx-comclean): the public references this process holds on an
++ * interface of another process, noted at RPCSS (rpc.c rpcss_note_refs), so
++ * that RPCSS releases them if this process ends without releasing them, as
++ * a Windows server's resolver does when a client's pings stop ([MS-DCOM]
++ * 3.2.6.1, 3.1.2.6). Gains are noted after they are made, losses before the
++ * server sees them: a process that ends in between leaves references
++ * behind, as before, but RPCSS never releases more than the process held.
++ * Not noted: objects of this process (an OXID carries its exporter's
++ * process id, apartment.c), the IRemUnknown proxies (no lifetime
++ * management) and SORF_NOPING references, which "the client is requested
++ * to not perform garbage collection pinging" for ([MS-DCOM] 2.2.18.2). */
++static void ifproxy_note_refs(struct ifproxy *This, LONG delta)
++{
++    struct proxy_manager *manager = This->parent;
++
++    if (!delta || (manager->sorflags & (SORF_NOPING | SORFP_NOLIFETIMEMGMT)))
++        return;
++    if ((DWORD)(manager->oxid >> 32) == GetCurrentProcessId())
++        return;
++    rpcss_note_refs(manager->oxid, &manager->oxid_info.ipidRemUnknown, &This->stdobjref.ipid, delta);
++}
++
+ static HRESULT ifproxy_get_public_ref(struct ifproxy * This)
+ {
+     HRESULT hr = S_OK;
+@@ -1450,7 +1475,10 @@
+             hr = IRemUnknown_RemAddRef(remunk, 1, &rif, &hrref);
+             IRemUnknown_Release(remunk);
+             if (hr == S_OK && hrref == S_OK)
++            {
+                 InterlockedExchangeAdd((LONG *)&This->refs, NORMALEXTREFS);
++                ifproxy_note_refs(This, NORMALEXTREFS);
++            }
+             else
+                 ERR("IRemUnknown_RemAddRef returned with %#lx, hrref = %#lx\n", hr, hrref);
+         }
+@@ -1485,8 +1513,11 @@
+             rif.ipid = This->stdobjref.ipid;
+             rif.cPublicRefs = public_refs;
+             rif.cPrivateRefs = 0;
++            ifproxy_note_refs(This, -public_refs);
+             hr = IRemUnknown_RemRelease(remunk, 1, &rif);
+             IRemUnknown_Release(remunk);
++            if (hr != S_OK)
++                ifproxy_note_refs(This, public_refs);   /* still held */
+             if (hr == S_OK)
+                 InterlockedExchangeAdd((LONG *)&This->refs, -public_refs);
+             else if (hr == RPC_E_DISCONNECTED)
+@@ -2142,6 +2173,7 @@
+         if (hr == S_OK)
+         {
+             InterlockedExchangeAdd((LONG *)&ifproxy->refs, stdobjref->cPublicRefs);
++            ifproxy_note_refs(ifproxy, stdobjref->cPublicRefs);
+             /* get at least one external reference to the object to keep it alive */
+             hr = ifproxy_get_public_ref(ifproxy);
+             if (FAILED(hr))
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -367,6 +367,65 @@
+     RPCSS_CALL_END
+ }
+ 
++/* CiukiOS (fx-comclean): this process's set of held references at RPCSS
++ * (rpcss_main.c irpcss_refs_note). The set's context handle runs down when
++ * the process ends, and RPCSS then releases what is still noted. A note
++ * never starts RPCSS: without it no client of a local server exists, and
++ * the references are released by the client alone, as before. */
++static irpcss_ref_set ref_set;
++static CRITICAL_SECTION ref_set_cs;
++static CRITICAL_SECTION_DEBUG ref_set_cs_debug =
++{
++    0, 0, &ref_set_cs,
++    { &ref_set_cs_debug.ProcessLocksList, &ref_set_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": ref_set_cs") }
++};
++static CRITICAL_SECTION ref_set_cs = { &ref_set_cs_debug, -1, 0, 0, 0, 0 };
++
++void rpcss_note_refs(OXID oxid, const IPID *remunknown, const IPID *ipid, LONG delta)
++{
++    HRESULT hr = S_OK;
++
++    if (!delta)
++        return;
++    EnterCriticalSection(&ref_set_cs);
++    if (!ref_set)
++    {
++        __TRY
++        {
++            hr = irpcss_refs_open(get_irpcss_handle(), &ref_set);
++        }
++        __EXCEPT(rpc_filter)
++        {
++            hr = HRESULT_FROM_WIN32(GetExceptionCode());
++        }
++        __ENDTRY
++        if (FAILED(hr))
++            ref_set = NULL;
++    }
++    if (ref_set)
++    {
++        __TRY
++        {
++            hr = irpcss_refs_note(get_irpcss_handle(), ref_set, oxid, remunknown, ipid, delta);
++        }
++        __EXCEPT(rpc_filter)
++        {
++            hr = HRESULT_FROM_WIN32(GetExceptionCode());
++        }
++        __ENDTRY
++        /* RPCSS is gone (the set with it): a later note opens a new set. */
++        if (hr == HRESULT_FROM_WIN32(RPC_X_SS_CONTEXT_MISMATCH) ||
++            hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
++            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED) ||
++            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE))
++            RpcSsDestroyClientContext(&ref_set);
++    }
++    LeaveCriticalSection(&ref_set_cs);
++    if (FAILED(hr))
++        WARN("held references not noted at RPCSS: %#lx\n", hr);
++}
++
+ static HRESULT rpcss_server_register(REFCLSID clsid, DWORD flags, MInterfacePointer *obj, unsigned int *cookie)
+ {
+     RPCSS_CALL_START
+--- a/programs/rpcss/rpcss_main.c
++++ b/programs/rpcss/rpcss_main.c
+@@ -29,6 +29,7 @@
+ #include "irot.h"
+ #include "epm.h"
+ #include "irpcss.h"
++#include "wine/orpc.h"
+ 
+ #include "wine/debug.h"
+ #include "wine/list.h"
+@@ -142,6 +143,258 @@
+     return S_OK;
+ }
+ 
++/* CiukiOS (fx-comclean): the references a client process holds on objects
++ * of other processes, and their release when that process ends.
++ *
++ * Windows releases a client's references when its pings stop: the client's
++ * OXID resolver pings the set of OIDs it holds ([MS-DCOM] 3.2.6.1, every 2
++ * minutes, 3.2.2), and when a set's timer expires the server's resolver
++ * "SHOULD assume that the client is either dead or is unreachable" and has
++ * the object exporter reclaim the objects nobody else references
++ * ([MS-DCOM] 3.1.2.6, 3.1.1.6.2). Wine 10.0 has no OXID resolver and no
++ * pinging, so a client that ended without releasing kept its server alive
++ * for the rest of the session (a client killed, crashed, or ended without
++ * its own cleanup). Here every combase process keeps one set with
++ * the public references it holds on each interface (IPID) of another
++ * process (marshal.c ifproxy_note_refs); the set is a context handle, so
++ * its rundown runs when the client process ends and its connections close.
++ * On the same machine the end of the process is seen at once, where the
++ * remote protocol has to wait for missed pings. The references still held
++ * are given back with IRemUnknown::RemRelease on the server's apartment, as
++ * the client would have done; the server releases its object when the
++ * last reference of every client is gone. */
++struct held_ref
++{
++    OXID oxid;
++    IPID remunknown;
++    IPID ipid;
++    LONG refs;
++};
++
++struct ref_set
++{
++    unsigned int count, capacity;
++    struct held_ref *refs;
++};
++
++/* A misbehaving client cannot grow RPCSS without bound. */
++#define REF_SET_LIMIT 4096
++
++static CRITICAL_SECTION ref_sets_cs;
++static CRITICAL_SECTION_DEBUG ref_sets_cs_debug =
++{
++    0, 0, &ref_sets_cs,
++    { &ref_sets_cs_debug.ProcessLocksList, &ref_sets_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": ref_sets_cs") }
++};
++static CRITICAL_SECTION ref_sets_cs = { &ref_sets_cs_debug, -1, 0, 0, 0, 0 };
++
++HRESULT __cdecl irpcss_refs_open(handle_t h, irpcss_ref_set *set)
++{
++    struct ref_set *entry;
++
++    if (!(entry = calloc(1, sizeof(*entry))))
++        return E_OUTOFMEMORY;
++    *set = entry;
++    return S_OK;
++}
++
++HRESULT __cdecl irpcss_refs_note(handle_t h, irpcss_ref_set set, OXID oxid, const IPID *remunknown,
++        const IPID *ipid, LONG delta)
++{
++    struct ref_set *refs = set;
++    struct held_ref *ref = NULL;
++    HRESULT hr = S_OK;
++    unsigned int i;
++
++    if (!refs || !remunknown || !ipid)
++        return E_INVALIDARG;
++
++    EnterCriticalSection(&ref_sets_cs);
++    for (i = 0; i < refs->count; i++)
++    {
++        if (refs->refs[i].oxid == oxid && IsEqualGUID(&refs->refs[i].ipid, ipid))
++        {
++            ref = &refs->refs[i];
++            break;
++        }
++    }
++    if (!ref && delta > 0)
++    {
++        if (refs->count == refs->capacity)
++        {
++            unsigned int capacity = refs->capacity ? refs->capacity * 2 : 16;
++            struct held_ref *grown;
++
++            if (capacity > REF_SET_LIMIT || !(grown = realloc(refs->refs, capacity * sizeof(*grown))))
++            {
++                LeaveCriticalSection(&ref_sets_cs);
++                return E_OUTOFMEMORY;
++            }
++            refs->refs = grown;
++            refs->capacity = capacity;
++        }
++        ref = &refs->refs[refs->count++];
++        ref->oxid = oxid;
++        ref->remunknown = *remunknown;
++        ref->ipid = *ipid;
++        ref->refs = 0;
++    }
++    if (ref)
++    {
++        /* Clamped at zero: never give back more than the client noted. */
++        if (delta > 0)
++            ref->refs = delta > LONG_MAX - ref->refs ? LONG_MAX : ref->refs + delta;
++        else
++            ref->refs = -delta >= ref->refs ? 0 : ref->refs + delta;
++        if (!ref->refs)
++            *ref = refs->refs[--refs->count];
++    }
++    LeaveCriticalSection(&ref_sets_cs);
++    return hr;
++}
++
++/* IRemUnknown::RemRelease ([MS-DCOM] 3.1.1.5.6.1.3) on the server apartment's
++ * IRemUnknown, through the endpoint combase listens on for that OXID (rpc.c
++ * get_rpc_endpoint). combase registers every COM interface with version 0.0
++ * and an empty transfer syntax (rpc.c register_ifstub) and binds the same way
++ * (ClientRpcChannelBuffer_GetBuffer), so a MIDL client stub, which binds with
++ * the NDR transfer syntax, is refused there; the call is built the way the
++ * channel builds it: the ORPCTHIS prefix ([MS-DCOM] 2.2.13.3) followed by the
++ * NDR arguments. */
++static const IID iid_remunknown = {0x00000131,0x0000,0x0000,{0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
++
++#define REMUNKNOWN_REMRELEASE 5
++#define WIRE_ORPCTHIS_SIZE 32       /* version, flags, reserved1, cid, extensions pointer */
++#define WIRE_REMINTERFACEREF_SIZE 24 /* ipid, cPublicRefs, cPrivateRefs */
++
++static HRESULT release_held_ref(const struct held_ref *ref)
++{
++    static unsigned short protseq[] = L"ncalrpc";
++    RPC_CLIENT_INTERFACE cif;
++    RPC_MESSAGE msg;
++    WCHAR endpoint[64];
++    RPC_WSTR binding = NULL;
++    RPC_BINDING_HANDLE handle = NULL;
++    RPC_STATUS status;
++    IPID object = ref->remunknown;
++    unsigned char *p;
++    DWORD value;
++    USHORT version[2] = { COM_MAJOR_VERSION, COM_MINOR_VERSION };
++    UUID cid;
++    HRESULT hr;
++
++    _snwprintf(endpoint, ARRAY_SIZE(endpoint) - 1, L"\\pipe\\OLE_%016I64x", ref->oxid);
++    endpoint[ARRAY_SIZE(endpoint) - 1] = 0;
++    status = RpcStringBindingComposeW(NULL, protseq, NULL, endpoint, NULL, &binding);
++    if (status == RPC_S_OK)
++    {
++        status = RpcBindingFromStringBindingW(binding, &handle);
++        RpcStringFreeW(&binding);
++    }
++    if (status == RPC_S_OK)
++        status = RpcBindingSetObject(handle, &object);
++    if (status != RPC_S_OK)
++    {
++        if (handle)
++            RpcBindingFree(&handle);
++        return HRESULT_FROM_WIN32(status);
++    }
++
++    memset(&cif, 0, sizeof(cif));
++    cif.Length = sizeof(cif);
++    cif.InterfaceId.SyntaxGUID = iid_remunknown;
++    memset(&msg, 0, sizeof(msg));
++    msg.Handle = handle;
++    msg.RpcInterfaceInformation = &cif;
++    msg.ProcNum = REMUNKNOWN_REMRELEASE | RPC_FLAGS_VALID_BIT;
++    msg.BufferLength = WIRE_ORPCTHIS_SIZE + 4 + 4 + WIRE_REMINTERFACEREF_SIZE;
++    if ((status = I_RpcGetBuffer(&msg)) != RPC_S_OK)
++    {
++        RpcBindingFree(&handle);
++        return HRESULT_FROM_WIN32(status);
++    }
++
++    p = msg.Buffer;
++    memset(p, 0, msg.BufferLength);
++    /* ORPCTHIS: COM version, ORPCF_LOCAL, reserved, causality id, no extensions */
++    memcpy(p, version, sizeof(version));
++    value = ORPCF_LOCAL;
++    memcpy(p + 4, &value, sizeof(value));
++    UuidCreate(&cid);
++    memcpy(p + 12, &cid, sizeof(cid));
++    p += WIRE_ORPCTHIS_SIZE;
++    /* cInterfaceRefs (USHORT, then padding to 4), the array's conformance,
++     * then one REMINTERFACEREF */
++    version[0] = 1;
++    memcpy(p, &version[0], sizeof(USHORT));
++    value = 1;
++    memcpy(p + 4, &value, sizeof(value));
++    memcpy(p + 8, &ref->ipid, sizeof(ref->ipid));
++    value = ref->refs;
++    memcpy(p + 8 + sizeof(IPID), &value, sizeof(value));
++
++    status = I_RpcSendReceive(&msg);
++    if (status != RPC_S_OK)
++        hr = HRESULT_FROM_WIN32(status);
++    else if (msg.BufferLength < 12)
++        hr = RPC_E_INVALID_HEADER;
++    else
++    {
++        /* the ORPCTHAT, then the HRESULT, which ends the reply */
++        memcpy(&value, (unsigned char *)msg.Buffer + msg.BufferLength - sizeof(value), sizeof(value));
++        hr = value;
++    }
++    I_RpcFreeBuffer(&msg);
++    RpcBindingFree(&handle);
++    return hr;
++}
++
++static DWORD WINAPI release_ref_set(void *arg)
++{
++    struct ref_set *refs = arg;
++    unsigned int i;
++
++    for (i = 0; i < refs->count; i++)
++    {
++        HRESULT hr = release_held_ref(&refs->refs[i]);
++        /* A server that has ended or disconnected the object answers with
++         * an error; nothing is left to release there. */
++        TRACE("released %ld references of %s on OXID %s: %#lx\n", refs->refs[i].refs,
++              wine_dbgstr_guid(&refs->refs[i].ipid), wine_dbgstr_longlong(refs->refs[i].oxid), hr);
++    }
++    free(refs->refs);
++    free(refs);
++    return 0;
++}
++
++/* The client process has ended (its last connection closed): what it still
++ * held is released on a thread of its own, since a server may take a while
++ * to run the calls (a single-threaded apartment serves them in its message
++ * loop) and the RPC runtime's thread must not wait for it. */
++void __RPC_USER irpcss_ref_set_rundown(irpcss_ref_set set)
++{
++    struct ref_set *refs = set;
++    HANDLE thread;
++
++    if (!refs)
++        return;
++    if (!refs->count)
++    {
++        free(refs->refs);
++        free(refs);
++        return;
++    }
++    if ((thread = CreateThread(NULL, 0, release_ref_set, refs, 0, NULL)))
++        CloseHandle(thread);
++    else
++    {
++        WARN("cannot release the references of an ended client: %lu\n", GetLastError());
++        free(refs->refs);
++        free(refs);
++    }
++}
++
+ static RPC_STATUS RPCSS_Initialize(void)
+ {
+     static unsigned short irot_protseq[] = IROT_PROTSEQ;

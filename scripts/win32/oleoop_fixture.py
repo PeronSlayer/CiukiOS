@@ -31,7 +31,7 @@ HOMES = {'kernel32.dll': ('OutputDebugStringA', 'GetModuleFileNameA', 'GetComman
 OOPCOM = {'source': ROOT / 'src/probes/win32_oleoop/oopcom.c', 'name': 'oopcom.exe',
           'homes': {'kernel32.dll': ('OutputDebugStringA', 'GetModuleFileNameA', 'GetTempPathA', 'GetCommandLineA',
                                      'CreateEventA', 'SetEvent', 'WaitForSingleObject', 'CreateProcessA',
-                                     'GetExitCodeProcess', 'CloseHandle', 'GetTickCount', 'GetCurrentProcessId',
+                                     'GetExitCodeProcess', 'TerminateProcess', 'CloseHandle', 'GetTickCount', 'GetCurrentProcessId',
                                      'Sleep', 'ExitProcess'),
                     'advapi32.dll': ('RegCreateKeyA', 'RegOpenKeyA', 'RegDeleteKeyA', 'RegSetValueExA', 'RegCloseKey'),
                     'user32.dll': ('GetMessageA', 'DispatchMessageA', 'PostQuitMessage', 'SetTimer'),

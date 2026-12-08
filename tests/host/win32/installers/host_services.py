@@ -778,6 +778,7 @@ class Child:
     def __init__(self, process, worker, log, session):
         self.process, self.worker, self.log, self.session = process, worker, log, session
         self.output = None
+        self.terminated = None   # fx-comclean: TerminateProcess's exit code (the host process is killed)
 
     def finish(self, timeout):
         try:
@@ -1542,6 +1543,8 @@ class Session:
             a[5], a[10] = h.kind, h.flags
             if h.kind in (1, 2):
                 code = h.value.process.poll()
+                if code is not None and getattr(h.value, 'terminated', None) is not None:
+                    code = h.value.terminated   # the code TerminateProcess gave, as the kernel keeps it
                 a[14], a[16] = 259 if code is None else code & 0xffffffff, h.value.process.pid
             else: a[14] = 0
         elif action == 8 and self.handles[handle].kind == 5:
@@ -1615,6 +1618,8 @@ class Session:
             child = self.handles[a[5]]
             if child.kind != 1: raise KeyError(a[5])
             child.value.session.terminating = True
+            if child.value.process.poll() is None:
+                child.value.terminated = a[6]
             child.value.process.kill()
             a[10] = 1
         else: a[11] = 120

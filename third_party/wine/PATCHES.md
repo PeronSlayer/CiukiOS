@@ -620,3 +620,37 @@ Patch 0001, every change:
   x = 3 takes pattern column x - 6, PATCOPY column x; area3d validation
   record). Found by `tests/host/win32/gdi32/wineblt_test.c`, which compares
   every ROP3 with gdi32's per-pixel engine.
+
+## fx-comclean: references of an ended client process (2026-12-08)
+
+Change made by CiukiOS on 2026-12-08, under LGPL-2.1-or-later.
+`patches/0054-combase-client-rundown.patch` applies after 0053 to
+`include/wine/irpcss.idl`, `dlls/combase/combase_private.h`,
+`dlls/combase/marshal.c`, `dlls/combase/rpc.c` and
+`programs/rpcss/rpcss_main.c`. Wine 10.0 has no OXID resolver and no
+pinging, so a client process that ended while it held references on another
+process's objects (killed, crashed, or ended without Release) kept that
+server alive for the rest of the session. Windows reclaims them when the
+client's pings stop ([MS-DCOM] 3.2.6.1, 3.2.2, 3.1.2.6, 3.1.1.6.2); on one
+machine the end of the process is seen directly:
+
+- `irpcss.idl`: a context handle `irpcss_ref_set` with `irpcss_refs_open`
+  and `irpcss_refs_note`, appended to the interface (no earlier procedure
+  number moves);
+- `marshal.c` `ifproxy_note_refs`: combase notes at RPCSS every change of the
+  public references an interface proxy holds (gains after they are made,
+  losses before the server sees them), except its own process's objects,
+  the IRemUnknown proxies and SORF_NOPING references ([MS-DCOM] 2.2.18.2);
+- `rpc.c` `rpcss_note_refs`: one set per process, opened on first use; it
+  never starts RPCSS, and a set RPCSS no longer knows is dropped and opened
+  again;
+- `rpcss_main.c`: the set's rundown (the client's connections closed when
+  its process ended) gives back what it still held with
+  IRemUnknown::RemRelease (opnum 5, [MS-DCOM] 3.1.1.5.6.1.3) on the server
+  apartment's endpoint, on a thread of its own. The call is built as
+  combase's client channel builds one (interface version 0.0, empty transfer
+  syntax, the ORPCTHIS prefix of [MS-DCOM] 2.2.13.3), since combase
+  registers COM interfaces without the NDR transfer syntax a MIDL client
+  stub binds with. A set holds at most 4096 entries.
+
+Sources, decisions and evidence: `docs/validation/fx-comclean.md`.
