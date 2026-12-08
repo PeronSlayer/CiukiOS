@@ -169,19 +169,26 @@ static void deep_folders(const char *seed)
     char start[CFG_PATH_MAX],programs[CFG_PATH_MAX],group[CFG_PATH_MAX],name[16],row[DESK_AT_PAYLOAD_MAX+1];
     assert(!sh_join(group,sizeof(group),seed,"deep") && !sh_join(start,sizeof(start),group,"Start Menu") &&
            !sh_join(programs,sizeof(programs),start,"Programs"));
-    for (unsigned k=SH_ROOTS;k<SH_FOLDERS;k++) {
-        snprintf(name,sizeof(name),"Group %02u",k);
-        assert(!sh_join(group,sizeof(group),programs,name) && !sh_mkdirs(group));
-        snprintf(name,sizeof(name),"Tool %02u",k);
+    /* fx-startmenu: every snapshot folder filled; the groups sit in sets of
+     * 48 (a folder menu lists at most SH_MENU_FOLDER_ITEMS rows). */
+    unsigned sets=(SH_FOLDERS-SH_ROOTS+48)/49;
+    char set[CFG_PATH_MAX];
+    for (unsigned k=SH_ROOTS+sets;k<SH_FOLDERS;k++) {
+        snprintf(name,sizeof(name),"Set %u",(k-SH_ROOTS-sets)/48);
+        assert(!sh_join(set,sizeof(set),programs,name));
+        snprintf(name,sizeof(name),"Group %03u",k);
+        assert(!sh_join(group,sizeof(group),set,name) && !sh_mkdirs(group));
+        snprintf(name,sizeof(name),"Tool %03u",k);
         assert(!sh_shortcut_add(group,"/Programs/terminal",name,NULL));
     }
     struct sh_folder_snapshot *s=calloc(1,sizeof(*s)),*saved=d.sh.custom; assert(s);
     s->native_seeded=1; s->folders_count=SH_ROOTS;
     strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);
     for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
-    assert(s->folders_count==SH_FOLDERS && SH_MENU_FOLDER_BASE+SH_FOLDERS-1>=128);   /* the trial's collision range */
+    assert(s->folders_count==SH_FOLDERS && !s->truncated && SH_MENU_FOLDER_BASE+SH_FOLDERS-1>=128);   /* the trial's collision range */
     d.sh.custom=s;
     for (unsigned f=SH_ROOTS;f<SH_FOLDERS;f++) {
+        if (!strstr(s->folders[f],"/Group ")) continue;   /* a set lists its groups */
         int count=desk_shell_areatest_menu(&d,SH_MENU_FOLDER_BASE+(int)f,0,row,sizeof(row));
         if (count!=1 || strncmp(row,"Tool ",5)) fprintf(stderr,"folder %u kind %d: count %d row '%s'\n",f,SH_MENU_FOLDER_BASE+(int)f,count,row);
         assert(count==1 && !strncmp(row,"Tool ",5));

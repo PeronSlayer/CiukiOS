@@ -815,6 +815,7 @@ static const char *custom_basename(const char *path)
 static int custom_folder_merged(const struct sh_folder_snapshot *s,int folder,unsigned depth)
 {
     if (folder==SH_ROOT_USER_PROGRAMS) return SH_ROOT_PROGRAMS;
+    if (folder==SH_ROOT_USER_START) return SH_ROOT_START;   /* fx-startmenu: the Start menu's top, both roots */
     if (folder<SH_ROOTS || depth>=SH_FOLDERS) return folder;
     for (unsigned k=0;k<s->count;k++) if (s->entries[k].folder==folder) {
         const struct sh_folder_item *e=&s->entries[k];
@@ -829,7 +830,7 @@ static int custom_folder_merged(const struct sh_folder_snapshot *s,int folder,un
 static int custom_folder_personal(const struct sh_folder_snapshot *s,int folder)
 {
     for (unsigned depth=0;depth<SH_FOLDERS;depth++) {
-        if (folder<SH_ROOTS) return folder==SH_ROOT_USER_PROGRAMS;
+        if (folder<SH_ROOTS) return folder==SH_ROOT_USER_PROGRAMS || folder==SH_ROOT_USER_START;
         unsigned k=0;while(k<s->count && s->entries[k].folder!=folder)k++;
         if(k==s->count)return 0;
         folder=s->entries[k].parent;
@@ -863,10 +864,12 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
      * ("custom scrolling menus", Resource Kit wrkapph_5); the Open Folder entry
      * remains only for a folder beyond the menu's capacity (SH_MENU_FOLDER_ITEMS). */
     unsigned shown=0;int extra=0;unsigned limit=m->kind==SH_MENU_START ? SH_ITEMS-11 : SH_MENU_FOLDER_ITEMS;
-    unsigned order[SH_ENTRIES],count=0;
+    /* fx-startmenu: at most SH_MENU_FOLDER_ITEMS rows per physical folder, two
+     * folders per merged menu (the 4 KiB frame of the target build). */
+    unsigned order[SH_MENU_MERGED_ITEMS],count=0;
     /* Keep common ordering, merge personal entries by case-insensitive name.
      * A personal shortcut replaces a common shortcut at the same position. */
-    for (unsigned pass=0;pass<2;pass++) for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) {
+    for (unsigned pass=0;pass<2;pass++) for (unsigned k=0;k<s->count;k++) {
         const struct sh_folder_item *e=&s->entries[k];
         int personal=custom_folder_personal(s,e->parent);
         if (personal!=(int)pass || custom_folder_merged(s,e->parent,0)!=folder) continue;
@@ -876,6 +879,7 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
             if (e->folder<0 || s->entries[order[at]].folder<0) order[at]=k;
             continue;
         }
+        if (count==SH_MENU_MERGED_ITEMS) { extra=1; continue; }
         if (personal) for (unsigned j=0;j<count;j++) {   /* fx-iconaudit: groups first, as the scan */
             const struct sh_folder_item *o=&s->entries[order[j]];
             if ((o->folder<0 && e->folder>=0) || ((o->folder>=0)==(e->folder>=0) && strcasecmp(o->label,e->label)>0)) {at=j;break;}
@@ -906,7 +910,14 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
          * name the program's), resolved by the Start menu worker. */
         if (e->folder<0 && e->own_icon && m->count && m->items[m->count-1].arg==(int16_t)k) m->items[m->count-1].file_icon=e->path;
     }
-    if (extra || s->truncated) item(m,_("More... Open Folder"),"folder",SH_ACT_FOLDER_EXPLORE,folder,0);
+    /* fx-startmenu: Windows 98 has no such row: its menus enumerate the
+     * folder when they open and scroll without a limit. This is CiukiOS's
+     * capacity fallback (the snapshot's bounds, customize.h), shown only in
+     * the menu whose own folder, or its merged peer, was cut; the trial's
+     * "More... Open Folder" in every menu came from the snapshot-wide flag. */
+    for (unsigned k=0;!extra && k<s->folders_count && k<SH_FOLDERS;k++)
+        if (s->cut[k] && custom_folder_merged(s,(int)k,0)==folder) extra=1;
+    if (extra) item(m,_("More... Open Folder"),"folder",SH_ACT_FOLDER_EXPLORE,folder,0);
 }
 static int custom_index(const struct desktop *d,const struct sh_item *it)
 {
