@@ -429,6 +429,20 @@ static bool resident_bound;
 static int resident_error;
 static struct intel_wait resident_budget(void)
 { uint64_t t=now(NULL);return (struct intel_wait){.deadline=t+INTEL_WAIT_US,.slice=t}; }
+/* fx-writeproof (class audit of fx-hlmenu4): a failed GGTT readback while
+ * the rows go back is a failed proof, kept failed as resident_prepare's
+ * `retained` path keeps one: the engine and the aperture claim are
+ * quarantined and every page stays pinned, so no later query publishes
+ * rows again. Before, the rows were zeroed and -EIO returned with
+ * resident_bound, resident_phys and the live heap claim kept: resident_prepare
+ * still answered true and resident_write's offset (clip->y-resident_first)
+ * pointed heap.first rows past the pinned pages. */
+static int resident_retain(struct intel_engine *s,const char *why)
+{
+    resident_error=-EIO;intel_engine_quarantine(s,why);
+    if(resident.claim>=0)(void)registry_quarantine(resident.claim,resident.generation);
+    return -EIO;
+}
 static int resident_release(void *ctx)
 {
     struct intel_engine *s=ctx;
@@ -439,12 +453,14 @@ static int resident_release(void *ctx)
     s->resident_first=s->resident_end=0;
     if(resident_bound) {
         for(unsigned i=0;i<resident_count;i++)
-            if(read_pte(NULL,s->resident_gtt+i)!=((resident_phys+i*4096u)|1u))return -EIO;
+            if(read_pte(NULL,s->resident_gtt+i)!=((resident_phys+i*4096u)|1u))
+                return resident_retain(s,"resident_restore_readback");
         for(unsigned i=0;i<resident_count;i++)write_pte(NULL,s->resident_gtt+i,resident_saved[i]);
         struct intel_wait b=resident_budget();e=publish(NULL,NULL,0,&b);
         if(e){resident_error=e;intel_engine_quarantine(s,"resident_restore_flush");return e;}
         for(unsigned i=0;i<resident_count;i++)
-            if(read_pte(NULL,s->resident_gtt+i)!=resident_saved[i])return -EIO;
+            if(read_pte(NULL,s->resident_gtt+i)!=resident_saved[i])
+                return resident_retain(s,"resident_restore_readback");
         resident_bound=false;s->resident_pages=0;s->resident_pfn=0;s->resident_gtt=0;
     }
     if(resident_pin.ticket && (!mm_unpin || mm_unpin(&resident_pin,resident_pin.generation)))return -EIO;
@@ -518,7 +534,8 @@ static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *p
 static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
 {
     struct intel_engine *s=ctx;
-    if(!dst || !clip || !rows || dst->width<=0 || dst->height<=0 || !resident_prepare(s) ||
+    /* The offset below is relative to the published rows: none published, no write. */
+    if(!dst || !clip || !rows || dst->width<=0 || dst->height<=0 || !resident_prepare(s) || !s->resident_end ||
         !resident_heap_band(&resident,clip->y,clip->height,0) || clip->x<0 ||
         (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>s->fb.width || clip->x<dst->x || clip->y<dst->y ||
         (int64_t)clip->x+clip->width>(int64_t)dst->x+dst->width ||
