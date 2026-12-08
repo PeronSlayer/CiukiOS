@@ -271,6 +271,9 @@ static BOOL np_finish(uint32_t action, int32_t r, DWORD result, int more, DWORD 
   if (more) { SetLastError(ERROR_MORE_DATA); return 0; }
   return 1;
 }
+/* How long, in milliseconds by the tick clock, an overlapped call made during the process's DLL detach waits for its
+ * peer (np_io); a test hook. */
+DWORD k32_npipe_shutdown_ms = 2000;
 static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out, DWORD out_bytes, DWORD *done, OVERLAPPED *ov) {
   int kind = np_kind_of(fd);
   if (done) *done = 0;
@@ -315,10 +318,42 @@ static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out,
    * detaching thread performs the operation itself and the OVERLAPPED
    * completes synchronously, which overlapped callers accept (Microsoft
    * Learn, "Synchronous and Asynchronous I/O"). A listen is aborted: no
-   * client will be served by an exiting process. */
+   * client will be served by an exiting process.
+   * fx-followups8 (fx-oopcom review finding 5): the wait for the peer is
+   * bounded (k32_npipe_shutdown_ms, polled without blocking). A detaching
+   * DLL that posts an overlapped read and waits for it with a timeout used
+   * to get its timeout when the worker thread never ran; with an unbounded
+   * synchronous read it would wait for a peer that may never answer. When
+   * the bound passes the operation is left pending, as that timed wait saw
+   * it (Internal stays STATUS_PENDING and no job exists, so nothing touches
+   * the caller's buffer later); a caller that waits without a limit is
+   * served by every peer that answers inside the bound, which is how
+   * combase's revoke at RPCSS completes. */
   if (RtlDllShutdownInProgress()) {
-    r = action == CIUKI_NPIPE_LISTEN ? -125
-        : np_blocking(fd, action, buffer, bytes, out, out_bytes, generation, 0, &result, &more, 0, 0);
+    if (action == CIUKI_NPIPE_LISTEN)
+      r = -125;
+    else {
+      /* Round 2 (review F3): a tick deadline (GetTickCount, unsigned difference: safe across the wrap), not a count
+       * of loop turns, each of which costs a Sleep(1) quantum and a syscall: the bound is k32_npipe_shutdown_ms. */
+      DWORD started = GetTickCount();
+      for (;;) {
+        int sent = 0;
+        r = np_blocking(fd, action, buffer, bytes, out, out_bytes, generation, CIUKI_NPIPE_NOWAIT, &result, &more, 0, &sent);
+        if (sent) {
+          /* A transaction's request went out (its reply is what pends): never send it twice. */
+          action = CIUKI_NPIPE_READ;
+          buffer = out;
+          bytes = out_bytes;
+        }
+        if (r != -11 || (DWORD)(GetTickCount() - started) >= k32_npipe_shutdown_ms)
+          break;
+        Sleep(1);
+      }
+      if (r == -11) {
+        SetLastError(ERROR_IO_PENDING);
+        return 0;
+      }
+    }
     np_complete(ov, action, r, result, more);
     return np_finish(action, r, result, more, done);
   }

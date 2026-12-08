@@ -117,8 +117,18 @@ BOOL W32API CreateProcessA(const char *application, char *command,
                                    .title = K32_PTR(startup->title)};
   /* fx-oopcom: neither CREATE_NEW_CONSOLE (0x10) nor DETACHED_PROCESS (0x8)
    * children share the caller's console (Microsoft Learn, Process Creation
-   * Flags; Wine 10.0 dlls/kernelbase/process.c create_process_params). */
-  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x18u);
+   * Flags; Wine 10.0 dlls/kernelbase/process.c create_process_params).
+   * fx-followups8: nor does a CREATE_NO_WINDOW (0x08000000) child, which gets
+   * a console of its own that has no window; a DETACHED_PROCESS child gets
+   * none (w32_core.h W32_STARTF_NO_CONSOLE). CREATE_NEW_CONSOLE wins over
+   * both, and DETACHED over NO_WINDOW, as in Wine. The caller's own bits
+   * 0x60000000 never reach the child: they are private to this hand-over. */
+  wire.flags &= ~W32_STARTF_CONSOLE_PRIVATE;
+  if (!(flags & 0x10u)) {
+    if (flags & 0x8u) wire.flags |= W32_STARTF_NO_CONSOLE;
+    else if (flags & 0x08000000u) wire.flags |= W32_STARTF_NO_WINDOW;
+  }
+  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x08000018u);
   int inherit_std=0;
   if(console_inherit && inherit && !(wire.flags&0x100u) && GetStdHandle){
     wire.flags|=0x100u;

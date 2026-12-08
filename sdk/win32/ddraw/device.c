@@ -169,7 +169,11 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
     return DDERR_INVALIDPARAMS;
   /* Every detected size is also available through the composed presenter
    * at each supported guest depth. Include the running desktop explicitly. */
-  struct dd_mode modes[3*(DD_DISPLAY_MAX_MODES+9)];
+  /* fx-followups8: the mode list (about 6 KiB) is heap memory, not a local: ciuki-cc's 4 KiB frame limit. It
+   * stays per call because the callback may enumerate again (a nested EnumDisplayModes). */
+  struct dd_mode *modes = dd_alloc(3*(DD_DISPLAY_MAX_MODES+9) * sizeof(*modes));
+  if (!modes)
+    return DDERR_OUTOFMEMORY;
   DWORD count = 0;
   const DWORD sizes[][2] = {{320, 200}, {320, 240}, {400, 300}, {512, 384},
                             {640, 400}, {640, 480}, {800, 600}, {1024, 768}};
@@ -210,6 +214,7 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
       break;
     }
   }
+  dd_free(modes);
   if (dd_backend == &dd_native_backend)
     dd_native_record_modes(c->generation, flags,
                            filter && (filter->flags & DDSD_WIDTH) ? filter->width : 0,

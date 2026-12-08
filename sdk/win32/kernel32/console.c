@@ -314,7 +314,10 @@ BOOL W32API AllocConsole(void) {
   if (!k32_path(title, utf8))
     return 0;
   struct w32r_reply r = {0};
-  DWORD e = call(W32C_ALLOC, 0, 0, 0, 0, utf8, 0, 0, 0, 0, &r);
+  /* fx-followups8: the console of a CREATE_NO_WINDOW child (start-up code leaves the bit in ConsoleFlags
+   * for this one call) is made without a window. */
+  DWORD hidden = (parameters()->ConsoleFlags & W32_CONSOLE_FLAG_NO_WINDOW) ? W32C_ALLOC_NO_WINDOW : 0;
+  DWORD e = call(W32C_ALLOC, 0, 0, hidden, 0, utf8, 0, 0, 0, 0, &r);
   return e ? result(e) : attached(&r);
 }
 BOOL W32API AttachConsole(DWORD pid) {

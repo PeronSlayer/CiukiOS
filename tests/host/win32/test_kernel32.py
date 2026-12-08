@@ -162,7 +162,11 @@ class Kernel32Files(unittest.TestCase):
             if skip:   # an unrelated function between the lock bodies, left out whole
                 i=body.index(skip[0]);j=body.index(skip[1],i);body=body[:i]+body[j:]
             (out/name).write_text(body)
-        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc')
+        # fx-glfast (fast.h) added the per-thread fast-call records and their arming to the same span. The lock
+        # bodies keep them (gl_fast_revoke runs in every lock); fast_hold, fast_release and gl_fast_arm (the
+        # arming that needs a Mesa context) sit before the lock and are left out whole.
+        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc',
+                skip=('/* The calling thread\'s record, taking a free one','/* fx-q3mesa: the lock word'))
         # fx-syscolor's w32_gdi_system_brush sits between gdi_lock and gdi_unlock (it uses GDI objects).
         extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc',
                 skip=('BOOL W32API w32_gdi_system_brush(','void gdi_unlock(int *unused) {'))
@@ -172,7 +176,7 @@ class Kernel32Files(unittest.TestCase):
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=all','-I'+str(out),
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
-                str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
+                '-I'+str(ROOT/'sdk/win32/opengl32'),str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
                 str(ROOT/'sdk/win32/services/bytes.c'),'-pthread','-o',str(program)],check=True)
             result=subprocess.run([program],capture_output=True,text=True,timeout=120,
                 env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))

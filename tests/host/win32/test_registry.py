@@ -140,6 +140,8 @@ class RegistryTests(unittest.TestCase):
     def test_f5_20b_nt_delete_key_by_handle(self):self.execute('handle-delete')
     def test_fx_inst_engines_create_ignores_parent_access_mask(self):self.execute('create-under-read-handle')
     def test_fx_oopcom_subkey_delete_checks_the_target(self):self.execute('subkey-delete')
+    def test_fx_followups8_separator_only_delete_name(self):
+        self.assertIn('PASS fx-followups8 RegDeleteKey of a separator-only name',self.execute('separator-delete'))
     def test_xp_maximum_allowed_for_standard_users(self):self.execute('xp-access')  # sec-user-05
 
     def test_f5_20a_decided_exports_in_facades(self):

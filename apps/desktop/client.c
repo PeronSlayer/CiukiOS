@@ -4251,7 +4251,7 @@ void desk_saver_config(struct desktop *d)
         .timeout=(uint32_t)d->sh.cfg.saver_seconds,.saver=(uint32_t)d->sh.cfg.saver_kind,
         .monitor_seconds=(uint32_t)d->sh.cfg.monitor_seconds};
     if (!d->screen_control(&q)) d->saver_poll=0;
-    d->saver_idle=d->now_ns; d->monitor_failed=0;
+    d->saver_idle=d->now_ns; d->monitor_failed=0; d->monitor_retries=0; d->monitor_retry_ns=0;
 }
 /* sec-user-06: the saver's start and dismissal, also in quiet boots. The
  * security suites check that a dismissed password-protected saver locks
@@ -4333,7 +4333,7 @@ int desk_saver_input(struct desktop *d, const struct ciuki_input_event *e)
     if (e->type==CIUKI_INPUT_RESYNC) return 0;
     if (e->type==CIUKI_INPUT_MOTION && !e->value && !e->value2) return 0;
     int consumed=d->saver_active || d->monitor_off;
-    d->saver_idle=d->now_ns; d->monitor_failed=0;
+    d->saver_idle=d->now_ns; d->monitor_failed=0; d->monitor_retries=0; d->monitor_retry_ns=0;
     if (consumed) {
         (void)saver_wake(d);
         /* RESYNC cancels held keys/buttons, including keys pressed before
@@ -4380,6 +4380,7 @@ uint64_t desk_saver_deadline(const struct desktop *d, uint64_t now)
     uint64_t monitor=saver_monitor_seconds(d);
     if (!d->monitor_off && !d->monitor_failed && monitor) {
         uint64_t due=d->saver_idle+monitor*1000000000ull;
+        if (d->monitor_retry_ns>due) due=d->monitor_retry_ns;   /* fx-followups8: the back-off after a busy refusal */
         if (due<next) next=due;
     }
     return next;
@@ -4436,9 +4437,19 @@ void desk_saver_tick(struct desktop *d)
         if (!desk_saver_start(d,(unsigned)d->sh.cfg.saver_kind)) { d->saver_preview=0; saver_record(d,"idle",0); }
     uint64_t monitor=saver_monitor_seconds(d);
     if (!d->monitor_off && !d->monitor_failed && monitor &&
-        idle>=monitor*1000000000ull) {
+        idle>=monitor*1000000000ull && d->now_ns>=d->monitor_retry_ns) {
         int e=saver_monitor_off(d,2);
-        if (e) { d->monitor_failed=1; snprintf(d->notice,sizeof(d->notice),_("Monitor power is unavailable (%d)."),-e); }
+        if (!e) { d->monitor_retries=0; d->monitor_retry_ns=0; }
+        else if (e==-EBUSY && d->monitor_retries<DESK_MONITOR_RETRIES) {
+            /* fx-followups8 (fx-m64true review R4): the display service refused for a moment (a 2D operation
+             * or a mode change in flight on a native desktop, where no firmware DPMS may run): ask again
+             * after a back-off of 1, 2, 4 and 8 seconds instead of leaving the panel lit until the next
+             * input. A refusal that is no busy one (no DPMS at all) is final for this idle period. */
+            d->monitor_retry_ns=d->now_ns+desk_monitor_backoff_ns(++d->monitor_retries);
+        } else {
+            d->monitor_failed=1;
+            snprintf(d->notice,sizeof(d->notice),_("Monitor power is unavailable (%d)."),-e);
+        }
     }
     if (d->saver_active && !d->monitor_off && d->now_ns>=d->saver_frame) {
         saver_damage(d); d->saver_frame=d->saver_kind ? d->now_ns+50000000ull : UINT64_MAX;

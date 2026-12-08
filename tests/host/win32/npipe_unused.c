@@ -7,7 +7,8 @@
 #define UNUSED(name) void name(void); void name(void) { fprintf(stderr, "unexpected call: %s\n", #name); abort(); }
 UNUSED(GetBinaryTypeA) UNUSED(GetEnvironmentVariableA) UNUSED(GetPrivateProfileIntA) UNUSED(GetPrivateProfileStringA)
 UNUSED(GetPrivateProfileStructA) UNUSED(GetProfileStringA) UNUSED(k32_delay_move)
-#ifndef RPC_NP_TEST   /* rpc_np_transport_test.c models GetTickCount and w32_strlen (start_rpcss) */
+#if !defined(RPC_NP_TEST) && !defined(NPIPE_TEST_TICK)   /* rpc_np_transport_test.c models GetTickCount and w32_strlen
+ * (start_rpcss); kernel32_npipe_test.c models the tick clock (fx-followups8 round 2: npipe.c's shutdown bound) */
 UNUSED(GetTickCount)
 #endif
 

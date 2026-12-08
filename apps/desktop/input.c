@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "display_default.h"
 extern int desk_shell_notification_hit(const struct desktop *, int, int) __attribute__((weak));   /* fx-notify */
 extern int desk_web_icon_hit(const struct desktop *,int,int) __attribute__((weak));
 extern int desk_console_pointer(struct desktop *) __attribute__((weak));
@@ -840,6 +841,10 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     if (stamp && stamp<=d->now_ns && (!d->frame_input_ns || stamp<d->frame_input_ns))
         d->frame_input_ns=stamp;
     d->inputs++;
+    /* fx-followups8 (round 2, review F1): ends the native default's attempt, but only a press made once this
+     * desktop instance has drawn a frame: a press at the frozen screen of a crashed instance, or one queued before the
+     * restarted desktop showed anything, is no confirmation of a picture that was never seen. */
+    if (d->presents && desk_dd_confirms(in)) d->confirm_inputs++;
     /* fx-t31-ui: the newest kernel input the desktop's state includes. */
     if (in->sequence && in->source!=DESK_ACCESS_SOURCE && (int32_t)(in->sequence-d->input_sequence)>0)
         d->input_sequence=in->sequence;

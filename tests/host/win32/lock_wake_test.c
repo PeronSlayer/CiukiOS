@@ -51,7 +51,13 @@ static unsigned abandonment_generation;
 #define w32_exit_takeover() 0
 static unsigned owner, depth;
 static volatile uint32_t mutex;
+/* fx-glfast: the extract keeps the fast-call records' revocation (gl_fast_revoke runs in every lock) and its
+ * unwound-call record line; fast.h declares the records, the line goes to the debug sink below. */
+#include "fast.h"
+void gl_debug_write(const char *text, unsigned size) { (void)text; (void)size; }
 #include "gl_lock.inc"
+/* gl_lock_keep (the wglGetCurrentContext readers' lock) is static and used only through GL_GUARD_KEEP. */
+__attribute__((unused)) static void (*const gl_lock_keep_used)(void) = gl_lock_keep;
 static volatile DWORD lock_owner;
 static unsigned lock_depth;
 /* fx-fixa: gdi_unlock ends the resident surfaces' CPU snapshot (fx-hlaccel,

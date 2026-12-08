@@ -24,6 +24,19 @@
  * ignored for a child that is not a console application (GDI32 starts the
  * native print spooler with it). The H1 adapter reads this mask
  * (tests/host/win32/installers/host_services.py). */
+/* fx-followups8 (fx-oopcom review finding 2): how the child's console is made. Windows and Wine 10.0 give a
+ * DETACHED_PROCESS child no console and a CREATE_NO_WINDOW child a new console without a window, unless
+ * CREATE_NEW_CONSOLE is also given (the new console wins; DETACHED wins over NO_WINDOW; Microsoft Learn,
+ * Process Creation Flags: "This flag is ignored if used with either CREATE_NEW_CONSOLE or DETACHED_PROCESS";
+ * Wine dlls/kernelbase/process.c create_process_params). kernel32's CreateProcess carries the choice to the
+ * child in two private bits of the startup record's flags (STARTUPINFO's own flags stop at 0x2000); the
+ * child's start-up code strips them from STARTUPINFO and keeps them in ConsoleFlags (Windows uses only bit 0
+ * there), and kernel32's AllocConsole asks the console service for a console no window shows. */
+#define W32_STARTF_NO_CONSOLE 0x40000000u
+#define W32_STARTF_NO_WINDOW 0x20000000u
+#define W32_STARTF_CONSOLE_PRIVATE (W32_STARTF_NO_CONSOLE | W32_STARTF_NO_WINDOW)
+#define W32_CONSOLE_FLAG_NO_CONSOLE 0x80000000u
+#define W32_CONSOLE_FLAG_NO_WINDOW 0x40000000u
 #define W32_SPAWN_PRIORITY_FLAGS 0x000001e0u
 #define W32_SPAWN_CREATION_FLAGS                                               \
   (0x00000004u | 0x00000008u | 0x00000010u | W32_SPAWN_PRIORITY_FLAGS |      \

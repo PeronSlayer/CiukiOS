@@ -1130,6 +1130,10 @@ _Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots
 /* fx-oopcom: the CreateProcess creation flags W32_PROCESS accepts (DETACHED_PROCESS, CREATE_NO_WINDOW added). */
 _Static_assert(W32_SPAWN_PRIORITY_FLAGS==0x1e0u,"fx-oopcom W32_SPAWN_PRIORITY_FLAGS");
 _Static_assert(W32_SPAWN_CREATION_FLAGS==0x1c0003fcu,"fx-oopcom W32_SPAWN_CREATION_FLAGS");
+_Static_assert(W32_STARTF_NO_CONSOLE==0x40000000u && W32_STARTF_NO_WINDOW==0x20000000u &&
+               W32_STARTF_CONSOLE_PRIVATE==0x60000000u,"fx-followups8 private startup flag bits");
+_Static_assert(W32_CONSOLE_FLAG_NO_CONSOLE==0x80000000u && W32_CONSOLE_FLAG_NO_WINDOW==0x40000000u,
+               "fx-followups8 console creation flag bits");
 /* fx-cxrevcd: mounted filesystem capabilities cross the disk wire. */
 _Static_assert(sizeof(struct ciuki_w32_disk_info)==124,"disk info extent");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,drives)==0,"disk info drives");

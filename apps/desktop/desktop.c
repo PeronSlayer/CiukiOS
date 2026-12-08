@@ -2616,8 +2616,19 @@ static void display_start_preferred(struct desktop *d,const struct ciuki_display
     int have=!cfg_read_at(DESK_DISPLAY_DEFAULT_PATH,text,sizeof(text),&n);
     int malformed=have && desk_dd_parse(text,n,&record);
     if (malformed) { display_default_remove("malformed"); have=0; }
-    int action,skipped;
-    uint16_t mode=desk_dd_choose(info,&record,have,d->build_identity,&action,&next,&skipped);
+    struct ciuki_recovery_status status;
+    unsigned boot=desk_dd_boot_number(!ciuki_recovery_status(&status),&status);
+    int action,skipped,resumed;
+    uint16_t mode=desk_dd_choose(info,&record,have,d->build_identity,boot,&action,&next,&skipped,&resumed);
+    if (resumed) {
+        /* Round 4 (review R3): this start's own attempt, native mode in force: a desktop that PID 1 restarted
+         * within the same start. The attempt stays and the first real press ends it. */
+        display_default_record=next;
+        display_default_pending=(struct desk_dd_pending){.armed=1,.shown=1,.inputs=d->confirm_inputs};
+        fprintf(stderr,"[desktop] display_default resumed mode=%ux%ux%u boot=%u until=first_input\n",
+            next.width,next.height,next.bpp,boot);
+        return;
+    }
     if (skipped) fprintf(stderr,"[desktop] display_default skipped mode=%ux%ux%u state=%s instead=%u\n",
         record.width,record.height,record.bpp,record.state==DESK_DD_ATTEMPT ? "attempt-unended" : "failed",mode);
     if (action==DESK_DD_REMOVE) display_default_remove("identity");
@@ -2648,7 +2659,7 @@ static void display_default_settle(struct desktop *d)
 {
     int outcome=d->display_default_outcome;
     d->display_default_outcome=0;
-    switch (desk_dd_settle(&display_default_pending,outcome,d->inputs)) {
+    switch (desk_dd_settle(&display_default_pending,outcome,d->confirm_inputs)) {
     case DESK_DD_SETTLE_SHOWN:
         fprintf(stderr,"[desktop] display_default shown mode=%ux%ux%u until=first_input\n",
             display_default_record.width,display_default_record.height,display_default_record.bpp);

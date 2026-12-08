@@ -24,6 +24,7 @@ struct wr_console {
   uint16_t line[W32C_LINE];
   COORD line_home;
   int editing;
+  int hidden; /* fx-followups8: CREATE_NO_WINDOW, no desktop window (ENUM skips it) */
   struct wr_console_member members[WR_LIVE];
   uint32_t active, active_closed, next_buffer;
   struct wc_buffer stored[W32C_BUFFERS + 1];
@@ -472,7 +473,7 @@ static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
     unsigned n = 0;
     if (a->index == W32C_ENUM) {
       for (; c; c = c->next)
-        if (n++ == a->key)
+        if (!c->hidden && n++ == a->key)
           break;
       if (!c)
         return 259;
@@ -510,6 +511,7 @@ static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
     c->input_mode = 7 | ENABLE_INSERT_MODE;
     c->output_mode = 3;
     c->state.id = ++s->next_console;
+    c->hidden = !!(a->flags & W32C_ALLOC_NO_WINDOW);
     c->active = W32C_OUTPUT_HANDLE;
     strcpy(c->state.title, title);
     c->cells = malloc(80 * 300 * sizeof(CHAR_INFO));

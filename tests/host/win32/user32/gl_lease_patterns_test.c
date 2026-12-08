@@ -84,10 +84,7 @@ void u32_free(void *p) { assert(!p); }
 void u32_dcs_retarget(struct u32_window *root) { (void)root; assert(!"no primary surface here"); }
 /* fx-hlaccel, fx-hlblack (display.c resident windows and their recovery):
  * unreachable without a GDI engine; the link still needs the symbols. */
-BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call call, void *opaque) {
-    (void)s; (void)call; (void)opaque; assert(!"no resident surface here"); return 0;
-}
-void u32_free(void *p) { (void)p; assert(!"no resident surface here"); }
+/* (u32_gdi_resident_surface and u32_free are defined above, once: fx-fixa's merge into upd13m left both pairs.) */
 BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
     (void)h; (void)r; (void)region; (void)flags; assert(!"no resident surface here"); return 0;
 }

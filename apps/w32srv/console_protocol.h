@@ -56,6 +56,9 @@ enum {
   W32C_ACTIVATE
 };
 #define W32C_LAST W32C_ACTIVATE
+/* ALLOC request flags (fx-followups8): bit 0 makes a console no window shows (CREATE_NO_WINDOW). The desktop's
+ * ENUM never lists it. */
+#define W32C_ALLOC_NO_WINDOW 1u
 #define W32C_INPUT_HANDLE 0x7fffeff3u
 #define W32C_OUTPUT_HANDLE 0x7fffeff7u
 /* CreateConsoleScreenBuffer handles: 3 modulo 4, so never a native standard

@@ -473,6 +473,11 @@ int W32API GetUpdateRgn(HWND h, HRGN region, BOOL erase) {
     GetUpdateRect(h, 0, 1);
   return w->update.n > 1 ? 3 : w->update.n ? 2 : 1;
 }
+/* fx-followups8: the exclusion rectangles of acquire(), one per window (8 KiB), live in the USER lock's data
+ * instead of the stack: ciuki-cc's 4 KiB frame limit rejected the 10 KiB frame they made. Only acquire() uses
+ * them, from its fill to the GDI call that copies them, with the USER lock held (every caller holds U32_GUARD,
+ * and nothing between the two releases it or calls acquire again). */
+static RECT acquire_exclude[U32_WINDOWS];
 static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   BOOL frame = !!(flags & 1);
   u32_gdi_ensure();
@@ -598,7 +603,7 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
     IntersectRect(&intersection, &include.r[i], &bounds);
     include.r[i] = intersection;
   }
-  RECT exclude[U32_WINDOWS];
+  RECT *exclude = acquire_exclude;
   UINT n = 0;
   BOOL lease_peer=!clip_owner->parent && !clip_owner->lease_wanted && !clip_owner->lease_cds &&
                   !clip_owner->lease.active && u32_display_leased() &&

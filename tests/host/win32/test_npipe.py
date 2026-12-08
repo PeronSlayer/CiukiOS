@@ -11,7 +11,7 @@ class Kernel32NamedPipeTests(unittest.TestCase):
         k32='sdk/win32/kernel32/'
         sources=['tests/host/win32/kernel32_npipe_test.c','tests/host/win32/npipe_gate.c','tests/host/win32/npipe_unused.c',
                  k32+'npipe.c',k32+'files.c',k32+'text.c',k32+'wide.c']
-        subprocess.run(['clang','-m32','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-pthread',
+        subprocess.run(['clang','-m32','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-DNPIPE_TEST_TICK','-pthread',
                         '-ffunction-sections','-fdata-sections','-fuse-ld=lld','-Wl,--gc-sections',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
@@ -22,5 +22,6 @@ class Kernel32NamedPipeTests(unittest.TestCase):
         for part in ('parameters','TransactNamedPipe','overlapped','workers='):
             self.assertIn('PASS kernel32 npipe '+part,result.stdout)
         self.assertIn('PASS fx-oopcom kernel32 npipe during DLL detach',result.stdout)
+        self.assertIn('PASS fx-followups8 kernel32 npipe during DLL detach',result.stdout)
         print(result.stdout,end='')
 if __name__=='__main__':unittest.main()

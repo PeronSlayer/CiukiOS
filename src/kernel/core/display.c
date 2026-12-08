@@ -586,7 +586,10 @@ static int native_leave(void)
     native_exit(&ref);
     klog("[display] native_desktop phase=leave base=%u result=%d%s",native_base,e,
          !e && native_leave_failed ? " after=failed restored=none" : "");
-    native_leave_failed=e!=0;
+    /* fx-followups8 (fx-m64true review R5): -EBUSY is a refusal with nothing done (the driver leaves its engine
+     * and mode as they were, provider_desktop_leave), not a failed LeaveVT: it must neither set the flag nor
+     * clear one a real failure set, so a later successful leave still reports what the earlier failure left. */
+    if (e!=-EBUSY) native_leave_failed=e!=0;
     if (!e) native_provider=0;
     return e;
 }
@@ -1934,7 +1937,15 @@ static int monitor_power_run(int state)
     if (!monitor_asleep && display_monitor_power_native) {
         int slept=display_monitor_power_native(state==1 ? 1 : 3);
         if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
-        if (slept!=-EOPNOTSUPP) return slept;
+        /* fx-followups8 (fx-m64true review R4): -EBUSY is the driver's "not now" (a 2D operation or a change in
+         * flight). On a natively set desktop it is the answer: no firmware DPMS may run there, and the caller
+         * asks again after a back-off (the desktop's idle timer). Any other desktop still falls through to the
+         * firmware DPMS on a refusal, as before the driver could say "busy". */
+        if (slept==-EBUSY && native_provider) {
+            klog("[display] monitor_power state=%d provider=native-desktop result=%d reason=busy",state,slept);
+            return slept;
+        }
+        if (slept!=-EOPNOTSUPP && slept!=-EBUSY) return slept;
     }
     /* fx-m64true round 3 (review F3): a desktop mode the display driver set
      * itself is no mode the video BIOS knows (fx-q3vbe rule), so its DPMS

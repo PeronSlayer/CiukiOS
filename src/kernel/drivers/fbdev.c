@@ -2137,8 +2137,12 @@ int display_monitor_power_native(int mode)
 {
     int e=-EOPNOTSUPP;
     kmutex_lock(&presenter);
-    if (acceleration && !changing && !accel_inflight && acceleration->dpms)
-        e=acceleration->dpms(acceleration->ctx,mode);
+    if (acceleration && acceleration->dpms) {
+        /* fx-followups8 (fx-m64true review R4): a mode change or a 2D operation in flight is a refusal for a
+         * moment (-EBUSY: the caller asks again), no answer about the driver, which has no DPMS (-EOPNOTSUPP). */
+        if (changing || accel_inflight) e=-EBUSY;
+        else e=acceleration->dpms(acceleration->ctx,mode);
+    }
     presenter_unlock();
     return e;
 }
