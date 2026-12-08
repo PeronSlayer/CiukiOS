@@ -323,6 +323,14 @@ static void batch_tests(void)
     wire.h.target_count=2; wire.h.payload_offset+=32; wire.h.payload_bytes-=32; job.header=wire.h;
     struct ciuki_batch_target extra={.kind=2,.handle=1,.generation=42};
     memcpy((uint8_t *)&wire+wire.h.targets_offset+32,&extra,32);
+    /* fx-redsuites3: the batch preflight reads only rows an operation proved
+     * under the presenter (fx-hlaccel round 2 part 3, 745fa6515: presenter_unlock
+     * no longer asks the owner, which could claim a heap outside a request's
+     * admission). The client's own OFFSCREEN query publishes them, as the
+     * desktop's does (the same repair as savage3d_backend_test cache_epoch3d). */
+    CHECK(fbdev_batch_video_target(42,&job.targets[1])==-EAGAIN);
+    struct ciuki_accel_request rows={.size=sizeof(rows),.generation=42,.operation=CIUKI_ACCEL_OFFSCREEN};
+    CHECK(fbdev_accel_request(&rows)==(48<<16 | 32));
     CHECK(!fbdev_batch_video_target(42,&job.targets[1]));
     wire.r[1].opcode=6; wire.r[1].foreground=0;
     wire.r[2]=(struct ciuki_batch_record){.opcode=2,.record_bytes=128,.dst=1,.src=2,.dw=4,.dh=1};
