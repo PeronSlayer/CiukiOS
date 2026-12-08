@@ -34,7 +34,7 @@ A SafeDisc 2 wrapper points `DataDirectory[1]` at its own import table in the
 | End of the descriptor list | first entry with `Name == 0` or `FirstThunk == 0` (`fixup_imports`) | same (`LdrpHandleOldFormatImportDescriptors`) | n/a | "The last directory entry is empty" | all-zero entry within Size; `FirstThunk == 0` refused (`import-iat-missing`) | `Name == 0` or `FirstThunk == 0` |
 | Directory Size | unused; Size 0 with a non-zero RVA is still processed (`RtlImageDirectoryEntryToData`) | unused (`IatSize` stored and never read); Size 0 processed (`rtl/image.c`) | n/a | n/a | bounded the walk; Size 0 skipped imports | ignored; the walk is bounded by the mapped image and by 65536 descriptors |
 | `OriginalFirstThunk` outside `[SizeOfHeaders, SizeOfImage)` | read anyway (no check) | ignored, `FirstThunk` used ("Refuse it, this is a strange linked file") | Borland images have OFT 0 (Pietrek 1994) | ILT optional (Pietrek 2002) | read, and refused if out of image | ignored, `FirstThunk` used, warning `import-lookup-outside-image-ignored` once |
-| Descriptor whose first thunk is 0 | skipped, DLL not loaded ("Skipping unused import", tests the lookup list) | skipped before `LdrpLoadImportModule` (tests the IAT); corkami: "if the IAT is linked in the descriptor but empty, then the DLL is not loaded" | n/a | n/a | DLL loaded anyway | skipped, DLL not loaded; its tables are still bounded |
+| Descriptor whose list is empty | skipped, DLL not loaded ("Skipping unused import"); the list tested is `OriginalFirstThunk ? OFT : IAT` (`import_dll`), so an empty OFT skips the DLL even when the IAT is not empty | skipped before `LdrpLoadImportModule` when the IAT's first entry is 0; an empty OFT with a non-empty IAT loads the DLL and `LdrpSnapIAT` binds nothing; corkami: "if the IAT is linked in the descriptor but empty, then the DLL is not loaded" | n/a | n/a | DLL loaded anyway; an empty OFT fell back to the IAT (contract [F5], fixture `oft-empty`) | round 2 (F4): as Wine, the list tested is the in-image OFT when there is one, else the IAT; an empty one skips the DLL; its tables and DLL name are still bounded |
 | IAT in a read-only section | made writable temporarily (`NtProtectVirtualMemory`) | same | n/a | n/a | written through `pe_write` (unchanged) | unchanged |
 | Reads outside the image | unchecked (would fault) | under SEH (fault becomes a status) | n/a | n/a | refused | still refused: every entry is read through `pe_span` (`rva-bounds`, `rva-unmapped`) |
 
@@ -173,9 +173,94 @@ deleted stays deleted) and then removes the dot file. The old code wrote a regul
 (`sh_write_atomic`). The owner's listing called it a folder, so an empty
 folder of that name is removed as well. A folder holding anything is left
 alone, since that content would not be ours. This is
-`apps/desktop/customize_io.h:117` `sh_seed_record_check`, used by
-`customize_runtime.inc:72` `custom_seed_done` and by `disk_tools_io.h`
-`sh_disk_tools_seed`.
+`apps/desktop/customize_io.h` `sh_seed_record_check`, used by
+`start_layout.h` `sh_seed_machine_done` (round 2; before, `customize_runtime.inc`
+`custom_seed_done`) and by `disk_tools_io.h` `sh_disk_tools_seed`.
+
+## 3a. Round 2 (2026-12-08): the review's findings
+
+Review: `build/lead-scratch/gta3-review.md` (lead's tree). Directive section
+"Round 2".
+
+- **F1, the Point and Print inspector's work budget.** `pe_budget`
+  (`apps/libprint/pointprint_binary.c:164`) returned at once when the import
+  directory Size was 0, and the shared walk then ran over every descriptor:
+  the reviewer's DLL of 20000 descriptors aliasing one 65535-entry list cost
+  30.8 s of host CPU (52.6 s here, `-O1`, nice 19) before a refusal. The
+  budget now reads the list as `import_descriptor` does: whenever the RVA is
+  non-zero, ending at `Name == 0 || FirstThunk == 0`, with the out-of-image
+  OFT fallback and an in-image OFT used even when empty. Every descriptor
+  counts against 256 modules, every thunk read against 8192 symbols. The same
+  DLL is refused in 0.00 s. Host cases: `tests/host/net/pointprint_binary_cases.py`
+  `import-size-zero*`, `import-sized-alias`, each under 5 s.
+  Audit of the other users of the shared walk:
+  - Win32 loader (`sdk/win32/ldr/loader.c:508`) and NDIS loader
+    (`src/kernel/ndis/ntimage.c:105`): no work budget before this lane either.
+    A large Size already allowed the same descriptor × thunk product, so the
+    Size-0 change adds no new cost class. The NDIS loader caps the image size
+    (`network-image-budget`), not the walk. Not changed here; a shared budget
+    in `sdk/pe/pe.c` is a decision for the lead (section 5).
+  - `sdk/win32/ldr/installer.c:61` `imports_dsetup`: its own walk, still
+    `Size`-gated and capped at 256 descriptors × 4096 thunks; Size 0 returns
+    "not DirectX setup", so it has no Size-0 gap.
+  - `scripts/win32/census.py`: a host tool, `LIMIT` 65536 × 65536 as before.
+  - `tests/host/desktop/help_pe_bridge.c`: reads one fixed descriptor of a
+    compiler-built fixture.
+- **F2, Standard and Guest sessions after the update.** SETTINGS and the All
+  Users folders refuse writes by a non-administrator (`security_policy.c`
+  `policy_check`, -EACCES). `sh_seed_record_check`
+  (`apps/desktop/customize_io.h`) now counts an old marker as done when the
+  new record cannot be written (EACCES, EPERM, EROFS) and keeps the marker.
+  The seeding moved from `customize_runtime.inc` into
+  `apps/desktop/start_layout.h` `sh_seed_start_menus`, which `custom_seed`
+  calls with the session's folders. It runs the per-user disk-tools step first
+  and on its own. A machine-wide step that the access policy refuses is not
+  an error: it stays to do until an administrator logs on. Windows 98 handles
+  per-machine setup the same way: only a logon allowed to write
+  HKEY_LOCAL_MACHINE does it. So a Standard or Guest session gets no error
+  dialog.
+- **F3.** `tests/host/desktop/iconaudit_menu_test.c` `seed_records` drives
+  `sh_seed_start_menus` over a machine an earlier release seeded:
+  - the four All Users dot files, every migration done, and a user's
+    `.fx-bc-disk-tools`;
+  - a Standard session first (SETTINGS and the All Users tree read-only):
+    no error; the user's marker is migrated; the machine markers are kept;
+  - then the administrator's session: the four records are written and the
+    dot files removed;
+  - no re-seed and no migration re-run, proven by an unchanged tree listing
+    with a deleted Phone Dialer, a G20 `netshare` and a Developer `telegram`
+    planted;
+  - a machine step left to do: no error for a Standard session; the
+    administrator's session does it.
+  The fresh-profile case now runs through the same function.
+- **F4.** The lead's directive: follow Wine 10.0 `import_dll` exactly
+  (`build/external/wine-10.0/dlls/ntdll/loader.c:1108-1119`). `import_descriptor`
+  no longer replaces an in-image OFT whose first word is 0 by the IAT, so the
+  DLL is skipped (table above). This reverses contract
+  `docs/design/win32-personality-contract.md` [F5] ("an empty or absent
+  original-first-thunk table (Borland style) MUST use the IAT itself") for
+  the *empty, non-zero* OFT. An absent OFT (0, the Borland case Pietrek
+  describes) still uses the IAT. The fixture `oft-empty`, built for the
+  contract rule, now loads with no imports (corpus and census text
+  updated). Recorded as a decision for the lead in section 5.
+- **F5.** `census.py` `static_imports` reads in the C order: the first IAT
+  word, the list, the whole IAT, then the DLL name, also for a skipped
+  descriptor. Wine's `import_dll` reads the name first. The
+  `pointprint_binary.h` comment now says PE events skip empty lists.
+  - A skipped descriptor whose name runs across SizeOfImage or lies in a gap
+    is refused by both the C loader and the census.
+  - The round-1 census accepted it.
+  - Cases: `tests/host/win32/pe_import_layout_test.c` 7–8, cross-checked
+    by `test_loader.py`.
+- **Found while testing.** Round 1 had broken four expectations of
+  `tests.host.net.test_pointprint` (not run in round 1 or by the review):
+  - the fixture DLL's `EMPTY.DLL` descriptor (empty lists) is now skipped, so
+    the PE inventory has 1 dependency instead of 2, and the link graph
+    `LINKS 2 4 1` instead of `4 4 1`;
+  - `thunk-wrap` and `alias-import` targeted that skipped descriptor or an
+    out-of-image OFT. They now target the IAT and the loaded module;
+  - `lookup-outside-image`, `skipped-alias-import` and
+    `skipped-name-outside` cover the old targets.
 
 ## 4. Records to check on the owner's next GTA III start
 
@@ -203,8 +288,16 @@ alone, since that content would not be ours. This is
   GTA III 1.1 discs with no protection.
 - WNASPI32 (raw CD access): a separate decision, useful on its own for other
   titles, not a path to running GTA III 1.0.
-- The Windows 98 loader's tolerance of unaligned thunks is inferred, not
-  sourced.
+- The Windows 98 loader's tolerance of unaligned thunks, of a Size-0 import
+  directory and of empty descriptors is inferred, not sourced: a residual risk
+  for images that only ever ran on Windows 9x.
+- Round 2: F4 reverses contract [F5] for an empty, non-zero OFT (section 3a).
+  The lead must choose: keep the Wine rule and amend the contract, or go back
+  to the contract rule. Going back means restoring the empty-OFT check in
+  `sdk/pe/pe.c` `import_descriptor`, the census line, the pointprint budget
+  line and the `oft-empty` fixture, and recording the difference from Wine.
+- Round 2: no import-walk work budget in the Win32 and NDIS loaders (section
+  3a, F1 audit). This predates fx-gta3.
 - GTA III's exact import layout is unconfirmed. The synthetic image follows the
   published SafeDisc 2 layout. A census of the owner's `gta3.exe`
   (`python3 scripts/win32/census.py`), run locally by the lead, would confirm it.

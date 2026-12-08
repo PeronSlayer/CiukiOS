@@ -143,7 +143,18 @@ static void refused(const char *why) {
         fprintf(stderr, "expected refusal %s, got %s\n", why, ok ? "success" : e.reason ? e.reason : "NULL");
     CHECK(!ok && e.code == 193 && e.reason && !strcmp(e.reason, why));
 }
-int main(void) {
+/* Round 2: with a directory argument, the case's bytes go to <dir>/<name>.bin so that test_loader.py
+ * checks scripts/win32/census.py, the loader's mirror, on the same image. */
+static const char *dump_dir;
+static void dump(const char *name) {
+    if (!dump_dir) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.bin", dump_dir, name);
+    FILE *o = fopen(path, "wb");
+    CHECK(o && fwrite(f, 1, sizeof(f), o) == sizeof(f) && !fclose(o));
+}
+int main(int argc, char **argv) {
+    dump_dir = argc > 1 ? argv[1] : NULL;
     static struct pe_image p;
     struct pe_error e = {0};
     /* 1. The wrapped layout loads and binds; the IAT is written at its odd RVAs. */
@@ -234,5 +245,40 @@ int main(void) {
     descriptor(0x7029, 0, 0, 0, 0x71e0, 0x7ffe);          /* empty list whose IAT crosses SizeOfImage */
     refused("rva-bounds");
     puts("PASS fx-gta3 empty thunk list: its DLL is not loaded, its address table is still bounded");
+    /* 7. Round 2 (F4): Wine 10.0 import_dll decides on the list it reads, "import_list = OriginalFirstThunk
+     * ? OFT : IAT; if (!import_list->u1.Ordinal) Skipping unused import": an in-image OFT whose first word
+     * is 0 skips the DLL although its address table names two functions; that table is never written. */
+    build();
+    w32(0x7161, 0);
+    descriptor(0x7001, 0x7161, 0, 0, K32_STUB, 0x7141);
+    dump("empty-lookup-full-iat");
+    CHECK(load(&p, &e));
+    b = (struct bound){.pe = &p};
+    CHECK(pe_walk_imports(&p, &b, on_descriptor, on_symbol));
+    CHECK(b.modules == 2 && !strcmp(b.module[0], "KERNEL32.dll") && !strcmp(b.module[1], "USER32.dll"));
+    CHECK(b.symbols == 3 && !strcmp(b.symbol[0], "LoadLibraryA") && writable_calls == 3);
+    CHECK(pe_u32(image + 0x7141) == 0x71a0 && pe_u32(image + 0x7145) == 0x71c0);
+    /* Without an OFT the address table is the list (Wine and ReactOS agree): the DLL is bound. */
+    build();
+    descriptor(0x7001, 0, 0, 0, K32_STUB, 0x7141);
+    dump("no-lookup-full-iat");
+    CHECK(load(&p, &e));
+    b = (struct bound){.pe = &p};
+    CHECK(pe_walk_imports(&p, &b, on_descriptor, on_symbol) && b.modules == 3 && b.symbols == 5);
+    puts("PASS fx-gta3 empty lookup list with a full address table: the DLL is skipped, as Wine import_dll");
+    /* 8. Round 2 (F5): a skipped descriptor's DLL name is still read (Wine import_dll reads it first). */
+    build();
+    w32(0x7161, 0);
+    f[fo(0x7ffe)] = 'A'; f[fo(0x7fff)] = 'B';
+    descriptor(0x7001, 0x7161, 0, 0, 0x7ffe, 0x7165);        /* empty lists; name runs across SizeOfImage */
+    dump("skipped-name-across-end");
+    refused("rva-bounds");
+    build();
+    descriptor(0x7001, 0x7161, 0, 0, 0x4800, 0x7165);        /* empty lists; name in the unmapped gap */
+    dump("skipped-name-unmapped");
+    refused("rva-unmapped");
+    build();
+    dump("wrapped");
+    puts("PASS fx-gta3 skipped descriptor: its DLL name is still bounded");
     return 0;
 }

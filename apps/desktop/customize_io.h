@@ -110,10 +110,16 @@ static inline int sh_seed_record_mark(const char *record)
     int e=sh_mkdirs(dir);
     return e ? e : sh_write_atomic(record,"1\n",2);
 }
+/* fx-gta3 round 2: the write was refused by the access policy (a Standard or Guest session writing a
+ * machine folder, security_policy.c policy_check), not failed. */
+static inline int sh_seed_access_refused(int e) { return e==-EACCES || e==-EPERM || e==-EROFS; }
 /* 1: done (RECORD exists, or LEGACY, an earlier release's Start menu marker, which becomes RECORD and
  * is removed); 0: not yet; -errno. LEGACY may be NULL. The marker was a file; should an image show it
  * as a folder (the owner's listing of 2026-12-08 called it one), an empty folder is removed as well and
- * a folder holding anything is left alone, since that content would not be ours. */
+ * a folder holding anything is left alone, since that content would not be ours.
+ * fx-gta3 round 2: when the session may not write RECORD (a Standard or Guest session and a machine
+ * record in SETTINGS), LEGACY still means done and is kept, so nothing is re-seeded and no error is
+ * shown; the first administrator session migrates it. */
 static inline int sh_seed_record_check(const char *record,const char *legacy)
 {
     struct stat st;
@@ -121,6 +127,7 @@ static inline int sh_seed_record_check(const char *record,const char *legacy)
     if (!done && errno!=ENOENT) return -errno;
     if (legacy && !stat(legacy,&st)) {
         int e=done ? 0 : sh_seed_record_mark(record);
+        if (sh_seed_access_refused(e)) return 1;
         if (e) return e;
         int folder=S_ISDIR(st.st_mode);
         if ((folder ? rmdir(legacy) : unlink(legacy)) && errno!=ENOENT &&

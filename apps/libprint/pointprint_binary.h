@@ -15,7 +15,9 @@ struct pp_binary_import {
     char module[PP_NAME]; /* canonical basename or extensionless Win16 identity */
     char name[256]; /* empty => ordinal, except dependency-only events */
     uint32_t ordinal;
-    unsigned dependency; /* one event per declared module, including empty lists */
+    unsigned dependency; /* one event per module: NE, every module-table entry; PE, every import
+                           * descriptor with a non-empty lookup list (an empty one is skipped with its
+                           * DLL, as the shared PE walk and Wine 10.0 import_dll do; fx-gta3) */
 };
 struct pp_binary_export {
     enum pp_export_kind kind;

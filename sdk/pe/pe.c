@@ -231,6 +231,8 @@ static int thunks(struct pe_image *p, uint32_t rva, int va, uint32_t *count) {
  * - an OriginalFirstThunk below SizeOfHeaders or at or beyond SizeOfImage is ignored and FirstThunk names
  *   the imports (ReactOS ldrpe.c LdrpSnapIAT: "Refuse it, this is a strange linked file", OriginalThunk =
  *   FirstThunk), so a wrapper's stale lookup-table pointer never makes the loader read outside the image.
+ * - whether the DLL is used is decided on the list Wine 10.0 import_dll reads: the in-image
+ *   OriginalFirstThunk list when there is one, else FirstThunk; an empty list skips the DLL.
  * Returns 1 with the fields, 0 at the terminator, -1 after pe_fail. */
 static int import_descriptor(struct pe_image *p, uint32_t index, uint32_t *ilt, uint32_t *stamp,
                              uint32_t *name, uint32_t *iat) {
@@ -247,13 +249,9 @@ static int import_descriptor(struct pe_image *p, uint32_t index, uint32_t *ilt, 
         pe_note_once(p, PE_NOTE_LOOKUP_OUTSIDE, "import-lookup-outside-image-ignored");
         *ilt = 0;
     }
-    if (*ilt) {
-        uint8_t *f = pe_span(p, *ilt, 4);
-        if (!f)
-            return -1;
-        if (!pe_u32(f))
-            *ilt = 0;
-    }
+    /* An in-image OriginalFirstThunk is kept even when its first word is 0: Wine 10.0 import_dll
+     * then reads the lookup list, finds it empty and skips the DLL ("Skipping unused import"),
+     * whatever the address table holds; the walk sees count 0 and loads nothing (round 2, F4). */
     return 1;
 }
 static int imports(struct pe_image *p, int delay) {
@@ -497,10 +495,13 @@ int pe_walk_imports(struct pe_image *p, void *ctx, pe_import_fn descriptor, pe_i
             return pe_fail(p,"bound-iat-without-names");
         uint32_t lookup=ilt?ilt:iat;
         if(!thunks(p,lookup,0,&count) || !pe_span(p,iat,(count+1)*4)) return 0;
-        /* fx-gta3: a descriptor whose first thunk is 0 imports nothing and its DLL is not loaded (ReactOS
-         * ldrpe.c LdrpHandleOldFormatImportDescriptor: "if (!FirstThunk->u1.Function) goto SkipEntry;" before
-         * LdrpLoadImportModule; Wine 10.0 import_dll: "Skipping unused import"; corkami PE: "if the IAT is
-         * linked in the descriptor but empty, then the DLL is not loaded"). */
+        /* fx-gta3: a descriptor whose lookup list is empty imports nothing and its DLL is not loaded.
+         * The list is the one Wine 10.0 import_dll tests, "import_list = OriginalFirstThunk ? OFT : IAT;
+         * if (!import_list->u1.Ordinal) Skipping unused import": with an in-image OFT whose first word
+         * is 0 the DLL is skipped even if the IAT is not empty (round 2, F4). ReactOS ldrpe.c
+         * LdrpHandleOldFormatImportDescriptor tests the IAT instead ("if (!FirstThunk->u1.Function)
+         * goto SkipEntry"); the two agree when there is no OFT (corkami PE: "if the IAT is linked in
+         * the descriptor but empty, then the DLL is not loaded"). */
         if(!count) continue;
         struct pe_import item={.module=module,.descriptor=n*20};
         if(descriptor && !descriptor(ctx,&item)) return 0;

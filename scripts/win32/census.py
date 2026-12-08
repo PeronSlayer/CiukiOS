@@ -224,20 +224,25 @@ class PE:
                 if 'import-lookup-outside-image-ignored' not in self.warnings:
                     self.warnings.append('import-lookup-outside-image-ignored')
                 ilt = 0
-            if ilt and self.words(ilt, 1)[0] == 0:
-                ilt = 0
+            # Round 2 (F4, F5): the reads follow sdk/pe/pe.c imports() in order: the first IAT word,
+            # the lookup list (an in-image OFT is used even when it is empty, as Wine 10.0
+            # import_dll), the whole IAT, then the DLL name, which is checked even for a skipped
+            # descriptor (the C loader and Wine's import_dll both read it).
+            first = self.words(iat, 1)[0]
             # A bound IAT with no original table has VAs, not hint/name RVAs.
-            if not ilt and timestamp and self.words(iat, 1)[0] >= self.size:
+            if not ilt and timestamp and first >= self.size:
                 symbols = ['<bound-addresses-unresolved>']
                 self.warnings.append('bound-iat-without-names')
             else:
                 symbols = self.thunks(ilt or iat)
             self.read(iat, (len(symbols)+1)*4)
+            dll = self.string(name)
             if not symbols:
-                # An empty thunk list imports nothing and its DLL is not loaded (ReactOS
-                # LdrpHandleOldFormatImportDescriptor "goto SkipEntry", Wine 10.0 "Skipping unused import").
+                # An empty lookup list imports nothing and its DLL is not loaded (Wine 10.0
+                # import_dll "Skipping unused import"; ReactOS LdrpHandleOldFormatImportDescriptor
+                # "goto SkipEntry" when there is no OFT).
                 continue
-            result.append({'dll': self.string(name), 'symbols': symbols,
+            result.append({'dll': dll, 'symbols': symbols,
                            'kind': 'static', 'timestamp': timestamp})
         raise PEError('import-descriptors-unterminated')
 

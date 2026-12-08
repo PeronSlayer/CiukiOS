@@ -227,12 +227,31 @@ class LoaderTests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all', str(ROOT / 'tests/host/win32/pe_import_layout_test.c'),
                         str(ROOT / 'sdk/pe/pe.c'), '-o', str(program)], check=True)
-        result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
+        images = out / 'images'
+        images.mkdir(exist_ok=True)
+        result = subprocess.run([str(program), str(images)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for line in ('PASS fx-gta3 wrapped layout', 'PASS fx-gta3 aligned image', 'PASS fx-gta3 odd lookup table across',
                      'PASS fx-gta3 out-of-image reads refused', 'PASS fx-gta3 OriginalFirstThunk below SizeOfHeaders',
-                     'PASS fx-gta3 empty thunk list'):
+                     'PASS fx-gta3 empty thunk list', 'PASS fx-gta3 empty lookup list with a full address table',
+                     'PASS fx-gta3 skipped descriptor'):
             self.assertIn(line, result.stdout)
+        # Round 2 (F4, F5): the census mirror (scripts/win32/census.py) gives the C loader's outcome on
+        # the same bytes: the DLLs it binds, or the same refusal reason.
+        from scripts.win32 import census
+        expected = {'wrapped': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
+                    'empty-lookup-full-iat': ['KERNEL32.dll', 'USER32.dll'],
+                    'no-lookup-full-iat': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
+                    'skipped-name-across-end': 'rva-bounds', 'skipped-name-unmapped': 'rva-unmapped'}
+        for name, want in expected.items():
+            with self.subTest(census=name):
+                pe = census.PE((images / f'{name}.bin').read_bytes())
+                if isinstance(want, str):
+                    with self.assertRaises(census.PEError) as caught:
+                        pe.imports()
+                    self.assertEqual(str(caught.exception), want)
+                else:
+                    self.assertEqual([i['dll'] for i in pe.imports()], want)
         # The same layout through the production Win32 loader (H0): the odd lookup and address tables of
         # import-name.exe bind provider.dll!FixtureValue, and SafeDisc 2 wrapper section names are named
         # once in the log (contract N2) without refusing the image.
