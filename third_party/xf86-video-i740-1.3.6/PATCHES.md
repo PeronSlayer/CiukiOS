@@ -135,3 +135,11 @@ fx-i740 round 3: `ciuki/i740_port.c` adds `i740_port_offscreen_end`, the first V
 does not use (the scanout, the cursor/overlay page of `I740CursorInit`, and every framebuffer
 manager allocation through the shared `xddx_fbman_end`); the kernel's 3D session places its planes
 above it. Glue only; no upstream file or generated source view changes.
+
+fx-gpuedges (2026-12-08): `i740_port_offscreen_end` no longer counts the resident band (the
+presenter's off-screen rows), through `xddx_fbman_end_except`: the 3D OPEN retires that band
+through the presenter's prepare step before it places its planes, and the owner allocates no band
+while a 3D session holds them. `i740_port_resident_band` frees an area it allocated in the same
+call when the server refuses its rows (it was never published), as XAA frees an offscreen area it
+cannot use; a band published earlier still goes back only through `i740_port_resident_rows(p, 0)`
+after the display was homed. Glue only; no upstream file or generated source view changes.

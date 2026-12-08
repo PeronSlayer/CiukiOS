@@ -419,6 +419,7 @@ bool xddx_driver_render(void); /* render.c, fx-r300 continuation 20 */
 bool xddx_virtual_from_mode(void);
 /* fx-i740 round 3: first framebuffer byte past every pinned linear/area of p's screens (0: none). */
 uint32_t xddx_fbman_end(const struct xddx *);
+uint32_t xddx_fbman_end_except(const struct xddx *, const struct _FBArea *);   /* fx-gpuedges E1: without one area */
 int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
 /* After an owner idle proof, restore the native cache's borrowed bytes.
  * Failure retains the snapshot and reservation. No register programming. */

@@ -384,12 +384,18 @@ unsigned i740_port_capabilities(const struct xddx *p)
 }
 /* fx-i740 round 3: the first VRAM byte the DDX does not use: past the scanout
  * and every framebuffer-manager allocation (the cursor/overlay area of
- * I740CursorInit, the borrowed mono pattern). 0 when the port is not active. */
+ * I740CursorInit, the borrowed mono pattern). 0 when the port is not active.
+ * fx-gpuedges E1: the resident band is not counted. It is the presenter's
+ * off-screen rows, which the 3D OPEN retires through the presenter's prepare
+ * step before it places its planes (i740_3d_drm.c, owner.c i740_3d_open), and
+ * no band is allocated while a session holds the planes (owner.c offscreen).
+ * Counting it made every QUERY and OPEN after the desktop's first cached
+ * frame plan above a band that reaches the top of VRAM (-ENOSPC). */
 uint32_t i740_port_offscreen_end(const struct xddx *p)
 {
     if (transport_away || !p || p!=xddx_current || p->state!=XDDX_ACTIVE || p->fault || !p->current) return 0;
     const struct xddx_screen *s=p->current;
-    uint32_t end=xddx_fbman_end(p);
+    uint32_t end=xddx_fbman_end_except(p,resident_area);
     uint64_t screen=(uint64_t)s->scrn->displayWidth*(unsigned)s->scrn->virtualY*((unsigned)s->scrn->bitsPerPixel/8u);
     I740Ptr r=I740PTR(s->scrn);
     if(r->CursorStart && (uint64_t)r->CursorStart+4096u>end)end=r->CursorStart+4096u; /* cursor and overlay page */
@@ -448,7 +454,8 @@ int i740_port_resident_band(struct xddx *p,unsigned *first,unsigned *end)
     /* Keep XAA's cached mono pattern outside the resident surface heap. */
     if(!s->mono_pattern)s->mono_pattern=xf86AllocateOffscreenArea(&s->screen,8,1,8,NULL,NULL,NULL);
     if(!s->mono_pattern)return -12;
-    if(!resident_area) {
+    bool fresh=!resident_area;
+    if(fresh) {
         int width=0,height=0;
         if(!xf86QueryLargestOffscreenArea(&s->screen,&width,&height,0,0,0) || height<=0)return -95;
         resident_area=xf86AllocateOffscreenArea(&s->screen,width,height,0,NULL,NULL,NULL);
@@ -456,7 +463,17 @@ int i740_port_resident_band(struct xddx *p,unsigned *first,unsigned *end)
     }
     unsigned begin=(unsigned)resident_area->box.y1,last=(unsigned)resident_area->box.y2;
     int e=xddx_resident_rows(p,last);
-    if(e)return e;
+    if(e) {
+        /* fx-gpuedges E6: an area allocated by this call and refused by the server
+         * was never published (no row of it was drawn or shown): it goes back to
+         * the framebuffer manager at once, as XAA and the DDXs free an offscreen
+         * area they cannot use (xf86FreeOffscreenArea), instead of holding the
+         * manager's end up (3D planes start past it) until the generation ends.
+         * A band published earlier stays: it goes back only through
+         * i740_port_resident_rows(p,0), after the owner homed the display. */
+        if(fresh) {xf86FreeOffscreenArea(resident_area);resident_area=NULL;}
+        return e;
+    }
     *first=begin;*end=last;return 0;
 }
 int i740_port_adjust_frame(struct xddx *p, unsigned row)

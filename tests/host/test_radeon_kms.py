@@ -695,6 +695,19 @@ def vram_tier():
     run([binary], cwd=ROOT, env=ENV)
 
 
+def host_stop_tier():
+    """fx-gpuedges E5: radeon2d's KMS host (kms_host.c) reports a failed VRAM give-back as the 2D stop's
+    failure, once (tests/host/radeon_kms_host_stop_test.c; the backend and the hold are models there)."""
+    sdir = out / "host-stop"
+    sdir.mkdir(exist_ok=True)
+    binary = sdir / "radeon_kms_host_stop_test"
+    run(["clang", "-O1", "-g", "-fsanitize=" + san, "-fno-sanitize-recover=undefined", "-std=gnu11", "-Wall", "-Wextra",
+         "-Werror", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-fno-pie", "-no-pie",
+         "-Wl,--unresolved-symbols=ignore-all", "-I", ROOT / "src/kernel/include", "-I", ROOT,
+         ROOT / "tests/host/radeon_kms_host_stop_test.c", "-o", binary])
+    run([binary], cwd=ROOT, env=ENV)
+
+
 def model_tier():
     mdir = out / "model"
     mdir.mkdir(exist_ok=True)
@@ -720,6 +733,7 @@ kernel_tier()
 if "--compile-only" in sys.argv:
     sys.exit(0)
 vram_tier()
+host_stop_tier()
 model_tier()
 display3d_tier()
 if "--skip-h1" in sys.argv:

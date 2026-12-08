@@ -533,6 +533,42 @@ CKM_EXPORT bool fbdev_render3d_interrupted(void);
  * handoff. Automatically unregistered by prepared(). */
 CKM_EXPORT int fbdev_render3d_prepare_cancel(uint32_t,void (*)(void));
 CKM_EXPORT int fbdev_render3d_cache(uint32_t, int (*)(void *, bool), void *, bool);
+/* fx-gpuedges E1: a 3D session that takes video memory in its OPEN section
+ * and gives it back in its CLOSE section goes through the presenter's
+ * prepare step, as the Savage, Mach64, Matrox, Radeon, SiS, tdfx and
+ * UniChrome owners do around their heap claim (reserve_heap/return_heap):
+ * fbdev_render3d_prepare retires the resident 2D rows (sync, home, release)
+ * before the owner claims, so the claim is never refused by a 2D heap that
+ * overlaps it, and the next 2D query plans its rows from the registry
+ * inventory around the 3D claim. Upstream reference: xorg-server 1.7.7
+ * xf86Events.c xf86VTSwitch / exa_offscreen.c exaEnableDisableFBAccess:
+ * the off-screen manager is emptied before another owner takes the video
+ * memory and rebuilt from the current layout afterwards.
+ * render3d_vram_enter: the pin, then the family's section; 0 with both held
+ * (end them with render3d_vram_leave). A refused pin refuses the open. */
+static inline int render3d_vram_enter(uint32_t generation, int (*enter)(uint32_t))
+{
+    int e = fbdev_render3d_prepare(generation);
+    if (e) return e;
+    e = enter(generation);
+    if (e) fbdev_render3d_prepared();
+    return e;
+}
+static inline void render3d_vram_leave(void (*leave)(void))
+{
+    leave();
+    fbdev_render3d_prepared();
+}
+/* After a CLOSE section released the 3D claim (presenter free again): the
+ * resident 2D rows a query planned around that claim are retired once more,
+ * so the next query plans the whole extent instead of keeping the smaller
+ * one until the next stop. Not inside a stop (the stop releases the rows
+ * itself). A refused pin (the desktop is drawing, a mode change) leaves the
+ * smaller extent for this activation only: nothing is reused across a stop. */
+static inline void render3d_vram_returned(uint32_t generation)
+{
+    if (!fbdev_render3d_prepare(generation)) fbdev_render3d_prepared();
+}
 CKM_EXPORT void render3d_device_lost(struct render3d_service *);
 /* Private software slice; returns 1 when complete, 0 for another slice. */
 CKM_EXPORT int render3d_scalar_slice(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],

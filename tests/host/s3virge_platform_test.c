@@ -63,6 +63,11 @@ void vmm_release_mmio(void *w,uint32_t bytes)
 void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
 { (void)physical; assert(cap==bytes && w!=trap_window); return w; }
 void vmm_revoke_mmio(void *w,uint32_t bytes) { assert(w && bytes); }
+/* fx-gpuedges E2 (resident_refusal.inc): the native engine is not linked; its sync is a model */
+static bool rr_sync_ok;
+int video_sync(void *ctx) { if(rr_sync_ok)return 0; ((struct video_native*)ctx)->cpu_safe=false; return -EIO; }
+#define RR_PORT(name) s3v_port_##name
+#include "resident_refusal.inc"
 static void reset(uint32_t vram)
 {
     for(unsigned i=0;i<NCLAIMS;i++)free(state.windows[i]);
@@ -120,7 +125,7 @@ int main(void)
     aperture_trap_clear_refusal(&trap);
     assert(!strcmp(aperture_trap_reason(&trap,"mode_refused"),"mode_refused"));
     assert(!release());
-    reset(0);
+    reset(4u<<20); resident_refusal("ViRGE"); reset(0);
     puts("S3 ViRGE platform: cursor page = FBCursorOffset page, CR36 size check, never-mapped SWCursor base, exit release PASS");
     return 0;
 }

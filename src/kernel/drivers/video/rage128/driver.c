@@ -193,7 +193,18 @@ static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_re
 static int resident_release(void *ctx)
 {
     struct r128_engine *s=ctx;
-    if(!resident_heap_live(&resident))return resident_heap_release(&resident,s->cpu_safe);
+    if(!resident_heap_live(&resident)) {
+        /* fx-gpuedges E3: a claim that is no longer valid (quarantined) is not live: its
+         * rows leave the DDX's record on this branch too, as upstream empties the
+         * off-screen manager whatever becomes of the memory (xorg-server 1.7.7
+         * exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini on disable): no flip or
+         * DDX-side check accepts a row of it again. The claim itself stays retained. */
+        if(resident.initialized && resident.claim>=0) {
+            (void)r128_ddx_resident_rows(s,0,0);
+            s->resident_first=s->resident_end=0;
+        }
+        return resident_heap_release(&resident,s->cpu_safe);
+    }
     int e=s->ops.sync(s);
     if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
     if(!e)e=r128_ddx_resident_rows(s,0,0);

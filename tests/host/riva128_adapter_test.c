@@ -39,12 +39,14 @@ static struct nv3_io device_io;
 const struct display_driver s3savage_driver={0};
 unsigned pci_count(void) { return card_count; }
 const struct pci_func *pci_get(unsigned i) { return i<card_count ? &cards[i] : 0; }
+/* fx-gpuedges E1: a presenter query of the resident 2D rows (resident_heap_rows claims the heap lazily) */
+static bool resident_query;
 const struct resource *registry_get(unsigned i) { return i<resource_count ? &resources[i] : 0; }
 bool registry_valid(int h,gen_t gen)
 { return h>=0 && (unsigned)h<resource_count && resources[h].generation==gen && resources[h].state==RS_ACTIVE; }
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
 {
-    claim_calls++; assert((marker_size && committed) || (exclusive && mode_pci)); assert(start<end && !share);
+    claim_calls++; assert((marker_size && committed) || (exclusive && mode_pci) || resident_query); assert(start<end && !share);
     if (claim_fail_after==0) return -EBUSY;
     if (claim_fail_after>0) claim_fail_after--;
     for (unsigned i=0;i<resource_count;i++) if (resources[i].state!=RS_RELEASED &&
@@ -161,6 +163,21 @@ int fbdev_render3d_enter(uint32_t generation)
     return 0;
 }
 void fbdev_render3d_leave(void){assert(in_section);in_section=false;exclusive=false;section_leaves++;}
+/* fx-gpuedges E1: fbdev's prepare pin as fbdev.c fbdev_render3d_prepare_cancel takes it: outside any section, the
+ * accelerator's sync and then its resident_release (the 2D rows retired) under the presenter. */
+static unsigned prepares,prepareds;static bool pinned;static int prepare_error;
+int fbdev_render3d_prepare(uint32_t generation)
+{
+    assert(!in_section && !pinned && !exclusive);
+    if(prepare_error || generation!=fake.fb.generation)return prepare_error ? prepare_error : -EBUSY;
+    exclusive=true;
+    int e=ops.sync ? ops.sync(&engine) : 0;
+    if(!e && ops.resident_release)e=ops.resident_release(&engine);
+    exclusive=false;
+    if(!e){pinned=true;prepares++;}
+    return e;
+}
+void fbdev_render3d_prepared(void){assert(pinned && !in_section);pinned=false;prepareds++;}
 int render3d_scalar_slice(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
                           struct render3d_job *j,const struct render3d_host *h)
 { (void)q;(void)r;(void)j;(void)h;return -EOPNOTSUPP; }
@@ -218,6 +235,7 @@ static void reset(unsigned depth)
     free(gl3d_rec);gl3d_rec=0;gl3d_floor=0;memset(&gl3d_client,0,sizeof(gl3d_client));gl3d_marker=gl3d_view_revoked=false;
     gl3d_view=0;free(gl3d_window);gl3d_window=0;view_window=0;gl3d_vfs=0;gl3d_entering=0;alias_wc_ok=true;alias_uc_ok=true;
     in_section=section_busy=hang_in_section=false;section_enters=section_leaves=0;view_maps=view_revokes=0;g_current=&fake_task;
+    pinned=resident_query=false;prepares=prepareds=0;prepare_error=0;
 }
 static const struct accel_ops *activate(void)
 {
@@ -348,8 +366,10 @@ static void gl3d_session(void)
     assert(lease.physical==RIVA_BAR1 && lease.bytes==RIVA_RAM-0x8000u && lease.generation==1 &&
            lease.view.bpp==15 && lease.view.width==640 && lease.view.pitch_colour==1280 &&
            lease.view.ram_kbytes==(RIVA_RAM-0x8000u)/1024 && lease.view.buffer_offset[0]==0);
+    /* fx-gpuedges E1: the claim covers every plane, back and depth included, from the first page past the frame */
     assert(claims[GL3D_CLAIM]>=0 && resources[claims[GL3D_CLAIM]].end==RIVA_BAR1+lease.bytes &&
-           resources[claims[GL3D_CLAIM]].start>=RIVA_BAR1+lease.view.buffer_offset[2]+1280u*480u);
+           resources[claims[GL3D_CLAIM]].start==RIVA_BAR1+((fake.fb.size+4095u)&~4095u) &&
+           resources[claims[GL3D_CLAIM]].start<=RIVA_BAR1+lease.view.buffer_offset[1]);
     assert(riva128_3d_open(7,&cl,&lease)==-EBUSY);
     assert(!o->cpu_ready(o->ctx) && mode_prepare(&fake.fb,0x101)==-EBUSY);
     unsigned n=g3_stream(pairs,&lease.view);
@@ -433,6 +453,43 @@ static const struct accel_ops *drm_up(void)
     assert(!b->attach(&svc,&drm_host,7) && svc.backend==b && svc.admission && b->qualified(svc.device,7));
     assert(!b->qualified(svc.device,8) && b->attach(&svc,&drm_host,8)==-ENODEV);
     return o;
+}
+/* fx-gpuedges E1: the DRM OPEN claims the session's planes under the presenter's prepare pin, which retires the
+ * resident 2D heap first (before, a live heap made the claim -EBUSY); a 2D query while the session is open plans
+ * around the claim and never on the back, depth or texture planes (before, the claim began after the depth plane and
+ * left [frame, texture) to the heap); the CLOSE re-plans the whole extent; a refused pin refuses OPEN untouched. */
+static void gl3d_vram_bracket(void)
+{
+    struct ciuki_drm_info info={0};
+    const struct accel_ops *o=drm_up();
+    uint32_t first=0,end=0,whole_first=0,whole_end=0;
+    resident_query=true;
+    whole_end=o->offscreen(o->ctx,&whole_first);
+    assert(whole_end && whole_first*1280u>=fake.fb.size && resident_heap_live(&resident));
+    struct ciuki_w32_render3d_args a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));
+    assert(!drm_call(&a,&info,50,true) && riva128_3d_active() && prepares==1 && prepareds==1 && !pinned);
+    assert(!resident_heap_live(&resident) && section_enters==section_leaves && !in_section);
+    const struct resource *c=&resources[claims[GL3D_CLAIM]];
+    assert(c->start==RIVA_BAR1+fake.fb.size && c->start<=RIVA_BAR1+info.back &&
+           c->end==RIVA_BAR1+info.heap_first+info.heap_bytes);
+    end=o->offscreen(o->ctx,&first);
+    assert(!end || (uint64_t)first*1280u>=c->end-RIVA_BAR1 || (uint64_t)end*1280u<=c->start-RIVA_BAR1);
+    struct ciuki_w32_render3d_args cl=drm_args(CIUKI_DRM_CLOSE,0x77,a.context,0);
+    assert(!drm_call(&cl,0,50,true) && !riva128_3d_active() && claims[GL3D_CLAIM]<0 && prepares==2 && prepareds==2);
+    end=o->offscreen(o->ctx,&first);
+    assert(first==whole_first && end==whole_end && resident_heap_live(&resident));   /* the whole extent again */
+    prepare_error=-EBUSY;
+    unsigned enters=section_enters;
+    a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));
+    assert(drm_call(&a,&info,50,true)==-EBUSY && !riva128_3d_active() && claims[GL3D_CLAIM]<0 &&
+           section_enters==enters && !marker_size && resident_heap_live(&resident));
+    prepare_error=0;
+    resident_query=false;
+    exclusive=true;assert(!o->stop(o->ctx));exclusive=false;
+    assert(!resident_heap_live(&resident));
+    puts("fx-gpuedges E1 riva128: OPEN under the presenter's prepare pin (2D heap retired first), the claim covers back/"
+         "depth/texture from the first page past the frame, a 2D query during the session stays off the planes, "
+         "CLOSE re-plans the whole extent, a refused pin refuses OPEN PASS");
 }
 static void gl3d_drm(void)
 {
@@ -1061,7 +1118,7 @@ int main(void)
 {
     memcpy(&module_copy,&ckm_module,sizeof(module_copy));
     kfam_load(&module_copy,metas,1,0,0);
-    success(8);success(15);success(24);refusals();timeout_and_release();provider();gl3d_session();gl3d_drm();gl3d_window_drm();gl3d_utah_client();gl3d_utah_rebind();gl3d_utah_window();module_lifecycle();cleanup();
+    success(8);success(15);success(24);refusals();timeout_and_release();provider();gl3d_session();gl3d_vram_bracket();gl3d_drm();gl3d_window_drm();gl3d_utah_client();gl3d_utah_rebind();gl3d_utah_window();module_lifecycle();cleanup();
     puts("NV03 DDX owner: markers, claims, activation, formats, timeout/idle/release, provider and published lease PASS");
     return 0;
 }

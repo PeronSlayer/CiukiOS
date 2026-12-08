@@ -95,12 +95,13 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (!vfs) return -ENODEV;
     e = riva128_3d_attempt_begin(vfs);
     if (e) return e;
-    e = riva128_3d_enter(s->generation);
+    /* fx-gpuedges E1: the open claims video memory: the presenter's prepare step first (render3d.h) */
+    e = render3d_vram_enter(s->generation, riva128_3d_enter);
     if (!e) {
         struct riva128_3d_client client = {.ctx = &rec, .copy_from = scope_copy, .revoke_view = no_client_view};
         rec = (struct riva_client){.service = s, .token = a->token};
         e = riva128_3d_open(a->token, &client, &lease);
-        riva128_3d_leave();
+        render3d_vram_leave(riva128_3d_leave);
     }
     if (e) {
         rec = (struct riva_client){0};
@@ -136,6 +137,8 @@ static int drm_close(void *private)
     }
     if (e) return e;
     c->open = false;
+    /* fx-gpuedges E1: the 2D rows re-planned without the session's claim (not inside a stop) */
+    if (!plat.stopping) render3d_vram_returned(c->service->generation);
     if (c->marker && !plat.stopping) {
         struct vfs *vfs = 0;
         riva128_3d_bound_vfs(&vfs);

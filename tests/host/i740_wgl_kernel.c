@@ -128,6 +128,12 @@ int i740_3d_enter(uint32_t generation)
     return 0;
 }
 void i740_3d_leave(void) { assert(g.in_section); g.in_section = 0; }
+/* fx-gpuedges E1: the presenter's prepare pin (fbdev.c fbdev_render3d_prepare) brackets the OPEN section of
+ * i740_3d_drm.c; it is taken outside any section and dropped after it. */
+static int prepare_pin;
+int fbdev_render3d_prepare(uint32_t generation)
+{ assert(!g.in_section && !prepare_pin); if (generation != GEN) return -EBUSY; prepare_pin = 1; return 0; }
+void fbdev_render3d_prepared(void) { assert(prepare_pin && !g.in_section); prepare_pin = 0; }
 int i740_3d_active(void) { return g.owner.state != I740_3D_CLOSED; }
 int i740_3d_open(unsigned process, const struct i740_3d_client *client, unsigned ww, unsigned wh, struct i740_3d_lease *out)
 {
