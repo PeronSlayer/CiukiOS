@@ -118,6 +118,97 @@ static void test_vbe_coverage(void)
     }
     fs_vbe_available=available;
 }
+/* fx-doswin: an 800x600x8 VBE game in a window (Duke Nukem 3D's mode 103h
+ * on the E500, boot 152) writing full frames, partial frames (row bands,
+ * column strips, scattered pixels), palette and DAC-mask changes. After each
+ * present the whole 640x480 window must equal an oracle built from a shadow
+ * copy of the guest frame with the reference (non-separable) filter,
+ * vbe_coverage_row, and an independently expanded DAC; unchanged frames
+ * present nothing. */
+static uint32_t game_seed=0x2545F491u;
+static uint32_t game_rand(void) { game_seed^=game_seed<<13; game_seed^=game_seed>>17; game_seed^=game_seed<<5; return game_seed; }
+static void game_check(struct dosvm *v, const uint8_t *shadow)
+{
+    uint32_t lut[256], row[640];
+    for (unsigned i=0;i<256;i++) {
+        const uint8_t *p=v->vga.dac[i]; uint32_t c=0;
+        for (unsigned k=0;k<3;k++) c|=(uint32_t)((p[k]<<2)|(p[k]>>4))<<(16-8*k);
+        lut[i]=c;
+    }
+    for (unsigned y=0;y<480;y++) {
+        unsigned sy=y*5/4;
+        vbe_coverage_row(row,shadow+sy*800,shadow+(sy+1)*800,1,v->vga.dac_mask,lut,4-(y&3));
+        for (unsigned x=0;x<640;x++) CHECK(vbe_window_pixel(x,y)==row[x]);
+    }
+}
+static void test_vbe_game_frames(void)
+{
+    /* The separable filter's reciprocal and its sums, against the reference. */
+    for (unsigned n=0;n+12<=6387;n++) CHECK(vbe_coverage_div25(n)==(n+12)/25);
+    {
+        static uint8_t rows[2][1600]; static uint32_t lut[256], want[640], got[640], rb[2][640]; static uint16_t g[2][640];
+        for (unsigned i=0;i<256;i++) lut[i]=game_rand()&0xFFFFFFu;
+        lut[0]=0xFFFFFF; lut[1]=0;
+        for (unsigned trial=0;trial<64;trial++) for (unsigned bpp=1;bpp<=2;bpp++) {
+            for (unsigned k=0;k<2;k++) for (unsigned x=0;x<1600;x++) rows[k][x]=(uint8_t)(trial<2 ? (trial ? 0 : 255) : game_rand());
+            uint8_t mask=(uint8_t)(trial&1 ? 0xFF : game_rand());
+            for (unsigned k=0;k<2;k++) vbe_coverage_h(rb[k],g[k],rows[k],bpp,mask,lut);
+            for (unsigned wy=1;wy<=4;wy++) {
+                vbe_coverage_row(want,rows[0],rows[1],bpp,mask,lut,wy);
+                vbe_coverage_v(got,rb[0],g[0],rb[1],g[1],wy);
+                CHECK(!memcmp(want,got,sizeof(want)));
+            }
+        }
+    }
+    bool available=fs_vbe_available; fs_vbe_available=false;
+    struct dosvm *v; CHECK(!dosvm_create(0,&v));
+    int10(v,0x4F02,0x4103,0,0);
+    CHECK(v->vbe_buffer.used && v->vbe_mode==0x103);
+    static uint8_t shadow[601*800];
+    memset(shadow,0,sizeof(shadow));
+    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) v->vga.dac[i][k]=(uint8_t)(game_rand()&63);
+    v->vga.display_changes++;
+    struct ciuki_rect d; uint64_t tick=0;
+    CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick,&d)==1);
+    game_check(v,shadow);
+    unsigned presented=0;
+    for (unsigned frame=0;frame<24;frame++) {
+        unsigned kind=frame%6;
+        uint8_t line[800];
+        if (kind==0) for (unsigned y=0;y<600;y++) {             /* a full 3D frame */
+            for (unsigned x=0;x<800;x++) line[x]=(uint8_t)game_rand();
+            memcpy(shadow+y*800,line,800); vbe_test_store(v,y*800,line,800);
+        } else if (kind==1) {                                     /* a status bar band */
+            unsigned top=520+game_rand()%40;
+            for (unsigned y=top;y<600;y++) {
+                for (unsigned x=0;x<800;x++) line[x]=(uint8_t)game_rand();
+                memcpy(shadow+y*800,line,800); vbe_test_store(v,y*800,line,800);
+            }
+        } else if (kind==2) for (unsigned n=0;n<64;n++) {        /* scattered sprites' pixels */
+            unsigned o=game_rand()%(800*600); uint8_t b=(uint8_t)game_rand();
+            shadow[o]=b; vbe_test_store(v,o,&b,1);
+        } else if (kind==3) {                                     /* a column strip */
+            unsigned x0=game_rand()%790;
+            for (unsigned y=0;y<600;y++) for (unsigned x=x0;x<x0+7;x++) {
+                uint8_t b=(uint8_t)game_rand(); shadow[y*800+x]=b; vbe_test_store(v,y*800+x,&b,1);
+            }
+        } else if (kind==4) {                                     /* a palette fade step only */
+            for (unsigned i=0;i<256;i+=3) v->vga.dac[i][i%3]=(uint8_t)((v->vga.dac[i][i%3]+7)&63);
+            v->vga.display_changes++;
+        } else {                                                  /* DAC mask, then restored */
+            v->vga.dac_mask=frame%12==5 ? 0x7F : 0xFF; v->vga.display_changes++;
+        }
+        int e=dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d);
+        CHECK(e==1 || (kind==5 && e==0));
+        presented+=e==1;
+        game_check(v,shadow);
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==0);  /* nothing changed */
+    }
+    CHECK(presented>=22);
+    destroy(v,true); empty();
+    fs_vbe_available=available;
+    printf("PASS fx-doswin VBE800x600x8 game: full/band/scattered/column frames, palette fade, DAC mask, idle; %u presents equal the reference filter\n",presented);
+}
 static void vbe_window_maps(struct dosvm *v, unsigned bank)
 {
     CHECK(v->video_direct == VIDEO_BANK && v->vbe_bank_mapped == bank);

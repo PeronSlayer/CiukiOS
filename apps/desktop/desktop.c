@@ -2410,7 +2410,12 @@ static void performance_sample(struct desktop *d, uint64_t now)
        * woken by client traffic alone, what the fixed services did. */
       int due=n || turn_due.ipc_turns>=50;
       char record[200]; int m=desk_turn_due_line(&turn_due,record,sizeof(record),d->sample_ns);
-      if (due && m) (void)write(STDERR_FILENO,record,(size_t)m); }
+      if (due && m) (void)write(STDERR_FILENO,record,(size_t)m);
+      /* fx-doswin: beside that record, how a visible DOS window's damage
+       * reached the screen: straight from its surface (direct_px) or composed,
+       * counted by the first reason the direct path refused the frame. */
+      m=n ? desk_dos_direct_line(&d->sample,record,sizeof(record)) : 0;
+      if (m) (void)write(STDERR_FILENO,record,(size_t)m); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[560]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {

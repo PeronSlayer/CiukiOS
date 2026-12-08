@@ -5674,6 +5674,7 @@ static int region_covers(const pixman_region32_t *region, struct desk_box box)
  * (direct_stale) until a frame that composes, presents, copies or reads
  * those pixels recomposes them first (direct_settle_damage), or
  * desk_direct_settle does before a screen capture. */
+/* 1: eligible; 0: frame state; -1: pointer (fx-doswin counts them apart). */
 static int direct_frame_eligible(struct desktop *d)
 {
     if (!d->damage.count || d->move_damage.count || d->present_damage.count || d->copy_pending ||
@@ -5682,27 +5683,45 @@ static int direct_frame_eligible(struct desktop *d)
     if (desk_access_overlay && desk_access_overlay(d,access)) return 0;  /* the Magnifier mirrors the RAM frame */
     /* The hardware pointer, or a software pointer that no damaged box
      * touches (its save-under is the RAM frame's). */
-    if (d->hw_cursor_shown && !d->hw_cursor) return 0;
-    if (!d->hw_cursor && (!d->cursor_valid || d->cursor_dirty || d->v3_cursor_hidden || d->v3_cursor_id)) return 0;
+    if (d->hw_cursor_shown && !d->hw_cursor) return -1;
+    if (!d->hw_cursor && (!d->cursor_valid || d->cursor_dirty || d->v3_cursor_hidden || d->v3_cursor_id)) return -1;
     return 1;
+}
+/* fx-doswin: a frame whose damage meets a visible DOS window's content. */
+static int direct_dos_damaged(const struct desktop *d)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (!c->dosbox || !desk_scene_visible(d,c) || c->collapsed) continue;
+        struct desk_box content=desk_content(c), b;
+        for (unsigned k=0;k<d->damage.count;k++) if (desk_intersect(d->damage.boxes[k],content,&b)) return 1;
+    }
+    return 0;
+}
+static int direct_refuse(struct desktop *d, uint64_t *reason)
+{
+    if (d->damage.count && direct_dos_damaged(d)) (*reason)++;
+    return -1;
 }
 static int direct_client(struct desktop *d)
 {
-    if (!direct_frame_eligible(d)) return -1;
+    struct desk_frame_stats *s=&d->frame_stats;
+    int eligible=direct_frame_eligible(d);
+    if (eligible<=0) return direct_refuse(d,eligible ? &s->direct_refused_cursor : &s->direct_refused_frame);
     int index=-1;
     for (unsigned i=0;i<d->damage.count;i++) {
         struct desk_box b, ignored;
         if (!desk_intersect(d->damage.boxes[i],(struct desk_box){0,0,(int)d->width,(int)d->height},&b)) continue;
         int only=client_only(d,b);
-        if (only<0 || (index>=0 && only!=index)) return -1;
-        if (!d->hw_cursor && d->cursor_valid && desk_intersect(b,d->cursor_box,&ignored)) return -1;
+        if (only<0 || (index>=0 && only!=index)) return direct_refuse(d,&s->direct_refused_damage);
+        if (!d->hw_cursor && d->cursor_valid && desk_intersect(b,d->cursor_box,&ignored)) return direct_refuse(d,&s->direct_refused_cursor);
         index=only;
     }
     if (index<0) return -1;
     const struct desk_client *c=&d->clients[index];
     struct desk_box content=desk_content(c);
     if (!c->dosbox || c->surface<0 || content.w!=(int)c->info.width || content.h!=(int)c->info.height ||
-        c->gfx_width || c->gfx_height) return -1;
+        c->gfx_width || c->gfx_height) return c->dosbox ? direct_refuse(d,&s->direct_refused_geometry) : -1;
     return index;
 }
 static int direct_present(struct desktop *d, int index)
@@ -5808,6 +5827,17 @@ void desk_stats_total(const struct desktop *d, struct desk_frame_stats *out)
 {
     *out=d->stats_sum;
     stats_add(out,&d->stats);
+}
+/* fx-doswin: 0 (no record) when no DOS window was damaged in the sample. */
+int desk_dos_direct_line(const struct desk_frame_stats *s,char *line,size_t size)
+{
+    uint64_t refused=s->direct_refused_frame+s->direct_refused_cursor+s->direct_refused_damage+s->direct_refused_geometry;
+    if (!s->direct_px && !refused) return 0;
+    int n=snprintf(line,size,"[desktop] dos-direct direct_px=%llu composed_frames=%llu frame=%llu cursor=%llu damage=%llu geometry=%llu\n",
+        (unsigned long long)s->direct_px,(unsigned long long)refused,(unsigned long long)s->direct_refused_frame,
+        (unsigned long long)s->direct_refused_cursor,(unsigned long long)s->direct_refused_damage,
+        (unsigned long long)s->direct_refused_geometry);
+    return n>0 && (size_t)n<size ? n : 0;
 }
 void desk_stats_sample(struct desktop *d)
 {
@@ -10473,6 +10503,8 @@ static int redraw_frame(struct desktop *d)
     d->stats.cache_rows+=s->cache_rows; d->stats.scroll_hinted+=s->scroll_hinted;
     d->stats.flip_batch+=s->flip_batch; d->stats.flip_batch_refused+=s->flip_batch_refused;
     d->stats.copy_bytes+=s->copy_bytes;d->stats.compare_px+=s->compare_px;d->stats.direct_px+=s->direct_px;
+    d->stats.direct_refused_frame+=s->direct_refused_frame; d->stats.direct_refused_cursor+=s->direct_refused_cursor;
+    d->stats.direct_refused_damage+=s->direct_refused_damage; d->stats.direct_refused_geometry+=s->direct_refused_geometry;
     d->stats.composite_ns+=s->composite_ns; d->stats.present_ns+=s->present_ns;
     /* A GPU image's admission must leave time for the native service turn
      * as well as rendering. Keep the latest playback lead across motions;
