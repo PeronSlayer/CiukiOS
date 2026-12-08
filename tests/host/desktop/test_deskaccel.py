@@ -149,6 +149,25 @@ class DeskAccelTests(unittest.TestCase):
             self.assertRegex(result.stderr, r"\[desktop\] engine-busy window_ms=\d+ runs=\d+ cpu_frames=[1-9]\d* refusals=0 ")
             self.assertNotIn("error=9 ", result.stderr)
 
+    def test_deskselect(self):
+        """fx-deskselect (owner 2026-12-08, T23 upd13s boot 156: "if I select
+        several items on the desktop it starts to lag"; turns of 4,484 and
+        5,688 ms in the pause stage). The boot's eleven icons on the T23
+        profile at 16 bpp: a Ctrl+click writes only the changed icons' boxes
+        to the off-screen copy (the whole screen before), and a 4.5 s rubber
+        band of 200 Hz moves costing 6 ms each (the base: one 5.4 s turn)
+        draws a frame every turn, no turn over two refresh periods."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-deskselect-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "deskselect"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-deskselect multi-selection", result.stdout)
+            self.assertRegex(result.stdout, r"deskselect band reports=900 handled=\d+ coalesced=[1-9]\d* cuts=[1-9]\d* ")
+
     def test_cached_rows_refused(self):
         """upd13c (owner 2026-12-02 10:53, trial machine boot 106): after a 3D
         game only the batches that copy from the cached rows are refused

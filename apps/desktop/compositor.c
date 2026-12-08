@@ -3930,6 +3930,39 @@ static const uint32_t *vram_source(struct desktop *d, const struct desk_vram_ent
     }
     *stride=e->width; return e->shadow;
 }
+void desk_box_list_add(struct desk_box *list, unsigned *count, struct desk_box b)
+{
+    if (b.w<=0 || b.h<=0) return;
+    for (int joined=1;joined;) {   /* a union may now touch another box: join until none does */
+        joined=0;
+        for (unsigned i=0;i<*count;i++) {
+            struct desk_box o=list[i];
+            if (b.x>o.x+o.w || o.x>b.x+b.w || b.y>o.y+o.h || o.y>b.y+b.h) continue;
+            int32_t x0=b.x<o.x ? b.x : o.x, y0=b.y<o.y ? b.y : o.y;
+            int32_t x1=b.x+b.w>o.x+o.w ? b.x+b.w : o.x+o.w, y1=b.y+b.h>o.y+o.h ? b.y+b.h : o.y+o.h;
+            b=(struct desk_box){x0,y0,x1-x0,y1-y0};
+            list[i]=list[--*count]; joined=1; break;
+        }
+    }
+    if (*count<DESK_DIRTY_BOXES) { list[(*count)++]=b; return; }
+    struct desk_box *o=&list[DESK_DIRTY_BOXES-1];
+    int32_t x0=b.x<o->x ? b.x : o->x, y0=b.y<o->y ? b.y : o->y;
+    int32_t x1=b.x+b.w>o->x+o->w ? b.x+b.w : o->x+o->w, y1=b.y+b.h>o->y+o->h ? b.y+b.h : o->y+o->h;
+    *o=(struct desk_box){x0,y0,x1-x0,y1-y0};
+}
+/* fx-deskselect: background pixels an icon repaint changed and the engine
+ * has not written again (desk_accel_cache_step): the RAM image a cached
+ * row is compared with is already the new one, so those pixels are not
+ * served. A span (x, w) of row y; w 0: anywhere on the row. */
+static int vram_background_stale(const struct desk_vram_entry *e, int32_t y, int32_t x, int32_t w)
+{
+    if (e->kind!=DESK_VRAM_BACKGROUND) return 0;
+    for (unsigned i=0;i<e->stale_boxes;i++) {
+        const struct desk_box *b=&e->stale_box[i];
+        if (y>=b->y && y<b->y+b->h && (!w || (x<b->x+b->w && b->x<x+w))) return 1;
+    }
+    return 0;
+}
 /* A cached window: an ordinary, unscaled application surface whose composed
  * content is exactly its pixels without the X byte (client_rows). */
 static int vram_window_ok(const struct desktop *d, const struct desk_client *c)
@@ -3960,12 +3993,14 @@ static int vram_lookup(struct desktop *d, struct desk_box b, int y, int32_t *sx,
         if (e->kind==DESK_VRAM_HOLD) { ox=d->animation.hold.box.x; oy=d->animation.hold.box.y; }
         if (y<oy || y>=oy+(int)e->height || b.x<ox || b.x+b.w>ox+(int)e->width) continue;
         if (e->kind==DESK_VRAM_HOLD && !d->animation.hold.clean[y-oy]) continue;
+        if (vram_background_stale(e,y-oy,b.x-ox,b.w)) continue;   /* fx-deskselect */
         if (memcmp(row,src+(size_t)(y-oy)*stride+(b.x-ox),(size_t)b.w*4)) continue;
         *sx=b.x-ox; *sy=(int32_t)e->row+(y-oy);
         return i;
     }
     return -1;
 }
+static int vram_written(struct desktop *, int);
 static int vram_write(struct desktop *d, const uint32_t *src, uint32_t stride, uint32_t width, uint32_t height,
                       uint32_t first, uint32_t rows, uint32_t dst_row)
 {
@@ -3974,7 +4009,11 @@ static int vram_write(struct desktop *d, const uint32_t *src, uint32_t stride, u
     uintptr_t at=(uintptr_t)src;
     q.write.pixels_lo=(uint32_t)at; q.write.pixels_hi=(uint32_t)((uint64_t)at>>32);
     q.write.stride=stride*4u; q.write.source_width=width; q.write.source_height=height;
-    int e=accel_call(d,&q);
+    return vram_written(d,accel_call(d,&q));
+}
+/* The answer of an upload request (vram_write, vram_background_boxes). */
+static int vram_written(struct desktop *d, int e)
+{
     /* fx-gldemo2: refused because another claim holds the engine (a
      * windowed 3D client's): no failure, the rows wait for a later idle
      * turn. Counted as failures, three refusals beside Graphics Demo ended
@@ -3997,17 +4036,42 @@ static int vram_write(struct desktop *d, const uint32_t *src, uint32_t stride, u
 static int vram_upload(struct desktop *d, struct desk_vram_entry *e)
 {
     uint32_t stride; const uint32_t *src=vram_source(d,e,&stride);
-    if (!src) { e->valid=0; e->uploaded=0; return 0; }
+    if (!src) { e->valid=0; e->uploaded=0; e->stale_boxes=0; return 0; }
     uint32_t rows=e->height-e->uploaded;
     if (rows>DESK_VRAM_STEP_ROWS) rows=DESK_VRAM_STEP_ROWS;
     int w=vram_write(d,src+(size_t)e->uploaded*stride,stride,e->width,rows,0,rows,e->row+e->uploaded);
     if (w) {
-        if (e->kind && w!=-EBUSY) { e->valid=0; e->uploaded=0; }   /* fx-gldemo2: a busy engine keeps the rows uploaded */
+        if (e->kind && w!=-EBUSY) { e->valid=0; e->uploaded=0; e->stale_boxes=0; }   /* fx-gldemo2: a busy engine keeps the rows uploaded */
         return 0;
     }
     e->uploaded+=rows;
     e->valid=e->uploaded==e->height;
     return !e->valid;
+}
+/* fx-deskselect: the background boxes an icon repaint changed, written
+ * again: one engine request per idle turn of at most the pixels of the
+ * upload's step above (DESK_VRAM_STEP_ROWS whole rows). Returns 1 while
+ * boxes remain. */
+static int vram_background_boxes(struct desktop *d, struct desk_vram_entry *e)
+{
+    uint32_t stride; const uint32_t *src=vram_source(d,e,&stride);
+    if (!src) { e->valid=0; e->uploaded=0; e->stale_boxes=0; return 0; }
+    struct desk_box *b=&e->stale_box[0];
+    uint32_t rows=DESK_VRAM_STEP_ROWS*e->width/(uint32_t)b->w;
+    if (rows>(uint32_t)b->h) rows=(uint32_t)b->h;
+    struct ciuki_accel_request q={.operation=CIUKI_ACCEL_WRITE,
+        .rect={b->x,b->y,b->x,(int32_t)e->row+b->y,(uint32_t)b->w,rows}};
+    uintptr_t at=(uintptr_t)src;
+    q.write.pixels_lo=(uint32_t)at; q.write.pixels_hi=(uint32_t)((uint64_t)at>>32);
+    q.write.stride=stride*4u; q.write.source_width=e->width; q.write.source_height=e->height;
+    int w=vram_written(d,accel_call(d,&q));
+    if (w) {
+        if (w!=-EBUSY) { e->valid=0; e->uploaded=0; e->stale_boxes=0; }
+        return 0;
+    }
+    b->y+=(int32_t)rows; b->h-=(int32_t)rows;
+    if (b->h<=0) *b=e->stale_box[--e->stale_boxes];
+    return e->stale_boxes!=0;
 }
 /* fx-t23desk: window caches follow client damage, as X.Org's offscreen
  * pixmap cache follows writes; nothing re-reads an unchanged window. Before,
@@ -4189,13 +4253,31 @@ int desk_accel_cache_step(struct desktop *d, uint64_t now)
         bg_row=desk_accel_place(d,0,d->height,bg->kind==DESK_VRAM_BACKGROUND);
     if (d->shell && d->sh.background && d->sh.background_valid && bg_row!=UINT32_MAX &&
         (desk_accel_place || d->vram_end-next>=d->height)) {
-        if (bg->kind!=DESK_VRAM_BACKGROUND || bg->serial!=d->sh.background_serial || bg->row!=bg_row) {
+        struct desk_shell *s=&d->sh;
+        if (bg->kind==DESK_VRAM_BACKGROUND && bg->serial!=s->background_serial && bg->row==bg_row &&
+            bg->width==d->width && bg->height==d->height && bg->serial==s->background_dirty_base &&
+            s->background_dirty_count) {
+            /* fx-deskselect: only icons were repainted in place since this
+             * copy's serial (a selection, a focus move): their boxes are
+             * written again; the rest of the copy stays. Before, every icon
+             * a rubber band or Ctrl+click marked restarted the whole
+             * screen's upload (768 rows, 48 idle turns on the T23). */
+            for (unsigned i=0;i<s->background_dirty_count;i++) {
+                struct desk_box b;
+                if (desk_intersect(s->background_dirty[i],(struct desk_box){0,0,(int)d->width,(int)d->height},&b))
+                    desk_box_list_add(bg->stale_box,&bg->stale_boxes,b);
+            }
+            bg->serial=s->background_serial;
+            s->background_dirty_count=0;
+        } else if (bg->kind!=DESK_VRAM_BACKGROUND || bg->serial!=s->background_serial || bg->row!=bg_row) {
             vram_free(bg);
             *bg=(struct desk_vram_entry){.kind=DESK_VRAM_BACKGROUND,.row=bg_row,.width=d->width,
-                .height=d->height,.serial=d->sh.background_serial};
+                .height=d->height,.serial=s->background_serial};
+            s->background_dirty_count=0;   /* the new copy has every change */
         }
         next+=d->height;
         if (!bg->valid) return vram_upload(d,bg);
+        if (bg->stale_boxes) return vram_background_boxes(d,bg);
     } else if (bg->kind) vram_free(bg);
     /* Windows, front-most first, while they fit; placement is reviewed at
      * most twice a second (no pixel is read there), contents by damage. */
@@ -4854,6 +4936,8 @@ static int flip_batch_target(const struct desktop *d, uint32_t *target, int32_t 
  * (swdib_validate: data_bytes = (sh-1)*stride + row). */
 #define DESK_BATCH_PAYLOAD 65536u
 #define DESK_ROW_MERGE_PX 256
+#define DESK_THIN_PX 8     /* fx-deskselect: a box this narrow and */
+#define DESK_THIN_ROWS 32  /* at least this tall is one WRITE record (present_box_commands) */
 static int row_merge(struct ciuki_batch_record *r, uint8_t *payload, unsigned *bytes, const uint32_t *row, int w, int y,
                      unsigned colours, uint32_t fg, uint32_t bg, int mono)
 {
@@ -4906,6 +4990,26 @@ static int present_box_commands(struct desktop *d, struct desk_box b)
              * padding of each span; the batch ends before it could overflow. */
             if (bytes+row_bytes+DESK_SPAN_MAX*8u>capacity) break;
             const uint32_t *row=d->pixels+(size_t)y*d->width+b.x, *old=command_previous(d,b,y);
+            /* fx-deskselect: a box at most DESK_THIN_PX wide and at least
+             * DESK_THIN_ROWS tall (a rubber band's or an outline's side: one
+             * pixel, hundreds of rows) is one WRITE record whose rows join
+             * it, whatever their colours. Before, every row was a record of
+             * its own (an INVERT of the band's dotted pixel, or a FILL the
+             * next row's colour could not join): a 650-row band was 1,300
+             * records a frame, some 30 ms of the T23 at 25 us a record
+             * (deskaccel deskselect). As the moving image's thin strips
+             * (present_sprite, fx-deskaccel round 6). A short box (a caret)
+             * keeps its per-row records: at most DESK_THIN_ROWS of them. */
+            if (b.w<=DESK_THIN_PX && b.h>=DESK_THIN_ROWS) {
+                if (last>=0 && (unsigned)last==n-1 && records[last].opcode==CIUKI_CMD_WRITE &&
+                    row_merge(&records[last],payload,&bytes,row,b.w,y,3,0,0,0)) continue;
+                last=(int)n;
+                records[n++]=(struct ciuki_batch_record){.opcode=CIUKI_CMD_WRITE,.dx=b.x,.dy=y,.dw=b.w,.dh=1,
+                    .sw=b.w,.sh=1,.data_offset=bytes,.data_bytes=(unsigned)b.w*4,.stride=(unsigned)b.w*4};
+                memcpy(payload+bytes,row,(size_t)b.w*4);
+                bytes+=row_bytes;
+                continue;
+            }
             /* A preceding WRITE/MONO in this batch completes before STRETCH.
              * Keep this selection when a driver also advertises other DM2
              * commands; clipping/composition already produced these rows. */
@@ -5020,6 +5124,7 @@ static int span_entry(struct desktop *d, int i, int y, const uint32_t **row, int
     if (e->kind==DESK_VRAM_HOLD) { *ox=d->animation.hold.box.x; *oy=d->animation.hold.box.y; }   /* fx-deskopen */
     if (y<*oy || y>=*oy+(int)e->height) return 0;
     if (e->kind==DESK_VRAM_HOLD && !d->animation.hold.clean[y-*oy]) return 0;
+    if (vram_background_stale(e,y-*oy,0,0)) return 0;   /* fx-deskselect: spans are matched across the row */
     *row=src+(size_t)(y-*oy)*stride;
     return 1;
 }
