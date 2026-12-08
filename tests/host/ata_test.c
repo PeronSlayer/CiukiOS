@@ -1732,7 +1732,7 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_atapi_dma();
+    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_scsi(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

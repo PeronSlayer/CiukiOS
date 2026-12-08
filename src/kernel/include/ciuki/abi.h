@@ -3135,6 +3135,47 @@ _Static_assert(sizeof(struct ciuki_media_cd_tray) == 20, "media cd tray ABI");
 _Static_assert(sizeof(struct ciuki_media_cd_play) == 24, "media cd play ABI");
 _Static_assert(sizeof(struct ciuki_media_cd_pause) == 24, "media cd pause ABI");
 _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position ABI");
+/* fx-safedisc: SCSI/MMC pass-through to the optical drive of a slot, for the
+ * Win32 ASPI layer (WNASPI32.DLL; Windows 98 Resource Kit chapter 10: "32-bit
+ * drivers to support Windows-based ASPI clients"). One packet per call,
+ * never retried, sent to the drive whatever its medium state (TEST UNIT
+ * READY must report "no medium" itself). Only the read-only commands of
+ * atapi_passthrough_allowed reach the drive: device-to-host data or none;
+ * START STOP UNIT only spins up; no eject, tray lock or analog audio
+ * transport (MEDIA_CD_TRAY, MEDIA_CD_PLAY and MEDIA_CD_PAUSE own those).
+ * Same caller rule as MEDIA_CD_READ_AUDIO (session or system process).
+ * In: version, size, slot, cdb_length 1..16 (bytes after the drive's packet
+ * length, 12 or 16, must be zero), cdb, buffer and buffer_bytes (at most
+ * CIUKI_CD_SCSI_MAX_BYTES; 0 for a command without data), reserved zero.
+ * Out (the call returns 0): status CIUKI_CD_SCSI_GOOD with done bytes
+ * transferred, or CIUKI_CD_SCSI_CHECK_CONDITION with the drive's
+ * fixed-format sense in sense[0..sense_bytes) and done 0; generation is the
+ * drive's media generation after the command.
+ * Errors: ENODEV no drive in the slot; EPERM a command outside the list;
+ * EINVAL a malformed record; EFAULT a bad buffer; ENOMEM no bounce memory;
+ * EIO a transport failure (timeout, quarantined channel). */
+#define MEDIA_CD_SCSI 0x4d29u
+#define CIUKI_CD_SCSI_CDB_MAX 16u
+#define CIUKI_CD_SCSI_SENSE_MAX 18u
+#define CIUKI_CD_SCSI_MAX_BYTES 65536u
+#define CIUKI_CD_SCSI_GOOD 0u
+#define CIUKI_CD_SCSI_CHECK_CONDITION 2u
+struct ciuki_media_cd_scsi {
+    uint32_t version;
+    uint32_t size;
+    uint32_t slot;
+    uint32_t generation;
+    uint32_t cdb_length;
+    uint8_t cdb[CIUKI_CD_SCSI_CDB_MAX];
+    uint32_t buffer;
+    uint32_t buffer_bytes;
+    uint32_t done;
+    uint32_t status;
+    uint32_t sense_bytes;
+    uint8_t sense[CIUKI_CD_SCSI_SENSE_MAX];
+    uint8_t reserved[2];
+};
+_Static_assert(sizeof(struct ciuki_media_cd_scsi) == 76, "media cd scsi ABI");
 
 /* f9-02: raw whole-disk nodes /dev/ata0../dev/ata3 (slot = channel * 2 +
  * unit) and the destination-disk lease group 0x4401..0x440F (lead reservation,

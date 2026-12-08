@@ -154,9 +154,63 @@ static int cd_tray(struct storage *s, uint32_t address, uint32_t bytes)
     return e == -FS_EINVAL ? -EINVAL : px_error(e);
 }
 
+/* fx-safedisc: MEDIA_CD_SCSI, one read-only packet for the Win32 ASPI
+ * layer (abi.h). The bounce follows cd_read_audio: no user page is touched
+ * while the channel is owned. A CHECK CONDITION is an answer, not an error:
+ * the record carries the drive's sense (SafeDisc's original discs answer
+ * their mastered unreadable sectors with a MEDIUM ERROR, fx-safedisc.md). */
+static void cd_scsi_refused(struct ata_device *d, uint32_t slot, uint8_t opcode)
+{
+    uint32_t bit = 1u << (opcode & 31);
+    if (d->passthrough_refused[opcode >> 5] & bit) return;
+    d->passthrough_refused[opcode >> 5] |= bit;
+    klog("[optical] scsi slot=%u opcode=%02x stage=refused", slot, opcode);
+}
+static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint32_t bytes)
+{
+    struct ciuki_media_cd_scsi r;
+    int e = cd_header(address, bytes, sizeof(r), &r); if (e) return e;
+    struct ata_device *d = cd_device(s, r.slot); if (!d) return -ENODEV;
+    if (!r.cdb_length || r.cdb_length > CIUKI_CD_SCSI_CDB_MAX || r.buffer_bytes > CIUKI_CD_SCSI_MAX_BYTES ||
+        (r.buffer_bytes && !r.buffer) || r.reserved[0] || r.reserved[1]) return -EINVAL;
+    unsigned length = d->packet_bytes == 16 ? 16 : 12;
+    uint8_t packet[CIUKI_CD_SCSI_CDB_MAX] = {0};
+    for (unsigned i = 0; i < r.cdb_length; i++) {
+        if (i >= length && r.cdb[i]) return -EINVAL;
+        if (i < length) packet[i] = r.cdb[i];
+    }
+    if (!atapi_passthrough_allowed(packet, r.cdb_length)) { cd_scsi_refused(d, r.slot, packet[0]); return -EPERM; }
+    if (r.buffer_bytes && !ua_range(p->memory, r.buffer, r.buffer_bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+    uint32_t pages = (r.buffer_bytes + PAGE_SIZE - 1) / PAGE_SIZE, phys = 0;
+    void *bounce = 0;
+    if (pages) {
+        if (!(phys = pmm_alloc_contig(pages))) return -ENOMEM;
+        bounce = P2V(phys);
+    }
+    uint32_t done = 0, sense_bytes = 0;
+    uint8_t sense[ATAPI_SENSE_BYTES] = {0};
+    e = atapi_packet_sense(d, packet, length, bounce, r.buffer_bytes, &done, sense, &sense_bytes);
+    d->passthrough_packets++;
+    if (e == -FS_EIO && sense_bytes) { d->passthrough_checks++; e = 0; done = 0; }
+    else if (e == -FS_EOPNOTSUPP) e = -EPERM;
+    else if (e) e = e == -FS_EINVAL ? -EINVAL : -EIO;
+    if (!e && done > r.buffer_bytes) e = -EIO;
+    if (!e && done) e = copy_to_user(r.buffer, bounce, done);
+    for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+    if (e) return e;
+    r.done = done;
+    r.status = sense_bytes ? CIUKI_CD_SCSI_CHECK_CONDITION : CIUKI_CD_SCSI_GOOD;
+    r.sense_bytes = sense_bytes;
+    memset(r.sense, 0, sizeof(r.sense));
+    memcpy(r.sense, sense, sense_bytes);
+    r.generation = d->block.media_generation;
+    return copy_to_user(address, &r, sizeof(r));
+}
+
 int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t address, uint32_t bytes)
 {
     switch (op) {
+    case MEDIA_CD_SCSI: return cd_scsi(p, s, address, bytes);
     case MEDIA_CD_STATE: return cd_state(s, address, bytes);
     case MEDIA_CD_INFO: return cd_info(s, address, bytes);
     case MEDIA_CD_TOC: return cd_toc(s, address, bytes);

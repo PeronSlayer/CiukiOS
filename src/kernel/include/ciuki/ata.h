@@ -28,6 +28,9 @@
 #define ATAPI_BECOMING_READY_MS 100u
 uint32_t atapi_packet_deadline_ms(const uint8_t *packet, unsigned length);
 #define ATAPI_MAX_BYTES 65536u
+/* Fixed-format sense data kept for the pass-through (SPC-2 7.20.2: 18 bytes
+ * with an additional sense length of 10; ASPI's SENSE_LEN is 14). */
+#define ATAPI_SENSE_BYTES 18u
 enum atapi_media { ATAPI_UNKNOWN, ATAPI_READY, ATAPI_NO_MEDIUM, ATAPI_NOT_READY, ATAPI_CHANGED };
 /* f5-12B2: READ TOC format 0 (LBA) cached per media_generation. CONTROL
  * bit 2 marks a data track (MMC-3 Table 222); audio_only means no data
@@ -125,6 +128,15 @@ struct ata_device {
      * all of them, as libata reports no residual for ATA commands): the
      * "transferred" bound of sd_completed_bytes. */
     uint32_t xfer_sectors;
+    /* fx-safedisc: the fixed-format sense of the last packet that ended in
+     * CHECK CONDITION (REQUEST SENSE under the same channel owner), for the
+     * MEDIA_CD_SCSI pass-through; last_sense_bytes 0 when the last packet
+     * did not end that way. passthrough_refused: one bit per opcode the
+     * pass-through refused on this unit, so each is logged once. */
+    uint8_t last_sense[ATAPI_SENSE_BYTES];
+    uint8_t last_sense_bytes;
+    uint32_t passthrough_refused[8];
+    uint64_t passthrough_packets, passthrough_checks;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
@@ -273,6 +285,15 @@ int atapi_cd_stop(struct ata_device *, uint32_t generation);                    
 int atapi_cd_position(struct ata_device *, uint32_t generation, uint8_t *audio_status,
                       uint8_t *track, uint8_t *index, uint32_t *absolute, uint32_t *relative);     /* 42h */
 int atapi_cd_load(struct ata_device *);                     /* START STOP UNIT LoEj=1 Start=1 */
+/* fx-safedisc: the MEDIA_CD_SCSI pass-through. atapi_passthrough_allowed
+ * names the read-only opcodes a caller may send (no data-out command, no
+ * eject or medium lock); atapi_packet_sense sends one such packet like
+ * atapi_packet and, when it ends in CHECK CONDITION (-FS_EIO with the drive
+ * still up), copies the drive's sense to sense and its length to
+ * sense_bytes (0 otherwise). Never retried. */
+bool atapi_passthrough_allowed(const uint8_t *packet, unsigned length);
+int atapi_packet_sense(struct ata_device *, const uint8_t *packet, unsigned length, void *buffer,
+                       uint32_t capacity, uint32_t *done, uint8_t sense[ATAPI_SENSE_BYTES], uint32_t *sense_bytes);
 int atapi_cd_range_check(const struct atapi_toc *, uint32_t lba, uint32_t sectors); /* audio only */
 void atapi_lba_to_msf(uint32_t lba, uint8_t msf[3]);
 uint32_t atapi_msf_to_lba(const uint8_t msf[3]);

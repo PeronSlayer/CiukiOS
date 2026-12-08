@@ -53,6 +53,13 @@ struct packet_fake {
     /* ... and a DMA READ(10) that moves dma_check_after bytes, then ends in
      * CHECK CONDITION (one INTRQ, master idle, ERR in Status). */
     uint32_t dma_check_after;
+    /* fx-safedisc: the MEDIA_CD_SCSI model. A data disc of synthetic_blocks
+     * whose [weak_first, weak_first + weak_count) sectors are unreadable as
+     * mastered (CHECK CONDITION MEDIUM ERROR 11/05 L-EC uncorrectable, the
+     * failing LBA in the VALID information field); READ CD of Mode 1 data
+     * (user data or the whole 2,352-byte sector), SET CD SPEED. Synthetic
+     * bytes only. */
+    bool scsi_model; uint32_t weak_first, weak_count, speed_kbs; unsigned weak_answers;
 };
 static void packet_be32_put(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint8_t packet_data_byte(unsigned offset) { return (uint8_t)(offset*13+offset/2048); }
@@ -193,6 +200,16 @@ static void packet_cdb(struct packet_fake *f)
         f->status=0x41; f->reason=3; return;
     }
     if (f->check && f->cdb[0]!=3) { f->status=0x41; f->reason=3; return; }
+    if (f->scsi_model && f->weak_count && (f->cdb[0]==0x28 || f->cdb[0]==0xbe)) {
+        uint32_t lba=(uint32_t)f->cdb[2]<<24|(uint32_t)f->cdb[3]<<16|(uint32_t)f->cdb[4]<<8|f->cdb[5];
+        uint32_t count=f->cdb[0]==0x28 ? ((uint32_t)f->cdb[7]<<8|f->cdb[8]) : ((uint32_t)f->cdb[6]<<16|(uint32_t)f->cdb[7]<<8|f->cdb[8]);
+        if (count && lba<f->weak_first+f->weak_count && lba+count>f->weak_first) {
+            f->weak_answers++;
+            f->sense_key=3; f->asc=0x11; f->ascq=5; f->sense_info_valid=true;
+            f->sense_info=lba>f->weak_first ? lba : f->weak_first;
+            f->status=0x41; f->reason=3; return;
+        }
+    }
     if ((f->read_cd_fail && f->cdb[0]==0xbe) || (f->play_fail && f->cdb[0]==0x47) || (f->caps_fail && f->cdb[0]==0x5a) ||
         (f->capacity_fail && f->cdb[0]==0x25)) {
         f->status=0x41; f->reason=3; return;
@@ -243,7 +260,25 @@ static void packet_cdb(struct packet_fake *f)
             f->bytes[1]=8+20-2; f->bytes[8]=0x2a; f->bytes[9]=18;
             memcpy(f->bytes+10,f->caps+2,18);
             f->phases[0]=8+20; f->phase_count=1; break;
-        case 0xbe: { /* READ CD: CD-DA sector type, user data only, no sub-channel */
+        case 0xbe: if (f->scsi_model) { /* fx-safedisc: READ CD of Mode 1 data sectors */
+            uint32_t lba=(uint32_t)f->cdb[2]<<24|(uint32_t)f->cdb[3]<<16|(uint32_t)f->cdb[4]<<8|f->cdb[5];
+            uint32_t sectors=(uint32_t)f->cdb[6]<<16|(uint32_t)f->cdb[7]<<8|f->cdb[8];
+            unsigned type=(f->cdb[1]>>2)&7, flags=f->cdb[9], per=flags==0xf8 ? 2352 : 2048;
+            CHECK((type==0 || type==2) && (flags==0x10 || flags==0xf8) && !f->cdb[10] && sectors>=1 && sectors<=27);
+            CHECK(lba<f->synthetic_blocks && sectors<=f->synthetic_blocks-lba);
+            f->read_cd_packets++; f->read_cd_lba=lba; f->read_cd_sectors=sectors;
+            for (uint32_t s=0;s<sectors;s++) {
+                uint8_t *o=f->bytes+s*per; unsigned at=0;
+                if (per==2352) {
+                    memset(o,0xff,12); o[0]=o[11]=0; /* ECMA-130 14.2 sync */
+                    uint32_t frames=lba+s+150; uint8_t m=(uint8_t)(frames/4500), sec=(uint8_t)(frames/75%60), fr=(uint8_t)(frames%75);
+                    o[12]=(uint8_t)(m/10<<4|m%10); o[13]=(uint8_t)(sec/10<<4|sec%10); o[14]=(uint8_t)(fr/10<<4|fr%10); o[15]=1;
+                    at=16; memset(o+16+2048,0,288);
+                }
+                for (unsigned i=0;i<2048;i++) o[at+i]=packet_lba_byte(lba+s,i);
+            }
+            f->phases[0]=sectors*per; f->phase_count=1; break;
+        } else {
             CHECK(f->cdb[1]==0x04 && f->cdb[9]==0x10 && !f->cdb[10] && !f->cdb[11] && !f->cdb[6]);
             uint32_t lba=(uint32_t)f->cdb[2]<<24|(uint32_t)f->cdb[3]<<16|(uint32_t)f->cdb[4]<<8|f->cdb[5];
             uint32_t sectors=(uint32_t)f->cdb[7]<<8|f->cdb[8];
@@ -252,6 +287,7 @@ static void packet_cdb(struct packet_fake *f)
             for (uint32_t i=0;i<sectors*2352;i++) f->bytes[i]=packet_cdda_byte(lba+i/2352,i%2352);
             f->phases[0]=sectors*2352; f->phase_count=1; break;
         }
+        case 0xbb: CHECK(f->scsi_model && !f->cdb[1]); f->speed_kbs=(uint32_t)f->cdb[2]<<8|f->cdb[3]; break;
         case 0x47:
             CHECK(!f->cdb[1] && !f->cdb[2] && !f->cdb[9]);
             f->play_packets++; memcpy(f->play_start,f->cdb+3,3); memcpy(f->play_end,f->cdb+6,3);
@@ -1235,4 +1271,147 @@ static void test_media_cd(void)
     CHECK(!d->media_writes && !d->block.quarantined && !f.disk.channel.stopped && !cd_bounce_pages_out);
     storage_destroy(&optical_store);
     puts("PASS /dev/media CD audio devctls: record validation, STATE/INFO/TOC, READ_AUDIO bounce run and user faults, refusals before any packet, errno mapping, PLAY/PAUSE/STOP/POSITION, tray");
+}
+
+/* fx-safedisc: MEDIA_CD_SCSI, the read-only pass-through under WNASPI32.
+ * GOOD answers with data, CHECK CONDITION with the drive's whole sense (a
+ * mastered unreadable sector: MEDIUM ERROR 11/05, information = LBA) and the
+ * unit kept up; commands outside the list refused before any packet and
+ * logged once; record validation; the bounce run freed on every path. */
+static int scsi_ctl(struct process *proc, struct ciuki_media_cd_scsi *r)
+{
+    return cd_ctl(proc, MEDIA_CD_SCSI, r, sizeof(*r));
+}
+static struct ciuki_media_cd_scsi scsi_record(uint32_t slot, const uint8_t *cdb, unsigned length, uint32_t buffer, uint32_t bytes)
+{
+    struct ciuki_media_cd_scsi r = { .version = 1, .size = sizeof(r), .slot = slot, .cdb_length = length,
+                                     .buffer = buffer, .buffer_bytes = bytes };
+    memcpy(r.cdb, cdb, length);
+    return r;
+}
+static void test_media_cd_scsi(void)
+{
+    struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
+    packet_fresh(&f, 12); f.responses = true; f.scsi_model = true; f.synthetic_blocks = 1000;
+    f.weak_first = 500; f.weak_count = 10;
+    struct ata_device *d = &f.disk.channel.devices[1];
+    CHECK(!storage_setup(&optical_store, 32768) && !optical_bind(&optical_store, 1, d));
+    CHECK(!atapi_ready(d)); uint32_t gen = d->block.media_generation;
+    cd_bounce_mode = true;
+    const uint32_t data = CD_USER_BASE + 4096;
+    /* INQUIRY: 36 bytes, peripheral device type 5 (CD/DVD). */
+    uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    struct ciuki_media_cd_scsi r = scsi_record(1, inquiry, 6, data, 36);
+    unsigned issued = f.packets;
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 36 && !r.sense_bytes);
+    CHECK(cd_user[4096] == 5 && f.packets == issued + 1 && f.cdb[0] == 0x12 && f.cdb[4] == 36 && r.generation == gen);
+    CHECK(!cd_bounce_pages_out && cd_bounce_allocs == cd_bounce_frees);
+    /* TEST UNIT READY: no data, no bounce run. */
+    uint8_t tur[6] = { 0 }; unsigned allocs = cd_bounce_allocs;
+    r = scsi_record(1, tur, 6, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && !r.done && cd_bounce_allocs == allocs);
+    /* READ(10) of a good sector: its synthetic bytes. */
+    uint8_t read10[10] = { 0x28, 0, 0, 0, 0, 20, 0, 0, 1, 0 };
+    r = scsi_record(1, read10, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 2048);
+    bool same = true;
+    for (unsigned i = 0; i < 2048; i++) if (cd_user[4096 + i] != packet_lba_byte(20, i)) same = false;
+    CHECK(same);
+    /* READ(10) of a mastered unreadable sector: CHECK CONDITION, the sense
+     * of that packet, nothing copied, the unit and its medium unchanged. */
+    memset(cd_user + 4096, 0xcc, 2048);
+    read10[4] = 1; read10[5] = 0xf9; /* LBA 505 */
+    r = scsi_record(1, read10, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_CHECK_CONDITION && !r.done && r.sense_bytes == 18);
+    CHECK((r.sense[0] & 0x7f) == 0x70 && (r.sense[0] & 0x80) && (r.sense[2] & 15) == 3 && r.sense[12] == 0x11 && r.sense[13] == 5);
+    CHECK(r.sense[3] == 0 && r.sense[4] == 0 && r.sense[5] == 1 && r.sense[6] == 0xf9 && f.weak_answers == 1);
+    CHECK(cd_user[4096] == 0xcc && d->media == ATAPI_READY && d->block.media_generation == gen && !d->block.quarantined);
+    CHECK(!f.disk.channel.stopped && d->passthrough_checks == 1 && !cd_bounce_pages_out);
+    /* The next good packet reports no stale sense. */
+    read10[4] = 0; read10[5] = 21;
+    r = scsi_record(1, read10, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && !r.sense_bytes && r.done == 2048);
+    /* READ CD, Mode 1: user data, then the whole 2,352-byte sector with its
+     * sync and BCD header; a weak sector answers as READ(10) does. */
+    uint8_t readcd[12] = { 0xbe, 2 << 2, 0, 0, 0, 30, 0, 0, 2, 0x10, 0, 0 };
+    r = scsi_record(1, readcd, 12, data, 2 * 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 4096 && cd_user[4096 + 2048] == packet_lba_byte(31, 0));
+    readcd[9] = 0xf8; readcd[8] = 1;
+    r = scsi_record(1, readcd, 12, data, 2352);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 2352 && cd_user[4096] == 0 && cd_user[4097] == 0xff && cd_user[4107] == 0);
+    CHECK(cd_user[4096 + 12] == 0x00 && cd_user[4096 + 13] == 0x02 && cd_user[4096 + 14] == 0x30 && cd_user[4096 + 15] == 1); /* 00:02:30 */
+    CHECK(cd_user[4096 + 16] == packet_lba_byte(30, 0));
+    readcd[5] = 0xff; readcd[4] = 1; /* LBA 511: 509 is weak, 511 is not */
+    r = scsi_record(1, readcd, 12, data, 2352);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD);
+    readcd[5] = 0xf5; /* LBA 501 */
+    r = scsi_record(1, readcd, 12, data, 2352);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_CHECK_CONDITION && (r.sense[2] & 15) == 3 && r.sense[12] == 0x11);
+    /* SET CD SPEED reaches the drive (no data). */
+    uint8_t speed[12] = { 0xbb, 0, 0x02, 0xc2, 0xff, 0xff };
+    r = scsi_record(1, speed, 12, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.speed_kbs == 706);
+    /* Refused before any packet and any bounce: write and format commands,
+     * MODE SELECT, eject, load and stop through START STOP UNIT, the tray
+     * lock, the analog audio transport (MEDIA_CD_PLAY/PAUSE own it), the
+     * DVD key exchange and a vendor-specific command. Each opcode is
+     * logged once. */
+    const uint8_t refused[][6] = { { 0x2a }, { 0x0a }, { 0x04 }, { 0x55 }, { 0x3b }, { 0x1e, 0, 0, 0, 1 }, { 0x1b, 0, 0, 0, 2 },
+                                   { 0xa1 }, { 0x5b }, { 0x1a }, { 0x47 }, { 0x4b }, { 0x4e }, { 0x1b, 0, 0, 0, 0 },
+                                   { 0x1b, 0, 0, 0, 3 }, { 0xa3 }, { 0xa4 }, { 0xc0 } };
+    issued = f.packets; allocs = cd_bounce_allocs;
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        r = scsi_record(1, refused[i], 6, data, 512);
+        CHECK(scsi_ctl(&proc, &r) == -EPERM);
+        CHECK(d->passthrough_refused[refused[i][0] >> 5] & (1u << (refused[i][0] & 31)));
+    }
+    CHECK(f.packets == issued && cd_bounce_allocs == allocs);
+    uint8_t spin[6] = { 0x1b, 1, 0, 0, 1, 0 }; /* Start=1, LoEj=0: allowed, immediate spin-up */
+    r = scsi_record(1, spin, 6, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.packets == issued + 1 && d->media == ATAPI_READY);
+    /* Record validation. */
+    issued = f.packets;
+    r = scsi_record(1, inquiry, 6, data, 36); r.cdb_length = 0; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, data, 36); r.cdb_length = 17; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, data, 36); r.cdb_length = 16; r.cdb[13] = 1; CHECK(scsi_ctl(&proc, &r) == -EINVAL); /* 12-byte packets */
+    r = scsi_record(1, inquiry, 6, data, 36); r.cdb_length = 16; CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 36);
+    issued = f.packets;
+    r = scsi_record(1, inquiry, 6, data, CIUKI_CD_SCSI_MAX_BYTES + 1); CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, 0, 36); CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, data, 36); r.reserved[1] = 1; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, 16, 36); CHECK(scsi_ctl(&proc, &r) == -EFAULT);                 /* outside user space */
+    r = scsi_record(0, inquiry, 6, data, 36); CHECK(scsi_ctl(&proc, &r) == -ENODEV);              /* no drive in slot 0 */
+    r = scsi_record(1, inquiry, 6, data, 36); r.version = 2; CHECK(scsi_ctl(&proc, &r) == -EOPNOTSUPP);
+    CHECK(cd_ctl(&proc, MEDIA_CD_SCSI, &r, sizeof(r) - 4) == -EINVAL);
+    cd_bounce_fail = true;
+    r = scsi_record(1, inquiry, 6, data, 36); CHECK(scsi_ctl(&proc, &r) == -ENOMEM);
+    cd_bounce_fail = false;
+    CHECK(f.packets == issued && !cd_bounce_pages_out);
+    /* A user-copy fault after the transfer frees the run. */
+    for (unsigned at = 2; at <= 3; at++) {
+        unsigned frees = cd_bounce_frees; issued = f.packets;
+        r = scsi_record(1, inquiry, 6, data, 36);
+        memcpy(cd_user + 256, &r, sizeof(r)); cd_user_calls = 0; cd_user_fail_at = at;
+        CHECK(media_cd_devctl(&proc, &optical_store, MEDIA_CD_SCSI, CD_USER_BASE + 256, sizeof(r)) == -EFAULT);
+        cd_user_fail_at = 0;
+        CHECK(cd_bounce_frees == frees + 1 && !cd_bounce_pages_out && f.packets == issued + 1);
+    }
+    /* No medium: TEST UNIT READY reaches the drive and answers NOT READY 3A. */
+    f.no_medium = true;
+    r = scsi_record(1, tur, 6, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_CHECK_CONDITION && (r.sense[2] & 15) == 2 && r.sense[12] == 0x3a);
+    CHECK(d->media == ATAPI_NO_MEDIUM);
+    f.no_medium = false;
+    /* A transport failure is EIO with no sense; the quarantined unit then
+     * refuses without a packet. */
+    f.timeout = true;
+    r = scsi_record(1, inquiry, 6, data, 36);
+    CHECK(scsi_ctl(&proc, &r) == -EIO && d->block.quarantined && !cd_bounce_pages_out);
+    issued = f.packets;
+    CHECK(scsi_ctl(&proc, &r) == -EIO && f.packets == issued);
+    f.timeout = false;
+    CHECK(!d->media_writes && !cd_bounce_pages_out);
+    cd_bounce_mode = false;
+    storage_destroy(&optical_store);
+    puts("PASS fx-safedisc /dev/media MEDIA_CD_SCSI: INQUIRY/TUR/READ(10)/READ CD Mode 1 (2048 and 2352)/SET CD SPEED, mastered unreadable sectors as CHECK CONDITION 03/11/05 with the LBA and the unit kept up, refused write/format/MODE SELECT/eject/stop/tray lock/analog audio/key exchange/vendor packets before any packet (logged once), record validation, bounce run freed on every path, no-medium sense, transport failure EIO");
 }

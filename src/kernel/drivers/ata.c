@@ -1056,6 +1056,10 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
     }
     bool new_sense = d->sense_key != (sense[2] & 15) || d->asc != sense[12] || d->ascq != sense[13];
     d->sense_key = sense[2] & 15; d->asc = sense[12]; d->ascq = sense[13];
+    /* fx-safedisc: the whole fixed-format sense for the pass-through (n is
+     * at least 14 here; the drive may return fewer than 18 bytes). */
+    d->last_sense_bytes = (uint8_t)(n < ATAPI_SENSE_BYTES ? n : ATAPI_SENSE_BYTES);
+    memcpy(d->last_sense, sense, d->last_sense_bytes);
     if (d->sense_key == 6) media_changed(d, ATAPI_CHANGED);
     else if (d->sense_key == 2) {
         enum atapi_media m = d->asc == 0x3a ? ATAPI_NO_MEDIUM : ATAPI_NOT_READY;
@@ -1083,6 +1087,8 @@ uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
     switch (p[0]) {
     case 0x1b: return length < 2 || !(p[1] & 1) ? ATAPI_START_MS : ATAPI_COMMAND_MS;
     case 0x25: case 0x28: case 0x42: case 0x43: case 0x47: case 0x4b: case 0xbe: return ATAPI_MEDIUM_MS;
+    /* fx-safedisc pass-through: the further medium reads and the seek. */
+    case 0x2b: case 0x44: case 0x51: case 0x52: case 0xa8: case 0xad: case 0xb9: return ATAPI_MEDIUM_MS;
     default: return ATAPI_COMMAND_MS;
     }
 }
@@ -1116,8 +1122,9 @@ static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, vo
 }
 static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, bool check_generation, uint32_t generation,
-                 unsigned allowed, uint32_t *good)
+                 unsigned allowed, uint32_t *good, uint8_t *sense_out, uint32_t *sense_bytes)
 {
+    if (sense_bytes) *sense_bytes = 0;
     if (!d || !d->identified || !d->atapi || !p || !length || length > d->packet_bytes ||
         !done || cap > ATAPI_MAX_BYTES || (cap && !buf)) return -FS_EINVAL;
     switch (p[0]) {
@@ -1126,9 +1133,17 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
      * SUB-CHANNEL, PLAY AUDIO MSF, PAUSE/RESUME, STOP PLAY/SCAN. Still
      * device-to-host only; the audio play commands carry no data. */
     case 0x5a: case 0xbe: case 0x42: case 0x47: case 0x4b: case 0x4e: break;
+    /* fx-safedisc: the further read-only MMC commands of the MEDIA_CD_SCSI
+     * pass-through (atapi_passthrough_allowed): SEEK(10), READ HEADER, GET
+     * CONFIGURATION, GET EVENT STATUS NOTIFICATION, READ DISC/TRACK
+     * INFORMATION, READ(12), READ DISC STRUCTURE, READ CD MSF, SET CD SPEED,
+     * MECHANISM STATUS. Device-to-host or no data, as every case above. */
+    case 0x2b: case 0x44: case 0x46: case 0x4a: case 0x51: case 0x52: case 0xa8: case 0xad:
+    case 0xb9: case 0xbb: case 0xbd: break;
     default: return -FS_EOPNOTSUPP;
     }
     kmutex_lock(&d->channel->mutex);
+    d->last_sense_bytes = 0;
     if (p[0] == 0x1b && length > 4 && (p[4] & 3) == 2 && d->cd_playing) {
         *done = 0;
         kmutex_unlock(&d->channel->mutex);
@@ -1140,6 +1155,13 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
         return -FS_EAGAIN;
     }
     int e = packet_eh(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length), allowed, good);
+    /* fx-safedisc: CHECK CONDITION with the unit still up (not stopped or
+     * quarantined by a transport failure) hands its sense to the caller. */
+    if (e == -FS_EIO && sense_out && sense_bytes && d->last_sense_bytes && !d->channel->stopped &&
+        !d->block.quarantined) {
+        memcpy(sense_out, d->last_sense, d->last_sense_bytes);
+        *sense_bytes = d->last_sense_bytes;
+    }
     if (!e) {
         d->sense_key = d->asc = d->ascq = d->error = 0;
         if (p[0] == 0x47) d->cd_playing = true;
@@ -1154,10 +1176,40 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
 }
 int atapi_packet(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done)
-{ return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0); }
+{ return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0, 0, 0); }
 int atapi_packet_generation(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, uint32_t generation)
-{ return packet_admit(d, p, length, buf, cap, done, true, generation, 0, 0); }
+{ return packet_admit(d, p, length, buf, cap, done, true, generation, 0, 0, 0, 0); }
+/* fx-safedisc: the opcodes MEDIA_CD_SCSI may send, a subset of the ones
+ * packet_admit admits. Every one is device-to-host or carries no data (MMC-3
+ * r10g chapter 5; SPC-2 for INQUIRY, REQUEST SENSE, TEST UNIT READY). START
+ * STOP UNIT may only spin the disc up: LoEj (eject or load) goes through
+ * MEDIA_CD_TRAY and the mount preflight, and a stop would end another
+ * session's CD audio. The analog audio transport (PLAY AUDIO MSF, PAUSE/
+ * RESUME, STOP PLAY/SCAN) goes through MEDIA_CD_PLAY and MEDIA_CD_PAUSE,
+ * whose owner rule keeps one session from taking over another's playback.
+ * PREVENT ALLOW MEDIUM REMOVAL is refused so that no process can leave the
+ * tray locked. The bytes after the packet's own length must be zero. */
+bool atapi_passthrough_allowed(const uint8_t *p, unsigned length)
+{
+    if (!p || !length) return false;
+    switch (p[0]) {
+    case 0x00: case 0x03: case 0x12: case 0x25: case 0x28: case 0x2b: case 0x42: case 0x43: case 0x44:
+    case 0x46: case 0x4a: case 0x51: case 0x52: case 0x5a: case 0xa8: case 0xad: case 0xb9: case 0xbb:
+    case 0xbd: case 0xbe:
+        return true;
+    case 0x1b: return length >= 5 && (p[4] & 3) == 1;
+    default: return false;
+    }
+}
+int atapi_packet_sense(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
+                       uint32_t *done, uint8_t sense[ATAPI_SENSE_BYTES], uint32_t *sense_bytes)
+{
+    if (!sense || !sense_bytes) return -FS_EINVAL;
+    *sense_bytes = 0;
+    if (!atapi_passthrough_allowed(p, length)) return -FS_EOPNOTSUPP;
+    return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0, sense, sense_bytes);
+}
 static uint32_t packet_be32(const uint8_t *p)
 { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static int ready_result(struct ata_device *d, const char *stage, int e, uint32_t bytes)
@@ -1181,7 +1233,7 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t count, void *buf)
     /* fx-ataerr round 2: the block layer's READ(10) is sr's: retried up to
      * MAX_RETRIES after EH unless it is a read-ahead (REQ_FAILFAST_MASK). */
     unsigned allowed = blk_request_failfast && blk_request_failfast() ? 0 : ATA_EH_SR_MAX_RETRIES;
-    e = packet_admit(d, p, sizeof(p), buf, count * 2048, &done, false, 0, allowed, &good);
+    e = packet_admit(d, p, sizeof(p), buf, count * 2048, &done, false, 0, allowed, &good, 0, 0);
     if (!e && (done != count * 2048 || gen != b->media_generation)) e = -FS_EIO;
     if (!e) d->read_blocks += count;
     else if (e == -FS_EIO && good && gen == b->media_generation) {

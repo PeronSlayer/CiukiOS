@@ -328,6 +328,27 @@ static void management_tests(void)
         dump.version++;
         CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EINVAL);
     }
+    /* fx-safedisc: the read-only SCSI pass-through (MEDIA_CD_SCSI) has the
+     * CD-audio rule: a credential without an interactive session that is not
+     * SYSTEM is refused before media_cd.c; an interactive Guest and SYSTEM
+     * reach it (its read-only command list: tests/host/atapi_test.inc). */
+    {
+        struct ciuki_media_cd_scsi scsi={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(scsi),.slot=1,.cdb_length=6};
+        unsigned calls=media_cd_calls;
+        identity(client,1001,false);
+        client->subject->credential.session_id=0;client->subject->credential.flags=0;
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        client->subject->credential.session_id=1;   /* a session without the interactive flag */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        identity(client,0,false);client->subject->credential.session_id=1;   /* uid 0 inside a session is not SYSTEM */
+        client->subject->credential.flags=0;
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        identity(client,501,false);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+1);
+        identity(client,0,true);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+2);
+        identity(client,500,true);
+    }
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);
     CHECK(!recovery(CIUKI_RECOVERY_SCANDISK,&scan,sizeof(scan)));
