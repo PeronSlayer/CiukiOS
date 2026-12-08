@@ -35417,7 +35417,7 @@
          ["bf48f38ac7958fd879bd623c5bac8540f9fc287ae13f356b16d689c3c97acf05", [179]],
          ["d81ec5e2a70714de156c2bc0c600bd006358c972bea363bbd9b64d5f1c021991", [345]],
          ["f72f165a3469fc9c60e622d8acb3d13db135c77442f4888089151f562230180e", [475]],
-         ["745e3ee07ea21f2687c8d1f26d3dce66db8945a067041bf3341acf08c2332730", [195]]
+         ["060d46fab23327c40e2a468195e62bf4a74fff51e8345e12420f96b4a65a5568", [200]]
        ]}
     ],
     "src/kernel/proc/win32/dosagent.h": [
@@ -41236,6 +41236,18 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["40741700f2bfd99114b160e724dea4d0a459e917d6ed881ef77f2f89d62aa99f", [32]]
+       ]}
+    ],
+    "sdk/win32/ntdll/wine_debug.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["36298920b256bd95f29d15bc0230e0d610acd2332e8a88b2d1e9318391d9d21a", [19]]
+       ]}
+    ],
+    "src/probes/win32_oleoop/oopcom.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c91869c301abbed1da876c91b9761bed3535e84b75cb5b6e5f19e87b896e6806", [97]]
        ]}
     ]
   }
