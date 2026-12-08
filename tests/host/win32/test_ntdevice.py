@@ -1,0 +1,26 @@
+"""fx-safedisc round 4 (path B): kernel32's \\\\.\\Secdrv service and NT SCSI pass-through (ntdevice.c through
+files.c) over a model of the native calls, i686 (-m32), ASan/UBSan/LSan."""
+import os
+from pathlib import Path
+import subprocess
+import unittest
+ROOT=Path(__file__).resolve().parents[3]
+class Kernel32NtDeviceTests(unittest.TestCase):
+    def test_secdrv_and_scsi_pass_through(self):
+        out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
+        program=out/'kernel32-ntdevice'
+        k32='sdk/win32/kernel32/'
+        sources=['tests/host/win32/kernel32_ntdevice_test.c','tests/host/win32/npipe_unused.c',
+                 k32+'ntdevice.c',k32+'files.c',k32+'text.c',k32+'wide.c']
+        subprocess.run(['clang','-m32','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-DNTDEVICE_TEST',
+                        '-ffunction-sections','-fdata-sections','-fuse-ld=lld','-Wl,--gc-sections',
+                        '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                        *[str(ROOT/s) for s in sources],'-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=120,
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        for part in ('round 4 regression','round 4 \\\\.\\Secdrv','round 4 NT SCSI pass-through','round 4 kernel32 ntdevice host model'):
+            self.assertIn('PASS fx-safedisc '+part,result.stdout)
+        print(result.stdout,end='')
+if __name__=='__main__':unittest.main()

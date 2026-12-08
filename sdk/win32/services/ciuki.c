@@ -228,6 +228,7 @@ static int fingerprint(void *o,struct w32_shim_identity *id){
         int32_t status=w32_ciuki_call(&a,sizeof(a));
         if(!status){
             id->checksum=attributes->pe_checksum;id->attributes|=W32_SHIM_ID_CHECKSUM;
+            if(attributes->flags&W32_COMPAT_SAFEDISC2)id->attributes|=W32_SHIM_ID_SAFEDISC2; /* fx-safedisc round 4 */
             if(attributes->flags&W32_COMPAT_HAS_VERSION)
                 w32_shim_version_info(attributes->version,attributes->version_bytes<=W32_COMPAT_VERSION_BYTES?attributes->version_bytes:0,id);
         }else if((uint32_t)status==0xC0000006u)ok=0; /* STATUS_IN_PAGE_ERROR */

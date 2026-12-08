@@ -5205,6 +5205,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_CD_SCSI_MAX_BYTES", CIUKI_CD_SCSI_MAX_BYTES, 65536u},
     {"constant.CIUKI_CD_SCSI_GOOD", CIUKI_CD_SCSI_GOOD, 0u},
     {"constant.CIUKI_CD_SCSI_CHECK_CONDITION", CIUKI_CD_SCSI_CHECK_CONDITION, 2u},
+    /* fx-safedisc round 4: the data direction of an administrator's command. */
+    {"constant.CIUKI_CD_SCSI_DATA_IN", CIUKI_CD_SCSI_DATA_IN, 0u},
+    {"constant.CIUKI_CD_SCSI_DATA_OUT", CIUKI_CD_SCSI_DATA_OUT, 1u},
     /* fx-safedisc round 2: the per-process channel budget's burst (F6) and
      * the overrun count (F2); the record grows from 76 to 80 bytes before
      * its first release. */
@@ -5223,7 +5226,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_cd_scsi.status", __builtin_offsetof(struct ciuki_media_cd_scsi, status), 52u},
     {"offsetof.ciuki_media_cd_scsi.sense_bytes", __builtin_offsetof(struct ciuki_media_cd_scsi, sense_bytes), 56u},
     {"offsetof.ciuki_media_cd_scsi.sense", __builtin_offsetof(struct ciuki_media_cd_scsi, sense), 60u},
-    {"offsetof.ciuki_media_cd_scsi.reserved", __builtin_offsetof(struct ciuki_media_cd_scsi, reserved), 78u},
+    {"offsetof.ciuki_media_cd_scsi.direction", __builtin_offsetof(struct ciuki_media_cd_scsi, direction), 78u},
+    {"offsetof.ciuki_media_cd_scsi.reserved", __builtin_offsetof(struct ciuki_media_cd_scsi, reserved), 79u},
     /* F1-43: literal copied media contract. */
     {"constant.CIUKI_MEDIA_VERSION", CIUKI_MEDIA_VERSION, 2u},
     {"constant.CIUKI_MEDIA_VERSION_1", CIUKI_MEDIA_VERSION_1, 1u},
@@ -8148,6 +8152,11 @@ _Static_assert(W32_COMPAT_ATTRIBUTES==3u,"fx-peimage W32_COMPAT_ATTRIBUTES");
 _Static_assert(W32_COMPAT_VERSION_BYTES==2048u,"fx-peimage W32_COMPAT_VERSION_BYTES");
 _Static_assert(W32_COMPAT_HAS_VERSION==1u,"fx-peimage W32_COMPAT_HAS_VERSION");
 _Static_assert(W32_COMPAT_VERSION_TRUNCATED==2u,"fx-peimage W32_COMPAT_VERSION_TRUNCATED");
+/* fx-safedisc round 4: the SafeDisc 2 wrapper attribute and the secdrv shim. */
+_Static_assert(W32_COMPAT_SAFEDISC2==4u,"fx-safedisc W32_COMPAT_SAFEDISC2");
+_Static_assert(W32_SHIM_COUNT==14u,"fx-safedisc W32_SHIM_COUNT");
+_Static_assert(W32_SH_SECDRV==13,"fx-safedisc W32_SH_SECDRV");
+_Static_assert(W32_SHIM_BIT(W32_SH_SECDRV)==0x2000u,"fx-safedisc W32_SHIM_BIT(W32_SH_SECDRV)");
 _Static_assert(sizeof(struct ciuki_w32_compat_attributes)==2072,"fx-peimage ciuki_w32_compat_attributes size");
 _Static_assert(_Alignof(struct ciuki_w32_compat_attributes)==4,"fx-peimage ciuki_w32_compat_attributes align");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,flags)==0,"fx-peimage ciuki_w32_compat_attributes.flags");

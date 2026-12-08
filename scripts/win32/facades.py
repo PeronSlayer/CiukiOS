@@ -72,7 +72,9 @@ def build(out):
                           # sec-user-05: the machine SID over ntdll's REGISTRY link (identity.c).
                           ' w32_registry_machine\n RtlIsTextUnicode@12\n'
                           # fx-xf5 round 3: RegLoadKey/RegUnLoadKey hand the hive's open files (registry_hive.c).
-                          ' w32_registry_hive_exchange\n')
+                          ' w32_registry_hive_exchange\n'
+                          # fx-safedisc round 4: the SCM's Secdrv answers in a secdrv@1 process (security.c).
+                          ' w32_shim_current\n')
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'ntdll.lib'])
     store = {'schema': 1, 'dlls': []}
     coverage = {}

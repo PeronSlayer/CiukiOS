@@ -184,16 +184,15 @@ static uint8_t exec(struct aspi_exec *x) {
     return SS_INVALID_SRB;
   if (buf_len > ASPI_MAX_TRANSFER) return SS_BUFFER_TO_BIG;
   int residual = (flags & SRB_ENABLE_RESIDUAL_COUNT) != 0;
-  if (flags & SRB_DIR_OUT && buf_len) {
-    /* No data-out command reaches an optical drive (the kernel list is
-     * read-only): answer as a drive without the command does. */
-    note_once(3, "aspi-data-out-refused");
-    synth_sense(x, sense_len, 5, 0x20, 0);
-    if (residual) x->buf_len = buf_len;
-    return SS_ERR;
-  }
+  /* fx-safedisc round 4: a data-out request (SRB_DIR_OUT) goes to the
+   * kernel, which decides by the caller's role as Windows XP's SPTI does: an
+   * administrator's command is sent, any other caller's is refused (EPERM,
+   * answered below as ILLEGAL REQUEST). Without a direction flag the data
+   * phase is taken as data-in (the direction "determined by the SCSI
+   * command" is not decoded here). */
   struct ciuki_media_cd_scsi r = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(r), .slot = (uint32_t)slot,
-                                  .cdb_length = cdb_len, .buffer = buf_pointer, .buffer_bytes = buf_len};
+                                  .cdb_length = cdb_len, .buffer = buf_pointer, .buffer_bytes = buf_len,
+                                  .direction = flags & SRB_DIR_OUT && buf_len ? CIUKI_CD_SCSI_DATA_OUT : CIUKI_CD_SCSI_DATA_IN};
   copy(r.cdb, x->cdb, cdb_len);
   int e = media_ctl(media_fd, MEDIA_CD_SCSI, &r, sizeof(r));
   if (e == -EPERM) {

@@ -3164,13 +3164,32 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
  * Maximum Transfer Length WNASPI32's host adapter inquiry declares); EINVAL a
  * malformed record; EFAULT a bad buffer; ENOMEM no bounce memory; EIO a
  * transport failure (timeout, quarantined channel, a drive that sends more
- * than the command's own transfer length). */
+ * than the command's own transfer length).
+ * fx-safedisc round 4 (lead decision, Windows XP SPTI): a caller that
+ * security_storage_admin admits (the Administrators group, or SYSTEM without
+ * a session) sends any command, as Windows XP lets administrators send any
+ * command through IOCTL_SCSI_PASS_THROUGH: eject and load, stop, tray lock,
+ * the analog audio transport (the kernel's play record follows PLAY AUDIO and
+ * STOP PLAY/SCAN), writes, MODE SELECT, vendor commands. direction says the
+ * data phase; for a command outside the read-only list the bound is the
+ * caller's buffer (data-in beyond it is drained up to CIUKI_CD_SCSI_MAX_BYTES
+ * and reported as overrun; a drive that wants more data-out than buffer_bytes,
+ * or moves data the other way, is EIO) and the deadline is the drive's
+ * medium deadline. Every other caller keeps the read-only list and
+ * DATA_IN; a DATA_OUT record from it fails EPERM. */
 #define MEDIA_CD_SCSI 0x4d29u
 #define CIUKI_CD_SCSI_CDB_MAX 16u
 #define CIUKI_CD_SCSI_SENSE_MAX 18u
 #define CIUKI_CD_SCSI_MAX_BYTES 65536u
 #define CIUKI_CD_SCSI_GOOD 0u
 #define CIUKI_CD_SCSI_CHECK_CONDITION 2u
+/* fx-safedisc round 4: direction, the data phase the caller expects.
+ * DATA_IN (0, the earlier reserved byte) is device-to-host or no data;
+ * DATA_OUT is host-to-device: the kernel copies buffer_bytes from the buffer
+ * before the command and the drive may take at most that many. Only an
+ * administrator's command can be data-out (below). */
+#define CIUKI_CD_SCSI_DATA_IN 0u
+#define CIUKI_CD_SCSI_DATA_OUT 1u
 struct ciuki_media_cd_scsi {
     uint32_t version;
     uint32_t size;
@@ -3185,7 +3204,8 @@ struct ciuki_media_cd_scsi {
     uint32_t status;
     uint32_t sense_bytes;
     uint8_t sense[CIUKI_CD_SCSI_SENSE_MAX];
-    uint8_t reserved[2];
+    uint8_t direction;
+    uint8_t reserved;
 };
 _Static_assert(sizeof(struct ciuki_media_cd_scsi) == 80, "media cd scsi ABI");
 

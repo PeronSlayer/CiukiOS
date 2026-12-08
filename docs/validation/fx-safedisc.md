@@ -1,4 +1,4 @@
-# fx-safedisc: SafeDisc 2 as Windows 98 runs it (rounds 1–3, 2026-12-08)
+# fx-safedisc: SafeDisc 2 as Windows 98 runs it (rounds 1–3) and its NT route (round 4), 2026-12-08
 
 Directive: `docs/directives/fx-safedisc.md`. Owner decision 2026-12-08 14:55:
 support SafeDisc 2 without bypassing, cracking or patching it; CiukiOS provides
@@ -151,6 +151,9 @@ records for 2.05). This happens before any disc access.
 
 ### D2. VMM code comparison
 
+Closed in round 4: not needed under path B (owner decision 2026-12-08 21:30,
+section 9).
+
 Step 5 compares part of VMM's code with retail Windows 98 SE. Matching it
 needs Microsoft's bytes, which CiukiOS cannot ship. Options are an owner
 licensing decision: none (the title does not run), or bytes taken at run time
@@ -161,6 +164,9 @@ from the owner's own licensed Windows 98 media, never committed.
 Lead decision of round 2, implemented: section 7.3.
 
 ### D4. MSCDEX track count (step 10)
+
+Closed in round 4: not needed under path B (owner decision 2026-12-08 21:30,
+section 9).
 
 The request reaches CDFS's MSCDEX interface from a 16-bit DLL through
 DPMI 0300h. Providing it needs the Win16 thunk path (KRNL386 through
@@ -426,3 +432,340 @@ nothing answers SS_ASPI_IS_BUSY.
 - The D3 details (7.3): HKDD node names, `Status`, controller names beyond the
   secondary, an administrator's own key at a drive's name.
 - D1, D2 and D4 still wait for the owner; no ring-0 code was written.
+  (Round 4: D1 decided, path B; D2 and D4 closed as not needed; section 9.)
+
+## 9. Round 4 (2026-12-08): path B, the NT route, and administrators
+
+Directive `docs/directives/fx-safedisc.md`, "Owner decision (2026-12-08 21:30):
+path B" and "Round 4". The owner chose the NT route: for SafeDisc-protected
+titles CiukiOS answers the protection's NT route through a CiukiOS
+`\\.\Secdrv` service, and the original disc is verified as Windows XP verifies
+it, never bypassed, cracked or patched. D1 is decided (path B). D2 (Windows 98
+VMM bytes) and D4 (Win16 before the beta) are not needed and leave the open
+items. Design written 2026-12-08 21:50, before the code of this round.
+
+### 9.1 Sources (round 4)
+
+| Id | Source | Used for |
+| --- | --- | --- |
+| SDS4 | RibShark/SafeDiscShim, commit `759b1039` (2025-09-29), https://github.com/RibShark/SafeDiscShim: `src/secdrv_ioctl.h`, `src/secdrv_ioctl.cpp`, `src/hooks.cpp`, `src/dllmain.cpp`, `SafeDiscShim.sdb.xml`. GPL-3.0 with an additional permission; read for interface facts only (names, codes, sizes, answer values), no code taken | the `\\.\Secdrv` device names, IOCTL 0xEF002407, the request and answer layouts, the commands and the answers of driver 4.3.86, the unhandled 0xCA002813, `drvmgt.dll`'s `Setup`/`Remove` (100 = success) |
+| W30155 | Wine bug 30155, comments 3, 5, 6 (A. Focht, 2012), https://bugs.winehq.org/show_bug.cgi?id=30155 | the NT route traced on SafeDisc 2.05.030: `CreateFileA("\\.\Secdrv")`, `DeviceIoControl` 0xEF002407 with 0x514 bytes in and 0xC18 out, command 0x3E "SECDRV_CMD_SETUP"; `drvmgt.dll` and `secdrv.sys` extracted to `%TEMP%\~ef87a1`; `secdrv.sys` copied to `system32\drivers` after a failed run |
+| W36934 | Wine bug 36934 comment 2; bug 219 comments 5, 16 | `GetVersionExA` selects the 9x or the NT path; "set winver to win2k to run safedisc"; "Unknown/unsupported VxD Secdrv" under an NT version |
+| MS067 | Microsoft Security Bulletin MS07-067 (2007-12-11) and Advisory 944653 (2007-11-05, rev. 2007-11-07), https://learn.microsoft.com/en-us/security-updates/securitybulletins/2007/ms07-067 | the driver ships with Windows XP and Server 2003; service `Secdrv`; fixed version 4.3.86.0; "the Macrovision driver incorrectly handles configuration parameters"; workaround Start = 4, "Programs that require this driver will not run" |
+| RM | Reversemode, Bugtraq 2007-10-18, https://seclists.org/bugtraq/2007/Oct/272 and /282 | the MS07-067 flaw: IOCTL 0xCA002813, METHOD_NEITHER, `rep movs` to addresses taken from the caller's buffers: "you can overwrite any address you wish, even kernel addresses" |
+| NTD | Microsoft Learn, ntddscsi.h: `IOCTL_SCSI_PASS_THROUGH`, `IOCTL_SCSI_PASS_THROUGH_DIRECT`, `SCSI_PASS_THROUGH`, `SCSI_PASS_THROUGH_DIRECT`, `IOCTL_SCSI_GET_ADDRESS`, `SCSI_ADDRESS`, https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ | layouts, DataIn values, "Applications do not require administrative privileges to send a pass-through request to a device, but they must have read/write access to the device", DataTransferLength and SenseInfoLength updated, Information = bytes returned |
+| WINE10 | Wine 10.0 `include/ntddscsi.h` and `dlls/ntdll/unix/cdrom.c`, https://github.com/wine-mirror/wine/tree/wine-10.0 | CTL_CODE values (0x0401/0x0405 METHOD_BUFFERED, FILE_READ_ACCESS \| FILE_WRITE_ACCESS; 0x0406 FILE_ANY_ACCESS); cross-check of the pass-through validation |
+| IMAPI | Microsoft Learn, "Providing User Permissions for Media Burning Devices", https://learn.microsoft.com/en-us/windows/win32/imapi/providing-user-permissions-for-media-burning-devices | "in Windows XP and Windows Server 2003 an administrator must grant these device read/write privileges to other user groups": on XP the full SPTI set is the administrators' |
+| ACF | Microsoft Learn, "Compatibility fixes for Windows 8, Windows 7, and Windows Vista", https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/deployment/compatibility/compatibility-fixes-for-windows-8-windows-7-and-windows-vista | "The version lie fix returns the appropriate operating system version information"; a fix is applied to the application the shim database matches |
+
+No public trace of SafeDisc 2.51's NT route exists; the evidence covers
+2.05.030 (W30155) and the driver interface (SDS4). Which CD interface 2.x uses
+on NT is not in any source found (W30155, W36934 and bug 219 name none; bug
+219 #93, 2011: "Media validation works fine" under Wine, whose CD layer offers
+the SCSI pass-through). This is the first thing the owner's trial records
+(9.6).
+
+### 9.2 What a SafeDisc 2 title asks of Windows XP, step by step
+
+| Step | What the protection does | Windows XP service | CiukiOS, round 4 | Source |
+| --- | --- | --- | --- | --- |
+| 1. Wrapper start | as on Windows 98 (section 2, step 1) | PE loader, files, temp, processes | provided (fx-gta3) | W36934 |
+| 2. Platform | `GetVersionExA` reports platform 2: the NT route | KERNEL32 | the title's shim entry answers Windows XP 5.1.2600, platform 2, to that process only (9.3.1) | W36934 c2; 219 c16 |
+| 3. Driver management | `drvmgt.dll` from `%TEMP%`, export `Setup` (100 = success): makes sure the `Secdrv` service is installed and running; copies `secdrv.sys` to `system32\drivers` when needed | Service Control Manager; on XP the driver is preinstalled (MS067) | the SCM answers for the one preinstalled `Secdrv` service in the title's process (9.3.3); no driver file is written or loaded | SDS4; W30155 c3, c5; MS067 |
+| 4. Device | `CreateFileA("\\.\Secdrv")` (SDS4 also accepts `\\.\Global\SecDrv`) | `secdrv.sys` device | a CiukiOS user-mode `\\.\Secdrv` service in the title's process (9.3.2) | W30155 c6; SDS4 |
+| 5. Driver requests | `DeviceIoControl` 0xEF002407 (METHOD_NEITHER, FILE_ANY_ACCESS), 0x514 bytes in, 0x610 or 0xC18 out; command 0x3C debug registers, 0x3D interrupt table, 0x3E setup verification, 0x3F–0x43 in later drivers | `secdrv.sys` 4.3.86 (XP after KB944653) | answered as 4.3.86 answers them (9.3.2) | SDS4; W30155 c6 |
+| 6. Disc check | READ(10) of the volume descriptor, raw READ CD of the pregap, mastered unreadable sectors (section 2, steps 11–13) through a CD interface; NT has no ASPI layer of its own | cdrom class driver: SCSI pass-through on the CD device | `\\.\X:` and `\\.\CdRomN` with `IOCTL_SCSI_PASS_THROUGH(_DIRECT)` and `IOCTL_SCSI_GET_ADDRESS` onto MEDIA_CD_SCSI with the same rules (9.3.4); WNASPI32 stays available | NTD; WINE10; directive |
+| 7. Hand-off | as on Windows 98 | KERNEL32, SEH | provided (fx-gta3) | W36934 |
+
+### 9.3 Design
+
+#### 9.3.1 The version answer: per title, as Windows' application compatibility layer applies a version shim
+
+- One SHIMS.INI entry per title, keyed on the protected executable:
+  ```
+  [gta3.exe]
+  protection=safedisc2
+  shims=version@1(xp),secdrv@1
+  ```
+- `protection=safedisc2` is a new identity key. It matches only when the
+  kernel's compatibility attributes of the executable (W32_COMPAT action 3,
+  read from the PE headers only) report the SafeDisc 2 wrapper: the section
+  table names both `stxt774` and `stxt371`, the signature the loader already
+  names (`copy-protection-safedisc2`, fx-gta3). It is a header key (rank 2),
+  like Windows' shim database matching an executable by its name and file
+  attributes (apphelp `SdbGetFileAttributes`). A `gta3.exe` without the
+  wrapper does not match; another protected executable needs its own entry.
+- `version@1(xp)` is the existing shim: `GetVersion`, `GetVersionEx` and
+  `VerifyVersionInfo` answer Windows XP (5.1.2600, platform 2) in that process
+  only, as a "version lie" fix does (ACF). Every other process, and the
+  title's child processes, see Windows 98 (no `__COMPAT_LAYER` inheritance).
+- `secdrv@1` is a new shim (id 13): the `\\.\Secdrv` service and the SCM's
+  `Secdrv` answers exist in that process.
+
+#### 9.3.2 The CiukiOS `\\.\Secdrv` service
+
+- **User mode, in KERNEL32** (`sdk/win32/kernel32/ntdevice.c`). Reasons:
+  - every answer of driver 4.3.86 is a constant, a function of the request,
+    or the system tick count: nothing needs kernel state or kernel privilege;
+  - no kernel code reads or writes a caller's pointer, so the MS07-067 class
+    (a kernel handler copying to an address the caller chose, RM) cannot
+    exist: a crafted request can at worst make its own process fail;
+  - per process by construction: the device exists only in a process whose
+    shim set has `secdrv@1`; any other process opening `\\.\Secdrv` gets
+    ERROR_FILE_NOT_FOUND (2), as Windows 98 answers a `\\.\` name without a
+    VxD (unchanged).
+- The handle is a native descriptor of `/dev/null` (CloseHandle,
+  DuplicateHandle and inheritance as for the other native handles); it grants
+  no access to anything.
+- IOCTL 0xEF002407, METHOD_NEITHER, as 4.3.86 answers (SDS4):
+  - input exactly 0x514 bytes, output exactly 0x610 or 0xC18 bytes, both
+    buffers present; each buffer is checked readable or writable with the
+    virtual-memory query before it is touched (an unusable one fails with
+    ERROR_NOACCESS, 998, the I/O manager's STATUS_ACCESS_VIOLATION);
+  - the output's version fields are 4, 3, 86;
+  - command 0x3C (debug registers): extra data 0x400, the DR7 reset value of
+    a machine without a debugger; 0x3D (interrupt table): 0x2C8; 0x3E (setup
+    verification): 0x5278D11B; 0x3F: 0 when the output is 0xC18 bytes and the
+    request's first extra word is at most 0x60; 0x40: 0x56791283 (second
+    extra word at most 0x80) or 0x587C1284, output 0xC18 and both words
+    non-zero; 0x41: no value, output 0xC18 and the first word's low byte
+    non-zero; 0x43: 0 when the first word is 0x98A64100 and the second at
+    most 7 and not 4; each with extra-data size 4;
+  - after each answered command the first four words of the verification
+    data are built from the system tick count as 4.3.86 builds them (SDS4:
+    a linear congruential sequence from 0xF367AC7F, multiplier −0xD5ACB1B,
+    increment 0x361962E9, words 3, 2, 1, and word 0 the tick XOR the three);
+    the tick is CiukiOS's kernel tick from the read-only shared page
+    (`CIUKI_W32_SHARED`), where XP's driver uses the kernel tick count;
+  - success: TRUE, bytes returned = the output length (SDS4); any failure
+    (command 0x42, an unknown command, a size or a condition not met):
+    STATUS_UNSUCCESSFUL, ERROR_GEN_FAILURE (31);
+  - as SDS4's handler does, the answer is not cleared: the version words are
+    written once both sizes are right (also when the command then fails),
+    the command's extra-data words and the verification words only on
+    success; command 0x41 writes the extra-data size alone; verification
+    words 4–255 are never written (checked again against SDS4
+    `src/secdrv_ioctl.cpp` on 2026-12-08, after this design was first
+    written: SDS4 reads the tick from KUSER_SHARED_DATA at 0x7FFE0320, the
+    interrupt tick count, which is what CiukiOS's shared page carries).
+- IOCTL 0xCA002813 (the MS07-067 request): nothing is read or copied;
+  STATUS_UNSUCCESSFUL (as SDS4), named once in the log
+  (`secdrv-ioctl-ca002813`).
+- Any other code: STATUS_INVALID_DEVICE_REQUEST, ERROR_INVALID_FUNCTION (1),
+  named once (`secdrv-ioctl-unknown`).
+- What the answers mean for the protection: "no debugger" (DR7 without an
+  enabled breakpoint; the interrupt table answer of an untouched system), as
+  XP's driver answers on a machine without a debugger.
+
+#### 9.3.3 The Service Control Manager's `Secdrv` service
+
+- On Windows 98 the SCM entry points fail with ERROR_CALL_NOT_IMPLEMENTED
+  (`sdk/win32/advapi32/security.c`). In a `secdrv@1` process they answer for
+  one service, `Secdrv`, as a Windows XP with the driver preinstalled and
+  started (MS067): kernel driver (type 1), demand start (3), running.
+- OpenSCManager gives a handle; OpenService gives one for `Secdrv`
+  (case-insensitive) and ERROR_SERVICE_DOES_NOT_EXIST (1060) for any other
+  name; QueryServiceStatus reports SERVICE_RUNNING; StartService answers
+  ERROR_SERVICE_ALREADY_RUNNING (1056); CreateService of `Secdrv` answers
+  ERROR_SERVICE_EXISTS (1073), any other driver service the existing driver
+  refusal; ControlService(SERVICE_CONTROL_INTERROGATE) reports running, a
+  stop is refused (ERROR_ACCESS_DENIED: the service stays, nothing is
+  unloaded); DeleteService ERROR_ACCESS_DENIED; CloseServiceHandle closes.
+- No driver file is written or loaded. A copy of `secdrv.sys` into
+  `C:\WINDOWS\System32\drivers` keeps the existing driver refusal
+  (`W32_REFUSE_DRIVER`).
+- Unverified: `drvmgt.dll`'s exact calls and checks (for example a version
+  check of an installed `secdrv.sys`). The trial names each SCM call and each
+  unimplemented one (9.6).
+
+#### 9.3.4 How the disc check reaches the drive
+
+- **WNASPI32** (round 1) stays: a title that loads it on NT finds it.
+- **The NT SCSI pass-through.** In a process whose version answer is NT,
+  `CreateFile("\\.\X:")` for an optical drive's letter and
+  `CreateFile("\\.\CdRomN")` (the N-th optical drive) open the drive: a
+  native descriptor of `/dev/media`, its slot and the access asked for.
+  Windows 98 processes keep ERROR_FILE_NOT_FOUND for these names.
+- `IOCTL_SCSI_PASS_THROUGH` (0x4D004) and `_DIRECT` (0x4D014):
+  - the handle must have been opened with read and write access (the IOCTL's
+    FILE_READ_ACCESS \| FILE_WRITE_ACCESS), else ERROR_ACCESS_DENIED (5);
+  - the record is checked as Windows and Wine check it: input at least the
+    44-byte structure (x86), Length equal to it, CdbLength 1–16, DataIn 0–2,
+    a data buffer for a transfer, the data and sense areas inside the
+    caller's buffers (and after the structure), DataTransferLength at most
+    64 KiB (the adapter's Maximum Transfer Length, as WNASPI32 declares it);
+    a failure is ERROR_INVALID_PARAMETER (87); an output shorter than the
+    structure is ERROR_INSUFFICIENT_BUFFER (122, Wine's
+    STATUS_BUFFER_TOO_SMALL); an unusable buffer (the virtual-memory query)
+    is ERROR_NOACCESS (998); DataIn SCSI_IOCTL_DATA_UNSPECIFIED is sent as
+    data-in (the drive's own phase decides; a data-out phase then is a
+    transport failure);
+  - the request's PathId, TargetId and Lun are not used: the handle names the
+    drive, as Windows' class driver fills them in;
+  - one MEDIA_CD_SCSI call, with the same rules as WNASPI32: the kernel's
+    caller rule, the read-only command list for a non-administrator and the
+    full set for an administrator (9.3.5); a command the kernel refuses is
+    answered as a drive without it answers (CHECK CONDITION, ILLEGAL REQUEST
+    20/00);
+  - the answer: ScsiStatus 0 or 2, the sense (at most SenseInfoLength bytes)
+    and SenseInfoLength set to its length, DataTransferLength set to the bytes
+    moved, TRUE; bytes returned: the structure, plus the sense and the data
+    placed after it for the buffered form;
+  - a transport failure: ERROR_IO_DEVICE (1117).
+- `IOCTL_SCSI_GET_ADDRESS` (0x41018): PortNumber = the IDE channel (XP's
+  `atapi.sys` presents each channel as a SCSI port), PathId 0, TargetId = the
+  unit, Lun 0; Length 8, 8 bytes returned; an output under 8 bytes is
+  ERROR_INSUFFICIENT_BUFFER.
+- Not provided (named once in the log when a program asks): any other IOCTL
+  on the drive handle (`IOCTL_CDROM_RAW_READ`, `IOCTL_CDROM_READ_TOC`,
+  `IOCTL_STORAGE_*`) and `ReadFile` of the raw volume. Whether 2.51 uses one
+  of them is a trial item.
+
+#### 9.3.5 Administrators: the full pass-through command set
+
+Lead decision 19:10 (directive "Round 4", item 2), as Windows XP's SPTI lets
+administrators send any command (IMAPI, NTD):
+
+- MEDIA_CD_SCSI from a caller that `security_storage_admin` admits (the
+  Administrators group, or SYSTEM without a session) sends any CDB: eject and
+  load, stop, tray lock, the analog audio transport, writes, format, MODE
+  SELECT, vendor and firmware commands.
+- The record gains a direction: data-in (or none, the default) or data-out.
+  For a command outside the read-only list the transfer bound is the caller's
+  buffer: data-in beyond it is drained (within 64 KiB) and reported as
+  overrun; a drive that asks for more data-out than the buffer holds, or
+  moves data the other way, is a transport failure. Data-out bytes are copied
+  into the kernel bounce before the channel is taken; the kernel only reads a
+  data-out buffer, so read access is enough for it (a const parameter list),
+  and a data-in buffer needs write access.
+- A command outside the read-only list gets the medium deadline (30 s, as
+  Linux sr gives every packet).
+- The kernel's play record follows an administrator's PLAY AUDIO (10), (12)
+  and MSF and STOP PLAY/SCAN; an eject is sent while the drive plays, and the
+  medium change it causes reaches the media poller as any other.
+- Interactive non-administrators (Guest included) keep the read-only list;
+  sessions without the interactive flag keep EPERM; nothing else changes.
+- WNASPI32 now passes data-out requests to the kernel, which decides by role.
+
+### 9.4 Security model and risks of path B
+
+| Risk | Assessment |
+| --- | --- |
+| A process sees NT | Only the matched title's own process (9.3.1). The title, and the game after the hand-off, may take other NT-only paths that CiukiOS answers as Windows 98 (for example NT security calls); each unimplemented call is named in the log. |
+| `\\.\Secdrv` | No kernel code, no privilege, no memory or port access: the answers are fixed or computed from the request. MS07-067 cannot be reproduced. An unprotected program never sees the device (ERROR_FILE_NOT_FOUND). |
+| SCM answers | Fixed answers for one service in one process; nothing is installed, started or unloaded. |
+| NT pass-through | No new kernel interface: the same MEDIA_CD_SCSI call, caller rule and command lists as WNASPI32. |
+| Administrators' full set | As on Windows XP: an administrator's program can eject a mounted disc under open files, leave the tray locked (until ALLOW or a reset), change the drive's block size with MODE SELECT (the kernel's 2,048-byte reads then fail until the disc is reinserted), end another session's CD audio, write a recordable disc or replace the drive's firmware. The command still runs under the channel owner with a deadline, and a drive that breaks the transfer protocol is reset by the kernel's error handling. |
+
+### 9.5 Host tests planned
+
+- the NT IOCTL sequence of SDS4/W30155 on the CiukiOS service: open, the
+  commands 0x3C–0x43 with the 2.x output size and the 0x610 size, the
+  verification words, refusals of malformed sizes, unusable buffers, the
+  MS07-067 request and unknown codes; close and duplicate;
+- regression: without the shim no `\\.\Secdrv`, no SCM answer, no NT device
+  namespace and the Windows 98 version; the shim database matches the entry
+  only with the SafeDisc signature and the name;
+- the NT pass-through over a scripted drive with synthetic sectors: the
+  published disc-check requests (INQUIRY, PVD READ(10) twice, 75 pregap READ
+  CD, READ CD F8h across mastered unreadable sectors answering MEDIUM ERROR),
+  access and record validation, GET_ADDRESS;
+- administrators and non-administrators: the kernel's command lists, data-out
+  phases and the play record, the device gate for both roles, WNASPI32's
+  data-out.
+
+### 9.6 To confirm on the owner's disc (round 4)
+
+The image must carry these sources; the trial needs no build variant and no
+setting: the SHIMS.INI entry of 9.3.1 is active.
+
+1. Start `gta3.exe` from the installed copy with the GTA III disc in the
+   drive, first as the interactive administrator, then as a standard user.
+   Repeat with the other disc (only one carries the signature).
+2. Records to collect (serial capture and the Win32 diagnostics log):
+   - `[win32] start … exe=…gta3.exe … shims=version@1(xp),secdrv@1`: the
+     entry matched (no line with these shims for any other program);
+   - `[win32] warning check=copy-protection-safedisc2` (the loader, fx-gta3);
+   - the SCM: a `[win32] stub <name>` line names each ADVAPI32 call the
+     title makes that CiukiOS does not answer (for example
+     `QueryServiceConfigA`);
+   - `[win32] warning check=secdrv-open`, `check=secdrv-ioctl-unknown` or
+     `check=secdrv-ioctl-ca002813` (kernel32.dll);
+   - the CD interface the protection takes: `check=nt-cdrom-open` (the NT
+     device namespace), `check=nt-cdrom-ioctl-unsupported` or
+     `check=nt-device-read-unsupported` (an interface CiukiOS does not
+     provide), the load of `wnaspi32.dll` and its `check=aspi-*` lines;
+   - `check=spti-command-refused` with `[optical] scsi slot=… opcode=…
+     stage=refused` (a command outside the read-only list from a standard
+     user), `[optical] scsi channel=… unit=… opcode=… stage=administrator`
+     (the commands outside the list an administrator sent) and
+     `check=spti-transport-error`;
+   - the outcome: the game's menu, a SafeDisc message box (its text and
+     code), or the exception record of a stop (code, EIP, module).
+3. Independent of GTA III: any other Win32 program still reports Windows 98
+   (`winver`, or a program calling `GetVersionEx`), and `\\.\Secdrv` is not
+   found from it.
+
+### 9.7 Implemented (round 4)
+
+- Kernel: MEDIA_CD_SCSI admits an administrator's full command set
+  (`media_cd_scsi_devctl`, `src/kernel/drivers/media_cd.c:282`, `cd_scsi`
+  at :180; role from `media_dev.c:223`); the record's `direction` byte
+  (`abi.h`, `CIUKI_CD_SCSI_DATA_IN`/`_OUT`, the record stays 80 bytes);
+  `atapi_passthrough_full` (`src/kernel/drivers/ata.c:1474`) with the
+  data-out PIO phase (:793), the medium deadline and the play record
+  (:1261–1272) and one `stage=administrator` log line per opcode (:1443).
+- WNASPI32 passes data-out requests with the direction byte
+  (`sdk/win32/wnaspi32/wnaspi32.c`); the kernel decides by role.
+- The `\\.\Secdrv` service and the NT device namespace in KERNEL32
+  (`sdk/win32/kernel32/ntdevice.c`): `k32_secdrv_answer` (:171),
+  `k32_ntdev_open` (:267), `secdrv_ioctl` (:309), `pass_through` (:335),
+  `cdrom_ioctl` (:400); `CreateFileA`, `ReadFile`, `WriteFile`,
+  `DeviceIoControl`, `CloseHandle` and `DuplicateHandle` route these handles
+  (`sdk/win32/kernel32/files.c:50–95`).
+- The SCM's `Secdrv` answers in ADVAPI32 (`sdk/win32/advapi32/security.c`,
+  from :246), reading the process's shim set through ntdll's
+  `w32_shim_current` (new import of the ADVAPI32 facade,
+  `scripts/win32/facades.py`).
+- The shim `secdrv` (id 13, `W32_SHIM_COUNT` 14), the identity key
+  `protection=safedisc2` (`W32_SHIM_ID_SAFEDISC2`, `sdk/win32/ntdll/shims.c`)
+  from the kernel's compatibility attributes (`W32_COMPAT_SAFEDISC2`,
+  `src/kernel/proc/win32/imagecache.c`), and the `[gta3.exe]` entry in
+  `assets/win32/SHIMS.INI`.
+- No new syscall, devctl or message number: MEDIA_CD_SCSI (0x4d29) is the
+  round 1 call with the direction byte in its former reserved space.
+
+### 9.8 Verification (round 4, host only)
+
+Host suites only, one at a time, under `nice -n 19` and a 15-minute cap each. Commands and exit codes
+are in `build/codex/safedisc-report.md` R4.3, and mutation checks in R4.4.
+
+Passed (all exit 0):
+- `ata_test`, every family. The administrators' set, data-out (a read-only buffer is enough), the
+  medium deadline, eject during play, and the play record.
+- WNASPI32: an administrator's data-out.
+- The new `test_ntdevice`:
+  - the regression: no `\\.\Secdrv` and no drive names without the shims;
+  - the 4.3.86 answers, the verification words, the refusals, MS07-067 and unknown codes;
+  - SPTI over a synthetic disc (INQUIRY, the PVD twice, 75 pregap READ CD, the mastered unreadable
+    sectors), DATA_UNSPECIFIED, record validation, access, GET_ADDRESS, duplicate and close.
+- Shims: the key and the GTA III entry.
+- Kernel compatibility attributes.
+- Registry: the SCM with and without the shim.
+- Security devices (the role passed for each user class) and the policy census.
+- ABI layout (5457 checks).
+- kernel32, the loader, `w32exports`, named pipes and mailslots, `file_enforcement`.
+- `test_storage_namespace`.
+- Log schema and API reference current.
+- The kernel compile of the touched files and every `ciuki/ata.h` includer, and the SDK compile.
+
+Mutation checks: 21 of 21 KERNEL32 mutants and 9 of 9 kernel mutants killed. Two survivors in the
+first runs exposed test gaps, both fixed:
+- DATA_UNSPECIFIED was not tested;
+- a local variable shadowed `ata_test`'s CHECK counter.
+
+Pre-existing failures, found in this round:
+- `files_test.c:1497` (MEDIA_GET_STATE's removable mask) fails identically on the round 3 sources;
+- `kernel_loader_main.c` expected 60 builtins; round 1's `wnaspi32.dll` is the 61st, now fixed.
+
+No QEMU, image or hardware evidence.

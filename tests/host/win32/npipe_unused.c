@@ -12,7 +12,10 @@ UNUSED(GetPrivateProfileStructA) UNUSED(GetProfileStringA) UNUSED(k32_delay_move
 UNUSED(GetTickCount)
 #endif
 
-UNUSED(OutputDebugStringA) UNUSED(RtlUpcaseUnicodeChar) UNUSED(SearchPathA) UNUSED(w32_diag)
+UNUSED(OutputDebugStringA) UNUSED(RtlUpcaseUnicodeChar) UNUSED(SearchPathA)
+#ifndef NTDEVICE_TEST   /* kernel32_ntdevice_test.c models the log and the memory query (fx-safedisc round 4) */
+UNUSED(w32_diag)
+#endif
 UNUSED(w32_put32) UNUSED(w32_strcmp) UNUSED(w32_stricmp)
 #ifndef RPC_NP_TEST   /* the system directory path: rpc_np_transport_test.c has these */
 UNUSED(w32_strlen) UNUSED(w32_copy) UNUSED(w32_fill)
@@ -20,7 +23,10 @@ UNUSED(w32_strlen) UNUSED(w32_copy) UNUSED(w32_fill)
 UNUSED(WritePrivateProfileStringA) UNUSED(WritePrivateProfileStructA)
 UNUSED(CreateFileMappingA) UNUSED(CreateSemaphoreA) UNUSED(DosDateTimeToFileTime) UNUSED(FileTimeToDosDateTime)
 UNUSED(FileTimeToLocalFileTime) UNUSED(FileTimeToSystemTime) UNUSED(k32_current_bias) UNUSED(OpenEventA)
-UNUSED(OpenSemaphoreA) UNUSED(VirtualQuery)
+UNUSED(OpenSemaphoreA)
+#ifndef NTDEVICE_TEST
+UNUSED(VirtualQuery)
+#endif
 /* wide.c's directory helpers (fx-gap61): GetSystem/WindowsDirectory and the TEMP path. */
 #ifndef RPC_NP_TEST   /* start_rpcss reaches GetSystemDirectoryW: rpc_np_transport_test.c models them */
 UNUSED(GetSystemDirectoryA) UNUSED(GetWindowsDirectoryA) UNUSED(GetTempPathA)

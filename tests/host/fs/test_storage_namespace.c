@@ -309,6 +309,8 @@ int usb_storage_eject(struct storage *s,unsigned d,uint32_t g) { (void)s;(void)d
 /* f5-12B2: the CD-audio devctls (media_cd.c) are exercised by ata_test; here only the dispatch edge. */
 int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
 { (void)p;(void)s;(void)a;(void)b;(void)op; return -ENOTTY; }
+int media_cd_scsi_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
+{ (void)p;(void)s;(void)a;(void)b;(void)admin; return -ENOTTY; }
 /* G29c: raw floppy transfers pin the caller's buffer; this namespace test
  * issues none, so pinning reports a fault. */
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write)

@@ -1417,6 +1417,8 @@ void w32_registry_forget(uint32_t key){(void)key;forgotten++;}
 uint32_t w32_shim_stub(volatile uint32_t *once,const char *dll,const char *name,uint32_t convention)
 {(void)dll;(void)name;if(!*once){*once=1;stub_diagnostics++;}last_error=convention==5?5:120;return convention==3?120:convention==4?UINT32_MAX:convention==1?0x80004001u:0;}
 void w32_report_refusal(uint32_t kind,const char *dll,uint32_t error){CHECK(kind==2&&!strcmp(dll,"advapi32.dll")&&error==5);refusals++;}
+/* fx-safedisc round 4: ntdll's shim set of this process, secdrv@1 or none (registry_shims_fixture.c). */
+void registry_test_secdrv(int on);
 void *w32r_alloc(uint32_t n){return malloc(n?n:1);}
 void w32r_free(void *p){free(p);}
 /* sec-user-05: identity.c boundaries are in registry_identity_fixture.c. */
@@ -1459,6 +1461,9 @@ DECL(int,ChangeServiceConfigW,(void *,uint32_t,uint32_t,uint32_t,const WCHAR *,c
 DECL(int,ChangeServiceConfig2W,(void *,uint32_t,void *));DECL(int,QueryServiceConfigW,(void *,void *,uint32_t,uint32_t *));
 DECL(int,QueryServiceStatusEx,(void *,uint32_t,void *,uint32_t,uint32_t *));DECL(int,StartServiceW,(void *,uint32_t,const WCHAR **));
 DECL(int,QueryServiceStatus,(void *,void *));DECL(int,StartServiceA,(void *,uint32_t,const char **));
+DECL(void *,OpenSCManagerA,(const char *,const char *,uint32_t));DECL(void *,OpenServiceA,(void *,const char *,uint32_t));
+DECL(void *,CreateServiceA,(void *,const char *,const char *,uint32_t,uint32_t,uint32_t,uint32_t,const char *,const char *,uint32_t *,const char *,const char *,const char *));
+DECL(int,ControlService,(void *,uint32_t,void *));DECL(int,DeleteService,(void *));DECL(int,CloseServiceHandle,(void *));
 DECL(int,ConvertSidToStringSidW,(const void *,WCHAR **));
 void *LocalAlloc(uint32_t flags,uint32_t bytes){(void)flags;return malloc(bytes);} /* sidstring.c in the host model */
 DECL(int,CreateProcessAsUserW,(void *,const WCHAR *,WCHAR *,void *,void *,int,uint32_t,void *,const WCHAR *,void *,void *));
@@ -1618,6 +1623,48 @@ static void upper_security(void)
     uint8_t service_status[28];memset(service_status,0x5a,sizeof(service_status));last_error=0;
     CHECK(!QueryServiceStatus((void *)1,service_status)&&last_error==120&&service_status[0]==0x5a);
     last_error=0;CHECK(!StartServiceA((void *)1,0,NULL)&&last_error==120);
+    /* fx-safedisc round 4: OpenSCManagerA, OpenServiceA, CreateServiceA (driver refusal), ControlService,
+     * DeleteService and CloseServiceHandle are Windows 98 failures too without secdrv@1. */
+    refusals=0;
+    CHECK(!OpenSCManagerA(NULL,NULL,0xf003f)&&last_error==120);CHECK(!OpenServiceA((void *)1,"Secdrv",0xf01ff)&&last_error==120);
+    CHECK(!CreateServiceA((void *)1,"Secdrv",NULL,0xf01ff,1,3,1,"secdrv.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==5&&refusals==1);
+    CHECK(!CreateServiceA((void *)1,"x",NULL,1,0x10,3,1,"x.exe",NULL,NULL,NULL,NULL,NULL)&&last_error==120&&refusals==1);
+    CHECK(!ControlService((void *)1,4,service_status)&&last_error==120&&service_status[0]==0x5a);
+    last_error=0;CHECK(!DeleteService((void *)1)&&last_error==120);last_error=0;CHECK(!CloseServiceHandle((void *)1)&&last_error==120);
+    CHECK(!OpenSCManagerW(NULL,NULL,0xf003f)&&last_error==120);
+    /* With secdrv@1 (a SafeDisc 2 title answered as Windows XP): one preinstalled, running Secdrv kernel driver. */
+    registry_test_secdrv(1);
+    {
+        void *m=OpenSCManagerA(NULL,NULL,0xf003f),*mw=OpenSCManagerW(NULL,NULL,1);
+        CHECK(m&&m==mw&&!last_error);
+        void *s=OpenServiceA(m,"Secdrv",0xf01ff),*sw=OpenServiceW(m,L16("SECDRV"),0x14);
+        CHECK(s&&s==sw&&OpenServiceA(m,"secdrv",4)==s);
+        CHECK(!OpenServiceA(m,"Cdrom",4)&&last_error==1060);CHECK(!OpenServiceW(m,L16("Secdrv2"),4)&&last_error==1060);
+        CHECK(!OpenServiceA(m,"Secdr",4)&&last_error==1060);CHECK(!OpenServiceA(m,NULL,4)&&last_error==87);
+        CHECK(!OpenServiceA((void *)1,"Secdrv",4)&&last_error==6);CHECK(!OpenServiceA(s,"Secdrv",4)&&last_error==6);
+        uint32_t st[9];memset(st,0x5a,sizeof(st));
+        CHECK(QueryServiceStatus(s,st)&&st[0]==1&&st[1]==4&&st[2]==1&&!st[3]&&!st[4]&&!st[5]&&!st[6]&&st[7]==0x5a5a5a5au);
+        CHECK(!QueryServiceStatus(m,st)&&last_error==6);CHECK(!QueryServiceStatus(s,NULL)&&last_error==87);
+        uint32_t status_needed=0;memset(st,0x5a,sizeof(st));
+        CHECK(QueryServiceStatusEx(s,0,st,36,&status_needed)&&status_needed==36&&st[1]==4&&!st[7]&&!st[8]);
+        CHECK(!QueryServiceStatusEx(s,0,st,35,&status_needed)&&last_error==122&&status_needed==36);
+        CHECK(!QueryServiceStatusEx(s,1,st,36,&status_needed)&&last_error==124);
+        CHECK(!StartServiceA(s,0,NULL)&&last_error==1056);CHECK(!StartServiceW(s,0,NULL)&&last_error==1056);
+        CHECK(!StartServiceA(m,0,NULL)&&last_error==6);
+        refusals=0;
+        CHECK(!CreateServiceA(m,"Secdrv","Secdrv",0xf01ff,1,3,1,"C:\\WINDOWS\\System32\\drivers\\secdrv.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==1073&&!refusals);
+        CHECK(!CreateServiceW(m,L16("secdrv"),NULL,0xf01ff,1,3,1,L16("secdrv.sys"),NULL,NULL,NULL,NULL,NULL)&&last_error==1073&&!refusals);
+        CHECK(!CreateServiceA(m,"other",NULL,0xf01ff,1,3,1,"other.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==5&&refusals==1);
+        memset(st,0x5a,sizeof(st));
+        CHECK(ControlService(s,4,st)&&st[1]==4&&st[7]==0x5a5a5a5au);                  /* INTERROGATE */
+        CHECK(!ControlService(s,1,st)&&last_error==5);CHECK(!ControlService(s,2,st)&&last_error==1052);
+        CHECK(!ControlService(m,4,st)&&last_error==6);CHECK(!ControlService(s,4,NULL)&&last_error==87);
+        CHECK(!DeleteService(s)&&last_error==5);CHECK(!DeleteService(m)&&last_error==6);
+        CHECK(QueryServiceStatus(s,st)&&st[1]==4);                                      /* still running */
+        CHECK(CloseServiceHandle(s)&&CloseServiceHandle(m)&&!CloseServiceHandle((void *)1)&&last_error==6);
+        puts("PASS fx-safedisc round 4 ADVAPI32 SCM: without secdrv@1 the Windows 98 failures (ANSI entry points included); with it one preinstalled running Secdrv kernel driver (open, status, already running, exists, interrogate, stop and delete refused, other services absent)");
+    }
+    registry_test_secdrv(0);
     /* fx-inst-msi: ConvertSidToStringSidW is real now (sdk/win32/advapi32/sidstring.c); the wire forms are covered by msi/advapi_msi_test.c. */
     {const WCHAR want[]={'S','-','1','-','5','-','3','2','-','5','4','4',0};
      CHECK(ConvertSidToStringSidW(sid,&text)&&text&&!memcmp(text,want,sizeof(want)));free(text);text=(WCHAR *)1;}
@@ -1630,7 +1677,10 @@ static void upper_security(void)
     CHECK(!LookupPrivilegeValueW(NULL,L16("SeBackupPrivilege"),descriptor)&&last_error==1313);
     CHECK(LookupPrivilegeValueW(NULL,L16("SeShutdownPrivilege"),descriptor)&&w32_u32(descriptor)==1);
     CHECK(CommandLineFromMsiDescriptor(L16("x"),NULL,&length)==120&&length==5);
-    CHECK(stub_diagnostics==15); /* fx-inst-msi: ConvertSidToStringSidW is no longer a W21 stub */
+    /* fx-inst-msi: ConvertSidToStringSidW is no longer a W21 stub. fx-safedisc round 4: OpenSCManagerA,
+     * OpenServiceA, CreateServiceA, ControlService, DeleteService and CloseServiceHandle moved from the
+     * generated stubs into security.c and name themselves once each here (15 + 6). */
+    CHECK(stub_diagnostics==21);
     puts("PASS f5-20A security structures hardware profile random bytes and W21 service NT-security MSI failures");
 }
 /* sec-user-05 (Windows XP, lead addition): MAXIMUM_ALLOWED and the legacy

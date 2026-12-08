@@ -25,6 +25,7 @@ class Wnaspi32Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for part in ('topologies', 'adapter', 'disc-check sequence', 'completion and errors', 'round 2', 'host model'):
             self.assertIn('PASS fx-safedisc wnaspi32 ' + part, result.stdout)
+        self.assertIn('PASS fx-safedisc round 4 wnaspi32 data-out', result.stdout)
         print(result.stdout, end='')
 
     def test_export_definition(self):

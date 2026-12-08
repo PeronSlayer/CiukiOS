@@ -173,22 +173,30 @@ static void cd_scsi_refused(struct ata_device *d, uint32_t slot, uint8_t opcode)
  * kernel's E2BIG for a command whose own transfer exceeds it and the
  * driver's packet limit are that same number. */
 _Static_assert(CIUKI_CD_SCSI_MAX_BYTES == ATAPI_MAX_BYTES, "MEDIA_CD_SCSI limit is the ATAPI packet limit");
-static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint32_t bytes)
+/* Round 4 (lead decision, Windows XP SPTI): `admin` is the caller's
+ * security_storage_admin role (media_dev.c). An administrator sends any
+ * command in either direction (atapi_passthrough_full); every other caller
+ * keeps the read-only list and DATA_IN, a DATA_OUT record being EPERM. */
+static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin)
 {
     struct ciuki_media_cd_scsi r;
     int e = cd_header(address, bytes, sizeof(r), &r); if (e) return e;
     struct ata_device *d = cd_device(s, r.slot); if (!d) return -ENODEV;
     if (!r.cdb_length || r.cdb_length > CIUKI_CD_SCSI_CDB_MAX || r.buffer_bytes > CIUKI_CD_SCSI_MAX_BYTES ||
-        (r.buffer_bytes && !r.buffer) || r.reserved[0] || r.reserved[1]) return -EINVAL;
+        (r.buffer_bytes && !r.buffer) || r.direction > CIUKI_CD_SCSI_DATA_OUT || r.reserved) return -EINVAL;
     unsigned length = d->packet_bytes == 16 ? 16 : 12;
     uint8_t packet[CIUKI_CD_SCSI_CDB_MAX] = {0};
     for (unsigned i = 0; i < r.cdb_length; i++) {
         if (i >= length && r.cdb[i]) return -EINVAL;
         if (i < length) packet[i] = r.cdb[i];
     }
-    if (!atapi_passthrough_allowed(packet, r.cdb_length)) { cd_scsi_refused(d, r.slot, packet[0]); return -EPERM; }
-    if (atapi_passthrough_transfer(packet, length) > CIUKI_CD_SCSI_MAX_BYTES) return -E2BIG;
-    if (r.buffer_bytes && !ua_range(p->memory, r.buffer, r.buffer_bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+    bool out = r.direction == CIUKI_CD_SCSI_DATA_OUT, listed = atapi_passthrough_allowed(packet, r.cdb_length);
+    if (!admin && (!listed || out)) { cd_scsi_refused(d, r.slot, packet[0]); return -EPERM; }
+    if (listed && out && r.buffer_bytes) return -EINVAL;   /* a read-only command has no data-out */
+    if (listed && atapi_passthrough_transfer(packet, length) > CIUKI_CD_SCSI_MAX_BYTES) return -E2BIG;
+    /* Round 4: the kernel only reads a data-out buffer, so read access is
+     * enough (a const parameter list); a data-in buffer must be writable. */
+    if (r.buffer_bytes && !ua_range(p->memory, r.buffer, r.buffer_bytes, out ? PROT_READ : PROT_READ | PROT_WRITE)) return -EFAULT;
     uint32_t pages = (r.buffer_bytes + PAGE_SIZE - 1) / PAGE_SIZE, phys = 0;
     void *bounce = 0;
     if (pages) {
@@ -199,20 +207,27 @@ static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint3
          * kernel, and no stale page content could even if a count were
          * wrong. */
         memset(bounce, 0, (size_t)pages * PAGE_SIZE);
+        /* Round 4: data-out bytes are copied in before the channel is
+         * taken; no user page is touched while it is owned. */
+        if (out && (e = copy_from_user(bounce, r.buffer, r.buffer_bytes))) {
+            for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+            return e;
+        }
     }
     /* Round 3: no per-process channel budget (Windows 98 has none). A
      * command keeps its drive's deadline; atapi_passthrough hands the channel
      * to the requests queued meanwhile (the system disk's among them) before
      * the caller's next command. */
     struct atapi_passthrough pt;
-    e = atapi_passthrough(d, packet, length, bounce, r.buffer_bytes, &pt);
+    e = admin ? atapi_passthrough_full(d, packet, length, bounce, r.buffer_bytes, out, &pt)
+              : atapi_passthrough(d, packet, length, bounce, r.buffer_bytes, &pt);
     bool check = e == -FS_EIO && pt.sense_bytes;
     if (check) { e = 0; pt.done = pt.overrun = 0; }
     else if (e == -FS_EOPNOTSUPP) e = -EPERM;
     else if (e == -FS_EFBIG) e = -E2BIG;
     else if (e) e = e == -FS_EINVAL ? -EINVAL : -EIO;
     if (!e && pt.done > r.buffer_bytes) e = -EIO;
-    if (!e && pt.done) e = copy_to_user(r.buffer, bounce, pt.done);
+    if (!e && pt.done && !out) e = copy_to_user(r.buffer, bounce, pt.done);
     for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
     if (e) return e;
     r.done = pt.done;
@@ -228,7 +243,7 @@ static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint3
 int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t address, uint32_t bytes)
 {
     switch (op) {
-    case MEDIA_CD_SCSI: return cd_scsi(p, s, address, bytes);
+    case MEDIA_CD_SCSI: return cd_scsi(p, s, address, bytes, false);
     case MEDIA_CD_STATE: return cd_state(s, address, bytes);
     case MEDIA_CD_INFO: return cd_info(s, address, bytes);
     case MEDIA_CD_TOC: return cd_toc(s, address, bytes);
@@ -261,4 +276,10 @@ int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t 
     }
     }
     return -ENOTTY;
+}
+/* Round 4: MEDIA_CD_SCSI with the caller's role (media_dev.c passes
+ * security_storage_admin of the calling subject). */
+int media_cd_scsi_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin)
+{
+    return cd_scsi(p, s, address, bytes, admin);
 }

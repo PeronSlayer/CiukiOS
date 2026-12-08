@@ -1,8 +1,8 @@
 /* Original bounded compatibility database. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shims.h>
 const char *const w32_shim_names[W32_SHIM_COUNT]={"version","ddraw-555","ddraw-scale","ddraw-windowed",
-    "heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
-const uint32_t w32_shim_versions[W32_SHIM_COUNT]={1,1,1,1,1,1,1,1,1,1,1,1,1};
+    "heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d","secdrv"};
+const uint32_t w32_shim_versions[W32_SHIM_COUNT]={1,1,1,1,1,1,1,1,1,1,1,1,1,1};
 struct ciuki_w32_compat w32_shims;
 const struct ciuki_w32_compat *w32_shim_current(void){return &w32_shims;}
 static int compare_n(const char *a,const char *b,unsigned n,int fold){
@@ -108,7 +108,11 @@ int w32_shim_list(const char *s,struct ciuki_w32_compat *out) {
 #define KEY_PRODUCT_VERSION 256u
 #define KEY_STRING(i) (512u << (i))
 #define KEY_STRINGS (KEY_STRING(W32_SHIM_STRINGS) - KEY_STRING(0))
-#define KEY_HEADER (KEY_STAMP | KEY_IMAGE | KEY_CHECKSUM | KEY_FILE_VERSION | KEY_PRODUCT_VERSION | KEY_STRINGS)
+/* fx-safedisc round 4: protection=safedisc2, the executable carries the
+ * SafeDisc 2 wrapper's sections (W32_SHIM_ID_SAFEDISC2): a header attribute,
+ * as apphelp matches an executable by its name and file attributes. */
+#define KEY_PROTECTION (KEY_STRING(W32_SHIM_STRINGS) << 1)
+#define KEY_HEADER (KEY_STAMP | KEY_IMAGE | KEY_CHECKSUM | KEY_FILE_VERSION | KEY_PRODUCT_VERSION | KEY_STRINGS | KEY_PROTECTION)
 #define KEY_IDENTITY (KEY_HEADER | KEY_SIZE | KEY_SHA256)
 const char *const w32_shim_string_names[W32_SHIM_STRINGS]={"CompanyName","FileDescription","FileVersion",
     "InternalName","OriginalFilename","ProductName","ProductVersion"};
@@ -130,6 +134,7 @@ static int same_string(const uint8_t *text,uint32_t len,const char *value){
 static int header_mismatch(const struct entry *e,const uint8_t *text,const struct w32_shim_identity *id){
     if(((e->keys&KEY_STAMP)&&e->stamp!=id->timestamp)||((e->keys&KEY_IMAGE)&&e->image!=id->image_size))return 1;
     if((e->keys&KEY_CHECKSUM)&&(!(id->attributes&W32_SHIM_ID_CHECKSUM)||e->checksum!=id->checksum))return 1;
+    if((e->keys&KEY_PROTECTION)&&!(id->attributes&W32_SHIM_ID_SAFEDISC2))return 1;
     if((e->keys&(KEY_FILE_VERSION|KEY_PRODUCT_VERSION))&&!(id->attributes&W32_SHIM_ID_VERSION))return 1;
     if((e->keys&KEY_FILE_VERSION)&&(e->file_version[0]!=id->file_version[0]||e->file_version[1]!=id->file_version[1]))return 1;
     if((e->keys&KEY_PRODUCT_VERSION)&&(e->product_version[0]!=id->product_version[0]||e->product_version[1]!=id->product_version[1]))return 1;
@@ -186,10 +191,12 @@ static int parse(const void *input,uint32_t bytes,const struct w32_shim_identity
         unsigned bit=!w32_strcmp(p,"TimeDateStamp")?KEY_STAMP:!w32_strcmp(p,"SizeOfImage")?KEY_IMAGE:
             !w32_strcmp(p,"file-size")?KEY_SIZE:!w32_strcmp(p,"sha256")?KEY_SHA256:!w32_strcmp(p,"shims")?KEY_SHIMS:
             !w32_strcmp(p,"registry-once")?KEY_REGISTRY:!w32_strcmp(p,"CheckSum")?KEY_CHECKSUM:
-            !w32_strcmp(p,"bin-file-version")?KEY_FILE_VERSION:!w32_strcmp(p,"bin-product-version")?KEY_PRODUCT_VERSION:0;
+            !w32_strcmp(p,"bin-file-version")?KEY_FILE_VERSION:!w32_strcmp(p,"bin-product-version")?KEY_PRODUCT_VERSION:
+            !w32_strcmp(p,"protection")?KEY_PROTECTION:0;
         for(unsigned i=0;!bit&&i<W32_SHIM_STRINGS;i++)if(!w32_strcmp(p,w32_shim_string_names[i]))bit=KEY_STRING(i);
         if(!bit||(e.keys&bit))return 0;e.keys|=bit;
         if(bit==KEY_SHIMS){if(!w32_shim_list(v,&e.settings))return 0;}
+        else if(bit==KEY_PROTECTION){if(w32_strcmp(v,"safedisc2"))return 0;}
         else if(bit&KEY_STRINGS){
             /* The line is a byte copy of the text from START. */
             unsigned i=0;while(KEY_STRING(i)!=bit)i++;

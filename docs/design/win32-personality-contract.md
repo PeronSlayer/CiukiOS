@@ -93,6 +93,19 @@ directives **f5-02 to f5-18**. The lead MAY renumber them (question Q1).
   path or the Windows NT path with a CiukiOS `secdrv` answer) is the owner's
   open decision (fx-safedisc D1, D2, D4). The rest of N2 stands for every
   other protection and driver.
+  Amendment (owner decision 2026-12-08 21:30, fx-safedisc round 4): path B,
+  the Windows NT route. A SafeDisc 2 title matched by its own shim entry
+  (SHIMS.INI, keyed on the protected executable and the SafeDisc 2 wrapper
+  signature, never global) is answered as Windows XP in its own process and
+  gets a CiukiOS user-mode `\\.\Secdrv` service that answers as Macrovision's
+  `secdrv.sys` 4.3.86 (no kernel code, no access to memory or ports), the
+  Service Control Manager's preinstalled `Secdrv` and the NT SCSI
+  pass-through on its optical drives (MEDIA_CD_SCSI with the WNASPI32
+  rules). D2 (Windows 98 VMM bytes) and D4 (the Win16 path) are not needed.
+  The pass-through's full command set is the administrators' (Windows XP
+  SPTI); other interactive users keep the read-only list
+  (`docs/design/user-security-kernel.md`). Records: `docs/validation/fx-safedisc.md`
+  section 9.
 - **N3.** Win16 (NE) executables, including 16-bit installer stubs, unless
   the owner answers question Q3 otherwise. DOS programs keep running in DOS
   windows (F3); starting them from a Win32 process is a MAY (f5-15).
@@ -1718,7 +1731,7 @@ may start after f5-05.
 - **Q9 (lead)** Time stays UTC in the kernel; a time-zone setting for all of CiukiOS (Control Panel Date & Time) is added with F5 and used by the Win32 time functions.
 - **Q10 (lead)** Open-licence metric-compatible fonts (Liberation family) rendered with FreeType are approved for the Win32 GDI text path.
 - **Q11 (lead)** Retail titles that need kernel-mode copy-protection drivers stay out of scope.
-  Amended by the owner on 2026-12-08 14:55 (directive fx-safedisc): SafeDisc 2 is supported through the operating-system services the protection uses; it is never bypassed, cracked or patched (see N2).
+  Amended by the owner on 2026-12-08 14:55 (directive fx-safedisc): SafeDisc 2 is supported through the operating-system services the protection uses; it is never bypassed, cracked or patched (see N2). Path B (the Windows NT route) decided on 2026-12-08 21:30 (N2).
 - **Q12 (lead)** Qualification at 128 MiB; the 64 MiB figure is measured and reported, not gated.
 - **Q13 (owner)** Yes: F6 provides Win32 IPX sockets for the LAN play of StarCraft, Diablo and Age of Empires.
 - **Q14 (lead)** The ten titles and the reserves are approved as listed; Quake III Arena and Tomb Raider move to the F7 gate.
@@ -2309,7 +2322,7 @@ they do not reopen settled owner decisions or authorize a scope change.
 | **Q8 CD audio** | Required as decided. Add a physical/track-aware-image transport contract and an authored MCI fixture regardless of which demos contain Red Book music. Prefer digital extraction into the existing mixed-audio path **if drive support and resource costs qualify**; otherwise qualify analog routing as an explicit backend. An ISO data mount alone cannot close this requirement. |
 | **Q9 local time** | UTC kernel and configured global timezone, as decided. Win32 `GetLocalTime`, conversion APIs and FAT local-time↔UTC FILETIME behavior must use the same setting. Define offset/DST rules, UTC fallback and persistence owner. Preserve F2 ABI/libc UTC behavior unless a separate amendment changes it. |
 | **Q10 fonts** | Keep Liberation and FreeType for validated Win32 GDI text. Select FreeType modules/configuration and FTL distribution path explicitly; preserve native fonts/backend. Add the missing MS Sans Serif/System/Tahoma-era metric/dialog-font plan and font-install lifecycle. [Fonts contract](../../docs/design/fonts-contract.md), [FreeType licensing](https://freetype.org/license.html). Liberation's Arial/Times/Courier metrics do not cover every installer face. |
-| **Q11 retail/protection** | Keep driver-dependent protection editions outside scope and do not bypass protection. Exception (owner, 2026-12-08 14:55): SafeDisc 2 is supported through the operating-system services the protection uses, never bypassed, cracked or patched (N2 amendment; the ring-0 path is the owner's open fx-safedisc D1/D2/D4 decision). Distinguish ordinary disc presence/file/volume/TOC checks from protection-driver behavior. Report exact edition/version/refused dependency, not a blanket assertion that every edition of a named title or brand needs a kernel driver. |
+| **Q11 retail/protection** | Keep driver-dependent protection editions outside scope and do not bypass protection. Exception (owner, 2026-12-08 14:55): SafeDisc 2 is supported through the operating-system services the protection uses, never bypassed, cracked or patched (N2 amendments; the ring-0 step: path B, owner decision 2026-12-08 21:30, the Windows NT route with a CiukiOS user-mode `Secdrv` service for the matched title only). Distinguish ordinary disc presence/file/volume/TOC checks from protection-driver behavior. Report exact edition/version/refused dependency, not a blanket assertion that every edition of a named title or brand needs a kernel driver. |
 | **Q12 RAM** | Keep 128 MiB qualification and report 64 MiB without gating, consistent with the hardware baseline. Measure actual kernel/desktop/reservations before limits; report peak installed-tree/runtime/synth/surface/queue/COW costs and graceful OOM. No image per machine and no unilateral raising of quotas. |
 | **Q13 IPX** | Honor owner approval in F6. Specify Windows `AF_IPX` layouts/endpoints/readiness/broadcast alongside DOS IPX wire semantics and a common Ethernet ownership bridge. Mock packet tests first, cross-personality and real LAN evidence later. This cannot be declared solved by lwIP IPv4 alone. |
 | **Q14 workloads** | Preserve approved ten/reserves and F7 placement of Quake III/Tomb Raider. Propose additional Quake II, 1996, 2000–2004, IS3/IS5/Win16 and CD-audio coverage without replacing existing titles. Label current results as a bounded demo matrix, not universal era compatibility. Keep payload rights/provenance distinct from free download availability. |

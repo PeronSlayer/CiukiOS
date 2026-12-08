@@ -331,7 +331,10 @@ static void management_tests(void)
     /* fx-safedisc: the read-only SCSI pass-through (MEDIA_CD_SCSI) has the
      * CD-audio rule: a credential without an interactive session that is not
      * SYSTEM is refused before media_cd.c; an interactive Guest and SYSTEM
-     * reach it (its read-only command list: tests/host/atapi_test.inc). */
+     * reach it (its read-only command list: tests/host/atapi_test.inc).
+     * Round 4: media_cd.c gets the caller's storage role: the full command
+     * set for an administrator and SYSTEM, the read-only list for an
+     * interactive Standard user or Guest (Windows XP SPTI, lead decision). */
     {
         struct ciuki_media_cd_scsi scsi={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(scsi),.slot=1,.cdb_length=6};
         unsigned calls=media_cd_calls;
@@ -344,10 +347,17 @@ static void management_tests(void)
         client->subject->credential.flags=0;
         CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
         identity(client,501,false);
-        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+1);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+1 && media_cd_scsi_admin==0);
         identity(client,0,true);
-        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+2);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+2 && media_cd_scsi_admin==1);
+        identity(client,1000,false);   /* an interactive Standard user */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+3 && media_cd_scsi_admin==0);
+        identity(client,500,true);     /* an interactive administrator */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+4 && media_cd_scsi_admin==1);
+        identity(client,500,false);    /* the same user without the Administrators group */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+5 && media_cd_scsi_admin==0);
         identity(client,500,true);
+        printf("PASS fx-safedisc round 4 MEDIA_CD_SCSI role: administrators and SYSTEM full set, Standard and Guest read-only\n");
     }
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);

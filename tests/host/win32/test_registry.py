@@ -28,7 +28,8 @@ class RegistryTests(unittest.TestCase):
         sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
         sources += [ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         sources += [ROOT/'tests/host/win32/registry_test.c',ROOT/'tests/host/win32/registry_facades_test.c',
-                    ROOT/'tests/host/win32/registry_identity_fixture.c']  # sec-user-05
+                    ROOT/'tests/host/win32/registry_identity_fixture.c',  # sec-user-05
+                    ROOT/'tests/host/win32/registry_shims_fixture.c']  # fx-safedisc round 4: the secdrv@1 SCM
         subprocess.run(['clang','-std=c17','-DW32_HOST_MODEL','-DMSPACK_NO_DEFAULT_SYSTEM','-O1','-g','-Wall','-Wextra','-Werror',
                         '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread',
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/lz32/mspack'),

@@ -37,6 +37,8 @@ uint32_t usb_unrecognized_devices(void) __attribute__((weak));
 static bool floppy_drive(unsigned d) { return d<2 && floppy_drive_present && floppy_drive_present(d); }
 /* f5-12B2: CD audio devctls (MEDIA_CD_*) live in media_cd.c. */
 int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t address, uint32_t bytes);
+/* fx-safedisc round 4: MEDIA_CD_SCSI with the caller's storage role. */
+int media_cd_scsi_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin);
 /* fx-26: Windows 98 broadcasts WM_DEVICECHANGE (DBT_DEVICEARRIVAL,
  * DBT_DEVICEREMOVECOMPLETE) when a volume arrives or leaves; here every
  * drive publication/withdrawal, optical media transition or USB enumeration
@@ -205,7 +207,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         break;
     case MEDIA_FLOPPY_LOAD:
     case MEDIA_CD_READ_AUDIO: case MEDIA_CD_TRAY: case MEDIA_CD_PLAY: case MEDIA_CD_PAUSE:
-    case MEDIA_CD_SCSI: /* fx-safedisc: read-only ASPI pass-through */
+    case MEDIA_CD_SCSI: /* fx-safedisc: ASPI/SPTI pass-through; round 4: the full set for an administrator */
         if (!security_device_session(p) && !security_device_system(p)) return -EPERM;
         break;
     case MEDIA_SAFE_REMOVE: /* authority checked on the copied target below */
@@ -218,7 +220,8 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     default: return -ENOTTY;
     }
     if (op==MEDIA_FLOPPY_READ || op==MEDIA_FLOPPY_WRITE) return floppy_image_call(p,subject,s,op,address,bytes);
-    if ((op>=MEDIA_CD_STATE && op<=MEDIA_CD_POSITION) || op==MEDIA_CD_SCSI) return media_cd_devctl(p,s,op,address,bytes);
+    if (op==MEDIA_CD_SCSI) return media_cd_scsi_devctl(p,s,address,bytes,admin);
+    if (op>=MEDIA_CD_STATE && op<=MEDIA_CD_POSITION) return media_cd_devctl(p,s,op,address,bytes);
     if (op==MEDIA_GET_LABEL || op==MEDIA_SET_LABEL) return media_label(p,subject,s,op,address,bytes);
     if (op==MEDIA_GET_CONVERT || op==MEDIA_CONVERT) {
         struct ciuki_media_convert r;

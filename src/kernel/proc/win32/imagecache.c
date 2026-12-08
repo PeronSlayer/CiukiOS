@@ -920,6 +920,20 @@ int w32_compat_attributes(int (*read)(void *, uint32_t, void *, uint32_t), void 
             out->flags = 0;
         }
     }
+    /* fx-safedisc round 4: the SafeDisc 2 wrapper's two sections (the
+     * loader's copy-protection-safedisc2 diagnostic), from the section
+     * headers only, for a shim entry keyed on protection=safedisc2. A section
+     * table the source does not hold sets nothing. */
+    unsigned wrapper = 0;
+    for (uint32_t i = 0; i < s.count && wrapper != 3 && s.sections >= off; i++) {
+        uint8_t name[8];
+        if (compat_read(&s, s.sections + i * 40, name, sizeof(name)))
+            break;
+        if (!memcmp(name, "stxt774", 8)) wrapper |= 1;
+        if (!memcmp(name, "stxt371", 8)) wrapper |= 2;
+    }
+    if (wrapper == 3)
+        out->flags |= W32_COMPAT_SAFEDISC2;
     return 0;
 }
 static int compat_section_read(void *cookie, uint32_t offset, void *dst, uint32_t bytes)

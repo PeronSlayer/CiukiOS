@@ -31,6 +31,8 @@
 static struct {
     uint32_t drives;   /* bit per optical slot holding a drive */
     int opens, closes, no_medium, fail_open, audio_playing, transport_error;
+    int admin;                  /* round 4: the caller is an administrator (the kernel's full set) */
+    unsigned written, last_direction; uint8_t out[4096];
     unsigned packets, refused, state_calls, bad_answers, pregap_reads, slot_packets[16];
     struct aspi_exec *mutate;   /* round 2 (F9): an SRB the "other thread" rewrites during the call */
     uint32_t last_buffer_bytes;
@@ -76,13 +78,23 @@ static int check_condition(struct ciuki_media_cd_scsi *r, uint8_t key, uint8_t a
 }
 static int bad(int32_t lba, uint32_t count) { return lba < (int32_t)(BAD_FIRST + BAD_COUNT) && lba + (int32_t)count > (int32_t)BAD_FIRST; }
 static int scsi(struct ciuki_media_cd_scsi *r) {
-    CHECK(r->version == 1 && r->size == sizeof(*r) && r->cdb_length >= 1 && r->cdb_length <= 16 && !r->reserved[0]);
+    CHECK(r->version == 1 && r->size == sizeof(*r) && r->cdb_length >= 1 && r->cdb_length <= 16 && !r->reserved &&
+          r->direction <= CIUKI_CD_SCSI_DATA_OUT);
+    model.last_direction = r->direction;
     if (r->slot >= 16 || !((model.drives >> r->slot) & 1)) return -ENODEV;
     const uint8_t *c = r->cdb; uint8_t *buffer = (uint8_t *)(uintptr_t)r->buffer;
     model.last_buffer_bytes = r->buffer_bytes;
     if (model.mutate) { model.mutate->buf_len = 0x12345678u; model.mutate->sense_len = 0xff; model.mutate->cdb_len = 0xff; }
     r->overrun = 0;
-    /* The kernel's read-only list (atapi_passthrough_allowed). */
+    /* The kernel's read-only list (atapi_passthrough_allowed) and no
+     * data-out for a non-administrator; round 4: an administrator's
+     * WRITE(10) reaches the drive with its data-out. */
+    if (!model.admin && r->direction == CIUKI_CD_SCSI_DATA_OUT) { model.refused++; return -EPERM; }
+    if (model.admin && c[0] == 0x2a) {
+        CHECK(r->direction == CIUKI_CD_SCSI_DATA_OUT && r->buffer_bytes <= sizeof(model.out));
+        memcpy(model.out, buffer, r->buffer_bytes); model.written += r->buffer_bytes;
+        model.packets++; r->status = CIUKI_CD_SCSI_GOOD; r->sense_bytes = 0; r->done = r->buffer_bytes; return 0;
+    }
     switch (c[0]) {
     case 0x00: case 0x03: case 0x12: case 0x25: case 0x28: case 0x43: case 0x5a: case 0xb9: case 0xbe: case 0xbb: break;
     default: model.refused++; return -EPERM;
@@ -360,7 +372,9 @@ static void test_completion_and_errors(void) {
     memcpy(r.cdb, inq, 6);
     CHECK(SendASPI32Command(&r) == SS_PENDING && r.h.status == SS_COMP && r.buf_len == 64 - 36 && r.ha_stat == 0);
     /* A command outside the kernel's read-only list: ILLEGAL REQUEST 20/00,
-     * named once. Data-out is refused before the kernel. */
+     * named once. Round 4: data-out goes to the kernel, which refuses it
+     * for a non-administrator (the same answer) and sends it for an
+     * administrator. */
     unsigned packets = model.packets;
     uint8_t write10[10] = {0x2a, 0, 0, 0, 0, 1, 0, 0, 1, 0};
     struct aspi_exec w = {.h = {.cmd = SC_EXEC_SCSI_CMD, .flags = SRB_DIR_IN}, .target = 0, .cdb_len = 10, .sense_len = 14,
@@ -370,8 +384,25 @@ static void test_completion_and_errors(void) {
     CHECK(model.refused == 1 && model.packets == packets);
     CHECK(SendASPI32Command(&w) == SS_PENDING && model.refused == 2);
     w.h.flags = SRB_DIR_OUT;
-    CHECK(SendASPI32Command(&w) == SS_PENDING && w.h.status == SS_ERR && w.sense[12] == 0x20 && model.refused == 2);
-    CHECK(!strcmp(diag_log, "aspi-command-refused;aspi-data-out-refused;"));   /* each once */
+    CHECK(SendASPI32Command(&w) == SS_PENDING && w.h.status == SS_ERR && w.sense[12] == 0x20 && model.refused == 3);
+    CHECK(model.last_direction == CIUKI_CD_SCSI_DATA_OUT && model.packets == packets);
+    CHECK(!strcmp(diag_log, "aspi-command-refused;"));   /* once */
+    {
+        static uint8_t block[2048];
+        for (unsigned i = 0; i < sizeof(block); i++) block[i] = (uint8_t)(i * 5 + 1);
+        model.admin = 1;
+        struct aspi_exec a = {.h = {.cmd = SC_EXEC_SCSI_CMD, .flags = SRB_DIR_OUT | SRB_ENABLE_RESIDUAL_COUNT}, .target = 0,
+                              .cdb_len = 10, .sense_len = 14, .buf_len = sizeof(block), .buf_pointer = (uint32_t)(uintptr_t)block};
+        memcpy(a.cdb, write10, 10);
+        CHECK(SendASPI32Command(&a) == SS_PENDING && a.h.status == SS_COMP && a.targ_stat == 0 && a.ha_stat == 0 && a.buf_len == 0);
+        CHECK(model.written == sizeof(block) && !memcmp(model.out, block, sizeof(block)) && model.packets == packets + 1);
+        CHECK(model.last_direction == CIUKI_CD_SCSI_DATA_OUT && model.refused == 3);
+        a.h.flags = SRB_DIR_IN;   /* a read keeps the data-in direction */
+        memcpy(a.cdb, inq, 6); a.cdb_len = 6; a.buf_len = 36; a.buf_pointer = (uint32_t)(uintptr_t)data;
+        CHECK(SendASPI32Command(&a) == SS_PENDING && a.h.status == SS_COMP && model.last_direction == CIUKI_CD_SCSI_DATA_IN);
+        model.admin = 0;
+        puts("PASS fx-safedisc round 4 wnaspi32 data-out: SRB_DIR_OUT reaches the kernel as DATA_OUT; refused for a non-administrator as ILLEGAL REQUEST 20/00, an administrator's WRITE(10) sent with its bytes");
+    }
     /* Malformed SRBs. */
     struct aspi_exec m = x; m.h.flags = SRB_POSTING | SRB_EVENT_NOTIFY; m.post_proc = 0;
     CHECK(SendASPI32Command(&m) == SS_PENDING && m.h.status == SS_INVALID_SRB);

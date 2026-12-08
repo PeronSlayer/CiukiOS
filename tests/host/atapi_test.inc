@@ -69,6 +69,12 @@ struct packet_fake {
      * SUB-CHANNEL and PAUSE/RESUME turns 11h/12h into 15h (no current audio
      * status). */
     bool head_ends_play;
+    /* fx-safedisc round 4: an administrator's commands. out_command: the
+     * current command moves data-out (WRITE(10), MODE SELECT(10)), received
+     * into bytes[] (out_received counts it); locked is the PREVENT ALLOW
+     * state; a vendor command D8h answers 100 bytes after vendor_busy_ms of
+     * BSY. */
+    bool out_command; unsigned out_received, locked, vendor_busy_ms, vendor_packets;
 };
 static void packet_be32_put(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint8_t packet_data_byte(unsigned offset) { return (uint8_t)(offset*13+offset/2048); }
@@ -129,7 +135,7 @@ static void packet_out8(void *ctx, uint16_t port, uint8_t value)
         interrupt(&f->disk); return;
     }
     if (r==7) {
-        f->command=value; f->pos=0; f->packet_words=0;
+        f->command=value; f->pos=0; f->packet_words=0; f->out_command=false;
         f->status=0x48; f->reason=1;
         f->count_register=f->host_limit;
     }
@@ -149,7 +155,7 @@ static void packet_next(struct packet_fake *f)
     if (f->phase_index==f->phase_count) { f->status=f->zero_status ? 0 : 0x40; f->reason=3; return; }
     if (f->phase_busy_ms && f->phase_index) f->busy_until=g_ticks+f->phase_busy_ms;
     f->phase_bytes=f->phases[f->phase_index++]; f->remaining=f->phase_bytes;
-    f->status=0x48; f->reason=f->bad_direction ? 0 : 2;
+    f->status=0x48; f->reason=f->out_command!=f->bad_direction ? 0 : 2;
 }
 static void packet_cdb(struct packet_fake *f);
 static void packet_dma_after_cdb(struct packet_fake *f);
@@ -173,7 +179,14 @@ static void packet_out16(void *ctx, uint16_t port, uint16_t value)
 {
     struct packet_fake *f=ctx;
     if (!f->packet_selected) { fake_out16(&f->disk,port,value); return; }
-    CHECK(flags&0x200); CHECK(f->packet_words<f->packet_length/2);
+    CHECK(flags&0x200);
+    if (f->out_command && f->packet_words==f->packet_length/2) {   /* round 4: a data-out phase */
+        CHECK(f->remaining && f->reason==0);
+        fs_wr16(f->bytes+f->pos,value); f->pos+=2; f->out_received+=2;
+        if (f->remaining<=2) { f->remaining=0; packet_next(f); } else f->remaining-=2;
+        return;
+    }
+    CHECK(f->packet_words<f->packet_length/2);
     fs_wr16(f->cdb+f->packet_words*2,value);
     if (++f->packet_words!=f->packet_length/2) return;
     f->dma_cmd=f->features&1;
@@ -199,6 +212,7 @@ static void packet_cdb(struct packet_fake *f)
     if (f->head_ends_play && (f->audio_status==0x11 || f->audio_status==0x12) && f->cdb[0]!=0 && f->cdb[0]!=3 &&
         f->cdb[0]!=0x12 && f->cdb[0]!=0x25 && f->cdb[0]!=0x42 && f->cdb[0]!=0x4b) f->audio_status=0x15;
     if (f->cdb[0]==0x1b && f->cdb[4]==2 && f->eject_check) f->eject_check();
+    if (f->cdb[0]==0x1b && f->cdb[4]==2 && (f->audio_status==0x11 || f->audio_status==0x12)) f->audio_status=0x15; /* an eject ends a play */
     if (f->cdb[0]==0x1b && f->cdb[4]==2 && f->eject_refused) {
         f->sense_key=5; f->asc=0x53; f->ascq=2; f->status=0x41; f->reason=3; return;
     }
@@ -232,9 +246,11 @@ static void packet_cdb(struct packet_fake *f)
     } else if (f->responses) {
         memset(f->bytes,0,sizeof(f->bytes)); f->phase_count=0;
         switch (f->cdb[0]) {
-        case 0: case 0x1e: break;
+        case 0: break;
+        case 0x1e: f->locked=f->cdb[4]&1; break;
         case 0x1b:
             if (f->cdb[4]==2) f->no_medium=true;
+            if (f->cdb[4]==3) f->no_medium=false;   /* round 4: an administrator's load */
             if (f->cdb[4]==1) { CHECK(f->cdb[1]==1); f->needs_start=false; }
             break;
         case 0x12: f->bytes[0]=5; f->phases[0]=36; f->phase_count=1; break;
@@ -307,6 +323,22 @@ static void packet_cdb(struct packet_fake *f)
         case 0x4e: /* STOP PLAY/SCAN: all bytes but the opcode reserved */
             for (unsigned i=1;i<12;i++) CHECK(!f->cdb[i]);
             f->stop_packets++; f->audio_status=0x13; break;
+        case 0x45: case 0xa5: /* round 4: PLAY AUDIO (10) and (12), an administrator's */
+            f->play_packets++; f->audio_status=0x11; break;
+        case 0x2a: { /* round 4: WRITE(10), data-out in 2,048-byte phases */
+            uint32_t blocks=(uint32_t)f->cdb[7]<<8|f->cdb[8];
+            CHECK(blocks>=1 && blocks<=8);
+            f->out_command=true; f->phase_count=0;
+            for (uint32_t i=0;i<blocks;i++) f->phases[f->phase_count++]=2048;
+            break;
+        }
+        case 0x55: /* round 4: MODE SELECT(10), its parameter list data-out */
+            f->out_command=true; f->phases[0]=(uint32_t)f->cdb[7]<<8|f->cdb[8]; f->phase_count=f->phases[0] ? 1 : 0; break;
+        case 0xd8: /* round 4: a vendor-specific command, 100 bytes data-in */
+            f->vendor_packets++;
+            if (f->vendor_busy_ms) { f->busy_until=g_ticks+f->vendor_busy_ms; f->vendor_busy_ms=0; }
+            for (unsigned i=0;i<100;i++) f->bytes[i]=(uint8_t)(i*3+1);
+            f->phases[0]=100; f->phase_count=1; break;
         case 0x4b:
             CHECK(!f->cdb[1] && !f->cdb[7] && f->cdb[8]<=1);
             f->pause_packets++; f->pause_resume=f->cdb[8]; f->audio_status=f->cdb[8] ? 0x11 : 0x12; break;
@@ -1593,7 +1625,8 @@ static void test_media_cd_scsi(void)
     issued = f.packets;
     r = scsi_record(1, inquiry, 6, data, CIUKI_CD_SCSI_MAX_BYTES + 1); CHECK(scsi_ctl(&proc, &r) == -EINVAL);
     r = scsi_record(1, inquiry, 6, 0, 36); CHECK(scsi_ctl(&proc, &r) == -EINVAL);
-    r = scsi_record(1, inquiry, 6, data, 36); r.reserved[1] = 1; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, data, 36); r.reserved = 1; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, data, 36); r.direction = 2; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
     r = scsi_record(1, inquiry, 6, 16, 36); CHECK(scsi_ctl(&proc, &r) == -EFAULT);                 /* outside user space */
     r = scsi_record(0, inquiry, 6, data, 36); CHECK(scsi_ctl(&proc, &r) == -ENODEV);              /* no drive in slot 0 */
     r = scsi_record(1, inquiry, 6, data, 36); r.version = 2; CHECK(scsi_ctl(&proc, &r) == -EOPNOTSUPP);
@@ -1645,4 +1678,161 @@ static void test_media_cd_scsi(void)
     puts("PASS fx-safedisc /dev/media MEDIA_CD_SCSI: INQUIRY/TUR/READ(10)/READ CD Mode 1 (2048 and 2352)/SET CD SPEED, mastered unreadable sectors as CHECK CONDITION 03/11/05 with the LBA and the unit kept up, refused write/format/MODE SELECT/eject/stop/tray lock/analog audio/key exchange/vendor packets before any packet (logged once), record validation, bounce run freed on every path, no-medium sense, transport failure EIO");
     puts("PASS fx-safedisc round 2 MEDIA_CD_SCSI: overrun drained and reported, never a reset (INQUIRY 36 into 16 and 0, 40 times; odd split; READ(10) 2 into 1), E2BIG above 64 KiB, transfer bounds, START STOP power conditions refused, SET CD SPEED medium deadline, REQUEST SENSE keeps the unit attention, fair hand-off");
     puts("PASS fx-safedisc round 3 MEDIA_CD_SCSI: commands sent during CD audio (the drive ends the play, the record follows it; the five MMC-3 5.11 commands keep it, no query), no per-process budget (12 s command kept, 30 x 2 s = 60 s), the system disk served between every two CD commands, E2BIG only above the 64 KiB the adapter declares (64 KiB reaches the drive)");
+}
+
+/* fx-safedisc round 4 (lead decision, Windows XP SPTI): an administrator's
+ * MEDIA_CD_SCSI (media_dev.c passes security_storage_admin) sends any
+ * command: tray lock, the analog audio transport with the kernel's play
+ * record following it, eject during play and load, stop, data-out (WRITE,
+ * MODE SELECT) copied in before the channel, a vendor command with its
+ * excess drained, the medium deadline; a non-administrator keeps the
+ * read-only list and no data-out; protocol violations are EIO. */
+static int scsi_admin(struct process *proc, struct ciuki_media_cd_scsi *r)
+{
+    memcpy(cd_user + 256, r, sizeof(*r));
+    cd_user_calls = 0;
+    int e = media_cd_scsi_devctl(proc, &optical_store, CD_USER_BASE + 256, sizeof(*r), true);
+    cd_user_fail_at = 0;
+    if (!e) memcpy(r, cd_user + 256, sizeof(*r));
+    return e;
+}
+static void test_media_cd_scsi_admin(void)
+{
+    struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
+    packet_fresh(&f, 12); f.responses = true; f.scsi_model = true; f.synthetic_blocks = 1000;
+    struct ata_device *d = &f.disk.channel.devices[1];
+    CHECK(!storage_setup(&optical_store, 32768) && !optical_bind(&optical_store, 1, d));
+    CHECK(!atapi_ready(d));
+    cd_bounce_mode = true;
+    const uint32_t data = CD_USER_BASE + 4096;
+    struct ciuki_media_cd_scsi r;
+    /* A non-administrator (media_cd_devctl, the role false): unchanged. The
+     * tray lock is refused before any packet, a DATA_OUT record too, even
+     * for a listed command. */
+    const uint8_t lock[6] = { 0x1e, 0, 0, 0, 1, 0 }, unlock[6] = { 0x1e };
+    uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    unsigned issued = f.packets;
+    r = scsi_record(1, lock, 6, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == -EPERM && media_cd_scsi_devctl(&proc, &optical_store, CD_USER_BASE + 256, sizeof(r), false) == -EPERM);
+    r = scsi_record(1, inquiry, 6, data, 36); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_ctl(&proc, &r) == -EPERM);
+    r = scsi_record(1, inquiry, 6, 0, 0); r.direction = CIUKI_CD_SCSI_DATA_OUT;   /* no data: still a data-out record */
+    CHECK(scsi_ctl(&proc, &r) == -EPERM && f.packets == issued && !f.locked);
+    /* The administrator: lock and unlock, logged once per opcode. */
+    r = scsi_record(1, lock, 6, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.locked == 1 && f.packets == issued + 1);
+    CHECK(d->passthrough_admin[0x1e >> 5] & (1u << (0x1e & 31)));
+    r = scsi_record(1, unlock, 6, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && !f.locked && f.packets == issued + 2);
+    /* A listed command is the same request for an administrator; marked
+     * DATA_OUT with data it is malformed (EINVAL, before any packet). */
+    r = scsi_record(1, inquiry, 6, data, 36);
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 36 && cd_user[4096] == 5 && !(d->passthrough_admin[0] & 1u << 0x12));
+    issued = f.packets;
+    r = scsi_record(1, inquiry, 6, data, 36); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_admin(&proc, &r) == -EINVAL);
+    r = scsi_record(1, lock, 6, 0, 0); r.direction = 2; CHECK(scsi_admin(&proc, &r) == -EINVAL);
+    r = scsi_record(1, lock, 6, 0, 0); r.reserved = 1; CHECK(scsi_admin(&proc, &r) == -EINVAL);
+    CHECK(f.packets == issued);
+    /* The analog audio transport: PLAY AUDIO (10), (12) and MSF set the
+     * play record (the kernel then asks the drive), STOP PLAY/SCAN clears it,
+     * PAUSE keeps it; MEDIA_CD_TRAY's eject is held back while it plays. */
+    const uint8_t play10[10] = { 0x45, 0, 0, 0, 0, 100, 0, 0, 75, 0 };
+    const uint8_t play12[12] = { 0xa5, 0, 0, 0, 0, 100, 0, 0, 0, 75, 0, 0 };
+    const uint8_t playmsf[10] = { 0x47, 0, 0, 0, 2, 0, 0, 4, 0, 0 };
+    const uint8_t pause[10] = { 0x4b, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, stop[12] = { 0x4e };
+    unsigned plays = f.play_packets, subq = f.subchannel_packets;
+    r = scsi_record(1, play10, 10, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && d->cd_playing && f.audio_status == 0x11 && f.play_packets == plays + 1);
+    CHECK(f.subchannel_packets == subq + 1 && f.cdb[0] == 0x42);
+    struct ciuki_media_cd_tray tr = { .version = 1, .size = sizeof(tr), .slot = 1, .generation = d->block.media_generation,
+                                      .action = CIUKI_CD_TRAY_OPEN };
+    issued = f.packets;
+    CHECK(cd_ctl(&proc, MEDIA_CD_TRAY, &tr, sizeof(tr)) == -EBUSY && f.packets == issued);
+    r = scsi_record(1, pause, 10, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && d->cd_playing && f.audio_status == 0x12);
+    r = scsi_record(1, stop, 12, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && !d->cd_playing && f.audio_status == 0x13);
+    r = scsi_record(1, play12, 12, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && d->cd_playing && f.play_packets == plays + 2);
+    r = scsi_record(1, stop, 12, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && !d->cd_playing);
+    r = scsi_record(1, playmsf, 10, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && d->cd_playing && f.play_packets == plays + 3 && f.play_start[1] == 2 && f.play_end[1] == 4);
+    /* An eject during play is sent, as Windows XP sends it: the drive ends
+     * the play, the record follows the drive, and the media poller sees the
+     * medium go and, after a load, come back with a new generation. */
+    uint32_t gen = d->block.media_generation;
+    const uint8_t eject[6] = { 0x1b, 0, 0, 0, 2, 0 }, load[6] = { 0x1b, 0, 0, 0, 3, 0 }, halt[6] = { 0x1b, 0, 0, 0, 0, 0 };
+    r = scsi_record(1, eject, 6, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.no_medium && !d->cd_playing && f.audio_status == 0x15);
+    CHECK(atapi_ready(d) && d->media == ATAPI_NO_MEDIUM && d->block.media_generation > gen);
+    r = scsi_record(1, load, 6, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && !f.no_medium);
+    int ready = -1;
+    for (unsigned i = 0; i < 3 && ready; i++) ready = atapi_ready(d);
+    CHECK(!ready && d->media == ATAPI_READY);
+    r = scsi_record(1, halt, 6, 0, 0);                                      /* stop the spindle */
+    CHECK(scsi_admin(&proc, &r) == 0 && f.cdb[0] == 0x1b && !f.cdb[4] && d->media == ATAPI_READY);
+    /* Data-out: WRITE(10) of two blocks and MODE SELECT(10). The bytes are
+     * copied in before the command, reach the drive in order, and nothing
+     * is copied back; done is what the drive took. */
+    for (unsigned i = 0; i < 4096; i++) cd_user[4096 + i] = (uint8_t)(i * 7 + 3);
+    const uint8_t write10[10] = { 0x2a, 0, 0, 0, 0, 50, 0, 0, 2, 0 };
+    unsigned outs = f.out_received;
+    r = scsi_record(1, write10, 10, data, 4096); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_admin(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 4096 && !r.overrun);
+    CHECK(f.out_received == outs + 4096 && !memcmp(f.bytes, cd_user + 4096, 4096));
+    bool kept = true; for (unsigned i = 0; i < 4096; i++) if (cd_user[4096 + i] != (uint8_t)(i * 7 + 3)) kept = false;
+    CHECK(kept);
+    const uint8_t select10[10] = { 0x55, 0x10, 0, 0, 0, 0, 0, 0, 24, 0 };
+    r = scsi_record(1, select10, 10, data, 24); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 24 && f.out_received == outs + 4096 + 24 && !memcmp(f.bytes, cd_user + 4096, 24));
+    /* A read-only data-out buffer (a const parameter list) is enough: the
+     * kernel only reads it; a data-in command into the same read-only pages
+     * is EFAULT before any packet. */
+    cd_user_ro_base = CD_USER_BASE + 4096; cd_user_ro_bytes = 4096;
+    r = scsi_record(1, select10, 10, data, 24); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 24 && f.out_received == outs + 4096 + 48 && !memcmp(f.bytes, cd_user + 4096, 24));
+    issued = f.packets;
+    r = scsi_record(1, inquiry, 6, data, 36); CHECK(scsi_admin(&proc, &r) == -EFAULT && f.packets == issued);
+    r = scsi_record(1, inquiry, 6, data, 36); CHECK(scsi_ctl(&proc, &r) == -EFAULT && f.packets == issued);
+    cd_user_ro_base = cd_user_ro_bytes = 0;
+    /* A data-out fault in the caller's buffer: EFAULT before any packet. */
+    issued = f.packets;
+    r = scsi_record(1, select10, 10, data, 24); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    memcpy(cd_user + 256, &r, sizeof(r)); cd_user_calls = 0; cd_user_fail_at = 2;
+    CHECK(media_cd_scsi_devctl(&proc, &optical_store, CD_USER_BASE + 256, sizeof(r), true) == -EFAULT);
+    cd_user_fail_at = 0;
+    CHECK(f.packets == issued && !cd_bounce_pages_out && cd_bounce_allocs == cd_bounce_frees);
+    /* A vendor-specific command: the drive's bytes; beyond the buffer they
+     * are drained and reported as overrun; it gets the medium deadline (the
+     * drive holds BSY 12 s, beyond the 2 s of an ordinary command). */
+    const uint8_t vendor[12] = { 0xd8, 0, 0, 0, 0, 0, 0, 0, 0, 100 };
+    memset(cd_user + 4096, 0xcc, 128);
+    r = scsi_record(1, vendor, 12, data, 64);
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 64 && r.overrun == 36 && cd_user[4096] == 1 && cd_user[4096 + 63] == (uint8_t)(63 * 3 + 1));
+    CHECK(cd_user[4096 + 64] == 0xcc && f.host_limit == 0xfffe);
+    r = scsi_record(1, vendor, 12, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && !r.done && r.overrun == 100);
+    f.vendor_busy_ms = 12000;
+    uint64_t t0 = g_ticks;
+    r = scsi_record(1, vendor, 12, data, 128);
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 100 && g_ticks - t0 >= 12000 && g_ticks - t0 < 12100);
+    CHECK(f.vendor_packets == 3 && !d->block.quarantined && !f.disk.channel.stopped);
+    /* Protocol violations are transport failures (EIO), never data: a
+     * WRITE(10) marked DATA_IN meets a data-out phase; a drive that asks for
+     * more data-out than the buffer holds. */
+    r = scsi_record(1, write10, 10, data, 4096);
+    unsigned eh_failures = d->eh.failures, resets = f.disk.resets;   /* not `failures`: CHECK's counter */
+    CHECK(scsi_admin(&proc, &r) == -EIO && !cd_bounce_pages_out);
+    CHECK(d->eh.failures == eh_failures + 1 && f.disk.resets > resets && !d->block.quarantined);   /* libata EH, the unit kept */
+    r = scsi_record(1, write10, 10, data, 2048); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_admin(&proc, &r) == -EIO && !cd_bounce_pages_out && d->eh.failures == eh_failures + 2);
+    r = scsi_record(1, inquiry, 6, data, 36);                              /* the drive still answers */
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 36);
+    CHECK(!d->media_writes && cd_bounce_allocs == cd_bounce_frees);
+    cd_bounce_mode = false;
+    storage_destroy(&optical_store);
+    puts("PASS fx-safedisc round 4 MEDIA_CD_SCSI administrators: tray lock/unlock, PLAY AUDIO (10)/(12)/MSF, PAUSE and STOP with the play record following, eject during play and load seen by the media poller, spindle stop, WRITE(10) and MODE SELECT(10) data-out copied in before the command (a read-only buffer enough, data-in into it EFAULT), a vendor command drained and given the medium deadline, direction mismatch and data-out beyond the buffer EIO; non-administrators keep the read-only list and no data-out");
 }
