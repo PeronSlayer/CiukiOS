@@ -365,7 +365,10 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(SetForegroundWindow),
               USER_EXPORT(GetWindowThreadProcessId),
               USER_EXPORT(GetWindowRect),   /* fx-wormsplay: dd_native_fullscreen_window */
-              USER_EXPORT(IsWindowVisible)};
+              USER_EXPORT(IsWindowVisible),
+              USER_EXPORT(GetForegroundWindow), /* fx-ddrawtop: as user32.dll exports it */
+              USER_EXPORT(SetTimer),            /* fx-ddrawtop: the topmost restore timer */
+              USER_EXPORT(KillTimer)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -1233,6 +1236,12 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_SLEEP_MS) {
     ui_kernel_pause(a);
+    return 0;
+  }
+  /* fx-ddrawtop: DirectDraw's band record reaches the trace (other debug
+   * lines stay unsupported here, as before). */
+  if (call == CIUKI_SYS_DEBUG_WRITE && a && b < 240 && !strncmp((const char *)(uintptr_t)a, "[ddraw] exclusive-band ", 23)) {
+    printf("%.*s\n", (int)b, (const char *)(uintptr_t)a);
     return 0;
   }
   return (DWORD)-38;
@@ -7036,6 +7045,7 @@ static HWND alttab_dd;
  * kernel's display mode while away (the desktop's) and back (the lease's). */
 static RECT alttab_client = {0, 0, 320, 200};
 static DWORD alttab_mode[3] = {320, 200, 8}, alttab_desktop[3];
+#include "ddrawtop_test.inc" /* fx-ddrawtop */
 static void seam_alttab_leave(int keep) {
   const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
   CHECK(request && desk_get32(request->data + 16) == (1u | (keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u)));
@@ -7692,6 +7702,12 @@ static void test_production_gdi(void) {
   test_wormsplay(); /* fx-wormsplay */
   test_wormsmatch(); /* fx-wormsmatch */
   test_wormsmouse(); /* fx-wormsmouse */
+  test_ddrawtop(&hooks); /* fx-ddrawtop */
+  test_ddrawtop_box(); /* fx-ddrawtop round 2 */
+  test_ddrawtop_glfront(); /* fx-ddrawtop round 3 */
+  test_ddrawtop_page(); /* fx-ddrawtop round 4 (review F1) */
+  test_ddrawtop_round4(); /* fx-ddrawtop round 4 (review F4, F5, F6) */
+  test_ddrawtop_popups(); /* fx-ddrawtop round 5 (review 2, N1) */
 #ifdef U32_TEST_GL
   test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
 #endif

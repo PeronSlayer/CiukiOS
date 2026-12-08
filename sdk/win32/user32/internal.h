@@ -626,6 +626,11 @@ struct u32_window *u32_pointer_top(POINT screen);
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);
+void u32_display_foreground(void); /* fx-ddrawtop round 2: u32_foreground changed (lease composition order) */
+/* fx-ddrawtop round 4: the foreground lease peer the desktop shows above the top-level windows whose stacking
+ * serial is at most *ABOVE (display.c compose_peer), or 0. Round 5: a topmost
+ * peer is not lifted. */
+const struct u32_window *u32_display_peer(UINT *above);
 void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
 /* fx-wormsmatch: a mouse button message queued (time: the event's) and
  * removed by the program: the click-delay record (input.c). */

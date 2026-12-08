@@ -556,3 +556,22 @@ void host_ddraw_worms_end(void *p) {
   CHECK(!RELEASE(d));
   w32_ddraw_process_exit();
 }
+/* fx-ddrawtop: one DirectDraw object driven step by step by the USER side
+ * (ddrawtop_test.inc), which checks the window's band after each call. */
+void *host_ddraw_object(void) {
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  return d;
+}
+DWORD host_ddraw_coop(void *o, uintptr_t hwnd, DWORD flags) { return COOP((DD *)o, hwnd, flags); }
+DWORD host_ddraw_mode(void *o, DWORD w, DWORD h, DWORD bpp) { return SETMODE((DD *)o, w, h, bpp); }
+void host_ddraw_free(void *o) {
+  CHECK(!RELEASE((DD *)o));
+  w32_ddraw_process_exit();
+}
+/* fx-ddrawtop round 4: the exclusive primary surface (review F6) and the
+ * ddraw-windowed shim's device flag (review F4; w32_shim_current sets it from
+ * SHIMS.INI at DirectDrawCreate, the fixture sets it directly). */
+void *host_ddraw_primary(void *o) { return primary((DD *)o, 0); }
+void host_ddraw_surface_free(void *s) { (void)RELEASE((DD *)s); }
+void host_ddraw_windowed_shim(void *o, int on) { ((struct dd_device *)((DD *)o)->owner)->windowed_shim = !!on; }

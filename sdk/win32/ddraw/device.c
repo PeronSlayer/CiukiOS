@@ -475,10 +475,24 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   if (full && exclusive && exclusive != d)
     return DDERR_EXCLUSIVEMODEALREADYSET;
   if (full && dd_backend == &dd_native_backend) {
-    DDRESULT error = dd_native_exclusive_window(hwnd, !(flags & DDSCL_NOWINDOWCHANGES));
+    /* fx-ddrawtop round 4 (review F4): a title under the ddraw-windowed
+     * shim runs in a desktop window, so DirectDraw leaves its band alone
+     * (no WS_EX_TOPMOST, no restore timer); the activation policy stays. */
+    DDRESULT error = dd_native_exclusive_window(hwnd, !(flags & DDSCL_NOWINDOWCHANGES), !d->windowed_shim);
     if (error) return error;
+    /* fx-ddrawtop: the exclusive level moved to another window; the old one
+     * keeps its band, its restore timer ends (Wine 10.0 wined3d
+     * wined3d_swapchain_state_restore_from_fullscreen). */
+    if ((d->coop & DDSCL_EXCLUSIVE) && d->hwnd && d->hwnd != hwnd)
+      dd_native_exclusive_end(d->hwnd, 0, 0);
   }
   if (normal && (d->coop & DDSCL_EXCLUSIVE)) {
+    /* fx-ddrawtop: DDSCL_NORMAL from exclusive takes the window of this
+     * call out of the topmost band unless this call says NOWINDOWCHANGES,
+     * before the mode is restored (Wine 10.0 ddraw.c
+     * ddraw_set_cooperative_level; native.c dd_native_exclusive_end). */
+    if (dd_backend == &dd_native_backend)
+      dd_native_exclusive_end(d->hwnd, hwnd, !(flags & DDSCL_NOWINDOWCHANGES) && !d->windowed_shim);
     if (dd_backend->release)
       dd_backend->release(d->hwnd);
     dd_lose(d);

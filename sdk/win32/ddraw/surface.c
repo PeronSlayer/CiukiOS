@@ -247,6 +247,13 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
     d->primary = s;
     d->damage_any = 0;
     d->damage_whole = 1; /* fx-scperf: a new primary goes out whole */
+    /* fx-ddrawtop round 4 (review F6): Wine 10.0 resets the device for an
+     * exclusive primary (ddraw/surface.c ddraw_surface_create ->
+     * wined3d_device_reset -> wined3d_swapchain_state_setup_fullscreen),
+     * which gives the window HWND_TOPMOST again and re-arms the 1.5 s
+     * timer unless the band was left alone at SetCooperativeLevel. */
+    if ((d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim && dd_backend == &dd_native_backend)
+      dd_native_exclusive_primary(d->hwnd);
   }
   *out = &s->base.interfaces[c->generation == 7   ? 4
                              : c->generation == 4 ? 3

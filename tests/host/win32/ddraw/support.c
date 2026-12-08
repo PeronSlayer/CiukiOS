@@ -119,9 +119,11 @@ extern void host_resident_wait(uint64_t);
 const struct dd_backend dd_native_backend = {.clock_ns=host_resident_clock,.wait_ns=host_resident_wait};
 void dd_native_start(void) {}
 void dd_native_stop(void) {}
-DDRESULT dd_native_exclusive_window(uintptr_t h, BOOL changes) { (void)h; (void)changes; return 0; }
+DDRESULT dd_native_exclusive_window(uintptr_t h, BOOL changes, BOOL band) { (void)h; (void)band; (void)changes; return 0; }
 BOOL dd_native_window_live(uintptr_t h) { return !!h; }
 DDRESULT dd_native_fullscreen_window(uintptr_t h, DWORD w, DWORD y) { (void)h; (void)w; (void)y; return 0; }
+void dd_native_exclusive_end(uintptr_t o, uintptr_t h, BOOL c) { (void)o; (void)h; (void)c; }
+void dd_native_exclusive_primary(uintptr_t h) { (void)h; }
 void dd_native_record_modes(DWORD g, DWORD f, DWORD w, DWORD h, DWORD b, DWORD n, DWORD s) {
   (void)g; (void)f; (void)w; (void)h; (void)b; (void)n; (void)s;
 }

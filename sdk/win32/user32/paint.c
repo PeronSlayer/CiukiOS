@@ -605,9 +605,12 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   }
   RECT *exclude = acquire_exclude;
   UINT n = 0;
-  BOOL lease_peer=!clip_owner->parent && !clip_owner->lease_wanted && !clip_owner->lease_cds &&
-                  !clip_owner->lease.active && u32_display_leased() &&
-                  clip_owner->handle==GetForegroundWindow();
+  /* fx-ddrawtop round 4 (review F1): the composition order decides what
+   * covers the lease peer (display.c compose_peer): the desktop shows it
+   * above the lease holders and the program's other windows of their band
+   * (a Storm page owned by the topmost game), so none of those clips it. */
+  UINT peer_above = 0;
+  BOOL lease_peer = !clip_owner->parent && u32_display_peer(&peer_above) == clip_owner;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *q = &u32_windows[i];
     if (!q->handle || !IsWindowVisible(q->handle))
@@ -616,7 +619,7 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
       continue;
     /* DESKTOP raises the foreground GDI peer above the retained drawable.
      * Its local TOPMOST bit must not clip all of the console's DC away. */
-    if (lease_peer && !q->parent && (q->lease_wanted || q->lease_cds || q->lease.active)) continue;
+    if (lease_peer && !q->parent && q->z <= peer_above) continue;
     if (((flags & 0x8) && q->parent == h) ||
         (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
          q->parent == clip_owner->parent && q->z > clip_owner->z)) {
