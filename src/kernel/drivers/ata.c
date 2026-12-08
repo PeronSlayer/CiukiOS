@@ -1183,34 +1183,30 @@ static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, vo
         if (r) return r;
     }
 }
-/* fx-safedisc round 2 (F7): the pass-through commands a drive executes
- * without ending its audio play. MMC-3 r10g 5.11 (PLAY AUDIO (10)): "The
- * following commands shall be executed without disturbing the PLAY or SCAN
- * command: REQUEST SENSE, READ SUB-CHANNEL, current position, PAUSE/RESUME,
- * INQUIRY, READ CAPACITY. All other commands that may effect the termination
- * of PLAY or SCAN are implementation specific." TEST UNIT READY is the media
- * poller's own command during play. While the drive plays (or holds a
- * paused play) every other pass-through command is refused, as the MS-DOS
- * CD-ROM Extensions 2.1 driver contract fails a request that needs the
- * head while the drive plays ("Device drivers should fail all requests to
- * the physical device that require head movement when the device is playing
- * and return the request with this bit [busy] and the error bit set"). */
+/* fx-safedisc round 3: the pass-through commands a drive executes without
+ * ending its audio play. MMC-3 r10g 5.11 (PLAY AUDIO (10)): "The following
+ * commands shall be executed without disturbing the PLAY or SCAN command:
+ * REQUEST SENSE, READ SUB-CHANNEL, current position, PAUSE/RESUME, INQUIRY,
+ * READ CAPACITY. All other commands that may effect the termination of PLAY
+ * or SCAN are implementation specific." TEST UNIT READY is the media
+ * poller's own command during play. Every other pass-through command is
+ * sent while the drive plays, as Windows 98's ASPI layer sends it (lead
+ * decision, round 3: round 2's refusal is gone); if the drive ends the play
+ * for it, the play ends, as on Windows 98. Afterwards the kernel asks the
+ * drive (READ SUB-CHANNEL, current position, as atapi_cd_position) so that
+ * its record of its own PLAY AUDIO MSF (MEDIA_CD_PLAY, the tray's EBUSY)
+ * follows what the drive did. */
 static bool passthrough_keeps_play(uint8_t opcode)
 { return opcode == 0x00 || opcode == 0x03 || opcode == 0x12 || opcode == 0x25 || opcode == 0x42; }
-/* Under the channel owner: cd_playing is the kernel's record of its own
- * PLAY AUDIO MSF (MEDIA_CD_PLAY), cleared by STOP or a READ SUB-CHANNEL that
- * no longer reports play; a play that ended on its own leaves it set, so the
- * drive is asked (READ SUB-CHANNEL, current position, as atapi_cd_position)
- * before a command is refused. */
-static bool passthrough_play_busy(struct ata_device *d)
+/* Under the channel owner: cd_playing is cleared by STOP or a READ
+ * SUB-CHANNEL that no longer reports play (or held paused play); a failed
+ * query keeps the record, a medium change has already cleared it. */
+static void passthrough_play_refresh(struct ata_device *d)
 {
-    if (!d->cd_playing) return false;
     uint8_t sub[12] = { 0x42, 0, 0x40, 1, 0, 0, 0, 0, 16 }, data[16] = {0};
     uint32_t n = 0;
-    int e = packet_eh(d, sub, sizeof(sub), data, sizeof(data), &n, atapi_packet_deadline_ms(sub, sizeof(sub)), 0, 0, 0);
-    if (e) return d->cd_playing;          /* a failure keeps the record; a medium change cleared it */
+    if (packet_eh(d, sub, sizeof(sub), data, sizeof(data), &n, atapi_packet_deadline_ms(sub, sizeof(sub)), 0, 0, 0)) return;
     d->cd_playing = n >= 2 && (data[1] == 0x11 || data[1] == 0x12);
-    return d->cd_playing;
 }
 static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, bool check_generation, uint32_t generation,
@@ -1235,7 +1231,6 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
     }
     struct ata_channel *c = d->channel;
     kmutex_lock(&c->mutex);
-    uint64_t owned = now(c);
     d->last_sense_bytes = 0;
     int e;
     if (p[0] == 0x1b && length > 4 && (p[4] & 3) == 2 && d->cd_playing) {
@@ -1244,9 +1239,6 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
     } else if (check_generation && (generation != d->block.media_generation || d->media != ATAPI_READY)) {
         *done = 0;
         e = -FS_EAGAIN;
-    } else if (pass && !passthrough_keeps_play(p[0]) && passthrough_play_busy(d)) {
-        *done = 0;
-        e = -FS_EBUSY;
     } else {
         e = packet_eh(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length), allowed, good, pass);
         /* fx-safedisc: CHECK CONDITION with the unit still up (not stopped or
@@ -1270,9 +1262,11 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
                 if (key == 6 || key == 2) packet_sense_state(d, p, buf);
             }
         }
+        /* Round 3: a pass-through command may have ended the drive's play. */
+        if (pass && d->cd_playing && !passthrough_keeps_play(p[0]) && !c->stopped && !d->block.quarantined)
+            passthrough_play_refresh(d);
     }
     if (pass) {
-        pass->held_ms = (uint32_t)(now(c) - owned);
         uint32_t f = irq_save();
         pass->contended = c->mutex.wait.head != 0;
         irq_restore(f);
@@ -1373,7 +1367,6 @@ uint32_t atapi_passthrough_transfer(const uint8_t *p, unsigned length)
     }
     return bytes > ATAPI_MAX_BYTES ? UINT32_MAX : (uint32_t)bytes;
 }
-uint32_t atapi_clock_ms(struct ata_device *d) { return (uint32_t)now(d->channel); }
 /* F6: the fair hand-off. kmutex_unlock wakes every waiter but hands the
  * channel to none, so a process looping on the pass-through could take it
  * again before a woken waiter runs. After a packet another task waited for,

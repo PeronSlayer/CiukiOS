@@ -103,10 +103,6 @@ struct process {
     struct proc_launch launch;
     uint64_t launch_click_us;
     bool launch_pending;
-    /* fx-safedisc round 2 (F6): this process's MEDIA_CD_SCSI channel budget
-     * (media_cd.c cd_scsi_pace): the channel time it owes, in ms, and the
-     * channel clock (ms, wrapping) of the last update. Zero at creation. */
-    uint32_t cd_scsi_debt_ms, cd_scsi_stamp_ms;
     /* fx-threadprio: POSIX process nice (setpriority PRIO_PROCESS), the
      * value new threads of a native process start from. A child inherits a
      * positive value at spawn, never a negative one. */

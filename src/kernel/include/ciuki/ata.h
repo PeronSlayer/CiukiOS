@@ -296,27 +296,26 @@ int atapi_cd_load(struct ata_device *);                     /* START STOP UNIT L
  * ASPI's data overrun); it is never an HSM failure. A CHECK CONDITION with
  * the unit still up returns -FS_EIO with the drive's sense in `sense`
  * (`sense_bytes` 0 otherwise). Returns -FS_EOPNOTSUPP for a command outside
- * the list, -FS_EFBIG for a transfer above ATAPI_MAX_BYTES and -FS_EBUSY for
- * a command that would end the drive's audio play (F7). `held_ms` is the
- * channel ownership time of the call and `contended` whether another task
- * waited for the channel meanwhile (F6). */
+ * the list and -FS_EFBIG for a transfer above ATAPI_MAX_BYTES. A command is
+ * sent while the drive plays CD audio, as Windows 98 sends it (round 3); the
+ * kernel's play record is refreshed afterwards. `contended` is whether
+ * another task waited for the channel during the packet (F6). */
 struct atapi_passthrough {
     uint32_t drain;        /* internal: the bytes the drive may send beyond the buffer */
     uint32_t done;         /* bytes placed in the buffer */
     uint32_t overrun;      /* bytes read beyond the buffer and discarded */
-    uint32_t held_ms;
     bool contended;
     uint32_t sense_bytes;
     uint8_t sense[ATAPI_SENSE_BYTES];
 };
-/* F6: after a pass-through packet that another task waited for, the caller
- * waits until a waiter owns the channel, at most this long (fair hand-off). */
+/* F6, round 3: after a pass-through packet that another task waited for,
+ * the caller waits until a waiter owns the channel, at most this long (the
+ * fair hand-off: queued requests run between two CD commands). */
 #define ATAPI_HANDOFF_MS 50u
 bool atapi_passthrough_allowed(const uint8_t *packet, unsigned length);
 uint32_t atapi_passthrough_transfer(const uint8_t *packet, unsigned length);
 int atapi_passthrough(struct ata_device *, const uint8_t *packet, unsigned length, void *buffer,
                       uint32_t capacity, struct atapi_passthrough *);
-uint32_t atapi_clock_ms(struct ata_device *); /* the channel clock, for the per-process budget */
 int atapi_cd_range_check(const struct atapi_toc *, uint32_t lba, uint32_t sectors); /* audio only */
 void atapi_lba_to_msf(uint32_t lba, uint8_t msf[3]);
 uint32_t atapi_msf_to_lba(const uint8_t msf[3]);

@@ -4641,14 +4641,13 @@ never retried, always by PIO, sent to the drive whatever its medium state
 commands of atapi_passthrough_allowed reach the drive: device-to-host data
 or none; START STOP UNIT only as a plain spin-up (byte 4 = 01h); no eject,
 tray lock or analog audio transport (MEDIA_CD_TRAY, MEDIA_CD_PLAY and
-MEDIA_CD_PAUSE own those). While the drive plays CD audio (or holds a
-paused play) only TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY
-and READ SUB-CHANNEL reach it (MMC-3 5.11). Same caller rule as
-MEDIA_CD_READ_AUDIO (session or system process); a process that keeps the
-drive's channel busy is paused before its next call once it owes more
-than CIUKI_CD_SCSI_BURST_MS of channel time: at most 5 s per call, so
-back-to-back packets of up to 5 s get half the channel's time in the
-long run.
+MEDIA_CD_PAUSE own those). A command is sent while the drive plays CD
+audio, as Windows 98 sends it: if the drive ends the play for it, the play
+ends (MMC-3 5.11 leaves that to the drive). Same caller rule as
+MEDIA_CD_READ_AUDIO (session or system process). No per-process channel
+budget: one command holds the channel for as long as the drive takes (up
+to its medium deadline), and requests other tasks queued for the channel
+meanwhile run before the caller's next command.
 In: version, size, slot, cdb_length 1..16 (bytes after the drive's packet
 length, 12 or 16, must be zero), cdb, buffer and buffer_bytes (at most
 CIUKI_CD_SCSI_MAX_BYTES; 0 for a command without data), reserved zero.
@@ -4659,8 +4658,8 @@ CIUKI_CD_SCSI_CHECK_CONDITION with the drive's fixed-format sense in
 sense[0..sense_bytes) and done and overrun 0; generation is the drive's
 media generation after the command.
 Errors: ENODEV no drive in the slot; EPERM a command outside the list;
-E2BIG a command whose own transfer exceeds CIUKI_CD_SCSI_MAX_BYTES;
-EBUSY a command that would end the drive's CD audio play; EINVAL a
+E2BIG a command whose own transfer exceeds CIUKI_CD_SCSI_MAX_BYTES (the
+Maximum Transfer Length WNASPI32's host adapter inquiry declares); EINVAL a
 malformed record; EFAULT a bad buffer; ENOMEM no bounce memory; EIO a
 transport failure (timeout, quarantined channel, a drive that sends more
 than the command's own transfer length).
@@ -4672,7 +4671,6 @@ than the command's own transfer length).
 #define CIUKI_CD_SCSI_MAX_BYTES 65536u
 #define CIUKI_CD_SCSI_GOOD 0u
 #define CIUKI_CD_SCSI_CHECK_CONDITION 2u
-#define CIUKI_CD_SCSI_BURST_MS 10000u
 struct ciuki_media_cd_scsi {
     uint32_t version;
     uint32_t size;

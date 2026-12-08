@@ -30,7 +30,7 @@
 #define BAD_COUNT 743u
 static struct {
     uint32_t drives;   /* bit per optical slot holding a drive */
-    int opens, closes, no_medium, fail_open, audio_busy, transport_error;
+    int opens, closes, no_medium, fail_open, audio_playing, transport_error;
     unsigned packets, refused, state_calls, bad_answers, pregap_reads, slot_packets[16];
     struct aspi_exec *mutate;   /* round 2 (F9): an SRB the "other thread" rewrites during the call */
     uint32_t last_buffer_bytes;
@@ -87,11 +87,12 @@ static int scsi(struct ciuki_media_cd_scsi *r) {
     case 0x00: case 0x03: case 0x12: case 0x25: case 0x28: case 0x43: case 0x5a: case 0xb9: case 0xbe: case 0xbb: break;
     default: model.refused++; return -EPERM;
     }
-    /* Round 2: the kernel's refusals before any packet (E2BIG: a transfer
-     * above 64 KiB; EBUSY: the drive plays CD audio) and a transport
-     * failure. */
-    if (c[0] == 0x28 && ((uint32_t)c[7] << 8 | c[8]) * 2048u > 65536u) return -E2BIG;
-    if (model.audio_busy && c[0] != 0x00 && c[0] != 0x03 && c[0] != 0x12 && c[0] != 0x25 && c[0] != 0x42) return -EBUSY;
+    /* The kernel's refusal before any packet (E2BIG: a transfer above
+     * CIUKI_CD_SCSI_MAX_BYTES) and a transport failure. Round 3: a command
+     * reaches the drive while it plays CD audio (no EBUSY); this drive ends
+     * the play for a command that moves the head (MMC-3 5.11). */
+    if (c[0] == 0x28 && ((uint32_t)c[7] << 8 | c[8]) * 2048u > CIUKI_CD_SCSI_MAX_BYTES) return -E2BIG;
+    if (model.audio_playing && c[0] != 0x00 && c[0] != 0x03 && c[0] != 0x12 && c[0] != 0x25 && c[0] != 0x42) model.audio_playing = 0;
     model.packets++; model.slot_packets[r->slot]++;
     if (model.transport_error) return -EIO;
     r->status = CIUKI_CD_SCSI_GOOD; r->sense_bytes = 0; r->done = 0; r->generation = 1;
@@ -437,21 +438,40 @@ static void test_round2(void) {
     /* A short transfer stays SS_COMP with HASTAT_OK (K2). */
     x.h.flags = SRB_DIR_IN | SRB_ENABLE_RESIDUAL_COUNT; x.buf_len = 64;
     CHECK(SendASPI32Command(&x) == SS_PENDING && x.h.status == SS_COMP && x.ha_stat == HASTAT_OK && x.buf_len == 28);
-    /* E2BIG: a packet whose own transfer exceeds the adapter's 64 KiB. */
-    uint8_t read33[10] = {0x28, 0, 0, 0, 0, 0, 0, 0, 33, 0};
-    struct aspi_exec b = x; memcpy(b.cdb, read33, 10); b.cdb_len = 10; b.buf_len = 64;
+    /* Round 3: one limit. The host adapter inquiry's Maximum Transfer
+     * Length (HA_Unique bytes 4-7) is the kernel's CIUKI_CD_SCSI_MAX_BYTES;
+     * a buffer or a packet transfer of exactly that much runs, one byte or
+     * one block more answers SS_BUFFER_TO_BIG (E2BIG from the kernel for the
+     * packet's own transfer). */
+    struct aspi_ha_inquiry hq; memset(&hq, 0, sizeof(hq)); hq.h.cmd = SC_HA_INQUIRY;
+    CHECK(SendASPI32Command(&hq) == SS_COMP);
+    uint32_t declared = (uint32_t)hq.unique[4] | (uint32_t)hq.unique[5] << 8 | (uint32_t)hq.unique[6] << 16 | (uint32_t)hq.unique[7] << 24;
+    CHECK(declared == CIUKI_CD_SCSI_MAX_BYTES && declared == 65536u);
+    static uint8_t whole[65536 + 2048];
+    uint8_t read32[10] = {0x28, 0, 0, 0, 0, 40, 0, 0, (uint8_t)(declared / 2048), 0};
+    struct aspi_exec b = x; memcpy(b.cdb, read32, 10); b.cdb_len = 10; b.buf_len = declared; b.buf_pointer = (uint32_t)(uintptr_t)whole;
+    unsigned before = model.packets;
+    CHECK(SendASPI32Command(&b) == SS_PENDING && b.h.status == SS_COMP && b.ha_stat == HASTAT_OK && model.packets == before + 1);
+    CHECK(whole[0] == lba_byte(40, 0) && whole[declared - 1] == lba_byte(40 + declared / 2048 - 1, 2047));
+    b.buf_len = declared + 1; b.h.flags = SRB_DIR_IN;
+    CHECK(SendASPI32Command(&b) == SS_PENDING && b.h.status == SS_BUFFER_TO_BIG && model.packets == before + 1);
+    uint8_t read33[10] = {0x28, 0, 0, 0, 0, 0, 0, 0, (uint8_t)(declared / 2048 + 1), 0};
+    b = x; memcpy(b.cdb, read33, 10); b.cdb_len = 10; b.buf_len = 64;
     CHECK(SendASPI32Command(&b) == SS_PENDING && b.h.status == SS_BUFFER_TO_BIG && strstr(diag_log, "aspi-transfer-too-big;"));
-    /* EBUSY: the drive plays CD audio; INQUIRY still answers. */
-    model.audio_busy = 1;
+    CHECK(model.packets == before + 1);
+    /* Round 3 (lead decision, Windows 98): while the drive plays CD audio a
+     * command is sent; the drive ends the play for a READ, as on Windows 98.
+     * Nothing answers SS_ASPI_IS_BUSY. INQUIRY keeps the play. */
+    model.audio_playing = 1;
     uint8_t read1[10] = {0x28, 0, 0, 0, 0, 20, 0, 0, 1, 0};
     static uint8_t sector[2048];
     struct aspi_exec rd = {.h = {.cmd = SC_EXEC_SCSI_CMD, .flags = SRB_DIR_IN}, .target = 0, .cdb_len = 10, .sense_len = 14,
                            .buf_len = 2048, .buf_pointer = (uint32_t)(uintptr_t)sector};
     memcpy(rd.cdb, read1, 10);
-    CHECK(SendASPI32Command(&rd) == SS_PENDING && rd.h.status == SS_ASPI_IS_BUSY && strstr(diag_log, "aspi-cd-audio-busy;"));
-    x.buf_len = 64; CHECK(SendASPI32Command(&x) == SS_PENDING && x.h.status == SS_COMP);
-    model.audio_busy = 0;
+    x.buf_len = 64; before = model.packets;
+    CHECK(SendASPI32Command(&x) == SS_PENDING && x.h.status == SS_COMP && model.audio_playing && model.packets == before + 1);
     CHECK(SendASPI32Command(&rd) == SS_PENDING && rd.h.status == SS_COMP && sector[0] == lba_byte(20, 0));
+    CHECK(!model.audio_playing && model.packets == before + 2 && !strstr(diag_log, "busy"));
     /* A transport failure: the command timed out (HASTAT_COMMAND_TIMEOUT). */
     model.transport_error = 1;
     CHECK(SendASPI32Command(&rd) == SS_PENDING && rd.h.status == SS_ERR && rd.ha_stat == HASTAT_COMMAND_TIMEOUT);
@@ -469,7 +489,8 @@ static void test_round2(void) {
     model.mutate = &x;
     CHECK(SendASPI32Command(&x) == SS_PENDING && x.h.status == SS_COMP && model.last_buffer_bytes == 64 && x.buf_len == 28);
     model.mutate = 0;
-    puts("PASS fx-safedisc wnaspi32 round 2: scan at DLL_PROCESS_ATTACH, descriptor closed at detach, overrun as HASTAT_DO_DU (SS_COMP with a direction flag), SS_BUFFER_TO_BIG above 64 KiB, SS_ASPI_IS_BUSY during CD audio, HASTAT_COMMAND_TIMEOUT, residual on CHECK CONDITION, SRB fields read once");
+    puts("PASS fx-safedisc wnaspi32 round 2: scan at DLL_PROCESS_ATTACH, descriptor closed at detach, overrun as HASTAT_DO_DU (SS_COMP with a direction flag), SS_BUFFER_TO_BIG above 64 KiB, HASTAT_COMMAND_TIMEOUT, residual on CHECK CONDITION, SRB fields read once");
+    puts("PASS fx-safedisc wnaspi32 round 3: SS_BUFFER_TO_BIG exactly above the declared Maximum Transfer Length (65536 = CIUKI_CD_SCSI_MAX_BYTES; 64 KiB READ(10) runs), commands sent during CD audio (no SS_ASPI_IS_BUSY)");
 }
 
 int main(void) {

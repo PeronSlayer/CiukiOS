@@ -1,4 +1,4 @@
-# fx-safedisc: SafeDisc 2 as Windows 98 runs it (rounds 1 and 2, 2026-12-08)
+# fx-safedisc: SafeDisc 2 as Windows 98 runs it (rounds 1–3, 2026-12-08)
 
 Directive: `docs/directives/fx-safedisc.md`. Owner decision 2026-12-08 14:55:
 support SafeDisc 2 without bypassing, cracking or patching it; CiukiOS provides
@@ -182,9 +182,9 @@ the questions list and the Q11 row of the review table.
 | --- | --- |
 | Raw sector content | The readable sectors of a data disc are already readable through the mounted volume by the same callers; raw headers, EDC/ECC and sub-channel add no user data. |
 | Drive state | Only SET CD SPEED and spin-up change drive state (round 2, F3: START STOP UNIT only with byte 4 exactly 01h: Start, no LoEj, Power Conditions 0); eject, lock, stop, power-condition changes, audio transport and mode pages are refused. |
-| CD audio | Round 2 (F7): while the drive plays (or holds a paused play) for MEDIA_CD_PLAY, a pass-through command that moves the head is refused with EBUSY before any packet (MSX busy rule); TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY and READ SUB-CHANNEL still pass (MMC3 §5.11). |
+| CD audio | Round 3 (lead decision, as Windows 98): a pass-through command is sent while the drive plays CD audio. A drive that ends the play for it ends it, as on Windows 98 (MMC3 §5.11 leaves this to the drive), and the kernel's play record follows the drive (section 8.2). One session's program can therefore end another session's CD audio by reading the disc, as any Windows 98 process can. Round 2's EBUSY refusal is gone. |
 | Cross-session | The caller rule equals CD audio's; a process of a background session could still read the disc in the drive. Same as Windows 98 (any process). |
-| Channel occupancy | A read of a mastered-unreadable sector holds the channel for the drive's retries (3–6 s, deadline 30 s). Round 2 (F6): a per-process budget (10 s burst, at most half the channel time over the long run, pauses of at most 5 s) and a fair hand-off after each pass-through packet (section 7.2); see the topology note there. |
+| Channel occupancy | A read of a mastered-unreadable sector holds the channel for the drive's retries (3–6 s, deadline 30 s). Round 3 (lead decision): no per-process budget, as Windows 98 has none; after each pass-through packet that another task waited for, the fair hand-off lets the queued requests (the system disk's among them) run before the caller's next CD command (section 8.1). On a channel shared with the system disk, a disc check delays the disk by at most one CD command at a time; see the topology note in 7.2. |
 | Firmware | Vendor-specific and write-buffer commands never reach the drive. |
 
 ## 5. Verification
@@ -236,13 +236,16 @@ results are in `build/codex/safedisc-report.md` ("Round 2").
 | F3 (START STOP power conditions) | Allowed only when byte 4 is exactly 01h and byte 1 has no bit other than Immed. | `ata.c` `atapi_passthrough_allowed` | refused: 51h, 31h, 21h, LoEj, reserved bits |
 | F4 (REQUEST SENSE swallows UNIT ATTENTION) | A pass-through REQUEST SENSE reads at least the 18 fixed-format bytes; a UNIT ATTENTION or NOT READY it consumes updates the drive's media state as the kernel's own sense handling does (`packet_sense_state`), then the caller gets its own allocation. | `ata.c` `packet_sense_state`, `packet_admit` | UA consumed with allocation 4: generation +1, ATAPI_CHANGED; NO SENSE leaves the state; allocation 18 into 8: overrun 10 |
 | F5 (SET CD SPEED deadline) | BBh has ATAPI_MEDIUM_MS. | `ata.c` `atapi_packet_deadline_ms` | deadline check |
-| F6 (channel occupancy) | Per-process budget and fair hand-off (7.2). | `media_cd.c` `cd_scsi_pace`/`cd_scsi_charge`; `ata.c` `passthrough_handoff`; `process.h` | 12 s packet → 2 s pause; pause ≤ 5 s; debt capped; 30 back-to-back 2 s packets take 105–115 s; 8 s packets each followed by a 5 s pause; hand-off after one sleep, bounded at 50 ms, none without a waiter |
-| F7 (CD audio) | Refused while the drive plays (7.4). | `ata.c` `passthrough_keeps_play`, `passthrough_play_busy`, `packet_admit` | EBUSY with a READ SUB-CHANNEL refresh; the commands that keep play pass; a paused play is busy; a completed play clears the record |
+| F6 (channel occupancy) | Per-process budget and fair hand-off (7.2). **Round 3: the budget is removed; the hand-off stays (8.1).** | `media_cd.c` `cd_scsi_pace`/`cd_scsi_charge`; `ata.c` `passthrough_handoff`; `process.h` | 12 s packet → 2 s pause; pause ≤ 5 s; debt capped; 30 back-to-back 2 s packets take 105–115 s; 8 s packets each followed by a 5 s pause; hand-off after one sleep, bounded at 50 ms, none without a waiter |
+| F7 (CD audio) | Refused while the drive plays (7.4). **Round 3: the refusal is removed; the command is sent (8.2).** | `ata.c` `passthrough_keeps_play`, `passthrough_play_busy`, `packet_admit` | EBUSY with a READ SUB-CHANNEL refresh; the commands that keep play pass; a paused play is busy; a completed play clears the record |
 | F8 (spin lock) | The adapter scan runs once at DLL_PROCESS_ATTACH (`WnaspiMain`, `/entry:WnaspiMain@12`); no lock. Windows 98 reads the count at load. | `wnaspi32.c`, `scripts/win32/wnaspi32.py` | scan at attach, no first-use scan |
 | F9 (DLL nits) | SRB fields read once into locals; transport failure → HASTAT_COMMAND_TIMEOUT (0Bh); DLL_PROCESS_DETACH closes `/dev/media` (no descriptor per load cycle); residual set on CHECK CONDITION. | `wnaspi32.c` | concurrent rewrite of SRB_BufLen/SenseLen/CDBLen during the call; 4 load/unload cycles = 4 opens, 4 closes |
 | F10 (counters) | `passthrough_packets`/`passthrough_checks` removed (written unlocked, read nowhere). | `ata.h` | build |
 
 ### 7.2 Channel budget and topology (F6)
+
+Round 3 removed the budget described in this section; the hand-off and the
+topology stand (section 8.1).
 
 Each call adds the time its packet held the channel to the process's debt;
 the time the process spends without the channel pays it back one ms per ms.
@@ -266,7 +269,7 @@ Effect:
 Topology:
 - The T23's CD-ROM is the secondary master, slot 2 (`docs/design/optical-drive-binding.md:15`, from the T23 log).
 - The `qemu-t23` acceptance twin attaches it at the same position (`scripts/test/acceptance.py:1090`); `run.py` uses the secondary slave.
-- No machine record puts the CD on the system disk's channel. A desktop with the CD as primary slave would share it, and the budget bounds the system disk's wait there.
+- No machine record puts the CD on the system disk's channel. A desktop with the CD as primary slave would share it; since round 3 the system disk's queued requests run between two CD commands there (8.1).
 - The E500's and the desktops' placement is not recorded (`docs/design/hardware-baseline.md`, "Optical drive placement").
 
 ### 7.3 Configuration Manager keys (D3)
@@ -314,6 +317,9 @@ Not from Windows:
 
 ### 7.4 Deliberate differences from Windows 98 (round 2)
 
+Round 3 removed the CD audio refusal and the budget, accepted the 64 KiB
+limit and the transport failure code (section 8).
+
 - **CD audio busy (F7):** while MEDIA_CD_PLAY's play (or pause) is current, a pass-through command other than TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY and READ SUB-CHANNEL is refused before any packet: kernel EBUSY, DLL SS_ASPI_IS_BUSY (logged once, `aspi-cd-audio-busy`).
   - Windows 98's APIX sends the command, and MMC-3 §5.11 leaves its effect on play to the drive.
   - The MSCDEX 2.1 driver contract (MSX) fails head-moving requests during play with the busy bit. This keeps one session's CD audio from being ended by another session's program.
@@ -321,3 +327,102 @@ Not from Windows:
 - **Oversized CDB transfer (F2):** a CDB whose own transfer length exceeds 64 KiB is refused (E2BIG → SS_BUFFER_TO_BIG) even when the SRB buffer is smaller. Windows 98 sends it, and the excess is an overrun.
 - **Budget (F6):** described in 7.2.
 - **Transport failure (F9):** HASTAT_COMMAND_TIMEOUT (0Bh) instead of round 1's HASTAT_SEL_TO (11h, selection timeout: no device), as the review asked. The ASPI headers (S1, S3) also define HASTAT_TIMEOUT (09h). Which value APIX returns for a timed-out ATAPI packet is not established: S10 examined export behaviour only.
+
+## 8. Round 3 (2026-12-08): the lead's decisions on round 2
+
+Directive `docs/directives/fx-safedisc.md`, "Round 3". Commands, exit codes and
+the mutation results are in `build/codex/safedisc-report.md` ("R3").
+
+### 8.1 No per-process channel budget; the fair hand-off stays
+
+- Removed: the debt, the 10 s burst, the 5 s pause, the 15 s cap
+  (`CIUKI_CD_SCSI_BURST_MS`, `media_cd.c` `cd_scsi_pace`/`cd_scsi_charge`,
+  `struct process` `cd_scsi_debt_ms`/`cd_scsi_stamp_ms`, `atapi_clock_ms`,
+  `atapi_passthrough.held_ms`), with their tests and mutants. Windows 98 has
+  no such limit, and AGENTS.md forbids caps the owner has not approved.
+- A command keeps its drive's deadline (READ and READ CD: the medium
+  deadline, SET CD SPEED: ATAPI_MEDIUM_MS since round 2).
+- Kept: `ata.c` `passthrough_handoff`. After a pass-through packet during
+  which another task queued for the IDE channel, the caller waits until a
+  waiter owns the channel (at most `ATAPI_HANDOFF_MS`, 50 ms, if the waiter
+  never runs), so the queued requests, the system disk's among them, run
+  between two CD commands. Without a waiter there is no wait.
+- Source: the Windows 98 Resource Kit (RK, chapter 28, `wrkc28_5.htm`) names
+  the I/O Supervisor as the layer that "receives requests from VFAT and CDFS
+  file systems and loads the drivers for accessing local disk devices and
+  drives, including SCSI and IDE", and its port drivers ("Port drivers
+  (such as SCSIPORT, ESDI_506, and NEC)", Table 28.3) drive the adapter, so
+  the disk's and the CD's requests on one IDE channel meet in IOS and
+  ESDI_506 as they meet in CiukiOS's channel mutex. The DDK pages on IOS request
+  queueing were not reachable (the Windows 95 DDK index on techshelps.github.io
+  answers 404), so the exact order IOS gives two devices' queues is not
+  established. The hand-off gives the order the lead asked for: what queued
+  during a CD command runs before the next one.
+
+Host evidence (`tests/host/atapi_test.inc` `test_media_cd_scsi`):
+- a 12 s command completes on the drive's time and the next command is not
+  paused;
+- 30 back-to-back commands of 2 s each take 60 s (round 2: 105–115 s);
+- a system-disk request queued during each of 8 consecutive CD commands owns
+  the channel after that command and before the next one reaches the drive
+  (one disk turn between every two CD commands);
+- a waiter that never runs holds the caller 50 ms; no waiter, no wait.
+
+### 8.2 CD audio: commands are sent, as on Windows 98
+
+- Removed: the EBUSY refusal while MEDIA_CD_PLAY's play or pause is current
+  (`passthrough_play_busy` and the `packet_admit` branch), the kernel's EBUSY
+  mapping in `cd_scsi`, and the DLL's SS_ASPI_IS_BUSY answer
+  (`aspi-cd-audio-busy`).
+- A command is sent while the drive plays. If the drive ends the play for it,
+  the play ends (MMC3 §5.11: "All other commands that may effect the
+  termination of PLAY or SCAN are implementation specific").
+- After a command other than TEST UNIT READY, REQUEST SENSE, INQUIRY, READ
+  CAPACITY and READ SUB-CHANNEL, while the kernel's play record is set, the
+  kernel asks the drive once (READ SUB-CHANNEL, current position, still
+  under the channel owner: `passthrough_play_refresh`). Its record of its
+  own PLAY AUDIO MSF (`cd_playing`: MEDIA_CD_TRAY's EBUSY while playing,
+  MEDIA_CD_PLAY state) then follows what the drive did. The caller's
+  answer, including its own CHECK CONDITION sense, is taken before the query.
+- Kept (round 1, CiukiOS user-security rule for a non-administrator caller,
+  `docs/design/user-security-kernel.md` MEDIA_CD_SCSI row): eject, stop,
+  tray lock, the analog audio transport (play, pause/resume, stop), writes,
+  format, MODE SELECT, power conditions, key exchange, vendor and firmware
+  commands never reach the drive through the pass-through.
+
+Host evidence: a READ(10) during play reaches the drive and is followed by
+one query; INQUIRY, READ CAPACITY, TEST UNIT READY and READ SUB-CHANNEL cost
+no query; with a drive that ends play on a head-moving command, SEEK, READ
+CD, SET CD SPEED and READ TOC each reach it, the record clears after the
+first and no further query follows; a paused play is ended by a READ; a
+CHECK CONDITION during play keeps the caller's MEDIUM ERROR sense and still
+refreshes the record. DLL: INQUIRY and READ during play complete SS_COMP;
+nothing answers SS_ASPI_IS_BUSY.
+
+### 8.3 One transfer limit: the adapter's declared Maximum Transfer Length
+
+- WNASPI32's SC_HA_INQUIRY puts `ASPI_MAX_TRANSFER` in HA_Unique bytes 4–7.
+  The Windows 95 DDK (S2, `S2FA3.HTM`, "Host Adapter Inquiry Command") lists
+  "Byte 7-4: Maximum Transfer Length"; SS_BUFFER_TO_BIG means "The ASPI
+  manager cannot handle the given transfer size" (`S2FA6.HTM`, "Execute SCSI
+  I/O Command").
+- `ASPI_MAX_TRANSFER` is `CIUKI_CD_SCSI_MAX_BYTES` (65536). `media_cd.c` now
+  asserts at compile time that it equals the driver's `ATAPI_MAX_BYTES`. The
+  DLL answers SS_BUFFER_TO_BIG for a buffer above it, and for a CDB whose own
+  transfer is above it (kernel E2BIG). So the refusal limit is the limit the
+  adapter declares.
+- The value Windows 98 SE's APIX declares for an ESDI_506 adapter is not
+  established from a primary source: the DDK does not say where the field
+  comes from, and S10 examined export behaviour only.
+- Host evidence: the DLL's HA inquiry reports 65536 = CIUKI_CD_SCSI_MAX_BYTES;
+  a READ(10) of exactly 32 blocks into a 64 KiB buffer reaches the drive and
+  completes; a 64 KiB + 1 buffer and a 33-block CDB answer SS_BUFFER_TO_BIG
+  without a packet. Kernel: a 32-block CDB passes, 33 is E2BIG before the
+  bounce run.
+
+### 8.4 Accepted as recorded
+
+- Transport failure: HASTAT_COMMAND_TIMEOUT (0Bh) (7.4).
+- The D3 details (7.3): HKDD node names, `Status`, controller names beyond the
+  secondary, an administrator's own key at a drive's name.
+- D1, D2 and D4 still wait for the owner; no ring-0 code was written.

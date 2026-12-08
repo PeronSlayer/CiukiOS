@@ -5208,7 +5208,6 @@ static const struct expectation expectations[] = {
     /* fx-safedisc round 2: the per-process channel budget's burst (F6) and
      * the overrun count (F2); the record grows from 76 to 80 bytes before
      * its first release. */
-    {"constant.CIUKI_CD_SCSI_BURST_MS", CIUKI_CD_SCSI_BURST_MS, 10000u},
     {"sizeof.ciuki_media_cd_scsi", sizeof(struct ciuki_media_cd_scsi), 80u},
     {"alignof.ciuki_media_cd_scsi", _Alignof(struct ciuki_media_cd_scsi), 4u},
     {"offsetof.ciuki_media_cd_scsi.version", __builtin_offsetof(struct ciuki_media_cd_scsi, version), 0u},

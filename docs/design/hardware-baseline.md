@@ -40,8 +40,11 @@ T23 log), and the `qemu-t23` acceptance twin attaches it there
 (`scripts/test/acceptance.py`); the system disk is the primary master, so
 the CD does not share its channel. The E500's and the desktop classes'
 placement is not recorded; a desktop with the CD as primary slave shares
-the system disk's channel, where the per-process MEDIA_CD_SCSI budget
-(`docs/validation/fx-safedisc.md` 7.2) bounds the disk's wait.
+the system disk's channel. There a MEDIA_CD_SCSI command holds the channel
+for as long as the drive takes, as on Windows 98, and the system disk's
+queued requests run before that program's next CD command (the fair
+hand-off; round 3 removed the per-process budget,
+`docs/validation/fx-safedisc.md` section 8).
 
 Pentium/MMX and the AMD K6 family lack the required integer CMOV baseline
 and are unsupported. Earlier VIA C3 variants are not covered by the Nehemiah

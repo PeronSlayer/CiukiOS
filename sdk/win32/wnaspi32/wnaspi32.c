@@ -28,10 +28,12 @@
  * answers (ILLEGAL REQUEST, 20/00) and named once in the log. Data the drive
  * sent beyond SRB_BufLen (the kernel discards it) completes SS_COMP with
  * HASTAT_DO_DU, as Windows 98's APIX reports a data overrun to a Win32
- * caller that set a direction flag (SS_ERR without one); a command the
- * kernel holds back while the drive plays CD audio answers SS_ASPI_IS_BUSY
- * (the MS-DOS CD-ROM Extensions' busy error); a command whose own transfer
- * exceeds the adapter's 64 KiB answers SS_BUFFER_TO_BIG.
+ * caller that set a direction flag (SS_ERR without one). A command is sent
+ * while the drive plays CD audio, as Windows 98 sends it. A buffer or a
+ * command whose own transfer exceeds the Maximum Transfer Length the host
+ * adapter inquiry declares (HA_Unique bytes 4-7: ASPI_MAX_TRANSFER, the
+ * kernel's CIUKI_CD_SCSI_MAX_BYTES, 64 KiB) answers SS_BUFFER_TO_BIG ("The
+ * ASPI manager cannot handle the given transfer size", Windows 95 DDK).
  *
  * Completion: execute and reset requests run synchronously, fill the SRB,
  * then signal SRB_EVENT_NOTIFY's event or call SRB_POSTING's routine, and
@@ -203,7 +205,6 @@ static uint8_t exec(struct aspi_exec *x) {
   if (e == -ENODEV) return SS_NO_DEVICE;
   if (e == -ENOMEM) return SS_INSUFFICIENT_RESOURCES;
   if (e == -E2BIG) { note_once(7, "aspi-transfer-too-big"); return SS_BUFFER_TO_BIG; }
-  if (e == -EBUSY) { note_once(8, "aspi-cd-audio-busy"); return SS_ASPI_IS_BUSY; }
   if (e == -EINVAL || e == -EFAULT) return SS_INVALID_SRB;
   /* Round 2 (F9): a transport failure (timeout, failed channel) is the
    * command timing out, not a selection timeout (no device). */
