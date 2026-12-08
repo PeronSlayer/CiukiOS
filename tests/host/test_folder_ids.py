@@ -108,6 +108,8 @@ USER = {
     'apps/control/rating_storage.h': ('retain', 'PICS service files: persisted identity strings (see rating_service.h)'),
     'apps/desktop/areatest_desk.c': ('helper', ['apps/desktop/areatest_desk.c']),
     'apps/desktop/desktop.c': ('helper', ['apps/desktop/desktop.c']),
+    'apps/desktop/customize_io.h': ('helper', ['apps/desktop/customize_io.h', 'apps/desktop/customize_runtime.inc']),
+    'apps/desktop/display_default.h': ('helper', ['apps/desktop/settings_io.c', 'apps/desktop/desktop.c']),
     'apps/desktop/firstboot_native.c': ('retain', 'paths below an explicit volume root (FB_ROOT), whose layout is that '
                                                   'volume\'s, not the session\'s'),
     'apps/desktop/folder.c': ('retain', 'a placeholder string of the clipboard job, never opened'),
