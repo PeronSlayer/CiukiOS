@@ -774,6 +774,22 @@ class Services:
             index += 1
 
 
+class OpenedProcess:
+    """fx-comclean: a process handle from OpenProcess. It waits on and queries
+    the process as the creator's handle does, but leaves the child's output
+    log to its creator (Child.finish reads it once)."""
+    def __init__(self, child):
+        self.child, self.process = child, child.process
+
+    @property
+    def terminated(self):
+        return self.child.terminated
+
+    def finish(self, timeout):
+        self.process.wait(timeout=timeout)
+        return self.process.returncode, None
+
+
 class Child:
     def __init__(self, process, worker, log, session):
         self.process, self.worker, self.log, self.session = process, worker, log, session
@@ -1536,6 +1552,18 @@ class Session:
                     if action == 1: a[15] = 183
                 else: self.service.named[key] = value
             a[14] = self.add(Handle(kind, value, name or '', flags=a[10] & 1))
+        elif action == 2 and kind == 1:
+            # fx-comclean: OpenProcess by id, as the kernel opens a process's
+            # identity object (src/kernel/proc/win32/objects.c: SYNCHRONIZE and
+            # query access to any process, error 6 for an unknown id). H1 ids
+            # are the Linux PIDs of the sessions; the newest one wins.
+            with self.service.lock:
+                found = [c for c in self.service.children if c.process.pid == a[12]]
+            if not found:
+                a[15] = 6
+                return
+            live = [c for c in found if c.process.poll() is None]
+            a[14] = self.add(Handle(1, OpenedProcess((live or found)[-1]), '', access=a[9], flags=a[10] & 1))
         elif action == 3:
             self.close_handle(handle); a[14] = 1
         elif action == 9:

@@ -236,8 +236,9 @@ class LocalServerTests(unittest.TestCase):
         and IUnknown marshalling), a second client, REGCLS_SINGLEUSE, remote
         activation refused, a crash, a quitting and a silent server, the
         fx-comclean orphan cases (a client killed or exiting while it holds
-        references: its server leaves; a second client keeps it alive) and
-        /UnregServer. Every server leaves by itself; no call waits forever."""
+        references: its server leaves; a second client keeps it alive; a
+        holder of a proxy to the client's own object, killed or released
+        normally, takes none of the client's references) and /UnregServer. Every server leaves by itself; no call waits forever."""
         from scripts.win32 import oleoop_fixture
         from . import test_is5boot
         upper, _ = h1_inputs(self)
@@ -261,28 +262,40 @@ class LocalServerTests(unittest.TestCase):
                      'sta-getidsofnames', 'sta-invoke', 'sta-serviceprovider', 'sta-queryservice', 'sta-unknown',
                      'client2', 'single-first', 'single-second', 'remote', 'crash-create', 'crash-call',
                      'crash-after', 'quit', 'silent', 'orphan-killed', 'orphan-exit', 'orphan-stays',
-                     'orphan-shared', 'unregserver'):
+                     'orphan-shared', 'orphan-share-killed', 'orphan-share-exit', 'orphan-share-gone',
+                     'unregserver'):
             self.assertIn(step, steps)
         self.assertEqual(steps['remote'][0], '80040154')   # REGDB_E_CLASSNOTREG: no DCOM network activation
         for step in ('crash-call', 'crash-after', 'quit', 'silent'):
             self.assertGreaterEqual(int(steps[step][0], 16), 0x80000000, step)   # an error, in bounded time
         # fx-comclean: a holder ended without releasing (killed, then exiting);
         # the orphan server's last Release ran and it left within the bound.
-        for step in ('orphan-killed', 'orphan-exit', 'orphan-stays', 'orphan-shared'):
+        # Round 2: the holder of a proxy to the client's own object ends
+        # (killed, then after its own release) and the client's calls still
+        # succeed: RPCSS released only what the holder held.
+        for step in ('orphan-killed', 'orphan-exit', 'orphan-stays', 'orphan-shared',
+                     'orphan-share-killed', 'orphan-share-exit', 'orphan-share-gone'):
             self.assertEqual(steps[step][0], '00000000', (step, steps[step]))
-        for step in ('orphan-killed', 'orphan-exit', 'orphan-shared'):
+        for step in ('orphan-killed', 'orphan-exit', 'orphan-shared', 'orphan-share-gone'):
             self.assertLess(int(steps[step][1]), 20000, step)
         holders = roles.get('holder', [])
-        self.assertEqual(sorted(code for code, _ in holders), [0, 99, 99])   # exit, killed twice
+        self.assertEqual(sorted(code for code, _ in holders), [0, 0, 99, 99, 99])   # exit twice, killed three times
         for _, holder_steps in holders:
             self.assertEqual(next(iter(holder_steps.values()))[0], '00000000')
+        # The share holders called the client's own server (the same process).
+        shared = [s for _, s in holders if 'share-kill' in s or 'share-exit' in s]
+        self.assertEqual(len(shared), 2)
+        for holder_steps in shared:
+            pid = next(iter(holder_steps.values()))[1]
+            self.assertEqual(pid, steps['orphan-share-killed'][1])
         self.assertEqual(code, 0)
         self.assertEqual(len(client), 1)
         # One single-threaded apartment server for both clients (REGCLS_MULTIPLEUSE,
         # no server for the remote request); two REGCLS_SINGLEUSE servers.
-        # Three orphan servers: one per holder case (killed, exited), one shared.
+        # Four orphan servers: one per holder case (killed, exited), one for
+        # orphan-stays/shared and one for the object shared with two holders.
         for role, count in (('regserver', 1), ('unregserver', 1), ('client2', 1), ('sta', 1), ('single', 2),
-                            ('crash', 1), ('quit', 1), ('silent', 1), ('orphan', 3), ('holder', 3)):
+                            ('crash', 1), ('quit', 1), ('silent', 1), ('orphan', 4), ('holder', 5)):
             self.assertEqual(len(roles.get(role, [])), count, role)
         for role in ('regserver', 'unregserver', 'client2', 'sta', 'single', 'silent', 'orphan'):
             for exit_code, _ in roles[role]:
@@ -297,7 +310,7 @@ class LocalServerTests(unittest.TestCase):
         self.assertEqual(roles['quit'][0][0], 7)
         images = [c.session.image.rsplit('\\', 1)[-1].lower() for c in service.children]
         self.assertEqual(images.count('rpcss.exe'), 1)
-        self.assertEqual(images.count('oopcom.exe'), 16)
+        self.assertEqual(images.count('oopcom.exe'), 19)
 
 
 FIXTURE_HOMES = {

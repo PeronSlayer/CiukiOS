@@ -266,7 +266,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | shell32.dll | `0x74220000` | 3,293,184 | 3,293,184 | 804 | 3 | 3,490 | `27f431776f890a77` | reused, qualified (staged builtin) |
 | shlwapi.dll | `0x74550000` | 352,256 | 352,256 | 86 | 3 | 83 | `5adf31e74026c1f4` | reused, qualified (staged builtin) |
 | ole32.dll | `0x745b0000` | 630,784 | 630,784 | 154 | 2 | 70 | `75aad80d0db7743f` | reused, qualified (staged builtin) |
-| combase.dll | `0x74650000` | 270,336 | 270,336 | 66 | 3 | 0 | `0bbf2013e7bd009d` | reused, qualified (staged builtin) |
+| combase.dll | `0x74650000` | 270,336 | 270,336 | 66 | 3 | 0 | `5d83c319c6a4d195` | reused, qualified (staged builtin) |
 | oleaut32.dll | `0x746a0000` | 540,672 | 659,456 | 132 | 31 | 53 | `98da69c3fce2f19b` | reused, qualified (staged builtin) |
 | rpcrt4.dll | `0x74750000` | 434,176 | 434,176 | 106 | 3 | 3 | `aae0ef02feb035e2` | reused, qualified (staged builtin) |
 | riched20.dll | `0x747c0000` | 405,504 | 417,792 | 99 | 7 | 25 | `4711e2afd270b7ed` | reused, qualified (staged builtin) |
@@ -333,7 +333,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0051-directplay-delete-player.patch` | `1bdff1651173aaa9` |
 | `0052-directplay-group-messages.patch` | `d758c90d41de8f66` |
 | `0053-directplay-session-control.patch` | `531c03e2cf95fbec` |
-| `0054-combase-client-rundown.patch` | `502593d62da59020` |
+| `0054-combase-client-rundown.patch` | `18e58c3c62e2e80b` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 
@@ -498,37 +498,37 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 
 | DLL | H0 binding | H0 DllMain attach/detach (observed) | H1 outcome | H1 DllMain attach TRUE | H1 detach | Kernel records ENOSYS | w32srv requests |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
-| actxprxy.dll | bound | 10/10 | loaded | 9/9 | 9 | 12 | 0 |
-| advcrypt.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
-| advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 14 | 0 |
-| bcrypt.dll | bound | 4/4 | loaded | 4/4 | 4 | 12 | 0 |
-| cabinet.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
-| combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 12 | 0 |
-| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 34 | 44 |
-| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 34 | 44 |
-| coml2.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
+| actxprxy.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| advcrypt.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 13 | 0 |
+| bcrypt.dll | bound | 4/4 | loaded | 4/4 | 4 | 11 | 0 |
+| cabinet.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
+| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 33 | 44 |
+| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 33 | 44 |
+| coml2.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
 | dplay.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
-| dplayx.dll | bound | 10/10 | loaded | 9/9 | 9 | 12 | 0 |
-| dpwsockx.dll | bound | 4/4 | loaded | 3/3 | 3 | 12 | 0 |
-| msi.dll | bound | 15/15 | loaded | 14/14 | 14 | 34 | 44 |
+| dplayx.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| dpwsockx.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
+| msi.dll | bound | 15/15 | loaded | 14/14 | 14 | 33 | 44 |
 | msimsg.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
-| msisip.dll | bound | 9/9 | loaded | 8/8 | 8 | 12 | 0 |
-| mspatcha.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
-| msvcrt.dll | bound | 2/2 | loaded | 2/2 | 2 | 12 | 0 |
-| odbccp32.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
-| ole32.dll | bound | 8/8 | loaded | 7/7 | 7 | 12 | 0 |
-| oleaut32.dll | bound | 9/9 | loaded | 8/8 | 8 | 12 | 0 |
-| oledlg.dll | bound | 14/14 | loaded | 13/13 | 13 | 34 | 54 |
-| riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 12 | 8 |
-| riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 12 | 10 |
-| rpcrt4.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
-| rsaenh.dll | bound | 5/5 | loaded | 5/5 | 5 | 12 | 0 |
-| serialui.dll | bound | 4/4 | loaded | 3/3 | 3 | 12 | 0 |
-| setupapi.dll | bound | 7/7 | loaded | 6/6 | 6 | 14 | 0 |
-| shcore.dll | bound | 3/3 | loaded | 3/3 | 3 | 12 | 0 |
-| shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 12 | 0 |
-| shlwapi.dll | bound | 6/6 | loaded | 5/5 | 5 | 12 | 0 |
-| wininet.dll | bound | 8/8 | loaded | 7/7 | 7 | 13 | 3 |
+| msisip.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
+| mspatcha.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| msvcrt.dll | bound | 2/2 | loaded | 2/2 | 2 | 11 | 0 |
+| odbccp32.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| ole32.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
+| oleaut32.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
+| oledlg.dll | bound | 14/14 | loaded | 13/13 | 13 | 33 | 54 |
+| riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 8 |
+| riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 11 | 10 |
+| rpcrt4.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| rsaenh.dll | bound | 5/5 | loaded | 5/5 | 5 | 11 | 0 |
+| serialui.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
+| setupapi.dll | bound | 7/7 | loaded | 6/6 | 6 | 13 | 0 |
+| shcore.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 11 | 0 |
+| shlwapi.dll | bound | 6/6 | loaded | 5/5 | 5 | 11 | 0 |
+| wininet.dll | bound | 8/8 | loaded | 7/7 | 7 | 12 | 3 |
 
 ### Upstream conformance units on the H1 adapter (generated)
 
@@ -590,7 +590,7 @@ Surface: the 100 MSVCRT functions the reused DLLs import.
 | Candidate | Bytes | Pages (model) | Surface covered | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Wine 10.0 `msvcrt.dll` PE | 606,208 file, 614,400 SizeOfImage | 153 (148 seed + 5 COW) | 100/100 | 1290 exported names, MSVCRT ABI |
-| CiukiOS newlib port (SDK `libc.a` `bd5168053bb89a5e`) | 105,046 text + 460 data | 27 | 83/100 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wcsupr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, _wtoi, wcscpy_s; no MSVCRT ABI |
+| CiukiOS newlib port (SDK `libc.a` `7193728138c9aab9`) | 105,046 text + 460 data | 27 | 83/100 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wcsupr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, _wtoi, wcscpy_s; no MSVCRT ABI |
 
 Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK ELF with every covered surface function referenced, --gc-sections, minus an empty program; MSVCRT ABI glue (FILE/_iob layout, _errno, locale, SEH/C++ EH, startup) not included.
 

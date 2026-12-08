@@ -42,6 +42,18 @@
  *               orphan-shared  the server leaves after this client's own
  *                              release (the dead holder's references were
  *                              released);
+ *               orphan-share-killed  this client marshals its own proxy
+ *                              (CoMarshalInterface, MSHLFLAGS_NORMAL: the
+ *                              proxy hands half its references over) to a
+ *                              holder, which unmarshals a proxy of the same
+ *                              interface and is killed: RPCSS releases only
+ *                              the holder's references, the server stays and
+ *                              serves this client;
+ *               orphan-share-exit  the same with a holder that releases its
+ *                              proxy and calls CoUninitialize before it
+ *                              exits (RPCSS finds nothing left);
+ *               orphan-share-gone  the server leaves after this client's
+ *                              own release;
  *   unregserver "<self> /UnregServer": classes, type library and the
  *               interface's marshaller keys are gone.
  * Each server ("/mode:<role> -Embedding", as combase starts LocalServer32)
@@ -122,6 +134,9 @@ __declspec(dllimport) HRESULT WINAPI CoCreateInstance(const GUID *, void *, DWOR
 __declspec(dllimport) HRESULT WINAPI CoCreateInstanceEx(const GUID *, void *, DWORD, COSERVERINFO *, DWORD, MULTI_QI *);
 __declspec(dllimport) HRESULT WINAPI CoRegisterClassObject(const GUID *, void *, DWORD, DWORD, DWORD *);
 __declspec(dllimport) HRESULT WINAPI CoRevokeClassObject(DWORD);
+__declspec(dllimport) HRESULT WINAPI CoMarshalInterface(void *, const GUID *, void *, DWORD, void *, DWORD);
+__declspec(dllimport) HRESULT WINAPI CoUnmarshalInterface(void *, const GUID *, void **);
+__declspec(dllimport) HRESULT WINAPI CreateStreamOnHGlobal(HANDLE, BOOL, void **);
 __declspec(dllimport) HRESULT WINAPI CreateTypeLib2(INT, const WCHAR *, void **);
 __declspec(dllimport) HRESULT WINAPI LoadRegTypeLib(const GUID *, WORD, WORD, LCID, void **);
 __declspec(dllimport) HRESULT WINAPI LoadTypeLibEx(const WCHAR *, INT, void **);
@@ -183,6 +198,13 @@ static const char INTERFACE_KEY[] = "Interface\\{7C0F3A10-5B1E-4E2A-9D11-0A1B2C3
 /* Interface calls by vtable slot (stdcall, `this` first). */
 #define SLOT(o, i) ((*(void ***)(o))[i])
 #define RELEASE(o) (((ULONG(WINAPI *)(void *))SLOT(o, 2))(o))
+/* IStream::Read, Write, Seek */
+#define STREAM_READ(s, b, n, r) (((HRESULT(WINAPI *)(void *, void *, ULONG, ULONG *))SLOT(s, 3))(s, b, n, r))
+#define STREAM_WRITE(s, b, n, r) (((HRESULT(WINAPI *)(void *, const void *, ULONG, ULONG *))SLOT(s, 4))(s, b, n, r))
+#define STREAM_SEEK(s, o, w, p) (((HRESULT(WINAPI *)(void *, int64_t, DWORD, uint64_t *))SLOT(s, 5))(s, o, w, p))
+#define STREAM_SEEK_SET 0u
+#define STREAM_SEEK_CUR 1u
+#define OBJREF_MAX 256u
 #define QI(o, iid, out) (((HRESULT(WINAPI *)(void *, const GUID *, void **))SLOT(o, 0))(o, iid, out))
 
 static int same(const GUID *a, const GUID *b) {
@@ -601,15 +623,88 @@ static DWORD holder(int wait_for_kill) {
         for (DWORD start = GetTickCount(); GetTickCount() - start < 60000;) Sleep(100);
     return wait_for_kill ? 71 : 0;   /* t and d are never released */
 }
+/* fx-comclean round 2: an interface pointer as hex text on a command line
+ * (CoMarshalInterface into a memory stream, MSHCTX_LOCAL, MSHLFLAGS_NORMAL),
+ * and back (CoUnmarshalInterface). Returns the bytes marshalled, 0 on error. */
+static ULONG marshal_hex(void *object, char *hex) {
+    void *stream = 0;
+    uint8_t data[OBJREF_MAX];
+    uint64_t size = 0;
+    ULONG got = 0;
+    HRESULT hr = CreateStreamOnHGlobal(0, 1, &stream);
+    if (hr >= 0) hr = CoMarshalInterface(stream, &IID_IOopTest, object, 0, 0, 0);
+    if (hr >= 0) hr = STREAM_SEEK(stream, 0, STREAM_SEEK_CUR, &size);
+    if (hr >= 0 && (!size || size > OBJREF_MAX)) hr = E_FAIL;
+    if (hr >= 0) hr = STREAM_SEEK(stream, 0, STREAM_SEEK_SET, 0);
+    if (hr >= 0) hr = STREAM_READ(stream, data, (ULONG)size, &got);
+    if (stream) RELEASE(stream);
+    if (hr < 0 || got != size) return 0;
+    for (ULONG i = 0; i < got; i++) {
+        hex[2 * i] = "0123456789abcdef"[data[i] >> 4];
+        hex[2 * i + 1] = "0123456789abcdef"[data[i] & 15];
+    }
+    hex[2 * got] = 0;
+    return got;
+}
+static HRESULT unmarshal_hex(const char *hex, void **out) {
+    uint8_t data[OBJREF_MAX];
+    ULONG n = 0, put_bytes = 0;
+    void *stream = 0;
+    *out = 0;
+    while (hex && *hex == ' ') hex++;
+    for (; hex && n < OBJREF_MAX; n++) {
+        int v[2] = {-1, -1};
+        for (int k = 0; k < 2; k++) {
+            char c = *hex;
+            v[k] = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (v[k] < 0) break;
+            hex++;
+        }
+        if (v[0] < 0 || v[1] < 0) break;
+        data[n] = (uint8_t)(v[0] << 4 | v[1]);
+    }
+    if (!n) return E_FAIL;
+    HRESULT hr = CreateStreamOnHGlobal(0, 1, &stream);
+    if (hr >= 0) hr = STREAM_WRITE(stream, data, n, &put_bytes);
+    if (hr >= 0) hr = STREAM_SEEK(stream, 0, STREAM_SEEK_SET, 0);
+    if (hr >= 0) hr = CoUnmarshalInterface(stream, &IID_IOopTest, out);
+    if (stream) RELEASE(stream);
+    return hr;
+}
+/* fx-comclean round 2: a holder of a proxy to the client's own object
+ * ("/holder:share-kill <hex>" waits to be terminated; "/holder:share-exit
+ * <hex>" releases it and calls CoUninitialize before it exits). */
+static DWORD share_holder(int wait_for_kill, const char *hex) {
+    HANDLE ready = CreateEventA(0, 0, 0, HOLDER_READY);
+    HRESULT hr = CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    void *t = 0;
+    LONG pid = 0;
+    if (hr >= 0) hr = unmarshal_hex(hex, &t);
+    if (hr >= 0) hr = test_pid(t, &pid);
+    report("holder", wait_for_kill ? "share-kill" : "share-exit", hr, 1, (uint32_t)pid);
+    if (hr < 0 || !ready) return 70;
+    if (!wait_for_kill) {
+        RELEASE(t);
+        CoUninitialize();
+    }
+    SetEvent(ready);
+    if (wait_for_kill)
+        for (DWORD start = GetTickCount(); GetTickCount() - start < 60000;) Sleep(100);
+    return wait_for_kill ? 71 : 0;
+}
 /* Runs a holder and ends it ("kill": TerminateProcess once it holds its
- * references; otherwise it exits by itself). Returns 1 when the holder held
- * its references and is gone. */
-static int run_holder(int kill) {
-    char line[400];
+ * references; otherwise it exits by itself). With an OBJREF in hex, the
+ * holder unmarshals it instead of activating its own object. Returns 1
+ * when the holder held its references and is gone. */
+static int run_holder(int kill, const char *hex) {
+    char line[960];
     char *p = put(line, "\"");
     DWORD n = module_path(p, 300);
     if (!n) return 0;
-    put(p + n, kill ? "\" /holder:kill" : "\" /holder:exit")[0] = 0;
+    p += n;
+    if (hex) p = put(put(p, kill ? "\" /holder:share-kill " : "\" /holder:share-exit "), hex);
+    else p = put(p, kill ? "\" /holder:kill" : "\" /holder:exit");
+    *p = 0;
     HANDLE ready = CreateEventA(0, 0, 0, HOLDER_READY);
     STARTUPINFOA si = {0};
     si.cb = sizeof(si);
@@ -750,12 +845,12 @@ static DWORD client(void) {
     /* orphan (fx-comclean): a holder ends without releasing; the server's
      * last Release runs and it leaves within 20 s. */
     HANDLE gone = CreateEventA(0, 0, 0, ORPHAN_GONE);
-    int held = run_holder(1);
+    int held = run_holder(1, 0);
     start = GetTickCount();
     DWORD waited = gone ? WaitForSingleObject(gone, 20000) : 1;
     took = GetTickCount() - start;
     step("orphan-killed", held ? S_OK : E_FAIL, held && waited == 0, 1, took);
-    held = run_holder(0);
+    held = run_holder(0, 0);
     start = GetTickCount();
     waited = gone ? WaitForSingleObject(gone, 20000) : 1;
     took = GetTickCount() - start;
@@ -766,7 +861,7 @@ static DWORD client(void) {
     LONG opid = 0;
     hr = activate(MODE_ORPHAN, &o);
     if (hr >= 0) hr = test_pid(o, &opid);
-    held = hr >= 0 && run_holder(1);
+    held = hr >= 0 && run_holder(1, 0);
     waited = gone ? WaitForSingleObject(gone, 4000) : 0;
     sum = 0;
     if (o && hr >= 0) hr = test_add(o, 20, 22, &sum);
@@ -776,6 +871,30 @@ static DWORD client(void) {
     waited = gone ? WaitForSingleObject(gone, 20000) : 1;
     took = GetTickCount() - start;
     step("orphan-shared", S_OK, o && waited == 0, 1, took);
+    /* orphan-share (fx-comclean round 2): one object shared by this client
+     * and a holder (a proxy of the same interface). The holder's end, killed
+     * or after its own release, must leave this client's references; the
+     * server leaves after this client's release. */
+    char hex[2 * OBJREF_MAX + 1];
+    o = 0;
+    opid = 0;
+    hr = activate(MODE_ORPHAN, &o);
+    if (hr >= 0) hr = test_pid(o, &opid);
+    held = hr >= 0 && marshal_hex(o, hex) && run_holder(1, hex);
+    waited = gone ? WaitForSingleObject(gone, 4000) : 0;
+    sum = 0;
+    if (o && hr >= 0) hr = test_add(o, 30, 12, &sum);
+    step("orphan-share-killed", hr, held && waited == 258 && sum == 42, 1, (uint32_t)opid);
+    held = o && hr >= 0 && marshal_hex(o, hex) && run_holder(0, hex);
+    waited = gone ? WaitForSingleObject(gone, 4000) : 0;
+    sum = 0;
+    if (o && hr >= 0) hr = test_add(o, 40, 2, &sum);
+    step("orphan-share-exit", hr, held && waited == 258 && sum == 42, 1, (uint32_t)opid);
+    if (o) RELEASE(o);
+    start = GetTickCount();
+    waited = gone ? WaitForSingleObject(gone, 20000) : 1;
+    took = GetTickCount() - start;
+    step("orphan-share-gone", S_OK, o && waited == 0, 1, took);
     if (gone) CloseHandle(gone);
     CoUninitialize();
 
@@ -809,6 +928,8 @@ void WINAPI entry(void) {
     if (after(line, "/RegServer")) ExitProcess(regserver());
     if (after(line, "/UnregServer")) ExitProcess(unregserver());
     if (after(line, "/client2")) ExitProcess(client2(number(after(line, "/client2"))));
+    if (after(line, "/holder:share-kill")) ExitProcess(share_holder(1, after(line, "/holder:share-kill")));
+    if (after(line, "/holder:share-exit")) ExitProcess(share_holder(0, after(line, "/holder:share-exit")));
     if (after(line, "/holder:kill")) ExitProcess(holder(1));
     if (after(line, "/holder:exit")) ExitProcess(holder(0));
     ExitProcess(client());

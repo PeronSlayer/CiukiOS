@@ -6,7 +6,8 @@ fx-oopcom: src/probes/win32_oleoop/oopcom.c (oopcom.exe, OOPCOM below) is the
 scenario matrix: /RegServer with a type library, a single-threaded apartment
 server with a message loop, REGCLS_SINGLEUSE, a second client process,
 remote activation refused, a server that crashes, quits or never registers,
-/UnregServer. Imports are bound to the real exports of the built CiukiOS
+clients that end while they hold references (fx-comclean, an object of
+their own or a proxy the client marshalled to them), /UnregServer. Imports are bound to the real exports of the built CiukiOS
 KERNEL32/ADVAPI32/USER32 and of the reused Wine OLE32/OLEAUT32. No image
 variant and no guest run here: the lead runs the guest check
 (docs/validation/fx-bc-oleoop.md, docs/validation/fx-oopcom.md)."""
@@ -36,7 +37,8 @@ OOPCOM = {'source': ROOT / 'src/probes/win32_oleoop/oopcom.c', 'name': 'oopcom.e
                     'advapi32.dll': ('RegCreateKeyA', 'RegOpenKeyA', 'RegDeleteKeyA', 'RegSetValueExA', 'RegCloseKey'),
                     'user32.dll': ('GetMessageA', 'DispatchMessageA', 'PostQuitMessage', 'SetTimer'),
                     'ole32.dll': ('CoInitializeEx', 'CoUninitialize', 'CoCreateInstance', 'CoCreateInstanceEx',
-                                  'CoRegisterClassObject', 'CoRevokeClassObject'),
+                                  'CoRegisterClassObject', 'CoRevokeClassObject', 'CoMarshalInterface',
+                                  'CoUnmarshalInterface', 'CreateStreamOnHGlobal'),
                     'oleaut32.dll': ('CreateTypeLib2', 'LoadRegTypeLib', 'LoadTypeLibEx', 'UnRegisterTypeLib',
                                      'SysAllocString', 'SysFreeString', 'SysStringLen', 'VariantClear')}}
 
