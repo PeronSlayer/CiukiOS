@@ -4187,14 +4187,23 @@
     "rules": [
       "original-first-thunk-empty"
     ],
-    "runtime": "Empty nonzero original-first-thunk: the descriptor is skipped and provider.dll is not loaded, whatever the IAT holds (Wine 10.0 import_dll 'Skipping unused import'; fx-gta3 round 2, F4). Before: fall back to the unbound IAT (contract F5).",
+    "runtime": "Empty nonzero original-first-thunk must fall back to unbound IAT (contract F5). Wine 10.0 import_dll would skip the descriptor instead; the difference is recorded in docs/validation/fx-gta3.md (round 3).",
     "evidence": "structural-only; guest execution pending",
     "census": {
       "format": "PE32",
       "machine": "i386",
       "dll": false,
       "subsystem": "console",
-      "imports": [],
+      "imports": [
+        {
+          "dll": "provider.dll",
+          "symbols": [
+            "FixtureValue"
+          ],
+          "kind": "static",
+          "timestamp": 0
+        }
+      ],
       "bound_imports": [],
       "exports": [],
       "resources": [],

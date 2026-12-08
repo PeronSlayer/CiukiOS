@@ -224,10 +224,13 @@ class PE:
                 if 'import-lookup-outside-image-ignored' not in self.warnings:
                     self.warnings.append('import-lookup-outside-image-ignored')
                 ilt = 0
-            # Round 2 (F4, F5): the reads follow sdk/pe/pe.c imports() in order: the first IAT word,
-            # the lookup list (an in-image OFT is used even when it is empty, as Wine 10.0
-            # import_dll), the whole IAT, then the DLL name, which is checked even for a skipped
-            # descriptor (the C loader and Wine's import_dll both read it).
+            # The reads follow sdk/pe/pe.c imports() in order: the lookup table's first word, the first
+            # IAT word, the list, the whole IAT, then the DLL name, which is checked even for a skipped
+            # descriptor (the C loader and Wine's import_dll both read it). An empty in-image
+            # OriginalFirstThunk table uses the IAT itself (contract [F5], round 3; Wine 10.0 import_dll
+            # would skip the DLL instead).
+            if ilt and self.words(ilt, 1)[0] == 0:
+                ilt = 0
             first = self.words(iat, 1)[0]
             # A bound IAT with no original table has VAs, not hint/name RVAs.
             if not ilt and timestamp and first >= self.size:
@@ -238,9 +241,8 @@ class PE:
             self.read(iat, (len(symbols)+1)*4)
             dll = self.string(name)
             if not symbols:
-                # An empty lookup list imports nothing and its DLL is not loaded (Wine 10.0
-                # import_dll "Skipping unused import"; ReactOS LdrpHandleOldFormatImportDescriptor
-                # "goto SkipEntry" when there is no OFT).
+                # An empty list imports nothing and its DLL is not loaded (Wine 10.0 import_dll
+                # "Skipping unused import"; ReactOS LdrpHandleOldFormatImportDescriptor "goto SkipEntry").
                 continue
             result.append({'dll': dll, 'symbols': symbols,
                            'kind': 'static', 'timestamp': timestamp})

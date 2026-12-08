@@ -236,11 +236,11 @@ class LoaderTests(unittest.TestCase):
                      'PASS fx-gta3 empty thunk list', 'PASS fx-gta3 empty lookup list with a full address table',
                      'PASS fx-gta3 skipped descriptor'):
             self.assertIn(line, result.stdout)
-        # Round 2 (F4, F5): the census mirror (scripts/win32/census.py) gives the C loader's outcome on
+        # Rounds 2-3 (F4 back to contract [F5], F5): the census mirror (scripts/win32/census.py) gives the C loader's outcome on
         # the same bytes: the DLLs it binds, or the same refusal reason.
         from scripts.win32 import census
         expected = {'wrapped': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
-                    'empty-lookup-full-iat': ['KERNEL32.dll', 'USER32.dll'],
+                    'empty-lookup-full-iat': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
                     'no-lookup-full-iat': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
                     'skipped-name-across-end': 'rva-bounds', 'skipped-name-unmapped': 'rva-unmapped'}
         for name, want in expected.items():

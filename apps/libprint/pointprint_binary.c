@@ -156,8 +156,9 @@ static int forwarder(char out[256], const char *s)
  * import_descriptor reads it (Wine 10.0 fixup_imports): it is walked whenever
  * the directory has an RVA, whatever its Size, and ends at the first
  * descriptor whose Name or FirstThunk is 0. An OriginalFirstThunk outside
- * [SizeOfHeaders, SizeOfImage) falls back to FirstThunk, and an in-image one
- * is used even when empty, exactly as the walk that follows. Every
+ * [SizeOfHeaders, SizeOfImage) falls back to FirstThunk, and so does an
+ * in-image one whose first word is 0 (contract [F5]), exactly as the walk that
+ * follows. Every
  * descriptor, empty lists included, counts against NE_MAX_MODULES, and every
  * thunk read against NE_MAX_RELOCS, so the budget covers the shared walk's
  * whole descriptor and thunk work. */
@@ -178,6 +179,10 @@ static int pe_budget(struct pe_image *p)
         if (!name || !iat) return 0;
         if (++modules>NE_MAX_MODULES) return -E2BIG;
         if (ilt && (ilt<p->headers || ilt>=p->size)) ilt=0;
+        if (ilt) {
+            const uint8_t *f=pe_span(p,ilt,4); if (!f) return -ENOEXEC;
+            if (!pe_u32(f)) ilt=0;
+        }
         uint32_t lookup=ilt ? ilt : iat;
         for (uint32_t i=0;;i++) {
             if (i>NE_MAX_RELOCS || lookup>UINT32_MAX-i*4) return -E2BIG;

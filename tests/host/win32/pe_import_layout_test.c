@@ -245,9 +245,12 @@ int main(int argc, char **argv) {
     descriptor(0x7029, 0, 0, 0, 0x71e0, 0x7ffe);          /* empty list whose IAT crosses SizeOfImage */
     refused("rva-bounds");
     puts("PASS fx-gta3 empty thunk list: its DLL is not loaded, its address table is still bounded");
-    /* 7. Round 2 (F4): Wine 10.0 import_dll decides on the list it reads, "import_list = OriginalFirstThunk
-     * ? OFT : IAT; if (!import_list->u1.Ordinal) Skipping unused import": an in-image OFT whose first word
-     * is 0 skips the DLL although its address table names two functions; that table is never written. */
+    /* 7. Round 3: contract [F5] (win32-personality-contract.md) is binding: "an empty or absent
+     * original-first-thunk table (Borland style) MUST use the IAT itself". An in-image OFT whose first
+     * word is 0, with an address table naming functions, binds through that address table, as an absent
+     * OFT does. Wine 10.0 import_dll would skip the DLL here ("import_list = OriginalFirstThunk ? OFT :
+     * IAT; if (!import_list->u1.Ordinal) Skipping unused import"); the difference is recorded in
+     * docs/validation/fx-gta3.md. */
     build();
     w32(0x7161, 0);
     descriptor(0x7001, 0x7161, 0, 0, K32_STUB, 0x7141);
@@ -255,17 +258,17 @@ int main(int argc, char **argv) {
     CHECK(load(&p, &e));
     b = (struct bound){.pe = &p};
     CHECK(pe_walk_imports(&p, &b, on_descriptor, on_symbol));
-    CHECK(b.modules == 2 && !strcmp(b.module[0], "KERNEL32.dll") && !strcmp(b.module[1], "USER32.dll"));
-    CHECK(b.symbols == 3 && !strcmp(b.symbol[0], "LoadLibraryA") && writable_calls == 3);
-    CHECK(pe_u32(image + 0x7141) == 0x71a0 && pe_u32(image + 0x7145) == 0x71c0);
-    /* Without an OFT the address table is the list (Wine and ReactOS agree): the DLL is bound. */
+    CHECK(b.modules == 3 && !strcmp(b.module[0], "KERNEL32.dll") && b.symbols == 5);
+    CHECK(!strcmp(b.symbol[0], "GetModuleHandleA") && writable_calls == 5);
+    /* The same image with no OFT at all binds identically (Borland style). */
     build();
     descriptor(0x7001, 0, 0, 0, K32_STUB, 0x7141);
     dump("no-lookup-full-iat");
     CHECK(load(&p, &e));
-    b = (struct bound){.pe = &p};
-    CHECK(pe_walk_imports(&p, &b, on_descriptor, on_symbol) && b.modules == 3 && b.symbols == 5);
-    puts("PASS fx-gta3 empty lookup list with a full address table: the DLL is skipped, as Wine import_dll");
+    struct bound c = (struct bound){.pe = &p};
+    CHECK(pe_walk_imports(&p, &c, on_descriptor, on_symbol) && c.modules == b.modules && c.symbols == b.symbols);
+    for (unsigned i = 0; i < b.symbols; i++) CHECK(!strcmp(b.symbol[i], c.symbol[i]));
+    puts("PASS fx-gta3 empty lookup list with a full address table binds through the address table (contract F5)");
     /* 8. Round 2 (F5): a skipped descriptor's DLL name is still read (Wine import_dll reads it first). */
     build();
     w32(0x7161, 0);

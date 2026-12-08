@@ -34,7 +34,8 @@ A SafeDisc 2 wrapper points `DataDirectory[1]` at its own import table in the
 | End of the descriptor list | first entry with `Name == 0` or `FirstThunk == 0` (`fixup_imports`) | same (`LdrpHandleOldFormatImportDescriptors`) | n/a | "The last directory entry is empty" | all-zero entry within Size; `FirstThunk == 0` refused (`import-iat-missing`) | `Name == 0` or `FirstThunk == 0` |
 | Directory Size | unused; Size 0 with a non-zero RVA is still processed (`RtlImageDirectoryEntryToData`) | unused (`IatSize` stored and never read); Size 0 processed (`rtl/image.c`) | n/a | n/a | bounded the walk; Size 0 skipped imports | ignored; the walk is bounded by the mapped image and by 65536 descriptors |
 | `OriginalFirstThunk` outside `[SizeOfHeaders, SizeOfImage)` | read anyway (no check) | ignored, `FirstThunk` used ("Refuse it, this is a strange linked file") | Borland images have OFT 0 (Pietrek 1994) | ILT optional (Pietrek 2002) | read, and refused if out of image | ignored, `FirstThunk` used, warning `import-lookup-outside-image-ignored` once |
-| Descriptor whose list is empty | skipped, DLL not loaded ("Skipping unused import"); the list tested is `OriginalFirstThunk ? OFT : IAT` (`import_dll`), so an empty OFT skips the DLL even when the IAT is not empty | skipped before `LdrpLoadImportModule` when the IAT's first entry is 0; an empty OFT with a non-empty IAT loads the DLL and `LdrpSnapIAT` binds nothing; corkami: "if the IAT is linked in the descriptor but empty, then the DLL is not loaded" | n/a | n/a | DLL loaded anyway; an empty OFT fell back to the IAT (contract [F5], fixture `oft-empty`) | round 2 (F4): as Wine, the list tested is the in-image OFT when there is one, else the IAT; an empty one skips the DLL; its tables and DLL name are still bounded |
+| Descriptor whose list is empty | skipped, DLL not loaded ("Skipping unused import"); the list tested is `OriginalFirstThunk ? OFT : IAT` (`import_dll`), so an empty OFT skips the DLL even when the IAT is not empty | skipped before `LdrpLoadImportModule` when the IAT's first entry is 0; an empty OFT with a non-empty IAT loads the DLL and `LdrpSnapIAT` binds nothing; corkami: "if the IAT is linked in the descriptor but empty, then the DLL is not loaded" | n/a | n/a | DLL loaded anyway; an empty OFT fell back to the IAT (contract [F5], fixture `oft-empty`) | the list is the in-image OFT, or the IAT when the OFT is absent, outside the image or empty (contract [F5]); a descriptor whose list is empty is skipped, its DLL not loaded; tables and DLL name still bounded. **Differs from Wine 10.0 for an empty, non-zero OFT over a non-empty IAT** (round 3, section 3b) |
+
 | IAT in a read-only section | made writable temporarily (`NtProtectVirtualMemory`) | same | n/a | n/a | written through `pe_write` (unchanged) | unchanged |
 | Reads outside the image | unchecked (would fault) | under SEH (fault becomes a status) | n/a | n/a | refused | still refused: every entry is read through `pe_span` (`rva-bounds`, `rva-unmapped`) |
 
@@ -189,7 +190,7 @@ Review: `build/lead-scratch/gta3-review.md` (lead's tree). Directive section
   30.8 s of host CPU (52.6 s here, `-O1`, nice 19) before a refusal. The
   budget now reads the list as `import_descriptor` does: whenever the RVA is
   non-zero, ending at `Name == 0 || FirstThunk == 0`, with the out-of-image
-  OFT fallback and an in-image OFT used even when empty. Every descriptor
+  OFT fallback (round 3: an in-image OFT whose first word is 0 also falls back to the IAT). Every descriptor
   counts against 256 modules, every thunk read against 8192 symbols. The same
   DLL is refused in 0.00 s. Host cases: `tests/host/net/pointprint_binary_cases.py`
   `import-size-zero*`, `import-sized-alias`, each under 5 s.
@@ -233,7 +234,7 @@ Review: `build/lead-scratch/gta3-review.md` (lead's tree). Directive section
   - a machine step left to do: no error for a Standard session; the
     administrator's session does it.
   The fresh-profile case now runs through the same function.
-- **F4.** The lead's directive: follow Wine 10.0 `import_dll` exactly
+- **F4 (superseded by round 3, section 3b: back to contract [F5]).** The lead's round-2 directive: follow Wine 10.0 `import_dll` exactly
   (`build/external/wine-10.0/dlls/ntdll/loader.c:1108-1119`). `import_descriptor`
   no longer replaces an in-image OFT whose first word is 0 by the IAT, so the
   DLL is skipped (table above). This reverses contract
@@ -261,6 +262,49 @@ Review: `build/lead-scratch/gta3-review.md` (lead's tree). Directive section
     out-of-image OFT. They now target the IAT and the loaded module;
   - `lookup-outside-image`, `skipped-alias-import` and
     `skipped-name-outside` cover the old targets.
+
+## 3b. Round 3 (2026-12-08): F4 back to contract [F5]
+
+Directive section "Round 3", decision 1: option (b). The binding text is
+`docs/design/win32-personality-contract.md:735`: "an empty or absent
+original-first-thunk table (Borland style) MUST use the IAT itself", backed by
+the fixture `oft-empty` and `docs/design/win32-pe-host-evidence.md:59`.
+
+- **Rule restored.** An in-image `OriginalFirstThunk` whose first word is 0
+  is treated as absent: `FirstThunk` is the list that is bound. The DLL is
+  skipped only when that list is empty (both tables empty, or an absent or
+  empty OFT over an empty IAT). Where: `sdk/pe/pe.c` `import_descriptor`
+  (the first word is read through `pe_span`, so an OFT in an unmapped gap
+  still fails closed with `rva-unmapped`, as before round 2),
+  `scripts/win32/census.py` `static_imports`,
+  `apps/libprint/pointprint_binary.c` `pe_budget`, the `oft-empty` corpus
+  entry (`tests/host/win32/fixtures/corpus.json`; the census line
+  `STATIC provider.dll -> FixtureValue` is back in
+  `docs/design/win32-census/fixtures.txt`).
+- **Kept from round 2.** The end-of-list rule (`Name == 0 || FirstThunk == 0`,
+  Size ignored), the out-of-image OFT fallback, the skip of a descriptor with
+  both lists empty, the DLL-name bound check of a skipped descriptor (F5), the
+  budget caps (F1), the seed handling (F2, F3).
+- **Difference from Wine 10.0 and ReactOS, recorded.**
+  - Wine 10.0 `dlls/ntdll/loader.c:1108-1119` `import_dll`:
+    `import_list = OriginalFirstThunk ? OFT : IAT; if (!import_list->u1.Ordinal)
+    "Skipping unused import"`. An empty, non-zero OFT over a non-empty IAT
+    skips the DLL and binds nothing; CiukiOS loads it and binds through the
+    IAT.
+  - ReactOS `LdrpHandleOldFormatImportDescriptors` skips on an empty IAT
+    first entry, and `LdrpSnapIAT` then reads the (empty) OFT: it loads the
+    DLL and binds nothing. CiukiOS differs here too.
+  - Why CiukiOS keeps the contract rule: the lead decided (round 3) that
+    contract [F5] is binding and was cross-reviewed. Windows 98's behaviour for
+    this case has no primary source (section 2 above), so the difference
+    cannot be called a defect against it. It matters only for an empty,
+    non-zero OFT over a non-empty IAT, which no known image relies on.
+- **Host case.** `tests/host/win32/pe_import_layout_test.c` case 7: an empty
+  OFT with a full IAT binds through the IAT (3 modules, 5 symbols), identical
+  to the same image with OFT 0; `test_loader.py` checks the census on the same
+  bytes. The case for a descriptor with both lists empty (case 6) is
+  unchanged. Point and Print inspector: the dependency inventory lists what
+  the loader loads (lead decision 2).
 
 ## 4. Records to check on the owner's next GTA III start
 
@@ -291,11 +335,8 @@ Review: `build/lead-scratch/gta3-review.md` (lead's tree). Directive section
 - The Windows 98 loader's tolerance of unaligned thunks, of a Size-0 import
   directory and of empty descriptors is inferred, not sourced: a residual risk
   for images that only ever ran on Windows 9x.
-- Round 2: F4 reverses contract [F5] for an empty, non-zero OFT (section 3a).
-  The lead must choose: keep the Wine rule and amend the contract, or go back
-  to the contract rule. Going back means restoring the empty-OFT check in
-  `sdk/pe/pe.c` `import_descriptor`, the census line, the pointprint budget
-  line and the `oft-empty` fixture, and recording the difference from Wine.
+- Round 2 F4 (Wine's empty-OFT skip) was reversed in round 3: contract [F5]
+  stands (section 3b).
 - Round 2: no import-walk work budget in the Win32 and NDIS loaders (section
   3a, F1 audit). This predates fx-gta3.
 - GTA III's exact import layout is unconfirmed. The synthetic image follows the

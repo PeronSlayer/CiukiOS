@@ -231,8 +231,9 @@ static int thunks(struct pe_image *p, uint32_t rva, int va, uint32_t *count) {
  * - an OriginalFirstThunk below SizeOfHeaders or at or beyond SizeOfImage is ignored and FirstThunk names
  *   the imports (ReactOS ldrpe.c LdrpSnapIAT: "Refuse it, this is a strange linked file", OriginalThunk =
  *   FirstThunk), so a wrapper's stale lookup-table pointer never makes the loader read outside the image.
- * - whether the DLL is used is decided on the list Wine 10.0 import_dll reads: the in-image
- *   OriginalFirstThunk list when there is one, else FirstThunk; an empty list skips the DLL.
+ * - an in-image OriginalFirstThunk whose first word is 0 is empty and FirstThunk names the imports
+ *   (contract [F5]); the DLL is then used only if that list has an entry, and a descriptor whose
+ *   list is empty is skipped (Wine 10.0 import_dll "Skipping unused import", ReactOS goto SkipEntry).
  * Returns 1 with the fields, 0 at the terminator, -1 after pe_fail. */
 static int import_descriptor(struct pe_image *p, uint32_t index, uint32_t *ilt, uint32_t *stamp,
                              uint32_t *name, uint32_t *iat) {
@@ -249,9 +250,19 @@ static int import_descriptor(struct pe_image *p, uint32_t index, uint32_t *ilt, 
         pe_note_once(p, PE_NOTE_LOOKUP_OUTSIDE, "import-lookup-outside-image-ignored");
         *ilt = 0;
     }
-    /* An in-image OriginalFirstThunk is kept even when its first word is 0: Wine 10.0 import_dll
-     * then reads the lookup list, finds it empty and skips the DLL ("Skipping unused import"),
-     * whatever the address table holds; the walk sees count 0 and loads nothing (round 2, F4). */
+    /* An empty (first word 0) in-image OriginalFirstThunk table uses the IAT itself, as an absent one
+     * does (Borland style): contract [F5], win32-personality-contract.md, backed by the oft-empty fixture
+     * and win32-pe-host-evidence.md. ReactOS LdrpSnapIAT/LdrpHandleOldFormatImportDescriptors tests the
+     * IAT too. This differs from Wine 10.0 import_dll, which reads the empty lookup list and skips the
+     * DLL even when the IAT is not empty (docs/validation/fx-gta3.md, round 3). The first word is read
+     * through pe_span, so a lookup pointing at an unmapped gap still fails closed. */
+    if (*ilt) {
+        uint8_t *f = pe_span(p, *ilt, 4);
+        if (!f)
+            return -1;
+        if (!pe_u32(f))
+            *ilt = 0;
+    }
     return 1;
 }
 static int imports(struct pe_image *p, int delay) {
@@ -495,13 +506,11 @@ int pe_walk_imports(struct pe_image *p, void *ctx, pe_import_fn descriptor, pe_i
             return pe_fail(p,"bound-iat-without-names");
         uint32_t lookup=ilt?ilt:iat;
         if(!thunks(p,lookup,0,&count) || !pe_span(p,iat,(count+1)*4)) return 0;
-        /* fx-gta3: a descriptor whose lookup list is empty imports nothing and its DLL is not loaded.
-         * The list is the one Wine 10.0 import_dll tests, "import_list = OriginalFirstThunk ? OFT : IAT;
-         * if (!import_list->u1.Ordinal) Skipping unused import": with an in-image OFT whose first word
-         * is 0 the DLL is skipped even if the IAT is not empty (round 2, F4). ReactOS ldrpe.c
-         * LdrpHandleOldFormatImportDescriptor tests the IAT instead ("if (!FirstThunk->u1.Function)
-         * goto SkipEntry"); the two agree when there is no OFT (corkami PE: "if the IAT is linked in
-         * the descriptor but empty, then the DLL is not loaded"). */
+        /* fx-gta3: a descriptor whose list is empty imports nothing and its DLL is not loaded (Wine 10.0
+         * import_dll "Skipping unused import", ReactOS LdrpHandleOldFormatImportDescriptor "goto
+         * SkipEntry", corkami PE: "if the IAT is linked in the descriptor but empty, then the DLL is
+         * not loaded"). The list is the OriginalFirstThunk table, or FirstThunk when that is absent or
+         * empty (contract [F5]; import_descriptor). */
         if(!count) continue;
         struct pe_import item={.module=module,.descriptor=n*20};
         if(descriptor && !descriptor(ctx,&item)) return 0;

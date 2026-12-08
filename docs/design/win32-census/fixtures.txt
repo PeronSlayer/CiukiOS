@@ -726,6 +726,7 @@ FILE oft-empty.exe
 SHA256 fcdfbdb9212f0bdb4f58f4b4e7452549914bf7634d932a20ce54e8297f7d22de
 FORMAT PE32 i386 EXE
 SUBSYSTEM console LINKER 23.1
+STATIC provider.dll -> FixtureValue
 RELOCATION-TYPES none
 DYNAMIC not-observed (LoadLibrary/GetProcAddress/COM/codecs require runtime census)
 
