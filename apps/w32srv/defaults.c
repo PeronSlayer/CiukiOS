@@ -269,6 +269,38 @@ static int directplay(struct wr_server *s)
     }
     return ensure(s, 0, "Software\\Microsoft\\DirectPlay\\Applications") != NULL;
 }
+/* fx-d3d89: HKLM\\Software\\Microsoft\\DirectX names the DirectX level of the
+ * running system (w32/dxlevel.h, the one definition) on every hive, a
+ * persisted one included. Version (REG_SZ) and InstalledVersion (REG_BINARY)
+ * are written once per level, as the DirectX runtime setup rewrites them when
+ * it installs a level; the marker records the level they were written for,
+ * so a hive installed at an older level follows a new one, and between level
+ * changes a value set by someone else is kept. InstalledVersion holds the
+ * major number in its fourth byte: DirectX 9.0c is 00 00 00 09 00 00 00 00
+ * (Wine 10.0 loader/wine.inf.in section [DirectX], ReactOS's default hive
+ * and the value Windows itself shows, Microsoft Q&A). The earlier
+ * {0,0,0,0,7,0,0,0} put it in the fifth byte. No source gives the trailing
+ * minor byte for another level, so it stays 0. */
+static int utf16_value(struct wr_server *s,struct wr_key *k,const char *name,const char *text)
+{
+    uint8_t data[64];size_t n=strlen(text)+1;if(!k||n*2>sizeof(data))return 0;
+    for(size_t i=0;i<n;i++){data[2*i]=(uint8_t)text[i];data[2*i+1]=0;}
+    return !wr_put(s,k,name,1,data,(uint32_t)n*2);
+}
+static int directx_level_install(struct wr_server *s)
+{
+    static const char marker_path[]="Software\\CiukiOS\\Components\\DirectX",level[]=W32_DX_VERSION_STRING;
+    struct wr_key *marker=wr_walk(s,0,marker_path);
+    if(marker)for(struct wr_value *v=marker->values;v;v=v->next) {
+        if(!wr_equal(v->name,"Level")||v->type!=1||v->bytes!=2*sizeof(level))continue;
+        size_t i=0;while(i<sizeof(level)&&v->data[2*i]==(uint8_t)level[i]&&!v->data[2*i+1])i++;
+        if(i==sizeof(level))return 1;
+    }
+    struct wr_key *dx=component_key(s,"Software\\Microsoft\\DirectX");
+    const uint8_t installed[8]={0,0,0,W32_DX_INSTALLED_LEVEL,0,0,0,0};
+    if(!utf16_value(s,dx,"Version",level)||wr_put(s,dx,"InstalledVersion",3,installed,sizeof(installed)))return 0;
+    return utf16_value(s,component_key(s,marker_path),"Level",level);
+}
 int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
 {
     if (!directplay(s)) return 0;
@@ -309,11 +341,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         struct wr_key *k=ensure(s,0,path);for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++)if(!string(s,k,common[i][0],common[i][1],0))return 0;
     }
     /* --- end sec-user-04 --- */
-    struct wr_key *dx=ensure(s,0,"Software\\Microsoft\\DirectX");
-    if(!string(s,dx,"Version",W32_DX_VERSION_STRING,0))return 0;
-    const uint8_t installed[]={0,0,0,0,W32_DX_INSTALLED_LEVEL,0,0,0};
-    int exists=0;for(struct wr_value *v=dx->values;v;v=v->next)if(wr_equal(v->name,"InstalledVersion"))exists=1;
-    if(!s->hive[0].sequence&&!exists&&wr_put(s,dx,"InstalledVersion",3,installed,sizeof(installed)))return 0;
+    if(!directx_level_install(s))return 0;
     static const char *const classes[][2]={
         {".lnk","lnkfile"},{".exe","exefile"},{".txt","txtfile"},
         {"txtfile","Text Document"},

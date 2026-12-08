@@ -473,6 +473,17 @@ class WindowTargetTests(unittest.TestCase):
                 self.assertIn('PASS Wine 9 D3D' + str(args[0]), out)
 
 
+def family_windowed(driver, color):
+    """Whether the fixture family renders windows (opengl32 gl_caps_window, WineD3D's
+    D3DCAPS2/DDCAPS2_CANRENDERWINDOWED). Round 6 answered Savage at 32 bpp only. fx-d3d89: since
+    fx-gpuhist round 24 (commit 34097bc51, 2026-11-29) every family's kernel owner presents windows
+    (sdk/mesa cm_driver.window_present=1 for Matrox, i810, SiS, Unichrome, Rage 128) and since round 25
+    at 16 bpp too (sdk/win32/opengl32/module.c gl_module_window16, Savage since round 22), so every
+    family of this fixture renders windows at both depths (tests/host/win32/d3d9/window_family.inc)."""
+    del driver, color
+    return True
+
+
 @unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
 class WindowedCapsTests(unittest.TestCase):
     """Round 6: a windowed Direct3D 7/8/9 case per fixture family."""
@@ -489,7 +500,7 @@ class WindowedCapsTests(unittest.TestCase):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
             binary = build.build_runner(driver=driver, color=color)
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             for version in (7, 8, 9):
                 with self.subTest(driver=driver, color=color, version=version):
                     out = self.run_case(binary, version, '--windowed')
@@ -528,7 +539,7 @@ class DirectDrawFirstTests(unittest.TestCase):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
             binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
-            windowed = 1 if driver == 'savage' and color != 16 else 0
+            windowed = 1 if family_windowed(driver, color) else 0
             with self.subTest(driver=driver, color=color):
                 result = subprocess.run([str(binary), '7', '--ddraw-first'], capture_output=True, text=True,
                                         timeout=300)
@@ -557,7 +568,7 @@ class CooperativeLevelTests(unittest.TestCase):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
             binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color, version=7):
                 out = self.run_case(binary, 7)
                 self.assertIn('PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new '
@@ -604,7 +615,7 @@ class CpuPathTests(unittest.TestCase):
     def test_normal_level_2d_per_family(self):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color):
                 binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
                 result = subprocess.run([str(binary), '7', '--windowed'], capture_output=True, text=True, timeout=300)
@@ -636,7 +647,7 @@ class ParkedTests(unittest.TestCase):
     def test_parked_2d_per_family(self):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color):
                 binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
                 result = subprocess.run([str(binary), '7'], capture_output=True, text=True, timeout=300)
@@ -693,7 +704,7 @@ class RetargetTests(unittest.TestCase):
     def test_cases_per_family(self):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
             cases = [(['7'], 'full screen')]
             if windowed:

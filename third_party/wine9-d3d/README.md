@@ -1288,3 +1288,87 @@ reproduces the merged tree exactly. Patch SHA-256 `9d007e1c…aa19c`
 `config/wine9-d3d.json` still pins the installed line's
 `a81da83c…3610c` until the four PEs are rebuilt twice and recorded
 (`scripts/win32/wine9_d3d.py --record`), which is the lead's step.
+
+## fx-d3d89 changes (2026-12-08): blend caps the family's blender keeps in hardware; the output mode list freed
+
+Changes to upstream, numbered **fx-d3d89 W1-W4** (`dlls/wined3d/wined3d_gl.h`,
+`adapter_gl.c`, `device.c`, `directx.c`). W1-W3 each remove Direct3D blend
+capabilities that the GL either refuses or runs in software on the family, and
+make `ValidateDevice` (`wined3d_device_validate_device()`, fixed-function GL
+pipeline, blending on) return `WINED3DERR_CONFLICTINGRENDERSTATE` for them.
+Direct3D 7 gets the same caps through `ddraw`.
+
+- **W1, `GL_NV_blend_square`.** WineD3D tracks the extension
+  (`NV_BLEND_SQUARE` in the extension enum and map) and treats it as core
+  from OpenGL 1.4 (the core-extension table, as `EXT_BLEND_SUBTRACT`).
+  Without it `SrcBlendCaps` loses `SRCCOLOR`/`INVSRCCOLOR` and
+  `DestBlendCaps` loses `DESTCOLOR`/`INVDESTCOLOR` (the `BOTH*` source
+  factors override `DESTBLEND`). OpenGL 1.2 and 1.3 accept these
+  same-colour factors only with the extension
+  (https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_square.txt:
+  "four additional blending factors ... SRC_COLOR and ONE_MINUS_SRC_COLOR for
+  source blending factors, and DST_COLOR and ONE_MINUS_DST_COLOR for
+  destination blending factors"); OpenGL 1.4 made them core (glspec14.pdf
+  appendix G.2 "Blend Squaring"). Mesa 7.11.2 `main/blend.c`
+  `legal_src_factor()`/`legal_dst_factor()` (and Mesa 6.5.3's
+  `_mesa_BlendFuncSeparateEXT`) refuse them with `GL_INVALID_ENUM` otherwise,
+  and the previous factors stay. The classic Mach64, Matrox and Savage drivers
+  do not export it (`card_extensions`), nor does tdfx on Voodoo3/Banshee (only
+  `napalm_extensions`).
+- **W2, two blender limits read from Mesa 7.11.2.** `ciuki_no_alpha_saturate`
+  (renderer "UniChrome"): `SrcBlendCaps` loses `SRCALPHASAT`
+  (`unichrome/via_state.c` `viaBlendFunc`: `GL_SRC_ALPHA_SATURATE` source is
+  `VIA_FALLBACK_BLEND_FUNC`). `ciuki_mga_blend` (renderers "Mesa DRI G200",
+  "Mesa DRI G400"): ValidateDevice refuses `SRCALPHASAT` over `ZERO`
+  (`mga/mgastate.c` `mgaDDBlendFuncSeparate`: that pair is
+  `MGA_FALLBACK_BLEND`); the factor stays, as with any other destination.
+- **W3, `BLENDFACTOR` below OpenGL 1.4** (`ciuki_imaging_blend_color`).
+  Below 1.4 a classic Mesa driver gets `GL_EXT_blend_color` from Mesa's
+  imaging subset (`dri/common/utils.c` `driInitExtensions` ->
+  `_mesa_enable_imaging_extensions`) whether or not its blender has a
+  constant colour: Mesa 7.11.2 i810 (`i810state.c`), unichrome and radeon
+  R100 take the software path for `GL_CONSTANT_*`, and mga, sis, tdfx,
+  savage, mach64 and r128 have no case for them (mga maps them to ONE/ZERO).
+  Direct3D 9's `BLENDFACTOR`/`INVBLENDFACTOR` are therefore not advertised
+  below OpenGL 1.4. This under-reports r200 (OpenGL 1.3, a hardware constant
+  colour, `r200_state.c`); the fixture has no r200 family to measure it.
+
+Upstream WineD3D always advertises the same-colour factors
+(`directx.c` `wined3d_get_device_caps()`) and `BLENDFACTOR` with
+`EXT_blend_color`; Wine 9.0 and Wine master (GitHub mirror
+`wine-mirror/wine`, `dlls/wined3d/wined3d_gl.h`, read 2026-12-08) have no
+`NV_BLEND_SQUARE`, so there is no upstream commit to backport. fx-d3dsav's
+`legacy_savage` and fx-i740's `legacy_i740` restrictions stay.
+
+Regression: `tests/host/win32/d3d9/scene.c` `blend_sweep89()` (D3D8 and
+D3D9, every fixture family): every advertised source and destination factor
+validates and draws with no GL error, software fallback or rejected packet,
+and each source factor over `ZERO` either validates and draws in hardware or
+is refused by ValidateDevice; `limited_caps.inc` checks the caps and the
+ValidateDevice refusal per family (`D3D_BLEND_SQUARE` in the family boundary).
+Before W1 the Mach64 sweep stopped at `SRCBLEND SRCCOLOR` with
+`GL_errors=1`; before W2/W3 the Unichrome sweep fell back at `SRCBLEND
+SRCALPHASAT` and the i810 one at `SRCBLEND BLENDFACTOR` (software spans).
+
+- **W4, `dlls/wined3d/directx.c` `wined3d_output_cleanup()`** frees
+  `output->modes`, the display-mode list `wined3d_output_update_modes()`
+  builds with `wined3d_array_reserve()` (GetAdapterModeCount,
+  EnumAdapterModes, the closest-mode search). Wine 9.0 and Wine master
+  (GitHub mirror, `dlls/wined3d/directx.c`, read 2026-12-08) never free it,
+  so every released IDirect3D8/9 (and DirectDraw) object leaked it. Found by
+  the ASan tier once the mode-change Reset step (`scene.c` `mode_reset89`)
+  enumerated two modes: `Direct leak of 40 byte(s)` from
+  `d3d_native_HeapReAlloc` (two 20-byte `struct wined3d_display_mode`),
+  Savage and Mach64; with W4 both ASan runs are clean.
+
+The sections of the four files were regenerated with
+`diff -u --suppress-blank-empty` against the pristine Wine 9.0 files (the same
+command reproduces the previous sections byte for byte); the patch applies to
+them with `patch --batch --fuzz=0 -p1` and reproduces the edited tree exactly
+(`scripts/win32/wine9_d3d.py` re-prepares and builds the four i686 DLLs from
+it, exit 0).
+Patch `885c97e9d020fff559cb7ce3628862e2fb074a1c68ad14124014b1ec8da6aea5` ->
+`7a8d43dae2c6c9c1a61021acb42343a00f83c7cc13dd8908c725130fe41486a7`;
+`config/wine9-d3d.json` still records the previous patch until the four PEs
+are rebuilt twice and recorded (`scripts/win32/wine9_d3d.py --record`), which
+is the lead's step.

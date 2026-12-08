@@ -35,8 +35,10 @@ def build_wine(sanitize=False):
         files = re.findall(r'^\s*(\w+\.c)(?:\s*\\)?$', (source / 'Makefile.in').read_text(), re.M)
         for name in files:
             obj = out / (module + '-' + name[:-2] + '.o')
+            # fx-d3d89: wined3d_gl.h too (its extension enum indexes gl_info->supported[] in every wined3d unit)
+            headers = ('wined3d_private.h', 'wined3d_gl.h') if module == 'wined3d' else (module + '_private.h',)
             if obj.exists() and obj.stat().st_mtime > max((source / name).stat().st_mtime,
-                    (source / ('wined3d_private.h' if module == 'wined3d' else module + '_private.h')).stat().st_mtime,
+                    *((source / h).stat().st_mtime for h in headers),
                     max((HERE / 'native_platform.h').stat().st_mtime, Path(__file__).stat().st_mtime, (SOURCE/'include/wine/rbtree.h').stat().st_mtime)):
                 objects.append(obj)
                 continue
@@ -139,6 +141,22 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         obj,kernel=module_family.build(driver,out,sanitize,jobs=2)
         module=[obj]
         units=[module_family.boundary(driver),ROOT/'src/kernel/drivers/video/drm/drm.c',*kernel]
+    elif driver=='mach64':
+        # fx-d3d89: the drm.git mach64 DRI1 module port (its own recipe, flags and upstream
+        # -fno-sanitize=shift, as tests/host/test_mesa_mach64_wgl.py builds it) under the Mach64
+        # boundary; mesa_owner.c gives the owner's client layout (mach64_mesa_layout).
+        import runpy
+        port=runpy.run_path(str(ROOT/'src/kernel/drivers/video/mach64/mesa/build.py'))
+        san=(['-fsanitize='+('undefined' if sanitize=='undefined' else 'address,undefined'),
+              '-fno-sanitize=function','-fno-sanitize-recover=undefined'] if sanitize else [])
+        for source in port['sources']():
+            obj=out/('mach64_port_'+source.stem+'.o')
+            upstream=[] if source.name=='port.c' else ['-fno-sanitize=shift']
+            subprocess.run(['clang','-std=gnu11','-D_GNU_SOURCE','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-parameter',
+                *san,*upstream,*port['flags'](),*port['includes'](),'-c',str(source),'-o',str(obj)],check=True)
+            module.append(obj)
+        units=[HERE/'mesa_mach64_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c',
+            ROOT/'src/kernel/drivers/video/mach64/mesa_owner.c',ROOT/'src/kernel/drivers/video/drm/dri1_irq.c']
     else:
         folder,extra=families[driver];cflags+=extra
         units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
@@ -166,7 +184,7 @@ if __name__=='__main__':
     mode.add_argument('--ubsan',action='store_true')
     family=parser.add_mutually_exclusive_group()
     family.add_argument('--mga',action='store_true',help='Alias for --driver mga')
-    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128',*module_family.FAMILIES),
+    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128','mach64',*module_family.FAMILIES),
         help='fx-i740 round 7: i740, riva128, sis315, s3v and trident are GL module families (module_family.py)')
     parser.add_argument('--version',type=int,choices=(5,6,7,8,9),action='append',help='Focused version; default runs 7, 8 and 9 (6: Half-Life-class DirectX 6 sequence)')
     parser.add_argument('--mode',help='Savage only: WxH display mode (default 320x240)')

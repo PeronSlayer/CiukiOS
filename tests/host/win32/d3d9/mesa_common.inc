@@ -32,6 +32,29 @@ void gl_module_get_cost(struct cm_context *,struct cm_cost *);
 #ifndef D3D_TEXENV_ADD
 #define D3D_TEXENV_ADD (D3D_DRIVER_ID!=3)
 #endif
+/* fx-d3d89: a boundary whose DRM open follows the current display mode
+ * (d3d_mode_w/h) sets D3D_MODE_CHANGES and D3D_OPEN_SIZE (the last open's
+ * size); the scene's mode-change Reset step runs only there. */
+#ifndef D3D_MODE_CHANGES
+#define D3D_MODE_CHANGES 0
+#endif
+int d3d_native_mode_changes(void) { return D3D_MODE_CHANGES; }
+unsigned d3d_native_opens(void) { return model.opens; }
+void d3d_native_open_size(unsigned *w,unsigned *h) {
+#ifdef D3D_OPEN_SIZE
+    D3D_OPEN_SIZE(w,h);
+#else
+    *w=*h=0;
+#endif
+}
+/* fx-d3d89: GL_NV_blend_square exported (the same-colour blend factors
+ * GL 1.2/1.3 accepts only with it; WineD3D's caps and ValidateDevice follow
+ * it). Mesa 7.11.2: absent from the Savage, Mach64 and Matrox drivers'
+ * extension lists, present in the Rage 128, SiS, Unichrome and i810 ones. */
+#ifndef D3D_BLEND_SQUARE
+#define D3D_BLEND_SQUARE 1
+#endif
+int d3d_native_blend_square(void) { return D3D_BLEND_SQUARE; }
 unsigned d3d_native_texture_units(void) { return D3D_TEXTURE_UNITS; }
 int d3d_native_legacy_texenv(void) { return D3D_LEGACY_TEXENV; }
 int d3d_native_texenv_add(void) { return D3D_LEGACY_TEXENV ? D3D_TEXENV_ADD : 1; }
@@ -181,15 +204,24 @@ unsigned d3d_native_color_bits(void) { return D3D_COLOR_BITS; }
 unsigned d3d_native_presents(void) { return model.presents+D3D_WINDOW_PRESENTS; }
 /* fx-d3dsav round 6: what WineD3D must report as windowed rendering
  * (CANRENDERWINDOWED): the family presents windows (its kernel DRM driver
- * has present_window: Savage) and the desktop has the window region's
- * XRGB8888 depth. The production answer is opengl32's gl_caps_window. */
+ * has present_window). The production answer is opengl32's gl_caps_window.
+ * fx-d3d89: on a 16 bpp desktop too since fx-gpuhist round 25 (lead decision
+ * 8): gl_caps_window answers bits>=24 || (bits==16 &&
+ * gl_mesa_window_16bit_family), and every family of this fixture is in
+ * module.c gl_module_window16 (Savage since round 22: its 16 bpp mode is
+ * always R5G6B5; the DRI1 owners since round 24; SiS 300, Unichrome round 25;
+ * i740 fx-i740win). A boundary whose family does not render 16-bit windows
+ * defines D3D_WINDOW16 0. */
 #ifndef D3D_WINDOW_RENDERING
 #define D3D_WINDOW_RENDERING 0
+#endif
+#ifndef D3D_WINDOW16
+#define D3D_WINDOW16 1
 #endif
 #ifndef D3D_WINDOW_REQUESTS
 #define D3D_WINDOW_REQUESTS 0u
 #endif
-int d3d_native_window_rendering(void) { return D3D_WINDOW_RENDERING && D3D_COLOR_BITS>=24; }
+int d3d_native_window_rendering(void) { return D3D_WINDOW_RENDERING && (D3D_COLOR_BITS>=24 || D3D_WINDOW16); }
 unsigned d3d_native_window_requests(void) { return D3D_WINDOW_REQUESTS; }
 extern HGLRC W32API w32_gl_caps_context(HDC);
 extern BOOL W32API w32_gl_present_source(HDC,unsigned);

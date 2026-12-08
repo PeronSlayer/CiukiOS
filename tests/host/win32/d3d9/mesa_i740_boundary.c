@@ -54,6 +54,11 @@ struct i740_gpu {
     unsigned client, generation, allocations;
     unsigned triangles, batches, batch_errors, kicks, quarantines, resets;
     unsigned long streams, dwords, refusals; /* the owner's counters summed over sessions */
+    /* fx-d3d89: the chip's pixel and violation counters of the sessions before
+     * the current one (model_init clears them at each open; a run's last
+     * session need not rasterize, e.g. Direct3D 7's retarget step once the
+     * 16-bit family renders windows). */
+    unsigned long earlier_pixels, earlier_violations;
     uint32_t kick[2];
     unsigned fifo_words;
     uint64_t clock;
@@ -188,6 +193,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     unsigned generation=0;
     e=i740_3d_owner_open(&g->owner,&l,&ops,a->token,&generation);
     if(e) return e;
+    g->earlier_pixels+=g->chip.pixels;g->earlier_violations+=g->chip.violations; /* fx-d3d89 */
     model_init(&g->chip,&g->owner.binding,g->local,model.texture);
     g->client=a->token;g->generation=generation;
     model.layout=l;attachment_depth_bits=16;
@@ -277,11 +283,11 @@ static void i740_cleanup(void) {
     struct i740_gpu *g=&model.gpu;
     if(module_calls.loads) module_check_loaded();
     printf("D3D_MESA i740 module loads=%u resolved=%u batches=%u kicks=%u streams=%lu dwords=%lu refusals=%lu "
-        "triangles=%u pixels=%u back_copies=%u violations=%u batch_errors=%u quarantines=%u resets=%u\n",
+        "triangles=%u pixels=%lu back_copies=%u violations=%lu batch_errors=%u quarantines=%u resets=%u\n",
         module_calls.loads,module_calls.resolved,g->batches,g->kicks,g->streams,g->dwords,
-        g->refusals,g->triangles,g->chip.pixels,back_copies,g->chip.violations,g->batch_errors,g->quarantines,
-        g->resets);
-    assert(!g->batch_errors && !g->quarantines && !g->chip.violations && !g->refusals);
+        g->refusals,g->triangles,g->earlier_pixels+g->chip.pixels,back_copies,g->earlier_violations+g->chip.violations,
+        g->batch_errors,g->quarantines,g->resets);
+    assert(!g->batch_errors && !g->quarantines && !g->earlier_violations && !g->chip.violations && !g->refusals);
     assert(g->owner.state==I740_3D_CLOSED);
     free(g->local);free(g->batch);
     memset(g,0,sizeof(*g)); /* the next process (a later run) starts from a zeroed owner */

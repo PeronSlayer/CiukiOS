@@ -2522,7 +2522,15 @@
      {"GL_ARB_texture_env_combine",          ARB_TEXTURE_ENV_COMBINE       },
      {"GL_ARB_texture_env_dot3",             ARB_TEXTURE_ENV_DOT3          },
      {"GL_ARB_texture_filter_anisotropic",   ARB_TEXTURE_FILTER_ANISOTROPIC},
-@@ -319,7 +321,8 @@
+@@ -216,6 +218,7 @@
+     {"GL_EXT_vertex_array_bgra",            ARB_VERTEX_ARRAY_BGRA         },
+
+     /* NV */
++    {"GL_NV_blend_square",                  NV_BLEND_SQUARE               },
+     {"GL_NV_fence",                         NV_FENCE                      },
+     {"GL_NV_fog_distance",                  NV_FOG_DISTANCE               },
+     {"GL_NV_fragment_program",              NV_FRAGMENT_PROGRAM           },
+@@ -319,7 +322,8 @@
 
      /* We need a fake window as a hdc retrieved using GetDC(0) can't be used for much GL purposes. */
      ctx->wnd = CreateWindowA(WINED3D_OPENGL_WINDOW_CLASS_NAME, "WineD3D fake window",
@@ -2532,7 +2540,7 @@
      if (!ctx->wnd)
      {
          ERR("Failed to create a window.\n");
-@@ -339,7 +342,8 @@
+@@ -339,7 +343,8 @@
      pfd.nVersion = 1;
      pfd.dwFlags = PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_DRAW_TO_WINDOW; /* PFD_GENERIC_ACCELERATED */
      pfd.iPixelType = PFD_TYPE_RGBA;
@@ -2542,7 +2550,7 @@
      pfd.iLayerType = PFD_MAIN_PLANE;
 
      if (!(iPixelFormat = ChoosePixelFormat(ctx->dc, &pfd)))
-@@ -351,8 +355,13 @@
+@@ -351,8 +356,13 @@
      DescribePixelFormat(ctx->dc, iPixelFormat, sizeof(pfd), &pfd);
      SetPixelFormat(ctx->dc, iPixelFormat, &pfd);
 
@@ -2558,7 +2566,7 @@
      {
          WARN("Failed to create default context for capabilities initialization.\n");
          goto fail;
-@@ -1648,6 +1657,9 @@
+@@ -1648,6 +1658,9 @@
      {"845G",                        CARD_INTEL_845G},
      {"855GM",                       CARD_INTEL_855GM},
      {"830M",                        CARD_INTEL_830M},
@@ -2568,7 +2576,7 @@
  },
  /* 20101109 - These are never returned by current Gallium radeon
   * drivers: R700, RV790, R680, RV535, RV516, R410, RS485, RV360, RV351. */
-@@ -3269,6 +3281,7 @@
+@@ -3269,6 +3282,7 @@
          {ARB_TEXTURE_BORDER_CLAMP,         MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_COMPRESSION,          MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_CUBE_MAP,             MAKEDWORD_VERSION(1, 3)},
@@ -2576,10 +2584,25 @@
          {ARB_DEPTH_TEXTURE,                MAKEDWORD_VERSION(1, 4)},
          {ARB_POINT_PARAMETERS,             MAKEDWORD_VERSION(1, 4)},
          {ARB_SHADOW,                       MAKEDWORD_VERSION(1, 4)},
-@@ -3436,6 +3449,13 @@
+@@ -3277,6 +3291,7 @@
+         {EXT_BLEND_FUNC_SEPARATE,          MAKEDWORD_VERSION(1, 4)},
+         {EXT_BLEND_MINMAX,                 MAKEDWORD_VERSION(1, 4)},
+         {EXT_BLEND_SUBTRACT,               MAKEDWORD_VERSION(1, 4)},
++        {NV_BLEND_SQUARE,                  MAKEDWORD_VERSION(1, 4)},
+         {EXT_STENCIL_WRAP,                 MAKEDWORD_VERSION(1, 4)},
+         {NV_POINT_SPRITE,                  MAKEDWORD_VERSION(1, 4)},
+         {ARB_OCCLUSION_QUERY,              MAKEDWORD_VERSION(1, 5)},
+@@ -3436,6 +3451,26 @@
          return FALSE;
      }
      gl_version = wined3d_parse_gl_version(gl_version_str);
++    /* CiukiOS (fx-d3d89): below OpenGL 1.4 (constant blend colour core) a
++     * classic Mesa driver gets GL_EXT_blend_color from Mesa's imaging subset
++     * (dri/common/utils.c driInitExtensions -> _mesa_enable_imaging_extensions)
++     * whether or not its blender has a constant colour: Mesa 7.11.2 i810,
++     * unichrome and radeon (R100) take the software path for GL_CONSTANT_*,
++     * mga, sis, tdfx, savage, mach64 and r128 have no case for them. */
++    gl_info->ciuki_imaging_blend_color = gl_version < MAKEDWORD_VERSION(1, 4);
 +    /* The original Savage driver lacks same-color factors and SRCALPHASAT.
 +     * Keep this tied to the queried renderer, not Wine's guessed PCI identity. */
 +    gl_info->legacy_savage = strstr(gl_renderer_str, "Savage") != NULL;
@@ -2587,10 +2610,16 @@
 +     * at 0xB0115B04) reports SrcBlendCaps = DestBlendCaps = 0x1B3F: no DESTALPHA,
 +     * INVDESTALPHA or SRCALPHASAT (the chip has no destination alpha). */
 +    gl_info->legacy_i740 = strstr(gl_renderer_str, "Intel740") != NULL;
++    /* CiukiOS (fx-d3d89): Mesa 7.11.2 unichrome via_state.c viaBlendFunc takes
++     * the software path for GL_SRC_ALPHA_SATURATE as source factor. */
++    gl_info->ciuki_no_alpha_saturate = strstr(gl_renderer_str, "UniChrome") != NULL;
++    /* CiukiOS (fx-d3d89): Mesa 7.11.2 mga mgastate.c mgaDDBlendFuncSeparate:
++     * GL_SRC_ALPHA_SATURATE with GL_ZERO is MGA_FALLBACK_BLEND (software). */
++    gl_info->ciuki_mga_blend = strstr(gl_renderer_str, "Mesa DRI G200") || strstr(gl_renderer_str, "Mesa DRI G400");
 
      load_gl_funcs(gl_info);
 
-@@ -4209,6 +4229,10 @@
+@@ -4209,6 +4244,10 @@
 
              if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                  continue;
@@ -2601,7 +2630,7 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4263,6 +4287,11 @@
+@@ -4263,6 +4302,11 @@
      struct wined3d_device_gl *device_gl;
      HRESULT hr;
 
@@ -2613,7 +2642,7 @@
      if (!(device_gl = heap_alloc_zero(sizeof(*device_gl))))
          return E_OUTOFMEMORY;
 
-@@ -4279,6 +4308,20 @@
+@@ -4279,6 +4323,20 @@
 
      wined3d_lock_init(&device_gl->allocator_cs, "wined3d_device_gl.allocator_cs");
 
@@ -2634,7 +2663,7 @@
      *device = &device_gl->d;
      return WINED3D_OK;
  }
-@@ -4286,9 +4329,14 @@
+@@ -4286,9 +4344,14 @@
  static void adapter_gl_destroy_device(struct wined3d_device *device)
  {
      struct wined3d_device_gl *device_gl = wined3d_device_gl(device);
@@ -2649,7 +2678,7 @@
 
      heap_free(device_gl->retired_blocks);
      heap_free(device_gl);
-@@ -4297,11 +4345,26 @@
+@@ -4297,11 +4360,26 @@
  static struct wined3d_context *adapter_gl_acquire_context(struct wined3d_device *device,
          struct wined3d_texture *texture, unsigned int sub_resource_idx)
  {
@@ -2676,7 +2705,37 @@
      return wined3d_context_gl_release(wined3d_context_gl(context));
  }
 
-@@ -4472,6 +4535,27 @@
+@@ -4355,6 +4433,29 @@
+         caps->DestBlendCaps |= WINED3DPBLENDCAPS_BLENDFACTOR;
+     }
+
++    /* CiukiOS (fx-d3d89): OpenGL 1.2 and 1.3 take GL_SRC_COLOR and
++     * GL_ONE_MINUS_SRC_COLOR as source factors, and GL_DST_COLOR and
++     * GL_ONE_MINUS_DST_COLOR as destination factors, only with
++     * GL_NV_blend_square (core in OpenGL 1.4); without it glBlendFunc fails
++     * with GL_INVALID_ENUM and the previous factors stay (Mesa 7.11.2
++     * main/blend.c legal_src_factor/legal_dst_factor: the classic Mach64,
++     * Matrox and Savage drivers, Voodoo3's tdfx). Such factors are not
++     * advertised; ValidateDevice refuses them (device.c). */
++    if (!gl_info->supported[NV_BLEND_SQUARE])
++    {
++        caps->SrcBlendCaps &= ~(WINED3DPBLENDCAPS_SRCCOLOR | WINED3DPBLENDCAPS_INVSRCCOLOR);
++        caps->DestBlendCaps &= ~(WINED3DPBLENDCAPS_DESTCOLOR | WINED3DPBLENDCAPS_INVDESTCOLOR);
++    }
++    /* CiukiOS (fx-d3d89): the factors the family's blender cannot do
++     * (gl_info flags above; ValidateDevice in device.c). */
++    if (gl_info->ciuki_no_alpha_saturate)
++        caps->SrcBlendCaps &= ~WINED3DPBLENDCAPS_SRCALPHASAT;
++    if (gl_info->ciuki_imaging_blend_color)
++    {
++        caps->SrcBlendCaps &= ~WINED3DPBLENDCAPS_BLENDFACTOR;
++        caps->DestBlendCaps &= ~WINED3DPBLENDCAPS_BLENDFACTOR;
++    }
++
+     if (gl_info->supported[EXT_TEXTURE3D])
+     {
+         caps->TextureCaps |= WINED3DPTEXTURECAPS_VOLUMEMAP
+@@ -4472,6 +4573,27 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
      }
@@ -2704,7 +2763,7 @@
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -4574,6 +4658,14 @@
+@@ -4574,6 +4696,14 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2719,7 +2778,7 @@
      wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
      wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
      if (!device->context_count)
-@@ -4586,20 +4678,45 @@
+@@ -4586,20 +4716,45 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2765,7 +2824,7 @@
      wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
  }
 
-@@ -4607,12 +4724,27 @@
+@@ -4607,12 +4762,27 @@
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
  {
@@ -2793,7 +2852,7 @@
      wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
  }
 
-@@ -4627,6 +4759,11 @@
+@@ -4627,6 +4797,11 @@
      GLbitfield flags;
      GLsizeiptr size;
 
@@ -2805,7 +2864,7 @@
      wined3d_not_from_cs(device->cs);
      assert(device->context_count);
 
-@@ -4704,7 +4841,26 @@
+@@ -4704,7 +4879,26 @@
      if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
          return E_OUTOFMEMORY;
 
@@ -2833,7 +2892,7 @@
      {
          WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
          heap_free(swapchain_gl);
-@@ -5290,6 +5446,9 @@
+@@ -5290,6 +5484,9 @@
 
      if (!wined3d_adapter_init(&adapter_gl->a, ordinal, luid, &wined3d_adapter_gl_ops))
          return FALSE;
@@ -2843,7 +2902,7 @@
 
      /* Dynamically load all GL core functions */
      {
-@@ -5340,6 +5499,16 @@
+@@ -5340,6 +5537,16 @@
          return FALSE;
      }
 
@@ -2860,7 +2919,7 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5352,6 +5521,30 @@
+@@ -5352,6 +5559,30 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
@@ -2891,7 +2950,7 @@
      if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
              caps_gl_ctx.vram_bytes, 0))
      {
-@@ -5384,6 +5577,28 @@
+@@ -5384,6 +5615,28 @@
          return FALSE;
      }
 
@@ -3484,13 +3543,37 @@
 
      device->adapter->adapter_ops->adapter_uninit_3d(device);
      device->d3d_initialized = FALSE;
-@@ -3730,6 +3735,50 @@
+@@ -3730,6 +3735,74 @@
 
      TRACE("device %p, num_passes %p.\n", device, num_passes);
 
 +    if (device->adapter->fragment_pipe == &ffp_fragment_pipeline)
 +    {
 +        const struct wined3d_gl_info *gl_info = &wined3d_adapter_gl_const(device->adapter)->gl_info;
++        /* CiukiOS (fx-d3d89): the same-colour factors GL refuses without
++         * GL_NV_blend_square (adapter_gl_get_wined3d_caps). The BOTH* source
++         * factors override DESTBLEND. */
++        if (!gl_info->supported[NV_BLEND_SQUARE] && state->rs[WINED3D_RS_ALPHABLENDENABLE])
++        {
++            DWORD src = state->rs[WINED3D_RS_SRCBLEND], dst = state->rs[WINED3D_RS_DESTBLEND];
++            if (src == WINED3D_BLEND_SRCCOLOR || src == WINED3D_BLEND_INVSRCCOLOR
++                    || (src != WINED3D_BLEND_BOTHSRCALPHA && src != WINED3D_BLEND_BOTHINVSRCALPHA
++                    && (dst == WINED3D_BLEND_DESTCOLOR || dst == WINED3D_BLEND_INVDESTCOLOR)))
++                return WINED3DERR_CONFLICTINGRENDERSTATE;
++        }
++        /* CiukiOS (fx-d3d89): the factors and pairs the family's blender
++         * takes to software (adapter_gl.c gl_info flags). */
++        if (state->rs[WINED3D_RS_ALPHABLENDENABLE])
++        {
++            DWORD src = state->rs[WINED3D_RS_SRCBLEND], dst = state->rs[WINED3D_RS_DESTBLEND];
++            BOOL both = src == WINED3D_BLEND_BOTHSRCALPHA || src == WINED3D_BLEND_BOTHINVSRCALPHA;
++            if ((gl_info->ciuki_no_alpha_saturate && src == WINED3D_BLEND_SRCALPHASAT)
++                    || (gl_info->ciuki_mga_blend && src == WINED3D_BLEND_SRCALPHASAT && dst == WINED3D_BLEND_ZERO)
++                    || (gl_info->ciuki_imaging_blend_color && (src == WINED3D_BLEND_BLENDFACTOR
++                    || src == WINED3D_BLEND_INVBLENDFACTOR || (!both && (dst == WINED3D_BLEND_BLENDFACTOR
++                    || dst == WINED3D_BLEND_INVBLENDFACTOR)))))
++                return WINED3DERR_CONFLICTINGRENDERSTATE;
++        }
 +        if (wined3d_ffp_legacy_texenv(gl_info) && !device_state->shader[WINED3D_SHADER_TYPE_PIXEL])
 +        {
 +            GLenum mode;
@@ -3535,7 +3618,7 @@
      for (i = 0; i < WINED3D_MAX_COMBINED_SAMPLERS; ++i)
      {
          if (state->sampler_states[i][WINED3D_SAMP_MIN_FILTER] == WINED3D_TEXF_NONE)
-@@ -4980,6 +5029,8 @@
+@@ -4980,6 +5053,8 @@
      if (reset_state)
      {
          TRACE("Resetting state.\n");
@@ -3544,7 +3627,7 @@
          wined3d_device_context_emit_reset_state(&device->cs->c, false);
          state_cleanup(state);
 
-@@ -5132,14 +5183,14 @@
+@@ -5132,14 +5207,14 @@
          case WINED3D_RTYPE_BUFFER:
              for (i = 0; i < WINED3D_MAX_STREAMS; ++i)
              {
@@ -3563,7 +3646,7 @@
                  state->index_buffer =  NULL;
 --- a/dlls/wined3d/directx.c
 +++ b/dlls/wined3d/directx.c
-@@ -76,84 +76,43 @@
+@@ -76,84 +76,49 @@
 
  void CDECL wined3d_output_release_ownership(const struct wined3d_output *output)
  {
@@ -3619,9 +3702,14 @@
 -    D3DKMT_DESTROYDEVICE destroy_device_desc;
 -
      TRACE("output %p.\n", output);
--
+
 -    destroy_device_desc.hDevice = output->kmt_device;
 -    D3DKMTDestroyDevice(&destroy_device_desc);
++    /* CiukiOS fx-d3d89 W4: the cached display-mode list
++     * (wined3d_output_update_modes) belongs to the output. Upstream never
++     * frees it, so each released IDirect3D8/9 or DirectDraw object leaked
++     * it. */
++    heap_free(output->modes);
  }
 
 +
@@ -3662,7 +3750,7 @@
  /* Adjust the amount of used texture memory */
  UINT64 adapter_adjust_memory(struct wined3d_adapter *adapter, INT64 amount)
  {
-@@ -175,15 +134,12 @@
+@@ -175,15 +140,12 @@
 
  void wined3d_adapter_cleanup(struct wined3d_adapter *adapter)
  {
@@ -3678,7 +3766,7 @@
  }
 
  ULONG CDECL wined3d_incref(struct wined3d *wined3d)
-@@ -295,6 +251,8 @@
+@@ -295,6 +257,8 @@
       * The drivers are unified but not all versions support all GPUs. At some point the 2k/xp
       * drivers used ialmrnt5.dll for GMA800/GMA900 but at some point the file was renamed to
       * igxprd32.dll but the GMA800 driver was never updated. */
@@ -3687,7 +3775,7 @@
      {DRIVER_INTEL_GMA800,       DRIVER_MODEL_NT5X,  "ialmrnt5.dll",    10, 3889},
      {DRIVER_INTEL_GMA900,       DRIVER_MODEL_NT5X,  "igxprd32.dll",    10, 4764},
      {DRIVER_INTEL_GMA950,       DRIVER_MODEL_NT5X,  "igxprd32.dll",    10, 4926},
-@@ -554,6 +512,9 @@
+@@ -554,6 +518,9 @@
      {HW_VENDOR_VMWARE,     CARD_VMWARE_SVGA3D,             "VMware SVGA 3D (Microsoft Corporation - WDDM)",             DRIVER_VMWARE,        1024},
 
      /* Intel cards */
@@ -3697,7 +3785,7 @@
      {HW_VENDOR_INTEL,      CARD_INTEL_830M,                "Intel(R) 82830M Graphics Controller",                       DRIVER_INTEL_GMA800,  32 },
      {HW_VENDOR_INTEL,      CARD_INTEL_855GM,               "Intel(R) 82852/82855 GM/GME Graphics Controller",           DRIVER_INTEL_GMA800,  32 },
      {HW_VENDOR_INTEL,      CARD_INTEL_845G,                "Intel(R) 845G",                                             DRIVER_INTEL_GMA800,  32 },
-@@ -1020,9 +981,7 @@
+@@ -1020,9 +987,7 @@
          struct wined3d_video_memory_info *info)
  {
      static unsigned int once;
@@ -3707,7 +3795,7 @@
      HRESULT hr;
 
      TRACE("adapter %p, node_idx %u, group %d, info %p.\n", adapter, node_idx, group, info);
-@@ -1033,20 +992,6 @@
+@@ -1033,20 +998,6 @@
          return E_INVALIDARG;
      }
 
@@ -3728,7 +3816,7 @@
      /* D3DKMTQueryVideoMemoryInfo() failed, fallback to fake memory info */
      if (!once++)
          FIXME("Returning fake video memory info.\n");
-@@ -1080,7 +1025,7 @@
+@@ -1080,7 +1031,7 @@
      struct wined3d_video_memory_info info;
      HRESULT hr;
 
@@ -3737,7 +3825,7 @@
 
      while (TRUE)
      {
-@@ -2100,7 +2045,9 @@
+@@ -2100,7 +2051,9 @@
      if (usage & WINED3DUSAGE_QUERY_LEGACYBUMPMAP)
          format_attrs |= WINED3D_FORMAT_ATTR_BUMPMAP;
 
@@ -3748,7 +3836,7 @@
      {
          TRACE("Requested texturing support, but wined3d was created with WINED3D_NO3D.\n");
          return WINED3DERR_NOTAVAILABLE;
-@@ -2181,12 +2128,45 @@
+@@ -2181,12 +2134,45 @@
  }
 
  HRESULT CDECL wined3d_check_device_format_conversion(const struct wined3d_output *output,
@@ -3799,7 +3887,7 @@
 
      return WINED3D_OK;
  }
-@@ -2218,6 +2198,17 @@
+@@ -2218,6 +2204,17 @@
          return WINED3DERR_NOTAVAILABLE;
      }
 
@@ -3817,7 +3905,7 @@
      if (!windowed)
      {
          /* If the requested display format is not available, don't continue. */
-@@ -2320,9 +2311,18 @@
+@@ -2320,9 +2317,18 @@
      caps->DeviceType = (device_type == WINED3D_DEVICE_TYPE_HAL) ? WINED3D_DEVICE_TYPE_HAL : WINED3D_DEVICE_TYPE_REF;
 
      caps->Caps                     = 0;
@@ -3839,7 +3927,7 @@
 
      caps->Caps3                    = WINED3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD |
                                       WINED3DCAPS3_COPY_TO_VIDMEM                   |
-@@ -2684,9 +2684,13 @@
+@@ -2684,9 +2690,13 @@
                                          blit_caps;
      caps->ddraw_caps.caps2 =            WINEDDCAPS2_CERTIFIED               |
                                          WINEDDCAPS2_NOPAGELOCKREQUIRED      |
@@ -3856,7 +3944,7 @@
      caps->ddraw_caps.color_key_caps = ckey_caps;
      caps->ddraw_caps.fx_caps = fx_caps;
      caps->ddraw_caps.svb_caps = blit_caps;
-@@ -3367,6 +3371,9 @@
+@@ -3367,6 +3377,9 @@
      adapter->fragment_pipe = &none_fragment_pipe;
      adapter->misc_state_template = misc_state_template_no3d;
      adapter->shader_backend = &none_shader_backend;
@@ -3866,7 +3954,7 @@
 
      wined3d_adapter_no3d_init_d3d_info(adapter, wined3d_creation_flags);
 
-@@ -3398,9 +3405,7 @@
+@@ -3398,9 +3411,7 @@
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
          const struct wined3d_adapter_ops *adapter_ops)
  {
@@ -3876,7 +3964,7 @@
      DISPLAY_DEVICEW display_device;
      BOOL ret = FALSE;
 
-@@ -3408,25 +3413,16 @@
+@@ -3408,25 +3419,16 @@
      adapter->output_count = 0;
      adapter->outputs = NULL;
 
@@ -3911,7 +3999,7 @@
 
      display_device.cb = sizeof(display_device);
      while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
-@@ -3443,6 +3439,9 @@
+@@ -3443,6 +3445,9 @@
      }
      TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
 
@@ -3921,7 +4009,7 @@
      /* Make the primary output first */
      if (primary_idx)
      {
-@@ -3465,8 +3464,6 @@
+@@ -3465,8 +3470,6 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
@@ -3930,7 +4018,7 @@
      }
      return ret;
  }
-@@ -3489,8 +3486,36 @@
+@@ -3489,8 +3492,36 @@
      wined3d_null_wined3d_object_destroyed,
  };
 
@@ -3967,7 +4055,7 @@
      wined3d->ref = 1;
      wined3d->flags = flags;
 
-@@ -3498,10 +3523,39 @@
+@@ -3498,10 +3529,39 @@
 
      if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
      {
@@ -6178,16 +6266,27 @@
      ARB_TEXTURE_ENV_COMBINE,
      ARB_TEXTURE_ENV_DOT3,
      ARB_TEXTURE_FILTER_ANISOTROPIC,
-@@ -346,6 +347,8 @@
+@@ -202,6 +203,7 @@
+     EXT_TEXTURE_SRGB,
+     EXT_TEXTURE_SRGB_DECODE,
+     /* NVIDIA */
++    NV_BLEND_SQUARE,
+     NV_FENCE,
+     NV_FOG_DISTANCE,
+     NV_FRAGMENT_PROGRAM,
+@@ -346,6 +348,11 @@
 
  struct wined3d_gl_info
  {
 +    BOOL legacy_savage;
 +    BOOL legacy_i740;
++    BOOL ciuki_no_alpha_saturate;
++    BOOL ciuki_mga_blend;
++    BOOL ciuki_imaging_blend_color;
      unsigned int selected_gl_version;
      unsigned int glsl_version;
      struct wined3d_gl_limits limits;
-@@ -366,6 +369,11 @@
+@@ -366,6 +373,11 @@
 
  void install_gl_compat_wrapper(struct wined3d_gl_info *gl_info, enum wined3d_gl_extension ext);
  void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
@@ -6199,7 +6298,7 @@
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
-@@ -883,6 +891,9 @@
+@@ -883,6 +895,9 @@
 
      HWND backup_wnd;
      HDC backup_dc;

@@ -81,6 +81,14 @@ extern unsigned long long d3d_native_attachment_total(void);
 /* fx-d3dsav round 12: the texture on unit 0 (RGBA level 0) and its GL name. */
 extern unsigned d3d_native_unit0_texture(unsigned char *,unsigned,unsigned *,unsigned *);
 extern unsigned d3d_mode_w,d3d_mode_h; /* platform.c */
+/* fx-d3d89: the mode-change Reset step (platform.c: the facade's display
+ * mode follows ChangeDisplaySettingsExW while tracked; mesa_common.inc: the
+ * boundary's DRM open follows the display mode, its last open size). */
+extern void d3d_native_track_display_mode(int);
+extern int d3d_native_mode_changes(void);
+extern unsigned d3d_native_opens(void);
+extern void d3d_native_open_size(unsigned *,unsigned *);
+extern unsigned d3d_display_changes;
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
 static const struct vertex quad[]={
     {0,0,.25,1,0x80ffffff,0,0,0,0},{320,0,.25,1,0x80ffffff,1,0,1,0},
@@ -732,6 +740,131 @@ static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
 }
 #endif
 
+#if D3D_VERSION != 7
+/* fx-d3d89: a full-screen mode change through Reset, as a Direct3D 8 game
+ * changes its resolution. Microsoft's IDirect3DDevice8::Reset / IDirect3D-
+ * Device9::Reset reset "the type, size, and format of the swap chain"; the
+ * adapter lists the full-screen modes (GetAdapterModeCount/EnumAdapterModes).
+ * GTA III's RenderWare skeleton requires a 640x480 mode among them (re3
+ * src/skel/win/win.cpp psSelectDevice: "Cannot find 640x480 video mode").
+ * Here: 640x480 is listed in the back buffer's format, Reset to it changes
+ * the display mode, the GL client reopens at that size under the lease, the
+ * device draws and presents there with its managed texture kept, and a
+ * Reset back to the first mode does the same. */
+/* fx-d3d89: blend caps reported truthfully. Every source and destination
+ * factor the device advertises (D3DCAPS8/9 SrcBlendCaps, DestBlendCaps:
+ * D3DPBLENDCAPS bit 1<<(n-1) for D3DBLEND n = ZERO 1 .. BOTHINVSRCALPHA 13;
+ * Direct3D 9's BLENDFACTOR bit covers BLENDFACTOR 14 and INVBLENDFACTOR 15)
+ * validates (ValidateDevice D3D_OK, one pass) and draws in hardware: no GL
+ * error, no software fallback, no rejected packet (d3d_scene_cost). Source
+ * factors are drawn against DESTBLEND INVSRCALPHA, destination factors under
+ * SRCBLEND ONE (BOTH* source factors override DESTBLEND, D3DBLEND). The
+ * factors the device does not advertise are listed. */
+static void blend_sweep89(TYPE(IDirect3DDevice) *device,DWORD src_caps,DWORD dst_caps,TYPE(IDirect3DTexture) *texture)
+{
+    static const char *const names[]={"","ZERO","ONE","SRCCOLOR","INVSRCCOLOR","SRCALPHA","INVSRCALPHA","DESTALPHA",
+        "INVDESTALPHA","DESTCOLOR","INVDESTCOLOR","SRCALPHASAT","BOTHSRCALPHA","BOTHINVSRCALPHA","BLENDFACTOR","INVBLENDFACTOR"};
+    char missing[2][192]={"",""},refused[192]="";unsigned drawn[2]={0,0},zero_pairs=0;
+    vertex_state(device);
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetTexture,0,(void *)texture));
+    /* One stage, GL_MODULATE on colour and alpha: valid with blending on
+     * every family, the legacy texture environments included. */
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLORARG1,D3DTA_TEXTURE));CHECK(CALL(SetTextureStageState,0,D3DTSS_COLORARG2,D3DTA_DIFFUSE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE));
+    CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));CHECK(CALL(SetTextureStageState,1,D3DTSS_ALPHAOP,D3DTOP_DISABLE));
+    CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),TRUE));
+    for(unsigned side=0;side<2;side++) {
+        const DWORD caps=side?dst_caps:src_caps,last=D3D_VERSION==9?15:13;
+        for(DWORD f=1;f<=last;f++) {
+            const DWORD bit=f<=13?1u<<(f-1):0x2000u /* D3DPBLENDCAPS_BLENDFACTOR */;
+            if(!(caps&bit)) { strcat(missing[side],missing[side][0]?",":"");strcat(missing[side],names[f]);continue; }
+            CHECK(CALL(SetRenderState,STATE(SRCBLEND),side?D3DBLEND_ONE:f));
+            CHECK(CALL(SetRenderState,STATE(DESTBLEND),side?f:D3DBLEND_INVSRCALPHA));
+            DWORD passes=0;HRESULT hr=CALL(ValidateDevice,&passes);
+            if(hr!=D3D_OK)fprintf(stderr,"D3D%d blend %s %s: ValidateDevice %08x\n",D3D_VERSION,side?"DESTBLEND":"SRCBLEND",names[f],(unsigned)hr);
+            assert(hr==D3D_OK && passes==1);
+            CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+            printf("D3D%d blend %s %s\n",D3D_VERSION,side?"DESTBLEND":"SRCBLEND",names[f]);d3d_scene_cost();drawn[side]++;
+            if(side) continue;
+            /* The same source factor over DESTBLEND ZERO: a pair the HAL may
+             * refuse (ValidateDevice D3DERR_CONFLICTINGRENDERSTATE, e.g. the
+             * Matrox blender's SRCALPHASAT/ZERO); validated, it draws in
+             * hardware. */
+            CHECK(CALL(SetRenderState,STATE(DESTBLEND),D3DBLEND_ZERO));
+            passes=0xdeadbeef;hr=CALL(ValidateDevice,&passes);
+            if(hr!=D3D_OK) {
+                assert(hr==D3DERR_CONFLICTINGRENDERSTATE && passes==0xdeadbeef);
+                strcat(refused,refused[0]?",":"");strcat(refused,names[f]);continue;
+            }
+            assert(passes==1);
+            CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+            printf("D3D%d blend SRCBLEND %s DESTBLEND ZERO\n",D3D_VERSION,names[f]);d3d_scene_cost();zero_pairs++;
+        }
+    }
+    CHECK(CALL(SetRenderState,STATE(SRCBLEND),D3DBLEND_SRCALPHA));CHECK(CALL(SetRenderState,STATE(DESTBLEND),D3DBLEND_INVSRCALPHA));
+    CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),FALSE));CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d advertised blend factors draw in hardware: src caps=%08lx drawn=%u unadvertised=%s; dest caps=%08lx drawn=%u unadvertised=%s; source over ZERO drawn=%u refused=%s\n",
+        D3D_VERSION,(unsigned long)src_caps,drawn[0],missing[0][0]?missing[0]:"none",(unsigned long)dst_caps,drawn[1],missing[1][0]?missing[1]:"none",
+        zero_pairs,refused[0]?refused:"none");
+}
+static void mode_reset89(TYPE(IDirect3D) *d3d,TYPE(IDirect3DDevice) *device,D3DPRESENT_PARAMETERS pp,TYPE(IDirect3DTexture) *texture)
+{
+    if(!d3d_native_mode_changes() || d3d_mode_w==640) return;
+    const unsigned first_w=pp.BackBufferWidth,first_h=pp.BackBufferHeight;
+    int listed=0;
+#if D3D_VERSION == 8
+    UINT modes=IDirect3D8_GetAdapterModeCount(d3d,0);
+    for(UINT i=0;i<modes;i++) {
+        D3DDISPLAYMODE m;CHECK(IDirect3D8_EnumAdapterModes(d3d,0,i,&m));
+        if(m.Width==640 && m.Height==480 && m.Format==pp.BackBufferFormat)listed=1;
+    }
+#else
+    UINT modes=IDirect3D9_GetAdapterModeCount(d3d,0,pp.BackBufferFormat);
+    for(UINT i=0;i<modes;i++) {
+        D3DDISPLAYMODE m;CHECK(IDirect3D9_EnumAdapterModes(d3d,0,pp.BackBufferFormat,i,&m));
+        if(m.Width==640 && m.Height==480 && m.Format==pp.BackBufferFormat)listed=1;
+    }
+#endif
+    assert(listed);
+    d3d_native_track_display_mode(1);
+    for(unsigned pass=0;pass<2;pass++) {
+        const unsigned w=pass?first_w:640,h=pass?first_h:480;
+        unsigned changes=d3d_display_changes,opens=d3d_native_opens(),presented=d3d_native_presents();
+        pp.BackBufferWidth=w;pp.BackBufferHeight=h;
+        CHECK(CALL(Reset,&pp));CHECK(CALL(TestCooperativeLevel));
+        assert(d3d_display_changes>changes && d3d_mode_w==w && d3d_mode_h==h);
+        TYPE(IDirect3DSurface) *back;
+#if D3D_VERSION == 8
+        CHECK(CALL(GetBackBuffer,0,D3DBACKBUFFER_TYPE_MONO,&back));
+#else
+        CHECK(CALL(GetBackBuffer,0,0,D3DBACKBUFFER_TYPE_MONO,&back));
+#endif
+        D3DSURFACE_DESC desc;CHECK(DX(Surface,GetDesc)(back,&desc));DX(Surface,Release)(back);
+        assert(desc.Width==w && desc.Height==h && desc.Format==pp.BackBufferFormat);
+        D3DLOCKED_RECT lock;CHECK(DX(Texture,LockRect)(texture,0,&lock,NULL,D3DLOCK_READONLY));check_texture(lock.pBits,lock.Pitch);
+        CHECK(DX(Texture,UnlockRect)(texture,0));
+        vertex_state(device);
+        CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+        CHECK(CALL(SetTexture,0,(void *)texture));
+        CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+        CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+        CHECK(CALL(Present,NULL,NULL,NULL,NULL));
+        unsigned open_w=0,open_h=0;d3d_native_open_size(&open_w,&open_h);
+        printf("D3D%d mode Reset %ux%u: display changes=%u client opens=%u open=%ux%u presents=%u\n",D3D_VERSION,w,h,
+            d3d_display_changes-changes,d3d_native_opens()-opens,open_w,open_h,d3d_native_presents()-presented);
+        assert(d3d_native_opens()>opens && open_w==w && open_h==h && d3d_native_presents()>presented);
+        d3d_scene_cost();
+    }
+    d3d_native_track_display_mode(0);
+    CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d full-screen mode change through Reset: 640x480 listed, display mode, lease and client at the new size, draw and present, managed texture kept, back to %ux%u\n",
+        D3D_VERSION,first_w,first_h);
+}
+#endif
+
 #if D3D_VERSION == 9
 /* fx-d3dsav round 8 (lead item 2 on round 7): a Direct3D 9Ex device and
  * ResetEx, which shares d3d9_device_reset with Reset (round 7's windowed
@@ -1339,6 +1472,8 @@ release_d3d7:
     CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
     CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>before_loss);
     d3d_scene_cost();CHECK(CALL(SetTexture,0,NULL));
+    blend_sweep89(device,caps.SrcBlendCaps,caps.DestBlendCaps,texture); /* fx-d3d89 */
+    mode_reset89(d3d,device,pp,texture); /* fx-d3d89 */
     DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);
 #if D3D_VERSION == 9
     ex_reset9(); /* fx-d3dsav round 8 */

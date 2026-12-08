@@ -16,7 +16,7 @@
 #define W32_DX_VERSION_MINOR 7u
 #define W32_DX_VERSION_BUILD 0u
 #define W32_DX_VERSION_REVISION 716u
-#define W32_DX_INSTALLED_LEVEL 7u /* HKLM\Software\Microsoft\DirectX InstalledVersion low DWORD */
+#define W32_DX_INSTALLED_LEVEL 7u /* HKLM\Software\Microsoft\DirectX InstalledVersion (REG_BINARY), fourth byte: 00 00 00 07 00 00 00 00 (fx-d3d89) */
 #define W32_DX_VERSION_STRING "4.07.00.0716"
 #define W32_DX_VERSION_HIGH ((W32_DX_VERSION_MAJOR << 16) | W32_DX_VERSION_MINOR)
 #endif

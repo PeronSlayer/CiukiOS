@@ -7,6 +7,7 @@
 #include "../../../apps/desktop/printconn_exec.h"   /* fx-pointprint c20 */
 #include "../../../apps/libprint/printconn_status.h"
 #include "../../../sdk/win32/services/files.h"
+#include <w32/dxlevel.h>   /* fx-d3d89: the declared DirectX level */
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -538,6 +539,12 @@ static void regfile_component(void)
     hkcr_value(&s,".reg","myreg");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile"));
     wr_destroy(&s);clear(&d);puts("PASS fx-rtfm round 4 RegFile component: .reg = regfile, open Mer&ge runs REGEDIT, edit Notepad, existing hive upgraded once, the user's association kept");
 }
+static int dx_string_is(struct wr_server *s,uint32_t key,const char *name,const char *text)
+{
+    if(get(s,key,name)||r.type!=1||r.data_bytes!=2*(strlen(text)+1))return 0;
+    for(size_t i=0;i<=strlen(text);i++)if(result[40+2*i]!=(uint8_t)text[i]||result[41+2*i])return 0;
+    return 1;
+}
 /* fx-inst-sysfacts: the Windows 98 SE facts reach a hive installed before
  * them (component marker), keep a value the system changed, and the
  * Windows 9x RunServicesOnce key exists for RegOpenKey. */
@@ -560,8 +567,47 @@ static void facts_component(void)
     CHECK(!get(&s,key,"MediaPath")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\RunServices","",0,NULL,0,0));
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));
-    CHECK(!get(&s,r.key,"Version")&&r.data_bytes==26&&result[40]=='4'&&result[42]=='.'&&result[44]=='0'&&result[46]=='7');
+    CHECK(dx_string_is(&s,r.key,"Version",W32_DX_VERSION_STRING)); /* fx-d3d89: the declared level */
     wr_destroy(&s);clear(&d);puts("PASS Windows 98 SE facts component: new and older hives, kept values, Windows 9x keys");
+}
+/* fx-d3d89: HKLM\Software\Microsoft\DirectX follows the declared level
+ * (w32/dxlevel.h) on new and persisted hives: Version, InstalledVersion with
+ * the major number in its fourth byte (Wine wine.inf [DirectX]: 9.0c is
+ * 00 00 00 09 00 00 00 00), rewritten once when a hive was written for
+ * another level, kept between level changes. */
+static void directx_component(void)
+{
+    const uint8_t installed[8]={0,0,0,W32_DX_INSTALLED_LEVEL,0,0,0,0};
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(dx_string_is(&s,key,"Version",W32_DX_VERSION_STRING));
+    CHECK(!get(&s,key,"InstalledVersion")&&r.type==3&&r.data_bytes==8&&!memcmp(result+40,installed,8));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\CiukiOS\\Components\\DirectX","",0,NULL,0,0));
+    CHECK(dx_string_is(&s,r.key,"Level",W32_DX_VERSION_STRING));
+    /* A hive written for an older level (DirectX 6.1a of Windows 98 SE, the
+     * earlier InstalledVersion layout): rewritten once at the next start. */
+    static const uint8_t old_level[]={'4',0,'.',0,'0',0,'6',0,'.',0,'0',0,'3',0,'.',0,'0',0,'5',0,'1',0,'8',0,0,0};
+    static const uint8_t old_installed[8]={0,0,0,0,6,0,0,0};
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX"),*dx=wr_walk(&s,0,"Software\\Microsoft\\DirectX");
+    CHECK(marker&&dx&&!wr_put(&s,marker,"Level",1,old_level,sizeof(old_level))&&!wr_put(&s,dx,"Version",1,old_level,sizeof(old_level)));
+    CHECK(!wr_put(&s,dx,"InstalledVersion",3,old_installed,sizeof(old_installed)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));key=r.key;
+    CHECK(dx_string_is(&s,key,"Version",W32_DX_VERSION_STRING));
+    CHECK(!get(&s,key,"InstalledVersion")&&r.type==3&&r.data_bytes==8&&!memcmp(result+40,installed,8));
+    /* A hive without the marker (installed before this component) is also
+     * brought to the level once; afterwards a value someone else wrote at
+     * the same level is kept. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX");CHECK(marker&&!wr_remove_value(&s,marker,"Level"));
+    dx=wr_walk(&s,0,"Software\\Microsoft\\DirectX");CHECK(dx&&!wr_remove_value(&s,dx,"InstalledVersion"));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));key=r.key;
+    CHECK(!get(&s,key,"InstalledVersion")&&r.type==3&&!memcmp(result+40,installed,8));
+    dx=wr_walk(&s,0,"Software\\Microsoft\\DirectX");CHECK(dx&&!wr_put(&s,dx,"Version",1,old_level,sizeof(old_level)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));
+    CHECK(dx_string_is(&s,r.key,"Version","4.06.03.0518"));
+    wr_destroy(&s);clear(&d);puts("PASS DirectX level component: Version and InstalledVersion (major in the fourth byte) on new hives, an older level rewritten once, a value written at the same level kept");
 }
 /* fx-gap61 (W32-2): the CryptoAPI 1.0 provider registration that the reused
  * advapi32 CryptAcquireContext reads (Image Path, Type, Provider Types\Type
@@ -2173,7 +2219,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();directx_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

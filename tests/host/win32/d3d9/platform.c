@@ -1,6 +1,7 @@
 /* Native Windows-boundary fixture. Wine COM and WineD3D are upstream code;
  * window storage and all GL/GDI rendering are CiukiOS production code.
  * SPDX-License-Identifier: MIT */
+#include <malloc.h>
 #include "wined3d_private.h"
 /* fx-d3dhl: the display mode of the fixture (default 320x240; --mode=WxH). */
 unsigned d3d_mode_w=320,d3d_mode_h=240;
@@ -151,8 +152,15 @@ void WINAPI DeleteCriticalSection(CRITICAL_SECTION *cs)
 void *WINAPI HeapAlloc(HANDLE heap, DWORD flags, SIZE_T size)
 { (void)heap; return flags & HEAP_ZERO_MEMORY ? calloc(1, size) : malloc(size); }
 BOOL WINAPI HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return TRUE; }
+/* fx-d3d89: HEAP_ZERO_MEMORY zeroes the bytes a reallocation adds (Microsoft
+ * HeapReAlloc; WineD3D's wined3d_array_reserve grows its arrays this way, e.g.
+ * the cached display-mode list). The old extent is the allocator's usable
+ * size (exactly the requested size under ASan). */
 void *WINAPI HeapReAlloc(HANDLE heap, DWORD flags, void *p, SIZE_T size)
-{ (void)heap; if (flags & HEAP_ZERO_MEMORY) abort(); return realloc(p, size); }
+{ (void)heap; size_t old = (flags & HEAP_ZERO_MEMORY) && p ? malloc_usable_size(p) : 0;
+    unsigned char *q = realloc(p, size);
+    if (q && (flags & HEAP_ZERO_MEMORY) && size > old) memset(q + old, 0, size - old);
+    return q; }
 extern unsigned d3d_host_window_create(void);
 extern unsigned d3d_host_window_dc(unsigned);
 extern void d3d_host_window_destroy(unsigned);
@@ -197,14 +205,38 @@ BOOL WINAPI EnumDisplayDevicesW(const WCHAR *name, DWORD index, DISPLAY_DEVICEW 
     d3d_native_wcscpy(d->DeviceName,L"\\\\.\\DISPLAY1");
     d3d_native_wcscpy(d->DeviceString,L"CiukiOS host display fixture");
     d->StateFlags=DISPLAY_DEVICE_ATTACHED_TO_DESKTOP|DISPLAY_DEVICE_PRIMARY_DEVICE; return TRUE; }
+/* fx-d3d89: the mode list is the registry (start) mode and, when that is not
+ * 640x480, 640x480 in the same depth (a period display lists both; WineD3D
+ * caches the list, so it is static). While the mode-change Reset step tracks
+ * it, ChangeDisplaySettingsExW changes the current mode (NULL restores the
+ * registry mode); otherwise it is only counted, as before. */
+static int track_display_mode;
+static unsigned registry_w, registry_h;
+void d3d_native_track_display_mode(int on)
+{
+    if (on && !track_display_mode) { registry_w = d3d_mode_w; registry_h = d3d_mode_h; }
+    if (!on && track_display_mode) { d3d_mode_w = registry_w; d3d_mode_h = registry_h; }
+    track_display_mode = on;
+}
 BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *name, DWORD index, DEVMODEW *m, DWORD flags)
-{ (void)name; (void)flags; if (index != ENUM_CURRENT_SETTINGS && index != ENUM_REGISTRY_SETTINGS && index) return FALSE;
-    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=d3d_mode_w; m->dmPelsHeight=d3d_mode_h;
+{ (void)name; (void)flags;
+    unsigned base_w = track_display_mode ? registry_w : d3d_mode_w, base_h = track_display_mode ? registry_h : d3d_mode_h;
+    unsigned w = d3d_mode_w, h = d3d_mode_h;
+    if (index == ENUM_REGISTRY_SETTINGS || !index) { w = base_w; h = base_h; }
+    else if (index == 1 && !(base_w == 640 && base_h == 480)) { w = 640; h = 480; }
+    else if (index != ENUM_CURRENT_SETTINGS) return FALSE;
+    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=w; m->dmPelsHeight=h;
     m->dmBitsPerPel=d3d_native_color_bits(); m->dmDisplayFrequency=60; m->dmFields=DM_PELSWIDTH|DM_PELSHEIGHT|DM_BITSPERPEL|DM_DISPLAYFREQUENCY;
     return TRUE; }
 unsigned d3d_display_changes;
 LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *n, DEVMODEW *m, HWND w, DWORD f, void *p)
-{ (void)n; (void)m; (void)w; (void)f; (void)p; d3d_display_changes++; return DISP_CHANGE_SUCCESSFUL; }
+{ (void)n; (void)w; (void)f; (void)p; d3d_display_changes++;
+    if (track_display_mode) {
+        if (!m) { d3d_mode_w = registry_w; d3d_mode_h = registry_h; }
+        else if ((m->dmFields & (DM_PELSWIDTH|DM_PELSHEIGHT)) == (DM_PELSWIDTH|DM_PELSHEIGHT) && m->dmPelsWidth && m->dmPelsHeight)
+        { d3d_mode_w = m->dmPelsWidth; d3d_mode_h = m->dmPelsHeight; }
+    }
+    return DISP_CHANGE_SUCCESSFUL; }
 HMONITOR WINAPI MonitorFromPoint(POINT p, DWORD flags) { (void)p; (void)flags; return (HMONITOR)1; }
 HMONITOR WINAPI MonitorFromWindow(HWND w, DWORD flags) { (void)w; (void)flags; return (HMONITOR)1; }
 BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)

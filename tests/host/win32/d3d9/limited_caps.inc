@@ -11,6 +11,10 @@ static int single_unit(void) { return d3d_native_texture_units()==1; }
 /* The Intel740 (DRM family 19): WineD3D's legacy_i740 restriction, Intel's HAL
  * blend caps (no DESTALPHA, INVDESTALPHA or SRCALPHASAT; gfxdd32 0x1B3F). */
 static int legacy_i740(void) { return d3d_native_driver()==19; }
+/* fx-d3d89: without GL_NV_blend_square (GL 1.2/1.3) no SRCCOLOR/INVSRCCOLOR
+ * source and no DESTCOLOR/INVDESTCOLOR destination factor (WineD3D
+ * adapter_gl_get_wined3d_caps, ciuki-platform.patch). */
+extern int d3d_native_blend_square(void);
 static void check_texture_caps(DWORD ops,DWORD stages,DWORD textures,DWORD src,DWORD dst,
         DWORD alpha,DWORD raster,DWORD filter) {
     printf("D3D%d CAPS driver=%u ops=%08x stages=%u textures=%u src=%08x dst=%08x alpha=%08x raster=%08x filter=%08x\n",
@@ -29,6 +33,10 @@ static void check_texture_caps(DWORD ops,DWORD stages,DWORD textures,DWORD src,D
     DWORD expected_dst=blend;
     if(d3d_native_driver()==1) {
         expected_src&=~(D3DPBLENDCAPS_SRCCOLOR|D3DPBLENDCAPS_INVSRCCOLOR|D3DPBLENDCAPS_SRCALPHASAT);
+        expected_dst&=~(D3DPBLENDCAPS_DESTCOLOR|D3DPBLENDCAPS_INVDESTCOLOR);
+    }
+    if(!d3d_native_blend_square()) {
+        expected_src&=~(D3DPBLENDCAPS_SRCCOLOR|D3DPBLENDCAPS_INVSRCCOLOR);
         expected_dst&=~(D3DPBLENDCAPS_DESTCOLOR|D3DPBLENDCAPS_INVDESTCOLOR);
     }
     if(legacy_i740()) {
@@ -127,7 +135,7 @@ static void limited_validation(SceneDevice *device) {
         CHECK(CALL(SetRenderState,STATE(SRCBLEND),D3DBLEND_SRCALPHA));
     }
     CHECK(CALL(SetRenderState,STATE(DESTBLEND),D3DBLEND_DESTCOLOR));
-    expect_validation(device,d3d_native_driver()==1?D3DERR_CONFLICTINGRENDERSTATE:D3D_OK);
+    expect_validation(device,d3d_native_driver()==1 || !d3d_native_blend_square()?D3DERR_CONFLICTINGRENDERSTATE:D3D_OK);
     CHECK(CALL(SetRenderState,STATE(SRCBLEND),D3DBLEND_BOTHSRCALPHA));
     expect_validation(device,D3D_OK); /* DESTBLEND is overridden. */
     CHECK(CALL(SetRenderState,STATE(SRCBLEND),D3DBLEND_SRCALPHA));

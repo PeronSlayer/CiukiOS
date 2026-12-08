@@ -370,7 +370,12 @@ class DxRedistTests(unittest.TestCase):
         installer = (ROOT / 'sdk/win32/ldr/installer.c').read_text()
         self.assertIn('W32_DX_VERSION_STRING', installer)
         self.assertNotIn('0716', installer)
-        self.assertEqual(dx_level.file_version(), '4,7,0,716')
+        self.assertEqual(dx_level.file_version(), '%d,%d,%d,%d' % (v['major'], v['minor'], v['build'], v['revision']))
+        # fx-d3d89: the DirectX DLLs' Windows 98 version resources follow the header too
+        from scripts.win32 import win98_versions
+        for name in ('ddraw.dll', 'dsound.dll', 'dinput.dll', 'dinput8.dll', 'dsetup.dll', 'dsetup32.dll'):
+            self.assertEqual(win98_versions.version(name), (v['major'], v['minor'], v['build'], v['revision']), name)
+        self.assertNotIn('(4, 7, 0, 716)', (ROOT / 'scripts/win32/win98_versions.py').read_text())
         # the native DLL answers the level of the header
         source = OUT / 'level.c'
         source.write_text('#include <stdio.h>\n#include <w32/dxlevel.h>\n#include "' + str(ROOT / 'sdk/win32/upper/dsetup.c') + '"\n'
@@ -379,7 +384,7 @@ class DxRedistTests(unittest.TestCase):
         exe = OUT / 'level'
         subprocess.run(['clang', '-std=gnu17', '-DW32_HOST_MODEL', '-I' + str(ROOT / 'sdk/win32/include'), str(source), '-o', str(exe)], check=True)
         p = subprocess.run([exe], capture_output=True, text=True)
-        self.assertEqual(p.stdout.strip(), '1 40007 716', p.stderr)
+        self.assertEqual(p.stdout.strip(), '1 %x %u' % ((v['major'] << 16) | v['minor'], v['revision']), p.stderr)
 
     def test_loader_installs_after_full_process_setup_and_exits_zero(self):
         start = (ROOT / 'sdk/win32/services/start.c').read_text()

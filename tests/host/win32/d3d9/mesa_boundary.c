@@ -56,7 +56,7 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
     window_plane=plane; window_presents++; return 0;
 }
 #define D3D_PRESENT_WINDOW present_window
-#define D3D_WINDOW_RENDERING 1 /* fx-d3dsav round 6: at 32 bpp (mesa_common.inc) */
+#define D3D_WINDOW_RENDERING 1 /* fx-d3dsav round 6; fx-d3d89: at 16 bpp too (mesa_common.inc) */
 #define D3D_WINDOW_REQUESTS window_requests
 #define D3D_WINDOW_PRESENTS window_presents
 #define D3D_WINDOW_PLANE window_plane
@@ -181,8 +181,11 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_EXTRA_CLEANUP { printf("D3D_MESA agp_heap uploads=%u window requests=%u swapping=%u presents=%u\n", \
     agp_uploads,window_requests,window_swapping,window_presents);free(agp_heap);agp_heap=NULL; }
 #define D3D_DRIVER_ID 1
+#define D3D_MODE_CHANGES 1 /* fx-d3d89: open_device sizes the client from d3d_mode_w/h */
+#define D3D_OPEN_SIZE(w,h) (*(w)=current.width,*(h)=current.height)
 #define D3D_PLANE_OFFSET(back) ((back)?current.back:current.front) /* fx-d3dhl */
 #define D3D_DRAW_OFFSET() (((model.gpu.state[0x34]>>8)&0x3fffu)<<11)
 #define D3D_REJECTED model.gpu.rejected
 #define D3D_TEXTURE_UPLOADS model.uploaded
+#define D3D_BLEND_SQUARE 0 /* fx-d3d89: Mesa 7.11.2 savage_xmesa.c/savagestate.c: no GL_NV_blend_square */
 #include "mesa_common.inc"
