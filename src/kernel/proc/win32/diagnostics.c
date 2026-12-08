@@ -295,7 +295,11 @@ demand_overflow:
     }
     bool warning=!diag_cmp(event,"warning")||!diag_cmp(reason,"newer-subsystem-version")||
         !diag_cmp(reason,"raw-data-zero-filled")||!diag_cmp(reason,"delay-iat-without-names")||
-        !diag_cmp(reason,"bound-iat-without-names");
+        !diag_cmp(reason,"bound-iat-without-names")||
+        /* fx-gta3: an accepted misaligned import table and an ignored
+         * out-of-image OriginalFirstThunk (sdk/pe/pe.c) */
+        !diag_cmp(reason,"import-thunk-unaligned-accepted")||
+        !diag_cmp(reason,"import-lookup-outside-image-ignored");
     if(warning&&s->warnings>=64){if(s->suppressed!=UINT32_MAX)s->suppressed++;return;}
     if(warning)s->warnings++;
     klog("[win32] %s check=%s module=%s pid=%u tid=%u",event,reason,module,t->process->pid,t->tid);

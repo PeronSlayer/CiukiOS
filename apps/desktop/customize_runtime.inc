@@ -62,52 +62,68 @@ struct custom_worker {
      * (custom_launch_record, worker thread; read under the lock). */
     int dos_folder;
     char user_programs[CFG_PATH_MAX];   /* fx-acc4: the session's own Start Menu\Programs */
+    char user_settings[CFG_PATH_MAX];   /* fx-gta3: the session's desktop.cfg, beside which its seed record lives */
     struct sh_folder_snapshot *result;
     struct desktop *desktop;
 };
 static struct custom_worker custom_worker;
+/* fx-gta3: one machine seed record (customize_io.h sh_seed_machine_record) with the dot file an
+ * earlier release kept for it in the All Users Start Menu: 1 done, 0 not yet, -errno. */
+static int custom_seed_done(const char *what,const char *legacy_name,char *record,size_t cap)
+{
+    char legacy[CFG_PATH_MAX];
+    int e=sh_seed_machine_record(record,cap,what);
+    if (!e) e=sh_join(legacy,sizeof(legacy),sh_start_folder(),legacy_name);
+    return e ? e : sh_seed_record_check(record,legacy);
+}
 static int custom_seed(struct custom_worker *w)
 {
-    /* Once only: deleted default shortcuts must stay deleted after a restart. */
-    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX];
-    sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
-    sh_join(layout,sizeof(layout),sh_start_folder(),".fx-iconaudit-layout");
-    sh_join(names,sizeof(names),sh_start_folder(),".fx-areafix1-names");
-    char owned[CFG_PATH_MAX]; sh_join(owned,sizeof(owned),sh_start_folder(),".fx-areafix2-owned");
+    /* Once only: deleted default shortcuts must stay deleted after a restart.
+     * fx-gta3: the records live in the SETTINGS folders, never in a Start menu folder. */
+    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX],owned[CFG_PATH_MAX],disk[CFG_PATH_MAX];
+    int previously_seeded=custom_seed_done("g20",".g20-seeded",marker,sizeof(marker));
+    int layout_done=custom_seed_done("iconaudit-layout",".fx-iconaudit-layout",layout,sizeof(layout));
+    int names_done=custom_seed_done("areafix1-names",".fx-areafix1-names",names,sizeof(names));
+    int owned_done=custom_seed_done("areafix2-owned",".fx-areafix2-owned",owned,sizeof(owned));
+    if (previously_seeded<0) return previously_seeded;
+    if (layout_done<0) return layout_done;
+    if (names_done<0) return names_done;
+    if (owned_done<0) return owned_done;
     /* fx-layout L5: the session's All Users Programs folder (contract 36). */
     const char *programs=sh_programs_folder(); char quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
-    struct stat st; int previously_seeded=!stat(marker,&st);
     /* Add the disk-tool links once to existing profiles as well. Keep a
-     * separate marker so deleting a link continues to be respected. */
+     * separate record so deleting a link continues to be respected; it
+     * belongs to the session (beside its desktop.cfg), as its Programs. */
     int installed=0;
     for (unsigned k=0;k<w->seed_count;k++) if (!strcmp(w->seed_programs[k].name,"files")) installed=1;
     if (installed) {
-        int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : programs);
+        int r=sh_seed_record_at(disk,sizeof(disk),w->user_settings[0] ? w->user_settings : SH_SEED_MACHINE_DIR "/desktop.cfg","disk-tools");
+        if (!r) r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : programs,disk);
         if (r) return r;
     }
     if (previously_seeded) {
         int r=0;
-        if (stat(layout,&st)) {
+        if (!layout_done) {
             r=sh_layout_migrate(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(layout,"1\n",2);
+            if (!r) r=sh_seed_record_mark(layout);
         }
-        if (!r && stat(names,&st)) {   /* fx-areafix1: also after an fx-iconaudit move that already ran */
+        if (!r && !names_done) {   /* fx-areafix1: also after an fx-iconaudit move that already ran */
             r=sh_layout_migrate_names(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(names,"1\n",2);
+            if (!r) r=sh_seed_record_mark(names);
         }
-        if (!r && stat(owned,&st)) {   /* fx-areafix2: a program's own shortcut replaces the Developer one */
+        if (!r && !owned_done) {   /* fx-areafix2: a program's own shortcut replaces the Developer one */
             r=sh_layout_migrate_owned(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(owned,"1\n",2);
+            if (!r) r=sh_seed_record_mark(owned);
         }
         return r;
     }
     int error=sh_layout_seed(programs,w->seed_programs,w->seed_count);
     if (!error) error=sh_mkdirs(sh_quick_folder(quick,sizeof(quick)));
     if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
-    if (!error) error=sh_write_atomic(layout,"1\n",2);
-    if (!error) error=sh_write_atomic(names,"1\n",2);
-    if (!error) error=sh_write_atomic(owned,"1\n",2);
-    if (!error) error=sh_write_atomic(marker,"1\n",2);
+    if (!error) error=sh_seed_record_mark(layout);
+    if (!error) error=sh_seed_record_mark(names);
+    if (!error) error=sh_seed_record_mark(owned);
+    if (!error) error=sh_seed_record_mark(marker);
     return error;
 }
 /* fx-doslongpath round 2: a Start menu item that is an MS-DOS program in a
@@ -364,6 +380,7 @@ static void custom_request_locked(struct desktop *d)
     if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
         w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
         snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
+        snprintf(w->user_settings,sizeof(w->user_settings),"%s",s->profile.settings);
         w->gen=s->custom_gen_want;
         s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
         pthread_cond_signal(&w->changed);

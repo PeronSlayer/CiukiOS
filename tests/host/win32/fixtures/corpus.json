@@ -2041,35 +2041,67 @@
       "import-name"
     ],
     "rules": [
-      "import-descriptors-unterminated"
+      "import-descriptors-bounds"
     ],
-    "runtime": "Refuse with ERROR_BAD_EXE_FORMAT (193); first check import-descriptors-unterminated.",
+    "runtime": "Refuse with ERROR_BAD_EXE_FORMAT (193); first check rva-bounds: the descriptor list reaches SizeOfImage without a Name or FirstThunk 0 terminator (the directory Size does not bound the walk since fx-gta3).",
     "evidence": "structural-only; guest execution pending",
     "census": {
-      "error": "import-descriptors-unterminated"
+      "error": "rva-bounds"
     },
     "patches": [
       {
+        "offset": 256,
+        "value": 16364,
+        "width": 4
+      },
+      {
         "offset": 260,
         "value": 20,
+        "width": 4
+      },
+      {
+        "offset": 9196,
+        "value": 8448,
+        "width": 4
+      },
+      {
+        "offset": 9208,
+        "value": 8320,
+        "width": 4
+      },
+      {
+        "offset": 9212,
+        "value": 8480,
         "width": 4
       }
     ],
     "guest_error": 193
   },
   {
-    "id": "bad-import-iat",
+    "id": "import-iat-terminator",
     "kind": "synthetic",
     "features": [
       "import-name"
     ],
     "rules": [
-      "import-iat-missing"
+      "import-descriptor-terminator"
     ],
-    "runtime": "Refuse with ERROR_BAD_EXE_FORMAT (193); first check import-iat-missing.",
+    "runtime": "Loads with no static imports: a descriptor whose FirstThunk is 0 ends the list (Wine 10.0 fixup_imports, ReactOS LdrpHandleOldFormatImportDescriptors; fx-gta3); entry returns an absolute pointer.",
     "evidence": "structural-only; guest execution pending",
     "census": {
-      "error": "import-iat-missing"
+      "format": "PE32",
+      "machine": "i386",
+      "dll": false,
+      "subsystem": "console",
+      "imports": [],
+      "bound_imports": [],
+      "exports": [],
+      "resources": [],
+      "manifests": [],
+      "relocation_types": [],
+      "tls": null,
+      "packer_heuristics": [],
+      "warnings": []
     },
     "patches": [
       {
@@ -2077,8 +2109,7 @@
         "value": 0,
         "width": 4
       }
-    ],
-    "guest_error": 193
+    ]
   },
   {
     "id": "bad-import-thunk",
@@ -2087,17 +2118,22 @@
       "import-name"
     ],
     "rules": [
-      "import-thunk-alignment"
+      "import-thunk-bounds"
     ],
-    "runtime": "Refuse with ERROR_BAD_EXE_FORMAT (193); first check import-thunk-alignment.",
+    "runtime": "Refuse with ERROR_BAD_EXE_FORMAT (193); first check rva-bounds: an odd-RVA lookup table (accepted since fx-gta3) whose second entry would be read across SizeOfImage.",
     "evidence": "structural-only; guest execution pending",
     "census": {
-      "error": "import-thunk-alignment"
+      "error": "rva-bounds"
     },
     "patches": [
       {
         "offset": 1024,
-        "value": 8449,
+        "value": 16377,
+        "width": 4
+      },
+      {
+        "offset": 9209,
+        "value": 8512,
         "width": 4
       }
     ],

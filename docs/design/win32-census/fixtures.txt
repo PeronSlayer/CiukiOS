@@ -140,21 +140,17 @@ FILE bad-image-zero.exe
 SHA256 a62ac6afafaa7e361ea1fb4f36c328158b03396a9bc27e4e7d1039261c0a9fea
 REFUSED image-size
 
-FILE bad-import-iat.exe
-SHA256 2b61e61e74428f308de1ac0532d1b13a395d4498df9c1cc413fb7a1e952159b7
-REFUSED import-iat-missing
-
 FILE bad-import-ordinal.exe
 SHA256 173296b52bac5959c3fa51bcfe49856ac9861f0f2a277344c9027eddda6a95a0
 REFUSED import-ordinal-reserved-bits
 
 FILE bad-import-terminator.exe
-SHA256 b9f3ba1a8594863c13ae04e700bf414ddc4a6ac8142a36a2e8c9d42907d0586d
-REFUSED import-descriptors-unterminated
+SHA256 03766c499900b81c132473219815e4bee86535b13a7d0d86a3b494990164f5e2
+REFUSED rva-bounds
 
 FILE bad-import-thunk.exe
-SHA256 4b16f6b2998fca092913564f97adc8c48c6db528e2510294a5880ba612bb6c6d
-REFUSED import-thunk-alignment
+SHA256 41bfba82a8fb5aef3c01a1119d95eb88bb1087c91ec4db18c9208d05ef4587d1
+REFUSED rva-bounds
 
 FILE bad-machine.exe
 SHA256 ce27391b30a04bb7d1859caba83fe9b81150bdc86cc86fb20e7301c5b0ef3c66
@@ -629,6 +625,13 @@ DYNAMIC not-observed (LoadLibrary/GetProcAddress/COM/codecs require runtime cens
 
 FILE ignored-dll-characteristics.exe
 SHA256 3810809ad888926fa32f666744028b102b33639e975ea55edb94f24913baede7
+FORMAT PE32 i386 EXE
+SUBSYSTEM console LINKER 23.1
+RELOCATION-TYPES none
+DYNAMIC not-observed (LoadLibrary/GetProcAddress/COM/codecs require runtime census)
+
+FILE import-iat-terminator.exe
+SHA256 2b61e61e74428f308de1ac0532d1b13a395d4498df9c1cc413fb7a1e952159b7
 FORMAT PE32 i386 EXE
 SUBSYSTEM console LINKER 23.1
 RELOCATION-TYPES none

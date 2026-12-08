@@ -95,7 +95,14 @@ static void hostile(void) {
     fixture();dir(5,0x2700,12);put(at(0x2700),0x2000);put(at(0x2704),9);reject("relocation-block-size");
     fixture();import("NDIS.SYS","FixtureFunction",0,false,false);put(at(0x2100),0x8100000b);reject("import-ordinal-reserved-bits");
     fixture();import("NDIS.SYS","FixtureFunction",0,false,false);put(at(0x2100),0x3fff);reject("rva-bounds");
-    fixture();import("NDIS.SYS","FixtureFunction",0,false,false);dir(1,0x2000,20);reject("import-descriptors-unterminated");
+    /* fx-gta3: the directory Size does not bound the descriptor walk (ReactOS sysldr.c
+     * MiResolveImageReferences and ldrpe.c ignore it); a list that reaches the image end
+     * without a terminator is still refused. */
+    fixture();import("NDIS.SYS","FixtureFunction",0,false,false);dir(1,0x2000,20);
+    {struct ntimage d={0};struct ntimage_platform pp=platform();assert(ntimage_load(&d,raw,sizeof(raw),"short.sys",&pp));
+     assert(pe_u32(d.pe.image+0x2120)==0xc2001000);assert(ntimage_unload(&d));assert(!live);}
+    fixture();import("NDIS.SYS","FixtureFunction",0,false,false);dir(1,0x3fec,20);
+    put(at(0x3fec),0x2100);put(at(0x3ff8),0x2080);put(at(0x3ffc),0x2120);reject("rva-bounds");
     fixture();allocation_ok=false;reject("image-map-failed");allocation_ok=true;
     fixture();resident_ok=false;reject("image-not-supervisor-pinned");resident_ok=true;
     fixture();mapped_base=0x100000;reject("image-not-supervisor-pinned");mapped_base=BASE;
@@ -145,7 +152,9 @@ static void imports(void) {
 }
 static int corrupt_next(void *ctx,const struct pe_import *i) {
     struct pe_image *p=ctx;
-    if(i->descriptor==0) pe_put32(p->image+0x2014,0xfffffffcu);
+    /* fx-gta3: an out-of-image OriginalFirstThunk is now ignored for FirstThunk (ReactOS
+     * LdrpSnapIAT); the fresh read of a FirstThunk written by a visitor must still fail closed. */
+    if(i->descriptor==0) pe_put32(p->image+0x2014+16,0xfffffffcu);
     return 1;
 }
 static void modified_imports(void) {

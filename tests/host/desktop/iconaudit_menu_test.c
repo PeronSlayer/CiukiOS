@@ -21,6 +21,9 @@
 #include "../../../apps/desktop/disk_tools_io.h"
 #include "../../../apps/areatest/model.h"
 #include <assert.h>
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,6 +274,32 @@ static void census(void)
     printf("CENSUS_SUMMARY menus=%u entries=%u distinct=%u duplicates=%u missing=%u generic=%u\n",nk,k.entries,k.count,k.duplicates,k.missing,k.generic);
 }
 
+/* fx-gta3: the Start menu a fresh image profile gets from the first logon's seed holds folders and
+ * shortcuts only: no seed record or other bookkeeping file (a dot file there reached the owner's
+ * Start menu through programs that list it). The seed record lives in the session's settings folder. */
+static unsigned fresh_walk(const char *folder,unsigned depth)
+{
+    DIR *dir=opendir(folder); assert(dir && depth<8);
+    unsigned links=0; struct dirent *de;
+    while ((de=readdir(dir))) {
+        if (!strcmp(de->d_name,".") || !strcmp(de->d_name,"..")) continue;
+        char path[CFG_PATH_MAX]; struct stat st;
+        assert(!sh_join(path,sizeof(path),folder,de->d_name) && !stat(path,&st));
+        if (de->d_name[0]=='.') { fprintf(stderr,"bookkeeping entry in the Start menu: %s\n",path); assert(0); }
+        if (S_ISDIR(st.st_mode)) { links+=fresh_walk(path,depth+1); continue; }
+        size_t n=strlen(de->d_name);
+        if (!(S_ISREG(st.st_mode) && n>4 && !strcasecmp(de->d_name+n-4,".lnk"))) { fprintf(stderr,"not a shortcut: %s\n",path); assert(0); }
+        links++;
+    }
+    closedir(dir); return links;
+}
+static void fresh_start_menu(const char *start,const char *record)
+{
+    struct stat st; unsigned links=fresh_walk(start,0);
+    assert(links>0 && !stat(record,&st) && S_ISREG(st.st_mode));
+    printf("PASS fx-gta3 fresh Start menu: %u shortcuts, folders and shortcuts only, seed record outside the menu\n",links);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc>=6);
@@ -290,7 +319,10 @@ int main(int argc, char **argv)
     char start[CFG_PATH_MAX],programs[CFG_PATH_MAX];
     assert(!sh_join(start,sizeof(start),argv[3],"Start Menu") && !sh_join(programs,sizeof(programs),start,"Programs"));
     assert(!sh_layout_seed(programs,d.programs,d.program_count));
-    assert(!sh_disk_tools_seed(programs));
+    char settings[CFG_PATH_MAX],record[CFG_PATH_MAX];
+    assert(!sh_join(settings,sizeof(settings),argv[3],"Settings/desktop.cfg"));
+    assert(!sh_seed_record_at(record,sizeof(record),settings,"disk-tools") && !sh_disk_tools_seed(programs,record));
+    fresh_start_menu(start,record);
     struct sh_folder_snapshot *s=calloc(1,sizeof(*s)); assert(s);
     s->native_seeded=1; s->folders_count=SH_ROOTS;
     strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);

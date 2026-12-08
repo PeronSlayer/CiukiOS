@@ -5254,11 +5254,23 @@
          ["d3f4a58d7fd6560a68887f7895155fe1735d3cf4a85c8044d03ad142a8e36fcc", [425]],
          ["e31502053edc93ddec9d23adc9f0e67685c44aaa66fa8c4cee9be248fe5510b4", [257]],
          ["f315ef0b09ba7b2961720adae6c6dd7f4b29077f9f53e102f41c3b466cf074f5", [426]],
-         ["38060732e33309289cb435962e7a31ae1c39753ce15a72875d793c5ca2493641", [281]]
+         ["38060732e33309289cb435962e7a31ae1c39753ce15a72875d793c5ca2493641", [281]],
+         ["70efa9e492d3c7b3b6d68580c74b86040df92e2bebf799703dd64ae9b1a1340f", [98]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["5308fb8834ffe97bb9d67701cebf8e9cec5abd34b1bb60aac9e25db51666fbcd", [283]]
+         ["5308fb8834ffe97bb9d67701cebf8e9cec5abd34b1bb60aac9e25db51666fbcd", [283]],
+         ["711ae7cd5547b80d4dd6341203bd926563d8643afbc5be49518ee9199523d15a", [73]],
+         ["fcfa3a972498f6611ed83984d8456eb606fdfe0badf79bbf21689aaff01f91df", [74]],
+         ["8e389444492b7f3eda16822c5ab79f6e3bae4a6c26dfb0938c8882816993bc38", [76]],
+         ["9e63826de50d5e90f8de10c4be3569720735b323d15bb65011a23b3382c01ac2", [79]],
+         ["1d370a692e05935bd3045698e82e61dcf08f5e71510d10f8a9f67fdcc5bdcc56", [81]],
+         ["1d11b05753d6eaca4b876020c97bbe7d41e8538c0e99d6b3a83a69d91259b104", [83]],
+         ["cae5abf675587d3233c8091cbe8421c6e5394deb2e6c3bb70a7768726a4b4d14", [113]]
+       ]},
+      {"action": "move", "folders": ["SETTINGS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["d03847ee6f9834c0e3d9a4558bb6f6bed880a0b486bb864f29661760ae2dd118", [86]]
        ]}
     ],
     "apps/desktop/customize_runtime.inc": [
@@ -5303,12 +5315,17 @@
          ["5b4143013b9805640ce593b26fa63038079c851da6765252ebfb9a3087d732dc", [338]],
          ["09ba0130dc26cfbbf31f2b0ce935c7f4ed820c5454de057e3ddccd3b30fadda3", [414]],
          ["19d7108948a3e122f946421ef44ae76f254bdd60293b2d512758b1e4b626b3a6", [113]],
-         ["0de671f4f2334770486decc8fb60895ec7833117ec8edfe7b69c726880ced858", [439]]
+         ["0de671f4f2334770486decc8fb60895ec7833117ec8edfe7b69c726880ced858", [439]],
+         ["21ae68d9ba8a4eea08d861e80864eff8120eee8eac7df91100969b60789fa7bd", [65]],
+         ["2c55abbbfe3ad02dc1f61d65105bd3c1120a90faf068a3cce41cdd26d910824a", [100]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["00f4dc29331bdee526e3bb8a67350b7a5b6c589bfcbbcdf619d769ac69d0cf65", [357]],
-         ["0efa16d8a40529ec99a93853b548b3662fccf637cf5590488864477b36705d28", [451]]
+         ["0efa16d8a40529ec99a93853b548b3662fccf637cf5590488864477b36705d28", [451]],
+         ["a41443dc20321af021dc98d627bfc1815f5570528bbc11be696ab2857388b7c0", [71]],
+         ["d3fc35e14adb34f5dc59d0de359ed2f8ddb90e354a765edbd5d0097086768fd5", [82]],
+         ["337ebf74e6f52f60dc5bf29415085878bfaa1366f0777f4b11b1f32c8af7e670", [96]]
        ]}
     ],
     "apps/desktop/desk_tr.h": [
@@ -6608,6 +6625,11 @@
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["70473a326da1c54df3da0f8ee6ee1a43b8fd9403008b38481cdc6e602d3bd1a0", [18]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["ddff3f301ca7c3512672c508944e082534318e2495bdd8bf37d102e82e01e473", [7]],
+         ["17b2c58554239a1787a9c8edecd445b048fa7041719eb87e24d0d4ab579befb0", [8]]
        ]}
     ],
     "apps/desktop/documents.h": [
