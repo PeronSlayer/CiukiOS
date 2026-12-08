@@ -86,8 +86,8 @@ def build_wine(sanitize=False):
 
 def build_runner(sanitize=False, mga=False, driver=None, color=None):
     driver=driver or ("mga" if mga else "savage")
-    if color and driver!='savage':
-        raise ValueError('--color is modeled by the Savage boundary only')
+    if color and driver not in ('savage','vsa100'):
+        raise ValueError('--color is modeled by the Savage and VSA-100 boundaries only')
     import importlib.util
     from scripts.win32 import gdi32
     out = OUT.with_name('native-ubsan' if sanitize=='undefined' else 'native-sanitized') if sanitize else OUT
@@ -157,6 +157,38 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
             module.append(obj)
         units=[HERE/'mesa_mach64_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c',
             ROOT/'src/kernel/drivers/video/mach64/mesa_owner.c',ROOT/'src/kernel/drivers/video/drm/dri1_irq.c']
+    elif driver in ('radeon','r200'):
+        # fx-d3d89 round 2 (item 6): the Linux v4.4 radeon verifier port under the kernel's own
+        # radeon2d/mesa_owner.c, as tests/host/test_mesa_radeon_wgl.py builds them; R100 (RV200)
+        # or R200 (-DD3D_RADEON_R200) in one boundary.
+        import runpy
+        port=runpy.run_path(str(ROOT/'src/kernel/drivers/video/radeon2d/mesa/build.py'))
+        san=(['-fsanitize='+('undefined' if sanitize=='undefined' else 'address,undefined'),
+              '-fno-sanitize=function','-fno-sanitize-recover=undefined'] if sanitize else [])
+        for source in port['sources']():
+            obj=out/('radeon_port_'+source.stem+'.o')
+            subprocess.run(['clang','-std=gnu11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-parameter',
+                *san,'-fno-sanitize=shift',*port['flags'](),*port['includes'](),'-c',str(source),'-o',str(obj)],check=True)
+            module.append(obj)
+        cflags+=['-I'+str(ROOT/'third_party/linux-dri1-drm/radeon')]+(['-DD3D_RADEON_R200'] if driver=='r200' else [])
+        units=[HERE/'mesa_radeon_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c',
+            ROOT/'src/kernel/drivers/video/radeon2d/mesa_owner.c',ROOT/'src/kernel/drivers/video/drm/dri1_irq.c']
+    elif driver in ('tdfx','vsa100'):
+        # fx-d3d89 round 2 (item 6): the Linux tdfx module (admission) under the kernel's own
+        # tdfx/mesa_owner.c, verifier and transport, as tests/host/test_mesa_tdfx_wgl.py builds
+        # them; Voodoo3 (16 bpp) or the VSA-100 (-DD3D_TDFX_NAPALM, 32 bpp), one chip per binary.
+        import runpy
+        linux=runpy.run_path(str(ROOT/'src/kernel/drivers/video/tdfx/linux/build.py'))
+        san=(['-fsanitize='+('undefined' if sanitize=='undefined' else 'address,undefined'),
+              '-fno-sanitize=function','-fno-sanitize-recover=undefined'] if sanitize else [])
+        for source in linux['sources']():
+            obj=out/('tdfx_linux_'+source.stem+'.o')
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',*san,*linux['flags'](),
+                *linux['includes'](),'-c',str(source),'-o',str(obj)],check=True)
+            module.append(obj)
+        cflags+=['-DD3D_TDFX_NAPALM'] if driver=='vsa100' else []
+        units=[HERE/'mesa_tdfx_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c']
+        units+=[ROOT/'src/kernel/drivers/video/tdfx'/n for n in ('mesa_drm.c','mesa_owner.c','mesa_transport.c')]
     else:
         folder,extra=families[driver];cflags+=extra
         units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
@@ -184,11 +216,11 @@ if __name__=='__main__':
     mode.add_argument('--ubsan',action='store_true')
     family=parser.add_mutually_exclusive_group()
     family.add_argument('--mga',action='store_true',help='Alias for --driver mga')
-    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128','mach64',*module_family.FAMILIES),
+    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128','mach64','radeon','r200','tdfx','vsa100',*module_family.FAMILIES),
         help='fx-i740 round 7: i740, riva128, sis315, s3v and trident are GL module families (module_family.py)')
     parser.add_argument('--version',type=int,choices=(5,6,7,8,9),action='append',help='Focused version; default runs 7, 8 and 9 (6: Half-Life-class DirectX 6 sequence)')
     parser.add_argument('--mode',help='Savage only: WxH display mode (default 320x240)')
-    parser.add_argument('--color',type=int,choices=(16,32),help='Savage only: colour depth (default 32)')
+    parser.add_argument('--color',type=int,choices=(16,32),help='Savage and VSA-100 only: colour depth (default 32)')
     parser.add_argument('--formats',action='store_true',help='Enumerate formats without drawing; not scene acceptance')
     parser.add_argument('--draw-only',action='store_true',help='D3D7 diagnostic: omit Flip, not presentation acceptance')
     parser.add_argument('--readback',action='store_true',help='D3D7 draw-only diagnostic: application render-target Lock')

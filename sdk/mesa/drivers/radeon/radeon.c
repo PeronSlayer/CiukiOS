@@ -390,6 +390,22 @@ static int command(void *opaque, unsigned cmd, void *data, size_t bytes)
     case DRM_RADEON_GETPARAM: {
         drm_radeon_getparam_t *g = data;
         if (bytes != sizeof(*g) || !g->value) return -EINVAL;
+        /* fx-d3d89 round 2: a capability context (cm_display.read_only,
+         * device.c cm_device_probe) has no DRM client, so the kernel refuses
+         * its GETPARAM (EACCES), and radeonCreateScreen (radeon_screen.c
+         * 1289-1310) fails the screen on any error in GART_BUFFER_OFFSET,
+         * GART_BASE or IRQ_NR: WineD3D's adapter probe (opengl32
+         * w32_gl_caps_context) then had no GL on a Radeon. It renders and
+         * waits for nothing (device.c exchange refuses every hardware
+         * operation of a probe), so it is answered here as the Matrox and
+         * Rage 128 adapters answer theirs (fx-legacydrm round 3): no
+         * interrupt, and GART addresses that are never placed in a command. */
+        if (c->display.read_only) {
+            if (g->param != RADEON_PARAM_IRQ_NR && g->param != RADEON_PARAM_GART_BASE &&
+                g->param != RADEON_PARAM_GART_BUFFER_OFFSET) return -EINVAL;
+            *(int *)g->value = 0;
+            return 0;
+        }
         w = wire_begin(c);
         w->argument[0] = (uint32_t)g->param;
         if ((e = send(c, cmd, 0))) return e;
@@ -399,6 +415,13 @@ static int command(void *opaque, unsigned cmd, void *data, size_t bytes)
     case DRM_RADEON_SETPARAM: {
         drm_radeon_setparam_t *s = data;
         if (bytes != sizeof(*s)) return -EINVAL;
+        /* fx-d3d89 round 2: radeonCreateScreen (radeon_screen.c 1504-1509)
+         * sends SETPARAM FB_LOCATION and ignores the result. A capability
+         * context has no DRM client whose state it could set; sent, the
+         * kernel's refusal became this context's sticky cost.error, so every
+         * glGetError answered GL_INVALID_OPERATION and WineD3D's checkGLcall
+         * (wined3d_check_gl_call: read until GL_NO_ERROR) never ended. */
+        if (c->display.read_only) return 0;
         w = wire_begin(c);
         w->argument[0] = s->param;
         w->argument[1] = (uint32_t)s->value;

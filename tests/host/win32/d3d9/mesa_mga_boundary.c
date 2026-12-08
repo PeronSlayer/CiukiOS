@@ -62,7 +62,9 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
 }
 static int close_device(void *p) { struct mga_mock *m=p;mga_mesa_destroy(m->drm);m->drm=0;model.closes++;return 0; }
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
-    struct mga_mock *m=p;return mga_mesa_control(m->drm,a->resource,data,bytes);
+    struct mga_mock *m=p;int e=mga_mesa_control(m->drm,a->resource,data,bytes);
+    if(!e && a->resource==DRM_MGA_SWAP) m->swaps++; /* fx-d3d89 round 2: the window drawable's mgaCopyBuffer */
+    return e;
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
     (void)p;
@@ -88,4 +90,15 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_TEXTURE_UPLOADS model.gpu.uploads
 #define D3D_DRAW_OFFSET() model.gpu.registers[0x2cb8/4]
 #define D3D_BLEND_SQUARE 0 /* fx-d3d89: Mesa 7.11.2 mga_xmesa.c card_extensions: no GL_NV_blend_square */
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): G400 (chipset 2); the name is the hwids table's INF text as Control Panel shows it. */
+#define D3D_PCI_VENDOR 0x102bu
+#define D3D_PCI_DEVICE 0x0525u
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "Matrox G400/G450 - Espaol"
 #include "mesa_common.inc"

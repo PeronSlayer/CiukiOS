@@ -303,4 +303,11 @@ static void i740_cleanup(void) {
 #define D3D_REJECTED ((unsigned)model.gpu.owner.refusals+model.gpu.batch_errors+model.gpu.chip.violations)
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): Intel740 AGP; WineD3D keeps its fx-i740 card entry, the authored DirectDraw takes adapter_names.inc. */
+#define D3D_PCI_VENDOR 0x8086u
+#define D3D_PCI_DEVICE I740_DRM_CHIPSET
+#define D3D_VRAM_BYTES (8u<<20)
+#define D3D_ADAPTER_NAME "Intel 82740 (i740) AGP Graphics Accelerator"
+#define D3D_WINED3D_DESCRIPTION "Intel740 Win9x PV4.0" /* WineD3D's card entry (fx-i740) */
+#define D3D_WINED3D_DRIVER "gfxdrv.drv"
 #include "mesa_common.inc"

@@ -484,11 +484,19 @@ def family_windowed(driver, color):
     return True
 
 
+def span_passes(driver):
+    """fx-d3d89 round 2: the planes one software span pass of the family maps:
+    the read colour buffer, and on Radeon R100/R200 also the depth renderbuffer
+    (Mesa 7.11.2 radeon_span.c radeon_map_unmap_framebuffer 1092-1097)."""
+    return 2 if driver in ('radeon', 'r200') else 1
+
+
 @unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
 class WindowedCapsTests(unittest.TestCase):
     """Round 6: a windowed Direct3D 7/8/9 case per fixture family."""
+    # fx-d3d89 round 2: the Radeon R100 and R200 boundaries (mesa_radeon_boundary.c).
     FAMILIES = (('savage', None), ('savage', 16), ('mga', None), ('i810', None), ('sis', None),
-                ('unichrome', None), ('r128', None))
+                ('unichrome', None), ('r128', None), ('radeon', None), ('r200', None))
 
     def run_case(self, binary, *args):
         result = subprocess.run([str(binary), *map(str, args)], capture_output=True, text=True, timeout=300)
@@ -681,7 +689,7 @@ class RetargetTests(unittest.TestCase):
     """Round 11: a primary created with a live device; SetRenderTarget to a flip chain after the level change."""
     FAMILIES = WindowedCapsTests.FAMILIES
 
-    def check(self, out, label):
+    def check(self, out, label, driver='savage'):
         records = re.search(r'D3D7 primary created with the device \(%s\): records=(.*)' % re.escape(label), out)
         self.assertTrue(records, out[-4000:])
         self.assertIn('load wineddraw.dll direct3d:primary-device-state-kept;', records.group(1))
@@ -690,7 +698,12 @@ class RetargetTests(unittest.TestCase):
         tail = out.split('PASS D3D7 primary created at the exclusive level with a live device (%s)' % label, 1)[1]
         # The offscreen target leaves GL_BACK once (upstream), then three
         # selected-plane Flips with no attachment transfer of their own.
-        self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=1\n')
+        # fx-d3d89 round 2: one span pass per mapped plane. Mesa 7.11.2's Radeon
+        # drivers map the depth renderbuffer with the colour buffers on every
+        # span pass (radeon_span.c radeonSpanRenderStart ->
+        # radeon_map_unmap_framebuffer 1092-1097), so their colour readback
+        # reads two planes.
+        self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=%d\n' % span_passes(driver))
         self.assertEqual(len(re.findall(r'PASS WGL selected-plane Flip (?:back|front), no attachment transfers',
                                         tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
         self.assertIn('PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, '
@@ -716,7 +729,7 @@ class RetargetTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, out[-4000:] + result.stderr[-4000:])
                     self.assertNotIn('runtime error', result.stderr)
                     self.assertNotRegex(out, r'GL_errors=[1-9]')
-                    self.check(out, label)
+                    self.check(out, label, driver)
                     if label == 'windowed device':
                         # Created on the bound window target; its drawable's
                         # last frame read back at the level change.

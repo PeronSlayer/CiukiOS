@@ -188,4 +188,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_REJECTED model.gpu.rejected
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_BLEND_SQUARE 0 /* fx-d3d89: Mesa 7.11.2 savage_xmesa.c/savagestate.c: no GL_NV_blend_square */
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): the trial ThinkPad T23's SuperSavage IX/C (chipset 7). */
+#define D3D_PCI_VENDOR 0x5333u
+#define D3D_PCI_DEVICE 0x8c2eu
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "S3 Graphics SuperSavage IX/C SDR"
 #include "mesa_common.inc"

@@ -2592,7 +2592,7 @@
          {EXT_STENCIL_WRAP,                 MAKEDWORD_VERSION(1, 4)},
          {NV_POINT_SPRITE,                  MAKEDWORD_VERSION(1, 4)},
          {ARB_OCCLUSION_QUERY,              MAKEDWORD_VERSION(1, 5)},
-@@ -3436,6 +3451,26 @@
+@@ -3436,6 +3451,31 @@
          return FALSE;
      }
      gl_version = wined3d_parse_gl_version(gl_version_str);
@@ -2601,8 +2601,13 @@
 +     * (dri/common/utils.c driInitExtensions -> _mesa_enable_imaging_extensions)
 +     * whether or not its blender has a constant colour: Mesa 7.11.2 i810,
 +     * unichrome and radeon (R100) take the software path for GL_CONSTANT_*,
-+     * mga, sis, tdfx, savage, mach64 and r128 have no case for them. */
-+    gl_info->ciuki_imaging_blend_color = gl_version < MAKEDWORD_VERSION(1, 4);
++     * mga, sis, tdfx, savage, mach64 and r128 have no case for them.
++     * fx-d3d89 round 2: the renderers whose blender has a hardware constant
++     * colour below OpenGL 1.4 keep it: r200 (r200_state.c blend_factor ->
++     * R200_BLEND_GL_CONST_COLOR, r200BlendColor -> RB3D_BLENDCOLOR; renderer
++     * "Mesa DRI R200 (...)", radeon_common_context.c). */
++    gl_info->ciuki_imaging_blend_color = gl_version < MAKEDWORD_VERSION(1, 4)
++            && !strstr(gl_renderer_str, "Mesa DRI R200 ");
 +    /* The original Savage driver lacks same-color factors and SRCALPHASAT.
 +     * Keep this tied to the queried renderer, not Wine's guessed PCI identity. */
 +    gl_info->legacy_savage = strstr(gl_renderer_str, "Savage") != NULL;
@@ -2619,7 +2624,25 @@
 
      load_gl_funcs(gl_info);
 
-@@ -4209,6 +4244,10 @@
+@@ -3834,7 +3874,16 @@
+     gl_vendor = wined3d_guess_gl_vendor(gl_info, gl_vendor_str, gl_renderer_str, gl_version_str);
+     TRACE("Guessed GL vendor %#x.\n", gl_vendor);
+
+-    if (!(caps_gl_ctx->gpu_description = query_gpu_description(gl_info, &caps_gl_ctx->vram_bytes)))
++    /* CiukiOS (fx-d3d89 round 2): the primary adapter is the display adapter
++     * the kernel reports (directx.c wined3d_ciuki_gpu_description); the 3D
++     * add-in board's adapter takes the board's identity below
++     * (wined3d_adapter_gl_init, gl_board_query). */
++    if (!adapter_gl->a.ciuki_board
++            && (caps_gl_ctx->gpu_description = wined3d_ciuki_gpu_description(&caps_gl_ctx->vram_bytes)))
++        TRACE("Display adapter %04x:%04x \"%s\", 0x%s bytes of video memory.\n",
++                caps_gl_ctx->gpu_description->vendor, caps_gl_ctx->gpu_description->device,
++                caps_gl_ctx->gpu_description->description, wine_dbgstr_longlong(caps_gl_ctx->vram_bytes));
++    else if (!(caps_gl_ctx->gpu_description = query_gpu_description(gl_info, &caps_gl_ctx->vram_bytes)))
+     {
+         enum wined3d_feature_level feature_level;
+         struct fragment_caps fragment_caps;
+@@ -4209,6 +4258,10 @@
 
              if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                  continue;
@@ -2630,7 +2653,7 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4263,6 +4302,11 @@
+@@ -4263,6 +4316,11 @@
      struct wined3d_device_gl *device_gl;
      HRESULT hr;
 
@@ -2642,7 +2665,7 @@
      if (!(device_gl = heap_alloc_zero(sizeof(*device_gl))))
          return E_OUTOFMEMORY;
 
-@@ -4279,6 +4323,20 @@
+@@ -4279,6 +4337,20 @@
 
      wined3d_lock_init(&device_gl->allocator_cs, "wined3d_device_gl.allocator_cs");
 
@@ -2663,7 +2686,7 @@
      *device = &device_gl->d;
      return WINED3D_OK;
  }
-@@ -4286,9 +4344,14 @@
+@@ -4286,9 +4358,14 @@
  static void adapter_gl_destroy_device(struct wined3d_device *device)
  {
      struct wined3d_device_gl *device_gl = wined3d_device_gl(device);
@@ -2678,7 +2701,7 @@
 
      heap_free(device_gl->retired_blocks);
      heap_free(device_gl);
-@@ -4297,11 +4360,26 @@
+@@ -4297,11 +4374,26 @@
  static struct wined3d_context *adapter_gl_acquire_context(struct wined3d_device *device,
          struct wined3d_texture *texture, unsigned int sub_resource_idx)
  {
@@ -2705,7 +2728,7 @@
      return wined3d_context_gl_release(wined3d_context_gl(context));
  }
 
-@@ -4355,6 +4433,29 @@
+@@ -4355,6 +4447,29 @@
          caps->DestBlendCaps |= WINED3DPBLENDCAPS_BLENDFACTOR;
      }
 
@@ -2735,7 +2758,7 @@
      if (gl_info->supported[EXT_TEXTURE3D])
      {
          caps->TextureCaps |= WINED3DPTEXTURECAPS_VOLUMEMAP
-@@ -4472,6 +4573,27 @@
+@@ -4472,6 +4587,27 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
      }
@@ -2763,7 +2786,7 @@
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -4574,6 +4696,14 @@
+@@ -4574,6 +4710,14 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2778,7 +2801,7 @@
      wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
      wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
      if (!device->context_count)
-@@ -4586,20 +4716,45 @@
+@@ -4586,20 +4730,45 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2824,7 +2847,7 @@
      wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
  }
 
-@@ -4607,12 +4762,27 @@
+@@ -4607,12 +4776,27 @@
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
  {
@@ -2852,7 +2875,7 @@
      wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
  }
 
-@@ -4627,6 +4797,11 @@
+@@ -4627,6 +4811,11 @@
      GLbitfield flags;
      GLsizeiptr size;
 
@@ -2864,7 +2887,7 @@
      wined3d_not_from_cs(device->cs);
      assert(device->context_count);
 
-@@ -4704,7 +4879,26 @@
+@@ -4704,7 +4893,26 @@
      if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
          return E_OUTOFMEMORY;
 
@@ -2892,7 +2915,7 @@
      {
          WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
          heap_free(swapchain_gl);
-@@ -5290,6 +5484,9 @@
+@@ -5290,6 +5498,9 @@
 
      if (!wined3d_adapter_init(&adapter_gl->a, ordinal, luid, &wined3d_adapter_gl_ops))
          return FALSE;
@@ -2902,7 +2925,7 @@
 
      /* Dynamically load all GL core functions */
      {
-@@ -5340,6 +5537,16 @@
+@@ -5340,6 +5551,16 @@
          return FALSE;
      }
 
@@ -2919,7 +2942,7 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5352,6 +5559,30 @@
+@@ -5352,6 +5573,32 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
@@ -2941,7 +2964,9 @@
 +        board_description.vendor = 0x121a;
 +        board_description.device = info[0];
 +        board_description.description = info[0] == 1 ? "3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver";
-+        board_description.driver = DRIVER_UNKNOWN;
++        /* fx-d3d89 round 2: DRIVER_WINE (wined3d.dll); wined3d_driver_info_init
++         * has no version entry for DRIVER_UNKNOWN and refuses the adapter. */
++        board_description.driver = DRIVER_WINE;
 +        board_description.vidmem = (info[2] + info[3]) >> 20;
 +        caps_gl_ctx.gpu_description = &board_description;
 +        caps_gl_ctx.vram_bytes = (UINT64)info[2] + info[3];
@@ -2950,7 +2975,7 @@
      if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
              caps_gl_ctx.vram_bytes, 0))
      {
-@@ -5384,6 +5615,28 @@
+@@ -5384,6 +5631,28 @@
          return FALSE;
      }
 
@@ -3286,6 +3311,15 @@
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, 0);
  }
 
+@@ -6119,7 +6186,7 @@
+ {
+     const struct wined3d_gl_info *gl_info = context_gl->gl_info;
+     struct wined3d_blt_info info;
+-    unsigned int level;
++    unsigned int level, i;
+
+     texture2d_get_blt_info(texture_gl, sub_resource_idx, src_rect, &info);
+
 @@ -6129,7 +6196,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
@@ -3296,8 +3330,37 @@
      gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
      checkGLcall("glTexEnvi");
 
-@@ -6150,6 +6218,7 @@
-     gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
+@@ -6137,19 +6205,25 @@
+
+     /* Draw a quad. */
+     gl_info->gl_ops.gl.p_glBegin(GL_TRIANGLE_STRIP);
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[0].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->left, dst_rect->top);
+-
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[1].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->top);
+-
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[2].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->left, dst_rect->bottom);
+-
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[3].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
++    /* CiukiOS (fx-d3d89 round 2): two coordinates for a 2D or rectangle
++     * target. TexCoord2 sets r = 0 and q = 1 (OpenGL 1.2.1, 2.7), r is unused
++     * by these targets and the blit state loads an identity texture matrix,
++     * so the result is unchanged; a three-component coordinate makes Mesa's
++     * Rage 128 and SiS drivers take their projective-texture software
++     * fallback for every blit (r128_tris.c R128_FALLBACK_PROJTEX, sis_tris.c
++     * SIS_FALLBACK_TEXTURE: attribute size > 2). */
++    for (i = 0; i < ARRAY_SIZE(info.texcoords); ++i)
++    {
++        if (info.bind_target == GL_TEXTURE_2D || info.bind_target == GL_TEXTURE_RECTANGLE_ARB)
++            gl_info->gl_ops.gl.p_glTexCoord2fv(&info.texcoords[i].x);
++        else
++            gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[i].x);
++        gl_info->gl_ops.gl.p_glVertex2i(i & 1 ? dst_rect->right : dst_rect->left,
++                i & 2 ? dst_rect->bottom : dst_rect->top);
++    }
      gl_info->gl_ops.gl.p_glEnd();
 
 -    gl_info->gl_ops.gl.p_glTexParameteri(info.bind_target, GL_TEXTURE_MAX_LEVEL, texture_gl->t.level_count - 1);
@@ -3785,7 +3848,51 @@
      {HW_VENDOR_INTEL,      CARD_INTEL_830M,                "Intel(R) 82830M Graphics Controller",                       DRIVER_INTEL_GMA800,  32 },
      {HW_VENDOR_INTEL,      CARD_INTEL_855GM,               "Intel(R) 82852/82855 GM/GME Graphics Controller",           DRIVER_INTEL_GMA800,  32 },
      {HW_VENDOR_INTEL,      CARD_INTEL_845G,                "Intel(R) 845G",                                             DRIVER_INTEL_GMA800,  32 },
-@@ -1020,9 +987,7 @@
+@@ -698,6 +665,43 @@
+     return gpu_desc;
+ }
+
++/* CiukiOS (fx-d3d89 round 2): the primary display adapter's own identity
++ * rather than a card guessed from the GL strings (for the DRI1 families an
++ * NVIDIA card by feature level, wined3d_gpu_from_feature_level). opengl32's
++ * private gl_adapter_query answers from the kernel's display record
++ * (CIUKI_DISPLAY_QUERY, the record DirectDraw's video-memory budget and
++ * user32's EnumDisplayDevices read): out[0] PCI vendor, out[1] PCI device,
++ * out[2] video memory in bytes, and the adapter's description. A card this
++ * table knows keeps its entry (description, driver file and version, as the
++ * i740's, fx-i740 round 6); another card is described as reported, driven
++ * by WineD3D (DRIVER_WINE: no Windows 9x display driver file exists on
++ * CiukiOS). The video memory is always the kernel's. NULL without an answer:
++ * Wine's own selection then applies. */
++const struct wined3d_gpu_description *wined3d_ciuki_gpu_description(UINT64 *vram_bytes)
++{
++    static struct wined3d_gpu_description description;
++    static char name[WINED3D_MAX_DEVICE_IDENTIFIER_LENGTH];
++    const struct wined3d_gpu_description *known;
++    BOOL (WINAPI *query)(DWORD *, char *, DWORD);
++    HMODULE opengl = GetModuleHandleA("opengl32.dll");
++    DWORD info[4] = {0};
++
++    if (!opengl || !(query = (void *)GetProcAddress(opengl, "gl_adapter_query"))
++            || !query(info, name, sizeof(name)) || !info[0] || info[0] == 0xffff || !name[0])
++        return NULL;
++    *vram_bytes = info[2];
++    /* The user's VideoPciVendorID/VideoPciDeviceID override still applies. */
++    if ((known = wined3d_get_user_override_gpu_description(info[0], info[1]))
++            || (known = wined3d_get_gpu_description(info[0], info[1])))
++        return known;
++    description.vendor = info[0];
++    description.device = info[1];
++    description.description = name;
++    description.driver = DRIVER_WINE;
++    description.vidmem = info[2] >> 20;
++    return &description;
++}
++
+ static void wined3d_copy_name(char *dst, const char *src, unsigned int dst_size)
+ {
+     size_t len;
+@@ -1020,9 +1024,7 @@
          struct wined3d_video_memory_info *info)
  {
      static unsigned int once;
@@ -3795,7 +3902,7 @@
      HRESULT hr;
 
      TRACE("adapter %p, node_idx %u, group %d, info %p.\n", adapter, node_idx, group, info);
-@@ -1033,20 +998,6 @@
+@@ -1033,20 +1035,6 @@
          return E_INVALIDARG;
      }
 
@@ -3816,7 +3923,7 @@
      /* D3DKMTQueryVideoMemoryInfo() failed, fallback to fake memory info */
      if (!once++)
          FIXME("Returning fake video memory info.\n");
-@@ -1080,7 +1031,7 @@
+@@ -1080,7 +1068,7 @@
      struct wined3d_video_memory_info info;
      HRESULT hr;
 
@@ -3825,7 +3932,7 @@
 
      while (TRUE)
      {
-@@ -2100,7 +2051,9 @@
+@@ -2100,7 +2088,9 @@
      if (usage & WINED3DUSAGE_QUERY_LEGACYBUMPMAP)
          format_attrs |= WINED3D_FORMAT_ATTR_BUMPMAP;
 
@@ -3836,7 +3943,7 @@
      {
          TRACE("Requested texturing support, but wined3d was created with WINED3D_NO3D.\n");
          return WINED3DERR_NOTAVAILABLE;
-@@ -2181,12 +2134,45 @@
+@@ -2181,12 +2171,45 @@
  }
 
  HRESULT CDECL wined3d_check_device_format_conversion(const struct wined3d_output *output,
@@ -3887,7 +3994,7 @@
 
      return WINED3D_OK;
  }
-@@ -2218,6 +2204,17 @@
+@@ -2218,6 +2241,17 @@
          return WINED3DERR_NOTAVAILABLE;
      }
 
@@ -3905,7 +4012,7 @@
      if (!windowed)
      {
          /* If the requested display format is not available, don't continue. */
-@@ -2320,9 +2317,18 @@
+@@ -2320,9 +2354,18 @@
      caps->DeviceType = (device_type == WINED3D_DEVICE_TYPE_HAL) ? WINED3D_DEVICE_TYPE_HAL : WINED3D_DEVICE_TYPE_REF;
 
      caps->Caps                     = 0;
@@ -3927,7 +4034,7 @@
 
      caps->Caps3                    = WINED3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD |
                                       WINED3DCAPS3_COPY_TO_VIDMEM                   |
-@@ -2684,9 +2690,13 @@
+@@ -2684,9 +2727,13 @@
                                          blit_caps;
      caps->ddraw_caps.caps2 =            WINEDDCAPS2_CERTIFIED               |
                                          WINEDDCAPS2_NOPAGELOCKREQUIRED      |
@@ -3944,7 +4051,30 @@
      caps->ddraw_caps.color_key_caps = ckey_caps;
      caps->ddraw_caps.fx_caps = fx_caps;
      caps->ddraw_caps.svb_caps = blit_caps;
-@@ -3367,6 +3377,9 @@
+@@ -3332,6 +3379,8 @@
+     {
+         HW_VENDOR_SOFTWARE, CARD_WINE, "WineD3D DirectDraw Emulation", DRIVER_WINE, 128,
+     };
++    const struct wined3d_gpu_description *ciuki_description = NULL;
++    UINT64 ciuki_vram_bytes = 0;
+
+     TRACE("ordinal %u, wined3d_creation_flags %#x.\n", ordinal, wined3d_creation_flags);
+
+@@ -3354,7 +3403,12 @@
+         return NULL;
+     }
+
+-    if (!wined3d_driver_info_init(&adapter->driver_info, &gpu_description, WINED3D_FEATURE_LEVEL_NONE, 0, 0))
++    /* CiukiOS (fx-d3d89 round 2): the primary display adapter without 3D is
++     * still the board the kernel reports (wined3d_ciuki_gpu_description). */
++    if (!ordinal)
++        ciuki_description = wined3d_ciuki_gpu_description(&ciuki_vram_bytes);
++    if (!wined3d_driver_info_init(&adapter->driver_info, ciuki_description ? ciuki_description : &gpu_description,
++            WINED3D_FEATURE_LEVEL_NONE, ciuki_description ? ciuki_vram_bytes : 0, 0))
+     {
+         wined3d_adapter_cleanup(adapter);
+         heap_free(adapter);
+@@ -3367,6 +3421,9 @@
      adapter->fragment_pipe = &none_fragment_pipe;
      adapter->misc_state_template = misc_state_template_no3d;
      adapter->shader_backend = &none_shader_backend;
@@ -3954,7 +4084,7 @@
 
      wined3d_adapter_no3d_init_d3d_info(adapter, wined3d_creation_flags);
 
-@@ -3398,9 +3411,7 @@
+@@ -3398,9 +3455,7 @@
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
          const struct wined3d_adapter_ops *adapter_ops)
  {
@@ -3964,7 +4094,7 @@
      DISPLAY_DEVICEW display_device;
      BOOL ret = FALSE;
 
-@@ -3408,25 +3419,16 @@
+@@ -3408,25 +3463,16 @@
      adapter->output_count = 0;
      adapter->outputs = NULL;
 
@@ -3999,7 +4129,7 @@
 
      display_device.cb = sizeof(display_device);
      while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
-@@ -3443,6 +3445,9 @@
+@@ -3443,6 +3489,9 @@
      }
      TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
 
@@ -4009,7 +4139,7 @@
      /* Make the primary output first */
      if (primary_idx)
      {
-@@ -3465,8 +3470,6 @@
+@@ -3465,8 +3514,6 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
@@ -4018,7 +4148,7 @@
      }
      return ret;
  }
-@@ -3489,8 +3492,36 @@
+@@ -3489,8 +3536,36 @@
      wined3d_null_wined3d_object_destroyed,
  };
 
@@ -4055,7 +4185,7 @@
      wined3d->ref = 1;
      wined3d->flags = flags;
 
-@@ -3498,10 +3529,39 @@
+@@ -3498,10 +3573,39 @@
 
      if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
      {
@@ -5599,7 +5729,16 @@
      DRIVER_INTEL_GMA800,
      DRIVER_INTEL_GMA900,
      DRIVER_INTEL_GMA950,
-@@ -2641,6 +2653,10 @@
+@@ -2491,6 +2503,8 @@
+         enum wined3d_pci_device device);
+ const struct wined3d_gpu_description *wined3d_get_user_override_gpu_description(enum wined3d_pci_vendor vendor,
+         enum wined3d_pci_device device);
++/* CiukiOS (fx-d3d89 round 2): the display adapter the kernel reports (directx.c). */
++const struct wined3d_gpu_description *wined3d_ciuki_gpu_description(UINT64 *vram_bytes);
+ enum wined3d_pci_device wined3d_gpu_from_feature_level(enum wined3d_pci_vendor *vendor,
+         enum wined3d_feature_level feature_level);
+
+@@ -2641,6 +2655,10 @@
      const struct wined3d_state_entry_template *misc_state_template;
      const struct wined3d_shader_backend_ops *shader_backend;
      const struct wined3d_adapter_ops *adapter_ops;
@@ -5610,7 +5749,7 @@
  };
 
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
-@@ -2779,8 +2795,12 @@
+@@ -2779,8 +2797,12 @@
      LONG ref;
      unsigned int flags;
      unsigned int adapter_count;
@@ -5624,7 +5763,7 @@
 
  BOOL wined3d_filter_messages(HWND window, BOOL filter);
  HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags);
-@@ -2946,6 +2966,8 @@
+@@ -2946,6 +2968,8 @@
 
      /* WineD3D Information  */
      struct wined3d_device_parent *device_parent;
@@ -5633,7 +5772,7 @@
      struct wined3d *wined3d;
      struct wined3d_adapter *adapter;
 
-@@ -3012,7 +3034,31 @@
+@@ -3012,7 +3036,31 @@
      UINT context_count;
 
      CRITICAL_SECTION bo_map_lock;
@@ -5666,7 +5805,7 @@
 
  void wined3d_device_cleanup(struct wined3d_device *device);
  BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
-@@ -3201,6 +3247,7 @@
+@@ -3201,6 +3249,7 @@
      unsigned int priority;
      void *heap_pointer;
      void *heap_memory;
@@ -5674,7 +5813,7 @@
 
      uint32_t pin_sysmem : 1;
 
-@@ -3319,6 +3366,8 @@
+@@ -3319,6 +3368,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -5683,7 +5822,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4069,9 @@
+@@ -4020,6 +4071,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -5693,7 +5832,7 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
-@@ -4036,8 +4088,33 @@
+@@ -4036,8 +4090,33 @@
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
@@ -5727,7 +5866,7 @@
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
  struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
-@@ -4049,6 +4126,10 @@
+@@ -4049,6 +4128,10 @@
          struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
          struct wined3d_swapchain_state_parent *state_parent, void *parent,
          const struct wined3d_parent_ops *parent_ops);

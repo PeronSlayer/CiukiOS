@@ -142,4 +142,9 @@ static unsigned mach64_rejected(void) {
 #define D3D_TEXTURE_UPLOADS (unsigned)model.gpu.uploaded
 #define D3D_TRIANGLES model.gpu.draws
 #define D3D_BLEND_SQUARE 0 /* fx-d3d89: Mesa 7.11.2 mach64_context.c card_extensions: no GL_NV_blend_square */
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): the Rage Mobility the mock decodes (MACH64_CHIPSET, MOCK_VRAM). */
+#define D3D_PCI_VENDOR 0x1002u
+#define D3D_PCI_DEVICE MACH64_CHIPSET
+#define D3D_VRAM_BYTES MOCK_VRAM
+#define D3D_ADAPTER_NAME "AMD/ATI Rage Mobility AGP 2x Series"
 #include "mesa_common.inc"

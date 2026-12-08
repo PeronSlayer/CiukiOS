@@ -17,6 +17,7 @@ struct mock {
     unsigned submissions,draws,clears,swaps,tex[2],uploads,spans;
     uint32_t blend,depth,filter[2],wrap[2],clip[2];
     uint32_t draw_target;
+    uint32_t swap_source,swap_destination; /* fx-d3d89 round 2: the last swap blit's planes */
 };
 static void *allocate(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void deallocate(void *ctx,void *p) { (void)ctx;free(p); }
@@ -49,6 +50,7 @@ static int submit(void *ctx,const uint32_t *p,unsigned n) {
         } else if(op==0x50c00004u) {
             assert(p[at+2]>=m->config.front && p[at+2]<m->config.back);
             assert(p[at+4]>=m->config.back && p[at+4]<m->config.depth);m->swaps++;count=5;
+            m->swap_destination=p[at+2];m->swap_source=p[at+4];
         } else {
             assert((op>>29)==3 && ((op>>24)&31)<29);
             if((op&0xff000000u)==0x68000000u)m->blend=op;

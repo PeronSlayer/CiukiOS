@@ -239,4 +239,9 @@ static void riva_cleanup(void) {
 #define D3D_REJECTED ((unsigned)model.gpu.refusals+failures)
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): RIVA 128 (RIVA_VRAM_BYTES). */
+#define D3D_PCI_VENDOR 0x12d2u
+#define D3D_PCI_DEVICE 0x0018u
+#define D3D_VRAM_BYTES RIVA_VRAM_BYTES
+#define D3D_ADAPTER_NAME "NVidia / SGS Thomson (Joint Venture) Riva128"
 #include "mesa_common.inc"

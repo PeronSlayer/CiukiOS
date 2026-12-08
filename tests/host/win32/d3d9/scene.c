@@ -65,6 +65,9 @@ extern int d3d_no_window_present;
 extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
 extern unsigned d3d_native_driver(void);
+extern unsigned d3d_native_pci_vendor(void),d3d_native_pci_device(void),d3d_native_vram_bytes(void),
+    d3d_native_display_queries(void); /* fx-d3d89 round 2: the board (mesa_common.inc) */
+extern const char *d3d_native_adapter_name(void),*d3d_native_wined3d_description(void),*d3d_native_wined3d_driver(void);
 extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain; round 3: D3D7 DDSCL_NORMAL + clipper */
 /* fx-d3dsav round 6: the family renders windowed (Savage at 32 bpp), and the
  * window regions USER was asked for (none where it does not). */
@@ -989,6 +992,20 @@ void scene(void) {
         printf("D3D7 ddcaps2=%08lx\n",(unsigned long)hal.dwCaps2);
         assert(!!(hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
         assert(!!(hal.dwCaps2&DDCAPS2_PRIMARYGAMMA)==(d3d_native_driver()==1));
+        /* fx-d3d89 round 2: the board through Wine's DirectDraw too: the
+         * identifier and the video memory (total less the desktop's frame
+         * buffer, ddraw7_GetAvailableVidMem). */
+        DDDEVICEIDENTIFIER2 id;memset(&id,0,sizeof(id));
+        CHECK(IDirectDraw7_GetDeviceIdentifier(dd,&id,0));
+        DDSCAPS2 vidcaps={.dwCaps=DDSCAPS_VIDEOMEMORY|DDSCAPS_LOCALVIDMEM};DWORD total=0,avail=0;
+        CHECK(IDirectDraw7_GetAvailableVidMem(dd,&vidcaps,&total,&avail));
+        printf("D3D7 adapter vendor=%04lx device=%04lx description=\"%s\" driver=\"%s\" vidmem total=%lu free=%lu\n",
+            (unsigned long)id.dwVendorId,(unsigned long)id.dwDeviceId,id.szDescription,id.szDriver,
+            (unsigned long)total,(unsigned long)avail);
+        assert(id.dwVendorId==d3d_native_pci_vendor() && id.dwDeviceId==d3d_native_pci_device());
+        assert(!strcmp(id.szDescription,d3d_native_wined3d_description()));
+        assert(total>0 && total<d3d_native_vram_bytes() && total+d3d_mode_w*d3d_mode_h*4u>=d3d_native_vram_bytes());
+        assert(avail<=total);
     }
     if(d3d_windowed && !d3d_native_window_rendering()) windowed_refused7(dd,d3d);
     DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
@@ -1096,14 +1113,23 @@ void scene(void) {
     }
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
     TYPE(D3DCAPS) caps;CHECK(CALL(GetDeviceCaps,&caps));
-    if(legacy_i740()) {
+    {
         /* fx-i740 round 7: the Intel740's own identity in WineD3D (fx-i740 round 6,
-         * ciuki-platform.patch CARD_INTEL_I740: gfx.inf's device description) */
+         * ciuki-platform.patch CARD_INTEL_I740: gfx.inf's device description).
+         * fx-d3d89 round 2: every family's own board, from the kernel's display
+         * record through opengl32's gl_adapter_query (never a card guessed from
+         * the GL strings), and the board's video memory. */
         TYPE(D3DADAPTER_IDENTIFIER) id;memset(&id,0,sizeof(id));
         CHECK(DX(,GetAdapterIdentifier)(d3d,0,0,&id));
         printf("D3D%d adapter vendor=%04lx device=%04lx description=\"%s\" driver=\"%s\"\n",D3D_VERSION,
             (unsigned long)id.VendorId,(unsigned long)id.DeviceId,id.Description,id.Driver);
-        assert(id.VendorId==0x8086 && id.DeviceId==0x7800 && !strcmp(id.Description,"Intel740 Win9x PV4.0"));
+        assert(id.VendorId==d3d_native_pci_vendor() && id.DeviceId==d3d_native_pci_device());
+        assert(!strcmp(id.Description,d3d_native_wined3d_description()));
+        assert(!strcmp(id.Driver,d3d_native_wined3d_driver()));
+        assert(d3d_native_display_queries()>0); /* the kernel's record, not the GL strings */
+        UINT texture_mem=CALL(GetAvailableTextureMem);
+        printf("D3D%d texture memory=%u of %u\n",D3D_VERSION,texture_mem,d3d_native_vram_bytes());
+        assert(texture_mem>0 && texture_mem<=d3d_native_vram_bytes());
     }
     check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
         caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);

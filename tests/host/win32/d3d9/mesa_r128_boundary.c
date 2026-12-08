@@ -88,4 +88,15 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_REJECTED 0u
 #define D3D_TEXTURE_UPLOADS (unsigned)model.gpu.uploaded
 #define D3D_TRIANGLES model.gpu.draws
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): Rage 128 Pro (chipset 0x5046). */
+#define D3D_PCI_VENDOR 0x1002u
+#define D3D_PCI_DEVICE 0x5046u
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "AMD/ATI Rage 4 Rage 128 PRO AGP 4X"
 #include "mesa_common.inc"

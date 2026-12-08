@@ -88,4 +88,15 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.draws
 #define D3D_DRAW_OFFSET() model.gpu.draw_target
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): i810 (chipset 0x7121). */
+#define D3D_PCI_VENDOR 0x8086u
+#define D3D_PCI_DEVICE 0x7121u
+#define D3D_VRAM_BYTES (4u<<20)
+#define D3D_ADAPTER_NAME "Intel 82810 (CGC) Chipset Graphics Controller"
 #include "mesa_common.inc"

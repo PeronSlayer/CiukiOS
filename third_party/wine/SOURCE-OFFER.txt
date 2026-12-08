@@ -107,3 +107,17 @@ wsh_options.inc.
 The authored TWAIN client/pixel conversion and OLE client code are MIT;
 the DSM adaptation and WSH options are LGPL-2.1-or-later. These files must
 accompany any distribution under the source-supply terms above.
+
+The fx-d3d89 DirectX 8.1 runtime recipe installs Wine 10.0 dpnet.dll,
+dpnaddr.dll, dpnhpast.dll, dpnhupnp.dll, dpnlobby.dll, dpvoice.dll,
+dmusic.dll, dmusic32.dll, dmime.dll, dmloader.dll, dmstyle.dll, dmsynth.dll,
+dmband.dll, dmcompos.dll, dswave.dll, dmscript.dll, dsdmo.dll, d3dxof.dll,
+d3drm.dll, ddrawex.dll and dxdiagn.dll in the builtin store and in
+/WINDOWS/SYSTEM. dmsynth.dll contains the FluidSynth library bundled in that
+archive (libs/fluidsynth, LGPL-2.1-or-later). Their corresponding source is
+the same pinned archive, the upper patch set, patches 0055 and 0056,
+scripts/win32/wine_dx81.py with the shared helpers, and the generated
+apps/w32srv/dx81_defaults.inc; config/wine-dx81.json (shipped as
+/system/licenses/WINE-DX81-build.json) records every PE and patch hash. The
+build refuses PEs that differ from that record. They are not
+runtime-qualified; the same source-supply terms above apply.

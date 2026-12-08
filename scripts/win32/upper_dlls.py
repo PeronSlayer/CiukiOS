@@ -27,11 +27,12 @@ INVENTORY = 'upper-builtins-inventory.json'
 # Reused Wine PE build record (f5-14B continuation): hashes, bases, licence.
 UPPER_RECORD = ROOT / 'config/wine-upper.json'
 # fx-playwl: the staged builtin-store flags whose PE the image installs from
-# FOLDER/staged (stage_reused, wsh.stage, wine_help.stage, wine9_d3d.stage);
+# FOLDER/staged (stage_reused, wsh.stage, wine_help.stage, wine9_d3d.stage,
+# wine_dx81.stage);
 # every other builtin comes from FOLDER. scripts/build_image.py
 # win32_payloads and the play gate's provider resolver
 # (acceptance_census.provider_layout) share this one definition.
-STAGED_FLAGS = ('wine_reused', 'wine_wsh', 'wine_help', 'wine_d3d')
+STAGED_FLAGS = ('wine_reused', 'wine_wsh', 'wine_help', 'wine_d3d', 'wine_dx81')
 
 
 def staged_entry(record):

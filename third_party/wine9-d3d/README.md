@@ -1372,3 +1372,79 @@ Patch `885c97e9d020fff559cb7ce3628862e2fb074a1c68ad14124014b1ec8da6aea5` ->
 `config/wine9-d3d.json` still records the previous patch until the four PEs
 are rebuilt twice and recorded (`scripts/win32/wine9_d3d.py --record`), which
 is the lead's step.
+
+## fx-d3d89 round 2 changes (2026-12-08): the display adapter's identity, the R200 constant colour, the board's driver entry, two-component blit coordinates
+
+Changes to upstream, numbered **fx-d3d89 W5-W8** (`dlls/wined3d/directx.c`,
+`adapter_gl.c`, `wined3d_private.h`, `context_gl.c`).
+
+- **W5, the primary adapter is the board the kernel reports.** New
+  `wined3d_ciuki_gpu_description()` (`directx.c`) asks opengl32's private
+  export `gl_adapter_query` (`sdk/win32/opengl32/adapter.c`), which answers
+  from the kernel's display record (`CIUKI_SYS_DISPLAY`/`CIUKI_DISPLAY_QUERY`,
+  `struct ciuki_display_info`: PCI vendor, device, class and video memory)
+  and the adapter name table generated from the shipped display INFs and the
+  PCI ID list (`scripts/win32/adapter_names.py`). The user's
+  `VideoPciVendorID`/`VideoPciDeviceID` override still applies first; a card
+  WineD3D's table knows keeps its entry (description, driver file, version:
+  i740 `Intel740 Win9x PV4.0`/`gfxdrv.drv`, Radeon 8500 1002:514c
+  `ATI RADEON 8500 SERIES`/`ati2dvag.dll`); any other card is described as
+  reported with `DRIVER_WINE`. The video memory is always the kernel's.
+  The GL adapter (`adapter_gl.c` `wined3d_adapter_init_gl_caps`, except the
+  3D add-in board's adapter, which keeps `gl_board_query`) and the no-3D
+  adapter (`directx.c` `wined3d_adapter_no3d_create`, ordinal 0) use it;
+  without an answer Wine's own selection applies. Upstream
+  `query_gpu_description()` reads only the user override and
+  `WGL_WINE_query_renderer`, which the DRI1 families lack, so
+  `wined3d_guess_card()` then `wined3d_gpu_from_feature_level()` substituted
+  an NVIDIA card by feature level (round 1 measured "NVIDIA RIVA TNT" 16 MB,
+  and a GeForce3 64 MB on G400) for every CiukiOS family; GTA III and
+  other titles read `GetAdapterIdentifier` and the available texture memory
+  (Microsoft, `IDirect3D8::GetAdapterIdentifier`, `D3DADAPTER_IDENTIFIER8`;
+  `IDirect3DDevice8::GetAvailableTextureMem`).
+- **W6, W3 refined to a renderer list.** `ciuki_imaging_blend_color` is
+  no longer set for renderer `Mesa DRI R200 ` (Mesa 7.11.2
+  `radeon_common_context.c` renderer string): the R200 blender has a
+  hardware constant colour (`r200_state.c` `blend_factor` ->
+  `R200_BLEND_GL_CONST_COLOR`, `r200BlendColor` -> `RB3D_BLENDCOLOR`), so
+  Direct3D 9 keeps `D3DPBLENDCAPS_BLENDFACTOR`. R100 (`radeon_state.c`)
+  still takes the software path for `GL_CONSTANT_*` and loses it. Measured
+  on the new Radeon boundary: R200 `SrcBlendCaps 00003fff`,
+  `DestBlendCaps 000023ff`; R100 `00001fff`.
+- **W7, the 3D add-in board's driver entry.** The board adapter
+  (fx-voodoo12 rounds 3-4) set `DRIVER_UNKNOWN`, which has no
+  `driver_version_table` entry, so `wined3d_driver_info_init()` (Wine 9.0
+  `directx.c`, `get_driver_version_info` for the OS model then
+  `DRIVER_MODEL_GENERIC`) logged `No driver version info found` and refused
+  the adapter. It now uses `DRIVER_WINE` (`wined3d.dll`, a
+  `DRIVER_MODEL_GENERIC` entry), as W5 does for cards WineD3D does not know.
+- **W8, `dlls/wined3d/context_gl.c` `wined3d_context_gl_draw_textured_quad()`**
+  sends `glTexCoord2fv` for `GL_TEXTURE_2D` and `GL_TEXTURE_RECTANGLE_ARB`
+  sources (cube faces keep `glTexCoord3fv`). `TexCoord2` sets r = 0 and
+  q = 1 (OpenGL 1.2.1 specification, section 2.7), these targets ignore r and
+  the blit loads an identity texture matrix, so the result is unchanged.
+  With three components Mesa 7.11.2's Rage 128 and SiS drivers take their
+  projective-texture software fallback for every such blit
+  (`r128_tris.c` 651-664 `R128_FALLBACK_PROJTEX`, `sis_tris.c` 903-917
+  `SIS_FALLBACK_TEXTURE`: texcoord attribute size > 2). Found by the D3D7
+  windowed render-target switch on r128 (`fallback_mask 0x200`) and SiS
+  (`fallback_mask 1`).
+
+Regression: `tests/host/win32/d3d9/scene.c` checks `GetAdapterIdentifier`
+(D3D8/D3D9: vendor, device, description, driver file, at least one display
+query) and `GetAvailableTextureMem` against the board's video memory, and
+D3D7 `IDirectDraw7_GetDeviceIdentifier`/`GetAvailableVidMem`, on every
+fixture family (`mesa_common.inc` `gl_host_display_query`); `limited_caps.inc`
+checks `BLENDFACTOR` per family (`D3D_BLEND_FACTOR`); the new
+`mesa_radeon_boundary.c` runs R100 and R200 through the production Radeon
+owner; `test_d3dsav.py` runs the D3D7 windowed classes on r128, SiS, Radeon
+and R200 with no software fallback.
+
+The sections of the four files were regenerated with
+`diff -u --suppress-blank-empty` against the pristine Wine 9.0 files; every
+vendored section applies with `patch --batch --fuzz=0 -p1` and reproduces the
+edited tree exactly. Patch
+`7a8d43dae2c6c9c1a61021acb42343a00f83c7cc13dd8908c725130fe41486a7` ->
+`12b25552e4b4c1c9231a2ab4ddcab9c984317227efde2b13f20f51f3faecd513`;
+`config/wine9-d3d.json` is re-recorded by the lead
+(`scripts/win32/wine9_d3d.py --record`).

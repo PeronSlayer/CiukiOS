@@ -1534,6 +1534,14 @@ def win32_payloads(folder=None):
         from scripts.win32 import wine9_d3d
         staged = wine9_d3d.stage(staged_dir, staged)
         sources.update(wine9_d3d.notice_sources())
+        # fx-d3d89 round 2: the DirectX 8.1 runtime lane (DirectPlay 8,
+        # DirectMusic, the DirectSound effect DMOs, Direct3D Retained Mode,
+        # DirectDraw Ex, DxDiag; Wine 10.0), verified against
+        # config/wine-dx81.json, also in C:\WINDOWS\SYSTEM as the DirectX 8.1
+        # redistributable installs it; not runtime-qualified.
+        from scripts.win32 import wine_dx81
+        staged, dx81_sources = wine_dx81.stage(staged_dir, staged, core=folder)
+        sources.update(dx81_sources)
         manifest = staged_dir / "builtin-store.json"
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"

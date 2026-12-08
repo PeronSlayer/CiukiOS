@@ -363,6 +363,14 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
                       "-I", str(MESA / "src/mesa/drivers/dri/sis/server")]
         if pe and src.name in ('program_parse.tab.c','glcpp-parse.c'): extra += ['-Dmalloc=cm_parser_malloc','-Dfree=cm_parser_free']
         if pe and src.name in ('context.c','ralloc.c'): extra += ['-Datexit=cm_atexit']
+        # fx-d3d89 round 2: host sanitizer tier only. radeon_bo_legacy.c
+        # bo_free (412) passes &bo_legacy->tobj->base for a VRAM buffer never
+        # placed in a texture heap (tobj NULL; WineD3D's buffer probe frees
+        # one): base is the first member, so the address is NULL, and
+        # driDestroyTextureObject (texmem.c 326) ignores NULL. The unchanged
+        # upstream source stays; as with shift/pointer-overflow above, the
+        # host tier does not trap on that idiom in this one file.
+        if sanitize and src.name=='radeon_bo_legacy.c': extra += ['-fno-sanitize=null']
         compile_src=src
         if src==MESA/'src/mesa/main/enums.c':
             # Keep vendored bytes pristine. C bsearch callbacks must have the

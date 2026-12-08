@@ -302,4 +302,9 @@ static void s3v_cleanup(void) {
 #define D3D_REJECTED ((unsigned)model.gpu.refusals+(model.gpu.chip->error?1u:0u))
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): ViRGE (S3V_DRM_CHIPSET, CHIP_VRAM). */
+#define D3D_PCI_VENDOR 0x5333u
+#define D3D_PCI_DEVICE S3V_DRM_CHIPSET
+#define D3D_VRAM_BYTES CHIP_VRAM
+#define D3D_ADAPTER_NAME "S3 Graphics 86c325 ViRGE"
 #include "mesa_common.inc"

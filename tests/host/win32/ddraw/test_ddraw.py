@@ -190,6 +190,12 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('window-caps')
         self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
         self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
+    def test_authored_adapter_identity(self):
+        # fx-d3d89 round 2 item 3: the display adapter's PCI ids and name (opengl32
+        # gl_adapter_query, the kernel's display record), the generic name without it.
+        out=self.execute('adapter-identity')
+        self.assertIn('PASS fx-d3d89 authored GetDeviceIdentifier',out)
+        self.assertEqual(len(re.findall(r'^ADAPTER ',out,re.M)),5)
     def test_direct3d_decided_at_queryinterface(self):
         # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
         # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.

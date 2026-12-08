@@ -88,4 +88,15 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
 #define D3D_DRAW_OFFSET() (model.gpu.state[0][0x40]|(model.gpu.state[0][0x41]<<24))
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): CLE266 UniChrome (chipset 0x3122). */
+#define D3D_PCI_VENDOR 0x1106u
+#define D3D_PCI_DEVICE 0x3122u
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "VIA/S3G UniChrome IGP"
 #include "mesa_common.inc"

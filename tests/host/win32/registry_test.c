@@ -267,9 +267,13 @@ static void faults(void)
      * of the body (one checksum class) is sampled on a prime stride instead
      * of byte by byte (about 26 minutes under ASan otherwise).
      * REGISTRY_EXHAUSTIVE=1 restores every cut (test_registry.py then
-     * allows the faults case 3600 s). */
+     * allows the faults case 3600 s). fx-d3d89 round 2: the DirectX 8.1
+     * component's classes grew the hive from 349879 to 479359 bytes and
+     * this case from 336 s to 668 s under ASan (past its 600 s limit), so
+     * the interior stride goes from 211 to the prime 457; the header and
+     * both 1024-byte edges are still cut at every byte. */
     const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");
-    const size_t edge=1024,stride=exhaustive && !strcmp(exhaustive,"1") ? 1 : 211;
+    const size_t edge=1024,stride=exhaustive && !strcmp(exhaustive,"1") ? 1 : 457;
     for(size_t cut=0;cut<=bytes;cut+=(cut>=edge && cut+edge<bytes)?stride:1){
         struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
         CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
@@ -637,6 +641,70 @@ static void crypto_component(void)
     CHECK(!get(&s,key,"Image Path")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
     CHECK(!get(&s,key,"Type")&&r.type==4&&result[40]==1);
     wr_destroy(&s);clear(&d);puts("PASS CryptoAPI provider component: Base and Enhanced providers, Type 001 default, older hive upgraded once, changed Image Path kept");
+}
+/* fx-d3d89 round 2: the DirectX 8.1 runtime lane's registration
+ * (apps/w32srv/dx81_defaults.inc, generated from the Wine 10.0 PEs): one
+ * class of each registering DLL resolves to its file in the Windows 98 system
+ * directory, as the DirectX 8.1 redistributable's DllRegisterServer writes
+ * it; the DirectPlay 8 TCP/IP provider and Wine's DirectMusic defaults; a
+ * hive installed before the component gets it once; a value changed later
+ * (an application's own server) is kept. */
+static void dx81_component(void)
+{
+    static const char *const classes[][2]={
+        {"{743F1DC6-5ABA-429F-8BDF-C54D03253DC2}","dpnet.dll"},      /* DirectPlay8Client */
+        {"{B9F3EB85-B781-4AC1-8D90-93A05EE37D7D}","dpvoice.dll"},    /* DirectPlayVoiceClient */
+        {"{636B9F10-0C7D-11D1-95B2-0020AFDC7421}","dmusic.dll"},     /* DirectMusic */
+        {"{D2AC2881-B39B-11D1-8704-00600893B1BD}","dmime.dll"},      /* DirectMusicPerformance */
+        {"{D2AC2892-B39B-11D1-8704-00600893B1BD}","dmloader.dll"},   /* DirectMusicLoader */
+        {"{D2AC288A-B39B-11D1-8704-00600893B1BD}","dmstyle.dll"},    /* DirectMusicStyle */
+        {"{58C2B4D0-46E7-11D1-89AC-00A0C9054129}","dmsynth.dll"},    /* DirectMusicSynth */
+        {"{79BA9E00-B6EE-11D1-86BE-00C04FBF8FEF}","dmband.dll"},     /* DirectMusicBand */
+        {"{D2AC2890-B39B-11D1-8704-00600893B1BD}","dmcompos.dll"},   /* DirectMusicComposer */
+        {"{8A667154-F9CB-11D2-AD8A-0060B0575ABC}","dswave.dll"},     /* DirectSoundWave */
+        {"{810B5013-E88D-11D2-8BC1-00600893B1B6}","dmscript.dll"},   /* DirectMusicScript */
+        {"{DAFD8210-5711-4B91-9FE3-F75B7AE279BF}","dsdmo.dll"},      /* GUID_DSFX_STANDARD_GARGLE */
+        {"{4516EC43-8F20-11D0-9B6D-0000C0781BC3}","d3dxof.dll"},     /* CDirectXFile */
+        {"{4FD2A832-86C8-11D0-8FCA-00C04FD9189D}","ddrawex.dll"},    /* DirectDrawFactory */
+        {"{A65B8071-3BFE-4213-9A5B-491DA4461CA7}","dxdiagn.dll"}};   /* DxDiagProvider */
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    char key[160],value[96];
+    for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++) {
+        snprintf(key,sizeof(key),"CLSID\\%s\\InprocServer32",classes[i][0]);
+        snprintf(value,sizeof(value),"C:\\WINDOWS\\SYSTEM\\%s",classes[i][1]);
+        hkcr_value(&s,key,value);
+    }
+    /* Every query overwrites r: keep each opened key's handle and close it. */
+    uint32_t handle;
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectPlay8\\Service Providers\\DPNSPWinsockTCP","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"GUID","{EBFE7BA0-628D-11D2-AE0F-006097B01411}"));
+    CHECK(dx_string_is(&s,handle,"Friendly Name","Internet TCP/IP Connection For DirectPlay"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic\\Defaults","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"DefaultOutputPort","{58C2B4D0-46E7-11D1-89AC-00A0C9054129}"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic\\SoftwareSynths\\{58C2B4D0-46E7-11D1-89AC-00A0C9054129}","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"Description","Microsoft Software Synthesizer"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    /* No GM collection path: the image has no gm.dls (decision pending). */
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
+    CHECK(get(&s,handle,"GMFilePath"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    /* A hive installed before the component: no marker, no DirectMusic loader class. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *server=wr_walk(&s,0,"Software\\Classes\\CLSID\\{D2AC2892-B39B-11D1-8704-00600893B1BD}\\InprocServer32");
+    CHECK(server&&!wr_remove_value(&s,server,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,"CLSID\\{D2AC2892-B39B-11D1-8704-00600893B1BD}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\dmloader.dll");
+    /* An application's own server for a class survives a rerun of the component. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    server=wr_walk(&s,0,"Software\\Classes\\CLSID\\{636B9F10-0C7D-11D1-95B2-0020AFDC7421}\\InprocServer32");CHECK(server);
+    static const uint8_t own[]={'C',0,':',0,'\\',0,'G',0,'\\',0,'m',0,'.',0,'d',0,'l',0,'l',0,0,0};
+    CHECK(!wr_put(&s,server,"",1,own,sizeof(own)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,"CLSID\\{636B9F10-0C7D-11D1-95B2-0020AFDC7421}\\InprocServer32","C:\\G\\m.dll");
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81"));
+    wr_destroy(&s);clear(&d);puts("PASS fx-d3d89 DirectX 8.1 component: one class of each registering DLL in C:\\WINDOWS\\SYSTEM, the DirectPlay 8 TCP/IP provider, DirectMusic defaults, existing hive upgraded once, an application's own server kept");
 }
 static void default_deletions(void)
 {
@@ -2219,7 +2287,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();directx_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();directx_component();crypto_component();dx81_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

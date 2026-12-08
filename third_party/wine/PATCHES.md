@@ -670,3 +670,34 @@ machine the end of the process is seen directly:
   watched processes.
 
 Sources, decisions and evidence: `docs/validation/fx-comclean.md`.
+
+## fx-d3d89 round 2: the DirectX 8.1 runtime lane (2026-12-08)
+
+Changes made by CiukiOS on 2026-12-08, under LGPL-2.1-or-later.
+`scripts/win32/wine_dx81.py` builds DirectPlay 8 (`dpnet`, `dpnaddr`,
+`dpnhpast`, `dpnhupnp`, `dpnlobby`, `dpvoice`), DirectMusic (`dmusic`,
+`dmusic32`, `dmime`, `dmloader`, `dmstyle`, `dmsynth`, `dmband`, `dmcompos`,
+`dswave`, `dmscript`), the DirectSound effect DMOs (`dsdmo`), Direct3D
+Retained Mode and its X file loader (`d3drm`, `d3dxof`), DirectDraw Ex
+(`ddrawex`) and the DxDiag provider (`dxdiagn`) from the pinned Wine 10.0
+archive with the upper patches and these two, at fixed bases in
+0x75400000-0x75800000 (record `config/wine-dx81.json`). Every upstream
+implementation unit of these modules is compiled.
+
+- `patches/0055-directx81-msvcrt.patch` adds `msvcrt` to the `IMPORTS` of
+  the 21 modules and of `libs/fluidsynth` (the static FluidSynth library
+  dmsynth links), so they link the one system MSVCRT as 0004 and 0019 do,
+  and gives `dlls/dmime/performance.c` the exact half-away-from-zero
+  `round()` helper 0004 gives shlwapi (msvcrt.dll exports no C99 `round`).
+- `patches/0056-directx81-win98-kernel32.patch` keeps the lane on the
+  Windows 98 KERNEL32 surface of the CiukiOS core: FluidSynth's GLib shim
+  (`libs/fluidsynth/glib.h`) uses a critical section created on first use
+  instead of a slim reader/writer lock (a zeroed mutex, `FLUID_MUTEX_INIT`,
+  stays unlocked) and `SleepConditionVariableCS` for its condition wait;
+  `dlls/dxdiagn/provider.c` finds a running `conf.exe` (NetMeeting) with
+  Toolhelp (`CreateToolhelp32Snapshot`, `Process32First`/`Next`) instead of
+  PSAPI; `dlls/dmime/performance.c` and `dlls/dmsynth/synthsink.c` no longer
+  set the NT-only diagnostic thread name, as 0038 does for WININET.
+
+Sources, the DirectX 8.1 file list and evidence:
+`docs/validation/fx-d3d89-dx81.md`.

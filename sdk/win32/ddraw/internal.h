@@ -236,6 +236,9 @@ BOOL dd_gl_window_rendering(DWORD bits);
  * Voodoo2 (121a:0002), shared with the Wine 9 platform patch's DirectDraw
  * (CIUKI_VOODOO_DEVICE_GUID). */
 BOOL dd_gl_board(DWORD info[4]);
+/* fx-d3d89 round 2 (glcaps.c): the primary display adapter's identity
+ * (opengl32 gl_adapter_query): INFO PCI vendor, device, video memory bytes. */
+BOOL dd_gl_adapter(DWORD info[4], char *description, DWORD size);
 extern const DDGUID dd_voodoo_guids[2];
 extern void *(*dd_gl_proc)(const char *module, const char *name);
 extern void *(*dd_gl_load)(const char *module, BOOL *loaded);

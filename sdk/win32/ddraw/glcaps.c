@@ -134,3 +134,22 @@ BOOL dd_gl_board(DWORD info[4]) {
     dd_gl_free(opengl);
   return answer;
 }
+/* fx-d3d89 round 2: the primary display adapter's identity, the answer
+ * WineD3D's primary adapter takes too (opengl32 gl_adapter_query: the
+ * kernel's display record, PCI vendor and device and video memory, and the
+ * device's name in Control Panel). FALSE without opengl32, the entry or an
+ * answer; DESCRIPTION then holds an empty string. */
+BOOL dd_gl_adapter(DWORD info[4], char *description, DWORD size) {
+  BOOL loaded = 0, answer = 0;
+  if (size)
+    description[0] = 0;
+  void *opengl = dd_gl_load("opengl32.dll", &loaded);
+  if (!opengl)
+    return 0;
+  BOOL(API *query)(DWORD *, char *, DWORD) = dd_gl_proc("opengl32.dll", "gl_adapter_query");
+  if (query)
+    answer = query(info, description, size) ? 1 : 0;
+  if (loaded)
+    dd_gl_free(opengl);
+  return answer;
+}

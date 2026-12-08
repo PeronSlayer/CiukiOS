@@ -55,6 +55,12 @@ void d3d_native_open_size(unsigned *w,unsigned *h) {
 #define D3D_BLEND_SQUARE 1
 #endif
 int d3d_native_blend_square(void) { return D3D_BLEND_SQUARE; }
+/* fx-d3d89 round 2: a hardware constant blend colour below OpenGL 1.4 (W3
+ * refined: the R200 renderer); none of the other DRI1 families has one. */
+#ifndef D3D_BLEND_FACTOR
+#define D3D_BLEND_FACTOR 0
+#endif
+int d3d_native_blend_factor(void) { return D3D_BLEND_FACTOR; }
 unsigned d3d_native_texture_units(void) { return D3D_TEXTURE_UNITS; }
 int d3d_native_legacy_texenv(void) { return D3D_LEGACY_TEXENV; }
 int d3d_native_texenv_add(void) { return D3D_LEGACY_TEXENV ? D3D_TEXENV_ADD : 1; }
@@ -70,6 +76,43 @@ static GLint unit0_select(void) {
 static void unit_restore(GLint saved) { if(native_multitexture) w32_glActiveTextureARB(saved); }
 void d3d_native_lease(int available) { model.no_lease=!available; }
 unsigned d3d_native_driver(void) { return D3D_DRIVER_ID; }
+/* fx-d3d89 round 2: the kernel's display record of the fixture's board
+ * (CIUKI_DISPLAY_QUERY), which opengl32's gl_adapter_query reads for
+ * WineD3D's adapter and the authored DirectDraw's GetDeviceIdentifier. A
+ * boundary names its board: D3D_PCI_VENDOR/D3D_PCI_DEVICE (the chip its mock
+ * decodes), D3D_VRAM_BYTES (the board's memory, a fixture value) and
+ * D3D_ADAPTER_NAME (the description CiukiOS gives that device,
+ * sdk/win32/opengl32/adapter_names.inc, checked by scene.c). */
+#ifndef D3D_PCI_VENDOR
+#error "the boundary names its board: D3D_PCI_VENDOR, D3D_PCI_DEVICE, D3D_VRAM_BYTES, D3D_ADAPTER_NAME"
+#endif
+extern unsigned d3d_mode_w,d3d_mode_h;
+static unsigned display_queries;
+int gl_host_display_query(struct ciuki_display_info *info) {
+    if(info->version!=CIUKI_DISPLAY_VERSION || info->size!=sizeof(*info)) return -22;
+    memset(info,0,sizeof(*info));
+    info->version=CIUKI_DISPLAY_VERSION;info->size=sizeof(*info);
+    info->width=(uint16_t)d3d_mode_w;info->height=(uint16_t)d3d_mode_h;info->bpp=(uint16_t)D3D_COLOR_BITS;
+    info->vram_bytes=D3D_VRAM_BYTES;info->pci_vendor=D3D_PCI_VENDOR;info->pci_device=D3D_PCI_DEVICE;
+    info->pci_class=3;info->pci_subclass=0;
+    display_queries++;
+    return 0;
+}
+unsigned d3d_native_pci_vendor(void) { return D3D_PCI_VENDOR; }
+unsigned d3d_native_pci_device(void) { return D3D_PCI_DEVICE; }
+unsigned d3d_native_vram_bytes(void) { return D3D_VRAM_BYTES; }
+const char *d3d_native_adapter_name(void) { return D3D_ADAPTER_NAME; }
+#ifndef D3D_WINED3D_DESCRIPTION
+#define D3D_WINED3D_DESCRIPTION D3D_ADAPTER_NAME
+#endif
+const char *d3d_native_wined3d_description(void) { return D3D_WINED3D_DESCRIPTION; }
+/* The display driver file WineD3D names: its own (wined3d.dll) for a card its
+ * table lacks, the table's for a card it knows (the i740's gfxdrv.drv). */
+#ifndef D3D_WINED3D_DRIVER
+#define D3D_WINED3D_DRIVER "wined3d.dll"
+#endif
+const char *d3d_native_wined3d_driver(void) { return D3D_WINED3D_DRIVER; }
+unsigned d3d_native_display_queries(void) { return display_queries; }
 /* fx-d3dsav: a DXTn input is sampled from a texture Mesa holds in its S3TC
  * format (Savage: the hardware TFT_S3TC4Bit/4A4Bit/4CA4Bit formats of
  * savagetex.c), never decompressed by WineD3D or Mesa. Read after the draw,
@@ -248,7 +291,7 @@ static void capability_guard(void) {
     printf("D3D_MESA renderer=%s version=%s units=%d combine=%d add=%d\n",
         w32_glGetString(GL_RENDERER),w32_glGetString(GL_VERSION),units,combine,add);
     if(D3D_LEGACY_TEXENV) assert(!combine && units==(GLint)D3D_TEXTURE_UNITS && add==D3D_TEXENV_ADD);
-    else assert(combine && units==2);
+    else assert(combine && units==(GLint)D3D_TEXTURE_UNITS); /* fx-d3d89 round 2: Radeon R100 three, R200 six */
     native_s3tc=has_extension(extensions,"GL_EXT_texture_compression_s3tc") ||
         has_extension(extensions,"GL_S3_s3tc");
     printf("D3D_MESA native_S3TC=%d\n",native_s3tc);
@@ -371,6 +414,9 @@ void d3d_native_window_blt(int mode) {
         back=0;
         assert(source==back_plane && destination==D3D_PLANE_OFFSET(back));
     }
+#elif defined(D3D_SWAP_LAYOUT)
+    /* fx-d3d89 round 2: the family's private planes (layout()). */
+    assert(source==layout().back && destination==layout().front);
 #endif
     if(begun==1) assert(!bytes && !spans && attachment_write_bytes==blt_write_before);
 }
@@ -463,10 +509,16 @@ unsigned d3d_native_window_pixel(unsigned x,unsigned y) {
 }
 void d3d_native_surface_open(int hardware) {
     assert(hardware);model.token=11;model.generation=12;model.qualified=1;
+#ifdef D3D_DRM_DRIVER
+    /* fx-d3d89 round 2: the family owner's own drm_driver, completed by the
+     * boundary (D3D_SURFACE_SETUP) with its modelled entries. */
+    static const struct render3d_backend backend={.drm=D3D_DRM_DRIVER,.qualified=qualified};
+#else
     static const struct drm_driver driver={.id=D3D_DRIVER_ID,.open=open_device,.close=close_device,
         .control=command,.transfer=transfer,.present=present,.present_plane=present_plane,
         .present_window=D3D_PRESENT_WINDOW};
     static const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
+#endif
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
     model.service->host=(struct render3d_host){.ctx=&model.gpu,.alloc=allocate,.free=deallocate};
@@ -603,6 +655,8 @@ void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
     extern BOOL W32API w32_gl_caps_gamma(HDC);
     extern BOOL W32API w32_gl_caps_window(HDC);
+    extern BOOL W32API w32_gl_adapter_query(DWORD *,char *,DWORD);
+    if(!strcmp(name,"gl_adapter_query")) return (void *)w32_gl_adapter_query; /* fx-d3d89 round 2 */
     if(!strcmp(name,"gl_caps_gamma")) return (void *)w32_gl_caps_gamma; /* fx-d3dsav round 2 */
     if(!strcmp(name,"gl_caps_window")) return (void *)w32_gl_caps_window; /* fx-d3dsav round 6 */
     if(!strcmp(name,"gl_present_source")) return (void *)fixture_present_source; /* fx-d3dsav round 4 */
