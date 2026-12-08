@@ -77,7 +77,9 @@ static void layout_machine(void)
     ciuki_link("All Users/Start Menu/Programs/Accessories","/Programs/notepad","Notepad");
     ciuki_link("All Users/Start Menu/Programs/Accessories/Communications","/Programs/netshare","Network Neighborhood");
     ciuki_link("All Users/Start Menu/Programs/Accessories/Entertainment","/Programs/cdplayer","CD Player");
-    char tools[CFG_PATH_MAX]; path_of(tools,"All Users/Start Menu/Programs"); assert(!sh_disk_tools_seed(tools));   /* Accessories\System Tools */
+    /* Accessories\System Tools; fx-gta3: the seed record lives in a settings folder, outside the Start menu. */
+    char tools[CFG_PATH_MAX],record[CFG_PATH_MAX]; path_of(tools,"All Users/Start Menu/Programs");
+    mkdir_rel("Machine Settings"); path_of(record,"Machine Settings/disk-tools"); assert(!sh_disk_tools_seed(tools,record));
     ciuki_link("All Users/Start Menu/Programs/Developer","/Programs/ciukide","CiukIDE");
     ciuki_link("All Users/Start Menu/Programs/Games","/Programs/solitaire","Solitaire");
     ciuki_link("All Users/Start Menu/Programs/Games/Classic Games","/Programs/dosbox","Classic Game");
