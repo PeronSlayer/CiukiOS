@@ -44,7 +44,9 @@ static pthread_mutex_t user_lock=PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static pthread_mutex_t response_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t response_cond=PTHREAD_COND_INITIALIZER;
 static BOOL hold_release, release_waiting, release_continue;
-static HWND foreground;
+/* The production foreground (input.c u32_foreground): display.c compose_peer reads it since fx-ddrawtop. */
+HWND u32_foreground;
+#define foreground u32_foreground
 static DWORD last_error;
 static uint32_t generation = 100, held_token;
 static HWND holder; /* the desktop's v3_lease_window */
