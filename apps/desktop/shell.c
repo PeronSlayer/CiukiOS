@@ -4556,6 +4556,13 @@ int desk_shell_icon_marked(const struct desktop *d, int k)
 }
 static int drop_lit(const struct desktop *d, int k)
 { return d->sh.dnd.active && !d->sh.dnd.menu && d->sh.dnd.drop_index == k && k >= 0; }
+/* fx-deskselect: box b of the background was repainted in place. */
+static void background_written(struct desk_shell *s, struct desk_box b)
+{
+    if (!s->background_dirty_count) s->background_dirty_base=s->background_serial;
+    desk_box_list_add(s->background_dirty,&s->background_dirty_count,b);
+    s->background_serial++;
+}
 /* One icon's look changed: repair the cached wallpaper/icon layer there. */
 static void icon_repaint(struct desktop *d, int k)
 {
@@ -4567,7 +4574,7 @@ static void icon_repaint(struct desktop *d, int k)
         uint32_t *out = d->pixels; d->pixels = s->background;
         for (int y = b.y; y < b.y + b.h; y++)
             memcpy(s->background + (size_t)y * d->width + b.x, s->wall + (size_t)y * d->width + b.x, (size_t)b.w * 4);
-        draw_icons(d, b); s->background_serial++;
+        draw_icons(d, b); background_written(s, b);
         d->pixels = out;
     }
     damage(d, desk_shell_icon_extent(d,k));
@@ -5753,6 +5760,7 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
                 memcpy(s->background,s->wall,(size_t)d->width*d->height*4);
                 draw_icons(d,(struct desk_box){0,DESK_TOPBAR,(int)d->width,(int)d->height-DESK_BARS});
                 s->background_rebuilds++; s->background_valid=1; s->background_serial++;
+                s->background_dirty_count=0;   /* fx-deskselect: the whole screen changed */
             } else if (s->background_selected!=s->icon_selected || s->background_outline!=outline) {
                 int changed[2]={s->background_selected,s->icon_selected};
                 for (int k=0;k<2;k++) if (changed[k]>=0 && changed[k]<s->icon_count) {
@@ -5761,7 +5769,7 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
                             (struct desk_box){0,0,(int)d->width,(int)d->height},&b)) continue;
                     for (int y=b.y;y<b.y+b.h;y++) memcpy(s->background+(size_t)y*d->width+b.x,
                         s->wall+(size_t)y*d->width+b.x,(size_t)b.w*4);
-                    draw_icons(d,b); s->background_serial++;
+                    draw_icons(d,b); background_written(s,b);
                 }
             }
             d->pixels=out; s->background_selected=s->icon_selected; s->background_outline=outline;

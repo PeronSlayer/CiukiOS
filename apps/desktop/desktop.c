@@ -2411,6 +2411,8 @@ static void performance_sample(struct desktop *d, uint64_t now)
       int due=n || turn_due.ipc_turns>=50;
       char record[200]; int m=desk_turn_due_line(&turn_due,record,sizeof(record),d->sample_ns);
       if (due && m) (void)write(STDERR_FILENO,record,(size_t)m); }
+    /* fx-deskselect: a drain cut by its frame budget, or an input handler of 50 ms or more, in this sample. */
+    { char line[200]; int n=desk_drain_line(d,line,sizeof(line)); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[560]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
@@ -6072,6 +6074,9 @@ static void turn_mark_sleep(void)
 {
     turn_mark("sleep");
     turn_mark_name=NULL;
+    /* fx-deskselect: "wait=idle" in a stall record now means the poll itself
+     * (the pause's parts name themselves: pause-cache, pause-input, pause). */
+    __atomic_store_n(&desktop_watchdog.wait,"idle",__ATOMIC_RELEASE);
 }
 int main(int argc, char **argv)
 {
@@ -6635,7 +6640,11 @@ int main(int argc, char **argv)
             victim_pid=spawn_demo(d,victim,0);
         /* Input and completed work share a turn; feature deadlines remain explicit. */
         desktop_stage(STALL_IDLE);
-        turn_mark("pause");   /* fx-turncost: until the poll (turn_mark_sleep) */
+        /* fx-turncost: until the poll (turn_mark_sleep). fx-deskselect: the
+         * pause is split (pause-cache, pause-input, pause), and the watchdog's
+         * stall record names the part a long turn is in (T23 boot 156:
+         * "stage=idle wait=idle" for 4.5 s could not tell them apart). */
+        desktop_wait("pause-cache");
         /* f2-92: offscreen-cache uploads and checks between frames, one
          * bounded engine request per turn while nothing is due. */
         int cache_more=!gate && !d->damage.count && !d->move_damage.count && !d->present_damage.count &&
@@ -6645,16 +6654,19 @@ int main(int argc, char **argv)
          * sleep ends at its frame instead of after a further idle wait. */
         int late_input=0;
         if (!gate && fifo_count==0) {
+            desktop_wait("pause-input");
             /* One kernel entry when nothing arrived (the common idle turn). */
             struct ciuki_input_event late[CIUKI_INPUT_READ_MAX];
             int n=ciuki_input_read(d->input,late,CIUKI_INPUT_READ_MAX);
             if (n>0) {
                 d->now_ns=monotonic(); late_input=1;
-                for (int i=0;i<n;i++) desk_input(d,&late[i]);
+                /* fx-deskselect: moves coalesced, then a drain bounded by DESK_INPUT_DRAIN_NS. */
+                desk_input_batch(d,late,n);
                 (void)desk_drain_input(d,ciuki_input_read);
                 for (int i=0;i<DESK_CLIENTS;i++) desk_flush(d,i);
             }
         }
+        desktop_wait("pause");
         desk_pointer_tick(d);
         desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
         /* fx-gamecursor2: the lease pointer's animation, shape and tracker

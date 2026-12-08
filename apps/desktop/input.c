@@ -15,6 +15,46 @@ extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #undef _SC_THREAD_KEYS_MAX
 #undef _SC_THREAD_STACK_MIN
 #include <unistd.h>
+/* fx-deskselect (owner, T23 upd13s boot 156: "if I select several items on
+ * the desktop it starts to lag"): the trial log shows a turn of 266 ms in
+ * the input-late drain, then turns of 4,484 ms and 5,688 ms in the pause
+ * stage, whose only input work is this drain, with input pending all along
+ * and PID 1 sleeping 11 and 14 times in 4.5 and 5.8 s (the CPU busy). This
+ * loop read until the queue was empty: while the pointer kept moving (a
+ * rubber band or a drag over several icons) and each move cost about what
+ * the mouse's report interval left, the queue never emptied and no frame
+ * was drawn until the hand stopped.
+ *
+ * Windows does not deliver every mouse report to a window either: "When
+ * mouse messages are posted faster than a thread can process them, the
+ * system discards all but the most recent mouse message" (Microsoft Learn,
+ * About Mouse Input, learn.microsoft.com/windows/win32/inputdev/
+ * about-mouse-input, read 2026-12-08); "The system retains the last 64
+ * mouse coordinates" for a program that wants them (GetMouseMovePointsEx).
+ * The cursor itself follows every report. Here the position (and its pointer
+ * ballistics, the raw DirectInput delta and the trails) still follows
+ * every report; of a run of queued moves only the last reaches the shell,
+ * the window manager and the programs (input.c route_input, MOTION). And a
+ * drain returns after DESK_INPUT_DRAIN_NS of input: what is left stays
+ * queued, the turn draws its frame and the next turn does not sleep. */
+static int coalescable(const struct ciuki_input_event *e)
+{ return e->type==CIUKI_INPUT_MOTION || e->type==CIUKI_INPUT_ABSOLUTE; }
+void desk_input_batch(struct desktop *d, const struct ciuki_input_event *events, int count)
+{
+    for (int i=0;i<count;i++) {
+        const struct ciuki_input_event *e=&events[i], *next=i+1<count ? &events[i+1] : NULL;
+        d->motion_follows=next && coalescable(e) && next->type==e->type && next->source==e->source;
+        /* The events whose handlers run are timed (one clock read each);
+         * the slowest of the record's window is named by its type and code. */
+        uint64_t start=!d->motion_follows && d->time_ns ? d->time_ns() : 0;
+        desk_input(d,e);
+        d->motion_follows=0; d->drain.events++;
+        if (start) {
+            uint64_t spent=d->time_ns()-start;
+            if (spent>d->drain.slow_ns) { d->drain.slow_ns=spent; d->drain.slow_type=(int32_t)e->type; d->drain.slow_code=e->code; }
+        }
+    }
+}
 int desk_drain_input(struct desktop *d, int (*read_events)(int, struct ciuki_input_event *, uint32_t))
 {
     uint64_t begin=d->time_ns ? d->time_ns() : d->now_ns;
@@ -31,14 +71,31 @@ int desk_drain_input(struct desktop *d, int (*read_events)(int, struct ciuki_inp
             return n<0 && error!=EAGAIN && error!=EINTR ? -1 : 0;
         }
         if (d->time_ns) d->now_ns=d->time_ns();
-        for (int i=0;i<n;i++) desk_input(d,&events[i]);
-        if (n>0) total+=n;
+        if (n>0) { desk_input_batch(d,events,n); total+=n; }
+        /* fx-deskselect: the frame comes before the rest of a stream. */
+        if (n>0 && d->time_ns && d->time_ns()-begin>=DESK_INPUT_DRAIN_NS) { d->drain.cut++; break; }
     } while (n>0);
     int error=errno;
     uint64_t elapsed=(d->time_ns ? d->time_ns() : d->now_ns)-begin;
     d->stats.input_ns+=elapsed; d->pending_input_ns+=elapsed;
+    if (elapsed>d->drain.max_ns) d->drain.max_ns=elapsed;
     errno=error;
     return n<0 && error!=EAGAIN && error!=EINTR ? -1 : total;
+}
+/* fx-deskselect: one record per turn-cost window when a drain was cut or
+ * one event's handling took DESK_INPUT_SLOW_NS or more (the next trial log
+ * names the handler: type and code as in abi.h ciuki_input_event). */
+#define DESK_INPUT_SLOW_NS 50000000ull
+int desk_drain_line(struct desktop *d, char *line, size_t size)
+{
+    struct desk_drain_stats *s=&d->drain;
+    int n=0;
+    if (s->cut || s->slow_ns>=DESK_INPUT_SLOW_NS)
+        n=snprintf(line,size,"[desktop] input-drain events=%llu coalesced=%llu cut=%llu drain_max_ms=%llu slow_ms=%llu slow_type=%d slow_code=%d\n",
+            (unsigned long long)s->events,(unsigned long long)s->coalesced,(unsigned long long)s->cut,
+            (unsigned long long)(s->max_ns/1000000ull),(unsigned long long)(s->slow_ns/1000000ull),(int)s->slow_type,(int)s->slow_code);
+    memset(s,0,sizeof(*s));
+    return n>0 && (size_t)n<size ? n : 0;
 }
 /* fx-instfocus: acc-installers inno2/inno3 could not tell where the
  * operator's Enter went (the focus record named the installer's MessageBox).
@@ -1113,6 +1170,10 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             }
         }
         desk_track_sources(d);
+        /* fx-deskselect: a later move of the same batch is queued: the
+         * position above is kept and that move takes it to the shell, the
+         * window manager and the programs (desk_input_batch). */
+        if (d->motion_follows) { d->drain.coalesced++; break; }
         if (desk_console_pointer && desk_console_pointer(d)) break;
         if (d->shell) desk_shell_motion(d);
         /* fx-19: during a drag the shell owns the pointer; no client sees motion. */

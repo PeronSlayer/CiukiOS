@@ -102,6 +102,11 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_APP_CHECKPOINT(kind) ((kind)==DESK_APP_NOTE ? DESK_NOTE_CHECKPOINT : DESK_FILES_CHECKPOINT)
 #define DESK_APP_CHECKPOINTS(kind) ((kind)==DESK_APP_NOTE ? DESK_NOTE_CHECKPOINTS : DESK_FILES_CHECKPOINTS)
 struct desk_box { int32_t x, y, w, h; };
+/* fx-deskselect: a short list of boxes (the background's in-place repaints,
+ * the off-screen copy's boxes still to write); a box that overlaps or
+ * touches one in the list joins it, and a full list merges into its last. */
+#define DESK_DIRTY_BOXES 4u
+void desk_box_list_add(struct desk_box *list, unsigned *count, struct desk_box b);
 #define DESK_OUTLINE_W 3
 #include "shell.h"
 #include "sounds.h"
@@ -155,12 +160,18 @@ struct desk_vram_entry {
      * yet in video memory, and the client surface the shadow was taken from. */
     uint32_t check_first, check_end, check_left, check_right, stale_first, stale_end;
     const uint32_t *source;
+    /* fx-deskselect (the background entry): boxes an icon repaint changed
+     * that the engine has not written again; vram_lookup serves none of them. */
+    struct desk_box stale_box[DESK_DIRTY_BOXES]; unsigned stale_boxes;
 };
 #define DESK_LATENCY_BUCKETS 256
 #define DESK_DOS_HOTKEYS 32u
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
+/* fx-deskselect: the input a drain handles before it returns to the turn's
+ * frame (the rest stays queued; the next turn does not sleep): half a frame. */
+#define DESK_INPUT_DRAIN_NS (DESK_FRAME_NS/2u)
 /* fx-q3msg: while a program holds the full-screen lease (v3_lease_state 1)
  * the desktop composes nothing; its own turns are input, client messages
  * and these cadences: power, saver and services every 2 s, PINGs of the
@@ -1418,6 +1429,16 @@ struct desktop {
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
     struct desk_gfx_stats gfx_sample; /* most recently completed demo frame */
     uint64_t pending_input_ns, pending_input_lag_ns, frame_input_ns;
+    /* fx-deskselect: desk_drain_input coalesces a run of queued pointer
+     * moves (the position follows every one, the shell and the programs see
+     * the last: Windows' WM_MOUSEMOVE) and returns after DESK_INPUT_DRAIN_NS
+     * so a frame follows; motion_follows is set by the drain for the event
+     * it hands over. The counters are reported by the input-drain record. */
+    uint8_t motion_follows;
+    struct desk_drain_stats {
+        uint64_t events, coalesced, cut, max_ns, slow_ns;
+        int32_t slow_type, slow_code;
+    } drain;
     uint64_t latency_buckets[DESK_LATENCY_BUCKETS];
     uint64_t (*time_ns)(void);
     uint64_t (*cpu_ns)(void);   /* fx-animhw: the process's CPU time (desktop.c), NULL in host models */
@@ -2416,6 +2437,9 @@ int desk_interaction_line(struct desktop *, char *line, size_t size);
 void desk_input_unfiltered(struct desktop *, const struct ciuki_input_event *);   /* G25: after the accessibility filters */
 void desk_input_replay(struct desktop *, const struct ciuki_input_event *);   /* fx-menuhold: a held keyboard event, through the whole input path */
 int desk_drain_input(struct desktop *, int (*read_events)(int, struct ciuki_input_event *, uint32_t));
+/* fx-deskselect: the events of one read batch, in order, motion runs coalesced (desk_drain_input). */
+void desk_input_batch(struct desktop *, const struct ciuki_input_event *, int count);
+int desk_drain_line(struct desktop *, char *line, size_t size);   /* the input-drain record, or 0 */
 void desk_composite(struct desktop *, struct desk_box);
 void desk_accel_reset(struct desktop *, uint32_t generation);
 /* f2-92: one bounded offscreen-cache maintenance step (upload or check);

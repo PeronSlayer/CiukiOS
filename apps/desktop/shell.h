@@ -445,6 +445,12 @@ struct desk_shell {
     uint32_t *background; int background_valid, background_selected, background_outline;
     uint64_t background_rebuilds;
     uint32_t background_serial; /* f2-92: changes with every write to background */
+    /* fx-deskselect: the boxes are all that icon repaints in place changed
+     * since serial background_dirty_base (a selection or focus change): the
+     * off-screen copy (compositor.c desk_accel_cache_step) uploads those
+     * boxes again instead of the whole screen. A whole rebuild empties it. */
+    uint32_t background_dirty_base; unsigned background_dirty_count;
+    struct desk_box background_dirty[DESK_DIRTY_BOXES];
     struct desk_image image;        /* decoded file, owned by desktop.c */
     int image_failed;
     int wallpaper_pending;        /* owned frame is prepared by the wallpaper worker */

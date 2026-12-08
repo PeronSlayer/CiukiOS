@@ -4382,6 +4382,156 @@ static void round11_scroll(void)
     assert(!failed);
 }
 #endif
+/* ---- fx-deskselect: desktop multi-selection on the T23 profile ----
+ * The owner's report (T23 upd13s boot 156, 2026-12-08: "if I select several
+ * items on the desktop it starts to lag"): 4,484 and 5,688 ms turns in the
+ * pause stage, input pending throughout. The boot's layout: My Computer, My
+ * Documents, Network Neighborhood, Recycle Bin and seven shortcuts in two
+ * columns, 16 bpp, the Savage 2D engine owner (t23_profile_begin).
+ *  1. Ctrl+click on each icon: the engine writes the changed icons' boxes
+ *     again, never the whole background (768 rows per icon before), and no
+ *     frame exceeds the refresh period on the modelled T23.
+ *  2. A rubber band dragged for 4.5 s by a mouse reporting every 5 ms, each
+ *     handled move costing 6 ms (more than the report interval: the boot's
+ *     condition). desk_drain_input used to read until the queue was empty,
+ *     which never happened while the hand moved: one turn for the whole
+ *     drag. Now each drain returns within DESK_INPUT_DRAIN_NS plus one move
+ *     and moves are coalesced: every turn (drain and frame) stays within two
+ *     refresh periods, the band follows, the selection is the band's. */
+static void ds_event(unsigned type,int code,int value,int value2)
+{
+    struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2,.monotonic_ns=vnow};
+    d.now_ns=vnow; desk_input(&d,&e);
+}
+static void ds_point(int x,int y)   /* exact pixels (MouseKeys' source: no pointer ballistics) */
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=vnow};
+    d.now_ns=vnow; desk_input(&d,&e);
+}
+#define DS_REPORT_NS 5000000ull     /* a 200 Hz pointing device (the T23's PS/2 rate is at most 200 reports/s) */
+#define DS_MOVE_NS 6000000ull       /* the handled move's cost: more than the report interval */
+#define DS_STREAM_NS 4500000000ull  /* the boot's first long turn */
+static uint64_t ds_base, ds_handled0, ds_sent;
+static int ds_dx, ds_dy;
+static uint64_t ds_handled(void) { return d.drain.events-d.drain.coalesced-ds_handled0; }
+static uint64_t ds_clock(void) { return ds_base+ds_handled()*DS_MOVE_NS; }
+static int ds_read(int fd, struct ciuki_input_event *out, uint32_t capacity)
+{
+    (void)fd;
+    uint64_t now=ds_clock(), due=now-ds_base>=DS_STREAM_NS ? DS_STREAM_NS/DS_REPORT_NS : (now-ds_base)/DS_REPORT_NS+1;
+    uint32_t n=0;
+    while (n<capacity && ds_sent<due) {
+        out[n++]=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+            .value=ds_dx,.value2=ds_sent&1 ? ds_dy : 0,.monotonic_ns=ds_base+ds_sent*DS_REPORT_NS};
+        ds_sent++;
+    }
+    if (!n) { errno=EAGAIN; return -1; }
+    return (int)n;
+}
+static void deskselect(void)
+{
+    uint32_t native=batch_native; t23_profile_begin(); setenv("DESKACCEL_BPP","16",1);
+    setup(1);
+    static const char *names[]={"Pictures","CiukiGram Messaging","Worms Armageddon","Half-Life","NetSurf","Quake III Arena","Shortcut to gta3.exe"};
+    int base=d.sh.icon_count, extra=7;
+    struct sh_icon *ic=realloc(d.sh.icons,(size_t)(base+extra)*sizeof(*ic)); assert(ic);
+    memset(ic+d.sh.icon_capacity,0,(size_t)(base+extra-d.sh.icon_capacity)*sizeof(*ic));
+    d.sh.icons=ic; d.sh.icon_capacity=base+extra;
+    int cw=d.sh.icons[0].box.w, ch=d.sh.icons[0].box.h;
+    for (int i=0;i<extra;i++) {
+        struct sh_icon *c=&d.sh.icons[base+i];
+        sh_icon_text(&c->label,names[i]); sh_icon_text(&c->argument,"x");
+        snprintf(c->program,sizeof(c->program),"ciuknote"); c->icon="emblem-symbolic-link"; c->action=SH_ACT_LAUNCH;
+        int slot=base+i;
+        c->box=(struct desk_box){d.sh.icons[0].box.x+(slot/7)*cw,d.sh.icons[0].box.y+(slot%7)*ch,cw,ch};
+    }
+    d.sh.icon_count=base+extra; d.sh.background_valid=0;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height);
+    idle(3000000000ull); check("deskselect setup");
+    assert(d.vram[0].kind==DESK_VRAM_BACKGROUND && d.vram[0].valid && !d.vram[0].stale_boxes);
+    const uint64_t screen=(uint64_t)d.width*d.height;
+    /* 1. Ctrl+click every icon, from nothing selected. */
+    ds_point(700,700); ds_event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); ds_event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,0,0);
+    idle(300000000ull);
+    for (int i=0;i<d.sh.icon_count;i++) assert(!desk_shell_icon_marked(&d,i));
+    ds_event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0);
+    double frame_max=0; uint64_t write_max=0, write_sum=0;
+    for (int i=0;i<d.sh.icon_count;i++) {
+        struct desk_box b=d.sh.icons[i].box;
+        int focus=d.sh.icon_selected;
+        ds_point(b.x+b.w/2,b.y+24); ds_event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); ds_event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,0,0);
+        assert(desk_shell_icon_marked(&d,i));
+        uint64_t writes=k.write_px;
+        for (uint64_t end=vnow+300000000ull;vnow<end;) {
+            d.now_ns=vnow;
+            if (desk_frame_due(&d,vnow)) { double cost=timed(); if (cost>frame_max) frame_max=cost; }
+            else if (!d.damage.count && !d.move_damage.count && !d.present_damage.count) { (void)desk_accel_cache_step(&d,vnow); vnow+=1000000ull; }
+            else vnow+=1000000ull;
+        }
+        /* The new icon's extent and the old focus's, written again: nothing else. */
+        struct desk_box e=desk_shell_icon_extent(&d,i), o=focus>=0 ? desk_shell_icon_extent(&d,focus) : (struct desk_box){0};
+        uint64_t written=k.write_px-writes, bound=(uint64_t)e.w*e.h+(uint64_t)o.w*o.h;
+        printf("  ctrl-click %d (focus %d): written_px=%llu bound_px=%llu stale=%u valid=%d\n",i,focus,
+               (unsigned long long)written,(unsigned long long)bound,d.vram[0].stale_boxes,d.vram[0].valid);
+        assert(written<=bound && written<screen/8);
+        assert(d.vram[0].kind==DESK_VRAM_BACKGROUND && d.vram[0].valid && !d.vram[0].stale_boxes && d.vram[0].serial==d.sh.background_serial);
+        if (written>write_max) write_max=written;
+        write_sum+=written;
+    }
+    ds_event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    idle(500000000ull); check("deskselect ctrl-click");
+    for (int i=0;i<d.sh.icon_count;i++) assert(desk_shell_icon_marked(&d,i));
+    printf("deskselect ctrl-click icons=%d written_px_max=%llu written_px_sum=%llu screen_px=%llu frame_max_us=%.0f\n",
+           d.sh.icon_count,(unsigned long long)write_max,(unsigned long long)write_sum,(unsigned long long)screen,frame_max/1000.0);
+    assert(frame_max<=(double)DESK_FRAME_NS);
+    /* 2. A rubber band from (1000,700) to (100,250) over the second column,
+     * 4.5 s of 200 Hz moves costing 6 ms each. */
+    ds_point(1000,700); ds_event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0);   /* empty space: deselects, starts the band */
+    assert(d.sh.band);
+    ds_dx=-1; ds_dy=-1;
+    uint64_t (*clock)(void)=d.time_ns;
+    d.time_ns=ds_clock; memset(&d.drain,0,sizeof(d.drain)); ds_handled0=0; ds_sent=0; ds_base=vnow;
+    uint64_t turns=0, frames=0, turn_max=0, drain_max=0, last_frame=vnow, frame_gap_max=0, band_frame_max=0;
+    while (ds_sent<DS_STREAM_NS/DS_REPORT_NS || ds_clock()<ds_base+DS_STREAM_NS) {
+        uint64_t start=ds_clock();
+        int n=desk_drain_input(&d,ds_read);
+        uint64_t drained=ds_clock()-start;
+        if (drained>drain_max) drain_max=drained;
+        vnow=ds_clock(); d.now_ns=vnow;
+        uint64_t cost=0;
+        if (desk_frame_due(&d,vnow)) {
+            d.time_ns=clock; cost=(uint64_t)timed(); d.time_ns=ds_clock; frames++;
+            if (cost>band_frame_max) band_frame_max=cost;
+            if (vnow-cost-last_frame>frame_gap_max) frame_gap_max=vnow-cost-last_frame;
+            last_frame=vnow;
+        }
+        ds_base+=cost;   /* the frame's time passes for the device too */
+        if (drained+cost>turn_max) turn_max=drained+cost;
+        turns++;
+        if (n<=0 && !cost) ds_base+=1000000ull;   /* the poll's wait */
+        assert(turns<100000);
+    }
+    d.time_ns=clock;
+    printf("deskselect band reports=%llu handled=%llu coalesced=%llu cuts=%llu turns=%llu frames=%llu drain_max_us=%llu frame_max_us=%llu turn_max_us=%llu frame_gap_max_us=%llu\n",
+           (unsigned long long)ds_sent,(unsigned long long)ds_handled(),(unsigned long long)d.drain.coalesced,(unsigned long long)d.drain.cut,
+           (unsigned long long)turns,(unsigned long long)frames,(unsigned long long)(drain_max/1000),(unsigned long long)(band_frame_max/1000),
+           (unsigned long long)(turn_max/1000),(unsigned long long)(frame_gap_max/1000));
+    assert(drain_max<=DESK_INPUT_DRAIN_NS+DS_MOVE_NS);
+    assert(band_frame_max<=DESK_FRAME_NS);
+    assert(turn_max<=2*DESK_FRAME_NS);
+    assert(frames>=DS_STREAM_NS/(2*DESK_FRAME_NS)/2);
+    assert(d.drain.coalesced>0 && d.drain.cut>0);
+    /* The pointer followed every report; the band and the selection follow the pointer. */
+    assert(ds_sent==DS_STREAM_NS/DS_REPORT_NS && d.mouse_x==1000-(int)ds_sent && d.mouse_y==700-(int)ds_sent/2);
+    assert(d.sh.band && d.sh.band_x1==d.mouse_x && d.sh.band_y1==d.mouse_y);
+    ds_event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,0,0);
+    idle(500000000ull); check("deskselect band");
+    int marked=0; for (int i=0;i<d.sh.icon_count;i++) marked+=desk_shell_icon_marked(&d,i);
+    printf("deskselect band marked=%d of %d\n",marked,d.sh.icon_count);
+    assert(marked>0);
+    teardown(); t23_profile_end(native); unsetenv("DESKACCEL_BPP");
+    puts("PASS fx-deskselect multi-selection");
+}
 int main(void)
 {
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-workload")) {
@@ -4413,6 +4563,7 @@ int main(void)
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"savage-recovery")) { fallback_quarantine(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"deskselect")) { deskselect(); free(video); return 0; }   /* fx-deskselect */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"picfreeze")) { picfreeze_refused(); free(video); return 0; }   /* fx-picfreeze round 3 */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"cachedrows")) { cached_rows_refused(); free(video); return 0; }   /* upd13c */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw")) {   /* fx-animhw: the calibrated rows alone */
