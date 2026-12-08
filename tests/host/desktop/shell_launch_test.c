@@ -216,6 +216,7 @@ static int startup_bin_session_start(const struct fm_vfs *);
 /* desktop.c declares the device inventory only for i686 (<ciuki/devices.h>);
  * fake.c supplies the replay's empty one. */
 int ciuki_devices(struct ciuki_devices_info *);
+#include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #ifndef DESK_FOOTPRINT_TEST
 #undef fm_undo_session_start

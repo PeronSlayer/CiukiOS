@@ -386,7 +386,9 @@ python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
-python3 -B "$root/tests/host/test_presenter_display.py"
+# fx-followups9: as a module from the repo root, so its in-test imports (tests.host.*) resolve as they do for a
+# direct `python3 -m unittest tests.host.test_presenter_display`; run as a script, sys.path[0] is tests/host.
+(cd "$root" && python3 -B -m unittest tests.host.test_presenter_display)
 python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"
