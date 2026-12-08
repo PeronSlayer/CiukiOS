@@ -353,6 +353,9 @@ static char kmod_records[8][200];
 static unsigned kmod_record_count;
 static char mode_in_force_record[256]; /* fx-e500vid: the last mode-in-force restore */
 static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true round 3 */
+/* fx-followups8 (m64true review R4): the driver's own monitor power-off, an accelerator's dpms hook that fbdev.c's
+ * display_monitor_power_native reaches (it answers -EBUSY while a change or a 2D operation is in flight). */
+static int native_dpms_result, native_dpms_calls, native_dpms_mode;
 void klog(const char *fmt, ...) {
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
@@ -674,6 +677,9 @@ static int kept_power(void *ctx,bool resume)
     if(resume){kept_resumes++;return kept_resume_error;}
     kept_suspends++;return kept_suspend_error;
 }
+static int test_accel_dpms(void *ctx,int mode) { assert(ctx==&accel_ports_owned); native_dpms_calls++; native_dpms_mode=mode; return native_dpms_result; }
+static const struct accel_ops dpms_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
+    .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready,.dpms=test_accel_dpms};
 static const struct accel_ops kept_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
     .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready,.power=kept_power};
 static int test_hardware_reset(const struct fb_device *fb)
@@ -1750,6 +1756,31 @@ static void native_desktop_tests(void)
     assert(!monitor_power(&desktop,-1) && !monitor_asleep);
     puts("PASS fx-m64true round 3 DPMS: no VBE 4F10h while a native desktop is in force");
 
+    /* fx-followups8 (review R4): a driver that is busy for a moment (a 2D operation or a change in flight) answers
+     * -EBUSY. On a natively set desktop that is the answer (no VBE 4F10h) and the caller asks again; the retry
+     * that finds the driver idle switches the monitor off. Without a DPMS hook the answer stays final. */
+    desk_fixture(); current=&desktop; dpms_calls=0; dpms_error=0; native_dpms_record[0]=0; native_dpms_calls=0;
+    native_dpms_result=0;
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    acceleration=&dpms_acceleration; accel_ports_owned=true;               /* the mode set resets the engine: install the hook after */
+    accel_inflight=true;                                                   /* a 2D operation in flight */
+    assert(monitor_power(&desktop,2)==-EBUSY && !dpms_calls && !native_dpms_calls && !monitor_asleep && !switching && !suspended);
+    assert(strstr(native_dpms_record,"provider=native-desktop result=-16 reason=busy"));
+    assert(monitor_power(&desktop,2)==-EBUSY && !dpms_calls && !native_dpms_calls);   /* every retry is refused while busy */
+    assert(desk_in_force==0x7c00 && !desk_leaves && fbdev_get()->present && fbdev_get()->mode_id==0x7c00);
+    accel_inflight=false;                                                  /* the engine went idle */
+    assert(!monitor_power(&desktop,2) && !dpms_calls && native_dpms_calls==1 && monitor_asleep && switching && native_dpms_mode==3);
+    assert(!monitor_power(&desktop,-1) && !monitor_asleep && !switching && native_dpms_mode==0);
+    native_dpms_result=-EOPNOTSUPP;                                        /* the driver has no DPMS: final, as before */
+    assert(monitor_power(&desktop,2)==-EOPNOTSUPP && !dpms_calls && !monitor_asleep);
+    /* A desktop the firmware set keeps its fall-through to the firmware DPMS whatever the driver says. */
+    assert(!display_set(&desktop,0x118)); desk_frame();
+    acceleration=&dpms_acceleration; accel_ports_owned=true; native_dpms_result=-EBUSY; dpms_calls=0;
+    assert(!monitor_power(&desktop,2) && dpms_calls==1 && monitor_asleep);
+    assert(!monitor_power(&desktop,-1) && !monitor_asleep);
+    accel_inflight=false; acceleration=NULL; accel_ports_owned=false;
+    puts("PASS fx-followups8 DPMS: a busy driver on a native desktop answers -EBUSY (no firmware DPMS), the retry succeeds; other desktops keep the firmware path");
+
     /* Round 3 (review F5): a failed LeaveVT, then a leave with nothing in
      * force is recorded as such (the recovery ladder's containment). */
     desk_fixture(); native_leave_record[0]=0;
@@ -1766,6 +1797,26 @@ static void native_desktop_tests(void)
     assert(!display_set(&desktop,0x118) && strstr(native_leave_record,"result=0") &&
            !strstr(native_leave_record,"after=failed"));   /* an ordinary leave again */
     puts("PASS fx-m64true round 3 hand-back: a leave after a failed LeaveVT is recorded");
+    /* fx-followups8 (review R5): a busy refusal is no failed LeaveVT. */
+    desk_fixture(); native_leave_record[0]=0;
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    desk_leave_error=-EBUSY;
+    assert(display_set(&desktop,0x118) && native_provider && strstr(native_leave_record,"result=-16"));
+    desk_leave_error=0; native_leave_record[0]=0;
+    assert(!display_set(&desktop,0x118) && !native_provider && fbdev_get()->mode_id==0x118);
+    assert(strstr(native_leave_record,"result=0") && !strstr(native_leave_record,"after=failed"));   /* an ordinary leave */
+    desk_frame();
+    /* A real failure, then a busy refusal, then the successful leave: the failure is still reported. */
+    desk_fixture(); native_leave_record[0]=0;
+    assert(!display_set(&desktop,0x7c00)); desk_frame();
+    desk_leave_error=-EIO;
+    assert(display_set(&desktop,0x118) && native_provider && strstr(native_leave_record,"result=-5"));
+    desk_leave_error=-EBUSY;
+    assert(display_set(&desktop,0x118) && native_provider && strstr(native_leave_record,"result=-16"));
+    desk_leave_error=0; native_leave_record[0]=0;
+    assert(!display_set(&desktop,0x118) && !native_provider);
+    assert(strstr(native_leave_record,"result=0 after=failed restored=none")); desk_frame();
+    puts("PASS fx-followups8 hand-back: a busy refusal of LeaveVT is not recorded as a failed one, and does not hide a real failure");
 }
 static void power_display_tests(void)
 {

@@ -27,6 +27,7 @@ class NativeSessionTests(unittest.TestCase):
                                 env=dict(os.environ, TMPDIR=str(OUT)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('fx-layout L5 native session Win32 environment:', result.stdout)
+        self.assertIn('fx-followups8 console creation bits:', result.stdout)
 
 
 if __name__ == '__main__':

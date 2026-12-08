@@ -263,7 +263,11 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     if(boot&&boot->version==3&&boot->size>=sizeof(struct ciuki_w32_parameters_v3)){
         const struct ciuki_w32_startup *v=&((const struct ciuki_w32_parameters_v3 *)boot)->startup;
         p->StartingX=v->x;p->StartingY=v->y;p->CountX=v->width;p->CountY=v->height;
-        p->CountCharsX=v->chars_x;p->CountCharsY=v->chars_y;p->FillAttribute=v->fill;p->WindowFlags=v->flags;p->ShowWindowFlags=v->show;
+        p->CountCharsX=v->chars_x;p->CountCharsY=v->chars_y;p->FillAttribute=v->fill;p->ShowWindowFlags=v->show;
+        /* fx-followups8: kernel32's private console bits (w32_core.h) are not STARTUPINFO flags. */
+        p->WindowFlags=v->flags&~W32_STARTF_CONSOLE_PRIVATE;
+        if(v->flags&W32_STARTF_NO_CONSOLE)p->ConsoleFlags|=W32_CONSOLE_FLAG_NO_CONSOLE;
+        else if(v->flags&W32_STARTF_NO_WINDOW)p->ConsoleFlags|=W32_CONSOLE_FLAG_NO_WINDOW;
         if(v->flags&0x100){p->StandardInput=(void *)(uintptr_t)v->input;p->StandardOutput=(void *)(uintptr_t)v->output;p->StandardError=(void *)(uintptr_t)v->error;}
         /* fx-bc-ax8: a Win32 parent on native descriptors passed them on
          * (kernel32 CreateProcess maps them to this child's 0-2). */
@@ -460,12 +464,19 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
              * line, as COMMAND.COM keeps it in its own window, instead of
              * a separate console window (console APIs then fail with
              * ERROR_INVALID_HANDLE, as for a detached process). */
-            if(!attached && main->pe.subsystem==3 && w32_native_std_mask!=7){
+            /* fx-followups8 (fx-oopcom finding 2): a console program started with DETACHED_PROCESS has no
+             * console (its console calls fail, as for any detached process), and one started with
+             * CREATE_NO_WINDOW gets a console no window shows (kernel32 AllocConsole reads the bit). */
+            struct w32_process_parameters *own=(struct w32_process_parameters *)peb->ProcessParameters;
+            unsigned console_flags=own?own->ConsoleFlags:0;
+            if(!attached && main->pe.subsystem==3 && w32_native_std_mask!=7 && !(console_flags&W32_CONSOLE_FLAG_NO_CONSOLE)){
                 void *allocate=w32_ldr_proc(&process_loader,kernel,"AllocConsole",0,0xffffffffu);
                 if(!allocate || !((int(W32API *)(void))allocate)()){
                     w32_report_refusal(W32_REFUSE_SERVER,"console",1062);w32_terminate(STATUS_DLL_INIT_FAILED);
                 }
             }
+            /* Only the implicit start-up allocation is windowless: the bits are spent. */
+            if(own)own->ConsoleFlags&=~(W32_CONSOLE_FLAG_NO_CONSOLE|W32_CONSOLE_FLAG_NO_WINDOW);
         }
     }
     /* fx-hlplay-gl: the compatibility database's registry-once values,

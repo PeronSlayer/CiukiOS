@@ -1438,6 +1438,36 @@ static void row_saver(unsigned m)
     saver_monitor_error=-EOPNOTSUPP; d.saver_idle=d.now_ns-2000000000ull;
     desk_saver_tick(&d); assert(!d.monitor_off && d.monitor_failed);
     unsigned calls=saver_monitor_calls; desk_saver_tick(&d); assert(calls==saver_monitor_calls);
+    /* fx-followups8 (m64true review R4): a driver busy for a moment (-EBUSY) is asked again after a back-off of
+     * 1, 2, 4 and 8 seconds, the notice and the failed flag staying down; any other refusal is final. */
+    saver_monitor_error=0; d.monitor_failed=0; d.monitor_retries=0; d.monitor_retry_ns=0;
+    desk_input(&d,&motion); assert(!d.monitor_off);
+    d.saver_idle=d.now_ns-2000000000ull; saver_monitor_error=-EBUSY; calls=saver_monitor_calls;
+    desk_saver_tick(&d);
+    assert(saver_monitor_calls==calls+1 && !d.monitor_off && !d.monitor_failed && d.monitor_retries==1 &&
+           d.monitor_retry_ns==d.now_ns+1000000000ull);
+    desk_saver_tick(&d); assert(saver_monitor_calls==calls+1);                     /* inside the back-off: no call */
+    for (unsigned n=2;n<=DESK_MONITOR_RETRIES;n++) {
+        d.now_ns=d.monitor_retry_ns; unsigned c=saver_monitor_calls;
+        desk_saver_tick(&d);
+        assert(saver_monitor_calls==c+1 && !d.monitor_failed && d.monitor_retries==n &&
+               d.monitor_retry_ns==d.now_ns+(1000000000ull<<(n-1u)));
+    }
+    assert(d.monitor_retry_ns-d.now_ns==8000000000ull);
+    d.now_ns=d.monitor_retry_ns; desk_saver_tick(&d);                              /* the retries are spent */
+    assert(!d.monitor_off && d.monitor_failed);
+    desk_input(&d,&motion); assert(!d.monitor_failed && !d.monitor_retries && !d.monitor_retry_ns);
+    d.saver_idle=d.now_ns-2000000000ull; saver_monitor_error=-EBUSY; desk_saver_tick(&d);
+    assert(d.monitor_retries==1 && !d.monitor_off);
+    saver_monitor_error=0; d.now_ns=d.monitor_retry_ns; calls=saver_monitor_calls;     /* the driver is idle again */
+    desk_saver_tick(&d); assert(d.monitor_off && !d.monitor_failed && !d.monitor_retries && !d.monitor_retry_ns);
+    desk_input(&d,&motion); assert(!d.monitor_off);
+    d.saver_idle=d.now_ns-2000000000ull; saver_monitor_error=-EBUSY; desk_saver_tick(&d);
+    assert(d.monitor_retries==1);
+    saver_monitor_error=-EOPNOTSUPP; d.now_ns=d.monitor_retry_ns; desk_saver_tick(&d);
+    assert(d.monitor_failed && !d.monitor_off);                                    /* another error is final */
+    desk_input(&d,&motion); d.monitor_failed=0;
+    puts("PASS fx-followups8 monitor power-off retry: back-off 1, 2, 4, 8 s on -EBUSY, final on other errors");
     d.sh.cfg.monitor_seconds=0;
     d.screen_control=saver_control; memset(&saver_shared,0,sizeof(saver_shared));
     desk_saver_config(&d); assert(saver_shared.timeout==1 && !saver_shared.enabled);

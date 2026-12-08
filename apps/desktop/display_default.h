@@ -14,6 +14,7 @@
  *   pci=<vvvv>:<dddd>
  *   vram=<bytes>
  *   build=<kernel release>
+ *   boot=<start number>      (round 4, optional: absent or 0 = unknown)
  * "attempt" is written before the desktop applies a natively set default
  * (CIUKI_DISPLAY_MODE_NATIVE|PREFERRED) and removed, durably, on the first
  * user input after a complete frame showed it (round 3); the kernel's
@@ -43,6 +44,7 @@ struct desk_display_default {
     unsigned vendor, device;
     uint32_t vram;
     char build[64];
+    uint32_t boot;      /* round 4 (review R3): this start's number (recovery status "boots"), 0 unknown */
 };
 
 static inline int desk_dd_number(const char *s, size_t n, unsigned base, uint32_t *out)
@@ -99,6 +101,9 @@ static inline int desk_dd_parse(const char *text, size_t n, struct desk_display_
             if (vn>=sizeof(r->build)) return -1;
             for (size_t i=0;i<vn;i++) if ((unsigned char)v[i]<0x20 || (unsigned char)v[i]>0x7e) return -1;
             memcpy(r->build,v,vn); r->build[vn]=0; seen|=32;
+        } else if (key==4 && !memcmp(line,"boot",4)) {
+            if (desk_dd_number(v,vn,10,&a)) return -1;
+            r->boot=a;
         } else return -1;
         at=end+1;
     }
@@ -106,9 +111,9 @@ static inline int desk_dd_parse(const char *text, size_t n, struct desk_display_
 }
 static inline int desk_dd_format(const struct desk_display_default *r, char *out, size_t cap)
 {
-    int n=snprintf(out,cap,"schema=1\nstate=%s\nmode=%ux%ux%u\npci=%04x:%04x\nvram=%u\nbuild=%s\n",
+    int n=snprintf(out,cap,"schema=1\nstate=%s\nmode=%ux%ux%u\npci=%04x:%04x\nvram=%u\nbuild=%s\nboot=%u\n",
         r->state==DESK_DD_FAILED ? "failed" : "attempt",r->width,r->height,r->bpp,r->vendor&0xffffu,
-        r->device&0xffffu,(unsigned)r->vram,r->build);
+        r->device&0xffffu,(unsigned)r->vram,r->build,(unsigned)r->boot);
     return n>0 && (size_t)n<cap ? n : -1;
 }
 /* The same adapter and display driver: PCI id, video memory and kernel
@@ -129,13 +134,20 @@ static inline void desk_dd_identity(struct desk_display_default *r, const struct
  * apply (0: none) and sets *action for the record (with *next to write) and
  * *skipped when a failed default was passed over. The alternative to a
  * failed default is the firmware 16 bpp mode of its size (the kernel's own
- * fallback, Windows 98 Setup's High Color), never another native mode. */
+ * fallback, Windows 98 Setup's High Color), never another native mode.
+ * Round 4 (review R3): boot is this start's number (the recovery status's
+ * "boots", 0 when unknown). An attempt that this very start wrote is no
+ * unfinished attempt of an earlier one: a desktop PID 1 restarted within
+ * the same start (power_end.c) finds the native mode still in force, so it
+ * *resumed the attempt (*resumed=1, the record kept, no mode to set) and
+ * the user's first real press still ends it. An attempt of this start whose
+ * mode is no longer in force (the kernel fell back) stays failed. */
 static inline uint16_t desk_dd_choose(const struct ciuki_display_info *info, const struct desk_display_default *record,
-                                      int have, const char *build, int *action,
-                                      struct desk_display_default *next, int *skipped)
+                                      int have, const char *build, unsigned boot, int *action,
+                                      struct desk_display_default *next, int *skipped, int *resumed)
 {
     const struct desk_display_default copy=*record, *rec=&copy;   /* next may alias record */
-    *action=DESK_DD_KEEP; *skipped=0;
+    *action=DESK_DD_KEEP; *skipped=0; *resumed=0;
     memset(next,0,sizeof(*next));
     const struct ciuki_display_mode *preferred=0;
     for (unsigned i=0;i<info->mode_count && i<CIUKI_DISPLAY_MAX_MODES;i++)
@@ -144,6 +156,13 @@ static inline uint16_t desk_dd_choose(const struct ciuki_display_info *info, con
     if (!preferred) return 0;
     int failed=have && (rec->state==DESK_DD_ATTEMPT || rec->state==DESK_DD_FAILED) &&
         rec->width==preferred->width && rec->height==preferred->height && rec->bpp==preferred->bpp;
+    if (failed && boot && rec->state==DESK_DD_ATTEMPT && rec->boot==boot &&
+        (preferred->current || (preferred->width==info->width && preferred->height==info->height &&
+         preferred->bpp==info->bpp && preferred->pitch==info->pitch))) {
+        memset(next,0,sizeof(*next));
+        *next=*rec; *resumed=1;
+        return 0;
+    }
     if (failed) {
         *skipped=1;
         if (rec->state==DESK_DD_ATTEMPT) { *next=*rec; next->state=DESK_DD_FAILED; *action=DESK_DD_WRITE; }
@@ -161,7 +180,7 @@ static inline uint16_t desk_dd_choose(const struct ciuki_display_info *info, con
         preferred->bpp==info->bpp && preferred->pitch==info->pitch)) return 0;
     if (preferred->linear & CIUKI_DISPLAY_MODE_NATIVE) {
         next->state=DESK_DD_ATTEMPT; next->width=preferred->width; next->height=preferred->height;
-        next->bpp=preferred->bpp; desk_dd_identity(next,info,build);
+        next->bpp=preferred->bpp; desk_dd_identity(next,info,build); next->boot=boot;
         *action=DESK_DD_WRITE;
     }
     return preferred->id;
@@ -188,11 +207,32 @@ static inline int desk_dd_struck(const struct ciuki_display_info *info, const st
  * attempt stays, and the next boot uses the firmware 16 bpp mode.
  * desk_dd_settle runs once per desktop turn with the frame commit's
  * outcome (+1 the default shown, -1 the kernel's fallback replaced it, 0
- * none) and the desktop's count of handled inputs. */
+ * none) and the desktop's count of confirming inputs (desk_dd_confirms,
+ * round 4: real hardware presses only). */
+/* Round 4 (review R3): this start's number for the record: the recovery status's boot counter, which the boot
+ * status record bumps once per start and never reuses (bootstat.c refuses to bind rather than publish an
+ * identity reused across starts); 0 when the status is unavailable or not valid. */
+static inline unsigned desk_dd_boot_number(int have, const struct ciuki_recovery_status *s)
+{
+    return have && (s->flags & CIUKI_RECOVERY_VALID) ? s->boots : 0;
+}
+/* Round 4 (review R2): what confirms the picture. Only a press the user made
+ * on real hardware: a key press (value 1, not a release or an auto-repeat)
+ * or a button press, from the kernel's native, firmware or USB input source
+ * (ciuki/input.h INPUT_NATIVE, INPUT_FIRMWARE, INPUT_USB). Not pointer
+ * motion (a touchpad brushed to wake a dark panel), not the release of a
+ * key pressed before the picture, and not the desktop's own or the
+ * accessibility layer's synthesised events (MouseKeys, SerialKeys, text
+ * injection: source DESK_ACCESS_SOURCE or 2 with type TEXT). */
+static inline int desk_dd_confirms(const struct ciuki_input_event *in)
+{
+    if (!in || in->source<1 || in->source>3) return 0;
+    return (in->type==CIUKI_INPUT_KEY && in->value==1) || (in->type==CIUKI_INPUT_BUTTON && in->value);
+}
 enum { DESK_DD_SETTLE_NONE, DESK_DD_SETTLE_SHOWN, DESK_DD_SETTLE_CONFIRMED, DESK_DD_SETTLE_REPLACED };
 struct desk_dd_pending {
     int armed, shown;
-    uint64_t inputs;     /* handled inputs when the frame showed the default */
+    uint64_t inputs;     /* confirming inputs when the frame showed the default */
 };
 static inline int desk_dd_settle(struct desk_dd_pending *p, int outcome, uint64_t inputs)
 {

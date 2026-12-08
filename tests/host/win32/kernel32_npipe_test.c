@@ -107,6 +107,7 @@ static void join_workers(void) {
   pthread_mutex_unlock(&threads_lock);
 }
 
+extern DWORD k32_npipe_shutdown_ms;   /* fx-followups8: npipe.c's bound on an overlapped call during DLL detach */
 /* --- tests ----------------------------------------------------------- */
 #define DUPLEX 3u
 #define MSG (4u | 2u) /* PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE */
@@ -370,6 +371,31 @@ static void shutdown_io(void) {
   CHECK(ReadFile(s, buffer, sizeof(buffer), &n, &ov) && n == 4 && !memcmp(buffer, "late", 4) && event_set(event));
   CHECK(GetOverlappedResult(s, &ov, &n, 0) && n == 4);
   CHECK(!pthread_join(peer, 0));
+  /* fx-followups8 (fx-oopcom review finding 5): a peer that does not answer inside the bound leaves the call
+   * pending, as the timed wait of a detaching DLL saw it before: no unbounded wait, no worker, and nothing is
+   * consumed or sent twice. */
+  k32_npipe_shutdown_ms = 120;
+  struct timespec t0, t1;
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  expect_error(ReadFile(s, buffer, sizeof(buffer), &n, &ov), 997);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  long waited_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+  CHECK(waited_ms >= 100 && waited_ms < 1500);
+  CHECK(ov.internal == 0x103 && !event_set(event) && WaitForSingleObject(event, 20) == 258);   /* STATUS_PENDING, a timed wait times out */
+  CHECK(WriteFile(c, "next", 4, &n, 0) && n == 4);
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  CHECK(ReadFile(s, buffer, sizeof(buffer), &n, &ov) && n == 4 && !memcmp(buffer, "next", 4));   /* nothing was consumed */
+  OVERLAPPED unanswered; memset(&unanswered, 0, sizeof(unanswered)); unanswered.event = event; ResetEvent(event);
+  expect_error(TransactNamedPipe(c, "req2", 4, reply, sizeof(reply), &n, &unanswered), 997);
+  CHECK(unanswered.internal == 0x103 && !event_set(event));
+  {
+    DWORD available = 0, left = 0;
+    CHECK(PeekNamedPipe(s, buffer, sizeof(buffer), &n, &available, &left) && n == 4 && available == 4 && !memcmp(buffer, "req2", 4));
+    CHECK(ReadFile(s, buffer, sizeof(buffer), &n, 0) && n == 4);
+    CHECK(PeekNamedPipe(s, buffer, sizeof(buffer), &n, &available, &left) && available == 0);     /* the request went out once */
+  }
+  k32_npipe_shutdown_ms = 2000;
   /* A listen on a free instance: aborted at once. */
   HANDLE second = CreateNamedPipeA(NAME, DUPLEX | OVL, MSG, 2, 512, 512, 0, 0);
   CHECK(second != K32_INVALID);
@@ -383,6 +409,7 @@ static void shutdown_io(void) {
   event_free(event);
   CHECK(!npg_live_ends && !npg_open_fds());
   puts("PASS fx-oopcom kernel32 npipe during DLL detach: transact, read and listen complete on the caller, no worker thread");
+  puts("PASS fx-followups8 kernel32 npipe during DLL detach: a peer silent past the bound leaves the call pending, nothing consumed or sent twice");
 }
 
 int main(void) {

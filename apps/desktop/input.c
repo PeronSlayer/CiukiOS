@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "display_default.h"
 extern int desk_shell_notification_hit(const struct desktop *, int, int) __attribute__((weak));   /* fx-notify */
 extern int desk_web_icon_hit(const struct desktop *,int,int) __attribute__((weak));
 extern int desk_console_pointer(struct desktop *) __attribute__((weak));
@@ -840,6 +841,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     if (stamp && stamp<=d->now_ns && (!d->frame_input_ns || stamp<d->frame_input_ns))
         d->frame_input_ns=stamp;
     d->inputs++;
+    if (desk_dd_confirms(in)) d->confirm_inputs++;   /* fx-followups8: ends the native default's attempt */
     /* fx-t31-ui: the newest kernel input the desktop's state includes. */
     if (in->sequence && in->source!=DESK_ACCESS_SOURCE && (int32_t)(in->sequence-d->input_sequence)>0)
         d->input_sequence=in->sequence;

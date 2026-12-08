@@ -648,6 +648,21 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         goto done;
     }
     r.error = resolve(s, pid, a.key, required, &k); if (r.error) goto done;
+    /* fx-followups8 (fx-oopcom finding 4): a name made only of separators names no subkey. Wine 10.0 opens it
+     * relative to the handle and server/object.c lookup_named_object refuses a path that starts with a backslash
+     * under a root (STATUS_OBJECT_PATH_SYNTAX_BAD, ERROR_BAD_PATHNAME 161): nothing is deleted. Before, walk()
+     * skipped the one separator and "\\" was the handle's own key, deleted without DELETE on the handle, and
+     * a root constant (HKEY_LOCAL_MACHINE, HKEY_CLASSES_ROOT) was wiped in the normal mode. The only exception is
+     * Wine's: kernelbase RegOpenKeyExW drops one leading backslash for HKEY_CLASSES_ROOT, which makes "\\" the
+     * empty name, a predefined key that is never deleted (5, as for the empty name below). */
+    if (a.op == W32R_DELETE_KEY && *path) {
+        const char *rest = path;
+        while (*rest == '\\') rest++;
+        if (!*rest) {
+            r.error = a.key == 0x80000000u && path[0] == '\\' && !path[1] ? 5 : 161;
+            goto done;
+        }
+    }
     if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&(required&~0x20019u||a.op==W32R_DELETE_KEY)){r.error=5;goto done;}
     if((s->secured ? !wr_administrator(s) : pid!=s->compat_writer_pid) &&
        (a.op==W32R_CREATE||a.op==W32R_SET||a.op==W32R_DELETE_VALUE||a.op==W32R_DELETE_KEY)&&

@@ -869,6 +869,10 @@ struct desk_fg_chain {
     uint64_t orphan_age_ns;           /* the chain ends at a process whose creator has ended: its age, else UINT64_MAX */
     int input_alive;                  /* the process of the last press still runs */
 };
+/* fx-followups8 (fx-m64true review R4): how often and how soon the desktop asks the display service to switch the
+ * monitor off again after a busy refusal: attempt n (1-based) waits 1 s << (n-1), so 1, 2, 4 and 8 seconds. */
+#define DESK_MONITOR_RETRIES 4u
+static inline uint64_t desk_monitor_backoff_ns(unsigned attempt) { return 1000000000ull << (attempt-1u); }
 struct desktop {
     struct desk_workload_trace *workload_trace; /* null until explicitly armed */
     struct desk_thread_inputs *thread_inputs;
@@ -1033,6 +1037,8 @@ struct desktop {
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
     unsigned saver_preview;
     int monitor_off, monitor_failed, saver_external_running, saver_display_inhibited;
+    unsigned monitor_retries;      /* fx-followups8: busy refusals of the monitor power-off since the last input */
+    uint64_t monitor_retry_ns;     /* fx-followups8: no new attempt before this time (back-off) */
     int (*screen_control)(struct ciuki_screen_control *);
     int (*monitor_power)(int);
     /* fx-idlework2: the kernel's change readiness replaces the timed polls
@@ -1301,6 +1307,7 @@ struct desktop {
     uint32_t buttons, routed_buttons;
     uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
     uint64_t order, now_ns, clock_second, presents, inputs, received, replied;
+    uint64_t confirm_inputs;   /* fx-followups8: real hardware key and button presses (display_default.h desk_dd_confirms) */
     void (*input_pending)(void); /* independent desktop stall observer */
     struct desk_damage damage;
     struct desk_damage present_damage;

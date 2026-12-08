@@ -127,3 +127,41 @@ and runs in software, where a 16 bpp mode would have been accelerated. This matc
    `reason=no_firmware_dpms`.
 5. A 32-bit DirectDraw game (native 32 bpp mode, picture visible) and a 16 bpp game (firmware mode).
 6. A 3D game at 1024x768x32 (software, F4) and at 640x480 (hardware).
+
+## 5. Follow-ups of review 2 (fx-followups8, 2026-12-08)
+
+Items R2-R5 of `m64true-review2.md`; host tests in `tests/host/desktop/display_modes_test.c`,
+`tests/host/desktop/window_model_test.c` (`row_saver`) and `tests/host/display_test.c`.
+
+### 5.1 What confirms the native default (R2)
+
+Only a real hardware press confirms it: an input event whose source is native, firmware or USB (1..3) and which is a
+key press (`value==1`, not a release or a repeat) or a button press. Mouse motion, key releases and the synthesized
+events (the accessibility source `0xACC0`, the lease source) do not. `desktop.confirm_inputs` counts them
+(`desk_dd_confirms` in `display_default.h`, called by `input()`); `display_default_settle` compares it with the count
+taken when the frame showed the mode. Residual risk, unchanged: a user who powers off a dark panel after pressing a key
+on a picture they cannot see still confirms it; nothing in the machine tells a dark panel from a lit one (4.1).
+
+### 5.2 Boot identity (R3)
+
+The record gains `boot=<n>`, the kernel's boot counter (`ciuki_recovery_status.boots`, bumped once per start, valid
+only with `CIUKI_RECOVERY_VALID`; 0 when unknown). A desktop restart inside the same boot finds an `attempt` record
+with its own boot number and the preferred mode still in force: it resumes (`[desktop] display_default resumed ...`),
+keeps the record and waits for the next confirming input, instead of reading its own attempt as an unfinished one. A
+record from another boot, one without `boot=` (older kernels: boot 0) or an unknown counter takes the old path (an
+unfinished attempt is `failed`).
+
+### 5.3 Monitor power-off retry (R4) and hand-back flag (R5)
+
+`display_monitor_power_native` answers `-EBUSY` while a mode change or a 2D operation is in flight (it answered
+`-EOPNOTSUPP` before, which the desktop took as "no DPMS" for good). On a native desktop `monitor_power_run` returns it
+(`[display] monitor_power state=<n> provider=native-desktop result=-16 reason=busy`); any other desktop still falls
+through to the firmware DPMS. The desktop retries after 1, 2, 4 and 8 s (`DESK_MONITOR_RETRIES`, `monitor_retry_ns`),
+then reports the failure as before; any other error is final, and input resets the count. Each retry that lets the
+screen saver's black frame go out repaints once.
+
+`native_leave` no longer sets `native_leave_failed` for `-EBUSY` (a refusal with nothing done, `provider_desktop_leave`)
+and a busy leave does not clear a flag a real failure set, so `after=failed restored=none` is reported only after a
+real failure.
+
+New records: `display_default resumed`, the `boot=` field, and `monitor_power ... reason=busy`.

@@ -1784,6 +1784,37 @@ static void subkey_delete_target_access(void)
     wr_destroy(&s);clear(&d);
     puts("PASS fx-oopcom RegDeleteKey of a named subkey checks DELETE on the target, not on the parent handle");
 }
+/* fx-followups8 (fx-oopcom finding 4): RegDeleteKey(handle, "\\") names no subkey. Wine 10.0 refuses it
+ * (server/object.c lookup_named_object: a path that starts with a backslash under a root is
+ * STATUS_OBJECT_PATH_SYNTAX_BAD, ERROR_BAD_PATHNAME); here it used to be the handle's own key, deleted without DELETE
+ * on the handle, and a root constant was wiped in the normal mode. HKEY_CLASSES_ROOT alone drops one leading
+ * backslash (kernelbase RegOpenKeyExW), which leaves the empty name of a predefined key: refused as 5. */
+static void separator_only_delete(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    create(&s,"Software\\Sep\\Child");create(&s,"Software\\Classes\\.sep");
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software\\Sep",0x20019));uint32_t reader=r.key;   /* KEY_READ: no DELETE */
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,reader,"\\",0)==161);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,reader,"\\\\",0)==161);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,reader,"\\\\\\",0)==161);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Sep\\Child","",0,NULL,0,0));
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKLM,"\\",0)==161);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKCU,"\\",0)==161);
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKCR,"\\",0)==5);          /* Windows NT/Wine: the empty name of a predefined key */
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKCR,"\\\\",0)==161);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Classes\\.sep","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software","",0,NULL,0,0));
+    /* Names with a real component after the separator are deleted as before. */
+    CHECK(!rpc_access(&s,W32R_DELETE_KEY,reader,"\\Child",0));
+    CHECK(rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Sep\\Child","",0,NULL,0,0)==2);
+    CHECK(rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Sep","",0,NULL,0,0)==0);
+    /* The same in the secured mode (an administrator). */
+    s.secured=1;
+    CHECK(rpc_access(&s,W32R_DELETE_KEY,W32R_HKLM,"\\",0)==161);
+    s.secured=0;
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-followups8 RegDeleteKey of a separator-only name is refused (161, 5 for HKEY_CLASSES_ROOT) and deletes nothing");
+}
 static void user_profiles(void)
 {
     struct disk d={0}; struct wr_server s; start(&s,&d); s.compat_writer_pid=99;
@@ -2143,6 +2174,6 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

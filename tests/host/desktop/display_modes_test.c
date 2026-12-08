@@ -146,38 +146,38 @@ int main(void)
         info.modes[2]=(struct ciuki_display_mode){0x118,1024,768,24,3072,CIUKI_DISPLAY_MODE_LINEAR,1};
         info.modes[3]=(struct ciuki_display_mode){0x7c02,1024,768,32,4096,
             CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|CIUKI_DISPLAY_MODE_PREFERRED,0};
-        struct desk_display_default rec,next,back; int action,skipped; char text[DESK_DISPLAY_DEFAULT_TEXT];
+        struct desk_display_default rec,next,back; int action,skipped,resumed; char text[DESK_DISPLAY_DEFAULT_TEXT];
         memset(&rec,0,sizeof(rec));
         /* First boot: no record; the attempt is written before the set. */
-        assert(desk_dd_choose(&info,&rec,0,"upd13r",&action,&next,&skipped)==0x7c02 && !skipped);
+        assert(desk_dd_choose(&info,&rec,0,"upd13r",0,&action,&next,&skipped,&resumed)==0x7c02 && !skipped);
         assert(action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT && next.width==1024 && next.bpp==32);
         int n=desk_dd_format(&next,text,sizeof(text));
-        assert(n>0 && !strcmp(text,"schema=1\nstate=attempt\nmode=1024x768x32\npci=1002:4c4d\nvram=8323072\nbuild=upd13r\n"));
+        assert(n>0 && !strcmp(text,"schema=1\nstate=attempt\nmode=1024x768x32\npci=1002:4c4d\nvram=8323072\nbuild=upd13r\nboot=0\n"));
         assert(!desk_dd_parse(text,(size_t)n,&back) && back.state==DESK_DD_ATTEMPT && back.vram==8323072 &&
                back.vendor==0x1002 && back.device==0x4c4d && !strcmp(back.build,"upd13r"));
         /* An attempt left by a boot that never finished counts as failed:
          * the firmware 16 bpp mode instead, the record becomes "failed". */
-        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0x117 && skipped);
+        assert(desk_dd_choose(&info,&back,1,"upd13r",0,&action,&next,&skipped,&resumed)==0x117 && skipped);
         assert(action==DESK_DD_WRITE && next.state==DESK_DD_FAILED);
         /* A failed record is kept and keeps the default off. */
-        assert(desk_dd_choose(&info,&next,1,"upd13r",&action,&next,&skipped)==0x117 && skipped && action==DESK_DD_KEEP);
+        assert(desk_dd_choose(&info,&next,1,"upd13r",0,&action,&next,&skipped,&resumed)==0x117 && skipped && action==DESK_DD_KEEP);
         back.state=DESK_DD_FAILED;
         info.modes[1].current=1; info.modes[2].current=0; info.bpp=16; info.pitch=2048;
-        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0 && skipped && action==DESK_DD_KEEP);
+        assert(desk_dd_choose(&info,&back,1,"upd13r",0,&action,&next,&skipped,&resumed)==0 && skipped && action==DESK_DD_KEEP);
         info.modes[1].current=0; info.modes[2].current=1; info.bpp=24; info.pitch=3072;
         /* A new kernel build (driver) or another adapter tests it again. */
-        assert(desk_dd_choose(&info,&back,1,"upd14",&action,&next,&skipped)==0x7c02 && !skipped);
+        assert(desk_dd_choose(&info,&back,1,"upd14",0,&action,&next,&skipped,&resumed)==0x7c02 && !skipped);
         assert(action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT && !strcmp(next.build,"upd14"));
         info.vram_bytes=16u*1024*1024;
-        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0x7c02 && !skipped && action==DESK_DD_WRITE);
+        assert(desk_dd_choose(&info,&back,1,"upd13r",0,&action,&next,&skipped,&resumed)==0x7c02 && !skipped && action==DESK_DD_WRITE);
         info.vram_bytes=8323072;
         /* A record of another mode does not keep this default off. */
         back.bpp=16;
-        assert(desk_dd_choose(&info,&back,1,"upd13r",&action,&next,&skipped)==0x7c02 && !skipped && action==DESK_DD_WRITE);
+        assert(desk_dd_choose(&info,&back,1,"upd13r",0,&action,&next,&skipped,&resumed)==0x7c02 && !skipped && action==DESK_DD_WRITE);
         /* A firmware default needs no record. */
         info.modes[3].linear=CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE;
         info.modes[1].linear=CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_PREFERRED;
-        assert(desk_dd_choose(&info,&rec,0,"upd13r",&action,&next,&skipped)==0x117 && action==DESK_DD_KEEP);
+        assert(desk_dd_choose(&info,&rec,0,"upd13r",0,&action,&next,&skipped,&resumed)==0x117 && action==DESK_DD_KEEP);
         /* Malformed records are refused (the desktop removes them). */
         static const char *bad[]={"schema=2\nstate=failed\nmode=1024x768x32\npci=1002:4c4d\nvram=1\nbuild=x\n",
             "schema=1\nstate=failed\nmode=1024x768x8\npci=1002:4c4d\nvram=1\nbuild=x\n",
@@ -218,6 +218,90 @@ int main(void)
         assert(desk_dd_settle(&pending,0,4)==DESK_DD_SETTLE_NONE);
         puts("PASS fx-m64true round 3 display default record: failed only when the driver struck the mode, "
              "removed on the first input after the frame that showed it, kept while no input arrives");
+        /* fx-followups8 (m64true review R2): only a real hardware press confirms the picture. */
+        struct ciuki_input_event ev={.source=1,.type=CIUKI_INPUT_KEY,.code=0x1c,.value=1};
+        assert(desk_dd_confirms(&ev));                                  /* a PS/2 (native) key press */
+        ev.source=2; assert(desk_dd_confirms(&ev));                     /* firmware keyboard (BIOS-driven) */
+        ev.source=3; assert(desk_dd_confirms(&ev));                     /* USB keyboard */
+        ev.value=0; assert(!desk_dd_confirms(&ev));                     /* the release of a key pressed before the picture */
+        ev.value=2; assert(!desk_dd_confirms(&ev));                     /* auto-repeat */
+        ev=(struct ciuki_input_event){.source=1,.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};
+        assert(desk_dd_confirms(&ev));                                  /* a button press */
+        ev.value=0; assert(!desk_dd_confirms(&ev));                     /* button release */
+        ev=(struct ciuki_input_event){.source=1,.type=CIUKI_INPUT_MOTION,.value=5,.value2=3};
+        assert(!desk_dd_confirms(&ev));                                 /* a touchpad brushed to wake a dark panel */
+        ev=(struct ciuki_input_event){.source=1,.type=CIUKI_INPUT_TEXT,.code='a',.value=1};
+        assert(!desk_dd_confirms(&ev));
+        ev=(struct ciuki_input_event){.source=0xACC0,.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};   /* DESK_ACCESS_SOURCE: MouseKeys/SerialKeys */
+        assert(!desk_dd_confirms(&ev));
+        ev=(struct ciuki_input_event){.source=7,.type=CIUKI_INPUT_KEY,.value=1};                   /* CIUKI_INPUT_SOURCE_LEASE */
+        assert(!desk_dd_confirms(&ev));
+        ev=(struct ciuki_input_event){.source=0,.type=CIUKI_INPUT_KEY,.value=1};                   /* no hardware source */
+        assert(!desk_dd_confirms(&ev) && !desk_dd_confirms(0));
+        /* The count the desktop keeps follows it: motion and releases leave the attempt standing. */
+        pending=(struct desk_dd_pending){.armed=1};
+        uint64_t confirming=0;
+        assert(desk_dd_settle(&pending,1,confirming)==DESK_DD_SETTLE_SHOWN);
+        for (int i=0;i<20;i++) assert(desk_dd_settle(&pending,0,confirming)==DESK_DD_SETTLE_NONE);   /* motion, key-ups: no count */
+        confirming++;                                                  /* a real key press */
+        assert(desk_dd_settle(&pending,0,confirming)==DESK_DD_SETTLE_CONFIRMED);
+        {   /* The desktop's own count (input.c input()): only confirming events raise it. */
+            uint64_t base=d.confirm_inputs, all=d.inputs;
+            struct ciuki_input_event e1={.source=1,.type=CIUKI_INPUT_MOTION,.value=2,.value2=1};
+            struct ciuki_input_event e2={.source=1,.type=CIUKI_INPUT_KEY,.code=0x7e,.value=0};
+            struct ciuki_input_event e3={.source=0xACC0,.type=CIUKI_INPUT_BUTTON,.code=1,.value=0};
+            desk_input_unfiltered(&d,&e1); desk_input_unfiltered(&d,&e2); desk_input_unfiltered(&d,&e3);
+            assert(d.inputs==all+3 && d.confirm_inputs==base);
+            struct ciuki_input_event e4={.source=1,.type=CIUKI_INPUT_KEY,.code=0x7e,.value=1};
+            desk_input_unfiltered(&d,&e4);
+            assert(d.inputs==all+4 && d.confirm_inputs==base+1);
+        }
+        puts("PASS fx-followups8 display default input rule: only a hardware key or button press confirms, "
+             "not motion, release, repeat, text, accessibility or lease events");
+        /* fx-followups8 (m64true review R3): a boot identity in the record. */
+        info.modes[1].linear=CIUKI_DISPLAY_MODE_LINEAR; info.modes[1].current=0;
+        info.modes[3]=(struct ciuki_display_mode){0x7c02,1024,768,32,4096,
+            CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|CIUKI_DISPLAY_MODE_PREFERRED,0};
+        info.mode_count=4; info.modes[2].current=1;
+        memset(&rec,0,sizeof(rec));
+        assert(desk_dd_choose(&info,&rec,0,"upd13s",41,&action,&next,&skipped,&resumed)==0x7c02 && !skipped && !resumed);
+        assert(action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT && next.boot==41);
+        n=desk_dd_format(&next,text,sizeof(text));
+        assert(n>0 && !strcmp(text,"schema=1\nstate=attempt\nmode=1024x768x32\npci=1002:4c4d\nvram=8323072\nbuild=upd13s\nboot=41\n"));
+        assert(!desk_dd_parse(text,(size_t)n,&back) && back.boot==41 && back.state==DESK_DD_ATTEMPT);
+        /* A record of an older kernel without the line parses with boot 0 (unknown). */
+        static const char old[]="schema=1\nstate=attempt\nmode=1024x768x32\npci=1002:4c4d\nvram=8323072\nbuild=upd13s\n";
+        assert(!desk_dd_parse(old,sizeof(old)-1,&back) && back.boot==0);
+        static const char junk[]="schema=1\nstate=attempt\nmode=1024x768x32\npci=1002:4c4d\nvram=8323072\nbuild=upd13s\nboot=x\n";
+        assert(desk_dd_parse(junk,sizeof(junk)-1,&back)==-1);
+        /* Next start (42): the unended attempt of start 41 is failed (power cut, dark panel). */
+        back.boot=41;
+        assert(desk_dd_choose(&info,&back,1,"upd13s",42,&action,&next,&skipped,&resumed)==0x117 && skipped && !resumed);
+        assert(action==DESK_DD_WRITE && next.state==DESK_DD_FAILED);
+        /* The same start (41), desktop restarted by PID 1, native mode in force: resumed, nothing written, no mode. */
+        info.width=1024; info.height=768; info.bpp=32; info.pitch=4096;
+        info.modes[2].current=0; info.modes[3].current=1;
+        assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0 && !skipped && resumed);
+        assert(action==DESK_DD_KEEP && next.state==DESK_DD_ATTEMPT && next.boot==41);
+        /* The same start but the native mode is no longer in force (the kernel fell back): still failed. */
+        info.width=1024; info.height=768; info.bpp=24; info.pitch=3072; info.modes[2].current=1; info.modes[3].current=0;
+        assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0x117 && skipped && !resumed);
+        assert(action==DESK_DD_WRITE && next.state==DESK_DD_FAILED);
+        /* Unknown start numbers never resume (boot 0 on either side). */
+        info.width=1024; info.height=768; info.bpp=32; info.pitch=4096; info.modes[2].current=0; info.modes[3].current=1;
+        assert(desk_dd_choose(&info,&back,1,"upd13s",0,&action,&next,&skipped,&resumed)==0x117 && skipped && !resumed);
+        back.boot=0;
+        assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0x117 && skipped && !resumed);
+        /* A "failed" record is never resumed, whatever the start. */
+        back.boot=41; back.state=DESK_DD_FAILED;
+        assert(desk_dd_choose(&info,&back,1,"upd13s",41,&action,&next,&skipped,&resumed)==0x117 && skipped && !resumed && action==DESK_DD_KEEP);
+        /* The start number comes from the recovery status only when it is valid. */
+        struct ciuki_recovery_status status; memset(&status,0,sizeof(status)); status.boots=57;
+        assert(desk_dd_boot_number(0,&status)==0 && desk_dd_boot_number(1,&status)==0);   /* flags without VALID */
+        status.flags=CIUKI_RECOVERY_VALID;
+        assert(desk_dd_boot_number(1,&status)==57 && desk_dd_boot_number(0,&status)==0);
+        puts("PASS fx-followups8 display default boot identity: an attempt of this start with the native mode in force is "
+             "resumed, an attempt of an earlier start (or an unknown one) is failed, the number is optional in the record");
     }
     puts("PASS display persistence: failed/partial/preview/lease/return frames preserve confirmed preference; startup rollback resets it once; a preferred default is never saved");
     static struct ciuki_settings saver_config, saver_roundtrip;
