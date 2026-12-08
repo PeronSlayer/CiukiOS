@@ -48,6 +48,7 @@ tiny = module('tinygl_build', 'sdk/libgl/build.py')
 from scripts.win32 import gdi32  # noqa: E402
 
 CASES = (('threads', 5), ('error', 1), ('exit', 3), ('revoked', 1), ('module', 1), ('unwind', 1), ('stale', 3))
+UP_CASES = ('threads', 'exit', 'revoked', 'unwind', 'stale')
 
 
 def teb_fields():
@@ -108,13 +109,13 @@ def limit_output():
     resource.setrlimit(resource.RLIMIT_FSIZE, (8 << 20, 8 << 20))
 
 
-def run(binary, case, repeat=1):
-    log = binary.parent / ('case-' + case + '.log')
+def run(binary, case, repeat=1, up=False):
+    log = binary.parent / ('case-' + case + ('-up' if up else '') + '.log')
     for _ in range(repeat):
         with open(log, 'wb') as out:
             try:
                 code = subprocess.run([str(binary)], stdout=out, stderr=subprocess.STDOUT, timeout=300, preexec_fn=limit_output,
-                                      env=dict(os.environ, GLFAST_TEST=case,
+                                      env=dict(os.environ, GLFAST_TEST=case, **({'GLFAST_UP': '1'} if up else {}),
                                                TSAN_OPTIONS='halt_on_error=1 second_deadlock_stack=1')).returncode
             except subprocess.TimeoutExpired:
                 code = 'timeout after 300 s'
@@ -124,7 +125,7 @@ def run(binary, case, repeat=1):
         lines = [n for n in text.splitlines() if n.startswith('PASS fx-glfast')]
         if code != 0 or not lines:
             tail = [n for n in text.splitlines() if n.strip()][-12:]
-            raise SystemExit('fx-glfast case ' + case + ' failed (' + str(code) + '):\n' + '\n'.join(n[:300] for n in tail))
+            raise SystemExit('fx-glfast case ' + case + (' (uniprocessor)' if up else '') + ' failed (' + str(code) + '):\n' + '\n'.join(n[:300] for n in tail))
     for line in lines:
         print(line, flush=True)
 
@@ -150,6 +151,11 @@ if __name__ == '__main__':
         for name, repeat in cases:
             if bridge == ROOT:
                 run(program, name, repeat)
+                # fx-hlfps3: the uniprocessor marks (fast.h gl_fast_mark), with
+                # the process pinned to one CPU. Not under ThreadSanitizer: it
+                # cannot know the one-CPU premise and reports the plain marks.
+                if tier == 'address' and name in UP_CASES:
+                    run(program, name, repeat, up=True)
                 continue
             # Another revision's bridge: report every case, keep going.
             try:

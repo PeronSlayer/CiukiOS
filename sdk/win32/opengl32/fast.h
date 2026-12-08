@@ -75,6 +75,40 @@ static inline __attribute__((always_inline)) struct gl_fast *gl_fast_mine(void) 
   return __atomic_load_n(&f->owner, __ATOMIC_RELAXED) == GL_FAST_SELF() ? f : 0;
 }
 void gl_fast_wake(struct gl_fast *);
+/* fx-hlfps3: nonzero when the system has one processor (GetSystemInfo
+ * dwNumberOfProcessors == 1, read once at DLL_PROCESS_ATTACH, context.c;
+ * CiukiOS is uniprocessor by contract, docs/design/f0-acceptance.md, and its
+ * kernel32 reports one processor). Zero keeps the locked exchanges.
+ *
+ * "inside" has one writer, the record's owner (enter, leave, unwound); the
+ * revoker only reads it, under the lock. The handshake needs each side's
+ * store to be ordered before its following load (Dekker). Across processors
+ * that takes a locked instruction (Intel SDM vol. 3A 9.2.3.4: loads may be
+ * reordered with older stores to other locations). On one processor every
+ * thread runs on the same CPU, which always reads its own stores in program
+ * order (SDM 9.2.3.5, intra-processor forwarding), and a thread switch
+ * happens only between instructions: only the compiler could reorder them.
+ * So the owner's mark is a plain load and store followed by a compiler
+ * barrier, as Linux defines smp_mb() as barrier() without CONFIG_SMP
+ * (include/asm-i386/system.h, v2.6.20) and patches the LOCK prefixes out
+ * when one CPU is online (arch/i386/kernel/alternative.c,
+ * "SMP alternatives: switching to UP code"). The P6 cost of XCHG with memory,
+ * implicitly locked, is listed as "high" (Agner Fog, instruction tables,
+ * Pentium II/III), and Half-Life's immediate-mode world pays two per GL call
+ * (several hundred thousand calls a second on boot 156). */
+extern uint32_t gl_fast_uniprocessor;
+#define GL_FAST_UNIPROCESSOR 1 /* the host cases test both marks */
+/* Sets "inside" to VALUE and returns its previous value; on return the store
+ * is ordered before the caller's later loads. */
+static inline __attribute__((always_inline)) uint32_t gl_fast_mark(struct gl_fast *f, uint32_t value) {
+  if (gl_fast_uniprocessor) {
+    uint32_t was = __atomic_load_n(&f->inside, __ATOMIC_RELAXED);
+    __atomic_store_n(&f->inside, value, __ATOMIC_RELAXED);
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    return was;
+  }
+  return __atomic_exchange_n(&f->inside, value, __ATOMIC_SEQ_CST);
+}
 /* The owner found "inside" set at an entry point whose frame is not below
  * the frame of the call that set it: that call never returned (a fault the
  * program's own handler unwound out of Mesa). context.c. */
@@ -89,7 +123,7 @@ void gl_fast_unwound(struct gl_fast *);
  * once F5 had removed the wake a revoked thread's next call used to make:
  * the two-thread case hung in four of about 150 runs). */
 static inline __attribute__((always_inline)) void gl_fast_leave(struct gl_fast *f) {
-  (void)__atomic_exchange_n(&f->inside, 0, __ATOMIC_SEQ_CST);
+  (void)gl_fast_mark(f, 0);
   if (!__atomic_load_n(&f->table, __ATOMIC_SEQ_CST))
     gl_fast_wake(f);
 }
@@ -107,7 +141,7 @@ static inline __attribute__((always_inline)) void *gl_fast_enter(unsigned index,
     return 0;
   uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
   void *const *table = __atomic_load_n(&f->table, __ATOMIC_RELAXED);
-  if (!table || __atomic_exchange_n(&f->inside, 1, __ATOMIC_SEQ_CST)) {
+  if (!table || gl_fast_mark(f, 1)) {
     if (f->inside && frame >= f->frame)
       gl_fast_unwound(f);
     return 0;

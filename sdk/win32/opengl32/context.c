@@ -34,6 +34,9 @@ _Static_assert(offsetof(struct w32_teb, ClientId.UniqueThread) == GL_FAST_TEB_TH
 _Static_assert(!(GL_FAST_RECORDS & (GL_FAST_RECORDS - 1)), "fast.h masks the token");
 struct gl_fast gl_fast_records[GL_FAST_RECORDS];
 static struct gl_fast *armed;
+/* fx-hlfps3 (fast.h gl_fast_mark): set at DLL_PROCESS_ATTACH, before any GL
+ * call of the process; zero (the locked exchanges) until then. */
+uint32_t gl_fast_uniprocessor;
 void gl_fast_wake(struct gl_fast *f) {
   const struct w32_services *s = w32_get_services();
   s->wake_word(s->opaque, &f->inside);
@@ -713,6 +716,27 @@ void W32API CiukiGlThreadExit(void) {
  * NULL) still deletes every context. */
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
+#ifndef W32_HOST_MODEL
+  if (why == 1) {
+    /* fx-hlfps3: the processor count, through the module's existing
+     * kernel32 lookups (no new import). */
+    extern void *W32API GetModuleHandleA(const char *);
+    extern void *W32API GetProcAddress(void *, const char *);
+    void *kernel = GetModuleHandleA("kernel32.dll");
+    /* Microsoft, SYSTEM_INFO: dwOemId, dwPageSize, lpMinimumApplicationAddress,
+     * lpMaximumApplicationAddress, dwActiveProcessorMask, dwNumberOfProcessors,
+     * dwProcessorType, dwAllocationGranularity, wProcessorLevel,
+     * wProcessorRevision (36 bytes on x86; <w32/kernel32.h> collides with
+     * TinyGL's X/Y macros here). */
+    struct { DWORD oem, page; void *minimum, *maximum; DWORD mask, processors, type, granularity; uint16_t level, revision; } system = {0};
+    _Static_assert(sizeof(system) == 36 && offsetof(__typeof__(system), processors) == 20, "SYSTEM_INFO");
+    void (W32API *info)(void *) = kernel ? (void (W32API *)(void *))GetProcAddress(kernel, "GetSystemInfo") : 0;
+    if (info)
+      info(&system);
+    gl_fast_uniprocessor = system.processors == 1;
+    return 1;
+  }
+#endif
   if (why == 0 && reserved) {
     /* fx-glfast: a thread inside a lock-free call when the process ended
      * (terminated there, or this very thread: Mesa's own exit()) held the
