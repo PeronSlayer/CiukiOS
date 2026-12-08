@@ -580,6 +580,74 @@ static void resident_lifecycle(void)
     CHECK(!attempt_end(&filesystem));resident_fixture=false;
     puts("Intel resident GGTT: NORMAL/pin lifecycle, exact invalid PTE restore, glyph pixels, home, refusal cleanup PASS");
 }
+/* fx-writeproof (class audit of fx-hlmenu4, T23 upd13r boot 151): each
+ * activation proves its own off-screen rows, and a failed proof stays
+ * failed. (1) A 3D owner takes the rows (fbdev_render3d_prepare's
+ * resident_release), binds its own GGTT pages there, the 2D owner stops
+ * and a new activation starts in another layout once the 3D pages are
+ * gone: the new lease gets its own rows, planned on its own frame, not the
+ * extent answered while the 3D pages were bound. (2) A GGTT readback that
+ * fails while the rows go back quarantines the engine and the aperture
+ * claim and keeps every page: no later query publishes rows, and no write
+ * lands outside the pinned pages (before: rows zeroed, resident_bound and
+ * the claim kept, resident_write at clip->y-0 rows into the run). */
+static void writeproof_restart(void)
+{
+    reset();resident_fixture=true;CHECK(!attempt_begin(&filesystem));
+    const struct accel_ops *ops=start(&fb,NULL);CHECK(ops==&engine.ops && engine.active);
+    engine.ops.sync=resident_idle_fixture;engine.ops.flip=resident_flip_fixture;
+    engine.ops.wait_vblank=resident_vblank_fixture;resident_vblank_fail=false;
+    uint32_t first=0,last=ops->offscreen(&engine,&first);
+    CHECK(first==32 && last==128 && resident_bound);
+    /* The 3D owner's turn: the 2D rows go back, then its pages are bound there. */
+    CHECK(!ops->resident_release(&engine) && !resident_bound && !engine.resident_end);
+    for(unsigned i=1;i<=3;i++)table[i]=(0x02000000u+i*4096u)|1u;
+    first=0;last=ops->offscreen(&engine,&first);
+    printf("TRACE fx-writeproof intel2d rows while the 3D pages are bound: first=%u end=%u\n",first,last);
+    CHECK(first==128 && last==224);   /* the next invalid run, around the 3D pages */
+    /* The 2D owner stops (a lease's mode set); the 3D owner unbinds its pages. */
+    CHECK(!runtime_stop(&engine) && !resident_bound && !resident_phys && pins==unpins);
+    for(unsigned i=1;i<=3;i++)table[i]=0;
+    CHECK(!attempt_end(&filesystem));
+    claims=pins=unpins=0;   /* the fixture counts claims and pins per activation; every earlier one is released */
+    for(unsigned i=1;i<8;i++)CHECK(resources[i].state==RS_RELEASED || !resources[i].owner);
+    /* The new layout: a taller frame whose second page is scanout (stolen, contiguous). */
+    fb.height=40;fb.size=fb.pitch*fb.height;resources[0].end=fb.phys+fb.size;table[1]=0x08001001u;
+    CHECK(!attempt_begin(&filesystem));
+    ops=start(&fb,NULL);CHECK(ops==&engine.ops && engine.active && !engine.resident_end);
+    engine.ops.sync=resident_idle_fixture;engine.ops.flip=resident_flip_fixture;
+    engine.ops.wait_vblank=resident_vblank_fixture;
+    first=0;last=ops->offscreen(&engine,&first);
+    printf("TRACE fx-writeproof intel2d next activation rows: first=%u end=%u\n",first,last);
+    /* Its own frame (5120 bytes: page 2 up) and its own wanted run (5 pages). */
+    CHECK(first==64 && last==224 && resident_count==5);
+    CHECK(!runtime_stop(&engine) && pins==unpins && owner_pages==0);
+    CHECK(!attempt_end(&filesystem));
+    /* (2) The failed readback. */
+    reset();resident_fixture=true;CHECK(!attempt_begin(&filesystem));
+    ops=start(&fb,NULL);CHECK(ops==&engine.ops && engine.active);
+    engine.ops.sync=resident_idle_fixture;engine.ops.flip=resident_flip_fixture;
+    engine.ops.wait_vblank=resident_vblank_fixture;
+    first=0;last=ops->offscreen(&engine,&first);CHECK(first==32 && last==128 && resident_bound);
+    int heap_claim=resident.claim;
+    table[2]=0x0badf001u;   /* the run's GGTT entry is no longer the owner's page */
+    CHECK(ops->resident_release(&engine)==-EIO);
+    CHECK(engine.quarantined && resident_error && resident_bound && resident_phys && resident_saved && !unpins);
+    CHECK(resources[heap_claim].state==RS_QUARANTINED && table[2]==0x0badf001u);
+    first=99;CHECK(!ops->offscreen(&engine,&first) && !first && !resident_cpu(&engine,&first,&last,NULL));
+    /* Row 120 of the heap: (120-0)*128 bytes from the run, past its 3 pages
+     * where resident_first was zeroed and the band kept. */
+    memset(P2V(0x01200000u),0x5a,4*4096u);
+    struct fb_rect back={0,120,4,2};uint32_t pixels[8]={0};
+    CHECK(ops->write_rect(&engine,&back,&back,pixels,16)==-EOPNOTSUPP);
+    for(unsigned i=0;i<4*4096u;i++)CHECK(((uint8_t *)P2V(0x01200000u))[i]==0x5a);
+    CHECK(ops->resident_release(&engine)==-EIO && resident_bound && !unpins);   /* kept failed */
+    kpages_free(resident_saved,resident.bytes/4096u*sizeof(uint32_t));resident_saved=NULL;
+    resident_fixture=false;
+    puts("PASS fx-writeproof intel2d: a restart after a 3D owner held the GGTT run plans the next activation's own "
+         "rows on its own frame; a failed GGTT readback while the rows go back quarantines and keeps them failed "
+         "(no rows published again, no write past the pinned pages)");
+}
 int main(void)
 {
     kms_authority_tests();
@@ -676,7 +744,7 @@ int main(void)
         CHECK(!start(&fb,0) && probe_calls==1 && allocations==1 && frees==25 && unpins==1 && releases==4);
         CHECK(!pte_allocation && !mmio[0x203c/4] && !cfg_writes);
     }
-    resident_lifecycle();gen3_round5();
+    resident_lifecycle();writeproof_restart();gen3_round5();
     printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, 830M/865G stolen decode, no boot-time 3D window; round 5: gen3 chips, aperture from the BAR, the bus page for the flush page, gen3 platform view and lease bounds)\n");
     return 0;
 }

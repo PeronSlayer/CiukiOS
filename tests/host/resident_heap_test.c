@@ -121,5 +121,44 @@ int main(void)
     reset(&h);resident_heap_init(&h,&fb,UINT32_MAX,256,"overflow");
     assert(!resident_heap_rows(&h,&first) && !claims);
     assert(resident_heap_align(1280)==20480 && resident_heap_align(256)==4096);
+    {
+        /* fx-writeproof (class audit of fx-hlmenu4): the common rule every
+         * resident-heap family relies on. A 3D owner takes the rows
+         * (fbdev_render3d_prepare's resident_release), a query while its heap
+         * is held answers only what is left, the 2D stop releases that
+         * claim, and the next activation (another layout, the 3D heap gone)
+         * plans its own rows on its own pitch: nothing from the earlier
+         * answer survives. Within one activation the 3D owner's give-back
+         * (prepare again, as mach64_3d_owner.c) re-plans the full extent. */
+        reset(&h);
+        assert(resident_heap_rows(&h,&first)==192 && first==96);
+        assert(!resident_heap_release(&h,true));                     /* the 3D owner's turn */
+        unsigned heap3d=count++;
+        resources[heap3d]=(struct resource){RES_MMIO,fb.phys+24576,fb.phys+28672,"3d-heap",50,RS_ACTIVE,false};
+        assert(resident_heap_rows(&h,&first)==192 && first==112);    /* the rest, beside the 3D heap */
+        assert(!resident_heap_release(&h,true));                     /* the give-back's prepare */
+        resources[heap3d].state=RS_RELEASED;
+        assert(resident_heap_rows(&h,&first)==192 && first==96);     /* the whole run again */
+        assert(!resident_heap_release(&h,true));                     /* a second 3D turn */
+        heap3d=count++;
+        resources[heap3d]=(struct resource){RES_MMIO,fb.phys+24576,fb.phys+28672,"3d-heap",51,RS_ACTIVE,false};
+        assert(resident_heap_rows(&h,&first)==192 && first==112);
+        assert(!resident_heap_release(&h,true));                     /* the 2D stop (a lease's mode set) */
+        resources[heap3d].state=RS_RELEASED;                        /* the 3D heap gone */
+        struct fb_device next=fb;next.pitch=512;next.width=128;next.height=16;next.size=8192;
+        resident_heap_init(&h,&next,65536,256,"test-resident");     /* the next activation */
+        assert(h.pitch==512 && h.floor==8192);
+        end=resident_heap_rows(&h,&first);
+        printf("TRACE fx-writeproof resident heap next activation: first=%u end=%u pitch=%u\n",first,end,h.pitch);
+        assert(first==48 && end==96);                                /* [24576,49152) at 512 bytes a row */
+        assert(!resident_heap_release(&h,true));
+        /* A failed give-back keeps its retained claim and publishes nothing new. */
+        reset(&h);assert(resident_heap_rows(&h,&first)==192);
+        assert(resident_heap_release(&h,false)==-EIO && h.claim>=0);
+        resident_heap_init(&h,&next,65536,256,"test-resident");
+        assert(!resident_heap_rows(&h,&first) && !first && h.pitch==256);
+        puts("PASS fx-writeproof resident heap: rows answered while a 3D heap was held never reach the next "
+             "activation, which plans its own on its own pitch; a give-back re-plans; a failed release stays failed");
+    }
     puts("resident heap: disjoint row planning, WC proof, revocation, conflicts and retained faults passed");return 0;
 }
