@@ -28,6 +28,14 @@ static inline int sh_open_path(const struct fm_vfs *fs,const char *path,int (*la
 }
 static inline const char *sh_basename(const char *p)
 { const char *b=strrchr(p,'/'); return b ? b+1 : p; }
+/* fx-startmenu: the extension a Start menu or Favorites row never shows,
+ * its length (4) or 0: the Windows 98 classes with NeverShowExt, lnkfile
+ * (.lnk), InternetShortcut (.url, Favorites) and piffile (.pif). */
+static inline size_t sh_hidden_extension(const char *name)
+{
+    size_t n=strlen(name);
+    return n>4 && (!strcasecmp(name+n-4,".lnk") || !strcasecmp(name+n-4,".url") || !strcasecmp(name+n-4,".pif")) ? 4 : 0;
+}
 static inline int sh_join(char *out,size_t cap,const char *dir,const char *name)
 {
     int n=snprintf(out,cap,"%s%s%s",dir,dir[0] && dir[strlen(dir)-1]=='/' ? "" : "/",name);
@@ -233,19 +241,21 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
     unsigned first=s->count;
     struct dirent *de;
     while ((de=readdir(dir))) {
-        if (!sh_name_valid(de->d_name) || (folder==SH_ROOT_START && !strcasecmp(de->d_name,"Programs"))) continue;
-        if (s->count>=SH_ENTRIES || s->count-first>=SH_MENU_FOLDER_ITEMS) { s->truncated=1; continue; }
+        int start_root=folder==SH_ROOT_START || folder==SH_ROOT_USER_START;
+        if (!sh_name_valid(de->d_name) || (start_root && !strcasecmp(de->d_name,"Programs"))) continue;
+        /* fx-startmenu: a cut marks this folder only (its menu's Open Folder). */
+        if (s->count>=SH_ENTRIES || s->count-first>=SH_MENU_FOLDER_ITEMS) { s->truncated=1; s->cut[folder]=1; continue; }
         struct sh_folder_item *e=&s->entries[s->count];
-        if (sh_join(e->path,sizeof(e->path),path,de->d_name)) { s->truncated=1; continue; }
+        if (sh_join(e->path,sizeof(e->path),path,de->d_name)) { s->truncated=1; s->cut[folder]=1; continue; }
         struct stat st; if (stat(e->path,&st)) continue;
         e->meta=sh_stat_meta(&st); e->meta_known=1;
         int is_dir=S_ISDIR(st.st_mode); size_t len=strlen(de->d_name);
-        if ((folder==SH_ROOT_START || folder==SH_ROOT_PROGRAMS || folder==SH_ROOT_USER_PROGRAMS) && !is_dir &&
+        if ((start_root || folder==SH_ROOT_PROGRAMS || folder==SH_ROOT_USER_PROGRAMS) && !is_dir &&
             (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
         e->parent=(int)folder; e->folder=-1;
-        snprintf(e->label,sizeof(e->label),"%.*s",(int)(len>4 && !strcasecmp(de->d_name+len-4,".lnk") ? len-4 : len),de->d_name);
+        snprintf(e->label,sizeof(e->label),"%.*s",(int)(is_dir ? len : len-sh_hidden_extension(de->d_name)),de->d_name);
         if (is_dir) {
-            if (s->folders_count>=SH_FOLDERS) { s->truncated=1; continue; }
+            if (s->folders_count>=SH_FOLDERS) { s->truncated=1; s->cut[folder]=1; continue; }
             e->folder=(int)s->folders_count;
             strcpy(s->folders[s->folders_count++],e->path);
         }
@@ -290,8 +300,16 @@ static inline void sh_snapshot_roots(struct sh_folder_snapshot *s,const struct c
     for (unsigned k=0;k<CFG_TOOLBARS;k++) strcpy(s->folders[SH_ROOT_CUSTOM+k],cfg->toolbar_folder[k]);
     sh_favorites_path(s->folders[SH_ROOT_FAVORITES],CFG_PATH_MAX);
     if (user_programs && *user_programs && strlen(user_programs)<CFG_PATH_MAX && sh_path_valid(user_programs) &&
-        strcasecmp(user_programs,sh_programs_folder()))
+        strcasecmp(user_programs,sh_programs_folder())) {
         strcpy(s->folders[SH_ROOT_USER_PROGRAMS],user_programs);
+        /* fx-startmenu: the user's Start Menu is the folder holding that
+         * Programs (users.c: <profile>\Start Menu\Programs), never All Users'. */
+        char *user_start=s->folders[SH_ROOT_USER_START];
+        strcpy(user_start,user_programs);
+        char *slash=strrchr(user_start,'/');
+        if (!slash || slash==user_start || strcasecmp(slash+1,"Programs") || (*slash=0,!strcasecmp(user_start,sh_start_folder())))
+            user_start[0]=0;
+    }
 }
 static inline void sh_snapshot_scan(struct sh_folder_snapshot *s)
 { for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k); }
@@ -389,10 +407,12 @@ static inline int sh_edit_apply(const struct sh_edit_request *r)
         if (!sh_name_valid(r->name) || strlen(r->path)>=sizeof(parent)) return -EINVAL;
         strcpy(parent,r->path); char *last=strrchr(parent,'/'); if (!last) return -EINVAL; *last=0;
         char name[68];snprintf(name,sizeof(name),"%s",r->name);
-        size_t old_len=strlen(r->path),new_len=strlen(name);
-        if (old_len>4 && !strcasecmp(r->path+old_len-4,".lnk") && (new_len<4 || strcasecmp(name+new_len-4,".lnk"))) {
+        size_t old_len=strlen(r->path),new_len=strlen(name),hidden=sh_hidden_extension(r->path);
+        /* fx-startmenu: the row showed the name without its hidden extension
+         * (.lnk, .url, .pif); the renamed file keeps it. */
+        if (hidden && (new_len<4 || strcasecmp(name+new_len-4,r->path+old_len-4))) {
             if (new_len>58) return -ENAMETOOLONG;
-            strcat(name,".lnk");
+            strcat(name,r->path+old_len-4);
         }
         if (!sh_path_valid(r->path) || sh_join(path,sizeof(path),parent,name)) return -EINVAL;
         struct stat st; if (!stat(path,&st)) return -EEXIST;

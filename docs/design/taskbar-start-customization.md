@@ -83,9 +83,10 @@ Settings > Folder Options launches Files with a deferred property-sheet request,
 after its initial listing finishes. The Find entry uses G7's existing shell hook;
 Log Off and the other user/session features remain G32's responsibility.
 
-Resource bounds are explicit: 32 folder snapshots, 256 entries, 24 children per
-folder, eight menu levels and four custom toolbars. More... Open Folder keeps
-larger folders reachable. One drop may create at most 24 shortcuts. File paths
+Resource bounds are explicit: 128 folder snapshots and 512 entries (fx-startmenu,
+2026-12-08; 32 and 256 before), 72 rows per folder menu, 24 children per edit
+request, ten menu levels and four custom toolbars. More... Open Folder keeps a
+folder beyond those bounds reachable, in that folder's own menu only. One drop may create at most 24 shortcuts. File paths
 are bounded at 255 bytes; oversized paths are refused rather than truncated.
 The native bootstrap starts the file worker; shutdown waits for pending writes,
 and cancelling power preparation restarts the worker with retry backoff.
@@ -177,3 +178,39 @@ edit), so a silent watch set proves that a new scan would return the snapshot al
   ancestor, re-arming, no scan and no held key while silent, hold and scan after a change, the background scan,
   changed inputs, a failed watch, an unwatchable root, too many roots; case `menu-rescan`: a changed answer
   composes less than the screen and the frame equals a full redraw.
+
+## The user's Start Menu root and per-folder capacity (fx-startmenu, 2026-12-08)
+
+Trial upd13s (boot 156), after the Grand Theft Auto III setup: the Start menu's top row and the end of Programs
+were "More... Open Folder", Programs\Rockstar Games showed only that row, and the root shortcut "Utility Sierra"
+(Half-Life setup, in `<profile>\Start Menu`) was missing. Causes, reproduced on the host with the owner's layout
+(`tests/host/desktop/startmenu_test.c`, run against the tree before the fix: 23 menus offered the row):
+
+- The snapshot had 32 folders, 11 of them roots: the breadth-first scan gave the 21 remaining slots to the
+  shallower groups, so the setup's `Rockstar Games\GTAIII` (and `Sierra\Half-Life`, `Team17\Worms Armageddon`)
+  had no folder and no submenu. The trial layout needs 37 folders and 111 entries.
+- One snapshot-wide `truncated` flag added "More... Open Folder" to every menu built from a folder.
+- The user's own Start Menu root (CSIDL_STARTMENU) was not scanned: only All Users' root and the user's Programs.
+- The `.lnk` files and the change notification were not at fault: the installer's CIUKLNK4 shortcuts decode, and
+  the watch on the user's Programs subtree triggered the rescan (`start-scan ... entries=111` after the setup).
+
+Decision, as Windows 98 shows the Start menu:
+
+- Windows 98 enumerates a Start menu folder when its menu opens and has no capacity limit; its menus scroll
+  (Resource Kit, `wrkapph_5.htm`: "The Start menu and menus displayed by Windows Explorer are now custom
+  scrolling menus"). There is no "More..." row. CiukiOS keeps a bounded snapshot built by the worker, sized past
+  any realistic Start menu (128 folders, 512 entries; 273 KiB on i686), and a folder that still exceeds it sets
+  only its own `cut[]` flag: that menu, alone, ends with "More... Open Folder", which opens its physical folders
+  (the closest Windows 98 equivalent is the Open command of the folder's context menu).
+- The user's Start Menu folder "contains the contents of the Start menu and includes the Programs folder"
+  (Resource Kit, `wrkc07_3.htm`, user profile folders; `wrkappd_1.htm` lists `Start Menu` and `Programs` as
+  profile folders). It is the new root `SH_ROOT_USER_START`, the parent of the user's Programs, merged with All
+  Users' root by name as Programs merges its two roots (fx-acc4); `Programs` inside it is not listed, only
+  `.lnk` files are. Its watch covers the user's Programs (one subtree watch).
+- Rows of a Start menu folder and Favorites do not show `.lnk`, `.url` or `.pif` (the Windows 98 classes with
+  NeverShowExt; Resource Kit `wrkc25_6.htm`: ".Lnk extensions are never displayed"); Rename keeps the hidden
+  extension of the file.
+- Not changed: the order (groups, then shortcuts, by name, unless the folder has the user's `.order`), the ten
+  menu levels of the shell (`SH_LEVELS`: Start and nine nested submenus open on screen), drops on the Start button
+  and its Open/Explore (they use All Users' Start Menu).
+
