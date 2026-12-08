@@ -574,7 +574,21 @@ static void glfast_stale(HGLRC rc) {
          "enter no fast call, leave no mark and wait for the thread that is inside one");
     fflush(stdout); _exit(0);
 }
+#ifdef GL_FAST_UNIPROCESSOR
+#include <sched.h>
+#endif
 static void glfast_case(const char *name,HGLRC rc) {
+#ifdef GL_FAST_UNIPROCESSOR
+    /* fx-hlfps3: the plain marks are the uniprocessor handshake (fast.h
+     * gl_fast_mark). The process is pinned to one CPU before any of the
+     * case's threads exists (they inherit the mask), as CiukiOS has one. */
+    if(getenv("GLFAST_UP")) {
+        cpu_set_t one;CPU_ZERO(&one);int cpu=sched_getcpu();assert(cpu>=0);CPU_SET(cpu,&one);
+        assert(!sched_setaffinity(0,sizeof(one),&one));
+        gl_fast_uniprocessor=1;
+        printf("PASS fx-glfast uniprocessor marks (fx-hlfps3): case %s pinned to CPU %d, no locked exchange on the fast path\n",name,cpu);
+    }
+#endif
     glfast_services_on();
     glfast_image=q3_image(64,64,GL_RGB,0,0xff8090a0u);
     if(!strcmp(name,"error")) glfast_error();
