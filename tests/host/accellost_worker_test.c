@@ -68,6 +68,8 @@ gen_t gen_alloc(void) { return ++worker_generation; }
 bool gen_matches(gen_t a,gen_t b) { return a && a==b; }
 void display_driver_software(const char *reason) { worker_reason=reason; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes<=PAGE_ALIGN_UP(sizeof(worker_pixels)+PAGE_SIZE)); return worker_pixels; }
+/* fx-m64true: fbdev_change_commit releases a grown change window (fbdev.c weak reference); the worker's window is static. */
+void vmm_release_mmio(void *window,uint32_t bytes) { assert(window && bytes); }
 /* fbdev.c's lease capture window (lsc_map, since gamecursor2) references it; the marker worker never leases. */
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { (void)window; (void)capacity; (void)phys; (void)bytes; abort(); }

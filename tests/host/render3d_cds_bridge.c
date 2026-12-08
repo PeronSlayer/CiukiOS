@@ -18,7 +18,9 @@ UINT u32_window_end = U32_WINDOWS; /* fx-scperf round 2: slots filled directly, 
 BOOL u32_exiting;
 UINT u32_screen_w=1024,u32_screen_h=768;
 static unsigned locks;
-static HWND foreground;
+/* The production foreground (input.c u32_foreground): display.c compose_peer reads it since fx-ddrawtop. */
+HWND u32_foreground;
+#define foreground u32_foreground
 static DWORD last_error=31;
 void u32_lock(void) { locks++; }
 void u32_unlock(int *p) { (void)p; assert(locks); locks--; }
