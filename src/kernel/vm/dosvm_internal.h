@@ -738,6 +738,11 @@ struct dosvm {
     uint32_t vbe_bytes; /* admitted inventory extent, allocated lazily */
     uint32_t vbe_modes[8]; /* snapshot of IDs 100h..1FFh in the ROM list */
     uint8_t vbe_pixels[8192]; /* one maximum-width row, per VM across yields */
+    /* fx-doswin: the two most recent horizontally filtered 800-wide source
+     * rows of one 800x600 window present (vbe_coverage_h); row -1 = empty. */
+    uint32_t vbe_cover_rb[2][DOSVM_VIDEO_WIDTH];
+    uint16_t vbe_cover_g[2][DOSVM_VIDEO_WIDTH];
+    int32_t vbe_cover_row[2];
     struct {
         struct display_lfb lfb;
         uint32_t saved[DOS_VBE_BYTES/PAGE_SIZE];

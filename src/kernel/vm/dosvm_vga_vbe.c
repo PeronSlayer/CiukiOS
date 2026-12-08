@@ -1420,6 +1420,7 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
     bool coverage=m->width==800 && m->height==600 && (m->bpp==8 || m->bpp==16);
     uint8_t *pixels=v->vbe_pixels;
     unsigned first=DOSVM_VIDEO_HEIGHT,last=0,converted=UINT32_MAX;
+    v->vbe_cover_row[0]=v->vbe_cover_row[1]=-1;   /* fx-doswin: rows of this present only */
     for (unsigned y=0;y<DOSVM_VIDEO_HEIGHT;y++) {
         if (!(y&3)) kpreempt_point();
         /* A mode change may release/reallocate the linear buffer. Never
@@ -1434,15 +1435,29 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
         if (!row_dirty && ((!full) || (palette_only && !palette_changed))) continue;
         bool proven=false;
         if (coverage) {
-            if (dosvm_read(v,base+start+sy*pitch,pixels,row_bytes) ||
-                dosvm_read(v,base+start+(sy+1)*pitch,pixels+row_bytes,row_bytes)) {
-                v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;
+            /* fx-doswin: each source row is read and filtered horizontally
+             * once per present; output rows y and y+1 share row sy+1 unless
+             * y+1 is a multiple of 4 (vbe_coverage_h, exact). */
+            unsigned slot[2];
+            for (unsigned k=0;k<2;k++) {
+                int32_t row=(int32_t)(sy+k);
+                if (v->vbe_cover_row[0]==row) { slot[k]=0; continue; }
+                if (v->vbe_cover_row[1]==row) { slot[k]=1; continue; }
+                /* Keep the slot holding the bottom row (top: sy+1) or the top row. */
+                slot[k]=k ? 1u-slot[0] : v->vbe_cover_row[0]==row+1 ? 1u : 0u;
+                if (dosvm_read(v,base+start+(uint32_t)row*pitch,pixels,row_bytes)) {
+                    v->vbe_cover_row[0]=v->vbe_cover_row[1]=-1;
+                    v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;
+                }
+                vbe_coverage_h(v->vbe_cover_rb[slot[k]],v->vbe_cover_g[slot[k]],pixels,bpp,mask,v->video_lut);
+                v->vbe_cover_row[slot[k]]=row;
+                v->perf.converted_bytes+=row_bytes;
             }
-            vbe_coverage_row(v->video_pixels,pixels,pixels+row_bytes,bpp,mask,v->video_lut,4-(y&3));
+            vbe_coverage_v(v->video_pixels,v->vbe_cover_rb[slot[0]],v->vbe_cover_g[slot[0]],
+                           v->vbe_cover_rb[slot[1]],v->vbe_cover_g[slot[1]],4-(y&3));
             /* Every index in both source rows contributes. The 640-column
              * sampled-index cache cannot prove this row unchanged: let the
              * writer compare RGB, including after DAC-only changes. */
-            v->perf.converted_bytes+=2*row_bytes;
         } else if (sy!=converted) {
             if (dosvm_read(v,base+start+sy*pitch,pixels,row_bytes)) {
                 v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;

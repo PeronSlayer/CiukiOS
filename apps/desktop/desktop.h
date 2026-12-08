@@ -118,6 +118,10 @@ struct desk_frame_stats {
     uint64_t accel_fills, accel_copies, accel_writes, accel_fallback, cache_rows;
     uint64_t copy_bytes, compare_px; /* clipped RAM copies (bytes read plus bytes written) and pixel equality proofs */
     uint64_t direct_px; /* fx-doswin3 round 3: presented straight from a DOS window's surface */
+    /* fx-doswin: frames with a visible DOS window whose damage was composed,
+     * by the first reason direct_client refused (frame state, pointer,
+     * damage outside that one window, window geometry). */
+    uint64_t direct_refused_frame, direct_refused_cursor, direct_refused_damage, direct_refused_geometry;
     uint64_t cache_check_px; /* fx-t23desk: client pixels the offscreen-cache check converted/compared */
     uint64_t scroll_hinted; /* fx-deskaccel: frames whose scroll copy came from a DESK_SCROLL hint */
     /* fx-deskaccel round 4: flip-frame boxes the batched MONO/INVERT/KEYED
@@ -2469,6 +2473,7 @@ void desk_gpu_window_regenerated(struct desktop *, int index);
 /* win32_presenter.c: the production W32_DISPLAY_DRAWABLE transport. */
 int desk_drawable_kernel(struct desktop *, struct ciuki_w32_display_args *, struct ciuki_present_drawable *);
 void desk_direct_settle(struct desktop *) __attribute__((weak));
+int desk_dos_direct_line(const struct desk_frame_stats *, char *, size_t); /* fx-doswin */
 void desk_stats_sample(struct desktop *);
 /* fx-endtask: the counters since the desktop started (finished sample windows
  * plus the current one); frame_p95_ns and frame_max_ns are the largest seen.

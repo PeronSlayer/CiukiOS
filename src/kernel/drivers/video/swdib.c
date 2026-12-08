@@ -123,6 +123,33 @@ static void present_565_row(uint8_t *dst, const uint8_t *src, unsigned width)
     if (width) pixel(dst, 2, pack_565(*(const fb_word *)src));
 }
 
+/* fx-doswin: a packed 24 bpp (or 8 bpp) row. The E500 (boot 152) has no
+ * write combining (PAT erratum, MTRR unsafe-range): every store into the
+ * uncached LFB is its own bus transaction (Intel SDM Vol. 3A 12.3, "Strong
+ * Uncacheable (UC)": all reads and writes appear on the system bus), and the
+ * per-pixel path stored three bytes a pixel, about 0.1 us each (desktop
+ * turn-cost lfb_bytes/present_ms). Pack up to 64 pixels in RAM, then write
+ * them through row_bytes: aligned dwords, the same bytes once each, in
+ * address order (0.75 transactions a pixel instead of 3). */
+static void present_packed_row(uint8_t *dst, const uint8_t *src, unsigned width, const struct pixel_layout *l)
+{
+    uint8_t packed[64 * 3] __attribute__((aligned(4)));
+    while (width) {
+        unsigned n = width > 64u ? 64u : width;
+        /* End the chunk on a dword boundary (at most 3 pixels fewer), so the
+         * following chunks start aligned and need no head bytes. */
+        while (n < width && n > 3u && ((uintptr_t)(dst + n * l->bytes) & 3u)) n--;
+        if (l->bytes == 3)
+            for (unsigned x = 0; x < n; x++) {
+                uint32_t v = pack_layout(l, ((const fb_word *)src)[x]);
+                packed[3 * x] = (uint8_t)v; packed[3 * x + 1] = (uint8_t)(v >> 8); packed[3 * x + 2] = (uint8_t)(v >> 16);
+            }
+        else for (unsigned x = 0; x < n; x++) packed[x] = (uint8_t)pack_layout(l, ((const fb_word *)src)[x]);
+        row_bytes(dst, packed, n * l->bytes);
+        src += n * 4; dst += n * l->bytes; width -= n;
+    }
+}
+
 void swdib_present(const struct fb_device *d, const struct fb_surface *s, const struct fb_rect *r, const struct fb_rect *c)
 {
     uint32_t sx = (uint32_t)((int64_t)c->x - r->x), sy = (uint32_t)((int64_t)c->y - r->y);
@@ -138,6 +165,8 @@ void swdib_present(const struct fb_device *d, const struct fb_surface *s, const 
             present_xrgb_row(dp, sp, (unsigned)c->width);
         else if (rgb565 && !((uintptr_t)dp & 1u))
             present_565_row(dp, sp, (unsigned)c->width);
+        else if (l.bytes == 3 || l.bytes == 1)
+            present_packed_row(dp, sp, (unsigned)c->width, &l);
         else for (int32_t x = 0; x < c->width; x++)
             pixel(dp + (uint32_t)x * l.bytes, l.bytes, pack_layout(&l, ((const fb_word *)sp)[x]));
         row_written();
@@ -156,6 +185,16 @@ void swdib_fill(const struct fb_device *d, const struct fb_rect *c, uint32_t col
             if ((uintptr_t)dp & 2u) { pixel(dp, 2, colour); dp += 2; width--; }
             row_fill(dp, colour | (colour << 16), width / 2);
             if (width & 1u) pixel(dp + (width & ~1u) * 2, 2, colour);
+        } else if (bytes == 3 || bytes == 1) {
+            /* fx-doswin: dword stores of the packed colour (see present_packed_row). */
+            uint8_t packed[64 * 3] __attribute__((aligned(4)));
+            for (unsigned x = 0; x < 64u * bytes; x++) packed[x] = (uint8_t)(colour >> (8u * (x % bytes)));
+            while (width) {
+                unsigned n = width > 64u ? 64u : width;
+                while (n < width && n > 3u && ((uintptr_t)(dp + n * bytes) & 3u)) n--;
+                row_bytes(dp, packed, n * bytes);
+                dp += n * bytes; width -= n;
+            }
         } else for (int32_t x = 0; x < c->width; x++)
             pixel(dp + (uint32_t)x * bytes, bytes, colour);
         row_written();
