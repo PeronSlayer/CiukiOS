@@ -27843,18 +27843,18 @@
     },
     "combase.dll": {
       "base": 1952776192,
-      "file_bytes": 266240,
+      "file_bytes": 270336,
       "license": "LGPL-2.1-or-later",
       "memory": {
         "private_cow_commitment_pages": 3,
-        "reserved_image_pages": 65,
-        "shared_seed_pages": 65,
-        "startup_committed_pages_model": 68
+        "reserved_image_pages": 66,
+        "shared_seed_pages": 66,
+        "startup_committed_pages_model": 69
       },
       "qualified": true,
       "resource_entries": 0,
-      "sha256": "f48abbf583e6042e8cb6b19927d0076e63ba24ecc705c7b14dbe7b83cb97d5aa",
-      "size_of_image": 266240
+      "sha256": "5d83c319c6a4d1958fe5dfbdd1d7433c810800166153575b4f2d6a6eff9b09f2",
+      "size_of_image": 270336
     },
     "comctl32.dll": {
       "base": 1946157056,
@@ -28248,7 +28248,7 @@
     }
   },
   "fit": {
-    "file_bytes": 12099584,
+    "file_bytes": 12103680,
     "installer_budget_bytes": 14680064,
     "model": "Cold section-store header/raw seed page union; writable COW commitment promises counted separately, not resident pages. Excludes DllMain heaps, page tables, metadata and other modules; not guest RSS or a whole-system 128 MiB fit result.",
     "private_cow_commitment_pages": 106,
@@ -28286,11 +28286,11 @@
       "wininet.dll"
     ],
     "seed_bytes_within_budget": true,
-    "shared_seed_pages": 2954,
+    "shared_seed_pages": 2955,
     "shell32_size_of_image": 3293184,
-    "size_of_image": 12242944,
+    "size_of_image": 12247040,
     "size_of_image_within_budget": true,
-    "startup_committed_pages_model": 3060
+    "startup_committed_pages_model": 3061
   },
   "identical_runs": 2,
   "imports": {
@@ -29935,7 +29935,7 @@
         "advpack.dll": "fdcde90ee6f5d932f920fd7acb6ecf554e8202127a874b5dfa1c94d368eb10a2",
         "bcrypt.dll": "201651d9e98cbcbe6d179883c6d102b8fcb12d46d9cb152dc8d4bb4217f09d97",
         "cabinet.dll": "564ca4fd2619e771c1239da371fc176d69177c063f348551b79bc3ac5b72f64c",
-        "combase.dll": "f48abbf583e6042e8cb6b19927d0076e63ba24ecc705c7b14dbe7b83cb97d5aa",
+        "combase.dll": "5d83c319c6a4d1958fe5dfbdd1d7433c810800166153575b4f2d6a6eff9b09f2",
         "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
         "comdlg32.dll": "092d1a4ea28fc7eba278c1e55ee7b1b57729bfd82f523d503d234452348b1cd0",
         "coml2.dll": "d7e3e361b7b3784fe825a21c1e68784baa937cecbd062cf045d515ef435fec53",
@@ -31808,7 +31808,7 @@
         "advpack.dll": "fdcde90ee6f5d932f920fd7acb6ecf554e8202127a874b5dfa1c94d368eb10a2",
         "bcrypt.dll": "201651d9e98cbcbe6d179883c6d102b8fcb12d46d9cb152dc8d4bb4217f09d97",
         "cabinet.dll": "564ca4fd2619e771c1239da371fc176d69177c063f348551b79bc3ac5b72f64c",
-        "combase.dll": "f48abbf583e6042e8cb6b19927d0076e63ba24ecc705c7b14dbe7b83cb97d5aa",
+        "combase.dll": "5d83c319c6a4d1958fe5dfbdd1d7433c810800166153575b4f2d6a6eff9b09f2",
         "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
         "comdlg32.dll": "092d1a4ea28fc7eba278c1e55ee7b1b57729bfd82f523d503d234452348b1cd0",
         "coml2.dll": "d7e3e361b7b3784fe825a21c1e68784baa937cecbd062cf045d515ef435fec53",
@@ -32070,20 +32070,20 @@
       "imports": {
         "kernel32.dll": {
           "missing": [],
-          "required": 13
+          "required": 18
         },
         "msvcrt.dll": {
           "missing": [],
-          "required": 19
+          "required": 22
         },
         "rpcrt4.dll": {
           "missing": [],
-          "required": 9
+          "required": 19
         }
       },
       "install": "/WINDOWS/SYSTEM/RPCSS.EXE",
       "license": "LGPL-2.1-or-later",
-      "sha256": "84a8d3108c24d86476da1d43bd734a0d9464bd3b025d2598e7abb47aafdea8dd",
+      "sha256": "3e89a79683d2a99b98e5acd108d677a20c87b848b3f02a2bd0f17b2a4f93b88b",
       "size_of_image": 36864,
       "wine_reused": true
     }
@@ -32139,7 +32139,8 @@
       "0050-directplay-host-join.patch": "c093dcdb8f32a2080c84aad67d47f74460490e24ea46be6fd3101687e8a0d951",
       "0051-directplay-delete-player.patch": "1bdff1651173aaa9287cf4b17378bd50e969507f9f4c9f15ef53bf1bc766b982",
       "0052-directplay-group-messages.patch": "d758c90d41de8f66672466e4270a38936b7e7daa5f1b2a681e448567eb6a5659",
-      "0053-directplay-session-control.patch": "531c03e2cf95fbece66594caeac45a2c806f8ee65b5bb5d56baf43b77ce8897b"
+      "0053-directplay-session-control.patch": "531c03e2cf95fbece66594caeac45a2c806f8ee65b5bb5d56baf43b77ce8897b",
+      "0054-combase-client-rundown.patch": "18e58c3c62e2e80b4f6c45aac628b466079f15676fd2d56b3e894f76b9fcc6fd"
     },
     "strip": "llvm-objcopy --strip-all"
   },

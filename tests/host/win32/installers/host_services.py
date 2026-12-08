@@ -774,10 +774,27 @@ class Services:
             index += 1
 
 
+class OpenedProcess:
+    """fx-comclean: a process handle from OpenProcess. It waits on and queries
+    the process as the creator's handle does, but leaves the child's output
+    log to its creator (Child.finish reads it once)."""
+    def __init__(self, child):
+        self.child, self.process = child, child.process
+
+    @property
+    def terminated(self):
+        return self.child.terminated
+
+    def finish(self, timeout):
+        self.process.wait(timeout=timeout)
+        return self.process.returncode, None
+
+
 class Child:
     def __init__(self, process, worker, log, session):
         self.process, self.worker, self.log, self.session = process, worker, log, session
         self.output = None
+        self.terminated = None   # fx-comclean: TerminateProcess's exit code (the host process is killed)
 
     def finish(self, timeout):
         try:
@@ -1535,6 +1552,18 @@ class Session:
                     if action == 1: a[15] = 183
                 else: self.service.named[key] = value
             a[14] = self.add(Handle(kind, value, name or '', flags=a[10] & 1))
+        elif action == 2 and kind == 1:
+            # fx-comclean: OpenProcess by id, as the kernel opens a process's
+            # identity object (src/kernel/proc/win32/objects.c: SYNCHRONIZE and
+            # query access to any process, error 6 for an unknown id). H1 ids
+            # are the Linux PIDs of the sessions; the newest one wins.
+            with self.service.lock:
+                found = [c for c in self.service.children if c.process.pid == a[12]]
+            if not found:
+                a[15] = 6
+                return
+            live = [c for c in found if c.process.poll() is None]
+            a[14] = self.add(Handle(1, OpenedProcess((live or found)[-1]), '', access=a[9], flags=a[10] & 1))
         elif action == 3:
             self.close_handle(handle); a[14] = 1
         elif action == 9:
@@ -1542,6 +1571,8 @@ class Session:
             a[5], a[10] = h.kind, h.flags
             if h.kind in (1, 2):
                 code = h.value.process.poll()
+                if code is not None and getattr(h.value, 'terminated', None) is not None:
+                    code = h.value.terminated   # the code TerminateProcess gave, as the kernel keeps it
                 a[14], a[16] = 259 if code is None else code & 0xffffffff, h.value.process.pid
             else: a[14] = 0
         elif action == 8 and self.handles[handle].kind == 5:
@@ -1615,6 +1646,8 @@ class Session:
             child = self.handles[a[5]]
             if child.kind != 1: raise KeyError(a[5])
             child.value.session.terminating = True
+            if child.value.process.poll() is None:
+                child.value.terminated = a[6]
             child.value.process.kill()
             a[10] = 1
         else: a[11] = 120

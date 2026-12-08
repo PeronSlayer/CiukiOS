@@ -574,7 +574,11 @@ def run_one(name, seconds=None, options=None, until=None):
                 with open(trace_file, 'w') as out:
                     for entry in list(service.trace):
                         out.write(' '.join(str(x) for x in entry) + '\n')
-            result['timeout'] = any(c.process.poll() is None for c in list(service.children))
+            # fx-comclean: poll every child (a list, not a short-circuiting
+            # generator), so each exited process is reaped and its exit code is
+            # read below. RPCSS never exits; any() stopped at it and the servers
+            # started after it read as running (exit None) although they had ended.
+            result['timeout'] = any([c.process.poll() is None for c in list(service.children)])
             installed_registry = uninstall_entries(service.registry)
             if os.environ.get('CIUKI_CENSUS_REGDUMP'):
                 # Local diagnosis only: registry create/set/delete requests with their access masks.
