@@ -5222,7 +5222,8 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["8aef1b503976e8062b28fdb00f7822b750bd15a92bbf785b26613a809138fc4e", [158]],
          ["b03f97f1c8541cf79d706d75c31a9490b8c3870fc1c864ad170a6be48d89de97", [112]],
-         ["e2568e10a36a1b262056365975b10d31afb1d35b73db8df549c4cdf64bd9b767", [207]]
+         ["e2568e10a36a1b262056365975b10d31afb1d35b73db8df549c4cdf64bd9b767", [207]],
+         ["d03847ee6f9834c0e3d9a4558bb6f6bed880a0b486bb864f29661760ae2dd118", [94]]
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
@@ -5272,7 +5273,15 @@
          ["9ab1e730e3580f3b82e94477826d191ccca88f45e9ca0f2656a06f63a630a5ed", [318]],
          ["b36cd2fdffb11459fdbd48c7482fc4d309fd004f469af4ccffde122e9437ab64", [31]],
          ["e1284eace51ee9f2f226707450059f1b912f72545751173b9c29fad70028819b", [321]],
-         ["e483ba7f2ca99709e95b43d41284824f3eee223975449b8a640646ad0e965cf0", [305]]
+         ["e483ba7f2ca99709e95b43d41284824f3eee223975449b8a640646ad0e965cf0", [305]],
+         ["1d11b05753d6eaca4b876020c97bbe7d41e8538c0e99d6b3a83a69d91259b104", [91]],
+         ["1d370a692e05935bd3045698e82e61dcf08f5e71510d10f8a9f67fdcc5bdcc56", [89]],
+         ["70efa9e492d3c7b3b6d68580c74b86040df92e2bebf799703dd64ae9b1a1340f", [106]],
+         ["711ae7cd5547b80d4dd6341203bd926563d8643afbc5be49518ee9199523d15a", [81]],
+         ["8e389444492b7f3eda16822c5ab79f6e3bae4a6c26dfb0938c8882816993bc38", [84]],
+         ["9e63826de50d5e90f8de10c4be3569720735b323d15bb65011a23b3382c01ac2", [87]],
+         ["cae5abf675587d3233c8091cbe8421c6e5394deb2e6c3bb70a7768726a4b4d14", [124]],
+         ["fcfa3a972498f6611ed83984d8456eb606fdfe0badf79bbf21689aaff01f91df", [82]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -5308,7 +5317,6 @@
          ["c553cb5b455c4d9778f7735ec3f767c2389d37e4963ca46be3909b78e9b2b2cd", [334]],
          ["cd26bc429ec7c70fa08844ffea6aa69c583cc8d29996cf9e2b35a2a6af02c140", [325]],
          ["e991b0867de5bea605f35362618fad5c665882759be17dd5f4ce8a4190527f6f", [64]],
-         ["e9b214a6b07875adac66dc202ffbc42bb70040dba111fdb50dc5ea244554d1c4", [80]],
          ["ed596a72b5f1a76ee3cb764dbaed7be75af2f009179462910686c7f4f1ec8bd9", [309]],
          ["6126be286b9370de7153f2b6e1ad330f6b9c52b49e2b00985f0fd57ea4ec7cb4", [6]],
          ["0d805d509c5e2286eb133951ecbd606e030bf0dbf0686a166138cc2d8f9cb3a8", [16]],
@@ -5325,7 +5333,10 @@
          ["5b4143013b9805640ce593b26fa63038079c851da6765252ebfb9a3087d732dc", [338]],
          ["09ba0130dc26cfbbf31f2b0ce935c7f4ed820c5454de057e3ddccd3b30fadda3", [414]],
          ["19d7108948a3e122f946421ef44ae76f254bdd60293b2d512758b1e4b626b3a6", [113]],
-         ["0de671f4f2334770486decc8fb60895ec7833117ec8edfe7b69c726880ced858", [439]]
+         ["0de671f4f2334770486decc8fb60895ec7833117ec8edfe7b69c726880ced858", [439]],
+         ["21ae68d9ba8a4eea08d861e80864eff8120eee8eac7df91100969b60789fa7bd", [65]],
+         ["c62bec0d56486c58af39a1725416a156241e9210fd73fb87f238e70edb7808db", [76]],
+         ["cc256bfaef32e56594a7909ff027359285d00198800f6543bf628e7d0f36497c", [81]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -6627,11 +6638,13 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["6ab0b47b8e51e6fa3b23805d321a001ce76298ff020ec3bfc379e4752b09bedd", [17]],
-         ["836a354277824ce8b4df22ebd04c6a95982cf2f4377cfb975a46c056fbc408c4", [11]]
+         ["836a354277824ce8b4df22ebd04c6a95982cf2f4377cfb975a46c056fbc408c4", [11]],
+         ["17b2c58554239a1787a9c8edecd445b048fa7041719eb87e24d0d4ab579befb0", [8]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["70473a326da1c54df3da0f8ee6ee1a43b8fd9403008b38481cdc6e602d3bd1a0", [18]]
+         ["70473a326da1c54df3da0f8ee6ee1a43b8fd9403008b38481cdc6e602d3bd1a0", [18]],
+         ["ddff3f301ca7c3512672c508944e082534318e2495bdd8bf37d102e82e01e473", [7]]
        ]}
     ],
     "apps/desktop/documents.h": [
@@ -10233,7 +10246,13 @@
          ["935c6e61be817dc2f4c68f4838b4665c565fd27cd38fc4a6581977f63c0c85a7", [11]],
          ["93a33fcebcde86aafb405d3c45bdd86dcbf3393bc02284077edf871630d26290", [184]],
          ["b6ce58222cf28c392752306859f1e9f0b080d3d0e423fbd17e4fcd0ba87e517b", [180]],
-         ["84116d60d074d28a95541e76680929cfe7a7fae20970400c8b4e9cb550b1c440", [110]]
+         ["84116d60d074d28a95541e76680929cfe7a7fae20970400c8b4e9cb550b1c440", [110]],
+         ["5430ad4ce79fdb65338971f9e327d568db6a74ae2d3d18f1cc4cf33bfb40e548", [196]],
+         ["79cdfd29ad2cdaabb782a413cd6f565ba2216b96a1fe34ff31a3e77aabfa033b", [192]],
+         ["829a9aa4ad79927237d78c75dd41f145fafbf054b49e71d4b00a2999818820b1", [197]],
+         ["8dcb64f83031d9d67caf8536023de4f59948b2e384021185862b16acc0e34517", [189]],
+         ["a5527df068253482b4eb9d0b928369a5c0669a4cedc49f893d589c0d6afe5917", [201]],
+         ["f3292b5f288498972f31c1bd1981fffd2d6befa7a5d6c66a3021cb49e28eaa61", [248]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
