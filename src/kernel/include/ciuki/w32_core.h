@@ -11,6 +11,23 @@
  * CiukiOS meaning otherwise): the child is attached to the caller's Win16
  * group. Honoured only when the caller is the group's host. */
 #define W32_SPAWN_WIN16_ATTACH 0x10000000u
+/* CreateProcess dwCreationFlags the W32_PROCESS call accepts (Microsoft
+ * Learn, Process Creation Flags; everything else is ERROR_INVALID_PARAMETER,
+ * as are two priority classes at once): CREATE_SUSPENDED 0x4,
+ * DETACHED_PROCESS 0x8, CREATE_NEW_CONSOLE 0x10, the NORMAL/IDLE/HIGH/
+ * REALTIME priority classes 0x20/0x40/0x80/0x100, CREATE_NEW_PROCESS_GROUP
+ * 0x200, CREATE_DEFAULT_ERROR_MODE 0x04000000 and CREATE_NO_WINDOW
+ * 0x08000000. fx-oopcom: DETACHED_PROCESS is a Windows 95 flag (console
+ * children only: no console of the parent; kernel32 applies it) and Wine
+ * 10.0 combase starts RPCSS and every LocalServer32 EXE with it
+ * (dlls/combase/rpc.c start_rpcss, create_server); CREATE_NO_WINDOW is
+ * ignored for a child that is not a console application (GDI32 starts the
+ * native print spooler with it). The H1 adapter reads this mask
+ * (tests/host/win32/installers/host_services.py). */
+#define W32_SPAWN_PRIORITY_FLAGS 0x000001e0u
+#define W32_SPAWN_CREATION_FLAGS                                               \
+  (0x00000004u | 0x00000008u | 0x00000010u | W32_SPAWN_PRIORITY_FLAGS |      \
+   0x00000200u | 0x04000000u | 0x08000000u | W32_SPAWN_WIN16_ATTACH)
 enum w32_file_action {
   W32_F_OPEN = 1,
   W32_F_READ,

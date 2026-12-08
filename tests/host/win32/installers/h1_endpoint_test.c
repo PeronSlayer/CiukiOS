@@ -71,6 +71,19 @@ static void *exercise(void *fd){
     assert(!provider_opens);
     assert(host.services.open(&host,"/trusted/./provider.dll",&snapshot));
     host.services.close(&host,&snapshot);assert(provider_opens==1 && provider_closes==1);
+    /* fx-oopcom: the image path of a builtin opens the table's host file
+     * after the store is renamed; any other name under it does not. */
+    struct w32_builtin named[]={ {.name="Provider.dll",.path="/trusted/provider.dll"} };
+    h1_installer_providers(named,1);
+    h1_installer_builtin_paths(named,1);
+    assert(!strcmp(named[0].path,"C:\\System\\Win32\\Provider.dll"));
+    assert(host.services.open(&host,"c:\\system\\win32\\PROVIDER.DLL",&snapshot));
+    host.services.close(&host,&snapshot);assert(provider_opens==2 && provider_closes==2);
+    const char *outside[]={"C:\\System\\Win32\\other.dll","C:\\System\\Win32\\sub\\provider.dll",
+                           "C:\\System\\Win32\\..\\provider.dll","C:\\System\\Win32\\","D:\\System\\Win32\\provider.dll"};
+    for(unsigned i=0;i<sizeof(outside)/sizeof(outside[0]);i++)assert(!host.services.open(&host,outside[i],&snapshot));
+    assert(provider_opens==2);
+    puts("PASS fx-oopcom native H1 builtin image paths: C:\\System\\Win32\\<name> opens the trusted host file only");
     /* The VirtualAlloc/Free/Protect/Query path needed by reused cabinet.dll. */
     struct ciuki_w32_vm a={.bytes=8192,.flags=W32_MEM_RESERVE|W32_MEM_COMMIT,.protect=W32_PAGE_READWRITE};
     a.header=HEADER(W32_VM_ALLOC,a);call(&a,sizeof(a));assert(a.address);

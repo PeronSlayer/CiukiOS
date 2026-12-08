@@ -83,6 +83,9 @@ static void *trampoline(void *p) {
   return 0;
 }
 #define THREAD_HANDLE ((HANDLE)(uintptr_t)0x7000)
+/* fx-oopcom: ExitProcess's DLL detach (ntdll RtlDllShutdownInProgress). */
+static volatile int shutting_down;
+BOOLEAN W32API RtlDllShutdownInProgress(void) { return (BOOLEAN)shutting_down; }
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa, DWORD stack, DWORD(W32API *fn)(void *), void *arg, DWORD flags, DWORD *tid) {
   (void)sa; (void)stack; (void)flags;
   struct start *s = malloc(sizeof(*s)); s->fn = fn; s->arg = arg;
@@ -320,10 +323,73 @@ static void overlapped(void) {
   puts("PASS kernel32 npipe overlapped connect/read/write/transact with events, GetOverlappedResult, CancelIo, CloseHandle cancellation");
 }
 
+/* fx-oopcom: during ExitProcess's DLL detach (the loader lock held, the
+ * other threads gone) an overlapped operation that would pend is performed
+ * by the calling thread and completes synchronously; no worker thread is
+ * created (it would wait for the loader lock in its DLL_THREAD_ATTACH).
+ * A listen is aborted. This is combase's detach revoking its class
+ * registrations at RPCSS through the ncalrpc pipe. */
+static HANDLE peer_pipe;
+static void *peer_echo(void *p) {
+  (void)p;
+  struct timespec wait = {0, 50000000L}; nanosleep(&wait, 0);   /* the caller is blocked by now */
+  char request[8]; DWORD n = 0;
+  CHECK(ReadFile(peer_pipe, request, sizeof(request), &n, 0) && n == 3 && !memcmp(request, "req", 3));
+  CHECK(WriteFile(peer_pipe, "rep", 3, &n, 0) && n == 3);
+  return 0;
+}
+static void *peer_write(void *p) {
+  (void)p;
+  struct timespec wait = {0, 50000000L}; nanosleep(&wait, 0);
+  DWORD n = 0; CHECK(WriteFile(peer_pipe, "late", 4, &n, 0) && n == 4);
+  return 0;
+}
+static void shutdown_io(void) {
+  HANDLE s = CreateNamedPipeA(NAME, DUPLEX | OVL, MSG, 2, 512, 512, 0, 0);
+  CHECK(s != K32_INVALID);
+  HANDLE event = CreateEventA(0, 1, 0, 0);
+  OVERLAPPED ov; memset(&ov, 0, sizeof(ov)); ov.event = event;
+  expect_error(ConnectNamedPipe(s, &ov), 997);
+  HANDLE c = CreateFileA(NAME, RW, 0, 0, 3, OVL, 0);
+  DWORD n = 0, mode = 2;
+  CHECK(c != K32_INVALID && GetOverlappedResult(s, &ov, &n, 1) && SetNamedPipeHandleState(c, &mode, 0, 0));
+  join_workers();
+  unsigned before = started_threads;
+  shutting_down = 1;
+  /* A transaction whose reply comes later: the caller waits for it. */
+  peer_pipe = s; pthread_t peer; CHECK(!pthread_create(&peer, 0, peer_echo, 0));
+  char reply[8] = {0};
+  OVERLAPPED tov; memset(&tov, 0, sizeof(tov)); tov.event = event; ResetEvent(event);
+  CHECK(TransactNamedPipe(c, "req", 3, reply, sizeof(reply), &n, &tov) && n == 3 && !memcmp(reply, "rep", 3));
+  CHECK(tov.internal == 0 && tov.internal_high == 3 && event_set(event));
+  CHECK(!pthread_join(peer, 0));
+  /* A read whose data comes later. */
+  peer_pipe = c; CHECK(!pthread_create(&peer, 0, peer_write, 0));
+  char buffer[8] = {0};
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  CHECK(ReadFile(s, buffer, sizeof(buffer), &n, &ov) && n == 4 && !memcmp(buffer, "late", 4) && event_set(event));
+  CHECK(GetOverlappedResult(s, &ov, &n, 0) && n == 4);
+  CHECK(!pthread_join(peer, 0));
+  /* A listen on a free instance: aborted at once. */
+  HANDLE second = CreateNamedPipeA(NAME, DUPLEX | OVL, MSG, 2, 512, 512, 0, 0);
+  CHECK(second != K32_INVALID);
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  expect_error(ConnectNamedPipe(second, &ov), 995);
+  CHECK(ov.internal == (0xc0070000u | 995) && event_set(event));
+  CHECK(started_threads == before);
+  shutting_down = 0;
+  CHECK(CloseHandle(second) && CloseHandle(c) && CloseHandle(s));
+  join_workers();
+  event_free(event);
+  CHECK(!npg_live_ends && !npg_open_fds());
+  puts("PASS fx-oopcom kernel32 npipe during DLL detach: transact, read and listen complete on the caller, no worker thread");
+}
+
 int main(void) {
   parameters();
   transactions();
   overlapped();
+  shutdown_io();
   join_workers();
   printf("PASS kernel32 npipe workers=%u\n", started_threads);
   return 0;

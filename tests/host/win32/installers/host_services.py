@@ -57,6 +57,27 @@ NATIVE_PROGRAMS = frozenset(m.casefold() for m in _re.findall(r'"(/Programs/[A-Z
                                                            (ROOT / 'scripts/build_image.py').read_text()))
 
 
+# fx-oopcom: the CreateProcess creation flags the kernel's W32_PROCESS call accepts, read from the kernel header so
+# the adapter can never accept a flag the guest refuses. H1 accepted DETACHED_PROCESS (combase's RPCSS and
+# LocalServer32 starts) while the kernel answered ERROR_INVALID_PARAMETER: every out-of-process activation passed on
+# H1 and failed on the T23 (InstallShield 6, boot 153: "iKernel.exe could not be launched. The parameter is
+# incorrect."). W32_SPAWN_WIN16_ATTACH is kernel32-private and has no H1 meaning.
+def _spawn_masks():
+    text = _re.sub(r'/\*.*?\*/', '', (ROOT / 'src/kernel/include/ciuki/w32_core.h').read_text(), flags=_re.S)
+    defines = dict(_re.findall(r'^#define\s+(W32_SPAWN_[A-Z0-9_]+)\s+((?:[^\n\\]|\\\n)+)', text, _re.M))
+
+    def value(name):   # an OR of hexadecimal constants and other W32_SPAWN_ names, as the header writes them
+        result = 0
+        for term in defines[name].replace('\\\n', ' ').strip().strip('()').split('|'):
+            term = term.strip().strip('()').strip()
+            result |= value(term) if term.startswith('W32_SPAWN_') else int(term.rstrip('uU'), 16)
+        return result
+    return value('W32_SPAWN_CREATION_FLAGS') & ~value('W32_SPAWN_WIN16_ATTACH'), value('W32_SPAWN_PRIORITY_FLAGS')
+
+
+SPAWN_CREATION_FLAGS, SPAWN_PRIORITY_FLAGS = _spawn_masks()
+
+
 class _Exited:
     def __init__(self, pid):
         self.pid, self.returncode = pid, 0
@@ -1178,12 +1199,10 @@ class Session:
                 # gets, under the same numbers, every handle created inheritable (a file opened with the 0x10000
                 # flag, an object created with the inherit flag). The Gentee uninstaller re-launches a temporary
                 # copy of itself with bInheritHandles = TRUE; the host refused it ("Can't run process ...").
-                # fx-inst-ikernel: combase starts RPCSS.EXE and every
-                # LocalServer32 EXE with DETACHED_PROCESS (Wine 10.0
-                # dlls/combase/rpc.c start_rpcss, create_server); the
-                # priority classes are accepted as the kernel does.
-                # DETACHED_PROCESS and the other classes (0x8 0x10 0x100) are accepted as well.
-                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x4) or a[9] not in (0, 1):
+                # fx-oopcom: exactly the kernel's mask (SPAWN_CREATION_FLAGS, w32_core.h), with its one-priority-class
+                # rule; combase starts RPCSS.EXE and every LocalServer32 EXE with DETACHED_PROCESS.
+                priority = a[10] & SPAWN_PRIORITY_FLAGS
+                if a[10] & ~SPAWN_CREATION_FLAGS or priority & (priority - 1) or a[9] not in (0, 1):
                     self.service.trace.append(('spawn-refused', hex(a[10]), a[9]))
                     raise OSError(errno.EINVAL, 'unsupported spawn flags/inheritance')
                 # fx-hlis5: the caller's STARTUPINFO (flags, show) for the

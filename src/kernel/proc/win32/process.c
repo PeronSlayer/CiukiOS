@@ -269,12 +269,14 @@ done:
 }
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
-  uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
+  uint32_t priority = a->flags & W32_SPAWN_PRIORITY_FLAGS;
   /* advpack's waited child uses DEFAULT_ERROR_MODE and NEW_PROCESS_GROUP.
    * fx-peimage round 2: the error mode is the kernel's (W32_S_ERROR_MODE),
-   * inherited unless DEFAULT_ERROR_MODE (below). */
-  if ((a->flags & ~(4u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u |
-                    0x200u | 0x04000000u | W32_SPAWN_WIN16_ATTACH)) ||
+   * inherited unless DEFAULT_ERROR_MODE (below). fx-oopcom: combase starts
+   * RPCSS and LocalServer32 EXEs with DETACHED_PROCESS; refusing it made
+   * every CLSCTX_LOCAL_SERVER activation fail with E_INVALIDARG (the
+   * InstallShield 6 engine "could not be launched"). */
+  if ((a->flags & ~W32_SPAWN_CREATION_FLAGS) ||
       (priority && (priority & (priority - 1)))) {
     a->error = 87;
     return 0;

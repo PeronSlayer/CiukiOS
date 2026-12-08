@@ -36,6 +36,7 @@
 #include <ciuki/w32_transport.h>
 #include <ciuki/present_abi.h>
 #include "../../../../apps/desktop/protocol.h"
+#include "../../../../apps/desktop/thread_input.h"
 
 #define DESKTOP_FD 900
 #define SURFACE_FD 1000
@@ -1489,7 +1490,7 @@ static int32_t desktop_send(const struct ciuki_message *m) {
     /* DESK_INPUT_SETTINGS is the input-settings query user32 repeats while
      * a GUI program idles; it would use up the record budget (fx-is5boot). */
     if ((opcode_log < 400 || installer_idle_ms) && op != DESK_DAMAGE && op != DESK_V3_PRESENT && op != DESK_V3_PLACE &&
-        op != DESK_INPUT_SETTINGS) {
+        op != DESK_INPUT_SETTINGS && op != DESK_V3_THREAD_INPUT) {
         opcode_log++;
         host_print("GAME desktop op="); host_number(op); host_print(" window="); host_number(id);
         host_print(" generation="); host_number(generation); host_print(" bytes="); host_number(m->length);
@@ -1680,6 +1681,45 @@ static int32_t desktop_send(const struct ciuki_message *m) {
                 uint8_t *at = s->data + 24 + DESK_INPUT_VALUES * 4;
                 put32(at, scheme_serial); put32(at + 4, part);
                 w32_copy(at + 8, scheme_record + part * DESK_APPEARANCE_PART_BYTES, DESK_APPEARANCE_PART_BYTES);
+            }
+        }
+    }
+    /* fx-oopcom: a thread's input state (focus, active window, capture, keys) lives in the desktop's attachment
+     * graph (apps/desktop/client.c DESK_V3_THREAD_INPUT, thread_input.h desk_ti_request): the answer precedes the
+     * RESULT and the other threads of a changed group get their new state. H1 never answered, so USER kept the record
+     * unproven and asked again on every focus or key-state read: a dialog's modal loop sent the request without end,
+     * the operator never saw it idle and InstallShield 6's language dialog was never answered (the census stopped
+     * before IKernel). One adapter is one process: its threads form the graph, anchor 1. */
+    if (op == DESK_V3_THREAD_INPUT && !id && !generation) {
+        static struct desk_thread_inputs thread_inputs;
+        struct ciuki_user_input q;
+        if (m->length < DESK_V3_HEADER + sizeof(q))
+            result = -22;
+        else {
+            w32_copy(&q, m->data + DESK_V3_HEADER, sizeof(q));
+            uint32_t action = q.action;
+            uint8_t changed[CIUKI_THREAD_MAX] = {0};
+            unsigned a = desk_ti_find(&thread_inputs, q.tid), b = desk_ti_find(&thread_inputs, q.peer_tid);
+            uint32_t ga = a < CIUKI_THREAD_MAX ? thread_inputs.queue[a].state.group : 0;
+            uint32_t gb = b < CIUKI_THREAD_MAX ? thread_inputs.queue[b].state.group : 0;
+            int publish = action == CIUKI_USER_INPUT_SET || action == CIUKI_USER_INPUT_ATTACH ||
+                          action == CIUKI_USER_INPUT_DETACH || action == CIUKI_USER_INPUT_REMOVE;
+            for (unsigned k = 0; publish && k < CIUKI_THREAD_MAX; k++)
+                changed[k] = thread_inputs.queue[k].state.tid && (thread_inputs.queue[k].state.group == ga ||
+                             (action == CIUKI_USER_INPUT_ATTACH && thread_inputs.queue[k].state.group == gb));
+            result = desk_ti_request(&thread_inputs, 1, q.tid, 1, &q);
+            if (!result && action != CIUKI_USER_INPUT_REMOVE) {
+                struct ciuki_message *answer = event(DESK_V3_THREAD_INPUT, sizeof(q), token, 0, 0);
+                if (answer) w32_copy(answer->data + DESK_V3_HEADER, &q, sizeof(q));
+            }
+            for (unsigned k = 0; !result && publish && k < CIUKI_THREAD_MAX; k++) {
+                if (!changed[k] || !thread_inputs.queue[k].state.tid || thread_inputs.queue[k].state.tid == q.tid)
+                    continue;
+                struct ciuki_user_input state = thread_inputs.queue[k].state;
+                state.action = CIUKI_USER_INPUT_GET; state.peer_tid = 0;
+                state.mask = desk_ti_private(&thread_inputs, k) ? CIUKI_USER_INPUT_PRIVATE : 0;
+                struct ciuki_message *note = event(DESK_V3_THREAD_INPUT, sizeof(state), 0, 0, 0);
+                if (note) w32_copy(note->data + DESK_V3_HEADER, &state, sizeof(state));
             }
         }
     }

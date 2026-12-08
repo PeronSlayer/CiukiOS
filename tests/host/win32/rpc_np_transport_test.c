@@ -142,6 +142,9 @@ static void *trampoline(void *p) {
     return 0;
 }
 #define THREAD_HANDLE ((HANDLE)(uintptr_t)0x7000)
+/* fx-oopcom: npipe.c asks whether ExitProcess detaches DLLs; never here. */
+unsigned char WINAPI RtlDllShutdownInProgress(void);
+unsigned char WINAPI RtlDllShutdownInProgress(void) { return 0; }
 HANDLE WINAPI CreateThread(SECURITY_ATTRIBUTES *sa, DWORD stack, uint32_t (*fn)(void *), void *arg, DWORD flags, DWORD *tid) {
     (void)sa; (void)stack; (void)flags;
     struct start *s = malloc(sizeof(*s)); s->fn = fn; s->arg = arg;

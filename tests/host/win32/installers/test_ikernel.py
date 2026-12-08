@@ -27,6 +27,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -190,6 +191,20 @@ def logs(service):
     return {c.process.pid: test_is5boot.records(c) for c in list(service.children)}
 
 
+def settle(service, seconds):
+    """fx-oopcom: wait, bounded, until every child but RPCSS.EXE (a service
+    that stays) has exited; the images still running. A LocalServer32 server
+    leaves after its client's last release, so its last records ("revoke")
+    may come after the client's exit: read the logs only after this."""
+    deadline = time.monotonic() + seconds
+    while True:
+        running = [c.session.image for c in list(service.children)
+                   if c.process.poll() is None and not c.session.image.lower().endswith('rpcss.exe')]
+        if not running or time.monotonic() >= deadline:
+            return running
+        time.sleep(0.2)
+
+
 class LocalServerTests(unittest.TestCase):
     """The authored LocalServer32 pair on H1: RPCSS.EXE, the server started
     with -Embedding, the class object and an object through the proxies."""
@@ -202,6 +217,7 @@ class LocalServerTests(unittest.TestCase):
         image = oleoop_fixture.build(OUT / 'oleoop', [upper.CORE, upper.BUILD / 'pe'])
         shutil.copyfile(image, medium / 'oleoop.exe')
         service, child, code, output = h1_run(self, medium, 'oleoop.exe', 180)
+        self.assertEqual(settle(service, 60), [])   # fx-oopcom: the server's revoke follows the client's exit
         text = '\n'.join(logs(service).values())
         steps = re.findall(r'OLEOOP (client|server) (\w+) hr=0x([0-9a-f]{8})', text)
         self.assertIn(('client', 'PASS', '00000000'), steps, text[-4000:])
@@ -212,6 +228,61 @@ class LocalServerTests(unittest.TestCase):
         images = [c.session.image.rsplit('\\', 1)[-1].lower() for c in service.children]
         self.assertIn('rpcss.exe', images)
         self.assertEqual(images.count('oleoop.exe'), 2)   # the client and its -Embedding server
+
+    def test_oopcom_scenarios(self):
+        """fx-oopcom: the LocalServer32 matrix of src/probes/win32_oleoop/oopcom.c
+        (see its header): /RegServer with a type library, a single-threaded
+        apartment server with a message loop (typelib, IDispatch, proxy/stub
+        and IUnknown marshalling), a second client, REGCLS_SINGLEUSE, remote
+        activation refused, a crash, a quitting and a silent server, and
+        /UnregServer. Every server leaves by itself; no call waits forever."""
+        from scripts.win32 import oleoop_fixture
+        from . import test_is5boot
+        upper, _ = h1_inputs(self)
+        medium = OUT / 'oopcom-medium'
+        medium.mkdir(parents=True, exist_ok=True)
+        image = oleoop_fixture.build(OUT / 'oopcom', [upper.CORE, upper.BUILD / 'pe'], **oleoop_fixture.OOPCOM)
+        shutil.copyfile(image, medium / 'oopcom.exe')
+        service, child, code, output = h1_run(self, medium, 'oopcom.exe', 300)
+        self.assertEqual(settle(service, 90), [])
+        roles = {}
+        for c in list(service.children):
+            text = test_is5boot.records(c)
+            found = re.findall(r'OOPCOM (\w+) (\S+) hr=0x([0-9a-f]{8})(?: value=(\d+))?', text)
+            role = found[0][0] if found else c.session.image.rsplit('\\', 1)[-1].lower()
+            roles.setdefault(role, []).append((c.process.poll(), {step: (hr, value) for _, step, hr, value in found}))
+        client = roles.get('client', [(None, {})])
+        steps = client[0][1]
+        self.assertIn('PASS', steps, '\n'.join('%s %s' % (k, v) for k, v in steps.items()))
+        for step in ('regserver', 'init', 'sta-create', 'sta-add', 'sta-pid', 'sta-echo', 'sta-dispatch',
+                     'sta-getidsofnames', 'sta-invoke', 'sta-serviceprovider', 'sta-queryservice', 'sta-unknown',
+                     'client2', 'single-first', 'single-second', 'remote', 'crash-create', 'crash-call',
+                     'crash-after', 'quit', 'silent', 'unregserver'):
+            self.assertIn(step, steps)
+        self.assertEqual(steps['remote'][0], '80040154')   # REGDB_E_CLASSNOTREG: no DCOM network activation
+        for step in ('crash-call', 'crash-after', 'quit', 'silent'):
+            self.assertGreaterEqual(int(steps[step][0], 16), 0x80000000, step)   # an error, in bounded time
+        self.assertEqual(code, 0)
+        self.assertEqual(len(client), 1)
+        # One single-threaded apartment server for both clients (REGCLS_MULTIPLEUSE,
+        # no server for the remote request); two REGCLS_SINGLEUSE servers.
+        for role, count in (('regserver', 1), ('unregserver', 1), ('client2', 1), ('sta', 1), ('single', 2),
+                            ('crash', 1), ('quit', 1), ('silent', 1)):
+            self.assertEqual(len(roles.get(role, [])), count, role)
+        for role in ('regserver', 'unregserver', 'client2', 'sta', 'single', 'silent'):
+            for exit_code, _ in roles[role]:
+                self.assertEqual(exit_code, 0, role)
+        for role in ('sta', 'single'):
+            for _, server_steps in roles[role]:
+                self.assertEqual(server_steps['register'][0], '00000000', role)
+                self.assertEqual(server_steps['revoke'][0], '00000000', role)   # left after the last release
+                self.assertNotIn('timeout', server_steps, role)
+        self.assertEqual(steps['sta-pid'][1], roles['sta'][0][1]['register'][1])
+        self.assertEqual(roles['crash'][0][0], 9)   # ended inside the call
+        self.assertEqual(roles['quit'][0][0], 7)
+        images = [c.session.image.rsplit('\\', 1)[-1].lower() for c in service.children]
+        self.assertEqual(images.count('rpcss.exe'), 1)
+        self.assertEqual(images.count('oopcom.exe'), 10)
 
 
 FIXTURE_HOMES = {

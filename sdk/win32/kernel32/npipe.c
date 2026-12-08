@@ -28,6 +28,7 @@ extern BOOL W32API ResetEvent(HANDLE);
 extern DWORD W32API WaitForSingleObject(HANDLE, DWORD);
 extern void W32API Sleep(DWORD);
 extern HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *, DWORD, DWORD(W32API *)(void *), void *, DWORD, DWORD *);
+extern BOOLEAN W32API RtlDllShutdownInProgress(void);
 extern BOOL W32API GetUserNameA(char *, DWORD *) __attribute__((weak));
 
 #define STATUS_PENDING 0x103u
@@ -302,6 +303,24 @@ static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out,
     action = CIUKI_NPIPE_READ;
     buffer = out;
     bytes = out_bytes;
+  }
+  /* fx-oopcom: ExitProcess's DLL_PROCESS_DETACH runs on the thread left
+   * after the others were terminated, holding the loader lock. A worker
+   * created now would wait for that lock in its DLL_THREAD_ATTACH and the
+   * caller for the worker: combase's detach revokes the process's class
+   * registrations at RPCSS through the ncalrpc pipe (Wine 10.0
+   * dlls/combase/combase.c DllMain, com_revoke_local_servers), so a COM
+   * server that ended inside a call never exited and its clients waited
+   * for ever. Wine completes pipe I/O without a user thread; here the
+   * detaching thread performs the operation itself and the OVERLAPPED
+   * completes synchronously, which overlapped callers accept (Microsoft
+   * Learn, "Synchronous and Asynchronous I/O"). A listen is aborted: no
+   * client will be served by an exiting process. */
+  if (RtlDllShutdownInProgress()) {
+    r = action == CIUKI_NPIPE_LISTEN ? -125
+        : np_blocking(fd, action, buffer, bytes, out, out_bytes, generation, 0, &result, &more, 0, 0);
+    np_complete(ov, action, r, result, more);
+    return np_finish(action, r, result, more, done);
   }
   struct np_job *j = k32_alloc(sizeof(*j));
   int32_t copy = j ? k32_native_call(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0) : -12;

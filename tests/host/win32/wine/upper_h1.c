@@ -826,6 +826,9 @@ int host_main(int argc, char **argv) {
     if ((installer_exec && !h1_installer_init(argv[argc - 1])) ||
         (installer_fixture && !h1_installer_init(argv[2])))
         return 9;
+    /* fx-oopcom: GetModuleFileName names a builtin as the image does. */
+    if (installer_exec || installer_fixture)
+        h1_installer_builtin_paths(h1_store, sizeof(h1_store) / sizeof(h1_store[0]));
     host.services.report = installer_report;
     if (game_exec) {
         h1_game_init(h1_kernel);
