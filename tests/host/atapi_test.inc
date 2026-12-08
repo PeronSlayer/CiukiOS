@@ -29,6 +29,9 @@ struct packet_fake {
     unsigned host_limit, bursts, burst_words;
     /* Round 2: deterministic phase boundaries and mid-command failures. */
     unsigned read_phase_bytes, fail_after_phase, failed_at, phase_errors;
+    /* fx-safedisc round 2: a non-conforming drive appends one more DRQ phase
+     * of this many bytes to its next answer (one shot). */
+    unsigned extra_phase;
     void (*phase_complete)(struct packet_fake *);
     /* fx-hlautorun: a drive that idled and stopped its spindle holds BSY
      * for spinup_ms after the next medium-access packet (one shot). */
@@ -333,6 +336,7 @@ static void packet_cdb(struct packet_fake *f)
         default: CHECK(false);
         }
     }
+    if (f->extra_phase && f->phase_count && f->phase_count < 40) { f->phases[f->phase_count++]=f->extra_phase; f->extra_phase=0; }
     if (!f->dma_cmd) packet_next(f);
 }
 static uint64_t packet_now(void *ctx) { (void)ctx; return g_ticks; }
@@ -1289,6 +1293,18 @@ static struct ciuki_media_cd_scsi scsi_record(uint32_t slot, const uint8_t *cdb,
     memcpy(r.cdb, cdb, length);
     return r;
 }
+/* fx-safedisc round 2 (F6): a task queued on the channel mutex during a
+ * pass-through packet; on_sleep lets it take the channel. */
+static struct task handoff_task;
+static struct kwaiter handoff_waiter;
+static struct ata_channel *handoff_channel;
+static unsigned handoff_sleeps;
+static void handoff_take(void)
+{
+    handoff_sleeps++;
+    handoff_channel->mutex.owner = &handoff_task;
+    handoff_channel->mutex.wait.head = 0;
+}
 static void test_media_cd_scsi(void)
 {
     struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
@@ -1326,7 +1342,7 @@ static void test_media_cd_scsi(void)
     CHECK((r.sense[0] & 0x7f) == 0x70 && (r.sense[0] & 0x80) && (r.sense[2] & 15) == 3 && r.sense[12] == 0x11 && r.sense[13] == 5);
     CHECK(r.sense[3] == 0 && r.sense[4] == 0 && r.sense[5] == 1 && r.sense[6] == 0xf9 && f.weak_answers == 1);
     CHECK(cd_user[4096] == 0xcc && d->media == ATAPI_READY && d->block.media_generation == gen && !d->block.quarantined);
-    CHECK(!f.disk.channel.stopped && d->passthrough_checks == 1 && !cd_bounce_pages_out);
+    CHECK(!f.disk.channel.stopped && !cd_bounce_pages_out);
     /* The next good packet reports no stale sense. */
     read10[4] = 0; read10[5] = 21;
     r = scsi_record(1, read10, 10, data, 2048);
@@ -1351,14 +1367,20 @@ static void test_media_cd_scsi(void)
     uint8_t speed[12] = { 0xbb, 0, 0x02, 0xc2, 0xff, 0xff };
     r = scsi_record(1, speed, 12, 0, 0);
     CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.speed_kbs == 706);
+    CHECK(atapi_packet_deadline_ms(speed, 12) == ATAPI_MEDIUM_MS);   /* round 2 (F5): the spindle may re-clock */
     /* Refused before any packet and any bounce: write and format commands,
      * MODE SELECT, eject, load and stop through START STOP UNIT, the tray
      * lock, the analog audio transport (MEDIA_CD_PLAY/PAUSE own it), the
      * DVD key exchange and a vendor-specific command. Each opcode is
      * logged once. */
+    /* Round 2 (F3): START STOP UNIT with a Power Conditions field (Sleep 5h,
+     * Standby 3h, Idle 2h: Start and LoEj are then ignored, MMC-3 5.19) or
+     * any byte 1 bit other than Immed is refused too. */
     const uint8_t refused[][6] = { { 0x2a }, { 0x0a }, { 0x04 }, { 0x55 }, { 0x3b }, { 0x1e, 0, 0, 0, 1 }, { 0x1b, 0, 0, 0, 2 },
                                    { 0xa1 }, { 0x5b }, { 0x1a }, { 0x47 }, { 0x4b }, { 0x4e }, { 0x1b, 0, 0, 0, 0 },
-                                   { 0x1b, 0, 0, 0, 3 }, { 0xa3 }, { 0xa4 }, { 0xc0 } };
+                                   { 0x1b, 0, 0, 0, 3 }, { 0xa3 }, { 0xa4 }, { 0xc0 }, { 0x1b, 0, 0, 0, 0x51 },
+                                   { 0x1b, 0, 0, 0, 0x31 }, { 0x1b, 0, 0, 0, 0x21 }, { 0x1b, 1, 0, 0, 0x11 },
+                                   { 0x1b, 2, 0, 0, 1 }, { 0x1b, 0x20, 0, 0, 1 } };
     issued = f.packets; allocs = cd_bounce_allocs;
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         r = scsi_record(1, refused[i], 6, data, 512);
@@ -1369,6 +1391,181 @@ static void test_media_cd_scsi(void)
     uint8_t spin[6] = { 0x1b, 1, 0, 0, 1, 0 }; /* Start=1, LoEj=0: allowed, immediate spin-up */
     r = scsi_record(1, spin, 6, 0, 0);
     CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.packets == issued + 1 && d->media == ATAPI_READY);
+    /* Round 2 (F2): a buffer shorter than the packet's own transfer. The
+     * drive's excess is read and discarded (Linux's ATAPI drain) and reported
+     * as overrun, never an HSM failure or a channel reset: the review's
+     * probe, INQUIRY of 36 bytes into 16 and into none, 40 times each. The
+     * byte count limit covers the packet's own transfer. */
+    unsigned resets0 = f.disk.resets, failures0 = d->eh.failures;
+    for (unsigned i = 0; i < 40; i++) {
+        memset(cd_user + 4096, 0xcc, 64);
+        r = scsi_record(1, inquiry, 6, data, 16);
+        CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 16 && r.overrun == 20);
+        CHECK(cd_user[4096] == 5 && cd_user[4096 + 15] == 0 && cd_user[4096 + 16] == 0xcc && f.host_limit == 36);
+        allocs = cd_bounce_allocs;
+        r = scsi_record(1, inquiry, 6, 0, 0);
+        CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && !r.done && r.overrun == 36);
+        CHECK(f.host_limit == 36 && cd_bounce_allocs == allocs);
+    }
+    CHECK(f.disk.resets == resets0 && d->eh.failures == failures0 && !d->block.quarantined && !f.disk.channel.stopped);
+    /* An odd split: the last kept byte shares its word with the first
+     * discarded one. A larger buffer is an ordinary short transfer. */
+    memset(cd_user + 4096, 0xcc, 64); f.bytes[34] = 0x5a; f.bytes[35] = 0xa5;
+    r = scsi_record(1, inquiry, 6, data, 35);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 35 && r.overrun == 1 && cd_user[4096] == 5 && cd_user[4096 + 35] == 0xcc);
+    r = scsi_record(1, inquiry, 6, data, 64);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 36 && !r.overrun && f.host_limit == 64);
+    /* READ(10) of two blocks into one block's buffer: the second is drained. */
+    uint8_t read2[10] = { 0x28, 0, 0, 0, 0, 40, 0, 0, 2, 0 };
+    r = scsi_record(1, read2, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 2048 && r.overrun == 2048);
+    same = true;
+    for (unsigned i = 0; i < 2048; i++) if (cd_user[4096 + i] != packet_lba_byte(40, i)) same = false;
+    CHECK(same && f.disk.resets == resets0 && !d->block.quarantined);
+    /* A packet whose own transfer exceeds 64 KiB is refused before the
+     * drive (E2BIG): READ(10) of 33 blocks, READ(12) of 33, READ CD of 28
+     * whole sectors, READ CD MSF of 28 frames with C2 and sub-channel. */
+    issued = f.packets;
+    unsigned big_allocs = cd_bounce_allocs; uint32_t big_debt = proc.cd_scsi_debt_ms = CIUKI_CD_SCSI_BURST_MS + 5000;
+    uint64_t big_t0 = g_ticks; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks;
+    const uint8_t big[][12] = { { 0x28, 0, 0, 0, 0, 0, 0, 0, 33 }, { 0xa8, 0, 0, 0, 0, 0, 0, 0, 0, 33 },
+                                { 0xbe, 0, 0, 0, 0, 0, 0, 0, 28, 0xf8 }, { 0xb9, 0, 0, 0, 2, 0, 0, 2, 24, 0xfa, 1 } };
+    for (unsigned i = 0; i < sizeof(big) / sizeof(big[0]); i++) {
+        r = scsi_record(1, big[i], 12, data, 65536);
+        CHECK(scsi_ctl(&proc, &r) == -E2BIG);
+    }
+    /* ... before the bounce run is allocated and before any budget pause. */
+    CHECK(f.packets == issued && cd_bounce_allocs == big_allocs && g_ticks - big_t0 < 100 && proc.cd_scsi_debt_ms == big_debt);
+    proc.cd_scsi_debt_ms = 0;
+    /* The transfer bound per command (SPC-2/MMC-3 allocation and transfer
+     * lengths; READ CD by expected sector type and field selection). */
+    const struct { uint8_t cdb[12]; uint32_t bytes; } bound[] = {
+        { { 0x00 }, 0 }, { { 0x03, 0, 0, 0, 252 }, 252 }, { { 0x12, 0, 0, 0, 96 }, 96 }, { { 0x12, 0, 0, 1, 0 }, 256 },
+        { { 0x25 }, 8 }, { { 0x28, 0, 0, 0, 0, 0, 0, 0, 32 }, 65536 }, { { 0x2b, 0, 0, 0, 0, 9 }, 0 },
+        { { 0x43, 0, 0, 0, 0, 0, 0, 3, 0x24 }, 804 }, { { 0x5a, 0, 0x2a, 0, 0, 0, 0, 0xff, 0xff }, 65535 },
+        { { 0xad, 0, 0, 0, 0, 0, 0, 0, 0x10, 4 }, 4100 }, { { 0xbd, 0, 0, 0, 0, 0, 0, 0, 0, 8 }, 8 },
+        { { 0xbb, 0, 0xff, 0xff }, 0 }, { { 0x1b, 1, 0, 0, 1 }, 0 },
+        { { 0xbe, 2 << 2, 0, 0, 0, 0, 0, 0, 32, 0x10 }, 65536 },          /* Mode 1 user data */
+        { { 0xbe, 0, 0, 0, 0, 0, 0, 0, 1, 0x10 }, 2352 },                /* any type: CD-DA size */
+        { { 0xbe, 4 << 2, 0, 0, 0, 0, 0, 0, 1, 0xf8 }, 2352 },           /* Form 1, whole sector */
+        { { 0xbe, 3 << 2, 0, 0, 0, 0, 0, 0, 1, 0x30 }, 2340 },           /* formless: header + 2,336 */
+        { { 0xbe, 1 << 2, 0, 0, 0, 0, 0, 0, 2, 0xfc, 4 }, 2 * (2352 + 296 + 96) },
+        { { 0xbe, 0, 0, 0, 0, 0, 0, 0, 1, 0xf8, 2 }, 2352 + 16 },
+        { { 0xb9, 0, 0, 0, 2, 0, 0, 2, 75, 0xf8 }, 75 * 2352 > 65536 ? UINT32_MAX : 0 },
+        { { 0xb9, 0, 0, 0, 2, 10, 0, 2, 0, 0xf8 }, 0 },                   /* end before start: none */
+        { { 0xb9, 2 << 2, 0, 0, 2, 0, 0, 2, 3, 0x10 }, 3 * 2048 },
+        { { 0x28, 0, 0, 0, 0, 0, 0, 0, 33 }, UINT32_MAX }, { { 0x47 }, UINT32_MAX },
+    };
+    for (unsigned i = 0; i < sizeof(bound) / sizeof(bound[0]); i++) CHECK(atapi_passthrough_transfer(bound[i].cdb, 12) == bound[i].bytes);
+    /* Round 2 (F4): a pass-through REQUEST SENSE that consumes a UNIT
+     * ATTENTION keeps the medium-change notice for the poller: the kernel
+     * reads the whole fixed-format sense (allocation 18) and moves the
+     * media generation; the caller gets the bytes its allocation asked for. */
+    gen = d->block.media_generation;
+    f.sense_key = 6; f.asc = 0x28; f.ascq = 0; f.sense_info_valid = false;
+    uint8_t sense4[6] = { 0x03, 0, 0, 0, 4, 0 };
+    memset(cd_user + 4096, 0xcc, 64);
+    r = scsi_record(1, sense4, 6, data, 4);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 4 && !r.overrun);
+    CHECK(f.cdb[0] == 3 && f.cdb[4] == 18 && cd_user[4096] == 0x70 && (cd_user[4096 + 2] & 15) == 6 && cd_user[4096 + 4] == 0xcc);
+    CHECK(d->block.media_generation == gen + 1 && d->media == ATAPI_CHANGED && r.generation == gen + 1 && d->sense_key == 6);
+    /* NO SENSE moves nothing; an allocation of 18 into 8 bytes overruns 10. */
+    f.sense_key = 0; f.asc = 0;
+    CHECK(!atapi_ready(d) && d->media == ATAPI_READY);
+    gen = d->block.media_generation;
+    uint8_t sense18[6] = { 0x03, 0, 0, 0, 18, 0 };
+    r = scsi_record(1, sense18, 6, data, 8);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 8 && r.overrun == 10 && d->block.media_generation == gen && d->media == ATAPI_READY);
+    /* Round 2 (F7): while the drive plays CD audio (or holds a paused play)
+     * a command that may move the head is refused (EBUSY) after the drive
+     * confirmed the play (READ SUB-CHANNEL); INQUIRY, READ CAPACITY, TEST
+     * UNIT READY, REQUEST SENSE and READ SUB-CHANNEL go through (MMC-3 5.11).
+     * A play that ended on its own clears the record. */
+    read10[4] = 0; read10[5] = 21;
+    d->cd_playing = true; f.audio_status = 0x11;
+    unsigned subq = f.subchannel_packets; issued = f.packets;
+    r = scsi_record(1, read10, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == -EBUSY && f.subchannel_packets == subq + 1 && f.packets == issued + 1 && d->cd_playing);
+    const uint8_t keeps[][12] = { { 0x12, 0, 0, 0, 36 }, { 0x25 }, { 0x00 }, { 0x42, 0, 0x40, 1, 0, 0, 0, 0, 16 } };
+    for (unsigned i = 0; i < sizeof(keeps) / sizeof(keeps[0]); i++) {
+        r = scsi_record(1, keeps[i], 12, data, keeps[i][0] ? 64 : 0);
+        CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD);
+    }
+    CHECK(f.subchannel_packets == subq + 2 && d->cd_playing);     /* only the caller's own READ SUB-CHANNEL */
+    const uint8_t moves[][12] = { { 0x2b }, { 0xbe, 0, 0, 0, 0, 30, 0, 0, 1, 0x10 }, { 0xbb, 0, 0xff, 0xff }, { 0x43, 0, 0, 0, 0, 0, 0, 3, 0x24 } };
+    for (unsigned i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+        r = scsi_record(1, moves[i], 12, data, 4096);
+        CHECK(scsi_ctl(&proc, &r) == -EBUSY);
+    }
+    f.audio_status = 0x12;                                            /* paused: still owned */
+    r = scsi_record(1, read10, 10, data, 2048); CHECK(scsi_ctl(&proc, &r) == -EBUSY && d->cd_playing);
+    f.audio_status = 0x13; issued = f.packets;                        /* completed */
+    r = scsi_record(1, read10, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 2048 && !d->cd_playing && f.packets == issued + 2);
+    issued = f.packets;
+    CHECK(scsi_ctl(&proc, &r) == 0 && f.packets == issued + 1);       /* no further query */
+    /* Round 2 (F6): the per-process channel budget. A 12 s packet (the
+     * drive holds BSY while it spins up) leaves 12 s owed; the next call
+     * first pauses the excess over the 10 s burst; one pause is at most 5 s;
+     * time pays the debt back. */
+    proc.cd_scsi_debt_ms = 0; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks;
+    f.spinup_ms = 12000;
+    uint64_t t0 = g_ticks;
+    r = scsi_record(1, read10, 10, data, 2048);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 2048 && g_ticks - t0 >= 12000 && g_ticks - t0 < 12100);
+    CHECK(proc.cd_scsi_debt_ms >= 12000 && proc.cd_scsi_debt_ms < 12100);
+    t0 = g_ticks;
+    r = scsi_record(1, tur, 6, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == 0 && g_ticks - t0 >= 2000 && g_ticks - t0 < 2100);
+    CHECK(proc.cd_scsi_debt_ms >= CIUKI_CD_SCSI_BURST_MS && proc.cd_scsi_debt_ms < CIUKI_CD_SCSI_BURST_MS + 100);
+    proc.cd_scsi_debt_ms = 40000; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks; t0 = g_ticks;
+    CHECK(scsi_ctl(&proc, &r) == 0 && g_ticks - t0 >= 5000 && g_ticks - t0 < 5100);
+    CHECK(proc.cd_scsi_debt_ms == CIUKI_CD_SCSI_BURST_MS + 5000);   /* capped: no indefinite debt */
+    proc.cd_scsi_debt_ms = 15000; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks - 6000; t0 = g_ticks;
+    CHECK(scsi_ctl(&proc, &r) == 0 && g_ticks - t0 < 100 && proc.cd_scsi_debt_ms < 9100);
+    /* Steady state: packets back to back, each holding the channel 2 s (a
+     * drive's retries on mastered-unreadable sectors). The first 10 s pass
+     * unpaced; after that the process owns the channel about half of the
+     * time: 30 packets (60 s of channel time) take about 110 s. */
+    proc.cd_scsi_debt_ms = 0; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks; t0 = g_ticks;
+    uint64_t burst_end = 0;
+    for (unsigned i = 0; i < 30; i++) {
+        uint64_t c0 = g_ticks;
+        f.spinup_ms = 2000; r = scsi_record(1, read10, 10, data, 2048);
+        CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 2048);
+        CHECK(g_ticks - c0 >= 2000 && g_ticks - c0 <= 2000 + 5000 + 100);
+        CHECK(proc.cd_scsi_debt_ms <= CIUKI_CD_SCSI_BURST_MS + 5000);
+        if (i == 4) burst_end = g_ticks;
+    }
+    CHECK(burst_end - t0 >= 10000 && burst_end - t0 < 10300);      /* five packets, no pause */
+    CHECK(g_ticks - t0 >= 105000 && g_ticks - t0 <= 115000);
+    /* Packets longer than one pause (8 s each): each is followed by a full
+     * 5 s pause and the debt stays at its cap. */
+    proc.cd_scsi_debt_ms = 0; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks; t0 = g_ticks;
+    for (unsigned i = 0; i < 6; i++) {
+        f.spinup_ms = 8000; r = scsi_record(1, read10, 10, data, 2048);
+        CHECK(scsi_ctl(&proc, &r) == 0 && proc.cd_scsi_debt_ms <= CIUKI_CD_SCSI_BURST_MS + 5000);
+    }
+    CHECK(g_ticks - t0 >= 6 * 8000 + 4 * 5000 && g_ticks - t0 <= 6 * 8000 + 4 * 5000 + 1000);
+    /* Time without the channel pays back: idle 15 s, no pause. */
+    proc.cd_scsi_stamp_ms = (uint32_t)g_ticks - 15000; t0 = g_ticks; r = scsi_record(1, tur, 6, 0, 0);
+    CHECK(scsi_ctl(&proc, &r) == 0 && g_ticks - t0 < 100 && proc.cd_scsi_debt_ms < 100);
+    /* Round 2 (F6): the fair hand-off. Another task waited for the channel
+     * during the packet: the caller returns only once a waiter owns it, or
+     * after ATAPI_HANDOFF_MS; without a waiter it never waits. */
+    struct ata_channel *ch = &f.disk.channel;
+    handoff_task = (struct task){ .id = 9, .state = T_READY };
+    memset(&handoff_waiter, 0, sizeof(handoff_waiter));
+    handoff_waiter.task = &handoff_task; handoff_waiter.queue = &ch->mutex.wait;
+    handoff_channel = ch; handoff_sleeps = 0;
+    proc.cd_scsi_debt_ms = 0; proc.cd_scsi_stamp_ms = (uint32_t)g_ticks;
+    ch->mutex.wait.head = &handoff_waiter; on_sleep = handoff_take;
+    CHECK(scsi_ctl(&proc, &r) == 0 && handoff_sleeps == 1 && ch->mutex.owner == &handoff_task && !ch->mutex.wait.head);
+    on_sleep = 0; ch->mutex.owner = 0;                                 /* the waiter's turn ends */
+    ch->mutex.wait.head = &handoff_waiter; t0 = g_ticks;
+    CHECK(scsi_ctl(&proc, &r) == 0 && g_ticks - t0 >= ATAPI_HANDOFF_MS && g_ticks - t0 < ATAPI_HANDOFF_MS + 10);
+    ch->mutex.wait.head = 0; t0 = g_ticks;
+    CHECK(scsi_ctl(&proc, &r) == 0 && g_ticks - t0 < 5 && !ch->mutex.owner);
     /* Record validation. */
     issued = f.packets;
     r = scsi_record(1, inquiry, 6, data, 36); r.cdb_length = 0; CHECK(scsi_ctl(&proc, &r) == -EINVAL);
@@ -1402,6 +1599,20 @@ static void test_media_cd_scsi(void)
     CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_CHECK_CONDITION && (r.sense[2] & 15) == 2 && r.sense[12] == 0x3a);
     CHECK(d->media == ATAPI_NO_MEDIUM);
     f.no_medium = false;
+    /* Round 2 (F2): the drain is bounded by the packet's own transfer. A
+     * drive that sends more than its allocation length (INQUIRY 36 asked,
+     * 16-byte buffer: 20 bytes may be drained; this drive sends 4 more in a
+     * second phase) violates the protocol: the call fails, nothing beyond
+     * the buffer reaches the caller. */
+    {
+        uint8_t inq36[6] = { 0x12, 0, 0, 0, 36, 0 };
+        memset(cd_user + 4096, 0xcc, 64);
+        f.extra_phase = 4;
+        r = scsi_record(1, inq36, 6, data, 16);
+        CHECK(scsi_ctl(&proc, &r) == -EIO && !r.done && !r.overrun);
+        bool untouched = true; for (unsigned i = 16; i < 64; i++) if (cd_user[4096 + i] != 0xcc) untouched = false;
+        CHECK(untouched && !f.extra_phase && !cd_bounce_pages_out);
+    }
     /* A transport failure is EIO with no sense; the quarantined unit then
      * refuses without a packet. */
     f.timeout = true;
@@ -1414,4 +1625,5 @@ static void test_media_cd_scsi(void)
     cd_bounce_mode = false;
     storage_destroy(&optical_store);
     puts("PASS fx-safedisc /dev/media MEDIA_CD_SCSI: INQUIRY/TUR/READ(10)/READ CD Mode 1 (2048 and 2352)/SET CD SPEED, mastered unreadable sectors as CHECK CONDITION 03/11/05 with the LBA and the unit kept up, refused write/format/MODE SELECT/eject/stop/tray lock/analog audio/key exchange/vendor packets before any packet (logged once), record validation, bounce run freed on every path, no-medium sense, transport failure EIO");
+    puts("PASS fx-safedisc round 2 MEDIA_CD_SCSI: overrun drained and reported, never a reset (INQUIRY 36 into 16 and 0, 40 times; odd split; READ(10) 2 into 1), E2BIG above 64 KiB, transfer bounds, START STOP power conditions refused, SET CD SPEED medium deadline, REQUEST SENSE keeps the unit attention, CD audio play kept (EBUSY), per-process budget, fair hand-off");
 }

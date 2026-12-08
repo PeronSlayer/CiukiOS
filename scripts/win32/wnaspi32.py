@@ -35,7 +35,9 @@ def build(out, base, flags):
     resource = rc.with_suffix('.res')
     subprocess.run(['llvm-rc', '/fo', str(resource), str(rc)], check=True)
     image = out / 'wnaspi32.dll'
-    subprocess.run(list(map(str, ['lld-link', '/machine:x86', '/dll', '/noentry', '/nodefaultlib', '/safeseh:no',
+    # fx-safedisc round 2 (F8, F9): the adapter scan runs at DLL_PROCESS_ATTACH
+    # and DLL_PROCESS_DETACH closes /dev/media (WnaspiMain).
+    subprocess.run(list(map(str, ['lld-link', '/machine:x86', '/dll', '/entry:WnaspiMain@12', '/nodefaultlib', '/safeseh:no',
         '/base:' + hex(base), '/timestamp:0', '/incremental:no', '/subsystem:windows,4.0', '/osversion:4.0',
         '/def:' + str(definition), '/out:' + str(image), obj, resource, *libraries, out / 'ntdll.lib'])), check=True)
     raw = image.read_bytes()

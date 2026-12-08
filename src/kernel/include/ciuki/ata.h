@@ -136,7 +136,6 @@ struct ata_device {
     uint8_t last_sense[ATAPI_SENSE_BYTES];
     uint8_t last_sense_bytes;
     uint32_t passthrough_refused[8];
-    uint64_t passthrough_packets, passthrough_checks;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
@@ -287,13 +286,37 @@ int atapi_cd_position(struct ata_device *, uint32_t generation, uint8_t *audio_s
 int atapi_cd_load(struct ata_device *);                     /* START STOP UNIT LoEj=1 Start=1 */
 /* fx-safedisc: the MEDIA_CD_SCSI pass-through. atapi_passthrough_allowed
  * names the read-only opcodes a caller may send (no data-out command, no
- * eject or medium lock); atapi_packet_sense sends one such packet like
- * atapi_packet and, when it ends in CHECK CONDITION (-FS_EIO with the drive
- * still up), copies the drive's sense to sense and its length to
- * sense_bytes (0 otherwise). Never retried. */
+ * eject or medium lock, START STOP UNIT only as a plain spin-up);
+ * atapi_passthrough_transfer is the most data-in bytes the packet itself
+ * asks for (allocation length, or blocks times the largest sector size;
+ * UINT32_MAX above ATAPI_MAX_BYTES). atapi_passthrough sends one such
+ * packet, never retried and always by PIO (round 2, F1). Data the drive
+ * sends beyond `capacity`, up to the packet's own transfer, is read and
+ * discarded and counted in `overrun` (round 2, F2: Linux's ATAPI drain,
+ * ASPI's data overrun); it is never an HSM failure. A CHECK CONDITION with
+ * the unit still up returns -FS_EIO with the drive's sense in `sense`
+ * (`sense_bytes` 0 otherwise). Returns -FS_EOPNOTSUPP for a command outside
+ * the list, -FS_EFBIG for a transfer above ATAPI_MAX_BYTES and -FS_EBUSY for
+ * a command that would end the drive's audio play (F7). `held_ms` is the
+ * channel ownership time of the call and `contended` whether another task
+ * waited for the channel meanwhile (F6). */
+struct atapi_passthrough {
+    uint32_t drain;        /* internal: the bytes the drive may send beyond the buffer */
+    uint32_t done;         /* bytes placed in the buffer */
+    uint32_t overrun;      /* bytes read beyond the buffer and discarded */
+    uint32_t held_ms;
+    bool contended;
+    uint32_t sense_bytes;
+    uint8_t sense[ATAPI_SENSE_BYTES];
+};
+/* F6: after a pass-through packet that another task waited for, the caller
+ * waits until a waiter owns the channel, at most this long (fair hand-off). */
+#define ATAPI_HANDOFF_MS 50u
 bool atapi_passthrough_allowed(const uint8_t *packet, unsigned length);
-int atapi_packet_sense(struct ata_device *, const uint8_t *packet, unsigned length, void *buffer,
-                       uint32_t capacity, uint32_t *done, uint8_t sense[ATAPI_SENSE_BYTES], uint32_t *sense_bytes);
+uint32_t atapi_passthrough_transfer(const uint8_t *packet, unsigned length);
+int atapi_passthrough(struct ata_device *, const uint8_t *packet, unsigned length, void *buffer,
+                      uint32_t capacity, struct atapi_passthrough *);
+uint32_t atapi_clock_ms(struct ata_device *); /* the channel clock, for the per-process budget */
 int atapi_cd_range_check(const struct atapi_toc *, uint32_t lba, uint32_t sectors); /* audio only */
 void atapi_lba_to_msf(uint32_t lba, uint8_t msf[3]);
 uint32_t atapi_msf_to_lba(const uint8_t msf[3]);

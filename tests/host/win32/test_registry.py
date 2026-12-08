@@ -143,6 +143,9 @@ class RegistryTests(unittest.TestCase):
     def test_fx_followups8_separator_only_delete_name(self):
         self.assertIn('PASS fx-followups8 RegDeleteKey of a separator-only name',self.execute('separator-delete'))
     def test_xp_maximum_allowed_for_standard_users(self):self.execute('xp-access')  # sec-user-05
+    def test_fx_safedisc_configuration_manager_keys(self):
+        # fx-safedisc round 2 (D3): the CD-ROM drives' Windows 98 SE keys, volatile and read-only
+        self.assertIn('PASS fx-safedisc round 2 Configuration Manager keys',self.execute('cd-enum'))
 
     def test_f5_20a_decided_exports_in_facades(self):
         coverage=json.loads((self.out/'builtin/upper-coverage.json').read_text())

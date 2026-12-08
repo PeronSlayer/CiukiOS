@@ -5205,7 +5205,11 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_CD_SCSI_MAX_BYTES", CIUKI_CD_SCSI_MAX_BYTES, 65536u},
     {"constant.CIUKI_CD_SCSI_GOOD", CIUKI_CD_SCSI_GOOD, 0u},
     {"constant.CIUKI_CD_SCSI_CHECK_CONDITION", CIUKI_CD_SCSI_CHECK_CONDITION, 2u},
-    {"sizeof.ciuki_media_cd_scsi", sizeof(struct ciuki_media_cd_scsi), 76u},
+    /* fx-safedisc round 2: the per-process channel budget's burst (F6) and
+     * the overrun count (F2); the record grows from 76 to 80 bytes before
+     * its first release. */
+    {"constant.CIUKI_CD_SCSI_BURST_MS", CIUKI_CD_SCSI_BURST_MS, 10000u},
+    {"sizeof.ciuki_media_cd_scsi", sizeof(struct ciuki_media_cd_scsi), 80u},
     {"alignof.ciuki_media_cd_scsi", _Alignof(struct ciuki_media_cd_scsi), 4u},
     {"offsetof.ciuki_media_cd_scsi.version", __builtin_offsetof(struct ciuki_media_cd_scsi, version), 0u},
     {"offsetof.ciuki_media_cd_scsi.size", __builtin_offsetof(struct ciuki_media_cd_scsi, size), 4u},
@@ -5216,10 +5220,11 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_cd_scsi.buffer", __builtin_offsetof(struct ciuki_media_cd_scsi, buffer), 36u},
     {"offsetof.ciuki_media_cd_scsi.buffer_bytes", __builtin_offsetof(struct ciuki_media_cd_scsi, buffer_bytes), 40u},
     {"offsetof.ciuki_media_cd_scsi.done", __builtin_offsetof(struct ciuki_media_cd_scsi, done), 44u},
-    {"offsetof.ciuki_media_cd_scsi.status", __builtin_offsetof(struct ciuki_media_cd_scsi, status), 48u},
-    {"offsetof.ciuki_media_cd_scsi.sense_bytes", __builtin_offsetof(struct ciuki_media_cd_scsi, sense_bytes), 52u},
-    {"offsetof.ciuki_media_cd_scsi.sense", __builtin_offsetof(struct ciuki_media_cd_scsi, sense), 56u},
-    {"offsetof.ciuki_media_cd_scsi.reserved", __builtin_offsetof(struct ciuki_media_cd_scsi, reserved), 74u},
+    {"offsetof.ciuki_media_cd_scsi.overrun", __builtin_offsetof(struct ciuki_media_cd_scsi, overrun), 48u},
+    {"offsetof.ciuki_media_cd_scsi.status", __builtin_offsetof(struct ciuki_media_cd_scsi, status), 52u},
+    {"offsetof.ciuki_media_cd_scsi.sense_bytes", __builtin_offsetof(struct ciuki_media_cd_scsi, sense_bytes), 56u},
+    {"offsetof.ciuki_media_cd_scsi.sense", __builtin_offsetof(struct ciuki_media_cd_scsi, sense), 60u},
+    {"offsetof.ciuki_media_cd_scsi.reserved", __builtin_offsetof(struct ciuki_media_cd_scsi, reserved), 78u},
     /* F1-43: literal copied media contract. */
     {"constant.CIUKI_MEDIA_VERSION", CIUKI_MEDIA_VERSION, 2u},
     {"constant.CIUKI_MEDIA_VERSION_1", CIUKI_MEDIA_VERSION_1, 1u},

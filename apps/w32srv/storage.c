@@ -230,7 +230,13 @@ int wr_load(struct wr_server *s)
     wr_hive_pending(s);   /* fx-xf5: a RegReplaceKey of HKEY_LOCAL_MACHINE takes effect at this start */
     wr_loaded_restore(s); /* fx-xf5 round 2: the changed loaded hives come back */
     s->roots[2]=wr_add_key(s,NULL,"HKCC",2);s->roots[3]=wr_add_key(s,NULL,"HKDD",3);
-    return s->roots[2] && s->roots[3] && wr_defaults(s,640,480,16);
+    if(!s->roots[2] || !s->roots[3] || !wr_defaults(s,640,480,16))return 0;
+    /* fx-safedisc round 2 (D3): the CD-ROM drives' Configuration Manager
+     * keys, volatile, made at each start as Windows 98 makes them. A drive
+     * that cannot be published is logged; the registry starts regardless. */
+    struct wr_cd_drive drives[WR_CD_DRIVES];
+    if(!wr_hardware(s,drives,wr_cd_probe(drives,WR_CD_DRIVES)))s->io.log(s->io.opaque,"[win32] registry cd-enum incomplete");
+    return 1;
 }
 
 /* Load and validate the new hive before replacing any active identity.

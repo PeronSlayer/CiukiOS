@@ -26,6 +26,7 @@ static uint32_t flags = 0x200;
 static unsigned schedules, yields, masks, unmasks, wakes;
 static void (*on_schedule)(void);
 static void (*on_yield)(void);
+static void (*on_sleep)(void); /* fx-safedisc round 2: runs after each task_sleep_ms */
 static bool masked[16];
 static irq_handler_t handlers[16];
 static struct task actor = { .id = 1, .state = T_RUNNING };
@@ -152,6 +153,7 @@ void task_sleep_ms(uint32_t ms)
 {
     CHECK(flags & 0x200);
     g_ticks += ms ? ms : 1;
+    if (on_sleep) on_sleep();
     if (survivor_started) {
         uint32_t *data = (uint32_t *)user_pages[0];
         data[0] += ms;

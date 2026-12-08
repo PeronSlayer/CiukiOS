@@ -12,8 +12,10 @@
  * Addressing, as Windows 98's IDE port driver presents ATAPI devices: one
  * host adapter per IDE channel that has an optical drive, numbered in
  * channel order; target = unit on the channel (0 master, 1 slave); LUN 0.
- * The adapter count is taken once per process (Windows 98 reads it at
- * load); there is no rescan.
+ * The adapter count is taken once per process at DLL_PROCESS_ATTACH, as
+ * Windows 98 reads it at load (round 2, F8: no lock on any later call);
+ * there is no rescan. DLL_PROCESS_DETACH closes the /dev/media descriptor
+ * (F9: a FreeLibrary/LoadLibrary cycle leaks none).
  *
  * Commands: SC_HA_INQUIRY, SC_GET_DEV_TYPE, SC_EXEC_SCSI_CMD, SC_ABORT_SRB,
  * SC_RESET_DEV and SC_GET_DISK_INFO, as Windows 98's APIX; any other
@@ -23,7 +25,13 @@
  * with its own sense (a disc's mastered unreadable sectors answer MEDIUM
  * ERROR as on Windows 98). Only the read-only commands the kernel admits
  * reach the drive; any other is answered as a drive without that command
- * answers (ILLEGAL REQUEST, 20/00) and named once in the log.
+ * answers (ILLEGAL REQUEST, 20/00) and named once in the log. Data the drive
+ * sent beyond SRB_BufLen (the kernel discards it) completes SS_COMP with
+ * HASTAT_DO_DU, as Windows 98's APIX reports a data overrun to a Win32
+ * caller that set a direction flag (SS_ERR without one); a command the
+ * kernel holds back while the drive plays CD audio answers SS_ASPI_IS_BUSY
+ * (the MS-DOS CD-ROM Extensions' busy error); a command whose own transfer
+ * exceeds the adapter's 64 KiB answers SS_BUFFER_TO_BIG.
  *
  * Completion: execute and reset requests run synchronously, fill the SRB,
  * then signal SRB_EVENT_NOTIFY's event or call SRB_POSTING's routine, and
@@ -48,10 +56,12 @@
 
 #ifdef W32_HOST_MODEL
 int aspi_host_open(void);
+int aspi_host_close(int fd);
 int aspi_host_ctl(int fd, uint32_t op, void *record, uint32_t bytes);
 BOOL aspi_host_set_event(HANDLE event);
 void aspi_host_diag(const char *reason);
 static int media_open(void) { return aspi_host_open(); }
+static void media_close(int fd) { (void)aspi_host_close(fd); }
 static int media_ctl(int fd, uint32_t op, void *record, uint32_t bytes) { return aspi_host_ctl(fd, op, record, bytes); }
 static BOOL set_event(HANDLE event) { return aspi_host_set_event(event); }
 static void diag(const char *reason) { aspi_host_diag(reason); }
@@ -64,6 +74,7 @@ static int native(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d
   return r;
 }
 static int media_open(void) { return native(CIUKI_SYS_OPEN, (uintptr_t)"/dev/media", O_RDONLY | O_CLOEXEC, 0, 0); }
+static void media_close(int fd) { (void)native(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0, 0); }
 static int media_ctl(int fd, uint32_t op, void *record, uint32_t bytes) {
   return native(CIUKI_SYS_DEVCTL, (uint32_t)fd, op, (uintptr_t)record, bytes);
 }
@@ -71,18 +82,18 @@ static BOOL set_event(HANDLE event) { return SetEvent(event); }
 static void diag(const char *reason) { w32_diag("warning", "wnaspi32.dll", reason); }
 #endif
 
-/* Process-wide state, built once on first use under a spin lock (the calls
- * it guards are short devctls): the /dev/media descriptor, the optical
- * slots holding a drive and the channel of each host adapter. */
-static volatile int32_t lock_word;
-static int media_fd = -1, scanned;
+/* Process-wide state, built once at DLL_PROCESS_ATTACH (the loader runs it
+ * before any thread can call the DLL) and read-only afterwards: the
+ * /dev/media descriptor, the optical slots holding a drive and the channel
+ * of each host adapter. Round 2 (F8): the first-use spin lock is gone; a
+ * TIME_CRITICAL thread spinning on it while a lower-priority holder was
+ * preempted could livelock a uniprocessor. */
+static int media_fd = -1;
 static uint32_t drive_slots; /* bit per optical slot holding a drive */
 static uint8_t ha_channel[ASPI_MAX_HA];
 static unsigned ha_count;
 static uint32_t logged; /* one bit per reason below, each logged once */
 
-static void lock(void) { while (__atomic_exchange_n(&lock_word, 1, __ATOMIC_ACQUIRE)) {} }
-static void unlock(void) { __atomic_store_n(&lock_word, 0, __ATOMIC_RELEASE); }
 static void note_once(unsigned bit, const char *reason) {
   if (!(__atomic_fetch_or(&logged, 1u << bit, __ATOMIC_RELAXED) & (1u << bit))) diag(reason);
 }
@@ -97,21 +108,26 @@ static void text16(uint8_t out[16], const char *s) {
   for (; i < 16; i++) out[i] = ' ';
 }
 
-static void ensure_scan(void) {
-  lock();
-  if (!scanned) {
-    scanned = 1;
-    media_fd = media_open();
-    if (media_fd < 0) note_once(0, "aspi-media-unavailable");
-    else
-      for (uint32_t slot = 0; slot < ASPI_SLOTS; slot++) {
-        struct ciuki_media_cd_state s = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(s), .slot = slot};
-        if (!media_ctl(media_fd, MEDIA_CD_STATE, &s, sizeof(s)) && s.present) drive_slots |= 1u << slot;
-      }
-    for (unsigned channel = 0; channel < ASPI_SLOTS / ASPI_UNITS && ha_count < ASPI_MAX_HA; channel++)
-      if ((drive_slots >> (channel * ASPI_UNITS)) & ((1u << ASPI_UNITS) - 1)) ha_channel[ha_count++] = (uint8_t)channel;
+static void scan(void) {
+  media_fd = media_open();
+  if (media_fd < 0) note_once(0, "aspi-media-unavailable");
+  else
+    for (uint32_t slot = 0; slot < ASPI_SLOTS; slot++) {
+      struct ciuki_media_cd_state s = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(s), .slot = slot};
+      if (!media_ctl(media_fd, MEDIA_CD_STATE, &s, sizeof(s)) && s.present) drive_slots |= 1u << slot;
+    }
+  for (unsigned channel = 0; channel < ASPI_SLOTS / ASPI_UNITS && ha_count < ASPI_MAX_HA; channel++)
+    if ((drive_slots >> (channel * ASPI_UNITS)) & ((1u << ASPI_UNITS) - 1)) ha_channel[ha_count++] = (uint8_t)channel;
+}
+/* The DLL entry point (lld-link /entry:WnaspiMain@12). */
+BOOL W32API WnaspiMain(void *module, DWORD why, void *reserved) {
+  (void)module; (void)reserved;
+  if (why == 1) scan(); /* DLL_PROCESS_ATTACH */
+  else if (!why) {      /* DLL_PROCESS_DETACH */
+    if (media_fd >= 0) media_close(media_fd);
+    media_fd = -1; drive_slots = 0; ha_count = 0;
   }
-  unlock();
+  return 1;
 }
 /* The optical slot of (adapter, target, LUN), or -1: no such device. */
 static int slot_of(uint8_t ha, uint8_t target, uint8_t lun) {
@@ -124,7 +140,6 @@ static int slot_of(uint8_t ha, uint8_t target, uint8_t lun) {
  * no adapter exists (the Adaptec reference's SS_NO_ADAPTERS is not what
  * Windows 98 SE returns). */
 DWORD ASPI_CDECL GetASPI32SupportInfo(void) {
-  ensure_scan();
   return ha_count ? (SS_COMP << 8) | ha_count : SS_FAILED_INIT << 8;
 }
 DWORD ASPI_CDECL GetASPI32DLLVersion(void) { return ASPI_DLL_VERSION; }
@@ -139,62 +154,89 @@ static void complete(struct aspi_header *h, uint32_t post_proc) {
     post(h);
   }
 }
-static void synth_sense(struct aspi_exec *x, uint8_t key, uint8_t asc, uint8_t ascq) {
+/* Round 2 (F9): every SRB field the request depends on is read once; a
+ * concurrent writer in the caller's process cannot change a length between
+ * its check and its use. */
+static uint8_t snap8(const uint8_t *p) { return *(const volatile uint8_t *)p; }
+static uint32_t snap32(const void *p) {
+  const volatile uint8_t *b = p;
+  return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+static void synth_sense(struct aspi_exec *x, uint32_t sense_len, uint8_t key, uint8_t asc, uint8_t ascq) {
   uint8_t sense[18] = {0x70, 0, key, 0, 0, 0, 0, 10, 0, 0, 0, 0, asc, ascq};
-  uint32_t n = x->sense_len < sizeof(x->sense) ? x->sense_len : sizeof(x->sense);
+  uint32_t n = sense_len < sizeof(x->sense) ? sense_len : sizeof(x->sense);
   if (n > sizeof(sense)) n = sizeof(sense);
   copy(x->sense, sense, n);
   x->targ_stat = ASPI_STATUS_CHKCOND;
 }
 static uint8_t exec(struct aspi_exec *x) {
+  uint8_t ha = snap8(&x->h.ha), flags = snap8(&x->h.flags), target = snap8(&x->target), lun = snap8(&x->lun);
+  uint8_t cdb_len = snap8(&x->cdb_len), sense_len = snap8(&x->sense_len);
+  uint32_t buf_len = snap32(&x->buf_len), buf_pointer = snap32(&x->buf_pointer);
   x->ha_stat = HASTAT_OK; x->targ_stat = ASPI_STATUS_GOOD;
-  if (x->h.ha >= ha_count) return SS_INVALID_HA;
-  int slot = slot_of(x->h.ha, x->target, x->lun);
+  if (ha >= ha_count) return SS_INVALID_HA;
+  int slot = slot_of(ha, target, lun);
   if (slot < 0) return SS_NO_DEVICE;
-  if (!x->cdb_len || x->cdb_len > sizeof(x->cdb) || (x->h.flags & SRB_DIR_IN && x->h.flags & SRB_DIR_OUT) ||
-      ((x->h.flags & SRB_EVENT_NOTIFY) && (x->h.flags & SRB_POSTING)) || (x->buf_len && !x->buf_pointer))
+  if (!cdb_len || cdb_len > sizeof(x->cdb) || (flags & SRB_DIR_IN && flags & SRB_DIR_OUT) ||
+      ((flags & SRB_EVENT_NOTIFY) && (flags & SRB_POSTING)) || (buf_len && !buf_pointer))
     return SS_INVALID_SRB;
-  if (x->buf_len > ASPI_MAX_TRANSFER) return SS_BUFFER_TO_BIG;
-  uint32_t requested = x->buf_len;
-  if (x->h.flags & SRB_DIR_OUT && x->buf_len) {
+  if (buf_len > ASPI_MAX_TRANSFER) return SS_BUFFER_TO_BIG;
+  int residual = (flags & SRB_ENABLE_RESIDUAL_COUNT) != 0;
+  if (flags & SRB_DIR_OUT && buf_len) {
     /* No data-out command reaches an optical drive (the kernel list is
      * read-only): answer as a drive without the command does. */
     note_once(3, "aspi-data-out-refused");
-    synth_sense(x, 5, 0x20, 0);
+    synth_sense(x, sense_len, 5, 0x20, 0);
+    if (residual) x->buf_len = buf_len;
     return SS_ERR;
   }
   struct ciuki_media_cd_scsi r = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(r), .slot = (uint32_t)slot,
-                                  .cdb_length = x->cdb_len, .buffer = x->buf_pointer, .buffer_bytes = x->buf_len};
-  copy(r.cdb, x->cdb, x->cdb_len);
+                                  .cdb_length = cdb_len, .buffer = buf_pointer, .buffer_bytes = buf_len};
+  copy(r.cdb, x->cdb, cdb_len);
   int e = media_ctl(media_fd, MEDIA_CD_SCSI, &r, sizeof(r));
   if (e == -EPERM) {
     note_once(4, "aspi-command-refused");
-    synth_sense(x, 5, 0x20, 0);
+    synth_sense(x, sense_len, 5, 0x20, 0);
+    if (residual) x->buf_len = buf_len;
     return SS_ERR;
   }
   if (e == -ENODEV) return SS_NO_DEVICE;
   if (e == -ENOMEM) return SS_INSUFFICIENT_RESOURCES;
+  if (e == -E2BIG) { note_once(7, "aspi-transfer-too-big"); return SS_BUFFER_TO_BIG; }
+  if (e == -EBUSY) { note_once(8, "aspi-cd-audio-busy"); return SS_ASPI_IS_BUSY; }
   if (e == -EINVAL || e == -EFAULT) return SS_INVALID_SRB;
-  if (e) { note_once(5, "aspi-transport-error"); x->ha_stat = HASTAT_SEL_TO; return SS_ERR; }
+  /* Round 2 (F9): a transport failure (timeout, failed channel) is the
+   * command timing out, not a selection timeout (no device). */
+  if (e) { note_once(5, "aspi-transport-error"); x->ha_stat = HASTAT_COMMAND_TIMEOUT; return SS_ERR; }
   if (r.status == CIUKI_CD_SCSI_CHECK_CONDITION) {
-    uint32_t n = x->sense_len < sizeof(x->sense) ? x->sense_len : sizeof(x->sense);
+    uint32_t n = sense_len < sizeof(x->sense) ? sense_len : sizeof(x->sense);
     if (n > r.sense_bytes) n = r.sense_bytes;
     copy(x->sense, r.sense, n);
     x->targ_stat = ASPI_STATUS_CHKCOND;
+    if (residual) x->buf_len = buf_len;
     return SS_ERR;
+  }
+  if (r.overrun) {
+    /* Round 2 (F2): the drive offered more than SRB_BufLen; the buffer
+     * holds the first SRB_BufLen bytes. Windows 98 APIX: HASTAT_DO_DU with
+     * SS_COMP for a Win32 caller that set a direction flag, SS_ERR
+     * otherwise (docs/validation/fx-safedisc.md). */
+    note_once(9, "aspi-data-overrun");
+    x->ha_stat = HASTAT_DO_DU;
+    if (residual) x->buf_len = 0;
+    return flags & (SRB_DIR_IN | SRB_DIR_OUT) ? SS_COMP : SS_ERR;
   }
   /* A short transfer completes good with HASTAT_OK (as Wine; Windows 98's
    * APIX may report HASTAT_DO_DU with SS_COMP, a value no caller that runs
    * on Windows 98 with a drive returning fewer bytes can depend on); the
    * residual count, when enabled, carries the bytes not transferred. */
-  if (x->h.flags & SRB_ENABLE_RESIDUAL_COUNT) x->buf_len = requested - r.done;
+  if (residual) x->buf_len = buf_len - r.done;
   return SS_COMP;
 }
 
 DWORD ASPI_CDECL SendASPI32Command(void *request) {
   struct aspi_header *h = request;
   if (!h) return SS_INVALID_SRB;
-  ensure_scan();
   if (!ha_count) return SS_FAILED_INIT; /* Windows 98: the SRB is not touched */
   switch (h->cmd) {
   case SC_EXEC_SCSI_CMD: {

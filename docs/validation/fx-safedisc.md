@@ -1,4 +1,4 @@
-# fx-safedisc: SafeDisc 2 as Windows 98 runs it (round 1, 2026-12-08)
+# fx-safedisc: SafeDisc 2 as Windows 98 runs it (rounds 1 and 2, 2026-12-08)
 
 Directive: `docs/directives/fx-safedisc.md`. Owner decision 2026-12-08 14:55:
 support SafeDisc 2 without bypassing, cracking or patching it; CiukiOS provides
@@ -29,6 +29,12 @@ protection code, no game bytes and no Microsoft code or data.
 | BOS | SabreTools BinaryObjectScanner `Macrovision.SafeDisc.cs` | file names per version; CLCD16/CLCD32 appear on 9x only |
 | SDS | RibShark/SafeDiscShim, https://github.com/RibShark/SafeDiscShim | the NT driver interface exists and is replaceable in user mode (interface level only) |
 | MS | MS07-067, CVE-2007-5587 | the NT driver's interface was a privilege-escalation vector |
+| MSX | Microsoft MS-DOS CD-ROM Extensions 2.1 specification (`MSCDEX21.DOC`), https://data.phys.ucalgary.ca/sort_by_instrument/other/poca/eu9900/005/IN2000/CDROM/MSCDEX21.DOC | round 2 (F7): "Device drivers should fail all requests to the physical device that require head movement when the device is playing and return the request with this bit [busy] and the error bit set" |
+| MMC3 | T10 MMC-3 r10g, https://www.13thmonkey.org/documentation/SCSI/mmc3r10g.pdf, §5.11 PLAY AUDIO(10), §5.19 START STOP UNIT (Power Conditions), §5.26 READ SUB-CHANNEL (Table 219 audio status), §6.1.5 READ CD field sizes | round 2 (F2 transfer bounds, F3, F7) |
+| LX | Linux v6.12 `drivers/ata/libata-scsi.c` (`ata_scsi_dma_need_drain`, `atapi_xlat`), `libata-sff.c` (`atapi_pio_bytes` drain of the bytes beyond the buffer), `include/linux/libata.h`, https://github.com/torvalds/linux/tree/v6.12/drivers/ata; CVE-2017-14991 (sg reserve buffer not zeroed) | round 2 (F1, F2): PIO drain instead of a channel reset; zeroed bounce |
+| RK31 | Microsoft Windows 98 Resource Kit, chapter 31 "Windows 98 Registry" (`build/rskt/wrkc31_5.htm`): "HKEY_DYN_DATA … The Config Manager subkey, sometimes referred to as the hardware tree, is a record in RAM of the current system configuration … created every time the system starts"; "Enum Subtree in HKEY_LOCAL_MACHINE … device type, assigned drive letter, hardware ID, and device manufacturer" | round 2 (D3) |
+| KB | Microsoft KB 250568, "Description of the HKEY_DYN_DATA Registry Key in Windows 95, Windows 98, and Windows 98 Second Edition", https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/250/568.HTM | round 2 (D3): the hardware tree is in RAM, made at every start |
+| CLS | Microsoft Learn, "System-Defined Device Setup Classes Available to Vendors", https://learn.microsoft.com/en-us/windows-hardware/drivers/install/system-defined-device-setup-classes-available-to-vendors | round 2 (D3): CDROM `{4d36e965-…}`, HDC `{4d36e96a-…}` |
 
 No public trace of SafeDisc 2.51 (GTA III) on Windows 9x was found. The
 evidence covers 2.05.030, 2.10.030 and 2.30.033; 2.51 must be confirmed on the
@@ -46,7 +52,7 @@ owner's disc (section 6).
 | 6. Debugger checks | Kernel-debugger presence tests at ring 0 and device-name opens (`\\.\SICE` and similar) | VMM; CreateFile | device opens fail as on a machine without a debugger; the ring-0 tests belong to D1 | RD 419; fx-gta3 §2 |
 | 7. 16-bit helper | 9x-only CLCD16 in `%TEMP%`, reached through KERNEL32 ordinals 35–37 and `QT_Thunk` | KRNL386, WOW32 | ordinals exported; the Win16 subsystem is scheduled after the 1.0 Beta (D4) | BOS; RD 364, 380 |
 | 8. Finding the drive | `GetASPI32SupportInfo` (one adapter), INQUIRY `12 00 00 00 38 00` of adapter 0 targets 0–7 with event-notify SRBs (flags 48h) that return SS_PENDING; absent targets answer SS_NO_DEVICE | WNASPI32 → APIX → IOS → ESDI_506 | **provided by this change** (section 3) | RD 391, 757; S10 |
-| 9. Drive letter | Walks `HKEY_DYN_DATA\Config Manager\Enum`, follows `HardWareKey` to `HKLM\Enum\SCSI\…` (Class CDROM, `SCSITargetID`, `SCSILUN`, `CurrentDriveLetterAssignment`) and the IDE controller key; without them: "Missing CD-ROM … Err. 1001/1601" | Configuration Manager registry | **not yet**: HKDD is empty by contract (D3) | RD 391, 757 |
+| 9. Drive letter | Walks `HKEY_DYN_DATA\Config Manager\Enum`, follows `HardWareKey` to `HKLM\Enum\SCSI\…` (Class CDROM, `SCSITargetID`, `SCSILUN`, `CurrentDriveLetterAssignment`) and the IDE controller key; without them: "Missing CD-ROM … Err. 1001/1601" | Configuration Manager registry | **provided by round 2** (D3): volatile, read-only keys published by the registry service at each start (section 7.3) | RD 391, 757; RK31; KB |
 | 10. Track count | MSCDEX "audio disk info" (INT 2Fh AX=1510h, IOCTL input code 0Ah) through the 16-bit helper | CDFS's MSCDEX interface | DOS VMs only (D4) | RD 757, 3379 |
 | 11. Volume signature | READ(10) of LBA 16 (the PVD) twice; looks for its signature in the application-use area; reads `00000001.TMP` | ASPI; file system | **provided**: pass-through and the ISO 9660 mount | RD 757, 3379; E130 |
 | 12. Raw reads | READ CD MSF of the first track's pregap (LBA −75…−1, user data); READ CD with all fields (F8h) over the disc | ASPI | **provided**: the drive's own answer is returned unchanged | RD 2918, 3323, 3330 |
@@ -152,15 +158,7 @@ from the owner's own licensed Windows 98 media, never committed.
 
 ### D3. Configuration Manager device keys (step 9)
 
-The registry server keeps `HKEY_DYN_DATA` empty by contract. Proposed change:
-it publishes, from `/dev/media`'s optical slots, the Windows 98 SE keys of
-each ATAPI drive: a Config Manager node with `HardWareKey`, `Problem=0`,
-`Status`; `HKLM\Enum\SCSI\<vendor><product>_<rev>\…` with `Class=CDROM`,
-`SCSITargetID` = unit (the WNASPI32 target above), `SCSILUN=0`,
-`CurrentDriveLetterAssignment`, `DeviceType=5`; and the IDE controller key.
-Read-only, volatile, derived from kernel state. Risk: low (public device
-facts). Needs the contract amendment and the full value set (rust-dos
-`registry.rs` documents it).
+Lead decision of round 2, implemented: section 7.3.
 
 ### D4. MSCDEX track count (step 10)
 
@@ -172,18 +170,21 @@ decision for the lead.
 
 ### D5. Contract
 
-`docs/design/win32-personality-contract.md` N2/Q11 (`:82`, `:1694`, `:2285`)
-still exclude kernel-level copy protection; the owner's 2026-12-08 decision
-needs to be written there by the lead.
+Written in round 2: `docs/design/win32-personality-contract.md` N2 amendment
+(owner decision 2026-12-08 14:55: SafeDisc 2 supported through the
+operating-system services the protection uses, never bypassed, cracked or
+patched; the ring-0 path stays the owner's open D1/D2/D4 decision), Q11 in
+the questions list and the Q11 row of the review table.
 
 ### Risks of what is implemented
 
 | Risk | Assessment |
 | --- | --- |
 | Raw sector content | The readable sectors of a data disc are already readable through the mounted volume by the same callers; raw headers, EDC/ECC and sub-channel add no user data. |
-| Drive state | Only SET CD SPEED and spin-up change drive state; eject, lock, stop, audio transport and mode pages are refused. |
+| Drive state | Only SET CD SPEED and spin-up change drive state (round 2, F3: START STOP UNIT only with byte 4 exactly 01h: Start, no LoEj, Power Conditions 0); eject, lock, stop, power-condition changes, audio transport and mode pages are refused. |
+| CD audio | Round 2 (F7): while the drive plays (or holds a paused play) for MEDIA_CD_PLAY, a pass-through command that moves the head is refused with EBUSY before any packet (MSX busy rule); TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY and READ SUB-CHANNEL still pass (MMC3 §5.11). |
 | Cross-session | The caller rule equals CD audio's; a process of a background session could still read the disc in the drive. Same as Windows 98 (any process). |
-| Channel occupancy | A read of a mastered-unreadable sector holds the channel for the drive's retries (3–6 s, deadline 30 s); a program issuing many such reads slows a disk sharing that IDE channel. Windows 98 has the same property. A per-process budget is possible if the lead wants one. |
+| Channel occupancy | A read of a mastered-unreadable sector holds the channel for the drive's retries (3–6 s, deadline 30 s). Round 2 (F6): a per-process budget (10 s burst, at most half the channel time over the long run, pauses of at most 5 s) and a fair hand-off after each pass-through packet (section 7.2); see the topology note there. |
 | Firmware | Vendor-specific and write-buffer commands never reach the drive. |
 
 ## 5. Verification
@@ -219,3 +220,104 @@ the ring-0 step (D1) first and is not available to host tests.
   unchanged).
 - The exception record of the first privileged instruction (code c0000096,
   EIP in a `~*.tmp` module) and any SafeDisc message box.
+
+## 7. Round 2 (2026-12-08): the review's findings and the lead's decisions
+
+Review: `CiukiOS/build/lead-scratch/safedisc-review.md` (verdict SHIP WITH
+FIXES, on round 1 = `44e2660f3`). Commands, exit codes and the mutation
+results are in `build/codex/safedisc-report.md` ("Round 2").
+
+### 7.1 Findings F1–F10
+
+| Finding | Fix | Where | Host evidence |
+| --- | --- | --- | --- |
+| F1 (DMA `done` = capacity) | A pass-through packet always runs by PIO; the kernel's own packets keep DMA. The bounce run is zeroed before the packet (as Linux sg zeroes its reserve buffer, CVE-2017-14991). | `ata.c` `packet_transfer` (`pass \|\|`), `packet_checked`; `media_cd.c` `cd_scsi` | `atapi_dma_test.inc` `test_media_cd_scsi_dma`: READ(10), READ CD 10h and F8h on a DMA unit: no bus-master start, data words = bytes moved / 2, user tail untouched, bounce tail zero, DMA still enabled, no reset |
+| F2 (length mismatch → channel reset) | The bytes a drive sends beyond the buffer are read and discarded (`packet_discard`), bounded by the transfer length the CDB itself requests (`atapi_passthrough_transfer`, MMC-3/SPC-2 field per opcode, READ CD per its expected sector type and fields), as Linux drains them (libata-sff `atapi_pio_bytes`); reported as `overrun` in the record. A CDB whose own transfer exceeds 64 KiB is refused before any packet (E2BIG). The DLL answers HASTAT_DO_DU, with SS_COMP when SRB_DIR_IN/OUT is set and SS_ERR otherwise (S10: APIX). | `ata.c` `packet_raw`, `packet_discard`, `atapi_passthrough`; `abi.h` `ciuki_media_cd_scsi.overrun`; `wnaspi32.c` `exec` | the review's probe: INQUIRY of 36 bytes into 16 and into 0, 40 times: before −EIO with one channel reset each; after: success, overrun 20/36, 0 resets, 0 EH failures; an odd split (35); READ(10) of 2 blocks into 2048 |
+| F3 (START STOP power conditions) | Allowed only when byte 4 is exactly 01h and byte 1 has no bit other than Immed. | `ata.c` `atapi_passthrough_allowed` | refused: 51h, 31h, 21h, LoEj, reserved bits |
+| F4 (REQUEST SENSE swallows UNIT ATTENTION) | A pass-through REQUEST SENSE reads at least the 18 fixed-format bytes; a UNIT ATTENTION or NOT READY it consumes updates the drive's media state as the kernel's own sense handling does (`packet_sense_state`), then the caller gets its own allocation. | `ata.c` `packet_sense_state`, `packet_admit` | UA consumed with allocation 4: generation +1, ATAPI_CHANGED; NO SENSE leaves the state; allocation 18 into 8: overrun 10 |
+| F5 (SET CD SPEED deadline) | BBh has ATAPI_MEDIUM_MS. | `ata.c` `atapi_packet_deadline_ms` | deadline check |
+| F6 (channel occupancy) | Per-process budget and fair hand-off (7.2). | `media_cd.c` `cd_scsi_pace`/`cd_scsi_charge`; `ata.c` `passthrough_handoff`; `process.h` | 12 s packet → 2 s pause; pause ≤ 5 s; debt capped; 30 back-to-back 2 s packets take 105–115 s; 8 s packets each followed by a 5 s pause; hand-off after one sleep, bounded at 50 ms, none without a waiter |
+| F7 (CD audio) | Refused while the drive plays (7.4). | `ata.c` `passthrough_keeps_play`, `passthrough_play_busy`, `packet_admit` | EBUSY with a READ SUB-CHANNEL refresh; the commands that keep play pass; a paused play is busy; a completed play clears the record |
+| F8 (spin lock) | The adapter scan runs once at DLL_PROCESS_ATTACH (`WnaspiMain`, `/entry:WnaspiMain@12`); no lock. Windows 98 reads the count at load. | `wnaspi32.c`, `scripts/win32/wnaspi32.py` | scan at attach, no first-use scan |
+| F9 (DLL nits) | SRB fields read once into locals; transport failure → HASTAT_COMMAND_TIMEOUT (0Bh); DLL_PROCESS_DETACH closes `/dev/media` (no descriptor per load cycle); residual set on CHECK CONDITION. | `wnaspi32.c` | concurrent rewrite of SRB_BufLen/SenseLen/CDBLen during the call; 4 load/unload cycles = 4 opens, 4 closes |
+| F10 (counters) | `passthrough_packets`/`passthrough_checks` removed (written unlocked, read nowhere). | `ata.h` | build |
+
+### 7.2 Channel budget and topology (F6)
+
+Each call adds the time its packet held the channel to the process's debt;
+the time the process spends without the channel pays it back one ms per ms.
+A call that finds more than 10 s (`CIUKI_CD_SCSI_BURST_MS`) owed first sleeps
+the excess, at most 5 s per call; the debt is capped at 15 s. Then the call
+queues for the channel. After a packet during which another task queued for
+the channel, the caller waits until a waiter owns it (at most 50 ms,
+`ATAPI_HANDOFF_MS`), because `kmutex_unlock` wakes waiters without handing
+the lock over.
+
+Effect:
+- An ordinary sequence (INQUIRY, TOC, PVD reads, 75 pregap reads, a few
+  mastered-error reads) never waits.
+- Back-to-back packets of up to 5 s each get at most half of the channel's
+  time once the first 10 s are spent; longer ones (a drive's retries, up to
+  30 s) are each followed by a 5 s pause.
+- Compatibility cost: Windows 98 has no such limit. A disc check that reads
+  many slow mastered-error sectors takes up to twice as long after its
+  first 10 s.
+
+Topology:
+- The T23's CD-ROM is the secondary master, slot 2 (`docs/design/optical-drive-binding.md:15`, from the T23 log).
+- The `qemu-t23` acceptance twin attaches it at the same position (`scripts/test/acceptance.py:1090`); `run.py` uses the secondary slave.
+- No machine record puts the CD on the system disk's channel. A desktop with the CD as primary slave would share it, and the budget bounds the system disk's wait there.
+- The E500's and the desktops' placement is not recorded (`docs/design/hardware-baseline.md`, "Optical drive placement").
+
+### 7.3 Configuration Manager keys (D3)
+
+`apps/w32srv/hardware.inc` (included by `defaults.c`), called from
+`wr_load` (`storage.c`) at every start of the registry service.
+
+Source data:
+- `wr_cd_probe` reads `/dev/media`'s optical slots (MEDIA_CD_STATE: present, letter).
+- It sends one 36-byte INQUIRY per drive through MEDIA_CD_SCSI. The broker is a SYSTEM service; INQUIRY needs no medium and keeps CD audio playing.
+- A drive that fails INQUIRY is named `ATAPI` plus its IDENTIFY model (MEDIA_CD_INFO).
+
+Keys (contract table, `win32-personality-contract.md` "Registry"):
+- `HKEY_DYN_DATA\Config Manager\Enum\<node>`: `HardWareKey`, `Problem`, `Status`.
+- `HKLM\Enum\BIOS\*PNP0600\<0F|10>`: the channel's controller.
+- `HKLM\Enum\SCSI\<vendor8><product16><rev1>\BIOS&*PNP0600&<node><target>0`: the CDROM key, with:
+  - `SCSITargetID` = the unit (the WNASPI32 target);
+  - `SCSILUN` = 0;
+  - `CurrentDriveLetterAssignment`;
+  - the INQUIRY fields as sent.
+
+Values follow the Windows 98 SE trace that RD PR #391 records. The code is
+written independently of rust-dos, which is GPL-2.0.
+
+Volatile and read-only:
+- Every key is in hive 3, which no hive file holds. `serialise` and RegSaveKey write only their own hive's keys.
+- No caller can change the keys. `walk()` creates nothing below a volatile key, and W32R_SET and W32R_DELETE_VALUE answer 5.
+- The secured broker refuses write access.
+- W32R_DELETE_KEY of a volatile key, or of a key that holds one (`volatile_subtree`), answers 5 in every mode.
+- Existing intermediate keys are reused.
+- A persistent key at a drive's own name (an administrator made it) is left alone. That drive is not published, and a `[win32] registry cd-enum skipped` line is logged.
+
+Host evidence: `tests/host/win32/test_registry.py`
+`test_fx_safedisc_configuration_manager_keys` (mode `cd-enum`):
+- SafeDisc's walk over three drives on two channels finds the target, LUN, letter and controller description of each.
+- The exact values are checked.
+- Writes are refused in the normal mode, for an administrator and for a Standard user.
+- A commit holds none of the keys, and the next start has none.
+- The persistent-key conflict case is covered.
+
+Not from Windows:
+- Node names: Windows 98 uses CONFIGMG addresses; these are fixed ones.
+- `Status` 0000600Ah, which PR #391 also did not take from Windows. SafeDisc reads neither.
+- Controller names for channels beyond the secondary (`0F` + channel). Windows 98 enumerates an add-in controller under `PCI\…`.
+
+### 7.4 Deliberate differences from Windows 98 (round 2)
+
+- **CD audio busy (F7):** while MEDIA_CD_PLAY's play (or pause) is current, a pass-through command other than TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY and READ SUB-CHANNEL is refused before any packet: kernel EBUSY, DLL SS_ASPI_IS_BUSY (logged once, `aspi-cd-audio-busy`).
+  - Windows 98's APIX sends the command, and MMC-3 §5.11 leaves its effect on play to the drive.
+  - The MSCDEX 2.1 driver contract (MSX) fails head-moving requests during play with the busy bit. This keeps one session's CD audio from being ended by another session's program.
+  - Impact: a disc check started while another program plays CD audio from that drive fails until the audio stops.
+- **Oversized CDB transfer (F2):** a CDB whose own transfer length exceeds 64 KiB is refused (E2BIG → SS_BUFFER_TO_BIG) even when the SRB buffer is smaller. Windows 98 sends it, and the excess is an overrun.
+- **Budget (F6):** described in 7.2.
+- **Transport failure (F9):** HASTAT_COMMAND_TIMEOUT (0Bh) instead of round 1's HASTAT_SEL_TO (11h, selection timeout: no device), as the review asked. The ASPI headers (S1, S3) also define HASTAT_TIMEOUT (09h). Which value APIX returns for a timed-out ATAPI packet is not established: S10 examined export behaviour only.

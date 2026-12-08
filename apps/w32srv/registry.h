@@ -288,6 +288,31 @@ struct wr_key *wr_walk(struct wr_server *, unsigned hive, const char *path);
 int wr_defaults(struct wr_server *, unsigned width, unsigned height, unsigned bpp);
 /* fx-gap61 w32r3: the computer name at start-up (identity.c); guest build only. */
 void wr_identity_sync(struct wr_server *);
+/* fx-safedisc round 2 (lead decision D3): the Windows 98 SE Configuration
+ * Manager keys of each ATAPI CD-ROM drive (hardware.inc, in defaults.c).
+ * Windows 98 rebuilds the hardware tree in RAM at every start (Resource Kit
+ * ch. 31, "HKEY_DYN_DATA"; KB 250568), and its SCSI enumerator writes each
+ * drive's HKLM\Enum\SCSI key; programs of the period follow a
+ * HKEY_DYN_DATA\Config Manager\Enum node's HardWareKey to the CDROM-class
+ * key and read SCSITargetID, SCSILUN and CurrentDriveLetterAssignment
+ * (SafeDisc 2 among them, rust-dos PR #391). wr_hardware publishes them as
+ * volatile keys (hive 3, never written to a hive file, refused to every
+ * writer: wr_key_policy, walk, W32R_SET, W32R_DELETE_*), at each start of
+ * the service from the drives below (wr_load: wr_cd_probe). One record per
+ * drive: IDE channel, unit (0 master, 1 slave: the ASPI target), drive
+ * letter (0 = A, 26 none) and the INQUIRY identification (SPC-2 7.3.2,
+ * bytes 8-15, 16-31, 32-35, as sent: space padded, NUL terminated). */
+#define WR_CD_DRIVES 16u
+struct wr_cd_drive {
+    unsigned channel, unit, letter;
+    char vendor[9], product[17], revision[5];
+};
+/* The drives in optical-slot order (CiukiOS: /dev/media MEDIA_CD_STATE and
+ * a 36-byte INQUIRY through MEDIA_CD_SCSI; elsewhere none). */
+unsigned wr_cd_probe(struct wr_cd_drive *, unsigned max);
+/* 1, or 0 when memory ran out or a key it would write is persistent (that
+ * drive is skipped, logged; the others are published). No drive: nothing. */
+int wr_hardware(struct wr_server *, const struct wr_cd_drive *, unsigned count);
 int wr_load(struct wr_server *);
 int wr_load_hive(struct wr_server *, unsigned);
 uint32_t wr_select_profile(struct wr_server *, const char *, const char *);

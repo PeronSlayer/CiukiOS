@@ -1789,6 +1789,144 @@ static void subkey_delete_target_access(void)
  * STATUS_OBJECT_PATH_SYNTAX_BAD, ERROR_BAD_PATHNAME); here it used to be the handle's own key, deleted without DELETE
  * on the handle, and a root constant was wiped in the normal mode. HKEY_CLASSES_ROOT alone drops one leading
  * backslash (kernelbase RegOpenKeyExW), which leaves the empty name of a predefined key: refused as 5. */
+/* fx-safedisc round 2 (lead decision D3): the CD-ROM drives' Windows 98 SE
+ * Configuration Manager keys (apps/w32srv/hardware.inc), read the way
+ * SafeDisc 2 reads them (rust-dos PR #391): every HKEY_DYN_DATA\Config
+ * Manager\Enum node's HardWareKey, the CDROM-class key's SCSITargetID,
+ * SCSILUN and CurrentDriveLetterAssignment, and the DeviceDesc of the
+ * controller its instance names. Volatile (never in a hive file, gone at
+ * the next start) and read-only for every caller. */
+static void cd_drives(struct wr_cd_drive *d)
+{
+    memset(d,0,3*sizeof(*d));
+    d[0].channel=0;d[0].unit=1;d[0].letter=3;
+    memcpy(d[0].vendor,"TOSHIBA ",9);memcpy(d[0].product,"CD-ROM XM-6702B ",17);memcpy(d[0].revision,"1005",5);
+    d[1].channel=1;d[1].unit=0;d[1].letter=4;
+    memcpy(d[1].vendor,"ATAPI   ",9);memcpy(d[1].product,"CD-ROM DRIVE-48X",17);memcpy(d[1].revision,"V1.0",5);
+    d[2]=d[1];d[2].unit=1;d[2].letter=26;   /* an identical drive with no letter */
+}
+static LONG cd_text(uint32_t key,const char *name,char *out,uint32_t cap)
+{
+    uint32_t type=0,size=cap;LONG e=RegQueryValueExA(key,name,NULL,&type,(uint8_t *)out,&size);
+    if(!e)CHECK(type==1&&size>=1&&!out[size-1]);
+    return e;
+}
+static int cd_binary(uint32_t key,const char *name,const void *expected,uint32_t bytes)
+{
+    uint8_t data[8];uint32_t type=0,size=sizeof(data);
+    return !RegQueryValueExA(key,name,NULL,&type,data,&size)&&type==3&&size==bytes&&!memcmp(data,expected,bytes);
+}
+/* SafeDisc's walk: one line per CDROM-class node, "target lun letter controller-description". */
+static unsigned cd_walk(char lines[8][96],unsigned *controllers)
+{
+    uint32_t nodes;unsigned found=0;*controllers=0;
+    if(RegOpenKeyExA(W32R_HKDD,"Config Manager\\Enum",0,0x20019,&nodes))return 0;
+    for(uint32_t i=0;;i++){
+        char name[64],hardware[200],path[256],text[200];uint32_t n=sizeof(name),node,device;
+        LONG e=RegEnumKeyExA(nodes,i,name,&n,NULL,NULL,NULL,NULL);if(e==259)break;CHECK(!e&&n==8);
+        CHECK(!RegOpenKeyExA(nodes,name,0,0x20019,&node));CHECK(!cd_text(node,"HardWareKey",hardware,sizeof(hardware)));
+        CHECK(cd_binary(node,"Status","\x0a\x60\x00\x00",4)&&cd_binary(node,"Problem","\0\0\0\0",4));CHECK(!RegCloseKey(node));
+        snprintf(path,sizeof(path),"Enum\\%s",hardware);CHECK(!RegOpenKeyExA(W32R_HKLM,path,0,0x20019,&device));
+        CHECK(!cd_text(device,"Class",text,sizeof(text)));
+        if(!strcmp(text,"hdc")){
+            CHECK(!cd_text(device,"DeviceDesc",text,sizeof(text))&&!strcmp(text,"Standard IDE/ESDI Hard Disk Controller"));
+            CHECK(!cd_text(device,"ClassGUID",text,sizeof(text))&&!strcmp(text,"{4d36e96a-e325-11ce-bfc1-08002be10318}"));
+            ++*controllers;CHECK(!RegCloseKey(device));continue;
+        }
+        CHECK(!strcmp(text,"CDROM")&&found<8);
+        CHECK(!cd_text(device,"ClassGUID",text,sizeof(text))&&!strcmp(text,"{4d36e965-e325-11ce-bfc1-08002be10318}"));
+        char target[8],lun[8],letter[8]="none";CHECK(!cd_text(device,"SCSITargetID",target,sizeof(target))&&!cd_text(device,"SCSILUN",lun,sizeof(lun)));
+        LONG l=cd_text(device,"CurrentDriveLetterAssignment",letter,sizeof(letter));CHECK(!l||l==2);
+        if(l)strcpy(letter,"none");
+        /* the instance "BIOS&*PNP0600&<node><target><lun>" names the controller BIOS\*PNP0600\<node> */
+        const char *instance=strrchr(hardware,'\\');CHECK(instance&&!strncmp(instance+1,"BIOS&*PNP0600&",14)&&strlen(instance+1)==18);
+        char controller[64];snprintf(controller,sizeof(controller),"Enum\\BIOS\\*PNP0600\\%.2s",instance+15);
+        uint32_t ide;CHECK(!RegOpenKeyExA(W32R_HKLM,controller,0,0x20019,&ide));CHECK(!cd_text(ide,"DeviceDesc",text,sizeof(text)));CHECK(!RegCloseKey(ide));
+        snprintf(lines[found++],96,"%s %s %s %.2s %s",target,lun,letter,instance+15,text);
+        CHECK(!RegCloseKey(device));
+    }
+    CHECK(!RegCloseKey(nodes));return found;
+}
+static int disk_holds(const struct disk *d,const char *text)
+{
+    size_t n=strlen(text);
+    for(unsigned i=0;i<16;i++)if(d->f[i].name[0])
+        for(size_t at=0;at+n<=d->f[i].n;at++)if(!memcmp(d->f[i].data+at,text,n))return 1;
+    return 0;
+}
+static void cd_enum(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    struct wr_cd_drive drives[3];cd_drives(drives);uint32_t k=0;
+    /* No drive: nothing is published (the host's wr_cd_probe finds none). */
+    CHECK(wr_cd_probe(drives,3)==0);CHECK(wr_hardware(&s,drives,0));cd_drives(drives);
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum",0,0x20019,&k)==2);CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager",0,0x20019,&k)==2);
+    CHECK(wr_hardware(&s,drives,3));CHECK(wr_hardware(&s,drives,3));   /* a second pass changes nothing */
+    char lines[8][96];unsigned controllers=0;
+    CHECK(cd_walk(lines,&controllers)==3&&controllers==2);
+    CHECK(!strcmp(lines[0],"1 0 D 0F Standard IDE/ESDI Hard Disk Controller"));
+    CHECK(!strcmp(lines[1],"0 0 E 10 Standard IDE/ESDI Hard Disk Controller"));
+    CHECK(!strcmp(lines[2],"1 0 none 10 Standard IDE/ESDI Hard Disk Controller"));
+    /* The drive key: named after its INQUIRY data, the fields as the drive sent them. */
+    const char *toshiba="Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1\\BIOS&*PNP0600&0F10";char text[200];
+    CHECK(!RegOpenKeyExA(W32R_HKLM,toshiba,0,0x20019,&k));
+    CHECK(!cd_text(k,"ProductId",text,sizeof(text))&&!strcmp(text,"CD-ROM XM-6702B "));
+    CHECK(!cd_text(k,"Manufacturer",text,sizeof(text))&&!strcmp(text,"TOSHIBA "));
+    CHECK(!cd_text(k,"RevisionLevel",text,sizeof(text))&&!strcmp(text,"1005"));
+    CHECK(!cd_text(k,"DeviceDesc",text,sizeof(text))&&!strcmp(text,"TOSHIBA  CD-ROM XM-6702B "));
+    CHECK(!cd_text(k,"HardwareID",text,sizeof(text))&&!strcmp(text,"TOSHIBA_CD-ROM_XM-6702B_1,GenCD,SCSI\\TOSHIBA_CD-ROM_XM-6702B_1"));
+    CHECK(!cd_text(k,"Driver",text,sizeof(text))&&!strcmp(text,"CDROM\\0000"));
+    CHECK(!cd_text(k,"Mfg",text,sizeof(text))&&!strcmp(text,"(Standard CD-ROM device)"));
+    CHECK(cd_binary(k,"DeviceType","\x05",1)&&cd_binary(k,"Removable","\x01",1)&&cd_binary(k,"IDEMaster","\x00",1));
+    CHECK(cd_binary(k,"AutoInsertNotification","\x01",1)&&cd_binary(k,"Capabilities","\x14\0\0\0",4)&&cd_binary(k,"ConfigFlags","\0\0\0\0",4));
+    CHECK(!RegCloseKey(k));
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI\\ATAPI___CD-ROM_DRIVE-48XV\\BIOS&*PNP0600&1000",0,0x20019,&k));
+    CHECK(cd_binary(k,"IDEMaster","\x01",1)&&!cd_text(k,"Driver",text,sizeof(text))&&!strcmp(text,"CDROM\\0001"));CHECK(!RegCloseKey(k));
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600\\10",0,0x20019,&k));
+    CHECK(!cd_text(k,"HardwareID",text,sizeof(text))&&!strcmp(text,"BIOS\\*PNP0600,*PNP0600"));
+    CHECK(!cd_text(k,"Driver",text,sizeof(text))&&!strcmp(text,"hdc\\0001"));CHECK(!RegCloseKey(k));
+    /* Read-only for every caller: the normal mode, an administrator and a
+     * Standard user of the secured broker. */
+    for(unsigned mode=0;mode<3;mode++){
+        if(mode){s.secured=1;s.subject.uid=1000;s.subject.session=1;s.subject.group_count=1;s.subject.groups[0]=mode==1?544:545;}
+        if(mode)CHECK(RegOpenKeyExA(W32R_HKLM,toshiba,0,0xf003f,&k)==5);   /* write access to a volatile key */
+        else{
+            CHECK(!RegOpenKeyExA(W32R_HKLM,toshiba,0,0xf003f,&k));   /* Windows 98: no access control */
+            CHECK(RegSetValueExA(k,"SCSITargetID",0,1,(const uint8_t *)"5",2)==5);CHECK(RegDeleteValueA(k,"SCSILUN")==5);
+            uint32_t child;CHECK(RegCreateKeyExA(k,"Child",0,NULL,0,0xf003f,NULL,&child,NULL)==5);
+            CHECK(RegDeleteKeyA(k,"")==5);CHECK(!RegCloseKey(k));
+        }
+        CHECK(RegDeleteKeyA(W32R_HKLM,toshiba)==5);CHECK(RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI")==5);CHECK(RegDeleteKeyA(W32R_HKLM,"Enum")==5);
+        CHECK(RegDeleteTreeA(W32R_HKLM,"Enum")!=0);
+        CHECK(RegDeleteKeyA(W32R_HKDD,"Config Manager\\Enum\\C1F04900")==5);CHECK(RegDeleteKeyA(W32R_HKDD,"Config Manager")==5);
+        uint32_t made;CHECK(RegCreateKeyExA(W32R_HKLM,"Enum\\Root\\*PNP0F13",0,NULL,0,0xf003f,NULL,&made,NULL)==5);
+        CHECK(RegSetKeyValueA(W32R_HKLM,toshiba,"CurrentDriveLetterAssignment",1,"Z",2)==5);
+        CHECK(cd_walk(lines,&controllers)==3&&controllers==2&&!strcmp(lines[0],"1 0 D 0F Standard IDE/ESDI Hard Disk Controller"));
+    }
+    s.secured=0;memset(&s.subject,0,sizeof(s.subject));
+    /* Volatile: a commit writes none of it, and the next start has none. */
+    create(&s,"Software\\CdEnumMarker");CHECK(!wr_flush(&s));
+    CHECK(disk_holds(&d,"CdEnumMarker"));CHECK(!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"PNP0600")&&!disk_holds(&d,"Config Manager"));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum",0,0x20019,&k)==2);CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager",0,0x20019,&k)==2);
+    /* A persistent key an administrator made at a drive's name keeps its
+     * contents and that drive is not published (logged); the others are,
+     * below the persistent HKLM\Enum and Enum\SCSI. */
+    unsigned logs=d.logs;
+    create(&s,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1\\BIOS&*PNP0600&0F10");
+    CHECK(wr_hardware(&s,drives,3));CHECK(d.logs==logs+1);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,toshiba,0,0x20019,&k));CHECK(cd_text(k,"SCSITargetID",text,sizeof(text))==2);CHECK(!RegCloseKey(k));
+    CHECK(cd_walk(lines,&controllers)==2&&controllers==2);
+    CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager\\Enum\\C1F04900",0,0x20019,&k)==2);
+    CHECK(RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI")==5);   /* holds the published ATAPI keys */
+    CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1"));   /* the administrator's own key */
+    CHECK(!wr_flush(&s));CHECK(disk_holds(&d,"SCSI")&&!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"ATAPI___"));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS",0,0x20019,&k)==2);
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-safedisc round 2 Configuration Manager keys: HKEY_DYN_DATA\\Config Manager\\Enum nodes name HKLM\\Enum\\SCSI CDROM keys (SCSITargetID = unit, SCSILUN 0, CurrentDriveLetterAssignment) and their BIOS\\*PNP0600 controller; volatile, read-only in every mode, a persistent key at a drive's name left alone");
+}
 static void separator_only_delete(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -2174,6 +2312,6 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"cd-enum"))cd_enum();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

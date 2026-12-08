@@ -221,12 +221,12 @@ static int eh_clear_ua(struct ata_device *x)
         uint8_t request[16] = { 3, 0, 0, 0, 18 }, sense[18];
         uint32_t n = 0;
         eh_internal(x->channel);
-        int e = packet_raw(x, tur, x->packet_bytes, 0, 0, &n, ATAPI_COMMAND_MS);
+        int e = packet_raw(x, tur, x->packet_bytes, 0, 0, &n, ATAPI_COMMAND_MS, 0);
         if (!e) return 0;
         if (e != -FS_EAGAIN) return ATA_EH_DEV_EIO;
         if ((x->error >> 4) != ATA_SK_UNIT_ATTENTION) return 0;
         eh_internal(x->channel);
-        e = packet_raw(x, request, x->packet_bytes, sense, sizeof(sense), &n, ATAPI_COMMAND_MS);
+        e = packet_raw(x, request, x->packet_bytes, sense, sizeof(sense), &n, ATAPI_COMMAND_MS, 0);
         if (e) return ATA_EH_DEV_EIO;
         if (n >= 14 && (sense[2] & 15) == ATA_SK_UNIT_ATTENTION && sense[12] == 0x28)
             media_changed(x, ATAPI_CHANGED);

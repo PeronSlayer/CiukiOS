@@ -223,6 +223,26 @@ Hardware generation is the devices generation;
 no Hardware.reg is read, created or modified. The inventory's truncation flag is
 exposed. If the API is unavailable, opening Hardware reports its error.
 
+Amendment fx-safedisc round 2 (lead decision D3, 2026-12-08): the Win32
+machine hive the SYSTEM registry broker serves is a separate tree. It is not
+the native Hardware root above and does not change it. At each start, after
+loading the hive, the broker publishes the Windows 98 SE Configuration
+Manager keys of every ATAPI CD-ROM drive:
+- `HKEY_DYN_DATA\Config Manager\Enum\<node>`;
+- `HKLM\Enum\BIOS\*PNP0600\<channel>`;
+- `HKLM\Enum\SCSI\<id>\<instance>`, with `SCSITargetID` equal to the unit.
+
+These keys are volatile, never serialised, and read-only for every caller.
+`RegDeleteKey` of a key holding one of them is refused as well.
+The keys and values are defined in
+[win32-personality-contract.md](win32-personality-contract.md) (HKEY_DYN_DATA, F5).
+To fill them in, the broker reads `MEDIA_CD_STATE` and sends one standard
+36-byte INQUIRY per drive through `MEDIA_CD_SCSI`. INQUIRY is a read-only
+identification command: it changes neither the drive nor its configuration.
+A drive that does not answer is named from `MEDIA_CD_INFO`.
+Host tests: `registry_test.c` mode `cd-enum`, run by
+`tests.host.win32.test_registry`.
+
 ## Editor and migration
 
 `/Programs/regedit`, labelled Registry Editor in Programs > Accessories, has

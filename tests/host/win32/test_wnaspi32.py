@@ -23,7 +23,7 @@ class Wnaspi32Tests(unittest.TestCase):
         result = subprocess.run([program], capture_output=True, text=True, timeout=120,
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for part in ('topologies', 'adapter', 'disc-check sequence', 'completion and errors', 'host model'):
+        for part in ('topologies', 'adapter', 'disc-check sequence', 'completion and errors', 'round 2', 'host model'):
             self.assertIn('PASS fx-safedisc wnaspi32 ' + part, result.stdout)
         print(result.stdout, end='')
 

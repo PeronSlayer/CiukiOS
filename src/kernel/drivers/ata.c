@@ -710,15 +710,43 @@ static void media_changed(struct ata_device *d, enum atapi_media state)
     d->media = state;
     d->toc.valid = false; d->audio_only = false; d->cd_playing = false;
 }
+/* fx-safedisc round 2 (F2): data a pass-through drive sends beyond the
+ * caller's buffer is read from the data register and discarded, as Linux
+ * appends its ATAPI_MAX_DRAIN buffer to passthrough data-in requests
+ * (libata-scsi.c ata_scsi_dev_config, ata_scsi_dma_need_drain: "ATAPI
+ * commands which transfer variable length data to host might overflow due
+ * to application error or hardware bug"). The drain is bounded by the
+ * packet's own transfer (atapi_passthrough_transfer). */
+static int packet_discard(struct ata_device *d, uint32_t words, uint64_t start, uint64_t deadline)
+{
+    struct ata_channel *c = d->channel;
+    uint16_t sink[64];
+    while (words) {
+        if (expired(c, deadline) || c->stopped || c->quiescing) return failure(d, start, alternate(c));
+        uint32_t take = words < 64 ? words : 64;
+        if (c->ops->insw) c->ops->insw(c->port_ctx, c->base, sink, take);
+        else for (uint32_t i = 0; i < take; i++) {
+            (void)c->ops->in16(c->port_ctx, c->base);
+            if (pace(c)) return failure(d, start, alternate(c));
+        }
+        words -= take;
+    }
+    return 0;
+}
 /* Returns CHECK CONDITION separately so REQUEST SENSE remains under the
- * same owner mutex. No unrelated command may intervene and clear sense. */
+ * same owner mutex. No unrelated command may intervene and clear sense.
+ * pass (NULL for the kernel's own packets): a MEDIA_CD_SCSI packet, whose
+ * byte count limit covers its own transfer and whose excess data is
+ * drained into pass->overrun. */
 static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned length,
-                      void *buffer, uint32_t capacity, uint32_t *done, uint32_t limit)
+                      void *buffer, uint32_t capacity, uint32_t *done, uint32_t limit,
+                      struct atapi_passthrough *pass)
 {
     struct ata_channel *c = d->channel;
     uint64_t start = now(c), deadline = start + limit;
     uint32_t sequence;
     *done = 0;
+    if (pass) pass->overrun = 0;
     if (c->stopped || c->quiescing || d->block.quarantined) return -FS_EQUARANTINED;
     device_control(c, c->control_shadow | ATA_NIEN);
     d->issued = false;
@@ -726,7 +754,8 @@ static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned leng
     if (e) return e;
     reg_write(c, 1, 0); /* PIO, no overlap */
     reg_write(c, 2, 0); reg_write(c, 3, 0);
-    uint32_t phase_limit = capacity ? (capacity > 0xfffe ? 0xfffe : (capacity + 1) & ~1u) : 2048;
+    uint32_t want = capacity + (pass ? pass->drain : 0);
+    uint32_t phase_limit = want ? (want > 0xfffe ? 0xfffe : (want + 1) & ~1u) : 2048;
     reg_write(c, 4, (uint8_t)phase_limit); reg_write(c, 5, (uint8_t)(phase_limit >> 8));
     e = issue(d, 0xa0, start, &sequence);
     bool sent = false, odd = false;
@@ -763,10 +792,16 @@ static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned leng
             sent = true; d->packet_commands++;
         } else {
             uint32_t bytes = reg_read(c, 4) | (uint32_t)reg_read(c, 5) << 8;
-            if (reason != 2 || !bytes || bytes > phase_limit || bytes > capacity - *done || odd) {
+            uint32_t room = capacity - *done, extra = bytes > room ? bytes - room : 0;
+            if (reason != 2 || !bytes || bytes > phase_limit || odd ||
+                (extra && (!pass || extra > pass->drain - pass->overrun))) {
                 e = failure(d, start, status); break;
             }
-            uint8_t *out = (uint8_t *)buffer + *done;
+            /* keep: the bytes of this phase that fit; the rest (extra) is
+             * drained after them. An odd keep shares its last word with the
+             * first drained byte. */
+            uint32_t keep = bytes - extra, total_words = (bytes + 1) / 2;
+            uint8_t *out = keep ? (uint8_t *)buffer + *done : 0;
             if (c->ops->insw) {
                 /* fx-hlis5: the DRQ block as string input in bursts of at most
                  * 2048 bytes, as transfer_block does for ATA since f1-39: the
@@ -777,7 +812,7 @@ static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned leng
                  * CPU-bound (storage worker 72% of a CPU while the Half-Life
                  * menu loaded, QEMU c02b6731). An odd final byte comes from
                  * one more word, as before. */
-                uint32_t even = bytes & ~1u;
+                uint32_t even = keep & ~1u;
                 for (uint32_t i = 0; i < even;) {
                     if (expired(c, deadline) || c->stopped || c->quiescing) { e = failure(d, start, alternate(c)); break; }
                     uint32_t take = even - i;
@@ -786,16 +821,21 @@ static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned leng
                     i += take;
                     if (i < even) task_yield();
                 }
-                if (!e && (bytes & 1)) out[bytes - 1] = (uint8_t)c->ops->in16(c->port_ctx, c->base);
-            } else for (uint32_t i = 0; i < bytes; i += 2) {
+                if (!e && (keep & 1)) out[keep - 1] = (uint8_t)c->ops->in16(c->port_ctx, c->base);
+            } else for (uint32_t i = 0; i < keep; i += 2) {
                 if (expired(c, deadline)) { e = failure(d, start, alternate(c)); break; }
                 uint16_t word = c->ops->in16(c->port_ctx, c->base);
                 out[i] = (uint8_t)word;
-                if (i + 1 < bytes) out[i + 1] = (uint8_t)(word >> 8);
+                if (i + 1 < keep) out[i + 1] = (uint8_t)(word >> 8);
                 if (pace(c)) { e = failure(d, start, alternate(c)); break; }
                 if ((i & 127)==126) task_yield();
             }
-            *done += bytes; odd = !!(bytes & 1);
+            if (!e && extra) {
+                e = packet_discard(d, total_words - (keep + 1) / 2, start, deadline);
+                if (!e) pass->overrun += extra;
+            }
+            if (e) break;
+            *done += keep; odd = !!(bytes & 1);
         }
         if (!e && pace(c)) e = failure(d, start, alternate(c));
         task_yield();
@@ -953,13 +993,21 @@ static int packet_dma(struct ata_device *d, const uint8_t *packet, unsigned leng
     return 0;
 }
 /* One packet transaction: DMA when admitted, else (and once after a DMA
- * failure that proved both engines idle, f1-92) the PIO protocol. */
+ * failure that proved both engines idle, f1-92) the PIO protocol.
+ * fx-safedisc round 2 (F1): a pass-through packet is never DMA. Its CDB and
+ * buffer length are the caller's, independent of each other, and the
+ * SFF-8038i bus master reports no residual: a short transfer would complete
+ * as `capacity` bytes (stale bounce contents) or leave Active set (a DMA
+ * failure and a channel reset). Linux keeps such transfers off DMA too
+ * (libata-core.c atapi_check_dma: no DMA unless a multiple of 16 bytes,
+ * "Quite a few ATAPI devices choke on such DMA requests"). */
 static int packet_transfer(struct ata_device *d, const uint8_t *p, unsigned length,
-                           void *buf, uint32_t cap, uint32_t *done, uint32_t limit)
+                           void *buf, uint32_t cap, uint32_t *done, uint32_t limit,
+                           struct atapi_passthrough *pass)
 {
     struct ata_channel *c = d->channel;
-    if (!packet_uses_dma(d, p, cap)) {
-        int e = packet_raw(d, p, length, buf, cap, done, limit);
+    if (pass || !packet_uses_dma(d, p, cap)) {
+        int e = packet_raw(d, p, length, buf, cap, done, limit, pass);
         if (!e && cap && (p[0] == 0x28 || p[0] == 0xbe)) d->packet_pio_commands++;
         return e;
     }
@@ -970,7 +1018,7 @@ static int packet_transfer(struct ata_device *d, const uint8_t *p, unsigned leng
         if (d->dma_retries != UINT32_MAX) d->dma_retries++;
         gen_t failed = d->generation;
         uint64_t elapsed = now(c) - start;
-        e = elapsed < limit ? packet_raw(d, p, length, buf, cap, done, (uint32_t)(limit - elapsed)) : -FS_EIO;
+        e = elapsed < limit ? packet_raw(d, p, length, buf, cap, done, (uint32_t)(limit - elapsed), 0) : -FS_EIO;
         if (!e) d->packet_pio_commands++;
         klog("[ata%u] dma retry unit=%u kind=atapi generation=%u command=a0 opcode=%02x mode=pio result=%d count=%u",
              c->index, d->unit, failed, p[0], e, d->dma_retries);
@@ -980,12 +1028,14 @@ static int packet_transfer(struct ata_device *d, const uint8_t *p, unsigned leng
 /* good (NULL for a passthrough packet): for the block layer's READ(10) that
  * ended in CHECK CONDITION, the blocks before the failing one now in buf
  * (fx-ataerr round 2, sr_done). */
+static void packet_sense_state(struct ata_device *d, const uint8_t *p, const uint8_t *sense);
 static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned length,
-                          void *buf, uint32_t cap, uint32_t *done, uint32_t deadline, uint32_t *good)
+                          void *buf, uint32_t cap, uint32_t *done, uint32_t deadline, uint32_t *good,
+                          struct atapi_passthrough *pass)
 {
     uint64_t start=now(d->channel), elapsed=0;
     uint32_t moved=0;
-    bool dma=packet_uses_dma(d, p, cap);
+    bool dma=!pass && packet_uses_dma(d, p, cap);
     if (good) *good=0;
     /* fx-hlautorun: the other spin-up behaviour. A drive that answers a
      * medium access during spin-up with CHECK CONDITION, NOT READY, 04/01
@@ -1001,7 +1051,7 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
     int e;
     uint8_t request[12] = { 3, 0, 0, 0, 18 }, sense[18]; uint32_t n;
     for (;;) {
-        e = packet_transfer(d, p, length, buf, cap, done, (uint32_t)(deadline-elapsed));
+        e = packet_transfer(d, p, length, buf, cap, done, (uint32_t)(deadline-elapsed), pass);
         if (e != -FS_EAGAIN) {
             if (e) *done=0;
             if (becoming)
@@ -1013,7 +1063,7 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
         *done=0;
         elapsed=now(d->channel)-start;
         if (elapsed>=deadline) return failure(d,start,d->status);
-        e = packet_raw(d, request, sizeof(request), sense, sizeof(sense), &n, (uint32_t)(deadline-elapsed));
+        e = packet_raw(d, request, sizeof(request), sense, sizeof(sense), &n, (uint32_t)(deadline-elapsed), 0);
         if (e || n < 14 || (sense[0] & 0x7e) != 0x70 || sense[7] < 6)
             return failure(d, now(d->channel), d->status);
         elapsed=now(d->channel)-start;
@@ -1054,12 +1104,25 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
             d->block.capacity = error_block;
         }
     }
-    bool new_sense = d->sense_key != (sense[2] & 15) || d->asc != sense[12] || d->ascq != sense[13];
-    d->sense_key = sense[2] & 15; d->asc = sense[12]; d->ascq = sense[13];
     /* fx-safedisc: the whole fixed-format sense for the pass-through (n is
      * at least 14 here; the drive may return fewer than 18 bytes). */
     d->last_sense_bytes = (uint8_t)(n < ATAPI_SENSE_BYTES ? n : ATAPI_SENSE_BYTES);
     memcpy(d->last_sense, sense, d->last_sense_bytes);
+    packet_sense_state(d, p, sense);
+    d->elapsed_ms=now(d->channel)-start;
+    if (d->elapsed_ms>d->max_packet_ms) d->max_packet_ms=d->elapsed_ms;
+    return -FS_EIO; /* a failed data request is never retried */
+}
+/* The medium state a fixed-format sense reports (at least 14 bytes): a
+ * UNIT ATTENTION is a possible medium change, NOT READY 3A no medium.
+ * Called under the channel owner by packet_checked (auto-sense) and, since
+ * fx-safedisc round 2 (F4), for a pass-through REQUEST SENSE, which may
+ * consume a UNIT ATTENTION before the media poller's TEST UNIT READY sees
+ * it (SPC-2 7.20: the device clears the sense data it returned). */
+static void packet_sense_state(struct ata_device *d, const uint8_t *p, const uint8_t *sense)
+{
+    bool new_sense = d->sense_key != (sense[2] & 15) || d->asc != sense[12] || d->ascq != sense[13];
+    d->sense_key = sense[2] & 15; d->asc = sense[12]; d->ascq = sense[13];
     if (d->sense_key == 6) media_changed(d, ATAPI_CHANGED);
     else if (d->sense_key == 2) {
         enum atapi_media m = d->asc == 0x3a ? ATAPI_NO_MEDIUM : ATAPI_NOT_READY;
@@ -1069,9 +1132,6 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
         klog("[optical] media channel=%u unit=%u stage=sense opcode=%02x key=%02x asc=%02x ascq=%02x generation=%u result=%d",
              d->channel->index, d->unit, p[0], d->sense_key, d->asc, d->ascq,
              d->block.media_generation, -FS_EIO);
-    d->elapsed_ms=now(d->channel)-start;
-    if (d->elapsed_ms>d->max_packet_ms) d->max_packet_ms=d->elapsed_ms;
-    return -FS_EIO; /* a failed data request is never retried */
 }
 /* The elapsed deadline of one packet, REQUEST SENSE included. Explicit
  * (non-immediate) START STOP UNIT keeps ten seconds. fx-hlautorun: a command
@@ -1087,8 +1147,10 @@ uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
     switch (p[0]) {
     case 0x1b: return length < 2 || !(p[1] & 1) ? ATAPI_START_MS : ATAPI_COMMAND_MS;
     case 0x25: case 0x28: case 0x42: case 0x43: case 0x47: case 0x4b: case 0xbe: return ATAPI_MEDIUM_MS;
-    /* fx-safedisc pass-through: the further medium reads and the seek. */
-    case 0x2b: case 0x44: case 0x51: case 0x52: case 0xa8: case 0xad: case 0xb9: return ATAPI_MEDIUM_MS;
+    /* fx-safedisc pass-through: the further medium reads and the seek;
+     * round 2 (F5): SET CD SPEED, during which a drive may hold BSY while it
+     * re-clocks its spindle (Linux sr gives every packet SR_TIMEOUT). */
+    case 0x2b: case 0x44: case 0x51: case 0x52: case 0xa8: case 0xad: case 0xb9: case 0xbb: return ATAPI_MEDIUM_MS;
     default: return ATAPI_COMMAND_MS;
     }
 }
@@ -1103,13 +1165,14 @@ uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
  * is a passthrough request (sr_ioctl/cdrom generic packets, sr_check_events'
  * TEST UNIT READY) that scsi_noretry_cmd never retries. */
 static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
-                     uint32_t *done, uint32_t deadline, unsigned allowed, uint32_t *good)
+                     uint32_t *done, uint32_t deadline, unsigned allowed, uint32_t *good,
+                     struct atapi_passthrough *pass)
 {
     struct ata_channel *c = d->channel;
     for (unsigned retries = 0;;) {
         eh_begin(c, false, false);
         c->eh_qc.atapi = true;
-        int e = packet_checked(d, p, length, buf, cap, done, deadline, good);
+        int e = packet_checked(d, p, length, buf, cap, done, deadline, good, pass);
         if (!e || !c->eh_failed || c->stopped) { c->eh_mode = false; return e; }
         *done = 0;
         if (good) *good = 0;
@@ -1120,11 +1183,39 @@ static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, vo
         if (r) return r;
     }
 }
+/* fx-safedisc round 2 (F7): the pass-through commands a drive executes
+ * without ending its audio play. MMC-3 r10g 5.11 (PLAY AUDIO (10)): "The
+ * following commands shall be executed without disturbing the PLAY or SCAN
+ * command: REQUEST SENSE, READ SUB-CHANNEL, current position, PAUSE/RESUME,
+ * INQUIRY, READ CAPACITY. All other commands that may effect the termination
+ * of PLAY or SCAN are implementation specific." TEST UNIT READY is the media
+ * poller's own command during play. While the drive plays (or holds a
+ * paused play) every other pass-through command is refused, as the MS-DOS
+ * CD-ROM Extensions 2.1 driver contract fails a request that needs the
+ * head while the drive plays ("Device drivers should fail all requests to
+ * the physical device that require head movement when the device is playing
+ * and return the request with this bit [busy] and the error bit set"). */
+static bool passthrough_keeps_play(uint8_t opcode)
+{ return opcode == 0x00 || opcode == 0x03 || opcode == 0x12 || opcode == 0x25 || opcode == 0x42; }
+/* Under the channel owner: cd_playing is the kernel's record of its own
+ * PLAY AUDIO MSF (MEDIA_CD_PLAY), cleared by STOP or a READ SUB-CHANNEL that
+ * no longer reports play; a play that ended on its own leaves it set, so the
+ * drive is asked (READ SUB-CHANNEL, current position, as atapi_cd_position)
+ * before a command is refused. */
+static bool passthrough_play_busy(struct ata_device *d)
+{
+    if (!d->cd_playing) return false;
+    uint8_t sub[12] = { 0x42, 0, 0x40, 1, 0, 0, 0, 0, 16 }, data[16] = {0};
+    uint32_t n = 0;
+    int e = packet_eh(d, sub, sizeof(sub), data, sizeof(data), &n, atapi_packet_deadline_ms(sub, sizeof(sub)), 0, 0, 0);
+    if (e) return d->cd_playing;          /* a failure keeps the record; a medium change cleared it */
+    d->cd_playing = n >= 2 && (data[1] == 0x11 || data[1] == 0x12);
+    return d->cd_playing;
+}
 static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, bool check_generation, uint32_t generation,
-                 unsigned allowed, uint32_t *good, uint8_t *sense_out, uint32_t *sense_bytes)
+                 unsigned allowed, uint32_t *good, struct atapi_passthrough *pass)
 {
-    if (sense_bytes) *sense_bytes = 0;
     if (!d || !d->identified || !d->atapi || !p || !length || length > d->packet_bytes ||
         !done || cap > ATAPI_MAX_BYTES || (cap && !buf)) return -FS_EINVAL;
     switch (p[0]) {
@@ -1142,54 +1233,71 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
     case 0xb9: case 0xbb: case 0xbd: break;
     default: return -FS_EOPNOTSUPP;
     }
-    kmutex_lock(&d->channel->mutex);
+    struct ata_channel *c = d->channel;
+    kmutex_lock(&c->mutex);
+    uint64_t owned = now(c);
     d->last_sense_bytes = 0;
+    int e;
     if (p[0] == 0x1b && length > 4 && (p[4] & 3) == 2 && d->cd_playing) {
         *done = 0;
-        kmutex_unlock(&d->channel->mutex);
-        return -FS_EBUSY;
-    }
-    if (check_generation && (generation != d->block.media_generation || d->media != ATAPI_READY)) {
+        e = -FS_EBUSY;
+    } else if (check_generation && (generation != d->block.media_generation || d->media != ATAPI_READY)) {
         *done = 0;
-        kmutex_unlock(&d->channel->mutex);
-        return -FS_EAGAIN;
-    }
-    int e = packet_eh(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length), allowed, good);
-    /* fx-safedisc: CHECK CONDITION with the unit still up (not stopped or
-     * quarantined by a transport failure) hands its sense to the caller. */
-    if (e == -FS_EIO && sense_out && sense_bytes && d->last_sense_bytes && !d->channel->stopped &&
-        !d->block.quarantined) {
-        memcpy(sense_out, d->last_sense, d->last_sense_bytes);
-        *sense_bytes = d->last_sense_bytes;
-    }
-    if (!e) {
-        d->sense_key = d->asc = d->ascq = d->error = 0;
-        if (p[0] == 0x47) d->cd_playing = true;
-        else if (p[0] == 0x4e) d->cd_playing = false;
-        else if (p[0] == 0x42 && *done >= 2) {
-            uint8_t status = ((const uint8_t *)buf)[1];
-            d->cd_playing = status == 0x11 || status == 0x12;
+        e = -FS_EAGAIN;
+    } else if (pass && !passthrough_keeps_play(p[0]) && passthrough_play_busy(d)) {
+        *done = 0;
+        e = -FS_EBUSY;
+    } else {
+        e = packet_eh(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length), allowed, good, pass);
+        /* fx-safedisc: CHECK CONDITION with the unit still up (not stopped or
+         * quarantined by a transport failure) hands its sense to the caller. */
+        if (e == -FS_EIO && pass && d->last_sense_bytes && !c->stopped && !d->block.quarantined) {
+            memcpy(pass->sense, d->last_sense, d->last_sense_bytes);
+            pass->sense_bytes = d->last_sense_bytes;
+        }
+        if (!e) {
+            d->sense_key = d->asc = d->ascq = d->error = 0;
+            if (p[0] == 0x47) d->cd_playing = true;
+            else if (p[0] == 0x4e) d->cd_playing = false;
+            else if (p[0] == 0x42 && *done >= 2) {
+                uint8_t status = ((const uint8_t *)buf)[1];
+                d->cd_playing = status == 0x11 || status == 0x12;
+            } else if (p[0] == 0x03 && pass && *done >= 14 && (((const uint8_t *)buf)[0] & 0x7e) == 0x70) {
+                /* F4: the sense a pass-through REQUEST SENSE consumed keeps
+                 * the media poller's view (atapi_passthrough reads at least
+                 * the 18 fixed-format bytes for it). */
+                uint8_t key = ((const uint8_t *)buf)[2] & 15;
+                if (key == 6 || key == 2) packet_sense_state(d, p, buf);
+            }
         }
     }
-    kmutex_unlock(&d->channel->mutex);
+    if (pass) {
+        pass->held_ms = (uint32_t)(now(c) - owned);
+        uint32_t f = irq_save();
+        pass->contended = c->mutex.wait.head != 0;
+        irq_restore(f);
+    }
+    kmutex_unlock(&c->mutex);
     return e;
 }
 int atapi_packet(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done)
-{ return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0, 0, 0); }
+{ return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0, 0); }
 int atapi_packet_generation(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, uint32_t generation)
-{ return packet_admit(d, p, length, buf, cap, done, true, generation, 0, 0, 0, 0); }
+{ return packet_admit(d, p, length, buf, cap, done, true, generation, 0, 0, 0); }
 /* fx-safedisc: the opcodes MEDIA_CD_SCSI may send, a subset of the ones
  * packet_admit admits. Every one is device-to-host or carries no data (MMC-3
  * r10g chapter 5; SPC-2 for INQUIRY, REQUEST SENSE, TEST UNIT READY). START
- * STOP UNIT may only spin the disc up: LoEj (eject or load) goes through
- * MEDIA_CD_TRAY and the mount preflight, and a stop would end another
- * session's CD audio. The analog audio transport (PLAY AUDIO MSF, PAUSE/
- * RESUME, STOP PLAY/SCAN) goes through MEDIA_CD_PLAY and MEDIA_CD_PAUSE,
- * whose owner rule keeps one session from taking over another's playback.
- * PREVENT ALLOW MEDIUM REMOVAL is refused so that no process can leave the
- * tray locked. The bytes after the packet's own length must be zero. */
+ * STOP UNIT may only spin the disc up: round 2 (F3) admits it only as
+ * byte 4 = 01h (Start, no LoEj, Power Conditions 0: MMC-3 5.19, a non-zero
+ * Power Conditions field makes the drive ignore Start and LoEj and enter
+ * Idle, Standby or Sleep, which only a reset leaves) with byte 1 holding at
+ * most Immed. LoEj (eject or load) goes through MEDIA_CD_TRAY and the mount
+ * preflight, and a stop would end another session's CD audio. The analog
+ * audio transport (PLAY AUDIO MSF, PAUSE/RESUME, STOP PLAY/SCAN) goes
+ * through MEDIA_CD_PLAY and MEDIA_CD_PAUSE. PREVENT ALLOW MEDIUM REMOVAL is
+ * refused so that no process can leave the tray locked. */
 bool atapi_passthrough_allowed(const uint8_t *p, unsigned length)
 {
     if (!p || !length) return false;
@@ -1198,17 +1306,124 @@ bool atapi_passthrough_allowed(const uint8_t *p, unsigned length)
     case 0x46: case 0x4a: case 0x51: case 0x52: case 0x5a: case 0xa8: case 0xad: case 0xb9: case 0xbb:
     case 0xbd: case 0xbe:
         return true;
-    case 0x1b: return length >= 5 && (p[4] & 3) == 1;
+    case 0x1b: return length >= 5 && !(p[1] & 0xfe) && p[4] == 0x01;
     default: return false;
     }
 }
-int atapi_packet_sense(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
-                       uint32_t *done, uint8_t sense[ATAPI_SENSE_BYTES], uint32_t *sense_bytes)
+static uint32_t pt_be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
+/* READ CD / READ CD MSF: the largest number of bytes one sector can
+ * return for the Expected Sector Type (byte 1 bits 4-2), the main-channel
+ * selection of byte 9 (Sync, Header codes, User Data, EDC/ECC) and its C2
+ * error information (bits 2-1), and the Sub-channel selection of byte 10,
+ * MMC-3 r10g 5.24-5.25 (Tables 233-236; ECMA-130 sector layouts): Mode 1
+ * 12 + 4 + 2,048 + 288, Mode 2 formless 12 + 4 + 2,336, Mode 2 Form 1
+ * 12 + 4 + 8 + 2,048 + 280, Form 2 12 + 4 + 8 + 2,324 + 4, CD-DA or any type
+ * 2,352; C2 294 bytes (296 with the block error byte and pad); raw or R-W
+ * sub-channel 96, formatted Q 16. */
+static uint32_t pt_cd_sector(const uint8_t *p)
 {
-    if (!sense || !sense_bytes) return -FS_EINVAL;
-    *sense_bytes = 0;
+    static const uint16_t user[6] = { 2352, 2352, 2048, 2336, 2048, 2324 }, edc[6] = { 0, 0, 288, 0, 280, 4 };
+    unsigned type = (p[1] >> 2) & 7, flags = p[9], headers = (flags >> 5) & 3;
+    uint32_t per = 0;
+    if (type < 2 || type > 5) per = (flags & 0xf8) ? 2352u : 0;
+    else {
+        if (flags & 0x80) per += 12;
+        if (headers & 1) per += 4;
+        if ((headers & 2) && type >= 4) per += 8;
+        if (flags & 0x10) per += user[type];
+        if (flags & 0x08) per += edc[type];
+        if (per > 2352) per = 2352;
+    }
+    unsigned c2 = (flags >> 1) & 3, sub = p[10] & 7;
+    per += c2 == 1 ? 294u : c2 ? 296u : 0;
+    per += sub == 2 ? 16u : sub ? 96u : 0;
+    return per;
+}
+/* fx-safedisc round 2 (F2): the most data-in bytes the packet asks the
+ * drive for, from its own allocation length or transfer length (SPC-2,
+ * MMC-3 r10g chapter 5). READ(10)/(12) count 2,048-byte logical blocks (the
+ * MMC block size; MODE SELECT, the only way to change it, is refused). A
+ * packet asking for more than ATAPI_MAX_BYTES returns UINT32_MAX. */
+uint32_t atapi_passthrough_transfer(const uint8_t *p, unsigned length)
+{
+    if (!p || !length) return UINT32_MAX;
+    uint64_t bytes = 0;
+    switch (p[0]) {
+    case 0x00: case 0x1b: case 0x2b: case 0xbb: break;               /* no data */
+    case 0x03: bytes = length > 4 ? p[4] : 0; break;                  /* allocation length, byte 4 */
+    case 0x12: bytes = length > 4 ? (uint32_t)p[3] << 8 | p[4] : 0; break; /* SPC-3 bytes 3-4 cover SPC-2's byte 4 */
+    case 0x25: bytes = 8; break;
+    case 0x28: bytes = length > 8 ? (uint64_t)pt_be16(p + 7) * 2048u : 0; break;
+    case 0x42: case 0x43: case 0x44: case 0x46: case 0x4a: case 0x51: case 0x52: case 0x5a:
+        bytes = length > 8 ? pt_be16(p + 7) : 0; break;               /* allocation length, bytes 7-8 */
+    case 0xad: case 0xbd: bytes = length > 9 ? pt_be16(p + 8) : 0; break; /* bytes 8-9 */
+    case 0xa8:
+        bytes = length > 9 ? (uint64_t)((uint32_t)p[6] << 24 | (uint32_t)p[7] << 16 | (uint32_t)p[8] << 8 | p[9]) * 2048u : 0;
+        break;
+    case 0xbe:
+        if (length > 10) bytes = (uint64_t)((uint32_t)p[6] << 16 | (uint32_t)p[7] << 8 | p[8]) * pt_cd_sector(p);
+        break;
+    case 0xb9:
+        if (length > 10) {
+            uint32_t from = ((uint32_t)p[3] * 60u + p[4]) * 75u + p[5], to = ((uint32_t)p[6] * 60u + p[7]) * 75u + p[8];
+            bytes = to > from ? (uint64_t)(to - from) * pt_cd_sector(p) : 0; /* the ending address is excluded */
+        }
+        break;
+    default: return UINT32_MAX;
+    }
+    return bytes > ATAPI_MAX_BYTES ? UINT32_MAX : (uint32_t)bytes;
+}
+uint32_t atapi_clock_ms(struct ata_device *d) { return (uint32_t)now(d->channel); }
+/* F6: the fair hand-off. kmutex_unlock wakes every waiter but hands the
+ * channel to none, so a process looping on the pass-through could take it
+ * again before a woken waiter runs. After a packet another task waited for,
+ * the caller waits until a waiter owns the channel (or none waits any more),
+ * at most ATAPI_HANDOFF_MS. */
+static void passthrough_handoff(struct ata_device *d)
+{
+    struct ata_channel *c = d->channel;
+    uint64_t start = now(c);
+    for (;;) {
+        uint32_t f = irq_save();
+        bool waiting = c->mutex.wait.head && !c->mutex.owner;
+        irq_restore(f);
+        if (!waiting || now(c) - start >= ATAPI_HANDOFF_MS) return;
+        task_sleep_ms(1);
+    }
+}
+int atapi_passthrough(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
+                      struct atapi_passthrough *pt)
+{
+    if (!pt) return -FS_EINVAL;
+    memset(pt, 0, sizeof(*pt));
     if (!atapi_passthrough_allowed(p, length)) return -FS_EOPNOTSUPP;
-    return packet_admit(d, p, length, buf, cap, done, false, 0, 0, 0, sense, sense_bytes);
+    uint32_t want = atapi_passthrough_transfer(p, length);
+    if (want == UINT32_MAX) return -FS_EFBIG;
+    if (cap > ATAPI_MAX_BYTES || (cap && !buf)) return -FS_EINVAL;
+    int e;
+    if (p[0] == 0x03) {
+        /* F4: REQUEST SENSE reads the drive's whole fixed-format sense (an
+         * allocation length of at least 18) so that a UNIT ATTENTION it
+         * consumes reaches the medium state; the caller gets the bytes its
+         * own allocation length asked for, exactly as the drive returns its
+         * sense data for a shorter allocation (SPC-2 7.20: the data are the
+         * same, truncated). */
+        uint8_t q[16] = {0}, data[256] = {0};
+        memcpy(q, p, length < sizeof(q) ? length : sizeof(q));
+        if (q[4] < ATAPI_SENSE_BYTES) q[4] = ATAPI_SENSE_BYTES;
+        e = packet_admit(d, q, length, data, sizeof(data), &pt->done, false, 0, 0, 0, pt);
+        uint32_t asked = want < pt->done ? want : pt->done;
+        pt->done = asked < cap ? asked : cap;
+        pt->overrun = asked - pt->done;
+        if (!e && pt->done) memcpy(buf, data, pt->done);
+        if (e) pt->done = pt->overrun = 0;
+    } else {
+        pt->drain = want > cap ? want - cap : 0;
+        e = packet_admit(d, p, length, buf, cap, &pt->done, false, 0, 0, 0, pt);
+        if (e) pt->overrun = 0;
+    }
+    if (pt->contended) passthrough_handoff(d);
+    return e;
 }
 static uint32_t packet_be32(const uint8_t *p)
 { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -1233,7 +1448,7 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t count, void *buf)
     /* fx-ataerr round 2: the block layer's READ(10) is sr's: retried up to
      * MAX_RETRIES after EH unless it is a read-ahead (REQ_FAILFAST_MASK). */
     unsigned allowed = blk_request_failfast && blk_request_failfast() ? 0 : ATA_EH_SR_MAX_RETRIES;
-    e = packet_admit(d, p, sizeof(p), buf, count * 2048, &done, false, 0, allowed, &good, 0, 0);
+    e = packet_admit(d, p, sizeof(p), buf, count * 2048, &done, false, 0, allowed, &good, 0);
     if (!e && (done != count * 2048 || gen != b->media_generation)) e = -FS_EIO;
     if (!e) d->read_blocks += count;
     else if (e == -FS_EIO && good && gen == b->media_generation) {
@@ -1255,7 +1470,7 @@ int atapi_ready(struct ata_device *d)
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         uint64_t elapsed = now(d->channel) - start;
         if (elapsed >= ATAPI_COMMAND_MS) break;
-        e = packet_eh(d, p, sizeof(p), 0, 0, &n, (uint32_t)(ATAPI_COMMAND_MS - elapsed), 0, 0);
+        e = packet_eh(d, p, sizeof(p), 0, 0, &n, (uint32_t)(ATAPI_COMMAND_MS - elapsed), 0, 0, 0);
         if (!e || d->block.quarantined || d->sense_key != 6) break;
     }
     if (!e) d->sense_key = d->asc = d->ascq = d->error = 0;
