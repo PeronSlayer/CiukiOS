@@ -255,6 +255,9 @@ Lead decisions on the round-2 report:
    screen outside the box. When the game is active again, the box's rectangle shows the game's GDI pixels until its
    next frame, as Windows repaints the part of a window that a z-order change uncovers. Placement keys are stored
    at every look (keys are renumbered on each restack; only keys of one look are compared).
+   The T23 record `[user32] lease-expose ... change=3` (restacked) therefore appears only for a window still shown
+   at the same place whose order swapped with another shown window; a window shown or hidden below another window
+   no longer produces a `change=3` record for the window above it.
 3. **`ddraw-windowed` shim (review F4).** `dd_native_exclusive_window` takes a `band` argument; the shim passes
    FALSE: no `WS_EX_TOPMOST`, no timer, no record. NORMAL under the shim leaves the program's own bit. The
    activation policy is unchanged.
@@ -277,3 +280,22 @@ Lead decisions on the round-2 report:
    `MessageBox(NULL)`, no Alt-Tab escape) and F7 (a holder re-raised while a peer exists: the desktop puts the
    holder above, USER keeps the peer above; also reachable from F6's re-raise if a primary is created while a box
    is the foreground window).
+
+### Round 5 (2026-12-08): a topmost peer is not lifted (review 2, N1)
+
+1. **Only a non-topmost peer is lifted above the band.** With a `WS_EX_TOPMOST` lease holder, round 4 moved the
+   peer above every shown topmost window of the process. When the peer is the game's own foreground page (a
+   Half-Life launcher page or a Worms front-end page, owned by the topmost frame and topmost through `link_top`),
+   that also put the page above its own popups shown later without activation: the `ComboLBox` dropdown
+   (`controls.c`, `WS_EX_TOPMOST`, `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` + `SW_SHOWNA`), menu popups
+   (`menu.c`) and tooltips. They were invisible but still had the capture. The desktop (`client.c` `stack_band`)
+   lifts only a non-topmost focused window into band 3; a topmost window is already there, ordered by stacking on
+   both sides. `compose_peer` now extends the band only when the peer is not `WS_EX_TOPMOST`, and never counts a
+   window owned by the peer's tree (the owner chain, compared through the owner's root because a `ComboLBox` is
+   owned by the combo child): "An owned window is always above its owner in the z-order" (Microsoft Learn,
+   Window Features, Owned Windows). `paint.c`'s DC clipping follows through `u32_display_peer`.
+2. **Known residual (review 2, N2, recorded with F7):** a non-topmost peer stays above a topmost window of the
+   game shown after the peer's activation (for example a game tooltip shown with `SW_SHOWNA` while a
+   `MessageBox(NULL)` is the foreground window), and a topmost popup owned by the peer is composed below a game
+   window restacked above it later. The desktop orders band 3 by activation and restack order; matching it needs
+   USER to follow that order. Left to the F7 directive.

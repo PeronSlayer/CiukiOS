@@ -226,6 +226,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-ddrawtop round 3 GL front before the first frame:',output)
         self.assertIn('PASS fx-ddrawtop round 4 unowned MessageBox over the game\'s owned topmost page:',output)
         self.assertIn('PASS fx-ddrawtop round 4 DirectDraw:',output)
+        self.assertIn('PASS fx-ddrawtop round 5 game popups over its foreground topmost page:',output)
         for change in (1,2,3,4,5):
             self.assertRegex(output,r'\[ddraw\] exclusive-band hwnd=\d+ change=%d exstyle=\d+'%change)
             self.assertLessEqual(len(re.findall(r'\[ddraw\] exclusive-band hwnd=\d+ change=%d '%change,output)),4)

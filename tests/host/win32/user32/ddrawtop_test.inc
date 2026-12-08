@@ -668,3 +668,132 @@ static void test_ddrawtop_glfront(void) {
        "unrendered GL front; activated (the lease peer the desktop shows above it), it is presented and repainted "
        "above the GL window before any GL frame (16/32 bpp)");
 }
+/* fx-ddrawtop round 5 (review 2, N1): the game's own topmost popups over its
+ * foreground page. The Half-Life launcher and the Worms front end hold the
+ * lease with a WS_EX_TOPMOST frame; their pages are owned by it, so topmost
+ * above it (windows.c link_top), and the foreground window. A popup the page
+ * shows without activation (controls.c's ComboLBox, shown with
+ * SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE) and SW_SHOWNA; menu.c's popups;
+ * tooltips) is above the page in USER's order and on the desktop (both in
+ * band 3, ordered by stacking: apps/desktop/client.c stack_band). The page
+ * is a topmost peer, so it is not lifted above them: the popup is visible.
+ * KIND 0: a WS_EX_TOPMOST popup owned by the page, SW_SHOWNA; 1: a real
+ * CBS_DROPDOWNLIST ComboBox dropped down (its ComboLBox is owned by the
+ * combo child); 2: an unowned non-topmost box activated over the page (the
+ * peer, lifted above the page) that shows a WS_EX_TOPMOST popup it owns:
+ * the popup stays above its owner ("An owned window is always above its
+ * owner in the z-order", Microsoft Learn, Window Features, Owned Windows);
+ * 3: a WS_EX_TOPMOST popup owned by the game's frame (not by the page's
+ * tree, e.g. a tooltip of the frame), SW_SHOWNA over the foreground page:
+ * shown last, it is above the page on both sides. KIND 0 and 1 hold through
+ * either half of the fix; 2 needs the owned-tree half, 3 the topmost-peer
+ * half. */
+static BOOL ddt_not_all(RECT r, uint32_t rgb) {
+  uint32_t want = hl_pack(gm_scanout_bpp, rgb);
+  for (LONG y = r.top; y < r.bottom; y += 3)
+    for (LONG x = r.left; x < r.right; x += 3)
+      if (gm_scan(x, y) != want)
+        return 1;
+  return 0;
+}
+static void ddt_popup_run(UINT kind) {
+  gm_brush = host_gdi_proc("CreateSolidBrush");
+  gm_delete = host_gdi_proc("DeleteObject");
+  CHECK(gm_brush && gm_delete);
+  WNDCLASSA wc = {0};
+  wc.lpfnWndProc = gm_proc;
+  wc.lpszClassName = "gamemenus page";
+  RegisterClassA(&wc);
+  HWND game = gm_window(WS_VISIBLE | WS_POPUP, 0, 0, 640, 480, 0, 0x102030);
+  CHECK(SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE));
+  u32_pump();
+  alttab_active(game);
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)game, 640, 480, 16, &l) == 0 && l.active);
+  gm_scanout_pitch = l.pitch; gm_scanout_bpp = 16; gm_scanout_w = 640; gm_scanout_h = 480;
+  memset(gm_scanout, 0x5a, sizeof(gm_scanout));
+  InvalidateRect(game, 0, 1);
+  gm_settle(); ui_kernel_pause(300); gm_settle();
+  HWND page = gm_window(WS_VISIBLE | WS_POPUP | WS_CLIPCHILDREN, 0, 0, 640, 480, game, 0x204060);
+  u32_pump();
+  alttab_active(page);
+  ddt_idle(&l, 0);
+  CHECK(ddt_topmost(page) && gm_scan_is((RECT){0, 0, 640, 480}, 0x204060));
+  HWND box = 0, owner = page, pop = 0, cb = 0;
+  RECT inside = {160, 140, 480, 340};
+  if (kind == 2) {
+    box = gm_window(WS_POPUP, 160, 140, 320, 200, 0, 0x383838);
+    ShowWindow(box, 5 /* SW_SHOW */);
+    u32_pump();
+    alttab_active(box);
+    ddt_idle(&l, 0);
+    CHECK(gm_scan_is(inside, 0x383838)); /* the round 4 lift: the box over the page */
+    owner = box;
+  }
+  RECT pr = {200, 200, 300, 300};
+  if (kind == 3)
+    owner = game;
+  if (kind != 1) {
+    pop = CreateWindowExA(WS_EX_TOPMOST, "gamemenus page", "", WS_POPUP, 200, 200, 100, 100, owner, 0, 0, 0);
+    CHECK(pop);
+    SetWindowLongA(pop, GWL_USERDATA, (LONG)0xaa5500);
+    u32_window(pop)->redraw = 1;
+    ShowWindow(pop, 8 /* SW_SHOWNA */);
+  } else {
+    cb = CreateWindowExA(0, "ComboBox", "", WS_CHILD | WS_VISIBLE | 3 /* CBS_DROPDOWNLIST */, 200, 100, 160, 200,
+                         page, (HMENU)7, 0, 0);
+    CHECK(cb);
+    SendMessageA(cb, 0x143 /* CB_ADDSTRING */, 0, (LPARAM) "640 x 480");
+    SendMessageA(cb, 0x143, 0, (LPARAM) "800 x 600");
+    SendMessageA(cb, 0x14F /* CB_SHOWDROPDOWN */, 1, 0);
+    pop = FindWindowA("ComboLBox", 0);
+    CHECK(pop && GetWindowRect(pop, &pr));
+  }
+  u32_pump();
+  gm_settle();
+  ddt_idle(&l, 0);
+  /* The foreground window is unchanged; the popup is above it in USER's order. */
+  BOOL fg = GetForegroundWindow() == (kind == 2 ? box : page) && ddt_above(pop, kind == 2 ? box : page);
+  UINT above = 0;
+  const struct u32_window *peer = u32_display_peer(&above);
+  /* KIND 0, 1, 3: a topmost page is no lifted peer. KIND 2: the box is, below its own popup. */
+  BOOL model = kind == 2 ? peer == u32_window(box) && above < u32_window(pop)->z : peer == 0;
+  BOOL visible = IsWindowVisible(pop) && !u32_display_obscured(u32_window(pop)) &&
+                 (kind == 1 ? ddt_not_all(pr, 0x204060) : gm_scan_is(pr, 0xaa5500));
+  /* The rest of the screen is unchanged: the page (outside the closed
+   * combo's field and its list), or the box over it. */
+  RECT used = pr;
+  if (cb) {
+    RECT field;
+    CHECK(GetWindowRect(cb, &field));
+    UnionRect(&used, &used, &field);
+  }
+  BOOL rest = kind == 2 ? gm_scan_is((RECT){inside.left, inside.top, inside.right, pr.top}, 0x383838) &&
+                              ddt_outside(inside, 16, 0, 0x204060)
+                        : ddt_outside(used, 16, 0, 0x204060);
+  printf("TRACE fx-ddrawtop round 5 game popup kind=%u: rect=%ld,%ld-%ld,%ld fg=%d model=%d visible=%d rest=%d\n",
+         kind, (long)pr.left, (long)pr.top, (long)pr.right, (long)pr.bottom, fg, model, visible, rest);
+  CHECK(fg && model && visible && rest);
+  if (cb)
+    SendMessageA(cb, 0x14F, 0, 0);
+  else
+    CHECK(DestroyWindow(pop));
+  if (box)
+    CHECK(DestroyWindow(box));
+  CHECK(DestroyWindow(page));
+  w32_user_display_release((uintptr_t)game);
+  u32_flush_now();
+  gm_scanout_pitch = 0;
+  CHECK(DestroyWindow(game));
+  discard();
+  UnregisterClassA("gamemenus page", 0);
+}
+static void test_ddrawtop_popups(void) {
+  ddt_popup_run(0);
+  ddt_popup_run(1);
+  ddt_popup_run(2);
+  ddt_popup_run(3);
+  puts("PASS fx-ddrawtop round 5 game popups over its foreground topmost page: a SW_SHOWNA topmost popup and a real "
+       "ComboBox dropdown of the page and a topmost popup of the frame stay visible above the page (no lift of a "
+       "topmost peer), and a box's own topmost popup stays above the lifted box (16 bpp, GDI only)");
+}

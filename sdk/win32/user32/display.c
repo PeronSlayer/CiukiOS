@@ -221,24 +221,44 @@ static BOOL lease_peer(const struct u32_window *root) {
  * Half-Life launcher's pages, which link_top makes topmost above their
  * frame), not only above the holders: a MessageBox(NULL) activated over a
  * Storm page is shown and painted there. Without a topmost holder the peer
- * shares band 2 with the holders and stays below the topmost windows. */
+ * shares band 2 with the holders and stays below the topmost windows.
+ * fx-ddrawtop round 5 (review 2, N1): only a peer that is not itself
+ * WS_EX_TOPMOST is lifted above the band's other topmost windows. The
+ * desktop moves only such a peer into band 3 by focus; a topmost peer (the
+ * Half-Life launcher's or the Worms front end's foreground page) is in band
+ * 3 already and both sides order it by stacking, so its own ComboBox
+ * dropdown, menu popups and tooltips (WS_EX_TOPMOST, shown later with
+ * SWP_NOACTIVATE / SW_SHOWNA: controls.c, menu.c) stay above it. Windows
+ * owned by the peer's tree never count either ("An owned window is always
+ * above its owner in the z-order", Microsoft Learn, Window Features, Owned
+ * Windows): a ComboLBox is owned by the combo child, so the owner's root is
+ * compared. */
 static BOOL compose_shown(const struct u32_window *q) {
   return q->handle && !q->parent && !q->destroying && (q->style & WS_VISIBLE) && !(q->style & WS_MINIMIZE);
+}
+static BOOL owned_by_tree(const struct u32_window *q, const struct u32_window *peer) {
+  UINT depth = 0;
+  for (struct u32_window *o = u32_window(q->owner); o && depth < U32_WINDOWS; o = u32_window(o->owner), depth++)
+    if (o == peer || u32_root(o) == peer)
+      return 1;
+  return 0;
 }
 static struct u32_window *compose_peer(UINT *above) {
   *above = 0;
   struct u32_window *peer = u32_foreground ? u32_window(u32_foreground) : 0;
   if (!peer || !lease_peer(peer))
     return 0;
-  BOOL band = 0; /* a shown lease holder is WS_EX_TOPMOST: the desktop's band 3 */
-  for (UINT i = 0; i < u32_window_end && !band; i++) {
+  /* A shown lease holder is WS_EX_TOPMOST (the desktop's band 3) and the
+   * peer is not: the desktop lifts the peer into that band. */
+  BOOL band = 0;
+  for (UINT i = 0; i < u32_window_end && !band && !(peer->exstyle & WS_EX_TOPMOST); i++) {
     const struct u32_window *q = &u32_windows[i];
     band = compose_shown(q) && lease_holder(q) && (q->exstyle & WS_EX_TOPMOST);
   }
   for (UINT i = 0; i < u32_window_end; i++) {
     const struct u32_window *q = &u32_windows[i];
-    if (q != peer && compose_shown(q) && (lease_holder(q) || (band && (q->exstyle & WS_EX_TOPMOST))) &&
-        q->z > *above)
+    if (q != peer && compose_shown(q) &&
+        (lease_holder(q) || (band && (q->exstyle & WS_EX_TOPMOST) && !owned_by_tree(q, peer))) && q->z > *above)
       *above = q->z;
   }
   return *above > peer->z ? peer : 0;
