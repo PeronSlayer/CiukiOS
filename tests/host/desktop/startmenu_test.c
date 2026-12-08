@@ -175,9 +175,9 @@ static void expect_menu(const char *name, int kind, const char *const *want, uns
     CHECK(same,"menu %s differs from Windows 98's (%u rows wanted, %d shown)",name,count,n);
 }
 /* Every menu reachable from Start (the trial self-test's walk): no "More..." row. */
-static unsigned walk_more(void)
+static unsigned walk_more_from(int start)
 {
-    static int kinds[256]; unsigned nk=1,more=0; kinds[0]=SH_MENU_START;
+    static int kinds[256]; unsigned nk=1,more=0; kinds[0]=start;
     for (unsigned q=0;q<nk;q++) {
         struct row r[SH_ITEMS]; int n=rows(kinds[q],r,SH_ITEMS);
         for (int i=0;i<n;i++) {
@@ -190,6 +190,7 @@ static unsigned walk_more(void)
     printf("WALK menus=%u more=%u\n",nk,more);
     return more;
 }
+static unsigned walk_more(void) { return walk_more_from(SH_MENU_START); }
 
 static const char *const programs_before[]={"Accessories","Developer","Games","Mplayer.com","Quake III Arena","Sierra","Starcraft","StartUp","Team17","WinRAR",
                                             "CiukiGram Messaging","DOS Box","Files","Mail and News","NetSurf","Terminal"};
@@ -267,6 +268,40 @@ int main(int argc, char **argv)
         free(e); adopt(scan());
         expect_menu("Favorites (renamed)",sub(SH_MENU_START,"Favorites"),(const char *[]){"Channels","Links","Media","Software Updates","Home Page"},5);
     }
+
+    /* 3c. Round 2 (review M1): an imported bookmark collection (20 Favorites
+     * folders x 25 Internet shortcuts) and a folder tree copied onto the
+     * shared Desktop are read after the Start menu's own folders: the setup's
+     * groups keep every row and no Programs menu offers Open Folder; only
+     * folders past the snapshot's capacity (Favorites, Desktop) are cut. */
+    for (unsigned g=0;g<20;g++) for (unsigned k=0;k<25;k++) {
+        char folder[CFG_PATH_MAX],name[32]; snprintf(folder,sizeof(folder),"CiukiUser/Favorites/Imported %02u",g);
+        snprintf(name,sizeof(name),"Site %02u",k); url_file(folder,name,"http://example.invalid/");
+    }
+    for (unsigned g=0;g<8;g++) { char folder[CFG_PATH_MAX]; snprintf(folder,sizeof(folder),"All Users/Desktop/Copied/Tree %u/Leaf",g); mkdir_rel(folder); }
+    adopt(scan());
+    printf("BOOKMARKS folders=%u entries=%u truncated=%d\n",d.sh.custom->folders_count,d.sh.custom->count,d.sh.custom->truncated);
+    CHECK(d.sh.custom->truncated,"the bookmark collection fits the snapshot (entries %u)",d.sh.custom->count);
+    rockstar=sub(SH_MENU_PROGRAMS,"Rockstar Games");
+    expect_menu("Rockstar Games (bookmarks)",rockstar,(const char *[]){"GTAIII"},1);
+    expect_menu("Rockstar Games\\GTAIII (bookmarks)",sub(rockstar,"GTAIII"),gta,4);
+    expect_menu("Sierra\\Half-Life (bookmarks)",sub(sub(SH_MENU_PROGRAMS,"Sierra"),"Half-Life"),(const char *[]){"Half-Life"},1);
+    expect_menu("Team17\\Worms Armageddon (bookmarks)",sub(sub(SH_MENU_PROGRAMS,"Team17"),"Worms Armageddon"),(const char *[]){"Worms Armageddon"},1);
+    expect_menu("Programs (bookmarks)",SH_MENU_PROGRAMS,programs_after,sizeof(programs_after)/sizeof(*programs_after));
+    CHECK(!walk_more_from(SH_MENU_PROGRAMS),"a Programs menu offers More... beside a bookmark collection");
+    n=rows(SH_MENU_START,r,SH_ITEMS);
+    for (int i=0;i<n;i++) CHECK(r[i].action!=SH_ACT_FOLDER_EXPLORE,"Start offers Open Folder beside a bookmark collection");
+    for (unsigned g=0;g<20;g++) {
+        char rel[CFG_PATH_MAX],path[CFG_PATH_MAX];
+        for (unsigned k=0;k<25;k++) { snprintf(rel,sizeof(rel),"CiukiUser/Favorites/Imported %02u/Site %02u.url",g,k); path_of(path,rel); assert(!unlink(path)); }
+        snprintf(rel,sizeof(rel),"CiukiUser/Favorites/Imported %02u",g); path_of(path,rel); assert(!rmdir(path));
+    }
+    for (unsigned g=0;g<8;g++) {
+        char rel[CFG_PATH_MAX],path[CFG_PATH_MAX];
+        snprintf(rel,sizeof(rel),"All Users/Desktop/Copied/Tree %u/Leaf",g); path_of(path,rel); assert(!rmdir(path));
+        snprintf(rel,sizeof(rel),"All Users/Desktop/Copied/Tree %u",g); path_of(path,rel); assert(!rmdir(path));
+    }
+    { char path[CFG_PATH_MAX]; path_of(path,"All Users/Desktop/Copied"); assert(!rmdir(path)); }
 
     /* 4. Deep nesting: eight levels below a group, every level its own submenu. */
     char deep[CFG_PATH_MAX]="CiukiUser/Start Menu/Programs/Deep";

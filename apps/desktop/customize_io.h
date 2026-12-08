@@ -311,8 +311,39 @@ static inline void sh_snapshot_roots(struct sh_folder_snapshot *s,const struct c
             user_start[0]=0;
     }
 }
+/* fx-startmenu round 2 (review M1): the order in which sub-folders take the
+ * snapshot's SH_ENTRIES/SH_FOLDERS. Every root's own level is read first,
+ * as before (the desktop icons and the toolbars' buttons come from it:
+ * shell.c shortcut_icon, compositor.c toolbar_push); then the sub-folders, breadth first within
+ * each class: the Start menu's four roots, the taskbar toolbars, Favorites,
+ * the shared Desktop. Before, one breadth-first queue over every root let an
+ * imported bookmark collection (20 Favorites folders x 25 Internet
+ * shortcuts) or a folder tree on the Desktop use up the entries at depth 1,
+ * and a setup's depth-2 group (Rockstar Games\GTAIII) showed only
+ * "More... Open Folder" (the boot-156 symptom, reviewer probe). */
+static inline unsigned sh_root_class(unsigned root)
+{
+    if (root==SH_ROOT_START || root==SH_ROOT_PROGRAMS || root==SH_ROOT_USER_PROGRAMS || root==SH_ROOT_USER_START) return 0;
+    return root==SH_ROOT_FAVORITES ? 2 : root==SH_ROOT_DESKTOP ? 3 : 1;
+}
 static inline void sh_snapshot_scan(struct sh_folder_snapshot *s)
-{ for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k); }
+{
+    unsigned char top[SH_FOLDERS];   /* the root each folder lies under */
+    unsigned roots=s->folders_count<SH_FOLDERS ? s->folders_count : SH_FOLDERS;
+    for (unsigned k=0;k<roots;k++) {
+        unsigned before=s->folders_count;
+        top[k]=(unsigned char)k;
+        sh_folder_scan(s,k);
+        for (unsigned f=before;f<s->folders_count;f++) top[f]=(unsigned char)k;
+    }
+    for (unsigned pass=0;pass<4;pass++)
+        for (unsigned k=roots;k<s->folders_count;k++) {   /* folders_count grows: this class's new folders follow */
+            if (sh_root_class(top[k])!=pass) continue;
+            unsigned before=s->folders_count;
+            sh_folder_scan(s,k);
+            for (unsigned f=before;f<s->folders_count;f++) top[f]=top[k];
+        }
+}
 static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
 { sh_snapshot_roots(s,cfg,user_programs); sh_snapshot_scan(s); }
 static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
