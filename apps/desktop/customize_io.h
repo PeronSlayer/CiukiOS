@@ -4,6 +4,7 @@
 #ifndef CIUKI_CUSTOMIZE_IO_H
 #define CIUKI_CUSTOMIZE_IO_H
 #include "../../sdk/private/namespace_walk.h"
+#include "../../sdk/private/machine_folders.h"   /* fx-gta3: seed records in SETTINGS (50) */
 #include "customize.h"
 #include "shell_link.h"
 #include "../files/operations.h"
@@ -76,6 +77,72 @@ static inline int sh_write_atomic(const char *path,const void *data,size_t n)
     if (!err && rename(temp,path)) err=errno;
     if (err) unlink(temp);
     return -err;
+}
+/* fx-gta3: the shell's once-only seed records (the G20 Start menu seed, its fx-iconaudit, fx-areafix1
+ * and fx-areafix2 migrations, the disk-tool links) are private state, never files in a Start menu
+ * folder. Earlier releases wrote them there as dot files (".g20-seeded" ... in the All Users Start
+ * Menu, ".fx-bc-disk-tools" in the user's Start Menu\Programs): the native menu skipped them, but
+ * every other lister showed them (dir, Files, a Win32 program's FindFirstFile, the owner's trial of
+ * 2026-12-08 after the Grand Theft Auto III setup). Windows 98 keeps such "already done" state out of
+ * the Start menu (per user in HKEY_CURRENT_USER, per machine in HKEY_LOCAL_MACHINE: Resource Kit
+ * chapter 31, Table 31.11); CiukiOS keeps it in the matching settings folder: the session's own
+ * (the folder of its desktop.cfg: <profile>/Settings, or the machine folder of a profile-less
+ * session) for the user's links, the machine SETTINGS folder (ID 50) for the All Users seed.
+ * A record left in a Start menu folder by an earlier release counts as done, is copied to the new
+ * record and removed, so an updated profile keeps its deleted links deleted and loses the dot file.
+ * Decision: docs/validation/fx-gta3.md. */
+#define SH_SEED_MACHINE_DIR "/system/settings"
+/* <directory of SETTINGS_FILE>/start-menu-<WHAT>.seed */
+static inline int sh_seed_record_at(char *out,size_t cap,const char *settings_file,const char *what)
+{
+    const char *slash=settings_file ? strrchr(settings_file,'/') : NULL;
+    if (!slash || slash==settings_file || settings_file[0]!='/') return -EINVAL;
+    int n=snprintf(out,cap,"%.*s/start-menu-%s.seed",(int)(slash-settings_file),settings_file,what);
+    return n<0 || (size_t)n>=cap ? -ENAMETOOLONG : 0;
+}
+/* The machine record start-menu-<WHAT>.seed in this session's spelling of the SETTINGS folder. */
+static inline int sh_seed_machine_record(char *out,size_t cap,const char *what)
+{
+    int e=sh_seed_record_at(out,cap,SH_SEED_MACHINE_DIR "/desktop.cfg",what);
+    if (!e && ciuki_settings_respell(out,cap)) e=-ENAMETOOLONG;
+    return e;
+}
+static inline int sh_seed_record_mark(const char *record)
+{
+    char dir[CFG_PATH_MAX];
+    if (strlen(record)>=sizeof(dir)) return -ENAMETOOLONG;
+    strcpy(dir,record);
+    char *slash=strrchr(dir,'/');
+    if (!slash || slash==dir) return -EINVAL;
+    *slash=0;
+    int e=sh_mkdirs(dir);
+    return e ? e : sh_write_atomic(record,"1\n",2);
+}
+/* fx-gta3 round 2: the write was refused by the access policy (a Standard or Guest session writing a
+ * machine folder, security_policy.c policy_check), not failed. */
+static inline int sh_seed_access_refused(int e) { return e==-EACCES || e==-EPERM || e==-EROFS; }
+/* 1: done (RECORD exists, or LEGACY, an earlier release's Start menu marker, which becomes RECORD and
+ * is removed); 0: not yet; -errno. LEGACY may be NULL. The marker was a file; should an image show it
+ * as a folder (the owner's listing of 2026-12-08 called it one), an empty folder is removed as well and
+ * a folder holding anything is left alone, since that content would not be ours.
+ * fx-gta3 round 2: when the session may not write RECORD (a Standard or Guest session and a machine
+ * record in SETTINGS), LEGACY still means done and is kept, so nothing is re-seeded and no error is
+ * shown; the first administrator session migrates it. */
+static inline int sh_seed_record_check(const char *record,const char *legacy)
+{
+    struct stat st;
+    int done=!stat(record,&st);
+    if (!done && errno!=ENOENT) return -errno;
+    if (legacy && !stat(legacy,&st)) {
+        int e=done ? 0 : sh_seed_record_mark(record);
+        if (sh_seed_access_refused(e)) return 1;
+        if (e) return e;
+        int folder=S_ISDIR(st.st_mode);
+        if ((folder ? rmdir(legacy) : unlink(legacy)) && errno!=ENOENT &&
+            !(folder && (errno==ENOTEMPTY || errno==EEXIST))) return -errno;
+        return 1;
+    }
+    return done;
 }
 static inline int sh_shortcut_read(const char *path,struct desk_launch_record *r)
 {
@@ -294,7 +361,10 @@ static inline void sh_snapshot_roots(struct sh_folder_snapshot *s,const struct c
 {
     memset(s,0,sizeof(*s)); s->folders_count=SH_ROOTS;
     char marker[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
-    struct stat seeded;s->native_seeded=snprintf(marker,sizeof(marker),"%s/.g20-seeded",sh_start_folder())<(int)sizeof(marker) && !stat(marker,&seeded);
+    /* fx-gta3: the G20 seed record (sh_seed_record_check), or an earlier release's marker. */
+    struct stat seeded;
+    s->native_seeded=(!sh_seed_machine_record(marker,sizeof(marker),"g20") && !stat(marker,&seeded)) ||
+        (snprintf(marker,sizeof(marker),"%s/.g20-seeded",sh_start_folder())<(int)sizeof(marker) && !stat(marker,&seeded));
     const char *roots[]={sh_start_folder(),sh_programs_folder(),sh_quick_folder(quick,sizeof(quick)),sh_links_folder(links,sizeof(links)),sh_desktop_folder()};
     for (unsigned k=0;k<SH_ROOT_CUSTOM;k++) snprintf(s->folders[k],CFG_PATH_MAX,"%s",roots[k]);
     for (unsigned k=0;k<CFG_TOOLBARS;k++) strcpy(s->folders[SH_ROOT_CUSTOM+k],cfg->toolbar_folder[k]);

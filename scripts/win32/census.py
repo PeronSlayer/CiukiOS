@@ -164,7 +164,10 @@ class PE:
         raise PEError('string-unterminated')
 
     def thunks(self, r, contains_va=False):
-        require(r % 4 == 0, 'import-thunk-alignment')
+        # fx-gta3: as sdk/pe/pe.c, a misaligned lookup/address table is read, not refused
+        # (Wine 10.0 import_dll, NT LdrpSnapIAT); every read stays bounded by read().
+        if r % 4 and 'import-thunk-unaligned-accepted' not in self.warnings:
+            self.warnings.append('import-thunk-unaligned-accepted')
         symbols = []
         for i in range(self.LIMIT):
             v = self.words(r+4*i, 1)[0]
@@ -183,39 +186,66 @@ class PE:
 
     def imports(self, delayed=False):
         r, n = self.dirs[13 if delayed else 1]
+        if not delayed:
+            return self.static_imports(r) if r else []
         if not n:
             return []
-        step = 32 if delayed else 20
         result = []
-        for off in range(0, min(n, self.LIMIT * step)-step+1, step):
-            v = self.words(r+off, step//4)
+        for off in range(0, min(n, self.LIMIT * 32)-32+1, 32):
+            v = self.words(r+off, 8)
             if not any(v):
                 return result
-            if delayed:
-                attr, name, module, iat, ilt, bound, unload, timestamp = v
-                require(attr in (0, 1), 'delay-attributes')
-                if not attr:
-                    name, iat, ilt = (x-self.base if x else 0 for x in (name, iat, ilt))
-                require(iat != 0, 'import-iat-missing')
-                if ilt:
-                    symbols = self.thunks(ilt, contains_va=not attr)
-                else:
-                    symbols = ['<delay-addresses-unresolved>']
-                    self.warnings.append('delay-iat-without-names')
+            attr, name, module, iat, ilt, bound, unload, timestamp = v
+            require(attr in (0, 1), 'delay-attributes')
+            if not attr:
+                name, iat, ilt = (x-self.base if x else 0 for x in (name, iat, ilt))
+            require(iat != 0, 'import-iat-missing')
+            if ilt:
+                symbols = self.thunks(ilt, contains_va=not attr)
             else:
-                ilt, timestamp, forward, name, iat = v
-                require(iat != 0, 'import-iat-missing')
-                if ilt and self.words(ilt, 1)[0] == 0:
-                    ilt = 0
-                # A bound IAT with no original table has VAs, not hint/name RVAs.
-                if not ilt and timestamp and self.words(iat, 1)[0] >= self.size:
-                    symbols = ['<bound-addresses-unresolved>']
-                    self.warnings.append('bound-iat-without-names')
-                else:
-                    symbols = self.thunks(ilt or iat)
+                symbols = ['<delay-addresses-unresolved>']
+                self.warnings.append('delay-iat-without-names')
             self.read(iat, (len(symbols)+1)*4)
             result.append({'dll': self.string(name), 'symbols': symbols,
-                           'kind': 'delay' if delayed else 'static', 'timestamp': timestamp})
+                           'kind': 'delay', 'timestamp': timestamp})
+        raise PEError('import-descriptors-unterminated')
+
+    def static_imports(self, r):
+        # fx-gta3, as sdk/pe/pe.c import_descriptor: the list ends at the first descriptor whose Name
+        # or FirstThunk is 0 and Size does not bound it (Wine 10.0 fixup_imports, ReactOS
+        # LdrpHandleOldFormatImportDescriptors); an OriginalFirstThunk outside
+        # [SizeOfHeaders, SizeOfImage) is ignored for FirstThunk (ReactOS LdrpSnapIAT).
+        result = []
+        for index in range(self.LIMIT):
+            ilt, timestamp, forward, name, iat = self.words(r+20*index, 5)
+            if not name or not iat:
+                return result
+            if ilt and not self.headers <= ilt < self.size:
+                if 'import-lookup-outside-image-ignored' not in self.warnings:
+                    self.warnings.append('import-lookup-outside-image-ignored')
+                ilt = 0
+            # The reads follow sdk/pe/pe.c imports() in order: the lookup table's first word, the first
+            # IAT word, the list, the whole IAT, then the DLL name, which is checked even for a skipped
+            # descriptor (the C loader and Wine's import_dll both read it). An empty in-image
+            # OriginalFirstThunk table uses the IAT itself (contract [F5], round 3; Wine 10.0 import_dll
+            # would skip the DLL instead).
+            if ilt and self.words(ilt, 1)[0] == 0:
+                ilt = 0
+            first = self.words(iat, 1)[0]
+            # A bound IAT with no original table has VAs, not hint/name RVAs.
+            if not ilt and timestamp and first >= self.size:
+                symbols = ['<bound-addresses-unresolved>']
+                self.warnings.append('bound-iat-without-names')
+            else:
+                symbols = self.thunks(ilt or iat)
+            self.read(iat, (len(symbols)+1)*4)
+            dll = self.string(name)
+            if not symbols:
+                # An empty list imports nothing and its DLL is not loaded (Wine 10.0 import_dll
+                # "Skipping unused import"; ReactOS LdrpHandleOldFormatImportDescriptor "goto SkipEntry").
+                continue
+            result.append({'dll': dll, 'symbols': symbols,
+                           'kind': 'static', 'timestamp': timestamp})
         raise PEError('import-descriptors-unterminated')
 
     def bound_imports(self):

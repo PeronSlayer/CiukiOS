@@ -49,6 +49,7 @@ class PwstTests(unittest.TestCase):
                     review.capture(frame.stem, frame.read_bytes(), 420, 318)
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result
 
     def test_jobs(self):
         self.build_run("jobs", ["tests/host/desktop/pwst_jobs_test.c", "tests/host/desktop/fake_vfs.c",
@@ -63,7 +64,10 @@ class PwstTests(unittest.TestCase):
         self.build_run("scan-ui", ["tests/host/desktop/pwst_scandisk_test.c", "apps/accessories/scandisk_view.c"], toolkit=True)
 
     def test_menu_seed(self):
-        self.build_run("menu",["tests/host/desktop/pwst_menu_test.c","apps/desktop/protocol.c","apps/desktop/settings_io.c"])
+        # fx-gta3: the seed records sit beside each session's desktop.cfg, never in its Programs folder, and an
+        # earlier release's ".fx-bc-disk-tools" marker is migrated and removed.
+        result=self.build_run("menu",["tests/host/desktop/pwst_menu_test.c","apps/desktop/protocol.c","apps/desktop/settings_io.c"])
+        self.assertIn("PASS fx-gta3 seed record:", result.stdout)
 
     def test_i686_browser_units(self):
         cc=ROOT/"build/tools/ciuki-sdk/bin/ciuki-cc"

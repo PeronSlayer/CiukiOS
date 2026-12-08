@@ -6,8 +6,33 @@ static int fail(struct w32_pe *p,const char *why) { return pe_fail(p,why); }
 static int within(ULONG start,ULONG n,ULONG limit) { return start<=limit && n<=limit-start; }
 #define CHECK(c,r) do { if(!(c)) return fail(p,r); } while(0)
 static void diagnostic(void *ctx,const char *why) { (void)ctx; w32_diag("load","image",why); }
+/* fx-gta3: a SafeDisc 2 wrapped executable carries the wrapper sections "stxt774" and "stxt371"
+ * (Grand Theft Auto III 1.0, SafeDisc 2.51.021 per redump.org discs 9699/9700; the stub's sections in
+ * public analyses of SafeDisc 2.70.030). The image loads as Windows loads it; what the protection then
+ * needs on Windows 98 (ring-0 entry through the IDT, VMM/VXDLDR services, its secdrv driver, ASPI raw
+ * CD reads with deliberately unreadable sectors) is kernel-mode copy protection, outside the personality
+ * (win32-personality-contract.md N2, Q11). Contract N2 asks for a named diagnostic, so the log names the
+ * wrapper once per image; nothing about the protection is patched or bypassed.
+ * Sources and decision: docs/validation/fx-gta3.md. */
+static int section_named(const uint8_t *name,const char *want) {
+    for(ULONG i=0;i<8;i++) if(name[i]!=(uint8_t)want[i]) return 0;   /* want: 8 bytes, NUL padded */
+    return 1;
+}
+static void protection_note(const struct pe_image *p) {
+    ULONG off=pe_u32(p->file+60), table=off+24+pe_u16(p->file+off+20);   /* bounded by pe_parse; pe.h helpers, as the NDIS host links this file without the w32 runtime */
+    int found=0;
+    for(ULONG i=0;i<p->section_count;i++) {
+        const uint8_t *name=p->file+table+i*40;
+        if(section_named(name,"stxt774\0")) found|=1;
+        if(section_named(name,"stxt371\0")) found|=2;
+    }
+    if(found==3) w32_diag("warning","image","copy-protection-safedisc2");
+}
 static int user_policy(void *ctx,struct pe_image *p) {
-    (void)ctx; return p->subsystem==2 || p->subsystem==3 || fail(p,"unsupported-subsystem");
+    (void)ctx;
+    if(p->subsystem!=2 && p->subsystem!=3) return fail(p,"unsupported-subsystem");
+    protection_note(p);
+    return 1;
 }
 static int writable(void *ctx,struct pe_image *p,ULONG rva,ULONG bytes) {
     (void)ctx;

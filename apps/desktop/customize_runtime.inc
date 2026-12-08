@@ -62,53 +62,30 @@ struct custom_worker {
      * (custom_launch_record, worker thread; read under the lock). */
     int dos_folder;
     char user_programs[CFG_PATH_MAX];   /* fx-acc4: the session's own Start Menu\Programs */
+    char user_settings[CFG_PATH_MAX];   /* fx-gta3: the session's desktop.cfg, beside which its seed record lives */
     struct sh_folder_snapshot *result;
     struct desktop *desktop;
 };
 static struct custom_worker custom_worker;
+/* fx-gta3 round 2: the seeding itself is start_layout.h sh_seed_start_menus (host-tested); this
+ * binds it to the session's folders. */
 static int custom_seed(struct custom_worker *w)
 {
-    /* Once only: deleted default shortcuts must stay deleted after a restart. */
-    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX];
-    sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
-    sh_join(layout,sizeof(layout),sh_start_folder(),".fx-iconaudit-layout");
-    sh_join(names,sizeof(names),sh_start_folder(),".fx-areafix1-names");
-    char owned[CFG_PATH_MAX]; sh_join(owned,sizeof(owned),sh_start_folder(),".fx-areafix2-owned");
-    /* fx-layout L5: the session's All Users Programs folder (contract 36). */
-    const char *programs=sh_programs_folder(); char quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
-    struct stat st; int previously_seeded=!stat(marker,&st);
-    /* Add the disk-tool links once to existing profiles as well. Keep a
-     * separate marker so deleting a link continues to be respected. */
+    char quick[CFG_PATH_MAX],links[CFG_PATH_MAX],machine[CFG_PATH_MAX];
+    /* The machine SETTINGS folder in this session's spelling (customize_io.h sh_seed_machine_record). */
+    if (snprintf(machine,sizeof(machine),"%s",SH_SEED_MACHINE_DIR "/desktop.cfg")>=(int)sizeof(machine) ||
+        ciuki_settings_respell(machine,sizeof(machine))) return -ENAMETOOLONG;
     int installed=0;
     for (unsigned k=0;k<w->seed_count;k++) if (!strcmp(w->seed_programs[k].name,"files")) installed=1;
-    if (installed) {
-        int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : programs);
-        if (r) return r;
-    }
-    if (previously_seeded) {
-        int r=0;
-        if (stat(layout,&st)) {
-            r=sh_layout_migrate(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(layout,"1\n",2);
-        }
-        if (!r && stat(names,&st)) {   /* fx-areafix1: also after an fx-iconaudit move that already ran */
-            r=sh_layout_migrate_names(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(names,"1\n",2);
-        }
-        if (!r && stat(owned,&st)) {   /* fx-areafix2: a program's own shortcut replaces the Developer one */
-            r=sh_layout_migrate_owned(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(owned,"1\n",2);
-        }
-        return r;
-    }
-    int error=sh_layout_seed(programs,w->seed_programs,w->seed_count);
-    if (!error) error=sh_mkdirs(sh_quick_folder(quick,sizeof(quick)));
-    if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
-    if (!error) error=sh_write_atomic(layout,"1\n",2);
-    if (!error) error=sh_write_atomic(names,"1\n",2);
-    if (!error) error=sh_write_atomic(owned,"1\n",2);
-    if (!error) error=sh_write_atomic(marker,"1\n",2);
-    return error;
+    /* fx-layout L5: the session's All Users folders (contract 36). The disk-tool links belong to the
+     * session (its Programs, its record beside its desktop.cfg). */
+    struct sh_seed_places places={
+        .start=sh_start_folder(),.programs=sh_programs_folder(),
+        .quick=sh_quick_folder(quick,sizeof(quick)),.links=sh_links_folder(links,sizeof(links)),
+        .machine_settings=machine,.user_programs=w->user_programs,.user_settings=w->user_settings,
+        .disk_tools=installed,
+    };
+    return sh_seed_start_menus(&places,w->seed_programs,w->seed_count);
 }
 /* fx-doslongpath round 2: a Start menu item that is an MS-DOS program in a
  * folder over 66 characters (desk_w32_dos_folder_over) reports that cause,
@@ -364,6 +341,7 @@ static void custom_request_locked(struct desktop *d)
     if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
         w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
         snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
+        snprintf(w->user_settings,sizeof(w->user_settings),"%s",s->profile.settings);
         w->gen=s->custom_gen_want;
         s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
         pthread_cond_signal(&w->changed);

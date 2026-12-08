@@ -151,7 +151,17 @@ static int forwarder(char out[256], const char *s)
     return 0;
 }
 /* Bound shared-parser work before its full structural walks. No source
- * directory/thunk list may multiply the work through repeated aliases. */
+ * directory/thunk list may multiply the work through repeated aliases.
+ * fx-gta3 round 2 (F1): the static import list is read as sdk/pe/pe.c
+ * import_descriptor reads it (Wine 10.0 fixup_imports): it is walked whenever
+ * the directory has an RVA, whatever its Size, and ends at the first
+ * descriptor whose Name or FirstThunk is 0. An OriginalFirstThunk outside
+ * [SizeOfHeaders, SizeOfImage) falls back to FirstThunk, and so does an
+ * in-image one whose first word is 0 (contract [F5]), exactly as the walk that
+ * follows. Every
+ * descriptor, empty lists included, counts against NE_MAX_MODULES, and every
+ * thunk read against NE_MAX_RELOCS, so the budget covers the shared walk's
+ * whole descriptor and thunk work. */
 static int pe_budget(struct pe_image *p)
 {
     struct pe_directory d=p->dirs[0];
@@ -159,25 +169,28 @@ static int pe_budget(struct pe_image *p)
         const uint8_t *t=pe_span(p,d.rva,40); if (!t || d.size<40) return -ENOEXEC;
         if (pe_u32(t+20)>NE_MAX_ENTRIES || pe_u32(t+24)>NE_MAX_NAMES) return -E2BIG;
     }
-    d=p->dirs[1]; if (!d.size) return 0;
+    d=p->dirs[1]; if (!d.rva) return 0;
     unsigned modules=0, symbols=0;
-    for (uint32_t off=0;off<=d.size && d.size-off>=20;off+=20) {
-        const uint8_t *t=pe_span(p,d.rva+off,20); if (!t) return -ENOEXEC;
-        unsigned any=0; for (unsigned i=0;i<20;i++) any|=t[i]; if (!any) return 0;
+    for (uint32_t n=0;;n++) {
+        /* n<=NE_MAX_MODULES (checked below), and descriptor n-1 lay
+         * inside the image, so the RVA sum cannot wrap. */
+        const uint8_t *t=pe_span(p,d.rva+n*20,20); if (!t) return -ENOEXEC;
+        uint32_t ilt=pe_u32(t), name=pe_u32(t+12), iat=pe_u32(t+16);
+        if (!name || !iat) return 0;
         if (++modules>NE_MAX_MODULES) return -E2BIG;
-        uint32_t ilt=pe_u32(t), iat=pe_u32(t+16);
-        const uint8_t *v=ilt ? pe_span(p,ilt,4) : NULL;
-        if (ilt && !v) return -ENOEXEC;
-        if (v && !pe_u32(v)) ilt=0;
+        if (ilt && (ilt<p->headers || ilt>=p->size)) ilt=0;
+        if (ilt) {
+            const uint8_t *f=pe_span(p,ilt,4); if (!f) return -ENOEXEC;
+            if (!pe_u32(f)) ilt=0;
+        }
         uint32_t lookup=ilt ? ilt : iat;
         for (uint32_t i=0;;i++) {
             if (i>NE_MAX_RELOCS || lookup>UINT32_MAX-i*4) return -E2BIG;
-            v=pe_span(p,lookup+i*4,4); if (!v) return -ENOEXEC;
+            const uint8_t *v=pe_span(p,lookup+i*4,4); if (!v) return -ENOEXEC;
             if (!pe_u32(v)) break;
             if (++symbols>NE_MAX_RELOCS) return -E2BIG;
         }
     }
-    return -ENOEXEC;
 }
 static int name_order(const void *a, const void *b)
 { return strcmp(*(const char *const *)a,*(const char *const *)b); }

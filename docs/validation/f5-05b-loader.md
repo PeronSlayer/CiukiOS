@@ -15,7 +15,8 @@ PE callbacks are observed, not executed. This is H0 evidence; it is not proof
 of i386 instruction execution, real FS/FPU scheduling, QEMU or physical memory
 use. The independent target-layout tests compile ELF/MSVC/MinGW records.
 
-The corpus has 137 cases: **83 load successfully and 54 are refused as expected**.
+The corpus has 137 cases: **85 load successfully and 52 are refused as expected**
+(kernel model, fx-gta3 2026-12-08; 83/54 when this record was written).
 All 137 also receive the expected separate structural-validation result.
 The following table lists every distinct corpus load refusal, preserving part
 A's names and Windows error values.
@@ -37,10 +38,7 @@ A's names and Windows error values.
 | `headers-size` | 193 | `bad-header-size` |
 | `image-address-wrap` | 193 | `bad-image-wrap` |
 | `image-size` | 193 | `bad-image-limit`, `bad-image-zero` |
-| `import-descriptors-unterminated` | 193 | `bad-import-terminator` |
-| `import-iat-missing` | 193 | `bad-import-iat` |
 | `import-ordinal-reserved-bits` | 193 | `bad-import-ordinal` |
-| `import-thunk-alignment` | 193 | `bad-import-thunk` |
 | `machine-not-i386` | 193 | `bad-machine` |
 | `missing-dll` | 126 | `missing-dll`, `builtin-import` |
 | `missing-export` | 127 | `missing-export` |
@@ -56,6 +54,7 @@ A's names and Windows error values.
 | `relocation-type` | 193 | `bad-reloc-type` |
 | `resource-cycle` | 193 | `bad-resource-cycle` |
 | `resource-directory-bounds` | 193 | `bad-resource-leaf` |
+| `rva-bounds` | 193 | `bad-import-terminator`, `bad-import-thunk` |
 | `section-alignment` | 193 | `bad-section-alignment` |
 | `section-count` | 193 | `bad-zero-sections`, `bad-too-many-sections` |
 | `section-header-overlap` | 193 | `bad-header-overlap` |
@@ -69,6 +68,17 @@ A's names and Windows error values.
 | `tls-index-bounds` | 193 | `bad-tls-index` |
 | `tls-template-bounds` | 193 | `bad-tls-template` |
 | `unsupported-subsystem` | 193 | `bad-subsystem-native`, `bad-subsystem-posix`, `bad-subsystem-ce` |
+
+fx-gta3 (2026-12-08, [fx-gta3.md](fx-gta3.md)) aligned the static import walk
+with Wine 10.0 and the NT loader. Unaligned lookup and address tables are
+accepted with a warning, so `import-thunk-alignment` is retired. The descriptor
+list ends at `Name == 0` or `FirstThunk == 0`, so `bad-import-iat` became the
+loading fixture `import-iat-terminator`. The directory Size no longer bounds the
+walk, so `import-descriptors-unterminated` became the image-bounds refusal
+`rva-bounds`.
+The other change in the count is `bad-certificate`. It already loaded in the
+kernel-model results of 2026-12-03, before fx-gta3, so its
+`certificate-file-bounds` row above is older than that result.
 
 Additional existing production paths retain `builtin-manifest`,
 `builtin-image-manifest`, `expected-executable`, `image-address-range`,

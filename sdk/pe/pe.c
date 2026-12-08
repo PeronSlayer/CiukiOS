@@ -182,8 +182,22 @@ const char *pe_string(struct pe_image *p, uint32_t rva) {
     pe_fail(p, "string-unterminated");
     return 0;
 }
+/* fx-gta3: an import lookup or address table at an RVA that is not a multiple of 4 is accepted, as the
+ * loaders CiukiOS follows accept it: Wine 10.0 dlls/ntdll/loader.c import_dll takes OriginalFirstThunk
+ * and FirstThunk through get_rva() with no alignment test, the NT loader (ReactOS dll/ntdll/ldr/ldrpe.c
+ * LdrpSnapIAT, LdrpSnapThunk) likewise, the Microsoft PE format specification states no alignment for
+ * the import directory, lookup or address tables, and the i386 loads a misaligned dword. A SafeDisc 2
+ * wrapped executable (Grand Theft Auto III, boot 156: "load check=import-thunk-alignment") has one.
+ * What still fails closed is any read outside the mapped image: each entry is read bytewise through
+ * pe_span (rva-bounds, rva-unmapped), and the IAT is written through pe_write. The note is logged once
+ * per image. Sources and decision: docs/validation/fx-gta3.md. */
+static void pe_note_once(struct pe_image *p, uint32_t bit, const char *why) {
+    if (p->notes & bit) return;
+    p->notes |= bit;
+    pe_note(p, why);
+}
 static int thunks(struct pe_image *p, uint32_t rva, int va, uint32_t *count) {
-    CHECK(!(rva & 3), "import-thunk-alignment");
+    if (rva & 3) pe_note_once(p, PE_NOTE_THUNK_UNALIGNED, "import-thunk-unaligned-accepted");
     for (uint32_t i = 0; i < 65536; i++) {
         uint8_t *t = pe_span(p, rva + i * 4, 4);
         if (!t)
@@ -206,63 +220,108 @@ static int thunks(struct pe_image *p, uint32_t rva, int va, uint32_t *count) {
     }
     return pe_fail(p, "import-thunks-unterminated");
 }
+/* fx-gta3: one static import descriptor (IMAGE_IMPORT_DESCRIPTOR), read as the NT and Wine loaders
+ * read the list:
+ * - the list ends at the first descriptor whose Name or FirstThunk is 0, and the directory Size neither
+ *   bounds the walk nor, when 0, skips it (Wine 10.0 dlls/ntdll/loader.c fixup_imports: "while (imports[nb_imports].Name &&
+ *   imports[nb_imports].FirstThunk)"; ReactOS dll/ntdll/ldr/ldrpe.c LdrpHandleOldFormatImportDescriptors:
+ *   "while ((ImportEntry->Name) && (ImportEntry->FirstThunk))"); before, only an all-zero descriptor
+ *   inside Size ended it, and a FirstThunk of 0 was refused (import-iat-missing). The walk is still
+ *   bounded by the mapped image (pe_span) and by 65536 descriptors;
+ * - an OriginalFirstThunk below SizeOfHeaders or at or beyond SizeOfImage is ignored and FirstThunk names
+ *   the imports (ReactOS ldrpe.c LdrpSnapIAT: "Refuse it, this is a strange linked file", OriginalThunk =
+ *   FirstThunk), so a wrapper's stale lookup-table pointer never makes the loader read outside the image.
+ * - an in-image OriginalFirstThunk whose first word is 0 is empty and FirstThunk names the imports
+ *   (contract [F5]); the DLL is then used only if that list has an entry, and a descriptor whose
+ *   list is empty is skipped (Wine 10.0 import_dll "Skipping unused import", ReactOS goto SkipEntry).
+ * Returns 1 with the fields, 0 at the terminator, -1 after pe_fail. */
+static int import_descriptor(struct pe_image *p, uint32_t index, uint32_t *ilt, uint32_t *stamp,
+                             uint32_t *name, uint32_t *iat) {
+    uint8_t *t = pe_span(p, p->dirs[1].rva + index * 20, 20);
+    if (!t)
+        return -1;
+    *ilt = pe_u32(t);
+    *stamp = pe_u32(t + 4);
+    *name = pe_u32(t + 12);
+    *iat = pe_u32(t + 16);
+    if (!*name || !*iat)
+        return 0;
+    if (*ilt && (*ilt < p->headers || *ilt >= p->size)) {
+        pe_note_once(p, PE_NOTE_LOOKUP_OUTSIDE, "import-lookup-outside-image-ignored");
+        *ilt = 0;
+    }
+    /* An empty (first word 0) in-image OriginalFirstThunk table uses the IAT itself, as an absent one
+     * does (Borland style): contract [F5], win32-personality-contract.md, backed by the oft-empty fixture
+     * and win32-pe-host-evidence.md. ReactOS LdrpSnapIAT/LdrpHandleOldFormatImportDescriptors tests the
+     * IAT too. This differs from Wine 10.0 import_dll, which reads the empty lookup list and skips the
+     * DLL even when the IAT is not empty (docs/validation/fx-gta3.md, round 3). The first word is read
+     * through pe_span, so a lookup pointing at an unmapped gap still fails closed. */
+    if (*ilt) {
+        uint8_t *f = pe_span(p, *ilt, 4);
+        if (!f)
+            return -1;
+        if (!pe_u32(f))
+            *ilt = 0;
+    }
+    return 1;
+}
 static int imports(struct pe_image *p, int delay) {
     struct pe_directory d = p->dirs[delay ? 13 : 1];
-    uint32_t step = delay ? 32 : 20;
-    if (!d.size)
+    /* Static imports are processed whenever the directory has an RVA, whatever its Size (Wine 10.0
+     * RtlImageDirectoryEntryToData and ReactOS sdk/lib/rtl/image.c return the table for Size 0). */
+    if (!delay ? !d.rva : !d.size)
         return 1;
-    for (uint32_t off = 0; off <= d.size && d.size - off >= step && off / step < 65536; off += step) {
-        uint8_t *t = pe_span(p, d.rva + off, step);
-        if (!t)
-            return 0;
-        uint32_t any = 0;
-        for (uint32_t i = 0; i < step; i++)
-            any |= t[i];
-        if (!any)
-            return 1;
-        uint32_t name, iat, ilt, count = 0, va = 0;
-        if (delay) {
-            uint32_t attr = pe_u32(t);
-            CHECK(attr <= 1, "delay-attributes");
-            va = !attr;
-            name = pe_u32(t + 4);
-            iat = pe_u32(t + 12);
-            ilt = pe_u32(t + 16);
-            if (va) {
-                name = name ? name - p->base : 0;
-                iat = iat ? iat - p->base : 0;
-                ilt = ilt ? ilt - p->base : 0;
-            }
-            CHECK(iat, "import-iat-missing");
-            if (ilt) {
-                if (!thunks(p, ilt, va, &count))
-                    return 0;
-            } else {
-                count = 1;
-                pe_note(p, "delay-iat-without-names");
-            }
-        } else {
-            ilt = pe_u32(t);
-            name = pe_u32(t + 12);
-            iat = pe_u32(t + 16);
-            CHECK(iat, "import-iat-missing");
-            if (ilt) {
-                uint8_t *f = pe_span(p, ilt, 4);
-                if (!f)
-                    return 0;
-                if (!pe_u32(f))
-                    ilt = 0;
-            }
+    if (!delay) {
+        for (uint32_t n = 0; n < 65536; n++) {
+            uint32_t ilt, stamp, name, iat, count = 0;
+            int r = import_descriptor(p, n, &ilt, &stamp, &name, &iat);
+            if (r <= 0)
+                return !r;
             uint8_t *f = pe_span(p, iat, 4);
             if (!f)
                 return 0;
-            if (!ilt && pe_u32(t + 4) && pe_u32(f) >= p->size) {
+            if (!ilt && stamp && pe_u32(f) >= p->size) {
                 /* Structural validation accepts the f5-02 warning; binding
                  * refuses because there are no names left to re-resolve. */
                 count = 1;
                 pe_note(p, "bound-iat-without-names");
             } else if (!thunks(p, ilt ? ilt : iat, 0, &count))
                 return 0;
+            if (!pe_span(p, iat, (count + 1) * 4) || !pe_string(p, name))
+                return 0;
+        }
+        return pe_fail(p, "import-descriptors-unterminated");
+    }
+    /* Delay-load descriptors are CiukiOS's own binding (the Windows loader leaves them to the
+     * program's delay helper): the Size-bounded, all-zero-terminated walk is unchanged. */
+    for (uint32_t off = 0; off <= d.size && d.size - off >= 32 && off / 32 < 65536; off += 32) {
+        uint8_t *t = pe_span(p, d.rva + off, 32);
+        if (!t)
+            return 0;
+        uint32_t any = 0;
+        for (uint32_t i = 0; i < 32; i++)
+            any |= t[i];
+        if (!any)
+            return 1;
+        uint32_t name, iat, ilt, count = 0;
+        uint32_t attr = pe_u32(t);
+        CHECK(attr <= 1, "delay-attributes");
+        uint32_t va = !attr;
+        name = pe_u32(t + 4);
+        iat = pe_u32(t + 12);
+        ilt = pe_u32(t + 16);
+        if (va) {
+            name = name ? name - p->base : 0;
+            iat = iat ? iat - p->base : 0;
+            ilt = ilt ? ilt - p->base : 0;
+        }
+        CHECK(iat, "import-iat-missing");
+        if (ilt) {
+            if (!thunks(p, ilt, va, &count))
+                return 0;
+        } else {
+            count = 1;
+            pe_note(p, "delay-iat-without-names");
         }
         if (!pe_span(p, iat, (count + 1) * 4) || !pe_string(p, name))
             return 0;
@@ -436,25 +495,24 @@ int pe_walk_imports(struct pe_image *p, void *ctx, pe_import_fn descriptor, pe_i
     /* Callbacks can bind overlapping IATs; never trust a prevalidation after
      * a visitor has written the private image. Bound every fresh read. */
     if(!imports(p,0)) return 0;
-    struct pe_directory d=p->dirs[1];
-    if(!d.size) return 1;
-    for(uint32_t off=0; off<=d.size && d.size-off>=20 && off/20<65536; off+=20) {
-        uint8_t *t=pe_span(p,d.rva+off,20); if(!t) return 0;
-        uint32_t any=0; for(unsigned j=0;j<20;j++) any|=t[j]; if(!any) return 1;
-        uint32_t ilt=pe_u32(t), iat=pe_u32(t+16), timestamp=pe_u32(t+4), count=0;
-        uint32_t module_rva=pe_u32(t+12);
+    if(!p->dirs[1].rva) return 1;
+    for(uint32_t n=0; n<65536; n++) {
+        uint32_t ilt,timestamp,module_rva,iat,count=0;
+        int r=import_descriptor(p,n,&ilt,&timestamp,&module_rva,&iat);
+        if(r<=0) return !r;
         const char *module=pe_string(p,module_rva); if(!module) return 0;
-        CHECK(iat,"import-iat-missing");
         uint8_t *first=pe_span(p,iat,4); if(!first) return 0;
-        if(ilt) {
-            uint8_t *lookup=pe_span(p,ilt,4); if(!lookup) return 0;
-            if(!pe_u32(lookup)) ilt=0;
-        }
         if(!ilt && timestamp && pe_u32(first)>=p->size)
             return pe_fail(p,"bound-iat-without-names");
         uint32_t lookup=ilt?ilt:iat;
         if(!thunks(p,lookup,0,&count) || !pe_span(p,iat,(count+1)*4)) return 0;
-        struct pe_import item={.module=module,.descriptor=off};
+        /* fx-gta3: a descriptor whose list is empty imports nothing and its DLL is not loaded (Wine 10.0
+         * import_dll "Skipping unused import", ReactOS LdrpHandleOldFormatImportDescriptor "goto
+         * SkipEntry", corkami PE: "if the IAT is linked in the descriptor but empty, then the DLL is
+         * not loaded"). The list is the OriginalFirstThunk table, or FirstThunk when that is absent or
+         * empty (contract [F5]; import_descriptor). */
+        if(!count) continue;
+        struct pe_import item={.module=module,.descriptor=n*20};
         if(descriptor && !descriptor(ctx,&item)) return 0;
         for(uint32_t i=0;i<count;i++) {
             uint8_t *word=pe_span(p,lookup+i*4,4); if(!word) return 0;

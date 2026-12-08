@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import time
 
 
 def w16(b, off, n):
@@ -48,6 +49,41 @@ def pe():
     for i, (off, text) in enumerate(((360, 'Enable'), (368, 'Forward'), (376, 'Data'))):
         w32(b, 1024 + 336 + i * 4, r(off)); w16(b, 1024 + 348 + i * 2, i); string(off, text)
     string(400, 'KERNEL32.GetVersion')
+    return b
+
+
+def alias_dll(descriptors, thunks, directory_size):
+    """fx-gta3 round 2 (F1): a DLL whose import descriptors all alias one thunk list.
+
+    The layout of the reviewer's probe (build/lead-scratch/gta3-rev/probe/probe.c): one
+    read-write section at RVA 0x1000 holding the descriptors, then the shared lookup/address
+    list, one hint/name and the DLL name. Authored bytes only.
+    """
+    section = 0x1000
+    raw = ((descriptors + 1) * 20 + (thunks + 1) * 4 + 64 + 0x1ff) & ~0x1ff
+    virtual = (raw + 0xfff) & ~0xfff
+    b = bytearray(0x200 + raw)
+    b[:2] = b'MZ'; w32(b, 60, 0x40); b[0x40:0x44] = b'PE\0\0'
+    w16(b, 0x44, 0x14c); w16(b, 0x46, 1); w16(b, 0x54, 0xe0); w16(b, 0x56, 0x2102)
+    o = 0x58
+    w16(b, o, 0x10b); w32(b, o + 16, 0x1000); w32(b, o + 28, 0x10000000); w32(b, o + 32, 0x1000)
+    w32(b, o + 36, 0x200); w32(b, o + 56, section + virtual); w32(b, o + 60, 0x200)
+    w16(b, o + 68, 2); w32(b, o + 92, 16)
+    table = section + (descriptors + 1) * 20
+    hint = table + (thunks + 1) * 4
+    dll = hint + 16
+    w32(b, o + 104, section); w32(b, o + 108, directory_size)
+    t = o + 0xe0
+    b[t:t + 5] = b'.data'
+    for off, value in ((8, virtual), (12, section), (16, raw), (20, 0x200), (36, 0xc0000040)):
+        w32(b, t + off, value)
+    for i in range(descriptors):
+        d = 0x200 + i * 20
+        w32(b, d, table); w32(b, d + 12, dll); w32(b, d + 16, table)
+    for i in range(thunks):
+        w32(b, 0x200 + (table - section) + i * 4, hint)
+    b[0x200 + (hint - section) + 2:0x200 + (hint - section) + 5] = b'Fn\0'
+    b[0x200 + (dll - section):0x200 + (dll - section) + 6] = b'A.DLL\0'
     return b
 
 
@@ -101,18 +137,36 @@ def binary_cases(test, binary, output):
                 ('import-table', 1024 + 12, 0xfffffffc, errno.ENOEXEC),
         ('ordinal-zero', 1024 + 84, 0x80000000, errno.ENOEXEC),
         ('ordinal-reserved', 1024 + 84, 0x80010001, errno.ENOEXEC),
-        ('thunk-wrap', 1024, 0xfffffffc, errno.ENOEXEC),
+        # fx-gta3: an OriginalFirstThunk outside the image now falls back to FirstThunk (ReactOS
+        # LdrpSnapIAT), so the wrapping table is the address table.
+        ('thunk-wrap', 1024 + 16, 0xfffffffc, errno.ENOEXEC),
+        ('lookup-outside-image', 1024, 0xfffffffc, 0),
         ('export-wrap', 1024 + 256 + 16, 0xffffffff, errno.ENOEXEC),
         ('export-count', 1024 + 256 + 20, 4097, errno.E2BIG),
         ('export-name-count', 1024 + 256 + 24, 513, errno.E2BIG),
         ('export-unmapped', 1024 + 320, 7000, errno.ENOEXEC),
         ('duplicate-export', 1024 + 340, 8192 + 360, errno.EEXIST)):
         case(label, p, lambda b, o=off, v=value: w32(b, o, v), -error)
+    # fx-gta3 round 2 (F1): the import walk ignores the directory Size, and so does the work
+    # budget. Size 0 still loads an ordinary driver; with Size 0, more than NE_MAX_MODULES
+    # descriptors or more than NE_MAX_RELOCS thunk reads are refused before the shared walk.
+    # The 20000 x 65535 alias case cost 30.8 s of CPU before the fix; the per-case 30 s timeout
+    # and the elapsed-time check below keep it quick.
+    case('import-size-zero', p, lambda b: w32(b, 88 + 108, 0))
+    case('import-size-zero-modules', alias_dll(257, 1, 0), error=-errno.E2BIG)
+    case('import-size-zero-modules-256', alias_dll(256, 1, 0))
+    case('import-size-zero-symbols', alias_dll(3, 3000, 0), error=-errno.E2BIG)
+    case('import-size-zero-alias', alias_dll(20000, 65535, 0), error=-errno.E2BIG)
+    case('import-sized-alias', alias_dll(20000, 65535, 20001 * 20), error=-errno.E2BIG)
     case('delay', p, lambda b: (w32(b, 88 + 96 + 13 * 8, 8192), w32(b, 88 + 100 + 13 * 8, 32)), -errno.EOPNOTSUPP)
     case('managed', p, lambda b: w32(b, 88 + 100 + 14 * 8, 72), -errno.ENOEXEC)
     case('core-import', p, lambda b: b.__setitem__(slice(1024 + 144, 1024 + 157), b'GDI32.DLL\0\0\0\0'))
     case('traversing-import', p, lambda b: b.__setitem__(slice(1024 + 144, 1024 + 157), b'..\\evil.dll\0\0'), -errno.EINVAL)
-    case('alias-import', p, lambda b: b.__setitem__(slice(1024 + 160, 1024 + 170), b'EVIL~1.DLL'), -errno.EINVAL)
+    # fx-gta3: EMPTY.DLL (empty lookup list) is skipped with its DLL, so the alias is put on the
+    # module that is loaded; the skipped descriptor's name is still read and bounded.
+    case('alias-import', p, lambda b: b.__setitem__(slice(1024 + 144, 1024 + 157), b'EVIL~1.DLL\0\0\0'), -errno.EINVAL)
+    case('skipped-alias-import', p, lambda b: b.__setitem__(slice(1024 + 160, 1024 + 170), b'EVIL~1.DLL'))
+    case('skipped-name-outside', p, lambda b: w32(b, 1024 + 32, 0x7ffffff0), -errno.ENOEXEC)
     case('bad-forward', p, lambda b: b.__setitem__(slice(1424, 1443), b'KERNEL32.#0\0' + bytes(7)), -errno.ENOEXEC)
     for label, off, value in (('ne-exe', 76, 0), ('ne-use32', 132, 0x2100),
                               ('ne-selfload', 76, 0x8800), ('ne-reloc-patch', 532, 15),
@@ -127,16 +181,27 @@ def binary_cases(test, binary, output):
         for label, data, error in cases:
             with test.subTest(binary=label):
                 path.write_bytes(data)
+                started = time.monotonic()
                 run = subprocess.run([binary, str(path), str(error)], capture_output=True, text=True, timeout=30)
+                elapsed = time.monotonic() - started
                 test.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                if label.startswith('import-size'):
+                    test.assertLess(elapsed, 5, f'{label} took {elapsed:.1f} s')
                 if not error:
                     test.assertIn(hashlib.sha256(data).hexdigest(), run.stdout)
                     if label in ('pe', 'ne'):
                         kind = 2 if label == 'pe' else 1
-                        test.assertIn(f'INFO {kind} 2 2 3 ', run.stdout)
                         test.assertIn('EXPORT Enable 0 1 1 -', run.stdout)
                         test.assertIn('ORDINAL 4 -2 0 0', run.stdout)
-                        test.assertIn('IMPORT 1 empty', run.stdout)
+                        if label == 'pe':
+                            # fx-gta3: EMPTY.DLL's lookup list is empty, so the PE walk skips the
+                            # descriptor and its DLL, as Wine 10.0 import_dll ("Skipping unused
+                            # import") and the Win32 loader do; NE still lists every module.
+                            test.assertIn('INFO 2 1 2 3 ', run.stdout)
+                            test.assertNotIn('IMPORT 1 empty', run.stdout)
+                        else:
+                            test.assertIn('INFO 1 2 2 3 ', run.stdout)
+                            test.assertIn('IMPORT 1 empty', run.stdout)
                         if label == 'pe':
                             test.assertIn('IMPORT 0 kernel32.dll GetVersion 0', run.stdout)
                             test.assertIn('IMPORT 0 kernel32.dll - 23', run.stdout)
@@ -160,8 +225,10 @@ def link_cases(test, binary, output):
     root[1202:1213] = b'Enable\0\0\0\0\0'
     w32(root, 1108, 0x80000002)
     w32(root, 1128, 0x80000002)
-    cases = [('ok', root, helper, 0, 'LINKS 4 4 1'),
-             ('snapshot', root, helper, 0, 'LINKS 4 4 1')]
+    # fx-gta3: 2 modules, not 4: EMPTY.DLL in the root and the helper has an empty lookup list and
+    # is skipped with its DLL, as the Win32 loader and Wine 10.0 import_dll skip it.
+    cases = [('ok', root, helper, 0, 'LINKS 2 4 1'),
+             ('snapshot', root, helper, 0, 'LINKS 2 4 1')]
     for mode, error in (('missing-module', errno.ENOENT), ('duplicate', errno.EEXIST),
                         ('core-shadow', errno.EACCES), ('core-alias', errno.EACCES), ('noncanonical', errno.EINVAL),
                         ('path', errno.EINVAL), ('cancel', errno.ECANCELED),
@@ -175,12 +242,12 @@ def link_cases(test, binary, output):
     cycle = bytearray(helper); cycle[1424:1443] = b'HELPER.Forward\0' + bytes(4)
     cases.append(('forward-cycle', root, cycle, -errno.E2BIG, None))
     ordinal = bytearray(helper); ordinal[1424:1443] = b'KERNEL32.#23\0' + bytes(6)
-    cases.append(('ordinal-forward', root, ordinal, 0, 'LINKS 4 4 1'))
+    cases.append(('ordinal-forward', root, ordinal, 0, 'LINKS 2 4 1'))
     cross = ne()
     cases.append(('cross-format', root, cross, -errno.EOPNOTSUPP, None))
     stem = bytearray(root); stem[1168:1181] = b'HELPER\0' + bytes(6)
     cases.append(('ambiguous', stem, helper, -errno.EEXIST, None))
-    cases.append(('extensionless', stem, helper, 0, 'LINKS 4 4 1'))
+    cases.append(('extensionless', stem, helper, 0, 'LINKS 2 4 1'))
     # NE module resident identities may differ from package filenames.
     ne_root = ne(module='PRINTER', identity='ROOT', symbol='Enable', ordinal=1)
     cases.append(('ne-resident-alias', ne_root, ne(), 0, 'LINKS 4 4 0'))
