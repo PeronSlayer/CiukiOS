@@ -92,13 +92,23 @@ static int cursor_off(void *ctx)
     engine.cpu_safe=false;
     return -EIO;
 }
+static int resident_release(void *ctx);   /* fx-gpuedges E2: a published heap goes back through it */
 static uint32_t resident_rows(void *ctx,uint32_t *first)
 {
     struct sis_engine *s=ctx;
     if(!s->active || s->quarantined || !s->ddx)return 0;
+    const bool published=resident_heap_live(&resident);
     uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
     if(end && sis_port_resident_rows(s->ddx,end)) {
-        (void)resident_heap_release(&resident,s->cpu_safe);end=begin=0;
+        /* fx-gpuedges E2: a heap the DDX accepted at an earlier query may hold the scanout (flip): it goes
+         * back only through resident_release (sync, display homed to row 0, retrace, then the release), as
+         * upstream homes the frame before off-screen memory returns (xorg-server 1.7.7 xf86DGA.c
+         * xf86SetDGAMode: SetMode(NULL) -> AdjustFrame before EnableDisableFBAccess(TRUE)); a give-back
+         * that cannot be proved quarantines the claim (never offered or reused). A heap claimed by this
+         * query and refused at once was never published: released as before. */
+        if(!published)(void)resident_heap_release(&resident,s->cpu_safe);
+        else if(resident_release(ctx))(void)resident_heap_release(&resident,false);
+        end=begin=0;
     }
     s->resident_first=begin;s->resident_end=end;
     if(first)*first=begin;

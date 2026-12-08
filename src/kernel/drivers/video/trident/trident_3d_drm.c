@@ -153,7 +153,8 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (rec.open || plat.consumer != s || plat.lost) return -EBUSY;
     e = trident_3d_attempt_begin();   /* the durable marker, outside the presenter section */
     if (e) return e;
-    e = trident_3d_enter(s->generation);
+    /* fx-gpuedges E1: the view claims video memory: the presenter's prepare step first (render3d.h) */
+    e = render3d_vram_enter(s->generation, trident_3d_enter);
     if (e) { (void)trident_3d_attempt_end(); return e; }
     rec = (struct tri_client){.service = s, .token = a->token, .xp = m.xp, .x1r5g5b5 = desktop_x1r5g5b5(&m)};
     e = trident_3d_session_open();
@@ -170,11 +171,11 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
         if (e && end_client(&rec)) {
             /* the owner refused to close: the session is retained for the boot, the client unusable */
             rec.open = false;
-            trident_3d_leave();
+            render3d_vram_leave(trident_3d_leave);
             return e;
         }
     }
-    trident_3d_leave();
+    render3d_vram_leave(trident_3d_leave);
     if (e) {
         rec = (struct tri_client){0};
         (void)trident_3d_attempt_end();   /* a refused end stays owed: attempt_retire */
@@ -201,8 +202,12 @@ static int drm_close(void *private)
     }
     if (e) return e;
     const bool stopping = plat.stopping;
+    const uint32_t generation = c->service->generation;
     *c = (struct tri_client){0};
-    if (!stopping) (void)trident_3d_attempt_end();   /* else owed to attempt_retire (no file I/O under the presenter) */
+    if (!stopping) {
+        render3d_vram_returned(generation);   /* fx-gpuedges E1: the 2D rows re-planned without the view's claim */
+        (void)trident_3d_attempt_end();   /* else owed to attempt_retire (no file I/O under the presenter) */
+    }
     return 0;
 }
 

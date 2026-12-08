@@ -728,9 +728,19 @@ static uint32_t offscreen(void *ctx,uint32_t *first)
 {
     struct video_native *s=ctx;
     if(!s->ready || s->quarantined || !state.ddx.port)return 0;
+    const bool published=resident_heap_live(&state.resident);
     uint32_t end=resident_heap_rows(&state.resident,first);
     if(end && s3v_port_resident_rows(state.ddx.port,end)) {
-        (void)resident_heap_release(&state.resident,s->cpu_safe);return 0;
+        /* fx-gpuedges E2: a heap the DDX accepted at an earlier query may hold the scanout (flip): it goes
+         * back only through resident_release (sync, display homed to row 0, retrace, then the release), as
+         * upstream homes the frame before off-screen memory returns (xorg-server 1.7.7 xf86DGA.c
+         * xf86SetDGAMode: SetMode(NULL) -> AdjustFrame before EnableDisableFBAccess(TRUE)); a give-back
+         * that cannot be proved quarantines the claim (never offered or reused). A heap claimed by this
+         * query and refused at once was never published: released as before. */
+        if(!published)(void)resident_heap_release(&state.resident,s->cpu_safe);
+        else if(resident_release(ctx))(void)resident_heap_release(&state.resident,false);
+        if(first)*first=0;
+        return 0;
     }
     return end;
 }

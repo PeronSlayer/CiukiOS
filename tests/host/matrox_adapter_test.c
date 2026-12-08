@@ -74,7 +74,7 @@ int registry_claim(enum res_type type,uint32_t begin,uint32_t end,const char *wh
     assert(type==RES_MMIO && !share && begin<end); claims++;
     bool regs=!strcmp(who,"matrox-registers");
     if ((regs && refuse_mmio) || (!regs && refuse_cursor)) return -EBUSY;
-    unsigned i=regs ? 1 : 2;
+    unsigned i=regs ? 1 : strstr(who,"resident") ? 3 : 2;   /* fx-gpuedges E3: the resident heap's own slot */
     assert(resources[i].state!=RS_ACTIVE);
     assert(end<=fake.fb.phys || begin>=fake.fb.phys+fake.fb.size);
     resources[i]=(struct resource){type,begin,end,who,42,RS_CLAIMED,false};
@@ -312,4 +312,24 @@ static void module_lifecycle(void)
     assert(display_driver_bind(&fake.fb)==&matrox_driver && kfam_enters==kfam_leaves);
     puts("Matrox module: stub nomination, bind, start, busy refusals, stop, exit windows, reload PASS");
 }
-int main(void) { kfam_load(&ckm_module,metas,1,0,0); pci_paths(); lifecycle(); marker_paths(); charged_loss(); dma_master(); module_lifecycle();return 0; }
+/* fx-gpuedges E3: a resident claim the registry no longer holds valid (quarantined after a fault) is not
+ * live; its rows now leave the DDX's record on resident_release's non-live branch too, as upstream empties
+ * the off-screen manager on disable (xorg-server 1.7.7 exa/exa_offscreen.c ExaOffscreenSwapOut/
+ * ExaOffscreenFini); the claim stays quarantined and is never planned again. Runs last: the retained claim
+ * is the boot's. */
+static void quarantined_resident(void)
+{
+    boot(); const struct accel_ops *ops=activate_fake(); assert(ops && ops->offscreen && ops->resident_release);
+    uint32_t first=0,end=ops->offscreen(ops->ctx,&first);
+    assert(end>first && engine.resident_first==first && engine.resident_end==end);
+    const int claim=resident.claim;
+    assert(!registry_quarantine(claim,resident.generation));   /* the registry withdrew the band */
+    engine.cpu_safe=false;                                      /* no idle proof after the fault */
+    assert(ops->resident_release(ops->ctx)==-EIO);
+    assert(!engine.resident_first && !engine.resident_end);    /* before: the stale rows stayed */
+    assert(resources[claim].state==RS_QUARANTINED && resident.claim==claim);
+    engine.cpu_safe=true;
+    assert(!ops->offscreen(ops->ctx,&first) && !first && !engine.resident_end);
+    puts("fx-gpuedges E3 matrox: a quarantined resident claim leaves the DDX rows (0,0) and stays retained PASS");
+}
+int main(void) { kfam_load(&ckm_module,metas,1,0,0); pci_paths(); lifecycle(); marker_paths(); charged_loss(); dma_master(); module_lifecycle(); quarantined_resident(); return 0; }

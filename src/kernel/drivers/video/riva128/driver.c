@@ -342,8 +342,14 @@ int riva128_3d_open(unsigned process,const struct riva128_3d_client *client,stru
      * first stream; the 3D owner takes the engine from here. */
     e=gl3d_idle(0);
     if (e) return e;
-    uint32_t end=(layout.depth+layout.pitch*layout.height+4095u)&~4095u; /* first page after the depth surface */
-    if (end<fb->size) end=(fb->size+4095u)&~4095u;
+    /* fx-gpuedges E1: the claim covers every plane of the session, back and depth
+     * included, from the first page past the visible frame (below it nothing is
+     * claimed twice), as the ViRGE and Trident views claim theirs. Before, it began
+     * after the depth surface: a 2D heap planned while a windowed session was open
+     * (the desktop keeps drawing) found [frame, texture) unclaimed and took the
+     * back and depth planes. */
+    uint32_t end=(fb->size+4095u)&~4095u;
+    if (end<(layout.back&~4095u)) end=layout.back&~4095u;
     if (end>=layout.usable_bytes) return -ENOSPC;
     if (claim(GL3D_CLAIM,frame+end,layout.usable_bytes-end,"riva128-3d-vram")) return -EBUSY;
     struct nv3_3d_owner_ops ops={.ctx=0,.io={.ctx=0,.read16=gl3d_read16,.write32=gl3d_write32,.now_us=gl3d_now,.idle=gl3d_idle},

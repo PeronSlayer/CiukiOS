@@ -297,11 +297,25 @@ static void resident_frames(void)
     CHECK(!i740_port_enter(p,&l,&m));
     CHECK(p->sv->physical_read && !p->fb_bytes); /* real PCI mapping table topology */
     CHECK(i740_port_resident_rows(p,I740_RAM/c.pitch+1)==-95);
-    unsigned first=0,end=0;CHECK(!i740_port_resident_band(p,&first,&end));CHECK(first>=480 && end>first+480);
     unsigned frame_map=32;
     for(unsigned i=0;i<32;i++) if(p->maps[i].address==c.frame && p->maps[i].kind==XDDX_MAP_FRAMEBUFFER)frame_map=i;
     CHECK(frame_map<32);
     uint32_t mapped_bytes=p->maps[frame_map].bytes;
+    /* fx-gpuedges E6: a band the server refuses at the call that allocated it was never published: the
+     * area goes back to the framebuffer manager (xf86FreeOffscreenArea), so the manager's end, where the
+     * 3D planes start (i740_port_offscreen_end), is not held at the top of VRAM until the generation ends. */
+    unsigned first=0,end=0;
+    struct xddx_screen *xs=p->current;   /* XAA's cached mono pattern first, as the port allocates it */
+    xs->mono_pattern=xf86AllocateOffscreenArea(&xs->screen,8,1,8,NULL,NULL,NULL);CHECK(xs->mono_pattern);
+    const uint32_t before_end=xddx_fbman_end(p);
+    const unsigned mode_height=p->mode.height;
+    p->mode.height=65535;   /* the server refuses rows below the mode height: every band is refused */
+    CHECK(i740_port_resident_band(p,&first,&end)==-95 && !first && !end);
+    p->mode.height=mode_height;
+    const uint32_t refused_end=xddx_fbman_end(p);
+    CHECK(refused_end==before_end);   /* the refused area went back (before: held to the top of VRAM) */
+    CHECK(!i740_port_resident_band(p,&first,&end));CHECK(first>=480 && end>first+480);
+    CHECK(refused_end<=first*c.pitch && xddx_fbman_end(p)>=end*c.pitch);   /* before: refused_end>=end*pitch */
     p->maps[frame_map].bytes=end*c.pitch-1; /* last byte lies outside this mapping */
     CHECK(i740_port_resident_rows(p,end)==-95);
     p->maps[frame_map].bytes=mapped_bytes;

@@ -94,6 +94,11 @@ static uint32_t offscreen(void *ctx,uint32_t *first)
 {
     struct video_native *s=ctx;if(first)*first=0;
     if(!s->ready || s->quarantined || !i740_platform_live(&owner->ddx.platform))return 0;
+    /* fx-gpuedges E1: the 3D planes lie past the port's offscreen end, which does
+     * not count the resident band (i740_port_offscreen_end): while a session holds
+     * them no band is allocated, else the framebuffer manager's largest area would
+     * reach over them. The band an OPEN retired is planned again after its CLOSE. */
+    if(!owner->resident_end && i740_3d_active())return 0;
     unsigned begin=0,end=0;
     if(i740_port_resident_band(owner->ddx.port,&begin,&end))return 0;
     owner->resident_first=begin;owner->resident_end=end;
@@ -515,6 +520,10 @@ int i740_3d_open(unsigned process, const struct i740_3d_client *client, unsigned
     if (!process || !client || !client->copy_from || !out || (window_width && !window_height)) return -EINVAL;
     if (gl3d_state() != I740_3D_CLOSED) return -EBUSY;
     if (!gl3d_marker || !gl3d_rec) return -EPERM; /* i740_3d_attempt_begin first */
+    /* fx-gpuedges E1: the plan does not count the resident band; the presenter's
+     * prepare step (i740_3d_drm.c) retired it. A band still held is refused, never
+     * overlapped. */
+    if (owner && owner->resident_end) return -EBUSY;
     int e = gl3d_plan(window_width, window_height, &l);
     if (e) return e;
     e = gl3d_idle(0);          /* the 3D owner takes the engine from here */

@@ -221,6 +221,13 @@ class I740Ddx(unittest.TestCase):
         result = run([binary, '--owner-3d', '1x'], timeout=120, capture_output=True, text=True)
         self.assertIn('agp 1x PASS', result.stdout)
 
+    def test_owner_3d_band(self):
+        """fx-gpuedges E1/E6: the 3D OPEN retires the desktop's resident band through the presenter's prepare step."""
+        binary = self.model_build(platform=True, owner=True)
+        result = run([binary, '--owner-3d-band'], timeout=120, capture_output=True, text=True)
+        self.assertIn('fx-gpuedges E1 i740:', result.stdout)
+        print(result.stdout.strip().splitlines()[-1])
+
     def test_publication(self):
         binary = self.model_build(platform=True, owner=True)
         for scenario in range(13):

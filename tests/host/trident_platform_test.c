@@ -23,7 +23,8 @@ int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
 { assert(o == state.dri && !o->generation && !o->operating); return 0; }
 const char *trident_port_fault(const struct xddx *p) { (void)p; return fault; }
 void trident_ddx_close(struct trident_ddx *d) { d->port=NULL; }
-int video_sync(void *ctx) { ((struct video_native*)ctx)->cpu_safe=false; syncs++; return -EIO; }
+static bool rr_sync_ok;   /* fx-gpuedges E2 (resident_refusal.inc): an idle engine proves the sync */
+int video_sync(void *ctx) { syncs++; if(rr_sync_ok)return 0; ((struct video_native*)ctx)->cpu_safe=false; return -EIO; }
 const struct resource *registry_get(unsigned h) { return h<NCLAIMS?&resources[h]:NULL; }
 bool registry_valid(int h,gen_t g)
 { return h>=0 && h<NCLAIMS && resources[h].generation==g && resources[h].state==RS_ACTIVE; }
@@ -83,6 +84,8 @@ static void reset(void)
 /* fx-kmod K2: TRIDENT.CKM. The registry/DDX glue is not linked here, so the owner's resource
  * acquisition (acquire) stands for start and release() for stop; the module records, the stub
  * nomination, the exit windows and the reload are the production ones. */
+#define RR_PORT(name) trident_port_##name
+#include "resident_refusal.inc"
 static const struct kfam_meta metas[]={KFAM_META(trident_blade_driver)};
 /* CKM_MODULE is aligned(4) for the i686 module; a 64-bit host needs 8, so the fixture reads a copy. */
 static struct ckm_module_info module_copy;
@@ -230,5 +233,6 @@ int main(void)
     for(unsigned i=0;i<NCLAIMS;i++)assert(resources[i].state==RS_RELEASED);
     reset();
     cursor_cases();
+    reset(); resident_refusal("Trident"); reset();
     puts("Trident platform: leases, stale generations, unaligned MMIO, partial failures, fallback guard PASS");
 }

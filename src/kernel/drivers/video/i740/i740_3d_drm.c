@@ -121,12 +121,14 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (!vfs) return -ENODEV;
     e = i740_3d_attempt_begin(vfs);
     if (e) return e;
-    e = i740_3d_enter(s->generation);
+    /* fx-gpuedges E1: the planes take the video memory past the port's offscreen end, which does not count
+     * the resident band: the presenter's prepare step retires that band first (render3d.h) */
+    e = render3d_vram_enter(s->generation, i740_3d_enter);
     if (!e) {
         struct i740_3d_client client = {.ctx = &rec, .copy_from = scope_copy};
         rec = (struct i740_client){.service = s, .token = a->token};
         e = i740_3d_open(a->token, &client, windowed ? a->width : 0, windowed ? a->height : 0, &lease);
-        i740_3d_leave();
+        render3d_vram_leave(i740_3d_leave);
     }
     if (e) {
         rec = (struct i740_client){0};

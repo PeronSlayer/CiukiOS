@@ -511,6 +511,27 @@ static void cursor_check(void)
     CHECK(!trap_window && trap_releases==1);
     groups++;
 }
+/* fx-gpuedges E3: a resident claim the registry no longer holds valid (quarantined after a fault) is not
+ * live, and resident_release's non-live branch used to leave its rows in the DDX's record. They now leave the
+ * record whatever becomes of the claim, as upstream empties the off-screen manager on disable (xorg-server
+ * 1.7.7 exa/exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini); the claim itself stays quarantined and is
+ * never planned again. Runs last: the retained claim is the boot's. */
+static void quarantined_resident(void)
+{
+    fixture(); const struct accel_ops *ops=activate();
+    uint32_t first=0,end=ops->offscreen(ops->ctx,&first);
+    CHECK(end>first && engine.resident_first==first && engine.resident_end==end);
+    const int claim=resident.claim;
+    CHECK(!registry_quarantine(claim,resident.generation));   /* the registry withdrew the band */
+    engine.cpu_safe=false;                                     /* no idle proof after the fault */
+    CHECK(ops->resident_release(ops->ctx)==-EIO);
+    CHECK(!engine.resident_first && !engine.resident_end);    /* before: the stale rows stayed */
+    CHECK(resources[claim].state==RS_QUARANTINED && resident.claim==claim);
+    engine.cpu_safe=true;
+    CHECK(!ops->offscreen(ops->ctx,&first) && !first && !engine.resident_end);
+    groups++;
+    puts("fx-gpuedges E3 rage128: a quarantined resident claim leaves the DDX rows (0,0) and stays retained PASS");
+}
 int main(void)
 {
     kfam_load(&ckm_module,metas,1,NULL,0);
@@ -518,7 +539,7 @@ int main(void)
     CHECK(rage128_driver.render3d->backend==r1283d_backend);
     CHECK(!rage128_driver.render3d->backend()->qualified(NULL,42));
     discovery(); lifecycle(); marker_failures(); setup_failures(); quarantine_and_check(); native_modes();
-    module_lifecycle(); cursor_check();
+    module_lifecycle(); cursor_check(); quarantined_resident();
     printf("rage128 registry/lifecycle: %u groups passed\n",groups);
     return 0;
 }

@@ -1008,6 +1008,32 @@ static void module_lifecycle(void)
     CHECK(display_driver_bind(&device) == &mach64_driver && kfam_enters == kfam_leaves);
     puts("module: stub nomination, bind, start, busy_fullscreen, stop, exit windows, reload PASS");
 }
+/* fx-gpuedges E3: a resident claim the registry no longer holds valid (quarantined after a fault) is not
+ * live; its rows now leave the DDX's record (m64ddx_resident_rows(0,0), ddx.resident_first/end) on
+ * resident_release's non-live branch too, as upstream empties the off-screen manager on disable
+ * (xorg-server 1.7.7 exa/exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini); the claim stays
+ * quarantined and is never planned again. The fixture then forgets the retained claim and stops. */
+static void quarantined_resident(void)
+{
+    setup();
+    const struct accel_ops *ops = activate();
+    CHECK(ops == &engine.ops && ops->offscreen && ops->resident_release);
+    if (!ops) return;
+    uint32_t first = 0, end = ops->offscreen(ops->ctx, &first);
+    CHECK(end > first && ddx.resident_first == first && ddx.resident_end == end);
+    const int claim = resident.claim;
+    CHECK(claim >= 0 && !registry_quarantine(claim, resident.generation));   /* the registry withdrew the band */
+    engine.cpu_safe = false;                                                  /* no idle proof after the fault */
+    CHECK(ops->resident_release(ops->ctx) == -EIO);
+    CHECK(!ddx.resident_first && !ddx.resident_end);                         /* before: the stale rows stayed */
+    CHECK(resources[claim].state == RS_QUARANTINED && resident.claim == claim);
+    engine.cpu_safe = true;
+    CHECK(!ops->offscreen(ops->ctx, &first) && !first && !ddx.resident_end);
+    resident = (struct resident_heap){0};
+    stop_engine();
+    printf("fx-gpuedges E3 mach64: a quarantined resident claim leaves the DDX rows (0,0) and stays retained %s\n",
+           failures ? "FAIL" : "PASS");
+}
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1021,6 +1047,7 @@ int main(void)
     variants();
     provider();
     m64true();
+    quarantined_resident();
     module_lifecycle();
     if (ddx.port) m64ddx_close(&ddx);
     const char *what = "";

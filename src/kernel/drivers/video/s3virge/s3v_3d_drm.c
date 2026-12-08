@@ -154,7 +154,8 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     fill_info(info, &m, s->generation, 0);
     if (a->kind == CIUKI_DRM_QUERY) return 0;
     if (rec.open || plat.consumer != s || plat.lost) return -EBUSY;
-    e = s3virge_3d_enter(s->generation);
+    /* fx-gpuedges E1: the view claims video memory: the presenter's prepare step first (render3d.h) */
+    e = render3d_vram_enter(s->generation, s3virge_3d_enter);
     if (e) return e;
     rec = (struct s3v_client){.service = s, .token = a->token};
     e = s3virge_3d_session_open(0);
@@ -172,12 +173,12 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
             if (end_client(&rec)) {
                 /* the owner refused to close: the session is retained for the boot, the client unusable */
                 rec.open = false;
-                s3virge_3d_leave();
+                render3d_vram_leave(s3virge_3d_leave);
                 return e;
             }
         }
     }
-    s3virge_3d_leave();
+    render3d_vram_leave(s3virge_3d_leave);
     if (e) { rec = (struct s3v_client){0}; return e; }
     rec.generation = s->generation;
     rec.open = true;
@@ -199,7 +200,10 @@ static int drm_close(void *private)
         if (!e) { e = end_client(c); s3virge_3d_leave(); }
     }
     if (e) return e;
+    const bool stopping = plat.stopping;
+    const uint32_t generation = c->service->generation;
     *c = (struct s3v_client){0};
+    if (!stopping) render3d_vram_returned(generation);   /* fx-gpuedges E1: the 2D rows re-planned without the view */
     return 0;
 }
 

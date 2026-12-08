@@ -53,6 +53,7 @@ static struct {
     struct radeon_kms_vram_hold hold;
     uint32_t holds, refusals;
     const char *reason;
+    int release_error;   /* fx-gpuedges E5: a failed VRAM give-back, owed to the next 2D stop */
 } k = {.hold = {.handle = -1}, .reason = "not_started"};
 
 /* ---- the function's configuration space ------------------------------------- */
@@ -268,6 +269,7 @@ static void vram_release(void *ctx)
     if (e) klog("[3d] radeon-kms vram release error=%d io_live=%u (claim %s)", e, k.hold.io.live,
                 e == -EBUSY ? "kept" : "quarantined");
     k.reason = e ? "release_failed" : "released";
+    if (e) k.release_error = e;   /* fx-gpuedges E5: reported by radeon_kms_host_stop */
 }
 
 /* ---- D23: the attempt marker of the module's first lifetime per boot -------------
@@ -401,6 +403,18 @@ int radeon_kms_host_stop(void)
     /* The backend gave the VRAM back with the module; a hold left here
      * belongs to a module that never loaded. */
     if (k.hold.held && !e) vram_release(NULL);
+    /* fx-gpuedges E5: a give-back that failed (here, inside the backend's stop or
+     * at its last close) is the stop's failure, not a success. It is contained
+     * where it happened: a claim still mapped stays held (the next start refuses
+     * with vram_still_held), any other failure is quarantined by release() and
+     * never reused. radeon2d's stop returns the error before its own releases, as
+     * every failed step of runtime_stop does, and fbdev records it (the
+     * fx-accellost rule: a CPU-safe accelerator whose stop failed is abandoned
+     * for the boot). Reported once. */
+    if (k.release_error) {
+        k.release_error = 0;
+        return -EIO;
+    }
     return 0;
 }
 
