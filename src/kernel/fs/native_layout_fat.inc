@@ -237,12 +237,15 @@ int fat_layout_relocation(struct fat_volume *v,const struct fat_entry *file,
         file->lfn_count>20 || file->index-file->lfn_index!=file->lfn_count ||
         fs_rd32(out+76) || (file->name[0]=='.' && (!file->name[1] || (file->name[1]=='.' && !file->name[2])))) return -FS_EINVAL;
     uint16_t u[256];unsigned n;int e=path_validate_name(name,u,&n);if (e) return e;
-    struct fat_entry now,exists;bool strict=v->strict_names;v->strict_names=true;
-    e=fat_lookup(v,file->parent,file->name,&now);v->strict_names=strict;
+    /* fx-fatrace: strict names for these walks only (lookup_policy,
+     * make_alias_policy); the shared volume's strict_names is never
+     * toggled, so no other reader or a policy bind can see or lose it. */
+    struct fat_entry now,exists;
+    e=lookup_policy(v,file->parent,file->name,&now,true);
     if (e) return e;
     if (now.first!=file->first || now.size!=file->size || now.index!=file->index || now.attr!=file->attr ||
         now.lfn_count!=file->lfn_count || now.lfn_index!=file->lfn_index) return -FS_EAGAIN;
-    v->strict_names=true;e=fat_lookup(v,parent,name,&exists);v->strict_names=strict;
+    e=lookup_policy(v,parent,name,&exists,true);
     if (!e) return -FS_EEXIST;if (e!=-FS_ENOENT) return e;
     /* Prevent reparenting into self/descendants and reject stale parent links. */
     if (file->attr&FAT_ATTR_DIR) {
@@ -256,7 +259,7 @@ int fat_layout_relocation(struct fat_volume *v,const struct fat_entry *file,
             if (!valid(v,ancestor)) return -FS_EUCLEAN;
         }
     }
-    uint8_t alias[11];v->strict_names=true;e=make_alias(v,parent,u,n,alias,0,0);v->strict_names=strict;
+    uint8_t alias[11];e=make_alias_policy(v,parent,u,n,alias,0,0,true);
     if (e) return e;
     struct fat_entry dest=now;dest.parent=parent;dest.lfn_count=(uint8_t)((n+12)/13);
     if ((e=layout_free_slots(v,parent,dest.lfn_count+1,&dest.lfn_index))) return e;
