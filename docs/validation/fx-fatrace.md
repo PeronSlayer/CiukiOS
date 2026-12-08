@@ -116,7 +116,7 @@ decodes as the state before or after the change:
 | `fat_next` / `fat_next_dos` (find-first/next, DOS find) | shared | same; rule B for a resumed cursor |
 | guarded `dir_cached` (`vfs_dir_walk_locked`: posixpath readdir, Files) | shared, under the guard between publications | rules A–C; settled resume unchanged; hint per rule B |
 | `alias_pass` / `make_alias` (create, rename) | the writer's own view | rules A–C, per-call strict |
-| logical providers (`vfs.c` `logical_once`) | shared, VALIDATE windows | same decoder (rules A–C) |
+| logical providers (`vfs.c` `logical_once`: DOS VM drives, ISO views, the DOS save store) | shared, VALIDATE windows | same decoder (rules A and B). **Not rule C** (review F3, 2026-12-08): each 32-byte slot is written separately and the lock is released between them, so a reader can still see a half-done rename there; follow-up fx-fatreplace |
 | background census (`fat_census.inc`) | shared, incremental | rule A; strict error only for slots right before a live entry |
 | native layout relocation (`native_layout_fat.inc`) and executor (`native_executor.c:412`, EILSEQ → `fat_layout_orphans` retry) | fenced: `nl_fat_fence` refuses while any transaction exists and makes the volume read-only | per-call strict (no shared toggle). Debris no longer raises EILSEQ, so the retry runs only for genuine damage |
 | owner VFS digest (`owner_vfs.c:130`, `vfs_find_first/next`) | shared (strict volume) | through `fat_next` (rules A–C); a change during the digest alters its proof, as before |
@@ -140,3 +140,13 @@ appears (before). Only a listing of both folders can see the file in neither.
   readdir resume inside a new entry, and short names only. Before: FAIL at the first create intermediate.
   After: `checks=37` PASS.
 - Host FS groups rerun on the final code: see `build/codex/fatrace-report.md`.
+
+## Review corrections (lead, 2026-12-09)
+
+The independent review (`build/lead-scratch/fatrace-review.md`, verdict SHIP) corrected two statements:
+- the logical-provider row above: rule C does not hold there (F3);
+- leftover long-name pieces from a crash do not last "until ScanDisk". CiukiOS ScanDisk skips them
+  (`scandisk.c:284`), so they stay; an 8.3-only entry written right after them can bring EILSEQ back (F4).
+
+The replace window (F1), the torn two-sector rename (F2), the ScanDisk repair of long-name debris (F4) and the
+6 KiB dirty-limit assertion (F5) go to the directive fx-fatreplace.
