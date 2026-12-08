@@ -21,6 +21,7 @@ struct fat_background {
     uint32_t name_start;
     unsigned name_total, name_expected;
     uint8_t name_sum;
+    bool name_run; /* fx-fatrace: the slot before this one is a long-name slot */
     uint16_t name[260];
     uint32_t published, original_last, original_a, original_b, pos, log_zeros;
     uint32_t reclaim_first, reclaim_count;
@@ -70,7 +71,7 @@ static int background_pair(struct fat_volume *v,uint32_t c,uint32_t *a,uint32_t 
 static void background_tree(struct fat_volume *v,struct fat_background *b) {
     b->depth=1;b->stack[0]=(struct background_dir){.dir=v->root,.cluster=v->root};
     b->directory_loaded=b->loaded=UINT32_MAX;b->phase=BG_TREE;
-    b->name_total=b->name_expected=0;
+    b->name_total=b->name_expected=0;b->name_run=false;
     b->root=b->directory=true;b->cluster=b->anchor=v->root;
     b->length=b->distance=b->needed=0;b->power=1;b->phase=BG_CHAIN;
 }
@@ -93,12 +94,12 @@ static unsigned background_directory_run(struct fat_volume *v,struct fat_backgro
     }
     return count>limit ? limit : count;
 }
+/* fx-fatrace: long-name slots that end at a free slot, a label, another
+ * long name or the directory's end own nothing (next_entry in fat.c): an
+ * observation, never an error, under strict names too. */
 static int background_name_end(struct fat_volume *v,struct fat_background *b) {
-    if (b->name_total) {
-        v->lfn_orphans++;
-        if (v->strict_names) return -FS_EILSEQ;
-    }
-    b->name_expected=b->name_total=0;return 0;
+    if (b->name_total) v->lfn_orphans++;
+    b->name_expected=b->name_total=0;b->name_run=false;return 0;
 }
 static int background_next(struct fat_volume *v,struct fat_background *b) {
     if (!b->depth) {
@@ -134,9 +135,10 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
             b->name_total=b->name_expected=ord;b->name_sum=raw[13];b->name_start=index;
             memset(b->name,0xff,sizeof(b->name));
         }
+        b->name_run=true;
         if (!ord || ord>20 || ord!=b->name_expected || raw[0]&(0x80|0x20) ||
             raw[12] || fs_rd16(raw+26) || raw[13]!=b->name_sum) {
-            v->lfn_invalid++;if (v->strict_names) return -FS_EILSEQ;
+            v->lfn_invalid++; /* decided by the slot that ends the run */
             b->name_expected=b->name_total=0;return 0;
         }
         for (unsigned k=0;k<13;k++) b->name[(ord-1)*13+k]=fs_rd16(raw+lfn_offsets[k]);
@@ -160,11 +162,12 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
             v->lfn_invalid++;if (v->strict_names) return -FS_EILSEQ;
             memcpy(b->file.name,b->file.alias,strlen(b->file.alias)+1);
         }
-    } else if (b->name_total) {
-        if (b->name_expected) v->lfn_orphans++;else v->lfn_bad_checksum++;
+    } else if (b->name_run) {
+        /* Damaged long-name slots right before this entry. */
+        if (b->name_total) { if (b->name_expected) v->lfn_orphans++;else v->lfn_bad_checksum++; }
         if (v->strict_names) return -FS_EILSEQ;
     }
-    b->name_total=b->name_expected=0;
+    b->name_total=b->name_expected=0;b->name_run=false;
     if (path_equal(b->file.alias,".") || path_equal(b->file.alias,"..")) return 0;
     decode_entry(v,raw,&b->file);b->file.parent=d->dir;b->file.index=index;
     if (b->file.attr&0xc0) return corrupt(v,"directory_attributes",b->file.first);

@@ -643,6 +643,28 @@ rm build/host/fs/concurrency.img build/host/fs/test_fat_concurrency
 
 }
 host_run_group fat-concurrency group_fat_concurrency
+group_fat_dirrace() {
+# fx-fatrace: every published state of a name change decodes as before or
+# after it (no EILSEQ, no 8.3 alias, no unknown name), strict and lenient;
+# the deterministic slot layouts first, then concurrent writers and readers
+# in one folder on a delayed disk; fsck must be clean.
+for t in lfn_states dirrace; do
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        "tests/host/fs/test_fat_$t.c" -o "build/host/fs/test_fat_$t"
+done
+build/host/fs/test_fat_lfn_states
+for mode in strict lenient; do
+    build/host/fs/test_fat_dirrace "$mode" 300 "build/host/fs/dirrace-$mode.img"
+    fsck.fat -n "build/host/fs/dirrace-$mode.img"
+    rm "build/host/fs/dirrace-$mode.img"
+done
+rm build/host/fs/test_fat_lfn_states build/host/fs/test_fat_dirrace
+
+}
+host_run_group fat-dirrace group_fat_dirrace
 group_blkreq_timer() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
