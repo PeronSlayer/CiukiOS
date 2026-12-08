@@ -4919,7 +4919,10 @@
          ["ff13c9e2f68bc1269bfd9df18d35d4c72fbd417038b7f773c8119dcb28104d4f", [9833]],
          ["e8085201dff6a4024fae873b3ef5b59b6f129f903e6bdef490d998415a55807e", [9836]],
          ["14e7b1b901084392ce629c9d00221767b1d288dc5df0d9859f35e06782e756f8", [9854]],
-         ["a10f840aaebe568a4c5d285c9d68934354373788735df1b87de807fb3335ba0d", [6305]]
+         ["a10f840aaebe568a4c5d285c9d68934354373788735df1b87de807fb3335ba0d", [6305]],
+         ["0f1928e61571835805a814f487fb3441bf4155243d087a8d8b0c68f5dbfd65b0", [5701]],
+         ["5e4e2ad48a9b991d0af003b4127c19d8d8c35efefb9c4764a1a5ed217fb667ec", [5691]],
+         ["eae9f9d005a202d5a2881c31a4e94d4599129293f19dc85bcc325eff8970d422", [5836]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -30738,7 +30741,8 @@
          ["a6d3dc6ed1ea28d3aa7079a67499e259e98038d96eabffe5c3319ab65ddcea77", [313]],
          ["761f2bacb94b60542cd292cfbe109ee99d5c76367a0a7319824b063b631db701", [318]],
          ["d62fe42fb1a8f7305bb46e8f4732c204e03949bb050e2386d7a72e8b5ac740a2", [355]],
-         ["d8deee3c6f8506e289c113a3ec91bc12343eb5a7fda3b5bd385bbba8a83a9987", [358]]
+         ["d8deee3c6f8506e289c113a3ec91bc12343eb5a7fda3b5bd385bbba8a83a9987", [358]],
+         ["52694572ce7214b7ee32d595ed4f840f49bbaf6164d7f0958cdb1f456372a489", [566]]
        ]}
     ],
     "src/kernel/drivers/video/render3d_probe_worker.h": [
@@ -30767,7 +30771,8 @@
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
          ["6ae81405a233836a5bfcb7fa532dc32d2032c3c070da93d87f81e4f1425fde4d", [421]],
          ["0d57c415b1fa0773eeb416c3ffda5f6c058258325466783a4a4822c1721571d3", [451]],
-         ["48d423bdd87ef0c62fe2180cdc590f26b555e1b8ed00a3adda8f4ab2aa78c4db", [506]]
+         ["48d423bdd87ef0c62fe2180cdc590f26b555e1b8ed00a3adda8f4ab2aa78c4db", [506]],
+         ["42b6172b7e047ca3e989d19c969912fdc793950ab6fff14edd075b9b191f3f9c", [349]]
        ]}
     ],
     "src/kernel/drivers/video/s3legacy/platform.c": [
@@ -36221,7 +36226,8 @@
          ["a2f07f8172d0b54d4cdad968a3dbb48c932fee30924420fea2d2d5e39eeb2804", [580]],
          ["f2ee066c713b85df9abcdcc0ad9da7747fbb5fe857f47a49402d8a7c2a57492b", [921]],
          ["f6404d342d6934c0be2497f77c3a0113e84e5283b774a24ffe3f5b5448f4cc7a", [1135]],
-         ["b73cf0fd068cf80b2e0158e844d6e6fd236b11fe9076f62677a1675493724e72", [761]]
+         ["b73cf0fd068cf80b2e0158e844d6e6fd236b11fe9076f62677a1675493724e72", [761]],
+         ["e761c1833ec00fe712fa96e736604457220485630451d5af1a45c76c0cc48063", [741]]
        ]},
       {"action": "reference", "folders": ["COMMANDS"],
        "reason": "Reviewed guest DOS command lifecycle, guest directory comparison, keyboard protocol and comments; no native host folder spelling to migrate.", "hits": [
@@ -41282,6 +41288,12 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c91869c301abbed1da876c91b9761bed3535e84b75cb5b6e5f19e87b896e6806", [97]],
          ["9fbc05f5d26966e9a3679517dfae22830906b57f11a136d3cafeaf1e2e18717a", [626]]
+       ]}
+    ],
+    "src/kernel/drivers/video/swdib.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["88bcf71871023b53b9e6f539443865782b82369529293c5217fbe449be6ed03c", [130]]
        ]}
     ]
   }
