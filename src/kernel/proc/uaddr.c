@@ -9,6 +9,7 @@
 #include <ciuki/cpustat.h>
 #include <ciuki/reclaim.h>
 #include <ciuki/pager.h>
+#include <ciuki/commit.h>
 #include <ciuki/kpages.h>
 
 extern struct process *proc_current(void) __attribute__((weak));
@@ -703,17 +704,11 @@ static uint32_t uncommitted_pages(struct uaddr *u, uint32_t base, uint32_t end)
 }
 static bool commit_admit(uint32_t pages)
 {
-    if (!ledger_commit) {
-        if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,(int32_t)pages);
-        return true;
-    }
-    if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
-    /* Beyond RAM: let the pager grow its prevalidated extents (sleepable,
-     * no object/pager level held) and retry after each growth, as the
-     * per-page admission did; a wait that grows nothing ends it. */
-    while (pager_commit_wait && pager_commit_wait(pages))
-        if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
-    return false;
+    /* Beyond RAM: the pager grows its prevalidated extents (sleepable, no
+     * object/pager level held) and the admission retries after each growth;
+     * a wait that grows nothing ends it. fx-commitwait: the rule is shared
+     * by every commit admission (ciuki/commit.h). */
+    return ledger_admit(MM_USER_PRIVATE,pages,true);
 }
 static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
 {

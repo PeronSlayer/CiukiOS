@@ -3073,6 +3073,8 @@ uint32_t reserved;
 
 fx-lowres: read-only call 76, exact size; header version/size on input.
 Normal-zone watermarks and reclaim counters come from the memory ledger.
+commit_available_pages is the commit headroom (RAM + published swap) plus
+the swap pages the pagefile can still grow by on its disk (fx-commitwait).
 interactive is true only for the caller owning the visible user console.
 
 ```c

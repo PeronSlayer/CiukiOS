@@ -6,6 +6,8 @@
 #include <ciuki/w32_objects.h>
 #include <ciuki/files.h>
 #include <ciuki/sha256.h>
+#include <ciuki/task.h>
+#include <ciuki/commit.h>
 /* Internal uaddr bind flag, never a user protection value. */
 #define SECTION_COW_BIND 0x80000000u
 #define COW_PROMISE (UINT32_MAX-1u)
@@ -28,6 +30,24 @@ static int section_authorize(struct file_description *d, bool write)
 }
 
 #include "image_section.h"
+/* fx-commitwait: every section commitment goes through the shared rule
+ * (ciuki/commit.h): beyond RAM it waits for the swap file to grow, as the
+ * Windows 98 VMM does, and fails only when the store cannot grow. A final
+ * refusal is counted with its task, so the image cache names it "commit". */
+uint32_t w32_commit_refusals;
+const struct task *w32_commit_refused_by;
+static bool section_admit(enum mm_owner owner, uint32_t pages)
+{
+    if (ledger_admit(owner, pages, true))
+        return true;
+    w32_commit_refusals++;
+    w32_commit_refused_by = g_current;
+    return false;
+}
+bool w32_commit_refused_since(uint32_t before)
+{
+    return w32_commit_refusals != before && w32_commit_refused_by == g_current;
+}
 static void paged_unregister(struct section_data *s);
 /* fx-peimage (fdtable.c, uaddr.c): weak for the personality harnesses that
  * link neither; there no section is ever paged. */
@@ -200,11 +220,12 @@ static int section_initialize_mode(struct w32_object *o, uint32_t kind, uint32_t
         w32_free(s, sizeof(*s));
         return -ENOMEM;
     }
-    if (!paged && ledger_commit && !ledger_commit(MM_USER_SHARED,s->count)) {
+    /* Before the object publishes the section: no lock is held here, the
+     * admission may wait for the pagefile (fx-commitwait). */
+    if (!paged && !section_admit(MM_USER_SHARED,s->count)) {
         w32_free(s->pages,s->count*4); w32_free(s->protection,s->count*4);
         w32_free(s,sizeof(*s)); return -ENOMEM;
     }
-    if (!paged && !ledger_commit && ledger_promise) ledger_promise(MM_USER_SHARED,0,s->count);
     s->committed=paged ? 0 : s->count;
     for (unsigned i = 0; i < s->count; i++) {
         s->protection[i] = protect;
@@ -463,14 +484,27 @@ static int map_view(struct process *p, struct w32_object *o, uint32_t *address, 
             view_free(v);
             return -ENOMEM;
         }
+        /* fx-commitwait: one admission for every writable page's credit (as
+         * uaddr.c's range admission), before any credit is published, so a
+         * refusal leaves nothing to undo. The view is not registered yet
+         * and no lock is held: the admission may wait for the pagefile. */
+        uint32_t wanted = 0;
+        for (unsigned i = 0; i < v->bytes / PAGE_SIZE; i++) {
+            uint32_t prot;
+            w32_protection(s->protection[offset / PAGE_SIZE + i], &prot);
+            if (!image || prot & PROT_WRITE)
+                wanted++;
+            if (!((i + 1) & 63u))
+                kpreempt_point();
+        }
+        if (!section_admit(MM_USER_PRIVATE, wanted)) {
+            view_free(v);
+            return -ENOMEM;
+        }
         for (unsigned i = 0; i < v->bytes / PAGE_SIZE; i++) {
             uint32_t prot;
             w32_protection(s->protection[offset / PAGE_SIZE + i], &prot);
             if (!image || prot & PROT_WRITE) {
-                if (ledger_commit && !ledger_commit(MM_USER_PRIVATE,1)) {
-                    view_free(v); return -ENOMEM;
-                }
-                if (!ledger_commit && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,1);
                 v->credits[i] = COW_PROMISE;
                 w32_accounts.cow_credits++;
             }
@@ -629,18 +663,22 @@ static uint32_t view_protect_inner(struct uaddr *u, struct ciuki_w32_vm *a)
         fresh = w32_alloc(count * 4);
         if (!fresh)
             return W32_STATUS_NO_MEMORY;
+        /* fx-commitwait: one admission for the missing credits (the caller's
+         * active count keeps the view mapped; no lock is held), so it may
+         * wait for the pagefile; a refusal publishes no credit. */
+        uint32_t wanted = 0;
         for (unsigned i = 0; i < count; i++) {
-            if (!v->credits[(start - v->base) / PAGE_SIZE + i]) {
-                if (ledger_commit && !ledger_commit(MM_USER_PRIVATE,1)) {
-                    for (unsigned j=0;j<i;j++) {
-                        if (fresh[j] && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,-1);
-                        if (!((j + 1) & 15u)) kpreempt_point();
-                    }
-                    w32_free(fresh,count*4); return W32_STATUS_NO_MEMORY;
-                }
-                if (!ledger_commit && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,1);
+            if (!v->credits[(start - v->base) / PAGE_SIZE + i])
+                wanted++;
+            if (!((i + 1) & 63u)) kpreempt_point();
+        }
+        if (!section_admit(MM_USER_PRIVATE, wanted)) {
+            w32_free(fresh, count * 4);
+            return W32_STATUS_NO_MEMORY;
+        }
+        for (unsigned i = 0; i < count; i++) {
+            if (!v->credits[(start - v->base) / PAGE_SIZE + i])
                 fresh[i]=COW_PROMISE;
-            }
             if (!((i + 1) & 15u)) kpreempt_point();
         }
     }
@@ -1107,23 +1145,53 @@ static uint32_t paged_discard(struct section_data *s, uint32_t want)
     }
     return freed;
 }
+/* fx-commitwait: the frame's commitment. The section's own clean pages go
+ * first (paged_discard); beyond them the pagefile grows. Every caller holds
+ * s->lock (a view fault, a section read, the relocation of a paged copy),
+ * and the growth wait sleeps up to PAGER_COMMIT_WAIT_MS: the lock is
+ * released across it, as the view-fault paths do for paging, so other faults
+ * of this section never queue behind the growth. The caller's view stays
+ * mapped (its active count, the relocation's build flag); after the lock is
+ * taken again the page and the medium are checked anew. Returns 1 when
+ * another fault read the page meanwhile (*out set, nothing committed). */
+static int paged_commit(struct section_data *s, unsigned index, uint32_t *out)
+{
+    for (;;) {
+        for (unsigned attempt = 0;; attempt++) {
+            if (ledger_admit(MM_USER_SHARED, 1, false))
+                return 0;
+            if (attempt == 2 || !paged_discard(s, PAGED_SYNC_DISCARD))
+                break;
+        }
+        kmutex_unlock(&s->lock);
+        bool grew = ledger_admit_wait(1);
+        kmutex_lock(&s->lock);
+        if (s->pages[index]) {
+            *out = s->pages[index];
+            return 1;
+        }
+        if (!file_image_backing_attached(s->backing))
+            return -ENXIO;
+        if (!grew) {
+            if (ledger_admit(MM_USER_SHARED, 1, false))
+                return 0;
+            w32_commit_refusals++;
+            w32_commit_refused_by = g_current;
+            return -ENOMEM;
+        }
+    }
+}
 /* Read image page index of a paged section from its file; s->lock held. */
 static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out)
 {
     if (!file_image_backing_attached(s->backing))
         return -ENXIO;
-    bool committed = !ledger_commit;
-    for (unsigned attempt = 0; !committed; attempt++) {
-        committed = ledger_commit(MM_USER_SHARED, 1);
-        if (!committed && (attempt == 2 || !paged_discard(s, PAGED_SYNC_DISCARD)))
-            break;
+    int admitted = paged_commit(s, index, out);
+    if (admitted) {
+        if (admitted == -ENOMEM)
+            w32_paged_stats.refused++;
+        return admitted > 0 ? 0 : admitted;
     }
-    if (!committed) {
-        w32_paged_stats.refused++;
-        return -ENOMEM;
-    }
-    if (!ledger_commit && ledger_promise)
-        ledger_promise(MM_USER_SHARED, 0, 1);
     uint32_t page = pmm_alloc();
     if (!page && paged_discard(s, PAGED_SYNC_DISCARD))
         page = pmm_alloc();

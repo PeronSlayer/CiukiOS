@@ -25,6 +25,7 @@
 #define PAGER_SHRINK_STEP (1u << 20)                   /* trailing bytes released per reservation */
 #define PAGER_MAP_STEP 256u                            /* clusters mapped per reservation */
 #define PAGER_COMMIT_WAIT_MS 10000u                    /* growth wait for a commit */
+#define PAGER_SPACE_SAMPLE_MS 10000u                   /* disk free sample for growable commit */
 #define PAGER_PREWRITE_GAP_MS 50u                      /* between idle prewrite slices */
 #define PAGER_DEMAND_QUIET_MS 100u                     /* no prewrite after demand I/O */
 
@@ -93,6 +94,7 @@ struct pager_stats {
     uint64_t pageouts, pageins, prewrites, clean_discards, redirtied, deferred, cancelled;
     uint64_t write_errors, read_errors, grows, grow_failures, shrinks, shrink_failures;
     uint64_t out_us, in_us, commit_waits, commit_growths;
+    uint64_t anticipations; /* fx-commitwait: manager wakes by pager_anticipate */
     int sticky;
     bool grow_blocked;
 };
@@ -123,6 +125,15 @@ int pager_page_in(uint32_t slot, void *buffer) __attribute__((weak));
 /* Commit admission helpers. pager_commit_wait sleeps (task context, no
  * object/pager levels held) until growth covers pages or fails. */
 bool pager_commit_wait(uint32_t pages) __attribute__((weak));
+/* fx-commitwait: nonblocking, any context. Wakes the extent manager when
+ * commit headroom is below one extent and the store can grow, so growth
+ * starts at the admission that consumed it, not at the next 1 s step. */
+void pager_anticipate(void) __attribute__((weak));
+/* fx-commitwait: swap pages the store can still add (whole extents up to
+ * the maximum that fit the last sampled disk free space above the reserve);
+ * 0 when the store is off, failed or its growth was refused. Reads only
+ * pager state: any context, also with interrupts disabled. */
+uint32_t pager_growable_pages(void) __attribute__((weak));
 void pager_wake(void) __attribute__((weak));     /* nonblocking, any context */
 void pager_demand(void) __attribute__((weak));   /* cancel queued speculative writes */
 /* Volume dependency (storage_shutdown/removal of the pagefile volume). */

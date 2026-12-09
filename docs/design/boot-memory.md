@@ -204,7 +204,7 @@ contents at boot.
 | --- | --- |
 | File | `C:/SYSTEM/PAGEFILE.SWP`, hidden+system, writable fixed FAT system volume only |
 | Initial size / minimum | 16 MiB (one extent) |
-| Growth / maximum | 16 MiB extents, before admission needs them (headroom < one extent); 64 extents = 1 GiB metadata bound |
+| Growth / maximum | 16 MiB extents, before admission needs them (headroom < one extent; an admission leaving less wakes the manager at once); 64 extents = 1 GiB metadata bound |
 | Disk-free reserve | growth only while free ≥ max(16 MiB, 5 % of volume) + 16 MiB |
 | Shrink | trailing extents with no live slot, after 30 s without page I/O or growth, never below commitment + one extent of headroom |
 | Bounded storage steps | growth 256 KiB of metadata-only reservation, shrink 1 MiB, map 512 FAT hops per volume reservation |
@@ -230,7 +230,36 @@ RAM. A failed or quiesced store publishes only its live slots, so no new
 commitment is admitted against failed capacity. A refused commitment calls
 `pager_commit_wait` (sleepable, no object/pager level held), which asks the
 manager for the deficit and waits ≤ 10 s; a refused growth is retried only
-after 30 s. Win32 and section commits (f5-04) use the same path.
+after 30 s.
+
+fx-commitwait (2026-12-09) makes this one rule for every task-context
+admission: `ledger_admit` in `ciuki/commit.h` tries `ledger_commit` and,
+when the caller may sleep, waits for growth and retries after each one.
+Nothing outside `core/ledger.c` and that helper calls `ledger_commit`
+(`tests/host/test_commit_admission.py`). Its callers are VirtualAlloc/mmap
+(`proc/uaddr.c`), the Win32 sections (CreateFileMapping, image sections and
+their relocated clones, the copy-on-write credits of MapViewOfFile
+`FILE_MAP_COPY` views, image views and VirtualProtect), the DOS VM pool,
+kernel modules and the network stack. Before this change the section sites
+never waited. A relocated 840-page DLL clone was refused while the manager
+was still growing the store, and the loader logged it as
+`relocation-base-collision`. The image cache now names the failed step
+(`commit`, `copy`, `map`, `relocate`). A demand-paged image section commits
+each page-in under its section lock. It first tries the non-sleeping form
+and discards its own clean pages. It then releases the lock across the
+growth wait and checks the page and the medium again. Each admission that
+leaves less than one extent of headroom wakes the manager at once
+(`pager_anticipate`, counted in `anticipations`), rather than at its next
+1 s deadline. The manager's wait predicate holds under the same condition,
+which is exactly its growth condition. `pager_growable_pages` reports how far
+the store can still grow: `grow_one`'s disk-reserve rule applied extent by
+extent, from a disk sample taken at most 10 s earlier, and zero while growth
+is blocked. Call 76's `commit_available_pages` adds it to the headroom, so the
+low-memory notice does not fire while the swap file can grow. Windows 98's
+swap file is dynamic and "can shrink or grow based on the operations
+performed on the system and based on available disk space" (Windows 98
+Resource Kit, chapter 26, "Optimizing the Swap File";
+[KB Q128327](https://techshelps.github.io/MSDN/KB/Source/zMiscellaneous/Q128327.htm)).
 
 **Page-out.** The reclaim worker queues cold private pages through the uaddr
 provider (sole owner, not busy, not pinned or VirtualLocked, and either a

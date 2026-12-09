@@ -157,12 +157,17 @@ static struct ciuki_resource_status user_resource;
 static struct ciuki_driver_catalog user_catalog;   /* fx-kmod K1 */
 #include <ciuki/ledger.h>
 #include <ciuki/desktop.h>
+#include "../../apps/desktop/low_resources.h"   /* fx-commitwait: the notice's rule */
 static struct mm_ledger resource_memory;
 static struct grants_console_state resource_console;
 static int64_t resource_commit;
 static bool resource_fullscreen, resource_present;
 void ledger_snapshot(struct mm_ledger *out) { *out=resource_memory; }
 int64_t ledger_commit_headroom(void) { return resource_commit; }
+/* fx-commitwait: the pages the pagefile can still grow by (core/pager.c). */
+static uint32_t resource_growable;
+#include <ciuki/pager.h>
+uint32_t pager_growable_pages(void) { return resource_growable; }
 void grants_console_snapshot(struct grants_console_state *out) { *out=resource_console; }
 bool display_fullscreen_active(void) { return resource_fullscreen; }
 bool display_present_active(void) { return resource_present; }
@@ -339,6 +344,28 @@ static void resource_query_test(void)
     assert(!devices_query(0x1000,sizeof(user_resource)));
     assert(user_resource.free_pages==1234 && user_resource.low_pages==1024 && user_resource.high_pages==2048);
     assert(user_resource.commit_available_pages==-12 && user_resource.pressure==1);
+    /* fx-commitwait: swap the pagefile can still grow by is available commit,
+     * as the Windows 98 dynamic swap file is (Resource Kit ch. 26), so the
+     * desktop's low-memory notice does not fire while the store can grow. */
+    resource_growable=6000;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.commit_available_pages==6000-12);
+    /* The desktop's own rule (apps/desktop/low_resources.h): without memory
+     * pressure and 100 pages of RAM headroom, the notice is raised only when
+     * the pagefile cannot grow. */
+    resource_memory.pressure=false; resource_commit=100;
+    struct lr_state notice={0};
+    resource_growable=0;
+    assert(!devices_query(0x1000,sizeof(user_resource)));
+    lr_memory_sample(&notice,&user_resource);
+    assert(notice.memory_pending);
+    notice=(struct lr_state){0};
+    resource_growable=6000;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.commit_available_pages==6100);
+    lr_memory_sample(&notice,&user_resource);
+    assert(!notice.memory_pending && !notice.memory_active);
+    resource_growable=0; resource_memory.pressure=true; resource_commit=-12;
+    puts("PASS fx-commitwait resource status: commit_available_pages counts the growable pagefile; "
+         "no low-memory notice while the pagefile can grow");
     assert(user_resource.reclaim_stalls==7 && user_resource.reclaim_episodes==9);
     assert(user_resource.interactive && !user_resource.fullscreen);
     resource_fullscreen=true; assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.fullscreen);
