@@ -130,6 +130,7 @@ struct files_scan {
      * drive details (labels_refresh), and whether the settings were written (behind, no sync). */
     struct { unsigned lists, entries, stats, opens, reads, writes, syncs, renames, mkdirs, unlinks; uint64_t read_bytes, write_bytes; } io;
     uint64_t t_start, t_listed, t_done, labels_ns; int details_deferred, space_changed;
+    int rest_deferred;   /* fx-uiperf: the window's first rows went without the tree, Favorites and Undo (SCAN_TREE follows) */
     unsigned saved_bytes;
 };
 struct files_worker {
@@ -3738,6 +3739,15 @@ static void *scan_run(void *arg)
         pthread_mutex_unlock(&w->lock);
         struct files_app *a = &s->state;
         s->t_start = mono_ns();
+        /* fx-uiperf: a window's first folder (Windows 98 fills a folder
+         * window's list and its tree pane on their own; Explorer's view
+         * shows its items without waiting for the tree): the rows are handed
+         * over when listed, and the Folders tree, the Favorites menu and the
+         * Undo level come with the SCAN_TREE that follows at once
+         * (files_apply). Trial upd13t boot 159: the first Files window's
+         * worker ran 328 ms after its listing (6 tree lists, Favorites, Undo)
+         * before its rows could appear (worker_us=798000 list_us=470000). */
+        int first_rows = s->kind==SCAN_NAVIGATE && !a->model.history_count && !s->revalidate;
         if (s->kind==SCAN_FIND_TARGET) {
             struct fm_meta meta;
             s->error=a->target_stat ? a->target_stat(s->target,&meta) : a->model.fs.stat_path(a->model.fs.ctx,s->target,&meta);
@@ -3928,7 +3938,8 @@ static void *scan_run(void *arg)
                 struct fm_meta meta;
                 if (!reuse) a->games_available = !scan_stat(s, "/Games", &meta) && meta.type == FM_DIR;
                 a->tree_reuse=s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY;
-                tree_build(a);
+                if (first_rows) s->rest_deferred=1;   /* fx-uiperf: SCAN_TREE builds it */
+                else tree_build(a);
             }
         }
         if (!s->error && (s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS)) {
@@ -3950,7 +3961,7 @@ static void *scan_run(void *arg)
          * still loads the Undo level. */
         int visit = s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS;
         if (s->kind!=SCAN_FAVORITES && s->kind!=SCAN_FAVORITE_OPEN && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_PREFS && s->kind!=SCAN_TYPES && s->kind!=SCAN_ZIP_OPEN && !scan_cancelled(s) &&
-            1) { (void)favorites_read(a); s->favorites_read=1; }   /* kept per visit: the menu follows the folder on disk */
+            !s->rest_deferred) { (void)favorites_read(a); s->favorites_read=1; }   /* kept per visit: the menu follows the folder on disk */
         /* fx-explorerperf: the record is handed over only when the window asks for a save (its close, Folder
          * Options; scan_submit), never by a visit, and written behind. */
         if (a->navigation_dirty && !scan_cancelled(s) && !visit && s->kind!=SCAN_ZIP_OPEN) {
@@ -3963,7 +3974,8 @@ static void *scan_run(void *arg)
             s->navigation_error=fm_navigation_save(&behind,&a->navigation); s->navigation_saved=1;
             s->saved_bytes=(unsigned)(s->io.write_bytes-before);
         }
-        if (!scan_cancelled(s) && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_TYPES && s->kind!=SCAN_ZIP_OPEN && !(visit && a->undo_known)) {
+        if (!scan_cancelled(s) && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_TYPES && s->kind!=SCAN_ZIP_OPEN && !(visit && a->undo_known) &&
+            !s->rest_deferred) {
             s->undo_read=1;
             struct fm_undo_log log;
             int error=fm_undo_load(&s->source,&log);
@@ -5163,6 +5175,7 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     else if (s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) a->folder_pending = 0;
     if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) folder_io_record(a, s);
     int details_deferred = !s->error && s->details_deferred;
+    int rest_deferred = !s->error && s->rest_deferred, tree_pass = s->kind==SCAN_TREE;   /* fx-uiperf */
     du_list_ensure(W(a, W_LIST), W(a, W_LIST)->active);
     int stage = a->refresh_checkpoint; a->refresh_checkpoint = 0;
     if (!s->error && fm_same_path(a->model.path, "/system")) checkpoint(a, 1);
@@ -5219,6 +5232,12 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
         du_message(a->ui,D_INFO,_("Some NTFS volumes could not be opened"),a->ntfs_notice,DU_DLG_ICON_WARNING,NULL,0,0,0);
     }
     /* fx-explorerperf: the drive details the first rows went without (free space) are read now, in the background */
+    /* fx-uiperf: the first rows are on the screen: the tree, Favorites and
+     * Undo they went without now (the drive details after them). */
+    if (rest_deferred && a->worker && !a->loading && !a->job_active && !a->model.searching && !a->reading) {
+        a->details_owed = details_deferred;
+        if (!scan_submit(a,SCAN_TREE,NULL,0)) details_deferred = 0;
+    } else if (tree_pass && a->details_owed) { details_deferred = 1; a->details_owed = 0; }
     if (details_deferred && a->worker && !a->loading && !a->job_active && !a->model.searching && !a->reading) { a->media_polled=0; (void)scan_submit(a,SCAN_MEDIA,NULL,0); }
     navigation_flush(a);
 }

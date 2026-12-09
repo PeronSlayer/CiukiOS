@@ -393,6 +393,12 @@ void gdi_outside_lock(void (*lookup)(void)) {
   lock_depth = depth;
 }
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
+/* fx-uiperf: the DC_BRUSH stock handle without GetStockObject's lock and
+ * init (gdi_brush_pixel asked for it for every pixel the per-pixel engine
+ * and the patterned fills drew: two nested lock round trips a pixel). The
+ * handle is a constant; no brush the caller holds can equal it before the
+ * stocks exist. */
+HGDIOBJ gdi_dc_brush_stock(void) { return stock_handle(DC_BRUSH); }
 /* fx-pointprint c35: the GetStockObject index of a stock object (the EMF recorder references it, metafile.c), -1 for any
  * other object (a system-colour brush marked stock by w32_gdi_system_brush is not one). */
 int gdi_stock_index(HGDIOBJ h) {

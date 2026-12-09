@@ -468,6 +468,15 @@ static int loop_record_line(char *line,size_t size,uint64_t now,uint64_t window_
     uint64_t quiet=loop_turns.quiet_ns; memset(&loop_turns,0,sizeof(loop_turns)); loop_turns.quiet_ns=quiet;
     return n>0 && (size_t)n<size ? n : 0;
 }
+/* fx-uiperf: the record above was written for a loop over 150 turns a second
+ * (its "turns=" over 150 a second of its window). */
+static int loop_record_busy(const char *line)
+{
+    const char *t=strstr(line," turns="), *w=strstr(line," window_ms=");
+    if (!t || !w) return 0;
+    unsigned long long turns=strtoull(t+7,NULL,10), ms=strtoull(w+11,NULL,10);
+    return ms && turns*1000ull>150ull*ms;
+}
 static int scenario_hold(const struct desktop *d, uint64_t now)
 {
     for (int i=0; i<DESK_CLIENTS; i++) {
@@ -2402,7 +2411,13 @@ static void performance_sample(struct desktop *d, uint64_t now)
     int publish=statistics_boot || verbose_boot || !next_publication || now>=next_publication;
     if (publish) { next_publication=now+60000000000ull; accel_record(d,now); }
     /* Reset the loop counters every sample even when its record is quiet. */
-    { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
+    /* fx-uiperf: a loop over 150 turns a second writes its record in every
+     * sample, not only once a minute: trial upd13t boot 159 ran 395-531
+     * turns per 2 s with no frame for 6 s after a game's crash (turn-cost
+     * frames=0, heartbeat on every turn) and no record said which deadline
+     * woke it (loop_record_line's top= pause reason). */
+    { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns);
+      if (n && (publish || (d->sample_ns && loop_record_busy(line)))) (void)write(STDERR_FILENO,line,(size_t)n); }
     { char line[448]; int n=desk_turn_cost_line(line,sizeof(line),now);
       if (n) n=desk_turn_cost_render(line,sizeof(line),n,&d->sample);
       if (n) (void)write(STDERR_FILENO,line,(size_t)n);

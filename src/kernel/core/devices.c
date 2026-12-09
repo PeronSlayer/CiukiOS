@@ -32,6 +32,7 @@
 #include <ciuki/bootlog.h>
 #include <ciuki/selftest.h>
 #include <ciuki/ledger.h>
+#include <ciuki/pager.h>
 #include <ciuki/mm.h>
 #include <ciuki/display.h>
 #include <ciuki/kmod.h>
@@ -973,7 +974,9 @@ int devices_query(uint32_t address, uint32_t bytes)
         grants_console_snapshot(&console);
         struct ciuki_resource_status out = {
             .version=CIUKI_RESOURCE_STATUS_VERSION, .size=sizeof(out),
-            .commit_available_pages=ledger_commit_headroom(),
+            /* fx-uiperf: what the swap file can still add counts, as in
+             * Windows 98 (pager.c pager_growable_pages). */
+            .commit_available_pages=ledger_commit_headroom()+(pager_growable_pages ? (int64_t)pager_growable_pages() : 0),
             .free_pages=memory.zone[ZONE_NORMAL].free, .low_pages=memory.low, .high_pages=memory.high,
             .pressure=memory.pressure, .reclaim_episodes=memory.reclaim_episodes,
             .reclaim_stalls=memory.reclaim_stalls,

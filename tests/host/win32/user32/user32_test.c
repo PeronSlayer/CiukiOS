@@ -3034,6 +3034,70 @@ static void test_paint(void) {
   CHECK(w32_u32(w->surface.pixels) == untouched);
   printf("TRACE paint damage: (1,2,3,4) (10,10,2,2), outside pixel preserved=%08x\n",untouched);
 }
+/* fx-uiperf: the Wise installer of trial upd13t boot 159 repainted its
+ * progress bar (1x20 columns) and file names between two frames: every
+ * rectangle of the update left as its own DESK_DAMAGE (1,500-1,750 messages
+ * per 2 s, 18 presents a frame on the desktop). One frame's update now
+ * leaves as at most U32_WIRE_RECTS (4) rectangles that cover every damaged
+ * pixel; a few rectangles still leave exact (test_paint). */
+static void test_uiperf_damage_wire(void) {
+  CHECK(UpdateWindow(windows[0]));
+  ui_kernel_pause(20);
+  u32_flush();
+  ValidateRect(windows[0], 0);
+  ui_kernel_pause(20);
+  u32_flush();
+  RECT want[15];
+  UINT n = 0;
+  n = 1;
+  want[0] = (RECT){30, 40, 50, 50};
+  for (int k = 0; k < 7; k++) want[n++] = (RECT){30 + k * 6, 28, 34 + k * 6, 34}; /* a file name's runs */
+  for (int k = 0; k < 7; k++) want[n++] = (RECT){30 + k * 6, 52, 34 + k * 6, 56};
+  outgoing_count = 0;
+  for (int x = 30; x < 50; x++) { RECT c = {x, 40, x + 1, 50}; CHECK(InvalidateRect(windows[0], &c, 0)); }
+  for (UINT i = 1; i < n; i++) CHECK(InvalidateRect(windows[0], &want[i], 0));
+  CHECK(UpdateWindow(windows[0]));
+  ui_kernel_pause(20);
+  u32_flush();
+  RECT got[64];
+  UINT sent = 0;
+  for (UINT i = 0; i < outgoing_count; i++)
+    if (outgoing[i].data[1] == DESK_DAMAGE && sent < 64) {
+      UINT v[4];
+      for (UINT j = 0; j < 4; j++) v[j] = desk_get32(outgoing[i].data + 16 + j * 4);
+      got[sent++] = (RECT){(LONG)v[0], (LONG)v[1], (LONG)(v[0] + v[2]), (LONG)(v[1] + v[3])};
+    }
+  RECT client;
+  CHECK(GetClientRect(windows[0], &client));
+  printf("TRACE fx-uiperf update of %u rectangles left as %u DESK_DAMAGE (client %ldx%ld)\n", n, sent,
+         (long)client.right, (long)client.bottom);
+  CHECK(sent >= 1 && sent <= 4);
+  for (UINT i = 0; i < n; i++) /* every damaged pixel is in a sent rectangle */
+    for (LONG y = want[i].top; y < want[i].bottom && y < client.bottom; y++)
+      for (LONG x = want[i].left; x < want[i].right && x < client.right; x++) {
+        BOOL in = 0;
+        for (UINT k = 0; k < sent && !in; k++) in = x >= got[k].left && x < got[k].right && y >= got[k].top && y < got[k].bottom;
+        CHECK(in);
+      }
+  /* The region kept by u32_region_add is exact (no pixel outside the damage). */
+  struct u32_region r = {0};
+  for (UINT i = 0; i < n; i++) u32_region_add(&r, want[i]);
+  u32_region_add(&r, (RECT){31, 41, 33, 45}); /* inside: no new piece */
+  long long area = 0;
+  for (UINT i = 0; i < r.n; i++) area += (long long)(r.r[i].right - r.r[i].left) * (r.r[i].bottom - r.r[i].top);
+  CHECK(r.n == 15 && area == 20 * 10 + 14 * 4 * 6 - 7 * 4 * 2);
+  u32_region_add(&r, (RECT){20, 30, 60, 60}); /* across the bar and the runs: only the pieces outside */
+  area = 0;
+  for (UINT i = 0; i < r.n; i++) area += (long long)(r.r[i].right - r.r[i].left) * (r.r[i].bottom - r.r[i].top);
+  long long expect = 40 * 30;
+  for (UINT i = 0; i < n; i++) {
+    RECT x, cut = {20, 30, 60, 60};
+    if (!IntersectRect(&x, &want[i], &cut)) expect += (long long)(want[i].right - want[i].left) * (want[i].bottom - want[i].top);
+    else expect += (long long)(want[i].right - want[i].left) * (want[i].bottom - want[i].top) - (long long)(x.right - x.left) * (x.bottom - x.top);
+  }
+  CHECK(area == expect);
+  puts("PASS fx-uiperf one frame's update leaves as at most 4 rectangles covering it; the kept region stays exact");
+}
 /* fx-explorerperf round 5 (lead: follow Windows). GetClipboardData waits for the owner's render: (1) a native owner that
  * answers RENDERING (a shell data object extracting files) is waited for without a limit once the desktop says WAIT,
  * here 40 s of the harness clock, past Windows' 30 s and every reply limit; (2) an owner that never answers is waited
@@ -9260,6 +9324,7 @@ static void run(void) {
   test_creation_typeahead();
   puts("STEP paint");
   test_paint();
+  test_uiperf_damage_wire();
   test_damage_before_wait();
   test_placement_directory_traffic();
   test_record_collision();

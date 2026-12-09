@@ -964,7 +964,12 @@ int main(int argc, char **argv)
               "fixed AutoRun icons are complete in both sizes in the first Computer frame");
         check(!io.autorun, "Computer defers optical label, space and icon discovery");
         target(&r, 100000.0, "My Computer <= 100 ms");
+        /* fx-uiperf: the window's first rows are handed over when listed; the
+         * Folders tree, Favorites and the Undo level follow (trial upd13t boot
+         * 159: 328 ms of tree, Favorites and Undo work before the first rows). */
+        check(io.lists <= 3 && !app.undo_known, "the window's first rows wait for no tree, Favorites or Undo work");
         settle();
+        check(app.tree_count > 0 && app.undo_known, "the tree and the Undo level follow the first rows");
         check(app.volume_spaces[2].known && app.volume_spaces[3].known && app.volume_spaces[4].known, "the media scan after the rows filled fixed, optical and USB space");
         disc=find("D:");
         check(disc>=0 && app.rows[disc].icon16 && app.rows[disc].icon32 && app.rows[disc].icon16[0]==0xff1795c1 &&

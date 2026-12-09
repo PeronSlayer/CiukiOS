@@ -283,6 +283,7 @@ struct files_app {
      * or RECYCLED, or the folder that will hold it) and is listed again when one signals; never on a timer */
     int bin_watch_fd[8]; unsigned bin_watch_count; int bin_watch_armed;
     int media_polled, poll_clipboard;
+    int details_owed;   /* fx-uiperf: the drive details wait for the first rows' SCAN_TREE (app.c files_apply) */
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
     int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
     char loading_path[FM_PATH];

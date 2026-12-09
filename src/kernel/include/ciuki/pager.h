@@ -107,6 +107,8 @@ void pager_init(void) __attribute__((weak));
 void pager_bootstrap_complete(void) __attribute__((weak));
 void pager_poll(uint64_t now_ms) __attribute__((weak));
 void pager_snapshot(struct pager_stats *);
+/* fx-uiperf: pages the backing file can still grow by (0: cannot grow now). */
+uint32_t pager_growable_pages(void) __attribute__((weak));
 
 /* Slots (task context, never sleeps/allocates). Handles are 1-based. */
 bool pager_slot_readable(uint32_t slot) __attribute__((weak));

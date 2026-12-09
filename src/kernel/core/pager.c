@@ -71,6 +71,8 @@ static struct {
     void *ctx;
     bool opened, boot_ready, grow_blocked, out_busy, workers, cancel_requested;
     uint64_t idle_since, last_demand, last_prewrite, last_record, last_violation, grow_retry;
+    uint64_t space_free, space_capacity;   /* fx-uiperf: the volume's free space at the last growth query */
+    bool space_known;
     struct pager_io *speculative;
     uint8_t *bounce;
     uint32_t bounce_phys;
@@ -498,6 +500,7 @@ static int grow_one(void)
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
     uint64_t free = 0, capacity = 0;
     int e = pager.backend->space ? pager.backend->space(pager.ctx, &free, &capacity) : -PAGER_EIO;
+    if (!e) { pager.space_free = free; pager.space_capacity = capacity; pager.space_known = true; }
     uint32_t unit=pager.backend->allocation_unit ? pager.backend->allocation_unit(pager.ctx) : PAGER_PAGE;
     if (!unit || unit>PAGER_EXTENT_BYTES) return -PAGER_EIO;
     uint32_t needed=pager_extent_bytes(pager.extents);
@@ -513,6 +516,7 @@ static int grow_one(void)
         return e;
     }
     pager.stats.grows++;
+    if (pager.space_known) pager.space_free = free > needed ? free - needed : 0;
     klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u",
          pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20));
     return 0;
@@ -658,6 +662,32 @@ void pager_bootstrap_complete(void)
 
 /* ---- lifecycle ---- */
 
+/* fx-uiperf (Windows 98 model): the slots the backing file can still add.
+ * Windows 98's swap file grows on demand up to the free disk space (or the
+ * user's maximum), and the system reports low memory only when it cannot
+ * grow (Windows 98 Resource Kit, chapter 26, "Optimizing the Swap File":
+ * "dynamic, so it can shrink or grow ... based on available disk space"). The commit headroom
+ * counts the published slots only (ledger.c ledger_commit_headroom), and the
+ * manager grows below one extent of headroom; reported alone it made the
+ * desktop warn "Out of memory" while a growth was under way (trial upd13t
+ * boot 159: capacity 4096 of a 1 GiB maximum, 55 GB free, the growth done
+ * 2.3 s later). Growth still to come counts while the store is active and no
+ * growth was refused (a refusal: the disk is full or failing, nothing more
+ * can be added until GROW_RETRY_MS); bounded by the free space last seen
+ * less the reserve, when known. Reads plain fields: any context. */
+uint32_t pager_growable_pages(void)
+{
+    if (!pager.backend || !pager.opened || pager.state != PAGER_ACTIVE || pager.sticky || pager.grow_blocked) return 0;
+    uint64_t bytes = 0;
+    for (unsigned i = pager.extents; i < pager_max_extents() && i < PAGER_MAX_EXTENTS; i++) bytes += pager_extent_bytes(i);
+    if (pager.space_known) {
+        uint64_t reserve = disk_reserve(pager.space_capacity);
+        uint64_t room = pager.space_free > reserve ? pager.space_free - reserve : 0;
+        if (bytes > room) bytes = room;
+    }
+    uint64_t pages = bytes / PAGER_PAGE;
+    return pages > UINT32_MAX ? UINT32_MAX : (uint32_t)pages;
+}
 void pager_snapshot(struct pager_stats *out)
 {
     *out = pager.stats;

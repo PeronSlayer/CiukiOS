@@ -2289,6 +2289,10 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0) return 0;
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
     if (stale && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
+    /* fx-uiperf: the click's turn split (stats.prep_*_ns; the stats are reset below). */
+    uint64_t t_entry=d->time_ns ? d->time_ns() : d->now_ns, t_mark=t_entry, split[6]={0};
+#define PREP_MARK(k) do { uint64_t t_now_=d->time_ns ? d->time_ns() : d->now_ns; split[k]+=t_now_>t_mark ? t_now_-t_mark : 0; t_mark=t_now_; } while (0)
+    split[0]=click && t_entry>click ? t_entry-click : 0;
     if (desk_accel_prepare_timing) {
         if (desk_anim3d_fence) (void)desk_anim3d_fence(d);
         desk_accel_prepare_timing(d);
@@ -2314,6 +2318,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         int still=opening && from.x==to.x && from.y==to.y && from.w==to.w && from.h==to.h;
         if ((!at_end || opening) && !still && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
             gpu=desk_anim3d_prepare(d,hold,at_end ? d->clients[index].frame : image.w>0 ? image : d->clients[index].frame,kind,index);
+        PREP_MARK(1);
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
         if (!held && desk_anim3d_end) desk_anim3d_end(d);
         /* fx-anim3d round 3: a close or minimise the 3D engine carries takes
@@ -2321,6 +2326,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
          * fx-animsmooth: every close or minimise, on every path. */
         if (held && !at_end && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
     }
+    PREP_MARK(held || hold.w<=0 || stale ? 2 : 1);
     if (!held && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
     /* The image: from the screen (what it shows now) or the window drawn alone. */
     /* Without its hold (an interrupted hold over the box: the screen there
@@ -2338,6 +2344,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         if (desk_anim3d_end) desk_anim3d_end(d);
         if (image.w>0) taken=desk_sprite_take_screen(d,image);
     }
+    PREP_MARK(3);
     if (!taken) {
         if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: the device prepare opened goes back */
         if (held) desk_hold_commit(d);
@@ -2370,6 +2377,8 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.click_ns=click;
+    d->animation.stats.prep_click_ns=split[0]; d->animation.stats.prep_timing_ns=split[1];   /* fx-uiperf */
+    d->animation.stats.prep_hold_ns=split[2]; d->animation.stats.prep_take_ns=split[3];
     d->animation.stats.prestaged_px=prestaged;   /* fx-anim3d round 3 */
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
     d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
@@ -2402,11 +2411,16 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
      * box's caret), which reaches the hold as damage the image cannot be
      * compared with (a program's paints are, desk_client_damage); its motion
      * is a dialog's 120 ms and its slices small. */
+    t_mark=d->time_ns ? d->time_ns() : d->now_ns;
     if (at_end && held && !gpu_open && image.w<=0 && (kind==DESK_ANIM_OPEN || kind==DESK_ANIM_SHEET) && !d->clients[index].internal) {
         if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,index);
         else (void)desk_hold_prefill(d,index);   /* a capped path: the commit shows the whole window */
     }
+    PREP_MARK(4);
     if (held && at_end && kind==DESK_ANIM_OPEN) desk_hold_seed_prestage(d,index);
+    PREP_MARK(5);
+    d->animation.stats.prep_cover_ns=split[4]; d->animation.stats.prep_seed_ns=split[5];   /* fx-uiperf */
+#undef PREP_MARK
     desk_animation_boost(d);   /* fx-animsmooth: from the first frame */
     animation_prepared(d,click);
     if (held) d->animation.hold.preparing=1;

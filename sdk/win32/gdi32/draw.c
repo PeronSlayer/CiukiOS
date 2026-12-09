@@ -99,7 +99,7 @@ int gdi_brush_pixel(struct dc *d, HBRUSH handle, int x, int y, DWORD *color) {
   struct brush *b = &o->u.brush;
   if (b->log.lbStyle == BS_NULL)
     return 0;
-  *color = handle == GetStockObject(DC_BRUSH) ? d->s.dcbrush : b->log.lbColor;
+  *color = handle == gdi_dc_brush_stock() ? d->s.dcbrush : b->log.lbColor;
   int xx = (int)(((int64_t)x - d->s.brush_org.x - d->origin.x) % 8),
       yy = (int)(((int64_t)y - d->s.brush_org.y - d->origin.y) % 8);
   if (xx < 0)
@@ -224,7 +224,7 @@ int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
   if (r.bottom > (LONG)s->height)
     r.bottom = (LONG)s->height;
   if (brush && brush->u.brush.log.lbStyle == BS_SOLID) {
-    COLORREF color = b == GetStockObject(DC_BRUSH) ? d->s.dcbrush : brush->u.brush.log.lbColor;
+    COLORREF color = b == gdi_dc_brush_stock() ? d->s.dcbrush : brush->u.brush.log.lbColor;
     struct solid_fill fill = {s, gdi_encode_color(d, color),0};
     gdi_clip_rects(d, r, solid_rect, &fill);
     if (fill.failed) return 0;

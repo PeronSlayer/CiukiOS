@@ -3712,6 +3712,10 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
         assert(u13_repaints>=3 && r.preparation_frames>=3);
         assert(record_field(anim_record,"image") && r.playback_frames>=11 && !r.repeated);
         assert(record_field(anim_time_record,"prep_us")<(DESK_ANIM_NS+DESK_ANIM_EXTEND_NS)/1000u);
+        /* fx-uiperf: the click's turn split (click/timing/hold/take/cover/seed) is in the record */
+        { const char *split=strstr(anim_time_record," prep_split_us="); unsigned v[6];
+          assert(split && sscanf(split," prep_split_us=%u/%u/%u/%u/%u/%u",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5])==6);
+          assert((uint64_t)v[1]+v[2]+v[3]+v[4]+v[5]<=record_field(anim_time_record,"prep_us")+1000u); }
         assert(r.preparation_max_ms<=(double)DESK_FRAME_NS/1e6);
     }
     u13_producer=-1;

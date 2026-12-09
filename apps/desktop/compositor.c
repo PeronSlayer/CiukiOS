@@ -6573,7 +6573,7 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
  * (image taken, hold begun, 3D device prepared), boost: the compositor's
  * frame boost granted (abi.h CIUKI_PRIORITY_FRAME), clock_mhz: the
  * sub-millisecond clock's calibrated counter rate (0: the 1 ms clock). */
-static char animation_time[512];
+static char animation_time[640];
 static char animation_worst[512];
 /* (desktop.c defines it; a weak default, never an undefined weak reference:
  * libdeskui programs link this file, sdk/tests/check_sdk.py) */
@@ -6609,7 +6609,8 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
         static const char *const kinds[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
         int m=snprintf(animation_time,sizeof(animation_time),"[desktop] animate-time kind=%s frames=%llu busy_us=%llu stage_us=%llu "
             "stage_max_us=%llu sprite_us=%llu sprite_max_us=%llu wait_us=%llu late=%u worst_us=%llu/%llu/%llu/%llu/%llu prep_us=%llu "
-            "boost=%u clock_mhz=%u interval_max_us=%llu call_max_us=%llu call_op=%u receive_max_us=%llu receive_type=%u\n",
+            "boost=%u clock_mhz=%u interval_max_us=%llu call_max_us=%llu call_op=%u receive_max_us=%llu receive_type=%u "
+            "prep_split_us=%llu/%llu/%llu/%llu/%llu/%llu\n",
             kinds[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)(a->busy_ns/1000u),
             (unsigned long long)(a->stage_ns/1000u),(unsigned long long)(a->stage_max_ns/1000u),(unsigned long long)(a->sprite_ns/1000u),
             (unsigned long long)(a->sprite_max_ns/1000u),(unsigned long long)(a->wait_ns/1000u),a->late,
@@ -6618,7 +6619,11 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
             (unsigned long long)(a->worst_wait_ns/1000u),(unsigned long long)(a->prep_ns/1000u),a->boosted,
             desk_clock_mhz(),(unsigned long long)(a->interval_max_ns/1000u),
             (unsigned long long)(a->call_max_ns/1000u),a->call_op,
-            (unsigned long long)(a->receive_max_ns/1000u),a->receive_type);
+            (unsigned long long)(a->receive_max_ns/1000u),a->receive_type,
+            /* fx-uiperf: click/timing/hold/take/cover/seed (desktop.h stats.prep_*_ns) */
+            (unsigned long long)(a->prep_click_ns/1000u),(unsigned long long)(a->prep_timing_ns/1000u),
+            (unsigned long long)(a->prep_hold_ns/1000u),(unsigned long long)(a->prep_take_ns/1000u),
+            (unsigned long long)(a->prep_cover_ns/1000u),(unsigned long long)(a->prep_seed_ns/1000u));
         if (m<=0 || (size_t)m>=sizeof(animation_time)) animation_time[0]=0;
     }
     static const char *const names[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};

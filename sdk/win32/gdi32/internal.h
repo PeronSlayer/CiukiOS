@@ -279,6 +279,7 @@ int gdi_record_select(HDC, struct dc *, HGDIOBJ);
  * (the call fails with CLR_INVALID, as Windows), else 0 after recording what an enhanced metafile records. */
 int gdi_record_dc_color(struct dc *, int pen, COLORREF);
 int gdi_stock_index(HGDIOBJ);   /* fx-pointprint c35: GetStockObject index of a stock object, else -1 (objects.c) */
+HGDIOBJ gdi_dc_brush_stock(void);   /* fx-uiperf: the DC_BRUSH stock handle, no lock (objects.c) */
 int gdi_record_text(struct dc *, int, int, unsigned, const RECT *,
                     const void *, unsigned, const int *, int);
 int gdi_record_poly(struct dc *, unsigned function, const POINT *,

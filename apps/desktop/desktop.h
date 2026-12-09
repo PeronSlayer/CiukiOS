@@ -1164,7 +1164,13 @@ struct desktop {
                   * click_ns..first frame: the click's turn (prep). */
                  uint64_t busy_ns, stage_ns, stage_max_ns, sprite_ns, sprite_max_ns, wait_ns, prep_ns;
                  uint64_t worst_composite_ns, worst_present_ns, worst_stage_ns, worst_sprite_ns, worst_wait_ns;
-                 unsigned late, boosted; } stats;
+                 unsigned late, boosted;
+                 /* fx-uiperf: the click's turn split (animate-time prep_split_us):
+                  * from the click to the start's entry (click), the engine's timing
+                  * and 3D device (timing), the hold's frozen rows (hold), the image
+                  * (take), its CPU cover or prefill (cover), the opening's prestage
+                  * seed (seed); the rest of prep_us is the preparation's slices. */
+                 uint64_t prep_click_ns, prep_timing_ns, prep_hold_ns, prep_take_ns, prep_cover_ns, prep_seed_ns; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;

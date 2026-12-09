@@ -708,6 +708,7 @@ struct u32_window *u32_wire_owner(struct u32_window *); /* the owner the desktop
 BOOL u32_dialog_modal(struct u32_window *);
 BOOL u32_dialog_ended(HWND); /* fx-gamesquit: EndDialog was called */
 void u32_region_add(struct u32_region *, RECT);
+void u32_region_coalesce(struct u32_region *r, UINT max); /* fx-uiperf */
 void u32_region_sub(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
 void u32_scroll_damage(struct u32_window *, RECT, int, int); /* fx-deskaccel: DESK_SCROLL */
