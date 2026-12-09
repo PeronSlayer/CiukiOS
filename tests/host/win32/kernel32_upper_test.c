@@ -515,9 +515,12 @@ BOOL W32API WritePrivateProfileStructA(const char *s, const char *k, const void 
   seen_flags = n;
   return 1;
 }
+/* fx-safedisc round 7: OutputDebugStringA's last error stands after
+ * OutputDebugStringW: kept by Windows 98 (0), 2 in an NT-version process. */
+static DWORD debug_answer;
 void W32API OutputDebugStringA(const char *s) {
   record(0, s);
-  last_error = 0xdead;
+  if (debug_answer) last_error = debug_answer;
 }
 HANDLE W32API CreateSemaphoreA(SECURITY_ATTRIBUTES *sa, LONG i, LONG m, const char *n) {
   (void)sa;
@@ -954,6 +957,11 @@ static void unicode_layer(void) {
   CHECK(!strcmp(seen[0], "C:\\?") && last_error == 77);
   OutputDebugStringW(0);
   CHECK(!strcmp(seen[0], "") && last_error == 77);
+  debug_answer = 2;
+  OutputDebugStringW(han);
+  CHECK(!strcmp(seen[0], "C:\\?") && last_error == 2);
+  debug_answer = 0;
+  last_error = 77;
   CHECK(lstrcmpW(W("abc"), W("abd")) < 0 && lstrcmpW(W("b"), W("a")) > 0 && !lstrcmpW(W("x"), W("x")));
   CHECK(lstrcmpW(0, W("a")) < 0 && lstrcmpW(W("a"), 0) > 0 && !lstrcmpW(0, 0));
   CHECK(lstrcmpW(W("ab"), W("abc")) < 0);

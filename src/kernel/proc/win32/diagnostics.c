@@ -284,6 +284,9 @@ demand_overflow:
     }
     diag_name(module,sizeof(module),p+i+8);
     if(protect){
+        /* fx-safedisc round 7: "query" only asks for the answer above
+         * (ntdll prologue.c, before it measures a DLL's exports). */
+        if(!diag_cmp(reason,"query"))return;
         unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
         if(!colon)return;
         const char *detail=reason[colon]?reason+colon+1:"";
@@ -686,6 +689,7 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
     p->w32->secdrv=(c.mask&W32_SHIM_BIT(W32_SH_SECDRV))!=0;   /* fx-safedisc round 5: files.c secdrv_file */
+    p->w32->nt_version=(c.mask&W32_SHIM_BIT(W32_SH_VERSION))&&c.version>=3;   /* fx-safedisc round 7: exception.c */
     if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);

@@ -83,8 +83,13 @@ void u32_set_backend(const struct u32_backend *b) {
 void u32_set_gdi(const struct u32_gdi *g) {
   u32_gdi = g && g->version >= 1 && g->version <= 7 ? g : 0; /* q3exec4: v3 adds visible; fx-wormsauto: v4 retarget; fx-hlplay: v5 touched, v6 move, v7 copy */
 }
-static volatile DWORD owner;
-static UINT depth;
+/* fx-safedisc round 7: the lock word, the recursion depth and the count of
+ * waiters are USER-internal globals, so the header's inline fast path
+ * (internal.h u32_enter/u32_leave, the U32_GUARD of every export) reaches
+ * them; the bodies below are unchanged and still run every contended or
+ * handed-off acquisition. */
+volatile DWORD u32_lock_owner;
+UINT u32_lock_depth;
 /* fx-hlblack3: the USER lock is handed to a thread that waits for it.
  *
  * A waiter polls the owner word every millisecond (pause). A holder that
@@ -120,27 +125,28 @@ static UINT depth;
  * waiters starts again. */
 #define U32_HANDOFF 0xffffffffu
 #define U32_HANDOFF_SPINS 16u
-static volatile DWORD lock_waiters, lock_handoffs;
-static void lock_release(void) {
-  if (__atomic_load_n(&lock_waiters, __ATOMIC_ACQUIRE)) {
+volatile DWORD u32_lock_waiters;
+static volatile DWORD lock_handoffs;
+void u32_lock_release(void) {
+  if (__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE)) {
     __atomic_add_fetch(&lock_handoffs, 1, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&owner, U32_HANDOFF, __ATOMIC_RELEASE);
+    __atomic_store_n(&u32_lock_owner, U32_HANDOFF, __ATOMIC_RELEASE);
   } else
-    __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
 }
 static void waiter_leave(void) {
-  DWORD n = __atomic_load_n(&lock_waiters, __ATOMIC_ACQUIRE);
-  while (n && !__atomic_compare_exchange_n(&lock_waiters, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+  DWORD n = __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE);
+  while (n && !__atomic_compare_exchange_n(&u32_lock_waiters, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
   }
 }
 void u32_lock(void) {
   DWORD tid = u32_tid();
-  if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == tid) {
-    depth++;
+  if (__atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) == tid) {
+    u32_lock_depth++;
     return;
   }
-  if (__sync_bool_compare_and_swap(&owner, 0, tid)) {
-    depth = 1;
+  if (__sync_bool_compare_and_swap(&u32_lock_owner, 0, tid)) {
+    u32_lock_depth = 1;
     return;
   }
   /* fx-cdclose: a USER wait that lasts about a second is a lock-order
@@ -148,26 +154,26 @@ void u32_lock(void) {
    * Name it once per acquisition instead of spinning silently. */
   unsigned spins = 0, pending = 0;
   /* The handoff this thread found pending when it arrived is not its own. */
-  BOOL arrived = __atomic_load_n(&owner, __ATOMIC_ACQUIRE) == U32_HANDOFF;
+  BOOL arrived = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) == U32_HANDOFF;
   DWORD seen = __atomic_load_n(&lock_handoffs, __ATOMIC_ACQUIRE);
-  __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_ACQ_REL);
+  __atomic_add_fetch(&u32_lock_waiters, 1, __ATOMIC_ACQ_REL);
   for (;;) {
-    DWORD held = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+    DWORD held = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE);
     if (held == U32_HANDOFF) {
       BOOL later = __atomic_load_n(&lock_handoffs, __ATOMIC_ACQUIRE) != seen;
       if (!arrived || later) {
-        if (__sync_bool_compare_and_swap(&owner, U32_HANDOFF, tid))
+        if (__sync_bool_compare_and_swap(&u32_lock_owner, U32_HANDOFF, tid))
           break;
       } else if (++pending >= U32_HANDOFF_SPINS &&
-                 __sync_bool_compare_and_swap(&owner, U32_HANDOFF, tid)) {
-        __atomic_store_n(&lock_waiters, 1, __ATOMIC_RELEASE); /* its waiters are gone */
+                 __sync_bool_compare_and_swap(&u32_lock_owner, U32_HANDOFF, tid)) {
+        __atomic_store_n(&u32_lock_waiters, 1, __ATOMIC_RELEASE); /* its waiters are gone */
         break;
       }
     } else if (!held) {
-      if (__sync_bool_compare_and_swap(&owner, 0, tid))
+      if (__sync_bool_compare_and_swap(&u32_lock_owner, 0, tid))
         break;
     } else if (held != tid && w32_exit_takeover() &&
-               __sync_bool_compare_and_swap(&owner, held, tid)) {
+               __sync_bool_compare_and_swap(&u32_lock_owner, held, tid)) {
       /* fx-exitproc: in DLL_PROCESS_DETACH after ExitProcess terminated the
        * other threads, a held USER lock belongs to a dead thread. */
       break;
@@ -177,12 +183,12 @@ void u32_lock(void) {
     u32_backend.pause(1);
   }
   waiter_leave();
-  depth = 1;
+  u32_lock_depth = 1;
 }
 void u32_unlock(int *unused) {
   (void)unused;
-  if (!--depth)
-    lock_release();
+  if (!--u32_lock_depth)
+    u32_lock_release();
 }
 /* fx-hlplay: the rest of this thread's quantum goes to another ready thread
  * (kernel task_yield through W32_S_YIELD, as SwitchToThread); USER stays
@@ -198,19 +204,19 @@ void u32_yield(void) {
  * it; released with u32_unlock. */
 BOOL u32_try_lock(void) {
   DWORD tid = u32_tid();
-  if (!__sync_bool_compare_and_swap(&owner, 0, tid))
+  if (!__sync_bool_compare_and_swap(&u32_lock_owner, 0, tid))
     return 0;
-  depth = 1;
+  u32_lock_depth = 1;
   return 1;
 }
 UINT u32_suspends;
 UINT u32_suspend(void) {
-  if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) != u32_tid())
+  if (__atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) != u32_tid())
     return 0;
   u32_suspends++;   /* fx-turncost: under the lock, before its release */
-  UINT n = depth;
-  depth = 0;
-  lock_release(); /* fx-hlblack3: a waiter takes it before this thread's u32_resume */
+  UINT n = u32_lock_depth;
+  u32_lock_depth = 0;
+  u32_lock_release(); /* fx-hlblack3: a waiter takes it before this thread's u32_resume */
   return n;
 }
 /* f5-19b P2 wait hooks (w/user_surface.h): called with the USER lock
@@ -232,7 +238,7 @@ void u32_block_end(const struct u32_wait_hooks *h) {
 void u32_resume(UINT n) {
   if (n) {
     u32_lock();
-    depth = n;
+    u32_lock_depth = n;
   }
 }
 BOOL u32_fail(DWORD e) {
@@ -1191,8 +1197,8 @@ void W32API w32_user_thread_cleanup(DWORD tid) {
   /* The admitted victim cannot resume user instructions. Its recursive USER
    * lock may have been abandoned at a syscall boundary. */
   DWORD expected = tid;
-  if (tid != u32_tid() && __atomic_compare_exchange_n(&owner, &expected, 0, 0,
-      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) depth = 0;
+  if (tid != u32_tid() && __atomic_compare_exchange_n(&u32_lock_owner, &expected, 0, 0,
+      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) u32_lock_depth = 0;
   U32_GUARD;
   cleanup_thread(tid, U32_VICTIM);
 }

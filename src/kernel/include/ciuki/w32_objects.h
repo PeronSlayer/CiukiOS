@@ -66,6 +66,9 @@ struct w32_process {
     /* fx-safedisc round 6: created by a secdrv@1 or traced process (the
      * SafeDisc cleanup child): its "[win32] protect" records are logged. */
     bool protect_trace;
+    /* fx-safedisc round 7: the version shim answers Windows NT 4.0, 2000 or
+     * XP (W32_DIAG_CONFIGURE): int 2Dh/2Eh behave as NT's gates. */
+    bool nt_version;
     bool closing, gui, input_idle;
     /* fx-q3msg: the queue status page at CIUKI_W32_QUEUE_STATUS (its
      * section, retained until w32_process_cleanup, and its frame; the frame

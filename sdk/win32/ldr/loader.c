@@ -3,6 +3,8 @@
 #include <w32/ldr.h>
 #include <w32/shims.h>
 #include "../../../src/probes/win32_play/notify.h"
+/* fx-safedisc round 7: in ntdll.dll; host models without it skip the record. */
+extern void w32_prologue_note(const struct pe_image *, const char *) __attribute__((weak));
 enum { M_MAPPING = 1, M_BOUND, M_ATTACHING, M_READY };
 static int error(struct w32_loader *l, ULONG code, const char *reason, const char *module,
                  const char *symbol) {
@@ -734,6 +736,10 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     m->builtin = builtin != 0;
     if (!(flags & W32_LOAD_DATAFILE) && (ULONG)(uintptr_t)m->pe.image != m->pe.preferred)
         module_record(m);
+    /* fx-safedisc round 7: KERNEL32, USER32 or GDI32 mapped in a traced
+     * process records its export prologue share (ntdll/prologue.c). */
+    if (!(flags & W32_LOAD_DATAFILE) && w32_prologue_note)
+        w32_prologue_note(&m->pe, m->name);
     if (flags & W32_LOAD_EXECUTABLE) {
         play_notify("loader","map");
         w32_diag("startup",m->name,"mapped");

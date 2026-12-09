@@ -1,6 +1,7 @@
 /* Original kernel32 facade over copied F5 records and ntdll.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include <w32/shims.h>
 DWORD W32API GetLastError(void) { return NtCurrentTeb()->LastErrorValue; }
 void W32API SetLastError(DWORD n) { NtCurrentTeb()->LastErrorValue = n; }
 int k32_status(int32_t s) {
@@ -701,17 +702,31 @@ BOOL W32API TlsSetValue(DWORD i, void *p) {
   NtCurrentTeb()->CoreTlsGeneration[i] = tls_generation[i];
   return 1;
 }
+/* fx-safedisc round 7: the process receives the Windows NT version answer
+ * (shim version@1 answering NT 4.0, 2000 or XP; the same test as
+ * ntdevice.c nt_process). */
+int k32_nt_version(void) {
+  const struct ciuki_w32_compat *c = w32_shim_current();
+  return c && (c->mask & W32_SHIM_BIT(W32_SH_VERSION)) && c->version >= 3 && c->version <= 5;
+}
 void W32API OutputDebugStringA(const char *s) {
   DWORD saved = GetLastError();
   /* fx-safedisc round 6: the length and the last error the caller set, never
-   * the text; the last error is still preserved (Windows 98 behaviour). */
+   * the text. */
   if (k32_protect_on()) {
     DWORD n = 0;
     if (s) while (s[n] && n < 0xffffu) n++;
     k32_protect_hex("OutputDebugString", 2, "length", n, "lasterror", saved);
   }
   w32_diag("debug", "kernel32", s ? s : "");
-  SetLastError(saved);
+  /* fx-safedisc round 7: Windows 98 preserves the last error. Windows NT
+   * raises DBG_PRINTEXCEPTION_C; with no debugger it handles the exception
+   * itself and opens the DBWIN_BUFFER section of a system-wide monitor,
+   * whose failed open leaves ERROR_FILE_NOT_FOUND (Wine 10.0
+   * dlls/kernelbase/debug.c OutputDebugStringA; ReactOS
+   * dll/win32/kernel32/client/debugger.c). CiukiOS has neither a Win32
+   * debugger nor a DBWIN monitor, so an NT-version process gets 2. */
+  SetLastError(k32_nt_version() ? 2 : saved);
 }
 BOOL W32API TerminateProcess(HANDLE h, DWORD code) {
   if (k32_protect_on()) k32_protect_hex("TerminateProcess", 2, "handle", K32_PTR(h), "code", code); /* fx-safedisc round 6 */
@@ -1027,12 +1042,48 @@ BOOL W32API InitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *section,
   return k32_status(RtlInitializeCriticalSectionAndSpinCount(section, spin));
 }
 
+/* fx-safedisc round 7: Windows NT's WriteProcessMemory writes the target's
+ * PAGE_EXECUTE and PAGE_EXECUTE_READ pages: it makes the pages of the first
+ * region in the range writable (PAGE_EXECUTE_READWRITE for private memory,
+ * PAGE_EXECUTE_WRITECOPY for an image), writes, flushes the instruction
+ * cache and restores the old protection (Wine 10.0
+ * dlls/kernelbase/memory.c WriteProcessMemory; ReactOS
+ * dll/win32/kernel32/client/proc.c, which unprotects the whole range).
+ * W32_S_WRITE_MEMORY serves only the caller's own process and needs a
+ * writable destination, answering 299 (ERROR_PARTIAL_COPY) and writing
+ * nothing when it is not. An NT-version process retries such a write once
+ * through the same steps; the instruction-cache flush is a no-op on i386
+ * (win98.c FlushInstructionCache). Windows 98 processes, and every other
+ * protection, keep the 299 answer. */
+static void nt_write_executable(struct ciuki_w32_system_args *a, void *dst, DWORD n) {
+  struct ciuki_w32_memory_info info;
+  if (!n || a->error != 299 || !k32_nt_version() || !VirtualQuery(dst, &info, sizeof(info)))
+    return;
+  DWORD protect = info.protect & ~(W32_PAGE_GUARD | W32_PAGE_NOCACHE), old, ignored;
+  if (protect != W32_PAGE_EXECUTE && protect != W32_PAGE_EXECUTE_READ) return;
+  uint32_t base = K32_PTR(dst) & ~0xfffu, end = info.base + info.region_size,
+           last = K32_PTR(dst) + n - 1 < K32_PTR(dst) ? 0xffffffffu : K32_PTR(dst) + n - 1,
+           top = (last | 0xfffu) < end - 1 ? (last | 0xfffu) + 1 : end;
+  DWORD saved = GetLastError();
+  if (!VirtualProtect((void *)(uintptr_t)base, top - base,
+                      info.type == W32_MEM_PRIVATE ? W32_PAGE_EXECUTE_READWRITE : W32_PAGE_EXECUTE_WRITECOPY, &old)) {
+    SetLastError(saved);
+    return;
+  }
+  a->error = 0;
+  a->result = 0;
+  int32_t status = w32_ciuki_call(a, sizeof(*a));
+  VirtualProtect((void *)(uintptr_t)base, top - base, old, &ignored);
+  SetLastError(saved);
+  if (status) a->error = 299;
+}
 static BOOL process_memory(HANDLE h, const void *src, void *dst, DWORD n,
                             DWORD *done, DWORD op) {
   struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},
       .action=op,.handle=K32_PTR(h),.low=K32_PTR(src),.high=K32_PTR(dst),.extra=n};
   if (done) *done=0;
   BOOL ok = k32_status(w32_ciuki_call(&a,sizeof(a)));
+  if (ok && op == W32_S_WRITE_MEMORY) nt_write_executable(&a, dst, n);
   if (ok && a.error) { SetLastError(a.error); ok = 0; }
   if (ok && done) *done=a.result;
   /* fx-safedisc round 6: the target, address and size, never the bytes. */

@@ -142,8 +142,59 @@ void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
 void gdi_resident_end_call(void);
 void gdi_unlock(int *);
+/* fx-safedisc round 7: the uncontended GDI lock in the caller.
+ *
+ * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and
+ * GDI32 and fails when 60 % or more of them call within their first eight
+ * instructions (Wine bugs 10273, 27349); 256 GDI32 exports opened with the
+ * call to gdi_lock (81 % of them, fx-safedisc round 6). GDI_GUARD now takes
+ * a free lock or a recursion in the caller with gdi_lock's first two steps
+ * and their rules: the thread id is TEB.ClientId.UniqueThread (the
+ * thread_id service of a process, services/ciuki.c tid), 0 counted as 1;
+ * the owner word equal to it adds one level; a free word (0) taken by a
+ * compare-and-swap starts at depth 1. Anything else calls gdi_lock, whose
+ * body is unchanged and re-runs both steps before it waits. A nested
+ * release only lowers the depth; the outermost one is gdi_unlock, whose
+ * body (resident end, release, wake of a counted waiter, the USER hook)
+ * is unchanged. Host models with stand-in gdi_lock/gdi_unlock keep the
+ * calls; the production host tests opt in with W32_LOCK_INLINE. */
+extern volatile DWORD gdi_lock_owner;
+extern unsigned gdi_lock_depth;
+#if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
+static inline __attribute__((always_inline)) DWORD gdi_self(void) {
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s = w32_get_services();
+  DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
+#else
+  DWORD tid = *(const DWORD __seg_fs *)0x24u; /* TEB.ClientId.UniqueThread */
+#endif
+  return tid ? tid : 1;
+}
+static inline __attribute__((always_inline)) void gdi_enter(void) {
+  DWORD tid = gdi_self(), held = __atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE);
+  if (held == tid) {
+    gdi_lock_depth++;
+    return;
+  }
+  if (__builtin_expect(!held && __sync_bool_compare_and_swap(&gdi_lock_owner, 0, tid), 1)) {
+    gdi_lock_depth = 1;
+    return;
+  }
+  gdi_lock();
+}
+static inline __attribute__((always_inline)) void gdi_leave(int *unused) {
+  if (__builtin_expect(gdi_lock_depth != 1, 0)) {
+    gdi_lock_depth--;
+    return;
+  }
+  gdi_unlock(unused);
+}
+#define GDI_GUARD                                                              \
+  int gdi_guard __attribute__((cleanup(gdi_leave))) = (gdi_enter(), 0)
+#else
 #define GDI_GUARD                                                              \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
+#endif
 int gdi_lock_held(void); /* fx-hltrain */
 void gdi_outside_lock(void (*lookup)(void)); /* fx-hltrain round 2: loader lookups never under GDI's lock */
 struct object *gdi_object(HGDIOBJ, unsigned);

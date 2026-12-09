@@ -417,8 +417,63 @@ extern UINT u32_suspends;
 void u32_resume(UINT);
 const struct u32_wait_hooks *u32_block_begin(void); /* f5-19b P2: around blocking waits only */
 void u32_block_end(const struct u32_wait_hooks *);
+DWORD u32_tid(void);
+/* fx-safedisc round 7: the uncontended USER lock in the caller.
+ *
+ * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and
+ * GDI32 and fails when 60 % or more of them call within their first eight
+ * instructions (Wine bugs 10273, 27349). Every USER export opened with a
+ * call to u32_lock (65 % of USER32's exports, fx-safedisc round 6). The
+ * guard now takes a free lock or a recursion in the caller, with the same
+ * rules as u32_lock's first two steps: the owner word equal to the calling
+ * thread (TEB.ClientId.UniqueThread, what u32_backend.tid returns in a
+ * process, runtime.c current_tid) adds one level; a free word (0) taken by
+ * a compare-and-swap starts at depth 1. Anything else (another owner, a
+ * pending handoff U32_HANDOFF, a lost race) calls u32_lock, whose body is
+ * unchanged and re-runs both steps before it waits, so a contended or
+ * handed-off acquisition behaves exactly as before. The release is
+ * u32_unlock's: the outermost level stores 0, or hands the lock to a
+ * waiter in u32_lock_release (fx-hlblack3) when one is counted.
+ * Host models that link stand-in u32_lock/u32_unlock keep the calls; the
+ * production host tests opt in with W32_LOCK_INLINE. */
+extern volatile DWORD u32_lock_owner, u32_lock_waiters;
+extern UINT u32_lock_depth;
+void u32_lock_release(void);
+#if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
+static inline __attribute__((always_inline)) DWORD u32_self(void) {
+#ifdef W32_HOST_MODEL
+  return u32_tid();
+#else
+  return *(const DWORD __seg_fs *)0x24u; /* TEB.ClientId.UniqueThread */
+#endif
+}
+static inline __attribute__((always_inline)) void u32_enter(void) {
+  DWORD tid = u32_self(), held = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE);
+  if (held == tid) {
+    u32_lock_depth++;
+    return;
+  }
+  if (__builtin_expect(!held && __sync_bool_compare_and_swap(&u32_lock_owner, 0, tid), 1)) {
+    u32_lock_depth = 1;
+    return;
+  }
+  u32_lock();
+}
+static inline __attribute__((always_inline)) void u32_leave(int *unused) {
+  (void)unused;
+  if (--u32_lock_depth)
+    return;
+  if (__builtin_expect(__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
+    u32_lock_release();
+  else
+    __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
+}
+#define U32_GUARD                                                              \
+  int u32_guard __attribute__((cleanup(u32_leave))) = (u32_enter(), 0)
+#else
 #define U32_GUARD                                                              \
   int u32_guard __attribute__((cleanup(u32_unlock))) = (u32_lock(), 0)
+#endif
 void u32_gdi_ensure(void);
 void u32_set_backend(const struct u32_backend *);
 /* fx-q3msg: queue status page and records (messages.c); NULL means "make

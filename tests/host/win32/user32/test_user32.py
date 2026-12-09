@@ -43,7 +43,10 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
         '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all',
         # GetProcAddress binding calls exports through the importer's own
         # prototype (DWORD gdi32 handles), exactly as the PE32 build does.
-        '-fno-sanitize=function','-I'+str(ROOT/'src/kernel/include')]
+        '-fno-sanitize=function','-I'+str(ROOT/'src/kernel/include'),
+        # fx-safedisc round 7: the production USER and GDI locks with their
+        # inline fast path (user32/internal.h U32_GUARD, gdi32/internal.h GDI_GUARD).
+        '-DW32_LOCK_INLINE']
     flags += list(extra_flags)
     flags += ['-I'+str(path) for path in extra_includes]
     if gl:

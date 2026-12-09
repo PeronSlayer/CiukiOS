@@ -458,6 +458,11 @@ class Kernel32Files(unittest.TestCase):
             'PASS fx-safedisc round 6 KERNEL32 protection records (traced): mapping names, debug output, process, memory, context, invalid handle',
             extra=('-pthread','-DK32_PROTECT_TRACED'))
         self.assertIn('PASS kernel32 core f5-20A named semaphore event mapping records', traced)
+        # fx-safedisc round 7: NT-version processes get NT's OutputDebugString
+        # last error and WriteProcessMemory on their own execute pages.
+        for result in (core,traced):
+            self.assertIn('PASS fx-safedisc round 7 KERNEL32 NT version: OutputDebugString last error 2, WriteProcessMemory '
+                          'on own execute pages; Windows 98 answers kept', result)
 
     def test_fx_bc_w16c_thunk_connect32(self):
         """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16

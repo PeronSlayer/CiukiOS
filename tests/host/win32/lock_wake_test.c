@@ -58,15 +58,17 @@ void gl_debug_write(const char *text, unsigned size) { (void)text; (void)size; }
 #include "gl_lock.inc"
 /* gl_lock_keep (the wglGetCurrentContext readers' lock) is static and used only through GL_GUARD_KEEP. */
 __attribute__((unused)) static void (*const gl_lock_keep_used)(void) = gl_lock_keep;
-static volatile DWORD lock_owner;
-static unsigned lock_depth;
+/* fx-safedisc round 7: GDI's lock word and depth are gdi32-internal
+ * globals (gdi32/objects.c), read by GDI_GUARD's inline fast path. */
+static volatile DWORD gdi_lock_owner;
+static unsigned gdi_lock_depth;
 /* fx-fixa: gdi_unlock ends the resident surfaces' CPU snapshot (fx-hlaccel,
  * gdi32/resident.c gdi_resident_end_call) before it releases the lock. The
  * model checks that boundary: only at the outermost unlock, lock still held
  * by the caller, so the shared count below is exclusive. */
 static unsigned long resident_ends;
 static void gdi_resident_end_call(void) {
-  CHECK(!lock_depth && __atomic_load_n(&lock_owner, __ATOMIC_SEQ_CST) == thread_id(0));
+  CHECK(!gdi_lock_depth && __atomic_load_n(&gdi_lock_owner, __ATOMIC_SEQ_CST) == thread_id(0));
   resident_ends++;
 }
 #include "gdi_lock.inc"

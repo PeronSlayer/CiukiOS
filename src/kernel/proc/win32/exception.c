@@ -126,12 +126,21 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     struct ciuki_w32_context ctx;
     w32_context_capture(&ctx, tf); fpu_w32_export(t->task, &ctx);
     bool privileged = false, sysenter = false;
+    unsigned gate = W32_GATE_NONE;
+    struct ciuki_w32_exception breakpoint = {0};
     if (tf->vector == 13) {
         uint8_t code[15]; unsigned n = 0;
         while (n < sizeof(code) && tf->eip + n >= tf->eip &&
             ua_range(t->process->memory, tf->eip + n, 1, PROT_READ) &&
             !ua_read(t->process->memory, &code[n], tf->eip + n, 1)) n++;
         if(w32_io_emulate(t,tf,code,n))return true;
+        /* fx-safedisc round 7: NT's int 2Dh/2Eh (context.c w32_nt_gate). */
+        uint32_t at = tf->eip;
+        gate = w32_nt_gate(t->process->w32 && t->process->w32->nt_version, tf, code, n, &breakpoint);
+        if (gate == W32_GATE_RESUME) { /* the record's code: the answer in EAX, 0 for a silent int 2Dh */
+            w32_protect_fault(t, tf->vector, tf->err, ((tf->err >> 3) & 0xffu) == 0x2e ? tf->eax : 0, at);
+            return true;
+        }
         privileged = w32_privileged(code, n);
         sysenter = w32_sysenter(code, n);
     }
@@ -140,6 +149,10 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     struct ciuki_w32_exception exc = { .code = w32_exception_code(tf->vector, privileged,
         (uint16_t)ctx.floating.control, (uint16_t)ctx.floating.status, mxcsr), .address = tf->eip };
     if (sysenter) exc.code = W32_EXCEPTION_ILLEGAL;
+    if (gate == W32_GATE_BREAKPOINT) {
+        exc = breakpoint;
+        ctx.eip = exc.address;
+    }
     if (tf->vector == 3 && exc.address) exc.address--; /* resume context remains post INT3 */
     if (tf->vector == 14 && in_page) {
         exc.code = W32_EXCEPTION_IN_PAGE;

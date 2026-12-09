@@ -1161,3 +1161,203 @@ process and its cleanup child. Then:
 
 A message box with none of these before it points at a check that calls
 no API, such as the API-entry analyzer (11.5).
+
+## 12. Round 7 (2026-12-09): round 6's findings, before the next trial
+
+Directive "Round 7". Host evidence only; the commands and exit codes are in
+`build/codex/safedisc-report.md` R7. "NT-version process" means a process
+whose configured shim set holds `version@1` answering NT 4.0, 2000 or XP
+(`W32_SH_VERSION`, version 3–5), the NT route's `version@1(xp)` among them;
+Windows 95/98/ME-version processes keep every round 6 behaviour.
+
+### 12.1 Sources (round 7)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| W10273, W27349 | 11.1 | the API-entry analyzer (12.2) |
+| INTEL-A | Intel SDM Vol. 2, 2.1 "Instruction Format" (Tables 2-1, 2-2) and Appendix A "Opcode Map" (one-byte, two-byte, 0F 38 and 0F 3A maps) | NTDLL's length decoder (12.2) |
+| WINE-DBG | 11.1 (Wine 10.0 `dlls/kernelbase/debug.c` `OutputDebugStringA`/`W`) | 12.3 |
+| ROS-DBG | ReactOS `dll/win32/kernel32/client/debugger.c`: `OutputDebugStringA` raises `DBG_PRINTEXCEPTION_C` (2 parameters: length + 1 and the string) inside SEH; its handler creates or opens `DBWinMutex`, waits for it and calls `OpenFileMappingW(SECTION_MAP_WRITE, FALSE, L"DBWIN_BUFFER")`; no SetLastError anywhere, so the failed open's ERROR_FILE_NOT_FOUND stays. `OutputDebugStringW` converts with `RtlUnicodeStringToAnsiString` and calls the A function | 12.3 |
+| WINE-MEM | 11.1 (Wine 10.0 `dlls/kernelbase/memory.c` `WriteProcessMemory`) | 12.4 |
+| ROS-PROC | ReactOS `dll/win32/kernel32/client/proc.c` `WriteProcessMemory`: `NtProtectVirtualMemory(…, PAGE_EXECUTE_READWRITE, &OldValue)` over the whole range; a page that was writable is restored first and written; a `PAGE_NOACCESS`/`PAGE_READONLY` page is restored and answered `STATUS_ACCESS_VIOLATION` (last error 998, and the nonzero status returned as the BOOL, "what Windows returns and code depends on it"); any other page (`PAGE_EXECUTE`, `PAGE_EXECUTE_READ`) is written, restored and its instruction cache flushed | 12.4 |
+| ROS-TRAP | ReactOS `ntoskrnl/ke/i386/traphdlr.c`: `KiDebugServiceHandler` (`TrapFrame->Eip++`, then `KiDebugHandler(TrapFrame, Eax, Ecx, Edx)`), `KiDebugHandler` (`STATUS_BREAKPOINT` at `TrapFrame->Eip - (Parameter1 == BREAKPOINT_BREAK)`, 3 parameters), `KiSystemServiceHandler` (`Id >= DescriptorTable->Limit`: `STATUS_INVALID_SYSTEM_SERVICE`, `KiServiceExit` stores it in EAX) | 12.5 |
+| ROS-EXP | ReactOS `ntoskrnl/ke/i386/exp.c` `KiDispatchException`: `case STATUS_BREAKPOINT: Context.Eip--` | 12.5 |
+| ROS-KD | ReactOS `ntoskrnl/kd64/kdtrap.c` `KdpStub`: with no kernel debugger, `STATUS_BREAKPOINT` with `BREAKPOINT_PRINT`, `LOAD_SYMBOLS`, `UNLOAD_SYMBOLS` (and `COMMAND_STRING`, a Server 2003 service) is handled by stepping the context PC one byte, returning TRUE | 12.5 |
+| WINE-SIG | Wine 10.0 `dlls/ntdll/unix/signal_i386.c` `handle_interrupt` case 0x2d (services 1, 3, 4, 5 skip silently; otherwise `EXCEPTION_BREAKPOINT` with EAX, ECX, EDX) and `setup_raise_exception` ("fix up instruction pointer in context for EXCEPTION_BREAKPOINT": `context->Eip--`) | 12.5 |
+| CP-AD | Check Point Research, Anti-Debug Tricks, "Assembly instructions", 2. INT 2D (https://anti-debug.checkpoint.com/techniques/assembly.html): "Windows uses the EIP register as an exception address and then increments the EIP register value"; EAX 1, 3 or 4 on all versions, 5 on Vista+, change it | 12.5 |
+| INTEL-6.13 | 11.1 | the #GP error code of `int nn` at CPL 3 |
+| RK-WIN | Windows 98 Resource Kit: `build/rskt/wrkc31_3.htm:431` ("System.ini, Win.ini, and Winfile.ini files still appear in the \Windows directory"), `:439` (Setup migrates Win.ini settings into the registry), `wrkc25_5.htm:141` ("Windows 98 Setup adds entries to Win.ini"), `wrkc31_2.htm:23` (ScanRegW backs up Win.ini at every start) | 12.6 |
+
+### 12.2 Item 1: export prologues and the inline USER/GDI lock
+
+- **The fast path.** `U32_GUARD` (`sdk/win32/user32/internal.h:450`) and
+  `GDI_GUARD` (`sdk/win32/gdi32/internal.h:173`), the guards every USER and
+  GDI export opens with, now inline the uncontended steps of `u32_lock`
+  and `gdi_lock`: the owner word read (the caller's thread: recursion,
+  depth + 1), then one `lock cmpxchg` from 0 to the caller's thread id
+  (depth 1). Anything else, a contended or handed-off word, calls the
+  unchanged out-of-line body (`u32_lock` with its handoff and
+  `fx-cdclose` timeout, `gdi_lock` with its counted waiters and
+  `fx-exitproc` takeover), which re-runs both steps before it waits. A
+  nested release only lowers the depth; the outermost release is the
+  unchanged body (USER: the store of 0, or `u32_lock_release`'s handoff
+  when a waiter is counted; GDI: `gdi_unlock` with the resident end, the
+  release, the counted wake and the USER hook). The thread id is
+  `TEB.ClientId.UniqueThread` (`fs:[0x24]`), which is what the backends'
+  `thread_id`/GetCurrentThreadId return, so the inline and out-of-line
+  paths name the same owner. Owner, recursion and contention rules are
+  therefore exactly round 6's; the globals were renamed and made
+  library-internal (`u32_lock_owner`, `u32_lock_depth`,
+  `u32_lock_waiters`; `gdi_lock_owner`, `gdi_lock_depth`) so the header
+  reaches them. Host models with stand-in locks keep the calls; the
+  production host suites build with `W32_LOCK_INLINE`
+  (`tests/host/win32/test_gdi32.py`, `user32/test_user32.py`).
+- **Measured** (round 6's `llvm-objdump` tool: a call before any `ret`/`jmp`
+  among the first 8 instructions of each named non-forwarded export; the
+  "linear" column counts a call among the first 8 instructions decoded in
+  a straight line, which is also NTDLL's C count):
+
+  | DLL | upd13t (R6) | before the change | round 7 | round 7, linear |
+  | --- | --- | --- | --- | --- |
+  | kernel32 | 381/797 47.8 % | 382/797 47.9 % | 382/797 47.9 % | 385/797 48.3 % |
+  | user32 | 477/730 65.3 % | 477/730 65.3 % | 176/730 24.1 % | 176/730 24.1 % |
+  | gdi32 | 377/467 80.7 % | 377/467 80.7 % | 126/467 27.0 % | 126/467 27.0 % |
+
+  USER32 and GDI32 are far under 0x3C (60 %). KERNEL32 is unchanged by
+  this round and is 11.7 points under 0x3C but only 1.7 under the
+  directive's 50 % target: 252 of its entries call one of three NTDLL
+  imports within their first instructions, the generated shim and stub
+  gates `w32_shim_w_stub` (138), `w32_shim_stub` (79) and `w32_stub_hit`
+  (35). Lowering it means changing the generated gates of every DLL
+  (`scripts/win32/stub_signatures.py`): a decision for the lead
+  (report R7).
+- **The record at DLL load.** NTDLL's loader (`sdk/win32/ldr/loader.c:741`)
+  calls `w32_prologue_note` (`sdk/win32/ntdll/prologue.c:235`) for each
+  KERNEL32, USER32 or GDI32 it maps as an image. It first asks the kernel
+  with a `protect check=query` record whether the process is traced (no
+  line is logged for the question, `diagnostics.c:289`); an untraced
+  process asks once and never measures. A traced process measures the
+  mapped image with the length decoder of `prologue.c:54` (INTEL-A, checked
+  in the host suite against `llvm-objdump` on 38 485 opcode forms) and
+  logs
+
+      [win32] protect pid=P tid=T site=prologue-share detail=dll-kernel32.dll:exports-797:analysed-797:call-385:beforestop-382:undecoded-0:percent-48
+
+  (`exports-none` when the export table cannot be read). Counts only,
+  never code bytes. Each record uses one of the 256 API records of the
+  process budget.
+- **fx-uiperf.** Round 7 does not touch `sdk/win32/user32/paint.c`,
+  `gdi32/bitmap.c` or `gdi32/draw.c`. In `gdi32/objects.c` it renames the
+  lock globals inside `gdi_lock`, `gdi_lock_held`, `gdi_unlock` and
+  `gdi_outside_lock`; in `gdi32/internal.h` it adds the inline guard. A
+  three-way `git merge-file` of `gdi32/objects.c`, `gdi32/internal.h`,
+  `user32/internal.h` and `user32/runtime.c` against `wt/uiperf` e0e8cadae
+  (base 949537be1) has no conflict, and fx-uiperf's additions name none
+  of the renamed globals.
+
+### 12.3 Item 2: OutputDebugString in an NT-version process
+
+Windows NT's OutputDebugStringA raises `DBG_PRINTEXCEPTION_C`; with no
+debugger attached its own handler opens `DBWinMutex` and the
+`DBWIN_BUFFER` section of a system-wide monitor, and the failed open leaves
+ERROR_FILE_NOT_FOUND (WINE-DBG, ROS-DBG). OutputDebugStringW converts and
+calls the A function, so it leaves the same error. CiukiOS has neither a
+Win32 debugger nor a DBWIN monitor: an NT-version process now gets last
+error 2 from both (`sdk/win32/kernel32/core.c:729`, `wide.c:443`);
+Windows 98-version processes keep the caller's last error. The round 6
+record (`OutputDebugString … lasterror-…`) still names the error the caller
+set before the call.
+
+### 12.4 Item 3: WriteProcessMemory and ReadProcessMemory
+
+- **WriteProcessMemory** (`core.c:1058` `nt_write_executable`). In an
+  NT-version process, when the kernel answers 299 for the caller's own
+  process and the destination's region is `PAGE_EXECUTE` or
+  `PAGE_EXECUTE_READ` (GUARD/NOCACHE ignored), KERNEL32 does what NT's
+  does (WINE-MEM, ROS-PROC): VirtualProtect the pages of the first region
+  in the range to `PAGE_EXECUTE_READWRITE` (private memory) or
+  `PAGE_EXECUTE_WRITECOPY` (an image), write once more, and restore the old
+  protection; the instruction-cache flush is a no-op on i386. A refused
+  VirtualProtect or a second failure keeps 299; the last error of the
+  helper calls is not leaked. Windows 98-version processes, another
+  process (5), and every other protection keep round 6's answers.
+- **Not changed:** an NT-version write to a `PAGE_READONLY` or
+  `PAGE_NOACCESS` page keeps 299 and FALSE. NT answers 998 and returns
+  the nonzero `STATUS_ACCESS_VIOLATION` as its BOOL (ROS-PROC); a decision
+  for the lead (report R7).
+- **ReadProcessMemory: no change needed.** `w32_protection`
+  (`src/kernel/proc/win32/memory.c:13`) maps `PAGE_EXECUTE` to
+  `PROT_READ | PROT_EXEC`, as IA-32 without NX reads every executable page,
+  so the kernel's read path (`system.c:229`, `ua_pin` for read) already
+  reads execute-only pages as NT does; unreadable pages answer 299, the
+  ERROR_PARTIAL_COPY NT's ReadProcessMemory also reports. The new kernel
+  host check covers both halves: an execute page refuses a write with 299,
+  takes it after `PAGE_EXECUTE_READWRITE`, and reads back.
+
+### 12.5 Item 4: int 2Dh, int 2Eh, the shared page
+
+- **The gates.** NT opens IDT gates 2Dh and 2Eh to CPL 3; CiukiOS's are
+  DPL 0, so `int 2Dh`/`int 2Eh` raise #GP with the IDT bit and the vector in
+  the error code (INTEL-6.13). In an NT-version process
+  (`w32_process.nt_version`, set with the shim configuration,
+  `diagnostics.c:692`) `w32_fault` (`exception.c:137`) hands such a #GP to
+  `w32_nt_gate` (`src/kernel/proc/win32/context.c`), after checking the
+  bytes at EIP are `CD 2D`/`CD 2E` (prefixes allowed):
+  - `int 2Dh` with EAX 1, 3 or 4 (`BREAKPOINT_PRINT`, `LOAD_SYMBOLS`,
+    `UNLOAD_SYMBOLS`): resumes one byte past the next instruction, no
+    exception (ROS-KD, WINE-SIG, CP-AD; service 5 only from Server 2003);
+  - `int 2Dh` with any other EAX: `STATUS_BREAKPOINT` (0x80000003) with 3
+    parameters EAX, ECX, EDX at the next instruction, and the handler's
+    Context.Eip also at the next instruction (ROS-TRAP, ROS-EXP, CP-AD).
+    For EAX 0, the common anti-debug form, all sources agree on the
+    address; for other services Wine and ReactOS put the exception address
+    one byte later, Check Point's description does not;
+  - `int 2Eh`: CiukiOS has no NT system service table, so every service
+    number gets what NT answers a number past its table:
+    `STATUS_INVALID_SYSTEM_SERVICE` (0xC000001C) in EAX, at the next
+    instruction, no exception (ROS-TRAP).
+  - Windows 98-version processes keep the access violation of round 6.
+  - Records, as round 6's format: `site=exception
+    detail=vector-13:int-2d:code-80000003:eip-<next>` for the breakpoint,
+    `vector-13:int-2d:code-00000000:eip-<int>` for a silent service,
+    `vector-13:int-2e:code-c000001c:eip-<int>` for the system call.
+- **The shared page: not changed.** Round 6's evidence holds no read of
+  TickCount or SystemCall at 0x7FFE0000 (the page has no record: a read is
+  a memory access), so XP's TickCount unit and `SystemCall` at 0x300 stay
+  as round 6 left them (1 ms with multiplier `1 << 24`; 0x300 holds 0).
+  The directive's condition is not met.
+
+### 12.6 Item 4: a missing C:\WINDOWS\WIN.INI
+
+Every Windows 98 installation has WIN.INI in `\Windows`: Setup writes it and adds entries to it, and the start-up registry check backs it up (RK-WIN). On CiukiOS:
+- **Setup**: the Setup CD's `windows` component carries `/WINDOWS/WIN.INI`
+  (`config/cd-components.json:102`); a fresh install with that component
+  has the file (round 6).
+- **The update path** (`src/kernel/fs/update_boot.c:137` `seed_watch`):
+  after every start-up update pass, also when an update applied without a
+  kernel reload, a kernel task waits until drive C: is writable and calls
+  `update_seed_absent` (`src/kernel/fs/update.c:963`) for
+  `/WINDOWS/WIN.INI` from the read-only `/System/Win32/WIN.INI`. It never
+  replaces an existing file; it copies (at most 64 KiB) to `WIN.INI.NEW`,
+  commits, and renames, so a torn copy never becomes WIN.INI and a stale
+  `.NEW` is removed first. A failure leaves the system as before (the
+  System copy is read while the file is absent, 11.4). Record:
+  `[update] seed path=/WINDOWS/WIN.INI result=<0|-errno|unwritable>` when
+  it creates the file or fails (none when the file exists);
+  `[update] seed task unavailable` when the task cannot start. Both
+  templates are in the log schema; the task's name, `update-seed`, is in
+  the tester-log scrubber's kernel task table (`apps/hwreport/scrub.c`).
+
+### 12.7 To read after the next trial
+
+As 11.6, and in addition:
+
+1. `site=prologue-share` (three lines per traced process, kernel32,
+   user32, gdi32): the measured `percent-` of the DLLs the title runs on.
+2. `site=exception detail=vector-13:int-2d:…` or `int-2e:…`: the NT gate's
+   answer to the title.
+3. `site=OutputDebugString` followed by the title's behaviour: the record
+   still shows the caller's last error before the call.
+4. `site=WriteProcessMemory … error-0` where round 6 had `error-12b`.
+5. `[update] seed path=/WINDOWS/WIN.INI` on the first boot after the
+   update.

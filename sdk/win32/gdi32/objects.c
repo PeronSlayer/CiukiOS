@@ -21,8 +21,11 @@ static struct {
 static struct object stocks[21];
 static uint8_t mono_pixel[2];
 static int initialized;
-static volatile DWORD lock_owner;
-static unsigned lock_depth;
+/* fx-safedisc round 7: GDI-internal globals, so the inline fast path of
+ * GDI_GUARD (gdi32/internal.h) reaches them; gdi_lock and gdi_unlock below are
+ * unchanged and run every contended acquisition and outermost release. */
+volatile DWORD gdi_lock_owner;
+unsigned gdi_lock_depth;
 static struct w32_dib desktop;
 /* fx-hlplay round 2: GDI's own memory (objects, region bands, saved DC
  * states, clip intersections, blit snapshots, font data, render3d requests)
@@ -136,28 +139,28 @@ void gdi_lock(void) {
   DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
   if (!tid)
     tid = 1;
-  if (__atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE) == tid) {
-    lock_depth++;
+  if (__atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE) == tid) {
+    gdi_lock_depth++;
     return;
   }
-  if (__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
-    lock_depth = 1;
+  if (__sync_bool_compare_and_swap(&gdi_lock_owner, 0, tid)) {
+    gdi_lock_depth = 1;
     return;
   }
   __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   for (;;) {
-    DWORD owner = __sync_val_compare_and_swap(&lock_owner, 0, tid);
+    DWORD owner = __sync_val_compare_and_swap(&gdi_lock_owner, 0, tid);
     if (!owner)
       break;
     /* fx-exitproc: an owner other than the ExitProcess thread is dead. */
     if (owner != tid && w32_exit_takeover() &&
-        __sync_bool_compare_and_swap(&lock_owner, owner, tid))
+        __sync_bool_compare_and_swap(&gdi_lock_owner, owner, tid))
       break;
     if (s->wait_word)
-      s->wait_word(s->opaque, &lock_owner, owner);
+      s->wait_word(s->opaque, &gdi_lock_owner, owner);
   }
   __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
-  lock_depth = 1;
+  gdi_lock_depth = 1;
 }
 /* fx-hlplay: Wine 10.0 dlls/win32u/dibdrv/dc.c unlock_surface flushes a
  * window surface from the drawing thread once the GDI call is done ("gdi_lock
@@ -170,7 +173,7 @@ void gdi_lock(void) {
 int gdi_lock_held(void) {
   const struct w32_services *s = w32_get_services();
   DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
-  return __atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE) == (tid ? tid : 1);
+  return __atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE) == (tid ? tid : 1);
 }
 static void(W32API *volatile unlock_hook)(void);
 void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
@@ -188,13 +191,13 @@ BOOL W32API w32_gdi_system_brush(HBRUSH h, COLORREF colour) {
 }
 void gdi_unlock(int *unused) {
   (void)unused;
-  if (--lock_depth)
+  if (--gdi_lock_depth)
     return;
   gdi_resident_end_call();
-  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
+  __atomic_exchange_n(&gdi_lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
-    s->wake_word(s->opaque, &lock_owner);
+    s->wake_word(s->opaque, &gdi_lock_owner);
   void(W32API *hook)(void) = __atomic_load_n(&unlock_hook, __ATOMIC_SEQ_CST);
   if (hook)
     hook();
@@ -382,15 +385,15 @@ void gdi_outside_lock(void (*lookup)(void)) {
     lookup();
     return;
   }
-  unsigned depth = lock_depth;
-  lock_depth = 0;
-  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
+  unsigned depth = gdi_lock_depth;
+  gdi_lock_depth = 0;
+  __atomic_exchange_n(&gdi_lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
-    s->wake_word(s->opaque, &lock_owner);
+    s->wake_word(s->opaque, &gdi_lock_owner);
   lookup();
   gdi_lock();
-  lock_depth = depth;
+  gdi_lock_depth = depth;
 }
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
 /* fx-pointprint c35: the GetStockObject index of a stock object (the EMF recorder references it, metafile.c), -1 for any
@@ -927,7 +930,7 @@ void W32API w32_gdi_process_exit(void) {
  * half updated and nothing is touched. FreeLibrary (lpReserved NULL) still
  * releases everything. */
 static void gdi_process_terminate(void) {
-  if (__atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE))
+  if (__atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE))
     return;
   GDI_GUARD;
   gdi_printer_exit();

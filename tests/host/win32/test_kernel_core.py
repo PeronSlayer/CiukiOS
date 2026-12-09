@@ -96,6 +96,12 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0',result.stdout)
         self.assertIn('budgets 256+128 api_lines=254 fault_lines=125',result.stdout)
         self.assertIn('PASS fx-safedisc round 6 protection trace',result.stdout)
+        # fx-safedisc round 7: int 2Dh/2Eh in an NT-version process.
+        self.assertIn('PASS fx-safedisc round 7 int 2Dh/2Eh gate',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 nt_version flag',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 protect records',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 process memory',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.
