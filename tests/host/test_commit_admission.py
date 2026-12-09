@@ -52,7 +52,9 @@ class CommitAdmissionTests(unittest.TestCase):
             'src/kernel/proc/win32/sections.c': r'ledger_admit\(owner,\s*pages,\s*true\)',
             'src/kernel/vm/dosvm_pool.c': r'ledger_admit\(MM_VM_POOL,\s*pages,\s*true\)',
             'src/kernel/net/lwip/stack.c': r'ledger_admit\(MM_NET,\s*1024,\s*true\)',
-            'src/kernel/core/kmod_platform.c': r'ledger_admit\(MM_MODULE,\s*pages,\s*true\)',
+            # Round 2 (review F1): the platform takes the caller's choice; kmod_bind waits
+            # only before kmod_lock (test_module_load_admits_before_its_lock).
+            'src/kernel/core/kmod_platform.c': r'ledger_admit\(MM_MODULE,\s*pages,\s*wait\)',
         }
         for path, pattern in sites.items():
             text = strip_comments((ROOT / path).read_text())
@@ -66,19 +68,48 @@ class CommitAdmissionTests(unittest.TestCase):
 
     def test_paged_page_in_waits_without_its_section_lock(self):
         b = strip_comments(body('src/kernel/proc/win32/sections.c',
-                                'static int paged_commit(struct section_data *s, unsigned index, uint32_t *out)'))
+                                'static int paged_commit(struct section_data *s, unsigned index, uint32_t *out, '
+                                'enum paged_wait mode)'))
         # Under s->lock only the non-sleeping form is used ...
         self.assertNotRegex(b, r'ledger_admit\([^)]*,\s*true\)')
         # ... and the growth wait runs with the lock released, then rechecks.
         self.assertRegex(b, r'kmutex_unlock\(&s->lock\);\s*bool grew = ledger_admit_wait\(1\);\s*'
                             r'kmutex_lock\(&s->lock\);\s*if \(s->pages\[index\]\)')
         self.assertIn('file_image_backing_attached(s->backing)', b)
+        # Round 2 (review F3): a view fault returns before waiting ...
+        self.assertRegex(b, r'if \(mode == PAGED_DEFER\)\s*return PAGED_GROW;')
+        once = strip_comments(body('src/kernel/proc/win32/sections.c',
+                                   'static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, '
+                                   'enum paged_wait mode)\n{'))
+        # ... after it released the section lock and the view's active count,
+        self.assertRegex(once, r'if \(err == PAGED_GROW\) \{\s*kmutex_unlock\(&s->lock\);\s*v->active--;\s*'
+                               r'return PAGED_GROW;')
+        # and the fault waits, then starts again from the view lookup.
+        access = strip_comments(body('src/kernel/proc/win32/sections.c',
+                                     'int w32_view_access(struct uaddr *u, uint32_t va, bool write)\n{'))
+        self.assertIn('w32_view_access_once(u, va, write, mode)', access)
+        self.assertIn('ledger_admit_wait(1)', access)
+
+    def test_module_load_admits_before_its_lock(self):
+        # Round 2 (review F1): kmod_bind admits the load's commitment, which may wait for the
+        # pagefile, before kmod_lock; under the lock only the non-sleeping form is used.
+        b = strip_comments(body('src/kernel/core/kmod.c', 'int kmod_bind(uint32_t provider'))
+        first_lock = b.index('kmod_plat_lock();')
+        waits = [m.start() for m in re.finditer(r'kmod_plat_commit\(need,\s*true\)', b)]
+        self.assertEqual(len(waits), 2)
+        self.assertLess(waits[0], first_lock)
+        self.assertRegex(b[waits[1] - 80:waits[1]], r'kmod_plat_unlock\(\);')
+        self.assertRegex(b, r'kmod_plat_commit\(need,\s*false\)')
+        self.assertRegex(b, r'unlock:\s*if \(precommitted\) kmod_plat_uncommit\(precommitted\);')
 
     def test_shared_rule_waits_only_where_it_may(self):
         b = strip_comments(body('src/kernel/include/ciuki/commit.h',
                                 'static inline bool ledger_admit(enum mm_owner owner, uint32_t pages, bool may_wait)'))
-        self.assertRegex(b, r'while \(!ok && may_wait && pager_commit_wait && pager_commit_wait\(pages\)\)\s*'
+        self.assertRegex(b, r'for \(unsigned round = 0; !ok && may_wait && round < LEDGER_ADMIT_ROUNDS && '
+                            r'pager_commit_wait &&\s*pager_commit_wait\(pages\); round\+\+\)\s*'
                             r'ok = ledger_commit\(owner, pages\);')
+        # Round 2 (review F8): an owner ledger_commit always refuses is refused before any wait.
+        self.assertRegex(b, r'\(unsigned\)owner >= MM_OWNERS\)\s*return false;')
         self.assertIn('pager_anticipate()', b)
         wait = strip_comments(body('src/kernel/core/pager.c', 'bool pager_commit_wait(uint32_t pages)'))
         self.assertIn('g_current->preempt_holds', wait)
@@ -86,11 +117,16 @@ class CommitAdmissionTests(unittest.TestCase):
 
     def test_refusal_is_named(self):
         loader = strip_comments((ROOT / 'src/kernel/proc/win32/loader.c').read_text())
-        for literal in ('failure ? failure : "relocation-base-collision"', 'commit_refused(refusals) ? "commit"'):
+        for literal in ('failure ? failure : load_failure(err, refusals)', 'commit_refused(refusals) ? "commit"',
+                        'im->failure ? im->failure : load_failure(err, refusals)'):
             self.assertTrue(literal in loader, 'loader.c: no ' + literal)
+        # Round 2 (review F4): relocation-base-collision only for a base that is taken.
+        self.assertEqual(loader.count('"relocation-base-collision"'), 1)
+        self.assertRegex(loader, r'err == -EEXIST \? "relocation-base-collision"')
         cache = strip_comments((ROOT / 'src/kernel/proc/win32/imagecache.c').read_text())
-        for step in ('"commit"', '"copy"', '"map"', '"relocate"'):
+        for step in ('"commit"', '"copy"', '"map"', '"relocate"', '"process"', '"source"'):
             self.assertTrue(step in cache, 'imagecache.c: no failure name ' + step)
+        self.assertRegex(cache, r'step = err == -EEXIST \? "relocation-base-collision" : "map";')
 
     def test_resource_status_counts_growable_swap(self):
         devices = strip_comments((ROOT / 'src/kernel/core/devices.c').read_text())

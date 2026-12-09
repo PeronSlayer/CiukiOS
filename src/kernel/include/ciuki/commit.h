@@ -19,6 +19,14 @@
  *
  * Callers that cannot sleep pass may_wait=false, release their locks, call
  * ledger_admit_wait() and retry (sections.c's paged page-in does this).
+ *
+ * fx-commitwait round 2: ledger_commit refuses only for capacity once the
+ * owner and the size are valid, so those are checked here first (an invalid
+ * owner is a refusal no growth can fix). pager_commit_wait returns true
+ * without sleeping when the headroom already covers the pages (another
+ * admission may take it before the retry): the retries are bounded by
+ * LEDGER_ADMIT_ROUNDS, each of which either grew the store or found the
+ * headroom free a moment before.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_COMMIT_H
 #define CIUKI_COMMIT_H
@@ -27,11 +35,13 @@
 #include <ciuki/ledger.h>
 #include <ciuki/pager.h>
 
+#define LEDGER_ADMIT_ROUNDS 64u
+
 static inline bool ledger_admit(enum mm_owner owner, uint32_t pages, bool may_wait)
 {
     if (!pages)
         return true;
-    if (pages > INT32_MAX)
+    if (pages > INT32_MAX || (unsigned)owner >= MM_OWNERS)
         return false;
     if (!ledger_commit) {
         if (ledger_promise)
@@ -39,7 +49,8 @@ static inline bool ledger_admit(enum mm_owner owner, uint32_t pages, bool may_wa
         return true;
     }
     bool ok = ledger_commit(owner, pages);
-    while (!ok && may_wait && pager_commit_wait && pager_commit_wait(pages))
+    for (unsigned round = 0; !ok && may_wait && round < LEDGER_ADMIT_ROUNDS && pager_commit_wait &&
+                             pager_commit_wait(pages); round++)
         ok = ledger_commit(owner, pages);
     if (pager_anticipate)
         pager_anticipate();

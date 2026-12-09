@@ -26,6 +26,7 @@
 #define PAGER_MAP_STEP 256u                            /* clusters mapped per reservation */
 #define PAGER_COMMIT_WAIT_MS 10000u                    /* growth wait for a commit */
 #define PAGER_SPACE_SAMPLE_MS 10000u                   /* disk free sample for growable commit */
+#define PAGER_SPACE_RETRY_MS 1000u                     /* same, while the free count is not final */
 #define PAGER_PREWRITE_GAP_MS 50u                      /* between idle prewrite slices */
 #define PAGER_DEMAND_QUIET_MS 100u                     /* no prewrite after demand I/O */
 
@@ -77,6 +78,10 @@ struct pager_backend {
     int (*shrink)(void *ctx, uint32_t extents);
     int (*space)(void *ctx, uint64_t *free_bytes, uint64_t *capacity_bytes);
     uint32_t (*allocation_unit)(void *ctx); /* disk clusters; NULL means page granularity */
+    /* fx-commitwait round 2: space() answered the volume's final free count,
+     * not an upper bound while the filesystem still counts its free clusters
+     * (FAT after mount). NULL means always exact. */
+    bool (*space_exact)(void *ctx);
     int (*submit)(void *ctx, struct pager_io *);
     int (*wait)(void *ctx, struct pager_io *);
     bool (*cancel)(void *ctx, struct pager_io *);
@@ -131,7 +136,8 @@ bool pager_commit_wait(uint32_t pages) __attribute__((weak));
 void pager_anticipate(void) __attribute__((weak));
 /* fx-commitwait: swap pages the store can still add (whole extents up to
  * the maximum that fit the last sampled disk free space above the reserve);
- * 0 when the store is off, failed or its growth was refused. Reads only
+ * 0 when the store is off, failed or its growth was refused, and (round 2)
+ * while the volume's free count is not final yet (space_exact). Reads only
  * pager state: any context, also with interrupts disabled. */
 uint32_t pager_growable_pages(void) __attribute__((weak));
 void pager_wake(void) __attribute__((weak));     /* nonblocking, any context */

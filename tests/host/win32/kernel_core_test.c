@@ -89,7 +89,11 @@ void kmutex_init(struct kmutex *m){memset(m,0,sizeof(*m));}
  * current task that is not running (the trap_return hook runs with IF off). */
 static void thread_context(void){CHECK((host_flags&0x200)&&g_current&&g_current->state==T_RUNNING);}
 /* fx-commitwait: held kmutexes (section locks among them), for the modelled
- * pagefile wait below: production pager_commit_wait never runs under one. */
+ * pagefile wait below. The model refuses a wait under any held kmutex, a
+ * stricter rule than production: core/pager.c refuses only under preempt_holds
+ * or a pager order level, so a kmutex holder could wait there. Round 2: no
+ * Win32 site and no kernel module load waits under a kmutex (kmod_bind admits
+ * before kmod_lock, review F1); this model holds the Win32 sites to it. */
 static unsigned fixture_kmutexes;
 void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_current;fixture_kmutexes++;}
 void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;CHECK(fixture_kmutexes);fixture_kmutexes--;}
@@ -106,12 +110,23 @@ void ledger_promise(enum mm_owner owner,int32_t reserved,int32_t committed){prom
  * did. pager_commit_wait models core/pager.c: it grows the pagefile by 16 MiB
  * extents (4096 pages) out of commit_growable and is refused, as production's
  * order/context checks refuse it, under a held kmutex or preempt_holds. */
+/* Round 2 (review F7): commit_owner >= 0 limits only that owner's
+ * admissions (the SDK loader suite refuses image sections, MM_USER_SHARED,
+ * while the loader's own VirtualAlloc metadata is admitted); on_commit_wait
+ * runs once inside the next modelled wait (before any growth), as another
+ * task would run while this one sleeps: it may fault or read the page the
+ * waiter wants, detach its medium, unmap or protect its view, or start a
+ * second Win32 process. */
 static int64_t commit_limit=-1,commit_swap,commit_growable;
+static int commit_owner=-1;
 static unsigned commit_waits,commit_growths,commit_wait_locked;
+static void (*on_commit_wait)(void);
 static int64_t commit_total(void){int64_t n=0;for(unsigned o=0;o<MM_OWNERS;o++)n+=promises[o][1];return n;}
 bool ledger_commit(enum mm_owner owner,uint32_t pages)
 {
-    if(commit_limit>=0&&commit_total()+(int64_t)pages>commit_limit+commit_swap)return false;
+    if((unsigned)owner>=MM_OWNERS)return false;
+    if(commit_limit>=0&&(commit_owner<0||(int)owner==commit_owner)&&
+       commit_total()+(int64_t)pages>commit_limit+commit_swap)return false;
     promises[owner][1]+=(int32_t)pages;return true;
 }
 bool pager_commit_wait(uint32_t pages)
@@ -119,6 +134,7 @@ bool pager_commit_wait(uint32_t pages)
     commit_waits++;
     if(fixture_kmutexes){commit_wait_locked++;return false;}
     if(commit_limit<0||(g_current&&g_current->preempt_holds))return false;
+    if(on_commit_wait){void (*during)(void)=on_commit_wait;on_commit_wait=0;during();}
     int64_t deficit=commit_total()+(int64_t)pages-(commit_limit+commit_swap);
     if(deficit<=0)return true;
     int64_t add=(deficit+4095)/4096*4096;

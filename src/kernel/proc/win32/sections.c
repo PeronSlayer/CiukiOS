@@ -61,6 +61,7 @@ static void paged_unregister(struct section_data *s);
 #pragma weak file_image_backing_bytes
 #pragma weak ua_w32_shared_frame
 #pragma weak file_image_backing_medium
+#pragma weak proc_current_stopping /* fx-commitwait round 2 (process.c) */
 #pragma weak w32_hard_error
 static struct w32_view *view_at(struct uaddr *u, uint32_t va)
 {
@@ -95,19 +96,32 @@ static bool section_page_dirty(const struct section_data *s, unsigned index, uin
     uint8_t digest[32]; sha256(P2V(s->pages[index]), n, digest);
     return memcmp(digest, s->clean + index * 32, 32) != 0;
 }
-static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out);
+/* fx-commitwait round 2: how a paged page-in waits for the pagefile when its
+ * commitment is short. PAGED_WAIT: paged_commit releases s->lock across the
+ * wait (section reads and the relocation of a paged copy, which hold no
+ * view). PAGED_DEFER: it returns PAGED_GROW and the caller, a view fault,
+ * releases the lock and the view's active count, waits and faults again
+ * (review F3). PAGED_LAST: refuse without a wait (a wait grew nothing). */
+enum paged_wait { PAGED_WAIT, PAGED_DEFER, PAGED_LAST };
+#define PAGED_GROW 2
+static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out, enum paged_wait mode);
 static uint32_t section_page_fill(struct section_data *s, unsigned index);
 /* The page at index, populated if absent: -ENOMEM, or for a paged image
- * section the page-in's error (ENXIO medium gone, EIO read error). */
-static int section_page_get(struct section_data *s, unsigned index, uint32_t *out)
+ * section the page-in's error (ENXIO medium gone, EIO read error), or
+ * PAGED_GROW under PAGED_DEFER (nothing done, s->lock still held). */
+static int section_page_get_mode(struct section_data *s, unsigned index, uint32_t *out, enum paged_wait mode)
 {
     *out = s->pages[index];
     if (*out)
         return 0;
     if (s->paged)
-        return paged_page_in(s, index, out);
+        return paged_page_in(s, index, out, mode);
     *out = section_page_fill(s, index);
     return *out ? 0 : -ENOMEM;
+}
+static int section_page_get(struct section_data *s, unsigned index, uint32_t *out)
+{
+    return section_page_get_mode(s, index, out, PAGED_WAIT);
 }
 static uint32_t section_page(struct section_data *s, unsigned index)
 {
@@ -165,11 +179,17 @@ static void section_drop_pages(struct section_data *s)
     if (s->clean) memset(s->clean, 0, s->count * 32);
 }
 uint32_t w32_shared_frame;
+/* fx-commitwait round 2 (review F2): the one KUSER_SHARED_DATA section
+ * (kind 4) every Win32 process maps; no reference of its own, cleared when
+ * the last mapping releases it. */
+static struct w32_object *w32_shared_section;
 void w32_section_destroy(struct w32_object *o)
 {
     struct section_data *s = o->u.section;
     if (!s || --s->refs)
         return;
+    if (o == w32_shared_section)
+        w32_shared_section = 0;
     /* The tick publisher (counter.c) reads the frame with interrupts off. */
     if (s->kind == 4 && s->pages[0] && s->pages[0] == w32_shared_frame) {
         uint32_t f = irq_save(); w32_shared_frame = 0; irq_restore(f);
@@ -348,7 +368,29 @@ void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, ui
             }
         }
 }
+/* fx-commitwait round 2 (review F3): a paged page-in short of commitment
+ * waits for the pagefile with neither the section lock nor the view's active
+ * count held: VirtualProtect (DEVICE_BUSY), unmap (-EBUSY) and the process's
+ * view teardown treat an active view as busy, and the wait lasts up to
+ * PAGER_COMMIT_WAIT_MS. The view may be unmapped or changed meanwhile, so the
+ * fault starts again from the view lookup, as paged_commit rechecks the page
+ * and the medium after its own wait. A wait that grew nothing leaves one more
+ * pass that refuses instead of waiting. */
+static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, enum paged_wait mode);
 int w32_view_access(struct uaddr *u, uint32_t va, bool write)
+{
+    enum paged_wait mode = PAGED_DEFER;
+    for (unsigned round = 0;; round++) {
+        int err = w32_view_access_once(u, va, write, mode);
+        if (err != PAGED_GROW)
+            return err;
+        if (proc_current_stopping && proc_current_stopping())
+            return -EINTR;
+        if (!ledger_admit_wait(1) || round + 1 >= LEDGER_ADMIT_ROUNDS)
+            mode = PAGED_LAST;
+    }
+}
+static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, enum paged_wait mode)
 {
     struct w32_view *v = view_at(u, va);
     if (!v)
@@ -366,7 +408,12 @@ int w32_view_access(struct uaddr *u, uint32_t va, bool write)
     unsigned local = (va - v->base) / PAGE_SIZE, index = (v->offset / PAGE_SIZE) + local;
     kmutex_lock(&s->lock);
     uint32_t page = 0;
-    int err = section_page_get(s, index, &page);
+    int err = section_page_get_mode(s, index, &page, mode);
+    if (err == PAGED_GROW) {
+        kmutex_unlock(&s->lock);
+        v->active--;
+        return PAGED_GROW;   /* v and s may go from here on */
+    }
     if (!err && v->cow && write && v->credits && v->credits[local] && v->credits[local] != UINT32_MAX) {
         uint32_t credit = pmm_alloc();
         if (!credit) { kmutex_unlock(&s->lock); v->active--; return -ENOMEM; }
@@ -484,33 +531,6 @@ static int map_view(struct process *p, struct w32_object *o, uint32_t *address, 
             view_free(v);
             return -ENOMEM;
         }
-        /* fx-commitwait: one admission for every writable page's credit (as
-         * uaddr.c's range admission), before any credit is published, so a
-         * refusal leaves nothing to undo. The view is not registered yet
-         * and no lock is held: the admission may wait for the pagefile. */
-        uint32_t wanted = 0;
-        for (unsigned i = 0; i < v->bytes / PAGE_SIZE; i++) {
-            uint32_t prot;
-            w32_protection(s->protection[offset / PAGE_SIZE + i], &prot);
-            if (!image || prot & PROT_WRITE)
-                wanted++;
-            if (!((i + 1) & 63u))
-                kpreempt_point();
-        }
-        if (!section_admit(MM_USER_PRIVATE, wanted)) {
-            view_free(v);
-            return -ENOMEM;
-        }
-        for (unsigned i = 0; i < v->bytes / PAGE_SIZE; i++) {
-            uint32_t prot;
-            w32_protection(s->protection[offset / PAGE_SIZE + i], &prot);
-            if (!image || prot & PROT_WRITE) {
-                v->credits[i] = COW_PROMISE;
-                w32_accounts.cow_credits++;
-            }
-            if (!(i & 15))
-                kpreempt_point();
-        }
     }
     uint32_t base = *address;
     if (image && base >= CIUKI_W32_APP_LIMIT) {
@@ -542,6 +562,40 @@ static int map_view(struct process *p, struct w32_object *o, uint32_t *address, 
     if (err) {
         view_free(v);
         return err;
+    }
+    if (cow) {
+        /* fx-commitwait: one admission for every writable page's credit (as
+         * uaddr.c's range admission), before any credit is published, so a
+         * refusal leaves only the reservation to undo. The view is not
+         * registered yet and no lock is held: the admission may wait for the
+         * pagefile. Round 2 (review F5): after the address is reserved, so a
+         * taken base (-EEXIST, a collision) never waits for, nor grows the
+         * pagefile for, credits it would release at once, and a
+         * non-relocatable image at a taken base is named a collision. */
+        uint32_t wanted = 0;
+        for (unsigned i = 0; i < v->bytes / PAGE_SIZE; i++) {
+            uint32_t prot;
+            w32_protection(s->protection[offset / PAGE_SIZE + i], &prot);
+            if (!image || prot & PROT_WRITE)
+                wanted++;
+            if (!((i + 1) & 63u))
+                kpreempt_point();
+        }
+        if (!section_admit(MM_USER_PRIVATE, wanted)) {
+            ua_w32_release(p->memory, base, true);
+            view_free(v);
+            return -ENOMEM;
+        }
+        for (unsigned i = 0; i < v->bytes / PAGE_SIZE; i++) {
+            uint32_t prot;
+            w32_protection(s->protection[offset / PAGE_SIZE + i], &prot);
+            if (!image || prot & PROT_WRITE) {
+                v->credits[i] = COW_PROMISE;
+                w32_accounts.cow_credits++;
+            }
+            if (!(i & 15))
+                kpreempt_point();
+        }
     }
     v->base = base;
     for (unsigned i = 0; !err && i < v->bytes / PAGE_SIZE;) {
@@ -1154,7 +1208,7 @@ static uint32_t paged_discard(struct section_data *s, uint32_t want)
  * mapped (its active count, the relocation's build flag); after the lock is
  * taken again the page and the medium are checked anew. Returns 1 when
  * another fault read the page meanwhile (*out set, nothing committed). */
-static int paged_commit(struct section_data *s, unsigned index, uint32_t *out)
+static int paged_commit(struct section_data *s, unsigned index, uint32_t *out, enum paged_wait mode)
 {
     for (;;) {
         for (unsigned attempt = 0;; attempt++) {
@@ -1162,6 +1216,14 @@ static int paged_commit(struct section_data *s, unsigned index, uint32_t *out)
                 return 0;
             if (attempt == 2 || !paged_discard(s, PAGED_SYNC_DISCARD))
                 break;
+        }
+        /* Round 2: a view fault waits itself, without its view (F3). */
+        if (mode == PAGED_DEFER)
+            return PAGED_GROW;
+        if (mode == PAGED_LAST) {
+            w32_commit_refusals++;
+            w32_commit_refused_by = g_current;
+            return -ENOMEM;
         }
         kmutex_unlock(&s->lock);
         bool grew = ledger_admit_wait(1);
@@ -1172,25 +1234,21 @@ static int paged_commit(struct section_data *s, unsigned index, uint32_t *out)
         }
         if (!file_image_backing_attached(s->backing))
             return -ENXIO;
-        if (!grew) {
-            if (ledger_admit(MM_USER_SHARED, 1, false))
-                return 0;
-            w32_commit_refusals++;
-            w32_commit_refused_by = g_current;
-            return -ENOMEM;
-        }
+        if (!grew)
+            mode = PAGED_LAST; /* one more non-sleeping admission, then the refusal */
     }
 }
-/* Read image page index of a paged section from its file; s->lock held. */
-static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out)
+/* Read image page index of a paged section from its file; s->lock held.
+ * PAGED_GROW (PAGED_DEFER only): nothing done, the caller waits. */
+static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out, enum paged_wait mode)
 {
     if (!file_image_backing_attached(s->backing))
         return -ENXIO;
-    int admitted = paged_commit(s, index, out);
+    int admitted = paged_commit(s, index, out, mode);
     if (admitted) {
         if (admitted == -ENOMEM)
             w32_paged_stats.refused++;
-        return admitted > 0 ? 0 : admitted;
+        return admitted == 1 ? 0 : admitted;
     }
     uint32_t page = pmm_alloc();
     if (!page && paged_discard(s, PAGED_SYNC_DISCARD))
@@ -1455,15 +1513,20 @@ static void shared_section_retain(void *o) { w32_retain(o); }
 static void shared_section_release(void *o) { w32_release(o); }
 int w32_shared_map(struct process *p)
 {
-    struct w32_object *o = 0;
-    for (struct w32_object *it = w32_objects; it; it = it->next)
-        if (it->type == W32_OBJ_SECTION && it->u.section
-            && ((struct section_data *)it->u.section)->kind == 4) {
-            o = it;
-            w32_retain(o);
-            break;
-        }
-    if (!o) {
+    /* fx-commitwait round 2 (review F2): the section's commitment may wait
+     * for the pagefile to grow (section_initialize), and another process may
+     * start meanwhile. Before, it scanned for a published kind-4 section,
+     * found none (this one was not published yet) and created a second one:
+     * the last writer of w32_shared_frame won and the other process kept a
+     * page the tick publisher (counter.c) no longer wrote, a frozen
+     * TickCount/InterruptTime. Now the first section to finish its admission
+     * becomes the shared one; a start that finishes later releases its own
+     * and maps that one. Reading and adopting the pointer does not sleep
+     * (the kernel is not preemptible), and its destruction clears it. */
+    struct w32_object *o = w32_shared_section;
+    if (o)
+        w32_retain(o);
+    else {
         o = w32_object_new(W32_OBJ_SECTION);
         if (!o)
             return -ENOMEM;
@@ -1472,6 +1535,12 @@ int w32_shared_map(struct process *p)
             w32_release(o);
             return err;
         }
+        if (w32_shared_section) {
+            w32_release(o);
+            o = w32_shared_section;
+            w32_retain(o);
+        } else
+            w32_shared_section = o;
     }
     struct section_data *s = o->u.section;
     uint32_t page = section_page(s, 0);

@@ -1028,15 +1028,23 @@ int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, ui
 {
     const char *step = "image";
     uint32_t refusals = w32_commit_refusals;
-    if (!p->w32)
+    /* fx-commitwait round 2 (review F4): the early refusals are named too, so
+     * the loader's log never falls back to relocation-base-collision. */
+    if (!p->w32) {
+        if (failure)
+            *failure = "process";
         return -EINVAL;
+    }
     unsigned slot = ARRAY_SIZE(p->w32->ldr_pending);
     for (unsigned i = 0; i < ARRAY_SIZE(p->w32->ldr_pending); i++)
         if (p->w32->ldr_pending[i].entry && p->w32->ldr_pending[i].address == source &&
             p->w32->ldr_pending[i].bytes == bytes)
             slot = i;
-    if (slot == ARRAY_SIZE(p->w32->ldr_pending))
+    if (slot == ARRAY_SIZE(p->w32->ldr_pending)) {
+        if (failure)
+            *failure = "source"; /* no pending W32_LDR_HEADERS snapshot for these bytes */
         return -EINVAL;
+    }
     struct image_entry *e = p->w32->ldr_pending[slot].entry;
     p->w32->ldr_pending[slot] = (struct w32_image_pending){0}; /* our reference now */
     struct w32_image *im = w32_alloc(sizeof(*im));

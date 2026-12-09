@@ -31,6 +31,12 @@ COMMITWAIT_LINES = (
     'PASS fx-commitwait paged section read: the page-in commitment waits with the section lock released',
     'PASS fx-commitwait paged view fault: the page-in commitment waits with the section lock released',
     'PASS fx-commitwait paged view fault: a store that cannot grow refuses the page-in',
+    # Round 2 (review F2, F3, F5, F7).
+    'PASS fx-commitwait KUSER_SHARED_DATA: two first mappings during the pagefile wait share one section',
+    'PASS fx-commitwait image cache: an exact load at a taken base is a collision (error 193) before any commit wait',
+    'PASS fx-commitwait paged section read: after the wait the page another reader read is used, a removed medium',
+    'PASS fx-commitwait paged view fault: the wait holds neither the section lock nor the view',
+    'PASS fx-commitwait paged view fault: VirtualProtect and the view\'s unmap run during the wait',
 )
 
 

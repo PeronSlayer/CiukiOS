@@ -13,18 +13,31 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define CW_IMAGE_PAGES 840u
 static char cw_failure[64];
-static unsigned cw_records;
+static unsigned cw_records, cw_error;
 static void cw_klog(const char *line)
 {
-    const char *at = strstr(line, " check=");
+    const char *at = strstr(line, " check="), *error = strstr(line, " error=");
     if (strncmp(line, "[win32] load pid=", 17) || !at)
         return;
     cw_records++;
+    cw_error = error ? (unsigned)strtoul(error + 7, 0, 10) : 0;
     snprintf(cw_failure, sizeof(cw_failure), "%s", at + 7);
     char *space = strchr(cw_failure, ' ');
     if (space)
         *space = 0;
 }
+/* Round 2: run fn as another task would while the waiter sleeps (the model's
+ * on_commit_wait), with the commit limit lifted for its own admissions; the
+ * limit the waiter sees afterwards counts what fn committed. */
+static void (*cw_during)(void);
+static void cw_other_task(void)
+{
+    int64_t limit = commit_limit;
+    commit_limit = -1;
+    cw_during();
+    commit_limit = limit;
+}
+static void cw_while_waiting(void (*fn)(void)) { cw_during = fn; on_commit_wait = cw_other_task; }
 /* headroom pages above what is committed now, an empty published pagefile
  * and growable pages the store can still grow by. */
 static void cw_limit(int64_t headroom, int64_t growable)
@@ -36,7 +49,7 @@ static void cw_limit(int64_t headroom, int64_t growable)
     cw_records = 0;
     cw_failure[0] = 0;
 }
-static void cw_unlimited(void) { commit_limit = -1; commit_swap = commit_growable = 0; }
+static void cw_unlimited(void) { commit_limit = -1; commit_swap = commit_growable = 0; on_commit_wait = 0; }
 /* make_reloc_dll's DLL (base 0x10000000, a HIGHLOW at 0x1010) stretched to
  * 840 pages: .text keeps 512 raw bytes in 838 pages, .reloc is the last. */
 static void make_vgui2_dll(uint8_t *b)
@@ -111,9 +124,25 @@ static void cw_image_cache(void)
         fprintf(stderr, "vgui2 refused: status=%#x check=%s records=%u\n", status, cw_failure, cw_records);
     CHECK(status && !other && cw_records == 1 && !strcmp(cw_failure, "commit"));
     CHECK(commit_waits >= 1 && !commit_growths && commit_total() == committed);
+    CHECK(cw_error == 8);
     headers_release(q, h.address);
     puts("PASS fx-commitwait image cache: a store that cannot grow refuses the clone, logged check=commit, "
          "nothing left committed");
+    /* Round 2 (review F5): a load that cannot be relocated (W32_LDR_EXACT)
+     * at a taken base is a collision, refused before any credit admission:
+     * no pagefile wait, error 193 (it was check=commit after a wait). */
+    CHECK(!cache_headers(tq, "/vgui2.dll", &h));
+    cw_limit(0, 0);
+    committed = commit_total();
+    status = cache_image(tq, &h, W32_LDR_EXACT, &other);
+    if (!status || strcmp(cw_failure, "relocation-base-collision") || commit_waits)
+        fprintf(stderr, "vgui2 exact: status=%#x check=%s error=%u waits=%u\n", status, cw_failure, cw_error,
+                commit_waits);
+    CHECK(status && !strcmp(cw_failure, "relocation-base-collision") && cw_error == 193);
+    CHECK(!commit_waits && commit_total() == committed);
+    headers_release(q, h.address);
+    puts("PASS fx-commitwait image cache: an exact load at a taken base is a collision (error 193) before any "
+         "commit wait");
     cw_unlimited();
     stop_collect(q);
     stop_collect(p);
@@ -175,6 +204,106 @@ static void cw_paged_discard_all(struct section_data *sd)
     kmutex_unlock(&sd->lock);
     CHECK(!sd->resident);
 }
+/* Round 2 (review F3, F7): what other tasks do while a page-in waits for the
+ * pagefile. The model's wait runs them (on_commit_wait) after the waiter
+ * released its section lock and, for a view fault, its view's active count:
+ * - another fault or read pages in the same page: the waiter commits nothing
+ *   and uses that page;
+ * - the medium is removed: -ENXIO (the "insert the disk" prompt), nothing
+ *   committed;
+ * - VirtualProtect and the view's unmap run at once (they treated an active
+ *   view as busy: DEVICE_BUSY, -EBUSY, a pinned teardown), and the fault
+ *   finds no view afterwards. */
+static struct w32_object *cw_object;
+static struct section_data *cw_section;
+static struct process *cw_process;
+static uint32_t cw_offset, cw_view, cw_status;
+static int cw_result;
+static int64_t cw_total;
+static bool cw_active_seen;
+static void cw_read_same(void)
+{
+    uint8_t byte;
+    CHECK(!cw_section->lock.owner); /* the waiter released its section lock */
+    struct w32_view *v = cw_view ? view_at(cw_process->memory, cw_view) : 0;
+    cw_active_seen = v && v->active;
+    cw_result = w32_image_section_read(cw_object, cw_offset, &byte, 1);
+}
+static void cw_detach(void)
+{
+    CHECK(!cw_section->lock.owner);
+    cw_section->backing->attached = false;
+}
+static void cw_protect_unmap(void)
+{
+    CHECK(!cw_section->lock.owner);
+    struct ciuki_w32_vm protect = request(cw_view, PAGE_SIZE, 0, W32_PAGE_READONLY);
+    cw_status = w32_vm_protect(cw_process->memory, &protect);
+    cw_result = w32_image_view_unmap(cw_process, cw_view);
+    cw_total = commit_total(); /* the view's credits are released with it */
+}
+static void cw_paged_round2(struct big_image *b, struct w32_object *o, const struct w32_image *im, struct process *p,
+                            uint32_t base)
+{
+    struct section_data *sd = o->u.section;
+    cw_object = o; cw_section = sd; cw_process = p;
+    uint8_t got = 0;
+    /* A section read: another reader pages the page in meanwhile. */
+    cw_paged_discard_all(sd);
+    uint32_t at = b->payload_rva + 6u * 1024 * 1024 + 3;
+    cw_offset = at; cw_view = 0;
+    cw_limit(0, 4096);
+    int64_t before = commit_total();
+    cw_while_waiting(cw_read_same);
+    CHECK(!w32_image_section_read(o, at, &got, 1) && got == big_byte(b, b->payload_off + at - b->payload_rva));
+    CHECK(!cw_result && commit_total() == before + 1 && sd->resident == 1 && !commit_wait_locked);
+    /* A section read: the medium is removed meanwhile. */
+    cw_paged_discard_all(sd);
+    cw_limit(0, 4096);
+    before = commit_total();
+    cw_while_waiting(cw_detach);
+    CHECK(w32_image_section_read(o, at, &got, 1) == -ENXIO && commit_total() == before && !sd->resident);
+    sd->backing->attached = true;
+    puts("PASS fx-commitwait paged section read: after the wait the page another reader read is used, a removed "
+         "medium is -ENXIO, nothing committed by the waiter");
+    /* A view fault: another fault pages the page in meanwhile; the view is
+     * not active while the faulting thread waits. */
+    cw_paged_discard_all(sd);
+    at = b->payload_rva + 7u * 1024 * 1024 + 9;
+    cw_offset = at; cw_view = base + at;
+    cw_limit(0, 4096);
+    before = commit_total();
+    cw_while_waiting(cw_read_same);
+    CHECK(!w32_view_access(p->memory, base + at, false));
+    CHECK(!cw_result && !cw_active_seen && commit_total() == before + 1 && sd->resident == 1);
+    CHECK(big_mapped(p, base + at) == big_byte(b, b->payload_off + at - b->payload_rva));
+    /* A view fault: the medium is removed meanwhile. */
+    cw_paged_discard_all(sd);
+    cw_limit(0, 4096);
+    before = commit_total();
+    cw_while_waiting(cw_detach);
+    CHECK(w32_view_access(p->memory, base + at, false) == -ENXIO && commit_total() == before && !sd->resident);
+    sd->backing->attached = true;
+    puts("PASS fx-commitwait paged view fault: the wait holds neither the section lock nor the view; the page "
+         "another fault read is used, a removed medium is -ENXIO");
+    /* A view fault: VirtualProtect and the unmap of the view meanwhile. */
+    cw_paged_discard_all(sd);
+    cw_limit(0, 4096);
+    before = commit_total();
+    cw_view = base;
+    cw_status = cw_result = -1;
+    cw_while_waiting(cw_protect_unmap);
+    CHECK(!w32_view_access(p->memory, base + at, false)); /* no view any more: not a section fault */
+    if (cw_status || cw_result)
+        fprintf(stderr, "protect/unmap during the wait: status=%#x unmap=%d\n", cw_status, cw_result);
+    CHECK(!cw_status && !cw_result && !view_at(p->memory, base) && !sd->resident);
+    CHECK(commit_total() == cw_total && cw_total <= before); /* the waiter committed nothing */
+    cw_unlimited();
+    uint32_t again = base; /* the caller unmaps it */
+    CHECK(!w32_image_view_map(p, o, im, false, &again) && again == base);
+    puts("PASS fx-commitwait paged view fault: VirtualProtect and the view's unmap run during the wait (no "
+         "DEVICE_BUSY, no -EBUSY)");
+}
 static void cw_paged(void)
 {
     struct big_image *b = &big_images[0];
@@ -217,16 +346,53 @@ static void cw_paged(void)
     puts("PASS fx-commitwait paged view fault: a store that cannot grow refuses the page-in (-ENOMEM, "
          "STATUS_IN_PAGE_ERROR), nothing committed");
     cw_unlimited();
+    cw_paged_round2(b, o, &im, p, base);
     CHECK(!w32_image_view_unmap(p, base));
     stop_collect(p);
     w32_release(o);
     f.close(f.cookie);
     CHECK(big_backings_live == live);
 }
+/* Round 2 (review F2): two Win32 processes start while the KUSER_SHARED_DATA
+ * section's commitment waits for the pagefile. The first section to finish
+ * becomes the shared one: both map the frame the tick publisher writes
+ * (w32_shared_frame). Before, the second start found no published section,
+ * created its own, and one process kept a frame that was never updated. */
+static struct process *cw_second;
+static int cw_second_result;
+static void cw_second_start(void) { cw_second_result = w32_shared_map(cw_second); }
+static void cw_shared(void)
+{
+    struct process *a, *b;
+    struct proc_thread *ta = cache_process(&a);
+    cache_process(&b);
+    /* Neither maps the shared section any more: the next mapping is the first. */
+    g_current = &controller;
+    CHECK(!ua_w32_release(a->memory, CIUKI_W32_SHARED, true) && !ua_w32_release(b->memory, CIUKI_W32_SHARED, true));
+    CHECK(!w32_shared_frame);
+    g_current = ta->task;
+    unsigned sections = w32_accounts.sections;
+    cw_limit(0, 4096);
+    cw_second = b;
+    cw_second_result = -1;
+    cw_while_waiting(cw_second_start);
+    CHECK(!w32_shared_map(a) && !cw_second_result);
+    CHECK(commit_waits >= 1 && !commit_wait_locked && w32_accounts.sections == sections + 1);
+    uint32_t fa = mapped_frame(a, CIUKI_W32_SHARED), fb = mapped_frame(b, CIUKI_W32_SHARED);
+    if (fa != fb || fa != w32_shared_frame)
+        fprintf(stderr, "shared frames: a=%#x b=%#x published=%#x\n", fa, fb, w32_shared_frame);
+    CHECK(fa == fb && fa == w32_shared_frame);
+    cw_unlimited();
+    stop_collect(b);
+    stop_collect(a);
+    puts("PASS fx-commitwait KUSER_SHARED_DATA: two first mappings during the pagefile wait share one section "
+         "and the published frame");
+}
 static void test_commitwait(void)
 {
     void (*saved)(const char *) = on_klog_line;
     on_klog_line = cw_klog;
+    cw_shared();
     cw_image_cache();
     cw_sections();
     cw_paged();

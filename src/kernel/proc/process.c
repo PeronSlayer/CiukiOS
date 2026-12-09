@@ -54,6 +54,11 @@ struct process *proc_current(void)
     struct proc_thread *t = proc_thread_for(g_current);
     return t ? t->process : 0;
 }
+bool proc_current_stopping(void)
+{
+    struct process *p = g_current ? proc_current() : 0;
+    return p && p->state == PROC_STOPPING;
+}
 
 void proc_snapshot(struct proc_ledger *out)
 {

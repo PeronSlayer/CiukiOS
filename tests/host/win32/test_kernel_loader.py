@@ -245,6 +245,28 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('PASS kernel32 ACP1252 UTF8 module path round trip',
                       self.command('unicode-paths',self.images/'console.exe'))
 
+    def test_commit_refusal_is_not_enough_memory(self):
+        """fx-commitwait round 2: LoadLibrary of a DLL whose image section the kernel cannot
+        commit (the pagefile cannot grow) fails with ERROR_NOT_ENOUGH_MEMORY (8), as on
+        Windows, not ERROR_BAD_EXE_FORMAT (193): the kernel status crosses the SDK loader
+        services. Uncached, and through the image cache's relocated copy (the trial's
+        Half-Life vgui2.dll case). The same load succeeds once the pagefile can grow."""
+        for cached in (False,True):
+            env=dict(self.env,**({'W32_MODEL_IMAGE_CACHE':'1'} if cached else {}))
+            with self.subTest(cached=cached):
+                result=subprocess.run([self.program,self.images,'commit-memory','/provider.dll','/','observe'],
+                    capture_output=True,text=True,env=env,timeout=30)
+                out=result.stdout+result.stderr
+                self.assertEqual(result.returncode,0,out)
+                mode='cached' if cached else 'uncached'
+                self.assertIn(f'COMMIT_MEMORY {mode} refused module=(nil) error=8',out)
+                self.assertIn('check=commit error=8',out)
+                self.assertNotIn('error=193',out)
+                self.assertIn(f'COMMIT_MEMORY {mode} grown',out)
+                self.assertIn('PASS fx-commitwait LoadLibrary: a refused commitment is ERROR_NOT_ENOUGH_MEMORY (8)',out)
+                self.assertIn('KERNEL_MODEL teardown PASS',out)
+                print(out[out.index('COMMIT_MEMORY'):].split('KERNEL_MODEL')[0],end='')
+
     def test_kernel32_create_process_transaction(self):
         builtins.build(self.images/'System/Win32')
         self.assertIn("PASS kernel32 kernel CreateProcess",self.command("spawn",self.images/'console.exe'))

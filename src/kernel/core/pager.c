@@ -500,12 +500,17 @@ static void retire_extent(uint32_t index)
 }
 /* fx-commitwait: one disk sample for growth and for pager_growable_pages.
  * Manager context (PAGER_ORDER_MANAGER): space() may take the volume lock. */
+/* Round 2: a free count that is still an upper bound (FAT counting its free
+ * clusters after mount, vfs_free_space_known) is not a sample:
+ * pager_growable_pages counts 0 until the count is final. grow_one keeps
+ * using the bound, as before: the extension itself fails if it does not fit. */
 static int space_sample(uint64_t *free, uint64_t *capacity, uint32_t *unit)
 {
     *free = *capacity = 0;
     int e = pager.backend->space ? pager.backend->space(pager.ctx, free, capacity) : -PAGER_EIO;
     *unit = pager.backend->allocation_unit ? pager.backend->allocation_unit(pager.ctx) : PAGER_PAGE;
-    pager.space_known = !e && *unit && *unit <= PAGER_EXTENT_BYTES;
+    bool exact = !e && (!pager.backend->space_exact || pager.backend->space_exact(pager.ctx));
+    pager.space_known = exact && *unit && *unit <= PAGER_EXTENT_BYTES;
     if (pager.space_known) {
         pager.space_free = *free; pager.space_capacity = *capacity; pager.space_unit = *unit;
     }
@@ -610,8 +615,10 @@ bool pager_manager_step(uint64_t now)
     if (!pager.opened) { progress = open_store(); goto out; }
     if (pager.state != PAGER_ACTIVE || pager.sticky) goto out;
     /* fx-commitwait: the growable part of commit (pager_growable_pages)
-     * follows the disk; a growth refreshes it too. */
-    if (!pager.space_at || now - pager.space_at >= PAGER_SPACE_SAMPLE_MS) {
+     * follows the disk; a growth refreshes it too. Round 2: while the free
+     * count is not final, sampled again every PAGER_SPACE_RETRY_MS. */
+    if (!pager.space_at || now - pager.space_at >= PAGER_SPACE_SAMPLE_MS ||
+        (!pager.space_known && now - pager.space_at >= PAGER_SPACE_RETRY_MS)) {
         uint64_t free, capacity; uint32_t unit;
         (void)space_sample(&free, &capacity, &unit);
     }
@@ -679,14 +686,18 @@ uint32_t pager_growable_pages(void)
     bytes /= PAGER_PAGE;
     return bytes > UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
 }
+/* fx-commitwait round 2 (process.c; weak for the pager harnesses). */
+extern bool proc_current_stopping(void) __attribute__((weak));
+static bool wait_cancelled(void) { return proc_current_stopping && proc_current_stopping(); }
 bool pager_commit_wait(uint32_t pages)
 {
     if (!pager.backend || !pager.boot_ready || pager.sticky || (g_current && g_current->preempt_holds)) return false;
+    if (wait_cancelled()) return false;
     if (!pager_order_check(PAGER_ORDER_MANAGER, SITE)) return false;
     uint64_t start = now_ms(), deadline = start + PAGER_COMMIT_WAIT_MS;
     /* The desktop never waits for this open. Later admission may need a
      * store whose manager has not run yet; opening shares the growth bound. */
-    while (!pager.opened && pager.state == PAGER_OFF && now_ms() < deadline) {
+    while (!pager.opened && pager.state == PAGER_OFF && now_ms() < deadline && !wait_cancelled()) {
         if (pager.workers) kwait_wake_all(&pager.manager);
         task_sleep_ms(10);
     }
@@ -701,7 +712,8 @@ bool pager_commit_wait(uint32_t pages)
     if (want > pager.want) pager.want = (uint32_t)want;
     pager.stats.commit_waits++;
     uint32_t before = pager.extents;
-    while (pager.extents < want && pager_online() && now_ms() < deadline) {
+    /* Round 2: a process being stopped stops waiting at the next tick. */
+    while (pager.extents < want && pager_online() && now_ms() < deadline && !wait_cancelled()) {
         if (pager.grow_blocked && pager.grow_retry >= start) break; /* failed since we asked */
         if (pager.workers) kwait_wake_all(&pager.manager);
         task_sleep_ms(10);

@@ -227,8 +227,9 @@ void w32_start_finished(struct process *p);
 int w32_image_cache_headers(struct process *p, const char *native, uint32_t *address, uint32_t *bytes,
                             uint32_t *file_bytes);
 /* fx-commitwait: *failure names the step that failed (static string):
- * "commit", "copy", "map", "relocate", "relocation-base-collision",
- * "image" or "address"; untouched on success. */
+ * "commit", "copy", "map", "relocate", "relocation-base-collision" (only a
+ * base that is taken), "image", "address", and (round 2) "process" or
+ * "source" for the early refusals; untouched on success. */
 int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags,
                           const char **failure);
 int w32_image_cache_builtin(struct process *p, const char *native, struct w32_image *im, bool *opened);

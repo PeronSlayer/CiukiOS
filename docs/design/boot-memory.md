@@ -261,6 +261,38 @@ performed on the system and based on available disk space" (Windows 98
 Resource Kit, chapter 26, "Optimizing the Swap File";
 [KB Q128327](https://techshelps.github.io/MSDN/KB/Source/zMiscellaneous/Q128327.htm)).
 
+fx-commitwait round 2 (2026-12-09, review in
+`docs/validation/fx-commitwait.md`) sets where each wait runs:
+- No admission waits under a lock other tasks need. `kmod_bind` admits a
+  module's commitment (file, read-only and read-write pages from the static
+  manifest) before it takes `kmod_lock`. Under the lock it only retries
+  without sleeping. A bind that finds the module LIVE releases what it
+  admitted; so does a bind that lost the race to another loader.
+- A view fault that needs the swap file to grow releases its section lock
+  and its view's active count, waits, and faults again from the view lookup.
+  VirtualProtect, the view's unmap and process teardown no longer see the
+  view busy while the store grows. Section reads and the relocation of a
+  paged copy keep the earlier rule: they release the lock, wait, then check
+  the page and the medium again.
+- `pager_commit_wait` ends early when the current process is being stopped
+  (`proc_current_stopping`).
+- `ledger_admit` refuses an invalid owner before any wait and retries at
+  most `LEDGER_ADMIT_ROUNDS` times.
+- KUSER_SHARED_DATA is one section (`w32_shared_section`). The first process
+  to finish its admission creates it, and a process that started during the
+  wait maps that one.
+- `map_view` reserves the address before it admits copy-on-write credits.
+  A taken base is therefore a collision (`relocation-base-collision`, error
+  193) without a pagefile wait.
+- `pager_growable_pages` counts nothing while the volume's free count is
+  still an upper bound (FAT counting its free clusters after mount,
+  `vfs_free_space_known`, the backend's `space_exact`). The manager samples
+  again every second until the count is final.
+- A DLL load refused for commitment reaches the application as
+  ERROR_NOT_ENOUGH_MEMORY (8), as on Windows. The kernel's status crosses the
+  SDK loader's `image` service, and the kernel log reads
+  `check=commit error=8`.
+
 **Page-out.** The reclaim worker queues cold private pages through the uaddr
 provider (sole owner, not busy, not pinned or VirtualLocked, and either a
 valid copy or a reservable slot). The pager worker takes up to eight entries
