@@ -8,6 +8,9 @@ int du_clipboard_paste_ready(void);
  * 1..DESK_SETTING_LAST, flags DESK_SETTING_NOTIFY for a change, value). */
 void du_setting_note(unsigned section, unsigned flags, unsigned value);
 unsigned du_shell_state_bits(void);   /* the desktop's DESK_SHELLSTATE_* bits, 0 before the first */
+/* fx-uiperf round 2: how many SHELLSTATE records (a change or the current value a new window receives) this
+ * process's windows took; Files' folder windows share the value only after one came (apps/files/app.c). */
+unsigned du_shell_state_serial(void);
 #include "deskui.h"
 /* Cancel pointer interaction without inventing keyboard releases. */
 void du_pointer_release(struct du_ui *);

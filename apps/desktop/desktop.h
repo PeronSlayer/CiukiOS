@@ -1196,6 +1196,11 @@ struct desktop {
              * this frame finished preparation; 3: ready for the first
              * motion sample, still showing the frozen scene. */
             int preparing;
+            /* fx-uiperf round 2 (lead decision D1, 2026-12-09): the motion
+             * began at its click from its snapshot, as Windows 98's
+             * AnimateWindow and minimise/restore animation do, and this hold
+             * stages its scene in the playback frames (never `preparing`). */
+            int playback_staged;
             /* fx-animfluid round 4 (lead decision of 2026-11-21 21:41): a close or
              * minimise whose box is above the image's frame budget. Its staged scene
              * also goes to off-screen video memory as it is staged (hold_upload, a
@@ -1364,7 +1369,7 @@ struct desktop {
         const uint32_t *icon; unsigned buttons, hot, pressed; int active, alert, collapsed, maximized;
         char title[DESK_TITLE_MAX + 1];
     } shown[DESK_CLIENTS];
-    struct desk_task_shown { struct desk_box box; const char *icon; unsigned flags; char title[DESK_TITLE_MAX + 1]; } task_shown[DESK_CLIENTS];
+    struct desk_task_shown { struct desk_box box; const void *icon; unsigned flags; char title[DESK_TITLE_MAX + 1]; } task_shown[DESK_CLIENTS];   /* icon: shell.c task_icon_key */
     struct desk_box popup_shown[SH_OVERLAYS];
     struct desk_box tip_shown; uint32_t tip_shown_hash;
     struct desk_box outline_shown; int outline_icon, about_windows;
@@ -1517,6 +1522,7 @@ struct desktop {
     int files_spare[DESK_FILES_SPARES];
     uint32_t files_spare_free;
     int launch_files_host;        /* the launch being prepared starts the resident Files (launch_prepare adds --host-fds) */
+    int launch_files_prestart;    /* fx-uiperf round 2 (D2): ... at session idle, without a window (--host-only, no window channel) */
     int launch_files_private;     /* the launch comes from a window in the area self-test's scope: its own process */
     uint32_t help_users[DESK_CLIENTS];
     struct desk_launch_request launch_request;
@@ -1885,6 +1891,7 @@ struct desk_box desk_title_code_box(const struct desktop *, int code);
 int desk_task_pages(const struct desktop *,int *capacity,int *page);
 struct desk_box desk_task_pager(const struct desktop *,int direction);
 struct desk_box desk_task_button(const struct desktop *, int index);
+void desk_task_buttons(const struct desktop *, struct desk_box out[DESK_CLIENTS]);   /* fx-uiperf round 2: every desk_task_button at once */
 struct desk_box desk_quick_launch_button(const struct desktop *);
 struct desk_box desk_menu_box(const struct desktop *);
 int32_t desk_menu_row(const struct desktop *);
@@ -2324,6 +2331,8 @@ int desk_reveal_concealed(struct desktop *);
 int desk_reveal_presentable(const struct desktop *);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
+int desk_animation_place_ahead(const struct desktop *, unsigned refreshes, struct desk_box *box, int *alpha);   /* fx-uiperf round 2 */
+int desk_hold_first_wait(struct desktop *) __attribute__((weak));   /* fx-uiperf round 2: compositor.c */
 uint64_t desk_sprite_budget_px(const struct desktop *);
 uint64_t desk_sprite_cap_px(const struct desktop *, int filtered);   /* fx-animsmooth: a capped path's largest image */
 uint64_t desk_sprite_stage_ps(void);   /* fx-anim3d round 2: a sprite hold's first staging rate (ps a pixel) */

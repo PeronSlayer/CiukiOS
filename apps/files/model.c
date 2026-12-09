@@ -289,10 +289,9 @@ char fm_drive_letter(const char *path)
     if (!path || path[0] != '/') return 0;
     int volume=fm_volume(path);return volume>='A' && volume<='Z' ? (char)volume : 0;
 }
-struct volumes { struct fm_meta meta[26]; uint32_t seen; };
 static int collect_volume(const char *name, const struct fm_meta *meta, void *ctx)
 {
-    struct volumes *v = ctx;
+    struct fm_volume_set *v = ctx;
     unsigned letter = fold((unsigned char)name[0]);
     if (meta->type != FM_DIR || !name[0] || name[1] || letter < 'a' || letter > 'z' || letter == 'c') return 0;
     uint32_t bit = 1u << (letter - 'a');
@@ -301,26 +300,35 @@ static int collect_volume(const char *name, const struct fm_meta *meta, void *ct
     v->meta[letter - 'a'] = *meta;
     return 0;
 }
+int fm_volumes_read(const struct fm_vfs *fs, struct fm_volume_set *v)
+{
+    memset(v, 0, sizeof(*v));
+    int r = fs->stat_path(fs->ctx, "/", &v->root);
+    if (r) return r;
+    r = fs->list(fs->ctx, "/mnt", FM_LIST_NAMES_ONLY, collect_volume, v);
+    return r && r != -ENOENT ? r : 0;
+}
 
 /* fx-17b: slots lists drives that exist without a mounted medium (a floppy
  * drive with no diskette: Windows 98 My Computer always shows A:). Such an
  * entry has dev 0. Order: A:, B:, C:, then D:..Z:. */
-int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void *ctx)
+int fm_volumes_emit(const struct fm_volume_set *v, uint32_t slots, fm_emit emit, void *ctx)
 {
-    struct fm_meta meta;
-    int r = fs->stat_path(fs->ctx, "/", &meta);
-    if (r) return r;
-    struct volumes v = {0};
-    r = fs->list(fs->ctx, "/mnt", FM_LIST_NAMES_ONLY, collect_volume, &v);
-    if (r && r != -ENOENT) return r;
+    int r;
     for (unsigned letter = 'a'; letter <= 'z'; letter++) {
         char drive[] = {(char)(letter - 'a' + 'A'), ':', 0};
-        if (letter == 'c') { if ((r = emit("C:", &meta, ctx))) return r; continue; }
+        if (letter == 'c') { if ((r = emit("C:", &v->root, ctx))) return r; continue; }
         uint32_t bit = 1u << (letter - 'a');
-        if (v.seen & bit) { if ((r = emit(drive, &v.meta[letter - 'a'], ctx))) return r; }
+        if (v->seen & bit) { if ((r = emit(drive, &v->meta[letter - 'a'], ctx))) return r; }
         else if (slots & bit) { struct fm_meta absent = {.type = FM_DIR}; if ((r = emit(drive, &absent, ctx))) return r; }
     }
     return 0;
+}
+int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void *ctx)
+{
+    struct fm_volume_set v;
+    int r = fm_volumes_read(fs, &v);
+    return r ? r : fm_volumes_emit(&v, slots, emit, ctx);
 }
 int fm_volumes(const struct fm_vfs *fs, fm_emit emit, void *ctx) { return fm_volumes_slots(fs, 0, emit, ctx); }
 
@@ -789,7 +797,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
     }
     if (!path[0]) {
         memset(l, 0, sizeof(*l));
-        r = fm_volumes_slots(fs, slots, collect, l);
+        r = m && m->volumes ? fm_volumes_emit(m->volumes, slots, collect, l) : fm_volumes_slots(fs, slots, collect, l);
         struct fm_meta launcher={.type=FM_OTHER};
         for (unsigned i=0;!r && i<sizeof(computer_names)/sizeof(*computer_names);i++) r=collect(computer_names[i],&launcher,l);
         if (r) { fm_entries_free(l->entries); memset(l, 0, sizeof(*l)); }

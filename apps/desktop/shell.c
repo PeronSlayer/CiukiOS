@@ -6125,14 +6125,29 @@ unsigned desk_shell_occluders(const struct desktop *d,struct desk_box *boxes)
  * (the list view's WM_SETFOCUS/WM_KILLFOCUS repaint). */
 static int tooltip_visible(const struct desktop *d)
 { return d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open && !d->sh.levels; }
+/* fx-uiperf round 2: what a task button's icon is drawn from (client_pixels at the button's size): a Win32
+ * window's own icon (DESK_V3_WINDOW_ICON), else its icon name. The reconcile compares it on every turn for
+ * every button; client_icon's catalogue searches (2-3 us a window on the host model) are needed only for a
+ * window without an icon of its own. */
+static const void *task_icon_key(const struct desktop *d, int i)
+{
+    const struct desk_client *c = &d->clients[i]; int size = desk_scale(16);
+    if (size == 16 && (c->v3_icon_mask & 1u)) return c->v3_icon16;
+    if (size == 32 && (c->v3_icon_mask & 2u)) return c->v3_icon32;
+    return client_icon(d, i);
+}
 void desk_shell_reconcile(struct desktop *d)
 {
     bind_shell(d);
+    /* fx-uiperf round 2: the task buttons' places in one pass (desk_task_buttons), not desk_task_button per slot.
+     * Static: 5 KiB, over the 4 KiB frame limit; the reconcile runs on the desktop's loop thread only. */
+    static struct desk_box task_boxes[DESK_CLIENTS];
+    desk_task_buttons(d,task_boxes);
     for (int i=0;i<DESK_CLIENTS;i++) {
-        struct desk_task_shown now={.box=desk_task_button(d,i)}, *was=&d->task_shown[i];
+        struct desk_task_shown now={.box=task_boxes[i]}, *was=&d->task_shown[i];
         const struct desk_client *c=&d->clients[i];
         if (now.box.w>0) {
-            now.icon=client_icon(d,i);
+            now.icon=task_icon_key(d,i);
             now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash || c->flash_tray) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
             snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);

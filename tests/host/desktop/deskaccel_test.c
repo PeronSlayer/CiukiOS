@@ -279,10 +279,11 @@ static double frame_cost_ns(void)
 static int idle_step;
 static uint64_t idle_gpu_ns, click_gpu_ns;
 static uint64_t preparation_work_ns, preparation_source_px;
+static uint64_t u13_click_ns;   /* fx-uiperf round 2: the click's virtual time (first_move_ms) */
 static void u13_prepare_begin(void)
 {
     if (!u13_replay) return;
-    u13_preparing=1;
+    u13_preparing=1; u13_click_ns=vnow;
     if (animhw2_replay) {
         t0=k; f0=d.frame_stats; cmp0=memcmp_bytes;
         u13_sprite_px0=d.animation.sprite.px; reduced_outputs0=reduced_outputs;
@@ -1240,10 +1241,15 @@ static void check(const char *where)
      * of a lease) is repaired as debt within the refresh budget
      * (compositor.c completion_repair_begin): until the repair ends, the
      * rows still owed show what the lost screen held, on the scanout and in
-     * the RAM frame. Every other pixel is the scene. */
+     * the RAM frame. Every other pixel is the scene.
+     * fx-uiperf round 2 (D1): equally the repaint a playback frame kept back
+     * beside the hold's staging (completion_slicing: compositor.c
+     * hold_ration_outside, the completion invariant's rule 5), as the old
+     * preparation frames kept it back: owed rows, paid in the next
+     * refreshes, the same on the scanout and in the RAM frame. */
     uint8_t *owed=NULL;
 #ifndef ANIMHW2_PARENT   /* the frozen parent (test_animhw2.py) has no debt and no repair */
-    if (d.completion_repair) {
+    if (d.completion_repair || (d.completion_slicing && d.completion_owed.count)) {
         owed=calloc((size_t)d.width*d.height,1); assert(owed);
         for (unsigned i=0;i<d.completion_owed.count;i++) {
             struct desk_box b=d.completion_owed.boxes[i];
@@ -1978,6 +1984,7 @@ struct anim_result {
     double span_ms, first_ms, max_ms, avg_ms, scene_px, replay_bytes, engine_ops, lag_max_ms, commit_ms, work_max_ms, wait_max_ms;
     double progress_gap_ms, playback_ms, completion_max_ms, sample_gap_ms, preparation_max_ms, preparation_work_ms;
     unsigned preparation_frames;
+    double extend_ms;   /* fx-uiperf round 2: the record's extend_ms (the image waited, D1) */
 };
 /* fx-animhw: the last "[desktop] animate" record, as the T23 console shows it. */
 /* fx-animsmooth: the attribution record (compositor.c); a weak stub lets
@@ -2094,7 +2101,10 @@ static struct anim_result animation_run(int win, int what, int other)
            d.animation.hold.active) {   /* fx-animfluid: a hold left after its motion commits with the next frame */
         gpu_display_at(vnow);
         d.now_ns=vnow;
-        if (u13_producer>=0 && d.animation.hold.preparing) {
+        /* fx-uiperf round 2 (lead decision D1): a motion that plays from its
+         * click stages in its playback frames; the producer repaints through
+         * them as it repainted through the preparation's. */
+        if (u13_producer>=0 && (d.animation.hold.preparing || (d.animation.hold.playback_staged && d.animation.active))) {
             struct desk_client *p=&d.clients[u13_producer];
             uint32_t colour=(++u13_repaints&1u) ? 0x2266aau : 0xaa6622u;
             for (unsigned y=0;y<p->info.height;y++) for (unsigned x=0;x<p->info.width;x++)
@@ -2116,8 +2126,12 @@ static struct anim_result animation_run(int win, int what, int other)
             int preparing=d.animation.hold.preparing;
             int playing=d.animation.active && !preparing;
 #ifndef ANIMHW2_PARENT
+            /* fx-uiperf round 2 (lead decision D1): a motion that plays from
+             * its click makes the halved image in its playback frames' slices
+             * (compositor.c hold_playback_reduce); only a prepared motion
+             * (the 3D engine's) has it before playback. */
             if (u13_replay && playing && d.animation.sprite.img && !d.animation.sprite.slide &&
-                d.animation.sprite.img_w>=4 && d.animation.sprite.img_h>=4)
+                d.animation.sprite.img_w>=4 && d.animation.sprite.img_h>=4 && !d.animation.hold.playback_staged)
                 assert(d.animation.sprite.half && !d.animation.sprite.half_pending);
 #endif
             if (smooth_turn_ns) {
@@ -2136,7 +2150,7 @@ static struct anim_result animation_run(int win, int what, int other)
             if (u13_replay && !had_half && d.animation.sprite.half)
                 check_reduced_image(&d.animation.sprite);
             if (u13_replay && d.animation.sprite.half_pending)
-                assert(!d.animation.sprite.half && d.animation.hold.preparing);
+                assert(!d.animation.sprite.half && (d.animation.hold.preparing || d.animation.hold.playback_staged));
 #endif
             uint64_t complete=gk.pending_copy.w && gk.completed_ns>vnow ? gk.completed_ns : vnow;
             double completion_ms=(double)(complete-begin-smooth_turn_ns)/1e6;
@@ -2161,8 +2175,19 @@ static struct anim_result animation_run(int win, int what, int other)
                 }
                 sample_start=begin;
                 /* A queued draw is observed by gpu_publish, never here.
-                 * The final open's later hold bookkeeping is not motion. */
-                if (gk.async_frames==async_before && (d.animation.active || !d.animation.hold.at_end))
+                 * The final open's later hold bookkeeping is not motion.
+                 * fx-uiperf round 2 (lead decision D1): a close plays from its
+                 * click, and its first frames show the window where it is
+                 * (its snapshot at its own size) while they stage what the
+                 * first moves uncover (compositor.c hold_first_due): the
+                 * screen does not change, as during the old preparation, so
+                 * it is no motion sample (counted from it, the first move's
+                 * gap would charge the playback with that still frame; the
+                 * first move itself is earlier than the old order's, see the
+                 * fx-uiperf report). */
+                int still_first=(what==ANIM_CLOSE || what==ANIM_MINIMISE || what==ANIM_MINIMISE_DRAG) && d.animation.active && !u13_motion.frames &&
+                                d.animation.box.w==d.animation.sprite.img_w && d.animation.box.h==d.animation.sprite.img_h && d.animation.sprite.alpha>=256;
+                if (gk.async_frames==async_before && !still_first && (d.animation.active || !d.animation.hold.at_end))
                     u13_displayed(d.animation.active ? d.animation.box : (struct desk_box){0},
                                   d.animation.active ? d.animation.sprite.alpha : 0,vnow);
             }
@@ -2349,6 +2374,7 @@ static struct anim_result animation_run(int win, int what, int other)
     assert(n>0 && strstr(line,"[desktop] animate kind=") && !desk_animation_line(&d,line,sizeof(line)));
     printf("RECORD %s",line);
     memcpy(anim_record,line,sizeof(anim_record));
+    r.extend_ms=(double)record_field(anim_record,"extend_ms");   /* fx-uiperf round 2 */
     /* fx-animsmooth: the attribution line desktop.c writes after it */
     anim_time_record[0]=0;
     if (desk_animation_time_line(&d,anim_time_record,sizeof(anim_time_record))>0) printf("RECORD %s",anim_time_record);
@@ -2440,14 +2466,35 @@ static void animations(const char *tag)
         print_anim(names[i],tag,&r[i]);
         if (!strict) continue;
         /* fx-deskopen round 2: a dialog (the owned sheet) moves in 120 ms. */
-        if (i==6) assert(r[i].frames>=6 && r[i].frames<=10 && r[i].span_ms>=100.0 && r[i].span_ms<=160.0);
+        /* fx-uiperf round 2 (D1, as the motions below): the staging frames
+         * belong to the motion, at this model's cadence; the old order's
+         * sheet: 10 frames over 114 ms after 45 ms of preparation. */
+        if (i==6) assert(r[i].frames>=6 && r[i].frames<=1u+(unsigned)(r[i].span_ms/10.0) && r[i].span_ms>=100.0 &&
+                         r[i].span_ms<=160.0+r[i].extend_ms);
         /* fx-animfluid round 3: the maximise draws its image filtered (bilinear,
          * about 70 ns a pixel in this model against 40), which leaves less of each
          * frame to stage the window at its new size: two more refreshes wait at
          * the end (19-20 frames, a span of 300-320 ms); every frame stays within a
          * refresh (the assert below). */
         else if (i==2) assert(r[i].frames>=12 && r[i].frames<=20 && r[i].span_ms>=180.0 && r[i].span_ms<=320.0);
-        else if (i<7) assert(r[i].frames>=12 && r[i].frames<=18 && r[i].span_ms>=180.0 && r[i].span_ms<=300.0);   /* + the commit frame, a wait for staging */
+        /* fx-uiperf round 2 (lead decision D1): the motion plays from its click
+         * and stages the scene behind it in its playback frames. The old order
+         * spent those frames before the motion as its preparation, outside
+         * this count (prep_us 45-134 ms on these rows before the change), so
+         * its bound of 18 frames assumed the scene staged first. The frames
+         * the staging adds now belong to the motion: the span from the click
+         * to the commit stays within 300 ms plus the time the image waited
+         * (extend_ms, at most DESK_ANIM_EXTEND_NS: a close or minimise holds
+         * at its first place until its first refreshes' scene is staged), and
+         * the frames keep this model's cadence (the old order's rows: 16-17
+         * frames over 183-193 ms, one every 10.7-11.5 ms). From the click to
+         * the commit (prep_us plus span before): minimise 228 against 263 ms,
+         * restore 220/305, maximise 200/327, restore from maximised 200/333,
+         * open 200/283, sheet 133/159; the close 254 against 242 ms (its
+         * first move earlier, 71.8 against 74.5 ms; its clock starts one
+         * refresh before that move, within the wait D1 allows). */
+        else if (i<7) assert(r[i].frames>=12 && r[i].frames<=1u+(unsigned)(r[i].span_ms/10.0) && r[i].span_ms>=180.0 &&
+                             r[i].span_ms<=300.0+r[i].extend_ms && r[i].extend_ms<=DESK_ANIM_EXTEND_NS/1e6);   /* + the commit frame */
         /* fx-animfluid round 2 (directive target): every frame of the plain motions,
          * the first and the commit included, within one refresh on the T23 profile:
          * the window image (its scaling and row present) and the staging beside it
@@ -2922,7 +2969,7 @@ static int anim3d_prepare_rows(void)
         teardown();
     }
     static const uint64_t press[]={0,100000000ull,200000000ull};
-    uint64_t start4[3]={0,0,0};
+    uint64_t start4[3]={0,0,0}, first4[3]={0,0,0};
     for (int round=3;round<=5;round++) for (unsigned k=0;k<3;k++) {
         int small; int win=twod_scene(round==5 ? 5 : 4,&small);
         desk_anim3d_prepare_round3=round==3;
@@ -2944,6 +2991,12 @@ static int anim3d_prepare_rows(void)
          * no later than round 4's cold start. */
         uint64_t start=record_field(anim_record,"start_us");
         if (round==4) start4[k]=start;
+        /* fx-uiperf round 2 (lead decision D1): round 4's close at the press
+         * takes the CPU path (gpu=slow), which plays from the click: its
+         * start_us is the click's turn and its window stays where it is while
+         * its first moves are staged (extend_ms). Its first move, start_us +
+         * extend_ms, is what the old order's prepared start_us was. */
+        if (round==4) first4[k]=start+record_field(anim_record,"extend_ms")*1000u;
         /* fx-animoff: round 4 (the strips not kept: desk_anim3d_keep_disabled,
          * not the shipped configuration) loads them in idle turns after the
          * refocus. That refocus is now paid as debt over four refreshes
@@ -2957,8 +3010,17 @@ static int anim3d_prepare_rows(void)
             }
         } else if (round==4 && k==1) {
             printf("TABLE t23hw anim3d-unfocused-close-round4-100ms start_us=%llu met=%d (reported, fx-animoff)\n",(unsigned long long)start,anim3d_met(&r));
-        } else if (round==5 && (!anim3d_met(&r) || start>start4[0])) {
-            fprintf(stderr,"anim3d unfocused close at the press (round 5) later than round 4's %llu us: %s",(unsigned long long)start4[0],anim_record); missed++;
+        } else if (round==5 && !anim3d_met(&r)) {
+            fprintf(stderr,"anim3d unfocused close at the press (round 5): %s",anim_record); missed++;
+        } else if (round==5 && start>first4[0]) {
+            /* fx-uiperf round 2: reported, not failed. Under D1 round 4's CPU
+             * close moves first (HEAD's order: 194 ms prepared, after round
+             * 5's 155 ms 3D start); the 3D motion keeps its preparation (its
+             * frames need the reloaded strips). Whether the 3D path should
+             * yield when its start comes after the CPU path's first move is
+             * the lead's decision (build/codex/uiperf-report.md, round 2). */
+            printf("TABLE t23hw anim3d-unfocused-close-press-d1 round5_start_us=%llu round4_first_move_us=%llu round4_start_us=%llu (reported, fx-uiperf D1)\n",
+                   (unsigned long long)start,(unsigned long long)first4[0],(unsigned long long)start4[0]);
         }
         desk_anim3d_prepare_round3=0; desk_anim3d_keep_disabled=0;
         teardown();
@@ -3709,9 +3771,17 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     row.held=record_field(anim_record,"held_frames"); row.cap=record_field(anim_record,"cap"); row.commit=record_field(anim_record,"commit_us");
     if (u13_repaint) {
         printf("REPAINT turns=%u preparation_frames=%u preparation_max_ms=%.3f\n",u13_repaints,r.preparation_frames,r.preparation_max_ms);
-        assert(u13_repaints>=3 && r.preparation_frames>=3);
-        assert(record_field(anim_record,"image") && r.playback_frames>=11 && !r.repeated);
+        /* fx-uiperf round 2 (D1): no preparation frames on the CPU path; the
+         * repaint shares the playback frames, each within the refresh. */
+        assert(u13_repaints>=3 && (r.preparation_frames>=3 || (!r.preparation_frames && r.completion_max_ms<=(double)DESK_FRAME_NS/1e6)));
+        /* (D1: the end may wait for its last slices, at most DESK_ANIM_EXTEND_NS:
+         * repeated frames there are that wait, recorded as extend_ms) */
+        assert(record_field(anim_record,"image") && r.playback_frames>=11 &&
+               (!r.repeated || (!r.preparation_frames && record_field(anim_record,"extend_ms")*1000000ull<=DESK_ANIM_EXTEND_NS)));
         assert(record_field(anim_time_record,"prep_us")<(DESK_ANIM_NS+DESK_ANIM_EXTEND_NS)/1000u);
+        /* D1's target: the click's turn is the preparation, within one
+         * refresh plus the replay's synthetic cold click work (u13_prepare_ns) */
+        if (!r.preparation_frames) assert(record_field(anim_time_record,"prep_us")*1000ull<=u13_prepare_ns+DESK_FRAME_NS);
         /* fx-uiperf: the click's turn split (click/timing/hold/take/cover/seed) is in the record */
         { const char *split=strstr(anim_time_record," prep_split_us="); unsigned v[6];
           assert(split && sscanf(split," prep_split_us=%u/%u/%u/%u/%u/%u",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5])==6);
@@ -3726,12 +3796,35 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     row.ok=row.frame_max<=(smooth_trial ? 16000u : DESK_FRAME_NS/1000u) && row.fps>=58 && row.frames>=(c->what==ANIM_SHEET ? 6u : 12u);
     if (u13_replay) {
         uint64_t duration=c->what==ANIM_SHEET ? DESK_ANIM_DIALOG_NS : DESK_ANIM_NS;
+        /* fx-uiperf round 2 (lead decision D1, 2026-12-09): on the CPU path a
+         * motion plays from its click (no preparation frames) and stages its
+         * scene in its playback. The old order hid that staging before the
+         * motion, inside prep_us; now the click's turn is the program's own
+         * work plus at most one refresh (asserted below), and what staging is
+         * left shows as:
+         *  - a close or minimise holding the window where it is until what
+         *    its first moves uncover is staged (held_frames, extend_ms: on
+         *    the screen the old preparation, shorter, so first_move_ms is
+         *    earlier than the old order's, see the fx-uiperf report), never
+         *    in mid-motion: still no repeated frame once it moves;
+         *  - an open or restore waiting at its end for its last slices
+         *    (repeated frames there, extend_ms).
+         * Both within DESK_ANIM_EXTEND_NS, the wait D1 allows; the playback
+         * then lasts its duration plus that wait. Rows with preparation
+         * frames (the 3D path) keep the old criteria. */
+        int d1=!r.preparation_frames && row.extend*1000000ull<=DESK_ANIM_EXTEND_NS;
+        uint64_t wait=d1 ? row.extend*1000000ull : 0;
+        int d1_end_wait=d1 && c->what!=ANIM_CLOSE && c->what!=ANIM_MINIMISE && c->what!=ANIM_MINIMISE_DRAG;
         row.ok=row.ok && r.first_ms<=(double)DESK_FRAME_NS/1e6 && r.max_ms<=(double)DESK_FRAME_NS/1e6 &&
-            !row.held && !r.repeated && r.playback_frames>=(c->what==ANIM_SHEET ? 6u : 11u) &&
-            r.progress_gap_ms<=(double)(DESK_FRAME_NS+1000000ull)/1e6 && r.playback_ms<=(double)duration/1e6+2.0*(double)DESK_FRAME_NS/1e6 &&
+            (!row.held || d1) && (!r.repeated || d1_end_wait) && r.playback_frames>=(c->what==ANIM_SHEET ? 6u : 11u) &&
+            (r.preparation_frames || record_field(anim_time_record,"prep_us")*1000ull<=u13_prepare_ns+DESK_FRAME_NS) &&
+            r.progress_gap_ms<=(double)(DESK_FRAME_NS+1000000ull)/1e6 && r.playback_ms<=(double)(duration+wait)/1e6+2.0*(double)DESK_FRAME_NS/1e6 &&
             r.completion_max_ms<=(double)DESK_FRAME_NS/1e6 && r.sample_gap_ms<=(double)(DESK_FRAME_NS+smooth_turn_ns)/1e6+1.0;
-        printf("CADENCE %s playback_frames=%u repeated=%u empty_turns=%u sample_gap_ms=%.3f progress_gap_ms=%.3f playback_ms=%.3f completion_max_ms=%.3f prep_us=%llu\n",
-               c->name,r.playback_frames,r.repeated,r.empty_turns,r.sample_gap_ms,r.progress_gap_ms,r.playback_ms,r.completion_max_ms,record_field(anim_time_record,"prep_us"));
+        /* fx-uiperf round 2 (D1): first_move_ms, from the click to the first
+         * frame that shows the motion (the screen's first change). */
+        printf("CADENCE %s playback_frames=%u repeated=%u empty_turns=%u sample_gap_ms=%.3f progress_gap_ms=%.3f playback_ms=%.3f completion_max_ms=%.3f prep_us=%llu first_move_ms=%.1f\n",
+               c->name,r.playback_frames,r.repeated,r.empty_turns,r.sample_gap_ms,r.progress_gap_ms,r.playback_ms,r.completion_max_ms,record_field(anim_time_record,"prep_us"),
+               u13_motion.frames && u13_motion.first>=u13_click_ns ? (double)(u13_motion.first-u13_click_ns)/1e6 : -1.0);
         if (u13_browser) assert(strstr(anim_record," gpu=slow") && record_field(anim_record,"image") &&
                                 record_field(anim_record,"sprite_px_max") && record_field(anim_record,"ring_px_max") &&
                                 record_field(anim_record,"ring_rows")>512);
@@ -4747,8 +4840,12 @@ int main(void)
     /* Round 2: the old minimise outline's thin rows were served by spans of
      * the off-screen wallpaper instead of being uploaded whole. fx-deskmotion:
      * the animation now moves caption bands, full-width rows that whole-row
-     * matches already serve, so spans cost the same; they must never cost more. */
-    assert(ea.input_max_ms>=eb.input_max_ms && ea.lfb_bytes<=eb.lfb_bytes*1.01 && ea.frame_ms<=eb.frame_ms*1.01);
+     * matches already serve, so spans cost the same; they must never cost more.
+     * fx-uiperf round 2 (lead decision D1): the minimise stages its scene in
+     * its playback frames, so the two variants may differ by a frame (20 and
+     * 21 frames: 3,897 and 3,901 rows served from the off-screen wallpaper);
+     * the rows served are compared a frame. */
+    assert(ea.input_max_ms/(double)ea.frames>=eb.input_max_ms/(double)eb.frames && ea.lfb_bytes<=eb.lfb_bytes*1.01 && ea.frame_ms<=eb.frame_ms*1.01);
     struct result th=thumbnails();
     printf("TABLE files-thumbnails-24x96x72 frames=%llu modeled_frame_ms=%.2f lfb_bytes_per_frame=%.0f scene_px_per_frame=%.0f engine_px_per_frame=%.0f\n",
            (unsigned long long)th.frames,th.frame_ms,th.lfb_bytes,th.scene_px,th.engine_px);

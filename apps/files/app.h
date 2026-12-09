@@ -416,6 +416,13 @@ struct files_app {
     struct files_drive_label drive_labels[26];
     char remote_drives[26][FM_PATH];
     struct files_space { uint64_t total, free; unsigned known; uint32_t generation; } volume_spaces[26];
+    /* fx-uiperf round 2: a scan's one volume enumeration (scan_volumes); a
+     * window's first rows hand theirs to the SCAN_TREE that follows them. */
+    struct fm_volume_set volumes; int volumes_valid, volumes_handoff;
+    /* fx-uiperf round 2: the subfolders of the directories a window's first
+     * rows listed (fm_canonical's ancestors, the folder itself), kept by the
+     * scan and handed to the SCAN_TREE after it (files_dirs_*, app.c). */
+    struct files_dirs *dirs, *dirs_handoff;
     int (*network_targets)(char [26][FM_PATH]);
     int (*media_label)(unsigned drive, char out[33]);
     /* fx-autorun: label plus AutoPlay verb (files.c: ap_drive_info); when
@@ -527,6 +534,7 @@ struct files_app {
     int property_have_info, property_have_version;
     uint32_t property_common, property_either;
     int view_loaded;
+    int session_window;   /* fx-uiperf round 2: counted in app.c files_windows_open (files_setup .. files_destroy) */
     unsigned view_generation;   /* fx-sshchk round 5: du_setting_generation(SHELLSTATE) of the view loaded */
     unsigned column_keys[DU_COLUMNS];
     int options_reset, options_like;

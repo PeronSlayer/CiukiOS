@@ -143,9 +143,21 @@ void u32_region_add(struct u32_region *r, RECT add) {
  * region a paint (WM_PAINT is synthesized once for all invalidations,
  * BeginPaint gets their union). Here at most U32_WIRE_RECTS rectangles
  * leave per frame: beyond that the pair whose bounding box adds the fewest
- * pixels is joined first (composing those costs less than the message and
- * present saved: 145 ns a pixel on the trial machine). A few rectangles
- * still leave exact. The union covers every damaged pixel. */
+ * pixels is joined first. A few rectangles still leave exact. The union
+ * covers every damaged pixel.
+ * fx-uiperf round 2 (D5), the price of the constant on the trial machine:
+ * - a rectangle sent costs 0.33 ms (message) + 0.57 ms (its present), 0.90 ms;
+ * - a pixel composed and presented costs 132 ns (least-squares fit of
+ *   composite_ms + present_ms over the 292 turn-cost records of boot 159:
+ *   3.75 ms a frame + 132 ns a scene pixel);
+ * - so joining two rectangles pays while their bounding box adds fewer than
+ *   0.90 ms / 132 ns, about 6,800 pixels (the progress bar's 1x20 columns
+ *   and the file-name runs add a few hundred);
+ * - joining everything into one box would add whole dialogs (400 x 300 =
+ *   120,000 pixels, 15.8 ms) when the bar and the file name are far apart.
+ * Four bounds the per-frame cost of a window's damage at 3.6 ms of messages
+ * and presents (the 18 boxes a frame measured cost 16 ms) while the greedy
+ * join keeps the pixels added to the fewest. */
 #define U32_WIRE_RECTS 4u
 static long long rect_area(RECT r) { return (long long)(r.right - r.left) * (long long)(r.bottom - r.top); }
 void u32_region_coalesce(struct u32_region *r, UINT max) {

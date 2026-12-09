@@ -658,6 +658,7 @@ struct launch_job {
     int error;
     uint32_t env_sig;   /* fx-filesresident: FNV-1a of the environment strings, nonzero */
     int files_host;     /* fx-filesresident: this launch starts the resident Files */
+    int files_prestart; /* fx-uiperf round 2 (D2): ... at session idle (no client slot, no completion notice) */
     int host_child[1+DESK_FILES_SPARES]; unsigned host_children;   /* the child's ends, closed after the spawn */
 };
 static struct {
@@ -857,7 +858,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     const char *argv[LAUNCH_ARGV]={program->name};
     unsigned at=1;
     /* The program record grants the window channel (catalog.h; f6-19: also NetSurf). */
-    if (graphical) argv[at++]="--channel-fd=3";
+    if (graphical && !d->launch_files_prestart) argv[at++]="--channel-fd=3";   /* fx-uiperf round 2: an idle start has no window */
     /* The scenario's program gets --test=<its name> (apps/desktop/gate.h scenarios). */
     if (graphical && d->app_test && kind==d->app_test) argv[at++]=kind==DESK_APP_NOTE ? "--test=ciuknote" : "--test=files";
     /* f2-33: only the Task Manager receives the delegated termination
@@ -877,6 +878,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     if (d->launch_files_host && graphical && kind==DESK_APP_FILES) {
         snprintf(host_fds,sizeof(host_fds),"--host-fds=%d,%d,%u",DESK_FILES_HOST_FD,DESK_FILES_SPARE_FD,DESK_FILES_SPARES);
         argv[at++]=host_fds;
+        if (d->launch_files_prestart) argv[at++]="--host-only";   /* fx-uiperf round 2 (D2) */
     }
     /* Run dialog: the typed arguments after the desktop's own. */
     if (d->launch_argv[0]) for (unsigned k=0; k<CIUKI_ARGV_MAX && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
@@ -1183,6 +1185,72 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     desk_dos_pipe_started(d,child,&d->launch_request,(uint32_t)pid);
     return pid;
 }
+/* fx-uiperf round 2 (lead decision D2): the session's resident Files starts at session idle, so the first folder window
+ * opens in the running process (launch_files_host), as Windows 98's folder windows are threads of the Explorer that
+ * runs from logon (Raymond Chen, The Old New Thing, 2011-03-25; ReactOS browseui desktopipc.cpp: docs/design/
+ * files-explorer-performance.md round 7). Trial upd13t boot 159: the first Files window of the session spent most of
+ * its open in the process start (spawn, ELF load, toolkit setup), which the resident host already did.
+ * Never before the logon handed the console over and the first desktop frame was presented, nor before the StartUp
+ * programs began; only after DESK_FILES_PRESTART_QUIET_NS without input, launch in flight, motion, power sequence,
+ * game lease, screen saver or memory notice, and at most DESK_FILES_PRESTARTS times a session (a host that exits or
+ * is retired is started again at a later idle). The same process, connection and spares as the first folder window's
+ * start (launch_files_host_spawn), so its memory is what that window's process held, without the window: the host
+ * records its resident size ("[files] host resident when=idle"). No client slot: the desktop only sends there. */
+#define DESK_FILES_PRESTART_QUIET_NS 3000000000ull
+#define DESK_FILES_PRESTART_RETRY_NS 60000000000ull
+#define DESK_FILES_PRESTARTS 3u
+static uint64_t files_prestart_quiet_ns, files_prestart_ns;
+static unsigned files_prestarts;
+static int files_host_prestart(struct desktop *d)
+{
+    uint64_t now=d->now_ns;
+    int quiet=now && d->shell && d->launch_async && launcher.started && !d->files_host_on && !d->power.state &&
+              !d->launch_files_private && !d->app_test && d->presents && d->frame_valid && !d->reveal.armed &&
+              d->startup.done && !launcher.ui_owned && !d->saver_active && !d->v3_lease_state && !desk_session_busy(d) &&
+              !d->animation.active && !d->animation.hold.active && !d->copy_pending && !d->sh.lowres.memory_active &&
+              !d->sh.lowres.memory_pending && (!d->logon_session || (desk_logon_ready_sent() && desk_logon_programs_ready())) &&
+              !d->launch_arg && !d->launch_argv[0] && !d->launch_cwd && !d->launch_pipe_on &&
+              files_prestarts<DESK_FILES_PRESTARTS && (!files_prestart_ns || now-files_prestart_ns>=DESK_FILES_PRESTART_RETRY_NS) &&
+              (!d->last_input_ns || now<d->last_input_ns || now-d->last_input_ns>=DESK_FILES_PRESTART_QUIET_NS);
+    if (!quiet) { files_prestart_quiet_ns=0; return 0; }
+    if (!files_prestart_quiet_ns) { files_prestart_quiet_ns=now; return 0; }
+    if (now-files_prestart_quiet_ns<DESK_FILES_PRESTART_QUIET_NS) return 0;
+    files_prestart_quiet_ns=0;
+    const struct desk_program *program=NULL;
+    for (unsigned k=0;k<d->program_count && !program;k++) if (!strcmp(d->programs[k].name,"files")) program=&d->programs[k];
+    int child=-1;
+    for (int j=0;j<DESK_CLIENTS && child<0;j++) if (!d->children[j].pid && !d->children[j].pending) child=j;
+    struct launch_job *job=NULL; unsigned slot=0;
+    for (unsigned i=0;i<DESK_LAUNCH_JOBS && !job;i++) if (!(launcher.ui_owned&(1ull<<i))) { job=&launcher.jobs[i]; slot=i; }
+    if (!program || child<0 || !job) return 0;
+    files_prestarts++; files_prestart_ns=now;
+    memset(&d->launch_request,0,sizeof(d->launch_request));
+    d->launch_files_host=1; d->launch_files_prestart=1;
+    int error=launch_prepare(d,program,job);
+    d->launch_files_host=0; d->launch_files_prestart=0;
+    if (error || !launch_files_host_spawn(d,job)) {
+        if (!error) launch_pipe_close(job);
+        char line[96]; int n=snprintf(line,sizeof(line),"[desktop] files host prestart refused error=%d",error ? error : EMFILE);
+        if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+        return 0;
+    }
+    /* No window channel (--host-only): the host connection takes the mapping launch_prepare left for it. */
+    job->mapping[0]=job->mapping[--job->mappings];
+    job->files_prestart=1; job->click_ns=monotonic(); job->mark=NULL;
+    job->client=-1; job->child=child; job->channel=-1; job->child_fd=-1;
+    d->children[child].pending=1;
+    job->sequence=++launcher.sequence;
+    launcher.ui_prepared|=1ull<<slot;
+    launcher.ui_owned|=1ull<<slot;
+    if (!du_mailbox_trylock(&launcher.lock,&d->mailbox_retry)) {
+        for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) if (launcher.ui_prepared&(1ull<<i)) launcher.jobs[i].state=LAUNCH_QUEUED;
+        launcher.ui_prepared=0;
+        pthread_cond_signal(&launcher.changed); pthread_mutex_unlock(&launcher.lock);
+    }
+    char line[96]; int n=snprintf(line,sizeof(line),"[desktop] files host prestart attempt=%u spares=%u",files_prestarts,DESK_FILES_SPARES);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    return 1;
+}
 /* One line per worker launch, also in quiet boots (the trial had none):
  * the queue wait from the click and the kernel's spawn time. */
 static void launch_timing_record(const struct launch_job *job)
@@ -1301,7 +1369,7 @@ static unsigned launch_service(struct desktop *d)
         if (!next) break;
         count++;
         launch_timing_record(job);
-        close(job->child_fd);
+        if (job->child_fd>=0) close(job->child_fd);   /* fx-uiperf round 2: an idle Files start has none */
         launch_pipe_close(job);
         d->children[job->child].pending=0;
         struct desk_client *c=job->client>=0 ? &d->clients[job->client] : NULL;
@@ -1310,7 +1378,7 @@ static unsigned launch_service(struct desktop *d)
             if (job->files_host) desk_files_host_retire(d,"spawn");   /* fx-filesresident */
             if (live) desk_drop_client(d,job->client); /* a dropped slot already closed its channel */
             (void)launch_failed(&job->program,job->error,"spawn");
-            desk_launch_completed(d,&job->request,job->program.name,-job->error);
+            if (!job->files_prestart) desk_launch_completed(d,&job->request,job->program.name,-job->error);
             continue;
         }
         uint32_t pid=(uint32_t)job->pid;
@@ -1322,7 +1390,7 @@ static unsigned launch_service(struct desktop *d)
             /* Keep the request time: a slow spawn must also time out. */
         }
         if (!gone) d->children[job->child].pid=pid;
-        desk_launch_completed(d,&job->request,job->program.name,(int)pid);
+        if (!job->files_prestart) desk_launch_completed(d,&job->request,job->program.name,(int)pid);
         desk_dos_pipe_started(d,job->child,&job->request,pid);
         if (gone) { desk_schedsvc_exited(d,pid,exit_status); desk_printconn_exited(d,pid,exit_status); }
         if (gone && live) desk_drop_client(d,job->client);
@@ -6486,6 +6554,7 @@ int main(int argc, char **argv)
         }
         launch_pending(d);
         launch_service(d);   /* fx-8: bind or report spawns the launcher worker completed */
+        if (!gate) (void)files_host_prestart(d);   /* fx-uiperf round 2 (D2): the resident Files at session idle */
         desktop_watchdog_work(d); desktop_stage(STALL_SHELL);
         if (d->sh.want_reload&1) desktop_input_pending();
         shell_service(d);

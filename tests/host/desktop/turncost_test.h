@@ -621,9 +621,67 @@ static void tc_replay(unsigned rate, unsigned seconds, size_t game_mib)
            (double)after.busy_cycles / ((double)after.cycles / ((double)after.ns / 1000.0)) / after.turns);
     free(tc_game); tc_game = NULL;
 }
+/* fx-uiperf round 2: the frame decision's fixed work (the turn-cost record's "frame-prep": desk_scene_reconcile,
+ * the shell's reconcile with it) on a shell desktop with 1 and with 16 windows, one call a turn and the cache
+ * made cold between turns as above. Trial upd13t boot 159, the Wise installer's progress: frame-prep 112 ms in
+ * 105 turns (1.07 ms a turn), 42 frames in 2,024 ms. The shell's reconcile placed each task button with
+ * desk_task_button (two passes over the 320 client slots, the toolbar walked twice) and the frame reconcile hit-
+ * tested the title buttons with a pass over the slots for each shown window: the cost grew with the windows
+ * shown times the 320 slots, and the task buttons' change check looked up each window's icon name (catalogue
+ * searches) though a Win32 window's button shows its own icon. Now one pass places every button, one hit test
+ * serves every window and a window's own icon is its button's key, so the cost of 16 windows stays within
+ * twice the cost of one. */
+static double tc_frameprep_us(unsigned windows, unsigned turns)
+{
+    static struct desktop d;
+    fake_reset(); struct desk_ops ops = fake_ops;
+    desk_init(&d, &ops, 1024, 768); desk_shell_enable(&d); d.sh.gate = 0;
+    d.pixels = calloc(1024 * 768, 4); assert(d.pixels);
+    d.now_ns = monotonic();
+    for (unsigned k = 0; k < windows; k++) {   /* Win32 windows with their class icon, as the installer's GLBSInstall */
+        int peer = tc_peer(&d, 10 + (int)k, 60 + k), w = tc_window(&d, peer, 40 + (int)k, 1, 300, 200);
+        struct desk_client *c = &d.clients[w];
+        c->v3_icon16 = calloc(256 + 1024, sizeof(uint32_t)); assert(c->v3_icon16);
+        c->v3_icon32 = c->v3_icon16 + 256; c->v3_icon_mask = 3;
+    }
+    unsigned tasks = 0;
+    for (int i = 0; i < DESK_CLIENTS; i++) tasks += desk_task_visible(&d.clients[i]) && desk_scene_visible(&d, &d.clients[i]);
+    assert(tasks == windows);
+    for (int i = 0; i < DESK_CLIENTS; i++) desk_flush(&d, i);
+    desk_scene_reconcile(&d);   /* the first records what is shown */
+    for (int i = 0; i < DESK_CLIENTS; i++) {   /* every button is placed as desk_task_button places it */
+        struct desk_box b = desk_task_button(&d, i);
+        assert(!memcmp(&b, &d.task_shown[i].box, sizeof(b)));
+    }
+    uint64_t total = 0, best = UINT64_MAX;
+    for (unsigned t = 0; t < turns; t++) {
+        tc_play();
+        d.damage.count = 0;
+        uint64_t t0 = tc_ns(); desk_scene_reconcile(&d); uint64_t spent = tc_ns() - t0;
+        total += spent; if (spent < best) best = spent;
+    }
+    for (int i = 0; i < DESK_CLIENTS; i++) desk_drop_client(&d, i);
+    desk_render_release(&d); free(d.pixels); d.pixels = NULL;
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
+    d.sh.wall = d.sh.background = NULL; d.v3_links = NULL;
+    free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;
+    printf("FRAMEPREP windows=%u turns=%u reconcile_us=%.1f best_us=%.1f\n", windows, turns, total / 1000.0 / turns, best / 1000.0);
+    return total / 1000.0 / turns;
+}
+static void tc_frameprep(void)
+{
+    tc_game_size = 8u << 20; tc_game = calloc(1, tc_game_size); assert(tc_game);
+    double one = tc_frameprep_us(1, 400), many = tc_frameprep_us(16, 400);
+    free(tc_game); tc_game = NULL; tc_game_size = 0;
+    printf("FRAMEPREP ratio=%.2f\n", many / one);
+    assert(many <= 2.0 * one);
+    printf("PASS fx-uiperf frame-prep: the frame decision's reconcile costs %.1f us with 16 windows, %.1f us with 1 "
+           "(cold cache, this host): one pass places every task button\n", many, one);
+}
 static void test_turncost(const char *which)
 {
     if (!strcmp(which, "policy")) tc_policy();
+    else if (!strcmp(which, "frameprep")) tc_frameprep();
     else if (!strcmp(which, "replay")) tc_replay(150, 4, 8);
     else if (!strcmp(which, "replay-warm")) tc_replay(150, 4, 0);
     else if (!strcmp(which, "replay-200")) tc_replay(200, 4, 8);

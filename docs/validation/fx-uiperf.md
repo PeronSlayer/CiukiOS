@@ -310,3 +310,247 @@ All commands were run from the worktree root, one at a time, under `timeout 900 
 - **fx-ptdesk:** its `/* fx-ptdesk:` block in `compositor.c` is untouched.
 - **fx-resize:** no `apps/libdeskui` file and no app layout code changed.
 - **Not run (hard rules):** QEMU, image build, systemd-run.
+
+---
+
+# Round 2 (implementer, 2026-12-09)
+
+Base e0e8cadae (round 1 97bcd8861 plus the lead's merge of `wt/commitwait`). Directive: the "Round 2" section of
+`docs/directives/fx-uiperf.md`. fx-commitwait's kernel side (`devices.c`, `pager.c`) is untouched. Nothing here
+changes `abi.h` or a public SDK header. The only headers touched are internal: `apps/desktop/desktop.h`,
+`apps/desktop/desktop_icons_registry.h`, `apps/files/app.h`, `apps/files/model.h` and `apps/libdeskui/internal.h`.
+So `abi_layout_test.c`, the ABI section of `host_kernel_tests.sh` and `gen_api_reference.py` do not apply.
+No fx-ptdesk block exists in `apps/desktop`, and fx-resize's libdeskui layout and the apps' layout code are
+untouched.
+
+## D1: the motion starts at the click; the scene is staged during playback
+
+**Sources.**
+- `AnimateWindow` renders the window once into an off-screen snapshot (WM_PRINT) and plays it for `dwTime`
+  ("typically ... 200 milliseconds"), from the call, without waiting for the application to repaint. The minimise
+  caption animation (`DrawAnimatedRects`, `iMinAnimate`) never waits for a repaint either. The no-pre-delay reading
+  is an inference (research §3 found no source for any pre-delay):
+  - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-animatewindow
+  - https://techshelps.github.io/MSDN/WINUI/devdoc/live/pdui/windows_8e5z.htm
+  - https://devblogs.microsoft.com/oldnewthing/20090330-00/?p=18683
+  - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects
+- `SPI_GETANIMATION`/`MinAnimate`:
+  - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa
+- Notes: `build/codex/uiperf-research.md` §3.
+
+**What changed** (`apps/desktop/compositor.c`, `client.c`, `desktop.c`):
+- **The hold has two states.** A CPU-path motion now starts its playback (`playback_staged`) in the click's
+  refresh, from the snapshot the click already took. The hold's scene is staged in the playback frames, in the
+  time each frame leaves after its slice (`desk_hold_first_wait`, `sprite_hold_back`).
+- **The end waits for the last slices.** When the staged scene is not complete at the motion's end, the last
+  frame waits up to `DESK_ANIM_EXTEND_NS` (250 ms). The animate record reports this as `extend_ms`. The commit is
+  still one frame (fx-deskopen rule).
+- **The 3D path keeps its preparation (`preparing`).** Its frames sample strips that have to be reloaded first,
+  so it cannot play from the CPU snapshot. This needs a decision; see below.
+
+**The 227 ms synchronous step** (boot 159 `prep_us` 227 ms on the open). Found by code reading and the host model's
+`prep_split_us` stages. It was three costs paid in the click turn:
+1. **Two animation surfaces created in the click turn.** Each is 3 MiB (1024×768×32 bpp). They were created after
+   `desk_render_release` had freed the previous pair. Boot 159's window surfaces cost 16-19 ms per 1.6 MB to
+   create. Now `anim_pool_warm` refills the pool at idle, so the click finds them ready.
+2. **The display retrace anchor.** It took 10.1 ms of the 22.8 ms click turn on the fx-animhw2 model. It is now
+   taken at idle (`desk_accel_prepare_timing`), and the click turn reuses it.
+3. **The hold's synchronous staging.** It is now spread over the playback frames, as described above.
+
+**Host model** (`tests/host/desktop/deskaccel_test.c`, T23 1024×768 profile; parent is e0e8cadae's compositor):
+
+| motion | parent `prep_us` (ms) | fix `prep_us` | click to commit, fix / parent (ms) |
+| --- | --- | --- | --- |
+| minimise | 72.7 | 0 | 228 / 263 |
+| restore | 111.8 | 0 | 220 / 305 |
+| maximise | 125.9 | 0 | 200 / 327 |
+| restore from maximised | 133.4 | 0 | 200 / 333 |
+| open | 100.0 | 0 | 200 / 283 |
+| close | 51.6 | 0 | 254 / 242 (first move 71.8 / 74.5) |
+| sheet | 45.3 | 0 | 133 / 159 |
+
+- On the 3D path (fx-animhw2 rows: control, tasks, msconfig, welcome), `prep_us` falls from 159-182 ms to
+  80.0-80.6 ms for opens and repeated closes. The first move falls from 172-191 ms to 85-94 ms. The 80 ms left is
+  the strip reload the 3D frames need.
+- The target is `prep_us` within one refresh plus the program's own start. The CPU path meets it (0 µs). The 3D
+  path does not, by design (decision below).
+
+**Test expectations updated, with the reasoning in each test:**
+- `deskaccel_test.c`:
+  - `animation_run`/`animations` (fx-animfluid/fx-deskopen rows);
+  - `smooth_run` (fx-animsmooth rows: no preparation frames on the CPU path; `first_move_ms`; `extend_ms`);
+  - `anim3d_prepare_rows` (fx-animhw2: the 3D path still prepares);
+  - the t23hw close-at-press row, now reported (`TABLE t23hw anim3d-unfocused-close-press-d1`) instead of failed.
+- `deskopen_test.c` (fx-deskopen/fx-animoff):
+  - `preparation_liveness`, `preparing_geometry` and `finish_preparing`;
+  - the round 9 restore and loss completions;
+  - round 10's states and pre-staged move.
+  - These rows now take the CPU path's first refresh as the motion's first frame. They no longer take it as a
+    preparation frame.
+- `test_deskaccel.py`: a 3D-claimed drag's move copy.
+
+## D2: the resident Files host starts at session idle
+
+**Sources.** Windows 98's folder windows are threads of the one shell process ("each folder window that opens is a
+separate thread of execution"):
+- Windows 98 Resource Kit `wrkc28_4.htm` ("Process Scheduling and Multitasking"), quoted in
+  `build/codex/uiperf-research.md` §1.1
+- `docs/design/files-explorer-performance.md` round 7
+
+**What changed:**
+- **The idle start.** `files_host_prestart` in `apps/desktop/desktop.c` starts the Files host (`--host-only`, no
+  window channel and no client slot) on the launcher worker. Its conditions:
+  - only after the logon handed over and the first desktop frame was presented;
+  - only after StartUp began (`desk_logon_programs_ready`);
+  - only after 3 s without input, launch, motion, power sequence, game lease, screen saver or memory notice;
+  - at most 3 attempts a session, 60 s apart.
+- **The first folder window.** It is routed to the running host (`launch_files_host`) and spawns nothing.
+- **The memory budget.** It is the existing one: the same process, connection and `DESK_FILES_SPARES` as the first
+  folder window's own start, minus the window.
+- **The resident size.** The host records it at idle as `[files] host resident when=idle pid=… resident_kib=…`
+  (`apps/files/files.c`, `host_resident_record`, from `ciuki_proc_list`). The host model has no kernel process
+  list, so the size is recorded on the next trial.
+- **Gating.** It never runs before logon or the first frame. The test asserts no spawn before StartUp, during a
+  power sequence or with recent input (`launch_async_test.h`, `shell_launch_test.c`).
+
+## D5: `U32_WIRE_RECTS` = 4 per window per frame
+
+The pricing is in `sdk/win32/user32/paint.c`, beside the constant. It uses boot 159's 292 turn-cost records:
+- composite plus present is 3.75 ms per frame plus 132 ns per scene pixel;
+- one more rectangle costs about 0.90 ms (0.33 ms composite plus 0.57 ms present), which is break-even at about
+  6,800 px of avoided overdraw;
+- one whole box instead would cost about 120,000 px, or 15.8 ms;
+- the cap of 4 bounds the rectangle overhead at 3.6 ms, against the 16 ms measured for the merged box.
+
+Source: `BeginPaint`/`WM_PAINT` update-region coalescing, `build/codex/uiperf-research.md` §2.1-2.2:
+- https://learn.microsoft.com/en-us/windows/win32/gdi/wm-paint
+- https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-invalidaterect
+
+## Files: first scan
+
+Sources: `build/codex/uiperf-research.md` §1.2-1.4 (frame, then items, then icons; enumeration once per folder):
+- https://learn.microsoft.com/en-us/windows/win32/shell/sfvm-backgroundenum
+- https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishelltaskscheduler
+
+- **Duplicate `fm_canonical` ancestor lists.**
+  - The first-rows scan records its complete names-only listings: at most 12 directories and 512 name bytes
+    (`files_dirs`, `apps/files/app.c`).
+  - The deferred tree scan (`SCAN_TREE`) replays them in `tree_add` before it lists. Ownership moves through
+    `dirs_handoff`; each owner frees what it holds.
+  - `files_idle_test` start of a window: tree relists 11 → 0, lists 25 → 13-14. The parent is current
+    `model.c`/`model.h` with e0e8cadae's `app.c`, because `desktop_union.h` includes `../files/model.h`.
+- **3 volume enumerations → 1.**
+  - `fm_volumes_read`/`fm_volumes_emit` (`apps/files/model.c`) split the read from the listing. `scan_volumes`
+    reads once per scan and shares the result with the tree's drives, both label refreshes and the Computer
+    listing.
+  - The set is handed to the deferred tree scan.
+  - `files_explorerperf_test`: Computer first rows `volume_lists=1` (asserted).
+- **Registry reads of the first scan.** The trial records only `lists=14`, so the 14 is the code's count:
+  - the icon registry read: 7, or 14 with empty keys;
+  - Folder Options: 13 view requests.
+  - The two changes:
+    - `cfg_icon_registry_value` now asks `W32R_INFO` first (`apps/desktop/desktop_icons_registry.h`). A key with 0
+      values closes without its 5 queries, so the empty-keys case is 6.
+    - The session shell state (`DESK_SETTING_CHANGED` `SHELLSTATE` bits, which the desktop already sends to every
+      new window) is shared inside the resident host (`files_session_shell_state`, `du_shell_state_serial`). A
+      later window of the host takes it instead of 13 view requests.
+  - `files_explorerperf_test` Computer: `registry=3`. `cxdeskicons_registry_test` empty keys: 2 INFO, 0 queries.
+
+## Installer: frame-prep and render overhead
+
+**Frame-prep (~1 ms per turn on boot 159: 112 ms over 105 turns).** The frame decision walked all
+`DESK_CLIENTS` = 320 slots once per window. Three hot spots, each fixed:
+- **Task buttons.** `desk_task_button` ranked one slot per call. `desk_task_buttons` now ranks every shown task in
+  one pass, and `desk_shell_reconcile` uses that.
+- **Title code.** It was computed per window and per frame style. `desk_scene_reconcile` now computes it once
+  (`frame_style_at`).
+- **Stack damage.** Its pairs come from a kept list of visible windows (`desk_stack_damage`).
+- **Icon searches.** Per-window `client_icon` catalogue searches are replaced by the window's own 16/32 v3 icon key
+  (`task_icon_key`, `shell.c`).
+
+New host model `frameprep` (`turncost_test.h`, run by `test_turncost.py`): Win32 windows with icons, 1024×768,
+shell on.
+
+| windows | parent reconcile µs | fix reconcile µs |
+| --- | --- | --- |
+| 1 | 40.2 | 32.5-33.7 |
+| 16 | 119.8 | 34.4-34.5 |
+
+- The ratio of 16 windows to 1 falls from 2.98 to 1.02-1.06. The model asserts at most 2.0.
+- On the T23 the cost falls from linear in the window count to about the one-window cost.
+
+**Render overhead.** This round did not change it; the gap is below.
+- Per frame, boot 159 fits 1.446 ms of composite plus 45.4 ns/px, and 3.75 ms of composite plus present.
+- The installer's 42 frames over 2,024 ms put about 730 ms in render. About 160 ms of that is fixed per-frame cost;
+  the rest is pixels (491,564 scene px).
+- Round 1 already reduced the installer's frame count and messages. A further cut needs the next trial's
+  turn-cost to separate composite from present on the new image.
+
+## Decisions needed (lead / owner)
+
+- **The 3D path's preparation.** A 3D-claimed motion still prepares for about 80 ms, because its frames sample
+  reloaded strips. Should it yield to the CPU path when its start would come after the CPU path's first move?
+  - Row: `TABLE t23hw anim3d-unfocused-close-press-d1`, now reported instead of failed.
+  - Under D1 the CPU-path close moves first. The 3D close keeps its preparation (155 ms start on that row).
+- **Close and minimise hold at their first place.** They play from the click's snapshot. Under D1 the window's
+  last repaint before the click is what moves.
+- **The close's commit time.** It commits 12 ms later than the parent (254 against 242 ms), although its first
+  move is earlier. This is within the `DESK_ANIM_EXTEND_NS` wait D1 allows.
+- **The D2 policy constants.** 3 s quiet, 3 attempts, 60 s retry. Confirm, or set them from the trial's resident
+  size.
+- **Trusting the session shell state.** Later Files windows of the resident host take the shell state from the
+  desktop's `SHELLSTATE` broadcast instead of re-reading the registry. A program that writes Folder Options keys
+  directly, without the broadcast, is seen only at the host's next restart.
+
+## What remains
+
+- **The label refresh's registry requests.** 7 a refresh, not cached across scans.
+- **Installer render overhead.** Needs the next trial's composite/present split (above).
+- **The session's first Files window.** It still reads the view settings (13 requests). Only later windows share
+  the session state.
+- **libdeskui items** (toolbar whole-atlas read, first-frame copy): round 3, after fx-resize.
+- **T23 confirmation.** Read `[desktop] animate-time prep_us`/`extend_ms`, `[files] host resident when=idle`,
+  `[files] folder-io lists`, and `[desktop] turn-cost frame-prep` for the installer.
+- **fx-animhw2's pinned-parent comparisons** (`test_completion_parent_control`, `test_frozen_parent_comparison`).
+  They already failed to compile on e0e8cadae: the pinned parent db7d46ed has no `drain`/`stale_boxes`. The
+  updated test sources now also name `playback_staged`. Repairing the pin is outside this lane.
+
+## Round 2 verification
+
+All commands were run from the worktree root, one at a time, under `nice -n 19`, each with `timeout 900`.
+- Logs: `build/host/uiperf/r2_*` and `r2b_*`.
+- Parent comparisons used the scratch `parent_run.sh`/`*_build_parent.*` helpers. Each restore was checked with
+  `cmp`.
+
+| command | exit | result |
+| --- | --- | --- |
+| `python3 -m unittest tests.host.desktop.test_turncost` | 0 | 2 tests OK; `PASS fx-uiperf frame-prep` (16 windows 34.4 µs, 1 window 32.5 µs) |
+| frameprep model on the parent compositor/shell (scratch build) | 1 | 119.8 against 40.2 µs, ratio 2.98 > 2.0 (parent fails) |
+| `python3 -m unittest tests.host.desktop.test_files_explorerperf` | 0 | 1 test OK; Computer `lists=1 volume_lists=1 registry=3` |
+| `python3 -m unittest tests.host.desktop.test_deskui.DeskuiTests.test_files_external_writer_idle` | 0 | `START window lists=13 relisted=0`; session shell-state PASS |
+| files_idle on the parent `app.c` (scratch build) | 1 | `lists=25 relisted=11` (parent fails the `!start_repeated` assert) |
+| `python3 -m unittest tests.host.desktop.test_cxdeskicons` | 0 | 3 tests OK; empty keys: 2 INFO, 0 queries |
+| `python3 -m unittest tests.host.desktop.test_compositor_performance` | 0 | 2 tests OK |
+| `python3 -m unittest tests.host.desktop.test_animation_trace` | 0 | 8 tests OK |
+| `python3 -m unittest tests.host.desktop.test_animhw2` | 1 | 3 OK, 1 skipped, 2 errors: the pinned-parent compile, pre-existing (above) |
+| `ciuki-cc -O2 -Wall -Wextra -Werror …` on every touched app/SDK C file | 0 | all compile |
+| `git diff --check` | 0 | clean |
+| `python3 -m unittest tests.host.desktop.test_deskaccel` | 0 | 20 tests OK |
+| `python3 -m unittest tests.host.desktop.test_deskopen` | 0 | 2 tests OK |
+| `python3 -m unittest tests.host.desktop.test_taskbar` | 0 | 1 test OK |
+| `python3 -m unittest $(cat deskui.b1)` … `b4` (all 52 `test_deskui` ids in 4 batches) | 0, 0, 0, 0 | 13 + 13 + 13 + 13 OK |
+| `python3 -m unittest $(cat desktop.b00)` (`test_desktop` ids, batch 1 of 4) | 1 | 1 failure: `AppCaseReplayTests.test_tasks_case_replay` (model `late-start`), known to fail before this round (it fails on 949537be1) |
+| `python3 -m unittest $(cat desktop.b01)`, `b02` | 0, 0 | 12 + 11 OK |
+| `python3 -m unittest $(cat desktop.b03)` | 1 | 1 error: `DesktopTests.test_shell_launcher`. This round's D2 test sent the raw FOLDER_WINDOW through the fake channel's `desk_parse` assert. The fix is test-only (`launch_async_test.h` `d2_send`, as `shell_launch_test.c` `deskprops_send`); see the rerun below |
+| `python3 -m unittest tests.host.desktop.test_desktop.DesktopTests.test_shell_launcher` (rerun after that fix) | 0 | 1 test OK; `PASS fx-uiperf D2` |
+| `python3 -m unittest tests.host.desktop.test_interaction` | 0 | 1 test OK |
+| `python3 -m unittest tests.host.desktop.test_text_selection` | 0 | 1 test OK |
+| `python3 -m unittest tests.host.desktop.test_start_orb` | 0 | 3 tests OK |
+| `python3 -m unittest tests.host.desktop.test_window_model` (whole module) | 124 | stopped at the 900 s cap (it took 810 s in the earlier run); rerun one test at a time below |
+| `python3 -m unittest tests.host.desktop.test_window_model.WindowModelTests.<test>`: `test_orbz_shell_stack_on_every_presenter`, `test_monitor_poweroff_retry_after_a_busy_driver`, `test_g8_file_operation_dialogs_redraw` | 0, 0, 0 | 1 test OK each |
+| `python3 -m unittest tests.host.desktop.test_window_model.WindowModelTests.test_every_row_equals_a_full_redraw` | 0 | 1 test OK (735 s) |
+| `git diff --check` (after the test fix) | 0 | clean |
+
+Every round-2 host suite passes except `test_tasks_case_replay`, which also fails on 949537be1, before this round.
+fx-animhw2's two pinned-parent comparisons also fail, and they did so before this round (see What remains). This
+round runs no QEMU, no image build and no ABI suite (no ABI change).
