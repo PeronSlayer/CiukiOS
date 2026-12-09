@@ -56,8 +56,12 @@ static struct du_rect serial_caret(struct du_ui *u,const struct du_widget *w,voi
 void serial_paint(struct du_ui *u, void *user)
 {
     struct serial_app *a = user; struct du_canvas c = u->canvas; struct du_rect box = grid_box();
-    c.clip = du_intersection(c.clip, box);
-    du_fill(&c, box, 0x000000u);
+    /* fx-resize: the terminal view fills what the window gives it (the canvas widget grows); the cells stay at the
+     * grid's place. At the default size the canvas is the grid. */
+    const struct du_widget *view = du_get(u, SV_CANVAS);
+    struct du_rect pane = view ? view->box : box;
+    c.clip = du_intersection(c.clip, pane);
+    du_fill(&c, pane, 0x000000u);
     const struct screen *s = &a->term.screen; int back = a->term.scroll_back;
     for (int y = 0; y < SCREEN_ROWS; y++) {
         int source = y - back;                    /* negative: scrolled-off lines above the live screen */
@@ -132,8 +136,13 @@ void serial_attach(struct serial_app *a, struct du_ui *u)
     a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&File"), a->file_items, 7};
     a->menus[1] = (struct du_menu){C_("menu:serial-bar", "&Edit"), a->edit_items, 3};
     u->menus = a->menus; u->menu_count = 6;
-    du_add(u, DU_CANVAS, SV_CANVAS, grid_box(), "")->accepts_tab = 1;
-    du_add(u, DU_STATUS, SV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
+    struct du_widget *view = du_add(u, DU_CANVAS, SV_CANVAS, grid_box(), "");
+    view->accepts_tab = 1;
+    /* fx-resize: HyperTerminal is a resizable window whose emulator keeps its 80 x 24 cells: a larger window grows
+     * the terminal view (black, the cells at its top left) and keeps the status bar along the new bottom edge, with
+     * its size grip. */
+    view->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
+    du_add(u, DU_STATUS, SV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     if (!a->folder) a->folder = profile_home();
     a->printing.root = a->term.print_root;
     sync_menu(a); status(a); du_focus(u, SV_CANVAS); u->dirty = 1;

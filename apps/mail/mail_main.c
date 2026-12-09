@@ -136,7 +136,9 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "mail", &channel, &test, &path)) return 2;
     struct mail_main *m = calloc(1, sizeof(*m)); if (!m) return 1;
     int w, h; acc_window_size(MAIL_W, MAIL_H, &w, &h);
-    if (du_window_open(&m->window, &m->ui, channel, w, h, _("Mail and News"))) { fprintf(stderr, "mail: desktop connection failed: %s\n", strerror(errno)); free(m); return 1; }
+    /* fx-resize: Outlook Express is a resizable window (WS_OVERLAPPEDWINDOW). */
+    if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, _("Mail and News"), w < MAIL_MIN_W ? w : MAIL_MIN_W,
+                                 h < MAIL_MIN_H ? h : MAIL_MIN_H)) { fprintf(stderr, "mail: desktop connection failed: %s\n", strerror(errno)); free(m); return 1; }
     mail_connector = native_connect;
     char root[256], book[256];
     const char *mail_root = profile_data(root, sizeof(root), MAIL_ROOT, 1), *book_dir = profile_data(book, sizeof(book), PEOPLE_DATA, 1);

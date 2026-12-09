@@ -12,18 +12,27 @@
 #define GAP 16
 #define DOUBLE_NS 500000000ull
 
-static int col_x(int col) { return (FC_W - FC_COLS * PITCH) / 2 + col * PITCH; }
+/* fx-resize: Windows 98 FreeCell is a resizable window: the eight columns, the free cells and the home cells spread
+ * across a wider table (the gaps grow, the cards keep their size) and a taller one gives the columns more room. At
+ * FC_W x FC_H (the default and minimum track size) the places are the ones the game always had. */
+static int table_w(const struct fc_app *a) { return a && a->ui && a->ui->canvas.width > FC_W ? a->ui->canvas.width : FC_W; }
+static int table_h(const struct fc_app *a) { return a && a->ui && a->ui->canvas.height > FC_H ? a->ui->canvas.height : FC_H; }
+static int col_x(const struct fc_app *a, int col)
+{   /* the extra width is shared evenly by the two margins and the seven gaps */
+    int extra = table_w(a) - FC_W, grow = extra / (FC_COLS + 1);
+    return (FC_W - FC_COLS * PITCH) / 2 + (extra - (FC_COLS - 1) * grow) / 2 + col * (PITCH + grow);
+}
 static int gap(const struct fc_app *a, int col)
 {
-    int n = a->game.ncol[col], avail = FC_H - COL_Y - CARD_H - 26;
+    int n = a->game.ncol[col], avail = table_h(a) - COL_Y - CARD_H - 26;
     if (n > 1 && (n - 1) * GAP > avail) return avail / (n - 1) > 6 ? avail / (n - 1) : 6;
     return GAP;
 }
 struct du_rect fc_loc_rect(const struct fc_app *a, int loc, int index)
 {
-    if (loc < FC_COLS) return (struct du_rect){col_x(loc), COL_Y + (index > 0 ? index : 0) * gap(a, loc), CARD_W, CARD_H};
-    if (loc < FC_FOUND0) return (struct du_rect){col_x(loc - FC_CELL0), TOP_Y, CARD_W, CARD_H};
-    return (struct du_rect){col_x(4 + loc - FC_FOUND0), TOP_Y, CARD_W, CARD_H};
+    if (loc < FC_COLS) return (struct du_rect){col_x(a, loc), COL_Y + (index > 0 ? index : 0) * gap(a, loc), CARD_W, CARD_H};
+    if (loc < FC_FOUND0) return (struct du_rect){col_x(a, loc - FC_CELL0), TOP_Y, CARD_W, CARD_H};
+    return (struct du_rect){col_x(a, 4 + loc - FC_FOUND0), TOP_Y, CARD_W, CARD_H};
 }
 int fc_hit(const struct fc_app *a, int x, int y, int *loc, int *index)
 {
@@ -88,8 +97,8 @@ void fc_attach(struct fc_app *a, struct du_ui *u)
     a->menus[0] = (struct du_menu){C_("menu:fc-bar", "&Game"), a->game_items, 6};
     a->menus[1] = (struct du_menu){C_("menu:fc-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 2;
-    du_add(u, DU_CANVAS, FCV_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "");
-    du_add(u, DU_STATUS, FCV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
+    du_add(u, DU_CANVAS, FCV_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
+    du_add(u, DU_STATUS, FCV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     a->sel_loc = -1; status(a); u->focus = -1; u->dirty = 1;
 }
 static void redraw(struct fc_app *a)

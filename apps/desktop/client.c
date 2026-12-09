@@ -1692,7 +1692,7 @@ static void configure(struct desktop *d, int i, int committed)
         (uint32_t)((c->collapsed ? c->shade_height : c->frame.h) - DESK_TITLE - DESK_BORDER));
     if (c->minor) {
         desk_put32(m.data + 12, committed ? c->applied_serial : c->resize_serial);
-        desk_put32(m.data + 16, committed ? DESK_CONFIGURE_COMMITTED : 0);
+        desk_put32(m.data + 16, committed ? DESK_CONFIGURE_COMMITTED : c->zoomed ? DESK_CONFIGURE_MAXIMIZED : 0);   /* fx-resize */
     }
     if (c->owned_sub && ((c->v3_style&3)==DESK_V3_POPUP || (c->v3_style&3)==DESK_V3_TOOL) && c->minor==DESK_RESIZE_MINOR) {
         /* fx-owned-dialogs-2: where the pop-up went in its owner's client area

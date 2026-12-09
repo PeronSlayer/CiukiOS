@@ -2846,6 +2846,10 @@ static void system_pages(struct cp_app *a)
                 add(a, DU_LABEL, C_REGISTERED + 1, 156, 128, 320, 14, a->host.registered_owner);
                 if (a->host.registered_organization[0]) add(a, DU_LABEL, C_REGISTERED + 2, 156, 144, 320, 14, a->host.registered_organization);
             }
+            /* fx-resize: the lines beside the portrait and the "CiukiOS" title, which paint() draws at fixed
+             * coordinates, keep their place next to them in a grown window and take the new width. */
+            static const int beside[] = {C_SYS0, C_SYS1, C_REGISTERED, C_REGISTERED + 1, C_REGISTERED + 2};
+            for (unsigned k = 0; k < sizeof(beside) / sizeof(beside[0]); k++) du_span(du_get(u, beside[k]), 0, DU_SPAN_FULL, 0, 0);
             add(a, DU_LABEL, C_SYS4, 24, 160, 452, 14, "Classic computing, one woof at a time."); /* l10n-ignore: the project tagline stays English */
             snprintf(line, sizeof(line), _("CPU: %s"), a->devices_ok ? a->devices.cpu_brand[0] ? a->devices.cpu_brand : a->devices.cpu_vendor : a->host.machine);
             add(a, DU_LABEL, C_CPU, 24, 190, 452, 14, line);
@@ -3199,6 +3203,9 @@ static void build(struct cp_app *a)
             add(a,DU_LABEL,CP_SETTINGS_DRIVER,184,80,CP_WIDTH-208,24,driver);
             add(a,DU_LABEL,CP_SETTINGS_MONITOR,184,110,CP_WIDTH-208,2*(line+1),a->monitor_line);
             add(a,DU_LABEL,CP_SETTINGS_REFRESH,184,144,CP_WIDTH-208,2*(line+1),a->refresh_line);
+            /* fx-resize: the adapter lines stay beside the monitor preview paint() draws at a fixed place. */
+            static const int beside[] = {972, CP_SETTINGS_DRIVER, CP_SETTINGS_MONITOR, CP_SETTINGS_REFRESH};
+            for (unsigned k = 0; k < sizeof(beside) / sizeof(beside[0]); k++) du_span(du_get(u, beside[k]), 0, DU_SPAN_FULL, 0, 0);
             add(a,DU_LABEL,CP_SETTINGS_2D,gap,180,CP_WIDTH-2*gap,2*(line+1),a->engine_line);
             add(a,DU_LABEL,CP_SETTINGS_3D,gap,218,CP_WIDTH-2*gap,2*(line+1),a->render3d_line);
             add(a,DU_LABEL,CP_DEPTH_LABEL,gap,256,column,label_h,_("Colors:"));
@@ -3559,19 +3566,14 @@ static void build(struct cp_app *a)
     cp_tick(a); sync(a); regional_sync(a); dt_sync(a); setup_sync(a); hp_wait_sync(a); user_options_sync(a); game_sync(a);
     flatten_page(a);
     if(a->page!=CP_HOME) taxonomy_breadcrumb(a);
+    /* fx-resize: the controls a page left without a rule keep their proportions across the grown frame and its
+     * lists take the new height (du_auto_anchor DU_AUTO_SCALE), so no page keeps its content stranded at the top
+     * left of a grown window (owner, 2026-12-09). */
+    /* The frame is the sheet's tab control, the first widget of every page (pages rename its id: C_SYSTEM_TABS,
+     * CP_DISPLAY_TABS_ID, PW_TABS, ...). */
+    if (a->page != CP_HOME && u->count && u->widgets[0].kind == DU_TABS) du_auto_anchor(u, u->widgets[0].id, 1, DU_AUTO_SCALE);
     /* Honor the current surface when returning from an applet after a resize. */
-    int dx = u->canvas.width - CP_WIDTH, dy = u->canvas.height - CP_HEIGHT;
-    for (unsigned k = 0; k < u->count; k++) {
-        struct du_widget *v = &u->widgets[k];
-        if (v->anchors & DU_ANCHOR_RIGHT) {
-            if (v->anchors & DU_ANCHOR_LEFT) v->box.w += dx;
-            else v->box.x += dx;
-        }
-        if (v->anchors & DU_ANCHOR_BOTTOM) {
-            if (v->anchors & DU_ANCHOR_TOP) v->box.h += dy;
-            else v->box.y += dy;
-        }
-    }
+    du_relayout(u, CP_WIDTH, CP_HEIGHT);
     a->building=0;
     /* build() replaces the whole widget list: the previous page's pixels (tabs, controls, status line) must not
      * survive under the new one. A Win98 property sheet repaints its dialog when the page changes. */

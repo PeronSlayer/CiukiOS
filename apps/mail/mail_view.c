@@ -257,6 +257,9 @@ static void layout(struct mail_app *a)
     du_get(u, MV_A_LIST)->box = (struct du_rect){4, MENU_H + 86, W - 8, H - MENU_H - 86 - 22};
     du_get(u, MV_STATUS)->box = (struct du_rect){0, H - 20, W, 20};
 }
+/* fx-resize: WM_SIZE. Outlook Express keeps the folder tree's width and the message list's height (the splitters
+ * stay where they are) while the preview, the composer's body and the address book's list take the new space. */
+static void resize_layout(struct du_ui *u, void *user) { (void)u; layout(user); }
 /* round 2: which of the text preview, the HTML view and its bar show. */
 static void html_widgets(struct mail_app *a)
 {
@@ -1454,7 +1457,7 @@ void mail_service(struct mail_app *a)
 }
 void mail_attach(struct mail_app *a, struct du_ui *u)
 {
-    a->ui = u; u->event = mail_event; u->user = a; u->paint = html_paint;
+    a->ui = u; u->event = mail_event; u->user = a; u->paint = html_paint; u->layout = resize_layout;
     memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->tools_items, tools_template, sizeof(tools_template));
     memcpy(a->message_items, message_template, sizeof(message_template)); memcpy(a->help_items, help_template, sizeof(help_template));

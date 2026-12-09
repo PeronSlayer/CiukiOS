@@ -122,8 +122,25 @@ void tv_init(struct tasks_view *v, struct du_ui *u, const uint32_t *app_icon)
     for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
         du_get(u, buttons[i])->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     du_get(u, A_STATUS)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
-    du_get(u, A_HISTORY_GROUP)->anchors = du_get(u, A_HISTORY)->anchors = DU_ANCHOR_GROW_X;
-    du_get(u, A_TOTALS_GROUP)->anchors = DU_ANCHOR_GROW_X;
+    /* fx-resize: the Performance page grows as Windows NT 4's Task Manager does on WM_SIZE: the CPU meter and the
+     * history graph take the new height and the history the new width; the memory, totals and system figures stay
+     * at the bottom, the two memory groups and the three totals sharing the width as built. */
+    du_anchor(u, A_CPU_GROUP, DU_ANCHOR_GROW_Y);
+    du_anchor(u, A_CPU_BAR, DU_ANCHOR_BOTTOM);
+    du_anchor(u, A_HISTORY_GROUP, DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y);
+    du_anchor(u, A_HISTORY, DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y);
+    static const int bottom[] = {A_MEM_GROUP, A_MEM_TOTAL, A_MEM_FREE, A_MEM_USED, A_KERNEL_GROUP, A_KERNEL_HEAP,
+        A_KERNEL_PEAK, A_KERNEL_POOL, A_TOTALS_GROUP, A_TOTAL_PROCESSES, A_TOTAL_THREADS, A_TOTAL_UPTIME};
+    for (unsigned i = 0; i < sizeof(bottom) / sizeof(bottom[0]); i++) du_anchor(u, bottom[i], DU_ANCHOR_BOTTOM);
+    static const int memory[] = {A_MEM_GROUP, A_KERNEL_GROUP}, totals[] = {A_TOTAL_PROCESSES, A_TOTAL_THREADS, A_TOTAL_UPTIME};
+    du_share(u, DU_AXIS_X, memory, 2, 0, DU_SPAN_FULL);
+    static const int mem_rows[] = {A_MEM_TOTAL, A_MEM_FREE, A_MEM_USED}, kernel_rows[] = {A_KERNEL_HEAP, A_KERNEL_PEAK, A_KERNEL_POOL};
+    for (unsigned i = 0; i < 3; i++) { du_follow(u, mem_rows[i], A_MEM_GROUP, DU_AXIS_X); du_follow(u, kernel_rows[i], A_KERNEL_GROUP, DU_AXIS_X); }
+    du_anchor(u, A_TOTALS_GROUP, DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM);
+    du_share(u, DU_AXIS_X, totals, 3, 0, DU_SPAN_FULL);
+    du_anchor(u, A_SYSTEM, DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM);
+    du_anchor(u, A_SYSTEM_TIME, DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM);
+    du_anchor(u, A_SYSTEM_IO, DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM);
     tv_page(v, TV_APPS);
 }
 void tv_page(struct tasks_view *v, int page)

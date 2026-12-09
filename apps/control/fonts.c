@@ -239,6 +239,13 @@ void cp_fonts_build(struct cp_app *a)
     w->inactive_selection = 1; w->column_count = 3; w->anchors = DU_ANCHOR_GROW_X;
     w->columns[0] = (struct du_column){_("Family"), 132, 0}; w->columns[1] = (struct du_column){_("Style"), 90, 0};
     w->columns[2] = (struct du_column){_("File"), 268, 0};
+    /* fx-resize: the Fonts folder is a resizable Explorer window on Windows 98, its list filling the client area.
+     * Here the list takes the new width and height, the preview cp_fonts_paint draws stays under it, and the
+     * command buttons and the similarity label keep their place at the top left. */
+    du_span(w, 0, DU_SPAN_FULL, 0, DU_SPAN_FULL);
+    du_span(du_get(a->ui, CP_FONT_REFERENCE), 0, DU_SPAN_FULL, 0, 0);
+    static const int fixed[] = {CP_FONT_VIEW, CP_FONT_INSTALL, CP_FONT_DELETE, CP_FONT_REFERENCE_LABEL};
+    for (unsigned k = 0; k < sizeof(fixed) / sizeof(fixed[0]); k++) du_span(du_get(a->ui, fixed[k]), 0, 0, 0, 0);
     rebuild_view(a);
     font_commands_sync(a);
 }
@@ -374,17 +381,21 @@ int cp_fonts_event(struct cp_app *a, const struct du_event *e)
 }
 void cp_fonts_paint(struct cp_app *a, struct du_canvas *c)
 {
-    struct du_rect visible=du_intersection(c->clip,(struct du_rect){24,236,c->width-48,114});
+    /* fx-resize: the status line and the preview move down with the font list's bottom edge, which follows the whole
+     * growth of the client area since the page was laid out (du_span DU_SPAN_FULL); unresized they stay at 236. */
+    int grown = a->ui->canvas.height - a->ui->design_height;
+    int y = 236 + (grown > 0 ? grown : 0);
+    struct du_rect visible=du_intersection(c->clip,(struct du_rect){24,y,c->width-48,114});
     if (visible.w<=0 || visible.h<=0) return;
     static const char sample[] = "Classic computing, one woof at a time."; /* l10n-ignore: the project tagline stays English */
-    du_text_fit(c, 24, 236, c->width - 48, a->font_status, DU_INK);
-    struct du_rect box = {24, 258, c->width - 48, 92};
+    du_text_fit(c, 24, y, c->width - 48, a->font_status, DU_INK);
+    struct du_rect box = {24, y + 22, c->width - 48, 92};
     du_well(c, box, DU_WINDOW);
     struct du_canvas preview = *c;
     preview.clip = du_intersection(c->clip, (struct du_rect){box.x + 4, box.y + 4, box.w - 8, box.h - 8});
-    du_text(&preview, 32, 262, _("10 pt"), DU_INK); du_text(&preview, 32, 305, _("14 pt"), DU_INK);
-    if (a->font_face && (du_text_face(&preview, a->font_face, 853, 32, 286, sample, DU_INK) ||
-                         du_text_face(&preview, a->font_face, 1195, 32, 335, sample, DU_INK))) {
-        du_text_fit(&preview, 32, 270, box.w - 16, _("Font rendering failed."), DU_INK);
+    du_text(&preview, 32, y + 26, _("10 pt"), DU_INK); du_text(&preview, 32, y + 69, _("14 pt"), DU_INK);
+    if (a->font_face && (du_text_face(&preview, a->font_face, 853, 32, y + 50, sample, DU_INK) ||
+                         du_text_face(&preview, a->font_face, 1195, 32, y + 99, sample, DU_INK))) {
+        du_text_fit(&preview, 32, y + 34, box.w - 16, _("Font rendering failed."), DU_INK);
     }
 }

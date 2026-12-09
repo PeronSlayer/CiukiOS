@@ -33,6 +33,9 @@
 #include <limits.h>
 #include "l10n.h"
 
+/* fx-resize: the default client size, also the minimum track size (both button rows hold their labels). */
+#define PRINTERS_W 660
+#define PRINTERS_H 430
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
        KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD,POINT_DETECT,POINT_COMMIT,POINT_TESTPAGE,
        DELETE_PRINTER,NW_VERIFY,HAVE_DISK,HD_LABEL,HD_LIST };
@@ -1565,6 +1568,17 @@ static void setup(struct printers *a)
     du_add(u,DU_LABEL,KIND_LABEL,(struct du_rect){648-kind,54,kind,16},_("&Attachment:"));
     du_add(u,DU_BUTTON,HAVE_DISK,(struct du_rect){244,190,160,26},_("&Have Disk..."));
     du_add(u,DU_LABEL,HD_LABEL,(struct du_rect){12,226,636,18},"");
+    /* fx-resize: the Printers folder is a resizable Explorer window on Windows 98; on WM_SIZE its lists fill, the
+     * buttons at the far edge and Properties keep their corner, the job buttons and the status line stay under
+     * the queue; the Add Printer fields keep their right margin. */
+    static const struct { int id; unsigned anchors; } rules[]={
+        {LIST,DU_ANCHOR_GROW_X},{SHORTCUT,DU_ANCHOR_RIGHT},{JOBS,DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y},
+        {PAUSE,DU_ANCHOR_BOTTOM},{RESUME,DU_ANCHOR_BOTTOM},{CANCEL,DU_ANCHOR_BOTTOM},{OFFLINE,DU_ANCHOR_BOTTOM},
+        {PROPERTIES,DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM},{STATUS,DU_ANCHOR_GROW_X|DU_ANCHOR_BOTTOM},
+        {INTRO,DU_ANCHOR_GROW_X},{NAME_LABEL,DU_ANCHOR_GROW_X},{NAME,DU_ANCHOR_GROW_X},{KIND,DU_ANCHOR_RIGHT},{KIND_LABEL,DU_ANCHOR_RIGHT},
+        {PORT_LABEL,DU_ANCHOR_GROW_X},{PORT,DU_ANCHOR_GROW_X},{PASSWORD_LABEL,DU_ANCHOR_GROW_X},{PASSWORD,DU_ANCHOR_GROW_X},
+        {CAPTURE_NEW,DU_ANCHOR_GROW_X},{HD_LABEL,DU_ANCHOR_GROW_X}};
+    for(unsigned k=0;k<sizeof(rules)/sizeof(rules[0]);k++) du_anchor(u,rules[k].id,rules[k].anchors);
     wizard(a,0);
 }
 int main(int argc,char **argv)
@@ -1606,7 +1620,7 @@ int main(int argc,char **argv)
     fm_registry_exchange=files_registry_exchange;
     du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: Folder Options for the dialogs */
     a->dispatch=launch_handler;
-    if(du_window_open(&a->window,&a->ui,channel,660,430,_("Printers"))){drop_free(a);free(a);return 1;}
+    if(du_window_open_resizable(&a->window,&a->ui,channel,PRINTERS_W,PRINTERS_H,_("Printers"),PRINTERS_W,PRINTERS_H)){drop_free(a);free(a);return 1;}   /* fx-resize */
     setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;
     a->store_root="/System/PrintDrivers";
     a->install_ops=(struct pp_install_ops){a,install_now,install_poll,install_in_use,install_commit,install_test_page};

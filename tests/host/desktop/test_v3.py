@@ -87,6 +87,9 @@ class DesktopV3Tests(unittest.TestCase):
                 self.assertEqual(len(data), 800 * 600 * 4)
                 record[name] = hashlib.sha256(data).hexdigest()
                 capture('f5-09-' + name, data, 800, 600)
+        # fx-resize (2026-12-09): ten frames (overlapped, topmost, alt-tab-committed, alt-enter, ctrl-alt-del in both
+        # themes) re-pinned for the sizing border without a grip; old/new differ only in the 11x11 box of a window's
+        # bottom right frame corner (293,238 or 313,262). docs/validation/fx-resize.md.
         goldens = ROOT / 'tests/host/desktop/v3-goldens.json'
         self.assertEqual(record, json.loads(goldens.read_text()))
 

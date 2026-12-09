@@ -1354,7 +1354,9 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!p->width || !p->height || p->width > 2048 || p->height > 2048) return 0;
         if (resize) {
             p->serial = desk_get32(m->data + 12); p->flags = desk_get32(m->data + 16);
-            if ((p->flags & ~DESK_CONFIGURE_COMMITTED) || (!p->serial && !p->flags)) return 0;
+            if ((p->flags & ~(DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED)) ||
+                (p->flags & (DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED)) == (DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED) ||
+                (!p->serial && !p->flags)) return 0;
         }
         if (placement) {
             p->placement_version=CIUKI_DESKTOP_PLACEMENT_VERSION;
