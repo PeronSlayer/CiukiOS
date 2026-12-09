@@ -90,6 +90,8 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
         self.assertIn('PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread',result.stdout)   # round 2: PeekMessage
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 secdrv flag',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.

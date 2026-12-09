@@ -381,3 +381,5 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     }
     return 1;
 }
+/* fx-safedisc round 2 (D3): the CD-ROM drives' Configuration Manager keys (uses string() above). */
+#include "hardware.inc"

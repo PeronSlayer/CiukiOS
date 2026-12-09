@@ -312,8 +312,47 @@ static void test_atapi_dma_negotiation(void)
     fs_wr16(id,0x0040); CHECK(ata_chipset_plan_packet(&s,1,id,&plan)<0);
     puts("PASS fx-dosvideo ATAPI DMA: PIIX negotiation and verify, DMADIR, refusal/verify/unqualified stay PIO, READ(10)/READ CD by bus master, CHECK CONDITION keeps DMA, idle master error repeats once by PIO, stuck drive quarantines");
 }
+/* fx-safedisc round 2 (F1): MEDIA_CD_SCSI on a DMA-enabled unit is PIO.
+ * A short READ(10) or READ CD into an oversized buffer reports the bytes the
+ * drive moved; the caller's buffer beyond them is untouched and the rest of
+ * the kernel bounce is zero (allocated zeroed); no bus-master start, no
+ * failure, no reset, DMA stays enabled for the block layer. */
+static void test_media_cd_scsi_dma(void)
+{
+    struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
+    void (*schedule_hook)(void) = on_schedule;
+    struct ata_device *d = pdma_fresh(&f, true); f.scsi_model = true; f.synthetic_blocks = 1000;
+    CHECK(!storage_setup(&optical_store, 32768) && !optical_bind(&optical_store, 1, d));
+    cd_bounce_mode = true;
+    const uint32_t data = CD_USER_BASE + 4096;
+    unsigned starts = f.dma_starts, resets = f.disk.resets, eh_failures = d->eh.failures;   /* not `failures`: CHECK's counter */
+    const uint8_t reads[][12] = { { 0x28, 0, 0, 0, 0, 20, 0, 0, 1 }, { 0xbe, 2 << 2, 0, 0, 0, 21, 0, 0, 1, 0x10 },
+                                  { 0xbe, 2 << 2, 0, 0, 0, 22, 0, 0, 1, 0xf8 } };
+    const uint32_t moved[] = { 2048, 2048, 2352 };
+    for (unsigned k = 0; k < 3; k++) {
+        memset(cd_bounce_memory, 0x5a, sizeof(cd_bounce_memory));
+        memset(cd_user + 4096, 0xcc, 65536 + 16);
+        unsigned words = f.data_words;
+        struct ciuki_media_cd_scsi r = scsi_record(1, reads[k], reads[k][0] == 0x28 ? 10 : 12, data, 65536);
+        CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == moved[k] && !r.overrun);
+        CHECK(f.dma_starts == starts && f.data_words - words == moved[k] / 2);
+        uint32_t lba = 20 + k, at = k == 2 ? 16 : 0;
+        bool same = true, untouched = true, zero = true;
+        for (unsigned i = 0; i < 2048; i++) if (cd_user[4096 + at + i] != packet_lba_byte(lba, i)) same = false;
+        for (uint32_t i = moved[k]; i < 65536 + 16; i++) if (cd_user[4096 + i] != 0xcc) untouched = false;
+        for (uint32_t i = moved[k]; i < 65536; i++) if (cd_bounce_memory[i] != 0) zero = false;
+        CHECK(same && untouched && zero && !cd_bounce_pages_out);
+    }
+    CHECK(f.disk.resets == resets && d->eh.failures == eh_failures && !d->block.quarantined && d->dma_enabled &&
+          !d->dma_quarantined && !d->packet_dma_commands);
+    cd_bounce_mode = false;
+    storage_destroy(&optical_store);
+    on_schedule = schedule_hook;
+    puts("PASS fx-safedisc round 2 MEDIA_CD_SCSI on a DMA unit: PIO only, short READ(10)/READ CD into a 64 KiB buffer report the bytes moved, zeroed bounce, untouched user tail, DMA kept for the block layer");
+}
 static void test_atapi_dma(void)
 {
     test_atapi_dma_reads();
     test_atapi_dma_negotiation();
+    test_media_cd_scsi_dma();
 }

@@ -223,6 +223,34 @@ Hardware generation is the devices generation;
 no Hardware.reg is read, created or modified. The inventory's truncation flag is
 exposed. If the API is unavailable, opening Hardware reports its error.
 
+Amendment fx-safedisc round 2 (lead decision D3, 2026-12-08): the Win32
+machine hive the SYSTEM registry broker serves is a separate tree. It is not
+the native Hardware root above and does not change it. At each start, after
+loading the hive, the broker publishes the Windows 98 SE Configuration
+Manager keys of every ATAPI CD-ROM drive:
+- `HKEY_DYN_DATA\Config Manager\Enum\<node>`;
+- `HKLM\Enum\BIOS\*PNP0600\<channel>`;
+- `HKLM\Enum\SCSI\<id>\<instance>`, with `SCSITargetID` equal to the unit.
+
+These keys are volatile, never serialised, and read-only for every caller.
+`RegDeleteKey` of a key holding one of them is refused as well.
+
+Amendment fx-safedisc round 5 (lead, 2026-12-09; review R2-2): only the device
+keys (the drive instance keys, the controller keys and the HKEY_DYN_DATA
+nodes) are volatile and read-only. Their parents under `HKLM\Enum` (`Enum`,
+`Enum\BIOS`, `Enum\BIOS\*PNP0600`, `Enum\SCSI`, `Enum\SCSI\<id>`) are made,
+when absent, as ordinary persistent HKLM keys, as Windows 98's `SYSTEM.DAT`
+holds them: they are written to the hive (empty) and HKLM's rules apply to
+them, so programs and administrators create keys below `HKLM\Enum` again.
+The keys and values are defined in
+[win32-personality-contract.md](win32-personality-contract.md) (HKEY_DYN_DATA, F5).
+To fill them in, the broker reads `MEDIA_CD_STATE` and sends one standard
+36-byte INQUIRY per drive through `MEDIA_CD_SCSI`. INQUIRY is a read-only
+identification command: it changes neither the drive nor its configuration.
+A drive that does not answer is named from `MEDIA_CD_INFO`.
+Host tests: `registry_test.c` mode `cd-enum`, run by
+`tests.host.win32.test_registry`.
+
 ## Editor and migration
 
 `/Programs/regedit`, labelled Registry Editor in Programs > Accessories, has

@@ -28,7 +28,8 @@ class RegistryTests(unittest.TestCase):
         sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
         sources += [ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         sources += [ROOT/'tests/host/win32/registry_test.c',ROOT/'tests/host/win32/registry_facades_test.c',
-                    ROOT/'tests/host/win32/registry_identity_fixture.c']  # sec-user-05
+                    ROOT/'tests/host/win32/registry_identity_fixture.c',  # sec-user-05
+                    ROOT/'tests/host/win32/registry_shims_fixture.c']  # fx-safedisc round 4: the secdrv@1 SCM
         subprocess.run(['clang','-std=c17','-DW32_HOST_MODEL','-DMSPACK_NO_DEFAULT_SYSTEM','-O1','-g','-Wall','-Wextra','-Werror',
                         '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread',
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/lz32/mspack'),
@@ -136,13 +137,20 @@ class RegistryTests(unittest.TestCase):
                          'VerFindFileA','VerFindFileW','VerInstallFileA','VerInstallFileW',
                          'VerQueryValueA','VerQueryValueW'} <= exports.keys())
     def test_szdd_and_all_kwaj_methods(self):self.execute('lz',self.out)
-    def test_f5_20a_upper_registry_and_security(self):self.execute('upper')
+    def test_f5_20a_upper_registry_and_security(self):
+        out=self.execute('upper')
+        self.assertIn('PASS fx-safedisc round 5 ADVAPI32 SCM',out)   # Secdrv stop and delete succeed doing nothing
     def test_f5_20b_nt_delete_key_by_handle(self):self.execute('handle-delete')
     def test_fx_inst_engines_create_ignores_parent_access_mask(self):self.execute('create-under-read-handle')
     def test_fx_oopcom_subkey_delete_checks_the_target(self):self.execute('subkey-delete')
     def test_fx_followups8_separator_only_delete_name(self):
         self.assertIn('PASS fx-followups8 RegDeleteKey of a separator-only name',self.execute('separator-delete'))
     def test_xp_maximum_allowed_for_standard_users(self):self.execute('xp-access')  # sec-user-05
+    def test_fx_safedisc_configuration_manager_keys(self):
+        # fx-safedisc round 2 (D3): the CD-ROM drives' Windows 98 SE keys, volatile and read-only
+        out=self.execute('cd-enum')
+        self.assertIn('PASS fx-safedisc round 2 Configuration Manager keys',out)
+        self.assertIn('PASS fx-safedisc round 5 HKLM\\Enum parents',out)   # review R2-2
 
     def test_f5_20a_decided_exports_in_facades(self):
         coverage=json.loads((self.out/'builtin/upper-coverage.json').read_text())

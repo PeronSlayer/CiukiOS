@@ -1439,6 +1439,12 @@ int usb_storage_eject(struct storage *s,unsigned drive,uint32_t gen)
 static unsigned media_cd_calls;
 int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
 { (void)p;(void)s;(void)a;(void)b; media_cd_calls++; return op==MEDIA_CD_STATE ? 0 : -ENOTTY; }
+/* fx-safedisc round 4: MEDIA_CD_SCSI reaches media_cd.c with the caller's
+ * storage role (1 administrator, 0 not; -1 before any call), which
+ * tests/host/security/devices_test.c checks for each role. */
+static int media_cd_scsi_admin=-1;
+int media_cd_scsi_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
+{ (void)p;(void)s;(void)a;(void)b; media_cd_calls++; media_cd_scsi_admin=admin; return -ENOTTY; }
 static unsigned optical_removals;
 #ifndef ISO_PRODUCTION_LIFECYCLE
 int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
@@ -1505,6 +1511,7 @@ static void test_media_node(void)
     CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_CD_POSITION,USER,48,0)==-ENOTTY && media_cd_calls==2);
     CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_LABEL,USER,48,0)==-EINVAL && media_cd_calls==2);
     CHECK(call(CIUKI_SYS_DEVCTL,fd,UINT32_MAX,USER,48,0)==-ENOTTY && media_cd_calls==2);
+    CHECK(media_cd_scsi_admin==-1);   /* fx-safedisc round 4: only MEDIA_CD_SCSI reaches its own entry */
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_BLOCKERS,USER,sizeof(blockers),0));
     CHECK(!ua_read(client->memory,&blockers,USER,sizeof(blockers)));
     CHECK(blockers.count==1 && blockers.programs[0].pid==client->pid && !strcmp(blockers.programs[0].name,client->name));

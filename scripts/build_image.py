@@ -1613,7 +1613,7 @@ def win32_payloads(folder=None):
     # installers and GetFontData; installed faces share this writable folder.
     native_fonts,_=font_payloads()
     sources.update({"/WINDOWS/FONTS/"+Path(name).name:source for name,source in native_fonts.items() if name.endswith(".ttf")})
-    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Accessories", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures", "/System/Win32/Fixtures/Help"}, {
+    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/SYSTEM32/DRIVERS", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Accessories", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures", "/System/Win32/Fixtures/Help"}, {
         "manifest_sha256": sha256(manifest), "builtins": store["dlls"],
         "msvcrt_policy": store.get("msvcrt_policy")}
 

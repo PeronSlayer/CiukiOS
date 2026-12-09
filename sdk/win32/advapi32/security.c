@@ -10,6 +10,7 @@
  * Copyright 2026 CiukiOS contributors. */
 #include "internal.h"
 #include <ciuki/abi.h> /* CIUKI_SYS_GETENTROPY */
+#include <ciuki/w32_diagnostics.h> /* fx-safedisc round 4: the secdrv@1 shim */
 #ifdef W32_HOST_MODEL
 #define IMPORT
 #else
@@ -17,6 +18,7 @@
 #endif
 IMPORT uint32_t w32_shim_stub(volatile uint32_t *, const char *, const char *, uint32_t);
 IMPORT void w32_report_refusal(uint32_t, const char *, uint32_t);
+IMPORT const struct ciuki_w32_compat *w32_shim_current(void);
 static int fail(uint32_t e) {
   w32r_last_error(e);
   return 0;
@@ -217,19 +219,146 @@ uint8_t W32API SystemFunction036(void *buffer, uint32_t length) {
 #define W21(name, convention)                                                  \
   static volatile uint32_t once;                                               \
   return w32_shim_stub(&once, "advapi32.dll", name, convention)
+/* fx-safedisc round 4 (path B): in a process whose shim set has secdrv@1
+ * (a SafeDisc 2 title answered as Windows XP), the Service Control Manager
+ * answers for one service, Secdrv, as Windows XP with Macrovision's driver
+ * preinstalled and started (Microsoft Security Bulletin MS07-067: the
+ * driver ships with Windows XP; service name Secdrv): a kernel driver
+ * (SERVICE_KERNEL_DRIVER 1), demand start, SERVICE_RUNNING. drvmgt.dll's
+ * Setup makes sure the service runs (SafeDiscShim, Wine bug 30155). Nothing
+ * is installed, started, stopped or deleted: StartService answers
+ * ERROR_SERVICE_ALREADY_RUNNING, CreateService of Secdrv
+ * ERROR_SERVICE_EXISTS, any other service ERROR_SERVICE_DOES_NOT_EXIST.
+ * Round 5 (lead decision 2026-12-09): a stop and DeleteService succeed
+ * without doing anything, as Windows XP answers the title's own drvmgt.dll
+ * (its administrator removes the service it set up). The stop is answered
+ * with SERVICE_STOPPED, and this process's later status queries report
+ * SERVICE_STOPPED until a StartService, which then succeeds (the driver
+ * "starts" again), so a caller that waits for the stop to complete sees
+ * it; a second stop or an interrogation of the stopped service answers
+ * ERROR_SERVICE_NOT_ACTIVE, as XP does. Nothing outside the process
+ * changes. The device itself is
+ * KERNEL32's (ntdevice.c). Every other process keeps the Windows 98
+ * answers below (ERROR_CALL_NOT_IMPLEMENTED; no SCM on Windows 9x). */
+#define SCM_MANAGER ((void *)(uintptr_t)0x5C4D0001u)
+#define SCM_SECDRV ((void *)(uintptr_t)0x5C4D0002u)
+#define SCM_ERROR_ACCESS_DENIED 5u
+#define SCM_ERROR_INVALID_HANDLE 6u
+#define SCM_ERROR_INVALID_PARAMETER 87u
+#define SCM_ERROR_INSUFFICIENT_BUFFER 122u
+#define SCM_ERROR_INVALID_LEVEL 124u
+#define SCM_ERROR_INVALID_SERVICE_CONTROL 1052u
+#define SCM_ERROR_SERVICE_ALREADY_RUNNING 1056u
+#define SCM_ERROR_SERVICE_DOES_NOT_EXIST 1060u
+#define SCM_ERROR_SERVICE_EXISTS 1073u
+#define SCM_ERROR_SERVICE_NOT_ACTIVE 1062u
+/* Round 5: this process's view of the Secdrv service after a stop. */
+static volatile int scm_secdrv_stopped;
+static int scm_secdrv(void) {
+  const struct ciuki_w32_compat *s = w32_shim_current();
+  return s && (s->mask & W32_SHIM_BIT(W32_SH_SECDRV)) != 0;
+}
+static int scm_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+/* Whether a name (ANSI, or UTF-16 when wide) is "Secdrv", any case. */
+static int scm_is_secdrv(const void *name, int wide) {
+  static const char want[] = "secdrv";
+  if (!name) return 0;
+  for (unsigned i = 0; i < sizeof(want); i++) {
+    unsigned c = wide ? ((const WCHAR *)name)[i] : ((const unsigned char *)name)[i];
+    if (c > 127 || scm_lower((int)c) != want[i]) return 0;
+  }
+  return 1;
+}
+static void *scm_fail(uint32_t e) {
+  w32r_last_error(e);
+  return 0;
+}
+/* SERVICE_STATUS: type, state, controls accepted, Win32 and service exit
+ * codes, check point, wait hint (SERVICE_STATUS_PROCESS adds the process
+ * id, 0 for a driver, and the flags). */
+static void scm_status(uint32_t *s, unsigned words) {
+  const uint32_t running[9] = {1, 4, 1, 0, 0, 0, 0, 0, 0}, stopped[9] = {1, 1, 0, 0, 0, 0, 0, 0, 0};
+  const uint32_t *now = scm_secdrv_stopped ? stopped : running;
+  for (unsigned i = 0; i < words; i++) s[i] = now[i];
+}
+/* StartService: already running, or (round 5) running again after this
+ * process's stop. */
+static int scm_start(void *service) {
+  if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+  if (!scm_secdrv_stopped) return fail(SCM_ERROR_SERVICE_ALREADY_RUNNING);
+  scm_secdrv_stopped = 0;
+  w32r_last_error(0);
+  return 1;
+}
+static void *scm_open_manager(void) {
+  w32r_last_error(0);
+  return SCM_MANAGER;
+}
+static void *scm_open_service(void *manager, const void *name, int wide) {
+  if (manager != SCM_MANAGER) return scm_fail(SCM_ERROR_INVALID_HANDLE);
+  if (!name) return scm_fail(SCM_ERROR_INVALID_PARAMETER);
+  if (!scm_is_secdrv(name, wide)) return scm_fail(SCM_ERROR_SERVICE_DOES_NOT_EXIST);
+  w32r_last_error(0);
+  return SCM_SECDRV;
+}
 void *W32API OpenSCManagerW(const WCHAR *machine, const WCHAR *database, uint32_t access) {
   (void)machine;
   (void)database;
   (void)access;
+  if (scm_secdrv()) return scm_open_manager();
   static volatile uint32_t once;
   return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "OpenSCManagerW", 0);
 }
-void *W32API OpenServiceW(void *manager, const WCHAR *name, uint32_t access) {
-  (void)manager;
-  (void)name;
+void *W32API OpenSCManagerA(const char *machine, const char *database, uint32_t access) {
+  (void)machine;
+  (void)database;
   (void)access;
+  if (scm_secdrv()) return scm_open_manager();
+  static volatile uint32_t once;
+  return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "OpenSCManagerA", 0);
+}
+void *W32API OpenServiceW(void *manager, const WCHAR *name, uint32_t access) {
+  (void)access;
+  if (scm_secdrv()) return scm_open_service(manager, name, 1);
   static volatile uint32_t once;
   return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "OpenServiceW", 0);
+}
+void *W32API OpenServiceA(void *manager, const char *name, uint32_t access) {
+  (void)access;
+  if (scm_secdrv()) return scm_open_service(manager, name, 0);
+  static volatile uint32_t once;
+  return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "OpenServiceA", 0);
+}
+int W32API ControlService(void *service, uint32_t control, void *status) {
+  if (scm_secdrv()) {
+    if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+    if (control != 1 && control != 4) return fail(SCM_ERROR_INVALID_SERVICE_CONTROL);   /* STOP and INTERROGATE */
+    if (!status) return fail(SCM_ERROR_INVALID_PARAMETER);
+    if (scm_secdrv_stopped) return fail(SCM_ERROR_SERVICE_NOT_ACTIVE);
+    if (control == 1) scm_secdrv_stopped = 1;   /* round 5: answered as done; nothing is unloaded */
+    scm_status(status, 7);
+    w32r_last_error(0);
+    return 1;
+  }
+  (void)control;
+  (void)status;
+  W21("ControlService", 0);
+}
+int W32API DeleteService(void *service) {
+  if (scm_secdrv()) {   /* round 5: answered as done; nothing is deleted */
+    if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+    w32r_last_error(0);
+    return 1;
+  }
+  W21("DeleteService", 0);
+}
+int W32API CloseServiceHandle(void *handle) {
+  if (scm_secdrv()) {
+    if (handle != SCM_MANAGER && handle != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+    w32r_last_error(0);
+    return 1;
+  }
+  W21("CloseServiceHandle", 0);
 }
 /* A kernel or file-system driver service is the documented driver refusal
  * (ERROR_ACCESS_DENIED), as for CreateServiceA. */
@@ -237,8 +366,6 @@ void *W32API CreateServiceW(void *manager, const WCHAR *name, const WCHAR *displ
                             uint32_t access, uint32_t type, uint32_t start, uint32_t error,
                             const WCHAR *binary, const WCHAR *group, uint32_t *tag,
                             const WCHAR *dependencies, const WCHAR *user, const WCHAR *password) {
-  (void)manager;
-  (void)name;
   (void)display;
   (void)access;
   (void)start;
@@ -249,12 +376,37 @@ void *W32API CreateServiceW(void *manager, const WCHAR *name, const WCHAR *displ
   (void)dependencies;
   (void)user;
   (void)password;
+  /* fx-safedisc round 4: the preinstalled Secdrv exists already. */
+  if (scm_secdrv() && manager == SCM_MANAGER && scm_is_secdrv(name, 1)) return scm_fail(SCM_ERROR_SERVICE_EXISTS);
   static volatile uint32_t once;
   if (type & 3) {
     w32_report_refusal(2, "advapi32.dll", 5);
     return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "CreateServiceW", 5);
   }
   return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "CreateServiceW", 0);
+}
+/* The Windows 98 export (q3exec, below), with the same driver refusal. */
+void *W32API CreateServiceA(void *manager, const char *name, const char *display,
+                            uint32_t access, uint32_t type, uint32_t start, uint32_t error,
+                            const char *binary, const char *group, uint32_t *tag,
+                            const char *dependencies, const char *user, const char *password) {
+  (void)display;
+  (void)access;
+  (void)start;
+  (void)error;
+  (void)binary;
+  (void)group;
+  (void)tag;
+  (void)dependencies;
+  (void)user;
+  (void)password;
+  if (scm_secdrv() && manager == SCM_MANAGER && scm_is_secdrv(name, 0)) return scm_fail(SCM_ERROR_SERVICE_EXISTS);
+  static volatile uint32_t once;
+  if (type & 3) {
+    w32_report_refusal(2, "advapi32.dll", 5);
+    return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "CreateServiceA", 5);
+  }
+  return (void *)(uintptr_t)w32_shim_stub(&once, "advapi32.dll", "CreateServiceA", 0);
 }
 int W32API ChangeServiceConfigW(void *service, uint32_t type, uint32_t start, uint32_t error,
                                 const WCHAR *binary, const WCHAR *group, uint32_t *tag,
@@ -288,7 +440,15 @@ int W32API QueryServiceConfigW(void *service, void *config, uint32_t bytes, uint
 }
 int W32API QueryServiceStatusEx(void *service, uint32_t level, void *status, uint32_t bytes,
                                 uint32_t *needed) {
-  (void)service;
+  if (scm_secdrv()) {   /* SC_STATUS_PROCESS_INFO: SERVICE_STATUS_PROCESS, 36 bytes */
+    if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+    if (level) return fail(SCM_ERROR_INVALID_LEVEL);
+    if (needed) *needed = 36;
+    if (bytes < 36) return fail(SCM_ERROR_INSUFFICIENT_BUFFER);
+    if (!status) return fail(SCM_ERROR_INVALID_PARAMETER);
+    scm_status(status, 9);
+    return 1;
+  }
   (void)level;
   (void)status;
   (void)bytes;
@@ -296,9 +456,9 @@ int W32API QueryServiceStatusEx(void *service, uint32_t level, void *status, uin
   W21("QueryServiceStatusEx", 0);
 }
 int W32API StartServiceW(void *service, uint32_t count, const WCHAR **arguments) {
-  (void)service;
   (void)count;
   (void)arguments;
+  if (scm_secdrv()) return scm_start(service);
   W21("StartServiceW", 0);
 }
 /* q3exec: Windows 98's ADVAPI32 exports the service-control ANSI entry
@@ -308,14 +468,18 @@ int W32API StartServiceW(void *service, uint32_t count, const WCHAR **arguments)
  * (OpenSCManagerA, CreateServiceA, ControlService...); without the exports
  * its LoadLibrary fails with ERROR_PROC_NOT_FOUND (127) before any code runs. */
 int W32API QueryServiceStatus(void *service, void *status) {
-  (void)service;
-  (void)status;
+  if (scm_secdrv()) {
+    if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+    if (!status) return fail(SCM_ERROR_INVALID_PARAMETER);
+    scm_status(status, 7);
+    return 1;
+  }
   W21("QueryServiceStatus", 0);
 }
 int W32API StartServiceA(void *service, uint32_t count, const char **arguments) {
-  (void)service;
   (void)count;
   (void)arguments;
+  if (scm_secdrv()) return scm_start(service);
   W21("StartServiceA", 0);
 }
 /* fx-inst-msi: ConvertSidToStringSidA/W are implemented in sidstring.c

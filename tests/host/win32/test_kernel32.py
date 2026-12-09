@@ -350,6 +350,7 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 secdrv.sys',result.stdout)
         self.assertIn('PASS fx-gap61 change notification',result.stdout)
         self.assertIn('PASS fx-scinst file-fail records',result.stdout)
         self.assertIn('PASS fx-scrun file-fail records',result.stdout)

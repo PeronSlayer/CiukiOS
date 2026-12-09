@@ -4633,6 +4633,99 @@ uint32_t track;
 };
 ```
 
+fx-safedisc: SCSI/MMC pass-through to the optical drive of a slot, for the
+Win32 ASPI layer (WNASPI32.DLL; Windows 98 Resource Kit chapter 10: "32-bit
+drivers to support Windows-based ASPI clients"). One packet per call,
+never retried, always by PIO, sent to the drive whatever its medium state
+(TEST UNIT READY must report "no medium" itself). Only the read-only
+commands of atapi_passthrough_allowed reach the drive: device-to-host data
+or none; START STOP UNIT only as a plain spin-up (byte 4 = 01h); no eject,
+tray lock or analog audio transport (MEDIA_CD_TRAY, MEDIA_CD_PLAY and
+MEDIA_CD_PAUSE own those). A command is sent while the drive plays CD
+audio, as Windows 98 sends it: if the drive ends the play for it, the play
+ends (MMC-3 5.11 leaves that to the drive). Same caller rule as
+MEDIA_CD_READ_AUDIO (session or system process). No per-process channel
+budget: one command holds the channel for as long as the drive takes (up
+to its medium deadline), and requests other tasks queued for the channel
+meanwhile run before the caller's next command.
+In: version, size, slot, cdb_length 1..16 (bytes after the drive's packet
+length, 12 or 16, must be zero), cdb, buffer and buffer_bytes (at most
+CIUKI_CD_SCSI_MAX_BYTES; 0 for a command without data), reserved zero.
+Out (the call returns 0): status CIUKI_CD_SCSI_GOOD with done bytes
+placed in the buffer and overrun bytes the drive sent beyond buffer_bytes
+(read and discarded: a data overrun, not an error), or
+CIUKI_CD_SCSI_CHECK_CONDITION with the drive's fixed-format sense in
+sense[0..sense_bytes) and done and overrun 0; generation is the drive's
+media generation after the command.
+Errors: ENODEV no drive in the slot; EPERM a command outside the list;
+E2BIG a command whose own transfer exceeds CIUKI_CD_SCSI_MAX_BYTES (the
+Maximum Transfer Length WNASPI32's host adapter inquiry declares); EINVAL a
+malformed record; EFAULT a bad buffer; ENOMEM no bounce memory; EIO a
+transport failure (timeout, quarantined channel, a drive that sends more
+than the command's own transfer length).
+fx-safedisc round 4 (lead decision, Windows XP SPTI): a caller that
+security_storage_admin admits (the Administrators group, or SYSTEM without
+a session) sends any command, as Windows XP lets administrators send any
+command through IOCTL_SCSI_PASS_THROUGH: eject and load, stop, tray lock,
+the analog audio transport (the kernel's play record follows PLAY AUDIO and
+STOP PLAY/SCAN), writes, MODE SELECT, vendor commands. direction says the
+data phase; for a command outside the read-only list the bound is the
+caller's buffer (data-in beyond it is drained up to CIUKI_CD_SCSI_MAX_BYTES
+and reported as overrun; a drive that wants more data-out than buffer_bytes,
+or moves data the other way, is EIO) and the deadline is the drive's
+medium deadline. Every other caller keeps the read-only list and
+DATA_IN; a DATA_OUT record from it fails EPERM.
+fx-safedisc round 5: an administrator's DATA_OUT record with buffer_bytes
+0 is a command without data, as Windows XP SPTI sends a pass-through
+request whose DataTransferLength is 0 with no data-transfer flag whatever
+its DataIn. timeout_seconds is SPTI's TimeOutValue (seconds the command
+may run; Microsoft: "Do not set this value to 0"): for an administrator
+the command's deadline is timeout_seconds when that is longer than the
+kernel's own deadline for the command (the medium deadline outside the
+read-only list), never shorter; 0 keeps the kernel's deadline. Every other
+caller keeps the kernel's deadline. Above CIUKI_CD_SCSI_TIMEOUT_MAX (30
+hours, the pass-through limit of ReactOS's SPTI library) the record is
+EINVAL. While the command runs it owns the drive's IDE channel.
+
+```c
+#define MEDIA_CD_SCSI 0x4d29u
+#define CIUKI_CD_SCSI_CDB_MAX 16u
+#define CIUKI_CD_SCSI_SENSE_MAX 18u
+#define CIUKI_CD_SCSI_MAX_BYTES 65536u
+#define CIUKI_CD_SCSI_GOOD 0u
+#define CIUKI_CD_SCSI_CHECK_CONDITION 2u
+```
+
+fx-safedisc round 4: direction, the data phase the caller expects.
+DATA_IN (0, the earlier reserved byte) is device-to-host or no data;
+DATA_OUT is host-to-device: the kernel copies buffer_bytes from the buffer
+before the command and the drive may take at most that many. Only an
+administrator's command can be data-out (below).
+
+```c
+#define CIUKI_CD_SCSI_DATA_IN 0u
+#define CIUKI_CD_SCSI_DATA_OUT 1u
+#define CIUKI_CD_SCSI_TIMEOUT_MAX 108000u
+struct ciuki_media_cd_scsi {
+    uint32_t version;
+    uint32_t size;
+    uint32_t slot;
+    uint32_t generation;
+    uint32_t cdb_length;
+    uint8_t cdb[CIUKI_CD_SCSI_CDB_MAX];
+    uint32_t buffer;
+    uint32_t buffer_bytes;
+    uint32_t done;
+    uint32_t overrun;
+    uint32_t status;
+    uint32_t sense_bytes;
+    uint8_t sense[CIUKI_CD_SCSI_SENSE_MAX];
+    uint8_t direction;
+    uint8_t reserved;
+    uint32_t timeout_seconds;
+};
+```
+
 f9-02: raw whole-disk nodes /dev/ata0../dev/ata3 (slot = channel * 2 +
 unit) and the destination-disk lease group 0x4401..0x440F (lead reservation,
 cd-setup-plan.md "Lead decisions"; 0x4409..0x440F stay reserved). An absent
@@ -12561,6 +12654,26 @@ struct ciuki_w32_shared {
 };
 ```
 
+fx-safedisc round 5 (lead decision 2026-12-09): Windows XP's
+KUSER_SHARED_DATA.TickCount, a KSYSTEM_TIME at offset 0x320 of the shared
+page (0x7FFE0320; present from Windows XP SP2, Geoff Chappell,
+"KUSER_SHARED_DATA"), for programs that read it directly (SafeDisc's NT
+route checks the secdrv verification words against it). The kernel
+(counter.c) writes it at every tick together with `tick` and with the same
+value, the 1 ms tick count since boot (on Windows the unit is the clock
+tick, about 15.6 ms; CiukiOS has no TickCountMultiplier at offset 4, where
+`tick` is), in KSYSTEM_TIME order: high2 first, then low, then high1; a
+reader retries while high1 differs from high2.
+
+```c
+#define CIUKI_W32_SHARED_TICK_COUNT 0x320u
+struct ciuki_w32_ksystem_time {
+    uint32_t low;
+    int32_t high1;
+    int32_t high2;
+};
+```
+
 fx-q3msg (2026-11-20): per-process read-only queue status page at
 CIUKI_W32_QUEUE_STATUS, the model of Wine 10.0's queue_shm_t
 (server/protocol.def; dlls/win32u/message.c check_queue_bits). The kernel
@@ -17255,16 +17368,22 @@ Additive copied F5-16 records. SPDX-License-Identifier: MIT
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 13u
+#define W32_SHIM_COUNT 14u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
     W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
-    W32_SH_DDRAW_WINED3D
+    W32_SH_DDRAW_WINED3D,
 ```
 
 fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7
+
+```c
+W32_SH_SECDRV
+```
+
+fx-safedisc round 4: the \\.\Secdrv service and the SCM's Secdrv answers (path B)
 
 ```c
 };
@@ -17305,6 +17424,15 @@ demand-paged image (its view is never read whole).
 #define W32_COMPAT_VERSION_BYTES 2048u
 #define W32_COMPAT_HAS_VERSION 1u
 #define W32_COMPAT_VERSION_TRUNCATED 2u
+```
+
+fx-safedisc round 4: the section table names both "stxt774" and "stxt371",
+the SafeDisc 2 wrapper's sections (the loader's copy-protection-safedisc2
+diagnostic, fx-gta3); read from the section headers only. A shim database
+entry keys on it with protection=safedisc2.
+
+```c
+#define W32_COMPAT_SAFEDISC2 4u
 struct ciuki_w32_compat_attributes {
     uint32_t flags;
     uint32_t file_size;

@@ -1417,6 +1417,8 @@ void w32_registry_forget(uint32_t key){(void)key;forgotten++;}
 uint32_t w32_shim_stub(volatile uint32_t *once,const char *dll,const char *name,uint32_t convention)
 {(void)dll;(void)name;if(!*once){*once=1;stub_diagnostics++;}last_error=convention==5?5:120;return convention==3?120:convention==4?UINT32_MAX:convention==1?0x80004001u:0;}
 void w32_report_refusal(uint32_t kind,const char *dll,uint32_t error){CHECK(kind==2&&!strcmp(dll,"advapi32.dll")&&error==5);refusals++;}
+/* fx-safedisc round 4: ntdll's shim set of this process, secdrv@1 or none (registry_shims_fixture.c). */
+void registry_test_secdrv(int on);
 void *w32r_alloc(uint32_t n){return malloc(n?n:1);}
 void w32r_free(void *p){free(p);}
 /* sec-user-05: identity.c boundaries are in registry_identity_fixture.c. */
@@ -1459,6 +1461,9 @@ DECL(int,ChangeServiceConfigW,(void *,uint32_t,uint32_t,uint32_t,const WCHAR *,c
 DECL(int,ChangeServiceConfig2W,(void *,uint32_t,void *));DECL(int,QueryServiceConfigW,(void *,void *,uint32_t,uint32_t *));
 DECL(int,QueryServiceStatusEx,(void *,uint32_t,void *,uint32_t,uint32_t *));DECL(int,StartServiceW,(void *,uint32_t,const WCHAR **));
 DECL(int,QueryServiceStatus,(void *,void *));DECL(int,StartServiceA,(void *,uint32_t,const char **));
+DECL(void *,OpenSCManagerA,(const char *,const char *,uint32_t));DECL(void *,OpenServiceA,(void *,const char *,uint32_t));
+DECL(void *,CreateServiceA,(void *,const char *,const char *,uint32_t,uint32_t,uint32_t,uint32_t,const char *,const char *,uint32_t *,const char *,const char *,const char *));
+DECL(int,ControlService,(void *,uint32_t,void *));DECL(int,DeleteService,(void *));DECL(int,CloseServiceHandle,(void *));
 DECL(int,ConvertSidToStringSidW,(const void *,WCHAR **));
 void *LocalAlloc(uint32_t flags,uint32_t bytes){(void)flags;return malloc(bytes);} /* sidstring.c in the host model */
 DECL(int,CreateProcessAsUserW,(void *,const WCHAR *,WCHAR *,void *,void *,int,uint32_t,void *,const WCHAR *,void *,void *));
@@ -1618,6 +1623,60 @@ static void upper_security(void)
     uint8_t service_status[28];memset(service_status,0x5a,sizeof(service_status));last_error=0;
     CHECK(!QueryServiceStatus((void *)1,service_status)&&last_error==120&&service_status[0]==0x5a);
     last_error=0;CHECK(!StartServiceA((void *)1,0,NULL)&&last_error==120);
+    /* fx-safedisc round 4: OpenSCManagerA, OpenServiceA, CreateServiceA (driver refusal), ControlService,
+     * DeleteService and CloseServiceHandle are Windows 98 failures too without secdrv@1. */
+    refusals=0;
+    CHECK(!OpenSCManagerA(NULL,NULL,0xf003f)&&last_error==120);CHECK(!OpenServiceA((void *)1,"Secdrv",0xf01ff)&&last_error==120);
+    CHECK(!CreateServiceA((void *)1,"Secdrv",NULL,0xf01ff,1,3,1,"secdrv.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==5&&refusals==1);
+    CHECK(!CreateServiceA((void *)1,"x",NULL,1,0x10,3,1,"x.exe",NULL,NULL,NULL,NULL,NULL)&&last_error==120&&refusals==1);
+    CHECK(!ControlService((void *)1,4,service_status)&&last_error==120&&service_status[0]==0x5a);
+    last_error=0;CHECK(!DeleteService((void *)1)&&last_error==120);last_error=0;CHECK(!CloseServiceHandle((void *)1)&&last_error==120);
+    CHECK(!OpenSCManagerW(NULL,NULL,0xf003f)&&last_error==120);
+    /* With secdrv@1 (a SafeDisc 2 title answered as Windows XP): one preinstalled, running Secdrv kernel driver. */
+    registry_test_secdrv(1);
+    {
+        void *m=OpenSCManagerA(NULL,NULL,0xf003f),*mw=OpenSCManagerW(NULL,NULL,1);
+        CHECK(m&&m==mw&&!last_error);
+        void *s=OpenServiceA(m,"Secdrv",0xf01ff),*sw=OpenServiceW(m,L16("SECDRV"),0x14);
+        CHECK(s&&s==sw&&OpenServiceA(m,"secdrv",4)==s);
+        CHECK(!OpenServiceA(m,"Cdrom",4)&&last_error==1060);CHECK(!OpenServiceW(m,L16("Secdrv2"),4)&&last_error==1060);
+        CHECK(!OpenServiceA(m,"Secdr",4)&&last_error==1060);CHECK(!OpenServiceA(m,NULL,4)&&last_error==87);
+        CHECK(!OpenServiceA((void *)1,"Secdrv",4)&&last_error==6);CHECK(!OpenServiceA(s,"Secdrv",4)&&last_error==6);
+        uint32_t st[9];memset(st,0x5a,sizeof(st));
+        CHECK(QueryServiceStatus(s,st)&&st[0]==1&&st[1]==4&&st[2]==1&&!st[3]&&!st[4]&&!st[5]&&!st[6]&&st[7]==0x5a5a5a5au);
+        CHECK(!QueryServiceStatus(m,st)&&last_error==6);CHECK(!QueryServiceStatus(s,NULL)&&last_error==87);
+        uint32_t status_needed=0;memset(st,0x5a,sizeof(st));
+        CHECK(QueryServiceStatusEx(s,0,st,36,&status_needed)&&status_needed==36&&st[1]==4&&!st[7]&&!st[8]);
+        CHECK(!QueryServiceStatusEx(s,0,st,35,&status_needed)&&last_error==122&&status_needed==36);
+        CHECK(!QueryServiceStatusEx(s,1,st,36,&status_needed)&&last_error==124);
+        CHECK(!StartServiceA(s,0,NULL)&&last_error==1056);CHECK(!StartServiceW(s,0,NULL)&&last_error==1056);
+        CHECK(!StartServiceA(m,0,NULL)&&last_error==6);
+        refusals=0;
+        CHECK(!CreateServiceA(m,"Secdrv","Secdrv",0xf01ff,1,3,1,"C:\\WINDOWS\\System32\\drivers\\secdrv.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==1073&&!refusals);
+        CHECK(!CreateServiceW(m,L16("secdrv"),NULL,0xf01ff,1,3,1,L16("secdrv.sys"),NULL,NULL,NULL,NULL,NULL)&&last_error==1073&&!refusals);
+        CHECK(!CreateServiceA(m,"other",NULL,0xf01ff,1,3,1,"other.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==5&&refusals==1);
+        memset(st,0x5a,sizeof(st));
+        CHECK(ControlService(s,4,st)&&st[1]==4&&st[7]==0x5a5a5a5au);                  /* INTERROGATE */
+        CHECK(!ControlService(s,2,st)&&last_error==1052);
+        CHECK(!ControlService(m,4,st)&&last_error==6);CHECK(!ControlService(s,4,NULL)&&last_error==87);CHECK(!ControlService(s,1,NULL)&&last_error==87);
+        CHECK(QueryServiceStatus(s,st)&&st[1]==4);                                      /* still running */
+        /* Round 5 (lead decision): drvmgt.dll's stop and delete succeed and
+         * change nothing outside the process; this process then sees the
+         * service stopped until it starts it again. */
+        memset(st,0x5a,sizeof(st));last_error=77;
+        CHECK(ControlService(s,1,st)&&!last_error&&st[0]==1&&st[1]==1&&!st[2]&&!st[3]&&st[7]==0x5a5a5a5au);   /* SERVICE_STOPPED */
+        CHECK(QueryServiceStatus(s,st)&&st[1]==1&&!st[2]);
+        memset(st,0x5a,sizeof(st));CHECK(QueryServiceStatusEx(s,0,st,36,&status_needed)&&st[1]==1&&!st[7]&&!st[8]);
+        CHECK(!ControlService(s,1,st)&&last_error==1062);CHECK(!ControlService(s,4,st)&&last_error==1062);   /* ERROR_SERVICE_NOT_ACTIVE */
+        last_error=77;CHECK(DeleteService(s)&&!last_error);CHECK(!DeleteService(m)&&last_error==6);
+        CHECK(OpenServiceA(m,"Secdrv",4)==s);                                           /* nothing was deleted */
+        last_error=77;CHECK(StartServiceA(s,0,NULL)&&!last_error);CHECK(QueryServiceStatus(s,st)&&st[1]==4&&st[2]==1);
+        CHECK(!StartServiceW(s,0,NULL)&&last_error==1056);
+        CHECK(CloseServiceHandle(s)&&CloseServiceHandle(m)&&!CloseServiceHandle((void *)1)&&last_error==6);
+        puts("PASS fx-safedisc round 4 ADVAPI32 SCM: without secdrv@1 the Windows 98 failures (ANSI entry points included); with it one preinstalled running Secdrv kernel driver (open, status, already running, exists, interrogate, other services absent)");
+        puts("PASS fx-safedisc round 5 ADVAPI32 SCM: Secdrv's stop and DeleteService succeed doing nothing (SERVICE_STOPPED for this process until StartService, a second stop or interrogation ERROR_SERVICE_NOT_ACTIVE, the service still opens)");
+    }
+    registry_test_secdrv(0);
     /* fx-inst-msi: ConvertSidToStringSidW is real now (sdk/win32/advapi32/sidstring.c); the wire forms are covered by msi/advapi_msi_test.c. */
     {const WCHAR want[]={'S','-','1','-','5','-','3','2','-','5','4','4',0};
      CHECK(ConvertSidToStringSidW(sid,&text)&&text&&!memcmp(text,want,sizeof(want)));free(text);text=(WCHAR *)1;}
@@ -1630,7 +1689,10 @@ static void upper_security(void)
     CHECK(!LookupPrivilegeValueW(NULL,L16("SeBackupPrivilege"),descriptor)&&last_error==1313);
     CHECK(LookupPrivilegeValueW(NULL,L16("SeShutdownPrivilege"),descriptor)&&w32_u32(descriptor)==1);
     CHECK(CommandLineFromMsiDescriptor(L16("x"),NULL,&length)==120&&length==5);
-    CHECK(stub_diagnostics==15); /* fx-inst-msi: ConvertSidToStringSidW is no longer a W21 stub */
+    /* fx-inst-msi: ConvertSidToStringSidW is no longer a W21 stub. fx-safedisc round 4: OpenSCManagerA,
+     * OpenServiceA, CreateServiceA, ControlService, DeleteService and CloseServiceHandle moved from the
+     * generated stubs into security.c and name themselves once each here (15 + 6). */
+    CHECK(stub_diagnostics==21);
     puts("PASS f5-20A security structures hardware profile random bytes and W21 service NT-security MSI failures");
 }
 /* sec-user-05 (Windows XP, lead addition): MAXIMUM_ALLOWED and the legacy
@@ -1789,6 +1851,161 @@ static void subkey_delete_target_access(void)
  * STATUS_OBJECT_PATH_SYNTAX_BAD, ERROR_BAD_PATHNAME); here it used to be the handle's own key, deleted without DELETE
  * on the handle, and a root constant was wiped in the normal mode. HKEY_CLASSES_ROOT alone drops one leading
  * backslash (kernelbase RegOpenKeyExW), which leaves the empty name of a predefined key: refused as 5. */
+/* fx-safedisc round 2 (lead decision D3): the CD-ROM drives' Windows 98 SE
+ * Configuration Manager keys (apps/w32srv/hardware.inc), read the way
+ * SafeDisc 2 reads them (rust-dos PR #391): every HKEY_DYN_DATA\Config
+ * Manager\Enum node's HardWareKey, the CDROM-class key's SCSITargetID,
+ * SCSILUN and CurrentDriveLetterAssignment, and the DeviceDesc of the
+ * controller its instance names. Volatile (never in a hive file, gone at
+ * the next start) and read-only for every caller. */
+static void cd_drives(struct wr_cd_drive *d)
+{
+    memset(d,0,3*sizeof(*d));
+    d[0].channel=0;d[0].unit=1;d[0].letter=3;
+    memcpy(d[0].vendor,"TOSHIBA ",9);memcpy(d[0].product,"CD-ROM XM-6702B ",17);memcpy(d[0].revision,"1005",5);
+    d[1].channel=1;d[1].unit=0;d[1].letter=4;
+    memcpy(d[1].vendor,"ATAPI   ",9);memcpy(d[1].product,"CD-ROM DRIVE-48X",17);memcpy(d[1].revision,"V1.0",5);
+    d[2]=d[1];d[2].unit=1;d[2].letter=26;   /* an identical drive with no letter */
+}
+static LONG cd_text(uint32_t key,const char *name,char *out,uint32_t cap)
+{
+    uint32_t type=0,size=cap;LONG e=RegQueryValueExA(key,name,NULL,&type,(uint8_t *)out,&size);
+    if(!e)CHECK(type==1&&size>=1&&!out[size-1]);
+    return e;
+}
+static int cd_binary(uint32_t key,const char *name,const void *expected,uint32_t bytes)
+{
+    uint8_t data[8];uint32_t type=0,size=sizeof(data);
+    return !RegQueryValueExA(key,name,NULL,&type,data,&size)&&type==3&&size==bytes&&!memcmp(data,expected,bytes);
+}
+/* SafeDisc's walk: one line per CDROM-class node, "target lun letter controller-description". */
+static unsigned cd_walk(char lines[8][96],unsigned *controllers)
+{
+    uint32_t nodes;unsigned found=0;*controllers=0;
+    if(RegOpenKeyExA(W32R_HKDD,"Config Manager\\Enum",0,0x20019,&nodes))return 0;
+    for(uint32_t i=0;;i++){
+        char name[64],hardware[200],path[256],text[200];uint32_t n=sizeof(name),node,device;
+        LONG e=RegEnumKeyExA(nodes,i,name,&n,NULL,NULL,NULL,NULL);if(e==259)break;CHECK(!e&&n==8);
+        CHECK(!RegOpenKeyExA(nodes,name,0,0x20019,&node));CHECK(!cd_text(node,"HardWareKey",hardware,sizeof(hardware)));
+        CHECK(cd_binary(node,"Status","\x0a\x60\x00\x00",4)&&cd_binary(node,"Problem","\0\0\0\0",4));CHECK(!RegCloseKey(node));
+        snprintf(path,sizeof(path),"Enum\\%s",hardware);CHECK(!RegOpenKeyExA(W32R_HKLM,path,0,0x20019,&device));
+        CHECK(!cd_text(device,"Class",text,sizeof(text)));
+        if(!strcmp(text,"hdc")){
+            CHECK(!cd_text(device,"DeviceDesc",text,sizeof(text))&&!strcmp(text,"Standard IDE/ESDI Hard Disk Controller"));
+            CHECK(!cd_text(device,"ClassGUID",text,sizeof(text))&&!strcmp(text,"{4d36e96a-e325-11ce-bfc1-08002be10318}"));
+            ++*controllers;CHECK(!RegCloseKey(device));continue;
+        }
+        CHECK(!strcmp(text,"CDROM")&&found<8);
+        CHECK(!cd_text(device,"ClassGUID",text,sizeof(text))&&!strcmp(text,"{4d36e965-e325-11ce-bfc1-08002be10318}"));
+        char target[8],lun[8],letter[8]="none";CHECK(!cd_text(device,"SCSITargetID",target,sizeof(target))&&!cd_text(device,"SCSILUN",lun,sizeof(lun)));
+        LONG l=cd_text(device,"CurrentDriveLetterAssignment",letter,sizeof(letter));CHECK(!l||l==2);
+        if(l)strcpy(letter,"none");
+        /* the instance "BIOS&*PNP0600&<node><target><lun>" names the controller BIOS\*PNP0600\<node> */
+        const char *instance=strrchr(hardware,'\\');CHECK(instance&&!strncmp(instance+1,"BIOS&*PNP0600&",14)&&strlen(instance+1)==18);
+        char controller[64];snprintf(controller,sizeof(controller),"Enum\\BIOS\\*PNP0600\\%.2s",instance+15);
+        uint32_t ide;CHECK(!RegOpenKeyExA(W32R_HKLM,controller,0,0x20019,&ide));CHECK(!cd_text(ide,"DeviceDesc",text,sizeof(text)));CHECK(!RegCloseKey(ide));
+        snprintf(lines[found++],96,"%s %s %s %.2s %s",target,lun,letter,instance+15,text);
+        CHECK(!RegCloseKey(device));
+    }
+    CHECK(!RegCloseKey(nodes));return found;
+}
+static int disk_holds(const struct disk *d,const char *text)
+{
+    size_t n=strlen(text);
+    for(unsigned i=0;i<16;i++)if(d->f[i].name[0])
+        for(size_t at=0;at+n<=d->f[i].n;at++)if(!memcmp(d->f[i].data+at,text,n))return 1;
+    return 0;
+}
+static void cd_enum(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    struct wr_cd_drive drives[3];cd_drives(drives);uint32_t k=0;
+    /* No drive: nothing is published (the host's wr_cd_probe finds none). */
+    CHECK(wr_cd_probe(drives,3)==0);CHECK(wr_hardware(&s,drives,0));cd_drives(drives);
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum",0,0x20019,&k)==2);CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager",0,0x20019,&k)==2);
+    CHECK(wr_hardware(&s,drives,3));CHECK(wr_hardware(&s,drives,3));   /* a second pass changes nothing */
+    char lines[8][96];unsigned controllers=0;
+    CHECK(cd_walk(lines,&controllers)==3&&controllers==2);
+    CHECK(!strcmp(lines[0],"1 0 D 0F Standard IDE/ESDI Hard Disk Controller"));
+    CHECK(!strcmp(lines[1],"0 0 E 10 Standard IDE/ESDI Hard Disk Controller"));
+    CHECK(!strcmp(lines[2],"1 0 none 10 Standard IDE/ESDI Hard Disk Controller"));
+    /* The drive key: named after its INQUIRY data, the fields as the drive sent them. */
+    const char *toshiba="Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1\\BIOS&*PNP0600&0F10";char text[200];
+    CHECK(!RegOpenKeyExA(W32R_HKLM,toshiba,0,0x20019,&k));
+    CHECK(!cd_text(k,"ProductId",text,sizeof(text))&&!strcmp(text,"CD-ROM XM-6702B "));
+    CHECK(!cd_text(k,"Manufacturer",text,sizeof(text))&&!strcmp(text,"TOSHIBA "));
+    CHECK(!cd_text(k,"RevisionLevel",text,sizeof(text))&&!strcmp(text,"1005"));
+    CHECK(!cd_text(k,"DeviceDesc",text,sizeof(text))&&!strcmp(text,"TOSHIBA  CD-ROM XM-6702B "));
+    CHECK(!cd_text(k,"HardwareID",text,sizeof(text))&&!strcmp(text,"TOSHIBA_CD-ROM_XM-6702B_1,GenCD,SCSI\\TOSHIBA_CD-ROM_XM-6702B_1"));
+    CHECK(!cd_text(k,"Driver",text,sizeof(text))&&!strcmp(text,"CDROM\\0000"));
+    CHECK(!cd_text(k,"Mfg",text,sizeof(text))&&!strcmp(text,"(Standard CD-ROM device)"));
+    CHECK(cd_binary(k,"DeviceType","\x05",1)&&cd_binary(k,"Removable","\x01",1)&&cd_binary(k,"IDEMaster","\x00",1));
+    CHECK(cd_binary(k,"AutoInsertNotification","\x01",1)&&cd_binary(k,"Capabilities","\x14\0\0\0",4)&&cd_binary(k,"ConfigFlags","\0\0\0\0",4));
+    CHECK(!RegCloseKey(k));
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI\\ATAPI___CD-ROM_DRIVE-48XV\\BIOS&*PNP0600&1000",0,0x20019,&k));
+    CHECK(cd_binary(k,"IDEMaster","\x01",1)&&!cd_text(k,"Driver",text,sizeof(text))&&!strcmp(text,"CDROM\\0001"));CHECK(!RegCloseKey(k));
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600\\10",0,0x20019,&k));
+    CHECK(!cd_text(k,"HardwareID",text,sizeof(text))&&!strcmp(text,"BIOS\\*PNP0600,*PNP0600"));
+    CHECK(!cd_text(k,"Driver",text,sizeof(text))&&!strcmp(text,"hdc\\0001"));CHECK(!RegCloseKey(k));
+    /* Read-only for every caller: the normal mode, an administrator and a
+     * Standard user of the secured broker. */
+    for(unsigned mode=0;mode<3;mode++){
+        if(mode){s.secured=1;s.subject.uid=1000;s.subject.session=1;s.subject.group_count=1;s.subject.groups[0]=mode==1?544:545;}
+        if(mode)CHECK(RegOpenKeyExA(W32R_HKLM,toshiba,0,0xf003f,&k)==5);   /* write access to a volatile key */
+        else{
+            CHECK(!RegOpenKeyExA(W32R_HKLM,toshiba,0,0xf003f,&k));   /* Windows 98: no access control */
+            CHECK(RegSetValueExA(k,"SCSITargetID",0,1,(const uint8_t *)"5",2)==5);CHECK(RegDeleteValueA(k,"SCSILUN")==5);
+            uint32_t child;CHECK(RegCreateKeyExA(k,"Child",0,NULL,0,0xf003f,NULL,&child,NULL)==5);
+            CHECK(RegDeleteKeyA(k,"")==5);CHECK(!RegCloseKey(k));
+        }
+        CHECK(RegDeleteKeyA(W32R_HKLM,toshiba)==5);CHECK(RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI")==5);CHECK(RegDeleteKeyA(W32R_HKLM,"Enum")==5);
+        CHECK(RegDeleteTreeA(W32R_HKLM,"Enum")!=0);
+        CHECK(RegDeleteKeyA(W32R_HKDD,"Config Manager\\Enum\\C1F04900")==5);CHECK(RegDeleteKeyA(W32R_HKDD,"Config Manager")==5);
+        /* Round 5 (review R2-2): the parents under HKLM\Enum are ordinary
+         * persistent keys: a program (no access control) or an
+         * administrator creates keys below HKLM\Enum, as on Windows 98; a
+         * Standard user gets HKLM's refusal. */
+        uint32_t made;LONG madee=RegCreateKeyExA(W32R_HKLM,"Enum\\Root\\*PNP0F13",0,NULL,0,0xf003f,NULL,&made,NULL);
+        CHECK(mode<2 ? madee==0 : madee==5);
+        if(!madee){CHECK(!RegCloseKey(made));CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\Root\\*PNP0F13"));CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\Root"));}
+        CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\Root",0,0x20019,&made)==2);
+        CHECK(RegSetKeyValueA(W32R_HKLM,toshiba,"CurrentDriveLetterAssignment",1,"Z",2)==5);
+        CHECK(cd_walk(lines,&controllers)==3&&controllers==2&&!strcmp(lines[0],"1 0 D 0F Standard IDE/ESDI Hard Disk Controller"));
+    }
+    s.secured=0;memset(&s.subject,0,sizeof(s.subject));
+    /* Volatile: a commit writes none of it, and the next start has none. */
+    create(&s,"Software\\CdEnumMarker");CHECK(!wr_flush(&s));
+    /* Round 5 (R2-2): the persistent parents are written (empty), the
+     * device keys and their values are not. */
+    CHECK(disk_holds(&d,"CdEnumMarker"));CHECK(!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"PNP0600&")&&!disk_holds(&d,"Config Manager"));
+    CHECK(disk_holds(&d,"TOSHIBA_CD-ROM_XM-6702B_1")&&!disk_holds(&d,"HardwareID")&&!disk_holds(&d,"Standard IDE"));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager",0,0x20019,&k)==2);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600\\0F",0,0x20019,&k)==2);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,toshiba,0,0x20019,&k)==2);
+    /* A persistent key an administrator made at a drive's name keeps its
+     * contents and that drive is not published (logged); the others are,
+     * below the persistent HKLM\Enum and Enum\SCSI. */
+    unsigned logs=d.logs;
+    create(&s,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1\\BIOS&*PNP0600&0F10");
+    CHECK(wr_hardware(&s,drives,3));CHECK(d.logs==logs+1);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,toshiba,0,0x20019,&k));CHECK(cd_text(k,"SCSITargetID",text,sizeof(text))==2);CHECK(!RegCloseKey(k));
+    CHECK(cd_walk(lines,&controllers)==2&&controllers==2);
+    CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager\\Enum\\C1F04900",0,0x20019,&k)==2);
+    CHECK(RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI")==5);   /* holds the published ATAPI keys */
+    CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1"));   /* the administrator's own key */
+    CHECK(!wr_flush(&s));CHECK(disk_holds(&d,"SCSI")&&!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"PNP0600&"));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1",0,0x20019,&k)==2);   /* the deletion was committed */
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600\\10",0,0x20019,&k)==2);
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-safedisc round 2 Configuration Manager keys: HKEY_DYN_DATA\\Config Manager\\Enum nodes name HKLM\\Enum\\SCSI CDROM keys (SCSITargetID = unit, SCSILUN 0, CurrentDriveLetterAssignment) and their BIOS\\*PNP0600 controller; volatile, read-only in every mode, a persistent key at a drive's name left alone");
+    puts("PASS fx-safedisc round 5 HKLM\\Enum parents: Enum, Enum\\BIOS\\*PNP0600, Enum\\SCSI and the device IDs are persistent keys (written empty, kept at the next start), keys are created below HKLM\\Enum by programs and administrators (a Standard user gets 5), only the device keys are volatile and read-only");
+}
 static void separator_only_delete(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -2174,6 +2391,6 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"cd-enum"))cd_enum();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

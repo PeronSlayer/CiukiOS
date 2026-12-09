@@ -358,6 +358,16 @@ static int reserved_subtree(struct wr_server *s,struct wr_key *k)
             if(!x->deleted&&wr_reserved_key(x)&&descendant(x,k))return 1;
     return 0;
 }
+/* fx-safedisc round 2 (D3): a key holding a volatile key below it (the
+ * Configuration Manager keys hardware.inc publishes under HKLM\Enum) is not
+ * deleted: the published keys are read-only for every caller, and deleting
+ * an ancestor would delete them. */
+static int volatile_subtree(struct wr_server *s,struct wr_key *k)
+{
+    for(struct wr_key *x=s->keys;x;x=x->next)
+        if(!x->deleted&&!WR_PERSISTENT(x->hive)&&x!=k&&descendant(x,k))return 1;
+    return 0;
+}
 uint32_t wr_key_policy(struct wr_server *s,struct wr_key *k,uint32_t access)
 {
     /* round 6: the broker's subtree is written by the broker alone (any server mode, any caller) */
@@ -703,6 +713,10 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
         r.error = wr_key_policy(s, k, 0x10000); if (r.error) goto done;   /* DELETE on the target */
+        /* fx-safedisc round 2 (D3): a volatile key, or a key above one, is
+         * the system's (every mode; the secured policy already refuses the
+         * volatile target itself) */
+        if(!WR_PERSISTENT(k->hive)||volatile_subtree(s,k)){r.error=5;goto done;}
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
         /* fx-instacc round 6: never the broker's subtree, nor an ancestor holding it */
         if(reserved_subtree(s,k)){r.error=5;goto done;}

@@ -378,6 +378,27 @@ static void test_paged_image(void)
         put32(bx->head + 1024 + 0x4c, bx->version_bytes);
         CHECK(w32_compat_attributes(big_file_failing, bx, bx->view, false, bx->view, &raw) == -EIO);
         CHECK(w32_compat_attributes(big_file_read, bs, 64, false, 64, &raw) == -ENOEXEC); /* no PE header in 64 bytes */
+        {   /* fx-safedisc round 4: both SafeDisc 2 wrapper section names
+             * (stxt774, stxt371) set W32_COMPAT_SAFEDISC2, read from the
+             * section headers; one of them, or a near name, does not. */
+            uint8_t *table = bx->head + 0x98 + 224, text[8], tail[8];
+            memcpy(text, table, 8); memcpy(tail, table + 80, 8);
+            memcpy(table, "stxt774\0", 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == W32_COMPAT_HAS_VERSION);
+            memcpy(table + 80, "stxt3710", 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == W32_COMPAT_HAS_VERSION);
+            memcpy(table + 80, "stxt371\0", 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == (W32_COMPAT_HAS_VERSION | W32_COMPAT_SAFEDISC2) &&
+                  raw.version_bytes == bx->version_bytes && raw.pe_checksum == 0x0012abcdu);
+            memcpy(table, text, 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == W32_COMPAT_HAS_VERSION);
+            memcpy(table + 80, tail, 8);
+            puts("PASS fx-safedisc round 4 attributes: W32_COMPAT_SAFEDISC2 only with both wrapper sections");
+        }
         CHECK(!w32_vm_free(b->memory, &(struct ciuki_w32_vm){ .address = buffer.address, .flags = W32_MEM_RELEASE }));
         printf("PASS fx-peimage round 2 attributes: no whole-view read or hash at the first start (%llu bytes read "
                "from the 64 MiB+ view), SHA-256 empty, CheckSum/TimeDateStamp/SizeOfImage/version resource from the "

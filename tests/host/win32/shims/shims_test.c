@@ -117,16 +117,17 @@ static uint32_t vs_build(uint8_t *out,int translation){
 int main(int argc,char **argv){
     struct w32_teb teb={0};w32_model_teb=&teb;
     const struct w32_services services={.alloc=allocate,.free=release,.thread_id=tid,.diagnostic=diagnostic};w32_set_services(&services);
-    const char *expected[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
-    CHECK(W32_SHIM_COUNT==13);
+    const char *expected[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d","secdrv"};
+    CHECK(W32_SHIM_COUNT==14);
     for(unsigned i=0;i<W32_SHIM_COUNT;i++){CHECK(!strcmp(expected[i],w32_shim_names[i]));CHECK(w32_shim_versions[i]==1);}
-    const char *all="version@1(xp),ddraw-555@1,ddraw-scale@1(3),ddraw-windowed@1,heap-zero@1,heap-pad@1(16),memstatus-cap@1(64),io-pit@1,io-gameport@1,dll-native@1(game.dll|sound.dll),fpu-cw@1(0x027f),w-stubs@1(GetVersionExW|CreateFileW),ddraw-wined3d@1";
-    CHECK(w32_shim_list(all,&w32_shims)&&w32_shims.mask==8191);
+    const char *all="version@1(xp),ddraw-555@1,ddraw-scale@1(3),ddraw-windowed@1,heap-zero@1,heap-pad@1(16),memstatus-cap@1(64),io-pit@1,io-gameport@1,dll-native@1(game.dll|sound.dll),fpu-cw@1(0x027f),w-stubs@1(GetVersionExW|CreateFileW),ddraw-wined3d@1,secdrv@1";
+    CHECK(w32_shim_list(all,&w32_shims)&&w32_shims.mask==16383);
     CHECK(w32_shim_native("GAME.DLL")&&!w32_shim_native("kernel32.dll")&&!w32_shim_native("game.dll.extra"));
     CHECK(w32_shim_w_stub("CreateFileW")&&!w32_shim_w_stub("CreateFileA"));
     char rendered[1024];CHECK(w32_shim_format(&w32_shims,rendered,sizeof(rendered)));struct ciuki_w32_compat roundtrip;CHECK(w32_shim_list(rendered,&roundtrip)&&!memcmp(&roundtrip,&w32_shims,sizeof(roundtrip)));
     CHECK(!w32_shim_format(&w32_shims,rendered,4));
-    const char *bad[]={"version@2(xp)","version@0(xp)","heap-zero@1,heap-zero@1","heap-pad@1(65537)","heap-pad@1(4294967296)","memstatus-cap@1(0)","memstatus-cap@1(4097)","fpu-cw@1(0x017f)","fpu-cw@1(0xffff)","dll-native@1(kernel32.dll)","dll-native@1(../game.dll)","w-stubs@1(GetVersionExA)","unknown@1","ddraw-scale@1(0)","ddraw-scale@1(mode:9999x480)","heap-zero@1(x)","heap-zero@1,","ddraw-wined3d@2","ddraw-wined3d@1(x)","ddraw-wined3d@1(kernel32.dll)","ddraw-wined3d@1(hw.dll|)"};
+    const char *bad[]={"version@2(xp)","version@0(xp)","heap-zero@1,heap-zero@1","heap-pad@1(65537)","heap-pad@1(4294967296)","memstatus-cap@1(0)","memstatus-cap@1(4097)","fpu-cw@1(0x017f)","fpu-cw@1(0xffff)","dll-native@1(kernel32.dll)","dll-native@1(../game.dll)","w-stubs@1(GetVersionExA)","unknown@1","ddraw-scale@1(0)","ddraw-scale@1(mode:9999x480)","heap-zero@1(x)","heap-zero@1,","ddraw-wined3d@2","ddraw-wined3d@1(x)","ddraw-wined3d@1(kernel32.dll)","ddraw-wined3d@1(hw.dll|)",
+        "secdrv@2","secdrv@0","secdrv@1(x)","secdrv@1()x","secdrv@1,secdrv@1"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++)CHECK(!w32_shim_list(bad[i],&roundtrip));
     CHECK(w32_shim_list("ddraw-scale@1(mode:640x480)",&roundtrip)&&roundtrip.width==640&&roundtrip.height==480);
     CHECK(w32_shim_list("version@1(95)",&roundtrip));
@@ -147,6 +148,27 @@ int main(int argc,char **argv){
     const char *invalid[]={"[x]\nshims=heap-zero@1\n","[x]\nfile-size=1\nfile-size=1\nshims=\n","[x]\nfile-size=1\nshims=bad@1\n","[../x]\nfile-size=1\nshims=\n","[x]\nfile-size=-1\nshims=\n","[x]\nunknown=1\nshims=\n"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++)CHECK(!w32_shim_parse(invalid[i],(uint32_t)strlen(invalid[i]),&id,&m));
     CHECK(!w32_shim_parse("",65537,&id,&m));
+    {   /* fx-safedisc round 4: protection=safedisc2, a header key (rank 2,
+         * 3 with another one) that needs the wrapper attribute; one value. */
+        struct w32_shim_identity sd=id;sd.attributes=0;sd.timestamp=7;
+        const char *entry="[game.exe]\nprotection=safedisc2\nshims=version@1(xp),secdrv@1\n";
+        CHECK(w32_shim_parse(entry,(uint32_t)strlen(entry),&sd,&m)&&!m.rank&&!m.settings.mask);
+        sd.attributes=W32_SHIM_ID_SAFEDISC2|W32_SHIM_ID_CHECKSUM;
+        CHECK(w32_shim_parse(entry,(uint32_t)strlen(entry),&sd,&m)&&m.rank==2&&m.settings.version==5&&
+              m.settings.mask==(W32_SHIM_BIT(W32_SH_VERSION)|W32_SHIM_BIT(W32_SH_SECDRV)));
+        const char *two="[game.exe]\nprotection=safedisc2\nTimeDateStamp=7\nshims=secdrv@1\n";
+        CHECK(w32_shim_parse(two,(uint32_t)strlen(two),&sd,&m)&&m.rank==3&&m.settings.mask==W32_SHIM_BIT(W32_SH_SECDRV));
+        sd.timestamp=8;CHECK(w32_shim_parse(two,(uint32_t)strlen(two),&sd,&m)&&!m.rank);sd.timestamp=7;
+        sd.exe="C:\\Games\\other.exe";CHECK(w32_shim_parse(entry,(uint32_t)strlen(entry),&sd,&m)&&!m.rank);
+        const char *badsd[]={"[game.exe]\nprotection=safedisc1\nshims=\n","[game.exe]\nprotection=\nshims=\n",
+            "[game.exe]\nprotection=SafeDisc2\nshims=\n","[game.exe]\nprotection=safedisc2\nprotection=safedisc2\nshims=\n",
+            "[game.exe]\nprotection=safedisc2\nshims=secdrv@1(x)\n"};
+        for(unsigned i=0;i<sizeof(badsd)/sizeof(*badsd);i++)CHECK(!w32_shim_parse(badsd[i],(uint32_t)strlen(badsd[i]),&sd,&m));
+        /* The settings round-trip through the kernel's text form. */
+        struct ciuki_w32_compat sdc;char sdt[64];
+        CHECK(w32_shim_list("version@1(xp),secdrv@1",&sdc)&&w32_shim_format(&sdc,sdt,sizeof(sdt))&&!strcmp(sdt,"version@1(xp),secdrv@1"));
+        puts("PASS fx-safedisc round 4 protection=safedisc2 key and secdrv@1 shim");
+    }
     /* fx-hlplay-gl: registry-once values: syntax, precedence, conflicts. */
     {
         struct w32_shim_identity rid=id;rid.timestamp=7;rid.image_size=8192;rid.file_size=1024;memset(rid.sha256,'a',64);
@@ -304,6 +326,35 @@ int main(int argc,char **argv){
         hl.timestamp=0x36580dc6u;CHECK(w32_shim_parse(text,(uint32_t)n,&hl,&hm)&&!hm.rank&&!hm.settings.mask&&!hm.registry[0]);
         hl.timestamp=0x36580dc5u;hl.exe="C:\\Games\\other.exe";CHECK(w32_shim_parse(text,(uint32_t)n,&hl,&hm)&&!hm.rank);
         puts("PASS fx-d3dinteg SHIMS.INI: retail hl.exe selects ddraw-wined3d@1, other identities none");
+        {   /* fx-safedisc round 4: the GTA III entry. Only gta3.exe with the
+             * SafeDisc 2 wrapper gets Windows XP and the Secdrv service. */
+            struct w32_shim_identity g={.exe="E:\\GTA3\\gta3.exe",.timestamp=0x3bd4c5e1u,.image_size=0x2a8000u,.file_size=2400000};
+            memset(g.sha256,'d',64);g.sha256[64]=0;
+            struct w32_shim_match gm;
+            CHECK(w32_shim_parse(text,(uint32_t)n,&g,&gm)&&!gm.rank&&!gm.settings.mask);
+            g.attributes=W32_SHIM_ID_SAFEDISC2;
+            CHECK(w32_shim_parse(text,(uint32_t)n,&g,&gm)&&gm.rank==2&&!gm.conflicts&&gm.settings.version==5&&
+                  gm.settings.mask==(W32_SHIM_BIT(W32_SH_VERSION)|W32_SHIM_BIT(W32_SH_SECDRV))&&!gm.registry[0]);
+            g.exe="F:\\GTA3.EXE";CHECK(w32_shim_parse(text,(uint32_t)n,&g,&gm)&&gm.rank==2);
+            g.exe="E:\\GTA3\\gta3_.exe";CHECK(w32_shim_parse(text,(uint32_t)n,&g,&gm)&&!gm.rank);
+            g.exe="C:\\Games\\other.exe";CHECK(w32_shim_parse(text,(uint32_t)n,&g,&gm)&&!gm.rank&&!gm.settings.mask);
+            hl.exe="E:\\SIERRA\\Half-Life\\hl.exe";hl.attributes=W32_SHIM_ID_SAFEDISC2;
+            CHECK(w32_shim_parse(text,(uint32_t)n,&hl,&gm)&&gm.rank==3&&gm.settings.mask==W32_SHIM_BIT(W32_SH_DDRAW_WINED3D));
+            {   /* Every entry whose shims name secdrv@1 also keys on the wrapper
+                 * (entry lines only; comments start with ';'). */
+                int secdrv=0,keyed=0,entries=0;
+                for(size_t at=0;at<=n;){
+                    size_t end=at;while(end<n&&text[end]!='\n')end++;
+                    const char *line=text+at;size_t len=end-at;
+                    if(end>=n||(len&&line[0]=='[')){CHECK(!secdrv||keyed);if(secdrv)entries++;secdrv=keyed=0;}
+                    if(len>6&&!strncmp(line,"shims=",6))for(size_t k=6;k+8<=len;k++)if(!strncmp(line+k,"secdrv@1",8))secdrv=1;
+                    if(len==20&&!strncmp(line,"protection=safedisc2",20))keyed=1;
+                    at=end+1;
+                }
+                CHECK(entries==1);
+            }
+            puts("PASS fx-safedisc round 4 SHIMS.INI: gta3.exe with the SafeDisc 2 wrapper alone gets version@1(xp),secdrv@1");
+        }
     }
     {   /* fx-peimage round 2: the Windows compatibility attributes (apphelp
          * SdbGetFileAttributes): CheckSum, binary versions and version strings. */
@@ -349,5 +400,5 @@ int main(int argc,char **argv){
         puts("PASS fx-peimage round 2 attributes: VS_VERSIONINFO fixed and string fields (Translation's table), cut and "
              "noisy copies, CheckSum/bin-*-version/version-string keys, ranks, empty SHA-256 of a paged image");
     }
-    puts("PASS all 13 shim versions, bounds, matching, precedence, conflict, hash, heap behavior and typed failures");return 0;
+    puts("PASS all 14 shim versions, bounds, matching, precedence, conflict, hash, heap behavior and typed failures");return 0;
 }

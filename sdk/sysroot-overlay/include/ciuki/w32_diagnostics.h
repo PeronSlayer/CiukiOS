@@ -4,13 +4,14 @@
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 13u
+#define W32_SHIM_COUNT 14u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
     W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
-    W32_SH_DDRAW_WINED3D /* fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7 */
+    W32_SH_DDRAW_WINED3D, /* fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7 */
+    W32_SH_SECDRV /* fx-safedisc round 4: the \\.\Secdrv service and the SCM's Secdrv answers (path B) */
 };
 #define W32_SHIM_BIT(id) (1u << (id))
 struct ciuki_w32_compat {
@@ -41,6 +42,11 @@ struct ciuki_w32_compat_args {
 #define W32_COMPAT_VERSION_BYTES 2048u
 #define W32_COMPAT_HAS_VERSION 1u
 #define W32_COMPAT_VERSION_TRUNCATED 2u
+/* fx-safedisc round 4: the section table names both "stxt774" and "stxt371",
+ * the SafeDisc 2 wrapper's sections (the loader's copy-protection-safedisc2
+ * diagnostic, fx-gta3); read from the section headers only. A shim database
+ * entry keys on it with protection=safedisc2. */
+#define W32_COMPAT_SAFEDISC2 4u
 struct ciuki_w32_compat_attributes {
     uint32_t flags;
     uint32_t file_size;

@@ -28,6 +28,9 @@
 #define ATAPI_BECOMING_READY_MS 100u
 uint32_t atapi_packet_deadline_ms(const uint8_t *packet, unsigned length);
 #define ATAPI_MAX_BYTES 65536u
+/* Fixed-format sense data kept for the pass-through (SPC-2 7.20.2: 18 bytes
+ * with an additional sense length of 10; ASPI's SENSE_LEN is 14). */
+#define ATAPI_SENSE_BYTES 18u
 enum atapi_media { ATAPI_UNKNOWN, ATAPI_READY, ATAPI_NO_MEDIUM, ATAPI_NOT_READY, ATAPI_CHANGED };
 /* f5-12B2: READ TOC format 0 (LBA) cached per media_generation. CONTROL
  * bit 2 marks a data track (MMC-3 Table 222); audio_only means no data
@@ -125,6 +128,17 @@ struct ata_device {
      * all of them, as libata reports no residual for ATA commands): the
      * "transferred" bound of sd_completed_bytes. */
     uint32_t xfer_sectors;
+    /* fx-safedisc: the fixed-format sense of the last packet that ended in
+     * CHECK CONDITION (REQUEST SENSE under the same channel owner), for the
+     * MEDIA_CD_SCSI pass-through; last_sense_bytes 0 when the last packet
+     * did not end that way. passthrough_refused: one bit per opcode the
+     * pass-through refused on this unit, so each is logged once.
+     * passthrough_admin (round 4): one bit per opcode outside the read-only
+     * list an administrator sent on this unit, each logged once. */
+    uint8_t last_sense[ATAPI_SENSE_BYTES];
+    uint8_t last_sense_bytes;
+    uint32_t passthrough_refused[8];
+    uint32_t passthrough_admin[8];
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
@@ -273,6 +287,73 @@ int atapi_cd_stop(struct ata_device *, uint32_t generation);                    
 int atapi_cd_position(struct ata_device *, uint32_t generation, uint8_t *audio_status,
                       uint8_t *track, uint8_t *index, uint32_t *absolute, uint32_t *relative);     /* 42h */
 int atapi_cd_load(struct ata_device *);                     /* START STOP UNIT LoEj=1 Start=1 */
+/* fx-safedisc: the MEDIA_CD_SCSI pass-through. atapi_passthrough_allowed
+ * names the read-only opcodes a caller may send (no data-out command, no
+ * eject or medium lock, START STOP UNIT only as a plain spin-up);
+ * atapi_passthrough_transfer is the most data-in bytes the packet itself
+ * asks for (allocation length, or blocks times the largest sector size;
+ * UINT32_MAX above ATAPI_MAX_BYTES). atapi_passthrough sends one such
+ * packet, never retried and always by PIO (round 2, F1). Data the drive
+ * sends beyond `capacity`, up to the packet's own transfer, is read and
+ * discarded and counted in `overrun` (round 2, F2: Linux's ATAPI drain,
+ * ASPI's data overrun); it is never an HSM failure. A CHECK CONDITION with
+ * the unit still up returns -FS_EIO with the drive's sense in `sense`
+ * (`sense_bytes` 0 otherwise). Returns -FS_EOPNOTSUPP for a command outside
+ * the list and -FS_EFBIG for a transfer above ATAPI_MAX_BYTES. A command is
+ * sent while the drive plays CD audio, as Windows 98 sends it (round 3); the
+ * kernel's play record is refreshed afterwards. `contended` is whether
+ * another task waited for the channel during the packet (F6).
+ * Round 4: atapi_passthrough_full is an administrator's command (Windows XP
+ * SPTI, lead decision): any opcode. A listed opcode behaves as above (and
+ * cannot be data-out: -FS_EINVAL). Outside the list, `out` names the data
+ * phase: data-in is bounded by `capacity` and drained beyond it up to
+ * ATAPI_MAX_BYTES (overrun); data-out sends at most `capacity` bytes from
+ * `buffer` (`done` is what the drive took); a phase in the other direction,
+ * or more data-out than `capacity`, is a transport failure. Such a command
+ * gets at least ATAPI_MEDIUM_MS, is sent during CD audio play (a load or
+ * eject too), and PLAY AUDIO (10)/(12)/MSF and STOP PLAY/SCAN update the
+ * play record. Round 5: `out` with `capacity` 0 is a command without data
+ * (SPTI's DataTransferLength 0); `timeout_seconds` (SPTI's TimeOutValue, at
+ * most ATAPI_PT_TIMEOUT_MAX_S, else -FS_EINVAL) lengthens the
+ * command's deadline, never shortens it (0: the kernel's deadline). */
+struct atapi_passthrough {
+    uint32_t drain;        /* internal: the bytes the drive may send beyond the buffer */
+    uint32_t done;         /* bytes placed in (data-out: taken from) the buffer */
+    uint32_t overrun;      /* bytes read beyond the buffer and discarded */
+    bool contended;
+    bool admin;            /* internal: atapi_passthrough_full */
+    bool out;              /* internal: a data-out command */
+    uint32_t timeout_ms;   /* internal: an administrator's SPTI TimeOutValue (round 5) */
+    uint32_t sense_bytes;
+    uint8_t sense[ATAPI_SENSE_BYTES];
+};
+/* F6, round 3: after a pass-through packet that another task waited for,
+ * the caller waits until a waiter owns the channel, at most this long (the
+ * fair hand-off: queued requests run between two CD commands). */
+#define ATAPI_HANDOFF_MS 50u
+bool atapi_passthrough_allowed(const uint8_t *packet, unsigned length);
+uint32_t atapi_passthrough_transfer(const uint8_t *packet, unsigned length);
+/* Round 5 (review R2-1): the data-in bound of a listed command, Linux's:
+ * `want` (atapi_passthrough_transfer) rounded up to even (atapi_xlat's even
+ * byte count limit), and for every command but READ(10)/(12), READ CD and
+ * READ CD MSF (libata's ATAPI_MISC) at least `capacity` + ATAPI_PT_DRAIN
+ * (ATAPI_MAX_DRAIN, ata_scsi_dma_need_drain); never above ATAPI_MAX_BYTES. */
+#define ATAPI_PT_DRAIN 16384u
+/* Round 5 (review R2-4): the longest TimeOutValue an administrator's
+ * pass-through takes, 30 hours (ReactOS sptilib PASSTHROUGH_CMD_TIMEOUT_MAX_SEC;
+ * MEDIA_CD_SCSI's CIUKI_CD_SCSI_TIMEOUT_MAX). */
+#define ATAPI_PT_TIMEOUT_MAX_S 108000u
+uint32_t atapi_passthrough_drain_bound(const uint8_t *packet, unsigned length, uint32_t want, uint32_t capacity);
+int atapi_passthrough(struct ata_device *, const uint8_t *packet, unsigned length, void *buffer,
+                      uint32_t capacity, struct atapi_passthrough *);
+int atapi_passthrough_full(struct ata_device *, const uint8_t *packet, unsigned length, void *buffer,
+                           uint32_t capacity, bool out, uint32_t timeout_seconds, struct atapi_passthrough *);
+/* Round 5 (review R2-6): test-and-set of one opcode's bit in a per-unit log
+ * bitmap (passthrough_refused, passthrough_admin) inside a short irq_save
+ * section, this uniprocessor's lock for a few instructions; true the first
+ * time, so the caller logs once. Not the channel mutex: a refusal must not
+ * wait behind another task's command. */
+bool atapi_opcode_once(uint32_t bitmap[8], uint8_t opcode);
 int atapi_cd_range_check(const struct atapi_toc *, uint32_t lba, uint32_t sectors); /* audio only */
 void atapi_lba_to_msf(uint32_t lba, uint8_t msf[3]);
 uint32_t atapi_msf_to_lba(const uint8_t msf[3]);

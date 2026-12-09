@@ -26,6 +26,7 @@ static uint32_t flags = 0x200;
 static unsigned schedules, yields, masks, unmasks, wakes;
 static void (*on_schedule)(void);
 static void (*on_yield)(void);
+static void (*on_sleep)(void); /* fx-safedisc round 2: runs after each task_sleep_ms */
 static bool masked[16];
 static irq_handler_t handlers[16];
 static struct task actor = { .id = 1, .state = T_RUNNING };
@@ -152,6 +153,7 @@ void task_sleep_ms(uint32_t ms)
 {
     CHECK(flags & 0x200);
     g_ticks += ms ? ms : 1;
+    if (on_sleep) on_sleep();
     if (survivor_started) {
         uint32_t *data = (uint32_t *)user_pages[0];
         data[0] += ms;
@@ -294,9 +296,14 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
     if (++cd_user_calls == cd_user_fail_at || dst < CD_USER_BASE || bytes > sizeof(cd_user) || dst - CD_USER_BASE > sizeof(cd_user) - bytes) return -EFAULT;
     memcpy(cd_user + (dst - CD_USER_BASE), src, bytes); return 0;
 }
+/* fx-safedisc round 4: an optional read-only window of the user model (a
+ * const data-out buffer); a range that needs write access must miss it. */
+static uint32_t cd_user_ro_base, cd_user_ro_bytes;
 bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t prot)
 {
-    (void)u; (void)prot;
+    (void)u;
+    if ((prot & PROT_WRITE) && cd_user_ro_bytes && address < cd_user_ro_base + cd_user_ro_bytes && cd_user_ro_base < address + bytes)
+        return false;
     return address >= CD_USER_BASE && bytes <= sizeof(cd_user) && address - CD_USER_BASE <= sizeof(cd_user) - bytes;
 }
 int px_error(int e) { if (e == -FS_EQUARANTINED || e == -FS_EUCLEAN || e == -FS_ELOOP) return -EIO; return e; }
@@ -1732,7 +1739,7 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_atapi_dma();
+    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

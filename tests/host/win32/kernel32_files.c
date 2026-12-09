@@ -992,6 +992,42 @@ int main(int argc, char **argv) {
     struct ciuki_w32_file_args refused=open_request(drivers[i],0xc0000000u,3,2);
     CHECK(refused.error==5&&!refused.result);
   }
+  /* fx-safedisc round 5 (lead decision): a process whose shim set holds
+   * secdrv@1 stores its own secdrv.sys in System32\drivers (and as its
+   * GetSystemDirectory computes it, SYSTEM\DRIVERS) and in the Windows 98
+   * TEMP it is extracted to; any other driver file, another directory, and
+   * secdrv.sys from a process without the shim keep the driver refusal. */
+  {
+    CHECK(!make_dir("/WINDOWS/SYSTEM32") && !make_dir("/WINDOWS/SYSTEM32/DRIVERS") && !make_dir("/WINDOWS/TEMP"));
+    CHECK(!make_dir("/WINDOWS/TEMP/~ef87a1"));
+    CHECK(open_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\secdrv.sys",0x40000000u,0,2).error==5);
+    CHECK(open_request("C:\\WINDOWS\\TEMP\\~ef87a1\\SECDRV.SYS",0x40000000u,0,2).error==5);
+    client->w32->secdrv=true;
+    const char *stored[]={"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\secdrv.sys","C:\\windows\\temp\\~ef87a1\\SecDrv.sys"};
+    for(unsigned i=0;i<2;i++){
+      struct ciuki_w32_file_args made=open_request(stored[i],0x40000000u,0,2);
+      CHECK(!made.error&&made.result);close_handle(made.result);
+    }
+    CHECK(open_request("C:\\WINDOWS\\SYSTEM\\DRIVERS\\SECDRV.SYS",0x40000000u,0,2).error==2);   /* no such folder: not the refusal */
+    (void)make_dir("/WINDOWS/SYSTEM"); CHECK(!make_dir("/WINDOWS/SYSTEM/DRIVERS"));
+    { struct ciuki_w32_file_args made=open_request("C:\\WINDOWS\\SYSTEM\\DRIVERS\\SECDRV.SYS",0x40000000u,0,2);
+      CHECK(!made.error&&made.result);close_handle(made.result); }
+    const char *kept[]={"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\other.sys","C:\\WINDOWS\\SYSTEM32\\secdrv.sys",
+                        "C:\\WINDOWS\\SYSTEM32\\DRIVERS\\xsecdrv.sys","C:\\WINDOWS\\SYSTEM32\\DRIVERS\\secdrv.sys.sys",
+                        "C:\\WINDOWS\\secdrv.vxd","C:\\WINDOWS\\TEMPX\\secdrv.sys","C:\\WINDOWS\\TEMP\\~ef87a1\\other.sys",
+                        "C:\\WINDOWS\\TEMP\\~ef87a1\\xsecdrv.sys"};
+    for(unsigned i=0;i<8;i++)CHECK(open_request(kept[i],0x40000000u,0,2).error==5);
+    CHECK(!path_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",W32_F_DELETE));
+    put_path(USER,"C:\\WINDOWS\\TEMP\\~ef87a1\\SECDRV.SYS");put_path(USER+512,"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS");
+    struct ciuki_w32_file_args moved={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&moved) && !moved.error);
+    client->w32->secdrv=false;
+    CHECK(path_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",W32_F_DELETE)==5);
+    client->w32->secdrv=true;
+    CHECK(!path_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",W32_F_DELETE));
+    client->w32->secdrv=false;
+    puts("PASS fx-safedisc round 5 secdrv.sys: a secdrv@1 process stores its own secdrv.sys in System32\\drivers and below C:\\WINDOWS\\TEMP (create, move, delete); other driver files, other folders and processes without the shim keep the driver refusal");
+  }
   CHECK(path_request("C:\\System", W32_F_MKDIR) == 5);
   /* fx-installers: OPEN_ALWAYS for reading an existing protected (or CD)
    * file opens it; creating a missing one is still a refused write. The

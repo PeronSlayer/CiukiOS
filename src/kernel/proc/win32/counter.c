@@ -40,6 +40,16 @@ void w32_shared_publish(void)
         s->tick = (uint32_t)ticks;
         s->interrupt_lo = (uint32_t)interrupt; s->interrupt_hi = (uint32_t)(interrupt >> 32);
         s->system_lo = (uint32_t)system; s->system_hi = (uint32_t)(system >> 32);
+        /* fx-safedisc round 5: Windows XP's KUSER_SHARED_DATA.TickCount
+         * (abi.h CIUKI_W32_SHARED_TICK_COUNT), the same tick, in the
+         * KSYSTEM_TIME order: the second high part first. */
+        volatile struct ciuki_w32_ksystem_time *k =
+            (volatile struct ciuki_w32_ksystem_time *)((volatile uint8_t *)s + CIUKI_W32_SHARED_TICK_COUNT);
+        k->high2 = (int32_t)(ticks >> 32);
+        __asm__ volatile("" ::: "memory");
+        k->low = (uint32_t)ticks;
+        __asm__ volatile("" ::: "memory");
+        k->high1 = (int32_t)(ticks >> 32);
         __asm__ volatile("" ::: "memory");
         s->sequence = s->sequence + 1;
     }
