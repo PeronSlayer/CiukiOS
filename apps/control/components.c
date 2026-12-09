@@ -18,8 +18,12 @@
 #define component_stat lstat
 #endif
 #define MAX_FILES 16384u
-struct component_file { char path[260], source[16], hash[65]; uint64_t size; unsigned group; };
-struct catalogue { struct cp_component rows[CP_COMPONENT_MAX]; struct component_file *files; unsigned count, used, capacity; };
+/* fx-safedisc round 8: `user` marks a user-data file (a U record, WIN.INI):
+ * installed when absent, never verified, never removed, outside the row's
+ * file count, size, presence and pending state. Windows 98 Setup creates
+ * WIN.INI and programs edit it (Resource Kit wrkc31_3.htm, wrkc25_5.htm). */
+struct component_file { char path[260], source[16], hash[65]; uint64_t size; unsigned group, user; };
+struct catalogue { struct cp_component rows[CP_COMPONENT_MAX]; struct component_file *files; unsigned count, used, capacity, users; };
 static int safe_path(const char *p)
 {
     if (!p || *p++!='/') return 0;
@@ -102,7 +106,7 @@ static int load(struct cp_component_store *s,struct catalogue *c)
         } else if (n==6 && !strcmp(fields[0],"F")) {
             unsigned group=0; while (group<c->count && strcmp(c->rows[group].id,fields[1])) group++;
             char *end; errno=0; unsigned long long size=strtoull(fields[3],&end,10);
-            if (group==c->count || !*fields[3] || *fields[3]=='-' || *end || errno || !safe_path(fields[5]) || strlen(fields[5])>=260 || !hash_valid(fields[4]) || strlen(fields[2])!=12 || fields[2][0]!='F' || strcmp(fields[2]+8,".BIN") || c->used==MAX_FILES) { e=-EINVAL; break; }
+            if (group==c->count || c->users || !*fields[3] || *fields[3]=='-' || *end || errno || !safe_path(fields[5]) || strlen(fields[5])>=260 || !hash_valid(fields[4]) || strlen(fields[2])!=12 || fields[2][0]!='F' || strcmp(fields[2]+8,".BIN") || c->used==MAX_FILES) { e=-EINVAL; break; }
             for (unsigned k=1;k<8;k++) if (fields[2][k]<'0' || fields[2][k]>'9') e=-EINVAL;
             char expected[16]; snprintf(expected,sizeof(expected),"F%07u.BIN",c->used);
             if (strcmp(expected,fields[2]) || (c->used && strcasecmp(c->files[c->used-1].path,fields[5])>=0)) e=-EINVAL;
@@ -117,6 +121,14 @@ static int load(struct cp_component_store *s,struct catalogue *c)
             strcpy(r->path,fields[5]); strcpy(r->source,fields[2]); strcpy(r->hash,fields[4]);
             if (UINT64_MAX-c->rows[group].bytes<size) { e=-EOVERFLOW; break; }
             c->rows[group].files++; c->rows[group].bytes+=size;
+        } else if (n==3 && !strcmp(fields[0],"U")) {
+            /* U records follow the F records and name one of the same
+             * component's files, at most once. */
+            unsigned group=0,at=0; while (group<c->count && strcmp(c->rows[group].id,fields[1])) group++;
+            while (at<c->used && strcasecmp(c->files[at].path,fields[2])) at++;
+            if (group==c->count || at==c->used || c->files[at].group!=group || c->files[at].user) { e=-EINVAL; break; }
+            c->files[at].user=1; c->users++;
+            c->rows[group].files--; c->rows[group].bytes-=c->files[at].size;
         } else e=-EINVAL;
     }
     if (ferror(f) && !e) e=-EIO;
@@ -303,7 +315,7 @@ int cp_components_list(struct cp_component_store *s,struct cp_component *out,uns
     struct component_retry retry;
     if (!e) e=retry_read(s,&retry);
     if (!e && c->count>cap) e=-EOVERFLOW;
-    for (unsigned i=0;!e && i<c->used;i++) {
+    for (unsigned i=0;!e && i<c->used;i++) if (!c->files[i].user) {
         int present=file_state(s,&c->files[i],0);
         if (present<0) e=present;
         else {
@@ -382,12 +394,12 @@ static int retry_callbacks(struct cp_component_store *s,struct catalogue *c,unsi
 {
     unsigned char state[2080]={0}; unsigned pending=16384;
     int e=verification_state(s,state,&pending); if (e) return e;
-    for (unsigned i=0;i<c->used;i++) if (c->files[i].group==group) {
+    for (unsigned i=0;i<c->used;i++) if (c->files[i].group==group && !c->files[i].user) {
         int present=file_state(s,&c->files[i],1);
         if (present<0) return present;
         if (present!=install || pending==i || !!(state[32+i/8]&(1u<<(i%8)))==install) return 0;
     }
-    for (unsigned i=0;!e && i<c->used;i++) if (c->files[i].group==group) {
+    for (unsigned i=0;!e && i<c->used;i++) if (c->files[i].group==group && !c->files[i].user) {
         if (!s->admin(s->ctx)) return -EPERM;
         if (install && s->restored) e=s->restored(s->ctx,c->files[i].path);
         if (!install && s->cleanup) e=s->cleanup(s->ctx,c->files[i].path);
@@ -419,8 +431,11 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
     /* Check every source and destination before making any change. Preserve
      * modified installed data; an administrator can resolve it explicitly. */
     for (unsigned i=0;!e && i<c->used;i++) if (c->files[i].group==group) {
-        struct component_file *r=&c->files[i]; int state=file_state(s,r,1);
+        struct component_file *r=&c->files[i];
+        if (r->user && !install) continue;          /* user data is never removed */
+        int state=file_state(s,r,!r->user);         /* nor verified */
         if (state<0) { e=state; break; }
+        if (r->user && state) continue;             /* installed only when absent */
         if (install) {
             char source[1024],hash[65]; uint64_t bytes=0;
             e=source_path(s,r,source); if (!e) e=digest(source,hash,&bytes);
@@ -431,8 +446,21 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
     unsigned done=0;
     for (unsigned i=0;!e && i<c->used;i++) if (c->files[i].group==group) {
         struct component_file *r=&c->files[i];
+        if (r->user && !install) continue;
         if (!s->admin(s->ctx)) { e=-EPERM; break; }
-        int state=file_state(s,r,1);
+        int state=file_state(s,r,!r->user);
+        if (r->user) {
+            /* Absent user data gets the CD's default; an existing file is the
+             * user's and stays. The SYSTEM job's own modified-file check
+             * refuses (-EBUSY) a file created since this check. */
+            if (state<0) e=state;
+            else if (!state && s->service) {
+                char source[1024]; e=source_path(s,r,source);
+                if (!e) e=s->service(s->ctx,id,r->path,source,1);
+            }
+            else if (!state) e=copy_file(s,r);
+            continue;
+        }
         if (state<0) e=state;
         else if (s->service) {
             char source[1024]="";

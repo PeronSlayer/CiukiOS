@@ -63,6 +63,12 @@ struct w32_process {
      * (W32_DIAG_CONFIGURE, set once before the program's code runs) holds
      * secdrv@1, so files.c stores the SafeDisc 2 title's own secdrv.sys. */
     bool secdrv;
+    /* fx-safedisc round 6: created by a secdrv@1 or traced process (the
+     * SafeDisc cleanup child): its "[win32] protect" records are logged. */
+    bool protect_trace;
+    /* fx-safedisc round 7: the version shim answers Windows NT 4.0, 2000 or
+     * XP (W32_DIAG_CONFIGURE): int 2Dh/2Eh behave as NT's gates. */
+    bool nt_version;
     bool closing, gui, input_idle;
     /* fx-q3msg: the queue status page at CIUKI_W32_QUEUE_STATUS (its
      * section, retained until w32_process_cleanup, and its frame; the frame
@@ -196,6 +202,13 @@ int w32_shared_map(struct process *p);
  * 0 while no process maps it (sections.c). Published by w32_shared_publish. */
 extern uint32_t w32_shared_frame;
 void w32_shared_publish(void);
+/* fx-safedisc round 6: Windows XP's KUSER_SHARED_DATA fields of the shared
+ * page (abi.h struct ciuki_w32_kuser): the fixed ones when the page is mapped,
+ * TimeZoneBias outside the PIT interrupt, and the millisecond count of a
+ * tick (GetTickCount's value) that TickCountLow and TickCount carry. */
+void w32_shared_init(void *base);
+void w32_shared_zone(void);
+uint64_t w32_shared_ms(uint64_t ticks);
 int w32_process_init(struct process *p);
 int w32_thread_objects_init(struct proc_thread *t);
 void w32_process_cleanup(struct process *p);
@@ -318,6 +331,8 @@ uint32_t w32_view_call(struct proc_thread *t, struct ciuki_w32_view_args *a);
 void w32_section_destroy(struct w32_object *o);
 void w32_views_cleanup(struct process *p);
 int w32_view_access(struct uaddr *u, uint32_t va, bool write);
+/* fx-safedisc round 8: private copy of a COW view page for ua_pin_private. */
+int w32_view_private(struct uaddr *u, uint32_t va);
 bool w32_view_contains(struct uaddr *u, uint32_t va);
 /* fx-peimage: va lies in a view of a demand-paged image section, whose
  * page-in failures raise STATUS_IN_PAGE_ERROR (exception.c). */
@@ -342,7 +357,12 @@ void w32_services_cleanup(struct process *p);
 int channel_connect(struct process *client, struct process *server, int32_t fds[2]);
 uint32_t w32_compat_call(struct proc_thread *, struct ciuki_w32_compat_args *);
 uint32_t w32_report_call(struct proc_thread *, struct ciuki_w32_report_args *);
-void w32_diagnostic_record(struct proc_thread *, const struct ciuki_w32_diagnostic *);
+void w32_diagnostic_record(struct proc_thread *, struct ciuki_w32_diagnostic *);
+/* fx-safedisc round 6: "[win32] protect" records (diagnostics.c). */
+bool w32_protect_traced(const struct process *);
+void w32_protect_note(struct proc_thread *, bool fault, const char *site, const char *detail);
+void w32_protect_fault(struct proc_thread *, uint32_t vector, uint32_t error, uint32_t code, uint32_t address);
+void w32_protect_spawn(struct proc_thread *, uint32_t flags, uint32_t error, uint32_t child);
 void w32_diagnostic_exit(struct process *);
 void w32_diagnostic_cleanup(struct process *);
 void w32_crash_capture(struct proc_thread *, const struct ciuki_w32_context *, uint32_t, const char *, uint32_t);

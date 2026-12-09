@@ -15,6 +15,7 @@ DWORD GetFileSize(HANDLE h, DWORD *high) { (void)h; *high = 0; return file_size;
 DWORD SetFilePointer(HANDLE h, LONG off, LONG *high, DWORD how) { (void)h; (void)high; (void)how; assert(!off); return 0; }
 BOOL ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *o) { (void)h; (void)o; memcpy(p, file, n); *done = n; return 1; }
 void OutputDebugStringA(const char *s) { (void)s; }
+void w32_diag(const char *e, const char *m, const char *s) { (void)e; (void)m; (void)s; } /* fx-safedisc round 8 (L2) */
 HANDLE W32API CreateFileA(const char *a, DWORD b, DWORD c, SECURITY_ATTRIBUTES *d, DWORD e, DWORD f, HANDLE g) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g; return 0; }
 BOOL W32API CloseHandle(HANDLE h) { (void)h; return 1; }
 uint32_t W32API midiStreamOpen(uintptr_t *a, uint32_t *b, uint32_t c, uintptr_t d, uintptr_t e, uint32_t f) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f; return 1; }

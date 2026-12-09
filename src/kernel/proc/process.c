@@ -759,6 +759,7 @@ void proc_init(void)
 }
 
 extern void w32_shared_publish(void) __attribute__((weak));
+extern void w32_shared_zone(void) __attribute__((weak));
 void w32_shared_tick(void)
 {
     security_tick();
@@ -766,4 +767,6 @@ void w32_shared_tick(void)
      * once per tick by the PIT top half, not once per process; also here,
      * every 100 ticks, for callers outside the PIT. */
     if (w32_shared_publish) w32_shared_publish();
+    /* fx-safedisc round 6: KUSER_SHARED_DATA.TimeZoneBias, outside the PIT. */
+    if (w32_shared_zone) w32_shared_zone();
 }

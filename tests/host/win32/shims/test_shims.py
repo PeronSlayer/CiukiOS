@@ -54,6 +54,7 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS all 14',result.stdout)
         self.assertIn('PASS fx-safedisc round 4 protection=safedisc2',result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 __COMPAT_LAYER',result.stdout)
         self.assertIn('PASS fx-safedisc round 4 SHIMS.INI',result.stdout)
         self.assertIn('PASS fx-d3dinteg SHIMS.INI',result.stdout)
         self.assertIn('PASS fx-hlplay-gl registry-once syntax',result.stdout)

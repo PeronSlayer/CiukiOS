@@ -623,6 +623,8 @@ _Static_assert(__builtin_offsetof(struct dd_display,count)==16,"dd_display.count
 _Static_assert(__builtin_offsetof(struct dd_display,modes)==20,"dd_display.modes");
 /* fx-t20-w32api: existing fixed-width time records and new declarations. */
 #include "../../sdk/win32/include/w32/kernel32.h"
+/* fx-safedisc round 8 (L4): TEB.ClientId.UniqueThread, read through FS by the USER/GDI inline locks. */
+_Static_assert(W32_TEB_THREAD_ID==0x24u,"W32_TEB_THREAD_ID");
 /* fx-bc: private cross-DLL OPENFILENAME v4, with every field checked on
  * the target compile and the sandbox's native-width fallback. */
 #include "../../sdk/win32/shell/link_dialog.h"
@@ -4978,6 +4980,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_W32_UI_SHOW", CIUKI_W32_UI_SHOW, 4u},
     {"constant.CIUKI_W32_UI_DESTROY", CIUKI_W32_UI_DESTROY, 5u},
     {"constant.CIUKI_W32_UI_RESULT", CIUKI_W32_UI_RESULT, 2147483648u},
+    {"constant.CIUKI_W32_DIAG_PROTECT_TRACED", CIUKI_W32_DIAG_PROTECT_TRACED, 1u},
+    {"constant.CIUKI_W32_DIAG_PROTECT_UNTRACED", CIUKI_W32_DIAG_PROTECT_UNTRACED, 2u},
     {"offsetof.ciuki_w32_ui_diagnostic.event", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, event), 0u},
     {"offsetof.ciuki_w32_ui_diagnostic.hwnd", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, hwnd), 4u},
     {"offsetof.ciuki_w32_ui_diagnostic.buttons", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, buttons), 8u},
@@ -5077,6 +5081,61 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_w32_ksystem_time.high2", __builtin_offsetof(struct ciuki_w32_ksystem_time, high2), 8u},
     {"sizeof.ciuki_w32_ksystem_time", sizeof(struct ciuki_w32_ksystem_time), 12u},
     {"alignof.ciuki_w32_ksystem_time", _Alignof(struct ciuki_w32_ksystem_time), 4u},
+    /* fx-safedisc round 6: Windows XP KUSER_SHARED_DATA layout and the moved private block. */
+    {"constant.CIUKI_W32_SHARED_PRIVATE", CIUKI_W32_SHARED_PRIVATE, 3840u},
+    {"constant.CIUKI_W32_KUSER_TICK_MULTIPLIER", CIUKI_W32_KUSER_TICK_MULTIPLIER, 16777216u},
+    {"constant.CIUKI_W32_KUSER_NT_MAJOR", CIUKI_W32_KUSER_NT_MAJOR, 5u},
+    {"constant.CIUKI_W32_KUSER_NT_MINOR", CIUKI_W32_KUSER_NT_MINOR, 1u},
+    {"constant.CIUKI_W32_KUSER_SIZE", CIUKI_W32_KUSER_SIZE, 824u},
+    {"offsetof.ciuki_w32_kuser.tick_count_low", __builtin_offsetof(struct ciuki_w32_kuser, tick_count_low), 0u},
+    {"offsetof.ciuki_w32_kuser.tick_count_multiplier", __builtin_offsetof(struct ciuki_w32_kuser, tick_count_multiplier), 4u},
+    {"offsetof.ciuki_w32_kuser.interrupt_time", __builtin_offsetof(struct ciuki_w32_kuser, interrupt_time), 8u},
+    {"offsetof.ciuki_w32_kuser.system_time", __builtin_offsetof(struct ciuki_w32_kuser, system_time), 20u},
+    {"offsetof.ciuki_w32_kuser.time_zone_bias", __builtin_offsetof(struct ciuki_w32_kuser, time_zone_bias), 32u},
+    {"offsetof.ciuki_w32_kuser.image_number_low", __builtin_offsetof(struct ciuki_w32_kuser, image_number_low), 44u},
+    {"offsetof.ciuki_w32_kuser.image_number_high", __builtin_offsetof(struct ciuki_w32_kuser, image_number_high), 46u},
+    {"offsetof.ciuki_w32_kuser.nt_system_root", __builtin_offsetof(struct ciuki_w32_kuser, nt_system_root), 48u},
+    {"offsetof.ciuki_w32_kuser.max_stack_trace_depth", __builtin_offsetof(struct ciuki_w32_kuser, max_stack_trace_depth), 568u},
+    {"offsetof.ciuki_w32_kuser.crypto_exponent", __builtin_offsetof(struct ciuki_w32_kuser, crypto_exponent), 572u},
+    {"offsetof.ciuki_w32_kuser.time_zone_id", __builtin_offsetof(struct ciuki_w32_kuser, time_zone_id), 576u},
+    {"offsetof.ciuki_w32_kuser.reserved2", __builtin_offsetof(struct ciuki_w32_kuser, reserved2), 580u},
+    {"offsetof.ciuki_w32_kuser.nt_product_type", __builtin_offsetof(struct ciuki_w32_kuser, nt_product_type), 612u},
+    {"offsetof.ciuki_w32_kuser.product_type_is_valid", __builtin_offsetof(struct ciuki_w32_kuser, product_type_is_valid), 616u},
+    {"offsetof.ciuki_w32_kuser.pad0", __builtin_offsetof(struct ciuki_w32_kuser, pad0), 617u},
+    {"offsetof.ciuki_w32_kuser.nt_major_version", __builtin_offsetof(struct ciuki_w32_kuser, nt_major_version), 620u},
+    {"offsetof.ciuki_w32_kuser.nt_minor_version", __builtin_offsetof(struct ciuki_w32_kuser, nt_minor_version), 624u},
+    {"offsetof.ciuki_w32_kuser.processor_features", __builtin_offsetof(struct ciuki_w32_kuser, processor_features), 628u},
+    {"offsetof.ciuki_w32_kuser.reserved1", __builtin_offsetof(struct ciuki_w32_kuser, reserved1), 692u},
+    {"offsetof.ciuki_w32_kuser.reserved3", __builtin_offsetof(struct ciuki_w32_kuser, reserved3), 696u},
+    {"offsetof.ciuki_w32_kuser.time_slip", __builtin_offsetof(struct ciuki_w32_kuser, time_slip), 700u},
+    {"offsetof.ciuki_w32_kuser.alternative_architecture", __builtin_offsetof(struct ciuki_w32_kuser, alternative_architecture), 704u},
+    {"offsetof.ciuki_w32_kuser.pad1", __builtin_offsetof(struct ciuki_w32_kuser, pad1), 708u},
+    {"offsetof.ciuki_w32_kuser.system_expiration_date_lo", __builtin_offsetof(struct ciuki_w32_kuser, system_expiration_date_lo), 712u},
+    {"offsetof.ciuki_w32_kuser.system_expiration_date_hi", __builtin_offsetof(struct ciuki_w32_kuser, system_expiration_date_hi), 716u},
+    {"offsetof.ciuki_w32_kuser.suite_mask", __builtin_offsetof(struct ciuki_w32_kuser, suite_mask), 720u},
+    {"offsetof.ciuki_w32_kuser.kd_debugger_enabled", __builtin_offsetof(struct ciuki_w32_kuser, kd_debugger_enabled), 724u},
+    {"offsetof.ciuki_w32_kuser.nx_support_policy", __builtin_offsetof(struct ciuki_w32_kuser, nx_support_policy), 725u},
+    {"offsetof.ciuki_w32_kuser.pad2", __builtin_offsetof(struct ciuki_w32_kuser, pad2), 726u},
+    {"offsetof.ciuki_w32_kuser.active_console_id", __builtin_offsetof(struct ciuki_w32_kuser, active_console_id), 728u},
+    {"offsetof.ciuki_w32_kuser.dismount_count", __builtin_offsetof(struct ciuki_w32_kuser, dismount_count), 732u},
+    {"offsetof.ciuki_w32_kuser.com_plus_package", __builtin_offsetof(struct ciuki_w32_kuser, com_plus_package), 736u},
+    {"offsetof.ciuki_w32_kuser.last_system_rit_event_tick_count", __builtin_offsetof(struct ciuki_w32_kuser, last_system_rit_event_tick_count), 740u},
+    {"offsetof.ciuki_w32_kuser.number_of_physical_pages", __builtin_offsetof(struct ciuki_w32_kuser, number_of_physical_pages), 744u},
+    {"offsetof.ciuki_w32_kuser.safe_boot_mode", __builtin_offsetof(struct ciuki_w32_kuser, safe_boot_mode), 748u},
+    {"offsetof.ciuki_w32_kuser.pad3", __builtin_offsetof(struct ciuki_w32_kuser, pad3), 749u},
+    {"offsetof.ciuki_w32_kuser.trace_logging", __builtin_offsetof(struct ciuki_w32_kuser, trace_logging), 752u},
+    {"offsetof.ciuki_w32_kuser.pad4", __builtin_offsetof(struct ciuki_w32_kuser, pad4), 756u},
+    {"offsetof.ciuki_w32_kuser.test_ret_instruction_lo", __builtin_offsetof(struct ciuki_w32_kuser, test_ret_instruction_lo), 760u},
+    {"offsetof.ciuki_w32_kuser.test_ret_instruction_hi", __builtin_offsetof(struct ciuki_w32_kuser, test_ret_instruction_hi), 764u},
+    {"offsetof.ciuki_w32_kuser.system_call", __builtin_offsetof(struct ciuki_w32_kuser, system_call), 768u},
+    {"offsetof.ciuki_w32_kuser.system_call_return", __builtin_offsetof(struct ciuki_w32_kuser, system_call_return), 772u},
+    {"offsetof.ciuki_w32_kuser.system_call_pad", __builtin_offsetof(struct ciuki_w32_kuser, system_call_pad), 776u},
+    {"offsetof.ciuki_w32_kuser.tick_count", __builtin_offsetof(struct ciuki_w32_kuser, tick_count), 800u},
+    {"offsetof.ciuki_w32_kuser.tick_count_pad", __builtin_offsetof(struct ciuki_w32_kuser, tick_count_pad), 812u},
+    {"offsetof.ciuki_w32_kuser.cookie", __builtin_offsetof(struct ciuki_w32_kuser, cookie), 816u},
+    {"offsetof.ciuki_w32_kuser.pad5", __builtin_offsetof(struct ciuki_w32_kuser, pad5), 820u},
+    {"sizeof.ciuki_w32_kuser", sizeof(struct ciuki_w32_kuser), 824u},
+    {"alignof.ciuki_w32_kuser", _Alignof(struct ciuki_w32_kuser), 4u},
     /* fx-q3msg: per-process queue status page. */
     {"constant.CIUKI_W32_QUEUE_STATUS", CIUKI_W32_QUEUE_STATUS, 2147356672u},
     {"constant.CIUKI_W32_QUEUE_VERSION", CIUKI_W32_QUEUE_VERSION, 1u},
@@ -8189,6 +8248,16 @@ _Static_assert(W32_COMPAT_SAFEDISC2==4u,"fx-safedisc W32_COMPAT_SAFEDISC2");
 _Static_assert(W32_SHIM_COUNT==14u,"fx-safedisc W32_SHIM_COUNT");
 _Static_assert(W32_SH_SECDRV==13,"fx-safedisc W32_SH_SECDRV");
 _Static_assert(W32_SHIM_BIT(W32_SH_SECDRV)==0x2000u,"fx-safedisc W32_SHIM_BIT(W32_SH_SECDRV)");
+/* fx-safedisc round 8: compatibility layers inherited through __COMPAT_LAYER. */
+_Static_assert(W32_SHIM_LAYERS==0x2001u,"fx-safedisc W32_SHIM_LAYERS");
+_Static_assert(sizeof(struct ciuki_w32_compat)==932,"fx-safedisc ciuki_w32_compat size");
+_Static_assert(_Alignof(struct ciuki_w32_compat)==4,"fx-safedisc ciuki_w32_compat align");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,mask)==0,"fx-safedisc ciuki_w32_compat.mask");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,version)==4,"fx-safedisc ciuki_w32_compat.version");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,native_dlls)==32,"fx-safedisc ciuki_w32_compat.native_dlls");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,w_exports)==288,"fx-safedisc ciuki_w32_compat.w_exports");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,ddraw_importers)==800,"fx-safedisc ciuki_w32_compat.ddraw_importers");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,inherited)==928,"fx-safedisc ciuki_w32_compat.inherited");
 _Static_assert(sizeof(struct ciuki_w32_compat_attributes)==2072,"fx-peimage ciuki_w32_compat_attributes size");
 _Static_assert(_Alignof(struct ciuki_w32_compat_attributes)==4,"fx-peimage ciuki_w32_compat_attributes align");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,flags)==0,"fx-peimage ciuki_w32_compat_attributes.flags");

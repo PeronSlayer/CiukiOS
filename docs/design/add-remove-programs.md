@@ -411,3 +411,29 @@ preserves bank preferences and MIDI schemes; **Set as default** remains an
 explicit user action. The optional full bank is outside mandatory SFC and
 normal OS update diffs; a separate signed CUP supplies it through the update
 agent. See `docs/validation/fx-sfoptional.md` and the source-bank README.
+
+### User-data records (fx-safedisc round 8)
+
+Windows 98 Setup creates `WIN.INI` and adds entries to it, and programs then
+write their own settings there (Resource Kit `wrkc31_3.htm`, `wrkc25_5.htm`);
+System File Checker cannot restore such Setup-created INI files
+(`wrkc27_2.htm`, "More Information about System File Checker"). CiukiOS
+treats `C:\WINDOWS\WIN.INI` the same way:
+
+- `config/cd-components.json` gives the `windows` row `"user_data":
+  ["/WINDOWS/WIN.INI"]`. `scripts/setup_components.py` validates each entry
+  (an exact file path inside one of the row's own paths, no directory or
+  wildcard, no duplicate) and refuses a row whose only payload is user data.
+- The catalogue keeps WIN.INI's ordinary `F` record (its CD source, size and
+  hash) and adds `U<TAB><component><TAB><path>` after the last `F` record, so
+  the `F` numbering and `SFC.CMP`'s bit indices do not move. The kernel's
+  component job ignores non-`F` records (`syscalls_components.inc`); SFC's
+  removed-component reader accepts `U` records (`apps/sysrecovery/sfc.c`);
+  WIN.INI stays outside `SFC.LST`. The native-layout projection maps the `U`
+  path with its `F` record.
+- Control Panel (`apps/control/components.c`) never verifies or removes a
+  user-data file: removal leaves it (no SYSTEM job, cleanup or unlink), and
+  installation copies the CD's default only when the file is absent; an
+  existing file is the user's. A user-data file is outside its row's file
+  count, size, presence and pending state, so a profile write no longer makes
+  "Windows application support" refuse removal or re-addition with `-EBUSY`.

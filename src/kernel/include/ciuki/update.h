@@ -190,6 +190,9 @@ bool update_in_place(const char *path, uint32_t size);
 int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out);
 /* SHA-256 hex of /System/SFC.LST ("none" when absent). */
 int update_identity(struct vfs_table *t, unsigned drive, char out[UPDATE_HEX]);
+/* fx-safedisc round 7: create `path` from `source` only when `path` is
+ * absent (never replaced). 0 created; 1 present or no source; < 0 error. */
+int update_seed_absent(struct vfs_table *t, unsigned drive, const char *path, const char *source);
 /* Trial settings file trial.cfg (key=value lines) in the SETTINGS folder,
  * placed by its folder ID (fx-folderids: system_settings_path, ciuki/
  * system_settings.h; C:\SYSTEM\SETTINGS\trial.cfg on a layout-0 volume). */

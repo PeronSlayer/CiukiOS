@@ -165,7 +165,8 @@ class Gdi32Tests(unittest.TestCase):
         sources += [ROOT/'sdk/win32/gdi32/native_font.c', ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/libfont/font.c', HERE/'support.c', ROOT/'tests/host/win32/no_environment.c', HERE/'engine_test.c']
         cls.sources = sources
         cls.program = cls.out/'gdi-tests'
-        cls.flags = ['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-Wall','-Wextra','-Werror',
+        # fx-safedisc round 7: -DW32_LOCK_INLINE, the production GDI lock's inline fast path (gdi32/internal.h GDI_GUARD).
+        cls.flags = ['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-DW32_LOCK_INLINE','-O2','-g','-Wall','-Wextra','-Werror',
                      '-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include'),*freetype.includes()]
         subprocess.run(['clang', *cls.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all', *map(str,sources), str(cls.fontlib), '-pthread', '-o', str(cls.program)], check=True, env=cls.env)
 

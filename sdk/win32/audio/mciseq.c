@@ -291,9 +291,14 @@ static uint32_t load(struct seq *s, HANDLE f) {
   s->format = (uint32_t)p[at + 8] << 8 | p[at + 9];
   uint32_t declared = (uint32_t)p[at + 10] << 8 | p[at + 11];
   s->division = (uint32_t)p[at + 12] << 8 | p[at + 13];
-  /* A format 0 file has one track whatever its header declares (fx-classaudit). */
+  /* A format 0 file has one track whatever its header declares (fx-classaudit).
+   * fx-safedisc round 8 (L2): the loader's diagnostic record, not the
+   * title's OutputDebugString (an NT-version process's last error, and a
+   * traced process's site=OutputDebugString record). The kernel keeps only
+   * its known events (diagnostics.c): "warning" logs
+   * "[win32] warning check=midi-format0-track-count module=winmm.dll". */
   if (s->format == 0 && declared != 1) {
-    OutputDebugStringA("[midi] field=format0_track_count action=use_one\n");
+    w32_diag("warning", "winmm.dll", "midi-format0-track-count");
     declared = 1;
   }
   if (s->format > 2 || !declared || declared > SEQ_TRACKS || !s->division)

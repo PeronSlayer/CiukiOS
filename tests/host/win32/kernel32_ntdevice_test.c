@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include <w32/shims.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,35 @@ static unsigned diag_count(const char *reason) {
   unsigned n = 0; size_t len = strlen(reason);
   for (const char *p = diag_log; (p = strstr(p, reason)); p += len) if (p[len] == ';') n++;
   return n;
+}
+/* fx-safedisc round 6: the protection records (core.c k32_protect and
+ * k32_protect_hex in production; the kernel decides whether the process is
+ * traced), kept here as "SITE:DETAIL;" text. */
+static char protect_log[4096];
+int k32_protect_on(void) { return 1; }
+void k32_protect(const char *site, const char *detail) {
+  CHECK(strlen(site) + strlen(detail) + 3 < sizeof(protect_log));
+  if (strlen(protect_log) + strlen(site) + strlen(detail) + 3 >= sizeof(protect_log)) protect_log[0] = 0;   /* the earlier rounds */
+  strcat(protect_log, site); strcat(protect_log, ":"); strcat(protect_log, detail); strcat(protect_log, ";");
+}
+void k32_protect_hex(const char *site, unsigned count, ...) {
+  char detail[160] = "";
+  va_list ap;
+  va_start(ap, count);
+  for (unsigned i = 0; i < count; i++) {
+    const char *name = va_arg(ap, const char *);
+    DWORD value = va_arg(ap, DWORD);
+    size_t at = strlen(detail);
+    snprintf(detail + at, sizeof(detail) - at, "%s%s-%x", i ? ":" : "", name, (unsigned)value);
+  }
+  va_end(ap);
+  k32_protect(site, detail);
+}
+static int protected(const char *record) {
+  size_t n = strlen(record);
+  for (const char *p = protect_log; (p = strstr(p, record)); p += n)
+    if ((p == protect_log || p[-1] == ';') && p[n] == ';') return 1;
+  return 0;
 }
 /* The shim set of this process (ntdll's w32_shims). */
 static struct ciuki_w32_compat test_shims;
@@ -580,9 +610,56 @@ static void scsi_pass_through(void) {
   CHECK(CloseHandle(e) && CloseHandle(c0) && CloseHandle(c1) && live == 0);
   puts("PASS fx-safedisc round 4 NT SCSI pass-through: \\\\.\\X: and \\\\.\\CdRomN name the optical drives, GET_ADDRESS port/target, the disc check (INQUIRY, PVD READ(10) twice, 75 pregap READ CD direct, READ CD F8h on mastered unreadable sectors as CHECK CONDITION 03/11/05 with SenseInfoLength), read+write access required, record/offset/sense/length validation before the kernel, non-administrator lock and WRITE answered ILLEGAL REQUEST, an administrator's lock and WRITE(10) data-out (buffered and direct) sent, TimeOutValue passed to the kernel (round 5; above 30 hours ERROR_INVALID_PARAMETER), DATA_OUT of 0 bytes sent without data, transport failure ERROR_IO_DEVICE, other IOCTLs and ReadFile named once");
 }
+/* fx-safedisc round 6: every \\.\Secdrv request is recorded with its code,
+ * command, sizes, error and the answer value this layer wrote; never the
+ * request's other words, the verification words or the caller's output.
+ * Every \\.\ open is recorded with its access, error and name. */
+static void secdrv_records(void) {
+  process(5, 1);
+  protect_log[0] = 0;
+  HANDLE h = open_name("\\\\.\\Secdrv", GENERIC_RW);
+  CHECK(h != K32_INVALID && protected("CreateFile:access-c0000000:error-00000000:name-Secdrv"));
+  DWORD done;
+  CHECK(secdrv_call(h, 0x3E, 0, 0, 0xC18, &done));
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-3e:in-514:out-c18:error-0:written-1:answer-5278d11b"));
+  CHECK(secdrv_call(h, 0x3C, 0, 0, 0x610, &done));
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-3c:in-514:out-610:error-0:written-1:answer-400"));
+  CHECK(secdrv_call(h, 0x3D, 0, 0, 0x610, &done));
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-3d:in-514:out-610:error-0:written-1:answer-2c8"));
+  CHECK(secdrv_call(h, 0x41, 0x101, 0, 0xC18, &done));
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-41:in-514:out-c18:error-0:written-0:answer-ffffffff"));
+  expect_error(secdrv_call(h, 0x43, 0x98A64100u, 4, 0xC18, &done), 31);
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-43:in-514:out-c18:error-1f:written-0:answer-ffffffff"));
+  expect_error(DeviceIoControl(h, SECDRV, request, 0x513, answer, 0xC18, &done, 0), 31);
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-ffffffff:in-513:out-c18:error-1f:written-0:answer-ffffffff"));
+  expect_error(DeviceIoControl(h, SECDRV, noaccess_page, 0x514, answer, 0xC18, &done, 0), 998);
+  CHECK(protected("secdrv-ioctl:code-ef002407:cmd-ffffffff:in-514:out-c18:error-3e6:written-0:answer-ffffffff"));
+  expect_error(DeviceIoControl(h, 0xCA002813u, request, 0x514, answer, 0x100, &done, 0), 31);
+  CHECK(protected("secdrv-ioctl:code-ca002813:cmd-ffffffff:in-514:out-100:error-1f:written-0:answer-ffffffff"));
+  expect_error(DeviceIoControl(h, 0x222000u, request, 0x514, answer, 0xC18, &done, 0), 1);
+  CHECK(protected("secdrv-ioctl:code-222000:cmd-ffffffff:in-514:out-c18:error-1:written-0:answer-ffffffff"));
+  /* Nothing of the request beyond its command, nothing of the answer
+   * beyond the value written (the verification words of this tick). */
+  uint32_t w[4];
+  expected_words(tick, w);
+  char word[16];
+  for (unsigned i = 0; i < 4; i++) { snprintf(word, sizeof(word), "%x", w[i]); CHECK(!strstr(protect_log, word)); }
+  CHECK(!strstr(protect_log, "98a64100") && !strstr(protect_log, "5a5a5a5a") && !strstr(protect_log, "a5a5a5a5"));
+  CHECK(CloseHandle(h));
+  /* A SoftICE probe takes the Windows 98 path; its answer is recorded. */
+  unsigned before = file_opens;
+  CHECK(open_name("\\\\.\\SICE", GENERIC_RW) == K32_INVALID && GetLastError() == 2 && file_opens == before + 1);
+  CHECK(protected("CreateFile:access-c0000000:error-00000002:name-SICE") && GetLastError() == 2);
+  /* An ordinary file name is not a device name: no record. */
+  size_t length = strlen(protect_log);
+  CHECK(open_name("C:\\file.dat", GENERIC_RW) == K32_INVALID && strlen(protect_log) == length);
+  puts("PASS fx-safedisc round 6 protection records: every \\\\.\\Secdrv request (code, command, sizes, error, the answer written; "
+       "never the request words, the verification words or the caller's output) and every \\\\.\\ open (access, error, name)");
+}
 int main(void) {
   regression_without_shims();
   secdrv_sequence();
+  secdrv_records();
   scsi_pass_through();
   puts("PASS fx-safedisc round 4 kernel32 ntdevice host model");
   return 0;

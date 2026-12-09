@@ -139,6 +139,35 @@ static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
          t->process->pid, t->tid, terminated, a->extra, (uint32_t)(w32_now() - start));
 }
 extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
+/* fx-safedisc round 8 (M1): Windows NT's KERNEL32 WriteProcessMemory makes
+ * the destination PAGE_EXECUTE_READWRITE when its first region is committed
+ * PAGE_EXECUTE or PAGE_EXECUTE_READ, writes with NtWriteVirtualMemory and
+ * restores the protection (ReactOS dll/win32/kernel32/client/proc.c, Wine
+ * dlls/kernelbase/memory.c). An NT-version process gets that result from the
+ * kernel without the window: the bytes of that first region are written
+ * through private frames whose PTEs keep the protection (uaddr.h
+ * ua_pin_private). Returns those bytes, 0 for the ordinary path. A guard
+ * page keeps the ordinary refusal. */
+static uint32_t nt_exec_span(const struct uaddr *u, uint32_t address, uint32_t bytes)
+{
+  struct ciuki_w32_memory_info m;
+  if (w32_vm_query(u, address, &m) || m.state != W32_MEM_COMMIT) return 0;
+  uint32_t protect = m.protect & ~W32_PAGE_NOCACHE;
+  if (protect != W32_PAGE_EXECUTE && protect != W32_PAGE_EXECUTE_READ) return 0;
+  uint32_t left = m.base + m.region_size - address;
+  return left < bytes ? left : bytes;
+}
+/* Stores TAKE bytes at destination offset OFFSET: below OWN through the
+ * private pin, above it through the ordinary write pin's user mapping. */
+static int nt_store(struct uaddr *u, const struct ua_pin *own_pin, uint32_t own, uint32_t base,
+  uint32_t offset, const uint8_t *buffer, uint32_t take)
+{
+  uint32_t first = offset < own ? (own - offset < take ? own - offset : take) : 0;
+  if (first && ua_pin_store(u, own_pin, base + offset, buffer, first)) return -EFAULT;
+  if (take > first && copy_to_user(base + offset + first, buffer + first, take - first)) return -EFAULT;
+  return 0;
+}
+
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
   if (a->action == W32_S_JOYSTICK) {
@@ -233,11 +262,31 @@ uint32_t w32_system_call(struct proc_thread *t,
         a->action==W32_S_READ_MEMORY?0x10u:0x28u)) { a->error=5; return 0; }
     /* low = source, high = destination, extra = byte count, for both APIs.
      * Pin both complete spans before copying; failures publish no bytes. */
-    struct ua_pin src,dst;
-    int e=a->extra ? ua_pin(t->process->memory,&src,a->low,a->extra,false) : 0;
-    if (e) { a->error=299; return 0; }
-    e=a->extra ? ua_pin(t->process->memory,&dst,a->high,a->extra,true) : 0;
-    if (e) { if (a->extra) ua_unpin(t->process->memory,&src); a->error=299; return 0; }
+    struct uaddr *u=t->process->memory;
+    struct ua_pin src,dst,tail;
+    /* fx-safedisc round 8 (M1, nt_exec_span): the private destination span
+     * is pinned first, so a source on the same page reads its private copy;
+     * a protection change between the query and the pin refuses. */
+    uint32_t own=a->action==W32_S_WRITE_MEMORY && a->extra && t->process->w32 &&
+      t->process->w32->nt_version ? nt_exec_span(u,a->high,a->extra) : 0;
+    int e=0;
+    if (own) {
+      e=ua_pin_private(u,&dst,a->high,own);
+      if (!e && nt_exec_span(u,a->high,a->extra)!=own) { ua_unpin(u,&dst); e=-EFAULT; }
+      if (!e && own<a->extra) {
+        e=ua_pin(u,&tail,a->high+own,a->extra-own,true);
+        if (e) ua_unpin(u,&dst);
+      }
+      if (e) { a->error=299; return 0; }
+    }
+    e=a->extra ? ua_pin(u,&src,a->low,a->extra,false) : 0;
+    if (e) {
+      if (own && own<a->extra) ua_unpin(u,&tail);
+      if (own) ua_unpin(u,&dst);
+      a->error=299; return 0;
+    }
+    e=a->extra && !own ? ua_pin(u,&dst,a->high,a->extra,true) : 0;
+    if (e) { if (a->extra) ua_unpin(u,&src); a->error=299; return 0; }
     uint32_t n=a->extra<PAGE_SIZE ? a->extra : PAGE_SIZE;
     void *buffer=n ? w32_alloc(n) : 0;
     if (n && !buffer) a->error=8;
@@ -245,12 +294,15 @@ uint32_t w32_system_call(struct proc_thread *t,
     for (uint32_t at=0;!a->error && at<a->extra;) {
       uint32_t take=a->extra-at; if (take>n) take=n;
       uint32_t offset=backwards ? a->extra-at-take : at;
-      if (copy_from_user(buffer,a->low+offset,take) || copy_to_user(a->high+offset,buffer,take)) a->error=299;
+      if (copy_from_user(buffer,a->low+offset,take) ||
+          (own ? nt_store(u,&dst,own,a->high,offset,buffer,take) : copy_to_user(a->high+offset,buffer,take)))
+        a->error=299;
       at+=take;
     }
     if (!a->error) a->result=a->extra;
     w32_free(buffer,n);
-    if (a->extra) { ua_unpin(t->process->memory,&dst); ua_unpin(t->process->memory,&src); }
+    if (own && own<a->extra) ua_unpin(u,&tail);
+    if (a->extra) { ua_unpin(u,&dst); ua_unpin(u,&src); }
   } else if (a->action == W32_S_TIME) {
     uint64_t n = w32_system_time();
     a->low = (uint32_t)n;

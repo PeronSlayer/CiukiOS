@@ -36,6 +36,7 @@ extern BOOL W32API IsBadReadPtr(const void *, uintptr_t);
 extern BOOL W32API IsBadWritePtr(void *, uintptr_t);
 extern BOOL W32API SetEvent(HANDLE);
 void w32_diag(const char *, const char *, const char *);
+extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
 
 #ifdef W32_HOST_MODEL
 extern int32_t k32_ntdev_host_gate(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -54,9 +55,14 @@ static int32_t gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, ui
   return result;
 #endif
 }
-/* The kernel's timer interrupt count from the read-only page every Win32
- * process maps (kernel counter.c), where XP's driver reads the kernel tick
- * count (SafeDiscShim reads KUSER_SHARED_DATA's at 0x7FFE0320). */
+/* The tick count from the read-only page every Win32 process maps (kernel
+ * counter.c), where XP's driver reads the kernel tick count KeTickCount
+ * (SafeDiscShim reads KUSER_SHARED_DATA's at 0x7FFE0320). Round 6: TickCount
+ * and TickCountLow (offset 0) carry the same millisecond count, with
+ * TickCountMultiplier 1 << 24, as Wine's user_shared_data does and as Wine's
+ * ntoskrnl sets KeTickCount for a real secdrv.sys (ntoskrnl.c
+ * KeQueryTickCount, called before each request it dispatches), so the
+ * verification words and every reading of the tick by the title agree. */
 static uint32_t secdrv_tick(void) {
 #ifdef W32_HOST_MODEL
   return k32_ntdev_host_tick();
@@ -170,7 +176,8 @@ static const char *device_tail(const char *name) {
  * ERROR_GEN_FAILURE (the driver's STATUS_UNSUCCESSFUL). As the driver, the
  * output is not cleared: the version words are written once the sizes are
  * right, the command's words on success. */
-uint32_t k32_secdrv_answer(const uint8_t *in, uint32_t in_size, uint8_t *out, uint32_t out_size, uint32_t tick) {
+static uint32_t secdrv_answer(const uint8_t *in, uint32_t in_size, uint8_t *out, uint32_t out_size, uint32_t tick,
+                              uint32_t *written) {
   if (!in || !out || in_size != SECDRV_IN_BYTES || (out_size != SECDRV_OUT_BYTES && out_size != SECDRV_OUT_BYTES_2X))
     return ND_ERROR_GEN_FAILURE;
   wr32(out, 4); wr32(out + 4, 3); wr32(out + 8, 86);
@@ -192,6 +199,7 @@ uint32_t k32_secdrv_answer(const uint8_t *in, uint32_t in_size, uint8_t *out, ui
   }
   wr32(out + SECDRV_OUT_EXTRA_SIZE, 4);
   if (value) wr32(out + SECDRV_OUT_EXTRA, answer);
+  if (value) *written = answer;
   /* The verification words: a linear congruential sequence from 0xF367AC7F
    * into words 3, 2, 1; word 0 is the tick XOR the three. */
   uint32_t current = 0xF367AC7Fu, first = tick;
@@ -202,6 +210,10 @@ uint32_t k32_secdrv_answer(const uint8_t *in, uint32_t in_size, uint8_t *out, ui
   }
   wr32(out + SECDRV_OUT_VERIFICATION, first);
   return 0;
+}
+uint32_t k32_secdrv_answer(const uint8_t *in, uint32_t in_size, uint8_t *out, uint32_t out_size, uint32_t tick) {
+  uint32_t written;
+  return secdrv_answer(in, in_size, out, out_size, tick, &written);
 }
 
 static int fd_of(HANDLE h) {
@@ -308,24 +320,41 @@ BOOL k32_ntdev_rw(HANDLE h, DWORD *done, OVERLAPPED *ov, int write) {
   return finish(ov, done, ND_ERROR_INVALID_FUNCTION, 0);
 }
 
+/* fx-safedisc round 6: every request in a traced process: the code, the
+ * command, the buffer sizes, the error and the answer value this layer
+ * wrote (none: ffffffff with written 0). Never the request's other words,
+ * the verification words or the caller's output. */
+static void secdrv_protect(DWORD code, DWORD command, DWORD in_size, DWORD out_size, DWORD error, int written, DWORD answer) {
+  if (k32_protect_hex)
+    k32_protect_hex("secdrv-ioctl", 7, "code", code, "cmd", command, "in", in_size, "out", out_size, "error", error,
+                    "written", (DWORD)written, "answer", written ? answer : 0xffffffffu);
+}
 static BOOL secdrv_ioctl(DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
   if (code == SECDRV_IOCTL_MS07_067) {   /* nothing read or copied (MS07-067) */
     note_once(LOG_CA002813, "secdrv-ioctl-ca002813");
+    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_GEN_FAILURE, 0, 0);
     return finish(ov, done, ND_ERROR_GEN_FAILURE, 0);
   }
   if (code != SECDRV_IOCTL) {
     note_once(LOG_SECDRV_UNKNOWN, "secdrv-ioctl-unknown");
+    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_INVALID_FUNCTION, 0, 0);
     return finish(ov, done, ND_ERROR_INVALID_FUNCTION, 0);
   }
   /* METHOD_NEITHER: the driver reads and writes the caller's buffers; an
    * unusable one is the I/O manager's STATUS_ACCESS_VIOLATION. */
-  if ((in && in_size && IsBadReadPtr(in, in_size)) || (out && out_size && IsBadWritePtr(out, out_size)))
+  if ((in && in_size && IsBadReadPtr(in, in_size)) || (out && out_size && IsBadWritePtr(out, out_size))) {
+    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_NOACCESS, 0, 0);
     return finish(ov, done, ND_ERROR_NOACCESS, 0);
+  }
   /* A snapshot of the request: a thread rewriting it cannot change a
    * command between its check and its answer. */
   uint8_t request[SECDRV_IN_BYTES];
-  if (in && in_size == SECDRV_IN_BYTES) nd_copy(request, in, sizeof(request));
-  DWORD error = k32_secdrv_answer(in && in_size == SECDRV_IN_BYTES ? request : 0, in_size, out, out_size, secdrv_tick());
+  int whole = in && in_size == SECDRV_IN_BYTES;
+  if (whole) nd_copy(request, in, sizeof(request));
+  uint32_t answer = 0xffffffffu;
+  DWORD error = secdrv_answer(whole ? request : 0, in_size, out, out_size, secdrv_tick(), &answer);
+  secdrv_protect(code, whole ? rd32(request + SECDRV_IN_COMMAND) : 0xffffffffu, in_size, out_size, error,
+                 !error && answer != 0xffffffffu, answer);
   return finish(ov, done, error, out_size);
 }
 

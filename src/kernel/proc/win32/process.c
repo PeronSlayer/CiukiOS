@@ -279,6 +279,7 @@ uint32_t w32_process_call(struct proc_thread *t,
   if ((a->flags & ~W32_SPAWN_CREATION_FLAGS) ||
       (priority && (priority & (priority - 1)))) {
     a->error = 87;
+    w32_protect_spawn(t, a->flags, 87, 0); /* fx-safedisc round 6: DEBUG_PROCESS lands here */
     return 0;
   }
   bool realtime=priority==0x100;
@@ -476,6 +477,8 @@ uint32_t w32_process_call(struct proc_thread *t,
      * parent process" unless CREATE_DEFAULT_ERROR_MODE (Microsoft
      * SetErrorMode, CreateProcess process creation flags). */
     child->w32->error_mode = (a->flags & 0x04000000u) || !t->process->w32 ? 0 : t->process->w32->error_mode;
+    /* fx-safedisc round 6: the SafeDisc process's children are traced. */
+    child->w32->protect_trace = w32_protect_traced(t->process);
     /* FORCEOFF wins if both flags are supplied; each child owns its state. */
     if (startup.flags & 0x80u) child->w32->launch_feedback_until = 0;
     else if (startup.flags & 0x40u) child->w32->launch_feedback_until = w32_now() + 5000;
@@ -523,5 +526,6 @@ uint32_t w32_process_call(struct proc_thread *t,
     file.close(file.cookie);
   proc_strings_free(strings);
   w32_free(buffer, 32768 * 3 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  w32_protect_spawn(t, a->flags, a->error, a->error ? 0 : a->pid); /* fx-safedisc round 6 */
   return 0;
 }

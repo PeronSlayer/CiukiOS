@@ -28,9 +28,11 @@ static int exists(const char *path)
 { char full[1024]; fixture_path(full,path); return !access(full,F_OK); }
 /* Fixture SYSTEM job: publish bytes and their verification bit together.
  * The kernel/FAT transaction itself is covered by system_services_test.c. */
+static unsigned serviced_user_add,serviced_user_remove;
 static int service(void *ctx,const char *id,const char *path,const char *source,int install)
 {
     (void)ctx; (void)id; char full[1024],line[1024]; unsigned char state[2080]={0};
+    if (!strcmp(path,"/WINDOWS/WIN.INI")) { if (install) serviced_user_add++; else serviced_user_remove++; }
     fixture_path(full,"/System/SFC.CMP"); FILE *f=fopen(full,"rb");
     if (f) { assert(fread(state,1,sizeof(state),f)==sizeof(state) && !fclose(f)); }
     fixture_path(full,CP_COMPONENT_CATALOG); f=fopen(full,"rb"); assert(f);
@@ -61,6 +63,84 @@ static void link_file(const char *label,const char *target)
     uint8_t *bytes=malloc(DESK_LINK_BYTES); assert(bytes); unsigned n=desk_link_encode(&r,bytes,DESK_LINK_BYTES); assert(n);
     char path[1024],rel[260]; snprintf(rel,sizeof(rel),"/Windows/Start Menu/Programs/%s.lnk",label); fixture_path(path,rel);
     FILE *f=fopen(path,"wb"); assert(f && fwrite(bytes,1,n,f)==n && !fclose(f)); free(bytes);
+}
+static long read_fixture(const char *path,char *out,size_t cap)
+{
+    char full[1024]; fixture_path(full,path); FILE *f=fopen(full,"rb"); if (!f) return -1;
+    size_t n=fread(out,1,cap,f); assert(!ferror(f) && !fclose(f)); return (long)n;
+}
+static void write_fixture(const char *path,const char *bytes,size_t n,const char *mode)
+{ char full[1024]; fixture_path(full,path); FILE *f=fopen(full,mode); assert(f && fwrite(bytes,1,n,f)==n && !fclose(f)); }
+/* A catalogue edit must make the whole catalogue invalid; the original returns. */
+static void refused_catalogue(struct cp_component_store *s,const char *saved,size_t n,const char *extra)
+{
+    struct cp_component rows[CP_COMPONENT_MAX];
+    write_fixture(CP_COMPONENT_CATALOG,saved,n,"wb"); write_fixture(CP_COMPONENT_CATALOG,extra,strlen(extra),"ab");
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==-EINVAL);
+    assert(cp_components_change(s,"windows",CP_COMPONENT_REMOVE)==-EINVAL && exists("/System/Win32/w32srv"));
+    write_fixture(CP_COMPONENT_CATALOG,saved,n,"wb");
+}
+/* fx-safedisc round 8: WIN.INI is user data, as on Windows 98: installed when
+ * absent, never verified, never removed, outside the row's count and state. */
+static void user_data_lifecycle(struct cp_component_store *s,unsigned win)
+{
+    static const char edit[]="[ciuki]\r\nuser=1\r\n";
+    static char saved[1<<20]; char buffer[256],line[1024]; struct cp_component rows[CP_COMPONENT_MAX];
+    long n=read_fixture(CP_COMPONENT_CATALOG,saved,sizeof(saved)); assert(n>0 && (size_t)n<sizeof(saved));
+    unsigned records=0,users=0; char last[260]="";
+    { char full[1024]; fixture_path(full,CP_COMPONENT_CATALOG); FILE *f=fopen(full,"rb"); assert(f);
+      while (fgets(line,sizeof(line),f)) {
+          if (!strncmp(line,"F\t",2)) { assert(!users); records++; char *path=strrchr(line,'\t'); snprintf(last,sizeof(last),"%s",path+1); }
+          if (!strncmp(line,"U\t",2)) { users++; assert(!strcmp(line,"U\twindows\t/WINDOWS/WIN.INI\n")); }
+      }
+      assert(!fclose(f)); }
+    assert(users==1 && records && !strcmp(last,"/WINDOWS/WIN.INI\n"));
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10);
+    assert(rows[win].files==1 && rows[win].bytes==4 && rows[win].present==1 && !rows[win].pending);
+    write_fixture("/WINDOWS/WIN.INI",edit,sizeof(edit)-1,"ab");                 /* a program writes its profile */
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && rows[win].present==1 && !rows[win].pending);
+    assert(!cp_components_change(s,"windows",CP_COMPONENT_REMOVE) && progress==100);   /* no -EBUSY */
+    assert(!exists("/System/Win32/w32srv"));
+    assert(read_fixture("/WINDOWS/WIN.INI",buffer,sizeof(buffer))==(long)(4+sizeof(edit)-1) && !memcmp(buffer+4,edit,sizeof(edit)-1));
+    /* Without the SYSTEM job no verification bit is written: w32srv alone
+     * disagrees (pending 1); WIN.INI, present or absent, never does. */
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && !rows[win].present && rows[win].pending==1);
+    char full[1024]; fixture_path(full,"/WINDOWS/WIN.INI"); assert(!unlink(full));
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && !rows[win].present && rows[win].pending==1);
+    assert(!cp_components_change(s,"windows",CP_COMPONENT_ADD) && progress==100);      /* absent: the CD's default */
+    assert(exists("/System/Win32/w32srv") && read_fixture("/WINDOWS/WIN.INI",buffer,sizeof(buffer))==4 && !memcmp(buffer,"test",4));
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && rows[win].present==1 && !rows[win].pending);
+    write_fixture("/WINDOWS/WIN.INI",edit,sizeof(edit)-1,"ab");
+    assert(!cp_components_change(s,"windows",CP_COMPONENT_ADD));                        /* present: the user's stays */
+    assert(read_fixture("/WINDOWS/WIN.INI",buffer,sizeof(buffer))==(long)(4+sizeof(edit)-1));
+    /* The SYSTEM job: never asked to remove user data, asked to add it only when absent. */
+    s->service=service; serviced_user_add=serviced_user_remove=0;
+    assert(!cp_components_change(s,"windows",CP_COMPONENT_REMOVE) && !exists("/System/Win32/w32srv"));
+    assert(!serviced_user_remove && read_fixture("/WINDOWS/WIN.INI",buffer,sizeof(buffer))==(long)(4+sizeof(edit)-1));
+    assert(!cp_components_change(s,"windows",CP_COMPONENT_ADD) && exists("/System/Win32/w32srv") && !serviced_user_add);
+    assert(!unlink(full));
+    assert(!cp_components_change(s,"windows",CP_COMPONENT_REMOVE) && !cp_components_change(s,"windows",CP_COMPONENT_ADD));
+    assert(serviced_user_add==1 && !serviced_user_remove && read_fixture("/WINDOWS/WIN.INI",buffer,sizeof(buffer))==4);
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && rows[win].present==1 && !rows[win].pending);
+    s->service=NULL; fixture_path(full,"/System/SFC.CMP"); assert(!unlink(full));
+    /* U records: after every F record, one per file, naming that component's file. */
+    char bad[1200]; unsigned long size=4;
+    refused_catalogue(s,saved,(size_t)n,"U\twindows\t/WINDOWS/OTHER.INI\n");
+    refused_catalogue(s,saved,(size_t)n,"U\tgames-native\t/WINDOWS/WIN.INI\n");
+    refused_catalogue(s,saved,(size_t)n,"U\tnone\t/WINDOWS/WIN.INI\n");
+    refused_catalogue(s,saved,(size_t)n,"U\twindows\t/windows/win.ini\n");
+    refused_catalogue(s,saved,(size_t)n,"U\twindows\t/WINDOWS/WIN.INI\textra\n");
+    snprintf(bad,sizeof(bad),"F\twindows\tF%07u.BIN\t%lu\t%064d\t/WINDOWS/ZZZ.DLL\n",records,size,0);
+    refused_catalogue(s,saved,(size_t)n,bad);
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && rows[win].present==1);
+    /* The same F record without the catalogue's U record is valid (the
+     * callback intent is bound to the catalogue's hash: drop it first). */
+    fixture_path(full,"/Windows/Start Menu/Programs/SETUP.PND"); assert(!unlink(full) || errno==ENOENT);
+    write_fixture(CP_COMPONENT_CATALOG,saved,(size_t)n-strlen("U\twindows\t/WINDOWS/WIN.INI\n"),"wb");
+    write_fixture(CP_COMPONENT_CATALOG,bad,strlen(bad),"ab");
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && rows[win].files==3);
+    write_fixture(CP_COMPONENT_CATALOG,saved,(size_t)n,"wb");
+    assert(cp_components_list(s,rows,CP_COMPONENT_MAX)==10 && rows[win].files==1 && rows[win].present==1);
 }
 static void shared_source_lifecycle(struct cp_component_store *s,const char *id,const char *path)
 {
@@ -130,6 +210,8 @@ int main(int argc,char **argv)
     assert(!cp_components_change(&s,"soundfont",CP_COMPONENT_ADD));
     assert(exists("/system/SoundFonts/FluidR3_GM.sf3"));
     puts("PASS soundfonts: optional full bank remove/CD add/admin gate; reduced bank retained");
+    user_data_lifecycle(&s,win);
+    puts("PASS fx-safedisc round 8 user data: WIN.INI installed when absent, never verified, never removed, outside the row's state; U records validated");
     shared_source_lifecycle(&s,"dos","/system/dos/UNIFIED.IMG");
     puts("PASS shared CD sources: DOS remove/add and same-size corrupt-source rejection");
     assert(cp_components_list(&s,rows,1)==-EOVERFLOW);

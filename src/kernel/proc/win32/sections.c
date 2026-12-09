@@ -375,13 +375,16 @@ void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, ui
  * PAGER_COMMIT_WAIT_MS. The view may be unmapped or changed meanwhile, so the
  * fault starts again from the view lookup, as paged_commit rechecks the page
  * and the medium after its own wait. A wait that grew nothing leaves one more
- * pass that refuses instead of waiting. */
-static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, enum paged_wait mode);
-int w32_view_access(struct uaddr *u, uint32_t va, bool write)
+ * pass that refuses instead of waiting.
+ * own (fx-safedisc round 8, w32_view_private): the kernel's copy-on-write
+ * break of a page the extent does not let the caller write; the private
+ * copy keeps the extent's protection. (upd13u merge: both rules kept.) */
+static int view_access_once(struct uaddr *u, uint32_t va, bool write, bool own, enum paged_wait mode);
+static int view_access(struct uaddr *u, uint32_t va, bool write, bool own)
 {
     enum paged_wait mode = PAGED_DEFER;
     for (unsigned round = 0;; round++) {
-        int err = w32_view_access_once(u, va, write, mode);
+        int err = view_access_once(u, va, write, own, mode);
         if (err != PAGED_GROW)
             return err;
         if (proc_current_stopping && proc_current_stopping())
@@ -390,16 +393,16 @@ int w32_view_access(struct uaddr *u, uint32_t va, bool write)
             mode = PAGED_LAST;
     }
 }
-static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, enum paged_wait mode)
+static int view_access_once(struct uaddr *u, uint32_t va, bool write, bool own, enum paged_wait mode)
 {
     struct w32_view *v = view_at(u, va);
     if (!v)
-        return 0;
+        return own ? -EFAULT : 0;
     if (v->busy)
         return -EBUSY;
     v->active++;
     struct ua_extent *e = ua_find(u, va);
-    if (!e || !(e->prot & PROT_READ) || (write && !(e->prot & PROT_WRITE))) {
+    if (!e || (!own && (!(e->prot & PROT_READ) || (write && !(e->prot & PROT_WRITE))))) {
         v->active--;
         return -EFAULT;
     }
@@ -431,6 +434,53 @@ static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, enum p
     kmutex_unlock(&s->lock);
     v->active--;
     return err;
+}
+int w32_view_access(struct uaddr *u, uint32_t va, bool write) { return view_access(u, va, write, false); }
+/* fx-safedisc round 8 (M1, uaddr.h ua_pin_private): an NT process's
+ * WriteProcessMemory to its own execute page of a copy-on-write view (an
+ * image page, a FILE_MAP_COPY page). Windows NT gives such a write a private
+ * copy of the page (KERNEL32 makes it PAGE_EXECUTE_WRITECOPY for the write,
+ * MiSetProtectionOnSection); here the page takes its copy-on-write credit,
+ * committed now when the view never had one (an image page without write
+ * permission), and keeps the extent's protection. A busy view (paging,
+ * unmap, a protection change) is waited out; a shared, non-COW view is
+ * refused (-EACCES): Windows would turn the page into PAGE_WRITECOPY. */
+int w32_view_private(struct uaddr *u, uint32_t va)
+{
+    /* upd13u merge (fx-commitwait commit.h): the credit's commitment is first
+     * admitted without sleeping, so v stays valid (no scheduling point). When
+     * it is refused, the pagefile wait sleeps with no lock held and the view
+     * active count not taken, and the view is looked up again afterwards: it
+     * may have been unmapped or changed meanwhile. */
+    for (unsigned attempt = 0;; attempt++) {
+        struct w32_view *v;
+        for (;;) {
+            v = view_at(u, va);
+            if (!v)
+                return -EFAULT;
+            if (!v->busy)
+                break;
+            if (!g_current || g_current->preempt_holds || u->closing)
+                return -EBUSY;
+            task_sleep_ms(1);
+        }
+        if (!v->cow || !v->credits)
+            return -EACCES;
+        unsigned local = (va - v->base) / PAGE_SIZE;
+        if (v->credits[local] == UINT32_MAX)
+            return view_access(u, va, false, true);
+        if (!v->credits[local]) {
+            if (!ledger_admit(MM_USER_PRIVATE, 1, false)) {
+                if (attempt + 1 >= LEDGER_ADMIT_ROUNDS || !g_current || g_current->preempt_holds ||
+                    u->closing || !ledger_admit_wait(1))
+                    return -ENOMEM;
+                continue;
+            }
+            v->credits[local] = COW_PROMISE;
+            w32_accounts.cow_credits++;
+        }
+        return view_access(u, va, true, true);
+    }
 }
 static int view_flush(struct w32_view *v)
 {
@@ -1511,6 +1561,7 @@ int w32_image_section_map(struct process *p,const struct ciuki_file *f,const str
 }
 static void shared_section_retain(void *o) { w32_retain(o); }
 static void shared_section_release(void *o) { w32_release(o); }
+#pragma weak w32_shared_init
 int w32_shared_map(struct process *p)
 {
     /* fx-commitwait round 2 (review F2): the section's commitment may wait
@@ -1550,6 +1601,7 @@ int w32_shared_map(struct process *p)
     }
     const uint8_t gate[] = { 0xcd, 0x80, 0xc3 };
     memcpy((uint8_t *)P2V(page) + 0x100, gate, sizeof(gate));
+    if (w32_shared_init) w32_shared_init(P2V(page)); /* fx-safedisc round 6: XP's fixed KUSER_SHARED_DATA fields */
     w32_shared_frame = page;
     int err = ua_map_at(p->memory, CIUKI_W32_SHARED, PAGE_SIZE, 0, PROT_READ, UA_W32, 0);
     if (!err) {

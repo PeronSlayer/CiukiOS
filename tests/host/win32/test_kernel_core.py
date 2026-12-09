@@ -110,6 +110,22 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
         self.assertIn('PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount',result.stdout)
         self.assertIn('PASS fx-safedisc round 5 secdrv flag',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 KUSER_SHARED_DATA XP layout',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0',result.stdout)
+        self.assertIn('budgets 256+128 api_lines=254 fault_lines=125',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 protection trace',result.stdout)
+        # fx-safedisc round 7: int 2Dh/2Eh in an NT-version process.
+        self.assertIn('PASS fx-safedisc round 7 int 2Dh/2Eh gate',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 nt_version flag',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 protect records',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 process memory',result.stdout)
+        # fx-safedisc round 8 (M1, L1, int3): the kernel's NT WriteProcessMemory, the tick multiplier, int3 parameters.
+        self.assertIn('PASS fx-safedisc round 8 process memory',result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 int3 parameters',result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 KUSER tick multiplier',result.stdout)
+        self.assertIn("PASS fx-safedisc round 8 MIDI record: the kernel logs mciseq's warning event",result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 start record',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.

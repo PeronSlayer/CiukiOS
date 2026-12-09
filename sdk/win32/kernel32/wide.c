@@ -437,13 +437,18 @@ BOOL W32API WritePrivateProfileStructW(const WCHAR *s, const WCHAR *k, const voi
                                        DWORD bytes, const WCHAR *f) {
   return profile_struct(s, k, (void *)data, bytes, f, 1);
 }
-/* Debug text keeps going even with characters outside the code page. */
+/* Debug text keeps going even with characters outside the code page. As
+ * in Windows 98 and XP the converted text goes to OutputDebugStringA, whose
+ * last error stands (fx-safedisc round 7: 2 in an NT-version process). */
 void W32API OutputDebugStringW(const WCHAR *s) {
   static const WCHAR empty[1];
   DWORD saved = GetLastError(), n = k32_wlen(s) + 1;
   char *a = k32_alloc(n);
-  if (a && WideCharToMultiByte(1252, 0, s ? s : empty, (int)n, a, (int)n, 0, 0))
+  if (a && WideCharToMultiByte(1252, 0, s ? s : empty, (int)n, a, (int)n, 0, 0)) {
+    SetLastError(saved);
     OutputDebugStringA(a);
+    saved = GetLastError();
+  }
   k32_free(a, n);
   SetLastError(saved);
 }

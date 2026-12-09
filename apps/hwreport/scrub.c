@@ -611,7 +611,7 @@ static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-surv
     "joystick-settings","kmod","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",
     "pagerman","pid1-reaper","pointer","power-flush","power-policy","power-quiesce","probes","quiet-watchdog",
     "reclaim","selftest-watchdog","share-notify","startup-log","storage-io","storage-writer",
-    "tcpip_thread","thinkpad-volume","usb-hid","vm-cdaudio","vm-cdread","vm-clock",
+    "tcpip_thread","thinkpad-volume","update-seed","usb-hid","vm-cdaudio","vm-cdread","vm-clock",
     /* The display drivers' 3D probe tasks (exact-line exemption in tests/host/test_display_driver_names.py). */
     "savage-3d-probe","unichrome-3d-probe",
     0};

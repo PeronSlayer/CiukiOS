@@ -114,6 +114,26 @@ static uint32_t vs_build(uint8_t *out,int translation){
     if(translation){unsigned vfi=vs_begin("VarFileInfo",0,1),var=vs_begin("Translation",4,0);vs16(0x409);vs16(0x4b0);vs_end(var);vs_end(vfi);}
     vs_end(root);return vs_at;
 }
+/* fx-safedisc round 8: environment blocks (UTF-16 "NAME=value" strings and
+ * a final NUL, as services/start.c builds and kernel32 keeps them). */
+static WCHAR *env_block(const char *entries){
+    size_t n=0;while(entries[n]||entries[n+1])n++;n+=2;
+    WCHAR *b=calloc(n+1,sizeof(WCHAR));CHECK(b);for(size_t i=0;i<n;i++)b[i]=(uint8_t)entries[i];return b;
+}
+static int env_value(const WCHAR *b,const char *name,char *out,size_t cap){
+    size_t k=strlen(name);
+    for(size_t i=0;b[i];){
+        size_t n=0;while(b[i+n])n++;
+        int same=n>k&&b[i+k]=='=';for(size_t j=0;same&&j<k;j++){WCHAR c=b[i+j];if(c>='a'&&c<='z')c-=32;if(c!=(uint8_t)name[j])same=0;}
+        if(same){size_t v=n-k-1;if(v>=cap)return 0;for(size_t j=0;j<v;j++)out[j]=(char)b[i+k+1+j];out[v]=0;return 1;}
+        i+=n+1;
+    }
+    return 0;
+}
+static size_t env_chars(const WCHAR *b){size_t n=0;while(b[n]){while(b[n])n++;n++;}return n+1;}
+/* CreateProcess with lpEnvironment NULL: the child's start block is a copy
+ * of the parent's current block (kernel32 process.c GetEnvironmentStringsA). */
+static WCHAR *env_copy(const WCHAR *b){size_t n=env_chars(b);WCHAR *c=calloc(n+1,sizeof(WCHAR));CHECK(c);memcpy(c,b,n*sizeof(WCHAR));return c;}
 int main(int argc,char **argv){
     struct w32_teb teb={0};w32_model_teb=&teb;
     const struct w32_services services={.alloc=allocate,.free=release,.thread_id=tid,.diagnostic=diagnostic};w32_set_services(&services);
@@ -168,6 +188,61 @@ int main(int argc,char **argv){
         struct ciuki_w32_compat sdc;char sdt[64];
         CHECK(w32_shim_list("version@1(xp),secdrv@1",&sdc)&&w32_shim_format(&sdc,sdt,sizeof(sdt))&&!strcmp(sdt,"version@1(xp),secdrv@1"));
         puts("PASS fx-safedisc round 4 protection=safedisc2 key and secdrv@1 shim");
+    }
+    {   /* fx-safedisc round 8: Windows XP's compatibility layers pass to the
+         * processes a program starts through __COMPAT_LAYER (KB 286705); the
+         * layer shims version@1 and secdrv@1 are those layers here. */
+        struct w32_peb peb={0};struct w32_process_parameters params={0};
+        teb.ProcessEnvironmentBlock=&peb;peb.ProcessParameters=&params;
+        const char *layered="[parent.exe]\nfile-size=1024\nshims=version@1(xp),secdrv@1,heap-zero@1\n"
+                            "[own.exe]\nfile-size=1024\nshims=version@1(95)\n";
+        const uint32_t xp=W32_SHIM_BIT(W32_SH_VERSION),sd=W32_SHIM_BIT(W32_SH_SECDRV);
+        char v[256];db=layered;overrides="";
+        /* A shimmed parent: its entry's shims, none inherited; the variable
+         * now names its layers, the other variables unchanged. */
+        WCHAR *plain=env_block("PATH=C:\\WINDOWS\0TEMP=C:\\TEMP\0");
+        params.Environment=plain;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\parent.exe")&&configured.mask==(xp|sd|W32_SHIM_BIT(W32_SH_HEAP_ZERO))&&
+              configured.version==5&&!configured.inherited);
+        WCHAR *parent=params.Environment;
+        CHECK(parent!=plain&&env_value(parent,"__COMPAT_LAYER",v,sizeof(v))&&!strcmp(v,"version@1(xp) secdrv@1"));
+        CHECK(env_value(parent,"PATH",v,sizeof(v))&&!strcmp(v,"C:\\WINDOWS")&&env_value(parent,"TEMP",v,sizeof(v))&&!strcmp(v,"C:\\TEMP"));
+        /* Its CreateProcess child (no entry of its own) gets the layers,
+         * inherited, not heap-zero@1; the block stays as it is. */
+        WCHAR *child=env_copy(parent);params.Environment=child;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\_de4acf.tmp")&&configured.mask==(xp|sd)&&configured.version==5&&
+              configured.inherited==(xp|sd)&&params.Environment==child);
+        /* A child's own entry wins (version@1(95)); secdrv@1 is inherited and
+         * the variable passes the child's layers on. */
+        params.Environment=child;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\own.exe")&&configured.mask==(xp|sd)&&configured.version==1&&configured.inherited==sd);
+        WCHAR *own=params.Environment;
+        CHECK(own!=child&&env_value(own,"__COMPAT_LAYER",v,sizeof(v))&&!strcmp(v,"version@1(95) secdrv@1"));
+        /* An unshimmed parent: no variable, and its child gets nothing. */
+        params.Environment=plain;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\plain.exe")&&!configured.mask&&!configured.inherited&&params.Environment==plain);
+        CHECK(!env_value(plain,"__COMPAT_LAYER",v,sizeof(v)));
+        WCHAR *plain_child=env_copy(plain);params.Environment=plain_child;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\_de4acf.tmp")&&!configured.mask&&!configured.inherited&&params.Environment==plain_child);
+        /* The parent cleared the variable ("set __COMPAT_LAYER="): nothing. */
+        WCHAR *cleared=env_block("__COMPAT_LAYER=\0PATH=C:\\WINDOWS\0");params.Environment=cleared;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\_de4acf.tmp")&&!configured.mask&&params.Environment==cleared);
+        /* Windows layer names neither shim nor go away; the name's case does
+         * not matter. A shimmed process adds its layers after them. */
+        WCHAR *windows=env_block("__compat_layer=!Win95 RunAsInvoker\0PATH=C:\\WINDOWS\0");params.Environment=windows;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\_de4acf.tmp")&&!configured.mask&&params.Environment==windows);
+        CHECK(w32_shim_start(&loader,"C:\\Games\\parent.exe")&&!configured.inherited);
+        WCHAR *mixed=params.Environment;
+        CHECK(mixed!=windows&&env_value(mixed,"__COMPAT_LAYER",v,sizeof(v))&&!strcmp(v,"!Win95 RunAsInvoker version@1(xp) secdrv@1"));
+        WCHAR *mixed_child=env_copy(mixed);params.Environment=mixed_child;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\_f51e43.tmp")&&configured.mask==(xp|sd)&&configured.inherited==(xp|sd)&&params.Environment==mixed_child);
+        /* A token that is not a layer shim (heap-zero@1) is not inherited. */
+        WCHAR *other=env_block("__COMPAT_LAYER=heap-zero@1 secdrv@1\0");params.Environment=other;
+        CHECK(w32_shim_start(&loader,"C:\\Games\\_de4acf.tmp")&&configured.mask==sd&&configured.inherited==sd&&params.Environment==other);
+        free(plain);free(parent);free(child);free(own);free(plain_child);free(cleared);free(windows);free(mixed);free(mixed_child);free(other);
+        params.Environment=0;teb.ProcessEnvironmentBlock=0;db=database;overrides=override;
+        puts("PASS fx-safedisc round 8 __COMPAT_LAYER: a shimmed parent's child inherits version@1/secdrv@1 (own entry wins), "
+             "an unshimmed parent's child or a cleared variable none, Windows layer names kept");
     }
     /* fx-hlplay-gl: registry-once values: syntax, precedence, conflicts. */
     {

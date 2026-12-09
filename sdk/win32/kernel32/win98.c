@@ -39,8 +39,13 @@ BOOL W32API FlushInstructionCache(HANDLE process, const void *base, DWORD size) 
   (void)size;
   return 1;
 }
-/* No user-mode debugger can attach to a CiukiOS Win32 process. */
-BOOL W32API IsDebuggerPresent(void) { return 0; }
+/* No user-mode debugger can attach to a CiukiOS Win32 process.
+ * fx-safedisc round 6: the call is recorded in a traced process. */
+extern void k32_protect(const char *, const char *) __attribute__((weak));
+BOOL W32API IsDebuggerPresent(void) {
+  if (k32_protect) k32_protect("IsDebuggerPresent", "result-0");
+  return 0;
+}
 
 /* SetFileApisToOEM/ANSI select the code page of the ANSI file functions
  * (Microsoft Learn "SetFileApisToOEM"). The flag is kept per process; the

@@ -1605,6 +1605,87 @@ void ua_cancel_pins(struct uaddr *u, const struct task *task)
     }
 }
 
+/* ---- fx-safedisc round 8 (M1): NT WriteProcessMemory to execute pages -------
+ * uaddr.h has the contract. Windows NT's KERNEL32 makes the pages writable
+ * with NtProtectVirtualMemory, writes them with NtWriteVirtualMemory and
+ * restores the old protection; NT's memory manager waits for a busy page
+ * (its working-set and PFN locks) and never fails these steps for a
+ * concurrent page fault. Here the kernel writes the frame itself, so the
+ * PTE never gains PTE_W and nothing is restored: the transaction pin holds
+ * off new pins, metadata changes and object faults of the range while the
+ * pages become private, then becomes an ordinary pin.
+ * A view page that still maps the section's shared frame waits for every
+ * other task's prepared pin on it: such a pin debited that frame
+ * (ua_unpin retires the debit through the current PTE), so the private
+ * copy must not replace it under the pin. A fault's lease (prepared_end 0)
+ * debits nothing and is not waited for; it waits for this pin instead. */
+extern int w32_view_private(struct uaddr *,uint32_t) __attribute__((weak));
+static int pin_wait_prepared(struct uaddr *u, const struct ua_pin *mine, uint32_t va)
+{
+    for (;;) {
+        bool other=false;
+        for (const struct ua_pin *p=u->pins; p; p=p->next)
+            if (p!=mine && !p->mutation && va>=PAGE_ALIGN_DOWN(p->base) && va<p->prepared_end) {
+                if (p->task==g_current) return -EBUSY;
+                other=true;
+            }
+        if (!other) return 0;
+        if (!g_current || g_current->preempt_holds) return -EBUSY;
+        if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
+        task_sleep_ms(1);
+    }
+}
+int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes)
+{
+    if (!u->win32 || !bytes || base<CIUKI_W32_LOW || base>=CIUKI_MAIN_STACK_LIMIT ||
+        bytes>CIUKI_MAIN_STACK_LIMIT-base) return -EFAULT;
+    int err=wait_metadata(u,base,base+bytes);
+    if (err) return err;
+    *pin=(struct ua_pin){ .base=base, .end=base+bytes, .prepared_end=PAGE_ALIGN_DOWN(base),
+        .mutation=true, .task=g_current, .next=u->pins };
+    u->pins=pin;
+    for (uint32_t va=PAGE_ALIGN_DOWN(base); va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+        struct ua_extent *e=ua_find(u,va);
+        if (!e || e->preparing || e->kind!=UA_W32) { err=-EFAULT; break; }
+        uint32_t *entry=pte(u,va,false);
+        bool owned=entry && (*entry&(PTE_OWN|PTE_SHARED))==PTE_OWN;
+        if (!object_area(e) && !owned) {
+            err=pin_wait_prepared(u,pin,va);
+            if (!err) err=w32_view_private ? w32_view_private(u,va) : -EFAULT;
+        }
+        /* Supervisor write: breaks a zero or shared frame of private memory
+         * and dirties it; the extent's protection still decides PTE_W/P. */
+        if (!err) err=resolve_page(u,va,true,true);
+        entry=err ? 0 : pte(u,va,false);
+        if (!err && (!entry || (*entry&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN))) err=-EFAULT;
+        if (err) break;
+        struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*entry&~4095u):0;
+        if (d) d->pins++;
+        pin->prepared_end=va+PAGE_SIZE;
+        if (!(((va-PAGE_ALIGN_DOWN(base))/PAGE_SIZE+1)&15u)) kpreempt_point();
+    }
+    pin->mutation=false; /* an ordinary pin: ua_unpin retires the prepared debits */
+    if (err) ua_unpin(u,pin);
+    return err;
+}
+int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes)
+{
+    const uint8_t *from=src;
+    if (!u || !pin || pin->mutation || va<pin->base || va>pin->end || bytes>pin->end-va) return -EFAULT;
+    while (bytes) {
+        uint32_t *p=va<pin->prepared_end ? pte(u,va,false) : 0;
+        if (!p || (*p&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN)) return -EFAULT;
+        uint32_t off=va&(PAGE_SIZE-1), n=PAGE_SIZE-off;
+        if (n>bytes) n=bytes;
+        memcpy((uint8_t *)P2V((*p&~(PAGE_SIZE-1))+off),from,n);
+        /* As a write fault does: a kept swap copy no longer matches. */
+        struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*p&~4095u):0;
+        if (d) d->dirty_epoch=d->dirty_epoch==UINT32_MAX?1:d->dirty_epoch+1;
+        va+=n; from+=n; bytes-=n;
+    }
+    return 0;
+}
+
 /* ---- fx-i915 round 9: long-lived pins and the change notifier --------------
  * uaddr.h has the contract. Linux keeps a FOLL_PIN page by its page
  * reference (mm/gup.c try_grab_folio, GUP_PIN_COUNTING_BIAS) and frees it at

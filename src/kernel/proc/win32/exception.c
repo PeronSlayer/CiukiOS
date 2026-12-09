@@ -76,6 +76,7 @@ __attribute__((noinline)) void w32_raise(struct proc_thread *t, struct trap_fram
     w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
     uint32_t zero_fcw = w32_context_apply(&state, user, g_cpu_fxsr, fpu_mxcsr_mask());
     if (zero_fcw) w32_fpu_context_note(t, 1, zero_fcw, state.eip); /* fx-hlnew round 2 */
+    w32_protect_fault(t, UINT32_MAX, 0, e->code, e->address); /* fx-safedisc round 6 */
     w32_deliver(t, tf, e, &state);
 }
 bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32_context *c)
@@ -125,12 +126,21 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     struct ciuki_w32_context ctx;
     w32_context_capture(&ctx, tf); fpu_w32_export(t->task, &ctx);
     bool privileged = false, sysenter = false;
+    unsigned gate = W32_GATE_NONE;
+    struct ciuki_w32_exception breakpoint = {0};
     if (tf->vector == 13) {
         uint8_t code[15]; unsigned n = 0;
         while (n < sizeof(code) && tf->eip + n >= tf->eip &&
             ua_range(t->process->memory, tf->eip + n, 1, PROT_READ) &&
             !ua_read(t->process->memory, &code[n], tf->eip + n, 1)) n++;
         if(w32_io_emulate(t,tf,code,n))return true;
+        /* fx-safedisc round 7: NT's int 2Dh/2Eh (context.c w32_nt_gate). */
+        uint32_t at = tf->eip;
+        gate = w32_nt_gate(t->process->w32 && t->process->w32->nt_version, tf, code, n, &breakpoint);
+        if (gate == W32_GATE_RESUME) { /* the record's code: the answer in EAX, 0 for a silent int 2Dh */
+            w32_protect_fault(t, tf->vector, tf->err, ((tf->err >> 3) & 0xffu) == 0x2e ? tf->eax : 0, at);
+            return true;
+        }
         privileged = w32_privileged(code, n);
         sysenter = w32_sysenter(code, n);
     }
@@ -139,7 +149,33 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     struct ciuki_w32_exception exc = { .code = w32_exception_code(tf->vector, privileged,
         (uint16_t)ctx.floating.control, (uint16_t)ctx.floating.status, mxcsr), .address = tf->eip };
     if (sysenter) exc.code = W32_EXCEPTION_ILLEGAL;
-    if (tf->vector == 3 && exc.address) exc.address--; /* resume context remains post INT3 */
+    if (gate == W32_GATE_BREAKPOINT) {
+        exc = breakpoint;
+        ctx.eip = exc.address;
+    }
+    if (tf->vector == 3 && exc.address) {
+        exc.address--; /* resume context remains post INT3 */
+        /* fx-safedisc round 7 (lead): an NT-version process gets NT's
+         * context. KiDebugHandler backs Context.Eip up to the int3 byte
+         * (ReactOS ntoskrnl/ke/i386/traphdlr.c; Wine signal_i386.c does
+         * the same), so a handler written for NT that adds 1 to Eip
+         * resumes after the int3, not one byte later. Windows 98
+         * processes keep the post-int3 context (contract, pending
+         * comparison). */
+        /* fx-safedisc round 8: and NT's three parameters, NumberParameters 3
+         * and {BREAKPOINT_BREAK (0), ECX, EDX} (WRK base/ntos/ke/i386/trap.asm
+         * _KiTrap03: "mov esi, ecx ; ExceptionInfo 2 / mov edi, edx ;
+         * ExceptionInfo 3", CommonDispatchException). NT's ECX there is the
+         * KTHREAD address ENTER_TRAP loads (kimacro.inc); a user process gets
+         * its own ECX, never a kernel address. Windows 98 keeps none. */
+        if (t->process->w32 && t->process->w32->nt_version) {
+            ctx.eip = exc.address;
+            exc.count = 3;
+            exc.information[0] = 0;
+            exc.information[1] = tf->ecx;
+            exc.information[2] = tf->edx;
+        }
+    }
     if (tf->vector == 14 && in_page) {
         exc.code = W32_EXCEPTION_IN_PAGE;
         exc.count = 3; exc.information[0] = !!(tf->err & 2); exc.information[1] = address;
@@ -155,6 +191,7 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     } else if (exc.code == W32_STATUS_ACCESS_VIOLATION) {
         exc.count = 2; exc.information[1] = UINT32_MAX;
     }
+    w32_protect_fault(t, tf->vector, tf->err, exc.code, exc.address); /* fx-safedisc round 6 */
     w32_deliver(t, tf, &exc, &ctx);
     return true;
 }

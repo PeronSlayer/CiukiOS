@@ -127,6 +127,19 @@ void ua_unpin(struct uaddr *u, struct ua_pin *pin);
  * end); NULL when VA is outside PIN or its page is not resident. The pin
  * keeps the frame; the caller reads only while it holds the pin. */
 const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t va, uint32_t *bytes);
+/* fx-safedisc round 8 (M1): an NT-version Win32 process's WriteProcessMemory
+ * to its own PAGE_EXECUTE/PAGE_EXECUTE_READ pages. The caller has checked the
+ * Win32 protection (proc/win32/system.c). ua_pin_private pins
+ * [base, base+bytes) like a write pin without the extent's PROT_WRITE: every
+ * page becomes a private, resident, dirty frame (a section view's page
+ * through its copy-on-write credit, w32_view_private) while its PTE keeps
+ * the extent's protection, so no thread ever sees the page writable and no
+ * protection is changed or restored. A busy view and another task's pin on
+ * a view page that still maps the section's shared frame are waited out,
+ * not refused. ua_pin_store writes through such a pin (no PTE_W needed).
+ * Both return 0 or a negative errno; a failure writes nothing. */
+int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes);
+int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes);
 void ua_cancel_pins(struct uaddr *u, const struct task *task);
 /* fx-i915 round 9: long-lived pins of user memory, Linux mm/gup.c
  * pin_user_pages_fast(FOLL_PIN | FOLL_LONGTERM) as gem/i915_gem_userptr.c

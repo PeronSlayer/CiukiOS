@@ -652,6 +652,16 @@ static void test_components(void)
     CHECK(kernel_exists("C:/Programs/mines"));
     CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && !state[32]);
     component_sfc_check(catalog,state,false);
+    {   /* fx-safedisc round 8: a U record names user data (WIN.INI), outside
+         * SFC.LST; the production SFC scan accepts it and its bit means nothing. */
+        char users[1400]; uint8_t marked[2080];
+        int m=snprintf(users,sizeof(users),"%sF\tgames-native\tF0000001.BIN\t4\t%s\t/WINDOWS/WIN.INI\nU\tgames-native\t/WINDOWS/WIN.INI\n",catalog,hex);
+        CHECK(m>0 && m<(int)sizeof(users));
+        memcpy(marked,state,sizeof(marked)); sha256(users,(size_t)m,marked);
+        marked[32]=2; component_sfc_check(users,marked,false);
+        marked[32]=3; component_sfc_check(users,marked,true);
+        puts("PASS fx-safedisc round 8 SFC: a catalogue U record (user data) is accepted and never scanned");
+    }
     /* Wrong-build or truncated state must fail before deleting a file. */
     state[0]^=1; kernel_file("C:/System/SFC.CMP",state,sizeof(state));
     CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EILSEQ && kernel_exists("C:/Programs/mines"));

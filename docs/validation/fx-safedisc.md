@@ -947,3 +947,920 @@ set. The lead informs the owner.
 - An administrator's SPTI command that reaches the kernel with a TimeOutValue
   logs nothing new; a command refused for its TimeOutValue answers
   ERROR_INVALID_PARAMETER to the title.
+
+## 11. Round 6 (2026-12-09): the first trial on the owner's disc
+
+Directive "Round 6". The upd13t trial (boot 159) took the NT route as
+designed (shims `version@1(xp),secdrv@1`, `drvmgt.dll` `Setup`, the
+`\\.\Secdrv` open, the engine module `_de4acf.tmp`, the cleanup child
+`_f51e43.tmp`), then the title showed its own "debugger detected" message
+box with no record of the check that fired. Host evidence only; commands
+and exit codes are in `build/codex/safedisc-report.md` R6.
+
+### 11.1 Sources (round 6)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| GC-KUSER | 10.1; offsets of version 5.1: TickCountLow 0, TickCountMultiplier 4, InterruptTime 8, SystemTime 0x14, TimeZoneBias 0x20, NtSystemRoot 0x30, NtProductType 0x264, NtMajorVersion 0x26C, ProcessorFeatures 0x274, KdDebuggerEnabled 0x2D4, NumberOfPhysicalPages 0x2E8, SystemCall 0x300, TickCount 0x320 (XP SP2), Cookie 0x330; "the second high part" written first | the shared page (11.3) |
+| WINE-WDM | Wine 10.0 `include/ddk/wdm.h` `KUSER_SHARED_DATA` | the same offsets, a second reading |
+| WINE-BOOT | Wine 10.0 `programs/wineboot/wineboot.c` (`create_user_shared_data`): NtSystemRoot, NtProductType and ProductTypeIsValid, the NT version, ProcessorFeatures, NumberOfPhysicalPages | the fixed fields |
+| WINE-FD | Wine 10.0 `server/fd.c` (`set_user_shared_data_time`): TickCountLowDeprecated and TickCount in milliseconds with TickCountMultiplier `1 << 24`, InterruptTime, SystemTime, TimeZoneBias, refreshed by the server | the time fields and their unit |
+| WINE-SYNC | Wine 10.0 `dlls/kernelbase/sync.c` `GetTickCount64`: TickCount read high1, low, high2 | KERNEL32's reader |
+| WINE-NTOS | Wine 10.0 `dlls/ntoskrnl.exe/ntoskrnl.c` `KeQueryTickCount`: the tick a real `secdrv.sys` reads under Wine, updated before each request it dispatches | the secdrv answers and the page agree |
+| W10273 | Wine bug 10273 (A. Focht, 2007), comments 0, 8, 9, 16, 18: "Parts of SafeDisc 2.x analyze the API code" of kernel32, user32, gdi32, "all named exports"; c1, c2, c3 are percentages "calculated from all entry point code"; a call within the first 8 instructions counts as bad ("it is the fact that there is a call at all"); failure `ExitProcess(0xfeedface)` | the API-entry analyzer (11.5) |
+| W27349 | Wine bug 27349 (Focht, 2011–2012), comments 4, 9, 14, 20, 22: the thresholds c1 < 0x5F, c2 < 0x3C, c3 < 0x5A; "counting decoded/disassembled _instructions_, not bytes"; Wine 1.4's default build "keeps a safe distance to threshold" (kernel32 c2 0x1B, user32 0x2D, gdi32 0x21) | the same |
+| W36934 | Wine bug 36934 comment 2 (Focht, 2014): `OpenFileMappingA(..., "SAFEDISC_ERROR_00000008")` returning NULL, then `MessageBoxA` "A debugger has been detected" / "Unload the debugger and try again" | the error-code channel (11.2) |
+| W30155 | 9.1; comment 6: the request layout (version, command, verification data, user data) | the secdrv record (11.2) |
+| WINE-DBG | Wine 10.0 `dlls/kernelbase/debug.c:182` `OutputDebugStringA`: raises `DBG_PRINTEXCEPTION_C`; without a debugger it opens `DBWinMutex` and `DBWIN_BUFFER`, whose failed open leaves the last error 2 | OutputDebugString (11.5) |
+| WINE-MEM | Wine 10.0 `dlls/kernelbase/memory.c:603` `WriteProcessMemory`: a `PAGE_EXECUTE`/`PAGE_EXECUTE_READ` target is made writable, written, restored and its instruction cache flushed; any other non-writable page is `STATUS_ACCESS_VIOLATION` | WriteProcessMemory (11.5) |
+| INTEL-6.13 | Intel SDM Vol. 3A, 6.13 "Error Code": the IDT flag (bit 1) and the descriptor index in bits 3–15 | naming `int nn` refused at CPL 3 |
+| RK-31 | Windows 98 Resource Kit, chapter 31, "Managing Initialization Files" (`build/rskt/wrkc31_3.htm`): WIN.INI and SYSTEM.INI kept "for compatibility with earlier applications"; Table 31.8, the entries moved to the registry ([desktop] and [Windows] to `HKCU\Control Panel\Desktop`, [sounds] to `AppEvents`); the entries retained and supported in the UI ([Windows] CursorBlinkRate, Device, DoubleClick*, Keyboard*, MouseSpeed, MouseTrails, SwapMouseButtons; [Intl]; [fonts]; [ports]; [PrinterPorts]) and retained without UI ([embedding], [FontSubstitute], [Mail] MAPI, [mci extensions], [Windows] Load and Run) | WIN.INI (11.4) |
+| KB-83433 | Microsoft KB Q83433, "Windows 3.1 Resource Kit WIN.INI Section Settings" (techshelps mirror) | the section names and the `[windows]` defaults |
+| WINE-INF | Wine 10.0 `loader/wine.inf.in:2303` (`win.ini, mail,,"mapi=1"`, its only WIN.INI entry) and `:407-414` (the NT `IniFileMapping` of win.ini to the registry) | WIN.INI contents; the NT mapping Windows 98 does not have |
+| MCI | `sdk/win32/audio/mci.c:191`, the CiukiOS MCI extension table | `[mci extensions]` |
+
+### 11.2 Item 1: protection records (behaviour unchanged)
+
+A traced process is one whose configured shim set holds `secdrv@1`
+(`w32_process.secdrv`), or a process created by a traced process
+(`w32_process.protect_trace`, `src/kernel/proc/win32/process.c:481`): the
+cleanup child is traced although it has no shims. Every record is one line
+
+    [win32] protect pid=P tid=T site=SITE detail=DETAIL
+
+made of tokens (letters, digits, `. _ - @ ? $ : #`), never program, disc or
+user-data bytes. The budget is per process: 256 API records and 128
+exception records, then one `[win32] protect pid=P category=api|exception
+suppressed` line (`src/kernel/proc/win32/diagnostics.c:136`). Nothing
+allocates and nothing changes the caller's result or last error.
+
+- **The wire.** KERNEL32 sends a kind 1 `W32_DIAGNOSTIC` record whose
+  payload is `protect check=SITE:DETAIL module=kernel32.dll`
+  (`sdk/win32/kernel32/core.c:39`). The kernel answers in the record's
+  status: `CIUKI_W32_DIAG_PROTECT_TRACED` (1) when it logs for this process,
+  `CIUKI_W32_DIAG_PROTECT_UNTRACED` (2) when it never will, 0 before the
+  shim set is configured (`abi.h:7521`, `diagnostics.c:252`). KERNEL32 keeps
+  the first definite answer: an untraced process makes one call in total.
+  No new system call or message number; two constants on the existing
+  record.
+- **User-side sites.**
+
+  | SITE | DETAIL | Where |
+  | --- | --- | --- |
+  | `secdrv-ioctl` | `code-…:cmd-…:in-…:out-…:error-…:written-…:answer-…`: the IOCTL code, the request's command word (`ffffffff` without a whole request), the buffer sizes, the error, and the answer word this layer wrote (`ffffffff` and `written-0` when none); never the verification words or the user data | `sdk/win32/kernel32/ntdevice.c:327`, on every path of `secdrv_ioctl` |
+  | `CreateFile` | `access-…:error-…:name-TAIL` for every `\\.\` name (Secdrv, the SoftICE and monitor names) | `sdk/win32/kernel32/files.c:175` |
+  | `IsDebuggerPresent` | `result-0` | `sdk/win32/kernel32/win98.c:45` |
+  | `OutputDebugString` | `length-…:lasterror-…` (the error the caller set; never the text) | `core.c:704` |
+  | `GetThreadContext`, `SetThreadContext` | `flags-…:thread-…:error-…`, plus `dr7-…` after a successful get of CONTEXT_DEBUG_REGISTERS | `core.c:467` |
+  | `CloseHandle` | `handle-…:error-6` (NT raises STATUS_INVALID_HANDLE here only under a debugger) | `core.c:205` |
+  | `OpenProcess` | `pid-…:access-…:self-…:error-…` | `core.c:303` |
+  | `ReadProcessMemory`, `WriteProcessMemory` | `handle-…:address-…:size-…:error-…:done-…` (never the bytes) | `core.c:1030` |
+  | `TerminateProcess` | `handle-…:code-…` | `core.c:716` |
+  | `CreateFileMapping`, `OpenFileMapping` | `ok-0/1:error-…:name-…` (SafeDisc's `SAFEDISC_ERROR_%08X`, W36934) | `core.c:489` |
+  | `GetProfileString` | `file-WIN.INI|SYSTEM.INI:section-…:key-…:length-…` (WIN.INI and SYSTEM.INI only; never the value) | `sdk/win32/kernel32/profile.c:178` |
+
+- **Kernel sites.** `exception`: a CPU exception about to be dispatched
+  (`src/kernel/proc/win32/exception.c:159`), except #NM, #PF, #MF and #XM,
+  as `vector-N:error-…:code-…:eip-…`; a #GP whose error code has the IDT bit
+  as `vector-13:int-NN:…` (INTEL-6.13: `int 2Dh`, `int 2Eh`, `int 41h` at
+  CPL 3); a RaiseException (`exception.c:79`) only for the debug codes
+  (breakpoint 0x80000003, single step 0x80000004, invalid handle
+  0xC0000008, privileged instruction 0xC0000096, illegal instruction
+  0xC000001D, `DBG_CONTROL_C` 0x40010005, `DBG_PRINTEXCEPTION_C` 0x40010006,
+  `DBG_RIPEXCEPTION` 0x40010007, the thread-name code 0x406D1388) as `raise:code-…:eip-…`. `CreateProcess`:
+  `flags-…:error-…:child-…` (`process.c:282`, `:529`); DEBUG_PROCESS and
+  DEBUG_ONLY_THIS_PROCESS are refused with error 87, as before.
+- **Already present.** NtQueryInformationProcess, NtQuerySystemInformation
+  and CheckRemoteDebuggerPresent do not exist in CiukiOS's NTDLL and
+  KERNEL32: a lookup by GetProcAddress appears as
+  `[win32] demand … symbol=NAME ok=0`, an import as a load failure, on every
+  boot; the debug API stubs appear as `[win32] stub`.
+
+### 11.3 Item 2: KUSER_SHARED_DATA with Windows XP's layout
+
+- The page at `0x7FFE0000` carries XP SP2's `KUSER_SHARED_DATA`
+  (`struct ciuki_w32_kuser`, 0x338 bytes, `abi.h:7670`; offsets asserted
+  against GC-KUSER). CiukiOS's own sequence-protected block moved to offset
+  `CIUKI_W32_SHARED_PRIVATE` 0xF00 (`abi.h:7619`), which no Windows version
+  uses. Until round 5 it sat at offset 0, where XP has TickCountLow,
+  TickCountMultiplier, InterruptTime and SystemTime.
+- At every tick (`src/kernel/proc/win32/counter.c:39`), as WINE-FD:
+  TickCountLow and TickCount are the millisecond count GetTickCount returns,
+  TickCountMultiplier is `1 << 24`, so `(TickCount * TickCountMultiplier) >> 24`
+  is the same count; InterruptTime is that count in 100 ns units; SystemTime
+  is UTC. Each KSYSTEM_TIME is written high2, low, high1 (`counter.c:24`).
+  TimeZoneBias is refreshed outside the PIT interrupt (`counter.c:87`,
+  called from `src/kernel/proc/process.c:766`).
+- When the page is created (`src/kernel/proc/win32/sections.c:1417`,
+  `counter.c:105`), as WINE-BOOT: NtSystemRoot `C:\WINDOWS`, NtProductType 1
+  with ProductTypeIsValid, NT 5.1 with suite mask 0 (what the NT-route
+  version shim reports), ProcessorFeatures as IsProcessorFeaturePresent
+  answers, NumberOfPhysicalPages, the highest user address and the system
+  range start. KdDebuggerEnabled and every other field stay 0. The system
+  call gate at 0x100 lies in the unused tail of NtSystemRoot.
+- Readers: KERNEL32's GetTickCount reads TickCount as WINE-SYNC does
+  (`sdk/win32/kernel32/time.c:107`); the `\\.\Secdrv` verification tick is
+  the same count (`ntdevice.c:66`), as a real `secdrv.sys` reads it under
+  Wine (WINE-NTOS). No other reader exists: CiukiOS's NTDLL and the SDK do
+  not read the page.
+
+### 11.4 Item 3: C:\WINDOWS\WIN.INI
+
+- Windows 98 reads WIN.INI and SYSTEM.INI as files (RK-31); the
+  `IniFileMapping` that redirects sections to the registry is Windows NT's
+  (WINE-INF :407). CiukiOS's `profile.c` reads the files directly, as
+  Windows 98 does; that is unchanged.
+- `assets/win32/WIN.INI` is Windows 98 Setup's file reduced to what
+  CiukiOS does not keep elsewhere: `[windows]` with empty `load=` and `run=`
+  and `NullPort=None` (KB-83433); empty `[Desktop]`, `[intl]`, `[fonts]`,
+  `[extensions]`, `[files]`, `[Mail]` (no MAPI32), `[embedding]`,
+  `[FontSubstitutes]` and `[Compatibility]`; `[mci extensions]` equal to
+  CiukiOS's MCI table (MCI). Regional formats (`desktop.cfg`), USER's
+  settings and the printers (synchronised by GDI32) stay live and are not
+  copied; the Win16 host still reads `[Compatibility]` from the file.
+- The image writes it to `C:\WINDOWS\WIN.INI` and to the read-only
+  `C:\System\Win32\WIN.INI` (`scripts/build_image.py:1525`); the Setup CD's
+  windows component includes `/WINDOWS/WIN.INI`
+  (`config/cd-components.json:102`, `:265`). WIN.INI is user data, outside
+  SFC; updates deliver only SFC paths. On an installed system that has no
+  `C:\WINDOWS\WIN.INI`, `profile.c` reads the `System\Win32` copy while the
+  file is absent (`profile.c:115`); the first write creates
+  `C:\WINDOWS\WIN.INI`, as before.
+
+### 11.5 Item 4: the public record of "debugger detected" and the trial log
+
+- **Error-code channel.** SafeDisc 2 opens a section named
+  `SAFEDISC_ERROR_%08X` just before its message box (W36934). The new
+  `OpenFileMapping` record names that code on the next trial.
+- **API-entry analyzer (W10273, W27349).** SafeDisc 2.x disassembles every
+  named export of kernel32, user32 and gdi32 and counts the entries with a
+  call in their first 8 instructions. A share at or above 0x3C (60 %) in
+  any of them (c2) fails the check. Wine passed it by changing how the
+  DLLs are built (no PIC thunk call, the PE header's placement, then frame
+  pointers and hidden visibility), not the API code. A host approximation of c2 (`llvm-objdump`, named non-forwarded
+  exports, a call before any `ret`/`jmp` within 8 instructions) on the
+  upd13t store DLLs:
+
+  | DLL | entries with a call | share | first call target |
+  | --- | --- | --- | --- |
+  | kernel32 | 381 of 797 | 47.8 % | indirect import calls (252 through three slots) |
+  | user32 | 477 of 730 | 65.3 % (above 0x3C) | one internal recursive-lock helper (303; owner check and `lock cmpxchg`, the USER lock of `sdk/win32/user32/runtime.c`), an indirect import call (129) |
+  | gdi32 | 377 of 467 | 80.7 % (above 0x3C) | `gdi_lock` (256, `sdk/win32/gdi32/objects.c:134`), indirect import calls (95) |
+
+  If SafeDisc 2.51 runs the same analyzer on the NT route, USER32 and
+  GDI32 fail c2. c1 and c3 are not documented well enough to measure. This
+  is a candidate for the message box; the round's records cannot confirm
+  it, because the analyzer reads code and calls no API. A decision for the
+  lead (R6 in the report).
+- **OutputDebugString.** On NT (WINE-DBG) the call changes the last error
+  to 2 when no debugger listens. CiukiOS keeps Windows 98's behaviour
+  (preserved). A program that checks the last error around
+  OutputDebugString reads "debugger present" in an NT-version process. The
+  record carries the caller's last error.
+- **WriteProcessMemory.** The trial's pid 26 resolved WriteProcessMemory
+  and ReadProcessMemory with GetProcAddress before `drvmgt.dll`. NT writes
+  its own execute-only and execute-read pages (WINE-MEM). CiukiOS's
+  `W32_S_WRITE_MEMORY` needs a writable page (`ua_pin`) and answers 299.
+  It refuses another process with 5. The record names the target, address,
+  size and error.
+- **The trial's other lines.**
+  - The cleanup child (pid 27) and pid 26 resolved exactly GDI32's lazy
+    font set. Their WIN.INI misses are GDI's font-substitute lookup for the
+    message box font, not the check.
+  - pid 26's first WIN.INI read (line 1897) is unnamed and is now recorded.
+  - The CreateFile failure after the Secdrv open (line 1736: access
+    `c0000000`, OPEN_EXISTING, error 2) is a device probe with no logged
+    name. It is now named.
+  - `demand pid=26 op=overflow` (line 1616) is a GetProcAddress name the
+    demand record could not encode.
+- **No change of behaviour in this round** (directive). The decisions are
+  listed in the report.
+
+### 11.6 To read after the next trial
+
+`grep "\[win32\] protect pid=" ` on the raw boot log (a scrubbed hwreport
+bundle replaces `detail=` with `<text>`), in time order, for the SafeDisc
+process and its cleanup child. Then:
+
+1. `OpenFileMapping … name-SAFEDISC_ERROR_…`: the protection's error code.
+2. The last records before the message box:
+   - `exception` lines with `int-2d`, `int-2e`, `int-41`, `vector-1`,
+     `vector-3` or a raise code;
+   - `IsDebuggerPresent`;
+   - `OutputDebugString … lasterror-…`;
+   - `GetThreadContext … dr7-…`;
+   - `CloseHandle … error-6`;
+   - `CreateFile … name-…` (SoftICE or monitor names);
+   - `WriteProcessMemory … error-12b` or `error-5`.
+3. `secdrv-ioctl` lines: each command (`cmd-3c`, `3d`, `3e`) with
+   `error-0` and the answer written.
+4. `GetProfileString` sections and keys.
+5. The child's `OpenProcess`, `ReadProcessMemory`, `TerminateProcess`.
+6. `demand … ok=0` lines for `NtQueryInformationProcess`,
+   `NtQuerySystemInformation` or `CheckRemoteDebuggerPresent`.
+
+A message box with none of these before it points at a check that calls
+no API, such as the API-entry analyzer (11.5).
+
+## 12. Round 7 (2026-12-09): round 6's findings, before the next trial
+
+Directive "Round 7". Host evidence only; the commands and exit codes are in
+`build/codex/safedisc-report.md` R7. "NT-version process" means a process
+whose configured shim set holds `version@1` answering NT 4.0, 2000 or XP
+(`W32_SH_VERSION`, version 3–5), the NT route's `version@1(xp)` among them;
+Windows 95/98/ME-version processes keep every round 6 behaviour.
+
+### 12.1 Sources (round 7)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| W10273, W27349 | 11.1 | the API-entry analyzer (12.2) |
+| INTEL-A | Intel SDM Vol. 2, 2.1 "Instruction Format" (Tables 2-1, 2-2) and Appendix A "Opcode Map" (one-byte, two-byte, 0F 38 and 0F 3A maps) | NTDLL's length decoder (12.2) |
+| WINE-DBG | 11.1 (Wine 10.0 `dlls/kernelbase/debug.c` `OutputDebugStringA`/`W`) | 12.3 |
+| ROS-DBG | ReactOS `dll/win32/kernel32/client/debugger.c`: `OutputDebugStringA` raises `DBG_PRINTEXCEPTION_C` (2 parameters: length + 1 and the string) inside SEH; its handler creates or opens `DBWinMutex`, waits for it and calls `OpenFileMappingW(SECTION_MAP_WRITE, FALSE, L"DBWIN_BUFFER")`; no SetLastError anywhere, so the failed open's ERROR_FILE_NOT_FOUND stays. `OutputDebugStringW` converts with `RtlUnicodeStringToAnsiString` and calls the A function | 12.3 |
+| WINE-MEM | 11.1 (Wine 10.0 `dlls/kernelbase/memory.c` `WriteProcessMemory`) | 12.4 |
+| ROS-PROC | ReactOS `dll/win32/kernel32/client/proc.c` `WriteProcessMemory`: `NtProtectVirtualMemory(…, PAGE_EXECUTE_READWRITE, &OldValue)` over the whole range; a page that was writable is restored first and written; a `PAGE_NOACCESS`/`PAGE_READONLY` page is restored and answered `STATUS_ACCESS_VIOLATION` (last error 998, and the nonzero status returned as the BOOL, "what Windows returns and code depends on it"); any other page (`PAGE_EXECUTE`, `PAGE_EXECUTE_READ`) is written, restored and its instruction cache flushed | 12.4 |
+| ROS-TRAP | ReactOS `ntoskrnl/ke/i386/traphdlr.c`: `KiDebugServiceHandler` (`TrapFrame->Eip++`, then `KiDebugHandler(TrapFrame, Eax, Ecx, Edx)`), `KiDebugHandler` (`STATUS_BREAKPOINT` at `TrapFrame->Eip - (Parameter1 == BREAKPOINT_BREAK)`, 3 parameters), `KiSystemServiceHandler` (`Id >= DescriptorTable->Limit`: `STATUS_INVALID_SYSTEM_SERVICE`, `KiServiceExit` stores it in EAX) | 12.5 |
+| ROS-EXP | ReactOS `ntoskrnl/ke/i386/exp.c` `KiDispatchException`: `case STATUS_BREAKPOINT: Context.Eip--` | 12.5 |
+| ROS-KD | ReactOS `ntoskrnl/kd64/kdtrap.c` `KdpStub`: with no kernel debugger, `STATUS_BREAKPOINT` with `BREAKPOINT_PRINT`, `LOAD_SYMBOLS`, `UNLOAD_SYMBOLS` (and `COMMAND_STRING`, a Server 2003 service) is handled by stepping the context PC one byte, returning TRUE | 12.5 |
+| WINE-SIG | Wine 10.0 `dlls/ntdll/unix/signal_i386.c` `handle_interrupt` case 0x2d (services 1, 3, 4, 5 skip silently; otherwise `EXCEPTION_BREAKPOINT` with EAX, ECX, EDX) and `setup_raise_exception` ("fix up instruction pointer in context for EXCEPTION_BREAKPOINT": `context->Eip--`) | 12.5 |
+| CP-AD | Check Point Research, Anti-Debug Tricks, "Assembly instructions", 2. INT 2D (https://anti-debug.checkpoint.com/techniques/assembly.html): "Windows uses the EIP register as an exception address and then increments the EIP register value"; EAX 1, 3 or 4 on all versions, 5 on Vista+, change it | 12.5 |
+| INTEL-6.13 | 11.1 | the #GP error code of `int nn` at CPL 3 |
+| RK-WIN | Windows 98 Resource Kit: `build/rskt/wrkc31_3.htm:431` ("System.ini, Win.ini, and Winfile.ini files still appear in the \Windows directory"), `:439` (Setup migrates Win.ini settings into the registry), `wrkc25_5.htm:141` ("Windows 98 Setup adds entries to Win.ini"), `wrkc31_2.htm:23` (ScanRegW backs up Win.ini at every start) | 12.6 |
+
+### 12.2 Item 1: export prologues and the inline USER/GDI lock
+
+- **The fast path.** `U32_GUARD` (`sdk/win32/user32/internal.h:450`) and
+  `GDI_GUARD` (`sdk/win32/gdi32/internal.h:173`), the guards every USER and
+  GDI export opens with, now inline the uncontended steps of `u32_lock`
+  and `gdi_lock`: the owner word read (the caller's thread: recursion,
+  depth + 1), then one `lock cmpxchg` from 0 to the caller's thread id
+  (depth 1). Anything else, a contended or handed-off word, calls the
+  unchanged out-of-line body (`u32_lock` with its handoff and
+  `fx-cdclose` timeout, `gdi_lock` with its counted waiters and
+  `fx-exitproc` takeover), which re-runs both steps before it waits. A
+  nested release only lowers the depth; the outermost release is the
+  unchanged body (USER: the store of 0, or `u32_lock_release`'s handoff
+  when a waiter is counted; GDI: `gdi_unlock` with the resident end, the
+  release, the counted wake and the USER hook). The thread id is
+  `TEB.ClientId.UniqueThread` (`fs:[0x24]`), which is what the backends'
+  `thread_id`/GetCurrentThreadId return, so the inline and out-of-line
+  paths name the same owner. Owner, recursion and contention rules are
+  therefore exactly round 6's; the globals were renamed and made
+  library-internal (`u32_lock_owner`, `u32_lock_depth`,
+  `u32_lock_waiters`; `gdi_lock_owner`, `gdi_lock_depth`) so the header
+  reaches them. Host models with stand-in locks keep the calls; the
+  production host suites build with `W32_LOCK_INLINE`
+  (`tests/host/win32/test_gdi32.py`, `user32/test_user32.py`).
+- **Measured** (round 6's `llvm-objdump` tool: a call before any `ret`/`jmp`
+  among the first 8 instructions of each named non-forwarded export; the
+  "linear" column counts a call among the first 8 instructions decoded in
+  a straight line, which is also NTDLL's C count):
+
+  | DLL | upd13t (R6) | before the change | round 7 | round 7, linear |
+  | --- | --- | --- | --- | --- |
+  | kernel32 | 381/797 47.8 % | 382/797 47.9 % | 382/797 47.9 % | 385/797 48.3 % |
+  | user32 | 477/730 65.3 % | 477/730 65.3 % | 176/730 24.1 % | 176/730 24.1 % |
+  | gdi32 | 377/467 80.7 % | 377/467 80.7 % | 126/467 27.0 % | 126/467 27.0 % |
+
+  USER32 and GDI32 are far under 0x3C (60 %). KERNEL32 is unchanged by
+  this round and is 11.7 points under 0x3C but only 1.7 under the
+  directive's 50 % target: 252 of its entries call one of three NTDLL
+  imports within their first instructions, the generated shim and stub
+  gates `w32_shim_w_stub` (138), `w32_shim_stub` (79) and `w32_stub_hit`
+  (35). Lowering it means changing the generated gates of every DLL
+  (`scripts/win32/stub_signatures.py`): a decision for the lead
+  (report R7).
+- **The record at DLL load.** NTDLL's loader (`sdk/win32/ldr/loader.c:741`)
+  calls `w32_prologue_note` (`sdk/win32/ntdll/prologue.c:235`) for each
+  KERNEL32, USER32 or GDI32 it maps as an image. It first asks the kernel
+  with a `protect check=query` record whether the process is traced (no
+  line is logged for the question, `diagnostics.c:289`); an untraced
+  process asks once and never measures. A traced process measures the
+  mapped image with the length decoder of `prologue.c:54` (INTEL-A, checked
+  in the host suite against `llvm-objdump` on 38 485 opcode forms) and
+  logs
+
+      [win32] protect pid=P tid=T site=prologue-share detail=dll-kernel32.dll:exports-797:analysed-797:call-385:beforestop-382:undecoded-0:percent-48
+
+  (`exports-none` when the export table cannot be read). Counts only,
+  never code bytes. Each record uses one of the 256 API records of the
+  process budget.
+- **fx-uiperf.** Round 7 does not touch `sdk/win32/user32/paint.c`,
+  `gdi32/bitmap.c` or `gdi32/draw.c`. In `gdi32/objects.c` it renames the
+  lock globals inside `gdi_lock`, `gdi_lock_held`, `gdi_unlock` and
+  `gdi_outside_lock`; in `gdi32/internal.h` it adds the inline guard. A
+  three-way `git merge-file` of `gdi32/objects.c`, `gdi32/internal.h`,
+  `user32/internal.h` and `user32/runtime.c` against `wt/uiperf` e0e8cadae
+  (base 949537be1) has no conflict, and fx-uiperf's additions name none
+  of the renamed globals.
+
+### 12.3 Item 2: OutputDebugString in an NT-version process
+
+Windows NT's OutputDebugStringA raises `DBG_PRINTEXCEPTION_C`; with no
+debugger attached its own handler opens `DBWinMutex` and the
+`DBWIN_BUFFER` section of a system-wide monitor, and the failed open leaves
+ERROR_FILE_NOT_FOUND (WINE-DBG, ROS-DBG). OutputDebugStringW converts and
+calls the A function, so it leaves the same error. CiukiOS has neither a
+Win32 debugger nor a DBWIN monitor: an NT-version process now gets last
+error 2 from both (`sdk/win32/kernel32/core.c:729`, `wide.c:443`);
+Windows 98-version processes keep the caller's last error. The round 6
+record (`OutputDebugString … lasterror-…`) still names the error the caller
+set before the call.
+
+### 12.4 Item 3: WriteProcessMemory and ReadProcessMemory
+
+- **WriteProcessMemory** (`core.c:1058` `nt_write_executable`). In an
+  NT-version process, when the kernel answers 299 for the caller's own
+  process and the destination's region is `PAGE_EXECUTE` or
+  `PAGE_EXECUTE_READ` (GUARD/NOCACHE ignored), KERNEL32 does what NT's
+  does (WINE-MEM, ROS-PROC): VirtualProtect the pages of the first region
+  in the range to `PAGE_EXECUTE_READWRITE` (private memory) or
+  `PAGE_EXECUTE_WRITECOPY` (an image), write once more, and restore the old
+  protection; the instruction-cache flush is a no-op on i386. A refused
+  VirtualProtect or a second failure keeps 299; the last error of the
+  helper calls is not leaked. Windows 98-version processes, another
+  process (5), and every other protection keep round 6's answers.
+- **Not changed:** an NT-version write to a `PAGE_READONLY` or
+  `PAGE_NOACCESS` page keeps 299 and FALSE. NT answers 998 and returns
+  the nonzero `STATUS_ACCESS_VIOLATION` as its BOOL (ROS-PROC); a decision
+  for the lead (report R7).
+- **ReadProcessMemory: no change needed.** `w32_protection`
+  (`src/kernel/proc/win32/memory.c:13`) maps `PAGE_EXECUTE` to
+  `PROT_READ | PROT_EXEC`, as IA-32 without NX reads every executable page,
+  so the kernel's read path (`system.c:229`, `ua_pin` for read) already
+  reads execute-only pages as NT does; unreadable pages answer 299, the
+  ERROR_PARTIAL_COPY NT's ReadProcessMemory also reports. The new kernel
+  host check covers both halves: an execute page refuses a write with 299,
+  takes it after `PAGE_EXECUTE_READWRITE`, and reads back.
+
+### 12.5 Item 4: int 2Dh, int 2Eh, the shared page
+
+- **The gates.** NT opens IDT gates 2Dh and 2Eh to CPL 3; CiukiOS's are
+  DPL 0, so `int 2Dh`/`int 2Eh` raise #GP with the IDT bit and the vector in
+  the error code (INTEL-6.13). In an NT-version process
+  (`w32_process.nt_version`, set with the shim configuration,
+  `diagnostics.c:692`) `w32_fault` (`exception.c:137`) hands such a #GP to
+  `w32_nt_gate` (`src/kernel/proc/win32/context.c`), after checking the
+  bytes at EIP are `CD 2D`/`CD 2E` (prefixes allowed):
+  - `int 2Dh` with EAX 1, 3 or 4 (`BREAKPOINT_PRINT`, `LOAD_SYMBOLS`,
+    `UNLOAD_SYMBOLS`): resumes one byte past the next instruction, no
+    exception (ROS-KD, WINE-SIG, CP-AD; service 5 only from Server 2003);
+  - `int 2Dh` with any other EAX: `STATUS_BREAKPOINT` (0x80000003) with 3
+    parameters EAX, ECX, EDX at the next instruction, and the handler's
+    Context.Eip also at the next instruction (ROS-TRAP, ROS-EXP, CP-AD).
+    For EAX 0, the common anti-debug form, all sources agree on the
+    address; for other services Wine and ReactOS put the exception address
+    one byte later, Check Point's description does not;
+  - `int 2Eh`: CiukiOS has no NT system service table, so every service
+    number gets what NT answers a number past its table:
+    `STATUS_INVALID_SYSTEM_SERVICE` (0xC000001C) in EAX, at the next
+    instruction, no exception (ROS-TRAP).
+  - Windows 98-version processes keep the access violation of round 6.
+  - Records, as round 6's format: `site=exception
+    detail=vector-13:int-2d:code-80000003:eip-<next>` for the breakpoint,
+    `vector-13:int-2d:code-00000000:eip-<int>` for a silent service,
+    `vector-13:int-2e:code-c000001c:eip-<int>` for the system call.
+- **The shared page: not changed.** Round 6's evidence holds no read of
+  TickCount or SystemCall at 0x7FFE0000 (the page has no record: a read is
+  a memory access), so XP's TickCount unit and `SystemCall` at 0x300 stay
+  as round 6 left them (1 ms with multiplier `1 << 24`; 0x300 holds 0).
+  The directive's condition is not met.
+
+### 12.6 Item 4: a missing C:\WINDOWS\WIN.INI
+
+Every Windows 98 installation has WIN.INI in `\Windows`: Setup writes it and adds entries to it, and the start-up registry check backs it up (RK-WIN). On CiukiOS:
+- **Setup**: the Setup CD's `windows` component carries `/WINDOWS/WIN.INI`
+  (`config/cd-components.json:102`); a fresh install with that component
+  has the file (round 6).
+- **The update path** (`src/kernel/fs/update_boot.c:137` `seed_watch`):
+  after every start-up update pass, also when an update applied without a
+  kernel reload, a kernel task waits until drive C: is writable and calls
+  `update_seed_absent` (`src/kernel/fs/update.c:963`) for
+  `/WINDOWS/WIN.INI` from the read-only `/System/Win32/WIN.INI`. It never
+  replaces an existing file; it copies (at most 64 KiB) to `WIN.INI.NEW`,
+  commits, and renames, so a torn copy never becomes WIN.INI and a stale
+  `.NEW` is removed first. A failure leaves the system as before (the
+  System copy is read while the file is absent, 11.4). Record:
+  `[update] seed path=/WINDOWS/WIN.INI result=<0|-errno|unwritable>` when
+  it creates the file or fails (none when the file exists);
+  `[update] seed task unavailable` when the task cannot start. Both
+  templates are in the log schema; the task's name, `update-seed`, is in
+  the tester-log scrubber's kernel task table (`apps/hwreport/scrub.c`).
+
+### 12.7 To read after the next trial
+
+As 11.6, and in addition:
+
+1. `site=prologue-share` (three lines per traced process, kernel32,
+   user32, gdi32): the measured `percent-` of the DLLs the title runs on.
+2. `site=exception detail=vector-13:int-2d:…` or `int-2e:…`: the NT gate's
+   answer to the title.
+3. `site=OutputDebugString` followed by the title's behaviour: the record
+   still shows the caller's last error before the call.
+4. `site=WriteProcessMemory … error-0` where round 6 had `error-12b`.
+5. `[update] seed path=/WINDOWS/WIN.INI` on the first boot after the
+   update.
+
+## Review (rounds 6-7)
+
+The independent review of rounds 6, 7 and the lead's int3 commit, as written to
+`build/codex/safediscrev-review.md` (verdict SHIP WITH FIXES). Appended unchanged in round 8,
+except for the heading levels; round 8 (section 13) fixes M1, L1, L2, L4 and N1 and
+records L3.
+
+Written 2026-12-09 22:24 CET. Read-only review of `wt/safedisc` commits `949537be1..b9ccea3f7`:
+`72643066a` (round 6), `a4540a301` (round 7), `b9ccea3f7` (lead, int3 context). Inputs: AGENTS.md, the directive
+`docs/directives/fx-safedisc.md` (rounds 6 and 7), the report `build/codex/safedisc-report.md` (R6, R7).
+
+No tracked file was edited. No QEMU or image build was run, nothing was committed, and nothing was published. Scratch
+files are in `build/codex/safediscrev/`.
+
+### Verdict
+
+**SHIP WITH FIXES.** None of the findings blocks the next trial image:
+- The inline USER/GDI lock behaves exactly like the out-of-line one.
+- The NT behaviours are scoped correctly, so Windows 98 processes behave as before.
+- The KUSER layout is right.
+- The WIN.INI seed cannot overwrite an existing file.
+
+M1 should be fixed before this lands on main: WriteProcessMemory has no retry when VirtualProtect is refused because the
+page is busy. The rest are low or nits.
+
+### Findings, by severity
+
+#### M1 (Medium): NT WriteProcessMemory relies on two VirtualProtect calls that can fail while the page is busy, with no retry
+
+- **Where:** `sdk/win32/kernel32/core.c:1068` (unprotect) and `:1076` (restore, return value ignored).
+- **Kernel refusals:**
+  - `src/kernel/proc/win32/sections.c:690`: `w32_view_protect` returns `W32_STATUS_DEVICE_BUSY` while `v->active` is
+    non-zero.
+  - `src/kernel/proc/uaddr.c:2012`: `ua_w32_change` returns `-EBUSY` while any pin overlaps the range (private memory).
+- **When it happens:** `w32_view_access` (`sections.c:337`) holds `v->active` across `section_page_get`, which for a
+  paged image calls `paged_page_in` (`sections.c:88`): a file read that can sleep. An image is one view. So while any
+  other thread of the process demand-pages any page of the same EXE, VirtualProtect on that EXE's code fails.
+  fx-commitwait round 2 (d19a28f89) releases `active` only during the pagefile wait, not during an ordinary page-in.
+- **Scenario A: spurious failure.** A multi-threaded protected title writes its own `.text` with WriteProcessMemory
+  (the case round 7 enables) while a second thread faults in another page of the EXE. The unprotect gets DEVICE_BUSY,
+  `nt_write_executable` returns silently and the caller sees `FALSE`/299. NT never fails this write because of a
+  concurrent page fault. This is the same visible answer as round 6, now timing-dependent.
+- **Scenario B: protection not restored.** The unprotect succeeds and the write succeeds. The restore at `:1076` meets
+  the same busy view and fails, and its result is ignored. The page stays `PAGE_EXECUTE_WRITECOPY`
+  (`PAGE_EXECUTE_READWRITE` for private memory) for the rest of the process's life. This breaks the directive's
+  "protection restored on every path". There is no effect on other processes: image views are copy-on-write
+  (`map_view`, `cow = image || …`), and `ua_pin(…, true)` breaks COW before the kernel writes, so the copy is private.
+- **The host test does not cover it.** `tests/host/win32/kernel32_core_upper.c:318` covers a refused unprotect but not
+  a refused restore; the model's VirtualProtect never refuses the second call.
+- **Suggested fix (preferred):** do the NT write in the kernel. Add a W32_S_WRITE_MEMORY flag, accepted only from an
+  `nt_version` process and only for its own process. It would:
+  - check that the destination's Win32 protection is EXECUTE or EXECUTE_READ;
+  - break COW and write through the pin, without changing the visible protection;
+  - wait out `v->active`, as a page fault does, instead of refusing.
+
+  This also removes the window in which other threads see the page writable.
+- **Suggested fix (minimal):** in `nt_write_executable`, retry both VirtualProtect calls while the error is the busy
+  answer (bounded, with `W32_S_YIELD` between tries). If the restore still fails, record it with
+  `k32_protect_hex("WriteProcessMemory", …, "restore", …)`. Add host cases for a busy restore and a busy unprotect.
+
+#### L1 (Low): the KUSER tick multiplier is published before the first tick, defeating GetTickCount's "unpublished" guard
+
+- **Where:** `src/kernel/proc/win32/counter.c:111` (`w32_shared_init` sets `tick_count_multiplier`), called from
+  `src/kernel/proc/win32/sections.c:1417` on every map, including the one that creates the section. The reader is
+  `sdk/win32/kernel32/time.c:113`, which treats "multiplier 0" as "not published, use the syscall".
+- **Scenario:** a fresh section page gets multiplier 1 << 24 while `tick_count` is still 0 until the next PIT tick. A
+  GetTickCount in that window returns 0 instead of falling back to the syscall. Round 5's private block guarded the
+  same window with `sequence == 0`. It is reachable only when the first Win32 process after all others have exited
+  runs user code within one tick, so it is practically unreachable on hardware.
+- **Fix:** let `w32_shared_publish` be the only writer of `tick_count_multiplier`, or have `w32_shared_init` store the
+  current tick fields (the same `ksystem_store` sequence, under `irq_save`) before the multiplier.
+
+#### L2 (Low): internal OutputDebugStringA calls now change the last error in NT-version processes
+
+- **Where:** `sdk/win32/audio/mciseq.c:296` calls `OutputDebugStringA("[midi] …")` inside the MCI sequencer's open.
+  `sdk/win32/kernel32/win98.c:73` (FatalAppExitA) is harmless because the process is ending.
+- **Scenario:**
+  - In an NT-version process, an MCI open of a format-0 MIDI file whose header declares more than one track leaves
+    last error 2. It also writes a `site=OutputDebugString` record that attributes CiukiOS's own diagnostic to the
+    title in a traced process. That would mislead whoever reads the next trial log.
+  - In a Windows 98 process the behaviour is unchanged.
+- **Fix:** use `w32_diag("warning", "winmm", …)`, or `w32_diag` directly, for CiukiOS's internal diagnostics.
+
+#### L3 (Low): an NT-version WriteProcessMemory to a writable mapped view writes the shared section, not a copy
+
+- **Where:** `sdk/win32/kernel32/core.c:1068-1069`: `MEM_MAPPED` views get `PAGE_EXECUTE_WRITECOPY`. On CiukiOS,
+  `w32_protection` (`src/kernel/proc/win32/memory.c:14`) maps WRITECOPY to plain write. `view_protect_inner` makes a
+  page copy-on-write only when the view itself was mapped COW (`v->cow`).
+- **Scenario:** a process maps a pagefile section with `FILE_MAP_WRITE|FILE_MAP_EXECUTE`, sets the view to
+  `PAGE_EXECUTE_READ`, then WriteProcessMemory-writes it. The bytes land in the shared section, so other processes that
+  map it see them.
+  - This gives no privilege the caller did not already have (it holds write access to the section).
+  - Whether NT makes a private copy here or refuses WRITECOPY on a non-COW view was not checked against a primary
+    source.
+- **Fix:** no change needed for SafeDisc. Note it in the validation document. If NT's answer is "refuse", match it.
+
+#### L4 (Low, test gap): the production lock path reads `fs:[0x24]`, which no host test runs, and no assert pins the offset
+
+- **Where:** `sdk/win32/user32/internal.h:447`, `sdk/win32/gdi32/internal.h:169`. The out-of-line bodies use
+  `NtCurrentTeb()->ClientId.UniqueThread`, reached through `fs:[0x18]`: KERNEL32's `GetCurrentThreadId`
+  (`core.c:86`) and the services' `tid`/`teb_thread` (`services/ciuki.c:137`, `ciuki_stub.c:46`).
+- **Why the two are equal today:** the kernel writes `Self` at 0x18 and the tid at 0x24 (`personality.c:61-63`). But
+  `ntdll.h:139` asserts only `Tib.Self == 0x18`. The `W32_LOCK_INLINE` host builds substitute `u32_tid()` and the
+  thread-id service, so the `__seg_fs` load is never executed in a test.
+- **Scenario:** a future TEB layout change moves `ClientId`. The inline path takes the lock with one id and the
+  out-of-line path (`u32_lock`, `u32_resume`, `u32_suspend`, `gdi_lock_held`) compares another. A thread then waits
+  for itself forever.
+- **Fix:** read `offsetof(struct w32_teb, ClientId.UniqueThread)` instead of the literal, or add
+  `_Static_assert(offsetof(struct w32_teb, ClientId.UniqueThread) == 0x24, …)` beside the existing TEB asserts.
+
+#### Nits
+
+- **N1: int3 record.** `src/kernel/proc/win32/exception.c:165`: in an NT-version process the int3 context now matches
+  NT, but its record keeps `NumberParameters` 0. NT gives 3, with `[0] = BREAKPOINT_BREAK`: ReactOS `KiTrap03Handler`
+  goes through `KiDebugHandler(…, BREAKPOINT_BREAK, 0, 0)` with three arguments, and Wine `signal_i386.c` sets 3.
+  The int 2Dh path (`context.c:185`) already uses 3. A one-line `count = 3` under the same `nt_version` test would make
+  them consistent.
+- **N2: KUSER version.** `counter.c` publishes NT 5.1 to every process. A `version@1(nt4)` or `(2000)` process sees
+  5.1 in KUSER but 4.0/5.0 from GetVersionEx. Today only `shim-fixture.exe` and the SafeDisc entry use the version
+  shim, both as `xp`.
+- **N3: CreateFileW (checked, no defect).** `device_protect` (`sdk/win32/kernel32/files.c`) is called only from
+  `CreateFileA`, but `CreateFileW` converts the name and calls `CreateFileA` (`sdk/win32/kernel32/unicode.c:36`), so
+  wide-name opens of `\\.\` devices are recorded too.
+- **N4: log schema.** `apps/hwreport/log_schema.inc` changes about 4,000 lines per round (index churn). At merge,
+  regenerate it with `scripts/gen_log_schema.py` rather than merging by hand.
+
+### Checks requested by the lead
+
+#### 1. Inline USER/GDI lock: correct, no new window
+
+Checked against the unchanged bodies in `sdk/win32/user32/runtime.c` and `sdk/win32/gdi32/objects.c`.
+
+**The thread ids are the same.**
+- USER: `u32_self` reads `fs:[0x24]`. `u32_tid()` is `u32_backend.tid`, which is `current_tid`, which is
+  `GetCurrentThreadId`, which is `NtCurrentTeb()->ClientId.UniqueThread`. In production these are the same value
+  (L4). `u32_set_backend` is called only by tests.
+- GDI: `gdi_self` maps 0 to 1 exactly like `gdi_lock`. The only production service is `services/ciuki.c` `tid`,
+  which reads the TEB.
+
+**Acquisition is the same.**
+- The inline enter performs exactly `u32_lock`/`gdi_lock`'s first two steps: owner equal to tid gives `depth++`; a free
+  word taken by `__sync_bool_compare_and_swap` (a `lock cmpxchg`, full barrier) gives `depth = 1`.
+- Anything else calls the unchanged body, which repeats both steps before it counts itself as a waiter:
+  - `U32_HANDOFF` is non-zero and not a tid, so a pending handoff always goes out of line, and the "arrived" logic of
+    fx-hlblack3 is unchanged;
+  - a lost race goes out of line.
+
+**Release is the same.**
+- `u32_leave` is `u32_unlock` with the store-0 branch of `u32_lock_release` inlined: decrement, acquire-load of
+  `u32_lock_waiters`, then either `u32_lock_release()` (which re-checks and hands off) or a release-store of 0.
+- `gdi_leave` inlines only the nested decrement. The outermost release is still `gdi_unlock`, with its resident end,
+  seq_cst exchange, counted wake and hook.
+
+**No lost wake.**
+- USER waiters poll every millisecond (`u32_backend.pause(1)`) and never sleep on the word. A waiter that counts
+  itself after the releaser's waiter load finds 0 on its next poll and takes the lock.
+- GDI's futex-style wake path is untouched.
+
+**Memory ordering.**
+- Acquire comes from the CAS (full barrier) or the acquire-load in the recursion branch. Release comes from the
+  release-store, or from the call into `u32_lock_release`/`gdi_unlock`.
+- The depth is only touched by the owner. Ownership transfers through CAS or release/acquire pairs.
+- On x86 TSO this is enough on SMP as well; the critical section's stores cannot pass the releasing store.
+
+**Shared windows are unchanged.** `depth = 1` after the CAS, abandoned-owner takeover (`w32_exit_takeover`), thread
+cleanup (`w32_user_thread_cleanup`) and recycled-tid recursion all behave exactly as in the out-of-line code.
+
+**Scope.** No module outside the owning DLL uses the guards or the lock globals; only `sdk/win32/user32` and
+`sdk/win32/gdi32` do. So there is no cross-DLL data reference.
+
+**I found no state in which two threads both believe they own the lock, or a waiter sleeps forever, that did not
+already exist in the out-of-line code.** Contended behaviour is unchanged.
+
+**Coverage:**
+- `test_user32` (with `W32_LOCK_INLINE`) runs multi-thread contention through the inline guards:
+  `user32_test.c:6233` and `:6402`.
+- `lock_wake_test` tests the extracted out-of-line GDI bodies.
+
+#### 2. NT scoping: correct
+
+- **The two predicates agree.** The kernel flag (`diagnostics.c:692`) and KERNEL32's `k32_nt_version` (`core.c`)
+  test the same configured shim mask and version. The kernel refuses a version above 5 (`diagnostics.c:671`), so
+  ">= 3" and "3..5" are the same set. The configuration is sent once, before any DLL loads (`services/start.c:381`),
+  and a second configure is refused (`diagnostics.c:669`).
+- **Gated per item:**
+  - OutputDebugStringA and W;
+  - `nt_write_executable` (returns at once unless `k32_nt_version()`);
+  - `w32_nt_gate` (first test `!nt`);
+  - the int3 `ctx.eip` (`exception.c:165`).
+
+  Windows 98 processes keep the old answers: OutputDebugStringW's new save/restore is an identity for them.
+- **Not byte-for-byte for every process:** the round 6 instrumentation, behaviour-neutral, already accepted by the
+  lead.
+  - Each process makes one `W32_DIAGNOSTIC` "query" when it loads the first core DLL (`ntdll/prologue.c`).
+  - Each process makes one `protect` record at its first call of a recorded API (`core.c` `k32_protect`).
+  - Both preserve the last error. The status is copied back (`syscall.c:150`), and every process configures
+    (`shim_start.c:35`), so the kernel answers UNTRACED and the calls stop after the first.
+- **Lead decision, not a defect: the cleanup child.** The SafeDisc cleanup child (traced, no shims) is a Windows 98
+  process: it gets the 98 version answer and none of the NT behaviours. On XP both processes are NT. If the next trial
+  shows the child acting (`site=` records from its pid), inheriting the version shim into `protect_trace` children
+  would be the XP-faithful choice.
+
+#### 3. WriteProcessMemory's temporary protection
+
+- **Other processes are never affected.**
+  - The kernel serves only the caller's own process (`system.c:233`: another pid gets 5). The retry happens only after
+    a 299 from the caller's own process, and `VirtualQuery`/`VirtualProtect` act on the caller's own address space.
+  - Image views are COW, so the write breaks COW into a private copy. A later restore rebinds only shared pages;
+    `view_protect_inner` keeps the private PTEs.
+- **The range is right.**
+  - It is clipped to the first region and page-rounded.
+  - All pages in one VirtualQuery region share one protection, so restoring the first page's `old` is exact.
+  - The guard bit is restored with `old`.
+- **The writable window is the same as NT's:** one write syscall between the two protects.
+- **Defect: M1.** The restore is not guaranteed while the view is busy.
+- **Minor (L3).** The WRITECOPY request for `MEM_MAPPED` views does not give COW on a non-COW view.
+
+#### 4. KUSER_SHARED_DATA layout
+
+- **Layout:** `struct ciuki_w32_kuser` (`abi.h`) matches XP SP2.
+  - Offsets asserted: 0x30, 0x264, 0x26C, 0x274, 0x2C8, 0x2D4, 0x2E8, 0x2F8, 0x300, 0x320, 0x330; size 0x338.
+  - Also checked by hand: InterruptTime 0x08, SystemTime 0x14, TimeZoneBias 0x20.
+  - The gate at 0x100 lies in `NtSystemRoot`'s zero tail.
+  - The private block at 0xF00 is outside KUSER.
+- **Readers:**
+  - The only page readers are GetTickCount (`time.c`, high1/low/high2 with the multiplier) and the secdrv tick
+    (`ntdevice.c:72`, `.low`). They agree because the multiplier is 1 << 24.
+  - No SDK or app code still reads `struct ciuki_w32_shared`.
+  - NTDLL does not read the page. The Wine readers are not compiled.
+- **Writers:** the KSYSTEM_TIME store order (high2, low, high1) matches the reader's order.
+- **GetTickCount value:** for Windows 98 processes it is the same as round 5's (low 32 bits of
+  `ticks*DIV*1000/HZ`).
+- **Defect: L1.**
+- **Against fx-commitwait (d19a28f89):**
+  - `w32_shared_map` conflicts textually: both branches rewrite the lines around the gate memcpy and
+    `w32_shared_frame = page`.
+  - Semantics to keep in the merged function: call `w32_shared_init` on the single section's page before it is
+    published (`w32_shared_frame = page`) and before the first `ua_w32_bind`. A call from both concurrent first
+    mappers is harmless, because `w32_shared_init` writes the same values every time.
+  - Commitwait's new tests check frames, not layout, so they do not conflict with the XP layout.
+  - Round 6 does not make commitwait's frozen-tick case worse: before, the frozen page also had a non-zero sequence.
+  - Commitwait's single section is still needed: a second, unpublished section would freeze GetTickCount at its last
+    value.
+
+#### 5. WIN.INI start-up seeding: correct
+
+- **Never overwrites.**
+  - `vfs_stat` comes first.
+  - The copy goes to `<path>.NEW`, which is committed.
+  - `vfs_rename` uses `FAT_TX_RENAME`: `fat_rename` returns `-FS_EEXIST` for an existing target. The seed maps that to
+    "kept" and deletes the temporary file.
+- **Race with a profile write.**
+  - KERNEL32's first write reads the System default through the `read_ini` fallback and writes default plus change.
+  - Seed first, then write: the file ends as default plus change.
+  - Write first: the seed's rename refuses. Either order converges, and no user data is lost.
+- **Never runs on a missing or read-only volume.**
+  - `update_boot_service` returns before `seed_trigger` for a probe, Setup, safe mode without storage, a missing C:,
+    a rollback, a failed apply, and a kernel-reload apply.
+  - `seed_watch` waits up to 60 s for a writable C: and otherwise logs `result=unwritable`.
+  - On a layout-1 volume the kernel table maps `/WINDOWS` through the native-layout view (`vfs.c` `normalize` →
+    `layout_view`, for a NULL subject too).
+- **No resurrection after removal.** `/WINDOWS/WIN.INI` and `/System/Win32/` belong to the same `windows` component.
+  Removing the component removes the source as well, so the seed finds no source.
+- **Test gaps (low):**
+  - `seed_scenario` does not cover the rename-EEXIST race or a layout-1 volume.
+  - `seed_watch` is not host-run (R7.6 says so).
+
+#### 6. Tests: the report's claims hold for the two I re-ran
+
+| # | Command (from the worktree root; scratch in `build/codex/safediscrev/`) | Exit | Result |
+| --- | --- | --- | --- |
+| 1 | `bash build/codex/safediscrev/k32check.sh`: `test_kernel32._host`'s clang flags, `kernel32_core_upper.c` with HEAD `core.c`/`wide.c`/`text.c`, then the same with `core.c`/`wide.c` from 72643066a; each run under `timeout 60 nice -n 19` | build 0/0; run HEAD 0, round 6 134 | HEAD: `PASS fx-safedisc round 7 KERNEL32 NT version: …`. Round 6: `core upper line 291: GetLastError() == (nt ? 2u : 0x1234u)`, as report R7.3 row 6 states |
+| 2 | `bash build/codex/safediscrev/mirror.sh`: `test_kernel_core`'s exact clang command (captured by `capture.py`). Built once on HEAD and once on a symlink mirror whose only difference is `src/kernel/proc/win32/exception.c` from a4540a301; run under `timeout 300 nice -n 19` | build 0/0; run HEAD 0, parent 1 | HEAD: every PASS line, including `PASS fx-safedisc round 7 w32_fault: …`. Parent: `FAIL …kernel_core_test.c:1675: frame.context.eip==(nt?at+2:at+3)`, as the lead's commit message states |
+
+**Not re-run:**
+- `test_prologue_share`: needs the store DLL builds.
+- `test_update_apply`, `test_gdi32`, `test_user32`.
+
+The report's logs for those are in `build/host/safedisc/r7/`. Other lanes were running host suites at the time (load
+about 8.5), so I limited my runs to the two above. The test binaries and the mirror were deleted afterwards.
+
+**Coverage gaps worth adding with M1/L1:**
+- a refused restore and a busy unprotect in `kernel32_core_upper.c`;
+- GetTickCount on a page with the multiplier but no published tick in `tick_shared_test.c`;
+- the seed's EEXIST race in `test_update_apply.c`.
+
+### Summary for the lead
+
+| ID | Severity | File:line | Fix |
+| --- | --- | --- | --- |
+| M1 | Medium | `sdk/win32/kernel32/core.c:1068,1076`; `src/kernel/proc/win32/sections.c:690`, `:337`; `src/kernel/proc/uaddr.c:2012` | Kernel-side NT write (preferred), or bounded retry on busy for both protects, a record when the restore fails, and host cases |
+| L1 | Low | `src/kernel/proc/win32/counter.c:111`; `sdk/win32/kernel32/time.c:113` | Publish the multiplier only with a tick, or store the tick first |
+| L2 | Low | `sdk/win32/audio/mciseq.c:296` | `w32_diag` instead of `OutputDebugStringA` |
+| L3 | Low | `sdk/win32/kernel32/core.c:1069` | Note it in the validation document; match NT if NT refuses |
+| L4 | Low | `sdk/win32/user32/internal.h:447`; `sdk/win32/gdi32/internal.h:169` | `offsetof`, or a static assert for `ClientId.UniqueThread` at 0x24 |
+| N1, N2, N4 | Nit | see above | optional (N3 checked: no defect) |
+
+**Verdict: SHIP WITH FIXES.** Fix M1 before the merge into main; the rest can follow.
+
+## 13. Round 8 (2026-12-09): the review's fixes and the child processes
+
+Directive "Round 8". Host evidence only; the commands and exit codes are in
+`build/codex/safedisc-report.md` R8. "NT-version process" has 12's meaning.
+
+### 13.1 Sources (round 8)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| WRK-RW | WRK v1.2 `base/ntos/mm/readwrt.c` (`NtWriteVirtualMemory` → `MmCopyVirtualMemory` → `MiDoMappedCopy`: `ProbeForWrite` then `RtlCopyMemory`, no protection change; the probe's exception or `STATUS_PARTIAL_COPY`), `base/ntos/ex/probe.c` (`ProbeForWrite` writes one byte per page), `base/ntos/ke/i386/newsysbg.asm` (CR0.WP set); mirror https://github.com/9176324/WRK | 13.2 |
+| WRK-PROT | WRK `base/ntos/mm/protect.c` (`MiProtectVirtualMemory`: a non-image view's new protection must pass `MiIsPteProtectionCompatible`, else `STATUS_SECTION_PROTECTION`; WRITECOPY on private memory is `STATUS_INVALID_PARAMETER_4`; `MiSetProtectionOnSection` makes an image or copy-on-write view's READWRITE into WRITECOPY and charges commit for the shared pages it makes copy-on-write), `base/ntos/mm/mmsup.c` (`MmCompatibleProtectionMask`) | 13.2, 13.10 |
+| ROS-PROC, WINE-MEM | 12.1 (KERNEL32 `WriteProcessMemory`: `PAGE_EXECUTE`/`PAGE_EXECUTE_READ` made writable, written, restored) | 13.2 |
+| MSL-WPM | Microsoft Learn, WriteProcessMemory, https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-writeprocessmemory ("The entire area to be written to must be accessible, and if it is not accessible, the function fails.") | 13.2 |
+| MSL-PROT | Microsoft Learn, Memory Protection Constants, https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants (`PAGE_WRITECOPY`: "An attempt to write to a committed copy-on-write page results in a private copy of the page being made for the process") | 13.2 |
+| KB286705 | Microsoft KB 286705, "HOW TO: Script Compatibility Layers in Windows XP" (Rev 4, 2006), mirror https://mskb.pkisolutions.com/kb/286705: "set __COMPAT_LAYER=[!]layer_name1 [layer_name2 ...]"; "[!] Layers should not be added to existing compatibility fixes in the database files"; "To disable the compatibility layer … set __COMPAT_LAYER="; "the compatibility layer is passed on recursively to any other process that might be spawned" | 13.3 |
+| MSL-CP | Microsoft Learn, CreateProcessW, https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw ("If this parameter is NULL, the new process uses the environment of the calling process"); Environment Variables, https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables ("By default, a child process inherits the environment variables of its parent process") | 13.3 |
+| ROS-SHIM | ReactOS `dll/appcompat/apphelp/shimeng.c` `SeiSetLayerEnvVar` ("Propagate layers to child processes"), `SeiBuildShimRefArray` (joins every applied layer, registry, database and environment, with spaces); commit r75262, "Propagate applied layers to child processes by setting the env var __COMPAT_LAYER" (https://github.com/reactos/reactos/blob/master/dll/appcompat/apphelp/shimeng.c) | 13.3 |
+| WRK-TRAP | WRK `base/ntos/ke/i386/trap.asm` `_KiTrap03` (`mov eax, BREAKPOINT_BREAK`; ECX and EDX become parameters 2 and 3; `mov ecx, 3`; `CommonDispatchException`), `kimacro.inc` `ENTER_TRAP` (ECX loaded with the current KTHREAD), `exceptn.c` (`case STATUS_BREAKPOINT: ContextFrame.Eip--`) | 13.4 |
+| ROS-TRAP, WINE-SIG | 12.1 (ReactOS `KiTrap03Handler` → `KiDebugHandler(TrapFrame, BREAKPOINT_BREAK, 0, 0)`; Wine `TRAP_x86_BPTFLT`: 3 parameters, all 0, "FIXME") | 13.4 |
+| RK-SFC | Windows 98 Resource Kit `build/rskt/wrkc27_2.htm`, "More Information about System File Checker": "There are files created during Windows 98 Setup that cannot be found by System File Checker Extract … files such as Control.ini, Exchange32.ini, and Msbatch.inf are not found" | 13.8 |
+| RK-WIN | 12.1 (Setup writes Win.ini and adds entries to it) | 13.8 |
+
+### 13.2 Item 1 (M1): WriteProcessMemory to an execute page, in the kernel
+
+- **What NT does.** `NtWriteVirtualMemory` never changes a protection: it
+  probes the target for writing and copies (WRK-RW); a write to a
+  `PAGE_EXECUTE_READ` page faults. KERNEL32's `WriteProcessMemory` opens the
+  page for the call (`NtProtectVirtualMemory` to `PAGE_EXECUTE_READWRITE`,
+  which an image or copy-on-write view turns into `PAGE_EXECUTE_WRITECOPY`),
+  writes and restores (ROS-PROC, WINE-MEM). The write to a WRITECOPY page
+  makes a private copy (MSL-PROT, WRK-PROT).
+- **CiukiOS, round 8.** KERNEL32's round-7 VirtualProtect pair is gone
+  (`sdk/win32/kernel32/core.c`, `nt_write_executable` removed): KERNEL32 makes
+  one `W32_S_WRITE_MEMORY` call. In an NT-version process the kernel
+  (`src/kernel/proc/win32/system.c` `nt_exec_span`, `nt_store`) writes the
+  bytes of the destination's first region when that region is committed
+  `PAGE_EXECUTE` or `PAGE_EXECUTE_READ` (NOCACHE ignored) through private
+  frames, without changing any protection:
+  - `ua_pin_private` (`src/kernel/proc/uaddr.c`) is a mutation pin while it
+    works: it holds off new pins, metadata changes and faults of the range,
+    gives every page its private frame and then becomes an ordinary pin.
+    Private memory gets its frame from `resolve_page` (a supervisor write
+    breaks a zero or shared frame). A view page goes through
+    `w32_view_private` (`sections.c`): a copy-on-write view's page takes its
+    credit (committed now when the view had none, as an image page without
+    write permission) and the private copy keeps the extent's protection.
+  - `ua_pin_store` copies into the pinned frames through the kernel's direct
+    map and bumps the frame's dirty epoch, as a write fault does.
+  - The rest of a range beyond the first region keeps the ordinary write pin
+    (a writable tail is written; a read-only tail answers 299, as before).
+- **Busy pages are waited out.** A view that is busy (an image page-in, an
+  unmap, a protection change) is waited for in 1 ms sleeps; so is another
+  task's prepared pin on a view page that still maps the shared frame (that
+  pin debited the shared frame; the copy must not replace it under the pin).
+  The caller's own pins and a context that cannot sleep answer 299.
+  Process exit cancels the wait.
+- **No writable window.** No PTE gains `PTE_W` and no protection is changed,
+  so other threads never see the page writable and there is nothing to
+  restore on any path. A protection change between the query and the pin
+  answers 299 (the span is queried again under the pin).
+- **Not changed:** a guard page keeps 299, as does a `PAGE_READONLY` or
+  `PAGE_NOACCESS` page (NT answers 998: 12.4, decision R7.5). Windows 98
+  processes keep round 6's answers.
+- **Host cases** (`tests/host/win32/kernel_core_test.c`, "PASS fx-safedisc
+  round 8 process memory"): Windows 98 process 299; private memory, busy
+  (another task's prepared pin) on the first step, then written with
+  `PAGE_EXECUTE_READ` kept; a code move inside one page; a read-only tail 299
+  and nothing written; a copy-on-write view busy on the first step and with a
+  foreign pin on its last page (the "restore" step of round 7), its credits
+  used once; a shared non-COW view 299; an image `.text` page (0x60000020)
+  written privately, its credit committed and the section unchanged after a
+  remap. KERNEL32's model (`kernel32_core_upper.c`) checks one kernel call and
+  no protection query or change.
+
+### 13.3 Item 2: compatibility layers pass to child processes
+
+- **What Windows XP does.** A layer set with `__COMPAT_LAYER` passes to every
+  process its process starts, because the child inherits the environment
+  (KB286705, MSL-CP); `set __COMPAT_LAYER=` removes it. ReactOS's shim engine
+  also sets the variable to the layers it applied from the registry or the
+  database (ROS-SHIM). No Microsoft document says that a database-applied
+  layer is propagated; this round follows ReactOS for the layers CiukiOS
+  applies, as the directive asks.
+- **CiukiOS.** `sdk/win32/ntdll/shim_start.c` `shim_layers`, right after the
+  shim entry is chosen:
+  - The tokens of the variable (case-insensitive name, space-separated,
+    `!` stripped) that are CiukiOS layer shims (`W32_SHIM_LAYERS`:
+    `version@1(...)`, `secdrv@1`) are taken when the process's own entry does
+    not set them; the entry wins. Other tokens (`Win95`, `RunAsInvoker`, …)
+    are kept untouched and mean nothing here; `!` (KB286705: no database
+    fixes in addition) is not implemented (R8 decisions).
+  - `ciuki_w32_compat.inherited` (new field; the record grows from 928 to 932
+    bytes, `abi_layout_test.c` rows) holds the inherited mask; the kernel
+    refuses an inherited bit outside the mask or outside `W32_SHIM_LAYERS`
+    (`diagnostics.c`).
+  - When the process's own layers differ from the variable's, the start
+    environment block (PEB `ProcessParameters->Environment`) is rebuilt with
+    `__COMPAT_LAYER=<foreign tokens> <layers>` (e.g.
+    `version@1(xp) secdrv@1`), bounded by kernel32's 32767-character block;
+    KERNEL32's `CreateProcess` with a NULL environment passes it to the child.
+    A child given an environment without the variable inherits nothing.
+- **The start record:** `[win32] start pid=… exe=… pe=… shims=… inherited=…
+  tick_ms=…`, e.g. `shims=version@1(xp),fpu-cw@1(895),secdrv@1
+  inherited=version@1(xp),secdrv@1`. SafeDisc's engine and cleanup children
+  (`_de4acf.tmp`, `_f51e43.tmp`) of a `version@1(xp)` `gta3.exe` now run as XP.
+- **Host cases** (`tests/host/win32/shims/shims_test.c`, "PASS fx-safedisc
+  round 8 __COMPAT_LAYER"): a shimmed parent sets the variable; its child
+  inherits `version@1(xp)` and `secdrv@1`, recorded as inherited; an entry of
+  its own wins; an unshimmed parent's child, and a child whose variable was
+  cleared, get nothing; foreign tokens are kept; a non-layer shim is never
+  inherited. `kernel_core_test.c` ("start record") checks the refusal and the
+  record.
+
+### 13.4 Item 3: int3's parameters
+
+An NT-version process's `int3` record has 3 parameters: `BREAKPOINT_BREAK`
+(0), ECX and EDX (WRK-TRAP), with the context EIP at the `int3` byte (round
+7). WRK's second parameter is the ECX that `ENTER_TRAP` loaded, the current
+KTHREAD's address; CiukiOS gives the user's ECX, as the directive says, and
+never exposes a kernel address (ReactOS gives 0, Wine 0). Windows 98
+processes keep 0 parameters. Host check: "PASS fx-safedisc round 8 int3
+parameters".
+
+### 13.5 Item 4 (L1): the KUSER tick multiplier
+
+`w32_shared_init` no longer sets `tick_count_multiplier`; `w32_shared_publish`
+writes the tick fields, a compiler barrier, then the multiplier
+(`counter.c`). KERNEL32's `GetTickCount` keeps reading the syscall while the
+multiplier is 0, so it never reads the page's tick 0. Host checks:
+`kernel_core_test.c` (a fresh page reads multiplier 0 until the first
+publish) and `tick_shared_test.c` (the model publishes in the same order).
+
+### 13.6 Item 5 (L2): the MIDI diagnostic
+
+`mciseq.c` reports a format-0 file that declares other than one track with
+`w32_diag("warning", "winmm.dll", "midi-format0-track-count")`. The kernel's
+diagnostic gate keeps only known events (`diagnostics.c`; an `audio` event
+is dropped), so it logs `[win32] warning check=midi-format0-track-count
+module=winmm.dll pid=… tid=…`, at most 64 warnings per process. The title's
+`OutputDebugStringA`, its last error and the `site=OutputDebugString` record
+are not touched. Host checks: `classaudit_midi.c` (the loader's three
+diagnostics, `OutputDebugStringA` aborts) and `kernel_core_test.c` ("MIDI
+record": the warning is logged, an `audio` event is not).
+
+### 13.7 Item 6 (L4): the TEB thread id
+
+`sdk/win32/include/w32/teb_thread.h` defines `W32_TEB_THREAD_ID` (0x24) and
+`w32_teb_thread_id()`, the `fs:[0x24]` read the inline USER/GDI lock uses
+(`u32_self`, `gdi_self`). `ntdll.h` asserts
+`offsetof(struct w32_teb, ClientId.UniqueThread) == W32_TEB_THREAD_ID`;
+`abi_layout_test.c` asserts the constant. `tests/host/win32/teb_thread_test.c`
+(32-bit, an LDT FS selector on a host TEB) runs the production read, then
+`u32_self` and `gdi_self`, against `NtCurrentTeb()->ClientId.UniqueThread`.
+
+### 13.8 Item 7: WIN.INI is user data
+
+Windows 98 Setup creates WIN.INI and programs write it (RK-WIN); System File
+Checker cannot restore such Setup-created INI files (RK-SFC). The catalogue
+now says so (`docs/design/add-remove-programs.md`, "User-data records"):
+`config/cd-components.json` gives the `windows` row
+`"user_data": ["/WINDOWS/WIN.INI"]`; `scripts/setup_components.py` validates it
+and writes `U<TAB>windows<TAB>/WINDOWS/WIN.INI` after the `F` records (the `F`
+numbering and `SFC.CMP` bits do not move; the native-layout projection maps
+it). Control Panel installs it only when absent, never verifies or removes it
+and keeps it out of the row's count and state, so a profile write no longer
+makes "Windows application support" refuse with `-EBUSY` (R7.5 decision 6).
+SFC accepts `U` records; WIN.INI stays outside `SFC.LST`; the kernel's
+component job ignores non-`F` records. Host cases: `test_setup_components.py`
+(`test_user_data_records`, the lifecycle's "PASS fx-safedisc round 8 user
+data"), `system_services_test.c` ("PASS fx-safedisc round 8 SFC").
+
+### 13.9 Item 8: the log schema
+
+`apps/hwreport/log_schema.inc` is regenerated with `python3 -B
+scripts/gen_log_schema.py` (then `--check`). Against the parent's schema
+(`--list`): the `[midi]` tag is gone (the record is now a `[win32] warning`),
+the start record has `inherited=`, declared as a shim list like `shims=`
+(`("win32", "inherited"): "path"` in the generator's `DECLARED`).
+
+### 13.10 L3, recorded
+
+NT's KERNEL32 asks `NtProtectVirtualMemory` for `PAGE_EXECUTE_READWRITE`
+(ROS-PROC). For a view that is neither an image nor copy-on-write,
+`MiIsPteProtectionCompatible` allows that only when the view was mapped
+`EXECUTE_READWRITE`, and `MiSetProtectionOnSection` keeps it read-write (its
+WRITECOPY conversion is for image and copy-on-write views only), so the write
+lands in the shared section; a view mapped `EXECUTE_READ` answers
+`STATUS_SECTION_PROTECTION` and WriteProcessMemory fails (WRK-PROT,
+`MmCompatibleProtectionMask`). Wine's KERNELBASE asks `PAGE_EXECUTE_WRITECOPY`
+for every mapped view instead (WINE-MEM). CiukiOS now answers 299 for both
+kinds of shared non-COW view: round 7's KERNEL32 pair wrote the shared bytes
+(review L3), round 8's kernel path refuses them. Matching NT for an
+`EXECUTE_READWRITE`-mapped view means writing the shared section again
+(report R8.5). SafeDisc's writes go to its image and private memory.
+
+### 13.11 To read after the next trial
+
+As 12.7, and in addition:
+
+1. The SafeDisc children's start records: `inherited=version@1(xp),secdrv@1`.
+2. `site=WriteProcessMemory … error-0` for the title's own code, with no
+   VirtualProtect records around it.
+3. Any `[win32] warning check=midi-format0-track-count`.
