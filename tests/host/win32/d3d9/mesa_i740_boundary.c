@@ -171,7 +171,8 @@ static void fill_info(struct ciuki_drm_info *info,const struct i740_3d_layout *l
         .generation=model.generation,.width=l->width,.height=l->height,.color_bits=16,.depth_bits=16,
         .heap_first=l->back,.heap_bytes=l->depth+size-l->back,.front=l->front,.back=l->back,.depth=l->depth,
         .color_pitch=l->pitch,.depth_pitch=l->pitch,.texture=0,.texture_bytes=0,.aperture_pitch=l->width*4u,
-        .agp_texture=l->texture_bus,.agp_texture_bytes=l->texture_bytes};
+        .agp_texture=l->texture_bus,.agp_texture_bytes=l->texture_bytes,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
 }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     (void)s;*p=NULL;

@@ -104,9 +104,19 @@ transport failure, SURFACELOST/Restore and successful recovery are exercised.
 The private selector rejects capability contexts and invalid inputs and is
 consumed on failed SwapBuffers. The independent default gate still rejects all
 attachment reads and writes. Application Lock stays in its separate gate.
-Direct binary option `7 --unbound-flip` constructs a two-backbuffer chain and
-requires UNSUPPORTED with zero presentation/attachment transfers, so an
-unsupported allocation layout cannot silently re-enter the legacy copy path.
+Direct binary option `7 --unbound-flip` constructs a two-backbuffer chain,
+which no selected plane can present. Until fx-d3d89 round 3 it required
+UNSUPPORTED; it now requires Wine's copy (Wine 9 patch W9,
+`third_party/wine9-d3d/README.md`): one ordinary present, no selected-plane
+present, the `direct3d:flip-blit` record, and the copy's attachment bytes
+counted inside its own `flip_blit` scope (`flip_scoped()`), never in the
+default gate's. The same copy presents every Direct3D 7 full-screen Flip on
+a family whose kernel driver presents no selected plane
+(`CIUKI_DRM_INFO_PRESENT_PLANE` absent: Rage 128, SiS, Mach64, Radeon,
+tdfx; their boundaries define `D3D_SELECTED_PLANES 0`). There the scene
+checks one ordinary present per Flip and prints each Flip's copy cost
+(`D3D_MESA flip_blit`); `d3d_scene_cost` checks that every software span is
+the application's read or a Flip copy.
 
 The owner fixtures additionally verify the actual selected source in Matrox's
 GPU blit and i810's RGB565 ring packet. VIA's independent engine model copies

@@ -1448,3 +1448,127 @@ edited tree exactly. Patch
 `12b25552e4b4c1c9231a2ab4ddcab9c984317227efde2b13f20f51f3faecd513`;
 `config/wine9-d3d.json` is re-recorded by the lead
 (`scripts/win32/wine9_d3d.py --record`).
+
+## fx-d3d89 round 3 changes (2026-12-08): Flip without a selected plane, targets above the GL texture limit, the drawable at the screen's depth
+
+Changes to upstream, numbered **fx-d3d89 W9-W11** (`dlls/ddraw/surface.c`,
+`dlls/wined3d/wined3d_private.h`, `context_gl.c`, `texture.c`, `surface.c`).
+
+- **W9, a Direct3D 7 full-screen `Flip` without a selected plane is Wine's
+  copy.** `ddraw_surface_update_frontbuffer()` (`dlls/ddraw/surface.c`) has
+  a CiukiOS branch for a flip chain whose swapchain is not bound to the
+  drawable (`ciuki_drawable`, fx-d3dsav round 4): the new front is copied
+  whole into the swapchain's back buffer (`wined3d_device_context_blt`,
+  point filter) and `wined3d_swapchain_present()` shows it, as upstream
+  ddraw does for every flip (Wine 9.0 `surface.c`
+  `ddraw_surface_update_frontbuffer`: no page flipping, the textures are
+  renamed and the front is blitted). Before, such a chain returned
+  `DDERR_UNSUPPORTED`. The bound chain keeps the selected-plane present
+  (opengl32 `gl_present_source`), which opengl32 now offers only on a family
+  that presents a selected plane (`CIUKI_DRM_INFO_PRESENT_PLANE`, abi.h;
+  Rage 128, SiS, Mach64, Radeon and tdfx do not). The present result follows
+  the platform patch's synchronous `present_result`: a lost lease answers
+  `DDERR_SURFACELOST` and marks the device not restored. The swap interval
+  is the flip's (`DDFLIP_NOVSYNC` 0). The first such flip records the
+  diagnostic `direct3d:flip-blit`. Cost (measured on the host boundaries): the
+  blit reads the front back from the attachment it was rendered to
+  (ORM_BACKBUFFER, `glCopyTexSubImage2D` in the DRI1 drivers' software
+  path): 921,600 bytes read and 921,600 written per 320x240x32 Flip on
+  Rage 128.
+- **W10, a window target or flip plane above the GL texture limit never gets
+  a GL texture** (`wined3d_private.h`, `context_gl.c`, `texture.c`,
+  `surface.c`). Trigger: the Direct3D 7 windowed render-target switch on
+  Voodoo3. Mesa 7.11.2 tdfx reports `GL_MAX_TEXTURE_SIZE` 256 (the Glide 3
+  h5 limit for every chip but Napalm, `diget.c` `GR_MAX_TEXTURE_SIZE`) and
+  has no NPOT textures, so the framework's 320x240 target is 512x256.
+  `wined3d_texture_init()` refuses a shader resource above the limit
+  (upstream since 604caf0caae8, Wine 1.1.41, "Remove oversize texture
+  support"; a bind-flag test since 14434751dd85; Wine 9.0 `texture.c`
+  3868), and `ddraw_texture_init()` retries without
+  `WINED3D_BIND_SHADER_RESOURCE`, so the render-target-only surface exists.
+  Upstream's own backbuffer-mode switch then fails: it loads the left
+  target into a texture (`glTexImage2D` `GL_INVALID_VALUE`). Upstream never
+  fixed this; it declared `ORM_BACKBUFFER` unsupported (0f8b0d9d0afd) and
+  removed it (d2f13e5d8c0c). The change:
+  - `wined3d_texture_ciuki_exceeds_texture_size()` is
+    `wined3d_texture_init()`'s size test (pow2 extents), against the limit
+    of the device's GL context: `GL_MAX_TEXTURE_SIZE` read in
+    `wined3d_context_gl_init()` (`wined3d_device.ciuki_gl_texture_size`),
+    or `d3d_info.limits.texture_size` before the first context. The adapter's
+    limit is that of the context adapter creation used, and a DRI1 driver
+    derives it from that context's texture heaps (Mesa 7.11.2
+    `savage_xmesa.c` 428, `driCalculateMaxTextureLevels`): on Savage it is
+    512, while a 640x480 device's own context takes 1024. Upstream gives the
+    1024x512 flip chain a GL texture there, which that context accepts, so
+    only a texture above the context's own limit (the one that fails with
+    `GL_INVALID_VALUE`) takes this route. Found by
+    `tests.host.win32.d3d9.test_provider` (Savage 32 bpp,
+    `--public-present --mode=640x480`); with the adapter's limit the frame
+    drew without its texture.
+  - `save_window_target()` and `wined3d_context_gl_setup_target()` read such
+    a target only into its map binding (the upstream onscreen read,
+    `texture2d_read_from_framebuffer()`); the drawable is invalidated only
+    once that read succeeded.
+  - `wined3d_texture_load_drawable()` writes the map binding of any such
+    texture back with `glDrawPixels` and `glPixelZoom(1, -1)`
+    (`wined3d_texture_gl_ciuki_draw_pixels()`), as WineD3D did up to
+    Wine 1.7.0 (`surface.c` `flush_to_framebuffer_drawpixels()`, removed by
+    ac54753e7c9f in favour of the texture route these textures cannot take).
+    The raster position is set at the blit projection's origin and moved
+    with `glBitmap(0, 0, ...)`. After a write into the swapchain's front
+    buffer the context flushes (`glFlush`), as upstream's front-buffer
+    writes do, so a windowed present shows it.
+  - `ffp_blit_supported()` refuses such a source (it has no texture), so the
+    CPU blitter takes the blit through the map binding; the CPU blitter's
+    upload into such a destination (`texture2d_blt` upload path) is skipped
+    for the same reason.
+  - `blitter_use_cpu_clear()` keeps the next clear of such a target on the
+    GPU while only its map binding is current.
+  - The upstream sliding-window oversize support (cfcdb6515b50, removed by
+    604caf0caae8 and 65797d7f75f6) is not restored. Every texture within the
+    limit, offscreen textures above it and shader resources above it are
+    unchanged.
+  Cost on Voodoo3 (`tdfx_drawpixels_R8G8B8A8` takes only 32-bpp BGRA, so the
+  write is `_swrast_DrawPixels` through Glide's LFB): measured on the host
+  boundary, about 37 MB of attachment transfers per 320x240x16 `Flip` of an
+  unbound chain (W9 plus W10), 629 MB over the scene's 18 flips.
+- **W11, the drawable at the screen's depth.** `context_choose_pixel_format()`
+  (`context_gl.c`) admits every candidate of the adapter's list again
+  through opengl32's private export `gl_screen_format` (the family's
+  `gl_caps_format` at the screen's current colour depth); its fallback
+  `ChoosePixelFormat` result takes the same test (the board adapter keeps
+  `gl_caps_format_board`). WineD3D reads its list once, at adapter creation
+  on the desktop (`wined3d_adapter_init_fb_cfgs`), and a full-screen device
+  sets its mode afterwards (`wined3d_swapchain_init`). On X11 the screen's
+  depth never changes; on CiukiOS (as on Windows 98) a mode change changes
+  it, and no family's DRM OPEN compares the drawable's depth with the
+  lease's mode, so a 16 bpp game could get a 32-bit drawable (the tdfx
+  present refuses it with -13; Rage 128 and Mach64 quarantine the service).
+
+Regression: `tests/host/win32/d3d9/scene.c` runs every Direct3D 7 `Flip`
+through `flip_scoped()`, which counts the attachment bytes of a W9 copy;
+the boundaries of the five families without a selected plane
+(`D3D_SELECTED_PLANES 0`) expect the `direct3d:flip-blit` record and no
+selected presents. The windowed Direct3D 7 scene on the tdfx boundary
+(`--driver tdfx --version 7 --windowed`) covers W10.
+`mesa_common.inc` `capability_guard` checks `gl_screen_format` against
+`gl_caps_format` and the screen depth on every family (W11); the VSA-100
+boundary at 16 bpp (`--driver vsa100 --color 16`) passes Direct3D 8 and 9.
+
+The five files' sections were regenerated with `diff -u --suppress-blank-empty`
+against the pristine Wine 9.0 files; applied to a pristine copy with
+`patch --batch --fuzz=0 -p1`, every vendored section reproduces the edited
+tree exactly (52 files; the three sections for files outside the vendored
+subset are unchanged). Patch
+`12b25552e4b4c1c9231a2ab4ddcab9c984317227efde2b13f20f51f3faecd513` ->
+`ed159c327317604f10cf799905ebd4087a62a17a996cc813b2a3284eb7ad3823`.
+
+Recorded: `scripts/win32/wine9_d3d.py` prepared and built the four PEs twice
+from the archive (outputs `build/win32/d3d9` and `build/win32/d3d9-run2`).
+The stripped PEs were byte-identical between the runs. The static archives in
+`symbol_audit` were not, because clang stamps each COFF object's
+`TimeDateStamp` with the build time on the `i686-windows` target; the link
+uses `-Wl,-timestamp:0`, and the record covers only the PEs. `--record` then
+wrote `config/wine9-d3d.json`: patch `ed159c32…`, recipe `7e478793…`,
+`wined3d.dll` `ccb1d90b…`, `ddraw.dll` `9bf64c9b…`; `d3d8.dll` and
+`d3d9.dll` are unchanged. `runtime_qualified` stays false.

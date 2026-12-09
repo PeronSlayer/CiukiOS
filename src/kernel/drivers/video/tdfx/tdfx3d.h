@@ -113,6 +113,10 @@ struct tdfx3d_experiment {
     bool restored;
     /* One service reservation spans mirrored slots in these TMU halves. */
     uint32_t texture_first, texture_bytes, mode_width, mode_height;
+    /* fx-d3d89 round 3: the mode's colour depth (fb_device.bpp at
+     * qualification): the depth buffers the family's OpenGL offers follow it
+     * (tdfx3d_backend.c caps). */
+    uint32_t mode_bpp;
     bool qualified, probing, cpu_idle, phase_pass[4];
     uint32_t expected, actual, samples, qualification_phase;
     /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */

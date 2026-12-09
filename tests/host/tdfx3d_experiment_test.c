@@ -12,6 +12,7 @@
 #undef WTERMSIG
 #include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/tdfx/tdfx3d.h"
+#include "../../src/kernel/drivers/video/render3d_transport.h" /* fx-d3d89 round 3: render3d_filter_caps */
 
 #define FIRST 0x100000u
 #define BYTES (14u*1024u*1024u)

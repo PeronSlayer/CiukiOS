@@ -491,6 +491,21 @@ def span_passes(driver):
     return 2 if driver in ('radeon', 'r200') else 1
 
 
+def family_planes(driver):
+    """fx-d3d89 round 3: whether the family's kernel owner serves CIUKI_DRM_PRESENT_PLANE (abi.h
+    CIUKI_DRM_INFO_PRESENT_PLANE; each boundary's D3D_SELECTED_PLANES). Without it opengl32 selects no
+    plane and a D3D7 Flip is Wine's blit into the back buffer and an ordinary swap (Wine 9 patch W9,
+    third_party/wine9-d3d/README.md), so the scene prints the blit route's PASS lines."""
+    return driver not in ('sis', 'r128', 'radeon', 'r200', 'mach64', 'tdfx', 'vsa100')
+
+
+def flip_pass(driver):
+    """The PASS line mesa_common.inc d3d_native_check_flip prints for one D3D7 Flip of the family."""
+    if family_planes(driver):
+        return r'PASS WGL selected-plane Flip (?:back|front), no attachment transfers'
+    return re.escape("PASS WGL Flip by Wine's blit into the back buffer and the swap (no selected plane on this family)")
+
+
 @unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
 class WindowedCapsTests(unittest.TestCase):
     """Round 6: a windowed Direct3D 7/8/9 case per fixture family."""
@@ -579,12 +594,19 @@ class CooperativeLevelTests(unittest.TestCase):
             windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color, version=7):
                 out = self.run_case(binary, 7)
-                self.assertIn('PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new '
-                              'swapchain, selected-plane Flips', out)
-                # Two selected-plane Flips after the level change, back plane first.
                 tail = out.split('PASS D3D7 focus/lease loss', 1)[1]
-                self.assertRegex(tail, r'PASS WGL selected-plane Flip back, no attachment transfers\n(.*\n)*?'
-                                       r'PASS WGL selected-plane Flip front, no attachment transfers')
+                if family_planes(driver):
+                    self.assertIn('PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the '
+                                  'new swapchain, selected-plane Flips', out)
+                    # Two selected-plane Flips after the level change, back plane first.
+                    self.assertRegex(tail, r'PASS WGL selected-plane Flip back, no attachment transfers\n(.*\n)*?'
+                                           r'PASS WGL selected-plane Flip front, no attachment transfers')
+                else:
+                    # fx-d3d89 round 3: no selected plane; both Flips are Wine's blit and the swap.
+                    self.assertIn("PASS D3D7 SetCooperativeLevel again with the device: the flip chain presented by "
+                                  "Wine's blit (no selected plane on this family)", out)
+                    self.assertGreaterEqual(len(re.findall(flip_pass(driver), tail)), 2)
+                    self.assertNotIn('PASS WGL selected-plane Flip', out)
                 if windowed:
                     self.assertNotIn('swapchain-parked', out)
                     self.assertNotIn('PASS D3D7 normal level', out)
@@ -704,10 +726,12 @@ class RetargetTests(unittest.TestCase):
         # radeon_map_unmap_framebuffer 1092-1097), so their colour readback
         # reads two planes.
         self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=%d\n' % span_passes(driver))
-        self.assertEqual(len(re.findall(r'PASS WGL selected-plane Flip (?:back|front), no attachment transfers',
-                                        tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
+        # fx-d3d89 round 3: on a family without selected planes the three Flips are Wine's blit and the swap.
+        self.assertEqual(len(re.findall(flip_pass(driver), tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
         self.assertIn('PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, '
-                      '3 selected-plane Flips' % label, out)
+                      '3 selected-plane Flips' % label if family_planes(driver) else
+                      "PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain presented "
+                      "by Wine's blit, 3 blit Flips" % label, out)
         # Round 12: the video-memory contents kept across the creation.
         self.assertIn('load wineddraw.dll direct3d:primary-contents-kept;', records.group(1))
         self.assertIn('D3D7 video-memory texture after the primary\'s creation: texels=4096 mismatches=0', out)

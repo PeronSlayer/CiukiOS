@@ -107,7 +107,8 @@ static void fill_info(struct ciuki_drm_info *info,const struct gpuhist_s3v_3d *s
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=S3V_DRM_DRIVER_ID,.chipset=S3V_DRM_CHIPSET,
         .generation=model.generation,.width=d3d_mode_w,.height=d3d_mode_h,.color_bits=16,.depth_bits=16,
         .heap_first=l->back,.heap_bytes=end-l->back,.front=0,.back=l->back,.depth=l->depth,.color_pitch=pitch,
-        .depth_pitch=pitch,.texture=l->texture,.texture_bytes=l->texture_bytes,.aperture_pitch=buffers};
+        .depth_pitch=pitch,.texture=l->texture,.texture_bytes=l->texture_bytes,.aperture_pitch=buffers,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
 }
 
 /* One verified transaction on the owner's providers (pin, verify the staged copy, unpin), then the chip

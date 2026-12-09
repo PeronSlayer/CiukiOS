@@ -93,6 +93,30 @@ static void quarantine(void *ctx) { tdfx3d_fault(ctx,false); }
 static uint32_t pool(void *ctx) { return ((struct tdfx3d_experiment *)ctx)->texture_bytes; }
 static void detach(struct render3d_service *s,void *ctx)
 { struct tdfx3d_experiment *d=ctx; if (d->consumer==s) { d->consumer=0; if (d->detach_notify) d->detach_notify(d->memory.ctx); } }
+/* fx-d3d89 round 3: the depth buffers of the family's OpenGL (the Mesa tdfx
+ * DRI driver through tdfx_mesa_drm_driver, the GL that gdi32 ranks these caps
+ * for: provider.inc query_caps, render3d_filter_caps) at the mode's depth,
+ * copied from upstream: Mesa 7.11.2 src/mesa/drivers/dri/tdfx/tdfx_screen.c
+ * tdfxFillInModes gives a 16 bpp screen depth 0 or 16 without stencil and a
+ * 32 bpp screen depth 0 or 24 with stencil 0 or 8; xf86-video-tdfx
+ * src/tdfx_dri.c runs DRI at 32 bpp only above Voodoo3 (the VSA-100), as
+ * tdfx_mesa_layout admits (16/16, or 32/24 on Napalm). So a 32 bpp mode on
+ * the VSA-100 offers D24S8 and not D16; every other mode D16. The native
+ * encoder renders D16 only (tdfx3d_experiment.c); nothing reaches it with a
+ * D24S8 target, as the OpenGL contexts of this family are Mesa's. */
+static uint32_t gl_depth_formats(const struct tdfx3d_experiment *d)
+{
+    return d->chip==TDFX3D_VSA100 && d->mode_bpp==32 ? CIUKI_R3D_D24S8 : CIUKI_R3D_D16;
+}
+/* fx-d3d89 round 3 (item 4): the colour buffer of the same GL follows the
+ * mode as well: tdfxFillInModes offers cpp 2 (r5g6b5) on a 16 bpp screen,
+ * so a 16 bpp mode on the VSA-100 is RGB565, as on the H3 chips. The native
+ * encoder's VSA-100 target stays ARGB8888 (validate); a 16 bpp context of
+ * the encoder is refused there and stays on the CPU. */
+static uint32_t gl_color_formats(const struct tdfx3d_experiment *d)
+{
+    return tdfx3d_h3(d->chip) || d->mode_bpp==16 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888;
+}
 static void caps(void *ctx,struct ciuki_r3d_caps *out)
 {
     struct tdfx3d_experiment *d=ctx;
@@ -102,7 +126,7 @@ static void caps(void *ctx,struct ciuki_r3d_caps *out)
         .features=tdfx3d_backend_chip(d->chip)->features,.max_size=R3D_MAX_SIZE,.max_width=d->mode_width,.max_height=d->mode_height,
         .max_vertices=R3D_VERTICES,.max_pixel_work=4*d->mode_width*d->mode_height,
         .texture_units=tdfx3d_tmus(d->chip),.texture_bytes=d->texture_bytes,.max_texture_size=256,
-        .depth_formats=CIUKI_R3D_D16,.color_formats=tdfx3d_h3(d->chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,
+        .depth_formats=gl_depth_formats(d),.color_formats=gl_color_formats(d),
         .texture_formats=CIUKI_R3D_RGB565|CIUKI_R3D_ARGB4444|
             (d->chip==TDFX3D_VSA100 ? CIUKI_R3D_ARGB8888|(1u<<R3D_RGBA8888) : 0),
         .depth_functions=255,.alpha_functions=255,

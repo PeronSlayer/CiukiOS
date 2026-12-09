@@ -128,7 +128,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=c.width,.height=c.height,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
-        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     c.agp_texture=SAVAGE_TRIAL_AGP_TEXTURE;c.agp_texture_bytes=SAVAGE_TRIAL_AGP_BYTES;
     i->agp_texture=c.agp_texture;i->agp_texture_bytes=c.agp_texture_bytes;

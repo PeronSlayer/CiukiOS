@@ -84,7 +84,9 @@ static void fill_info(struct ciuki_drm_info *info, uint32_t generation, const st
         .heap_first = first, .heap_bytes = l->depth + plane - first,
         .front = l->front, .back = l->back, .depth = l->depth, .color_pitch = l->pitch, .depth_pitch = l->pitch,
         .texture = 0, .texture_bytes = 0, .aperture_pitch = l->width * 4u,
-        .agp_texture = l->texture_bus, .agp_texture_bytes = l->texture_bytes};
+        .agp_texture = l->texture_bus, .agp_texture_bytes = l->texture_bytes,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): drm_present_plane serves PRESENT_PLANE. */
+        .flags = CIUKI_DRM_INFO_PRESENT_PLANE};
 }
 
 static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_args *a,

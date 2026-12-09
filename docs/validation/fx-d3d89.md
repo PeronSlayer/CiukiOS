@@ -386,7 +386,7 @@ kernel's VRAM (`dd_budget`). Measured on the fixtures
 | Savage (T23) | 5333:8c2e | S3 Graphics SuperSavage IX/C SDR | wined3d.dll | 16 MiB |
 | Mach64 | 1002:4c4d | AMD/ATI Rage Mobility AGP 2x Series | wined3d.dll | 8 MiB |
 | Rage 128 | 1002:5046 | AMD/ATI Rage 4 Rage 128 PRO AGP 4X | wined3d.dll | 16 MiB |
-| Matrox G400 | 102b:0525 | Matrox G400/G450 - Espaol (hwids defect, below) | wined3d.dll | 16 MiB |
+| Matrox G400 | 102b:0525 | Matrox Electronics Systems MGA G400/G450 | wined3d.dll | 16 MiB |
 | SiS 300 | 1039:0300 | SiS 300/305 PCI/AGP VGA Display Adapter | wined3d.dll | 16 MiB |
 | Unichrome | 1106:3122 | VIA/S3G UniChrome IGP | wined3d.dll | 16 MiB |
 | i810 | 8086:7121 | Intel 82810 (CGC) Chipset Graphics Controller | wined3d.dll | 4 MiB |
@@ -569,10 +569,252 @@ settled.
   texture limit above (the VSA-100 boundary fails until they are settled;
   tdfx and VSA-100 are not in `test_d3dsav`'s `FAMILIES`); the Mach64
   front-buffer defect (owner).
-- `assets/hwids/pci-ids.json` has 70 Matrox names ending in " - Espaol" (a
-  localized INF string with its non-ASCII letter dropped), 4 of them display
-  ids in `adapter_names.inc` (G200, G400); Control Panel shows the same
-  names. The generator's source needs a fix (not this directive's scope).
-- user32 `EnumDisplayDevices` `DeviceString` still shows the kernel's
-  product string (`display.c`), not the adapter-name table.
+- Closed in round 3: `pci-ids.json`'s 70 " - Espaol" Matrox names
+  (a Spanish-localized INF whose `ñ` the ASCII folding dropped). A
+  description whose folding drops a letter now names nothing; pairs
+  take the pinned pci.ids device line and subsystems their pci.ids
+  subsystem line or their pair (`build_hwids.py` `lossy`,
+  `--repair-lossy`; 4 pairs, 54 subsystems renamed, 12 removed;
+  `assets/hwids/README.md`). user32 `EnumDisplayDevices`
+  `DeviceString` now uses `adapter_names.inc` with
+  `gl_adapter_query`'s lookup and fallback (`display.c`
+  `adapter_description`; Microsoft DISPLAY_DEVICE, Windows 98
+  DriverDesc, Wine 10.0 win32u `sysparams.c`).
 - nv Direct3D boundary (above); Mach64's D3D7 windowed swap is not decoded.
+
+# Round 3 (2026-12-08)
+
+Directive section "Round 3". Host evidence only; commands and exit codes
+are in `build/codex/d3d89-report.md` ("Round 3"). The declared level stays
+**7.0a**.
+
+## Primary sources (round 3)
+
+- Wine 9.0 `dlls/ddraw/surface.c` `ddraw_surface_update_frontbuffer` and
+  `ddraw_surface7_Flip` (no page flipping: the textures are renamed and the
+  new front is blitted to the swapchain, then presented);
+  `dlls/wined3d/context_gl.c` `context_choose_pixel_format` and
+  `wined3d_context_gl_create_wgl_ctx` (the `ds_formats` loop);
+  `dlls/wined3d/adapter_gl.c` `wined3d_adapter_init_fb_cfgs` (the list is
+  read once); `dlls/wined3d/swapchain.c` `wined3d_swapchain_init` (the mode
+  is set before the context).
+- Wine history for the texture limit: 604caf0caae8 (Wine 1.1.41, oversize
+  texture support removed), 14434751dd85 (the bind-flag test), cfcdb6515b50
+  and 65797d7f75f6 (the old sliding-window support), ac54753e7c9f (Wine
+  1.7.1, `flush_to_framebuffer_drawpixels` removed), 0f8b0d9d0afd and
+  d2f13e5d8c0c (`ORM_BACKBUFFER` declared unsupported, then removed),
+  d1e00648ff6a (the last tree with the drawpixels path). Patches kept in
+  `build/codex/d3d89-r3/voodoo/`.
+- Mesa 7.11.2 `src/mesa/drivers/dri/tdfx/tdfx_screen.c` `tdfxFillInModes`
+  (16 bpp: depth 0/16, no stencil; 32 bpp: depth 0/24, stencil 0/8);
+  `tdfx_context.c` (`MaxTextureLevels` 9, 12 on Napalm); Glide 3 h5
+  `diget.c` `GR_MAX_TEXTURE_SIZE`; xf86-video-tdfx `src/tdfx_dri.c` (DRI at
+  32 bpp only above Voodoo3).
+- OpenGL FAQ 5.030 "Microsoft Windows Specifics" (acceleration depends on
+  the display depth); GLX 1.4 `glXMakeCurrent` (BadMatch when the visual
+  and the drawable differ in depth).
+- pci.ids (`/usr/share/hwdata/pci.ids`, the pinned copy's device and
+  subsystem lines) for the Matrox names; Microsoft `DISPLAY_DEVICE`,
+  Windows 98 Resource Kit chapter 24 and Appendix D (`DriverDesc`), Wine
+  10.0 `dlls/win32u/sysparams.c` for `DeviceString`.
+
+## Item 2: selected-plane capability and Wine's Flip copy
+
+New ABI bit `CIUKI_DRM_INFO_PRESENT_PLANE` (2u, `abi.h`; layout row in
+`abi_layout_test.c`; `docs/developer-api.md`). The family's driver reports
+it on QUERY and OPEN; `drm.c` clears it for a table without
+`present_plane` and keeps the OPEN's on BUFFERS. Set by the Savage, i810,
+Matrox, i740, nv2d, Unichrome and S3 ViRGE owners and by the linuxdrm
+adapter when its owner has `present_plane`. Not set (no selected plane):
+Rage 128, SiS, Mach64, Radeon, tdfx, Trident, SiS 315; the Riva 128 GL
+module presents planes itself (`module.c` `gl_module_presents_planes`).
+opengl32 records the bit at the device's OPEN (`mesa.c`
+`plane_capability`) and `w32_gl_present_source` selects no plane without
+it, so WineD3D does not bind the flip chain to the drawable. Wine 9 patch
+W9 (`third_party/wine9-d3d/README.md`) then presents each Direct3D 7
+full-screen `Flip` with Wine's own copy into the back buffer and the
+ordinary swap. No page flip is added.
+
+Measured cost per Flip on the host boundaries (attachment transfers of the
+copy, `D3D_MESA flip_blit`): see the report's matrix table. The copy reads
+the rendered front back through the DRI1 drivers' software
+`glCopyTexSubImage2D` path, because WineD3D in backbuffer mode keeps every
+render target in the drawable.
+
+## Item 3: VSA-100 caps follow the mode
+
+`tdfx3d_backend.c` `caps`: `depth_formats` is D24S8 in a 32 bpp mode on the
+VSA-100 and D16 otherwise; `color_formats` is RGB565 in a 16 bpp mode and
+on the H3 chips, ARGB8888 otherwise (`tdfx3d.h` `mode_bpp`, set at
+qualification by `tdfx3d_owner.c`). These are the formats of the family's
+GL (the Mesa tdfx driver) that gdi32 ranks from; the native encoder still
+renders D16 and, on the VSA-100, ARGB8888 only, so its own contexts at the
+other formats are refused and stay on the CPU (the Mesa path is the
+family's GL). `tests/host/tdfx3d_round2.inc` checks the caps and
+`render3d_filter_caps`' answers; the d3d9 tdfx boundary answers gdi32's
+`CIUKI_R3D_QUERY` with both production functions.
+
+## Item 4: the drawable at the screen's depth
+
+Audit (every family's `drm_driver`): no common code compares a drawable's
+colour depth with the lease's mode. The OPEN compares it on Matrox,
+Unichrome, SiS 300, SiS 315 and every linuxdrm owner (i915, nouveau61,
+radeon KMS, vmwgfx). Savage, nv2d, tdfx, Rage 128, Mach64 and Radeon admit
+any pair and refuse only at present (Savage -95, nv2d/tdfx/Radeon -13; Rage
+128 and Mach64 -13 that quarantines the service). i740, Riva 128, S3 ViRGE
+and Trident ignore the requested depth and answer the mode's. The only
+16->32 conversion is i810's CPU copy; every other conversion is 565<->555.
+
+Common-layer rule (opengl32, every family): `w32_gl_screen_format` admits
+a format for the swapchain's drawable when the family admits it
+(`w32_gl_caps_format`, DRM QUERY) and its colour depth is the screen's
+current depth (`gl_screen_mode`). Wine 9 patch W11 asks it for every
+candidate in `context_choose_pixel_format` and for the fallback's result,
+because WineD3D reads its format list once, on the desktop, before a
+full-screen device sets its mode. The tdfx Mesa driver is not changed.
+`mesa_common.inc` `capability_guard` checks the rule on every family
+boundary (`D3D_MESA drawable formats`).
+
+What the host harness does not model: a desktop of one depth at adapter
+creation followed by a full-screen mode of the other (the harness's USER
+always reports the program's mode, and WineD3D skips a mode set equal to
+the one `EnumDisplaySettings` reports). A run of the VSA-100 16 bpp
+boundary with W11's selection reverted to `gl_caps_format` also passes,
+because gdi32 already narrows the accelerated formats to the program's
+mode there. W11's case is therefore covered by the per-family unit check,
+not by a failing scene.
+
+The same class, inside a module: the tdfx loader
+(`sdk/mesa/drivers/tdfx/tdfx.c` `create`) built the Mesa visual with the
+WGL format's alpha. Every gdi32 format is XRGB (alpha 0), so a 32 bpp
+context got an 8/8/8/0 visual. Upstream never builds one:
+`tdfxInitScreen` passes pixel bits 24 at cpp 4 to `tdfxFillInModes`
+(`tdfx_screen.c` 411-425), which asks `driCreateConfigs` for
+`GL_RGBA`/`GL_UNSIGNED_INT_8_8_8_8` (380-389), so every 32 bpp config is
+R8G8B8A8 (`dri/common/utils.c` `bits_table`), and GLX matches a request
+for alpha 0 to it. `tdfxSetSpanFunctions` (`tdfx_span.c` 1354-1366) takes
+an 8/8/8/0 visual for a packed 24-bit framebuffer (`tdfx##x##_RGB888`,
+pixel x at byte x*3), so on the VSA-100's 4-byte planes every software
+span read and wrote the wrong pixels. The VSA-100 32 bpp Direct3D 7 scene
+found it: UBSan stopped at the misaligned `GLuint` load in `spantmp.h`
+275 (`ReadRGBASpan`). The loader now builds upstream's visual (alpha 8 at
+32 bpp, none at 16) whatever alpha the request names. The Mesa driver is
+not changed. `tests/host/mesa_tdfx_wgl_test.c` checks `GL_ALPHA_BITS` on
+every tdfx chip.
+
+## Item 5: Voodoo3 texture limit
+
+Wine 9 patch W10 (`third_party/wine9-d3d/README.md`). The windowed Direct3D
+7 scene on the tdfx boundary passes; the full-screen one presents its flips
+through W9 and W10 (glDrawPixels through Glide's LFB on Voodoo3).
+
+W10's size test uses the device's GL context's `GL_MAX_TEXTURE_SIZE`
+(read in `wined3d_context_gl_init`), and the adapter's limit only before
+the first context. The adapter's limit comes from the context adapter
+creation used, and Mesa's DRI1 drivers derive it from that context's
+texture heaps (`savage_xmesa.c` 428 `driCalculateMaxTextureLevels`). On
+the Savage boundary at 640x480 it is 512, while the device's context takes
+1024. With the adapter's limit, the 1024x512 flip chain took W10's route
+and the public presentation frame drew without its texture
+(`test_provider`, `--public-present --mode=640x480`; a control run with
+W10's test disabled passed, `build/codex/d3d89-r3/debug/w10-control-run.log`).
+Upstream gives that chain a GL texture, which the context accepts. Only a
+texture above the context's own limit fails (`GL_INVALID_VALUE`), as on
+Voodoo3 (256).
+
+## Items 6-8
+
+Matrox names and `DeviceString`: closed (bullet above, "Remaining (round
+2)"). The registry `faults` stride and the DirectShow needs of GTA III are
+explained in the report. DirectMusic's General MIDI collection waits for
+the owner; dxdiagn/WMI come later. The Mach64 front buffer (item 9) is
+unchanged.
+
+## Item 1: the record and the evidence on this tree's outputs
+
+`scripts/win32/wine9_d3d.py` built the four PEs twice from the pinned
+archive. The stripped PEs were byte-identical. The static archives that
+`symbol_audit` hashes were not: clang stamps each COFF object's
+`TimeDateStamp` with the build time on `i686-windows`, while the link uses
+`-Wl,-timestamp:0`. `--record` then wrote `config/wine9-d3d.json` (patch
+`ed159c32…`, recipe `7e478793…`).
+
+After the record:
+
+- `test_integration` (5 tests) and `test_voodoo_d3d` (5 tests) pass.
+- `test_cached_upper` passes 16 tests, none skipped.
+- `test_wine_upper` passes 26 tests, with 1 skip: the upper conformance
+  programs need the upper source, which `cached-build` removes.
+
+The DirectX 8.1 re-run is in `fx-d3d89-dx81.md` ("Round 3 re-run").
+
+The Wine 9 conformance programs (`tests/host/win32/d3d9/conformance.py`,
+fx-d3dsav round 14) were built for the first time in this worktree and run
+on H1 (`test_conformance`, exit 0; outcomes are recorded, not asserted):
+
+| Unit | Outcome | Executed / failures / skipped |
+| --- | --- | --- |
+| d3d8:device | completed | 390 / 22 / 80 |
+| d3d8:visual | completed | 65 / 0 / 58 |
+| d3d9:device | completed | 489 / 47 / 113 |
+| d3d9:d3d9ex | completed | 49 / 0 / 28 |
+| d3d9:visual | completed | 140 / 0 / 128 |
+| ddraw:ddraw1 | crashed (c0000005 at 00445750, in the test program, after `CreateSurface` failed) | |
+| ddraw:ddraw2, ddraw4, ddraw7 | crashed (c0000005 at 7505E5C3, in `wined3d.dll`) | |
+
+## Found while verifying, not fixed: Wine 9's critical-section debug info
+
+The ddraw2/4/7 fault is at `wined3d_device_init`+0x173, in the
+unstripped `wined3d.dll` of the build. That is the store of upstream
+`wined3d_lock_init_` (`wined3d_private.h` 4252-4257):
+
+```c
+InitializeCriticalSection(lock);
+if (lock->DebugInfo != (RTL_CRITICAL_SECTION_DEBUG *)-1)
+    lock->DebugInfo->Spare[0] = (DWORD_PTR)name;
+```
+
+The chain on CiukiOS:
+
+1. `wined3d.dll` imports `kernel32!InitializeCriticalSection`.
+2. The core's `kernel32.dll` forwards it to `ntdll.RtlInitializeCriticalSection`
+   (`scripts/win32/kernel32.py:12`).
+3. `RtlInitializeCriticalSectionAndSpinCount` zero-fills the section
+   (`sdk/win32/ntdll/critical.c:4-10`), so `DebugInfo` is NULL. Only
+   `InitializeCriticalSectionEx` with `RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO`
+   allocates a block (`sdk/win32/kernel32/upper.c:135-167`).
+4. The store therefore goes to address 0x18. Win32 processes have no access to
+   `0x00000000-0x0000FFFF` (`docs/design/win32-personality-contract.md:532`).
+
+So every WineD3D device creation would fault on the guest as on H1:
+
+- a Direct3D 8/9 device on a GL family;
+- the authored DirectDraw's private Wine views;
+- the CPU path of fx-d3dsav round 9.
+
+The `device_gl->allocator_cs` lock (`adapter_gl.c` 4338) has the same
+pattern.
+
+The host boundaries cannot see it: their model `InitializeCriticalSection`
+always gives a debug block (`tests/host/win32/d3d9/platform.c:141`).
+
+None of round 3's hunks is on this path. The fault comes before any
+context, flip or texture code runs, in upstream code Wine 9.0 shipped with.
+
+Upstream fixed it after 9.0. Commit
+[f5ba517323e6](https://list.winehq.org/mailman3/hyperkitty/list/wine-commits@winehq.org/thread/LL5IJDDJXXWZIDH56APCNYHWX3WEDDJA)
+("wined3d: Force debug info in critical sections.", Paul Gofman,
+2024-02-26, MR 5172) changes `wined3d_lock_init_` to
+`InitializeCriticalSectionEx(lock, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO)`.
+Wine 10.0's `wined3d_private.h` (4120-4126) has it.
+
+Class audit (`build/codex/d3d89-r3/cs-audit2.txt`, read from the pinned
+Wine 10.0 archive): the upper and DirectX 8.1 lane modules that
+dereference `DebugInfo` all initialize with `FORCE_DEBUG_INFO`:
+
+- combase, comctl32, dmime, dmsynth, dplayx, dsdmo, msvcrt;
+- ole32, rpcrt4, rsaenh, wininet.
+
+In the Wine 9 lane, `wined3d_lock_init_` is the only one. Backporting the
+upstream commit is a change to the platform patch. That means a new record
+and a new matrix run, so it is left to the lead (report, decision 7).

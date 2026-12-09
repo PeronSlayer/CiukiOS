@@ -253,6 +253,10 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     if(e) { s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
     if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
+    /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): the family's
+     * driver reports the capability; a table without present_plane (the
+     * request would answer EOPNOTSUPP) never claims it. */
+    if(!c->driver->present_plane) c->info.flags&=~CIUKI_DRM_INFO_PRESENT_PLANE;
     s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
@@ -300,7 +304,10 @@ static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_ren
         int e=s->backend->drm->open(s,a,&info,&private);
         if(e) return e;
         if(private) { s->backend->drm->close(private); return -EIO; }
-        info.flags=0;   /* fx-legacydrm round 5: a QUERY plans no flip (s->flip_lease is false) */
+        /* fx-legacydrm round 5: a QUERY plans no flip (s->flip_lease is false).
+         * fx-d3d89 round 3: the family's PRESENT_PLANE capability stays, and
+         * only where the driver serves the request (abi.h). */
+        info.flags&=s->backend->drm->present_plane ? CIUKI_DRM_INFO_PRESENT_PLANE : 0u;
         memcpy(data,&info,bytes);return 0;
     }
     if(!fb || !lease_verified || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
@@ -397,7 +404,9 @@ static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciu
         struct ciuki_drm_info info={0};
         int e=c->driver->buffers(c->private,a,&info);
         if(e) return e;
-        info.flags&=c->info.flags;   /* no flip the OPEN was not laid out for */
+        /* no flip the OPEN was not laid out for; fx-d3d89 round 3: the
+         * PRESENT_PLANE capability is the OPEN's (the family's, not the layout's) */
+        info.flags=(info.flags&c->info.flags&~CIUKI_DRM_INFO_PRESENT_PLANE)|(c->info.flags&CIUKI_DRM_INFO_PRESENT_PLANE);
         c->info=info;
         memcpy(data,&info,bytes);
         return 0;

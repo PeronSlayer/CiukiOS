@@ -267,6 +267,7 @@ unsigned d3d_native_presents(void) { return model.presents+D3D_WINDOW_PRESENTS; 
 int d3d_native_window_rendering(void) { return D3D_WINDOW_RENDERING && (D3D_COLOR_BITS>=24 || D3D_WINDOW16); }
 unsigned d3d_native_window_requests(void) { return D3D_WINDOW_REQUESTS; }
 extern HGLRC W32API w32_gl_caps_context(HDC);
+extern BOOL W32API w32_gl_caps_format(HDC,int),w32_gl_screen_format(HDC,int); /* fx-d3d89 round 3 */
 extern BOOL W32API w32_gl_present_source(HDC,unsigned);
 extern unsigned d3d_host_window_create(void),d3d_host_window_dc(unsigned);
 extern void d3d_host_window_destroy(unsigned);
@@ -310,6 +311,19 @@ static void capability_guard(void) {
     void (W32API *range)(unsigned,unsigned,unsigned,int,unsigned,const void *)=wglGetProcAddress("glDrawRangeElements");
     assert(range);range(GL_TRIANGLES,0,2,3,GL_UNSIGNED_SHORT,NULL);
     assert(w32_glGetError()==GL_INVALID_OPERATION && !model.opens && !model.service->drm);
+    /* fx-d3d89 round 3 (item 4): the drawable formats WineD3D may select
+     * (gl_screen_format, Wine 9 patch W11) are the family's admitted formats
+     * (gl_caps_format, read-only DRM QUERYs) at the screen's colour depth,
+     * and the family renders at that depth. */
+    unsigned admitted=0,screen=0;
+    for(int n=1;n<=DescribePixelFormat(dc,1,0,NULL);n++) {
+        PIXELFORMATDESCRIPTOR p;assert(DescribePixelFormat(dc,n,sizeof(p),&p));
+        BOOL family=w32_gl_caps_format(dc,n),selected=w32_gl_screen_format(dc,n);
+        assert(selected==(family && p.cColorBits==D3D_COLOR_BITS));
+        admitted+=family;screen+=selected;
+    }
+    assert(screen && !model.opens && !model.service->drm);
+    printf("D3D_MESA drawable formats: family=%u at the screen's %u bpp=%u\n",admitted,(unsigned)D3D_COLOR_BITS,screen);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(caps));d3d_host_window_destroy(window);
     model.no_lease=0;
     puts("PASS capability enumeration without lease/client; core and extension rendering refused");
@@ -323,20 +337,47 @@ static int fail_selected_present;
 #ifndef D3D_PRESENT_PLANE
 #define D3D_PRESENT_PLANE(p,fb,plane) present(p,fb)
 #endif
+/* fx-d3d89 round 3: the family presents a selected plane (its owner reports
+ * abi.h CIUKI_DRM_INFO_PRESENT_PLANE, or its GL module presents planes
+ * itself: module.h gl_module_presents_planes). A boundary of a family without
+ * defines it 0: its table has no present_plane, opengl32 refuses the
+ * selection and WineD3D's probe, and each Direct3D 7 Flip is Wine's copy of
+ * the new front surface into the back buffer and the swap. */
+#ifndef D3D_SELECTED_PLANES
+#define D3D_SELECTED_PLANES 1
+#endif
 static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
-    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    assert(D3D_SELECTED_PLANES && (plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK));
     if(fail_selected_present) return -5;
     selected_presents++;selected_plane=plane;
     return D3D_PRESENT_PLANE(p,fb,plane);
 }
 unsigned d3d_native_selected_presents(void) { return selected_presents; }
 unsigned d3d_native_present_plane(void) { return selected_plane; }
+/* fx-d3d89 round 3: without selected planes the failure is the frame's
+ * ordinary present (the swap of Wine's blit route), wrapped around the
+ * family's own entry (d3d_native_surface_open). */
+static int (*family_present)(void *,const struct fb_device *);
+const char *d3d_native_diag_records(void); /* platform.c */
+static int failing_present(void *p,const struct fb_device *fb) {
+    if(fail_selected_present) return -5;
+    return family_present(p,fb);
+}
 void d3d_native_fail_present(int fail) {
     if(!fail) assert(!gl_current()->mesa_present_source);
     fail_selected_present=fail;
 }
 void d3d_native_swap_guard(void) {
     struct gl_context *c=gl_current();unsigned before=model.presents;
+    assert(c && gl_mesa_present_planes(c)==D3D_SELECTED_PLANES);
+#if !D3D_SELECTED_PLANES
+    /* fx-d3d89 round 3: nothing is selected, WineD3D's probe included. */
+    assert(!w32_gl_present_source(c->dc,GL_BACK) && !c->mesa_present_source);
+    assert(!w32_gl_present_source(c->dc,GL_FRONT) && !w32_gl_present_source(c->dc,0) && !c->mesa_present_source);
+    assert(model.presents==before);
+    puts("PASS no selected plane on this family: WGL refuses the selection and WineD3D's flip-chain probe");
+    return;
+#endif
     assert(c && w32_gl_present_source(c->dc,GL_BACK));
     assert(!w32_gl_swap(0) && !c->mesa_present_source && model.presents==before);
     assert(!w32_gl_present_source(c->dc,0xffffffffu) && !c->mesa_present_source);
@@ -477,13 +518,70 @@ static BOOL W32API fixture_present_source(HDC dc,unsigned source) {
     if(d3d_no_window_present && c && c->mesa_window) { c->mesa_present_source=0; return 0; }
     return w32_gl_present_source(dc,source);
 }
+/* fx-d3d89 round 3: the scene's Flip (scene.c flip_scoped). Without selected
+ * planes Wine presents it with its blit into the back buffer, whose source,
+ * the render target in the drawable's back buffer (ORM_BACKBUFFER), Mesa
+ * 7.11's DRI1 drivers read back for glCopyTexSubImage2D (meta/software):
+ * the scope admits those attachment reads, counts them, and reports them per
+ * Flip (D3D_MESA flip_blit). On a family with selected planes it is empty. */
+static uint64_t flip_read_before,flip_write_before,flip_spans_before;
+static unsigned long long flip_blits,flip_blit_bytes,flip_blit_spans;
+static int flip_scope;
+/* The spans are the context's own (cm_get_cost): a level change replaces the
+ * context and its counters start again, so they are kept for the context
+ * that counted them (its submissions only grow), not added to the
+ * application's reads. */
+static void *flip_context;
+static uint64_t flip_context_spans,flip_context_submissions;
+static uint64_t flip_spans_of(void *context,const struct cm_cost *cost) {
+    return context && context==flip_context && cost->submissions>=flip_context_submissions ? flip_context_spans : 0;
+}
+int d3d_native_planes(void) { return D3D_SELECTED_PLANES; }
+void d3d_native_flip_scope(int open) {
+#if D3D_SELECTED_PLANES
+    (void)open;
+#else
+    /* A parked swapchain's or lost device's Flip may have no GL context. */
+    struct gl_context *c=gl_current();
+    struct cm_cost cost={0};if(c && gl_mesa_context(c)) cm_get_cost(gl_mesa_context(c),&cost);
+    if(open) {
+        assert(!flip_scope && !attachment_access && !window_mode);
+        flip_scope=1;attachment_flip_blit=1;
+        flip_read_before=attachment_read_bytes;flip_write_before=attachment_write_bytes;flip_spans_before=cost.software_spans;
+        return;
+    }
+    assert(flip_scope);flip_scope=0;attachment_flip_blit=0;
+    uint64_t bytes=(attachment_read_bytes-flip_read_before)+(attachment_write_bytes-flip_write_before);
+    uint64_t spans=cost.software_spans>=flip_spans_before?cost.software_spans-flip_spans_before:0;
+    bracketed_transfer_bytes+=bytes;
+    void *context=c?gl_mesa_context(c):NULL;
+    if(context!=flip_context || cost.submissions<flip_context_submissions) { flip_context=context;flip_context_spans=0; }
+    flip_context_spans+=spans;flip_context_submissions=cost.submissions;
+    flip_blits++;flip_blit_bytes+=bytes;flip_blit_spans+=spans;
+    printf("D3D_MESA flip_blit %llu: attachment bytes=%llu (read %llu) spans=%llu\n",flip_blits,
+        (unsigned long long)bytes,(unsigned long long)(attachment_read_bytes-flip_read_before),(unsigned long long)spans);
+#endif
+}
 void d3d_native_check_flip(unsigned before,int back) {
+#if !D3D_SELECTED_PLANES
+    /* fx-d3d89 round 3: Wine's Flip without page flipping (ddraw
+     * ddraw_surface_update_frontbuffer): the caller counted the one present. */
+    (void)back;
+    assert(selected_presents==before && !selected_plane && !gl_current()->mesa_present_source);
+    assert(strstr(d3d_native_diag_records(),"direct3d:flip-blit;"));
+    assert(attachment_read_bytes+attachment_write_bytes==bracketed_transfer_bytes);
+    puts("PASS WGL Flip by Wine's blit into the back buffer and the swap (no selected plane on this family)");
+    return;
+#endif
     assert(selected_presents==before+1);
     assert(selected_plane==(back?CIUKI_DRM_BACK:CIUKI_DRM_FRONT));
     assert(attachment_read_bytes+attachment_write_bytes==bracketed_transfer_bytes);
     printf("PASS WGL selected-plane Flip %s, no attachment transfers\n",back?"back":"front");
 }
 void d3d_native_check_draw(int back) {
+#if !D3D_SELECTED_PLANES
+    back=1; /* fx-d3d89 round 3: the unbound target renders in the drawable's back buffer (ORM_BACKBUFFER) */
+#endif
 #ifdef D3D_DRAW_OFFSET
 #ifdef D3D_PLANE_OFFSET
     unsigned expected=D3D_PLANE_OFFSET(back);
@@ -514,8 +612,8 @@ void d3d_native_surface_open(int hardware) {
      * boundary (D3D_SURFACE_SETUP) with its modelled entries. */
     static const struct render3d_backend backend={.drm=D3D_DRM_DRIVER,.qualified=qualified};
 #else
-    static const struct drm_driver driver={.id=D3D_DRIVER_ID,.open=open_device,.close=close_device,
-        .control=command,.transfer=transfer,.present=present,.present_plane=present_plane,
+    static struct drm_driver driver={.id=D3D_DRIVER_ID,.open=open_device,.close=close_device,
+        .control=command,.transfer=transfer,.present=present,.present_plane=D3D_SELECTED_PLANES?present_plane:NULL,
         .present_window=D3D_PRESENT_WINDOW};
     static const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
 #endif
@@ -525,6 +623,10 @@ void d3d_native_surface_open(int hardware) {
     model.texture=calloc(1,D3D_TEXTURE_BYTES);assert(model.texture);
 #ifdef D3D_SURFACE_SETUP
     D3D_SURFACE_SETUP; /* fx-i740 round 7: the family's own memory */
+#endif
+#if !D3D_SELECTED_PLANES
+    { struct drm_driver *d=(struct drm_driver *)backend.drm; assert(!d->present_plane);
+      if(d->present!=failing_present) { family_present=d->present;d->present=failing_present; } }
 #endif
     pixels=calloc((size_t)d3d_mode_w*d3d_mode_h,4);assert(pixels);
     struct w32_dib dib=test_dib(pixels,d3d_mode_w,d3d_mode_h,D3D_COLOR_BITS,0,1);
@@ -546,7 +648,9 @@ void d3d_scene_cost(void) {
         D3D_TEXTURE_UPLOADS,model.uploaded,cost.error);
     printf("D3D_MESA GL_errors=%u\n",scene_errors);
     printf("D3D_MESA application_read_spans=%llu\n",(unsigned long long)application_read_spans);
-    assert(!attachment_access && !scene_errors && D3D_TEXTURE_UPLOADS && cost.draws && !cost.error && !cost.fallback_mask && cost.software_spans==application_read_spans && D3D_TRIANGLES && !D3D_REJECTED);
+    uint64_t flip_spans=flip_spans_of(gl_mesa_context(c),&cost); /* fx-d3d89 round 3 */
+    if(flip_blits) printf("D3D_MESA flip_blits=%llu attachment_bytes=%llu spans=%llu (context %llu)\n",flip_blits,flip_blit_bytes,flip_blit_spans,(unsigned long long)flip_spans);
+    assert(!attachment_access && !scene_errors && D3D_TEXTURE_UPLOADS && cost.draws && !cost.error && !cost.fallback_mask && cost.software_spans==application_read_spans+flip_spans && D3D_TRIANGLES && !D3D_REJECTED);
 }
 void d3d_native_application_readback(int begin) {
     static uint64_t before_spans,before_bytes;
@@ -602,7 +706,7 @@ void d3d_native_surface_close(int hardware) {
     free(model.texture);free(model.service);free(pixels);pixels=0;test_reset();gl_mesa_shutdown();
 }
 extern HGLRC W32API w32_gl_caps_context(HDC);
-extern BOOL W32API w32_gl_caps_format(HDC,int);
+extern BOOL W32API w32_gl_caps_format(HDC,int),w32_gl_screen_format(HDC,int);
 #ifndef D3D_HARDWARE_GAMMA
 #define D3D_HARDWARE_GAMMA(last) ((void)(last),0u)
 #endif
@@ -661,6 +765,7 @@ void *d3d_mesa_proc(const char *name) {
     if(!strcmp(name,"gl_caps_window")) return (void *)w32_gl_caps_window; /* fx-d3dsav round 6 */
     if(!strcmp(name,"gl_present_source")) return (void *)fixture_present_source; /* fx-d3dsav round 4 */
     if(!strcmp(name,"gl_caps_format")) return (void *)w32_gl_caps_format;
+    if(!strcmp(name,"gl_screen_format")) return (void *)w32_gl_screen_format;
     if(!strcmp(name,"gl_caps_context")) return (void *)w32_gl_caps_context;
     if(!strcmp(name,"glAccum"))return (void *)w32_glAccum;
     if(!strcmp(name,"glAlphaFunc"))return (void *)w32_glAlphaFunc;

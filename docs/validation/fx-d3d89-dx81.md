@@ -304,6 +304,53 @@ past its 600 s limit.
   `REGISTRY_EXHAUSTIVE=1` still cuts everything.
 - The whole registry suite then passes in 471 s.
 
+### Round 3 re-run on this tree's own outputs (2026-12-09)
+
+Directive fx-d3d89 round 3, item 1. The providers are this worktree's
+own outputs, not beta-img53L's, so the `CIUKI_DX81_*` variables are unset.
+The commands are those of `make apps` and `make upper` (Makefile
+lines 79-86). The cap is `nice -n 19 timeout`, not systemd-run, as the lane
+rules require. Logs are in `build/codex/d3d89-r3/item1/`.
+
+1. `scripts/build_sdk.sh` and `apps/build_apps.py` (`--jobs 2`) built the
+   SDK and the core builtins into `build/tools/ciuki-sdk` and
+   `build/apps/win32`.
+2. `scripts/win32/wine9_d3d.py` built the Wine 9 graphics lane twice from
+   the archive. The stripped PEs were byte-identical, and `--record`
+   wrote `config/wine9-d3d.json` (patch `ed159c32…`).
+3. `wine_upper.py cached-build` rebuilt 32 upper PEs. It refreshed the
+   core-DLL hashes in `config/wine-upper.json`:
+   - `ddraw.dll`, `opengl32.dll` and `user32.dll` changed on this branch.
+   - `kernel32.dll`'s sources changed in fx-followups8, after the record's
+     last refresh (fx-comclean round 2).
+   - `ntdll.dll`'s sources did not change; the cause of its new hash was not
+     traced.
+
+   The image's upper step makes this refresh on every build.
+4. `wsh.py --cached`, `wine_help.py cached-build` and
+   `wine9_d3d.py --cached` ran next.
+5. `wine_dx81.py cached-build` adopted the 21 DirectX 8.1 PEs already
+   present, which reproduce `config/wine-dx81.json` (recipe unchanged).
+6. The image's staging steps before DirectX 8.1 (`build_image.py`
+   1524-1536, run alone; no image built) wrote `build/apps/win32/staged`:
+   97 entries.
+7. `wine_dx81.py audit` gave `binding_passed` true, nothing missing, no
+   unresolved forwarder and no PE bound to a W21 stub.
+8. `tests.host.win32.dx81.test_dx81`: 13 tests, OK, none skipped.
+   - The import closure is again 819 imports of the 21 PEs, against this
+     tree's core, upper and Wine 9 PEs.
+   - Staging goes from 97 to 118 entries.
+   - The H0, H1 and runtime-probe results equal round 2's.
+   - The 22 conformance units give the same outcomes as the table above,
+     unit for unit. The five crashed units crash in the test executable,
+     as before.
+
+The conformance programs are round 2's: built on 2026-12-08 from the same
+recipe. `wine_dx81.py cached-build` removes the lane's `source/` and
+`objects/` after adopting the PEs, so `conformance-build` exited 1 ("no
+patched source"). Rebuilding them needs a full lane build with `--keep`.
+Only the DLLs under test are this tree's.
+
 ## Gaps and decisions
 
 1. **Not runtime-qualified.** Every DLL is `qualified: false` until the guest

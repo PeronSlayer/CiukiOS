@@ -191,6 +191,11 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     GLint stencil = -1;
     w32_glGetIntegerv(GL_STENCIL_BITS, &stencil);
     assert(stencil == (bits == 32 ? 8 : 0));
+    /* fx-d3d89 round 3: the upstream tdfxFillInModes visual (R8G8B8A8 at 32 bpp, R5G6B5 at 16) for WGL's
+     * XRGB format, so tdfxSetSpanFunctions installs the 4-byte ARGB8888 spans, not the packed RGB888 ones. */
+    GLint alpha = -1;
+    w32_glGetIntegerv(GL_ALPHA_BITS, &alpha);
+    assert(alpha == (bits == 32 ? 8 : 0));
     w32_glViewport(0, 0, 640, 480);
     w32_glEnable(GL_DEPTH_TEST); w32_glDepthFunc(GL_LEQUAL); w32_glEnable(GL_BLEND);
     w32_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

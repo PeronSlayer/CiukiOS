@@ -84,12 +84,9 @@ static int owner_release(void *ctx) { (void)ctx;return 0; }
 static struct radeon_mesa_owner owner;
 static struct radeon_engine engine;
 static struct radeon3d_device device;
-/* The owner's driver; the window copy modelled. Its present_plane is the
- * fixture's (mesa_common.inc), as on the Rage 128, SiS and Mach64 boundaries:
- * the production radeon_mesa_drm_driver has none, so the kernel answers
- * CIUKI_DRM_PRESENT_PLANE with -EOPNOTSUPP (drm.c drm_dispatch) and WineD3D's
- * Direct3D 7 selected-plane Flip fails there. D3D_PRODUCTION_DRIVER_TABLE=1
- * runs the production table unchanged (fx-d3d89 round 2 report). */
+/* The owner's driver; the window copy modelled. fx-d3d89 round 3: no
+ * present_plane, as the production radeon_mesa_drm_driver (round 2 modelled
+ * one, and D3D_PRODUCTION_DRIVER_TABLE=1 removed it). */
 static struct drm_driver radeon_driver;
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     int e=radeon_mesa_drm_driver.open(s,a,i,p);
@@ -133,9 +130,8 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     device=(struct radeon3d_device){.mesa_owner=&owner,.engine=&engine}; \
     radeon_driver=radeon_mesa_drm_driver; \
     radeon_driver.id=D3D_DRIVER_ID;radeon_driver.open=open_device;radeon_driver.close=close_device; \
-    radeon_driver.transfer=transfer;radeon_driver.present=present;radeon_driver.present_plane=present_plane; \
+    radeon_driver.transfer=transfer;radeon_driver.present=present; \
     radeon_driver.present_window=family_present_window; \
-    if(getenv("D3D_PRODUCTION_DRIVER_TABLE")) radeon_driver.present_plane=NULL; \
     model.service->device=&device;model.service->heap_first=0x200000;model.service->heap_end=0x1000000; \
 } while(0)
 #define D3D_EXTRA_CLEANUP { printf("D3D_MESA radeon draws=%u swaps=%u presents=%u clears=%u blits=%u texture_bytes=%llu gart_writes=%u window requests=%u presents=%u\n", \
@@ -175,4 +171,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #else
 #define D3D_ADAPTER_NAME "RADEON 7500 SERIES"
 #endif
+/* fx-d3d89 round 3: the production owner has no present_plane, so its OPEN
+ * reply has no CIUKI_DRM_INFO_PRESENT_PLANE (abi.h): opengl32 selects no plane
+ * and a Direct3D 7 Flip is Wine's blit into the back buffer and the swap
+ * (mesa_common.inc d3d_native_check_flip). */
+#define D3D_SELECTED_PLANES 0
 #include "mesa_common.inc"

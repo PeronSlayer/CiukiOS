@@ -53,6 +53,8 @@ extern void d3d_native_check_draw(int);
 extern void d3d_native_check_legacy(unsigned);
 extern void d3d_native_check_compressed(void);
 extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
+extern void d3d_native_flip_scope(int); /* fx-d3d89 round 3 */
+extern int d3d_native_planes(void); /* fx-d3d89 round 3: the family presents a selected plane */
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
 extern void d3d_native_window_blt(int); /* fx-d3dsav round 3: windowed D3D7 Blt bracket (round 4: route modes) */
@@ -332,10 +334,19 @@ static void draw7(IDirect3DDevice7 *device) {
     CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
     CHECK(CALL(EndScene));
 }
+/* fx-d3d89 round 3: every Flip of the scene inside the counted scope of
+ * Wine's blit route (mesa_common.inc d3d_native_flip_scope; empty on a family
+ * with selected planes). */
+static HRESULT flip_scoped(IDirectDrawSurface7 *surface,IDirectDrawSurface7 *target,DWORD flags) {
+    d3d_native_flip_scope(1);
+    HRESULT hr=IDirectDrawSurface7_Flip(surface,target,flags);
+    d3d_native_flip_scope(0);
+    return hr;
+}
 static void flip7(IDirect3DDevice7 *device,IDirectDrawSurface7 *primary,unsigned *flip_count) {
     draw7(device);d3d_scene_cost();d3d_native_check_draw(!(*flip_count&1));
     unsigned before=d3d_native_selected_presents(),presented=d3d_native_presents();
-    CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+    CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
     assert(d3d_native_presents()==presented+1);
     d3d_native_check_flip(before,!(*flip_count&1));(*flip_count)++;d3d_scene_cost();
 }
@@ -353,7 +364,8 @@ static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSur
      * texture GL_BACK, as at CreateDevice (flip_count 0). */
     flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
     assert(d3d_native_window_requests()==requests);
-    puts("PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new swapchain, selected-plane Flips");
+    printf("PASS D3D7 SetCooperativeLevel again with the device: the flip chain %s\n",
+        d3d_native_planes()?"bound to the new swapchain, selected-plane Flips":"presented by Wine's blit (no selected plane on this family)");
     if(d3d_native_window_rendering()) return;
     unsigned presented=d3d_native_presents();
     LONG_PTR style=GetWindowLongPtrA((HWND)7,GWL_STYLE);
@@ -366,7 +378,7 @@ static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSur
     assert(GetWindowLongPtrA((HWND)7,GWL_STYLE)==(WS_OVERLAPPEDWINDOW|WS_VISIBLE)); /* the window's own style again */
     assert(IDirectDraw7_TestCooperativeLevel(dd)==DD_OK);
     assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
-    assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+    assert(flip_scoped(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
     /* The device keeps its swapchain: state calls and draws answer, nothing
      * is presented and no window region is asked for. */
     DWORD value=0;CHECK(CALL(GetRenderState,STATE(ZENABLE),&value));assert(value==D3DZB_TRUE);
@@ -384,7 +396,8 @@ static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSur
     CHECK(CALL(GetRenderTarget,&current));assert(current==target);IDirectDrawSurface7_Release(current);
     flip_count=0;flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
     assert(d3d_native_window_requests()==requests);
-    puts("PASS D3D7 back to full screen with the same device: chain restored and bound again, selected-plane Flips");
+    printf("PASS D3D7 back to full screen with the same device: chain restored and %s\n",
+        d3d_native_planes()?"bound again, selected-plane Flips":"presented by Wine's blit (no selected plane on this family)");
 }
 #endif
 
@@ -734,8 +747,9 @@ static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
     unsigned flip_count=0;
     flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
     assert(d3d_native_window_requests()==requests);
-    printf("PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, "
-        "%u selected-plane Flips\n",windowed?"windowed device":"full screen",flip_count);
+    printf("PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain %s, "
+        "%u %s Flips\n",windowed?"windowed device":"full screen",d3d_native_planes()?"bound":"presented by Wine's blit",
+        flip_count,d3d_native_planes()?"selected-plane":"blit");
     IDirect3DDevice7_Release(device);
     IDirectDrawSurface7_Release(back_depth);IDirectDrawSurface7_Release(back);IDirectDrawSurface7_Release(primary);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
@@ -1278,14 +1292,18 @@ void scene(void) {
         if(d3d_readback)application_readback(target);
         if(!d3d_draw_only) {
             if(d3d_unbound_flip) {
-                assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_UNSUPPORTED);
-                assert(d3d_native_presents()==presented && !d3d_native_selected_presents());
-                d3d_scene_cost();puts("PASS unmatched flip chain rejected without presentation or attachment access");
+                /* fx-d3d89 round 3: a chain the drawable does not hold is
+                 * presented as Wine presents a Flip without page flipping
+                 * (no longer DDERR_UNSUPPORTED): one swap, no selected plane. */
+                CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
+                assert(d3d_native_presents()==presented+1 && !d3d_native_selected_presents());
+                assert(strstr(d3d_native_diag_records(),"direct3d:flip-blit;"));
+                d3d_scene_cost();puts("PASS unmatched flip chain presented by Wine's blit and the swap, no selected plane");
                 goto release_d3d7;
             }
             assert(d3d_native_presents()==presented); /* Front-plane draws stay private too. */
             unsigned before=d3d_native_selected_presents();
-            CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+            CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
             assert(d3d_native_presents()==presented+1);
             d3d_native_check_flip(before,!(flip_count++&1));
         }
@@ -1371,7 +1389,7 @@ void scene(void) {
     d3d_native_lease(0);d3d_native_focus(0);
     assert(IDirectDraw7_TestCooperativeLevel(dd)==DDERR_NOEXCLUSIVEMODE);
     assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
-    assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+    assert(flip_scoped(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
     assert(d3d_native_presents()==before_loss);
     d3d_native_lease(1);d3d_native_focus(1);
     CHECK(IDirectDraw7_TestCooperativeLevel(dd));
@@ -1387,18 +1405,18 @@ void scene(void) {
     if(d3d_readback)application_readback(target);
     if(!d3d_draw_only) {
         unsigned before=d3d_native_selected_presents();
-        CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+        CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
         d3d_native_check_flip(before,!(flip_count++&1));
         assert(d3d_native_presents()>before_loss);d3d_scene_cost();
         /* Exercise the real target override and NOVSYNC route without
          * changing the rendering state or requesting any CPU readback. */
         before=d3d_native_selected_presents();
-        CHECK(IDirectDrawSurface7_Flip(primary,target,DDFLIP_NOVSYNC));
+        CHECK(flip_scoped(primary,target,DDFLIP_NOVSYNC));
         d3d_native_check_flip(before,!(flip_count++&1));d3d_scene_cost();
         before=d3d_native_selected_presents();
         unsigned displayed=d3d_native_presents();
         d3d_native_fail_present(1);
-        assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+        assert(flip_scoped(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
         flip_count++; /* Wine rotates resource parents before Present. */
         assert(d3d_native_selected_presents()==before && d3d_native_presents()==displayed);
         assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
@@ -1409,7 +1427,7 @@ void scene(void) {
         CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
         CHECK(CALL(EndScene));
         d3d_scene_cost();d3d_native_check_draw(!(flip_count&1));
-        CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+        CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
         d3d_native_check_flip(before,!(flip_count++&1));d3d_scene_cost();
         puts("PASS D3D7 transport failure becomes SURFACELOST, selector consumed, Restore and Flip recover");
     }

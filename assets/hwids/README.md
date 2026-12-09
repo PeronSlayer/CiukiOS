@@ -3,6 +3,11 @@
 `pci-ids.json` and `usb-ids.json` contain bus ID pairs and ASCII device names
 of at most 64 characters. Labels never select drivers or authorize hardware
 access. The Control Panel loads each table lazily from `/System/hwids/`.
+The display families' pairs are also compiled into
+`sdk/win32/opengl32/adapter_names.inc` (`scripts/win32/adapter_names.py`;
+`--check` fails when it is stale): the adapter description Direct3D
+(`gl_adapter_query`) and user32's `EnumDisplayDevices` `DeviceString`
+report (fx-d3d89 rounds 2 and 3).
 No Windows driver binary or INF file is copied into the repository or image.
 
 ## Reproduction and snapshots (f2-123)
@@ -78,6 +83,35 @@ so every runtime lookup (About, Control Panel Device Manager and Display,
 the hardware report) tries the subsystem key with both subsystem IDs, then
 the device key. Keys are matched with their closing quote, so a device key
 never matches inside a subsystem key.
+
+### Lossy INF descriptions (fx-d3d89 round 3, 2026-12-08)
+
+Labels are ASCII, and `ascii_text` drops every non-ASCII character. That is
+harmless for symbols (`®`, `™`) but not for letters: a Spanish-localized
+Matrox INF in the collection describes its models as "Matrox G400/G450 -
+Español", which became "Matrox G400/G450 - Espaol" on 70 Matrox keys (4 display
+pairs, 66 subsystems; Control Panel, About and Direct3D's adapter name showed
+it). A description whose folding drops a letter (Unicode category L*,
+`build_hwids.lossy`) now names nothing:
+
+- a pair it alone names takes the public database's device line (UTF-8
+  decoded, `public_label`); without one, a retro-scope pair takes the
+  description with its letters transliterated (canonical decomposition
+  without combining marks: `ñ` -> `n`);
+- a subsystem it alone names takes the public database's subsystem line
+  (`parse_subsystem_ids`: subvendor's vendor name and subsystem name, as
+  `lspci -v` prints it) when that differs from the pair's label; otherwise
+  it gets no key and the runtime names it by its pair.
+
+The INF collection is not available on the integration hosts, so the
+committed table was repaired with the same rule by
+`python3 scripts/build_hwids.py --repair-lossy --pci-ids <pinned pci.ids>`
+(`repair_lossy`: a label ending in " - " plus the folded spelling of a
+localized package's language name, `LOCALE_TAGS`). Result with the pinned
+2026.10.01 snapshot: the 4 pairs became "Matrox Electronics Systems MGA
+G200", "... MGA G200 AGP", "... MGA G400/G450", "... Millennium G550"; 54
+subsystems took their pci.ids lines and 12 without one were removed (3,540 ->
+3,528 keys, 213,341 bytes). A second run changes nothing.
 
 INF names win for every included pair, including scoped System devices.
 Next come `native-pci-ids.json` reference labels (six native NICs plus i740 PCI

@@ -147,4 +147,9 @@ static unsigned mach64_rejected(void) {
 #define D3D_PCI_DEVICE MACH64_CHIPSET
 #define D3D_VRAM_BYTES MOCK_VRAM
 #define D3D_ADAPTER_NAME "AMD/ATI Rage Mobility AGP 2x Series"
+/* fx-d3d89 round 3: the production owner has no present_plane, so its OPEN
+ * reply has no CIUKI_DRM_INFO_PRESENT_PLANE (abi.h): opengl32 selects no plane
+ * and a Direct3D 7 Flip is Wine's blit into the back buffer and the swap
+ * (mesa_common.inc d3d_native_check_flip). */
+#define D3D_SELECTED_PLANES 0
 #include "mesa_common.inc"

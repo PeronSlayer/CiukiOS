@@ -189,6 +189,10 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         cflags+=['-DD3D_TDFX_NAPALM'] if driver=='vsa100' else []
         units=[HERE/'mesa_tdfx_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c']
         units+=[ROOT/'src/kernel/drivers/video/tdfx'/n for n in ('mesa_drm.c','mesa_owner.c','mesa_transport.c')]
+        # fx-d3d89 round 3 (item 3): the native caps gdi32 ranks pixel formats from (tdfx3d_backend.c caps,
+        # render3d_transport.c render3d_filter_caps), answering the boundary's CIUKI_R3D_QUERY.
+        units+=[ROOT/'src/kernel/drivers/video/tdfx/tdfx3d_backend.c']
+        units+=[ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_transport.c')]
     else:
         folder,extra=families[driver];cflags+=extra
         units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),

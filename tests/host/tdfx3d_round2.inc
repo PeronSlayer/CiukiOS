@@ -102,6 +102,31 @@ static void qualifications(void)
         assert(!(tdfx3d_backend_chip(chip)->features&R3D_TEXTURE1)==(chip==TDFX3D_BANSHEE));
         assert(caps.color_formats==(sixteen_bit(chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888));
         assert(caps.filters==(1u<<R3D_NEAREST) && caps.max_texture_size==256);
+        /* fx-d3d89 round 3: the depth buffers of the family's OpenGL at the
+         * mode's depth (tdfx_screen.c tdfxFillInModes; DRI at 32 bpp only on
+         * the VSA-100): D24S8 for a 32 bpp VSA-100 mode, D16 otherwise. */
+        assert(caps.depth_formats==CIUKI_R3D_D16);
+        device.mode_bpp=32; tdfx3d_backend()->query_caps(&device,&caps);
+        assert(caps.depth_formats==(chip==TDFX3D_VSA100 ? CIUKI_R3D_D24S8 : CIUKI_R3D_D16));
+        if (chip==TDFX3D_VSA100) {
+            /* gdi32 ranks a pixel format accelerated when the wire's QUERY
+             * for it is answered (pixelformat.c accelerated_formats,
+             * provider.inc query_caps, render3d_filter_caps): on a 32 bpp
+             * VSA-100 mode XRGB with a 24-bit depth (stencil 0 or 8), the
+             * formats tdfx_mesa_layout admits, and no longer XRGB/D16. */
+            struct ciuki_r3d_caps filtered;
+            struct ciuki_w32_render3d_args query={.action=CIUKI_R3D_QUERY,.width=64,.height=48,
+                .format=CIUKI_R3D_ARGB8888,.kind=CIUKI_R3D_D24S8,.bytes=sizeof(filtered)};
+            render3d_filter_caps(&caps,&query,&filtered); assert(filtered.features);
+            query.levels=8; render3d_filter_caps(&caps,&query,&filtered); assert(filtered.features);
+            query.levels=0; query.kind=CIUKI_R3D_D16;
+            render3d_filter_caps(&caps,&query,&filtered); assert(!filtered.features);
+        }
+        device.mode_bpp=16; tdfx3d_backend()->query_caps(&device,&caps);
+        assert(caps.depth_formats==CIUKI_R3D_D16);
+        /* ... and its colour buffer: RGB565 in a 16 bpp mode on every chip. */
+        assert(caps.color_formats==CIUKI_R3D_RGB565);
+        device.mode_bpp=0;
         device.marker_fresh=true; assert(!tdfx3d_backend()->qualified(&device,42));
         device.marker_fresh=false; device.lost=true;
         tdfx3d_backend()->query_caps(&device,&caps); assert(!caps.features);

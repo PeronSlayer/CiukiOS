@@ -52,7 +52,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=5,.chipset=c.chipset,.generation=model.generation,
         .width=320,.height=240,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
-        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     attachment_depth_bits=a->levels;
     struct uc_mesa_host h={&model.gpu,uc_allocate,uc_deallocate,uc_submit};

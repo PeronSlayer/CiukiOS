@@ -11838,6 +11838,23 @@ heap is freed.
 #define CIUKI_DRM_INFO_PAGE_FLIP 1u
 ```
 
+fx-d3d89 round 3: the family's DRM driver serves CIUKI_DRM_PRESENT_PLANE
+(the GPU copy of an intact FRONT or BACK plane to the present lease's
+scanout, a page flip without a swap). Reported on QUERY and OPEN by the
+family's driver itself; the service clears it when the driver has no
+present_plane, where PRESENT_PLANE answers EOPNOTSUPP (Rage 128, SiS,
+Mach64, Radeon, tdfx, Trident, Riva 128, SiS 315 and the Linux DRM
+module owners without one). It is a capability of the family, not of
+the layout: CIUKI_DRM_BUFFERS keeps the OPEN's. Without it opengl32
+selects no plane (gl_present_source) and a Direct3D 7 full-screen Flip
+is presented by a copy into the back buffer and the ordinary swap, as
+Wine's ddraw presents a flip without page flipping. Earlier SDKs'
+records (CIUKI_DRM_INFO_V1_BYTES) receive no flags.
+
+```c
+#define CIUKI_DRM_INFO_PRESENT_PLANE 2u
+```
+
 CONTROL command streams: header, command_bytes, vertex_bytes, box_count
 rectangles (8 bytes each), with no client pointers. Each length is checked
 before replacing the upstream driver's native pointers with kernel RAM.

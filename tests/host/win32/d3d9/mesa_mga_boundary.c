@@ -52,7 +52,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=2,.generation=model.generation,
         .width=320,.height=240,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
-        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     attachment_depth_bits=a->levels;
     model.gpu.config=c;
@@ -100,5 +101,6 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_PCI_VENDOR 0x102bu
 #define D3D_PCI_DEVICE 0x0525u
 #define D3D_VRAM_BYTES (16u<<20)
-#define D3D_ADAPTER_NAME "Matrox G400/G450 - Espaol"
+/* fx-d3d89 round 3 (item 6): the pci.ids name; the Spanish INF text lost its n-tilde in the ASCII fold (scripts/build_hwids.py) */
+#define D3D_ADAPTER_NAME "Matrox Electronics Systems MGA G400/G450"
 #include "mesa_common.inc"

@@ -2351,6 +2351,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_drm_info.flags", (uint32_t)__builtin_offsetof(struct ciuki_drm_info, flags), 80u},
     {"constant.CIUKI_DRM_INFO_V1_BYTES", CIUKI_DRM_INFO_V1_BYTES, 80u},
     {"constant.CIUKI_DRM_INFO_PAGE_FLIP", CIUKI_DRM_INFO_PAGE_FLIP, 1u},
+    {"constant.CIUKI_DRM_INFO_PRESENT_PLANE", CIUKI_DRM_INFO_PRESENT_PLANE, 2u}, /* fx-d3d89 round 3 */
     {"sizeof.ciuki_drm_cmdbuf", (uint32_t)sizeof(struct ciuki_drm_cmdbuf), 16u},
     {"alignof.ciuki_drm_cmdbuf", (uint32_t)_Alignof(struct ciuki_drm_cmdbuf), 4u},
     {"offsetof.ciuki_drm_cmdbuf.command_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf, command_bytes), 0u},

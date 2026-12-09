@@ -1,6 +1,8 @@
 """Host tests for the deterministic Windows INF hardware ID extraction."""
+import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -254,9 +256,12 @@ PLAIN="Plain USB"
 
     def test_encoding_and_ascii_bound(self):
         text = '[Models]\n%device%=Install, PCI\\VEN_0001&DEV_0002\n[Strings]\ndevice="Café ' + ('Device ' * 12) + 'Name"\n'
-        rows = hwids.parse_inf(text)
-        self.assertEqual(len(rows[0][2]), 64)
-        self.assertTrue(rows[0][2].isascii())
+        # fx-d3d89 round 3: "Caf\u00e9" loses a letter in ASCII, so the row names nothing (lossy());
+        # its transliterated label, kept for the public-database fallback, stays bounded ASCII.
+        lossy_rows = []
+        self.assertEqual(hwids.parse_inf(text, lossy_rows=lossy_rows), [])
+        self.assertEqual(len(lossy_rows[0][2]), 64)
+        self.assertTrue(lossy_rows[0][2].isascii() and lossy_rows[0][2].startswith('Cafe Device'))
         with tempfile.TemporaryDirectory() as temp:
             inf = Path(temp) / 'utf16.inf'
             inf.write_text(text, encoding='utf-16')
@@ -295,6 +300,75 @@ PLAIN="Plain USB"
         # integ-periph (4d5472d8) merged the hwids pair and the cmipci pair into one notice loop.
         self.assertIn('for name in ("hwids-NOTICES.txt", "hwids-GPL-2.0.txt",', builder)
         self.assertIn('sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name', builder)
+
+    def test_lossy_descriptions_never_name_and_public_lines_do(self):
+        """fx-d3d89 round 3: a Spanish-localized Matrox INF (cp1252 "Español") folded to
+        "... - Espaol" on 70 keys. A description whose ASCII folding drops a letter names
+        nothing; the public database's device or subsystem line names the key instead."""
+        self.assertTrue(hwids.lossy('Matrox G400/G450 - Español'))
+        self.assertFalse(hwids.lossy('Intel® 82810 Graphics™'))
+        self.assertEqual(hwids.transliterated('Matrox G550 - Español'), 'Matrox G550 - Espanol')
+        inf = ('[Version]\r\nClass=Display\r\n[Manufacturer]\r\n%Matrox%=Mga\r\n[Mga]\r\n'
+               '%G400%=I,PCI\\VEN_102B&DEV_0525\r\n%G400S%=I,PCI\\VEN_102B&DEV_0525&SUBSYS_0338102B\r\n'
+               '%G400M%=I,PCI\\VEN_102B&DEV_0525&SUBSYS_26C0102B\r\n%G550%=I,PCI\\VEN_102B&DEV_2527\r\n'
+               '%I810%=I,PCI\\VEN_8086&DEV_7121\r\n'
+               '[Strings]\r\nMatrox="Matrox"\r\nG400="Matrox G400/G450 - Español"\r\n'
+               'G400S="Matrox Millennium G400 - Español"\r\nG400M="Matrox G450 Multi-Monitor - Español"\r\n'
+               'G550="Matrox G550 - Español"\r\nI810="Intel® 82810 Graphics Controller"\r\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mga_es.inf').write_bytes(inf.encode('cp1252'))
+            self.assertIn('Español', hwids.decode_inf(root / 'mga_es.inf'))
+            qualified_only, subsystems, lossy_only = {}, {}, {}
+            _infs, pci, _usb = hwids.collect(root, scoped=True, allowed={'pci': set(), 'usb': set()},
+                                             qualified_only=qualified_only, subsystems=subsystems,
+                                             lossy_only=lossy_only)
+            self.assertEqual(pci, {'8086:7121': 'Intel 82810 Graphics Controller'})
+            self.assertEqual(subsystems, {})
+            self.assertEqual(lossy_only, {'pci': {'102b:0525': {'Matrox G400/G450 - Espanol'},
+                                                  '102b:2527': {'Matrox G550 - Espanol'}},
+                                          'usb': {}, 'subsystems': {'102b:0525:102b:0338', '102b:0525:102b:26c0'}})
+            ids = ('102b  Matrox Electronics Systems Ltd.\n\t0525  MGA G400/G450\n'
+                   '\t\t102b 0338  Millennium G400 16Mb SDRAM\n\t2527  Millennium G550\n'
+                   '8086  Intel Corporation\n\t7121  82810 (CGC) Chipset Graphics Controller\n')
+            public, public_sub = hwids.parse_ids(ids), hwids.parse_subsystem_ids(ids)
+            self.assertEqual(public_sub, {'102b:0525:102b:0338': 'Matrox Electronics Systems Millennium G400 16Mb SDRAM'})
+            scope = {'pci': {'display': ['102b:0525', '102b:2527', '8086:7121']}, 'usb': {}}
+            named, _usb = hwids.database_names(pci, {}, public, {}, scope, qualified_only, lossy_only)
+            self.assertEqual(named, {'102b:0525': 'Matrox Electronics Systems MGA G400/G450',
+                                     '102b:2527': 'Matrox Electronics Systems Millennium G550',
+                                     '8086:7121': 'Intel 82810 Graphics Controller'})
+            # No public device line: only a retro-scope pair keeps the transliterated label.
+            named, _usb = hwids.database_names(pci, {}, {}, {}, scope, qualified_only, lossy_only)
+            self.assertEqual(named['102b:2527'], 'Matrox G550 - Espanol')
+            named, _usb = hwids.database_names(pci, {}, {}, {}, {'pci': {}, 'usb': {}}, qualified_only, lossy_only)
+            self.assertNotIn('102b:2527', named)
+            final = hwids.subsystem_names(hwids.database_names(pci, {}, public, {}, scope, qualified_only, lossy_only)[0],
+                                          subsystems, scope, lossy_only['subsystems'], public_sub)
+            self.assertEqual(final['102b:0525:102b:0338'], 'Matrox Electronics Systems Millennium G400 16Mb SDRAM')
+            self.assertNotIn('102b:0525:102b:26c0', final)   # no public line: named by its pair
+        # The committed table, repaired without the collection (repair_lossy): idempotent.
+        table = {'102b:0525': 'Matrox G400/G450 - Espaol', '102b:2527': 'Matrox G550 - Espaol',
+                 '102b:0525:102b:0338': 'Matrox Millennium G400 - Espaol',
+                 '102b:0525:102b:26c0': 'Matrox G450 Multi-Monitor - Espaol', '8086:7121': 'Intel 82810 Graphics Controller'}
+        repaired, changes = hwids.repair_lossy(table, {'102b:0525': 'Matrox Electronics Systems MGA G400/G450'}, public_sub)
+        self.assertEqual(repaired, {'102b:0525': 'Matrox Electronics Systems MGA G400/G450',
+                                    '102b:0525:102b:0338': 'Matrox Electronics Systems Millennium G400 16Mb SDRAM',
+                                    '102b:2527': 'Matrox G550 - Espanol', '8086:7121': 'Intel 82810 Graphics Controller'})
+        self.assertEqual(len(changes), 4)
+        self.assertEqual(hwids.repair_lossy(repaired, {}, {})[1], {})
+        published = json.loads((ROOT / 'assets/hwids/pci-ids.json').read_text())
+        self.assertFalse([k for k, v in published.items() if re.search(r' - (Espaol|Franais|Portugus)$', v)])
+        self.assertEqual(published['102b:0525'], 'Matrox Electronics Systems MGA G400/G450')
+        self.assertEqual(published['102b:0521:102b:48e9'], 'Matrox Electronics Systems Mystique G200 AGP')
+        self.assertNotIn('102b:0525:102b:26c0', published)
+        snapshot = Path('/usr/share/hwdata/pci.ids')
+        if snapshot.is_file() and hashlib.sha256(snapshot.read_bytes()).hexdigest() == hwids.SNAPSHOTS['pci'][1]:
+            self.assertEqual(hwids.repair_lossy(published, hwids.read_snapshot('pci', snapshot),
+                                                hwids.read_snapshot('pci-subsystems', snapshot))[1], {})
+            pairs = hwids.read_snapshot('pci', snapshot)
+            for key in ('102b:0520', '102b:0521', '102b:0525', '102b:2527'):
+                self.assertEqual(published[key], pairs[key], key)
 
     def test_native_nic_labels_and_inf_precedence(self):
         result = hwids.native_names({'1011:0019': 'Owner INF label'})

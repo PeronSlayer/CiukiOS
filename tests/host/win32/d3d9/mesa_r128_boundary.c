@@ -99,4 +99,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_PCI_DEVICE 0x5046u
 #define D3D_VRAM_BYTES (16u<<20)
 #define D3D_ADAPTER_NAME "AMD/ATI Rage 4 Rage 128 PRO AGP 4X"
+/* fx-d3d89 round 3: the production owner has no present_plane, so its OPEN
+ * reply has no CIUKI_DRM_INFO_PRESENT_PLANE (abi.h): opengl32 selects no plane
+ * and a Direct3D 7 Flip is Wine's blit into the back buffer and the swap
+ * (mesa_common.inc d3d_native_check_flip). */
+#define D3D_SELECTED_PLANES 0
 #include "mesa_common.inc"

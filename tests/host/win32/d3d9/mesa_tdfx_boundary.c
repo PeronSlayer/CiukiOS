@@ -91,7 +91,7 @@ static int owner_memory(void *ctx,uint32_t at,void *data,uint32_t bytes,int writ
 }
 static void owner_lost(void *ctx) { (void)ctx;assert(!"owner lost"); }
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device==&model.owner ? &model.owner : NULL; }
-static struct drm_driver tdfx_driver; /* the owner's driver; the window copy modelled */
+static struct drm_driver tdfx_drm; /* the owner's driver; the window copy modelled */
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     int e=tdfx_mesa_drm_driver.open(s,a,i,p);
     if(!e && a->kind!=CIUKI_DRM_QUERY) {
@@ -129,22 +129,57 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
         fprintf(stderr,"DRM kind=%u %ux%u format=%u levels=%u error=%d\n",a->kind,a->width,a->height,a->format,a->levels,e);
     return e;
 }
-#define D3D_DRM_DRIVER (&tdfx_driver)
+/* fx-d3d89 round 3 (item 3): gdi32's accelerated pixel formats
+ * (pixelformat.c accelerated_formats -> gdi32/render3d.c -> provider.inc
+ * query_caps, one CIUKI_R3D_QUERY per format) come on the target from the
+ * kernel's native tdfx caps at the mode's depth (tdfx3d_backend.c caps),
+ * filtered per format by render3d_transport.c render3d_filter_caps. The
+ * boundary answers that QUERY with both production functions over a
+ * qualified device of the boundary's chip and mode, so ChoosePixelFormat
+ * (the capability guard's and WineD3D's) ranks what a CiukiOS Voodoo3 or
+ * VSA-100 ranks. Every other render3d action keeps the former answer
+ * (-ENOSYS: the native encoder's contexts are not modelled here); its
+ * execution entries are not reachable. */
+#include "src/kernel/drivers/video/render3d_transport.h"
+#include "src/kernel/drivers/video/tdfx/tdfx3d.h"
+int tdfx3d_encode(const struct tdfx3d_experiment *d,const struct render3d_request *q,
+    struct render3d_resource *const r[R3D_REFS],struct tdfx3d_commands *out)
+{ (void)d;(void)q;(void)r;(void)out;assert(!"native encoder");return -ENOSYS; }
+int tdfx3d_experiment_run(struct tdfx3d_experiment *d,const struct render3d_request *q,
+    struct render3d_resource *const r[R3D_REFS])
+{ (void)d;(void)q;(void)r;assert(!"native encoder");return -ENOSYS; }
+int tdfx3d_owner_attach(struct render3d_service *s,const struct render3d_host *h,uint32_t g)
+{ (void)s;(void)h;(void)g;assert(!"native owner");return -ENOSYS; }
+static unsigned gdi_queries,gdi_accelerated;
+int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload) {
+    if(a->action!=CIUKI_R3D_QUERY) return -ENOSYS;
+    assert(payload && a->bytes==sizeof(struct ciuki_r3d_caps));
+    struct tdfx3d_experiment d={.chip=TDFX_NAPALM?TDFX3D_VSA100:TDFX3D_VOODOO3,.generation=12,.qualified=true,
+        .claimed=true,.shadow_valid=true,.phase_pass={true,true,true,true},.texture_bytes=2u<<20,
+        .mode_width=d3d_mode_w,.mode_height=d3d_mode_h,.mode_bpp=D3D_COLOR_BITS};
+    struct ciuki_r3d_caps snapshot,filtered;
+    tdfx3d_backend()->query_caps(&d,&snapshot);
+    render3d_filter_caps(&snapshot,a,&filtered);
+    memcpy(payload,&filtered,sizeof(filtered));
+    gdi_queries++;gdi_accelerated+=filtered.features!=0;
+    return 0;
+}
+#define D3D_DRM_DRIVER (&tdfx_drm)
 #define D3D_SURFACE_SETUP do { \
     model.chip=chip_new(); \
     model.owner=(struct tdfx_mesa_owner){.ready=1,.generation=12,.device=TDFX_DEVICE,.scanout=0, \
         .scanout_pitch=d3d_mode_w*(D3D_COLOR_BITS/8u),.ctx=&model,.submit=owner_submit,.memory=owner_memory, \
         .lost=owner_lost}; \
-    tdfx_driver=tdfx_mesa_drm_driver; \
-    tdfx_driver.id=D3D_DRIVER_ID;tdfx_driver.open=open_device;tdfx_driver.close=close_device; \
-    tdfx_driver.control=control;tdfx_driver.transfer=transfer;tdfx_driver.present=present; \
-    tdfx_driver.present_window=family_present_window; \
+    tdfx_drm=tdfx_mesa_drm_driver; \
+    tdfx_drm.id=D3D_DRIVER_ID;tdfx_drm.open=open_device;tdfx_drm.close=close_device; \
+    tdfx_drm.control=control;tdfx_drm.transfer=transfer;tdfx_drm.present=present; \
+    tdfx_drm.present_window=family_present_window; \
     model.service->device=&model.owner;model.service->heap_first=0x300000u;model.service->heap_end=TDFX_HEAP_END; \
 } while(0)
 #define D3D_EXTRA_CLEANUP { printf("D3D_MESA tdfx triangles=%llu blits=%llu swaps=%llu texture_words=%llu submits=%u " \
-    "window requests=%u presents=%u\n",(unsigned long long)model.chip->triangles,(unsigned long long)model.chip->blits, \
+    "window requests=%u presents=%u gdi queries=%u accelerated=%u\n",(unsigned long long)model.chip->triangles,(unsigned long long)model.chip->blits, \
     (unsigned long long)model.chip->swaps,(unsigned long long)model.chip->texture_words,model.submits, \
-    family_window_requests,family_window_presents); \
+    family_window_requests,family_window_presents,gdi_queries,gdi_accelerated); \
     assert(!model.chip->dropped_seen);chip_free(model.chip);model.chip=NULL; }
 #define D3D_TEXTURE_BYTES 4096u
 #define D3D_DRIVER_ID 9 /* CM_TDFX_DRIVER */
@@ -179,4 +214,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_VRAM_BYTES (16u<<20) /* Voodoo3 2000/3000: 16 MiB */
 #define D3D_ADAPTER_NAME "3Dfx Interactive Voodoo 3"
 #endif
+/* fx-d3d89 round 3: the production owner has no present_plane, so its OPEN
+ * reply has no CIUKI_DRM_INFO_PRESENT_PLANE (abi.h): opengl32 selects no plane
+ * and a Direct3D 7 Flip is Wine's blit into the back buffer and the swap
+ * (mesa_common.inc d3d_native_check_flip). */
+#define D3D_SELECTED_PLANES 0
 #include "mesa_common.inc"
