@@ -54,6 +54,11 @@ struct i740_gpu {
     unsigned client, generation, allocations;
     unsigned triangles, batches, batch_errors, kicks, quarantines, resets;
     unsigned long streams, dwords, refusals; /* the owner's counters summed over sessions */
+    /* fx-d3d89: the chip's pixel and violation counters of the sessions before
+     * the current one (model_init clears them at each open; a run's last
+     * session need not rasterize, e.g. Direct3D 7's retarget step once the
+     * 16-bit family renders windows). */
+    unsigned long earlier_pixels, earlier_violations;
     uint32_t kick[2];
     unsigned fifo_words;
     uint64_t clock;
@@ -166,7 +171,8 @@ static void fill_info(struct ciuki_drm_info *info,const struct i740_3d_layout *l
         .generation=model.generation,.width=l->width,.height=l->height,.color_bits=16,.depth_bits=16,
         .heap_first=l->back,.heap_bytes=l->depth+size-l->back,.front=l->front,.back=l->back,.depth=l->depth,
         .color_pitch=l->pitch,.depth_pitch=l->pitch,.texture=0,.texture_bytes=0,.aperture_pitch=l->width*4u,
-        .agp_texture=l->texture_bus,.agp_texture_bytes=l->texture_bytes};
+        .agp_texture=l->texture_bus,.agp_texture_bytes=l->texture_bytes,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
 }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     (void)s;*p=NULL;
@@ -188,6 +194,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     unsigned generation=0;
     e=i740_3d_owner_open(&g->owner,&l,&ops,a->token,&generation);
     if(e) return e;
+    g->earlier_pixels+=g->chip.pixels;g->earlier_violations+=g->chip.violations; /* fx-d3d89 */
     model_init(&g->chip,&g->owner.binding,g->local,model.texture);
     g->client=a->token;g->generation=generation;
     model.layout=l;attachment_depth_bits=16;
@@ -256,7 +263,7 @@ static int present_i740(void *p,const struct fb_device *fb,uint32_t plane) {
 }
 #define D3D_PRESENT_PLANE(p,fb,plane) present_i740(p,fb,plane)
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
+    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease);
     if(e<=0) return e;
@@ -277,11 +284,11 @@ static void i740_cleanup(void) {
     struct i740_gpu *g=&model.gpu;
     if(module_calls.loads) module_check_loaded();
     printf("D3D_MESA i740 module loads=%u resolved=%u batches=%u kicks=%u streams=%lu dwords=%lu refusals=%lu "
-        "triangles=%u pixels=%u back_copies=%u violations=%u batch_errors=%u quarantines=%u resets=%u\n",
+        "triangles=%u pixels=%lu back_copies=%u violations=%lu batch_errors=%u quarantines=%u resets=%u\n",
         module_calls.loads,module_calls.resolved,g->batches,g->kicks,g->streams,g->dwords,
-        g->refusals,g->triangles,g->chip.pixels,back_copies,g->chip.violations,g->batch_errors,g->quarantines,
-        g->resets);
-    assert(!g->batch_errors && !g->quarantines && !g->chip.violations && !g->refusals);
+        g->refusals,g->triangles,g->earlier_pixels+g->chip.pixels,back_copies,g->earlier_violations+g->chip.violations,
+        g->batch_errors,g->quarantines,g->resets);
+    assert(!g->batch_errors && !g->quarantines && !g->earlier_violations && !g->chip.violations && !g->refusals);
     assert(g->owner.state==I740_3D_CLOSED);
     free(g->local);free(g->batch);
     memset(g,0,sizeof(*g)); /* the next process (a later run) starts from a zeroed owner */
@@ -297,4 +304,11 @@ static void i740_cleanup(void) {
 #define D3D_REJECTED ((unsigned)model.gpu.owner.refusals+model.gpu.batch_errors+model.gpu.chip.violations)
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): Intel740 AGP; WineD3D keeps its fx-i740 card entry, the authored DirectDraw takes adapter_names.inc. */
+#define D3D_PCI_VENDOR 0x8086u
+#define D3D_PCI_DEVICE I740_DRM_CHIPSET
+#define D3D_VRAM_BYTES (8u<<20)
+#define D3D_ADAPTER_NAME "Intel 82740 (i740) AGP Graphics Accelerator"
+#define D3D_WINED3D_DESCRIPTION "Intel740 Win9x PV4.0" /* WineD3D's card entry (fx-i740) */
+#define D3D_WINED3D_DRIVER "gfxdrv.drv"
 #include "mesa_common.inc"

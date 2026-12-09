@@ -445,7 +445,7 @@ static void qualification(void *arg)
     if (!error) {
         device=(struct tdfx3d_experiment){.qualification=&bg.control,.chip=chip,.generation=e->fb.generation,.heap=heap,
             .texture_first=texture_first,.texture_bytes=texture_bytes,
-            .mode_width=e->fb.width,.mode_height=e->fb.height,.shadow_valid=true,.restored=true,
+            .mode_width=e->fb.width,.mode_height=e->fb.height,.mode_bpp=e->fb.bpp,.shadow_valid=true,.restored=true,
             .io={0,read_reg,write_reg,now,delay,drain},
             .memory={0,memory_read,memory_write,enter,leave,check2d,quarantine},.detach_notify=detached,
             .reserve=reserve_heap,.unreserve=return_heap,.yield=yield_cpu,.owner_ready=owner_ready,.record_phase=record_phase};

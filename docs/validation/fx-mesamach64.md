@@ -148,6 +148,7 @@ drm.git files have **no** change.
 | `mach64_span.c:158, 168` | Span render start/finish synchronize the aliases (`cm_mach64_span_access`) after the original flush/idle. |
 | `mach64_tex.c:135` | `mach64ChooseTextureFormat` returns `GLuint`, the Mesa 7.11.2 `dd.h` callback type (UBSan function-type check), as r128. |
 | `mach64_tex.c:526-528` | `mach64DDDeleteTexture` frees the GL texture object also when it has no driver object (upstream leaked it; r128's form). |
+| `mach64_state.c:735-736, 743-744` (numbered patch `third_party/mesa-7.11.2/MACH64-0001-drawbuffer-retargets-draw-plane.patch`, fx-dxextras, owner decision 2026-12-08 21:30) | `mach64DDDrawBuffer` sets `drawOffset`/`drawPitch` to the front or back plane before it rebuilds `dst_off_pitch`, as `savageDDDrawBuffer` (`savagestate.c` 649-661) retargets `destCtrl.ni.offset`. Upstream set them only in `mach64DDInitState` (the back buffer of a double-buffered visual), so `glDrawBuffer(GL_FRONT)` drew into the back plane and Direct3D 7 page flips broke (fx-d3d89 report, `draw plane offset=bf000 expected=97000`). The driver left Mesa in 8.0 with this function unchanged, so there is no upstream fix to backport. The patch file's hash is listed in `MACH64-SHA256SUMS` beside the archive hash of `mach64_state.c`; `tests/host/test_mesa_mach64.py` `check_upstream` reverts it on a copy and gets the archive bytes back. |
 
 All span changes are under `#ifdef CM_MACH64_PLATFORM_H`. Defects handled in
 the adapter instead of upstream: the per-context texture heaps released only by

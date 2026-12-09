@@ -166,6 +166,7 @@ static inline struct w32_teb *NtCurrentTeb(void) {
 }
 NTSTATUS W32API RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *);
 NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *, ULONG);
+NTSTATUS W32API RtlInitializeCriticalSectionEx(RTL_CRITICAL_SECTION *, ULONG, ULONG);
 NTSTATUS W32API RtlDeleteCriticalSection(RTL_CRITICAL_SECTION *);
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *);
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *);

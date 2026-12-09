@@ -248,6 +248,8 @@ class Media(unittest.TestCase):
     def test_avi_playback_drawdib_mciwnd_frames(self):
         stdout, trace = self.run_harness(self.avi_program(), 'avi')
         self.assertIn('PASS AVI', stdout)
+        # fx-d3d89 round 4: IVideoWindow::put_MessageDrain through the production window procedure.
+        self.assertIn('PASS fx-d3d89 round 4 movie window message drain', stdout)
         golden(self, 'avi.txt', trace)
 
         for name in ('clip-pcm.pcm', 'clip-ima.pcm'):

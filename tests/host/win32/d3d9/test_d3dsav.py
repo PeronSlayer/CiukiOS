@@ -473,11 +473,45 @@ class WindowTargetTests(unittest.TestCase):
                 self.assertIn('PASS Wine 9 D3D' + str(args[0]), out)
 
 
+def family_windowed(driver, color):
+    """Whether the fixture family renders windows (opengl32 gl_caps_window, WineD3D's
+    D3DCAPS2/DDCAPS2_CANRENDERWINDOWED). Round 6 answered Savage at 32 bpp only. fx-d3d89: since
+    fx-gpuhist round 24 (commit 34097bc51, 2026-11-29) every family's kernel owner presents windows
+    (sdk/mesa cm_driver.window_present=1 for Matrox, i810, SiS, Unichrome, Rage 128) and since round 25
+    at 16 bpp too (sdk/win32/opengl32/module.c gl_module_window16, Savage since round 22), so every
+    family of this fixture renders windows at both depths (tests/host/win32/d3d9/window_family.inc)."""
+    del driver, color
+    return True
+
+
+def span_passes(driver):
+    """fx-d3d89 round 2: the planes one software span pass of the family maps:
+    the read colour buffer, and on Radeon R100/R200 also the depth renderbuffer
+    (Mesa 7.11.2 radeon_span.c radeon_map_unmap_framebuffer 1092-1097)."""
+    return 2 if driver in ('radeon', 'r200') else 1
+
+
+def family_planes(driver):
+    """fx-d3d89 round 3: whether the family's kernel owner serves CIUKI_DRM_PRESENT_PLANE (abi.h
+    CIUKI_DRM_INFO_PRESENT_PLANE; each boundary's D3D_SELECTED_PLANES). Without it opengl32 selects no
+    plane and a D3D7 Flip is Wine's blit into the back buffer and an ordinary swap (Wine 9 patch W9,
+    third_party/wine9-d3d/README.md), so the scene prints the blit route's PASS lines."""
+    return driver not in ('sis', 'r128', 'radeon', 'r200', 'mach64', 'tdfx', 'vsa100')
+
+
+def flip_pass(driver):
+    """The PASS line mesa_common.inc d3d_native_check_flip prints for one D3D7 Flip of the family."""
+    if family_planes(driver):
+        return r'PASS WGL selected-plane Flip (?:back|front), no attachment transfers'
+    return re.escape("PASS WGL Flip by Wine's blit into the back buffer and the swap (no selected plane on this family)")
+
+
 @unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
 class WindowedCapsTests(unittest.TestCase):
     """Round 6: a windowed Direct3D 7/8/9 case per fixture family."""
+    # fx-d3d89 round 2: the Radeon R100 and R200 boundaries (mesa_radeon_boundary.c).
     FAMILIES = (('savage', None), ('savage', 16), ('mga', None), ('i810', None), ('sis', None),
-                ('unichrome', None), ('r128', None))
+                ('unichrome', None), ('r128', None), ('radeon', None), ('r200', None))
 
     def run_case(self, binary, *args):
         result = subprocess.run([str(binary), *map(str, args)], capture_output=True, text=True, timeout=300)
@@ -489,7 +523,7 @@ class WindowedCapsTests(unittest.TestCase):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
             binary = build.build_runner(driver=driver, color=color)
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             for version in (7, 8, 9):
                 with self.subTest(driver=driver, color=color, version=version):
                     out = self.run_case(binary, version, '--windowed')
@@ -528,7 +562,7 @@ class DirectDrawFirstTests(unittest.TestCase):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
             binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
-            windowed = 1 if driver == 'savage' and color != 16 else 0
+            windowed = 1 if family_windowed(driver, color) else 0
             with self.subTest(driver=driver, color=color):
                 result = subprocess.run([str(binary), '7', '--ddraw-first'], capture_output=True, text=True,
                                         timeout=300)
@@ -557,15 +591,22 @@ class CooperativeLevelTests(unittest.TestCase):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
             binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color, version=7):
                 out = self.run_case(binary, 7)
-                self.assertIn('PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new '
-                              'swapchain, selected-plane Flips', out)
-                # Two selected-plane Flips after the level change, back plane first.
                 tail = out.split('PASS D3D7 focus/lease loss', 1)[1]
-                self.assertRegex(tail, r'PASS WGL selected-plane Flip back, no attachment transfers\n(.*\n)*?'
-                                       r'PASS WGL selected-plane Flip front, no attachment transfers')
+                if family_planes(driver):
+                    self.assertIn('PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the '
+                                  'new swapchain, selected-plane Flips', out)
+                    # Two selected-plane Flips after the level change, back plane first.
+                    self.assertRegex(tail, r'PASS WGL selected-plane Flip back, no attachment transfers\n(.*\n)*?'
+                                           r'PASS WGL selected-plane Flip front, no attachment transfers')
+                else:
+                    # fx-d3d89 round 3: no selected plane; both Flips are Wine's blit and the swap.
+                    self.assertIn("PASS D3D7 SetCooperativeLevel again with the device: the flip chain presented by "
+                                  "Wine's blit (no selected plane on this family)", out)
+                    self.assertGreaterEqual(len(re.findall(flip_pass(driver), tail)), 2)
+                    self.assertNotIn('PASS WGL selected-plane Flip', out)
                 if windowed:
                     self.assertNotIn('swapchain-parked', out)
                     self.assertNotIn('PASS D3D7 normal level', out)
@@ -604,7 +645,7 @@ class CpuPathTests(unittest.TestCase):
     def test_normal_level_2d_per_family(self):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color):
                 binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
                 result = subprocess.run([str(binary), '7', '--windowed'], capture_output=True, text=True, timeout=300)
@@ -636,7 +677,7 @@ class ParkedTests(unittest.TestCase):
     def test_parked_2d_per_family(self):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             with self.subTest(driver=driver, color=color):
                 binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
                 result = subprocess.run([str(binary), '7'], capture_output=True, text=True, timeout=300)
@@ -670,7 +711,7 @@ class RetargetTests(unittest.TestCase):
     """Round 11: a primary created with a live device; SetRenderTarget to a flip chain after the level change."""
     FAMILIES = WindowedCapsTests.FAMILIES
 
-    def check(self, out, label):
+    def check(self, out, label, driver='savage'):
         records = re.search(r'D3D7 primary created with the device \(%s\): records=(.*)' % re.escape(label), out)
         self.assertTrue(records, out[-4000:])
         self.assertIn('load wineddraw.dll direct3d:primary-device-state-kept;', records.group(1))
@@ -679,11 +720,18 @@ class RetargetTests(unittest.TestCase):
         tail = out.split('PASS D3D7 primary created at the exclusive level with a live device (%s)' % label, 1)[1]
         # The offscreen target leaves GL_BACK once (upstream), then three
         # selected-plane Flips with no attachment transfer of their own.
-        self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=1\n')
-        self.assertEqual(len(re.findall(r'PASS WGL selected-plane Flip (?:back|front), no attachment transfers',
-                                        tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
+        # fx-d3d89 round 2: one span pass per mapped plane. Mesa 7.11.2's Radeon
+        # drivers map the depth renderbuffer with the colour buffers on every
+        # span pass (radeon_span.c radeonSpanRenderStart ->
+        # radeon_map_unmap_framebuffer 1092-1097), so their colour readback
+        # reads two planes.
+        self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=%d\n' % span_passes(driver))
+        # fx-d3d89 round 3: on a family without selected planes the three Flips are Wine's blit and the swap.
+        self.assertEqual(len(re.findall(flip_pass(driver), tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
         self.assertIn('PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, '
-                      '3 selected-plane Flips' % label, out)
+                      '3 selected-plane Flips' % label if family_planes(driver) else
+                      "PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain presented "
+                      "by Wine's blit, 3 blit Flips" % label, out)
         # Round 12: the video-memory contents kept across the creation.
         self.assertIn('load wineddraw.dll direct3d:primary-contents-kept;', records.group(1))
         self.assertIn('D3D7 video-memory texture after the primary\'s creation: texels=4096 mismatches=0', out)
@@ -693,7 +741,7 @@ class RetargetTests(unittest.TestCase):
     def test_cases_per_family(self):
         from tests.host.win32.d3d9 import build
         for driver, color in self.FAMILIES:
-            windowed = driver == 'savage' and color != 16
+            windowed = family_windowed(driver, color)
             binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
             cases = [(['7'], 'full screen')]
             if windowed:
@@ -705,7 +753,7 @@ class RetargetTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, out[-4000:] + result.stderr[-4000:])
                     self.assertNotIn('runtime error', result.stderr)
                     self.assertNotRegex(out, r'GL_errors=[1-9]')
-                    self.check(out, label)
+                    self.check(out, label, driver)
                     if label == 'windowed device':
                         # Created on the bound window target; its drawable's
                         # last frame read back at the level change.

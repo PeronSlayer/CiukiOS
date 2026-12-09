@@ -104,6 +104,14 @@ def build_runner(sanitize=False):
             names = re.findall(r'^[0-9a-f]+ [RDB] (\w+)$', symbols, re.M)
             subprocess.run(['llvm-objcopy', *['--weaken-symbol=' + n for n in names], str(obj)], check=True)
         objects.append(obj)
+    # fx-d3d89 round 4: kernel32's critical sections are the core's (d3d9/core_critical.c builds
+    # sdk/win32/ntdll/critical.c with its entry points renamed core_*); native.c calls them.
+    obj = out / 'core_critical.o'
+    subprocess.run(['clang', '-std=c17', '-O1', '-g', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-Wall', '-Wextra', '-Werror',
+        *(['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined'] if sanitize else []),
+        '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
+        '-c', str(HERE.parent / 'd3d9/core_critical.c'), '-o', str(obj)], check=True)
+    objects.append(obj)
     GLTests.build(sanitize=sanitize, extra_sources=[*objects, library, HERE / 'native_surface.c'],
         extra_flags=['-DW32_WINE_D3D_NATIVE'], extra_link_flags=['-Wl,--gc-sections'])
     return GLTests.binary

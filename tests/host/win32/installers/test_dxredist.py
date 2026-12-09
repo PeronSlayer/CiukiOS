@@ -360,7 +360,7 @@ class DxRedistTests(unittest.TestCase):
         self.assertEqual(v['string'], '%d.%02d.%02d.%04d' % (v['major'], v['minor'], v['build'], v['revision']))
         text = (ROOT / 'sdk/win32/upper/dsetup.c').read_text()
         self.assertIn('W32_DX_VERSION_HIGH', text)
-        self.assertIn('W32_DX_VERSION_REVISION', text)
+        self.assertIn('W32_DX_SETUP_REVISION', text)
         self.assertNotIn('0x00040007', text)
         self.assertNotIn('revision = 716', text)
         defaults = (ROOT / 'apps/w32srv/defaults.c').read_text()
@@ -370,16 +370,58 @@ class DxRedistTests(unittest.TestCase):
         installer = (ROOT / 'sdk/win32/ldr/installer.c').read_text()
         self.assertIn('W32_DX_VERSION_STRING', installer)
         self.assertNotIn('0716', installer)
-        self.assertEqual(dx_level.file_version(), '4,7,0,716')
+        self.assertEqual(dx_level.file_version(), '%d,%d,%d,%d' % (v['major'], v['minor'], v['build'], v['revision']))
+        # fx-d3d89: the DirectX DLLs' Windows 98 version resources follow the header too
+        from scripts.win32 import win98_versions
+        for name in ('ddraw.dll', 'dsound.dll', 'dinput.dll', 'dinput8.dll', 'dsetup.dll', 'dsetup32.dll'):
+            self.assertEqual(win98_versions.version(name), (v['major'], v['minor'], v['build'], v['revision']), name)
+        self.assertNotIn('(4, 7, 0, 716)', (ROOT / 'scripts/win32/win98_versions.py').read_text())
         # the native DLL answers the level of the header
         source = OUT / 'level.c'
         source.write_text('#include <stdio.h>\n#include <w32/dxlevel.h>\n#include "' + str(ROOT / 'sdk/win32/upper/dsetup.c') + '"\n'
                           'int main(void){unsigned v=0,r=0;int ok=DirectXSetupGetVersion(&v,&r);'
-                          'printf("%d %x %u\\n",ok,v,r);return v!=W32_DX_VERSION_HIGH||r!=W32_DX_VERSION_REVISION;}\n')
+                          'printf("%d %x %u\\n",ok,v,r);return v!=W32_DX_VERSION_HIGH||r!=W32_DX_SETUP_REVISION;}\n')
         exe = OUT / 'level'
         subprocess.run(['clang', '-std=gnu17', '-DW32_HOST_MODEL', '-I' + str(ROOT / 'sdk/win32/include'), str(source), '-o', str(exe)], check=True)
         p = subprocess.run([exe], capture_output=True, text=True)
-        self.assertEqual(p.stdout.strip(), '1 40007 716', p.stderr)
+        self.assertEqual(p.stdout.strip(), '1 %x %u' % ((v['major'] << 16) | v['minor'], (v['build'] << 16) | v['revision']), p.stderr)
+
+    def test_directx_81_declared_and_setup_not_offered(self):
+        """fx-dxextras: DirectX 8.1 is declared (4.08.01.0881, the DirectX 8.1
+        redistributable's dxver.inf for Windows 98/Me/2000). A DXSETUP-based
+        setup (GTA III's) compares the installed level with the level its
+        redistributable carries and offers the installer only when it is
+        older: DirectXSetupGetVersion (version, then revision: release in the
+        high word, build in the low word; DirectX 7 SDK DirectSetup
+        reference) and the registry Version string. 7.0a was older than 8.1,
+        8.1 is not. DXSETUP.EXE itself stays intercepted (helpers only)."""
+        from scripts.win32 import dx_level
+        v = dx_level.level()
+        self.assertEqual(v['string'], '4.08.01.0881')
+        self.assertEqual((v['major'], v['minor'], v['build'], v['revision'], v['installed']), (4, 8, 1, 881, 8))
+        source = OUT / 'level81.c'
+        source.write_text('#include <stdio.h>\n#include <w32/dxlevel.h>\n#include "' + str(ROOT / 'sdk/win32/upper/dsetup.c') + '"\n'
+                          'int main(void){unsigned v=0,r=0;DirectXSetupGetVersion(&v,&r);printf("%x %x\\n",v,r);return 0;}\n')
+        exe = OUT / 'level81'
+        subprocess.run(['clang', '-std=gnu17', '-DW32_HOST_MODEL', '-I' + str(ROOT / 'sdk/win32/include'), str(source), '-o', str(exe)], check=True)
+        version, revision = (int(x, 16) for x in subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split())
+        self.assertEqual((version, revision), (0x00040008, 0x00010371))
+        def offers(installed, carried):
+            return installed < carried  # (version, revision) tuples, the documented comparison
+        dx81 = (0x00040008, 0x00010371)  # DX81Redist.exe
+        self.assertFalse(offers((version, revision), dx81))
+        self.assertTrue(offers((0x00040007, 716), dx81))  # the former 7.0a declaration
+        self.assertFalse(offers((version, revision), (0x00040007, 716)))  # a DirectX 7 title's setup
+        def registry(text):
+            return tuple(int(x) for x in text.split('.'))
+        self.assertGreaterEqual(registry(v['string']), registry('4.08.01.0881'))
+        self.assertLess(registry('4.07.00.0716'), registry('4.08.01.0881'))
+        installer = (ROOT / 'sdk/win32/ldr/installer.c').read_text()
+        self.assertIn('"already-installed-" W32_DX_VERSION_STRING', installer)
+        self.assertIn('installer dxsetup already-installed-4.08.01.0881',
+                      (ROOT / 'tests/win32/installers/diablo-shareware.json').read_text())
+        print('PASS DirectX 8.1 declared: DirectXSetupGetVersion 0x00040008/0x00010371, Version 4.08.01.0881; '
+              'a DirectX 8.1 setup does not offer its installer, DXSETUP stays intercepted')
 
     def test_loader_installs_after_full_process_setup_and_exits_zero(self):
         start = (ROOT / 'sdk/win32/services/start.c').read_text()

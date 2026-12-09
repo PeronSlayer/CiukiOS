@@ -213,7 +213,9 @@ static int open(struct render3d_service *s,const struct ciuki_w32_render3d_args 
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=4,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=16,.depth_bits=16,.heap_first=c->heap_first,.heap_bytes=c->heap_bytes,
         .front=c->front,.back=c->back,.depth=c->depth,.color_pitch=c->pitch,.depth_pitch=c->pitch,
-        .texture=c->texture,.texture_bytes=c->texture_bytes,.aperture_pitch=c->pitch<4096?4096:c->pitch};
+        .texture=c->texture,.texture_bytes=c->texture_bytes,.aperture_pitch=c->pitch<4096?4096:c->pitch,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): present_plane serves PRESENT_PLANE. */
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE};
     *out=NULL;if(a->kind==CIUKI_DRM_QUERY)return 0;
     struct client *m=s->host.alloc(s->host.ctx,sizeof(*m));if(!m)return -ENOMEM;
     memset(m,0,sizeof(*m));m->service=s;m->device=d;m->config=config;

@@ -625,8 +625,16 @@ static DDRESULT API identifier(DD *c, void *out, DWORD flags) {
   if (!out || (flags & ~1u))
     return DDERR_INVALIDPARAMS;
   DDIDENT2 id = {0};
+  DWORD adapter[4] = {0};
   w32_copy(id.old.driver, "ciukiddraw", 11);
-  w32_copy(id.old.description, "CiukiOS DirectDraw", 18);
+  /* fx-d3d89 round 2: the display adapter's PCI identity and description,
+   * as Windows 9x reports the display driver's (and as WineD3D's adapter
+   * does after the Direct3D hand-over, glcaps.c dd_gl_adapter). */
+  if (dd_gl_adapter(adapter, id.old.description, sizeof(id.old.description))) {
+    id.old.vendor = adapter[0];
+    id.old.device = adapter[1];
+  } else
+    w32_copy(id.old.description, "CiukiOS DirectDraw", 18);
   id.old.version = 0x0007000000000000ull;
   id.old.guid = dd_iids[3];
   w32_copy(out, &id, c->generation == 7 ? sizeof(id) : sizeof(id.old));

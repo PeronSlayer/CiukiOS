@@ -1,0 +1,23 @@
+{
+  "name": "Fluid (R3) General MIDI SoundFont, DirectMusic DLS conversion",
+  "version": "3.1 (Debian fluid-soundfont 3.1 original tarball; Fluid Release 3)",
+  "archive": "https://deb.debian.org/debian/pool/main/f/fluid-soundfont/fluid-soundfont_3.1.orig.tar.gz",
+  "archive_sha256": "2621acaa1c78e4abdb24bdd163230cc577e61276936d6aa6e3180582142f0343",
+  "archive_bytes": 134835922,
+  "download_cache": "build/downloads/fluid-soundfont_3.1.orig.tar.gz",
+  "full_bank_sha256": "74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0",
+  "license": "MIT",
+  "license_file": "assets/audio/soundfonts/LICENSE-FluidR3.txt",
+  "authors": "Frank Wen <getfrank@gmail.com> and the contributors in assets/audio/soundfonts/AUTHORS-FluidR3.txt",
+  "authors_file": "assets/audio/soundfonts/AUTHORS-FluidR3.txt",
+  "derivation": [
+    "assets/audio/soundfonts/prepare.py: FluidR3_GM.sf2 -> FluidR3_Ciuki.sf2 (box-decimate-s16-factor-8-v1)",
+    "assets/audio/soundfonts/sf2dls.py: FluidR3_Ciuki.sf2 -> FluidR3_Ciuki.dls (sf2-dls1-firstmatch-monomix-v1)"
+  ],
+  "input_sha256": "36459ae827ac5b6af2991f6c23c315dc2c8dbbd1fd3f8338ba51a49f002f3bf8",
+  "output": "FluidR3_Ciuki.dls",
+  "output_sha256": "31e6a1cc053124dab4e3d1da8d4008342ea54727be4ba90db6227791059677c6",
+  "output_bytes": 21279316,
+  "installed_as": "C:\\System\\SoundFonts\\FluidR3_Ciuki.dls (/system/SoundFonts), HKLM\\Software\\Microsoft\\DirectMusic GMFilePath",
+  "not": "Microsoft gm.dls / gm16.dls (Roland GS Sound Set, Microsoft DirectX redistributable): never shipped (owner decision 2026-12-08 21:30)"
+}

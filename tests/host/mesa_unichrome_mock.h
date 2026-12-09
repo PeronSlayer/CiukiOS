@@ -14,6 +14,7 @@ struct uc_mock {
     unsigned submits,words,triangles,blits,rejected,states,vertices;
     unsigned selector,phase,stride,remaining,units;
     uint32_t state[4][256],blit[16];
+    unsigned swaps;uint32_t swap_source,swap_destination; /* fx-d3d89 round 2: copies (ROP 0xCC), SRCBASE/DSTBASE */
     uint32_t captured[15001];
     unsigned captured_bytes;
 };
@@ -49,7 +50,12 @@ static int uc_submit(void *ctx,const uint32_t *words,unsigned count) {
                 if(!m->remaining) { m->remaining=m->stride;m->vertices++; }
                 m->remaining--;
             }
-        } else { assert(r<=0x38 && !(r&3));m->blit[r/4]=v;if(!r) m->blits++; }
+        } else {
+            assert(r<=0x38 && !(r&3));m->blit[r/4]=v;if(!r) m->blits++;
+            /* via_ioctl.c viaBlit writes GECMD (0x00) after SRCBASE (0x30) and
+             * DSTBASE (0x34), in 8-byte units; viaCopyBuffer copies with ROP 0xCC. */
+            if(!r && (v>>24)==0xccu) { m->swaps++;m->swap_source=m->blit[0x30/4]<<3;m->swap_destination=m->blit[0x34/4]<<3; }
+        }
     }
     return 0;
 }

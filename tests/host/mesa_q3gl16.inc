@@ -104,6 +104,15 @@ static void q3_gl16(void)
      * drm_present_convert_test.c). The family's OPEN stays the authority on the
      * modes it serves (a real Savage never sets a 5:5:5 mode: s3savage/platform.c). */
     assert(q3_gl16_start(16,16,1)==1);
+    /* fx-d3d89 round 4: back to the 32 bpp desktop's DC, made as mesa_wgl_test.c main makes it (32/24/8). The blocks
+     * after this one open on 32 bpp screens, and drm.c now refuses a 16-bit drawable on one at OPEN (lead decision 3);
+     * until then the 5:5:5 start's 16-bit DC leaked into them. */
+    assert(DeleteDC(model.dc));
+    static uint32_t desktop[640*480]; struct w32_dib dib=test_dib(desktop,640,480,32,0,1);
+    model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
+    int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
 }
 /* fx-gpuhist round 22 (lead decision 3): a window context on a 16-bit desktop reaches the Savage hardware. The Savage's 16 bpp
  * mode is always R5G6B5 (s3savage/platform.c), its colour buffers are R5G6B5 (savage_xmesa.c) and the kernel's windowed swap

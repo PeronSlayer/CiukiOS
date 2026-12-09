@@ -296,6 +296,9 @@ static BOOL host_modules, real_gdi, test_regions;
 static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
 static BOOL display_rgb555; /* current-mode layout in the authored display inventory */
 static BOOL edid_display_inventory;
+/* fx-d3d89 round 3: the display record's PCI identity and firmware product
+ * string (zero: no PCI display function, no product). */
+static struct { uint16_t vendor, device, cls; char product[64]; } display_identity;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
 static BOOL host_wine_help;
@@ -1228,6 +1231,10 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         info->modes[0]=(struct ciuki_display_mode){0x160,1366,768,8,1366,1,1};
       }
     }
+    info->pci_vendor = display_identity.vendor;
+    info->pci_device = display_identity.device;
+    info->pci_class = display_identity.cls;
+    memcpy(info->product, display_identity.product, sizeof(info->product));
     return 0;
   }
   if (call == CIUKI_SYS_CLOSE) {
@@ -4833,6 +4840,78 @@ static void test_startup_console_cost(void) {
          !!worker,(unsigned long long)(ns/1000),outgoing_count-before);
 }
 
+/* fx-d3d89 round 3: EnumDisplayDevicesW/A DeviceString names the adapter as
+ * opengl32's gl_adapter_query does for Direct3D: every row of the shared
+ * generated table by the PCI vendor:device of a display-class function, then
+ * the firmware's product string, then "CiukiOS display adapter".
+ * Round 4 (lead decision 5): the product string is given whole, every byte
+ * outside printable ASCII mapped to '?' (the boot loader's rule), never cut. */
+#include "../../../../sdk/win32/opengl32/adapter_names.inc"
+static BOOL display_wide_is(const uint8_t *dd, UINT offset, const char *text) {
+  for (UINT i = 0; i < 128; i++) {
+    if (w32_u16(dd + offset + i * 2) != (uint8_t)text[i]) return 0;
+    if (!text[i]) return 1;
+  }
+  return 0;
+}
+static void display_identity_set(uint16_t vendor, uint16_t device, uint16_t cls, const char *product) {
+  memset(&display_identity, 0, sizeof(display_identity));
+  display_identity.vendor = vendor;
+  display_identity.device = device;
+  display_identity.cls = cls;
+  memcpy(display_identity.product, product, strnlen(product, sizeof(display_identity.product)));
+}
+static void test_display_device_string(uint8_t *dd, const WCHAR *monitor) {
+  extern BOOL W32API EnumDisplayDevicesW(const WCHAR *, DWORD, void *, DWORD);
+  extern BOOL W32API EnumDisplayDevicesA(const char *, DWORD, void *, DWORD);
+  w32_put32(dd, 840);
+  display_identity_set(0, 0, 0, "");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "CiukiOS display adapter") &&
+        display_wide_is(dd, 328, "CIUKIOS\\DISPLAY1"));
+  display_identity_set(0x102b, 0x0525, 3, "Matrox firmware");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) &&
+        display_wide_is(dd, 68, "Matrox Electronics Systems MGA G400/G450") &&
+        display_wide_is(dd, 328, "PCI\\VEN_102B&DEV_0525") && dd[840] == 0x55);
+  CHECK(EnumDisplayDevicesW(monitor, 0, dd, 0) && display_wide_is(dd, 68, "CiukiOS display monitor"));
+  uint8_t narrow[424] = {0};
+  w32_put32(narrow, sizeof(narrow));
+  CHECK(EnumDisplayDevicesA(0, 0, narrow, 0) &&
+        !strcmp((char *)narrow + 36, "Matrox Electronics Systems MGA G400/G450") &&
+        !strcmp((char *)narrow + 168, "PCI\\VEN_102B&DEV_0525"));
+  UINT rows = 0;
+  for (UINT i = 0; i < sizeof(gl_adapter_names) / sizeof(*gl_adapter_names); i++) {
+    display_identity_set(gl_adapter_names[i].vendor, gl_adapter_names[i].device, 3, "Firmware product");
+    rows += EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, gl_adapter_names[i].name);
+  }
+  CHECK(rows == sizeof(gl_adapter_names) / sizeof(*gl_adapter_names) && rows > 500);
+  display_identity_set(0x102b, 0xfffe, 3, "VBE product\001tail"); /* not in the table */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "VBE product?tail") &&
+        display_wide_is(dd, 328, "PCI\\VEN_102B&DEV_FFFE"));
+  /* Round 4: a Latin-1/CP437 byte, DEL and CR LF are each one '?'; the A form narrows the same text. */
+  display_identity_set(0x102b, 0xfffe, 3, "Caf\351 \177VGA\r\n");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "Caf? ?VGA??"));
+  memset(narrow, 0, sizeof(narrow));
+  w32_put32(narrow, sizeof(narrow));
+  CHECK(EnumDisplayDevicesA(0, 0, narrow, 0) && !strcmp((char *)narrow + 36, "Caf? ?VGA??"));
+  display_identity_set(0x102b, 0x0525, 4, "Multimedia function"); /* not display class */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "Multimedia function"));
+  display_identity_set(0xffff, 0x0525, 3, "No PCI function");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "No PCI function") &&
+        display_wide_is(dd, 328, "CIUKIOS\\DISPLAY1"));
+  char full[65];
+  memset(full, 'A', 64); full[64] = 0;
+  display_identity_set(0, 0, 0, full); /* 64 bytes, unterminated in the record */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, full));
+  full[0] = (char)0xff; /* 64 bytes, the first not ASCII: all kept */
+  display_identity_set(0, 0, 0, full);
+  full[0] = '?';
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, full));
+  display_identity_set(0, 0, 0, "\001control"); /* round 3 gave the generic name here */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "?control"));
+  memset(&display_identity, 0, sizeof(display_identity));
+  puts("TRACE fx-d3d89 round 3 EnumDisplayDevices DeviceString uses the adapter_names.inc table");
+  puts("TRACE fx-d3d89 round 4 DeviceString gives the whole product string, ASCII-safe");
+}
 static void test_quake3(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -4862,6 +4941,7 @@ static void test_quake3(void) {
     w32_put32(dd, 839); CHECK(!EnumDisplayDevicesW(0, 0, dd, 0) && GetLastError() == 87);
     w32_put32(dd, 840); CHECK(!EnumDisplayDevicesW(0, 0, dd, 2) && GetLastError() == 87);
     CHECK(!EnumDisplayDevicesW(0, 0, dd, 1) && GetLastError() == 50);
+    test_display_device_string(dd, name);
     memset(wide, 0x55, sizeof(wide)); w32_put16(wide + 68, 220);
     CHECK(EnumDisplaySettingsExW(name, 0xffffffffu, wide, 0));
     CHECK(w32_u32(wide + 168) == 32 && w32_u32(wide + 172) == 800 &&

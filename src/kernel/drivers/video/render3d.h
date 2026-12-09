@@ -244,6 +244,13 @@ struct render3d_backend {
     uint32_t (*texture_pool_bytes)(void *);
     const struct ciuki_r3d_caps *capabilities;
     void (*query_caps)(void *, struct ciuki_r3d_caps *);
+    /* fx-d3d89 round 4 (lead decision 2), optional: rewrites a qualified
+     * query_caps snapshot to what the family's system OpenGL renders (its
+     * Mesa DRM driver, .drm) where that differs from the native encoder:
+     * depth_formats and color_formats only. Answers a QUERY with
+     * CIUKI_R3D_QUERY_SYSTEM_GL (abi.h); NULL: the encoder's formats are
+     * the system OpenGL's. */
+    void (*system_gl_caps)(void *, struct ciuki_r3d_caps *);
     uint32_t resident_bytes; /* Backend-owned staging charged to the ceiling. */
     /* First/last hardware context: revocable owner heap, outside execution. */
     int (*prepare)(uint32_t); /* Optional short mode check before lease publication. */

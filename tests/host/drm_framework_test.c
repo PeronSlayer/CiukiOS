@@ -340,6 +340,25 @@ static bool screen_open(struct render3d_service *s,const struct fb_device *fb,ui
     assert(!drm_dispatch(s,10,&c,NULL,0,fb,true) && !s->drm);
     return seen;
 }
+/* fx-d3d89 round 4 (lead decision 3, drm.h drm_depth_matches): an OPEN of another colour depth than the
+ * screen is refused by drm.c for every family, before the reserve and the driver's open, with -EOPNOTSUPP and
+ * without quarantine; the same OPEN at the screen's depth then succeeds. */
+static void depth_refused(struct render3d_service *s,const struct fb_device *fb,uint32_t width,uint32_t height,
+                          uint32_t bits,bool lease) {
+    struct model *m=s->device; unsigned opens=m->opens,queries=m->queries;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=width,.height=height,.format=bits,.bytes=sizeof(info)};
+    int e=lease ? drm_dispatch_lease(s,10,&a,&info,sizeof(info),fb) : drm_dispatch(s,10,&a,&info,sizeof(info),fb,true);
+    assert(e==-EOPNOTSUPP && !s->drm && m->opens==opens && !s->quarantined && s->admission && !s->faulted);
+    /* QUERY plans layouts for a mode not set yet (WineD3D reads its formats on the desktop): not refused */
+    struct ciuki_w32_render3d_args q=a; q.kind=CIUKI_DRM_QUERY;
+    assert(!drm_dispatch(s,10,&q,&info,sizeof(info),fb,true) && m->queries==queries+1);
+}
+static uint32_t reply_bits;
+static int reply_bits_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    int e=open_device(s,a,i,p); i->color_bits=reply_bits; return e;
+}
 static void screen_lease_tests(void) {
     struct model m={.qualified=true};
     struct drm_driver d={.id = 1, .open = screen_open_device, .close = close_device, .control = control,
@@ -360,7 +379,8 @@ static void screen_lease_tests(void) {
     /* a client smaller than the mode (centred by PRESENT), another depth */
     assert(!screen_open(s,&fb,800,600,16,4,true));
     assert(!screen_open(s,&fb,1024,600,16,4,true));
-    assert(!screen_open(s,&fb,1024,768,32,4,true));
+    depth_refused(s,&fb,1024,768,32,true);
+    depth_refused(s,&fb,1024,768,32,false);   /* a window drawable on the 16 bpp desktop too */
     /* a RAM shadow is not a scanout */
     struct fb_device shadow=fb; shadow.windowed=true;
     assert(!screen_open(s,&shadow,1024,768,16,4,true));
@@ -373,15 +393,41 @@ static void screen_lease_tests(void) {
     /* 32 bpp */
     struct fb_device fb32={.present=true,.width=640,.height=480,.pitch=2560,.bpp=32,.generation=7,
         .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8};
-    assert(screen_open(s,&fb32,640,480,32,4,true) && !screen_open(s,&fb32,640,480,16,4,true));
+    assert(screen_open(s,&fb32,640,480,32,4,true));
+    depth_refused(s,&fb32,640,480,16,true);
+    depth_refused(s,&fb32,640,480,16,false);
+    /* a 15 bpp (X1R5G5B5) screen is a 16-bit one: a 16-bit drawable opens, a 32-bit one is refused */
+    struct fb_device fb15=x555; fb15.bpp=15;
+    assert(!screen_open(s,&fb15,1024,768,16,4,false));
+    depth_refused(s,&fb15,1024,768,32,false);
+    assert(drm_depth_matches(&fb15,16) && !drm_depth_matches(&fb15,15) && drm_depth_matches(&fb32,32) &&
+        !drm_depth_matches(&fb32,24) && !drm_depth_matches(NULL,16));
     /* the pure admission */
     assert(drm_screen_lease(&fb,true,false,1024,768,16,false) && !drm_screen_lease(NULL,true,false,1024,768,16,false) &&
         !drm_screen_lease(&fb,false,false,1024,768,16,false) && !drm_screen_lease(&fb,true,true,1024,768,16,false) &&
         !drm_screen_lease(&fb,true,false,0,0,16,false));
+    /* fx-d3d89 round 4: an OPEN without a format takes the family's own layout, which must be at the screen's
+     * depth: a reply of another depth is closed and refused (-EOPNOTSUPP, no quarantine), one at the depth opens. */
+    d.open=reply_bits_open;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=640,.height=480,.bytes=sizeof(info)};
+    unsigned closes=m.closes;
+    reply_bits=16;
+    assert(drm_dispatch_lease(s,10,&a,&info,sizeof(info),&fb32)==-EOPNOTSUPP && !s->drm && m.closes==closes+1 &&
+        !s->quarantined && s->admission);
+    reply_bits=32;
+    assert(!drm_dispatch_lease(s,10,&a,&info,sizeof(info),&fb32) && s->drm && info.color_bits==32);
+    struct ciuki_w32_render3d_args c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+    assert(!drm_dispatch(s,10,&c,NULL,0,&fb32,true) && !s->drm);
+    d.open=screen_open_device;
     free(s);
     puts("fx-q3scanout DRM framework: screen_lease for the present lease's client at the leased mode, format and layout only "
          "(never a window drawable, the desktop, a smaller mode, a RAM shadow or a converted frame), set for the OPEN alone, "
          "PRESENT still one driver call PASS");
+    puts("fx-d3d89 round 4 DRM framework: an OPEN of another colour depth than the screen (lease or window; 15 bpp is "
+         "16-bit) refused -EOPNOTSUPP before the driver, without quarantine, QUERY still answered; a format-less OPEN "
+         "whose layout is of another depth closed and refused PASS");
 }
 
 int main(void) {

@@ -205,7 +205,8 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     open_sequence_note(a); /* fx-i740 round 6 */
     glfast_exchange(a);
     if(glfast_fail_read && a->kind==CIUKI_DRM_READ) return -5;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
+    /* fx-d3d89 round 4: the screen at the model's display depth (drm.c refuses another drawable depth at OPEN). */
+    struct fb_device fb={.width=640,.height=480,.bpp=(uint8_t)display_bpp,.generation=model.generation};
     /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
      * 2D activation answered EBUSY (w32_render3d_call native prepare). */
     if(a->kind==CIUKI_DRM_OPEN && model.open_busy) { model.open_busy--; return -16; }
@@ -220,7 +221,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
          * when the family's DRM driver has no present_window (drm.c). */
         if(a->kind==CIUKI_DRM_OPEN && lease && drm_window_open_refused(model.service)) { window_refusals++; return -95; }
         if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
-            struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
+            struct fb_device screen={.width=1024,.height=768,.bpp=(uint8_t)display_bpp,.generation=model.generation};
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,740,530}}};
             return lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
         }

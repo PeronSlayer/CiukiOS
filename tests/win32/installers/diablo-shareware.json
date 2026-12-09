@@ -23,7 +23,7 @@
       "run": "D:\\DIRECTX3\\DIRECTX\\DXSETUP.EXE",
       "arguments": "",
       "expect_records": [
-        "installer dxsetup already-installed-4.07.00.0716"
+        "installer dxsetup already-installed-4.08.01.0881"
       ]
     }
   ],

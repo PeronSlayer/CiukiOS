@@ -53,6 +53,8 @@ extern void d3d_native_check_draw(int);
 extern void d3d_native_check_legacy(unsigned);
 extern void d3d_native_check_compressed(void);
 extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
+extern void d3d_native_flip_scope(int); /* fx-d3d89 round 3 */
+extern int d3d_native_planes(void); /* fx-d3d89 round 3: the family presents a selected plane */
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
 extern void d3d_native_window_blt(int); /* fx-d3dsav round 3: windowed D3D7 Blt bracket (round 4: route modes) */
@@ -65,6 +67,9 @@ extern int d3d_no_window_present;
 extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
 extern unsigned d3d_native_driver(void);
+extern unsigned d3d_native_pci_vendor(void),d3d_native_pci_device(void),d3d_native_vram_bytes(void),
+    d3d_native_display_queries(void); /* fx-d3d89 round 2: the board (mesa_common.inc) */
+extern const char *d3d_native_adapter_name(void),*d3d_native_wined3d_description(void),*d3d_native_wined3d_driver(void);
 extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain; round 3: D3D7 DDSCL_NORMAL + clipper */
 /* fx-d3dsav round 6: the family renders windowed (Savage at 32 bpp), and the
  * window regions USER was asked for (none where it does not). */
@@ -81,6 +86,14 @@ extern unsigned long long d3d_native_attachment_total(void);
 /* fx-d3dsav round 12: the texture on unit 0 (RGBA level 0) and its GL name. */
 extern unsigned d3d_native_unit0_texture(unsigned char *,unsigned,unsigned *,unsigned *);
 extern unsigned d3d_mode_w,d3d_mode_h; /* platform.c */
+/* fx-d3d89: the mode-change Reset step (platform.c: the facade's display
+ * mode follows ChangeDisplaySettingsExW while tracked; mesa_common.inc: the
+ * boundary's DRM open follows the display mode, its last open size). */
+extern void d3d_native_track_display_mode(int);
+extern int d3d_native_mode_changes(void);
+extern unsigned d3d_native_opens(void);
+extern void d3d_native_open_size(unsigned *,unsigned *);
+extern unsigned d3d_display_changes;
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
 static const struct vertex quad[]={
     {0,0,.25,1,0x80ffffff,0,0,0,0},{320,0,.25,1,0x80ffffff,1,0,1,0},
@@ -321,10 +334,19 @@ static void draw7(IDirect3DDevice7 *device) {
     CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
     CHECK(CALL(EndScene));
 }
+/* fx-d3d89 round 3: every Flip of the scene inside the counted scope of
+ * Wine's blit route (mesa_common.inc d3d_native_flip_scope; empty on a family
+ * with selected planes). */
+static HRESULT flip_scoped(IDirectDrawSurface7 *surface,IDirectDrawSurface7 *target,DWORD flags) {
+    d3d_native_flip_scope(1);
+    HRESULT hr=IDirectDrawSurface7_Flip(surface,target,flags);
+    d3d_native_flip_scope(0);
+    return hr;
+}
 static void flip7(IDirect3DDevice7 *device,IDirectDrawSurface7 *primary,unsigned *flip_count) {
     draw7(device);d3d_scene_cost();d3d_native_check_draw(!(*flip_count&1));
     unsigned before=d3d_native_selected_presents(),presented=d3d_native_presents();
-    CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+    CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
     assert(d3d_native_presents()==presented+1);
     d3d_native_check_flip(before,!(*flip_count&1));(*flip_count)++;d3d_scene_cost();
 }
@@ -342,7 +364,8 @@ static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSur
      * texture GL_BACK, as at CreateDevice (flip_count 0). */
     flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
     assert(d3d_native_window_requests()==requests);
-    puts("PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new swapchain, selected-plane Flips");
+    printf("PASS D3D7 SetCooperativeLevel again with the device: the flip chain %s\n",
+        d3d_native_planes()?"bound to the new swapchain, selected-plane Flips":"presented by Wine's blit (no selected plane on this family)");
     if(d3d_native_window_rendering()) return;
     unsigned presented=d3d_native_presents();
     LONG_PTR style=GetWindowLongPtrA((HWND)7,GWL_STYLE);
@@ -355,7 +378,7 @@ static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSur
     assert(GetWindowLongPtrA((HWND)7,GWL_STYLE)==(WS_OVERLAPPEDWINDOW|WS_VISIBLE)); /* the window's own style again */
     assert(IDirectDraw7_TestCooperativeLevel(dd)==DD_OK);
     assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
-    assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+    assert(flip_scoped(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
     /* The device keeps its swapchain: state calls and draws answer, nothing
      * is presented and no window region is asked for. */
     DWORD value=0;CHECK(CALL(GetRenderState,STATE(ZENABLE),&value));assert(value==D3DZB_TRUE);
@@ -373,7 +396,8 @@ static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSur
     CHECK(CALL(GetRenderTarget,&current));assert(current==target);IDirectDrawSurface7_Release(current);
     flip_count=0;flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
     assert(d3d_native_window_requests()==requests);
-    puts("PASS D3D7 back to full screen with the same device: chain restored and bound again, selected-plane Flips");
+    printf("PASS D3D7 back to full screen with the same device: chain restored and %s\n",
+        d3d_native_planes()?"bound again, selected-plane Flips":"presented by Wine's blit (no selected plane on this family)");
 }
 #endif
 
@@ -723,12 +747,138 @@ static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
     unsigned flip_count=0;
     flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
     assert(d3d_native_window_requests()==requests);
-    printf("PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, "
-        "%u selected-plane Flips\n",windowed?"windowed device":"full screen",flip_count);
+    printf("PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain %s, "
+        "%u %s Flips\n",windowed?"windowed device":"full screen",d3d_native_planes()?"bound":"presented by Wine's blit",
+        flip_count,d3d_native_planes()?"selected-plane":"blit");
     IDirect3DDevice7_Release(device);
     IDirectDrawSurface7_Release(back_depth);IDirectDrawSurface7_Release(back);IDirectDrawSurface7_Release(primary);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
     IDirectDrawSurface7_Release(sprite);IDirectDrawSurface7_Release(texture);
+}
+#endif
+
+#if D3D_VERSION != 7
+/* fx-d3d89: a full-screen mode change through Reset, as a Direct3D 8 game
+ * changes its resolution. Microsoft's IDirect3DDevice8::Reset / IDirect3D-
+ * Device9::Reset reset "the type, size, and format of the swap chain"; the
+ * adapter lists the full-screen modes (GetAdapterModeCount/EnumAdapterModes).
+ * GTA III's RenderWare skeleton requires a 640x480 mode among them (re3
+ * src/skel/win/win.cpp psSelectDevice: "Cannot find 640x480 video mode").
+ * Here: 640x480 is listed in the back buffer's format, Reset to it changes
+ * the display mode, the GL client reopens at that size under the lease, the
+ * device draws and presents there with its managed texture kept, and a
+ * Reset back to the first mode does the same. */
+/* fx-d3d89: blend caps reported truthfully. Every source and destination
+ * factor the device advertises (D3DCAPS8/9 SrcBlendCaps, DestBlendCaps:
+ * D3DPBLENDCAPS bit 1<<(n-1) for D3DBLEND n = ZERO 1 .. BOTHINVSRCALPHA 13;
+ * Direct3D 9's BLENDFACTOR bit covers BLENDFACTOR 14 and INVBLENDFACTOR 15)
+ * validates (ValidateDevice D3D_OK, one pass) and draws in hardware: no GL
+ * error, no software fallback, no rejected packet (d3d_scene_cost). Source
+ * factors are drawn against DESTBLEND INVSRCALPHA, destination factors under
+ * SRCBLEND ONE (BOTH* source factors override DESTBLEND, D3DBLEND). The
+ * factors the device does not advertise are listed. */
+static void blend_sweep89(TYPE(IDirect3DDevice) *device,DWORD src_caps,DWORD dst_caps,TYPE(IDirect3DTexture) *texture)
+{
+    static const char *const names[]={"","ZERO","ONE","SRCCOLOR","INVSRCCOLOR","SRCALPHA","INVSRCALPHA","DESTALPHA",
+        "INVDESTALPHA","DESTCOLOR","INVDESTCOLOR","SRCALPHASAT","BOTHSRCALPHA","BOTHINVSRCALPHA","BLENDFACTOR","INVBLENDFACTOR"};
+    char missing[2][192]={"",""},refused[192]="";unsigned drawn[2]={0,0},zero_pairs=0;
+    vertex_state(device);
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetTexture,0,(void *)texture));
+    /* One stage, GL_MODULATE on colour and alpha: valid with blending on
+     * every family, the legacy texture environments included. */
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLORARG1,D3DTA_TEXTURE));CHECK(CALL(SetTextureStageState,0,D3DTSS_COLORARG2,D3DTA_DIFFUSE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE));
+    CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));CHECK(CALL(SetTextureStageState,1,D3DTSS_ALPHAOP,D3DTOP_DISABLE));
+    CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),TRUE));
+    for(unsigned side=0;side<2;side++) {
+        const DWORD caps=side?dst_caps:src_caps,last=D3D_VERSION==9?15:13;
+        for(DWORD f=1;f<=last;f++) {
+            const DWORD bit=f<=13?1u<<(f-1):0x2000u /* D3DPBLENDCAPS_BLENDFACTOR */;
+            if(!(caps&bit)) { strcat(missing[side],missing[side][0]?",":"");strcat(missing[side],names[f]);continue; }
+            CHECK(CALL(SetRenderState,STATE(SRCBLEND),side?D3DBLEND_ONE:f));
+            CHECK(CALL(SetRenderState,STATE(DESTBLEND),side?f:D3DBLEND_INVSRCALPHA));
+            DWORD passes=0;HRESULT hr=CALL(ValidateDevice,&passes);
+            if(hr!=D3D_OK)fprintf(stderr,"D3D%d blend %s %s: ValidateDevice %08x\n",D3D_VERSION,side?"DESTBLEND":"SRCBLEND",names[f],(unsigned)hr);
+            assert(hr==D3D_OK && passes==1);
+            CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+            printf("D3D%d blend %s %s\n",D3D_VERSION,side?"DESTBLEND":"SRCBLEND",names[f]);d3d_scene_cost();drawn[side]++;
+            if(side) continue;
+            /* The same source factor over DESTBLEND ZERO: a pair the HAL may
+             * refuse (ValidateDevice D3DERR_CONFLICTINGRENDERSTATE, e.g. the
+             * Matrox blender's SRCALPHASAT/ZERO); validated, it draws in
+             * hardware. */
+            CHECK(CALL(SetRenderState,STATE(DESTBLEND),D3DBLEND_ZERO));
+            passes=0xdeadbeef;hr=CALL(ValidateDevice,&passes);
+            if(hr!=D3D_OK) {
+                assert(hr==D3DERR_CONFLICTINGRENDERSTATE && passes==0xdeadbeef);
+                strcat(refused,refused[0]?",":"");strcat(refused,names[f]);continue;
+            }
+            assert(passes==1);
+            CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+            printf("D3D%d blend SRCBLEND %s DESTBLEND ZERO\n",D3D_VERSION,names[f]);d3d_scene_cost();zero_pairs++;
+        }
+    }
+    CHECK(CALL(SetRenderState,STATE(SRCBLEND),D3DBLEND_SRCALPHA));CHECK(CALL(SetRenderState,STATE(DESTBLEND),D3DBLEND_INVSRCALPHA));
+    CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),FALSE));CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d advertised blend factors draw in hardware: src caps=%08lx drawn=%u unadvertised=%s; dest caps=%08lx drawn=%u unadvertised=%s; source over ZERO drawn=%u refused=%s\n",
+        D3D_VERSION,(unsigned long)src_caps,drawn[0],missing[0][0]?missing[0]:"none",(unsigned long)dst_caps,drawn[1],missing[1][0]?missing[1]:"none",
+        zero_pairs,refused[0]?refused:"none");
+}
+static void mode_reset89(TYPE(IDirect3D) *d3d,TYPE(IDirect3DDevice) *device,D3DPRESENT_PARAMETERS pp,TYPE(IDirect3DTexture) *texture)
+{
+    if(!d3d_native_mode_changes() || d3d_mode_w==640) return;
+    const unsigned first_w=pp.BackBufferWidth,first_h=pp.BackBufferHeight;
+    int listed=0;
+#if D3D_VERSION == 8
+    UINT modes=IDirect3D8_GetAdapterModeCount(d3d,0);
+    for(UINT i=0;i<modes;i++) {
+        D3DDISPLAYMODE m;CHECK(IDirect3D8_EnumAdapterModes(d3d,0,i,&m));
+        if(m.Width==640 && m.Height==480 && m.Format==pp.BackBufferFormat)listed=1;
+    }
+#else
+    UINT modes=IDirect3D9_GetAdapterModeCount(d3d,0,pp.BackBufferFormat);
+    for(UINT i=0;i<modes;i++) {
+        D3DDISPLAYMODE m;CHECK(IDirect3D9_EnumAdapterModes(d3d,0,pp.BackBufferFormat,i,&m));
+        if(m.Width==640 && m.Height==480 && m.Format==pp.BackBufferFormat)listed=1;
+    }
+#endif
+    assert(listed);
+    d3d_native_track_display_mode(1);
+    for(unsigned pass=0;pass<2;pass++) {
+        const unsigned w=pass?first_w:640,h=pass?first_h:480;
+        unsigned changes=d3d_display_changes,opens=d3d_native_opens(),presented=d3d_native_presents();
+        pp.BackBufferWidth=w;pp.BackBufferHeight=h;
+        CHECK(CALL(Reset,&pp));CHECK(CALL(TestCooperativeLevel));
+        assert(d3d_display_changes>changes && d3d_mode_w==w && d3d_mode_h==h);
+        TYPE(IDirect3DSurface) *back;
+#if D3D_VERSION == 8
+        CHECK(CALL(GetBackBuffer,0,D3DBACKBUFFER_TYPE_MONO,&back));
+#else
+        CHECK(CALL(GetBackBuffer,0,0,D3DBACKBUFFER_TYPE_MONO,&back));
+#endif
+        D3DSURFACE_DESC desc;CHECK(DX(Surface,GetDesc)(back,&desc));DX(Surface,Release)(back);
+        assert(desc.Width==w && desc.Height==h && desc.Format==pp.BackBufferFormat);
+        D3DLOCKED_RECT lock;CHECK(DX(Texture,LockRect)(texture,0,&lock,NULL,D3DLOCK_READONLY));check_texture(lock.pBits,lock.Pitch);
+        CHECK(DX(Texture,UnlockRect)(texture,0));
+        vertex_state(device);
+        CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+        CHECK(CALL(SetTexture,0,(void *)texture));
+        CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+        CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+        CHECK(CALL(Present,NULL,NULL,NULL,NULL));
+        unsigned open_w=0,open_h=0;d3d_native_open_size(&open_w,&open_h);
+        printf("D3D%d mode Reset %ux%u: display changes=%u client opens=%u open=%ux%u presents=%u\n",D3D_VERSION,w,h,
+            d3d_display_changes-changes,d3d_native_opens()-opens,open_w,open_h,d3d_native_presents()-presented);
+        assert(d3d_native_opens()>opens && open_w==w && open_h==h && d3d_native_presents()>presented);
+        d3d_scene_cost();
+    }
+    d3d_native_track_display_mode(0);
+    CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d full-screen mode change through Reset: 640x480 listed, display mode, lease and client at the new size, draw and present, managed texture kept, back to %ux%u\n",
+        D3D_VERSION,first_w,first_h);
 }
 #endif
 
@@ -856,6 +1006,20 @@ void scene(void) {
         printf("D3D7 ddcaps2=%08lx\n",(unsigned long)hal.dwCaps2);
         assert(!!(hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
         assert(!!(hal.dwCaps2&DDCAPS2_PRIMARYGAMMA)==(d3d_native_driver()==1));
+        /* fx-d3d89 round 2: the board through Wine's DirectDraw too: the
+         * identifier and the video memory (total less the desktop's frame
+         * buffer, ddraw7_GetAvailableVidMem). */
+        DDDEVICEIDENTIFIER2 id;memset(&id,0,sizeof(id));
+        CHECK(IDirectDraw7_GetDeviceIdentifier(dd,&id,0));
+        DDSCAPS2 vidcaps={.dwCaps=DDSCAPS_VIDEOMEMORY|DDSCAPS_LOCALVIDMEM};DWORD total=0,avail=0;
+        CHECK(IDirectDraw7_GetAvailableVidMem(dd,&vidcaps,&total,&avail));
+        printf("D3D7 adapter vendor=%04lx device=%04lx description=\"%s\" driver=\"%s\" vidmem total=%lu free=%lu\n",
+            (unsigned long)id.dwVendorId,(unsigned long)id.dwDeviceId,id.szDescription,id.szDriver,
+            (unsigned long)total,(unsigned long)avail);
+        assert(id.dwVendorId==d3d_native_pci_vendor() && id.dwDeviceId==d3d_native_pci_device());
+        assert(!strcmp(id.szDescription,d3d_native_wined3d_description()));
+        assert(total>0 && total<d3d_native_vram_bytes() && total+d3d_mode_w*d3d_mode_h*4u>=d3d_native_vram_bytes());
+        assert(avail<=total);
     }
     if(d3d_windowed && !d3d_native_window_rendering()) windowed_refused7(dd,d3d);
     DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
@@ -963,14 +1127,23 @@ void scene(void) {
     }
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
     TYPE(D3DCAPS) caps;CHECK(CALL(GetDeviceCaps,&caps));
-    if(legacy_i740()) {
+    {
         /* fx-i740 round 7: the Intel740's own identity in WineD3D (fx-i740 round 6,
-         * ciuki-platform.patch CARD_INTEL_I740: gfx.inf's device description) */
+         * ciuki-platform.patch CARD_INTEL_I740: gfx.inf's device description).
+         * fx-d3d89 round 2: every family's own board, from the kernel's display
+         * record through opengl32's gl_adapter_query (never a card guessed from
+         * the GL strings), and the board's video memory. */
         TYPE(D3DADAPTER_IDENTIFIER) id;memset(&id,0,sizeof(id));
         CHECK(DX(,GetAdapterIdentifier)(d3d,0,0,&id));
         printf("D3D%d adapter vendor=%04lx device=%04lx description=\"%s\" driver=\"%s\"\n",D3D_VERSION,
             (unsigned long)id.VendorId,(unsigned long)id.DeviceId,id.Description,id.Driver);
-        assert(id.VendorId==0x8086 && id.DeviceId==0x7800 && !strcmp(id.Description,"Intel740 Win9x PV4.0"));
+        assert(id.VendorId==d3d_native_pci_vendor() && id.DeviceId==d3d_native_pci_device());
+        assert(!strcmp(id.Description,d3d_native_wined3d_description()));
+        assert(!strcmp(id.Driver,d3d_native_wined3d_driver()));
+        assert(d3d_native_display_queries()>0); /* the kernel's record, not the GL strings */
+        UINT texture_mem=CALL(GetAvailableTextureMem);
+        printf("D3D%d texture memory=%u of %u\n",D3D_VERSION,texture_mem,d3d_native_vram_bytes());
+        assert(texture_mem>0 && texture_mem<=d3d_native_vram_bytes());
     }
     check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
         caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);
@@ -1119,14 +1292,18 @@ void scene(void) {
         if(d3d_readback)application_readback(target);
         if(!d3d_draw_only) {
             if(d3d_unbound_flip) {
-                assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_UNSUPPORTED);
-                assert(d3d_native_presents()==presented && !d3d_native_selected_presents());
-                d3d_scene_cost();puts("PASS unmatched flip chain rejected without presentation or attachment access");
+                /* fx-d3d89 round 3: a chain the drawable does not hold is
+                 * presented as Wine presents a Flip without page flipping
+                 * (no longer DDERR_UNSUPPORTED): one swap, no selected plane. */
+                CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
+                assert(d3d_native_presents()==presented+1 && !d3d_native_selected_presents());
+                assert(strstr(d3d_native_diag_records(),"direct3d:flip-blit;"));
+                d3d_scene_cost();puts("PASS unmatched flip chain presented by Wine's blit and the swap, no selected plane");
                 goto release_d3d7;
             }
             assert(d3d_native_presents()==presented); /* Front-plane draws stay private too. */
             unsigned before=d3d_native_selected_presents();
-            CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+            CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
             assert(d3d_native_presents()==presented+1);
             d3d_native_check_flip(before,!(flip_count++&1));
         }
@@ -1212,7 +1389,7 @@ void scene(void) {
     d3d_native_lease(0);d3d_native_focus(0);
     assert(IDirectDraw7_TestCooperativeLevel(dd)==DDERR_NOEXCLUSIVEMODE);
     assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
-    assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+    assert(flip_scoped(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
     assert(d3d_native_presents()==before_loss);
     d3d_native_lease(1);d3d_native_focus(1);
     CHECK(IDirectDraw7_TestCooperativeLevel(dd));
@@ -1228,18 +1405,18 @@ void scene(void) {
     if(d3d_readback)application_readback(target);
     if(!d3d_draw_only) {
         unsigned before=d3d_native_selected_presents();
-        CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+        CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
         d3d_native_check_flip(before,!(flip_count++&1));
         assert(d3d_native_presents()>before_loss);d3d_scene_cost();
         /* Exercise the real target override and NOVSYNC route without
          * changing the rendering state or requesting any CPU readback. */
         before=d3d_native_selected_presents();
-        CHECK(IDirectDrawSurface7_Flip(primary,target,DDFLIP_NOVSYNC));
+        CHECK(flip_scoped(primary,target,DDFLIP_NOVSYNC));
         d3d_native_check_flip(before,!(flip_count++&1));d3d_scene_cost();
         before=d3d_native_selected_presents();
         unsigned displayed=d3d_native_presents();
         d3d_native_fail_present(1);
-        assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+        assert(flip_scoped(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
         flip_count++; /* Wine rotates resource parents before Present. */
         assert(d3d_native_selected_presents()==before && d3d_native_presents()==displayed);
         assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
@@ -1250,7 +1427,7 @@ void scene(void) {
         CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
         CHECK(CALL(EndScene));
         d3d_scene_cost();d3d_native_check_draw(!(flip_count&1));
-        CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+        CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
         d3d_native_check_flip(before,!(flip_count++&1));d3d_scene_cost();
         puts("PASS D3D7 transport failure becomes SURFACELOST, selector consumed, Restore and Flip recover");
     }
@@ -1339,6 +1516,8 @@ release_d3d7:
     CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
     CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>before_loss);
     d3d_scene_cost();CHECK(CALL(SetTexture,0,NULL));
+    blend_sweep89(device,caps.SrcBlendCaps,caps.DestBlendCaps,texture); /* fx-d3d89 */
+    mode_reset89(d3d,device,pp,texture); /* fx-d3d89 */
     DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);
 #if D3D_VERSION == 9
     ex_reset9(); /* fx-d3dsav round 8 */

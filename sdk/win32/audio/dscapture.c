@@ -2,6 +2,9 @@
  * Original implementation. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "audio.h"
 #include <ciuki/abi.h>
+#ifndef W32_HOST_MODEL
+#include <w32/kernel32.h> /* fx-dsnotify: position tables from the process heap */
+#endif
 #define DC_INVALID ((int32_t)0x80070057)
 #define DC_CALL ((int32_t)0x88780032)
 #define DC_DRIVER ((int32_t)0x88780078)
@@ -29,7 +32,7 @@ struct dc_buffer {
   uint32_t refs, bytes, cursor, phase, running, looping, failed, locked, flags;
   void *lock1, *lock2;
   uint32_t bytes1, bytes2, notifications;
-  struct wa_notify positions[WA_NOTIFICATIONS];
+  struct wa_notify *positions; /* fx-dsnotify: sorted, see dc_notifications */
   struct wa_format format;
   int fd;
   uint8_t data[];
@@ -96,12 +99,40 @@ static uint32_t W32API dc_add(struct dc_com *c) {
   CiukiAudioUnlock();
   return r;
 }
+/* fx-dsnotify: a capture buffer's position table, allocated to the count
+ * given (Wine 10.0 dlls/dsound/capture.c
+ * IDirectSoundNotifyImpl_SetNotificationPositions), from the program's
+ * process heap like DirectSound's buffer tables. */
+static void *dc_table_alloc(uint32_t bytes) {
+#ifdef W32_HOST_MODEL
+  return wa_alloc(bytes);
+#else
+  return HeapAlloc(GetProcessHeap(), 0, bytes);
+#endif
+}
+static void dc_table_free(void *p) {
+  if (!p)
+    return;
+#ifdef W32_HOST_MODEL
+  wa_free(p);
+#else
+  HeapFree(GetProcessHeap(), 0, p);
+#endif
+}
+/* The positions in [first, first+bytes), or the stop positions when BYTES is
+ * zero, in offset order: binary search in the sorted table, so a frame costs
+ * no more than the positions it crosses. */
 static void dc_signal(struct dc_buffer *b, uint32_t first, uint32_t bytes) {
-  for (unsigned i = 0; i < b->notifications; i++) {
-    uint32_t at = b->positions[i].offset;
-    if ((at == WA_STOP && !bytes) ||
-        (at != WA_STOP && bytes && at >= first && at - first < bytes))
-      SetEvent((void *)b->positions[i].event);
+  uint32_t n = b->notifications;
+  if (!n)
+    return;
+  uint32_t finite = wa_notify_lower(b->positions, n, WA_STOP);
+  uint32_t k = bytes ? wa_notify_lower(b->positions, finite, first) : finite;
+  for (; k < n; k++) {
+    uint32_t at = b->positions[k].offset;
+    if (bytes ? at == WA_STOP || at - first >= bytes : at != WA_STOP)
+      break;
+    SetEvent((void *)b->positions[k].event);
   }
 }
 static int32_t dc_halt(struct dc_buffer *b) {
@@ -131,6 +162,8 @@ static uint32_t W32API dc_release(struct dc_com *c) {
     if (!r) {
       b->notifications = 0;
       (void)dc_halt(b);
+      dc_table_free(b->positions); /* fx-dsnotify */
+      b->positions = 0;
       dc_close(b->fd);
       dc_active = 0;
       dc_release(&b->device->com);
@@ -376,25 +409,43 @@ static int32_t W32API dc_stop(struct dc_com *c) {
   CiukiAudioUnlock();
   return r;
 }
+/* fx-dsnotify: up to DSBNOTIFICATIONS_MAX positions per capture buffer, in
+ * a table allocated to the count given and sorted like DirectSound's
+ * (wa_notify_sort); DSERR_INVALIDPARAM above that, for a missing array, a
+ * null event or an offset past the buffer; DSERR_INVALIDCALL while
+ * capturing; DSERR_OUTOFMEMORY without memory. */
 static int32_t W32API dc_notifications(struct dc_com *c, uint32_t count,
                                        const struct wa_notify *p) {
-  if (count > WA_NOTIFICATIONS || (count && !p))
+  if (count > WA_NOTIFICATIONS_MAX || (count && !p))
     return DC_INVALID;
-  CiukiAudioLock();
   struct dc_buffer *b = c->owner;
+  for (unsigned i = 0; i < count; i++)
+    if (!p[i].event || (p[i].offset != WA_STOP && p[i].offset >= b->bytes))
+      return DC_INVALID;
+  struct wa_notify *table = 0;
+  if (count) {
+    table = dc_table_alloc(count * sizeof(*table));
+    struct wa_notify *scratch =
+        table ? dc_table_alloc(count * sizeof(*table)) : 0;
+    if (!scratch) {
+      dc_table_free(table);
+      return DC_NOMEM;
+    }
+    w32_copy(table, p, count * sizeof(*table));
+    wa_notify_sort(table, scratch, count);
+    dc_table_free(scratch);
+  }
+  CiukiAudioLock();
   if (b->running) {
     CiukiAudioUnlock();
+    dc_table_free(table);
     return DC_CALL;
   }
-  for (unsigned i = 0; i < count; i++)
-    if (!p[i].event || (p[i].offset != WA_STOP && p[i].offset >= b->bytes)) {
-      CiukiAudioUnlock();
-      return DC_INVALID;
-    }
-  if (count)
-    w32_copy(b->positions, p, count * sizeof(*p));
+  struct wa_notify *old = b->positions;
+  b->positions = table;
   b->notifications = count;
   CiukiAudioUnlock();
+  dc_table_free(old);
   return 0;
 }
 static int32_t W32API dc_fx_status(struct dc_com *c, uint32_t count,

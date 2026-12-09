@@ -653,6 +653,15 @@ BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
       return 0;
     if (!source)
       return 1;
+  } else if (!gl_mesa_present_planes(c)) {
+    /* fx-d3d89 round 3: a full-screen context whose family presents no
+     * selected plane (abi.h CIUKI_DRM_INFO_PRESENT_PLANE absent: Rage 128,
+     * SiS, Mach64, Radeon, tdfx) refuses the selection and WineD3D's probe
+     * (source 0, wined3d_swapchain_bind_drawable). DirectDraw's flip chain
+     * then stays unbound and Wine presents each Flip as it does without page
+     * flipping: a copy of the new front surface into the swapchain's back
+     * buffer and the ordinary swap (ddraw_surface_update_frontbuffer). */
+    return 0;
   }
   c->mesa_independent_planes = 1;
   c->mesa_present_source = source;

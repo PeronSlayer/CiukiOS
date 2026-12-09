@@ -19,22 +19,22 @@
     "ddraw.dll": {
       "base": 1965621248,
       "license": "LGPL-2.1-or-later",
-      "sha256": "33d457dc7d5cda81fdf6cf9a565bf7a2e1222e6243180bdfbfd6d74a9285f935",
-      "size_of_image": 360448,
+      "sha256": "9bf64c9b699e84f2424491bac5f9d96c739e60a9afd1ee7b92fb418478690925",
+      "size_of_image": 364544,
       "staged_name": "wineddraw.dll"
     },
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "e340a867a59f6f841652788d8390d70e784ed806cb7a64f6a81ce52193359814",
-      "size_of_image": 2297856,
+      "sha256": "ccb1d90bfac907e8c1a29ddcd8a5d10a114363c90cb65e5e99d7fd71a8fa6ca4",
+      "size_of_image": 2301952,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "885c97e9d020fff559cb7ce3628862e2fb074a1c68ad14124014b1ec8da6aea5",
-  "recipe_sha256": "a1771dbe2f13d47163d045294afa588c3a515060cbfbd04d84c92139bacaab09",
+  "platform_patch_sha256": "ed159c327317604f10cf799905ebd4087a62a17a996cc813b2a3284eb7ad3823",
+  "recipe_sha256": "7e478793ab70daf16353a7253937ea3fb78824f535ed1d27658a37149b02dc86",
   "runtime_qualified": false,
   "schema": 1,
   "selection": "The authored ddraw.dll keeps public DirectDraw/Direct3D identities, surfaces, palettes, clippers and display ownership. Supported root QI is static; operations lazily use per-root private Wine views through ciuki_ddraw_provider (fx-d3dquery). Later primary-display factories remain authored. d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) keeps its explicit Wine entry policy. Without a GL adapter, Direct3D root interfaces remain available, with no HAL devices; Direct3D 8/9 use the NO3D adapter (device creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board (opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board's module, DirectDraw's non-display device, also beside a primary adapter without 3D",

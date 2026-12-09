@@ -2719,12 +2719,15 @@ static void family89(void)
     assert(!savage3d_backend()->qualified(observed3,fb3.generation));
     assert(savage3d_backend()->drm_qualified(observed3,fb3.generation));
     struct ciuki_drm_info info;
+    /* fx-d3d89 round 4: the RGB565 client opens on a 16 bpp mode of the same screen (drm.c refuses a 16-bit
+     * drawable on a 32 bpp one at OPEN, before the family's own zpp != cpp check below could answer). */
+    struct fb_device fb16=fb3; fb16.bpp=16; fb16.pitch=2048; fb16.size=2048u*768u;
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
         .generation=fb3.generation,.width=640,.height=480,.format=16,.levels=24,.bytes=sizeof(info)};
-    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);   /* zpp != cpp */
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb16,true)==-EOPNOTSUPP && !client->drm);   /* zpp != cpp */
     assert(!size_of(FAMILY_KEY89));
     a.levels=16; a.token=CIUKI_DRM_DESKTOP_TOKEN; mesa_client3=true;
-    int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb16,true);
     if (opened) fprintf(stderr,"family89 open=%d\n",opened);
     assert(!opened && client->drm && info.chipset==1 && info.color_bits==16 && info.depth_bits==16);
     assert(size_of(FAMILY_KEY89));   /* the session attempt is on disk */
@@ -2734,7 +2737,7 @@ static void family89(void)
     assert(!size_of(FAMILY_KEY89));   /* ended by the clean close */
     assert(!shadow_attempts3 && observed3->present_overlap);
     a.token=11;
-    assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true));
+    assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb16,true));
     assert(engine3.shadow_on && shadow_enables3==1 && shadow_attempts3==1);
     mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=false;
     assert(shadow_attempts3==2 && !size_of(FAMILY_KEY89));

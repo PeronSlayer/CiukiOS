@@ -120,6 +120,11 @@ int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_rende
  * source rows inside plane_bytes at plane_pitch) and -EINVAL writes nothing; -EOPNOTSUPP without a linear scanout
  * mapping (fb->mapped; a RAM shadow, fb->windowed, is refused). The pure per-pixel functions are exported for the
  * tests; drm_present_conversion is drm_frame_conversion for the service's bound family. */
+/* fx-d3d89 round 4 (lead decision 3): a drawable's colour bits (16 or 32) are the screen's depth; a 15 bpp
+ * (X1R5G5B5) screen is a 16-bit one, its 5:5:5/5:6:5 difference being the family's converting copy above. OPEN
+ * refuses another pair for every family (drm.c, -EOPNOTSUPP, no quarantine: a request the device never saw is
+ * not a device fault, driver rule 1); no family converts between 16 and 32 bits. */
+bool drm_depth_matches(const struct fb_device *,uint32_t);
 #define DRM_CONVERT_NONE 0u
 #define DRM_CONVERT_0565_TO_1555 1u
 #define DRM_CONVERT_1555_TO_0565 2u

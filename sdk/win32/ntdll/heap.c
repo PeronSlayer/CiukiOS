@@ -74,23 +74,6 @@
 #undef RtlDeleteCriticalSection
 #include <w32/shims.h>
 
-/* A private heap's critical-section debug block (Wine's
- * RtlInitializeCriticalSectionEx allocates it from the process heap and
- * RtlDestroyHeap names it through DebugInfo->Spare[0]). Owned like kernel32
- * InitializeCriticalSectionEx's, so RtlDeleteCriticalSection frees it; when
- * the process heap cannot give one, a shared static block keeps DebugInfo
- * valid (it is never freed: not W32_CS_DEBUG_OWNED). */
-static void *wine_heap_debug_block(void) {
-    static wine_heap_cs_debug shared;
-    wine_heap_cs_debug *debug =
-        process_heap ? wine_RtlAllocateHeap(process_heap, HEAP_ZERO_MEMORY, sizeof(*debug)) : 0;
-    if (!debug)
-        return &shared;
-    debug->CreatorBackTraceIndex = W32_CS_DEBUG_OWNED;
-    debug->ProcessLocksList.Flink = debug->ProcessLocksList.Blink = &debug->ProcessLocksList;
-    return debug;
-}
-
 /* Wine's ERR channel (on by default under Wine): heap corruption and invalid
  * handles, at most 8 records per process. */
 void wine_heap_err(const char *format, ...) {

@@ -66,7 +66,9 @@ static void fill_info(struct ciuki_drm_info *info, const struct s3v_3d_mode *m, 
         .color_bits = 16, .depth_bits = 16, .heap_first = m->layout.back, .heap_bytes = end - m->layout.back,
         .front = 0, .back = m->layout.back, .depth = m->layout.depth, .color_pitch = m->pitch,
         .depth_pitch = m->pitch, .texture = m->layout.texture, .texture_bytes = m->layout.texture_bytes,
-        .aperture_pitch = buffers};
+        .aperture_pitch = buffers,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): drm_present_plane serves PRESENT_PLANE. */
+        .flags = CIUKI_DRM_INFO_PRESENT_PLANE};
 }
 
 static int settle(int e);

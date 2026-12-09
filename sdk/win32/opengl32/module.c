@@ -102,6 +102,7 @@ const char *gl_module_dll(uint32_t family) {
 }
 
 int gl_module_family_555(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128 || family == GL_MODULE_FAMILY_S3V; }
+int gl_module_presents_planes(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128; } /* fx-d3d89 round 3 */
 int gl_module_window16(uint32_t family) {
     return gl_module_family_555(family) || family == GL_MODULE_FAMILY_SAVAGE ||
            /* round 24: the classic DRI1 owners; round 25: SiS 300 and Unichrome included (their 3D owners qualify

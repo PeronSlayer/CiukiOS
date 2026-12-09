@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.win32 import census, stubs, upper_dlls as upper, win98_exports
+from scripts.win32 import census, dx_level, stubs, upper_dlls as upper, win98_exports
 from tests.host.win32.adapter import build as adapter
+DX_LEVEL = tuple(dx_level.level()[k] for k in ('major', 'minor', 'build', 'revision'))  # w32/dxlevel.h
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -57,7 +58,7 @@ class UpperDLLs(unittest.TestCase):
             pe = census.PE(raw)
             self.assertNotEqual(pe.entry, 0)
             self.assertEqual(pe.u32(pe.opt - 16), 0)  # COFF timestamp
-            self.assertEqual(stubs.image_version(raw), [4, 7, 0, 716])
+            self.assertEqual(stubs.image_version(raw), list(DX_LEVEL))
             names = {n for e in pe.exports() for n in e['names']}
             # fx-w32exports: the DirectX 5 DSETUP.DLL table at its ordinals.
             self.assertEqual(names, set(win98_exports.DSETUP_ORDINALS))
@@ -72,7 +73,7 @@ class UpperDLLs(unittest.TestCase):
         query.restype = ctypes.c_int32
         v, r = ctypes.c_uint32(), ctypes.c_uint32()
         self.assertEqual(query(ctypes.byref(v), ctypes.byref(r)), 1)
-        self.assertEqual((v.value, r.value), (0x40007, 716))
+        self.assertEqual((v.value, r.value), ((DX_LEVEL[0] << 16) | DX_LEVEL[1], (DX_LEVEL[2] << 16) | DX_LEVEL[3]))
         self.assertEqual(query(None, ctypes.byref(r)), 1)
         self.assertEqual(query(ctypes.byref(v), None), 1)
         self.assertEqual(query(None, None), 1)
@@ -197,7 +198,7 @@ class UpperDLLs(unittest.TestCase):
         header = directory / 'directsetup_store.h'
         header.write_text('static struct w32_builtin directsetup_store[] = {\n' + ''.join(
             '{' + ','.join([json.dumps(r['name']), json.dumps(str(self.a / r['name'])),
-                           json.dumps(r['sha256']), hex(r['base']), str(r['size']), '{4,7,0,716}']) + '},\n'
+                           json.dumps(r['sha256']), hex(r['base']), str(r['size']), '{%d,%d,%d,%d}' % DX_LEVEL]) + '},\n'
             for r in self.first) + '};\n')
         main = directory / 'main.c'
         main.write_text((Path(__file__).with_name('directsetup_adapter.c')).read_text())

@@ -2295,6 +2295,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_r3d_scissor.height", __builtin_offsetof(struct ciuki_r3d_scissor,height), 12u},
     {"offsetof.ciuki_r3d_draw.scissor", __builtin_offsetof(struct ciuki_r3d_draw,scissor), 28804u},
     {"constant.CIUKI_R3D_QUERY", CIUKI_R3D_QUERY, 1u},
+    {"constant.CIUKI_R3D_QUERY_SYSTEM_GL", CIUKI_R3D_QUERY_SYSTEM_GL, 1u}, /* fx-d3d89 round 4 */
     {"constant.CIUKI_R3D_OPEN", CIUKI_R3D_OPEN, 2u},
     {"constant.CIUKI_R3D_CLOSE", CIUKI_R3D_CLOSE, 3u},
     {"constant.CIUKI_R3D_RESOURCE", CIUKI_R3D_RESOURCE, 4u},
@@ -2351,6 +2352,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_drm_info.flags", (uint32_t)__builtin_offsetof(struct ciuki_drm_info, flags), 80u},
     {"constant.CIUKI_DRM_INFO_V1_BYTES", CIUKI_DRM_INFO_V1_BYTES, 80u},
     {"constant.CIUKI_DRM_INFO_PAGE_FLIP", CIUKI_DRM_INFO_PAGE_FLIP, 1u},
+    {"constant.CIUKI_DRM_INFO_PRESENT_PLANE", CIUKI_DRM_INFO_PRESENT_PLANE, 2u}, /* fx-d3d89 round 3 */
     {"sizeof.ciuki_drm_cmdbuf", (uint32_t)sizeof(struct ciuki_drm_cmdbuf), 16u},
     {"alignof.ciuki_drm_cmdbuf", (uint32_t)_Alignof(struct ciuki_drm_cmdbuf), 4u},
     {"offsetof.ciuki_drm_cmdbuf.command_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf, command_bytes), 0u},
@@ -8902,3 +8904,10 @@ _Static_assert(sizeof(struct ciuki_w32_native_identity)==268,"native identity ex
 _Static_assert(__builtin_offsetof(struct ciuki_w32_native_identity,pid)==0,"native identity pid");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_native_identity,endpoint)==4,"native identity endpoint");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_native_identity,path)==8,"native identity path");
+#include "../../sdk/win32/include/w32/dxlevel.h"
+/* fx-dxextras: the declared DirectX level (DX81Redist dxver.inf 4.08.01.0881)
+ * and the DirectXSetupGetVersion words derived from it. */
+_Static_assert(W32_DX_VERSION_MAJOR==4u&&W32_DX_VERSION_MINOR==8u&&W32_DX_VERSION_BUILD==1u&&W32_DX_VERSION_REVISION==881u,"fx-dxextras DirectX 4.08.01.0881");
+_Static_assert(W32_DX_VERSION_HIGH==0x00040008u&&W32_DX_SETUP_REVISION==0x00010371u,"fx-dxextras DirectXSetupGetVersion");
+_Static_assert(W32_DX_INSTALLED_LEVEL==8u,"fx-dxextras InstalledVersion level");
+_Static_assert(sizeof(W32_DX_VERSION_STRING)==13&&sizeof(W32_DX_GM_COLLECTION_PATH)==39,"fx-dxextras DirectX strings");

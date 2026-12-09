@@ -339,7 +339,9 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=c.chipset,.generation=s->generation,
         .width=c.width,.height=c.height,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,
-        .aperture_pitch=8192};
+        .aperture_pitch=8192,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): present_plane serves PRESENT_PLANE. */
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE};
     *out=NULL;if(a->kind==CIUKI_DRM_QUERY) return 0;
     int e=s->backend->reserve ? s->backend->reserve(d) : 0;
     if(e) return e;

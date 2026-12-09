@@ -234,6 +234,10 @@ static void scenario_riva128(void) {
     /* only the Riva 128's buffers are X1R5G5B5 (present.c lets its 15-bit lease through) */
     for (uint32_t f = 0; f < 24; f++) assert(gl_module_family_555(f) == (f == 16 || f == 20));
     assert(!gl_module_family_555(GL_MODULE_FAMILY_SOFTPIPE));
+    /* fx-d3d89 round 3: only the Riva 128's module presents a selected plane itself (riva_module.c
+     * cm_device_present_plane); every other family needs the kernel's CIUKI_DRM_INFO_PRESENT_PLANE. */
+    for (uint32_t f = 0; f < 24; f++) assert(gl_module_presents_planes(f) == (f == 16));
+    assert(!gl_module_presents_planes(GL_MODULE_FAMILY_SOFTPIPE));
     assert(gl_module_select(16) == 1 && loads == 1 && gallium_initialized == 1);
     assert(!strcmp(gl_module_name(), "ciukigl-riva128.dll"));
     unsigned before = classic_calls;

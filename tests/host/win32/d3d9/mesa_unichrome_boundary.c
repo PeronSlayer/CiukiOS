@@ -52,7 +52,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=5,.chipset=c.chipset,.generation=model.generation,
         .width=320,.height=240,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
-        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     attachment_depth_bits=a->levels;
     struct uc_mesa_host h={&model.gpu,uc_allocate,uc_deallocate,uc_submit};
@@ -73,7 +74,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=320,.height=240,.generation=model.generation};
+    struct fb_device fb={.width=320,.height=240,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease); /* fx-d3dsav round 6 */
     if(e<=0) return e;
@@ -88,4 +89,15 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
 #define D3D_DRAW_OFFSET() (model.gpu.state[0][0x40]|(model.gpu.state[0][0x41]<<24))
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): CLE266 UniChrome (chipset 0x3122). */
+#define D3D_PCI_VENDOR 0x1106u
+#define D3D_PCI_DEVICE 0x3122u
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "VIA/S3G UniChrome IGP"
 #include "mesa_common.inc"

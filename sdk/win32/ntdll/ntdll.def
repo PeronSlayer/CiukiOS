@@ -4,6 +4,7 @@ LIBRARY ntdll.dll
 EXPORTS
     RtlInitializeCriticalSection
     RtlInitializeCriticalSectionAndSpinCount
+    RtlInitializeCriticalSectionEx
     RtlDeleteCriticalSection
     RtlEnterCriticalSection
     RtlLeaveCriticalSection

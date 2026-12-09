@@ -7,6 +7,7 @@
 #include "../../../apps/desktop/printconn_exec.h"   /* fx-pointprint c20 */
 #include "../../../apps/libprint/printconn_status.h"
 #include "../../../sdk/win32/services/files.h"
+#include <w32/dxlevel.h>   /* fx-d3d89: the declared DirectX level */
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 #include <sys/socket.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <time.h>   /* fx-d3d89 round 4: the faults case times its two walks */
 #include <unistd.h>
 #define CHECK(x) do { checks++; if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);abort();} } while(0)
 static unsigned checks;
@@ -255,39 +257,108 @@ static void limits(void)
     for(unsigned i=0;i<40;i++){char v[32];snprintf(v,sizeof(v),"large%u",i);uint32_t e=rpc(&s,10,W32R_SET,k,"",v,3,data,W32R_DATA,0);if(e){CHECK(e==8&&s.hive[0].text<=W32R_TEXT);CHECK(get(&s,k,v)==2);break;}CHECK(i<39);}
     free(data);wr_destroy(&s);clear(&d);
 }
-static void faults(void)
+/* fx-d3d89 round 4 (lead decision 4, options 3 and 2 of the round-3 report).
+ * Option 3: a fixture hive. test_registry.py links this program with
+ * -Wl,--wrap=wr_defaults; while fault_fixture is set the production
+ * wr_load's component defaults seed nothing, so the SYSTEM hive holds only
+ * the fixture keys below and every byte of its commit can be torn. The
+ * production storage code (apps/w32srv/storage.c commit, valid,
+ * wr_load_hive) runs unchanged: the torn-write logic does not depend on the
+ * hive's contents. */
+static int fault_fixture;
+int __real_wr_defaults(struct wr_server *,unsigned,unsigned,unsigned);
+int __wrap_wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
 {
-    struct disk base={0};struct wr_server s;start(&s,&base);uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"old",3,0));CHECK(!wr_flush(&s));
+    return fault_fixture ? 1 : __real_wr_defaults(s,width,height,bpp);
+}
+/* Option 2: the production hive's interior (the bytes-2*FAULT_EDGE cut
+ * positions between the edges) is sampled at most FAULT_SAMPLES times
+ * whatever its size. The stride is the smallest prime at least
+ * interior / FAULT_SAMPLES, rounded up (and at least 3); an odd
+ * stride is coprime to 512, and 800 > 512 samples, so the samples still
+ * reach every offset within a 512-byte sector. */
+#define FAULT_SAMPLES 800u
+#define FAULT_EDGE 1024u
+static int fault_prime(size_t n){if(n<2)return 0;for(size_t d=2;d*d<=n;d++)if(!(n%d))return 0;return 1;}
+static size_t fault_stride(size_t bytes)
+{
+    size_t interior=bytes>2*FAULT_EDGE ? bytes-2*FAULT_EDGE : 0,p=(interior+FAULT_SAMPLES-1)/FAULT_SAMPLES;
+    if(p<3)p=3;while(!fault_prime(p))p++;return p;
+}
+/* One torn commit of SYSTEM.CRG after `cut` bytes; the old value must load. */
+static void fault_cut(const struct disk *base,size_t cut)
+{
+    struct wr_server s;struct disk d;clone(&d,base);start(&s,&d);uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
+    CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
+    k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));CHECK(r.data_bytes==3&&!memcmp(result+40,"old",3));CHECK(d.logs>=1);wr_destroy(&s);clear(&d);
+}
+/* The committed base, the commit stages 2-4 (sync, marker, sync) and 13 bit
+ * flips of a committed slot; returns the bytes of the torn record. The
+ * fixture adds 24 keys of one 96-byte value each (a hive of about 6 KiB). */
+static size_t fault_base(struct disk *base)
+{
+    struct wr_server s;start(&s,base);
+    for(unsigned i=0;fault_fixture && i<24;i++){
+        char path[32];uint8_t data[96];snprintf(path,sizeof(path),"Fixture\\Key%02u",i);for(unsigned j=0;j<96;j++)data[j]=(uint8_t)(i*31+j);
+        uint32_t f=create(&s,path);CHECK(!rpc(&s,10,W32R_SET,f,"","data",3,data,96,0));}
+    uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"old",3,0));CHECK(!wr_flush(&s));
     CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));size_t bytes=s.hive[0].text+40;wr_destroy(&s);
-    /* Every header byte, every partial marker byte and every body byte of
-     * both edges; files are allowed to expose unsynced prefixes, the
-     * pessimistic model. Since fx-bc-ax seeds the Wine 10.0 WSH classes the
-     * SYSTEM hive is about 100 KiB and each cut reloads it, so the interior
-     * of the body (one checksum class) is sampled on a prime stride instead
-     * of byte by byte (about 26 minutes under ASan otherwise).
-     * REGISTRY_EXHAUSTIVE=1 restores every cut (test_registry.py then
-     * allows the faults case 3600 s). */
-    const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");
-    const size_t edge=1024,stride=exhaustive && !strcmp(exhaustive,"1") ? 1 : 211;
-    for(size_t cut=0;cut<=bytes;cut+=(cut>=edge && cut+edge<bytes)?stride:1){
-        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
-        CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
-        k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));CHECK(r.data_bytes==3&&!memcmp(result+40,"old",3));CHECK(d.logs>=1);wr_destroy(&s);clear(&d);
-    }
     for(int stage=2;stage<=4;stage++)for(size_t cut=0;cut<=4;cut++){
-        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=stage;d.cut=cut;
+        struct disk d;clone(&d,base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=stage;d.cut=cut;
         CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));
         CHECK(!memcmp(result+40,"old",3)||!memcmp(result+40,"new",3));wr_destroy(&s);clear(&d);
     }
-    struct disk committed;clone(&committed,&base);start(&s,&committed);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_flush(&s));wr_destroy(&s);
+    struct disk committed;clone(&committed,base);start(&s,&committed);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_flush(&s));wr_destroy(&s);
     struct file *newest=file(&committed,"SYSTEM.CRG.1");
     size_t positions[]={0,4,8,12,16,20,24,28,32,36,40,63,newest->n-1};
     for(unsigned i=0;i<sizeof(positions)/sizeof(*positions);i++){
         struct disk d;clone(&d,&committed);struct file *f=file(&d,"SYSTEM.CRG.1");f->data[positions[i]]^=1;
         start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value")&&!memcmp(result+40,"old",3));CHECK(d.logs);wr_destroy(&s);clear(&d);
     }
-    clear(&committed);
-    clear(&base);printf("fault byte positions=%zu stride=%zu\n",bytes+1,stride);
+    clear(&committed);return bytes;
+}
+static void faults(void)
+{
+    /* Files may expose unsynced prefixes (the pessimistic model): the hive
+     * slot write is torn after `cut` bytes and the old value must load.
+     * The header and both FAULT_EDGE-byte edges hold the distinct branches;
+     * an interior cut leaves an intact header and a body shorter than its
+     * declared length, which storage.c valid() rejects at one test
+     * (n-HEADER < length), before the CRC and the marker.
+     * 1. Fixture hive (option 3): every byte, always.
+     * 2. Production hive (the seeded component tables, about 470 KiB since
+     *    the DirectX 8.1 component): every header and edge byte, the
+     *    interior on fault_stride (option 2). Before round 4 the stride was
+     *    a fixed prime (211, then 457 in fx-d3d89 round 2), so the cut count
+     *    and the time grew with every seeded component.
+     * REGISTRY_EXHAUSTIVE=1 cuts every byte of the production hive (about
+     * 480,000 cuts, about 21.5 h under ASan: outside the 15-minute cap);
+     * REGISTRY_EXHAUSTIVE=k/n runs shard k of n of that walk (the cuts with
+     * cut % n == k, edges included), so the exhaustive walk can be run as n
+     * commands within the cap (n = 100: about 4,800 cuts, about 12 minutes
+     * each). */
+    struct timespec t0,t1,t2;clock_gettime(CLOCK_MONOTONIC,&t0);
+    struct disk fixture={0};fault_fixture=1;size_t fixture_bytes=fault_base(&fixture),fixture_cuts=0;
+    CHECK(fixture_bytes>2*FAULT_EDGE+2048 && fixture_bytes<16384);
+    for(size_t cut=0;cut<=fixture_bytes;cut++){fault_cut(&fixture,cut);fixture_cuts++;}
+    clear(&fixture);fault_fixture=0;
+    clock_gettime(CLOCK_MONOTONIC,&t1);
+    printf("fault fixture hive bytes=%zu cuts=%zu (every byte) seconds=%.1f\n",fixture_bytes,fixture_cuts,
+           (double)(t1.tv_sec-t0.tv_sec)+(t1.tv_nsec-t0.tv_nsec)/1e9);
+    const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");size_t shard=0,shards=0;
+    if(exhaustive && !strcmp(exhaustive,"1"))shards=1;
+    else if(exhaustive && *exhaustive){char *end=NULL;shard=strtoul(exhaustive,&end,10);CHECK(end && *end=='/');shards=strtoul(end+1,&end,10);CHECK(!*end && shards && shard<shards);}
+    struct disk base={0};size_t bytes=fault_base(&base),stride=shards ? 1 : fault_stride(bytes),cuts=0,interior=0;
+    for(size_t cut=0;cut<=bytes;cut++){
+        int edge=cut<FAULT_EDGE || cut+FAULT_EDGE>=bytes;
+        if(shards ? cut%shards!=shard : !edge && (cut-FAULT_EDGE)%stride!=0)continue;
+        fault_cut(&base,cut);cuts++;interior+=!edge;
+    }
+    CHECK(shards || (interior<=FAULT_SAMPLES && interior==(bytes-2*FAULT_EDGE+stride-1)/stride));
+    clear(&base);clock_gettime(CLOCK_MONOTONIC,&t2);double seconds=(double)(t2.tv_sec-t1.tv_sec)+(t2.tv_nsec-t1.tv_nsec)/1e9;
+    if(shards)printf("fault production hive bytes=%zu exhaustive shard=%zu/%zu cuts=%zu interior=%zu seconds=%.1f\n",bytes,shard,shards,cuts,interior,seconds);
+    else printf("fault production hive bytes=%zu stride=%zu cuts=%zu interior=%zu seconds=%.1f\n",bytes,stride,cuts,interior,seconds);
+    puts("PASS registry torn hive writes: fixture hive every byte, production hive edges and prime-stride interior, commit stages, bit flips");
 }
 /* fx-w32fix round 2 (lead decision 2): a hive commit rewrites its slot file
  * in place (the same write, fsync, marker, fsync order) instead of
@@ -538,6 +609,12 @@ static void regfile_component(void)
     hkcr_value(&s,".reg","myreg");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile"));
     wr_destroy(&s);clear(&d);puts("PASS fx-rtfm round 4 RegFile component: .reg = regfile, open Mer&ge runs REGEDIT, edit Notepad, existing hive upgraded once, the user's association kept");
 }
+static int dx_string_is(struct wr_server *s,uint32_t key,const char *name,const char *text)
+{
+    if(get(s,key,name)||r.type!=1||r.data_bytes!=2*(strlen(text)+1))return 0;
+    for(size_t i=0;i<=strlen(text);i++)if(result[40+2*i]!=(uint8_t)text[i]||result[41+2*i])return 0;
+    return 1;
+}
 /* fx-inst-sysfacts: the Windows 98 SE facts reach a hive installed before
  * them (component marker), keep a value the system changed, and the
  * Windows 9x RunServicesOnce key exists for RegOpenKey. */
@@ -560,8 +637,47 @@ static void facts_component(void)
     CHECK(!get(&s,key,"MediaPath")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\RunServices","",0,NULL,0,0));
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));
-    CHECK(!get(&s,r.key,"Version")&&r.data_bytes==26&&result[40]=='4'&&result[42]=='.'&&result[44]=='0'&&result[46]=='7');
+    CHECK(dx_string_is(&s,r.key,"Version",W32_DX_VERSION_STRING)); /* fx-d3d89: the declared level */
     wr_destroy(&s);clear(&d);puts("PASS Windows 98 SE facts component: new and older hives, kept values, Windows 9x keys");
+}
+/* fx-d3d89: HKLM\Software\Microsoft\DirectX follows the declared level
+ * (w32/dxlevel.h) on new and persisted hives: Version, InstalledVersion with
+ * the major number in its fourth byte (Wine wine.inf [DirectX]: 9.0c is
+ * 00 00 00 09 00 00 00 00), rewritten once when a hive was written for
+ * another level, kept between level changes. */
+static void directx_component(void)
+{
+    const uint8_t installed[8]={0,0,0,W32_DX_INSTALLED_LEVEL,0,0,0,0};
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(dx_string_is(&s,key,"Version",W32_DX_VERSION_STRING));
+    CHECK(!get(&s,key,"InstalledVersion")&&r.type==3&&r.data_bytes==8&&!memcmp(result+40,installed,8));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\CiukiOS\\Components\\DirectX","",0,NULL,0,0));
+    CHECK(dx_string_is(&s,r.key,"Level",W32_DX_VERSION_STRING));
+    /* A hive written for an older level (DirectX 6.1a of Windows 98 SE, the
+     * earlier InstalledVersion layout): rewritten once at the next start. */
+    static const uint8_t old_level[]={'4',0,'.',0,'0',0,'6',0,'.',0,'0',0,'3',0,'.',0,'0',0,'5',0,'1',0,'8',0,0,0};
+    static const uint8_t old_installed[8]={0,0,0,0,6,0,0,0};
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX"),*dx=wr_walk(&s,0,"Software\\Microsoft\\DirectX");
+    CHECK(marker&&dx&&!wr_put(&s,marker,"Level",1,old_level,sizeof(old_level))&&!wr_put(&s,dx,"Version",1,old_level,sizeof(old_level)));
+    CHECK(!wr_put(&s,dx,"InstalledVersion",3,old_installed,sizeof(old_installed)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));key=r.key;
+    CHECK(dx_string_is(&s,key,"Version",W32_DX_VERSION_STRING));
+    CHECK(!get(&s,key,"InstalledVersion")&&r.type==3&&r.data_bytes==8&&!memcmp(result+40,installed,8));
+    /* A hive without the marker (installed before this component) is also
+     * brought to the level once; afterwards a value someone else wrote at
+     * the same level is kept. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX");CHECK(marker&&!wr_remove_value(&s,marker,"Level"));
+    dx=wr_walk(&s,0,"Software\\Microsoft\\DirectX");CHECK(dx&&!wr_remove_value(&s,dx,"InstalledVersion"));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));key=r.key;
+    CHECK(!get(&s,key,"InstalledVersion")&&r.type==3&&!memcmp(result+40,installed,8));
+    dx=wr_walk(&s,0,"Software\\Microsoft\\DirectX");CHECK(dx&&!wr_put(&s,dx,"Version",1,old_level,sizeof(old_level)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));
+    CHECK(dx_string_is(&s,r.key,"Version","4.06.03.0518"));
+    wr_destroy(&s);clear(&d);puts("PASS DirectX level component: Version and InstalledVersion (major in the fourth byte) on new hives, an older level rewritten once, a value written at the same level kept");
 }
 /* fx-gap61 (W32-2): the CryptoAPI 1.0 provider registration that the reused
  * advapi32 CryptAcquireContext reads (Image Path, Type, Provider Types\Type
@@ -591,6 +707,89 @@ static void crypto_component(void)
     CHECK(!get(&s,key,"Image Path")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
     CHECK(!get(&s,key,"Type")&&r.type==4&&result[40]==1);
     wr_destroy(&s);clear(&d);puts("PASS CryptoAPI provider component: Base and Enhanced providers, Type 001 default, older hive upgraded once, changed Image Path kept");
+}
+/* fx-d3d89 round 2: the DirectX 8.1 runtime lane's registration
+ * (apps/w32srv/dx81_defaults.inc, generated from the Wine 10.0 PEs): one
+ * class of each registering DLL resolves to its file in the Windows 98 system
+ * directory, as the DirectX 8.1 redistributable's DllRegisterServer writes
+ * it; the DirectPlay 8 TCP/IP provider and Wine's DirectMusic defaults; a
+ * hive installed before the component gets it once; a value changed later
+ * (an application's own server) is kept. */
+static void dx81_component(void)
+{
+    static const char *const classes[][2]={
+        {"{743F1DC6-5ABA-429F-8BDF-C54D03253DC2}","dpnet.dll"},      /* DirectPlay8Client */
+        {"{B9F3EB85-B781-4AC1-8D90-93A05EE37D7D}","dpvoice.dll"},    /* DirectPlayVoiceClient */
+        {"{636B9F10-0C7D-11D1-95B2-0020AFDC7421}","dmusic.dll"},     /* DirectMusic */
+        {"{D2AC2881-B39B-11D1-8704-00600893B1BD}","dmime.dll"},      /* DirectMusicPerformance */
+        {"{D2AC2892-B39B-11D1-8704-00600893B1BD}","dmloader.dll"},   /* DirectMusicLoader */
+        {"{D2AC288A-B39B-11D1-8704-00600893B1BD}","dmstyle.dll"},    /* DirectMusicStyle */
+        {"{58C2B4D0-46E7-11D1-89AC-00A0C9054129}","dmsynth.dll"},    /* DirectMusicSynth */
+        {"{79BA9E00-B6EE-11D1-86BE-00C04FBF8FEF}","dmband.dll"},     /* DirectMusicBand */
+        {"{D2AC2890-B39B-11D1-8704-00600893B1BD}","dmcompos.dll"},   /* DirectMusicComposer */
+        {"{8A667154-F9CB-11D2-AD8A-0060B0575ABC}","dswave.dll"},     /* DirectSoundWave */
+        {"{810B5013-E88D-11D2-8BC1-00600893B1B6}","dmscript.dll"},   /* DirectMusicScript */
+        {"{DAFD8210-5711-4B91-9FE3-F75B7AE279BF}","dsdmo.dll"},      /* GUID_DSFX_STANDARD_GARGLE */
+        {"{4516EC43-8F20-11D0-9B6D-0000C0781BC3}","d3dxof.dll"},     /* CDirectXFile */
+        {"{4FD2A832-86C8-11D0-8FCA-00C04FD9189D}","ddrawex.dll"},    /* DirectDrawFactory */
+        {"{A65B8071-3BFE-4213-9A5B-491DA4461CA7}","dxdiagn.dll"}};   /* DxDiagProvider */
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    char key[160],value[96];
+    for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++) {
+        snprintf(key,sizeof(key),"CLSID\\%s\\InprocServer32",classes[i][0]);
+        snprintf(value,sizeof(value),"C:\\WINDOWS\\SYSTEM\\%s",classes[i][1]);
+        hkcr_value(&s,key,value);
+    }
+    /* Every query overwrites r: keep each opened key's handle and close it. */
+    uint32_t handle;
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectPlay8\\Service Providers\\DPNSPWinsockTCP","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"GUID","{EBFE7BA0-628D-11D2-AE0F-006097B01411}"));
+    CHECK(dx_string_is(&s,handle,"Friendly Name","Internet TCP/IP Connection For DirectPlay"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic\\Defaults","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"DefaultOutputPort","{58C2B4D0-46E7-11D1-89AC-00A0C9054129}"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic\\SoftwareSynths\\{58C2B4D0-46E7-11D1-89AC-00A0C9054129}","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"Description","Microsoft Software Synthesizer"));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    /* fx-dxextras: the GM collection path names the shipped free FluidR3 DLS
+     * (w32/dxlevel.h), REG_SZ as the DirectX redistributable writes it. */
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
+    CHECK(dx_string_is(&s,handle,"GMFilePath",W32_DX_GM_COLLECTION_PATH));
+    CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    CHECK(strstr(W32_DX_GM_COLLECTION_PATH,"FluidR3_Ciuki.dls")&&!strstr(W32_DX_GM_COLLECTION_PATH,"gm.dls"));
+    /* A hive from before fx-dxextras gets it once; a path set by someone else is kept. */
+    {
+        struct wr_key *gm=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectMusicGM");CHECK(gm&&!wr_remove_value(&s,gm,"Installed"));
+        struct wr_key *dm=wr_walk(&s,0,"Software\\Microsoft\\DirectMusic");CHECK(dm&&!wr_remove_value(&s,dm,"GMFilePath"));
+        CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
+        CHECK(dx_string_is(&s,handle,"GMFilePath",W32_DX_GM_COLLECTION_PATH));
+        CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+        gm=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectMusicGM");CHECK(gm&&!wr_remove_value(&s,gm,"Installed"));
+        dm=wr_walk(&s,0,"Software\\Microsoft\\DirectMusic");CHECK(dm);
+        static const uint8_t other[]={'C',0,':',0,'\\',0,'g',0,'.',0,'d',0,'l',0,'s',0,0,0};
+        CHECK(!wr_put(&s,dm,"GMFilePath",1,other,sizeof(other)));
+        CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
+        CHECK(dx_string_is(&s,handle,"GMFilePath","C:\\g.dls"));
+        CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    }
+    /* A hive installed before the component: no marker, no DirectMusic loader class. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *server=wr_walk(&s,0,"Software\\Classes\\CLSID\\{D2AC2892-B39B-11D1-8704-00600893B1BD}\\InprocServer32");
+    CHECK(server&&!wr_remove_value(&s,server,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,"CLSID\\{D2AC2892-B39B-11D1-8704-00600893B1BD}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\dmloader.dll");
+    /* An application's own server for a class survives a rerun of the component. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    server=wr_walk(&s,0,"Software\\Classes\\CLSID\\{636B9F10-0C7D-11D1-95B2-0020AFDC7421}\\InprocServer32");CHECK(server);
+    static const uint8_t own[]={'C',0,':',0,'\\',0,'G',0,'\\',0,'m',0,'.',0,'d',0,'l',0,'l',0,0,0};
+    CHECK(!wr_put(&s,server,"",1,own,sizeof(own)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,"CLSID\\{636B9F10-0C7D-11D1-95B2-0020AFDC7421}\\InprocServer32","C:\\G\\m.dll");
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81"));
+    wr_destroy(&s);clear(&d);puts("PASS fx-d3d89 DirectX 8.1 component: one class of each registering DLL in C:\\WINDOWS\\SYSTEM, the DirectPlay 8 TCP/IP provider, DirectMusic defaults and the FluidR3 GM collection path, existing hive upgraded once, an application's own server and GM path kept");
 }
 static void default_deletions(void)
 {
@@ -2390,7 +2589,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();directx_component();crypto_component();dx81_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"cd-enum"))cd_enum();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

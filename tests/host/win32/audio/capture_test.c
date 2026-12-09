@@ -38,8 +38,18 @@ void wa_free(void *p) {
     free(p);
   }
 }
+/* fx-dsnotify: handles from WIDE up are positions of the 100000-entry
+ * table; each must be the next one of the sequence. */
+#define WIDE 0x100000u
+static uint32_t wide_next, wide_count, wide_seen;
 int W32API SetEvent(void *h) {
   uintptr_t i = (uintptr_t)h;
+  if (i >= WIDE) {
+    assert(i - WIDE == wide_next);
+    wide_next = (wide_next + 1) % wide_count;
+    wide_seen++;
+    return 1;
+  }
   assert(i >= 1 && i <= 4);
   signals[i]++;
   return 1;
@@ -347,10 +357,47 @@ static void com_activation(void) {
   assert(!allocated && !DllCanUnloadNow());
   puts("PASS DirectSound COM four classes, initialization retry, versions, aggregation and unload lifetime");
 }
+/* fx-dsnotify: a capture buffer takes DSBNOTIFICATIONS_MAX positions in a
+ * table of its own (sorted; signalled in offset order as capture crosses
+ * them) and frees it on release. */
+static void wide_positions(void) {
+  struct dc_com *d, *b;
+  assert(!CiukiCaptureCreate(0, (void **)&d, 0, 0));
+  struct wa_format f = {1, 2, 48000, 192000, 4, 16, 0};
+  struct dc_desc desc = {.size = sizeof(desc), .bytes = 100000 * 4, .format = &f};
+  assert(!dc_create_buffer(d, &desc, (void **)&b, 0));
+  struct dc_buffer *raw = b->owner;
+  static struct wa_notify table[100001];
+  for (unsigned i = 0; i < 100001; i++) {
+    unsigned k = 99999 - i % 100000; /* declared in descending order */
+    table[i] = (struct wa_notify){k * 4, WIDE + k};
+  }
+  assert(dc_notifications(&raw->notify, 100001, table) == DC_INVALID);
+  assert(dc_notifications(&raw->notify, 1, 0) == DC_INVALID);
+  assert(!dc_notifications(&raw->notify, 100000, table));
+  wide_next = 0;
+  wide_count = 100000;
+  wide_seen = 0;
+  sample_at = 0;
+  frames = 100000 + 300; /* one full pass and 300 frames into the next */
+  assert(!dc_start(b, 1));
+  for (unsigned tick = 0; frames && tick < 4096; tick++)
+    wa_capture_tick();
+  assert(!frames && wide_seen == 100300 && wide_next == 300);
+  assert(raw->running && raw->cursor == 300 * 4);
+  assert(!dc_stop(b));
+  assert(!dc_notifications(&raw->notify, 0, 0) && !raw->positions);
+  assert(!dc_notifications(&raw->notify, 100000, table));
+  dc_release(b);
+  dc_release(d);
+  assert(!allocated && !open_count && !reserved);
+  puts("PASS fx-dsnotify capture: 100000 positions per buffer, sorted, signalled in order");
+}
 int main(void) {
   setvbuf(stdout, 0, _IONBF, 0);
   check_formats();
   lifecycle();
+  wide_positions();
   com_activation();
   puts("PASS capture PCM oracle, formats, notifications, wrap, COM identity, "
        "ownership, errors and 512-frame bound");

@@ -173,6 +173,12 @@ unsigned app16_dos_path(unsigned op,const char *name) {
 }
 void *k32_alloc(DWORD bytes){return HeapAlloc(GetProcessHeap(),0,bytes);}
 void k32_free(void *p,DWORD bytes){(void)bytes;HeapFree(GetProcessHeap(),0,p);}
+/* fx-d3d89 round 4: the core's critical.c (linked by test_apps.py) takes a
+ * section's debug block from the PEB's process heap through ntdll's heap
+ * entry points. This model's PEB has no ProcessHeap, so the core gives the
+ * sections its shared block; these only stand for ntdll's heap.c. */
+void *W32API RtlAllocateHeap(void *h,ULONG flags,uint32_t n){return HeapAlloc(h,flags,n);}
+BOOLEAN W32API RtlFreeHeap(void *h,ULONG flags,void *p){return (BOOLEAN)HeapFree(h,flags,p);}
 int k32_profile_begin(void){return 1;}
 void k32_profile_end(void){}
 /* System atom transport used by real PROGMAN, shared with Win16 USER. */

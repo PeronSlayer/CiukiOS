@@ -732,12 +732,16 @@ static void mach64DDDrawBuffer( struct gl_context *ctx, GLenum mode )
    switch ( ctx->DrawBuffer->_ColorDrawBufferIndexes[0] ) {
    case BUFFER_FRONT_LEFT:
       FALLBACK( mmesa, MACH64_FALLBACK_DRAW_BUFFER, GL_FALSE );
+      mmesa->drawOffset = mmesa->mach64Screen->frontOffset;
+      mmesa->drawPitch  = mmesa->mach64Screen->frontPitch;
       mach64SetCliprects( ctx, GL_FRONT_LEFT );
       if (MACH64_DEBUG & DEBUG_VERBOSE_MSG)
 	 fprintf(stderr,"%s: BUFFER_BIT_FRONT_LEFT\n", __FUNCTION__);
       break;
    case BUFFER_BACK_LEFT:
       FALLBACK( mmesa, MACH64_FALLBACK_DRAW_BUFFER, GL_FALSE );
+      mmesa->drawOffset = mmesa->mach64Screen->backOffset;
+      mmesa->drawPitch  = mmesa->mach64Screen->backPitch;
       mach64SetCliprects( ctx, GL_BACK_LEFT );
       if (MACH64_DEBUG & DEBUG_VERBOSE_MSG)
 	 fprintf(stderr,"%s: BUFFER_BIT_BACK_LEFT\n", __FUNCTION__);

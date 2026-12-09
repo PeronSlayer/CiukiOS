@@ -1,0 +1,423 @@
+{
+  "archive_sha256": "c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601",
+  "base_region": [
+    1967128576,
+    1971322880
+  ],
+  "cflags": "-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident",
+  "dlls": {
+    "d3drm.dll": {
+      "base": 1970143232,
+      "component": "Direct3D Retained Mode",
+      "file_bytes": 249856,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 61,
+        "shared_seed_pages": 61,
+        "startup_committed_pages_model": 63
+      },
+      "qualified": false,
+      "sha256": "434ca666fac0458805a4f0b363c1071a4a78491519840449357dbfd8ce6171c5",
+      "size_of_image": 249856
+    },
+    "d3dxof.dll": {
+      "base": 1970012160,
+      "component": "DirectX file (X file) loader",
+      "file_bytes": 126976,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 31,
+        "shared_seed_pages": 31,
+        "startup_committed_pages_model": 33
+      },
+      "qualified": false,
+      "sha256": "ea56478a58bcf97ec81e2ee30454b0859c40e598f189ad3f0b7bb9f084399d74",
+      "size_of_image": 126976
+    },
+    "ddrawex.dll": {
+      "base": 1970405376,
+      "component": "DirectDraw Ex",
+      "file_bytes": 135168,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 33,
+        "shared_seed_pages": 33,
+        "startup_committed_pages_model": 35
+      },
+      "qualified": false,
+      "sha256": "a9c0fa59ef43d4f4fc7b9739c80a067363c6c724b27bea588b5db9e8650a12ed",
+      "size_of_image": 135168
+    },
+    "dmband.dll": {
+      "base": 1969356800,
+      "component": "DirectMusic",
+      "file_bytes": 73728,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 18,
+        "shared_seed_pages": 18,
+        "startup_committed_pages_model": 20
+      },
+      "qualified": false,
+      "sha256": "03ac11dd3e94e861fb2c27ca04e5f52d87497e83d361840d90c2816f65433fa8",
+      "size_of_image": 73728
+    },
+    "dmcompos.dll": {
+      "base": 1969487872,
+      "component": "DirectMusic",
+      "file_bytes": 122880,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 30,
+        "shared_seed_pages": 30,
+        "startup_committed_pages_model": 32
+      },
+      "qualified": false,
+      "sha256": "3cae74e5d7efe2fead6af1e14e3d2d545908b862871dd2e5cc37afed2be6b446",
+      "size_of_image": 122880
+    },
+    "dmime.dll": {
+      "base": 1967915008,
+      "component": "DirectMusic",
+      "file_bytes": 241664,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 59,
+        "shared_seed_pages": 59,
+        "startup_committed_pages_model": 61
+      },
+      "qualified": false,
+      "sha256": "1e4f64f6d1d354d9d2c558bab678f5284607e43768cf31ae54c46ea83de278b9",
+      "size_of_image": 241664
+    },
+    "dmloader.dll": {
+      "base": 1968177152,
+      "component": "DirectMusic",
+      "file_bytes": 143360,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 35,
+        "shared_seed_pages": 35,
+        "startup_committed_pages_model": 37
+      },
+      "qualified": false,
+      "sha256": "401e76d2eb89c16827b8b50be3642e37d300fabecc4996ed1aeeccb1036c7f23",
+      "size_of_image": 143360
+    },
+    "dmscript.dll": {
+      "base": 1969750016,
+      "component": "DirectMusic",
+      "file_bytes": 122880,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 30,
+        "shared_seed_pages": 30,
+        "startup_committed_pages_model": 32
+      },
+      "qualified": false,
+      "sha256": "53f2aa2764f2f5196ab32af6a00c348fe81f9704af1dff40a90e60cfaba23b09",
+      "size_of_image": 122880
+    },
+    "dmstyle.dll": {
+      "base": 1968373760,
+      "component": "DirectMusic",
+      "file_bytes": 151552,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 37,
+        "shared_seed_pages": 37,
+        "startup_committed_pages_model": 39
+      },
+      "qualified": false,
+      "sha256": "960e38b6df2cd1b6967a2ffba05830ee134214f5473e2e19cd4ebb592319b236",
+      "size_of_image": 151552
+    },
+    "dmsynth.dll": {
+      "base": 1968570368,
+      "component": "DirectMusic",
+      "file_bytes": 401408,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 96,
+        "reserved_image_pages": 192,
+        "shared_seed_pages": 98,
+        "startup_committed_pages_model": 194
+      },
+      "qualified": false,
+      "sha256": "37f8a46d373f4f44cd6cf1cd464df1d84e2e0df920eda0b8bce94ac6832141c5",
+      "size_of_image": 786432
+    },
+    "dmusic.dll": {
+      "base": 1967652864,
+      "component": "DirectMusic",
+      "file_bytes": 176128,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 43,
+        "shared_seed_pages": 43,
+        "startup_committed_pages_model": 45
+      },
+      "qualified": false,
+      "sha256": "bf265c2610f0ad8ee8b0cb176f4b594edd9535161b102d5fb3a0097527bf7e45",
+      "size_of_image": 176128
+    },
+    "dmusic32.dll": {
+      "base": 1967849472,
+      "component": "DirectMusic",
+      "file_bytes": 32768,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 8,
+        "shared_seed_pages": 8,
+        "startup_committed_pages_model": 10
+      },
+      "qualified": false,
+      "sha256": "a4302f02e8f4fd7a56c1b481a721b0bebc6ae66bca765d81085177fc63d10988",
+      "size_of_image": 32768
+    },
+    "dpnaddr.dll": {
+      "base": 1967259648,
+      "component": "DirectPlay 8",
+      "file_bytes": 24576,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 1,
+        "reserved_image_pages": 6,
+        "shared_seed_pages": 6,
+        "startup_committed_pages_model": 7
+      },
+      "qualified": false,
+      "sha256": "958cf5ba9a18343b053faa4786b358e4142b30446d9c14baf771687dcc97b419",
+      "size_of_image": 24576
+    },
+    "dpnet.dll": {
+      "base": 1967128576,
+      "component": "DirectPlay 8",
+      "file_bytes": 118784,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 29,
+        "shared_seed_pages": 29,
+        "startup_committed_pages_model": 31
+      },
+      "qualified": false,
+      "sha256": "c37f300f8ee6d730ec1ef43606134198a05783d2ed056f9b6ad5c47741024744",
+      "size_of_image": 118784
+    },
+    "dpnhpast.dll": {
+      "base": 1967325184,
+      "component": "DirectPlay 8",
+      "file_bytes": 32768,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 8,
+        "shared_seed_pages": 8,
+        "startup_committed_pages_model": 10
+      },
+      "qualified": false,
+      "sha256": "7fced75ce3ff6446d3c08f9ebd3dd424dc1adf78a5d454e926fbe18984ee3b10",
+      "size_of_image": 32768
+    },
+    "dpnhupnp.dll": {
+      "base": 1967390720,
+      "component": "DirectPlay 8",
+      "file_bytes": 32768,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 8,
+        "shared_seed_pages": 8,
+        "startup_committed_pages_model": 10
+      },
+      "qualified": false,
+      "sha256": "82dc35d55389703f6c7221aed7dcd40eaf549494d59c81f9010d7ffdf4a91888",
+      "size_of_image": 32768
+    },
+    "dpnlobby.dll": {
+      "base": 1967456256,
+      "component": "DirectPlay 8",
+      "file_bytes": 24576,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 1,
+        "reserved_image_pages": 6,
+        "shared_seed_pages": 6,
+        "startup_committed_pages_model": 7
+      },
+      "qualified": false,
+      "sha256": "ff43a4f47833936950733a4bf8bdaa6354fd1e52f7efa9a3bcca2280f58d54e4",
+      "size_of_image": 24576
+    },
+    "dpvoice.dll": {
+      "base": 1967521792,
+      "component": "DirectPlay 8",
+      "file_bytes": 90112,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 22,
+        "shared_seed_pages": 22,
+        "startup_committed_pages_model": 24
+      },
+      "qualified": false,
+      "sha256": "57a78bc3955284bcc6da4bd55cc95da59675e7bc7fad9467e3405a4947dadf2e",
+      "size_of_image": 90112
+    },
+    "dsdmo.dll": {
+      "base": 1969881088,
+      "component": "DirectSound effects (DMO)",
+      "file_bytes": 114688,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 28,
+        "shared_seed_pages": 28,
+        "startup_committed_pages_model": 30
+      },
+      "qualified": false,
+      "sha256": "47d9fff974e12d747b58a1b07355ff9fbe1fbff1391101c79bbbfb2da4ca08f6",
+      "size_of_image": 114688
+    },
+    "dswave.dll": {
+      "base": 1969618944,
+      "component": "DirectMusic",
+      "file_bytes": 110592,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 27,
+        "shared_seed_pages": 27,
+        "startup_committed_pages_model": 29
+      },
+      "qualified": false,
+      "sha256": "48e51405349420022f9b6dcc707502fe0abdce3cd4067cb4d4ab293c6dfabe01",
+      "size_of_image": 110592
+    },
+    "dxdiagn.dll": {
+      "base": 1970601984,
+      "component": "DxDiag provider",
+      "file_bytes": 86016,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 21,
+        "shared_seed_pages": 21,
+        "startup_committed_pages_model": 23
+      },
+      "qualified": false,
+      "sha256": "9fa32e02103b33cea672646fe37610b6ecd3684c7791deec1deb7106d08e0f6b",
+      "size_of_image": 86016
+    }
+  },
+  "identical_runs": 2,
+  "image_staged": true,
+  "ldflags": "--no-default-config -Wl,-timestamp:0",
+  "map": "-Wl,-map:pe/<stem>.map",
+  "modules": [
+    "dpnet",
+    "dpnaddr",
+    "dpnhpast",
+    "dpnhupnp",
+    "dpnlobby",
+    "dpvoice",
+    "dmusic",
+    "dmusic32",
+    "dmime",
+    "dmloader",
+    "dmstyle",
+    "dmsynth",
+    "dmband",
+    "dmcompos",
+    "dswave",
+    "dmscript",
+    "dsdmo",
+    "d3dxof",
+    "d3drm",
+    "ddrawex",
+    "dxdiagn"
+  ],
+  "patches": {
+    "0001-local-rpc-transport.patch": "29816bab1213a4706fb264d6384c9c54ff96062c38e30ba951ec8140e7e8eebc",
+    "0002-rpcss-process-activation.patch": "02cf31adf11570d05272d4a8e3a26907994a9be529e5d67b2b84b338a77beb76",
+    "0003-setupdi-unsupported.patch": "1c92e3ce44705942df5d719b883c63bfac3c611be0d604ae93ae663d9b2b2436",
+    "0004-single-msvcrt-crt.patch": "dbb16d028322a51c3270543214f1c0a0864ca821657d4b8a4ced3f8655c444e7",
+    "0005-builtin-region-base.patch": "f35d63a7a96108f60f8aa1c6d795172cd13d6ba07e452869f6d528b8cb2a9de0",
+    "0006-shell32-icon-trim.json": "48157747e1c418e99e1484303f920fab644696f63b8e08695727c405b0d97d0c",
+    "0007-kernelbase-retarget.patch": "4de38f4475f23eea73877b4a6ab13203a57cfb7be4df845c95e57241e32be0dd",
+    "0008-kernelbase-compile-in.patch": "3cc7558345be2bdc19182c63020a6435c9a346aefc2e33674485622651bf739f",
+    "0009-shell32-wine-private-calls.patch": "7ad67fb7f42f39aff801fbf355b7e1ef4ae24e8ab9461529971a3bd96df56eca",
+    "0010-msvcrt-sbcs-code-page.patch": "f8a8a9fd32068f1178b327a4f6b727a0319ad6104ceb5750f6d0bd3e7c442870",
+    "0011-directplay-lan.patch": "bfd3ed25ec82479e9b195f4c2abafc2dd1445948ddbc12ecf3e07a13322f66eb",
+    "0012-directplay-lobby.patch": "7a48280f6b928187c8dc74f8bb4ccf6856dec440a22cd67e23f46387cfd24383",
+    "0013-directplay-enumeration.patch": "fa3d13ff507e75f0b7f549ff65cdd9ac251b486532f3eb569988b4655d4d8415",
+    "0014-directplay-ipx.patch": "694344d687101098795630d37a30d60516525964e1788e891597d9e6877da7e1",
+    "0015-directplay-lobby-lifetime.patch": "28699775c3b60229d60d046dcedad1136675c325f0fc9a9a9bf4fcda6ad218c8",
+    "0016-wininet-no-tls.patch": "5b23e05c89226401e3877b34dead46cb256669502e5a21a26f5215b65ad85ebb",
+    "0017-comdlg32-mru-multiselect.patch": "d66d725f5f7e4bb604b968ac894fb8237dd1184884f7e2ad64b8ed6ed382ea2d",
+    "0018-directplay-lobby-messages.patch": "7697e6f3262c7dcdf6bb3801e0842ee0bde5dba7d32763bb81598f830e21a534",
+    "0023-comdlg32-fd31-folder-tree.patch": "74d0f5ccd0b4365de797d911c356a6a00d0ba6538551550ebbd3236c4c53d59f",
+    "0024-riched20-unicode-class.patch": "ef8ab7ed898b1be8c1b9cd4225368e03ba36a07f477f2b83a95dd8d84da09e5c",
+    "0025-actxprxy-msvcrt.patch": "90903b770f5d4dfc47bfb2de29872241f6434222f54c8dc33fecfdb1795734b8",
+    "0039-comdlg32-destination-browse.patch": "e100b292e7c5742751c9a25a01454b79e3f399006e0e1c91d7796998f58ff266",
+    "0040-combase-apartment-ipid-tag.patch": "ca2727e82b066e1914f2bba8b2dc8c9a7c9e595ee478274e8dba406dde08298d",
+    "0041-msi-windows-installer-2.patch": "a0e107f1600f04d5afcd93c82f9351080fa0493a462e938af5087c29d6f977f1",
+    "0042-ole32-classfactory-lockserver.patch": "d583298522e78fff8ed6a50f84a7bf2977aea51774b99fb8ecb0938cc1bf65da",
+    "0043-advcrypt-module.patch": "f8daa93ae79ea335661f639d7ad931617edb871dd3c825f4bfbc1c613201cf56",
+    "0044-bcrypt-hash-only.patch": "061015960279bc354e433e0524584377941a0855704992f0506ede3b7eb5bbb4",
+    "0045-rsaenh-no-dpapi.patch": "a40b58edb26d4e46f5969afe78662a48ceac8e257b63bf57d8e0d7b3506159d5",
+    "0046-serialui-msvcrt.patch": "ef1e487ff1a09e3e3aa92a6104f4444debe9cc650729fb38625d062aef4245d1",
+    "0047-shell32-comdlg32-folder-options.patch": "b6682626ee4d81991594ab6e82b3a7638aab56f278f898849dedcb75b7a42044",
+    "0049-shell32-profile-environment.patch": "1b56167ff86a8af2628abe5acebd6e3a80e4dce59aacc74d0621663fc53204cc",
+    "0050-directplay-host-join.patch": "c093dcdb8f32a2080c84aad67d47f74460490e24ea46be6fd3101687e8a0d951",
+    "0051-directplay-delete-player.patch": "1bdff1651173aaa9287cf4b17378bd50e969507f9f4c9f15ef53bf1bc766b982",
+    "0052-directplay-group-messages.patch": "d758c90d41de8f66672466e4270a38936b7e7daa5f1b2a681e448567eb6a5659",
+    "0053-directplay-session-control.patch": "531c03e2cf95fbece66594caeac45a2c806f8ee65b5bb5d56baf43b77ce8897b",
+    "0054-combase-client-rundown.patch": "18e58c3c62e2e80b4f6c45aac628b466079f15676fd2d56b3e894f76b9fcc6fd",
+    "0055-directx81-msvcrt.patch": "fc62b47a4172f6f65f2a5eb4352ae8dec86f0eeae62e2a1896e8a3bcd865bc33",
+    "0056-directx81-win98-kernel32.patch": "b13c8699c23dd052ba78cedb348ec8c49679b948abd4d26ebcd35a984556760e"
+  },
+  "pending_qualification": {
+    "d3drm.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "d3dxof.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "ddrawex.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmband.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmcompos.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmime.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmloader.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmscript.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmstyle.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmsynth.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmusic.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dmusic32.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dpnaddr.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dpnet.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dpnhpast.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dpnhupnp.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dpnlobby.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dpvoice.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dsdmo.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dswave.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
+    "dxdiagn.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it"
+  },
+  "recipe_sha256": "d59169e758c1996b9afcab81167e89524199705910a8ec95aae332c06e4df0c9",
+  "registration_sha256": "915e4bace4a1ebf0f9341d620fd98cea256fd27a7c120871553c651dce6e82e3",
+  "runtime_qualified": false,
+  "schema": 1,
+  "status": "Built identically from the pinned Wine 10.0 archive with the recorded patches; staged in the image builtin store and C:\\WINDOWS\\SYSTEM with registration defaults; not runtime-qualified (static import closure and host H0/H1 evidence only, tests/host/win32/dx81)",
+  "strip": "llvm-objcopy --strip-all",
+  "version": "wine-10.0",
+  "wine_commit": "b073859675060c9211fcbccfd90e4e87520dc2c2"
+}

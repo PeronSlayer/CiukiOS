@@ -11734,6 +11734,16 @@ the native render3d contract; unknown state is rejected before submission.
 #define W32_RENDER3D 514u
 #define CIUKI_R3D_VERSION 4u
 #define CIUKI_R3D_QUERY 1u
+```
+
+fx-d3d89 round 4 (lead decision 2): a QUERY whose resource is
+CIUKI_R3D_QUERY_SYSTEM_GL asks for the formats the family's system OpenGL
+renders (gdi32's pixel-format ranking): those of its Mesa DRM driver where
+the render3d service has one. resource 0 asks for the native render3d
+encoder's own formats, the ones OPEN/RESOURCE then admit.
+
+```c
+#define CIUKI_R3D_QUERY_SYSTEM_GL 1u
 #define CIUKI_R3D_OPEN 2u
 #define CIUKI_R3D_CLOSE 3u
 #define CIUKI_R3D_RESOURCE 4u
@@ -11929,6 +11939,23 @@ heap is freed.
 
 ```c
 #define CIUKI_DRM_INFO_PAGE_FLIP 1u
+```
+
+fx-d3d89 round 3: the family's DRM driver serves CIUKI_DRM_PRESENT_PLANE
+(the GPU copy of an intact FRONT or BACK plane to the present lease's
+scanout, a page flip without a swap). Reported on QUERY and OPEN by the
+family's driver itself; the service clears it when the driver has no
+present_plane, where PRESENT_PLANE answers EOPNOTSUPP (Rage 128, SiS,
+Mach64, Radeon, tdfx, Trident, Riva 128, SiS 315 and the Linux DRM
+module owners without one). It is a capability of the family, not of
+the layout: CIUKI_DRM_BUFFERS keeps the OPEN's. Without it opengl32
+selects no plane (gl_present_source) and a Direct3D 7 full-screen Flip
+is presented by a copy into the back buffer and the ordinary swap, as
+Wine's ddraw presents a flip without page flipping. Earlier SDKs'
+records (CIUKI_DRM_INFO_V1_BYTES) receive no flags.
+
+```c
+#define CIUKI_DRM_INFO_PRESENT_PLANE 2u
 ```
 
 CONTROL command streams: header, command_bytes, vertex_bytes, box_count

@@ -584,7 +584,8 @@ static void convert(void)
     struct ciuki_w32_render3d_args a = args(CIUKI_DRM_OPEN, 640, 480);
     a.format = 16;
     struct ciuki_drm_info info;
-    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm);
+    /* fx-d3d89 round 4: the 16-bit client opens on the 16 bpp screen (drm.c refuses another depth at OPEN). */
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &screen, true) && s->drm);
     struct ciuki_drm_present p = { .handle = 11, .offset = 512, .pitch = 1280, .width = 600, .height = 470, .cpp = 2 };
     CHECK(!present(s, &p));
     struct render3d_window w = { .x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
@@ -627,7 +628,7 @@ static void convert(void)
     {
         struct ciuki_w32_render3d_args la = args(CIUKI_DRM_OPEN, 640, 480);
         la.format = 16;
-        CHECK(!drm_dispatch_lease(s, 10, &la, &info, sizeof(info), &fb));
+        CHECK(!drm_dispatch_lease(s, 10, &la, &info, sizeof(info), &screen));
         struct ciuki_drm_present lp = { .handle = 11, .offset = 0, .pitch = 1280, .width = 64, .height = 48, .cpp = 2 };
         for (unsigned i = 0; i < 1024 * 768; i++) scan16[i] = 0xd15cu;
         unsigned presents_before = presents;
@@ -643,7 +644,7 @@ static void convert(void)
         CHECK(!bad && updates_seen[0].dst_x == 0 && updates_seen[0].dst_y == 0 && updates_seen[0].width == 64);
         CHECK(!close_client(s));
         la.kind = CIUKI_DRM_OPEN;
-        CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true));
+        CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &screen, true));
         CHECK(!present(s, &p));
     }
     prep_error = -EIO;

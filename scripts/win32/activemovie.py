@@ -12,7 +12,7 @@ IMPORTS={
    'InitializeCriticalSection':4,'EnterCriticalSection':4,'LeaveCriticalSection':4,
    'DeleteCriticalSection':4,'GetTickCount':0},
  'user32.dll':{'PostMessageA':16,'GetParent':4,'GetWindowLongA':8,'SetWindowLongA':12,'IsWindowVisible':4,'SetParent':8,'ShowWindow':8,'SetWindowPos':28,
-   'PeekMessageA':20,'TranslateMessage':4,'DispatchMessageA':4},
+   'SetPropA':12,'GetPropA':8,'RemovePropA':8,'PeekMessageA':20,'TranslateMessage':4,'DispatchMessageA':4},
  'winmm.dll':{'mciSendCommandW':16}}
 def build(out,base,flags):
     out=Path(out);out.mkdir(parents=True,exist_ok=True);libraries=[]

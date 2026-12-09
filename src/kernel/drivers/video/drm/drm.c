@@ -233,6 +233,12 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     if(!drm_info_bytes(bytes) || c || s->busy || s->queued) return -EBUSY;
     for(unsigned i=0;i<R3D_CONTEXTS;i++) if(s->contexts[i].live && s->contexts[i].hardware) return -EBUSY;
     if(!a->width || !a->height || a->width>fb->width || a->height>fb->height) return -EINVAL;
+    /* fx-d3d89 round 4 (lead decision 3, drm.h drm_depth_matches): a drawable of another colour depth than the
+     * screen (the lease's mode, or the desktop for a window or the desktop's client) is refused here for every
+     * family, before the reserve and the driver's open: some families admitted any pair and refused only at
+     * present (Rage 128 and Mach64 by quarantining the service). A request without a format (0: the family
+     * answers its own) is checked on the reply below. */
+    if(a->format && !drm_depth_matches(fb,a->format)) return -EOPNOTSUPP;
     if(s->next_handle==UINT32_MAX) return -ENOSPC;
     c=s->host.alloc(s->host.ctx,sizeof(*c)); if(!c) return -ENOMEM;
     memset(c,0,sizeof(*c)); c->driver=s->backend->drm;
@@ -253,19 +259,27 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     if(e) { s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
     if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
+    /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): the family's
+     * driver reports the capability; a table without present_plane (the
+     * request would answer EOPNOTSUPP) never claims it. */
+    if(!c->driver->present_plane) c->info.flags&=~CIUKI_DRM_INFO_PRESENT_PLANE;
     s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
     c->origin=a->generation;
     c->epoch=!desktop && s->backend->lease_epoch ? s->backend->lease_epoch(s->device) : 0;
     c->handle=++s->next_handle;
-    if(!drm_admits(s,a)) {
+    /* fx-d3d89 round 4: an OPEN without a format gets the drawable the family laid out, which must be at the
+     * screen's depth too (a reply that names its colour bits); refused as the admission's loss is rolled back,
+     * with -EOPNOTSUPP. */
+    bool admitted=drm_admits(s,a);
+    if(!admitted || (!a->format && c->info.color_bits && !drm_depth_matches(fb,c->info.color_bits))) {
         int closed=c->driver->close(c->private);
         if(!closed) {
             if(s->backend->unreserve) s->backend->unreserve(s->device);
             s->host.free(s->host.ctx,c);
         } else __atomic_store_n(&s->drm,c,__ATOMIC_SEQ_CST);
-        return -EACCES;
+        return admitted ? -EOPNOTSUPP : -EACCES;
     }
     __atomic_store_n(&s->drm,c,__ATOMIC_SEQ_CST); a->context=c->handle;
     memcpy(data,&c->info,bytes); return 0;
@@ -300,7 +314,10 @@ static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_ren
         int e=s->backend->drm->open(s,a,&info,&private);
         if(e) return e;
         if(private) { s->backend->drm->close(private); return -EIO; }
-        info.flags=0;   /* fx-legacydrm round 5: a QUERY plans no flip (s->flip_lease is false) */
+        /* fx-legacydrm round 5: a QUERY plans no flip (s->flip_lease is false).
+         * fx-d3d89 round 3: the family's PRESENT_PLANE capability stays, and
+         * only where the driver serves the request (abi.h). */
+        info.flags&=s->backend->drm->present_plane ? CIUKI_DRM_INFO_PRESENT_PLANE : 0u;
         memcpy(data,&info,bytes);return 0;
     }
     if(!fb || !lease_verified || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
@@ -397,7 +414,9 @@ static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciu
         struct ciuki_drm_info info={0};
         int e=c->driver->buffers(c->private,a,&info);
         if(e) return e;
-        info.flags&=c->info.flags;   /* no flip the OPEN was not laid out for */
+        /* no flip the OPEN was not laid out for; fx-d3d89 round 3: the
+         * PRESENT_PLANE capability is the OPEN's (the family's, not the layout's) */
+        info.flags=(info.flags&c->info.flags&~CIUKI_DRM_INFO_PRESENT_PLANE)|(c->info.flags&CIUKI_DRM_INFO_PRESENT_PLANE);
         c->info=info;
         memcpy(data,&info,bytes);
         return 0;
@@ -527,6 +546,11 @@ unsigned drm_window_rects(const struct render3d_window *w,uint32_t (*rect)[6])
  * screen is never read back. */
 uint16_t drm_pixel_0565_to_1555(uint16_t p) { return (uint16_t)(((p>>1)&0x7fe0u)|(p&0x1fu)); }
 uint16_t drm_pixel_1555_to_0565(uint16_t p) { return (uint16_t)(((p&0x7fe0u)<<1)|((p>>4)&0x20u)|(p&0x1fu)); }
+/* fx-d3d89 round 4 (drm.h). */
+bool drm_depth_matches(const struct fb_device *fb,uint32_t bits)
+{
+    return fb && (bits==16 || bits==32) && bits==(fb->bpp==15 ? 16u : fb->bpp);
+}
 /* fx-gpuhist round 26 (lead decision 2): which way a frame of the family's 16-bit layout converts to the screen's. */
 unsigned drm_frame_conversion(const struct fb_device *fb,bool frame_x1r5g5b5)
 {

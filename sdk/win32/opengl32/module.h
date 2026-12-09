@@ -92,6 +92,12 @@ int gl_module_family_555(uint32_t family);
  * CM_I915_DRIVER_ID 15, src/kernel/drivers/video/intel2d/i915/device.c CIUKI_I915_FAMILY_GEN2). */
 #define GL_MODULE_FAMILY_I915_CLASSIC 15u
 int gl_module_window16(uint32_t family);
+/* fx-d3d89 round 3: nonzero for a family whose GL module presents a selected plane itself, without the kernel's
+ * CIUKI_DRM_PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE names the kernel driver's own capability). Only the
+ * Riva 128: riva_module.c cm_device_present_plane answers FRONT as the plane already shown and BACK with the
+ * original Utah-GLX swap (the 2D engine's blit), and nv3_3d_drm.c has no present_plane. Every other family presents
+ * a selected plane through the kernel, so the OPEN reply's bit decides (mesa.c gl_mesa_present_planes). */
+int gl_module_presents_planes(uint32_t family);
 
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
  * the classic families and unknown numbers. */

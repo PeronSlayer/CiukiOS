@@ -123,7 +123,8 @@ MCIAVI_IMPORTS={
  'user32.dll':{'RegisterClassA':4,'CreateWindowExA':48,'DestroyWindow':4,'ShowWindow':8,'GetDC':4,
      'ReleaseDC':8,'BeginPaint':8,'EndPaint':8,'DefWindowProcA':16,'GetClientRect':8,'GetWindowRect':8,
      'SetWindowTextA':8,'SetWindowPos':28,'IsWindow':4,'IsWindowVisible':4,'GetSystemMetrics':4,
-     'AdjustWindowRect':12,'InvalidateRect':12,'PostMessageA':16,'GetWindowThreadProcessId':8},
+     'AdjustWindowRect':12,'InvalidateRect':12,'PostMessageA':16,'GetWindowThreadProcessId':8,
+     'GetPropA':8},
  'gdi32.dll':{'GetStockObject':4},
  'kernel32.dll':{'GetModuleHandleA':4,'GetTickCount':0,'GetCurrentThreadId':0},
 }

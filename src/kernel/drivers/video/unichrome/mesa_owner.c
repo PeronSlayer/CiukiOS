@@ -48,7 +48,9 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=5,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=c->color_bits,.depth_bits=c->depth_bits,.heap_first=c->heap_first,
         .heap_bytes=c->heap_bytes,.front=c->front,.back=c->back,.depth=c->depth,.color_pitch=c->color_pitch,
-        .depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,.aperture_pitch=8192};
+        .depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,.aperture_pitch=8192,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): present_plane serves PRESENT_PLANE. */
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE};
     if(a->kind==CIUKI_DRM_QUERY) { *out=NULL;s->host.free(s->host.ctx,m);return 0; }
     struct uc_mesa_host host={m,allocate,deallocate,submit};m->drm=uc_mesa_create(&host,c);
     int e=m->drm?uc3d_mesa_initialize(d,c):-ENOMEM;
