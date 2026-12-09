@@ -16,7 +16,8 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "hearts", &channel, &test, &path) || path) return 2;
     struct he_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, HE_W, HE_H, _("Hearts"))) {
+    /* fx-resize: a resizable window, as the game is on Windows 98; its default size is the minimum track size. */
+    if (du_window_open_resizable(&m->window, &m->ui, channel, HE_W, HE_H, _("Hearts"), HE_W, HE_H)) {
         fprintf(stderr, "hearts: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     hearts_new_game(&m->app.game, test ? 1 : (uint32_t)time(NULL) ^ 0x4ea47500u);

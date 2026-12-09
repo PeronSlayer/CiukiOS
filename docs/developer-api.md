@@ -13805,6 +13805,13 @@ Own window only, valid with the band flags; clearing it restores the window.
 #define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
+```
+
+fx-resize: a resize proposal (not COMMITTED) of a native window the desktop has maximised (SIZE_MAXIMIZED of
+WM_SIZE). libdeskui hides the status bar's size grip while it is set, as comctl32 does for a WS_MAXIMIZE parent.
+
+```c
+#define DESK_CONFIGURE_MAXIMIZED 2u
 #define DESK_CURSOR_API 1u
 enum desk_cursor_shape {
     DESK_CURSOR_ARROW, DESK_CURSOR_BUSY, DESK_CURSOR_ARROW_BUSY,
@@ -18921,6 +18928,17 @@ like previews, at least count entries while set.
 
 ```c
 const uint8_t *tints;
+```
+
+fx-resize (docs/validation/fx-resize.md): proportional edges, the layout a Windows 98 program writes in its
+WM_SIZE handler. When span_set is nonzero, span[] replaces `anchors`: span[0] the left edge, [1] the right,
+[2] the top, [3] the bottom, each the share of the client area's growth since du_init that the edge follows,
+in thousandths: 0 keeps the edge where it is (DU_ANCHOR_LEFT/TOP), 1000 moves it with the right or bottom edge
+of the window (DU_ANCHOR_RIGHT/BOTTOM), 500 by half the growth. du_span and du_share set them.
+
+```c
+int span_set;
+    short span[4];
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -18929,6 +18947,14 @@ const uint8_t *tints;
 #define DU_ANCHOR_BOTTOM 8u
 #define DU_ANCHOR_GROW_X (DU_ANCHOR_LEFT | DU_ANCHOR_RIGHT)
 #define DU_ANCHOR_GROW_Y (DU_ANCHOR_TOP | DU_ANCHOR_BOTTOM)
+```
+
+fx-resize: the share of the growth an edge follows (struct du_widget span), in thousandths.
+
+```c
+#define DU_SPAN_FULL 1000
+#define DU_AXIS_X 0
+#define DU_AXIS_Y 1
 
 #define DU_ITEM_DISABLED  1u
 #define DU_ITEM_CHECKED   2u
@@ -19535,7 +19561,14 @@ int (*key_filter)(struct du_ui *, unsigned code, void *);
 
 standalone sheet: no browser/owner widgets in fallback
 
+fx-resize: the client area du_init laid out (the reference of every widget's span), whether the window has a
+sizing border (du_window_open_resizable) and whether the desktop has it maximised (DESK_CONFIGURE_MAXIMIZED).
+A status bar along the bottom of a sizable, not maximised window draws the size grip at its right end
+(SBARS_SIZEGRIP; the desktop then draws none on the frame).
+
 ```c
+int design_width, design_height;
+    int sizable, zoomed;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -19546,6 +19579,64 @@ Core
 ```c
 void du_init(struct du_ui *, uint32_t *pixels, int width, int height);
 void du_resize(struct du_ui *, uint32_t *pixels, int width, int height);
+```
+
+fx-resize, the Windows 98 layout rules shared by every window (docs/validation/fx-resize.md):
+du_span sets a widget's proportional edges (struct du_widget span; thousandths of the growth, -1 keeps the axis'
+current rule, taken from `anchors`). du_share lays `count` widgets out side by side along `axis` (DU_AXIS_X: a
+row, left to right; DU_AXIS_Y: a column, top to bottom): the share [from, to] of the growth (thousandths; 0 and
+DU_SPAN_FULL for a row that spans the client area between fixed margins, a container's own span for a row
+inside it) is divided among them in proportion to their built sizes, while the gaps between them and the
+margins stay as built, so two halves stay halves. du_follow gives a widget the edges of the container `parent`
+on `axis` (a control that spans its group box stretches with it). Call them while the client area still has its
+du_init size (when the widgets are built); ids that do not exist are skipped. du_anchor sets plain anchors on
+the widget `id` (no-op when it does not exist).
+
+```c
+void du_span(struct du_widget *, int left, int right, int top, int bottom);
+void du_share(struct du_ui *, int axis, const int *ids, unsigned count, int from, int to);
+void du_follow(struct du_ui *, int id, int parent, int axis);
+void du_anchor(struct du_ui *, int id, unsigned anchors);
+```
+
+du_relayout moves every widget by its anchors or span from a layout made for a from_w x from_h client area to
+the current one (du_resize's step without the canvas swap): a program that rebuilds a page in its built
+coordinates after the window was resized (Control Panel) places it for the current size.
+
+```c
+void du_relayout(struct du_ui *, int from_w, int from_h);
+```
+
+du_auto_anchor gives the widgets from index `first` on that have neither anchors nor a span and lie inside the
+widget `frame` (a tab frame or group that grows with the window) the rules a Windows 98 WM_SIZE handler applies
+to a dialog-template layout: a control whose right edge lies within DU_AUTO_EDGE pixels of its container's
+moves with that edge, and stretches instead when it is a field, list, label, bar or group box that starts in the
+container's first half; a list, tree or text reaching the container's bottom takes the new height and the
+controls below it follow the bottom (a form without one keeps its rows together); a bottom band the page set at
+least 2 * DU_AUTO_EDGE apart from the content above follows the bottom, a row moves together and a group box's
+controls go where the box goes; a control inside a group box follows the box (its innermost one), the box itself
+the frame. DU_AUTO_SCALE replaces the rule across: the
+controls keep their proportions inside the band the page uses (its margins unchanged), fields, lists, labels
+and bars stretching, buttons, check boxes' peers and icons keeping their width at their nearer edge (a
+property page shown in a resizable window, docs/validation/fx-resize.md).
+
+```c
+#define DU_AUTO_EDGE 24
+#define DU_AUTO_SCALE 1u
+#define DU_AUTO_CLIENT 0
+```
+
+frame: the client area itself (a window laid out as one dialog template)
+
+```c
+void du_auto_anchor(struct du_ui *, int frame, unsigned first, unsigned mode);
+```
+
+The size grip of a status bar (SBARS_SIZEGRIP): its box inside the bar, and whether it is shown now (the window
+has a sizing border, is not maximised and the bar reaches the bottom right corner of the client area).
+
+```c
+struct du_rect du_status_grip(const struct du_ui *, const struct du_widget *);
 ```
 
 Keyboard tab order follows visible layout (y, x, registration tie-break).
@@ -20507,7 +20598,10 @@ struct du_window *process_next;
 
 retry showing a standalone embedded sheet
 
+fx-resize: DESK_CONFIGURE_MAXIMIZED of the pending proposal, and the state of the surface it replaces.
+
 ```c
+int request_zoomed, old_zoomed;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```

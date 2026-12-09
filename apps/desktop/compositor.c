@@ -1555,16 +1555,10 @@ static void window_draw(struct desktop *d, int i, struct desk_box clip)
     }
     /* A pending layout scales its retained backing across the entire well. */
     client_rows(d,c,clip);
-    if (c->resizable && !c->zoomed) {
-        /* A visible grip in the 3 px bottom/right frame, outside app pixels. */
-        for (int k=0; k<3; k++) {
-            int gx=f.x+f.w-5-k*4, gy=f.y+f.h-5-k*4;
-            if (gx >= f.x+DESK_BORDER)
-                desk_paint_fill(&p,gx,f.y+f.h-3,2,1,t->dark);
-            if (gy >= f.y+DESK_TITLE)
-                desk_paint_fill(&p,f.x+f.w-3,gy,1,2,t->dark);
-        }
-    }
+    /* fx-resize: no grip on the frame. A Windows 98 sizing border has none; the size grip belongs to the window's
+     * status bar (libdeskui DU_STATUS, comctl32 SBARS_SIZEGRIP) or its scroll bars' corner, and "Never display the
+     * size grip in both locations at the same time" (The Windows Interface Guidelines for Software Design, 1995,
+     * chapter 6, Size Grip). The 12 px corner of the frame still sizes the window (input.c desk_resize_hit). */
 }
 /* fx-followups1: the tooltip fade's steps and alphas (client.c keeps the
  * clocks; window-animations.md section 8). Here, not in client.c, so that every

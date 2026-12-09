@@ -13,6 +13,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDENS = ROOT / "tests/host/desktop/start-orb-goldens.json"
+# fx-resize (2026-12-09): 24 frames re-recorded (CIUKI_RECORD_ORB_GOLDENS=1) for the sizing border without a grip.
+# Old/new region review over the 564 frames: every difference is an 11x11 box at a window's bottom right frame corner.
 
 
 def load(name, path):

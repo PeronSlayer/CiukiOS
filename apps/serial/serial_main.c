@@ -68,7 +68,8 @@ int main(int argc, char **argv)
     if (!m) return 1;
     int w, h;
     acc_window_size(SERIAL_W, SERIAL_H, &w, &h);
-    if (du_window_open(&m->window, &m->ui, channel, w, h, _("Serial Terminal"))) {
+    /* fx-resize: resizable as HyperTerminal; the 80 x 24 grid needs the default size, the minimum track size. */
+    if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, _("Serial Terminal"), w, h)) {
         fprintf(stderr, "serial: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     serial_init(&m->app.term, serial_native_ops());

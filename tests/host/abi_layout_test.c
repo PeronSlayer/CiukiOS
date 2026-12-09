@@ -1461,38 +1461,54 @@ _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a
 /* fx-bigfolders rounds 1-2: struct du_dialog (embedded in du_ui before item_tip) gained list_each, entry_capacity,
  * row_capacity and entry_names (16 bytes on i686): every later du_ui offset moved by 16; du_file_options and
  * du_folder_options gained list_each (4 bytes each). Recorded in round 4. */
-_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==270924u,"fx-gaps-a du_ui.item_tip");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==270960u,"fx-gaps-a du_ui.tip.row");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==270980u,"fx-gaps-a du_ui.tip.text");
+_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==272124u,"fx-gaps-a du_ui.item_tip");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==272160u,"fx-gaps-a du_ui.tip.row");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==272180u,"fx-gaps-a du_ui.tip.text");
 #endif
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==272316,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==273516,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==272320,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==272324,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==272328,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==273520,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==273524,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==273528,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==272584,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(__builtin_offsetof(struct du_ui,about_open)==272908,"fx-aboutui du_ui.about_open appended last");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==273784,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(__builtin_offsetof(struct du_ui,about_open)==274108,"fx-aboutui du_ui.about_open appended last");
 /* fx-deskaccel round 3: du_scroll's translations, appended after about_open. */
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==272912,"fx-deskaccel du_ui.scroll_notes offset");
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==273008,"fx-deskaccel du_ui.scroll_note_count offset");
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==273012,"fx-deskaccel du_ui.scroll_note_lost offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==274112,"fx-deskaccel du_ui.scroll_notes offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==274208,"fx-deskaccel du_ui.scroll_note_count offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==274212,"fx-deskaccel du_ui.scroll_note_lost offset");
 /* fx-nestdlg: the in-window caption flash (round 1) and the parked current
  * dialog of a refused one (round 2), appended after the scroll notes. */
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==273016,"fx-nestdlg du_ui.dialog_flash offset");
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==273020,"fx-nestdlg du_ui.dialog_flash_due offset");
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==273028,"fx-nestdlg round 2 du_ui.dialog_parked offset");
-_Static_assert(__builtin_offsetof(struct du_ui,paint_hold)==273032,"fx-explorerperf round 4 du_ui.paint_hold appended after dialog_parked");
-_Static_assert(__builtin_offsetof(struct du_ui,key_filter)==273040,"fx-explorerkeys du_ui.key_filter offset (after fx-explorerperf paint_hold)");
-_Static_assert(__builtin_offsetof(struct du_ui,key_filter_ctx)==273044,"fx-explorerkeys du_ui.key_filter_ctx offset");
-_Static_assert(sizeof(struct du_ui)==273052,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog; fx-ntfswrite round 4: +400, du_widget.tints; fx-explorerperf round 4: paint_hold; fx-explorerkeys: +8, application key filter)");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==274216,"fx-nestdlg du_ui.dialog_flash offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==274220,"fx-nestdlg du_ui.dialog_flash_due offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==274228,"fx-nestdlg round 2 du_ui.dialog_parked offset");
+_Static_assert(__builtin_offsetof(struct du_ui,paint_hold)==274232,"fx-explorerperf round 4 du_ui.paint_hold appended after dialog_parked");
+_Static_assert(__builtin_offsetof(struct du_ui,key_filter)==274240,"fx-explorerkeys du_ui.key_filter offset (after fx-explorerperf paint_hold)");
+_Static_assert(__builtin_offsetof(struct du_ui,key_filter_ctx)==274244,"fx-explorerkeys du_ui.key_filter_ctx offset");
+_Static_assert(sizeof(struct du_ui)==274268,"fx-bc-fm1 du_ui size (fx-resize: +1216, 100 embedded du_widget records gained span_set/span[4] (+1200; every du_ui offset after them moved by 1200), and design_width, design_height, sizable, zoomed appended; filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog; fx-ntfswrite round 4: +400, du_widget.tints; fx-explorerperf round 4: paint_hold; fx-explorerkeys: +8, application key filter)");
+/* fx-resize (docs/validation/fx-resize.md): proportional edges appended to du_widget, the design size and the
+ * sizable/maximised state appended to du_ui, the pending maximised state appended to du_window. */
+_Static_assert(__builtin_offsetof(struct du_widget,span_set)==2656u,"fx-resize du_widget.span_set appended");
+_Static_assert(__builtin_offsetof(struct du_widget,span)==2660u,"fx-resize du_widget.span appended");
+_Static_assert(sizeof(struct du_widget)==2668u,"fx-resize du_widget size");
+_Static_assert(__builtin_offsetof(struct du_ui,design_width)==274252u,"fx-resize du_ui.design_width appended");
+_Static_assert(__builtin_offsetof(struct du_ui,design_height)==274256u,"fx-resize du_ui.design_height");
+_Static_assert(__builtin_offsetof(struct du_ui,sizable)==274260u,"fx-resize du_ui.sizable");
+_Static_assert(__builtin_offsetof(struct du_ui,zoomed)==274264u,"fx-resize du_ui.zoomed");
+_Static_assert(__builtin_offsetof(struct du_window,request_zoomed)==10108u,"fx-resize du_window.request_zoomed appended");
+_Static_assert(__builtin_offsetof(struct du_window,old_zoomed)==10112u,"fx-resize du_window.old_zoomed");
 #endif
+_Static_assert(sizeof(((struct du_widget *)0)->span_set)==4 && sizeof(((struct du_widget *)0)->span)==8,"fx-resize span widths");
+_Static_assert(sizeof(((struct du_ui *)0)->design_width)==4 && sizeof(((struct du_ui *)0)->zoomed)==4,"fx-resize du_ui state widths");
+_Static_assert(DU_SPAN_FULL==1000 && DU_AXIS_X==0 && DU_AXIS_Y==1,"fx-resize span constants");
+_Static_assert(DU_AUTO_EDGE==24 && DU_AUTO_SCALE==1u && DU_AUTO_CLIENT==0,"fx-resize auto-anchor constants");
+_Static_assert(DESK_CONFIGURE_COMMITTED==1u && DESK_CONFIGURE_MAXIMIZED==2u,"fx-resize resize proposal flags");
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_flash)==4 && sizeof(((struct du_ui *)0)->dialog_flash_due)==8,"fx-nestdlg caption flash state widths");
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_parked)==sizeof(void *),"fx-nestdlg round 2 parked dialog pointer width");
 _Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)>__builtin_offsetof(struct du_ui,dialog_flash_due),"fx-nestdlg round 2 dialog_parked appended after the caption flash");
@@ -1524,9 +1540,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==273052,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog; fx-ntfswrite round 4 du_widget.tints; fx-explorerperf round 4 paint_hold; fx-explorerkeys key filter)");
+_Static_assert(sizeof(struct du_ui)==274268,"UI with canvas caret callback size (fx-resize: du_widget.span_set/span and the du_ui design size and sizable/zoomed state; filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog; fx-ntfswrite round 4 du_widget.tints; fx-explorerperf round 4 paint_hold; fx-explorerkeys key filter)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==272312,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==273512,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1537,7 +1553,7 @@ _Static_assert(__builtin_offsetof(struct du_ta_font,width)==16,"text font width 
 _Static_assert(__builtin_offsetof(struct du_ta_font,draw)==20,"text font draw callback");
 _Static_assert(sizeof(struct du_textarea)==208,"textarea with scalable font size");
 _Static_assert(__builtin_offsetof(struct du_textarea,caret_hidden)==0,"textarea existing caret offset preserved");
-_Static_assert(sizeof(struct du_window)==10108,"native window with caret size (fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
+_Static_assert(sizeof(struct du_window)==10116,"native window with caret size (fx-resize: request_zoomed and old_zoomed appended; fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
 _Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==5372,"native window caret offset");
 _Static_assert(__builtin_offsetof(struct du_window,notify_event)==5388,"fx-notify du_window.notify_event");
 _Static_assert(__builtin_offsetof(struct du_window,notify_serial)==5392,"fx-notify du_window.notify_serial");
@@ -1594,12 +1610,16 @@ _Static_assert(__builtin_offsetof(struct du_window,notify_serial)==__builtin_off
 _Static_assert(DESK_FOLDER_SELECT==141u,"Find Target chunked selection opcode");
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_only)==4,"standalone sheet flag width");
 _Static_assert(__builtin_offsetof(struct du_ui,dialog_only)==__builtin_offsetof(struct du_ui,key_filter_ctx)+sizeof(void *),"standalone sheet flag follows the existing UI prefix");
-_Static_assert(sizeof(struct du_ui)==((__builtin_offsetof(struct du_ui,dialog_only)+4+_Alignof(struct du_ui)-1)/_Alignof(struct du_ui))*_Alignof(struct du_ui),"standalone sheet UI extent");
+/* fx-resize: the design size and the sizable/zoomed state follow dialog_only, the last field before them. */
+_Static_assert(__builtin_offsetof(struct du_ui,design_width)==__builtin_offsetof(struct du_ui,dialog_only)+4,"fx-resize du_ui state follows dialog_only");
+_Static_assert(sizeof(struct du_ui)==((__builtin_offsetof(struct du_ui,zoomed)+4+_Alignof(struct du_ui)-1)/_Alignof(struct du_ui))*_Alignof(struct du_ui),"standalone sheet UI extent (fx-resize: zoomed last)");
 _Static_assert(sizeof(((struct du_window *)0)->dialog_fallback_pending)==4,"fallback visibility retry width");
 _Static_assert(__builtin_offsetof(struct du_window,dialog_fallback_pending)==__builtin_offsetof(struct du_window,process_next)+sizeof(void *),"fallback visibility retry follows the existing window prefix");
-_Static_assert(sizeof(struct du_window)==((__builtin_offsetof(struct du_window,dialog_fallback_pending)+4+_Alignof(struct du_window)-1)/_Alignof(struct du_window))*_Alignof(struct du_window),"fallback window extent");
+/* fx-resize: the pending maximised state follows dialog_fallback_pending. */
+_Static_assert(__builtin_offsetof(struct du_window,request_zoomed)==__builtin_offsetof(struct du_window,dialog_fallback_pending)+4,"fx-resize du_window state follows dialog_fallback_pending");
+_Static_assert(sizeof(struct du_window)==((__builtin_offsetof(struct du_window,old_zoomed)+4+_Alignof(struct du_window)-1)/_Alignof(struct du_window))*_Alignof(struct du_window),"fallback window extent (fx-resize: old_zoomed last)");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_only)==273048,"i686 standalone sheet flag offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_only)==274248,"i686 standalone sheet flag offset");
 _Static_assert(__builtin_offsetof(struct du_window,dialog_fallback_pending)==10104,"i686 fallback visibility retry offset");
 #endif
 
@@ -1622,7 +1642,7 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==2656,"fx-files-nav du_widget size (fx-browser2-ui: closable_tab_width appended; filesperf3: item_shown, item_ctx; fx-ntfswrite round 4: tints)");
+_Static_assert(sizeof(struct du_widget)==2668,"fx-files-nav du_widget size (fx-resize: span_set, span[4] appended; fx-browser2-ui: closable_tab_width appended; filesperf3: item_shown, item_ctx; fx-ntfswrite round 4: tints)");
 /* fx-ntfswrite round 4: the row-aligned list tints appended after item_ctx. */
 _Static_assert(__builtin_offsetof(struct du_widget,tints)==__builtin_offsetof(struct du_widget,item_ctx)+sizeof(void *),"du_widget.tints appended");
 /* fx-browser2-ui: dedicated closable browser tab strip field, appended after hotkey_capture. */
@@ -1804,7 +1824,7 @@ _Static_assert(sizeof(du_remove_fn)==4,"picker remove callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
-_Static_assert(sizeof(struct du_window)==10108,"G11B toolkit window extent (fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
+_Static_assert(sizeof(struct du_window)==10116,"G11B toolkit window extent (fx-resize: 8 bytes appended; fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
 _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B toolkit power callback");
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");

@@ -13,7 +13,16 @@
 #define GAP_UP 16
 #define DOUBLE_NS 500000000ull
 
-static int col_x(int col) { return (SOL_W - 7 * PITCH) / 2 + col * PITCH; }
+/* fx-resize: Windows 98 Solitaire is a resizable window: the seven columns spread across a wider table (the gap
+ * between them grows, the cards keep their size) and a taller one gives the tableau more room. At SOL_W x SOL_H
+ * (the default and minimum track size) the places are the ones the game always had. */
+static int table_w(const struct sol_app *a) { return a && a->ui && a->ui->canvas.width > SOL_W ? a->ui->canvas.width : SOL_W; }
+static int table_h(const struct sol_app *a) { return a && a->ui && a->ui->canvas.height > SOL_H ? a->ui->canvas.height : SOL_H; }
+static int col_x(const struct sol_app *a, int col)
+{   /* the extra width is shared evenly by the two margins and the six gaps */
+    int extra = table_w(a) - SOL_W, grow = extra / 8;
+    return (SOL_W - 7 * PITCH) / 2 + (extra - 6 * grow) / 2 + col * (PITCH + grow);
+}
 static int pile_col(int pile)
 {
     if (pile == SOL_STOCK) return 0;
@@ -26,7 +35,7 @@ static int is_tab(int pile) { return pile >= SOL_TAB0 && pile <= SOL_TAB6; }
 static int tab_offset(const struct sol_app *a, int pile, int index)
 {
     const struct sol_pile *p = &a->game.s.pile[pile];
-    int avail = SOL_H - TAB_Y - CARD_H - 26;
+    int avail = table_h(a) - TAB_Y - CARD_H - 26;
     int down = p->first_up < p->count ? p->first_up : p->count, up = p->count - down;
     int need = down * GAP_DOWN + (up > 0 ? (up - 1) * GAP_UP : 0), gap_up = GAP_UP, gap_down = GAP_DOWN;
     if (need > avail && p->count > 1) {
@@ -41,8 +50,7 @@ static int tab_offset(const struct sol_app *a, int pile, int index)
 }
 struct du_rect sol_pile_rect(const struct sol_app *a, int pile)
 {
-    (void)a;
-    return (struct du_rect){col_x(pile_col(pile)), is_tab(pile) ? TAB_Y : TOP_Y, CARD_W, CARD_H};
+    return (struct du_rect){col_x(a, pile_col(pile)), is_tab(pile) ? TAB_Y : TOP_Y, CARD_W, CARD_H};
 }
 struct du_rect sol_card_rect(const struct sol_app *a, int pile, int index)
 {
@@ -130,8 +138,8 @@ void sol_attach(struct sol_app *a, struct du_ui *u)
     a->menus[0] = (struct du_menu){C_("menu:sol-bar", "&Game"), a->game_items, 10};
     a->menus[1] = (struct du_menu){C_("menu:sol-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 2;
-    du_add(u, DU_CANVAS, SL_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "");
-    du_add(u, DU_STATUS, 20, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
+    du_add(u, DU_CANVAS, SL_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
+    du_add(u, DU_STATUS, 20, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     sync_menu(a); status(a); u->focus = -1; u->dirty = 1;
 }
 static void redraw(struct sol_app *a)

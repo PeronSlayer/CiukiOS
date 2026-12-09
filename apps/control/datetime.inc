@@ -408,6 +408,10 @@ static void dt_build(struct cp_app *a)
         add(a, DU_CHECKBOX, C_H24, 300, 166, 228, 24, _("&24-hour clock"));
         add(a, DU_CHECKBOX, C_SECONDS, 300, 196, 228, 24, _("Show &seconds"));
         add(a, DU_LABEL, C_TIME_NOTE2, 300, 230, 236, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ? _("The battery clock keeps local time.") : _("The battery clock keeps UTC."));
+        /* fx-resize: the calendar keeps its size (Windows 98's Date/Time Properties is a fixed sheet); the Time
+         * group takes the new width and its controls keep their proportions inside it. */
+        du_span(du_get(u, C_DT_DATE_GROUP), 0, 0, 0, 0);
+        du_span(du_get(u, C_DT_TIME_GROUP), 0, DU_SPAN_FULL, 0, 0);
     } else if (a->dt_tab == 1) {
         for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++)
             a->dt_zone_items[k] = (struct du_item){.text = {dt_zone_label(k)}, .selected = (int)k == a->dt_zone};
@@ -491,11 +495,16 @@ static void dt_paint(struct cp_app *a, struct du_canvas *c)
         return;
     }
     char text[48];
-    du_well(c, (struct du_rect){300, 62, 228, 54}, DU_WINDOW);
+    /* fx-resize: the clock well sits in the Time group and the month between its arrows wherever the resized page
+     * put them (built: the group at 288, the well 12 px inside, 228 wide; the title centred at 150). */
+    const struct du_widget *tg = du_get(a->ui, C_DT_TIME_GROUP), *prev = du_get(a->ui, C_DT_PREV), *next = du_get(a->ui, C_DT_NEXT);
+    struct du_rect well = tg ? (struct du_rect){tg->box.x + 12, tg->box.y + 22, tg->box.w - 24, 54} : (struct du_rect){300, 62, 228, 54};
+    int title = prev && next ? (prev->box.x + prev->box.w + next->box.x) / 2 : 150;
+    du_well(c, well, DU_WINDOW);
     int font = desk_theme->font_large;
-    du_text_font(c, font, 300 + (228 - du_text_width_font(font, a->clock_line)) / 2, 89 - desk_font_cap(font) / 2, a->clock_line, DU_SELECT);
+    du_text_font(c, font, well.x + (well.w - du_text_width_font(font, a->clock_line)) / 2, well.y + 27 - desk_font_cap(font) / 2, a->clock_line, DU_SELECT);
     snprintf(text, sizeof(text), "%s %d", _(dt_months[a->dt_month - 1]), a->dt_year);
-    du_text(c, 150 - du_text_width(text) / 2, 66, text, DU_INK);
+    du_text(c, title - du_text_width(text) / 2, prev ? prev->box.y + 6 : 66, text, DU_INK);
     struct du_rect frame = {DT_GRID_X - 2, DT_GRID_Y - 18, 7 * DT_CELL_W + 4, 6 * DT_CELL_H + 20};
     du_fill(c, frame, DU_WINDOW); du_edge(c, frame, DU_SUNKEN);
     const char *const heads[7] = {C_("weekday initials", "Su"), C_("weekday initials", "Mo"), C_("weekday initials", "Tu"), C_("weekday initials", "We"), C_("weekday initials", "Th"), C_("weekday initials", "Fr"), C_("weekday initials", "Sa")};

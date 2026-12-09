@@ -380,6 +380,9 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("[files] job=copy progress items=0 bytes=0", stdout)
         self.assertIn("[files] job=copy cancel", stdout)
         self.assertRegex(stdout, r"\[files\] job=copy done ms=\d+ bytes=0 rate_kbs=0 errors=1")
+        # fx-resize (2026-12-09): the eight frames re-pinned for the size grip at the status bar's far corner (the
+        # window is sizable; the desktop frame draws no grip any more). Reviewed as a zoomed old/new comparison: the
+        # difference is confined to the 13x13 corner box at 747,507.
         expected = json.loads((ROOT / "tests/host/desktop/transfers-goldens.json").read_text())
         self.check_frames(digests, expected, "TRANSFERS")
 

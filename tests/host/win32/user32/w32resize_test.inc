@@ -206,7 +206,7 @@ static void rz_full_drag(void) {
   U32GUITHREADINFO gi = {.cbSize = sizeof(gi)};
   CHECK(GetGUIThreadInfo(GetCurrentThreadId(), &gi));
   RZ_EXPECT(gi.hwndMoveSize == rz_main && (gi.flags & U32_GUI_INMOVESIZE), "GetGUIThreadInfo GUI_INMOVESIZE in the loop");
-  UINT steps = 10, sizings = 0, sizes = 0, early_publish = 0, ack_ok = 0, double_paint = 0, places = 0, published = 0;
+  UINT steps = 10, sizings = 0, sizes = 0, early_publish = 0, ack_ok = 0, double_paint = 0, places = 0, published = 0, ordered = 0;
   rz_black_surfaces = rz_resizes_seen = 0;
   for (UINT k = 1; k <= steps; k++) {
     rz_snap = k == 5;
@@ -214,6 +214,20 @@ static void rz_full_drag(void) {
     rz_configure(w, cw + 9 * k, ch + 7 * k, (UINT)origin.x, (UINT)origin.y, serial);
     sizings += rz_count(rz_main, WM_SIZING, from) == 1 && rz_log[rz_at(rz_main, WM_SIZING, from)].wp == 8;
     sizes += rz_count(rz_main, WM_SIZE, from) == 1;
+    /* fx-resize: one step in Wine 10.0's order (win32u/window.c set_window_pos: WM_WINDOWPOSCHANGING, whose
+     * DefWindowProc asks WM_GETMINMAXINFO and clamps to the track sizes (defwnd.c handle_window_pos_changing),
+     * WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, whose DefWindowProc sends WM_SIZE), after the loop's WM_SIZING. */
+    {
+      int sizing = rz_at(rz_main, WM_SIZING, from), changing = rz_at(rz_main, WM_WINDOWPOSCHANGING, from),
+          minmax = changing >= 0 ? rz_at(rz_main, WM_GETMINMAXINFO, (UINT)changing) : -1,
+          calc = rz_at(rz_main, WM_NCCALCSIZE, from), changed = rz_at(rz_main, WM_WINDOWPOSCHANGED, from),
+          size = rz_at(rz_main, WM_SIZE, from);
+      int in_order = sizing >= 0 && sizing < changing && changing < minmax && minmax < calc && calc < changed && changed < size;
+      ordered += in_order;
+      if (!in_order)
+        printf("TRACE fx-resize step %u order: SIZING %d CHANGING %d MINMAX %d NCCALCSIZE %d CHANGED %d SIZE %d\n", k, sizing,
+               changing, minmax, calc, changed, size);
+    }
     int ack = -1;
     for (UINT q = out; q < outgoing_count; q++)
       if (outgoing[q].data[1] == DESK_V3_SIZEMOVE && desk_get32(outgoing[q].data + 16) == DESK_SIZEMOVE_ACK)
@@ -249,6 +263,8 @@ static void rz_full_drag(void) {
   rz_snap = 0;
   RZ_EXPECT(sizings == steps, "one WM_SIZING (WMSZ_BOTTOMRIGHT) per step");
   RZ_EXPECT(sizes == steps, "one WM_SIZE per step");
+  RZ_EXPECT(ordered == steps, "each step: WM_SIZING, WM_WINDOWPOSCHANGING, WM_GETMINMAXINFO, WM_NCCALCSIZE, "
+                              "WM_WINDOWPOSCHANGED, WM_SIZE (Wine 10.0 order)");
   RZ_EXPECT(ack_ok == steps, "each step acknowledged with its CONFIGURE serial");
   RZ_EXPECT(!early_publish && published == steps, "each step's paints published in the step, after its last paint and before the ACK");
   RZ_EXPECT(!double_paint, "no window painted twice in one step");

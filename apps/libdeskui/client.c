@@ -226,6 +226,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     if (!w->back) { errno = ENOMEM; goto fail; }
     du_init(u, w->back, width, height);
     u->dialog_owned = 1;   /* fx-owned-dialogs: dialogs in owned windows (DESK_OWNED_WINDOW) */
+    u->sizable = w->resizable;   /* fx-resize: the status bar's size grip */
     u->popup_windows = 1;  /* fx-owned-dialogs-2: menus, lists and tips in pop-up windows */
     u->help_open = help_launch; u->about_open = about_launch; u->help_ctx = w;
     w->completion=malloc(sizeof(*w->completion));
@@ -287,6 +288,7 @@ static void discard_replacement(struct du_window *w)
     munmap(w->pixels,w->info.allocation_bytes); close(w->surface); free(w->back);
     w->surface = w->old_surface; w->info = w->old_info; w->pixels = w->old_pixels; w->back = w->old_back;
     w->old_surface = -1; w->old_pixels = w->old_back = NULL; w->replacement = w->swap_sent = 0;
+    w->ui->zoomed = w->old_zoomed;
     du_resize(w->ui,w->back,w->old_logical_width,w->old_logical_height);
 }
 static int replacement(struct du_window *w)
@@ -309,6 +311,7 @@ static int replacement(struct du_window *w)
     w->surface = fd; w->info = info; w->pixels = pixels; w->back = back;
     w->damage_count=0;
     w->replacement = 1; w->configure_serial = w->request_serial; w->request_serial = 0; w->damaged = 0;
+    w->old_zoomed = w->ui->zoomed; w->ui->zoomed = w->request_zoomed;
     du_resize(w->ui,back,logical_w,logical_h);
     return 0;
 fail: {
@@ -1320,6 +1323,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
                 if (!w->configured || !w->resizable || p.serial <= w->last_serial) goto protocol_error;
                 w->last_serial = w->request_serial = p.serial;
                 w->request_width = p.width; w->request_height = p.height;
+                w->request_zoomed = (p.flags & DESK_CONFIGURE_MAXIMIZED) != 0;
             }
             break;
         case DESK_INPUT_STATE:

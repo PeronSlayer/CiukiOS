@@ -11,21 +11,26 @@
 #define BACK_PITCH 12
 
 static const char *const names[4] = {N_("You"), N_("West"), N_("North"), N_("East")};
-static int hand_y(void) { return HE_H - STATUS_H - CARD_H - 14; }
-static int hand_x(int n) { return (HE_W - ((n - 1) * HAND_PITCH + CARD_W)) / 2; }
+/* fx-resize: Windows 98 Hearts is a resizable window: your hand stays along the bottom edge and North's along the
+ * top, centred, West and East keep to their sides, the trick and the Pass button stay in the middle of the table.
+ * At HE_W x HE_H (the default and minimum track size) the places are the ones the game always had. */
+static int table_w(const struct hearts_app *a) { return a && a->ui && a->ui->canvas.width > HE_W ? a->ui->canvas.width : HE_W; }
+static int table_h(const struct hearts_app *a) { return a && a->ui && a->ui->canvas.height > HE_H ? a->ui->canvas.height : HE_H; }
+static int hand_y(const struct hearts_app *a) { return table_h(a) - STATUS_H - CARD_H - 14; }
+static int hand_x(const struct hearts_app *a, int n) { return (table_w(a) - ((n - 1) * HAND_PITCH + CARD_W)) / 2; }
 struct du_rect hearts_card_rect(const struct hearts_app *a, int p, int i)
 {
     const struct hearts *h = &a->game; int n = h->nhand[p];
     if (p == 0) {
         int raise = h->phase == HEARTS_PASSING && a->marked[i] ? 14 : 0;
-        return (struct du_rect){hand_x(HE_HAND) + i * HAND_PITCH, hand_y() - raise, CARD_W, CARD_H};
+        return (struct du_rect){hand_x(a, HE_HAND) + i * HAND_PITCH, hand_y(a) - raise, CARD_W, CARD_H};
     }
-    if (p == 2) return (struct du_rect){(HE_W - ((n > 0 ? n - 1 : 0) * 14 + CARD_W)) / 2 + i * 14, 28, CARD_W, CARD_H};
-    return (struct du_rect){p == 1 ? 10 : HE_W - 10 - CARD_W, 56 + i * BACK_PITCH, CARD_W, CARD_H};
+    if (p == 2) return (struct du_rect){(table_w(a) - ((n > 0 ? n - 1 : 0) * 14 + CARD_W)) / 2 + i * 14, 28, CARD_W, CARD_H};
+    return (struct du_rect){p == 1 ? 10 : table_w(a) - 10 - CARD_W, 56 + i * BACK_PITCH, CARD_W, CARD_H};
 }
-static struct du_rect trick_rect(int p)
+static struct du_rect trick_rect(const struct hearts_app *a, int p)
 {
-    int cx = HE_W / 2, cy = 170;
+    int cx = table_w(a) / 2, cy = 170 + (table_h(a) - HE_H) / 2;
     switch (p) {
     case 0: return (struct du_rect){cx - CARD_W / 2, cy + 6, CARD_W, CARD_H};
     case 1: return (struct du_rect){cx - CARD_W - 40, cy - CARD_H / 2 + 6, CARD_W, CARD_H};
@@ -82,11 +87,12 @@ void hearts_paint(struct du_ui *u, void *user)
         }
     }
     for (int i = 0; i < h->trick_count; i++) {
-        struct du_rect r = trick_rect(h->trick_player[i]);
+        struct du_rect r = trick_rect(a, h->trick_player[i]);
         card_draw(c, r.x, r.y, h->trick[i], 0);
     }
     /* Names with the points of the round and the game scores. */
-    static const int nx[4] = {20, 10, 424, 540}, ny[4] = {HE_H - STATUS_H - CARD_H - 6, 30, 32, 30};
+    /* North's name keeps its place right of the centre, East's its distance from the right edge. */
+    const int tw = table_w(a), nx[4] = {20, 10, tw / 2 + 124, tw - 60}, ny[4] = {table_h(a) - STATUS_H - CARD_H - 6, 30, 32, 30};
     for (int p = 0; p < 4; p++) {
         char text[40]; snprintf(text, sizeof(text), "%s  %d", _(names[p]), h->score[p]);
         du_text(c, nx[p], ny[p], text, 0xffffffu);
@@ -126,9 +132,9 @@ void hearts_attach(struct hearts_app *a, struct du_ui *u)
     a->menus[0] = (struct du_menu){C_("menu:hearts-bar", "&Game"), a->game_items, 4};
     a->menus[1] = (struct du_menu){C_("menu:hearts-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 2;
-    du_add(u, DU_CANVAS, HV_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "");
-    du_add(u, DU_BUTTON, HV_PASS, (struct du_rect){HE_W / 2 - 55, 238, 110, 24}, _("&Pass 3 Cards"));
-    du_add(u, DU_STATUS, HV_STATUS, (struct du_rect){0, u->canvas.height - STATUS_H, u->canvas.width, STATUS_H}, "");
+    du_add(u, DU_CANVAS, HV_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
+    du_span(du_add(u, DU_BUTTON, HV_PASS, (struct du_rect){HE_W / 2 - 55, 238, 110, 24}, _("&Pass 3 Cards")), 500, 500, 500, 500);
+    du_add(u, DU_STATUS, HV_STATUS, (struct du_rect){0, u->canvas.height - STATUS_H, u->canvas.width, STATUS_H}, "")->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     u->focus = -1; begin_round(a); u->dirty = 1;
 }
 static void scores_text(const struct hearts_app *a, char *out, size_t cap)
@@ -183,7 +189,7 @@ static void pointer(struct hearts_app *a, const struct du_event *e)
         if (!a->marked[hit] && marked_count(a) >= 3) return;
         a->marked[hit] = !a->marked[hit];
         update_button(a); status(a);
-        du_invalidate(a->ui, (struct du_rect){0, hand_y() - 20, a->ui->canvas.width, CARD_H + 24});
+        du_invalidate(a->ui, (struct du_rect){0, hand_y(a) - 20, a->ui->canvas.width, CARD_H + 24});
     } else if (h->phase == HEARTS_PLAYING && h->turn == 0) {
         if (hearts_play(h, 0, h->hand[0][hit])) {
             du_set_text(du_get(a->ui, HV_STATUS), h->trick_count == 0 ? (h->trick_no == 0 ? _("The two of clubs leads.") : _("Hearts have not been broken yet.")) : _("You must follow suit."));

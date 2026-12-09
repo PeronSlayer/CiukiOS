@@ -306,6 +306,33 @@ static void fill_rows(struct stui *s)
         else snprintf(t, sizeof(t), "%s", _("0 scheduled tasks - double-click Add Scheduled Task to create one"));
         sysui_text(s->ui, A_STATUS, t); }
 }
+/* fx-resize: the Scheduled Tasks folder is a resizable Explorer window on Windows 98, its task list filling the
+ * client area. The window keeps one size for every page it shows (it opens resizable unless it starts as the
+ * Maintenance Wizard), so each page, built at STUI_W x STUI_H, is placed for the current size: the folder's list
+ * fills and its status bar follows the bottom; the wizards keep their banner and text, their rule and buttons follow
+ * the bottom right; the task's property pages keep their controls' proportions inside the grown tab frame
+ * (du_auto_anchor, as Control Panel) with OK, Cancel and Apply in the corner. */
+static void fit(struct stui *s)
+{
+    struct du_ui *u = s->ui;
+    static const int corner[] = { B_BACK, B_NEXT, B_CANCEL, P_OK, P_CANCEL, P_APPLY, PA_OK, PA_CANCEL };
+    for (unsigned k = 0; k < sizeof(corner) / sizeof(corner[0]); k++) du_anchor(u, corner[k], DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM);
+    du_anchor(u, B_RULE, DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM);
+    du_anchor(u, PA_HINT, DU_ANCHOR_BOTTOM);
+    if (s->mode == STUI_FOLDER) {
+        du_anchor(u, A_LIST, DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y);
+        du_anchor(u, A_STATUS, DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM);
+    }
+    if (s->mode == STUI_PROPS && u->count && u->widgets[0].id == P_TABS) {
+        du_anchor(u, P_TABS, DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y);
+        du_auto_anchor(u, P_TABS, 1, DU_AUTO_SCALE);
+    } else if (s->mode == STUI_PROPS && s->props.advanced) {
+        /* the Advanced page: the Repeat band stays with the bottom row (the monthly choices above keep their place) */
+        static const int band[] = { PA_REPEAT, PA_RI_LABEL, PA_RI, PA_FOR_LABEL, PA_FOR, PA_KILL };
+        for (unsigned k = 0; k < sizeof(band) / sizeof(band[0]); k++) du_anchor(u, band[k], DU_ANCHOR_LEFT | DU_ANCHOR_BOTTOM);
+    }
+    du_relayout(u, STUI_W, STUI_H);
+}
 static void build_folder(struct stui *s)
 {
     reset(s, 1); s->mode = STUI_FOLDER; s->list_hash = 0;
@@ -326,6 +353,7 @@ static void build_folder(struct stui *s)
     add(s, DU_STATUS, A_STATUS, 0, STUI_H - 22, STUI_W, 22, "");
     fill_rows(s);
     du_focus(s->ui, A_LIST);
+    fit(s);   /* fx-resize */
 }
 void stui_refresh(struct stui *s)
 {
@@ -567,6 +595,7 @@ static void build_wizard(struct stui *s)
         break;
     default: du_focus(s->ui, B_NEXT); break;
     }
+    fit(s);   /* fx-resize */
 }
 static void wizard_start(struct stui *s)
 {
@@ -766,6 +795,7 @@ static void build_props(struct stui *s)
     add(s, DU_LABEL, P_NOTE + 20, 24, 294, 540, 16, _("One time only tasks are disabled after starting; the exit result is retained."));
     props_texts(s); props_visibility(s);
     du_focus(s->ui, p->tab == 0 ? P_RUN : p->tab == 1 ? P_KIND0 + p->task.kind : P_TABS);
+    fit(s);   /* fx-resize */
 }
 /* ---- Advanced Schedule Options (Windows 98 Task Scheduler: Start/End date, repeat task, every N, the Nth weekday) ---- */
 static unsigned every_limit(int kind) { return kind == ST_DAILY ? 365 : kind == ST_WEEKLY ? 52 : kind == ST_MONTHLY ? 12 : 0; }
@@ -821,6 +851,7 @@ static void build_advanced(struct stui *s)
     add(s, DU_BUTTON, PA_CANCEL, STUI_W - 88, 346, 80, 24, _("Cancel"));
     advanced_enable(s);
     du_focus(s->ui, PA_END);
+    fit(s);   /* fx-resize */
 }
 /* 1 applied, 0 refused (message shown). */
 static int advanced_apply(struct stui *s)
@@ -990,6 +1021,7 @@ static void build_maint(struct stui *s)
         break;
     default: du_focus(s->ui, B_NEXT); break;
     }
+    fit(s);   /* fx-resize */
 }
 static void maint_start(struct stui *s)
 {
@@ -1071,7 +1103,8 @@ static void maint_back(struct stui *s)
 static void banner(struct du_ui *u, const char *title)
 {
     struct du_canvas *c = &u->canvas;
-    du_fill(c, (struct du_rect){ 0, 0, 140, 338 }, DU_SELECT);
+    const struct du_widget *rule = du_get(u, B_RULE);   /* fx-resize: down to the rule, wherever the page put it */
+    du_fill(c, (struct du_rect){ 0, 0, 140, rule ? rule->box.y : 338 }, DU_SELECT);
     const struct du_icon *icon = du_icon_for("program:schedtask", 48);
     if (icon) du_icon_draw(c, 46, 24, icon, DU_ICON_NORMAL);
     du_text_wrap(c, (struct du_rect){ 10, 90, 120, 60 }, title, DU_SELECT_INK);

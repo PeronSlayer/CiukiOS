@@ -346,7 +346,11 @@ static void test_resize_protocol(void)
         bad=m;bad.fd_count=client?0:1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[255]=1;assert(!desk_parse(&bad,client,&s,&p));
     }
-    desk_put32(m.data+16,2);assert(!desk_parse(&m,0,NULL,&p));
+    /* fx-resize: flag 2 is DESK_CONFIGURE_MAXIMIZED (a proposal while maximised); it never goes with COMMITTED, and
+     * other bits stay invalid. */
+    desk_put32(m.data+16,4);assert(!desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED|DESK_CONFIGURE_MAXIMIZED);assert(!desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+16,DESK_CONFIGURE_MAXIMIZED);assert(desk_parse(&m,0,NULL,&p)&&p.flags==DESK_CONFIGURE_MAXIMIZED);
     desk_put32(m.data+12,0);desk_put32(m.data+16,0);assert(!desk_parse(&m,0,NULL,&p));
     desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED);assert(desk_parse(&m,0,NULL,&p));
     request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;
