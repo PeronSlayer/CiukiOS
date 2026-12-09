@@ -47,6 +47,12 @@ class DeskOpenTests(unittest.TestCase):
                            "1024x768 close over two windows side by side:", "1280x1024 drag beside a minimise over ten small windows",
                            "1024x768 minimise over two windows side by side at 400 ns a pixel"):
                 self.assertIn("PASS fx-animoff " + marker, result.stdout)
+            # fx-ptdesk: one stalled frame of a lease-end repair no longer
+            # throttles the rest of it (acc-indexed-ddraw-640 lost-2), and
+            # each repair writes its record.
+            self.assertEqual(result.stdout.count("PASS fx-ptdesk "), 12, result.stdout[-4000:])
+            self.assertNotIn("FAIL fx-ptdesk ", result.stdout)
+            self.assertIn("[desktop] repair done=1 ", result.stderr)
 
     def test_area_selftest_window_figures(self):
         parent = ROOT / "build/host"

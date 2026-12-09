@@ -1446,6 +1446,13 @@ static unsigned wallpaper_serial;
  *    at a doubling interval up to ICON_RETRY_MAX_NS, and two repaints are
  *    never closer than that interval, so icon debt cannot make the frame
  *    thread busy whatever holds the lock. */
+/* fx-ptdesk: why the shortcut worker's next scan was asked for (the
+ * links-scan record's why= bits): the logon, a new directory watch armed,
+ * the pacing of watch bursts, a shortcut edited, the 60 s fallback without
+ * a watch, or any other request (a program's last window closed, the
+ * Programs menu, a desktop refresh, a Windows program's change, settings). */
+enum { LINKS_WHY_LOGON=1u, LINKS_WHY_WATCH=2u, LINKS_WHY_PACE=4u, LINKS_WHY_EDIT=8u, LINKS_WHY_RESCAN=16u, LINKS_WHY_OTHER=32u };
+static unsigned links_why;   /* desktop thread: the reasons of the pending forced request */
 #define ICON_RETRY_FAST 8u
 #define ICON_RETRY_MIN_NS 20000000ull
 #define ICON_RETRY_MAX_NS 1000000000ull
@@ -1490,6 +1497,27 @@ static void icon_retry_turn(struct desktop *d)
     d->sh.icon_generation=UINT32_MAX;
     desk_render_release(d);
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+}
+/* fx-ptdesk: what the icon debt did since the last record, one line in a
+ * performance sample that had any: probes that found a cache held (waits),
+ * whole-screen repaints it made (each drops the render cache and the
+ * wallpaper/icon layer, desk_render_release, so the next frame repairs the
+ * whole screen from the top, compositor.c completion_repair_begin), the
+ * normal step lent to the shortcut worker (links_priority_lend: it then
+ * competes with the frame thread at the same priority), the debt still owed
+ * and the retry interval. A lease return that is slow to repaint shows
+ * whether the icon debt repainted or lent during it. */
+static unsigned links_lends;   /* every lend, i386 and host */
+static struct { unsigned waits, repaints, lends; } icon_retry_seen;
+static int icon_retry_record_line(char *line, size_t size)
+{
+    unsigned waits=icon_retry.waits-icon_retry_seen.waits, repaints=icon_retry.repaints-icon_retry_seen.repaints,
+             lends=links_lends-icon_retry_seen.lends;
+    if (!waits && !repaints && !lends) return 0;
+    icon_retry_seen.waits=icon_retry.waits; icon_retry_seen.repaints=icon_retry.repaints; icon_retry_seen.lends=links_lends;
+    int n=snprintf(line,size,"[desktop] icon-retry waits=%u repaints=%u lends=%u owed=%u interval_ms=%llu\n",
+        waits,repaints,lends,icon_retry.owed,(unsigned long long)(icon_retry.interval_ns/1000000ull));
+    return n>0 && (size_t)n<size ? n : 0;
 }
 /* Completion tokens can be consumed before the worker releases its mailbox.
  * Retain explicit retry debt for that case and for contended submissions. */
@@ -2418,6 +2446,8 @@ static void performance_sample(struct desktop *d, uint64_t now)
       if (m) (void)write(STDERR_FILENO,record,(size_t)m); }
     /* fx-deskselect: a drain cut by its frame budget, or an input handler of 50 ms or more, in this sample. */
     { char line[200]; int n=desk_drain_line(d,line,sizeof(line)); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    /* fx-ptdesk: the icon debt's repaints and lends in this sample. */
+    { char line[128]; int n=icon_retry_record_line(line,sizeof(line)); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[560]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
@@ -4209,7 +4239,7 @@ static void user_service(struct desktop *d)
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
     settings_writer_started=!cfg_writer_start(&settings_writer,s->profile.settings,s->profile.temporary);
     wallpaper_load(d); wallpaper_update(d);
-    d->v3_links_force|=DESK_LINKS_SCAN;
+    d->v3_links_force|=DESK_LINKS_SCAN; links_why|=LINKS_WHY_LOGON;
     desk_logon_done(d); user_switch_saving=user_default_ready=user_initial=0;
     if (error) desk_shell_notify_error(d,_("Desktop folder unavailable"),error);
     if (!settings_writer_started) desk_shell_notify_error(d,_("Your settings cannot be saved"),EIO);
@@ -4788,6 +4818,8 @@ struct links_worker {
     uint64_t scanned_ns;                       /* f2-95: last completed scan, 0 = none yet */
     unsigned scans, game_scans, stats, reads;  /* f2-95: totals for tests and diagnostics */
     unsigned published_gen;                    /* fx-deskspin: moves with every change of the published snapshot */
+    unsigned why, scan_why;                    /* fx-ptdesk: LINKS_WHY_* of the pending request, of the scan running */
+    uint64_t asked_ns, scan_asked_ns;          /* fx-ptdesk: the first request since the last scan began, the running scan's */
     char source[260];
     char profile_programs[USERS_PATH];
     int edit_requested, edit_busy, edit_done, edit_result;
@@ -4930,6 +4962,7 @@ static void links_priority_lend(void)
 {
     struct links_worker *w=links_worker;
     if (!w) return;
+    links_lends++;   /* fx-ptdesk: icon_retry_record_line */
 #ifdef __i386__
     (void)pthread_setschedprio(w->thread,CIUKI_THREAD_PRIORITY_NORMAL);
 #else
@@ -4942,16 +4975,19 @@ static void links_priority_lend(void)
  * every 30 s (with the scans not recorded since). */
 static unsigned links_record_count, links_record_skipped;
 static uint64_t links_record_ns;
-static char links_record_last[256];   /* the last record (host tests) */
-static void links_scan_record(unsigned scan,const struct links_scan *s,uint64_t start,uint64_t walked,uint64_t end,int games,int prio)
+static char links_record_last[320];   /* the last record (host tests) */
+static void links_scan_record(unsigned scan,const struct links_scan *s,uint64_t start,uint64_t walked,uint64_t end,int games,int prio,
+                              unsigned why,uint64_t asked)
 {
     if (links_record_count>=8 && links_record_ns && end-links_record_ns<30000000000ull) { links_record_skipped++; return; }
     links_record_count++; links_record_ns=end ? end : 1;
     int n=snprintf(links_record_last,sizeof(links_record_last),
-            "[desktop] links-scan n=%u ms=%llu walk_ms=%llu icons_ms=%llu held_ms=%llu pauses=%u dirs=%u entries=%u links=%u stats=%u reads=%u games=%d prio=%d skipped=%u\n",
+            "[desktop] links-scan n=%u ms=%llu walk_ms=%llu icons_ms=%llu held_ms=%llu pauses=%u dirs=%u entries=%u links=%u stats=%u reads=%u games=%d prio=%d skipped=%u "
+            "why=0x%x queued_ms=%llu start_ms=%llu\n",
             scan,(unsigned long long)((end-start)/1000000ull),(unsigned long long)((walked-start)/1000000ull),
             (unsigned long long)((end-walked)/1000000ull),(unsigned long long)(s->held_ns/1000000ull),s->pauses,s->dirs,s->entries,
-            s->count,s->stats,s->reads,games,prio,links_record_skipped);
+            s->count,s->stats,s->reads,games,prio,links_record_skipped,
+            why,(unsigned long long)(asked && start>asked ? (start-asked)/1000000ull : 0),(unsigned long long)(start/1000000ull));
     links_record_skipped=0;
     if (n>0 && (size_t)n<sizeof(links_record_last)) (void)write(STDERR_FILENO,links_record_last,(size_t)n);
 }
@@ -5009,7 +5045,7 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     pthread_mutex_unlock(&w->mutex);
     int prio=links_priority_step;
     links_priority(CIUKI_THREAD_PRIORITY_NORMAL);
-    links_scan_record(scan,&s,start,walked,end,games,prio);
+    links_scan_record(scan,&s,start,walked,end,games,prio,w->scan_why,w->scan_asked_ns);
     desk_wake(w->desktop);
 }
 static int open_with_record(const char *path,struct desk_launch_record *record)
@@ -5191,7 +5227,8 @@ static void *links_thread(void *arg)
         else if (launch) { memcpy(path,w->source,sizeof(path)); w->launch_requested=0; w->launch_busy=1;
             w->completed_origin=w->requested_origin; w->requested_origin=0;
             w->completed_fg=w->requested_fg; w->requested_fg=1; }
-        else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1; }
+        else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1;
+            w->scan_why=w->why; w->scan_asked_ns=w->asked_ns; w->why=0; w->asked_ns=0; }
         pthread_mutex_unlock(&w->mutex);
         if(edit){
             int result=links_edit_once(w);
@@ -5283,11 +5320,13 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
     unsigned force=d->v3_links_force;
     if (force && !w->scanning) {
         w->scan_requested=1; if (force&DESK_LINKS_GAMES) w->games_requested=1;
+        w->why|=links_why ? links_why : LINKS_WHY_OTHER; links_why=0; if (!w->asked_ns) w->asked_ns=now ? now : 1;
         d->v3_links_force=0; pthread_cond_signal(&w->changed);
     } else if (!force && !d->links_watched && !w->scan_requested && !w->scanning && w->scanned_ns &&
                now-w->scanned_ns>=DESK_LINKS_RESCAN_NS && !links_seeding(d) &&
                !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE)) {   /* fx-deskspin: not during a seed or a program start */
         /* fx-idlework2: only while a shortcut root has no directory watch. */
+        w->why|=LINKS_WHY_RESCAN; if (!w->asked_ns) w->asked_ns=now ? now : 1;
         w->scan_requested=1; pthread_cond_signal(&w->changed);
     }
 }
@@ -5430,7 +5469,7 @@ static void links_watch_turn(struct desktop *d)
         /* A change between the last scan and the arming of a new watch is
          * not lost. Kept watches stayed armed, and a probe that found its
          * roots still missing armed nothing: no scan (fx-duke3dperf). */
-        if (links_watch.armed) { d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; }
+        if (links_watch.armed) { d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; links_why|=LINKS_WHY_WATCH; }
     }
     if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker) {
         int full=links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs);
@@ -5439,7 +5478,7 @@ static void links_watch_turn(struct desktop *d)
     int starting=desk_launch_starting && desk_launch_starting(d);
     __atomic_store_n(&links_starting,starting,__ATOMIC_RELEASE);   /* a running scan pauses (links_scan_pause) */
     if (links_pace_due(&links_pace,d->now_ns,starting || links_seeding(d))) {
-        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; links_why|=LINKS_WHY_PACE;
     }
     /* A finished scan is shown on the turn its worker woke, not at the
      * next 2 s refresh turn (which an idle session may not have). */
@@ -5788,7 +5827,7 @@ static void links_service(struct desktop *d)
         else link_repair_answer(d,0);
     }
     if(edit_done){
-        d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;
+        d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;links_why|=LINKS_WHY_EDIT;
         if(edit_result<0)desk_shell_notice(d,_("Shortcut Properties"),_("The shortcut could not be saved. Check that the file is still available and writable."),1);
     }
     if (save_done) desk_game_data_result(d,save_game,save_op,save_result,&save_command);

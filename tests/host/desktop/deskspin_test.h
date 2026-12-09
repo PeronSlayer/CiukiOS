@@ -124,6 +124,18 @@ static void test_deskspin(void)
     assert(w->scans==1 && links_priority_step==CIUKI_THREAD_PRIORITY_NORMAL && strstr(links_record_last,"links-scan n=1 ") && strstr(links_record_last," prio=0 "));
     links_scan_once(w,0);
     assert(w->scans==2 && links_priority_step==CIUKI_THREAD_PRIORITY_NORMAL && strstr(links_record_last,"links-scan n=2 ") && strstr(links_record_last," prio=-15 "));
+    /* fx-ptdesk: the record names why the scan ran and how long it waited. A forced request (a
+     * program's last window: no reason of its own) and the 60 s fallback, then the scan that takes them. */
+    assert(strstr(links_record_last," why=0x0 queued_ms=0 start_ms="));
+    d->v3_links_force=DESK_LINKS_SCAN; links_why=0; w->scanning=0;
+    links_request(w,d,7000000000ull);
+    assert(w->scan_requested && w->why==LINKS_WHY_OTHER && w->asked_ns==7000000000ull && !d->v3_links_force);
+    links_why=LINKS_WHY_WATCH; d->v3_links_force=DESK_LINKS_SCAN;
+    links_request(w,d,7500000000ull);
+    assert(w->why==(LINKS_WHY_OTHER|LINKS_WHY_WATCH) && w->asked_ns==7000000000ull && !links_why);
+    w->scan_why=w->why; w->scan_asked_ns=w->asked_ns; w->why=0; w->asked_ns=0; w->scan_requested=0;
+    links_scan_once(w,0);
+    { char want[64]; snprintf(want,sizeof(want)," why=0x%x queued_ms=",LINKS_WHY_OTHER|LINKS_WHY_WATCH); assert(strstr(links_record_last,want)); }
     printf("deskspin record: %s",links_record_last);
 
     /* 4. links_snapshot: an unchanged publication is neither compared nor copied. */

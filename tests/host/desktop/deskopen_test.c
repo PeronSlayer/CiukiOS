@@ -2510,7 +2510,83 @@ static void animoff_uncover(void)
     round8_done();
     assert(!failed);
 }
+/* fx-ptdesk (acc-indexed-ddraw-640 lost-2, acc-t23 runs 167903c6 and
+ * 16c7892f, image dcdb48e0): the screen lost at the end of a display lease
+ * is repaired as debt (completion_repair_begin), each frame admitting what
+ * the measured rate says fits the refresh. A repair frame preempted inside
+ * its composition (on the guest: the shortcut worker lent the normal step
+ * while its rescan held the icon cache, links_priority_lend, or a cold
+ * path) measured hundreds of milliseconds for a share of rows; the debt's
+ * own frames entered that sample whole (compositor.c, redraw_frame's end:
+ * completion_ns+=work), the rate went to the ceiling
+ * (DESK_HOLD_RATE_MAX_PS, 4 us a pixel: about 2,400 pixels, two rows of
+ * 1024, a refresh) and stayed near it for the rest of the episode: the
+ * lease-2 screen showed 94 rows a second after the loss.
+ * The model: composition at `ptdesk_pixel_ns` a pixel, `ptdesk_fixed_ns`
+ * of fixed work in every frame that composes, and one stall of
+ * `ptdesk_stall_ns` inside the composition of repair frame
+ * `ptdesk_stall_frame` (1-based; 0: none). The whole lost screen must be
+ * back within PTDESK_REPAIR_NS of refreshes: the acceptance step reads it
+ * one second after the program reported the loss. */
+static uint64_t ptdesk_pixel_ns, ptdesk_fixed_ns, ptdesk_stall_ns;
+static unsigned ptdesk_stall_frame, ptdesk_frame_no;
+static uint64_t ptdesk_clock(void)
+{
+    uint64_t px=d.frame_stats.scene_px, t=d.now_ns+px*ptdesk_pixel_ns;
+    if (px) t+=ptdesk_fixed_ns+(ptdesk_frame_no==ptdesk_stall_frame ? ptdesk_stall_ns : 0);
+    return t;
+}
+#define PTDESK_REPAIR_NS 600000000ull
+static unsigned ptdesk_repair(unsigned w, unsigned h, uint64_t pixel_ns, uint64_t fixed_ns, uint64_t stall_ns, unsigned stall_frame,
+                              uint64_t *rate_ps)
+{
+    W=w; H=h; setup(); settle();
+    int a=round9_window(12,600,420,20,44,1); (void)round9_window(14,500,350,(int)W-560,(int)H-420,2);
+    ptdesk_pixel_ns=pixel_ns; ptdesk_fixed_ns=fixed_ns; ptdesk_stall_ns=stall_ns; ptdesk_stall_frame=stall_frame; ptdesk_frame_no=0;
+    d.time_ns=ptdesk_clock;
+    /* What ordinary frames taught before the lease (a window repainted at the same price). */
+    for (uint32_t k=0;k<8;k++) { round9_paint(a,3u+k); damage(a); unsigned n=0; while (round9_pending()) { ptdesk_frame_no=0; (void)round7_frame(); assert(++n<3000); } }
+    d.v3_lease_state=1; d.v3_lease_window=0x7ffffff0u; d.v3_lease_pid=0; d.v3_lease=NULL; desk_v3_revoke(&d);
+    assert(!d.v3_lease_state);
+    for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;
+    unsigned frames=0;
+    while (count_colour(ROUND8_FULL,0xff00ffu) && frames<3000u) { ptdesk_frame_no=frames+1u; (void)round7_frame(); frames++; }
+    *rate_ps=d.completion_px ? d.completion_ns*1000u/d.completion_px : 0;
+    unsigned n=0; ptdesk_frame_no=0; while (round9_pending() || d.completion_owed.count || d.completion_repair) { (void)round7_frame(); assert(++n<6000); }
+    uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+    assert(!in && !out);
+    d.time_ns=NULL; round8_done();
+    return frames;
+}
+static void ptdesk_lease_repair(void)
+{
+    static const struct { uint64_t pixel_ns, fixed_ns, stall_ns; unsigned stall_frame; } cases[]={
+        {200,1000000,150000000,1},{200,1000000,150000000,2},{200,1000000,60000000,3},
+        {200,3000000,150000000,2},{300,2000000,250000000,1},{120,1000000,100000000,5}};
+    unsigned failed=0;
+    for (unsigned q=0;q<2;q++) for (unsigned k=0;k<sizeof(cases)/sizeof(*cases);k++) {
+        unsigned w=q ? 1280 : 1024, h=q ? 1024 : 768; uint64_t rate=0, base_rate=0;
+        unsigned base=ptdesk_repair(w,h,cases[k].pixel_ns,cases[k].fixed_ns,0,0,&base_rate);
+        unsigned frames=ptdesk_repair(w,h,cases[k].pixel_ns,cases[k].fixed_ns,cases[k].stall_ns,cases[k].stall_frame,&rate);
+        /* One stall costs its own refreshes and at most a quarter more of the
+         * repair; and at 1024x768 at up to 200 ns a pixel (the acceptance
+         * profile) the whole screen is back within PTDESK_REPAIR_NS of
+         * refreshes. */
+        uint64_t limit=base+base/4u+(cases[k].stall_ns+DESK_FRAME_NS-1u)/DESK_FRAME_NS;
+        if (!q && cases[k].pixel_ns<=200u && limit>PTDESK_REPAIR_NS/DESK_FRAME_NS) limit=PTDESK_REPAIR_NS/DESK_FRAME_NS;
+        int bad=frames>limit;
+        if (bad) failed++;
+        printf("%s fx-ptdesk %ux%u lease repair at %llu ns a pixel, %llu us fixed, stall %llu ms in repair frame %u: screen back in %u frames "
+               "(without the stall %u, limit %llu), rate after %llu ps (without %llu)\n",
+            bad ? "FAIL" : "PASS",w,h,(unsigned long long)cases[k].pixel_ns,(unsigned long long)(cases[k].fixed_ns/1000u),
+            (unsigned long long)(cases[k].stall_ns/1000000u),cases[k].stall_frame,frames,base,(unsigned long long)limit,
+            (unsigned long long)rate,(unsigned long long)base_rate);
+    }
+    W=800; H=600;
+    assert(!failed);
+}
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
+    {"ptdesk-lease-repair",ptdesk_lease_repair},
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
     {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
     {"round7-newhold",completion_round7_newhold},{"round7-drag",completion_round7_drag},

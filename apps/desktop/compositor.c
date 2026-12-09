@@ -9966,6 +9966,61 @@ int desk_lease_compose_stall_line(struct desktop *d, char *line, size_t size)
             d->animation.active,d->animation.hold.active,d->animation.hold.preparing);
     return n>0 && (size_t)n<size ? n : 0;
 }
+/* fx-ptdesk: one record per repair of a lost screen, written when the last
+ * owed row is presented (completion_repair_end) or once the repair has run
+ * for 2 s, so the next slow return from a full-screen program explains
+ * itself: how long the whole screen took and in how many frames, the rate
+ * the first share was sized by and the one the repair ended with, the
+ * dearest frame's work and its stall over what its pixels should cost at
+ * the rate held before it (the frame thread preempted or on a cold path),
+ * how many of the repair's samples were held within a factor of two
+ * (redraw_frame's end), the rows still owed 1 s after its start (the
+ * acceptance step reads the screen one second after the loss) and the
+ * longest gap between two repair frames (the loop not served). */
+static struct desk_repair_record {
+    uint64_t begin_ns, last_ns, rate_begin_ps, work_max_ns, stall_max_ns, gap_max_ns, px;
+    unsigned frames, held, owed_rows_1s, active, reported;
+    char line[320];   /* the last record (host tests) */
+} repair_record;
+static unsigned completion_owed_rows(const struct desktop *d)
+{
+    /* The rows from the first owed row to the bottom of the last one. */
+    if (!d->completion_owed.count) return 0;
+    int top=(int)d->height, bottom=0;
+    for (unsigned k=0;k<d->completion_owed.count;k++) {
+        struct desk_box b=d->completion_owed.boxes[k];
+        if (b.y<top) top=b.y;
+        if (b.y+b.h>bottom) bottom=b.y+b.h;
+    }
+    return bottom>top ? (unsigned)(bottom-top) : 0;
+}
+static void repair_record_write(struct desktop *d, uint64_t now, int done)
+{
+    struct desk_repair_record *r=&repair_record;
+    if (!r->active || r->reported) return;
+    r->reported=1;
+    uint64_t rate=d->completion_px ? d->completion_ns*1000ull/d->completion_px : 0;
+    int n=snprintf(r->line,sizeof(r->line),"[desktop] repair done=%d ms=%llu frames=%u px=%llu rate_begin_ps=%llu rate_end_ps=%llu "
+        "work_max_us=%llu stall_max_us=%llu held=%u owed_rows_1s=%u owed_rows=%u gap_max_us=%llu screen=%ux%u\n",
+        done,(unsigned long long)((now>r->begin_ns ? now-r->begin_ns : 0)/1000000ull),r->frames,(unsigned long long)r->px,
+        (unsigned long long)r->rate_begin_ps,(unsigned long long)rate,(unsigned long long)(r->work_max_ns/1000ull),
+        (unsigned long long)(r->stall_max_ns/1000ull),r->held,r->owed_rows_1s,completion_owed_rows(d),
+        (unsigned long long)(r->gap_max_ns/1000ull),d->width,d->height);
+    if (n>0 && (size_t)n<sizeof(r->line)) fputs(r->line,stderr);
+}
+/* One repair frame: its work for `px` admitted pixels, and the rate held before it. */
+static void repair_record_frame(struct desktop *d, uint64_t begin, uint64_t end, uint64_t work, uint64_t px, uint64_t kept_ps, int held)
+{
+    struct desk_repair_record *r=&repair_record;
+    if (!r->active) return;
+    if (r->frames && begin>r->last_ns && begin-r->last_ns>r->gap_max_ns) r->gap_max_ns=begin-r->last_ns;
+    r->frames++; r->last_ns=end; r->px+=px; r->held+=held!=0;
+    if (work>r->work_max_ns) r->work_max_ns=work;
+    uint64_t due=kept_ps ? px*kept_ps/1000ull : work;
+    if (work>due && work-due>r->stall_max_ns) r->stall_max_ns=work-due;
+    if (!r->owed_rows_1s && end>=r->begin_ns+1000000000ull) r->owed_rows_1s=completion_owed_rows(d)+1u;   /* +1: 0 is "not reached" */
+    if (end>=r->begin_ns+2000000000ull) repair_record_write(d,end,0);
+}
 /* fx-animoff: THE REPAIR OF A LOST SCREEN. Rule 6 repainted a screen that
  * cannot be trusted (a mode or output re-created, the display watchdog, a
  * failed engine, a page flip taken back, the end of a display lease) whole
@@ -10004,6 +10059,8 @@ static int completion_repair_begin(struct desktop *d)
     d->completion_repair=2;
     completion_owe(d,all);
     d->completion_row=0;
+    if (repair_record.active) repair_record_write(d,time_now(d),0);   /* a screen lost again during a repair */
+    repair_record=(struct desk_repair_record){.begin_ns=time_now(d),.active=1,.rate_begin_ps=completion_outside_rate_ps(d)};
     return 1;
 }
 /* The last row is paid: a generation whose mark was kept gets its whole
@@ -10011,7 +10068,7 @@ static int completion_repair_begin(struct desktop *d)
 static void completion_repair_end(struct desktop *d)
 {
     if (!d->completion_repair || d->completion_owed.count) return;
-    d->completion_repair=0;
+    d->completion_repair=0;   /* repair_record is written at the frame's end */
     if (d->generation_frame && d->frame_valid) {
         d->direct_settling=1;   /* through the composition path, whose presents carry present_damage */
         desk_damage_add(&d->present_damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
@@ -10758,8 +10815,43 @@ static int redraw_frame(struct desktop *d)
                     d->completion_ns=ps*d->completion_px/1000ull;
                 }
             }
-        } else { d->completion_ns+=work; d->completion_px+=completion_frame_px; }
+        } else {
+            /* fx-ptdesk: a debt frame's sample is averaged in at its pixels'
+             * weight as before (a dearer one thus counts at once: the next
+             * share must fit the refresh at the true price, round11-cheap).
+             * One over twice the rate kept before it may be a stall (the
+             * frame thread preempted, a cold path): from then on, until a
+             * sample is back within three quarters of the rate, a cheaper
+             * sample replaces the rate, no faster than halving it a frame.
+             * Averaged, after one repair frame preempted for 150 ms (the
+             * shortcut worker lent the normal step while its rescan held the
+             * icon cache, desktop.c links_priority_lend) the rate stood at
+             * the ceiling (DESK_HOLD_RATE_MAX_PS: two rows of 1024 a
+             * refresh) and the small shares that followed, each carrying the
+             * frame's fixed work, diluted it only slowly: the lease-2 screen
+             * of acc-t23 runs 167903c6 and 16c7892f showed 94 rows a second
+             * after the loss (deskopen_test.c ptdesk_lease_repair: 24-268
+             * frames, 12-54 without the stall).
+             * Only a lost screen's repair (repair_record.active, set by
+             * completion_repair_begin and kept to its last frame) marks a
+             * stall: the other debt (a raise's refocus, a late invalidation)
+             * keeps the plain average, which test_deskaccel test_anim3d's
+             * round 2/5 drag comparison holds within 0.05 ms (the lead,
+             * 2026-12-09: the unrestricted mark raised the T23 model's
+             * refocus from 14.25 to 18.67 ms). */
+            uint64_t kept=completion_learnt_ps(d), px=completion_frame_px, ps=work*1000ull/px; int held=0;
+            if (!repair_record.active) d->completion_dear=0;
+            else if (kept && ps>kept*2u) d->completion_dear=1;
+            if (kept && d->completion_dear && ps<kept) {
+                if (ps<kept/2u) { ps=kept/2u; held=1; }
+                if (ps*4u>=kept*3u) d->completion_dear=0;
+                d->completion_ns=ps*(d->completion_px+px)/1000ull; d->completion_px+=px;
+            } else { d->completion_ns+=work; d->completion_px+=px; }
+            repair_record_frame(d,frame_begin,end,work,px,kept,held);
+        }
     }
+    /* fx-ptdesk: the repair's record, once its last row went out (or it ended otherwise). */
+    if (repair_record.active && !d->completion_repair) { repair_record_write(d,end,!d->completion_owed.count); repair_record.active=0; }
     /* fx-animhw2 round 9 (F3): the price of a carried pixel, from every
      * frame that moved a window by copy. A dearer frame counts at once, a
      * cheaper one by a quarter: the debt's share is never sized by a copy
@@ -10773,6 +10865,7 @@ static int redraw_frame(struct desktop *d)
      * done and its debt paid, whatever else keeps repainting. */
     if (!d->animation.hold.active && !d->completion_owed.count && complete) {
         d->completion_slicing=0;
+        d->completion_dear=0;   /* fx-ptdesk */
         /* fx-animhw2 round 10 (finding 5): the rate measured so far (by this
          * episode's frames, or by an ordinary frame) is kept, at the weight
          * of one measurement (DESK_COMPLETION_MEASURED_PX), so the next

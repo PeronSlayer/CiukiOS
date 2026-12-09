@@ -965,6 +965,7 @@ struct desktop {
     uint32_t completion_row; /* fair service of coalesced outside repaint */
     int completion_slicing; /* drain retained completion repaint within frame budgets */
     uint64_t completion_ns, completion_px; /* fx-animhw2 round 6: this episode's measured outside repaint */
+    int completion_dear;   /* fx-ptdesk: a debt frame measured over twice the kept rate; cheaper samples replace it */
     /* fx-animhw2 round 7: the debt of ended holds (an abandoned box, the rest
      * of a prepared commit, what a completing hold kept back). It stays in
      * `damage` between frames, so every reader sees it as pending; this list
