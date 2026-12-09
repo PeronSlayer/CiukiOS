@@ -63,6 +63,12 @@ static void hw_field(char *out, const uint8_t *in, unsigned n)
 #endif
 #define WR_HW_VOLATILE 3u
 #define WR_HW_NODE_BASE 0xC1F04000u   /* the controllers' nodes; the drives' follow at +0x800 */
+/* upd13t integration (lead, 2026-12-09): the start-up probe names a drive from its IDENTIFY PACKET DEVICE
+ * model (MEDIA_CD_INFO) and sends no INQUIRY through MEDIA_CD_SCSI. With that one pass-through INQUIRY at
+ * the registry's start, acceptance acc-indexed-ddraw-640 failed every run on the upd13t candidate (the desktop
+ * repainted too slowly after the second DirectDraw loss), and passed every run without it; the cause is under
+ * investigation (directive fx-ptdesk). The INQUIRY path stays for when it is cleared. */
+static const int wr_cd_inquiry_at_start = 0;
 unsigned wr_cd_probe(struct wr_cd_drive *out, unsigned max)
 {
 #if defined(__CIUKIOS__) && !defined(__linux__)
@@ -82,7 +88,7 @@ unsigned wr_cd_probe(struct wr_cd_drive *out, unsigned max)
         struct ciuki_media_cd_scsi q = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(q), .slot = slot, .cdb_length = 6,
                                         .cdb = {0x12, 0, 0, 0, sizeof(inquiry), 0},
                                         .buffer = (uint32_t)(uintptr_t)inquiry, .buffer_bytes = sizeof(inquiry)};
-        if (!ciuki_devctl(fd, MEDIA_CD_SCSI, &q, sizeof(q)) && q.status == CIUKI_CD_SCSI_GOOD && q.done >= 36u) {
+        if (wr_cd_inquiry_at_start && !ciuki_devctl(fd, MEDIA_CD_SCSI, &q, sizeof(q)) && q.status == CIUKI_CD_SCSI_GOOD && q.done >= 36u) {
             hw_field(d->vendor, inquiry + 8, 8); hw_field(d->product, inquiry + 16, 16); hw_field(d->revision, inquiry + 32, 4);
         } else {
             /* No identification (a drive that failed INQUIRY): the device
