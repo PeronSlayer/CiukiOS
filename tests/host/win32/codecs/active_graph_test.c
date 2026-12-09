@@ -49,7 +49,18 @@ static void *thread_start(void *p){struct handle *h=p;h->start(h->arg);return 0;
 void *CreateThread(void *s,uint32_t stack,uint32_t (*fn)(void *),void *arg,uint32_t flags,uint32_t *id){(void)s;(void)stack;(void)flags;(void)id;struct handle *h=calloc(1,sizeof(*h));assert(h);h->kind=1;h->start=fn;h->arg=arg;assert(!pthread_create(&h->thread,0,thread_start,h));return h;}
 int CloseHandle(void *p){struct handle *h=p;if(!h->kind){pthread_mutex_destroy(&h->lock);pthread_cond_destroy(&h->cond);}free(h);return 1;}
 uint32_t GetTickCount(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)((uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000);}
-int PostMessageA(uintptr_t w,uint32_t m,uintptr_t a,intptr_t b){(void)w;(void)m;(void)a;(void)b;return 1;}
+/* fx-d3d89 round 4: posted messages are logged (the graph worker posts the
+ * IMediaEventEx notification, the avivideo window procedure the drained
+ * input); one window property models SetPropA/GetPropA/RemovePropA. */
+struct posted {uintptr_t window;uint32_t message;uintptr_t wp;intptr_t lp;};
+static struct posted posts[16];static unsigned post_count;static pthread_mutex_t post_lock=PTHREAD_MUTEX_INITIALIZER;
+int PostMessageA(uintptr_t w,uint32_t m,uintptr_t a,intptr_t b){pthread_mutex_lock(&post_lock);
+ if(post_count<16)posts[post_count]=(struct posted){w,m,a,b};post_count++;pthread_mutex_unlock(&post_lock);return 1;}
+static unsigned posted_count(void){pthread_mutex_lock(&post_lock);unsigned n=post_count;pthread_mutex_unlock(&post_lock);return n;}
+static void *drain_prop;static unsigned prop_sets,prop_removes;
+int SetPropA(uintptr_t w,const char *name,void *value){assert(w==1 && !strcmp(name,MCI_CIUKI_DRAIN_PROP) && value);drain_prop=value;prop_sets++;return 1;}
+void *GetPropA(uintptr_t w,const char *name){assert(!strcmp(name,MCI_CIUKI_DRAIN_PROP));return w==1?drain_prop:0;}
+void *RemovePropA(uintptr_t w,const char *name){assert(w==1 && !strcmp(name,MCI_CIUKI_DRAIN_PROP));void *old=drain_prop;drain_prop=0;prop_removes++;return old;}
 uintptr_t GetParent(uintptr_t w){(void)w;return 42;}
 int32_t GetWindowLongA(uintptr_t w,int index){(void)w;(void)index;return 0x40000000;}
 int32_t SetWindowLongA(uintptr_t w,int index,int32_t value){(void)w;(void)index;return value;}
@@ -62,8 +73,9 @@ int TranslateMessage(const void *p){(void)p;return 1;}
 intptr_t DispatchMessageA(const void *p){(void)p;return 0;}
 uint32_t graph_mci_endpoint(uint32_t,uint32_t *);
 static uint32_t mode=MCI_MODE_STOP,position,end=80,start_tick;
+static int hold_play; /* fx-d3d89 round 4: the clip does not end while set */
 uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *params){
- if(message==MCI_OPEN){struct mci_open *p=params;assert(!device && (flags&MCI_OPEN_ELEMENT));assert(((const WCHAR *)p->element)[0]=='f');audio_only=((const WCHAR *)p->element)[7]=='a';p->device=7;mode=MCI_MODE_STOP;position=0;open_calls++;return 0;}
+ if(message==MCI_OPEN){struct mci_open *p=params;assert(!device && (flags&MCI_OPEN_ELEMENT));assert(((const WCHAR *)p->element)[0]=='f' || ((const WCHAR *)p->element)[0]=='m');audio_only=((const WCHAR *)p->element)[7]=='a';p->device=7;mode=MCI_MODE_STOP;position=0;open_calls++;return 0;}
  assert(device==7);
  if(message==MCI_CLOSE){close_calls++;return 0;}
  if(message==MCI_SET)return 0;
@@ -73,7 +85,7 @@ uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *
  if(message==MCI_SETAUDIO){struct mci_setaudio *p=params;assert(p->item==MCI_DGV_SETAUDIO_VOLUME && p->value<=1000);
   if(flags&MCI_DGV_SETAUDIO_LEFT)left_volume=p->value;if(flags&MCI_DGV_SETAUDIO_RIGHT)right_volume=p->value;return 0;}
 
- if(message==MCI_STATUS){struct mci_status *p=params;if(mode==MCI_MODE_PLAY && GetTickCount()-start_tick>=end-position){position=end;mode=MCI_MODE_STOP;}
+ if(message==MCI_STATUS){struct mci_status *p=params;if(mode==MCI_MODE_PLAY && !__atomic_load_n(&hold_play,__ATOMIC_ACQUIRE) && GetTickCount()-start_tick>=end-position){position=end;mode=MCI_MODE_STOP;}
   switch(p->item){case MCI_STATUS_LENGTH:p->value=80;break;case MCI_STATUS_MODE:p->value=mode;break;case MCI_STATUS_POSITION:p->value=position;break;case MCI_DGV_STATUS_HWND:p->value=1;break;default:assert(0);}return 0;}
  if(message==MCI_PLAY){struct mci_play *p=params;uint32_t frame;
   if(!audio_only && (flags&MCI_TO)){uint32_t error=graph_mci_endpoint(p->to,&frame);if(error)return error;}
@@ -125,6 +137,86 @@ static void paused_bounds(void *g,void *c,void *s,void *e){
  puts("PASS graph paused stop shrink/extend/seek and IMediaPosition completion");
 }
 void graph_mci_boundaries(void);
+int graph_mci_drain(uintptr_t,uint32_t,uintptr_t,intptr_t);
+/* fx-d3d89 round 4: GTA III's PlayMovieInWindow and its window procedure
+ * (re3/reVC src/skel/win/win.cpp, PlayMovieInWindow and CenterVideo, the
+ * WM_USER+13 GetEvent/FreeEventParams loop, WM_ACTIVATEAPP's GetState then
+ * Pause or Run), as far as the host runs it: the factory path of
+ * CoCreateInstance(CLSID_FilterGraph, IID_IGraphBuilder), RenderFile, the
+ * four QueryInterface calls, put_Owner, put_WindowStyle, SetNotifyWindow,
+ * SetWindowPosition, put_MessageDrain, Run, completion and Stop. The video
+ * window's input reaches the drain through the production avivideo window
+ * procedure (mciavi.c avi_drain). */
+static void gta3_movie(void *f){
+ typedef int32_t (*create_fn)(void *,void *,const void *,void **);
+ typedef int32_t (*render_fn)(void *,const WCHAR *,const WCHAR *);
+ typedef int32_t (*simple_fn)(void *);
+ typedef int32_t (*owner_fn)(void *,uintptr_t);
+ typedef int32_t (*style_fn)(void *,int32_t);
+ typedef int32_t (*notify_fn)(void *,uintptr_t,int32_t,intptr_t);
+ typedef int32_t (*putpos_fn)(void *,int32_t,int32_t,int32_t,int32_t);
+ typedef int32_t (*drain_fn)(void *,intptr_t);
+ typedef int32_t (*getdrain_fn)(void *,intptr_t *);
+ typedef int32_t (*event_fn)(void *,int32_t *,intptr_t *,intptr_t *,int32_t);
+ typedef int32_t (*free_fn)(void *,int32_t,intptr_t,intptr_t);
+ typedef int32_t (*state_fn)(void *,int32_t,int32_t *);
+ const uintptr_t game=42;const uint32_t wm_graphnotify=0x0400+13;
+ void *g=0,*c=0,*e=0,*s=0,*w=0;
+ assert(!METHOD(f,3,create_fn)(f,0,&builder,&g) && g);
+ /* Before RenderFile there is no video renderer: E_NOINTERFACE, nothing stored. */
+ assert(!METHOD(g,0,query_fn)(g,&video,&w));
+ assert(METHOD(w,31,drain_fn)(w,(intptr_t)game)==(int32_t)0x80004002u && !prop_sets);
+ const WCHAR logo[]={'m','o','v','i','e','s','\\','L','o','g','o','.','m','p','g',0};
+ assert(!METHOD(g,13,render_fn)(g,logo,0));
+ assert(!METHOD(g,0,query_fn)(g,&control,&c));assert(!METHOD(g,0,query_fn)(g,&events,&e));
+ assert(!METHOD(g,0,query_fn)(g,&seeking,&s));
+ unsigned parents0=parents,positions0=positions,plays0=plays;
+ assert(!METHOD(w,29,owner_fn)(w,game));
+ assert(!METHOD(w,9,style_fn)(w,0x40000000|0x04000000|0x02000000)); /* WS_CHILD|WS_CLIPSIBLINGS|WS_CLIPCHILDREN */
+ assert(!METHOD(e,13,notify_fn)(e,game,(int32_t)wm_graphnotify,0));
+ /* CenterVideo: SetWindowPosition(client rect), put_MessageDrain(game window). */
+ assert(!METHOD(w,39,putpos_fn)(w,3,4,320,200));
+ assert(!METHOD(w,31,drain_fn)(w,(intptr_t)game) && prop_sets==1 && drain_prop==(void *)game);
+ intptr_t got=0;assert(!METHOD(w,32,getdrain_fn)(w,&got) && got==(intptr_t)game);
+ assert(METHOD(w,32,getdrain_fn)(w,0)==(int32_t)0x80004003u);
+ /* A key and a click on the video window are posted to the game window and consumed;
+  * WM_CHAR, WM_PAINT and the wheel stay with the video window (Wine 10.0's list). */
+ unsigned before=posted_count();
+ assert(graph_mci_drain(1,0x0100,0x20,0x00390001));   /* WM_KEYDOWN, VK_SPACE */
+ assert(graph_mci_drain(1,0x0201,0x0001,0x00050006)); /* WM_LBUTTONDOWN, MK_LBUTTON, (6,5) */
+ assert(graph_mci_drain(1,0x00A1,2,0x00100010));      /* WM_NCLBUTTONDOWN, HTCAPTION */
+ assert(graph_mci_drain(1,0x0021,game,0x02010001));   /* WM_MOUSEACTIVATE */
+ assert(!graph_mci_drain(1,0x0102,' ',0x00390001));   /* WM_CHAR */
+ assert(!graph_mci_drain(1,0x000F,0,0));              /* WM_PAINT */
+ assert(!graph_mci_drain(1,0x020A,0x00780000,0));     /* WM_MOUSEWHEEL */
+ assert(!graph_mci_drain(2,0x0100,0x20,0));            /* another window: no drain */
+ assert(posted_count()==before+4);
+ const struct posted want[4]={{game,0x0100,0x20,0x00390001},{game,0x0201,1,0x00050006},{game,0x00A1,2,0x00100010},{game,0x0021,game,0x02010001}};
+ for(unsigned i=0;i<4;i++)assert(posts[before+i].window==want[i].window && posts[before+i].message==want[i].message &&
+  posts[before+i].wp==want[i].wp && posts[before+i].lp==want[i].lp);
+ /* Run; WM_ACTIVATEAPP while playing: GetState, Pause (focus lost), Run (focus back). */
+ __atomic_store_n(&hold_play,1,__ATOMIC_RELEASE);
+ assert(!METHOD(c,7,simple_fn)(c));
+ int32_t state=-1;assert(!METHOD(c,10,state_fn)(c,10,&state) && state==2);
+ assert(!METHOD(c,8,simple_fn)(c) && !METHOD(c,10,state_fn)(c,10,&state) && state==1);
+ assert(!METHOD(c,7,simple_fn)(c) && !METHOD(c,10,state_fn)(c,10,&state) && state==2);
+ /* The clip ends: the graph posts WM_USER+13; the handler drains GetEvent(0). */
+ __atomic_store_n(&hold_play,0,__ATOMIC_RELEASE);
+ for(unsigned i=0;i<400 && posted_count()==before+4;i++){struct timespec t={0,5000000};nanosleep(&t,0);}
+ assert(posted_count()==before+5 && posts[before+4].window==game && posts[before+4].message==wm_graphnotify && !posts[before+4].lp);
+ int32_t code=0;intptr_t a1=1,a2=1;unsigned events_seen=0;
+ while(!METHOD(e,8,event_fn)(e,&code,&a1,&a2,0)){assert(code==1);events_seen++;assert(!METHOD(e,12,free_fn)(e,code,a1,a2));}
+ assert(events_seen==1);
+ /* EC_COMPLETE: the game stops the clip and releases the graph. */
+ assert(!METHOD(c,9,simple_fn)(c) && !METHOD(c,10,state_fn)(c,10,&state) && state==0);
+ /* NULL stops the forwarding: the key stays with the video window. */
+ assert(!METHOD(w,31,drain_fn)(w,0) && prop_removes==1 && !drain_prop);
+ assert(!METHOD(w,32,getdrain_fn)(w,&got) && !got);
+ assert(!graph_mci_drain(1,0x0100,0x20,0x00390001) && posted_count()==before+5);
+ assert(parents==parents0+1 && positions==positions0+1 && plays==plays0+1);
+ METHOD(s,2,ref_fn)(s);METHOD(w,2,ref_fn)(w);METHOD(e,2,ref_fn)(e);METHOD(c,2,ref_fn)(c);METHOD(g,2,ref_fn)(g);
+ puts("PASS GTA III PlayMovieInWindow sequence and IVideoWindow message drain");
+}
 int main(void){
  graph_mci_boundaries();
  assert(!DllCanUnloadNow());void *f=0,*g=0,*c=0,*s=0,*e=0,*w=0,*a=0;
@@ -167,5 +259,7 @@ int main(void){
  assert(!METHOD(g,13,render_fn)(g,name,0));
  paused_bounds(g,c,s,e);
  METHOD(a,2,ref_fn)(a);METHOD(w,2,ref_fn)(w);METHOD(e,2,ref_fn)(e);METHOD(s,2,ref_fn)(s);METHOD(c,2,ref_fn)(c);METHOD(g,2,ref_fn)(g);METHOD(f,2,ref_fn)(f);
- assert(!DllCanUnloadNow());assert(allocated==0 && close_calls==3);puts("PASS ActiveMovie COM graph render/seek/run/event/window/lifecycle");return 0;
+ assert(!DllCanUnloadNow());assert(allocated==0 && close_calls==3);puts("PASS ActiveMovie COM graph render/seek/run/event/window/lifecycle");
+ f=0;assert(!DllGetClassObject(&clsid,&factory,&f));gta3_movie(f);METHOD(f,2,ref_fn)(f);
+ assert(!DllCanUnloadNow() && allocated==0 && close_calls==4);return 0;
 }

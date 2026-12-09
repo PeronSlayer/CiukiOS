@@ -181,7 +181,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);return -EOPNOTSUPP; }
 #define D3D_PRESENT_PLANE(p,fb,plane) ((void)(plane),present(p,fb))
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
+    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease);
     if(e<=0) return e;

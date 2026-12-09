@@ -76,7 +76,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=320,.height=240,.generation=model.generation};
+    struct fb_device fb={.width=320,.height=240,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease); /* fx-d3dsav round 6 */
     if(e<=0) return e;

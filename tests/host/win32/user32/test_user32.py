@@ -353,6 +353,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-gap61 w32r4 Windows 98 USER32 ports from Wine 10.0',output)
         # fx-d3d89 round 3: DeviceString from the table gl_adapter_query uses (user32_test.c).
         self.assertIn('TRACE fx-d3d89 round 3 EnumDisplayDevices DeviceString uses the adapter_names.inc table',output)
+        # fx-d3d89 round 4 (decision 5): the whole product string, '?' for each byte outside printable ASCII.
+        self.assertIn('TRACE fx-d3d89 round 4 DeviceString gives the whole product string, ASCII-safe',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
         self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)
         self.assertIn('TRACE fx-wormsauto held DC resize: surface resized at once',output)

@@ -13,6 +13,12 @@
 #include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/tdfx/tdfx3d.h"
 #include "../../src/kernel/drivers/video/render3d_transport.h" /* fx-d3d89 round 3: render3d_filter_caps */
+#include "../../src/kernel/drivers/video/drm/drm.h"
+/* fx-d3d89 round 4 (lead decision 2): the image links the Mesa tdfx port, so
+ * tdfx3d_backend.c's weak tdfx_mesa_drm_driver is defined and the system
+ * OpenGL's formats are Mesa's (system_gl_caps). Never opened here: drm.c is
+ * not linked. */
+const struct drm_driver tdfx_mesa_drm_driver={.id=9};
 
 #define FIRST 0x100000u
 #define BYTES (14u*1024u*1024u)

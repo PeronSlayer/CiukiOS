@@ -303,6 +303,11 @@ past its 600 s limit.
   both 1024-byte edges are still cut at every byte, and
   `REGISTRY_EXHAUSTIVE=1` still cuts everything.
 - The whole registry suite then passes in 471 s.
+- fx-d3d89 round 4 (decision 4, options 3 and 2): the interior stride is
+  now size-proportional, the smallest prime of at least interior/800 (599
+  for the 479,624-byte hive): 2,847 cuts, 451 s. A 5,722-byte fixture hive
+  is cut at every byte (1.9 s). `REGISTRY_EXHAUSTIVE=1` (about 20 h) is
+  split by `REGISTRY_EXHAUSTIVE=k/n`.
 
 ### Round 3 re-run on this tree's own outputs (2026-12-09)
 

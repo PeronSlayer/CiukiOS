@@ -189,8 +189,9 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         cflags+=['-DD3D_TDFX_NAPALM'] if driver=='vsa100' else []
         units=[HERE/'mesa_tdfx_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c']
         units+=[ROOT/'src/kernel/drivers/video/tdfx'/n for n in ('mesa_drm.c','mesa_owner.c','mesa_transport.c')]
-        # fx-d3d89 round 3 (item 3): the native caps gdi32 ranks pixel formats from (tdfx3d_backend.c caps,
-        # render3d_transport.c render3d_filter_caps), answering the boundary's CIUKI_R3D_QUERY.
+        # fx-d3d89 round 3 (item 3): the caps gdi32 ranks pixel formats from, answering the boundary's
+        # CIUKI_R3D_QUERY; round 4: the system OpenGL's (tdfx3d_backend.c system_gl_caps, render3d_transport.c
+        # render3d_filter_query), the native encoder's caps staying D16.
         units+=[ROOT/'src/kernel/drivers/video/tdfx/tdfx3d_backend.c']
         units+=[ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_transport.c')]
     else:
@@ -206,6 +207,8 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     from scripts.win32 import ddraw
     units += [ROOT/'sdk/win32/ddraw'/n for n in ddraw.SOURCES if n != 'native.c']
     units += [HERE/'public_bridge.c']
+    # fx-d3d89 round 4: kernel32's critical sections are the core's (sdk/win32/ntdll/critical.c, renamed core_*).
+    units += [HERE/'core_critical.c']
     binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
     # fx-d3dsav round 14: one calloc or malloc (platform.c) and one wglMakeCurrent (mesa_common.inc) may be made
     # to fail; WineD3D's streaming-buffer uploads are counted (backport_wined3d.c).

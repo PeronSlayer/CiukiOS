@@ -2295,6 +2295,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_r3d_scissor.height", __builtin_offsetof(struct ciuki_r3d_scissor,height), 12u},
     {"offsetof.ciuki_r3d_draw.scissor", __builtin_offsetof(struct ciuki_r3d_draw,scissor), 28804u},
     {"constant.CIUKI_R3D_QUERY", CIUKI_R3D_QUERY, 1u},
+    {"constant.CIUKI_R3D_QUERY_SYSTEM_GL", CIUKI_R3D_QUERY_SYSTEM_GL, 1u}, /* fx-d3d89 round 4 */
     {"constant.CIUKI_R3D_OPEN", CIUKI_R3D_OPEN, 2u},
     {"constant.CIUKI_R3D_CLOSE", CIUKI_R3D_CLOSE, 3u},
     {"constant.CIUKI_R3D_RESOURCE", CIUKI_R3D_RESOURCE, 4u},

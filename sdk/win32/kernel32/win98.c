@@ -318,11 +318,15 @@ HANDLE W32API OpenVxDHandle(HANDLE h) { return h; }
 /* Wine dlls/kernel32/sync.c: critical sections need no conversion to be
  * shared between threads of the process. */
 void W32API MakeCriticalSectionGlobal(RTL_CRITICAL_SECTION *cs) { (void)cs; }
+/* fx-d3d89 round 4: a used section's owned debug block is released before
+ * the new one is made (RtlDeleteCriticalSection frees only ntdll's own). */
 void W32API ReinitializeCriticalSection(RTL_CRITICAL_SECTION *cs) {
   if (cs && !cs->LockSemaphore && cs->LockCount == 0 && !cs->DebugInfo)
     RtlInitializeCriticalSection(cs);
-  else if (cs && cs->LockCount == 0 && !cs->OwningThread)
+  else if (cs && cs->LockCount == 0 && !cs->OwningThread) {
+    RtlDeleteCriticalSection(cs);
     RtlInitializeCriticalSection(cs);
+  }
 }
 void W32API UninitializeCriticalSection(RTL_CRITICAL_SECTION *cs) {
   if (cs)

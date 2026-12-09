@@ -176,6 +176,9 @@ static struct render3d_service *service;
 static bool service_replacing;
 static bool polling;
 static struct ciuki_r3d_caps caps_snapshot;
+/* fx-d3d89 round 4 (lead decision 2): the system OpenGL's view of the same
+ * snapshot (render3d_wire_system_gl), always replaced with it. */
+static struct ciuki_r3d_caps caps_system_gl;
 /* A pending admission is not published merely because the owner finishes.
  * The worker must refresh the service and publish the caps for that mode
  * together. A later mode never inherits this mode's unfinished answer. */
@@ -599,7 +602,7 @@ int w32_render3d_unbind(void)
         if (!e) {
             struct render3d_service *closed=service;
             uint32_t flags=irq_save();
-            service=0; caps_snapshot=(struct ciuki_r3d_caps){0};
+            service=0; caps_snapshot=caps_system_gl=(struct ciuki_r3d_caps){0};
             irq_restore(flags);
             rfree(0,closed);
         }
@@ -814,8 +817,8 @@ void w32_render3d_poll(void)
     bool settled=admission_ready && !refresh_pending && service && service->generation==admission_ready &&
         !admission_pending();
     uint32_t saved=irq_save();
-    if (service) render3d_wire_caps(service,&caps_snapshot);
-    else caps_snapshot=(struct ciuki_r3d_caps){0};
+    if (service) { render3d_wire_caps(service,&caps_snapshot); render3d_wire_system_gl(service,&caps_snapshot,&caps_system_gl); }
+    else caps_snapshot=caps_system_gl=(struct ciuki_r3d_caps){0};
     if (settled && admission_marks==marks_ready && fbdev_get()->generation==admission_ready &&
         admission_generation==admission_ready) admission_generation=0;
     irq_restore(saved);
@@ -1056,8 +1059,11 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
                 /* Read only, bounded qualification predicates. A worker in flight
                  * publishes no hardware authority until its mutation completes. */
                 busy=polling || service_holder;
-                if (service && !busy) render3d_wire_caps(service,&caps_snapshot);
-                render3d_filter_caps(&caps_snapshot,a,&out);
+                if (service && !busy) {
+                    render3d_wire_caps(service,&caps_snapshot);
+                    render3d_wire_system_gl(service,&caps_snapshot,&caps_system_gl);
+                }
+                render3d_filter_query(&caps_snapshot,&caps_system_gl,a,&out);
                 /* Snapshot and verdict precede the same IRQ restore. A worker
                  * cannot replace this negative snapshot and clear its tag in
                  * between them. */

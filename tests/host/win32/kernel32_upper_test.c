@@ -79,11 +79,8 @@ uint32_t w32_shim_stub(volatile uint32_t *once, const char *dll, const char *nam
 WCHAR W32API RtlUpcaseUnicodeChar(WCHAR c) {
   return (c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7) ? c - 32 : c;
 }
-NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *cs, ULONG n) {
-  cs->SpinCount = n;
-  return 0;
-}
-/* Model process heap for the f5-20C debug blocks of InitializeCriticalSectionEx. */
+/* Model process heap for the debug blocks of ntdll's RtlInitializeCriticalSectionEx
+ * (sdk/win32/ntdll/critical.c, linked: f5-20C, fx-d3d89 round 4). */
 static int debug_blocks, fail_heap;
 HANDLE W32API GetProcessHeap(void) { return &peb; }
 void *W32API RtlAllocateHeap(void *heap, ULONG flags, uint32_t n) {
@@ -1412,22 +1409,35 @@ static void runtime_tests(void) {
         once_runs == 2);
   CHECK(!InitOnceExecuteOnce(0, once_cb, 0, 0) && last_error == 87);
   RTL_CRITICAL_SECTION cs;
-  CHECK(InitializeCriticalSectionEx(&cs, 4000, 0x01000000) && cs.SpinCount == 4000);
+  void *const no_debug = (void *)~(uintptr_t)0;
+  teb.ProcessEnvironmentBlock = &peb;
+  peb.ProcessHeap = &peb;
+  CHECK(InitializeCriticalSectionEx(&cs, 4000, 0x01000000) && cs.SpinCount == 4000 &&
+        cs.DebugInfo == no_debug && cs.LockCount == -1);
   CHECK(!InitializeCriticalSectionEx(&cs, 0, 1) && last_error == 87);
-  /* f5-20C: RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO allocates an owned
-   * debug block (Wine names sections in Spare[0]); NO_DEBUG_INFO wins. */
+  /* f5-20C, fx-d3d89 round 4 (Wine 10.0 kernelbase InitializeCriticalSectionEx ->
+   * ntdll RtlInitializeCriticalSectionEx): RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO
+   * allocates an owned debug block (Wine names sections in Spare[0]) and wins over
+   * NO_DEBUG_INFO; without it DebugInfo is Wine's (void *)-1 marker. */
   memset(&cs, 0, sizeof(cs));
   CHECK(InitializeCriticalSectionEx(&cs, 0, 0x10000000) && cs.DebugInfo && debug_blocks == 1);
   RTL_CRITICAL_SECTION_DEBUG *debug = cs.DebugInfo;
   CHECK(debug->CreatorBackTraceIndex == W32_CS_DEBUG_OWNED && debug->CriticalSection == &cs &&
         !debug->Spare[0] && debug->ProcessLocksList.Flink == &debug->ProcessLocksList);
-  CHECK(RtlFreeHeap(&peb, 0, debug) && !debug_blocks);
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo && !debug_blocks);
   memset(&cs, 0, sizeof(cs));
-  CHECK(InitializeCriticalSectionEx(&cs, 0, 0x11000000) && !cs.DebugInfo && !debug_blocks);
-  CHECK(InitializeCriticalSectionEx(&cs, 0, 0) && !cs.DebugInfo && !debug_blocks);
+  CHECK(InitializeCriticalSectionEx(&cs, 0, 0x11000000) && cs.DebugInfo != no_debug && debug_blocks == 1);
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo && !debug_blocks);
+  CHECK(InitializeCriticalSectionEx(&cs, 0, 0) && cs.DebugInfo == no_debug && !debug_blocks);
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo);
+  /* No process-heap block: a shared, never freed block, so a forced DebugInfo
+   * is never NULL (the store through it must not fault). */
   fail_heap = 1;
-  CHECK(!InitializeCriticalSectionEx(&cs, 0, 0x10000000) && last_error == 8 && !debug_blocks);
+  CHECK(InitializeCriticalSectionEx(&cs, 0, 0x10000000) && cs.DebugInfo && cs.DebugInfo != no_debug &&
+        !debug_blocks);
   fail_heap = 0;
+  ((RTL_CRITICAL_SECTION_DEBUG *)cs.DebugInfo)->Spare[0] = (uintptr_t)"kernel32_upper_test.c: shared";
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo && !debug_blocks);
   /* Delay-load descriptor in a synthetic image: RVA-based attributes. */
   struct {
     uint32_t attributes, dll, module, iat, names, bound, unload, stamp;

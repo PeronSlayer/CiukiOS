@@ -6722,6 +6722,12 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define W32_RENDER3D 514u
 #define CIUKI_R3D_VERSION 4u
 #define CIUKI_R3D_QUERY 1u
+/* fx-d3d89 round 4 (lead decision 2): a QUERY whose resource is
+ * CIUKI_R3D_QUERY_SYSTEM_GL asks for the formats the family's system OpenGL
+ * renders (gdi32's pixel-format ranking): those of its Mesa DRM driver where
+ * the render3d service has one. resource 0 asks for the native render3d
+ * encoder's own formats, the ones OPEN/RESOURCE then admit. */
+#define CIUKI_R3D_QUERY_SYSTEM_GL 1u
 #define CIUKI_R3D_OPEN 2u
 #define CIUKI_R3D_CLOSE 3u
 #define CIUKI_R3D_RESOURCE 4u

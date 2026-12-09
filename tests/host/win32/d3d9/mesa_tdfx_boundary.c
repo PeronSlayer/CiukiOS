@@ -132,8 +132,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 /* fx-d3d89 round 3 (item 3): gdi32's accelerated pixel formats
  * (pixelformat.c accelerated_formats -> gdi32/render3d.c -> provider.inc
  * query_caps, one CIUKI_R3D_QUERY per format) come on the target from the
- * kernel's native tdfx caps at the mode's depth (tdfx3d_backend.c caps),
- * filtered per format by render3d_transport.c render3d_filter_caps. The
+ * kernel's tdfx caps at the mode's depth (round 4: the system OpenGL's,
+ * tdfx3d_backend.c system_gl_caps), filtered per format by
+ * render3d_transport.c render3d_filter_query. The
  * boundary answers that QUERY with both production functions over a
  * qualified device of the boundary's chip and mode, so ChoosePixelFormat
  * (the capability guard's and WineD3D's) ranks what a CiukiOS Voodoo3 or
@@ -150,18 +151,28 @@ int tdfx3d_experiment_run(struct tdfx3d_experiment *d,const struct render3d_requ
 { (void)d;(void)q;(void)r;assert(!"native encoder");return -ENOSYS; }
 int tdfx3d_owner_attach(struct render3d_service *s,const struct render3d_host *h,uint32_t g)
 { (void)s;(void)h;(void)g;assert(!"native owner");return -ENOSYS; }
-static unsigned gdi_queries,gdi_accelerated;
+static unsigned gdi_queries,gdi_accelerated,native_queries,native_accelerated;
 int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload) {
     if(a->action!=CIUKI_R3D_QUERY) return -ENOSYS;
     assert(payload && a->bytes==sizeof(struct ciuki_r3d_caps));
     struct tdfx3d_experiment d={.chip=TDFX_NAPALM?TDFX3D_VSA100:TDFX3D_VOODOO3,.generation=12,.qualified=true,
         .claimed=true,.shadow_valid=true,.phase_pass={true,true,true,true},.texture_bytes=2u<<20,
         .mode_width=d3d_mode_w,.mode_height=d3d_mode_h,.mode_bpp=D3D_COLOR_BITS};
-    struct ciuki_r3d_caps snapshot,filtered;
+    /* fx-d3d89 round 4 (lead decision 2): gdi32 ranks with the system
+     * OpenGL's QUERY (CIUKI_R3D_QUERY_SYSTEM_GL), answered by the production
+     * render3d_wire_system_gl/render3d_filter_query over the backend's
+     * system_gl_caps (Mesa's formats); the native caps stay the encoder's. */
+    /* opengl32's hardware provider still asks the native QUERY (resource 0) before a native OPEN. */
+    assert(a->resource==CIUKI_R3D_QUERY_SYSTEM_GL || !a->resource);
+    struct render3d_service service={.backend=tdfx3d_backend(),.device=&d};
+    struct ciuki_r3d_caps snapshot,system_gl,filtered;
     tdfx3d_backend()->query_caps(&d,&snapshot);
-    render3d_filter_caps(&snapshot,a,&filtered);
+    assert(snapshot.depth_formats==CIUKI_R3D_D16);
+    render3d_wire_system_gl(&service,&snapshot,&system_gl);
+    render3d_filter_query(&snapshot,&system_gl,a,&filtered);
     memcpy(payload,&filtered,sizeof(filtered));
-    gdi_queries++;gdi_accelerated+=filtered.features!=0;
+    if(a->resource) { gdi_queries++;gdi_accelerated+=filtered.features!=0; }
+    else { native_queries++;native_accelerated+=filtered.features!=0; }
     return 0;
 }
 #define D3D_DRM_DRIVER (&tdfx_drm)
@@ -177,9 +188,9 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload) 
     model.service->device=&model.owner;model.service->heap_first=0x300000u;model.service->heap_end=TDFX_HEAP_END; \
 } while(0)
 #define D3D_EXTRA_CLEANUP { printf("D3D_MESA tdfx triangles=%llu blits=%llu swaps=%llu texture_words=%llu submits=%u " \
-    "window requests=%u presents=%u gdi queries=%u accelerated=%u\n",(unsigned long long)model.chip->triangles,(unsigned long long)model.chip->blits, \
+    "window requests=%u presents=%u gdi queries=%u accelerated=%u native queries=%u accelerated=%u\n",(unsigned long long)model.chip->triangles,(unsigned long long)model.chip->blits, \
     (unsigned long long)model.chip->swaps,(unsigned long long)model.chip->texture_words,model.submits, \
-    family_window_requests,family_window_presents,gdi_queries,gdi_accelerated); \
+    family_window_requests,family_window_presents,gdi_queries,gdi_accelerated,native_queries,native_accelerated); \
     assert(!model.chip->dropped_seen);chip_free(model.chip);model.chip=NULL; }
 #define D3D_TEXTURE_BYTES 4096u
 #define D3D_DRIVER_ID 9 /* CM_TDFX_DRIVER */

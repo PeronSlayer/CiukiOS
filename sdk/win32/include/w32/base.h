@@ -52,10 +52,11 @@ typedef struct {
     ULONG SpinCount;
 } RTL_CRITICAL_SECTION;
 /* NT RTL_CRITICAL_SECTION_DEBUG, 32-bit layout (Spare = Flags and the high
- * back-trace words; Wine stores a section name in Spare[0]). CiukiOS creates
- * one only for InitializeCriticalSectionEx with
- * RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO and marks it W32_CS_DEBUG_OWNED,
- * so RtlDeleteCriticalSection frees exactly the blocks it allocated. */
+ * back-trace words; Wine stores a section name in Spare[0]). fx-d3d89 round 4:
+ * ntdll creates one for every RtlInitializeCriticalSection(AndSpinCount) and
+ * for RtlInitializeCriticalSectionEx with W32_CS_FORCE_DEBUG_INFO (Wine 10.0
+ * dlls/ntdll/sync.c), marks it W32_CS_DEBUG_OWNED, and RtlDeleteCriticalSection
+ * frees exactly the blocks it allocated. */
 typedef struct {
     uint16_t Type, CreatorBackTraceIndex;
     RTL_CRITICAL_SECTION *CriticalSection;
@@ -64,6 +65,9 @@ typedef struct {
     uintptr_t Spare[2];
 } RTL_CRITICAL_SECTION_DEBUG;
 #define W32_CS_DEBUG_OWNED 0xc105u
+/* winnt.h RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO, _FORCE_DEBUG_INFO. */
+#define W32_CS_NO_DEBUG_INFO 0x01000000u
+#define W32_CS_FORCE_DEBUG_INFO 0x10000000u
 void *w32_copy(void *, const void *, uint32_t);
 void *w32_fill(void *, uint8_t, uint32_t);
 uint32_t w32_strlen(const char *);

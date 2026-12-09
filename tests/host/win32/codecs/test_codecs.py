@@ -329,6 +329,8 @@ class Codecs(unittest.TestCase):
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS ActiveMovie COM graph',result.stdout)
+        # fx-d3d89 round 4: GTA III's movie calls and IVideoWindow::put_MessageDrain (active_graph_test.c gta3_movie).
+        self.assertIn('PASS GTA III PlayMovieInWindow sequence and IVideoWindow message drain',result.stdout)
         from scripts.win32 import activemovie
         a=activemovie.build(OUT/'graph-a',0x76000000,codecs.FLAGS)
         b=activemovie.build(OUT/'graph-b',0x76000000,codecs.FLAGS)

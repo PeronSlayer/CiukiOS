@@ -818,3 +818,237 @@ dereference `DebugInfo` all initialize with `FORCE_DEBUG_INFO`:
 In the Wine 9 lane, `wined3d_lock_init_` is the only one. Backporting the
 upstream commit is a change to the platform patch. That means a new record
 and a new matrix run, so it is left to the lead (report, decision 7).
+
+## Round 4 (2026-12-09)
+
+### Primary sources (round 4)
+
+- Wine 10.0 `dlls/ntdll/sync.c` (pinned archive, `config/wine-pin.json`):
+  `no_debug_info_marker` (151), `crit_sect_default_flags` (191-196:
+  `RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO` below Windows 8, 6.2),
+  `RtlInitializeCriticalSection` and `...AndSpinCount` (201-213: both pass
+  the default flags), `RtlInitializeCriticalSectionEx` (219-254: the debug
+  block only with `FORCE_DEBUG_INFO`, otherwise the marker `(void *)-1`, so
+  `FORCE` wins over `NO_DEBUG_INFO`), `RtlDeleteCriticalSection` (272-296:
+  frees only a block whose `Spare[0]` is 0, then `DebugInfo` NULL).
+- Wine 10.0 `dlls/kernelbase/sync.c` 972-980 (`InitializeCriticalSectionEx`
+  passes the flags to ntdll) and `dlls/kernel32/tests/sync.c`
+  `test_crit_section` (a debug block after `InitializeCriticalSection`;
+  `broken(!!DebugInfo)` only on Windows 8 and later).
+- Wine 9.0 `dlls/wined3d/wined3d_private.h` 4252-4263 (`wined3d_lock_init_`:
+  plain `InitializeCriticalSection`, then the `Spare[0]` store) and Wine
+  commit f5ba517323e6 (the Wine 10 form), as recorded above.
+- Microsoft, `InitializeCriticalSectionEx` (`CRITICAL_SECTION_NO_DEBUG_INFO`
+  0x01000000) and `DeleteCriticalSection`.
+- Mesa 7.11.2 `tdfx_screen.c` `tdfxFillInModes` and xf86-video-tdfx
+  `tdfx_dri.c` (round 3, unchanged), CiukiOS `tdfx3d_backend.c`
+  `tdfx3d_layout`/`validate` (what the native encoder renders).
+- GLX 1.4 `glXMakeCurrent` (BadMatch when the drawable's depth differs, as
+  round 3) and the directive's driver rule 1 (quarantine for genuine device
+  faults only).
+
+### Item 1: critical-section debug blocks in the core (decision 7)
+
+`sdk/win32/ntdll/critical.c` now follows Wine 10.0's ntdll:
+
+- `RtlInitializeCriticalSectionEx` (new export, `ntdll.def`) allocates the
+  `RTL_CRITICAL_SECTION_DEBUG` from the process heap when the flags hold
+  `FORCE_DEBUG_INFO` (0x10000000, `W32_CS_FORCE_DEBUG_INFO`); otherwise
+  `DebugInfo` is the marker `(void *)-1`, also with `NO_DEBUG_INFO`
+  (0x01000000, `W32_CS_NO_DEBUG_INFO`).
+- `RtlInitializeCriticalSection` and `RtlInitializeCriticalSectionAndSpinCount`
+  pass `FORCE_DEBUG_INFO`, as Wine's default flags do below Windows 8 and as
+  Windows XP does. kernel32's `InitializeCriticalSection` (forwarded,
+  `scripts/win32/kernel32.py` 12) and `...AndSpinCount` (`core.c` 903-905)
+  already call them.
+- kernel32's `InitializeCriticalSectionEx` (`upper.c`) passes its flags to
+  the core function. It keeps its own check (flag bits outside 0xff000000:
+  `ERROR_INVALID_PARAMETER`).
+- `RtlDeleteCriticalSection` frees a block made there (marked
+  `W32_CS_DEBUG_OWNED`, pointing back at the section) and leaves the section
+  zeroed with `DebugInfo` NULL. A Wine static initialiser's own debug block,
+  the marker and the shared block are never freed.
+- No process heap yet, or an exhausted one: the section gets one shared
+  static block (Wine leaves NULL there, and the `Spare[0]` store faults).
+- The Wine heap (`wine_heap_glue.h` `wine_heap_cs_init`) uses the same core
+  function; its private `wine_heap_debug_block` is gone.
+- `ReinitializeCriticalSection` (`win98.c`) deletes, then initialises again.
+
+Host models now behave as the core: the d3d9 and d3d boundaries link the
+core's `critical.c` (`tests/host/win32/d3d9/core_critical.c`, with a heap
+that aborts on a foreign block), so nothing pre-fills `DebugInfo`.
+
+Before and after, on the same tree (`build/codex/d3d89-r4/item1/`):
+
+| Core | Command | Exit | Evidence |
+| --- | --- | --- | --- |
+| before (`critical.before-fix.c`) | `python3 -B -m tests.host.win32.d3d9.build --ubsan --driver savage --version 8` | 1 | UBSan: `wined3d_private.h:4257:26` member access within null pointer (`before-savage-d3d8.log`) |
+| before | `... --driver savage --version 7 --version 9` | 1 | same (`before-savage-d3d7-d3d9.log`) |
+| after | `python3 -B -m tests.host.win32.d3d9.build --ubsan --driver savage` | 0 | D3D7/8/9 pass, debug blocks live at exit 0 (`after-savage.log`) |
+
+The same fault, before and after, on the production loader. Logs are in
+`build/codex/d3d89-r4/h1-ab/`. `d3dsav` H1 runs the real Wine 9 PEs and
+the core built from source on the Linux i386 adapter. Round 3 skipped it
+because the builtin store was absent.
+
+| Core | Command | Exit | Evidence |
+| --- | --- | --- | --- |
+| before (round-4 `sdk/win32` diff reverted, store rebuilt) | `python3 -B -m unittest -v tests.host.win32.d3d9.test_d3dsav.H1Tests` | 1 | api 7: `RESULT fail stage=exception code=c0000005 address=7505e5c3`. That address is `wined3d.dll`+0x5e5c3, where `DebugInfo` is loaded after `InitializeCriticalSection` and `Spare[0]` is written at +0x18 (`wined3d_lock_init_`); `base-h1.log` |
+| after | same | 1 | no exception. `normal2d` reaches `RESULT pass`; api 7 stops later at `stage=zformat` (below); `d3dsav-quick.log` under `combined/` |
+
+After the fix, H1 still fails. On the GL-less host, the Direct3D 7 that
+the authored DirectDraw reaches through fx-d3dquery's provider bridge
+enumerates a HAL device whose `EnumZBufferFormats` reports no format. The
+test also still waits for `direct3d:requested` and
+`direct3d:authored-fallback-gl-refused`, which the bridge no longer records
+(fx-d3dquery, `9fefc6aa5`). Both failures predate round 4; the crash hid
+them. They are listed as a remaining gap in the report.
+
+Audit of every Wine 9 and Wine 10 DLL in the image that touches
+`DebugInfo` (`build/codex/d3d89-r4/item1/cs-audit-r4.txt`, read from the
+pinned archives):
+
+- Wine 10 upper lane: comctl32 (animate), ole32 (stg_prop), combase
+  (apartment, marshal, stubmanager), rpcrt4 (assoc, server, transport,
+  main), msvcrt (concurrency, file, lock), dplayx (dplay, dplobby), wininet
+  (http), rsaenh (handle). Help lane: propsys, urlmon (binding, bindprot),
+  wininet, itss (chm_lib). DirectX 8.1 lane: dmime (performance), dmsynth
+  (synth, synthsink), dsdmo (main). Every store follows
+  `InitializeCriticalSectionEx(..., FORCE_DEBUG_INFO)`; the lines without a
+  local initialiser are the release paths of the same sections.
+- Static named sections with their own debug block (combase, rpcrt4,
+  msvcrt, wininet, the Wine heap's process heap): not ntdll-owned, never
+  freed.
+- Wine 9 lane: `wined3d_lock_init_` (`wined3d_private.h` 4147/4153 in the
+  audit's numbering), plain `InitializeCriticalSection`: the faulting case,
+  now covered by the core.
+- CiukiOS patches: `0001-local-rpc-transport` removes the rpc_transport
+  uses; `0056-directx81-win98-kernel32` adds a plain
+  `InitializeCriticalSection` in fluidsynth's GMutex (no `DebugInfo` use;
+  `g_mutex_clear` deletes it).
+- No `DebugInfo` use: 24 upper modules, hhctrl.ocx, 18 DirectX 8.1
+  modules, d3d8, d3d9, ddraw.
+
+So no Wine patch is needed and f5ba517323e6 is not backported.
+
+### Item 3: D24S8 only on the system OpenGL's path (decision 2)
+
+Round 3 made the tdfx native caps follow Mesa's formats, so a native
+render3d client on a 32 bpp VSA-100 saw D24S8 that `tdfx3d_layout` then
+refused. Now there are two answers to one QUERY:
+
+- The native caps (`tdfx3d_backend.c` `caps`) say what the encoder renders
+  at every mode: D16, RGB565 on the H3 chips and ARGB8888 on the VSA-100.
+  A QUERY with `resource` 0 (the one before a native OPEN, from opengl32's
+  hardware provider and from the native libGL) gets these.
+- `render3d_backend.system_gl_caps` (new, optional) rewrites a qualified
+  snapshot's `depth_formats` and `color_formats` to the system OpenGL's.
+  tdfx sets it to round 3's Mesa formats (`gl_depth_formats`,
+  `gl_color_formats`: D24S8 at 32 bpp on the VSA-100, RGB565 at 16 bpp)
+  when the Mesa port is linked.
+- A QUERY with `resource = CIUKI_R3D_QUERY_SYSTEM_GL` (new ABI constant 1u,
+  `abi.h`; `abi_layout_test.c`; `docs/developer-api.md`) gets the system
+  OpenGL's snapshot (`render3d_wire_system_gl`, `render3d_filter_query`; the
+  core keeps both snapshots together, `core/render3d_transport.c`).
+- gdi32 ranks pixel formats with that QUERY (`render3d.c`
+  `gdi_render3d_rank`, `pixelformat.c` `accelerated_formats`), as Windows
+  lists the ICD's formats. A host model's own provider still answers with its
+  own `query`.
+
+Families without `system_gl_caps` answer both QUERYs the same, so their
+ranking is unchanged. `tests/host/tdfx3d_round2.inc` checks every chip at
+0, 16 and 32 bpp, both filters and an unqualified device; the d3d9 tdfx
+boundary asserts gdi32's QUERYs carry the qualifier and answers them with
+the production functions.
+
+### Item 4: the drawable's depth refused at OPEN (decision 3)
+
+`drm.c` `drm_depth_matches` (a 15 bpp X1R5G5B5 mode counts as 16):
+
+- `drm_open_excluded` refuses an OPEN whose `format` (the drawable's colour
+  bits) differs from the mode's with `-EOPNOTSUPP`, before the driver is
+  opened. The service is not quarantined.
+- An OPEN without `format` is checked after the driver's open, against the
+  colour bits the driver reports (`info.color_bits`); a mismatch closes the
+  client and answers `-EOPNOTSUPP`.
+- QUERY is unchanged (it answers what the family would lay out).
+- Rage 128 and Mach64 `present` (`mesa_owner.c`) check the depth before
+  converting or entering the section and return `-EACCES` without a
+  quarantine, for a mode changed under an open client.
+
+`tests/host/drm_framework_test.c` (`depth_refused`) checks the refusal on
+every modelled pairing, that no driver open happens, that the service is
+not quarantined and that QUERY still answers; the 15 bpp mode admits 16.
+
+Host fixtures that called OPEN now model the screen a real client would
+open on. Some screens had bpp 0, which the rule refuses:
+
+- every d3d9 boundary screen;
+- the Rage 128 owner, mesa WGL, nouveau WGL and both gallium kernels;
+- the linuxdrm adapter.
+
+Others passed a screen of another depth than the one the scenario
+describes:
+
+- the linuxdrm 16-bit window scenario and the vmwgfx 16-bit client opened
+  against a 32 bpp screen instead of their 16 bpp desktop;
+- the Savage3D owner variant 89 opened an RGB565/D16 client on the
+  shared 32 bpp screen. It now opens on a 16 bpp mode of the same screen,
+  so its `zpp != cpp` refusal is again the family's own;
+- `mesa_q3gl16.inc` left a 16-bit pixel format on the shared DC for the
+  32 bpp blocks after it.
+
+None of these fixtures tested a depth mismatch: each mismatch came from the
+fixture, not from the scenario.
+
+### Item 2: `IVideoWindow` message drain (decision 6)
+
+- quartz's `put_MessageDrain`/`get_MessageDrain` (vtable slots 31 and 32,
+  formerly E_NOTIMPL) store the drain as a private property of the MCI
+  device's own video window (`mci.h` `MCI_CIUKI_DRAIN_PROP`). The property
+  dies with the window, so a new `RenderFile` starts without a drain.
+- mciavi32's window procedure (`avi_drain`) posts Wine 10.0's list of key and
+  mouse messages to it and consumes them (`dlls/quartz/window.c` `WndProcW`:
+  key down/up, mouse move, button down/up/double-click in client and
+  non-client forms, `WM_MOUSEACTIVATE`); `WM_CHAR`, the wheel and the
+  system keys stay with the video window, as in Wine.
+- Without a video stream the call returns E_NOINTERFACE (Wine's filter graph
+  `GetTargetInterface`); a NULL `get` pointer E_POINTER; a NULL drain stops
+  forwarding.
+- Host tests: GTA III's `PlayMovieInWindow` sequence and window procedure
+  (re3 `src/skel/win/win.cpp`) through the production quartz and
+  `avi_drain` (`active_graph_test.c` `gta3_movie`), and the device's own
+  window in the media model (`avi_test.c`). The same graph test against the
+  previous `active_graph.c` stops at E_NOTIMPL.
+- Sources: Microsoft Learn `IVideoWindow::put_MessageDrain` (posts mouse and
+  keyboard messages with `PostMessage`; VFW_E_NOT_CONNECTED without a
+  connected renderer) and `IVideoWindow`; Wine 10.0 `dlls/quartz/window.c`
+  34-91 and 515-537, `filtergraph.c` 2888-2905 and 4413-4431.
+- Not exercised on the host: cross-thread property access on the real
+  user32 and the routing of mouse input to a child window owned by another
+  thread (fx-gta3 checks it with the owner's movie).
+
+### Item 5: registry `faults` budget (decision 4, options 3 and 2)
+
+- Option 3: a fixture SYSTEM hive (`-Wl,--wrap=wr_defaults`, 24 keys,
+  5,722 bytes) is cut at every byte, 5,723 cuts in 1.9 s, with the commit
+  stages and the bit flips; the production storage code is unchanged.
+- Option 2: the production hive (479,624 bytes) keeps its exhaustive header
+  and 1 KiB edges; its interior uses the smallest prime stride of at least
+  interior/800 (today 599, coprime to the 512-byte sector): 2,847 cuts in
+  about 450 s of the case's 600 s.
+- `REGISTRY_EXHAUSTIVE=1` still cuts every byte (about 20 h); `=k/n` runs
+  shard k of n of that walk, each within the 15-minute cap.
+
+### Item 6: `DeviceString` gives the whole product string (decision 5)
+
+- The order is unchanged (the `adapter_names.inc` name, else the firmware
+  product string, else "CiukiOS display adapter"). The product string is
+  now given whole, up to 64 bytes; each byte outside printable ASCII
+  0x20-0x7E becomes `?`, the boot loader's own rule for that field
+  (`src/boot/ciukldr/video.inc` `display_string_copy`), so the A and W forms
+  agree.
+- Sources (round 3): Microsoft `DISPLAY_DEVICE`; Windows 98 Resource Kit
+  chapter 24 (`DriverDesc=`); Wine 10.0 `dlls/win32u/sysparams.c`.
+- opengl32's `gl_adapter_query` fallback still uses the printable prefix
+  (decision needed, report).

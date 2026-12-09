@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <time.h>   /* fx-d3d89 round 4: the faults case times its two walks */
 #include <unistd.h>
 #define CHECK(x) do { checks++; if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);abort();} } while(0)
 static unsigned checks;
@@ -256,43 +257,108 @@ static void limits(void)
     for(unsigned i=0;i<40;i++){char v[32];snprintf(v,sizeof(v),"large%u",i);uint32_t e=rpc(&s,10,W32R_SET,k,"",v,3,data,W32R_DATA,0);if(e){CHECK(e==8&&s.hive[0].text<=W32R_TEXT);CHECK(get(&s,k,v)==2);break;}CHECK(i<39);}
     free(data);wr_destroy(&s);clear(&d);
 }
-static void faults(void)
+/* fx-d3d89 round 4 (lead decision 4, options 3 and 2 of the round-3 report).
+ * Option 3: a fixture hive. test_registry.py links this program with
+ * -Wl,--wrap=wr_defaults; while fault_fixture is set the production
+ * wr_load's component defaults seed nothing, so the SYSTEM hive holds only
+ * the fixture keys below and every byte of its commit can be torn. The
+ * production storage code (apps/w32srv/storage.c commit, valid,
+ * wr_load_hive) runs unchanged: the torn-write logic does not depend on the
+ * hive's contents. */
+static int fault_fixture;
+int __real_wr_defaults(struct wr_server *,unsigned,unsigned,unsigned);
+int __wrap_wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
 {
-    struct disk base={0};struct wr_server s;start(&s,&base);uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"old",3,0));CHECK(!wr_flush(&s));
+    return fault_fixture ? 1 : __real_wr_defaults(s,width,height,bpp);
+}
+/* Option 2: the production hive's interior (the bytes-2*FAULT_EDGE cut
+ * positions between the edges) is sampled at most FAULT_SAMPLES times
+ * whatever its size. The stride is the smallest prime at least
+ * interior / FAULT_SAMPLES, rounded up (and at least 3); an odd
+ * stride is coprime to 512, and 800 > 512 samples, so the samples still
+ * reach every offset within a 512-byte sector. */
+#define FAULT_SAMPLES 800u
+#define FAULT_EDGE 1024u
+static int fault_prime(size_t n){if(n<2)return 0;for(size_t d=2;d*d<=n;d++)if(!(n%d))return 0;return 1;}
+static size_t fault_stride(size_t bytes)
+{
+    size_t interior=bytes>2*FAULT_EDGE ? bytes-2*FAULT_EDGE : 0,p=(interior+FAULT_SAMPLES-1)/FAULT_SAMPLES;
+    if(p<3)p=3;while(!fault_prime(p))p++;return p;
+}
+/* One torn commit of SYSTEM.CRG after `cut` bytes; the old value must load. */
+static void fault_cut(const struct disk *base,size_t cut)
+{
+    struct wr_server s;struct disk d;clone(&d,base);start(&s,&d);uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
+    CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
+    k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));CHECK(r.data_bytes==3&&!memcmp(result+40,"old",3));CHECK(d.logs>=1);wr_destroy(&s);clear(&d);
+}
+/* The committed base, the commit stages 2-4 (sync, marker, sync) and 13 bit
+ * flips of a committed slot; returns the bytes of the torn record. The
+ * fixture adds 24 keys of one 96-byte value each (a hive of about 6 KiB). */
+static size_t fault_base(struct disk *base)
+{
+    struct wr_server s;start(&s,base);
+    for(unsigned i=0;fault_fixture && i<24;i++){
+        char path[32];uint8_t data[96];snprintf(path,sizeof(path),"Fixture\\Key%02u",i);for(unsigned j=0;j<96;j++)data[j]=(uint8_t)(i*31+j);
+        uint32_t f=create(&s,path);CHECK(!rpc(&s,10,W32R_SET,f,"","data",3,data,96,0));}
+    uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"old",3,0));CHECK(!wr_flush(&s));
     CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));size_t bytes=s.hive[0].text+40;wr_destroy(&s);
-    /* Every header byte, every partial marker byte and every body byte of
-     * both edges; files are allowed to expose unsynced prefixes, the
-     * pessimistic model. Since fx-bc-ax seeds the Wine 10.0 WSH classes the
-     * SYSTEM hive is about 100 KiB and each cut reloads it, so the interior
-     * of the body (one checksum class) is sampled on a prime stride instead
-     * of byte by byte (about 26 minutes under ASan otherwise).
-     * REGISTRY_EXHAUSTIVE=1 restores every cut (test_registry.py then
-     * allows the faults case 3600 s). fx-d3d89 round 2: the DirectX 8.1
-     * component's classes grew the hive from 349879 to 479359 bytes and
-     * this case from 336 s to 668 s under ASan (past its 600 s limit), so
-     * the interior stride goes from 211 to the prime 457; the header and
-     * both 1024-byte edges are still cut at every byte. */
-    const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");
-    const size_t edge=1024,stride=exhaustive && !strcmp(exhaustive,"1") ? 1 : 457;
-    for(size_t cut=0;cut<=bytes;cut+=(cut>=edge && cut+edge<bytes)?stride:1){
-        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
-        CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
-        k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));CHECK(r.data_bytes==3&&!memcmp(result+40,"old",3));CHECK(d.logs>=1);wr_destroy(&s);clear(&d);
-    }
     for(int stage=2;stage<=4;stage++)for(size_t cut=0;cut<=4;cut++){
-        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=stage;d.cut=cut;
+        struct disk d;clone(&d,base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=stage;d.cut=cut;
         CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));
         CHECK(!memcmp(result+40,"old",3)||!memcmp(result+40,"new",3));wr_destroy(&s);clear(&d);
     }
-    struct disk committed;clone(&committed,&base);start(&s,&committed);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_flush(&s));wr_destroy(&s);
+    struct disk committed;clone(&committed,base);start(&s,&committed);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_flush(&s));wr_destroy(&s);
     struct file *newest=file(&committed,"SYSTEM.CRG.1");
     size_t positions[]={0,4,8,12,16,20,24,28,32,36,40,63,newest->n-1};
     for(unsigned i=0;i<sizeof(positions)/sizeof(*positions);i++){
         struct disk d;clone(&d,&committed);struct file *f=file(&d,"SYSTEM.CRG.1");f->data[positions[i]]^=1;
         start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value")&&!memcmp(result+40,"old",3));CHECK(d.logs);wr_destroy(&s);clear(&d);
     }
-    clear(&committed);
-    clear(&base);printf("fault byte positions=%zu stride=%zu\n",bytes+1,stride);
+    clear(&committed);return bytes;
+}
+static void faults(void)
+{
+    /* Files may expose unsynced prefixes (the pessimistic model): the hive
+     * slot write is torn after `cut` bytes and the old value must load.
+     * The header and both FAULT_EDGE-byte edges hold the distinct branches;
+     * an interior cut leaves an intact header and a body shorter than its
+     * declared length, which storage.c valid() rejects at one test
+     * (n-HEADER < length), before the CRC and the marker.
+     * 1. Fixture hive (option 3): every byte, always.
+     * 2. Production hive (the seeded component tables, about 470 KiB since
+     *    the DirectX 8.1 component): every header and edge byte, the
+     *    interior on fault_stride (option 2). Before round 4 the stride was
+     *    a fixed prime (211, then 457 in fx-d3d89 round 2), so the cut count
+     *    and the time grew with every seeded component.
+     * REGISTRY_EXHAUSTIVE=1 cuts every byte of the production hive (about
+     * 480,000 cuts, about 21.5 h under ASan: outside the 15-minute cap);
+     * REGISTRY_EXHAUSTIVE=k/n runs shard k of n of that walk (the cuts with
+     * cut % n == k, edges included), so the exhaustive walk can be run as n
+     * commands within the cap (n = 100: about 4,800 cuts, about 12 minutes
+     * each). */
+    struct timespec t0,t1,t2;clock_gettime(CLOCK_MONOTONIC,&t0);
+    struct disk fixture={0};fault_fixture=1;size_t fixture_bytes=fault_base(&fixture),fixture_cuts=0;
+    CHECK(fixture_bytes>2*FAULT_EDGE+2048 && fixture_bytes<16384);
+    for(size_t cut=0;cut<=fixture_bytes;cut++){fault_cut(&fixture,cut);fixture_cuts++;}
+    clear(&fixture);fault_fixture=0;
+    clock_gettime(CLOCK_MONOTONIC,&t1);
+    printf("fault fixture hive bytes=%zu cuts=%zu (every byte) seconds=%.1f\n",fixture_bytes,fixture_cuts,
+           (double)(t1.tv_sec-t0.tv_sec)+(t1.tv_nsec-t0.tv_nsec)/1e9);
+    const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");size_t shard=0,shards=0;
+    if(exhaustive && !strcmp(exhaustive,"1"))shards=1;
+    else if(exhaustive && *exhaustive){char *end=NULL;shard=strtoul(exhaustive,&end,10);CHECK(end && *end=='/');shards=strtoul(end+1,&end,10);CHECK(!*end && shards && shard<shards);}
+    struct disk base={0};size_t bytes=fault_base(&base),stride=shards ? 1 : fault_stride(bytes),cuts=0,interior=0;
+    for(size_t cut=0;cut<=bytes;cut++){
+        int edge=cut<FAULT_EDGE || cut+FAULT_EDGE>=bytes;
+        if(shards ? cut%shards!=shard : !edge && (cut-FAULT_EDGE)%stride!=0)continue;
+        fault_cut(&base,cut);cuts++;interior+=!edge;
+    }
+    CHECK(shards || (interior<=FAULT_SAMPLES && interior==(bytes-2*FAULT_EDGE+stride-1)/stride));
+    clear(&base);clock_gettime(CLOCK_MONOTONIC,&t2);double seconds=(double)(t2.tv_sec-t1.tv_sec)+(t2.tv_nsec-t1.tv_nsec)/1e9;
+    if(shards)printf("fault production hive bytes=%zu exhaustive shard=%zu/%zu cuts=%zu interior=%zu seconds=%.1f\n",bytes,shard,shards,cuts,interior,seconds);
+    else printf("fault production hive bytes=%zu stride=%zu cuts=%zu interior=%zu seconds=%.1f\n",bytes,stride,cuts,interior,seconds);
+    puts("PASS registry torn hive writes: fixture hive every byte, production hive edges and prime-stride interior, commit stages, bit flips");
 }
 /* fx-w32fix round 2 (lead decision 2): a hive commit rewrites its slot file
  * in place (the same write, fsync, marker, fsync order) instead of

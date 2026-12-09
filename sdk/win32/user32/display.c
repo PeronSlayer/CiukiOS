@@ -2611,16 +2611,24 @@ BOOL W32API EnumDisplaySettingsW(const WCHAR *device, DWORD index, void *dm) {
  * CiukiOS names the adapter as opengl32's gl_adapter_query does for Direct3D
  * (sdk/win32/opengl32/adapter.c): the name Control Panel and About give the
  * PCI vendor:device of the display record's display-class function, else the
- * printable ASCII of the firmware's product string, else a generic name. */
+ * firmware's product string, else a generic name.
+ * fx-d3d89 round 4 (lead decision 5): the product string is given whole, as
+ * Windows gives the whole DriverDesc: every byte up to its NUL (64 at most),
+ * ASCII-safe by the boot loader's own rule (src/boot/ciukldr/video.inc
+ * display_string_copy, which fills the record from VBE OemProductNamePtr):
+ * a byte outside printable ASCII 0x20-0x7E becomes '?', the default
+ * character of a Windows code-page conversion (Microsoft Learn,
+ * WideCharToMultiByte), so the A form narrows it unchanged. Round 3 stopped
+ * at the first such byte. */
 static const char *adapter_description(const struct ciuki_display_info *d, char product[65]) {
   if (d->pci_vendor && d->pci_vendor != 0xffff && d->pci_class == 3)
     for (UINT i = 0; i < sizeof(gl_adapter_names) / sizeof(*gl_adapter_names); i++)
       if (gl_adapter_names[i].vendor == d->pci_vendor && gl_adapter_names[i].device == d->pci_device)
         return gl_adapter_names[i].name; /* printable ASCII, at most 127 bytes */
   UINT n = 0;
-  while (n < 64 && d->product[n] >= ' ' && d->product[n] <= '~') {
-    product[n] = d->product[n];
-    n++;
+  for (; n < 64 && d->product[n]; n++) {
+    uint8_t c = (uint8_t)d->product[n];
+    product[n] = c >= ' ' && c <= '~' ? (char)c : '?';
   }
   product[n] = 0;
   return n ? product : "CiukiOS display adapter";

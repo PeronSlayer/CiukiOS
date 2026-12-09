@@ -158,7 +158,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
+    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     /* fx-d3dsav round 2: the drawable authorises the client. Round 11: an
      * open window drawable (token 21) stays one after the program goes to
@@ -171,7 +171,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
          * a family whose DRM driver has no present_window (never Savage). */
         if(a->kind==CIUKI_DRM_OPEN && lease && drm_window_open_refused(model.service)) return -95;
         if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
-            struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
+            struct fb_device screen={.width=1024,.height=768,.bpp=d3d_native_color_bits(),.generation=model.generation};
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,100+(int)d3d_mode_w,50+(int)d3d_mode_h}}};
             return lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
         }

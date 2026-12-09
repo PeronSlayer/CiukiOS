@@ -41,7 +41,7 @@ static int family_window_exchange(struct ciuki_w32_render3d_args *a,int *lease) 
     if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
     if(a->kind==CIUKI_DRM_OPEN && *lease && drm_window_open_refused(model.service)) return -95;
     if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
-        struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
+        struct fb_device screen={.width=1024,.height=768,.bpp=d3d_native_color_bits(),.generation=model.generation};
         struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,100+(int)d3d_mode_w,50+(int)d3d_mode_h}}};
         return *lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
     }

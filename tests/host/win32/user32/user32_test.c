@@ -4843,8 +4843,9 @@ static void test_startup_console_cost(void) {
 /* fx-d3d89 round 3: EnumDisplayDevicesW/A DeviceString names the adapter as
  * opengl32's gl_adapter_query does for Direct3D: every row of the shared
  * generated table by the PCI vendor:device of a display-class function, then
- * the printable ASCII of the firmware's product string, then
- * "CiukiOS display adapter". */
+ * the firmware's product string, then "CiukiOS display adapter".
+ * Round 4 (lead decision 5): the product string is given whole, every byte
+ * outside printable ASCII mapped to '?' (the boot loader's rule), never cut. */
 #include "../../../../sdk/win32/opengl32/adapter_names.inc"
 static BOOL display_wide_is(const uint8_t *dd, UINT offset, const char *text) {
   for (UINT i = 0; i < 128; i++) {
@@ -4884,8 +4885,14 @@ static void test_display_device_string(uint8_t *dd, const WCHAR *monitor) {
   }
   CHECK(rows == sizeof(gl_adapter_names) / sizeof(*gl_adapter_names) && rows > 500);
   display_identity_set(0x102b, 0xfffe, 3, "VBE product\001tail"); /* not in the table */
-  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "VBE product") &&
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "VBE product?tail") &&
         display_wide_is(dd, 328, "PCI\\VEN_102B&DEV_FFFE"));
+  /* Round 4: a Latin-1/CP437 byte, DEL and CR LF are each one '?'; the A form narrows the same text. */
+  display_identity_set(0x102b, 0xfffe, 3, "Caf\351 \177VGA\r\n");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "Caf? ?VGA??"));
+  memset(narrow, 0, sizeof(narrow));
+  w32_put32(narrow, sizeof(narrow));
+  CHECK(EnumDisplayDevicesA(0, 0, narrow, 0) && !strcmp((char *)narrow + 36, "Caf? ?VGA??"));
   display_identity_set(0x102b, 0x0525, 4, "Multimedia function"); /* not display class */
   CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "Multimedia function"));
   display_identity_set(0xffff, 0x0525, 3, "No PCI function");
@@ -4895,10 +4902,15 @@ static void test_display_device_string(uint8_t *dd, const WCHAR *monitor) {
   memset(full, 'A', 64); full[64] = 0;
   display_identity_set(0, 0, 0, full); /* 64 bytes, unterminated in the record */
   CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, full));
-  display_identity_set(0, 0, 0, "\001control");
-  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "CiukiOS display adapter"));
+  full[0] = (char)0xff; /* 64 bytes, the first not ASCII: all kept */
+  display_identity_set(0, 0, 0, full);
+  full[0] = '?';
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, full));
+  display_identity_set(0, 0, 0, "\001control"); /* round 3 gave the generic name here */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "?control"));
   memset(&display_identity, 0, sizeof(display_identity));
   puts("TRACE fx-d3d89 round 3 EnumDisplayDevices DeviceString uses the adapter_names.inc table");
+  puts("TRACE fx-d3d89 round 4 DeviceString gives the whole product string, ASCII-safe");
 }
 static void test_quake3(void) {
   BOOL saved = host_modules;

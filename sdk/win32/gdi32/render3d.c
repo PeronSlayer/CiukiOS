@@ -29,6 +29,15 @@ extern DWORD w32r_gate(DWORD,DWORD,DWORD,DWORD);
 #define GL_PROVIDER_PAUSE() ((void)w32r_gate(CIUKI_SYS_SLEEP_MS,1,0,0))
 #endif
 #include "../opengl32/provider.inc"
+/* fx-d3d89 round 4 (lead decision 2): pixel-format ranking (pixelformat.c
+ * accelerated_formats) asks the kernel for the formats the system OpenGL
+ * renders (CIUKI_R3D_QUERY_SYSTEM_GL), as Windows lists the ICD's formats:
+ * on a family served by Mesa through its DRM driver they may differ from
+ * the native encoder's (the VSA-100 at 32 bpp: Mesa's D24S8, the encoder's
+ * D16). Another provider (a host model's) answers with its own query. */
+int gdi_render3d_rank(const struct gl_hw_driver *d,unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out) {
+  return d==&provider ? query_as(dc,f,out,CIUKI_R3D_QUERY_SYSTEM_GL) : d->query(dc,f,out);
+}
 #ifdef W32_HOST_MODEL
 const struct gl_hw_driver *w32_gdi_render3d_native(unsigned version) {
   return version==GL_HW_VERSION ? &provider : 0;

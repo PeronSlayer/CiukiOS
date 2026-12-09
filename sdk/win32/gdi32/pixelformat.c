@@ -4,6 +4,8 @@
 #include <w32/pixelformat.h>
 #include "../opengl32/backend.h"
 extern const struct gl_hw_driver *W32API w32_gdi_render3d(unsigned);
+/* fx-d3d89 round 4 (render3d.c): the system OpenGL's verdict on a format. */
+int gdi_render3d_rank(const struct gl_hw_driver *,unsigned,const struct gl_hw_format *,struct gl_hw_caps *);
 #ifndef W32_HOST_MODEL
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
@@ -33,7 +35,7 @@ static unsigned accelerated_formats(HDC h,struct dc *d) {
     struct gl_hw_format f={(unsigned)b->width,(unsigned)b->height,formats[n].depth,
       formats[n].stencil,formats[n].color==16};
     struct gl_hw_caps caps={0};
-    if (driver->query(h,&f,&caps)) mask|=1u<<n;
+    if (gdi_render3d_rank(driver,h,&f,&caps)) mask|=1u<<n;
   }
   return mask;
 }

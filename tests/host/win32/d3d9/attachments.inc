@@ -13,6 +13,8 @@ static unsigned attachment_front_update;
 static unsigned attachment_flip_blit;
 static uint64_t attachment_read_bytes, attachment_write_bytes;
 static uint64_t application_read_spans;
+/* fx-d3d89 round 4: also the bpp of every modelled screen (fb_device), the mode's depth as fbdev publishes
+ * it: drm.c refuses a drawable of another depth at OPEN (drm_depth_matches), and a screen without one. */
 unsigned d3d_native_color_bits(void);
 extern unsigned d3d_mode_w,d3d_mode_h;
 

@@ -393,7 +393,8 @@ class Kernel32Files(unittest.TestCase):
     def test_f5_20a_kernel32_upper_entry_points(self):
         k32='sdk/win32/kernel32/'
         out=self._host('kernel32-upper',['tests/host/win32/kernel32_upper_test.c',
-            *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')]],
+            *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')],
+            'sdk/win32/ntdll/critical.c'],
             'PASS kernel32 upper checks=')
         for part in ('Unicode files paths profiles strings objects','SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API',
                      'NLS LCID names locale info code pages types dates times numbers','FormatMessage strings tables system inserts va_list allocation',

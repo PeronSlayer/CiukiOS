@@ -1,29 +1,72 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ntdll.h>
-NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *c, ULONG spin) {
+/* fx-d3d89 round 4: every section gets its RTL_CRITICAL_SECTION_DEBUG, as
+ * Windows XP and Wine's ntdll give one (Wine 10.0 dlls/ntdll/sync.c
+ * RtlInitializeCriticalSectionEx and crit_sect_default_flags). Reused Wine
+ * DLLs name a section through it after a plain InitializeCriticalSection
+ * (Wine 9.0 wined3d_lock_init_, wined3d_private.h 4253-4257, and the idiom
+ * `cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": name")`); a NULL
+ * DebugInfo made that store fault at 0x18 (Spare[0] on i386). The block comes from the process
+ * heap and is marked W32_CS_DEBUG_OWNED, so RtlDeleteCriticalSection frees
+ * exactly the blocks made here. Before the process heap exists, or when it
+ * is exhausted, the section gets the shared static block below: DebugInfo is
+ * never NULL after a forced initialisation (Wine leaves NULL there, and the
+ * same store would fault), and the shared block is never freed. */
+static RTL_CRITICAL_SECTION_DEBUG shared_debug = {
+    .ProcessLocksList = {&shared_debug.ProcessLocksList, &shared_debug.ProcessLocksList}};
+static RTL_CRITICAL_SECTION_DEBUG *debug_block(RTL_CRITICAL_SECTION *c) {
+    struct w32_teb *teb = NtCurrentTeb();
+    void *heap = teb && teb->ProcessEnvironmentBlock ? teb->ProcessEnvironmentBlock->ProcessHeap : 0;
+    RTL_CRITICAL_SECTION_DEBUG *debug = heap ? RtlAllocateHeap(heap, HEAP_ZERO_MEMORY, sizeof(*debug)) : 0;
+    if (!debug)
+        return &shared_debug;
+    debug->CreatorBackTraceIndex = W32_CS_DEBUG_OWNED;
+    debug->CriticalSection = c;
+    debug->ProcessLocksList.Flink = debug->ProcessLocksList.Blink = &debug->ProcessLocksList;
+    return debug;
+}
+/* Wine 10.0 RtlInitializeCriticalSectionEx: RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO
+ * (0x10000000) allocates the debug block; without it DebugInfo is Wine's
+ * no-debug-info marker (void *)-1, which RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO
+ * (0x01000000) therefore also gives. The other flag bits are not acted on
+ * (Wine: DYNAMIC_SPIN and STATIC_INIT are FIXME semi-stubs). */
+NTSTATUS W32API RtlInitializeCriticalSectionEx(RTL_CRITICAL_SECTION *c, ULONG spin, ULONG flags) {
     if (!c)
         return STATUS_INVALID_PARAMETER;
     w32_fill(c, 0, sizeof(*c));
     c->LockCount = -1;
     c->SpinCount = spin;
+    c->DebugInfo = flags & W32_CS_FORCE_DEBUG_INFO ? (void *)debug_block(c) : (void *)~(uintptr_t)0;
     return 0;
 }
-NTSTATUS W32API RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *c) {
-    return RtlInitializeCriticalSectionAndSpinCount(c, 0);
+/* Wine 10.0 crit_sect_default_flags: FORCE_DEBUG_INFO below Windows 8 (6.2);
+ * CiukiOS is a Windows 98-class system, so the plain initialisers always
+ * create the block, as Windows XP's RtlInitializeCriticalSectionAndSpinCount
+ * does (RtlpAllocateDebugInfo). */
+NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *c, ULONG spin) {
+    return RtlInitializeCriticalSectionEx(c, spin, W32_CS_FORCE_DEBUG_INFO);
 }
+NTSTATUS W32API RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *c) {
+    return RtlInitializeCriticalSectionEx(c, 0, W32_CS_FORCE_DEBUG_INFO);
+}
+/* Frees only a debug block made here (W32_CS_DEBUG_OWNED and this section's);
+ * a static Wine RTL_CRITICAL_SECTION_DEBUG (a named static initialiser), the
+ * shared block and (void *)-1 are not owned. The section is left deleted:
+ * DebugInfo NULL, as Wine 10.0 RtlDeleteCriticalSection leaves an allocated or
+ * marker section and Windows XP zeroes it. */
 NTSTATUS W32API RtlDeleteCriticalSection(RTL_CRITICAL_SECTION *c) {
     if (!c || c->OwningThread)
         return STATUS_INVALID_PARAMETER;
-    /* Free only a debug block InitializeCriticalSectionEx allocated; static
-     * blocks (Wine's named sections) and (void *)-1 are not owned here. */
     RTL_CRITICAL_SECTION_DEBUG *debug = c->DebugInfo;
     struct w32_teb *teb = NtCurrentTeb();
     if (debug && debug != (void *)~(uintptr_t)0 && debug->CreatorBackTraceIndex == W32_CS_DEBUG_OWNED &&
         debug->CriticalSection == c && teb && teb->ProcessEnvironmentBlock &&
         teb->ProcessEnvironmentBlock->ProcessHeap)
         RtlFreeHeap(teb->ProcessEnvironmentBlock->ProcessHeap, 0, debug);
-    return RtlInitializeCriticalSection(c);
+    w32_fill(c, 0, sizeof(*c));
+    c->LockCount = -1;
+    return 0;
 }
 BOOLEAN W32API RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *c) {
     const struct w32_services *s = w32_get_services();

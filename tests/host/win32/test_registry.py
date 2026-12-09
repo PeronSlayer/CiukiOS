@@ -33,6 +33,8 @@ class RegistryTests(unittest.TestCase):
                         '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread',
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/lz32/mspack'),
                         '-I'+str(ROOT/'src/kernel/include'),
+                        # fx-d3d89 round 4: the faults case's fixture hive (registry_test.c __wrap_wr_defaults).
+                        '-Wl,--wrap=wr_defaults',
                         *map(str,sources),'-o',str(cls.program)],check=True,env=cls.env)
         cls.store=facades.build(cls.out/'builtin')
         cls.image=cls.out/'builtin/version.dll'
@@ -53,15 +55,18 @@ class RegistryTests(unittest.TestCase):
         (cls.out/'kwaj3.bin').write_bytes(b'KWAJ\x88\xf0\x27\xd1'+struct.pack('<HHHI',3,18,1,5)+payload)
 
     def execute(self,mode,*args):
-        # REGISTRY_EXHAUSTIVE=1: the faults case cuts every hive byte instead of
-        # sampling the body interior (about 26 minutes under ASan).
-        exhaustive=mode=='faults' and self.env.get('REGISTRY_EXHAUSTIVE')=='1'
+        # REGISTRY_EXHAUSTIVE=1: the faults case cuts every byte of the production
+        # hive instead of sampling its interior (about 480,000 cuts, about 21.5 h under
+        # ASan since the DirectX 8.1 component). fx-d3d89 round 4: REGISTRY_EXHAUSTIVE=k/n
+        # runs shard k of n of that walk, each within the 15-minute command cap.
+        exhaustive=mode=='faults' and self.env.get('REGISTRY_EXHAUSTIVE','')
+        whole=exhaustive=='1'
         # fx-bc-net7 round 4: every component table seeded into new hives (WSH,
         # OLE, Shell, WAB) lengthens each sampled cut's reload; the sampled
         # faults case measured 175-234 s under ASan here, so 180 s
         # failed on load alone. 600 s keeps a hang visible.
         p=subprocess.run([str(self.program),mode,*map(str,args)],capture_output=True,text=True,env=self.env,
-                         timeout=3600 if exhaustive else 600 if mode=='faults' else 180)
+                         timeout=86400 if whole else 900 if exhaustive else 600 if mode=='faults' else 180)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         print(p.stdout,end='')
@@ -97,7 +102,11 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('PASS fx-cxdeskicons production broker',self.execute('desktop-icons'))
     def test_compatibility_reader_and_authorized_writer(self):self.execute('compat')
     def test_all_types_names_and_hive_limits(self):self.execute('limits')
-    def test_every_torn_write_byte_and_fsync_stage(self):self.execute('faults')
+    def test_every_torn_write_byte_and_fsync_stage(self):
+        out=self.execute('faults')
+        # fx-d3d89 round 4: a fixture hive cut at every byte, the production hive on a prime stride.
+        self.assertRegex(out,r'fault fixture hive bytes=\d+ cuts=\d+ \(every byte\) seconds=')
+        self.assertIn('PASS registry torn hive writes',out)
     def test_restart_timer_writer_exit_and_identity_lifetime(self):
         self.assertIn('PASS fx-rtfm round 4 RegFile component',self.execute('lifecycle'))
     def test_ole_registration_table_matches_the_pinned_dlls(self):
