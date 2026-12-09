@@ -1385,6 +1385,7 @@ int w32_image_section_map(struct process *p,const struct ciuki_file *f,const str
 }
 static void shared_section_retain(void *o) { w32_retain(o); }
 static void shared_section_release(void *o) { w32_release(o); }
+#pragma weak w32_shared_init
 int w32_shared_map(struct process *p)
 {
     struct w32_object *o = 0;
@@ -1413,6 +1414,7 @@ int w32_shared_map(struct process *p)
     }
     const uint8_t gate[] = { 0xcd, 0x80, 0xc3 };
     memcpy((uint8_t *)P2V(page) + 0x100, gate, sizeof(gate));
+    if (w32_shared_init) w32_shared_init(P2V(page)); /* fx-safedisc round 6: XP's fixed KUSER_SHARED_DATA fields */
     w32_shared_frame = page;
     int err = ua_map_at(p->memory, CIUKI_W32_SHARED, PAGE_SIZE, 0, PROT_READ, UA_W32, 0);
     if (!err) {

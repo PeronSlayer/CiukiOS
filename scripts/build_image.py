@@ -1519,6 +1519,11 @@ def win32_payloads(folder=None):
              "/System/Win32/dosagent.exe": folder / "dosagent.exe",
              "/system/licenses/IS5-blast.txt": ROOT / "sdk/win32/is5boot/blast-LICENSE.txt",
              "/System/Win32/SHIMS.INI": ROOT / "assets/win32/SHIMS.INI",
+             # fx-safedisc round 6: Windows 98 Setup's WIN.INI (mutable, outside
+             # the SFC baseline) and its read-only default, which updates refresh
+             # (kernel32 profile.c reads it while C:\WINDOWS\WIN.INI is absent).
+             "/WINDOWS/WIN.INI": ROOT / "assets/win32/WIN.INI",
+             "/System/Win32/WIN.INI": ROOT / "assets/win32/WIN.INI",
              "/System/Win32/BUILTIN.BIN": folder / "BUILTIN.BIN",
              "/system/licenses/WIN32-LGPL.txt": ROOT / "sdk/win32/COPYING.LIB",
              "/system/licenses/WIN32-NOTICE.txt": ROOT / "sdk/win32/NOTICE.md",

@@ -12581,7 +12581,20 @@ struct ciuki_w32_ui_diagnostic {
     char title[32];
     char text[160];
 };
+```
 
+fx-safedisc round 6: protection records. A kind 1 record whose payload is
+"protect check=SITE:DETAIL module=NAME" (tokens only, never program or
+disc bytes) is logged as "[win32] protect" only for a process the kernel
+traces: one whose shim set holds secdrv@1, or a process such a process
+(or a traced one) created. The kernel answers in the record's status:
+TRACED (logged, within the per-process budget), UNTRACED (never logged
+for this process; the caller stops sending), or 0 before the process's
+shim set is configured (ask again later).
+
+```c
+#define CIUKI_W32_DIAG_PROTECT_TRACED 1u
+#define CIUKI_W32_DIAG_PROTECT_UNTRACED 2u
 
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;
@@ -12669,8 +12682,18 @@ struct ciuki_w32_parameters {
     uint32_t directory;
     uint32_t environment;
 };
+```
 
+CiukiOS's own block of the shared page: a sequence-protected copy of the
+kernel tick, interrupt time (tick * 10000) and system time. fx-safedisc
+round 6 (2026-12-09): it lives at CIUKI_W32_SHARED + CIUKI_W32_SHARED_PRIVATE,
+an offset no Windows KUSER_SHARED_DATA uses; offsets 0-0x337 carry Windows
+XP's layout (struct ciuki_w32_kuser). Until round 5 this block sat at
+offset 0, where XP has TickCountLow, TickCountMultiplier, InterruptTime and
+SystemTime, so code reading XP's fields read CiukiOS values.
 
+```c
+#define CIUKI_W32_SHARED_PRIVATE 0xF00u
 struct ciuki_w32_shared {
     uint32_t sequence;
     uint32_t tick;
@@ -12684,13 +12707,10 @@ struct ciuki_w32_shared {
 fx-safedisc round 5 (lead decision 2026-12-09): Windows XP's
 KUSER_SHARED_DATA.TickCount, a KSYSTEM_TIME at offset 0x320 of the shared
 page (0x7FFE0320; present from Windows XP SP2, Geoff Chappell,
-"KUSER_SHARED_DATA"), for programs that read it directly (SafeDisc's NT
-route checks the secdrv verification words against it). The kernel
-(counter.c) writes it at every tick together with `tick` and with the same
-value, the 1 ms tick count since boot (on Windows the unit is the clock
-tick, about 15.6 ms; CiukiOS has no TickCountMultiplier at offset 4, where
-`tick` is), in KSYSTEM_TIME order: high2 first, then low, then high1; a
-reader retries while high1 differs from high2.
+"KUSER_SHARED_DATA"), for programs that read it directly. Written in
+KSYSTEM_TIME order: high2 first, then low, then high1; a reader retries
+while high1 differs from high2. Round 6: the value is the millisecond
+count GetTickCount returns (struct ciuki_w32_kuser).
 
 ```c
 #define CIUKI_W32_SHARED_TICK_COUNT 0x320u
@@ -12698,6 +12718,86 @@ struct ciuki_w32_ksystem_time {
     uint32_t low;
     int32_t high1;
     int32_t high2;
+};
+```
+
+fx-safedisc round 6 (2026-12-09): Windows XP SP2's KUSER_SHARED_DATA at
+CIUKI_W32_SHARED, read-only in every Win32 process (Geoff Chappell,
+"KUSER_SHARED_DATA", offsets of version 5.1; Wine 10.0 include/ddk/wdm.h).
+The kernel (proc/win32/counter.c) publishes, as Wine does
+(programs/wineboot/wineboot.c, server/fd.c):
+- TickCountLow (0) and TickCount (0x320): the millisecond count that
+  GetTickCount returns, with TickCountMultiplier CIUKI_W32_KUSER_TICK_MULTIPLIER
+  (1 << 24), so (TickCount * TickCountMultiplier) >> 24 is GetTickCount;
+  the secdrv answers use the same count (kernel32 ntdevice.c);
+- InterruptTime (100 ns since boot, TickCount * 10000), SystemTime (UTC,
+  100 ns since 1601) and TimeZoneBias (UTC minus local time, 100 ns);
+- the fixed fields when the page is created (sections.c), the ones Wine's
+  wineboot fills: NtSystemRoot "C:\WINDOWS", NtProductType 1 (workstation)
+  with ProductTypeIsValid, the NT version CIUKI_W32_KUSER_NT_MAJOR.
+  CIUKI_W32_KUSER_NT_MINOR (5.1, suite mask 0: what the NT-route version
+  shim reports; Windows 98 has no such page, so no Windows 98 program reads
+  it), ProcessorFeatures as IsProcessorFeaturePresent answers and
+  NumberOfPhysicalPages; and the highest user address (Reserved1,
+  0x7FFEFFFF) and the system range start (Reserved3, 0x80000000), as
+  Chappell describes them.
+Every other field is 0, KdDebuggerEnabled included (no kernel debugger). The system
+call gate CIUKI_W32_GATE (0x7FFE0100) occupies three bytes in the unused
+tail of NtSystemRoot, which XP leaves zero.
+
+```c
+#define CIUKI_W32_KUSER_TICK_MULTIPLIER 0x01000000u
+#define CIUKI_W32_KUSER_NT_MAJOR 5u
+#define CIUKI_W32_KUSER_NT_MINOR 1u
+#define CIUKI_W32_KUSER_SIZE 0x338u
+struct ciuki_w32_kuser {
+    uint32_t tick_count_low;
+    uint32_t tick_count_multiplier;
+    struct ciuki_w32_ksystem_time interrupt_time;
+    struct ciuki_w32_ksystem_time system_time;
+    struct ciuki_w32_ksystem_time time_zone_bias;
+    uint16_t image_number_low;
+    uint16_t image_number_high;
+    uint16_t nt_system_root[260];
+    uint32_t max_stack_trace_depth;
+    uint32_t crypto_exponent;
+    uint32_t time_zone_id;
+    uint32_t reserved2[8];
+    uint32_t nt_product_type;
+    uint8_t product_type_is_valid;
+    uint8_t pad0[3];
+    uint32_t nt_major_version;
+    uint32_t nt_minor_version;
+    uint8_t processor_features[64];
+    uint32_t reserved1;
+    uint32_t reserved3;
+    uint32_t time_slip;
+    uint32_t alternative_architecture;
+    uint32_t pad1;
+    uint32_t system_expiration_date_lo;
+    uint32_t system_expiration_date_hi;
+    uint32_t suite_mask;
+    uint8_t kd_debugger_enabled;
+    uint8_t nx_support_policy;
+    uint8_t pad2[2];
+    uint32_t active_console_id;
+    uint32_t dismount_count;
+    uint32_t com_plus_package;
+    uint32_t last_system_rit_event_tick_count;
+    uint32_t number_of_physical_pages;
+    uint8_t safe_boot_mode;
+    uint8_t pad3[3];
+    uint32_t trace_logging;
+    uint32_t pad4;
+    uint32_t test_ret_instruction_lo;
+    uint32_t test_ret_instruction_hi;
+    uint32_t system_call;
+    uint32_t system_call_return;
+    uint32_t system_call_pad[6];
+    struct ciuki_w32_ksystem_time tick_count;
+    uint32_t tick_count_pad;
+    uint32_t cookie;
+    uint32_t pad5;
 };
 ```
 

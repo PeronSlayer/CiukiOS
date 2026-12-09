@@ -947,3 +947,217 @@ set. The lead informs the owner.
 - An administrator's SPTI command that reaches the kernel with a TimeOutValue
   logs nothing new; a command refused for its TimeOutValue answers
   ERROR_INVALID_PARAMETER to the title.
+
+## 11. Round 6 (2026-12-09): the first trial on the owner's disc
+
+Directive "Round 6". The upd13t trial (boot 159) took the NT route as
+designed (shims `version@1(xp),secdrv@1`, `drvmgt.dll` `Setup`, the
+`\\.\Secdrv` open, the engine module `_de4acf.tmp`, the cleanup child
+`_f51e43.tmp`), then the title showed its own "debugger detected" message
+box with no record of the check that fired. Host evidence only; commands
+and exit codes are in `build/codex/safedisc-report.md` R6.
+
+### 11.1 Sources (round 6)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| GC-KUSER | 10.1; offsets of version 5.1: TickCountLow 0, TickCountMultiplier 4, InterruptTime 8, SystemTime 0x14, TimeZoneBias 0x20, NtSystemRoot 0x30, NtProductType 0x264, NtMajorVersion 0x26C, ProcessorFeatures 0x274, KdDebuggerEnabled 0x2D4, NumberOfPhysicalPages 0x2E8, SystemCall 0x300, TickCount 0x320 (XP SP2), Cookie 0x330; "the second high part" written first | the shared page (11.3) |
+| WINE-WDM | Wine 10.0 `include/ddk/wdm.h` `KUSER_SHARED_DATA` | the same offsets, a second reading |
+| WINE-BOOT | Wine 10.0 `programs/wineboot/wineboot.c` (`create_user_shared_data`): NtSystemRoot, NtProductType and ProductTypeIsValid, the NT version, ProcessorFeatures, NumberOfPhysicalPages | the fixed fields |
+| WINE-FD | Wine 10.0 `server/fd.c` (`set_user_shared_data_time`): TickCountLowDeprecated and TickCount in milliseconds with TickCountMultiplier `1 << 24`, InterruptTime, SystemTime, TimeZoneBias, refreshed by the server | the time fields and their unit |
+| WINE-SYNC | Wine 10.0 `dlls/kernelbase/sync.c` `GetTickCount64`: TickCount read high1, low, high2 | KERNEL32's reader |
+| WINE-NTOS | Wine 10.0 `dlls/ntoskrnl.exe/ntoskrnl.c` `KeQueryTickCount`: the tick a real `secdrv.sys` reads under Wine, updated before each request it dispatches | the secdrv answers and the page agree |
+| W10273 | Wine bug 10273 (A. Focht, 2007), comments 0, 8, 9, 16, 18: "Parts of SafeDisc 2.x analyze the API code" of kernel32, user32, gdi32, "all named exports"; c1, c2, c3 are percentages "calculated from all entry point code"; a call within the first 8 instructions counts as bad ("it is the fact that there is a call at all"); failure `ExitProcess(0xfeedface)` | the API-entry analyzer (11.5) |
+| W27349 | Wine bug 27349 (Focht, 2011–2012), comments 4, 9, 14, 20, 22: the thresholds c1 < 0x5F, c2 < 0x3C, c3 < 0x5A; "counting decoded/disassembled _instructions_, not bytes"; Wine 1.4's default build "keeps a safe distance to threshold" (kernel32 c2 0x1B, user32 0x2D, gdi32 0x21) | the same |
+| W36934 | Wine bug 36934 comment 2 (Focht, 2014): `OpenFileMappingA(..., "SAFEDISC_ERROR_00000008")` returning NULL, then `MessageBoxA` "A debugger has been detected" / "Unload the debugger and try again" | the error-code channel (11.2) |
+| W30155 | 9.1; comment 6: the request layout (version, command, verification data, user data) | the secdrv record (11.2) |
+| WINE-DBG | Wine 10.0 `dlls/kernelbase/debug.c:182` `OutputDebugStringA`: raises `DBG_PRINTEXCEPTION_C`; without a debugger it opens `DBWinMutex` and `DBWIN_BUFFER`, whose failed open leaves the last error 2 | OutputDebugString (11.5) |
+| WINE-MEM | Wine 10.0 `dlls/kernelbase/memory.c:603` `WriteProcessMemory`: a `PAGE_EXECUTE`/`PAGE_EXECUTE_READ` target is made writable, written, restored and its instruction cache flushed; any other non-writable page is `STATUS_ACCESS_VIOLATION` | WriteProcessMemory (11.5) |
+| INTEL-6.13 | Intel SDM Vol. 3A, 6.13 "Error Code": the IDT flag (bit 1) and the descriptor index in bits 3–15 | naming `int nn` refused at CPL 3 |
+| RK-31 | Windows 98 Resource Kit, chapter 31, "Managing Initialization Files" (`build/rskt/wrkc31_3.htm`): WIN.INI and SYSTEM.INI kept "for compatibility with earlier applications"; Table 31.8, the entries moved to the registry ([desktop] and [Windows] to `HKCU\Control Panel\Desktop`, [sounds] to `AppEvents`); the entries retained and supported in the UI ([Windows] CursorBlinkRate, Device, DoubleClick*, Keyboard*, MouseSpeed, MouseTrails, SwapMouseButtons; [Intl]; [fonts]; [ports]; [PrinterPorts]) and retained without UI ([embedding], [FontSubstitute], [Mail] MAPI, [mci extensions], [Windows] Load and Run) | WIN.INI (11.4) |
+| KB-83433 | Microsoft KB Q83433, "Windows 3.1 Resource Kit WIN.INI Section Settings" (techshelps mirror) | the section names and the `[windows]` defaults |
+| WINE-INF | Wine 10.0 `loader/wine.inf.in:2303` (`win.ini, mail,,"mapi=1"`, its only WIN.INI entry) and `:407-414` (the NT `IniFileMapping` of win.ini to the registry) | WIN.INI contents; the NT mapping Windows 98 does not have |
+| MCI | `sdk/win32/audio/mci.c:191`, the CiukiOS MCI extension table | `[mci extensions]` |
+
+### 11.2 Item 1: protection records (behaviour unchanged)
+
+A traced process is one whose configured shim set holds `secdrv@1`
+(`w32_process.secdrv`), or a process created by a traced process
+(`w32_process.protect_trace`, `src/kernel/proc/win32/process.c:481`): the
+cleanup child is traced although it has no shims. Every record is one line
+
+    [win32] protect pid=P tid=T site=SITE detail=DETAIL
+
+made of tokens (letters, digits, `. _ - @ ? $ : #`), never program, disc or
+user-data bytes. The budget is per process: 256 API records and 128
+exception records, then one `[win32] protect pid=P category=api|exception
+suppressed` line (`src/kernel/proc/win32/diagnostics.c:136`). Nothing
+allocates and nothing changes the caller's result or last error.
+
+- **The wire.** KERNEL32 sends a kind 1 `W32_DIAGNOSTIC` record whose
+  payload is `protect check=SITE:DETAIL module=kernel32.dll`
+  (`sdk/win32/kernel32/core.c:39`). The kernel answers in the record's
+  status: `CIUKI_W32_DIAG_PROTECT_TRACED` (1) when it logs for this process,
+  `CIUKI_W32_DIAG_PROTECT_UNTRACED` (2) when it never will, 0 before the
+  shim set is configured (`abi.h:7521`, `diagnostics.c:252`). KERNEL32 keeps
+  the first definite answer: an untraced process makes one call in total.
+  No new system call or message number; two constants on the existing
+  record.
+- **User-side sites.**
+
+  | SITE | DETAIL | Where |
+  | --- | --- | --- |
+  | `secdrv-ioctl` | `code-…:cmd-…:in-…:out-…:error-…:written-…:answer-…`: the IOCTL code, the request's command word (`ffffffff` without a whole request), the buffer sizes, the error, and the answer word this layer wrote (`ffffffff` and `written-0` when none); never the verification words or the user data | `sdk/win32/kernel32/ntdevice.c:327`, on every path of `secdrv_ioctl` |
+  | `CreateFile` | `access-…:error-…:name-TAIL` for every `\\.\` name (Secdrv, the SoftICE and monitor names) | `sdk/win32/kernel32/files.c:175` |
+  | `IsDebuggerPresent` | `result-0` | `sdk/win32/kernel32/win98.c:45` |
+  | `OutputDebugString` | `length-…:lasterror-…` (the error the caller set; never the text) | `core.c:704` |
+  | `GetThreadContext`, `SetThreadContext` | `flags-…:thread-…:error-…`, plus `dr7-…` after a successful get of CONTEXT_DEBUG_REGISTERS | `core.c:467` |
+  | `CloseHandle` | `handle-…:error-6` (NT raises STATUS_INVALID_HANDLE here only under a debugger) | `core.c:205` |
+  | `OpenProcess` | `pid-…:access-…:self-…:error-…` | `core.c:303` |
+  | `ReadProcessMemory`, `WriteProcessMemory` | `handle-…:address-…:size-…:error-…:done-…` (never the bytes) | `core.c:1030` |
+  | `TerminateProcess` | `handle-…:code-…` | `core.c:716` |
+  | `CreateFileMapping`, `OpenFileMapping` | `ok-0/1:error-…:name-…` (SafeDisc's `SAFEDISC_ERROR_%08X`, W36934) | `core.c:489` |
+  | `GetProfileString` | `file-WIN.INI|SYSTEM.INI:section-…:key-…:length-…` (WIN.INI and SYSTEM.INI only; never the value) | `sdk/win32/kernel32/profile.c:178` |
+
+- **Kernel sites.** `exception`: a CPU exception about to be dispatched
+  (`src/kernel/proc/win32/exception.c:159`), except #NM, #PF, #MF and #XM,
+  as `vector-N:error-…:code-…:eip-…`; a #GP whose error code has the IDT bit
+  as `vector-13:int-NN:…` (INTEL-6.13: `int 2Dh`, `int 2Eh`, `int 41h` at
+  CPL 3); a RaiseException (`exception.c:79`) only for the debug codes
+  (breakpoint 0x80000003, single step 0x80000004, invalid handle
+  0xC0000008, privileged instruction 0xC0000096, illegal instruction
+  0xC000001D, `DBG_CONTROL_C` 0x40010005, `DBG_PRINTEXCEPTION_C` 0x40010006,
+  `DBG_RIPEXCEPTION` 0x40010007, the thread-name code 0x406D1388) as `raise:code-…:eip-…`. `CreateProcess`:
+  `flags-…:error-…:child-…` (`process.c:282`, `:529`); DEBUG_PROCESS and
+  DEBUG_ONLY_THIS_PROCESS are refused with error 87, as before.
+- **Already present.** NtQueryInformationProcess, NtQuerySystemInformation
+  and CheckRemoteDebuggerPresent do not exist in CiukiOS's NTDLL and
+  KERNEL32: a lookup by GetProcAddress appears as
+  `[win32] demand … symbol=NAME ok=0`, an import as a load failure, on every
+  boot; the debug API stubs appear as `[win32] stub`.
+
+### 11.3 Item 2: KUSER_SHARED_DATA with Windows XP's layout
+
+- The page at `0x7FFE0000` carries XP SP2's `KUSER_SHARED_DATA`
+  (`struct ciuki_w32_kuser`, 0x338 bytes, `abi.h:7670`; offsets asserted
+  against GC-KUSER). CiukiOS's own sequence-protected block moved to offset
+  `CIUKI_W32_SHARED_PRIVATE` 0xF00 (`abi.h:7619`), which no Windows version
+  uses. Until round 5 it sat at offset 0, where XP has TickCountLow,
+  TickCountMultiplier, InterruptTime and SystemTime.
+- At every tick (`src/kernel/proc/win32/counter.c:39`), as WINE-FD:
+  TickCountLow and TickCount are the millisecond count GetTickCount returns,
+  TickCountMultiplier is `1 << 24`, so `(TickCount * TickCountMultiplier) >> 24`
+  is the same count; InterruptTime is that count in 100 ns units; SystemTime
+  is UTC. Each KSYSTEM_TIME is written high2, low, high1 (`counter.c:24`).
+  TimeZoneBias is refreshed outside the PIT interrupt (`counter.c:87`,
+  called from `src/kernel/proc/process.c:766`).
+- When the page is created (`src/kernel/proc/win32/sections.c:1417`,
+  `counter.c:105`), as WINE-BOOT: NtSystemRoot `C:\WINDOWS`, NtProductType 1
+  with ProductTypeIsValid, NT 5.1 with suite mask 0 (what the NT-route
+  version shim reports), ProcessorFeatures as IsProcessorFeaturePresent
+  answers, NumberOfPhysicalPages, the highest user address and the system
+  range start. KdDebuggerEnabled and every other field stay 0. The system
+  call gate at 0x100 lies in the unused tail of NtSystemRoot.
+- Readers: KERNEL32's GetTickCount reads TickCount as WINE-SYNC does
+  (`sdk/win32/kernel32/time.c:107`); the `\\.\Secdrv` verification tick is
+  the same count (`ntdevice.c:66`), as a real `secdrv.sys` reads it under
+  Wine (WINE-NTOS). No other reader exists: CiukiOS's NTDLL and the SDK do
+  not read the page.
+
+### 11.4 Item 3: C:\WINDOWS\WIN.INI
+
+- Windows 98 reads WIN.INI and SYSTEM.INI as files (RK-31); the
+  `IniFileMapping` that redirects sections to the registry is Windows NT's
+  (WINE-INF :407). CiukiOS's `profile.c` reads the files directly, as
+  Windows 98 does; that is unchanged.
+- `assets/win32/WIN.INI` is Windows 98 Setup's file reduced to what
+  CiukiOS does not keep elsewhere: `[windows]` with empty `load=` and `run=`
+  and `NullPort=None` (KB-83433); empty `[Desktop]`, `[intl]`, `[fonts]`,
+  `[extensions]`, `[files]`, `[Mail]` (no MAPI32), `[embedding]`,
+  `[FontSubstitutes]` and `[Compatibility]`; `[mci extensions]` equal to
+  CiukiOS's MCI table (MCI). Regional formats (`desktop.cfg`), USER's
+  settings and the printers (synchronised by GDI32) stay live and are not
+  copied; the Win16 host still reads `[Compatibility]` from the file.
+- The image writes it to `C:\WINDOWS\WIN.INI` and to the read-only
+  `C:\System\Win32\WIN.INI` (`scripts/build_image.py:1525`); the Setup CD's
+  windows component includes `/WINDOWS/WIN.INI`
+  (`config/cd-components.json:102`, `:265`). WIN.INI is user data, outside
+  SFC; updates deliver only SFC paths. On an installed system that has no
+  `C:\WINDOWS\WIN.INI`, `profile.c` reads the `System\Win32` copy while the
+  file is absent (`profile.c:115`); the first write creates
+  `C:\WINDOWS\WIN.INI`, as before.
+
+### 11.5 Item 4: the public record of "debugger detected" and the trial log
+
+- **Error-code channel.** SafeDisc 2 opens a section named
+  `SAFEDISC_ERROR_%08X` just before its message box (W36934). The new
+  `OpenFileMapping` record names that code on the next trial.
+- **API-entry analyzer (W10273, W27349).** SafeDisc 2.x disassembles every
+  named export of kernel32, user32 and gdi32 and counts the entries with a
+  call in their first 8 instructions. A share at or above 0x3C (60 %) in
+  any of them (c2) fails the check. Wine passed it by changing how the
+  DLLs are built (no PIC thunk call, the PE header's placement, then frame
+  pointers and hidden visibility), not the API code. A host approximation of c2 (`llvm-objdump`, named non-forwarded
+  exports, a call before any `ret`/`jmp` within 8 instructions) on the
+  upd13t store DLLs:
+
+  | DLL | entries with a call | share | first call target |
+  | --- | --- | --- | --- |
+  | kernel32 | 381 of 797 | 47.8 % | indirect import calls (252 through three slots) |
+  | user32 | 477 of 730 | 65.3 % (above 0x3C) | one internal recursive-lock helper (303; owner check and `lock cmpxchg`, the USER lock of `sdk/win32/user32/runtime.c`), an indirect import call (129) |
+  | gdi32 | 377 of 467 | 80.7 % (above 0x3C) | `gdi_lock` (256, `sdk/win32/gdi32/objects.c:134`), indirect import calls (95) |
+
+  If SafeDisc 2.51 runs the same analyzer on the NT route, USER32 and
+  GDI32 fail c2. c1 and c3 are not documented well enough to measure. This
+  is a candidate for the message box; the round's records cannot confirm
+  it, because the analyzer reads code and calls no API. A decision for the
+  lead (R6 in the report).
+- **OutputDebugString.** On NT (WINE-DBG) the call changes the last error
+  to 2 when no debugger listens. CiukiOS keeps Windows 98's behaviour
+  (preserved). A program that checks the last error around
+  OutputDebugString reads "debugger present" in an NT-version process. The
+  record carries the caller's last error.
+- **WriteProcessMemory.** The trial's pid 26 resolved WriteProcessMemory
+  and ReadProcessMemory with GetProcAddress before `drvmgt.dll`. NT writes
+  its own execute-only and execute-read pages (WINE-MEM). CiukiOS's
+  `W32_S_WRITE_MEMORY` needs a writable page (`ua_pin`) and answers 299.
+  It refuses another process with 5. The record names the target, address,
+  size and error.
+- **The trial's other lines.**
+  - The cleanup child (pid 27) and pid 26 resolved exactly GDI32's lazy
+    font set. Their WIN.INI misses are GDI's font-substitute lookup for the
+    message box font, not the check.
+  - pid 26's first WIN.INI read (line 1897) is unnamed and is now recorded.
+  - The CreateFile failure after the Secdrv open (line 1736: access
+    `c0000000`, OPEN_EXISTING, error 2) is a device probe with no logged
+    name. It is now named.
+  - `demand pid=26 op=overflow` (line 1616) is a GetProcAddress name the
+    demand record could not encode.
+- **No change of behaviour in this round** (directive). The decisions are
+  listed in the report.
+
+### 11.6 To read after the next trial
+
+`grep "\[win32\] protect pid=" ` on the raw boot log (a scrubbed hwreport
+bundle replaces `detail=` with `<text>`), in time order, for the SafeDisc
+process and its cleanup child. Then:
+
+1. `OpenFileMapping … name-SAFEDISC_ERROR_…`: the protection's error code.
+2. The last records before the message box:
+   - `exception` lines with `int-2d`, `int-2e`, `int-41`, `vector-1`,
+     `vector-3` or a raise code;
+   - `IsDebuggerPresent`;
+   - `OutputDebugString … lasterror-…`;
+   - `GetThreadContext … dr7-…`;
+   - `CloseHandle … error-6`;
+   - `CreateFile … name-…` (SoftICE or monitor names);
+   - `WriteProcessMemory … error-12b` or `error-5`.
+3. `secdrv-ioctl` lines: each command (`cmd-3c`, `3d`, `3e`) with
+   `error-0` and the answer written.
+4. `GetProfileString` sections and keys.
+5. The child's `OpenProcess`, `ReadProcessMemory`, `TerminateProcess`.
+6. `demand … ok=0` lines for `NtQueryInformationProcess`,
+   `NtQuerySystemInformation` or `CheckRemoteDebuggerPresent`.
+
+A message box with none of these before it points at a check that calls
+no API, such as the API-entry analyzer (11.5).

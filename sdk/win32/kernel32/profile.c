@@ -65,6 +65,24 @@ static struct line next(const char *s, DWORD size, DWORD at) {
   }
   return l;
 }
+/* fx-safedisc round 6: Windows 98 Setup writes C:\WINDOWS\WIN.INI; the
+ * image carries it, and the same default stays read-only in the system
+ * folder (assets/win32/WIN.INI), where a system update refreshes it. While
+ * C:\WINDOWS\WIN.INI is absent (a machine updated from an image without
+ * it), reads see the default and the first write stores the default with
+ * the change, as if Setup had written it. */
+static const char default_win_ini[] = "C:\\System\\Win32\\WIN.INI";
+static int windows_win_ini(const char *path) {
+  static const char name[] = "C:\\WINDOWS\\WIN.INI";
+  DWORD i = 0;
+  for (; name[i]; i++) {
+    unsigned c = (uint8_t)path[i];
+    if (c >= 'a' && c <= 'z') c -= 32;
+    if (c == '/') c = '\\';
+    if (c != (uint8_t)name[i]) return 0;
+  }
+  return !path[i];
+}
 static char *read_ini(const char *file, DWORD *size) {
   char path[260];
   if (!file)
@@ -94,6 +112,10 @@ static char *read_ini(const char *file, DWORD *size) {
   *size = 0;
   text[0] = 0;
   HANDLE h = CreateFileA(path, 0x80000000u, 3, 0, 3, 0, 0);
+  if (h == K32_INVALID && GetLastError() == 2 && windows_win_ini(path)) {
+    h = CreateFileA(default_win_ini, 0x80000000u, 3, 0, 3, 0, 0);
+    if (h == K32_INVALID) SetLastError(2);   /* neither: an empty WIN.INI, as before */
+  }
   if (h == K32_INVALID) {
     if (GetLastError() == 2 || GetLastError() == 3)
       return text;
@@ -131,8 +153,50 @@ static DWORD copy_value(const char *s, struct span v, char *out, DWORD cap) {
   out[n] = 0;
   return n;
 }
+static DWORD read_entry(const char *section, const char *key, const char *def, char *out, DWORD cap,
+                        const char *file, int raw);
+/* fx-safedisc round 6: a read of WIN.INI or SYSTEM.INI in a traced process
+ * (core.c k32_protect): the file, section, key and the value's length,
+ * never the value. Private INI files are not recorded. */
+extern int k32_protect_on(void) __attribute__((weak));
+extern void k32_protect(const char *, const char *) __attribute__((weak));
+/* 1 WIN.INI (also the default, no file), 2 SYSTEM.INI, 0 another file. */
+static int system_ini(const char *file) {
+  if (!file) return 1;
+  const char *base = file;
+  for (const char *p = file; *p; p++)
+    if (*p == '\\' || *p == '/' || *p == ':') base = p + 1;
+  const char *names[] = {"WIN.INI", "SYSTEM.INI"};
+  for (unsigned i = 0; i < 2; i++) {
+    const char *a = base, *b = names[i];
+    for (; *a && *b; a++, b++)
+      if ((*a >= 'a' && *a <= 'z' ? *a - 32 : *a) != *b) break;
+    if (!*a && !*b) return (int)i + 1;
+  }
+  return 0;
+}
+static void profile_protect(const char *file, const char *section, const char *key, DWORD length) {
+  int which;
+  if (!k32_protect_on || !k32_protect || !k32_protect_on() || !(which = system_ini(file))) return;
+  char detail[112];
+  DWORD at = 0;
+  const char *parts[] = {which == 1 ? "file-WIN.INI" : "file-SYSTEM.INI", ":section-", section ? section : "-",
+                         ":key-", key ? key : "-", ":length-"};
+  for (unsigned i = 0; i < 6; i++)
+    for (const char *p = parts[i]; *p && at < sizeof(detail) - 10; p++) detail[at++] = *p;
+  for (int shift = 28; shift >= 0; shift -= 4)
+    if ((length >> shift) || !shift) detail[at++] = "0123456789abcdef"[(length >> shift) & 15];
+  detail[at] = 0;
+  k32_protect("GetProfileString", detail);
+}
 static DWORD get(const char *section, const char *key, const char *def,
                  char *out, DWORD cap, const char *file, int raw) {
+  DWORD total = read_entry(section, key, def, out, cap, file, raw);
+  profile_protect(file, section, key, total);
+  return total;
+}
+static DWORD read_entry(const char *section, const char *key, const char *def, char *out, DWORD cap,
+                        const char *file, int raw) {
   if (!cap || !out)
     return 0;
   DWORD size = 0;

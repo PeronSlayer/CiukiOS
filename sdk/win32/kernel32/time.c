@@ -87,39 +87,47 @@ static int counter(struct ciuki_w32_counter *a) {
  * III (Sys_Milliseconds) and the WinMM mixer pass issue it many times per
  * frame. The value is the counter's at the last tick boundary:
  * ticks * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ, never above the W32_COUNTER
- * value (QueryPerformanceCounter) and less than one tick behind it. The page
- * is written with IRQs off on this uniprocessor kernel; a reader interrupted
- * between its loads sees a new sequence and retries. Sequence 0 (no tick
- * published yet) and the host models without the page keep the call. */
+ * value (QueryPerformanceCounter) and less than one tick behind it.
+ * fx-safedisc round 6: the page has Windows XP's layout (abi.h struct
+ * ciuki_w32_kuser) and GetTickCount reads it as Windows does: TickCount at
+ * 0x320, a KSYSTEM_TIME read high1, low, high2 and taken when the two high
+ * parts agree (Wine 10.0 kernelbase/sync.c GetTickCount64), converted with
+ * TickCountMultiplier and a shift right by 24 (Geoff Chappell,
+ * "KUSER_SHARED_DATA"). The kernel publishes the millisecond count with the
+ * multiplier 1 << 24, so the conversion returns it unchanged, and code that
+ * reads TickCountLow or TickCount with the multiplier gets the same value.
+ * A page not yet published (multiplier 0), a value that keeps changing
+ * under the reader and the host models without the page keep the call. */
 #ifdef W32_HOST_MODEL
-const volatile struct ciuki_w32_shared *k32_shared_page __attribute__((weak));
+const volatile uint8_t *k32_shared_page __attribute__((weak));
 #define K32_SHARED k32_shared_page
 #else
-#define K32_SHARED                                                             \
-  ((const volatile struct ciuki_w32_shared *)(uintptr_t)CIUKI_W32_SHARED)
+#define K32_SHARED ((const volatile uint8_t *)(uintptr_t)CIUKI_W32_SHARED)
 #endif
-static int shared_ticks(uint64_t *ticks) {
-  const volatile struct ciuki_w32_shared *s = K32_SHARED;
-  if (!s)
+static int shared_ticks(DWORD *ms) {
+  const volatile uint8_t *base = K32_SHARED;
+  if (!base)
+    return 0;
+  const volatile struct ciuki_w32_kuser *k = (const volatile struct ciuki_w32_kuser *)base;
+  uint32_t multiplier = k->tick_count_multiplier;
+  if (!multiplier)
     return 0;
   for (unsigned tries = 0; tries < 16; tries++) {
-    uint32_t sequence = s->sequence;
+    int32_t high = k->tick_count.high1;
     __asm__ volatile("" ::: "memory");
-    uint32_t low = s->interrupt_lo, high = s->interrupt_hi;
+    uint32_t low = k->tick_count.low;
     __asm__ volatile("" ::: "memory");
-    if (!sequence)
-      return 0;
-    if (!(sequence & 1) && s->sequence == sequence) {
-      *ticks = (((uint64_t)high << 32) | low) / 10000u;
+    if (high == k->tick_count.high2) {
+      *ms = (DWORD)((((uint64_t)low * multiplier) >> 24) + (((uint64_t)(uint32_t)high * multiplier) << 8));
       return 1;
     }
   }
   return 0;
 }
 DWORD W32API GetTickCount(void) {
-  uint64_t ticks;
-  if (shared_ticks(&ticks))
-    return (DWORD)(ticks * W32_PIT_DIVISOR * 1000u / W32_PIT_HZ);
+  DWORD ms;
+  if (shared_ticks(&ms))
+    return ms;
   struct ciuki_w32_counter a;
   if (!counter(&a))
     return 0;

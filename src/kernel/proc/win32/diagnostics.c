@@ -28,6 +28,7 @@ struct w32_diagnostic_state {
     uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
     uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
+    uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -126,6 +127,55 @@ static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *b
 static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
     if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
 }
+/* fx-safedisc round 6: protection records for the SafeDisc process (shim
+ * secdrv@1) and every process it, or a traced process, creates (its cleanup
+ * child). They name the API or exception a protection check used, never
+ * program or disc bytes. Bounded per process: 256 API records and 128
+ * exception records, then one suppressed line each. Never allocates: the
+ * state exists once the shim set is configured. */
+#define W32_PROTECT_RECORDS 256u
+#define W32_PROTECT_FAULTS 128u
+bool w32_protect_traced(const struct process *p){return p->w32&&(p->w32->secdrv||p->w32->protect_trace);}
+void w32_protect_note(struct proc_thread *t,bool fault,const char *site,const char *detail){
+    struct process *p=t->process;
+    struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
+    if(!s||!w32_protect_traced(p))return;
+    uint32_t *count=fault?&s->protect_faults:&s->protect,limit=fault?W32_PROTECT_FAULTS:W32_PROTECT_RECORDS;
+    if(*count>=limit){
+        if(*count==limit){(*count)++;klog("[win32] protect pid=%u category=%s suppressed",p->pid,fault?"exception":"api");}
+        return;
+    }
+    (*count)++;
+    klog("[win32] protect pid=%u tid=%u site=%s detail=%s",p->pid,t->tid,site,detail&&*detail?detail:"-");
+}
+/* A CPU exception (vector) or a RaiseException (vector UINT32_MAX) about to
+ * be dispatched to the process. Page faults, #NM and the x87/SIMD faults
+ * are not protection checks and stay unrecorded; of the raised codes only
+ * the debug-related ones (ntstatus.h) are recorded. A #GP whose error code
+ * has the IDT bit names the software interrupt the IDT refused at CPL 3
+ * (Intel SDM Vol. 3A 6.13 "Error Code"): int 2Dh, int 2Eh, int 41h. */
+void w32_protect_fault(struct proc_thread *t,uint32_t vector,uint32_t error,uint32_t code,uint32_t address){
+    if(!w32_protect_traced(t->process))return;
+    char detail[96];
+    if(vector==UINT32_MAX){
+        if(code!=0x80000003u&&code!=0x80000004u&&code!=0xC0000008u&&code!=0xC0000096u&&code!=0x40010005u&&
+           code!=0x40010006u&&code!=0x40010007u&&code!=0x406D1388u&&code!=0xC000001Du)return;
+        ksnprintf(detail,sizeof(detail),"raise:code-%08x:eip-%08x",code,address);
+    }else if(vector==7||vector==14||vector==16||vector==19)return;
+    else if(vector==13&&(error&2))ksnprintf(detail,sizeof(detail),"vector-13:int-%02x:code-%08x:eip-%08x",(error>>3)&255,code,address);
+    else ksnprintf(detail,sizeof(detail),"vector-%u:error-%x:code-%08x:eip-%08x",vector,error,code,address);
+    w32_protect_note(t,true,"exception",detail);
+}
+/* A traced process's CreateProcess (process.c w32_process_call): the
+ * creation flags (DEBUG_PROCESS 1 and DEBUG_ONLY_THIS_PROCESS 2 are not
+ * creation flags CiukiOS accepts: ERROR_INVALID_PARAMETER), the error and
+ * the child, which is traced in turn. */
+void w32_protect_spawn(struct proc_thread *t,uint32_t flags,uint32_t error,uint32_t child){
+    if(!w32_protect_traced(t->process))return;
+    char detail[64];
+    ksnprintf(detail,sizeof(detail),"flags-%08x:error-%u:child-%u",flags,error,child);
+    w32_protect_note(t,false,"CreateProcess",detail);
+}
 /* UI strings are untrusted and can fill the entire wire array. Strip
  * control characters and quoting delimiters before formatting one line. */
 static void ui_text(char *out,const char *in,unsigned bytes){
@@ -154,7 +204,7 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const
         w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=pending",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons);
     else w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=%d",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons,(int32_t)ui.result);
 }
-void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnostic *a){
+void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
     /* The resident observer bridge precedes diagnostic allocation/logging. */
     uint32_t enabled=0;
     if(a->kind!=CIUKI_W32_DIAG_UI && play_runtime_diagnostic && play_runtime_diagnostic(t->process,(const char *)a->payload,&enabled))return;
@@ -197,7 +247,14 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
      * (sdk/win32/ntdll/wine_debug.c): "err:FUNCTION" or "fixme:FUNCTION" from
      * the debug channel MODULE. Never the message text. */
     bool wine=!diag_cmp(event,"wine");
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    /* fx-safedisc round 6: "SITE:DETAIL" from KERNEL32 (k32_protect) in a
+     * traced process; the answer tells the caller whether to keep sending. */
+    bool protect=!diag_cmp(event,"protect");
+    if(protect){
+        a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
+        if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
+    }
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!protect&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -226,6 +283,14 @@ demand_overflow:
         return;
     }
     diag_name(module,sizeof(module),p+i+8);
+    if(protect){
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!colon)return;
+        const char *detail=reason[colon]?reason+colon+1:"";
+        reason[colon]=0;
+        w32_protect_note(t,false,reason,detail);
+        return;
+    }
     if(winsock){
         /* Bounded per process: 64 records, then one suppressed line. The
          * payload is untrusted: a function name, a colon, a decimal error. */

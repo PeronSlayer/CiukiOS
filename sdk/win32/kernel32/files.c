@@ -54,6 +54,8 @@ extern BOOL k32_ntdev_rw(HANDLE, DWORD *, OVERLAPPED *, int) __attribute__((weak
 extern BOOL k32_ntdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
 extern void k32_ntdev_forget(int) __attribute__((weak));
 extern void k32_ntdev_copy(int, int) __attribute__((weak));
+extern int k32_protect_on(void) __attribute__((weak));
+extern void k32_protect(const char *, const char *) __attribute__((weak));
 static void npipe_forget(int fd) { if (k32_npipe_forget) k32_npipe_forget(fd); }
 static DWORD native_error(int32_t e) {
   return e == -32 ? 232 : e == -9 ? 6 : e == -14 ? 998 : e == -22 ? 87 : e == -28 ? 112 : e == -5 ? 1117 : 31;
@@ -167,10 +169,38 @@ int k32_file(struct ciuki_w32_file_args *a) {
   return 1;
 }
 #include "network_file.inc"
+/* fx-safedisc round 6: an open of a \\.\ device name in a traced process
+ * (\\.\Secdrv, the SoftICE and monitor names a protection probes): the
+ * name, the access and the result. */
+static void device_protect(const char *name, DWORD access, HANDLE h) {
+  if (!name || (name[0] != '\\' && name[0] != '/') || (name[1] != '\\' && name[1] != '/') || name[2] != '.' ||
+      (name[3] != '\\' && name[3] != '/') || !k32_protect_on || !k32_protect || !k32_protect_on())
+    return;
+  DWORD error = h == K32_INVALID ? GetLastError() : 0;
+  char detail[100];
+  unsigned at = 0;
+  static const char a[] = "access-", e[] = ":error-", n[] = ":name-";
+  for (const char *p = a; *p; p++) detail[at++] = *p;
+  for (int shift = 28; shift >= 0; shift -= 4) detail[at++] = "0123456789abcdef"[(access >> shift) & 15];
+  for (const char *p = e; *p; p++) detail[at++] = *p;
+  for (int shift = 28; shift >= 0; shift -= 4) detail[at++] = "0123456789abcdef"[(error >> shift) & 15];
+  for (const char *p = n; *p; p++) detail[at++] = *p;
+  for (const char *p = name + 4; *p && at < sizeof(detail) - 1; p++) detail[at++] = *p;
+  detail[at] = 0;
+  k32_protect("CreateFile", detail);   /* the last error is unchanged */
+}
+static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
+                          DWORD flags);
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
   (void)template;
+  HANDLE h = create_file(name, access, share, sa, disposition, flags);
+  device_protect(name, access, h);
+  return h;
+}
+static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
+                          DWORD flags) {
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
   if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);

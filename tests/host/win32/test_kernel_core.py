@@ -92,6 +92,10 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
         self.assertIn('PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount',result.stdout)
         self.assertIn('PASS fx-safedisc round 5 secdrv flag',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 KUSER_SHARED_DATA XP layout',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0',result.stdout)
+        self.assertIn('budgets 256+128 api_lines=254 fault_lines=125',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 protection trace',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.

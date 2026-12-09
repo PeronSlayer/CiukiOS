@@ -76,6 +76,7 @@ __attribute__((noinline)) void w32_raise(struct proc_thread *t, struct trap_fram
     w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
     uint32_t zero_fcw = w32_context_apply(&state, user, g_cpu_fxsr, fpu_mxcsr_mask());
     if (zero_fcw) w32_fpu_context_note(t, 1, zero_fcw, state.eip); /* fx-hlnew round 2 */
+    w32_protect_fault(t, UINT32_MAX, 0, e->code, e->address); /* fx-safedisc round 6 */
     w32_deliver(t, tf, e, &state);
 }
 bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32_context *c)
@@ -155,6 +156,7 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     } else if (exc.code == W32_STATUS_ACCESS_VIOLATION) {
         exc.count = 2; exc.information[1] = UINT32_MAX;
     }
+    w32_protect_fault(t, tf->vector, tf->err, exc.code, exc.address); /* fx-safedisc round 6 */
     w32_deliver(t, tf, &exc, &ctx);
     return true;
 }

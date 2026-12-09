@@ -59,8 +59,18 @@ void fpu_reset_state(int sse) { CHECK(!sse); memset(hardware, 0, 512); }
  * tasks' work during the record (Codex review of wt/q3crash, P1). The USER
  * bridge prints its own klog and runs the same hook. */
 static void (*on_klog)(const char *fmt);
+/* fx-safedisc round 6: while set, every record is also formatted here. */
+static bool klog_format;
+static char klog_text[512];
+static unsigned klog_lines;
 #ifndef W32_KERNEL_BRIDGE
-void klog(const char *fmt, ...) { if (on_klog) on_klog(fmt); }
+void klog(const char *fmt, ...) {
+    if (klog_format) {
+        __builtin_va_list ap;__builtin_va_start(ap,fmt);
+        vsnprintf(klog_text,sizeof(klog_text),fmt,ap);__builtin_va_end(ap);klog_lines++;
+    }
+    if (on_klog) on_klog(fmt);
+}
 #endif
 void arch_w32_fs_switch(uint32_t base) { (void)base; }
 uint64_t arch_w32_counter(void) { return w32_counter_sample(g_ticks, 1193, false, 1190); }
@@ -1174,6 +1184,32 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         CHECK((W32_SPAWN_CREATION_FLAGS&0x0fffffffu)==0x0c0003fcu);
         puts("PASS fx-oopcom W32_PROCESS: DETACHED_PROCESS and CREATE_NO_WINDOW start the child, other flags stay 87");
     }
+    /* fx-safedisc round 6: the SafeDisc process's children (its cleanup
+     * child) are traced, the children of other processes are not; the
+     * parent's CreateProcess is recorded, DEBUG_PROCESS included. */
+    {
+        CHECK(diag_state(parent->process) && !parent->process->w32->secdrv && !parent->process->w32->protect_trace);
+        for(unsigned traced=0;traced<2;traced++){
+            parent->process->w32->secdrv=traced;
+            klog_format=true;klog_text[0]=0;
+            struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=4};
+            CHECK(!w32_process_call(parent,&a) && !a.error && a.pid);
+            struct process *child=proc_find(a.pid);CHECK(child && child->w32->protect_trace==(bool)traced && !child->w32->secdrv);
+            char want[128];snprintf(want,sizeof(want),"site=CreateProcess detail=flags-00000004:error-0:child-%u",a.pid);
+            CHECK(traced?strstr(klog_text,want)!=0:!klog_text[0]);
+            CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+            proc_discard(child);
+            struct ciuki_w32_spawn_args debug={.image=scratch.address,.command=scratch.address+256,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=1};
+            klog_text[0]=0;
+            CHECK(!w32_process_call(parent,&debug) && debug.error==87 && !debug.pid);
+            CHECK(traced?strstr(klog_text,"site=CreateProcess detail=flags-00000001:error-87:child-0")!=0:!klog_text[0]);
+            klog_format=false;
+        }
+        parent->process->w32->secdrv=false;
+        puts("PASS fx-safedisc round 6 protection trace: a secdrv@1 process's children are traced, CreateProcess recorded (DEBUG_PROCESS 87)");
+    }
     /* fx-installcompat: a bare image name found by the CreateProcess search
      * (here in the parent's current directory, the root) reaches the child
      * fully qualified: PEB ImagePathName, GetModuleFileName and the source
@@ -2137,6 +2173,79 @@ static void test_exe_cache(void)
         CHECK(!w32_compat_call(tb, &set) && !b->w32->secdrv && a->w32->secdrv);
         puts("PASS fx-safedisc round 5 secdrv flag: W32_DIAG_CONFIGURE sets w32_process.secdrv only for an accepted configuration holding secdrv@1, once");
     }
+    {   /* fx-safedisc round 6: "[win32] protect" records. Process a is the
+         * SafeDisc process (secdrv@1), b an ordinary configured process. */
+        char want[256];
+        struct ciuki_w32_diagnostic d={.header={1,sizeof(d),W32_DIAGNOSTIC,0},.kind=1};
+        klog_format=true;klog_text[0]=0;
+        strcpy((char *)d.payload,"protect check=IsDebuggerPresent:result-0 module=kernel32.dll");
+        CHECK(!w32_record_validate(&d,sizeof(d),true));
+        w32_diagnostic_record(ta,&d);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=IsDebuggerPresent detail=result-0",a->pid,ta->tid);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !strcmp(klog_text,want));
+        /* Ordinary process: UNTRACED and nothing logged; before its shim set is
+         * configured, no definite answer (0: ask again). */
+        klog_text[0]=0;d.status=0;w32_diagnostic_record(tb,&d);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_UNTRACED && !klog_text[0]);
+        b->w32->diagnostics->configured=false;
+        d.status=7;w32_diagnostic_record(tb,&d);CHECK(!d.status && !klog_text[0]);
+        b->w32->diagnostics->configured=true;
+        /* A process the SafeDisc process created is traced. */
+        b->w32->protect_trace=true;
+        w32_diagnostic_record(tb,&d);CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && strstr(klog_text,"site=IsDebuggerPresent"));
+        b->w32->protect_trace=false;
+        /* No detail: "-"; malformed payloads are dropped, the answer stays. */
+        strcpy((char *)d.payload,"protect check=OutputDebugString module=kernel32.dll");
+        w32_diagnostic_record(ta,&d);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=OutputDebugString detail=-",a->pid,ta->tid);
+        CHECK(!strcmp(klog_text,want));
+        const char *bad[]={"protect check=:x module=kernel32.dll","protect check=a b module=kernel32.dll",
+                           "protect check=a\"b module=kernel32.dll","protect check=a:b"};
+        for(unsigned i=0;i<ARRAY_SIZE(bad);i++){
+            memset(d.payload,0,sizeof(d.payload));strcpy((char *)d.payload,bad[i]);
+            klog_text[0]=0;d.status=0;w32_diagnostic_record(ta,&d);
+            CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !klog_text[0]);
+        }
+        /* Exceptions: debug-related CPU exceptions and raised codes; #GP of a
+         * software interrupt names it; page faults and C++ throws do not. */
+        w32_protect_fault(ta,3,0,0x80000003u,0x401000);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=exception detail=vector-3:error-0:code-80000003:eip-00401000",a->pid,ta->tid);
+        CHECK(!strcmp(klog_text,want));
+        w32_protect_fault(ta,13,0x2d<<3|2,0xC0000005u,0x401002);
+        CHECK(strstr(klog_text,"site=exception detail=vector-13:int-2d:code-c0000005:eip-00401002"));
+        w32_protect_fault(ta,13,0,0xC0000096u,0x401003);
+        CHECK(strstr(klog_text,"detail=vector-13:error-0:code-c0000096:eip-00401003"));
+        w32_protect_fault(ta,UINT32_MAX,0,0x40010006u,0x7c800000);
+        CHECK(strstr(klog_text,"detail=raise:code-40010006:eip-7c800000"));
+        klog_text[0]=0;
+        w32_protect_fault(ta,14,4,0xC0000005u,0x401000);
+        w32_protect_fault(ta,16,0,0xC0000090u,0x401000);
+        w32_protect_fault(ta,UINT32_MAX,0,0xE06D7363u,0x401000);
+        w32_protect_fault(tb,3,0,0x80000003u,0x401000);
+        CHECK(!klog_text[0]);
+        /* CreateProcess of a traced process (DEBUG_PROCESS is refused: 87). */
+        w32_protect_spawn(ta,1,87,0);
+        CHECK(strstr(klog_text,"site=CreateProcess detail=flags-00000001:error-87:child-0"));
+        klog_text[0]=0;w32_protect_spawn(tb,0,0,9);CHECK(!klog_text[0]);
+        /* Budgets: 256 API and 128 exception records per process, then one
+         * suppressed line each and silence; the answer stays TRACED. */
+        strcpy((char *)d.payload,"protect check=CloseHandle:handle-baadf00d:error-6 module=kernel32.dll");
+        unsigned lines=klog_lines;
+        for(unsigned i=0;i<300;i++){d.status=0;w32_diagnostic_record(ta,&d);CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED);}
+        CHECK(a->w32->diagnostics->protect==257);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u category=api suppressed",a->pid);
+        CHECK(!strcmp(klog_text,want));
+        unsigned api_lines=klog_lines-lines;lines=klog_lines;
+        for(unsigned i=0;i<200;i++)w32_protect_fault(ta,1,0,0x80000004u,0x401000);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u category=exception suppressed",a->pid);
+        CHECK(!strcmp(klog_text,want) && a->w32->diagnostics->protect_faults==129);
+        unsigned fault_lines=klog_lines-lines;
+        CHECK(api_lines==256-3+1 && fault_lines==128-4+1);   /* 3 API and 4 exception records were logged above */
+        klog_format=false;
+        printf("PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0, the SafeDisc process and its children only, "
+               "exceptions (vectors 1/3/13 int-2d privileged, debug raises; not #PF/#MF/C++), CreateProcess, budgets 256+128 api_lines=%u fault_lines=%u\n",
+               api_lines,fault_lines);
+    }
     /* ntdll's HEADERS of the image path binds the retained entry, once. */
     struct ciuki_w32_loader_args h;
     CHECK(!cache_headers(tb, "/fixture.exe", &h) && h.bytes == 512 && h.source == sizeof(pe_data));
@@ -2392,6 +2501,10 @@ static void test_exit_release(void)
     CHECK(w32_accounts.objects == objects && w32_accounts.handles == handles);
 }
 #include "kernel_paged_test.inc"
+/* fx-safedisc round 6: the time-zone service's offset for counter.c's
+ * KUSER_SHARED_DATA.TimeZoneBias (seconds east of UTC; UTC+1 here). */
+static int32_t zone_offset_seconds=3600;
+int32_t timezone_offset_at(int64_t utc){(void)utc;return zone_offset_seconds;}
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
 static unsigned shared_extents(const struct uaddr *u)
@@ -2402,11 +2515,11 @@ static unsigned shared_extents(const struct uaddr *u)
 static void shared_old_update(struct process *p)
 {
     struct ciuki_w32_shared data;
-    CHECK(ua_range(p->memory,CIUKI_W32_SHARED,sizeof(data),PROT_READ));
-    CHECK(!ua_read(p->memory,&data,CIUKI_W32_SHARED,sizeof(data)));
-    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED,&data.sequence,4));
-    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+4,(uint8_t *)&data+4,sizeof(data)-4));
-    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED,&data.sequence,4));
+    CHECK(ua_range(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,sizeof(data),PROT_READ));
+    CHECK(!ua_read(p->memory,&data,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,sizeof(data)));
+    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,&data.sequence,4));
+    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE+4,(uint8_t *)&data+4,sizeof(data)-4));
+    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,&data.sequence,4));
 }
 /* t23-render, trial c42f556e: with the Quake III installer running, one
  * shared tick took 1.0-1.08 ms on device-work ([work] budget exceeded
@@ -2439,8 +2552,9 @@ static void test_shared_tick(void)
     uint64_t new_cycles=shared_cycles()-t0;
     CHECK(walk_work==before && !a->memory->pins && !b->memory->pins);
     struct ciuki_w32_shared seen_a,seen_b;
-    CHECK(!ua_read(a->memory,&seen_a,CIUKI_W32_SHARED,sizeof(seen_a)));
-    CHECK(!ua_read(b->memory,&seen_b,CIUKI_W32_SHARED,sizeof(seen_b)));
+    const uint32_t private_block=CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE;
+    CHECK(!ua_read(a->memory,&seen_a,private_block,sizeof(seen_a)));
+    CHECK(!ua_read(b->memory,&seen_b,private_block,sizeof(seen_b)));
     uint64_t interrupt=((uint64_t)seen_a.interrupt_hi<<32)|seen_a.interrupt_lo;
     uint64_t system=((uint64_t)seen_a.system_hi<<32)|seen_a.system_lo;
     struct ciuki_timespec wall; CHECK(!file_clock_now(CLOCK_REALTIME,0,&wall));
@@ -2448,27 +2562,73 @@ static void test_shared_tick(void)
     CHECK(seen_a.tick==(uint32_t)g_ticks && interrupt==g_ticks*10000);
     /* fx-safedisc round 5: Windows XP's KUSER_SHARED_DATA.TickCount at
      * 0x7FFE0320, the same tick, both high parts equal (KSYSTEM_TIME). */
+    /* fx-safedisc round 6: GetTickCount's millisecond count (kernel32
+     * time.c: ticks * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ). */
+    uint64_t ms=g_ticks*W32_PIT_DIVISOR*1000u/W32_PIT_HZ;
+    CHECK(w32_shared_ms(g_ticks)==ms);
     struct ciuki_w32_ksystem_time kt;
     CHECK(!ua_read(b->memory,&kt,CIUKI_W32_SHARED+CIUKI_W32_SHARED_TICK_COUNT,sizeof(kt)));
-    CHECK(kt.low==(uint32_t)g_ticks && kt.high1==(int32_t)(g_ticks>>32) && kt.high2==kt.high1);
+    CHECK(kt.low==(uint32_t)ms && kt.high1==(int32_t)(ms>>32) && kt.high2==kt.high1);
     uint64_t saved_ticks=g_ticks; g_ticks=0x123456789ull;
     w32_shared_tick();
+    uint64_t big=w32_shared_ms(g_ticks);
+    CHECK(big>0xFFFFFFFFull && big==0x123456789ull*W32_PIT_DIVISOR*1000u/W32_PIT_HZ);
     CHECK(!ua_read(a->memory,&kt,CIUKI_W32_SHARED+CIUKI_W32_SHARED_TICK_COUNT,sizeof(kt)));
-    CHECK(kt.low==0x23456789u && kt.high1==1 && kt.high2==1);
+    CHECK(kt.low==(uint32_t)big && kt.high1==(int32_t)(big>>32) && kt.high2==kt.high1);
     g_ticks=saved_ticks;
     w32_shared_tick();
-    CHECK(!ua_read(a->memory,&seen_a,CIUKI_W32_SHARED,sizeof(seen_a)));
+    CHECK(!ua_read(a->memory,&seen_a,private_block,sizeof(seen_a)));
     puts("PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount: 0x7FFE0320 carries the shared tick (low, high1 = high2), above 2^32 too, in every Win32 process");
+    /* fx-safedisc round 6: Windows XP's KUSER_SHARED_DATA at offsets
+     * 0-0x337 of the same page, identical in every process. */
+    struct ciuki_w32_kuser ka,kb;
+    CHECK(!ua_read(a->memory,&ka,CIUKI_W32_SHARED,sizeof(ka)));
+    CHECK(!ua_read(b->memory,&kb,CIUKI_W32_SHARED,sizeof(kb)));
+    CHECK(!memcmp(&ka,&kb,sizeof(ka)));
+    ms=w32_shared_ms(g_ticks);
+    CHECK(ka.tick_count_low==(uint32_t)ms && ka.tick_count_multiplier==0x01000000u);
+    CHECK((uint32_t)(((uint64_t)ka.tick_count_low*ka.tick_count_multiplier)>>24)==(uint32_t)ms);
+    CHECK(ka.tick_count.low==(uint32_t)ms && ka.tick_count.high1==ka.tick_count.high2);
+    uint64_t itime=((uint64_t)(uint32_t)ka.interrupt_time.high1<<32)|ka.interrupt_time.low;
+    CHECK(itime==ms*10000u && ka.interrupt_time.high1==ka.interrupt_time.high2);
+    uint64_t stime=((uint64_t)(uint32_t)ka.system_time.high1<<32)|ka.system_time.low;
+    CHECK(stime==(((uint64_t)seen_a.system_hi<<32)|seen_a.system_lo) && ka.system_time.high1==ka.system_time.high2);
+    /* The fixed fields (w32_shared_init at the first mapping). */
+    static const char root[]="C:\\WINDOWS";
+    for(unsigned i=0;i<sizeof(root);i++)CHECK(ka.nt_system_root[i]==(uint16_t)(uint8_t)root[i]);
+    CHECK(ka.nt_product_type==1 && ka.product_type_is_valid==1);
+    CHECK(ka.nt_major_version==5 && ka.nt_minor_version==1 && ka.suite_mask==0);
+    CHECK(ka.kd_debugger_enabled==0 && ka.safe_boot_mode==0 && ka.alternative_architecture==0);
+    CHECK(ka.reserved1==0x7FFEFFFFu && ka.reserved3==0x80000000u);
+    {uint32_t ca=1,cb,cc=0,cd;__asm__ volatile("cpuid":"+a"(ca),"=b"(cb),"+c"(cc),"=d"(cd));(void)cb;
+     CHECK(ka.processor_features[2]==!!(cd&(1u<<8)) && ka.processor_features[3]==!!(cd&(1u<<23)) &&
+           ka.processor_features[6]==!!(cd&(1u<<25)) && ka.processor_features[8]==!!(cd&(1u<<4)));
+     for(unsigned i=0;i<64;i++)if(i!=2&&i!=3&&i!=6&&i!=8)CHECK(!ka.processor_features[i]);}
+    /* The system call gate keeps its three bytes, in NtSystemRoot's tail. */
+    uint8_t gate[3];CHECK(!ua_read(a->memory,gate,CIUKI_W32_GATE,3));
+    CHECK(gate[0]==0xcd && gate[1]==0x80 && gate[2]==0xc3);
+    /* TimeZoneBias: UTC minus local time, 100 ns, refreshed outside the PIT
+     * (w32_shared_tick, proc/process.c, already ran it above). */
+    CHECK(!ua_read(b->memory,&kb,CIUKI_W32_SHARED,sizeof(kb)));
+    int64_t bias=(int64_t)(((uint64_t)(uint32_t)kb.time_zone_bias.high1<<32)|kb.time_zone_bias.low);
+    CHECK(bias==-36000000000LL && kb.time_zone_bias.high1==kb.time_zone_bias.high2);
+    zone_offset_seconds=-5*3600; w32_shared_zone(); zone_offset_seconds=3600;
+    CHECK(!ua_read(a->memory,&ka,CIUKI_W32_SHARED,sizeof(ka)));
+    bias=(int64_t)(((uint64_t)(uint32_t)ka.time_zone_bias.high1<<32)|ka.time_zone_bias.low);
+    CHECK(bias==180000000000LL);
+    /* User mode cannot write the page. */
+    CHECK(!ua_range(a->memory,CIUKI_W32_SHARED,4,PROT_WRITE));
+    puts("PASS fx-safedisc round 6 KUSER_SHARED_DATA XP layout: TickCountLow, TickCountMultiplier 1<<24, InterruptTime, SystemTime, TimeZoneBias, TickCount agree; NtSystemRoot, NT 5.1, ProcessorFeatures, KdDebuggerEnabled 0; private block at 0xF00");
     CHECK(system/10000000==(uint64_t)wall.tv_sec+11644473600ULL);
     uint32_t sequence=seen_a.sequence; g_ticks++;
     w32_shared_tick();
-    CHECK(!ua_read(b->memory,&seen_b,CIUKI_W32_SHARED,sizeof(seen_b)) && seen_b.sequence==sequence+2 && seen_b.tick==(uint32_t)g_ticks);
+    CHECK(!ua_read(b->memory,&seen_b,private_block,sizeof(seen_b)) && seen_b.sequence==sequence+2 && seen_b.tick==(uint32_t)g_ticks);
     /* The page stays published while any Win32 process maps it, and its
      * frame is forgotten before the last unmap frees it. */
     stop_collect(a);
     CHECK(w32_shared_frame);
     w32_shared_tick();
-    CHECK(!ua_read(b->memory,&seen_b,CIUKI_W32_SHARED,sizeof(seen_b)) && seen_b.sequence==sequence+4);
+    CHECK(!ua_read(b->memory,&seen_b,private_block,sizeof(seen_b)) && seen_b.sequence==sequence+4);
     stop_collect(b);
     CHECK(!w32_shared_frame);
     w32_shared_tick();

@@ -30,30 +30,44 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   a->frequency_lo = W32_PIT_HZ; a->frequency_hi = 0;
   return 0;
 }
-extern const volatile struct ciuki_w32_shared *k32_shared_page;
-static struct ciuki_w32_shared page;
-/* The writer protocol of kernel/proc/win32/counter.c w32_shared_publish. */
+extern const volatile uint8_t *k32_shared_page;
+/* fx-safedisc round 6: the page has Windows XP's KUSER_SHARED_DATA layout
+ * (abi.h struct ciuki_w32_kuser) with CiukiOS's own block at
+ * CIUKI_W32_SHARED_PRIVATE. */
+static _Alignas(4096) uint8_t page_bytes[4096];
+#define KUSER ((struct ciuki_w32_kuser *)page_bytes)
+static void ksystem(struct ciuki_w32_ksystem_time *k, uint64_t v) {
+  k->high2 = (int32_t)(v >> 32); k->low = (uint32_t)v; k->high1 = (int32_t)(v >> 32);
+}
+/* The writer of kernel/proc/win32/counter.c w32_shared_publish. */
 static void publish(uint64_t ticks) {
-  page.sequence = (page.sequence + 1) | 1;
+  struct ciuki_w32_shared *s = (struct ciuki_w32_shared *)(page_bytes + CIUKI_W32_SHARED_PRIVATE);
+  s->sequence = (s->sequence + 1) | 1;
   uint64_t interrupt = ticks * 10000;
-  page.tick = (uint32_t)ticks;
-  page.interrupt_lo = (uint32_t)interrupt; page.interrupt_hi = (uint32_t)(interrupt >> 32);
-  page.sequence = page.sequence + 1;
+  s->tick = (uint32_t)ticks;
+  s->interrupt_lo = (uint32_t)interrupt; s->interrupt_hi = (uint32_t)(interrupt >> 32);
+  s->sequence = s->sequence + 1;
+  uint64_t ms = ticks * W32_PIT_DIVISOR * 1000u / W32_PIT_HZ;
+  KUSER->tick_count_multiplier = CIUKI_W32_KUSER_TICK_MULTIPLIER;
+  ksystem(&KUSER->interrupt_time, ms * 10000);
+  ksystem(&KUSER->tick_count, ms);
+  KUSER->tick_count_low = (uint32_t)ms;
 }
 static DWORD syscall_ms(uint64_t ticks, uint32_t phase) {
   counter_value = ticks * W32_PIT_DIVISOR + phase;
   k32_shared_page = 0;
   DWORD before = calls, ms = GetTickCount();
   CHECK(calls == before + 1);
-  k32_shared_page = &page;
+  k32_shared_page = page_bytes;
   return ms;
 }
 int main(void) {
   CHECK(sizeof(struct ciuki_w32_shared) == 24 && CIUKI_W32_SHARED == 0x7FFE0000u);
+  CHECK(sizeof(struct ciuki_w32_kuser) == 0x338 && CIUKI_W32_SHARED_PRIVATE >= 0x338);
   /* No page (host models) and a page before the first tick keep the call. */
   counter_value = 5 * W32_PIT_DIVISOR;
   CHECK(GetTickCount() == 4 && calls == 1);
-  k32_shared_page = &page;
+  k32_shared_page = page_bytes;
   CHECK(GetTickCount() == 4 && calls == 2);
   /* Published ticks: no call, and the counter's value at the boundary. */
   static const uint64_t samples[] = {1, 999, 1000, 7000, 3600551, 86400000, 0xFFFFFFFFull, 0x100000000ull,
@@ -65,6 +79,10 @@ int main(void) {
     DWORD before = calls, ms = GetTickCount();
     CHECK(calls == before && ms == expected);
     CHECK(ms == (DWORD)(t * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ));
+    /* Windows' own arithmetic on the page gives the same value: TickCountLow
+     * and TickCount times TickCountMultiplier, shifted right by 24. */
+    CHECK((DWORD)(((uint64_t)KUSER->tick_count_low * KUSER->tick_count_multiplier) >> 24) == ms);
+    CHECK(KUSER->tick_count.low == ms && KUSER->tick_count.high1 == KUSER->tick_count.high2);
     /* Never above QueryPerformanceCounter, at most one tick behind it. */
     DWORD later = syscall_ms(t, W32_PIT_DIVISOR - 1), next = syscall_ms(t + 1, 0);
     CHECK((DWORD)(later - ms) <= 1 && (DWORD)(next - ms) <= 1);
@@ -76,12 +94,16 @@ int main(void) {
   publish(wrap - 1); DWORD a = GetTickCount();
   publish(wrap + 1); DWORD b = GetTickCount();
   CHECK(a > 0xFFFFF000u && b < 0x1000u && (DWORD)(b - a) <= 2);
-  /* A write in progress (odd sequence) is never returned: bounded retries
-   * fall back to the call. */
-  page.sequence |= 1; counter_value = 77 * W32_PIT_DIVISOR;
+  /* A KSYSTEM_TIME being written (high1 != high2) is never returned:
+   * bounded retries fall back to the call. */
+  KUSER->tick_count.high1 = KUSER->tick_count.high2 + 1; counter_value = 77 * W32_PIT_DIVISOR;
   DWORD before = calls; CHECK(GetTickCount() == 76 && calls == before + 1);
-  page.sequence++;
+  KUSER->tick_count.high1 = KUSER->tick_count.high2;
+  /* A multiplier of 0 (page mapped, never published) keeps the call. */
+  KUSER->tick_count_multiplier = 0;
+  before = calls; CHECK(GetTickCount() == 76 && calls == before + 1);
   /* winmm timeGetTime is GetTickCount (audio/timers.c). */
   puts("PASS GetTickCount shared tick: no call after the first tick, counter-equal at boundaries, wrap, write-in-progress fallback");
+  puts("PASS fx-safedisc round 6 GetTickCount from KUSER_SHARED_DATA: TickCount x TickCountMultiplier >> 24, equal to TickCountLow");
   return 0;
 }
