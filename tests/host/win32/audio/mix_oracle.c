@@ -1,6 +1,7 @@
 /* fx-q3mesa oracle: the WinMM renderer as it was before the fx-q3mesa
  * per-frame cost changes (commit afa52e1c9, sdk/win32/audio/mix.c), renamed.
  * mix_equivalence_test.c compares the production renderer with it.
+ * fx-dsnotify: its reserve rule follows the new specification (crossings).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define wa_init oracle_wa_init
 #define wa_valid_format oracle_wa_valid_format
@@ -342,25 +343,44 @@ static void frame(struct wa_engine *e, struct wa_source *s, int32_t out[2],
     }
   }
 }
+/* fx-dsnotify: the reserve rule changed from the worst case (positions x
+ * buffer wraps per frame, which exceeds the 512-event queue above 512
+ * positions and stalls the renderer) to the events the next frame queues.
+ * The oracle keeps its naive form: frame()'s advance and stop test, then the
+ * per-byte walk of notify() over the table in declaration order. Production
+ * (sdk/win32/audio/mix.c crossings) uses binary search in the sorted table;
+ * the equivalence test proves the two equal. */
+static uint32_t crossings(const struct wa_engine *e,
+                          const struct wa_source *s) {
+  if (s->wave || !s->samples)
+    return 0;
+  uint32_t total = s->samples->bytes / s->format.align;
+  if (!total || s->frame >= total)
+    return 0;
+  uint32_t advance = (s->fraction + s->frequency) / e->rate, count = 0;
+  uint32_t from = s->frame * s->format.align, bytes = s->samples->bytes;
+  for (uint32_t step = 1; step <= advance * s->format.align; step++)
+    for (unsigned k = 0; k < s->notifications; k++)
+      count += s->notify[k].offset == (from + step) % bytes;
+  if (!s->looping && s->frame + advance >= total)
+    for (unsigned k = 0; k < s->notifications; k++)
+      count += s->notify[k].offset == WA_STOP;
+  return count;
+}
 uint32_t wa_render(struct wa_engine *e, int16_t *out, uint32_t n) {
   n = min(n, WA_QUANTUM);
   uint32_t i;
-  for (i = 0; i < n; i++) { /* Worst case reserve covers every source's offsets
-                               and wave heads. */
+  for (i = 0; i < n; i++) { /* The reserve covers the positions each source
+                               crosses in this frame and its wave heads. */
     uint32_t reserve = 0;
     for (unsigned k = 0; k < WA_SOURCES; k++) {
       struct wa_source *s = e->sources[k];
-      if (s && s->playing && !s->paused) {
-        uint32_t repeats = 1;
-        if (s->samples) {
-          uint32_t frames = s->samples->bytes / s->format.align;
-          repeats += (s->frequency + e->rate - 1) / e->rate / frames;
-        }
-        reserve += s->notifications * repeats +
+      if (s && s->playing && !s->paused)
+        reserve += crossings(e, s) +
                    (s->wave ? s->header_count - s->header_at : 0);
-      }
     }
-    if (reserve > WA_CALLBACKS - e->callback_count)
+    if (reserve > WA_CALLBACKS - e->callback_count &&
+        (e->callback_count || reserve <= WA_CALLBACKS))
       break;
     int32_t sum[2] = {0, 0};
     uint64_t due = e->accepted + e->pending_frames + i + 1;

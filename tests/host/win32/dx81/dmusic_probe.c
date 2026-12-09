@@ -25,9 +25,10 @@
  * 100000). Without them the sink renders its first subdivision only, the
  * looping buffer repeats it, and the sink's teardown (performance Release ->
  * port Release -> synth_sink_deactivate -> synth_sink_wait_play_end) waits
- * for a notification forever. When the positions are refused the probe
- * reports it and leaves the performance to ExitProcess instead of releasing
- * it. Argument "notify": that check alone.
+ * for a notification forever. fx-dsnotify: DirectSound accepts them and the
+ * probe releases the performance; only a DirectSound that refuses them
+ * leaves it to ExitProcess (reported). Argument "notify": the 100, 64 and
+ * DSBNOTIFICATIONS_MAX checks alone.
  *
  * Argument "absent": negative control run without the collection file; the
  * loader must refuse the default collection. Results are printed as
@@ -45,6 +46,7 @@ API void *GetProcAddress(HMODULE, const char *);
 API HANDLE GetStdHandle(DWORD);
 API BOOL WriteFile(HANDLE, const void *, DWORD, DWORD *, void *);
 API void Sleep(DWORD);
+API DWORD GetTickCount(void);
 API HANDLE CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE);
 API BOOL CloseHandle(HANDLE);
 API HANDLE CreateEventA(void *, BOOL, BOOL, const char *);
@@ -161,16 +163,17 @@ static HRESULT dsound_notify_positions(DWORD positions)
     hr = ((HRESULT (__stdcall *)(com *, void *, DWORD))dsound->vtbl[6])(dsound, 0, 2 /* DSSCL_PRIORITY */);
     struct { unsigned short tag, channels; DWORD rate, bytes_per_second; unsigned short align, bits, extra; } format =
         {1, 2, 22050, 88200, 4, 16, 0};
+    /* One frame per position when there are more positions than fit. */
     struct { DWORD size, flags, bytes, reserved; void *format; GUID algorithm; } desc =
-        {36, 0x100 | 0x8000 | 0x10000, 88000, 0, &format, {0}};
+        {36, 0x100 | 0x8000 | 0x10000, positions > 100 ? positions * 4 : 88000, 0, &format, {0}};
     if (!hr)
         hr = ((HRESULT (__stdcall *)(com *, void *, com **, void *))dsound->vtbl[3])(dsound, &desc, &buffer, 0);
     if (!hr && buffer)
         hr = ((HRESULT (__stdcall *)(com *, const GUID *, void **))buffer->vtbl[0])(buffer, &IID_IDirectSoundNotify_,
                                                                                     (void **)&notify);
     HANDLE event = CreateEventA(0, 0, 0, 0);
-    static struct { DWORD offset; HANDLE event; } table[100];
-    for (DWORD i = 0; i < positions && i < 100; i++) {
+    static struct { DWORD offset; HANDLE event; } table[100000];
+    for (DWORD i = 0; i < positions && i < 100000; i++) {
         table[i].offset = i * (desc.bytes / positions);
         table[i].event = event;
     }
@@ -181,6 +184,15 @@ static HRESULT dsound_notify_positions(DWORD positions)
     release(dsound);
     if (event) CloseHandle(event);
     return hr;
+}
+/* fx-dsnotify: wait MS of real time. The H1 model returns a main thread's
+ * Sleep after at most 10 ms (tests/host/win32/installers/h1_game.c,
+ * W32_WAIT without handles), which cut the performance to a few hundredths
+ * of a second; GetTickCount is real time on CiukiOS, Windows and H1. */
+static void wait_ms(DWORD ms)
+{
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < ms) Sleep(10);
 }
 static void count(const char *item, DWORD refs)
 {
@@ -206,6 +218,7 @@ void __stdcall entry(void)
     report("dsound-notify-100", notified);
     if (notify_only) {
         report("dsound-notify-64", dsound_notify_positions(64));
+        report("dsound-notify-100000", dsound_notify_positions(100000));
         put("DMUS DONE\n");
         ExitProcess(0);
     }
@@ -287,16 +300,19 @@ void __stdcall entry(void)
     report("download", ((download_t)segment->vtbl[SEGMENT_DOWNLOAD])(segment, performance));
     typedef HRESULT (__stdcall *play_t)(com *, com *, void *, void *, DWORD, long long, void **, void *, void *);
     report("play", ((play_t)performance->vtbl[PERFORMANCE_PLAY_SEGMENT_EX])(performance, segment, 0, 0, 0, 0, 0, 0, 0));
-    Sleep(300);
+    wait_ms(300);
     typedef HRESULT (__stdcall *is_playing_t)(com *, com *, void *);
     report("playing", ((is_playing_t)performance->vtbl[PERFORMANCE_IS_PLAYING])(performance, segment, 0));
-    Sleep(1700);
+    wait_ms(1700);
     typedef HRESULT (__stdcall *stop_t)(com *, com *, long long, DWORD);
     report("stop", ((stop_t)performance->vtbl[PERFORMANCE_STOP_EX])(performance, 0, 0, 0));
     report("unload", ((download_t)segment->vtbl[SEGMENT_UNLOAD])(segment, performance));
 close:
     report("CloseDown", ((HRESULT (__stdcall *)(com *))performance->vtbl[PERFORMANCE_CLOSE_DOWN])(performance));
 done:
+    /* A DirectSound that refuses the positions (the defect) would hang the
+     * release below: report it instead, so the test fails on the missing
+     * "release-performance" line rather than at its timeout. */
     if (performance && notified) {
         put("DMUS skip release-performance (DirectSound refused the synth sink's notification positions)\n");
         performance = 0;

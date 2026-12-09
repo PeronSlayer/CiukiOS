@@ -371,7 +371,8 @@ class DeploymentTests(unittest.TestCase):
             store, payloads = wd.stage(directory, staged_copy(directory), CORE)
             program = self.h1_program(directory, store, installers=True, audio=True)
             probe = build_probe(directory / 'probe', 'dmusic_probe.c', 'dmusicprobe.exe',
-                                ('Sleep@4', 'GetCommandLineA@0', 'CreateFileA@28', 'CloseHandle@4', 'CreateEventA@16'))
+                                ('Sleep@4', 'GetCommandLineA@0', 'CreateFileA@28', 'CloseHandle@4', 'CreateEventA@16',
+                                 'GetTickCount@0'))
             library, _, _ = hs.build_bridge(directory / 'services')
             for mode in modes:
                 service = hs.Services(directory / ('runtime-' + mode), library, program=program)
@@ -408,10 +409,10 @@ class DeploymentTests(unittest.TestCase):
         DirectMusic performance plays it through DirectSound into the CiukiOS
         audio path model (nonzero PCM on /dev/audio). Negative control: the
         same runtime without the collection file refuses the default
-        collection and writes no nonzero PCM. The DirectSound notification
-        defect test_h1_dsound_accepts_the_synth_sink_notifications records
-        limits what "plays" means today: the sink renders its first
-        subdivision only (dmusic_probe.c)."""
+        collection and writes no nonzero PCM. fx-dsnotify: DirectSound
+        accepts the sink's 100 notification positions, so the sink renders
+        every subdivision (nonzero frames well beyond one subdivision) and
+        the performance's final Release returns (no hang)."""
         record = json.loads(DLS_RECORD.read_text())
         (OUT / 'h1-dmusic.log').unlink(missing_ok=True)
         runs = self.dmusic_runs(('present', 'absent'))
@@ -435,6 +436,24 @@ class DeploymentTests(unittest.TestCase):
                                   'drums': record['drum_kits']})
         self.assertIn('AUDIO playback open', output)
         self.assertIn('AUDIO nonzero playback', output)
+        self.assertIn('DMUS dsound-notify-100 hr=0x00000000', lines)
+        for item in ('performance', 'segment', 'collection', 'loader'):
+            self.assertTrue(any(line.startswith(f'DMUS release-{item} refs=') for line in lines), (item, lines))
+        # Continuous playback (fx-dsnotify): the sink renders a subdivision
+        # (1/100 of its buffer, Wine 10.0 synthsink.c BUFFER_SUBDIVISIONS) per
+        # DirectSound notification. Without them the device heard only
+        # +-1 LSB noise (936 nonzero frames, peak 1, on the img53L core);
+        # the two-quarter-note chord at 120 BPM sounds for about a second
+        # of the 48-kHz device, so at least half a second of nonzero frames
+        # and a real signal.
+        closes = [dict(field.split('=') for field in line.split()[3:])
+                  for line in output.splitlines() if line.startswith('AUDIO playback close ')]
+        self.assertTrue(closes, output[-6000:])
+        nonzero = max(int(c['nonzero'], 16) for c in closes)
+        peak = max(int(c['peak'], 16) for c in closes)
+        print(f'DMUS playback: {closes}')
+        self.assertGreater(nonzero, 48000 // 2, closes)
+        self.assertGreater(peak, 64, closes)
         code, output, failures = runs['absent']
         lines = [line for line in output.splitlines() if line.startswith('DMUS ')]
         self.assertEqual(code, 0, output[-6000:])
@@ -446,16 +465,13 @@ class DeploymentTests(unittest.TestCase):
               f'({values}), a MIDI file segment downloads to dmsynth and a performance writes nonzero PCM into the '
               f'audio path model; without the file the loader answers DMUS_E_LOADER_FAILEDOPEN and nothing sounds')
 
-    @unittest.expectedFailure
     def test_h1_dsound_accepts_the_synth_sink_notifications(self):
-        """Known CiukiOS defect (fx-dxextras report, decision for the lead):
-        sdk/win32/audio/dsound.c refuses more than WA_NOTIFICATIONS = 64
-        notification positions per process, while dsound.h allows
-        DSBNOTIFICATIONS_MAX = 100000 and Wine 10.0 dmsynth's sink sets 100
-        (BUFFER_SUBDIVISIONS). Every DirectMusic performance then renders one
-        subdivision, loops it and cannot be released. Expected to fail until
-        the audio engine accepts the sink's positions; an unexpected success
-        means the defect is fixed and this marker must go."""
+        """fx-dsnotify (the fx-dxextras defect, fixed): the production
+        DirectSound takes notification positions per buffer up to dsound.h
+        DSBNOTIFICATIONS_MAX = 100000 with no per-process total; Wine 10.0
+        dmsynth's sink sets 100 (BUFFER_SUBDIVISIONS). The old cap of 64 per
+        process made every DirectMusic performance render one subdivision,
+        loop it and hang at Release."""
         runs = self.dmusic_runs(('notify',))
         code, output, failures = runs['notify']
         lines = [line for line in output.splitlines() if line.startswith('DMUS ')]
@@ -463,6 +479,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(code, 0, output[-6000:])
         self.assertIn('DMUS dsound-notify-64 hr=0x00000000', lines)
         self.assertIn('DMUS dsound-notify-100 hr=0x00000000', lines)
+        self.assertIn('DMUS dsound-notify-100000 hr=0x00000000', lines)
+        self.assertIn('DMUS DONE', lines)
 
     def test_h1_upstream_conformance_units(self):
         """Wine 10.0's own conformance units of the lane (wine_dx81.CONFORMANCE),
