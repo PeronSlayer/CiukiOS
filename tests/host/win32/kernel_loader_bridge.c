@@ -231,6 +231,23 @@ void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
     *tid = model_thread->tid;
     sync_from_kernel();
 }
+/* fx-commitwait round 2: the harness's commit model (kernel_core_test.c) for
+ * the SDK loader suite: section admissions (MM_USER_SHARED: image sections
+ * and their relocated copies) are refused beyond `headroom` pages unless the
+ * modelled pagefile grows (by up to `growable` pages); a negative headroom
+ * lifts the limit. Returns the growths so far. */
+unsigned w32_kernel_model_commit_sections(long long headroom, long long growable) {
+    unsigned growths = commit_growths;
+    if (headroom < 0) {
+        commit_limit = -1; commit_owner = -1; commit_swap = commit_growable = 0;
+        return growths;
+    }
+    commit_owner = MM_USER_SHARED;
+    commit_limit = commit_total() + headroom;
+    commit_swap = 0;
+    commit_growable = growable;
+    return growths;
+}
 /* fx-is5win16b: the Win16 launch below moves the model into the spawned
  * host process; its launcher is discarded with it at the end. */
 static struct process *model_launcher;

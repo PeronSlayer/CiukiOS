@@ -583,7 +583,11 @@ struct vfs;
 int kmod_read_candidates(struct vfs *vfs, const char *const *paths, unsigned count, uint32_t size,
                          const uint8_t sha256[32], uint8_t **buf, uint32_t *out_size, enum kmod_reason *why);
 void kmod_plat_buffer_free(uint8_t *buf, uint32_t size);
-bool kmod_plat_commit(uint32_t pages);
+/* fx-commitwait round 2: wait=true may sleep until the pagefile grows
+ * (ciuki/commit.h ledger_admit) and is never called with kmod_lock held:
+ * kmod_bind admits a load's commitment before it takes the lock. wait=false
+ * never sleeps (allowed under kmod_lock). */
+bool kmod_plat_commit(uint32_t pages, bool wait);
 void kmod_plat_uncommit(uint32_t pages);
 /* RO run from the band (physically contiguous, mapped by the direct map,
  * writable); RW run any NORMAL pages. Return the kernel VA, 0 on failure. */

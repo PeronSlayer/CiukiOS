@@ -950,8 +950,10 @@ int w32_image_cache_source_attributes(struct process *p, struct ciuki_w32_compat
 }
 /* A relocated view for e: an existing variant whose base is free here, or
  * a new one relocated once for the base this process gets. */
-static int map_relocated(struct process *p, struct image_entry *e, const struct w32_image *im, uint32_t *address)
+static int map_relocated(struct process *p, struct image_entry *e, const struct w32_image *im, uint32_t *address,
+                         const char **failure)
 {
+    uint32_t refusals = w32_commit_refusals;
     for (unsigned i = 0; i < W32_IMAGE_CACHE_VARIANTS; i++) {
         struct image_variant *v = &e->variant[i];
         uint32_t base = v->base;
@@ -960,13 +962,24 @@ static int map_relocated(struct process *p, struct image_entry *e, const struct 
             *address = base;
             return 0;
         }
+        /* fx-commitwait: the view's credits were refused after the pagefile
+         * wait; a new copy would need even more commitment. */
+        if (v->section && w32_commit_refused_since(refusals)) {
+            *failure = "commit";
+            return -ENOMEM;
+        }
     }
     struct w32_object *copy = 0;
     int err = w32_image_section_clone(e->pristine, &copy);
     uint32_t base = 0;
-    if (!err)
+    *failure = "copy";
+    if (!err) {
         err = w32_image_view_map(p, copy, im, false, &base);
+        *failure = "map";
+    }
     if (err) {
+        if (w32_commit_refused_since(refusals))
+            *failure = "commit";
         w32_release(copy);
         return err;
     }
@@ -976,8 +989,10 @@ static int map_relocated(struct process *p, struct image_entry *e, const struct 
     err = w32_image_section_relocate(copy, im, base);
     if (err == -ENOEXEC)
         err = 0;
-    else if (err)
+    else if (err) {
+        *failure = w32_commit_refused_since(refusals) ? "commit" : "relocate";
         w32_image_view_unmap(p, base);
+    }
     else {
         /* A free variant slot, else the least recently used idle one;
          * with every variant mapped somewhere this one is not kept. */
@@ -1008,17 +1023,28 @@ static int map_relocated(struct process *p, struct image_entry *e, const struct 
 }
 /* W32_LDR_IMAGE|W32_LDR_CACHED: w32_loader_image's placement rules over
  * the cached sections (sections.c). */
-int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags)
+int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags,
+                          const char **failure)
 {
-    if (!p->w32)
+    const char *step = "image";
+    uint32_t refusals = w32_commit_refusals;
+    /* fx-commitwait round 2 (review F4): the early refusals are named too, so
+     * the loader's log never falls back to relocation-base-collision. */
+    if (!p->w32) {
+        if (failure)
+            *failure = "process";
         return -EINVAL;
+    }
     unsigned slot = ARRAY_SIZE(p->w32->ldr_pending);
     for (unsigned i = 0; i < ARRAY_SIZE(p->w32->ldr_pending); i++)
         if (p->w32->ldr_pending[i].entry && p->w32->ldr_pending[i].address == source &&
             p->w32->ldr_pending[i].bytes == bytes)
             slot = i;
-    if (slot == ARRAY_SIZE(p->w32->ldr_pending))
+    if (slot == ARRAY_SIZE(p->w32->ldr_pending)) {
+        if (failure)
+            *failure = "source"; /* no pending W32_LDR_HEADERS snapshot for these bytes */
         return -EINVAL;
+    }
     struct image_entry *e = p->w32->ldr_pending[slot].entry;
     p->w32->ldr_pending[slot] = (struct w32_image_pending){0}; /* our reference now */
     struct w32_image *im = w32_alloc(sizeof(*im));
@@ -1028,20 +1054,33 @@ int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, ui
         err = entry_image(e, im);
     bool datafile = !!(flags & W32_LDR_DATAFILE), builtin = !!(flags & W32_LDR_BUILTIN) && !datafile;
     uint32_t preferred = datafile ? 0 : im ? im->base : 0;
-    if (!err && *address != preferred && *address)
+    if (!err && *address != preferred && *address) {
         err = -EINVAL;
+        step = "address";
+    }
     bool fresh = false;
     if (!err && !(preferred && w32_image_view_present(p, preferred, im->bytes, e->digest))) {
         uint32_t base = preferred;
         err = w32_image_view_map(p, e->pristine, im, builtin, &base);
-        if (err && !datafile && !(flags & W32_LDR_EXACT) && !builtin && im->directories[11] && !(im->flags & 1))
-            err = map_relocated(p, e, im, &base);
+        step = err == -EEXIST ? "relocation-base-collision" : "map";
+        /* fx-commitwait: a refused commitment is no collision; a relocated
+         * copy would need more of it. */
+        bool refused = err && w32_commit_refused_since(refusals);
+        if (err && !refused && !datafile && !(flags & W32_LDR_EXACT) && !builtin && im->directories[11] &&
+            !(im->flags & 1))
+            err = map_relocated(p, e, im, &base, &step);
         fresh = !err;
         if (!err)
             preferred = base;
     }
-    if (!err)
+    if (!err) {
         err = w32_image_view_finish(p, im, preferred, fresh);
+        step = "map";
+    }
+    if (err && w32_commit_refused_since(refusals))
+        step = "commit";
+    if (err && failure)
+        *failure = step;
     if (!err && fresh && !builtin)
         w32_image_view_file(p, preferred, &e->key); /* fx-hlacc3: a loaded DLL's file is in use */
     if (!err) {

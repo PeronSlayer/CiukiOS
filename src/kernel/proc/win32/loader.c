@@ -18,7 +18,26 @@ static int loader_native_path(struct process *p, const char *name, char path[CIU
 extern void proc_update_image_used(struct process *,const char *) __attribute__((weak));
 /* fx-dllcache (imagecache.c); weak for the fixtures linking this file alone. */
 extern int w32_image_cache_headers(struct process *, const char *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak));
-extern int w32_image_cache_image(struct process *, uint32_t, uint32_t, uint32_t *, uint32_t) __attribute__((weak));
+extern int w32_image_cache_image(struct process *, uint32_t, uint32_t, uint32_t *, uint32_t, const char **) __attribute__((weak));
+/* fx-commitwait (sections.c): a section commitment of this task was refused
+ * after the pagefile wait since the counter read `before`. */
+extern uint32_t w32_commit_refusals __attribute__((weak));
+extern bool w32_commit_refused_since(uint32_t before) __attribute__((weak));
+static uint32_t commit_refusals(void) { return &w32_commit_refusals ? w32_commit_refusals : 0; }
+static bool commit_refused(uint32_t before) { return w32_commit_refused_since && w32_commit_refused_since(before); }
+/* fx-commitwait round 2 (review F4): a load failure without a named check:
+ * a refused commitment, a base that is taken (the only collision), memory,
+ * else the generic image step. */
+static const char *load_failure(int err, uint32_t refusals)
+{
+    return commit_refused(refusals) ? "commit" : err == -EEXIST ? "relocation-base-collision"
+                                               : err == -ENOMEM ? "memory" : "image";
+}
+/* Round 2 (review item 9): the Win32 error the application gets, as the SDK
+ * loader maps the status (sdk/win32/ldr/loader.c): ERROR_NOT_ENOUGH_MEMORY
+ * (8) for STATUS_NO_MEMORY, as Windows' LoadLibrary reports a refused
+ * commitment; ERROR_BAD_EXE_FORMAT (193) otherwise. */
+static uint32_t load_error(int err) { return w32_status(err) == W32_STATUS_NO_MEMORY ? 8u : 193u; }
 /* fx-dllcache2 (imagecache.c); weak as above. */
 extern int w32_image_cache_exec_open(struct px_node *, const struct security_subject *, const char *,
                                      struct ciuki_file *) __attribute__((weak));
@@ -159,10 +178,16 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
         return status ? status : v.error ? W32_STATUS_INVALID_PARAMETER : 0;
     }
     if (a->action == W32_LDR_IMAGE && (a->flags & W32_LDR_CACHED)) {
-        int err = w32_image_cache_image ? w32_image_cache_image(p, a->source, a->bytes, &a->address, a->flags)
+        const char *failure = 0;
+        uint32_t refusals = commit_refusals();
+        int err = w32_image_cache_image ? w32_image_cache_image(p, a->source, a->bytes, &a->address, a->flags, &failure)
                                         : -EINVAL;
-        if (err) /* as the snapshot path: the image itself was validated at its miss */
-            klog("[win32] load pid=%u check=relocation-base-collision error=193", p->pid);
+        /* The image itself was validated at its miss. fx-commitwait: the step
+         * that failed, as im->failure names the uncached check (a refused
+         * commitment was reported as relocation-base-collision before). */
+        if (err)
+            klog("[win32] load pid=%u check=%s error=%u", p->pid, failure ? failure : load_failure(err, refusals),
+                 load_error(err));
         if (p->w32) { p->w32->ldr_images++; p->w32->ldr_image_cycles += loader_cycles() - cost_start; }
         return w32_status(err);
     }
@@ -190,12 +215,14 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
         if (!im)
             err = -ENOMEM;
         else {
+            uint32_t refusals = commit_refusals();
             err = w32_pe_validate(&file, im);
             if (!err)
                 err = w32_loader_image(p, &file, im, &a->address, a->flags);
+            /* fx-commitwait: a refused commitment is named, not a collision. */
             if (err)
-                klog("[win32] load pid=%u check=%s error=193", p->pid,
-                     im->failure ? im->failure : "relocation-base-collision");
+                klog("[win32] load pid=%u check=%s error=%u", p->pid,
+                     im->failure ? im->failure : load_failure(err, refusals), load_error(err));
             w32_free(im, sizeof(*im));
         }
         ua_unpin(p->memory, &pin);

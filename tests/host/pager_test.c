@@ -18,7 +18,8 @@ uint64_t cpu_path_clock(void)
     return (uint64_t)t * (1000000000u / CLOCKS_PER_SEC);
 }
 uint64_t ktime_cycles(void) { return cpu_path_clock(); }
-void kwait_wake_irq(struct kwait *q, bool io) { (void)q; (void)io; }
+static unsigned irq_wakes; /* fx-commitwait: pager_anticipate's manager wake */
+void kwait_wake_irq(struct kwait *q, bool io) { (void)q; (void)io; irq_wakes++; }
 void kwait_wake_all(struct kwait *q) { (void)q; }
 struct block_cache { int unused; };
 void cache_reclaim_step(struct block_cache *c, bool speculative, struct reclaim_result *r)
@@ -41,6 +42,7 @@ static struct {
     unsigned fail_write_from, fail_write_count, fail_read_from, fail_read_count, eagain;
     int grow_error, shrink_error, open_error;
     bool fragment, readonly, busy, detached;
+    bool counting; /* fx-commitwait round 2: the volume still counts its free clusters */
     void (*during)(struct pager_io *);
     struct pager_io *pending[4];
     bool cancelled[4];
@@ -126,6 +128,12 @@ static int d_reattach(void *ctx) { (void)ctx; disk.detached = false; return 0; }
 static const struct pager_backend fake = { .open = d_open, .grow = d_grow, .shrink = d_shrink, .space = d_space,
     .submit = d_submit, .wait = d_wait, .cancel = d_cancel, .idle = d_idle, .writable = d_writable,
     .detach = d_detach, .reattach = d_reattach };
+/* fx-commitwait round 2: a backend whose free count is an upper bound while
+ * the volume counts (FAT after mount: pagefile.c pf_space_exact). */
+static bool d_space_exact(void *ctx) { (void)ctx; return !disk.counting; }
+static const struct pager_backend counting = { .open = d_open, .grow = d_grow, .shrink = d_shrink, .space = d_space,
+    .space_exact = d_space_exact, .submit = d_submit, .wait = d_wait, .cancel = d_cancel, .idle = d_idle,
+    .writable = d_writable, .detach = d_detach, .reattach = d_reattach };
 
 /* ---- task model ---- */
 static struct task reclaim_task, pager_task, manager_task, task_b;
@@ -819,6 +827,144 @@ static void commit_batch(void)
     finish_process(&u);
     CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit && ledger_reconcile());
 }
+/* fx-commitwait: an admission that leaves less than one extent of headroom
+ * wakes the manager at once (pager_anticipate) instead of at its next 1 s
+ * deadline, so the next large admission (an 840-page relocated DLL clone,
+ * a 32 MB VirtualAlloc) finds the extent published; Windows 98 grows its
+ * swap file on demand (Resource Kit ch. 26, KB Q128327). Weak: a parent
+ * build of this test links without them and fails its checks. */
+void pager_anticipate(void) __attribute__((weak));
+uint32_t pager_growable_pages(void) __attribute__((weak));
+static void commit_anticipation(void)
+{
+    start(128, 4096, 2048, false);
+    manager();
+    uint32_t extents = pager.extents;
+    int64_t headroom = ledger_commit_headroom();
+    CHECK(headroom > 2 * (int64_t)PAGER_EXTENT_SLOTS);
+    CHECK(!pager_manager_ready(g_ticks));
+    pager.workers = true; unsigned wakes = irq_wakes;
+    if (pager_anticipate) pager_anticipate();
+    pager.workers = false;
+    CHECK(irq_wakes == wakes); /* more than one extent of headroom: nothing to do */
+    uint32_t charged = (uint32_t)(headroom - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged) && ledger_commit_headroom() == 100);
+    CHECK(pager_manager_ready(g_ticks)); /* the worker's predicate holds now */
+    pager.workers = true;
+    if (pager_anticipate) pager_anticipate();
+    pager.workers = false;
+    CHECK(irq_wakes == wakes + 1);
+    manager(); /* the woken step publishes one extent (its state frame comes from RAM) */
+    CHECK(pager.extents == extents + 1 && ledger_commit_headroom() >= 100 + (int64_t)PAGER_EXTENT_SLOTS - 8);
+    CHECK(ledger_commit(MM_USER_SHARED, 840)); /* the clone: admitted without a wait */
+    charged += 840;
+    /* Refused growth (disk full) is not anticipated for GROW_RETRY_MS: the
+     * predicate never holds over a step that cannot progress. */
+    disk.grow_error = -PAGER_ENOSPC;
+    manager();
+    CHECK(pager.grow_blocked && !pager_manager_ready(g_ticks) && !pager_manager_ready(pager.grow_retry + GROW_RETRY_MS - 1));
+    pager.workers = true; wakes = irq_wakes;
+    if (pager_anticipate) pager_anticipate();
+    pager.workers = false;
+    CHECK(irq_wakes == wakes);
+    disk.grow_error = 0; g_ticks += GROW_RETRY_MS; manager(); CHECK(!pager.grow_blocked);
+    /* A 32 MB VirtualAlloc (8192 pages) with 100 pages of headroom: one
+     * admission, the pagefile grows by two extents first. */
+    int64_t short_by = ledger_commit_headroom() - 100;
+    CHECK(short_by >= 0 && ledger_commit(MM_USER_SHARED, (uint32_t)short_by));
+    charged += (uint32_t)short_by;
+    extents = pager.extents;
+    struct uaddr u; CHECK(!ua_init(&u, &u));
+    uint64_t before_commit = snapshot().commit_ram[MM_USER_PRIVATE];
+    CHECK(!ua_map_at(&u, CIUKI_MMAP_BASE, 8192 * PAGE_SIZE, 3, 3, UA_ANON, 0));
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 8192 && pager.extents >= extents + 2);
+    finish_process(&u);
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    CHECK(ledger_reconcile());
+    printf("PASS fx-commitwait anticipation: headroom below one extent wakes the manager at once (wakes=%u), "
+           "the 840-page clone is admitted without a wait, the 32 MB commit grows %u extents\n",
+           irq_wakes - wakes + 1, pager.extents - extents);
+}
+/* fx-commitwait round 2 (review F7, F8): the admission itself (ledger_admit,
+ * ciuki/commit.h) wakes the manager once it leaves less than one extent of
+ * headroom; the case above drives pager_anticipate directly. An invalid
+ * owner is refused before any wait or wake: no growth can admit it. */
+static void commit_admit_anticipates(void)
+{
+    start(128, 4096, 2048, false);
+    manager();
+    int64_t headroom = ledger_commit_headroom();
+    CHECK(headroom > 2 * (int64_t)PAGER_EXTENT_SLOTS);
+    uint32_t charged = (uint32_t)(headroom - 100);
+    pager.workers = true; unsigned wakes = irq_wakes;
+    CHECK(ledger_admit(MM_USER_SHARED, charged, false) && ledger_commit_headroom() == 100);
+    CHECK(irq_wakes == wakes + 1);
+    CHECK(!ledger_admit(MM_OWNERS, 1, true) && irq_wakes == wakes + 1 && ledger_commit_headroom() == 100);
+    pager.workers = false;
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    CHECK(ledger_reconcile());
+    printf("PASS fx-commitwait admission: ledger_admit wakes the manager below one extent of headroom, "
+           "an invalid owner is refused without a wait\n");
+}
+/* The growable part of commit: exactly what grow_one will publish before
+ * the disk reserve (max(16 MiB, 5 %)) or the extent limit stops it; zero
+ * while growth is blocked or the disk was never sampled. */
+static void commit_growable(void)
+{
+    CHECK(pager_growable_pages);
+    if (!pager_growable_pages) return;
+    const uint64_t free_mib[] = { 300, 2048 };
+    for (unsigned c = 0; c < 2; c++) {
+        start(128, 4096, free_mib[c], false);
+        manager();
+        uint64_t f = disk.free_bytes, reserve = disk_reserve(disk.capacity);
+        uint32_t expected = 0;
+        for (uint32_t x = pager.extents; x < PAGER_MAX_EXTENTS && f >= reserve + PAGER_EXTENT_BYTES; x++) {
+            f -= PAGER_EXTENT_BYTES; expected += PAGER_EXTENT_SLOTS;
+        }
+        uint32_t growable = pager_growable_pages(), capacity = pager.capacity;
+        CHECK(growable == expected && growable);
+        pager.want = PAGER_MAX_EXTENTS;
+        for (unsigned i = 0; i < 2 * PAGER_MAX_EXTENTS && !pager.grow_blocked && pager.extents < PAGER_MAX_EXTENTS; i++) {
+            g_ticks += 1000; manager();
+            CHECK(pager_growable_pages() == expected - (pager.capacity - capacity)); /* follows each growth */
+        }
+        CHECK(pager.capacity - capacity == growable);
+        CHECK(!pager_growable_pages());
+        pager.want = 0;
+        printf("PASS fx-commitwait growable pagefile (%llu MiB free): %u pages promised, %u published before %s\n",
+               (unsigned long long)free_mib[c], growable, pager.capacity - capacity,
+               pager.grow_blocked ? "the disk reserve" : "the extent limit");
+    }
+}
+/* fx-commitwait round 2 (review F6): early after boot FAT's free-cluster
+ * count is still running and vfs_free_space answers an upper bound. Call 76
+ * must not count pagefile extents the disk may not hold: the growable part
+ * is 0 before the first sample and while the count is not final, and is
+ * counted within PAGER_SPACE_RETRY_MS once it is. */
+static void commit_growable_counting(void)
+{
+    if (!pager_growable_pages) return;
+    start(128, 4096, 2048, false);
+    pager_reset();
+    disk.counting = true;
+    CHECK(!pager_attach(&counting, &disk));
+    pager_bootstrap_complete();
+    CHECK(!pager_growable_pages()); /* never sampled */
+    manager();                      /* opens the store */
+    manager();                      /* samples: an upper bound only */
+    CHECK(pager.opened && pager.state == PAGER_ACTIVE && !pager_growable_pages());
+    g_ticks += PAGER_SPACE_RETRY_MS; manager();
+    CHECK(!pager_growable_pages()); /* still counting */
+    disk.counting = false;
+    manager();                      /* within PAGER_SPACE_RETRY_MS: not sampled again yet */
+    CHECK(!pager_growable_pages());
+    g_ticks += PAGER_SPACE_RETRY_MS; manager();
+    uint32_t growable = pager_growable_pages();
+    CHECK(growable > 0 && growable % PAGER_EXTENT_SLOTS == 0);
+    printf("PASS fx-commitwait growable pagefile while FAT counts: 0 before the first sample and while the free "
+           "count is a bound, %u pages %u ms after it is final\n", growable, PAGER_SPACE_RETRY_MS);
+}
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -826,7 +972,7 @@ int main(void)
     held = calloc(512u * 256u, sizeof(*held)); CHECK(held);
     manual_limits(); boot_order(); profile(128); profile(256); profile(512);
     exhaustion(); io_failures(); prewrite_demand(); races(); order_control(); reboot(); bounds();
-    keep_maxima(); commit_batch();
+    keep_maxima(); commit_batch(); commit_anticipation(); commit_admit_anticipates(); commit_growable(); commit_growable_counting();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
            checks, worst_out_us, worst_in_us, worst_slice_us);

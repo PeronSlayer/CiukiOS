@@ -7,6 +7,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/commit.h>
 #include <ciuki/kpages.h>
 #include <ciuki/kmod.h>
 #include <ciuki/keyed_attempt.h>
@@ -42,7 +43,11 @@ int kmod_plat_read(const char *name, uint32_t expect_size, const uint8_t sha[32]
 void kmod_plat_buffer_free(uint8_t *buf, uint32_t size) { kpages_free_owner(buf, size, MM_MODULE); }
 
 /* ---- memory (KM6) ---- */
-bool kmod_plat_commit(uint32_t pages) { return !ledger_commit || ledger_commit(MM_MODULE, pages); }
+/* fx-commitwait: the shared admission, so a load may wait for the pagefile
+ * instead of failing. Round 2 (review F1): the waiting form runs before
+ * kmod_bind takes kmod_lock (the manifest's page counts are known there);
+ * under the lock only the non-sleeping form is used. */
+bool kmod_plat_commit(uint32_t pages, bool wait) { return ledger_admit(MM_MODULE, pages, wait); }
 void kmod_plat_uncommit(uint32_t pages) { if (ledger_promise && pages) ledger_promise(MM_MODULE, 0, -(int32_t)pages); }
 static uint32_t claim_run(uint32_t phys, uint32_t pages)
 {

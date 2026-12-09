@@ -32,6 +32,7 @@
 #include <ciuki/bootlog.h>
 #include <ciuki/selftest.h>
 #include <ciuki/ledger.h>
+#include <ciuki/pager.h>
 #include <ciuki/mm.h>
 #include <ciuki/display.h>
 #include <ciuki/kmod.h>
@@ -48,6 +49,7 @@
 #pragma weak kmod_binding_state
 #pragma weak ledger_snapshot
 #pragma weak ledger_commit_headroom
+#pragma weak pager_growable_pages
 #pragma weak display_fullscreen_active
 #pragma weak display_present_active
 #pragma weak grants_console_snapshot
@@ -971,9 +973,14 @@ int devices_query(uint32_t address, uint32_t bytes)
         uint32_t flags=irq_save();
         ledger_snapshot(&memory);
         grants_console_snapshot(&console);
+        /* fx-commitwait: commit still available includes the swap file the
+         * disk can still hold. Windows 98's swap file grows on demand, so an
+         * allocation within it waits for the growth and succeeds; "Out of
+         * memory" belongs to the state where the swap file cannot grow. */
+        int64_t growable=pager_growable_pages ? (int64_t)pager_growable_pages() : 0;
         struct ciuki_resource_status out = {
             .version=CIUKI_RESOURCE_STATUS_VERSION, .size=sizeof(out),
-            .commit_available_pages=ledger_commit_headroom(),
+            .commit_available_pages=ledger_commit_headroom()+growable,
             .free_pages=memory.zone[ZONE_NORMAL].free, .low_pages=memory.low, .high_pages=memory.high,
             .pressure=memory.pressure, .reclaim_episodes=memory.reclaim_episodes,
             .reclaim_stalls=memory.reclaim_stalls,

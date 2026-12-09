@@ -627,6 +627,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
     "$root/tests/host/pager_test.c" -o "$out/pager_test"
 "$out/pager_test"
+# fx-commitwait: every task-context commit admission goes through ledger_admit
+# (waits for the pagefile to grow before it refuses, Windows 98 dynamic swap file).
+python3 -B -m unittest discover -s "$root/tests/host" -p test_commit_admission.py
 
 # fx-q3kernel: the kernel formatter (flags, width, precision, '*') against
 # libc, and every format string in src/kernel uses only what it implements.

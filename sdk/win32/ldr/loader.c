@@ -696,10 +696,18 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 w32_diag("load", name, "relocated-from-system-range");
                 preferred = 0;
             }
+            uint32_t status = 0;
             void *image = l->services->image
-                ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0))
+                ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0),
+                                     &status)
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);
-            if (!image)
+            /* fx-commitwait round 2: a kernel refusal for memory (its
+             * commitment, after the pagefile could not grow) is
+             * ERROR_NOT_ENOUGH_MEMORY, as Windows' LoadLibrary reports it
+             * (LdrLoadDll STATUS_NO_MEMORY); 193 stays for the image. */
+            if (!image && status == (uint32_t)STATUS_NO_MEMORY)
+                ok = error(l, 8, "image-memory", name, 0);
+            else if (!image)
                 ok = error(l, 193, "relocation-base-collision", name, 0);
             else {
                 m->pe.image = image;

@@ -183,6 +183,14 @@ static int pf_space(void *ctx, uint64_t *free, uint64_t *capacity)
 }
 static uint32_t pf_allocation_unit(void *ctx)
 { return ((struct pagefile *)ctx)->cluster_bytes; }
+/* fx-commitwait round 2: FAT's free-cluster count is an upper bound until its
+ * background count ends (vfs_free_space_known); the pager counts no growable
+ * commit before that. */
+static bool pf_space_exact(void *ctx)
+{
+    struct pagefile *pf = ctx;
+    return pf->open && vfs_free_space_known(&pf->table, pf->drive);
+}
 static struct blkdev *physical(struct pagefile *pf, uint64_t *lba)
 {
     struct blkdev *d = pf->target;
@@ -273,6 +281,7 @@ int pagefile_reattach(void *ctx)
 }
 const struct pager_backend pagefile_backend = {
     .open = pf_open, .grow = pf_grow, .shrink = pf_shrink, .space = pf_space, .allocation_unit = pf_allocation_unit,
+    .space_exact = pf_space_exact,
     .submit = pf_submit, .wait = pf_wait, .cancel = pf_cancel, .idle = pf_idle,
     .writable = pf_writable, .close = pagefile_close, .detach = pagefile_detach,
     .reattach = pagefile_reattach,

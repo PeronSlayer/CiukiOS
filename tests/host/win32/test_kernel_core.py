@@ -22,6 +22,24 @@ def last_enumerator(header, enum):
     return re.findall(r'\b(W32_[A-Z0-9_]+)\b(?:\s*=[^,]*)?\s*,?', body)[-1]
 
 
+COMMITWAIT_LINES = (
+    'PASS fx-commitwait image cache: 840-page relocated clone with 64 pages of headroom loads',
+    'PASS fx-commitwait VirtualProtect: a copy-on-write credit beyond RAM grows the pagefile',
+    'PASS fx-commitwait image cache: a store that cannot grow refuses the clone, logged check=commit',
+    'PASS fx-commitwait CreateFileMapping/MapViewOfFile(COPY)/VirtualAlloc 32 MB',
+    'PASS fx-commitwait: a pagefile that cannot grow refuses the section and the view',
+    'PASS fx-commitwait paged section read: the page-in commitment waits with the section lock released',
+    'PASS fx-commitwait paged view fault: the page-in commitment waits with the section lock released',
+    'PASS fx-commitwait paged view fault: a store that cannot grow refuses the page-in',
+    # Round 2 (review F2, F3, F5, F7).
+    'PASS fx-commitwait KUSER_SHARED_DATA: two first mappings during the pagefile wait share one section',
+    'PASS fx-commitwait image cache: an exact load at a taken base is a collision (error 193) before any commit wait',
+    'PASS fx-commitwait paged section read: after the wait the page another reader read is used, a removed medium',
+    'PASS fx-commitwait paged view fault: the wait holds neither the section lock nor the view',
+    'PASS fx-commitwait paged view fault: VirtualProtect and the view\'s unmap run during the wait',
+)
+
+
 class KernelCoreTests(unittest.TestCase):
     def test_native_desktop_connection(self):
         result = subprocess.run([str(self.program), '--stock-native-desktop'], capture_output=True,
@@ -116,7 +134,20 @@ class KernelCoreTests(unittest.TestCase):
         # RemoveDirectory 170); the paged EXE's check runs inside 'PASS fx-peimage idle'.
         for line in ('PASS fx-vcachefix EXE and DLL', 'PASS fx-vcachefix DOS program'):
             self.assertIn(line,result.stdout)
+        for line in COMMITWAIT_LINES:
+            self.assertIn(line,result.stdout)
         print(result.stdout,end='')
+
+    def test_commitwait(self):
+        # fx-commitwait: every Win32 commit admission waits for the pagefile to grow before it
+        # refuses (Windows 98 dynamic swap file); a refusal is logged check=commit, not
+        # relocation-base-collision (trial: an 840-page relocated DLL clone, Half-Life vgui2).
+        result = subprocess.run([str(self.program), '--commitwait'], capture_output=True,
+                                text=True, env=self.env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        for line in COMMITWAIT_LINES:
+            self.assertIn(line, result.stdout)
+        print(result.stdout, end='')
 
     def test_w32wake_targeted_wakes(self):
         # fx-w32wake: which sleeper each kernel event makes runnable (every waiter class
