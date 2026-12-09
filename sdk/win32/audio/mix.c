@@ -102,35 +102,108 @@ uint32_t wa_event(struct wa_engine *e, const struct wa_event *v) {
   e->events[(e->callback_head + e->callback_count++) % WA_CALLBACKS] = *v;
   return 0;
 }
+/* fx-dsnotify: position tables are sorted (wa_notify_sort), as Wine 10.0
+ * dlls/dsound/buffer.c IDirectSoundNotifyImpl_SetNotificationPositions sorts
+ * its copy (notify_compar) for the mixer's search (mixer.c
+ * DSOUND_CheckEvent). A bottom-up merge sort keeps declaration order for
+ * equal offsets in O(n log n) for up to DSBNOTIFICATIONS_MAX positions. */
+void wa_notify_sort(struct wa_notify *v, struct wa_notify *scratch,
+                    uint32_t n) {
+  struct wa_notify *from = v, *to = scratch;
+  for (uint32_t width = 1; width < n; width *= 2) {
+    for (uint32_t lo = 0; lo < n; lo += 2 * width) {
+      uint32_t mid = n - lo > width ? lo + width : n;
+      uint32_t hi = n - mid > width ? mid + width : n;
+      uint32_t a = lo, b = mid, k = lo;
+      while (a < mid && b < hi)
+        to[k++] = from[b].offset < from[a].offset ? from[b++] : from[a++];
+      while (a < mid)
+        to[k++] = from[a++];
+      while (b < hi)
+        to[k++] = from[b++];
+    }
+    struct wa_notify *t = from;
+    from = to;
+    to = t;
+    if (width > UINT32_MAX / 2)
+      break;
+  }
+  if (from != v)
+    w32_copy(v, from, n * sizeof(*v));
+}
+uint32_t wa_notify_lower(const struct wa_notify *v, uint32_t n,
+                         uint32_t offset) {
+  uint32_t lo = 0, hi = n;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (v[mid].offset < offset)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo;
+}
 /* Stable insertion order: rendering frame, source registration slot, offset
  * declaration order; stop follows crossed offsets, wave DONE follows last PCM.
- */
-static void notify(struct wa_engine *e, struct wa_source *s, uint32_t from,
-                   uint32_t advance, int stop, uint64_t due) {
-  if (!s->notifications)
-    return; /* both loops below only match declared offsets */
+ * fx-dsnotify: the bytes from+1 .. from+advance (modulo the buffer) are walked
+ * as at most one segment per buffer wrap; each segment's positions are found
+ * by binary search in the sorted table, so their temporal order is offset
+ * order and equal offsets keep declaration order. With EMIT clear nothing is
+ * queued: the count is what wa_render reserves before the frame. */
+static uint32_t notify(struct wa_engine *e, const struct wa_source *s,
+                       uint32_t from, uint32_t advance, int stop, uint64_t due,
+                       int emit) {
+  uint32_t n = s->notifications, count = 0;
+  if (!n)
+    return 0; /* both walks below only match declared offsets */
+  const struct wa_notify *v = s->notify;
   uint32_t bytes = s->samples ? s->samples->bytes : 0;
-  /* Temporal crossing order, declaration order for identical offsets. */
-  for (uint32_t step = 1; bytes && step <= advance; step++) {
-    uint32_t at = (from + step) % bytes;
-    for (unsigned k = 0; k < s->notifications; k++)
-      if (s->notify[k].offset == at) {
-        struct wa_event v = {.due = due,
+  uint32_t finite = wa_notify_lower(v, n, WA_STOP);
+  if (bytes && advance && finite) {
+    /* from < bytes <= DSBSIZE_MAX: no wide division on the i686 worker. */
+    uint32_t at = (from + 1) % bytes, left = advance;
+    while (left) {
+      uint32_t len = bytes - at < left ? bytes - at : left;
+      uint32_t k = wa_notify_lower(v, finite, at);
+      uint32_t end = wa_notify_lower(v, finite, at + len);
+      count += end - k;
+      for (; emit && k < end; k++) {
+        struct wa_event x = {.due = due,
                              .handle = s->handle,
-                             .callback = {.target = s->notify[k].event,
+                             .callback = {.target = v[k].event,
                                           .kind = WA_CALLBACK_EVENT}};
-        wa_event(e, &v);
+        wa_event(e, &x);
       }
+      left -= len;
+      at = 0;
+    }
   }
-  if (stop)
-    for (unsigned k = 0; k < s->notifications; k++)
-      if (s->notify[k].offset == WA_STOP) {
-        struct wa_event v = {.due = due,
-                             .handle = s->handle,
-                             .callback = {.target = s->notify[k].event,
-                                          .kind = WA_CALLBACK_EVENT}};
-        wa_event(e, &v);
-      }
+  if (stop) {
+    count += n - finite;
+    for (uint32_t k = finite; emit && k < n; k++) {
+      struct wa_event x = {.due = due,
+                           .handle = s->handle,
+                           .callback = {.target = v[k].event,
+                                        .kind = WA_CALLBACK_EVENT}};
+      wa_event(e, &x);
+    }
+  }
+  return count;
+}
+/* fx-dsnotify: the events the next frame() of S queues, computed as frame()
+ * advances (same early returns, quotient and stop test), so wa_render
+ * reserves exactly what the frame needs. The previous worst case
+ * (positions x buffer wraps per frame) exceeded the WA_CALLBACKS queue for
+ * any table above 512 positions and stalled the renderer for good. */
+static uint32_t crossings(const struct wa_engine *e, const struct wa_source *s) {
+  if (s->wave || !s->notifications || !s->samples || !s->format.align)
+    return 0;
+  uint32_t total = s->samples->bytes / s->format.align;
+  if (!total || s->frame >= total)
+    return 0;
+  uint32_t advance = (s->fraction + s->frequency) / e->rate;
+  return notify(0, s, s->frame * s->format.align, advance * s->format.align,
+                !s->looping && s->frame + advance >= total, 0, 0);
 }
 void wa_stop(struct wa_engine *e, struct wa_source *s) {
   if (s->playing || s->end_frame > e->consumed) {
@@ -140,7 +213,7 @@ void wa_stop(struct wa_engine *e, struct wa_source *s) {
     s->frame = s->heard;
     s->fraction = s->heard_fraction;
     s->epoch++;
-    notify(e, s, 0, 0, 1, e->consumed);
+    notify(e, s, 0, 0, 1, e->consumed, 1);
   }
 }
 void wa_position(struct wa_source *s, uint32_t byte) {
@@ -325,7 +398,7 @@ static void frame(struct wa_engine *e, struct wa_source *s, int32_t out[2],
     s->header_frame = s->frame;
   } else {
     int stop = !s->looping && s->frame >= total;
-    notify(e, s, from, advance * s->format.align, stop, due);
+    notify(e, s, from, advance * s->format.align, stop, due, 1);
     if (s->frame >= total) {
       s->frame = s->looping ? s->frame % total : 0;
       if (stop) {
@@ -350,38 +423,37 @@ static int32_t line_scale(int32_t v, uint32_t gain) {
 uint32_t wa_render(struct wa_engine *e, int16_t *out, uint32_t n) {
   n = min(n, WA_QUANTUM);
   struct wa_source *list[WA_SOURCES];
-  uint16_t slot[WA_SOURCES], repeats[WA_SOURCES];
+  uint16_t slot[WA_SOURCES];
   uint32_t gain[WA_SOURCES][2];
   unsigned count = 0;
   for (unsigned k = 0; k < WA_SOURCES; k++) {
     struct wa_source *s = e->sources[k];
     if (!s)
       continue;
-    uint32_t r = 1;
-    uint32_t frames = s->samples && s->format.align ?
-        s->samples->bytes / s->format.align : 0;
-    if (frames)
-      r += (s->frequency + e->rate - 1) / e->rate / frames;
     unsigned route = s->route < 3 ? s->route : 0;
     list[count] = s;
     slot[count] = (uint16_t)k;
-    repeats[count] = (uint16_t)(r > 0xffffu ? 0xffffu : r);
     gain[count][0] = e->line_gain[route][0];
     gain[count][1] = e->line_gain[route][1];
     count++;
   }
   uint32_t master[2] = {e->volume[0], e->volume[1]};
   uint32_t i;
-  for (i = 0; i < n; i++) { /* Worst case reserve covers every source's offsets
-                               and wave heads. */
+  for (i = 0; i < n; i++) { /* The reserve covers the positions each source
+                               crosses in this frame and its wave heads. */
     uint32_t reserve = 0;
     for (unsigned j = 0; j < count; j++) {
       struct wa_source *s = list[j];
       if (s->playing && !s->paused)
-        reserve += s->notifications * repeats[j] +
+        reserve += crossings(e, s) +
                    (s->wave ? s->header_count - s->header_at : 0);
     }
-    if (reserve > WA_CALLBACKS - e->callback_count)
+    /* fx-dsnotify: a frame that needs more than the whole queue (positions
+     * crowded closer than one frame's advance) renders once the queue is
+     * empty, keeping the first WA_CALLBACKS events, instead of stalling
+     * every source of the process for good. */
+    if (reserve > WA_CALLBACKS - e->callback_count &&
+        (e->callback_count || reserve <= WA_CALLBACKS))
       break;
     int32_t sum[2] = {0, 0};
     uint64_t due = e->accepted + e->pending_frames + i + 1;

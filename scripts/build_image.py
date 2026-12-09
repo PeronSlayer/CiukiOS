@@ -45,7 +45,7 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fon
                "/system/dos/bases/",  # fx-dosrebase: immutable journal bases
                "/system/areatest/", "/system/win16/", "/windows/hh.exe", "/windows/winhlp32.exe", "/windows/wscript.exe",
                "/windows/twain_32.dll", "/system/dos4gw.exe", "/system/licenses/",   # 2026-11-19: system payloads updates never refreshed (area self-test manifest missing on the trial machine)
-               "/system/soundfonts/fluidr3_ciuki.sf2") + tuple(
+               "/system/soundfonts/fluidr3_ciuki.sf2", "/system/soundfonts/fluidr3_ciuki.dls") + tuple(
                    row["path"].casefold() for row in json.loads((ROOT / "config/stockapps.json").read_text())["programs"])
 # Optional/user banks are outside the mandatory baseline.
 IMAGE_BYTES = 512 * 1024 * 1024
@@ -1471,7 +1471,33 @@ def soundfont_payloads(folder=None, *, optional=False):
     for name in (() if optional else ("LICENSE-FluidR3.txt", "AUTHORS-FluidR3.txt")):
         require((folder/name).is_file(), "FluidR3 licence/author notice missing")
         sources["/system/licenses/"+name]=folder/name
+    if not optional:
+        sources.update(gm_collection_payload(folder, record))
     return sources, record
+
+
+GM_COLLECTION = "/system/SoundFonts/FluidR3_Ciuki.dls"
+
+
+def gm_collection_payload(folder, inventory):
+    """fx-dxextras: the DirectMusic default GM collection, the DLS conversion
+    of the reduced bank (assets/audio/soundfonts/sf2dls.py, record dls.json).
+    Its Win32 path is the GMFilePath the w32srv defaults write
+    (sdk/win32/include/w32/dxlevel.h W32_DX_GM_COLLECTION_PATH)."""
+    record_path=folder/"dls.json"
+    require(record_path.is_file(), "DirectMusic GM collection missing: run assets/audio/soundfonts/sf2dls.py")
+    dls=json.loads(record_path.read_text())
+    reduced=next(b for b in inventory["banks"] if b["file"]=="FluidR3_Ciuki.sf2")
+    require(dls.get("schema")==1 and dls.get("file")=="FluidR3_Ciuki.dls" and dls.get("license")=="MIT" and
+            dls.get("input_sha256")==reduced["sha256"] and dls.get("archive_sha256")==inventory["archive_sha256"] and
+            dls.get("gm_programs")==128 and dls.get("drum_kits",0)>=1 and dls.get("bytes",0)<=32*1024*1024,
+            "DirectMusic GM collection record")
+    path=folder/dls["file"]
+    require(path.is_file() and path.stat().st_size==dls["bytes"] and sha256(path)==dls["sha256"], "DirectMusic GM collection size/hash")
+    header=(ROOT/"sdk/win32/include/w32/dxlevel.h").read_text()
+    win32=re.search(r'#define W32_DX_GM_COLLECTION_PATH "([^"]+)"', header)[1].replace("\\\\","\\")
+    require(win32.casefold()==("C:"+GM_COLLECTION.replace("/","\\")).casefold(), "GMFilePath and the staged GM collection differ")
+    return {GM_COLLECTION: path}
 
 
 def win32_payloads(folder=None):

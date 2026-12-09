@@ -186,6 +186,14 @@ COMPONENT_INSTALL_AT(msi_install,"Software\\CiukiOS\\Components\\MSI",msi_defaul
  * keys are HKLM paths. The DirectX 8.1 redistributable registers the same
  * DLLs (dxdllreg.inf). Values a hive already has are kept. */
 COMPONENT_INSTALL_AT(dx81_install,"Software\\CiukiOS\\Components\\DirectX81",dx81_defaults,"",1)
+/* fx-dxextras: the DirectMusic default GM collection (w32/dxlevel.h
+ * W32_DX_GM_COLLECTION_PATH), the free FluidR3 DLS conversion. Wine 10.0
+ * dlls/dmloader/loader.c get_default_gm_path reads this value for
+ * GUID_DefaultGMCollection; the DirectX redistributable writes it for its
+ * gm.dls (directx.inf [add98.reg]). A value a hive already has is kept. */
+static const struct { const char *key, *name, *value; } dmusic_gm_defaults[] = {
+    {"Software\\Microsoft\\DirectMusic", "GMFilePath", W32_DX_GM_COLLECTION_PATH}};
+COMPONENT_INSTALL_AT(dmusic_gm_install,"Software\\CiukiOS\\Components\\DirectMusicGM",dmusic_gm_defaults,"",1)
 /* fx-inst-sysfacts: the Windows 98 SE facts installers read, delivered as a
  * component so that an installed hive gets them too (ensure() seeds only a
  * new hive: a fact added later never reached an existing system). Values a
@@ -393,7 +401,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!iso_install(s)||!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!stockapps_install(s)||!msi_install(s)||!crypto_install(s)||!dx81_install(s))return 0;
+    if(!iso_install(s)||!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!stockapps_install(s)||!msi_install(s)||!crypto_install(s)||!dx81_install(s)||!dmusic_gm_install(s))return 0;
     static const char *const both_classes[]={
         "Software\\Classes\\CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32",
         "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",

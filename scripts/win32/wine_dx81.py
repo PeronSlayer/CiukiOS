@@ -65,8 +65,9 @@ LICENSE = 'LGPL-2.1-or-later'
 # Wine 10.0 loader/wine.inf.in [DirectX] rows for the components this lane
 # adds (HKLM paths). DirectMusic's IDirectMusic8::GetDefaultPort reads
 # DefaultOutputPort (dlls/dmusic/dmusic.c); the DirectX 8.1 dmusic.inf writes
-# the same SoftwareSynths description. Not written: GMFilePath (wine.inf
-# names %12%\gm.dls; the image has no gm.dls, a decision for the owner) and
+# the same SoftwareSynths description. Not written here: GMFilePath (wine.inf
+# names %12%\gm.dls; fx-dxextras: apps/w32srv/defaults.c dmusic_gm_install
+# points it at the shipped free FluidR3 DLS, never Microsoft's gm.dls) and
 # the classic DirectPlay TCP/IP "NATHelp" value (absent from the DirectX 8.1
 # INFs and read by no Wine 10.0 module).
 WINE_INF_ROWS = (

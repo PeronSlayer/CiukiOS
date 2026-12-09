@@ -90,7 +90,10 @@ class RecordTests(unittest.TestCase):
         self.assertIn('#include "dx81_defaults.inc"', defaults)
         self.assertIn('COMPONENT_INSTALL_AT(dx81_install,"Software\\\\CiukiOS\\\\Components\\\\DirectX81",dx81_defaults,"",1)',
                       defaults)
-        self.assertIn('||!dx81_install(s))return 0;', defaults)
+        # fx-dxextras: the DirectMusic GM collection path follows the DirectX 8.1 component
+        self.assertIn('||!dx81_install(s)||!dmusic_gm_install(s))return 0;', defaults)
+        self.assertIn('COMPONENT_INSTALL_AT(dmusic_gm_install,"Software\\\\CiukiOS\\\\Components\\\\DirectMusicGM",'
+                      'dmusic_gm_defaults,"",1)', defaults)
 
     def test_registration_table(self):
         rows = table_rows(wd.REGISTRATION.read_text())
@@ -273,7 +276,7 @@ class DeploymentTests(unittest.TestCase):
         print('PASS DirectX 8.1 H0: the production loader binds every lane PE in the staged store; '
               'DllMain attach/detach balanced; resources released (no PE instructions executed)')
 
-    def h1_program(self, directory, store, installers):
+    def h1_program(self, directory, store, installers, audio=False):
         from tests.host.win32.adapter import build as adapter
         from tests.host.win32.wine import test_wine_upper as upper
         ntdll = upper.build_h1_ntdll(directory / 'ntdll')
@@ -286,6 +289,9 @@ class DeploymentTests(unittest.TestCase):
         here = ROOT / 'tests/host/win32/installers'
         extra = dict(extra_sources=[here / 'h1_services.c', here / 'h1_game.c'],
                      extra_flags=['-DH1_INSTALLERS', '-I' + str(here)]) if installers else {}
+        if audio:   # the CiukiOS audio path model: /dev/audio and /dev/mixer (tests/host/win32/audio)
+            extra['extra_sources'].append(ROOT / 'tests/host/win32/audio/h1_audio.c')
+            extra['extra_flags'].append('-DH1_AUDIO')
         program = adapter.build(directory / 'adapter', main, windows=False, **extra)
         upper.require_h1_sandbox(self, program)
         return program
@@ -350,6 +356,132 @@ class DeploymentTests(unittest.TestCase):
               'class does not), the X file template parser, the DirectPlay 8 address provider/URL builder and '
               'Direct3DRMCreate work; NAT helper and URL parsing are upstream stubs')
 
+    def dmusic_runs(self, modes):
+        """dmusic_probe.c on the H1 runtime with the audio path model, one
+        confined game-exec process (real worker threads) per mode; the GM
+        collection is staged where GMFilePath names it except in "absent"."""
+        from tests.host.win32.installers import host_services as hs
+        dls = ROOT / 'assets/audio/soundfonts/FluidR3_Ciuki.dls'
+        if not dls.is_file():
+            self.skipTest('GM collection absent (python3 assets/audio/soundfonts/sf2dls.py)')
+        self.assertEqual(wu.sha(dls), json.loads(DLS_RECORD.read_text())['sha256'])
+        runs = {}
+        with tempfile.TemporaryDirectory(dir=OUT) as name:
+            directory = Path(name)
+            store, payloads = wd.stage(directory, staged_copy(directory), CORE)
+            program = self.h1_program(directory, store, installers=True, audio=True)
+            probe = build_probe(directory / 'probe', 'dmusic_probe.c', 'dmusicprobe.exe',
+                                ('Sleep@4', 'GetCommandLineA@0', 'CreateFileA@28', 'CloseHandle@4', 'CreateEventA@16',
+                                 'GetTickCount@0'))
+            library, _, _ = hs.build_bridge(directory / 'services')
+            for mode in modes:
+                service = hs.Services(directory / ('runtime-' + mode), library, program=program)
+                try:
+                    root = service.root / 'C'
+                    for destination, source in payloads.items():
+                        if destination.startswith('/WINDOWS/SYSTEM/'):
+                            shutil.copyfile(source, root / destination.lstrip('/'))
+                    if mode != 'absent':
+                        target = root / 'System/SoundFonts/FluidR3_Ciuki.dls'
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(dls, target)
+                    shutil.copyfile(probe, root / 'WINDOWS/TEMP/dmusicprobe.exe')
+                    image = 'C:\\WINDOWS\\TEMP\\dmusicprobe.exe'
+                    child = service.start_adapter(['game-exec', image, '"' + image + '" ' + mode], 'dmusic-' + mode)
+                    try:
+                        code, output = child.finish(DMUS_SECONDS)
+                    except subprocess.TimeoutExpired:
+                        child.log.seek(0)
+                        code, output = None, child.log.read(LOG_LIMIT).decode('utf-8', errors='replace')
+                    runs[mode] = (code, output, list(service.failures))
+                finally:
+                    service.close()
+        with (OUT / 'h1-dmusic.log').open('a') as log:
+            for mode, (code, output, _) in runs.items():
+                log.write(f'==== {mode} exit={code}\n' + output[-LOG_LIMIT:] + '\n')
+        return runs
+
+    def test_h1_directmusic_plays_midi_with_the_gm_collection(self):
+        """fx-dxextras item 2: the free General MIDI collection
+        (assets/audio/soundfonts/dls.json) is GUID_DefaultGMCollection through
+        the GMFilePath value the w32srv defaults seed; Wine 10.0 dmusic parses
+        it, a MIDI segment downloads its instrument to dmsynth and a
+        DirectMusic performance plays it through DirectSound into the CiukiOS
+        audio path model (nonzero PCM on /dev/audio). Negative control: the
+        same runtime without the collection file refuses the default
+        collection and writes no nonzero PCM. fx-dsnotify: DirectSound
+        accepts the sink's 100 notification positions, so the sink renders
+        every subdivision (nonzero frames well beyond one subdivision) and
+        the performance's final Release returns (no hang)."""
+        record = json.loads(DLS_RECORD.read_text())
+        (OUT / 'h1-dmusic.log').unlink(missing_ok=True)
+        runs = self.dmusic_runs(('present', 'absent'))
+        code, output, failures = runs['present']
+        lines = [line for line in output.splitlines() if line.startswith('DMUS ')]
+        print('\n'.join(lines))
+        self.assertEqual(code, 0, output[-6000:])
+        self.assertEqual(failures, [])
+        self.assertIn('DMUS DONE', lines, output[-6000:])
+        # Wine 10.0 upstream behaviour, recorded as it is (not CiukiOS defects):
+        # a MIDI file as DMUS_OBJ_MEMORY is DMUS_E_UNSUPPORTED_STREAM and
+        # IDirectMusicPerformance::IsPlaying is a stub answering S_FALSE.
+        self.assertIn('DMUS memory-segment hr=0x88781150', lines)
+        self.assertIn('DMUS playing hr=0x00000001', lines)
+        for item in ('loader', 'collection', 'write-midi', 'segment', 'connect', 'performance', 'InitAudio', 'download',
+                     'play', 'stop', 'unload', 'CloseDown'):
+            self.assertIn(f'DMUS {item} hr=0x00000000', lines, output[-6000:])
+        counts = next(line for line in lines if line.startswith('DMUS instruments '))
+        values = {k: int(v, 16) for k, v in (field.split('=') for field in counts.split()[2:])}
+        self.assertEqual(values, {'count': record['instruments'], 'bank0': record['gm_programs'],
+                                  'drums': record['drum_kits']})
+        self.assertIn('AUDIO playback open', output)
+        self.assertIn('AUDIO nonzero playback', output)
+        self.assertIn('DMUS dsound-notify-100 hr=0x00000000', lines)
+        for item in ('performance', 'segment', 'collection', 'loader'):
+            self.assertTrue(any(line.startswith(f'DMUS release-{item} refs=') for line in lines), (item, lines))
+        # Continuous playback (fx-dsnotify): the sink renders a subdivision
+        # (1/100 of its buffer, Wine 10.0 synthsink.c BUFFER_SUBDIVISIONS) per
+        # DirectSound notification. Without them the device heard only
+        # +-1 LSB noise (936 nonzero frames, peak 1, on the img53L core);
+        # the two-quarter-note chord at 120 BPM sounds for about a second
+        # of the 48-kHz device, so at least half a second of nonzero frames
+        # and a real signal.
+        closes = [dict(field.split('=') for field in line.split()[3:])
+                  for line in output.splitlines() if line.startswith('AUDIO playback close ')]
+        self.assertTrue(closes, output[-6000:])
+        nonzero = max(int(c['nonzero'], 16) for c in closes)
+        peak = max(int(c['peak'], 16) for c in closes)
+        print(f'DMUS playback: {closes}')
+        self.assertGreater(nonzero, 48000 // 2, closes)
+        self.assertGreater(peak, 64, closes)
+        code, output, failures = runs['absent']
+        lines = [line for line in output.splitlines() if line.startswith('DMUS ')]
+        self.assertEqual(code, 0, output[-6000:])
+        self.assertIn('DMUS DONE', lines, output[-6000:])
+        refused = next(line for line in lines if line.startswith('DMUS absent-collection '))
+        self.assertEqual(refused, 'DMUS absent-collection hr=0x88781186')   # DMUS_E_LOADER_FAILEDOPEN
+        self.assertNotIn('AUDIO nonzero playback', output)
+        print(f'PASS DirectMusic GM: GUID_DefaultGMCollection resolves through GMFilePath to the free collection '
+              f'({values}), a MIDI file segment downloads to dmsynth and a performance writes nonzero PCM into the '
+              f'audio path model; without the file the loader answers DMUS_E_LOADER_FAILEDOPEN and nothing sounds')
+
+    def test_h1_dsound_accepts_the_synth_sink_notifications(self):
+        """fx-dsnotify (the fx-dxextras defect, fixed): the production
+        DirectSound takes notification positions per buffer up to dsound.h
+        DSBNOTIFICATIONS_MAX = 100000 with no per-process total; Wine 10.0
+        dmsynth's sink sets 100 (BUFFER_SUBDIVISIONS). The old cap of 64 per
+        process made every DirectMusic performance render one subdivision,
+        loop it and hang at Release."""
+        runs = self.dmusic_runs(('notify',))
+        code, output, failures = runs['notify']
+        lines = [line for line in output.splitlines() if line.startswith('DMUS ')]
+        print('\n'.join(lines))
+        self.assertEqual(code, 0, output[-6000:])
+        self.assertIn('DMUS dsound-notify-64 hr=0x00000000', lines)
+        self.assertIn('DMUS dsound-notify-100 hr=0x00000000', lines)
+        self.assertIn('DMUS dsound-notify-100000 hr=0x00000000', lines)
+        self.assertIn('DMUS DONE', lines)
+
     def test_h1_upstream_conformance_units(self):
         """Wine 10.0's own conformance units of the lane (wine_dx81.CONFORMANCE),
         each in its own confined i386 process on the H1 runtime with the
@@ -406,6 +538,8 @@ class DeploymentTests(unittest.TestCase):
 
 UNIT_SECONDS = 40
 LOG_LIMIT = 200000
+DMUS_SECONDS = 120
+DLS_RECORD = ROOT / 'assets/audio/soundfonts/dls.json'
 
 
 def conformance_record(upper, code, output):
@@ -436,20 +570,20 @@ def conformance_record(upper, code, output):
     return record
 
 
-def build_probe(directory):
-    """dx81_probe.c as an i386 PE importing only KERNEL32 (llvm-dlltool)."""
+def build_probe(directory, source='dx81_probe.c', name='dx81probe.exe', imports=()):
+    """A probe source of this directory as an i386 PE importing only KERNEL32 (llvm-dlltool)."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     definition = directory / 'kernel32.def'
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(
         f' {n}\n' for n in ('LoadLibraryA@4', 'GetProcAddress@8', 'FreeLibrary@4', 'GetStdHandle@4',
-                            'WriteFile@20', 'ExitProcess@4')))
+                            'WriteFile@20', 'ExitProcess@4', *imports)))
     subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', directory / 'kernel32.lib'],
                    check=True, timeout=120)
-    obj, exe = directory / 'dx81_probe.obj', directory / 'dx81probe.exe'
+    obj, exe = directory / (Path(source).stem + '.obj'), directory / name
     subprocess.run(['clang', '--target=i686-pc-windows-msvc', '-O1', '-ffreestanding', '-fno-builtin',
                     '-fno-stack-protector', '-mno-sse', '-march=pentiumpro', '-Wall', '-Wextra', '-Werror',
-                    '-c', HERE / 'dx81_probe.c', '-o', obj], check=True, timeout=120)
+                    '-c', HERE / source, '-o', obj], check=True, timeout=120)
     subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
                     '/subsystem:console,4.0', '/fixed', '/base:0x400000', '/timestamp:0',
                     '/out:' + str(exe), obj, directory / 'kernel32.lib'], check=True, timeout=120)

@@ -286,6 +286,14 @@ static void session(int bus_master, unsigned lag)
         assert(!cm_swap(ctx));
         assert(glGetError() == GL_NO_ERROR);
     }
+    /* fx-dxextras (MACH64-0001): glDrawBuffer retargets DST_OFF_PITCH;
+     * upstream kept the back plane for GL_FRONT (Direct3D 7 flips). */
+    glDrawBuffer(GL_FRONT); triangle(); assert(!cm_finish(ctx));
+    assert(m->last_dst == mock_offset_pitch(c->front, c->pitch));
+    glDrawBuffer(GL_BACK); triangle(); assert(!cm_finish(ctx));
+    assert(m->last_dst == mock_offset_pitch(c->back, c->pitch));
+    assert(glGetError() == GL_NO_ERROR);
+    puts("Mesa mach64 glDrawBuffer: GL_FRONT draws into the front plane, GL_BACK into the back plane PASS");
     /* fx-legacydrm round 6: a bus-master run ends at the owner's release
      * (here directly); pseudo-DMA: nothing to do. */
     assert(!mach64_mesa_release(m->drm));
