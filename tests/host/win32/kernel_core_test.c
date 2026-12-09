@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kheap_limits.h>
 #include <strings.h>
+#include <stdarg.h>
 #define kmalloc fixture_kmalloc
 #define kzalloc fixture_kzalloc
 #define kfree fixture_kfree
@@ -59,8 +60,18 @@ void fpu_reset_state(int sse) { CHECK(!sse); memset(hardware, 0, 512); }
  * tasks' work during the record (Codex review of wt/q3crash, P1). The USER
  * bridge prints its own klog and runs the same hook. */
 static void (*on_klog)(const char *fmt);
+/* fx-commitwait: the formatted record, for tests that read its values. */
+static void (*on_klog_line)(const char *line);
 #ifndef W32_KERNEL_BRIDGE
-void klog(const char *fmt, ...) { if (on_klog) on_klog(fmt); }
+void klog(const char *fmt, ...)
+{
+    if (on_klog) on_klog(fmt);
+    if (on_klog_line) {
+        char line[256]; va_list ap; va_start(ap, fmt);
+        vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+        on_klog_line(line);
+    }
+}
 #endif
 void arch_w32_fs_switch(uint32_t base) { (void)base; }
 uint64_t arch_w32_counter(void) { return w32_counter_sample(g_ticks, 1193, false, 1190); }
@@ -77,8 +88,11 @@ void kmutex_init(struct kmutex *m){memset(m,0,sizeof(*m));}
 /* sync.c thread_context(): a blocking primitive panics with IF cleared or a
  * current task that is not running (the trap_return hook runs with IF off). */
 static void thread_context(void){CHECK((host_flags&0x200)&&g_current&&g_current->state==T_RUNNING);}
-void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_current;}
-void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;}
+/* fx-commitwait: held kmutexes (section locks among them), for the modelled
+ * pagefile wait below: production pager_commit_wait never runs under one. */
+static unsigned fixture_kmutexes;
+void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_current;fixture_kmutexes++;}
+void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;CHECK(fixture_kmutexes);fixture_kmutexes--;}
 int file_clock_now(uint32_t clock,const struct process *p,struct ciuki_timespec *out){(void)clock;(void)p;*out=(struct ciuki_timespec){.tv_sec=1700000000+(int64_t)(g_ticks/1000),.tv_nsec=(int32_t)(g_ticks%1000)*1000000};return 0;}
 static int32_t promises[MM_OWNERS][2], mapping_count, shared_mapping_count;
 /* set_pte reports every update here, including unchanged Present bits. */
@@ -86,6 +100,33 @@ static int32_t promises[MM_OWNERS][2], mapping_count, shared_mapping_count;
 static unsigned pte_updates;
 #endif
 void ledger_promise(enum mm_owner owner,int32_t reserved,int32_t committed){promises[owner][0]+=reserved;promises[owner][1]+=committed;}
+/* fx-commitwait: M1 admission (core/ledger.c ledger_commit) over a modelled
+ * capacity: commit_limit pages of RAM plus commit_swap published pagefile
+ * pages; unlimited (commit_limit < 0) admits everything as the promise path
+ * did. pager_commit_wait models core/pager.c: it grows the pagefile by 16 MiB
+ * extents (4096 pages) out of commit_growable and is refused, as production's
+ * order/context checks refuse it, under a held kmutex or preempt_holds. */
+static int64_t commit_limit=-1,commit_swap,commit_growable;
+static unsigned commit_waits,commit_growths,commit_wait_locked;
+static int64_t commit_total(void){int64_t n=0;for(unsigned o=0;o<MM_OWNERS;o++)n+=promises[o][1];return n;}
+bool ledger_commit(enum mm_owner owner,uint32_t pages)
+{
+    if(commit_limit>=0&&commit_total()+(int64_t)pages>commit_limit+commit_swap)return false;
+    promises[owner][1]+=(int32_t)pages;return true;
+}
+bool pager_commit_wait(uint32_t pages)
+{
+    commit_waits++;
+    if(fixture_kmutexes){commit_wait_locked++;return false;}
+    if(commit_limit<0||(g_current&&g_current->preempt_holds))return false;
+    int64_t deficit=commit_total()+(int64_t)pages-(commit_limit+commit_swap);
+    if(deficit<=0)return true;
+    int64_t add=(deficit+4095)/4096*4096;
+    if(add>commit_growable)add=commit_growable/4096*4096;
+    if(!add)return false;
+    commit_swap+=add;commit_growable-=add;commit_growths++;
+    return true;
+}
 void ledger_mapping(int32_t maps,int32_t shared){
 #ifdef W32_KERNEL_BRIDGE
     pte_updates++;
@@ -891,6 +932,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     if(!strcmp(path,"/INSTALL.BAT")){*out=(struct ciuki_file){dos_batch,sizeof(dos_batch)-1,pe_read,0};return 0;}
     { const char *b=strrchr(path,'/'); if(b && (!strcasecmp(b+1,"command.com") || !strcasecmp(b+1,"nothere.com")))return -ENOENT; }
     if(!strcmp(path,"/fixture.dll")){*out=(struct ciuki_file){dll_data,sizeof(dll_data),pe_read,0};return 0;}
+    if(!strcmp(path,"/vgui2.dll")){*out=(struct ciuki_file){dll_data,0xa00,pe_read,0};return 0;}   /* fx-commitwait */
     /* f5-19b: the Win16 host image is not installed in this fixture, so a
      * Windows NE keeps the named Win16 refusal (win16-host-missing). */
     if(!strcmp(path,"/System/Win16/win16host.exe")) {
@@ -2392,6 +2434,7 @@ static void test_exit_release(void)
     CHECK(w32_accounts.objects == objects && w32_accounts.handles == handles);
 }
 #include "kernel_paged_test.inc"
+#include "kernel_commitwait_test.inc"
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
 static unsigned shared_extents(const struct uaddr *u)
@@ -2721,6 +2764,10 @@ int main(int argc, char **argv)
         printf("fx-pollherd resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
+    if(argc==2&&!strcmp(argv[1],"--commitwait")){   /* fx-commitwait alone */
+        setvbuf(stdout,NULL,_IONBF,0);proc_init();test_commitwait();
+        CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
+    }
     if(argc==2&&!strcmp(argv[1],"--security")){
         setvbuf(stdout,NULL,_IONBF,0);test_security_isolation();
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
@@ -2732,6 +2779,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();test_commitwait();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

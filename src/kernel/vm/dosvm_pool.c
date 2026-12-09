@@ -20,6 +20,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/timing.h>
 #include <ciuki/pager.h>
+#include <ciuki/commit.h>
 #include "dosvm_internal.h"
 
 #define POOL_FRAME_TRIES 500u /* 10 ms each: the f0-49 fault path's 5 s */
@@ -560,8 +561,9 @@ int dosvm_pool_init(struct dosvm *v, bool locked)
     if (locked || !ledger_commit) {
         if (ledger_promise) ledger_promise(MM_VM_POOL, (int32_t)pages, (int32_t)pages);
     } else {
-        ok = ledger_commit(MM_VM_POOL, pages) ||
-             (pager_commit_wait && pager_commit_wait(pages) && ledger_commit(MM_VM_POOL, pages));
+        /* fx-commitwait: the shared rule (retries after every growth, not
+         * after the first one only). */
+        ok = ledger_admit(MM_VM_POOL, pages, true);
         if (ok && ledger_promise) ledger_promise(MM_VM_POOL, (int32_t)pages, 0);
     }
     if (!ok) {

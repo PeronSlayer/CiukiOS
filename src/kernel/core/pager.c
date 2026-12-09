@@ -71,7 +71,10 @@ static struct {
     void *ctx;
     bool opened, boot_ready, grow_blocked, out_busy, workers, cancel_requested;
     uint64_t idle_since, last_demand, last_prewrite, last_record, last_violation, grow_retry;
-    uint64_t space_free, space_capacity;   /* fx-uiperf: the volume's free space at the last growth query */
+    /* fx-commitwait: the last disk sample (manager context only), read by
+     * pager_growable_pages in any context. */
+    uint64_t space_free, space_capacity, space_at;
+    uint32_t space_unit;
     bool space_known;
     struct pager_io *speculative;
     uint8_t *bounce;
@@ -495,13 +498,26 @@ static void retire_extent(uint32_t index)
     uint32_t phys = x->phys;
     mm_free(phys, MM_PAGER);
 }
+/* fx-commitwait: one disk sample for growth and for pager_growable_pages.
+ * Manager context (PAGER_ORDER_MANAGER): space() may take the volume lock. */
+static int space_sample(uint64_t *free, uint64_t *capacity, uint32_t *unit)
+{
+    *free = *capacity = 0;
+    int e = pager.backend->space ? pager.backend->space(pager.ctx, free, capacity) : -PAGER_EIO;
+    *unit = pager.backend->allocation_unit ? pager.backend->allocation_unit(pager.ctx) : PAGER_PAGE;
+    pager.space_known = !e && *unit && *unit <= PAGER_EXTENT_BYTES;
+    if (pager.space_known) {
+        pager.space_free = *free; pager.space_capacity = *capacity; pager.space_unit = *unit;
+    }
+    pager.space_at = now_ms();
+    return e;
+}
 static int grow_one(void)
 {
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
     uint64_t free = 0, capacity = 0;
-    int e = pager.backend->space ? pager.backend->space(pager.ctx, &free, &capacity) : -PAGER_EIO;
-    if (!e) { pager.space_free = free; pager.space_capacity = capacity; pager.space_known = true; }
-    uint32_t unit=pager.backend->allocation_unit ? pager.backend->allocation_unit(pager.ctx) : PAGER_PAGE;
+    uint32_t unit;
+    int e = space_sample(&free, &capacity, &unit);
     if (!unit || unit>PAGER_EXTENT_BYTES) return -PAGER_EIO;
     uint32_t needed=pager_extent_bytes(pager.extents);
     needed=(needed+unit-1)/unit*unit;
@@ -516,7 +532,7 @@ static int grow_one(void)
         return e;
     }
     pager.stats.grows++;
-    if (pager.space_known) pager.space_free = free > needed ? free - needed : 0;
+    if (pager.space_known) pager.space_free = pager.space_free > needed ? pager.space_free - needed : 0;
     klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u",
          pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20));
     return 0;
@@ -593,6 +609,12 @@ bool pager_manager_step(uint64_t now)
     bool progress = false;
     if (!pager.opened) { progress = open_store(); goto out; }
     if (pager.state != PAGER_ACTIVE || pager.sticky) goto out;
+    /* fx-commitwait: the growable part of commit (pager_growable_pages)
+     * follows the disk; a growth refreshes it too. */
+    if (!pager.space_at || now - pager.space_at >= PAGER_SPACE_SAMPLE_MS) {
+        uint64_t free, capacity; uint32_t unit;
+        (void)space_sample(&free, &capacity, &unit);
+    }
     int64_t headroom = ledger_commit_headroom ? ledger_commit_headroom() : 0;
     bool wanted = pager.want > pager.extents || headroom < (int64_t)PAGER_EXTENT_SLOTS;
     if (wanted && pager.grow_blocked && now - pager.grow_retry >= GROW_RETRY_MS) pager.grow_blocked = false;
@@ -615,11 +637,47 @@ out:
  * after a refused growth, want > extents held for GROW_RETRY_MS while the
  * commit waiter that resets want (P_NORMAL, asleep in task_sleep_ms) could
  * never run again. A deferred growth is not work. */
+/* fx-commitwait: also ready when commit headroom is below one extent and
+ * a growth can run now, exactly pager_manager_step's growth condition: each
+ * such step grows one extent (progress) or blocks growth for GROW_RETRY_MS,
+ * so the predicate never holds over a step that does nothing. */
+static bool growth_possible(uint64_t now)
+{
+    return pager.state == PAGER_ACTIVE && !pager.sticky && pager.extents < pager_max_extents() &&
+           !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS);
+}
+static bool growth_anticipated(void)
+{
+    return ledger_commit_headroom && ledger_commit_headroom() < (int64_t)PAGER_EXTENT_SLOTS;
+}
 bool pager_manager_ready(uint64_t now)
 {
     if (!pager.boot_ready || !pager.backend) return false;
     if (!pager.opened) return true;
-    return pager.want > pager.extents && !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS);
+    if (pager.want > pager.extents && !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS)) return true;
+    return growth_possible(now) && growth_anticipated();
+}
+void pager_anticipate(void)
+{
+    if (!pager.workers || !pager.boot_ready || !pager.backend || !pager.opened) return;
+    if (!growth_possible(now_ms()) || !growth_anticipated()) return;
+    pager.stats.anticipations++;
+    kwait_wake_irq(&pager.manager, false);
+}
+uint32_t pager_growable_pages(void)
+{
+    if (!pager.backend || pager.state != PAGER_ACTIVE || pager.sticky || pager.grow_blocked || !pager.space_known)
+        return 0;
+    uint64_t reserve = disk_reserve(pager.space_capacity), free = pager.space_free, bytes = 0;
+    uint32_t unit = pager.space_unit;
+    /* grow_one's admission, extent by extent: free >= reserve + rounded size. */
+    for (uint32_t x = pager.extents; x < pager_max_extents(); x++) {
+        uint32_t size = pager_extent_bytes(x), needed = (size + unit - 1) / unit * unit;
+        if (!size || free < reserve + needed) break;
+        free -= needed; bytes += size;
+    }
+    bytes /= PAGER_PAGE;
+    return bytes > UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
 }
 bool pager_commit_wait(uint32_t pages)
 {
@@ -662,32 +720,6 @@ void pager_bootstrap_complete(void)
 
 /* ---- lifecycle ---- */
 
-/* fx-uiperf (Windows 98 model): the slots the backing file can still add.
- * Windows 98's swap file grows on demand up to the free disk space (or the
- * user's maximum), and the system reports low memory only when it cannot
- * grow (Windows 98 Resource Kit, chapter 26, "Optimizing the Swap File":
- * "dynamic, so it can shrink or grow ... based on available disk space"). The commit headroom
- * counts the published slots only (ledger.c ledger_commit_headroom), and the
- * manager grows below one extent of headroom; reported alone it made the
- * desktop warn "Out of memory" while a growth was under way (trial upd13t
- * boot 159: capacity 4096 of a 1 GiB maximum, 55 GB free, the growth done
- * 2.3 s later). Growth still to come counts while the store is active and no
- * growth was refused (a refusal: the disk is full or failing, nothing more
- * can be added until GROW_RETRY_MS); bounded by the free space last seen
- * less the reserve, when known. Reads plain fields: any context. */
-uint32_t pager_growable_pages(void)
-{
-    if (!pager.backend || !pager.opened || pager.state != PAGER_ACTIVE || pager.sticky || pager.grow_blocked) return 0;
-    uint64_t bytes = 0;
-    for (unsigned i = pager.extents; i < pager_max_extents() && i < PAGER_MAX_EXTENTS; i++) bytes += pager_extent_bytes(i);
-    if (pager.space_known) {
-        uint64_t reserve = disk_reserve(pager.space_capacity);
-        uint64_t room = pager.space_free > reserve ? pager.space_free - reserve : 0;
-        if (bytes > room) bytes = room;
-    }
-    uint64_t pages = bytes / PAGER_PAGE;
-    return pages > UINT32_MAX ? UINT32_MAX : (uint32_t)pages;
-}
 void pager_snapshot(struct pager_stats *out)
 {
     *out = pager.stats;
@@ -788,7 +820,9 @@ static bool record_same(const struct pager_stats *a, const struct pager_stats *b
            a->used == b->used && a->reserved == b->reserved && a->bad == b->bad && a->pageouts == b->pageouts &&
            a->pageins == b->pageins && a->prewrites == b->prewrites && a->clean_discards == b->clean_discards &&
            a->write_errors == b->write_errors && a->read_errors == b->read_errors &&
-           a->order_violations == b->order_violations && a->max_out_us == b->max_out_us && a->max_in_us == b->max_in_us;
+           a->order_violations == b->order_violations && a->max_out_us == b->max_out_us && a->max_in_us == b->max_in_us &&
+           a->commit_waits == b->commit_waits && a->commit_growths == b->commit_growths &&
+           a->anticipations == b->anticipations;
 }
 void pager_poll(uint64_t now)
 {
@@ -799,11 +833,15 @@ void pager_poll(uint64_t now)
     struct pager_stats s; pager_snapshot(&s);
     if (printed_at && record_same(&s, &printed) && now - printed_at < RECORD_IDLE_MS) return;
     printed = s; printed_at = now ? now : 1;
-    klog("[pager] stats state=%u extents=%u capacity=%u free=%u used=%u reserved=%u bad=%u out=%llu in=%llu pre=%llu clean=%llu err=%llu/%llu viol=%u max_us=%u/%u",
+    /* fx-commitwait: commit=waits/growths/anticipations (pager_commit_wait
+     * calls, the ones that grew the store, immediate manager wakes). */
+    klog("[pager] stats state=%u extents=%u capacity=%u free=%u used=%u reserved=%u bad=%u out=%llu in=%llu pre=%llu clean=%llu err=%llu/%llu viol=%u max_us=%u/%u commit=%llu/%llu/%llu",
          s.state, s.extents, s.capacity, s.free, s.used, s.reserved, s.bad,
          (unsigned long long)s.pageouts, (unsigned long long)s.pageins, (unsigned long long)s.prewrites,
          (unsigned long long)s.clean_discards, (unsigned long long)s.write_errors,
-         (unsigned long long)s.read_errors, s.order_violations, s.max_out_us, s.max_in_us);
+         (unsigned long long)s.read_errors, s.order_violations, s.max_out_us, s.max_in_us,
+         (unsigned long long)s.commit_waits, (unsigned long long)s.commit_growths,
+         (unsigned long long)s.anticipations);
 }
 #ifndef PAGER_HOST_MODEL
 static bool work_ready(void *arg)

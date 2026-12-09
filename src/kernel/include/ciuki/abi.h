@@ -1968,6 +1968,8 @@ _Static_assert(sizeof(struct ciuki_pccard_control) == 3108, "PC Card control ABI
 
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
  * Normal-zone watermarks and reclaim counters come from the memory ledger.
+ * commit_available_pages is the commit headroom (RAM + published swap) plus
+ * the swap pages the pagefile can still grow by on its disk (fx-commitwait).
  * interactive is true only for the caller owning the visible user console. */
 #define CIUKI_RESOURCE_STATUS_VERSION 4u
 struct ciuki_resource_status {
