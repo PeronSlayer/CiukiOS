@@ -4675,6 +4675,17 @@ and reported as overrun; a drive that wants more data-out than buffer_bytes,
 or moves data the other way, is EIO) and the deadline is the drive's
 medium deadline. Every other caller keeps the read-only list and
 DATA_IN; a DATA_OUT record from it fails EPERM.
+fx-safedisc round 5: an administrator's DATA_OUT record with buffer_bytes
+0 is a command without data, as Windows XP SPTI sends a pass-through
+request whose DataTransferLength is 0 with no data-transfer flag whatever
+its DataIn. timeout_seconds is SPTI's TimeOutValue (seconds the command
+may run; Microsoft: "Do not set this value to 0"): for an administrator
+the command's deadline is timeout_seconds when that is longer than the
+kernel's own deadline for the command (the medium deadline outside the
+read-only list), never shorter; 0 keeps the kernel's deadline. Every other
+caller keeps the kernel's deadline. Above CIUKI_CD_SCSI_TIMEOUT_MAX (30
+hours, the pass-through limit of ReactOS's SPTI library) the record is
+EINVAL. While the command runs it owns the drive's IDE channel.
 
 ```c
 #define MEDIA_CD_SCSI 0x4d29u
@@ -4694,6 +4705,7 @@ administrator's command can be data-out (below).
 ```c
 #define CIUKI_CD_SCSI_DATA_IN 0u
 #define CIUKI_CD_SCSI_DATA_OUT 1u
+#define CIUKI_CD_SCSI_TIMEOUT_MAX 108000u
 struct ciuki_media_cd_scsi {
     uint32_t version;
     uint32_t size;
@@ -4710,6 +4722,7 @@ struct ciuki_media_cd_scsi {
     uint8_t sense[CIUKI_CD_SCSI_SENSE_MAX];
     uint8_t direction;
     uint8_t reserved;
+    uint32_t timeout_seconds;
 };
 ```
 
@@ -12638,6 +12651,26 @@ struct ciuki_w32_shared {
     uint32_t interrupt_hi;
     uint32_t system_lo;
     uint32_t system_hi;
+};
+```
+
+fx-safedisc round 5 (lead decision 2026-12-09): Windows XP's
+KUSER_SHARED_DATA.TickCount, a KSYSTEM_TIME at offset 0x320 of the shared
+page (0x7FFE0320; present from Windows XP SP2, Geoff Chappell,
+"KUSER_SHARED_DATA"), for programs that read it directly (SafeDisc's NT
+route checks the secdrv verification words against it). The kernel
+(counter.c) writes it at every tick together with `tick` and with the same
+value, the 1 ms tick count since boot (on Windows the unit is the clock
+tick, about 15.6 ms; CiukiOS has no TickCountMultiplier at offset 4, where
+`tick` is), in KSYSTEM_TIME order: high2 first, then low, then high1; a
+reader retries while high1 differs from high2.
+
+```c
+#define CIUKI_W32_SHARED_TICK_COUNT 0x320u
+struct ciuki_w32_ksystem_time {
+    uint32_t low;
+    int32_t high1;
+    int32_t high2;
 };
 ```
 

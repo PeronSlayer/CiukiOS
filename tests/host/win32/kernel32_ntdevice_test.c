@@ -100,7 +100,7 @@ static unsigned opens, live, devctls;
 #define BAD_COUNT 743u
 static struct {
   int admin, transport_error;
-  unsigned packets, refused, slot_packets[16], pregap_reads, bad_answers, written, last_direction;
+  unsigned packets, refused, slot_packets[16], pregap_reads, bad_answers, written, last_direction, last_timeout, last_bytes;
   uint8_t out[4096];
 } model;
 static int fd_index(int32_t fd) { return fd >= FD0 && fd < FD0 + FDS && fds[fd - FD0] ? fd - FD0 : -1; }
@@ -131,8 +131,9 @@ static int bad(int32_t lba, uint32_t count) { return lba < (int32_t)(BAD_FIRST +
 static int scsi(struct ciuki_media_cd_scsi *r) {
   if (r->version != CIUKI_MEDIA_CD_VERSION || r->size != sizeof(*r)) return -EINVAL;
   if (!r->cdb_length || r->cdb_length > 16 || r->buffer_bytes > CIUKI_CD_SCSI_MAX_BYTES || (r->buffer_bytes && !r->buffer) ||
-      r->direction > CIUKI_CD_SCSI_DATA_OUT || r->reserved) return -EINVAL;
+      r->direction > CIUKI_CD_SCSI_DATA_OUT || r->reserved || r->timeout_seconds > CIUKI_CD_SCSI_TIMEOUT_MAX) return -EINVAL;
   if (r->slot != 1 && r->slot != 2) return -ENODEV;
+  model.last_timeout = r->timeout_seconds; model.last_bytes = r->buffer_bytes;
   const uint8_t *c = r->cdb; uint8_t *buffer = (uint8_t *)(uintptr_t)r->buffer;
   int out = r->direction == CIUKI_CD_SCSI_DATA_OUT, listed = 0;
   model.last_direction = r->direction;
@@ -541,6 +542,26 @@ static void scsi_pass_through(void) {
   CHECK(!memcmp(model.out, outbuf, 2048));
   direct.data_buffer_offset = (uint32_t)(uintptr_t)readonly_page;          /* data-out reads it: fine */
   CHECK(DeviceIoControl(e, 0x4D014u, &direct, 76, &direct, 76, &done, 0) && model.written == 6144);
+  /* Round 5 (review R2-4): TimeOutValue reaches the kernel record (the
+   * kernel honours it for an administrator, media_cd.c); 0 keeps the
+   * kernel's deadline; above 30 hours the kernel's EINVAL is
+   * ERROR_INVALID_PARAMETER, as ReactOS's SPTI library refuses it. */
+  CHECK(model.last_timeout == 10);
+  spt_set(lock, 6, 2, 0); spt.timeout_value = 3600;
+  CHECK(spt_call(e, &done) && spt.scsi_status == 0 && model.last_timeout == 3600);
+  spt_set(lock, 6, 2, 0); spt.timeout_value = 0;
+  CHECK(spt_call(e, &done) && spt.scsi_status == 0 && model.last_timeout == 0);
+  spt_set(lock, 6, 2, 0); spt.timeout_value = CIUKI_CD_SCSI_TIMEOUT_MAX;
+  CHECK(spt_call(e, &done) && model.last_timeout == CIUKI_CD_SCSI_TIMEOUT_MAX);
+  packets = model.packets;
+  spt_set(lock, 6, 2, 0); spt.timeout_value = CIUKI_CD_SCSI_TIMEOUT_MAX + 1;
+  expect_error(spt_call(e, &done), 87);
+  CHECK(model.packets == packets);
+  /* Round 5 (review R2-6): DATA_OUT with DataTransferLength 0 is a command
+   * without data (Windows XP SPTI: no data-transfer flag), sent as DATA_IN
+   * with no buffer. */
+  spt_set(lock, 6, 0, 0); spt.data_buffer_offset = 0;
+  CHECK(spt_call(e, &done) && spt.scsi_status == 0 && model.last_direction == CIUKI_CD_SCSI_DATA_IN && !model.last_bytes);
   model.admin = 0;
   /* A transport failure: ERROR_IO_DEVICE, logged once. */
   model.transport_error = 1;
@@ -557,7 +578,7 @@ static void scsi_pass_through(void) {
   expect_error(ReadFile(e, raw, 2048, &n, 0), 1);
   CHECK(diag_count("nt-device-read-unsupported") == 1);
   CHECK(CloseHandle(e) && CloseHandle(c0) && CloseHandle(c1) && live == 0);
-  puts("PASS fx-safedisc round 4 NT SCSI pass-through: \\\\.\\X: and \\\\.\\CdRomN name the optical drives, GET_ADDRESS port/target, the disc check (INQUIRY, PVD READ(10) twice, 75 pregap READ CD direct, READ CD F8h on mastered unreadable sectors as CHECK CONDITION 03/11/05 with SenseInfoLength), read+write access required, record/offset/sense/length validation before the kernel, non-administrator lock and WRITE answered ILLEGAL REQUEST, an administrator's lock and WRITE(10) data-out (buffered and direct) sent, transport failure ERROR_IO_DEVICE, other IOCTLs and ReadFile named once");
+  puts("PASS fx-safedisc round 4 NT SCSI pass-through: \\\\.\\X: and \\\\.\\CdRomN name the optical drives, GET_ADDRESS port/target, the disc check (INQUIRY, PVD READ(10) twice, 75 pregap READ CD direct, READ CD F8h on mastered unreadable sectors as CHECK CONDITION 03/11/05 with SenseInfoLength), read+write access required, record/offset/sense/length validation before the kernel, non-administrator lock and WRITE answered ILLEGAL REQUEST, an administrator's lock and WRITE(10) data-out (buffered and direct) sent, TimeOutValue passed to the kernel (round 5; above 30 hours ERROR_INVALID_PARAMETER), DATA_OUT of 0 bytes sent without data, transport failure ERROR_IO_DEVICE, other IOCTLs and ReadFile named once");
 }
 int main(void) {
   regression_without_shims();

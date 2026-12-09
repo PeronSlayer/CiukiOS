@@ -701,7 +701,9 @@ setting: the SHIMS.INI entry of 9.3.1 is active.
      (the commands outside the list an administrator sent) and
      `check=spti-transport-error`;
    - the outcome: the game's menu, a SafeDisc message box (its text and
-     code), or the exception record of a stop (code, EIP, module).
+     code), or the exception record of a stop (code, EIP, module);
+   - the round 5 records of 10.9 (child processes of `gta3.exe`, debug API
+     stubs, the `secdrv.sys` copy, the SCM and TimeOutValue answers).
 3. Independent of GTA III: any other Win32 program still reports Windows 98
    (`winver`, or a program calling `GetVersionEx`), and `\\.\Secdrv` is not
    found from it.
@@ -769,3 +771,179 @@ Pre-existing failures, found in this round:
 - `kernel_loader_main.c` expected 60 builtins; round 1's `wnaspi32.dll` is the 61st, now fixed.
 
 No QEMU, image or hardware evidence.
+
+## 10. Round 5 (2026-12-09): before the merge into the package
+
+Directive "Round 5"; review `safedisc-review2.md` (verdict SHIP, findings
+R2-1 to R2-6). Host evidence only; commands and exit codes are in
+`build/codex/safedisc-report.md` R5.
+
+### 10.1 Sources (round 5)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| LX-SFF | Linux `drivers/ata/libata-sff.c` (torvalds/linux master): `atapi_pio_bytes`, `__atapi_pio_bytes` ("unexpected or too much trailing data"), `ata_sff_data_xfer` ("Transfer trailing byte, if any": one whole word read for an odd byte) | the odd byte and the drain (R2-1) |
+| LX-SCSI | Linux `drivers/ata/libata-scsi.c`: `atapi_xlat` ("If the number of bytes to transfer is 2n+1 ... transfer 2n+2 bytes where the last byte is padding"; `if (nbytes & 0x1) nbytes++`), `ata_scsi_dma_need_drain` ("ATAPI commands which transfer variable length data to host might overflow due to application error or hardware bug"; true for `ATAPI_MISC`), `ata_scsi_dev_config` (`sdev->dma_drain_len = ATAPI_MAX_DRAIN`) | R2-1 |
+| LX-CORE | Linux `drivers/ata/libata-core.c` `atapi_cmd_type` (READ(10)/(12) `ATAPI_READ`, WRITE(10)/(12)/WRITE AND VERIFY `ATAPI_WRITE`, READ CD/READ CD MSF `ATAPI_READ_CD`, the rest `ATAPI_MISC`); `include/linux/libata.h` `ATAPI_MAX_DRAIN = 16 << 10` | R2-1 |
+| MS-SPT | Microsoft Learn, `SCSI_PASS_THROUGH` (ntddscsi.h): TimeOutValue "Indicates the interval in seconds that the request can execute before the port driver considers it timed out. Do not set this value to 0."; no maximum stated. `IOCTL_SCSI_PASS_THROUGH`: STATUS_INVALID_PARAMETER for an improper Length | R2-4 |
+| ROS-SPTI | ReactOS `sdk/lib/drivers/sptilib` (2025 reimplementation, not Windows code): `PASSTHROUGH_CMD_TIMEOUT_MIN_SEC 1`, `PASSTHROUGH_CMD_TIMEOUT_MAX_SEC (30 * 60 * 60)`, out-of-range TimeOutValue STATUS_INVALID_PARAMETER; direction flags set only `if (Spt->DataTransferLength != 0)` | R2-4, R2-6 |
+| WINE-SPT | Wine `dlls/mountmgr.sys/cdrom.c` (`cmd.timeout = in_pkt->TimeOutValue * 1000`): no clamp, 0 accepted | R2-4 (the other reading) |
+| MS-SRB | Microsoft Learn, `SCSI_REQUEST_BLOCK`: "SRB_FLAGS_NO_DATA_TRANSFER Indicates no data transfer with this request"; Microsoft's SPTI sample (`storage/tools/spti/src/spti.c`) sends TEST UNIT READY with `DataIn = SCSI_IOCTL_DATA_IN`, `DataTransferLength = 0` | R2-6 |
+| GC-KUSER | Geoff Chappell, "KUSER_SHARED_DATA" (geoffchappell.com, modified 2023-03-02): offset 0x0320 `union { KSYSTEM_TIME volatile TickCount; ULONG64 volatile TickCountQuad; }`, "late 5.1 to 6.0" ("The build of version 5.1 for Windows XP SP2 picks up the new TickCount"); 0x0004 `TickCountMultiplier`; "The kernel always writes the second high part and only then the usual low and high parts" | the TickCount (lead decision 5) |
+| RK-B | Windows 98 Resource Kit, Appendix B, "Setup Files Overview", folder tree: `System32` / `Drivers` | the image's `System32\Drivers` |
+| OGC-GTA3 | oldgamescracking, "Grand Theft Auto 3" (SafeDisc v2.51.021) and part 2: the runtime is a DLL in the game ("the original name seemed to have been SecServ.dll"); "Then worker.exe is started. More files (SECDRV.SYS and DrvMgt.dll) are created"; "we never left gta3.exe ... and no new process was created" (beside the cleanup worker); no debugger, nanomites or debug events | R2-5 |
+| OGC-SH | oldgamescracking, "Stronghold Deluxe" (SafeDisc 2.60.010): "Starting from this version onwards ... an improved anti debugging scheme was used"; "The game.exe creates another process, let's call it debugger.exe ... and passes it's PID to it"; events `ALT_{PID}`/`BLT_{PID}`; it attaches as a debugger and restores or emulates instructions by "altering the thread context"; "Stronghold Crusader" (2.70.030): hooks on CreateProcessA, DebugActiveProcess, ReadProcessMemory, WriteProcessMemory, ContinueDebugEvent, WaitForDebugEvent, GetThreadContext, SetThreadContext | R2-5 |
+| W25243 | Wine bug 25243 (SafeDisc 4.81): "it creates a second process by design which acts as debugger to the first one (parent)"; `CreateProcessA("...\Temp\~e5.0001", ..., 0x30)` (no DEBUG_PROCESS), then `DebugActiveProcess`, `WaitForDebugEvent`, `GetThreadContext`, `ReadProcessMemory`, `WriteProcessMemory`, `FlushInstructionCache` | R2-5 |
+| W46627 | Wine bug 46627 (NFS Underground 2, SafeDisc 4.00.00x), comment 9: "'~e5.0001' is the SafeDisc debugger (child) process, internal name 'SecServ'" | R2-5 |
+| W33275 | Wine bug 33275 (Far Cry, SafeDisc 3.20.022): `~e5.0001` among the embedded files, the earliest version found with that name | R2-5 |
+| W27349 | Wine bug 27349 (SafeDisc 2.80/2.90): embedded `~e5d141.tmp`, which FreeFixer lists as "Macrovision Europe Ltd. Cleanup" (Cleanup.exe): the 2.x `~e5d…` file is the cleanup helper | R2-5 |
+
+### 10.2 R2-1: the drain, as Linux drains it
+
+- A listed command may now receive (`atapi_passthrough_drain_bound`,
+  `src/kernel/drivers/ata.c:1430`): its own transfer
+  (`atapi_passthrough_transfer`) rounded up to even (LX-SCSI's even byte
+  count; LX-SFF reads the pad byte with the last word); and, for every
+  command but READ(10), READ(12), READ CD and READ CD MSF (LX-CORE's
+  `ATAPI_MISC`), at least the caller's buffer plus 16 KiB
+  (`ATAPI_PT_DRAIN`, LX-SCSI's `ATAPI_MAX_DRAIN`); never above 64 KiB.
+- The bytes beyond the buffer are read and discarded and reported as
+  overrun, as since round 2. The block reads keep their exact transfer: more
+  data than blocks times the sector size is still a protocol failure.
+- REQUEST SENSE keeps the caller's own allocation for `overrun` (the kernel
+  asks for the 18 fixed-format bytes itself, round 2 F4).
+- The byte count limit loaded for an `ATAPI_MISC` command covers the drain
+  (buffer + 16 KiB, at most 0xfffe), so a drive sending its answer in one
+  phase does not exceed it.
+- The review's probe is a host case: INQUIRY 35 into 35 (the drive sends
+  36) and 8 into 8 (36 sent), 40 times each: done 35/8, overrun 1/28, no
+  reset and no EH failure. A drive that sends beyond buffer + 16 KiB, or a
+  READ(10) with one more phase, still fails (EIO).
+
+### 10.3 R2-2: HKLM\Enum parents are persistent
+
+`hw_path_key` (`apps/w32srv/hardware.inc:117`) makes an absent parent in its
+parent's hive: under `HKLM\Enum` (`Enum`, `Enum\BIOS`,
+`Enum\BIOS\*PNP0600`, `Enum\SCSI`, `Enum\SCSI\<id>`) ordinary persistent
+HKLM keys, as Windows 98's `SYSTEM.DAT` holds them; under HKEY_DYN_DATA
+volatile as before. Only the device keys (drive instance, controller, the
+Configuration Manager nodes) are volatile and read-only. Programs (no access
+control) and administrators create keys under `HKLM\Enum` again; a Standard
+user of the secured broker gets HKLM's refusal (5). The persistent parents
+are written to the hive (empty) and reused at the next start; the device
+keys' values never reach the disk. `registry-contract.md` and the F5 table
+of `win32-personality-contract.md` carry the amendment.
+
+### 10.4 R2-4: an administrator's TimeOutValue
+
+- The record gains `timeout_seconds` (`abi.h:3221`; the record grows from
+  80 to 84 bytes; all callers are in-tree) and
+  `CIUKI_CD_SCSI_TIMEOUT_MAX` = 108 000 (30 hours).
+- For an administrator the command's deadline is `timeout_seconds` when it
+  is longer than the kernel's own deadline for the command (`packet_admit`,
+  `ata.c:1271`); a shorter TimeOutValue never shortens it (it could only turn
+  a slow drive's answer into a channel reset). 0 keeps the kernel's deadline
+  (WNASPI32 sends 0: an ASPI SRB has no time-out).
+- Every other caller keeps the kernel's deadlines (2 s, 10 s, 30 s).
+- Above 30 hours the record is EINVAL for every caller, before any packet
+  (`media_cd.c:186`; `ata.c:1471`), which `ntdevice.c` answers
+  ERROR_INVALID_PARAMETER (ROS-SPTI's rule; MS-SPT states no maximum).
+  `ntdevice.c` passes TimeOutValue as given (`ntdevice.c:370`), 0 included:
+  MS-SPT says "Do not set this value to 0", ROS-SPTI refuses it and Wine
+  accepts it; CiukiOS takes 0 as the kernel's deadline rather than refuse a
+  title that sends it.
+- The kernel's limits: while an administrator's command runs it owns the
+  drive's IDE channel, for at most the TimeOutValue (30 hours); a system disk
+  on the same channel waits, as on Windows XP, whose port driver serialises
+  the channel. Stop and quiesce still end the wait.
+
+### 10.5 R2-6
+
+- The once-per-opcode log bitmaps (`passthrough_refused`,
+  `passthrough_admin`) are updated by `atapi_opcode_once` (`ata.c:1458`), a
+  test-and-set in a short irq_save section (this uniprocessor's lock for a
+  few instructions). The channel mutex is not used: a refusal must not wait
+  behind another task's command.
+- An administrator's DATA_OUT record with no buffer is a command without
+  data, documented in `abi.h`: Windows XP's SPTI treats DataTransferLength 0
+  as no data transfer whatever DataIn says (ROS-SPTI, MS-SRB, Microsoft's
+  SPTI sample). A non-administrator's DATA_OUT record stays EPERM.
+
+### 10.6 Lead decisions on round 4
+
+- **Secdrv stop and delete** (`sdk/win32/advapi32/security.c:332`, `:347`):
+  in a `secdrv@1` process `ControlService(SERVICE_CONTROL_STOP)` and
+  `DeleteService` succeed without doing anything. The stop answers
+  SERVICE_STOPPED, and this process's later status queries report
+  SERVICE_STOPPED until a StartService, which then succeeds; a second stop or
+  an interrogation of the stopped service answers ERROR_SERVICE_NOT_ACTIVE
+  (1062), as on XP. Nothing outside the process changes; the service still
+  opens after the delete.
+- **secdrv.sys** (`src/kernel/proc/win32/files.c:173`): a process whose
+  configured shim set holds `secdrv@1` (`w32_process.secdrv`, set once at
+  W32_DIAG_CONFIGURE, `diagnostics.c:623`) may create, write, move and delete
+  a file named `secdrv.sys` in `C:\WINDOWS\System32\drivers`, in
+  `C:\WINDOWS\SYSTEM\DRIVERS` (the same copy as the title computes it from
+  GetSystemDirectory, which answers Windows 98's `C:\WINDOWS\SYSTEM`) and
+  below `C:\WINDOWS\TEMP` (where the title extracts it first, W30155,
+  OGC-GTA3, when TEMP is the Windows 98 default). The file is stored, never
+  loaded. Every other driver file, every other folder and every other process
+  keep the driver refusal. The image gains Windows 98's empty
+  `C:\WINDOWS\SYSTEM32\DRIVERS` (RK-B; `scripts/build_image.py:1616`).
+  Risk: a program to which the shim database or its registry override assigns
+  `secdrv@1` can store a file of that name there; nothing reads or loads it.
+- **KUSER_SHARED_DATA.TickCount** (`abi.h:7601`, `counter.c:44`): the shared
+  page carries XP's TickCount at 0x7FFE0320 (GC-KUSER), a KSYSTEM_TIME
+  written at every tick with the same value as `tick`, the second high part
+  first. The unit is CiukiOS's 1 ms tick; Windows counts clock ticks (about
+  15.6 ms) and converts with TickCountMultiplier at offset 4, which CiukiOS
+  does not have (`tick` is there). KERNEL32's `\\.\Secdrv` now takes its
+  verification tick from this field (`ntdevice.c:66`), so the title reading
+  0x7FFE0320 sees the same count.
+
+### 10.7 R2-5: does SafeDisc 2.51 start a debugger child?
+
+- **The public analysis of GTA III 1.0 (SafeDisc 2.51.021) shows no debugger
+  child** (OGC-GTA3). The 2.51 runtime is a DLL loaded into `gta3.exe`
+  (SecServ.dll); the only extra process is a cleanup worker; SECDRV.SYS and
+  DrvMgt.dll are extracted to the temporary folder. No nanomites, debug
+  events or debug API appear in either part.
+- The self-debugging child is first documented in SafeDisc **2.60.010**
+  (OGC-SH: a `~f….tmp` "debugger.exe" given the game's PID, an
+  `ALT_{PID}`/`BLT_{PID}` event handshake, attach as a debugger, restore or
+  emulate instructions through the thread context), then 2.70.030 (OGC-SH),
+  and as `~e5.0001` ("SecServ") from **3.20** (W33275) to 4.x (W25243,
+  W46627). In 2.80/2.90 the `~e5d….tmp` file is the cleanup helper (W27349).
+- What that child needs (W25243, OGC-SH): CreateProcessA without
+  DEBUG_PROCESS, then in the child DebugActiveProcess on the parent,
+  WaitForDebugEvent/ContinueDebugEvent, GetThreadContext/SetThreadContext,
+  ReadProcessMemory/WriteProcessMemory and FlushInstructionCache. CiukiOS's
+  KERNEL32 has DebugActiveProcess, WaitForDebugEvent and ContinueDebugEvent
+  only as generated stubs.
+- **Answer: SafeDisc 2.51 is not known to need the debug API**; no source
+  says 2.51 lacks it outright, but the only 2.51 analysis never meets it and
+  the scheme is introduced in 2.60. Titles with SafeDisc 2.60 or later would
+  stop at the debugger child until the Win32 debug API exists. The debug API
+  is not implemented in this round (directive).
+- Records added to the trial (9.6, item 2): any `[win32] start … exe=…` line
+  for a process other than `gta3.exe` started by it (its executable name, for
+  example `~e5.0001`, `~f….tmp` or a cleanup worker, and its shims), and any
+  `[win32] stub kernel32.dll DebugActiveProcess`, `WaitForDebugEvent`,
+  `ContinueDebugEvent`, `GetThreadContext` or `SetThreadContext` line.
+
+### 10.8 R2-3
+
+Kept as Windows XP (lead decision): administrators have the full command
+set. The lead informs the owner.
+
+### 10.9 Trial records added (to 9.6)
+
+- The child processes of `gta3.exe` and the debug API stubs (10.7).
+- The SCM: no `stub` line is expected any more for ControlService or
+  DeleteService of `Secdrv`; a `QueryServiceConfig*` or
+  `EnumServicesStatus*` stub line still names a call CiukiOS does not answer.
+- The `secdrv.sys` copy: no driver refusal dialog for `secdrv.sys` from
+  `gta3.exe`; a refusal dialog naming another driver file is a finding.
+- An administrator's SPTI command that reaches the kernel with a TimeOutValue
+  logs nothing new; a command refused for its TimeOutValue answers
+  ERROR_INVALID_PARAMETER to the title.

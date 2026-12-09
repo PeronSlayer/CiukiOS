@@ -61,7 +61,9 @@ static uint32_t secdrv_tick(void) {
 #ifdef W32_HOST_MODEL
   return k32_ntdev_host_tick();
 #else
-  return ((const volatile struct ciuki_w32_shared *)(uintptr_t)CIUKI_W32_SHARED)->tick;
+  /* Round 5: the KUSER_SHARED_DATA TickCount the title itself can read
+   * (abi.h CIUKI_W32_SHARED_TICK_COUNT); its low part is the shared tick. */
+  return ((const volatile struct ciuki_w32_ksystem_time *)(uintptr_t)(CIUKI_W32_SHARED + CIUKI_W32_SHARED_TICK_COUNT))->low;
 #endif
 }
 
@@ -360,7 +362,12 @@ static BOOL pass_through(int fd, DWORD code, void *in, DWORD in_size, void *out,
   }
   struct ciuki_media_cd_scsi r = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(r), .slot = nd_fd[fd].slot,
                                   .cdb_length = s.cdb_length, .buffer = (uint32_t)(uintptr_t)data, .buffer_bytes = n,
-                                  .direction = data_out ? CIUKI_CD_SCSI_DATA_OUT : CIUKI_CD_SCSI_DATA_IN};
+                                  .direction = data_out ? CIUKI_CD_SCSI_DATA_OUT : CIUKI_CD_SCSI_DATA_IN,
+                                  /* Round 5 (review R2-4): TimeOutValue goes to the kernel, which
+                                   * honours it for an administrator (MEDIA_CD_SCSI, abi.h) and
+                                   * refuses one above 30 hours (EINVAL: ERROR_INVALID_PARAMETER,
+                                   * as ReactOS's SPTI library); 0 keeps the kernel's deadline. */
+                                  .timeout_seconds = s.timeout_value};
   nd_copy(r.cdb, s.cdb, s.cdb_length);
   int32_t e = media_ctl(fd, MEDIA_CD_SCSI, &r, sizeof(r));
   uint8_t sense[18];

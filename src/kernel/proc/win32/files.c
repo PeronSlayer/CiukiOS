@@ -151,6 +151,34 @@ static bool driver_destination(const char *full){
   char ext[4];for(unsigned i=0;i<3;i++)ext[i]=(char)path_upper((uint8_t)full[n-3+i]);ext[3]=0;
   return !strncmp(ext,"VXD",4)||!strncmp(ext,"SYS",4)||!strncmp(ext,"DRV",4);
 }
+/* fx-safedisc round 5 (lead decision 2026-12-09): a SafeDisc 2 title
+ * answered through the NT route (shim secdrv@1, w32_process.secdrv) may
+ * store its own secdrv.sys, which Windows XP keeps in
+ * C:\WINDOWS\System32\drivers and which drvmgt.dll copies there when needed
+ * (Wine bug 30155: "secdrv.sys copied to system32\drivers" by 2.05.030;
+ * the image has Windows 98's empty System32\Drivers, Resource Kit "Setup
+ * Files Overview"). C:\WINDOWS\SYSTEM\DRIVERS\SECDRV.SYS is the same copy as
+ * the title computes it from GetSystemDirectory, which answers Windows 98's
+ * C:\WINDOWS\SYSTEM (dirs.c) whatever the version shim. The file is stored
+ * and never loaded: CiukiOS loads no Windows driver, and the
+ * title's \\.\Secdrv is KERNEL32's user-mode answer (ntdevice.c). The same
+ * file extracted first into the Windows 98 default TEMP (C:\WINDOWS\TEMP and
+ * below, the TEMP of a session without a profile) is the copy's source and is
+ * stored too. Every other driver file, and secdrv.sys from any other process,
+ * keeps the driver refusal. */
+static bool upper_prefix(const char *full,const char *literal){
+  for(;*literal;full++,literal++)if(!*full||path_upper((uint8_t)*full)!=(uint8_t)*literal)return false;
+  return true;
+}
+static bool secdrv_file(const struct process *p,const char *full){
+  if(!p->w32||!p->w32->secdrv)return false;
+  static const char drivers[]="C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",system[]="C:\\WINDOWS\\SYSTEM\\DRIVERS\\SECDRV.SYS",
+                    name[]="\\SECDRV.SYS";
+  size_t n=strlen(full);
+  if(n<sizeof(name)-1||!upper_prefix(full+n-(sizeof(name)-1),name))return false;
+  return (n==sizeof(drivers)-1&&upper_prefix(full,drivers))||(n==sizeof(system)-1&&upper_prefix(full,system))||
+         upper_prefix(full,"C:\\WINDOWS\\TEMP\\");
+}
 /* Trim each component before lexical normalization, so ".. " is a parent.
  * UNC and device prefixes are classified before slash conversion. */
 uint32_t w32_native_path(struct process *p, const char *name,
@@ -1611,7 +1639,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     if(!px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&r) &&
        (windows_fonts(r.node) || windows_root(r.node)))error=5;
   }
-  if(write&&(driver_destination(full)||(a->path2&&driver_destination(full2)))){
+  if(write&&((driver_destination(full)&&!secdrv_file(p,full))||
+              (a->path2&&driver_destination(full2)&&!secdrv_file(p,full2)))){
     error=5;w32_refusal_queue(p,W32_REFUSE_DRIVER,a->path2?full2:full,5);
   }
   int e = 0;

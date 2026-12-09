@@ -59,6 +59,10 @@ struct w32_process {
     uint32_t error_mode; /* fx-peimage round 2: SetErrorMode (W32_S_ERROR_MODE) */
     uint32_t peak_handles, peak_threads, exit_reason;
     struct w32_diagnostic_state *diagnostics;
+    /* fx-safedisc round 5 (lead decision): the process's configured shim set
+     * (W32_DIAG_CONFIGURE, set once before the program's code runs) holds
+     * secdrv@1, so files.c stores the SafeDisc 2 title's own secdrv.sys. */
+    bool secdrv;
     bool closing, gui, input_idle;
     /* fx-q3msg: the queue status page at CIUKI_W32_QUEUE_STATUS (its
      * section, retained until w32_process_cleanup, and its frame; the frame

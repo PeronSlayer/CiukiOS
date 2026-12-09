@@ -161,9 +161,7 @@ static int cd_tray(struct storage *s, uint32_t address, uint32_t bytes)
  * their mastered unreadable sectors with a MEDIUM ERROR, fx-safedisc.md). */
 static void cd_scsi_refused(struct ata_device *d, uint32_t slot, uint8_t opcode)
 {
-    uint32_t bit = 1u << (opcode & 31);
-    if (d->passthrough_refused[opcode >> 5] & bit) return;
-    d->passthrough_refused[opcode >> 5] |= bit;
+    if (!atapi_opcode_once(d->passthrough_refused, opcode)) return;   /* round 5 (R2-6) */
     klog("[optical] scsi slot=%u opcode=%02x stage=refused", slot, opcode);
 }
 /* Round 3: one limit. WNASPI32's host adapter inquiry declares
@@ -173,6 +171,7 @@ static void cd_scsi_refused(struct ata_device *d, uint32_t slot, uint8_t opcode)
  * kernel's E2BIG for a command whose own transfer exceeds it and the
  * driver's packet limit are that same number. */
 _Static_assert(CIUKI_CD_SCSI_MAX_BYTES == ATAPI_MAX_BYTES, "MEDIA_CD_SCSI limit is the ATAPI packet limit");
+_Static_assert(CIUKI_CD_SCSI_TIMEOUT_MAX == ATAPI_PT_TIMEOUT_MAX_S, "MEDIA_CD_SCSI TimeOutValue limit is the driver's");
 /* Round 4 (lead decision, Windows XP SPTI): `admin` is the caller's
  * security_storage_admin role (media_dev.c). An administrator sends any
  * command in either direction (atapi_passthrough_full); every other caller
@@ -183,7 +182,8 @@ static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint3
     int e = cd_header(address, bytes, sizeof(r), &r); if (e) return e;
     struct ata_device *d = cd_device(s, r.slot); if (!d) return -ENODEV;
     if (!r.cdb_length || r.cdb_length > CIUKI_CD_SCSI_CDB_MAX || r.buffer_bytes > CIUKI_CD_SCSI_MAX_BYTES ||
-        (r.buffer_bytes && !r.buffer) || r.direction > CIUKI_CD_SCSI_DATA_OUT || r.reserved) return -EINVAL;
+        (r.buffer_bytes && !r.buffer) || r.direction > CIUKI_CD_SCSI_DATA_OUT || r.reserved ||
+        r.timeout_seconds > CIUKI_CD_SCSI_TIMEOUT_MAX) return -EINVAL;
     unsigned length = d->packet_bytes == 16 ? 16 : 12;
     uint8_t packet[CIUKI_CD_SCSI_CDB_MAX] = {0};
     for (unsigned i = 0; i < r.cdb_length; i++) {
@@ -219,7 +219,9 @@ static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint3
      * to the requests queued meanwhile (the system disk's among them) before
      * the caller's next command. */
     struct atapi_passthrough pt;
-    e = admin ? atapi_passthrough_full(d, packet, length, bounce, r.buffer_bytes, out, &pt)
+    /* Round 5 (review R2-4): an administrator's TimeOutValue goes with the
+     * command; every other caller keeps the kernel's deadline. */
+    e = admin ? atapi_passthrough_full(d, packet, length, bounce, r.buffer_bytes, out, r.timeout_seconds, &pt)
               : atapi_passthrough(d, packet, length, bounce, r.buffer_bytes, &pt);
     bool check = e == -FS_EIO && pt.sense_bytes;
     if (check) { e = 0; pt.done = pt.overrun = 0; }

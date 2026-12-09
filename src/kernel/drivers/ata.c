@@ -1263,6 +1263,12 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
     uint32_t deadline = atapi_packet_deadline_ms(p, length);
     if (pass && pass->admin && !atapi_passthrough_allowed(p, length) && deadline < ATAPI_MEDIUM_MS)
         deadline = ATAPI_MEDIUM_MS;
+    /* Round 5 (review R2-4): an administrator's SPTI TimeOutValue, as
+     * Windows XP's port driver times a pass-through request by it (a long
+     * BLANK, FORMAT UNIT, CLOSE TRACK/SESSION or SYNCHRONIZE CACHE without
+     * Immed). Only a longer deadline is taken: a shorter one could only turn
+     * a slow drive's answer into a channel reset. */
+    if (pass && pass->admin && pass->timeout_ms > deadline) deadline = pass->timeout_ms;
     struct ata_channel *c = d->channel;
     kmutex_lock(&c->mutex);
     d->last_sense_bytes = 0;
@@ -1405,6 +1411,33 @@ uint32_t atapi_passthrough_transfer(const uint8_t *p, unsigned length)
     }
     return bytes > ATAPI_MAX_BYTES ? UINT32_MAX : (uint32_t)bytes;
 }
+/* Round 5 (review R2-1): the data-in bytes a listed pass-through command may
+ * receive before the drive breaks the protocol, as Linux bounds an SG_IO
+ * packet. libata-scsi.c atapi_xlat loads an even byte count limit ("If the
+ * number of bytes to transfer is 2n+1 ... transfer 2n+2 bytes where the last
+ * byte is padding"; `if (nbytes & 0x1) nbytes++`) and ata_sff_data_xfer reads
+ * a trailing odd byte as one whole word, so the pad byte of an odd
+ * allocation is consumed, not a protocol error: `want` is rounded up to even.
+ * For every command but the block reads (atapi_cmd_type: READ(10), READ(12),
+ * READ CD, READ CD MSF are ATAPI_READ/ATAPI_READ_CD, the rest ATAPI_MISC)
+ * ata_scsi_dma_need_drain appends the ATAPI_MAX_DRAIN (16 KiB) drain buffer
+ * to the caller's ("ATAPI commands which transfer variable length data to
+ * host might overflow due to application error or hardware bug"), so a
+ * drive that ignores a small allocation length is drained too: such a
+ * command may receive the caller's buffer plus ATAPI_PT_DRAIN, within
+ * ATAPI_MAX_BYTES. The block reads keep their exact transfer (blocks times
+ * the sector size). */
+uint32_t atapi_passthrough_drain_bound(const uint8_t *p, unsigned length, uint32_t want, uint32_t cap)
+{
+    if (!p || !length || want == UINT32_MAX) return want;
+    if (want & 1) want++;
+    if (p[0] != 0x28 && p[0] != 0xa8 && p[0] != 0xbe && p[0] != 0xb9) {
+        uint32_t misc = cap + ATAPI_PT_DRAIN;
+        if (misc > ATAPI_MAX_BYTES) misc = ATAPI_MAX_BYTES;
+        if (misc > want) want = misc;
+    }
+    return want > ATAPI_MAX_BYTES ? ATAPI_MAX_BYTES : want;
+}
 /* F6: the fair hand-off. kmutex_unlock wakes every waiter but hands the
  * channel to none, so a process looping on the pass-through could take it
  * again before a woken waiter runs. After a packet another task waited for,
@@ -1422,11 +1455,20 @@ static void passthrough_handoff(struct ata_device *d)
         task_sleep_ms(1);
     }
 }
+bool atapi_opcode_once(uint32_t bitmap[8], uint8_t opcode)
+{
+    uint32_t bit = 1u << (opcode & 31), f = irq_save();
+    bool first = !(bitmap[opcode >> 5] & bit);
+    bitmap[opcode >> 5] |= bit;
+    irq_restore(f);
+    return first;
+}
 static int passthrough(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
-                       bool admin, bool out, struct atapi_passthrough *pt)
+                       bool admin, bool out, uint32_t timeout_seconds, struct atapi_passthrough *pt)
 {
     if (!pt) return -FS_EINVAL;
     memset(pt, 0, sizeof(*pt));
+    if (timeout_seconds > ATAPI_PT_TIMEOUT_MAX_S) return -FS_EINVAL;
     bool listed = atapi_passthrough_allowed(p, length);
     if (!listed && !admin) return -FS_EOPNOTSUPP;
     if (!p || !length) return -FS_EINVAL;
@@ -1437,9 +1479,12 @@ static int passthrough(struct ata_device *d, const uint8_t *p, unsigned length, 
     if (want == UINT32_MAX) return -FS_EFBIG;
     if (cap > ATAPI_MAX_BYTES || (cap && !buf) || (listed && out && cap)) return -FS_EINVAL;
     pt->admin = admin;
+    /* Round 5 (review R2-6): data-out without data is a command without a
+     * data phase, as Windows XP SPTI sends DataTransferLength 0 whatever its
+     * DataIn (SRB_FLAGS_NO_DATA_TRANSFER). */
     pt->out = out && cap;
-    if (!listed && d && !(d->passthrough_admin[p[0] >> 5] & (1u << (p[0] & 31)))) {
-        d->passthrough_admin[p[0] >> 5] |= 1u << (p[0] & 31);
+    pt->timeout_ms = admin ? timeout_seconds * 1000u : 0;
+    if (!listed && d && atapi_opcode_once(d->passthrough_admin, p[0])) {
         klog("[optical] scsi channel=%u unit=%u opcode=%02x stage=administrator direction=%s bytes=%u",
              d->channel ? d->channel->index : 0u, d->unit, p[0], out ? "out" : "in", cap);
     }
@@ -1461,6 +1506,9 @@ static int passthrough(struct ata_device *d, const uint8_t *p, unsigned length, 
         if (!e && pt->done) memcpy(buf, data, pt->done);
         if (e) pt->done = pt->overrun = 0;
     } else {
+        /* Round 5 (R2-1): REQUEST SENSE above keeps the caller's own
+         * allocation (the kernel asks for the rest itself). */
+        if (listed) want = atapi_passthrough_drain_bound(p, length, want, cap);
         pt->drain = want > cap ? want - cap : 0;
         e = packet_admit(d, p, length, buf, cap, &pt->done, false, 0, 0, 0, pt);
         if (e) pt->overrun = 0;
@@ -1470,10 +1518,10 @@ static int passthrough(struct ata_device *d, const uint8_t *p, unsigned length, 
 }
 int atapi_passthrough(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
                       struct atapi_passthrough *pt)
-{ return passthrough(d, p, length, buf, cap, false, false, pt); }
+{ return passthrough(d, p, length, buf, cap, false, false, 0, pt); }
 int atapi_passthrough_full(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
-                           bool out, struct atapi_passthrough *pt)
-{ return passthrough(d, p, length, buf, cap, true, out, pt); }
+                           bool out, uint32_t timeout_seconds, struct atapi_passthrough *pt)
+{ return passthrough(d, p, length, buf, cap, true, out, timeout_seconds, pt); }
 static uint32_t packet_be32(const uint8_t *p)
 { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static int ready_result(struct ata_device *d, const char *stage, int e, uint32_t bytes)

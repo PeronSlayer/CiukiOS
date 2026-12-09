@@ -80,6 +80,7 @@ static int bad(int32_t lba, uint32_t count) { return lba < (int32_t)(BAD_FIRST +
 static int scsi(struct ciuki_media_cd_scsi *r) {
     CHECK(r->version == 1 && r->size == sizeof(*r) && r->cdb_length >= 1 && r->cdb_length <= 16 && !r->reserved &&
           r->direction <= CIUKI_CD_SCSI_DATA_OUT);
+    CHECK(!r->timeout_seconds);   /* round 5: an ASPI SRB carries no time-out; the kernel's deadline */
     model.last_direction = r->direction;
     if (r->slot >= 16 || !((model.drives >> r->slot) & 1)) return -ENODEV;
     const uint8_t *c = r->cdb; uint8_t *buffer = (uint8_t *)(uintptr_t)r->buffer;

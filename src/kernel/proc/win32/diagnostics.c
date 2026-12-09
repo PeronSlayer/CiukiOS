@@ -620,6 +620,7 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
     }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
+    p->w32->secdrv=(c.mask&W32_SHIM_BIT(W32_SH_SECDRV))!=0;   /* fx-safedisc round 5: files.c secdrv_file */
     if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);

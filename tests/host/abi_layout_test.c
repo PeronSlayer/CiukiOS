@@ -5048,6 +5048,13 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_w32_shared.system_hi", __builtin_offsetof(struct ciuki_w32_shared, system_hi), 20u},
     {"sizeof.ciuki_w32_shared", sizeof(struct ciuki_w32_shared), 24u},
     {"alignof.ciuki_w32_shared", _Alignof(struct ciuki_w32_shared), 4u},
+    /* fx-safedisc round 5: KUSER_SHARED_DATA.TickCount at 0x7FFE0320. */
+    {"constant.CIUKI_W32_SHARED_TICK_COUNT", CIUKI_W32_SHARED_TICK_COUNT, 800u},
+    {"offsetof.ciuki_w32_ksystem_time.low", __builtin_offsetof(struct ciuki_w32_ksystem_time, low), 0u},
+    {"offsetof.ciuki_w32_ksystem_time.high1", __builtin_offsetof(struct ciuki_w32_ksystem_time, high1), 4u},
+    {"offsetof.ciuki_w32_ksystem_time.high2", __builtin_offsetof(struct ciuki_w32_ksystem_time, high2), 8u},
+    {"sizeof.ciuki_w32_ksystem_time", sizeof(struct ciuki_w32_ksystem_time), 12u},
+    {"alignof.ciuki_w32_ksystem_time", _Alignof(struct ciuki_w32_ksystem_time), 4u},
     /* fx-q3msg: per-process queue status page. */
     {"constant.CIUKI_W32_QUEUE_STATUS", CIUKI_W32_QUEUE_STATUS, 2147356672u},
     {"constant.CIUKI_W32_QUEUE_VERSION", CIUKI_W32_QUEUE_VERSION, 1u},
@@ -5211,7 +5218,7 @@ static const struct expectation expectations[] = {
     /* fx-safedisc round 2: the per-process channel budget's burst (F6) and
      * the overrun count (F2); the record grows from 76 to 80 bytes before
      * its first release. */
-    {"sizeof.ciuki_media_cd_scsi", sizeof(struct ciuki_media_cd_scsi), 80u},
+    {"sizeof.ciuki_media_cd_scsi", sizeof(struct ciuki_media_cd_scsi), 84u},
     {"alignof.ciuki_media_cd_scsi", _Alignof(struct ciuki_media_cd_scsi), 4u},
     {"offsetof.ciuki_media_cd_scsi.version", __builtin_offsetof(struct ciuki_media_cd_scsi, version), 0u},
     {"offsetof.ciuki_media_cd_scsi.size", __builtin_offsetof(struct ciuki_media_cd_scsi, size), 4u},
@@ -5228,6 +5235,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_cd_scsi.sense", __builtin_offsetof(struct ciuki_media_cd_scsi, sense), 60u},
     {"offsetof.ciuki_media_cd_scsi.direction", __builtin_offsetof(struct ciuki_media_cd_scsi, direction), 78u},
     {"offsetof.ciuki_media_cd_scsi.reserved", __builtin_offsetof(struct ciuki_media_cd_scsi, reserved), 79u},
+    /* fx-safedisc round 5: SPTI's TimeOutValue for an administrator's command. */
+    {"offsetof.ciuki_media_cd_scsi.timeout_seconds", __builtin_offsetof(struct ciuki_media_cd_scsi, timeout_seconds), 80u},
+    {"constant.CIUKI_CD_SCSI_TIMEOUT_MAX", CIUKI_CD_SCSI_TIMEOUT_MAX, 108000u},
     /* F1-43: literal copied media contract. */
     {"constant.CIUKI_MEDIA_VERSION", CIUKI_MEDIA_VERSION, 2u},
     {"constant.CIUKI_MEDIA_VERSION_1", CIUKI_MEDIA_VERSION_1, 1u},

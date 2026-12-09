@@ -228,8 +228,16 @@ uint8_t W32API SystemFunction036(void *buffer, uint32_t length) {
  * Setup makes sure the service runs (SafeDiscShim, Wine bug 30155). Nothing
  * is installed, started, stopped or deleted: StartService answers
  * ERROR_SERVICE_ALREADY_RUNNING, CreateService of Secdrv
- * ERROR_SERVICE_EXISTS, a stop and DeleteService ERROR_ACCESS_DENIED, any
- * other service ERROR_SERVICE_DOES_NOT_EXIST. The device itself is
+ * ERROR_SERVICE_EXISTS, any other service ERROR_SERVICE_DOES_NOT_EXIST.
+ * Round 5 (lead decision 2026-12-09): a stop and DeleteService succeed
+ * without doing anything, as Windows XP answers the title's own drvmgt.dll
+ * (its administrator removes the service it set up). The stop is answered
+ * with SERVICE_STOPPED, and this process's later status queries report
+ * SERVICE_STOPPED until a StartService, which then succeeds (the driver
+ * "starts" again), so a caller that waits for the stop to complete sees
+ * it; a second stop or an interrogation of the stopped service answers
+ * ERROR_SERVICE_NOT_ACTIVE, as XP does. Nothing outside the process
+ * changes. The device itself is
  * KERNEL32's (ntdevice.c). Every other process keeps the Windows 98
  * answers below (ERROR_CALL_NOT_IMPLEMENTED; no SCM on Windows 9x). */
 #define SCM_MANAGER ((void *)(uintptr_t)0x5C4D0001u)
@@ -243,6 +251,9 @@ uint8_t W32API SystemFunction036(void *buffer, uint32_t length) {
 #define SCM_ERROR_SERVICE_ALREADY_RUNNING 1056u
 #define SCM_ERROR_SERVICE_DOES_NOT_EXIST 1060u
 #define SCM_ERROR_SERVICE_EXISTS 1073u
+#define SCM_ERROR_SERVICE_NOT_ACTIVE 1062u
+/* Round 5: this process's view of the Secdrv service after a stop. */
+static volatile int scm_secdrv_stopped;
 static int scm_secdrv(void) {
   const struct ciuki_w32_compat *s = w32_shim_current();
   return s && (s->mask & W32_SHIM_BIT(W32_SH_SECDRV)) != 0;
@@ -266,8 +277,18 @@ static void *scm_fail(uint32_t e) {
  * codes, check point, wait hint (SERVICE_STATUS_PROCESS adds the process
  * id, 0 for a driver, and the flags). */
 static void scm_status(uint32_t *s, unsigned words) {
-  const uint32_t running[9] = {1, 4, 1, 0, 0, 0, 0, 0, 0};
-  for (unsigned i = 0; i < words; i++) s[i] = running[i];
+  const uint32_t running[9] = {1, 4, 1, 0, 0, 0, 0, 0, 0}, stopped[9] = {1, 1, 0, 0, 0, 0, 0, 0, 0};
+  const uint32_t *now = scm_secdrv_stopped ? stopped : running;
+  for (unsigned i = 0; i < words; i++) s[i] = now[i];
+}
+/* StartService: already running, or (round 5) running again after this
+ * process's stop. */
+static int scm_start(void *service) {
+  if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+  if (!scm_secdrv_stopped) return fail(SCM_ERROR_SERVICE_ALREADY_RUNNING);
+  scm_secdrv_stopped = 0;
+  w32r_last_error(0);
+  return 1;
 }
 static void *scm_open_manager(void) {
   w32r_last_error(0);
@@ -311,10 +332,12 @@ void *W32API OpenServiceA(void *manager, const char *name, uint32_t access) {
 int W32API ControlService(void *service, uint32_t control, void *status) {
   if (scm_secdrv()) {
     if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
-    if (control == 1) return fail(SCM_ERROR_ACCESS_DENIED);                 /* SERVICE_CONTROL_STOP: the driver stays */
-    if (control != 4) return fail(SCM_ERROR_INVALID_SERVICE_CONTROL);       /* only INTERROGATE besides */
+    if (control != 1 && control != 4) return fail(SCM_ERROR_INVALID_SERVICE_CONTROL);   /* STOP and INTERROGATE */
     if (!status) return fail(SCM_ERROR_INVALID_PARAMETER);
+    if (scm_secdrv_stopped) return fail(SCM_ERROR_SERVICE_NOT_ACTIVE);
+    if (control == 1) scm_secdrv_stopped = 1;   /* round 5: answered as done; nothing is unloaded */
     scm_status(status, 7);
+    w32r_last_error(0);
     return 1;
   }
   (void)control;
@@ -322,7 +345,11 @@ int W32API ControlService(void *service, uint32_t control, void *status) {
   W21("ControlService", 0);
 }
 int W32API DeleteService(void *service) {
-  if (scm_secdrv()) return fail(service == SCM_SECDRV ? SCM_ERROR_ACCESS_DENIED : SCM_ERROR_INVALID_HANDLE);
+  if (scm_secdrv()) {   /* round 5: answered as done; nothing is deleted */
+    if (service != SCM_SECDRV) return fail(SCM_ERROR_INVALID_HANDLE);
+    w32r_last_error(0);
+    return 1;
+  }
   W21("DeleteService", 0);
 }
 int W32API CloseServiceHandle(void *handle) {
@@ -431,7 +458,7 @@ int W32API QueryServiceStatusEx(void *service, uint32_t level, void *status, uin
 int W32API StartServiceW(void *service, uint32_t count, const WCHAR **arguments) {
   (void)count;
   (void)arguments;
-  if (scm_secdrv()) return fail(service == SCM_SECDRV ? SCM_ERROR_SERVICE_ALREADY_RUNNING : SCM_ERROR_INVALID_HANDLE);
+  if (scm_secdrv()) return scm_start(service);
   W21("StartServiceW", 0);
 }
 /* q3exec: Windows 98's ADVAPI32 exports the service-control ANSI entry
@@ -452,7 +479,7 @@ int W32API QueryServiceStatus(void *service, void *status) {
 int W32API StartServiceA(void *service, uint32_t count, const char **arguments) {
   (void)count;
   (void)arguments;
-  if (scm_secdrv()) return fail(service == SCM_SECDRV ? SCM_ERROR_SERVICE_ALREADY_RUNNING : SCM_ERROR_INVALID_HANDLE);
+  if (scm_secdrv()) return scm_start(service);
   W21("StartServiceA", 0);
 }
 /* fx-inst-msi: ConvertSidToStringSidA/W are implemented in sidstring.c

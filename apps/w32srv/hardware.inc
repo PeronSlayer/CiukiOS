@@ -19,10 +19,15 @@
  * here independently). Class GUIDs: Microsoft Learn, "System-Defined Device
  * Setup Classes Available to Vendors" (CDROM 4d36e965-..., HDC 4d36e96a-...).
  *
- * Publication (lead decision D3: volatile and read-only):
- *  - every key made here is in hive 3, the volatile HKEY_DYN_DATA hive:
- *    never serialized (storage.c serialise and hive.inc save only the keys
- *    of their own hive), made again at each start of the service (wr_load);
+ * Publication (lead decision D3: volatile and read-only; round 5, review
+ * R2-2: only the device keys):
+ *  - every device key made here (a drive's instance key, a controller's
+ *    key, a Configuration Manager node) is in hive 3, the volatile
+ *    HKEY_DYN_DATA hive: never serialized (storage.c serialise and hive.inc
+ *    save only the keys of their own hive), made again at each start of the
+ *    service (wr_load); the parents under HKLM\Enum (Enum, Enum\BIOS,
+ *    Enum\BIOS\*PNP0600, Enum\SCSI, Enum\SCSI\<id>) are made, when absent,
+ *    as ordinary persistent HKLM keys, as Windows 98's SYSTEM.DAT has them;
  *  - no client changes them: walk() creates nothing under a volatile key,
  *    W32R_SET and W32R_DELETE_VALUE answer 5, wr_key_policy refuses write
  *    access in the secured broker, and W32R_DELETE_KEY refuses a volatile
@@ -97,13 +102,19 @@ unsigned wr_cd_probe(struct wr_cd_drive *out, unsigned max)
     return 0;
 #endif
 }
-/* A key the published tree passes through: reused when it exists, made
- * volatile otherwise. */
+/* A key the published tree passes through: reused when it exists, made in
+ * its parent's hive otherwise. Round 5 (review R2-2): under HKLM\Enum the
+ * parents (Enum, Enum\BIOS, Enum\BIOS\*PNP0600, Enum\SCSI and a drive's
+ * SCSI device ID) are ordinary persistent keys, as SYSTEM.DAT holds them on
+ * Windows 98 (Resource Kit ch. 31, "Enum Subtree"), so a program or an
+ * administrator still creates keys below HKLM\Enum; only the device keys
+ * (hw_device_key) are volatile. Under HKEY_DYN_DATA everything is volatile,
+ * as that hive is. */
 static struct wr_key *hw_path_key(struct wr_server *s, struct wr_key *parent, const char *name)
 {
     if (!parent) return NULL;
     struct wr_key *k = wr_child(s, parent, name);
-    return k ? k : wr_add_key(s, parent, name, WR_HW_VOLATILE);
+    return k ? k : wr_add_key(s, parent, name, parent->hive);
 }
 /* A device key: 0 with *out (volatile: new, or made by an earlier pass), 1
  * when a persistent key holds the name, -1 for memory. */

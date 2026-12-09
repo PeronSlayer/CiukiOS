@@ -1657,12 +1657,24 @@ static void upper_security(void)
         CHECK(!CreateServiceA(m,"other",NULL,0xf01ff,1,3,1,"other.sys",NULL,NULL,NULL,NULL,NULL)&&last_error==5&&refusals==1);
         memset(st,0x5a,sizeof(st));
         CHECK(ControlService(s,4,st)&&st[1]==4&&st[7]==0x5a5a5a5au);                  /* INTERROGATE */
-        CHECK(!ControlService(s,1,st)&&last_error==5);CHECK(!ControlService(s,2,st)&&last_error==1052);
-        CHECK(!ControlService(m,4,st)&&last_error==6);CHECK(!ControlService(s,4,NULL)&&last_error==87);
-        CHECK(!DeleteService(s)&&last_error==5);CHECK(!DeleteService(m)&&last_error==6);
+        CHECK(!ControlService(s,2,st)&&last_error==1052);
+        CHECK(!ControlService(m,4,st)&&last_error==6);CHECK(!ControlService(s,4,NULL)&&last_error==87);CHECK(!ControlService(s,1,NULL)&&last_error==87);
         CHECK(QueryServiceStatus(s,st)&&st[1]==4);                                      /* still running */
+        /* Round 5 (lead decision): drvmgt.dll's stop and delete succeed and
+         * change nothing outside the process; this process then sees the
+         * service stopped until it starts it again. */
+        memset(st,0x5a,sizeof(st));last_error=77;
+        CHECK(ControlService(s,1,st)&&!last_error&&st[0]==1&&st[1]==1&&!st[2]&&!st[3]&&st[7]==0x5a5a5a5au);   /* SERVICE_STOPPED */
+        CHECK(QueryServiceStatus(s,st)&&st[1]==1&&!st[2]);
+        memset(st,0x5a,sizeof(st));CHECK(QueryServiceStatusEx(s,0,st,36,&status_needed)&&st[1]==1&&!st[7]&&!st[8]);
+        CHECK(!ControlService(s,1,st)&&last_error==1062);CHECK(!ControlService(s,4,st)&&last_error==1062);   /* ERROR_SERVICE_NOT_ACTIVE */
+        last_error=77;CHECK(DeleteService(s)&&!last_error);CHECK(!DeleteService(m)&&last_error==6);
+        CHECK(OpenServiceA(m,"Secdrv",4)==s);                                           /* nothing was deleted */
+        last_error=77;CHECK(StartServiceA(s,0,NULL)&&!last_error);CHECK(QueryServiceStatus(s,st)&&st[1]==4&&st[2]==1);
+        CHECK(!StartServiceW(s,0,NULL)&&last_error==1056);
         CHECK(CloseServiceHandle(s)&&CloseServiceHandle(m)&&!CloseServiceHandle((void *)1)&&last_error==6);
-        puts("PASS fx-safedisc round 4 ADVAPI32 SCM: without secdrv@1 the Windows 98 failures (ANSI entry points included); with it one preinstalled running Secdrv kernel driver (open, status, already running, exists, interrogate, stop and delete refused, other services absent)");
+        puts("PASS fx-safedisc round 4 ADVAPI32 SCM: without secdrv@1 the Windows 98 failures (ANSI entry points included); with it one preinstalled running Secdrv kernel driver (open, status, already running, exists, interrogate, other services absent)");
+        puts("PASS fx-safedisc round 5 ADVAPI32 SCM: Secdrv's stop and DeleteService succeed doing nothing (SERVICE_STOPPED for this process until StartService, a second stop or interrogation ERROR_SERVICE_NOT_ACTIVE, the service still opens)");
     }
     registry_test_secdrv(0);
     /* fx-inst-msi: ConvertSidToStringSidW is real now (sdk/win32/advapi32/sidstring.c); the wire forms are covered by msi/advapi_msi_test.c. */
@@ -1949,16 +1961,30 @@ static void cd_enum(void)
         CHECK(RegDeleteKeyA(W32R_HKLM,toshiba)==5);CHECK(RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI")==5);CHECK(RegDeleteKeyA(W32R_HKLM,"Enum")==5);
         CHECK(RegDeleteTreeA(W32R_HKLM,"Enum")!=0);
         CHECK(RegDeleteKeyA(W32R_HKDD,"Config Manager\\Enum\\C1F04900")==5);CHECK(RegDeleteKeyA(W32R_HKDD,"Config Manager")==5);
-        uint32_t made;CHECK(RegCreateKeyExA(W32R_HKLM,"Enum\\Root\\*PNP0F13",0,NULL,0,0xf003f,NULL,&made,NULL)==5);
+        /* Round 5 (review R2-2): the parents under HKLM\Enum are ordinary
+         * persistent keys: a program (no access control) or an
+         * administrator creates keys below HKLM\Enum, as on Windows 98; a
+         * Standard user gets HKLM's refusal. */
+        uint32_t made;LONG madee=RegCreateKeyExA(W32R_HKLM,"Enum\\Root\\*PNP0F13",0,NULL,0,0xf003f,NULL,&made,NULL);
+        CHECK(mode<2 ? madee==0 : madee==5);
+        if(!madee){CHECK(!RegCloseKey(made));CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\Root\\*PNP0F13"));CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\Root"));}
+        CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\Root",0,0x20019,&made)==2);
         CHECK(RegSetKeyValueA(W32R_HKLM,toshiba,"CurrentDriveLetterAssignment",1,"Z",2)==5);
         CHECK(cd_walk(lines,&controllers)==3&&controllers==2&&!strcmp(lines[0],"1 0 D 0F Standard IDE/ESDI Hard Disk Controller"));
     }
     s.secured=0;memset(&s.subject,0,sizeof(s.subject));
     /* Volatile: a commit writes none of it, and the next start has none. */
     create(&s,"Software\\CdEnumMarker");CHECK(!wr_flush(&s));
-    CHECK(disk_holds(&d,"CdEnumMarker"));CHECK(!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"PNP0600")&&!disk_holds(&d,"Config Manager"));
+    /* Round 5 (R2-2): the persistent parents are written (empty), the
+     * device keys and their values are not. */
+    CHECK(disk_holds(&d,"CdEnumMarker"));CHECK(!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"PNP0600&")&&!disk_holds(&d,"Config Manager"));
+    CHECK(disk_holds(&d,"TOSHIBA_CD-ROM_XM-6702B_1")&&!disk_holds(&d,"HardwareID")&&!disk_holds(&d,"Standard IDE"));
     wr_destroy(&s);start(&s,&d);
-    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum",0,0x20019,&k)==2);CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager",0,0x20019,&k)==2);
+    CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager",0,0x20019,&k)==2);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600\\0F",0,0x20019,&k)==2);
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,toshiba,0,0x20019,&k)==2);
     /* A persistent key an administrator made at a drive's name keeps its
      * contents and that drive is not published (logged); the others are,
      * below the persistent HKLM\Enum and Enum\SCSI. */
@@ -1970,12 +1996,15 @@ static void cd_enum(void)
     CHECK(RegOpenKeyExA(W32R_HKDD,"Config Manager\\Enum\\C1F04900",0,0x20019,&k)==2);
     CHECK(RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI")==5);   /* holds the published ATAPI keys */
     CHECK(!RegDeleteKeyA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1"));   /* the administrator's own key */
-    CHECK(!wr_flush(&s));CHECK(disk_holds(&d,"SCSI")&&!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"ATAPI___"));
+    CHECK(!wr_flush(&s));CHECK(disk_holds(&d,"SCSI")&&!disk_holds(&d,"SCSITargetID")&&!disk_holds(&d,"PNP0600&"));
     wr_destroy(&s);start(&s,&d);
     CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI",0,0x20019,&k));CHECK(!RegCloseKey(k));
-    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS",0,0x20019,&k)==2);
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\SCSI\\TOSHIBA_CD-ROM_XM-6702B_1",0,0x20019,&k)==2);   /* the deletion was committed */
+    CHECK(!RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS",0,0x20019,&k));CHECK(!RegCloseKey(k));
+    CHECK(RegOpenKeyExA(W32R_HKLM,"Enum\\BIOS\\*PNP0600\\10",0,0x20019,&k)==2);
     wr_destroy(&s);clear(&d);
     puts("PASS fx-safedisc round 2 Configuration Manager keys: HKEY_DYN_DATA\\Config Manager\\Enum nodes name HKLM\\Enum\\SCSI CDROM keys (SCSITargetID = unit, SCSILUN 0, CurrentDriveLetterAssignment) and their BIOS\\*PNP0600 controller; volatile, read-only in every mode, a persistent key at a drive's name left alone");
+    puts("PASS fx-safedisc round 5 HKLM\\Enum parents: Enum, Enum\\BIOS\\*PNP0600, Enum\\SCSI and the device IDs are persistent keys (written empty, kept at the next start), keys are created below HKLM\\Enum by programs and administrators (a Standard user gets 5), only the device keys are volatile and read-only");
 }
 static void separator_only_delete(void)
 {

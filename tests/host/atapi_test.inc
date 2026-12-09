@@ -1351,6 +1351,13 @@ static void handoff_take(void)
     handoff_channel->mutex.owner = &handoff_task;
     handoff_channel->mutex.wait.head = 0;
 }
+/* Round 5: occurrences of a text in the captured log lines. */
+static unsigned log_count(const char *needle)
+{
+    unsigned n = 0;
+    for (const char *at = captured_logs; (at = strstr(at, needle)); at += strlen(needle)) n++;
+    return n;
+}
 static void test_media_cd_scsi(void)
 {
     struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
@@ -1428,11 +1435,16 @@ static void test_media_cd_scsi(void)
                                    { 0x1b, 0, 0, 0, 0x31 }, { 0x1b, 0, 0, 0, 0x21 }, { 0x1b, 1, 0, 0, 0x11 },
                                    { 0x1b, 2, 0, 0, 1 }, { 0x1b, 0x20, 0, 0, 1 } };
     issued = f.packets; allocs = cd_bounce_allocs;
+    captured_logs[0] = 0; capture_logs = true;
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         r = scsi_record(1, refused[i], 6, data, 512);
         CHECK(scsi_ctl(&proc, &r) == -EPERM);
         CHECK(d->passthrough_refused[refused[i][0] >> 5] & (1u << (refused[i][0] & 31)));
     }
+    capture_logs = false;
+    /* Round 5 (R2-6): the bitmap is a test-and-set; START STOP UNIT, refused
+     * ten times above, is named once, and so is the second refused lock. */
+    CHECK(log_count("opcode=1b stage=refused") == 1 && log_count("opcode=1e stage=refused") == 1 && log_count("opcode=2a stage=refused") == 1);
     CHECK(f.packets == issued && cd_bounce_allocs == allocs);
     uint8_t spin[6] = { 0x1b, 1, 0, 0, 1, 0 }; /* Start=1, LoEj=0: allowed, immediate spin-up */
     r = scsi_record(1, spin, 6, 0, 0);
@@ -1447,11 +1459,13 @@ static void test_media_cd_scsi(void)
         memset(cd_user + 4096, 0xcc, 64);
         r = scsi_record(1, inquiry, 6, data, 16);
         CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 16 && r.overrun == 20);
-        CHECK(cd_user[4096] == 5 && cd_user[4096 + 15] == 0 && cd_user[4096 + 16] == 0xcc && f.host_limit == 36);
+        /* Round 5 (R2-1): INQUIRY is libata's ATAPI_MISC, so the byte count
+         * limit covers the buffer plus the 16 KiB drain. */
+        CHECK(cd_user[4096] == 5 && cd_user[4096 + 15] == 0 && cd_user[4096 + 16] == 0xcc && f.host_limit == 16 + ATAPI_PT_DRAIN);
         allocs = cd_bounce_allocs;
         r = scsi_record(1, inquiry, 6, 0, 0);
         CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && !r.done && r.overrun == 36);
-        CHECK(f.host_limit == 36 && cd_bounce_allocs == allocs);
+        CHECK(f.host_limit == ATAPI_PT_DRAIN && cd_bounce_allocs == allocs);
     }
     CHECK(f.disk.resets == resets0 && d->eh.failures == failures0 && !d->block.quarantined && !f.disk.channel.stopped);
     /* An odd split: the last kept byte shares its word with the first
@@ -1460,7 +1474,35 @@ static void test_media_cd_scsi(void)
     r = scsi_record(1, inquiry, 6, data, 35);
     CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 35 && r.overrun == 1 && cd_user[4096] == 5 && cd_user[4096 + 35] == 0xcc);
     r = scsi_record(1, inquiry, 6, data, 64);
-    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 36 && !r.overrun && f.host_limit == 64);
+    CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 36 && !r.overrun && f.host_limit == 64 + ATAPI_PT_DRAIN);
+    /* Round 5 (review R2-1, the probe's 40/40): a drive that answers an odd
+     * allocation length with the word-rounded count (INQUIRY 35 into 35, the
+     * drive sends 36), or ignores a small allocation (8 into 8, the drive
+     * sends 36), is drained as Linux drains it (atapi_xlat's even byte count
+     * limit, the ATAPI_MISC drain): done is the buffer, the rest is overrun,
+     * never an HSM failure or a channel reset. 40 times each. */
+    {
+        uint8_t inq35[6] = { 0x12, 0, 0, 0, 35, 0 }, inq8[6] = { 0x12, 0, 0, 0, 8, 0 };
+        unsigned resets1 = f.disk.resets, failures1 = d->eh.failures;
+        for (unsigned i = 0; i < 40; i++) {
+            memset(cd_user + 4096, 0xcc, 64);
+            r = scsi_record(1, inq35, 6, data, 35);
+            CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 35 && r.overrun == 1);
+            CHECK(cd_user[4096] == 5 && cd_user[4096 + 34] == f.bytes[34] && cd_user[4096 + 35] == 0xcc);
+            memset(cd_user + 4096, 0xcc, 64);
+            r = scsi_record(1, inq8, 6, data, 8);
+            CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && r.done == 8 && r.overrun == 28);
+            CHECK(cd_user[4096] == 5 && cd_user[4096 + 7] == f.bytes[7] && cd_user[4096 + 8] == 0xcc);
+        }
+        CHECK(f.disk.resets == resets1 && d->eh.failures == failures1 && !d->block.quarantined && !f.disk.channel.stopped);
+        CHECK(atapi_passthrough_drain_bound(inq35, 6, 35, 35) == 35 + ATAPI_PT_DRAIN);
+        CHECK(atapi_passthrough_drain_bound(inq35, 6, 35, CIUKI_CD_SCSI_MAX_BYTES) == CIUKI_CD_SCSI_MAX_BYTES);
+        const uint8_t r10[10] = { 0x28 }, r12[12] = { 0xa8 }, rcd[12] = { 0xbe }, rmsf[12] = { 0xb9 };
+        CHECK(atapi_passthrough_drain_bound(r10, 10, 4096, 2048) == 4096 && atapi_passthrough_drain_bound(r12, 12, 2048, 0) == 2048);
+        CHECK(atapi_passthrough_drain_bound(rcd, 12, 2352, 2352) == 2352 && atapi_passthrough_drain_bound(rmsf, 12, 0, 0) == 0);
+        CHECK(atapi_passthrough_drain_bound(rcd, 12, UINT32_MAX, 0) == UINT32_MAX);
+        CHECK(atapi_passthrough_drain_bound(rcd, 12, 2353, 0) == 2354);   /* an odd transfer rounded up to even */
+    }
     /* READ(10) of two blocks into one block's buffer: the second is drained. */
     uint8_t read2[10] = { 0x28, 0, 0, 0, 0, 40, 0, 0, 2, 0 };
     r = scsi_record(1, read2, 10, data, 2048);
@@ -1650,19 +1692,27 @@ static void test_media_cd_scsi(void)
     CHECK(scsi_ctl(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_CHECK_CONDITION && (r.sense[2] & 15) == 2 && r.sense[12] == 0x3a);
     CHECK(d->media == ATAPI_NO_MEDIUM);
     f.no_medium = false;
-    /* Round 2 (F2): the drain is bounded by the packet's own transfer. A
-     * drive that sends more than its allocation length (INQUIRY 36 asked,
-     * 16-byte buffer: 20 bytes may be drained; this drive sends 4 more in a
-     * second phase) violates the protocol: the call fails, nothing beyond
-     * the buffer reaches the caller. */
+    /* Round 2 (F2), round 5 (R2-1): the drain is bounded. INQUIRY (libata's
+     * ATAPI_MISC) may receive its buffer plus the 16 KiB drain: a drive that
+     * sends 4 bytes more than its allocation length in a second phase is
+     * drained; one that sends beyond the drain violates the protocol and the
+     * call fails. A READ(10) keeps its exact transfer: one more phase is a
+     * failure. Nothing beyond the buffer reaches the caller. */
     {
         uint8_t inq36[6] = { 0x12, 0, 0, 0, 36, 0 };
         memset(cd_user + 4096, 0xcc, 64);
         f.extra_phase = 4;
         r = scsi_record(1, inq36, 6, data, 16);
+        CHECK(scsi_ctl(&proc, &r) == 0 && r.done == 16 && r.overrun == 24 && !f.extra_phase);
+        f.extra_phase = ATAPI_PT_DRAIN - 18;   /* 36 + 16366 = 16402 > 16 + 16384 */
+        r = scsi_record(1, inq36, 6, data, 16);
         CHECK(scsi_ctl(&proc, &r) == -EIO && !r.done && !r.overrun);
         bool untouched = true; for (unsigned i = 16; i < 64; i++) if (cd_user[4096 + i] != 0xcc) untouched = false;
         CHECK(untouched && !f.extra_phase && !cd_bounce_pages_out);
+        uint8_t read1[10] = { 0x28, 0, 0, 0, 0, 40, 0, 0, 1, 0 };
+        f.extra_phase = 2;
+        r = scsi_record(1, read1, 10, data, 2048);
+        CHECK(scsi_ctl(&proc, &r) == -EIO && !f.extra_phase && !cd_bounce_pages_out);
     }
     /* A transport failure is EIO with no sense; the quarantined unit then
      * refuses without a packet. */
@@ -1677,6 +1727,7 @@ static void test_media_cd_scsi(void)
     storage_destroy(&optical_store);
     puts("PASS fx-safedisc /dev/media MEDIA_CD_SCSI: INQUIRY/TUR/READ(10)/READ CD Mode 1 (2048 and 2352)/SET CD SPEED, mastered unreadable sectors as CHECK CONDITION 03/11/05 with the LBA and the unit kept up, refused write/format/MODE SELECT/eject/stop/tray lock/analog audio/key exchange/vendor packets before any packet (logged once), record validation, bounce run freed on every path, no-medium sense, transport failure EIO");
     puts("PASS fx-safedisc round 2 MEDIA_CD_SCSI: overrun drained and reported, never a reset (INQUIRY 36 into 16 and 0, 40 times; odd split; READ(10) 2 into 1), E2BIG above 64 KiB, transfer bounds, START STOP power conditions refused, SET CD SPEED medium deadline, REQUEST SENSE keeps the unit attention, fair hand-off");
+    puts("PASS fx-safedisc round 5 MEDIA_CD_SCSI drain (review R2-1): an odd allocation answered word-padded (INQUIRY 35 into 35, 36 sent) and an ignored small allocation (8 into 8, 36 sent) drained as overrun 40 times each with no reset or EH failure; ATAPI_MISC commands drain up to the buffer + 16 KiB, beyond it EIO; READ(10) keeps its exact transfer");
     puts("PASS fx-safedisc round 3 MEDIA_CD_SCSI: commands sent during CD audio (the drive ends the play, the record follows it; the five MMC-3 5.11 commands keep it, no query), no per-process budget (12 s command kept, 30 x 2 s = 60 s), the system disk served between every two CD commands, E2BIG only above the 64 KiB the adapter declares (64 KiB reaches the drive)");
 }
 
@@ -1719,11 +1770,14 @@ static void test_media_cd_scsi_admin(void)
     r = scsi_record(1, inquiry, 6, 0, 0); r.direction = CIUKI_CD_SCSI_DATA_OUT;   /* no data: still a data-out record */
     CHECK(scsi_ctl(&proc, &r) == -EPERM && f.packets == issued && !f.locked);
     /* The administrator: lock and unlock, logged once per opcode. */
+    captured_logs[0] = 0; capture_logs = true;
     r = scsi_record(1, lock, 6, 0, 0);
     CHECK(scsi_admin(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.locked == 1 && f.packets == issued + 1);
     CHECK(d->passthrough_admin[0x1e >> 5] & (1u << (0x1e & 31)));
     r = scsi_record(1, unlock, 6, 0, 0);
     CHECK(scsi_admin(&proc, &r) == 0 && !f.locked && f.packets == issued + 2);
+    capture_logs = false;
+    CHECK(log_count("opcode=1e stage=administrator") == 1);   /* round 5 (R2-6): once, by atapi_opcode_once */
     /* A listed command is the same request for an administrator; marked
      * DATA_OUT with data it is malformed (EINVAL, before any packet). */
     r = scsi_record(1, inquiry, 6, data, 36);
@@ -1820,6 +1874,53 @@ static void test_media_cd_scsi_admin(void)
     r = scsi_record(1, vendor, 12, data, 128);
     CHECK(scsi_admin(&proc, &r) == 0 && r.done == 100 && g_ticks - t0 >= 12000 && g_ticks - t0 < 12100);
     CHECK(f.vendor_packets == 3 && !d->block.quarantined && !f.disk.channel.stopped);
+    /* Round 5 (review R2-4): SPTI's TimeOutValue. An administrator's command
+     * that runs 45 s (a BLANK or FORMAT without Immed) completes with a
+     * TimeOutValue of 60 s; a TimeOutValue shorter than the kernel's own
+     * deadline (1 s for a 12 s command) never shortens it; above 30 hours the
+     * record is EINVAL before any packet, for both roles. */
+    unsigned resets_t = f.disk.resets;
+    f.vendor_busy_ms = 45000;
+    t0 = g_ticks;
+    r = scsi_record(1, vendor, 12, data, 128); r.timeout_seconds = 60;
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 100 && g_ticks - t0 >= 45000 && g_ticks - t0 < 45100);
+    f.vendor_busy_ms = 12000;
+    t0 = g_ticks;
+    r = scsi_record(1, vendor, 12, data, 128); r.timeout_seconds = 1;
+    CHECK(scsi_admin(&proc, &r) == 0 && r.done == 100 && g_ticks - t0 >= 12000 && g_ticks - t0 < 12100);
+    CHECK(f.vendor_packets == 5 && !d->block.quarantined && f.disk.resets == resets_t);
+    issued = f.packets;
+    r = scsi_record(1, vendor, 12, data, 128); r.timeout_seconds = CIUKI_CD_SCSI_TIMEOUT_MAX + 1;
+    CHECK(scsi_admin(&proc, &r) == -EINVAL);
+    r = scsi_record(1, inquiry, 6, data, 36); r.timeout_seconds = CIUKI_CD_SCSI_TIMEOUT_MAX + 1;
+    CHECK(scsi_ctl(&proc, &r) == -EINVAL && f.packets == issued);
+    {
+        struct atapi_passthrough pt;
+        CHECK(atapi_passthrough_full(d, vendor, 12, 0, 0, false, ATAPI_PT_TIMEOUT_MAX_S + 1, &pt) == -FS_EINVAL && f.packets == issued);
+    }
+    /* A non-administrator keeps the kernel's deadline: a listed READ(10)
+     * whose drive spins up for 45 s times out at the medium deadline (30 s)
+     * whatever TimeOutValue says. */
+    {
+        uint8_t read1[10] = { 0x28, 0, 0, 0, 0, 40, 0, 0, 1, 0 };
+        f.spinup_ms = 45000;
+        t0 = g_ticks;
+        r = scsi_record(1, read1, 10, data, 2048); r.timeout_seconds = 60;
+        /* EIO (an honoured TimeOutValue would have completed at 45 s); the
+         * libata EH that follows the timeout waits for the drive's BSY. */
+        CHECK(scsi_ctl(&proc, &r) == -EIO && g_ticks - t0 >= ATAPI_MEDIUM_MS);
+        f.spinup_ms = 0; f.busy_until = 0;
+        int up = -1;
+        for (unsigned i = 0; i < 3 && up; i++) up = atapi_ready(d);
+        CHECK(!up && !d->block.quarantined);
+    }
+    /* Round 5 (review R2-6): an administrator's DATA_OUT with no buffer is a
+     * command without data, as Windows XP SPTI sends DataTransferLength 0
+     * with no data-transfer flag: the tray lock reaches the drive. */
+    r = scsi_record(1, lock, 6, 0, 0); r.direction = CIUKI_CD_SCSI_DATA_OUT;
+    CHECK(scsi_admin(&proc, &r) == 0 && r.status == CIUKI_CD_SCSI_GOOD && f.locked == 1 && !r.done);
+    r = scsi_record(1, unlock, 6, 0, 0);
+    CHECK(scsi_admin(&proc, &r) == 0 && !f.locked);
     /* Protocol violations are transport failures (EIO), never data: a
      * WRITE(10) marked DATA_IN meets a data-out phase; a drive that asks for
      * more data-out than the buffer holds. */
@@ -1835,4 +1936,5 @@ static void test_media_cd_scsi_admin(void)
     cd_bounce_mode = false;
     storage_destroy(&optical_store);
     puts("PASS fx-safedisc round 4 MEDIA_CD_SCSI administrators: tray lock/unlock, PLAY AUDIO (10)/(12)/MSF, PAUSE and STOP with the play record following, eject during play and load seen by the media poller, spindle stop, WRITE(10) and MODE SELECT(10) data-out copied in before the command (a read-only buffer enough, data-in into it EFAULT), a vendor command drained and given the medium deadline, direction mismatch and data-out beyond the buffer EIO; non-administrators keep the read-only list and no data-out");
+    puts("PASS fx-safedisc round 5 MEDIA_CD_SCSI TimeOutValue: an administrator's 45 s command completes with TimeOutValue 60, a shorter TimeOutValue never shortens the kernel's deadline, above 30 hours EINVAL for both roles before any packet, a non-administrator keeps the medium deadline; an administrator's DATA_OUT of 0 bytes sent without data");
 }

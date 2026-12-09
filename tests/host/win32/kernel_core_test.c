@@ -2079,16 +2079,20 @@ static void test_exe_cache(void)
     static uint8_t shim_area[512] __attribute__((aligned(16)));
     uint8_t *fixture_area = ta->task->fpu_area; bool fixture_win32 = ta->task->win32;
     ta->task->fpu_area = shim_area; ta->task->win32 = true;
-    struct ciuki_w32_compat fpu_shim = {.mask = W32_SHIM_BIT(W32_SH_FPU_CW), .fpu_cw = 0};
+    /* fx-safedisc round 5: the same configuration carries secdrv@1, which
+     * sets w32_process.secdrv (files.c secdrv_file) only when it is accepted. */
+    struct ciuki_w32_compat fpu_shim = {.mask = W32_SHIM_BIT(W32_SH_FPU_CW) | W32_SHIM_BIT(W32_SH_SECDRV), .fpu_cw = 0};
     struct ciuki_w32_compat_args fpu_set = {.action = 0, .settings = ta->teb + 4096};
+    CHECK(!a->w32->secdrv);
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
-    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f);
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f && !a->w32->secdrv);
     fpu_shim.fpu_cw = 0x033f;
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
-    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f);
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f && !a->w32->secdrv);
     fpu_shim.fpu_cw = 0x037f;
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
-    CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f);
+    CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f && a->w32->secdrv);
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_ACCESS_DENIED && a->w32->secdrv);   /* configured once */
     /* The configuring thread itself gets it at once (the FLOAT-only import
      * used to load its unchanged extended image instead). */
     CHECK(ta->task->fpu_valid && shim_area[0] == 0x7f && shim_area[1] == 0x03);
@@ -2125,6 +2129,13 @@ static void test_exe_cache(void)
         exe_attributes(tb, &y);
         CHECK(!memcmp(&x, &y, sizeof(x)) && x.link_date == snapshot_id.timestamp && x.image_size == 0x3000 &&
               x.file_size == sizeof(pe_data) && !x.flags && !x.version_bytes && sha256_bytes_hashed == hashed);
+    }
+    {   /* fx-safedisc round 5: a configuration without secdrv@1 leaves w32_process.secdrv clear. */
+        struct ciuki_w32_compat none = {0};
+        struct ciuki_w32_compat_args set = {.action = 0, .settings = tb->teb + 4096};
+        CHECK(!ua_write(b->memory, tb->teb + 4096, &none, sizeof(none)));
+        CHECK(!w32_compat_call(tb, &set) && !b->w32->secdrv && a->w32->secdrv);
+        puts("PASS fx-safedisc round 5 secdrv flag: W32_DIAG_CONFIGURE sets w32_process.secdrv only for an accepted configuration holding secdrv@1, once");
     }
     /* ntdll's HEADERS of the image path binds the retained entry, once. */
     struct ciuki_w32_loader_args h;
@@ -2435,6 +2446,19 @@ static void test_shared_tick(void)
     struct ciuki_timespec wall; CHECK(!file_clock_now(CLOCK_REALTIME,0,&wall));
     CHECK(!memcmp(&seen_a,&seen_b,sizeof(seen_a)) && !(seen_a.sequence&1));
     CHECK(seen_a.tick==(uint32_t)g_ticks && interrupt==g_ticks*10000);
+    /* fx-safedisc round 5: Windows XP's KUSER_SHARED_DATA.TickCount at
+     * 0x7FFE0320, the same tick, both high parts equal (KSYSTEM_TIME). */
+    struct ciuki_w32_ksystem_time kt;
+    CHECK(!ua_read(b->memory,&kt,CIUKI_W32_SHARED+CIUKI_W32_SHARED_TICK_COUNT,sizeof(kt)));
+    CHECK(kt.low==(uint32_t)g_ticks && kt.high1==(int32_t)(g_ticks>>32) && kt.high2==kt.high1);
+    uint64_t saved_ticks=g_ticks; g_ticks=0x123456789ull;
+    w32_shared_tick();
+    CHECK(!ua_read(a->memory,&kt,CIUKI_W32_SHARED+CIUKI_W32_SHARED_TICK_COUNT,sizeof(kt)));
+    CHECK(kt.low==0x23456789u && kt.high1==1 && kt.high2==1);
+    g_ticks=saved_ticks;
+    w32_shared_tick();
+    CHECK(!ua_read(a->memory,&seen_a,CIUKI_W32_SHARED,sizeof(seen_a)));
+    puts("PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount: 0x7FFE0320 carries the shared tick (low, high1 = high2), above 2^32 too, in every Win32 process");
     CHECK(system/10000000==(uint64_t)wall.tv_sec+11644473600ULL);
     uint32_t sequence=seen_a.sequence; g_ticks++;
     w32_shared_tick();
