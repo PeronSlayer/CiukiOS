@@ -623,6 +623,8 @@ _Static_assert(__builtin_offsetof(struct dd_display,count)==16,"dd_display.count
 _Static_assert(__builtin_offsetof(struct dd_display,modes)==20,"dd_display.modes");
 /* fx-t20-w32api: existing fixed-width time records and new declarations. */
 #include "../../sdk/win32/include/w32/kernel32.h"
+/* fx-safedisc round 8 (L4): TEB.ClientId.UniqueThread, read through FS by the USER/GDI inline locks. */
+_Static_assert(W32_TEB_THREAD_ID==0x24u,"W32_TEB_THREAD_ID");
 /* fx-bc: private cross-DLL OPENFILENAME v4, with every field checked on
  * the target compile and the sandbox's native-width fallback. */
 #include "../../sdk/win32/shell/link_dialog.h"
@@ -8226,6 +8228,16 @@ _Static_assert(W32_COMPAT_SAFEDISC2==4u,"fx-safedisc W32_COMPAT_SAFEDISC2");
 _Static_assert(W32_SHIM_COUNT==14u,"fx-safedisc W32_SHIM_COUNT");
 _Static_assert(W32_SH_SECDRV==13,"fx-safedisc W32_SH_SECDRV");
 _Static_assert(W32_SHIM_BIT(W32_SH_SECDRV)==0x2000u,"fx-safedisc W32_SHIM_BIT(W32_SH_SECDRV)");
+/* fx-safedisc round 8: compatibility layers inherited through __COMPAT_LAYER. */
+_Static_assert(W32_SHIM_LAYERS==0x2001u,"fx-safedisc W32_SHIM_LAYERS");
+_Static_assert(sizeof(struct ciuki_w32_compat)==932,"fx-safedisc ciuki_w32_compat size");
+_Static_assert(_Alignof(struct ciuki_w32_compat)==4,"fx-safedisc ciuki_w32_compat align");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,mask)==0,"fx-safedisc ciuki_w32_compat.mask");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,version)==4,"fx-safedisc ciuki_w32_compat.version");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,native_dlls)==32,"fx-safedisc ciuki_w32_compat.native_dlls");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,w_exports)==288,"fx-safedisc ciuki_w32_compat.w_exports");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,ddraw_importers)==800,"fx-safedisc ciuki_w32_compat.ddraw_importers");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat,inherited)==928,"fx-safedisc ciuki_w32_compat.inherited");
 _Static_assert(sizeof(struct ciuki_w32_compat_attributes)==2072,"fx-peimage ciuki_w32_compat_attributes size");
 _Static_assert(_Alignof(struct ciuki_w32_compat_attributes)==4,"fx-peimage ciuki_w32_compat_attributes align");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,flags)==0,"fx-peimage ciuki_w32_compat_attributes.flags");

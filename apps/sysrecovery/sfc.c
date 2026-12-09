@@ -111,7 +111,8 @@ static int removed_load(const char *root, struct table *t, struct removed_work *
                 if (at>=0) strcpy(t->e[at].component,titles[g]);
             }
             index++;
-        } else if (count!=3 || (strcmp(fields[0],"W") && strcmp(fields[0],"D"))) e=-EILSEQ;
+        } else if (count!=3 || (strcmp(fields[0],"W") && strcmp(fields[0],"D") && strcmp(fields[0],"U"))) e=-EILSEQ;
+        /* fx-safedisc round 8: U names a user-data file (WIN.INI), outside SFC.LST */
     }
     if (ferror(f) && !e) e=-EIO;
     fclose(f); return e;

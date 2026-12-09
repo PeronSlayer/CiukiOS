@@ -3,6 +3,7 @@
 #define U32_INTERNAL_H
 #include "../../../apps/libdeskui/v3.h"
 #include <w32/server.h>
+#include <w32/teb_thread.h>
 #include <w32/user_surface.h>
 /* Private display format query for GDI: width, height, bpp and three RGB masks. */
 BOOL W32API w32_user_display_format(DWORD *);
@@ -444,7 +445,7 @@ static inline __attribute__((always_inline)) DWORD u32_self(void) {
 #ifdef W32_HOST_MODEL
   return u32_tid();
 #else
-  return *(const DWORD __seg_fs *)0x24u; /* TEB.ClientId.UniqueThread */
+  return w32_teb_thread_id(); /* TEB.ClientId.UniqueThread (w32/teb_thread.h) */
 #endif
 }
 static inline __attribute__((always_inline)) void u32_enter(void) {

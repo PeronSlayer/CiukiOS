@@ -162,7 +162,19 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
          * resumes after the int3, not one byte later. Windows 98
          * processes keep the post-int3 context (contract, pending
          * comparison). */
-        if (t->process->w32 && t->process->w32->nt_version) ctx.eip = exc.address;
+        /* fx-safedisc round 8: and NT's three parameters, NumberParameters 3
+         * and {BREAKPOINT_BREAK (0), ECX, EDX} (WRK base/ntos/ke/i386/trap.asm
+         * _KiTrap03: "mov esi, ecx ; ExceptionInfo 2 / mov edi, edx ;
+         * ExceptionInfo 3", CommonDispatchException). NT's ECX there is the
+         * KTHREAD address ENTER_TRAP loads (kimacro.inc); a user process gets
+         * its own ECX, never a kernel address. Windows 98 keeps none. */
+        if (t->process->w32 && t->process->w32->nt_version) {
+            ctx.eip = exc.address;
+            exc.count = 3;
+            exc.information[0] = 0;
+            exc.information[1] = tf->ecx;
+            exc.information[2] = tf->edx;
+        }
     }
     if (tf->vector == 14 && in_page) {
         exc.code = W32_EXCEPTION_IN_PAGE;

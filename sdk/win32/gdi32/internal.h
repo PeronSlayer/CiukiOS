@@ -3,6 +3,7 @@
 #define W32_GDI_INTERNAL_H
 #include <w32/gdi32.h>
 #include <w32/services.h>
+#include <w32/teb_thread.h>
 #define GDI_LIMIT 32767
 #define GDI_MAX_RECTS 32768u
 enum {
@@ -166,7 +167,7 @@ static inline __attribute__((always_inline)) DWORD gdi_self(void) {
   const struct w32_services *s = w32_get_services();
   DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
 #else
-  DWORD tid = *(const DWORD __seg_fs *)0x24u; /* TEB.ClientId.UniqueThread */
+  DWORD tid = w32_teb_thread_id(); /* TEB.ClientId.UniqueThread (w32/teb_thread.h) */
 #endif
   return tid ? tid : 1;
 }

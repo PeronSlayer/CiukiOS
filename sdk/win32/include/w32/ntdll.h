@@ -3,6 +3,7 @@
 #ifndef CIUKI_W32_NTDLL_H
 #define CIUKI_W32_NTDLL_H
 #include "services.h"
+#include "teb_thread.h"
 struct w32_exception {
     ULONG ExceptionCode, ExceptionFlags;
     struct w32_exception *ExceptionRecord;
@@ -138,6 +139,8 @@ _Static_assert(offsetof(struct w32_process_parameters, Environment) == 0x48, "pr
 _Static_assert(sizeof(struct w32_teb) <= 8192, "TEB descriptor limit");
 _Static_assert(offsetof(struct w32_teb, Tib.Self) == 0x18, "TEB.Self");
 _Static_assert(offsetof(struct w32_teb, ClientId) == 0x20, "TEB.ClientId");
+_Static_assert(offsetof(struct w32_teb, ClientId.UniqueThread) == W32_TEB_THREAD_ID,
+               "TEB.ClientId.UniqueThread (teb_thread.h, USER/GDI inline locks)");
 _Static_assert(offsetof(struct w32_teb, ThreadLocalStoragePointer) == 0x2c, "TEB.Tls");
 _Static_assert(offsetof(struct w32_teb, LastErrorValue) == 0x34, "TEB.LastErrorValue");
 _Static_assert(offsetof(struct w32_peb, BeingDebugged) == 2, "PEB.BeingDebugged");

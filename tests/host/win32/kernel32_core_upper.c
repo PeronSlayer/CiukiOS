@@ -80,7 +80,7 @@ const struct w32_services *w32_get_services(void) { return &model_services; }
 #define REGION_END 0x404000u
 static uint32_t page_protect = W32_PAGE_EXECUTE_READ, page_type = 0x1000000u /* MEM_IMAGE */;
 static uint32_t protect_count, protect_log[2], protect_base, protect_bytes, memory_writes;
-static int protect_refused;
+static int exec_refused; /* round 8: the kernel refuses an execute page (shared view, guard page) */
 static int writable(uint32_t p) {
   p &= 0xffu;
   return p == 0x04 || p == 0x08 || p == W32_PAGE_EXECUTE_READWRITE || p == W32_PAGE_EXECUTE_WRITECOPY;
@@ -120,7 +120,12 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
     CHECK(a->action == W32_S_WRITE_MEMORY && !a->error && !a->result);
     memory_writes++;
     CHECK(a->high >= REGION_BASE && a->high < REGION_END);
-    if (writable(page_protect)) a->result = a->extra;
+    /* fx-safedisc round 8 (system.c nt_exec_span): an NT-version process's
+     * own execute pages are written by the kernel, protection unchanged. */
+    uint32_t kind = page_protect & ~0x200u /* PAGE_NOCACHE */;
+    int nt = (compat.mask & W32_SHIM_BIT(W32_SH_VERSION)) && compat.version >= 3;
+    if (writable(page_protect) || (nt && !exec_refused && (kind == W32_PAGE_EXECUTE || kind == W32_PAGE_EXECUTE_READ)))
+      a->result = a->extra;
     else a->error = 299; /* system.c: a destination ua_pin cannot write */
     return 0;
   }
@@ -136,7 +141,6 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   if (h->operation == W32_VM_PROTECT) {
     struct ciuki_w32_vm *a = record;
     CHECK(n == sizeof(*a) && !a->flags);
-    if (protect_refused) return (int32_t)0xc0000045u; /* STATUS_INVALID_PAGE_PROTECTION */
     protect_log[protect_count++ & 1] = a->protect;
     if (protect_count == 1) {
       protect_base = a->address;
@@ -263,7 +267,9 @@ static void protect_checks(void) {
 /* fx-safedisc round 7: a process given the Windows NT version answer
  * (version@1 nt4, 2000 or xp) gets NT's OutputDebugString last error and
  * NT's WriteProcessMemory on its own execute and execute-read pages; a
- * Windows 98 process (no version answer, or 95/ME) keeps both answers. */
+ * Windows 98 process (no version answer, or 95/ME) keeps both answers.
+ * Round 8 (M1): the kernel writes those pages (system.c nt_exec_span), so
+ * KERNEL32 sends one write and never queries or changes a protection. */
 extern BOOL W32API WriteProcessMemory(HANDLE, void *, const void *, DWORD, DWORD *);
 extern void W32API OutputDebugStringW(const WCHAR *);
 static int nt_write(uint32_t address, uint32_t protect, uint32_t type) {
@@ -272,9 +278,11 @@ static int nt_write(uint32_t address, uint32_t protect, uint32_t type) {
   page_protect = protect;
   page_type = type;
   protect_count = protect_log[0] = protect_log[1] = protect_base = protect_bytes = 0;
+  unsigned writes = memory_writes;
   SetLastError(0x1234);
   BOOL ok = WriteProcessMemory(K32_INVALID, (void *)(uintptr_t)address, code, sizeof(code), &done);
-  CHECK(page_protect == protect); /* the old protection is back */
+  CHECK(page_protect == protect && !protect_count); /* no protection call */
+  CHECK(memory_writes - writes == 1);
   if (ok) CHECK(done == 4 && GetLastError() == 0x1234);
   else CHECK(!done && GetLastError() == 299);
   return ok;
@@ -292,32 +300,25 @@ static void nt_version_checks(void) {
       SetLastError(0x1234);
       OutputDebugStringW(text);
       CHECK(GetLastError() == (nt ? 2u : 0x1234u));
-      unsigned writes = memory_writes;
       CHECK(nt_write(0x401010, W32_PAGE_EXECUTE_READ, 0x1000000u) == nt);
-      CHECK(memory_writes - writes == (nt ? 2u : 1u) && protect_count == (nt ? 2u : 0u));
-      if (nt)
-        CHECK(protect_log[0] == W32_PAGE_EXECUTE_WRITECOPY && protect_log[1] == W32_PAGE_EXECUTE_READ &&
-              protect_base == 0x401000 && protect_bytes == 0x1000);
     }
-  /* XP: the pages of the range, clipped to the first region; private memory
-   * becomes PAGE_EXECUTE_READWRITE; a guard bit is dropped for the write and
-   * restored with the rest. */
+  /* XP: image and private execute pages, across a page boundary. */
   compat.mask = W32_SHIM_BIT(W32_SH_VERSION);
   compat.version = 5;
-  CHECK(nt_write(0x401ffe, W32_PAGE_EXECUTE, 0x1000000u) && protect_base == 0x401000 && protect_bytes == 0x2000 &&
-        protect_log[0] == W32_PAGE_EXECUTE_WRITECOPY && protect_log[1] == W32_PAGE_EXECUTE);
-  CHECK(nt_write(0x403ffe, W32_PAGE_EXECUTE_READ, 0x1000000u) && protect_base == 0x403000 && protect_bytes == 0x1000);
-  CHECK(nt_write(0x402000, W32_PAGE_EXECUTE_READ, W32_MEM_PRIVATE) && protect_log[0] == W32_PAGE_EXECUTE_READWRITE);
-  CHECK(nt_write(0x402000, W32_PAGE_EXECUTE_READ | W32_PAGE_GUARD, W32_MEM_PRIVATE) &&
-        protect_log[0] == W32_PAGE_EXECUTE_READWRITE && protect_log[1] == (W32_PAGE_EXECUTE_READ | W32_PAGE_GUARD));
-  /* Writable pages need no change; read-only and no-access pages keep 299
-   * (no protection change); a refused VirtualProtect keeps 299. */
-  CHECK(nt_write(0x402000, W32_PAGE_EXECUTE_READWRITE, W32_MEM_PRIVATE) && !protect_count);
-  CHECK(!nt_write(0x402000, 0x02 /* PAGE_READONLY */, 0x1000000u) && !protect_count);
-  CHECK(!nt_write(0x402000, 0x01 /* PAGE_NOACCESS */, W32_MEM_PRIVATE) && !protect_count);
-  protect_refused = 1;
-  CHECK(!nt_write(0x402000, W32_PAGE_EXECUTE_READ, 0x1000000u) && !protect_count);
-  protect_refused = 0;
+  CHECK(nt_write(0x401ffe, W32_PAGE_EXECUTE, 0x1000000u));
+  CHECK(nt_write(0x403ffe, W32_PAGE_EXECUTE_READ, 0x1000000u));
+  CHECK(nt_write(0x402000, W32_PAGE_EXECUTE_READ, W32_MEM_PRIVATE));
+  /* Writable pages are written; read-only and no-access pages keep 299. */
+  CHECK(nt_write(0x402000, W32_PAGE_EXECUTE_READWRITE, W32_MEM_PRIVATE));
+  CHECK(!nt_write(0x402000, 0x02 /* PAGE_READONLY */, 0x1000000u));
+  CHECK(!nt_write(0x402000, 0x01 /* PAGE_NOACCESS */, W32_MEM_PRIVATE));
+  /* Round 8: the kernel's refusal of an execute page (a shared, non-COW
+   * view; a guard page) is final: no VirtualProtect pair and second write
+   * around it (round 7's, which wrote a shared view's bytes: review L3). */
+  exec_refused = 1;
+  CHECK(!nt_write(0x401010, W32_PAGE_EXECUTE_READ, 0x40000u /* MEM_MAPPED */));
+  CHECK(!nt_write(0x401010, W32_PAGE_EXECUTE | 0x100u /* PAGE_GUARD */, 0x1000000u));
+  exec_refused = 0;
   /* Another process: the kernel's 5, never a protection change. */
   DWORD done = 99;
   const uint8_t one = 0xcc;
@@ -327,6 +328,7 @@ static void nt_version_checks(void) {
   page_type = 0x1000000u;
   puts("PASS fx-safedisc round 7 KERNEL32 NT version: OutputDebugString last error 2, WriteProcessMemory "
        "on own execute pages; Windows 98 answers kept");
+  puts("PASS fx-safedisc round 8 KERNEL32 WriteProcessMemory: one kernel write, no protection query or change");
 }
 static void *run(void *unused) {
   (void)unused;

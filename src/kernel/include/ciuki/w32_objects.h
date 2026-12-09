@@ -326,6 +326,8 @@ uint32_t w32_view_call(struct proc_thread *t, struct ciuki_w32_view_args *a);
 void w32_section_destroy(struct w32_object *o);
 void w32_views_cleanup(struct process *p);
 int w32_view_access(struct uaddr *u, uint32_t va, bool write);
+/* fx-safedisc round 8: private copy of a COW view page for ua_pin_private. */
+int w32_view_private(struct uaddr *u, uint32_t va);
 bool w32_view_contains(struct uaddr *u, uint32_t va);
 /* fx-peimage: va lies in a view of a demand-paged image section, whose
  * page-in failures raise STATUS_IN_PAGE_ERROR (exception.c). */

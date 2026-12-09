@@ -327,16 +327,19 @@ void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, ui
             }
         }
 }
-int w32_view_access(struct uaddr *u, uint32_t va, bool write)
+/* own (fx-safedisc round 8, w32_view_private): the kernel's copy-on-write
+ * break of a page the extent does not let the caller write; the private
+ * copy keeps the extent's protection. */
+static int view_access(struct uaddr *u, uint32_t va, bool write, bool own)
 {
     struct w32_view *v = view_at(u, va);
     if (!v)
-        return 0;
+        return own ? -EFAULT : 0;
     if (v->busy)
         return -EBUSY;
     v->active++;
     struct ua_extent *e = ua_find(u, va);
-    if (!e || !(e->prot & PROT_READ) || (write && !(e->prot & PROT_WRITE))) {
+    if (!e || (!own && (!(e->prot & PROT_READ) || (write && !(e->prot & PROT_WRITE))))) {
         v->active--;
         return -EFAULT;
     }
@@ -363,6 +366,44 @@ int w32_view_access(struct uaddr *u, uint32_t va, bool write)
     kmutex_unlock(&s->lock);
     v->active--;
     return err;
+}
+int w32_view_access(struct uaddr *u, uint32_t va, bool write) { return view_access(u, va, write, false); }
+/* fx-safedisc round 8 (M1, uaddr.h ua_pin_private): an NT process's
+ * WriteProcessMemory to its own execute page of a copy-on-write view (an
+ * image page, a FILE_MAP_COPY page). Windows NT gives such a write a private
+ * copy of the page (KERNEL32 makes it PAGE_EXECUTE_WRITECOPY for the write,
+ * MiSetProtectionOnSection); here the page takes its copy-on-write credit,
+ * committed now when the view never had one (an image page without write
+ * permission), and keeps the extent's protection. A busy view (paging,
+ * unmap, a protection change) is waited out; a shared, non-COW view is
+ * refused (-EACCES): Windows would turn the page into PAGE_WRITECOPY. */
+int w32_view_private(struct uaddr *u, uint32_t va)
+{
+    struct w32_view *v;
+    for (;;) {
+        v = view_at(u, va);
+        if (!v)
+            return -EFAULT;
+        if (!v->busy)
+            break;
+        if (!g_current || g_current->preempt_holds || u->closing)
+            return -EBUSY;
+        task_sleep_ms(1);
+    }
+    if (!v->cow || !v->credits)
+        return -EACCES;
+    unsigned local = (va - v->base) / PAGE_SIZE;
+    if (v->credits[local] == UINT32_MAX)
+        return view_access(u, va, false, true);
+    if (!v->credits[local]) {
+        if (ledger_commit && !ledger_commit(MM_USER_PRIVATE, 1))
+            return -ENOMEM;
+        if (!ledger_commit && ledger_promise)
+            ledger_promise(MM_USER_PRIVATE, 0, 1);
+        v->credits[local] = COW_PROMISE;
+        w32_accounts.cow_credits++;
+    }
+    return view_access(u, va, true, true);
 }
 static int view_flush(struct w32_view *v)
 {

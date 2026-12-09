@@ -71,11 +71,17 @@ void w32_shared_publish(void)
          * 100 ns units of the same count, SystemTime UTC. */
         volatile struct ciuki_w32_kuser *k = (volatile struct ciuki_w32_kuser *)page;
         uint64_t ms = w32_shared_ms(ticks);
-        k->tick_count_multiplier = CIUKI_W32_KUSER_TICK_MULTIPLIER;
         ksystem_store(&k->interrupt_time, ms * 10000u);
         ksystem_store(&k->system_time, system);
         ksystem_store(&k->tick_count, ms);
         k->tick_count_low = (uint32_t)ms;
+        /* fx-safedisc round 8 (L1): the multiplier only after a tick, and only
+         * here (w32_shared_init leaves it 0): KERNEL32's GetTickCount takes
+         * multiplier 0 as "not published" and asks the kernel (time.c
+         * shared_ticks), so it never reads the 0 of a new page. IA-32 keeps
+         * the store order; the barrier keeps the compiler's. */
+        __asm__ volatile("" ::: "memory");
+        k->tick_count_multiplier = CIUKI_W32_KUSER_TICK_MULTIPLIER;
     }
     irq_restore(f);
 }
@@ -108,7 +114,7 @@ void w32_shared_init(void *base)
     static const char root[] = "C:\\WINDOWS";
     for (unsigned i = 0; i < sizeof(root); i++)
         k->nt_system_root[i] = (uint16_t)(uint8_t)root[i];
-    k->tick_count_multiplier = CIUKI_W32_KUSER_TICK_MULTIPLIER;
+    /* TickCountMultiplier: w32_shared_publish, with the first tick (round 8). */
     k->nt_product_type = 1;            /* NtProductWinNt: a workstation */
     k->product_type_is_valid = 1;
     k->nt_major_version = CIUKI_W32_KUSER_NT_MAJOR;

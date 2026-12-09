@@ -268,7 +268,8 @@
         "/WINDOWS/WSCRIPT.EXE",
         "/WINDOWS/COMMAND/CSCRIPT.EXE",
         "/WINDOWS/TWAIN_32.DLL"
-      ]
+      ],
+      "user_data": ["/WINDOWS/WIN.INI"]
     },
     {
       "id": "dos",

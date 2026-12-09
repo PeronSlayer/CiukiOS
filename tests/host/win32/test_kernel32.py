@@ -463,6 +463,27 @@ class Kernel32Files(unittest.TestCase):
         for result in (core,traced):
             self.assertIn('PASS fx-safedisc round 7 KERNEL32 NT version: OutputDebugString last error 2, WriteProcessMemory '
                           'on own execute pages; Windows 98 answers kept', result)
+            # fx-safedisc round 8 (M1): the kernel writes those pages.
+            self.assertIn('PASS fx-safedisc round 8 KERNEL32 WriteProcessMemory: one kernel write, no protection query or change', result)
+
+    def test_fx_safedisc_r8_teb_thread_id(self):
+        """fx-safedisc round 8 (L4): the USER and GDI inline locks read the
+        thread id at FS:0x24 (w32/teb_thread.h); an i386 program compiles
+        w32/ntdll.h's offset asserts in target mode and runs those reads on
+        an FS-based TEB (an LDT descriptor, as i740_vendor/pe32.c)."""
+        out=ROOT/'build/host/win32/f5-20a';out.mkdir(parents=True,exist_ok=True)
+        program=out/'teb-thread'
+        subprocess.run(['clang','-m32','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'apps/libdeskui'),
+            str(ROOT/'tests/host/win32/teb_thread_test.c'),str(ROOT/'tests/host/win32/teb_thread_user32.c'),
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60)
+        if result.returncode==77:
+            self.skipTest('no LDT on this host: '+result.stderr.strip())
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-safedisc round 8 TEB thread id: offset 0x24 asserted, u32_self and gdi_self read '
+                      'TEB.ClientId.UniqueThread through FS',result.stdout)
 
     def test_fx_bc_w16c_thunk_connect32(self):
         """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16

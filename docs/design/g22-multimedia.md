@@ -70,6 +70,17 @@ expects exactly three diagnostics and still rejects malformed track data,
 zero division and a format-1 file with zero tracks. No Windows 98 runtime
 comparison is claimed.
 
+fx-safedisc round 8 (review L2) changes the diagnostic's channel: it is
+now the loader's `w32_diag("warning", "winmm.dll", "midi-format0-track-count")`
+record instead of the title's `OutputDebugStringA`; the kernel logs it as
+`[win32] warning check=midi-format0-track-count module=winmm.dll pid=… tid=…`
+(its diagnostic gate, `src/kernel/proc/win32/diagnostics.c`, keeps only
+known events, and "warning" is one; at most 64 warnings per process). In a process given the
+Windows NT version answer, `OutputDebugStringA` sets the last error to 2
+and a traced process records it as the title's `site=OutputDebugString`;
+CiukiOS's own diagnostic must do neither. The `@4` import stays in the
+WinMM import list (`scripts/win32/audio.py`), unused by this unit.
+
 ## Repository comparison and decisions
 
 The existing sound worker loads bounded PCM WAV clips; preserve its format

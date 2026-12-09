@@ -669,7 +669,8 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
     if(c.mask&~(W32_SHIM_BIT(W32_SHIM_COUNT)-1u)||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
-        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
+        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127]||
+        (c.inherited&~c.mask)||(c.inherited&~W32_SHIM_LAYERS))return W32_STATUS_INVALID_PARAMETER;
     char list[1024];unsigned at=0;list[0]=0;
     const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d","secdrv"};
     _Static_assert(sizeof(names)/sizeof(names[0])==W32_SHIM_COUNT,"shim names");
@@ -687,13 +688,22 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         else n=0;
         if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
     }
+    /* fx-safedisc round 8: the layers taken from the parent's __COMPAT_LAYER
+     * (ntdll shim_start.c), named as in shims=. */
+    char inherited[40];unsigned in_at=0;inherited[0]=0;
+    for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c.inherited&W32_SHIM_BIT(i)){
+        const char *v[]={"","95","me","nt4","2000","xp"};
+        int n=i==W32_SH_VERSION?ksnprintf(inherited+in_at,sizeof(inherited)-in_at,"%s%s@1(%s)",in_at?",":"",names[i],v[c.version]):
+                                ksnprintf(inherited+in_at,sizeof(inherited)-in_at,"%s%s@1",in_at?",":"",names[i]);
+        if(n<0||(unsigned)n>=sizeof(inherited)-in_at)return W32_STATUS_INVALID_PARAMETER;in_at+=(unsigned)n;
+    }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
     p->w32->secdrv=(c.mask&W32_SHIM_BIT(W32_SH_SECDRV))!=0;   /* fx-safedisc round 5: files.c secdrv_file */
     p->w32->nt_version=(c.mask&W32_SHIM_BIT(W32_SH_VERSION))&&c.version>=3;   /* fx-safedisc round 7: exception.c */
     if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);
-    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s tick_ms=%llu",p->pid,exe,stamp,image,list,(unsigned long long)w32_now());
+    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s inherited=%s tick_ms=%llu",p->pid,exe,stamp,image,list,inherited,(unsigned long long)w32_now());
     if(c.mask&W32_SHIM_BIT(W32_SH_FPU_CW)){
         struct ciuki_w32_context context={0};fpu_w32_export(t->task,&context);context.flags=W32_CONTEXT_FLOAT;
         context.floating.control=c.fpu_cw;fpu_w32_import(t->task,&context);
@@ -733,7 +743,7 @@ void w32_process_stopping(struct process *p,uint32_t signal){
     if(signal&&p->w32->exit_reason==W32_EXIT_NORMAL)p->w32->exit_reason=W32_EXIT_KILLED;
     if(!s->configured){
         char name[260];diag_path(name,p->w32_source_name[0]?p->w32_source_name:p->name);
-        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims= tick_ms=%llu",p->pid,name,s->timestamp,s->image_size,(unsigned long long)w32_now());s->configured=true;
+        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims= inherited= tick_ms=%llu",p->pid,name,s->timestamp,s->image_size,(unsigned long long)w32_now());s->configured=true;
     }
 }
 void w32_diagnostic_cleanup(struct process *p){

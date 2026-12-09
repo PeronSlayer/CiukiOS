@@ -48,10 +48,11 @@ static void publish(uint64_t ticks) {
   s->interrupt_lo = (uint32_t)interrupt; s->interrupt_hi = (uint32_t)(interrupt >> 32);
   s->sequence = s->sequence + 1;
   uint64_t ms = ticks * W32_PIT_DIVISOR * 1000u / W32_PIT_HZ;
-  KUSER->tick_count_multiplier = CIUKI_W32_KUSER_TICK_MULTIPLIER;
   ksystem(&KUSER->interrupt_time, ms * 10000);
   ksystem(&KUSER->tick_count, ms);
   KUSER->tick_count_low = (uint32_t)ms;
+  /* fx-safedisc round 8 (L1): the multiplier after the tick, its only writer. */
+  KUSER->tick_count_multiplier = CIUKI_W32_KUSER_TICK_MULTIPLIER;
 }
 static DWORD syscall_ms(uint64_t ticks, uint32_t phase) {
   counter_value = ticks * W32_PIT_DIVISOR + phase;

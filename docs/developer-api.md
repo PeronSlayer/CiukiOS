@@ -17525,7 +17525,22 @@ process uses Wine's DirectDraw.
 
 ```c
 char ddraw_importers[128];
+```
+
+fx-safedisc round 8: the shims of `mask` the process took from its
+parent's compatibility layers (__COMPAT_LAYER in the environment, as
+Windows XP passes a layer to the processes a program starts, KB
+286705), a subset of W32_SHIM_LAYERS; the start record names them.
+
+```c
+uint32_t inherited;
 };
+```
+
+fx-safedisc round 8: the shims that are compatibility layers.
+
+```c
+#define W32_SHIM_LAYERS (W32_SHIM_BIT(W32_SH_VERSION) | W32_SHIM_BIT(W32_SH_SECDRV))
 struct ciuki_w32_compat_args {
     struct ciuki_w32_header header;
     uint32_t action, settings, bytes, timestamp, image_size, file_size;
