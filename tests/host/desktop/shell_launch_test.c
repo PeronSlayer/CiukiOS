@@ -524,6 +524,7 @@ static void spawn_hold(void)
 }
 static int real_spawn_mode;
 static unsigned files_resident_spawns __attribute__((unused));   /* fx-filesresident */
+static unsigned files_prestart_spawns __attribute__((unused));   /* fx-uiperf round 2 (D2): read only by launch_async_test.h */
 static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
 static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];
@@ -536,6 +537,20 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     spawn_hold();
     assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !strcmp(env[10],"LC_MESSAGES=en_US") && !env[11]);
     assert(!strcmp(env[2],"HOME=/Documents") && !strcmp(env[3],"TMPDIR=/tmp") && !strcmp(env[4],"PATH=/Programs"));
+    if (argv[1] && argv[2] && !strcmp(argv[2],"--host-only")) {
+        /* fx-uiperf round 2 (lead decision D2): the resident Files started at session idle: its host connection and
+         * spare window channels, no window channel (no fd 3, no --channel-fd). */
+        assert(!strcmp(path,"/Programs/files") && !strcmp(argv[0],"files") && !strcmp(argv[1],"--host-fds=4,5,8") && !argv[3]);
+        assert(count==1+DESK_FILES_SPARES && !flags);
+        unsigned host=0, spares=0;
+        for (unsigned k=0;k<count;k++) {
+            if (mapping[k].target==DESK_FILES_HOST_FD) host++;
+            else { assert(mapping[k].target>=DESK_FILES_SPARE_FD && mapping[k].target<DESK_FILES_SPARE_FD+(int32_t)DESK_FILES_SPARES); spares++; }
+        }
+        assert(host==1 && spares==DESK_FILES_SPARES);
+        files_prestart_spawns++;
+        return pid_source++;
+    }
     assert(count>=1 && mapping[0].source==last_child && mapping[0].target==3 && !flags);
     if (icon_spawn_path) {
         assert(!strcmp(path,icon_spawn_path) && !strcmp(argv[0],strrchr(path,'/')+1) && !argv[1] && count==1);

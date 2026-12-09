@@ -140,10 +140,15 @@ class DeskAccelTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-picfreeze refused engine", result.stdout)
             for record in ("engine-recover op=batch record=0 error=22 frame=refused action=reset",
-                           "engine-recover op=copy record=0 error=16 frame=refused action=cpu-frame",
                            "engine-recover op=batch record=0 error=16 frame=completed action=cpu",
                            "engine-recover op=batch record=0 error=11 frame=refused action=reset"):
                 self.assertIn(record, result.stderr)
+            # fx-uiperf round 2: the drag's move copy refused by the 3D claim. The
+            # desktop now takes its retrace anchor in idle turns (compositor.c
+            # desk_accel_cache_step), so the drag's first copy may already be the
+            # marked one (CIUKI_ACCEL_COPY_MARK, fx-deskmotion2) instead of the
+            # synchronous copy: either names the same refusal.
+            self.assertRegex(result.stderr, r"engine-recover op=copy(-mark)? record=0 error=16 frame=refused action=cpu-frame")
             # fx-gldemo2 merge: a claim held when the frames begin (ebusy-claim-held)
             # is met with CPU frames and no refusal: its record, not an engine-recover.
             self.assertRegex(result.stderr, r"\[desktop\] engine-busy window_ms=\d+ runs=\d+ cpu_frames=[1-9]\d* refusals=0 ")

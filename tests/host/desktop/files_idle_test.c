@@ -19,8 +19,24 @@ static uint64_t clock_ns(clockid_t id)
 { struct timespec t; assert(!clock_gettime(id,&t)); return (uint64_t)t.tv_sec*1000000000ull+t.tv_nsec; }
 static void pause_ms(unsigned ms)
 { struct timespec t={ms/1000,(long)(ms%1000)*1000000}; while(nanosleep(&t,&t) && errno==EINTR) {} }
+/* fx-uiperf round 2: every directory the window's start lists (its first rows, then the Folders tree after them) */
+static pthread_mutex_t start_lock=PTHREAD_MUTEX_INITIALIZER;
+static int start_watch; static unsigned start_lists, start_repeated;
+static char start_paths[128][FM_PATH]; static unsigned start_count;
+static void start_record(const char *path)
+{
+    pthread_mutex_lock(&start_lock);
+    if (start_watch) {
+        start_lists++; unsigned i=0;
+        while (i<start_count && strcmp(start_paths[i],path)) i++;
+        if (i<start_count) { start_repeated++; printf("START relisted %s\n",path); }
+        else if (start_count<128) snprintf(start_paths[start_count++],FM_PATH,"%s",path);
+    }
+    pthread_mutex_unlock(&start_lock);
+}
 static int list_host(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
 {
+    start_record(path);
     if (pthread_equal(pthread_self(),frame)) { assert(baseline); ui_lists++; }
     if (!strcmp(path,directory)) __atomic_add_fetch(&listings,1,__ATOMIC_RELAXED);
     return fm_native_vfs()->list(ctx,path,flags|FM_LIST_METADATA,emit,arg);
@@ -99,7 +115,23 @@ int main(int argc,char **argv)
     rt_reset(); assert(!du_window_open_resizable(&window,&ui,3,760,520,"Files",600,360));
     struct ciuki_message msg; while(rt_pop(&msg)) for(unsigned i=0;i<msg.fd_count;i++) rt_close(msg.fds[i]);
     struct fm_vfs fs=*fm_native_vfs(); fs.list=list_host; fs.open=open_host; app.media_read=media; app.poll_clipboard=1;
+    /* fx-uiperf round 2: a folder window takes the session's Folder Options (the desktop's DESK_SETTING_CHANGED
+     * SHELLSTATE) only after this process received one while a window of it is open; else it reads them. */
+    const unsigned shared_bits=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN|DESK_SHELLSTATE_SINGLE_CLICK;
+    assert(!files_session_shell_state());   /* no window yet */
+    start_watch=1;
     assert(!files_setup(&app,&ui,&fs,directory)); window.configured=1; finish_scan();
+    assert(app.session_window && !files_session_shell_state());   /* the first window: nothing received since it opened */
+    du_setting_note(DESK_SETTING_SHELLSTATE,0,shared_bits);        /* the value the desktop sends each new window */
+    assert(files_session_shell_state()==shared_bits);
+    printf("PASS fx-uiperf Files session shell state: a later folder window takes the announced Folder Options\n");
+    pthread_mutex_lock(&start_lock); start_watch=0; pthread_mutex_unlock(&start_lock);
+    /* fx-uiperf round 2: the first rows resolve the folder's stored spelling by listing each of its ancestors
+     * (fm_canonical) and list the folder; the tree that follows them expands the same ancestors and the same
+     * folder. It takes their subfolders from the rows' scan (files_dirs) instead of listing them again: trial
+     * upd13t boot 159, the first Files window listed 4 ancestors for its rows and 6 directories for its tree. */
+    printf("START window lists=%u relisted=%u tree_nodes=%u\n",start_lists,start_repeated,app.tree_count);
+    assert(app.tree_count>1 && start_lists>2 && !start_repeated);
     W(&app,W_LIST)->view=DU_DETAILS; files_update(&app); turn(0);
     pid_t writer=fork(); assert(writer>=0);
     if (!writer) {
@@ -150,6 +182,7 @@ int main(int argc,char **argv)
     assert(!files_navigate(&app,directory)); finish_scan(); assert(app.model.count==1025); current_rows();
     assert(!rmdir(path));
     files_destroy(&app); du_window_destroy(&window); assert(!rt_handles() && !rt_mappings());
+    assert(!app.session_window && !files_session_shell_state());   /* fx-uiperf round 2: no window left, nothing shared */
     puts("PASS Files idle: external process writes every 100 ms, one listing/s, in-place metadata, changed rows, unchanged no-paint, add/remove");
     return 0;
 }

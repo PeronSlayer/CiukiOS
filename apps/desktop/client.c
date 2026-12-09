@@ -2067,10 +2067,16 @@ static void animation_place(struct desktop *d, uint64_t age)
     d->animation.count=0;
 }
 int desk_animation_place_next(const struct desktop *d, struct desk_box *box, int *alpha)
+{ return desk_animation_place_ahead(d,1,box,alpha); }
+/* fx-uiperf round 2 (D1): the place `refreshes` refreshes from now (0 when
+ * the motion ends before): a close staging in its playback frames stages
+ * ahead in the order its image uncovers the scene (compositor.c
+ * sprite_hold_frame). */
+int desk_animation_place_ahead(const struct desktop *d, unsigned refreshes, struct desk_box *box, int *alpha)
 {
     if (!d->animation.active) return 0;
     uint64_t age=d->now_ns>=d->animation.started ? d->now_ns-d->animation.started : 0;
-    age+=DESK_FRAME_NS;
+    age+=(uint64_t)refreshes*DESK_FRAME_NS;
     if (age>=d->animation.duration) return 0;
     animation_at(d,age,box,alpha);
     return 1;
@@ -2094,7 +2100,10 @@ void desk_animation_hold_back(struct desktop *d)
         struct desk_box keep=s->prev_shown;
         if (keep.w>0 && keep.h>0) desk_damage_cut_box(d,keep);
     }
-    d->animation.stats.extend_ns+=shift; d->animation.stats.held_frames++;
+    /* fx-uiperf round 2 (D1): a frame held at the place the motion has at
+     * that age (its first frame, at the click, shows the window where it
+     * is) shifts no time and holds nothing back: not a held frame. */
+    d->animation.stats.extend_ns+=shift; if (shift) d->animation.stats.held_frames++;
 }
 /* The largest part of the path [lo, hi] (1/4096) whose image fits the frame
  * budget (compositor.c desk_sprite_budget_px): the area along the path is
@@ -2289,6 +2298,10 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0) return 0;
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
     if (stale && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
+    /* fx-uiperf: the click's turn split (stats.prep_*_ns; the stats are reset below). */
+    uint64_t t_entry=d->time_ns ? d->time_ns() : d->now_ns, t_mark=t_entry, split[6]={0};
+#define PREP_MARK(k) do { uint64_t t_now_=d->time_ns ? d->time_ns() : d->now_ns; split[k]+=t_now_>t_mark ? t_now_-t_mark : 0; t_mark=t_now_; } while (0)
+    split[0]=click && t_entry>click ? t_entry-click : 0;
     if (desk_accel_prepare_timing) {
         if (desk_anim3d_fence) (void)desk_anim3d_fence(d);
         desk_accel_prepare_timing(d);
@@ -2314,6 +2327,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         int still=opening && from.x==to.x && from.y==to.y && from.w==to.w && from.h==to.h;
         if ((!at_end || opening) && !still && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
             gpu=desk_anim3d_prepare(d,hold,at_end ? d->clients[index].frame : image.w>0 ? image : d->clients[index].frame,kind,index);
+        PREP_MARK(1);
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
         if (!held && desk_anim3d_end) desk_anim3d_end(d);
         /* fx-anim3d round 3: a close or minimise the 3D engine carries takes
@@ -2321,6 +2335,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
          * fx-animsmooth: every close or minimise, on every path. */
         if (held && !at_end && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
     }
+    PREP_MARK(held || hold.w<=0 || stale ? 2 : 1);
     if (!held && need_hold) { animation_at_once(d,from,kind,hold,index); return 0; }
     /* The image: from the screen (what it shows now) or the window drawn alone. */
     /* Without its hold (an interrupted hold over the box: the screen there
@@ -2338,6 +2353,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         if (desk_anim3d_end) desk_anim3d_end(d);
         if (image.w>0) taken=desk_sprite_take_screen(d,image);
     }
+    PREP_MARK(3);
     if (!taken) {
         if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: the device prepare opened goes back */
         if (held) desk_hold_commit(d);
@@ -2370,6 +2386,8 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.click_ns=click;
+    d->animation.stats.prep_click_ns=split[0]; d->animation.stats.prep_timing_ns=split[1];   /* fx-uiperf */
+    d->animation.stats.prep_hold_ns=split[2]; d->animation.stats.prep_take_ns=split[3];
     d->animation.stats.prestaged_px=prestaged;   /* fx-anim3d round 3 */
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
     d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
@@ -2402,14 +2420,32 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
      * box's caret), which reaches the hold as damage the image cannot be
      * compared with (a program's paints are, desk_client_damage); its motion
      * is a dialog's 120 ms and its slices small. */
+    t_mark=d->time_ns ? d->time_ns() : d->now_ns;
     if (at_end && held && !gpu_open && image.w<=0 && (kind==DESK_ANIM_OPEN || kind==DESK_ANIM_SHEET) && !d->clients[index].internal) {
         if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,index);
         else (void)desk_hold_prefill(d,index);   /* a capped path: the commit shows the whole window */
     }
+    PREP_MARK(4);
     if (held && at_end && kind==DESK_ANIM_OPEN) desk_hold_seed_prestage(d,index);
+    PREP_MARK(5);
+    d->animation.stats.prep_cover_ns=split[4]; d->animation.stats.prep_seed_ns=split[5];   /* fx-uiperf */
+#undef PREP_MARK
     desk_animation_boost(d);   /* fx-animsmooth: from the first frame */
     animation_prepared(d,click);
-    if (held) d->animation.hold.preparing=1;
+    /* fx-uiperf round 2 (lead decision D1, 2026-12-09): the motion starts at
+     * the click from its snapshot. Windows 98's AnimateWindow (typically 200
+     * ms) and its minimise/restore animation move the image from the moment
+     * they are called; no source documents a pause before the motion.
+     * fx-animsmooth staged the whole scene behind the frozen screen first:
+     * trial upd13t boot 159 waited 88-455 ms there (animate-time prep_us; the
+     * Files open passed the 450 ms liveness bound and never moved). The
+     * scene is now staged in the playback frames (compositor.c hold_frame:
+     * at most what fits each refresh beside the image, hold_fit and
+     * sprite_hold_frame), and the end waits for the last slices for at most
+     * DESK_ANIM_EXTEND_NS (desk_animation_tick). Only the 3D engine's motion
+     * keeps the preparation: no texture, no image to draw (anim3d.c). */
+    if (held && gpu && desk_anim3d_budget_px && desk_anim3d_budget_px(d)) d->animation.hold.preparing=1;
+    else if (held) d->animation.hold.playback_staged=1;
     /* The screen shows the window (a close or minimise: its outer box, shadow
      * included, is what the image's first move uncovers; the image is where the
      * window is, whatever part of the path the cap leaves) or nothing of it yet. */
@@ -2775,6 +2811,21 @@ void desk_animation_tick(struct desktop *d)
          * left to damage, so no final redraw will mark its record ready. */
         if (!d->animation.hold.active && !s->img && d->animation.stats.frames)
             d->animation.stats.ready=1;
+        return;
+    }
+    /* fx-uiperf round 2 (lead decision D1): a close or minimise starts at its
+     * click from its snapshot and stages the scene behind it in its playback
+     * frames; while its first refreshes would uncover what is not staged yet
+     * (compositor.c desk_hold_first_wait), the image stays at its first place
+     * and its clock waits, within DESK_ANIM_EXTEND_NS (the frames meanwhile
+     * stage: desk_hold_pending keeps them due). Placed ahead instead, its new
+     * place was damaged every refresh and composed again for nothing
+     * (deskaccel animations minimise-656x477: 46k pixels and 3.5 ms a frame,
+     * which the slice then lacked). */
+    if (!s->prev_age && desk_hold_first_wait && desk_hold_first_wait(d)) {
+        d->animation.started=d->now_ns;
+        d->animation.stats.extend_ns+=age;
+        if (age) d->animation.stats.held_frames++;
         return;
     }
     struct desk_box was=d->animation.box; int was_alpha=s->alpha;

@@ -63,17 +63,61 @@ static BOOL region_sub_exact(struct u32_region *region, RECT cut) {
   *region = result;
   return 1;
 }
+/* fx-uiperf: the pieces of ADD outside the region, subtracted in place in a
+ * local list. Before, every existing rectangle cost a whole struct
+ * u32_region (1 KB zeroed, then copied back, u32_region_sub): with the 64
+ * rectangles an installer's progress bar and text leave between two frames
+ * that was some 128 KB of memory traffic in every GDI call that published
+ * damage (trial upd13t boot 159, the Half-Life update's Wise installer). The
+ * result is the same set of pixels; an overflow takes the pieces' bounding
+ * box, as piece() did. */
 void u32_region_add(struct u32_region *r, RECT add) {
   if (IsRectEmpty(&add))
     return;
-  struct u32_region pending = {.r = {add}, .n = 1};
-  for (UINT i = 0; i < r->n && pending.n; i++)
-    u32_region_sub(&pending, r->r[i]);
-  for (UINT i = 0; i < pending.n; i++)
-    piece(r, pending.r[i]);
-  /* Merge only exact rectangular unions, never holes between damage. */
+  RECT pend[U32_RECTS];
+  UINT n = 1;
+  pend[0] = add;
+  for (UINT i = 0; i < r->n && n; i++) {
+    RECT cut = r->r[i], x;
+    for (UINT k = 0; k < n;) {
+      if (!IntersectRect(&x, &pend[k], &cut)) {
+        k++;
+        continue;
+      }
+      RECT p = pend[k];
+      RECT parts[4] = {{p.left, p.top, p.right, x.top},
+                       {p.left, x.bottom, p.right, p.bottom},
+                       {p.left, x.top, x.left, x.bottom},
+                       {x.right, x.top, p.right, x.bottom}};
+      pend[k] = pend[--n]; /* the pieces below are outside cut: not seen again for it */
+      BOOL boxed = 0;
+      for (UINT j = 0; j < 4; j++) {
+        if (IsRectEmpty(&parts[j]))
+          continue;
+        if (n < U32_RECTS) {
+          pend[n++] = parts[j];
+          continue;
+        }
+        RECT box = parts[j];
+        for (UINT m = 0; m < n; m++)
+          UnionRect(&box, &box, &pend[m]);
+        pend[0] = box;
+        n = 1;
+        boxed = 1;
+      }
+      if (boxed)
+        k = 0; /* the box may meet this cut again: every piece is seen anew */
+    }
+  }
+  UINT first = r->n;
+  for (UINT i = 0; i < n; i++)
+    piece(r, pend[i]);
+  if (r->n < first)
+    first = 0; /* piece() merged everything into one box */
+  /* Merge only exact rectangular unions, never holes between damage; the
+   * rectangles already there were merged when they came. */
   for (UINT i = 0; i < r->n; i++)
-    for (UINT j = i + 1; j < r->n;) {
+    for (UINT j = i < first ? (first > i + 1 ? first : i + 1) : i + 1; j < r->n;) {
       RECT a = r->r[i], b = r->r[j];
       BOOL merge = (a.left == b.left && a.right == b.right &&
                     (a.bottom == b.top || b.bottom == a.top)) ||
@@ -82,9 +126,70 @@ void u32_region_add(struct u32_region *r, RECT add) {
       if (merge) {
         UnionRect(&r->r[i], &a, &b);
         r->r[j] = r->r[--r->n];
+        if (i < first) {
+          first = 0; /* an old rectangle grew: it may now join the other old ones */
+          j = i + 1;
+        }
       } else
         j++;
     }
+}
+/* fx-uiperf: the rectangles a window publishes in one frame. Each costs the
+ * desktop one message (its receive, desk_client_damage and its row checks)
+ * and, as a box of its own, one present: trial upd13t boot 159 measured
+ * 1,500-1,750 DAMAGE messages per 2 s (0.33 ms each) and 18 presents per
+ * frame (0.57 ms each) while the Wise installer's progress bar and file
+ * names repainted, the desktop 73 % busy. Windows publishes one update
+ * region a paint (WM_PAINT is synthesized once for all invalidations,
+ * BeginPaint gets their union). Here at most U32_WIRE_RECTS rectangles
+ * leave per frame: beyond that the pair whose bounding box adds the fewest
+ * pixels is joined first. A few rectangles still leave exact. The union
+ * covers every damaged pixel.
+ * fx-uiperf round 2 (D5), the price of the constant on the trial machine:
+ * - a rectangle sent costs 0.33 ms (message) + 0.57 ms (its present), 0.90 ms;
+ * - a pixel composed and presented costs 132 ns (least-squares fit of
+ *   composite_ms + present_ms over the 292 turn-cost records of boot 159:
+ *   3.75 ms a frame + 132 ns a scene pixel);
+ * - so joining two rectangles pays while their bounding box adds fewer than
+ *   0.90 ms / 132 ns, about 6,800 pixels (the progress bar's 1x20 columns
+ *   and the file-name runs add a few hundred);
+ * - joining everything into one box would add whole dialogs (400 x 300 =
+ *   120,000 pixels, 15.8 ms) when the bar and the file name are far apart.
+ * Four bounds the per-frame cost of a window's damage at 3.6 ms of messages
+ * and presents (the 18 boxes a frame measured cost 16 ms) while the greedy
+ * join keeps the pixels added to the fewest. */
+#define U32_WIRE_RECTS 4u
+static long long rect_area(RECT r) { return (long long)(r.right - r.left) * (long long)(r.bottom - r.top); }
+void u32_region_coalesce(struct u32_region *r, UINT max) {
+  while (r->n > max && r->n > 1) {
+    UINT bi = 0, bj = 0;
+    long long best = -1;
+    for (UINT i = 0; i < r->n; i++)
+      for (UINT j = i + 1; j < r->n; j++) {
+        RECT u;
+        UnionRect(&u, &r->r[i], &r->r[j]);
+        long long extra = rect_area(u) - rect_area(r->r[i]) - rect_area(r->r[j]);
+        if (extra < 0)
+          extra = 0; /* overlapping (a bounding box from piece()) */
+        if (best < 0 || extra < best) {
+          best = extra;
+          bi = i;
+          bj = j;
+        }
+      }
+    UnionRect(&r->r[bi], &r->r[bi], &r->r[bj]);
+    r->r[bj] = r->r[--r->n];
+    /* The union may now cover others whole: they go with it. */
+    for (UINT k = 0; k < r->n;) {
+      RECT x;
+      if (k != bi && IntersectRect(&x, &r->r[k], &r->r[bi]) && EqualRect(&x, &r->r[k])) {
+        r->r[k] = r->r[--r->n];
+        if (bi == r->n)
+          bi = k;
+      } else
+        k++;
+    }
+  }
 }
 /* ---- fx-bc-w32q round 6: the non-client update region and WM_NCPAINT ----
  * Windows keeps one update region per window, frame included, and marks it
@@ -1182,6 +1287,7 @@ static void flush(BOOL force) {
       w->damage.n = 0;
       continue;
     }
+    u32_region_coalesce(&w->damage, U32_WIRE_RECTS); /* fx-uiperf */
     for (; sent < w->damage.n; sent++) {
       RECT r = w->damage.r[sent];
       uint8_t data[16];

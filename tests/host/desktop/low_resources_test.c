@@ -49,9 +49,13 @@ static void episodes(void)
     lr_disk_sample(&s,2,2,1,1,capacity,2*LR_MIB);
     assert(lr_next(&s,1,0,0,&drive)==LR_LOW_DISK); /* full recovered before display */
     s.disks[2].pending=0; s.disks[2].low_shown=1;
+    /* fx-uiperf: low free RAM alone (the ledger's pressure) is no notice:
+     * Windows 98 warns only when the swap file cannot grow. */
     struct ciuki_resource_status m={.version=4,.size=sizeof(m),.low_pages=1024,.high_pages=2048,
         .commit_available_pages=4096,.pressure=1,.interactive=1};
-    lr_memory_sample(&s,&m); assert(s.memory_pending && s.memory_active);
+    lr_memory_sample(&s,&m); assert(!s.memory_pending && !s.memory_active);
+    assert(lr_next(&s,1,0,0,&drive)==LR_NONE);
+    m.commit_available_pages=1000; lr_memory_sample(&s,&m); assert(s.memory_pending && s.memory_active);
     assert(lr_next(&s,1,0,0,&drive)==LR_MEMORY);
     s.memory_pending=0;
     m.pressure=0; m.commit_available_pages=1500; lr_memory_sample(&s,&m);
@@ -61,6 +65,33 @@ static void episodes(void)
     m.commit_available_pages=2049; lr_memory_sample(&s,&m); assert(!s.memory_active);
     m.commit_available_pages=-1; lr_memory_sample(&s,&m); assert(s.memory_pending);
     m.commit_available_pages=4096; lr_memory_sample(&s,&m); assert(!s.memory_pending);
+    {
+        /* fx-uiperf: trial upd13t boot 159 (ledger usable 126816: low 3963,
+         * high 7926). Half-Life's load took the headroom below one extent
+         * while the swap file grew from 4096 to 8192 slots (1 GiB maximum,
+         * 55 GB free); one sample saw 3900 pages, during the full-screen
+         * game. The notice opened after the crash dialog closed, with the
+         * dead game's commit still counted (7900) and 70463 pages free 4.6 s
+         * later. A notice not yet shown goes with the first sample that is no
+         * longer critical. */
+        struct lr_state t={0};
+        struct ciuki_resource_status h={.version=4,.size=sizeof(h),.low_pages=3963,.high_pages=7926,
+            .commit_available_pages=24399,.interactive=1};
+        lr_memory_sample(&t,&h); assert(lr_next(&t,1,0,0,&drive)==LR_NONE);
+        h.commit_available_pages=3900; h.fullscreen=1; lr_memory_sample(&t,&h);
+        assert(lr_next(&t,1,1,0,&drive)==LR_NONE);   /* not over a full-screen game */
+        h.commit_available_pages=7900; h.fullscreen=0; lr_memory_sample(&t,&h);
+        assert(lr_next(&t,1,0,0,&drive)==LR_NONE);   /* the parent opened "Out of memory" here */
+        h.commit_available_pages=70463; lr_memory_sample(&t,&h);
+        assert(lr_next(&t,1,0,0,&drive)==LR_NONE && !t.memory_active);
+        /* With the kernel's growable swap the same moment reads 3900 pages
+         * plus the 1008 MiB the file could still add (pager_test.c). */
+        h.commit_available_pages=3900+258048; lr_memory_sample(&t,&h); assert(!t.memory_pending);
+        /* A swap file that cannot grow (disk full: growth refused) warns. */
+        h.commit_available_pages=3900; lr_memory_sample(&t,&h);
+        assert(lr_next(&t,1,0,0,&drive)==LR_MEMORY);
+        printf("PASS fx-uiperf memory notice: boot 159 sequence silent, a swap file that cannot grow warns\n");
+    }
     struct ciuki_proc_record records[5]={0};
     for (unsigned i=0;i<5;i++) {
         records[i]=(struct ciuki_proc_record){.version=1,.size=sizeof(records[i]),.state=CIUKI_PROC_LIVE,

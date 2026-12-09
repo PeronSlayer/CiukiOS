@@ -209,6 +209,7 @@ struct fm_model {
      * finish_withdraw: what is left is a withdrawal (empty), not the files. */
     int clipboard_render_asked, clipboard_finish_withdraw; uint32_t clipboard_finish;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
+    const struct fm_volume_set *volumes; /* fx-uiperf round 2, optional: the scan's enumeration, for Computer */
     /* fx-explorer: installed namespace providers (none in other programs
      * sharing this model) and the items behind the current listing. */
     struct fm_namespace namespaces[FM_NAMESPACES]; unsigned namespace_count;
@@ -315,6 +316,14 @@ int fm_internal_shown(int show_hidden, int hide_system);
 int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system);
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
+/* fx-uiperf round 2: one volume enumeration (a stat of "/" and a names-only
+ * listing of /mnt), emitted as fm_volumes_slots does without further I/O. A
+ * Files scan reads it once and hands it to its Computer rows, its drive
+ * labels and space, and its Folders tree (trial upd13t boot 159: 3 volume
+ * enumerations in the first Files window's scan). */
+struct fm_volume_set { struct fm_meta root; struct fm_meta meta[26]; uint32_t seen; };
+int fm_volumes_read(const struct fm_vfs *, struct fm_volume_set *);
+int fm_volumes_emit(const struct fm_volume_set *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);
 void fm_result_paths_free(char **, unsigned);
 int fm_entry_path(const struct fm_model *, unsigned, char *out);

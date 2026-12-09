@@ -350,6 +350,31 @@ static void slow_census(void) {
   assert(BitBlt(dst, 0, 0, 64, 64, src, 0, 0, SRCINVERT));
   for (int r = 0; r <= SLOW_BRUSH; r++)
     assert(!gdi_slow_calls(r));
+  {
+    /* fx-uiperf: PatBlt with reflected extents (the Wise installer of trial
+     * upd13t boot 159: 1x20 PATCOPY columns, "[gdi32] slow ... mirror", about
+     * 1,280 cycles a pixel) is the same rectangle: no per-pixel engine, and
+     * the same pixels as the request with positive extents, a hatched
+     * brush's pattern included (anchored to the brush origin). */
+    static uint8_t abits[200 * 100 * 2], bbits[200 * 100 * 2];
+    struct w32_dib a = make(abits, 200, 100, &layouts[3], 1, 0), b = make(bbits, 200, 100, &layouts[3], 1, 0);
+    HDC ad = w32_gdi_surface_dc(&a, (POINT){0, 0}, no_damage, 0), bd = w32_gdi_surface_dc(&b, (POINT){0, 0}, no_damage, 0);
+    assert(ad && bd);
+    HBRUSH red = CreateSolidBrush(0x0000ff), hatch = CreateHatchBrush(HS_DIAGCROSS, 0x00ff00);
+    assert(red && hatch && SelectObject(ad, red) && SelectObject(bd, red));
+    assert(PatBlt(ad, 101, 10, -1, 20, PATCOPY) && PatBlt(bd, 100, 10, 1, 20, PATCOPY));
+    assert(PatBlt(ad, 120, 30, -6, -20, PATINVERT) && PatBlt(bd, 114, 10, 6, 20, PATINVERT));
+    assert(PatBlt(ad, 40, 90, 30, -50, DSTINVERT) && PatBlt(bd, 40, 40, 30, 50, DSTINVERT));
+    for (int r = 0; r <= SLOW_BRUSH; r++)
+      assert(!gdi_slow_calls(r));
+    assert(SelectObject(ad, hatch) && SelectObject(bd, hatch));
+    assert(PatBlt(ad, 190, 99, -37, -41, PATCOPY) && PatBlt(bd, 153, 58, 37, 41, PATCOPY));
+    assert(!gdi_slow_calls(SLOW_MIRROR));
+    assert(!memcmp(abits, bbits, sizeof(abits)));
+    SelectObject(ad, GetStockObject(BLACK_BRUSH)); SelectObject(bd, GetStockObject(BLACK_BRUSH));
+    DeleteObject(red); DeleteObject(hatch); DeleteDC(ad); DeleteDC(bd);
+    printf("PASS fx-uiperf reflected PatBlt (PATCOPY, PATINVERT, DSTINVERT, hatched) takes the rectangle paths, same pixels\n");
+  }
   /* The engine's: a shrink that averages, a mirrored copy, a colour key, a
    * stretched raster operation, a source partly outside its bitmap. */
   assert(SetStretchBltMode(dst, BLACKONWHITE) && StretchBlt(dst, 0, 0, 32, 32, src, 0, 0, 64, 64, SRCCOPY));

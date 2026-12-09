@@ -250,6 +250,10 @@ static void profile(unsigned mib)
     struct mm_ledger v = snapshot();
     CHECK(pager.state == PAGER_ACTIVE && pager.extents == 1 && v.swap_capacity == PAGER_EXTENT_SLOTS && !v.swap_used);
     CHECK(v.pin_tokens == 1 && resident(MM_PAGER) == PAGER_BATCH + 1); /* pinned bounce + extent map */
+    /* fx-uiperf: the file can still grow to its 1 GiB maximum (2032 MiB
+     * free, 205 MiB reserve): 63 extents, counted in the headroom call 76
+     * reports (devices.c), as Windows 98's dynamic swap file. */
+    CHECK(pager_growable_pages() == (PAGER_MAX_EXTENTS - 1) * PAGER_EXTENT_SLOTS);
     uint32_t keep = v.high + 2048, ws = keep + 8192;
     hold_until(keep);
     uint64_t baseline_commit = snapshot().commit_ram[MM_USER_PRIVATE];
@@ -295,6 +299,11 @@ static void exhaustion(void)
     /* 64 MiB volume: reserve max(16 MiB, 5%) = 16 MiB; room for one extent. */
     start(128, 64, 40, false);
     CHECK(pager.extents == 1);
+    /* fx-uiperf, as merged with fx-commitwait: 24 MiB left above the first
+     * extent and a 16 MiB reserve leave 8 MiB. That is less than a whole
+     * extent, and grow_one adds only whole extents (free >= reserve + the
+     * rounded extent), so nothing can be added. */
+    CHECK(pager_growable_pages() == 0);
     struct mm_ledger v = snapshot();
     hold_until(v.high + 1024);
     struct uaddr u; CHECK(!ua_init(&u, &u));
@@ -302,6 +311,7 @@ static void exhaustion(void)
     int big = ua_map_at(&u, CIUKI_MMAP_BASE, (ram + PAGER_EXTENT_SLOTS + 64) * PAGE_SIZE,
         PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE, UA_ANON, 0);
     CHECK(big == -ENOMEM && pager.grow_blocked && pager.extents == 1 && pager.stats.grow_failures);
+    CHECK(!pager_growable_pages());   /* fx-uiperf: a refused growth: nothing more until its retry */
     /* fx-sessionr2: a refused growth is no work for the manager worker
      * until its retry time, even while a commit waiter's want is still up
      * (the old predicate stayed true and the worker spun without a

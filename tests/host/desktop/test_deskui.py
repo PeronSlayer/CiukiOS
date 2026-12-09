@@ -393,6 +393,10 @@ class DeskuiTests(unittest.TestCase):
             "apps/files/model.c", "apps/files/transfer.c", "apps/files/vfs.c", *TOOLKIT,
             "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"], directory)
         self.assertIn("PASS Files idle", stdout)
+        # fx-uiperf round 2: the Folders tree reuses the first rows' listings; later windows share the shell state
+        self.assertIn("START window lists=", stdout)
+        self.assertIn(" relisted=0 ", stdout)
+        self.assertIn("PASS fx-uiperf Files session shell state", stdout)
 
     def test_find_files(self):
         stdout, digests = self.run_harness("files-search", ["tests/host/desktop/files_search_test.c",

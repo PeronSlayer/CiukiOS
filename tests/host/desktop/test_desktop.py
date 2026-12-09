@@ -802,6 +802,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS fx-8 launch: input thread returned", result.stdout)
             self.assertIn("PASS fx-8 client LAUNCH", result.stdout)
             self.assertIn("PASS stuck DOS Box: Run starts control", result.stdout)
+            self.assertIn("PASS fx-uiperf D2: the resident Files starts at session idle", result.stdout)   # fx-uiperf round 2
             print(result.stdout, end="")
             subprocess.run([str(binary), "--autoplay-startup"], check=True, env=env, timeout=20)
             subprocess.run([str(binary), "--slow-stick-folder"], check=True, env=env, timeout=20)

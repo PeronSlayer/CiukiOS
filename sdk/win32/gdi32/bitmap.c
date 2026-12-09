@@ -685,8 +685,23 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
     p[0].x++; p[1].x++;
     if (d->s.layout & 8) { LONG temp=p[0].x; p[0].x=p[1].x; p[1].x=temp; }
   }
-  int dw = p[1].x - p[0].x, dh = p[1].y - p[0].y;
   unsigned r = (rop >> 16) & 255;
+  /* fx-uiperf: a raster operation without a source (PatBlt: PATCOPY,
+   * PATINVERT, DSTINVERT, BLACKNESS, WHITENESS) covers the same pixels
+   * whatever the sign of its extents (gdi_dib_blt_covered takes dx+dw..dx
+   * for a negative width), and its pattern is anchored to the DC's brush
+   * origin, not to the request: the reflected request is the same
+   * rectangle. Before, a negative extent (a mapping mode with a flipped
+   * axis, a right-to-left layout, or the caller's own -w) missed the fill
+   * fast path and every row path and went to the per-pixel engine: the Wise
+   * installer of trial upd13t boot 159 drew its progress bar as 1x20
+   * PATCOPY requests at about 1,280 cycles a pixel ("[gdi32] slow ...
+   * mirror"), against one solid fill. */
+  if (!((r ^ (r >> 2)) & 0x33) && !coverage && key < 0) {
+    if (p[1].x < p[0].x) { LONG t = p[0].x; p[0].x = p[1].x; p[1].x = t; }
+    if (p[1].y < p[0].y) { LONG t = p[0].y; p[0].y = p[1].y; p[1].y = t; }
+  }
+  int dw = p[1].x - p[0].x, dh = p[1].y - p[0].y;
   /* USER's background erases use solid PATCOPY via PatBlt. Share the
    * clipped fill path, retaining the generic engine's extent validation,
    * formats, reflected transfers and all other raster operations. */

@@ -570,6 +570,7 @@ struct files_request {
     int channel, find_target, test, bin_properties, find, people, computer, dialup, shell_action, folder_options;
     int documents_properties, cleanup_drive, presentation, network_drive, disk_tool, disk_tool_drive, builtin, zip_drop_move;
     int host_fd, spare_base, spare_count;   /* fx-filesresident: --host-fds, the inherited connection and spares */
+    int host_only;   /* fx-uiperf round 2 (D2): --host-only, the resident Files started at session idle, no window yet */
     const char *network_password, *shell_path, *open_document, *select_target, *zip_drop_archive;
     const char *builtin_program, *builtin_argument, *builtin_label, *path, *property;
     char **shell_paths; unsigned shell_count;
@@ -606,6 +607,7 @@ static int files_parse(struct files_request *r, int argc, char **argv, int route
                 base<3 || count<1 || count>(int)DESK_FILES_SPARES || base+count>128 || (host>=base && host<base+count)) return 2;
             r->host_fd=host; r->spare_base=base; r->spare_count=count;
         }
+        else if (!strcmp(argv[i],"--host-only")) { if (routed) return 2; r->host_only=1; }   /* fx-uiperf round 2: only the desktop's idle start passes it */
         else if (!strncmp(argv[i],"--cleanup=",10)) {
             if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
             r->cleanup_drive=argv[i][10]-'A';
@@ -911,18 +913,45 @@ static void host_service(struct files_host *h)
         }
     }
 }
+/* fx-uiperf round 2 (lead decision D2): the resident Files' own resident size, from the kernel's process list (call
+ * 70, the Task Manager's Memory column: resident pages x 4 KiB), once the idle host is up. Weak: the host-side
+ * replays of this file have no kernel. */
+extern int ciuki_proc_list(void *buffer, uint32_t bytes) __attribute__((weak));
+static void host_resident_record(const char *when)
+{
+    if (!ciuki_proc_list) return;
+    enum { RECORDS=160 };
+    size_t bytes=sizeof(struct ciuki_proc_system)+(size_t)RECORDS*sizeof(struct ciuki_proc_record);
+    uint8_t *list=malloc(bytes);
+    if (!list) return;
+    int n=ciuki_proc_list(list,(uint32_t)bytes), error=n<0 ? errno : 0;
+    uint32_t self=(uint32_t)getpid(), pages=0; int found=0;
+    for (int i=0;i<n && i<RECORDS;i++) {
+        struct ciuki_proc_record r;
+        memcpy(&r,list+sizeof(struct ciuki_proc_system)+(size_t)i*sizeof(r),sizeof(r));
+        if (r.size==sizeof(r) && r.pid==self) { pages=r.resident_pages; found=1; break; }
+    }
+    free(list);
+    if (found) fprintf(stderr,"[files] host resident when=%s pid=%u resident_kib=%u\n",when,(unsigned)self,(unsigned)pages*4u);
+    else fprintf(stderr,"[files] host resident when=%s pid=%u resident_kib=unknown error=%d\n",when,(unsigned)self,error);
+}
 static int files_host_run(struct files_main *first, int host_fd, int spare_base, int spare_count)
 {
     struct files_host *h=calloc(1,sizeof(*h));
-    if (!h) { close(host_fd); int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r; }
+    if (!h) {
+        close(host_fd);
+        if (!first) return -1;   /* fx-uiperf round 2: started without a window (--host-only) */
+        int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r;
+    }
     h->start=files_window_start;
     h->fd=host_fd; h->pending_fd=-1; h->spare_base=spare_base; h->spare_count=spare_count;
-    h->windows[0]=first; h->count=1;
-    fprintf(stderr,"[files] host start pid=%u fd=%d spares=%d+%d\n",(unsigned)getpid(),host_fd,spare_base,spare_count);
+    if (first) { h->windows[0]=first; h->count=1; }
+    fprintf(stderr,"[files] host start pid=%u fd=%d spares=%d+%d windows=%u\n",(unsigned)getpid(),host_fd,spare_base,spare_count,h->count);
     if (!du_completion_init(&h->icons)) {
         h->icons_on=1;
         if (du_file_icons_start(du_completion_notify,&h->icons)) fprintf(stderr, "Files: icon worker unavailable\n");
     }
+    if (!first) host_resident_record("idle");   /* fx-uiperf round 2 (D2) */
     int result=0;
     for (;;) {
         uint64_t now=du_now();
@@ -978,6 +1007,15 @@ int main(int argc, char **argv)
     if (status) { free(req); return status; }
     if (req->people) { int channel=req->channel; free(req); return find_people(channel); }
     if (req->computer || req->dialup) { int channel=req->channel, dialup=req->dialup; free(req); return files_network_run(channel,dialup); }
+    if (req->host_only) {
+        /* fx-uiperf round 2 (lead decision D2): the desktop starts the resident Files at session idle, before any folder
+         * window, as Windows 98's Explorer runs before its first folder window (each window a thread of that process,
+         * docs/design/files-explorer-performance.md round 7). Its windows come as FOLDER_WINDOW requests. */
+        int host_fd=req->host_fd, spare_base=req->spare_base, spare_count=req->spare_count;
+        free(req);
+        if (host_fd<=0) return 2;
+        return files_host_run(NULL,host_fd,spare_base,spare_count)<0 ? 1 : 0;
+    }
     int hostable=files_request_plain(req), test=req->test;
     int host_fd=req->host_fd, spare_base=req->spare_base, spare_count=req->spare_count;
     struct files_main *m=NULL;

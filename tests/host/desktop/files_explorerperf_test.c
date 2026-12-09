@@ -46,7 +46,7 @@ static char root[FM_PATH];
 static int failures;
 
 /* ---- counting VFS over the fixture root ---- */
-struct io_count { unsigned lists, entries, stats, opens, reads, writes, syncs, mkdirs, renames, unlinks, zip_reads, ioctls, autorun, space;
+struct io_count { unsigned lists, entries, stats, opens, reads, writes, syncs, mkdirs, renames, unlinks, zip_reads, ioctls, autorun, space, volume_lists, registry;
                   uint64_t read_bytes, write_bytes, zip_bytes, host_ns; };
 /* round 3: host_ns is the thread CPU the host spent inside the file calls themselves (system calls; for a directory
  * listing, without the entries' callbacks). The T23 rates above already charge those calls as I/O, and the guest's
@@ -103,6 +103,7 @@ static int read_one(const char *name, const struct fm_meta *meta, void *arg)
 static int v_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
     char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(lists, 1);
+    if (!strcmp(path, "/mnt")) COUNT(volume_lists, 1);   /* fx-uiperf round 2: a volume enumeration (fm_volumes_read) */
     list_gate_pass();
     struct read_buffer b = {0};
     r = HOST_IO(fm_native_vfs()->list(ctx, p, flags | FM_LIST_METADATA, read_one, &b));
@@ -234,6 +235,7 @@ static struct wr_server registry;
 static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;   /* the service answers one request at a time */
 static uint32_t registry_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
 {
+    COUNT(registry, 1);   /* fx-uiperf round 2: one registry request (an IPC exchange with the service on the guest) */
     size_t count = 0; pthread_mutex_lock(&registry_lock);
     uint32_t e = wr_dispatch(&registry, 42, in, n, out, cap, &count); pthread_mutex_unlock(&registry_lock);
     *used = (uint32_t)count; return e;
@@ -949,9 +951,9 @@ int main(int argc, char **argv)
         uint64_t ui_host; pthread_mutex_lock(&io_lock); ui_host = io_ui.host_ns; pthread_mutex_unlock(&io_lock);
         double ui_cpu = ui_us(&start) - ui_host / 1000.0 * factor; if (ui_cpu < 0) ui_cpu = 0;
         r.first_us = ui_cpu + io_t23_us(&io_ui) + io_t23_us(&io) + r.worker_cpu_us;
-        printf("PERF %s first_ms=%.1f raw_ms=%.1f rows=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu writes=%u syncs=%u ioctls=%u autorun=%u space_calls=%u\n",
+        printf("PERF %s first_ms=%.1f raw_ms=%.1f rows=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu writes=%u syncs=%u ioctls=%u autorun=%u space_calls=%u volume_lists=%u registry=%u\n",
                r.name, r.first_us / 1000.0, (ui_us(&start) + io_t23_us(&io) + worker_ns / 1000.0 * factor) / 1000.0, r.rows, io_t23_us(&io) / 1000.0, r.worker_cpu_us / 1000.0, io.lists, io.entries, io.stats, io.opens,
-               (unsigned long long)(io.read_bytes / 1024), io.writes, io.syncs, io.ioctls, io.autorun, space_first);
+               (unsigned long long)(io.read_bytes / 1024), io.writes, io.syncs, io.ioctls, io.autorun, space_first, io.volume_lists, io.registry);
         check(find("C:") >= 0 && find("D:") >= 0 && find("E:") >= 0 && find("A:") >= 0, "My Computer lists the fixed, CD-ROM, USB and floppy drives");
         check(space_first == 1 && app.volume_spaces[2].known && !app.volume_spaces[3].known && !app.volume_spaces[4].known,
               "Computer's cold first rows include fixed space; optical, USB and floppy discovery is deferred");
@@ -964,7 +966,16 @@ int main(int argc, char **argv)
               "fixed AutoRun icons are complete in both sizes in the first Computer frame");
         check(!io.autorun, "Computer defers optical label, space and icon discovery");
         target(&r, 100000.0, "My Computer <= 100 ms");
+        /* fx-uiperf: the window's first rows are handed over when listed; the
+         * Folders tree, Favorites and the Undo level follow (trial upd13t boot
+         * 159: 328 ms of tree, Favorites and Undo work before the first rows). */
+        check(io.lists <= 3 && !app.undo_known, "the window's first rows wait for no tree, Favorites or Undo work");
+        /* fx-uiperf round 2: the drive labels, the drive space and Computer's rows come from one volume enumeration
+         * (a stat of "/" and a listing of /mnt: fm_volumes_read); the scan made 3 before (labels_refresh twice, the
+         * Computer listing once; trial upd13t boot 159: 3 in the first Files window's scan). */
+        check(io.volume_lists == 1, "the window's first rows enumerate the volumes once");
         settle();
+        check(app.tree_count > 0 && app.undo_known, "the tree and the Undo level follow the first rows");
         check(app.volume_spaces[2].known && app.volume_spaces[3].known && app.volume_spaces[4].known, "the media scan after the rows filled fixed, optical and USB space");
         disc=find("D:");
         check(disc>=0 && app.rows[disc].icon16 && app.rows[disc].icon32 && app.rows[disc].icon16[0]==0xff1795c1 &&

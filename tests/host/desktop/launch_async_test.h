@@ -20,6 +20,17 @@ static void async_wait_entered(void)
     while (!spawn_entered) assert(pthread_cond_timedwait(&spawn_hold_changed,&spawn_hold_lock,&until)!=ETIMEDOUT);
     pthread_mutex_unlock(&spawn_hold_lock);
 }
+/* fx-uiperf round 2 (D2): the resident host's connection is not a window channel; its raw FOLDER_WINDOW is
+ * validated by Files, not desk_parse (as shell_launch_test.c deskprops_send). */
+static int d2_host_fd=-1;
+static int d2_send(int fd, const struct ciuki_message *m, uint32_t flags)
+{
+    if (fd==d2_host_fd && m->length>=2 && m->data[1]==DESK_FOLDER_WINDOW) {
+        assert(m->data[0]==DESK_SHELL_VERSION && m->length>=20 && !m->fd_count && fake_sent<2048);
+        fake_messages[fake_sent]=*m; fake_destinations[fake_sent]=fd; fake_send_flags[fake_sent++]=flags; return 0;
+    }
+    return fake_ops.send(fd,m,flags);
+}
 /* Service turns until n launches completed; bounded, never a busy spin. */
 static void async_complete(struct desktop *d, unsigned n)
 {
@@ -214,6 +225,47 @@ static void test_launch_async(void)
     assert(d.clients[dos].closing && d.clients[dos].window && d.clients[dos].pid==4242);
     puts("PASS stuck DOS Box: Run starts control on the launcher worker while CiukiDOS stays \"Closing...\"; "
          "frames and input continue; the close request is queued only to the DOS Box");
+
+    /* 6. fx-uiperf round 2 (lead decision D2): the session's resident Files starts at session idle, on the launcher
+     * worker, without a client slot, a window channel or a completion notice; the first folder window then opens in
+     * that process. Not before the StartUp programs began, nor in a power sequence, nor within
+     * DESK_FILES_PRESTART_QUIET_NS of the last input. */
+    if (d.launch_async) {
+        async_arm(0);
+        desk_program_add(&d,"files",elf,sizeof(elf));
+        uint64_t t=d.now_ns+1000000000ull; unsigned spawned=files_prestart_spawns;
+        d.startup.done=0; d.last_input_ns=0;
+        for (unsigned k=0;k<4;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        d.startup.done=1; d.power.state=1; t=d.now_ns;
+        for (unsigned k=1;k<4;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        d.power.state=0; t=d.now_ns+1;
+        d.now_ns=t; assert(!files_host_prestart(&d));                                   /* the quiet period begins */
+        d.now_ns=t+DESK_FILES_PRESTART_QUIET_NS/2; d.last_input_ns=d.now_ns;           /* input restarts it */
+        d.now_ns=t+DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d));
+        d.now_ns=d.last_input_ns+DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d));
+        d.now_ns+=DESK_FILES_PRESTART_QUIET_NS-1; assert(!files_host_prestart(&d));
+        assert(!d.files_host_on && files_prestart_spawns==spawned);
+        d.now_ns+=1; unsigned sent=fake_sent;
+        assert(files_host_prestart(&d)==1 && d.files_host_on && !d.files_host_pid && async_pending_slot(&d)<0);
+        assert(!files_host_prestart(&d));                                              /* one resident process */
+        async_complete(&d,1);
+        assert(files_prestart_spawns==spawned+1 && d.files_host_pid && async_pending_slot(&d)<0);
+        for (int i=0;i<DESK_CLIENTS;i++) assert(d.clients[i].pid!=d.files_host_pid);   /* no client slot, no notice */
+        for (unsigned k=sent;k<fake_sent;k++) assert(fake_messages[k].data[1]!=DESK_TASK_RESULT);
+        int host=-1;
+        for (int j=0;j<DESK_CLIENTS;j++) if (d.children[j].pid==d.files_host_pid) host=j;
+        assert(host>=0);
+        /* The first folder window: routed to the running process, no spawn. */
+        d2_host_fd=d.files_host_fd; d.ops.send=d2_send;
+        unsigned routed=0; sent=fake_sent;
+        assert(desk_task_launch(&d,"files","Computer")==(int)d.files_host_pid && files_prestart_spawns==spawned+1);
+        for (unsigned k=sent;k<fake_sent;k++) routed+=fake_destinations[k]==d.files_host_fd && fake_messages[k].data[1]==DESK_FOLDER_WINDOW;
+        assert(routed==1);
+        desk_files_host_close(&d); d.children[host].pid=0; d.ops.send=fake_ops.send; d2_host_fd=-1;
+        puts("PASS fx-uiperf D2: the resident Files starts at session idle (after StartUp, outside a power sequence, "
+             "3 s without input) on the launcher worker, without a window channel, client slot or notice; "
+             "the first folder window opens in that process");
+    }
 
     async_arm(0);
     desk_menu_close(&d); desk_render_release(&d); drop_all(&d); fake_reset();

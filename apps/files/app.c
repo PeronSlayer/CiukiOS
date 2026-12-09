@@ -130,6 +130,9 @@ struct files_scan {
      * drive details (labels_refresh), and whether the settings were written (behind, no sync). */
     struct { unsigned lists, entries, stats, opens, reads, writes, syncs, renames, mkdirs, unlinks; uint64_t read_bytes, write_bytes; } io;
     uint64_t t_start, t_listed, t_done, labels_ns; int details_deferred, space_changed;
+    int rest_deferred;   /* fx-uiperf: the window's first rows went without the tree, Favorites and Undo (SCAN_TREE follows) */
+    int record_dirs;     /* fx-uiperf round 2: this pass keeps its listings' subfolders (files_dirs) */
+    uint32_t shell_bits; /* fx-uiperf round 2: the session's Folder Options for a first scan (files_session_shell_state), 0: read them */
     unsigned saved_bytes;
 };
 struct files_worker {
@@ -147,6 +150,7 @@ struct files_worker {
     int stopping, busy;
 };
 static int scan_submit(struct files_app *, enum scan_kind, const char *, int);
+static int files_dirs_replay(const struct files_dirs *, const char *, fm_emit, void *, int *);   /* fx-uiperf round 2 */
 static void property_target_result(struct files_app *,const char *,int,unsigned);
 static void removal_service(struct files_app *);   /* fx-ejectui */
 static void merge_free(struct files_app *);   /* fx-bigfolders round 3 */
@@ -1430,7 +1434,8 @@ static void tree_add(struct files_app *a, unsigned parent)
          * current directory a second time for the tree. */
         for (unsigned i = 0; i < a->model.count && !error; i++)
             if (!a->model.entries[i].shell) error = collect_dir(a->model.entries[i].name, &a->model.entries[i].meta, &n);
-    } else error = a->model.fs.list(a->model.fs.ctx, p->path, FM_LIST_NAMES_ONLY, collect_dir, &n);
+    } else if (!files_dirs_replay(a->dirs, p->path, collect_dir, &n, &error))   /* fx-uiperf round 2: the first rows listed it */
+        error = a->model.fs.list(a->model.fs.ctx, p->path, FM_LIST_NAMES_ONLY, collect_dir, &n);
     if (error && error!=1 && error!=-E2BIG) { a->tree_incomplete=1; free(n.v); p->children = 0; return; }
     if (error==-E2BIG) a->tree_incomplete=1;
     sort_names(&n);
@@ -1468,6 +1473,17 @@ static int tree_drive(const char *name, const struct fm_meta *meta, void *ctx)
     return 0;
 }
 
+/* fx-uiperf round 2: the scan's volume enumeration, read once (a stat of
+ * "/" and a listing of /mnt) for its drive labels, its drive space, its
+ * Computer rows and its Folders tree. Trial upd13t boot 159: the first Files
+ * window's scan enumerated the volumes 3 times (labels_refresh twice, then
+ * tree_build). A failed read is not kept: the next user reads again, as
+ * each enumeration did before. */
+static const struct fm_volume_set *scan_volumes(struct files_app *a)
+{
+    if (!a->volumes_valid && !fm_volumes_read(&a->model.fs,&a->volumes)) a->volumes_valid=1;
+    return a->volumes_valid ? &a->volumes : NULL;
+}
 static unsigned tree_root(struct files_app *a,unsigned kind,const char *label,const char *path,unsigned depth)
 {
     if (!tree_reserve(a)) return UINT32_MAX;
@@ -1493,7 +1509,7 @@ static void tree_build(struct files_app *a)
                 ((a->tree_all && (!a->tree_all_path[0] || (!a->tree_all_branch && !strcmp(a->tree_all_path,desktop)))) || tree_saved_expansion(a,FM_COMPUTER,0)!=0)); a->tree[computer].children=1;
             if (a->tree[computer].expanded) {
                 a->tree_computer_branch=27;
-                fm_volumes_slots(&a->model.fs,a->model.drive_slots,tree_drive,a);
+                { const struct fm_volume_set *volumes=scan_volumes(a); if (volumes) fm_volumes_emit(volumes,a->model.drive_slots,tree_drive,a); }
                 tree_root(a,FILES_NODE_PRINTERS,_("Printers"),FM_PRINTERS,2);
                 tree_root(a,FILES_NODE_CONTROL,_("Control Panel"),FM_CONTROL,2);
             }
@@ -1731,7 +1747,8 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
     int first_listing=s->kind==SCAN_NAVIGATE && !a->model.history_count;
     if (a->media_space) {
         uint32_t needed=0;
-        if (fm_volumes_slots(&a->model.fs,a->model.drive_slots,mounted_letter,&needed)) needed=0;
+        const struct fm_volume_set *volumes=scan_volumes(a);
+        if (!volumes || fm_volumes_emit(volumes,a->model.drive_slots,mounted_letter,&needed)) needed=0;
         int drive=fm_volume(a->model.path); if (drive>='A' && drive<='Z') needed|=1u<<(drive-'A');
         for (unsigned d=0;d<26;d++) if (needed&(1u<<d)) {
             if (scan_cancelled(s)) break;
@@ -1784,7 +1801,10 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
     for (unsigned d=2;d<26 && a->volume_label && !fixed_needed;d++)
         if (!(a->media.removable_mask & (1u<<d)) && a->drive_labels[d].provisional) fixed_needed=1;
     uint32_t mounted=0; int enumerated=0;
-    if (fixed_needed && !scan_cancelled(s) && !fm_volumes_slots(&a->model.fs,0,mounted_letter,&mounted)) enumerated=1;
+    if (fixed_needed && !scan_cancelled(s)) {
+        const struct fm_volume_set *volumes=scan_volumes(a);
+        if (volumes && !fm_volumes_emit(volumes,0,mounted_letter,&mounted)) enumerated=1;
+    }
     for (unsigned d=2;d<26;d++) {
         if (scan_cancelled(s)) break;
         struct files_drive_label *label=&a->drive_labels[d];
@@ -3271,26 +3291,98 @@ static void rename_commit(struct files_app *a)
 }
 
 /* ---- navigation ---- */
+/* fx-uiperf round 2: the subfolders of the directories a window's first rows
+ * listed, for the Folders tree built after them (SCAN_TREE). The rows resolve
+ * the path's stored spelling by listing each ancestor (fm_canonical) and list
+ * the folder; the tree then expanded the same ancestors and the same folder
+ * from Desktop down and listed each of them again (trial upd13t boot 159: the
+ * first Files window, 4 ancestor lists for the rows, 6 tree lists after them).
+ * Only a names-only listing that completed is kept, its directories only
+ * (collect_dir reads nothing else), each record as {attributes, name, NUL};
+ * a directory with more than FILES_DIRS_NAMES subfolders is not kept and the
+ * tree lists it as before. The record lives for one scan and its SCAN_TREE:
+ * the storage it describes is the same that milliseconds before. */
+#define FILES_DIRS_KEPT 12u
+#define FILES_DIRS_NAMES 512u
+struct files_dir_list { char path[FM_PATH]; unsigned count; size_t used, capacity; uint8_t *records; };
+struct files_dirs { unsigned count; struct files_dir_list list[FILES_DIRS_KEPT]; };
+static void files_dirs_free(struct files_dirs *d)
+{
+    if (!d) return;
+    for (unsigned i = 0; i < d->count; i++) free(d->list[i].records);
+    free(d);
+}
+struct dirs_emit { struct files_dir_list *list; int full; };
+static int dirs_record(struct dirs_emit *e, const char *name, const struct fm_meta *meta)
+{
+    struct files_dir_list *l = e->list;
+    if (e->full || meta->type != FM_DIR) return 0;
+    size_t n = strlen(name) + 1, need = sizeof(uint32_t) + n;
+    if (l->count >= FILES_DIRS_NAMES || n > FM_NAME) { e->full = 1; return 0; }
+    if (l->used + need > l->capacity) {
+        size_t cap = l->capacity ? l->capacity * 2 : 2048;
+        while (cap < l->used + need) cap *= 2;
+        uint8_t *p = realloc(l->records, cap);
+        if (!p) { e->full = 1; return 0; }
+        l->records = p; l->capacity = cap;
+    }
+    uint32_t attributes = meta->attributes;
+    memcpy(l->records + l->used, &attributes, sizeof(attributes)); memcpy(l->records + l->used + sizeof(attributes), name, n);
+    l->used += need; l->count++;
+    return 0;
+}
+/* The tree's listing of path from the record: 1 replayed (collect_dir's result in r), 0 not kept. */
+static int files_dirs_replay(const struct files_dirs *d, const char *path, fm_emit emit, void *ctx, int *r)
+{
+    if (!d) return 0;
+    for (unsigned i = d->count; i-- > 0;) {
+        const struct files_dir_list *l = &d->list[i];
+        if (strcmp(l->path, path)) continue;
+        *r = 0;
+        for (size_t at = 0; at < l->used && !*r;) {
+            struct fm_meta meta = {.type = FM_DIR}; uint32_t attributes;
+            memcpy(&attributes, l->records + at, sizeof(attributes)); meta.attributes = attributes;
+            const char *name = (const char *)l->records + at + sizeof(attributes);
+            *r = emit(name, &meta, ctx);
+            at += sizeof(attributes) + strlen(name) + 1;
+        }
+        return 1;
+    }
+    return 0;
+}
 /* The mailbox lock protects pointer ownership only. All storage calls run
  * outside it, and cancelled scans release their directory stream via list(). */
 static int scan_cancelled(const struct files_scan *s)
 {
     return s->revision != __atomic_load_n(&s->worker->revision, __ATOMIC_ACQUIRE);
 }
-struct scan_emit { struct files_scan *scan; fm_emit emit; void *arg; };
+struct scan_emit { struct files_scan *scan; fm_emit emit; void *arg; struct dirs_emit *dirs; };
 static int scan_emit(const char *name, const struct fm_meta *meta, void *arg)
 {
     struct scan_emit *e = arg;
     e->scan->io.entries++;
-    return scan_cancelled(e->scan) ? -ECANCELED : e->emit(name, meta, e->arg);
+    if (scan_cancelled(e->scan)) return -ECANCELED;
+    if (e->dirs) (void)dirs_record(e->dirs, name, meta);   /* fx-uiperf round 2 */
+    return e->emit(name, meta, e->arg);
 }
 static int scan_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
     struct files_scan *s = ctx;
     if (scan_cancelled(s)) return -ECANCELED;
     s->io.lists++;
-    struct scan_emit e = {s, emit, arg};
+    /* fx-uiperf round 2: a window's first rows keep their names-only listings' subfolders for the tree */
+    struct files_dirs *d = s->state.dirs; struct dirs_emit dirs = {0};
+    if (s->record_dirs && flags == FM_LIST_NAMES_ONLY && strlen(path) < FM_PATH && (d || (d = s->state.dirs = calloc(1, sizeof(*d)))) &&
+        d->count < FILES_DIRS_KEPT) {
+        dirs.list = &d->list[d->count]; memset(dirs.list, 0, sizeof(*dirs.list)); strcpy(dirs.list->path, path);
+    }
+    struct scan_emit e = {s, emit, arg, dirs.list ? &dirs : NULL};
     int r = s->source.list(s->source.ctx, path, flags, scan_emit, &e);
+    if (dirs.list) {
+        /* kept only when the listing reached its end (an emit's early stop, an error or a cut would leave a part) */
+        if (!r && !dirs.full && !scan_cancelled(s)) d->count++;
+        else { free(dirs.list->records); memset(dirs.list, 0, sizeof(*dirs.list)); }
+    }
     return scan_cancelled(s) ? -ECANCELED : r;
 }
 static int scan_stat(void *ctx, const char *path, struct fm_meta *meta)
@@ -3340,6 +3432,7 @@ static void scan_free(struct files_scan *s)
     fm_name_index_free(&s->names); free(s->marks);
     fm_destroy(&s->state.model);
     free(s->state.tree); free(s->state.tree_states); free(s->state.expanded); free(s->state.collapsed); free(s->state.leaf); types_free(s->types); free(s->positions); background_free(s->state.background);
+    files_dirs_free(s->state.dirs);
     volatile char *secret=s->state.network.password;for(size_t i=0;i<sizeof(s->state.network.password);i++)secret[i]=0;
     free(s);
 }
@@ -3738,6 +3831,16 @@ static void *scan_run(void *arg)
         pthread_mutex_unlock(&w->lock);
         struct files_app *a = &s->state;
         s->t_start = mono_ns();
+        /* fx-uiperf: a window's first folder (Windows 98 fills a folder
+         * window's list and its tree pane on their own; Explorer's view
+         * shows its items without waiting for the tree): the rows are handed
+         * over when listed, and the Folders tree, the Favorites menu and the
+         * Undo level come with the SCAN_TREE that follows at once
+         * (files_apply). Trial upd13t boot 159: the first Files window's
+         * worker ran 328 ms after its listing (6 tree lists, Favorites, Undo)
+         * before its rows could appear (worker_us=798000 list_us=470000). */
+        int first_rows = s->kind==SCAN_NAVIGATE && !a->model.history_count && !s->revalidate;
+        s->record_dirs = first_rows;   /* fx-uiperf round 2: for the SCAN_TREE that follows (files_dirs) */
         if (s->kind==SCAN_FIND_TARGET) {
             struct fm_meta meta;
             s->error=a->target_stat ? a->target_stat(s->target,&meta) : a->model.fs.stat_path(a->model.fs.ctx,s->target,&meta);
@@ -3771,9 +3874,18 @@ static void *scan_run(void *arg)
             a->view_generation=view_generation;
             int old_hidden=a->model.show_hidden, old_system=a->model.hide_system, old_extensions=a->model.hide_extensions;
             int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column, old_plain=a->model.plain_ntfs;
-            struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
-            (void)fm_view_load(&a->model,&a->attribute_column);
-            a->model.fs=adapter; a->view_loaded=1;
+            if (s->shell_bits) {   /* fx-uiperf round 2: the session's shell state, no registry request */
+                uint32_t b=s->shell_bits;
+                a->model.show_hidden=!!(b&DESK_SHELLSTATE_SHOW_HIDDEN); a->model.hide_system=!!(b&DESK_SHELLSTATE_HIDE_SYSTEM);
+                a->model.hide_extensions=!!(b&DESK_SHELLSTATE_HIDE_EXTENSIONS); a->attribute_column=!!(b&DESK_SHELLSTATE_ATTRIBUTES);
+                a->model.single_click=!!(b&DESK_SHELLSTATE_SINGLE_CLICK); a->model.separate_windows=!!(b&DESK_SHELLSTATE_SEPARATE_WINDOWS);
+                a->model.plain_ntfs=!!(b&DESK_SHELLSTATE_PLAIN_NTFS);
+            } else {
+                struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
+                (void)fm_view_load(&a->model,&a->attribute_column);
+                a->model.fs=adapter;
+            }
+            a->view_loaded=1;
             if (s->kind==SCAN_MEDIA && (old_hidden!=a->model.show_hidden || old_system!=a->model.hide_system ||
                 old_extensions!=a->model.hide_extensions || old_single!=a->model.single_click ||
                 old_separate!=a->model.separate_windows || old_columns!=a->attribute_column || old_plain!=a->model.plain_ntfs)) s->kind=SCAN_REFRESH;
@@ -3869,6 +3981,8 @@ static void *scan_run(void *arg)
                     s->sorted_for_view = 1;
                 }
             }
+            /* fx-uiperf round 2: Computer's rows emit the enumeration labels_refresh read (no second one) */
+            a->model.volumes = a->volumes_valid ? &a->volumes : NULL;
             if ((s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY) && !s->revalidate) { a->model.progress=scan_progress; a->model.progress_ctx=s; }
             if (s->kind == SCAN_NAVIGATE) {
                 if (s->delta == FILES_RECREATE && profile_shell_folder_path(s->target)) {
@@ -3928,7 +4042,8 @@ static void *scan_run(void *arg)
                 struct fm_meta meta;
                 if (!reuse) a->games_available = !scan_stat(s, "/Games", &meta) && meta.type == FM_DIR;
                 a->tree_reuse=s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY;
-                tree_build(a);
+                if (first_rows) s->rest_deferred=1;   /* fx-uiperf: SCAN_TREE builds it */
+                else tree_build(a);
             }
         }
         if (!s->error && (s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS)) {
@@ -3950,7 +4065,7 @@ static void *scan_run(void *arg)
          * still loads the Undo level. */
         int visit = s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS;
         if (s->kind!=SCAN_FAVORITES && s->kind!=SCAN_FAVORITE_OPEN && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_PREFS && s->kind!=SCAN_TYPES && s->kind!=SCAN_ZIP_OPEN && !scan_cancelled(s) &&
-            1) { (void)favorites_read(a); s->favorites_read=1; }   /* kept per visit: the menu follows the folder on disk */
+            !s->rest_deferred) { (void)favorites_read(a); s->favorites_read=1; }   /* kept per visit: the menu follows the folder on disk */
         /* fx-explorerperf: the record is handed over only when the window asks for a save (its close, Folder
          * Options; scan_submit), never by a visit, and written behind. */
         if (a->navigation_dirty && !scan_cancelled(s) && !visit && s->kind!=SCAN_ZIP_OPEN) {
@@ -3963,7 +4078,8 @@ static void *scan_run(void *arg)
             s->navigation_error=fm_navigation_save(&behind,&a->navigation); s->navigation_saved=1;
             s->saved_bytes=(unsigned)(s->io.write_bytes-before);
         }
-        if (!scan_cancelled(s) && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_TYPES && s->kind!=SCAN_ZIP_OPEN && !(visit && a->undo_known)) {
+        if (!scan_cancelled(s) && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_TYPES && s->kind!=SCAN_ZIP_OPEN && !(visit && a->undo_known) &&
+            !s->rest_deferred) {
             s->undo_read=1;
             struct fm_undo_log log;
             int error=fm_undo_load(&s->source,&log);
@@ -3972,6 +4088,7 @@ static void *scan_run(void *arg)
             if (!error) fm_undo_free(&log);
         }
 scan_done:
+        a->model.volumes = NULL;
         s->t_done = mono_ns();
         struct fm_position *positions = s->positions; unsigned position_count = s->position_count; char *positions_folder = NULL;
         struct fm_vfs behind = s->source; if (behind.sync) behind.sync = scan_sync_behind;
@@ -4309,8 +4426,35 @@ static int files_poll_due(struct files_app *a)
     if (a->folder_poll_ns && a->ui->now-a->folder_poll_ns<period-1000000ull) return 0;   /* 1 ms: the poll's own jitter */
     a->folder_poll_ns=a->ui->now; return 1;
 }
+/* fx-uiperf round 2: a folder window's Folder Options from the session's shell state. Windows 98's folder windows
+ * are threads of the one Explorer and read its cached SHELLSTATE (SHGetSetSettings), not the registry, when they
+ * open. The desktop reads the options from the registry and sends them to each new window and after each change
+ * (DESK_SETTING_CHANGED, apps/desktop/folder.c folder_view_settings: the same fm_view_load_store this scan runs).
+ * A window of the resident Files takes them when this process received one since its windows last went from none
+ * to one (an earlier window of the process kept them current); otherwise it reads the registry as before: 13
+ * requests (Explorer\Advanced: open, 5 values, close; ShellState and CabinetState: open, value, close each). */
+static pthread_mutex_t files_session_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned files_windows_open, files_shell_epoch;
+static void files_session_count(struct files_app *a, int open)
+{
+    pthread_mutex_lock(&files_session_lock);
+    if (open && !a->session_window) { if (!files_windows_open++) files_shell_epoch = du_shell_state_serial(); a->session_window = 1; }
+    else if (!open && a->session_window) { files_windows_open--; a->session_window = 0; }
+    pthread_mutex_unlock(&files_session_lock);
+}
+static uint32_t files_session_shell_state(void)
+{
+    pthread_mutex_lock(&files_session_lock);
+    uint32_t bits = du_shell_state_bits();
+    int shared = files_windows_open && du_shell_state_serial() != files_shell_epoch && (bits & DESK_SHELLSTATE_KNOWN);
+    pthread_mutex_unlock(&files_session_lock);
+    return shared ? bits : 0;
+}
 static int scan_submit(struct files_app *a, enum scan_kind kind, const char *path, int delta)
 {
+    /* fx-uiperf round 2: a first rows' volume enumeration serves only the SCAN_TREE submitted with it (files_apply) */
+    int volumes_handoff = a->volumes_handoff && kind == SCAN_TREE; a->volumes_handoff = 0;
+    if (kind != SCAN_TREE) { files_dirs_free(a->dirs_handoff); a->dirs_handoff = NULL; }
     if (a->dos_updating) return -EBUSY;
     /* fx-bigfolders round 3: another listing of the window replaces a merge in progress; other requests let it end */
     if (a->merge && (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind == SCAN_ADDRESS)) merge_free(a);
@@ -4341,6 +4485,8 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     s->state.tree = calloc(a->tree_capacity, sizeof(*s->state.tree));
     if (!s->state.tree) { free(s); return -ENOMEM; }
     struct files_app *b = &s->state;
+    if (volumes_handoff) { b->volumes=a->volumes; b->volumes_valid=1; }
+    b->dirs=a->dirs_handoff; a->dirs_handoff=NULL;   /* NULL unless this is the first rows' SCAN_TREE */
     b->target_stat=a->target_stat;
     b->network_action=a->network_action;
     b->dos_update=a->dos_update; b->property_game=a->property_game;
@@ -4412,6 +4558,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     }
     b->poll_clipboard=a->poll_clipboard; s->clipboard_key=clipboard_key(&a->model);
     s->kind = kind; s->delta = delta; s->worker = w; s->source = a->model.fs; s->revalidate = revalidate;
+    if (kind == SCAN_NAVIGATE && !a->model.history_count && !a->view_loaded) s->shell_bits = files_session_shell_state();   /* fx-uiperf round 2 */
     if (revalidate && a->listing_identity_entries == a->model.entries && a->listing_identity_count == a->model.count)
         s->identity_before = a->listing_identity;   /* fx-explorerperf round 3: the worker compares with it */
     /* Only read callbacks are used through this cancellation adapter. */
@@ -5163,6 +5310,7 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     else if (s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) a->folder_pending = 0;
     if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) folder_io_record(a, s);
     int details_deferred = !s->error && s->details_deferred;
+    int rest_deferred = !s->error && s->rest_deferred, tree_pass = s->kind==SCAN_TREE;   /* fx-uiperf */
     du_list_ensure(W(a, W_LIST), W(a, W_LIST)->active);
     int stage = a->refresh_checkpoint; a->refresh_checkpoint = 0;
     if (!s->error && fm_same_path(a->model.path, "/system")) checkpoint(a, 1);
@@ -5175,6 +5323,9 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     memcpy(a->ntfs_notice,b->ntfs_notice,sizeof(a->ntfs_notice));
     int select_ready=!s->error && s->revision==a->select_revision;
     int tree_action=a->tree_pending; a->tree_pending=0;
+    int volumes_handoff=rest_deferred && b->volumes_valid;
+    if (volumes_handoff) a->volumes=b->volumes;
+    struct files_dirs *dirs=rest_deferred ? b->dirs : NULL; if (dirs) b->dirs=NULL;
     scan_free(s);
     if (a->select_request[0]) {
         int selected=-1;
@@ -5219,6 +5370,14 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
         du_message(a->ui,D_INFO,_("Some NTFS volumes could not be opened"),a->ntfs_notice,DU_DLG_ICON_WARNING,NULL,0,0,0);
     }
     /* fx-explorerperf: the drive details the first rows went without (free space) are read now, in the background */
+    /* fx-uiperf: the first rows are on the screen: the tree, Favorites and
+     * Undo they went without now (the drive details after them). */
+    if (rest_deferred && a->worker && !a->loading && !a->job_active && !a->model.searching && !a->reading) {
+        a->details_owed = details_deferred; a->volumes_handoff = volumes_handoff; a->dirs_handoff = dirs; dirs = NULL;
+        if (!scan_submit(a,SCAN_TREE,NULL,0)) details_deferred = 0;
+        files_dirs_free(a->dirs_handoff); a->dirs_handoff = NULL;   /* a refused submit leaves it */
+    } else if (tree_pass && a->details_owed) { details_deferred = 1; a->details_owed = 0; }
+    files_dirs_free(dirs);
     if (details_deferred && a->worker && !a->loading && !a->job_active && !a->model.searching && !a->reading) { a->media_polled=0; (void)scan_submit(a,SCAN_MEDIA,NULL,0); }
     navigation_flush(a);
 }
@@ -8621,6 +8780,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         (unsigned)getpid(),(unsigned long long)((model_done-start)/1000),(unsigned long long)((menus_done-model_done)/1000),
         (unsigned long long)((toolbar_done-menus_done)/1000),(unsigned long long)((widgets-toolbar_done)/1000),
         (unsigned)icons.decoded,(unsigned)icons.cached,(unsigned)icons.read_max);
+    files_session_count(a,1);   /* fx-uiperf round 2 */
     return 0;
 }
 
@@ -8636,6 +8796,8 @@ int files_zip_drop(struct files_app *a, const char *archive, char **paths, unsig
 }
 void files_destroy(struct files_app *a)
 {
+    files_dirs_free(a->dirs_handoff); a->dirs_handoff=NULL;   /* fx-uiperf round 2: held only within files_apply */
+    files_session_count(a,0);
     zip_stage_stop(a);   /* fx-explorerperf round 2 */
     zip_edit_stop(a);    /* fx-explorerperf round 5 */
     if (a->ui && a->ui->key_filter_ctx==a) { a->ui->key_filter=NULL; a->ui->key_filter_ctx=NULL; }
