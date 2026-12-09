@@ -93,6 +93,12 @@ class ImagePayloadTests(unittest.TestCase):
                 row.update(bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
         (folder/'inventory.json').write_text(json.dumps(record))
         for name in ('LICENSE-FluidR3.txt','AUTHORS-FluidR3.txt'):(folder/name).write_text(name)
+        # fx-dxextras: the DirectMusic GM collection derived from the reduced bank.
+        reduced=next(b for b in record['banks'] if b['file']=='FluidR3_Ciuki.sf2')
+        dls=b'RIFF dls fixture';(folder/'FluidR3_Ciuki.dls').write_bytes(dls)
+        (folder/'dls.json').write_text(json.dumps(dict(schema=1,file='FluidR3_Ciuki.dls',license='MIT',
+            input_sha256=reduced['sha256'],archive_sha256=record['archive_sha256'],gm_programs=128,drum_kits=1,
+            bytes=len(dls),sha256=hashlib.sha256(dls).hexdigest())))
         return folder
 
     def test_soundfont_reduced_disk_and_pinned_optional_record(self):
@@ -113,6 +119,23 @@ class ImagePayloadTests(unittest.TestCase):
         inventory['banks'][0]['sha256']='0'*64
         (folder/'inventory.json').write_text(json.dumps(inventory))
         with self.assertRaisesRegex(ValueError,'full FluidR3 pin'):image.soundfont_optional_records(folder)
+
+    def test_dmusic_gm_collection_staged_and_checked(self):
+        """fx-dxextras: the DLS GM collection is a required system payload at
+        the path the registry's GMFilePath names; a changed file, a record of
+        another reduced bank or a missing record is refused."""
+        folder=self.soundfont_fixture()
+        sources,_=image.soundfont_payloads(folder)
+        self.assertEqual(sources[image.GM_COLLECTION],folder/'FluidR3_Ciuki.dls')
+        self.assertIn('/system/soundfonts/fluidr3_ciuki.dls',image.SFC_INCLUDE)
+        (folder/'FluidR3_Ciuki.dls').write_bytes(b'RIFF dls fixturX')
+        with self.assertRaisesRegex(ValueError,'GM collection size/hash'):image.soundfont_payloads(folder)
+        record=json.loads((folder/'dls.json').read_text());record['input_sha256']='0'*64
+        (folder/'dls.json').write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError,'GM collection record'):image.soundfont_payloads(folder)
+        (folder/'dls.json').unlink()
+        with self.assertRaisesRegex(ValueError,'GM collection missing'):image.soundfont_payloads(folder)
+        print('PASS DirectMusic GM collection: staged at /system/SoundFonts/FluidR3_Ciuki.dls (GMFilePath), in the SFC identity, changed bytes/record refused')
 
     def test_soundfont_required_bank_corruption_refused(self):
         folder=self.soundfont_fixture();(folder/'FluidR3_Ciuki.sf2').write_bytes(b'corrupt')

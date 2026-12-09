@@ -686,10 +686,29 @@ static void dx81_component(void)
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic\\SoftwareSynths\\{58C2B4D0-46E7-11D1-89AC-00A0C9054129}","",0,NULL,0,0));handle=r.key;
     CHECK(dx_string_is(&s,handle,"Description","Microsoft Software Synthesizer"));
     CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
-    /* No GM collection path: the image has no gm.dls (decision pending). */
+    /* fx-dxextras: the GM collection path names the shipped free FluidR3 DLS
+     * (w32/dxlevel.h), REG_SZ as the DirectX redistributable writes it. */
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
-    CHECK(get(&s,handle,"GMFilePath"));
+    CHECK(dx_string_is(&s,handle,"GMFilePath",W32_DX_GM_COLLECTION_PATH));
     CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    CHECK(strstr(W32_DX_GM_COLLECTION_PATH,"FluidR3_Ciuki.dls")&&!strstr(W32_DX_GM_COLLECTION_PATH,"gm.dls"));
+    /* A hive from before fx-dxextras gets it once; a path set by someone else is kept. */
+    {
+        struct wr_key *gm=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectMusicGM");CHECK(gm&&!wr_remove_value(&s,gm,"Installed"));
+        struct wr_key *dm=wr_walk(&s,0,"Software\\Microsoft\\DirectMusic");CHECK(dm&&!wr_remove_value(&s,dm,"GMFilePath"));
+        CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
+        CHECK(dx_string_is(&s,handle,"GMFilePath",W32_DX_GM_COLLECTION_PATH));
+        CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+        gm=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectMusicGM");CHECK(gm&&!wr_remove_value(&s,gm,"Installed"));
+        dm=wr_walk(&s,0,"Software\\Microsoft\\DirectMusic");CHECK(dm);
+        static const uint8_t other[]={'C',0,':',0,'\\',0,'g',0,'.',0,'d',0,'l',0,'s',0,0,0};
+        CHECK(!wr_put(&s,dm,"GMFilePath",1,other,sizeof(other)));
+        CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectMusic","",0,NULL,0,0));handle=r.key;
+        CHECK(dx_string_is(&s,handle,"GMFilePath","C:\\g.dls"));
+        CHECK(!rpc(&s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+    }
     /* A hive installed before the component: no marker, no DirectMusic loader class. */
     struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
     struct wr_key *server=wr_walk(&s,0,"Software\\Classes\\CLSID\\{D2AC2892-B39B-11D1-8704-00600893B1BD}\\InprocServer32");
@@ -704,7 +723,7 @@ static void dx81_component(void)
     CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
     hkcr_value(&s,"CLSID\\{636B9F10-0C7D-11D1-95B2-0020AFDC7421}\\InprocServer32","C:\\G\\m.dll");
     CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\DirectX81"));
-    wr_destroy(&s);clear(&d);puts("PASS fx-d3d89 DirectX 8.1 component: one class of each registering DLL in C:\\WINDOWS\\SYSTEM, the DirectPlay 8 TCP/IP provider, DirectMusic defaults, existing hive upgraded once, an application's own server kept");
+    wr_destroy(&s);clear(&d);puts("PASS fx-d3d89 DirectX 8.1 component: one class of each registering DLL in C:\\WINDOWS\\SYSTEM, the DirectPlay 8 TCP/IP provider, DirectMusic defaults and the FluidR3 GM collection path, existing hive upgraded once, an application's own server and GM path kept");
 }
 static void default_deletions(void)
 {
