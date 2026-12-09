@@ -153,7 +153,17 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
         exc = breakpoint;
         ctx.eip = exc.address;
     }
-    if (tf->vector == 3 && exc.address) exc.address--; /* resume context remains post INT3 */
+    if (tf->vector == 3 && exc.address) {
+        exc.address--; /* resume context remains post INT3 */
+        /* fx-safedisc round 7 (lead): an NT-version process gets NT's
+         * context. KiDebugHandler backs Context.Eip up to the int3 byte
+         * (ReactOS ntoskrnl/ke/i386/traphdlr.c; Wine signal_i386.c does
+         * the same), so a handler written for NT that adds 1 to Eip
+         * resumes after the int3, not one byte later. Windows 98
+         * processes keep the post-int3 context (contract, pending
+         * comparison). */
+        if (t->process->w32 && t->process->w32->nt_version) ctx.eip = exc.address;
+    }
     if (tf->vector == 14 && in_page) {
         exc.code = W32_EXCEPTION_IN_PAGE;
         exc.count = 3; exc.information[0] = !!(tf->err & 2); exc.information[1] = address;

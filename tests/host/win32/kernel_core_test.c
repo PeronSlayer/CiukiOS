@@ -1661,6 +1661,20 @@ static void test_spawn_exceptions(void)
         CHECK(w32_fault(&gp,0)&&!t->w32_delivery&&gp.eip==at+3&&gp.eax==1);                   /* BREAKPOINT_PRINT, no debugger */
         gp.err=0x2e<<3|2;gp.eip=at+4;gp.eax=0x9a;
         CHECK(w32_fault(&gp,0)&&!t->w32_delivery&&gp.eip==at+6&&gp.eax==W32_STATUS_INVALID_SYSTEM_SERVICE);
+        /* fx-safedisc round 7 (lead): int3 (vector 3, Eip after the byte).
+         * ExceptionAddress is the int3 byte in both; Context.Eip is the int3
+         * byte in an NT-version process (KiDebugHandler Eip--), after it in a
+         * Windows 98 process. */
+        for(unsigned nt=0;nt<2;nt++){
+            p->w32->nt_version=nt;
+            gp=(struct trap_frame){.vector=3,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                                    .eip=at+3,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x202};
+            CHECK(w32_fault(&gp,0)&&t->w32_delivery&&gp.eip==p->w32_dispatcher);
+            CHECK(!ua_read(p->memory,&frame,gp.user_esp,sizeof(frame)));
+            CHECK(frame.exception.code==W32_EXCEPTION_BREAKPOINT&&frame.exception.address==at+2);
+            CHECK(frame.context.eip==(nt?at+2:at+3));
+            CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==frame.context.eip);
+        }
         p->w32->nt_version=false;
         puts("PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame (address and Eip at the next instruction), "
              "silent BREAKPOINT_PRINT, int 2Eh status; Windows 98 access violation");
