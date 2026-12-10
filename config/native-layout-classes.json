@@ -25003,6 +25003,7 @@
     "sdk/sysroot-overlay/include/ciuki/present_abi.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5a58fb43f655c8ca3400cb9a18f307cde2233ded6d590189feb0aa2b02ab172d", [29]],
          ["4547e1f2a09a4eebec252662c1ac4d7a82a848f9b9a06cd35f5317460b2a22df", [169]],
          ["4ed634fdccf1f1991c5556b25dd98927651c447e656604dc5511cc413d7d182c", [116]],
          ["670142108081679897466e04744254706cf9dfe9d3ec9d5e0dd696bda5eaea4e", [111]],
@@ -31191,6 +31192,13 @@
     "src/kernel/drivers/video/s3savage/platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["1ee9fa07356a854bbb69c8f2b22edc72dfbea77af46e8d96890f874a6e80cc80", [480]],
+         ["babe128ba1e8139fa3defa9de4673049ecaa36ed9a3078a51dc34c8cb4656bfc", [463]],
+         ["6134f50de6b2be9175e7dc19a9322b1e5e1840c36cd3a674fcfc40de818f34b4", [456]],
+         ["dfae8c6672ba4639b0527e312237ab097f0e6d621ea619ae939851093cad6ada", [430]],
+         ["9e939fd9af30c7e5a0aa00ea56c1588c7723d15fffa101ec002738fcf776f535", [424]],
+         ["dde7753973f0aca37f4f526e16b1eb14620f0b6e667aa1c98dbdbebdca43c11a", [423]],
+         ["69e10a635fd55ceebc92c18f371a0f018ecc74ce8f40bd26aa8c4916822ff24f", [227]],
          ["f4ddc7a73c39d33a9f12e769dba16f484d56977b15c47276fa97d1cfe5e80aac", [656]],
          ["af37806b65f56415d883a9e16d98566aee1fe182c35ca0d168977ba1b24eb74b", [653]],
          ["03a60026c41c788121dede76dcab1ee85b34f1904403bf4124042fffaa5b0cdf", [254]],
@@ -31206,7 +31214,6 @@
          ["5c41804777aa9a83d95f840057091777f6b6d9641c8690d110c22721b1a2f414", [447]],
          ["712419d33961045c14b0fc19add91e737872d1155696751f80c4cb9c9d7f450d", [537]],
          ["729a6330eb99a3e9986dfd478dd5edb66762fe48cd26454a23174347c51afaac", [592]],
-         ["7d5e29babdd9571d0cc8517981dbf40c9b47afa553a731f3243c82996941a61f", [308]],
          ["80ed98365853683c43c21af15dd74e713256098218f86f11500ba16cc0c7de32", [501]],
          ["8896ef5bbcad4bd196b00a371cb88995b578ac2dcbbd4a018bcd33b90534eb90", [257]],
          ["897206e6711e16b44cf268ff080505de83e82626287f8bed2ae008ac246c2f32", [526]],
