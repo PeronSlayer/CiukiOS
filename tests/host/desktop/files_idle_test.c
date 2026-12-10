@@ -11,6 +11,10 @@
 static struct files_app app;
 static struct du_ui ui;
 static struct du_window window;
+/* The Files entry adapter also includes the SDK file-info header; preserve
+ * this POSIX fixture's existing stat-based launch-path fallback. */
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{ (void)path; (void)out; errno=ENOSYS; return -1; }
 static pthread_t frame;
 static char directory[FM_PATH];
 static unsigned listings, ui_lists;
@@ -116,6 +120,48 @@ static void run_period(unsigned seconds,int old)
 }
 static int initial_configured;
 static int initial_ready_test(struct files_app *a) { (void)a; return initial_configured; }
+void files_handshake_bind(struct files_app *);
+void files_handshake_configure(void);
+int files_handshake_error(void);
+static void handshake_test(const struct fm_vfs *fs,const char *mode)
+{
+    files_handshake_bind(&app);
+    assert(!files_setup(&app,&ui,fs,directory));
+    uint64_t start=du_now();
+    assert(app.initial_pending && !app.loading);
+    const unsigned known=DESK_SHELLSTATE_KNOWN;
+    /* A settings record without CONFIGURE must not open the gate. A newer
+     * record during the wait must be the one used by the first listing. */
+    du_setting_note(DESK_SETTING_SHELLSTATE,0,known);
+    du_tick(&ui,start+200000000ull);
+    assert(app.initial_pending && !app.loading);
+    if (!strcmp(mode,"absent") || !strcmp(mode,"late")) {
+        du_tick(&ui,start+1100000000ull);
+        assert(!app.initial_pending); /* parent waits forever here */
+        finish_scan();
+        assert(app.view_loaded && app.model.path[0] && !app.model.show_hidden && !app.model.single_click);
+    }
+    if (!strcmp(mode,"absent")) {
+        du_tick(&ui,start+5100000000ull);
+        assert(files_handshake_error()==ETIMEDOUT && !ui.paint_hold);
+        assert(app.initial_outcome==FILES_INITIAL_FAILED);
+        puts("PASS fx-uiperf round 5 absent CONFIGURE: registry scan at 1 s, terminal ETIMEDOUT at 5 s");
+    } else {
+        du_setting_note(DESK_SETTING_SHELLSTATE,DESK_SETTING_NOTIFY,
+                        known|DESK_SHELLSTATE_SHOW_HIDDEN|DESK_SHELLSTATE_SINGLE_CLICK);
+        files_handshake_configure(); window.configured=1;
+        du_tick(&ui,start+(!strcmp(mode,"late") ? 1500000000ull : 500000000ull));
+        assert(!app.initial_pending && app.initial_outcome==FILES_INITIAL_CONFIGURED);
+        finish_scan();
+        if (!strcmp(mode,"late")) {
+            /* The registry is authoritative after fallback; its normal
+             * notification refresh must not retain the old generation. */
+            assert(app.view_generation!=du_setting_generation(DU_SETTING_SHELLSTATE));
+        } else assert(app.view_loaded && app.model.show_hidden && app.model.single_click);
+        puts("PASS fx-uiperf round 5 delayed CONFIGURE: latest settings during wait, scan released, connection configured");
+    }
+    files_destroy(&app); du_window_destroy(&window);
+}
 static unsigned icon_requests;
 static int icon_failure, icon_populated;
 static uint64_t icon_stamp=1;
@@ -162,6 +208,19 @@ static void icon_preferences_tests(void)
 int main(int argc,char **argv)
 {
     assert(argc==2); snprintf(directory,sizeof(directory),"%s",argv[1]); frame=pthread_self();
+    if (getenv("FILES_HANDSHAKE_TEST") && !strcmp(getenv("FILES_HANDSHAKE_TEST"),"all")) {
+        const char *modes[]={"absent","delayed","late"};
+        for (unsigned i=0;i<3;i++) {
+            char folder[FM_PATH]; assert(!fm_join(folder,directory,modes[i])); assert(!mkdir(folder,0700));
+            pid_t child=fork(); assert(child>=0);
+            if (!child) {
+                assert(!setenv("FILES_HANDSHAKE_TEST",modes[i],1));
+                char *args[]={argv[0],folder,NULL}; execv(argv[0],args); _exit(127);
+            }
+            int status; assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+        }
+        return 0;
+    }
     char path[FM_PATH];
     for(unsigned i=0;i<1024;i++) {
         char name[40]; snprintf(name,sizeof(name),"%04u-copy.bin",i); assert(!fm_join(path,directory,name));
@@ -171,6 +230,8 @@ int main(int argc,char **argv)
     rt_reset(); assert(!du_window_open_resizable(&window,&ui,3,760,520,"Files",600,360));
     struct ciuki_message msg; while(rt_pop(&msg)) for(unsigned i=0;i<msg.fd_count;i++) rt_close(msg.fds[i]);
     struct fm_vfs fs=*fm_native_vfs(); fs.list=list_host; fs.open=open_host; fs.stat_path=stat_host; app.media_read=media; app.poll_clipboard=1;
+    const char *handshake=getenv("FILES_HANDSHAKE_TEST");
+    if (handshake) { handshake_test(&fs,handshake); return 0; }
     /* fx-uiperf round 2: a folder window takes the session's Folder Options (the desktop's DESK_SETTING_CHANGED
      * SHELLSTATE) only after this process received one while a window of it is open; else it reads them. */
     const unsigned shared_bits=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN|DESK_SHELLSTATE_SINGLE_CLICK;

@@ -4605,6 +4605,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     s->kind = kind; s->delta = delta; s->worker = w; s->source = a->model.fs; s->revalidate = revalidate;
     if (kind == SCAN_NAVIGATE && !a->model.history_count && !a->view_loaded)
         s->shell_bits = files_session_shell_state_at(&s->shell_generation);   /* fx-uiperf round 2; round 3: with its generation */
+    if (a->initial_outcome==FILES_INITIAL_FALLBACK) s->shell_bits=0; /* no completed handshake: read the registry */
     if (revalidate && a->listing_identity_entries == a->model.entries && a->listing_identity_count == a->model.count)
         s->identity_before = a->listing_identity;   /* fx-explorerperf round 3: the worker compares with it */
     /* Only read callbacks are used through this cancellation adapter. */
@@ -6497,11 +6498,38 @@ static void loading_grace(struct files_app *a)
     a->loading_hold=0; a->folder_loading_shown=1; files_update(a);
 }
 static void find_service(struct files_app *a);
+/* A silent but open desktop channel must not strand the first folder scan.
+ * Keep servicing the connection after falling back, with an absolute bound. */
+#define FILES_INITIAL_WAIT_NS 1000000000ull
+#define FILES_INITIAL_CONNECTION_NS 5000000000ull
+static void initial_service(struct files_app *a)
+{
+    if (a->initial_outcome!=FILES_INITIAL_WAITING && a->initial_outcome!=FILES_INITIAL_FALLBACK) return;
+    if (a->initial_ready && a->initial_ready(a)) {
+        a->initial_outcome=FILES_INITIAL_CONFIGURED;
+        return;
+    }
+    if (a->ui->now>=a->initial_connection_deadline) {
+        a->initial_outcome=FILES_INITIAL_FAILED;
+        a->initial_pending=0; a->initial_path[0]=0; a->ui->paint_hold=0;
+        fprintf(stderr,"[files] initial-handshake outcome=failed error=%d\n",ETIMEDOUT);
+        if (a->initial_failed) a->initial_failed(a,ETIMEDOUT);
+        return;
+    }
+    if (a->initial_outcome==FILES_INITIAL_WAITING && a->ui->now>=a->initial_deadline) {
+        a->initial_outcome=FILES_INITIAL_FALLBACK;
+        fprintf(stderr,"[files] initial-handshake outcome=registry-fallback\n");
+    }
+    uint64_t due=a->initial_outcome==FILES_INITIAL_WAITING ? a->initial_deadline : a->initial_connection_deadline;
+    wake_after(a,due-a->ui->now);
+}
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
+    initial_service(a);
+    if (a->initial_outcome==FILES_INITIAL_FAILED) return;
     if (a->initial_pending) {
-        if (!a->initial_ready || !a->initial_ready(a)) return;
+        if (a->initial_outcome==FILES_INITIAL_WAITING) return;
         char path[FM_PATH]; strcpy(path,a->initial_path); a->initial_path[0]=0; a->initial_pending=0;
         if (files_navigate(a,path)) {
             du_dialog_close(u);
@@ -8828,9 +8856,17 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     uint64_t layout=setup_clock();
     int worker_error = scan_start(a);
     if (worker_error) return worker_error;
+    a->initial_pending=0; a->initial_path[0]=0;
+    a->initial_deadline=a->initial_connection_deadline=0;
+    a->initial_outcome=FILES_INITIAL_CONFIGURED;
     if (a->initial_ready && !a->initial_ready(a)) {
         snprintf(a->initial_path,sizeof(a->initial_path),"%s",path ? path : FM_COMPUTER);
         a->initial_pending=1;
+        a->initial_outcome=FILES_INITIAL_WAITING;
+        uint64_t now=mono_ns();
+        a->initial_deadline=now+FILES_INITIAL_WAIT_NS;
+        a->initial_connection_deadline=now+FILES_INITIAL_CONNECTION_NS;
+        wake_after(a,FILES_INITIAL_WAIT_NS);
         u->paint_hold=mono_ns()+FILES_LOADING_GRACE_NS;
     } else if (files_navigate(a, path ? path : FM_COMPUTER)) {
         du_dialog_close(u);

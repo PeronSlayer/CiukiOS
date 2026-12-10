@@ -392,6 +392,10 @@ struct files_app {
      * desktop announces them to every program (WM_SETTINGCHANGE "ShellState"). */
     void (*shell_state)(struct files_app *);
     int (*initial_ready)(struct files_app *);
+    void (*initial_failed)(struct files_app *, int error);
+    enum { FILES_INITIAL_NONE, FILES_INITIAL_WAITING, FILES_INITIAL_CONFIGURED,
+           FILES_INITIAL_FALLBACK, FILES_INITIAL_FAILED } initial_outcome;
+    uint64_t initial_deadline, initial_connection_deadline;
     int initial_pending;
     char initial_path[FM_PATH]; /* first scan waits for the desktop shell state */
     void (*close_declined)(struct files_app *);

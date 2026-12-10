@@ -1558,6 +1558,43 @@ static struct result scrolling(int after_drag, int hinted)
  *    pixels fail the proof, the rest are copied.
  * 3. Two scrolls of the same rectangle before a frame add up.
  * 4. Refused packets: a source outside the surface, a zero translation. */
+static void unpublished_scroll(void)
+{
+    const char *selected=getenv("DESKACCEL_SCROLL_HINT");
+    unsigned first=selected ? (unsigned)atoi(selected) : 0, end=selected ? first+1 : 2;
+    assert(first<2);
+    for (unsigned hinted=first;hinted<end;hinted++) {
+        setup(1);
+        (void)window_new(10,20,80,40,120,DESK_TOPBAR+40,1);
+        idle(3000000000ull);
+        int win=window_new(11,21,80,40,120,DESK_TOPBAR+40,0);
+        struct desk_client *c=&d.clients[win];
+        struct desk_box b=desk_content(c);
+        assert(b.w==80 && b.h==40 && d.scanout_valid && d.hw_cursor);
+        /* Direct first paint is still in progress when its placeholder
+         * activates. Its 80x39 unpublished rows happen to match a one-row
+         * translation of the underlying scene (the review's 3,120 pixels).
+         * Neither the explicit hint nor the inferred planner may publish it. */
+        uint32_t *p=(uint32_t *)c->pixels;
+        for (int y=0;y<39;y++) memcpy(p+(size_t)y*80,d.pixels+(size_t)(b.y+y+1)*d.width+b.x,80*4);
+        c->awaiting_frame=1; c->placeholder=1; c->launch_feedback_remote=0;
+        c->scroll_hint=(int)hinted; c->scroll_dx=0; c->scroll_dy=-1;
+        c->scroll_dest=(struct desk_box){0,0,80,39};
+        assert(desk_client_erased(c) && desk_scene_visible(&d,c));
+        desk_damage_add(&d.damage,b,d.width,d.height);
+        (void)timed();
+        check("unpublished first-paint scroll");
+        assert(!d.frame_stats.scroll_hinted);
+        for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++)
+            assert(d.pixels[(size_t)y*d.width+x]==desk_theme->face);
+        /* Publishing a complete frame still enables the ordinary painter. */
+        client_damage(win,(struct desk_box){0,0,80,40});
+        (void)timed(); check("published first paint after scroll refusal");
+        assert(!c->awaiting_frame);
+        teardown();
+        printf("PASS fx-uiperf round 5 scroll: hinted=%u refuses 3120 unpublished first-paint pixels, then publishes DAMAGE\n",hinted);
+    }
+}
 static void scroll_hints(void)
 {
     setup(1);
@@ -4761,6 +4798,9 @@ int main(void)
     }
     video=calloc((size_t)1024*4096,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"unpublished-scroll")) {
+        unpublished_scroll(); free(video); return 0;
+    }
 #ifndef ANIMHW2_PARENT
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-residency")) {
         trace_gpu_residency(); free(video); return 0;
@@ -4973,6 +5013,7 @@ int main(void)
                rs[i]->compare_bytes,rs[i]->proof_px,rs[i]->vblank_ms);
     /* Round 2: the hint removes the translation search and the per-pixel proof. */
     assert(hc.frame_ms<sc.frame_ms*0.8 && hd.frame_ms<sd.frame_ms*0.8 && hc.proof_px<sc.proof_px/10);
+    unpublished_scroll();
     scroll_hints();
     printf("oracle checks=%u\n",oracle_checks);
     {

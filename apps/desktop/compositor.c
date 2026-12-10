@@ -4617,7 +4617,7 @@ static int scroll_hint_plan(struct desktop *d, int i, const pixman_region32_t *d
     struct desk_client *c=&d->clients[i];
     struct desk_box b=desk_content(c), h=c->scroll_dest;
     int32_t dx=c->scroll_dx, dy=c->scroll_dy;
-    if (c->scroll_hint<=0 || !desk_scene_visible(d,c) || c->internal || c->collapsed || !c->pixels ||
+    if (c->scroll_hint<=0 || !desk_scene_visible(d,c) || desk_client_erased(c) || c->internal || c->collapsed || !c->pixels ||
         b.x<0 || b.y<0 || b.x+b.w>(int32_t)d->width || b.y+b.h>(int32_t)d->height ||
         b.w!=(int32_t)c->info.width || b.h!=(int32_t)c->info.height) return 0;
     /* Only where the source lies inside the surface (combined hints). */
@@ -4672,7 +4672,7 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
     for (unsigned i=0; i<DESK_CLIENTS; i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_box b=desk_content(c), ignored;
-        if (!desk_scene_visible(d,c) || c->internal || c->collapsed || !c->pixels ||
+        if (!desk_scene_visible(d,c) || desk_client_erased(c) || c->internal || c->collapsed || !c->pixels ||
             b.w<64 || b.h<32 || b.x<0 || b.y<0 || b.x+b.w>(int32_t)d->width || b.y+b.h>(int32_t)d->height ||
             b.w!=(int32_t)c->info.width || b.h!=(int32_t)c->info.height) continue;
         int damaged=0;

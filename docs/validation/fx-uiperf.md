@@ -1200,3 +1200,232 @@ The first command reruns the exact kernel fixture and target compilation with LS
 ## Decisions needed
 
 None for this implementation. Parent host-gate failures, hardware timing qualification and the out-of-sandbox checks remain lead validation/integration work.
+## Round 5: research and implementation contract
+
+Research checked 2026-12-10 before the review fixes. Microsoft
+[CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection)
+requires synchronization between direct bitmap writes and readers. Apply the
+existing erased-client publication guard to both scroll planners, including
+pixel-equal translations. [Raymond Chen on WM_PAINT](https://devblogs.microsoft.com/oldnewthing/20141203-00/?p=43483)
+explains that pending painting remains pending until explicitly completed;
+matching bytes alone cannot publish an unfinished first paint.
+
+[SHGetSetSettings](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetsetsettings)
+describes shared shell settings. Preserve the desktop record when CONFIGURE
+arrives promptly, including changes during the wait. Bound the initial wait
+to one second, then use the existing registry fallback; terminate a still
+unconfigured connection after five seconds with ETIMEDOUT. These are CiukiOS
+protocol recovery deadlines, not claimed Windows 98 implementation timings.
+
+The licensed Windows 98 Resource Kit, chapter 26 (`wrkc26_5.htm`, full display
+acceleration by default; `wrkc26_10.htm`, retaining cached data to avoid repeated
+I/O), was checked in `/home/peronslayer/Desktop/CiukiOS/build/rskt`. Keep normal
+acceleration and immutable cached icons available; a failed asynchronous
+mailbox allocation must neither hide warmed entries nor trigger UI-thread I/O.
+
+
+## Round 5 review of ad0191e5f
+
+Source: lead review `uiperf4-review-140625-2508568.md` (read-only original).
+
+Reviewed `ad0191e5f` against `6af54a342`, including AGENTS.md, Round 4 and the implementation report. Three findings:
+
+1. **P2 — Scroll acceleration bypasses the first-paint protection.**
+   `apps/desktop/compositor.c:4620` and `:4675`, interacting with direct rendering at `apps/libdeskui/client.c:1453`.
+
+   Both scroll planners admit an erased, awaiting-first-frame client once its placeholder becomes visible. While the client paints directly into its surface, unpublished rows can match a translation of the previous scene. The planner then copies those rows and excludes them from normal composition, which would have painted the placeholder background.
+
+   An isolated probe using the production planner accepted **3,120 unpublished pixels**; adding the erased-client guard reduced that to zero.
+
+   **Fix:** reject `desk_client_erased(c)` in both planners. Add a regression covering placeholder activation during an unfinished direct first paint over matching underlying content.
+
+2. **P2 — Files can wait forever for its initial handshake.**
+   `apps/files/app.c:6503`, `:8831`; readiness predicate at `apps/files/files.c:698`.
+
+   If the desktop keeps the channel open but never sends CONFIGURE, `initial_pending` never clears. Every service call returns immediately, and the media timer explicitly skips pending windows. Expiration of `paint_hold` does not release this gate. There is no deadline or terminal error.
+
+   **Fix:** give the handshake a bounded deadline and an explicit failure/reconnect outcome. A registry fallback may release scanning, but missing CONFIGURE also needs bounded connection handling. Test absent CONFIGURE, delayed CONFIGURE and settings changes during the wait.
+
+3. **P2 — Mailbox allocation failure permanently hides already cached icons.**
+   `apps/libdeskui/icons.c:535`.
+
+   The new atlas loader leaves `warm.state == 1`; state 2 is no longer assigned. The `!A.entries` fallback still requires state 2, so failure to allocate the asynchronous mailbox makes warmed atlas icons unavailable for the process’s remaining lifetime.
+
+   A probe of the production lookup returned NULL for a warmed icon; changing the guard to the loaded state restored it.
+
+   **Fix:** use `warm.state > 0` while retaining the per-entry `checked > 0` test. Add allocation-failure coverage after atlas warmup.
+
+No additional lazy-surface disclosure or accounting defect was found in the current UP paths reviewed: first-touch clearing precedes PTE publication and kernel copies; display presentation uses `surface_read`; shared descriptors retain the backing; untouched frames are released with their metadata bit masked. Managed backing remains eagerly cleared.
+
+The protocol preserves older-client acknowledgments, and the new constants and appended toolkit field have ABI assertions. Per-image hash validation and bounded atlas storage remain intact; no new theme-change defect was found. Painter selection matched the parent across **65,536** combinations of holes, visibility and equal/zero orders; no skipped-window defect was identified.
+
+Validation was read-only, with isolated probes held entirely in memory. No build, QEMU or full-suite rerun was performed.
+
+**SHIP WITH FIXES**
+
+
+## Round 5 implementation
+
+Implemented only the three review fixes, on base `ad0191e5f` (`wt/uiperf4`).
+
+- **First-paint publication:** `apps/desktop/compositor.c:4620` and `:4675`
+  reject `desk_client_erased(c)` in both scroll planners. The regression
+  opens an unfinished direct-paint window over matching content in another
+  window: 80 x 39 = 3,120 unpublished pixels match a translation. Both the
+  inferred planner and explicit hint retain the placeholder until DAMAGE;
+  the screen/RAM scene oracle checks the subsequent complete publication.
+- **Files handshake:** `apps/files/app.c:6503`, `:6505` and `:8861` record
+  explicit waiting/configured/fallback/failed outcomes. A one-shot wake bounds
+  the settings wait to one second; fallback submits the first scan using the
+  existing registry path. The connection remains monitored until CONFIGURE,
+  or an absolute five-second ETIMEDOUT. `apps/files/files.c:704` marks the
+  failed window closed, without waiting for a silent peer's CLOSE reply;
+  normal teardown releases its channel, surfaces and queued attachments.
+  Standalone mode reports failure; resident mode retires only that window.
+  Tests cover absence, a delayed CONFIGURE with a newer settings record during
+  the wait, and CONFIGURE after fallback. The entry's actual readiness/error
+  adapters are exercised, not replacements of the connection outcome.
+- **Warm icons after ENOMEM:** `apps/libdeskui/icons.c:535` accepts
+  `warm.state > 0`, retaining the per-entry `checked > 0` condition. Injected
+  mailbox calloc failure after warmup preserves the exact Ciuki portrait and
+  a toolbar folder icon; unchecked/missing entries stay unavailable and
+  read/allocation statistics do not change during cache-only lookup.
+
+No public SDK header or `abi.h` changed: the new fields/constants are private
+Files controller state. No ABI oracle/reference regeneration is required.
+No code was vendored, and no new panic path, layout change, display/lease
+change, QEMU, systemd scope, image build, Git write or diary edit was made.
+
+### Primary sources and decision
+
+The research contract was recorded before code changes in
+`docs/validation/fx-uiperf.md`, Round 5 research section. Sources checked:
+
+- Microsoft [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection):
+  synchronize direct bitmap writes and access; matching pixels cannot replace
+  the existing first-frame publication acknowledgment.
+- [Raymond Chen on WM_PAINT](https://devblogs.microsoft.com/oldnewthing/20141203-00/?p=43483):
+  outstanding painting remains outstanding until completed/validated.
+- Microsoft [SHGetSetSettings](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetsetsettings):
+  shared shell state. Retain the newest announced settings for a normal
+  handshake and the existing registry fallback for a missing handshake.
+- Windows 98 Resource Kit chapter 26, local licensed `wrkc26_5.htm` (default
+  full display acceleration) and `wrkc26_10.htm` (cached data avoids repeated
+  reads), checked under `/home/peronslayer/Desktop/CiukiOS/build/rskt`.
+  Keep published-window acceleration and cached identity icons available.
+  The one/five-second recovery deadlines are CiukiOS protocol policy, not a
+  claim about Windows 98 implementation timings.
+
+### Parent comparisons
+
+`build/codex/r5-parent.py` substitutes the affected production `.c` file from
+`git show ad0191e5f:<path>` in a disposable source overlay, with current tests.
+For Files, current private `app.h` fields and the entry's error adapter remain
+available so the new fixture compiles; the parent controller ignores these
+fields and still fails behaviorally at the missing one-second release.
+Production files and the Git index are never replaced or written.
+
+Each negative control fails at runtime: parent icons lose both warmed pointer
+identities; each parent scroll planner exposes `010507` instead of placeholder
+`dce4ec` at screen coordinate 123,88; parent Files retains `initial_pending`
+after the fallback deadline. The corresponding fixed tests pass. No pixel
+oracle, timing threshold or existing sanitizer setting was weakened.
+
+
+### Round 5 verification
+
+Date checked with `date -Is`: `2026-12-10T15:39:56+01:00`. All host commands ran sequentially at nice 19. ASan/UBSan remained enabled. `detect_leaks=0` is the user-authorized sandbox exception; repository leak settings are unchanged.
+
+| Exact command | Result |
+| --- | --- |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_icons` | PASS; 18 tests; 42.4 s; `build/codex/r5-core-0.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_deskaccel` | PASS; 22 tests; 219.6 s; `build/codex/r5-core-1.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_deskopen` | PASS; 2 tests; 97.3 s; `build/codex/r5-core-2.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_turncost` | PASS; 2 tests; 79.4 s; `build/codex/r5-core-3.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_compositor_performance` | PASS; 2 tests; 126.0 s; `build/codex/r5-core-4.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_files_perf` | PASS; 1 test; 21.9 s; `build/codex/r5-core-5.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_files_explorerperf` | PASS; 1 test; 33.0 s; `build/codex/r5-core-6.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_deskui.DeskuiTests.test_files_external_writer_idle tests.host.desktop.test_deskui.DeskuiTests.test_files_initial_handshake tests.host.desktop.test_deskui.DeskuiTests.test_files_registry_transport tests.host.desktop.test_deskui.DeskuiTests.test_files_launch_transport tests.host.desktop.test_deskui.DeskuiTests.test_native_startup_stages` | PASS; 5 tests; 198.2 s; `build/codex/r5-core-7.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.win32.test_gdi32` | PASS; 34 tests; 176.2 s; `build/codex/r5-core-8.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.win32.user32.test_user32.User32Tests.test_production_user32` | PASS; 1 test; 83.7 s; `build/codex/r5-core-9.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_desktop` | exit 1; 51 tests; failures=1, errors=1, skipped=3; 1757.1 s; `build/codex/r5-desktop-0.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B build/codex/r4-sandbox-tests.py tests.host.desktop.test_files_perf_units` | PASS; 6 tests; 76.5 s; `build/codex/r5-files-units-0.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B build/codex/r5-parent.py icons` | expected exit 1, runtime regression reproduced; `build/codex/r5-parent-icons.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B build/codex/r5-parent.py scroll` | expected exit 1, runtime regression reproduced; `build/codex/r5-parent-scroll.log` |
+| `ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B build/codex/r5-parent.py files` | expected exit 1, runtime regression reproduced; `build/codex/r5-parent-files.log` |
+| `git diff --check` | PASS |
+
+The handshake test advances its UI clock to 1.1 s and 5.1 s to probe the one-
+and five-second deadlines, without sleeping or changing runtime limits.
+All three modes use fresh processes; settings change while the initial gate
+is closed. The full acceleration suite also runs both first-paint scroll
+cases as part of its ordinary image-oracle workload.
+
+The first handshake fixture link needed a POSIX `ciuki_file_info_get` stub
+after adding the production entry adapter's SDK headers. This was corrected
+in the fixture before the passing final runs. No production file-info path
+was changed.
+
+### Desktop baseline exceptions
+
+The full desktop module completes in 1,757 s: 51 tests, 46 pass, one failure,
+one error and three artifact skips. Across the positive runs in the table,
+140 tests pass, two fail/error and three skip (145 total). The full desktop
+module is therefore **not green**:
+
+- `AppCaseReplayTests.test_tasks_case_replay`, `late-start`: `keys=0`,
+  `success=-1.000`, while the declared/measured cases pass. This matches the
+  parent/current replay already recorded in Round 4's verification.
+- `DesktopTests.test_native_production_model`: the repeated request is
+  `display transition=replace`, while `desktop_test.c:1229`
+  (`test_native_lease`) expects `EBUSY`. Round 4 already reproduces that
+  assertion on its parent. The lease/display paths are excluded from this
+  directive and remain untouched.
+
+No additional desktop failure appeared. Both issues remain lead integration
+work; these results do not claim a green complete host gate. After their
+separate fixes, the focused rerun is:
+
+```bash
+ASAN_OPTIONS=detect_leaks=0 nice -n 19 python3 -B -m unittest tests.host.desktop.test_desktop.AppCaseReplayTests.test_tasks_case_replay tests.host.desktop.test_desktop.DesktopTests.test_native_production_model
+```
+
+### Decisions needed
+
+None. The one/five-second deadlines implement the requested bounded recovery;
+they do not defer any healthy connection or reduce a feature.
+
+### Remaining and lead reruns
+
+LeakSanitizer and the i386 H1 adapter are sandbox-blocked as stated in the task.
+The Files unit sandbox replay uses the existing local `r4-sandbox-tests.py`
+adapter to override only ASAN_OPTIONS in subprocesses; original runners and
+assertions are untouched. The lead must run the original LSan cases and H1
+outside the sandbox, one host command at a time:
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_label_cache tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_files_name_pool tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_folder_cache_adoption
+nice -n 19 python3 -B -m unittest tests.host.win32.installers.test_h1_threads
+```
+
+After the lead's canonical build supplies the missing desktop manifest and
+payloads, rerun the artifact-dependent checks if skipped in the desktop row:
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.desktop.test_desktop.DesktopTests.test_build_provenance_and_payloads tests.host.desktop.test_desktop.DesktopTests.test_actual_desktop_payload_fat_readback tests.host.desktop.test_desktop.DesktopTests.test_stale_output_rejected
+```
+
+No QEMU, systemd scope or canonical image build was attempted. Integration,
+canonical build, acceptance and trial-machine evidence remain with the lead.
+The original measured responsiveness targets still require that evidence;
+host timing models do not establish T23 wall time or installer busy percentage.
+The Files performance test passes its operation guards but still reports
+separate 16.7 ms target gaps: cached List revisit 17.3 ms, cached Back 23.6 ms,
+and cached Forward 17.2 ms in this run. These remain outside the three Round 5
+review fixes; thresholds were not changed.
+For this patch, watch `[files] initial-handshake outcome=registry-fallback`
+and `outcome=failed error=<ETIMEDOUT>` on a deliberately silent peer; normal opens
+should reach existing first-frame/folder records without either error record.
+Scroll counters must not copy a native placeholder before its first DAMAGE.
+The full toolkit module was not rerun: the five relevant Files/startup cases,
+full icon suite and the named desktop/compositor/Files suites cover this round.

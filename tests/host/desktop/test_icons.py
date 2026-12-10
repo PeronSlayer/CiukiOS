@@ -461,7 +461,7 @@ class StartupIconTests(unittest.TestCase):
             '-Wl,--gc-sections', '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
             '-I', str(ROOT / 'src/kernel/include'), *cls.flags,
             str(ROOT / 'tests/host/desktop/startup_icons_test.c'), str(ROOT / 'apps/libdeskui/icons.c'),
-            str(ROOT / 'tests/host/desktop/icon_io.c'), '-Wl,--wrap=pread',
+            str(ROOT / 'tests/host/desktop/icon_io.c'), '-Wl,--wrap=pread,--wrap=calloc',
             '-o', str(cls.binary)], check=True)
 
     @classmethod
@@ -477,6 +477,14 @@ class StartupIconTests(unittest.TestCase):
 
     def setUp(self):
         self.atlas.write_bytes(self.data)
+
+    def test_warmed_atlas_survives_mailbox_allocation_failure(self):
+        for name, size in (('ciuki', 16), ('folder', 22)):
+            with self.subTest(name=name, size=size):
+                result = subprocess.run([str(self.binary), name, str(size)], capture_output=True, text=True,
+                    env={**self.env, 'ICONS_MAILBOX_FAILURE': '1'}, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                self.assertIn('PASS fx-uiperf round 5 mailbox failure', result.stdout)
 
     def test_exact_pixels_and_read_budget(self):
         self.assertEqual(self.data, self.icons.startup_atlas())

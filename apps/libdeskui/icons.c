@@ -532,7 +532,7 @@ const struct du_icon *du_icon(const char *name,unsigned size)
          * a loader, and the warmed portrait remains available. */
         const struct du_icon *icon=NULL;
         if (!strcmp(name,DU_ICON_CIUKI)) icon=S.ciuki[slot];
-        if (warm.state==2) for (unsigned i=0;!icon && i<warm.count;i++)
+        if (warm.state>0) for (unsigned i=0;!icon && i<warm.count;i++)
             if (warm.entries[i].checked>0 && warm.entries[i].icon.size==size && !strcmp(warm.entries[i].name,name)) icon=&warm.entries[i].icon;
         if (!icon && S.state>0) { int n=find(name); if (n>=0) icon=S.cache[(unsigned)n*4+(unsigned)slot]; }
         return icon==&unavailable ? NULL : icon;
