@@ -67,6 +67,7 @@ EXPORTS
     LdrFindResourceDirectory_U
     NtQueryDefaultUILanguage
     NtQueryInstallUILanguage
+    NtQueryInformationProcess
     w32_set_ui_languages
     LdrAccessResource
     RtlImageNtHeader

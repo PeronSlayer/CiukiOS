@@ -27,6 +27,12 @@ typedef uint32_t DWORD;
 static unsigned checks;
 static struct w32_teb teb;
 static struct w32_peb peb;
+static char process_note[96];
+void w32_diag(const char *event, const char *module, const char *detail) {
+  CHECK(!strcmp(event,"protect") && !strcmp(module,"ntdll.dll"));
+  snprintf(process_note,sizeof(process_note),"%s",detail);
+  teb.LastErrorValue=0xdead;
+}
 _Thread_local struct w32_teb *w32_model_teb;
 const struct w32_services *w32_get_services(void) { return 0; }
 void *w32_copy(void *d, const void *s, uint32_t n) { return memmove(d, s, n); }
@@ -83,6 +89,12 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   }
   if (h->operation == W32_SYSTEM) {
     struct ciuki_w32_system_args *a = record;
+    if (a->action == W32_S_PROCESS_BASIC) {
+      CHECK(n==sizeof(*a) && !a->value && !a->low && !a->high && !a->extra);
+      a->error=a->handle==0x99?6:a->handle==0x88?5:0;
+      a->value=35;a->low=34;a->high=0x7ffdf000;a->extra=259;a->result=8;
+      return 0;
+    }
     if (a->action == W32_S_YIELD) return 0;
     CHECK(a->action == W32_S_TIME);
     a->low = (DWORD)wait_clock;
@@ -325,6 +337,25 @@ static void registry(void) {
   puts("PASS ntdll upper NT registry paths access rights dispositions close routing, XP MAXIMUM_ALLOWED");
 }
 static void native(void) {
+  extern NTSTATUS W32API NtQueryInformationProcess(void *,ULONG,void *,ULONG,ULONG *);
+  struct {NTSTATUS exit;void *peb;uintptr_t affinity;LONG priority;uintptr_t pid,parent;} basic;
+  ULONG returned=0;teb.LastErrorValue=0x1234;
+  CHECK(!NtQueryInformationProcess((void *)(intptr_t)-1,0,&basic,sizeof(basic),&returned));
+  CHECK(returned==sizeof(basic) && basic.exit==259 && basic.peb==(void *)0x7ffdf000 && basic.affinity==1 &&
+    basic.priority==8 && basic.pid==35 && basic.parent==34 && teb.LastErrorValue==0x1234);
+  CHECK(!strcmp(process_note,"NtQueryInformationProcess:class-00000000:status-00000000"));
+  CHECK(NtQueryInformationProcess((void *)0x99,0,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000008);
+  CHECK(NtQueryInformationProcess((void *)0x88,0,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000022);
+  CHECK(NtQueryInformationProcess((void *)0x40,0,0,sizeof(basic),0)==(NTSTATUS)0xc0000005);
+  CHECK(NtQueryInformationProcess((void *)0x40,0,&basic,sizeof(basic)-1,&returned)==(NTSTATUS)0xc0000004 && returned==sizeof(basic));
+  uint8_t oversized[sizeof(basic)+8];memset(oversized,0xa5,sizeof(oversized));
+  CHECK(NtQueryInformationProcess((void *)0x40,0,oversized,sizeof(oversized),&returned)==(NTSTATUS)0xc0000004 &&
+    returned==sizeof(basic));
+  memcpy(&basic,oversized,sizeof(basic));CHECK(basic.pid==35 && basic.parent==34);
+  for(unsigned i=sizeof(basic);i<sizeof(oversized);i++)CHECK(oversized[i]==0xa5);
+  CHECK(NtQueryInformationProcess((void *)0x40,7,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000003);
+  CHECK(!strcmp(process_note,"NtQueryInformationProcess:class-00000007:status-c0000003") && teb.LastErrorValue==0x1234);
+  puts("PASS fx-safedisc round 11 native process basic information, denied handles, class and size checks, records");
   void *base = 0;
   ULONG size = 5000;
   CHECK(!NtAllocateVirtualMemory((void *)(intptr_t)-1, &base, 0, &size, 0x3000, 4) &&

@@ -95,7 +95,7 @@ uint32_t w32_snapshot_call(struct proc_thread *t,
         struct ciuki_w32_snapshot_entry *e = &s->entries[s->count++];
         e->kind = 0;
         e->id = p->pid;
-        e->parent = p->ppid;
+        e->parent = p->creators[0];
         e->threads = p->live_threads;
         e->priority = 8;
         memcpy(e->name, p->name, sizeof(p->name));

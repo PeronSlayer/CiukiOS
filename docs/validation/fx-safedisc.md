@@ -2501,3 +2501,124 @@ skip); both 137-image corpus paths and the changed diagnostic cases pass.
 No QEMU, OS image build, real XP driver comparison or original-disc trial
 was performed. The complete exact commands, results, environment repairs
 and outside-sandbox reruns are in `build/codex/safedisc-report.md`, R10.4.
+
+## 16. Round 11: process identity and mapping audit
+
+### 16.1 Evidence and design before implementation
+
+The boot 164 premise is a radix mismatch. `core.c:k32_protect_hex` prints
+every numeric detail in hexadecimal; `diagnostics.c:w32_protect_spawn`
+prints its child PID in decimal. Thus the cleanup child's `pid-22` is
+0x22 = 34, the game. It does not show a handle to decimal PID 22. The
+earlier pair in the same capture is consistent: child 30 opens `pid-1a`,
+the game at decimal 26. No protection or command-line conversion should
+be changed on the basis of this record. Make the OpenProcess field's
+radix explicit and test 34 as well as a value containing a hexadecimal
+letter. Do not copy private captures into tracked evidence.
+
+Primary sources and resulting implementation decisions:
+
+- Microsoft [NtQueryInformationProcess](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess)
+  specifies the six-field PROCESS_BASIC_INFORMATION, including the parent
+  process ID. Add this missing native API's basic-information class over a
+  checked kernel record; unsupported classes remain explicit errors.
+  Microsoft [scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+  supplies NT base priorities (normal 8, idle 4, high 13), distinct from
+  CiukiOS scheduler levels. The process object retains identity after reap.
+  [Wine 10.0's native query](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/process.c#L1069)
+  corroborates the layout/rights transport and the basic class's size
+  handling: an oversized result receives the defined prefix and a length
+  mismatch; its tail remains untouched. No Wine source was copied.
+- Microsoft [PROCESSENTRY32](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32)
+  identifies the parent as the creator. Use the existing immutable
+  `creators[0]`, rather than the wait/reap `ppid` that changes on orphaning.
+  Both APIs must agree, including after the creator exits.
+- Microsoft [CreateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa)
+  gives the child the caller's security context, command line and supplied
+  or inherited environment. The actual path is kernel32 -> W32_PROCESS ->
+  `proc_prepare(t->process)`; there is no spawn broker substituting a PID
+  on this path. Test this exact transport path, unchanged
+  argument/environment bytes, and the
+  kernel-written TEB ClientId. The PEB has no parent-ID field.
+- Microsoft [GetCurrentProcessId](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid)
+  returns the caller's own identity, never its parent's. Keep the TEB read;
+  add bounded records for process identity, Toolhelp and native queries.
+  Command/environment records contain lengths only, never their contents.
+- Microsoft [OpenProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess)
+  and [process access rights](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights)
+  require checking requested rights against the process security. The
+  existing `security_query_process` already refuses SYSTEM targets to
+  non-SYSTEM callers, including administrators. Add production-path
+  regressions for native SYSTEM targets and the existing user/session/right
+  matrix. Native personality alone does not make an ordinary same-user
+  application a protected system process. No blanket native-process denial
+  or grant of debug privilege is justified by the trial.
+- Microsoft [kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)
+  distinguishes session-local names from Global names. CiukiOS currently
+  strips Local/Global for creation and confines named creation to one security
+  session. The section-open scan must filter the same session before
+  matching names, as creation already does; otherwise a foreign session's
+  section can be opened across sessions or shadow an accessible section.
+  This enforces the existing session-isolation contract. Test child-create/parent-open,
+  data visibility, aliases, collisions and lifetime. Full cross-session
+  Global semantics would expand the security contract and remains a lead
+  decision; do not silently grant that access.
+
+No mapping named SAFEDISC_ERROR is synthesized. The original program must
+create it. Boot 164 has no such CreateFileMapping record before the failed
+open; its absence is not evidence that a correctly created section was
+lost. The failing protection check and disc authentication remain runtime
+work for the lead.
+
+### 16.2 Implementation and host evidence
+
+The immutable creator now supplies Toolhelp and the added native
+ProcessBasicInformation query. The existing process object retains its
+identity, PEB address and NT base priority after teardown/reap; the query
+requires PROCESS_QUERY_INFORMATION on a held handle. The new additive
+W32_S_PROCESS_BASIC=19 action reuses the existing fixed-width record and
+has an ABI-oracle assertion. No arbitrary memory access is added.
+
+The section-open session filter now matches named creation/event opens.
+Production cases cover a child-created PID-named mapping read by its
+parent, views and handle lifetime, a newer foreign-session homonym, absent
+foreign-only names, user/administrator access to native SYSTEM processes,
+and the creator's actual exit/reparent/reap. The initialized TEB, native
+query and Toolhelp agree for CreateProcess, including flags 0x30; command
+and environment data are unchanged. Facade cases exercise the production
+Toolhelp, command/environment block and variable APIs and numeric-only
+records. The radix is explicit in OpenProcess's `pid_hex` field.
+
+Final native host results: kernel-core 12 tests; native-session 1; shims 2;
+registry 31 including recovery; devices 8 plus nested cases; policy census
+and adversarial checks 11 (394 selectors in nine families); filesystem
+enforcement 5; collection/privacy/schema 15; both 137-image loader corpus
+paths; the export behavior model; ABI 5523 target/native contract checks
+and the new action assertion, with 131 distinct devctl commands and 132
+desktop opcodes. API-reference generation succeeded. The log schema was
+regenerated, adding three code literals and reflowing its packed lexicon.
+Its tag/pattern counts and privacy rules did not change. Fresh core DLL
+prologues agree with llvm-objdump and stay below 50%: kernel32 48.3%
+(385/797), user32 24.1% (176/730), gdi32 27.0% (126/467). All four changed
+kernel translation units compile with the canonical freestanding i686
+flags and 4096-byte frame limit; all four changed SDK units compile as
+i386 COFF, including the 24-byte native-result assertion.
+
+Limits: these are ASan/UBSan H0 results with the explicitly authorized
+sandbox LSan override. The final kernel32 run has 35 cases: 26 pass, eight
+i386 binaries end with SIGSYS, one instructed H1 skip. The full loader
+suite remains unqualified: 11 of 23 cases pass, 11 cannot construct their
+Win16 fixture because Open Watcom is SIGSYS, and one complete Help/cache
+case skips. The script's supported ABI target-JSON/native-width fallback
+passes after the native -m32 execution probe is SIGSYS. No QEMU, OS image,
+clean XP comparison, original-disc authentication or GTA III startup is
+claimed. Exact commands, corrected intermediate harness failures, final
+results and mandatory outside-sandbox reruns are in
+`build/codex/safedisc-report.md`, Round 11.
+
+Full XP cross-session Global names remain a lead security-contract
+decision. The existing Local/Global aliases remain confined to a security
+session; this is explicitly a remaining compatibility limit, not a claim
+of complete XP namespace semantics. The observed unprefixed same-session
+parent/child mapping path is host-proven. No substitute error mapping is
+created on the protection's behalf.

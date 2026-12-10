@@ -170,7 +170,30 @@ static int nt_store(struct uaddr *u, const struct ua_pin *own_pin, uint32_t own,
 
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
-  if (a->action == W32_S_JOYSTICK) {
+  if (a->action == W32_S_PROCESS_BASIC) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_PROCESS);
+    if (!security_process_live(t->process)) a->error = 5;
+    else if (!o) a->error = 6;
+    else if (!w32_handle_access(t, a->handle, 0x400u)) a->error = 5;
+    else {
+      struct process *p = proc_find(o->id);
+      a->value = o->id;
+      a->low = o->u.process.parent;
+      a->high = o->u.process.peb;
+      a->extra = o->exit_code;
+      a->result = (uint32_t)o->u.process.priority;
+      if (p && p->w32 && p->w32->identity == o) {
+        a->high = p->w32_peb;
+        /* NT base priority, distinct from CiukiOS scheduler levels. */
+        a->result = p->w32->priority_class == 0x40 ? 4 : p->w32->priority_class == 0x80 ? 13 : 8;
+      }
+    }
+    if (w32_protect_traced(t->process)) {
+      char detail[100];
+      ksnprintf(detail,sizeof(detail),"pid_hex-%x:parent_hex-%x:error-%u",a->value,a->low,a->error);
+      w32_protect_note(t,false,"ProcessBasicInformation",detail);
+    }
+  } else if (a->action == W32_S_JOYSTICK) {
     struct ciuki_joystick_control q;
     bool allowed=security_process_live(t->process) &&
        (security_device_session(t->process) || security_device_system(t->process));

@@ -565,6 +565,12 @@ class Kernel32Files(unittest.TestCase):
             *[nt+n+'.c' for n in ('native','registry','strings','path','divide')]],'PASS ntdll upper checks=',extra=('-pthread',))
         self.assertIn('PASS ntdll upper NT registry paths access rights dispositions close routing',out)
 
+    def test_fx_safedisc_r11_process_identity(self):
+        k32='sdk/win32/kernel32/'
+        self._host('kernel32-identity',['tests/host/win32/kernel32_identity_test.c',
+            k32+'toolhelp.c',k32+'environment.c',k32+'text.c'],
+            'PASS fx-safedisc round 11 Toolhelp facade and process parameters:')
+
     def test_d3d_condition_variables(self):
         out=self._host('d3d-condition',['tests/host/win32/d3d/condition.c',
             'sdk/win32/kernel32/condition.c','sdk/win32/ntdll/critical.c'],

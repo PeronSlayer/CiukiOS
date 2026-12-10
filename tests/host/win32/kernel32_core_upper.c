@@ -218,10 +218,15 @@ extern HANDLE W32API CreateFileMappingW(HANDLE, SECURITY_ATTRIBUTES *, DWORD, DW
 extern BOOL W32API ReadProcessMemory(HANDLE, const void *, void *, DWORD, DWORD *);
 extern BOOL W32API GetThreadContext(HANDLE, struct w32_context *);
 extern HANDLE W32API OpenProcess(DWORD, BOOL, DWORD);
+extern DWORD W32API GetCurrentProcessId(void);
 extern void W32API OutputDebugStringA(const char *);
 extern HANDLE W32API OpenFileMappingA(DWORD, BOOL, const char *);
 static void protect_checks(void) {
 #ifdef K32_PROTECT_TRACED
+  teb.ClientId.UniqueProcess=(void *)35;
+  SetLastError(0x1234);
+  CHECK(GetCurrentProcessId()==35 && GetLastError()==0x1234);
+  CHECK(!strcmp(protect_payload,"protect check=GetCurrentProcessId:pid_hex-23 module=kernel32.dll"));
   unsigned before = protect_calls;
   SetLastError(0x1234);
   CHECK(!OpenFileMappingA(4, 0, "SAFEDISC_ERROR_0000000F") && GetLastError() == 2);
@@ -239,7 +244,9 @@ static void protect_checks(void) {
   CHECK(!strcmp(protect_payload, "protect check=OutputDebugString:length-b:lasterror-1234 module=kernel32.dll"));
   SetLastError(7);
   CHECK(!OpenProcess(0x400, 0, 77) && GetLastError() == 2);
-  CHECK(!strcmp(protect_payload, "protect check=OpenProcess:pid-4d:access-400:self-0:error-2 module=kernel32.dll"));
+  CHECK(!strcmp(protect_payload, "protect check=OpenProcess:pid_hex-4d:access-400:self-0:error-2 module=kernel32.dll"));
+  CHECK(!OpenProcess(0x1f0fff, 0, 34) && GetLastError() == 2);
+  CHECK(!strcmp(protect_payload, "protect check=OpenProcess:pid_hex-22:access-1f0fff:self-0:error-2 module=kernel32.dll"));
   uint8_t buffer[16];
   DWORD done = 99;
   CHECK(!ReadProcessMemory((HANDLE)0x88, (void *)0x401000, buffer, sizeof(buffer), &done) && GetLastError() == 5 && !done);
@@ -250,7 +257,7 @@ static void protect_checks(void) {
   CHECK(!strcmp(protect_payload, "protect check=GetThreadContext:flags-10010:thread-fffffffe:error-0:dr7-400 module=kernel32.dll"));
   CHECK(!CloseHandle((HANDLE)0xbaadf00d) && GetLastError() == 6);
   CHECK(!strcmp(protect_payload, "protect check=CloseHandle:handle-baadf00d:error-6 module=kernel32.dll"));
-  CHECK(protect_calls - before == 8);
+  CHECK(protect_calls - before == 9);
   printf("PASS fx-safedisc round 6 KERNEL32 protection records (traced): mapping names, debug output, process, memory, "
          "context, invalid handle; records=%u\n", protect_calls);
 #else
