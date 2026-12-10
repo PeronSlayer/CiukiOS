@@ -47,7 +47,9 @@ def build_chain(tag, substitute=None):
     sources+=[ROOT/'apps/libdeskui'/n for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','v3.c')]
     sources+=[ROOT/'tests/host/desktop/fake.c',ROOT/'tests/host/desktop/modeseam_chain.c',ROOT/'tests/host/fullscreen_model_client.c']
     if substitute:
-        for name in ('client.c','win32_presenter.c'):
+        # input.c too: fx-hlmenu5's input.c calls desk_v3_gdi_screen, which the
+        # round 2 client.c does not define.
+        for name in ('client.c','input.c','win32_presenter.c'):
             target=work/('parent-'+name)
             target.write_text(subprocess.check_output(['git','show','735de4145:apps/desktop/'+name],cwd=ROOT,text=True))
             sources=[target if source==ROOT/'apps/desktop'/name else source for source in sources]
