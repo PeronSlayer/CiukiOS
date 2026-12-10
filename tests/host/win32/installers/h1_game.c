@@ -2765,7 +2765,7 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
         return 1;
     }
     case CIUKI_SYS_DISPLAY: {
-        if (a != CIUKI_DISPLAY_QUERY) { *out = -95; return 1; }
+        if (a != CIUKI_DISPLAY_QUERY && a != CIUKI_DISPLAY_REGISTRY_QUERY) { *out = -95; return 1; }
         struct ciuki_display_info *d = (void *)(uintptr_t)b;
         w32_fill(d, 0, sizeof(*d));
         d->version = CIUKI_DISPLAY_VERSION; d->size = sizeof(*d);

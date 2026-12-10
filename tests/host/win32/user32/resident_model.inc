@@ -1,4 +1,5 @@
 /* Independent native VRAM transport for production USER/GDI window tests. */
+static void (*resident_model_observe)(void); /* Every visible write, not only SHOW. */
 static BOOL resident_model_enabled,resident_model_refuse_offscreen,resident_model_refuse_primary;
 static DWORD resident_model_bpp, resident_model_shown, resident_model_serial;
 static unsigned resident_model_reads, resident_model_writes, resident_model_copies, resident_model_fills;
@@ -77,6 +78,7 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
       struct resident_model_surface previous=resident_model_surfaces[0];
       resident_model_surfaces[0]=*s;*s=previous;
     }
+    if (resident_model_observe) resident_model_observe();
     return 0;
   }
   struct resident_model_surface *from=q->operation==CIUKI_PRESENT2D_COPY ? resident_model_find(q->source) : 0;
@@ -99,6 +101,7 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
     else if (q->operation==CIUKI_PRESENT2D_FILL)
       for (DWORD x=0;x<q->width;x++) for (unsigned b=0;b<bytes;b++) dst[x*bytes+b]=(uint8_t)(q->colour>>(b*8));
   }
+  if (resident_model_observe) resident_model_observe();
   if (q->operation==CIUKI_PRESENT2D_COPY && q->primary && resident_model_race_target &&
       (!resident_model_race_source || q->source==resident_model_race_source)) {
     DWORD target=resident_model_race_target;resident_model_race_target=0;

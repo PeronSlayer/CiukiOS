@@ -1256,7 +1256,9 @@ static void restore_shell(void) {
  * field: the window's wire id, as a DESK_MOTION packet names it). Without a
  * capture USER reads through CIUKI_INPUT_LEASE_COVER_FD, which the kernel
  * answers only while the route is a COVER route, and delivers each record
- * to the window it names; with a capture or exclusive DirectInput the
+ * using the named window as the coordinate origin; input.c hit-tests the
+ * process's top-level windows and children. A GDI process route can therefore
+ * keep COVER while its pages and video windows change. With a capture or exclusive DirectInput the
  * fx-dinputdirect path is unchanged. lease_stash_cover: the stash was read
  * without a capture, so a released capture does not clear it. */
 #ifdef CIUKI_INPUT_LEASE_FD

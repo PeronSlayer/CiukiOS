@@ -53,7 +53,15 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
         struct ciuki_framebuffer_info fb;
         if (!d->display_info(d->display,&fb)) error=0;
     }
-    if (!error && acquire) {
+    /* A failed replacement can have restored the application through a
+     * new mapping. Its authenticated retained tuple is returned with the
+     * error; update it before resume/regrant, without reporting success. */
+    bool retained=error && acquire && d->v3_lease_state==1 && d->v3_lease_pid==pid &&
+        a.token==d->v3_lease_tuple.token && a.generation && a.mode==d->v3_lease_tuple.mode &&
+        a.surface.width==d->v3_lease_tuple.surface.width &&
+        a.surface.height==d->v3_lease_tuple.surface.height &&
+        a.surface.format==d->v3_lease_tuple.surface.format;
+    if (acquire && (!error || retained)) {
         d->v3_lease_tuple.token=a.token;d->v3_lease_tuple.generation=a.generation;
         d->v3_lease_tuple.mode=a.mode;d->v3_lease_tuple.scale=a.scale;
         d->v3_lease_tuple.surface=a.surface;

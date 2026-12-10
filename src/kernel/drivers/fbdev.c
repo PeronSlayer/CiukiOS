@@ -2722,10 +2722,10 @@ int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool exp
     void *neutral=vmm_replace_framebuffer(change_window,change_capacity,device.phys,bytes);
     if (!neutral) e=-ENOMEM;
     else {
-        /* Only rows inside the claimed span (all of them unless a
-         * neighbour's claim kept the extension out). */
-        for (unsigned y=0;y<scanout->height && (uint64_t)y*scanout->pitch+row<=bytes;y++)
-            memset((uint8_t *)neutral+y*scanout->pitch,0,(size_t)row);
+        /* Recovery can restore a larger desktop before the next setter.
+         * Clear the entire valid claimed span, including pixels outside
+         * both application layouts. Never touch a neighbouring claim. */
+        memset(neutral,0,bytes);
         framebuffer_write_drain();
         vmm_revoke_mmio(neutral,bytes);
     }

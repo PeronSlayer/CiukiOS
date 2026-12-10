@@ -293,6 +293,7 @@ COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
     return CLR_INVALID;
   paint(d, p.x, p.y, c, 0, 0);
   gdi_damage(d, (RECT){p.x, p.y, p.x + 1, p.y + 1});
+  if (!gdi_resident_flush(gdi_target_raw(d))) return CLR_INVALID;
   struct w32_dib *s=gdi_target(d);
   return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }

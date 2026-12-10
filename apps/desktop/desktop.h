@@ -2104,6 +2104,7 @@ void desk_pointer_wake(struct desktop *);
 int desk_same_app_thread(const struct desktop *, int, int);
 void desk_v3_restack(struct desktop *);
 void desk_v3_present_update(struct desktop *);
+int desk_v3_gdi_screen(const struct desktop *);
 int ciuki_win32_presenter_pause(struct desktop *, int);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);

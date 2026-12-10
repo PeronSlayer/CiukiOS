@@ -63,6 +63,8 @@ static unsigned palette_loads;
 int biosvm_video_palette(unsigned first,unsigned count,const uint8_t *bgr0)
 { assert(first+count<=256 && bgr0);palette_loads++;return 0; }
 static unsigned begins,sets,ends,completes;
+static unsigned recovery_fault;
+static bool inspect_return_black;
 static bool begun,own_session_refused;
 static uint16_t refuse_set,unsupported;
 static uint32_t preclear_limit; /* bytes of the next frame the pre-clear owns; 0: all */
@@ -102,12 +104,22 @@ static int r2_set(uint16_t id)
     return 0;
 }
 static int r2_end(void)
-{ assert(begun && suspended && switching);begun=false;ends++;return 0; }
+{
+    assert(begun && suspended && switching);
+    if(inspect_return_black)for(unsigned i=0;i<present_previous.size;i++)assert(!((uint8_t *)window)[i]);
+    begun=false;ends++;return 0;
+}
+static int r3_publish(struct fb_device *out)
+{
+    if(target==0x111 && recovery_fault==2){recovery_fault=0;return -EIO;}
+    if(target==0x111 && recovery_fault==3){recovery_fault=0;fail_framebuffer_claim=true;}
+    return publish_mode(out);
+}
 static void r2_complete(bool ok) { assert(!begun && ok);completes++; }
 static const struct display_mode_provider r2_modes={.supported=r2_supported,.prepare=r2_prepare,
-    .begin=r2_begin,.set_mode=r2_set,.end=r2_end,.complete=r2_complete,.publish=publish_mode};
+    .begin=r2_begin,.set_mode=r2_set,.end=r2_end,.complete=r2_complete,.publish=r3_publish};
 static const struct display_mode_provider r2_own={.supported=r2_supported,.prepare=r2_prepare,
-    .begin=r2_begin,.set_mode=r2_set,.end=r2_end,.complete=r2_complete,.publish=publish_mode,
+    .begin=r2_begin,.set_mode=r2_set,.end=r2_end,.complete=r2_complete,.publish=r3_publish,
     .switch_supported=r2_switch_supported};
 static void r2_initialize(const struct display_mode_provider *p)
 {
@@ -212,7 +224,10 @@ static void finish_case(const char *name,unsigned sets,unsigned composes)
     if(display_present_active())control(W32_DISPLAY_REVOKE,0);
     tuple=(struct ciuki_w32_display_args){0};
 }
-int main(int argc,char **argv)
+#ifndef MODESEAM_TEST_MAIN
+#define MODESEAM_TEST_MAIN main
+#endif
+int MODESEAM_TEST_MAIN(int argc,char **argv)
 {
     assert(argc>=2);
     if(argc==4){
@@ -302,6 +317,58 @@ int main(int argc,char **argv)
         request(0x117);
         assert(!desktop_sets && display_present_active());
         finish_case("grace-gap",1,0);
+    }else if(!strcmp(argv[1],"r3-registry")){
+        r2_initialize(&r2_modes);request(0x111);
+        struct ciuki_display_info query={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(query)};
+        struct trap_frame tf={.ebx=CIUKI_DISPLAY_REGISTRY_QUERY,.ecx=16};
+        memcpy(user+16,&query,8);assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
+        assert(query.width==1024 && query.height==768 && query.bpp==32);
+        revoke_to_desktop();display_frame_complete(device.generation,true);
+        assert(!display_set(&desktop,0x117));display_frame_complete(device.generation,true);
+        memcpy(user+16,&query,8);assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
+        assert(query.width==1024 && query.height==768 && query.bpp==16);
+        puts("PASS fx-modeseam r3-registry: authoritative saved desktop during lease, current desktop after Display Properties");
+    }else if(!strcmp(argv[1],"r3-selftest")){
+        r2_initialize(&r2_modes);prepare_failure=true;
+        struct display_lease_selftest result;
+        assert(display_present_selftest(0x105,1,&result));
+        assert(result.set && !result.restore && !result.resume && !suspended);
+        assert(!begins && !ends && !begun && !present_provider && !delegated_saved);
+        assert(!display_fullscreen_active() && !display_present_active());
+        prepare_failure=false;display_frame_complete(device.generation,true);
+        request(0x117);revoke_to_desktop();desktop_mode_changes();
+        puts("PASS fx-modeseam r3-selftest: failed entry restoration never begins a provider, no saved session, later lease works");
+    }else if(!strncmp(argv[1],"r3-recover-",11)){
+        r2_initialize(&r2_modes);request(0x117);
+        uint32_t old=tuple.token,gen=tuple.generation;
+        const char *fault=argv[1]+11;
+        if(!strcmp(fault,"refuse"))refuse_set=0x111;
+        else if(!strcmp(fault,"publish"))recovery_fault=2;
+        else if(!strcmp(fault,"commit"))recovery_fault=3;
+        else if(!strcmp(fault,"prepare")){refuse_set=0x111;prepare_failure=true;}
+        else assert(0);
+        fail_selected_mode=0x111;
+        struct ciuki_w32_display_args failed=request_args(0x111);
+        struct proc_thread thread={.process=&desktop};
+        assert(!w32_display_call(&thread,&failed) && failed.error==EIO);
+        assert(device.present && device.mode_id==0x117 && device.width==1024 && device.bpp==16);
+        assert(display_present_active() && suspended && begun && present_provider && delegated_saved);
+        assert(begins==2 && ends==1 && completes==1 && present_previous.mode_id==0x118);
+        assert(failed.token==old && failed.generation==device.generation && failed.generation!=gen);
+        assert(failed.mode==0x117 && failed.surface.width==1024);
+        tuple=failed;tuple.error=0;
+        control(W32_DISPLAY_COMPOSE,0); /* desktop resumes with recovered generation */
+        fail_selected_mode=refuse_set=0;prepare_failure=false;
+        request(0x111);revoke_to_desktop();desktop_mode_changes();
+        printf("PASS fx-modeseam %s: failed change keeps application and live tuple after ownership change, resume/regrant/exit work\n",argv[1]);
+    }else if(!strcmp(argv[1],"r3-black")){
+        r2_initialize(&r2_modes);request(0x111);
+        memset(window,0x55,present_previous.size);
+        inspect_return_black=true;refuse_set=0x117;
+        request(0x117); /* end inspects larger desktop before firmware fallback */
+        inspect_return_black=false;
+        revoke_to_desktop();
+        puts("PASS fx-modeseam r3-black: larger restored desktop is black inside end, before fallback");
     }else if(!strcmp(argv[1],"h1-desktop-mode")){
         /* Review H1: Half-Life at 32 bpp on the 1024x768x32 desktop, or a
          * Quake III vid_restart into it, is the game's next mode. */

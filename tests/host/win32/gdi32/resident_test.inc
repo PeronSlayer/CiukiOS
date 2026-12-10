@@ -138,6 +138,24 @@ static void resident_gdi_test(void) {
   assert(resident_read_rect.left==3 && resident_read_rect.top==2 && resident_read_rect.right==11 && resident_read_rect.bottom==8);
   assert(!memcmp(shadow2,gpu2,sizeof(gpu2))); /* staging and VRAM agree everywhere */
   assert(GetPixel(wdc,0,0)==RGB(0x11,0x11,0x11) && resident_reads==reads+1);
+  /* A clipped bitmap/text primitive has many raster pieces but needs one
+   * resident upload, before the next API can copy or display its pixels. */
+  HRGN stripes=CreateRectRgn(0,0,0,0);
+  for(int x=0;x<16;x+=2) {
+    HRGN one=CreateRectRgn(x,0,x+1,12);
+    assert(one && CombineRgn(stripes,stripes,one,2));DeleteObject(one);
+  }
+  assert(SelectClipRgn(wdc,stripes));
+  uint8_t before_batch[sizeof(gpu2)];memcpy(before_batch,gpu2,sizeof(gpu2));
+  unsigned batch_writes=resident_writes;
+  assert(PatBlt(wdc,0,0,16,12,0x00550009 /* DSTINVERT */));
+  printf("TRACE fx-hlmenu5 raster fragments=8 uploads=%u\n",resident_writes-batch_writes);
+  assert(resident_writes==batch_writes+1);
+  for(unsigned y=0;y<12;y++)for(unsigned x=0;x<16;x++)for(unsigned c=0;c<3;c++)
+    assert(gpu2[y*64+x*4+c]==(uint8_t)(before_batch[y*64+x*4+c]^(x%2 ? 0 : 255)));
+  assert(!memcmp(shadow2,gpu2,sizeof(gpu2)));
+  assert(SelectClipRgn(wdc,0));DeleteObject(stripes);
+  puts("PASS fx-hlmenu5 resident raster: eight clipped pieces, one upload, independent pixels");
   assert(w32_gdi_resident_surface(&window,0,0) && w32_gdi_resident_surface(&other,0,0));
   assert(DeleteDC(wdc) && DeleteDC(odc));
   assert(DeleteObject(b) && DeleteDC(dc));

@@ -1351,7 +1351,7 @@ DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
     d->bounds = (RECT){0, 0, 0, 0};
   return result;
 }
-static void resident_damage(void *s, const RECT *r) { gdi_resident_written(s,r); }
+static void resident_damage(void *s, const RECT *r) { gdi_resident_damage(s,r); }
 void gdi_damage(struct dc *d, RECT r) {
   struct w32_dib *target=gdi_target_raw(d);
   if (target) gdi_clip_rects(d,r,resident_damage,target);

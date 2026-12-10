@@ -69,6 +69,7 @@ class LeaseInputTests(unittest.TestCase):
         self.assertIn('lease input: PASS fx-w32wake round 3 (PS/2 hand-off with the work ring full', result.stdout)
         # fx-hlmenu4 round 4 (review F2): a tablet's motion during the route ends the route's position.
         self.assertIn('lease input: PASS fx-hlmenu4 round 4 absolute pointer', result.stdout)
+        self.assertIn('lease input: PASS fx-hlmenu5 geometry', result.stdout)
         self.assertIn(', 0 failures', result.stdout)
 
     def test_desktop_lease_turn(self):

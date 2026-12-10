@@ -154,7 +154,7 @@ int wsprintfA(char *out, const char *format, ...) {
     assert(n > 0 && n < 240); return n;
 }
 static DWORD gate(DWORD call, DWORD op, DWORD address, DWORD unused) {
-    assert(call == CIUKI_SYS_DISPLAY && op == CIUKI_DISPLAY_QUERY && address == 1 && !unused);
+    assert(call == CIUKI_SYS_DISPLAY && (op == CIUKI_DISPLAY_QUERY || op == CIUKI_DISPLAY_REGISTRY_QUERY) && address == 1 && !unused);
     struct ciuki_display_info *d = query_pointer;
     d->width = 1024; d->height = 768; d->bpp = desktop_bpp_now; d->mode_count = 4;
     d->modes[0] = (struct ciuki_display_mode){.width = 640, .height = 480, .bpp = 16};

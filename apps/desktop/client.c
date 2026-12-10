@@ -7206,58 +7206,37 @@ static void lease_drawable_select(struct desktop *d)
         else if (!d->v3_lease_drawable) d->v3_lease_drawable=fallback;
     }
 }
-/* fx-hlblack3: a window the lease holder's own USER puts on the leased
- * screen. On Windows 98 a full-screen program that draws with GDI has one
- * screen surface: its dialogs and message boxes are ordinary windows GDI
- * draws on the same primary, with no change of display owner (Microsoft
- * Learn, IDirectDraw7::GetGDISurface: "the surface memory that GDI is
- * treating as the primary surface"; SetCooperativeLevel: GDI output goes to
- * the primary surface). USER's exclusive GDI presenter does that here for a
- * 16- or 32-bit lease: it composes every visible top-level window of the
- * holder onto the leased screen, each kept in video memory and copied by
- * the engine (sdk/win32/user32/display.c gdi_compose,
- * resident_windows_update), and input.c lease_cover_why already treats such
- * a window as part of the leased screen ("only that program's windows are
- * shown on it ... USER's exclusive GDI presenter for its own dialogs").
- * fx-u13glerror (upd13c) made every window above the drawable pause the
- * lease, the holder's own included: the kernel then forgets the lease's
- * resident storage and shows row 0, which a resident lease never wrote
- * (black), and the desktop composes the whole session in the leased mode.
- * Trial upd13g, the Half-Life launcher's quit confirmation (640x480x16):
- * "present_lease=compose ... desktop=1", then "[desktop] turn-cost ...
- * frames=0" for the 2 s the dialog was open (the same in upd13f, four
- * times): a black screen, the dialog never drawn. That pause stays for what
- * USER cannot show: a ChangeDisplaySettings mode with an OpenGL drawable
- * (Quake III's error console, fx-u13glerror), a GPU-owned drawable, an 8-bit
- * lease (USER leaves those to their program's palette), another process's
- * window, a system dialog, a hidden or minimised drawable.
- *
- * fx-hlquit: a ChangeDisplaySettings mode whose drawable is a plain GDI
- * window is the same case. Trial upd13m (boot 137): Half-Life's launcher
- * takes 640x480x16 with DirectDraw at its first start (the lease is the
- * launcher window's: its dialogs were shown, "gdi-resident-window
- * hwnd=... size=318x198x16") and with ChangeDisplaySettings when the game
- * returns to it (the lease is USER's private carrier, "cds-ready"; the
- * launcher is the drawable by its size, and USER's GDI presenter shows it,
- * "gdi-primary hwnd=59393"). Its quit confirmation then paused the lease
- * ("present_lease=compose ... desktop=1"), USER's own frame for it was
- * refused ("gdi-refused-partial ... error=11", the kernel's answer to the
- * holder during a composition) and the dialog was never drawn. A drawable
- * that never took the frame tuple (no BORROW, not the lease's own window,
- * not GPU-owned) has no DirectDraw or OpenGL presenter: what the leased
- * screen shows of it is USER's GDI composition, which includes every
- * visible top-level window of the process. Windows of the drawable's own
- * GUI thread (its dialogs, menus, drop-downs) stay there; a window of
- * another thread of the program (Quake III's error console beside its
- * OpenGL window, fx-u13glerror) keeps the composition, and so does every
- * window above a drawable that borrowed or holds the tuple. */
-static int lease_holder_presents(const struct desktop *d, const struct desk_client *c, const struct desk_client *q)
+/* USER draws all windows of a GDI mode's process on its screen. A hidden
+ * renderer may leave its own thread's menu visible before replacing the
+ * mode; that menu is already the picture, not a reason to hold black. A
+ * different-thread console beside a GPU/borrowed renderer keeps the
+ * retained-mode desktop composition path. */
+int desk_v3_gdi_screen(const struct desktop *d)
 {
-    if ((d->v3_lease_bpp!=16 && d->v3_lease_bpp!=32) || c->gpu_state || c->v3_cds_borrower ||
-        q->pid!=d->v3_lease_pid || q->version!=DESK_V3_VERSION || q->internal || q->gpu_state) return 0;
-    if (!d->v3_lease_cds) return c->window_id==d->v3_lease_window;
-    return c->window_id!=d->v3_lease_window && c->pid==d->v3_lease_pid && c->version==DESK_V3_VERSION &&
-        !c->internal && c->v3_win32_tid && q->v3_win32_tid==c->v3_win32_tid;
+    if (d->v3_lease_state!=1 || (d->v3_lease_bpp!=16 && d->v3_lease_bpp!=32)) return 0;
+    int i=desk_window_slot(d,d->v3_lease_drawable);
+    if (i<0) {
+        int holder=desk_window_slot(d,d->v3_lease_window);
+        return holder>=0 && d->clients[holder].v3_lease_cds==2u;
+    }
+    const struct desk_client *c=&d->clients[i];
+    if (c->version!=DESK_V3_VERSION || c->internal || !c->v3_win32_tid) return 0;
+    if (!c->gpu_state && !c->v3_cds_borrower &&
+        !(d->v3_lease_cds && c->window_id==d->v3_lease_window)) return 1;
+    if (desk_scene_visible(d,c)) return 0;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *q=&d->clients[k];
+        if (k!=i && q->window_id!=d->v3_lease_window && q->pid==d->v3_lease_pid &&
+            q->version==DESK_V3_VERSION && !q->internal && !q->gpu_state && !q->v3_cds_borrower &&
+            desk_same_app_thread(d,k,i) && q->window && !q->minimized &&
+            !(q->native_flags&DESK_NATIVE_DETACHED)) return 1;
+    }
+    return 0;
+}
+static int lease_holder_presents(const struct desktop *d, const struct desk_client *q)
+{
+    return desk_v3_gdi_screen(d) && q->pid==d->v3_lease_pid &&
+        q->version==DESK_V3_VERSION && !q->internal && !q->gpu_state;
 }
 #pragma weak desk_lease_compose_record
 #pragma weak desk_lease_pointer_retire
@@ -7270,7 +7249,6 @@ int desk_v3_mode_hold(struct desktop *d, int released)
         d->v3_mode_black_pending=error!=0;
         uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
         d->v3_mode_hold_until=now+(uint64_t)W32_DISPLAY_GRACE_MS*1000000ull;
-        if (desk_lease_pointer_retire) desk_lease_pointer_retire(d);
         fprintf(stderr,"[win32] display transition=hold pid=%u token=%u cause=%s grace_ms=1500 mode_sets=0 desktop_composes=0\n",
             d->v3_lease_pid,d->v3_lease_tuple.token,released ? "release" : "hide");
     }
@@ -7291,19 +7269,20 @@ static void lease_composed_set(struct desktop *d, int pause)
     d->hw_cursor=d->hw_cursor_shown=0; d->cursor_dirty=1;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
 }
-/* fx-u13glerror, fx-modeseam review M1: a shown window composed in the held
- * mode while the lease drawable i is hidden: a window of the holder process
- * (of another GUI thread unless own_thread) or a system dialog. */
-static int hidden_companion(const struct desktop *d, int i, int own_thread)
+/* Bit 1: a holder window USER presents; bit 2: a system dialog or an
+ * independent renderer console requiring retained-mode desktop composition.
+ * A shown page waiting for its first paint keeps the previous picture too. */
+static int hidden_companion(const struct desktop *d, int i)
 {
+    int result=0, gdi=desk_v3_gdi_screen(d);
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *q=&d->clients[k];
-        if (k!=i && q->window_id!=d->v3_lease_window &&
-            ((q->pid==d->v3_lease_pid && (own_thread || !desk_same_app_thread(d,k,i))) || system_dialog(q)) &&
-            desk_scene_visible(d,q))
-            return 1;
+        if (k==i || q->window_id==d->v3_lease_window || !q->window) continue;
+        if ((system_dialog(q) || (q->v3_style&DESK_V3_SYSTEM_MODAL)) && desk_scene_visible(d,q)) result|=2;
+        else if (q->pid==d->v3_lease_pid && !q->internal && !q->minimized &&
+            !(q->native_flags&DESK_NATIVE_DETACHED) && (gdi || desk_scene_visible(d,q))) result|=gdi ? 1 : 2;
     }
-    return 0;
+    return result;
 }
 void desk_v3_present_update(struct desktop *d)
 {
@@ -7312,24 +7291,13 @@ void desk_v3_present_update(struct desktop *d)
         uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
         if (now>=d->v3_mode_hold_until) {
             int h=d->v3_mode_released || !d->v3_lease_drawable ? -1 : desk_window_slot(d,d->v3_lease_drawable);
-            if (h>=0 && !desk_scene_visible(d,&d->clients[h]) && hidden_companion(d,h,1)) {
-                /* Review M1: the grace ran out with no new mode while a
-                 * window of the program stays visible (one of the hidden
-                 * drawable's own thread: a menu or console it keeps showing).
-                 * Hiding a window ends neither a ChangeDisplaySettings mode
-                 * nor DirectDraw exclusive mode: compose that window in the
-                 * program's mode and keep the lease. No new hold until the
-                 * drawable shows again or the mode changes (no black/expire
-                 * cycle). A tuple the kernel already retired revokes below. */
-                int e=d->v3_present_pause(d,1);
-                if (e==-EBUSY || e==-EAGAIN) return;   /* the loop retries: the deadline has passed */
-                if (!e) {
-                    d->v3_mode_hold_until=0; d->v3_mode_black_pending=0; d->v3_mode_hold_spent=1;
-                    fprintf(stderr,"[win32] display transition=hold-expire pid=%u token=%u cause=hide grace_ms=%u outcome=compose\n",
-                        d->v3_lease_pid,d->v3_lease_tuple.token,(unsigned)W32_DISPLAY_GRACE_MS);
-                    lease_composed_set(d,1);
-                    return;
-                }
+            if (h>=0 && !desk_scene_visible(d,&d->clients[h]) && hidden_companion(d,h)) {
+                int pause=(hidden_companion(d,h)&2)!=0;
+                int e=d->v3_present_pause(d,pause);
+                if (e) return;
+                d->v3_mode_hold_until=0; d->v3_mode_black_pending=0;
+                lease_composed_set(d,pause);
+                return;
             }
             /* Review M1: the application left full screen (its windows
              * stayed hidden, or it released its mode, with no new request
@@ -7355,30 +7323,17 @@ void desk_v3_present_update(struct desktop *d)
     int i=desk_window_slot(d,d->v3_lease_drawable);
     if (i<0) return;
     const struct desk_client *c=&d->clients[i];
-    /* A hidden drawable (creation, a renderer restart, shutdown, the next
-     * mode of the same program) has no frame to compose. fx-modeseam: the
-     * screen goes black, fenced, for at most W32_DISPLAY_GRACE_MS; a new
-     * request from the program replaces the mode in place, else the hold
-     * expires and the desktop returns. Review M1 (fx-u13glerror): a window
-     * of another thread of the program (Quake III's error console beside its
-     * hidden OpenGL window) or a system dialog is independent of the
-     * drawable and is composed at once, as before fx-modeseam. Windows of
-     * the drawable's own GUI thread are not: they belong to its next mode
-     * (Half-Life 1.1.1.0 shows its menu dialog, then hides its game window,
-     * both on one thread, before ChangeDisplaySettings 640x480: trial boot
-     * 162), and composing them at once showed that dialog over the desktop.
-     * They are composed in the program's mode when the hold expires with
-     * them still shown (no new mode came: they are the program's picture). */
-    int visible=desk_scene_visible(d,c), pause=0;
-    if (visible) d->v3_mode_hold_spent=0;
-    else pause=hidden_companion(d,i,d->v3_mode_hold_spent!=0);
+    /* A visible GDI companion is already the program's screen. No grace
+     * period or composition of the desktop for its page changes. */
+    int visible=desk_scene_visible(d,c);
+    int companions=visible ? 0 : hidden_companion(d,i), pause=(companions&2)!=0;
     for (int k=0;visible && !pause && k<DESK_CLIENTS;k++) {
         const struct desk_client *q=&d->clients[k];
-        if (k!=i && q->window_id!=d->v3_lease_window && q->order>c->order && !lease_holder_presents(d,c,q) &&
+        if (k!=i && q->window_id!=d->v3_lease_window && q->order>c->order && !lease_holder_presents(d,q) &&
             desk_scene_visible(d,q))
             pause=1;
     }
-    if (!visible && !pause && d->v3_present_pause) {
+    if (!visible && !pause && !companions && d->v3_present_pause) {
         (void)desk_v3_mode_hold(d,0);
         return;
     }
@@ -7389,7 +7344,7 @@ void desk_v3_present_update(struct desktop *d)
          * to either state; the hold's deadline stays until it accepted. */
         if (d->v3_present_pause(d,pause)) return;
         d->v3_mode_hold_until=0; d->v3_mode_black_pending=0;
-        if (!pause) { d->v3_lease_composed=0; return; }
+        if (!pause) { d->v3_lease_composed=0; d->lease_route_generation=0; return; }
         accepted=1;
     }
     if (!accepted && pause==!!d->v3_lease_composed) return;
@@ -7559,8 +7514,8 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
     struct desk_client *c=&d->clients[i]; int error=0;
     uint32_t action=p->flags&DESK_V3_LEASE_ACTION;   /* fx-alttab: KEEP_WINDOW rides on a request */
     if (action==DESK_V3_LEASE_BORROW) {
-        if (d->v3_lease_state!=1 || !d->v3_lease_cds || c->pid!=d->v3_lease_pid ||
-            c->window_id==d->v3_lease_window ||
+        if (d->v3_lease_state!=1 || c->pid!=d->v3_lease_pid ||
+            (!d->v3_lease_cds && c->window_id!=d->v3_lease_window) ||
             p->width!=d->v3_lease_w || p->height!=d->v3_lease_h || p->bpp!=d->v3_lease_bpp) return -EINVAL;
         c->v3_cds_borrower=1;
         d->v3_lease_drawable=c->window_id;
@@ -7611,11 +7566,24 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
     else {
         int replacing=d->v3_lease_state==1;
         int previous=replacing ? desk_window_slot(d,d->v3_lease_window) : -1;
+        struct desk_lease_tuple previous_tuple=d->v3_lease_tuple;
         if (!++d->v3_lease_generation) ++d->v3_lease_generation;
         d->v3_lease_error=0;
         d->v3_transition_sets=0;
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
+        if (error && replacing) {
+            /* Mode selection supplied the requested native dimensions. The
+             * retained tuple still describes the previous application. */
+            d->v3_lease_tuple.native_width=previous_tuple.native_width;
+            d->v3_lease_tuple.native_height=previous_tuple.native_height;
+            d->v3_lease_tuple.native_bpp=previous_tuple.native_bpp;
+        }
+        if (error && replacing && previous>=0 && d->v3_lease_tuple.generation!=previous_tuple.generation)
+            v3_lease_event(d,previous,1); /* recovery republished the application's old mode */
         if (!error) {
+            /* Borrowing names a drawable of this tuple, not of a later mode. */
+            for (int k=0;k<DESK_CLIENTS;k++)
+                if (d->clients[k].pid==c->pid) d->clients[k].v3_cds_borrower=0;
             if (replacing && desk_lease_pointer_retire) desk_lease_pointer_retire(d);
             if (previous>=0 && previous!=i) {
                 d->clients[previous].v3_lease_wanted=0;

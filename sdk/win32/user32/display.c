@@ -51,7 +51,6 @@ struct cached {
 static struct cached cached[U32_WINDOWS];
 static struct {
   BOOL active, changing;
-  BOOL registry_valid;
   DWORD width, height, bpp;
   DWORD registry_width, registry_height, registry_bpp;
   HWND carrier;
@@ -510,7 +509,7 @@ int32_t W32API w32_user_display_clip(uintptr_t hwnd, RECT *out, DWORD *count) {
  * window that probes extensions) never qualifies, so it never changes the
  * display mode. */
 static BOOL display_query(struct ciuki_display_info *d);
-static void registry_capture(void);
+static BOOL registry_capture(void);
 BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   if (!w || w->lease_failed || w->parent || w->destroying || (w->style & WS_CAPTION) ||
       !(w->style & WS_POPUP))
@@ -611,6 +610,13 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   }
   w->lease_failed = 0;
   w->lease_cds = cds_mode.active && w->handle != cds_mode.carrier;
+  if (w->pixel_format) {
+    /* A direct OpenGL grant also names its frame drawable. This lets the
+     * desktop distinguish its error console from a GDI mode's own pages. */
+    uint8_t borrow[16]; desk_put32(borrow,DESK_V3_LEASE_BORROW);
+    desk_put32(borrow+4,width);desk_put32(borrow+8,height);desk_put32(borrow+12,bpp);
+    if (!u32_wire(w,DESK_V3_LEASE,borrow,sizeof(borrow),-1)) return DD_EXCLUSIVE;
+  }
   display_record("lease",w->handle,width,height,bpp,(LONG)w->lease.active,0);
   *out = w->lease; u32_display_cache(); return 0;
 }
@@ -741,8 +747,8 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
  * DirectDraw and OpenGL presenters use:
  *  - a lease no DirectDraw/OpenGL frame has reached yet gets one complete
  *    composition (black, then this process's visible top-level windows
- *    bottom to top) 250 ms after the grant, so a GL or DirectDraw program
- *    keeps presenting its own first frame;
+ *    bottom to top) once its visible update is painted; a selected GL
+ *    front stays with its renderer;
  *  - afterwards only the rectangles GDI drew are sent, as partial frames
  *    over what is on the screen, the way GDI writes only the pixels it
  *    paints on a Windows 98 primary surface.
@@ -750,7 +756,6 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
  * palette). The trial log showed 10 s of an uncomposed 640x480 mode until
  * the kernel's first-frame watchdog revoked the launcher's lease. */
 #define GDI_RECTS 8
-#define GDI_GRACE_MS 250
 /* fx-hlfix: a refused GDI frame is retried after one frame interval, never
  * on the next flush (a PeekMessage loop flushes hundreds of times a second),
  * and a generation whose frames keep failing stops composing until the next
@@ -1126,6 +1131,16 @@ static BOOL primary_qualifies(struct u32_window *w) {
       !u32_gdi->copy ||
       !gdi_lease(&l) || l.token != gdi.token || l.generation != gdi.generation)
     return 0;
+  /* A tree's erase and control paints are separate GDI calls. Keep its
+   * accelerated window backing offscreen until that update is complete;
+   * otherwise engine FILL/WRITE changes the visible primary before the
+   * paint hold can reach FRAME. Single-window frame blitters keep the
+   * direct resident-primary path, and RAM primaries are already buffered. */
+  if (gdi.resident_id) for (UINT i=0;i<u32_window_end;i++) {
+    const struct u32_window *child=&u32_windows[i];
+    if (child->handle && child->parent==w->handle && !child->destroying &&
+        (child->style&WS_VISIBLE) && !(child->style&WS_MINIMIZE)) return 0;
+  }
   POINT o = u32_surface_origin(w);
   if (o.x || o.y || w->surface.width != gdi.width || w->surface.height != gdi.height)
     return 0;
@@ -1394,8 +1409,8 @@ BOOL u32_display_gpu_handoff(void) {
  * keeps a DC's visible region: dlls/win32u/dce.c recomputes it
  * (update_visible_region) only from update_dc when the DC is dirty, and
  * invalidate_dce ("called from SetWindowPos()") marks it dirty; a paint alone
- * reuses it. A child window counts only by its existence: every loop of
- * primary_qualifies skips children. */
+ * reuses it. Visible controls also select retained backing, so child
+ * visibility/destruction and resident-primary availability are inputs too. */
 struct primary_input {
   HWND handle, parent;
   const void *pixels, *menu;
@@ -1408,7 +1423,7 @@ struct primary_input {
 static struct primary_input primary_inputs[U32_WINDOWS];
 static struct {
   UINT end;
-  BOOL leased, halted, resident_windows;
+  BOOL leased, halted, resident_windows, resident_primary;
   DWORD token, generation, width, height, bpp;
   const void *pixels, *ops;
   HWND peer; /* fx-ddrawtop round 2: the composition order's foreground peer */
@@ -1430,11 +1445,12 @@ static BOOL primary_inputs_changed(void) {
   }
   if (primary_state.end != u32_window_end || primary_state.leased != gdi_leased ||
       primary_state.halted != gdi.halted || primary_state.resident_windows != resident ||
+      primary_state.resident_primary != (gdi.resident_id!=0) ||
       primary_state.token != gdi.token || primary_state.generation != gdi.generation ||
       primary_state.width != gdi.width || primary_state.height != gdi.height || primary_state.bpp != gdi.bpp ||
       primary_state.pixels != gdi.pixels || primary_state.ops != (const void *)u32_gdi) {
     primary_state.end = u32_window_end; primary_state.leased = gdi_leased; primary_state.halted = gdi.halted;
-    primary_state.resident_windows = resident; primary_state.token = gdi.token; primary_state.generation = gdi.generation;
+    primary_state.resident_windows = resident; primary_state.resident_primary = gdi.resident_id!=0; primary_state.token = gdi.token; primary_state.generation = gdi.generation;
     primary_state.width = gdi.width; primary_state.height = gdi.height; primary_state.bpp = gdi.bpp;
     primary_state.pixels = gdi.pixels; primary_state.ops = u32_gdi;
     changed = 1;
@@ -1444,6 +1460,7 @@ static BOOL primary_inputs_changed(void) {
     struct primary_input now;
     w32_fill(&now, 0, sizeof(now));
     now.handle = w->handle; now.parent = w->parent;
+    if (w->handle) { now.style=w->style;now.destroying=w->destroying; }
     if (w->handle && !w->parent) {
       now.pixels = w->surface.pixels; now.menu = w->menu; now.rect = w->rect; now.drawn = w->drawn; now.z = w->z;
       now.style = w->style; now.exstyle = w->exstyle; now.width = w->surface.width; now.height = w->surface.height;
@@ -2194,6 +2211,7 @@ void u32_display_gdi_present(void) {
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
   if (gdi.full && !app && gdi_gl_front()) { primary_leave(); return; }
+  if (!u32_paint_ready()) return;
   if (desktop_composes()) return; /* fx-hlblack2: the desktop shows the window surfaces */
   if (!resident_begin() && gdi.resident_id) return;
   if (gdi.resident_lost) resident_recover();
@@ -2209,9 +2227,8 @@ void u32_display_gdi_present(void) {
     return; /* nothing is composed before the retry is due */
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
   if (gdi.full && !app) {
-    /* A program that presents its own frames within the grace period
-     * keeps the screen for its first frame. */
-    if (!gdi.damaged || (int32_t)(u32_ticks() - gdi.granted) < GDI_GRACE_MS)
+    /* A completed GDI update is already the program's picture. */
+    if (!gdi.damaged)
       return;
     if (primary_root && !primary_swap(&screen))
       primary_leave(); /* compose from the window surface instead */
@@ -2289,13 +2306,16 @@ DWORD u32_display_gdi_due(void) {
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation;
   if (gdi.full && !app && gdi_gl_front())
     return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
+  if (!u32_paint_ready()) return u32_paint_hold_due();
   DWORD now = u32_ticks(), at;
   if (gdi.composed) /* fx-hlblack2: notice the end of the desktop's composition without another event */
     at = gdi.probe_at + COMPOSE_POLL_MS;
+  else if (gdi.resident_refused && !app && (gdi.resident_error==11 || gdi.resident_error==16))
+    at = gdi.resident_due; /* A RAM first frame does not cancel late accelerator admission. */
   else if (gdi.retry && (gdi.n || gdi.full))
     at = gdi.retry_at;
   else if (gdi.full && gdi.damaged && !app)
-    at = gdi.granted + GDI_GRACE_MS;
+    at = now;
   else
     return 0xffffffffu;
   int32_t left = (int32_t)(at - now);
@@ -2373,12 +2393,12 @@ static BOOL mode_valid(const struct ciuki_display_info *d, DWORD w, DWORD h, DWO
 static DWORD desktop_bpp(const struct ciuki_display_info *d) {
   return d->bpp == 8 || d->bpp == 16 ? d->bpp : 32;
 }
-static void registry_capture(void) {
-  if(cds_mode.registry_valid)return;
-  struct ciuki_display_info d;
-  if(!display_query(&d))return;
+static BOOL registry_capture(void) {
+  struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
+  if((int32_t)u32_backend.gate(CIUKI_SYS_DISPLAY,CIUKI_DISPLAY_REGISTRY_QUERY,U32_PTR(&d),0) ||
+      !d.width || !d.height)return 0;
   cds_mode.registry_width=d.width;cds_mode.registry_height=d.height;cds_mode.registry_bpp=desktop_bpp(&d);
-  cds_mode.registry_valid=1;
+  return 1;
 }
 static void cds_release(void) {
   BOOL changing = cds_mode.changing;
@@ -2426,6 +2446,7 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   if (!dm) {
     BOOL changed=cds_mode.active;
     if (!(flags & CDS_TEST_)) {
+      if (changed && !registry_capture()) return DISP_FAILED; /* query before releasing the held mode */
       cds_release();
       if (changed) SendNotifyMessageA((HWND)(uintptr_t)0xffff,0x7e,cds_mode.registry_bpp,
           (LPARAM)(cds_mode.registry_height<<16|cds_mode.registry_width));
@@ -2630,7 +2651,7 @@ BOOL W32API w32_user_display_mode(DWORD *out) {
 }
 /* ENUM_CURRENT_SETTINGS (-1) is the program's full-screen mode while one is
  * set, else the physical mode; ENUM_REGISTRY_SETTINGS (-2) the desktop's
- * physical mode; 0, 1, ... the modes ChangeDisplaySettings accepts, by
+ * registry mode; 0, 1, ... the modes ChangeDisplaySettings accepts, by
  * bits per pixel, then width, then height, each reported at 60 Hz. */
 static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const struct devmode_layout *l) {
   U32_GUARD;
@@ -2644,7 +2665,10 @@ static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const st
   DWORD w = 0, h = 0, bpp = 0;
   if (index == 0xffffffffu && cds_mode.active) {
     w = cds_mode.width; h = cds_mode.height; bpp = cds_mode.bpp;
-  } else if (index == 0xffffffffu || index == 0xfffffffeu) {
+  } else if (index == 0xfffffffeu) {
+    if (!registry_capture()) return u32_fail(31);
+    w=cds_mode.registry_width; h=cds_mode.registry_height; bpp=cds_mode.registry_bpp;
+  } else if (index == 0xffffffffu) {
     w = d.width; h = d.height; bpp = desktop_bpp(&d);
   } else {
     DWORD sizes[9 + CIUKI_DISPLAY_MAX_MODES][2], count = 0;

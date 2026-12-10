@@ -48,12 +48,13 @@ static void test_resident_compose_no_blank(void) {
     HWND dialog=CreateWindowExA(0,"USER fixture","Quit",WS_VISIBLE|WS_POPUP,161,141,318,198,root,0,0,0);
     CHECK(root && dialog);u32_pump();ValidateRect(root,0);ValidateRect(dialog,0);
     struct u32_window *w=u32_window(root),*d=u32_window(dialog);CHECK(w && d);
+    u32_flush_hold++; /* Batch the fixture paints; the GDI grant no longer waits 250 ms. */
     struct dd_lease l;CHECK(!w32_user_display_lease(U32_PTR(root),640,480,bpp,&l) && l.active);
     hl_fill(w,covered ? (RECT){0,0,640,480} : (RECT){0,0,320,240},0xff0000);
     hl_fill(d,(RECT){0,0,318,198},0x00ff00);
-    u32_flush_now();
     resident_model_fill_px=0;unsigned fills=resident_model_fills;
-    CHECK(MsgWaitForMultipleObjects(0,0,0,1000,QS_ALLINPUT)==W32_WAIT_TIMEOUT);   /* the grace period's complete composition */
+    u32_flush_hold--;u32_flush_now();
+    CHECK(MsgWaitForMultipleObjects(0,0,0,1000,QS_ALLINPUT)==W32_WAIT_TIMEOUT);   /* the completed composition is already shown */
     u32_flush_now();
     CHECK(resident_model_shown);
     /* Uncovered: the screen less the launcher's drawn 320x240 and the

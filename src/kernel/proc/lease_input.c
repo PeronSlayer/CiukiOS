@@ -502,6 +502,8 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         return -EINVAL;
     uint32_t f = irq_save();
     bool renew = lease.armed && lease.holder == s->holder;
+    bool resized = renew && !lease.absolute &&
+        (lease.pos.width != s->width || lease.pos.height != s->height);
     if (!renew && input_buttons_pending()) {
         /* A button transition is still unread in the desktop's queue: it
          * will reach the program on the desktop's channel, so a transition
@@ -541,6 +543,20 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     lease.pos.clip_x = s->clip_x; lease.pos.clip_y = s->clip_y; lease.pos.clip_w = s->clip_w; lease.pos.clip_h = s->clip_h;
     lease.origin_x = s->origin_x; lease.origin_y = s->origin_y; lease.scale = s->scale;
     lease.armed = true;
+    if (resized) {
+        /* fx-hlmenu5: the route survives a mode replacement. Confine its
+         * authoritative position now, before a click with no physical move.
+         * Tablets remain on the desktop's absolute-position path. */
+        int32_t x = lease.pos.x, y = lease.pos.y;
+        ptrack_apply(&lease.pos, 0, 0);
+        if (x != lease.pos.x || y != lease.pos.y) {
+            bool empty = !lease.count;
+            push(CIUKI_INPUT_MOTION, 0, client(lease.pos.x, lease.origin_x),
+                 client(lease.pos.y, lease.origin_y), g_ticks);
+            if (pointer_track_route) pointer_track_route(lease.pos.x, lease.pos.y);
+            if (empty) wake_locked();
+        }
+    }
     state_out(s);
     irq_restore(f);
     if (!renew && klog) klog("[input] lease route=armed holder=%u relative=%u clip=%u speed=%u arms=%u cover=%u window=%u",

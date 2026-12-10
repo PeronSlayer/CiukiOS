@@ -17,6 +17,8 @@ CASES = ('launch', 'menu-game', 'game-menu', 'exit', 'direct', 'grace', 'grow')
 # Round 2: each reproduces a review finding and fails on the round 1 sources.
 ROUND2_CASES = ('grace-gap', 'h1-desktop-mode', 'h2-refuse', 'h2-untouched', 'h3-indexed',
                 'h3-unsupported', 'm4-neighbour', 'l5-firmware')
+ROUND3_REV = '735de4145'
+ROUND3_CASES = ('r3-registry', 'r3-selftest', 'r3-recover-refuse', 'r3-recover-publish', 'r3-recover-commit', 'r3-recover-prepare', 'r3-black')
 GUARD_CASES = ('h3-own-session',)  # Savage/nv2d switch_supported: no needless leave
 
 
@@ -143,7 +145,7 @@ class ModeseamTests(unittest.TestCase):
         env['ASAN_OPTIONS'] = os.environ.get('ASAN_OPTIONS', '')
         fixed_copy = OUT/'fixed'
         fixed_copy.write_bytes(fixed.read_bytes()); fixed_copy.chmod(0o755)
-        for case in CASES+ROUND2_CASES+GUARD_CASES:
+        for case in CASES+ROUND2_CASES+ROUND3_CASES+GUARD_CASES:
             run = subprocess.run([str(fixed_copy), case], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
             print(run.stdout, end='')
@@ -178,6 +180,69 @@ class ModeseamTests(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0, case+' parent protocol keeps the screen')
             self.assertIn('desktop_sets==0 && desktop_composes==0', run.stderr)
             print('PASS fx-modeseam parent behaviour rejection case='+case+' (desktop between modes)')
+
+    def test_round3_records(self):
+        import tempfile
+        from tests.host.test_testerlogs import build
+        lines=(
+            '[display] mode-switch mode=273 rollback=application previous=279 result=0 failed=-5',
+            '[display] mode-transition pid=42 call=grant token=123 mode=273 replace=1 mode_sets=5 desktop_composes=0 result=-5 retained_mode=279',
+            '[display] present_lease=rollback-application mode=279 result=0 failed=-5',
+        )
+        with tempfile.TemporaryDirectory(prefix='modeseam-records-',dir=ROOT/'build/host') as temp:
+            binary=Path(temp)/'filter'
+            build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',
+                                  capture_output=True,text=True,check=True,timeout=60)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],list(lines))
+        print('PASS fx-modeseam recovery records survive the production collection filter',flush=True)
+
+    def test_round3_chain(self):
+        from tests.host.modeseam_chain import build_chain
+        program=build_chain('chain')
+        env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','detect_leaks=0')+':detect_stack_use_after_return=0',CIUKI_MODESEAM_ONLY='chain')
+        registry=subprocess.run([str(program)],env=dict(env,CIUKI_MODESEAM_ONLY='registry'),
+                                capture_output=True,text=True,timeout=120)
+        self.assertEqual(registry.returncode,0,registry.stdout+registry.stderr)
+        self.assertIn('PASS fx-modeseam USER registry:',registry.stdout)
+        print('PASS fx-modeseam registry USER current desktop authority',flush=True)
+        for fault in range(1,5):
+            run=subprocess.run([str(program)],env=dict(env,CIUKI_CHAIN_CASE=str(fault)),
+                               capture_output=True,text=True,timeout=120)
+            (OUT/('chain-'+str(fault)+'.log')).write_text(run.stdout+run.stderr)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            self.assertIn('PASS fx-modeseam chain:',run.stdout)
+            print('PASS fx-modeseam production USER/desktop/kernel fault='+str(fault),flush=True)
+        modes,present=source_fixture(ROUND3_REV,'chain-round2',('core/display.c','core/display_present.c','drivers/fbdev.c'))
+        parent=build_chain('chain-round2',substitute=(modes,present))
+        registry=subprocess.run([str(parent)],env=dict(env,CIUKI_MODESEAM_ONLY='registry'),
+                                capture_output=True,text=True,timeout=120,preexec_fn=no_core)
+        self.assertNotEqual(registry.returncode,0,'registry cases unexpectedly pass round 2 USER')
+        self.assertIn('USER CHECK',registry.stdout+registry.stderr)
+        print('PASS fx-modeseam registry USER rejects round 2',flush=True)
+        for fault in range(1,5):
+            run=subprocess.run([str(parent)],env=dict(env,CIUKI_CHAIN_CASE=str(fault)),
+                               capture_output=True,text=True,timeout=120,preexec_fn=no_core)
+            (OUT/('chain-round2-'+str(fault)+'.log')).write_text(run.stdout+run.stderr)
+            self.assertNotEqual(run.returncode,0,'production chain unexpectedly passes round 2')
+            self.assertIn('Assertion',run.stderr)
+            print('PASS fx-modeseam production chain rejects round 2 fault='+str(fault),flush=True)
+
+    def test_round3_rejects_round2(self):
+        from tests.host.test_presenter_display import PresenterTests
+        modes, present = source_fixture(ROUND3_REV, 'round2',
+                                        ('core/display.c', 'core/display_present.c', 'drivers/fbdev.c'))
+        flags = ['-fsanitize=address,undefined', '-I'+str(ROOT/'tests/host'), '-ldl', str(present),
+                 '-I'+str(ROOT/'src/kernel/core'), '-I'+str(ROOT/'src/kernel/drivers'),
+                 '-DMODESEAM_FIXTURE="'+str(modes)+'"']
+        program, env = PresenterTests().build('tests/host/modeseam_test.c', flags)
+        for case in ROUND3_CASES:
+            run = subprocess.run([str(program), case], env=env, capture_output=True, text=True,
+                                 timeout=60, preexec_fn=no_core)
+            (OUT/('round2-'+case+'.log')).write_text(run.stdout+run.stderr)
+            self.assertNotEqual(run.returncode, 0, case+' unexpectedly passes round 2')
+            self.assertIn('Assertion', run.stderr)
+            print('PASS fx-modeseam round 2 rejection case='+case, flush=True)
 
     def test_round2_rejects_round1(self):
         """Every round 2 case fails on the round 1 sources (2a31db2c1) at a

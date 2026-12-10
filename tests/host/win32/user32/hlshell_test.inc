@@ -32,6 +32,7 @@ static struct hlshell_run hlshell_frames(HWND anim, UINT frames) {
     SetWindowLongA(anim, GWL_USERDATA, (LONG)(i & 1 ? 0x804020 : 0x408020));
     InvalidateRect(anim, 0, 0);
     u32_pump();
+    discard(); /* Dispatch the animation's WM_PAINT, as its actual message loop does. */
     u32_flush_now();
   }
   r.ns = hlshell_now_ns() - start;

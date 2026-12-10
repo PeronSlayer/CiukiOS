@@ -19,7 +19,8 @@ static void test_hlblack_late_resident(unsigned bpp, DWORD(W32API *brush)(DWORD)
   /* gdi-primary: the back buffer, entered while CREATE is refused. */
   const struct u32_surface *back=u32_display_target(w);
   CHECK(back!=&w->surface && !resident_model_surfaces[0].id && !resident_model_shown);
-  /* The accelerator finishes inside the presenter's grace period. */
+  /* The accelerator becomes ready after the first RAM frame. Its retry
+   * deadline must still wake an otherwise idle message wait. */
   resident_model_refuse_primary=0;
   unsigned reads=resident_model_reads,writes=resident_model_writes;
   CHECK(MsgWaitForMultipleObjects(0,0,0,1000,QS_ALLINPUT)==W32_WAIT_TIMEOUT);
@@ -66,8 +67,8 @@ static void test_hlblack_resident_after_frame(unsigned bpp, DWORD(W32API *brush)
     struct u32_window *w=u32_window(root);CHECK(w);
     hl_fill(w,(RECT){0,0,640,480},0xff0000);
     HDC held=GetDC(root);CHECK(held);
+    unsigned frames=frame_calls; /* GDI may publish in the grant's pump. */
     struct dd_lease l;CHECK(!w32_user_display_lease(U32_PTR(root),640,480,bpp,&l) && l.active);
-    unsigned frames=frame_calls;
     CHECK(MsgWaitForMultipleObjects(0,0,0,1000,QS_ALLINPUT)==W32_WAIT_TIMEOUT);
     CHECK(frame_calls>frames && !resident_model_shown && !resident_model_surfaces[0].id);
     resident_model_refuse_primary=0;

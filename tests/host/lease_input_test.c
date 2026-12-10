@@ -1549,6 +1549,35 @@ static void test_ps2_ring_full(void)
            "merged queue at the worker's turns with no further input; the ring entry they used to be is refused)\n");
 }
 
+/* Boot 164's retained route, with the old cursor outside the menu mode. */
+static void test_hlmenu5_geometry(void)
+{
+    phantom_setup(0);(void)desktop_disarm();drain_native();
+    struct ciuki_input_lease s=arm_state(CIUKI_INPUT_LEASE_COVER);
+    s.width=1024;s.height=768;s.x=1000;s.y=700;s.window=76;
+    CHECK(!lease_input_route(&desktop_proc,&s));
+    s=arm_state(CIUKI_INPUT_LEASE_COVER);
+    s.width=640;s.height=480;s.window=77;
+    CHECK(!lease_input_route(&desktop_proc,&s));
+    printf("TRACE fx-hlmenu5 input renewal position=%d,%d screen=%dx%d\n",s.x,s.y,s.width,s.height);
+    CHECK(s.x==639 && s.y==479);
+    CHECK(lease_input_divert(INPUT_BTN,INPUT_LEFT,1,g_ticks));
+    CHECK(lease_input_divert(INPUT_BTN,INPUT_LEFT,0,g_ticks));
+    int n=read_lease(&game_proc);CHECK(n==3);
+    if(n==3) {
+        CHECK(user_events[0].type==CIUKI_INPUT_MOTION && !user_events[0].code &&
+              user_events[0].value==639 && user_events[0].value2==479 && user_events[0].generation==77);
+        CHECK(user_events[1].type==CIUKI_INPUT_BUTTON && user_events[1].value==1);
+        CHECK(user_events[2].type==CIUKI_INPUT_BUTTON && user_events[2].value==0);
+        CHECK(user_events[0].sequence<user_events[1].sequence && user_events[1].sequence<user_events[2].sequence);
+    }
+    CHECK(!native_pending());
+    CHECK(!lease_input_route(&desktop_proc,&s));
+    CHECK(read_lease(&game_proc)==-EAGAIN); /* an ordinary renewal invents no move or button */
+    lease_input_disarm("geometry-end");
+    puts("lease input: PASS fx-hlmenu5 geometry: shrink queues the clamped position before a click with no hardware motion");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1567,6 +1596,7 @@ int main(void)
     test_wormsmouse_sclat();
     test_wormsmouse_copy_stats();
     test_absolute_route();   /* fx-hlmenu4 round 4 */
+    test_hlmenu5_geometry();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

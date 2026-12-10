@@ -1555,6 +1555,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     w->style |= WS_VISIBLE;
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
+    w->paint_hold_at=0;
     /* q3exec4 review: the area it occupied before this call is exposed. */
     u32_child_hidden(w, old, !(flags & SWP_NOREDRAW));
   }
@@ -1890,9 +1891,10 @@ static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
  * Hiding a child moves the keyboard focus from it to its parent. An
  * overlapped window gets its first WM_SIZE and WM_MOVE when it is first
  * shown (WIN_NEED_SIZE). */
+static BOOL show_window(HWND h,int cmd,BOOL startup,uintptr_t caller);
 BOOL W32API ShowWindow(HWND h, int cmd) {
   U32_GUARD;
-  return u32_show_window(h, cmd, 1);
+  return show_window(h, cmd, 1, (uintptr_t)__builtin_return_address(0));
 }
 BOOL W32API ShowWindowAsync(HWND h, int cmd) {
   U32_GUARD;
@@ -1903,6 +1905,9 @@ BOOL W32API ShowWindowAsync(HWND h, int cmd) {
   return 1;
 }
 BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
+  return show_window(h,cmd,startup,0);
+}
+static BOOL show_window(HWND h, int cmd, BOOL startup, uintptr_t caller) {
   int requested_cmd=cmd;
   struct u32_window *w = u32_window(h);
   if (!w) {
@@ -1958,8 +1963,8 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
     if (!repeated) {
       extern int wsprintfA(char *,const char *,...);
       char line[160];
-      wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u",
-                U32_PTR(h),requested_cmd,cmd,old);
+      wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u caller=%08x",
+                U32_PTR(h),requested_cmd,cmd,old,(UINT)caller);
       u32_debug_line(line);
     }
   }
