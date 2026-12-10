@@ -1536,6 +1536,15 @@ static void v3_refill(struct desktop *d, int pi)
     }
     if (!p->v3_over_count && p->v3_busy) v3_set_busy(d,pi,0);
 }
+/* fx-resize round 2 (review F1): a native configure is the commit
+ * acknowledgement only when it carries DESK_CONFIGURE_COMMITTED; a proposal
+ * may carry DESK_CONFIGURE_MAXIMIZED instead (flag 2), which is still a
+ * proposal for the coalescing and pending-retry rules below. */
+static int configure_is_commit(const struct desk_client *c, const struct ciuki_message *m)
+{
+    return m->data[1]==DESK_CONFIGURE && c->minor && m->length>=20 &&
+        (desk_get32(m->data+16) & DESK_CONFIGURE_COMMITTED);
+}
 /* fx-owned-dialogs: a message for a v2 owned window travels on its anchor's
  * channel with the window's number in header byte 3 (protocol.h). Under
  * backpressure its state replies stay pending on the owned slot (desk_flush
@@ -1544,7 +1553,7 @@ static void owned_queue(struct desktop *d, int i, const struct ciuki_message *m)
 {
     struct desk_client *c=&d->clients[i], *a=&d->clients[c->v3_peer-1];
     unsigned op=m->data[1];
-    int committed=op==DESK_CONFIGURE && c->minor && desk_get32(m->data+16);
+    int committed=configure_is_commit(c,m);
     if (a->channel<0) { queued_attachments_close(d,m); return; }
     if (a->tx_count==DESK_TX_MAX || a->v3_over_count || !tx_ready(d,a)) {
         if (op==DESK_CONFIGURE) { if (committed) c->commit_pending=1; else c->configure_pending=1; }
@@ -1619,7 +1628,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         v3_hold(d,i,&wire);
         if (c->v3_over_count>held) {
             if (m->data[1]==DESK_CONFIGURE) {
-                if (c->minor && desk_get32(m->data+16)) c->commit_pending=0;
+                if (configure_is_commit(c,m)) c->commit_pending=0;
                 else c->configure_pending=0;
             }
             if (m->data[1]==DESK_FOCUS) c->focus_pending=0;
@@ -1628,7 +1637,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
             /* Exhaustion keeps the native protocol's existing recovery:
              * retry state/close replies as well as releasing held input. */
             if (m->data[1]==DESK_CONFIGURE) {
-                if (c->minor && desk_get32(m->data+16)) c->commit_pending=1;
+                if (configure_is_commit(c,m)) c->commit_pending=1;
                 else c->configure_pending=1;
             }
             if (m->data[1]==DESK_FOCUS) c->focus_pending=1;
@@ -1638,10 +1647,10 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     }
     /* Coalesce unsent size proposals; committed acknowledgements stay in
      * FIFO order and must reach the client before it releases a surface. */
-    if (m->data[1] == DESK_CONFIGURE && (m->length == 20 || m->length == 40) && !desk_get32(m->data + 16)) {
+    if (m->data[1] == DESK_CONFIGURE && (m->length == 20 || m->length == 40) && !(desk_get32(m->data + 16) & DESK_CONFIGURE_COMMITTED)) {
         for (unsigned k = 0; k < c->tx_count; k++) {
             struct ciuki_message *q = &c->tx[(c->tx_head + k) % DESK_TX_MAX];
-            if (q->data[1] == DESK_CONFIGURE && q->length == m->length && !q->data[3] && !desk_get32(q->data + 16)) {
+            if (q->data[1] == DESK_CONFIGURE && q->length == m->length && !q->data[3] && !(desk_get32(q->data + 16) & DESK_CONFIGURE_COMMITTED)) {
                 *q = *m; q->data[0] = (uint8_t)c->version; q->data[2] = (uint8_t)c->minor;
                 c->configure_pending = 0; return;
             }
@@ -1665,7 +1674,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
          * once its bounded queue drains. Keep the window and backing alive. */
         c->resync_pending = 1;
         if (m->data[1]==DESK_CONFIGURE) {
-            if (c->minor && desk_get32(m->data + 16)) c->commit_pending=1;
+            if (configure_is_commit(c,m)) c->commit_pending=1;
             else c->configure_pending=1;
         }
         if (m->data[1]==DESK_FOCUS) c->focus_pending=1;
@@ -1675,7 +1684,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     if (!c->tx_count) c->v3_progress_ns=d->now_ns;
     unsigned slot = (c->tx_head + c->tx_count++) % DESK_TX_MAX;
     if (m->data[1] == DESK_CONFIGURE) {
-        if (c->minor && desk_get32(m->data + 16)) c->commit_pending = 0;
+        if (configure_is_commit(c,m)) c->commit_pending = 0;
         else c->configure_pending = 0;
     }
     c->tx[slot] = *m;
@@ -3083,6 +3092,19 @@ void desk_zoom(struct desktop *d, int i)
     }
     struct desk_box old=c->frame, before=desk_outer(c);
     c->zoomed = !c->zoomed; desk_resize(d, i, f);
+    /* fx-resize round 2 (review F6): a window that already fills the work
+     * area (or whose maximum track size clamps the maximised frame to its
+     * current one) keeps its frame, so desk_resize sent nothing. Windows
+     * still sends WM_SIZE with SIZE_MAXIMIZED or SIZE_RESTORED then (Wine 10.0
+     * dlls/win32u/window.c:4492 window_min_maximize sets SWP_STATECHANGED, and
+     * defwnd.c:499 handle_window_pos_changed sends WM_SIZE for it even with
+     * SWP_NOCLIENTSIZE); propose the same size with the new state so the
+     * program learns it. */
+    if (!memcmp(&old, &c->frame, sizeof(old)) && (c->minor || c->version==DESK_V3_VERSION)) {
+        if (!++c->resize_serial) ++c->resize_serial;
+        if (c->v3_sizemove) c->sm_proposals++;
+        configure(d, i, 0);
+    }
     /* fx-deskopen: the screen keeps the window as it was until the bands
      * reach the new frame; then it shows the window at its new size at once. */
     struct desk_box after=desk_outer(c), both;

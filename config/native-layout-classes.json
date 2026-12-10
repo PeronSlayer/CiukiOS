@@ -2122,6 +2122,10 @@
       {"action": "move", "folders": ["FONTS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["569a1b1c3edaabc11800b4ffe7276e09aeca3087eb6964e3edc333241e9ead69", [37]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fda363ec790eb41dca6aff9cccd0cb05c5075ca3eba1666a5e765ff2a84271b7", [244]]
        ]}
     ],
     "apps/control/fonts_service.c": [
@@ -2782,7 +2786,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["e75556574668e453f0dd3d4e5e1eb6794d41aa86d6b839029c8985fa2864d13d", [206]]
+         ["e75556574668e453f0dd3d4e5e1eb6794d41aa86d6b839029c8985fa2864d13d", [206]],
+         ["51f8ba015b8cf80a85419e769003538c2625ddf489dc6f6a57d9ff7352a6ae64", [140]]
        ]}
     ],
     "apps/control/setting_search.h": [
@@ -8344,7 +8349,8 @@
          ["b4353682ee62d1f192624c2bd80ccb983a0039f4ac9946d7ca3685efe7335e12", [1077]],
          ["4eb4c3bf39a5c18f61d2281b4b7af197928d7a3e6fab37772d02e818185373b0", [548]],
          ["dd338d4ac67dfe8806cb7cc007924374ba6b6a12fba5dab15ce9412bcee08312", [1053]],
-         ["c8941509def33784c205d0f9c78f23406876c42861f5c76eaf43c120a4af7f40", [993]]
+         ["c8941509def33784c205d0f9c78f23406876c42861f5c76eaf43c120a4af7f40", [993]],
+         ["589335c1da20aefd9af2380403d3d2abfe07ad38d6fc4495cb0595eaa2f1cf8a", [437]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -13124,7 +13130,9 @@
          ["37e913a1feeecb2b67f994486aca1be243beaf6b6d8d83ee17c5d5f06b5f3cd2", [614]],
          ["b9f17d0b45bf4b403f52e0381f3a2d57fbd8bf0266c8f09fb90617c63d7c0ff5", [618]],
          ["4dc9c4181b6e3b83aa8d470ba8861a5f8d217f2ae961be8e8f75cd47da2c5197", [1145]],
-         ["9ed48cb7df564035cf1338cefd161184545926b7e9242f5277d061813bd8567c", [301]]
+         ["9ed48cb7df564035cf1338cefd161184545926b7e9242f5277d061813bd8567c", [301]],
+         ["006d71ab36c6534fbb10ab171190661d9cb3bcb6463491da7d2edcf0bbed2068", [905]],
+         ["9b9926dc4458cace246e54db804ca585f8a83a4deaf5bae188e792756ac6bda7", [907]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -13542,7 +13550,10 @@
          ["bf206a408ca13d93fadd3e864582a17e7b5a6009d637e8a708b3a7c369ef685a", [1759]],
          ["e76794ac32250e9fbfe20f7a96a59b2924e4df351c4085a28c6fb60bd3cd7e19", [804]],
          ["f89ac09fbe039e0947ccd79f623fd74786c6efb2fbefae2cd1b705c24db7062e", [806]],
-         ["fe9779cd61f09a07a2cd1cb9b9f7656033542984b2a84f8fee3d43f59e6bebae", [2]]
+         ["fe9779cd61f09a07a2cd1cb9b9f7656033542984b2a84f8fee3d43f59e6bebae", [2]],
+         ["38839869d3f6d532c011d04f2dbae7a9f66a55dbfeefc386fc069d9b0d7877ee", [466]],
+         ["3c9f5a234f458c33897c531c8fd4732e540c8e8d800de03516738af9e23615db", [1560]],
+         ["01ae43b1cab97a86535869fe4d66752d8f5c2154450d4fa3e9ada0a87685ec9d", [1561]]
        ]}
     ],
     "apps/libprint/dialog.c": [
@@ -13971,9 +13982,9 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["55501c934c31a4e37ee80fa5fda313b39839e6f6061b796c8887f286bf03ccfd", [144]],
          ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [11]],
-         ["db29255ba80a147f8e2b61fc12a9d73a8df3d3da0d0c27e8c8cddd36adcead04", [139]],
          ["a2b4e8054e4b22b6d981518d8b85e838103d91f7240656ab04e5b46d61227a8d", [113]],
-         ["27009417892965b1a4bf0346b00b2a48f4dbd45dc922ba33cb272f1e83eeabd1", [117]]
+         ["27009417892965b1a4bf0346b00b2a48f4dbd45dc922ba33cb272f1e83eeabd1", [117]],
+         ["97f6e19c4ebeedae69f334894df58bd78f3296192c9956cd2f1d660c8a40ced3", [141]]
        ]},
       {"action": "move", "folders": ["PROFILE", "TEMP"],
        "reason": "fx-mail: the session TEMP read through profile_temp() (the folder-ID helper); the attachment copy and the desktop admission follow that helper when it migrates.", "hits": [
@@ -18877,7 +18888,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-upd13d: union of stock Win32 launchers and consolidated CIUKIGL DLL ownership patterns; source/licence audit inventory, with payload placement still resolved by the staging planners.", "hits": [
-         ["8fb5e96939f64267e9c0cf49c20e867a59a417ae9f53e85be4d59d4a5703ae27", [102]]
+         ["7908bbf7433c06a1edf9ff111b9d188a77c33a68967a0dc962d16de165d9f3b4", [102]],
+         ["b1b5fcd75e9ac34b7cf5c6b3fc69fe1c0cd780f7353fb11dbb7618d22bcf0c4f", [103]]
        ]}
     ],
     "config/dos-titles.json": [
@@ -38301,7 +38313,8 @@
     "apps/mail/mail_html.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
-         ["34cbe06b6425d84128a8020872c1bff5ccd6c90454f6ea139859f78442392747", [3]]
+         ["34cbe06b6425d84128a8020872c1bff5ccd6c90454f6ea139859f78442392747", [3]],
+         ["ca0256e67ec4f24fdeac9dfba28404156e161ae6713889187626d6b7379d69b0", [117]]
        ]}
     ],
     "apps/mail/mail_html.h": [
@@ -41415,6 +41428,10 @@
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["76b7dcb1a437fa2d28c9bb7397ab13abd73b28d194811b21a556e56ab96b082a", [108]],
          ["a50ca30155edf31c71feec7c92c101154f33ffd749c0a0dc56918e1b7083a2c9", [30]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d42117a6b6eb3d8fe27e70e7cdeea93f8e6694969343bacaae874acd7845078a", [68]]
        ]}
     ],
     "sdk/win32/kernel32/ntdevice.c": [
@@ -41582,6 +41599,12 @@
          ["d3d450255b9850f5a8949f3965377b8cb2f7986d3dacf78c59946e1aa95eaa0b", [445]],
          ["e0ebd49b1970330b82102453150d00722879a3ca7352d2e4d97f20835508a860", [384]],
          ["f4deddb03016069409e543262a8e4117758b6c99d7f7ef70a2dabb06dd951159", [246]]
+       ]}
+    ],
+    "sdk/netsurf/port/help_embed.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b6e3b24855f0dda773aceb8f64fe2d72f6247342da590c140cfe8b005ec7425e", [11]]
        ]}
     ]
   }

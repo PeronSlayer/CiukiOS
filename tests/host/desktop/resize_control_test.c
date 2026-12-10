@@ -32,6 +32,58 @@ static int decode(void *c, const char *path, struct desk_image *out) { (void)c; 
 static uint32_t portrait[256 * 256];
 static struct cp_app a; static struct du_ui u;
 
+/* fx-resize round 2 (review F2): the Fonts page paints its status line and preview after the widgets
+ * (cp_fonts_paint through u->paint). The page is rendered without and with that paint; the pixels it changes (the
+ * painted area) must lie below the font list and meet no shown control, and it must paint something. Measured from
+ * pixels, so the same check runs on the parent tree. */
+static int fonts_check(struct du_ui *ui, const char *size, void *ctx)
+{
+    (void)ctx;
+    const struct du_widget *list = du_get(ui, CP_FONT_LIST);
+    if (!list) { fprintf(stderr, "resize-audit fonts %s: no font list\n", size); return 1; }
+    size_t n = (size_t)ui->canvas.width * (size_t)ui->canvas.height;
+    uint32_t *plain = malloc(n * 4); assert(plain);
+    void (*paint)(struct du_ui *, void *) = ui->paint;
+    ui->paint = NULL; ui->dirty = 1; du_render(ui);
+    memcpy(plain, ui->canvas.pixels, n * 4);
+    ui->paint = paint; ui->dirty = 1; du_render(ui);
+    int x0 = ui->canvas.width, y0 = ui->canvas.height, x1 = -1, y1 = -1;
+    for (int y = 0; y < ui->canvas.height; y++)
+        for (int x = 0; x < ui->canvas.width; x++) {
+            size_t k = (size_t)y * (size_t)ui->canvas.width + (size_t)x;
+            if ((plain[k] & 0xffffff) == (ui->canvas.pixels[k] & 0xffffff)) continue;
+            x0 = x < x0 ? x : x0; y0 = y < y0 ? y : y0;
+            x1 = x > x1 ? x : x1; y1 = y > y1 ? y : y1;
+        }
+    free(plain);
+    if (x1 < 0) { fprintf(stderr, "resize-audit fonts %s: no preview painted\n", size); return 1; }
+    struct du_rect area = {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
+    int failures = 0;
+    if (area.y < list->box.y + list->box.h) {
+        fprintf(stderr, "resize-audit fonts %s: preview {%d,%d,%d,%d} painted over the font list {%d,%d,%d,%d}\n", size,
+                area.x, area.y, area.w, area.h, list->box.x, list->box.y, list->box.w, list->box.h);
+        failures++;
+    }
+    for (unsigned i = 0; i < ui->count; i++) {
+        const struct du_widget *w = &ui->widgets[i];
+        if (!ra_shown(w) || ra_container(w->kind) || w->id == CP_FONT_LIST) continue;
+        if (ra_meet(area, w->box)) {
+            fprintf(stderr, "resize-audit fonts %s: preview {%d,%d,%d,%d} meets widget %d\n", size, area.x, area.y, area.w,
+                    area.h, w->id);
+            failures++;
+        }
+    }
+    return failures;
+}
+static void fixture(void)
+{
+    memset(&a, 0, sizeof(a)); saved_n = 0;
+    a.host = (struct cp_host){.load = load, .save = save, .wallpapers = wallpapers, .decode = decode, .mixer = mixer,
+                              .apply = apply, .now = now, .display = display, .portrait = portrait, .screen_w = 1024, .screen_h = 768,
+                              .version = "0.9.0-prealpha", .build = "host-preview", .machine = "i686",
+                              .mem_total_k = 511u * 1024, .mem_free_k = 480u * 1024, .processes = 6};
+}
+
 int main(int argc, char **argv)
 {
     const char *folder = argc > 1 ? argv[1] : NULL;
@@ -53,16 +105,28 @@ int main(int argc, char **argv)
     for (unsigned k = 0; k < sizeof(pages) / sizeof(pages[0]); k++) {
         if (only && strcmp(only, pages[k].name)) continue;
         uint32_t *pixels = calloc(CP_WIDTH * CP_HEIGHT, 4); assert(pixels);
-        memset(&a, 0, sizeof(a)); saved_n = 0;
-        a.host = (struct cp_host){.load = load, .save = save, .wallpapers = wallpapers, .decode = decode, .mixer = mixer,
-                                  .apply = apply, .now = now, .display = display, .portrait = portrait, .screen_w = 1024, .screen_h = 768,
-                                  .version = "0.9.0-prealpha", .build = "host-preview", .machine = "i686",
-                                  .mem_total_k = 511u * 1024, .mem_free_k = 480u * 1024, .processes = 6};
+        fixture();
         du_init(&u, pixels, CP_WIDTH, CP_HEIGHT);
         u.focused_window = 1;
         assert(!cp_attach(&a, &u, pages[k].page));
         struct ra_case c = { .name = pages[k].name, .default_w = CP_WIDTH, .default_h = CP_HEIGHT,
                              .min_w = CP_WIDTH, .min_h = CP_HEIGHT, .folder = folder };
+        if (pages[k].page == CP_FONTS) { c.check = fonts_check; c.ctx = &a; }
+        failures += ra_run(&c, &u, &pixels);
+        du_release(&u);
+        free(pixels);
+    }
+    /* fx-resize round 2 (review F2): Control Panel opens at the size remembered from an earlier session
+     * (main.c panel_size/remember_size), here 800x600, not at CP_WIDTH x CP_HEIGHT: du_init takes that surface and
+     * the page, built for CP_WIDTH x CP_HEIGHT, is relaid to it (app.c du_relayout). */
+    if (!only || !strcmp(only, "control-fonts-remembered")) {
+        uint32_t *pixels = calloc(800 * 600, 4); assert(pixels);
+        fixture();
+        du_init(&u, pixels, 800, 600);
+        u.focused_window = 1;
+        assert(!cp_attach(&a, &u, CP_FONTS));
+        struct ra_case c = { .name = "control-fonts-remembered", .default_w = 800, .default_h = 600,
+                             .min_w = CP_WIDTH, .min_h = CP_HEIGHT, .folder = folder, .check = fonts_check, .ctx = &a };
         failures += ra_run(&c, &u, &pixels);
         du_release(&u);
         free(pixels);

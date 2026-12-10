@@ -170,7 +170,7 @@ static void rebuild_view(struct cp_app *a)
         w->disabled = !a->font_similarity || !a->font_count;
         du_invalidate_widget(a->ui, CP_FONT_REFERENCE);
     }
-    du_invalidate(a->ui, (struct du_rect){24, 236, a->ui->canvas.width - 48, 114});
+    du_invalidate(a->ui, cp_fonts_preview_area(a));
 }
 static void enumerate(struct cp_app *a)
 {
@@ -375,16 +375,26 @@ int cp_fonts_event(struct cp_app *a, const struct du_event *e)
     }
     if (e->id != CP_FONT_LIST) return 0;
     if ((e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) && e->index >= 0 && (unsigned)e->index < a->font_visible) {
-        select_face(a,a->font_order[e->index]); du_invalidate_widget(a->ui,CP_FONT_LIST); du_invalidate(a->ui,(struct du_rect){24,236,a->ui->canvas.width-48,114});
+        select_face(a,a->font_order[e->index]); du_invalidate_widget(a->ui,CP_FONT_LIST); du_invalidate(a->ui,cp_fonts_preview_area(a));
     }
     return 1;
 }
+/* fx-resize round 2 (review F2): the status line and the preview sit 6 px below the font list, whose bottom edge
+ * follows the client area's growth (du_span DU_SPAN_FULL). The list's own box is the reference: the page is laid
+ * out for CP_WIDTH x CP_HEIGHT and relaid to the surface, which may be a remembered size (main.c panel_size), not
+ * du_init's. Unresized the area starts at 236 and is 114 high (the status line, then the 92 px preview well). */
+struct du_rect cp_fonts_preview_area(const struct cp_app *a)
+{
+    const struct du_widget *list = a->ui ? du_get((struct du_ui *)a->ui, CP_FONT_LIST) : NULL;
+    int y = list ? list->box.y + list->box.h + 6 : 236;
+    if (y < 236) y = 236;
+    return (struct du_rect){24, y, a->ui ? a->ui->canvas.width - 48 : CP_WIDTH - 48, 114};
+}
 void cp_fonts_paint(struct cp_app *a, struct du_canvas *c)
 {
-    /* fx-resize: the status line and the preview move down with the font list's bottom edge, which follows the whole
-     * growth of the client area since the page was laid out (du_span DU_SPAN_FULL); unresized they stay at 236. */
-    int grown = a->ui->canvas.height - a->ui->design_height;
-    int y = 236 + (grown > 0 ? grown : 0);
+    /* fx-resize: the status line and the preview move down with the font list's bottom edge. */
+    struct du_rect area = cp_fonts_preview_area(a);
+    int y = area.y;
     struct du_rect visible=du_intersection(c->clip,(struct du_rect){24,y,c->width-48,114});
     if (visible.w<=0 || visible.h<=0) return;
     static const char sample[] = "Classic computing, one woof at a time."; /* l10n-ignore: the project tagline stays English */

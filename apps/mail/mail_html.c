@@ -113,11 +113,15 @@ static void drop_surface(struct mail_html *h)
 
 /* ---- lifetime ---- */
 int mail_html_running(const struct mail_html *h) { return h->ops && h->pid > 0 && h->channel >= 0; }
+/* fx-resize round 2 (review F3): the view follows the preview pane up to the hosted NetSurf's embedded limit
+ * (sdk/netsurf/port/help_embed.h CIUKI_HELP_VIEW_MAX, the desktop's surface dimension limit). It was 1024x768, so
+ * a Mail window maximised at 1280x1024 left the pane's right part unpainted and resent the size on every layout. */
+unsigned mail_html_limit(unsigned n) { return n > CIUKI_SURFACE_DIMENSION_MAX ? CIUKI_SURFACE_DIMENSION_MAX : n; }
 int mail_html_start(struct mail_html *h, const struct mail_html_ops *ops, unsigned w, unsigned height)
 {
     memset(h, 0, sizeof(*h)); h->channel = h->store = h->surface = -1; h->pid = -1;
     if (!ops || !w || !height) return -EINVAL;
-    h->ops = ops; h->width = w > 1024 ? 1024 : w; h->height = height > 768 ? 768 : height;
+    h->ops = ops; h->width = mail_html_limit(w); h->height = mail_html_limit(height);
     int channels[2] = {-1, -1}, stores[2] = {-1, -1};
     if (ops->pair(channels) || ops->pair(stores)) {
         int e = errno ? -errno : -EIO;
@@ -198,7 +202,9 @@ int mail_html_action(struct mail_html *h, unsigned action)
 int mail_html_resize(struct mail_html *h, unsigned w, unsigned height)
 {
     if (!mail_html_running(h) || !w || !height) return -EINVAL;
-    h->width = w > 1024 ? 1024 : w; h->height = height > 768 ? 768 : height;
+    /* fx-resize round 2 (review F3): a layout pass that leaves the view's size alone sends nothing. */
+    if (mail_html_limit(w) == h->width && mail_html_limit(height) == h->height) return 0;
+    h->width = mail_html_limit(w); h->height = mail_html_limit(height);
     uint8_t payload[32] = {0};
     desk_put32(payload, h->width); desk_put32(payload + 4, h->height); desk_put32(payload + 8, 1); desk_put32(payload + 12, ++h->serial);
     packet(h, DESK_CONFIGURE, payload, sizeof(payload), 0); return 0;

@@ -1015,6 +1015,27 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-uninst32 desktop type-ahead", result.stdout)
 
+    def test_resize_window_manager(self):
+        """fx-resize round 2: the window manager's resize model alone (desktop_test.c test_resize): the whole status
+        grip sizes the window, a maximised proposal under backpressure stays a proposal (review F1, scenarios A and
+        B), and maximising a window that already fills the work area still reports the state (F6)."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="desktop-resize-", dir=parent) as temp:
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", DESKTOP_TEST_ONLY="resize")
+            out = Path(temp) / "desktop-test"
+            sources = [ROOT / "apps/desktop" / n for n in
+                       ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c")] + SHELL_SOURCES
+            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "desktop_test.c")]
+            sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
+            subprocess.run(["cc", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *(str(s) for s in sources), "-o", str(out)], check=True, env=env)
+            result = subprocess.run([str(out)], capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("maximised proposals under backpressure, maximise of a filled frame", result.stdout)
+
     def test_powerdisp_shell(self):
         """fx-powerdisp: battery gauge, flyout, brightness slider, OSD, per-source brightness and the
         scheme's monitor timer on the production shell, both themes, 800x600 and 1024x768, English and

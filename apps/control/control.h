@@ -796,6 +796,7 @@ int cp_applet_message(struct ciuki_message *, uint32_t serial, int page);
 void cp_settings_message(struct ciuki_message *, uint32_t serial, unsigned request, int value, int flag);
 void cp_fonts_build(struct cp_app *);
 void cp_fonts_paint(struct cp_app *, struct du_canvas *);
+struct du_rect cp_fonts_preview_area(const struct cp_app *);   /* fx-resize round 2: status line and preview */
 int cp_fonts_event(struct cp_app *, const struct du_event *);
 /* Service after first paint/input/completion; job_notify supplies native wakeups. */
 void cp_fonts_poll(struct cp_app *);

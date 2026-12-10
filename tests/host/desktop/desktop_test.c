@@ -463,6 +463,11 @@ static void test_resize(void)
     unsigned edges[8]={1,2,4,8,5,6,9,10};
     for(int k=0;k<8;k++) assert(desk_resize_hit(c,x[k],y[k])==edges[k] && desk_hit(&d,x[k],y[k])==i);
     assert(!desk_resize_hit(c,f.x+100,f.y+100));
+    /* fx-resize round 2 (review F5): the corner covers the whole 13 px status-bar grip inside the 3 px border, 16 px
+     * from the frame's corner (Wine STATUSBAR_WMNCHitTest: HTBOTTOMRIGHT across the grip); a pixel further in is
+     * client area. */
+    assert(desk_resize_hit(c,f.x+f.w-16,f.y+f.h-16)==10 && desk_hit(&d,f.x+f.w-16,f.y+f.h-16)==i);
+    assert(!desk_resize_hit(c,f.x+f.w-17,f.y+f.h-17) && !desk_resize_hit(c,f.x+f.w-17,f.y+f.h-16));
     pointer(f.x+f.w+2,f.y+f.h+2);event(CIUKI_INPUT_BUTTON,1,1,0);
     assert(d.drag==i && d.resize_edges==10 && !d.routed_buttons);
     pointer(d.mouse_x+83,d.mouse_y+51);event(CIUKI_INPUT_BUTTON,1,0,0);
@@ -499,10 +504,70 @@ static void test_resize(void)
         if(desk_get32(fake_messages[k].data+12)==serial && desk_get32(fake_messages[k].data+16)) commits++;
     }
     assert(n==1 && commits==1);cleanup();
+    /* fx-resize round 2 (review F1): a maximised proposal carries DESK_CONFIGURE_MAXIMIZED (2) in the flags word;
+     * only DESK_CONFIGURE_COMMITTED (1) makes a commit acknowledgement. A: the user maximises while the 64-message
+     * queue is full. The proposal stays pending as a proposal and reaches the program once, maximised, at the
+     * new serial; no commit is invented (libdeskui rejects a commit with no swap in flight and drops the window). */
+    for(int scenario=0;scenario<2;scenario++) {
+        setup(800,600);desk_shell_enable(&d);fake_channel(10);i=desk_add_client(&d,10);assert(i>=0);
+        request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
+        fake_surface(11,320,240,0x112233);resize_create(&m,11);desk_receive(&d,i,&m);flush_all();
+        c=&d.clients[i];uint32_t acked=0;
+        if(scenario==1) {
+            /* B: a commit acknowledgement is pending under backpressure when a slot opens and the user maximises. */
+            desk_resize(&d,i,desk_frame(400,288,20,52));flush_all();acked=c->resize_serial;
+            fake_block=1;desk_message(&m,DESK_PONG,8);for(int k=0;k<DESK_TX_MAX;k++) desk_queue(&d,i,&m);
+            fake_surface(12,400,288,0x445566);
+            request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;m.fd_count=1;m.fds[0]=12;
+            desk_put32(m.data+12,400);desk_put32(m.data+16,288);desk_put32(m.data+20,acked);
+            desk_receive(&d,i,&m);assert(c->commit_pending && c->applied_serial==acked);
+            c->tx_head=(c->tx_head+1)%DESK_TX_MAX;c->tx_count--;
+        } else {
+            fake_block=1;desk_message(&m,DESK_PONG,8);for(int k=0;k<DESK_TX_MAX;k++) desk_queue(&d,i,&m);
+        }
+        unsigned from=fake_sent;
+        desk_zoom(&d,i);assert(c->zoomed);
+        if(scenario==0) assert(c->configure_pending && !c->commit_pending);
+        else assert(c->commit_pending && !c->configure_pending);   /* the proposal took the open slot; the ack still waits */
+        fake_block=0;flush_all();flush_all();
+        unsigned proposals=0,maximised=0,acks=0,wrong=0;
+        for(unsigned k=from;k<fake_sent;k++) if(fake_messages[k].data[1]==DESK_CONFIGURE && fake_messages[k].length==20) {
+            uint32_t flags=desk_get32(fake_messages[k].data+16),serial=desk_get32(fake_messages[k].data+12);
+            if(flags&DESK_CONFIGURE_COMMITTED) { if(serial==acked && scenario==1) acks++; else wrong++; }
+            else { proposals++; if(flags==DESK_CONFIGURE_MAXIMIZED && serial==c->resize_serial) maximised++; }
+        }
+        if(proposals!=1 || maximised!=1 || acks!=(unsigned)scenario || wrong)
+            fprintf(stderr,"resize F1 scenario %c: proposals=%u maximised=%u acks=%u wrong commits=%u\n",'A'+scenario,proposals,maximised,acks,wrong);
+        assert(proposals==1 && maximised==1 && acks==(unsigned)scenario && !wrong);
+        assert(!c->commit_pending && !c->configure_pending && d.clients[i].window);
+        cleanup();
+    }
+    /* fx-resize round 2 (review F6): maximising a window that already fills the work area keeps its frame, and the
+     * program still learns it is maximised (Windows: WM_SIZE SIZE_MAXIMIZED with SWP_STATECHANGED); restoring it
+     * tells it again. */
+    setup(800,600);desk_shell_enable(&d);fake_channel(10);i=desk_add_client(&d,10);assert(i>=0);
+    request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
+    fake_surface(11,320,240,0x112233);resize_create(&m,11);desk_receive(&d,i,&m);flush_all();
+    c=&d.clients[i];
+    {
+        struct desk_box work=desk_work_area(&d);desk_resize(&d,i,work);flush_all();
+        struct desk_box filled=c->frame;uint32_t serial=c->resize_serial;
+        for(int step=0;step<2;step++) {
+            unsigned from=fake_sent;desk_zoom(&d,i);flush_all();
+            assert(c->zoomed==!step && !memcmp(&filled,&c->frame,sizeof(filled)) && c->resize_serial==serial+1+(uint32_t)step);
+            unsigned told=0;
+            for(unsigned k=from;k<fake_sent;k++) if(fake_messages[k].data[1]==DESK_CONFIGURE && fake_messages[k].length==20 &&
+                desk_get32(fake_messages[k].data+12)==c->resize_serial &&
+                desk_get32(fake_messages[k].data+16)==(step ? 0u : DESK_CONFIGURE_MAXIMIZED)) told++;
+            if(told!=1) fprintf(stderr,"resize F6 step %d: %u proposals with the %s state\n",step,told,step ? "restored" : "maximised");
+            assert(told==1);
+        }
+    }
+    cleanup();
     /* Fixed old clients and internal windows cannot acquire resize/zoom. */
     setup(800,600);i=client(10,11,320,240,0x112233);f=d.clients[i].frame;
     desk_resize(&d,i,desk_frame(600,480,0,32));desk_zoom(&d,i);assert(!memcmp(&f,&d.clients[i].frame,sizeof(f)));
-    cleanup();puts("PASS resize WM: eight edges/margin/corner capture, live step limits, read-only swaps/cleanup, zoom restore/windowshade, backlog, fixed clients");
+    cleanup();puts("PASS resize WM: eight edges/margin/corner capture, live step limits, read-only swaps/cleanup, zoom restore/windowshade, backlog, maximised proposals under backpressure, maximise of a filled frame, fixed clients");
     for(int fault=0;fault<5;fault++) {
         setup(800,600);fake_channel(10);i=desk_add_client(&d,10);
         request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
@@ -2746,6 +2811,7 @@ int main(void)
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
     if (only && !strcmp(only,"stuckfire")) { test_stuckfire_dos_release(); fake_reset(); return 0; }   /* fx-stuckfire */
     if (only && !strcmp(only,"typeahead")) { test_icon_typeahead_run(); fake_reset(); return 0; }   /* fx-uninst32 */
+    if (only && !strcmp(only,"resize")) { test_resize(); fake_reset(); return 0; }   /* fx-resize round 2 */
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
         fake_reset(); puts("PASS desktop power tests"); return 0;

@@ -86,7 +86,8 @@ int mail_html_running(const struct mail_html *);
 /* Shows a message (the buffers stay owned by the caller until the next show or stop). */
 int mail_html_show(struct mail_html *, const char *message, size_t length, const struct mime_part *, int count);
 int mail_html_action(struct mail_html *, unsigned action);   /* CIUKI_HELP_ACTION_SHOW_BLOCKED, ... */
-int mail_html_resize(struct mail_html *, unsigned width, unsigned height);
+int mail_html_resize(struct mail_html *, unsigned width, unsigned height);   /* fx-resize round 2: no-op if unchanged */
+unsigned mail_html_limit(unsigned);   /* fx-resize round 2: a view dimension clamped to the helper's limit */
 void mail_html_focus(struct mail_html *, int focused);
 /* kind 0 motion, 1 press, 2 release (button 1 left, 2 right); x, y inside the pane. */
 void mail_html_pointer(struct mail_html *, int kind, int button, int x, int y, uint64_t now_ms);

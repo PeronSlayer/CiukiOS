@@ -1557,7 +1557,8 @@ static unsigned status_panels(const struct du_widget *w, int *width, const char 
  * instead. Never display the size grip in both locations at the same time." Wine 10.0 comctl32 status.c
  * (STATUSBAR_Refresh) draws it only while the parent is not maximised, in a box SM_CXVSCROLL + 1 wide; the drawing
  * is user32 uitools.c DFCS_SCROLLSIZEGRIP at 16 px: three ridges at 12, 8 and 4 pixels from the corner, each one
- * highlight diagonal and two shadow diagonals. The desktop's frame corner sizes the window under it. */
+ * highlight diagonal and two shadow diagonals. The desktop's frame corner sizes the window under all of it
+ * (apps/desktop DESK_CLIENT_GRIP must equal DU_GRIP). */
 #define DU_GRIP 13
 struct du_rect du_status_grip(const struct du_ui *u, const struct du_widget *w)
 {
