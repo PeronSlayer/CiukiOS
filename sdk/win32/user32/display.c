@@ -568,9 +568,16 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     release_window(carrier);
   }
   if (w->lease_carrier) release_window(w);
-  if (w->lease_wanted && w->lease_w == width && w->lease_h == height && w->lease_bpp == bpp) {
+  /* fx-modeseam round 2 (review M3): only a live tuple answers again. A
+   * revoked one (Alt+Tab, Ctrl+Alt+Del, the watchdog) asks for a fresh grant
+   * instead of handing an inactive lease back as a success. */
+  if (w->lease_wanted && w->lease.active && w->lease_w == width && w->lease_h == height &&
+      w->lease_bpp == bpp) {
     *out = w->lease; return 0;
   }
+  /* Review H2: the mode this window holds now, for a refused change. */
+  struct dd_lease had = w->lease_wanted ? w->lease : (struct dd_lease){0};
+  DWORD had_w = w->lease_w, had_h = w->lease_h, had_bpp = w->lease_bpp;
   if (w->lease_wanted) w32_user_display_release(hwnd);
   uint8_t b[16]; desk_put32(b, (w->handle == cds_mode.carrier ? DESK_V3_LEASE_CARRIER : 1u) |
                                 (cds_mode.active && w->handle != cds_mode.carrier ? DESK_V3_LEASE_CDS : 0u) |
@@ -587,6 +594,19 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     w->lease_failed = error == 31;
     w->lease_wanted = 0; w32_fill(&w->lease, 0, sizeof(w->lease)); u32_display_cache();
     display_record("lease",w->handle,width,height,bpp,-1,error);
+    if (had.active && (had_w != width || had_h != height || had_bpp != bpp)) {
+      /* fx-modeseam round 2 (review H2): a refused mode change keeps the
+       * current mode, as ChangeDisplaySettings (DISP_CHANGE_FAILED) and
+       * IDirectDraw::SetDisplayMode do. The desktop still holds this
+       * program's previous mode black (the kernel kept its tuple, or ended
+       * it); asking for it again is an in-place replacement, before the hold
+       * expires. The caller still gets this call's error. */
+      struct dd_lease back;
+      BOOL kept = !w32_user_display_lease(hwnd, had_w, had_h, had_bpp, &back) && back.active;
+      display_record(kept ? "lease-kept" : "lease-lost",(HWND)hwnd,had_w,had_h,had_bpp,(LONG)kept,
+                     kept ? 0 : GetLastError());
+      SetLastError(error);
+    }
     return error == 170 ? DD_EXCLUSIVE : DD_UNSUPPORTED;
   }
   w->lease_failed = 0;
@@ -2441,6 +2461,15 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   if (!(flags & CDS_RESET_) && cds_mode.active && old && old->lease.active && cds_mode.width == w &&
       cds_mode.height == h && cds_mode.bpp == bpp) return DISP_SUCCESSFUL;
   cds_mode.changing = 1;
+  /* fx-modeseam round 2 (review M3): a carrier whose tuple was revoked
+   * (Alt+Tab, Ctrl+Alt+Del, the kernel watchdog) is retired with its aliases
+   * as before fx-modeseam, and this call takes a fresh grant. */
+  if (old && !old->lease.active) { cds_release(); old = 0; }
+  /* Review H2: the mode in force before this call. A refused change keeps
+   * it, as ChangeDisplaySettings and SetDisplayMode keep the current mode
+   * when they fail (DISP_CHANGE_FAILED). */
+  BOOL kept = cds_mode.active && old;
+  DWORD kept_w = cds_mode.width, kept_h = cds_mode.height, kept_bpp = cds_mode.bpp;
   /* Reuse the private carrier across real mode changes. Destroying it first
    * briefly activates an unrelated window and used to restore the desktop. */
   HWND carrier=old && old->tid==u32_tid() ? old->handle : 0;
@@ -2455,6 +2484,21 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   const char *stage="cds-create";
   BOOL ok=carrier!=0;
   if (ok) { stage="cds-activate"; ok=SetForegroundWindow(carrier); }
+  if (!ok && retired) {
+    /* Review L6: the other thread's carrier was not activated, so the
+     * previous carrier and its live tuple were never retired. */
+    struct u32_window *helper=u32_window(carrier);
+    if (helper && !helper->destroying) u32_destroy(helper, U32_TEARDOWN);
+    old=u32_window(retired);
+    if (old && !old->destroying && old->lease.active) {
+      cds_mode.carrier = retired;
+      display_record("cds-kept",retired,kept_w,kept_h,kept_bpp,DISP_FAILED,0);
+      if (previous && IsWindow(previous)) SetForegroundWindow(previous);
+      cds_mode.changing = 0;
+      return DISP_FAILED;
+    }
+    carrier = 0;
+  }
   if (ok && retired) {
     /* CDS belongs to the process. A different GUI thread makes its own
      * private carrier and activates it before retiring the previous one. */
@@ -2463,8 +2507,26 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   }
   if (ok) { stage="cds-lease"; ok=!w32_user_display_lease((uintptr_t)carrier,w,h,bpp,&lease) && lease.active; }
   display_record(ok ? "cds-ready" : stage,carrier,w,h,bpp,ok ? DISP_SUCCESSFUL : DISP_FAILED,ok ? 0 : GetLastError());
+  if (!ok && kept && carrier && u32_window(carrier) && (kept_w != w || kept_h != h || kept_bpp != bpp)) {
+    /* Review H2: a refused change keeps the previous mode. The carrier took
+     * it back itself (w32_user_display_lease); a new carrier of another
+     * thread, whose old carrier was retired, asks for it here. */
+    DWORD error = GetLastError();
+    struct u32_window *helper = u32_window(carrier);
+    BOOL back = helper->lease.active && helper->lease_w == kept_w && helper->lease_h == kept_h &&
+                helper->lease_bpp == kept_bpp;
+    if (!back) back = !w32_user_display_lease((uintptr_t)carrier,kept_w,kept_h,kept_bpp,&lease) && lease.active;
+    display_record(back ? "cds-kept" : "cds-lost",carrier,kept_w,kept_h,kept_bpp,DISP_FAILED,back ? 0 : GetLastError());
+    SetLastError(error);
+    if (back && u32_window(carrier)) {
+      cds_mode.carrier = carrier;
+      cds_publish();
+      cds_mode.changing = 0;
+      return DISP_FAILED;
+    }
+  }
   if (!ok) {
-    if (carrier) DestroyWindow(carrier);
+    if (carrier && u32_window(carrier)) DestroyWindow(carrier);
     cds_mode.carrier = 0;
     cds_mode.active = 0;
     cds_publish();

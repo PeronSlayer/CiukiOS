@@ -981,6 +981,17 @@ static bool native_supported(const struct fb_device *f, uint16_t id)
         native_format(m) &&
         !platform.native && !platform.lost && !platform.failed && nv2d_mesa_native_ready(f);
 }
+/* fx-modeseam round 2 (review H3): the begun, published lease's next mode
+ * (display.c switch_admitted). native_supported's mode qualification; its
+ * session test (!platform.native, nv2d_mesa_native_ready's free grant) is
+ * replaced by the session's own state, which native_set then reclaims. */
+static bool native_switch_supported(const struct fb_device *f, uint16_t id)
+{
+    const struct dos_video_mode *m=dos_video_mode(id);
+    return f && f->present && m && m->width && m->height && m->width<=2048 && m->height<=2048 &&
+        native_format(m) && platform.native && native.nv && native.published &&
+        !platform.lost && !platform.failed;
+}
 static int native_prepare(const struct fb_device *f, uint16_t id)
 {
     if (!native_supported(f,id)) return -EOPNOTSUPP;
@@ -1253,7 +1264,7 @@ static int native_resume(struct fb_device *out) { return w32_render3d_locked(nat
 const struct display_mode_provider nv2d_native_modes={.supported=native_supported,.prepare=native_prepare,
     .begin=native_begin,.set_mode=native_set,.write=native_write,.lfb=native_lfb,
     .end=native_end,.complete=native_complete,.publish=native_publish,.bios_modes=true,
-    .suspend=native_suspend,.resume=native_resume};
+    .suspend=native_suspend,.resume=native_resume,.switch_supported=native_switch_supported};
 
 /* Native KMS owns PFIFO/PGRAPH for the whole display lease, including the
  * interval without GL. fbdev retains these synchronous presenter hooks;

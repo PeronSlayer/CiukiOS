@@ -1219,20 +1219,24 @@ static void test_native_lease(void)
     assert(lease_event(a,&p)==1 && p.flags==1 && !p.result && p.width==640 && p.height==480 && p.bpp==32);
     assert(p.lease.token==101 && p.lease.generation==7 && p.lease.surface.format==CIUKI_PRESENT_XRGB8888 && p.lease.surface.pitch==2560);
     assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[a].window_id && d.v3_lease_pid==42 && native_grants==1);
-    /* A second request and another window's release are refused. */
-    desk_receive(&d,a,&m); assert(lease_event(a,&p)==1 && p.flags==0 && p.result==-EBUSY);
+    /* fx-modeseam (directive item 2): the holder's next request goes from mode to mode. It is a replacement of
+     * the held lease (a new tuple, no revocation, no desktop between), not a refusal as before fx-modeseam.
+     * Another window's release is refused. */
+    desk_receive(&d,a,&m);
+    assert(lease_event(a,&p)==1 && p.flags==1 && !p.result && p.lease.token==102 && native_grants==2 && !native_revokes);
+    assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[a].window_id && d.v3_lease_pid==42);
     lease_message(&m,0,0,0,0); m.sender_pid=43; desk_receive(&d,b,&m); m.sender_pid=42;
     assert(!lease_event(b,&p) && d.v3_lease_state==1); /* fx-hlvideo: nothing to release is success, never a revocation */
     /* Focus loss revokes; refocus reactivates the wanted lease. */
     desk_focus(&d,b); assert(!d.v3_lease_state && native_revokes==1 && lease_event(a,&p)==1 && p.flags==3);
-    desk_focus(&d,a); assert(d.v3_lease_state==1 && native_grants==2 && lease_event(a,&p)==1 && p.flags==1 && p.lease.token==102);
+    desk_focus(&d,a); assert(d.v3_lease_state==1 && native_grants==3 && lease_event(a,&p)==1 && p.flags==1 && p.lease.token==103);
     /* The holder's release ends it and is not reactivated. */
     desk_receive(&d,a,&m); assert(!d.v3_lease_state && native_revokes==2 && lease_event(a,&p)==1 && p.flags==3);
-    desk_focus(&d,b); desk_focus(&d,a); assert(!d.v3_lease_state && native_grants==2);
+    desk_focus(&d,b); desk_focus(&d,a); assert(!d.v3_lease_state && native_grants==3);
     /* A kernel refusal reaches the client; a lost client loses the lease. */
     lease_message(&m,1,640,480,32); native_lease_error=-EBUSY; desk_receive(&d,a,&m);
     assert(lease_event(a,&p)==1 && p.flags==0 && p.result==-EBUSY && !d.v3_lease_state);
-    native_lease_error=0; desk_receive(&d,a,&m); assert(d.v3_lease_state==1 && native_grants==3);
+    native_lease_error=0; desk_receive(&d,a,&m); assert(d.v3_lease_state==1 && native_grants==4);
     desk_drop_client(&d,a); assert(!d.v3_lease_state && native_revokes==3);
     d.v3_lease=NULL;
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);

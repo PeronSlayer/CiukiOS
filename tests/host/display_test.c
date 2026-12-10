@@ -146,10 +146,10 @@ static bool return_is_open;
 static void fixture_return_open(bool open); /* after display.c (its state) */
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank; fx-modeset round 2: no return_open */
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank; fx-modeset round 2: no return_open; fx-modeseam round 2: no switch_supported */
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,fixture_return_open,NULL,NULL,NULL
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,fixture_return_open,NULL,NULL,NULL,NULL
 };
 /* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
 static bool indexed_fixture;
@@ -182,7 +182,7 @@ static int indexed_vblank(void)
 { assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
-    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL,NULL,NULL,NULL,NULL};
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
 /* fx-m64true: a display driver with its own desktop modes (the Mach64
  * DDX's 32 bpp desktops on a BIOS without them). Its mode is in force
  * between a successful desktop_set and desktop_leave; the video BIOS never

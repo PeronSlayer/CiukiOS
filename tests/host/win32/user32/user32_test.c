@@ -600,6 +600,7 @@ static int spi_fixture_error;
 static uint8_t spi_fixture_last[AP_SPI_BYTES];
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
+static DWORD lease_refuse_w; /* fx-modeseam round 2: the desktop refuses grants of this width (-EIO) */
 static int lease_retry_error;
 static UINT lease_retry_count,lease_release_retries;
 static DWORD lease_hold_ms,lease_hold_until;
@@ -1020,6 +1021,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     if(sent->data[1]==DESK_V3_LEASE) {
       BOOL grant=desk_get32(sent->data+16)!=0;
       lease_error=lease_eio ? -5 : 0;
+      if(grant && lease_refuse_w && desk_get32(sent->data+20)==lease_refuse_w) lease_error=-5;
       if(grant && lease_retry_count) {
         lease_retry_count--;lease_error=lease_retry_error;
         /* A BUSY prepare retry belongs to the current foreground window.
@@ -9246,6 +9248,14 @@ static void run(void) {
     for(unsigned i=0;i<2;i++){char path[256];snprintf(path,sizeof(path),"%s/SERVICE.CRS.%u",dir,i);unlink(path);}
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
   }
+  if(getenv("CIUKI_MODESEAM_ONLY")){
+    /* fx-modeseam round 2: the USER cases alone (the round 1 comparison). */
+    const char *only=getenv("CIUKI_MODESEAM_ONLY");
+    if(!strcmp(only,"all") || !strcmp(only,"calls"))test_modeseam_calls();
+    if(!strcmp(only,"all") || !strcmp(only,"m3"))test_modeseam_revoked_cds();
+    if(!strcmp(only,"all") || !strcmp(only,"h2"))test_modeseam_refused_cds();
+    wr_destroy(&server);ui_kernel_finish();puts("PASS fx-modeseam USER only");return;
+  }
   test_input_idle();
   test_queue_status();
   /* Keep the small raster fixture, but use the production region engine:
@@ -9391,6 +9401,8 @@ static void run(void) {
   test_startup_console_cost();
   test_q3load_console();
   test_modeseam_calls();
+  test_modeseam_revoked_cds();
+  test_modeseam_refused_cds();
   test_quake3();
   test_hltrain();
   test_demoshield_screen_dc();

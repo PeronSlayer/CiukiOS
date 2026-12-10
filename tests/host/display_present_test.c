@@ -73,6 +73,10 @@ int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
     return 0;
 }
+/* fx-modeseam round 2: a lease holder's next mode (display.c); this fixture
+ * models one mode setter for entries and switches. */
+int display_switch_for_present(struct process *p,uint16_t mode)
+{ return display_set_for_present(p,mode,true); }
 static unsigned recovery_calls,kernel_returns;
 int display_recover_for_present(struct process *p,uint16_t mode);
 /* fx-q3front: the kernel's own lease return (display.c) */

@@ -432,7 +432,14 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) return 1;
-    return desk_lease_same_app(d,i,d->v3_lease_pid);
+    /* fx-deskfocus Decision 2, kept by fx-modeseam round 2 (review M2): a
+     * ChangeDisplaySettings mode belongs to the process; a DirectDraw lease
+     * follows its window's GUI thread (Wine set_active_window, WM_ACTIVATEAPP).
+     * Half-Life's mode changes all run on one thread (trial boot 162). */
+    if (d->v3_lease_cds) return desk_lease_same_app(d,i,d->v3_lease_pid);
+    int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
+    if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
+    return desk_same_app_thread(d,i,holder);
 }
 void desk_focus(struct desktop *d, int i)
 {

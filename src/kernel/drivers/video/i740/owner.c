@@ -798,9 +798,15 @@ static int provider_set_mode(uint16_t mode)
     const char *why;
     if(display_accel_disabled(&why))return -EOPNOTSUPP;
     if(owner && owner->published){
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused before the DDX reacquires anything. */
         const struct fb_device *f=fbdev_get();
-        if(!f || f->phys!=owner->borrowed.phys)return -EIO;
+        if(!f || f->present || f->phys!=owner->borrowed.phys ||
+           (f->handle==owner->borrowed.handle && f->generation==owner->borrowed.generation))return -EIO;
+        struct fb_device kept=owner->borrowed;
         owner->borrowed.handle=f->handle;owner->borrowed.generation=f->generation;
+        if(!frame_leased()){owner->borrowed=kept;return -EIO;}
         int e=i740_ddx_reacquire(&owner->ddx,&owner->adapter,f,true);
         if(e)return e;
         owner->published=false;

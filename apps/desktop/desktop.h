@@ -924,6 +924,7 @@ struct desktop {
     uint64_t v3_mode_hold_until; /* black, still fenced; never extended by polling */
     unsigned v3_mode_released; /* explicit release/destruction, no tuple to resume */
     unsigned v3_mode_black_pending; /* admitted frame must finish before the clear */
+    unsigned v3_mode_hold_spent; /* a hide hold expired into composition: no new hold until the drawable shows or the mode changes */
     uint32_t v3_transition_sets;
     unsigned v3_lease_cds; /* CDS policy survives the one-time focus handoff */
     int (*v3_present_pause)(struct desktop *, int pause);

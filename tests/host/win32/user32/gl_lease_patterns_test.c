@@ -79,6 +79,10 @@ const struct u32_gdi *u32_gdi;
  * reached. */
 static DWORD fixture_ticks;
 DWORD u32_ticks(void) { return fixture_ticks += 10; }
+/* fx-modeseam (display.c ChangeDisplaySettings records and the WM_DISPLAYCHANGE broadcast): the fixture's clock,
+ * and no other window to notify. */
+DWORD W32API GetTickCount(void) { return fixture_ticks; }
+BOOL W32API SendNotifyMessageA(HWND h, UINT m, WPARAM w, LPARAM l) { (void)h; (void)m; (void)w; (void)l; return 1; }
 BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call call, void *opaque) {
     (void)s; (void)call; (void)opaque; assert(!"no resident surface without a GDI engine"); return 0;
 }

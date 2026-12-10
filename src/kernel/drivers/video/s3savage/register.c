@@ -29,7 +29,8 @@ static const struct display_mode_provider modes = {
     savage_display_lease_vblank, /* fx-wormsflick */
     NULL, NULL, /* optional retained console suspend/resume */
     savage_display_return_open, /* fx-modeset round 2 */
-    NULL, NULL, NULL /* fx-m64true: no native desktop modes */
+    NULL, NULL, NULL, /* fx-m64true: no native desktop modes */
+    savage_display_switch_supported /* fx-modeseam round 2 */
 };
 static int selftest(uint64_t deadline, void (*line)(void *, const char *), void *ctx,
                     struct display_selftest_result *out)

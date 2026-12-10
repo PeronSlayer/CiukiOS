@@ -128,6 +128,15 @@ struct display_mode_provider {
     unsigned (*desktop_modes)(struct display_native_desktop *, unsigned cap, uint16_t *preferred);
     int (*desktop_set)(uint16_t id, struct fb_device *out);
     int (*desktop_leave)(void);
+    /* fx-modeseam round 2, optional: may set_mode move the begun, published
+     * Win32 lease to id in place? The same qualification supported() and
+     * prepare()/lease_prepare() give id against desktop (the frame the
+     * session began from), for a provider whose supported() refuses its own
+     * begun session. Read-only, no hardware access, no state change. NULL:
+     * display.c asks supported(desktop, id), which must then not depend on
+     * the session. false: the service ends the session and the video BIOS
+     * sets id (display.c switch_leave). */
+    bool (*switch_supported)(const struct fb_device *desktop, uint16_t id);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

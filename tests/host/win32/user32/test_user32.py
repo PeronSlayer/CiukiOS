@@ -24,7 +24,7 @@ def bitmap_header(out):
         for i,(_,data,w,h,pixels) in enumerate(bitmaps()))+'};')
     (out/'stwin32-bitmaps.h').write_text('\n'.join(samples)+'\n')
 
-def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libraries=(), extra_flags=()):
+def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libraries=(), extra_flags=(), substitute=None):
     """Production USER, gdi32 and DirectDraw (native adapter included) with the
     fixture transports. Returns the ASan/UBSan binary."""
     from scripts.win32 import ddraw, gdi32
@@ -61,6 +61,8 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
     rich_compiled=set()
     sources += list(extra_sources)
+    if substitute:  # fx-modeseam round 2: an earlier revision of a USER unit (comparison builds)
+        sources=[substitute.get(source,source) for source in sources]
     for i,source in enumerate(sources):
         obj=out/f'{i}.o';objects.append(obj)
         extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES and source not in rich_compiled else []

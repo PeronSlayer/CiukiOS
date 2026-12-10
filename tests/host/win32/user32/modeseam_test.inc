@@ -60,3 +60,68 @@ static void test_modeseam_calls(void)
   CHECK(DestroyWindow(observer));host_modules=saved;modeseam_inventory=0;desk_reply_hook=saved_hook;
   puts("PASS fx-modeseam USER: 1024/800/640 retain one carrier, TEST/enumeration issue no lease, WM_DISPLAYCHANGE carries each mode/registry restore, process ownership across GUI threads");
 }
+/* fx-modeseam round 2 (review M3): Alt+Tab, Ctrl+Alt+Del or the kernel
+ * watchdog revoked the CDS tuple while the program kept its mode; its next
+ * CDS of the same mode (from WM_ACTIVATE, as Quake III does) gets a fresh
+ * lease and succeeds, as before fx-modeseam. */
+static void test_modeseam_revoked_cds(void)
+{
+  BOOL saved=host_modules;host_modules=1;modeseam_inventory=1;
+  void (*saved_hook)(const struct ciuki_message *,BOOL)=desk_reply_hook;
+  desk_reply_hook=seam_display_hook;
+  uint8_t dm[156];
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,800,600,16);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  HWND carrier=GetForegroundWindow();
+  struct u32_window *w=u32_window(carrier);
+  CHECK(w && w->lease.active);
+  DWORD token=w->lease.token;
+  lease_event(w->wire,w->generation,3,800,600,16);   /* the desktop's revoke */
+  MSG msg;(void)PeekMessageA(&msg,0,0,0,0);
+  w=u32_window(carrier);
+  CHECK(w && !w->lease.active);
+  UINT before=sent_count(DESK_V3_LEASE);
+  LONG again=ChangeDisplaySettingsA(dm,4);
+  carrier=GetForegroundWindow();w=u32_window(carrier);
+  printf("TRACE fx-modeseam USER M3: CDS after revoke result=%d active=%d requests=%u\n",
+         (int)again,w ? (int)w->lease.active : -1,sent_count(DESK_V3_LEASE)-before);
+  CHECK(again==0 && w && w->lease.active && w->lease.token!=token && sent_count(DESK_V3_LEASE)>before);
+  DWORD mode[3]={0};
+  CHECK(w32_user_display_mode(mode) && mode[0]==800 && mode[1]==600 && mode[2]==16);
+  CHECK(!ChangeDisplaySettingsA(0,0) && !w32_user_display_mode(0));
+  host_modules=saved;modeseam_inventory=0;desk_reply_hook=saved_hook;
+  puts("PASS fx-modeseam USER M3: same-mode CDS after a revoke takes a fresh lease and succeeds");
+}
+/* fx-modeseam round 2 (review H2): the driver or the desktop refuses the
+ * next mode. ChangeDisplaySettings returns DISP_CHANGE_FAILED and the
+ * program keeps its current mode (Microsoft Learn, ChangeDisplaySettingsEx);
+ * USER takes that mode back in place before the desktop's grace expires. */
+static void test_modeseam_refused_cds(void)
+{
+  BOOL saved=host_modules;host_modules=1;modeseam_inventory=1;
+  void (*saved_hook)(const struct ciuki_message *,BOOL)=desk_reply_hook;
+  desk_reply_hook=seam_display_hook;
+  uint8_t dm[156];
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,800,600,16);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  HWND carrier=GetForegroundWindow();
+  CHECK(u32_window(carrier) && u32_window(carrier)->lease.active);
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,640,480,16);
+  lease_refuse_w=640;
+  LONG refused=ChangeDisplaySettingsA(dm,4);
+  lease_refuse_w=0;
+  struct u32_window *w=u32_window(carrier);
+  DWORD mode[3]={0};
+  BOOL kept=w32_user_display_mode(mode);
+  printf("TRACE fx-modeseam USER H2: refused CDS result=%d carrier=%d active=%d mode=%ux%ux%u\n",(int)refused,
+         w!=0,w ? (int)w->lease.active : -1,mode[0],mode[1],mode[2]);
+  CHECK(refused==-1 /* DISP_CHANGE_FAILED */ && w && GetForegroundWindow()==carrier);
+  CHECK(w->lease.active && w->lease_w==800 && w->lease_h==600 && w->lease_bpp==16);
+  CHECK(kept && mode[0]==800 && mode[1]==600 && mode[2]==16);
+  /* The kept mode is the program's: the next change and CDS(NULL) work. */
+  CHECK(!ChangeDisplaySettingsA(dm,4) && u32_window(carrier) && u32_window(carrier)->lease.active);
+  CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480);
+  CHECK(!ChangeDisplaySettingsA(0,0) && !w32_user_display_mode(0));
+  host_modules=saved;modeseam_inventory=0;desk_reply_hook=saved_hook;
+  puts("PASS fx-modeseam USER H2: refused CDS returns DISP_CHANGE_FAILED, the 800x600 mode stays on the same carrier");
+}
