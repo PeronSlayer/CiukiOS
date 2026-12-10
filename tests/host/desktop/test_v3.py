@@ -9,7 +9,7 @@ from .test_desktop import ROOT, SHELL_SOURCES, load, CONTROL_INCLUDES
 from .frame_review import capture
 
 
-def build_fixture(work, env):
+def build_fixture(work, env, substitute=None):
     work.mkdir(parents=True, exist_ok=True)
     binary = work / 'v3-test'
     sources = [ROOT / 'apps/desktop' / n for n in ('protocol.c', 'client.c', 'input.c', 'compositor.c', 'theme.c')]
@@ -17,6 +17,8 @@ def build_fixture(work, env):
     sources += [ROOT / 'apps/libdeskui' / n for n in ('icons.c', 'icon_map.c', 'iconx.c', 'fileicon.c', 'v3.c')]
     sources += [ROOT / 'tests/host/desktop' / n for n in ('fake.c', 'v3_test.c')]
     sources += [ROOT/'tests/host/fullscreen_model_client.c']
+    if substitute:  # fx-modeseam round 2: an earlier revision of a desktop unit (comparison builds)
+        sources = [substitute.get(source, source) for source in sources]
     subprocess.run(['cc', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-include',
                     str(ROOT / 'tests/host/desktop/replay_base.h'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-omit-frame-pointer',

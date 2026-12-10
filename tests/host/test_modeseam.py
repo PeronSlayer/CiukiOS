@@ -12,24 +12,38 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/host/modeseam'
 PARENT_REV = '9f622ae7f'  # fx-modeseam directive base; stable after integration
+ROUND1_REV = '2a31db2c1'  # fx-modeseam round 1 (review: DO NOT SHIP); stable after integration
 CASES = ('launch', 'menu-game', 'game-menu', 'exit', 'direct', 'grace', 'grow')
+# Round 2: each reproduces a review finding and fails on the round 1 sources.
+ROUND2_CASES = ('grace-gap', 'h1-desktop-mode', 'h2-refuse', 'h2-untouched', 'h3-indexed',
+                'h3-unsupported', 'm4-neighbour', 'l5-firmware')
+GUARD_CASES = ('h3-own-session',)  # Savage/nv2d switch_supported: no needless leave
 
 
 def no_core():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def parent_fixture():
+def source_fixture(rev, tag, names):
+    """The production fixture over immutable sources of REV (paths under
+    src/kernel); everything else, including headers, is this tree's."""
     OUT.mkdir(parents=True,exist_ok=True)
-    for name in ('display.c','display_present.c'):
-        data=subprocess.check_output(['git','show',PARENT_REV+':src/kernel/core/'+name],cwd=ROOT,text=True)
-        (OUT/('parent-'+name)).write_text(data)
     fixture=(ROOT/'tests/host/display_test.c').read_text()
-    fixture=fixture.replace('"../../src/kernel/core/display.c"','"'+str(OUT/'parent-display.c')+'"')
+    for name in names:
+        data=subprocess.check_output(['git','show',rev+':src/kernel/'+name],cwd=ROOT,text=True)
+        target=OUT/(tag+'-'+Path(name).name)
+        target.write_text(data)
+        fixture=fixture.replace('"../../src/kernel/'+name+'"','"'+str(target)+'"')
     fixture=fixture.replace('"../../src/','"'+str(ROOT/'src')+'/')
-    (OUT/'display_test.c').write_text(fixture)
-    fixture=(ROOT/'tests/host/display_present_modes_test.c').read_text()
-    (OUT/'modes.c').write_text(fixture.replace('"display_test.c"','"'+str(OUT/'display_test.c')+'"'))
+    (OUT/(tag+'-display_test.c')).write_text(fixture)
+    modes=(ROOT/'tests/host/display_present_modes_test.c').read_text()
+    (OUT/(tag+'-modes.c')).write_text(modes.replace('"display_test.c"','"'+str(OUT/(tag+'-display_test.c'))+'"'))
+    return OUT/(tag+'-modes.c'), OUT/(tag+'-display_present.c')
+
+
+def parent_fixture():
+    modes,_=source_fixture(PARENT_REV,'parent',('core/display.c','core/display_present.c'))
+    (OUT/'modes.c').write_bytes(modes.read_bytes())
 
 
 class ModeseamTests(unittest.TestCase):
@@ -80,6 +94,45 @@ class ModeseamTests(unittest.TestCase):
         run=subprocess.run([str(binary),'--modeseam-only'],env=env,capture_output=True,text=True,timeout=60)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         print(run.stdout,end='')
+        # Round 2 (review M1, H2): the same cases on the round 1 desktop units.
+        OUT.mkdir(parents=True,exist_ok=True)
+        substitute={}
+        for name in ('client.c','input.c'):
+            target=OUT/('round1-desktop-'+name)
+            target.write_text(subprocess.check_output(['git','show',ROUND1_REV+':apps/desktop/'+name],cwd=ROOT,text=True))
+            substitute[ROOT/'apps/desktop'/name]=target
+        round1=build_fixture(OUT/'desktop-round1',env,substitute=substitute)
+        for case in ('m1-console','m1-dialog','h2-resume'):
+            run=subprocess.run([str(binary),'--modeseam-only',case],env=env,capture_output=True,text=True,timeout=60)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            rejected=subprocess.run([str(round1),'--modeseam-only',case],env=env,capture_output=True,text=True,
+                                    timeout=60,preexec_fn=no_core)
+            self.assertNotEqual(rejected.returncode,0,case+' unexpectedly passes round 1')
+            self.assertIn('Assertion',rejected.stderr)
+            print('PASS fx-modeseam round 1 rejection desktop case='+case,flush=True)
+
+    def test_user32_sequences(self):
+        """USER's CDS after a revoke (M3) and a refused CDS keeping its mode
+        (H2), on production USER, and rejected by the round 1 display.c."""
+        from tests.host.win32.user32.test_user32 import build_fixture
+        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0')
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        binary=build_fixture(OUT/'user32')
+        run=subprocess.run([str(binary)],env=dict(env,CIUKI_MODESEAM_ONLY='all'),capture_output=True,text=True,timeout=300)
+        self.assertEqual(run.returncode,0,(run.stdout+run.stderr)[-6000:])
+        for line in ('PASS fx-modeseam USER M3','PASS fx-modeseam USER H2'):
+            self.assertIn(line,run.stdout)
+        print('\n'.join(l for l in run.stdout.splitlines() if 'fx-modeseam' in l),flush=True)
+        target=OUT/'round1-user32-display.c'
+        target.write_text(subprocess.check_output(['git','show',ROUND1_REV+':sdk/win32/user32/display.c'],cwd=ROOT,text=True))
+        round1=build_fixture(OUT/'user32-round1',extra_includes=(ROOT/'sdk/win32/user32',),
+                             substitute={ROOT/'sdk/win32/user32/display.c':target})
+        for case in ('m3','h2'):
+            rejected=subprocess.run([str(round1)],env=dict(env,CIUKI_MODESEAM_ONLY=case),capture_output=True,
+                                    text=True,timeout=300,preexec_fn=no_core)
+            self.assertNotEqual(rejected.returncode,0,case+' unexpectedly passes round 1')
+            self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+            print('PASS fx-modeseam round 1 rejection USER case='+case,flush=True)
 
     def test_boot162_sequences_and_parent(self):
         from tests.host.test_presenter_display import PresenterTests
@@ -90,10 +143,13 @@ class ModeseamTests(unittest.TestCase):
         env['ASAN_OPTIONS'] = os.environ.get('ASAN_OPTIONS', '')
         fixed_copy = OUT/'fixed'
         fixed_copy.write_bytes(fixed.read_bytes()); fixed_copy.chmod(0o755)
-        for case in CASES:
+        for case in CASES+ROUND2_CASES+GUARD_CASES:
             run = subprocess.run([str(fixed_copy), case], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
             print(run.stdout, end='')
+        for case in CASES[:4]:
+            run = subprocess.run([str(fixed_copy), case, 'strict'], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
 
         # Compile the same assertions against the immutable parent code. Only
         # include paths change; the fixture remains the real display/fbdev.
@@ -114,6 +170,36 @@ class ModeseamTests(unittest.TestCase):
             run = subprocess.run([str(parent), case], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
             print(run.stdout, end='')
+            # Review "tests": the parent's own protocol (revoke, then a fresh
+            # grant) must fail the behavioural invariant itself, the desktop's
+            # mode or composition between two modes of one program.
+            run = subprocess.run([str(parent), case, 'strict'], env=env, capture_output=True, text=True,
+                                 timeout=60, preexec_fn=no_core)
+            self.assertNotEqual(run.returncode, 0, case+' parent protocol keeps the screen')
+            self.assertIn('desktop_sets==0 && desktop_composes==0', run.stderr)
+            print('PASS fx-modeseam parent behaviour rejection case='+case+' (desktop between modes)')
+
+    def test_round2_rejects_round1(self):
+        """Every round 2 case fails on the round 1 sources (2a31db2c1) at a
+        behavioural assertion: the session, provider, geometry, tuple or
+        claim it checks, never at a protocol the round 1 code lacks."""
+        from tests.host.test_presenter_display import PresenterTests
+        modes, present = source_fixture(ROUND1_REV, 'round1',
+                                        ('core/display.c', 'core/display_present.c', 'drivers/fbdev.c'))
+        flags = ['-fsanitize=address,undefined', '-I'+str(ROOT/'tests/host'), '-ldl', str(present),
+                 '-I'+str(ROOT/'src/kernel/core'), '-I'+str(ROOT/'src/kernel/drivers'),
+                 '-DMODESEAM_FIXTURE="'+str(modes)+'"']
+        program, env = PresenterTests().build('tests/host/modeseam_test.c', flags)
+        copy = OUT/'round1-assertions'
+        copy.write_bytes(program.read_bytes()); copy.chmod(0o755)
+        for case in ROUND2_CASES:
+            run = subprocess.run([str(copy), case], env=env, capture_output=True, text=True,
+                                 timeout=60, preexec_fn=no_core)
+            (OUT/('round1-'+case+'.log')).write_text((run.stdout+run.stderr)[-20000:])
+            self.assertNotEqual(run.returncode, 0, case+' unexpectedly passes round 1')
+            self.assertIn('Assertion', run.stderr)
+            self.assertNotIn('ciuki_w32_display_record_valid', run.stderr)
+            print('PASS fx-modeseam round 1 rejection case='+case, flush=True)
 
 
 if __name__ == '__main__':

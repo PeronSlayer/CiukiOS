@@ -393,7 +393,23 @@ static void native_modes(void)
     struct display_lfb lfb;CHECK(!p->lfb(&lfb) && lfb.width==640 && lfb.bpp==16);
     CHECK(!p->set_mode(0x114));CHECK(ddx_modes==2);
     struct fb_device published;CHECK(!p->publish(&published));CHECK(published.width==800 && !registers);
-    CHECK(p->set_mode(0x111)<0);CHECK(!p->end());CHECK(!ddx_lease && !registers && !cursor_mapping);
+    /* fx-modeseam: after its publish the session moves in place to the
+     * program's next mode (the kernel's authenticated replacement) once
+     * fbdev has committed the published frame and leased it back for the
+     * next change (fbdev_change_commit, fbdev_change_begin). Before that
+     * commit, on a frame fbdev moved elsewhere, or on a frame not leased
+     * back, set_mode is refused with no effect. */
+    CHECK(p->set_mode(0x111)==-EIO);CHECK(ddx_modes==2);
+    resources[fb.handle].state=RS_RELEASED;
+    int committed=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);CHECK(committed>0);
+    fb.handle=committed;fb.generation=resources[committed].generation;fb.present=false;
+    resources[committed].state=RS_ACTIVE;CHECK(p->set_mode(0x111)==-EIO);CHECK(ddx_modes==2);
+    resources[committed].state=RS_QUIESCING;
+    uint32_t phys=fb.phys;fb.phys+=0x1000;CHECK(p->set_mode(0x111)==-EIO);fb.phys=phys;CHECK(ddx_modes==2);
+    CHECK(!p->set_mode(0x111));CHECK(ddx_modes==3);
+    CHECK(!p->lfb(&lfb) && lfb.width==640 && lfb.bpp==16);
+    CHECK(!p->publish(&published));CHECK(published.width==640 && !registers);
+    CHECK(!p->end());CHECK(!ddx_lease && !registers && !cursor_mapping);
     p->complete(true);groups++;
 }
 /* fx-kmod K2: RAGE128.CKM. The stub is nominated from the manifest alone (no module code), the fake

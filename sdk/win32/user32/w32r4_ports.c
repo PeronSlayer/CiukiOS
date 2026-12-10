@@ -989,12 +989,7 @@ int W32API LookupIconIdFromDirectory(const uint8_t *dir, BOOL icon) {
  * GdiConvertToDevmodeW): DEVMODEA widened to DEVMODEW (the device and form
  * names convert, the rest moves by 32 and 64 bytes), then the Unicode call.
  * A DEVMODEA shorter than dmFields cannot convert and reports success. */
-LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWORD flags, void *param) {
-  extern int wsprintfA(char *,const char *,...);
-  char record[192];DWORD saved=GetLastError();
-  wsprintfA(record,"[user32] display-call api=ChangeDisplaySettingsExA flags=%u null=%u caller=%u tick_ms=%u phase=request",
-      flags,!mode,(DWORD)(uintptr_t)__builtin_return_address(0),GetTickCount());
-  u32_debug_line(record);SetLastError(saved);
+static LONG change_ex_a(const char *device, void *mode, HWND h, DWORD flags, void *param) {
   WCHAR name[64];
   if (device)
     u32_to_wide(name, 64, device, -1);
@@ -1030,6 +1025,21 @@ LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWO
     w32_copy(w + wide_size, a + size, extra);
   LONG r = ChangeDisplaySettingsExW(device ? name : 0, w, h, flags, param);
   u32_free(w);
+  return r;
+}
+/* fx-modeseam round 2 (review L6): the ANSI entry records its own return,
+ * including the early success of a DEVMODEA too short to convert. */
+LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWORD flags, void *param) {
+  extern int wsprintfA(char *,const char *,...);
+  char record[192];DWORD saved=GetLastError(),caller=(DWORD)(uintptr_t)__builtin_return_address(0);
+  wsprintfA(record,"[user32] display-call api=ChangeDisplaySettingsExA flags=%u null=%u caller=%u tick_ms=%u phase=request",
+      flags,!mode,caller,GetTickCount());
+  u32_debug_line(record);SetLastError(saved);
+  LONG r=change_ex_a(device,mode,h,flags,param);
+  saved=GetLastError();
+  wsprintfA(record,"[user32] display-call api=ChangeDisplaySettingsExA flags=%u null=%u caller=%u result=%d tick_ms=%u phase=return",
+      flags,!mode,caller,r,GetTickCount());
+  u32_debug_line(record);SetLastError(saved);
   return r;
 }
 /* Wine 10.0 user32/sysparams.c EnumDisplaySettingsExA: the DEVMODEW answer

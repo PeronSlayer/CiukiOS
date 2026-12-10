@@ -38,6 +38,10 @@ static bool present_client(struct process *desktop, uint32_t pid)
 static struct kmutex lease_lock = KMUTEX_CLASS("display.lease", KMUTEX_LEVEL_OUTER);
 static bool active, transfer, composing, blacked; /* held mode, desktop presentation authority */
 static uint64_t black_deadline;
+/* fx-modeseam round 2 (L4): kernel watchdog margin past the desktop's grace. */
+#define BLACK_WATCHDOG_MARGIN_MS 500u
+/* fx-modeseam round 2 (L3): bounded wait for an in-flight frame/DAC load. */
+#define REPLACE_BUSY_WAIT_MS 50u
 /* Invalid presentation and unfinished desktop restoration are separate states.
  * Keep the tuple across a failed restore; a retry must never become EACCES. */
 static bool restore_pending;
@@ -568,7 +572,7 @@ static bool dac_retrace_ready(void)
 static bool dac_lease_live(uint32_t lease_token)
 {
     const struct fb_device *f=fbdev_get();
-    return token==lease_token && active && !transfer && !composing && f->present && f->generation==fb_generation;
+    return token==lease_token && active && !transfer && !composing && !blacked && f->present && f->generation==fb_generation;
 }
 /* Lease lock not held, the caller owns the loader of LEASE_TOKEN and passes
  * a copy of the lease's retrace timing (updated here when a retrace is
@@ -720,7 +724,8 @@ static void dac_fallback(void)
     kmutex_lock(&lease_lock);
     uint32_t key=token;
     if (active && dac_deferred && dac_dirty_first>=dac_dirty_end) dac_deferred=false;
-    if (active && !transfer && !composing && dac_deferred && !frame_running && !dac_loading && g_ticks-dac_deferred_at>=DAC_DEFER_MS &&
+    /* fx-modeseam round 2 (L1): never during the black hold; resume reloads. */
+    if (active && !transfer && !composing && !blacked && dac_deferred && !frame_running && !dac_loading && g_ticks-dac_deferred_at>=DAC_DEFER_MS &&
         dac_fail_streak<DAC_FAIL_MAX) {
         dac_loading=true;
         struct dac_outcome o;
@@ -1122,6 +1127,14 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         struct ciuki_w32_display_args hold=*a;
         hold.first=W32_DISPLAY_BLACK;
         int held=compose(d,&hold);
+        /* fx-modeseam round 2 (review L3): the holder's render thread may
+         * have a frame or DAC load in flight while another of its windows
+         * asks for the next mode. Wait for it, bounded (a few frames), as
+         * the revoke waits for a DAC loader; then refuse as before. */
+        for (unsigned waited=0;held==-EBUSY && waited<REPLACE_BUSY_WAIT_MS;waited++) {
+            task_sleep_ms(1);
+            held=compose(d,&hold);
+        }
         if (held) return held;
     }
     kmutex_lock(&lease_lock);
@@ -1153,7 +1166,16 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     if (!e) { stage="suspend"; e=replacing ? 0 : grants_display_suspend(true); suspended=!e; }
     if (!e) fbdev_cursor_hide();
     if (!e && !replacing) { stage="black"; e=fbdev_present_black(); }
-    if (!e) { stage="mode"; e=supervisor_interactive_test(&g_boot) ? -EIO : display_set_for_present(d,(uint16_t)a->mode,true); }
+    bool mode_set=false;
+    if (!e) {
+        stage="mode";
+        /* fx-modeseam round 2 (review H1): a replacement is always the
+         * application's next mode, never the return, also when it equals
+         * the desktop's mode. */
+        e=supervisor_interactive_test(&g_boot) ? -EIO : replacing ?
+            display_switch_for_present(d,(uint16_t)a->mode) : display_set_for_present(d,(uint16_t)a->mode,true);
+        mode_set=!e;
+    }
     if (!e && replacing) {
         /* Neutralisation may have blackened the old DAC. Row zero is now
          * black in the new mode; establish its system colormap before the
@@ -1174,7 +1196,9 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     if (!e && (!owner_live(a->pid) || !owner_live(d->pid))) { stage="identity"; e=-ESRCH; }
     if (!e && !present_client(d,a->pid)) { stage="peer"; e=-EPERM; }
     if (e && !replacing) {
-        if (suspended && f->mode_id!=saved_mode) {
+        /* A failed grant also returns from an entry into the desktop's own
+         * mode: a provider may have begun for it (fx-modeseam round 2). */
+        if (suspended && (mode_set || f->mode_id!=saved_mode)) {
             int rollback=display_set_for_present(d,saved_mode,true);
             if (rollback) {
                 klog("[display] present_lease=rollback mode=%u error=%d",saved_mode,rollback);
@@ -1215,6 +1239,16 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
         /* fx-gamecursor2: the software pointer's state for this lease. */
         if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&leased,f));
+    } else if (replacing && f->present && f->generation==fb_generation && !restore_pending) {
+        /* fx-modeseam round 2 (review H2): refused before the scanout
+         * changed (admission, the video BIOS unavailable for a switch the
+         * provider may not take). The previous mode and its tuple stay, held
+         * black and fenced: the desktop resumes it (COMPOSE first=0) and the
+         * application keeps its mode, as a failed ChangeDisplaySettings or
+         * SetDisplayMode keeps the current one; or the hold expires. */
+        active=true; blacked=true;
+        black_deadline=deadline_after_ms(W32_DISPLAY_GRACE_MS+BLACK_WATCHDOG_MARGIN_MS);
+        if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
     } else if (replacing) {
         /* Retain the original return target and recovery fence. No failed
          * replacement may resume the desktop over the application's mode. */
@@ -2494,13 +2528,14 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
     bool was_composing=composing, was_blacked=blacked;
     transfer=true;
     kmutex_unlock(&lease_lock);
-    bool neutral=a->first==W32_DISPLAY_BLACK;
+    bool neutral=a->first==W32_DISPLAY_BLACK, suspended_here=false;
     if (neutral && was_composing) {
         e=grants_display_suspend(true);
         if (e) {
             kmutex_lock(&lease_lock);transfer=false;kmutex_unlock(&lease_lock);
             return e;
         }
+        suspended_here=true;
     }
     if (a->first) {
         /* fx-hlblack3: the screen keeps its picture across the handover.
@@ -2539,7 +2574,16 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
         if (!e) flip_stop("compose");
     }
     if (neutral) {
-        if (!e) e=fbdev_present_black();
+        /* fx-modeseam round 2 (L7): row zero was cleared once above, before
+         * flip_stop selected it. (L2): a failed hold keeps the previous
+         * state; give it back its colormap and, when the desktop was
+         * composing, the desktop grants this call suspended. */
+        if (e) {
+            (void)compose_colormap(was_composing ? 1u : 0u);
+            if (suspended_here) (void)grants_display_suspend(false);
+            klog("[display] mode-hold call=black pid=%u token=%u error=%d composing=%u",
+                 a->pid,a->token,e,(unsigned)was_composing);
+        }
     } else if (a->first) {
         e=compose_colormap(true);
         if (!e) e=grants_display_suspend(false);
@@ -2551,10 +2595,20 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
         }
     }
     kmutex_lock(&lease_lock);
+    if (e && neutral && !was_composing) {
+        /* The old direct frame may be partly cleared: the next is whole. */
+        whole_frame=true;
+        if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&layout,fbdev_get()));
+    }
     if (!e) {
         composing=a->first==1;
         blacked=neutral;
-        if (neutral) black_deadline=deadline_after_ms(W32_DISPLAY_GRACE_MS);
+        /* fx-modeseam round 2 (L4): the desktop ends the hold at
+         * W32_DISPLAY_GRACE_MS from its own clock; this deadline is only the
+         * watchdog for a desktop that stopped answering. It starts before the
+         * desktop's, so a margin keeps the desktop the normal expirer and a
+         * same-application request in the gap still finds its tuple. */
+        if (neutral) black_deadline=deadline_after_ms(W32_DISPLAY_GRACE_MS+BLACK_WATCHDOG_MARGIN_MS);
         if (!composing && !blacked) {
             first_frame_deadline=deadline_after_ms(10000);
             next_frame=0;

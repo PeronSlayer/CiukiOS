@@ -665,9 +665,15 @@ static int mode_begin(uint16_t id)
 static int mode_set(uint16_t id)
 {
     if(mode_published){
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
         const struct fb_device *f=fbdev_get();
-        if(!f || f->phys!=mode_desktop.phys)return -EIO;
+        if(!f || f->present || f->phys!=mode_desktop.phys ||
+           (f->handle==mode_desktop.handle && f->generation==mode_desktop.generation))return -EIO;
+        struct fb_device kept=mode_desktop;
         mode_desktop.handle=f->handle;mode_desktop.generation=f->generation;
+        if(!mode_frame_leased()){mode_desktop=kept;return -EIO;}
         mode_published=false;
     }
     if(!r128_ddx_leased() || mode_published)return -EIO;

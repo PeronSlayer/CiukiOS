@@ -880,9 +880,14 @@ static int mode_begin(uint16_t number)
 static int mode_set(uint16_t number)
 {
     if(published){
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
         const struct fb_device *f=fbdev_get();
-        if(!f || f->phys!=linear_phys)return -EIO;
+        if(!f || f->present || f->phys!=linear_phys || (f->handle==frame_handle && f->generation==frame_generation))return -EIO;
+        int kept_handle=frame_handle;gen_t kept_generation=frame_generation;
         frame_handle=f->handle;frame_generation=f->generation;
+        if(!frame_leased()){frame_handle=kept_handle;frame_generation=kept_generation;return -EIO;}
         published=false;
     }
     if(!engine.mode_lease || published)return -EIO;

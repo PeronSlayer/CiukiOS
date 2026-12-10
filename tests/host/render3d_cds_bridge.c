@@ -44,6 +44,10 @@ BOOL W32API IsWindow(HWND h) { return u32_window(h)!=0; }
  * made resident and nothing reaches the surface hook or the heap. */
 static DWORD ticks;
 DWORD u32_ticks(void) { return ticks+=10; }
+/* fx-modeseam: USER's display-call records read the tick count, and a real
+ * mode change broadcasts WM_DISPLAYCHANGE; no other window listens here. */
+DWORD W32API GetTickCount(void) { return ticks; }
+BOOL W32API SendNotifyMessageA(HWND h,UINT m,WPARAM w,LPARAM l) { (void)h;(void)m;(void)w;(void)l; return 1; }
 const struct u32_gdi *u32_gdi;
 /* (fx-bciwc, base repair: the merge of upd13m left this fixture with two
  * definitions of u32_gdi_resident_surface and u32_free; the ones below,

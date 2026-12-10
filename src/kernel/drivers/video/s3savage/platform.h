@@ -3,6 +3,7 @@
 #define CIUKI_SAVAGE_PLATFORM_H
 #include <ciuki/display_driver.h>
 bool savage_display_supported(const struct fb_device *,uint16_t);
+bool savage_display_switch_supported(const struct fb_device *,uint16_t); /* fx-modeseam round 2 */
 /* Driver start: permanent DDX context and VGA snapshot storage, once. */
 int savage_display_reserve(void);
 int savage_display_prepare(const struct fb_device *,uint16_t);

@@ -2693,9 +2693,12 @@ static void deskfocus_round3(void)
     desk_focus(&d,x); df_pointer(root,1,DESK_V3_CAPTURE); assert(d.clients[a].v3_pointer);
     desk_drop_client(&d,a); desk_focus(&d,c); assert(!d.v3_pointer_window);
     cleanup();
-    /* 9. WM_ACTIVATEAPP follows GUI threads (Wine set_active_window).
-     * fx-modeseam keeps display ownership with the process while its next
-     * thread takes a mode; thread deactivation notifications still arrive. */
+    /* 9. Decision 2: WM_ACTIVATEAPP and the lease's "same application" follow
+     * the window's thread, as Wine's set_active_window (old_thread !=
+     * new_thread): another window of the lease holder's thread keeps the
+     * mode and sends no WM_ACTIVATEAPP; a window of another thread of the same
+     * process (attached or not) revokes it and the holder's ACTIVATE says the
+     * application is left. Kept by fx-modeseam round 2 (review M2). */
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); c=create(root,21,2,1,0,0); b=create(root,22,3,1,0,0);
     df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12);
     desk_focus(&d,a); flush();
@@ -2707,7 +2710,7 @@ static void deskfocus_round3(void)
     flush(); before=fake_sent; desk_focus(&d,b); flush();
     printf("TRACE fx-deskfocus round 3 lease: state=%u app_left=%d\n",d.v3_lease_state,
            window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);
-    assert(d.v3_lease_state==1 && window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);   /* c was the focus */
+    assert(d.v3_lease_state!=1 && window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);   /* c was the focus */
     d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
     desk_v3_lease_restore(&d,42);   /* the deactivation minimised the lease window (DirectDraw's window policy) */
     /* Attached threads are still two threads for WM_ACTIVATEAPP (Wine compares
@@ -2717,7 +2720,7 @@ static void deskfocus_round3(void)
     desk_focus(&d,a); flush(); d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
     flush(); before=fake_sent; desk_focus(&d,b); flush();
     printf("TRACE fx-deskfocus round 3 attached: state=%u app_left=%d focus=%d\n",d.v3_lease_state,window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0,d.focus);
-    assert(d.v3_lease_state==1 && window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0);
+    assert(d.v3_lease_state!=1 && window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0);
     d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
     desk_v3_lease_restore(&d,42);
     /* A window without a reported thread falls back to the process. */
@@ -4006,10 +4009,12 @@ static void glerror_hidden_and_replaced(void)
     df_tid(root,a,101,101);
     unsigned returns=revokes;
     lease_flags(root,1,DESK_V3_LEASE_BORROW); flush();
-    assert(d.focus==console && d.clients[a].minimized && !d.v3_lease_composed && d.v3_mode_hold_until);
+    assert(d.focus==console && d.clients[a].minimized && d.v3_lease_composed);
     assert(d.v3_lease_drawable==d.clients[a].window_id && d.v3_lease_state==1 && revokes==returns);
     uint32_t token=d.v3_lease_tuple.token, generation=d.v3_lease_tuple.generation;
-    unsigned presents=fake_presents; assert(!desk_redraw(&d) && fake_presents==presents);
+    unsigned presents=fake_presents; assert(!desk_redraw(&d) && fake_presents>presents);
+    struct desk_box b=desk_content(&d.clients[console]);
+    assert(d.pixels[(b.y+40)*d.width+b.x+40]==0x7498b0);
     /* A second actual borrower survives destruction of the tracked,
      * background drawable. Selection must follow its recorded membership. */
     int other=create_at(root,23,4,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,320,200);
@@ -4027,7 +4032,7 @@ static void glerror_hidden_and_replaced(void)
             (unsigned long long)d.clients[console].order,(unsigned long long)d.clients[other].order);
     assert(!d.clients[a].window && d.v3_lease_composed && d.v3_lease_drawable==d.clients[other].window_id);
     assert(d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation && revokes==returns);
-    assert(!desk_redraw(&d)); struct desk_box b=desk_content(&d.clients[console]);
+    assert(!desk_redraw(&d)); b=desk_content(&d.clients[console]);
     assert(d.pixels[(b.y+40)*d.width+b.x+40]==0x7498b0);
     place_state(root,console,2); desk_focus(&d,other); desk_v3_present_update(&d);
     assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation);
@@ -4088,14 +4093,10 @@ static void glerror_independent_origin(void)
             assert(d.v3_lease_state==1 && d.v3_lease_cds && !d.v3_lease_carrier);
             place_state(root,console,0); desk_focus(&d,console); flush();
             assert(d.v3_lease_state==1 && d.v3_lease_composed && !d.clients[game].minimized);
-        } else {
-            assert(d.v3_lease_state==1 && d.v3_mode_hold_until && revokes==returned && d.clients[game].minimized);
-            d.now_ns=d.v3_mode_hold_until;desk_v3_present_update(&d);
-            assert(!d.v3_lease_state && revokes>returned);
-        }
+        } else assert(!d.v3_lease_state && revokes>returned && d.clients[game].minimized);
         desk_drop_client(&d,root); flush(); cleanup();
     }
-    puts("PASS fx-u13glerror independent origin: CDS 800x600x16 -> 640x480x32, different-thread console composes and resumes same tuple; hidden DirectDraw expires after the grace");
+    puts("PASS fx-u13glerror independent origin: CDS 800x600x16 -> 640x480x32, different-thread console composes and resumes same tuple; ordinary DirectDraw still revokes");
 }
 /* fx-hlblack3: trial upd13g, the Half-Life launcher (a DirectDraw mode set,
  * 640x480x16, drawn with GDI) opens its quit confirmation: the desktop paused
@@ -6233,6 +6234,13 @@ static void fslife_console_startup(void)
 int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--modeseam-only")){modeseam_sequences();return 0;}
+    if(argc==3 && !strcmp(argv[1],"--modeseam-only")){   /* fx-modeseam round 2: one case (round 1 comparison) */
+        if(!strcmp(argv[2],"m1-console"))modeseam_m1_console();
+        else if(!strcmp(argv[2],"m1-dialog"))modeseam_m1_dialog();
+        else if(!strcmp(argv[2],"h2-resume"))modeseam_h2_resume();
+        else return 2;
+        return 0;
+    }
     zero_token_requests();
     gaps_access();
     t23logs_access_listeners();

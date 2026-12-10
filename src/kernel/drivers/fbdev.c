@@ -2649,8 +2649,26 @@ static bool stopped_extra_idle(int handle,gen_t generation)
     (void)handle;(void)generation;
     return changing && !device.present && !device.mapped && !acceleration && !accel_inflight && !drawing;
 }
+/* fx-modeseam round 2 (review M4): is [start,end) free of every live MMIO
+ * claim except fbdev's own? The registry refuses any overlap (registry.c
+ * overlaps); asking first keeps a neighbour (an NVIDIA heap partition, a
+ * provider's offscreen, cursor or COB claim) untouched and unrefused. */
+static bool reserve_span_free(uint32_t start,uint32_t end)
+{
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (!r || (int)i==device.handle || r->type!=RES_MMIO || r->state==RS_RELEASED) continue;
+        if (start<r->end && r->start<end) return false;
+    }
+    return true;
+}
 int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool expand)
 {
+    /* A banked frame has no linear span to clear, and a KMS provider's
+     * front handed back to the firmware frame leaves the aperture stopped
+     * until the commit (fx-r300 c22): the parent's order, the clear after
+     * the commit (display_kms_scanout_test: 16 bpp after a kms-randr lease). */
+    if (changing && (device.windowed || (!expand && aperture_phase==APERTURE_STOPPED))) return -ENOSPC;
     if (!changing || device.present || device.mapped || device.windowed ||
         aperture_phase!=APERTURE_NONE || acceleration || accel_inflight || drawing) return -EBUSY;
     if (bytes<device.size) bytes=device.size;
@@ -2660,11 +2678,29 @@ int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool exp
     uint64_t row=(uint64_t)scanout->width*(scanout->bpp/8);
     if (row>scanout->pitch || (uint64_t)(scanout->height-1)*scanout->pitch+row>bytes) return -EINVAL;
     int e=0;
+    /* fx-modeseam round 2: fbdev's own claim may span more than the frame
+     * it publishes (a smaller layout inside the claim it began with). That
+     * memory is fbdev's; only memory past the claim needs one. */
+    uint32_t own_end=device.phys+device.size;
+    if (device.handle>=0) {
+        const struct resource *own=registry_get((unsigned)device.handle);
+        if (own && own->type==RES_MMIO && own->state!=RS_RELEASED && own->start<=device.phys && own->end>own_end)
+            own_end=own->end;
+    }
+    /* Review M4: memory past fbdev's own claim that another claim owns is
+     * never claimed or written. The next mode is then cleared after its
+     * commit, as before fx-modeseam; only the owned span is cleared now. */
+    bool owned=device.phys+bytes<=own_end || reserve_span_free(own_end,device.phys+bytes);
+    if (!owned) {
+        klog("[fbdev] change-reserve neutral=partial bytes=%u owned=%u reason=neighbour-claim",bytes,own_end-device.phys);
+        bytes=own_end-device.phys;
+    }
     if (bytes>device.size && expand) {
         gen_t next;
-        e=registry_replace_mmio(device.handle,device.generation,device.phys,device.phys+bytes,"fbdev",&next);
+        uint32_t end=device.phys+bytes>own_end ? device.phys+bytes : own_end; /* never shrinks the claim */
+        e=registry_replace_mmio(device.handle,device.generation,device.phys,end,"fbdev",&next);
         if (e) return e;
-        device.generation=next;device.size=bytes;
+        device.generation=next;device.size=bytes;own_end=end;
         e=registry_activate(device.handle,device.generation);
         if (!e) e=registry_quiesce(device.handle,device.generation,stopped_frame_idle);
         if (e) return e;
@@ -2673,11 +2709,11 @@ int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool exp
     e=change_window_fit(&span);
     if (e) return e;
     int extra=-1;gen_t extra_generation=0;
-    if (bytes>device.size) {
+    if (device.phys+bytes>own_end) {
         /* Preflight still names the old framebuffer generation. Clear the
          * extension under a temporary claim, then let its provider acquire
          * that span through its ordinary entry protocol. */
-        extra=registry_claim(RES_MMIO,device.phys+device.size,device.phys+bytes,"fbdev-neutral",false);
+        extra=registry_claim(RES_MMIO,own_end,device.phys+bytes,"fbdev-neutral",false);
         if (extra<0) return extra;
         extra_generation=registry_get((unsigned)extra)->generation;
         e=registry_activate(extra,extra_generation);
@@ -2686,7 +2722,10 @@ int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool exp
     void *neutral=vmm_replace_framebuffer(change_window,change_capacity,device.phys,bytes);
     if (!neutral) e=-ENOMEM;
     else {
-        for (unsigned y=0;y<scanout->height;y++) memset((uint8_t *)neutral+y*scanout->pitch,0,(size_t)row);
+        /* Only rows inside the claimed span (all of them unless a
+         * neighbour's claim kept the extension out). */
+        for (unsigned y=0;y<scanout->height && (uint64_t)y*scanout->pitch+row<=bytes;y++)
+            memset((uint8_t *)neutral+y*scanout->pitch,0,(size_t)row);
         framebuffer_write_drain();
         vmm_revoke_mmio(neutral,bytes);
     }
@@ -2695,7 +2734,7 @@ int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool exp
         if (!released) released=registry_release(extra,extra_generation);
         if (released) {registry_quarantine(extra,extra_generation);e=released;}
     }
-    return e;
+    return e ? e : owned ? 0 : -ENOSPC;
 }
 int fbdev_change_commit(const struct fb_device *next)
 {

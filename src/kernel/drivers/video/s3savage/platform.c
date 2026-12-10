@@ -353,11 +353,13 @@ static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode 
     else if(f->bpp==32){f->red_size=f->green_size=f->blue_size=8;f->red_pos=16;f->green_pos=8;f->rsvd_size=8;f->rsvd_pos=24;}
     return f->size>bootinfo_get()->display.vram_bytes-PAGE_SIZE ? -ENOSPC : 0;
 }
-bool savage_display_supported(const struct fb_device *f,uint16_t id)
+/* The mode qualification of supported() without its session test: the
+ * packed tuple of id against desktop frame f; *bpp is the tuple's depth. */
+static bool supported_tuple(const struct fb_device *f,uint16_t id,unsigned *bpp)
 {
     /* Standard VGA text/planar modes belong to the canonical VESA/VGA
      * exclusive-client path, not a packed Savage ModeInit. */
-    if(id<0x100 || !f || !f->present || strikes>=3 || ddx || bootinfo_get()->display.vram_bytes<1024*1024 ||
+    if(id<0x100 || !f || !f->present || strikes>=3 || bootinfo_get()->display.vram_bytes<1024*1024 ||
         bootinfo_get()->display.vram_bytes>32u*1024*1024u || f->size>bootinfo_get()->display.vram_bytes)return false;
     const struct pci_func *candidate=NULL;unsigned count=0;
     for(unsigned i=0;i<pci_count();i++){const struct pci_func *p=pci_get(i);if(p && p->class_code==3){candidate=p;count++;}}
@@ -365,7 +367,20 @@ bool savage_display_supported(const struct fb_device *f,uint16_t id)
         (candidate->bar[savage2d_framebuffer_bar(candidate)]&~15u)!=f->phys ||
         !xddx_extent(f->phys,bootinfo_get()->display.vram_bytes))return false;
     struct fb_device mode;struct xddx_crtc_mode m;struct fb_device was=desktop;desktop=*f;
-    int e=platform_tuple(id,&mode,&m);desktop=was;return !e;
+    int e=platform_tuple(id,&mode,&m);desktop=was;
+    if(bpp)*bpp=mode.bpp;
+    return !e;
+}
+bool savage_display_supported(const struct fb_device *f,uint16_t id)
+{ return !ddx && supported_tuple(f,id,NULL); }
+/* fx-modeseam round 2 (review H3): the begun, published Win32 lease's next
+ * mode (display.c switch_admitted). supported()'s qualification against the
+ * desktop the session began from, plus lease_prepare's 8-bpp strike gate;
+ * savage_display_set_timing then takes its existing SwitchMode path. */
+bool savage_display_switch_supported(const struct fb_device *f,uint16_t id)
+{
+    unsigned bpp=0;
+    return ddx && published && !away && supported_tuple(f,id,&bpp) && (bpp!=8 || strikes8<LEASE8_STRIKES);
 }
 int savage_display_reserve(void)
 {
