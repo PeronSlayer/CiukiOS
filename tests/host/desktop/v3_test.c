@@ -1108,6 +1108,11 @@ static void production_lease_replay(void)
      * restore used to retire the kernel tuple and spin EACCES forever. */
     setup();presenter_adapter_init();int hl_root=peer(10,42);
     int hl=create_size(hl_root,20,1,1,DESK_V3_POPUP,0,640,480);
+    /* fx-hlmenu5: USER sends every Win32 window's HWND and GUI thread
+     * (DESK_V3_WIN32_HWND) before it draws; the GDI presenter rule
+     * (desk_v3_gdi_screen) applies to Win32 windows only. */
+    {struct ciuki_message t;msg(&t,DESK_V3_WIN32_HWND,8,1,1);t.sender_pid=42;
+     desk_put32(t.data+16,0x10020);desk_put32(t.data+20,7);assert(!desk_v3_receive(&d,hl_root,&t));}
     d.v3_lease=real_lease; d.display_info=presenter_desktop_info; d.ops.present=ordered_present;
     struct ciuki_message hl_request;msg(&hl_request,DESK_V3_LEASE,16,1,1);
     desk_put32(hl_request.data+16,1);desk_put32(hl_request.data+20,640);
@@ -1116,7 +1121,10 @@ static void production_lease_replay(void)
     presenter_adapter_failure(1);
     /* fx-hlvideo: the launcher's own dialog keeps the lease (same
      * application); another program's window takes it. */
-    int own=create(hl_root,22,3,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,own);
+    int own=create(hl_root,22,3,1,DESK_V3_OVERLAPPED,0);
+    {struct ciuki_message t;msg(&t,DESK_V3_WIN32_HWND,8,3,1);t.sender_pid=42;
+     desk_put32(t.data+16,0x10024);desk_put32(t.data+20,7);assert(!desk_v3_receive(&d,hl_root,&t));}
+    desk_focus(&d,own);
     /* fx-hlblack3: and stays direct: the holder's USER presents that dialog
      * on the leased screen (16-bit, not a CDS mode); the desktop does not
      * compose it (fx-u13glerror did, upd13c..upd13g: a black screen on the
