@@ -134,13 +134,13 @@
   "window_caption_menu": {
     "allowed_px": 0,
     "copy_bytes": 0,
-    "damage_px": 161432,
-    "frames": 6,
+    "damage_px": 4200,
+    "frames": 5,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
-    "presents": 15,
-    "scene_px": 157232,
+    "presents": 14,
+    "scene_px": 0,
     "turns": 7
   },
   "window_move_full_drag": {
@@ -158,25 +158,25 @@
   "window_move_outline_drag": {
     "allowed_px": 77448,
     "copy_bytes": 1242112,
-    "damage_px": 520444,
+    "damage_px": 351122,
     "frames": 10,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
-    "presents": 138,
-    "scene_px": 353578,
+    "presents": 139,
+    "scene_px": 183646,
     "turns": 10
   },
   "window_move_picture_updating": {
     "allowed_px": 1537056,
     "copy_bytes": 9706112,
-    "damage_px": 1689930,
+    "damage_px": 1520454,
     "frames": 10,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
     "presents": 61,
-    "scene_px": 465020,
+    "scene_px": 295088,
     "turns": 10
   },
   "window_open_close_animation": {
@@ -194,13 +194,13 @@
   "window_resize_edge": {
     "allowed_px": 0,
     "copy_bytes": 0,
-    "damage_px": 1039378,
+    "damage_px": 901622,
     "frames": 7,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
     "presents": 14,
-    "scene_px": 1034054,
+    "scene_px": 895842,
     "turns": 8
   }
 }
