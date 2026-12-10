@@ -221,6 +221,27 @@ class TesterLogs(unittest.TestCase):
                                     env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_safedisc_round10_records_survive_the_filter(self):
+        """Numeric clock samples survive collection's existing text redaction."""
+        lines = [
+            "[win32] protect pid=29 tid=103 site=secdrv-ioctl detail=code-ef002407:cmd-3e:in-514:out-c18:error-0:written-1:answer-5278d11b tick_ms=2000 shared_ms=1999 tsc=1234567890",
+            "[win32] protect pid=29 tid=103 site=exception detail=vector-14:error-6:code-c0000005:eip-00401000:address-00a1b2c4 tick_ms=2001 shared_ms=2000 tsc=1235567890",
+            "[win32] protect pid=29 category=access suppressed",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-safedisc-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        filtered = result.stdout.split("\n")[:len(lines)]
+        for before, after in zip(lines[:2], filtered[:2]):
+            self.assertTrue(after.startswith("[win32] protect pid=29 tid=103 "), after)
+            self.assertTrue(after.endswith(before[before.index(" tick_ms="):]), after)
+            self.assertIn("detail=<text>", after)
+        self.assertEqual(filtered[2], lines[2])
+
     def test_irqchain_record_formats_are_the_sources(self):
         """The records above are the ones the kernel writes: the format
         strings of registry.c and cpustat.c, with %u/%s filled in."""

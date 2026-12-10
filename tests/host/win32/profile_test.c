@@ -318,6 +318,19 @@ int main(void) {
   CHECK(GetProfileStringA("windows", "device", "", ini, sizeof(ini)) == 22 && GetLastError() == 0x77);
   CHECK(!strcmp(protect_log, "GetProfileString:file-WIN.INI:section-windows:key-device:length-16;"));
   protect_log[0] = 0;
+  /* fx-safedisc round 10: the two boot 162 queries on a clean profile.
+   * Missing application keys return the caller's empty default, unchanged
+   * last error, and a length-only record. They are never invented by the OS. */
+  for (unsigned i = 0; i < 2; i++) {
+    const char *key = i ? "INTERACTIVE" : "TESTMESSAGES";
+    char expected[128];
+    ini[0] = 'x'; SetLastError(0x77);
+    CHECK(!GetProfileStringA("C-DILLA", key, "", ini, sizeof(ini)) && !ini[0] && GetLastError() == 0x77);
+    snprintf(expected, sizeof(expected), "GetProfileString:file-WIN.INI:section-C-DILLA:key-%s:length-0;", key);
+    CHECK(!strcmp(protect_log, expected));
+    protect_log[0] = 0;
+  }
+  puts("PASS fx-safedisc round 10 C-DILLA profile defaults: absent TESTMESSAGES/INTERACTIVE return empty, last error unchanged, lengths recorded");
   expected_path="c:\\windows\\win.ini";   /* the file is named in any case */
   CHECK(GetPrivateProfileStringA("mci extensions", 0, "", ini, sizeof(ini), expected_path) == 4);
   CHECK(!strcmp(protect_log, "GetProfileString:file-WIN.INI:section-mci extensions:key--:length-4;"));

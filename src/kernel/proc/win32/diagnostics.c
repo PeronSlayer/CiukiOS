@@ -29,6 +29,7 @@ struct w32_diagnostic_state {
     uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
     uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
+    uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -79,7 +80,7 @@ static void diag_name(char *out,unsigned cap,const char *name){
     const char *base=name?name:"unknown";
     for(const char *p=base;*p;p++)if(*p=='/'||*p=='\\')base=p+1;
     unsigned n=0;for(;base[n]&&n+1<cap;n++){
-        unsigned c=(uint8_t)base[n];out[n]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='@'||c=='?'||c=='$'||c==':'?c:'_');
+        unsigned c=(uint8_t)base[n];out[n]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='@'||c=='?'||c=='$'||c==':'||c=='~'?c:'_');
     }out[n]=0;
 }
 static void diag_path(char out[260],const char *path){
@@ -87,9 +88,11 @@ static void diag_path(char out[260],const char *path){
         out[n]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='/'||c=='\\'||c==':'?c:'_');}
     out[n]=0;
 }
+/* fx-safedisc round 10: '~' too, the first character of the temporary
+ * modules GetTempFileName names with a "~df"/"~de" prefix (~df394b.tmp). */
 static bool diag_token(const char *s){
     if(!*s)return false;
-    for(;*s;s++){unsigned c=(uint8_t)*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='!'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'))return false;}
+    for(;*s;s++){unsigned c=(uint8_t)*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='!'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'||c=='~'))return false;}
     return true;
 }
 /* fx-gamesquit round 4: "relocated:PPPPPPPP:BBBBBBBB:SSSSSSSS", the
@@ -135,36 +138,66 @@ static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
  * state exists once the shim set is configured. */
 #define W32_PROTECT_RECORDS 256u
 #define W32_PROTECT_FAULTS 128u
+/* fx-safedisc round 10: page faults delivered to the program (an access
+ * violation or a guard-page exception its own handler may expect) have
+ * their own budget, so a run of them never hides the later debug-related
+ * exceptions; category "access". */
+#define W32_PROTECT_ACCESS 64u
+enum {PROTECT_API,PROTECT_FAULT,PROTECT_ACCESS};
 bool w32_protect_traced(const struct process *p){return p->w32&&(p->w32->secdrv||p->w32->protect_trace);}
-void w32_protect_note(struct proc_thread *t,bool fault,const char *site,const char *detail){
+static void protect_note(struct proc_thread *t,unsigned category,const char *site,const char *detail){
     struct process *p=t->process;
     struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
     if(!s||!w32_protect_traced(p))return;
-    uint32_t *count=fault?&s->protect_faults:&s->protect,limit=fault?W32_PROTECT_FAULTS:W32_PROTECT_RECORDS;
+    uint32_t *count=category==PROTECT_FAULT?&s->protect_faults:category==PROTECT_ACCESS?&s->protect_access:&s->protect;
+    uint32_t limit=category==PROTECT_FAULT?W32_PROTECT_FAULTS:category==PROTECT_ACCESS?W32_PROTECT_ACCESS:W32_PROTECT_RECORDS;
     if(*count>=limit){
-        if(*count==limit){(*count)++;klog("[win32] protect pid=%u category=%s suppressed",p->pid,fault?"exception":"api");}
+        if(*count==limit){(*count)++;klog("[win32] protect pid=%u category=%s suppressed",p->pid,
+                                       category==PROTECT_FAULT?"exception":category==PROTECT_ACCESS?"access":"api");}
         return;
     }
     (*count)++;
-    klog("[win32] protect pid=%u tid=%u site=%s detail=%s",p->pid,t->tid,site,detail&&*detail?detail:"-");
+    /* Clock samples precede the record's possible serial backpressure.
+     * The raw P6 TSC is diagnostic, not a millisecond clock or a serialized
+     * instruction timing. Together these samples bound checkpoints around
+     * the protection's user-mode timing/SEH probes without changing them. */
+    uint64_t cycles=read_tsc_unserialized(),ms=w32_now();
+    klog("[win32] protect pid=%u tid=%u site=%s detail=%s tick_ms=%llu shared_ms=%u tsc=%llu",p->pid,t->tid,site,detail&&*detail?detail:"-",
+         (unsigned long long)ms,(uint32_t)w32_shared_ms(ms),(unsigned long long)cycles);
+}
+void w32_protect_note(struct proc_thread *t,bool fault,const char *site,const char *detail){
+    protect_note(t,fault?PROTECT_FAULT:PROTECT_API,site,detail);
 }
 /* A CPU exception (vector) or a RaiseException (vector UINT32_MAX) about to
- * be dispatched to the process. Page faults, #NM and the x87/SIMD faults
- * are not protection checks and stay unrecorded; of the raised codes only
- * the debug-related ones (ntstatus.h) are recorded. A #GP whose error code
- * has the IDT bit names the software interrupt the IDT refused at CPL 3
- * (Intel SDM Vol. 3A 6.13 "Error Code"): int 2Dh, int 2Eh, int 41h. */
+ * be dispatched to the process. #NM and the x87/SIMD faults are not
+ * protection checks and stay unrecorded; of the raised codes only the
+ * debug-related ones (ntstatus.h) are recorded. A #GP whose error code has
+ * the IDT bit names the software interrupt the IDT refused at CPL 3 (Intel
+ * SDM Vol. 3A 6.13 "Error Code"): int 2Dh, int 2Eh, int 41h.
+ * fx-safedisc round 10: a page fault delivered to the program (one the
+ * kernel did not resolve: exception.c sets task->fault_cr2 before this
+ * call) is recorded with its error code (Intel SDM Vol. 3A 4.7: bit 0
+ * present, bit 1 write, bit 2 user, bit 4 instruction fetch), the exception
+ * code (access violation, guard page, in-page error) and the faulting
+ * address, never the bytes there. */
 void w32_protect_fault(struct proc_thread *t,uint32_t vector,uint32_t error,uint32_t code,uint32_t address){
     if(!w32_protect_traced(t->process))return;
     char detail[96];
+    if(vector==14){
+        ksnprintf(detail,sizeof(detail),"vector-14:error-%x:code-%08x:eip-%08x:address-%08x",error,code,address,t->task->fault_cr2);
+        protect_note(t,PROTECT_ACCESS,"exception",detail);
+        return;
+    }
     if(vector==UINT32_MAX){
+        /* fx-safedisc round 10: and a raised access violation or guard-page
+         * code (0xC0000005, 0x80000001), raised on purpose for a handler. */
         if(code!=0x80000003u&&code!=0x80000004u&&code!=0xC0000008u&&code!=0xC0000096u&&code!=0x40010005u&&
-           code!=0x40010006u&&code!=0x40010007u&&code!=0x406D1388u&&code!=0xC000001Du)return;
+           code!=0x40010006u&&code!=0x40010007u&&code!=0x406D1388u&&code!=0xC000001Du&&code!=0xC0000005u&&code!=0x80000001u)return;
         ksnprintf(detail,sizeof(detail),"raise:code-%08x:eip-%08x",code,address);
-    }else if(vector==7||vector==14||vector==16||vector==19)return;
+    }else if(vector==7||vector==16||vector==19)return;
     else if(vector==13&&(error&2))ksnprintf(detail,sizeof(detail),"vector-13:int-%02x:code-%08x:eip-%08x",(error>>3)&255,code,address);
     else ksnprintf(detail,sizeof(detail),"vector-%u:error-%x:code-%08x:eip-%08x",vector,error,code,address);
-    w32_protect_note(t,true,"exception",detail);
+    protect_note(t,vector==UINT32_MAX&&(code==0xC0000005u||code==0x80000001u)?PROTECT_ACCESS:PROTECT_FAULT,"exception",detail);
 }
 /* A traced process's CreateProcess (process.c w32_process_call): the
  * creation flags (DEBUG_PROCESS 1 and DEBUG_ONLY_THIS_PROCESS 2 are not
@@ -702,6 +735,18 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         int n=i==W32_SH_VERSION?ksnprintf(inherited+in_at,sizeof(inherited)-in_at,"%s%s@1(%s)",in_at?",":"",names[i],v[c.version]):
                                 ksnprintf(inherited+in_at,sizeof(inherited)-in_at,"%s%s@1",in_at?",":"",names[i]);
         if(n<0||(unsigned)n>=sizeof(inherited)-in_at)return W32_STATUS_INVALID_PARAMETER;in_at+=(unsigned)n;
+    }
+    /* fx-safedisc round 10: the version layer also answers in the PEB.
+     * OSMajorVersion (0xa4), OSMinorVersion (0xa8), OSBuildNumber with
+     * OSCSDVersion (0xac) and OSPlatformId (0xb0) are what NT's
+     * RtlGetVersion and a program reading the PEB directly see; Wine's
+     * version_init writes the per-program version there the same way.
+     * personality.c fills them with this system's own 4.10.2222 at process
+     * creation; GetVersionEx's answer (ntdll shims.c w32_shim_version, the
+     * same table, no service pack) must not disagree with them. */
+    if((c.mask&W32_SHIM_BIT(W32_SH_VERSION))&&c.version){
+        static const uint32_t peb_versions[5][4]={{4,0,950,1},{4,90,3000,1},{4,0,1381,2},{5,0,2195,2},{5,1,2600,2}};
+        if(!p->w32_peb||ua_write(p->memory,p->w32_peb+0xa4,peb_versions[c.version-1],sizeof(peb_versions[0])))return W32_STATUS_ACCESS_VIOLATION;
     }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
     p->w32->secdrv=(c.mask&W32_SHIM_BIT(W32_SH_SECDRV))!=0;   /* fx-safedisc round 5: files.c secdrv_file */

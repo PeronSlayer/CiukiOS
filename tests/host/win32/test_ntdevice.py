@@ -21,7 +21,7 @@ class Kernel32NtDeviceTests(unittest.TestCase):
                               env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         for part in ('round 4 regression','round 4 \\\\.\\Secdrv','round 4 NT SCSI pass-through','round 4 kernel32 ntdevice host model',
-                     'round 6 protection records'):
+                     'round 6 protection records','round 10 Secdrv oracle'):
             self.assertIn('PASS fx-safedisc '+part,result.stdout)
         self.assertIn('TimeOutValue passed to the kernel (round 5',result.stdout)
         print(result.stdout,end='')

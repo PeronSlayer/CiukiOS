@@ -131,6 +131,9 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-safedisc round 9 unmap races',result.stdout)
         self.assertIn('PASS fx-safedisc round 9 compat record size',result.stdout)
         self.assertIn('PASS fx-safedisc round 9 supervisor write limits',result.stdout)
+        # fx-safedisc round 10: the version layer in the PEB; delivered page faults on their own budget.
+        self.assertIn('PASS fx-safedisc round 10 PEB version',result.stdout)
+        self.assertIn('PASS fx-safedisc round 10 page-fault records',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.

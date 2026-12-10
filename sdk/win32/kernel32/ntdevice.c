@@ -85,7 +85,11 @@ static uint32_t secdrv_tick(void) {
 #define ND_ERROR_NOACCESS 998u
 #define ND_ERROR_IO_DEVICE 1117u
 
-/* secdrv.sys 4.3.86 (SafeDiscShim secdrv_ioctl.cpp, Wine bug 30155 c6). */
+/* secdrv.sys 4.3.86 (SafeDiscShim secdrv_ioctl.cpp, Wine bug 30155 c6).
+ * Round 10 rechecked the public protocol: 0x3E's 0x5278D11B is already
+ * correct. The driver's version, verification words and extra result are
+ * separate fields; none represents a successful disc authentication.
+ * See validation section 15 and the literal oracle in the host test. */
 #define SECDRV_IOCTL 0xEF002407u
 #define SECDRV_IOCTL_MS07_067 0xCA002813u
 #define SECDRV_IN_BYTES 0x514u

@@ -188,7 +188,8 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
             for (const unsigned char *p=(const void *)tokens[i]; *p; p++, n++)
                 if (!((*p>='a'&&*p<='z') || (*p>='A'&&*p<='Z') ||
                       (*p>='0'&&*p<='9') || *p=='.' || *p=='_' || *p=='-' ||
-                      *p=='@' || *p=='?' || *p=='$' || *p==':' || *p=='#')) valid=0;
+                      *p=='@' || *p=='?' || *p=='$' || *p==':' || *p=='#' ||
+                      *p=='~')) valid=0;   /* fx-safedisc round 10: ~df394b.tmp */
             if (n >= (i ? 128u : 64u)) valid=0;
         }
         if (valid && w32_strlen(event)+w32_strlen(base)+w32_strlen(detail)+15 >= sizeof(a.payload)) valid=0;

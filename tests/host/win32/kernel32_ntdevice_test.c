@@ -656,9 +656,54 @@ static void secdrv_records(void) {
   puts("PASS fx-safedisc round 6 protection records: every \\\\.\\Secdrv request (code, command, sizes, error, the answer written; "
        "never the request words, the verification words or the caller's output) and every \\\\.\\ open (access, error, name)");
 }
+/* fx-safedisc round 10: the answer to the request of the trial log (command
+ * 0x3E, 0x514 bytes in, 0xC18 out) against the literal values of the public
+ * sources, not recomputed: RibShark/SafeDiscShim secdrv_ioctl.cpp
+ * (version 4.3.86, BuildVerificationData's sequence from
+ * 0xF367AC7F: words 1-3 0x4F190D3A, 0xA82E94FD, 0x3CBB7C84, word 0 the tick
+ * XOR them, ExtraDataSize 4, ExtraData[0] the answer). Request layout:
+ * VersionMajor/Minor/Patch 0x0/0x4/0x8, Command 0xC, VerificationData
+ * 0x10-0x40F, ExtraDataSize 0x410, ExtraData 0x414; answer layout: version
+ * 0x0/0x4/0x8, VerificationData 0xC-0x40B, ExtraDataSize 0x40C, ExtraData
+ * 0x410. DeviceIoControl succeeds without touching the last error, as
+ * kernel32 does on an NT success status (ReactOS deviceio.c). */
+static void secdrv_oracle(void) {
+  process(5, 1);
+  HANDLE h = open_name("\\\\.\\Secdrv", GENERIC_RW);
+  CHECK(h != K32_INVALID);
+  static const struct { uint32_t command, answer; } oracle[] = { {0x3E, 0x5278D11Bu}, {0x3C, 0x400}, {0x3D, 0x2C8} };
+  const uint32_t ticks[] = { 0x0012D687u, 0x00000000u, 0xFFFFFFFFu };
+  const uint32_t client_versions[][3] = { {2, 51, 21}, {4, 3, 86}, {1, 3, 0} };
+  for (unsigned t = 0; t < sizeof(ticks) / sizeof(ticks[0]); t++)
+    for (unsigned v = 0; v < sizeof(client_versions) / sizeof(client_versions[0]); v++)
+    for (unsigned i = 0; i < sizeof(oracle) / sizeof(oracle[0]); i++) {
+      tick = ticks[t];
+      make_request(oracle[i].command, 0, 0);
+      for (unsigned j = 0; j < 3; j++) wr32(request + j * 4, client_versions[v][j]);
+      wr32(request + 0x410, 0);   /* these commands have no extra input */
+      CHECK(rd32(request + 0xC) == oracle[i].command);
+      memset(answer, 0xa5, sizeof(answer));
+      DWORD done = 0xdead;
+      SetLastError(0x4D2);
+      CHECK(DeviceIoControl(h, SECDRV, request, 0x514, answer, 0xC18, &done, 0));
+      CHECK(GetLastError() == 0x4D2 && done == 0xC18);
+      CHECK(rd32(answer) == 4 && rd32(answer + 4) == 3 && rd32(answer + 8) == 86);
+      CHECK(rd32(answer + 0x10) == 0x4F190D3Au && rd32(answer + 0x14) == 0xA82E94FDu && rd32(answer + 0x18) == 0x3CBB7C84u);
+      CHECK(rd32(answer + 0xC) == (ticks[t] ^ 0xDB8CE543u));   /* 0x4F190D3A ^ 0xA82E94FD ^ 0x3CBB7C84 */
+      CHECK(rd32(answer + 0x40C) == 4 && rd32(answer + 0x410) == oracle[i].answer);
+      for (unsigned byte = 0x1C; byte < sizeof(answer); byte++)
+        if (byte < 0x40C || byte >= 0x414) CHECK(answer[byte] == 0xa5);
+    }
+  tick = 0x0012D687u;
+  CHECK(CloseHandle(h));
+  puts("PASS fx-safedisc round 10 Secdrv oracle: commands 0x3E/0x3C/0x3D with the logged sizes (0x514 in, 0xC18 out) answer "
+       "4.3.86, words 1-3 0x4F190D3A/0xA82E94FD/0x3CBB7C84, word 0 tick^0xDB8CE543, ExtraDataSize 4, ExtraData "
+       "0x5278D11B/0x400/0x2C8, TRUE with 0xC18 bytes and the last error untouched, client versions independent, untouched bytes intact");
+}
 int main(void) {
   regression_without_shims();
   secdrv_sequence();
+  secdrv_oracle();
   secdrv_records();
   scsi_pass_through();
   puts("PASS fx-safedisc round 4 kernel32 ntdevice host model");

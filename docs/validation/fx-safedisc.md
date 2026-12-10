@@ -2382,3 +2382,122 @@ fixtures that selected the `windows` row without WIN.INI now carry it:
 - **N5:** `!` in `__COMPAT_LAYER` is not implemented.
 
 These are listed for the lead (report R9.6, R9.7).
+
+## 15. Round 10: Secdrv protocol and the boot 162 debugger dialog
+
+Research and implementation decision, 2026-12-10 (local date checked with
+`date --iso-8601=seconds`). The directive supplies the boot 162 observations;
+no game or disc bytes are used by the host cases.
+
+### 15.1 Sources checked before completing the partial implementation
+
+- [SafeDiscShim protocol implementation](https://github.com/RibShark/SafeDiscShim/blob/master/src/secdrv_ioctl.cpp),
+  also readable as [upstream source](https://raw.githubusercontent.com/RibShark/SafeDiscShim/master/src/secdrv_ioctl.cpp).
+  The directive's `nckstwrt/SafeDiscShim` URL was unavailable; the existing
+  upstream is RibShark/SafeDiscShim. The prior round's pinned raw URL was
+  also unavailable; this round checked the readable upstream source.
+  Interface facts only, no code vendored.
+- Laurent Pinchart's [Wine driver implementation and exception analysis](https://www.winehq.org/pipermail/wine-patches/2002-April/002146.html)
+  (April 2002): historical driver operations, not evidence that every
+  SafeDisc 2.51 check is identical to SafeDisc 1.3.
+- [Wine bug 30155, comment 3](https://www.winehq.org/pipermail/wine-bugs/2012-March/316697.html):
+  one IOCTL, 1300 input and 3096 output bytes. Bugzilla itself presents an
+  anti-bot page; comment 6's disassembly was not independently retrieved
+  this round. The existing section 9 cites it; no new conclusion relies on it.
+- [ReactOS driver discussion](https://lists.reactos.org/hyperkitty/list/ros-general%40reactos.org/2003/11/?page=2):
+  driver initialization creates Secdrv/AscKmd devices; it gives no definition
+  of error 0x1D and no newer reply contract.
+- [Wine 10.0 version_init](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/version.c#L513):
+  the PEB receives the process's selected OS version.
+- Microsoft [GetProfileString](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprofilestringa),
+  [GetTickCount](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount),
+  and [high resolution timestamps](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps):
+  missing profile keys use the supplied default; uptime milliseconds and
+  hardware counter cycles are different units. No protection-specific
+  timing adjustment is justified.
+
+### 15.2 Reply contract and decision
+
+IOCTL 0xEF002407 input is 0x514 bytes: version DWORDs at 0/4/8,
+command at 0xC, verification area at 0x10 (0x400 bytes), extra size at
+0x410, extra data at 0x414. Output is 0x610 or 0xC18 bytes: version at
+0/4/8, verification at 0xC (0x400 bytes), extra size at 0x40C, data at
+0x410. The version answer is 4.3.86 regardless of the client version.
+
+Historical 0x3C reads debug-register state (DR7 mask 0x500); 0x3D compares
+the int 3/int 1 handler offsets; 0x3E initializes verification. The modern
+4.3.86 contract returns fixed values 0x400, 0x2C8, 0x5278D11B respectively,
+with a four-byte extra result. Verification words 1/2/3 are
+0x4F190D3A/0xA82E94FD/0x3CBB7C84; word 0 XORs their aggregate
+0xDB8CE543 with the shared kernel tick. Other bytes are left alone.
+
+Later commands already implemented: 0x3F requires output 0xC18 and first
+extra word <=0x60; 0x40 also requires two nonzero words and selects its
+answer at second-word 0x80; 0x41 requires a nonzero low byte and leaves
+the extra word untouched; 0x42 fails; 0x43 checks 0x98A64100 and index
+0..7 except 4. Unsupported commands fail. Section 9 records their answers.
+
+**Decision:** keep these reply semantics. Boot 162's 0x3E answer is the
+published value, not evidence of a wrong answer. Add an independent literal
+oracle for the logged buffer sizes, all written fields and untouched bytes,
+client-version independence and tick wrap. A different constant or a
+fabricated disc-success result would have no evidence. Neither is used.
+
+### 15.3 OS differences to fix or measure
+
+The partial implementation found a real version inconsistency:
+`personality.c` initializes PEB+0xA4..0xB0 to 4.10.2222/platform 1 and
+`w32_compat_call` previously left it there after accepting `version@1(xp)`.
+Complete the update from the accepted layer, before guest entry, matching
+GetVersionEx's existing table. No version layer leaves the default intact;
+refused configurations must leave it intact too.
+
+The clean default WIN.INI has no C-DILLA section. Preserve the observed
+empty defaults for TESTMESSAGES and INTERACTIVE; test the actual profile
+reader and its existing length-only records. Do not insert private keys.
+
+Keep bounded protection records, add actual clock/cycle samples to their
+checkpoints, and record only delivered page faults (code, EIP, fault address)
+on a separate budget. Demand-paging faults the kernel resolves are excluded.
+This distinguishes intentional SEH probes from debug exceptions without
+changing delivery or reading protected bytes. Temporary module names with
+`~` must survive the existing diagnostic token grammar.
+
+### 15.4 Error 0x1D and evidential limit
+
+Checking both supplied log ranges changes the premise: pid 29 opens
+`SAFEDISC_ERROR_0000001D`, whereas pid 32 opens `SAFEDISC_ERROR_00000020`.
+29 == 0x1D and 32 == 0x20. **Inference:** the suffix identifies the process
+whose error-report mapping is being opened, rather than naming the error.
+The OpenFileMapping failure is Win32 error 2 (no mapping); it reveals no
+contents of an error report. No checked public primary source supplies an
+internal error-name table or proves this inference independently. No name
+for "error 0x1D" can honestly be assigned from these records.
+
+Both runs have the same successful 0x3E answer and no recorded delivered
+debug exception before the dialog. There is no evidence that 0x3E itself
+caused it; intervening user-mode checks can choose the same dialog. The
+failing branch remains unknown. A new owner-disc trial must determine
+progress; host protocol cases cannot prove disc authentication.
+
+### 15.5 Host evidence and remaining gates
+
+The native Secdrv subset passes the full public command sequence and the
+new literal oracle. Kernel-core (12 tests), shims, registry, device policy,
+the 394-selector census, filesystem enforcement, ATA/ATAPI, ABI (5523
+checks), registry-hive and the Windows 98 export behavior model pass.
+After changing the suppression formatter to explicit literal categories
+and regenerating `log_schema.inc`, the collector's 15 tests pass too:
+clock numbers and suppression labels survive, while site/detail text keeps
+the collector's existing redaction policy. Freestanding i686 compilation
+passes with the canonical flags and 4096-byte frame warning limit.
+
+These are sandbox H0 results with ASan/UBSan and leak detection disabled
+as explicitly instructed for this run. Secdrv/WNASPI32 native i386 binaries,
+eight kernel32 i386 cases and the loader's 32-bit Open Watcom fixture
+compiler terminate with SIGSYS. The full loader suite therefore remains
+unqualified (11 fixture-construction errors, one stale Help/acceptance-cache
+skip); both 137-image corpus paths and the changed diagnostic cases pass.
+No QEMU, OS image build, real XP driver comparison or original-disc trial
+was performed. The complete exact commands, results, environment repairs
+and outside-sandbox reruns are in `build/codex/safedisc-report.md`, R10.4.
