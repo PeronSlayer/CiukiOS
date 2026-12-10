@@ -2337,6 +2337,8 @@ void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 int desk_animation_place_ahead(const struct desktop *, unsigned refreshes, struct desk_box *box, int *alpha);   /* fx-uiperf round 2 */
 int desk_hold_first_wait(struct desktop *) __attribute__((weak));   /* fx-uiperf round 2: compositor.c */
+/* fx-uiperf round 3: compositor.c, 1 while the completion debt holds rows a D1 playback frame kept back. */
+int desk_completion_playback_debt(const struct desktop *);
 uint64_t desk_sprite_budget_px(const struct desktop *);
 uint64_t desk_sprite_cap_px(const struct desktop *, int filtered);   /* fx-animsmooth: a capped path's largest image */
 uint64_t desk_sprite_stage_ps(void);   /* fx-anim3d round 2: a sprite hold's first staging rate (ps a pixel) */

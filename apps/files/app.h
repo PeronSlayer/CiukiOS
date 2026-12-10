@@ -284,6 +284,7 @@ struct files_app {
     int bin_watch_fd[8]; unsigned bin_watch_count; int bin_watch_armed;
     int media_polled, poll_clipboard;
     int details_owed;   /* fx-uiperf: the drive details wait for the first rows' SCAN_TREE (app.c files_apply) */
+    int rest_owed;      /* fx-uiperf round 3: the first rows' tree, Favorites and Undo still owed (a superseded or refused SCAN_TREE is submitted again) */
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
     int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
     char loading_path[FM_PATH];

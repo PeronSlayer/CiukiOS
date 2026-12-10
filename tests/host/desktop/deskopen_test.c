@@ -1222,7 +1222,9 @@ static void completion_round9_restore_nudged(void)
     assert(!stayed || frames>4);
     round9_exact("restored window moved while its hold prepares");
     round8_done();
-    printf("PASS Round 9 restored window moved 6 pixels by its program while its hold prepares: the hold stays, frames=%u max_us=%llu, exact scene\n",frames,(unsigned long long)(maximum/1000u));
+    /* fx-uiperf round 3 (review nit): the line says which branch ran */
+    printf("PASS Round 9 restored window moved 6 pixels by its program while its hold prepares: %s, frames=%u max_us=%llu, exact scene\n",
+           stayed ? "the hold stays" : "the hold gives way to the copy",frames,(unsigned long long)(maximum/1000u));
 }
 /* F1, the same loss when the hold's box grows: the restored window's
  * program gives it a new frame while its hold is active (no copy: the

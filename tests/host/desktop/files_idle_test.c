@@ -41,6 +41,16 @@ static int list_host(void *ctx,const char *path,unsigned flags,fm_emit emit,void
     if (!strcmp(path,directory)) __atomic_add_fetch(&listings,1,__ATOMIC_RELAXED);
     return fm_native_vfs()->list(ctx,path,flags|FM_LIST_METADATA,emit,arg);
 }
+/* fx-uiperf round 3: a ShellState broadcast delivered on the worker's first stat (the session's labels, read before the view), i.e.
+ * between the window's scan_submit (bits read on the UI thread) and the worker's view generation. */
+static unsigned race_bits; static int race_fired;
+static int stat_host(void *ctx,const char *path,struct fm_meta *meta)
+{
+    if (race_bits && !pthread_equal(pthread_self(),frame)) {
+        du_setting_note(DESK_SETTING_SHELLSTATE,DESK_SETTING_NOTIFY,race_bits); race_bits=0; race_fired=1;
+    }
+    return fm_native_vfs()->stat_path(ctx,path,meta);
+}
 static int open_host(void *ctx,const char *path,int create)
 {
     char clip[FM_PATH]; snprintf(clip,sizeof(clip),"%s.clip",directory);
@@ -114,7 +124,7 @@ int main(int argc,char **argv)
     }
     rt_reset(); assert(!du_window_open_resizable(&window,&ui,3,760,520,"Files",600,360));
     struct ciuki_message msg; while(rt_pop(&msg)) for(unsigned i=0;i<msg.fd_count;i++) rt_close(msg.fds[i]);
-    struct fm_vfs fs=*fm_native_vfs(); fs.list=list_host; fs.open=open_host; app.media_read=media; app.poll_clipboard=1;
+    struct fm_vfs fs=*fm_native_vfs(); fs.list=list_host; fs.open=open_host; fs.stat_path=stat_host; app.media_read=media; app.poll_clipboard=1;
     /* fx-uiperf round 2: a folder window takes the session's Folder Options (the desktop's DESK_SETTING_CHANGED
      * SHELLSTATE) only after this process received one while a window of it is open; else it reads them. */
     const unsigned shared_bits=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN|DESK_SHELLSTATE_SINGLE_CLICK;
@@ -126,6 +136,51 @@ int main(int argc,char **argv)
     assert(files_session_shell_state()==shared_bits);
     printf("PASS fx-uiperf Files session shell state: a later folder window takes the announced Folder Options\n");
     pthread_mutex_lock(&start_lock); start_watch=0; pthread_mutex_unlock(&start_lock);
+    static struct files_app second; static struct du_ui second_ui; static struct du_window second_window;
+    for (int pass=0;pass<2;pass++) {
+        /* pass 0, fx-uiperf round 3 (review finding 9): a second window of the process takes the shared bits on the UI
+         * thread; Folder Options changes (a broadcast with NOTIFY) before its worker reads the view generation. The
+         * window must hold the generation its bits belong to, so that its next periodic scan reads the new options
+         * (with the registry as the store a periodic scan re-reads only when the generation moved, app.c
+         * view_current). Round 2 paired the old bits with the new generation: a lasting wrong view.
+         * pass 1, review finding 8: the first rows' deferred SCAN_TREE superseded by a user request (here Folder
+         * Options' save, SCAN_PREFS, whose result files_apply returns early for) before its result is applied: the
+         * window's one pending request is replaced and the tree pass cancelled. Round 2 left the Folders pane empty
+         * and Favorites and Undo unread until the next navigation. */
+        memset(&second,0,sizeof(second)); memset(&second_ui,0,sizeof(second_ui)); memset(&second_window,0,sizeof(second_window));
+        unsigned before=du_setting_generation(DU_SETTING_SHELLSTATE);
+        assert(!du_window_open_resizable(&second_window,&second_ui,3,760,520,"Files",600,360));   /* the host transport has one channel (fd 3) */
+        while(rt_pop(&msg)) for(unsigned i=0;i<msg.fd_count;i++) rt_close(msg.fds[i]);
+        race_bits=pass ? 0 : DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_HIDE_EXTENSIONS; race_fired=0;
+        second.media_read=media;
+        assert(!files_setup(&second,&second_ui,&fs,directory)); second_window.configured=1;
+        int superseded=0;
+        uint64_t end=clock_ns(CLOCK_MONOTONIC)+3000000000ull;
+        while (second.reading || second.rest_owed) {
+            assert(clock_ns(CLOCK_MONOTONIC)<end);
+            (void)du_window_turn(&second_window,clock_ns(CLOCK_MONOTONIC));
+            while(rt_pop(&msg)) for(unsigned i=0;i<msg.fd_count;i++) rt_close(msg.fds[i]);
+            if (pass && !superseded && second.listed && second.tree_scanning) {
+                assert(!second.tree_count && !second.undo_known);
+                assert(!scan_submit(&second,SCAN_PREFS,NULL,0)); superseded=1;
+            }
+            pause_ms(2);
+        }
+        if (!pass) {
+            assert(race_fired && du_setting_generation(DU_SETTING_SHELLSTATE)==before+1);
+            fprintf(stderr,"RACE view_generation=%u before=%u after=%u show_hidden=%d hide_extensions=%d\n",second.view_generation,
+                    before,du_setting_generation(DU_SETTING_SHELLSTATE),second.model.show_hidden,second.model.hide_extensions);
+            assert(second.view_loaded && second.model.show_hidden && !second.model.hide_extensions);   /* the bits it took */
+            assert(second.view_generation==before);   /* not current: its next scan reads the new options */
+        } else assert(superseded && second.tree_count>1 && second.undo_known && !second.rest_owed);
+        files_destroy(&second); du_window_destroy(&second_window);
+        while(rt_pop(&msg)) for(unsigned i=0;i<msg.fd_count;i++) rt_close(msg.fds[i]);
+        du_setting_note(DESK_SETTING_SHELLSTATE,0,shared_bits);
+        if (!pass) printf("PASS fx-uiperf round 3 Files shell state: a broadcast between the submit and the worker leaves "
+                          "the view stale for one scan only\n");
+        else printf("PASS fx-uiperf round 3 Files deferred tree: a superseded first-rows SCAN_TREE is submitted again "
+                    "(tree_nodes=%u)\n",second.tree_count);
+    }
     /* fx-uiperf round 2: the first rows resolve the folder's stored spelling by listing each of its ancestors
      * (fm_canonical) and list the folder; the tree that follows them expands the same ancestors and the same
      * folder. It takes their subfolders from the rows' scan (files_dirs) instead of listing them again: trial

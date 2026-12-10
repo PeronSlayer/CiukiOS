@@ -204,6 +204,23 @@ class DeskAccelTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr)
             self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
+            # fx-uiperf round 3: review finding 2 (a repaint behind a 3D open) and finding 5 (the yield to the CPU path)
+            self.assertIn("PASS fx-uiperf round 3 repaint behind a 3D open", result.stdout)
+            self.assertIn("TABLE t23hw anim3d-unfocused-close-press-d1", result.stdout)
+            self.assertIn(" yielded=1", result.stdout)
+
+    def test_anim_warm_gates(self):
+        """fx-uiperf round 3 (review finding 7): the animation pool's idle refill
+        waits for a second without input and never runs under the memory notice."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-animwarm-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "anim-warm"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-uiperf round 3 animation pool", result.stdout)
 
     def test_gldemo(self):
         """fx-gldemo2 (T23 upd12q boot 70): typing and pointer motions beside a

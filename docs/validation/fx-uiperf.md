@@ -554,3 +554,451 @@ All commands were run from the worktree root, one at a time, under `nice -n 19`,
 Every round-2 host suite passes except `test_tasks_case_replay`, which also fails on 949537be1, before this round.
 fx-animhw2's two pinned-parent comparisons also fail, and they did so before this round (see What remains). This
 round runs no QEMU, no image build and no ABI suite (no ABI change).
+
+# Review
+
+The independent review of rounds 1 and 2 (`build/codex/uiperfrev-review.md`), appended as the lead asked in the directive's round 3.
+Round 3 below answers each finding.
+
+## fx-uiperf review: round 1 (97bcd8861) and round 2 (d8f0b5192)
+
+Reviewer: independent Claude session (read-only), 2026-12-10. Scope: `git diff 949537be1..HEAD -- apps sdk tests ':!src/kernel'`
+less the merged wt/commitwait commits (pager/devices tests, commit admission). Directive: `docs/directives/fx-uiperf.md`
+rounds 1 and 2; report: `build/codex/uiperf-report.md`. No tracked file edited; scratch probes and logs are in
+`build/codex/uiperfrev/`.
+
+**Verdict: SHIP WITH FIXES.** Findings 1-3 should be fixed before the next trial image; 4-6 are test/decision items
+for the lead; the rest are low or nits.
+
+### Findings, ranked
+
+#### 1. [important, confirmed by probe] A memory notice dropped before it was shown is never raised again until headroom passes the high mark
+`apps/desktop/low_resources.h:95-97`
+
+- New logic: `if (!critical) memory_pending=0;` but `memory_active` stays 1 until headroom > `high_pages`.
+- Scenario: headroom falls to `low` while the notice cannot open (`lr_next` busy: a motion, a menu, a full-screen
+  game, `desk_slot_available` false...). The next sample is just above `low` (still below `high`): pending is
+  dropped, active stays 1. Headroom then falls below `low` again, even far below: `critical && !memory_active` is
+  false, so nothing is raised. The user gets no warning while the swap file cannot grow, as long as headroom never
+  climbs past `high` in between.
+- Probe `build/codex/uiperfrev/lr_probe.c` (low 3963, high 7926): 3000 (busy) → 4100 → 3000 (idle) → 2000:
+  `busy=0 then-idle=0 deeper=0 active=1 pending=0`. The parent shows the notice at the idle 3000 sample.
+- Fix: an unshown notice that is dropped also re-arms:
+  `if (!critical && s->memory_pending) s->memory_active = s->memory_pending = 0;`
+  (a shown notice keeps the high-mark hysteresis). Both existing `low_resources_test.c` sequences, including the
+  boot-159 one, still hold with this change (checked by hand against each assert). Add the probe's sequence to the
+  test.
+
+#### 2. [important, code reading] 3D-path open: the deferred underlay seed overwrites rows the prestage already recomposed (stale scene, adopted by the next close)
+`apps/desktop/compositor.c:7466-7490` (seed), `:9703` (prestage_step in the preparing branch), `:10914` (seed in
+redraw_frame), `prestage_step` `:7613ff`
+
+- Round 2 moved `desk_hold_seed_prestage`'s copy of `h->under` (the screen at the click) out of the click's turn:
+  `pre.seeding=1`, rows copied later by `hold_playback_seed`.
+- On the 3D path (`preparing`, not `playback_staged`) every frame runs `hold_frame_work` first, whose preparing
+  branch calls `prestage_step` (`:9703`) when the hold's own todo is done; `prestage_step` composes `pre.todo`
+  (`opening` is true there). During seeding `pre.todo` holds only `prestage_note` boxes: damage of windows
+  *behind* the opening window since the click. Later in the same `redraw_frame` (`:10914`) `hold_playback_seed`
+  copies the click-time `under` rows over `pre.next`, including those freshly composed boxes, which are no longer
+  in `pre.todo`. `prestage_seed_end` adds back only the rows not copied yet.
+- Result: `pre.next` keeps stale pixels where something behind repainted. `pre` stays the staged scene of that
+  window; `desk_hold_adopt_prestage` hands it to the window's next close or minimise, which shows it in the
+  uncovered area. This is the class fx-animhw2 round 10 finding 3 fixed (comment at `:1176-1184`: a stale staged
+  scene "put on the screen for good").
+- Scenario: a 3D-claimed open (control/tasks/msconfig-sized window on the T23) over a window that repaints
+  (installer progress, clock, a game launcher), then the new window is closed or minimised.
+- The parent copied at the click, before any note, so note → compose was always after the copy. The CPU path
+  (`playback_staged`) is not affected: `prestage_step` composes nothing while the hold is active there, and
+  `prestage_seed_end` runs before the first composition.
+- Fix (any one): in `prestage_step`, when `pre.seeding`, advance the seed (`hold_playback_seed(d, t0+slice)`)
+  before composing `pre.todo` and compose nothing while it is incomplete; or in `hold_playback_seed` re-add to
+  `pre.todo` the part of each copied band that a note touched since the seed began. Add a deskaccel/deskopen case:
+  3D open, a repaint behind it during preparation, immediate close, every pixel equal to a full redraw.
+
+#### 3. [important] D2 prestart gate: does not wait for StartUp to finish, runs at the logon/lock screen, counters are per process, not per session
+`apps/desktop/desktop.c:1202-1214` (`files_host_prestart`)
+
+- `d->startup.done` is set when the StartUp worker is *begun* (`startup.h desk_startup_due`); the worker then waits
+  up to 10 s for w32srv and launches each entry through `ciuki_win32_shell_launch` (`startup.c:166-200`), outside
+  the desktop's launcher (`launcher.ui_owned` does not see them). `desk_logon_programs_ready()` is the network
+  logon's sync state (`network_logon.inc:151`), not StartUp. So after 3 s without input the 2.7 MB Files spawn can
+  run in the middle of the StartUp pass, against the directive ("never delay logon"; the commit message says "after
+  logon, the first frame and StartUp"). The host test only toggles `d.startup.done`.
+  - Fix: also require `desk_startup_started()==desk_startup_completed()` (both exist, weak, as
+    `win32_native.c:962` uses them) and that no client is still awaiting its first frame (a just-launched program's
+    own start, e.g. Half-Life's 2.7-7.3 s `window_ms` with no input meanwhile, would share the PIO disk with the
+    prestart).
+- No `d->sh.user_gate` check: Log Off keeps the desktop process (`client.c:6193`, `user_logoff` →
+  `desk_logon_open`). At the logon dialog (or the lock screen) after 3 s without input the prestart can start a host
+  with the logged-off user's environment; the next logon retires it ("environment") and the spawn competes with the
+  new session's first frame. Fix: add `!d->sh.user_gate && !d->sh.gate`.
+- `files_prestarts`/`files_prestart_ns` are statics never reset: "at most 3 attempts a session" is 3 per desktop
+  process lifetime, which survives Log Off. Fix: reset them in `user_logoff`/`logon_end`.
+
+#### 4. [medium, test weakened] The deskaccel pixel oracle now skips owed rows on every completion-slicing frame, not only D1 playback, and checks neither scanout nor RAM there
+`tests/host/desktop/deskaccel_test.c:1252-1262`
+
+- `if (d.completion_repair || (d.completion_slicing && d.completion_owed.count))`: owed pixels get
+  `expected=d.pixels` and are skipped in the scanout loop (`continue`). The comment says owed rows are "the same on
+  the scanout and in the RAM frame", but that is no longer checked.
+- The exemption is not limited to the D1 playback debt (`playback_debt`/`hold.playback_staged`), so any future
+  regression that leaves completion debt stale in other frames is hidden.
+- Fix: gate it on the D1 state, keep an explicit scanout==RAM assertion for owed pixels, and bound how many
+  refreshes a row may stay owed.
+
+#### 5. [medium, decision] D1 target not met on the 3D path; its regression check was turned into a report
+`tests/host/desktop/deskaccel_test.c:3013-3024`, `apps/desktop/client.c` (`preparing=1` when `gpu && desk_anim3d_budget_px`)
+
+- The 3D motion keeps an ~80 ms preparation (report round 2), and round 5's 3D close now starts after round 4's CPU
+  first move; the former failure (`start>start4[0]`) is now a `TABLE ... (reported, fx-uiperf D1)` line.
+- On the T23 the large opens/closes take the 3D path, so the owner's "animation waits before it starts" stays
+  partly unaddressed there (the D1 target is "prep within one refresh plus the program's own start").
+- Lead decision (already listed in the report): let the 3D path yield to the CPU path when its start would come
+  after the CPU first move. Until decided, keep the row as an expected failure with the decision named, not an
+  informational line.
+
+#### 6. [medium, test weakened] Motion span bounds loosened to 300 ms + extend_ms (up to 550 ms)
+`tests/host/desktop/deskaccel_test.c:2472-2497` (sheet: `160+extend_ms`)
+
+- The measured click-to-commit values (200-254 ms, sheet 133) are good, but the new bound would accept a regression
+  to ~550 ms, and the frame bound now grows with the span (`1+span/10`).
+- Fix: assert an absolute click-to-commit cap per row near the parent's values (e.g. `span_ms<=300` with
+  `extend_ms<=80`, or `span_ms <= parent prep+span`), and keep `1+span/10` only as the cadence check.
+
+#### 7. [low-medium] Idle-turn work blocks the desktop loop for a whole surface creation or a retrace wait; no memory-pressure gate
+`apps/desktop/compositor.c:930-949` (`anim_pool_warm`), `:4362-4370`
+
+- Each idle turn after a release creates one 3 MiB output surface synchronously. By the report's own figure (boot 159
+  window surfaces: 16-19 ms per 1.6 MB, kernel-zeroed), that is about 30-38 ms on the T23. It happens twice after
+  boot, after every game lease and after every mode set. Input that arrives meanwhile (a pointer move right after a
+  game exits) waits. `desk_accel_prepare_timing` can likewise wait up to a refresh in an idle turn after each
+  release (it re-anchors when `blank_ns` is 0).
+- No `!d->sh.lowres.memory_active` (or commit headroom) condition: after a game exits under memory pressure the
+  desktop re-commits 6 MiB at once, although no animation may follow.
+- No leak found: the mode change frees the pool on a size change, `desk_render_release` frees it and re-arms
+  `anim_warm_refused`, the pool never exceeds `DESK_ANIM_POOL` live surfaces, and a refusal stops retries until
+  the next release.
+- Fix: warm only after an input-quiet period (as D2 does), skip while the memory notice is active, and add the warm
+  time to a record so the trial shows its cost.
+
+#### 8. [low] Files: the deferred SCAN_TREE can be superseded and is not re-submitted
+`apps/files/app.c:5375-5380`, `scan_submit` `:4453ff`
+
+- The worker has one pending slot and every submit bumps the revision. A user-driven submit before the deferred
+  pass runs (address-bar completion `SCAN_COMPLETE`, a Favorites menu `SCAN_FAVORITES`, `SCAN_PREFS`) cancels it.
+  None of those build the tree, `tree_dirty` was not set, and `details_owed` stays set. The Folders pane stays empty
+  until the next navigation or refresh.
+- Same applies if the submit conditions at `:5375` fail (`job_active` from a command-line action).
+- Fix: set `a->tree_dirty=1` when the tree is deferred (files_update then re-submits SCAN_TREE while the pane is
+  shown), or keep a `rest_owed` flag re-submitted after any non-tree result.
+
+#### 9. [low] Files: shared Folder Options vs the view generation, read at different times
+`apps/files/app.c:4449` (bits read on the UI thread in `scan_submit`) and the worker's `view_generation` (read later
+in `scan_run`)
+
+- A SHELLSTATE broadcast arriving between the two leaves the window with the old bits and the new generation, so it
+  never reloads them. Small window (ms), but the result is a lasting wrong view (hidden files, extensions).
+- Fix: capture `du_setting_generation(DESK_SETTING_SHELLSTATE)` with the bits under `files_session_lock` and pass
+  it to the worker as the generation.
+- Otherwise the sharing is correct: the 7 bits are exactly what `fm_view_load_store`/`view_from` set
+  (`transfer.c:553-558`, `folder.c folder_view_settings`), and `KNOWN` excludes the desktop's retry state.
+
+#### 10. [nit] user32 `u32_region_add`: more rectangles than the parent
+`sdk/win32/user32/paint.c:120-133`
+
+- Scratch fuzz (`build/codex/uiperfrev/region_step.c`, one step from the same region state, 134,091 steps): the
+  pixel set equals the parent's except 2 overflow steps where the new one is smaller. In 10,067 steps the new one
+  has more rectangles (4,026 fewer). The old-old pairs are skipped on the assumption that they were already merged,
+  which `u32_region_sub`/`flush` results do not guarantee. Harmless for coverage; it reaches the 64-rect bounding
+  box sooner.
+- `u32_region_coalesce` is O(n³) at n=64 (about 120k `UnionRect` a flush for a window at the cap): a few ms on the
+  T23 in that case. Consider a cheaper pre-merge when n is large.
+- Coverage verified: `region_fuzz.c` 135,748 adds, 0 lost pixels, coalesce always ≤ 4 rectangles covering every
+  damaged pixel.
+
+#### 11. [nit] Misc
+- `tests/host/desktop/deskopen_test.c:1222`: `assert(!stayed || frames>4)`, but the PASS line still says "the hold
+  stays". Print which branch ran.
+- `apps/desktop/desktop.c` `launch_service` → `launch_timing_record` prints `[desktop] launch name=files ...
+  queue_ms=` for the idle prestart. That looks like a user launch in trial-log analysis; add `prestart=1`.
+- `apps/libdeskui/dialog.c`/`internal.h` changed (settings serial, not layout). Note it for the fx-resize merge.
+
+### Verified correct (no finding)
+- **user32 4-rectangle cap**: every damaged pixel is covered (fuzz above; `test_production_user32` PASS
+  `left as 4 DESK_DAMAGE`). A failed send keeps the coalesced superset.
+- **gdi32 reversed-coordinate fill**: identical pixels for every source-less ROP and clip. `gdi_dib_blt_covered`
+  (`dib.c:236-299`) uses the extent's sign only to index the source (`i`,`j`), which a source-less ROP never
+  samples; the pattern is anchored to absolute x,y and the brush origin; the clip is per pixel in both. The swap
+  happens after the RTL `+1`/swap adjustment, so the covered columns are the same `[x+w, x)`. `gdi_dc_brush_stock`
+  equals `GetStockObject(DC_BRUSH)` (`stock_handle(18)`).
+- **D1 end bound**: every wait adds to `extend_ns`: `desk_animation_tick` first-wait `+=age`, and
+  `desk_animation_hold_back` `+=shift`. The end-wait is gated by `age<duration+EXTEND`, and `sprite_hold_frame`
+  stages everything once `extend_ns>=EXTEND`. `desk_hold_first_wait` returns 0 at the bound.
+  `preparation_liveness` covers a producer invalidating the whole box. `animation_start_held` also has a click-based
+  cap (`client.c:2731`, `DESK_ANIM_NS+DESK_ANIM_EXTEND_NS`). The bound can be exceeded by up to one frame, because
+  the first wait adds `age` after its check: the deskaccel `animation-close-800x600` row records `extend_ms=260`, and
+  the hardware references at `:3656` record 251-264. The motion still ends; it is not asserted, and that is
+  acceptable.
+- **D1 CPU path**: the seed is copied before any composition of `pre.todo`, so finding 2 does not apply there.
+  `ring_region` now leaves pending uploads to the RAM present.
+- **D2**: the mapping swap `mapping[0]=mapping[--mappings]` is correct (launch_prepare leaves slot 0 unset). No
+  client slot or completion notice. A crash closes the host (`desk_child_exited`), and the host is started again
+  after 60 s within 3 attempts. At Log Off or a power sequence the host is retired, and a windowless host exits on
+  hang-up (`files.c files_host_run`: `!count && fd<0` breaks). A click during the prestart's spawn
+  (`files_host_pid==0`) starts its own process, as before.
+- **Frame prep**: `desk_task_buttons` ranks the same order as `task_position`; `positions[]` is read only for
+  visible clients. `desk_stack_damage` gives the same pairs in the same order. `desk_title_code` is computed once,
+  and nothing in the reconcile loop changes its inputs. `task_icon_key`'s pointer key misses no icon change because
+  `window_icon` (`client.c:8488-8489`) damages the task button itself.
+- **Files rows-first / parent listings**: the replayed listings carry exactly what `collect_dir` reads (type, name,
+  attributes). Only complete names-only listings are kept, and a cancelled scan frees them. They are as fresh as the
+  parent's tree built in the same scan; a later change notification relists through SCAN_MEDIA/REFRESH, which
+  never replay. The SCAN_TREE does not run `labels_refresh`, so no removable-media access moves there.
+- **Icon registry INFO**: `reply.disposition` is the value count (`w32srv/registry.c:753-763`, as
+  `advapi32 RegQueryInfoKey` reads it).
+
+### Host evidence (this review, worktree HEAD d8f0b5192, `nice -n 19 chrt --idle 0 ionice -c3`, 900 s cap each)
+Logs: `build/codex/uiperfrev/logs/`.
+
+| command | exit | time | result |
+| --- | --- | --- | --- |
+| `python3 -m unittest tests.host.desktop.test_low_resources` | 0 | 270 s | boot-159 sequence PASS |
+| `python3 -m unittest tests.host.win32.user32.test_user32.User32Tests.test_production_user32` | 0 | 81 s | `left as 4 DESK_DAMAGE`, coverage PASS |
+| `python3 -m unittest tests.host.win32.test_gdi32.Gdi32Tests.test_srccopy_row_path_equals_per_pixel_engine_and_costs` | 0 | 38 s | reflected PatBlt PASS |
+| `python3 -m unittest tests.host.desktop.test_files_explorerperf` | 0 | 28 s | OK |
+| `python3 -m unittest tests.host.desktop.test_turncost` | 0 | 63 s | frame-prep 29.4 µs (16 windows) vs 26.6 µs (1) |
+| `python3 -m unittest tests.host.desktop.test_deskopen` | 0 | 75 s | OK |
+| `python3 -m unittest tests.host.desktop.test_deskaccel` | 0 | 167 s | 69 PASS lines; animhw rows `target=met (reported)`; the round-4/5 3D row is reported only (finding 5) |
+| `python3 -m unittest tests.host.desktop.test_desktop.DesktopTests.test_shell_launcher` | 0 | 274 s | D2 prestart case PASS (it toggles only `startup.done`, see finding 3) |
+| scratch `region_fuzz` / `region_step` (user32 region code extracted verbatim) | 0 | 5 s | see finding 10 |
+| scratch `lr_probe` (`apps/desktop/low_resources.h`) | n/a | <1 s | reproduces finding 1 |
+
+# Round 3 (implementer, 2026-12-10)
+
+Base d8f0b5192 (round 2). Directive: the "Round 3" section of `docs/directives/fx-uiperf.md`, which answers the
+review `build/codex/uiperfrev-review.md` (appended above under "Review"). The previous session stopped at a usage
+limit; its edits (items 1, 3, 6b, 6c and the prestart record) were checked and kept, and the rest was done here.
+
+Nothing here changes `abi.h` or a public SDK header. The headers touched are internal: `apps/desktop/anim3d.h`,
+`apps/desktop/desktop.h`, `apps/desktop/low_resources.h` and `apps/files/app.h`. So `abi_layout_test.c`, the ABI
+section of `host_kernel_tests.sh` and `gen_api_reference.py` do not apply, and no syscall or message number is used.
+fx-ptdesk's block is still absent from `apps/desktop`, and fx-resize's libdeskui layout and the apps' layout code are
+untouched. No kernel file is changed.
+
+## 1. The lost memory notice (review finding 1)
+
+- **Fix** (`apps/desktop/low_resources.h` `lr_memory_sample`): a notice that was never shown, dropped by a
+  non-critical sample, also clears `memory_active`, so the next critical sample raises it again. A notice that was
+  shown keeps the high-mark hysteresis.
+- **Test** (`low_resources_test.c`, the reviewer's sequence, low 3963 / high 7926 pages): busy at 3000, then 4100,
+  then 3000 idle raises the notice; once shown, 4100 then 2000 stay silent until headroom passes the high mark.
+- **Parent vs fix:** the reviewer's probe `build/codex/uiperfrev/lr_probe` on the round-2 header prints
+  `then-idle=0 deeper=0 active=1`; the same probe built on this header prints `then-idle=3 deeper=3` (3 =
+  `LR_MEMORY`).
+
+## 2. A stale scene after a 3D-path open (review finding 2)
+
+The new host test (below) found that the reviewer's seed-order race was not the only way the scene staged behind an
+opening window went stale. Three causes, all fixed in `apps/desktop/compositor.c`:
+
+1. **The damage of a window covered by the staged window was dropped.** `window_damage` keeps only the visible part
+   of a window's damage. A window hidden only by the window the scene is staged behind (`pre.client`) changes that
+   scene, but its damage never reached `prestage_note`. The close or minimise that took the staged scene
+   (`desk_hold_adopt_prestage`) then showed what the window behind had painted before: the test's first failure,
+   `scanout 523,348 got=2266aa expected=aa6622`, the producer's previous colour. This predates round 2: it also
+   applies to the idle prestage behind a focused maximised window. Fix: when a prestage exists and its window is
+   among the occluders, the damage is computed again without it and noted for the staged scene only (the screen's
+   hold is left out).
+2. **The seed order (the reviewer's finding).** `prestage_step` advances the seed (`hold_playback_seed`) first, in its
+   own slice, and composes only rows the seed has already copied; the rest of a box waits in `pre.todo`.
+   `pre.complete` is no longer set while a seed is in progress. The test model cannot reach this race (the virtual
+   clock does not advance inside a frame, so the seed always ends in its first frame); it is fixed by the order
+   argument, and the test covers the visible result.
+3. **The opening window's own appearance noted the whole box.** `desk_scene_reconcile` damaged a newly shown window's
+   outer box without marking it as the window's own change, so the scene staged behind it was recomposed whole
+   (738,688 px over 8 frames of the 3D open's preparation) instead of using the click-time copy. Its appearance is now
+   marked as its own damage (`damage_owner`), as its disappearance already was.
+
+With cause 1 fixed, a window behind that repaints every turn (an installer's progress) kept `pre.todo` non-empty, and
+the 3D open waited for it until it timed out (456 ms, then one frame, `late=1`). The open's preparation now waits for
+the scene behind for at most one refresh after the hold's own staging (`pre.behind_until`); what is left stays in
+`pre.todo` and goes with the close's hold, which composes it.
+
+**Host evidence** (`deskaccel_test.c` `anim3d_behind_rows`, DESKACCEL_ONLY=anim3d; the T23 3D profile; a 400x300
+window behind a maximised window repaints every turn during the open, then the window closes or minimises at once;
+every frame is checked against a full software composition):
+
+| row | parent (d8f0b5192 compositor) | fix |
+| --- | --- | --- |
+| close after open, repaint behind | abort: `scanout 523,348 got=2266aa expected=aa6622` | pass; 3D open, close 3D `start_us=38028` |
+| minimise after open, repaint behind | (not reached) | pass; minimise 3D `start_us=46543` |
+
+Side effect on the 3D open (cause 3), same model: `prep_us` 272.8 → 156.1 ms for the open of a maximised window
+(`animate-time kind=open`), 271.7 → 155.0 ms for the first one. `close-after-open-0ms` rounds 4/5 keep
+`start_us=26392`.
+
+## 3. The resident Files host's gate (review finding 3)
+
+`apps/desktop/desktop.c` `files_host_prestart`:
+- **StartUp finished, not begun:** `d->startup.done` and `desk_startup_started()==desk_startup_completed()`
+  (`startup.c` counts the worker before the thread exists, so no turn sees `done` without the pass counted).
+- **No program in its own start:** no client with `spawn_pending`, and no non-internal window still awaiting its first
+  frame, for at most `DESK_FILES_PRESTART_START_NS` (30 s) after its launch (a program that never presents does not
+  hold the host for the session).
+- **Never at the logon dialog, the lock screen or a gate scenario:** `!d->sh.user_gate && !d->sh.gate`.
+- **3 attempts a session:** the counters are reset in `user_logoff` (Log Off keeps the desktop process).
+- **The record:** a prestart launch carries `prestart=1` (`[desktop] launch name=files ... prestart=1`).
+- **Test** (`launch_async_test.h`, run by `test_desktop.DesktopTests.test_shell_launcher`): each condition holds the
+  prestart over 4 quiet periods; a spent session is not restarted however long it idles; Log Off resets the count, the
+  prestart waits while the logon dialog is up and starts after the next logon.
+- **Parent:** round 2's condition read only `d->startup.done` and had no user-gate test (review finding 3, by code
+  reading). A parent build of this test was not made: it needs the shell launcher harness's whole link (about 270 s a
+  run), and the new test names functions the parent lacks.
+
+## 4. The test changes the lead rejected (review findings 4 and 6)
+
+- **The pixel oracle** (`deskaccel_test.c` `check`): owed rows are exempt only during a D1 playback debt
+  (`desk_completion_playback_debt`, new, `compositor.c`), not on every frame with completion slicing. Those rows are
+  still checked: the scanout must equal the RAM frame there. A lost-screen repair's owed rows keep their scanout
+  exemption: the scanout holds the lost screen there, which the RAM frame does not (with the check applied to them,
+  `test_savage_recovery`, `test_cached_rows_refused`, `test_picfreeze_refused_engine` and `test_measurements` failed:
+  `quarantine recovered: scanout 88,493 ... owed=1`).
+- **The click-to-commit caps** (`animations`): each row's span is capped at its measured value plus 10 ms, instead of
+  300 ms plus the wait: minimise 238, restore 231, open 210, restore from maximised 210, close 264, sheet 144 ms; the
+  maximise keeps its own 320 ms bound (fx-animfluid round 3). Measured this round: 227.8, 220.3, 200.0, 200.0, 253.7,
+  133.3 ms (maximise 200.0). The frame count stays the cadence check (`1+span/10`).
+- **The deskopen nit:** the round 9 PASS line says which branch ran (the hold stays, or gives way to the copy).
+
+## 5. The 3D path's wait (review finding 5)
+
+**What the row showed.** Round 2 computed the CPU path's first move as `start_us + extend_ms` (124 + 100 ms). But the
+record's `start_us` is already the first move: `moved_ns` is the first frame with a step
+(`compositor.c` `desk_animation_line`), and the wait at the first place (`desk_hold_first_wait`) comes before it. So
+the CPU path at the press moved at 124.1 ms, and the cold 3D close started at 155.3 ms: later, as the reviewer said.
+Its prediction (`predicted_start`) was 100 ms; it leaves out the strips' content hashes of a cold close (6 MB hashed
+at the press).
+
+**The rule** (`apps/desktop/anim3d.c`, lead decision "the motion starts on the CPU path"). Measured, not predicted:
+- `desk_anim3d_motion_done` (called by `client.c` when a motion ends) keeps, for windows above the CPU image budget,
+  the click-to-first-move of the last CPU-path motion and of the last cold 3D motion (one with strips to load or a
+  device to open), per state: closing kinds without or with a scene staged ahead, and opening kinds.
+- `prepare` keeps the CPU path (`gpu=start`) for a 3D motion with strips to load when, in the same state, the 3D
+  motion was measured later than the CPU paths. A motion whose strips are all resident starts with its first frame and
+  is never diverted.
+- A 3D path taking over a CPU motion's later frames was not done: it is a "may", and it would need a hand-over between
+  a ring hold and the 3D strips in mid-motion.
+
+**Host evidence** (`anim3d_prepare_rows`, the T23 3D profile):
+
+| close at the press, nothing staged ahead | path | first move (`start_us`) |
+| --- | --- | --- |
+| round 4 (CPU, measured) | blit | 124.1 ms |
+| round 5, cold 3D, nothing measured yet | 3d | 155.3 ms |
+| round 5, both measured (this rule) | blit, `gpu=start` | 127.2 ms |
+| the same row on the parent compositor | 3d | 155.2 ms (the row fails) |
+
+The test that caught it asserts again: the motion with both paths measured must yield, move no later than the cold
+3D start and within a refresh of the CPU path's measured first move, with every frame within a refresh. The older
+anim3d rows (faults, refusals, races, residency) test the 3D path's own choices; they run with
+`desk_anim3d_cpu_yield_disabled=1`, because their scenes' earlier CPU motions would now divert them (the open-race row
+yielded before its OPEN race was reached).
+
+## 6. Lower priority
+
+- **The two 3 MiB animation surfaces** (`compositor.c` `anim_pool_warm`):
+  - Done: the refill waits for 1 s without input (`DESK_ANIM_WARM_QUIET_NS`) and never runs while the memory notice
+    is raised or pending. Each creation is recorded: `[desktop] anim-warm slot=… bytes=… create_us=… result=…`.
+  - Test `anim_warm_gates` (DESKACCEL_ONLY=anim-warm, `test_deskaccel.test_anim_warm_gates`):
+    - fix: input every 100 ms for 3 s → 0 surfaces; memory notice → 0; quiet → 2;
+    - parent: 2 surfaces created between the inputs (`input_every_100ms=2`): fails.
+  - Not done (decision below): **slices of at most half a frame.** The kernel creates and zeroes all of a surface's
+    pages in the one call (`src/kernel/proc/surface.c` `desktop_buffer_alloc` and the page loop of surface creation).
+    The desktop cannot split one 3 MiB creation, about 30-38 ms on the T23 by boot 159's window surfaces.
+- **A cancelled deferred Files tree pass is resubmitted** (`apps/files/app.c`, review finding 8):
+  - `rest_owed` keeps the first rows' tree, Favorites and Undo owed.
+  - `rest_service` (after each `scan_poll`) submits `SCAN_TREE` again once the window's worker is idle.
+  - Any `SCAN_TREE` result, or a later complete visit that read them itself, clears it.
+  - Test (`files_idle_test.c` pass 1): a Folder Options save (`SCAN_PREFS`) supersedes the deferred pass. Fix: the
+    tree is built (`tree_nodes>1`) and Undo read. The parent's `app.c` never builds it (the loop's 3 s bound fails at
+    line 160).
+- **Outdated folder-view settings** (review finding 9):
+  - `files_session_shell_state_at` reads the ShellState generation with the bits, under the session lock.
+  - The window keeps that generation, not the one its worker reads later.
+  - The desktop's broadcast stores the bits before it counts the change (`dialog.c du_setting_note`). So a broadcast
+    that lands in between makes the next periodic scan read the options again.
+  - Test (`files_idle_test.c` pass 0): the broadcast is delivered on the worker's first stat.
+    - parent: `view_generation=1 before=0`, fails at line 174 (old bits paired with the new generation);
+    - fix: `view_generation=0`, the next scan reloads.
+- **The deferred `SCAN_TREE` reuses the rows' labels and view** (`app.c` `scan_run` `reuse`): the rows' scan read them
+  just before (13 registry requests, or the session's shell state).
+
+## Records the lead should read on the next trial boot (round 3)
+
+- `[desktop] animate-time kind=open prep_us` of 3D opens (`path=3d` in the matching `animate` record): the model's
+  272.8 → 156.1 ms.
+- `[desktop] animate ... gpu=start` on maximised windows after a CPU-path motion of the same kind: the yield rule;
+  compare its `start_us` with the cold 3D starts of the same boot.
+- `[desktop] anim-warm ... create_us`: the real cost of one 3 MiB surface on the T23 (the slicing decision below).
+- `[desktop] launch name=files ... prestart=1`: the session-idle Files host, after StartUp, never at the logon dialog.
+- The memory notice after a game: a notice that could not open at the first critical sample now opens at the next one.
+
+## Decisions needed (round 3)
+
+- **Slicing the animation surfaces' creation.** Half a frame per idle turn needs kernel support. One option is a
+  surface created without its pages, zeroed in bounded steps by a second call or at first touch. The other is
+  creating the surface on a worker thread, which only helps if the kernel preempts a long zeroing call. Both are kernel
+  or threading changes outside this lane's layers. Until then the creation waits for input quiet and is recorded.
+- **The yield rule's scope.** It needs one measured motion on each path, in the same state, before it diverts. The
+  session's first cold 3D close still waits for its strips (155 ms in the model). A predicted start that counts the
+  strip hashes (`predicted_start`) would also cover that first motion. That is fx-anim3d's predictor, used by every
+  3D row, so it is left to the lead.
+- **The one-refresh wait for the scene behind an opening window.** With a window repainting behind it, the 3D open now
+  starts after one refresh past its own staging, and the close composes the rest. The parent waited without a bound
+  and, with the occluded damage noted, never started (456 ms, then one frame).
+
+## What remains (round 3)
+
+- Fact 3's 3D-path preparation itself (the strips' load: 135-156 ms on the model for cold maximise/open) is unchanged
+  apart from the whole-box recomposition removed above.
+- The libdeskui items (round 4, after fx-resize).
+- The pinned-parent comparisons of `test_animhw2` (pre-existing, see round 2).
+
+## Round 3 verification
+
+All commands were run from the worktree root, one at a time, under `nice -n 19`, each with `timeout 900`. Logs are in
+`build/host/uiperf/` (`r3s_*.log`, `r3f_*.log`, `r3_*.log`). The parent builds use `build/host/uiperf/r3build.sh`
+(test_deskaccel.py's flags) on a scratch tree, `build/host/uiperf/r3parent/`, with d8f0b5192's `compositor.c`. Three
+stub symbols for the names the new test calls are in `r3_parent_stubs.c`.
+
+| command | exit | result |
+| --- | --- | --- |
+| `DESKACCEL_ONLY=anim3d ANIM3D_BEHIND_ONLY=1 ./da_parent` (parent compositor) | 134 | `animation frame: scanout 523,348 got=2266aa expected=aa6622` (fails) |
+| same, fix | 0 | `PASS fx-uiperf round 3 repaint behind a 3D open` |
+| `DESKACCEL_ONLY=anim3d ./da_parent` | 134 | the measured close at the press stays 3D, `start_us=155188 yielded=0` (fails) |
+| `DESKACCEL_ONLY=anim3d ./da_fix` | 0 | `yielded=1 start_us=127156`; `anim3d missed=0` |
+| `DESKACCEL_ONLY=anim-warm ./da_parent` | 134 | `input_every_100ms=2 memory_notice=0 quiet=0` (fails) |
+| `DESKACCEL_ONLY=anim-warm ./da_fix` | 0 | `input_every_100ms=0 memory_notice=0 quiet=2` |
+| `build/codex/uiperfrev/lr_probe` (parent header) / same probe on this header | n/a | `then-idle=0 deeper=0` / `then-idle=3 deeper=3` |
+| `python3 -m unittest tests.host.desktop.test_deskaccel` | 0 | 21 tests OK (154 s), including `test_anim_warm_gates` and the strict animation caps |
+| `python3 -m unittest tests.host.desktop.test_deskopen` | 0 | 2 tests OK |
+| `python3 -m unittest tests.host.desktop.test_low_resources` | 0 | 2 tests OK; `PASS fx-uiperf round 3 memory notice` |
+| `python3 -m unittest tests.host.desktop.test_desktop.DesktopTests.test_shell_launcher` | 0 | 1 test OK; `PASS fx-uiperf round 3 D2 gate` |
+| `python3 -m unittest tests.host.desktop.test_deskui.DeskuiTests.test_files_external_writer_idle` | 0 | 1 test OK; round 3 shell-state and deferred-tree PASS lines (`tree_nodes=184`) |
+| `python3 -m unittest tests.host.desktop.test_files_explorerperf` | 0 | 1 test OK |
+| `python3 -m unittest tests.host.desktop.test_animation_trace` | 0 | 8 tests OK |
+| `python3 -m unittest tests.host.desktop.test_compositor_performance` | 0 | 2 tests OK |
+| `python3 -m unittest tests.host.desktop.test_turncost` | 0 | 2 tests OK |
+| `python3 -m unittest tests.host.desktop.test_taskbar` | 0 | 1 test OK |
+| `python3 -m unittest tests.host.desktop.test_interaction` | 0 | 1 test OK |
+| `python3 -m unittest tests.host.desktop.test_window_model.WindowModelTests.test_every_row_equals_a_full_redraw` | 0 | 1 test OK (606 s) |
+| `python3 -m unittest tests.host.desktop.test_window_model.WindowModelTests.test_orbz_shell_stack_on_every_presenter` | 0 | 1 test OK |
+| `python3 -m unittest tests.host.desktop.test_animhw2` | 1 | 3 OK, 1 skipped, 2 errors: the pinned-parent compiles, pre-existing (`drain`, `stale_boxes`, `playback_staged`); none from round 3 (the frozen parent gets local fallbacks for the round-3 names) |
+| `ciuki-cc -O2 -Wall -Wextra -Werror -I sdk/sysroot-overlay/include -I src/kernel/include -I apps/desktop -I apps/libdeskui -I apps/files -I sdk/win32/include -c <file>` on `apps/desktop/compositor.c`, `client.c`, `anim3d.c`, `desktop.c`, `apps/files/app.c` | 0 each | objects in `build/i686check/` |
+| `git diff --check` | 0 | clean |
+
+The previous session's `files_idle` parent runs (`r3_files_idle_parent.log`: line 174, `view_generation=1`;
+`r3_files_idle_parent8.log`: the 3 s bound at line 160) are the parent evidence for findings 9 and 8.
+
+Not run this round: the full `test_desktop` and `test_deskui` modules and the rest of `test_window_model` (only
+`desktop.c`'s prestart gate, `files/app.c` and the compositor changed; their focused tests above ran). No QEMU, no
+image build, no ABI suite (no ABI change), no kernel file changed.

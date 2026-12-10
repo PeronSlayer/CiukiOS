@@ -69,6 +69,7 @@ static uint32_t heap_bytes;     /* the card texture heap the last QUERY of the w
  * again only when the rows the 2D path needs, the window's size or the
  * mode change). */
 int desk_anim3d_keep_disabled;
+int desk_anim3d_cpu_yield_disabled;   /* fx-uiperf round 3 (anim3d.h) */
 static uint32_t dev_keep;
 static struct { uint32_t keep, w, h, generation, texture; int valid; } nofit;
 static uint64_t nofit_count;
@@ -226,6 +227,35 @@ static void close_device(void)
     g.open=0; g.queued=0; dev_keep=0; res.parked=0; res.fresh=0; res.hashed=0; g.hashed=0;
     res.client=-1; res.strips=0; res.stale=0; res.touched=0; res.pixels=NULL;
 }
+/* fx-uiperf round 3 (lead decision, review finding 5): the time from the
+ * click to the first frame that moved the image ([desktop] animate
+ * start_us) of the last motion of a window above the CPU image budget, as
+ * the CPU paths [0] and as a cold 3D motion [1] (its strips not resident)
+ * made it on this machine (one with strips to load or a device to open), for closing kinds without [0] and with [1] a
+ * scene staged ahead behind the window (prestaged_px: what dominates their
+ * first move) and for opening kinds [2] (open, restore, maximise); 0: not
+ * measured this session. A cold 3D motion whose measured start in that
+ * state is later than the CPU paths' first move keeps the CPU path
+ * (gpu=start), as Windows 98's AnimateWindow moves its image from the call:
+ * the motion does not wait for the 3D engine where the CPU paths would
+ * already move it. Measured, not predicted: predicted_start leaves out the
+ * strips' content hashes of a cold close (deskaccel close-unfocused-press:
+ * 100 ms predicted, 155 ms measured, the CPU path's first move 124 ms). */
+static uint64_t first_ns[2][3];
+static unsigned first_slot(int opening, int prestaged) { return opening ? 2u : prestaged ? 1u : 0u; }
+void desk_anim3d_first_note(int gpu, int opening, int prestaged, uint64_t ns) { first_ns[gpu ? 1 : 0][first_slot(opening,prestaged)]=ns; }
+void desk_anim3d_motion_done(struct desktop *d)
+{
+    const __typeof__(d->animation.stats) *a=&d->animation.stats;
+    const struct desk_sprite *s=&d->animation.sprite;
+    int k=d->animation.kind;
+    int opening=k==DESK_ANIM_OPEN || k==DESK_ANIM_RESTORE || k==DESK_ANIM_MAXIMISE;
+    if (!a->click_ns || a->moved_ns<=a->click_ns || !s->img || s->img_w<=0 || s->img_h<=0) return;
+    if (!opening && k!=DESK_ANIM_CLOSE && k!=DESK_ANIM_MINIMISE) return;
+    if ((uint64_t)s->img_w*(uint64_t)s->img_h<=desk_sprite_budget_px(d)) return;   /* no 3D candidate */
+    if (a->gpu_frames && !a->tex_upload_ns) return;   /* nothing loaded (resident strips): it starts with its first frame */
+    desk_anim3d_first_note(a->gpu_frames!=0,opening,a->prestaged_px!=0,a->moved_ns-a->click_ns);
+}
 void desk_anim3d_reset(void)
 {
     struct desktop *was=g.open ? g.d : NULL;
@@ -236,6 +266,7 @@ void desk_anim3d_reset(void)
     disabled=0; learned_ps=0; async_seen=1; wait_ns=0; heap_bytes=0;
     memset(&evicted,0,sizeof(evicted)); res.seen_client=-1; res.seen_id=0;
     dev_keep=0; memset(&nofit,0,sizeof(nofit)); nofit_count=0;
+    memset(first_ns,0,sizeof(first_ns));   /* fx-uiperf round 3 */
 }
 /* Round 5: the rows the 2D path needs beside window c's strips (compositor.c
  * desk_accel_keep_rows), 0 with round 4's reservation. */
@@ -484,6 +515,11 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     }
     g.start_ns=predicted_start(load_bytes,opening ? (struct desk_box){0,0,0,0} : hold,fading,!open_now,touch_px,resident_hit,prestaged);
     if (!maximised && g.start_ns>DESK_GPU_START_NS) { g.reason=DESK_GPU_START; return 0; }
+    /* fx-uiperf round 3: and any window whose CPU paths moved sooner here */
+    unsigned slot=first_slot(opening,prestaged!=0);
+    if ((!resident_hit || load_bytes) && first_ns[0][slot] && first_ns[1][slot]>first_ns[0][slot] && !desk_anim3d_cpu_yield_disabled) {
+        g.reason=DESK_GPU_START; return 0;
+    }
     /* Round 2: a motion whose strips (and staging) would not be in within
      * DESK_GPU_LOAD_NS of the click, two refreshes to spare, on this machine
      * (uncached uploads: no MTRR range over the heap) keeps the paths of
