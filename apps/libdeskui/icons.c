@@ -258,16 +258,19 @@ static uint32_t fnv(const uint32_t *px, uint32_t count)
  * process-local: no writable surface or cross-client cache is introduced.
  * Explicit test/custom asset paths use only those assets, never this atlas. */
 static struct {
-    int state, file;                /* 1 directory only, 2 pixels loaded, -1 failed */
-    uint8_t *index, *pixels;
+    int state, file;                /* 1 directory loaded, -1 failed */
+    uint8_t *index;
     unsigned count, index_bytes, pixel_bytes;
     struct { const char *name; struct du_icon icon; uint32_t offset, hash; int checked; } entries[128];
 } warm;
 
 static void startup_fail(void)
 {
-    release(warm.index,warm.index_bytes); release(warm.pixels,warm.pixel_bytes);
-    warm.index=warm.pixels=NULL;
+    for (unsigned i=0;i<warm.count;i++) {
+        release((void *)warm.entries[i].icon.argb,warm.entries[i].icon.size*warm.entries[i].icon.size*4);
+        warm.entries[i].icon.argb=NULL;
+    }
+    release(warm.index,warm.index_bytes); warm.index=NULL;
     if (warm.file>=0) close(warm.file);
     warm.file=-1; warm.state=-1;
 }
@@ -319,26 +322,23 @@ static const struct du_icon *startup_icon(const char *name,unsigned size)
     if (!warm.state && startup_index()) return NULL;
     if (warm.state<0) return NULL;
     for (unsigned i=0;i<warm.count;i++) if (warm.entries[i].icon.size==size && !strcmp(warm.entries[i].name,name)) {
-        if (warm.state==1) {
-            if (warm.file<0) {
-                struct stat st;
-                warm.file=open(DU_ICON_STARTUP_PATH,O_RDONLY|O_CLOEXEC);
-                if (warm.file<0 || fstat(warm.file,&st) ||
-                    st.st_size!=(off_t)(warm.index_bytes+warm.pixel_bytes)) {
-                    startup_fail(); return NULL;
-                }
-            }
-            warm.pixels=allocate(warm.pixel_bytes,0);
-            if (!warm.pixels || read_range(warm.file,warm.index_bytes,warm.pixels,warm.pixel_bytes,0)) {
-                startup_fail(); return NULL;
-            }
-            close(warm.file); warm.file=-1; warm.state=2;
-            for (unsigned j=0;j<warm.count;j++)
-                warm.entries[j].icon.argb=(const uint32_t *)(warm.pixels+warm.entries[j].offset);
-        }
         if (!warm.entries[i].checked) {
-            warm.entries[i].checked=fnv(warm.entries[i].icon.argb,size*size)==warm.entries[i].hash ? 1 : -1;
-            if (warm.entries[i].checked>0) S.stats.cached++;
+            /* fx-uiperf round 4: a toolbar needs its own icons, not every
+             * desktop/menu image. Keep the validated directory and cache
+             * each requested image independently (including failed images). */
+            unsigned bytes=size*size*4;
+            uint32_t *pixels=allocate(bytes,0);
+            if (warm.file<0) warm.file=open(DU_ICON_STARTUP_PATH,O_RDONLY|O_CLOEXEC);
+            struct stat st;
+            int ok=pixels && warm.file>=0 && !fstat(warm.file,&st) &&
+                st.st_size==(off_t)(warm.index_bytes+warm.pixel_bytes) &&
+                !read_range(warm.file,warm.index_bytes+warm.entries[i].offset,pixels,bytes,0) &&
+                fnv(pixels,size*size)==warm.entries[i].hash;
+            if (warm.file>=0) close(warm.file);
+            warm.file=-1;
+            if (ok) {
+                warm.entries[i].icon.argb=pixels; warm.entries[i].checked=1; S.stats.cached++;
+            } else { release(pixels,bytes); warm.entries[i].checked=-1; }
         }
         return warm.entries[i].checked>0 ? &warm.entries[i].icon : NULL;
     }

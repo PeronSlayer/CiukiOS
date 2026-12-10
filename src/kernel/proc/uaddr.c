@@ -12,6 +12,13 @@
 #include <ciuki/commit.h>
 #include <ciuki/kpages.h>
 
+/* Recognise only the built-in, nonblocking zero-fault adapter. Keep the
+ * ua_shared layout used by existing device/module adapters unchanged. */
+extern int surface_shared_fault(void *,uint32_t,uint32_t *) __attribute__((weak));
+static bool stable_shared(const struct ua_shared *shared)
+{ return surface_shared_fault && shared->fault==surface_shared_fault; }
+
+
 extern struct process *proc_current(void) __attribute__((weak));
 extern int w32_view_access(struct uaddr *,uint32_t,bool) __attribute__((weak));
 #pragma weak ledger_pressure
@@ -1278,7 +1285,11 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     uint32_t *bound=pte(u,va,false);
     bool section_fault=!bound || !(*bound&PTE_OWN) ||
         (write && (*bound&(PTE_SHARED|PTE_NEW))==(PTE_SHARED|PTE_NEW));
-    if (section_fault && g_current && g_current->preempt_holds) return -EBUSY;
+    /* Stable surface faults only clear an already reserved page; map_shared
+     * has prepared its page table. They cannot sleep/allocate, so the first
+     * touch is also safe under the existing preemption hold. */
+    if (section_fault && g_current && g_current->preempt_holds &&
+        !(e->kind==UA_SHARED && stable_shared(&e->shared))) return -EBUSY;
     if (u->win32 && w32_view_access && section_fault) {
         int err=w32_view_access(u,va,write);
         if (err) return err;
@@ -1533,7 +1544,7 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, b
         /* fx-gpuplat round 4: a device area is never pinned (its pages may
          * be revoked at any time): get_user_pages' VM_IO|VM_PFNMAP refusal. */
         struct ua_extent *device=ua_find(u,va);
-        if (device && device->kind==UA_SHARED && device->shared.fault) { ua_unpin(u,pin); return -EFAULT; }
+        if (device && device->kind==UA_SHARED && device->shared.fault && !stable_shared(&device->shared)) { ua_unpin(u,pin); return -EFAULT; }
         int err=resolve_page(u,va,write,false);
         struct ua_extent *e=ua_find(u,va);
         if (!err && object_area(e)) {
@@ -2072,9 +2083,16 @@ int32_t ua_map_shared(struct uaddr *u, uint32_t bytes,
         uint32_t *p = pte(u, base + off, true);
         if (!p) { remove_range(u, base, base + bytes); return -ENOMEM; }
         uint32_t frame = shared->page(shared->object, off / PAGE_SIZE);
-        /* fx-gpuplat round 4: a device area's page may be absent (0, it
-         * faults in) and carries its memory type in PCD/PWT. */
-        if (shared->fault && !frame) continue;
+        /* A lazy shared page may be absent (0, it faults in). Device
+         * pages may also carry their memory type in PCD/PWT. */
+        if (shared->fault && !frame) {
+            /* Stable RAM reserves its prepared page table too. A nonpresent
+             * shared marker stops partial unmap from freeing that table
+             * while untouched pages remain; first touch never allocates,
+             * including under a preemption hold. It owns no data PTE yet. */
+            if (stable_shared(shared)) *p=PTE_SHARED;
+            continue;
+        }
         *p = (frame & ~(PAGE_SIZE - 1)) | (shared->fault ? frame & (PTE_PCD | PTE_PWT) : 0) | PTE_OWN | PTE_SHARED;
         u->backing++;
         if(u->backing>u->peak_backing)u->peak_backing=u->backing;

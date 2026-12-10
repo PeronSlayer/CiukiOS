@@ -1126,13 +1126,47 @@ static void system_labels_file(struct files_app *a, const struct fm_vfs *fs)
     }
     free(text);
 }
+/* fx-uiperf round 4: the protected registry publication count fences this
+ * worker-only process cache, shared by resident folder windows. ShellState
+ * notifications invalidate it too. File labels remain independently read.
+ * No stamp, publication in flight or an error means no cached success. */
+static pthread_mutex_t icon_preferences_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    cfg_icon_exchange source;
+    unsigned generation;
+    uint64_t revision;
+    int valid, hidden[CFG_SYSTEM_ICONS];
+} icon_preferences;
+static void icon_preferences_read(int hidden[CFG_SYSTEM_ICONS])
+{
+    if (!fm_registry_exchange) return;
+    pthread_mutex_lock(&icon_preferences_lock);
+    unsigned generation=du_setting_generation(DU_SETTING_SHELLSTATE);
+    uint64_t revision=fm_registry_revision ? fm_registry_revision() : 0;
+    if (!revision || !icon_preferences.valid || icon_preferences.source!=fm_registry_exchange ||
+        icon_preferences.generation!=generation || icon_preferences.revision!=revision) {
+        int values[CFG_SYSTEM_ICONS];
+        for (unsigned i=0;i<CFG_SYSTEM_ICONS;i++) values[i]=-1;
+        int e=cfg_icons_registry(values,fm_registry_exchange,0);
+        uint64_t after=fm_registry_revision ? fm_registry_revision() : 0;
+        if (!e && revision && after==revision && generation==du_setting_generation(DU_SETTING_SHELLSTATE)) {
+            icon_preferences.revision=revision;
+            memcpy(icon_preferences.hidden,values,sizeof(values));
+            icon_preferences.source=fm_registry_exchange; icon_preferences.generation=generation; icon_preferences.valid=1;
+        } else icon_preferences.valid=0;
+        /* Also honour a successful read if a broadcast raced it; the next
+         * pass will refresh rather than label old data with a new count. */
+        if (!e) for (unsigned i=0;i<CFG_SYSTEM_ICONS;i++) if (values[i]>=0) hidden[i]=values[i];
+    } else for (unsigned i=0;i<CFG_SYSTEM_ICONS;i++) if (icon_preferences.hidden[i]>=0) hidden[i]=icon_preferences.hidden[i];
+    pthread_mutex_unlock(&icon_preferences_lock);
+}
 static void system_labels_read(struct files_app *a,const struct fm_vfs *fs)
 {
     /* One registry snapshot after the file fallback, including a missing file. */
     memset(a->system_icon_hidden,0,sizeof(a->system_icon_hidden));
     memset(a->system_icon_picture,0,sizeof(a->system_icon_picture));
     system_labels_file(a,fs);
-    (void)cfg_icons_registry(a->system_icon_hidden,fm_registry_exchange,0);
+    icon_preferences_read(a->system_icon_hidden);
 }
 struct folder_name { char name[FM_NAME]; uint32_t attributes; };
 struct names { struct folder_name *v; unsigned count, capacity; const char *parent; int show_hidden, hide_system; };
@@ -4905,8 +4939,8 @@ static void scan_poll_result(struct files_app *a)
         a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system; a->model.plain_ntfs=b->model.plain_ntfs;
         a->model.hide_extensions=b->model.hide_extensions;
         a->model.single_click=b->model.single_click; a->model.separate_windows=b->model.separate_windows;
-        if (first) a->model.single_click=!!(a->navigation.options&FM_SINGLE_CLICK);
-        else if (a->model.single_click!=single_before)
+        if (first && !s->shell_bits) a->model.single_click=!!(a->navigation.options&FM_SINGLE_CLICK);
+        else if (first || a->model.single_click!=single_before)
             a->navigation.options=(a->navigation.options&~(unsigned)FM_SINGLE_CLICK)|(a->model.single_click?FM_SINGLE_CLICK:0u);
     }
     a->reading = a->find_running = a->tree_scanning = 0;
@@ -6466,6 +6500,15 @@ static void find_service(struct files_app *a);
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
+    if (a->initial_pending) {
+        if (!a->initial_ready || !a->initial_ready(a)) return;
+        char path[FM_PATH]; strcpy(path,a->initial_path); a->initial_path[0]=0; a->initial_pending=0;
+        if (files_navigate(a,path)) {
+            du_dialog_close(u);
+            (void)files_navigate(a,FM_COMPUTER);
+        }
+        if (a->loading) u->paint_hold=mono_ns()+FILES_LOADING_GRACE_NS;
+    }
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
     scan_poll(a); loading_grace(a);
@@ -8448,7 +8491,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             if (row < a->tree_count && row == W(a, W_TREE)->active && du_focused(a->ui) == W_TREE && a->rename_index < 0)
                 (void)tree_rename_start(a, row);
         }
-        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui) && !a->removal) {
+        else if (e->id == T_MEDIA && !a->initial_pending && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui) && !a->removal) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
                 int idle = !w->busy && !w->pending && !w->result && !a->merge;   /* fx-bigfolders round 3: a merge first */
@@ -8785,7 +8828,11 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     uint64_t layout=setup_clock();
     int worker_error = scan_start(a);
     if (worker_error) return worker_error;
-    if (files_navigate(a, path ? path : FM_COMPUTER)) {
+    if (a->initial_ready && !a->initial_ready(a)) {
+        snprintf(a->initial_path,sizeof(a->initial_path),"%s",path ? path : FM_COMPUTER);
+        a->initial_pending=1;
+        u->paint_hold=mono_ns()+FILES_LOADING_GRACE_NS;
+    } else if (files_navigate(a, path ? path : FM_COMPUTER)) {
         du_dialog_close(u);
         if (files_navigate(a, FM_COMPUTER)) return -EIO;
     }

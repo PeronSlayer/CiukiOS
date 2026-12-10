@@ -1002,3 +1002,201 @@ The previous session's `files_idle` parent runs (`r3_files_idle_parent.log`: lin
 Not run this round: the full `test_desktop` and `test_deskui` modules and the rest of `test_window_model` (only
 `desktop.c`'s prestart gate, `files/app.c` and the compositor changed; their focused tests above ran). No QEMU, no
 image build, no ABI suite (no ABI change), no kernel file changed.
+
+
+## Round 4: research and implementation contract
+
+Research checked 2026-12-10 before implementation. This round covers only the
+remaining toolkit, Files, surface-zeroing and installer drawing work.
+
+- Windows 98 Resource Kit, chapter 26, `wrkc26_10.htm` (local licensed text at
+  `/home/peronslayer/Desktop/CiukiOS/build/rskt`), describes mapped I/O retaining
+  one copy of cached data rather than redundant buffers. Chapter 28,
+  `wrkc28_4.htm`, describes demand paging; chapter 26, `wrkc26_5.htm`, specifies
+  full supported display acceleration as the default. These support reading
+  just the atlas entries used and keeping the accelerated painter enabled.
+- [VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc)
+  distinguishes commitment from first-access backing and guarantees initial
+  zero contents. CiukiOS will retain its existing up-front surface frame and
+  ledger charges, but clear each ordinary surface page before its first kernel
+  access or user mapping fault. No uninitialised page may enter a user PTE.
+- [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection)
+  provides directly writable bitmap storage and requires synchronisation of
+  drawing and access. Direct first-frame drawing therefore requires an explicit
+  desktop acknowledgement that its painter is still erasing/hiding the client;
+  scaled and already-published frames retain the ordinary buffered path.
+- [SHGetSetSettings](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetsetsettings)
+  describes shell state as a shared record. Files will submit its first scan
+  after the initial desktop handshake, using the received record; an unknown
+  record retains the registry fallback. Current Learn support tables are not
+  evidence of Windows 98 implementation details.
+- [The Update Region](https://learn.microsoft.com/en-us/windows/win32/gdi/the-update-region)
+  and [Raymond Chen on WM_PAINT](https://devblogs.microsoft.com/oldnewthing/20141203-00/?p=43483)
+  support retaining/coalescing damage until painted. The installer fix must
+  reduce repeated painter bookkeeping without dropping damage or reducing
+  progress updates. Hardware busy percentage remains a lead validation gate.
+
+The icon-preference cache uses the existing protected registry publication
+stamp (`CIUKI_SECURITY_REGISTRY_CACHE_QUERY`, the same fence as ntdll's
+`registry_cache.h`), in addition to the shell notification count.
+[RegNotifyChangeKeyValue](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue)
+describes observing registry changes independently of a settings broadcast.
+Decision: raw registry edits, broker restart, publication in flight and stamp
+wrap must invalidate/bypass the native cache too. A missing stamp never
+authorises reuse; no new registry ABI is needed.
+
+### Round 4 implementation and host evidence
+
+- The optional startup atlas caches its directory and only the requested image.
+  All 78 images remain pixel-exact. The Files startup fixture reads 34,848 bytes
+  in 18 requests for its 16 images, versus the parent's whole 185,968-byte atlas.
+- Native clients opt into an initial hidden-surface acknowledgement. A safe
+  full first paint draws directly into that surface and retains one linear
+  back-buffer baseline copy. Existing resize/scaled/later/partial paths remain
+  buffered. The compositor keeps initial placeholders erased through scaling
+  and video-cache paths until publication.
+- Files waits for the ordered ShellState/CONFIGURE handshake before its first
+  scan. The icon-preference cache uses the protected registry stamp: 20 unchanged
+  refreshes make zero additional registry RPCs (6 cold calls, versus 126 total
+  on the parent); raw edits, broker restart and failures invalidate/bypass it.
+- Ordinary surfaces retain their physical reservation and accounting but clear
+  each page before its first access. A 3 MiB create/map leaves all 768 pages
+  uncleared; first-read/partial-write/padding/alias/hold/unmap tests pass. No new
+  panic path or `ua_shared` layout change is introduced.
+- The installer painter prepares an ordered occupied-window list once per
+  frame. The boot-159 model's four progress rectangles visit 520 slots/frame,
+  including its 320-slot preparation scan, versus 6,256 on the parent. Every
+  one of 42 frames matches the independent full-scene reference. Pricing the
+  old composite intercept projects 60.732 ms to 5.048 ms per 2,024 ms model
+  window; this is a sensitivity projection, not physical busy qualification.
+- Host results: 52 toolkit, 21 acceleration, 17 icon, 2 window-opening,
+  2 compositor-scene and 2 turn-cost tests pass. The surface/channel/grant
+  fixture passes 1,095,358 checks with zero resources left allocated. All nine
+  changed native units and both kernel units compile for i686. ABI checks pass
+  (5,523 target/native checks); the new flags and appended `du_window` field are
+  covered and the API reference is regenerated.
+- The unchanged Files timing guards pass; its cached List target remains
+  16.8 ms against 16.7 ms. The full host gate still has three parent-reproduced
+  failures: repeated lease replacement versus `EBUSY`, Task Manager's delayed
+  start replay, and the seeded-wallpaper first-frame pixel assertion. The
+  isolated production allocation model passes with zero allocations after
+  first frame. No existing assertion, golden or timing guard was weakened.
+
+Exact commands, paired parent failures, source attribution and primary-source
+links are in `build/codex/uiperf4-report.md`. Tests ran sequentially at niceness
+19 with the user's `ASAN_OPTIONS=detect_leaks=0` sandbox exception. LSan,
+i386 execution and the H1 installer/thread fixture require the report's exact
+lead reruns outside the sandbox. Hardware folder/animation/installer timings
+remain lead validation; no QEMU or image build was run in this worktree.
+# fx-uiperf — Round 4
+
+Worktree: `CiukiOS-wt-uiperf4`, branch `wt/uiperf4`, parent `6af54a342`.
+Verification updated 2026-12-10T13:40:00+01:00, after running `date --iso-8601=seconds`.
+Only Round 4 is implemented. No QEMU, systemd scope, image build, Git index/branch write, diary edit or vendoring was performed.
+
+## Implementation
+
+- **Atlas:** `apps/libdeskui/icons.c` retains the validated directory and reads/caches each requested image separately. The 185,968-byte atlas is no longer loaded on the first toolbar icon. Hash validation, exact Tango/Ciuki pixels, negative caching, short/EINTR reads and original-loader fallbacks remain.
+- **First paint:** native CREATE opts into `DESK_CREATE_FIRST_PAINT`; the desktop acknowledges `DESK_CONFIGURE_FIRST_PAINT` only when it is still hiding/erasing that initial surface. Older native clients keep the old handshake. At 96 DPI, a full initial paint can draw into that shared surface. One linear copy preserves the retained back-buffer baseline for subsequent scrolls/damage; the old comparison/splitting and shared-surface copy are skipped. Scaled, replaced, explicit and partial presenters retain buffering. Pre-first-paint scroll hints are retired with the completed full frame. Initial placeholders remain erased through scaling and video-cache paths.
+- **First Files scan:** the native entry point waits for the ordered initial ShellState/CONFIGURE handshake before submitting its first scan. That scan uses the desktop's settings; unknown settings retain the existing registry fallback. My Computer's empty path has a separate pending bit. No media scan runs ahead of the handshake. The first published view also retains the desktop's click setting instead of overwriting it from an older navigation file.
+- **Repeated icon-preference reads:** the resident Files process caches only the registry overrides, retaining missing-value sentinels so file defaults are refreshed correctly. Reuse requires the existing protected registry publication stamp and matching endpoint generation (`CIUKI_SECURITY_REGISTRY_CACHE_QUERY`), plus the ShellState notification count. Raw registry writes and broker restarts invalidate it. Zero/missing stamps, in-progress publication and errors bypass caching; failed reads are retried. A cache hit needs one kernel stamp query and no registry RPC.
+- **Surface zeroing:** ordinary mapped surfaces still reserve/charge every frame at creation. Their private page-list entries mark uncleared frames, which stay absent from user PTEs. The existing shared-fault path clears one reserved page before publishing it; kernel reads/partial writes do the same, including padding. Clearing/publication is IRQ-atomic. Nonpresent PTE markers retain prepared page tables across partial unmaps, so first touch needs no allocation. The existing `ua_shared` layout is unchanged; uaddr identifies the built-in zero-fault callback. Stable RAM faults remain pinnable and safe under an existing preemption hold; device faults keep their old pin refusal. Untouched frames release without being cleared. Managed batch surfaces retain their existing contiguous eager backing.
+- **Installer painter:** each drawing frame prepares an ordered list of occupied window slots after lease/pointer transitions and reconciliation. Client-only proofs try front windows first, with original slot order for equal orders; composition and presentation reuse the list. Live visibility/occlusion checks remain. Out-of-frame reference drawing keeps the full-table path. `turn-cost` adds `painter_slots`; its buffer is enlarged to retain the split fields. No progress update, damage, animation, feature or frame rate is capped.
+
+The `fx-ptdesk` repair-rate block, resize layout, desktop lease/display implementation and `src/kernel/core/display*` were not changed. The only `apps/desktop/client.c` edits are the native configure acknowledgment and native CREATE capability.
+
+## Round 4 attribution
+
+| Trial cost / remaining cause | Code and evidence |
+| --- | --- |
+| Toolbar: 59 ms of 64 ms widget setup; optional atlas loaded in full | `apps/libdeskui/icons.c:278`, `:317`. Parent first request reads 185,968 bytes. The current native Files startup reads 34,848 bytes in 18 range reads for its 16 cached images; no maximum read exceeds the 6,240-byte directory remainder. Asset pixels are unchanged. This host I/O count does not assign all 59 ms to the atlas. |
+| First frame: 31 ms copy after 104 ms rendering | `apps/libdeskui/client.c:1453`; acknowledgment in `apps/desktop/client.c:1719`. The safe first full paint has zero comparison rows and no back-to-shared copy; one shared-to-back baseline copy remains. Later/unsafe paints retain their old path. Physical `copy_us` still needs measuring. |
+| First Files scan: 13 view-setting reads before the desktop handshake; repeated icon preferences | `apps/files/files.c:698`, `apps/files/app.c:6503`, `:1140`, `apps/files/registry_transport.c:75`. The first scan is withheld until CONFIGURE, when the ordered desktop ShellState is known. The preference fixture uses 6 cold RPCs and 0 more over 20 unchanged refreshes, versus 126 total on the parent. |
+| Animation surface: 30–38 ms eager clearing of 3 MiB | `src/kernel/proc/surface.c:198`, `:236`, `src/kernel/proc/uaddr.c:2065`. Parent create/map clears all 768 pages; current create/map clears none. First-touch tests cover zero reads, partial writes, padding, aliases, allocation failure, partial unmap and preemption holds. Reservation/allocation work remains; the half-refresh physical bound is not claimed from this structural result. |
+| Installer composite intercept: 1.446 ms/frame; repeated sparse client-table walks | `apps/desktop/compositor.c:2537`, `:2569`, `:3065`, `:5958`; record in `apps/desktop/desktop.c:2511`. The parent replay visits 6,256 slots/frame for four progress rectangles. The new walk scans the sparse table once and reuses occupied slots. Slot pricing is a projection of the composite component; it does not prove a total installer busy percentage. |
+
+## Primary-source research
+
+Recorded before implementation in `docs/validation/fx-uiperf.md`, Round 4:
+
+- Windows 98 Resource Kit local licensed text: `wrkc26_10.htm` (mapped/cache I/O and redundant copies), `wrkc28_4.htm` (demand paging), `wrkc26_5.htm` (full supported display acceleration).
+- [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection): directly writable bitmap storage requires synchronization with readers; hence the explicit first-paint acknowledgment.
+- [VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc): commitment and initial zero visibility are distinct. CiukiOS retains its existing physical/ledger reservation while delaying clearing.
+- [SHGetSetSettings](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetsetsettings): shared shell-state record; modern support tables are not evidence of Windows 98 internals.
+- [RegNotifyChangeKeyValue](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue): registry changes are independent of a settings broadcast. The existing CiukiOS protected publication fence covers raw writes too.
+- [The Update Region](https://learn.microsoft.com/en-us/windows/win32/gdi/the-update-region) and [Raymond Chen on WM_PAINT](https://devblogs.microsoft.com/oldnewthing/20141203-00/?p=43483): retain/coalesce dirty regions and paint them completely; reduce bookkeeping without dropping updates.
+
+## Verification
+
+Host tests ran one at a time at niceness 19. For each host command below, the exact common prefix was:
+
+```bash
+ASAN_OPTIONS=detect_leaks=0 CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1 nice -n 19
+```
+
+The leak exception is explicitly authorized by the user; repository leak-detection settings are unchanged. H1 gates were not run.
+
+| Command following that prefix | Result |
+| --- | --- |
+| `python3 -B -m unittest tests.host.desktop.test_icons` | PASS, 17 tests, including all 78 exact atlas images, requested-image read budgets, warm hits, corruption and interrupted/short reads. |
+| `python3 -B -m unittest tests.host.desktop.test_deskui` | PASS, 52 tests; existing resize/widget/control behavior and image checks retained. |
+| `python3 -B -m unittest tests.host.desktop.test_turncost tests.host.desktop.test_deskui.DeskuiTests.test_files_external_writer_idle tests.host.desktop.test_deskui.DeskuiTests.test_files_registry_transport tests.host.desktop.test_deskui.DeskuiTests.test_native_startup_stages` | 5 tests: three Files/toolkit cases PASS; earlier painter-fixture failure corrected and rerun separately below. Registry publication/restart/error paths, raw edits, first scan and complete first presentation are covered. |
+| `python3 -B -m unittest tests.host.desktop.test_deskopen` | PASS, 2 tests, twice; scaled initial-placeholder publication test included. |
+| `python3 -B -m unittest tests.host.desktop.test_deskaccel` | PASS, 21 tests, twice; existing pixel/repair/acceleration guards unchanged. |
+| `python3 -B -m unittest tests.host.desktop.test_turncost` | Final PASS, 2 tests; 520 slots/frame including the 320-slot preparation scan, versus 6,256 parent slots. Full-image equality on all 42 progress frames. Host draw mean 76.2 us/frame versus parent 87.3 us/frame (observational). |
+| `python3 -B -m unittest tests.host.desktop.test_compositor_performance` | PASS, 2 tests; both scene goldens and row/clip oracles unchanged. |
+| `python3 -B -m unittest tests.host.desktop.test_files_perf` | Final PASS, all 17 operation guards plus label-cache guards; cached List revisit 16.8 ms versus 16.7 ms measured-again. The separate 16.7 ms target remains a GAP. Two earlier relative-guard misses (17.7/16.7 and 17.0/16.4 ms) remain in the logs; no threshold changed. |
+| `python3 -B -m unittest tests.host.desktop.test_files_perf tests.host.desktop.test_files_perf_units tests.host.desktop.test_files_explorerperf` | Initial mixed result: timing miss above and three LSan sandbox failures; other unit/Explorer checks PASS (61 folder records, 37 cached). Timing and the three units rerun as described here. |
+| `python3 -B build/codex/r4-sandbox-tests.py tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_files_name_pool tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_folder_cache_adoption tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_label_cache` | PASS, 3 tests with ASan/UBSan and the user's LSan exception. Original runner assertions and leak settings are unchanged. |
+| `python3 -B -m unittest tests.host.win32.test_gdi32.Gdi32Tests.test_srccopy_row_path_equals_per_pixel_engine_and_costs tests.host.win32.user32.test_user32.User32Tests.test_production_user32` | PASS, 2 tests. |
+| `bash build/codex/r4-kernel.sh` | Final PASS: ABI, production surface/uaddr/channel/grant fixture (1,095,358 checks; pages/objects/messages/grants all zero), nine native i686 units and both kernel units. Native units use the installed compiler with current `abi.h`, `present_abi.h` and overlay `display.h`; kernel units use the exact production CFLAGS from `scripts/build_kernel.py`. |
+| `bash scripts/test/host_kernel_tests.sh --abi` | PASS, 5,523 target/native layout checks, 131 devctl commands and 132 desktop opcodes. Both new constants and appended `du_window.first_paint_safe` are in the oracle (i686 offset 10,116; size 10,120). i386 compiles; its runtime probe is sandbox-blocked (-31), so the native fixed-width fallback ran. |
+| `python3 -B -m unittest tests.host.desktop.test_desktop` | 44 tests, 3 build-artifact skips, initially 4 errors. The new replay mock and surface test fixtures were corrected. The only remaining native-model error is the parent lease assertion described below. |
+| `python3 -B -m unittest tests.host.desktop.test_desktop.AppCaseReplayTests tests.host.desktop.test_desktop.DesktopTests.test_shell_launcher tests.host.desktop.test_desktop.DesktopTests.test_stfiles_pointer_preparation` | 9 tests; launcher and pointer preparation PASS. Files/CiukNote/shell/input replay variants PASS. One pre-existing Task Manager late-start subcase fails; parent/current replay confirms it below. |
+| `python3 -B -m unittest tests.host.desktop.test_memory_footprint` | Sound storage test PASS; the other test stops at the pre-existing seeded-wallpaper boot pixel assertion, before its allocation phase. Parent reproduces it below. |
+| `python3 -B build/codex/r4-parent.py allocation-current` | PASS, the unchanged production `--memory-footprint` model run directly: zero allocations after first frame, zero periodic/menu/resize-recovery allocations, bounded/fallback pixel and allocation-failure recovery checks. Icon pool: 408 cached, 1,710,444 heap bytes, 1,715,751 peak bytes. |
+| `python3 scripts/gen_api_reference.py` | PASS, regenerated `docs/developer-api.md`; final rerun succeeds. |
+| `git diff --check` | PASS. |
+
+Logs: `build/codex/r4-*.log`; complete command/status ledger, including superseded attempts: `build/codex/r4-verification.tsv`. Local runners are preserved for review. The initial kernel fixture failure came from old test setup writing a raw surface-page probe; the fixtures now use `surface_write`, retaining their original pixel assertions. The initial target compile failure came from stale installed `present_abi.h`, resolved solely in the scratch include overlay. The painter oracle now fixes its scene clock so a full-scene reference cannot change an undamaged top-bar second.
+
+## Parent versus fix
+
+Parent replays use scratch copies from `git show HEAD:<path>` and current test/header contracts, without swapping product files. The exact driver is `build/codex/r4-parent.py`. Prefix every command below with the same host prefix above. Expected assertion failures are evidence, not passing whole suites.
+
+| Parent command | Parent result / current result |
+| --- | --- |
+| `python3 -B build/codex/r4-parent.py icons` | FAIL requested-read budget: reads 185,968 bytes on each cold first request. Current all-78-image contract PASS (one 48px image needs 15,488 bytes including the directory). |
+| `python3 -B build/codex/r4-parent.py toolkit` | FAIL safe first-paint comparison-row assertion. Current safe first paint has zero comparison rows; unsafe/later paths are still compared and buffered. |
+| `python3 -B build/codex/r4-parent.py files` | FAIL cache assertion: 126 RPCs after 20 unchanged refreshes, versus current 6 total. |
+| `python3 -B build/codex/r4-parent.py first` | FAIL first-scan assertion: scan already submitted before readiness. Current pending=1, loading=0 and no list until the desktop state/configure arrives. |
+| `python3 -B build/codex/r4-parent.py surface` | FAIL: 0/768 uncleared pages after create/map. Current 768/768 uncleared, first-touch zero/partial-write/security and cleanup checks PASS. |
+| `python3 -B build/codex/r4-parent.py unpublished` | FAIL scaled initial native placeholder pixel oracle. Current exact erased placeholder and published image PASS. |
+| `python3 -B build/codex/r4-parent.py painter` | FAIL reduction guard at 6,256 slots/frame (exit 250 from SIGABRT -6). Current 520/frame, with every frame pixel-exact. Parent only adds the equivalent measurement counter to the original loops. |
+| `python3 -B build/codex/r4-parent.py files-perf` | PASS unchanged performance guard; cached List revisit 17.0 ms, measured-again 16.8 ms. Current 16.8/16.7 ms, also PASS. |
+| `python3 -B build/codex/r4-parent.py native` | Reproduces original `test_native_lease` failure at line 1229: repeated lease accepted as `transition=replace`, test expects `EBUSY`. Same failure in current full native suite. No lease/display edits made. |
+| `python3 -B build/codex/r4-parent.py tasks` and `python3 -B build/codex/r4-parent.py tasks-current` | Both fail only late-start: stage 4, keys=0, success=-1; declared/measured cases pass. Same window/PID state. This is a parent replay failure, not a Round 4 regression. |
+| `python3 -B build/codex/r4-parent.py footprint` | Reproduces the same `wallpaper_boot_test.h:169` assertion (`equal*100>=total*95`) with original client/compositor/protocol/icon sources. The current isolated allocation model passes above. |
+
+The installer model uses boot 159's 42 frames/2,024 ms and four 1x20 progress rectangles in a 479x333 surface, with 15 background windows and sparse peers. Pricing the visits at 1.446 ms/6,256 projects the fixed composite component from 60.732 ms to 5.048 ms per model window. It charges the whole old intercept to those checks, so it is a sensitivity projection, not measured hardware attribution or proof of the total 20% busy target. Actual host draw timings include list preparation/sorting and all drawing.
+
+## Lead verification and remaining items
+
+The whole host gate is not green: the repeated-lease contract assertion, delayed-start Task Manager replay and seeded-wallpaper first-frame assertion also fail on the parent. They remain integration follow-ups. No original assertion, golden or performance threshold was relaxed. The cached List model's separate 16.7 ms target is still a small gap (current 16.8 ms).
+
+On the next trial, join `[deskui] startup` / `[deskui] first-frame`, `[files] startup-detail`, `[files] folder` and `[files] folder-io` for the first and later folder windows. Check toolbar I/O, first-frame `copy_us`, `click_to_rows_us`, and the registry/IPC counts. Check the idle animation pool's creation/map/first-touch turns against half a refresh. During `GLBSInstall`, read `turn-cost`'s `frames`, `busy_ms`, `render`, `composite_ms`, `present_ms`, `scene_px` and `painter_slots`. The physical 300 ms folder, half-frame preparation and 20% installer-busy targets require lead evidence; host projections do not qualify them.
+
+Run outside the sandbox (the original test settings are unchanged):
+
+```bash
+ASAN_OPTIONS=detect_leaks=1 nice -n 19 bash build/codex/r4-kernel.sh
+nice -n 19 bash scripts/test/host_kernel_tests.sh --abi
+nice -n 19 python3 -B -m unittest tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_files_name_pool tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_folder_cache_adoption tests.host.desktop.test_files_perf_units.FilesPerfUnitTests.test_label_cache
+nice -n 19 python3 -B -m unittest tests.host.win32.installers.test_h1_threads
+```
+
+The first command reruns the exact kernel fixture and target compilation with LSan. The ABI command must execute its i386 oracle, rather than take this sandbox's native fallback. The three Files unit runners explicitly request LSan; their sandbox replay uses a local subprocess adapter solely for the user's `detect_leaks=0` exception. H1 was not run: `test_h1_threads` is the authored Wise installer GUI/progress/timer/worker/cross-send fixture. These are validation tasks, with no permission or implementation decision pending because of the sandbox limits.
+
+## Decisions needed
+
+None for this implementation. Parent host-gate failures, hardware timing qualification and the out-of-sandbox checks remain lead validation/integration work.

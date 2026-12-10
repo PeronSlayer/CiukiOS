@@ -3156,8 +3156,31 @@ static void reveal_concealed(void)
     puts("PASS fx-animfluid round 5 reveal: frames refused at the pointer sync compose the scene concealed; after the RESYNC the strips only present it (each row once), also after an unlock; animations off: one frame");
 }
 
+/* Direct first-paint safety is also a promise of the scaling/cache paths:
+ * a native placeholder must not sample pixels the program is still drawing. */
+static void unpublished_native_pixels(void)
+{
+    setup(); settle();
+    int i=launched_slot(10); create(i,11,200,120);
+    struct desk_client *c=&d.clients[i]; c->placeholder=1;
+    for (unsigned scaled=0;scaled<2;scaled++) {
+        c->frame=desk_frame(200+scaled*80,120+scaled*40,40,80);
+        c->awaiting_frame=1;
+        desk_composite(&d,(struct desk_box){0,0,(int)W,(int)H});
+        struct desk_box b=desk_content(c);
+        for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++)
+            assert(d.pixels[(size_t)y*W+x]==desk_theme->face);
+        c->awaiting_frame=0;
+        desk_composite(&d,(struct desk_box){0,0,(int)W,(int)H});
+        for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++)
+            assert(d.pixels[(size_t)y*W+x]==COLOUR);
+    }
+    cleanup();
+    puts("PASS fx-uiperf round 4 unpublished first paint: native placeholders stay erased before DAMAGE, also when scaled");
+}
 int main(void)
 {
+    unpublished_native_pixels();
     setvbuf(stdout, NULL, _IONBF, 0);
     if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"completion")) {
         completion_slices(); return 0;

@@ -13918,7 +13918,19 @@ Own window only, valid with the band flags; clearing it restores the window.
 #define DESK_NATIVE_DETACHED 8u
 #define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
+```
+
+CREATE opts in to the initial hidden-surface acknowledgement.
+
+```c
+#define DESK_CREATE_FIRST_PAINT 2u
 #define DESK_CONFIGURE_COMMITTED 1u
+```
+
+Initial committed native surface is hidden/erased until its first DAMAGE.
+
+```c
+#define DESK_CONFIGURE_FIRST_PAINT 4u
 ```
 
 fx-resize: a resize proposal (not COMMITTED) of a native window the desktop has maximised (SIZE_MAXIMIZED of
@@ -20731,6 +20743,12 @@ fx-resize: DESK_CONFIGURE_MAXIMIZED of the pending proposal, and the state of th
 
 ```c
 int request_zoomed, old_zoomed;
+    int first_paint_safe;
+```
+
+desktop has not exposed the initial client pixels
+
+```c
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```

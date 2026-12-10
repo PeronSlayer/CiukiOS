@@ -7,7 +7,7 @@
 #include <ciuki/ckm_export.h>
 
 enum ua_kind { UA_ANON, UA_IMAGE, UA_HEAP, UA_STACK, UA_GUARD, UA_TLS, UA_SHARED, UA_W32 };
-/* Shared backing callbacks never block; every split extent owns one ref.
+/* Shared page probes never block; every split extent owns one ref.
  * ua_map_shared is supplied by the uaddr integration patch (f2-05).
  * A weak import lets the lead build before installing that out-of-scope hook;
  * surface_map fails closed while it is absent. */
@@ -16,7 +16,7 @@ struct ua_shared {
     void (*retain)(void *object);
     void (*release)(void *object);
     uint32_t (*page)(void *object, uint32_t index);
-    /* fx-gpuplat round 4 (appended; NULL for every other shared area):
+    /* Optional first-touch fault, originally fx-gpuplat round 4:
      * a device area whose pages its owner may revoke (ua_revoke_shared) and
      * fault in again, as Linux's VM_PFNMAP|VM_IO vmas of a DRM buffer object
      * (docs/design/gpu-platform-complete.md 13.1). With it, page() and
@@ -24,8 +24,10 @@ struct ua_shared {
      * page's memory type, vmm_cache_pte), page() may return 0 for an absent
      * page, fault() runs in the faulting thread (it may sleep), returns 0
      * with the frame or -errno (the access then faults: SIGSEGV), and the
-     * area is never pinned (ua_pin: -EFAULT, as get_user_pages refuses
-     * VM_IO|VM_PFNMAP, Linux mm/gup.c check_vma_flags). */
+     * revocable area is never pinned (ua_pin: -EFAULT, as get_user_pages
+     * refuses VM_IO|VM_PFNMAP, Linux mm/gup.c check_vma_flags). Ordinary
+     * surfaces use the same fault mechanism; uaddr recognises that built-in
+     * nonblocking zero-fault callback and permits stable RAM pins. */
     int (*fault)(void *object, uint32_t index, uint32_t *frame);
 };
 struct memory_object;

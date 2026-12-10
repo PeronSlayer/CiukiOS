@@ -490,9 +490,9 @@ class StartupIconTests(unittest.TestCase):
                 expected, _ = self.probe(name, size, legacy=True)
                 self.assertEqual(actual, expected)
                 self.assertEqual((stats['reads'], stats['portrait'], stats['decoded']), ('3', '0', '0'))
-                self.assertEqual(int(stats['bytes']), len(self.data))
+                self.assertEqual(int(stats['bytes']), struct.unpack_from('<I', self.data, 16)[0] + size*size*4)
                 self.assertLessEqual(int(stats['heap']), 256 * 1024)
-        print(f'PASS startup atlas: {count} exact legacy images, {len(self.data)} bytes, three Linux reads, warm hits issue no I/O')
+        print(f'PASS startup atlas: {count} exact legacy images, {len(self.data)} bytes total; three reads per requested image, warm hits issue no I/O')
 
     def test_guest_read_limit_and_miss_before_hit(self):
         directory = struct.unpack_from('<I', self.data, 16)[0]
@@ -500,7 +500,7 @@ class StartupIconTests(unittest.TestCase):
         actual, stats = self.probe('ciuki', 16, env={'ICONS_IO_LIMIT': '65536'})
         self.assertEqual(actual, expected)
         self.assertEqual((stats['reads'], int(stats['bytes']), stats['portrait'], stats['decoded']),
-                         ('5', len(self.data), '0', '0'))
+                         ('3', directory + 16*16*4, '0', '0'))
         # Both an absent name and an absent size must avoid pixel allocation/I/O.
         for name, size in (('applications-games', 32), ('folder', 48), ('places/folder', 16)):
             with self.subTest(name=name, size=size):
@@ -519,9 +519,9 @@ class StartupIconTests(unittest.TestCase):
         before = dict(pair.split('=') for pair in lines[1].split())
         after = dict(pair.split('=') for pair in lines[2].split())
         self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
-        self.assertEqual(int(after['reads'])-int(before['reads']), 3)
-        self.assertEqual(int(after['bytes'])-int(before['bytes']), len(self.data)-directory)
-        self.assertEqual(int(after['heap'])-int(before['heap']), len(self.data)-directory)
+        self.assertEqual(int(after['reads'])-int(before['reads']), 1)
+        self.assertEqual(int(after['bytes'])-int(before['bytes']), 16*16*4)
+        self.assertEqual(int(after['heap'])-int(before['heap']), 16*16*4)
         self.assertEqual(after['decoded'], before['decoded'])
         result = subprocess.run([str(self.binary), 'applications-games', '32'], capture_output=True, text=True,
             env={**self.env, 'ICONS_IO_LIMIT': '65536', 'ICONS_NEXT_HIT': '1', 'ICONS_REMOVE_ATLAS': '1'}, timeout=10)
@@ -529,7 +529,7 @@ class StartupIconTests(unittest.TestCase):
         after = dict(pair.split('=') for pair in result.stdout.splitlines()[2].split())
         self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
         self.assertEqual(after['portrait'], '262144')  # failed reopen uses original loader
-        print('PASS guest atlas: five 64 KiB-capped reads; misses retain only directory; later hit loads pixels once')
+        print('PASS guest atlas: one range per icon under the 64 KiB cap; misses retain only directory; later hit loads its pixels once')
 
     def test_missing_corrupt_and_uncached_fallbacks(self):
         expected, _ = self.probe('ciuki', 16, legacy=True)

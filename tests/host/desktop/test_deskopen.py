@@ -37,6 +37,7 @@ class DeskOpenTests(unittest.TestCase):
             for marker in ("launched window", "launch zoom", "About", "placeholder", "drag across a closing window"):
                 self.assertIn("PASS fx-deskopen " + marker, result.stdout)
             self.assertIn("PASS fx-animfluid reveal", result.stdout)
+            self.assertIn("PASS fx-uiperf round 4 unpublished first paint:", result.stdout)
             # fx-animoff: window changes without animation, raises, drags and a
             # lost screen within the refresh budget; the stress has no stale pixel.
             for marker in ("1280x1024 open:", "1024x768 close:", "1280x1024 raise B over A (animations off)",

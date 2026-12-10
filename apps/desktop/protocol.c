@@ -1250,8 +1250,8 @@ int desk_parse(const struct ciuki_message *m, int client,
             p->min_width = desk_get32(m->data + n + 4); p->min_height = desk_get32(m->data + n + 8);
             p->max_width = desk_get32(m->data + n + 12); p->max_height = desk_get32(m->data + n + 16);
             p->step_width = desk_get32(m->data + n + 20); p->step_height = desk_get32(m->data + n + 24);
-            if (p->flags & ~DESK_RESIZABLE) return 0;
-            if (p->flags) {
+            if (p->flags & ~(DESK_RESIZABLE | DESK_CREATE_FIRST_PAINT)) return 0;
+            if (p->flags & DESK_RESIZABLE) {
                 if (!p->min_width || !p->min_height || p->min_width > p->width || p->min_height > p->height ||
                     p->max_width < p->width || p->max_height < p->height ||
                     p->max_width > CIUKI_SURFACE_DIMENSION_MAX || p->max_height > CIUKI_SURFACE_DIMENSION_MAX ||
@@ -1354,8 +1354,10 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!p->width || !p->height || p->width > 2048 || p->height > 2048) return 0;
         if (resize) {
             p->serial = desk_get32(m->data + 12); p->flags = desk_get32(m->data + 16);
-            if ((p->flags & ~(DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED)) ||
+            if ((p->flags & ~(DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED | DESK_CONFIGURE_FIRST_PAINT)) ||
                 (p->flags & (DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED)) == (DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED) ||
+                ((p->flags & DESK_CONFIGURE_FIRST_PAINT) &&
+                 (p->serial || !(p->flags & DESK_CONFIGURE_COMMITTED))) ||
                 (!p->serial && !p->flags)) return 0;
         }
         if (placement) {

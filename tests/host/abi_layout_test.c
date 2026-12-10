@@ -11,6 +11,13 @@ _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
 #include "../../apps/libdeskui/v3.h"
+_Static_assert(DESK_CREATE_FIRST_PAINT==2u,"initial hidden surface opt-in");
+_Static_assert(DESK_CONFIGURE_FIRST_PAINT==4u,"initial hidden native surface acknowledgement");
+_Static_assert(sizeof(((struct du_window *)0)->first_paint_safe)==4,"initial paint state width");
+_Static_assert(__builtin_offsetof(struct du_window,first_paint_safe)==__builtin_offsetof(struct du_window,old_zoomed)+4,"initial paint state appended");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct du_window,first_paint_safe)==10116u,"i686 initial paint state offset");
+#endif
 /* fx-instmore adds one function, no records or numeric ABI constants. */
 _Static_assert(__builtin_types_compatible_p(__typeof__(&du3_notify),
                int (*)(struct du3_connection *, unsigned, uint32_t, uint32_t, const void *, unsigned)),
@@ -1557,7 +1564,7 @@ _Static_assert(__builtin_offsetof(struct du_ta_font,width)==16,"text font width 
 _Static_assert(__builtin_offsetof(struct du_ta_font,draw)==20,"text font draw callback");
 _Static_assert(sizeof(struct du_textarea)==208,"textarea with scalable font size");
 _Static_assert(__builtin_offsetof(struct du_textarea,caret_hidden)==0,"textarea existing caret offset preserved");
-_Static_assert(sizeof(struct du_window)==10116,"native window with caret size (fx-resize: request_zoomed and old_zoomed appended; fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
+_Static_assert(sizeof(struct du_window)==10120,"native window with caret size (fx-resize: request_zoomed and old_zoomed appended; fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
 _Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==5372,"native window caret offset");
 _Static_assert(__builtin_offsetof(struct du_window,notify_event)==5388,"fx-notify du_window.notify_event");
 _Static_assert(__builtin_offsetof(struct du_window,notify_serial)==5392,"fx-notify du_window.notify_serial");
@@ -1621,7 +1628,7 @@ _Static_assert(sizeof(((struct du_window *)0)->dialog_fallback_pending)==4,"fall
 _Static_assert(__builtin_offsetof(struct du_window,dialog_fallback_pending)==__builtin_offsetof(struct du_window,process_next)+sizeof(void *),"fallback visibility retry follows the existing window prefix");
 /* fx-resize: the pending maximised state follows dialog_fallback_pending. */
 _Static_assert(__builtin_offsetof(struct du_window,request_zoomed)==__builtin_offsetof(struct du_window,dialog_fallback_pending)+4,"fx-resize du_window state follows dialog_fallback_pending");
-_Static_assert(sizeof(struct du_window)==((__builtin_offsetof(struct du_window,old_zoomed)+4+_Alignof(struct du_window)-1)/_Alignof(struct du_window))*_Alignof(struct du_window),"fallback window extent (fx-resize: old_zoomed last)");
+_Static_assert(sizeof(struct du_window)==((__builtin_offsetof(struct du_window,first_paint_safe)+4+_Alignof(struct du_window)-1)/_Alignof(struct du_window))*_Alignof(struct du_window),"fallback window extent (fx-uiperf: first_paint_safe last)");
 #if defined(__i386__)
 _Static_assert(__builtin_offsetof(struct du_ui,dialog_only)==274248,"i686 standalone sheet flag offset");
 _Static_assert(__builtin_offsetof(struct du_window,dialog_fallback_pending)==10104,"i686 fallback visibility retry offset");
@@ -1828,7 +1835,7 @@ _Static_assert(sizeof(du_remove_fn)==4,"picker remove callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
-_Static_assert(sizeof(struct du_window)==10116,"G11B toolkit window extent (fx-resize: 8 bytes appended; fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
+_Static_assert(sizeof(struct du_window)==10120,"G11B toolkit window extent (fx-resize: 8 bytes appended; fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended; fx-filesresident: process_next appended)");
 _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B toolkit power callback");
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");

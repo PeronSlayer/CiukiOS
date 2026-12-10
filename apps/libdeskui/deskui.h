@@ -1543,6 +1543,7 @@ struct du_window {
     int dialog_fallback_pending; /* retry showing a standalone embedded sheet */
     /* fx-resize: DESK_CONFIGURE_MAXIMIZED of the pending proposal, and the state of the surface it replaces. */
     int request_zoomed, old_zoomed;
+    int first_paint_safe; /* desktop has not exposed the initial client pixels */
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 /* fx-notify: desktop notifications (docs/design/notifications.md), the

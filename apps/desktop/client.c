@@ -1719,7 +1719,9 @@ static void configure(struct desktop *d, int i, int committed)
         (uint32_t)((c->collapsed ? c->shade_height : c->frame.h) - DESK_TITLE - DESK_BORDER));
     if (c->minor) {
         desk_put32(m.data + 12, committed ? c->applied_serial : c->resize_serial);
-        desk_put32(m.data + 16, committed ? DESK_CONFIGURE_COMMITTED : c->zoomed ? DESK_CONFIGURE_MAXIMIZED : 0);   /* fx-resize */
+        unsigned flags=committed ? DESK_CONFIGURE_COMMITTED : c->zoomed ? DESK_CONFIGURE_MAXIMIZED : 0;
+        if (committed && c->first_paint_optin && !c->applied_serial && desk_client_erased(c)) flags|=DESK_CONFIGURE_FIRST_PAINT;
+        desk_put32(m.data + 16,flags);
     }
     if (c->owned_sub && ((c->v3_style&3)==DESK_V3_POPUP || (c->v3_style&3)==DESK_V3_TOOL) && c->minor==DESK_RESIZE_MINOR) {
         /* fx-owned-dialogs-2: where the pop-up went in its owner's client area
@@ -3650,6 +3652,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->surface = adopt_surface(d, c, m->fds[0]); c->info = s; c->pixels = pixels; c->window = 1;
         if (!desk_noactivate(c)) desk_sound(d,SOUND_WINDOW_OPEN);   /* a menu or list has its own sounds */
         c->resizable = (p.flags & DESK_RESIZABLE) != 0;
+        c->first_paint_optin = (p.flags & DESK_CREATE_FIRST_PAINT) != 0;
         c->min_width = p.min_width; c->min_height = p.min_height;
         c->max_width = p.max_width; c->max_height = p.max_height;
         c->step_width = p.step_width; c->step_height = p.step_height;

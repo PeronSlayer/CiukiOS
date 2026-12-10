@@ -319,13 +319,16 @@ static void test_resize_protocol(void)
     resize_create(&m,9);assert(desk_parse(&m,1,&s,&p) && p.min_width==200 && p.step_height==8);
     assert(!desk_parse(&m,0,&s,&p));
     for(unsigned k=0;k<7;k++) {
-        bad=m;desk_put32(bad.data+20+k*4,k==0?2:0);assert(!desk_parse(&bad,1,&s,&p));
+        bad=m;desk_put32(bad.data+20+k*4,k==0?4:0);assert(!desk_parse(&bad,1,&s,&p));
     }
     bad=m;desk_put32(bad.data+28,241);assert(!desk_parse(&bad,1,&s,&p));
     bad=m;desk_put32(bad.data+32,2049);assert(!desk_parse(&bad,1,&s,&p));
     bad=m;desk_put32(bad.data+40,7);assert(!desk_parse(&bad,1,&s,&p));
     for(unsigned n=0;n<28;n++) m.data[20+n]=0;
     assert(desk_parse(&m,1,&s,&p)); /* v2.1 fixed windows */
+    desk_put32(m.data+20,DESK_CREATE_FIRST_PAINT);
+    assert(desk_parse(&m,1,&s,&p) && p.flags==DESK_CREATE_FIRST_PAINT);
+    desk_put32(m.data+24,1); assert(!desk_parse(&m,1,&s,&p)); /* no resize constraints for fixed windows */
     for(unsigned op=DESK_CREATE_WINDOW;op<=DESK_CONFIGURE;op++) {
         if(op!=DESK_CREATE_WINDOW && op!=DESK_DAMAGE && op!=DESK_CONFIGURE) continue;
         int client=op!=DESK_CONFIGURE;
@@ -352,6 +355,9 @@ static void test_resize_protocol(void)
     desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED|DESK_CONFIGURE_MAXIMIZED);assert(!desk_parse(&m,0,NULL,&p));
     desk_put32(m.data+16,DESK_CONFIGURE_MAXIMIZED);assert(desk_parse(&m,0,NULL,&p)&&p.flags==DESK_CONFIGURE_MAXIMIZED);
     desk_put32(m.data+12,0);desk_put32(m.data+16,0);assert(!desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED|DESK_CONFIGURE_FIRST_PAINT);
+    assert(desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+12,1); assert(!desk_parse(&m,0,NULL,&p)); /* initial surface only */
     desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED);assert(desk_parse(&m,0,NULL,&p));
     request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;
     assert(desk_parse(&m,1,&s,&p));m.fd_count=1;m.fds[0]=9;assert(!desk_parse(&m,1,&s,&p));
