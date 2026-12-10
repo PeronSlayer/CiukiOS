@@ -32,13 +32,19 @@ struct platform_store {
     struct xddx_vgahw vga;
 };
 static struct platform_store *store;
-static struct xddx_bios_lease bios_lease;
+/* fx-biosfast: the broker meters every borrowed call into bios_cost
+ * (biosvm_xddx_call), read by the step=bios-call/bios-exits records. */
+static struct xddx_bios_cost bios_cost;
+static struct xddx_bios_lease bios_lease={.cost=&bios_cost};
 static struct fb_device scanout;
 static void *linear_window;
 static unsigned linear_capacity;
+static unsigned linear_bytes; /* mapped extent, independent of reservation capacity */
 static volatile uint8_t *linear_mapping;
 static unsigned bpp;
 static bool published,away,power_saved,abandoned;
+static bool transaction_lease;
+static bool begin_blank_pending;
 /* fx-modeset round 2 (F1): display.c opened a native return whose next
  * provider call is savage_display_end (savage_display_return_open). */
 static bool return_window;
@@ -78,18 +84,29 @@ static int step(const char *name,int e)
 /* fx-q3lease item 6: the VT transitions of a lease (a DOS full screen or an
  * app mode on a DDX-owned desktop) are always recorded, success included. */
 static uint32_t transaction_waited_us,transaction_points;
+/* fx-biosfast: the wall time of those waits (delay_us: their safe points
+ * included) and of the safe points of the register polls (poll_us: the
+ * hw_poll_point calls of platform_checkpoint, the other tasks' time when
+ * one yields). T23 boot 162: leave_vt ms=126-158 with waited_us=40100;
+ * these two say how much of the rest was given to other tasks. */
+static uint64_t transaction_delay_cycles,transaction_poll_cycles;
+static uint32_t cycles_us(uint64_t cycles)
+{
+    uint64_t per_ms=ktime_tsc_per_ms(),us=per_ms?cycles/per_ms*1000u+cycles%per_ms*1000u/per_ms:0;
+    return us>UINT32_MAX?UINT32_MAX:(uint32_t)us;
+}
 /* fx-q3audio: waited_us is the upstream usleep() time of this VT step (busy
  * udelay steps), points the kernel safe points offered during it. */
 /* fx-modeset: ms, the step's own wall time (T23 boot 143's 117 ms end had
  * only waited_us=40100 inside it). */
 static int vt_step_measured(const char *name,int (*run)(struct savage_ddx *),struct savage_ddx *d)
 {
-    transaction_waited_us=transaction_points=0;
+    transaction_waited_us=transaction_points=0;transaction_delay_cycles=transaction_poll_cycles=0;
     uint64_t start=ktime_ticks();
     int e=run(d);
-    klog("[savage-ddx] step=%s mode=%u error=%d state=%d waited_us=%u points=%u ms=%llu",name,transaction_mode,e,
-        ddx?(int)savage_ddx_state(ddx):-1,transaction_waited_us,transaction_points,
-        (unsigned long long)(ktime_ticks()-start));
+    klog("[savage-ddx] step=%s mode=%u error=%d state=%d waited_us=%u points=%u ms=%llu delay_us=%u poll_us=%u",name,
+        transaction_mode,e,ddx?(int)savage_ddx_state(ddx):-1,transaction_waited_us,transaction_points,
+        (unsigned long long)(ktime_ticks()-start),cycles_us(transaction_delay_cycles),cycles_us(transaction_poll_cycles));
     return e;
 }
 static void lease8_strike(const char *where,int e)
@@ -113,7 +130,7 @@ static bool platform_borrowed(void)
 }
 static int platform_release(void)
 {
-    if (linear_mapping) {vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;}
+    if (linear_mapping) {vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;linear_bytes=0;}
     int e=0;
     for(unsigned i=0;i<RESOURCE_COUNT;i++) {int r=xddx_release(&resources[i],platform_idle);if (r && !e) e=r;}
     return e;
@@ -121,7 +138,9 @@ static int platform_release(void)
 static struct hw_poll_budget platform_poll_budget;
 static int platform_checkpoint(void)
 {
+    uint64_t at=ktime_cycles();
     hw_poll_point(&platform_poll_budget);
+    transaction_poll_cycles+=ktime_cycles()-at;
     if (deadline_passed(bios_lease.deadline_ms)) return -ETIMEDOUT;
     for (unsigned i=0;i<4;i++) if (!xddx_resource_valid(&resources[i])) return -EIO;
     return 0;
@@ -195,10 +214,23 @@ static int platform_delay(void *arg,unsigned us)
 {
     (void)arg;
     transaction_waited_us+=us;transaction_points+=(us+HW_DELAY_STEP_US-1u)/HW_DELAY_STEP_US;
-    return hw_delay_us(us,HW_DELAY_STEP_US,platform_checkpoint);
+    /* fx-biosfast: the whole wait goes to delay_us, its checkpoints too. */
+    uint64_t at=ktime_cycles(),polls=transaction_poll_cycles;
+    int e=hw_delay_us(us,HW_DELAY_STEP_US,platform_checkpoint);
+    transaction_poll_cycles=polls;transaction_delay_cycles+=ktime_cycles()-at;
+    return e;
 }
+static int platform_blank(const char *,unsigned);
 static int platform_vinit(void *arg,const struct xddx_crtc_mode *m,struct xddx_vga *r)
-{ (void)arg;int e=platform_checkpoint();if(!e)xddx_vga_mode(m,bpp,(unsigned)m->HDisplay*(bpp/8),r);return e; }
+{
+    (void)arg;int e=platform_checkpoint();
+    /* SavageSave has captured the desktop (including VGA planes) before
+     * SavageModeInit calls vgaHWInit. Clear here, before SavageWriteMode,
+     * so the ScreenInit snapshot itself never captures our cleared VRAM. */
+    if(!e && begin_blank_pending){begin_blank_pending=false;e=step("blank",platform_blank("begin",0));}
+    if(!e)xddx_vga_mode(m,bpp,(unsigned)m->HDisplay*(bpp/8),r);
+    return e;
+}
 static int platform_vsave(void *arg,struct xddx_vga *r,unsigned flags)
 { (void)arg;int e=platform_checkpoint();if(!e)e=xddx_vga_save(&store->vga,r,flags);return e?e:platform_checkpoint(); }
 static int platform_vrestore(void *arg,const struct xddx_vga *r,unsigned flags)
@@ -209,13 +241,72 @@ static int platform_protect(void *arg,bool on)
  * for the [savage-ddx] step=cost record (the trial's per-step timings). */
 static unsigned transaction_bios_calls;
 static uint64_t transaction_bios_ms;
+/* fx-biosfast: the mode-class calls (4F02h, the S3 4F14h extensions
+ * SavageSetVESAMode issues, AH=00h) are recorded one by one: their split
+ * (the T23's three calls per lease mode set were 854-913 ms together, boot
+ * 162), the broker's meter (bios_cost) and the screen state around each,
+ * the screen-off bit (SR01 bit 5, vgaHWBlankScreen) and the flat-panel
+ * enable (SR31 bit 4, ciuki/panel.h), read only, to name the call that
+ * leaves the panel dark or the screen off. 4F00h/4F01h/4F09h stay counted
+ * in step=cost only. */
+struct bios_screen { uint8_t sr01,sr31; uint32_t sr54,sr58; };
+static void bios_screen_read(struct bios_screen *b)
+{
+    const struct ciuki_panel_io io={NULL,platform_vin,platform_vout};
+    struct ciuki_panel_power p={0};(void)ciuki_panel_savage_power(&io,CIUKI_PANEL_POWER_READ,&p);
+    uint8_t index=platform_vin(NULL,0x3c4);
+    platform_vout(NULL,0x3c4,0x01);b->sr01=platform_vin(NULL,0x3c5);
+    platform_vout(NULL,0x3c4,0x08);uint8_t lock=platform_vin(NULL,0x3c5);
+    if(lock!=6)platform_vout(NULL,0x3c5,6);
+    b->sr54=b->sr58=0;
+    for(unsigned i=0;i<8;i++){
+        platform_vout(NULL,0x3c4,(uint8_t)(0x54+i));
+        uint32_t *word=i<4?&b->sr54:&b->sr58;*word=(*word<<8)|platform_vin(NULL,0x3c5);
+    }
+    if(lock!=6){platform_vout(NULL,0x3c4,0x08);platform_vout(NULL,0x3c5,lock);}
+    platform_vout(NULL,0x3c4,index);
+    b->sr31=p.sr31;
+}
+static bool bios_mode_call(const struct xddx_int10 *r)
+{ uint16_t ax=(uint16_t)r->ax;return r->num==0x10 && (ax==0x4f02 || ax==0x4f14 || ax<0x100); }
+static void bios_call_record(const struct xddx_int10 *in,const struct xddx_int10 *out,int e,uint64_t ms,
+    const struct bios_screen *before,const struct bios_screen *after)
+{
+    const struct xddx_bios_cost *c=&bios_cost;
+    klog("[savage-ddx] step=bios-call mode=%u fn=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x es=%04x ax=%04x error=%d ms=%llu",
+        transaction_mode,(unsigned)(uint16_t)in->ax,(unsigned)(uint16_t)in->bx,(unsigned)(uint16_t)in->cx,
+        (unsigned)(uint16_t)in->dx,(unsigned)(uint16_t)in->si,(unsigned)(uint16_t)in->di,(unsigned)(uint16_t)in->es,
+        (unsigned)(uint16_t)out->ax,e,(unsigned long long)ms);
+    /* Each line fits the kernel's ordinary 256-byte log buffer. */
+    klog("[savage-ddx] step=bios-time mode=%u fn=%04x bx=%04x wall_us=%u queue_us=%u run_us=%u guest_us=%u monitor_us=%u off_us=%u native=%u",
+        transaction_mode,(unsigned)(uint16_t)in->ax,(unsigned)(uint16_t)in->bx,
+        c->wall_us,c->queue_us,c->run_us,c->guest_us,c->monitor_us,c->off_us,(unsigned)c->native);
+    klog("[savage-ddx] step=bios-screen mode=%u fn=%04x bx=%04x sr01=%02x->%02x sr31=%02x->%02x sr54=%08x->%08x sr58=%08x->%08x",
+        transaction_mode,(unsigned)(uint16_t)in->ax,(unsigned)(uint16_t)in->bx,
+        before->sr01,after->sr01,before->sr31,after->sr31,before->sr54,after->sr54,before->sr58,after->sr58);
+    klog("[savage-ddx] step=bios-exits mode=%u fn=%04x bx=%04x exits=%u irqs=%u io_traps=%u vga_traps=%u timer_io=%u",
+        transaction_mode,(unsigned)(uint16_t)in->ax,(unsigned)(uint16_t)in->bx,c->exits,c->irqs,c->io_traps,c->vga_traps,
+        c->timer_io);
+    klog("[savage-ddx] step=bios-waits mode=%u fn=%04x bx=%04x ints=%u hlt=%u resched=%u",
+        transaction_mode,(unsigned)(uint16_t)in->ax,(unsigned)(uint16_t)in->bx,c->ints,c->hlts,c->resched);
+    for(unsigned i=0;i<c->int_count && i<XDDX_BIOS_COST_INTS;i++)
+        klog("[savage-ddx] step=bios-int mode=%u fn=%04x bx=%04x vector=%02x ax=%04x cx=%04x dx=%04x",
+            transaction_mode,(unsigned)(uint16_t)in->ax,(unsigned)(uint16_t)in->bx,
+            (unsigned)c->int_vector[i],(unsigned)c->int_ax[i],(unsigned)c->int_cx[i],(unsigned)c->int_dx[i]);
+}
 static int platform_firmware(void *arg,struct xddx_int10 *r,void *data,unsigned bytes)
 {
     (void)arg;int e=platform_checkpoint();if(e)return e;
     struct xddx_services service;biosvm_xddx_services(&bios_lease,&service);
+    bool recorded=bios_mode_call(r);
+    struct xddx_int10 in=*r;struct bios_screen before={0},after={0};
+    if(recorded)bios_screen_read(&before);
+    bios_cost=(struct xddx_bios_cost){0};
     uint64_t start=ktime_ticks();
     e=service.int10_data(service.ctx,r,data,bytes);
-    transaction_bios_calls++;transaction_bios_ms+=ktime_ticks()-start;
+    uint64_t took=ktime_ticks()-start;
+    transaction_bios_calls++;transaction_bios_ms+=took;
+    if(recorded){bios_screen_read(&after);bios_call_record(&in,r,e,took,&before,&after);}
     return e;
 }
 static int platform_int10(void *arg,struct xddx_int10 *r)
@@ -319,14 +410,28 @@ static int claim_registers(bool borrowed)
 }
 static int platform_claim(void)
 { return claim_registers(true); }
-static int platform_alias(void)
+/* The CPU alias of the first size bytes of video memory (the borrowed
+ * framebuffer lease, and the EXTRA claim above it). */
+static int platform_window(unsigned size)
 {
     if(!platform_borrowed())return -EIO;
-    unsigned size=PAGE_ALIGN_UP(scanout.size);
-    if (size>lease_fb.size && resources[EXTRA].handle<0) {
-        int e=xddx_claim(&resources[EXTRA],RES_MMIO,desktop.phys+lease_fb.size,size-lease_fb.size,"savage-ddx-framebuffer");if(e)return e;
+    if (size>lease_fb.size) {
+        struct xddx_resource *extra=&resources[EXTRA];
+        if(extra->handle>=0){
+            if(!xddx_resource_valid(extra))return -EIO;
+            const struct resource *r=registry_get(extra->handle);
+            if(r->start!=desktop.phys+lease_fb.size)return -EIO;
+            if(r->end-desktop.phys<size){
+                if(linear_mapping){vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;linear_bytes=0;}
+                int e=xddx_release(extra,platform_idle);if(e)return e;
+            }
+        }
+        if(extra->handle<0){
+            int e=xddx_claim(extra,RES_MMIO,desktop.phys+lease_fb.size,size-lease_fb.size,"savage-ddx-framebuffer");if(e)return e;
+        }
     }
-    if(linear_mapping){vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;}
+    if(linear_mapping && linear_bytes>=size)return 0;
+    if(linear_mapping){vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;linear_bytes=0;}
     /* fx-kmod K2 (KM10.5): a larger lease gives the smaller window back before it reserves the
      * new one (the alias was revoked above), so the module's exit returns every window this load
      * reserved, not only the last; before, each growth kept the previous window for the boot. */
@@ -335,7 +440,49 @@ static int platform_alias(void)
         linear_window=vmm_reserve_mmio(size);linear_capacity=linear_window?size:0;
     }
     linear_mapping=linear_window?vmm_replace_framebuffer(linear_window,linear_capacity,desktop.phys,size):NULL;
+    linear_bytes=linear_mapping?size:0;
     return linear_mapping?0:-ENOMEM;
+}
+static int platform_alias(void)
+{ return platform_window(PAGE_ALIGN_UP(scanout.size)); }
+/* fx-biosfast (the owner's video: horizontal stripes after the white panel
+ * at every lease mode change). Every mode set of a lease keeps video memory
+ * (xf86-video-savage 2.3.9 SavageWriteMode: SavageSetVESAMode(mode|0x8000),
+ * "Don't clear video RAM"; the panel return's and the recovery's 4F02h with
+ * D15 too, VBE 3.0 Function 02h), so from the moment the BIOS or LeaveVT
+ * programs the new pitch and depth until the display service's neutral
+ * frame (display.c fbdev_change_clear, after the provider) the panel scans
+ * the previous mode's picture at the new geometry. This blanks the memory
+ * both geometries scan (the desktop's and the lease's, the larger of the
+ * two) before each such mode set of a lease: what the BIOS itself does for
+ * a 4F02h without D15, through this provider's own alias. The panel then
+ * has neutral pixels from that moment to the new mode's first frame. A memory
+ * fill, no register write; page-sized parts with a safe point and the
+ * transaction's checkpoint between them (f0-42 R1), including with UC VRAM.
+ * The DPMS and power transactions (not a lease)
+ * set the desktop's own mode and keep its picture. */
+#define BLANK_PART PAGE_SIZE
+static int platform_blank(const char *where,unsigned next)
+{
+    if(!transaction_lease)return 0;
+    unsigned want=desktop.size>scanout.size?desktop.size:scanout.size;
+    if(next>want)want=next;
+    unsigned size=PAGE_ALIGN_UP(want),done=0;
+    uint64_t start=ktime_ticks();
+    int e=platform_window(size);
+    if(!e){
+        while(done<size){
+            e=platform_checkpoint();if(e)break;
+            unsigned part=size-done<BLANK_PART?size-done:BLANK_PART;
+            memset((void *)(linear_mapping+done),0,part);done+=part;
+            hw_delay_point();
+        }
+        if(!e)e=platform_checkpoint();
+        framebuffer_write_drain();
+    }
+    klog("[savage-ddx] step=blank mode=%u where=%s bytes=%u wanted=%u error=%d ms=%llu",transaction_mode,where,done,
+        PAGE_ALIGN_UP(want),e,(unsigned long long)(ktime_ticks()-start));
+    return e;
 }
 /* fx-q3front: the colormap the X server loads after every ScreenInit,
  * SwitchMode and EnterVT (xf86HandleColormaps with CMAP_RELOAD_ON_MODE_SWITCH
@@ -490,7 +637,7 @@ static void catalogue_keep(void)
  * Round 2 (H3): expansion is for the lease transactions only; the power and
  * DPMS transactions this file opens itself on the desktop mode never write
  * it, and every transaction starts with panel_written false. */
-static bool panel_written,transaction_lease;
+static bool panel_written;
 static uint8_t panel_seq(uint8_t index)
 { platform_vout(NULL,0x3c4,index);return platform_vin(NULL,0x3c5); }
 static void panel_seq_set(uint8_t index,uint8_t value)
@@ -632,7 +779,9 @@ static int display_begin(uint16_t id,bool lease)
         .vga_init=platform_vinit,.vga_save=platform_vsave,.vga_restore=platform_vrestore,.vga_protect=platform_protect,
         .int10=platform_int10,.int10_data=platform_firmware,.fb_write=platform_fb_write};
     e=step("open",savage_ddx_open(store->ddx,sizeof(store->ddx),&c,&svc,&ddx));if(e)goto failed;
+    begin_blank_pending=transaction_lease;
     bpp=scanout.bpp;e=step("screen-init",savage_ddx_screen_init(ddx,&m,savage_ddx_depth(&scanout)));
+    begin_blank_pending=false;
     if(!e)catalogue_keep();
     if(!e)e=step("panel-fit",panel_fit_apply());
     if(!e)e=step("palette",platform_palette());
@@ -664,7 +813,8 @@ int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
     bios_lease.deadline_ms=deadline_after_ms(4500);bpp=next.bpp;
     uint64_t started=ktime_ticks();transaction_bios_calls=0;transaction_bios_ms=0;transaction_waited_us=0;
     catalogue_source="kept";
-    e=step("switch-mode",savage_ddx_switch_mode(ddx,&m,savage_ddx_depth(&next)));
+    e=step("set-blank",platform_blank("set",next.size));
+    if(!e)e=step("switch-mode",savage_ddx_switch_mode(ddx,&m,savage_ddx_depth(&next)));
     if(!e){scanout=next;catalogue_keep();e=step("set-panel-fit",panel_fit_apply());}
     if(!e)e=step("set-palette",platform_palette());
     if(!e)e=step("set-sync",savage_ddx_sync(ddx));
@@ -815,6 +965,9 @@ int savage_display_end(void)
     uint64_t started=ktime_ticks();transaction_bios_calls=0;transaction_bios_ms=0;catalogue_source="-";
     /* fx-panelfix: after a reduced lease on the LCD the BIOS sets the
      * desktop's mode first (the panel's state for it), then LeaveVT. */
+    /* fx-biosfast: before the panel return's 4F02h and LeaveVT. */
+    /* A failed clear is recorded; restoration must still give the head back. */
+    (void)platform_blank("end",0);
     bool panel_recorded=false;panel_native_return(&panel_recorded);
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */

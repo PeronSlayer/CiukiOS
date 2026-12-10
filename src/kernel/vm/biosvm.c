@@ -26,6 +26,7 @@
 #include <ciuki/timing.h>
 #include "../fs/fs_port.h"
 #include "../arch/io_permissions.h"
+#include "../drivers/video/xddx/include/bios.h" /* fx-biosfast: struct xddx_bios_cost */
 
 extern void v86_enter(const struct v86_frame *f, uint32_t *continuation);
 extern void v86_leave(uint32_t continuation) __attribute__((noreturn));
@@ -60,6 +61,34 @@ static bool family_quarantined[BIOS_FAMILIES];
 static bool video_resetting;
 static bool fullscreen_video;
 static bool fullscreen_io, video_direct_running, video_dispi;
+/* fx-biosfast (T23 boot 162): a borrowed Savage DDX call (biosvm_xddx_call)
+ * runs its driver's claimed VGA ports through the TSS I/O permission bitmap
+ * too, as the DOS full-screen client calls do since fx-dosvideo. Every VGA
+ * IN/OUT of the video BIOS trapped into the monitor before: the same S3
+ * BIOS's no-clear 4F02h took 781-986 ms there (panel-return records).
+ * That log has no per-call exit split: measure the native path on the next
+ * trial. The Windows VDD does not trap the ports of the VM that owns
+ * the display (Microsoft Q75008; Windows 95 DDK Disable_Local_Trapping);
+ * X's int10 forwards every port to the hardware (fx-e500vid sources);
+ * Intel SDM vol. 1, virtual-8086 I/O permission bitmap.
+ * Only the two VGA ranges the lease holds (xddx_leases_valid); the PIT,
+ * 61h, PIC and every other port stay with the monitor. */
+static bool xddx_native_io;
+/* fx-biosfast: the monitor's accounting of the running video call, read
+ * into the borrowed call's xddx_bios_cost (video_meter_end). Monitor and
+ * off-CPU time come from the exits (biosvm_trap), run time from the V86
+ * entries (run_vm_body), VGA exits from video_io_policy and the software
+ * interrupts from the INT observer (video_int_observer). */
+#define VIDEO_METER_INTS 4u
+static struct {
+    bool on, native_seen;
+    uint64_t start_us, run_us, monitor_us, off_us;
+    uint64_t io0, timer0, ints0, hlts0;
+    uint32_t exits, irqs, vga_traps, resched;
+    uint16_t int_ax[VIDEO_METER_INTS];
+    uint16_t int_cx[VIDEO_METER_INTS], int_dx[VIDEO_METER_INTS];
+    uint8_t int_vector[VIDEO_METER_INTS], int_count;
+} video_meter;
 /* fx-e500vid: the I/O BARs of the display adapter whose video BIOS runs in
  * this VM, leased with the VGA ranges for every video transaction
  * (claim_video, video_io_policy). The Compaq Armada E500's Rage Mobility
@@ -202,9 +231,14 @@ void biosvm_task_switch(const struct task *t)
     if (video_direct_running) {
         ports[n++]=(struct arch_io_range){CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END};
         ports[n++]=(struct arch_io_range){CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END};
-        if (video_dispi) ports[n++]=(struct arch_io_range){0x1CE,0x1D2};
-        /* fx-e500vid: the adapter's own I/O BARs run natively too. */
-        for (unsigned i=0;i<video_bar_count;i++) ports[n++]=video_bars[i];
+        /* fx-biosfast: a borrowed DDX call holds only its driver's VGA
+         * leases; DISPI and the adapter's BARs belong to the broker's own
+         * full-screen transaction (claim_video). */
+        if (fullscreen_io) {
+            if (video_dispi) ports[n++]=(struct arch_io_range){0x1CE,0x1D2};
+            /* fx-e500vid: the adapter's own I/O BARs run natively too. */
+            for (unsigned i=0;i<video_bar_count;i++) ports[n++]=video_bars[i];
+        }
     }
     if (apm_direct_running)
         for (unsigned i=0;i<apm_native_count;i++)
@@ -241,6 +275,60 @@ static uint64_t firmware_clock_us(void)
     if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000u;
     uint64_t c = ktime_cycles();
     return c / g_tsc_per_ms * 1000u + c % g_tsc_per_ms * 1000u / g_tsc_per_ms;
+}
+/* fx-biosfast: the software interrupts a metered video call makes (the
+ * T23 S3 BIOS's own INT 10h/15h/1Ah use, if any), observed only: -ENOSYS
+ * lets v86_emulate reflect it through the IVT exactly as before. */
+static int video_int_observer(void *arg, struct v86_frame *f, uint8_t vector)
+{
+    (void)arg;
+    if (!video_meter.on) return -ENOSYS;
+    uint16_t ax = (uint16_t)f->tf.eax;
+    for (unsigned i = 0; i < video_meter.int_count; i++)
+        if (video_meter.int_vector[i] == vector && video_meter.int_ax[i] == ax) return -ENOSYS;
+    if (video_meter.int_count < VIDEO_METER_INTS) {
+        video_meter.int_vector[video_meter.int_count] = vector;
+        video_meter.int_ax[video_meter.int_count] = ax;
+        video_meter.int_cx[video_meter.int_count] = (uint16_t)f->tf.ecx;
+        video_meter.int_dx[video_meter.int_count++] = (uint16_t)f->tf.edx;
+    }
+    return -ENOSYS;
+}
+/* Clamp a 64-bit count into a record field. */
+static uint32_t meter_u32(uint64_t v) { return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v; }
+static void video_meter_begin(void)
+{
+    video_meter = (__typeof__(video_meter)){0};
+    video_meter.io0 = firmware.stats.insn[V86_IN] + firmware.stats.insn[V86_OUT] +
+        firmware.stats.insn[V86_INS] + firmware.stats.insn[V86_OUTS];
+    video_meter.timer0 = firmware.stats.io[V86_PIT];
+    video_meter.ints0 = firmware.stats.insn[V86_INT];
+    video_meter.hlts0 = firmware.stats.insn[V86_HLT];
+    video_meter.start_us = firmware_clock_us();
+    video_meter.on = true;
+}
+static void video_meter_end(struct xddx_bios_cost *out)
+{
+    video_meter.on = false;
+    if (!out) return;
+    uint64_t io = firmware.stats.insn[V86_IN] + firmware.stats.insn[V86_OUT] +
+        firmware.stats.insn[V86_INS] + firmware.stats.insn[V86_OUTS];
+    uint64_t overhead = video_meter.monitor_us + video_meter.off_us;
+    *out = (struct xddx_bios_cost){
+        .wall_us = meter_u32(firmware_clock_us() - video_meter.start_us),
+        .run_us = meter_u32(video_meter.run_us), .monitor_us = meter_u32(video_meter.monitor_us),
+        .guest_us = meter_u32(video_meter.run_us > overhead ? video_meter.run_us - overhead : 0),
+        .off_us = meter_u32(video_meter.off_us), .exits = video_meter.exits, .irqs = video_meter.irqs,
+        .io_traps = meter_u32(io - video_meter.io0), .vga_traps = video_meter.vga_traps,
+        .timer_io = meter_u32(firmware.stats.io[V86_PIT] - video_meter.timer0),
+        .ints = meter_u32(firmware.stats.insn[V86_INT] - video_meter.ints0),
+        .hlts = meter_u32(firmware.stats.insn[V86_HLT] - video_meter.hlts0),
+        .resched = video_meter.resched, .int_count = video_meter.int_count,
+        .native = video_meter.native_seen};
+    for (unsigned i = 0; i < video_meter.int_count && i < XDDX_BIOS_COST_INTS; i++) {
+        out->int_vector[i] = video_meter.int_vector[i]; out->int_ax[i] = video_meter.int_ax[i];
+        out->int_cx[i] = video_meter.int_cx[i]; out->int_dx[i] = video_meter.int_dx[i];
+    }
 }
 /* The kernel owns IRQ0, so firmware INT 08h never runs and 40:6C would stay
  * frozen for a BIOS that waits on it. During a call, every trap (the 1 ms
@@ -434,6 +522,13 @@ void biosvm_trap(struct trap_frame *tf)
     if (g_current != vm_thread || !continuation)
         panic_frame(tf, "unowned_v86_frame");
     struct v86_frame *f = (struct v86_frame *)tf;
+    /* fx-biosfast: every exit of a metered video call (video_meter). */
+    bool metered = video_meter.on;
+    uint64_t meter_at = metered ? firmware_clock_us() : 0, meter_off = 0;
+    if (metered) {
+        video_meter.exits++;
+        if (tf->vector >= 0x20 && tf->vector < 0x30) video_meter.irqs++;
+    }
     /* isr.asm has already saved every register. All monitor work is
      * preemptible by physical IRQs; only the ring-3 return is scheduled. */
     crit_end();
@@ -471,15 +566,25 @@ void biosvm_trap(struct trap_frame *tf)
         rc = reflect_input_irq(f);
         if (rc < 0 || firmware.state != V86_HALTED)
             break;
+        uint64_t wait_at = metered ? firmware_clock_us() : 0;
         kwait_wait_until(&wake, vm_woken, 0, firmware.deadline);
+        if (metered) meter_off += firmware_clock_us() - wait_at;
+    }
+    if (metered) {
+        uint64_t spent = firmware_clock_us() - meter_at;
+        video_meter.off_us += meter_off;
+        video_meter.monitor_us += spent > meter_off ? spent - meter_off : 0;
     }
     if (rc < 0 || firmware.state == V86_DONE) {
         frame = *f;
         cli();
         v86_leave(continuation);
     }
-    if (g_need_resched)
+    if (g_need_resched) {
+        uint64_t at = metered ? firmware_clock_us() : 0;
         schedule();
+        if (metered) { video_meter.resched++; video_meter.off_us += firmware_clock_us() - at; }
+    }
     cli();
 }
 
@@ -783,12 +888,17 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         arch_vme_install(0, false); /* firmware keeps its software-IF monitor */
         write_cr3(vm_as.pd_phys);
         cli();
-        video_direct_running=fullscreen_io && video_active && !synthetic;
-        if (video_direct_running) video_native_seen=true;
+        /* fx-biosfast: a borrowed Savage DDX call too (xddx_native_io);
+         * the journal's "native" verdict stays the full-screen client's. */
+        video_direct_running=(fullscreen_io || xddx_native_io) && video_active && !synthetic;
+        if (video_direct_running && fullscreen_io) video_native_seen=true;
         apm_direct_running=apm_call_running && apm_native_count && !synthetic;
         biosvm_task_switch(vm_thread);
+        uint64_t entered = video_meter.on ? firmware_clock_us() : 0;
+        if (video_meter.on && video_direct_running) video_meter.native_seen=true;
         v86_enter(&frame, &continuation);
         cli();
+        if (video_meter.on) video_meter.run_us += firmware_clock_us() - entered;
         video_direct_running=false;
         apm_direct_running=false;
         arch_io_install(0,0);
@@ -1101,6 +1211,7 @@ static int biosvm_init_for(bool input)
     v86_init(&firmware, &ops);
     firmware.qemu_pmtimer = !!(g_boot.flags & CBI_F_SMBIOS_QEMU);
     firmware.clock_us = firmware_clock_us;
+    firmware.interrupt = video_int_observer; /* fx-biosfast: observes only */
     int rc = map_firmware();
     if (rc)
         goto failed;
@@ -2093,6 +2204,7 @@ static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write,
     bool vga = width <= 2 && ciuki_vga_port_span(port, width);
     bool dispi = video_dispi && (port == 0x1CE || port == 0x1CF || port == 0x1D0) && width == 2;
     if (vga || dispi) {
+        if (video_meter.on && vga) video_meter.vga_traps++;
         if (write) {
             if (vga) undo_note_vga(port, width, *value); else undo_lose(port, "register");
             if (width == 1) outb(port, (uint8_t)*value); else cpu_outw(port, (uint16_t)*value);
@@ -3244,12 +3356,21 @@ int biosvm_xddx_quarantine(const struct xddx_bios_lease *lease)
 }
 static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_regs *r,void *data,unsigned bytes)
 {
+    uint64_t requested=firmware_clock_us();
+    if (lease && lease->cost) *lease->cost=(struct xddx_bios_cost){0};
     if (!xddx_bios_request(r,bytes) || (bytes && !data) || !g_current ||
         g_current==vm_thread || !(read_eflags()&V86_IF) || !initialized ||
         !xddx_leases_valid(lease)) return -EINVAL;
     uint64_t now=deadline_after_ms(0);
     if (lease->deadline_ms<=now || lease->deadline_ms-now>5000) return -V86_ETIMEDOUT;
-    if (!kmutex_lock_until(&request_mutex,lease->deadline_ms)) return -V86_ETIMEDOUT;
+    if (!kmutex_lock_until(&request_mutex,lease->deadline_ms)) {
+        if (lease->cost) {
+            lease->cost->wall_us=meter_u32(firmware_clock_us()-requested);
+            lease->cost->queue_us=lease->cost->wall_us;
+        }
+        return -V86_ETIMEDOUT;
+    }
+    uint32_t queue_us=meter_u32(firmware_clock_us()-requested);
     int e=-V86_EIO;
     if (fullscreen_video || video_claimed || video_active || family_disabled(BIOS_VIDEO) ||
         video_recovering || !xddx_leases_valid(lease)) goto xddx_done;
@@ -3270,7 +3391,11 @@ static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_re
         uint64_t left=lease->deadline_ms-now;
         executed=true;ddx_budget=(uint32_t)(left>2000 ? 2000 : left);
         struct xddx_regs x={.num=call.interrupt,.ax=call.eax,.bx=call.ebx,.cx=call.ecx,.dx=call.edx,.si=call.esi,.di=call.edi,.es=call.es};
+        /* fx-biosfast: the leased VGA ports run natively for this call
+         * (xddx_native_io), and its cost is metered for the caller. */
+        xddx_native_io=true; video_meter_begin();
         e=ddx_int10(NULL,&x);
+        video_meter_end(lease->cost); xddx_native_io=false;
         call.eax=x.ax;call.ebx=x.bx;call.ecx=x.cx;call.edx=x.dx;call.esi=x.si;call.edi=x.di;call.es=x.es;
     }
     ddx_leave();
@@ -3300,6 +3425,10 @@ static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_re
         for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) registry_quarantine(lease->handles[i],lease->generations[i]);
     }
 xddx_done:
+    if (lease->cost) {
+        lease->cost->wall_us=meter_u32(firmware_clock_us()-requested);
+        lease->cost->queue_us=queue_us;
+    }
     kmutex_unlock(&request_mutex);
     return e;
 }

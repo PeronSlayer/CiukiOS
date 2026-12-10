@@ -232,6 +232,27 @@ class TesterLogs(unittest.TestCase):
         self.assertIn("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu latch_folds=%llu "
                       "turn_violations=%llu service_violations=%llu", cpustat)
 
+    def test_biosfast_records_survive_the_filter(self):
+        """The lead must receive each firmware call's split and screen state."""
+        lines = [
+            "[savage-ddx] step=bios-call mode=273 fn=4f02 bx=8111 cx=0000 dx=0000 si=0000 di=0000 es=0000 ax=004f error=0 ms=140",
+            "[savage-ddx] step=bios-time mode=273 fn=4f02 bx=8111 wall_us=143 queue_us=0 run_us=143 guest_us=128 monitor_us=10 off_us=5 native=1",
+            "[savage-ddx] step=bios-screen mode=273 fn=4f02 bx=8111 sr01=00->00 sr31=10->10 sr54=1f1f1f7f->1f1f1f7f sr58=00600076->00600076",
+            "[savage-ddx] step=bios-exits mode=273 fn=4f02 bx=8111 exits=5 irqs=0 io_traps=2 vga_traps=0 timer_io=2",
+            "[savage-ddx] step=bios-waits mode=273 fn=4f02 bx=8111 ints=1 hlt=0 resched=1",
+            "[savage-ddx] step=bios-int mode=273 fn=4f02 bx=8111 vector=15 ax=8600 cx=0001 dx=2345",
+            "[savage-ddx] step=blank mode=273 where=begin bytes=3145728 wanted=3145728 error=0 ms=2",
+            "[savage-ddx] step=leave_vt mode=273 error=0 state=5 waited_us=40100 points=41 ms=80 delay_us=40100 poll_us=30000",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-biosfast-", dir=parent) as temp:
+            binary = Path(temp) / "filter"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_schema_classes_match(self):
         """The value classes of scrub.c (enum ls_class) are the generator's, in order."""
         scrub = (ROOT / "apps/hwreport/scrub.c").read_text()
