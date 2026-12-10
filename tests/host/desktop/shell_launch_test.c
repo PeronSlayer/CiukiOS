@@ -525,6 +525,10 @@ static void spawn_hold(void)
 static int real_spawn_mode;
 static unsigned files_resident_spawns __attribute__((unused));   /* fx-filesresident */
 static unsigned files_prestart_spawns __attribute__((unused));   /* fx-uiperf round 2 (D2): read only by launch_async_test.h */
+/* fx-uiperf round 3: StartUp's worker counters (startup.c, not linked here; desktop.c declares them weak). */
+static unsigned fixture_startup_started, fixture_startup_completed;
+unsigned desk_startup_started(void) { return fixture_startup_started; }
+unsigned desk_startup_completed(void) { return fixture_startup_completed; }
 static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
 static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];

@@ -90,9 +90,13 @@ static inline void lr_memory_sample(struct lr_state *s, const struct ciuki_resou
      * notice. A notice not yet shown is dropped by the first sample that is
      * no longer critical (trial upd13t boot 159: one sample during a swap
      * growth latched it until a game's crash dialog closed, and it opened
-     * with 275 MiB available); the high mark only re-arms it. */
+     * with 275 MiB available). A dropped notice was never shown, so it also
+     * re-arms: the next critical sample raises it again (fx-uiperf round 3;
+     * otherwise a busy desktop at the first critical sample left `active`
+     * set and silenced every later one until headroom passed the high
+     * mark). A notice that was shown keeps the high-mark hysteresis. */
     int critical = m->commit_available_pages <= (int64_t)m->low_pages;
-    if (!critical) s->memory_pending = 0;
+    if (!critical && s->memory_pending) s->memory_active = s->memory_pending = 0;
     if (m->commit_available_pages > (int64_t)m->high_pages) s->memory_active = 0;
     else if (critical && !s->memory_active) s->memory_active = s->memory_pending = 1;
 }

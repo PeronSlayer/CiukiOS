@@ -825,6 +825,7 @@ static struct {
     uint64_t noted_ns;          /* fx-animsmooth: the last damage noted inside box */
     int complete;               /* fx-animsmooth: staged whole once (later damage waits for quiet) */
     int seeding, seed_rows;     /* fx-uiperf round 2: rows of an opening hold's underlay copied so far */
+    uint64_t behind_until;      /* fx-uiperf round 3: an opening hold's preparation waits for this scene until then (0: not begun) */
 } pre={.client=-1};
 static int prestage_skip=-1;    /* scene_body leaves this window out (staging behind it) */
 /* fx-animsmooth: the motions' screen-sized buffers (a hold's `next`, the
@@ -927,12 +928,26 @@ static uint32_t *anim_surface_create(struct desktop *d)
  * desktop-rendering-architecture.md, F2-55: steady storage reserved), never
  * during a lease, the screen saver or a motion, and not retried after a
  * refusal until the next release. 1: a surface was created this turn. */
+/* fx-uiperf round 3 (review finding 7): a surface's creation is one kernel
+ * call that creates and zeroes all its pages (src/kernel/proc/surface.c
+ * desktop_buffer_alloc and the page loop of surface creation), about 30-38
+ * ms at 3 MiB on the T23 by the window surfaces' rate: the desktop cannot
+ * split it. So it waits for DESK_ANIM_WARM_QUIET_NS without input (a pointer
+ * move right after a game exits is not held behind it), never while the
+ * memory notice is raised or pending (after a game under memory pressure no
+ * 6 MiB are committed ahead of a motion that may not come), and each
+ * creation's time is recorded ([desktop] anim-warm). */
+#define DESK_ANIM_WARM_QUIET_NS 1000000000ull
+static uint64_t time_now(struct desktop *d);
 static int anim_warm_refused;
 static int anim_pool_warm(struct desktop *d)
 {
+    uint64_t now=d->now_ns;
     if (anim_warm_refused || !d->output_create || !d->time_ns || !d->pixels || !d->frame_valid || !d->scanout_valid ||
         d->saver_active || d->v3_lease_state || d->completion_repair || !desk_animations_enabled(d) ||
         d->animation.active || d->animation.hold.active) return 0;
+    if (d->sh.lowres.memory_active || d->sh.lowres.memory_pending) return 0;   /* fx-uiperf round 3 */
+    if (d->last_input_ns && (now<d->last_input_ns || now-d->last_input_ns<DESK_ANIM_WARM_QUIET_NS)) return 0;
     size_t bytes=anim_screen_bytes(d);
     if (bytes!=anim_pool_bytes) {
         for (unsigned k=0;k<DESK_ANIM_POOL;k++) { anim_buffer_free(anim_pool[k]); anim_pool[k]=NULL; }
@@ -942,7 +957,11 @@ static int anim_pool_warm(struct desktop *d)
     for (unsigned i=0;i<DESK_ANIM_POOL+2u;i++) if (anim_surfaces[i].pixels && anim_surfaces[i].owner==d && anim_surfaces[i].bytes>=bytes) live++;
     for (unsigned k=0;k<DESK_ANIM_POOL;k++) if (!anim_pool[k]) { slot=k; break; }
     if (live>=DESK_ANIM_POOL || slot==DESK_ANIM_POOL) return 0;
+    uint64_t t0=time_now(d);
     uint32_t *p=anim_surface_create(d);
+    uint64_t spent=time_now(d)-t0;
+    fprintf(stderr,"[desktop] anim-warm slot=%u bytes=%llu create_us=%llu result=%s\n",slot,(unsigned long long)bytes,
+            (unsigned long long)(spent/1000u),p ? "ok" : "refused");
     if (!p) { anim_warm_refused=1; return 0; }
     anim_pool[slot]=p;
     return 1;
@@ -989,7 +1008,7 @@ static void prestage_drop(void)
 {
     anim_buffer_put(pre.next,pre.bytes); pre.next=NULL; pre.bytes=0; pre.client=-1; pre.d=NULL; pre.todo.count=0; pre.box=(struct desk_box){0,0,0,0};
     pre.stage_ns=pre.rate_px=0; pre.window_id=0; pre.noted_ns=0; pre.complete=0;
-    pre.seeding=pre.seed_rows=0;
+    pre.seeding=pre.seed_rows=0; pre.behind_until=0;
 }
 /* fx-uiperf round 2: the rows of an opening hold's underlay not copied yet
  * (desk_hold_seed_prestage, hold_playback_seed) are composed as any other
@@ -2167,6 +2186,29 @@ static int window_damage(struct desktop *d, int index, struct desk_box box)
     struct desk_damage visible=d->damage;
     d->damage=saved;
     for (unsigned i=0;i<visible.count;i++) desk_damage_add(&d->damage,visible.boxes[i],d->width,d->height);
+    /* fx-uiperf round 3 (review finding 2): the scene staged ahead behind a
+     * window (pre: an opening hold's seed, the idle prestage of the focused
+     * window) is the scene without that window. A change of a window it
+     * covers is no change on the screen, so the screen's damage leaves it
+     * out, but it is a change of that scene: noted with the staged window
+     * left out of the occluders. Without it the close or minimise that took
+     * the staged scene (desk_hold_adopt_prestage) showed what the window
+     * behind painted before (deskaccel anim3d close-after-open-repaint-
+     * behind: an installer's progress behind a window opened over it). */
+    int behind=-1;
+    if (pre.d==d && pre.next && pre.client>=0 && pre.client!=index && !d->animation.hold.mute)
+        for (unsigned i=0;i<count;i++) if (windows[i]==pre.client) { behind=(int)i; break; }
+    if (behind>=0) {
+        /* damage_visible's desk_damage_add notes each box for the staged
+         * scene (prestage_note); the screen's hold is left out (the staged
+         * window covers these parts on the screen and in its scene). */
+        windows[behind]=windows[--count];
+        struct desk_damage now=d->damage;
+        struct desktop *owner=hold_owner; hold_owner=NULL;
+        d->damage.count=0;
+        visible_paint(d,box,windows,count,damage_visible,index);
+        d->damage=now; hold_owner=owner;
+    }
     return visible.count!=0;
 }
 int desk_client_damage(struct desktop *d,int index,struct desk_box box)
@@ -2378,7 +2420,18 @@ void desk_scene_reconcile(struct desktop *d)
                 desk_damage_add(&d->damage,s->outer,d->width,d->height);
                 damage_owner=was; damage_owner_frame=was_frame; damage_owner_id=was_id;
             }
-            if (shown) desk_damage_add(&d->damage,outer,d->width,d->height);
+            if (shown) {
+                /* fx-uiperf round 3: so is its appearance (an open's first
+                 * frame): the scene staged behind it (an opening hold's seed,
+                 * desk_hold_seed_prestage) is unchanged inside its frame.
+                 * Noted whole, it recomposed the whole box behind the window
+                 * (deskaccel anim3d: 738,688 px over 8 frames of the 3D open's
+                 * preparation) instead of the click-time copy. */
+                int was=damage_owner; struct desk_box was_frame=damage_owner_frame; uint32_t was_id=damage_owner_id;
+                damage_owner=i; damage_owner_frame=c->frame; damage_owner_id=c->window_id;
+                desk_damage_add(&d->damage,outer,d->width,d->height);
+                damage_owner=was; damage_owner_frame=was_frame; damage_owner_id=was_id;
+            }
         } else if (framed) {
             int whole=strcmp(s->title,st.title ? st.title : "") || s->icon!=st.icon || s->buttons!=st.buttons ||
                 s->active!=st.active || s->alert!=st.alert || s->collapsed!=st.collapsed || s->maximized!=st.maximized;
@@ -7611,7 +7664,7 @@ static int prestage_step(struct desktop *d)
         pre.d=d; pre.client=c; pre.window_id=d->clients[c].window_id; pre.box=box; pre.todo.count=1; pre.todo.boxes[0]=box;
     }
     if (!pre.todo.count || (!opening && (d->animation.active || d->animation.hold.active)) || d->saver_active) {
-        if (!pre.todo.count) pre.complete=1;
+        if (!pre.todo.count && !pre.seeding) pre.complete=1;   /* fx-uiperf round 3: a seed in progress is not complete */
         return 0;
     }
     if (!opening && pre.complete && d->time_ns) {
@@ -7632,8 +7685,20 @@ static int prestage_step(struct desktop *d)
         uint64_t own=pre.stage_ns>=DESK_HOLD_MEASURED_NS && pre.rate_px ? pre.stage_ns*1000ull/pre.rate_px : completion_learnt_ps(d);
         if (own>ps) ps=own;
     }
+    /* fx-uiperf round 3 (review finding 2): an opening hold's underlay is
+     * copied into `next` band by band (hold_playback_seed), and pre.todo then
+     * holds only what changed behind the window since the click
+     * (prestage_note). A row composed here before the seed reached it was
+     * overwritten by the click-time copy afterwards, and its box was no
+     * longer in pre.todo: the staged scene kept the old pixels, and the
+     * window's next close or minimise (desk_hold_adopt_prestage) put them on
+     * the screen. The seed advances first, in this slice, and only rows it
+     * has copied are composed; the rest of a box waits in pre.todo for it. */
+    uint64_t t0=time_now(d);
+    if (pre.seeding && pre.d==d) hold_playback_seed(d,d->time_ns ? t0+slice : UINT64_MAX);
+    int32_t seeded=pre.seeding ? pre.box.y+pre.seed_rows : INT32_MAX;
     uint64_t budget=d->time_ns ? slice*1000ull/ps : UINT64_MAX;
-    uint32_t *ram=d->pixels; uint64_t done=0, t0=time_now(d);
+    uint32_t *ram=d->pixels; uint64_t done=0;
     render_cache_prepare(d);
     d->pixels=pre.next; hold_staging=1; prestage_skip=c;
     while (budget && pre.todo.count) {
@@ -7643,7 +7708,8 @@ static int prestage_step(struct desktop *d)
         struct desk_box b=pre.todo.boxes[top];
         uint64_t area=(uint64_t)b.w*(uint64_t)b.h;
         if (b.w<=0 || b.h<=0) { pre.todo.boxes[top]=pre.todo.boxes[--pre.todo.count]; continue; }
-        if (area<=budget && (!d->time_ns || b.h<=DESK_HOLD_BAND_ROWS)) {
+        if (b.y>=seeded) break;   /* fx-uiperf round 3: the top box's rows are not seeded yet (nor any lower box's) */
+        if (area<=budget && (!d->time_ns || b.h<=DESK_HOLD_BAND_ROWS) && b.y+b.h<=seeded) {
             scene_body(d,b); done+=area; budget-=area;
             d->frame_stats.scene_px+=area;
             pre.todo.boxes[top]=pre.todo.boxes[--pre.todo.count];
@@ -7651,6 +7717,8 @@ static int prestage_step(struct desktop *d)
         }
         int rows=(int)(budget/(uint64_t)b.w); if (rows<1) rows=1;
         if (d->time_ns && rows>DESK_HOLD_BAND_ROWS) rows=DESK_HOLD_BAND_ROWS;
+        if (rows>b.h) rows=b.h;
+        if ((int64_t)b.y+rows>seeded) rows=(int)(seeded-b.y);   /* fx-uiperf round 3 */
         scene_body(d,(struct desk_box){b.x,b.y,b.w,rows});
         uint64_t pixels=(uint64_t)b.w*(uint64_t)rows;
         done+=pixels; d->frame_stats.scene_px+=pixels;
@@ -9161,6 +9229,7 @@ static void completion_limit_damage(struct desktop *d, uint64_t fit, struct desk
 /* fx-uiperf round 2: the debt holds rows a playback frame kept back
  * (hold_ration_outside); cleared when the debt is paid (redraw_frame). */
 static int playback_debt;
+int desk_completion_playback_debt(const struct desktop *d) { return d && d->completion_owed.count && playback_debt; }
 static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_damage *deferred)
 {
     if (d->completion_paid) return;
@@ -9701,7 +9770,17 @@ static void hold_frame_work(struct desktop *d, uint64_t frame_begin, struct desk
              * response, without staging during visible motion. */
             int behind=h->at_end && d->animation.kind==DESK_ANIM_OPEN && pre.d==d && pre.next && pre.todo.count;
             if (behind && !done && slice>spent) (void)prestage_step(d);
-            if (!behind || !pre.todo.count) h->preparing=2;
+            /* fx-uiperf round 3: a window behind that keeps repainting (an
+             * installer's progress) notes new parts every turn, so pre.todo
+             * may never empty: the deskaccel row close-after-open-repaint-
+             * behind waited 456 ms and then opened in one frame (late). The
+             * wait for the scene behind lasts one refresh from the hold's own
+             * staging; what is left then stays in pre.todo, composed ahead in
+             * idle turns or taken by the close's hold with its parts to
+             * compose (desk_hold_adopt_prestage). */
+            uint64_t now=time_now(d);
+            if (behind && !pre.behind_until) pre.behind_until=now+DESK_FRAME_NS;
+            if (!behind || !pre.todo.count || !d->time_ns || now>=pre.behind_until) h->preparing=2;
         }
         d->direct_settling=1;
         return;

@@ -62,6 +62,7 @@ extern void desk_anim3d_start(struct desktop *) __attribute__((weak));
 extern uint64_t desk_anim3d_budget_px(const struct desktop *) __attribute__((weak));
 extern int desk_anim3d_tick(struct desktop *) __attribute__((weak));
 extern void desk_anim3d_end(struct desktop *) __attribute__((weak));
+extern void desk_anim3d_motion_done(struct desktop *) __attribute__((weak));   /* fx-uiperf round 3 */
 extern uint64_t desk_anim3d_fence(struct desktop *) __attribute__((weak));
 extern int desk_anim3d_opening(const struct desktop *) __attribute__((weak));   /* round 2 */
 extern int desk_anim3d_final(struct desktop *) __attribute__((weak));
@@ -2794,6 +2795,7 @@ void desk_animation_tick(struct desktop *d)
         }
         /* The image goes with this frame; an open's held window appears in it
          * (compositor.c hold_frame commits a hold whose motion ended). */
+        if (desk_anim3d_motion_done) desk_anim3d_motion_done(d);   /* fx-uiperf round 3: before the image goes */
         desk_sprite_damage_clear(d);
         if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d */
         d->animation.active=0; d->animation.count=0;

@@ -47,6 +47,10 @@ static uint64_t desk_animation_wake(struct desktop *dp, uint64_t now)
         dp->next_frame_ns+=(1+(now-dp->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
     return desk_frame_time(dp,now);
 }
+/* fx-uiperf round 3: the round-3 rule and records the frozen parent lacks
+ * (it keeps the 3D path; no measurement is kept). */
+static int desk_anim3d_cpu_yield_disabled;
+static void desk_anim3d_first_note(int gpu, int opening, int prestaged, uint64_t ns) { (void)gpu; (void)opening; (void)prestaged; (void)ns; }
 #endif
 
 /* Account for actual allocation/free calls, independent of LeakSanitizer's
@@ -1243,23 +1247,30 @@ static void check(const char *where)
      * rows still owed show what the lost screen held, on the scanout and in
      * the RAM frame. Every other pixel is the scene.
      * fx-uiperf round 2 (D1): equally the repaint a playback frame kept back
-     * beside the hold's staging (completion_slicing: compositor.c
-     * hold_ration_outside, the completion invariant's rule 5), as the old
-     * preparation frames kept it back: owed rows, paid in the next
-     * refreshes, the same on the scanout and in the RAM frame. */
+     * beside the hold's staging (compositor.c hold_ration_outside, the
+     * completion invariant's rule 5), as the old preparation frames kept it
+     * back: owed rows, paid in the next refreshes.
+     * fx-uiperf round 3 (review finding 4): only that playback debt
+     * (desk_completion_playback_debt), not every frame with completion
+     * slicing, and its owed rows are still checked: the scanout shows what
+     * the RAM frame holds there (the RAM check below takes them from it). A
+     * repair's owed rows keep their exemption on the scanout: it holds the
+     * lost screen there, which the RAM frame does not (owed 1; playback 2). */
     uint8_t *owed=NULL;
 #ifndef ANIMHW2_PARENT   /* the frozen parent (test_animhw2.py) has no debt and no repair */
-    if (d.completion_repair || (d.completion_slicing && d.completion_owed.count)) {
+    if (d.completion_repair || (d.completion_slicing && desk_completion_playback_debt(&d))) {
         owed=calloc((size_t)d.width*d.height,1); assert(owed);
         for (unsigned i=0;i<d.completion_owed.count;i++) {
             struct desk_box b=d.completion_owed.boxes[i];
-            for (int y=b.y;y<b.y+b.h;y++) if (y>=0 && y<(int)d.height) for (int x=b.x;x<b.x+b.w;x++) if (x>=0 && x<(int)d.width) owed[(size_t)y*d.width+(size_t)x]=1;
+            for (int y=b.y;y<b.y+b.h;y++) if (y>=0 && y<(int)d.height) for (int x=b.x;x<b.x+b.w;x++) if (x>=0 && x<(int)d.width)
+                owed[(size_t)y*d.width+(size_t)x]=d.completion_repair ? 1 : 2;
         }
         for (size_t p=0;p<(size_t)d.width*d.height;p++) if (owed[p]) expected[p]=d.pixels[p];   /* (the RAM check below) */
     }
 #endif
     for (unsigned y=0;y<d.height;y++) for (unsigned x=0;x<d.width;x++) {
-        if (owed && owed[y*d.width+x]) continue;
+        if (owed && owed[y*d.width+x]==1) continue;   /* a repair's: the lost screen */
+        /* (a playback debt's owed pixel: expected holds the RAM frame's, see above) */
         uint32_t want=expected[y*d.width+x]&0xffffffu, got=video[(display_row+y)*1024u+x];   /* the page shown */
         if (pending.w && x>=(unsigned)pending.x && x<(unsigned)(pending.x+pending.w) &&
             y>=(unsigned)pending.y && y<(unsigned)(pending.y+pending.h)) {
@@ -1268,7 +1279,7 @@ static void check(const char *where)
             got=gk.front[(size_t)y*1024u+x]&0xffffffu; /* queued pixels, not scanout coverage */
         }
         if (want!=got) {
-            fprintf(stderr,"%s: scanout %u,%u got=%06x expected=%06x caps=%u page=%u\n",where,x,y,got,want,caps,display_row);
+            fprintf(stderr,"%s: scanout %u,%u got=%06x expected=%06x caps=%u page=%u owed=%d\n",where,x,y,got,want,caps,display_row,owed && owed[y*d.width+x]);
             fprintf(stderr,"  hold active=%d sprite=%d box=%d,%d %dx%d anim active=%d box=%d,%d %dx%d alpha=%d shown=%d,%d %dx%d held=%u\n",
                     d.animation.hold.active,d.animation.hold.sprite,d.animation.hold.box.x,d.animation.hold.box.y,d.animation.hold.box.w,d.animation.hold.box.h,
                     d.animation.active,d.animation.box.x,d.animation.box.y,d.animation.box.w,d.animation.box.h,d.animation.sprite.alpha,
@@ -2469,8 +2480,14 @@ static void animations(const char *tag)
         /* fx-uiperf round 2 (D1, as the motions below): the staging frames
          * belong to the motion, at this model's cadence; the old order's
          * sheet: 10 frames over 114 ms after 45 ms of preparation. */
+        /* fx-uiperf round 3 (review finding 6): the click-to-commit span is
+         * capped at its measured value plus 10 ms (click_cap_ms below), not
+         * the old bound plus the wait; the frame count stays a cadence check. */
+        static const double click_cap_ms[7]={238.0,231.0,320.0,210.0,210.0,264.0,144.0};
+        if (r[i].span_ms>click_cap_ms[i<7 ? i : 0] && i<7)
+            fprintf(stderr,"%s: click to commit %.1f ms over its %.0f ms cap\n",names[i],r[i].span_ms,click_cap_ms[i]);
         if (i==6) assert(r[i].frames>=6 && r[i].frames<=1u+(unsigned)(r[i].span_ms/10.0) && r[i].span_ms>=100.0 &&
-                         r[i].span_ms<=160.0+r[i].extend_ms);
+                         r[i].span_ms<=click_cap_ms[6]);
         /* fx-animfluid round 3: the maximise draws its image filtered (bilinear,
          * about 70 ns a pixel in this model against 40), which leaves less of each
          * frame to stage the window at its new size: two more refreshes wait at
@@ -2492,9 +2509,12 @@ static void animations(const char *tag)
          * restore 220/305, maximise 200/327, restore from maximised 200/333,
          * open 200/283, sheet 133/159; the close 254 against 242 ms (its
          * first move earlier, 71.8 against 74.5 ms; its clock starts one
-         * refresh before that move, within the wait D1 allows). */
+         * refresh before that move, within the wait D1 allows).
+         * fx-uiperf round 3 (review finding 6): each span (click to commit,
+         * the wait included) capped at those measured values plus 10 ms
+         * (click_cap_ms), not 300 ms plus the wait (up to 550 ms). */
         else if (i<7) assert(r[i].frames>=12 && r[i].frames<=1u+(unsigned)(r[i].span_ms/10.0) && r[i].span_ms>=180.0 &&
-                             r[i].span_ms<=300.0+r[i].extend_ms && r[i].extend_ms<=DESK_ANIM_EXTEND_NS/1e6);   /* + the commit frame */
+                             r[i].span_ms<=click_cap_ms[i] && r[i].extend_ms<=DESK_ANIM_EXTEND_NS/1e6);   /* + the commit frame */
         /* fx-animfluid round 2 (directive target): every frame of the plain motions,
          * the first and the commit included, within one refresh on the T23 profile:
          * the window image (its scaling and row present) and the staging beside it
@@ -2969,7 +2989,8 @@ static int anim3d_prepare_rows(void)
         teardown();
     }
     static const uint64_t press[]={0,100000000ull,200000000ull};
-    uint64_t start4[3]={0,0,0}, first4[3]={0,0,0};
+    uint64_t start4[3]={0,0,0}, first4[3]={0,0,0}, cold5=0;
+    int yield_was=desk_anim3d_cpu_yield_disabled; desk_anim3d_cpu_yield_disabled=0;   /* fx-uiperf round 3: the rule under test */
     for (int round=3;round<=5;round++) for (unsigned k=0;k<3;k++) {
         int small; int win=twod_scene(round==5 ? 5 : 4,&small);
         desk_anim3d_prepare_round3=round==3;
@@ -2992,11 +3013,14 @@ static int anim3d_prepare_rows(void)
         uint64_t start=record_field(anim_record,"start_us");
         if (round==4) start4[k]=start;
         /* fx-uiperf round 2 (lead decision D1): round 4's close at the press
-         * takes the CPU path (gpu=slow), which plays from the click: its
-         * start_us is the click's turn and its window stays where it is while
-         * its first moves are staged (extend_ms). Its first move, start_us +
-         * extend_ms, is what the old order's prepared start_us was. */
-        if (round==4) first4[k]=start+record_field(anim_record,"extend_ms")*1000u;
+         * takes the CPU path (gpu=slow), which plays from the click.
+         * fx-uiperf round 3: its start_us is already its first move: the
+         * record's moved_ns is the first frame with a step (compositor.c
+         * desk_animation_line), and the wait at its first place (extend_ms,
+         * client.c desk_hold_first_wait) comes before it. Round 2 added
+         * extend_ms again (124 + 100 ms), which hid a 3D start (155 ms) later
+         * than that first move. */
+        if (round==4) first4[k]=start;
         /* fx-animoff: round 4 (the strips not kept: desk_anim3d_keep_disabled,
          * not the shipped configuration) loads them in idle turns after the
          * refocus. That refocus is now paid as debt over four refreshes
@@ -3012,19 +3036,101 @@ static int anim3d_prepare_rows(void)
             printf("TABLE t23hw anim3d-unfocused-close-round4-100ms start_us=%llu met=%d (reported, fx-animoff)\n",(unsigned long long)start,anim3d_met(&r));
         } else if (round==5 && !anim3d_met(&r)) {
             fprintf(stderr,"anim3d unfocused close at the press (round 5): %s",anim_record); missed++;
-        } else if (round==5 && start>first4[0]) {
-            /* fx-uiperf round 2: reported, not failed. Under D1 round 4's CPU
-             * close moves first (HEAD's order: 194 ms prepared, after round
-             * 5's 155 ms 3D start); the 3D motion keeps its preparation (its
-             * frames need the reloaded strips). Whether the 3D path should
-             * yield when its start comes after the CPU path's first move is
-             * the lead's decision (build/codex/uiperf-report.md, round 2). */
-            printf("TABLE t23hw anim3d-unfocused-close-press-d1 round5_start_us=%llu round4_first_move_us=%llu round4_start_us=%llu (reported, fx-uiperf D1)\n",
-                   (unsigned long long)start,(unsigned long long)first4[0],(unsigned long long)start4[0]);
-        }
+        } else if (round==5) cold5=start;   /* the session's first cold 3D close: measured below */
         desk_anim3d_prepare_round3=0; desk_anim3d_keep_disabled=0;
         teardown();
     }
+    /* fx-uiperf round 3 (lead decision on review finding 5): the motion does
+     * not start later than the CPU path's first move. The rows above measured
+     * the close at the press in the same state (nothing staged ahead, the
+     * strips not resident) on both paths: round 4's CPU path first4[0] (124
+     * ms) and round 5's cold 3D motion cold5 (155 ms: its prediction, 100 ms,
+     * leaves out the strips' content hashes). A session that measured both
+     * (anim3d.c desk_anim3d_motion_done; each scene's desk_anim3d_reset
+     * forgets them, so they are given as measured) keeps the CPU path for the
+     * next such close, which moves no later than the CPU path did. */
+    if (cold5 && first4[0]) {
+        int small; int win=twod_scene(5,&small);
+        d.now_ns=vnow; desk_focus(&d,small); idle(1000000000ull); check("unfocused (measured)");
+        d.now_ns=vnow; desk_focus(&d,win);
+        desk_anim3d_first_note(0,0,0,first4[0]*1000u); desk_anim3d_first_note(1,0,0,cold5*1000u);
+        struct anim_result r=animation_run(win,ANIM_CLOSE,-1);
+        prep_row("close-unfocused-press-measured",5,0,&r);
+        uint64_t start=record_field(anim_record,"start_us");
+        int yielded=strstr(anim_record," gpu=start") && !strstr(anim_record," path=3d");
+        printf("TABLE t23hw anim3d-unfocused-close-press-d1 start_us=%llu cpu_first_move_us=%llu cold_3d_start_us=%llu yielded=%d\n",
+               (unsigned long long)start,(unsigned long long)first4[0],(unsigned long long)cold5,yielded);
+        if (!yielded || !start || start>cold5 || start>first4[0]+DESK_FRAME_NS/1000u ||
+            record_field(anim_record,"frame_max_us")>DESK_FRAME_NS/1000u || record_field(anim_record,"image")!=1) {
+            fprintf(stderr,"anim3d unfocused close at the press with both paths measured: %s",anim_record); missed++;
+        }
+        teardown();
+    } else { fprintf(stderr,"anim3d: the close at the press was not measured on both paths\n"); missed++; }
+    desk_anim3d_cpu_yield_disabled=yield_was;
+    return missed;
+}
+/* fx-uiperf round 3 (review finding 7): the idle refill of the animation
+ * pool (compositor.c anim_pool_warm) creates a 3 MiB output surface in one
+ * kernel call (about 30-38 ms on the T23), so it waits for a second without
+ * input and never runs while the memory notice is raised. Round 2 created
+ * both surfaces in the first idle turns after a release, between inputs. */
+static unsigned warm_creates;
+static int warm_output_create(uint32_t w, uint32_t h, uint32_t format) { warm_creates++; return model_output_create(w,h,format); }
+static void anim_warm_gates(void)
+{
+    int saved=u13_replay; u13_replay=1; setup(1); u13_replay=saved;
+    d.output_create=warm_output_create;
+    (void)window_new(10,20,400,300,100,DESK_TOPBAR+20,1);
+    warm_creates=0;
+    for (unsigned k=0;k<30;k++) { d.last_input_ns=vnow; idle(100000000ull); }   /* a pointer move every 100 ms for 3 s */
+    unsigned busy=warm_creates;
+    d.sh.lowres.memory_active=1; idle(3000000000ull);
+    unsigned notice=warm_creates-busy;
+    d.sh.lowres.memory_active=0; d.sh.lowres.memory_pending=1; idle(3000000000ull);
+    notice+=warm_creates-busy;
+    d.sh.lowres.memory_pending=0; idle(3000000000ull);
+    unsigned quiet=warm_creates-busy-notice;
+    printf("TABLE anim-warm input_every_100ms=%u memory_notice=%u quiet=%u\n",busy,notice,quiet);
+    assert(!busy && !notice && quiet==2);
+    check("anim warm");
+    teardown();
+    puts("PASS fx-uiperf round 3 animation pool: refilled only after a second without input and never under the memory notice");
+}
+/* fx-uiperf round 3 (review finding 2): a window behind a 3D-path open
+ * repaints during the open's preparation (an installer's progress, a clock),
+ * then the opened window closes or minimises at once. The open's scene staged
+ * ahead (compositor.c desk_hold_seed_prestage) is the click-time screen copied
+ * band by band (hold_playback_seed) plus what changed behind the window since
+ * (prestage_note). Round 2 composed those changes (prestage_step) before the
+ * copy reached their rows, and the copy then put the click-time pixels back:
+ * the close or minimise that took the staged scene (desk_hold_adopt_prestage)
+ * showed the window behind as it was at the click. animation_run checks every
+ * frame against a full software composition (check), so a stale row aborts. */
+static int anim3d_behind_rows(void)
+{
+    int missed=0;
+    static const char *const names[2]={"close-after-open-repaint-behind","minimise-after-open-repaint-behind"};
+    for (int what=0;what<2;what++) {
+        int small; int win=twod_scene(5,&small);
+        u13_producer=small; u13_repaints=0;
+        anim_tail_ns=0;
+        (void)animation_run(win,ANIM_OPEN,-1);
+        int open_3d=strstr(anim_record," path=3d") && strstr(anim_record," gpu=on");
+        unsigned behind=u13_repaints;
+        u13_producer=-1;
+        anim_tail_ns=300000000ull;
+        struct anim_result r=animation_run(win,what ? ANIM_MINIMISE : ANIM_CLOSE,-1);
+        prep_row(names[what],5,0,&r);
+        idle(300000000ull); check("repaint behind: after the motion");
+        printf("TABLE t23hw anim3d-%s open_3d=%d repaints_behind=%u prestaged_px=%llu (every frame equal to the software scene)\n",
+               names[what],open_3d,behind,record_field(anim_record,"prestaged_px"));
+        if (!open_3d || behind<2 || !record_field(anim_record,"prestaged_px")) {
+            fprintf(stderr,"anim3d %s: the open did not take the 3D path with a repaint behind it and a staged scene: %s",names[what],anim_record);
+            missed++;
+        }
+        teardown();
+    }
+    if (!missed) puts("PASS fx-uiperf round 3 repaint behind a 3D open: the close and minimise right after it show the window behind as it is now");
     return missed;
 }
 /* Item 6: typing in a desktop window (a glyph painted every 50 ms) beside a
@@ -3235,10 +3341,16 @@ static int anim3d_hw(int strict)
     gpu_upload_uc=getenv("GPU_UPLOAD_UC") && atoi(getenv("GPU_UPLOAD_UC"));
     gpu_async=!getenv("GPU_ASYNC") || atoi(getenv("GPU_ASYNC"));
     uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1; anim_close_removes=1;
+    /* fx-uiperf round 3: these rows test the 3D path's own choices (faults,
+     * refusals, races, residency) in scenes whose earlier CPU motions would
+     * now make it yield (anim3d.c cpu_first_ns); anim3d_prepare_rows tests
+     * that rule. */
+    desk_anim3d_cpu_yield_disabled=1;
     desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
     desk_anim3d_hash_hook=gpu_hash;   /* round 5: the strip hash's CPU time */
     int missed=0;
     if (getenv("ANIM3D_2D_ONLY")) goto part2d;   /* round 4: the 2D comparison alone (diagnosis) */
+    if (getenv("ANIM3D_BEHIND_ONLY")) { missed+=anim3d_behind_rows(); goto done; }   /* fx-uiperf round 3 (diagnosis) */
     uint32_t *front=gk.front, *tex=gk.tex; memset(&gk,0,sizeof(gk)); gk.front=front; gk.tex=tex; gpu_offscreen_refusals=0;
     /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 4): the write-
      * combined range covers the whole 3D heap of every Mesa client, so Quake
@@ -3469,6 +3581,7 @@ small:
     teardown();
     /* Round 4 items 5, 1 and 6 (their own scenes). */
     missed+=anim3d_prepare_rows();
+    missed+=anim3d_behind_rows();   /* fx-uiperf round 3 */
     /* Round 5 item 5: a maximise whose old frame covers the new frame's top-left
      * corner (the image's rounded corners over the scene behind the window). */
     if (full_surface_case(1,1,900,600,"maximise-at-origin")) { fprintf(stderr,"anim3d maximise at the origin: %s",anim_record); missed++; }
@@ -3487,6 +3600,7 @@ part2d:
     missed+=anim3d_foreign_gl();
 done:
     desk_gpu_backend_override=NULL; desk_anim3d_hash_hook=NULL; desk_anim3d_reset();
+    desk_anim3d_cpu_yield_disabled=0;   /* fx-uiperf round 3 */
     offscreen_wc=0; anim_close_removes=0; t23hw_profile_end(native);
     free(gk.front); gk.front=NULL; free(gk.tex); gk.tex=NULL;
     printf("anim3d missed=%d\n",missed);
@@ -4726,6 +4840,7 @@ int main(void)
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"gldemo")) {   /* fx-gldemo2: the held 3D claim alone */
         int bad=gldemo(!getenv("DESKACCEL_REPORT")); free(video); return bad ? 1 : 0;
     }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"anim-warm")) { anim_warm_gates(); free(video); return 0; }   /* fx-uiperf round 3 */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"anim3d")) {   /* fx-anim3d: the 3D rows alone */
         int missed=anim3d_hw(!getenv("DESKACCEL_REPORT")); free(video); return missed ? 1 : 0;
     }

@@ -1191,7 +1191,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
  * files-explorer-performance.md round 7). Trial upd13t boot 159: the first Files window of the session spent most of
  * its open in the process start (spawn, ELF load, toolkit setup), which the resident host already did.
  * Never before the logon handed the console over and the first desktop frame was presented, nor before the StartUp
- * programs began; only after DESK_FILES_PRESTART_QUIET_NS without input, launch in flight, motion, power sequence,
+ * programs finished launching (round 3), nor at the logon dialog or the lock screen; only after DESK_FILES_PRESTART_QUIET_NS without input, launch in flight, motion, power sequence,
  * game lease, screen saver or memory notice, and at most DESK_FILES_PRESTARTS times a session (a host that exits or
  * is retired is started again at a later idle). The same process, connection and spares as the first folder window's
  * start (launch_files_host_spawn), so its memory is what that window's process held, without the window: the host
@@ -1199,14 +1199,45 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
 #define DESK_FILES_PRESTART_QUIET_NS 3000000000ull
 #define DESK_FILES_PRESTART_RETRY_NS 60000000000ull
 #define DESK_FILES_PRESTARTS 3u
+/* fx-uiperf round 3 (review finding 3): a launched program's own start (its first frame; trial boot 159: Half-Life
+ * 2.7-7.3 s) shares the disk with the 2.7 MB Files spawn, so the prestart waits for it, up to this bound (a program
+ * that never presents a frame does not keep the host from starting for the whole session). */
+#define DESK_FILES_PRESTART_START_NS 30000000000ull
 static uint64_t files_prestart_quiet_ns, files_prestart_ns;
 static unsigned files_prestarts;
+/* fx-uiperf round 3: the attempts are counted per session. A Log Off keeps this process (user_logoff opens the logon
+ * dialog in it), so the next user's session begins with all DESK_FILES_PRESTARTS attempts again. */
+static void files_prestart_session_reset(void) { files_prestart_quiet_ns=files_prestart_ns=0; files_prestarts=0; }
+/* fx-uiperf round 3: StartUp's worker launches its entries through w32srv (startup.c startup_launch), outside this
+ * launcher; d->startup.done only says the worker began. started==completed: no StartUp pass is running (the same
+ * test as win32_native.c's settle). Weak: hosts without startup.c have no pass. */
+extern unsigned desk_startup_started(void) __attribute__((weak));
+extern unsigned desk_startup_completed(void) __attribute__((weak));
+static int files_prestart_startup_finished(const struct desktop *d)
+{
+    if (!d->startup.done) return 0;
+    if (!desk_startup_started || !desk_startup_completed) return 1;
+    return desk_startup_started()==desk_startup_completed();
+}
+static int files_prestart_programs_started(const struct desktop *d, uint64_t now)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (c->spawn_pending) return 0;
+        if (c->window && c->awaiting_frame && !c->internal &&
+            (!c->launched_ns || now<c->launched_ns || now-c->launched_ns<DESK_FILES_PRESTART_START_NS)) return 0;
+    }
+    return 1;
+}
 static int files_host_prestart(struct desktop *d)
 {
     uint64_t now=d->now_ns;
+    /* fx-uiperf round 3: never at the logon dialog or the lock screen (user_gate; a LOGON session's lock conceals
+     * the console, which arms the reveal), nor in a shell gate scenario. */
     int quiet=now && d->shell && d->launch_async && launcher.started && !d->files_host_on && !d->power.state &&
               !d->launch_files_private && !d->app_test && d->presents && d->frame_valid && !d->reveal.armed &&
-              d->startup.done && !launcher.ui_owned && !d->saver_active && !d->v3_lease_state && !desk_session_busy(d) &&
+              !d->sh.user_gate && !d->sh.gate && files_prestart_startup_finished(d) && files_prestart_programs_started(d,now) &&
+              !launcher.ui_owned && !d->saver_active && !d->v3_lease_state && !desk_session_busy(d) &&
               !d->animation.active && !d->animation.hold.active && !d->copy_pending && !d->sh.lowres.memory_active &&
               !d->sh.lowres.memory_pending && (!d->logon_session || (desk_logon_ready_sent() && desk_logon_programs_ready())) &&
               !d->launch_arg && !d->launch_argv[0] && !d->launch_cwd && !d->launch_pipe_on &&
@@ -1258,9 +1289,11 @@ static void launch_timing_record(const struct launch_job *job)
     char line[200];
     uint64_t queued=job->begin_ns>job->click_ns ? job->begin_ns-job->click_ns : 0;
     uint64_t spawn=job->end_ns>job->begin_ns ? job->end_ns-job->begin_ns : 0;
-    int n=snprintf(line,sizeof(line),"[desktop] launch name=%.40s pid=%d error=%d queue_ms=%llu spawn_ms=%llu",
+    /* fx-uiperf round 3: prestart=1 marks the session-idle Files host (no click), apart from user launches. */
+    int n=snprintf(line,sizeof(line),"[desktop] launch name=%.40s pid=%d error=%d queue_ms=%llu spawn_ms=%llu%s",
                    job->program.name,job->pid<0 ? 0 : (int)job->pid,job->pid<0 ? job->error : 0,
-                   (unsigned long long)(queued/1000000u),(unsigned long long)(spawn/1000000u));
+                   (unsigned long long)(queued/1000000u),(unsigned long long)(spawn/1000000u),
+                   job->files_prestart ? " prestart=1" : "");
     if (n<=0 || (size_t)n>=sizeof(line)) return;
 #ifdef __i386__
     (void)ciuki_raw_debug_write(CU_PTR(line),(uint32_t)n,0,0,0,0);
@@ -4187,6 +4220,7 @@ static void logon_end(struct desktop *d, unsigned notice)
 static void user_logoff(struct desktop *d)
 {
     if (d->logon_session) logon_end(d,LGN_NOTICE_LOGOFF);   /* sec-user-03: G3 has closed the programs */
+    files_prestart_session_reset();   /* fx-uiperf round 3: the next logon is a new session */
     user_initial=0; user_switch_saving=user_default_loading=user_default_ready=0;
     desk_logon_open(d,1);
     d->sh.user_request.operation=USERS_READ; d->sh.user_want=1;

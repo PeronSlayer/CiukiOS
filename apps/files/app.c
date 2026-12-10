@@ -133,6 +133,7 @@ struct files_scan {
     int rest_deferred;   /* fx-uiperf: the window's first rows went without the tree, Favorites and Undo (SCAN_TREE follows) */
     int record_dirs;     /* fx-uiperf round 2: this pass keeps its listings' subfolders (files_dirs) */
     uint32_t shell_bits; /* fx-uiperf round 2: the session's Folder Options for a first scan (files_session_shell_state), 0: read them */
+    unsigned shell_generation; /* fx-uiperf round 3: the ShellState generation read before shell_bits (the view_generation it is current for) */
     unsigned saved_bytes;
 };
 struct files_worker {
@@ -3854,7 +3855,10 @@ static void *scan_run(void *arg)
          * and the Undo level are per-session records that another window changes rarely;
          * a folder visit reuses what the window has and the 1 s media scan re-reads them. */
         int visit_scan = s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS;
-        int reuse = visit_scan && a->view_loaded && a->labels_loaded;
+        /* fx-uiperf round 3: the first rows' SCAN_TREE also reuses them: the rows' scan read the labels and the view
+         * (13 registry requests, or the session's shell state) just before; reading them again in the deferred
+         * pass repeated the first scan's registry work. */
+        int reuse = (visit_scan || s->kind==SCAN_TREE) && a->view_loaded && a->labels_loaded;
         int previous_hidden[CFG_SYSTEM_ICONS], previous_picture[CFG_SYSTEM_ICONS];
         memcpy(previous_hidden,a->system_icon_hidden,sizeof(previous_hidden));
         memcpy(previous_picture,a->system_icon_picture,sizeof(previous_picture));
@@ -3868,7 +3872,7 @@ static void *scan_run(void *arg)
          * re-reads the Folder Options only after a WM_SETTINGCHANGE
          * "ShellState" (du_setting_generation); the files.view fallback keeps
          * the 1 s re-read that other windows' changes need. */
-        unsigned view_generation=du_setting_generation(DU_SETTING_SHELLSTATE);
+        unsigned view_generation=s->shell_bits ? s->shell_generation : du_setting_generation(DU_SETTING_SHELLSTATE);   /* fx-uiperf round 3 */
         int view_current=fm_registry_exchange && s->kind==SCAN_MEDIA && a->view_loaded && a->view_generation==view_generation;
         if (!reuse && !view_current) {
             a->view_generation=view_generation;
@@ -4442,14 +4446,21 @@ static void files_session_count(struct files_app *a, int open)
     else if (!open && a->session_window) { files_windows_open--; a->session_window = 0; }
     pthread_mutex_unlock(&files_session_lock);
 }
-static uint32_t files_session_shell_state(void)
+/* fx-uiperf round 3 (review finding 9): *generation is the ShellState change count read before the bits. The
+ * desktop's broadcast stores the bits before it counts the change (libdeskui dialog.c du_setting_note), so these bits
+ * are at least as new as that generation: a broadcast that lands between this read and the worker's scan makes the
+ * window's next periodic scan read the options again, instead of pairing the old bits with the new generation (a
+ * lasting wrong view: hidden files, extensions). */
+static uint32_t files_session_shell_state_at(unsigned *generation)
 {
     pthread_mutex_lock(&files_session_lock);
+    if (generation) *generation = du_setting_generation(DU_SETTING_SHELLSTATE);
     uint32_t bits = du_shell_state_bits();
     int shared = files_windows_open && du_shell_state_serial() != files_shell_epoch && (bits & DESK_SHELLSTATE_KNOWN);
     pthread_mutex_unlock(&files_session_lock);
     return shared ? bits : 0;
 }
+static __attribute__((unused)) uint32_t files_session_shell_state(void) { return files_session_shell_state_at(NULL); }   /* tests */
 static int scan_submit(struct files_app *a, enum scan_kind kind, const char *path, int delta)
 {
     /* fx-uiperf round 2: a first rows' volume enumeration serves only the SCAN_TREE submitted with it (files_apply) */
@@ -4558,7 +4569,8 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     }
     b->poll_clipboard=a->poll_clipboard; s->clipboard_key=clipboard_key(&a->model);
     s->kind = kind; s->delta = delta; s->worker = w; s->source = a->model.fs; s->revalidate = revalidate;
-    if (kind == SCAN_NAVIGATE && !a->model.history_count && !a->view_loaded) s->shell_bits = files_session_shell_state();   /* fx-uiperf round 2 */
+    if (kind == SCAN_NAVIGATE && !a->model.history_count && !a->view_loaded)
+        s->shell_bits = files_session_shell_state_at(&s->shell_generation);   /* fx-uiperf round 2; round 3: with its generation */
     if (revalidate && a->listing_identity_entries == a->model.entries && a->listing_identity_count == a->model.count)
         s->identity_before = a->listing_identity;   /* fx-explorerperf round 3: the worker compares with it */
     /* Only read callbacks are used through this cancellation adapter. */
@@ -4796,7 +4808,16 @@ static int merge_run(struct files_app *a, unsigned budget)
     }
     return 0;
 }
-static void scan_poll(struct files_app *a)
+/* fx-uiperf round 3: the first rows' deferred tree, Favorites and Undo, when their SCAN_TREE was superseded by another
+ * request (every result kind, including those files_apply returns early for) or refused; only with the worker idle. */
+static void rest_service(struct files_app *a)
+{
+    if (a->rest_owed && a->worker && !a->merge && !a->loading && !a->job_active && !a->model.searching && !a->reading &&
+        !a->dos_updating) (void)scan_submit(a,SCAN_TREE,NULL,0);
+}
+static void scan_poll_result(struct files_app *);
+static void scan_poll(struct files_app *a) { scan_poll_result(a); rest_service(a); }
+static void scan_poll_result(struct files_app *a)
 {
     struct files_worker *w = a->worker;
     if (!w) return;
@@ -5311,6 +5332,10 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) folder_io_record(a, s);
     int details_deferred = !s->error && s->details_deferred;
     int rest_deferred = !s->error && s->rest_deferred, tree_pass = s->kind==SCAN_TREE;   /* fx-uiperf */
+    /* fx-uiperf round 3: what the deferred SCAN_TREE owes arrives with any SCAN_TREE result, or with a later complete
+     * visit (a folder opened before the deferred pass ran builds the tree and reads Favorites and Undo itself). */
+    if (tree_pass || (!s->error && !s->rest_deferred && s->favorites_read && (s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY)))
+        a->rest_owed = 0;
     du_list_ensure(W(a, W_LIST), W(a, W_LIST)->active);
     int stage = a->refresh_checkpoint; a->refresh_checkpoint = 0;
     if (!s->error && fm_same_path(a->model.path, "/system")) checkpoint(a, 1);
@@ -5372,11 +5397,18 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     /* fx-explorerperf: the drive details the first rows went without (free space) are read now, in the background */
     /* fx-uiperf: the first rows are on the screen: the tree, Favorites and
      * Undo they went without now (the drive details after them). */
+    /* fx-uiperf round 3 (review finding 8): the worker keeps one pending request and every submit cancels the one
+     * before it. A user request (address completion, Favorites, Folder Options, a command) made before the deferred
+     * SCAN_TREE ran, or a window busy when the first rows arrived, left the Folders pane empty and Favorites and Undo
+     * unread until the next navigation. rest_owed keeps the debt; the SCAN_TREE is submitted again once the window's
+     * worker is idle (below), never over a request in flight. */
+    if (rest_deferred) a->rest_owed = 1;
     if (rest_deferred && a->worker && !a->loading && !a->job_active && !a->model.searching && !a->reading) {
         a->details_owed = details_deferred; a->volumes_handoff = volumes_handoff; a->dirs_handoff = dirs; dirs = NULL;
         if (!scan_submit(a,SCAN_TREE,NULL,0)) details_deferred = 0;
         files_dirs_free(a->dirs_handoff); a->dirs_handoff = NULL;   /* a refused submit leaves it */
     } else if (tree_pass && a->details_owed) { details_deferred = 1; a->details_owed = 0; }
+    else if (rest_deferred) { a->details_owed |= details_deferred; details_deferred = 0; }   /* with the later SCAN_TREE (rest_service) */
     files_dirs_free(dirs);
     if (details_deferred && a->worker && !a->loading && !a->job_active && !a->model.searching && !a->reading) { a->media_polled=0; (void)scan_submit(a,SCAN_MEDIA,NULL,0); }
     navigation_flush(a);

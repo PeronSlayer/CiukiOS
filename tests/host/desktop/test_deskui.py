@@ -394,6 +394,8 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("START window lists=", stdout)
         self.assertIn(" relisted=0 ", stdout)
         self.assertIn("PASS fx-uiperf Files session shell state", stdout)
+        self.assertIn("PASS fx-uiperf round 3 Files shell state", stdout)   # review finding 9
+        self.assertIn("PASS fx-uiperf round 3 Files deferred tree", stdout)   # review finding 8
 
     def test_find_files(self):
         stdout, digests = self.run_harness("files-search", ["tests/host/desktop/files_search_test.c",

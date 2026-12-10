@@ -92,6 +92,28 @@ static void episodes(void)
         assert(lr_next(&t,1,0,0,&drive)==LR_MEMORY);
         printf("PASS fx-uiperf memory notice: boot 159 sequence silent, a swap file that cannot grow warns\n");
     }
+    {
+        /* fx-uiperf round 3 (review finding 1, probe uiperfrev/lr_probe.c):
+         * a critical sample while the notice cannot open (a motion, a menu),
+         * then a sample between the low and high marks, then critical again
+         * with the desktop idle. Round 2 dropped the unshown notice but kept
+         * `memory_active`, so neither later critical sample raised it. */
+        struct lr_state t={0};
+        struct ciuki_resource_status h={.version=4,.size=sizeof(h),.low_pages=3963,.high_pages=7926,
+            .commit_available_pages=3000,.interactive=1};
+        lr_memory_sample(&t,&h); assert(lr_next(&t,1,0,1,&drive)==LR_NONE);   /* busy: not shown */
+        h.commit_available_pages=4100; lr_memory_sample(&t,&h);                 /* above low, below high */
+        assert(!t.memory_pending && !t.memory_active);
+        h.commit_available_pages=3000; lr_memory_sample(&t,&h);
+        assert(lr_next(&t,1,0,0,&drive)==LR_MEMORY);                            /* raised again */
+        t.memory_pending=0;                                                     /* shown (shell.c ack) */
+        h.commit_available_pages=4100; lr_memory_sample(&t,&h); assert(t.memory_active && !t.memory_pending);
+        h.commit_available_pages=2000; lr_memory_sample(&t,&h);
+        assert(lr_next(&t,1,0,0,&drive)==LR_NONE);                              /* shown: hysteresis kept */
+        h.commit_available_pages=7927; lr_memory_sample(&t,&h); assert(!t.memory_active);
+        h.commit_available_pages=2000; lr_memory_sample(&t,&h); assert(lr_next(&t,1,0,0,&drive)==LR_MEMORY);
+        printf("PASS fx-uiperf round 3 memory notice: an unshown notice re-arms, a shown one keeps its hysteresis\n");
+    }
     struct ciuki_proc_record records[5]={0};
     for (unsigned i=0;i<5;i++) {
         records[i]=(struct ciuki_proc_record){.version=1,.size=sizeof(records[i]),.state=CIUKI_PROC_LIVE,
