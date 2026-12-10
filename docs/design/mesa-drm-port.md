@@ -2051,3 +2051,29 @@ ASan/UBSan and symbol audits. Primary research: the
 [Mesa release index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
 was readable; source browser endpoints were inaccessible. The exact
 retained release supplies every inspected producer and consumer.
+### fx-radeonops continuation: texture sampling and combiner reference
+
+Recorded after `date -Is` returned `2026-12-03T18:29:13+01:00`.
+The next host precision gate consumes the emitted R100/R200 sampler and
+combiner registers instead of treating TEX0 as an unconditional colour copy.
+Primary inputs are [OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+sections 3.8.7, 3.8.8 and 3.8.12, the retained complete
+[Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+`radeon/server/radeon_reg.h:1216-1508`, `r200/r200_reg.h:827-1435`,
+`radeon_texstate.c:263-550` and `r200_texstate.c:304-724,980-1050`.
+The specification and release index are readable online; the ATI archive,
+Linux stable browser and AMD R3xx/R5xx manual endpoints refused access.
+The retained pinned sources control exact register layouts. No R3xx manual
+is used to infer undocumented R100/R200 arithmetic.
+
+The host reference retains each unit's STRQ through homogeneous clipping,
+uses reciprocal-W interpolation and the selected projective divisor, and
+checks nearest/linear single-level 2D filtering, wrap/border addressing,
+format conversion and the original fixed-function combiner instructions.
+Independent literal packets and connected original GL calls must agree on
+explicit expected samples. Unsupported mip, anisotropic, cube/volume,
+texture-generation/matrix and shader paths remain named refusals until
+their reference coverage exists; no production driver feature is disabled.
+Double precision in this functional oracle does not establish ASIC
+intermediate precision, sample locations or tie behavior. Admission and the
+later ordered obligations remain open until all their gates are met.

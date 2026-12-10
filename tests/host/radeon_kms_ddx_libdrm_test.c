@@ -746,6 +746,28 @@ int rk_ddx_libdrm(void)
     REQUIRE(manager);
     int modeset = native_modeset(fd, manager);
     if (modeset) return modeset;
+    /* libdrm preserves a texture BO's subpage size while GEM/TTM rounds
+     * its storage. The native view must retain that exact release length. */
+    struct radeon_bo *small = radeon_bo_open(manager, 0, 64, 32, RADEON_GEM_DOMAIN_GTT, 0);
+    REQUIRE(small && small->size == 64 && !radeon_bo_map(small, 1) && small->ptr);
+    ((unsigned char *)small->ptr)[63] = 0x6d;
+    REQUIRE(radeon_kms_ddx_unmap(small->ptr, 4096) == -22);
+    REQUIRE(drmClose(fd) == -1 && *xddx_errno_location() == 16);
+    REQUIRE(!radeon_bo_unmap(small) && !small->ptr);
+    REQUIRE(!radeon_bo_map(small, 0) && ((unsigned char *)small->ptr)[63] == 0x6d);
+    REQUIRE(!radeon_bo_unmap(small)); radeon_bo_unref(small);
+    struct drm_radeon_gem_create tiny_create = {.size = 65, .alignment = 32, .initial_domain = RADEON_GEM_DOMAIN_GTT};
+    REQUIRE(!drmCommandWriteRead(fd, DRM_RADEON_GEM_CREATE, &tiny_create, sizeof(tiny_create)));
+    struct drm_radeon_gem_mmap tiny_map = {.handle = tiny_create.handle, .size = 65};
+    REQUIRE(!drmCommandWriteRead(fd, DRM_RADEON_GEM_MMAP, &tiny_map, sizeof(tiny_map)));
+    int tiny_error = 0;
+    REQUIRE(!radeon_kms_ddx_map(fd, tiny_map.addr_ptr, 4097, &tiny_error) && tiny_error == -22);
+    unsigned char *tiny = radeon_kms_ddx_map(fd, tiny_map.addr_ptr, 65, &tiny_error);
+    REQUIRE(tiny && !tiny_error); tiny[64] = 0xb7;
+    REQUIRE(radeon_kms_ddx_unmap(tiny, 4096) == -22);
+    REQUIRE(!drmCloseBufferHandle(fd, tiny_create.handle));
+    REQUIRE(drmClose(fd) == -1 && *xddx_errno_location() == 16 && tiny[64] == 0xb7);
+    REQUIRE(!radeon_kms_ddx_unmap(tiny, 65) && radeon_kms_ddx_unmap(tiny, 65) == -22);
     struct radeon_bo *bo = radeon_bo_open(manager, 0, 8192, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
     REQUIRE(bo && bo->handle && bo->size == 8192);
     /* Both ioctl and view-map failures must undo the libdrm nesting count:
@@ -754,6 +776,8 @@ int rk_ddx_libdrm(void)
     bo->handle = 0xffffffffU;
     REQUIRE(radeon_bo_map(bo, 1) < 0 && !bo->ptr);
     bo->handle = handle; bo->size = bytes + 4096;
+    REQUIRE(radeon_bo_map(bo, 1) < 0 && !bo->ptr);
+    bo->size = bytes - 4096;
     REQUIRE(radeon_bo_map(bo, 1) < 0 && !bo->ptr);
     bo->size = bytes;
     uint32_t name = 0;

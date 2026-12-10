@@ -158,6 +158,17 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     GL(void, glBegin, (unsigned));
     GL(void, glVertex3f, (float, float, float));
     GL(void, glVertex4f, (float, float, float, float));
+    GL(void, glGenTextures, (int, unsigned *));
+    GL(void, glDeleteTextures, (int, const unsigned *));
+    GL(void, glBindTexture, (unsigned, unsigned));
+    GL(void, glTexParameteri, (unsigned, unsigned, int));
+    GL(void, glTexEnvi, (unsigned, unsigned, int));
+    GL(void, glTexEnvfv, (unsigned, unsigned, const float *));
+    GL(void, glTexImage2D, (unsigned, int, int, int, int, int, unsigned, unsigned, const void *));
+    GL(void, glTexCoord4f, (float, float, float, float));
+    GL(void, glActiveTexture, (unsigned));
+    GL(void, glMultiTexCoord4f, (unsigned, float, float, float, float));
+    GL(void, glGetIntegerv, (unsigned, int *));
     GL(void, glEnd, (void));
     GL(void, glReadPixels, (int, int, int, int, unsigned, unsigned, void *));
     GL(void, glFinish, (void));
@@ -318,7 +329,68 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     } else {
         if(r100_viewport) RGB(70,74,0); else RGB(72,72,0);
     }
-    glViewport(0,0,(int)width,(int)height);glDisable(0x0c11);
+    glViewport(0,0,(int)width,(int)height);
+    /* Original Mesa texture producers -> real GEM/CS verifier/CP. Raw
+     * literal sampler/combiner fixtures supply the separate register
+     * oracle. Readback uses original Mesa spans, never this test's model. */
+    unsigned textures[6]; glGenTextures(6,textures);
+    glBindTexture(0x0de1,textures[0]); glEnable(0x0de1);
+    glTexParameteri(0x0de1,0x2801,0x2600); glTexParameteri(0x0de1,0x2800,0x2600);
+    glTexEnvi(0x2300,0x2200,0x1e01);
+    const unsigned char image[]={255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255};
+    glTexImage2D(0x0de1,0,0x8058,2,2,0,0x1908,0x1401,image);
+    static const struct {unsigned wrap;float s,t;unsigned r,g,b;} tex_samples[]={
+        {0x2901,-.25f,.25f,0,255,0}, {0x8370,-.25f,.25f,255,0,0},
+        {0x812f,-.25f,.75f,0,0,255}, {0x812d,1.25f,.25f,0,0,0}
+    };
+    for(unsigned i=0;i<sizeof(tex_samples)/sizeof(*tex_samples);i++) {
+        glTexParameteri(0x0de1,0x2802,(int)tex_samples[i].wrap);
+        glTexParameteri(0x0de1,0x2803,0x812f);
+        glTexCoord4f(tex_samples[i].s,tex_samples[i].t,0,1);
+        glFinish();unsigned before=rk_ddx_model_3d_pixels();
+        TRI(0,1,1,1,1);RGB(tex_samples[i].r,tex_samples[i].g,tex_samples[i].b);
+        REQUIRE(rk_ddx_model_3d_pixels()>before);
+    }
+    glTexParameteri(0x0de1,0x2800,0x2601);glTexParameteri(0x0de1,0x2802,0x812f);
+    glTexCoord4f(.5f,.5f,0,1);TRI(0,1,1,1,1);
+    if(color_bits==16) RGB(131,129,131); else RGB(128,128,128);
+    /* Projective Q is independent of clip W. This sample is red only
+     * after the original producer and reference both retain Q=2. */
+    glTexParameteri(0x0de1,0x2800,0x2600);glTexCoord4f(.75f,.5f,0,2);
+    TRI(0,1,1,1,1);RGB(255,0,0);
+    const unsigned char constant_texel[]={128,64,32,128};
+    glTexImage2D(0x0de1,0,0x8058,1,1,0,0x1908,0x1401,constant_texel);
+    glTexCoord4f(0,0,0,1);
+    const float env[]={64/255.f,64/255.f,64/255.f,64/255.f};
+    glTexEnvfv(0x2300,0x2201,env);
+    static const struct {unsigned op,r,g,b,r565,g565,b565;} env_samples[]={
+        {0x1e01,128,64,32,131,64,32}, {0x2100,32,8,2,32,8,0},
+        {0x0104,192,96,48,197,97,49}, {0x2101,96,48,24,98,48,24},
+        {0x0be2,64,40,22,65,40,16}
+    };
+    for(unsigned i=0;i<sizeof(env_samples)/sizeof(*env_samples);i++) {
+        glTexEnvi(0x2300,0x2200,(int)env_samples[i].op);
+        glFinish();unsigned before=rk_ddx_model_3d_pixels();
+        TRI(0,64/255.f,32/255.f,16/255.f,128/255.f);
+        if(color_bits==16) RGB(env_samples[i].r565,env_samples[i].g565,env_samples[i].b565);
+        else RGB(env_samples[i].r,env_samples[i].g,env_samples[i].b);
+        REQUIRE(rk_ddx_model_3d_pixels()>before);
+    }
+    int units=0;glGetIntegerv(0x84e2,&units);REQUIRE(units>=3 && units<=6);
+    const unsigned char gray[]={128,128,128,255};
+    for(int unit=0;unit<units;unit++) {
+        glActiveTexture(0x84c0u+(unsigned)unit);glEnable(0x0de1);glBindTexture(0x0de1,textures[unit]);
+        glTexParameteri(0x0de1,0x2801,0x2600);glTexParameteri(0x0de1,0x2800,0x2600);
+        glTexImage2D(0x0de1,0,0x8058,1,1,0,0x1908,0x1401,gray);
+        glMultiTexCoord4f(0x84c0u+(unsigned)unit,0,0,0,1);
+        glTexEnvi(0x2300,0x2200,unit?0x2100:0x1e01);
+    }
+    TRI(0,1,1,1,1);
+    if(units==3) { if(color_bits==16) RGB(32,32,32); else RGB(32,32,32); }
+    else { if(color_bits==16) RGB(0,4,0); else RGB(4,4,4); }
+    for(int unit=0;unit<units;unit++) {glActiveTexture(0x84c0u+(unsigned)unit);glDisable(0x0de1);}
+    glActiveTexture(0x84c0);glDeleteTextures(6,textures);
+    glDisable(0x0c11);
     glClearColor(0,0,0,1);
     glClear(0x4000); TRI(0, 0,0,1,1);
     glEnable(0x0be2); glBlendFunc(0x302, 0x303); TRI(0, 1,0,0,.5f);
@@ -334,7 +406,7 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     REQUIRE(cm_make_current(NULL)); cm_destroy(c);
     REQUIRE(b.cs && b.presents == 1 && !b.fallback && b.maps == b.unmaps);
     REQUIRE(!pthread_mutex_destroy(&b.lock)); REQUIRE(!dlclose(module));
-    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %s26 colour boundaries, 33 depth/range samples, scissor/cull/flat shading, six-plane/negative-W clipping and strip parity, alpha and blend via real GEM/CS/DDX PASS\n",
+    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %s26 colour boundaries, 33 depth/range samples, scissor/cull/flat shading, six-plane/negative-W clipping and strip parity, texture wrap/linear/Q/env/all units, alpha and blend via real GEM/CS/DDX PASS\n",
            chipset, color_bits, depth_bits, depth_bits == 24 ? "24 stencil compares/48 masked S8 endpoint ops, " : "");
     return 0;
 #undef RGB

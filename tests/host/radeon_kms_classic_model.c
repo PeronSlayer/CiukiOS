@@ -3,7 +3,7 @@
  * Packet/layout source: Linux 6.1.100 r100.c r100_packet3_check and
  * r100_get_vtx_size; register fields: Mesa 7.11.2 server/radeon_reg.h and
  * r200_reg.h. Ordinary barycentric triangle coverage is independent of
- * Mesa's producer. Unlit colour, nearest copy textures and the integer
+ * Mesa's producer. Unlit colour, single-level 2D textures/combiners and the integer
  * fragment tests and register-selected fixed-grid coverage are modeled. Blend rounding is a deterministic GL oracle,
  * not a prediction of undocumented ASIC intermediate precision.
  * Unsupported draws fail explicitly. Raw BO colour/texture addresses use
@@ -23,7 +23,7 @@ struct r1d {
     unsigned count;
 };
 struct vertex {
-    double x, y, z, w, s, t, clip[4], channel[4];
+    double x, y, z, w, tex[6][4], clip[4], channel[4];
     int64_t rx, ry;
     uint32_t color;
     int tcl;
@@ -143,13 +143,17 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
     for(unsigned i=0;i<(m->r200?6u:4u);i++) {
         unsigned nt=m->r200 ? (tex>>(i*3))&7 : (fmt&(i?1u<<(6+i*2):0x80))?2:0;
         if(nt>4) return fail(m,"texture component count");
+        v->tex[i][3] = 1;
         for(unsigned j=0;j<nt;j++) {
             double value=fp(p[k++]);
-            if(!isfinite(value)) return fail(m,"texture coordinate range");
-            if(!i && j==0) v->s=value;
-            if(!i && j==1) v->t=value;
+            if(!isfinite(value) || fabs(value)>1e6) return fail(m,"texture coordinate range");
+            v->tex[i][j]=value;
         }
-        if(!m->r200 && (fmt&(i?1u<<(7+i*2):0x4000))) k++;
+        if(!m->r200 && (fmt&(i?1u<<(7+i*2):0x4000))) {
+            double q=fp(p[k++]);
+            if(!isfinite(q) || fabs(q)>1e6) return fail(m,"texture Q range");
+            v->tex[i][3]=q;
+        }
     }
     if (k != size || !isfinite(v->x) || !isfinite(v->y) ||
         !isfinite(v->z) || !isfinite(v->w)) return fail(m, "unsupported vertex fields");
@@ -176,8 +180,7 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
             v->z = v->z * fp(R(m, 0x1da8)) + fp(R(m, 0x1dac));
     }
     if (!isfinite(v->x) || !isfinite(v->y) || fabs(v->x) > 1e6 || fabs(v->y) > 1e6 ||
-        !isfinite(v->z) || fabs(v->z) > 1e10 ||
-        !isfinite(v->s) || !isfinite(v->t) || fabs(v->s) > 2048 || fabs(v->t) > 2048)
+        !isfinite(v->z) || fabs(v->z) > 1e10)
         return fail(m, "vertex coordinate range");
     if (!v->tcl) {
         v->rx = raster_coordinate(v->x, R(m, 0x1c4c));
@@ -345,6 +348,7 @@ static int fragment(struct r1d *m, const struct r3d_mem *mem, unsigned x, unsign
     memcpy(dst, &color, cpp); m->pixels++;
     return 0;
 }
+#include "radeon_kms_classic_texture.inc"
 static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *b, const struct vertex *c,
                     const struct vertex *provoking, const struct r3d_mem *mem)
 {
@@ -357,7 +361,6 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
     if (!face) return 0;
     if (face != 3) return fail(m, "unmodeled point/line polygon mode");
     if (area < 0) { const struct vertex *t = b; b = c; c = t; area = -area; }
-    unsigned texture = !!(R(m, 0x1c38) & 0x10);
     unsigned control = R(m, 0x1c3c), format = (control >> 10) & 15, zs = R(m, 0x1c2c);
     if (format != 3 && format != 4 && format != 6 && format != 15) return fail(m, "colour format");
     if ((control & 0x180) && ((zs & 15) != 0 && (zs & 15) != 2)) return fail(m, "depth format");
@@ -398,23 +401,7 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
                 u * a->channel[channel] + v * b->channel[channel] + w * c->channel[channel];
             color |= (unsigned)nearest_even(fmin(255, fmax(0, value))) << shift;
         }
-        if (texture) {
-            unsigned fmt = R(m, m->r200 ? 0x2c04 : 0x1c58);
-            unsigned sz = R(m, m->r200 ? 0x2c0c : 0x1d04);
-            unsigned pitch = R(m, m->r200 ? 0x2c10 : 0x1d08) + 32;
-            unsigned offset = R(m, m->r200 ? 0x2d00 : 0x1c5c);
-            unsigned address = offset & ~31u;
-            unsigned tf = fmt & 15, tcpp = tf == 6 ? 4 : 2;
-            if ((tf != 3 && tf != 4 && tf != 5 && tf != 6) || !(fmt & 0x80)) return fail(m, "texture format");
-            int sx = (int)floor((u * a->s + v * b->s + w * c->s) * ((sz & 0x7ff) + 1));
-            int sy = (int)floor((u * a->t + v * b->t + w * c->t) * (((sz >> 16) & 0x7ff) + 1));
-            if (sx < 0 || sy < 0) return fail(m, "texture coordinates");
-            int64_t at = r1d_surface_offset(tcpp, pitch, (offset >> 2) & 3, 0, m->r200, (unsigned)sx, (unsigned)sy);
-            if (at < 0) return fail(m, "texture pitch/tiling");
-            void *src = memory(m, mem, (uint64_t)address + (uint64_t)at, tcpp);
-            if (!src) return -1;
-            uint32_t texel = 0; memcpy(&texel, src, tcpp); color = unpack(tf == 5 ? 15 : tf, texel);
-        }
+        if (texture_fragment(m,mem,a,b,c,u,v,w,color,&color)) return -1;
         if (fragment(m, mem, (unsigned)x, (unsigned)y, format, color, u * a->z + v * b->z + w * c->z)) return -1;
     }
     return 0;
@@ -450,7 +437,8 @@ static int emit_triangle(struct r1d *m, const struct vertex *a, const struct ver
                     v.clip[j] = p->clip[j] + t * (q->clip[j] - p->clip[j]);
                     v.channel[j] = p->channel[j] + t * (q->channel[j] - p->channel[j]);
                 }
-                v.s = p->s + t * (q->s - p->s); v.t = p->t + t * (q->t - p->t);
+                for(unsigned unit=0;unit<6;unit++) for(unsigned j=0;j<4;j++)
+                    v.tex[unit][j]=p->tex[unit][j]+t*(q->tex[unit][j]-p->tex[unit][j]);
                 out[count++] = v;
             }
         }
@@ -503,8 +491,8 @@ static int draw(struct r1d *m, unsigned ctl, unsigned fmt, unsigned tex, const u
         if (n != 3) return fail(m, "rectangle count");
         struct vertex fourth = vertices[0]; fourth.x = vertices[0].x + vertices[2].x - vertices[1].x;
         fourth.y = vertices[0].y + vertices[2].y - vertices[1].y;
-        fourth.s = vertices[0].s + vertices[2].s - vertices[1].s;
-        fourth.t = vertices[0].t + vertices[2].t - vertices[1].t;
+        for(unsigned unit=0;unit<6;unit++) for(unsigned j=0;j<4;j++)
+            fourth.tex[unit][j]=vertices[0].tex[unit][j]+vertices[2].tex[unit][j]-vertices[1].tex[unit][j];
         fourth.rx = vertices[0].rx + vertices[2].rx - vertices[1].rx;
         fourth.ry = vertices[0].ry + vertices[2].ry - vertices[1].ry;
         if (ctl & 0x200) return fail(m, "TCL rectangle");

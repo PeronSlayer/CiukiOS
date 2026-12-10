@@ -5685,3 +5685,21 @@ sites even when the shared text log budget is exhausted. The complete
 The original [pinned Radeon source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_gart.c?h=v6.1.100)
 and [KMS lifetime model](https://docs.kernel.org/6.1/gpu/drm-kms.html) govern
 the correction; source-browser access remained unavailable.
+### fx-radeonops continuation: subpage native GEM views
+
+Recorded after `date -Is` returned `2026-12-03T18:41:22+01:00`.
+Connected original classic texture uploads request subpage BO mappings.
+Linux GEM rounds storage to pages, while libdrm 2.4.110 retains the
+requested object size (`radeon_bo_gem.c:145-176`). The native DDX transport
+previously required that size to equal the page-rounded TTM view size;
+its refusal exposed unchecked texture-upload mapping failure in Mesa.
+The private native mapping adapter must accept a request whose page
+rounding equals the retained BO extent. A missing page, an oversized
+request or an unrelated handle/offset remains refused. Keep the requested
+length for lease/address/unmap identity, and retain the whole real BO view
+for release; no partial BO or new process mapping permission is added.
+Primary references: [mmap](https://www.kernel.org/doc/man-pages/online/pages/man2/mmap.2.html),
+[DRM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+and the retained complete Linux 6.1.100 GEM/TTM and libdrm 2.4.110 source.
+Native small-BO fixtures must check final-byte access, oversize/truncation
+refusal, close while mapped, exact-length unmap and clean destruction.

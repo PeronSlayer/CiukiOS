@@ -12,7 +12,9 @@ int r1d_packet(struct r1d *, unsigned op, const uint32_t *, unsigned, const stru
 void r1d_stats(const struct r1d *, unsigned *pixels, unsigned *errors);
 enum r1d_state {
     R1D_RGB565 = 1, R1D_Z16 = 2, R1D_Z24 = 4, R1D_ALPHA = 8, R1D_BLEND = 16, R1D_STENCIL = 32,
-    R1D_RASTER = 64, R1D_SCISSOR = 128, R1D_CLIP = 256
+    R1D_RASTER = 64, R1D_SCISSOR = 128, R1D_CLIP = 256,
+    R1D_TEXTURE = 512, R1D_FILTER = 1024, R1D_COMBINE = 2048,
+    R1D_PERSPECTIVE = 4096, R1D_PROJECTIVE = 8192
 };
 unsigned r1d_states(const struct r1d *);
 /* Byte address in raw BO storage (not an aperture surface-register view).

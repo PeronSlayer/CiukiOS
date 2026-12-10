@@ -724,7 +724,8 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
                     WCHECK(shows(scanout, ctx, 320, 240, 0x0000ff00u) && shows(scanout, ctx, 10, 10, 0) &&
                            !rk_ddx_model_3d_errors());
                 }
-                const unsigned states = R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL;
+                const unsigned states = R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL |
+                    R1D_TEXTURE | R1D_FILTER | R1D_COMBINE | R1D_PERSPECTIVE | R1D_PROJECTIVE;
                 WCHECK((rk_ddx_model_classic_states() & states) == states);
             }
             if (rk_classic_wgl_render) {
@@ -793,7 +794,8 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
                 WCHECK(shows(scanout, ctx, 320, 240, 0x07e0u) && shows(scanout, ctx, 10, 10, 0) &&
                        !rk_ddx_model_3d_errors());
             }
-            const unsigned states = R1D_RGB565 | R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL;
+            const unsigned states = R1D_RGB565 | R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL |
+                R1D_TEXTURE | R1D_FILTER | R1D_COMBINE | R1D_PERSPECTIVE | R1D_PROJECTIVE;
             WCHECK((rk_ddx_model_classic_states() & states) == states);
             WCHECK(!drmClose(fd)); rkb_unreserve();
             WCHECK(!change_begin() && !s->handback(&w) && !frozen_pins() && !s->release(&w) && !s->restore(&w, &rgb565));

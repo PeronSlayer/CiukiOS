@@ -7,6 +7,17 @@
 #include <string.h>
 static uint32_t framebuffer[8192], texture[8192], depthbuffer[8192];
 static void configure(struct r1d *, int);
+static void texture_replace(struct r1d *m, int r200)
+{
+    r1d_write(m,0x1c38,0x1010);
+    if(r200) {
+        r1d_write(m,0x2f00,10u<<10); r1d_write(m,0x2f08,10u<<10);
+        r1d_write(m,0x2f04,0x11000); r1d_write(m,0x2f0c,0x11000);
+    } else {
+        r1d_write(m,0x1c60,0x800000 | 10u<<10);
+        r1d_write(m,0x1c64,0x800000 | 5u<<8);
+    }
+}
 static void *gpu(void *opaque, uint64_t address, size_t bytes)
 {
     (void)opaque;
@@ -149,6 +160,188 @@ static void configure(struct r1d *m, int r200)
     r1d_write(m, 0x1d84, 0xffffffff); r1d_write(m, 0x1c4c, 0x48000a1e);
 }
 static uint32_t float_bits(float x) { uint32_t bits; memcpy(&bits, &x, 4); return bits; }
+static int texture_draw(struct r1d *m, int r200, unsigned units, const float tc[6][3][4],
+                         const float reciprocal_w[3], uint32_t color)
+{
+    const struct r3d_mem mem={NULL,gpu};
+    uint32_t packet[128]={0}; unsigned fmt=r200?2u|(1u<<11):9u, tex=0, at=2;
+    for(unsigned unit=0;unit<units;unit++) {
+        if(r200) tex|=4u<<(3*unit);
+        else fmt|=(unit?1u<<(6+unit*2):0x80) | (unit?1u<<(7+unit*2):0x4000);
+    }
+    packet[0]=fmt; packet[1]=0x30034;
+    for(unsigned v=0;v<3;v++) {
+        packet[at++]=float_bits(v==1?8:0); packet[at++]=float_bits(v==2?8:0);
+        packet[at++]=float_bits(reciprocal_w[v]); packet[at++]=color;
+        for(unsigned unit=0;unit<units;unit++) {
+            packet[at++]=float_bits(tc[unit][v][0]); packet[at++]=float_bits(tc[unit][v][1]);
+            if(r200) packet[at++]=float_bits(tc[unit][v][2]);
+            packet[at++]=float_bits(tc[unit][v][3]);
+        }
+    }
+    /* A single protected sample: bad state must not partially draw. */
+    if(r200) r1d_write(m,0x1c50,2);
+    r1d_write(m,0x26c0,0x00010001); r1d_write(m,0x1c44,0x00010001);
+    if(r200) {
+        r1d_write(m,0x2088,fmt); r1d_write(m,0x208c,tex);
+        return r1d_packet(m,0x35,packet+1,at-1,&mem);
+    }
+    return r1d_packet(m,0x29,packet,at,&mem);
+}
+static void texture_state(struct r1d *m, int r200)
+{
+    configure(m,r200); texture_replace(m,r200);
+    if(!r200) r1d_write(m,0x1c38,0x1012);
+    memset(texture,0x5c,sizeof(texture));
+    texture[0]=0xffff0000; texture[1]=0xff00ff00;
+    texture[8]=0xff0000ff; texture[9]=0xffffffff;
+    for(unsigned unit=0;unit<(r200?6u:3u);unit++) {
+        unsigned base=r200?0x2c00+unit*32:0x1c54+unit*24;
+        r1d_write(m,base,0); r1d_write(m,base+4,0xc6);
+        r1d_write(m,r200?base+12:0x1d04+unit*8,0x00010001);
+        r1d_write(m,r200?base+16:0x1d08+unit*8,0);
+        r1d_write(m,r200?0x2d00+unit*24:base+8,0x200000);
+        r1d_write(m,r200?base+20:0x1d40+unit*4,0xff000000);
+    }
+}
+static void texture_precision(struct r1d *m, int r200)
+{
+    float tc[6][3][4]={{{0}}}; const float one[3]={1,1,1};
+    static const struct { float s,t; unsigned mode,linear; uint32_t color; } samples[]={
+        {.25f,.25f,0,0,0xffff0000}, {.75f,.25f,0,0,0xff00ff00},
+        {-.25f,.25f,0,0,0xff00ff00}, {1.25f,.75f,0,0,0xff0000ff},
+        {-.25f,.25f,1,0,0xffff0000}, {1.25f,.25f,1,0,0xff00ff00},
+        {-.25f,.25f,2,0,0xffff0000}, {1.25f,.75f,2,0,0xffffffff},
+        {-.25f,.25f,3,0,0xffff0000}, {-.25f,.25f,4,0,0xff000000},
+        {-.25f,.25f,5,0,0xffff0000}, {-.25f,.25f,6,0,0xffff0000},
+        {-.25f,.25f,7,0,0xffff0000}, {.5f,.5f,0,1,0xff808080},
+        {.375f,.25f,0,1,0xffbf4000}, {0,.25f,0,1,0xff808000},
+        {0,.25f,2,1,0xffff0000}, {0,.25f,4,1,0xff800000},
+        {-.25f,.25f,6,1,0xff800000}, {-.25f,.25f,7,1,0xffff0000}
+    };
+    for(unsigned i=0;i<sizeof(samples)/sizeof(*samples);i++) {
+        texture_state(m,r200);
+        for(unsigned v=0;v<3;v++) { tc[0][v][0]=samples[i].s;tc[0][v][1]=samples[i].t;tc[0][v][3]=1; }
+        r1d_write(m,r200?0x2c00:0x1c54,(samples[i].mode<<23)|(samples[i].mode<<27)|samples[i].linear);
+        assert(!texture_draw(m,r200,1,tc,one,0xffffffff));
+        if(framebuffer[9]!=samples[i].color) fprintf(stderr,"sample %u/%d: %08x != %08x\n",i,r200,framebuffer[9],samples[i].color);
+        assert(framebuffer[9]==samples[i].color && framebuffer[8]==0x7a7a7a7a);
+    }
+    /* POT uses log2 fields, not stale NPOT size/pitch. */
+    texture_state(m,r200); r1d_write(m,r200?0x2c04:0x1c58,0x1146);
+    for(unsigned v=0;v<3;v++) {tc[0][v][0]=.75f;tc[0][v][1]=.25f;}
+    assert(!texture_draw(m,r200,1,tc,one,0xffffffff) && framebuffer[9]==0xff00ff00);
+    /* Perspective correction must move this sample across the s=.5
+     * texel boundary; projective Q independently moves it back. */
+    texture_state(m,r200);
+    for(unsigned v=0;v<3;v++) {tc[0][v][0]=v==1?1:0;tc[0][v][1]=.25f;tc[0][v][3]=1;}
+    const float reciprocal[3]={1,8,1};
+    r1d_write(m,r200?0x2c04:0x1c58,0xc6 | (r200?0:0x80000000u));
+    assert(!texture_draw(m,r200,1,tc,reciprocal,0xffffffff) && framebuffer[9]==0xff00ff00);
+    assert(r1d_states(m)&R1D_PERSPECTIVE);
+    texture_state(m,r200); r1d_write(m,r200?0x2c08:0x1c58,r200?3u<<16:0x800000c6u);
+    for(unsigned v=0;v<3;v++) {tc[0][v][0]=.75f;tc[0][v][1]=.25f;tc[0][v][3]=2;}
+    assert(!texture_draw(m,r200,1,tc,one,0xffffffff) && framebuffer[9]==0xffff0000);
+    assert(r1d_states(m)&R1D_PROJECTIVE);
+    /* A two-texel-per-pixel derivative selects MIN independently of MAG;
+     * the affine coordinate at (1.5,1.5) is 1.5, exactly between red/green. */
+    for(unsigned min_linear=0;min_linear<2;min_linear++) {
+        texture_state(m,r200);
+        for(unsigned v=0;v<3;v++) {tc[0][v][0]=v==1?8:0;tc[0][v][1]=.25f;tc[0][v][3]=1;}
+        r1d_write(m,r200?0x2c00:0x1c54,min_linear?2:1);
+        assert(!texture_draw(m,r200,1,tc,one,0xffffffff));
+        assert(framebuffer[9]==(min_linear?0xff808000:0xff00ff00));
+    }
+    /* Every implemented texture/temporary register and ST route. */
+    for(unsigned unit=0;unit<(r200?6u:3u);unit++) {
+        texture_state(m,r200);
+        for(unsigned u=0;u<=unit;u++) for(unsigned v=0;v<3;v++) {
+            tc[u][v][0]=u==unit?.75f:.25f;tc[u][v][1]=.25f;tc[u][v][3]=1;
+        }
+        r1d_write(m,0x1c38,0x1000|(0x10u<<unit)|(r200?0:2));
+        if(r200) {r1d_write(m,0x2f00,(10u+unit*2)<<10);r1d_write(m,0x2f08,(10u+unit*2)<<10);}
+        else {r1d_write(m,0x1c60,0x800000|(10u+unit*2)<<10);r1d_write(m,0x1c64,0x800000|(5u+unit)<<8);}
+        r1d_write(m,r200?0x2c04+unit*32:0x1c58+unit*24,0xc6|(unit<<24));
+        assert(!texture_draw(m,r200,unit+1,tc,one,0xffffffff) && framebuffer[9]==0xff00ff00);
+    }
+    /* Format bytes are literal independent expected colour words. */
+    static const struct {unsigned format;uint32_t raw,expected;} formats[]={
+        {0,0x80,0x80808080},{1,0x4080,0x40808080},{2,0xe3,0xffff00ff},
+        {3,0xfc1f,0xffff00ff},{4,0xf81f,0xffff00ff},{5,0xf0f0,0xff00ff00},
+        {6,0x40802010,0x40802010},{7,0x80201040,0x40802010},{8,0x80,0xff808080}
+    };
+    for(unsigned i=0;i<sizeof(formats)/sizeof(*formats);i++) {
+        texture_state(m,r200);texture[0]=formats[i].raw;
+        r1d_write(m,r200?0x2c04:0x1c58,0xc0|formats[i].format);
+        for(unsigned v=0;v<3;v++) {tc[0][v][0]=tc[0][v][1]=0;tc[0][v][3]=1;}
+        assert(!texture_draw(m,r200,1,tc,one,0xffffffff) && framebuffer[9]==formats[i].expected);
+    }
+    /* Explicit refusal of unsupported sampler state must not write even
+     * the first protected sample. Missing coverage cannot look successful. */
+    static const unsigned bad_filter[]={1u<<16,8u<<1,1u<<5,1u<<20};
+    for(unsigned i=0;i<sizeof(bad_filter)/sizeof(*bad_filter);i++) {
+        texture_state(m,r200);r1d_write(m,r200?0x2c00:0x1c54,bad_filter[i]);
+        assert(texture_draw(m,r200,1,tc,one,0xffffffff)<0 && framebuffer[9]==0x7a7a7a7a);
+    }
+}
+static void texture_combiners(struct r1d *m, int r200)
+{
+    float tc[6][3][4]={{{0}}}; const float one[3]={1,1,1};
+    for(unsigned unit=0;unit<6;unit++) for(unsigned v=0;v<3;v++) tc[unit][v][3]=1;
+    /* Literal instruction words: REPLACE, MODULATE, ADD, ADD_SIGNED,
+     * SUBTRACT, INTERPOLATE. Texture/primary/constant have independent
+     * channels; the alpha program is independently selected too. */
+    static const struct {uint32_t r100c,r100a,r200c,r200a,expected;} cases[]={
+        {10u<<10,5u<<8,10u<<10,10u<<10,0x80804020},
+        {10u|4u<<5,5u|2u<<4,10u|4u<<5,10u|4u<<5,0x40200802},
+        {10u|1u<<16|4u<<10,5u|1u<<16|2u<<8,10u|1u<<20|4u<<10,10u|1u<<20|4u<<10,0xffc06030},
+        {10u|1u<<16|4u<<10|2u<<18,5u|1u<<16|2u<<8|2u<<18,
+         10u|1u<<20|4u<<10|1u<<25,10u|1u<<20|4u<<10|1u<<25,0x80400000},
+        {10u|1u<<16|4u<<10|1u<<18,5u|1u<<16|2u<<8|1u<<18,
+         10u|1u<<20|4u<<10|1u<<27,10u|1u<<20|4u<<10|1u<<27,0x00402010},
+        {4u|10u<<5|9u<<10|3u<<18,2u|5u<<4|4u<<8|3u<<18,
+         4u|10u<<5|9u<<10|3u<<28,4u|10u<<5|8u<<10|3u<<28,0x80502814}
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+        texture_state(m,r200);texture[0]=0x80804020;
+        if(r200) {
+            r1d_write(m,0x2ee0,0x40404040);r1d_write(m,0x2f00,cases[i].r200c);r1d_write(m,0x2f08,cases[i].r200a);
+        } else {
+            r1d_write(m,0x1c68,0x40404040);r1d_write(m,0x1c60,0x800000|cases[i].r100c);
+            r1d_write(m,0x1c64,0x800000|cases[i].r100a);
+        }
+        assert(!texture_draw(m,r200,1,tc,one,0x80402010));
+        if(framebuffer[9]!=cases[i].expected) fprintf(stderr,"combiner %u/%d: %08x != %08x\n",i,r200,framebuffer[9],cases[i].expected);
+        assert(framebuffer[9]==cases[i].expected);
+    }
+    /* Scale, complement and constant selectors, with saturation. */
+    for(unsigned scale=0;scale<3;scale++) {
+        texture_state(m,r200);texture[0]=0x80804020;
+        if(r200) {
+            r1d_write(m,0x2f00,10u<<10|1u<<24);r1d_write(m,0x2f08,10u<<10|1u<<24);
+            r1d_write(m,0x2f04,0x11000|scale<<8);r1d_write(m,0x2f0c,0x11000|scale<<8);
+        } else {
+            r1d_write(m,0x1c60,0x800000|10u<<10|1u<<17|scale<<21);
+            r1d_write(m,0x1c64,0x800000|5u<<8|1u<<17|scale<<21);
+        }
+        assert(!texture_draw(m,r200,1,tc,one,0xffffffff));
+        static const uint32_t complement[]={0x7f7fbfdf,0xfefeffff,0xffffffff};
+        assert(framebuffer[9]==complement[scale]);
+    }
+    /* A second stage consumes the preceding result. R200 writes a
+     * temporary which held a texture, so both instructions must read
+     * their inputs before either RGB or alpha write is published. */
+    texture_state(m,r200);texture[0]=0x80804020;
+    r1d_write(m,0x1c38,0x3010|(r200?0:2));
+    if(r200) {
+        r1d_write(m,0x2f00,10u<<10);r1d_write(m,0x2f08,10u<<10);
+        r1d_write(m,0x2f10,10u|4u<<5);r1d_write(m,0x2f18,10u|4u<<5);
+        r1d_write(m,0x2f14,0x11000);r1d_write(m,0x2f1c,0x11000);
+    } else {
+        r1d_write(m,0x1c78,0x800000|2u|4u<<5);r1d_write(m,0x1c7c,0x800000|1u|2u<<4);
+    }
+    assert(!texture_draw(m,r200,1,tc,one,0x80402010) && framebuffer[9]==0x40200802);
+}
 static void clip_setup(struct r1d *m, int r200)
 {
     configure(m, r200);
@@ -471,6 +664,8 @@ int main(void)
     for (int r200 = 0; r200 < 2; r200++) {
         fragments(m, r200);
         raster_precision(m, r200);
+        texture_precision(m, r200);
+        texture_combiners(m, r200);
         clipping_and_primitives(m, r200);
         configure(m, r200);
         uint32_t p[] = {8, 0x00030034,
@@ -501,7 +696,7 @@ int main(void)
         }
         configure(m, r200);
         for (unsigned i = 0; i < 64; i++) texture[i] = 0xff000000u | (i * 197);
-        r1d_write(m, 0x1c38, 0x10);
+        texture_replace(m,r200);
         r1d_write(m, r200 ? 0x2c04 : 0x1c58, 0x86);
         r1d_write(m, r200 ? 0x2c0c : 0x1d04, 0x00070007);
         r1d_write(m, r200 ? 0x2c10 : 0x1d08, 0);
@@ -536,8 +731,8 @@ int main(void)
             for (unsigned y = 0; y < 8; y++) for (unsigned x = 0; x < 8; x++)
                 ((uint16_t *)texture)[y * 16 + x] = (uint16_t)((y * 8 + x) * 317 + 19);
             r1d_write(m, 0x1c3c, (tf == 5 ? 15 : tf) << 10);
-            r1d_write(m, 0x1c38, 0x10);
-            r1d_write(m, r200 ? 0x2c04 : 0x1c58, 0x80 | tf);
+            texture_replace(m,r200);
+            r1d_write(m, r200 ? 0x2c04 : 0x1c58, 0xc0 | tf);
             r1d_write(m, r200 ? 0x2c0c : 0x1d04, 0x00070007);
             r1d_write(m, r200 ? 0x2c10 : 0x1d08, 0);
             r1d_write(m, r200 ? 0x2d00 : 0x1c5c, 0x200000);
@@ -558,6 +753,6 @@ int main(void)
         assert(r1d_packet(m, 0x2f, &short_array, 1, &mem) < 0);
     }
     r1d_destroy(m);
-    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; fixed-grid coverage/rounding, cull/flat/scissor and exact depth ties; six-plane/negative-W clipping, clipped varyings, fan/strip winding, nonfinite refusal; raw tiling, texture, shared edges and bad packets PASS");
+    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; fixed-grid coverage/rounding, cull/flat/scissor and exact depth ties; six-plane/negative-W clipping, clipped varyings, fan/strip winding; texture wrap/border/linear/MIN-MAG/STRQ, all units/routes, nine formats, six combiners/complement/scale/stages; raw tiling, shared edges and bad packets PASS");
     return 0;
 }
