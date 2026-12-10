@@ -20,7 +20,7 @@ class ProtectTraceTests(unittest.TestCase):
             str(ROOT/'sdk/win32/ntdll/exception.c'),'-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,env=os.environ,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertEqual(result.stdout.count('PASS '),3,result.stdout)
+        self.assertEqual(result.stdout.count('PASS '),5,result.stdout)
 
     def test_signature_table_is_current(self):
         subprocess.run(['python3','-B','-m','scripts.win32.trace_signatures','--check'],cwd=ROOT,check=True)
@@ -35,9 +35,21 @@ class ProtectTraceTests(unittest.TestCase):
         struct.pack_into('<I',provider,fixtures.O+28,0x10000000)
         # Match the independent corpus's ordinal 11 (the template defaults 7).
         struct.pack_into('<I',provider,0x2200-0x2000+0x400+16,11)
+        # A second export name aliases the same EAT slot. A named ordinary
+        # import and an ordinal must both discover the context-sensitive
+        # resolved export, even though neither is named RtlCaptureContext.
+        struct.pack_into('<I',provider,0x2200-0x2000+0x400+24,2)
+        struct.pack_into('<I',provider,0x2250-0x2000+0x400+4,0x22a0)
+        struct.pack_into('<H',provider,0x2260-0x2000+0x400+2,0)
+        provider[0x22a0-0x2000+0x400:0x22a0-0x2000+0x400+18]=b'RtlCaptureContext\0'
         (images/'provider.dll').write_bytes(provider)
-        for name,features in [('normal',['import-name']),('fallback',['import-name','iat-fallback']),('bound',['import-name','bound'])]:
+        plain=bytearray(provider)
+        plain[0x22a0-0x2000+0x400:0x22a0-0x2000+0x400+18]=b'PlainAlias\0'.ljust(18,b'\0')
+        (images/'provider-plain.dll').write_bytes(plain)
+        for name,features in [('normal',['import-name']),('fallback',['import-name','iat-fallback']),('bound',['import-name','bound']),('ordinal',['import-ordinal'])]:
             (images/(name+'.exe')).write_bytes(fixtures.synthetic({'id':name,'features':features}))
+        (images/'ordinary-ordinal.exe').write_bytes(fixtures.synthetic(
+            {'id':'ordinary-ordinal','features':['import-ordinal'],'dll':'provider-plain.dll'}))
         binary=build.build_model(out/'loader-model',ROOT/'tests/host/win32/protect_trace_loader.c')
         result=subprocess.run([binary,images],capture_output=True,text=True,env=os.environ,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -47,7 +59,8 @@ class ProtectTraceTests(unittest.TestCase):
         """Compile/link only: lead executes the printed binary outside seccomp."""
         out=ROOT/'build/host/win32/protect-trace';out.mkdir(parents=True,exist_ok=True)
         objects=[]
-        for source in ('tests/host/win32/protect_trace_i386.c','sdk/win32/ntdll/rtl.c','sdk/win32/ntdll/context.S'):
+        for source in ('tests/host/win32/protect_trace_i386.c','sdk/win32/ntdll/rtl.c','sdk/win32/ntdll/context.S',
+                       'sdk/win32/kernel32/fiber.c','sdk/win32/kernel32/fiber.S'):
             obj=out/(Path(source).name+'.elf.o');objects.append(obj)
             subprocess.run(['clang','--target=i386-unknown-linux-gnu','-march=pentiumpro','-ffreestanding',
                 '-fno-builtin','-fno-pic','-fno-pie','-fno-stack-protector',

@@ -150,7 +150,7 @@ static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
         s->trace_state=1;
     }
     if(s->trace_state!=1){irq_restore(flags);return;}
-    if(s->trace_count==CIUKI_W32_TRACE_LIMIT){
+    if(s->trace_count>=CIUKI_W32_TRACE_LIMIT-1){
         s->trace_state=2;s->trace_count++;
         irq_restore(flags);
         w32_log("[win32] trace pid=%u event=limit records=%u",p->pid,CIUKI_W32_TRACE_LIMIT);return;

@@ -8,6 +8,7 @@
 #define UNWIND_C _w32_unwind_c@20
 #define TRACE_ENTRY _w32_trace_entry
 #define TRACE_RETURN _w32_trace_return
+#define TRACE_GATES _w32_trace_return_gates
 #define TRACE_ENTER_C _w32_trace_enter_c
 #define TRACE_LEAVE_C _w32_trace_leave_c
 #else
@@ -18,9 +19,11 @@
 #define UNWIND_C w32_unwind_c
 #define TRACE_ENTRY w32_trace_entry
 #define TRACE_RETURN w32_trace_return
+#define TRACE_GATES w32_trace_return_gates
 #define TRACE_ENTER_C w32_trace_enter_c
 #define TRACE_LEAVE_C w32_trace_leave_c
 #endif
+#include "trace_gates.h"
 /* w32crash: RtlCaptureContext names CONTROL|INTEGER|SEGMENTS|FLOAT only;
  * the debug-register fields of this stack CONTEXT would hold whatever the
  * stack held. Handlers of the user-mode dispatch read them (Windows hands
@@ -59,8 +62,22 @@ TRACE_ENTRY:
     TRACE_HELPER TRACE_ENTER_C
 .globl TRACE_RETURN
 TRACE_RETURN:
-    pushl $0                 /* original return address filled by C */
+    /* A gateway has already pushed its immutable continuation index.
+     * C restores the exact PC before looking for optional shadow metadata. */
     TRACE_HELPER TRACE_LEAVE_C
+
+/* Fixed-size RX gateways: no executable allocation or code mutation on
+ * entry. An index is never reused while the process can return through it. */
+.globl TRACE_GATES
+TRACE_GATES:
+    .set trace_gate_index,0
+    .rept W32_TRACE_RETURNS
+    .byte 0x68
+    .long trace_gate_index
+    .byte 0xe9
+    .long TRACE_RETURN-.-4
+    .set trace_gate_index,trace_gate_index+1
+    .endr
 
 /* No FXSAVE: the baseline includes processors without FXSR. Capture FULL
  * plus the legacy FPU image. Kernel signal delivery supplies extended state. */

@@ -1,15 +1,16 @@
 /* Bounded numeric IAT observation for secdrv@1 processes. No export patching.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "protect_trace.h"
+#include "trace_gates.h"
 #include <w32/shims.h>
 
 #define TRACE_IMPORTS 4096u
-#define TRACE_THREADS 64u
+#define TRACE_STACKS 64u
 #define TRACE_DEPTH 64u
 #define TRACE_STUB 16u
 struct trace_import {
     void *target;
-    ULONG iat, words, known;
+    ULONG iat, words, known, entry_only, ordinal;
     char module[48],symbol[64];
 };
 struct trace_group {
@@ -22,22 +23,23 @@ struct trace_group {
 };
 struct trace_call {
     uintptr_t slot,base,ret;
-    ULONG id,args[4],mask,known;
+    ULONG id,args[4],mask,known,gate;
     uintptr_t target;
     char module[48],symbol[64];
 };
-struct trace_thread {
-    uintptr_t teb;
+struct trace_stack {
+    uintptr_t base;
     unsigned depth,guard;
-    uintptr_t tid;
     struct trace_call *calls;
     const struct w32_services *services;
 };
-/* No trace pages are touched in an ordinary process. Threads own their
- * slots; TEB client IDs distinguish address reuse. DLL_THREAD_DETACH can
- * return through a traced IAT, so it MUST NOT destroy live return frames.
- * Bounded shadow storage lives until loader/OS process teardown. */
-static struct trace_thread trace_threads[TRACE_THREADS];
+/* A synchronized fiber owns its stack even when resumed on another TEB.
+ * Neither thread detach nor TEB reuse can retire its pending returns.
+ * Bounded shadow storage and immutable continuations live to loader/OS
+ * process teardown. Ordinary processes never touch these pages. */
+static struct trace_stack trace_stacks[TRACE_STACKS];
+static uintptr_t trace_continuations[W32_TRACE_RETURNS];
+static ULONG trace_return_count;
 static struct trace_group *trace_groups;
 static ULONG trace_import_count,trace_lost,trace_state,trace_serial;
 static const struct {uint64_t key;uint8_t words;} trace_args[]={
@@ -65,6 +67,64 @@ static unsigned signature(const char *module,const char *symbol,unsigned *known)
     while(lo<hi){unsigned mid=lo+(hi-lo)/2;if(trace_args[mid].key<hash)lo=mid+1;else hi=mid;}
     *known=lo<sizeof(trace_args)/sizeof(trace_args[0])&&trace_args[lo].key==hash;
     return *known?trace_args[lo].words:0;
+}
+static int starts(const char *s,const char *prefix){
+    for(;*prefix;s++,prefix++)if(*s!=*prefix)return 0;
+    return 1;
+}
+/* Caller-context capture, restore, exception/unwind and fiber operations.
+ * Match families too: CRT generations/aliases must not gain a return hook.
+ * Pure context-buffer/activation/crypto/DPI operations are ordinary calls.
+ * See validation Round 13 for the pinned-spec audit. */
+static int entry_only(const char *s){
+    static const char *const families[]={"_setjmp","setjmp","_longjmp","longjmp","sigsetjmp","siglongjmp",
+        "RtlUnwind","RtlVirtualUnwind","_except_handler","__CxxFrameHandler","_global_unwind",
+        "_local_unwind","__jump_unwind","_seh_longjmp_unwind","__CxxLongjmpUnwind","KiUser"};
+    static const char *const names[]={"RtlCaptureContext","RtlCaptureStackBackTrace","RtlWalkFrameChain","RtlGetCallersAddress",
+        "CaptureStackBackTrace","RtlRestoreContext","RtlRaiseException","RtlRaiseStatus",
+        "RaiseException","RaiseFailFastException","NtRaiseException","ZwRaiseException",
+        "NtContinue","ZwContinue","NtContinueEx","ZwContinueEx","NtCallbackReturn","ZwCallbackReturn",
+        "GetThreadContext","SetThreadContext","Wow64GetThreadContext","Wow64SetThreadContext",
+        "NtGetContextThread","NtSetContextThread","ZwGetContextThread","ZwSetContextThread",
+        "RtlWow64GetThreadContext","RtlWow64SetThreadContext","RtlInitializeContext",
+        "ConvertThreadToFiber","ConvertThreadToFiberEx","ConvertFiberToThread","CreateFiber","CreateFiberEx",
+        "DeleteFiber","SwitchToFiber","GetCurrentFiber","GetFiberData","IsThreadAFiber",
+        "KiRaiseUserExceptionDispatcher","RtlUserThreadStart","_EH_prolog","_CxxThrowException","__CxxDetectRethrow","__CxxExceptionFilter",
+        "_XcptFilter","__CppXcptFilter","UnhandledExceptionFilter","RtlUnhandledExceptionFilter",
+        "ExitThread","ExitProcess","FreeLibraryAndExitThread","RtlExitUserThread","RtlExitUserProcess",
+        "NtTerminateThread","ZwTerminateThread","NtTerminateProcess","ZwTerminateProcess",
+        "FatalExit","FatalAppExitA","FatalAppExitW","?terminate@@YAXXZ",
+        "OutputDebugStringA","OutputDebugStringW","RtlAssert","_assert","_wassert","_fpieee_flt",
+        "DbgPrint","DbgPrintEx","vDbgPrintEx","vDbgPrintExWithPrefix",
+        "DebugBreak","DebugBreakProcess","DbgBreakPoint","DbgUserBreakPoint","raise","abort","terminate"};
+    for(unsigned n=0;n<sizeof(families)/sizeof(families[0]);n++)if(starts(s,families[n]))return 1;
+    for(unsigned n=0;n<sizeof(names)/sizeof(names[0]);n++)if(!w32_strcmp(s,names[n]))return 1;
+    return 0;
+}
+/* Reverse classification uses the resolved address, including aliases and
+ * ordinal imports. Read only validated export ranges; never resolve/load a
+ * DLL here or disturb the loader's error. Unnamed ordinals are entry-only. */
+static const uint8_t *export_span(const struct pe_image *p,ULONG rva,ULONG bytes){
+    return rva<=p->size&&bytes<=p->size-rva?p->image+rva:0;
+}
+static int context_export(const struct pe_image *p,uintptr_t pc){
+    if(pc<(uintptr_t)p->image||pc-(uintptr_t)p->image>=p->size||!p->dirs[0].size)return -1;
+    const uint8_t *h=export_span(p,p->dirs[0].rva,40);if(!h)return -1;
+    ULONG nf=w32_u32(h+20),nn=w32_u32(h+24);
+    if(nf>p->size/4||nn>p->size/4)return -1;
+    const uint8_t *f=export_span(p,w32_u32(h+28),nf*4),
+        *names=export_span(p,w32_u32(h+32),nn*4),*ord=export_span(p,w32_u32(h+36),nn*2);
+    if(!f||!names||!ord)return -1;
+    int found=-1;
+    for(unsigned n=0;n<nn;n++){
+        ULONG index=w32_u16(ord+2*n),rva=w32_u32(names+4*n);
+        if(index>=nf||w32_u32(f+4*index)!=pc-(uintptr_t)p->image||rva>=p->size)continue;
+        char name[64];unsigned at=0;
+        while(at+1<sizeof(name)&&at<p->size-rva&&p->image[rva+at]){name[at]=p->image[rva+at];at++;}
+        if(at==p->size-rva||p->image[rva+at])continue;
+        name[at]=0;if(entry_only(name))return 1;found=0;
+    }
+    return found;
 }
 int w32_trace_active(void){return __atomic_load_n(&trace_state,__ATOMIC_RELAXED)==1;}
 static void send_trace(struct ciuki_w32_trace *r){
@@ -105,7 +165,10 @@ static int describe_import(void *opaque,const struct pe_import *i){
     if(i->name){
         token(d->symbol,sizeof(d->symbol),i->name);
         d->words=signature(i->module,i->name,&d->known);
+        d->entry_only=entry_only(i->name);
     }else{
+        d->ordinal=1;
+        d->entry_only=1; /* Unknown ordinal calling/context convention. */
         d->symbol[0]='#';unsigned at=1;
         for(int shift=12;shift>=0;shift-=4)d->symbol[at++]="0123456789abcdef"[(i->ordinal>>shift)&15];
     }
@@ -163,6 +226,9 @@ void w32_trace_bound(struct w32_loader *l,struct w32_module *m){
         for(struct w32_module *dep=l->modules;dep;dep=dep->next){
             uintptr_t base=(uintptr_t)dep->pe.image;
             if(pc<base||pc-base>=dep->pe.size)continue;
+            int policy=context_export(&dep->pe,pc);
+            if(policy>0)d->entry_only=1;
+            else if(!policy&&d->ordinal)d->entry_only=0;
             for(unsigned s=0;s<dep->pe.section_count;s++){
                 const struct pe_section *section=&dep->pe.sections[s];
                 if(pc-base>=section->rva&&pc-base-section->rva<section->span&&
@@ -182,58 +248,77 @@ void w32_trace_drop(struct w32_loader *l,struct w32_module *m){
         l->services->free(l->services->opaque,g,sizeof(*g)+g->count*sizeof(struct trace_import));
     }
 }
-static struct trace_thread *thread_state(struct w32_teb *teb,int create){
-    uintptr_t id=(uintptr_t)teb;
-    if(!id)return 0;
-    for(unsigned i=0;i<TRACE_THREADS;i++)if(__atomic_load_n(&trace_threads[i].teb,__ATOMIC_ACQUIRE)==id){
-        struct trace_thread *t=&trace_threads[i];
-        if(t->tid!=(uintptr_t)teb->ClientId.UniqueThread){
-            /* The kernel reused a dead thread's TEB address. No old return
-             * can execute; recycle only its bounded observer allocation. */
-            if(t->calls)t->services->free(t->services->opaque,t->calls,TRACE_DEPTH*sizeof(*t->calls));
-            t->calls=0;t->services=0;t->depth=t->guard=0;t->tid=(uintptr_t)teb->ClientId.UniqueThread;
-        }
-        return t;
-    }
-    if(create)for(unsigned i=0;i<TRACE_THREADS;i++){
+#ifdef W32_HOST_MODEL
+/* Native model cannot dereference a PE32 thunk's truncated host pointer. */
+int w32_trace_import_entry_only(struct w32_loader *l,struct w32_module *m,ULONG iat){
+    for(struct trace_group *g=trace_groups;g;g=g->next)if(g->loader==l&&g->module==m)
+        for(unsigned n=0;n<g->count;n++)if(g->imports[n].iat==iat)return g->imports[n].entry_only;
+    return -1;
+}
+#endif
+static struct trace_stack *stack_state(struct w32_teb *teb,int create){
+    uintptr_t base=(uintptr_t)teb->Tib.StackBase;
+    if(!base)return 0;
+    for(unsigned i=0;i<TRACE_STACKS;i++)if(__atomic_load_n(&trace_stacks[i].base,__ATOMIC_ACQUIRE)==base)
+        return &trace_stacks[i];
+    if(create)for(unsigned i=0;i<TRACE_STACKS;i++){
         uintptr_t zero=0;
-        if(__atomic_compare_exchange_n(&trace_threads[i].teb,&zero,id,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){
-            trace_threads[i].tid=(uintptr_t)teb->ClientId.UniqueThread;return &trace_threads[i];
-        }
+        if(__atomic_compare_exchange_n(&trace_stacks[i].base,&zero,base,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))
+            return &trace_stacks[i];
     }
     return 0;
 }
 void w32_trace_thread_drop(struct w32_teb *teb){
-    /* Destructive observer teardown only, never a TLS detach notification. */
-    struct trace_thread *t=0;
-    for(unsigned i=0;i<TRACE_THREADS;i++)if(trace_threads[i].teb==(uintptr_t)teb){t=&trace_threads[i];break;}
-    if(!t)return;
-    if(t->calls)t->services->free(t->services->opaque,t->calls,TRACE_DEPTH*sizeof(*t->calls));
-    t->calls=0;t->services=0;
-    t->depth=t->guard=0;__atomic_store_n(&t->teb,0,__ATOMIC_RELEASE);
+    /* A thread's fibers may still resume elsewhere. Only process/loader
+     * teardown owns this storage, never a TEB lifecycle notification. */
+    (void)teb;
 }
 void w32_trace_loader_drop(struct w32_loader *l){
-    for(unsigned i=0;i<TRACE_THREADS;i++)if(trace_threads[i].teb&&trace_threads[i].services==l->services)
-        w32_trace_thread_drop((void *)trace_threads[i].teb);
+    for(unsigned i=0;i<TRACE_STACKS;i++){
+        struct trace_stack *t=&trace_stacks[i];
+        if(t->services!=l->services)continue;
+        if(t->calls)t->services->free(t->services->opaque,t->calls,TRACE_DEPTH*sizeof(*t->calls));
+        *t=(struct trace_stack){0};
+    }
+    /* Gate continuations remain immutable even if shadow metadata is gone.
+     * The OS reclaims these process-private words on address-space teardown. */
 }
 /* pushal, EFLAGS, target/descriptor, caller return address, arguments.
  * uintptr_t makes the same C helper testable natively; production is i386. */
 struct trace_regs {uintptr_t di,si,bp,sp,bx,dx,cx,ax,flags,target,ret;};
-static uintptr_t return_pc(void){
+static uintptr_t return_pc(unsigned index){
 #ifndef W32_HOST_MODEL
-    extern void w32_trace_return(void);
-    return (uintptr_t)w32_trace_return;
+    extern const uint8_t w32_trace_return_gates[];
+    return (uintptr_t)w32_trace_return_gates+index*W32_TRACE_GATE_BYTES;
 #else
-    return 0x1234; /* host structural oracle, never executed as code */
+    return 0x10000000u+index*W32_TRACE_GATE_BYTES; /* structural oracle */
 #endif
+}
+static int return_index(uintptr_t pc){
+    uintptr_t offset=pc-return_pc(0);
+    if(offset%W32_TRACE_GATE_BYTES||offset/W32_TRACE_GATE_BYTES>=
+       __atomic_load_n(&trace_return_count,__ATOMIC_ACQUIRE))return -1;
+    return (int)(offset/W32_TRACE_GATE_BYTES);
 }
 void w32_trace_enter_c(struct trace_regs *r){
     struct trace_import *d=(void *)r->target;
     r->target=(uintptr_t)d->target;
+    int context_api=d->entry_only; /* preclassified at binding, no runtime name walk */
+    /* A tail-forwarded context API must see its caller even after the
+     * window closes or shadow allocation fails. Continuations are exact
+     * and permanent; never make context safety depend on recording a line. */
+    if(context_api)for(int gate;(gate=return_index(r->ret))>=0;){
+        r->ret=__atomic_load_n(&trace_continuations[gate],__ATOMIC_ACQUIRE);
+        struct trace_stack *owner=stack_state(NtCurrentTeb(),0);
+        if(owner)for(unsigned n=0;n<owner->depth;n++)if(owner->calls[n].gate==(ULONG)gate){
+            for(unsigned k=n+1;k<owner->depth;k++)owner->calls[k-1]=owner->calls[k];
+            owner->depth--;break;
+        }
+    }
     if(!w32_trace_active())return;
     struct w32_teb *teb=NtCurrentTeb();
     ULONG saved=teb->LastErrorValue;
-    struct trace_thread *t=thread_state(teb,1);
+    struct trace_stack *t=stack_state(teb,1);
     if(!t){gap(2);teb->LastErrorValue=saved;return;}
     if(t->guard)return;
     t->guard=1;
@@ -250,7 +335,7 @@ void w32_trace_enter_c(struct trace_regs *r){
         /* A tail jump through an IAT reuses this very return slot; retain
          * its outer saved return. The inner return will visit both frames. */
         if(t->calls[n].base==base&&(t->calls[n].slot<slot||
-            (t->calls[n].slot==slot&&r->ret!=return_pc())))continue;
+            (t->calls[n].slot==slot&&return_index(r->ret)<0)))continue;
         if(kept!=n)t->calls[kept]=t->calls[n];kept++;
     }
     t->depth=kept;
@@ -275,9 +360,6 @@ void w32_trace_enter_c(struct trace_regs *r){
      * must remain the real caller PC, including a continued RaiseException.
      * Void/non-returning context APIs get entry + SEH records, not a fake
      * return value or an observable trampoline PC in the supplied CONTEXT. */
-    int context_api=!w32_strcmp(d->symbol,"RtlCaptureContext")||!w32_strcmp(d->symbol,"RtlRaiseException")||
-        !w32_strcmp(d->symbol,"RtlUnwind")||!w32_strcmp(d->symbol,"NtContinue")||
-        !w32_strcmp(d->symbol,"KiUserExceptionDispatcher");
     a.value[13]=(ULONG)context_api;
     send_trace(&a);
     if(!w32_stricmp(d->module,"user32.dll")&&
@@ -287,34 +369,30 @@ void w32_trace_enter_c(struct trace_regs *r){
     }
     if(context_api||!w32_trace_active()){
         t->depth--;
-        /* A caller-context API reached by a tail jump must see the real
-         * original caller too, rather than a pending outer trace return. */
-        if(context_api)while(r->ret==return_pc()){
-            unsigned n=t->depth;
-            while(n&&(t->calls[n-1].base!=base||t->calls[n-1].slot!=slot))n--;
-            if(!n)break;
-            r->ret=t->calls[--n].ret;
-            for(unsigned k=n+1;k<t->depth;k++)t->calls[k-1]=t->calls[k];
-            t->depth--;
-        }
         t->guard=0;teb->LastErrorValue=saved;return;
     }
-    r->ret=return_pc();
+    ULONG gate=__atomic_load_n(&trace_return_count,__ATOMIC_RELAXED);
+    while(gate<W32_TRACE_RETURNS&&!__atomic_compare_exchange_n(&trace_return_count,&gate,gate+1,0,
+          __ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){}
+    if(gate==W32_TRACE_RETURNS){t->depth--;gap(2);}
+    else{
+        call->gate=gate;
+        __atomic_store_n(&trace_continuations[gate],r->ret,__ATOMIC_RELEASE);
+        r->ret=return_pc(gate);
+    }
     t->guard=0;teb->LastErrorValue=saved;
 }
 void w32_trace_leave_c(struct trace_regs *r){
     struct w32_teb *teb=NtCurrentTeb();
-    struct trace_thread *t=thread_state(teb,0);
-    /* Only returns installed after a frame was saved can reach this entry. */
+    ULONG gate=(ULONG)r->target;
+    /* Every installed gateway carries a unique, never-reused index. The
+     * exact continuation is independent of TEB and optional shadow frames. */
+    r->target=__atomic_load_n(&trace_continuations[gate],__ATOMIC_ACQUIRE);
+    struct trace_stack *t=stack_state(teb,0);
     if(!t||!t->depth)return;
-    uintptr_t sp=(uintptr_t)&r->ret;
-#ifdef W32_HOST_MODEL
-    sp+=sizeof(uintptr_t); /* native structural calls reuse the entry frame */
-#endif
-    unsigned index=t->depth;uintptr_t closest=0;
-    for(unsigned n=0;n<t->depth;n++)if(t->calls[n].base==(uintptr_t)teb->Tib.StackBase&&
-        t->calls[n].slot<sp&&t->calls[n].slot>=closest){index=n;closest=t->calls[n].slot;}
-    if(index==t->depth)return; /* only a saved, matching stack installs this return */
+    unsigned index=t->depth;
+    for(unsigned n=0;n<t->depth;n++)if(t->calls[n].gate==gate){index=n;break;}
+    if(index==t->depth)return; /* exact continuation already restored */
     struct trace_call call=t->calls[index];
     unsigned kept=0;
     for(unsigned n=0;n<t->depth;n++){

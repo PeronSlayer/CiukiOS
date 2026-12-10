@@ -346,10 +346,13 @@ static void bounded_import_trace(void){
     r.event=CIUKI_W32_TRACE_ENTER;r.symbol[2]='\n';memcpy(a.payload,&r,sizeof(r));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     memset(r.symbol,'x',sizeof(r.symbol));memcpy(a.payload,&r,sizeof(r));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="#0012"};
-    while(s->trace_count<CIUKI_W32_TRACE_LIMIT){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);}
+    /* The limit notice consumes line 4096; every event shares this budget. */
+    unsigned trace_lines=s->trace_count;
+    while(s->trace_count<CIUKI_W32_TRACE_LIMIT-1){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);CHECK(strstr(diagnostic_log,"[win32] trace "));trace_lines++;}
     diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_OFF&&strstr(diagnostic_log,"event=limit records=4096\n"));
+    CHECK(++trace_lines==CIUKI_W32_TRACE_LIMIT&&s->trace_count==trace_lines);
     for(unsigned n=0;n<10;n++){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]);}
-    r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&s->trace_count==4097);
+    r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&s->trace_count==4096);
     g_ticks=saved_ticks;destroy_win32(p);diagnostic_log[0]=0;
     t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
     trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
