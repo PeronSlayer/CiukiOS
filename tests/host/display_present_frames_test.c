@@ -2848,6 +2848,28 @@ static void wormsflick_round2(void)
 #ifndef DISPLAY_FRAMES_MAIN
 #define DISPLAY_FRAMES_MAIN main
 #endif
+static void modeseam_indexed(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    dac_error=0;dac_nested=false;
+    struct ciuki_w32_display_args q=palette_call(&game_thread,0,256,0xffffff);
+    assert(!q.error && dac_table[0]==255 && dac_table[2]==255);
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_COMPOSE,.first=W32_DISPLAY_BLACK,
+        .pid=other.pid,.token=held.token,.generation=held.generation};
+    frame_running=true;w32_display_call(&desk_thread,&q);assert(q.error==EBUSY);frame_running=false;
+    q.error=q.result=0;w32_display_call(&desk_thread,&q);
+    assert(!q.error && q.result && blacked && suspended && !composing);
+    for(unsigned i=0;i<sizeof(dac_table);i++)assert(!dac_table[i]);
+    const struct fb_device *fb=fbdev_get();
+    for(unsigned y=0;y<fb->height;y++)for(unsigned x=0;x<fb->width;x++)assert(!fb->mapped[y*fb->pitch+x]);
+    q=palette_call(&game_thread,0,1,0x123456);assert(q.error==EAGAIN);
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_COMPOSE,
+        .pid=other.pid,.token=held.token,.generation=held.generation};
+    w32_display_call(&desk_thread,&q);assert(!q.error && !blacked && dac_table[0]==255);
+    unlease();lease_extra=0;
+    puts("PASS fx-modeseam indexed black: bright entry zero, busy frame retry, zeroed DAC and scanout, palette writes fenced, application palette resumed");
+}
 int DISPLAY_FRAMES_MAIN(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -2890,6 +2912,7 @@ int DISPLAY_FRAMES_MAIN(int argc, char **argv)
     wormsflick_frames();
     wormsflick_round2();
     costs(false);
+    modeseam_indexed();
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;
 }

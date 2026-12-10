@@ -432,10 +432,7 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) return 1;
-    if (d->v3_lease_cds) return desk_lease_same_app(d,i,d->v3_lease_pid);
-    int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
-    if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
-    return desk_same_app_thread(d,i,holder);
+    return desk_lease_same_app(d,i,d->v3_lease_pid);
 }
 void desk_focus(struct desktop *d, int i)
 {
@@ -1518,6 +1515,7 @@ static const char *lease_cover_why(const struct desktop *d, int i)
 static const char *lease_route_why(const struct desktop *d, int *target, int *cover)
 {
     *target=-1; *cover=0;
+    if (d->v3_mode_hold_until) return "mode-change";
     if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_pid) return "no-lease";
     if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
     const struct desk_client *f=&d->clients[d->focus];

@@ -6213,7 +6213,7 @@ static void pointer_track_state(struct desktop *d)
      * while the lease route carries the mouse, mouse_x/mouse_y are where
      * the route was armed, and the pointer appeared there (the centre) for
      * a turn before the tracker moved it to where the mouse is. */
-    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && lp->generation && (lp->shown || lp->wanted) && lp->tracked &&
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed && !d->v3_mode_hold_until) && lp->generation && (lp->shown || lp->wanted) && lp->tracked &&
         d->input_sequence && !d->power.state) {
         struct desk_box lc=lp->clip;
         if (!(v && v->pid==d->v3_lease_pid && (v->v3_pointer&DESK_V3_CLIP) && !desk_intersect(v->v3_clip,lp->clip,&lc))) {
@@ -6447,7 +6447,7 @@ static void lease_pointer_publish(struct desktop *d, const struct desk_cursor_ra
  * input.c. */
 static int lease_pointer_screen(const struct desktop *d, struct desk_box *out)
 {
-    if ((d->v3_lease_state!=1 || d->v3_lease_composed) || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    if ((d->v3_lease_state!=1 || d->v3_lease_composed || d->v3_mode_hold_until) || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
     uint32_t scale=1;
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *c=&d->clients[k];
@@ -6499,8 +6499,13 @@ static void lease_pointer_record(struct desktop *d)
         if (d->clients[k].pid==lp->pid && d->clients[k].version!=DESK_V3_VERSION) d->clients[k].cursor_serial=0;
     memset(lp,0,sizeof(*lp));
 }
+void desk_lease_pointer_retire(struct desktop *d)
+{
+    if (d->lease_pointer.generation) lease_pointer_record(d);
+}
 void desk_lease_pointer_tick(struct desktop *d)
 {
+    if (d->v3_mode_hold_until) return;
     struct desk_lease_pointer *lp=&d->lease_pointer;
     uint32_t generation=(d->v3_lease_state==1 && !d->v3_lease_composed) && d->v3_lease_pid ? d->v3_lease_tuple.generation : 0;
     if (lp->generation && lp->generation!=generation) {
@@ -6627,6 +6632,7 @@ static void lease_pointer_tick_resend(struct desktop *d)
 }
 void desk_lease_pointer_turn(struct desktop *d)
 {
+    if (d->v3_mode_hold_until) return;
     lease_pointer_tick_resend(d);
     pointer_track_state(d);
 }

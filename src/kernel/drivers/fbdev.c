@@ -2639,6 +2639,64 @@ static int change_window_fit(const struct fb_device *next)
     return 0;
 }
 
+static bool stopped_frame_idle(int handle,gen_t generation)
+{
+    return changing && device.handle==handle && device.generation==generation &&
+        !device.present && !device.mapped && !acceleration && !accel_inflight && !drawing;
+}
+static bool stopped_extra_idle(int handle,gen_t generation)
+{
+    (void)handle;(void)generation;
+    return changing && !device.present && !device.mapped && !acceleration && !accel_inflight && !drawing;
+}
+int fbdev_change_reserve(uint32_t bytes,const struct fb_device *scanout,bool expand)
+{
+    if (!changing || device.present || device.mapped || device.windowed ||
+        aperture_phase!=APERTURE_NONE || acceleration || accel_inflight || drawing) return -EBUSY;
+    if (bytes<device.size) bytes=device.size;
+    if (bytes>UINT32_MAX-device.phys) return -EINVAL;
+    if (!scanout || !scanout->width || !scanout->height ||
+        (scanout->bpp!=8 && scanout->bpp!=16 && scanout->bpp!=24 && scanout->bpp!=32)) return -EINVAL;
+    uint64_t row=(uint64_t)scanout->width*(scanout->bpp/8);
+    if (row>scanout->pitch || (uint64_t)(scanout->height-1)*scanout->pitch+row>bytes) return -EINVAL;
+    int e=0;
+    if (bytes>device.size && expand) {
+        gen_t next;
+        e=registry_replace_mmio(device.handle,device.generation,device.phys,device.phys+bytes,"fbdev",&next);
+        if (e) return e;
+        device.generation=next;device.size=bytes;
+        e=registry_activate(device.handle,device.generation);
+        if (!e) e=registry_quiesce(device.handle,device.generation,stopped_frame_idle);
+        if (e) return e;
+    }
+    struct fb_device span=device;span.size=bytes;
+    e=change_window_fit(&span);
+    if (e) return e;
+    int extra=-1;gen_t extra_generation=0;
+    if (bytes>device.size) {
+        /* Preflight still names the old framebuffer generation. Clear the
+         * extension under a temporary claim, then let its provider acquire
+         * that span through its ordinary entry protocol. */
+        extra=registry_claim(RES_MMIO,device.phys+device.size,device.phys+bytes,"fbdev-neutral",false);
+        if (extra<0) return extra;
+        extra_generation=registry_get((unsigned)extra)->generation;
+        e=registry_activate(extra,extra_generation);
+        if (e) { registry_quarantine(extra,extra_generation);return e; }
+    }
+    void *neutral=vmm_replace_framebuffer(change_window,change_capacity,device.phys,bytes);
+    if (!neutral) e=-ENOMEM;
+    else {
+        for (unsigned y=0;y<scanout->height;y++) memset((uint8_t *)neutral+y*scanout->pitch,0,(size_t)row);
+        framebuffer_write_drain();
+        vmm_revoke_mmio(neutral,bytes);
+    }
+    if (extra>=0) {
+        int released=registry_quiesce(extra,extra_generation,stopped_extra_idle);
+        if (!released) released=registry_release(extra,extra_generation);
+        if (released) {registry_quarantine(extra,extra_generation);e=released;}
+    }
+    return e;
+}
 int fbdev_change_commit(const struct fb_device *next)
 {
     if (aperture_phase != APERTURE_NONE) return -EBUSY;

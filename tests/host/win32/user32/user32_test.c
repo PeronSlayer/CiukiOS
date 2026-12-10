@@ -642,6 +642,7 @@ static BOOL lease_555;
 /* Fake desktop lease: GRANTED (state 1) carries the full 72-byte tuple. */
 static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
                         DWORD h, DWORD bpp) {
+  extern int modeseam_inventory;
   if(fslife_client_mode)fslife_client_mode(state==1);
   CHECK(in_tail - in_head < 256);
   struct ciuki_message *m = &incoming[in_tail++ % 256];
@@ -655,6 +656,7 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
     DWORD tuple[13] = {++lease_token, ++lease_generation, 7, 1, w, h, pitch,
                        pitch * h, bpp == 8 ? 4 : bpp == 16 ? (lease_555 ? 3 : 2) : 1, 800, 600,
                        32, 0};
+    if(modeseam_inventory){tuple[9]=w;tuple[10]=h;tuple[11]=bpp;}
     memcpy(words + 5, tuple, sizeof(tuple));
   }
   for (UINT i = 0; i < 18; i++)
@@ -1213,6 +1215,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
+    extern int modeseam_inventory;
+    if(modeseam_inventory){info->mode_count=3;info->modes[2]=(struct ciuki_display_mode){3,1024,768,16,2048,1,0};}
     if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
       info->width = display_override[0];
       info->height = display_override[1];
@@ -9218,6 +9222,7 @@ static void test_creation_round_trips(void) {
   CHECK(!u32_sync_deferred);
   puts("PASS fx-w32first dialog creation: complete ALLOC records, one directory update per control before WM_INITDIALOG");
 }
+#include "modeseam_test.inc"
 static void run(void) {
   win98_text_surface();
   puts("STEP init");
@@ -9385,6 +9390,7 @@ static void run(void) {
   test_glerror();
   test_startup_console_cost();
   test_q3load_console();
+  test_modeseam_calls();
   test_quake3();
   test_hltrain();
   test_demoshield_screen_dc();

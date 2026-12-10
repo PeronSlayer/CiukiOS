@@ -119,6 +119,11 @@ int fbdev_change_recover_begin(void);
 const char *fbdev_display_reset_access(void);
 int fbdev_change_reset_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
+/* Reserve and clear a stopped scanout span before programming its next mode.
+ * Temporary kernel alias only; no presentation authority is published.
+ * expand=false preserves a provider preflight's generation: any extra span
+ * is claimed only for the clear and released before that provider enters. */
+int fbdev_change_reserve(uint32_t bytes, const struct fb_device *scanout, bool expand);
 /* KMS console publication. Keeps the bound accelerator and its device
  * leases; stops CPU drawing across upstream hotplug/lastclose/modesets.
  * A same-task presenter section may borrow the exclusion. The supplied

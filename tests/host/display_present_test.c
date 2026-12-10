@@ -63,6 +63,7 @@ bool w32_service_desktop_client(struct process *p,uint32_t pid){assert(pid!=nati
 bool display_fullscreen_active(void){return false;}
 int display_worker_start(void){return 0;}
 void fbdev_cursor_hide(void){assert(suspended || desktop_reaped || !grant_available);}
+int fbdev_present_black(void){assert(suspended);return 0;}
 void display_present_returned(void){returns++;}
 int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     assert(p==&desktop&&delegated);mode_calls++;
@@ -359,19 +360,27 @@ static void hardware_gamma(void){
     q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;
     w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==2);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !memcmp(scanout,expected,sizeof(scanout)));
+    q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=W32_DISPLAY_BLACK;
+    w32_display_call(&dt,&q);assert(!q.error && blacked && suspended && !composing);
+    for(unsigned i=0;i<sizeof(hw_gamma_bgr0);i++)assert(!hw_gamma_bgr0[i]);
+    assert(!display_present_cursor_admit(desktop.pid,a.generation));
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(q.error==EAGAIN);
+    q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);
+    assert(!q.error && !blacked && suspended && hw_gamma_bgr0[2]==255 && hw_gamma_calls==4);
+    puts("PASS fx-modeseam hardware gamma: bright zero entry blackened during hold, writers/cursor fenced, application ramp restored on resume");
     assert(display_present_revoke_kernel()==1);complete();
     /* A new grant: the mode's own colormap, software correction again. */
     a=grant_args();a.scale=1;a.surface=(struct ciuki_present_surface){7,5,7*4+3,(7*4+3)*5,CIUKI_PRESENT_XRGB8888};
     w32_display_call(&dt,&a);assert(!a.error && !gamma_hw);
     q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;
-    w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==2);
+    w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==4);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error);
     assert(!cvp_surface_blit(&a.surface,user,palette,&ramp,&f,1,NULL,expected,sizeof(scanout)));
     assert(!memcmp(scanout,expected,sizeof(scanout)));
     /* Refused by the provider: an error, the software ramp stays. */
     hw_gamma_result=-EOPNOTSUPP;
     q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
-    w32_display_call(&gt,&q);assert(q.error==EOPNOTSUPP && !q.result && hw_gamma_calls==3 && !gamma_hw);
+    w32_display_call(&gt,&q);assert(q.error==EOPNOTSUPP && !q.result && hw_gamma_calls==5 && !gamma_hw);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !memcmp(scanout,expected,sizeof(scanout)));
     hw_gamma_result=0;
     /* The record rule: FIRST is 0 or HARDWARE, COUNT is zero. */
@@ -548,7 +557,8 @@ static void composition_tests(void)
         unsigned modes=mode_calls;
         q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
         assert(ciuki_w32_display_record_valid(&q));
-        q.first=2;assert(!ciuki_w32_display_record_valid(&q));q.first=1;
+        q.first=W32_DISPLAY_BLACK;assert(ciuki_w32_display_record_valid(&q));
+        q.first=3;assert(!ciuki_w32_display_record_valid(&q));q.first=1;
         q.address=1;assert(!ciuki_w32_display_record_valid(&q));q.address=0;
         w32_display_call(&gt,&q);assert(q.error==EPERM && !composing);
         q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;q.token++;

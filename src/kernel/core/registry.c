@@ -256,6 +256,33 @@ int registry_mmio_partition(int h, gen_t generation, uint32_t first, uint32_t en
     return 0;
 }
 
+int registry_mmio_join(const int pieces[3],const gen_t generations[3],int *handle,gen_t *generation)
+{
+    if (!pieces || !generations || !handle || !generation) return -EINVAL;
+    uint32_t flags=irq_save(),start=0,end=0;int first=-1;unsigned count=0;
+    for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+        int h=pieces[i];
+        if (!matches(h,generations[i]) || res[h].type!=RES_MMIO || res[h].shareable ||
+            res[h].state!=RS_QUIESCING || !idle_proven[h] || mmio_view_pins[h] ||
+            (count && (res[h].start!=end || !same_owner(res[h].owner,res[first].owner)))) {
+            irq_restore(flags);return -EINVAL;
+        }
+        if (!count) {first=h;start=res[h].start;}
+        end=res[h].end;count++;
+    }
+    if (!count) {irq_restore(flags);return -EINVAL;}
+    gen_t fresh=gen_alloc();
+    if (!fresh) {irq_restore(flags);return -ENOSPC;}
+    char owner[OWNER_BYTES];ksync_copy_text(owner,sizeof(owner),res[first].owner);
+    for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+        unsigned h=(unsigned)pieces[i];res[h].state=RS_RELEASED;
+        idle_proven[h]=false;takeover_owner[h][0]=0;takeover_revision[h]++;
+    }
+    ksync_copy_text(res_owner[first],OWNER_BYTES,owner);
+    res[first]=(struct resource){RES_MMIO,start,end,res_owner[first],fresh,RS_CLAIMED,false};
+    counters.releases+=count;counters.claims++;counters.live-=count-1;inventory_generation++;
+    *handle=first;*generation=fresh;irq_restore(flags);return 0;
+}
 int registry_quarantine(int h, gen_t generation)
 {
     uint32_t f = irq_save();

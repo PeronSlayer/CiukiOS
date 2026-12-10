@@ -316,6 +316,26 @@ int main(void)
     assert(!savage_display_set_mode(0x105));assert(!savage_display_lfb(&lfb) && lfb.bpp==32 && lfb.width==800);
     assert(!savage_display_end());savage_display_complete(true);all_released();assert(revoke_calls>=4);
     puts("Runtime Savage DDX: resource-backed ScreenInit/SwitchMode/VT restore, BIOS enumeration and 16/32-bpp LFB PASS");
+    /* A published Win32 lease reborrows the current stopped generation and
+     * switches without end/ScreenInit or replacing its desktop snapshot. */
+    reset_platform();f=initial();
+    assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));
+    struct fb_device seam;
+    assert(!savage_display_publish(&seam));
+    current_fb=seam;current_fb.handle=0;current_fb.generation=44;current_fb.size=f.size;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+f.size;
+    int seam_error=savage_display_set_mode(0x105);
+    if(seam_error){printf("fx-modeseam published switch error=%d\n%s",seam_error,klog_text);abort();}
+    assert(desktop.mode_id==f.mode_id);
+    assert(!savage_display_publish(&seam) && seam.width==800 && seam.bpp==32);
+    current_fb=seam;current_fb.handle=0;current_fb.generation=45;current_fb.size=f.size;
+    ledger[0].generation=45;ledger[0].end=ledger[0].start+f.size;
+    assert(!savage_display_set_mode(0x111) && desktop.mode_id==f.mode_id);
+    assert(!savage_display_publish(&seam) && seam.width==640 && seam.bpp==16);
+    current_fb=seam;current_fb.handle=0;current_fb.generation=46;current_fb.size=f.size;
+    ledger[0].generation=46;ledger[0].end=ledger[0].start+f.size;
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    puts("PASS fx-modeseam Savage published lease: fresh stopped generations, 640x480x16 -> 800x600x32 -> 640x480x16, original desktop snapshot retained");
     /* fx-gpuhist round 27 (lead decision 5): a 32K-colour mode (0x131, 640x400 RGB 5-5-5) is the DDX's depth 15, as
      * xf86-video-savage 2.3.9 offers it: 16 bits per pixel in memory, CR67 "15bpp" (SavageModeInit 0x20, 0x30 on the
      * mobile series), and the published scanout carries the X1R5G5B5 layout fbdev and the 3D families convert to */

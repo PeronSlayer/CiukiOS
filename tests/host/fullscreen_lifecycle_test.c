@@ -10,6 +10,7 @@ extern int display_present_drm_control(void *,uint32_t,struct ciuki_w32_render3d
     int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *));
 static struct fslife_model *model;
 static unsigned model_sets;
+static uint16_t model_target;
 static uint8_t *padding;
 static unsigned padding_bytes;
 static void padding_unchanged(void)
@@ -21,22 +22,22 @@ static void padding_unchanged(void)
 static void *model_mapping(void *p,uint32_t cap,uint32_t phys,uint32_t bytes)
 { (void)p;(void)cap;(void)phys;assert(bytes<=model->pitch*model->height);return model->pixels; }
 static bool model_supported(const struct fb_device *fb,uint16_t id)
-{ (void)fb;return id==0x111; }
+{ (void)fb;return id==0x111 || id==0x114; }
 static int model_prepare(const struct fb_device *fb,uint16_t id)
 { assert(fb && model_supported(fb,id));return 0; }
 static int model_begin(uint16_t id)
-{ assert(id==0x111 && suspended && switching);model_sets++;return model->mode(1); }
+{ assert((id==0x111 || id==0x114) && suspended && switching);model_target=id;model_sets++;return model->mode(1); }
 static int model_end(void)
 { assert(suspended && switching);model_sets++;return model->mode(0); }
 static void model_complete(bool recovered) { assert(recovered); }
 static int model_publish(struct fb_device *fb)
 {
     *fb=device;
-    fb->mode_id=0x111;fb->present=true;fb->mapped=model->pixels;
+    fb->mode_id=model_target;fb->present=true;fb->mapped=model->pixels;
     return 0;
 }
 static const struct display_mode_provider real_modes={.supported=model_supported,.prepare=model_prepare,
-    .begin=model_begin,.end=model_end,.complete=model_complete,.publish=model_publish};
+    .begin=model_begin,.set_mode=model_begin,.end=model_end,.complete=model_complete,.publish=model_publish};
 static int model_kms_set(uint16_t id,uint32_t rate)
 {
     assert(!rate && suspended && switching);
@@ -78,6 +79,8 @@ static void family_cycle(bool reuse)
     device.blue_pos=0;device.rsvd_size=model->bpp==16?0:8;device.rsvd_pos=model->bpp==16?0:24;
     g_boot.display.modes[0]=(struct ciuki_boot_display_mode){0x118,device.width,device.height,device.bpp,device.pitch,1,0};
     g_boot.display.modes[1]=g_boot.display.modes[0];g_boot.display.modes[1].id=0x111;
+    g_boot.display.modes[2]=g_boot.display.modes[1];g_boot.display.modes[2].id=0x114;
+    g_boot.display.mode_count=3;
     replace_hook=model_mapping;
     provider_override=reuse?NULL:&real_modes;
     if(!reuse && !strcmp(model->family,"intel2d"))kms=&real_kms;
@@ -103,16 +106,40 @@ static void family_cycle(bool reuse)
             assert(!display_present_drm_control(model,other.pid,&r,NULL,0,model_present));
             assert(suspended && display_present_active() && model_sets==sets+!reuse);
         }
+        /* fx-modeseam: a mode-to-mode request and a release/hide gap on
+         * every actual family's callbacks and VRAM. IDs are fixture aliases;
+         * exact boot-162 dimensions are covered by modeseam_test.c. */
+        unsigned extra=0;
+        for(unsigned change=0;change<2;change++) {
+            uint32_t old=a.token,old_generation=a.generation;
+            if(change){
+                struct ciuki_w32_display_args hold={.action=W32_DISPLAY_COMPOSE,.first=W32_DISPLAY_BLACK,
+                    .pid=other.pid,.token=a.token,.generation=a.generation};
+                assert(!w32_display_call(&t,&hold) && !hold.error && hold.result && suspended);
+                pixels(0);g_ticks+=1147;
+            }
+            a=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,
+                .mode=change?0x111:0x114,.token=old,.generation=old_generation,.scale=1,
+                .surface={device.width,device.height,device.width*(device.bpp/8),device.width*device.height*(device.bpp/8),
+                    model->bpp==16?CIUKI_PRESENT_RGB565:CIUKI_PRESENT_XRGB8888}};
+            assert(!w32_display_call(&t,&a) && !a.error && a.result && a.token!=old && suspended);
+            extra+=!reuse;assert(model_sets==sets+!reuse+extra);pixels(0);
+            assert(display_present_drm_control(model,other.pid,&r,NULL,0,model_present)==-EACCES);
+            r.token=a.token;r.generation=a.generation;
+            assert(!display_present_drm_control(model,other.pid,&r,NULL,0,model_present));pixels(0x32cf);
+        }
         a.action=W32_DISPLAY_REVOKE;
         assert(!w32_display_call(&t,&a) && !a.error && a.result);
         assert(!display_present_active() && !suspended && device.mode_id==0x118 && frame_black());pixels(0);
-        assert(model_sets==sets+2*!reuse && !switches);
+        assert(model_sets==sets+2*!reuse+extra && !switches);
         assert(display_present_drm_control(model,other.pid,&r,NULL,0,model_present)==-EACCES);
         display_frame_complete(device.generation,true);
     }
     replace_hook=NULL;
     printf("PASS fx-fslife actual family=%s path=%s: black VRAM, 32 retained driver frames, Alt-Tab/regrant/quit, stale-token refusal\n",
            model->family,reuse?"same-layout-binding-error":"driver-callbacks");
+    printf("PASS fx-modeseam actual family=%s path=%s: 2 replacements, %u programming calls, 0 desktop composes, black VRAM, old tuples refused\n",
+           model->family,reuse?"same-layout-binding-error":"driver-callbacks",reuse?0u:2u);
 }
 int main(int argc,char **argv)
 {

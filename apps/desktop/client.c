@@ -110,6 +110,7 @@ static int window_by_id(const struct desktop *, uint32_t);
 static void session_answer(struct desktop *, int, uint32_t, uint32_t);
 static void session_send_end(struct desktop *, int, int);
 static void v3_lease_event(struct desktop *, int, unsigned);
+static void v3_pointer_unclip(struct desktop *);
 static int lease_request(struct desktop *, int, const struct desk_packet *);
 static void v2_lease_refused(struct desktop *, int, const struct desk_packet *, int);
 static void session_pong(struct desktop *, int, uint32_t);
@@ -951,7 +952,11 @@ void desk_drop_client(struct desktop *d, int i)
     if (!c->v3_peer) {
         for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].v3_peer==(unsigned)i+1) desk_drop_client(d,j);
     }
-    if (d->v3_lease_window==c->window_id && c->window_id) desk_v3_revoke(d);
+    if (d->v3_lease_window==c->window_id && c->window_id) {
+        /* Destroying a renderer's carrier is not process exit. The kernel
+         * revokes on actual exit; a live peer can request its next mode. */
+        if (!c->v3_peer || desk_v3_mode_hold(d,1)) desk_v3_revoke(d);
+    }
     if(d->v3_outline_window==i+1) {
         desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
     }
@@ -983,6 +988,18 @@ void desk_drop_client(struct desktop *d, int i)
         if (back>=0 && back!=i) desk_focus(d,back);
     }
     int was_focused=d->focus==i, background_notice=c->notice_flash_ns!=0, popup=desk_noactivate(c);
+    if (was_focused && d->v3_lease_state==1 && c->pid==d->v3_lease_pid) {
+        /* DestroyWindow activates the surviving window directly. An
+         * intermediate focus(-1) falsely deactivated this application and
+         * restored the desktop during a renderer/carrier handover. */
+        int next=desk_next_window(d,i,pid,application);
+        for (int j=0;j<DESK_CLIENTS;j++) if (owner && d->clients[j].window_id==owner &&
+            d->clients[j].window && !d->clients[j].minimized) next=j;
+        if (desk_lease_same_app(d,next,pid)) {
+            c->minimized=2; /* a closing modal must not redirect activation */
+            desk_focus(d,next);
+        }
+    }
     if (d->focus == i) desk_focus(d, -1);
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     if (d->drag == i) { d->drag = -1; d->resize_edges=0; d->keyboard_geometry=0; }
@@ -7240,9 +7257,38 @@ static int lease_holder_presents(const struct desktop *d, const struct desk_clie
         !c->internal && c->v3_win32_tid && q->v3_win32_tid==c->v3_win32_tid;
 }
 #pragma weak desk_lease_compose_record
+#pragma weak desk_lease_pointer_retire
+int desk_v3_mode_hold(struct desktop *d, int released)
+{
+    if (d->v3_lease_state!=1 || !d->v3_present_pause) return -ENOSYS;
+    if (!d->v3_mode_hold_until) {
+        int error=d->v3_present_pause(d,W32_DISPLAY_BLACK);
+        if (error && error!=-EBUSY && error!=-EAGAIN) return error;
+        d->v3_mode_black_pending=error!=0;
+        uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
+        d->v3_mode_hold_until=now+(uint64_t)W32_DISPLAY_GRACE_MS*1000000ull;
+        if (desk_lease_pointer_retire) desk_lease_pointer_retire(d);
+        fprintf(stderr,"[win32] display transition=hold pid=%u token=%u cause=%s grace_ms=1500 mode_sets=0 desktop_composes=0\n",
+            d->v3_lease_pid,d->v3_lease_tuple.token,released ? "release" : "hide");
+    }
+    if (released) { d->v3_mode_released=1; v3_pointer_unclip(d); }
+    d->v3_lease_composed=0;
+    d->hw_cursor=d->hw_cursor_shown=d->cursor_valid=0;
+    d->cursor_loaded=DESK_CURSOR_COUNT;d->cursor_dirty=1;
+    return 0;
+}
 void desk_v3_present_update(struct desktop *d)
 {
     if (d->v3_lease_state!=1) return;
+    if (d->v3_mode_hold_until) {
+        uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
+        if (now>=d->v3_mode_hold_until) { desk_v3_revoke(d); return; }
+        if (d->v3_mode_black_pending) {
+            if (d->v3_present_pause(d,W32_DISPLAY_BLACK)) return;
+            d->v3_mode_black_pending=0;
+        }
+        if (d->v3_mode_released) return;
+    }
     lease_drawable_select(d);
     if (!d->v3_lease_drawable) return;
     int i=desk_window_slot(d,d->v3_lease_drawable);
@@ -7253,6 +7299,14 @@ void desk_v3_present_update(struct desktop *d)
      * frame until the application shows a GDI window or releases its
      * mode. Otherwise this tiny gap exposes the entire session desktop. */
     int visible=desk_scene_visible(d,c), pause=0;
+    if (!visible && d->v3_present_pause) {
+        (void)desk_v3_mode_hold(d,0);
+        return;
+    }
+    if (visible && d->v3_mode_hold_until) {
+        if (d->v3_present_pause(d,0)) return;
+        d->v3_mode_hold_until=0;
+    }
     for (int k=0;!pause && k<DESK_CLIENTS;k++) {
         const struct desk_client *q=&d->clients[k];
         if (k!=i && q->window_id!=d->v3_lease_window &&
@@ -7467,21 +7521,41 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
              * (Alt+Tab, Ctrl+Esc, another activation, the program's end)
              * still releases it at its own call site. */
             d->v3_revoke_keep_pointer=desk_pointer_input_foreground(d,i);   /* round 3: the holder's own thread input */
-            v3_revoke(d); if (d->v3_lease_state) error=d->v3_lease_state==3 ? -EIO : -EBUSY;
+            error=desk_v3_mode_hold(d,1);
+            if (!error) v3_lease_event(d,i,3);
+            else {
+                v3_revoke(d);
+                error=d->v3_lease_state ? (d->v3_lease_state==3 ? -EIO : -EBUSY) : 0;
+            }
         }
     }
     else if (d->v3_lease_state==3) error=-EIO; /* terminal recovery, not a prepare retry */
     else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
     else if (!desk_lease_same_app(d,d->focus,c->pid) || d->power.state || d->sh.user_gate || d->sh.levels ||
-             d->v3_lease_state) error=-EBUSY;
+             (d->v3_lease_state && (d->v3_lease_state!=1 || d->v3_lease_pid!=c->pid))) error=-EBUSY;
     else if (action==DESK_V3_LEASE_CARRIER &&
              !desk_v3_lease_carrier_valid(c->v3_style,c->owner_id)) error=-EINVAL;
     else if (!d->v3_lease) error=-ENOSYS;
     else {
+        int replacing=d->v3_lease_state==1;
+        int previous=replacing ? desk_window_slot(d,d->v3_lease_window) : -1;
         if (!++d->v3_lease_generation) ++d->v3_lease_generation;
         d->v3_lease_error=0;
+        d->v3_transition_sets=0;
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
-        if (!error) { c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
+        if (!error) {
+            if (replacing && desk_lease_pointer_retire) desk_lease_pointer_retire(d);
+            if (previous>=0 && previous!=i) {
+                d->clients[previous].v3_lease_wanted=0;
+                v3_lease_event(d,previous,3);
+            }
+            for (int k=0;k<DESK_CLIENTS;k++) d->clients[k].v3_cds_borrower=0;
+            d->v3_mode_hold_until=0; d->v3_mode_released=0; d->v3_mode_black_pending=0;
+            fprintf(stderr,"[win32] display transition=%s pid=%u window=%u call=%s lease_flags=%u size=%ux%ux%u mode=%u mode_sets=%u desktop_composes=0\n",
+                replacing ? "replace" : "enter",c->pid,c->window_id,
+                action==DESK_V3_LEASE_CARRIER ? "ChangeDisplaySettings" : "drawable-lease",p->flags,
+                p->width,p->height,p->bpp,d->v3_lease_tuple.mode,d->v3_transition_sets);
+            c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
             c->v3_lease_keep=(p->flags&DESK_V3_LEASE_KEEP_WINDOW)!=0;
             c->v3_lease_cds=action==DESK_V3_LEASE_CARRIER ? 2u : (p->flags&DESK_V3_LEASE_CDS)!=0;
             if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
@@ -7556,11 +7630,13 @@ static void v3_pointer_unclip(struct desktop *d)
  * choice its start made (lease_request's own release). */
 void desk_v3_revoke(struct desktop *d)
 {
+    d->v3_mode_hold_until=0; d->v3_mode_released=0; d->v3_mode_black_pending=0;
     if (d->v3_lease_state!=2) d->v3_revoke_keep_pointer=0;
     v3_revoke(d);
 }
 static void v3_revoke(struct desktop *d)
 {
+    d->v3_mode_hold_until=0; d->v3_mode_released=0; d->v3_mode_black_pending=0;
     if (!d->v3_lease_state) {
         d->v3_lease_pid=d->v3_lease_window=d->v3_lease_carrier=0;
         d->v3_lease_cds=d->v3_lease_composed=d->v3_lease_drawable=0;

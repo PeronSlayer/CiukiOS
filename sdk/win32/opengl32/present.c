@@ -140,11 +140,28 @@ static void gpu_window_release(struct gl_context *c) {
   if (c->gpu_window_state && user.gl_window) (void)user.gl_window(c->dc, 0, 0);
   c->gpu_window_state = c->gpu_window_handle = c->gpu_window_generation = 0;
 }
+static void display_call_record(const char *api,uintptr_t window,DWORD token,DWORD generation) {
+  char line[160],*p=line;
+  const char *names[]={"[wgl] display-call api="," hwnd="," token="," generation="};
+  DWORD values[]={(DWORD)window,token,generation};
+  for(unsigned i=0;i<4;i++) {
+    for(const char *q=names[i];*q && p<line+sizeof(line)-1;q++) *p++=*q;
+    if(!i){for(const char *q=api;*q && p<line+sizeof(line)-1;q++) *p++=*q;}
+    else {
+      char digits[10];unsigned n=0;DWORD v=values[i-1];
+      do{digits[n++]=(char)('0'+v%10);v/=10;}while(v);
+      while(n && p<line+sizeof(line)-1)*p++=digits[--n];
+    }
+  }
+  *p=0;gl_debug_write(line,(unsigned)(p-line));
+}
 void gl_release_present(struct gl_context *c) {
   bind_user();
   gpu_window_release(c);
-  if (c->leased_window && user.release)
+  if (c->leased_window && user.release) {
+    display_call_record("release-present",c->leased_window,0,0);
     user.release(c->leased_window);
+  }
   c->leased_window = 0;
   if (c->gamma_registered)
     gdi_gamma.presenter(FALSE);
@@ -282,6 +299,7 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
    * lease is no longer refused here; the family's DRM OPEN stays the
    * authority on the modes its owner qualifies for. */
   gl_mesa_lease_refusal=0;
+  if(c->leased_window!=values[2])display_call_record("mesa-lease",values[2],lease.token,lease.generation);
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,
       .width=lease.width,.height=lease.height,.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
@@ -474,6 +492,7 @@ BOOL gl_present(struct gl_context *c, int front) {
                    &lease) ||
         !lease.active)
       return 0;
+    if(first_lease)display_call_record("gdi-lease",window,lease.token,lease.generation);
     c->leased_window = window;
     if (first_lease) gl_hw_select(c);   /* fx-glqual: the lease mode's admission */
     if (lease.width != c->sw.width || lease.height != c->sw.height ||

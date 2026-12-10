@@ -990,6 +990,11 @@ int W32API LookupIconIdFromDirectory(const uint8_t *dir, BOOL icon) {
  * names convert, the rest moves by 32 and 64 bytes), then the Unicode call.
  * A DEVMODEA shorter than dmFields cannot convert and reports success. */
 LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWORD flags, void *param) {
+  extern int wsprintfA(char *,const char *,...);
+  char record[192];DWORD saved=GetLastError();
+  wsprintfA(record,"[user32] display-call api=ChangeDisplaySettingsExA flags=%u null=%u caller=%u tick_ms=%u phase=request",
+      flags,!mode,(DWORD)(uintptr_t)__builtin_return_address(0),GetTickCount());
+  u32_debug_line(record);SetLastError(saved);
   WCHAR name[64];
   if (device)
     u32_to_wide(name, 64, device, -1);

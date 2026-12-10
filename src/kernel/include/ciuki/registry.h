@@ -165,6 +165,11 @@ CKM_EXPORT int registry_quiesce(int handle, gen_t generation, registry_idle_proo
  * can then pass to fbdev without freeing unrelated BO backing. Refusal
  * leaves the original quiesced claim intact. Kernel-only ownership API. */
 CKM_EXPORT int registry_mmio_partition(int handle, gen_t generation, uint32_t first, uint32_t end, int pieces[3]);
+/* Inverse of partition: join up to three ordered, contiguous, same-owner
+ * QUIESCING exclusive MMIO pieces after all idle proofs/alias revocations.
+ * Atomically retains their union, returns one fresh CLAIMED generation.
+ * Empty pieces are -1. Failure preserves every piece and both outputs. */
+CKM_EXPORT int registry_mmio_join(const int pieces[3], const gen_t generations[3], int *handle, gen_t *generation);
 CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
 /* Explicit handoff of a stopped CPU access lease. The proof runs in thread
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named

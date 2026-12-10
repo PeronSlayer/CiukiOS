@@ -161,6 +161,7 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define mmio_view_pins fixture_mmio_view_pins
 #define mmio_view_matches fixture_mmio_view_matches
 #define registry_replace_mmio fixture_registry_replace_mmio
+#define registry_mmio_join fixture_registry_mmio_join
 #define registry_mmio_view_open fixture_registry_mmio_view_open
 #define registry_mmio_view_valid fixture_registry_mmio_view_valid
 #define registry_mmio_view_close fixture_registry_mmio_view_close
@@ -306,6 +307,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef mmio_view_pins
 #undef mmio_view_matches
 #undef registry_replace_mmio
+#undef registry_mmio_join
 #undef registry_mmio_view_open
 #undef registry_mmio_view_valid
 #undef registry_mmio_view_close

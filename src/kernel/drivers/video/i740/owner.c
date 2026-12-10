@@ -797,6 +797,14 @@ static int provider_set_mode(uint16_t mode)
 {
     const char *why;
     if(display_accel_disabled(&why))return -EOPNOTSUPP;
+    if(owner && owner->published){
+        const struct fb_device *f=fbdev_get();
+        if(!f || f->phys!=owner->borrowed.phys)return -EIO;
+        owner->borrowed.handle=f->handle;owner->borrowed.generation=f->generation;
+        int e=i740_ddx_reacquire(&owner->ddx,&owner->adapter,f,true);
+        if(e)return e;
+        owner->published=false;
+    }
     if(!frame_leased() || !owner->provider || owner->published || !owner->mode)return -EIO;
     const struct dos_video_mode *m=dos_video_mode(mode);
     if(!m || !dos_video_native_legacy(mode))return -EOPNOTSUPP;

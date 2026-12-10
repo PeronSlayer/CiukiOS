@@ -1003,12 +1003,20 @@ static int provider_begin(uint16_t mode)
 }
 static int provider_set_mode(uint16_t mode)
 {
+    if (published) {
+        const struct fb_device *f=fbdev_get();
+        if (!f || f->phys!=linear_phys) return -EIO;
+        frame_handle=f->handle; frame_generation=f->generation;
+        published=false;
+    }
     if (!ddx.lease || published) return -EIO;
     if (!dos_video_native_legacy(mode)) return -EOPNOTSUPP;
     if (!frame_leased()) return -EIO;
     linear_mode=0;
     int e=enter(mode); /* SwitchMode inside one layout, else CloseScreen + ScreenInit */
     if (e) { if (e!=-EOPNOTSUPP) strikes++; return e; }
+    if (!linear) linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
+    if (!linear) return -ENOMEM;
     linear_mode=mode;
     return 0;
 }

@@ -2667,6 +2667,27 @@ static void test_threaded_line(void)
     puts("shared threaded level IRQ: hold before EOI, two peers, last completion rearms once, stale tokens and removal PASS");
 }
 
+static void test_mmio_join(void)
+{
+    registry_init();
+    int h=registry_claim(RES_MMIO,0xd0000000,0xd0800000,"join",false),pieces[3],joined=-99;
+    CHECK(h>=0);gen_t g=registry_get((unsigned)h)->generation,gens[3],fresh=99;
+    CHECK(!registry_activate(h,g) && !registry_quiesce(h,g,idle_ok));
+    CHECK(!registry_mmio_partition(h,g,0xd0200000,0xd0400000,pieces));
+    for(unsigned i=0;i<3;i++){gens[i]=registry_get((unsigned)pieces[i])->generation;CHECK(!registry_activate(pieces[i],gens[i]));}
+    CHECK(registry_mmio_join(pieces,gens,&joined,&fresh)==-EINVAL && joined==-99 && fresh==99);
+    for(unsigned i=0;i<3;i++)CHECK(!registry_quiesce(pieces[i],gens[i],idle_ok));
+    gens[1]++;CHECK(registry_mmio_join(pieces,gens,&joined,&fresh)==-EINVAL);gens[1]--;
+    int reversed[3]={pieces[1],pieces[0],pieces[2]};gen_t reverse_gens[3]={gens[1],gens[0],gens[2]};
+    CHECK(registry_mmio_join(reversed,reverse_gens,&joined,&fresh)==-EINVAL);
+    CHECK(registry_claim(RES_MMIO,0xd0000000,0xd0800000,"intruder",false)==-EINVAL);
+    CHECK(!registry_mmio_join(pieces,gens,&joined,&fresh) && fresh!=gens[0]);
+    const struct resource *r=registry_get((unsigned)joined);
+    CHECK(r && r->start==0xd0000000 && r->end==0xd0800000 && r->state==RS_CLAIMED);
+    for(unsigned i=0;i<3;i++)CHECK(!registry_valid(pieces[i],gens[i]));
+    CHECK(!registry_activate(joined,fresh));release_active(joined);
+    puts("PASS fx-modeseam MMIO join: idle proofs, ordered contiguous ownership, stale generations, no release gap, fresh union claim");
+}
 int main(void)
 {
     memset(masked, true, sizeof(masked));
@@ -2676,6 +2697,7 @@ int main(void)
     test_boot_reservations();
     test_registry();
     test_mmio_partition();
+    test_mmio_join();
     test_stackprot();
     test_deadlines();
     test_sync();

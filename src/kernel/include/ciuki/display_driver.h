@@ -52,7 +52,9 @@ struct display_mode_provider {
     /* Actual component precision programmed and checked by begin for
      * indexed packed modes (6 or 8); unrelated to framebuffer bpp. */
     uint8_t indexed_dac_bits;
-    /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
+    /* Reprogram an existing lease without replacing its desktop snapshot.
+     * For a published Win32 lease fbdev_change_begin has stopped the engine:
+     * reacquire only the current stopped framebuffer, then publish again. */
     int (*set_mode)(uint16_t);
     /* Accept firmware-listed DOS packed tuples. The provider selects the
      * actual native/firmware path (DDX SwitchMode or KMS probed timings).

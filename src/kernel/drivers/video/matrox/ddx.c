@@ -429,6 +429,25 @@ static int mode_end(void)
 }
 static int mode_set(uint16_t number)
 {
+    if(published && detached && port){
+        /* Rebind the retained DDX under fresh claims, without LeaveVT. */
+        const struct fb_device *f=fbdev_get();
+        const struct resource *r=f && f->handle>=0 ? registry_get((unsigned)f->handle) : 0;
+        if(!f || f->present || f->phys!=frame_phys || !r || r->generation!=f->generation ||
+           r->type!=RES_MMIO || r->state!=RS_QUIESCING || r->start!=frame_phys ||
+           r->end-r->start<DOS_VBE_LEGACY_BYTES)return -EOPNOTSUPP;
+        frame_claim=f->handle;frame_gen=f->generation;
+        owner=&mode_engine;mode_engine.io=mode_io;mode_engine.cpu_safe=true;mode_engine.cursor_hidden=true;
+        int e=mode_release();
+        if(!e)e=video_release();
+        if(!e)e=mode_acquire();
+        if(!e){pci=mode_pci;regs=mode_regs;cursor=mode_cursor;cursor_page=mode_ram-4096;ram=mode_ram;e=video_acquire();}
+        if(!e)e=mga_port_rebind(port,(void *)regs,(void *)((uintptr_t)cursor-cursor_page),(void *)vga);
+        if(e)return e;
+        linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,frame_phys,DOS_VBE_LEGACY_BYTES);
+        if(!linear)return -ENOMEM;
+        detached=published=false;mode_engine.ddx_restore=restore;mode_engine.active=true;
+    }
     const struct dos_video_mode *m=dos_video_mode(number);
     if(published || !current_mode || !linear || detached || !mode_engine.active || mode_engine.quarantined ||
        !port || owner!=&mode_engine || !frame_borrowed() || !m || !dos_video_native_legacy(number))return -EOPNOTSUPP;
@@ -436,6 +455,7 @@ static int mode_set(uint16_t number)
     /* A frame the DDX's pitch rules refuse stays with the firmware path,
      * without tearing down the active mode (fx-xddxinteg). */
     if(mga_port_mode_valid(mode_pci ? mode_pci->device : 0,&l,&mode,(unsigned)(mode_ram/1024)))return -EOPNOTSUPP;
+    indexed_lease=m->bpp==8;
     current_mode=0;
     int e=mga_port_enter(port,&l,&mode);if(e){mode_strikes++;return e;}
     struct mga_info info;mga_port_info(port,&info);
