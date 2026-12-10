@@ -1114,6 +1114,7 @@ extern int render3d_native_prepare(void) __attribute__((weak));
 static int compose(struct process *, const struct ciuki_w32_display_args *);
 static int grant(struct process *d, struct ciuki_w32_display_args *a)
 {
+    uint32_t requested_mode=a->mode;
     struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
     if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_NORMAL) return -EBUSY;
     struct process *p=proc_find(a->pid);
@@ -1160,6 +1161,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     }
     kmutex_unlock(&lease_lock);
     uint32_t before_sets=display_present_mode_sets ? display_present_mode_sets() : 0;
+    struct fb_device application=*fbdev_get();
     const char *stage="worker";
     int e=display_worker_start();
     bool suspended=false;
@@ -1195,11 +1197,15 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     /* Transactions can yield; re-prove both process identities on publication. */
     if (!e && (!owner_live(a->pid) || !owner_live(d->pid))) { stage="identity"; e=-ESRCH; }
     if (!e && !present_client(d,a->pid)) { stage="peer"; e=-EPERM; }
+    if (e && replacing && mode_set && owner_live(a->pid) && present_client(d,a->pid)) {
+        int rollback=display_switch_for_present(d,application.mode_id);
+        klog("[display] present_lease=rollback-application mode=%u result=%d failed=%d",application.mode_id,rollback,e);
+    }
     if (e && !replacing) {
         /* A failed grant also returns from an entry into the desktop's own
          * mode: a provider may have begun for it (fx-modeseam round 2). */
         if (suspended && (mode_set || f->mode_id!=saved_mode)) {
-            int rollback=display_set_for_present(d,saved_mode,true);
+            int rollback=display_return_for_present(d,saved_mode,false);
             if (rollback) {
                 klog("[display] present_lease=rollback mode=%u error=%d",saved_mode,rollback);
                 e=rollback;
@@ -1239,14 +1245,20 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
         /* fx-gamecursor2: the software pointer's state for this lease. */
         if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&leased,f));
-    } else if (replacing && f->present && f->generation==fb_generation && !restore_pending) {
-        /* fx-modeseam round 2 (review H2): refused before the scanout
-         * changed (admission, the video BIOS unavailable for a switch the
-         * provider may not take). The previous mode and its tuple stay, held
+    } else if (replacing && f->present && f->mode_id==application.mode_id &&
+        f->width==application.width && f->height==application.height &&
+        f->bpp==application.bpp && f->pitch==application.pitch && !restore_pending) {
+        /* A refusal before scanout changed, or recovery of the previous
+         * application after ownership changed. Its mode and tuple stay, held
          * black and fenced: the desktop resumes it (COMPOSE first=0) and the
          * application keeps its mode, as a failed ChangeDisplaySettings or
          * SetDisplayMode keeps the current one; or the hold expires. */
         active=true; blacked=true;
+        fb_generation=f->generation;
+        a->token=token; a->generation=fb_generation; a->mode=f->mode_id;
+        a->surface=layout; a->scale=scale;
+        whole_frame=true; flip_stale=false;
+        if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&layout,f));
         black_deadline=deadline_after_ms(W32_DISPLAY_GRACE_MS+BLACK_WATCHDOG_MARGIN_MS);
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
     } else if (replacing) {
@@ -1260,10 +1272,10 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u",
-        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format);
+        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",requested_mode,saved_mode,leased.format);
     a->count=display_present_mode_sets ? display_present_mode_sets()-before_sets : 0;
-    klog("[display] mode-transition pid=%u call=grant token=%u mode=%u replace=%u mode_sets=%u desktop_composes=0 result=%d",
-        a->pid,fresh,a->mode,(unsigned)replacing,a->count,e);
+    klog("[display] mode-transition pid=%u call=grant token=%u mode=%u replace=%u mode_sets=%u desktop_composes=0 result=%d retained_mode=%u",
+        a->pid,fresh,requested_mode,(unsigned)replacing,a->count,e,e && active ? f->mode_id : 0);
     if (!e && display_addin_display_event) display_addin_display_event(a->pid,"grant"); /* fx-voodoo12: another program's mode */
     return e;
 }
@@ -1298,7 +1310,7 @@ int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lea
     if (!e && render3d_native_prepare) out->prepare=render3d_native_prepare();
     if (!e) task_sleep_ms(hold_ms);
     t0=g_ticks;
-    if (suspended) out->restore=display_set_for_present(d,desktop_mode,true);
+    if (suspended) out->restore=display_return_for_present(d,desktop_mode,false);
     out->restore_ms=(uint32_t)(g_ticks-t0);
     out->restored_mode=fbdev_get()->mode_id;
     if (suspended) out->resume=grants_display_suspend(false);

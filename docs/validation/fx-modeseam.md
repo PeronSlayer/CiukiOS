@@ -606,3 +606,45 @@ one more way in.
 **Final verdict: DO NOT SHIP** (as committed). After H1–H3, M1 and M3 are fixed, with the host
 cases listed above, plus a rerun of the family matrix, LeakSanitizer and the H1 reruns listed in
 the codex report: **SHIP WITH FIXES**.
+
+
+## Round 3
+
+Research rechecked against Microsoft ChangeDisplaySettingsEx,
+EnumDisplaySettings, WM_DISPLAYCHANGE, WM_ACTIVATEAPP and the DirectDraw
+methods linked above, plus Wine 10.0 win32u/sysparams.c (separate registry
+and current source modes; failed apply returns before broadcasting) and
+ddraw/ddraw.c (restore ownership changes only after success). The local
+Resource Kit wrkc24_3.htm:188,376 documents dynamic desktop changes;
+wrkc12_1.htm:18 documents DirectDraw primary/offscreen memory access.
+
+Decision: RETURN is an explicit kernel operation even after admission failed;
+it must never capture/begin a fresh provider. A failed replacement retains
+the previous application mode separately from its final desktop target.
+Recover that mode before returning failure, and propagate its new framebuffer
+generation through the desktop lease event. Clear the complete valid claimed
+span before an end can restore the larger saved desktop scanout.
+
+[EnumDisplaySettings](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsa)
+separates registry settings from current settings. Expose a read-only desktop
+query using the existing display-info wire record: during a lease it reports
+the saved desktop, otherwise the current desktop (including Display
+Properties changes). USER queries this authority for registry enumeration
+and NULL-restore broadcasts, avoiding a once-captured process cache.
+
+M1 retains the lead-approved bounded 1500 ms hold for same-thread windows.
+DirectDraw activation remains per GUI thread as in Round 2.
+
+
+Round 3 host evidence: seven kernel cases reject 735de4145 at the saved
+session, previous mode, generation or black-pixel assertions; the existing
+USER registry API case also rejects its behaviour. Four setter/publication/
+commit/firmware failures run through linked production USER, desktop,
+kernel display/presenter and fbdev, retain the previous application, permit
+a later mode request and exit, and reject the complete Round 2 sources.
+All 22 family models and the existing desktop/presenter/display/GL-pattern
+regressions passed. The ABI section passed 5524 target/native checks; the
+API reference was regenerated. The generated log schema includes the new
+recovery fields, and the production collection filter preserves all three
+new/extended records. Exact commands/results and sandbox-deferred LSan/H1
+reruns are in build/codex/modeseam-report.md (Round 3).

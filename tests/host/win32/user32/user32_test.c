@@ -600,6 +600,11 @@ static int spi_fixture_error;
 static uint8_t spi_fixture_last[AP_SPI_BYTES];
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
+#ifdef MODESEAM_CHAIN
+static BOOL seam_chain_active;
+extern void modeseam_chain_init(void),modeseam_chain_fault(unsigned),modeseam_chain_finish(void);
+extern int modeseam_chain_request(unsigned,unsigned,unsigned,unsigned,uint32_t *);
+#endif
 static DWORD lease_refuse_w; /* fx-modeseam round 2: the desktop refuses grants of this width (-EIO) */
 static int lease_retry_error;
 static UINT lease_retry_count,lease_release_retries;
@@ -1032,8 +1037,25 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       if(!grant && lease_release_retries) {lease_release_retries--;lease_error=-110;}
       if(lease_hold_ms) {lease_hold_until=GetTickCount()+lease_hold_ms;lease_hold_ms=0;}
     }
+#ifdef MODESEAM_CHAIN
+    if(sent->data[1]==DESK_V3_LEASE && seam_chain_active){
+      uint32_t words[18];
+      lease_error=modeseam_chain_request(desk_get32(sent->data+16),desk_get32(sent->data+20),
+          desk_get32(sent->data+24),desk_get32(sent->data+28),words);
+      if(words[0]){
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *m=&incoming[in_tail++ % 256];
+        desk_v3_message(m,DESK_V3_LEASE_EVENT,72,0,desk_get32(sent->data+8),desk_get32(sent->data+12));
+        for(UINT i=0;i<18;i++)desk_put32(m->data+16+4*i,words[i]);
+      }
+    }
+#endif
     if (sent->data[1] == DESK_V3_LEASE && desk_get32(sent->data+16)!=DESK_V3_LEASE_BORROW &&
-        sent->data[1] != reject_opcode && !lease_error && !carrier_invalid) {
+        sent->data[1] != reject_opcode && !lease_error && !carrier_invalid
+#ifdef MODESEAM_CHAIN
+        && !seam_chain_active
+#endif
+        ) {
       DWORD flags = desk_get32(sent->data + 16);
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
@@ -1204,7 +1226,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     t->tv_nsec = (int32_t)(ns % 1000000000ull);
     return 0;
   }
-  if (call == CIUKI_SYS_DISPLAY && host_modules && a == CIUKI_DISPLAY_QUERY) {
+  if (call == CIUKI_SYS_DISPLAY && host_modules && (a == CIUKI_DISPLAY_QUERY || a == CIUKI_DISPLAY_REGISTRY_QUERY)) {
     struct ciuki_display_info *info = (void *)(uintptr_t)b;
     CHECK(info->version==CIUKI_DISPLAY_VERSION && info->size==sizeof(*info));
     *info = (struct ciuki_display_info){.version = CIUKI_DISPLAY_VERSION,
@@ -1218,8 +1240,13 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
     extern int modeseam_inventory;
+    extern DWORD modeseam_registry[3];
     if(modeseam_inventory){info->mode_count=3;info->modes[2]=(struct ciuki_display_mode){3,1024,768,16,2048,1,0};}
-    if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
+    if (a==CIUKI_DISPLAY_REGISTRY_QUERY && modeseam_registry[0]) {
+      info->width=modeseam_registry[0];info->height=modeseam_registry[1];info->bpp=modeseam_registry[2];
+      info->pitch=info->width*(info->bpp/8);
+    }
+    if (a==CIUKI_DISPLAY_QUERY && display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
       info->width = display_override[0];
       info->height = display_override[1];
       info->bpp = display_override[2];
@@ -9251,6 +9278,10 @@ static void run(void) {
   if(getenv("CIUKI_MODESEAM_ONLY")){
     /* fx-modeseam round 2: the USER cases alone (the round 1 comparison). */
     const char *only=getenv("CIUKI_MODESEAM_ONLY");
+#ifdef MODESEAM_CHAIN
+    if(!strcmp(only,"chain"))test_modeseam_chain();
+#endif
+    if(!strcmp(only,"all") || !strcmp(only,"registry"))test_modeseam_registry();
     if(!strcmp(only,"all") || !strcmp(only,"calls"))test_modeseam_calls();
     if(!strcmp(only,"all") || !strcmp(only,"m3"))test_modeseam_revoked_cds();
     if(!strcmp(only,"all") || !strcmp(only,"h2"))test_modeseam_refused_cds();

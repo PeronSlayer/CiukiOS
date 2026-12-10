@@ -5144,6 +5144,9 @@ struct ciuki_surface_info {
 /* Exclusive return recovery; query is read-only, Retry requires desktop authority. */
 #define CIUKI_DISPLAY_RECOVERY_QUERY 8u
 #define CIUKI_DISPLAY_RECOVERY_RETRY 9u
+/* Read-only ciuki_display_info for the desktop saved beneath a temporary
+ * lease, or the current desktop after a Display Properties change. */
+#define CIUKI_DISPLAY_REGISTRY_QUERY 10u
 #define CIUKI_DISPLAY_RECOVERY_VERSION 1u
 #define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
 #define CIUKI_DISPLAY_RECOVERY_SAFE 1u

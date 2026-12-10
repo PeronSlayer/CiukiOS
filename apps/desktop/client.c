@@ -7608,10 +7608,20 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
     else {
         int replacing=d->v3_lease_state==1;
         int previous=replacing ? desk_window_slot(d,d->v3_lease_window) : -1;
+        struct desk_lease_tuple previous_tuple=d->v3_lease_tuple;
         if (!++d->v3_lease_generation) ++d->v3_lease_generation;
         d->v3_lease_error=0;
         d->v3_transition_sets=0;
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
+        if (error && replacing) {
+            /* Mode selection supplied the requested native dimensions. The
+             * retained tuple still describes the previous application. */
+            d->v3_lease_tuple.native_width=previous_tuple.native_width;
+            d->v3_lease_tuple.native_height=previous_tuple.native_height;
+            d->v3_lease_tuple.native_bpp=previous_tuple.native_bpp;
+        }
+        if (error && replacing && previous>=0 && d->v3_lease_tuple.generation!=previous_tuple.generation)
+            v3_lease_event(d,previous,1); /* recovery republished the application's old mode */
         if (!error) {
             if (replacing && desk_lease_pointer_retire) desk_lease_pointer_retire(d);
             if (previous>=0 && previous!=i) {

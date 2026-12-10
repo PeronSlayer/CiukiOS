@@ -1161,7 +1161,7 @@ static int display_set_impl(struct process *p, uint16_t id, unsigned intent)
         return refuse(id, 0);
     const struct display_mode_provider *provider=present_provider;
     bool retarget=provider && intent==PRESENT_SWITCH;
-    bool returning=provider && !retarget && id==present_previous.mode_id;
+    bool returning=provider && intent==PRESENT_RETURN && id==present_previous.mode_id;
     if (provider && !returning && !retarget) return refuse(id,-EBUSY);
     if (retarget && same_layout && id==f->mode_id) return refuse(id,fbdev_present_black());
     /* Review H2/H3: a switch the provider may not take in place ends its
@@ -1524,7 +1524,7 @@ static bool switch_wants_provider(uint16_t id)
 /* fx-modeseam: the lease holder's next mode, in place (an authenticated
  * W32 GRANT replacement). Same desktop authority as call 74; the session's
  * saved desktop mode, refresh and restore target are kept. */
-int display_switch_for_present(struct process *p,uint16_t id)
+static int switch_for_present(struct process *p,uint16_t id)
 {
     if(!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p))return refuse(id,-EPERM);
     if(!delegated_saved)return refuse(id,-EINVAL); /* a switch follows this session's entry */
@@ -1546,11 +1546,38 @@ int display_switch_for_present(struct process *p,uint16_t id)
     }
     return display_set_impl(p,id,PRESENT_SWITCH);
 }
+int display_switch_for_present(struct process *p,uint16_t id)
+{
+    struct fb_device application=*fbdev_get();
+    uint32_t refresh=current_refresh_request;
+    int e=switch_for_present(p,id);
+    const struct fb_device *f=fbdev_get();
+    if (e && delegated_saved && f->present &&
+        (f->mode_id!=application.mode_id || f->width!=application.width ||
+         f->height!=application.height || f->bpp!=application.bpp || f->pitch!=application.pitch)) {
+        /* A provider's end restored its desktop snapshot before a failed
+         * firmware fallback. That is intermediate recovery, not the end of
+         * the application's session. Re-enter its old mode before returning
+         * the failed change; retain delegated_fb for the eventual RETURN. */
+        uint32_t request=requested_refresh;requested_refresh=refresh;
+        int back=switch_for_present(p,application.mode_id);
+        requested_refresh=request;
+        klog("[display] mode-switch mode=%u rollback=application previous=%u result=%d failed=%d",
+             id,application.mode_id,back,e);
+    }
+    return e;
+}
 int display_return_for_present(struct process *p,uint16_t id,bool recover)
 {
     struct task *was=lease_return_task; bool was_active=lease_return_active;
     lease_return_task=g_current; lease_return_active=true;
-    int e=recover ? display_recover_for_present(p,id) : display_set_for_present(p,id,true);
+    /* RETURN never captures or binds, including after a failed admission
+     * that already discarded delegated_saved (self-test and grant rollback). */
+    uint32_t request=requested_refresh;
+    if (delegated_saved) requested_refresh=delegated_refresh;
+    int e=recover ? display_recover_for_present(p,id) : display_set_impl(p,id,PRESENT_RETURN);
+    requested_refresh=request;
+    if (!e) delegated_saved=false;
     lease_return_task=was; lease_return_active=was_active;
     return e;
 }
@@ -2456,12 +2483,17 @@ int32_t display_syscall(struct trap_frame *tf)
         if (tf->ecx > UINT16_MAX) return -EINVAL;
         return display_set(proc_current(), (uint16_t)tf->ecx);
     }
-    if (tf->ebx != CIUKI_DISPLAY_QUERY) return -EINVAL;
+    if (tf->ebx != CIUKI_DISPLAY_QUERY && tf->ebx != CIUKI_DISPLAY_REGISTRY_QUERY) return -EINVAL;
     struct ciuki_display_info out;
     /* Only the header is input. Bad size/version never reads/writes modes. */
     int e = copy_from_user(&out, tf->ecx, 8);
     if (e) return e;
     e = display_query(&out);
+    if (!e && tf->ebx==CIUKI_DISPLAY_REGISTRY_QUERY && delegated_saved) {
+        out.width=delegated_fb.width; out.height=delegated_fb.height;
+        out.bpp=delegated_fb.bpp; out.pitch=delegated_fb.pitch;
+        for (unsigned i=0;i<out.mode_count;i++) out.modes[i].current=out.modes[i].id==delegated_mode;
+    }
     return e ? e : copy_to_user(tf->ecx, &out, sizeof(out));
 }
 

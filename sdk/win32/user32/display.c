@@ -51,7 +51,6 @@ struct cached {
 static struct cached cached[U32_WINDOWS];
 static struct {
   BOOL active, changing;
-  BOOL registry_valid;
   DWORD width, height, bpp;
   DWORD registry_width, registry_height, registry_bpp;
   HWND carrier;
@@ -510,7 +509,7 @@ int32_t W32API w32_user_display_clip(uintptr_t hwnd, RECT *out, DWORD *count) {
  * window that probes extensions) never qualifies, so it never changes the
  * display mode. */
 static BOOL display_query(struct ciuki_display_info *d);
-static void registry_capture(void);
+static BOOL registry_capture(void);
 BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   if (!w || w->lease_failed || w->parent || w->destroying || (w->style & WS_CAPTION) ||
       !(w->style & WS_POPUP))
@@ -2373,12 +2372,12 @@ static BOOL mode_valid(const struct ciuki_display_info *d, DWORD w, DWORD h, DWO
 static DWORD desktop_bpp(const struct ciuki_display_info *d) {
   return d->bpp == 8 || d->bpp == 16 ? d->bpp : 32;
 }
-static void registry_capture(void) {
-  if(cds_mode.registry_valid)return;
-  struct ciuki_display_info d;
-  if(!display_query(&d))return;
+static BOOL registry_capture(void) {
+  struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
+  if((int32_t)u32_backend.gate(CIUKI_SYS_DISPLAY,CIUKI_DISPLAY_REGISTRY_QUERY,U32_PTR(&d),0) ||
+      !d.width || !d.height)return 0;
   cds_mode.registry_width=d.width;cds_mode.registry_height=d.height;cds_mode.registry_bpp=desktop_bpp(&d);
-  cds_mode.registry_valid=1;
+  return 1;
 }
 static void cds_release(void) {
   BOOL changing = cds_mode.changing;
@@ -2426,6 +2425,7 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   if (!dm) {
     BOOL changed=cds_mode.active;
     if (!(flags & CDS_TEST_)) {
+      if (changed && !registry_capture()) return DISP_FAILED; /* query before releasing the held mode */
       cds_release();
       if (changed) SendNotifyMessageA((HWND)(uintptr_t)0xffff,0x7e,cds_mode.registry_bpp,
           (LPARAM)(cds_mode.registry_height<<16|cds_mode.registry_width));
@@ -2630,7 +2630,7 @@ BOOL W32API w32_user_display_mode(DWORD *out) {
 }
 /* ENUM_CURRENT_SETTINGS (-1) is the program's full-screen mode while one is
  * set, else the physical mode; ENUM_REGISTRY_SETTINGS (-2) the desktop's
- * physical mode; 0, 1, ... the modes ChangeDisplaySettings accepts, by
+ * registry mode; 0, 1, ... the modes ChangeDisplaySettings accepts, by
  * bits per pixel, then width, then height, each reported at 60 Hz. */
 static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const struct devmode_layout *l) {
   U32_GUARD;
@@ -2644,7 +2644,10 @@ static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const st
   DWORD w = 0, h = 0, bpp = 0;
   if (index == 0xffffffffu && cds_mode.active) {
     w = cds_mode.width; h = cds_mode.height; bpp = cds_mode.bpp;
-  } else if (index == 0xffffffffu || index == 0xfffffffeu) {
+  } else if (index == 0xfffffffeu) {
+    if (!registry_capture()) return u32_fail(31);
+    w=cds_mode.registry_width; h=cds_mode.registry_height; bpp=cds_mode.registry_bpp;
+  } else if (index == 0xffffffffu) {
     w = d.width; h = d.height; bpp = desktop_bpp(&d);
   } else {
     DWORD sizes[9 + CIUKI_DISPLAY_MAX_MODES][2], count = 0;

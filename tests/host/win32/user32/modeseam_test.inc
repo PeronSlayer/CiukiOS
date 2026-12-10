@@ -1,6 +1,7 @@
 /* Real CDS calls and USER messages for boot 162's requested tuples. */
 static UINT seam_display_messages;
 int modeseam_inventory;
+DWORD modeseam_registry[3];
 static DWORD seam_display_bpp,seam_display_size;
 static void seam_display_hook(const struct ciuki_message *m,BOOL after)
 {
@@ -125,3 +126,60 @@ static void test_modeseam_refused_cds(void)
   host_modules=saved;modeseam_inventory=0;desk_reply_hook=saved_hook;
   puts("PASS fx-modeseam USER H2: refused CDS returns DISP_CHANGE_FAILED, the 800x600 mode stays on the same carrier");
 }
+
+static void test_modeseam_registry(void)
+{
+  BOOL saved=host_modules;host_modules=1;modeseam_inventory=1;
+  void (*saved_hook)(const struct ciuki_message *,BOOL)=desk_reply_hook;
+  desk_reply_hook=seam_display_hook;
+  WNDCLASSA wc={0};wc.lpfnWndProc=seam_display_proc;wc.lpszClassName="modeseam registry observer";
+  CHECK(RegisterClassA(&wc));
+  HWND observer=CreateWindowExA(0,wc.lpszClassName,"",WS_VISIBLE|WS_POPUP,0,0,640,480,0,0,0,0);
+  CHECK(observer);
+  uint8_t dm[156],mode[156]={0};w32_put16(mode+36,148);
+  modeseam_registry[0]=800;modeseam_registry[1]=600;modeseam_registry[2]=32;
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,640,480,16);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  display_override[0]=640;display_override[1]=480;display_override[2]=16;
+  CHECK(EnumDisplaySettingsA(0,0xfffffffeu,mode));
+  CHECK(w32_u32(mode+108)==800 && w32_u32(mode+112)==600 && w32_u32(mode+104)==32);
+  CHECK(!ChangeDisplaySettingsA(0,0));
+  /* Another process's Display Properties changes the authoritative desktop. */
+  modeseam_registry[0]=1024;modeseam_registry[1]=768;modeseam_registry[2]=32;
+  display_override[0]=1024;display_override[1]=768;display_override[2]=32;
+  CHECK(EnumDisplaySettingsA(0,0xfffffffeu,mode));
+  CHECK(w32_u32(mode+108)==1024 && w32_u32(mode+112)==768);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  display_override[0]=640;display_override[1]=480;display_override[2]=16;
+  CHECK(!ChangeDisplaySettingsA(0,0));
+  CHECK(seam_display_bpp==32 && seam_display_size==(768u<<16|1024u));
+  w32_fill(display_override,0,sizeof(display_override));w32_fill(modeseam_registry,0,sizeof(modeseam_registry));
+  CHECK(DestroyWindow(observer));host_modules=saved;modeseam_inventory=0;desk_reply_hook=saved_hook;
+  puts("PASS fx-modeseam USER registry: full-screen enumeration and restore follow current desktop settings");
+}
+
+#ifdef MODESEAM_CHAIN
+static void test_modeseam_chain(void)
+{
+  host_modules=1;modeseam_inventory=1;desk_reply_hook=seam_display_hook;
+  modeseam_chain_init();seam_chain_active=1;
+  uint8_t dm[156];
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,1024,768,16);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  HWND carrier=GetForegroundWindow();CHECK(carrier && u32_window(carrier)->lease.active);
+  DWORD old_generation=u32_window(carrier)->lease.generation;
+  const char *fault=getenv("CIUKI_CHAIN_CASE");CHECK(fault);
+  modeseam_chain_fault((unsigned)atoi(fault));
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,640,480,16);
+  CHECK(ChangeDisplaySettingsA(dm,4)==-1);
+  struct u32_window *w=u32_window(carrier);DWORD mode[3]={0};
+  CHECK(w && w->lease.active && w->lease.generation!=old_generation);
+  CHECK(w->lease_w==1024 && w->lease_h==768 && w->lease_bpp==16);
+  CHECK(w32_user_display_mode(mode) && mode[0]==1024 && mode[1]==768 && mode[2]==16);
+  modeseam_chain_fault(0);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  CHECK(!ChangeDisplaySettingsA(0,0));
+  modeseam_chain_finish();seam_chain_active=0;
+  puts("PASS fx-modeseam chain: production USER/desktop/kernel failed replacement returns failure, retains application mode and live generation, next mode and exit succeed");
+}
+#endif
