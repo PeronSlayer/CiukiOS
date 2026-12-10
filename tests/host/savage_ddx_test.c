@@ -358,6 +358,21 @@ static void primitives(struct savage_ddx *d,struct savage_ddx *r,struct model *a
     PAIR(dpms,0);
 #undef PAIR
 }
+/* fx-biosfast round 2: the pre-clear's prospective extent is the lDelta
+ * upstream SavageSetGBD then programs (tiled 128 / untiled 32-byte rounding)
+ * times the rows, whole 16-row tiles when tiled; and a width whose packed row
+ * is not 32-byte aligned (1400x16 bpp: 2800 -> 2816) is padded. */
+static void frame_bytes_match(const struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned depth)
+{
+    uint32_t rows=savage_ddx_tiled(d)?((uint32_t)m->VDisplay+15u)&~15u:(uint32_t)m->VDisplay;
+    assert(savage_ddx_frame_bytes(d,(unsigned)m->HDisplay,(unsigned)m->VDisplay,depth)==savage_ddx_pitch(d)*rows);
+    unsigned bpp=depth==15?16:depth;
+    uint32_t pitch=1400u*(bpp/8u),align=savage_ddx_tiled(d)?128u:32u;
+    pitch=(pitch+align-1u)&~(align-1u);
+    assert(savage_ddx_frame_bytes(d,1400,1050,depth)==pitch*(savage_ddx_tiled(d)?1056u:1050u));
+    assert(!savage_ddx_frame_bytes(NULL,640,480,depth) && !savage_ddx_frame_bytes(d,0,480,depth) &&
+           !savage_ddx_frame_bytes(d,640,480,24));
+}
 static void cases(void)
 {
     static const uint16_t chips[]={0x8a20,0x8a21,0x8a22,0x8a25,0x8a26,0x8c10,0x8c11,0x8c12,0x8c13,
@@ -388,11 +403,13 @@ static void cases(void)
         assert(!reference_savage_ddx_screen_init(r,&m,depth));
         equal(a,b);assert(savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
         assert(savage_ddx_pitch(d)==(uint32_t)((640*(bpp/8)+(savage_ddx_tiled(d)?127:31))&~(savage_ddx_tiled(d)?127u:31u)));
+        frame_bytes_match(d,&m,depth); /* fx-biosfast round 2 */
         unsigned px,py;assert(!savage_ddx_panel(d,&px,&py));assert(!px || (px==1024 && py==768));
         for(unsigned i=1;i<4;i++) {
             clear_trace(a);clear_trace(b);m=mode(i%3);
             assert(!savage_ddx_switch_mode(d,&m,depth));assert(!reference_savage_ddx_switch_mode(r,&m,depth));
             equal(a,b);assert(a->delay<=80100); /* Two upstream 40ms resets plus PLL latch. */
+            frame_bytes_match(d,&m,depth);
             /* SavageModeInit CR67: 15bpp 0x20 (0x30 on the mobile series, 2 pixels/clock), 16bpp 0x40/0x50 */
             const bool mobile=chips[chip]>=0x8c10 && chips[chip]<=0x8c2f;
             assert((a->cr[0][0x67]&0xf0)==(depth==32?0xd0:depth==8?0:depth==15?(mobile?0x30:0x20):(mobile?0x50:0x40)));

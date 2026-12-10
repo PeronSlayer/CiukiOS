@@ -262,7 +262,9 @@ static void host_outw(uint16_t port,uint16_t v){host_out(port,(uint8_t)v);host_o
 #undef cpu_outw
 static void biosfast_before_mode(void)
 {
-    assert(linear_mapping && linear_capacity>=biosfast_bytes);
+    /* fx-biosfast round 2: the clear's own mapping covers the frame (a larger
+     * reservation kept from an earlier lease is no evidence). */
+    assert(linear_mapping && linear_bytes>=biosfast_bytes && linear_capacity>=biosfast_bytes);
     for(unsigned i=0;i<biosfast_bytes;i++)assert(linear_mapping[i]==0);
     biosfast_mode_calls++;
 }
@@ -321,6 +323,7 @@ static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 static void exit_release_cases(void);
 static void biosfast_cases(void);
+static void biosfast_padded_cases(void);
 static void hlshell_cases(void);
 static void panelfix_cases(void);
 static void modeset_cases(void);
@@ -1644,7 +1647,8 @@ static void biosfast_cases(void)
     assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));
     memset((void *)linear_mapping,0xa5,linear_capacity);
     fail_claim=ledger_count;
-    assert(platform_blank("fault",linear_capacity+PAGE_SIZE)<0 && linear_mapping[0]==0xa5);
+    struct fb_device beyond={.size=linear_capacity+PAGE_SIZE};
+    assert(platform_blank("fault",&beyond)<0 && linear_mapping[0]==0xa5);
     fail_claim=UINT32_MAX;
     unsigned larger=linear_capacity+PAGE_SIZE;assert(!platform_window(larger));
     int old=resources[EXTRA].handle;assert(old>=0);
@@ -1653,4 +1657,49 @@ static void biosfast_cases(void)
     resources[EXTRA].generation++;assert(platform_window(larger+PAGE_SIZE)==-EIO);
     resources[EXTRA].generation--;assert(!savage_display_end());savage_display_complete(true);all_released();
     puts("Runtime Savage DDX: fx-biosfast failed claims never clear through a stale alias; growth extends EXTRA, stale generations refuse PASS");
+    biosfast_padded_cases();
+}
+/* fx-biosfast round 2 (review P2): from an 800x600x32 desktop (1920000
+ * bytes) into the SXGA+ panel's 1400x1050x16 (1A0h). Upstream SavageSetGBD
+ * pads the untiled row to 32 bytes (2800 -> 2816, savage_accel.c 266-267),
+ * so the new frame covers 2956800 bytes; c6f0280fc cleared the packed
+ * 2940000 (2940928 in pages) and left 15872 bytes of the old picture in the
+ * new frame's last rows. Both the begin (ScreenInit) and a SwitchMode from a
+ * smaller lease are checked at the 4F02h boundary. */
+static void biosfast_padded_lease(uint16_t first)
+{
+    panel_platform();panel_policy=SYSTEM_PANEL_EXPAND;
+    panel_sxga=true;card_model.sr[0x61]=0xaf;card_model.sr[0x66]&=(uint8_t)~2u;card_model.sr[0x69]=0x19;card_model.sr[0x6e]=0x40;
+    g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){0x1a0,1400,1050,16,2800,1,0};
+    current_fb.mode_id=0x115;current_fb.width=800;current_fb.height=600;current_fb.pitch=3200;current_fb.size=3200*600;
+    ledger[0].end=ledger[0].start+current_fb.size;
+    struct fb_device f=current_fb;
+    /* The first lease enumerates the catalogue; the measured one reuses it. */
+    assert(!savage_display_prepare(&f,first) && !savage_display_begin(first));
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    klog_used=0;klog_text[0]=0;
+    const unsigned padded=2816u*1050u;
+    biosfast_seed=biosfast_watch=true;biosfast_mode_calls=0;
+    biosfast_bytes=first==0x1a0?padded:1920000u;
+    /* The old picture fills every byte the boot's window can alias. */
+    assert(linear_window && linear_capacity>=1920000u);memset(linear_window,0xa5,linear_capacity);
+    assert(!savage_display_prepare(&f,first) && !savage_display_begin(first));
+    assert(biosfast_mode_calls==1);
+    if(first!=0x1a0){
+        memset((void *)linear_mapping,0xa5,linear_bytes);biosfast_bytes=padded;
+        assert(!savage_display_set_mode(0x1a0) && biosfast_mode_calls==2);
+    }
+    assert(savage_ddx_pitch(ddx)==2816 && scanout.size==padded && scanout.width==1400 && scanout.bpp==16);
+    assert(savage_ddx_frame_bytes(ddx,1400,1050,16)==padded);
+    char want[96];snprintf(want,sizeof(want),"step=blank mode=416 where=%s bytes=%u wanted=%u error=0",
+        first==0x1a0?"begin":"set",PAGE_ALIGN_UP(padded),PAGE_ALIGN_UP(padded));
+    if(!strstr(klog_text,want)){printf("biosfast padded %#x: no \"%s\"\n%s",first,want,klog_text);abort();}
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    biosfast_seed=biosfast_watch=false;panel_restore();
+}
+static void biosfast_padded_cases(void)
+{
+    biosfast_padded_lease(0x1a0); /* begin: 800x600x32 desktop -> 1400x1050x16 */
+    biosfast_padded_lease(0x111); /* SwitchMode: 640x480x16 lease -> 1400x1050x16 */
+    puts("Runtime Savage DDX: fx-biosfast round 2 begin and SwitchMode into 1400x1050x16 from an 800x600x32 desktop clear the 2816-byte-pitch frame (2956800 bytes, upstream SetGBD padding) before the 4F02h PASS");
 }

@@ -596,6 +596,25 @@ enum savage_ddx_state savage_ddx_state(const struct savage_ddx *d)
 uint32_t savage_ddx_pitch(const struct savage_ddx *d)
 { return d ? (uint32_t)d->sav.lDelta : 0; }
 bool savage_ddx_tiled(const struct savage_ddx *d) { return d && d->sav.bTiled; }
+/* fx-biosfast round 2: the bytes the next mode's frame will cover, before
+ * its SavageSetGBD has run (the mode-set pre-clear, platform.c
+ * platform_blank). The pitch is the lDelta upstream SavageSetGBD computes
+ * (xf86-video-savage 2.3.9 savage_accel.c 241-268): virtualX * Bpp, rounded
+ * to 128 bytes when tiling 16/32 bpp (!bDisableTile), otherwise to 32 bytes
+ * ("Alignment for nontiled mode"); set_format makes virtualX the mode's
+ * HDisplay, as here. A tiled frame covers whole 16-row tiles (Mesa 7.11.2 and
+ * savage3d_owner.c target_plane round the height the same way). The host
+ * tests compare it with savage_ddx_pitch after each mode set. */
+uint32_t savage_ddx_frame_bytes(const struct savage_ddx *d, unsigned width, unsigned height, unsigned bpp)
+{
+    unsigned bits=storage_bits(bpp);
+    if (!d || !width || !height || (bits!=8 && bits!=16 && bits!=32) || width>2048 || height>2048) return 0;
+    uint32_t pitch=(uint32_t)width*(bits>>3);
+    bool tiled=!d->sav.bDisableTile && (bits==16 || bits==32);
+    if (tiled) { pitch=((pitch+127)>>7)<<7; height=(height+15u)&~15u; }
+    else pitch=((pitch+31)>>5)<<5;
+    return pitch*height;
+}
 int savage_ddx_panel(const struct savage_ddx *d, unsigned *width, unsigned *height)
 {
     if (!d || !width || !height) return -22;

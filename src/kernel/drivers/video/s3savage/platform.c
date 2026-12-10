@@ -220,14 +220,14 @@ static int platform_delay(void *arg,unsigned us)
     transaction_poll_cycles=polls;transaction_delay_cycles+=ktime_cycles()-at;
     return e;
 }
-static int platform_blank(const char *,unsigned);
+static int platform_blank(const char *,const struct fb_device *);
 static int platform_vinit(void *arg,const struct xddx_crtc_mode *m,struct xddx_vga *r)
 {
     (void)arg;int e=platform_checkpoint();
     /* SavageSave has captured the desktop (including VGA planes) before
      * SavageModeInit calls vgaHWInit. Clear here, before SavageWriteMode,
      * so the ScreenInit snapshot itself never captures our cleared VRAM. */
-    if(!e && begin_blank_pending){begin_blank_pending=false;e=step("blank",platform_blank("begin",0));}
+    if(!e && begin_blank_pending){begin_blank_pending=false;e=step("blank",platform_blank("begin",NULL));}
     if(!e)xddx_vga_mode(m,bpp,(unsigned)m->HDisplay*(bpp/8),r);
     return e;
 }
@@ -462,11 +462,23 @@ static int platform_alias(void)
  * The DPMS and power transactions (not a lease)
  * set the desktop's own mode and keep its picture. */
 #define BLANK_PART PAGE_SIZE
-static int platform_blank(const char *where,unsigned next)
+/* fx-biosfast round 2 (review P2): a frame's extent at the pitch upstream
+ * programs (SavageSetGBD's lDelta, 32-byte rounded when untiled), not the
+ * tightly packed width * Bpp of platform_tuple: before SetGBD has run (the
+ * begin's tuple, SwitchMode's next mode, a begin that failed before its
+ * alias) the packed size misses the padded rows' tail, e.g. 1400x1050x16 is
+ * 2816 * 1050 = 2956800 bytes, not 2940000. */
+static unsigned frame_extent(const struct fb_device *f)
+{
+    unsigned padded=ddx?savage_ddx_frame_bytes(ddx,f->width,f->height,f->bpp):0;
+    return padded>f->size?padded:f->size;
+}
+static int platform_blank(const char *where,const struct fb_device *next)
 {
     if(!transaction_lease)return 0;
-    unsigned want=desktop.size>scanout.size?desktop.size:scanout.size;
-    if(next>want)want=next;
+    unsigned lease=frame_extent(&scanout);
+    unsigned want=desktop.size>lease?desktop.size:lease;
+    if(next){unsigned n=frame_extent(next);if(n>want)want=n;}
     unsigned size=PAGE_ALIGN_UP(want),done=0;
     uint64_t start=ktime_ticks();
     int e=platform_window(size);
@@ -813,7 +825,7 @@ int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
     bios_lease.deadline_ms=deadline_after_ms(4500);bpp=next.bpp;
     uint64_t started=ktime_ticks();transaction_bios_calls=0;transaction_bios_ms=0;transaction_waited_us=0;
     catalogue_source="kept";
-    e=step("set-blank",platform_blank("set",next.size));
+    e=step("set-blank",platform_blank("set",&next));
     if(!e)e=step("switch-mode",savage_ddx_switch_mode(ddx,&m,savage_ddx_depth(&next)));
     if(!e){scanout=next;catalogue_keep();e=step("set-panel-fit",panel_fit_apply());}
     if(!e)e=step("set-palette",platform_palette());
@@ -967,7 +979,7 @@ int savage_display_end(void)
      * desktop's mode first (the panel's state for it), then LeaveVT. */
     /* fx-biosfast: before the panel return's 4F02h and LeaveVT. */
     /* A failed clear is recorded; restoration must still give the head back. */
-    (void)platform_blank("end",0);
+    (void)platform_blank("end",NULL);
     bool panel_recorded=false;panel_native_return(&panel_recorded);
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */

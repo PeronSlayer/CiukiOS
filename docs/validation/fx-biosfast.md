@@ -231,3 +231,107 @@ Exact parent compiler commands used (both exited 0):
 ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I src/kernel/include -I tests/host -I src/kernel/vm build/codex/biosfast-parent-v86.c src/kernel/core/apm.c src/kernel/drivers/video/vesa/ddx.c -o build/codex/biosfast-parent-v86
 ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 clang -std=c17 -O1 -g -Wall -Wextra -Werror -DSAVAGE_DDX_HOST_TEST -Wno-unused-parameter -Wno-unused-function -Wno-unused-but-set-variable -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I src/kernel/include -I tests/host -I src/kernel/drivers/video/s3savage -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=savage2d_lease_end build/codex/biosfast-parent-platform-test.c build/host/savage-ddx/port.o build/host/savage-ddx/reference.o src/kernel/drivers/video/s3savage/owner.c src/kernel/drivers/video/s3savage/engine_ddx.c src/kernel/drivers/video/xddx/services.c src/kernel/drivers/video/xddx/vga_mode.c src/kernel/drivers/video/xddx/vgahw.c src/kernel/drivers/video/xddx/resources.c src/kernel/vm/vga_hardware.c src/kernel/vm/virtual_vga.c src/kernel/lib/fmt.c -o build/codex/biosfast-parent-platform
 ```
+
+## Round 2 (2026-12-10 11:13 CET): review fix
+
+### The review
+
+Codex review of c6f0280fc
+(`/home/peronslayer/Desktop/CiukiOS/build/lead-scratch/biosfast-review-103626-2135204.md`),
+verdict **SHIP WITH FIXES**, one finding:
+
+> **P2 — Pre-clear can miss the new frame's tail.** `platform.c:468` uses the
+> tightly packed prospective size. Upstream rounds untiled pitch to 32 bytes in
+> `savage_accel.c:267`.
+> - Scenario: enter supported 1400×1050×16 from an 800×600×32 desktop.
+>   Pre-clear covers 2,940,928 bytes; the actual 2816-byte pitch requires
+>   2,956,800 bytes. 15,872 bytes remain stale when the driver programs the
+>   new stride. Begin and SwitchMode are affected.
+> - Fix: compute the prospective extent using the upstream pitch alignment
+>   before claiming, mapping and clearing it. Add a smaller-desktop → larger,
+>   padded-pitch regression. The current biosfast cases use a larger desktop
+>   that masks this gap.
+
+The review found no defect in the TSS I/O grant (only 3B0–3BB and 3C0–3DF;
+PIT, PIC, 61h, PCI configuration, DISPI and BARs stay outside; revocation on
+completion, fault and timeout), the clear's claim/map safety, the unchanged
+UseBIOS sequence, or the record lengths. It reran the firmware suite
+(323,391,871 checks, 0 failures) and the platform and broker binaries.
+
+### Source and decision
+
+xf86-video-savage 2.3.9 `upstream/src/savage_accel.c` `SavageSetGBD`
+(lines 241-268): `lDelta = virtualX * (bitsPerPixel >> 3)`; with tiling
+(`!bDisableTile`, 16/32 bpp) rounded to 128 bytes, otherwise to 32 bytes
+("Alignment for nontiled mode"). The port's `set_format` makes `virtualX` the
+mode's `HDisplay`. `platform_tuple` sizes a mode tightly packed
+(`width * Bpp`), and before the mode's `SetGBD` runs (the begin's pre-clear
+inside `vgaHWInit`, SwitchMode's `next`, a begin that failed before its
+alias) that was the only size known. Untiled widths whose packed row is not a
+multiple of 32 bytes are affected: on the trial machine's catalogue 1400x16
+(1A0h, 2800 → 2816), 400x8 (141h, 400 → 416) and 720x8 (171h/17Ch,
+720 → 736).
+
+### Fix
+
+- `src/kernel/drivers/video/s3savage/ddx.c`/`ddx.h`: new
+  `savage_ddx_frame_bytes(d, width, height, bpp)`: the bytes a frame of the
+  mode will cover at the pitch upstream `SavageSetGBD` will program (the same
+  lDelta rounding, reading the DDX's own `bDisableTile`; a tiled frame covers
+  whole 16-row tiles, as Mesa 7.11.2 and `savage3d_owner.c` `target_plane`
+  round it). It is only for sizing the clear; the live pitch stays
+  `savage_ddx_pitch`.
+- `src/kernel/drivers/video/s3savage/platform.c`: `platform_blank` takes the
+  next mode (`struct fb_device *`, NULL for none) and sizes both the current
+  lease and the next mode with `frame_extent` (the larger of the padded and
+  the packed size) before it claims EXTRA, maps and clears. Begin, SwitchMode
+  and the native return use it; no register write, no change to the BIOS call
+  sequence.
+- No ABI, public SDK header, syscall, message number or log record format
+  changed (`step=blank` keeps its fields; `gen_log_schema.py --check` passes).
+
+### Host evidence (round 2)
+
+| Check | Exact command | Exit | Result |
+| --- | --- | --- | --- |
+| Savage DDX/platform/broker gate | `ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 bash scripts/test/host_kernel_tests.sh --savage-ddx > build/codex/biosfast-r2-savage.log 2>&1` | 0 | PASS: 368 chip/format/BIOS/panel DDX cases now also check `savage_ddx_frame_bytes == savage_ddx_pitch * rows` after ScreenInit and every SwitchMode (tiled and untiled chips, depths 8/15/16/32) and the 1400-pixel padding; new platform case "fx-biosfast round 2 begin and SwitchMode into 1400x1050x16 from an 800x600x32 desktop clear the 2816-byte-pitch frame (2956800 bytes) before the 4F02h"; round-1 cases, i686/FPU/nm/BSS audits |
+| Parent, begin case | parent `platform.c` (`git show c6f0280fc:...`) with the round-2 test, then `ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 <parent-platform> > build/codex/biosfast-r2-parent-platform.log 2>&1` | 134 (expected) | FAIL at the 4F02h boundary: `biosfast_before_mode` (mapping 2940928 < 2956800) during begin of 1A0h; log shows `step=blank mode=416 where=begin bytes=2940928 wanted=2940928` |
+| Parent, SwitchMode case | same binary with `R2_SET_ONLY=1` (begin case skipped) `> build/codex/biosfast-r2-parent-set.log 2>&1`; `gdb -batch -ex run -ex bt` | 134 (expected) | FAIL in `biosfast_before_mode` under `savage_display_set_timing(id=416)` → `savage_ddx_switch_mode` → `VBESetVBEMode(mode=0x81A0)` |
+| Kernel compile (exact recipe flags) | `nice -n 19 timeout 900 python3 -B <scratch>/r2_kernel_compile.py > build/codex/biosfast-r2-kernel-compile.log 2>&1` (runs `build_kernel.py`'s module `compile_unit` flags for `platform.c` and `module_port_object('drivers/video/s3savage/build.py')` for the DDX port, frame limit 4096, objects in `build/i686check/biosfast-r2/`) | 0 | PASS; the port keeps `savage_ddx_frame_bytes` (`T`), `platform.o` imports it (`U`) |
+| Engine owner | `ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 python3 -B tests/host/test_savage_owner.py > build/codex/biosfast-r2-owner.log 2>&1` | 0 | PASS |
+| kmod Savage reporter (links `ddx.c`) | `env -u CIUKI_SKIP_H1 -u CIUKI_SKIP_I386 ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 bash scripts/test/host_kmod_tests.sh --group k2-unbind-savage-reporter > build/codex/biosfast-r2-reporter.log 2>&1` | 0 | GROUP PASS |
+| kmod exports | `env -u CIUKI_SKIP_H1 -u CIUKI_SKIP_I386 ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900 bash scripts/test/host_kmod_tests.sh --group kmod-build-exports > build/codex/biosfast-r2-kmod-exports.log 2>&1` | 0 | GROUP PASS |
+| Log schema | `nice -n 19 timeout 900 python3 scripts/gen_log_schema.py --check > build/codex/biosfast-r2-schema.log 2>&1` | 0 | PASS (no record change) |
+| Whitespace | `git diff --check` | 0 | PASS |
+
+The round-2 platform case also tightens `biosfast_before_mode`: the clear's
+own mapping (`linear_bytes`) must cover the checked extent, and the whole
+window kept from the earlier lease is seeded with garbage first. Without
+that, the parent passed the pixel check because the reservation kept from the
+first lease was larger and its tail already zero (seen on the first parent
+run; only the `step=blank` log assertion failed).
+
+Parent reproduction: copy `src/kernel/drivers/video/s3savage/` into a scratch
+tree with `platform.c` replaced by `git show c6f0280fc:src/kernel/drivers/video/s3savage/platform.c`,
+symlink the sibling `src/kernel/drivers/video/*` directories, copy
+`tests/host/savage_platform_test.c` and `savage_ddx_test.c` and change the
+"fault" case back to `unsigned beyond=linear_capacity+PAGE_SIZE;
+platform_blank("fault",beyond)`; compile with the gate's flags and `-I <scratch>`
+before `-I .` (the command of the round-1 parent comparison above). The
+scratch tree was deleted after the logs were captured.
+
+### Records for the next trial boot
+
+Unchanged from round 1, plus: `[savage-ddx] step=blank ... where=begin|set
+bytes=... wanted=...` now reports the padded extent (for 1A0h 2957312, not
+2940928).
+
+### Decisions needed
+
+None for round 2.
+
+### Remaining
+
+As in round 1: the T23 latency targets (app mode set < 300 ms, desktop
+restore < 200 ms) and the absence of the white interval and stripes are
+confirmed only by the next trial log and the owner's view.
