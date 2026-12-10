@@ -287,9 +287,82 @@ static void wine_records(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS wine records: class, channel and function of a Wine ERR/FIXME, never its text, 64 per process");
 }
+static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,struct ciuki_w32_trace *r){
+    memset(r->module+strlen(r->module),0,sizeof(r->module)-strlen(r->module));
+    memset(r->symbol+strlen(r->symbol),0,sizeof(r->symbol)-strlen(r->symbol));
+    a->status=0;memcpy(a->payload,r,sizeof(*r));
+    CHECK(!w32_record_validate(a,sizeof(*a),true));w32_diagnostic_record(t,a);
+}
+static void bounded_import_trace(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};
+    CHECK(!p->w32->diagnostics);
+    trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_OFF&&!p->w32->diagnostics&&!diagnostic_log[0]);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->protect_trace=true;
+    trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_OFF&&!diagnostic_log[0]);
+    p->w32->secdrv=true;
+    trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON&&strstr(diagnostic_log,"seq=1 event=begin"));
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    CHECK(!w32_shared_map(p));
+    CHECK(w32_shared_frame);
+    volatile struct ciuki_w32_kuser *k=P2V(w32_shared_frame);
+    uint64_t saved_ticks=g_ticks;
+    k->tick_count_multiplier=CIUKI_W32_KUSER_TICK_MULTIPLIER;
+    k->tick_count.high1=k->tick_count.high2=0;k->tick_count.low=123;
+    g_ticks=1000;
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_LEAVE,.id=41,.module="kernel32.dll",.symbol="GetTickCount"};
+    r.value[7]=0xfffffffe;trace_request(t,&a,&r);
+    diagnostic_log[0]=0;r.value[7]=4;trace_request(t,&a,&r);
+    CHECK(strstr(diagnostic_log,"id=41 module=kernel32.dll function=GetTickCount"));
+    CHECK(strstr(diagnostic_log,"clock=0 valid=1 prior=1 value=4 delta=6\n"));
+    CHECK(strstr(diagnostic_log,"delta_ms=")&&strstr(diagnostic_log,"delta_kuser="));
+    CHECK(strstr(diagnostic_log,"kuser=123 delta_kuser=0 kuser_valid=1")); /* actual page, not current tick */
+    strcpy(r.module,"winmm.dll");strcpy(r.symbol,"timeGetTime");r.value[7]=100;trace_request(t,&a,&r);
+    diagnostic_log[0]=0;r.value[7]=103;trace_request(t,&a,&r);
+    CHECK(strstr(diagnostic_log,"clock=1 valid=1 prior=1 value=103 delta=3\n"));
+    strcpy(r.module,"kernel32.dll");strcpy(r.symbol,"QueryPerformanceCounter");
+    r.value[4]=1;r.value[0]=0x400800;r.value[7]=1;uint64_t qpc=0x123456789ULL;
+    CHECK(!ua_write(p->memory,r.value[0],&qpc,8));trace_request(t,&a,&r);
+    qpc+=19;CHECK(!ua_write(p->memory,r.value[0],&qpc,8));diagnostic_log[0]=0;trace_request(t,&a,&r);
+    CHECK(strstr(diagnostic_log,"clock=2 valid=1 prior=1 value=4886718364 delta=19\n"));
+    r.value[0]=0xfffffffd;diagnostic_log[0]=0;trace_request(t,&a,&r);
+    CHECK(strstr(diagnostic_log,"clock=2 valid=0 prior=1 value=0 delta=0\n"));
+    /* A pointer argument is printed as an integer, never followed. */
+    strcpy(r.symbol,"CreateFileA");r.value[0]=0x400900;
+    CHECK(!ua_write(p->memory,0x400900,"PRIVATE_GAME_BUFFER",20));diagnostic_log[0]=0;trace_request(t,&a,&r);
+    CHECK(!strstr(diagnostic_log,"PRIVATE_GAME_BUFFER"));
+    struct ciuki_w32_exception e={.code=W32_EXCEPTION_SINGLE_STEP,.address=0x400123};
+    struct ciuki_w32_context c={.eip=0x400124,.eflags=0x302};diagnostic_log[0]=0;w32_trace_trap(t,&e,&c);
+    CHECK(strstr(diagnostic_log,"event=trap code=80000004 address=00400123 module=unknown offset=00400123 eip=00400124"));
+    CHECK(strstr(diagnostic_log,"00000302 debug="));
+    const uint32_t codes[]={0x80000003u,0xC0000094u,0xC0000096u,0xC0000005u};
+    for(unsigned n=0;n<sizeof(codes)/sizeof(codes[0]);n++){
+        e.code=codes[n];diagnostic_log[0]=0;w32_trace_trap(t,&e,&c);
+        char want[32];snprintf(want,sizeof(want),"event=trap code=%08x",codes[n]);CHECK(strstr(diagnostic_log,want));
+    }
+    /* Names and event kinds are structurally validated, never free text. */
+    r.event=99;memcpy(a.payload,&r,sizeof(r));a.status=0;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    r.event=CIUKI_W32_TRACE_ENTER;r.symbol[2]='\n';memcpy(a.payload,&r,sizeof(r));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    memset(r.symbol,'x',sizeof(r.symbol));memcpy(a.payload,&r,sizeof(r));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="#0012"};
+    while(s->trace_count<CIUKI_W32_TRACE_LIMIT){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);}
+    diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_OFF&&strstr(diagnostic_log,"event=limit records=4096\n"));
+    for(unsigned n=0;n<10;n++){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]);}
+    r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&s->trace_count==4097);
+    g_ticks=saved_ticks;destroy_win32(p);diagnostic_log[0]=0;
+    t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+    struct ciuki_w32_diagnostic ui={.kind=CIUKI_W32_DIAG_UI};
+    struct ciuki_w32_ui_diagnostic message={.event=CIUKI_W32_UI_MESSAGE};memcpy(ui.payload,&message,sizeof(message));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&ui);CHECK(strstr(diagnostic_log,"event=end"));
+    diagnostic_log[0]=0;r.event=CIUKI_W32_TRACE_ENTER;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&a.status==CIUKI_W32_TRACE_OFF);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS R12 trace: kernel shim/window/budget authority, one suppression, numeric privacy, independent wrapping clocks and first MessageBox stop");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+    bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

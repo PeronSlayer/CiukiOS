@@ -12595,6 +12595,51 @@ shim set is configured (ask again later).
 ```c
 #define CIUKI_W32_DIAG_PROTECT_TRACED 1u
 #define CIUKI_W32_DIAG_PROTECT_UNTRACED 2u
+```
+
+fx-safedisc R12: numeric-only observation, never an execution command.
+Transported in ciuki_w32_diagnostic.payload; kernel owns PID, TID, window
+and budget. A BEGIN can succeed once, only with secdrv@1. END closes the
+window permanently. status returns ON/OFF so the observer stops sending.
+ENTER/LEAVE: id correlates a call, value[0..3] are scalar arguments,
+[4] their valid mask, [5..6] ECX/EDX, [7..8] result EAX/EDX,
+[9] last error, [10] caller PC, [11] target PC, [12] signature known,
+[13] entry-only (a void/non-returning caller-context API).
+Exception events: [0] code, [1] exception address, [2] EIP, [3] handler,
+[4] disposition/status, [5] changed mask; [6..21] EAX EBX ECX EDX ESI
+EDI EBP ESP EFLAGS DR0 DR1 DR2 DR3 DR6 DR7 ContextFlags. Mask bits 0..15
+identify changes to those fields, bit 16 EIP. No exception parameters,
+string contents, buffer contents or arbitrary memory samples.
+CONTEXT supplements a handler/result when segments/FPU/SIMD change:
+[0..4] as above, [5] mask (bits 0..5 CS SS DS ES FS GS, 6 x87, 7 SIMD),
+[6..11] new segments, [12..17] old segments, [18..21] old/new x87 and
+old/new extended-state FNV-1a hashes. Never floating register bytes.
+GAP: value[0] reason (1 metadata/map, 2 depth/thread slots).
+All names are terminated tokens, not arbitrary diagnostic text.
+
+```c
+#define CIUKI_W32_DIAG_TRACE 5u
+#define CIUKI_W32_TRACE_BEGIN 1u
+#define CIUKI_W32_TRACE_END 2u
+#define CIUKI_W32_TRACE_ENTER 3u
+#define CIUKI_W32_TRACE_LEAVE 4u
+#define CIUKI_W32_TRACE_EXCEPTION 5u
+#define CIUKI_W32_TRACE_HANDLER 6u
+#define CIUKI_W32_TRACE_RESULT 7u
+#define CIUKI_W32_TRACE_GAP 8u
+#define CIUKI_W32_TRACE_TRAP 9u
+#define CIUKI_W32_TRACE_CONTEXT 10u
+#define CIUKI_W32_TRACE_ON 1u
+#define CIUKI_W32_TRACE_OFF 2u
+#define CIUKI_W32_TRACE_LIMIT 4096u
+struct ciuki_w32_trace {
+    uint32_t event;
+    uint32_t id;
+    char module[48];
+    char symbol[64];
+    uint32_t value[22];
+};
+
 
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;

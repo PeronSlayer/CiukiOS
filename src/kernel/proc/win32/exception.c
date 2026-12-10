@@ -25,6 +25,7 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
                  const struct ciuki_w32_context *ctx)
 {
     struct process *p = t->process;
+    if(p->w32&&p->w32->secdrv)w32_trace_trap(t,exc,ctx);
     if (!p->w32_dispatcher || !ua_range(p->memory, p->w32_dispatcher, 1, PROT_READ | PROT_EXEC))
         crash(t, tf, exc->code);
     uint32_t sp = tf->user_esp >= sizeof(struct w32_frame) ?

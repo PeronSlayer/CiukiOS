@@ -2,6 +2,12 @@
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
 #include <w32/shims.h>
+#include "../ntdll/protect_trace.h"
+/* Small standalone loader fixtures may omit the observer. */
+#pragma weak w32_trace_imports
+#pragma weak w32_trace_bound
+#pragma weak w32_trace_drop
+#pragma weak w32_trace_loader_drop
 #include "../../../src/probes/win32_play/notify.h"
 /* fx-safedisc round 7: in ntdll.dll; host models without it skip the record. */
 extern void w32_prologue_note(const struct pe_image *, const char *) __attribute__((weak));
@@ -507,7 +513,11 @@ static int bind_symbol(void *opaque,const struct pe_import *i) {
 }
 static int bind_imports(struct w32_loader *l,struct w32_module *m,ULONG depth) {
     struct import_binding b={l,m,0,depth,0};
-    return pe_walk_imports(&m->pe,&b,bind_descriptor,bind_symbol);
+    int traced=(w32_shim_current()->mask&W32_SHIM_BIT(W32_SH_SECDRV)) && w32_trace_imports && w32_trace_bound;
+    if(traced)w32_trace_imports(l,m);
+    int ok=pe_walk_imports(&m->pe,&b,bind_descriptor,bind_symbol);
+    if(ok && traced)w32_trace_bound(l,m);
+    return ok;
 }
 static int prepare_tls(struct w32_loader *l, struct w32_module *m) {
     m->tls_index = 0xffffffffu;
@@ -770,6 +780,7 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     return m;
 }
 static void destroy_module(struct w32_loader *l, struct w32_module *m) {
+    if(w32_trace_drop)w32_trace_drop(l,m);
     if (m->tls_index != 0xffffffffu) {
         for (struct w32_ldr_thread *t = l->threads; t; t = t->next)
             if (t->tls[m->tls_index]) {
@@ -1130,6 +1141,8 @@ void w32_ldr_shutdown(struct w32_loader *l) {
         l->services->free(l->services->opaque, t, sizeof(*t));
     }
     RtlLeaveCriticalSection(&l->lock);
+    if((w32_shim_current()->mask&W32_SHIM_BIT(W32_SH_SECDRV))&&w32_trace_loader_drop)
+        w32_trace_loader_drop(l);
 }
 /* Process start (contract "Imports, exports and binding"): the Windows 98
  * texts for a missing DLL or export, also recorded as a W21 diagnostic. */

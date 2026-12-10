@@ -6,12 +6,20 @@
 #define RAISE_C _w32_raise_c@8
 #define UNWIND _RtlUnwind@16
 #define UNWIND_C _w32_unwind_c@20
+#define TRACE_ENTRY _w32_trace_entry
+#define TRACE_RETURN _w32_trace_return
+#define TRACE_ENTER_C _w32_trace_enter_c
+#define TRACE_LEAVE_C _w32_trace_leave_c
 #else
 #define CAP RtlCaptureContext
 #define RAISE RtlRaiseException
 #define RAISE_C w32_raise_c
 #define UNWIND RtlUnwind
 #define UNWIND_C w32_unwind_c
+#define TRACE_ENTRY w32_trace_entry
+#define TRACE_RETURN w32_trace_return
+#define TRACE_ENTER_C w32_trace_enter_c
+#define TRACE_LEAVE_C w32_trace_leave_c
 #endif
 /* w32crash: RtlCaptureContext names CONTROL|INTEGER|SEGMENTS|FLOAT only;
  * the debug-register fields of this stack CONTEXT would hold whatever the
@@ -21,6 +29,39 @@
     movl $0,4(%esp); movl $0,8(%esp); movl $0,12(%esp); \
     movl $0,16(%esp); movl $0,20(%esp); movl $0,24(%esp)
 .text
+/* The IAT thunk pushes its descriptor and jumps here. C replaces that
+ * word with the true target and (only after saving it) the return slot
+ * with TRACE_RETURN. All argument/register/stack-cleanup conventions pass
+ * through unchanged. Preserve x87 even on the pre-FXSR baseline; the
+ * integer-only helpers are compiled without SSE/MMX. Preserve DF and clear
+ * it for C, and align the helper stack independently of the caller's ABI. */
+.macro TRACE_HELPER helper
+    pushfl
+    pushal
+    movl %esp,%ebp
+    cld
+    subl $108,%esp
+    fnsave (%esp)
+    movl %esp,%ebx
+    andl $-16,%esp
+    subl $12,%esp
+    pushl %ebp
+    call \helper
+    movl %ebx,%esp
+    frstor (%esp)
+    movl %ebp,%esp
+    popal
+    popfl
+    ret
+.endm
+.globl TRACE_ENTRY
+TRACE_ENTRY:
+    TRACE_HELPER TRACE_ENTER_C
+.globl TRACE_RETURN
+TRACE_RETURN:
+    pushl $0                 /* original return address filled by C */
+    TRACE_HELPER TRACE_LEAVE_C
+
 /* No FXSAVE: the baseline includes processors without FXSR. Capture FULL
  * plus the legacy FPU image. Kernel signal delivery supplies extended state. */
 .globl CAP

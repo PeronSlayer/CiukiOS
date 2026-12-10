@@ -2622,3 +2622,92 @@ session; this is explicitly a remaining compatibility limit, not a claim
 of complete XP namespace semantics. The observed unprefixed same-session
 parent/child mapping path is host-proven. No substitute error mapping is
 created on the protection's behalf.
+
+## Round 12: bounded import and exception observation
+
+Research and implementation decision (read before code): Microsoft's
+[PE import address table specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#import-address-table)
+defines the IAT as the loader's resolved function pointers. Microsoft's
+[x86 calling conventions](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170)
+distinguish caller/callee stack cleanup, register arguments and EDX:EAX
+results. [GetLastError](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror)
+is thread-local and must survive the observer. Wine 10.0's upstream
+[relay/snoop implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/relay.c)
+is a primary precedent for paired entry/return observation; no implementation
+is copied. The repository's existing export-prologue checks mean changing
+export bodies or GetProcAddress results would perturb the very checks under
+investigation. Instrument loader-owned IAT slots only, with separately mapped
+RX thunks, preserving registers, flags, x87 state and last error. Unknown
+argument signatures must not cause unrelated stack words to be recorded.
+
+[Windows exception handling](https://learn.microsoft.com/en-us/windows/win32/debug/exception-handling)
+covers hardware and explicitly raised exceptions. Record first dispatch,
+each SEH disposition, final dispatch status and numeric context changes;
+never change disposition, context or exception delivery. Record the supplied
+context before and after each handler, including TF and debug registers.
+
+[QPC](https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter)
+returns counter counts through its output parameter;
+[timeGetTime](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime)
+returns wrapping DWORD milliseconds. Record those actual results with
+independent deltas, and sample the kernel's published KUSER tick at each
+checkpoint. RDTSC remains untrapped. Logging itself takes time: a trace is
+diagnostic evidence, not an uninstrumented timing measurement.
+
+Scope and privacy: only a process configured with secdrv@1 can open the
+window, at its first Secdrv request. It closes permanently at the first
+MessageBox or after 4096 records. Existing Secdrv records remain independent.
+Unshimmed processes install no thunks, allocate no trace metadata and send no
+trace syscalls. Import observation includes ordinary loader-bound IAT calls
+to system and title DLLs, including its redirected DirectDraw delay thunks.
+Compiler-owned /DELAYLOAD helpers and runtime-rewritten IATs are not bound
+by pe_walk_imports. Those calls, direct/intra-module calls, export-table walks
+and raw GetProcAddress-returned pointers are outside IAT observation; do not describe
+their absence as proof that no check ran. Unknown signatures have no stack
+argument sample; known signatures use at most four scalar argument words,
+never pointed-to strings or buffers. The report must expose these limits.
+
+The paired thunks save/restore the 108-byte x87 image with FNSAVE/FRSTOR
+on the existing Pentium Pro baseline, without assuming FXSR; see Intel's
+[SDM Vol. 1, x87 state management](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf).
+Caller-context APIs (RtlCaptureContext/RtlRaiseException/RtlUnwind/NtContinue
+and KiUserExceptionDispatcher) are entry-only so their real return PC is
+unchanged. Context changes include segments and hashes of x87/extended state,
+alongside the integer/debug-register values. Same-slot tail jumps retain
+the outer return; abandoned frames and different fiber stacks are accounted
+separately. Native H0 cases exercise these decisions; the real i386 gate
+is compiled/linked here and must run outside the seccomp sandbox.
+
+The symbol counts come from the already pinned upstream Wine 10.0
+[kernel32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernel32/kernel32.spec),
+[user32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/user32/user32.spec),
+[gdi32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/gdi32/gdi32.spec),
+[advapi32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/advapi32/advapi32.spec),
+[ntdll](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/ntdll.spec) and
+[winmm](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/winmm/winmm.spec)
+specifications, with the repository's Windows 98 ABI corrections. No new
+third-party implementation is vendored. Unknown/ordinal signatures are
+explicitly marked known=0 and expose no stack sample. Direct KUSER loads and
+RDTSC instructions remain untrapped: published-page samples at checkpoints
+are observations, not a reconstruction of every memory/instruction read.
+The existing collector preserves numeric fields and event names; its
+existing non-module-extension rule redacts .tmp basenames. Read the private
+raw serial capture for their exact module names.
+
+Teardown decision: DLL_THREAD_DETACH is a notification that can return through
+an observed import. It does not retire the observer's pending returns.
+Shadow storage is bounded (64 TEB slots, 64 pending frames each), recycled
+when a current TEB's client ID changes, and released by full loader teardown
+or the OS's process-address-space teardown. Allocation/descriptor exhaustion
+emits a numeric gap and leaves the original call binding/flow usable.
+
+Host evidence: the five new observer checks pass (including real ordinary,
+OFT=0 and bound IAT binding, original dynamic lookup addresses, native SEH,
+tail calls, context-tail forwarding, fiber stacks and lifecycle accounting).
+The kernel diagnostics, core, shim, loader models and public ABI oracle pass;
+the ABI oracle has 5544 target/native checks. Kernel32/user32/gdi32 prologue
+shares remain 48.3%/24.1%/27.0%. The final trace collector/freshness checks
+pass, with generated schema entries. Leak detection and i386/H1 execution
+remain sandbox exclusions: see the exact outside-sandbox commands and full
+verification table in `build/codex/safedisc-report.md`, Round 12. No original
+disc run, QEMU run or image build is evidence for this round.

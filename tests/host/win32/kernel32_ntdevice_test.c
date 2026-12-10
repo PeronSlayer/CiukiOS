@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s (error %u)\n", __LINE__, #c, (unsigned)GetLastError()); abort(); } } while (0)
+static unsigned trace_begins;
+void w32_trace_begin(void){trace_begins++;}
 extern int k32_native_std(HANDLE);
 extern BOOL k32_native_close(HANDLE);
 extern BOOL k32_native_duplicate(HANDLE, HANDLE *, BOOL, DWORD);
@@ -702,7 +704,9 @@ static void secdrv_oracle(void) {
 }
 int main(void) {
   regression_without_shims();
+  CHECK(!trace_begins);
   secdrv_sequence();
+  CHECK(trace_begins);
   secdrv_oracle();
   secdrv_records();
   scsi_pass_through();

@@ -242,6 +242,25 @@ class TesterLogs(unittest.TestCase):
             self.assertIn("detail=<text>", after)
         self.assertEqual(filtered[2], lines[2])
 
+    def test_safedisc_round12_trace_survives_the_filter(self):
+        """The bounded trace's metadata and numeric tuples reach the lead."""
+        lines=[
+            "[win32] trace pid=34 tid=120 seq=12 event=leave id=8 module=kernel32.dll function=QueryPerformanceCounter args=1:00409000:00000000:00000000:00000000 ecx=00000000 edx=00000000 result=00000000:00000001 error=2 caller=00401000 target=70012345 known=1 entry_only=0 tick_ms=2000 delta_ms=1 kuser=1999 delta_kuser=0 kuser_valid=1 clock=2 valid=1 prior=1 value=9876543210 delta=17",
+            "[win32] trace pid=34 tid=120 seq=13 event=handler code=80000004 address=00401234 module=engine.tmp offset=00001234 eip=00401236 handler=00404000 result=00000000 changed=10001 regs=00000001:00000000:00000000:00000000:00000000:00000000:00000000:00409000:00000302 debug=00000000:00000000:00000000:00000000:00000000:00000400 context=0001003f tick_ms=2001 delta_ms=1 kuser=2000 delta_kuser=1 kuser_valid=1",
+            "[win32] trace pid=34 tid=120 seq=14 event=gap reason=2 tick_ms=2002 delta_ms=1 kuser=2001 delta_kuser=1 kuser_valid=1",
+            "[win32] trace pid=34 event=limit records=4096",
+        ]
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        filtered=result.stdout.split('\n')[:len(lines)]
+        # Existing collector policy redacts non-module extensions such as
+        # .tmp; the private raw trace still holds the actual module name.
+        expected=[lines[0],lines[1].replace('module=engine.tmp','module=<program>.tmp'),*lines[2:]]
+        self.assertEqual(filtered,expected)
+
     def test_irqchain_record_formats_are_the_sources(self):
         """The records above are the ones the kernel writes: the format
         strings of registry.c and cpustat.c, with %u/%s filled in."""

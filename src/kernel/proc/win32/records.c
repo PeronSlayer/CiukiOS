@@ -163,7 +163,27 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_DIAGNOSTIC: {
         const struct ciuki_w32_diagnostic *a = record;
-        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_UI || a->pid || a->tid) return -EINVAL;
+        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_TRACE || a->pid || a->tid) return -EINVAL;
+        if (a->kind == CIUKI_W32_DIAG_TRACE) {
+            struct ciuki_w32_trace r;
+            memcpy(&r,a->payload,sizeof(r));
+            if(a->status || r.event<CIUKI_W32_TRACE_BEGIN || r.event>CIUKI_W32_TRACE_CONTEXT)return -EINVAL;
+            /* Fixed, fully zero-padded tokens. Never interpret the binary
+             * payload as the observer's text-command protocol. */
+            const char *names[]={r.module,r.symbol};
+            const unsigned sizes[]={sizeof(r.module),sizeof(r.symbol)};
+            for(unsigned k=0;k<2;k++){
+                bool end=false;
+                for(unsigned i=0;i<sizes[k];i++){
+                    unsigned c=(uint8_t)names[k][i];
+                    if(!c)end=true;
+                    else if(end || !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
+                         c=='.'||c=='_'||c=='-'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'||c=='~'))return -EINVAL;
+                }
+                if(!end)return -EINVAL;
+            }
+            return 0;
+        }
         if (a->kind == CIUKI_W32_DIAG_UI) {
             struct ciuki_w32_ui_diagnostic ui;
             memcpy(&ui, a->payload, sizeof(ui));
