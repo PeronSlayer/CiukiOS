@@ -566,6 +566,7 @@ void u32_caret_input(void);
 void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
 BOOL u32_paint_ready(void);
+BOOL u32_paint_tree_ready(struct u32_window *, DWORD);
 DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
 void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */
@@ -767,6 +768,7 @@ BOOL u32_dialog_ended(HWND); /* fx-gamesquit: EndDialog was called */
 void u32_region_add(struct u32_region *, RECT);
 void u32_region_coalesce(struct u32_region *r, UINT max); /* fx-uiperf */
 void u32_region_sub(struct u32_region *, RECT);
+BOOL u32_region_sub_exact(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
 void u32_scroll_damage(struct u32_window *, RECT, int, int); /* fx-deskaccel: DESK_SCROLL */
 UINT u32_mark(void); /* fx-turncost: returns this thread's QS_PAINT|QS_TIMER as scanned */

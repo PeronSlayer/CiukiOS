@@ -38,7 +38,7 @@ void u32_region_sub(struct u32_region *region, RECT cut) {
 /* hlmenu2: REGION less CUT when the difference fits in U32_RECTS pieces;
  * 0 and REGION unchanged otherwise (u32_region_sub would merge the pieces
  * into their bounding box, a larger area than REGION less CUT). */
-static BOOL region_sub_exact(struct u32_region *region, RECT cut) {
+BOOL u32_region_sub_exact(struct u32_region *region, RECT cut) {
   struct u32_region result = {0};
   for (UINT i = 0; i < region->n; i++) {
     RECT r = region->r[i], x;
@@ -950,12 +950,12 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
     for (UINT i = 0; i < snapshot.n && fits; i++) {
       RECT r = snapshot.r[i];
       OffsetRect(&r, child_origin.x - po.x, child_origin.y - po.y);
-      fits = region_sub_exact(&next, r);
+      fits = u32_region_sub_exact(&next, r);
     }
     if (fits && full) {
       RECT frame = whole;
       OffsetRect(&frame, -po.x, -po.y);
-      fits = region_sub_exact(&next, frame);
+      fits = u32_region_sub_exact(&next, frame);
     }
     if (fits)
       p->update = next;
@@ -1231,23 +1231,23 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
  * between BeginPaint and EndPaint must not stop every other window of the
  * process (an MCI video, a finished page) for good; u32_paint_hold_due
  * bounds the message waits by the same deadline. */
+BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
+  if (!w->handle || w->parent || w->destroying) return 1;
+  if (!w->redraw || !u32_paintable(w) || IsIconic(w->handle)) {
+    w->paint_hold_at=0;
+    return 1;
+  }
+  if (painting(w)) {
+    if (!w->paint_hold_at) w->paint_hold_at = now ? now : 1u;
+    return paint_hold_elapsed(now,w->paint_hold_at) >= PAINT_HOLD_MS;
+  }
+  return !paint_hold(w,now);
+}
 BOOL u32_paint_ready(void) {
   DWORD now=u32_ticks();
   BOOL ready=1;
-  for (UINT i=0;i<u32_window_end;i++) {
-    struct u32_window *w=&u32_windows[i];
-    if (!w->handle || w->parent || w->destroying) continue;
-    if (!w->redraw || !u32_paintable(w) || IsIconic(w->handle)) {
-      w->paint_hold_at=0;
-      continue;
-    }
-    if (painting(w)) {
-      if (!w->paint_hold_at) w->paint_hold_at = now ? now : 1u;
-      if (paint_hold_elapsed(now,w->paint_hold_at) < PAINT_HOLD_MS) ready=0;
-      continue;
-    }
-    if (paint_hold(w,now)) ready=0;
-  }
+  for (UINT i=0;i<u32_window_end;i++)
+    if (!u32_paint_tree_ready(&u32_windows[i],now)) ready=0;
   return ready;
 }
 /* fx-hlmenu4 round 4 (review F1): milliseconds until the first running hold

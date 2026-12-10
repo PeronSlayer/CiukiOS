@@ -613,9 +613,13 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   if (w->pixel_format) {
     /* A direct OpenGL grant also names its frame drawable. This lets the
      * desktop distinguish its error console from a GDI mode's own pages. */
+    struct dd_lease tuple=w->lease;
     uint8_t borrow[16]; desk_put32(borrow,DESK_V3_LEASE_BORROW);
     desk_put32(borrow+4,width);desk_put32(borrow+8,height);desk_put32(borrow+12,bpp);
     if (!u32_wire(w,DESK_V3_LEASE,borrow,sizeof(borrow),-1)) return DD_EXCLUSIVE;
+    if (u32_window((HWND)hwnd)!=w || w->destroying || w->closing ||
+        !w->lease.active || w->lease.token!=tuple.token || w->lease.generation!=tuple.generation)
+      return DD_EXCLUSIVE;
   }
   display_record("lease",w->handle,width,height,bpp,(LONG)w->lease.active,0);
   *out = w->lease; u32_display_cache(); return 0;
@@ -1894,7 +1898,7 @@ static void placement_check(void) {
  * fx-hlfix: whole-word loads/stores and inline RGB565 packing; the former
  * per-pixel calls to the out-of-line byte helpers (w32_u32, w32_put16,
  * byte-wise w32_fill) made one 640x480 composition cost several ms. */
-static void gdi_compose(RECT area, BOOL black) {
+static void gdi_compose(RECT area, BOOL black, const struct u32_window *only) {
   DWORD primary=gdi.resident_id;gdi.compose_primary=primary;
   gdi.compose_error=0;
   struct u32_window *order[U32_WINDOWS];
@@ -1904,6 +1908,7 @@ static void gdi_compose(RECT area, BOOL black) {
   const struct u32_window *peer = compose_peer(&above);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
+    if (only && w!=only) continue;
     if (!w->handle || w->parent || w->destroying || !w->surface.pixels || w->surface.format != 1 ||
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
@@ -2127,6 +2132,71 @@ static void gdi_presented(void) {
   gdi.failures = 0;
   gdi.retry = 0;
 }
+/* A tree's live backing may be between erase and EndPaint. Publish the
+ * completed independent windows without ever reading that backing (even
+ * underneath an opaque video) or clearing their visible front first. Only
+ * exact visible pieces of a fully drawn tree are safe; exposure that needs
+ * a holding tree retains the normal bounded hold. Retain unpublished damage
+ * for the complete composition and restore it after a failed submit. */
+static void gdi_present_independent(BOOL app) {
+  if (app || gdi.full || primary_root || gdi.resident_lost || !gdi.n ||
+      (gdi.retry && (int32_t)(u32_ticks()-gdi.retry_at)<0)) return;
+  DWORD token=gdi.token,generation=gdi.generation;
+  DWORD now=u32_ticks();
+  RECT update={0};
+  struct u32_region pending={.n=gdi.n};
+  w32_copy(pending.r,gdi.dirty,gdi.n*sizeof(*gdi.dirty));
+  UINT above;
+  const struct u32_window *peer=compose_peer(&above);
+  RECT screen={0,0,(LONG)gdi.width,(LONG)gdi.height};
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    RECT box;
+    if (!w->handle || w->parent || w->destroying || !w->redraw || w->pixel_format ||
+        !w->surface.pixels || w->surface.format!=U32_SURFACE_XRGB8888 ||
+        !IsWindowVisible(w->handle) || IsIconic(w->handle) || drawn_part_of(w) ||
+        !u32_paint_tree_ready(w,now) || !drawn_rect(w,&box) || !IntersectRect(&box,&box,&screen)) continue;
+    struct u32_region shown={.n=1,.r={box}};
+    uint64_t key=compose_key(w,peer,above);
+    for (UINT j=0;j<u32_window_end && shown.n;j++) {
+      struct u32_window *q=&u32_windows[j];
+      RECT cover;
+      if (q==w || !q->handle || q->parent || q->destroying || !IsWindowVisible(q->handle) ||
+          IsIconic(q->handle) || compose_key(q,peer,above)<=key) continue;
+      /* Include undrawn parts of a higher holding tree too. A region
+       * overflow must defer, never widen a publication into that tree. */
+      POINT o=u32_surface_origin(q);
+      cover=(RECT){o.x,o.y,o.x+(LONG)q->surface.width,o.y+(LONG)q->surface.height};
+      if (!u32_region_sub_exact(&shown,cover)) shown.n=0;
+    }
+    UINT count=gdi.n;
+    for (UINT j=0;j<shown.n;j++) for (UINT k=0;k<count;k++) {
+      RECT r;
+      if (!IntersectRect(&r,&shown.r[j],&gdi.dirty[k])) continue;
+      gdi_compose(r,0,w);
+      if (gdi.compose_error) { gdi_refused(gdi.compose_error,1,app); return; }
+      UnionRect(&update,&update,&r);
+      (void)u32_region_sub_exact(&pending,r); /* overflow retains damage */
+    }
+  }
+  if (IsRectEmpty(&update)) return;
+  /* The RAM screen shadow preserves the previous completed frame outside
+   * the copied pieces. One bounding FRAME is safe for a GDI-owned screen;
+   * program-frame leases do not have that guarantee and stay on their
+   * existing path. Native COPY/WRITE touches only each safe piece. */
+  struct u32_region before={.n=gdi.n};
+  w32_copy(before.r,gdi.dirty,gdi.n*sizeof(*gdi.dirty));
+  if (pending.n<=GDI_RECTS) {
+    gdi.n=pending.n;w32_copy(gdi.dirty,pending.r,pending.n*sizeof(*gdi.dirty));
+  }
+  DWORD e=gdi_submit(&update);
+  if (gdi.token!=token || gdi.generation!=generation) return;
+  if (e) {
+    for(UINT i=0;i<before.n;i++) gdi_dirty(before.r[i],screen);
+    gdi_refused(e,1,app);return;
+  }
+  gdi_presented();
+}
 /* A selected GL pixel format is already a rendering target before its ICD
  * has produced a frame. Do not substitute the unrendered GDI backing store
  * after a timer expires. GDI dialogs above that target may still paint.
@@ -2211,7 +2281,10 @@ void u32_display_gdi_present(void) {
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
   if (gdi.full && !app && gdi_gl_front()) { primary_leave(); return; }
-  if (!u32_paint_ready()) return;
+  if (!u32_paint_ready()) {
+    if (!desktop_composes()) gdi_present_independent(app);
+    return;
+  }
   if (desktop_composes()) return; /* fx-hlblack2: the desktop shows the window surfaces */
   if (!resident_begin() && gdi.resident_id) return;
   if (gdi.resident_lost) resident_recover();
@@ -2233,7 +2306,7 @@ void u32_display_gdi_present(void) {
     if (primary_root && !primary_swap(&screen))
       primary_leave(); /* compose from the window surface instead */
     if (!primary_root)
-      gdi_compose(screen, 1);
+      gdi_compose(screen, 1, 0);
     DWORD e = gdi_submit(0);
     if (e) {
       gdi_refused(e, 0, 0);
@@ -2270,10 +2343,10 @@ void u32_display_gdi_present(void) {
      * composition (an exposed area nothing covers any more). */
     gdi.compose_primary=0;
     if (!primary_root)
-      gdi_compose(r, !app);
+      gdi_compose(r, !app, 0);
     else if (!primary_swap(&r)) {
       primary_leave();
-      gdi_compose(r, !app);
+      gdi_compose(r, !app, 0);
     }
     DWORD e = gdi_submit(&r);
     if (gdi.token != l.token || gdi.generation != l.generation)

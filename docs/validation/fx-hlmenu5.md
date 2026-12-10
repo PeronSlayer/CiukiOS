@@ -80,3 +80,52 @@ pointer tracker and input ring for that geometry renewal, preserving captures,
 unread transitions and ordinary renewals. The tablet path keeps the desktop's
 absolute position authority; the resize notification applies to the retained
 relative-pointer route.
+
+## Round 2 implementation decisions
+
+[ClipCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor)
+defines a screen rectangle, independently of the focused HWND. Wine 10.0
+[set_foreground_input](https://github.com/wine-mirror/wine/blob/wine-10.0/server/queue.c#L603)
+resets it only when the foreground thread input changes. The desktop already
+retains the pointer owner across same-thread activation; the lease route must
+read that owner's clip and relative flags while retaining its target window's
+coordinate origin.
+
+Microsoft's [BeginPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)
+and [window regions](https://learn.microsoft.com/en-us/windows/win32/gdi/window-regions)
+describe painting and visibility per window, rather than a process-wide barrier.
+The presenter's live top-level backing surfaces do not retain a completed image
+of a tree during painting. A partial publication may therefore copy only a
+completed independent tree's visible pieces, without composing any other tree
+underneath it or clearing the front. Uncovered/exposed pixels that require a
+holding tree keep the existing 200 ms deadline. This also applies to an
+[MCIWnd video window](https://learn.microsoft.com/en-us/windows/win32/multimedia/automating-playback-for-mciwnd).
+The selective path requires an established GDI screen and retained, fully drawn
+window backing. A new complete composition, direct primary, lost resident
+storage or renderer-owned screen keeps the bounded gate: there is no completed
+per-tree snapshot with which to reconstruct a holding tree there. The exact
+region subtraction defers on overflow, and failed submissions retain damage
+for the existing retry path.
+
+The OpenGL BORROW acknowledgement is an internal protocol, not a Windows API.
+Like the earlier grant and carrier waits, it drops USER and must revalidate
+both the HWND and the active token/generation before returning a lease.
+
+A child's first show must refresh the display cache before any erase, even
+under SWP_NOZORDER. Inspection of the Round 2 base found that `set_pos` already
+does this through `u32_sync_window`: both its deferred path and `sync_now` call
+`u32_display_cache` before `set_pos` invokes the child erase. The strengthened
+resident fixture observes from before the first show, explicitly erases gray,
+and refuses offscreen storage. This case passes on the base as well, so Round 2
+keeps that evidence and adds no duplicate cache refresh. The existing RAM
+backing provides the publication boundary when offscreen allocation is refused.
+Round 2 evidence is in `build/codex/hlmenu5-r2-report.md`.
+
+The required whole-module modeseam run exposes an existing validation limit:
+the Savage lifecycle adapter emits 81,920 nonfatal padding CHECK failures from
+`tests/host/savage2d_test.c:779`, while its process gate reports success. The
+generated void close callback in `tests/host/fullscreen_models.py` does not
+propagate that fixture's failure counter. Neither these sources nor the kernel
+changed in Round 2, and this adapter does not link the changed USER/desktop
+units. Its padding discrepancy and failure propagation require separate lead
+triage; a passing process result alone is not clean padding evidence.
