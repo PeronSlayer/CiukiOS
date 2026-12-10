@@ -678,10 +678,72 @@ static void tc_frameprep(void)
     printf("PASS fx-uiperf frame-prep: the frame decision's reconcile costs %.1f us with 16 windows, %.1f us with 1 "
            "(cold cache, this host): one pass places every task button\n", many, one);
 }
+/* Boot 159 Wise installer: 42 frames/2024 ms, 491564 scene pixels and
+ * 1.446 ms fixed composite work/frame. Model its four damage rectangles,
+ * plus 15 background windows and sparse peers. Check every frame against
+ * the independent full scene (which does not use the frame's compact walk).
+ * Pricing the slot checks at 1.446ms/6256 (the instrumented parent replay) charges the
+ * whole old composite intercept to these walks; this is a projection of
+ * that component, never a claim about hardware's total busy percentage. */
+static void tc_painter(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,1024,768);
+    /* Only progress is damaged here. Freeze the scene clock so the full
+     * oracle cannot redraw an undamaged top-bar second between frames. */
+    timing_model=1; model_us=50000000; d.time_ns=tc_frame_clock;
+    d.pixels=calloc(1024*768,4); assert(d.pixels);
+    int top=-1;
+    for (unsigned k=0;k<16;k++) {
+        int peer=tc_peer(&d,10+(int)k,60+k);
+        top=tc_window(&d,peer,40+(int)k,1,479,333);
+        /* These are running installer windows, with an already published
+         * first image, rather than native launch placeholders. */
+        struct ciuki_message m; desk_v3_message(&m,DESK_DAMAGE,16,++tc_token,1,1);
+        m.sender_pid=d.clients[peer].pid;
+        desk_put32(m.data+24,479); desk_put32(m.data+28,333);
+        assert(!desk_v3_receive(&d,peer,&m));
+    }
+    d.now_ns=monotonic(); assert(!desk_redraw(&d));
+    struct desk_box content=desk_content(&d.clients[top]);
+    uint32_t *expected=calloc(1024*768,4); assert(expected);
+    uint64_t visits=0, elapsed=0;
+    for (unsigned frame=0;frame<42;frame++) {
+        for (unsigned r=0;r<4;r++) {
+            struct desk_box b={content.x+20+(int)r*70,content.y+40,1,20};
+            for (int y=0;y<20;y++) ((uint32_t *)d.clients[top].pixels)[(size_t)(40+y)*479+20+r*70]^=0x5a5a5a;
+            desk_damage_add(&d.damage,b,d.width,d.height);
+        }
+        fake_presents=0;
+        d.now_ns=monotonic(); uint64_t start=tc_ns(); assert(!desk_redraw(&d)); elapsed+=tc_ns()-start;
+        visits+=d.frame_stats.painter_slots;
+        struct desktop *oracle=malloc(sizeof(*oracle)); assert(oracle); *oracle=d; oracle->pixels=expected;
+        desk_composite(oracle,(struct desk_box){0,0,1024,768});
+        if (memcmp(expected,d.pixels,1024*768*4)) {
+            for (unsigned p=0;p<1024*768;p++) if (expected[p]!=d.pixels[p]) {
+                fprintf(stderr,"PAINTER mismatch frame=%u x=%u y=%u expected=%08x actual=%08x\n",
+                    frame,p%1024,p/1024,expected[p],d.pixels[p]); break;
+            }
+            assert(!"painter differs from full scene");
+        }
+        free(oracle);
+    }
+    double projected=visits*(1446000.0/6256.0)/1e6;
+    printf("PAINTER frames=42 rects=4 windows=16 slots_per_frame=%.1f host_us_per_frame=%.1f fixed_projection_ms=%.3f old_fixed_ms=60.732 window_ms=2024\n",
+        visits/42.0,elapsed/42000.0,projected); fflush(stdout);
+    assert(visits && visits<=42u*6256u/3u);
+    assert(projected<60.732/3);   /* at least two thirds of the priced slot work removed */
+    free(expected);
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_render_release(&d); free(d.pixels); d.pixels=NULL;
+    timing_model=0;
+    puts("PASS fx-uiperf round 4 painter: installer damage exact; occupied-window walks replace sparse-table walks");
+}
 static void test_turncost(const char *which)
 {
     if (!strcmp(which, "policy")) tc_policy();
     else if (!strcmp(which, "frameprep")) tc_frameprep();
+    else if (!strcmp(which, "painter")) tc_painter();
     else if (!strcmp(which, "replay")) tc_replay(150, 4, 8);
     else if (!strcmp(which, "replay-warm")) tc_replay(150, 4, 0);
     else if (!strcmp(which, "replay-200")) tc_replay(200, 4, 8);

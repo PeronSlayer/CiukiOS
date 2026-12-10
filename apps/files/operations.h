@@ -59,6 +59,8 @@ int fm_link_selection(struct fm_model *, char *const *, unsigned);
 /* Shared HKCR, via the existing w32srv copied RPC. NULL in a model-only host
  * harness; production entry points install their process's transport. */
 extern uint32_t (*fm_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+/* Protected broker publication stamp + endpoint generation; zero forbids caching. */
+extern uint64_t (*fm_registry_revision)(void);
 int fm_registry_get(const char *key, const char *name, char *out, unsigned cap);
 int fm_registry_set(const char *key, const char *name, const char *value);
 /* Internal native callers may use the existing HKCU/HKLM RPC roots too. */

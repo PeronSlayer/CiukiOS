@@ -68,6 +68,16 @@ class DeskAccelTests(unittest.TestCase):
     def test_views_current(self):
         subprocess.run(["python3", "-B", str(ROOT / "third_party/xorg-server-headers/ciuki/generate.py"), "--check"], check=True)
 
+    def test_unpublished_first_paint_scroll(self):
+        binary = self.build(self._compiled.name, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        for hinted in ('0', '1'):
+            with self.subTest(hinted=hinted):
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
+                    env={**os.environ, "DESKACCEL_ONLY": "unpublished-scroll", "DESKACCEL_SCROLL_HINT": hinted})
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                self.assertIn("refuses 3120 unpublished", result.stdout)
+                print(result.stdout, end="")
+
     def test_savage_recovery(self):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)

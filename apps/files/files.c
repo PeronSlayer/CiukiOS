@@ -77,6 +77,7 @@ static int launch_window(struct files_main *m, const char *name, const char *pat
 }
 
 uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
+uint64_t files_registry_revision(void);
 static int shell_open(struct files_app *a,const char *path)
 { return launch_window(a->user,"shell-open",path); }
 /* fx-pif: the DOS Box's own sheet of an MS-DOS program, without starting it. */
@@ -694,6 +695,20 @@ static int files_request_plain(const struct files_request *r)
            !r->zip_drop_paths && !r->shell_paths && !r->network_password && !r->builtin_program;
 }
 /* Opens the request's window and prepares its contents (main's former body up to du_run). 0, or the exit status. */
+static int initial_ready(struct files_app *a)
+{
+    struct files_main *m=a->user;
+    /* CREATE queues ShellState before CONFIGURE, on the same channel. */
+    return m->window.configured;
+}
+static void initial_failed(struct files_app *a, int error)
+{
+    struct files_main *m=a->user;
+    /* A silent peer may also stop reading: do not wait for a CLOSE reply. The
+     * normal window teardown releases the channel and all queued surfaces. */
+    m->window.error=error; m->window.closed=1;
+    du_release(a->ui);
+}
 static int files_window_start(struct files_request *r, struct files_main **out)
 {
     *out=NULL;
@@ -725,9 +740,10 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     if (files_window_properties(m,r)) {
         du_window_destroy(&m->window); free(m); return 1;
     }
-    a->presentation=r->presentation;
+    a->presentation=r->presentation; a->initial_ready=initial_ready; a->initial_failed=initial_failed;
     a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
+    if (!fm_registry_revision) fm_registry_revision=files_registry_revision;
     du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: the dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->target_stat=native_target_stat; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
@@ -958,6 +974,7 @@ static int files_host_run(struct files_main *first, int host_fd, int spare_base,
         for (unsigned i=0;i<h->count;) {
             struct files_main *m=h->windows[i];
             int r=h->failed[i] ? -1 : du_window_turn(&m->window,now);
+            if (m->window.error) r=-1;
             if (r>0) { idle(&m->app); i++; continue; }
             if (r<0 && h->count==1 && h->fd<0) result=r;
             files_window_end(m);
@@ -1041,6 +1058,7 @@ int main(int argc, char **argv)
             if(areatest_point_fd>=0)areatest_point_born=du_now();
         }
         r = du_run(&m->window, idle, &m->app);
+        if (m->window.error) r=-1;
         if(areatest_point_fd>=0) {close(areatest_point_fd);unlink(areatest_point_path);areatest_point_fd=-1;}
         /* The former order: the icon worker wakes the window's completion, so it stops before the window goes. */
         files_destroy(&m->app);

@@ -18,7 +18,9 @@ extern int close(int);
 #include "../../sdk/libreg/transport.h"
 static struct reg_remote registry_broker={.fd=-1};
 #endif
-uint32_t ciuki_syscall(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+/* uintptr_t is the same u32 on target; a host adapter can inspect this
+ * argument without truncating its native pointer. */
+uint32_t ciuki_syscall(uint32_t,uintptr_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 static pthread_mutex_t transport_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t transport_serial;
 static uint32_t transport_error(int e)
@@ -67,6 +69,26 @@ static uint32_t transport_packet(int fd,const struct w32r_packet *in,struct w32r
 }
 static uint32_t transport_exchange_packet(void *fd,const struct w32r_packet *in,struct w32r_packet *out)
 { return transport_packet(*(const int *)fd,in,out); }
+/* The existing kernel fence counts every broker mutation, even a raw
+ * RegEdit write with no ShellState broadcast. Validate the live endpoint
+ * exactly as ntdll's registry_stamp does; publication/restart/transport
+ * failures return zero and must bypass a caller's read cache. */
+uint64_t files_registry_revision(void)
+{
+    uint64_t revision=0;
+#if ((defined(__CIUKIOS__) && !defined(__linux__)) && !defined(FILES_REGISTRY_NO_BROKER)) || defined(FILES_REGISTRY_BROKER_TEST)
+    pthread_mutex_lock(&transport_lock);
+    if (registry_broker.fd>=0) {
+        struct ciuki_security_args a={.version=1,.size=sizeof(a),
+            .operation=CIUKI_SECURITY_REGISTRY_CACHE_QUERY,.endpoint_fd=registry_broker.fd};
+        uint32_t error=ciuki_syscall(CIUKI_SYS_SECURITY,(uintptr_t)&a,sizeof(a),0,0,0,0);
+        if (!error && a.state==registry_broker.endpoint && a.result)
+            revision=(uint64_t)a.state<<32|a.result;
+    }
+    pthread_mutex_unlock(&transport_lock);
+#endif
+    return revision;
+}
 uint32_t files_registry_exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used)
 {
     if (!input || !output || !used || n<sizeof(struct w32r_request)+2 || n>W32R_MAX) return 87;

@@ -2511,10 +2511,10 @@ static int desk_turn_cost_line(char *line,size_t size,uint64_t now)
 static int desk_turn_cost_render(char *line,size_t size,int n,const struct desk_frame_stats *s)
 {
     if (n<=0 || line[n-1]!='\n') return n;
-    int m=snprintf(line+n-1,size-(size_t)(n-1)," frames=%llu scene_px=%llu lfb_bytes=%llu composite_ms=%llu present_ms=%llu frame_max_us=%llu\n",
+    int m=snprintf(line+n-1,size-(size_t)(n-1)," frames=%llu scene_px=%llu lfb_bytes=%llu composite_ms=%llu present_ms=%llu frame_max_us=%llu painter_slots=%llu\n",
         (unsigned long long)s->frames,(unsigned long long)s->scene_px,(unsigned long long)s->lfb_bytes,
         (unsigned long long)(s->composite_ns/1000000ull),(unsigned long long)(s->present_ns/1000000ull),
-        (unsigned long long)(s->frame_max_ns/1000ull));
+        (unsigned long long)(s->frame_max_ns/1000ull),(unsigned long long)s->painter_slots);
     if (m<=0 || (size_t)m>=size-(size_t)(n-1)) { line[n-1]='\n'; line[n]=0; return n; }
     return n-1+m;
 }
@@ -2549,7 +2549,7 @@ static void performance_sample(struct desktop *d, uint64_t now)
      * woke it (loop_record_line's top= pause reason). */
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns);
       if (n && (publish || (d->sample_ns && loop_record_busy(line)))) (void)write(STDERR_FILENO,line,(size_t)n); }
-    { char line[448]; int n=desk_turn_cost_line(line,sizeof(line),now);
+    { char line[640]; int n=desk_turn_cost_line(line,sizeof(line),now);
       if (n) n=desk_turn_cost_render(line,sizeof(line),n,&d->sample);
       if (n) (void)write(STDERR_FILENO,line,(size_t)n);
       /* fx-turncost: with that record, or in a sample of 50 or more turns

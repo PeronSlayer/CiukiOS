@@ -336,6 +336,11 @@ static void desktop_clean(struct process *p)
     struct desktop_ledger l; desktop_snapshot(&l);
     CHECK(!l.descriptions && !l.surfaces && !l.pages && !l.channels && !l.messages && !l.grants);
 }
+static uint32_t *test_surface_slot(struct surface *s,unsigned index)
+{
+    uint32_t table=s->page_lists[index/(PAGE_SIZE/sizeof(uint32_t))];
+    return table ? &((uint32_t *)P2V(table))[index%(PAGE_SIZE/sizeof(uint32_t))] : NULL;
+}
 static void test_desktop_surfaces(void)
 {
     struct process *p;
@@ -343,11 +348,50 @@ static void test_desktop_surfaces(void)
     CHECK(surface_create(p, 0, 1, 1) == -EINVAL);
     CHECK(surface_create(p, 1, 2049, 1) == -EINVAL);
     CHECK(surface_create(p, 1, 1, 0) == -EINVAL);
+    int animation_fd=surface_create(p,1024,768,CIUKI_SURFACE_XRGB8888); CHECK(animation_fd>=0);
+    struct surface *animation=desktop_fd(p,animation_fd)->u.surface;
+    CHECK(animation->info.allocation_bytes==3u*1024*1024);
+    uint32_t animation_map=(uint32_t)surface_map(p,animation_fd,PROT_READ|PROT_WRITE);
+    CHECK(animation_map<(uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
+    unsigned untouched=0;
+    for (unsigned i=0;i<768;i++) untouched+=!surface_page(animation,i);
+    printf("SURFACE create+map bytes=3145728 uncleared_pages=%u/768\n",untouched); fflush(stdout);
+    CHECK(untouched==768);
+    for (unsigned i=0;i<768;i++) {
+        CHECK(!surface_page(animation,i));
+        CHECK(*(uint8_t *)P2V(*test_surface_slot(animation,i)&~1u)==0xa5);
+    }
+    CHECK(!ua_munmap(p->memory,animation_map,animation->info.allocation_bytes));
+    CHECK(!desktop_close(p,animation_fd));
     int fd = surface_create(p, 65, 65, CIUKI_SURFACE_XRGB8888); CHECK(fd >= 0);
     struct ciuki_surface_info info;
     CHECK(!surface_info(p, fd, &info));
     CHECK(info.width == 65 && info.height == 65 && info.stride == 260 && info.allocation_bytes == 20480);
     struct surface *s = desktop_fd(p, fd)->u.surface;
+    /* fx-uiperf round 4: allocator poisons recycled frames with a5. Create
+     * and map leave them private and untouched; first reads/writes clear
+     * only the accessed page, including its padding. */
+    for (unsigned i=0;i<info.allocation_bytes/PAGE_SIZE;i++) {
+        uint32_t *slot=test_surface_slot(s,i);
+        CHECK(slot && (*slot&1u) && !surface_page(s,i));
+        CHECK(*(uint8_t *)P2V(*slot&~1u)==0xa5);
+    }
+    uint32_t lazy=(uint32_t)surface_map(p,fd,PROT_READ|PROT_WRITE);
+    CHECK(lazy<(uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
+    CHECK(!surface_page(s,0));
+    uint8_t first_read=0xff;
+    CHECK(!ua_read(p->memory,&first_read,lazy+3*PAGE_SIZE+100,1) && !first_read);
+    CHECK(surface_page(s,3) && !surface_page(s,0) && !surface_page(s,2));
+    uint8_t mark=0x63;
+    g_current->preempt_holds++;
+    CHECK(!ua_write(p->memory,lazy+PAGE_SIZE+17,&mark,1));
+    g_current->preempt_holds--;
+    CHECK(surface_page(s,1) && !surface_page(s,0) && !surface_page(s,2));
+    uint8_t check_page[PAGE_SIZE]; CHECK(!surface_read(s,PAGE_SIZE,check_page,PAGE_SIZE));
+    for (unsigned i=0;i<PAGE_SIZE;i++) CHECK(check_page[i]==(i==17 ? mark : 0));
+    mark=0; CHECK(!surface_write(s,PAGE_SIZE+17,&mark,1));
+    CHECK(!ua_munmap(p->memory,lazy,info.allocation_bytes));
+    puts("PASS fx-uiperf round 4: surfaces reserve poisoned frames; map is lazy; first touch clears one page before use");
     uint8_t bytes[200];
     for (unsigned off = 0; off < info.allocation_bytes; off += sizeof(bytes)) {
         unsigned n = info.allocation_bytes - off;
@@ -429,8 +473,18 @@ static void test_desktop_surfaces(void)
                 CHECK(!ua_munmap(p->memory, (uint32_t)mapped, CIUKI_SURFACE_MAX));
             CHECK(pages_used == pages && heap_blocks == heap);
         }
-        CHECK((uint32_t)surface_map(p, fd, PROT_READ) < (uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
-        CHECK(!desktop_close(p, fd)); /* death releases final mapping */
+        uint32_t mapped=(uint32_t)surface_map(p,fd,PROT_READ);
+        CHECK(mapped<(uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
+        /* An untouched page table beyond the TLS table must remain ready
+         * after a partial unmap. First read cannot need an allocation or
+         * sleep, even when the allocator refuses every new request. */
+        uint32_t hole=((mapped>>22)+1)<<22;
+        CHECK(hole+2*PAGE_SIZE<mapped+CIUKI_SURFACE_MAX);
+        CHECK(!ua_munmap(p->memory,hole,PAGE_SIZE));
+        uint8_t zero=0xff; g_current->preempt_holds++; alloc_fail=0;
+        CHECK(!ua_read(p->memory,&zero,hole+PAGE_SIZE,1) && !zero);
+        alloc_fail=-1; g_current->preempt_holds--;
+        CHECK(!desktop_close(p, fd)); /* death releases both remaining mappings */
     }
     desktop_clean(p);
     puts("desktop geometry, zero-fill, description rights and allocation rollback: PASS");
@@ -1061,7 +1115,7 @@ static void test_desktop_present(void)
     int fd = surface_create(p, 7, 5, 1); CHECK(fd >= 0);
     struct surface *s = desktop_fd(p, fd)->u.surface;
     uint32_t pixels[35]; for (unsigned i = 0; i < 35; i++) pixels[i] = 0xa5000000u | (i * 71111u);
-    memcpy(P2V(surface_page(s, 0)), pixels, sizeof(pixels));
+    CHECK(!surface_write(s,0,pixels,sizeof(pixels)));
     uint8_t target[9*8*4+32], expected[sizeof(target)];
     for (unsigned bytes = 3; bytes <= 4; bytes++) {
         device = (struct fb_device){ .present = true, .width = 9, .height = 8, .pitch = 9*bytes+1,
@@ -1185,7 +1239,7 @@ static void test_desktop_present(void)
         .green_size = 8, .green_pos = 8, .blue_size = 8, .blue_pos = 0, .handle = 0, .generation = 1 };
     for (unsigned i = 0; i < 4096; i++) {
         uint32_t value = 0xff000000u | (i*123);
-        memcpy((uint8_t *)P2V(surface_page(wide, i*4/PAGE_SIZE)) + i*4%PAGE_SIZE, &value, 4);
+        CHECK(!surface_write(wide,i*4,&value,4));
     }
     struct ciuki_rect whole = { 0, 0, 0, 0, 2048, 2 };
     unsigned acknowledged = display_frames;
@@ -1227,7 +1281,7 @@ static void test_desktop_present(void)
     struct surface *dos = desktop_fd(p, dos_fd)->u.surface;
     for (unsigned i = 0; i < 320u*200u; i++) {
         uint32_t value = 0xff000000u | (i*2654435761u >> 8);
-        memcpy((uint8_t *)P2V(surface_page(dos, i*4/PAGE_SIZE)) + i*4%PAGE_SIZE, &value, 4);
+        CHECK(!surface_write(dos,i*4,&value,4));
     }
     pitch = 1024*4; size = pitch*768;
     uint8_t *screen = malloc(size); CHECK(screen); memset(screen, 0x55, size);

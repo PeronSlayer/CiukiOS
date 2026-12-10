@@ -1526,6 +1526,19 @@ static void vram_client_changed(struct desktop *,int,struct desk_box);
 static void client_rows(struct desktop *d, struct desk_client *c, struct desk_box clip)
 {
     struct desk_box content=desk_content(c), old={content.x,content.y,(int)c->info.width,(int)c->info.height},b;
+    /* The initial native surface is private to its painter until DAMAGE,
+     * including while a placeholder is resized. Do not sample it in the
+     * scaling path before the ordinary erased-background check. */
+    if (desk_client_erased(c)) {
+        if (desk_intersect(content,clip,&b)) {
+            uint32_t paper=desk_theme ? desk_theme->face : 0xc0c0c0u;
+            for (int y=b.y;y<b.y+b.h;y++) {
+                uint32_t *dst=d->pixels+(size_t)y*d->width+b.x;
+                for (int x=0;x<b.w;x++) dst[x]=paper;
+            }
+        }
+        return;
+    }
     /* fx-w32resize: a Win32 window whose frame has gone on ahead of its
      * program (a size drag paced by the program's ACKs, a size its program
      * has not applied yet) shows its last surface unscaled at the top left,
@@ -1564,16 +1577,6 @@ static void client_rows(struct desktop *d, struct desk_client *c, struct desk_bo
         return;
     }
     if (!c->pixels || !desk_intersect(content,old,&b) || !desk_intersect(b,clip,&b)) return;
-    /* fx-bc-ux1 (WM-22): a launched program's window shows its frame at
-     * once; until its first frame arrives the client area is erased to the
-     * window colour, as Windows 98 erases a new window's background
-     * (WM_ERASEBKGND with the class brush) before the program paints, never
-     * an uninitialised surface. The AppStarting pointer runs meanwhile. */
-    if (desk_client_erased(c)) {
-        uint32_t paper=desk_theme ? desk_theme->face : 0xc0c0c0u;
-        for (int y=b.y;y<b.y+b.h;y++) { uint32_t *dst=d->pixels+(size_t)y*d->width+b.x; for (int x=0;x<b.w;x++) dst[x]=paper; }
-        return;
-    }
     if (d->play_frame && c->play_dirty) c->play_drawn=1;
     /* fx-t23desk: rows composed from the surface are the rows whose cache
      * may be stale (every path that repaints a window's pixels, client
@@ -2506,20 +2509,80 @@ int desk_web_paint(struct desktop *d,struct desk_box clip)
     }
     return any;
 }
-static int client_only(const struct desktop *d, struct desk_box clip)
+/* fx-uiperf round 4: a frame's painter repeatedly checked all 320 sparse
+ * slots for each damage box. Keep only occupied window slots for this draw.
+ * Visibility/layer predicates remain live: a hold can release/minimise a
+ * window during the frame. IPC cannot create a new window during drawing.
+ * Out-of-frame scene/oracle callers retain the ordinary full-table walk. */
+struct painter_walk {
+    struct desktop *owner;
+    unsigned count;
+    int slots[DESK_CLIENTS], front[DESK_CLIENTS];
+};
+static struct painter_walk *painter;
+static unsigned painter_count(const struct desktop *d)
+{ return painter && painter->owner==d ? painter->count : DESK_CLIENTS; }
+static int painter_slot(struct desktop *d,unsigned n)
+{
+    d->frame_stats.painter_slots++;
+    return painter && painter->owner==d ? painter->slots[n] : (int)n;
+}
+static int painter_candidate(struct desktop *d,unsigned n)
+{
+    d->frame_stats.painter_slots++;
+    return painter && painter->owner==d ? painter->front[n] : (int)n;
+}
+/* Called after the frame's lease/pointer transitions and reconciliation:
+ * they may restore visibility or restack windows before painting begins. */
+static void painter_prepare(struct desktop *d)
+{
+    struct painter_walk *walk=painter;
+    if (!walk) return;
+    walk->owner=d; walk->count=0;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window) walk->slots[walk->count++]=i;
+    /* Stable merge passes keep preparation O(n log n), including a table
+     * full of windows whose slot order no longer matches their stacking. */
+    for (unsigned span=1;span<walk->count;span*=2) {
+        for (unsigned lo=0;lo<walk->count;lo+=2*span) {
+            unsigned mid=lo+span<walk->count ? lo+span : walk->count;
+            unsigned end=mid+span<walk->count ? mid+span : walk->count, a=lo,b=mid;
+            for (unsigned n=lo;n<end;n++) {
+                int left=a<mid ? walk->slots[a] : -1, right=b<end ? walk->slots[b] : -1;
+                if (right<0 || (left>=0 && d->clients[left].order<=d->clients[right].order)) {
+                    walk->front[n]=left; a++;
+                } else { walk->front[n]=right; b++; }
+            }
+        }
+        memcpy(walk->slots,walk->front,walk->count*sizeof(walk->slots[0]));
+    }
+    /* Try the highest window first for client-only progress damage. Equal
+     * orders retain slot order, exactly as the original full-table proof. */
+    unsigned front=0;
+    for (unsigned end=walk->count;end;) {
+        unsigned start=end-1;
+        while (start && d->clients[walk->slots[start-1]].order==d->clients[walk->slots[start]].order) start--;
+        for (unsigned n=start;n<end;n++) walk->front[front++]=walk->slots[n];
+        end=start;
+    }
+}
+static int client_only(struct desktop *d, struct desk_box clip)
 {
     if (desk_tip_active(d) || d->geometry_outline || d->v3_outline_window || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.power_open || d->sh.osd_until_ns || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
         clip.y<DESK_TOPBAR || (d->shell && !(clip.x+clip.w<=desk_taskbar(d).x || clip.x>=desk_taskbar(d).x+desk_taskbar(d).w || clip.y+clip.h<=desk_taskbar(d).y || clip.y>=desk_taskbar(d).y+desk_taskbar(d).h)))
         return -1;
-    for (int i=0;i<DESK_CLIENTS;i++) {
+    for (unsigned n=0;n<painter_count(d);n++) {
+        int i=painter_candidate(d,n);
         const struct desk_client *c=&d->clients[i];
-        if (!desk_scene_visible(d,c) || c->collapsed || c->internal || !c->pixels || desk_web_client(c)) continue;
+        if (!desk_scene_visible(d,c) || c->collapsed || c->internal || !c->pixels || desk_web_client(c) || desk_client_erased(c)) continue;
         struct desk_box content=desk_content(c), b;
         if (c->info.width<(unsigned)content.w || c->info.height<(unsigned)content.h ||
             !desk_intersect(content,clip,&b) || memcmp(&b,&clip,sizeof(b))) continue;
         int clear=1;
-        for (int j=0;j<DESK_CLIENTS;j++) if (desk_scene_visible(d,&d->clients[j]) &&
-            desk_layer_above(&d->clients[j],c) && desk_intersect(desk_outer(&d->clients[j]),clip,&b)) { clear=0; break; }
+        for (unsigned m=0;m<painter_count(d);m++) {
+            int j=painter_slot(d,m);
+            if (desk_scene_visible(d,&d->clients[j]) && desk_layer_above(&d->clients[j],c) &&
+                desk_intersect(desk_outer(&d->clients[j]),clip,&b)) { clear=0; break; }
+        }
         if (clear) return i;
     }
     return -1;
@@ -3011,13 +3074,27 @@ static void scene_body(struct desktop *d, struct desk_box clip)
     if (only>=0) { DESK_PROFILE("windows",client_rows(d,&d->clients[only],clip)); return; }
     int windows[DESK_CLIENTS]; unsigned count=0;
     uint64_t last=0;
-    for (unsigned n=0; n<DESK_CLIENTS; n++) {
-        int next=-1;
-        /* fx-anim3d round 3: prestage_skip, the window whose scene behind is staged ahead */
-        for (int i=0; i<DESK_CLIENTS; i++) if (i!=prestage_skip && desk_scene_visible(d,&d->clients[i]) && !desk_web_client(&d->clients[i]) && d->clients[i].order>last &&
-            (next<0 || d->clients[i].order<d->clients[next].order)) next=i;
-        if (next<0) break;
-        last=d->clients[next].order; windows[count++]=next;
+    if (painter && painter->owner==d) {
+        /* The frame's occupied slots are already in the painter's order.
+         * Retain live visibility and the old strict-order/tie semantics. */
+        for (unsigned n=0;n<painter->count;n++) {
+            int i=painter_slot(d,n); const struct desk_client *c=&d->clients[i];
+            if (i!=prestage_skip && desk_scene_visible(d,c) && !desk_web_client(c) && c->order>last) {
+                last=c->order; windows[count++]=i;
+            }
+        }
+    } else {
+        for (unsigned n=0; n<DESK_CLIENTS; n++) {
+            int next=-1;
+            /* fx-anim3d round 3: prestage_skip, the window whose scene behind is staged ahead */
+            for (unsigned m=0; m<painter_count(d); m++) {
+                int i=painter_slot(d,m);
+                if (i!=prestage_skip && desk_scene_visible(d,&d->clients[i]) && !desk_web_client(&d->clients[i]) && d->clients[i].order>last &&
+                (next<0 || d->clients[i].order<d->clients[next].order)) next=i;
+            }
+            if (next<0) break;
+            last=d->clients[next].order; windows[count++]=next;
+        }
     }
     /* Cache maintenance does not write pixels, even with a covered desktop. */
     if (d->shell && desk_shell_background) desk_shell_background(d,(struct desk_box){0,0,0,0});
@@ -4134,7 +4211,7 @@ static int vram_window_ok(const struct desktop *d, const struct desk_client *c)
 {
     if(desk_web_client(c)) return 0;
     struct desk_box b=desk_content(c);
-    return desk_scene_visible(d,c) && !c->collapsed && !c->internal && c->pixels &&
+    return desk_scene_visible(d,c) && !desk_client_erased(c) && !c->collapsed && !c->internal && c->pixels &&
         (c->v3_style&3)!=DESK_V3_POPUP && !c->gfx_width && !c->gfx_height &&
         b.w==(int)c->info.width && b.h==(int)c->info.height && b.w>=DESK_VRAM_MIN_W && b.h>0 &&
         (uint32_t)b.w<=d->width;
@@ -4540,7 +4617,7 @@ static int scroll_hint_plan(struct desktop *d, int i, const pixman_region32_t *d
     struct desk_client *c=&d->clients[i];
     struct desk_box b=desk_content(c), h=c->scroll_dest;
     int32_t dx=c->scroll_dx, dy=c->scroll_dy;
-    if (c->scroll_hint<=0 || !desk_scene_visible(d,c) || c->internal || c->collapsed || !c->pixels ||
+    if (c->scroll_hint<=0 || !desk_scene_visible(d,c) || desk_client_erased(c) || c->internal || c->collapsed || !c->pixels ||
         b.x<0 || b.y<0 || b.x+b.w>(int32_t)d->width || b.y+b.h>(int32_t)d->height ||
         b.w!=(int32_t)c->info.width || b.h!=(int32_t)c->info.height) return 0;
     /* Only where the source lies inside the surface (combined hints). */
@@ -4595,7 +4672,7 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
     for (unsigned i=0; i<DESK_CLIENTS; i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_box b=desk_content(c), ignored;
-        if (!desk_scene_visible(d,c) || c->internal || c->collapsed || !c->pixels ||
+        if (!desk_scene_visible(d,c) || desk_client_erased(c) || c->internal || c->collapsed || !c->pixels ||
             b.w<64 || b.h<32 || b.x<0 || b.y<0 || b.x+b.w>(int32_t)d->width || b.y+b.h>(int32_t)d->height ||
             b.w!=(int32_t)c->info.width || b.h!=(int32_t)c->info.height) continue;
         int damaged=0;
@@ -5881,7 +5958,8 @@ static int present_box_unowned(struct desktop *d, struct desk_box b)
 {
     /* One bit per client slot (fx-bc-w32q round 4: more than 64 slots). */
     uint64_t mask[(DESK_CLIENTS+63)/64]={0}; int any=0;
-    for (int i=0;i<DESK_CLIENTS;i++) {
+    for (unsigned n=0;n<painter_count(d);n++) {
+        int i=painter_slot(d,n);
         struct desk_client *c=&d->clients[i];struct desk_box cut;
         if (c->gfx_timing && c->gfx_pending && !c->gfx_reply_pending &&
             !c->minimized && !c->collapsed && desk_intersect(b,desk_content(c),&cut)) { mask[i/64]|=1ull<<(i%64); any=1; }
@@ -10112,7 +10190,10 @@ int desk_redraw(struct desktop *d)
      * its own present refusal, then its own engine refusal, then errno. */
     errno=0;
     d->engine_error=0; d->engine_op=d->engine_record=0;
+    struct painter_walk walk={0};
+    struct painter_walk *previous=painter; painter=&walk;
     int r=redraw_frame(d);
+    painter=previous;
     int error=errno;
     if (r<0) error=d->present_error ? d->present_error : d->engine_error ? d->engine_error : error ? error : EIO;
     pointer_track_state(d);
@@ -10666,6 +10747,7 @@ static int redraw_frame(struct desktop *d)
     if ((d->v3_cursor_id || d->v3_cursor_hidden) && d->hw_cursor) { d->hw_cursor=0; d->cursor_dirty=1; }
     if (!d->hw_cursor && d->hw_cursor_shown) pointer_hide(d);
     desk_scene_reconcile(d);
+    painter_prepare(d);
     if (!d->damage.count && !d->move_damage.count && !d->present_damage.count && !d->cursor_dirty &&
         !(!d->animation.active && d->animation.hold.active) &&
         !(d->animation.active && desk_hold_pending(d))) {
@@ -10716,6 +10798,7 @@ static int redraw_frame(struct desktop *d)
     if (d->completion_repair) d->direct_settling=1;   /* fx-animoff: owed RAM rows are not the screen */
     struct desk_frame_stats *s=&d->frame_stats;
     memset(s,0,sizeof(*s)); s->frames=1;
+    if (painter && painter->owner==d) s->painter_slots=DESK_CLIENTS; /* the preparation scan */
     if (composing) composed_frames.frames++;
     d->animation.stats.frame_call_ns=0; d->animation.stats.frame_call_op=0;
     if (d->workload_trace) {
@@ -11162,6 +11245,7 @@ static int redraw_frame(struct desktop *d)
     d->stats.direct_refused_frame+=s->direct_refused_frame; d->stats.direct_refused_cursor+=s->direct_refused_cursor;
     d->stats.direct_refused_damage+=s->direct_refused_damage; d->stats.direct_refused_geometry+=s->direct_refused_geometry;
     d->stats.composite_ns+=s->composite_ns; d->stats.present_ns+=s->present_ns;
+    d->stats.painter_slots+=s->painter_slots;
     /* A GPU image's admission must leave time for the native service turn
      * as well as rendering. Keep the latest playback lead across motions;
      * idle cache frames do not measure an animation's service workload. */

@@ -119,6 +119,7 @@ struct desk_damage { unsigned count; struct desk_box boxes[DESK_DAMAGE_MAX]; };
 struct desk_frame_stats {
     uint64_t frames, damage_px, scene_px, presents, lfb_bytes;
     uint64_t composite_ns, present_ns, input_ns, input_lag_ns;
+    uint64_t painter_slots; /* sparse client-slot checks in composition/presentation */
     uint64_t completed, frame_ns, frame_p95_ns, frame_max_ns, overruns, dropped;
     /* f2-92: 2D engine requests that succeeded (fills, copies including
      * offscreen-cache copies, writes = cache uploads), engine requests that
@@ -452,6 +453,7 @@ struct desk_client {
     int slot_tier;   /* DESK_SLOT_*: the tier this slot was taken at (quota accounting) */
     uint32_t pid, serial, version, window_id;
     uint32_t minor, resize_serial, applied_serial;
+    int first_paint_optin; /* native CREATE accepts the hidden-surface acknowledgement */
     /* fx-w32resize: a Win32 window's move/size loop the desktop tracks
      * (DESK_V3_SIZEMOVE). v3_sizemove: the loop runs and its proposals are
      * paced; v3_cfg_*: the last CONFIGURE sent (serial, unscaled content

@@ -441,7 +441,11 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
 #define DESK_NATIVE_DETACHED 8u
 #define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
+/* CREATE opts in to the initial hidden-surface acknowledgement. */
+#define DESK_CREATE_FIRST_PAINT 2u
 #define DESK_CONFIGURE_COMMITTED 1u
+/* Initial committed native surface is hidden/erased until its first DAMAGE. */
+#define DESK_CONFIGURE_FIRST_PAINT 4u
 /* fx-resize: a resize proposal (not COMMITTED) of a native window the desktop has maximised (SIZE_MAXIMIZED of
  * WM_SIZE). libdeskui hides the status bar's size grip while it is set, as comctl32 does for a WS_MAXIMIZE parent. */
 #define DESK_CONFIGURE_MAXIMIZED 2u

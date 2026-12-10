@@ -172,8 +172,36 @@ static void native_caret_channel(void)
     du_window_destroy(&w);rt_reset();
     puts("PASS native caret transport: edit navigation, focus, hide, blink and idle silence");
 }
+/* The boot-159 first frame spent 31 ms comparing/splitting/copying after
+ * 104 ms rendering. Only the server's explicit hidden-surface handshake
+ * permits direct drawing; retained pixels must still equal the completed
+ * surface for subsequent partial paints and scrolls. */
+static void first_paint_tests(void)
+{
+    extern unsigned rt_compared_rows;
+    for (unsigned safe=0;safe<2;safe++) {
+        struct du_window w; struct du_ui u;
+        rt_reset(); assert(!du_window_open_resizable(&w,&u,3,400,300,"First paint",200,160)); drain();
+        du_add(&u,DU_BUTTON,17,(struct du_rect){8,30,120,24},"First frame");
+        struct ciuki_message m; desk_message(&m,DESK_CONFIGURE,20);
+        m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+        desk_put32(m.data+4,400); desk_put32(m.data+8,300);
+        desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED|(safe ? DESK_CONFIGURE_FIRST_PAINT : 0));
+        if (safe) { u.scroll_note_count=1; u.scroll_note_lost=1; }
+        rt_push(&m); rt_compared_rows=0;
+        assert(du_window_turn(&w,1)==1);
+        assert(!u.scroll_note_count && !u.scroll_note_lost);
+        assert(safe ? rt_compared_rows==0 : rt_compared_rows>0);
+        assert(u.canvas.pixels==w.back && !memcmp(w.back,w.pixels,400*300*4));
+        drain(); rt_compared_rows=0; u.dirty=1;
+        assert(du_window_turn(&w,2)==1 && rt_compared_rows>0);
+        du_window_destroy(&w); assert(!rt_surfaces() && !rt_handles() && !rt_mappings());
+    }
+    puts("PASS fx-uiperf round 4 first paint: hidden surface skips compare/split; exposed surface and later paints buffered; retained pixels exact");
+}
 void rt_client_tests(void)
 {
+    first_paint_tests();
     native_caret_channel();
     rt_creation_typeahead();
     rt_topmost_flags();

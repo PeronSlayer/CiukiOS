@@ -175,6 +175,8 @@ static int flush(struct du_window *w)
                 (unsigned long long)startup_us(startup.opened,submitted));
             startup.window=NULL;
         }
+        if (!w->tx[w->head].data[3] && (w->tx[w->head].data[1]==DESK_DAMAGE ||
+            w->tx[w->head].data[1]==DESK_GFX_FRAME)) w->first_paint_safe=0;
         queued_surface_release(&w->tx[w->head]);
         w->head = (w->head + 1) % DU_TX_MAX; w->count--;
     }
@@ -248,6 +250,10 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
         desk_put32(m.data + n + 12, CIUKI_SURFACE_DIMENSION_MAX); desk_put32(m.data + n + 16, CIUKI_SURFACE_DIMENSION_MAX);
         desk_put32(m.data + n + 20, 1); desk_put32(m.data + n + 24, 1);
     }
+    /* Only clients that opt in receive the extra CONFIGURE flag; old
+     * native binaries retain the original handshake and buffered painting. */
+    unsigned limits=16+(unsigned)len;
+    desk_put32(m.data+limits,desk_get32(m.data+limits)|DESK_CREATE_FIRST_PAINT);
     queue(w, &m);
     /* G3: this window answers QUERY_END_SESSION (registration: serial 0, AGREE). */
     desk_message(&m, DESK_SESSION_ANSWER, 12); desk_put32(m.data + 8, DU_SESSION_AGREE); queue(w, &m);
@@ -478,6 +484,7 @@ static unsigned split_region(const uint32_t *back, const uint32_t *pixels, int w
 void du_window_present(struct du_window *w)
 {
     if (w->closed || w->swap_sent || w->present_pending) return;
+    w->first_paint_safe=0;
     int width = (int)w->info.width, height = (int)w->info.height;
     present_scrolls(w, width, height);
     if(w->dpi && w->dpi!=96) {
@@ -1318,6 +1325,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
                 if ((!w->configured ? p.serial != 0 : !w->swap_sent || p.serial != w->configure_serial) ||
                     p.width != w->info.width || p.height != w->info.height) goto protocol_error;
                 if (w->configured) release_old(w);
+                w->first_paint_safe=!w->configured && (p.flags & DESK_CONFIGURE_FIRST_PAINT);
                 w->configured = 1; w->ui->dirty = 1;
             } else {
                 if (!w->configured || !w->resizable || p.serial <= w->last_serial) goto protocol_error;
@@ -1439,10 +1447,31 @@ int du_window_turn(struct du_window *w, uint64_t now)
     if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty && !w->ui->paint_hold) {
         int first=startup.window==w && !startup.render_begin;
         if (first) startup.render_begin=du_now();
+        /* fx-uiperf round 4: the server explicitly promises not to sample
+         * this initial surface until DAMAGE. Scaled, replaced, explicit
+         * presenter and partial-render canvases keep their ordinary path. */
+        int direct=w->first_paint_safe && w->dpi==96 && !w->replacement && !w->manual_damage &&
+            !w->present_rendered && w->ui->dirty==1 && w->info.stride==w->info.width*4 &&
+            w->info.width==(unsigned)w->ui->canvas.width && w->info.height==(unsigned)w->ui->canvas.height &&
+            w->ui->canvas.pixels==w->back;
+        if (direct) w->ui->canvas.pixels=w->pixels;
         du_render(w->ui);
         if (first) startup.render_end=du_now();
-        int mode=w->present_rendered; w->present_rendered=1;
-        du_window_present(w); w->present_rendered=mode;
+        if (direct) {
+            w->ui->canvas.pixels=w->back;
+            /* Retain the completed baseline for scrolls and pixel diffs.
+             * One linear copy replaces the full-frame comparison/splitting
+             * and fragmented writes to the shared surface. */
+            memcpy(w->back,w->pixels,(size_t)w->info.stride*w->info.height);
+            /* No older published frame exists for pre-first-paint scroll
+             * hints to move. The completed full frame already includes them. */
+            w->ui->scroll_note_count=0; w->ui->scroll_note_lost=0;
+            add_damage(w,(struct du_rect){0,0,(int)w->info.width,(int)w->info.height});
+        } else {
+            int mode=w->present_rendered; w->present_rendered=1;
+            du_window_present(w); w->present_rendered=mode;
+        }
+        w->first_paint_safe=0;
         if (first) startup.copy_end=du_now(); }
     while (w->configured && w->damaged && w->count < DU_TX_MAX && !w->manual_damage) {
         struct ciuki_message m; desk_message(&m, DESK_DAMAGE, 24);

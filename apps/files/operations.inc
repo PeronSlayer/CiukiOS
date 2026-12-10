@@ -3,6 +3,7 @@
 #include "../../sdk/win32/include/w32/server.h"
 
 uint32_t (*fm_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+uint64_t (*fm_registry_revision)(void);
 extern void du_file_icons_invalidate(void) __attribute__((weak));
 extern void du_file_icons_invalidate_type(const char *) __attribute__((weak));   /* fx-explorerperf round 2 */
 extern void du_file_icons_invalidate_path(const char *) __attribute__((weak));

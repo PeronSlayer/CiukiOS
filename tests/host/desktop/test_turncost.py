@@ -41,7 +41,7 @@ class TurnCostTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=tmp, ASAN_OPTIONS='detect_leaks=0')
             binary = build_footprint(Path(tmp), env)
             text = ''
-            for case in ('policy', 'replay', 'frameprep'):
+            for case in ('policy', 'replay', 'frameprep', 'painter'):
                 result = subprocess.run([binary, '--turncost', case], capture_output=True, text=True,
                                         env=env, timeout=180)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
@@ -49,6 +49,7 @@ class TurnCostTests(unittest.TestCase):
             self.assertIn('PASS fx-turncost policy:', text)
             self.assertIn('PASS fx-u13glerror production turns:', text)
             self.assertIn('PASS fx-turncost replay:', text)
+            self.assertIn('PASS fx-uiperf round 4 painter:', text)
             self.assertIn('PASS fx-uiperf frame-prep:', text)   # fx-uiperf round 2
             # The production turn-cost record prints above 150 ms busy per 2 s,
             # which this host's turns do not reach; TURNCOST carries its marks.

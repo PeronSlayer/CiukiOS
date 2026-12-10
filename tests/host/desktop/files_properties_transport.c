@@ -8,6 +8,12 @@ int ciuki_dosvm(uint32_t, struct ciuki_dosvm_command *);
 #include "../../../apps/files/files.c"
 #undef main
 static struct files_main transport;
+/* Round 5: exercise the entry's real handshake and terminal-error adapter. */
+void files_handshake_bind(struct files_app *a)
+{ a->user=&transport; a->initial_ready=initial_ready; a->initial_failed=initial_failed; }
+void files_handshake_configure(void) { transport.window.configured=1; }
+int files_handshake_error(void)
+{ assert(transport.window.closed); return transport.window.error; }
 int deskprops_target_open(struct files_app *a,const char *target)
 {
     a->user=&transport;

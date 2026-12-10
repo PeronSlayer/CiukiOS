@@ -220,7 +220,7 @@ class DeskuiTests(unittest.TestCase):
             binary = folder / name
             include = folder / "include/ciuki"
             include.mkdir(parents=True)
-            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name in ("files-launch-transport", "g6-properties") else ("channel.h", "surface.h", "recovery.h") if name=="update-restart-transport" else ("channel.h", "surface.h")
+            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name in ("files-launch-transport", "g6-properties", "files-idle") else ("channel.h", "surface.h", "recovery.h") if name=="update-restart-transport" else ("channel.h", "surface.h")
             for header in headers:
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / header, include / header)
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
@@ -390,8 +390,13 @@ class DeskuiTests(unittest.TestCase):
         def directory(folder):
             path=folder / "writer"; path.mkdir(); return path
         stdout, _ = self.run_harness("files-idle", ["tests/host/desktop/files_idle_test.c",
+            "tests/host/desktop/files_properties_transport.c",
             "apps/files/model.c", "apps/files/transfer.c", "apps/files/vfs.c", *TOOLKIT,
-            "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"], directory)
+            "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"], directory,
+            cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        if os.environ.get("FILES_HANDSHAKE_TEST"):
+            self.assertIn("PASS fx-uiperf round 5", stdout)
+            return
         self.assertIn("PASS Files idle", stdout)
         # fx-uiperf round 2: the Folders tree reuses the first rows' listings; later windows share the shell state
         self.assertIn("START window lists=", stdout)
@@ -399,6 +404,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS fx-uiperf Files session shell state", stdout)
         self.assertIn("PASS fx-uiperf round 3 Files shell state", stdout)   # review finding 9
         self.assertIn("PASS fx-uiperf round 3 Files deferred tree", stdout)   # review finding 8
+
+    def test_files_initial_handshake(self):
+        with patch.dict(os.environ, FILES_HANDSHAKE_TEST='all'):
+            self.test_files_external_writer_idle()
 
     def test_find_files(self):
         stdout, digests = self.run_harness("files-search", ["tests/host/desktop/files_search_test.c",
