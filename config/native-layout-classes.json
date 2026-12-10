@@ -33613,6 +33613,7 @@
     "src/kernel/include/ciuki/abi.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c514065364741b8169e124458c12c090cb7c8a817435dafedd78bae254764bc9", [7529]],
          ["b0e125771c90f5de6abd2f9037cd96716266573cf2d4b9cda2bfe367293ee91e", [5148]],
          ["ae876414511e0e4fa66e6be884354dc9f20d8796e3f9bd964a58b3a696e5e142", [5147]],
          ["e573069e70f0f3e90f11ad4f8e22d733559d5c49adf713ddc25aa9f7c27d25bc", [6967]],
@@ -36014,6 +36015,7 @@
     "src/kernel/proc/win32/records.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8da650b648b3d807740b7ede151b8cd744a5cf20abc9c95b277d8348249b72f2", [172]],
          ["c23c9208d7a7bb8eb8af35ba3c80aeec3e18aef843ed4a02523d2d64dc4b539c", [121]],
          ["3bf62441dab45b243bef8acdb07a56a05a5e549efde706c1c2bf47fe1ceb8bc5", [190]]
        ]}
