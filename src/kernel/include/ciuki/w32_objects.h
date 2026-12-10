@@ -158,6 +158,11 @@ struct w32_object {
     uint16_t *name;
     bool manual, signalled, abandoned;
     union {
+        /* Process identity outlives the process's address space and reap. */
+        struct {
+            uint32_t parent, peb;
+            int32_t priority;
+        } process;
         struct {
             uint32_t owner, recursion;
         } mutex;

@@ -81,7 +81,16 @@ void k32_protect_hex(const char *site, unsigned count, ...) {
 HANDLE W32API GetCurrentProcess(void) { return K32_INVALID; }
 HANDLE W32API GetCurrentThread(void) { return (HANDLE)(intptr_t)-2; }
 DWORD W32API GetCurrentProcessId(void) {
-  return K32_PTR(NtCurrentTeb()->ClientId.UniqueProcess);
+  DWORD id = K32_PTR(NtCurrentTeb()->ClientId.UniqueProcess);
+  static uint32_t recorded;
+  if (!__atomic_exchange_n(&recorded, 1, __ATOMIC_RELAXED)) {
+    k32_protect_hex("GetCurrentProcessId", 1, "pid_hex", id);
+    /* Before shim configuration the kernel deliberately answers UNKNOWN.
+     * Retry then, so an early loader call does not hide the title's identity. */
+    if (!__atomic_load_n(&k32_protect_state, __ATOMIC_RELAXED))
+      __atomic_store_n(&recorded, 0, __ATOMIC_RELAXED);
+  }
+  return id;
 }
 DWORD W32API GetCurrentThreadId(void) {
   return K32_PTR(NtCurrentTeb()->ClientId.UniqueThread);
@@ -304,7 +313,7 @@ BOOL W32API ReleaseSemaphore(HANDLE h, LONG count, LONG *old) {
 HANDLE W32API OpenProcess(DWORD access, BOOL inherit, DWORD id) {
   HANDLE h = named(W32_OBJ_PROCESS, 2, 0, inherit, id, 0, access);
   if (k32_protect_on()) /* fx-safedisc round 6 */
-    k32_protect_hex("OpenProcess", 4, "pid", id, "access", access, "self", id == GetCurrentProcessId(),
+    k32_protect_hex("OpenProcess", 4, "pid_hex", id, "access", access, "self", id == GetCurrentProcessId(),
                     "error", h ? 0 : GetLastError());
   return h;
 }
@@ -484,7 +493,7 @@ BOOL W32API SetThreadContext(HANDLE h, const struct w32_context *c) {
   return ok;
 }
 /* fx-safedisc round 6: a named section's open or create in a traced
- * process, by name (SafeDisc 2 names its error code in one before it shows
+ * process, by name (SafeDisc 2 names its error-report mapping after its PID before it shows
  * "debugger detected": Wine bug 36934), result and last error. Narrow names
  * are converted by the record's token filter, wide ones lose non-ASCII. */
 static void mapping_protect(const char *site, const char *name, const WCHAR *wide, HANDLE h) {

@@ -1200,6 +1200,7 @@ _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");
 /* fx-peimage round 2: SetErrorMode/GetErrorMode, kept by the kernel. */
 _Static_assert(W32_S_ERROR_MODE == 18 && W32_ERROR_MODE_BITS == 0x8007u, "fx-peimage round 2 W32_S_ERROR_MODE");
+_Static_assert(W32_S_PROCESS_BASIC == 19, "fx-safedisc round 11 process basic information");
 _Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
 _Static_assert(sizeof(((struct ciuki_security_profile *)0)->path)==64,"security profile extent");

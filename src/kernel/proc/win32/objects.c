@@ -169,6 +169,9 @@ int w32_process_init(struct process *p)
         return -ENOMEM;
     }
     s->identity->id = p->pid;
+    s->identity->u.process.parent = p->creators[0];
+    s->identity->u.process.peb = p->w32_peb;
+    s->identity->u.process.priority = 8;
     s->owner = p;
     s->priority_class=0x20;
     s->next = w32_processes;
@@ -554,10 +557,11 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
         } else if (a->type == W32_OBJ_SECTION && a->action == W32_OBJ_OPEN) {
             /* fx-hlrun: OpenFileMapping. Sections are created and named by the
              * W32_SECTION record (CreateFileMapping); opening finds the named
-             * object in the one global namespace, as on Windows 98. A section
+             * object in the caller's security session, as creation does. A section
              * still being constructed is busy, as in w32_named_create. */
             for (struct w32_object *it = w32_objects; name[0] && it; it = it->next)
-                if (name_equal(it->name, flat_name(name))) {
+                if (it->security_session == security_credential(t->process)->session_id &&
+                    name_equal(it->name, flat_name(name))) {
                     o = it;
                     break;
                 }
@@ -826,6 +830,8 @@ void w32_process_died(struct process *p)
 {
     if (!p->w32)
         return;
+    p->w32->identity->u.process.peb = p->w32_peb;
+    p->w32->identity->u.process.priority = p->w32->priority_class == 0x40 ? 4 : p->w32->priority_class == 0x80 ? 13 : 8;
     w32_diagnostic_exit(p);
     if (!p->w32_ending) {
         p->w32_ending = p->w32->identity;

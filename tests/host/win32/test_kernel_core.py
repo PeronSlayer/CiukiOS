@@ -87,6 +87,9 @@ class KernelCoreTests(unittest.TestCase):
         result = subprocess.run([str(self.program)],capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('w32 core: checks=',result.stdout)
+        for marker in ('CreateProcess: caller is creator', 'OpenProcess: native SYSTEM denied',
+                       'child mapping: parent opens PID name', 'creator exit: native basic information'):
+            self.assertIn('PASS fx-safedisc round 11 '+marker, result.stdout)
         self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
         self.assertIn('PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread',result.stdout)   # round 2: PeekMessage
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)

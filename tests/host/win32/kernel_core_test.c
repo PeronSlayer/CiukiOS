@@ -255,7 +255,10 @@ int joystick_hid_query(uint32_t operation,void *p) {
     struct ciuki_hid_state *state=p;state->attached=1;state->buttons=3;
     memset(state->keyboard,255,sizeof(state->keyboard));return 0;
 }
+/* Same host formatter boundary as diagnostics.c above. */
+#define ksnprintf snprintf
 #include "../../../src/kernel/proc/win32/system.c"
+#undef ksnprintf
 #include "../../../src/kernel/proc/win32/snapshot.c"
 #include "../../../src/kernel/proc/win32/syscall.c"
 int px_getcwd_locked(struct px_node *n, char path[CIUKI_PATH_MAX]) { (void)n; strcpy(path, "/"); return 0; }
@@ -1206,7 +1209,7 @@ static void test_advpack_process_flags(struct proc_thread *parent)
     /* fx-oopcom: DETACHED_PROCESS (0x8; Wine 10.0 combase starts RPCSS and every LocalServer32 EXE with it) and
      * CREATE_NO_WINDOW (0x08000000; GDI32's print spooler start) are accepted; before, both were error 87 and every
      * CLSCTX_LOCAL_SERVER activation failed with E_INVALIDARG (InstallShield 6: "iKernel.exe could not be launched"). */
-    const uint32_t flags[]={0,0x04000000,0x200,0x04000200,0x04000210,0x8,0x208,0x04000008,0x08000000,0x08000020};
+    const uint32_t flags[]={0,0x04000000,0x200,0x04000200,0x04000210,0x8,0x208,0x04000008,0x08000000,0x08000020,0x30};
     for(unsigned i=0;i<ARRAY_SIZE(flags);i++){
         struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
             .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=flags[i]};
@@ -1214,14 +1217,39 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         struct process *child=proc_find(a.pid);CHECK(child && child->published);
         CHECK(security_same(parent->process,child));
         CHECK(child->subject!=parent->process->subject);
+        CHECK(child->ppid==parent->process->pid && child->creators[0]==parent->process->pid);
+        struct ciuki_w32_system_args basic={.header={1,sizeof(basic),W32_SYSTEM,0},
+            .action=W32_S_PROCESS_BASIC,.handle=a.process_handle};
+        CHECK(!w32_record_validate(&basic,sizeof(basic),true));
+        CHECK(!w32_system_call(parent,&basic) && !basic.error && basic.value==child->pid &&
+            basic.low==parent->process->pid && basic.high==child->w32_peb && basic.extra==259 && basic.result==8);
+        uint32_t ids[2];struct proc_thread *ct=0;
+        for(unsigned j=0;j<CIUKI_THREAD_MAX;j++){
+            struct proc_thread *v=proc_thread_slot(j);if(v && v->process==child){ct=v;break;}
+        }
+        CHECK(ct && !ua_read(child->memory,ids,ct->teb+0x20,sizeof(ids)) && ids[0]==a.pid && ids[1]==a.tid);
+        struct ciuki_w32_snapshot_args snap={.action=1,.flags=2};
+        CHECK(!w32_snapshot_call(parent,&snap) && !snap.error);
+        struct ciuki_w32_snapshot_entry entry;bool found=false;
+        for(unsigned j=0;j<CIUKI_PROCESS_MAX;j++){
+            struct ciuki_w32_snapshot_args next={.action=j?3:2,.handle=snap.result,
+                .buffer=scratch.address+2048,.bytes=sizeof(entry)};
+            CHECK(!w32_snapshot_call(parent,&next));if(next.error==18)break;
+            CHECK(!next.error && !ua_read(parent->process->memory,&entry,scratch.address+2048,sizeof(entry)));
+            if(entry.id==child->pid){CHECK(entry.parent==parent->process->pid);found=true;break;}
+        }
+        CHECK(found && !w32_handle_close(parent->process,snap.result));
         CHECK(child->pgid==((flags[i]&0x200) && !(flags[i]&0x10)?child->pid:parent->process->pgid));
         uint32_t parameters;struct ciuki_w32_parameters p;char copied[sizeof(command)];
         CHECK(!ua_read(child->memory,&parameters,child->w32_peb+16,4));
         CHECK(!ua_read(child->memory,&p,parameters,sizeof(p)));
         CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,command,sizeof(command)));
+        char copied_env[sizeof(env)-1]; /* the block's double NUL, excluding C's extra terminator */
+        CHECK(!ua_read(child->memory,copied_env,p.environment,sizeof(copied_env)) && !memcmp(copied_env,env,sizeof(copied_env)));
         CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
         proc_discard(child);
     }
+    puts("PASS fx-safedisc round 11 CreateProcess: caller is creator, basic/Toolhelp/TEB agree, command and environment unchanged");
     /* The mask is W32_SPAWN_CREATION_FLAGS: DEBUG_PROCESS, CREATE_SEPARATE_WOW_VDM, a private bit and two priority
      * classes at once stay ERROR_INVALID_PARAMETER with no child. */
     {
@@ -2177,6 +2205,7 @@ static int blob_read(void *cookie, uint32_t off, void *dst, uint32_t bytes)
 }
 
 #include "kernel_objects_test.inc"
+#include "kernel_safedisc_identity_test.inc"
 #include "kernel_exit_threads_test.inc"
 
 static struct process *alias_loader_process;
@@ -3535,6 +3564,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_safedisc_identity();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

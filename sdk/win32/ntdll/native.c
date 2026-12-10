@@ -14,6 +14,7 @@
 #define W32_PTR(p) ((ULONG)(uintptr_t)(p))
 uint64_t w32_divmod64(uint64_t, uint64_t, uint32_t);
 int w32_nt_key_close(void *);
+NTSTATUS w32_status_from_error(ULONG);
 /* Transport result: negative errno-style codes from the copied-record gate,
  * otherwise an NTSTATUS. */
 static NTSTATUS transport(int32_t s) {
@@ -21,6 +22,52 @@ static NTSTATUS transport(int32_t s) {
         return s == -12 ? STATUS_NO_MEMORY : s == -14 ? STATUS_ACCESS_VIOLATION
                                                        : STATUS_INVALID_PARAMETER;
     return s;
+}
+/* NT's native layout (24 bytes on i386, 48 on a native 64-bit host).
+ * The transport itself contains only fixed-width fields, never host pointers. */
+struct process_basic_information {
+    NTSTATUS exit_status;
+    void *peb;
+    uintptr_t affinity;
+    LONG base_priority;
+    uintptr_t pid;
+    uintptr_t parent;
+};
+_Static_assert(sizeof(struct process_basic_information) == (sizeof(void *) == 4 ? 24 : 48),
+               "NT process basic information layout");
+NTSTATUS W32API NtQueryInformationProcess(void *process, ULONG kind, void *out, ULONG bytes, ULONG *returned) {
+    struct ciuki_w32_system_args a = {.header = {1, sizeof(a), W32_SYSTEM, 0},
+                                     .action = W32_S_PROCESS_BASIC, .handle = W32_PTR(process)};
+    NTSTATUS status;
+    ULONG length = 0;
+    if (kind) status = STATUS_INVALID_INFO_CLASS;
+    else if (bytes < sizeof(struct process_basic_information)) {
+        length = sizeof(struct process_basic_information);
+        status = STATUS_INFO_LENGTH_MISMATCH;
+    } else if (!out) status = STATUS_ACCESS_VIOLATION;
+    else {
+        status = transport(w32_ciuki_call(&a, sizeof(a)));
+        if (!status) status = w32_status_from_error(a.error);
+        if (!status) {
+            struct process_basic_information info = {.exit_status = (NTSTATUS)a.extra,
+                .peb = (void *)(uintptr_t)a.high, .affinity = 1, .base_priority = (LONG)a.result,
+                .pid = a.value, .parent = a.low};
+            w32_copy(out, &info, sizeof(info));
+            length = sizeof(info);
+            if (bytes > sizeof(info)) status = STATUS_INFO_LENGTH_MISMATCH;
+        }
+    }
+    if (returned) *returned = length;
+    /* Bounded numeric record only; preserve the caller's Win32 last error. */
+    char detail[] = "NtQueryInformationProcess:class-00000000:status-00000000";
+    for (unsigned i = 0; i < 8; i++) {
+        detail[32 + i] = "0123456789abcdef"[(kind >> (28 - i * 4)) & 15];
+        detail[48 + i] = "0123456789abcdef"[((ULONG)status >> (28 - i * 4)) & 15];
+    }
+    ULONG saved = NtCurrentTeb()->LastErrorValue;
+    w32_diag("protect", "ntdll.dll", detail);
+    NtCurrentTeb()->LastErrorValue = saved;
+    return status;
 }
 NTSTATUS w32_status_from_error(ULONG e) {
     switch (e) {

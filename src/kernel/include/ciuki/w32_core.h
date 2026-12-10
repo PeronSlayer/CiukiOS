@@ -195,7 +195,11 @@ enum w32_system_action {
    * SEM_FAILCRITICALERRORS suppresses the "insert the disk" prompt
    * (w32_diagnostics.h W32_REPORT_HARD_ERROR): the error goes to the
    * process. */
-  W32_S_ERROR_MODE
+  W32_S_ERROR_MODE,
+  /* NtQueryInformationProcess(ProcessBasicInformation). Input: handle only;
+   * PROCESS_QUERY_INFORMATION required. Outputs: value=pid, low=creator pid,
+   * high=PEB, extra=exit status, result=base priority (signed). */
+  W32_S_PROCESS_BASIC
 };
 #define W32_ERROR_MODE_BITS 0x8007u
 #define W32_EXIT_THREADS_MS 250u
