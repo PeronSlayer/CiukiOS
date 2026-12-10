@@ -1,6 +1,6 @@
 # fx-followups1: five follow-up items left open by the 2026-11-19/20 lanes
 
-Written 2026-11-20 on branch `wt/followups1` (base `23691ab76`). Directive: `docs/directives/fx-gap61.md` (rows
+Written 2026-11-20 on branch `wt/followups1` (base `23691ab76`). Directive: `docs/directives/fx-gap61.md` (in git history) (rows
 W32-2/W32-3 for items 1, 4 and 5, the desktop area rows for items 2 and 3). Host evidence only; no QEMU, no image.
 
 ## 1. LoadImage `LR_LOADTRANSPARENT` and `LR_LOADMAP3DCOLORS`

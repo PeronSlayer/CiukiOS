@@ -1,6 +1,6 @@
 # f5-15C — the QEMU `installers` tier (2026-10-21)
 
-Directive `docs/directives/f5-15c-qemu-installers-tier-guest-ui-driver.md`.
+Directive `docs/directives/f5-15c-qemu-installers-tier-guest-ui-driver.md` (in git history).
 This record describes what the tier does, how the lead runs and calibrates it
 (one command per title), the decisions taken and what is still open. No QEMU
 run, image build or hardware run was made by the implementation; every

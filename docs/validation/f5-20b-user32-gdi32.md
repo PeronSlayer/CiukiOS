@@ -1,6 +1,6 @@
 # f5-20B — USER and GDI exports for the reused Wine upper DLLs
 
-Directive: `docs/directives/f5-20-core-exports-for-reused-dlls.md` part B and
+Directive: `docs/directives/f5-20-core-exports-for-reused-dlls.md` (in git history) part B and
 amendment 1 items 1–3. Host evidence only (no QEMU, no image build). Report
 with the per-symbol table: `build/codex/f5-20b-report.md`.
 

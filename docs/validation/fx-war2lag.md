@@ -1,7 +1,7 @@
 # fx-war2lag: Warcraft II monitor latency
 
 Research started on 2026-11-13. Scope: host implementation and tests for
-`docs/directives/fx-war2lag.md`; runtime acceptance belongs to the lead.
+`docs/directives/fx-war2lag.md` (in git history); runtime acceptance belongs to the lead.
 
 ## Sources and constraints
 

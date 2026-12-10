@@ -1,7 +1,7 @@
 # fx-bc-w16rt — Win16 host runtime (f5-19b): sources and decisions
 
 Lane `w16rt` of `docs/directives/fx-bc-big.md`, implementing
-`docs/directives/f5-19b-win16-host-runtime.md` against
+`docs/directives/f5-19b-win16-host-runtime.md` (in git history) against
 `docs/design/win16-subsystem-contract.md` (§5, §7, §8, P1–P9). Worktree
 `wt/fx-bc-w16rt`, 2026-11-06. Host evidence only; no 16-bit code has run.
 

@@ -1,7 +1,7 @@
 # File, handle and mapping enforcement (sec-k03)
 
 This records the research, the repository comparison and the decisions of
-[sec-k03](../directives/sec-wave3.md) (contract row 3A of
+sec-k03 (`docs/directives/sec-wave3.md`, in git history) (contract row 3A of
 [user-security-contract.md](../design/user-security-contract.md#implementation-plan),
 enforcement table in
 [user-security-kernel.md](../design/user-security-kernel.md#enforcement-points-and-retained-handles)).

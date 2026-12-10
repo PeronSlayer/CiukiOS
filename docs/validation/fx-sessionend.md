@@ -1,6 +1,6 @@
 # fx-sessionend: one full-screen session-end screen
 
-Directive: `docs/directives/fx-sessionend.md` (owner request 2026-11-18).
+Directive: `docs/directives/fx-sessionend.md` (in git history) (owner request 2026-11-18).
 Design: fx-logonui (`docs/validation/fx-logonui.md`,
 `docs/design/ciukios-design-language.md` section 15).
 

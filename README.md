@@ -101,12 +101,12 @@ The frozen 0.8 line remains on
 - [Desktop guide](docs/desktop.md)
 - [Developer guide](docs/developer-guide.md) and [SDK](docs/sdk.md)
 - [Credits and licences](docs/credits.md)
-- [Changelog](CHANGELOG.md) and [Roadmap](Roadmap.md)
+- [Changelog](CHANGELOG.md) and [Roadmap](docs/roadmap.md)
 - [Overview and plan](docs/overview.md)
 - [Beta tester guide](docs/beta-testers.md) and [release notes](docs/release-notes-1.0-beta.md)
-- [Design contracts](docs/README.md)
+- [Design contracts](docs/design/README.md)
 - [Development diary](dev_diary/README.md) (Italian)
-- [Support the project](DONATIONS.md)
+- [Support the project](docs/donations.md)
 
 Contributor workflow: [AGENTS.md](AGENTS.md).
 

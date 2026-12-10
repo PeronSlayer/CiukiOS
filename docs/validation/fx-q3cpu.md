@@ -1,7 +1,7 @@
 # fx-q3cpu — Quake III CPU cost on the T23: profile, Mesa's x86 assembly, per-frame overheads
 
 Date: 2026-11-21. Base: `wt/beta-img53L` at `cbe9ce787`. Directive:
-`docs/directives/fx-q3cpu.md`. Host tests only: no QEMU, no image build, no
+`docs/directives/fx-q3cpu.md` (in git history). Host tests only: no QEMU, no image build, no
 hardware run in this lane. The fps figures in section 6 are a model, not a
 measurement.
 

@@ -1,6 +1,6 @@
 # fx-gap61 G3 round 3: AX-2, AX-3, AX-8 and CD-3 (lead decisions on round 2)
 
-Checked on 2026-11-19 against `docs/directives/fx-gap61.md` and `docs/validation/fx-gap61-axr2.md`. Host evidence only; no guest, QEMU or image
+Checked on 2026-11-19 against `docs/directives/fx-gap61.md` (in git history) and `docs/validation/fx-gap61-axr2.md`. Host evidence only; no guest, QEMU or image
 result is claimed. Report: `build/codex/g61axr3-report.md`. No `abi.h`, SDK header, kernel file, syscall or message number changed.
 
 ## Per-row table (before / after)

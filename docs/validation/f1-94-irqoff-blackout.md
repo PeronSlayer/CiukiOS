@@ -1,7 +1,7 @@
 # f1-94 — the 2.1 ms interrupt-off blackout: attribution and mitigation
 
 Written 2026-10-22 (implementer: Claude agent, Opus) for directive
-[f1-94](../directives/f1-94-irqoff-blackout-2ms-smi.md), with the lead's two
+f1-94 (`docs/directives/f1-94-irqoff-blackout-2ms-smi.md`, in git history), with the lead's two
 follow-up notes of the same morning (QEMU NetSurf sample: instrument the IRQ
 dispatch path and the schedule() it triggers). Host evidence only: no QEMU,
 no image, no hardware run. A result on the T23 is evidence only for the image

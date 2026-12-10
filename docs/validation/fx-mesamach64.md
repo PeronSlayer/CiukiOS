@@ -1,6 +1,6 @@
 # Mesa mach64 port validation (fx-gap61 G5, ATI Mach64 Rage Pro / LT Pro / Mobility)
 
-Directive: [fx-gap61](../directives/fx-gap61.md) group G5 and AGENTS.md driver
+Directive: fx-gap61 (`docs/directives/fx-gap61.md`, in git history) group G5 and AGENTS.md driver
 method rule 3 (owner decision 2026-11-14): the complete Mesa driver of the chip
 and its complete DRM module, ported whole on the shared Mesa core and DRM
 layer ([mesa-drm-port.md](../design/mesa-drm-port.md)); CiukiOS writes only

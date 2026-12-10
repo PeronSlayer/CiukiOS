@@ -1,6 +1,6 @@
 # fx-biomquit: Bio Menace's VM stops with a page fault when it quits
 
-Directive: `docs/directives/fx-biomquit.md`. Host evidence only; the lead
+Directive: `docs/directives/fx-biomquit.md` (in git history). Host evidence only; the lead
 reruns Bio Menace on QEMU.
 
 ## Cause

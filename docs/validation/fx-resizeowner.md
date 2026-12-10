@@ -1,6 +1,6 @@
 # fx-resizeowner: a resized C: keeps the OWNER store, the accounts and logon
 
-Directive: `docs/directives/fx-resizeowner.md`. Amends
+Directive: `docs/directives/fx-resizeowner.md` (in git history). Amends
 `docs/validation/fx-diskresize.md` (Amendment 1).
 
 ## The defect, from the evidence

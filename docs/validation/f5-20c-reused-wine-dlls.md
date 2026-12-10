@@ -1,6 +1,6 @@
 # f5-20C: reused Wine 10.0 upper DLLs — patches, rebuild, load, DllMain, conformance
 
-Directive `docs/directives/f5-20-core-exports-for-reused-dlls.md` part C, with
+Directive `docs/directives/f5-20-core-exports-for-reused-dlls.md` (in git history) part C, with
 amendments 1–2 and the f5-14B amendment 2 (icon trim). Machine record:
 `config/wine-upper.json` (schema 2); generated tables:
 `docs/design/win32-wine-dependency-audit.md` (block "GENERATED WINE UPPER").

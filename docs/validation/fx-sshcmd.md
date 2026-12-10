@@ -1,6 +1,6 @@
 # fx-sshcmd validation: the SSH terminal is the full command prompt
 
-Lane fx-sshcmd (directive `docs/directives/fx-sshcmd.md`, base wt/beta-img53L
+Lane fx-sshcmd (directive `docs/directives/fx-sshcmd.md` (in git history), base wt/beta-img53L
 17452ad3b), 2026-11-21. Design, research links, inventory and the remote-session
 contract are in [ssh-admin](../design/ssh-admin.md). Evidence level: **done (host)**.
 No image was built and no QEMU or SSH run happened in this lane. The runtime checks

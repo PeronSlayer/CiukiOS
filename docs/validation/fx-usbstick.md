@@ -1,6 +1,6 @@
 # fx-usbstick — USB sticks on the trial machine: hot-plug, mass storage, exFAT (2026-11-22)
 
-Directive: [fx-usbstick](../directives/fx-usbstick.md). Area method
+Directive: fx-usbstick (`docs/directives/fx-usbstick.md`, in git history). Area method
 ([fx-areas](../directives/fx-areas.md)), inventory row ST-6. Base
 `wt/beta-img53L` (dc66d4e46). Host evidence only; the trial-machine checks
 are listed at the end and are run by the lead.

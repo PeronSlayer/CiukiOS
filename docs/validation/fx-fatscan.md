@@ -1,6 +1,6 @@
 # fx-fatscan validation: the free-cluster search of a FAT write
 
-Directive: `docs/directives/fx-fatscan.md`. Implemented on 2026-11-01 in `wt/fx-fatscan`
+Directive: `docs/directives/fx-fatscan.md` (in git history). Implemented on 2026-11-01 in `wt/fx-fatscan`
 (from `wt/beta-img8`, `1e349e267`).
 
 ## Evidence

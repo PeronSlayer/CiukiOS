@@ -1,7 +1,7 @@
 # fx-war2b: Warcraft II after img44
 
 Research checked on 2026-11-13. Host investigation for
-`docs/directives/fx-war2b.md`; image and hardware qualification belong to the lead.
+`docs/directives/fx-war2b.md` (in git history); image and hardware qualification belong to the lead.
 
 ## Sources and decision
 

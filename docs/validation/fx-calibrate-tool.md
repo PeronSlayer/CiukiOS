@@ -1,6 +1,6 @@
 # fx-calibrate-tool: scripted exploration of the twenty DOS installers
 
-Directive: `docs/directives/fx-calibrate-tool.md`. Tool:
+Directive: `docs/directives/fx-calibrate-tool.md` (in git history). Tool:
 `scripts/test/dos_calibrate.py` (actions `generate`, `validate`, `explore`,
 `review`, `promote`), step files `tests/dos-titles/calibrate/<id>.json`, host
 tests `tests/host/test_dos_calibrate.py`. It turns steps 3–5 of

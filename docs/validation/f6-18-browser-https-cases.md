@@ -1,6 +1,6 @@
 # f6-18 — QEMU runner support for the browser HTTPS cases (`f6-net`)
 
-Written 2026-10-21 (directive `docs/directives/f6-18-runner-browser-https-cases.md`).
+Written 2026-10-21 (directive `docs/directives/f6-18-runner-browser-https-cases.md` (in git history)).
 The f6-17 HTTPS acceptance cases, which existed only as host tests, become
 executable `f6-net` suite cases on the canonical image. No image build variant.
 

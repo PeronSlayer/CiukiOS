@@ -1,6 +1,6 @@
 # fx-acctpics — stock account pictures, a default picture for every account
 
-Directive: `docs/directives/fx-acctpics.md` (owner, 2026-11-18). Host evidence
+Directive: `docs/directives/fx-acctpics.md` (in git history) (owner, 2026-11-18). Host evidence
 only; the QEMU and hardware records still to collect are listed at the end.
 
 ## What was there

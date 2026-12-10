@@ -1,6 +1,6 @@
 # SYSTEM account service: host implementation decisions
 
-Scope: directive [sec-user-01](../directives/sec-user-01.md). Runtime sealing,
+Scope: directive sec-user-01 (`docs/directives/sec-user-01.md`, in git history). Runtime sealing,
 kernel/owner binding, image integration and hardware durability remain lead work.
 
 ## Review round 3 research and implementation rules

@@ -1,6 +1,6 @@
 # fx-wormsw16 — the original IS5 stub exits with code 8 on the Win16 host
 
-Date: 2026-11-17. Directive: `docs/directives/fx-wormsw16.md`. Host tests and
+Date: 2026-11-17. Directive: `docs/directives/fx-wormsw16.md` (in git history). Host tests and
 static checks only. QEMU and the trial machine stay with the lead. This is the
 Windows 3.1/95 Win16 subsystem (KRNL386/USER semantics inside one Win16
 group). NT's NTVDM/WOW is not involved.

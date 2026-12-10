@@ -1,6 +1,6 @@
 # fx-w32write validation: Win32 WriteFile cost per call
 
-Directive: `docs/directives/fx-w32write.md`. Implemented on 2026-10-31 in
+Directive: `docs/directives/fx-w32write.md` (in git history). Implemented on 2026-10-31 in
 `wt/fx-w32write` (the Beta integration line, fx-chainwalk rounds 1–3 included).
 
 ## Evidence

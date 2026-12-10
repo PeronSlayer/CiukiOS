@@ -1,6 +1,6 @@
 # F1-98: reservation-holder boost and the desktop's minimum share
 
-Directive: `docs/directives/f1-98-reservation-holder-boost-desktop-share.md`.
+Directive: `docs/directives/f1-98-reservation-holder-boost-desktop-share.md` (in git history).
 Contract: R2 of `docs/design/win98-class-resource-management.md` (effective
 priorities, boosts and inversion). Evidence: the T23 trial of image
 `b453bc92` (serial capture `build/codex/t23-b453bc92-serial.txt`) and the

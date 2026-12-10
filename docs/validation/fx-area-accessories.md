@@ -1,6 +1,6 @@
 # fx-area-accessories: accessories and system programs (area 3 of fx-areas)
 
-Written 2026-11-19. Directive `docs/directives/fx-area-accessories.md` under `docs/directives/fx-areas.md`. Host
+Written 2026-11-19. Directive `docs/directives/fx-area-accessories.md` (in git history) under `docs/directives/fx-areas.md`. Host
 evidence only: every row below is **done (host)** at most; **done (runtime)** is set by the lead from the self-test
 (`docs/directives/fx-area-selftest.md`). The self-test program table is `apps/desktop/selftest_programs.h`
 (one row per program, bounds for opening and loading), pinned by `tests/host/desktop/test_area_accessories.py`.

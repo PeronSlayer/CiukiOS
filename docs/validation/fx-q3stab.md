@@ -1,6 +1,6 @@
 # fx-q3stab: description-slot panic, program end of a lease holder, "No more processes"
 
-Directive `docs/directives/fx-q3stab.md`, base `wt/beta-img53L` (9b2bf3906), worktree `wt/q3stab`, 2026-11-21.
+Directive `docs/directives/fx-q3stab.md` (in git history), base `wt/beta-img53L` (9b2bf3906), worktree `wt/q3stab`, 2026-11-21.
 Host evidence only (no QEMU, no image). The trial-machine checks are listed at the end; the commands and exit
 codes are in `build/codex/q3stab-report.md`.
 

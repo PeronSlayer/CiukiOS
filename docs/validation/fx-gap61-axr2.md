@@ -1,6 +1,6 @@
 # fx-gap61 G3 round 2: AX-2, AX-3, AX-8 and CD-3 (accessories and Print dialogs)
 
-Checked on 2026-11-19 against `docs/directives/fx-gap61.md` (group G3) and `docs/directives/fx-areas.md`. Host evidence only; no guest, QEMU
+Checked on 2026-11-19 against `docs/directives/fx-gap61.md` (in git history) (group G3) and `docs/directives/fx-areas.md`. Host evidence only; no guest, QEMU
 or image result is claimed. Report: `build/codex/g61axr2-report.md`; the lane reports `build/codex/g61axr2-serial.md` (AX-8) and
 `build/codex/g61axr2-print.md` (CD-3) hold their command lists. No kernel file, `abi.h` or SDK header changed: no new syscall or message number.
 

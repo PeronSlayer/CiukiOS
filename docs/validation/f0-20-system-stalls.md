@@ -1,7 +1,7 @@
 # F0-20: storage sync and wallpaper changes integrated with f0-21
 
 Directives: `docs/directives/f0-20-system-stalls-attribution.md` and
-`docs/directives/f0-21-bounded-kernel-latency.md`. The merge policy retains
+`docs/directives/f0-21-bounded-kernel-latency.md` (in git history). The merge policy retains
 f0-21's latency mechanisms and takes only f0-20's bounded storage sync,
 wallpaper sampler, applicable tests and any missing desktop-stall transport.
 This document describes the resulting integration. Historical branch-only

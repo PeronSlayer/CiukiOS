@@ -1,6 +1,6 @@
 # Session runtime protocol conformance
 
-Research and implementation decisions for `docs/directives/sec-runtime1.md`.
+Research and implementation decisions for `docs/directives/sec-runtime1.md` (in git history).
 
 Microsoft's *MCSE Training Kit: Windows XP Professional*, Lesson 4,
 [Logging On and Off Windows XP Professional](https://flylib.com/books/en/2.732.1.9/1/)

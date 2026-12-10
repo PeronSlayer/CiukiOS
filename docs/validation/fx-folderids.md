@@ -1,7 +1,7 @@
 # fx-folderids — the kernel's machine folders by folder ID
 
 Date: 2026-11-22. Base: `wt/beta-img53L` at `45846cae1`. Directive:
-`docs/directives/fx-folderids.md`. Host tests only: no QEMU, no image build,
+`docs/directives/fx-folderids.md` (in git history). Host tests only: no QEMU, no image build,
 no hardware run. Report: `build/codex/folderids-report.md` (verification
 table with the exact commands).
 

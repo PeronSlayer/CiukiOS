@@ -1,6 +1,6 @@
 # Batch integration host checks
 
-The binding scope is `docs/directives/integ-fix1-batch-integration-failures.md`.
+The binding scope is `docs/directives/integ-fix1-batch-integration-failures.md` (in git history).
 The lead's flat-suite log is `build/lead-scratch/flat.log`. This record covers
 host integration only; exact commands/results are in
 `build/codex/integ-fix1-report.md`.

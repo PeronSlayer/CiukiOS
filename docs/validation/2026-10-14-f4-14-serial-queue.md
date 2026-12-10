@@ -1,7 +1,7 @@
 # F4-14 serial record integrity
 
 Research checked before implementation, 2026-10-14. This change implements
-`docs/directives/f4-14-serial-queue-integrity.md`; T23 qualification belongs
+`docs/directives/f4-14-serial-queue-integrity.md` (in git history); T23 qualification belongs
 to the lead.
 
 ## Sources and implementation decision

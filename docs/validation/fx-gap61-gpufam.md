@@ -1,6 +1,6 @@
 # fx-gap61 G5: complete GPU-family ports (Mesa + Linux DRM)
 
-Directive: [fx-gap61](../directives/fx-gap61.md) group G5, method
+Directive: fx-gap61 (`docs/directives/fx-gap61.md`, in git history) group G5, method
 [fx-areas](../directives/fx-areas.md) and AGENTS.md driver method rule 3:
 each family gets the complete Mesa driver of its chip and its complete
 Linux DRM module, ported whole on the shared core and DRM layer built for

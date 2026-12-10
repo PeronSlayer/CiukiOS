@@ -1,6 +1,6 @@
 # F2-45 compositor row painting — host validation
 
-The directive is `docs/directives/f2-45-compositor-performance.md`. These
+The directive is `docs/directives/f2-45-compositor-performance.md` (in git history). These
 changes preserve the shared theme painter, portrait, Tango store, pixel
 rounding, and damage geometry. Hardware timing remains the lead's gate.
 

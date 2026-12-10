@@ -1,6 +1,6 @@
 # Integration 7 security merge
 
-Directive: `docs/directives/integ7-merge.md`; binding lead decisions U6-1..U6-6
+Directive: `docs/directives/integ7-merge.md` (in git history); binding lead decisions U6-1..U6-6
 and K8-1..K8-6 in `docs/directives/sec-lead-decisions.md`.
 
 ## Research and merge decisions

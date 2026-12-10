@@ -1,7 +1,7 @@
 # fx-gap61 G1 Win32 core, round 4 (lane w32r4)
 
 Written 2026-11-20 (date checked), worktree `wt/w32r4`. Host evidence only: no QEMU, image build or hardware
-run. Rows W32-2, W32-3, W32-4, MM-10 of `docs/directives/fx-gap61.md`. This is Windows 95/98 user-mode
+run. Rows W32-2, W32-3, W32-4, MM-10 of `docs/directives/fx-gap61.md` (in git history). This is Windows 95/98 user-mode
 behaviour inside a Win32 process, not NT NTVDM. Per-item records of this round:
 
 - `fx-gap61-w32r4-ports.md`: USER32, GDI32 and WINMM functions that Windows 98 and Wine 10.0 both implement,

@@ -1,6 +1,6 @@
 # fx-renameedit: the inline rename editor (desktop, Files, Browse for Folder)
 
-Checked on 2026-11-22 against `docs/directives/fx-renameedit.md` (owner report
+Checked on 2026-11-22 against `docs/directives/fx-renameedit.md` (in git history) (owner report
 2026-11-22 18:26: "renaming a file on the desktop, the text area is glitched").
 This record covers source and host evidence, not an accepted OS image.
 
