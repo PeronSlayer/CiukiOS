@@ -74,6 +74,9 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_BORDER DESK_FRAME_BORDER   /* theme.h: one frame geometry for windows and dialogs */
 #define DESK_TITLE DESK_FRAME_TITLE
 #define DESK_RESIZE_MARGIN 7
+/* fx-resize round 2: the status-bar size grip of a sizable libdeskui window (widgets.c DU_GRIP, 13 px in the
+ * client's bottom-right corner); desk_resize_hit sizes the window from all of it. */
+#define DESK_CLIENT_GRIP 13
 #define DESK_EDGE_LEFT 1u
 #define DESK_EDGE_RIGHT 2u
 #define DESK_EDGE_TOP 4u

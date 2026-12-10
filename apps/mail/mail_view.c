@@ -237,8 +237,12 @@ static void layout(struct mail_app *a)
     struct du_rect pv = du_get(u, MV_PREVIEW)->box;                 /* round 2: the HTML view and its bar share the preview pane */
     du_get(u, MV_HTML_BAR)->box = (struct du_rect){pv.x, pv.y, pv.w, BAR_H};
     du_get(u, MV_HTML)->box = a->html_bar ? (struct du_rect){pv.x, pv.y + BAR_H, pv.w, pv.h - BAR_H} : pv;
-    if (a->html && mail_html_running(a->html) && ((unsigned)du_get(u, MV_HTML)->box.w != a->html->width || (unsigned)du_get(u, MV_HTML)->box.h != a->html->height))
-        (void)mail_html_resize(a->html, (unsigned)du_get(u, MV_HTML)->box.w, (unsigned)du_get(u, MV_HTML)->box.h);
+    /* fx-resize round 2 (review F3): compared with the size the helper was given (mail_html_limit), so a layout pass
+     * that changes nothing resends nothing. */
+    struct du_rect hv = du_get(u, MV_HTML)->box;
+    if (a->html && mail_html_running(a->html) && hv.w > 0 && hv.h > 0 &&
+        (mail_html_limit((unsigned)hv.w) != a->html->width || mail_html_limit((unsigned)hv.h) != a->html->height))
+        (void)mail_html_resize(a->html, (unsigned)hv.w, (unsigned)hv.h);
     static const int buttons[] = {MV_C_SEND, MV_C_DRAFT, MV_C_ATTACH, MV_C_CHECK, MV_C_CANCEL};
     for (int i = 0; i < 5; i++) du_get(u, buttons[i])->box = (struct du_rect){4 + i * 104, MENU_H + 2, 100, 26};
     du_get(u, MV_C_FROM)->box = (struct du_rect){8, MENU_H + 34, W - 16, 18};
@@ -1396,7 +1400,16 @@ int mail_open(struct mail_app *a, const char *root, const char *book_dir)
 static void html_paint(struct du_ui *u, void *user)
 {
     struct mail_app *a = user;
-    if (a->html && a->html_shown && a->mode == MAIL_BROWSE) mail_html_paint(a->html, &u->canvas, du_get(u, MV_HTML)->box);
+    if (!a->html || !a->html_shown || a->mode != MAIL_BROWSE) return;
+    struct du_rect box = du_get(u, MV_HTML)->box;
+    /* fx-resize round 2 (review F3): until the view answers a new size (or past its limit) the part of the pane its
+     * surface does not cover shows the view's background, not what was drawn there before. */
+    if (a->html->ready && a->html->pixels) {
+        int gw = (int)a->html->geometry.width, gh = (int)a->html->geometry.height;
+        if (gw < box.w) du_fill(&u->canvas, (struct du_rect){box.x + gw, box.y, box.w - gw, box.h}, DU_WINDOW);
+        if (gh < box.h) du_fill(&u->canvas, (struct du_rect){box.x, box.y + gh, gw < box.w ? gw : box.w, box.h - gh}, DU_WINDOW);
+    }
+    mail_html_paint(a->html, &u->canvas, box);
 }
 static int pct(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
 static void url_decode(const char *in, size_t n, char *out, size_t cap)

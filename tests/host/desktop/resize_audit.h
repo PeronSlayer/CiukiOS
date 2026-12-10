@@ -41,6 +41,9 @@ struct ra_case {
      * size after the widget checks; returns its number of failures. */
     int (*check)(struct du_ui *, const char *size, void *ctx);
     void *ctx;
+    /* Optional: the maximised client area when not RA_MAX_W x RA_MAX_H (fx-resize round 2: 1274x941, maximised on a
+     * 1280x1024 display, the 2002 desktop baseline's common mode). */
+    int max_w, max_h;
 };
 static inline void ra_allow(struct ra_case *c, int a, int b)
 { if (c->allows < RA_ALLOW) { c->allow[c->allows][0] = a; c->allow[c->allows][1] = b; c->allows++; } }
@@ -165,7 +168,7 @@ static int ra_run(const struct ra_case *c, struct du_ui *u, uint32_t **pixels)
     int failures = ra_check(c, u, def, "default");
     ra_save(c, u, "default");
     failures += ra_size(c, u, pixels, c->min_w, c->min_h, 0, def, "minimum");
-    failures += ra_size(c, u, pixels, RA_MAX_W, RA_MAX_H, 1, def, "maximised");
+    failures += ra_size(c, u, pixels, c->max_w ? c->max_w : RA_MAX_W, c->max_h ? c->max_h : RA_MAX_H, 1, def, "maximised");
     failures += ra_size(c, u, pixels, c->default_w, c->default_h, 0, def, "restored");
     ra_take(u, back);
     for (unsigned i = 0; i < def->count && i < back->count; i++)

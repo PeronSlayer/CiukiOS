@@ -366,7 +366,8 @@ static int geometry(nsfb_t *fb,int w,int h,enum nsfb_format_e format)
     (void)format;
     if(fb->surface_priv) { bind_surface(fb,fb->surface_priv);return 0; }
     if(w>0)fb->width=w; if(h>0)fb->height=h;
-    if(fb->width<(ciuki_browser_embedded()?1:300) || fb->width>1024 || fb->height<(ciuki_browser_embedded()?1:200) || fb->height>(ciuki_browser_embedded()?768:710))return -1;
+    if(fb->width<(ciuki_browser_embedded()?1:300) || fb->width>(ciuki_browser_embedded()?CIUKI_HELP_VIEW_MAX:1024) ||
+       fb->height<(ciuki_browser_embedded()?1:200) || fb->height>(ciuki_browser_embedded()?CIUKI_HELP_VIEW_MAX:710))return -1;   /* fx-resize round 2 */
     fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);fb->linelen=fb->width*4;return 0;
 }
 static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)

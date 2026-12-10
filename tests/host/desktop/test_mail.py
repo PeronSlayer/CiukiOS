@@ -114,7 +114,7 @@ RENDERS = {
     "mail-contact.xrgb": "ba7070855903ea3c5df7e2c39776cac63024fbb99734cfb9d274df5f698e75d7",
     "mail-account.xrgb": "abe2cf4b6f162bc7dae35eae5a89e5ac7680e5621f8f357182b757ceb8af962b",
     "mail-account-imap.xrgb": "75f7bc5f1472867d6e80604f86078a7bddb4cbfe04e82264266eeb7443bbd1d1",   # fx-mail round 3: reviewed (Log on using Secure Password Authentication)
-    "mail-html-blocked.xrgb": "af1354c99213ca293d206db33853a07e45f2d295da1c568180214c3f35224a02",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed; round 3: the second IMAP account in the tree
+    "mail-html-blocked.xrgb": "5e7c0e02d1a73385d958c0562d746ee4e1011df84674cb019de5dabd6d1f4544",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed; round 3: the second IMAP account in the tree; fx-resize round 2 (review F3), reviewed: the part of the pane the scripted view's 200 px surface does not cover is the view's background (DU_WINDOW), not the window face (46500 px in the box 170,288-640,438)
     "mail-options.xrgb": "da230ad21d90e6891574693690a020dfb784e4a9aeec2d7c0ca78a6cc986dd7d",   # fx-mail round 2: Tools > Options, reviewed
     "mail-newsgroups.xrgb": "c6896e61e4f2e2ad03290f1242d59089ebd8601e1b244e33ec0dcf97f690b550",
     "mail-print.xrgb": "cd4ad6ab0f9d5d908aee4d9cd2deecbafaea6ae95388dadebfb0ee0fef698662",   # fx-mail round 4 (D13), reviewed: libprint's Print dialog over Mail for a plain-text message

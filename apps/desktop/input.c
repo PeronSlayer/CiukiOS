@@ -670,9 +670,15 @@ unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
     if (x >= f.x+f.w-DESK_BORDER) edge |= DESK_EDGE_RIGHT;
     if (y < f.y+DESK_BORDER) edge |= DESK_EDGE_TOP;
     if (y >= f.y+f.h-DESK_BORDER) edge |= DESK_EDGE_BOTTOM;
-    /* Keep the 12 px bottom-right grip below the title buttons, even for
-     * short client surfaces. Title buttons are dispatched before edges. */
-    if (x >= f.x+f.w-12 && y >= f.y+f.h-12 && y >= f.y+DESK_TITLE)
+    /* Keep the bottom-right grip below the title buttons, even for short
+     * client surfaces. Title buttons are dispatched before edges.
+     * fx-resize round 2 (review F5): the corner covers the whole status-bar
+     * size grip libdeskui draws there (DESK_CLIENT_GRIP inside the border),
+     * as Wine 10.0 comctl32/status.c:967-988 STATUSBAR_WMNCHitTest answers
+     * HTBOTTOMRIGHT across the grip's whole width; it was 12 px of frame,
+     * so the grip's outer ridge went to the status bar. */
+    int corner = DESK_BORDER + DESK_CLIENT_GRIP < 12 ? 12 : DESK_BORDER + DESK_CLIENT_GRIP;
+    if (x >= f.x+f.w-corner && y >= f.y+f.h-corner && y >= f.y+DESK_TITLE)
         edge = DESK_EDGE_RIGHT | DESK_EDGE_BOTTOM;
     return edge;
 }
