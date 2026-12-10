@@ -79,10 +79,10 @@
     {
      "name": "first-host",
      "check": "resident",
-     "since": "first-open",
+     "since": "boot",
      "timeout": 90,
      "wait": "^\\[user \\d+\\] \\[desktop\\] files host pid=(?P<files_host>\\d+) spares=\\d+$",
-     "note": "the desktop started the first Files as the session's resident Files (inherited host connection and spare window channels)"
+     "note": "the desktop started the first Files as the session's resident Files (inherited host connection and spare window channels). fx-uiperf D2: the host may already be resident from session idle (launch ... prestart=1) before Win+E, as Windows 98 keeps Explorer running, so the record is searched from boot"
     },
     {
      "name": "first-frame",

@@ -3799,8 +3799,12 @@ class RecordFormatTests(unittest.TestCase):
                     unterminated.append((path.name, literal[:60]))
             other += [(path.name, m[0]) for m in re.finditer(r'\b(?:fputs|fwrite|vfprintf|perror|fputc|putc)\s*\([^;]*\bstderr\b', text)]
         self.assertEqual(unterminated, [])
-        # settings_io.c writes whole records it formatted with a final newline.
-        self.assertEqual(sorted({name for name, _ in other}), ['settings_io.c'])
+        # settings_io.c and compositor.c (fx-ptdesk's [desktop] repair record)
+        # write whole records they formatted with a final newline.
+        self.assertEqual(sorted({name for name, _ in other}), ['compositor.c', 'settings_io.c'])
+        compositor = (ROOT / 'apps/desktop/compositor.c').read_text()
+        self.assertIn('screen=%ux%u\\n",', compositor)
+        self.assertIn('fputs(r->line,stderr);', compositor)
         settings = (ROOT / 'apps/desktop/settings_io.c').read_text()
         self.assertIn('"[desktop] stage=%s us=%llu%s\\n"', settings)
 
@@ -4127,7 +4131,8 @@ class Win16InstallCaseTests(unittest.TestCase):
         return {
             'host': lambda pid: k('[win32] win16 host pid=') % (pid, 1, 1, 0x40000000, 0x1000000),
             'host-exit': lambda pid, reason: k('[win32] win16 host-exit pid=') % (pid, 1, 1, reason, 0),
-            'start': lambda pid, exe: d('[win32] start pid=', 'w32_log(') % (pid, exe, 0, 0x10000, '', 1234),
+            # fx-safedisc round 8: the start record names the inherited layer shims (inherited=).
+            'start': lambda pid, exe: d('[win32] start pid=', 'w32_log(') % (pid, exe, 0, 0x10000, '', '', 1234),
             'exit': lambda pid, code: d('[win32] exit pid=', 'klog(') % (pid, code, 'normal', 4096, 9, 1),
             'stop': lambda pid: d('[win32] win16 host-stop ', 'klog(') % ('win16-load-error-8', 'SETUP.EXE', pid),
             'window': lambda pid: user + desk('[desktop] window pid=') % (pid, 12, 0, 0, 'shown', 'CiukiOS_Setup'),
