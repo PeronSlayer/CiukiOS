@@ -2224,8 +2224,20 @@ static void context_help(void)
     assert(d.clients[plain].v3_style&DESK_V3_CONTEXTHELP && desk_help_box(&d.clients[plain]).w>0 && !desk_min_box(&d.clients[plain]).w);
     desk_put32(m.data+40,0); assert(!desk_v3_receive(&d,root,&m));
     assert(!desk_help_box(&d.clients[plain]).w && desk_min_box(&d.clients[plain]).w>0);
+    /* lead 2026-12-10 (the owner resized and could maximise a Win32 message box): a captioned window without
+     * WS_THICKFRAME/WS_MINIMIZEBOX/WS_MAXIMIZEBOX is neither sizable nor minimisable nor zoomable, as on
+     * Windows 98; the plain overlapped style keeps all three. */
+    assert(d.clients[plain].resizable && desk_can_zoom(&d.clients[plain]) && desk_can_minimize(&d.clients[plain]));
+    desk_put32(m.data+40,DESK_V3_FIXED|DESK_V3_NOMINBOX|DESK_V3_NOMAXBOX); assert(!desk_v3_receive(&d,root,&m));
+    assert(!d.clients[plain].resizable && !desk_can_zoom(&d.clients[plain]) && !desk_can_minimize(&d.clients[plain]));
+    { struct desk_box mb=desk_min_box(&d.clients[plain]);
+      if (mb.w>0) assert(desk_title_code(&d,mb.x+mb.w/2,mb.y+mb.h/2)!=plain*4+2); }
+    desk_put32(m.data+40,DESK_V3_NOMAXBOX); assert(!desk_v3_receive(&d,root,&m));
+    assert(d.clients[plain].resizable && !desk_can_zoom(&d.clients[plain]) && desk_can_minimize(&d.clients[plain]));
+    desk_put32(m.data+40,0); assert(!desk_v3_receive(&d,root,&m));
+    assert(d.clients[plain].resizable && desk_can_zoom(&d.clients[plain]) && desk_can_minimize(&d.clients[plain]));
     flush(); cleanup();
-    puts("PASS v3 context help: ? button in the minimise slot of DESK_V3_CONTEXTHELP windows (owned dialogs too), title code, HELP to the client on a click only, style changes by PLACE");
+    puts("PASS v3 context help: ? button in the minimise slot of DESK_V3_CONTEXTHELP windows (owned dialogs too), title code, HELP to the client on a click only, style changes by PLACE; WS_THICKFRAME/WS_MINIMIZEBOX/WS_MAXIMIZEBOX follow the style");
 }
 /* fx-hlvideo: the trial sequence of Half-Life on real hardware (upd6). The
  * launcher window (DirectDraw cooperative window) holds 800x600x16; the

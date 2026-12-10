@@ -504,7 +504,9 @@ static inline int desk_web_client(const struct desk_client *c)
 static inline int desk_layer_above(const struct desk_client *a,const struct desk_client *b)
 { return desk_web_client(a)!=desk_web_client(b) ? !desk_web_client(a) : a->order>b->order; }
 static inline int desk_can_zoom(const struct desk_client *c)
-{ return c->resizable || (c->dosbox && c->minor==DESK_PLACEMENT_MINOR); }
+{ return (c->resizable && !(c->v3_style&DESK_V3_NOMAXBOX)) || (c->dosbox && c->minor==DESK_PLACEMENT_MINOR); }
+/* lead 2026-12-10: a Win32 window without WS_MINIMIZEBOX has no minimise button (native windows: v3_style 0). */
+static inline int desk_can_minimize(const struct desk_client *c) { return !(c->v3_style&DESK_V3_NOMINBOX); }
 static inline int desk_task_visible(const struct desk_client *c)
 {
     /* fx-owned-dialogs: the shell buttons unowned windows only (Win32, native

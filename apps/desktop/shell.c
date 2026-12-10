@@ -1359,7 +1359,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m, C_("menu:window","&Restore"), NULL, SH_ACT_TASK_RESTORE, owner, !blocked && c && (minimized || c->zoomed) ? SH_ITEM_DEFAULT : SH_ITEM_DISABLED);
         item_text(m, C_("menu:window","&Move"), NULL, SH_ACT_TASK_MOVE, owner, blocked || minimized || (c && c->zoomed) ? SH_ITEM_DISABLED : 0);
         item_text(m, C_("menu:window","&Size"), NULL, SH_ACT_TASK_SIZE, owner, blocked || minimized || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
-        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && (c->owner_id || desk_dialog_window(c))) ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && (c->owner_id || desk_dialog_window(c) || !desk_can_minimize(c))) ? SH_ITEM_DISABLED : 0);
         item_text(m, C_("menu:window","Ma&ximize"), NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !desk_can_zoom(c) || c->zoomed ? SH_ITEM_DISABLED : 0);
         if (owner>=0 && owner<DESK_CLIENTS && d->clients[owner].dosbox)
             item_text(m,C_("menu:window","&Full screen\tAlt+Enter"),NULL,SH_ACT_DOS_FULLSCREEN,owner,0);

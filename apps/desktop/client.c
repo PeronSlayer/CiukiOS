@@ -7791,7 +7791,7 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     struct desk_client *c=&d->clients[i];
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     c->v3_style=desk_web_client(c) ? DESK_V3_POPUP|DESK_V3_DESKTOP : p->style&~DESK_V3_DESKTOP; c->v3_scale=p->scale;
-    c->resizable=(c->v3_style&3)==DESK_V3_OVERLAPPED;
+    c->resizable=(c->v3_style&3)==DESK_V3_OVERLAPPED && !(c->v3_style&DESK_V3_FIXED);   /* WS_THICKFRAME (lead 2026-12-10) */
     v3_apply_limits(c);
     unsigned w=p->width*p->scale, h=p->height*p->scale;
     int pb=desk_popup_border(c->v3_style); /* fx-bc-w32q round 6: a captionless frame around the content */

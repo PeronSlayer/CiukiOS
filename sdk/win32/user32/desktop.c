@@ -309,7 +309,14 @@ UINT u32_style(struct u32_window *w) {
                              * Extended Window Styles, WS_EX_TOOLWINDOW). */
                             (w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_NOTASK : 0)
           : w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_TOOL
-                                          : DESK_V3_OVERLAPPED) |
+                                          : DESK_V3_OVERLAPPED |
+                                            /* lead 2026-12-10: the caption's sizing border and buttons follow
+                                             * WS_THICKFRAME, WS_MINIMIZEBOX and WS_MAXIMIZEBOX (a MessageBox
+                                             * or a DS_MODALFRAME dialog has none: Windows 98 neither sizes it
+                                             * nor shows minimise/maximise). */
+                                            (w->style & WS_THICKFRAME ? 0 : DESK_V3_FIXED) |
+                                            (w->style & WS_MINIMIZEBOX ? 0 : DESK_V3_NOMINBOX) |
+                                            (w->style & WS_MAXIMIZEBOX ? 0 : DESK_V3_NOMAXBOX)) |
          (w->exstyle & WS_EX_TOPMOST ? DESK_V3_TOPMOST : 0) |
          (u32_dialog_modal(w) && (w->style & DS_SYSMODAL) ? DESK_V3_SYSTEM_MODAL : 0) |
          /* fx-followups1: a tooltip (comctl32's tooltips_class32) fades in and out unless it has TTS_NOFADE
