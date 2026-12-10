@@ -1225,7 +1225,12 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
   return (int32_t)(now - root->paint_hold_at) < (int32_t)PAINT_HOLD_MS;
 }
 /* Placement damage and another GUI thread can also invoke the presenter.
- * They must not publish the live surface between erase and WM_PAINT. */
+ * They must not publish the live surface between erase and WM_PAINT.
+ * fx-hlmenu5 review H1: an open BeginPaint holds the presenter for at most
+ * PAINT_HOLD_MS too, like a pending update. A WM_PAINT handler that blocks
+ * between BeginPaint and EndPaint must not stop every other window of the
+ * process (an MCI video, a finished page) for good; u32_paint_hold_due
+ * bounds the message waits by the same deadline. */
 BOOL u32_paint_ready(void) {
   DWORD now=u32_ticks();
   BOOL ready=1;
@@ -1236,7 +1241,12 @@ BOOL u32_paint_ready(void) {
       w->paint_hold_at=0;
       continue;
     }
-    if (painting(w) || paint_hold(w,now)) ready=0;
+    if (painting(w)) {
+      if (!w->paint_hold_at) w->paint_hold_at = now ? now : 1u;
+      if (paint_hold_elapsed(now,w->paint_hold_at) < PAINT_HOLD_MS) ready=0;
+      continue;
+    }
+    if (paint_hold(w,now)) ready=0;
   }
   return ready;
 }
