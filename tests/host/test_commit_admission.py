@@ -78,16 +78,18 @@ class CommitAdmissionTests(unittest.TestCase):
         self.assertIn('file_image_backing_attached(s->backing)', b)
         # Round 2 (review F3): a view fault returns before waiting ...
         self.assertRegex(b, r'if \(mode == PAGED_DEFER\)\s*return PAGED_GROW;')
+        # (upd13u merge with fx-safedisc round 8: view_access/view_access_once
+        # carry the 'own' flag of w32_view_private; same structure.)
         once = strip_comments(body('src/kernel/proc/win32/sections.c',
-                                   'static int w32_view_access_once(struct uaddr *u, uint32_t va, bool write, '
-                                   'enum paged_wait mode)\n{'))
+                                   'static int view_access_once(struct uaddr *u, uint32_t va, bool write, '
+                                   'bool own, enum paged_wait mode)\n{'))
         # ... after it released the section lock and the view's active count,
         self.assertRegex(once, r'if \(err == PAGED_GROW\) \{\s*kmutex_unlock\(&s->lock\);\s*v->active--;\s*'
                                r'return PAGED_GROW;')
         # and the fault waits, then starts again from the view lookup.
         access = strip_comments(body('src/kernel/proc/win32/sections.c',
-                                     'int w32_view_access(struct uaddr *u, uint32_t va, bool write)\n{'))
-        self.assertIn('w32_view_access_once(u, va, write, mode)', access)
+                                     'static int view_access(struct uaddr *u, uint32_t va, bool write, bool own)\n{'))
+        self.assertIn('view_access_once(u, va, write, own, mode)', access)
         self.assertIn('ledger_admit_wait(1)', access)
 
     def test_module_load_admits_before_its_lock(self):
