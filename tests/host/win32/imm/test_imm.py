@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from pathlib import Path
 import json
+import os
 import re
 import shutil
 import signal
@@ -73,10 +74,17 @@ class ImmTests(unittest.TestCase):
 
         # H1 uses production imm.c with boundary-only USER window records;
         # full production window/thread teardown is tested by test_user32.
+        # fx-integ13v: the minimal adapter's counted stand-in USER locks
+        # use the host seam. Load base.h first so PE32 APIs retain stdcall;
+        # the full production USER32 build above keeps its real inline lock.
+        host_lock=out/'host-lock.h'
+        host_lock.write_text('#include <w32/base.h>\n#define W32_HOST_MODEL 1\n'
+                             '_Static_assert(__builtin_types_compatible_p(void (W32API *)(int), '
+                             'void (__attribute__((stdcall)) *)(int)), "PE32 stdcall must survive host lock seams");\n')
         objects = []
         for source in (HERE/'adapter.c', ROOT/'sdk/win32/user32/imm.c', ROOT/'sdk/win32/services/bytes.c'):
             obj = out/(source.stem+'.obj')
-            subprocess.run(['clang', *flags, '-c', str(source), '-o', str(obj)], check=True)
+            subprocess.run(['clang', *flags, '-include', str(host_lock), '-c', str(source), '-o', str(obj)], check=True)
             objects.append(obj)
         definitions = ['LIBRARY user32.dll', 'EXPORTS']
         widths = {}
@@ -111,6 +119,8 @@ class ImmTests(unittest.TestCase):
                         *map(str, libraries)], check=True)
         imports = {row['dll'].lower(): set(row['symbols']) for row in census.inspect(fixture.read_bytes())['imports']}
         self.assertEqual(imports['imm32.dll'], set(imm32.NAMES))
+        if os.environ.get('CIUKI_SKIP_I386')=='1' or os.environ.get('CIUKI_SKIP_H1')=='1':
+            self.skipTest('IMM PE fixtures linked and stdcall export widths checked; i386 execution deferred by sandbox flag')
         baseline = subprocess.run([host, 'validate', fixture], capture_output=True, text=True, timeout=10)
         if baseline.returncode == -signal.SIGSYS:
             (OUT/'pe-trace.log').write_text('Baseline validate blocked by SIGSYS before PE execution.\n'+

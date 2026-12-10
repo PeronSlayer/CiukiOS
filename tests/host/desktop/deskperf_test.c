@@ -358,9 +358,11 @@ static void scenario_animation(void)
 {
     begin("window_open_close_animation");
     /* fx-animfluid round 2: the window's own image (minimise into the taskbar and back). */
-    /* fx-u13integ2 / fx-u13anim: these remain 16 fixed service turns,
-     * now including preparation. The uncounted settle below drains the
-     * remainder; this row is not a total-playback cost/cadence measurement. */
+    /* fx-integ13v / fx-uiperf D1: these remain 16 fixed service turns.
+     * CPU scene staging now shares playback instead of preceding it, so
+     * the sampled counters include more playback frames/copies. The
+     * uncounted settle drains the remainder; this row is not a total-
+     * playback cost/cadence measurement. */
     desk_minimize(d, 0);
     for (int k = 0; k < 8; k++) { turn(25000000ull); frame(); }
     desk_minimize(d, 0);

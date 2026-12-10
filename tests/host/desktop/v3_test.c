@@ -3707,7 +3707,13 @@ static void gl_completion(void)
     puts("PASS F2-98b identical visible GL PRESENT: immediate completion, zero screen writes");
     d.v3_lease=lease;desk_focus(&d,a);request_lease(root,1);flush();assert(d.v3_lease_state);
     struct ciuki_message release;msg(&release,DESK_V3_LEASE,16,1,1);
-    assert(!desk_v3_receive(&d,root,&release) && !d.v3_lease_state);flush();
+    assert(!desk_v3_receive(&d,root,&release));
+    /* fx-integ13v: modeseam keeps a released primary black for handover.
+     * This completion test resumes normal composition after that existing
+     * deadline; exercise the real expiry/revoke path before presenting. */
+    assert(d.v3_lease_state==1 && d.v3_mode_released && d.v3_mode_hold_until);
+    d.time_ns=NULL;d.now_ns=d.v3_mode_hold_until;desk_v3_present_update(&d);
+    assert(!d.v3_lease_state);flush();
     request=du3_request(&c,DESK_V3_PRESENT,1,1,b,16,-1);bridge_wire.sender_pid=42;
     assert(request && !desk_v3_receive(&d,root,&bridge_wire));
     assert(!desk_redraw(&d) && !d.clients[a].gl_present_request);flush();

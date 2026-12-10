@@ -19,6 +19,16 @@
 #include <string.h>
 
 static struct desktop d;
+/* fx-integ13v: the unmodified historical control has preparation only.
+ * Current fixtures keep checking fx-uiperf's distinct playback-staging state. */
+static int playback_staged(void)
+{
+#ifdef DESKOPEN_PARENT
+    return 0;
+#else
+    return d.animation.hold.playback_staged;
+#endif
+}
 static uint32_t *screen;     /* what the fake display shows */
 static unsigned W = 800, H = 600;
 #define COLOUR 0x2266aau     /* every test window's client pixels */
@@ -157,7 +167,11 @@ static void preparation_liveness(void)
     int i=launched_slot(10); create(i,11,400,300); damage(i);
     /* fx-uiperf round 2 (lead decision D1): the open plays from its click
      * and stages its scene in its playback frames (no preparation). */
-    assert(d.animation.hold.playback_staged && !d.animation.hold.preparing);
+#ifdef DESKOPEN_PARENT
+    assert(d.animation.hold.preparing==1);
+#else
+    assert(playback_staged() && !d.animation.hold.preparing);
+#endif
     /* A producer keeps invalidating the staged scene (its whole box owed
      * again). At the existing motion+extension bound the motion ends and
      * exact content wins. */
@@ -1205,7 +1219,7 @@ static void completion_round9_restore_nudged(void)
      * and stages its scene in its playback frames; its window is still not
      * on the screen (its image moves out of the taskbar button), so a copy
      * would still carry what is behind it. */
-    assert(d.animation.active && d.animation.hold.active && (d.animation.hold.preparing || d.animation.hold.playback_staged));
+    assert(d.animation.active && d.animation.hold.active && (d.animation.hold.preparing || playback_staged()));
     desk_move(&d,b,d.clients[b].frame.x+6,d.clients[b].frame.y+4);
     assert(d.copy_pending);
     uint64_t maximum=round7_frame();
@@ -1470,7 +1484,7 @@ static void completion_round9_loss(int restore)
          * its scene in its playback frames; the loss comes in its first
          * refresh with the hold's frozen image on the screen, as it came
          * during the parent's preparation. */
-        assert(d.animation.active && d.animation.hold.active && (d.animation.hold.preparing || d.animation.hold.playback_staged));
+        assert(d.animation.active && d.animation.hold.active && (d.animation.hold.preparing || playback_staged()));
         if (!how) {
             d.v3_lease_state=1; d.v3_lease_window=0x7ffffff0u; d.v3_lease_pid=0; d.v3_lease=NULL;
             desk_v3_revoke(&d);
@@ -1547,7 +1561,7 @@ static void round10_state(unsigned s)
     if (s>=6) assert(d.animation.active && d.animation.hold.active);
     /* fx-uiperf round 2 (D1): state 0 is the open's first refresh, its scene
      * still being staged (in playback since D1, in preparation before). */
-    if (s==0) assert(d.animation.active && d.animation.hold.active && (d.animation.hold.preparing || d.animation.hold.playback_staged));
+    if (s==0) assert(d.animation.active && d.animation.hold.active && (d.animation.hold.preparing || playback_staged()));
     if (s>=1 && s<=3) assert(playing==3 && d.animation.active && !d.animation.hold.preparing);
     if (s==4) assert(!d.animation.active && d.animation.hold.active);
     if (s==5) assert(!d.animation.active && !d.animation.hold.active && d.completion_slicing);
@@ -2707,13 +2721,13 @@ static void preparing_geometry(void)
      * stages its scene in its playback frames; the PLACE and the resize now
      * come between playback slices. Outside the moving image the screen
      * still keeps its frozen pixels (box_kept skips the image). */
-    desk_animate_open(&d,i); assert(d.animation.hold.preparing==1 || d.animation.hold.playback_staged);
+    desk_animate_open(&d,i); assert(d.animation.hold.preparing==1 || playback_staged());
     d.time_ns=sliced_clock;
     /* Invalidate the whole held scene to reproduce a cold multi-slice open. */
     desk_hold_gpu_uncover(&d); d.animation.hold.cpu_cover=d.animation.hold.prefill=0;
     d.animation.hold.todo.count=1; d.animation.hold.todo.boxes[0]=d.animation.hold.box;
     memset(&d.frame_stats,0,sizeof(d.frame_stats)); assert(turn());
-    assert((d.animation.hold.preparing || d.animation.hold.playback_staged) && box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
+    assert((d.animation.hold.preparing || playback_staged()) && box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
     for (unsigned pass=0;pass<2;pass++) {
         /* First PLACE grows beyond the old hold. The next moves/shrinks
          * inside it, invalidating geometry without growing its union. */
@@ -2722,7 +2736,7 @@ static void preparing_geometry(void)
         desk_put32(m.data+24,pass ? 450 : 600); desk_put32(m.data+28,pass ? 320 : 420);
         desk_put32(m.data+32,1); assert(!desk_v3_receive(&d,root,&m));
         memset(&d.frame_stats,0,sizeof(d.frame_stats)); assert(turn());
-        assert(d.animation.hold.active && (d.animation.hold.preparing || d.animation.hold.playback_staged) && box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
+        assert(d.animation.hold.active && (d.animation.hold.preparing || playback_staged()) && box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
         assert(!memcmp(&d.animation.hold.window_frame,&d.clients[i].frame,sizeof(struct desk_box)));
         assert(d.animation.to.w==d.clients[i].frame.w && d.animation.sprite.img_w==d.clients[i].frame.w);
         if (!pass) {
@@ -2756,7 +2770,7 @@ static void finish_preparing(void)
         /* fx-uiperf round 2 (D1): a CPU-path open has no preparation now
          * (only the 3D engine's motion keeps it); each phase is set here, as
          * the 3D path reaches it, and must still be cancelled. */
-        assert(d.animation.hold.preparing==1 || d.animation.hold.playback_staged);
+        assert(d.animation.hold.preparing==1 || playback_staged());
         d.animation.hold.preparing=(int)phase;
         if (arrange) assert(desk_arrange(&d,arrange==1 ? DESK_ARRANGE_CASCADE : arrange==2 ? DESK_ARRANGE_TILE_H : DESK_ARRANGE_TILE_V)>0);
         else desk_animation_finish(&d);
