@@ -17,6 +17,10 @@ static struct resource ledger[64]; /* fx-wormsflick round 2: room for the retrac
 static unsigned ledger_count,bios_calls,map_calls,revoke_calls,fail_claim,fail_map,fail_bios,fail_release;
 static void *allocations[64];static unsigned allocation_count;
 static uint8_t aperture_bytes[0x20000];
+static bool biosfast_watch,biosfast_seed;
+static unsigned biosfast_bytes,biosfast_mode_calls;
+static void biosfast_before_mode(void);
+static void biosfast_after_snapshot(void);
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 struct task *g_current;
@@ -62,7 +66,9 @@ void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
     return w;
 }
 void *vmm_replace_framebuffer(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
-{ (void)physical;assert(bytes<=cap);if(++map_calls==fail_map)return NULL;return w; }
+{ (void)physical;assert(bytes<=cap);if(++map_calls==fail_map)return NULL;
+  if(biosfast_watch && physical==current_fb.phys)biosfast_after_snapshot();
+  if(biosfast_seed)memset(w,0xa5,bytes);return w; }
 void vmm_revoke_mmio(void *p,uint32_t bytes){assert(p && bytes);revoke_calls++;}
 bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags){(void)physical;(void)bytes;return !flags;}
 void framebuffer_write_drain(void){}
@@ -224,6 +230,7 @@ static int mock_firmware(void *arg,struct xddx_regs *r,void *data,unsigned bytes
     assert(l->deadline_ms>g_ticks);
     for(unsigned i=0;i<4;i++)assert(ledger[l->handles[i]].generation==l->generations[i] && ledger[l->handles[i]].state==RS_ACTIVE);
     if(++bios_calls==fail_bios)return -5;
+    if(biosfast_watch && r->ax==0x4f02)biosfast_before_mode();
     if(bytes)r->di=0x800;
     int e=model_firmware(r,data,bytes);
     r->es=0;return e;
@@ -253,6 +260,18 @@ static void host_outw(uint16_t port,uint16_t v){host_out(port,(uint8_t)v);host_o
 #undef outb
 #undef cpu_inw
 #undef cpu_outw
+static void biosfast_before_mode(void)
+{
+    /* fx-biosfast round 2: the clear's own mapping covers the frame (a larger
+     * reservation kept from an earlier lease is no evidence). */
+    assert(linear_mapping && linear_bytes>=biosfast_bytes && linear_capacity>=biosfast_bytes);
+    for(unsigned i=0;i<biosfast_bytes;i++)assert(linear_mapping[i]==0);
+    biosfast_mode_calls++;
+}
+static void biosfast_after_snapshot(void)
+{
+    uint8_t saved[4];assert(ddx && !savage_ddx_saved_panel(ddx,saved));
+}
 static struct fb_device initial(void)
 {
     return (struct fb_device){.width=1024,.height=768,.pitch=4096,.size=3145728,.phys=0xe0000000,
@@ -303,6 +322,8 @@ static void lease_gamma_cases(void); /* fx-d3dsav round 2 */
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 static void exit_release_cases(void);
+static void biosfast_cases(void);
+static void biosfast_padded_cases(void);
 static void hlshell_cases(void);
 static void panelfix_cases(void);
 static void modeset_cases(void);
@@ -388,6 +409,7 @@ int main(void)
     panel_lease();
     hlshell_cases();
     panelfix_cases();
+    biosfast_cases();
     modeset_cases();
     q3front_cases();
     savagecob_cases();
@@ -407,7 +429,10 @@ static void exit_release_cases(void)
     assert(small && linear_mapping && store);
     savage_platform_module_release();                                                /* in use: kept */
     assert(linear_window==small && store && !window_releases);
-    assert(!savage_display_set_mode(0x105));                                         /* 800x600x32 grows */
+    assert(!savage_display_set_mode(0x105)); /* blacking already reserved both frame extents */
+    assert(linear_capacity==small_capacity && linear_window==small && !window_releases);
+    /* A genuinely larger mapping still returns the smaller reservation. */
+    assert(!platform_window(small_capacity+PAGE_SIZE));
     assert(linear_capacity>small_capacity && linear_window!=small && window_releases==1);
     assert(!savage_display_end());savage_display_complete(true);all_released();
     assert(!ddx && !linear_mapping);
@@ -1582,4 +1607,119 @@ static void modeset_round3(void)
         modeset_compare("round 3 end to end, handover against the owner's own LeaveVT");
     }
     puts("Runtime Savage DDX: fx-modeset round 3 end to end (provider begin/publish, owner.c savage2d_start on the lease, its accel_ops.stop, platform.c savage_display_lease_restores, the provider's end): the admission's stop hands over and one LeaveVT restores the desktop, the same CR/SR/MMIO/DAC state as the owner's own LeaveVT before it; a power stop during the return's admission keeps the owner's own LeaveVT (N1); a failed admission after a handover makes the next activation reset the engine once (N4); firmware states A and B PASS");
+}
+
+/* fx-biosfast: no-clear firmware must never see old pixels at its new
+ * geometry. Start every CPU mapping with garbage, then inspect the actual
+ * alias at the firmware boundary (before the mode change, not afterwards). */
+static void biosfast_three_calls(uint16_t id)
+{
+    const unsigned ax[]={0x4f14,0x4f14,0x4f02},bx[]={0x0103,1,(unsigned)id|0x8000};
+    unsigned n=0;
+    for(unsigned i=0;i<card_model.count;i++){
+        const struct event *e=&card_model.events[i];if(e->type!=BIOS)continue;
+        assert(n<3 && e->offset==ax[n]);
+        /* SavageWriteMode enables linear addressing after the BIOS call. */
+        assert(e->width==bx[n]);
+        if(n==1)assert(e->value==id && e->extra<=255); /* fixed LCD may report refresh 0 */
+        n++;
+    }
+    assert(n==3);
+}
+static void biosfast_cases(void)
+{
+    const uint16_t ids[]={0x111,0x114,0x117};
+    for(unsigned state_a=0;state_a<2;state_a++)for(unsigned mode=0;mode<3;mode++){
+        panel_platform();panel_bios_t23=true;card_model.sr[0x31]|=0x10;fp_boot_desktop();
+        modeset_state_a=state_a;
+        /* Populate the real per-depth catalogue first. */
+        struct fb_device f=current_fb;
+        assert(!savage_display_prepare(&f,ids[mode]) && !savage_display_begin(ids[mode]));
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        klog_used=0;klog_text[0]=0;clear_trace(&card_model);
+        biosfast_seed=biosfast_watch=true;biosfast_bytes=f.size;biosfast_mode_calls=0;
+        unsigned before=bios_calls;
+        assert(!savage_display_prepare(&f,ids[mode]) && !savage_display_begin(ids[mode]));
+        assert(bios_calls-before==3 && biosfast_mode_calls==1);biosfast_three_calls(ids[mode]);
+        assert(strstr(klog_text,"step=bios-call") && strstr(klog_text,"step=bios-time") &&
+               strstr(klog_text,"step=bios-exits") && strstr(klog_text,"step=bios-screen") &&
+               strstr(klog_text,"step=blank") && strstr(klog_text,"sr54=1f1f1f7f->1f1f1f7f"));
+        /* SwitchMode uses the same three calls and clears the old picture. */
+        memset((void *)linear_mapping,0xa5,biosfast_bytes);clear_trace(&card_model);before=bios_calls;
+        assert(!savage_display_set_mode(ids[mode]));
+        assert(bios_calls-before==3 && biosfast_mode_calls==2);biosfast_three_calls(ids[mode]);
+        struct fb_device next;assert(!savage_display_publish(&next));
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;
+        ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        before=bios_calls;unsigned cycles=modeset_panel_cycles;
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        for(unsigned i=0;i<biosfast_bytes;i++)assert(((uint8_t *)linear_window)[i]==0);
+        assert(bios_calls-before==(mode<2?1u:0u));
+        assert(biosfast_mode_calls==(mode<2?3u:2u));
+        assert(modeset_panel_cycles-cycles==(state_a && mode<2?1u:0u));
+        assert(fp_is_desktop());
+        biosfast_seed=biosfast_watch=false;modeset_state_a=false;panel_restore();
+    }
+    puts("Runtime Savage DDX: fx-biosfast 273/276/279 begin, SwitchMode and published native-return: neutral old/new extents before BIOS, exact three upstream calls, reduced-LCD return only, power states A/B preserved PASS");
+    /* A failed extra claim must never authorize writes beyond an existing
+     * smaller mapping. A growing alias must revalidate/extend its EXTRA. */
+    reset_platform();struct fb_device f=initial();
+    assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));
+    memset((void *)linear_mapping,0xa5,linear_capacity);
+    fail_claim=ledger_count;
+    struct fb_device beyond={.size=linear_capacity+PAGE_SIZE};
+    assert(platform_blank("fault",&beyond)<0 && linear_mapping[0]==0xa5);
+    fail_claim=UINT32_MAX;
+    unsigned larger=linear_capacity+PAGE_SIZE;assert(!platform_window(larger));
+    int old=resources[EXTRA].handle;assert(old>=0);
+    assert(!platform_window(larger+PAGE_SIZE) && ledger[old].state==RS_RELEASED);
+    assert(registry_get(resources[EXTRA].handle)->end>=desktop.phys+larger+PAGE_SIZE);
+    resources[EXTRA].generation++;assert(platform_window(larger+PAGE_SIZE)==-EIO);
+    resources[EXTRA].generation--;assert(!savage_display_end());savage_display_complete(true);all_released();
+    puts("Runtime Savage DDX: fx-biosfast failed claims never clear through a stale alias; growth extends EXTRA, stale generations refuse PASS");
+    biosfast_padded_cases();
+}
+/* fx-biosfast round 2 (review P2): from an 800x600x32 desktop (1920000
+ * bytes) into the SXGA+ panel's 1400x1050x16 (1A0h). Upstream SavageSetGBD
+ * pads the untiled row to 32 bytes (2800 -> 2816, savage_accel.c 266-267),
+ * so the new frame covers 2956800 bytes; c6f0280fc cleared the packed
+ * 2940000 (2940928 in pages) and left 15872 bytes of the old picture in the
+ * new frame's last rows. Both the begin (ScreenInit) and a SwitchMode from a
+ * smaller lease are checked at the 4F02h boundary. */
+static void biosfast_padded_lease(uint16_t first)
+{
+    panel_platform();panel_policy=SYSTEM_PANEL_EXPAND;
+    panel_sxga=true;card_model.sr[0x61]=0xaf;card_model.sr[0x66]&=(uint8_t)~2u;card_model.sr[0x69]=0x19;card_model.sr[0x6e]=0x40;
+    g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){0x1a0,1400,1050,16,2800,1,0};
+    current_fb.mode_id=0x115;current_fb.width=800;current_fb.height=600;current_fb.pitch=3200;current_fb.size=3200*600;
+    ledger[0].end=ledger[0].start+current_fb.size;
+    struct fb_device f=current_fb;
+    /* The first lease enumerates the catalogue; the measured one reuses it. */
+    assert(!savage_display_prepare(&f,first) && !savage_display_begin(first));
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    klog_used=0;klog_text[0]=0;
+    const unsigned padded=2816u*1050u;
+    biosfast_seed=biosfast_watch=true;biosfast_mode_calls=0;
+    biosfast_bytes=first==0x1a0?padded:1920000u;
+    /* The old picture fills every byte the boot's window can alias. */
+    assert(linear_window && linear_capacity>=1920000u);memset(linear_window,0xa5,linear_capacity);
+    assert(!savage_display_prepare(&f,first) && !savage_display_begin(first));
+    assert(biosfast_mode_calls==1);
+    if(first!=0x1a0){
+        memset((void *)linear_mapping,0xa5,linear_bytes);biosfast_bytes=padded;
+        assert(!savage_display_set_mode(0x1a0) && biosfast_mode_calls==2);
+    }
+    assert(savage_ddx_pitch(ddx)==2816 && scanout.size==padded && scanout.width==1400 && scanout.bpp==16);
+    assert(savage_ddx_frame_bytes(ddx,1400,1050,16)==padded);
+    char want[96];snprintf(want,sizeof(want),"step=blank mode=416 where=%s bytes=%u wanted=%u error=0",
+        first==0x1a0?"begin":"set",PAGE_ALIGN_UP(padded),PAGE_ALIGN_UP(padded));
+    if(!strstr(klog_text,want)){printf("biosfast padded %#x: no \"%s\"\n%s",first,want,klog_text);abort();}
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    biosfast_seed=biosfast_watch=false;panel_restore();
+}
+static void biosfast_padded_cases(void)
+{
+    biosfast_padded_lease(0x1a0); /* begin: 800x600x32 desktop -> 1400x1050x16 */
+    biosfast_padded_lease(0x111); /* SwitchMode: 640x480x16 lease -> 1400x1050x16 */
+    puts("Runtime Savage DDX: fx-biosfast round 2 begin and SwitchMode into 1400x1050x16 from an 800x600x32 desktop clear the 2816-byte-pitch frame (2956800 bytes, upstream SetGBD padding) before the 4F02h PASS");
 }

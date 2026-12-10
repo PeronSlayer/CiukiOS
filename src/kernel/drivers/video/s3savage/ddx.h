@@ -106,6 +106,12 @@ enum savage_ddx_state savage_ddx_state(const struct savage_ddx *);
 /* Output of upstream SetGBD, not a second stride calculator. */
 uint32_t savage_ddx_pitch(const struct savage_ddx *);
 bool savage_ddx_tiled(const struct savage_ddx *);
+/* fx-biosfast round 2: the bytes a frame of this mode will cover at the
+ * pitch upstream SavageSetGBD will program (lDelta rounding, 16-row tiles
+ * when tiled); `bpp` as savage_ddx_screen_init takes it. 0 for no DDX or an
+ * invalid mode. Only for sizing a clear before the mode set: the live pitch
+ * stays savage_ddx_pitch. */
+uint32_t savage_ddx_frame_bytes(const struct savage_ddx *, unsigned width, unsigned height, unsigned bpp);
 int savage_ddx_panel(const struct savage_ddx *, unsigned *width, unsigned *height);
 /* fx-hlshell: the active flat panel of a mobile chip (Savage/MX, IX,
  * SuperSavage: S3_SAVAGE_MOBILE_SERIES) as SavageGetPanelInfo found it;

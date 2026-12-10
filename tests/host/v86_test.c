@@ -30,6 +30,8 @@ static bool cmos_model;
 static uint8_t cmos_index, cmos_values[128];
 static unsigned cmos_data_reads, cmos_data_writes, cmos_nmi_cycles;
 static unsigned hw_reads, hw_writes, enters;
+static uint64_t fake_cycles, fake_us;
+static bool biosfast_clock;
 static uint32_t flags = V86_IF, cr3, esp0, alloc_page = 0x200000;
 static struct task caller, worker_fake, native_fake, adapter_fake;
 static unsigned proc_switches, vm_preemptions;
@@ -189,7 +191,7 @@ static uint32_t irq_save(void) { uint32_t f = flags; flags = 0; return f; }
 static void irq_restore(uint32_t f) { flags = f; }
 static void cli(void) { flags = 0; }
 static void sti(void) { flags = V86_IF; }
-void crit_end(void) { }
+void crit_end(void) { if(biosfast_clock)fake_cycles+=2000; }
 static uint32_t read_cr3(void) { return cr3; }
 static void write_cr3(uint32_t x) { cr3 = x; }
 static uint32_t read_cr4(void) { return cr4_fake; }
@@ -205,6 +207,7 @@ void arch_vme_install(const uint8_t *map, bool enabled)
 static uint32_t read_cr2(void) { return 0xDEAD000; }
 static uint8_t inb(uint16_t p) {
     hw_reads++;
+    if(biosfast_clock && p==0x3da)fake_cycles+=1000;
     if (panel_model) switch (p) {
     case 0x3cc: return 1;
     case 0x3c4: return panel_si;
@@ -303,7 +306,6 @@ void panic(const char *fmt, ...) { (void)fmt; CHECK(false); exit(2); }
 void stackprot_init(void) {}
 gen_t gen_alloc(void) { return next_generation == UINT32_MAX ? 0 : ++next_generation; }
 bool gen_matches(gen_t a, gen_t b) { return a && a == b; }
-static uint64_t fake_cycles, fake_us;
 uint64_t ktime_cycles(void) { return fake_cycles; }
 static uint64_t fake_clock(void) { return fake_us; }
 bool ktime_elapsed_us(uint64_t start, uint32_t us) { (void)start; (void)us; return false; }
@@ -361,6 +363,7 @@ void schedule(void)
     struct task *old = g_current;
     uint32_t old_cr3 = cr3, old_esp0 = esp0;
     switch_fake(&native_fake);
+    if(biosfast_clock)fake_cycles+=5000;
     CHECK(native_tls && cr3 == native_fake.as.pd_phys);
     CHECK(esp0 == (uint32_t)(uintptr_t)native_fake.kstack + KSTACK_SIZE);
     switch_fake(old);
@@ -511,8 +514,9 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
     CHECK(request_mutex.owner != g_current);
     CHECK(cr3 == vm_as.pd_phys);
     for (unsigned p=0;p<65536;p++) {
-        bool direct=fullscreen_io && video_active && !synthetic &&
-            (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2) || video_bar_port((uint16_t)p,1));
+        bool direct=(fullscreen_io || xddx_native_io) && video_active && !synthetic &&
+            (ciuki_vga_port(p) || (fullscreen_io &&
+             ((video_dispi && p>=0x1CE && p<0x1D2) || video_bar_port((uint16_t)p,1))));
         for (unsigned i=0;apm_call_running && !synthetic && i<apm_native_count;i++)
             direct=direct || p==apm_native[i];
         CHECK(!!(firmware_bitmap[p/8]&(1u<<(p%8)))!=direct);
@@ -552,7 +556,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
                 const uint8_t probe[]={0xBA,(uint8_t)video_probe_port,(uint8_t)(video_probe_port>>8),0xED,0xB8,0x4F,0x00,0xCF};
                 memcpy(ram+0xF0780,probe,sizeof(probe)); live.tf.eip=0x780; video_probes++;
             }
-            CHECK(driver_page && !memcmp(buffer,"VBE2",4));
+            CHECK((driver_page || buffer_at==BIOSVM_SCRATCH+0x800) && !memcmp(buffer,"VBE2",4));
             memset(buffer,0,512); memcpy(buffer,"VESA",4); putword(buffer+4,2,video_vbe_version);
             putword(buffer+6,4,0xF0000800u); buffer[10]=video_dac8 ? 1 : 0;
             putword(buffer+14,4,0xF0000900u); putword(buffer+18,2,64);
@@ -2813,6 +2817,7 @@ static void test_video_panel(void)
  * mono/colour VGA ports, the legacy aperture and a register aperture. */
 static void panel_xddx_lease(struct xddx_bios_lease *l)
 {
+    *l=(struct xddx_bios_lease){0};
     const enum res_type type[XDDX_BIOS_LEASES]={RES_PORT,RES_PORT,RES_MMIO,RES_MMIO};
     const uint32_t first[XDDX_BIOS_LEASES]={CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_FIRST,0xA0000,0xE1000000};
     const uint32_t end[XDDX_BIOS_LEASES]={CIUKI_VGA_MONO_END,CIUKI_VGA_COLOR_END,0xC0000,0xE1080000};
@@ -3879,9 +3884,60 @@ static void test_port61_refresh(void)
     puts("fx-port61: refresh toggle at 15.085 us, us PIT/PM counters, virtual channel 2, 40:6C PASS");
 }
 
+/* fx-biosfast: the actual borrowed broker, monitor, TSS bitmap and scheduler.
+ * A ROM polling 3DAh 128 times must perform 128 hardware reads without 128
+ * monitor exits; PIT/61h and INT 15h still take their existing policy paths.
+ * This is an exit-count regression, not a model of T23 panel delays. */
+static void test_biosfast(void)
+{
+    unsigned errors=failures;
+    uint8_t body[160];unsigned n=0;
+    body[n++]=0xba;body[n++]=0xda;body[n++]=3; /* DX=3DAh */
+    for(unsigned i=0;i<128;i++)body[n++]=0xec;
+    const uint8_t tail[]={0xba,0x61,0,0xec,0xba,0x40,0,0xec,
+        0xb9,1,0,0xba,0x45,0x23,0xb8,0,0x86,0xcd,0x15,0xb8,0x4f,0,0xcf};
+    memcpy(body+n,tail,sizeof(tail));n+=sizeof(tail);
+    video_fixture();CHECK(!biosvm_video_prepare());
+    struct xddx_bios_lease lease;panel_xddx_lease(&lease);
+    struct xddx_bios_cost cost={0};lease.cost=&cost;
+    struct xddx_services svc;biosvm_xddx_services(&lease,&svc);
+    video_probe_body=body;video_probe_bytes=n;ivt(0x15,0xf000,0xd00);ram[0xf0d00]=0xcf;
+    /* A virtual clock assigns 1 us per hardware poll, 2 us per monitor
+     * exit and 5 us per scheduled-away interval. Verify the partition, not
+     * T23 latency. The first emulated IN schedules the intervening task. */
+    biosfast_clock=g_cpu_tsc=true;g_tsc_per_ms=1000000;fake_cycles=0;
+    video_preempt_io=false;
+    uint64_t io=firmware.stats.insn[V86_IN];unsigned native=video_native_io;
+    struct xddx_regs r={.num=0x10,.ax=0x4f00};uint8_t info[XDDX_VBE_INFO_BYTES];
+    CHECK(!svc.int10_data(svc.ctx,&r,info,sizeof(info)) && r.ax==0x4f);
+    printf("fx-biosfast borrowed poll: native_io=%u trapped_in=%llu\n",video_native_io-native,
+        (unsigned long long)(firmware.stats.insn[V86_IN]-io));
+    CHECK(video_native_io-native==128 && firmware.stats.insn[V86_IN]-io==2);
+    CHECK(cost.native && cost.vga_traps==0 && cost.io_traps==2 && cost.timer_io==2);
+    CHECK(cost.ints==1 && cost.int_count==1 && cost.int_vector[0]==0x15 && cost.int_ax[0]==0x8600);
+    CHECK(cost.int_cx[0]==1 && cost.int_dx[0]==0x2345);
+    CHECK(cost.exits>=4 && cost.exits<10 && cost.hlts==0);
+    CHECK(cost.guest_us==128 && cost.monitor_us==cost.exits*2 && cost.off_us==5);
+    CHECK(cost.run_us==cost.guest_us+cost.monitor_us+cost.off_us && cost.wall_us==cost.run_us && !cost.queue_us);
+    CHECK(cost.resched==1);
+    printf("fx-biosfast clock: wall_us=%u run_us=%u guest_us=%u monitor_us=%u off_us=%u exits=%u resched=%u\n",
+        cost.wall_us,cost.run_us,cost.guest_us,cost.monitor_us,cost.off_us,cost.exits,cost.resched);
+    CHECK(!video_active && !video_direct_running && !family_disabled(BIOS_VIDEO));
+    for(unsigned i=0;i<sizeof(firmware_bitmap);i++)CHECK(firmware_bitmap[i]==255);
+    /* A stale generation must refuse before firmware entry and clear an old
+     * result, rather than reporting the preceding call's successful meter. */
+    unsigned before=enters;lease.generations[0]++;
+    r=(struct xddx_regs){.num=0x10,.ax=0x4f14,.bx=0x0103};
+    CHECK(svc.int10(svc.ctx,&r)==-EINVAL && enters==before && !cost.native && !cost.exits);
+    video_probe_body=NULL;video_probe_bytes=0;
+    biosfast_clock=g_cpu_tsc=false;g_tsc_per_ms=0;fake_cycles=0;
+    if(failures==errors)puts("PASS fx-biosfast borrowed VGA polls bypass emulation; PIT/61h/INT15 policy, task revocation and stale-lease refusal preserved");
+}
+
 int main(int argc,char **argv)
 {
     if(argc==2) {
+        if(!strcmp(argv[1],"biosfast")){test_biosfast();return failures ? 1 : 0;}
         CHECK(!strcmp(argv[1],"refresh"));test_video_timing_limits();
         fflush(stdout);
         return failures ? 1 : 0;
@@ -3892,6 +3948,7 @@ int main(int argc,char **argv)
     test_devices_deadline();
     test_input_decoders();
     test_worker();
+    test_biosfast();
     test_firmware_boot();
     test_retained_irq();
     test_irq_bda_delivery();

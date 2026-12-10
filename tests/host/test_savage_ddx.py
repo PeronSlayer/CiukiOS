@@ -56,6 +56,12 @@ def main():
     first=broker_source.index('/* Kernel display driver firmware calls')
     last=broker_source.index('\nint biosvm_video_fullscreen_end',first)
     (OUT/'xddx_broker.inc').write_text(broker_source[first:last])
+    first=broker_source.index('#define VIDEO_METER_INTS')
+    last=broker_source.index('/* fx-e500vid:',first)
+    meter=broker_source[first:last]
+    first=broker_source.index('/* fx-biosfast: the software interrupts')
+    last=broker_source.index('/* The kernel owns IRQ0',first)
+    (OUT/'xddx_meter.inc').write_text(meter+broker_source[first:last])
     broker=OUT/'xddx_broker_test'
     run(['clang',*flags,'-I',OUT,'tests/host/xddx_broker_test.c','-o',broker])
     run([broker])
