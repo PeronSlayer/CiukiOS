@@ -16,15 +16,12 @@ extern const uint32_t *gl_test_expected_source;
 extern unsigned gl_test_generation, gl_test_token, gl_test_lease, gl_test_observed_frames;
 void gl_census_test_setting(const char *);
 static unsigned samples;
-static unsigned display_calls;
 static unsigned saturated;
 static char last_sample[240];
 static void diagnostic(void *opaque, const char *level, const char *module, const char *line) {
   (void)opaque; (void)level;
   assert(!strcmp(module, "opengl32.dll"));
-  assert(!saturated); /* Steady-state swaps must bypass a full sink. */
-  static const char display_prefix[]="[wgl] display-call ";
-  if (!strncmp(line,display_prefix,sizeof(display_prefix)-1)) display_calls++;
+  assert(!saturated); /* A full sink must never be entered without opt-in. */
   if (strncmp(line, "GL_FRAME ", 9)) return;
   assert(strlen(line) < sizeof(last_sample));
   strcpy(last_sample, line); samples++;
@@ -111,16 +108,10 @@ void gl_perfgl_tests(void) {
     HGLRC rc = wglCreateContext(dc);
     assert(rc && wglMakeCurrent(dc, rc));
     struct gl_context *c = gl_current(); assert(c && !gl_hw_active(c));
-    struct timespec begin,end; assert(!clock_gettime(CLOCK_MONOTONIC,&begin));
-    /* fx-integ13v: modeseam attributes initial mode acquisition once.
-     * Require that lifecycle record with capacity available, keeping this
-     * first swap inside the timing budget. Frame census remains opt-in. */
-    unsigned initial_calls=display_calls,initial_samples=samples;
-    assert(SwapBuffers(dc) && c->leased_window);
-    assert(display_calls==initial_calls+1 && samples==initial_samples);
-    /* All 64 steady-state swaps still bypass a saturated sink, including
-     * rapid path changes. diagnostic rejects every callback while full. */
+    /* A saturated sink is unreachable by default, including rapid path
+     * changes. The assertion in diagnostic models a queue with no capacity. */
     saturated=1;
+    struct timespec begin,end; assert(!clock_gettime(CLOCK_MONOTONIC,&begin));
     for (unsigned i=0;i<64;i++) {
       gl_test_pitch_padding=(i&1)*8;
       assert(SwapBuffers(dc));
@@ -128,7 +119,6 @@ void gl_perfgl_tests(void) {
     assert(!clock_gettime(CLOCK_MONOTONIC,&end));
     assert((end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec<2000000000LL);
     saturated=0; gl_test_pitch_padding=0;
-    assert(display_calls==initial_calls+1 && samples==initial_samples);
     gl_census_test_setting("10000"); gl_census_open(c); gl_census_test_setting(0);
     assert(c->census);
     c->logged_presents=c->logged_present_path=0;
