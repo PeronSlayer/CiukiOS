@@ -37,6 +37,11 @@ extern BOOL W32API IsBadWritePtr(void *, uintptr_t);
 extern BOOL W32API SetEvent(HANDLE);
 void w32_diag(const char *, const char *, const char *);
 extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
+#ifdef W32_HOST_MODEL
+extern void w32_trace_begin(void) __attribute__((weak));
+#else
+extern void w32_trace_begin(void);
+#endif
 
 #ifdef W32_HOST_MODEL
 extern int32_t k32_ntdev_host_gate(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -334,6 +339,11 @@ static void secdrv_protect(DWORD code, DWORD command, DWORD in_size, DWORD out_s
                     "written", (DWORD)written, "answer", written ? answer : 0xffffffffu);
 }
 static BOOL secdrv_ioctl(DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
+#ifdef W32_HOST_MODEL
+  if(w32_trace_begin)w32_trace_begin();
+#else
+  w32_trace_begin();
+#endif
   if (code == SECDRV_IOCTL_MS07_067) {   /* nothing read or copied (MS07-067) */
     note_once(LOG_CA002813, "secdrv-ioctl-ca002813");
     secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_GEN_FAILURE, 0, 0);

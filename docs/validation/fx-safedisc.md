@@ -2622,3 +2622,170 @@ session; this is explicitly a remaining compatibility limit, not a claim
 of complete XP namespace semantics. The observed unprefixed same-session
 parent/child mapping path is host-proven. No substitute error mapping is
 created on the protection's behalf.
+
+## Round 12: bounded import and exception observation
+
+Research and implementation decision (read before code): Microsoft's
+[PE import address table specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#import-address-table)
+defines the IAT as the loader's resolved function pointers. Microsoft's
+[x86 calling conventions](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170)
+distinguish caller/callee stack cleanup, register arguments and EDX:EAX
+results. [GetLastError](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror)
+is thread-local and must survive the observer. Wine 10.0's upstream
+[relay/snoop implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/relay.c)
+is a primary precedent for paired entry/return observation; no implementation
+is copied. The repository's existing export-prologue checks mean changing
+export bodies or GetProcAddress results would perturb the very checks under
+investigation. Instrument loader-owned IAT slots only, with separately mapped
+RX thunks, preserving registers, flags, x87 state and last error. Unknown
+argument signatures must not cause unrelated stack words to be recorded.
+
+[Windows exception handling](https://learn.microsoft.com/en-us/windows/win32/debug/exception-handling)
+covers hardware and explicitly raised exceptions. Record first dispatch,
+each SEH disposition, final dispatch status and numeric context changes;
+never change disposition, context or exception delivery. Record the supplied
+context before and after each handler, including TF and debug registers.
+
+[QPC](https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter)
+returns counter counts through its output parameter;
+[timeGetTime](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime)
+returns wrapping DWORD milliseconds. Record those actual results with
+independent deltas, and sample the kernel's published KUSER tick at each
+checkpoint. RDTSC remains untrapped. Logging itself takes time: a trace is
+diagnostic evidence, not an uninstrumented timing measurement.
+
+Scope and privacy: only a process configured with secdrv@1 can open the
+window, at its first Secdrv request. It closes permanently at the first
+MessageBox or after 4096 records. Existing Secdrv records remain independent.
+Unshimmed processes install no thunks, allocate no trace metadata and send no
+trace syscalls. Import observation includes ordinary loader-bound IAT calls
+to system and title DLLs, including its redirected DirectDraw delay thunks.
+Compiler-owned /DELAYLOAD helpers and runtime-rewritten IATs are not bound
+by pe_walk_imports. Those calls, direct/intra-module calls, export-table walks
+and raw GetProcAddress-returned pointers are outside IAT observation; do not describe
+their absence as proof that no check ran. Unknown signatures have no stack
+argument sample; known signatures use at most four scalar argument words,
+never pointed-to strings or buffers. The report must expose these limits.
+
+The paired thunks save/restore the 108-byte x87 image with FNSAVE/FRSTOR
+on the existing Pentium Pro baseline, without assuming FXSR; see Intel's
+[SDM Vol. 1, x87 state management](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf).
+Caller-context APIs (RtlCaptureContext/RtlRaiseException/RtlUnwind/NtContinue
+and KiUserExceptionDispatcher) are entry-only so their real return PC is
+unchanged. Context changes include segments and hashes of x87/extended state,
+alongside the integer/debug-register values. Same-slot tail jumps retain
+the outer return; abandoned frames and different fiber stacks are accounted
+separately. Native H0 cases exercise these decisions; the real i386 gate
+is compiled/linked here and must run outside the seccomp sandbox.
+
+The symbol counts come from the already pinned upstream Wine 10.0
+[kernel32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernel32/kernel32.spec),
+[user32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/user32/user32.spec),
+[gdi32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/gdi32/gdi32.spec),
+[advapi32](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/advapi32/advapi32.spec),
+[ntdll](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/ntdll.spec) and
+[winmm](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/winmm/winmm.spec)
+specifications, with the repository's Windows 98 ABI corrections. No new
+third-party implementation is vendored. Unknown/ordinal signatures are
+explicitly marked known=0 and expose no stack sample. Direct KUSER loads and
+RDTSC instructions remain untrapped: published-page samples at checkpoints
+are observations, not a reconstruction of every memory/instruction read.
+The existing collector preserves numeric fields and event names; its
+existing non-module-extension rule redacts .tmp basenames. Read the private
+raw serial capture for their exact module names.
+
+Teardown decision: DLL_THREAD_DETACH is a notification that can return through
+an observed import. It does not retire the observer's pending returns.
+Shadow storage is bounded (64 TEB slots, 64 pending frames each), recycled
+when a current TEB's client ID changes, and released by full loader teardown
+or the OS's process-address-space teardown. Allocation/descriptor exhaustion
+emits a numeric gap and leaves the original call binding/flow usable.
+
+Host evidence: the five new observer checks pass (including real ordinary,
+OFT=0 and bound IAT binding, original dynamic lookup addresses, native SEH,
+tail calls, context-tail forwarding, fiber stacks and lifecycle accounting).
+The kernel diagnostics, core, shim, loader models and public ABI oracle pass;
+the ABI oracle has 5544 target/native checks. Kernel32/user32/gdi32 prologue
+shares remain 48.3%/24.1%/27.0%. The final trace collector/freshness checks
+pass, with generated schema entries. Leak detection and i386/H1 execution
+remain sandbox exclusions: see the exact outside-sandbox commands and full
+verification table in `build/codex/safedisc-report.md`, Round 12. No original
+disc run, QEMU run or image build is evidence for this round.
+
+## Round 13: observer continuation safety
+
+Research and implementation decision, before code: Wine 10.0's
+[i386 CRT context capture](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/msvcrt/except_i386.c)
+saves the incoming stack pointer and return PC for `_setjmp` and `_setjmp3`;
+its `longjmp` restores that continuation. Microsoft's
+[setjmp contract](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/setjmp)
+requires a later longjmp to resume after the original call. A return observer
+cannot replace that PC. Audit the six Wine 10.0 specifications linked above,
+plus the pinned MSVCRT/CRTDLL specifications, for the entire context/exception
+transfer family. Classify them entry-only by import name and by the resolved
+target's export names; unknown ordinal targets are conservatively entry-only.
+No additional DLL load or export-body modification is needed to classify them.
+
+Microsoft's [SwitchToFiber remarks](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-switchtofiber)
+permit synchronized migration to a different thread. CiukiOS's `fiber.c`
+already restores the fiber stack bounds on the destination TEB. Pending
+observations therefore belong to that stack, independently of its current
+thread. Keep bounded shadow slots by StackBase, never recycle them merely
+because a TEB or thread ID changes, and retire them at loader teardown.
+Use immutable, assembly-defined return gateways with unique continuation
+indices. Store each exact continuation before installing its gateway and
+never reuse its index during the observation window. The return helper first
+restores that continuation, even if its optional shadow record is missing.
+If stack slots, depth or continuation indices are exhausted, leave the call
+entry-only. This adds no executable allocation or writable code and no panic
+path. Reserve the last of the 4096 log lines for `event=limit`.
+
+### R13 context-family audit
+
+The six pinned files are `tests/host/win32/wine_specs/dlls/` followed
+by each module's name and `.spec`. The additional CRT sources are
+[MSVCRT](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/msvcrt/msvcrt.spec)
+and [CRTDLL](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/crtdll/crtdll.spec).
+No Wine implementation is vendored in this round.
+
+| Specification | Caller-context/transfer candidates and disposition |
+| --- | --- |
+| kernel32 | Entry-only: RtlCaptureContext, RtlCaptureStackBackTrace, RtlRestoreContext, RtlUnwind*, GetThreadContext, SetThreadContext, Wow64Get/SetThreadContext; ConvertThreadToFiber[Ex], ConvertFiberToThread, CreateFiber[Ex], DeleteFiber, SwitchToFiber, GetCurrentFiber, GetFiberData, IsThreadAFiber; RaiseException, RaiseFailFastException, DebugBreak[Process], OutputDebugStringA/W, UnhandledExceptionFilter, ExitProcess/Thread, FreeLibraryAndExitThread, FatalExit, FatalAppExitA/W. RtlRaiseException, RtlUnwindEx/VirtualUnwind and _local_unwind are covered even where the pinned spec excludes i386. CopyContext, InitializeContext[2], Get/SetHandleContext and filter/handler registration operate on buffers or stored handlers and keep ordinary paired observation. Win64 UMS functions do not apply to i386. |
+| ntdll | Entry-only: RtlCaptureContext, RtlCaptureStackBackTrace, RtlGetCallersAddress, RtlWalkFrameChain; RtlRestoreContext, RtlUnwind*, RtlVirtualUnwind*; Nt/ZwContinue[Ex], Nt/ZwCallbackReturn, Nt/ZwGetContextThread, Nt/ZwSetContextThread, RtlWow64Get/SetThreadContext; Nt/ZwRaiseException, RtlRaiseException/Status, KiRaiseUserExceptionDispatcher, KiUser* dispatchers, RtlUserThreadStart, RtlExitUserProcess/Thread, Nt/ZwTerminateProcess/Thread, DbgBreakPoint, DbgUserBreakPoint, RtlAssert, DbgPrint[Ex], vDbgPrintEx[WithPrefix]. setjmp/longjmp/_local_unwind are covered despite their non-i386 specification entries. RtlCopy[Extended]Context, Initialize[Extended]Context, activation contexts, debug continuation of another process and handler registration do not capture/transfer the current caller and remain ordinary calls. |
+| user32 | No caller-context capture/transfer APIs in this class. Capture/release of mouse input and DPI-awareness contexts are unrelated. |
+| gdi32 | No caller-context capture/transfer APIs in this class. |
+| advapi32 | No caller-context capture/transfer APIs in this class. CryptAcquire/ReleaseContext and CryptContextAddRef concern cryptographic providers. |
+| winmm | No caller-context capture/transfer APIs in this class. joySet/ReleaseCapture concern joystick delivery. |
+| msvcrt | Entry-only: _setjmp, _setjmp3, _setjmpex, setjmp, longjmp, _longjmpex; _except_handler2/3/4_common, __CxxFrameHandler[2/3 and later family suffixes], _global_unwind2, _local_unwind[2/4], __jump_unwind, _seh_longjmp_unwind[4], __CxxLongjmpUnwind; _EH_prolog (also changes its incoming stack), _CxxThrowException, __CxxDetectRethrow, __CxxExceptionFilter, _XcptFilter, __CppXcptFilter, _fpieee_flt, raise, abort, terminate and its decorated export, _assert/_wassert. Registration/query/exception-object management and signal-handler installation retain ordinary observation. |
+| crtdll | Entry-only: _setjmp, longjmp, _except_handler2, _global_unwind2, _local_unwind2, _XcptFilter, _fpieee_flt, raise, abort, _assert. The common classifier also covers _setjmp3 if supplied by another CRT build. |
+
+Classification combines the import's name with all names attached to its
+resolved EAT target. Thus a named alias or ordinal resolving to
+RtlCaptureContext gets the same policy. Forwarders arrive at their final
+loaded target and are examined there, without resolving another export or
+loading a dependency. An unnamed/unknown ordinal is conservatively
+entry-only and retains its numeric identifier and unknown-arity marker.
+A tail-forwarded context API restores the original continuation even after
+the trace window closes or shadow allocation fails. The additional immutable
+RX gateway table is 40 KiB and its private continuation words are 16 KiB on
+i386; neither is written by ordinary, unshimmed execution. A synchronized
+stack owns its shadow records; thread identity changes cannot retire them.
+The 64-stack/64-depth observer bounds limit diagnostics, never the API call.
+Continuation indices are bounded at 4096; exhaustion leaves calls entry-only.
+
+R13 host evidence: the final observer suite passes all five checks, including
+native observed setjmp/longjmp, reverse-export/ordinal policy, original
+continuations and missing-frame fallback. The kernel diagnostics (3), core
+(12), shim (2), collector (16) and policy census (11) checks pass; both
+137-image kernel-loader paths agree. Kernel32 passes its 26 sandbox-capable
+cases (9 i386 exclusions); the loader passes its 13 H0/static cases (6 H1
+exclusions). The i386 production bridge/fiber gate compiles and links but
+was not run. Target compiles and the 5544-check ABI oracle pass, the API
+reference is current, and llvm-nm finds no duplicate external definition
+across the four checked NTDLL objects. Core DLL prologue shares remain
+48.3%/24.1%/27.0%. The log schema was regenerated with the repository tool;
+its six new code-literal hashes repack the generated lexicon without changing
+the tags/patterns. Collector freshness, fuzz and privacy checks pass after
+regeneration. Exact commands, sandbox exclusions and required external
+leak/i386 reruns are in `build/codex/safedisc-report.md`, Round 13. No new
+policy decision, QEMU run, image build or original-media result is claimed.

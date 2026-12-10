@@ -365,6 +365,7 @@ uint32_t w32_report_call(struct proc_thread *, struct ciuki_w32_report_args *);
 void w32_diagnostic_record(struct proc_thread *, struct ciuki_w32_diagnostic *);
 /* fx-safedisc round 6: "[win32] protect" records (diagnostics.c). */
 bool w32_protect_traced(const struct process *);
+void w32_trace_trap(struct proc_thread *,const struct ciuki_w32_exception *,const struct ciuki_w32_context *);
 void w32_protect_note(struct proc_thread *, bool fault, const char *site, const char *detail);
 void w32_protect_fault(struct proc_thread *, uint32_t vector, uint32_t error, uint32_t code, uint32_t address);
 void w32_protect_spawn(struct proc_thread *, uint32_t flags, uint32_t error, uint32_t child);
