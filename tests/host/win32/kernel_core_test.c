@@ -1627,11 +1627,12 @@ static void test_advpack_process_flags(struct proc_thread *parent)
 /* fx-safedisc round 8 (M1): another task while the kernel's NT-version
  * WriteProcessMemory waits. Each step it first sees the destination pages
  * unwritable with their protection, then ends one busy state: an object
- * page-in, then a view operation, then its own pin of a view page. */
+ * page-in, then its own pin of a view page. (Round 9: a view being
+ * unmapped is never waited for; test_safedisc_r9_unmap_races runs the
+ * production unmap.) */
 static struct uaddr *r8_memory;
 static uint32_t r8_base,r8_pages,r8_protect;
 static struct memory_object *r8_object;
-static struct w32_view *r8_view;
 static struct ua_pin *r8_pin;
 static unsigned r8_waits;
 static bool r8_closed(struct uaddr *u,uint32_t base,unsigned pages,uint32_t protect)
@@ -1648,9 +1649,285 @@ static void r8_release(void)
     CHECK(r8_closed(r8_memory,r8_base,r8_pages,r8_protect));
     r8_waits++;
     if(r8_object){r8_object->busy=false;r8_object=0;}
-    else if(r8_view){r8_view->busy=false;r8_view=0;}
     else if(r8_pin){ua_unpin(r8_memory,r8_pin);r8_pin=0;}
-    if(!r8_object&&!r8_view&&!r8_pin)on_schedule=0;
+    if(!r8_object&&!r8_pin)on_schedule=0;
+}
+/* fx-safedisc round 9 (review H1): real interleavings of an NT-version
+ * WriteProcessMemory (task A, the test's own context) with a production
+ * UnmapViewOfFile (task B, a ucontext coroutine switched only at kernel
+ * service points: a sleep, a preemption point, the file write of the view's
+ * flush). Nothing is fabricated for A or B: B runs w32_view_call's unmap,
+ * and a third task's pin is a real ua_pin (an I/O on the page). Round 8
+ * slept under A's transaction (mutation) pin in w32_view_private (busy) and
+ * in pin_wait_prepared, while B's release waits for that pin
+ * (ua_w32_release -> pinned -> wait_metadata): the hooks fail the moment A
+ * sleeps holding it. */
+#include <ucontext.h>
+static ucontext_t r9_main, r9_unmapper;
+static char *r9_stack;
+static struct task r9_task, r9_foreign_task;   /* B; the foreign pin's owner */
+static struct task *r9_writer;                 /* A */
+static struct proc_thread *r9_thread;
+static struct uaddr *r9_u;
+static uint32_t r9_view, r9_unmap_error;
+static unsigned r9_mode, r9_writer_sleeps;
+static bool r9_started, r9_done, r9_blocked, r9_in_flush;
+static struct ua_pin *r9_foreign;
+static void r9_switch(ucontext_t *from, ucontext_t *to, struct task *next)
+{
+    struct task *self=g_current;
+    g_current=next; CHECK(!swapcontext(from,to)); g_current=self;
+}
+static bool r9_writer_pin(bool mutation)
+{
+    for (const struct ua_pin *q=r9_u->pins;q;q=q->next)
+        if (q->task==r9_writer && (!mutation || q->mutation)) return true;
+    return false;
+}
+static void r9_unmap_main(void)
+{
+    struct ciuki_w32_view_args unmap={.action=W32_VIEW_UNMAP,.address=r9_view};
+    CHECK(!w32_view_call(r9_thread,&unmap));
+    r9_unmap_error=unmap.error; r9_done=true;
+    CHECK(!setcontext(&r9_main));
+}
+static void r9_start_unmap(void)
+{
+    if (!r9_stack) { r9_stack=malloc(512u*1024u); CHECK(r9_stack); }
+    CHECK(!getcontext(&r9_unmapper));
+    r9_unmapper.uc_stack.ss_sp=r9_stack; r9_unmapper.uc_stack.ss_size=512u*1024u; r9_unmapper.uc_link=0;
+    makecontext(&r9_unmapper,r9_unmap_main,0);
+    r9_started=true;
+    r9_switch(&r9_main,&r9_unmapper,&r9_task);
+}
+static void r9_reset(unsigned mode, uint32_t view)
+{
+    r9_mode=mode; r9_view=view; r9_writer_sleeps=0; r9_unmap_error=0;
+    r9_started=r9_done=r9_blocked=r9_in_flush=false;
+    r9_task=(struct task){0}; r9_task.state=T_RUNNING;
+}
+static void r9_schedule(void)
+{
+    if (g_current==&r9_task) {
+        /* B sleeps: its release waits (wait_metadata) for a mutation pin. */
+        if (r9_writer_pin(true)) r9_blocked=true;
+        r9_switch(&r9_unmapper,&r9_main,r9_writer);
+        return;
+    }
+    if (g_current!=r9_writer) return;
+    r9_writer_sleeps++;
+    CHECK(!r9_writer_pin(true));   /* A never sleeps in its transaction */
+    if (r9_mode==2 && r9_writer_sleeps==1) {
+        /* A waits for the foreign pin holding no pin of the range: B's unmap
+         * runs to its end (refused by that pin, as an unmap of a pinned
+         * view always is), never blocked by A; then the pin's I/O ends. */
+        r9_start_unmap();
+        CHECK(r9_done && !r9_blocked && r9_unmap_error);
+        struct task *self=g_current; g_current=&r9_foreign_task; ua_unpin(r9_u,r9_foreign); g_current=self;
+        r9_foreign=0;
+    } else if (r9_mode==3) {
+        CHECK(r9_thread->process->state==PROC_LIVE);
+        r9_thread->process->state=PROC_STOPPING;   /* TerminateProcess */
+    }
+}
+static void r9_preempt(void)
+{
+    if (r9_mode!=1 || g_current!=r9_writer || r9_started || !r9_writer_pin(true)) return;
+    /* A is at a service point of its transaction: B unmaps the view, is
+     * admitted (nothing has touched the view yet), sets busy and blocks on
+     * A's transaction pin. */
+    r9_start_unmap();
+    struct w32_view *v=view_at(r9_u,r9_view);
+    CHECK(!r9_done && r9_blocked && v && v->busy);
+}
+static void r9_flush_io(void)
+{
+    if (r9_mode!=4 || g_current!=&r9_task) return;
+    struct w32_view *v=view_at(r9_u,r9_view);
+    CHECK(v && v->busy && !v->cow);   /* B is inside unmap_view's flush */
+    r9_in_flush=true;
+    r9_switch(&r9_unmapper,&r9_main,r9_writer);
+}
+static struct ciuki_w32_system_args r9_write(struct proc_thread *t, uint32_t from, uint32_t to, uint32_t bytes)
+{
+    struct process *p=t->process;
+    const uint32_t record=t->teb+256;
+    struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=W32_S_WRITE_MEMORY,
+                                    .handle=W32_CURRENT_PROCESS,.low=from,.high=to,.extra=bytes};
+    CHECK(!ua_write(p->memory,record,&s,sizeof(s)));
+    struct trap_frame tf={.eax=96,.ebx=record,.ecx=sizeof(s)};
+    w32_syscall(&tf);
+    CHECK(!ua_read(p->memory,&s,record,sizeof(s)));
+    return s;
+}
+static uint32_t r9_map(struct proc_thread *t, uint32_t section, uint32_t bytes, uint32_t access, uint32_t protect)
+{
+    struct ciuki_w32_view_args v={.action=W32_VIEW_MAP,.section=section,.bytes=bytes,.access=access};
+    CHECK(!w32_view_call(t,&v)&&!v.error);
+    if (protect) { struct ciuki_w32_vm q=request(v.address,bytes,0,protect); CHECK(!w32_vm_protect(t->process->memory,&q)); }
+    return v.address;
+}
+static void r9_unmap(struct proc_thread *t, uint32_t address)
+{
+    struct ciuki_w32_view_args v={.action=W32_VIEW_UNMAP,.address=address};
+    CHECK(!w32_view_call(t,&v)&&!v.error&&!view_at(t->process->memory,address));
+}
+static void r9_close(struct proc_thread *t, uint32_t handle)
+{
+    struct ciuki_w32_object_args c={.action=W32_OBJ_CLOSE,.handle=handle};
+    CHECK(!w32_object_call(t,&c)&&!c.error);
+}
+static void test_safedisc_r9_unmap_races(struct proc_thread *t)
+{
+    struct process *p=t->process;
+    r9_writer=t->task; r9_thread=t; r9_u=p->memory;
+    CHECK(g_current==t->task && !p->memory->pins);
+    p->w32->nt_version=true;
+    const uint32_t pages=17, bytes=pages*PAGE_SIZE;
+    uint8_t *pattern=malloc(bytes),*read=malloc(bytes),*section_bytes=malloc(bytes);
+    CHECK(pattern&&read&&section_bytes);
+    for (uint32_t i=0;i<bytes;i++) pattern[i]=(uint8_t)(i*7u+1u);
+    struct ciuki_w32_vm source=request(0,bytes,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(p->memory,&source)&&source.address);
+    CHECK(!ua_write(p->memory,source.address,pattern,bytes));
+    const unsigned credits=w32_accounts.cow_credits;
+    struct ciuki_w32_section_args section={.kind=W32_SEC_PAGEFILE,.bytes=bytes,.protect=W32_PAGE_EXECUTE_READWRITE};
+    CHECK(!w32_section_call(t,&section)&&!section.error);
+    const uint32_t shared=r9_map(t,section.result,bytes,W32_FILE_MAP_WRITE,0);
+    for (uint32_t i=0;i<bytes;i++) section_bytes[i]=(uint8_t)(0xa5u^(i>>12));
+    CHECK(!ua_user_write(p->memory,shared,section_bytes,bytes));
+
+    /* 1. B's unmap of a FILE_MAP_COPY view, PAGE_EXECUTE_READ, admitted at
+     *    A's preemption point after 16 private pages, blocks on A's pin;
+     *    A meets the busy view at page 17: 299 at once, no sleep, nothing
+     *    written; then B's release goes on and the view is gone. */
+    uint32_t copy=r9_map(t,section.result,bytes,W32_FILE_MAP_COPY,W32_PAGE_EXECUTE_READ);
+    r9_reset(1,copy);
+    on_preempt_point=r9_preempt; on_schedule=r9_schedule;
+    struct ciuki_w32_system_args s=r9_write(t,source.address,copy,bytes);
+    on_preempt_point=0; on_schedule=0;
+    CHECK(r9_started && r9_blocked && !r9_done && !r9_writer_sleeps);
+    CHECK(s.error==299 && !s.result && !r9_writer_pin(false));
+    CHECK(!ua_read(p->memory,read,copy,16*PAGE_SIZE) && !memcmp(read,section_bytes,16*PAGE_SIZE));
+    CHECK(r8_closed(p->memory,copy,16,W32_PAGE_EXECUTE_READ));
+    CHECK(!ua_read(p->memory,read,shared,bytes) && !memcmp(read,section_bytes,bytes));
+    r9_switch(&r9_main,&r9_unmapper,&r9_task);   /* B: no pin to wait for */
+    CHECK(r9_done && !r9_unmap_error && !view_at(p->memory,copy) && !p->memory->pins);
+
+    /* 2. Another task's pin (an I/O) on the first page: A waits holding no
+     *    pin of the range, so B's unmap meanwhile ends (refused by that pin,
+     *    not by A); the I/O ends and A writes its private copy. */
+    copy=r9_map(t,section.result,2*PAGE_SIZE,W32_FILE_MAP_COPY,W32_PAGE_EXECUTE_READ);
+    struct ua_pin foreign;
+    g_current=&r9_foreign_task; CHECK(!ua_pin(p->memory,&foreign,copy,4,false)); g_current=t->task;
+    r9_reset(2,copy); r9_foreign=&foreign;
+    on_schedule=r9_schedule;
+    s=r9_write(t,source.address,copy+0x10,4);
+    on_schedule=0;
+    CHECK(r9_writer_sleeps==1 && r9_started && r9_done && !r9_blocked && !r9_foreign);
+    CHECK(!s.error && s.result==4 && !p->memory->pins && view_at(p->memory,copy));
+    CHECK(!ua_read(p->memory,read,copy+0x10,4) && !memcmp(read,pattern,4));
+    CHECK(r8_closed(p->memory,copy,2,W32_PAGE_EXECUTE_READ));
+    CHECK(!ua_read(p->memory,read,shared+0x10,4) && !memcmp(read,section_bytes+0x10,4));
+    r9_unmap(t,copy);
+
+    /* 3. The same wait ends when the process is being stopped. */
+    copy=r9_map(t,section.result,2*PAGE_SIZE,W32_FILE_MAP_COPY,W32_PAGE_EXECUTE_READ);
+    g_current=&r9_foreign_task; CHECK(!ua_pin(p->memory,&foreign,copy,4,false)); g_current=t->task;
+    r9_reset(3,copy);
+    on_schedule=r9_schedule;
+    struct ua_pin mine;
+    int e=ua_pin_private(p->memory,&mine,copy+0x10,4);
+    on_schedule=0;
+    CHECK(p->state==PROC_STOPPING); p->state=PROC_LIVE;
+    CHECK(e==-EINTR && r9_writer_sleeps==1 && !r9_writer_pin(false));
+    g_current=&r9_foreign_task; ua_unpin(p->memory,&foreign); g_current=t->task;
+    CHECK(!ua_read(p->memory,read,copy+0x10,4) && !memcmp(read,section_bytes+0x10,4));
+    r9_unmap(t,copy);
+    r9_unmap(t,shared);
+    r9_close(t,section.result);
+    CHECK(w32_accounts.cow_credits==credits);
+
+    /* 4. A shared (not copy-on-write) view of a file, made
+     *    PAGE_EXECUTE_READ: B's unmap is inside its flush's file write
+     *    (busy set). A's write answers 299 at once for the shared view, not
+     *    for the busy one; B's flush writes the page's own bytes and the
+     *    view goes. */
+    static struct file_description saved_file; static struct px_node saved_node;
+    static struct px_namespace saved_space; static struct vfs saved_vfs; static uint8_t saved_data[sizeof(model_data)];
+    saved_file=model_file; saved_node=model_node; saved_space=model_space; saved_vfs=model_vfs;
+    memcpy(saved_data,model_data,sizeof(model_data));
+    const unsigned saved_refs=model_file_refs;
+    CHECK(p->fds);
+    struct proc_object *saved_fd=p->fds[10].object;
+    memset(&model_file,0,sizeof(model_file)); memset(&model_node,0,sizeof(model_node));
+    memset(model_data,0,sizeof(model_data));
+    model_node.kind=PX_FILE; model_node.space=&model_space; model_space.vfs=&model_vfs;
+    model_node.entry.size=sizeof(model_data); model_file.node=&model_node; model_file.flags=O_RDWR;
+    model_file.object=(struct proc_object){model_file_retain,model_file_release,false};
+    model_file_refs=1; p->fds[10].object=&model_file.object;
+    struct ciuki_w32_object_args file={.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=3};
+    CHECK(!w32_object_call(t,&file)&&!file.error);
+    struct ciuki_w32_section_args fsec={.kind=W32_SEC_FILE,.file=file.result,.bytes=2*PAGE_SIZE,
+                                        .protect=W32_PAGE_EXECUTE_READWRITE};
+    CHECK(!w32_section_call(t,&fsec)&&!fsec.error);
+    const uint32_t fview=r9_map(t,fsec.result,2*PAGE_SIZE,W32_FILE_MAP_WRITE,0);
+    const uint8_t marker[4]={0x5a,0x17,0xc3,0x99};
+    CHECK(!ua_user_write(p->memory,fview+0x10,marker,4));
+    struct ciuki_w32_vm q=request(fview,2*PAGE_SIZE,0,W32_PAGE_EXECUTE_READ);
+    CHECK(!w32_vm_protect(p->memory,&q));
+    r9_reset(4,fview);
+    model_io_interleave=r9_flush_io; on_schedule=r9_schedule;
+    r9_start_unmap();
+    CHECK(r9_in_flush && !r9_done);
+    s=r9_write(t,source.address,fview+0x10,4);
+    CHECK(s.error==299 && !s.result && !r9_writer_sleeps && !r9_blocked && !r9_writer_pin(false));
+    on_schedule=0;
+    r9_switch(&r9_main,&r9_unmapper,&r9_task);   /* B: the write ends, the release finds no pin */
+    model_io_interleave=0;
+    CHECK(r9_done && !r9_unmap_error && !view_at(p->memory,fview) && !p->memory->pins);
+    CHECK(!memcmp(model_data+0x10,marker,4));
+    r9_close(t,fsec.result);
+    r9_close(t,file.result);
+    CHECK(model_file_refs==1);
+    p->fds[10].object=saved_fd;
+    model_file=saved_file; model_node=saved_node; model_space=saved_space; model_vfs=saved_vfs;
+    memcpy(model_data,saved_data,sizeof(model_data)); model_file_refs=saved_refs;
+
+    /* 5. (review L3) The supervisor write keeps the area's own limits: a
+     *    locked (kernel-owned) area, and private memory whose maximum
+     *    protection forbids writes, answer 299 and keep their bytes. Every
+     *    private execute area has maximum RWX and is unlocked today, so
+     *    the extent is given each state here. */
+    struct ciuki_w32_vm code=request(0,PAGE_SIZE,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READ);
+    CHECK(!w32_vm_alloc(p->memory,&code)&&code.address);
+    struct ua_extent *area=ua_find(p->memory,code.address);
+    CHECK(area && (area->maximum&PROT_WRITE) && !area->w32_locked);
+    const uint32_t maximum=area->maximum;
+    for (unsigned limit=0;limit<2;limit++) {
+        if (!limit) area->w32_locked=true; else area->maximum=PROT_READ|PROT_EXEC;
+        s=r9_write(t,source.address,code.address+0x10,4);
+        area->w32_locked=false; area->maximum=maximum;
+        CHECK(s.error==299 && !s.result && !p->memory->pins);
+        CHECK(!ua_read(p->memory,read,code.address+0x10,4) && !read[0] && !read[1] && !read[2] && !read[3]);
+        CHECK(r8_closed(p->memory,code.address,1,W32_PAGE_EXECUTE_READ));
+    }
+    s=r9_write(t,source.address,code.address+0x10,4);
+    CHECK(!s.error && s.result==4 && !ua_read(p->memory,read,code.address+0x10,4) && !memcmp(read,pattern,4));
+    CHECK(r8_closed(p->memory,code.address,1,W32_PAGE_EXECUTE_READ));
+    code=request(code.address,0,W32_MEM_RELEASE,0);
+    CHECK(!w32_vm_free(p->memory,&code));
+    puts("PASS fx-safedisc round 9 supervisor write limits: a locked area and private memory without write in its "
+         "maximum protection answer 299 and keep their bytes; the same page written once both are lifted");
+
+    struct ciuki_w32_vm release=request(source.address,0,W32_MEM_RELEASE,0);
+    CHECK(!w32_vm_free(p->memory,&release));
+    free(pattern); free(read); free(section_bytes);
+    p->w32->nt_version=false;
+    puts("PASS fx-safedisc round 9 unmap races: a production UnmapViewOfFile against the NT-version "
+         "WriteProcessMemory's transaction (admitted at its preemption point, inside its flush's file write) "
+         "ends; the writer answers 299 at once for a view being unmapped or shared, waits for another "
+         "task's pin holding no pin of the range (an unmap meanwhile ends), and stops waiting for a process stop");
 }
 static void test_spawn_exceptions(void)
 {
@@ -1854,9 +2131,10 @@ static void test_spawn_exceptions(void)
         CHECK(s.error==299&&!s.result&&!p->memory->pins&&!ua_read(p->memory,read,page+0xffe,4)&&!memcmp(read,before,4));
         CHECK(r8_closed(p->memory,page,1,W32_PAGE_EXECUTE)&&r8_closed(p->memory,page+4096,1,W32_PAGE_READONLY));
         v=request(page,0,W32_MEM_RELEASE,0);CHECK(!w32_vm_free(p->memory,&v));
-        /* A FILE_MAP_COPY view made PAGE_EXECUTE_READ: the view busy on the
-         * first step, another task's pin of the shared frame on the last;
-         * the section keeps its bytes and the two credits are spent. */
+        /* A FILE_MAP_COPY view made PAGE_EXECUTE_READ: another task's pin of
+         * the shared frame on the last page, waited for with no pin of the
+         * range held (round 9), then the transaction again; the section
+         * keeps its bytes and the two credits are spent. */
         struct ciuki_w32_section_args section={.kind=W32_SEC_PAGEFILE,.bytes=8192,
                                                .protect=W32_PAGE_EXECUTE_READWRITE};
         CHECK(!w32_section_call(t,&section)&&!section.error);
@@ -1870,9 +2148,9 @@ static void test_spawn_exceptions(void)
         g_current=&other;CHECK(!ua_pin(p->memory,&foreign,copy.address+4096,4,false));g_current=t->task;
         unsigned credits=w32_accounts.cow_credits;
         r8_base=copy.address;r8_pages=2;r8_protect=W32_PAGE_EXECUTE_READ;r8_waits=0;
-        r8_view=view_at(p->memory,copy.address);r8_view->busy=true;r8_pin=&foreign;on_schedule=r8_release;
+        r8_pin=&foreign;on_schedule=r8_release;
         R8_WRITE(source,copy.address+0xffe);
-        CHECK(r8_waits==2&&!on_schedule&&!s.error&&s.result==4&&!p->memory->pins&&w32_accounts.cow_credits==credits-2);
+        CHECK(r8_waits==1&&!on_schedule&&!s.error&&s.result==4&&!p->memory->pins&&w32_accounts.cow_credits==credits-2);
         CHECK(!ua_read(p->memory,read,copy.address+0xffe,4)&&!memcmp(read,bytes,4));
         CHECK(r8_closed(p->memory,copy.address,2,W32_PAGE_EXECUTE_READ));
         CHECK(!ua_read(p->memory,read,shared.address+0xffe,4)&&!memcmp(read,ones,4));
@@ -1918,6 +2196,7 @@ static void test_spawn_exceptions(void)
         puts("PASS fx-safedisc round 8 process memory: NT-version writes to own execute pages in the kernel "
              "(private memory, copy-on-write and image views), busy first and last pages waited out, "
              "no writable PTE or protection change; read-only tail, shared view and Windows 98 keep 299");
+        test_safedisc_r9_unmap_races(t);
     }
     struct ciuki_w32_identity id={.header={1,sizeof(id),W32_IDENTITY,0}};uint32_t va=t->teb+256;CHECK(!ua_write(p->memory,va,&id,sizeof(id)));
     tf=(struct trap_frame){.eax=96,.ebx=va,.ecx=sizeof(id)};CHECK(!w32_syscall(&tf));CHECK(!ua_read(p->memory,&id,va,sizeof(id))&&id.build==2222&&!p->memory->pins);
@@ -2429,7 +2708,7 @@ static void test_exe_cache(void)
     /* fx-safedisc round 7: and version@1(xp), which sets w32_process.nt_version. */
     struct ciuki_w32_compat fpu_shim = {.mask = W32_SHIM_BIT(W32_SH_FPU_CW) | W32_SHIM_BIT(W32_SH_SECDRV) | W32_SHIM_BIT(W32_SH_VERSION),
                                         .fpu_cw = 0, .version = 5};
-    struct ciuki_w32_compat_args fpu_set = {.action = 0, .settings = ta->teb + 4096};
+    struct ciuki_w32_compat_args fpu_set = {.action = 2, .settings = ta->teb + 4096, .bytes = sizeof(struct ciuki_w32_compat)};
     CHECK(!a->w32->secdrv && !a->w32->nt_version);
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
     CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f && !a->w32->secdrv);
@@ -2448,6 +2727,23 @@ static void test_exe_cache(void)
     }
     fpu_shim.inherited = W32_SHIM_LAYERS;
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
+    {   /* fx-safedisc round 9 (review L2): a settings record of another size
+         * (928 bytes: an NTDLL built before round 8's `inherited`) is refused
+         * by the kernel call itself and by the dispatcher's record check;
+         * nothing is configured, so the same (valid) record of the right
+         * size is accepted after. */
+        const uint32_t sizes[] = {928, sizeof(struct ciuki_w32_compat) + 4, 0};
+        for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+            struct ciuki_w32_compat_args stale = fpu_set;
+            stale.bytes = sizes[i];
+            CHECK(w32_compat_call(ta, &stale) == W32_STATUS_INVALID_PARAMETER && !a->w32->secdrv && !a->w32->nt_version);
+            stale.header = (struct ciuki_w32_header){1, sizeof(stale), W32_COMPAT, 0};
+            CHECK(w32_record_validate(&stale, sizeof(stale), true) == -EINVAL);
+        }
+        CHECK(!diag_state(a)->configured);
+        puts("PASS fx-safedisc round 9 compat record size: 928, 936 and 0 bytes refused by w32_compat_call and the "
+             "record check, nothing configured");
+    }
     klog_format = true; klog_text[0] = 0;
     CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f && a->w32->secdrv && a->w32->nt_version);
     klog_format = false;
@@ -2496,7 +2792,7 @@ static void test_exe_cache(void)
     {   /* fx-safedisc round 5: a configuration without secdrv@1 leaves w32_process.secdrv clear.
          * fx-safedisc round 7: version@1(me) is not an NT version answer. */
         struct ciuki_w32_compat none = {.mask = W32_SHIM_BIT(W32_SH_VERSION), .version = 2};
-        struct ciuki_w32_compat_args set = {.action = 0, .settings = tb->teb + 4096};
+        struct ciuki_w32_compat_args set = {.action = 2, .settings = tb->teb + 4096, .bytes = sizeof(struct ciuki_w32_compat)};
         CHECK(!ua_write(b->memory, tb->teb + 4096, &none, sizeof(none)));
         CHECK(!w32_compat_call(tb, &set) && !b->w32->secdrv && a->w32->secdrv && !b->w32->nt_version && a->w32->nt_version);
         puts("PASS fx-safedisc round 5 secdrv flag: W32_DIAG_CONFIGURE sets w32_process.secdrv only for an accepted configuration holding secdrv@1, once");

@@ -23,7 +23,8 @@ class SetupComponentsTests(unittest.TestCase):
         g=generator(); config=json.loads((ROOT/'config/cd-components.json').read_text())
         with tempfile.TemporaryDirectory() as temporary:
             work=Path(temporary); sources={}
-            for i,p in enumerate((*g.SHARED_BOOT_PATHS, '/System/Win32/w32srv')):
+            # fx-safedisc round 9: the windows row carries its declared user data (WIN.INI).
+            for i,p in enumerate((*g.SHARED_BOOT_PATHS, '/System/Win32/w32srv', '/WINDOWS/WIN.INI')):
                 source=work/f'payload{i}'; source.write_bytes(b'payload'*(i+1)); sources[p]=source
             g.stage(config,sources,work/'catalogue')
             records=[dict(path=p,size=s.stat().st_size,sha256=g.digest(s)) for p,s in sources.items()]
@@ -35,7 +36,7 @@ class SetupComponentsTests(unittest.TestCase):
                 self.assertEqual((work/'iso'/alias).read_bytes(),b'')
                 self.assertGreater(sources[logical].stat().st_size,0)
             ordinary=[p for p in (work/'iso/COMPONEN').glob('*.BIN') if p.stat().st_size]
-            self.assertEqual(len(ordinary),1)
+            self.assertEqual(len(ordinary),2)
             sources[g.SHARED_BOOT_PATHS[0]].write_bytes(b'corrupt')
             with self.assertRaisesRegex(ValueError,'differs from boot payload'):
                 g.stage_cd(config,records,sources,work/'bad',shared_boot_paths=g.SHARED_BOOT_PATHS)
@@ -105,9 +106,9 @@ class SetupComponentsTests(unittest.TestCase):
             "/System/sdk/include/stdio.h", "/Programs/control", "/system/VMM.ELF",
             "/System/Security/provision.seed", "/system/licenses/example.txt",
             "/system/SoundFonts/FluidR3_GM.sf3", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
-            "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin")]
+            "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/WINDOWS/WIN.INI")]
         data, files = g.catalogue(config, records)
-        self.assertEqual(len(files), 10)
+        self.assertEqual(len(files), 11)
         self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 10)
         self.assertNotIn(b"/Programs/hearts", data)
         self.assertNotIn(b"VMM.ELF", data)
@@ -141,8 +142,14 @@ class SetupComponentsTests(unittest.TestCase):
         self.assertTrue(all(line.startswith("F\t") for line in lines[-1 - len(files):-1]))
         self.assertIn("\t/WINDOWS/WIN.INI", lines[-2])
         self.assertEqual([r["path"] for _, _, r in files].count("/WINDOWS/WIN.INI"), 1)
-        # Without a payload there is no U record (and no F record).
-        self.assertNotIn(b"\nU\t", g.catalogue(config, [r for r in records if r["path"] != "/WINDOWS/WIN.INI"])[0])
+        # fx-safedisc round 9 (review N2): a row in the catalogue without its
+        # declared user-data payload is refused, never left without a U record.
+        with self.assertRaisesRegex(ValueError, "user data has no payload: windows /WINDOWS/WIN.INI"):
+            g.catalogue(config, [r for r in records if r["path"] != "/WINDOWS/WIN.INI"])
+        with self.assertRaisesRegex(ValueError, "user data has no payload"):
+            g.catalogue(config, [r for r in records if r["path"] != "/WINDOWS/WIN.INI"][::-1])
+        # A row with no payload at all is not in the catalogue, user data or not.
+        self.assertNotIn(b"windows", g.catalogue(config, [r for r in records if r["path"] == "/Programs/mines"])[0])
         for bad in (["/WINDOWS/"], ["/WINDOWS/WIN*"], ["/WINDOWS/SYSTEM.INI"], ["WINDOWS/WIN.INI"],
                     ["/WINDOWS/../WIN.INI"], ["/WINDOWS/WIN.INI", "/windows/win.ini"], "/WINDOWS/WIN.INI", [1]):
             broken = json.loads(json.dumps(config))

@@ -123,6 +123,17 @@ def catalogue(config, payloads):
         # Control Panel lists a row by its verified files; user data alone
         # would make an empty, unremovable row.
         raise ValueError("optional component has only user data: " + ", ".join(sorted(selected - verified)))
+    # fx-safedisc round 9 (review N2): a row in the catalogue carries every
+    # user-data file it declares. A declared path without its payload would
+    # leave no U record, and a payload that came back would then be verified
+    # and removed as an ordinary file: refuse the drift instead.
+    carried = {}
+    for ident, _, record in files:
+        carried.setdefault(ident, set()).add(record["path"].casefold())
+    for ident in sorted(selected):
+        missing = [p for p in by_id[ident].get("user_data", []) if p.casefold() not in carried[ident]]
+        if missing:
+            raise ValueError("optional user data has no payload: " + ident + " " + ", ".join(missing))
     if len(files) > 16384:
         raise ValueError("optional file count")
     lines = ["CIUKICMP1"]

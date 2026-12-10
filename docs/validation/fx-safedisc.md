@@ -651,8 +651,8 @@ administrators send any command (IMAPI, NTD):
 
 | Risk | Assessment |
 | --- | --- |
-| A process sees NT | Only the matched title's own process (9.3.1). The title, and the game after the hand-off, may take other NT-only paths that CiukiOS answers as Windows 98 (for example NT security calls); each unimplemented call is named in the log. |
-| `\\.\Secdrv` | No kernel code, no privilege, no memory or port access: the answers are fixed or computed from the request. MS07-067 cannot be reproduced. An unprotected program never sees the device (ERROR_FILE_NOT_FOUND). |
+| A process sees NT | The matched title's own process (9.3.1) and, since round 8, as on Windows XP, the processes it starts and any program started with `__COMPAT_LAYER` naming `version@1(...)` (13.3, 14.4). The title, and the game after the hand-off, may take other NT-only paths that CiukiOS answers as Windows 98 (for example NT security calls); each unimplemented call is named in the log. |
+| `\\.\Secdrv` | No kernel code, no privilege, no memory or port access: the answers are fixed or computed from the request. MS07-067 cannot be reproduced. A program without the `secdrv@1` shim never sees the device (ERROR_FILE_NOT_FOUND). Since round 8 the shim is a Windows XP compatibility layer: the title's children inherit it and any program started with `__COMPAT_LAYER` naming it gets it, as on XP (13.3); it grants no access beyond these answers and the `SECDRV.SYS` copy rule, which the ACLs still bound (14.4). |
 | SCM answers | Fixed answers for one service in one process; nothing is installed, started or unloaded. |
 | NT pass-through | No new kernel interface: the same MEDIA_CD_SCSI call, caller rule and command lists as WNASPI32. |
 | Administrators' full set | As on Windows XP: an administrator's program can eject a mounted disc under open files, leave the tray locked (until ALLOW or a reset), change the drive's block size with MODE SELECT (the kernel's 2,048-byte reads then fail until the disc is reinserted), end another session's CD audio, write a recordable disc or replace the drive's firmware. The command still runs under the channel owner with a deadline, and a drive that breaks the transfer protocol is reset by the kernel's error handling. |
@@ -1711,12 +1711,24 @@ Directive "Round 8". Host evidence only; the commands and exit codes are in
     map and bumps the frame's dirty epoch, as a write fault does.
   - The rest of a range beyond the first region keeps the ordinary write pin
     (a writable tail is written; a read-only tail answers 299, as before).
-- **Busy pages are waited out.** A view that is busy (an image page-in, an
-  unmap, a protection change) is waited for in 1 ms sleeps; so is another
-  task's prepared pin on a view page that still maps the shared frame (that
-  pin debited the shared frame; the copy must not replace it under the pin).
-  The caller's own pins and a context that cannot sleep answer 299.
-  Process exit cancels the wait.
+- **Busy pages (corrected in round 9, review H1; 14.2).** Round 8 wrote here
+  that a busy view (an image page-in, an unmap, a protection change) was
+  waited for in 1 ms sleeps and that process exit cancelled the wait. Both
+  statements were wrong: a page-in and VirtualProtect raise the view's
+  `active` count, which this path never waits on, so `busy` meant only "being
+  unmapped"; and that wait, made under the write's transaction (mutation)
+  pin, never ended, not even for a process stop, because the unmap waits for
+  that very pin. Since round 9:
+  - a view being unmapped answers 299 at once (`w32_view_private`), after
+    the copy-on-write check, so a shared view answers 299 for its own reason;
+  - another task's prepared pin on a view page that still maps the shared
+    frame (that pin debited the shared frame; the copy must not replace it
+    under the pin) is waited for with no pin of the range held, in 1 ms
+    sleeps, and the transaction then starts again (`ua_pin_private`); the
+    wait ends when the process is stopping (299);
+  - the caller's own pins and a context that cannot sleep answer 299;
+  - under the transaction pin only page-ins and frame waits remain
+    (I/O- or reclaim-bounded, ended by a process stop where they loop).
 - **No writable window.** No PTE gains `PTE_W` and no protection is changed,
   so other threads never see the page writable and there is nothing to
   restore on any path. A protection change between the query and the pin
@@ -1728,9 +1740,9 @@ Directive "Round 8". Host evidence only; the commands and exit codes are in
   round 8 process memory"): Windows 98 process 299; private memory, busy
   (another task's prepared pin) on the first step, then written with
   `PAGE_EXECUTE_READ` kept; a code move inside one page; a read-only tail 299
-  and nothing written; a copy-on-write view busy on the first step and with a
-  foreign pin on its last page (the "restore" step of round 7), its credits
-  used once; a shared non-COW view 299; an image `.text` page (0x60000020)
+  and nothing written; a copy-on-write view with a foreign pin on its last
+  page (the "restore" step of round 7), its credits used once (round 9: the
+  hand-set busy view of round 8 is replaced by the production unmap of 14.2); a shared non-COW view 299; an image `.text` page (0x60000020)
   written privately, its credit committed and the section unchanged after a
   remap. KERNEL32's model (`kernel32_core_upper.c`) checks one kernel call and
   no protection query or change.
@@ -1762,6 +1774,14 @@ Directive "Round 8". Host evidence only; the commands and exit codes are in
     `version@1(xp) secdrv@1`), bounded by kernel32's 32767-character block;
     KERNEL32's `CreateProcess` with a NULL environment passes it to the child.
     A child given an environment without the variable inherits nothing.
+- **Selectable by any program (round 9, review L1).** As on Windows XP, the
+  variable is not limited to the title's descendants: any program started
+  with `__COMPAT_LAYER=version@1(xp) secdrv@1` (for example from a console
+  after `set`) gets these two layers, and with them the NT-version kernel
+  behaviours (WriteProcessMemory, int3, int 2Dh, OutputDebugString), the
+  `\\.\Secdrv` and SCM answers and the `SECDRV.SYS` copy rule. No other
+  shim is taken from the environment, the kernel refuses an inherited bit
+  outside the set's own layers, and no privilege boundary is crossed (14.4).
 - **The start record:** `[win32] start pid=… exe=… pe=… shims=… inherited=…
   tick_ms=…`, e.g. `shims=version@1(xp),fpu-cw@1(895),secdrv@1
   inherited=version@1(xp),secdrv@1`. SafeDisc's engine and cleanup children
@@ -1864,3 +1884,501 @@ As 12.7, and in addition:
 2. `site=WriteProcessMemory … error-0` for the title's own code, with no
    VirtualProtect records around it.
 3. Any `[win32] warning check=midi-format0-track-count`.
+
+## Review (round 8)
+
+The independent review of round 8 (`925193994`), as written to `build/codex/safedisc8rev-review.md`
+(verdict SHIP WITH FIXES; H1 blocks the merge). Appended unchanged in round 9, except for the heading
+levels; round 9 (section 14) fixes H1, L1, L2, L3 and N2 and records the others.
+
+Written 2026-12-10 00:55 CET. This is a read-only review of `wt/safedisc` commit `925193994` against its parent `b9ccea3f7`.
+Inputs: AGENTS.md, the directive `docs/directives/fx-safedisc.md` (round 8), the earlier review
+`build/codex/safediscrev-review.md`, the report `build/codex/safedisc-report.md` (round 8) and validation section 13.
+
+No tracked file was edited. Nothing was staged or committed, no QEMU or image build was run, and nothing was published.
+Scratch files are in `build/codex/safedisc8rev/`: the probe source, its diff against the tracked test, the build script and
+the output. The probe binary was deleted.
+
+### Verdict
+
+**SHIP WITH FIXES.** H1 must be fixed before the merge into main and before any trial image. Without that fix the
+answer is **DO NOT SHIP**, because the new kernel path can leave a process that cannot be terminated. The fix is small
+and local (see H1). Everything else is low severity or a nit and can follow.
+
+Fixed correctly:
+- **Inheritance.** `__COMPAT_LAYER` inheritance is sound:
+  - only the two layer shims can pass;
+  - a child can drop them;
+  - the kernel bounds the `inherited` field;
+  - no privilege boundary is crossed.
+- **The 932-byte record** is consistent in the kernel, the sysroot copy, NTDLL and `abi_layout_test`.
+- **WIN.INI user data** is handled consistently by Setup's `U` records, Control Panel, SFC, the kernel job and the image
+  and CD catalogue checks. `F` numbering and the SFC bits are unchanged.
+- **Smaller items:** int3, the tick multiplier and the TEB thread-id assert are correct.
+
+### Findings, by severity
+
+#### H1 (High, confirmed by a host probe): `w32_view_private` waits on `v->busy` while holding a mutation pin, which deadlocks against `UnmapViewOfFile`, and the wait ignores process termination
+
+**The lock cycle:**
+- **Writer (thread A).**
+  - `src/kernel/proc/win32/system.c:274` calls `ua_pin_private`.
+  - That function pushes a *mutation* pin over the destination at `src/kernel/proc/uaddr.c:1651`. The pin stays a
+    mutation pin until `:1672`.
+  - For a view page that is not yet private it calls `w32_view_private` (`uaddr.c:1659`).
+  - `w32_view_private` (`src/kernel/proc/win32/sections.c:380-391`) loops on `task_sleep_ms(1)` while `v->busy`. It
+    leaves only on `u->closing`, `preempt_holds` or a NULL `g_current`.
+- **Unmapper (thread B).**
+  - The only writer of `v->busy` is `unmap_view` (`sections.c:597`).
+  - That function then calls `ua_w32_release` (`:605`), which calls `pinned()` (`uaddr.c:2157`).
+  - `pinned()` calls `wait_metadata` (`uaddr.c:1031` → `:42-55`). That function sleeps for as long as another task holds
+    an overlapping mutation pin, and it too checks only `u->closing`.
+- **Result.** A waits for B to clear `busy`, and B waits for A's mutation pin. Neither loop ever ends.
+
+**Why the process cannot be terminated:**
+- `task_kill` of a thread inside a syscall only calls `proc_stop` (`src/kernel/core/task.c:1702`). It relies on the
+  thread noticing `PROC_STOPPING`, and neither loop checks it.
+- `u->closing` is set only in `ua_destroy` (`uaddr.c:1965`), which panics if any pin is still live (`:1962`). So
+  `closing` can never be set while A's pin exists.
+- Result: TerminateProcess or End Task never completes, the process's memory and views leak, and anything that waits for
+  the process to exit (log-off, shutdown) waits forever.
+
+**Reachable interleavings, both confirmed on the host:**
+1. **Copy-on-write view (image or `FILE_MAP_COPY`).**
+   - Thread A's NT-version WriteProcessMemory reaches the page after any sleep inside `ua_pin_private`: another task's
+     pin on the page (`pin_wait_prepared`), a commit wait in `ledger_commit`, the `kpreempt_point` every 16 pages, or a
+     page-in of an earlier page of another view in the range.
+   - During that sleep thread B calls UnmapViewOfFile (or FreeLibrary) on the same view.
+   - B passes `unmap_view`'s `busy || active` admission, because A has not touched that view yet. B then sets `busy` and
+     blocks in `pinned()`.
+2. **Shared, non-COW view (a file mapping made `PAGE_EXECUTE_READ`).**
+   - `w32_view_private` checks `busy` *before* `!v->cow` (`sections.c:393`), so a write whose correct answer is an
+     immediate 299 also waits.
+   - Here A needs no sleep of its own. B's `view_flush` (file I/O) runs with `busy` set, A starts and enters the loop,
+     and B then blocks on A's pin.
+
+**Host evidence.** `build/codex/safedisc8rev/kernel_core_probe.c` is a copy of `tests/host/win32/kernel_core_test.c` with
+two added cases (`probe.diff`). `probe.sh` builds it with the runner's exact clang command (captured by `capture.py`)
+under `nice -n 19` and `timeout 900`. Build exit 0, run exit 0, `w32 core: checks=715719 PASS`. Probe output:
+
+```
+PROBE unmap-deadlock: b_admitted=1 b_blocked_on_A_mutation_pin=1 stage=2 spins_after_PROC_STOPPING=1000 ... error=0 result=4
+PROBE2 non-cow unmap-deadlock: b_blocked_on_A_mutation_pin=1 spins_after_PROC_STOPPING=1000 error=299
+```
+
+How the probe works:
+- B's steps are the real ones: `view_at`, the admission test, `busy = true`, `view_flush`, and the `wait_metadata`
+  overlap test.
+- After B "blocks", the probe sets `p->state = PROC_STOPPING`.
+- `w32_view_private` kept sleeping 1000 times and never returned. The probe then clears `busy` by hand so the run can
+  finish.
+- In PROBE2 the final answer is 299 anyway, so the wait achieved nothing.
+
+**Why the existing tests miss it:**
+- The round-8 case in `kernel_core_test.c` ("PASS fx-safedisc round 8 process memory") sets `r8_view->busy = true` by
+  hand and clears it from the sleep hook. Production never reaches that state: `busy` comes only from an unmap, and
+  that unmap is itself waiting on the writer's pin.
+- Validation 13.2 (`docs/validation/fx-safedisc.md:1714-1719`) says a view is busy for "an image page-in, an unmap, a
+  protection change" and that "Process exit cancels the wait". Both claims are wrong:
+  - page-in and VirtualProtect raise `v->active`, which `view_access` does not wait on;
+  - only `pin_wait_prepared` honours `PROC_STOPPING`, through `fault_cancelled`.
+
+**Suggested fix.** In `w32_view_private`, check `!v->cow || !v->credits` first. Then on `v->busy` return `-EBUSY` at once
+(answer 299) instead of waiting.
+- `busy` only ever means "this view is being unmapped". NT gives a write that races the release of its region a partial
+  copy or an access violation, never a wait.
+- Review M1's spurious failure came from `v->active` during a page-in, and that is unaffected: `view_access` never waits
+  on `active`, and `w32_view_protect` refuses rather than waits.
+- If a wait is kept anywhere under the mutation pin, it must test `fault_cancelled(u)` as `pin_wait_prepared` does. That
+  alone is not enough, though: the live process would still hang until it is killed.
+- Replace the hand-set-busy test with the real interleaving: the probe's two cases expecting 299 and no spin.
+- Correct validation 13.2.
+
+#### L1 (Low): the NT-version and `secdrv@1` paths are now opt-in for any program through the environment, and three documents still say otherwise
+
+**Where:** `sdk/win32/ntdll/shim_start.c` (`shim_layers`). Stale statements:
+- `docs/validation/fx-safedisc.md:655`: "An unprotected program never sees the device";
+- `assets/win32/SHIMS.INI:78`: "any other program, and this one's child processes, see Windows 98";
+- `assets/win32/SHIMS.INI:4`: "Behavioral changes require a shim version bump and requalification". `version@1` and
+  `secdrv@1` now propagate without a bump.
+
+**What changed:** a user who runs `set __COMPAT_LAYER=version@1(xp) secdrv@1` in a console gets those shims in any Win32
+program started from it. That program receives:
+- the NT-version kernel behaviours: the kernel WriteProcessMemory path (and H1), int3 and int 2Dh, OutputDebugString;
+- the `\\.\Secdrv` answers, the SCM's Secdrv answers and the `SECDRV.SYS` exemption from the driver-destination refusal
+  (`src/kernel/proc/win32/files.c:1642`).
+
+This is how Windows XP behaves (KB 286705), and I found no privilege crossing:
+- `layer_token` admits only tokens whose mask is a subset of `W32_SHIM_LAYERS`.
+- The kernel refuses `inherited` bits outside `mask` or outside the layers (`diagnostics.c:673`).
+- `secdrv_file` lifts only the driver-destination refusal. `protected_path` (the ACLs) is checked first (`files.c:1628`),
+  so a Standard user still cannot write `C:\WINDOWS\SYSTEM\DRIVERS`, and CiukiOS loads no Windows driver.
+- `io-pit`, `io-gameport` and every other non-layer shim cannot be inherited.
+- A Standard user's child gains nothing it could not get by running the program itself.
+
+**Fix:**
+- Update the three statements above.
+- Record in validation section 13.3 and the security table that the layer shims are environment-selectable by any
+  program, as on XP.
+- Have the lead confirm the `SHIMS.INI` version-bump rule, or bump the shims.
+
+#### L2 (Low): the kernel ignores `ciuki_w32_compat_args.bytes`, so the 928→932 change makes a stale NTDLL's record read 4 bytes past its buffer
+
+**Where:** `src/kernel/proc/win32/diagnostics.c:670` (`copy_from_user(&c, a->settings, sizeof(c))`, with `a->bytes`
+unchecked). NTDLL sends `.bytes = sizeof(*settings)` (`sdk/win32/services/ciuki.c:239-241`).
+
+**Scenario:** a round-7 NTDLL with a round-8 kernel (a partial update, or a payload staged by hand) allocates 928 bytes.
+The kernel copies 932 bytes:
+- the extra 4 bytes come from the next heap object, or the copy faults;
+- the result is a random `INVALID_PARAMETER` (garbage `inherited`) or `ACCESS_VIOLATION` at process start.
+
+Report R8.6 says there is "no size field on this call"; there is one, it is just not checked.
+
+**Fix:** in action 2, `if (a->bytes != sizeof(c)) return W32_STATUS_INVALID_PARAMETER;` before the copy, and add a host
+case.
+
+#### L3 (Low, defence in depth): the private-memory branch of `ua_pin_private` writes with supervisor rights and checks neither `e->maximum` nor `w32_locked`
+
+**Where:** `src/kernel/proc/uaddr.c:1663` (`resolve_page(u, va, true, true)` skips the extent's `prot` and `maximum`). The
+only protection gate is `nt_exec_span` (`system.c:151`), which checks the Win32 protection.
+
+**Today this is safe.** Every UA_W32 private-type area is one of:
+- `w32_vm_alloc` memory, with maximum RWX, which the owner could VirtualProtect to writable anyway;
+- a `w32_map_system` area (TEB, emergency stack), which is locked and `PAGE_READWRITE`, never execute.
+
+KUSER and the queue-status page are `MEM_MAPPED`, read-only and locked, so they never reach this branch.
+
+**Scenario (future):** a kernel-owned read-only private area marked `PAGE_EXECUTE_READ` (for example a shared code
+thunk) would become writable through WriteProcessMemory, because this path bypasses the maximum protection that
+`ua_pin(…, true)` enforces.
+
+**Fix:** in the `object_area(e)` case, refuse (`-EACCES`) when `!(e->maximum & PROT_WRITE) || e->w32_locked`.
+
+#### Nits
+
+- **N1: int3 parameter 1** (`src/kernel/proc/win32/exception.c:171-176`).
+  - In an NT-version process the record has the user's ECX in `information[1]`. NT's KiTrap03 passes a KTHREAD address
+    (always ≥ 0x80000000), and ReactOS and Wine pass 0.
+  - No kernel address leaks, which is correct.
+  - If a later trial shows the protection checking `information[1]`, a fixed system-range constant would match NT's
+    shape without exposing anything. This is report decision R8.5.1; no change is needed now.
+- **N2: user-data drift** (`scripts/setup_components.py:74-94`).
+  - A `user_data` path that names no payload silently produces no `U` record. The file would then be verified and
+    removed again as an ordinary `F` file if the payload came back under a different case or path.
+  - Raise when a declared user-data path is not among the row's payload records.
+- **N3: kernel TEB writer** (`src/kernel/proc/win32/personality.c:61-62`).
+  - The kernel writes the thread id positionally (`prefix[9]`, offset 0x24). Nothing ties it to `W32_TEB_THREAD_ID`.
+  - The SDK asserts the struct offset, but changing the struct and the constant together would go unnoticed by the
+    kernel. Add `_Static_assert(9 * 4 == 0x24, …)` beside `prefix`, or a shared abi.h constant.
+- **N4: still open from the earlier review (its N2).** `counter.c` still publishes NT 5.1 in KUSER to every process,
+  including a `version@1(nt4)` or `(2000)` process. Inheritance makes such processes slightly more likely; this is
+  informational.
+- **N5: `!` in `__COMPAT_LAYER`.** "No database fixes in addition" is not implemented, and a `!` before a layer token is
+  silently dropped when the variable is rewritten. This is report decision R8.5.2.
+
+### Status of the earlier review's findings
+
+| ID | Status | Notes |
+| --- | --- | --- |
+| M1 | **Fixed by design, with a new defect** | The KERNEL32 VirtualProtect pair is gone (`kernel32/core.c` makes one call). No PTE gains `PTE_W`, nothing needs restoring, private copies are correct and the accounting is correct. But the new busy wait introduces H1. |
+| L1 | Fixed | `w32_shared_init` no longer writes the multiplier. `w32_shared_publish` stores the tick fields, a compiler barrier, then the multiplier (`counter.c:74-84`). IA-32 store order makes it visible last. The reader reads the multiplier first. A fresh section page (zeroed by `section_page_fill`) reads 0 until the first publish. |
+| L2 | Fixed | `mciseq.c` uses `w32_diag("warning","winmm.dll",…)`. The `audio` gate gap is pre-existing (R8.5.4). |
+| L3 | Recorded and changed | A shared non-COW view now answers 299 instead of writing the shared section (validation 13.10). |
+| L4 | Fixed | `w32/teb_thread.h` and the `ntdll.h:142` assert. `abi_layout_test` checks the constant. `teb_thread_test.c` runs the production FS read on an LDT TEB, and the `ClientId`-swap mutant fails to compile (R8.3 B9). Kernel side: N3. |
+| N1 | Fixed | count 3, `{0, ECX, EDX}`, under `nt_version` only (`exception.c:171`). |
+| N2 | Open | N4 above. |
+| N4 | Fixed | `gen_log_schema.py --check` exits 0 on 925193994 (re-run here). |
+
+### The lead's checks
+
+#### 1. Kernel WriteProcessMemory copy
+
+**Own process only.** `system.c:259-261` refuses any handle whose object id is not the caller's pid (error 5), and
+`u = t->process->memory`.
+
+**Never writes another process's page or a shared section it should not:**
+- `ua_pin_private` requires `e->kind == UA_W32` and not `preparing`.
+- A view page that is not yet private goes through `w32_view_private`:
+  - a non-COW view gets `-EACCES` → 299;
+  - a COW view takes its credit, and `view_access(…, write=true, own=true)` copies the section frame into a new
+    `MM_USER_PRIVATE` frame and binds it with `ua_w32_bind(…, shared=false)`. That gives `PTE_OWN` without
+    `PTE_SHARED`, and `PTE_W` only if the extent's `prot` has `PROT_WRITE`;
+  - the section frame and other processes' PTEs are untouched.
+- Builtin DLL image views (above `CIUKI_W32_APP_LIMIT`) are COW, so a write patches only the caller's copy. That was
+  already possible through VirtualProtect (`view_protect_inner` allows WRITE on image views).
+- KUSER (`sections.c:1460-1474`) and the queue-status page are `PAGE_READONLY`, `w32_locked` and not views, so
+  `nt_exec_span` returns 0 and VirtualProtect cannot make them executable.
+- Private memory: L3.
+
+**Busy-wait bound and process stop:**
+- `pin_wait_prepared` (`uaddr.c:1628`) ends on `fault_cancelled` (closing or `PROC_STOPPING`). Its wait lasts as long as
+  another task's pin; I found no cycle.
+- `w32_view_private`'s loop is neither bounded nor ended by a process stop, and it deadlocks with an unmap: H1.
+
+**Accounting:**
+- A missing credit is committed (`ledger_commit`, or `ledger_promise` without a ledger) and set to `COW_PROMISE`,
+  mirroring `view_protect_inner`.
+- `view_access` consumes the credit (`UINT32_MAX`, `cow_credits--`).
+- When `view_access` fails, the credit stays `COW_PROMISE`, and `view_free` releases it. Nothing leaks.
+- `ua_pin_private` takes `d->pins++` on the private frame, and `ua_unpin` retires that count through the same PTE.
+- A refused re-query or tail pin leaves pages privatized but unwritten. That costs memory only.
+- `ua_pin_store` bounds-checks the range against the pin, writes only `PTE_P|PTE_OWN` non-shared frames and advances
+  `dirty_epoch`.
+
+**Order:** the destination's private pin comes before the source pin, so a code move inside one page reads the private
+copy.
+
+#### 2. `__COMPAT_LAYER` inheritance
+
+**Only layer shims pass.** `layer_token` accepts printable tokens under 64 bytes that `w32_shim_list` parses (it zeroes
+its output) with a mask that is a non-empty subset of `W32_SHIM_LAYERS` (0x2001). Everything else is kept verbatim as a
+foreign token.
+
+**The entry wins.** `inherited = layer_mask & ~w32_shims.mask`, and the version is taken only when inherited.
+
+**A child can drop the shims:**
+- an empty or absent variable gives `inherited = 0`;
+- a CreateProcess child with its own environment block gets nothing;
+- `shims_test.c` covers both cases.
+
+**Environment rebuild:**
+- The length arithmetic matches the copy loops, both with and without an existing entry.
+- The block is bounded by 32767 characters, as KERNEL32 bounds it.
+- The old block is not freed; KERNEL32 frees only its own `owned_env`.
+- The rebuild runs before any DLL initializes, so KERNEL32's live reads of `ProcessParameters->Environment` see it.
+
+**Security:** no boundary is crossed (L1). The kernel validates `inherited` against both the mask and the layers.
+
+**Start record:**
+- `inherited=` is built from the same `names[]` and version table as `shims=`, in a 40-byte buffer; the longest value,
+  `version@1(2000),secdrv@1`, is 24 bytes.
+- The unconfigured stop record prints `inherited=` empty.
+- The schema declares it as a path list.
+
+**928 → 932 bytes:**
+- The kernel and sysroot `w32_diagnostics.h` are identical (diffed).
+- `_Static_assert(... == 932)` holds.
+- `abi_layout_test.c` has rows for the size, the alignment and every offset including `inherited` at 928.
+- NTDLL passes `sizeof(*settings)`.
+- No other copy of the old size exists (searched for 928).
+- `struct w32_shim_match` embeds the record only process-locally.
+- Gap: L2.
+
+#### 3. WIN.INI as user data
+
+**Setup and image build** (`scripts/setup_components.py`):
+- validates `user_data` (exact paths inside the row's own paths);
+- writes `U` records after all `F` records, so `F%07u.BIN` numbering and the `SFC.CMP` bit indices do not move;
+- refuses a row that would contain only user data;
+- projects the `U` path for the native layout.
+
+`stage_cd` regenerates the catalogue and compares it byte for byte, so the image and CD checks accept it.
+
+**Control Panel** (`apps/control/components.c`):
+- `U` must follow the `F` records, name a file of the same row, and appear at most once;
+- the file leaves the row's count and size;
+- `list`/`retry` skip it;
+- install copies it only when absent (presence only, never hash-checked), and the CD source's digest is still verified;
+- removal skips it.
+
+**SFC** accepts `U` and never reads WIN.INI, which is not in `SFC.LST`.
+
+**Kernel component job** (`syscalls_components.inc:22`) counts only `F` lines, so the indices agree. It works per file:
+an add of an absent WIN.INI stages it and refuses with `-EBUSY` if the file appeared meanwhile.
+
+The other catalogue users (the terminal's admin tools) go through `components.c`.
+
+Not checked: how an update that changes `SETUP.LST` refreshes `SFC.CMP`'s catalogue hash. That is generic to every
+catalogue change, not specific to this round.
+
+#### 4. int3, the tick multiplier and the TEB assert
+
+- **int3:** correct, under `nt_version`, with the context EIP at the int3 byte. Parameter 1: N1.
+- **Tick multiplier:** valid only after the first publish (see L1 above). `secdrv_tick` reads `.low` without the
+  multiplier; that is unchanged and consistent with what the title reads from the page.
+- **TEB offset:** asserted in `ntdll.h:142` and `abi_layout_test.c`. The production `fs:[0x24]` read runs in
+  `teb_thread_test.c`. Kernel side: N3.
+
+### Host runs (this review; one at a time, `nice -n 19`, `timeout 900`)
+
+| # | Command (worktree root) | Exit | Result |
+| --- | --- | --- | --- |
+| 1 | `python3 -B build/codex/safedisc8rev/capture.py build/codex/safedisc8rev/clang.json` | 0 | 22 clang commands captured |
+| 2 | `bash build/codex/safedisc8rev/probe.sh` (the `test_kernel_core` command with the probe copy, `-iquote tests/host/win32`) | build 0, run 0 | `w32 core: checks=715719 PASS`, every round-8 PASS line, plus the two H1 probe lines above |
+| 3 | `python3 -B scripts/gen_log_schema.py --check` | 0 | schema current |
+| 4 | `python3 -B -m unittest tests.host.win32.shims.test_shims` | 0 | 2 tests OK |
+| 5 | `python3 -B -m unittest tests.host.desktop.test_setup_components` | 0 | 6 tests OK |
+
+Not re-run: `test_kernel32`, `test_media`, `test_system_services`, the ABI check and the production compiles. Their
+logs are in `build/host/safedisc/r8/`. The host load average was about 8.7.
+
+### Summary for the lead
+
+| ID | Severity | File:line | Fix |
+| --- | --- | --- | --- |
+| H1 | High | `src/kernel/proc/win32/sections.c:380-393`; `src/kernel/proc/uaddr.c:1651,1659,2157,42-55`; `docs/validation/fx-safedisc.md:1714-1719` | Check COW first, then return `-EBUSY` on `v->busy` (no wait under the mutation pin); a host case with the real unmap interleaving (the probe); correct validation 13.2 |
+| L1 | Low | `sdk/win32/ntdll/shim_start.c`; `docs/validation/fx-safedisc.md:655`; `assets/win32/SHIMS.INI:4,78` | Document that the layer shims are environment-selectable by any program, as on XP; confirm or bump per the database's rule |
+| L2 | Low | `src/kernel/proc/win32/diagnostics.c:670` | Refuse `a->bytes != sizeof(c)` |
+| L3 | Low | `src/kernel/proc/uaddr.c:1663` | Refuse private areas without `PROT_WRITE` in `maximum`, or `w32_locked` ones |
+| N1–N5 | Nit | see above | optional |
+
+**Verdict: SHIP WITH FIXES.** H1 blocks the merge and the next trial image; with H1 fixed the round can ship.
+
+## 14. Round 9 (2026-12-10): the review of round 8
+
+Directive "Round 9". Host evidence only; the commands and exit codes are in
+`build/codex/safedisc-report.md` R9. "NT-version process" has 12's meaning;
+"the transaction" is `ua_pin_private`'s mutation pin (13.2).
+
+### 14.1 Sources (round 9)
+
+| Key | Source | Used for |
+| --- | --- | --- |
+| WRK-RW | WRK v1.2 `base/ntos/mm/readwrt.c` (13.1). `MmCopyVirtualMemory` takes only `ExAcquireRundownProtection` on the other process (`STATUS_PROCESS_IS_TERMINATING` when that fails) and no address-creation, working-set or VAD lock. `MiDoMappedCopy` locks the source with `MmProbeAndLockPages` and writes the target with `ProbeForWrite` and `RtlCopyMemory` inside `try`; a fault returns the exception code (while probing) or `STATUS_PARTIAL_COPY`. Nothing in it waits for a region that another thread unmaps or frees. Mirror https://github.com/9176324/WRK. | 14.2 |
+| KB286705, MSL-CP, ROS-SHIM | 13.1 (`__COMPAT_LAYER`: any process started with the variable gets the layers; children inherit it; `set __COMPAT_LAYER=` drops it) | 14.4 |
+| RK-SFC, RK-WIN | 13.1 (WIN.INI is Setup-created user data) | 14.6 |
+
+### 14.2 H1: no wait under the transaction pin
+
+- **The defect (review H1).** Round 8's `w32_view_private` slept while
+  `v->busy`. In that state the writer holds the transaction pin over the
+  destination, and `busy` comes only from `unmap_view`. The unmap then waits
+  for that pin in `ua_w32_release` → `pinned` → `wait_metadata`, so neither
+  side could ever go on. Neither loop looked at `PROC_STOPPING`, and
+  `u->closing` cannot be set while a pin lives, so End Task never finished.
+  Round 8's own `pin_wait_prepared` slept under the same pin waiting for
+  another task's ordinary pin.
+- **The rule (round 9).** Every other mutation-pin holder refuses an ordinary
+  pin instead of waiting for it (`pinned()`), while an ordinary pin's holder
+  may wait for a mutation pin (`wait_metadata` at the start of its next pin,
+  an unmap's release). The NT write now follows the same order:
+  - **`w32_view_private`** (`src/kernel/proc/win32/sections.c`) never sleeps.
+    It checks copy-on-write first, so a shared view answers 299 for its own
+    reason, then answers -EBUSY (299) for a view being unmapped. This matches
+    NT (WRK-RW): a write racing the release of its region gets a partial copy
+    or an access violation, never a wait.
+  - **`ua_pin_private`** (`src/kernel/proc/uaddr.c`), on another task's
+    prepared pin of a view page that still maps the shared frame:
+    - it drops the transaction; the pages made private so far stay private,
+      which costs memory only, as NT's copy-on-write copy;
+    - it sleeps holding no pin of the range until that pin is gone, or answers
+      -EINTR when the process is being stopped;
+    - it then starts again from `wait_metadata`.
+  - The caller's own pin, and a context that cannot sleep, still answer 299.
+- **Waits left under the transaction pin.** Only page-ins and frame waits
+  remain (`resolve_page`, `view_access`). They are bounded by I/O or reclaim,
+  and where they loop they end on a process stop (`fault_cancelled`): the
+  same waits every fault and pin of the range takes. Every other round-8
+  wait has been checked:
+
+  | Wait (round 8) | Under the transaction pin? | Ends on process stop? | Round 9 |
+  | --- | --- | --- | --- |
+  | `w32_view_private` busy loop | yes | no | removed: -EBUSY |
+  | `pin_wait_prepared` (another task's pin) | yes | yes | moved out of the pin |
+  | `ledger_commit` for a missing credit | yes | (never sleeps) | unchanged |
+  | `resolve_page` object busy, frame wait | yes | yes (`fault_cancelled`) | unchanged: a page-in |
+  | `kpreempt_point` every 16 pages | yes | (a yield, not a wait) | unchanged |
+  | `ua_pin` of the tail and the source (`system.c`) | no: the transaction is already an ordinary pin | as every `ua_pin` | unchanged |
+- **upd13u (lead merge).** Its `w32_view_private` also waits for pagefile
+  growth after a refused admission (`ledger_admit_wait`), and that wait runs
+  under the transaction. It is bounded (`PAGER_COMMIT_WAIT_MS`, at most
+  `LEDGER_ADMIT_ROUNDS`, it stops when a growth fails) and ends on a stop
+  (`pager_commit_wait` `wait_cancelled`), so it can delay an overlapping
+  unmap but not deadlock it. The proposed resolution and an option to move
+  that wait out too are in `build/codex/safedisc9-upd13u-w32_view_private.c`
+  (report R9.5).
+- **Host cases** (`tests/host/win32/kernel_core_test.c`
+  `test_safedisc_r9_unmap_races`, "PASS fx-safedisc round 9 unmap races"):
+  - **The setup.** Task A is the test's context and makes the NT-version
+    write through `w32_syscall`. Task B runs the production `w32_view_call`
+    unmap in a `ucontext` coroutine, switched only at kernel service points.
+    The third task's pin is a real `ua_pin`. Nothing is fabricated. The
+    scheduling hook fails the moment A sleeps while it holds its transaction
+    pin.
+  - **Case 1 (copy-on-write view, the reviewer's interleaving 1).** B is
+    admitted at A's preemption point after 16 private pages: B sets busy and
+    blocks on A's pin. A answers 299 at page 17 without sleeping and writes
+    nothing. Then B's release goes on and the view goes.
+  - **Case 2.** A waits for another task's pin with no pin of the range held.
+    B's unmap meanwhile ends, refused by that pin as every unmap of a pinned
+    view is. Once the pin goes, A writes its private copy.
+  - **Case 3.** The same wait ends with -EINTR when the process is being
+    stopped.
+  - **Case 4 (shared file view, the reviewer's interleaving 2).** B is inside
+    its flush's file write with busy set. A answers 299 at once. B's flush
+    writes the page's own bytes.
+  - **Against the parent.** Each case fails with 925193994's `sections.c` or
+    `uaddr.c` (report R9.3 B). Round 8's hand-set busy view is removed; its
+    copy-on-write case keeps the foreign pin on the last page (one wait).
+
+### 14.3 L2: the compat record's size
+
+`w32_compat_call` (`diagnostics.c`) refuses settings whose `bytes` is not
+`sizeof(struct ciuki_w32_compat)` (932) with `STATUS_INVALID_PARAMETER`
+before it reads anything.
+
+The reviewer's scenario was already refused one layer up. The syscall
+dispatcher validates the record (`records.c` `w32_record_validate`:
+`a->bytes != sizeof(struct ciuki_w32_compat)` for action 2), so a round-7
+NTDLL's 928-byte record got -EINVAL and never reached the copy. The new check
+covers direct kernel callers.
+
+Host case "PASS fx-safedisc round 9 compat record size": 928, 936 and 0 bytes
+are refused by both layers, and nothing is configured. The test's two direct
+calls now pass action 2 and the exact size.
+
+### 14.4 L1: layers are environment-selectable, as on Windows XP
+
+Recorded in 13.3 ("Selectable by any program"), in 9.4's two rows (an NT
+version and `\\.\Secdrv`), and in `assets/win32/SHIMS.INI` (the header and the
+`gta3.exe` entry).
+
+Any program started with `__COMPAT_LAYER` naming `version@1(...)` or
+`secdrv@1` gets those layers, and the title's children inherit them, as on
+XP (KB286705). The review found no privilege crossing:
+- only the two layer shims can come from the environment, and the kernel
+  refuses inherited bits outside the set's layers;
+- `secdrv_file` lifts only the driver-destination refusal, after the ACL
+  check (`files.c` `protected_path`), so a Standard user still cannot write
+  `C:\WINDOWS\SYSTEM\DRIVERS`;
+- CiukiOS loads no Windows driver.
+
+The `SHIMS.INI` header now says that this selection is not a behavioural
+change of the shims and bumps no version. The lead confirms or reverses that
+(report R9.6).
+
+### 14.5 L3: the supervisor write keeps the area's limits
+
+`ua_pin_private` refuses with -EACCES (299):
+- a locked area (`w32_locked`: `w32_map_system`'s TEB, emergency stack, PEB,
+  process parameters and child records, KUSER and the queue-status page; all
+  read-write or read-only, none an execute page today);
+- private memory whose maximum protection lacks `PROT_WRITE`.
+
+No current area is affected: every `w32_vm_alloc` reservation has maximum
+RWX. Host case "PASS fx-safedisc round 9 supervisor write limits": the
+extent is given each state, the write answers 299 and the page keeps its
+bytes; with both lifted the same write succeeds.
+
+### 14.6 N2: declared user data must have its payload
+
+`scripts/setup_components.py` `catalogue` refuses a row in the catalogue
+whose declared `user_data` path has no payload record ("optional user data
+has no payload: windows /WINDOWS/WIN.INI"), instead of dropping the `U`
+record. A row with no payload at all is still left out.
+
+The image always stages `/WINDOWS/WIN.INI` with the Win32 builtins
+(`build_image.py`), so the canonical catalogue is unchanged. Two host
+fixtures that selected the `windows` row without WIN.INI now carry it:
+`test_setup_components.py` (shared sources, manifest payloads) and
+`scripts/test/cd_media_tests.py` `PAYLOAD`.
+
+### 14.7 Not changed (recorded)
+
+- **N1:** int3's parameter 1 stays the user's ECX (R8.5.1).
+- **N3:** the kernel's positional TEB thread-id write (`personality.c`
+  `prefix[9]`) has no static assert.
+- **N4:** KUSER reports NT 5.1 to every process.
+- **N5:** `!` in `__COMPAT_LAYER` is not implemented.
+
+These are listed for the lead (report R9.6, R9.7).

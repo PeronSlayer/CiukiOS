@@ -665,6 +665,12 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         s->timestamp=a->timestamp;s->image_size=a->image_size;
         a->file_size=bytes;return 0;
     }
+    /* fx-safedisc round 9 (review L2): the settings record is exactly this
+     * kernel's struct ciuki_w32_compat (932 bytes since round 8). An NTDLL
+     * built for another size (928 bytes before round 8) is refused before
+     * anything is read, here as in the dispatcher's record check (records.c),
+     * never copied past its buffer. */
+    if(a->bytes!=sizeof(struct ciuki_w32_compat))return W32_STATUS_INVALID_PARAMETER;
     struct w32_diagnostic_state *s=diag_state(p);if(!s)return W32_STATUS_NO_MEMORY;
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
