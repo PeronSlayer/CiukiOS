@@ -644,8 +644,17 @@ static void stfiles_optical_local(void)
         struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL);
     }
     assert(app.listed && app.model.count==3 && !strcmp(app.model.path,"/Documents/Tre"));
-    /* The deferred media discovery really does reach the closed optical
-     * gate, but only after the local rows have been published. */
+    /* fx-integ13v: fx-uiperf publishes the rows before its SCAN_TREE.
+     * Keep dispatching the real UI completions: applying that deferred
+     * tree submits optical discovery. Blocking the UI here would strand
+     * the tree result, rather than test whether optical I/O blocks rows. */
+    for (unsigned i=0;i<3000;i++) {
+        pthread_mutex_lock(&gate_lock); int waiting=gate_waiting; pthread_mutex_unlock(&gate_lock);
+        if (waiting) break;
+        struct du_event e={.type=DU_EV_TICK,.id=3}; files_event_now(&ui,&e,&app);
+        struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL);
+    }
+    /* The discovery still reaches the closed gate after rows were published. */
     gate_wait_reached(); assert(optical_calls==1 && gate_closed);
     gate_open(); files_test_wait(&app); assert(app.volume_spaces[3].known==3); finish();
     /* A second resident window consumes the completed discovery, including

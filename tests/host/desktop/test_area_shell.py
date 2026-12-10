@@ -107,7 +107,15 @@ class AreaShellGuards(unittest.TestCase):
         body = compositor.split("int desk_dialog_window(const struct desk_client *c)", 1)[1].split("\n}\n", 1)[0]
         for kind in ("ABOUT", "RUN", "SHUTDOWN", "MESSAGE", "POWER", "END_TASK", "SHORTCUT", "SHORTCUT_WIZARD"):
             self.assertIn("DESK_INTERNAL_" + kind + ":", body)
-        self.assertIn("!desk_dialog_window(c) ? DESK_TB_CLOSE|DESK_TB_MINIMIZE", compositor)
+        # fx-integ13v: the Win32 frame fix gates Minimize/Maximize by their
+        # individual styles. Dialogs still take the Close-only fallback;
+        # the former unconditional Minimize spelling is no longer intended.
+        frame_style = compositor.split("static struct desk_frame_style frame_style_at(", 1)[1].split("\n}\n", 1)[0]
+        buttons = frame_style.split(".buttons=", 1)[1].split(",\n", 1)[0]
+        self.assertIn("!desk_dialog_window(c) ? DESK_TB_CLOSE|", buttons)
+        self.assertIn("(desk_can_minimize(c) ? DESK_TB_MINIMIZE : 0)", buttons)
+        self.assertIn("(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0)", buttons)
+        self.assertTrue(buttons.rstrip().endswith(": DESK_TB_CLOSE"), buttons)
 
 
 class AreaShellFrames(unittest.TestCase):

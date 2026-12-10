@@ -2152,7 +2152,13 @@ static struct anim_result animation_run(int win, int what, int other)
         /* fx-uiperf round 2 (lead decision D1): a motion that plays from its
          * click stages in its playback frames; the producer repaints through
          * them as it repainted through the preparation's. */
-        if (u13_producer>=0 && (d.animation.hold.preparing || (d.animation.hold.playback_staged && d.animation.active))) {
+        int producer_staging=d.animation.hold.preparing;
+#ifndef ANIMHW2_PARENT
+        /* fx-integ13v: this state exists only in the current production tree;
+         * the frozen parent producer still repaints during preparation. */
+        producer_staging|=d.animation.hold.playback_staged && d.animation.active;
+#endif
+        if (u13_producer>=0 && producer_staging) {
             struct desk_client *p=&d.clients[u13_producer];
             uint32_t colour=(++u13_repaints&1u) ? 0x2266aau : 0xaa6622u;
             for (unsigned y=0;y<p->info.height;y++) for (unsigned x=0;x<p->info.width;x++)

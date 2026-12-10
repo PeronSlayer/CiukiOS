@@ -11,7 +11,10 @@ int main(void)
     /* The independent family model qualifies a 64x48 mode. The transport
      * retains the granted token/generation and uses that native layout. */
     uint8_t *mapped=device.mapped;
-    device.width=64;device.height=48;device.pitch=144;device.size=144*48;
+    /* fx-integ13v: crop the visible layout, retaining the leased MMIO extent.
+     * A fabricated smaller size disagrees with the live registry claim and
+     * makes the return-mode pre-clear try to claim an overlapping extension. */
+    device.width=64;device.height=48;device.pitch=144;
     layout=(struct ciuki_present_surface){64,48,128,128*48,CIUKI_PRESENT_RGB565};
     acceleration=hlaccel_hiqv_adapter(&device.mapped);
     uint32_t id=r_create(CIUKI_PRESENT2D_PRIMARY,64,48);
