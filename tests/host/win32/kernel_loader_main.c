@@ -562,6 +562,11 @@ int main(int argc, char **argv) {
         host.services.diagnostic(0,"lookup","fixture.dll","invalid symbol");
         char long_name[200];for(unsigned i=0;i<sizeof(long_name)-1;i++)long_name[i]='x';long_name[199]=0;
         host.services.diagnostic(0,"lookup","fixture.dll",long_name);
+        /* fx-safedisc round 10: the temporary modules a protection loader
+         * writes (~df394b.tmp: GetTempFileName with the prefix "~df") are
+         * names, not encoding errors. */
+        host.services.diagnostic(0,"library","C:\\Temp\\~df394b.tmp","load");
+        host.services.diagnostic(0,"lookup","~df394b.tmp","Setup");
         w32_kernel_model_finish();return 0;
     }
     if(!w32_strcmp(argv[2],"diagnostics")){

@@ -307,6 +307,7 @@ class Kernel32Files(unittest.TestCase):
             self.assertIsNotNone(current,line);sections[current].append(line)
         self.assertEqual(list(sections),['windows','Desktop','intl','fonts','extensions','mci extensions','files','Mail',
                                          'embedding','FontSubstitutes','Compatibility'])
+        self.assertNotIn('c-dilla', {name.lower() for name in sections})
         self.assertEqual(sections['windows'],['load=','run=','NullPort=None'])
         for empty in ('Desktop','intl','fonts','extensions','files','Mail','embedding','FontSubstitutes','Compatibility'):
             self.assertEqual(sections[empty],[],empty)
@@ -344,6 +345,7 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS profile first-match',result.stdout)
         self.assertIn('PASS fx-safedisc round 6 profile records',result.stdout)
         self.assertIn('PASS fx-safedisc round 6 WIN.INI default',result.stdout)
+        self.assertIn('PASS fx-safedisc round 10 C-DILLA profile defaults',result.stdout)
 
     def test_shell_save_final_close_publication_error(self):
         out=ROOT/'build/host/win32/close-save';out.mkdir(parents=True,exist_ok=True)

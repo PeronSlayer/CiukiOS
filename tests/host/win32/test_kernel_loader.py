@@ -152,7 +152,9 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('op=end count=0 dropped=1',out)
         out=self.command('play-demand-encoding',self.images/'console.exe')
         self.assertEqual(out.count('op=overflow'),1)
-        self.assertIn('op=end count=0 dropped=1',out)
+        self.assertIn('op=library dll=~df394b.tmp symbol=- ok=1',out)
+        self.assertIn('op=lookup dll=~df394b.tmp symbol=Setup ok=1',out)
+        self.assertIn('op=end count=2 dropped=1',out)
 
     def test_kernel32_wrappers_on_kernel_model(self):
         out=self.command("kernel32",self.images/"console.exe")

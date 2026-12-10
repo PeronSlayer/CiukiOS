@@ -62,6 +62,15 @@ static void (*on_klog)(const char *fmt);
 /* fx-safedisc round 6: while set, every record is also formatted here. */
 static bool klog_format;
 static char klog_text[512];
+/* fx-safedisc round 10: clock samples from the host PIT/TSC fixture,
+ * with the same units as production; never a fabricated elapsed time. */
+static bool protect_line(const char *line,const char *want){
+    char expected[512];
+    snprintf(expected,sizeof(expected),"%s tick_ms=%llu shared_ms=%u tsc=%llu",want,
+             (unsigned long long)g_ticks,(uint32_t)(g_ticks*1193*1000/1193182),
+             (unsigned long long)read_tsc_unserialized());
+    return !strcmp(line,expected);
+}
 static unsigned klog_lines;
 #ifndef W32_KERNEL_BRIDGE
 void klog(const char *fmt, ...) {
@@ -2690,9 +2699,17 @@ static void test_exe_cache(void)
         puts("PASS fx-safedisc round 9 compat record size: 928, 936 and 0 bytes refused by w32_compat_call and the "
              "record check, nothing configured");
     }
+    /* fx-safedisc round 10: the PEB's OS version fields (0xa4..0xb0) hold
+     * this system's own 4.10.2222 (platform 1) until an accepted version
+     * layer replaces them; every refused configuration above left them. */
+    uint32_t peb_version[4];
+    CHECK(a->w32_peb && !ua_read(a->memory, peb_version, a->w32_peb + 0xa4, sizeof(peb_version)) &&
+          peb_version[0] == 4 && peb_version[1] == 10 && peb_version[2] == 2222 && peb_version[3] == 1);
     klog_format = true; klog_text[0] = 0;
     CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f && a->w32->secdrv && a->w32->nt_version);
     klog_format = false;
+    CHECK(!ua_read(a->memory, peb_version, a->w32_peb + 0xa4, sizeof(peb_version)) &&
+          peb_version[0] == 5 && peb_version[1] == 1 && peb_version[2] == 2600 && peb_version[3] == 2);
     CHECK(!strncmp(klog_text, "[win32] start pid=", 18) &&
           strstr(klog_text, " shims=version@1(xp),fpu-cw@1(895),secdrv@1 inherited=version@1(xp),secdrv@1 tick_ms="));
     puts("PASS fx-safedisc round 8 start record: inherited layers named (inherited=version@1(xp),secdrv@1), "
@@ -2741,6 +2758,11 @@ static void test_exe_cache(void)
         struct ciuki_w32_compat_args set = {.action = 2, .settings = tb->teb + 4096, .bytes = sizeof(struct ciuki_w32_compat)};
         CHECK(!ua_write(b->memory, tb->teb + 4096, &none, sizeof(none)));
         CHECK(!w32_compat_call(tb, &set) && !b->w32->secdrv && a->w32->secdrv && !b->w32->nt_version && a->w32->nt_version);
+        uint32_t peb_me[4];
+        CHECK(!ua_read(b->memory, peb_me, b->w32_peb + 0xa4, sizeof(peb_me)) &&
+              peb_me[0] == 4 && peb_me[1] == 90 && peb_me[2] == 3000 && peb_me[3] == 1);
+        puts("PASS fx-safedisc round 10 PEB version: 4.10.2222 platform 1 until configured, refused configurations leave it, "
+             "version@1(xp) writes 5.1.2600 platform 2 and version@1(me) 4.90.3000 platform 1 at PEB+0xa4");
         puts("PASS fx-safedisc round 5 secdrv flag: W32_DIAG_CONFIGURE sets w32_process.secdrv only for an accepted configuration holding secdrv@1, once");
         puts("PASS fx-safedisc round 7 nt_version flag: set by an accepted version@1(xp), not by version@1(me) or a refused configuration");
     }
@@ -2753,7 +2775,7 @@ static void test_exe_cache(void)
         CHECK(!w32_record_validate(&d,sizeof(d),true));
         w32_diagnostic_record(ta,&d);
         snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=IsDebuggerPresent detail=result-0",a->pid,ta->tid);
-        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !strcmp(klog_text,want));
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && protect_line(klog_text,want));
         /* Ordinary process: UNTRACED and nothing logged; before its shim set is
          * configured, no definite answer (0: ask again). */
         klog_text[0]=0;d.status=0;w32_diagnostic_record(tb,&d);
@@ -2769,7 +2791,7 @@ static void test_exe_cache(void)
         strcpy((char *)d.payload,"protect check=OutputDebugString module=kernel32.dll");
         w32_diagnostic_record(ta,&d);
         snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=OutputDebugString detail=-",a->pid,ta->tid);
-        CHECK(!strcmp(klog_text,want));
+        CHECK(protect_line(klog_text,want));
         /* fx-safedisc round 7: NTDLL's "query" (sdk/win32/ntdll/prologue.c)
          * is answered and never logged or counted; the prologue share
          * measured at a DLL's load is one record (process b, traced here so
@@ -2786,7 +2808,7 @@ static void test_exe_cache(void)
         CHECK(!w32_record_validate(&d,sizeof(d),true));
         klog_text[0]=0;d.status=0;w32_diagnostic_record(tb,&d);
         snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=prologue-share detail=%s",b->pid,tb->tid,share+15);
-        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !strcmp(klog_text,want));
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && protect_line(klog_text,want));
         b->w32->protect_trace=false;
         puts("PASS fx-safedisc round 7 protect records: NTDLL's query answered, not logged; the longest prologue-share record logged whole");
         const char *bad[]={"protect check=:x module=kernel32.dll","protect check=a b module=kernel32.dll",
@@ -2797,18 +2819,39 @@ static void test_exe_cache(void)
             CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !klog_text[0]);
         }
         /* Exceptions: debug-related CPU exceptions and raised codes; #GP of a
-         * software interrupt names it; page faults and C++ throws do not. */
+         * software interrupt names it; C++ throws and #MF do not (page faults: round 10 below). */
         w32_protect_fault(ta,3,0,0x80000003u,0x401000);
         snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=exception detail=vector-3:error-0:code-80000003:eip-00401000",a->pid,ta->tid);
-        CHECK(!strcmp(klog_text,want));
+        CHECK(protect_line(klog_text,want));
         w32_protect_fault(ta,13,0x2d<<3|2,0xC0000005u,0x401002);
         CHECK(strstr(klog_text,"site=exception detail=vector-13:int-2d:code-c0000005:eip-00401002"));
         w32_protect_fault(ta,13,0,0xC0000096u,0x401003);
         CHECK(strstr(klog_text,"detail=vector-13:error-0:code-c0000096:eip-00401003"));
         w32_protect_fault(ta,UINT32_MAX,0,0x40010006u,0x7c800000);
         CHECK(strstr(klog_text,"detail=raise:code-40010006:eip-7c800000"));
+        /* fx-safedisc round 10: a delivered page fault is recorded with its
+         * error code and the faulting address (task->fault_cr2), on its own
+         * budget (category access); a raised access violation too. */
+        uint32_t cr2_fixture=ta->task->fault_cr2;
+        ta->task->fault_cr2=0x00a1b2c4;
+        w32_protect_fault(ta,14,6,0xC0000005u,0x401000);
+        CHECK(strstr(klog_text,"site=exception detail=vector-14:error-6:code-c0000005:eip-00401000:address-00a1b2c4"));
+        w32_protect_fault(ta,14,7,0x80000001u,0x401004);
+        CHECK(strstr(klog_text,"detail=vector-14:error-7:code-80000001:eip-00401004:address-00a1b2c4"));
+        w32_protect_fault(ta,UINT32_MAX,0,0xC0000005u,0x401008);
+        CHECK(strstr(klog_text,"detail=raise:code-c0000005:eip-00401008"));
         klog_text[0]=0;
-        w32_protect_fault(ta,14,4,0xC0000005u,0x401000);
+        w32_protect_fault(tb,14,4,0xC0000005u,0x401000);
+        CHECK(!klog_text[0]);
+        unsigned access_lines=klog_lines;
+        for(unsigned i=0;i<100;i++)w32_protect_fault(ta,14,4,0xC0000005u,0x401000);
+        access_lines=klog_lines-access_lines;
+        snprintf(want,sizeof(want),"[win32] protect pid=%u category=access suppressed",a->pid);
+        CHECK(!strcmp(klog_text,want) && a->w32->diagnostics->protect_access==65 && access_lines==64-3+1);
+        ta->task->fault_cr2=cr2_fixture;
+        puts("PASS fx-safedisc round 10 page-fault records: delivered #PF with error code, exception code and address "
+             "(traced only), raised 0xC0000005, own budget of 64 then one suppressed line");
+        klog_text[0]=0;
         w32_protect_fault(ta,16,0,0xC0000090u,0x401000);
         w32_protect_fault(ta,UINT32_MAX,0,0xE06D7363u,0x401000);
         w32_protect_fault(tb,3,0,0x80000003u,0x401000);
@@ -2830,10 +2873,10 @@ static void test_exe_cache(void)
         snprintf(want,sizeof(want),"[win32] protect pid=%u category=exception suppressed",a->pid);
         CHECK(!strcmp(klog_text,want) && a->w32->diagnostics->protect_faults==129);
         unsigned fault_lines=klog_lines-lines;
-        CHECK(api_lines==256-3+1 && fault_lines==128-4+1);   /* 3 API and 4 exception records were logged above */
+        CHECK(api_lines==256-3+1 && fault_lines==128-4+1);   /* 3 API and 4 debug exception records were logged above */
         klog_format=false;
         printf("PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0, the SafeDisc process and its children only, "
-               "exceptions (vectors 1/3/13 int-2d privileged, debug raises; not #PF/#MF/C++), CreateProcess, budgets 256+128 api_lines=%u fault_lines=%u\n",
+               "exceptions (vectors 1/3/13 int-2d privileged, debug raises; not #MF/C++), CreateProcess, budgets 256+128 api_lines=%u fault_lines=%u\n",
                api_lines,fault_lines);
     }
     /* ntdll's HEADERS of the image path binds the retained entry, once. */
