@@ -59,6 +59,8 @@ static struct display_native_desktop native_list[DISPLAY_NATIVE_DESKTOP_MAX];
 static unsigned native_count;
 static uint16_t native_preferred;
 static uint32_t native_capacity;   /* largest native frame seen (fbdev's change window) */
+static uint32_t mode_programs;
+uint32_t display_present_mode_sets(void) { return mode_programs; }
 static bool power_native_desktop;
 /* The last native desktop set (or tried): a mode restored after the driver
  * struck it from its inventory (or unbound) goes to its firmware fallback,
@@ -122,6 +124,7 @@ static int kms_set_guarded(uint16_t id,uint32_t rate)
 {
     struct display_binding_ref ref;
     if (!kms_enter(&ref)) return -EBUSY;
+    mode_programs++;
     int e=kms->set(id,rate);
     kms_leave(&ref);
     return e;
@@ -611,6 +614,7 @@ static int native_set(const struct display_native_desktop *n,struct fb_device *o
     if (!native_enter(&ref)) return -EBUSY;
     memset(out,0,sizeof(*out));
     native_last=*n;
+    mode_programs++;
     int e=p->desktop_set(n->id,out);
     native_exit(&ref);
     if (e) { native_provider=0; return e; } /* the firmware mode is back */
@@ -685,8 +689,8 @@ static int apply(uint16_t id, struct fb_device *out)
         const struct ciuki_boot_display_mode *m=listed(id);uint8_t timing[59];
         if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
             !vbe_timing_edid(g_boot.edid,m->width,m->height,rate,timing))return -EOPNOTSUPP;
-        e=biosvm_video_switch_timing(id,timing,info,&rate);
-    } else e=biosvm_video_switch(id, info);
+        mode_programs++;e=biosvm_video_switch_timing(id,timing,info,&rate);
+    } else { mode_programs++;e=biosvm_video_switch(id, info); }
     if (e) return mode_failure(id,"bios-switch",e);
     e=fbdev_mode_decode(id, info, out);
     if (e) return mode_failure(id,"mode-decode",e);
@@ -1096,9 +1100,12 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     if (same_layout && !delegated && !present_provider)
         return refuse(id, 0);
     const struct display_mode_provider *provider=present_provider;
-    bool returning=provider!=0;
-    if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
-    if (!returning && delegated && !requested_refresh && !kms_attached && !kms_returned) {
+    bool returning=provider && id==present_previous.mode_id;
+    bool retarget=provider && !returning && delegated;
+    if (provider && !returning && !retarget) return refuse(id,-EBUSY);
+    if (retarget && !provider->set_mode) return refuse(id,-EOPNOTSUPP);
+    if (retarget && same_layout && id==f->mode_id) return refuse(id,fbdev_present_black());
+    if (!returning && !retarget && delegated && !requested_refresh && !kms_attached && !kms_returned) {
         int binding=display_driver_mode_bind(f,&provider);
         if (binding && !same_layout) return refuse(id,binding);
         if (binding) provider=0; /* reuse software scanout, through the clear below */
@@ -1144,7 +1151,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     /* fx-m64true: a desktop mode the driver sets itself (no INT 10h). */
     bool native_target=!kms_mode && !provider && native_find(id);
     const char *path = kms_mode ? "kms-randr" : native_target ? "native-desktop" : !provider ? "firmware-vbe" :
-        returning ? "native-return" : "native-driver";
+        returning ? "native-return" : retarget ? "native-switch" : "native-driver";
     switching = true;
     /* fx-hlshell: the phases of this transition, for one cost record (T23
      * boot 141: a game-to-menu switch spent 272 ms in the desktop's restore
@@ -1152,7 +1159,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     uint64_t cost_start=g_ticks,cost_begin=cost_start,cost_provider=cost_start,cost_clear=cost_start;
     bool return_window=false; /* fx-modeset round 2: provider->return_open is open */
     previous = *fbdev_get();previous_refresh=current_refresh_request;
-    if(provider && !returning) {
+    if(provider && !returning && !retarget) {
         present_previous=previous;
         present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
     }
@@ -1173,6 +1180,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         e=fbdev_change_begin();
         if (!e) {
             e=kms->mode(kms->ctx,&kms_target);
+            mode_programs++;
             kms_modes++;
             if (e && !fbdev_native_attached()) { kms_attached=false; kms_latched=true; }
             klog("[display] kms_mode provider=%s mode=%u %ux%ux%u result=%d attached=%u modes=%u",kms->id,id,
@@ -1186,6 +1194,16 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         e = change_begin_firmware(fbdev_change_begin,true);
     }
     cost_begin=cost_provider=cost_clear=g_ticks;
+    if (!e && delegated && !kms_mode && (!kms_attached || provider) &&
+        (!retarget || previous.phys==present_previous.phys)) {
+        uint32_t bytes=m->pitch*m->height;
+        if (retarget && previous.phys==present_previous.phys && bytes<present_previous.size)
+            bytes=present_previous.size;
+        /* Blank every row the next packed mode can scan before its setter
+         * can unblank the CRTC, including rows outside the old small mode. */
+        struct fb_device neutral={.width=m->width,.height=m->height,.pitch=m->pitch,.bpp=m->bpp};
+        e=fbdev_change_reserve(bytes,&neutral,retarget);
+    }
     /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a KMS provider keeps
      * its module across a hand-back (as Linux keeps it across a VT switch).
      * A present lease's mode may give the lease's 3D to the 2D owner the
@@ -1209,7 +1227,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             e=apply(id,&next);
             if (e) restore();
         } else if (returning) {
-            e=provider->end();
+            mode_programs++;e=provider->end();
             if (return_window) { provider->return_open(false); return_window=false; }
             if (!e) e=fbdev_change_commit(&present_previous);
             if (!e) {current_refresh=present_refresh_actual;current_refresh_request=present_refresh_request;}
@@ -1217,7 +1235,12 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             provider->complete(!e);
             if (!e) present_provider=0;
         } else {
-            e=provider->begin(id);
+            /* set_mode retains the provider's original desktop snapshot.
+             * No end/complete or desktop publication between app modes. */
+            if (!e) {
+                mode_programs++;
+                e=retarget ? provider->set_mode(id) : provider->begin(id);
+            }
             if (e==-EOPNOTSUPP) {
                 /* The provider refused this head (a flat panel: fx-biosvm
                  * amendment 1) before touching scanout: the video BIOS sets it. */
@@ -1376,12 +1399,19 @@ static uint32_t delegated_refresh;
 int display_set_for_present(struct process *p,uint16_t id,bool delegated)
 {
     if(!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p))return refuse(id,-EPERM);
+    /* A new exclusive request supersedes a pending return repaint. Requiring
+     * that desktop frame first would introduce the seam again, including
+     * after a transient entry failure that cleared the old picture. */
+    bool repaint=delegated && awaiting_present_frame && awaiting_frame &&
+        !switching && !check_display && !grants_display_busy();
+    if(repaint)awaiting_frame=false;
     bool captured=delegated && !delegated_saved;
     if(captured){delegated_mode=fbdev_get()->mode_id;delegated_refresh=current_refresh_request;delegated_saved=true;}
     bool returning=delegated && delegated_saved && id==delegated_mode;
     uint32_t request=requested_refresh;
     if(returning)requested_refresh=delegated_refresh;
     int e=display_set_impl(p,id,delegated);requested_refresh=request;
+    if(e && repaint && !awaiting_frame)awaiting_frame=true;
     if((!e && returning) || (e && captured))delegated_saved=false;
     return e;
 }

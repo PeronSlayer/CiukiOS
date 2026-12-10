@@ -921,6 +921,10 @@ struct desktop {
     unsigned v3_cursor_id, v3_cursor_slot, v3_cursor_hidden;
     uint32_t v3_lease_window, v3_lease_generation, v3_lease_state, v3_lease_pid;
     unsigned v3_lease_composed; /* desktop presents in the held CDS mode */
+    uint64_t v3_mode_hold_until; /* black, still fenced; never extended by polling */
+    unsigned v3_mode_released; /* explicit release/destruction, no tuple to resume */
+    unsigned v3_mode_black_pending; /* admitted frame must finish before the clear */
+    uint32_t v3_transition_sets;
     unsigned v3_lease_cds; /* CDS policy survives the one-time focus handoff */
     int (*v3_present_pause)(struct desktop *, int pause);
     uint32_t v3_lease_drawable; /* actual window after the private CDS handoff */
@@ -2082,6 +2086,8 @@ static inline void desk_sound(struct desktop *d, unsigned e)
 void desk_init(struct desktop *, const struct desk_ops *, uint32_t, uint32_t);
 int desk_v3_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_v3_revoke(struct desktop *);
+int desk_v3_mode_hold(struct desktop *, int released);
+void desk_lease_pointer_retire(struct desktop *);
 void desk_display_recovery_poll(struct desktop *);
 int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);

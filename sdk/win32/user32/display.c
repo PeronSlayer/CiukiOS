@@ -51,7 +51,9 @@ struct cached {
 static struct cached cached[U32_WINDOWS];
 static struct {
   BOOL active, changing;
+  BOOL registry_valid;
   DWORD width, height, bpp;
+  DWORD registry_width, registry_height, registry_bpp;
   HWND carrier;
 } cds_mode;
 /* fx-hltrain: the full-screen mode as one published word (bit 31 active,
@@ -508,6 +510,7 @@ int32_t W32API w32_user_display_clip(uintptr_t hwnd, RECT *out, DWORD *count) {
  * window that probes extensions) never qualifies, so it never changes the
  * display mode. */
 static BOOL display_query(struct ciuki_display_info *d);
+static void registry_capture(void);
 BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   if (!w || w->lease_failed || w->parent || w->destroying || (w->style & WS_CAPTION) ||
       !(w->style & WS_POPUP))
@@ -532,6 +535,7 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     return DD_INVALID;
   }
   if (cds_mode.changing && w->handle != cds_mode.carrier) return DD_EXCLUSIVE;
+  registry_capture();
   struct u32_window *carrier = u32_window(cds_mode.carrier);
   if (cds_mode.active && carrier && carrier != w && carrier->lease.active) {
     if (width == cds_mode.width && height == cds_mode.height && bpp == cds_mode.bpp) {
@@ -2349,6 +2353,13 @@ static BOOL mode_valid(const struct ciuki_display_info *d, DWORD w, DWORD h, DWO
 static DWORD desktop_bpp(const struct ciuki_display_info *d) {
   return d->bpp == 8 || d->bpp == 16 ? d->bpp : 32;
 }
+static void registry_capture(void) {
+  if(cds_mode.registry_valid)return;
+  struct ciuki_display_info d;
+  if(!display_query(&d))return;
+  cds_mode.registry_width=d.width;cds_mode.registry_height=d.height;cds_mode.registry_bpp=desktop_bpp(&d);
+  cds_mode.registry_valid=1;
+}
 static void cds_release(void) {
   BOOL changing = cds_mode.changing;
   cds_mode.changing = 1; /* u32_wire drops USER: exclude CDS until all leases are cleared */
@@ -2388,15 +2399,17 @@ static void cds_release(void) {
 static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, DWORD flags) {
   U32_GUARD;
   if (cds_mode.changing) { display_record("cds-changing",0,0,0,0,DISP_FAILED,0); return DISP_FAILED; }
-  struct u32_window *owner = u32_window(cds_mode.carrier);
-  if (owner && owner->tid != u32_tid()) { display_record("cds-thread",owner->handle,0,0,0,DISP_FAILED,0); return DISP_FAILED; }
   if (flags & ~(CDS_PERSIST_ | CDS_TEST_ | CDS_FULLSCREEN_ | CDS_RESET_))
     { display_record("cds-flags",0,0,0,0,DISP_BADFLAGS,flags); return DISP_BADFLAGS; }
   if ((flags & CDS_FULLSCREEN_) && (flags & CDS_UPDATEREGISTRY_))
     { display_record("cds-flags",0,0,0,0,DISP_BADFLAGS,flags); return DISP_BADFLAGS; }
   if (!dm) {
-    if (!(flags & CDS_TEST_))
+    BOOL changed=cds_mode.active;
+    if (!(flags & CDS_TEST_)) {
       cds_release();
+      if (changed) SendNotifyMessageA((HWND)(uintptr_t)0xffff,0x7e,cds_mode.registry_bpp,
+          (LPARAM)(cds_mode.registry_height<<16|cds_mode.registry_width));
+    }
     display_record("cds-restore",0,0,0,0,DISP_SUCCESSFUL,0);
     return DISP_SUCCESSFUL;
   }
@@ -2428,20 +2441,33 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   if (!(flags & CDS_RESET_) && cds_mode.active && old && old->lease.active && cds_mode.width == w &&
       cds_mode.height == h && cds_mode.bpp == bpp) return DISP_SUCCESSFUL;
   cds_mode.changing = 1;
-  cds_release();
+  /* Reuse the private carrier across real mode changes. Destroying it first
+   * briefly activates an unrelated window and used to restore the desktop. */
+  HWND carrier=old && old->tid==u32_tid() ? old->handle : 0;
+  HWND retired=old && !carrier ? old->handle : 0;
+  if (carrier && (flags & CDS_RESET_)) release_window(old);
+  registry_capture();
   HWND previous = GetForegroundWindow();
-  HWND carrier = CreateWindowExA(WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP | WS_VISIBLE,
+  if (!carrier) carrier = CreateWindowExA(WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP | WS_VISIBLE,
                                   -8192, -8192, 32, 32, 0, 0, 0, 0);
   cds_mode.carrier = carrier;
   struct dd_lease lease = {0};
   const char *stage="cds-create";
   BOOL ok=carrier!=0;
   if (ok) { stage="cds-activate"; ok=SetForegroundWindow(carrier); }
+  if (ok && retired) {
+    /* CDS belongs to the process. A different GUI thread makes its own
+     * private carrier and activates it before retiring the previous one. */
+    old=u32_window(retired);
+    if(old){release_window(old);if(u32_window(retired)==old && !old->destroying)u32_destroy(old,U32_TEARDOWN);}
+  }
   if (ok) { stage="cds-lease"; ok=!w32_user_display_lease((uintptr_t)carrier,w,h,bpp,&lease) && lease.active; }
   display_record(ok ? "cds-ready" : stage,carrier,w,h,bpp,ok ? DISP_SUCCESSFUL : DISP_FAILED,ok ? 0 : GetLastError());
   if (!ok) {
     if (carrier) DestroyWindow(carrier);
     cds_mode.carrier = 0;
+    cds_mode.active = 0;
+    cds_publish();
     if (previous && IsWindow(previous)) SetForegroundWindow(previous);
     cds_mode.changing = 0;
     return DISP_FAILED;
@@ -2453,13 +2479,31 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   cds_mode.bpp = bpp;
   cds_publish();
   cds_mode.changing = 0;
+  SendNotifyMessageA((HWND)(uintptr_t)0xffff,0x7e /* WM_DISPLAYCHANGE */,bpp,(LPARAM)(h<<16|w));
   return DISP_SUCCESSFUL;
 }
+static LONG change_call(const char *api, const uint8_t *dm, const struct devmode_layout *l,
+                        DWORD flags, uintptr_t caller) {
+  extern int wsprintfA(char *,const char *,...);
+  char line[240];
+  DWORD saved=GetLastError();
+  wsprintfA(line,"[user32] display-call api=%s flags=%u null=%u caller=%u tick_ms=%u phase=request",
+      api,flags,!dm,(DWORD)caller,GetTickCount());
+  u32_debug_line(line);
+  SetLastError(saved);
+  LONG result=change_settings(dm,l,flags);
+  saved=GetLastError();
+  wsprintfA(line,"[user32] display-call api=%s flags=%u null=%u caller=%u result=%d tick_ms=%u phase=return",
+      api,flags,!dm,(DWORD)caller,result,GetTickCount());
+  u32_debug_line(line);
+  SetLastError(saved);
+  return result;
+}
 LONG W32API ChangeDisplaySettingsA(void *dm, DWORD flags) {
-  return change_settings(dm, &devmode_a, flags);
+  return change_call("ChangeDisplaySettingsA",dm,&devmode_a,flags,(uintptr_t)__builtin_return_address(0));
 }
 LONG W32API ChangeDisplaySettingsW(void *dm, DWORD flags) {
-  return change_settings(dm, &devmode_w, flags);
+  return change_call("ChangeDisplaySettingsW",dm,&devmode_w,flags,(uintptr_t)__builtin_return_address(0));
 }
 static BOOL display_name(const WCHAR *name) {
   if (!name || !*name) return 1;
@@ -2475,7 +2519,7 @@ static BOOL display_name(const WCHAR *name) {
 LONG W32API ChangeDisplaySettingsExW(const WCHAR *device, void *dm, HWND hwnd,
                                      DWORD flags, void *reserved) {
   if (!display_name(device) || hwnd || reserved) return DISP_BADPARAM;
-  return change_settings(dm, &devmode_w, flags);
+  return change_call("ChangeDisplaySettingsExW",dm,&devmode_w,flags,(uintptr_t)__builtin_return_address(0));
 }
 /* Value-only display query for gdi32 GetDeviceCaps (HORZRES, VERTRES,
  * BITSPIXEL of display DCs): width, height and bits per pixel of the

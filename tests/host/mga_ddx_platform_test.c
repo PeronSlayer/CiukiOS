@@ -22,6 +22,8 @@ static uint8_t bios[0x20000];
 #define P2V(p) ((void)(p),bios)
 #include "../../src/kernel/drivers/video/matrox/ddx.c"
 static struct resource resources[64];
+static const struct fb_device *stopped_scanout;
+const struct fb_device *fbdev_get(void){return stopped_scanout;}
 static unsigned claim_count,fail_claim,fail_activate,revokes;
 static bool fail_vga_map;
 static void *fail_map;
@@ -329,6 +331,18 @@ int main(void)
         for(unsigned i=1;i<=claim_count;i++)assert(resources[i].state==RS_RELEASED || !resources[i].generation);
         assert(matrox_ddx_modes.write(0,row,4)==-EIO);
         assert(matrox_ddx_modes.set_mode(0x111)==-EOPNOTSUPP);
+        /* A common stopped transaction supplies a fresh framebuffer
+         * generation; retain the desktop snapshot over both replacements. */
+        struct fb_device stopped=app;stopped.present=false;stopped.handle=0;
+        stopped.generation=8;stopped.size=fb.size;resources[0].generation=8;
+        stopped_scanout=&stopped;
+        assert(!matrox_ddx_modes.set_mode(0x111));
+        assert(!matrox_ddx_modes.publish(&stopped) && stopped.width==640);
+        stopped.present=false;stopped.handle=0;stopped.generation=9;stopped.size=fb.size;
+        resources[0].generation=9;
+        assert(!matrox_ddx_modes.set_mode(0x114));
+        assert(!matrox_ddx_modes.publish(&app) && app.width==800);
+        app.present=true;stopped_scanout=NULL;resources[0].generation=fb.generation;
         memset(&engine,0,sizeof(engine));
         struct fb_device wrong=app;wrong.width=640;
         writes=chip.writes;

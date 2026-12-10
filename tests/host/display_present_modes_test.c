@@ -93,7 +93,9 @@ static void lease(uint16_t mode)
     struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,
         .mode=mode,.scale=1,.surface={640,480,2560,640*480*4,CIUKI_PRESENT_XRGB8888}};
     uint32_t before=fbdev_get()->generation;
-    assert(!w32_display_call(&thread,&a) && !a.error && a.result && a.token && a.generation);
+    assert(!w32_display_call(&thread,&a));
+    if(a.error)fprintf(stderr,"lease mode=%x error=%u path=%s failure=%s\n",mode,a.error,mode_paths,mode_failure_record);
+    assert(!a.error && a.result && a.token && a.generation);
     assert(display_present_active() && suspended && fbdev_get()->present);
     assert(frame_black()); /* neutral before the client can present */
     /* fx-gamecursor: the granting desktop's cursor requests on the lease's generation only. */

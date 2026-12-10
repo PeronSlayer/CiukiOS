@@ -664,8 +664,17 @@ static int mode_begin(uint16_t id)
 }
 static int mode_set(uint16_t id)
 {
+    if(mode_published){
+        const struct fb_device *f=fbdev_get();
+        if(!f || f->phys!=mode_desktop.phys)return -EIO;
+        mode_desktop.handle=f->handle;mode_desktop.generation=f->generation;
+        mode_published=false;
+    }
     if(!r128_ddx_leased() || mode_published)return -EIO;
-    linear_mode=0;int e=mode_enter(id);if(!e)linear_mode=id;return e;
+    linear_mode=0;int e=mode_enter(id);
+    if(!e && !linear)linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,mode_desktop.phys,DOS_VBE_LEGACY_BYTES);
+    if(!e && !linear)e=-ENOMEM;
+    if(!e)linear_mode=id;return e;
 }
 static int mode_end(void)
 {

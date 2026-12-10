@@ -4,6 +4,26 @@
 #include <ciuki/abi.h>
 #include <w32/shims.h>
 static struct dd_device *exclusive;
+/* API attribution, once per call, never in the presentation loop. */
+static void mode_call(struct dd_device *d,const char *api,DWORD w,DWORD h,DWORD bpp,
+                      DWORD flags,DWORD refresh,uintptr_t caller,uintptr_t window) {
+  const struct w32_services *s=w32_get_services();
+  if (!s || !s->diagnostic) return;
+  char line[240],*p=line;
+  const char *names[]={"[ddraw] display-call api=", " hwnd=", " width=", " height=", " bpp=",
+                       " flags=", " refresh=", " coop=", " caller="};
+  DWORD values[]={(DWORD)window,w,h,bpp,flags,refresh,d->coop,(DWORD)caller};
+  for (unsigned i=0;i<9;i++) {
+    for (const char *q=names[i];*q && p<line+sizeof(line)-1;q++) *p++=*q;
+    if (!i) { for (const char *q=api;*q && p<line+sizeof(line)-1;q++) *p++=*q; }
+    else {
+      char digits[10];unsigned n=0;DWORD v=values[i-1];
+      do {digits[n++]=(char)('0'+v%10);v/=10;} while(v);
+      while(n && p<line+sizeof(line)-1) *p++=digits[--n];
+    }
+  }
+  *p=0;s->diagnostic(s->opaque,"info","ddraw.dll",line);
+}
 static DDRESULT dd_com_board_initialize(struct dd_device *, const DDGUID *);
 /* fx-hlplay round 5: the 16-bit layout a lease of WxH gets. The ranks are
  * those of present_abi.h ciuki_present_choose_mode, the chooser the desktop
@@ -436,6 +456,7 @@ static DDRESULT API restore_mode(DD *c) {
   GUARD;
   DEVICE_READY(c);
   struct dd_device *d = c->owner;
+  mode_call(d,"RestoreDisplayMode",0,0,0,0,0,(uintptr_t)__builtin_return_address(0),d->hwnd);
   if (!(d->coop & DDSCL_EXCLUSIVE))
     return DDERR_NOEXCLUSIVEMODE;
   if (dd_backend->release)
@@ -450,6 +471,7 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   GUARD;
   DEVICE_READY(c);
   struct dd_device *d = c->owner;
+  mode_call(d,"SetCooperativeLevel",0,0,0,flags,0,(uintptr_t)__builtin_return_address(0),hwnd);
   const DWORD allowed = DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_NORMAL |
                         DDSCL_ALLOWREBOOT | DDSCL_NOWINDOWCHANGES |
                         DDSCL_ALLOWMODEX | DDSCL_FPUSETUP | DDSCL_FPUPRESERVE;
@@ -513,6 +535,7 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   GUARD;
   DEVICE_READY(c);
   struct dd_device *d = c->owner;
+  mode_call(d,"SetDisplayMode",w,h,bpp,flags,refresh,(uintptr_t)__builtin_return_address(0),d->hwnd);
   if (!(d->coop & DDSCL_EXCLUSIVE))
     return DDERR_NOEXCLUSIVEMODE;
   if (flags || (refresh && refresh != 60) || !mode_supported(d, w, h, bpp))

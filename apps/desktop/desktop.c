@@ -317,6 +317,8 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
     uint64_t wait=input_pending ? 0 : UINT64_MAX;
     unsigned reason=PAUSE_FRAME;
     pause_reason=input_pending ? PAUSE_INPUT : PAUSE_IDLE;
+    if (d->v3_mode_hold_until) loop_deadline(now,d->v3_mode_hold_until,&wait);
+    if (d->v3_mode_black_pending) loop_deadline(now,now+DESK_FRAME_NS,&wait);
     /* fx-t26 review: a contended mailbox is retried within the frame, not
      * every millisecond. The desktop's threads share one CPU reservation
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
@@ -6836,6 +6838,11 @@ int main(int argc, char **argv)
         if ((d->v3_lease_state==1 && !d->v3_lease_composed)) desk_lease_pointer_turn(d);
         if (d->workload_trace) desk_trace_idle(d);
         uint64_t sleep_now=monotonic();
+        if (d->v3_mode_hold_until && (d->v3_mode_black_pending || sleep_now>=d->v3_mode_hold_until)) {
+            d->now_ns=sleep_now;
+            desk_v3_present_update(d);
+            sleep_now=monotonic();
+        }
         if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;

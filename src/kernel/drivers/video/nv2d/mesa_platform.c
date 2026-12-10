@@ -990,7 +990,7 @@ static int native_prepare(const struct fb_device *f, uint16_t id)
     native.prepared=true;
     return 0;
 }
-static int native_set(uint16_t id)
+static int native_set_impl(uint16_t id)
 {
     const struct dos_video_mode *m=dos_video_mode(id);
     if (!platform.native || !native.nv || platform.lost || native.published) return -ENODEV;
@@ -1004,6 +1004,20 @@ static int native_set(uint16_t id)
     }
     if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
     return e;
+}
+static int native_switch_serialized(void *arg)
+{
+    if (platform.consumer || platform.probing || platform.stopping ||
+        __atomic_exchange_n(&platform.binding,true,__ATOMIC_ACQ_REL)) return -EBUSY;
+    int e=nv2d_mesa_native_reclaim();
+    if (!e) e=nv_mesa_kms_cpu(native.nv,1,&native.scanout);
+    if (!e) { native.published=false; e=native_set_impl((uint16_t)(uintptr_t)arg); }
+    __atomic_store_n(&platform.binding,false,__ATOMIC_RELEASE);
+    return e;
+}
+static int native_set(uint16_t id)
+{
+    return native.published ? w32_render3d_locked(native_switch_serialized,(void *)(uintptr_t)id) : native_set_impl(id);
 }
 /* Publish original monitor/platform facts through the native driver's
  * ordinary diagnostics. Read once at bind, outside the frame hot path;

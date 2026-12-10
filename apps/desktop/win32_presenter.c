@@ -24,6 +24,12 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
     struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},
         .action=acquire ? W32_DISPLAY_GRANT : W32_DISPLAY_REVOKE,.pid=pid};
     if (acquire) {
+        /* A replacement authenticates the old tuple. The kernel retains the
+         * original desktop mode and never resumes desktop presentation. */
+        if (d->v3_lease_state==1 && d->v3_lease_pid==pid) {
+            a.token=d->v3_lease_tuple.token;
+            a.generation=d->v3_lease_tuple.generation;
+        }
         if (!w || !h || w>2048 || h>2048 || (bpp!=8 && bpp!=16 && bpp!=32)) return -EINVAL;
         a.mode=(uint32_t)mode;
         a.surface=(struct ciuki_present_surface){w,h,w*(bpp/8),w*h*(bpp/8),
@@ -37,6 +43,7 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
         if (!a.token || !a.generation) return -EACCES;
     }
     uint32_t status=desk_w32_record(&a,sizeof(a));
+    d->v3_transition_sets=a.count;
     int error=status ? ((int32_t)status<0 && status>=(uint32_t)-4095 ? (int32_t)status : -EIO) :
         a.error ? -(int)a.error : a.result ? 0 : -EIO;
     /* Teardown, DOS takeover or the first-frame watchdog may already have
@@ -76,7 +83,7 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
 int ciuki_win32_presenter_pause(struct desktop *d, int pause)
 {
     struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},
-        .action=W32_DISPLAY_COMPOSE,.pid=d->v3_lease_pid,.first=!!pause,
+        .action=W32_DISPLAY_COMPOSE,.pid=d->v3_lease_pid,.first=(uint32_t)pause,
         .token=d->v3_lease_tuple.token,.generation=d->v3_lease_tuple.generation};
     uint32_t status=desk_w32_record(&a,sizeof(a));
     return status ? ((int32_t)status<0 && status>=(uint32_t)-4095 ? (int32_t)status : -EIO) :

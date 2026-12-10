@@ -2,7 +2,9 @@
  * Actual core/display.c + fbdev.c + native provider + Mesa owner/dispatcher.
  * Registry, MMIO, scheduler and the original-driver seam are models. */
 #define main display_regression_main
+#define vmm_release_mmio display_fixture_release_mmio
 #include "display_test.c"
+#undef vmm_release_mmio
 #undef main
 #include "src/kernel/drivers/video/nv2d/mesa_native.h"
 #include "src/kernel/drivers/video/render3d.h"

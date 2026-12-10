@@ -879,10 +879,18 @@ static int mode_begin(uint16_t number)
 }
 static int mode_set(uint16_t number)
 {
+    if(published){
+        const struct fb_device *f=fbdev_get();
+        if(!f || f->phys!=linear_phys)return -EIO;
+        frame_handle=f->handle;frame_generation=f->generation;
+        published=false;
+    }
     if(!engine.mode_lease || published)return -EIO;
     if(!frame_leased())return -EIO;
     linear_mode=0;
     int e=mode_enter(number);
+    if(!e && !linear)linear=vmm_replace_framebuffer(linear_window,MODE_WINDOW_BYTES,linear_phys,linear_bytes);
+    if(!e && !linear)e=-ENOMEM;
     if(e && e!=-EOPNOTSUPP)strikes++;
     return e;
 }

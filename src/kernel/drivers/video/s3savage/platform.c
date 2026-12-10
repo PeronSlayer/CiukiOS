@@ -648,8 +648,27 @@ int savage_display_begin(uint16_t id)
 int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
 {
     transaction_mode=id;
+    bool delegated=published;
+    /* A Win32 handover borrows the current stopped framebuffer. Keep the
+     * original desktop/SavedReg and the existing BIOS SwitchMode path. */
+    if(ddx && published && !away){
+        const struct fb_device *current=fbdev_get();
+        if(!current || current->phys!=desktop.phys)return -EIO;
+        lease_fb=*current;
+        int e=platform_claim();if(e)return e;
+        for(unsigned i=CURSOR;i<=COB;i++)if(resources[i].bytes){
+            e=xddx_claim(&resources[i],RES_MMIO,resources[i].physical,resources[i].bytes,"savage-ddx-switch");
+            if(!e && i==CURSOR)e=xddx_map(&resources[i],true);
+            if(e)return e;
+        }
+        published=false;
+    }
     if(!ddx || published || away || !platform_borrowed())return step("set-borrowed",-EIO);
     struct xddx_crtc_mode m;struct fb_device next;int e=step("set-tuple",platform_tuple(id,&next,&m));if(e)return e;
+    if(delegated){
+        if(next.bpp==8 && strikes8>=LEASE8_STRIKES)return -EOPNOTSUPP;
+        lease8=next.bpp==8;
+    }
     if(crtc){
         unsigned ht=crtc[0]|(unsigned)crtc[1]<<8,hs=crtc[2]|(unsigned)crtc[3]<<8,he=crtc[4]|(unsigned)crtc[5]<<8;
         unsigned vt=crtc[6]|(unsigned)crtc[7]<<8,vs=crtc[8]|(unsigned)crtc[9]<<8,ve=crtc[10]|(unsigned)crtc[11]<<8;

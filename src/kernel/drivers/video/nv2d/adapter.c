@@ -887,7 +887,23 @@ int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes)
         /* Aborted sleep preflight: reclaim already restored the same middle
          * slice. Revoke every temporary alias, then offer that slice again.
          * fbdev's new claim supplies a fresh generation as on first publish. */
-        if (phys != heap_hole_phys || bytes != heap_hole_bytes) return -EBUSY;
+        if (phys != heap_hole_phys || bytes != heap_hole_bytes) {
+            /* A retained KMS session allocated a new, zeroed scanout BO.
+             * Its caller drained writers/CPU maps. Join the reclaimed old
+             * split atomically, then partition around the new front below. */
+            int e=0;
+            for(unsigned i=0;i<3 && !e;i++)if(heap_parts[i]>=0)
+                e=registry_quiesce(heap_parts[i],heap_part_generations[i],heap_unused);
+            int joined=-1;gen_t generation=0;
+            if(!e)e=registry_mmio_join(heap_parts,heap_part_generations,&joined,&generation);
+            if(e)return e;
+            heap_claim=joined;heap_generation=generation;heap_split=false;
+            heap_hole_phys=heap_hole_bytes=0;
+            e=registry_activate(heap_claim,heap_generation);
+            if(e)return e;
+        }
+    }
+    if (heap_split) {
         int e = registry_quiesce(heap_claim, heap_generation, heap_unused);
         for (unsigned i = 0; i < 3 && !e; i++) if (i != 1 && heap_parts[i] >= 0) {
             const struct resource *r = registry_get((unsigned)heap_parts[i]);

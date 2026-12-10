@@ -416,7 +416,14 @@ int registry_release(int h, uint32_t g) { assert(registry_valid(h, g) && resourc
  * hand-over/hand-back through the display transaction. */
 #ifndef DISPLAY_TEST_KMS
 int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
-{ (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EOPNOTSUPP; }
+{
+    if(strcmp(o,"fbdev"))return -EOPNOTSUPP;
+    assert(h>=0 && (unsigned)h<resource_count && resources[h].generation==g && resources[h].state==RS_QUIESCING);
+    for(unsigned i=0;i<resource_count;i++)if(i!=(unsigned)h && resources[i].type==RES_MMIO &&
+        resources[i].state!=RS_RELEASED && s<resources[i].end && resources[i].start<e)return -EBUSY;
+    resources[h].start=s;resources[h].end=e;resources[h].generation=++generation;
+    resources[h].state=RS_CLAIMED;*next=resources[h].generation;return 0;
+}
 /* fbdev.c's native publication (unreachable here: the view below is refused)
  * names gen_alloc. The present-mode includers (display_present_modes_test.c,
  * display_present_frames_test.c, display_capture_system_test.c) define their

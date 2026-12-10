@@ -870,6 +870,8 @@ _Static_assert(CIUKI_PRESENT2D_OFFSCREEN==1u,"resident OFFSCREEN");
 _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 /* fx-glwindow: the desktop's GPU window regions (W32_DISPLAY_DRAWABLE). */
 _Static_assert(W32_DISPLAY_COMPOSE == 8u, "fx-u13glerror composition action");
+_Static_assert(W32_DISPLAY_BLACK == 2u, "fx-modeseam neutral handover");
+_Static_assert(W32_DISPLAY_GRACE_MS == 1500u, "fx-modeseam bounded handover");
 _Static_assert(W32_DISPLAY_DRAWABLE == 7u, "fx-glwindow drawable action");
 _Static_assert(CIUKI_DRAWABLE_VERSION == 1u && CIUKI_DRAWABLE_BOXES == 32u && CIUKI_DRAWABLE_DESTROY == 1u, "fx-glwindow drawable constants");
 _Static_assert(sizeof(struct ciuki_drawable_box) == 16u && _Alignof(struct ciuki_drawable_box) == 4u, "drawable box size");

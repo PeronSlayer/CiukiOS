@@ -735,6 +735,7 @@ static void provider(void)
 {
     setup();
     CHECK(display_driver_bind(&device) == &mach64_driver);
+    struct fb_device desktop_frame=device;
     device.size = 8u << 20; /* fbdev's whole-aperture lease while the desktop is away */
     resources[0].end = device.phys + device.size; reservation = resources[0];
     CHECK(mode_adapter(&pci));
@@ -752,6 +753,17 @@ static void provider(void)
     CHECK(!provider_write(1280, bytes, 4) && !memcmp(fx_vram() + 1280, bytes, 4));
     struct display_lfb lfb;
     CHECK(!provider_lfb(&lfb) && lfb.width == 640 && lfb.pitch == 1280 && lfb.bpp == 16 && lfb.physical == device.phys);
+    struct fb_device seam;
+    CHECK(!provider_publish(&seam));
+    device=seam;device.handle=0;device.generation=91;
+    resources[0].generation=91;resources[0].state=RS_QUIESCING;
+    resources[0].end=device.phys+(8u<<20);reservation=resources[0];
+    CHECK(!provider_set_mode(0x114) && !provider_publish(&seam) && seam.width==800);
+    device=seam;device.handle=0;device.generation=92;
+    resources[0].generation=92;resources[0].state=RS_QUIESCING;
+    resources[0].end=device.phys+(8u<<20);reservation=resources[0];
+    CHECK(!provider_set_mode(0x111));
+    puts("PASS fx-modeseam Mach64 published lease: current stopped generations, 640 -> 800 -> 640, original desktop restored only at end");
     /* the application switches to 640x480x8 */
     CHECK(!provider_set_mode(0x101));
     CHECK(logged("phase=enter mode=101 640x480x8 result=0"));
@@ -764,6 +776,8 @@ static void provider(void)
     CHECK(fx_picture_kept() && leases_released());
     provider_complete(true);
     /* the shell's next driver start keeps that picture */
+    device=desktop_frame; /* the common transaction commits the saved desktop */
+    device.generation=++resources[0].generation;
     resources[0].state = RS_ACTIVE; device.size = 2048 * 768; resources[0].end = device.phys + device.size;
     reservation = resources[0];
     fx_clear_events(); line_count = 0; accel_initializing = true; acceleration = 0;

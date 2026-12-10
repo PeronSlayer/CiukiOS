@@ -51,6 +51,8 @@ int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */
 int display_set_for_present(struct process *, uint16_t mode, bool delegated);
+/* Count actual mode-programming calls, including a failed call and recovery. */
+uint32_t display_present_mode_sets(void) __attribute__((weak));
 /* Return 0 after qualified firmware/safe/text recovery, error if still unsafe. */
 int display_recover_for_present(struct process *, uint16_t mode);
 /* fx-q3front: the kernel's own lease return (revoke): the same mode set or
