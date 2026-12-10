@@ -1623,55 +1623,84 @@ void ua_cancel_pins(struct uaddr *u, const struct task *task)
  * other task's prepared pin on it: such a pin debited that frame
  * (ua_unpin retires the debit through the current PTE), so the private
  * copy must not replace it under the pin. A fault's lease (prepared_end 0)
- * debits nothing and is not waited for; it waits for this pin instead. */
+ * debits nothing and is not waited for; it waits for this pin instead.
+ * fx-safedisc round 9 (review H1): that wait never happens under the
+ * transaction pin. Every other holder of a mutation pin refuses an ordinary
+ * pin instead of waiting for it (pinned()), while an ordinary pin's holder
+ * may wait for a mutation pin (wait_metadata at the start of its next pin,
+ * an unmap's release): a mutation pin waiting for an ordinary pin closes
+ * that cycle. So the transaction is dropped (the pages made private so far
+ * stay private: memory only, as NT's copy-on-write copy), the task sleeps
+ * holding no pin of the range until the other pin is gone or the process
+ * is stopping, and the transaction starts again. Under the transaction pin
+ * only page-ins and frame waits remain (resolve_page, view_access): I/O-
+ * and reclaim-bounded, ended by a process stop where they loop, the waits
+ * every fault and pin of the range takes anyway. */
 extern int w32_view_private(struct uaddr *,uint32_t) __attribute__((weak));
-static int pin_wait_prepared(struct uaddr *u, const struct ua_pin *mine, uint32_t va)
+/* 1: another task's prepared pin covers VA; 0: none; -EBUSY: the caller's own. */
+static int pin_prepared_other(const struct uaddr *u, const struct ua_pin *mine, uint32_t va)
 {
-    for (;;) {
-        bool other=false;
-        for (const struct ua_pin *p=u->pins; p; p=p->next)
-            if (p!=mine && !p->mutation && va>=PAGE_ALIGN_DOWN(p->base) && va<p->prepared_end) {
-                if (p->task==g_current) return -EBUSY;
-                other=true;
-            }
-        if (!other) return 0;
-        if (!g_current || g_current->preempt_holds) return -EBUSY;
-        if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
-        task_sleep_ms(1);
-    }
+    int other=0;
+    for (const struct ua_pin *p=u->pins; p; p=p->next)
+        if (p!=mine && !p->mutation && va>=PAGE_ALIGN_DOWN(p->base) && va<p->prepared_end) {
+            if (p->task==g_current) return -EBUSY;
+            other=1;
+        }
+    return other;
 }
 int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes)
 {
     if (!u->win32 || !bytes || base<CIUKI_W32_LOW || base>=CIUKI_MAIN_STACK_LIMIT ||
         bytes>CIUKI_MAIN_STACK_LIMIT-base) return -EFAULT;
-    int err=wait_metadata(u,base,base+bytes);
-    if (err) return err;
-    *pin=(struct ua_pin){ .base=base, .end=base+bytes, .prepared_end=PAGE_ALIGN_DOWN(base),
-        .mutation=true, .task=g_current, .next=u->pins };
-    u->pins=pin;
-    for (uint32_t va=PAGE_ALIGN_DOWN(base); va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
-        struct ua_extent *e=ua_find(u,va);
-        if (!e || e->preparing || e->kind!=UA_W32) { err=-EFAULT; break; }
-        uint32_t *entry=pte(u,va,false);
-        bool owned=entry && (*entry&(PTE_OWN|PTE_SHARED))==PTE_OWN;
-        if (!object_area(e) && !owned) {
-            err=pin_wait_prepared(u,pin,va);
-            if (!err) err=w32_view_private ? w32_view_private(u,va) : -EFAULT;
+    for (;;) {
+        int err=wait_metadata(u,base,base+bytes);
+        if (err) return err;
+        *pin=(struct ua_pin){ .base=base, .end=base+bytes, .prepared_end=PAGE_ALIGN_DOWN(base),
+            .mutation=true, .task=g_current, .next=u->pins };
+        u->pins=pin;
+        bool blocked=false;
+        uint32_t va;
+        for (va=PAGE_ALIGN_DOWN(base); va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+            struct ua_extent *e=ua_find(u,va);
+            if (!e || e->preparing || e->kind!=UA_W32) { err=-EFAULT; break; }
+            /* fx-safedisc round 9 (review L3): this path writes with
+             * supervisor rights, so the area's own limits apply here: a
+             * kernel-owned (locked) area, and private memory whose maximum
+             * protection never allows a write, refuse. */
+            if (e->w32_locked || (object_area(e) && !(e->maximum&PROT_WRITE))) { err=-EACCES; break; }
+            uint32_t *entry=pte(u,va,false);
+            bool owned=entry && (*entry&(PTE_OWN|PTE_SHARED))==PTE_OWN;
+            if (!object_area(e) && !owned) {
+                int other=pin_prepared_other(u,pin,va);
+                if (other>0) { blocked=true; break; }
+                err=other;
+                if (!err) err=w32_view_private ? w32_view_private(u,va) : -EFAULT;
+            }
+            /* Supervisor write: breaks a zero or shared frame of private memory
+             * and dirties it; the extent's protection still decides PTE_W/P. */
+            if (!err) err=resolve_page(u,va,true,true);
+            entry=err ? 0 : pte(u,va,false);
+            if (!err && (!entry || (*entry&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN))) err=-EFAULT;
+            if (err) break;
+            struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*entry&~4095u):0;
+            if (d) d->pins++;
+            pin->prepared_end=va+PAGE_SIZE;
+            if (!(((va-PAGE_ALIGN_DOWN(base))/PAGE_SIZE+1)&15u)) kpreempt_point();
         }
-        /* Supervisor write: breaks a zero or shared frame of private memory
-         * and dirties it; the extent's protection still decides PTE_W/P. */
-        if (!err) err=resolve_page(u,va,true,true);
-        entry=err ? 0 : pte(u,va,false);
-        if (!err && (!entry || (*entry&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN))) err=-EFAULT;
-        if (err) break;
-        struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*entry&~4095u):0;
-        if (d) d->pins++;
-        pin->prepared_end=va+PAGE_SIZE;
-        if (!(((va-PAGE_ALIGN_DOWN(base))/PAGE_SIZE+1)&15u)) kpreempt_point();
+        pin->mutation=false; /* an ordinary pin: ua_unpin retires the prepared debits */
+        if (!err && !blocked) return 0;
+        ua_unpin(u,pin);
+        if (err) return err;
+        /* Another task's pin of VA: wait for it holding nothing here. */
+        for (;;) {
+            if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
+            if (!g_current || g_current->preempt_holds) return -EBUSY;
+            task_sleep_ms(1);
+            int other=pin_prepared_other(u,0,va);
+            if (other<0) return other;
+            if (!other) break;
+        }
     }
-    pin->mutation=false; /* an ordinary pin: ua_unpin retires the prepared debits */
-    if (err) ua_unpin(u,pin);
-    return err;
 }
 int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes)
 {

@@ -374,24 +374,27 @@ int w32_view_access(struct uaddr *u, uint32_t va, bool write) { return view_acce
  * copy of the page (KERNEL32 makes it PAGE_EXECUTE_WRITECOPY for the write,
  * MiSetProtectionOnSection); here the page takes its copy-on-write credit,
  * committed now when the view never had one (an image page without write
- * permission), and keeps the extent's protection. A busy view (paging,
- * unmap, a protection change) is waited out; a shared, non-COW view is
- * refused (-EACCES): Windows would turn the page into PAGE_WRITECOPY. */
+ * permission), and keeps the extent's protection. A shared, non-COW view is
+ * refused (-EACCES): Windows would turn the page into PAGE_WRITECOPY.
+ * fx-safedisc round 9 (review H1): this runs under ua_pin_private's mutation
+ * pin and never sleeps. v->busy means only that the view is being unmapped
+ * (unmap_view; paging and protection changes raise v->active, which
+ * view_access does not wait on), and that unmap waits in ua_w32_release ->
+ * pinned -> wait_metadata for this very pin, so a wait here would never
+ * end, not even for a process stop. A busy view answers -EBUSY (299): NT
+ * gives a write that races the release of its region a partial copy or an
+ * access violation, never a wait (WRK readwrt.c MiDoMappedCopy). The
+ * copy-on-write check comes first, so a shared view answers 299 for its own
+ * reason whether or not it is busy. */
 int w32_view_private(struct uaddr *u, uint32_t va)
 {
-    struct w32_view *v;
-    for (;;) {
-        v = view_at(u, va);
-        if (!v)
-            return -EFAULT;
-        if (!v->busy)
-            break;
-        if (!g_current || g_current->preempt_holds || u->closing)
-            return -EBUSY;
-        task_sleep_ms(1);
-    }
+    struct w32_view *v = view_at(u, va);
+    if (!v)
+        return -EFAULT;
     if (!v->cow || !v->credits)
         return -EACCES;
+    if (v->busy)
+        return -EBUSY;
     unsigned local = (va - v->base) / PAGE_SIZE;
     if (v->credits[local] == UINT32_MAX)
         return view_access(u, va, false, true);

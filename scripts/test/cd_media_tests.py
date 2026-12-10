@@ -92,6 +92,9 @@ PAYLOAD = {
     "/system/dos/DOSBOOT.IMG": bytes([0xEB, 0x3C, 0x90]) + bytes(8189),
     "/System/dos/UNIFIED.IMG": b"unified DOS fixture\n" * 431,
     "/WINDOWS/FONTS/LiberationMono-Regular.ttf": b"font fixture" * 50,
+    # fx-safedisc round 9: the windows row (kernel32.dll above) carries its
+    # declared user data, as the image does (setup_components.py).
+    "/WINDOWS/WIN.INI": b"[windows]\r\n",
     "/system/SoundFonts/soundfonts.json": b"{}\n",
     "/Documents/empty.txt": b"",
     "/Documents/A long Mixed Case name.txt": b"long name\n",

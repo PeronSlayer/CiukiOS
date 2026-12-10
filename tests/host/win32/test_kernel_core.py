@@ -108,6 +108,11 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-safedisc round 8 KUSER tick multiplier',result.stdout)
         self.assertIn("PASS fx-safedisc round 8 MIDI record: the kernel logs mciseq's warning event",result.stdout)
         self.assertIn('PASS fx-safedisc round 8 start record',result.stdout)
+        # fx-safedisc round 9 (review H1, L2, L3): the production unmap against the NT write's transaction,
+        # the compat record's size, the supervisor write's area limits.
+        self.assertIn('PASS fx-safedisc round 9 unmap races',result.stdout)
+        self.assertIn('PASS fx-safedisc round 9 compat record size',result.stdout)
+        self.assertIn('PASS fx-safedisc round 9 supervisor write limits',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.

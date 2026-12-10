@@ -134,9 +134,12 @@ const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t v
  * page becomes a private, resident, dirty frame (a section view's page
  * through its copy-on-write credit, w32_view_private) while its PTE keeps
  * the extent's protection, so no thread ever sees the page writable and no
- * protection is changed or restored. A busy view and another task's pin on
- * a view page that still maps the section's shared frame are waited out,
- * not refused. ua_pin_store writes through such a pin (no PTE_W needed).
+ * protection is changed or restored. Another task's pin on a view page that
+ * still maps the section's shared frame is waited out, with no pin of the
+ * range held (round 9: the transaction starts again after it), until the
+ * process stops (-EINTR); a view being unmapped refuses (-EBUSY), as do a
+ * locked area and private memory whose maximum protection forbids writes
+ * (-EACCES). ua_pin_store writes through such a pin (no PTE_W needed).
  * Both return 0 or a negative errno; a failure writes nothing. */
 int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes);
 int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes);
