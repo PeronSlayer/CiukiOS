@@ -1,6 +1,6 @@
 # BIOS service isolation and present leases
 
-The T23 trial named in `docs/directives/fx-biosvm.md` faults during APM
+The T23 trial named in `docs/directives/fx-biosvm.md` (in git history) faults during APM
 real-mode connect on `OUT 0xED`. The private capture was inspected in place.
 The later requests select a different VBE identifier with the desktop's
 1024x768x32 layout and 4096-byte pitch. No private capture is reproduced here.

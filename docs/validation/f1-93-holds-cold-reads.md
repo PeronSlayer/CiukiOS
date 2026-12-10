@@ -1,6 +1,6 @@
 # F1-93 volume holds across cold device reads
 
-Directive: `docs/directives/f1-93-native-volume-holds-across-cold-reads.md`.
+Directive: `docs/directives/f1-93-native-volume-holds-across-cold-reads.md` (in git history).
 Evidence: the T23 trial of the 1.0.0 alpha image `8f59e221` (serial capture,
 2026-10-21). Written 2026-10-22 by the implementer; host evidence only, no
 QEMU, no image.

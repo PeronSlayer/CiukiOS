@@ -1,6 +1,6 @@
 # Full-screen loaders and watchdog recovery
 
-Research and implementation record for `docs/directives/fx-fsframe.md`.
+Research and implementation record for `docs/directives/fx-fsframe.md` (in git history).
 
 The owner's Windows 98 Resource Kit, chapter 25, "Application Support",
 `wrkc25_1.htm` ("Virtual Machines") and `wrkc25_3.htm` ("Running Games"),

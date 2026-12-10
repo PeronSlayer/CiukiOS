@@ -1,6 +1,6 @@
 # F2-54 compositor counters — host validation
 
-Directive: `docs/directives/f2-54-performance-counters-after-f2-52.md`.
+Directive: `docs/directives/f2-54-performance-counters-after-f2-52.md` (in git history).
 Source baseline: `9d6bb01e` (2026-10-14).
 
 ## Research and decision

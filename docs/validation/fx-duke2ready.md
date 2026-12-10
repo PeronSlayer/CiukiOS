@@ -1,6 +1,6 @@
 # fx-duke2ready: Duke Nukem II checkpoint on "GET READY" (beta-img9)
 
-Directive: [fx-duke2ready](../directives/fx-duke2ready.md). Host evidence and
+Directive: fx-duke2ready (`docs/directives/fx-duke2ready.md`, in git history). Host evidence and
 serial logs only; no QEMU, no image.
 
 **Verdict: no emulation defect.** On beta-img9 the loading screen ends sooner

@@ -1,6 +1,6 @@
 # fx-phantomclick: phantom mouse clicks with the USB mouse in full-screen Quake III
 
-Directive: `docs/directives/fx-phantomclick.md` (owner report 2026-11-18 on upd12a, identity
+Directive: `docs/directives/fx-phantomclick.md` (in git history) (owner report 2026-11-18 on upd12a, identity
 6bb6c059: Quake III runs better, but with the USB mouse there are occasional phantom clicks; only in
 Quake III; the TrackPoint was not reported). Host evidence only; the T23 confirmation is the lead's.
 

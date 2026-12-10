@@ -1,6 +1,6 @@
 # fx-acc10 Part A: acc-accounts and acc-uninstall-win32 on beta-img10
 
-Directive: `docs/directives/fx-acc10.md`, Part A. Evidence: acc-t23 on beta-img10
+Directive: `docs/directives/fx-acc10.md` (in git history), Part A. Evidence: acc-t23 on beta-img10
 (image `43cc51c9`), runs `0d64560f` (acc-accounts) and `8c8c0301`
 (acc-uninstall-win32). Both are product defects; neither case script changes.
 Host evidence only; the QEMU rerun is the lead's.

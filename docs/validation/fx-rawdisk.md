@@ -11,7 +11,7 @@ retain no authority. The original matrix below records the earlier gate.
 
 Research checked on 2026-10-30 before implementation. The binding policy is
 [user-security-kernel.md](../design/user-security-kernel.md), K-Q4 and the
-device/action inventory; [fx-rawdisk](../directives/fx-rawdisk.md) requires a
+device/action inventory; fx-rawdisk (`docs/directives/fx-rawdisk.md`, in git history) requires a
 denied raw-disk open to fail before a descriptor is returned.
 
 Primary sources:

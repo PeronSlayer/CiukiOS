@@ -1,6 +1,6 @@
 # fx-q3native: Quake III on the Savage, native ScreenInit and a present path without VRAM read-back
 
-Directive: `docs/directives/fx-q3native.md`. Work date 2026-11-17 (local
+Directive: `docs/directives/fx-q3native.md` (in git history). Work date 2026-11-17 (local
 date checked with `date --iso-8601=seconds`). Host evidence only: no QEMU,
 image build or hardware run. The trial log (`build/codex/q3-img55-t23.log`,
 image img55, build 47aafe067) was read in place with targeted searches.

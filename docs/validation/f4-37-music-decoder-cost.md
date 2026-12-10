@@ -1,6 +1,6 @@
 # f4-37: Music decoder cost on the Pentium III
 
-Directive: `docs/directives/f4-37-music-decoder-cost-pentium3.md`. Worktree
+Directive: `docs/directives/f4-37-music-decoder-cost-pentium3.md` (in git history). Worktree
 `wt/f4-37` from `main` 35228457, implementer Claude agent (Opus), written
 2026-10-22. Host evidence only: no QEMU, no image, no hardware run. The T23
 confirmation is the new `[music] cost` record (`docs/design/music-player.md`,

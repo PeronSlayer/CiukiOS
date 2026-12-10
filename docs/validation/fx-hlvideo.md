@@ -1,6 +1,6 @@
 # fx-hlvideo: Half-Life on the Savage, mode switching, screen glitches, DirectDraw error, crash
 
-Directive: `docs/directives/fx-hlvideo.md`. Evidence: the trial-machine log of update 6
+Directive: `docs/directives/fx-hlvideo.md` (in git history). Evidence: the trial-machine log of update 6
 (`build/codex/hl-upd6-1650.log`, read in place with targeted greps; nothing copied here
 except figures derived from it).
 

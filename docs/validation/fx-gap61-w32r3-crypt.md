@@ -2,7 +2,7 @@
 
 - **Written:** 2026-11-19 20:49 CET (date checked before writing), worktree `wt/g61w32r3` on `4af545e25` plus the
   uncommitted work of the parallel implementers of the lane.
-- **Directive:** `docs/directives/fx-gap61.md` (group G1, row W32-2), method `docs/directives/fx-areas.md`.
+- **Directive:** `docs/directives/fx-gap61.md` (in git history) (group G1, row W32-2), method `docs/directives/fx-areas.md`.
 - **Scope:** host implementation and host evidence on the production PEs (H0/H1 adapters). No QEMU, no image
   build, no hardware run; what still needs them is listed in section 8.
 

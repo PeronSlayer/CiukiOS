@@ -1,6 +1,6 @@
 # fx-savageagp: Savage 3D command transport and AGP like upstream
 
-Directive: [fx-savageagp](../directives/fx-savageagp.md) (owner 2026-11-21,
+Directive: fx-savageagp (`docs/directives/fx-savageagp.md`, in git history) (owner 2026-11-21,
 "Fai funzionare anche DMA E AGP"). Record written 2026-11-21 (date taken
 with `date`). Worktree `wt/savageagp` on `c7a0faa45`. Host evidence only:
 no QEMU, image build or hardware run. The lead runs the trial machine

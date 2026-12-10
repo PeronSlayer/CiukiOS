@@ -369,7 +369,7 @@ are under `build/codex/f0-41-*` in this worktree.
 ## F0-44 bounded-work inventory and decision (2026-10-19)
 
 Inventory recorded before implementation on `wt/f0-44`. Authority is
-[f0-44](../directives/f0-44-bounded-teardown-allocation-chain-audit.md).
+f0-44 (`docs/directives/f0-44-bounded-teardown-allocation-chain-audit.md`, in git history).
 Research checked the primary documents behind R1/M06/S05 and f0-41/f1-82:
 [Linux v6.12 softirq finite restart/time bounds](https://raw.githubusercontent.com/torvalds/linux/v6.12/kernel/softirq.c),
 [Linux locking rules](https://docs.kernel.org/locking/locktypes.html),

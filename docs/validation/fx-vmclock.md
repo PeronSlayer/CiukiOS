@@ -1,6 +1,6 @@
 # FX-VMClock: per-VM audio turn budget
 
-Directive: `docs/directives/fx-vmclock.md`. Host-only evidence; no physical
+Directive: `docs/directives/fx-vmclock.md` (in git history). Host-only evidence; no physical
 latency or image qualification is claimed.
 
 ## Research and decision

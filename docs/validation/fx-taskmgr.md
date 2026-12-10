@@ -1,7 +1,7 @@
 # fx-taskmgr: native captions and Task Manager launch reuse
 
 Research checked on 2026-11-13 before implementation. Directive:
-`docs/directives/fx-taskmgr.md`.
+`docs/directives/fx-taskmgr.md` (in git history).
 
 ## Sources and implementation decision
 

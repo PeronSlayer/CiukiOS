@@ -1,6 +1,6 @@
 # DOS VBE page flips through the 4F0Ah protected-mode table
 
-Directive: [fx-dosvesa2](../directives/fx-dosvesa2.md). Follows
+Directive: fx-dosvesa2 (`docs/directives/fx-dosvesa2.md`, in git history). Follows
 [fx-dosvesa](fx-dosvesa.md).
 
 ## Evidence

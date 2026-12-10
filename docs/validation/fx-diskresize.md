@@ -1,6 +1,6 @@
 # fx-diskresize: no lockout after an unclean shutdown; Disk Management Resize/Move
 
-Directive: `docs/directives/fx-diskresize.md`. Part A (blocker) removes the
+Directive: `docs/directives/fx-diskresize.md` (in git history). Part A (blocker) removes the
 read-only lock-out a skipped startup ScanDisk caused; Part B adds Resize/Move
 of FAT partitions to Disk Management with GNU parted's FAT resizer.
 

@@ -1,6 +1,6 @@
 # fx-acc10 Part B: acc-quake3 and the runner's check-volume.raw EBUSY
 
-Directive: `docs/directives/fx-acc10.md`, Part B. The evidence is read in place from the
+Directive: `docs/directives/fx-acc10.md` (in git history), Part B. The evidence is read in place from the
 beta-img10 acc-t23 runs (image `43cc51c9`) under
 `/home/peronslayer/Desktop/CiukiOS-wt-beta-img10/build/test-runs/acc-t23/`, plus the
 beta-img9 runs that failed in the same way.

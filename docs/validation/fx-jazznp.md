@@ -1,6 +1,6 @@
 # fx-jazznp: Jazz Jackrabbit exits after Borland RTM's demand-load faults
 
-Directive `docs/directives/fx-jazznp.md`. Research, host evidence and the
+Directive `docs/directives/fx-jazznp.md` (in git history). Research, host evidence and the
 change, 2026-10-31. Host evidence only: no QEMU, no image. The
 implementation report with the commands is `build/codex/fx-jazznp-report.md`.
 

@@ -1,6 +1,6 @@
 # Desktop display preference and startup recovery
 
-Research for `docs/directives/fx-dispmode.md`, 2026-10-27.
+Research for `docs/directives/fx-dispmode.md` (in git history), 2026-10-27.
 
 Lead note 1 identifies the preceding session as Safe Mode. Safe Mode uses
 temporary boot geometry: it must neither apply nor replace the normal saved

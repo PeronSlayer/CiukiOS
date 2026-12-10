@@ -1,7 +1,7 @@
 # f1-100 — ThinkPad EC traffic and the 2.1 ms SMIs
 
 Written 2026-10-22 (implementer: Claude agent, Opus) for directive
-[f1-100](../directives/f1-100-ec-traffic-off-smi-blackouts.md), after
+f1-100 (`docs/directives/f1-100-ec-traffic-off-smi-blackouts.md`, in git history), after
 [f1-94](f1-94-irqoff-blackout.md). Host evidence only: no QEMU, no image, no
 hardware run. A result on the T23 is evidence only for the image SHA-256 it
 ran on.

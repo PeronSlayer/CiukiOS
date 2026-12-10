@@ -43,7 +43,7 @@ command.
 | `apps/desktop/desktop.c`, `compositor.c`, `protocol.c` | Notice text "YES — Savage", a comparison with `"savage2d"`, a driver-enum bound. |
 | `apps/control/display.c`, `apps/control/app.c` | Hand-written PCI name tables, a "Savage engine" line. |
 | `apps/gfxdemo/app.c`, `src/kernel/core/console.c`, `accel.h` | Driver name in output, comments, a prototype. |
-| `README.md`, `docs/desktop.md`, `docs/build-and-run.md`, `docs/developer-api.md`, `Roadmap.md` | Describe the Savage as the accelerated path. |
+| `README.md`, `docs/desktop.md`, `docs/build-and-run.md`, `docs/developer-api.md`, `Roadmap.md` (now `docs/roadmap.md`) | Describe the Savage as the accelerated path. |
 
 ## Decisions
 

@@ -1,6 +1,6 @@
 # fx-savage3d: the Savage 3D boot probe on the SuperSavage IX/C
 
-Directive: [fx-savage3d](../directives/fx-savage3d.md). Hardware: the T23's
+Directive: fx-savage3d (`docs/directives/fx-savage3d.md`, in git history). Hardware: the T23's
 S3 SuperSavage IX/C, PCI 5333:8C2E revision 5, BAR0 C0100000h (MMIO,
 512 KiB), BAR1 E8000000h (frame buffer), BAR2 E4000000h (tiled aperture).
 Evidence: the private T23 disk logs of images `6c3b7800`, `74f361b1`,

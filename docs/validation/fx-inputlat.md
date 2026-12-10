@@ -1,6 +1,6 @@
 # Input ordering during window creation
 
-Research and implementation contract for `docs/directives/fx-inputlat.md`.
+Research and implementation contract for `docs/directives/fx-inputlat.md` (in git history).
 
 Microsoft's [Keyboard Input Overview](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input)
 describes delivery to the thread owning the focused window, with key edges

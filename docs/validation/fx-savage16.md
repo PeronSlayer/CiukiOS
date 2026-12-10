@@ -1,6 +1,6 @@
 # fx-savage16: Quake III on the Savage, 16-bit modes on Mesa, texture memory, GPU-bound frame time
 
-Directive: `docs/directives/fx-savage16.md`. Written 2026-11-17 (checked
+Directive: `docs/directives/fx-savage16.md` (in git history). Written 2026-11-17 (checked
 with `date -Is`: 2026-11-17T19:47+01:00). Host evidence only: no QEMU run,
 image build or hardware run. The trial log `build/codex/q3-upd8-1918.log`
 was read in place with targeted searches.

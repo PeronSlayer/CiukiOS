@@ -1,6 +1,6 @@
 # fx-gap61 G3: accessories rows AX-2, AX-3, AX-8, AX-12, AX-14, AX-17, HP-5, SY-13
 
-Checked on 2026-11-19 against `docs/directives/fx-gap61.md` (group G3) and `docs/directives/fx-areas.md`.
+Checked on 2026-11-19 against `docs/directives/fx-gap61.md` (in git history) (group G3) and `docs/directives/fx-areas.md`.
 Host evidence only; no guest, QEMU or image result is claimed. Report: `build/codex/g61axrows-report.md`.
 
 ## Per-row table (before / after)

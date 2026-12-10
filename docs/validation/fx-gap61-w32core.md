@@ -1,7 +1,7 @@
 # fx-gap61 G1 (w32core): Win32 personality rows W32-2, W32-3, W32-4, MM-10, CD-3, CD-8, CD-9
 
 - **Written:** 2026-11-19 13:56 CET (date checked before writing), worktree `wt/g61w32core` on `efe73e7d0`.
-- **Directives:** `docs/directives/fx-gap61.md` (group G1), method `docs/directives/fx-areas.md`.
+- **Directives:** `docs/directives/fx-gap61.md` (in git history) (group G1), method `docs/directives/fx-areas.md`.
 - **Scope of this pass:** host implementation and host evidence only. No QEMU, image build or hardware run;
   no inventory row is promoted to done (runtime). The runtime check for the self-test is delivered as a
   program (section 5) for `fx-area-selftest` to ship and run.

@@ -1,6 +1,6 @@
 # fx-hlplay-gl: Half-Life starts with the hardware OpenGL renderer
 
-Directive `docs/directives/fx-hlplay.md`, Lane A, with the owner's amendment
+Directive `docs/directives/fx-hlplay.md` (in git history), Lane A, with the owner's amendment
 of 2026-11-18 23:00: Half-Life must start with the hardware OpenGL renderer
 without the user touching Video options, and choosing a renderer in the game's
 Video modes dialog must also work.

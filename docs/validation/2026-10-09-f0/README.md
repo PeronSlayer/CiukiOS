@@ -6,7 +6,7 @@ builder (`scripts/build_image.py`) and the runner (`scripts/test/run.py`),
 measured on this Linux host with QEMU 11.1.1 (TCG, `pc-i440fx-9.2`,
 `-cpu pentium3`). No physical machine was tested; the T23 and E500 gate (T4)
 remains open. Contracts: `docs/design/f0-acceptance.md` and the six others
-listed in `docs/README.md`.
+listed in `docs/design/README.md`.
 
 ## Build
 

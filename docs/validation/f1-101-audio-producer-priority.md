@@ -1,6 +1,6 @@
 # f1-101: audio producer priority and the Music player's prefill
 
-Directive: `docs/directives/f1-101-audio-producer-priority.md`. Worktree
+Directive: `docs/directives/f1-101-audio-producer-priority.md` (in git history). Worktree
 `wt/f1-101` from `main` 296234dd, implementer Claude agent (Opus), written
 2026-10-22. Host evidence only: no QEMU, no image, no hardware run.
 

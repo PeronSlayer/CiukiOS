@@ -1,6 +1,6 @@
 # fx-fsload validation: background waste and DOS hot paths
 
-Directive: [fx-fsload](../directives/fx-fsload.md). Worktree `wt/fx-fsload`
+Directive: fx-fsload (`docs/directives/fx-fsload.md`, in git history). Worktree `wt/fx-fsload`
 from `wt/beta-img8` (`1e349e267`). Host evidence only; no QEMU, no image.
 
 ## Trial figures (T23, image img8, BOOT.LOG of `712f000a`)

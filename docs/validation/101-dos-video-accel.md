@@ -1,7 +1,7 @@
 # 101-b: DOS frame presentation
 
 Research and implementation record, 2026-10-25. Directive:
-`docs/directives/101-b-dos-video-accel.md` (read completely; the supplied
+`docs/directives/101-b-dos-video-accel.md` (in git history) (read completely; the supplied
 revision has no appended amendments or lead notes).
 
 ## Primary sources and implementation decisions

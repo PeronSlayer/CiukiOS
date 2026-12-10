@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-19 (checked with `date` before writing).
 - **Tree:** worktree `wt/areashell`, base `5daef784a`; host evidence only (no QEMU, no image build in this lane).
-- **Directive:** `docs/directives/fx-area-shell.md` within `docs/directives/fx-areas.md`. Icons and the Start-menu
+- **Directive:** `docs/directives/fx-area-shell.md` (in git history) within `docs/directives/fx-areas.md`. Icons and the Start-menu
   structure belong to fx-iconaudit and acceleration to fx-deskaccel; neither was touched here.
 - **Statuses:** the inventory rows stay **done (host)** (or missing/partial where they were); done (runtime) is set by
   the lead from the fx-area-selftest evidence.

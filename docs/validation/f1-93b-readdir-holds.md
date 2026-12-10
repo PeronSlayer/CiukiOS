@@ -1,6 +1,6 @@
 # F1-93b drive C holds of the desktop's folder worker (T23 b453bc92)
 
-Directive: `docs/directives/f1-93b-readdir-holds-remaining.md`.
+Directive: `docs/directives/f1-93b-readdir-holds-remaining.md` (in git history).
 Evidence: the T23 trial of image `b453bc92` (serial capture
 `build/codex/t23-b453bc92-serial.txt`, 2026-10-22). Written 2026-10-22 by
 the implementer; host evidence only, no QEMU, no image.

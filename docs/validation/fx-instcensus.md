@@ -1,6 +1,6 @@
 # fx-instcensus — installer families of 1996–2004 games: census, Windows 98 SE probes, CiukiOS measurement
 
-Directive: `docs/directives/fx-instcensus.md` (owner, 2026-11-18). Host evidence only (the H1 adapter); QEMU and
+Directive: `docs/directives/fx-instcensus.md` (in git history) (owner, 2026-11-18). Host evidence only (the H1 adapter); QEMU and
 hardware evidence stay with the lead. The plan and the lane directives are `build/codex/fx-instcensus-plan.md` and
 `docs/directives/fx-inst-*.md`.
 

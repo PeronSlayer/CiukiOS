@@ -1,6 +1,6 @@
 # fx-descent2: Descent II exit at the MPU-401 (beta item 5)
 
-- **Directive:** `docs/directives/fx-descent2.md` (2026-11-23).
+- **Directive:** `docs/directives/fx-descent2.md` (in git history) (2026-11-23).
 - **Defect:** fx-gamecal D1 (`docs/validation/fx-gamecal.md`, runs `556883af` and `569305d5` on beta-img16 `efc55365…`). After the order screen, Descent II blanks the screen and spins on MPU status port 0331h with `imr=fffd`. The runner's 120 s `returned` step expires.
 - **Result:** the exact driver code was identified by disassembly. The device rule that ends its exit loop is the fx-mpuuart rule already on `main` (`a0bfa2e83`, after beta-img16 was built): a reset in UART mode returns no ACK. The Roland reference now confirms that rule word for word (below). A host test replays the driver instruction by instruction and fails on the code before fx-mpuuart. The same class (DMX, Apogee Sound System, AWE32) was audited and replayed. No kernel source changed in this round.
 - **Round 2** (lead decisions of 2026-11-23 01:35): MPU-401 reads on the lean route (§5); the Sound Blaster shutdown that follows has no wait (§6); the devices are reset after an abnormal end (§7); host results (§8).

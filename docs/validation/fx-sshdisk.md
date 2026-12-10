@@ -1,6 +1,6 @@
 # fx-sshdisk — disk operations from the terminal and a correct free-space count
 
-Directive `docs/directives/fx-sshdisk.md` (owner 2026-11-21 09:25). Host evidence, 2026-11-21. Base wt/beta-img53L
+Directive `docs/directives/fx-sshdisk.md` (in git history) (owner 2026-11-21 09:25). Host evidence, 2026-11-21. Base wt/beta-img53L
 (17452ad3b). No QEMU or image build in this lane: the runtime checks for the lead are at the end.
 
 ## References

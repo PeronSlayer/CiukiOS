@@ -1,6 +1,6 @@
 # fx-nswiki: Wikipedia conversion and browsing responsiveness
 
-Research and implementation record for `docs/directives/fx-nswiki.md`.
+Research and implementation record for `docs/directives/fx-nswiki.md` (in git history).
 Investigated on 2026-11-13. Host evidence is not hardware qualification.
 
 ## Sources and initial findings

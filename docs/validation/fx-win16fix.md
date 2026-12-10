@@ -1,6 +1,6 @@
 # win16fix: the Worms Armageddon InstallShield stub crash (upd12f) — nested hit tests
 
-Date: 2026-11-20. Lane: WIN16 AREA blocker under `docs/directives/fx-gap61.md`. Host evidence only (the Win16
+Date: 2026-11-20. Lane: WIN16 AREA blocker under `docs/directives/fx-gap61.md` (in git history). Host evidence only (the Win16
 host's portable fixture and the production user32 fixture); QEMU and the trial machine stay with the lead. This is
 the Windows 3.x/9x Win16 subsystem (one Win16 group, USER/GDI through user32/gdi32); Windows NT's NTVDM/WOW is not
 involved. Earlier work on the same CD (fx-wormsw16, fx-wormsinst, fx-inst-win16/instwin16b) is not redone here.

@@ -1,6 +1,6 @@
 # fx-gap61 (G5) lane tdfxddx — 3dfx 2D from the X.Org DDX
 
-Directive `docs/directives/fx-gap61.md` (G5 gpufamilies), AGENTS.md driver
+Directive `docs/directives/fx-gap61.md` (in git history) (G5 gpufamilies), AGENTS.md driver
 method rule 3. Design and sources: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md);
 every adaptation of upstream: `third_party/xf86-video-tdfx-1.5.0/PATCHES.md`.
 

@@ -1,6 +1,6 @@
 # Acceptance power callers and VGA capture
 
-Research and implementation decisions for `docs/directives/fx-acc3fix.md`.
+Research and implementation decisions for `docs/directives/fx-acc3fix.md` (in git history).
 
 - [QEMU 10.1 VGA source](https://raw.githubusercontent.com/qemu/qemu/v10.1.0/hw/display/vga.c),
   `vga_ioport_read` and `vga_ioport_write`: 3C3h has no handler; unhandled

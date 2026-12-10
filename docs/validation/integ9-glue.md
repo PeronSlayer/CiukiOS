@@ -1,6 +1,6 @@
 # Integration 9 glue
 
-Research and implementation decisions for `docs/directives/integ9-glue.md`.
+Research and implementation decisions for `docs/directives/integ9-glue.md` (in git history).
 
 - Wine 10.0's [WinINet DllMain](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/wininet/internet.c)
   allocates TLS, then calls [init_urlcache](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/wininet/urlcache.c).
