@@ -1185,17 +1185,23 @@ UINT u32_paint_holds, u32_paint_hold_expired, u32_paint_hold_max_ms;
 static BOOL tree_paint_pending(struct u32_window *root) {
   for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *c = &u32_windows[i];
-    if (!c->handle || c->destroying || !u32_needs_paint(c))
+    if (!c->handle || c->destroying || !c->redraw || !u32_needs_paint(c))
       continue;
-    if (u32_root(c) != root || !IsWindowVisible(c->handle) || IsIconic(c->handle))
+    if (u32_root(c) != root || !u32_paintable(c) || IsIconic(c->handle))
       continue;
     return 1;
   }
   return 0;
 }
+/* Tick zero uses 1 as the nonzero hold sentinel. Do not interpret that
+ * one-tick future value as a hold lasting UINT_MAX milliseconds. */
+static DWORD paint_hold_elapsed(DWORD now, DWORD start) {
+  DWORD elapsed=now-start;
+  return (int32_t)elapsed<0 ? 0 : elapsed;
+}
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
   if (!u32_display_leased() || !tree_paint_pending(root)) {
-    DWORD held = root->paint_hold_at ? now - root->paint_hold_at : 0;
+    DWORD held = root->paint_hold_at ? paint_hold_elapsed(now,root->paint_hold_at) : 0;
     BOOL expired = held >= PAINT_HOLD_MS;
     if (held >= 17) {
       u32_paint_holds++;
@@ -1218,6 +1224,22 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
     root->paint_hold_at = now ? now : 1u;
   return (int32_t)(now - root->paint_hold_at) < (int32_t)PAINT_HOLD_MS;
 }
+/* Placement damage and another GUI thread can also invoke the presenter.
+ * They must not publish the live surface between erase and WM_PAINT. */
+BOOL u32_paint_ready(void) {
+  DWORD now=u32_ticks();
+  BOOL ready=1;
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->parent || w->destroying) continue;
+    if (!w->redraw || !u32_paintable(w) || IsIconic(w->handle)) {
+      w->paint_hold_at=0;
+      continue;
+    }
+    if (painting(w) || paint_hold(w,now)) ready=0;
+  }
+  return ready;
+}
 /* fx-hlmenu4 round 4 (review F1): milliseconds until the first running hold
  * runs out, or 0xffffffff when none runs. The hold is checked only when a
  * flush runs; a thread about to block in its message wait (MsgWait,
@@ -1234,7 +1256,7 @@ DWORD u32_paint_hold_due(void) {
     const struct u32_window *w = &u32_windows[i];
     if (!w->handle || w->destroying || !w->paint_hold_at)
       continue;
-    DWORD held = now - w->paint_hold_at;
+    DWORD held = paint_hold_elapsed(now,w->paint_hold_at);
     if (held >= PAINT_HOLD_MS)
       continue;
     if (PAINT_HOLD_MS - held < due)

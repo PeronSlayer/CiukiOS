@@ -394,7 +394,8 @@ python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
   tests.host.test_modeseam.ModeseamTests.test_resource_join \
   tests.host.test_modeseam.ModeseamTests.test_round3_rejects_round2 \
   tests.host.test_modeseam.ModeseamTests.test_round3_chain \
-  tests.host.test_modeseam.ModeseamTests.test_round3_records)
+  tests.host.test_modeseam.ModeseamTests.test_round3_records \
+  tests.host.test_hlmenu5)
 python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"

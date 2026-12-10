@@ -2573,7 +2573,9 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
         }
         resident_forget();
         kmutex_unlock(&lease_lock);
-        if (lease_input_disarm) lease_input_disarm("compose");
+        /* A black transition retains this process's screen and input. Only
+         * handing the screen to the desktop changes the input authority. */
+        if (!neutral && lease_input_disarm) lease_input_disarm("compose");
         if (pointer_track_disarm) pointer_track_disarm();
         fbdev_cursor_hide();
         if (fbdev_lease_cursor_end) fbdev_lease_cursor_end(NULL);

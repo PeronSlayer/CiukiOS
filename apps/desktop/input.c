@@ -432,11 +432,11 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) return 1;
-    /* fx-deskfocus Decision 2, kept by fx-modeseam round 2 (review M2): a
-     * ChangeDisplaySettings mode belongs to the process; a DirectDraw lease
-     * follows its window's GUI thread (Wine set_active_window, WM_ACTIVATEAPP).
-     * Half-Life's mode changes all run on one thread (trial boot 162). */
-    if (d->v3_lease_cds) return desk_lease_same_app(d,i,d->v3_lease_pid);
+    /* A ChangeDisplaySettings mode belongs to the process. fx-hlmenu5:
+     * USER also presents every GUI thread of a GDI screen in that mode.
+     * Other DirectDraw leases follow the focus window's GUI thread
+     * (Wine set_active_window, WM_ACTIVATEAPP). */
+    if (d->v3_lease_cds || desk_v3_gdi_screen(d)) return desk_lease_same_app(d,i,d->v3_lease_pid);
     int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
     if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
     return desk_same_app_thread(d,i,holder);
@@ -561,11 +561,11 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,d->focus);
     }
     if (revoke) desk_v3_revoke(d);
-    /* A cross-thread CDS peer changes input activation, but its retained
-     * drawable must remain visible behind the console. DirectDraw still
-     * applies its ordinary focus-thread minimization policy. */
+    /* A cross-thread CDS/GDI peer changes input activation while retaining
+     * the process's screen. Other DirectDraw leases still apply their
+     * ordinary focus-thread minimization policy. */
     if (left_pid && !(d->v3_lease_state==1 && i>=0 && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) &&
-        !(d->v3_lease_cds && desk_lease_same_app(d,i,left_pid)))
+        !((d->v3_lease_cds || desk_v3_gdi_screen(d)) && desk_lease_same_app(d,i,left_pid)))
         desk_v3_lease_minimize(d,left_pid);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};
@@ -1522,7 +1522,6 @@ static const char *lease_cover_why(const struct desktop *d, int i)
 static const char *lease_route_why(const struct desktop *d, int *target, int *cover)
 {
     *target=-1; *cover=0;
-    if (d->v3_mode_hold_until) return "mode-change";
     if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_pid) return "no-lease";
     if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
     const struct desk_client *f=&d->clients[d->focus];
@@ -1530,12 +1529,12 @@ static const char *lease_route_why(const struct desktop *d, int *target, int *co
     int pointer=d->v3_pointer_window>=1 && d->v3_pointer_window<=DESK_CLIENTS ? d->v3_pointer_window-1 : -1;
     if (pointer>=0 && d->clients[pointer].pid!=d->v3_lease_pid) return "pointer-other";
     int captor=pointer>=0 && (d->clients[pointer].v3_pointer&DESK_V3_CAPTURE) ? pointer : -1;
-    /* fx-scperf: the focused window covers the leased screen; a pointer
-     * state (capture, clip, relative, hidden) of another window of the
-     * program keeps the desktop's path or the captured route. */
+    /* An uncaptured GDI screen routes to the process; USER hit-tests all
+     * its windows. Other presenters require full coverage or capture,
+     * preserving the pointer window's authority. */
     const char *covering=pointer>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
     int i;
-    if (!covering) { i=d->focus; *cover=1; }
+    if (!covering || (captor<0 && desk_v3_gdi_screen(d))) { i=d->focus; *cover=1; }
     else if (captor>=0) i=captor;
     else return covering;
     const struct desk_client *c=&d->clients[i];

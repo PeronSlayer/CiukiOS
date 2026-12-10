@@ -142,6 +142,8 @@ void *gdi_alloc_pages(DWORD);
 void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
 void gdi_resident_end_call(void);
+int gdi_resident_flush(const struct w32_dib *);
+void gdi_resident_damage(const struct w32_dib *, const RECT *);
 void gdi_unlock(int *);
 /* fx-safedisc round 7: the uncontended GDI lock in the caller.
  *

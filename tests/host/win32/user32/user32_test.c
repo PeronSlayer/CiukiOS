@@ -5673,9 +5673,9 @@ static void test_gdi_lease_presenter(void) {
   puts("PASS fx-fslife GL startup: no timed GDI backing frame or primary DC redirection before the first app frame");
   lease_fill(w, (RECT){20, 30, 30, 40}, 0x00ff0000u);
   DWORD before = frames_seen;
-  u32_flush_now(); /* inside the grace period: the program may present first */
-  CHECK(frames_seen == before);
-  ui_kernel_pause(300); /* the grace period */
+  u32_flush_now(); /* fx-hlmenu5: completed GDI output has no 250 ms grace. */
+  CHECK(frames_seen == before + 1);
+  ui_kernel_pause(300);
   u32_flush_now();
   CHECK(frames_seen == before + 1 && frame_token == l.token && frame_generation == l.generation);
   CHECK(!frame_count); /* the complete composition */
@@ -5742,12 +5742,15 @@ static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
         l.bpp == bpp && l.width == width && l.height == height);
   DWORD pitch = l.pitch, before = frames_seen;
   hl_fill(w, (RECT){0, 0, (LONG)width, (LONG)height}, 0x203040);
-  u32_flush_now(); /* inside the grace period */
-  CHECK(frames_seen == before);
-  /* 1. The launcher then blocks in GetMessage: the grace composition must
-   * still come, bounded by the presenter's due time, not by the next event. */
+  u32_flush_now(); /* fx-hlmenu5: the completed GDI update is shown at once. */
+  CHECK(frames_seen == before + 1);
+  /* 1. The launcher can block with its completed first frame already shown. */
   CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
-  CHECK(frames_seen == before + 1 && !frame_count && frame_token == l.token);
+  CHECK(frames_seen == before + 1 && frame_token == l.token);
+  /* A retained picture can publish during the grant's pump. The explicit
+   * whole-window paint is then a whole-screen rectangle, rather than the
+   * first-frame marker; both carry all the pixels in this update. */
+  CHECK(!frame_count || (!frame_first && frame_count==(width | height<<16)));
   CHECK(hl_shadow(bpp, pitch, 5, 5) == hl_pack(bpp, 0x203040));
   /* 2. The animated logo: 30 partial frames, each exactly its rectangle,
    * all admitted by the kernel's validator. */
@@ -5808,8 +5811,8 @@ static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
   /* 4c. The next grant starts over with a complete composition. */
   w32_user_display_release((uintptr_t)g);
   u32_flush_now();
+  seen = frames_seen; /* fx-hlmenu5: the new GDI frame may publish during the grant's pump. */
   CHECK(w32_user_display_lease((uintptr_t)g, width, height, bpp, &l) == 0 && l.active);
-  seen = frames_seen;
   CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
   CHECK(frames_seen == seen + 1 && !frame_count && frame_token == l.token);
   CHECK(hl_shadow(bpp, pitch, (LONG)width / 2, (LONG)height / 2) == hl_pack(bpp, 0xc0c0c0));
@@ -5843,7 +5846,7 @@ static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
   host_modules = saved_modules;
   /* The refusals above were injected; later scenarios count their own. */
   __atomic_store_n(&frames_refused, refused_at_start, __ATOMIC_SEQ_CST);
-  printf("TRACE fx-hlfix GDI presenter %ux%ux%u: grace frame in a message wait, 30 logo frames, "
+  printf("TRACE fx-hlfix GDI presenter %ux%ux%u: first frame before a message wait, 30 logo frames, "
          "dialog, EBUSY retry, EINVAL bounded, regrant, EACCES drop, over program frames\n",
          (unsigned)width, (unsigned)height, (unsigned)bpp);
 }
@@ -6172,6 +6175,7 @@ static void hl_menu_run(BOOL x555) {
 #include "hltrain_test.inc"
 #include "hlshell_test.inc" /* fx-hlshell round 2 */
 #include "hlmenu3_test.inc" /* fx-hlmenu3 */
+#include "hlmenu5_test.inc"
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
@@ -9274,6 +9278,10 @@ static void run(void) {
     host_modules=1;u32_set_gdi(0);test_w16apps();wr_destroy(&server);
     for(unsigned i=0;i<2;i++){char path[256];snprintf(path,sizeof(path),"%s/SERVICE.CRS.%u",dir,i);unlink(path);}
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
+  }
+  if(getenv("CIUKI_HLMENU5_ONLY")){
+    test_hlmenu5(getenv("CIUKI_HLMENU5_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
   }
   if(getenv("CIUKI_MODESEAM_ONLY")){
     /* fx-modeseam round 2: the USER cases alone (the round 1 comparison). */

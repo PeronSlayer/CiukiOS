@@ -2390,11 +2390,11 @@ static void wormsupd12u_mode_change_capture(void)
            window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
     assert(d.v3_pointer_window==a+1 && (d.clients[a].v3_pointer&DESK_V3_CAPTURE));
     assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);   /* USER keeps its capture */
-    desk_lease_route_tick(&d); assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM));
+    desk_lease_route_tick(&d); assert(route_count==1); /* BLACK keeps the same input authority. */
     request_lease(root,1); assert(d.v3_lease_state==1);
     desk_lease_route_tick(&d);
-    assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_ARM) && route_calls[2].holder==42 &&
-           route_calls[2].window==d.clients[a].v3_id);    /* the captor's route again */
+    assert(route_count==2 && (route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) && route_calls[1].holder==42 &&
+           route_calls[1].window==d.clients[a].v3_id);    /* the captor's route again */
     assert(!strcmp(desk_lease_route_state(&d),"armed"));
     /* DirectInput's exclusive mouse (USER: CAPTURE|CLIP|RELATIVE|HIDDEN):
      * the mode change keeps capture, relative and hidden and resets the clip
@@ -4064,6 +4064,7 @@ static void glerror_independent_origin(void)
         }
         glerror_layout_request(root,1,1u|(cds ? DESK_V3_LEASE_CDS : 0),640,480,32);
         assert(d.v3_lease_state==1 && d.v3_lease_cds==cds && d.clients[game].v3_lease_cds==cds);
+        glerror_layout_request(root,1,DESK_V3_LEASE_BORROW,640,480,32);
         desk_v3_present_update(&d);
         assert(d.v3_lease_drawable==d.clients[game].window_id && !d.v3_lease_composed);
         uint32_t token=d.v3_lease_tuple.token,generation=d.v3_lease_tuple.generation;
@@ -4115,7 +4116,7 @@ static void hlblack3_holder_dialog(void)
         desk_v3_present_update(&d); desk_lease_route_tick(&d);
         assert(d.v3_lease_state==1 && d.focus==dialog && d.clients[dialog].order>d.clients[launcher].order);
         assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==returned);
-        assert(strcmp(desk_lease_route_state(&d),"armed-cover") && strcmp(desk_lease_route_state(&d),"armed"));
+        assert(!strcmp(desk_lease_route_state(&d),"armed-cover"));
         assert(!d.clients[launcher].minimized);
         /* A system-modal error of another process is the desktop's to show. */
         int other=peer(11,84);
@@ -4171,12 +4172,11 @@ static void hlquit_cds_holder_dialog(void)
         assert(d.v3_lease_state==1 && d.focus==dialog && d.clients[dialog].order>d.clients[launcher].order);
         assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==returned);
         assert(!d.clients[launcher].minimized);
-        /* A window of another GUI thread of the program is not the launcher's
-         * presenter's to promise: the desktop composes it (fx-u13glerror). */
+        /* USER presents the GDI process's other GUI threads too. */
         int console=create_size(root,23,4,1,0,0,300,200);
         df_tid(root,console,104,202); desk_focus(&d,console); flush();
         desk_v3_present_update(&d);
-        assert(d.v3_lease_state==1 && d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==returned);
+        assert(d.v3_lease_state==1 && !d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==returned);
         place_state(root,console,2); desk_focus(&d,dialog); flush(); desk_v3_present_update(&d);
         assert(d.v3_lease_state==1 && !d.v3_lease_composed && d.v3_lease_tuple.token==token);
         /* Another process's system-modal error is the desktop's to show. */
@@ -6219,8 +6219,10 @@ static void fslife_console_startup(void)
 }
 
 #include "modeseam_test.inc"
+#include "hlmenu5_test.inc"
 int main(int argc,char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"--hlmenu5-only")){hlmenu5_sequences();return 0;}
     if(argc==2 && !strcmp(argv[1],"--modeseam-only")){modeseam_sequences();return 0;}
     if(argc==3 && !strcmp(argv[1],"--modeseam-only")){   /* fx-modeseam round 2: one case (round 1 comparison) */
         if(!strcmp(argv[2],"m1-console"))modeseam_m1_console();
