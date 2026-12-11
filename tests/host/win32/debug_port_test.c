@@ -159,6 +159,20 @@ int main(void){
     status=NtQueryInformationProcess((void *)(intptr_t)-1,7,&port,sizeof(port),(ULONG *)0x10000);
     if(status!=(NTSTATUS)0xc0000005||teb.Tib.ExceptionList!=before)return 3;
     puts("PASS R14 ProcessDebugPort: XP success, zero port and exact length");
+    /* R17: two BOOLEANs, no DWORD padding, including oversized buffers.
+     * This was already correct before R17; retain it as an audit oracle. */
+    for(unsigned bytes=0;bytes<=4;bytes++){
+        uint8_t kernel_debugger[6];memset(kernel_debugger,0xa5,sizeof(kernel_debugger));
+        length=0xfeed;teb.LastErrorValue=71;
+        status=NtQuerySystemInformation(0x23,kernel_debugger+1,bytes,&length);
+        if(status!=(bytes<2?(NTSTATUS)0xc0000004:0)||length!=2||
+            kernel_debugger[0]!=0xa5||kernel_debugger[3]!=0xa5||kernel_debugger[4]!=0xa5||
+            kernel_debugger[5]!=0xa5||teb.LastErrorValue!=71)return 8;
+        if(bytes>=2?(kernel_debugger[1]!=0||kernel_debugger[2]!=1):
+            (kernel_debugger[1]!=0xa5||kernel_debugger[2]!=0xa5))return 9;
+    }
+    if(NtQuerySystemInformation(0x23,0,2,&length)!=(NTSTATUS)0xc0000005||length!=2)return 10;
+    puts("PASS R17 SystemKernelDebuggerInformation: BOOLEAN 00/01, ReturnLength 2, short/oversized buffers and canaries");
     guarded_queries();
 #ifdef W32_NATIVE_GUARD_I386
     hardware_guards();

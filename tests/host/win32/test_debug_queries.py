@@ -19,6 +19,7 @@ class DebugQueriesTests(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         self.assertIn('PASS R14 ProcessDebugPort',r.stdout)
         self.assertIn('PASS R15 native output faults',r.stdout)
+        self.assertIn('PASS R17 SystemKernelDebuggerInformation:',r.stdout)
     def test_build_i386_native_guard_gate(self):
         """Compile/link only: lead runs the page-fault gate outside seccomp."""
         out=ROOT/'build/host/win32/debug-queries';out.mkdir(parents=True,exist_ok=True)

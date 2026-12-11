@@ -186,6 +186,45 @@ static void ordinal_hot_calls(void){
     assert(!munmap(image,4096));
     puts("PASS R16 hot export aliases/ordinals: 6000 calls per hot export consume no gates; query retains LEAVE/status");
 }
+/* R17: ordinary calls, unlike hot counters, used to consume every gate
+ * and then disappear behind gap reason 2. A late exit must stay observable. */
+static void retained_entries(void){
+    struct {struct trace_regs r;uintptr_t args[4];} stack={0};
+    struct w32_teb teb={0};w32_model_teb=&teb;
+    teb.Tib.StackLimit=&stack;teb.Tib.StackBase=&stack+1;teb.LastErrorValue=71;
+    compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
+    struct trace_import d={.target=(void *)0x400100,.words=1,.known=1,
+        .module="kernel32.dll",.symbol="ReadFile"};
+    for(unsigned n=0;n<6000;n++){
+        stack.args[0]=n;unsigned before=record_count;
+        enter(&stack.r,&d,0x400200);
+        assert(records[before].event==CIUKI_W32_TRACE_ENTER&&records[before].value[0]==n);
+        if(return_index(stack.r.ret)>=0)leave(&stack.r);
+        else assert(records[before].value[13]);
+        assert(stack.r.ret==0x400200&&teb.LastErrorValue==71);
+    }
+    assert(trace_return_count==W32_TRACE_RETURNS);
+    strcpy(d.symbol,"ExitProcess");stack.args[0]=0xfeedface;
+    enter(&stack.r,&d,0x400201);
+    assert(records[record_count-1].event==CIUKI_W32_TRACE_ENTER&&
+        records[record_count-1].value[0]==0xfeedface&&stack.r.ret==0x400201);
+    for(unsigned n=0;n<record_count;n++)assert(records[n].event!=CIUKI_W32_TRACE_GAP);
+    reset();compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
+    strcpy(d.symbol,"ReadFile");fail_alloc=1;enter(&stack.r,&d,0x400202);
+    assert(records[record_count-1].event==CIUKI_W32_TRACE_ENTER&&records[record_count-1].value[13]&&
+        stack.r.ret==0x400202&&teb.LastErrorValue==71);
+    fail_alloc=0;enter(&stack.r,&d,0x400203);assert(return_index(stack.r.ret)>=0);leave(&stack.r);
+    reset();compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
+    for(unsigned n=0;n<TRACE_STACKS;n++)trace_stacks[n]=(struct trace_stack){.base=n+1,.services=&services};
+    enter(&stack.r,&d,0x400204);
+    assert(records[record_count-1].event==CIUKI_W32_TRACE_ENTER&&records[record_count-1].value[13]&&
+        stack.r.ret==0x400204&&teb.LastErrorValue==71);
+    /* MessageBox's stop marker also survives a full stack table. */
+    strcpy(d.module,"user32.dll");strcpy(d.symbol,"MessageBoxA");
+    enter(&stack.r,&d,0x400205);
+    assert(records[record_count-2].event==CIUKI_W32_TRACE_ENTER&&records[record_count-1].event==CIUKI_W32_TRACE_END);
+    reset();puts("PASS R17 retained entries: 6000 ordinary calls, late exit, full gates/depth/stacks and allocation refusal retain calls without gaps or altered continuations");
+}
 static void calls(void){
     struct {struct trace_regs r;uintptr_t args[4];} stack[TRACE_DEPTH+2];
     memset(stack,0,sizeof(stack));
@@ -239,7 +278,7 @@ static void calls(void){
     leave(&stack[19].r);assert(stack[19].r.target==0x400219);teb.Tib.StackBase=base;
     for(unsigned n=TRACE_DEPTH+1;n>1;n--)enter(&stack[n].r,&d,0x400000+n);
     assert(stack_state(&teb,0)->depth==TRACE_DEPTH);
-    enter(&stack[1].r,&d,0x400001);assert(stack[1].r.ret==0x400001&&records[record_count-1].event==CIUKI_W32_TRACE_GAP);
+    enter(&stack[1].r,&d,0x400001);assert(stack[1].r.ret==0x400001&&records[record_count-1].event==CIUKI_W32_TRACE_ENTER&&records[record_count-1].value[13]);
     for(unsigned n=2;n<TRACE_DEPTH+2;n++)leave(&stack[n].r);
     assert(!stack_state(&teb,0)->depth);
     /* When the kernel says OFF, an outstanding return still restores its
@@ -312,7 +351,8 @@ static void context_and_migration(void){
     assert(!entry_only("CopyContext")&&!entry_only("RtlCopyContext")&&!entry_only("CryptAcquireContextA"));
     /* Continuation exhaustion leaves the original call usable. */
     trace_return_count=W32_TRACE_RETURNS;strcpy(d.symbol,"Ordinary");enter(&stack[2].r,&d,0x400206);
-    assert(stack[2].r.ret==0x400206&&!stack_state(&a,0)->depth&&records[record_count-1].event==CIUKI_W32_TRACE_GAP);
+    assert(stack[2].r.ret==0x400206&&!stack_state(&a,0)->depth&&
+        records[record_count-1].event==CIUKI_W32_TRACE_ENTER&&records[record_count-1].value[13]);
     reset();puts("PASS R13 context families, cross-thread fiber shadow ownership, immutable missing-frame fallback and exhaustion");
 }
 /* Execute a real native setjmp/longjmp with the production entry observer.
@@ -396,5 +436,5 @@ static void exceptions(void){
 }
 int main(void){
     struct w32_teb init={0};w32_model_teb=&init;
-    import_metadata();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();ordinal_hot_calls();return 0;
+    import_metadata();retained_entries();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();ordinal_hot_calls();return 0;
 }

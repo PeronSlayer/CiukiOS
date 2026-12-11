@@ -3037,3 +3037,113 @@ passes after the fix. Existing observer (5), diagnostics (3), shims (2)
 and native loader (13) checks pass; six loader H1 checks are excluded as
 directed. ELF/COFF/i386 compile checks pass. Leak detection and i386 runtime
 qualification remain with the lead; the Round 16 report lists exact commands.
+
+## Round 17: boot 169, Secdrv and the retained call tail
+
+Research/implementation decision (local `date --iso-8601=seconds` checked:
+2026-12-11T21:39:04+01:00), before changing code. Base `fea9ada0d` has the
+same relevant source as `7d7e0b94f`; its only intervening commit updates
+toolchain pins.
+
+### Sources and limits
+
+- [RibShark/SafeDiscShim protocol source](https://raw.githubusercontent.com/RibShark/SafeDiscShim/main/src/secdrv_ioctl.cpp)
+  and [header](https://raw.githubusercontent.com/RibShark/SafeDiscShim/main/src/secdrv_ioctl.h),
+  main as retrieved this round, release 0.9.0, emulated driver 4.3.86.
+  The earlier abbreviated commit URL is unavailable, so it is not claimed
+  as this round's retrieved revision. No code is copied or vendored.
+- [Author's explanation, issue 18](https://github.com/RibShark/SafeDiscShim/issues/18)
+  (May 2024): last-driver replies are fixed; original-disc verification
+  remains in the executable. This is interface evidence, not an XP trial.
+- [ReactOS i386 trap handler](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/ke/i386/traphdlr.c),
+  master retrieved this round, KiTrap0DHandler, and
+  [context/dispatch conversion](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/ke/i386/exp.c),
+  KeTrapFrameToContext/KiDispatchException: #GP gives AV with two parameters
+  0/FFFFFFFF, EIP at the fault; captured EFlags are preserved, debug fields
+  are valid and zero when inactive.
+- [Wine 10.0 system.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/system.c),
+  SystemKernelDebuggerInformation: two bytes 00/01, size/ReturnLength 2.
+  [Wine 10.0 exception tests](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/tests/exception.c),
+  test_debug_registers: inactive thread CONTEXT debug registers are zero,
+  including DR7 (hardware reserved bit 10 need not appear in CONTEXT).
+- Microsoft [EXCEPTION_RECORD](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-exception_record)
+  and [x86 CONTEXT](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-context-r2),
+  current documentation: record/parameter and selected-context layout.
+  [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
+  Volume 3A, interrupt privilege checks and fault saved flags: INT 01h at
+  CPL3 against a DPL0 gate faults at the instruction, not two bytes after.
+- Public archive searches also found Laurent Pinchart's SafeDisc analysis
+  (https://www.winehq.org/pipermail/wine-patches/2002-April/002146.html),
+  Wine's NT interrupt discussion
+  (https://www.winehq.org/pipermail/wine-devel/2002-October/009644.html),
+  and Wine bug 30155's trace
+  (https://www.winehq.org/pipermail/wine-bugs/2012-March/316697.html).
+  Search excerpts support historical INT01/AV and the IOCTL sizes;
+  direct archive retrieval failed this round. Neither those excerpts nor
+  the ReactOS/DOSBox-X searches define the stripped command 3F's historical
+  operation or the loader's FEEDFACE branch. Do not invent a command name
+  or equate it with a disc-authentication result.
+
+### Findings and implementation decision
+
+The raw boot 169 log, read directly from the supplied private path, has
+**3E before 3C** (line 1433), contrary to the directive's abbreviated
+summary. The command records contain no extra-input size, x0, x1 or buffer
+hash. Exact recovery of those inputs is impossible from this log. Add the
+three scalar fields plus a request hash from the validated snapshot;
+never log verification buffers, program bytes or disc contents.
+
+Driver 4.3.86 command 3F is unnamed in the public implementation (symbols
+were stripped): with 0xC18 output and x0 <= 0x60 it writes ExtraDataSize=4,
+ExtraData[0]=0, version 4.3.86 and the common tick-verification words. x1 is
+unused. CiukiOS already matches. 3C/3D/3E return 400/2C8/5278D11B; 40
+requires big output and nonzero x0/x1, selects 56791283 or 587C1284 at
+x1=80; 41 requires big output and a nonzero low byte of x0, writes size 4
+but leaves the extra word untouched; 42 fails; 43 requires x0=98A64100 and
+x1 in 0..7 except 4, returns zero. Keep these replies unchanged.
+
+INT01 currently has the correct AV code, address, two parameters and EIP;
+there are two context discrepancies: RF is removed from EFlags, and the
+debug-register-valid bit is absent. Preserve RF (a nonprivileged resume
+flag) and mark the zero inactive debug fields valid. Do not change the
+inactive DR7 value to 400: XP's CONTEXT conversion normalizes it to zero,
+whereas the driver returns its fixed hardware-oriented answer. Do not
+enable debug-register programming. System class 23h is already correct;
+add exact-size/canary/ReturnLength regression coverage without changing it.
+
+Finite immutable return gateways must never be recycled: a saved or
+migrated continuation can still resume. When any optional return metadata
+(stack table, allocation, depth or gateways) is unavailable, emit the
+ordinary numeric ENTER with entry_only=1, without replacing the return PC.
+This retains every later call in the existing kernel tail ring, instead
+of filling it with gap reason 2. Context-sensitive imports stay entry-only;
+hot imports stay counters. Ordinary paired returns remain while storage is
+available. No unshimmed process does observer work. No game/protection
+patches, disc answers, new panic paths or new public ABI are needed.
+
+The number of retries alone cannot identify the failing loader branch.
+The corrected trace and input metadata are needed on another original-disc
+trial; these host changes do not claim to make GTA III start.
+
+### Round 17 host evidence
+
+Four change regressions fail on the `7d7e0b94f` production sources and pass
+with the corrections: ordinary-call capacity, Secdrv scalar/hash records,
+CONTEXT debug validity and RF capture/continue. Class 23h and inactive
+GetThreadContext were already correct; their audit assertions do not claim
+a prior failure. The synthetic replay covers the observed 3E, five 3C/3D
+pairs and 59 3F calls, for every accepted x0 selector (0..60h), not unknown
+boot-log buffer contents.
+
+35 host unittest checks pass with ASan/UBSan and the owner's sandbox-only
+`ASAN_OPTIONS=detect_leaks=0`: native Secdrv, observer/real-loader metadata,
+debug queries, kernel core, diagnostics, six loader H0 cases and shims.
+That total includes compile/link-only i386 checks; no H1 execution is
+credited. Three additional freestanding target compilations and
+`git diff --check` pass. The existing kernel sink retains the last 4096
+records and flushes at MessageBox/exit; the user observer now preserves
+entries under pressure with entry_only=1 instead of reason-2 gaps.
+
+No public header/ABI change or vendoring occurred. Exact commands, limits,
+LSan/i386 lead reruns and remaining original-disc evidence are in
+`build/codex/safedisc-r17-report.md` (also indexed by the cumulative report).

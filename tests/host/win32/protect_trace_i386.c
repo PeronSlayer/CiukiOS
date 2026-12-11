@@ -11,6 +11,7 @@ extern void W32API DeleteFiber(void *);
 static struct w32_teb teb;
 static struct ciuki_w32_compat compat={.mask=W32_SHIM_BIT(W32_SH_SECDRV)};
 static unsigned records;
+static unsigned entries,gaps;
 static ULONG last_leave;
 void *tail_address;
 static LONG call_linux(ULONG number,uintptr_t a,uintptr_t b,uintptr_t c){
@@ -24,6 +25,8 @@ int32_t w32_ciuki_call(void *p,uint32_t n){
     struct ciuki_w32_diagnostic *a=p;CHECK(n==sizeof(*a)&&a->kind==CIUKI_W32_DIAG_TRACE);
     struct ciuki_w32_trace *r=(void *)a->payload;
     if(r->event==CIUKI_W32_TRACE_LEAVE)last_leave=r->value[7];
+    if(r->event==CIUKI_W32_TRACE_ENTER)entries++;
+    if(r->event==CIUKI_W32_TRACE_GAP)gaps++;
     __atomic_add_fetch(&records,1,__ATOMIC_RELAXED);a->status=CIUKI_W32_TRACE_ON;NtCurrentTeb()->LastErrorValue=999;return 0;
 }
 static void *allocate(void *p,ULONG n){
@@ -109,6 +112,18 @@ static void hot_gates(void){
     CHECK(trace_return_count==gates&&records==before+6000);
     CHECK(((ULONG(W32API *)(void))(code+16))()==0xc0000353);
     CHECK(last_leave==0xc0000353&&trace_return_count==gates+1);
+    release(0,code,4096);
+}
+static void retained_gates(void){
+    uint8_t *code=allocate(0,4096);struct trace_import d[2];
+    make(code,&d[0],(void *)standard,"Ordinary",2);
+    make(code+16,&d[1],(void *)native_status,"NtQueryInformationProcess",0);
+    CHECK(!call_linux(125,(uintptr_t)code,4096,5));
+    ULONG before=entries;
+    for(unsigned n=0;n<6000;n++)
+        CHECK(((uint64_t(W32API *)(ULONG,ULONG))code)(n,5)==0x1122334400000005ULL+n&&teb.LastErrorValue==77);
+    CHECK(((ULONG(W32API *)(void))(code+16))()==0xc0000353);
+    CHECK(entries==before+6001&&!gaps&&trace_return_count==W32_TRACE_RETURNS);
     release(0,code,4096);
 }
 static struct w32_teb other_teb;
@@ -216,6 +231,8 @@ void trace_test_main(void){
     CHECK(!call_linux(125,(uintptr_t)fallback,4096,5));
     CHECK(((ULONG(W32API *)(void))fallback)()==0xabcdef01);
     release(0,fallback,4096);
+    trace_state=1; /* missing_shadow deliberately ended the earlier window */
+    retained_gates();
     struct w32_loader l={.services=&services};w32_trace_loader_drop(&l);
     const char message[]="PASS i386 trace: stdcall/cdecl/fastcall, EDX:EAX, x87, DF/EFLAGS, tail calls, setjmp/longjmp name/ordinal and production cross-thread fibers\n";
     call_linux(4,1,(uintptr_t)message,sizeof(message)-1);end(0);

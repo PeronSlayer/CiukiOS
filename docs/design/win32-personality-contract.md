@@ -670,6 +670,7 @@ for the process:
 | `#AC` | `EXCEPTION_DATATYPE_MISALIGNMENT` `0x80000002` | — |
 
 **[F5]** The `CONTEXT` MUST be the i386 layout with `CONTEXT_FULL`,
+`CONTEXT_DEBUG_REGISTERS` (valid zero fields for an inactive thread),
 `CONTEXT_FLOATING_POINT` (108-byte x87 save area plus `Cr0NpxState`) and,
 when FXSR is present, `CONTEXT_EXTENDED_REGISTERS` (512-byte FXSAVE image).
 The kernel MUST deliver: the record and context on the user stack below the
@@ -681,7 +682,9 @@ dispatcher, not the kernel, MUST walk the handler chain, run unwinds,
 
 **[F5]** "Continue with context" MUST validate the context before restoring
 it: segment registers MUST equal the thread's user selectors (FS the TEB
-selector), EFLAGS may change only the arithmetic flags, TF, DF and AC, EIP and
+selector), EFLAGS may change only the arithmetic flags, TF, DF, AC, ID and RF,
+including the CPU-saved RF in a fault context (SafeDisc validation, Round 17).
+EIP and
 ESP MUST be user addresses below `0x7FFE0000` or in the builtin region, and
 x87/FXSAVE reserved fields and MXCSR reserved bits MUST be sanitized. An
 invalid context MUST terminate only that process. `RaiseException` MUST use

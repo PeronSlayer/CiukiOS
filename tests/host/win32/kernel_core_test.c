@@ -853,6 +853,24 @@ static void test_fpu_hlnew_round2(void)
     g_current = &controller;
     puts("PASS fx-hlnew round 2 FPU: FLOAT-only keeps MXCSR/XMM; zero caller FCW applies as 0040 with its payload; kernel-owned zero lazy area restores 027F/1F80 (native 037F), refused MXCSR bits cleared; truthful fpu-context and fpu-repair recorded once");
 }
+static void test_context_xp(bool rf)
+{
+    struct trap_frame tf={.vector=13,.err=0x0a,.eip=0x401000,.user_esp=0x12ff00,
+        .cs=0x1b,.user_ss=0x23,.eflags=0x10347};
+    struct ciuki_w32_context c;
+    w32_context_capture(&c,&tf);
+    if(rf){
+        CHECK(c.eflags==0x10347);
+        struct ciuki_w32_context resumed=c;
+        w32_context_apply(&resumed,&c,false,0);
+        CHECK(resumed.eflags==0x10347);
+    }else{
+        CHECK(c.flags==0x1001f);
+        for(unsigned n=0;n<6;n++)CHECK(!c.debug[n]);
+    }
+    CHECK(c.eip==0x401000&&c.esp==0x12ff00);
+    puts("PASS R17 XP context snapshot");
+}
 static void test_context(void)
 {
     struct uaddr u;vm_init(&u);struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc(&u,&a));
@@ -868,7 +886,7 @@ static void test_context(void)
     CHECK(state.eax==0x1234&&state.eip==0x400010&&state.esp==0x4007f0);
     for(unsigned i=0;i<6;i++)CHECK(!state.debug[i]);
     for(unsigned i=0;i<512;i++)CHECK(!state.extended[i]);
-    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT));
+    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT|0x10u));
     /* Selectors and system EFLAGS bits are forced, the user bits (ID) kept;
      * EIP/ESP are the program's (a bad one faults in ring 3, as on Windows,
      * heap code included: Windows 98 has no no-execute bit). */
@@ -876,7 +894,7 @@ static void test_context(void)
     user.eflags=0x00277ed7u;user.eip=0xc0000000u;user.esp=0x7ffe0000u;
     w32_context_apply(&state,&user,false,0);
     CHECK(state.cs==0x1b&&state.ss==0x23&&state.ds==0x23&&state.es==0x23&&state.gs==0x23&&state.fs==0x4b);
-    CHECK(state.eflags==0x00240ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
+    CHECK(state.eflags==0x00250ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
     /* Only the parts the flags name: CONTEXT_INTEGER alone keeps control. */
     state=good;user=good;user.flags=0x10002;user.eax=7;user.eip=0x400100;w32_context_apply(&state,&user,false,0);
     CHECK(state.eax==7&&state.eip==0x400000);
@@ -894,8 +912,8 @@ static void test_context(void)
     CHECK(!w32_context_apply(&state,&c,true,0));
     CHECK((state.flags&0x20)&&state.extended[0]==0x7f&&state.extended[1]==0x02&&!state.extended[4]);
     state=good;CHECK(!w32_context_apply(&state,&c,false,0)&&!(state.flags&0x20));
-    /* Trap capture keeps user EFLAGS (ID) and drops system bits (IOPL, NT, RF, VM, VIF, VIP). */
-    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00240ad7u);
+    /* Trap capture keeps ID/RF and drops system bits (IOPL, NT, VM, VIF, VIP). */
+    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00250ad7u);
     uint8_t fast[]={0x66,0x0f,0x34};CHECK(w32_sysenter(fast,3));CHECK(!w32_sysenter(fast,2));
     uint8_t cli[]={0x66,0xfa},softint[]={0xcd,0x2e};CHECK(w32_privileged(cli,2));CHECK(!w32_privileged(softint,2));
     CHECK(w32_exception_code(0,false,0,0,0)==W32_EXCEPTION_DIVIDE);
@@ -2173,6 +2191,30 @@ static void test_spawn_exceptions(void)
             else CHECK(!frame.exception.count&&!frame.exception.information[0]&&!frame.exception.information[1]);
             CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==frame.context.eip);
         }
+        /* R17: CD 01 at CPL3 faults at the instruction, not after it.
+         * CPU-saved RF is part of the handler's CONTEXT, not a privilege. */
+        const uint8_t int01[]={0xcd,0x01,0x90};
+        CHECK(!ua_write(p->memory,at,int01,sizeof(int01)));
+        p->w32->nt_version=true;
+        for(unsigned fxsr=0;fxsr<2;fxsr++){
+            bool saved_fxsr=g_cpu_fxsr;g_cpu_fxsr=fxsr;
+            gp=(struct trap_frame){.vector=13,.err=0x0a,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                .eip=at,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x10347,
+                .eax=0xa1,.ecx=0xc1,.edx=0xd1};
+            CHECK(w32_fault(&gp,0)&&t->w32_delivery&&gp.eip==p->w32_dispatcher);
+            CHECK(!ua_read(p->memory,&frame,gp.user_esp,sizeof(frame)));
+            CHECK(frame.exception.code==0xc0000005&&frame.exception.address==at&&
+                !frame.exception.flags&&!frame.exception.chain&&frame.exception.count==2&&
+                !frame.exception.information[0]&&frame.exception.information[1]==0xffffffff);
+            CHECK(frame.context.eip==at&&frame.context.eflags==0x10347&&
+                frame.context.flags==(fxsr?0x1003fu:0x1001fu));
+            for(unsigned n=0;n<6;n++)CHECK(!frame.context.debug[n]);
+            CHECK(frame.context.eax==0xa1&&frame.context.ecx==0xc1&&frame.context.edx==0xd1);
+            frame.context.eip+=2; /* The application's handler owns the skip. */
+            CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==at+2&&gp.eflags==0x10347);
+            g_cpu_fxsr=saved_fxsr;
+        }
+        puts("PASS R17 INT01: AV record/address/parameters, fault EIP, RF/TF, valid inactive debug CONTEXT, FNSAVE/FXSAVE and handler-owned continuation");
         p->w32->nt_version=false;
         puts("PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame (address and Eip at the next instruction), "
              "silent BREAKPOINT_PRINT, int 2Eh status; Windows 98 access violation");
@@ -3654,6 +3696,8 @@ int main(int argc, char **argv)
     image_cache=NULL;
     CHECK(!cache_slot() && !cache_find(NULL) && !cache_lru_idle_variant());
     image_cache=bootmap_backing;
+    if (argc == 2 && !strcmp(argv[1], "--context-r17")) { test_context_xp(false); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--context-r17-rf")) { test_context_xp(true); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {

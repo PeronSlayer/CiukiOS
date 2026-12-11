@@ -41,6 +41,16 @@ COMMITWAIT_LINES = (
 
 
 class KernelCoreTests(unittest.TestCase):
+    def test_xp_context_debug_validity(self):
+        result=subprocess.run([str(self.program),'--context-r17'],capture_output=True,
+            text=True,env=self.env,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_xp_context_resume_flag(self):
+        result=subprocess.run([str(self.program),'--context-r17-rf'],capture_output=True,
+            text=True,env=self.env,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_native_desktop_connection(self):
         result = subprocess.run([str(self.program), '--stock-native-desktop'], capture_output=True,
                                 text=True, env=self.env, timeout=30)
@@ -126,6 +136,7 @@ class KernelCoreTests(unittest.TestCase):
         # fx-safedisc round 8 (M1, L1, int3): the kernel's NT WriteProcessMemory, the tick multiplier, int3 parameters.
         self.assertIn('PASS fx-safedisc round 8 process memory',result.stdout)
         self.assertIn('PASS fx-safedisc round 8 int3 parameters',result.stdout)
+        self.assertIn('PASS R17 INT01:',result.stdout)
         self.assertIn('PASS fx-safedisc round 8 KUSER tick multiplier',result.stdout)
         self.assertIn("PASS fx-safedisc round 8 MIDI record: the kernel logs mciseq's warning event",result.stdout)
         self.assertIn('PASS fx-safedisc round 8 start record',result.stdout)
