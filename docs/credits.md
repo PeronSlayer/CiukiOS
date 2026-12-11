@@ -277,7 +277,9 @@ procfs, hwdep, sequencer and rawmidi endpoints are not published.
 
 The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
-`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`, `third_party/linux-sata`,
+`third_party/linux-pata-amd`, `third_party/linux-pcmcia-6.12` (the Linux v6.12 PC Card/CardBus core, yenta
+socket and 16-bit client drivers, CIS firmware and pcmciautils 018, GPL-2.0; see its `NOTICE.txt`),
+`third_party/linux-r8169-6.12`, `third_party/linux-sata`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`,
 `third_party/python-mako` (the build-time generator of the Gallium modules) and `third_party/xf86-video-sis-0.12.0`; the
