@@ -432,7 +432,9 @@ int munmap(void *p,size_t n) { (void)p;(void)n;return 0; }
 pid_t waitpid(pid_t pid,int *status,int flags) {assert(pid==victim_live && victim_dead && flags==WNOHANG);*status=(faults%5==2) ? SIGPIPE : SIGSEGV;desktop_spawn_host_reap(pid);victim_live=victim_dead=0;reaped++;return pid;}
 int clock_gettime(clockid_t clock,struct timespec *out)
 {
-    assert(clock==CLOCK_MONOTONIC || clock==CLOCK_REALTIME);
+    /* fx-animhw: the desktop also samples its own CPU time
+     * (desktop.c process_cpu, the animate record's cpu_us=). */
+    assert(clock==CLOCK_MONOTONIC || clock==CLOCK_REALTIME || clock==CLOCK_PROCESS_CPUTIME_ID);
     if (clock==CLOCK_REALTIME) { out->tv_sec=43210; out->tv_nsec=1000000; return 0; }
     uint64_t stamp=host_now;
     out->tv_sec=stamp/1000000000ull; out->tv_nsec=stamp%1000000000ull; return 0;
