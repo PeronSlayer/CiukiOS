@@ -469,6 +469,9 @@ static void test_irq_restore(uint32_t f) {
                 function(owner, 'owner_wait_point') + function(owner, 'savage2d_wait_point') +
                 function(owner, 'hw_write_bci').replace('bci[i] = words[i];', 'cpu(20); bci[i] = words[i];') + function(owner, 'hw_delay') +
                 function((ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c').read_text(), 'status_read') +
+                # fx-biosfast: platform_checkpoint/platform_delay account their
+                # time in platform.c's transaction counters.
+                'static uint64_t transaction_delay_cycles,transaction_poll_cycles;\n' +
                 function(platform, 'platform_checkpoint') + function(platform, 'platform_delay') +
                 function(owner, 'wait_may_sleep') + function(owner, 'stream_yield_slice') +
                 function(owner, 'wait_sleep') +
