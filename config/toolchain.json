@@ -18,37 +18,37 @@
     "tools": {
       "clang": {
         "version": "23.1.5",
-        "sha256": "b37397699a758420e7519a47d2b69fa5b38c5b74fc1c838c0064b718811fea01",
+        "sha256": "45460daef8546755e061d5bdbcbe3e0c2bfdf37f5d3cf240cca8e442e7f585f7",
         "status": "installed",
         "version_probe": "clang"
       },
       "lld-link": {
         "version": "23.1.5",
-        "sha256": "1480ae0387f809fac6c6b3c91d7a2b5d8fef04a8415c20f135927a2385da7a97",
+        "sha256": "5632aabf6aafe326d84e4579deecc9537325dbe71bc5d4f6fe260e6122f078a3",
         "status": "installed",
         "version_probe": "lld-link"
       },
       "llvm-dlltool": {
         "version": "23.1.5",
-        "sha256": "26599805d07a14db5d79a32d0a66da9e2093d882e29e372e0aed3fb749143ff5",
+        "sha256": "2f6ab7b29751687f47b7b253643691101a988709713c9a9202cf07050d942eeb",
         "status": "installed",
         "version_probe": "llvm-ar"
       },
       "llvm-rc": {
         "version": "23.1.5",
-        "sha256": "5f82ea1d60f6790a0e0be3c7364e57447edd70261057e2309fe152b74ddf5459",
+        "sha256": "721880f0c5396620b0c5c9a8cfbdd59bc600a81c14487717e879c0f8884c7c4d",
         "status": "installed",
         "version_probe": "llvm-config"
       },
       "llvm-readobj": {
         "version": "23.1.5",
-        "sha256": "9657b359617d99b2141be859e75093a8c12de26060e85e0339be46761d836db9",
+        "sha256": "e715c8119c279dd42fef8342af72c1fa484a54b5b5d9015f7b3e819d094e9b78",
         "status": "installed",
         "version_probe": "llvm-readobj"
       },
       "llvm-objdump": {
         "version": "23.1.5",
-        "sha256": "32e84d62b0f9b30184cc01680e584fc41213cb7d14982d4e7bf7bbdc8612993f",
+        "sha256": "5b3e3b5a0eceb6a7c10de27fd80f7d704fef3987aea3bc4734673bad6dfcd5ea",
         "status": "installed",
         "version_probe": "llvm-objdump"
       }
