@@ -214,10 +214,17 @@ static void display_fixture(void)
         .green_size = 8, .green_pos = 8, .blue_size = 8, .blue_pos = 0, .handle = 0, .generation = 1 };
     initialized = true; kmutex_init(&presenter);
 }
+/* fx-uiperf round 4: surface frames are cleared on first touch; a writer
+ * takes each page through surface_shared_fault, as a mapping does
+ * (surface_page answers 0 for a frame not yet cleared). */
+int surface_shared_fault(void *object, uint32_t index, uint32_t *frame);
 static void surface_fill(struct surface *s, uint32_t colour)
 {
-    for (unsigned i = 0; i < FB_W * FB_H; i++)
-        ((uint32_t *)P2V(surface_page(s, i / (PAGE_SIZE / 4))))[i % (PAGE_SIZE / 4)] = colour;
+    for (unsigned i = 0; i < FB_W * FB_H; i++) {
+        uint32_t frame = 0;
+        CHECK(!surface_shared_fault(s, i / (PAGE_SIZE / 4), &frame) && frame);
+        ((uint32_t *)P2V(frame))[i % (PAGE_SIZE / 4)] = colour;
+    }
 }
 static int surface_of(struct process *p, uint32_t colour)
 {
