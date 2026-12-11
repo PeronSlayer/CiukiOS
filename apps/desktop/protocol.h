@@ -150,6 +150,9 @@ static inline int desk_popup_border(uint32_t style)
 /* An independent request (action 1) made under ChangeDisplaySettings keeps
  * CDS composition policy even when its render layout differs from preflight. */
 #define DESK_V3_LEASE_CDS 8u
+/* Explicit ChangeDisplaySettings(NULL): restore now, no release grace.
+ * V3 only, zero dimensions/depth, authenticated to the holder process. */
+#define DESK_V3_LEASE_RESTORE 16u
 #define DESK_V3_LEASE_ACTION 3u
 /* USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
  * and the older captioned TOOL can carry CDS preflight, only unowned. */

@@ -149,6 +149,8 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * this token's definitive reply, pumping and dropping USER between waits.
    * Only an answered transient refusal can be retried. */
   BOOL lease = op == DESK_V3_LEASE;
+  BOOL lease_release=lease && data && n>=4 &&
+      (!desk_get32(data) || desk_get32(data)==DESK_V3_LEASE_RESTORE);
   /* fx-gap61 w32r4: only an activation (focused != 0) can revoke another
    * owner's full-screen lease (fx-hlmode), so only it waits for the
    * definitive answer. A deactivation (SetActiveWindow(0), sent by
@@ -226,7 +228,7 @@ retry:
   if (lease && (error == -110 || error == -11 || error == -4 || error == -16) &&
       u32_window(hwnd) == w && w->wire == wire &&
       w->generation == generation && !w->closing && !u32_exiting &&
-      (error != -16 || !desk_get32(data) || u32_foreground)) {
+      (error != -16 || lease_release || u32_foreground)) {
     /* A release may finish an interrupted restore; a BUSY grant retries
      * only while this application is active (fx-hlvideo: the desktop grants
      * the mode to any window of the active application), never stealing

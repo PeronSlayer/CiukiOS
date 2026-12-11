@@ -1024,7 +1024,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     }
     int lease_error=0;
     if(sent->data[1]==DESK_V3_LEASE) {
-      BOOL grant=desk_get32(sent->data+16)!=0;
+      BOOL grant=desk_get32(sent->data+16)!=0 && desk_get32(sent->data+16)!=DESK_V3_LEASE_RESTORE;
       lease_error=lease_eio ? -5 : 0;
       if(grant && lease_refuse_w && desk_get32(sent->data+20)==lease_refuse_w) lease_error=-5;
       if(grant && lease_retry_count) {
@@ -1057,6 +1057,16 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
 #endif
         ) {
       DWORD flags = desk_get32(sent->data + 16);
+      if (flags==DESK_V3_LEASE_RESTORE) flags=0;
+      /* Production desktop lease_request retires the previous HWND when
+       * this process replaces its tuple through another window. Previously
+       * an intermediate release hid this missing fixture event. */
+      if (flags) for (UINT i=0;i<u32_window_end;i++) {
+        struct u32_window *old=&u32_windows[i];
+        if (old->handle && old->wire!=desk_get32(sent->data+8) && old->lease.active &&
+            !old->lease_carrier && old->lease.token==lease_token && old->lease.generation==lease_generation)
+          lease_event(old->wire,old->generation,3,old->lease_w,old->lease_h,old->lease_bpp);
+      }
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
                   flags ? desk_get32(sent->data + 24) : 200,
@@ -5084,15 +5094,17 @@ static void test_quake3(void) {
   /* A mode RPC remains in flight past both the ordinary 2 s UI timeout and
    * the kernel's 5 s prepare bound. Consume one answer, never duplicate it. */
   DWORD wait_start=GetTickCount();lease_hold_ms=6200;
+  DWORD pending_refused=frames_refused;
   CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0);
-  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+2);
+  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+1);
+  CHECK(frames_refused==pending_refused); /* no old-token GDI frames during the unlocked mode wait */
   /* Definitive prepare/busy/interrupted replies are safe to retry; waits
    * release USER. Permanent I/O failures below retain their typed failure. */
   const int transient_errors[]={-110,-11,-4,-16};
   for(UINT i=0;i<4;i++) {
     leases=sent_count(DESK_V3_LEASE);lease_retry_count=2;lease_retry_error=transient_errors[i];
     CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0 && !lease_retry_count);
-    CHECK(sent_count(DESK_V3_LEASE)==leases+4);
+    CHECK(sent_count(DESK_V3_LEASE)==leases+3);
   }
   lease_release_retries=2;leases=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(0,0)==0 && !lease_release_retries);
@@ -6176,6 +6188,8 @@ static void hl_menu_run(BOOL x555) {
 #include "hlshell_test.inc" /* fx-hlshell round 2 */
 #include "hlmenu3_test.inc" /* fx-hlmenu3 */
 #include "hlmenu5_test.inc"
+#include "hlmenu6_bench.inc"
+#include "hlmenu6_test.inc"
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
@@ -9278,6 +9292,10 @@ static void run(void) {
     host_modules=1;u32_set_gdi(0);test_w16apps();wr_destroy(&server);
     for(unsigned i=0;i<2;i++){char path[256];snprintf(path,sizeof(path),"%s/SERVICE.CRS.%u",dir,i);unlink(path);}
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
+  }
+  if(getenv("CIUKI_HLMENU6_ONLY")){
+    test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
   }
   if(getenv("CIUKI_HLMENU5_ONLY")){
     test_hlmenu5(getenv("CIUKI_HLMENU5_ONLY"));

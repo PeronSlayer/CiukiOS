@@ -145,6 +145,8 @@ struct u32_window {
   /* fx-hlmenu4: a top-level window's publication held since this tick
    * (paint.c paint_hold), 0 when not held. */
   DWORD paint_hold_at;
+  DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
+  BOOL paint_hold_timed_out; /* sticky until completion, even if the stalled child then paints */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;
@@ -156,6 +158,7 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  BOOL lease_pending; /* mode RPC in flight: no GDI publication through the previous tuple */
   BOOL lease_cds; /* explicit CDS drawable membership survives moves and regrants */
   /* fx-alttab: DirectDraw's cooperative level had DDSCL_NOWINDOWCHANGES:
    * the window's lease requests carry DESK_V3_LEASE_KEEP_WINDOW, so the

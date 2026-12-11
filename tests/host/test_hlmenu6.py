@@ -1,0 +1,75 @@
+"""Boot 167 numeric replays; production USER/GDI and desktop, no private data."""
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from tests.host.test_hlmenu5 import old_sources, user_env, no_core
+
+ROOT=Path(__file__).resolve().parents[2]
+OUT=ROOT/'build/host/hlmenu6'
+BASE='ce92d3f41'
+
+
+def measured_display(path,tag):
+    """Count actual visibility-loop iterations, without replacing its logic."""
+    text=path.read_text()
+    begin=text.index('static void visible_area(')
+    end=text.index('\n}',begin)
+    body=text[begin:end]
+    needle='struct u32_window *q = &u32_windows[j];'
+    assert body.count(needle)==1
+    body=body.replace(needle,'hm6_visibility_visits++;\n    '+needle)
+    text=text[:begin]+body+text[end:]
+    text='unsigned long hm6_visibility_visits;\n'+text
+    target=OUT/(tag+'-measured-display.c');target.parent.mkdir(parents=True,exist_ok=True)
+    # Keep the substituted source's relative internal include.
+    text=text.replace('#include "internal.h"','#include "'+str(ROOT/'sdk/win32/user32/internal.h')+'"')
+    target.write_text(text)
+    return target
+
+
+class Hlmenu6Tests(unittest.TestCase):
+    def test_desktop(self):
+        from tests.host.desktop.test_v3 import build_fixture
+        env=dict(os.environ)
+        fixed=build_fixture(OUT/'desktop',env)
+        base=build_fixture(OUT/'desktop-base',env,substitute=old_sources(
+            ('apps/desktop/client.c','apps/desktop/input.c'),BASE))
+        for case in ('input','restore'):
+            with self.subTest(case=case):
+                result=subprocess.run([fixed,'--hlmenu6-only',case],env=env,capture_output=True,text=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print(result.stdout,end='',flush=True)
+                rejected=subprocess.run([base,'--hlmenu6-only',case],env=env,capture_output=True,text=True,
+                                        timeout=60,preexec_fn=no_core)
+                (OUT/('base-desktop-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('Assertion',rejected.stderr)
+                print('\n'.join(line for line in rejected.stdout.splitlines() if 'TRACE fx-hlmenu6' in line),flush=True)
+                print('PASS fx-hlmenu6 base rejected desktop '+case,flush=True)
+
+    def test_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        source=ROOT/'sdk/win32/user32/display.c'
+        fixed=build_fixture(OUT/'user',substitute={source:measured_display(source,'fixed')})
+        old=old_sources(('sdk/win32/user32/input.c','sdk/win32/user32/paint.c','sdk/win32/user32/display.c'),BASE)
+        old[source]=measured_display(old[source],'base')
+        base=build_fixture(OUT/'user-base',substitute=old)
+        for case in ('input','paint','paint-long','paint-native','paint-native-refused','modes','bench'):
+            with self.subTest(case=case):
+                env=dict(user_env(),CIUKI_HLMENU6_ONLY=case)
+                result=subprocess.run([fixed],env=env,capture_output=True,text=True,timeout=180)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print(result.stdout,end='',flush=True)
+                rejected=subprocess.run([base],env=env,capture_output=True,text=True,timeout=180,preexec_fn=no_core)
+                (OUT/('base-user-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                if case=='bench':
+                    print('\n'.join(line for line in rejected.stdout.splitlines() if 'TRACE fx-hlmenu6' in line),flush=True)
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+                print('PASS fx-hlmenu6 base rejected USER '+case,flush=True)
+
+
+if __name__=='__main__':
+    unittest.main()

@@ -135,9 +135,14 @@ void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   DWORD caps = DDSCAPS_BACKBUFFER;
   CHECK(ATTACHED(p, &caps, &back) == 0);
   DWORD frames = h->frames(&token, &generation, &refused);
+  DWORD refused_before=refused;
   paint(back, 0x5a, 1);
   CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
-  CHECK(h->frames(&token, &generation, &refused) == frames + 1 &&
+  DWORD delivered=h->frames(&token,&generation,&refused);
+  if(delivered!=frames+1 || token!=first || refused)
+    fprintf(stderr,"DDRAW first flip before=%u after=%u token=%u expected=%u refused_before=%u refused_after=%u\n",
+        frames,delivered,token,first,refused_before,refused);
+  CHECK(delivered == frames + 1 &&
         token == first && !refused);
   /* The pacing worker reads cached state while the GUI holds the USER lock. */
   paint(p, 0x21, 1);

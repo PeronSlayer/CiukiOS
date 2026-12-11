@@ -7513,7 +7513,16 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
 {
     struct desk_client *c=&d->clients[i]; int error=0;
     uint32_t action=p->flags&DESK_V3_LEASE_ACTION;   /* fx-alttab: KEEP_WINDOW rides on a request */
-    if (action==DESK_V3_LEASE_BORROW) {
+    if (p->flags==DESK_V3_LEASE_RESTORE) {
+        if (d->v3_lease_state && c->pid!=d->v3_lease_pid) return -EACCES;
+        if (d->v3_lease_state) {
+            d->v3_revoke_keep_pointer=desk_pointer_input_foreground(d,i);
+            v3_revoke(d);
+            if (d->v3_lease_state) return d->v3_lease_state==3 ? -EIO : -EBUSY;
+        }
+        c->v3_lease_wanted=0; c->v3_lease_keep=0; c->v3_lease_cds=0;
+    }
+    else if (action==DESK_V3_LEASE_BORROW) {
         if (d->v3_lease_state!=1 || c->pid!=d->v3_lease_pid ||
             (!d->v3_lease_cds && c->window_id!=d->v3_lease_window) ||
             p->width!=d->v3_lease_w || p->height!=d->v3_lease_h || p->bpp!=d->v3_lease_bpp) return -EINVAL;
@@ -7943,6 +7952,10 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     if ((p->flags==1 || p->flags==2) && !c->minimized) desk_tip_out(d,i);
     c->frame=frame;
     c->minimized=p->flags==3 ? 0 : (int)p->flags; c->resize_serial++; if (!c->resize_serial) c->resize_serial++;
+    /* A hidden/iconic renderer cannot retain the launcher's pointer route.
+     * Publish POINTER_STATE before the next button, even if activation stays
+     * on the same thread and therefore kept its capture at the focus change. */
+    if (c->minimized && d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
     if (c->minimized==2) {
         c->ping_pending=c->ping_queued=0; c->next_ping_ns=d->now_ns+1000000000ull;
         c->v3_busy_mark=0;

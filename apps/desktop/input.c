@@ -392,7 +392,7 @@ void desk_pointer_wake(struct desktop *d)
     if (d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher) return;
     for (int k=0;k<DESK_CLIENTS;k++) {
         struct desk_client *c=&d->clients[k];
-        if (!c->window || c->closing || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
+        if (!c->window || c->closing || c->minimized || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
         if (!desk_pointer_input_foreground(d,k) || desk_modal_target(d,k)!=k) continue;
         d->v3_pointer_window=k+1;
         if (c->v3_pointer&DESK_V3_CLIP) {

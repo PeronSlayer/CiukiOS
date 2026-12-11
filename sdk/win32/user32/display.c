@@ -72,6 +72,7 @@ static void cds_publish(void) {
 }
 static void release_window(struct u32_window *);
 static void cds_release(void);
+static BOOL lease_waiting; /* set under USER; a clear hint avoids an idle window-table scan */
 static BOOL subtract(struct u32_region *r, RECT cut) {
   struct u32_region out = {0};
   for (UINT i = 0; i < r->n; i++) {
@@ -148,7 +149,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
       return;
   visible->r[0] = r;
   visible->n = 1;
-  for (UINT j = 0; j < U32_WINDOWS; j++) {
+  for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == root || !q->handle || q->parent || q->destroying ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
@@ -361,6 +362,7 @@ void u32_display_foreground(void) {
     placement_check();
 }
 static void primary_check(void); /* fx-hlplay round 2 */
+static BOOL primary_leave(void);
 static void resident_windows_check(void);
 static BOOL resident_windows_drop(void);
 static void placement_drawn(struct u32_window *root); /* fx-hltrain */
@@ -534,6 +536,7 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     return DD_INVALID;
   }
   if (cds_mode.changing && w->handle != cds_mode.carrier) return DD_EXCLUSIVE;
+  if (w->lease_pending) return DD_EXCLUSIVE;
   registry_capture();
   struct u32_window *carrier = u32_window(cds_mode.carrier);
   if (cds_mode.active && carrier && carrier != w && carrier->lease.active) {
@@ -564,9 +567,14 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     /* A render-resolution/depth shim may use another frame layout. Prove
      * that layout with its own grant instead of submitting the wrong size
      * to the preflight token. The recorded application mode stays intact. */
-    release_window(carrier);
+    /* The desktop/kernel replace this process's active tuple in place.
+     * Releasing it first starts the unrelated mode-exit black grace. */
   }
-  if (w->lease_carrier) release_window(w);
+  if (w->lease_carrier) {
+    w->lease_carrier=0;
+    w->lease_wanted=0;
+    w32_fill(&w->lease,0,sizeof(w->lease));
+  }
   /* fx-modeseam round 2 (review M3): only a live tuple answers again. A
    * revoked one (Alt+Tab, Ctrl+Alt+Del, the watchdog) asks for a fresh grant
    * instead of handing an inactive lease back as a success. */
@@ -577,13 +585,21 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   /* Review H2: the mode this window holds now, for a refused change. */
   struct dd_lease had = w->lease_wanted ? w->lease : (struct dd_lease){0};
   DWORD had_w = w->lease_w, had_h = w->lease_h, had_bpp = w->lease_bpp;
-  if (w->lease_wanted) w32_user_display_release(hwnd);
+  /* Preserve any sole resident image before the kernel retires its handles.
+   * This is the materialization part of release, without relinquishing the
+   * mode or input authority. */
+  if (!resident_windows_drop() || !primary_leave()) return DD_EXCLUSIVE;
+  /* Keep the admitted old tuple until the replacement succeeds (or fails).
+   * There is no release or black hold between two CDS/SetDisplayMode calls. */
   uint8_t b[16]; desk_put32(b, (w->handle == cds_mode.carrier ? DESK_V3_LEASE_CARRIER : 1u) |
                                 (cds_mode.active && w->handle != cds_mode.carrier ? DESK_V3_LEASE_CDS : 0u) |
                                 (w->lease_keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u));
   desk_put32(b+4, width); desk_put32(b+8, height); desk_put32(b+12, bpp);
   w->lease_w = width; w->lease_h = height; w->lease_bpp = bpp; w->lease_wanted = 1;
+  w->lease_pending=1;
+  lease_waiting=1;
   BOOL granted=u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1);
+  if (u32_window((HWND)hwnd)==w) w->lease_pending=0;
   /* The wait drops USER. CLOSED or a peer GUI thread can retire/reuse this
    * window slot before the answer; never write the old pointer afterwards. */
   if (u32_window((HWND)hwnd)!=w || w->destroying || w->closing)
@@ -1005,7 +1021,7 @@ static void resident_windows_check(void) {
 static void resident_windows_update(void) {
   if (!gdi.resident_id || !u32_gdi || u32_gdi->version<7 || !u32_gdi->move) return;
   resident_windows_check();
-  for (UINT i=0;i<U32_WINDOWS;i++) {
+  for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
     if (!resident_window_eligible(w) || resident_window_find(w->handle)) continue;
     UINT slot=0;
@@ -1154,7 +1170,7 @@ static BOOL primary_qualifies(struct u32_window *w) {
   UINT above;
   const struct u32_window *peer = compose_peer(&above);
   uint64_t key = compose_key(w, peer, above);
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *q = &u32_windows[i];
     RECT r, hit;
     if (q == w || !q->handle || q->parent || q->destroying || compose_key(q, peer, above) <= key ||
@@ -1510,7 +1526,7 @@ static void primary_update(void) {
   (void)primary_inputs_changed();
   if (primary_memo_on() && primary_none_memo == primary_generation)
     return;
-  for (UINT i = 0; i < U32_WINDOWS; i++)
+  for (UINT i = 0; i < u32_window_end; i++)
     if (primary_qualifies(&u32_windows[i])) {
       primary_enter(&u32_windows[i]);
       return;
@@ -1702,7 +1718,7 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
   if (peer != w)
     peer = 0;
   uint64_t key = peer ? compose_key(w, peer, above) : 0;
-  for (UINT j = 0; j < U32_WINDOWS && out->n; j++) {
+  for (UINT j = 0; j < u32_window_end && out->n; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
@@ -2230,6 +2246,15 @@ static BOOL gdi_gl_front(void) {
   return 0;
 }
 void u32_display_gdi_present(void) {
+  /* The synchronous hardware transaction releases USER while it waits.
+   * Its old tuple can already be retired before the reply arrives. Keep
+   * painting in retained RAM, but submit nothing through that old tuple. */
+  if(cds_mode.changing)return;
+  if(lease_waiting) {
+    for(UINT i=0;i<u32_window_end;i++)
+      if(u32_windows[i].handle && !u32_windows[i].destroying && u32_windows[i].lease_pending)return;
+    lease_waiting=0; /* all requests completed, or their windows were retired */
+  }
   struct dd_lease l;
   if (gdi.busy)
     return;
@@ -2532,6 +2557,16 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
     BOOL changed=cds_mode.active;
     if (!(flags & CDS_TEST_)) {
       if (changed && !registry_capture()) return DISP_FAILED; /* query before releasing the held mode */
+      struct u32_window *carrier=u32_window(cds_mode.carrier);
+      if (changed && carrier) {
+        cds_mode.changing=1; /* the restore wait releases USER, like cds_release */
+        if (!resident_windows_drop() || !primary_leave()) {cds_mode.changing=0;return DISP_FAILED;}
+        uint8_t restore[16]={0};desk_put32(restore,DESK_V3_LEASE_RESTORE);
+        BOOL restored=u32_wire(carrier,DESK_V3_LEASE,restore,sizeof(restore),-1);
+        if (restored) for (UINT i=0;i<u32_window_end;i++) u32_windows[i].lease_wanted=0;
+        cds_mode.changing=0;
+        if (!restored) return DISP_FAILED;
+      }
       cds_release();
       if (changed) SendNotifyMessageA((HWND)(uintptr_t)0xffff,0x7e,cds_mode.registry_bpp,
           (LPARAM)(cds_mode.registry_height<<16|cds_mode.registry_width));
@@ -2580,7 +2615,7 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
    * briefly activates an unrelated window and used to restore the desktop. */
   HWND carrier=old && old->tid==u32_tid() ? old->handle : 0;
   HWND retired=old && !carrier ? old->handle : 0;
-  if (carrier && (flags & CDS_RESET_)) release_window(old);
+  if (carrier && (flags & CDS_RESET_)) old->lease_wanted=0; /* force an in-place request, even for the same mode */
   registry_capture();
   HWND previous = GetForegroundWindow();
   if (!carrier) carrier = CreateWindowExA(WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP | WS_VISIBLE,

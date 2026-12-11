@@ -13547,6 +13547,13 @@ CDS composition policy even when its render layout differs from preflight.
 
 ```c
 #define DESK_V3_LEASE_CDS 8u
+```
+
+Explicit ChangeDisplaySettings(NULL): restore now, no release grace.
+V3 only, zero dimensions/depth, authenticated to the holder process.
+
+```c
+#define DESK_V3_LEASE_RESTORE 16u
 #define DESK_V3_LEASE_ACTION 3u
 ```
 

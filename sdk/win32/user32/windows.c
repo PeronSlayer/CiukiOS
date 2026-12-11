@@ -1556,6 +1556,8 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
     w->paint_hold_at=0;
+    w->paint_progress_at=0;
+    w->paint_hold_timed_out=0;
     /* q3exec4 review: the area it occupied before this call is exposed. */
     u32_child_hidden(w, old, !(flags & SWP_NOREDRAW));
   }

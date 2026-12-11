@@ -87,7 +87,7 @@ int u32_muldiv(int a, int b, int c) {
 }
 
 /* ---- resources ---------------------------------------------------------- */
-static void resource_record(HINSTANCE instance, const char *name, unsigned type, DWORD size, BOOL ok) {
+static void resource_record(HINSTANCE instance, const char *name, unsigned type, DWORD size, BOOL ok, DWORD elapsed) {
   static UINT records;
   if ((type!=5 && type!=6) || records>=128) return;
   records++;
@@ -96,8 +96,8 @@ static void resource_record(HINSTANCE instance, const char *name, unsigned type,
   extern int wsprintfA(char *, const char *, ...);
   if ((uintptr_t)name<=65535) wsprintfA(key,"#%u",(UINT)(uintptr_t)name);
   else for (UINT i=0;i<32 && name[i];i++) key[i]=(unsigned char)name[i]>=32 ? name[i] : '?';
-  wsprintfA(line,"[user32] resource module=%u type=%u name=%s bytes=%u result=%u error=%u",
-      U32_PTR(instance),type,key,size,ok,ok ? 0 : saved);
+  wsprintfA(line,"[user32] resource module=%u type=%u name=%s bytes=%u result=%u error=%u ms=%u",
+      U32_PTR(instance),type,key,size,ok,ok ? 0 : saved,elapsed);
 #ifdef W32_HOST_MODEL
   const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
   if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
@@ -108,14 +108,15 @@ static void resource_record(HINSTANCE instance, const char *name, unsigned type,
 }
 const void *u32_resource(HINSTANCE instance, const char *name, unsigned type,
                          DWORD *size) {
+  DWORD started=u32_ticks();
   HANDLE r = FindResourceA(instance, name, (void *)(uintptr_t)type);
   if (!r) {
-    resource_record(instance,name,type,0,0);
+    resource_record(instance,name,type,0,0,u32_ticks()-started);
     return 0;
   }
   const void *p = LoadResource(instance, r);
   DWORD n = SizeofResource(instance, r);
-  resource_record(instance,name,type,n,p && n);
+  resource_record(instance,name,type,n,p && n,u32_ticks()-started);
   if (!p || !n)
     return 0;
   if (size)

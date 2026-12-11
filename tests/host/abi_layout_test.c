@@ -1345,6 +1345,9 @@ _Static_assert(DESK_V3_LEASE_BORROW == 3u, "CDS borrower association action");
 /* fx-alttab: a LEASE request (action 1 or 2) may add KEEP_WINDOW (DDSCL_NOWINDOWCHANGES); the action is the low two bits. */
 _Static_assert(DESK_V3_LEASE_KEEP_WINDOW == 4u, "fx-alttab LEASE request keep-window bit");
 _Static_assert(DESK_V3_LEASE_CDS == 8u, "independent CDS request origin bit");
+_Static_assert(DESK_V3_LEASE_RESTORE == 16u, "explicit CDS registry restore without grace");
+_Static_assert((DESK_V3_LEASE_RESTORE & (DESK_V3_LEASE_ACTION|DESK_V3_LEASE_CDS|DESK_V3_LEASE_KEEP_WINDOW)) == 0,
+               "registry restore is distinct from replacement flags");
 _Static_assert((DESK_V3_LEASE_CDS & (DESK_V3_LEASE_ACTION|DESK_V3_LEASE_KEEP_WINDOW)) == 0,
                "independent CDS origin outside action and keep-window fields");
 _Static_assert(DESK_V3_LEASE_ACTION == 3u, "fx-alttab LEASE request action mask");
