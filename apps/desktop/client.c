@@ -7520,7 +7520,16 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             v3_revoke(d);
             if (d->v3_lease_state) return d->v3_lease_state==3 ? -EIO : -EBUSY;
         }
-        c->v3_lease_wanted=0; c->v3_lease_keep=0; c->v3_lease_cds=0;
+        /* CDS(NULL) restores this process, even when a real renderer has
+         * replaced its helper. Retire dormant intents too, after success;
+         * otherwise a later same-thread activation silently regrants them. */
+        for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].pid==c->pid) {
+            d->clients[k].v3_lease_wanted=0;
+            d->clients[k].v3_lease_keep=0;
+            d->clients[k].v3_lease_cds=0;
+            d->clients[k].v3_cds_borrower=0;
+            if (d->v3_reactivate_pending==k+1) d->v3_reactivate_pending=0;
+        }
     }
     else if (action==DESK_V3_LEASE_BORROW) {
         if (d->v3_lease_state!=1 || c->pid!=d->v3_lease_pid ||
@@ -7952,10 +7961,25 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     if ((p->flags==1 || p->flags==2) && !c->minimized) desk_tip_out(d,i);
     c->frame=frame;
     c->minimized=p->flags==3 ? 0 : (int)p->flags; c->resize_serial++; if (!c->resize_serial) c->resize_serial++;
-    /* A hidden/iconic renderer cannot retain the launcher's pointer route.
-     * Publish POINTER_STATE before the next button, even if activation stays
-     * on the same thread and therefore kept its capture at the focus change. */
-    if (c->minimized && d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
+    /* Hiding the capture window ends its capture, not the foreground
+     * input's shared ClipCursor/nonexclusive relative state. Keep its owner
+     * for subsequent release notifications; uncaptured routing uses focus. */
+    if (c->minimized && d->v3_pointer_window==i+1) {
+        unsigned kept=0;
+        int f=d->focus;
+        if (f>=0 && f!=i && d->clients[f].window && !d->clients[f].closing &&
+            !d->clients[f].minimized && desk_pointer_input_foreground(d,i) &&
+            !(c->v3_pointer&DESK_V3_HIDDEN))
+            kept=c->v3_pointer&(DESK_V3_CLIP|DESK_V3_RELATIVE);
+        if (!kept) desk_v3_pointer_release(d);
+        else {
+            struct ciuki_message state;
+            c->v3_pointer=kept;
+            desk_v3_message(&state,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation);
+            desk_put32(state.data+16,kept);desk_queue(d,i,&state);
+            d->cursor_dirty=1;
+        }
+    }
     if (c->minimized==2) {
         c->ping_pending=c->ping_queued=0; c->next_ping_ns=d->now_ns+1000000000ull;
         c->v3_busy_mark=0;

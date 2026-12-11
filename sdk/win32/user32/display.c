@@ -525,8 +525,8 @@ BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   struct ciuki_display_info d;
   return display_query(&d) && (DWORD)cw == d.width && (DWORD)ch == d.height;
 }
-int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
-                                    DWORD bpp, struct dd_lease *out) {
+static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
+                             DWORD bpp, struct dd_lease *out, BOOL force) {
   U32_GUARD;
   if (out) w32_fill(out, 0, sizeof(*out));
   struct u32_window *w = u32_window((HWND)hwnd);
@@ -578,7 +578,7 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   /* fx-modeseam round 2 (review M3): only a live tuple answers again. A
    * revoked one (Alt+Tab, Ctrl+Alt+Del, the watchdog) asks for a fresh grant
    * instead of handing an inactive lease back as a success. */
-  if (w->lease_wanted && w->lease.active && w->lease_w == width && w->lease_h == height &&
+  if (!force && w->lease_wanted && w->lease.active && w->lease_w == width && w->lease_h == height &&
       w->lease_bpp == bpp) {
     *out = w->lease; return 0;
   }
@@ -606,6 +606,17 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     return DD_INVALID;
   if (!granted) {
     DWORD error=GetLastError();
+    /* A refused reset can leave the admitted tuple entirely unchanged.
+     * Keep it and its intent, including aliases. Never revive a tuple
+     * invalidated/replaced by an event during the unlocked wait. */
+    if (had.active && w->lease.active && w->lease.token==had.token &&
+        w->lease.generation==had.generation) {
+      w->lease_w=had_w;w->lease_h=had_h;w->lease_bpp=had_bpp;
+      w->lease_wanted=1;w->lease_failed=0;u32_display_cache();
+      display_record("lease-kept",w->handle,had_w,had_h,had_bpp,-1,error);
+      SetLastError(error);
+      return error == 170 ? DD_EXCLUSIVE : DD_UNSUPPORTED;
+    }
     w->lease_failed = error == 31;
     w->lease_wanted = 0; w32_fill(&w->lease, 0, sizeof(w->lease)); u32_display_cache();
     display_record("lease",w->handle,width,height,bpp,-1,error);
@@ -639,6 +650,10 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   }
   display_record("lease",w->handle,width,height,bpp,(LONG)w->lease.active,0);
   *out = w->lease; u32_display_cache(); return 0;
+}
+int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
+                                    DWORD bpp, struct dd_lease *out) {
+  return display_lease(hwnd,width,height,bpp,out,0);
 }
 static void release_window(struct u32_window *w) {
   /* Materialize retained GDI images while this tuple is still admitted. */
@@ -2615,7 +2630,6 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
    * briefly activates an unrelated window and used to restore the desktop. */
   HWND carrier=old && old->tid==u32_tid() ? old->handle : 0;
   HWND retired=old && !carrier ? old->handle : 0;
-  if (carrier && (flags & CDS_RESET_)) old->lease_wanted=0; /* force an in-place request, even for the same mode */
   registry_capture();
   HWND previous = GetForegroundWindow();
   if (!carrier) carrier = CreateWindowExA(WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP | WS_VISIBLE,
@@ -2646,9 +2660,9 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
     old=u32_window(retired);
     if(old){release_window(old);if(u32_window(retired)==old && !old->destroying)u32_destroy(old,U32_TEARDOWN);}
   }
-  if (ok) { stage="cds-lease"; ok=!w32_user_display_lease((uintptr_t)carrier,w,h,bpp,&lease) && lease.active; }
+  if (ok) { stage="cds-lease"; ok=!display_lease((uintptr_t)carrier,w,h,bpp,&lease,!!(flags&CDS_RESET_)) && lease.active; }
   display_record(ok ? "cds-ready" : stage,carrier,w,h,bpp,ok ? DISP_SUCCESSFUL : DISP_FAILED,ok ? 0 : GetLastError());
-  if (!ok && kept && carrier && u32_window(carrier) && (kept_w != w || kept_h != h || kept_bpp != bpp)) {
+  if (!ok && kept && carrier && u32_window(carrier)) {
     /* Review H2: a refused change keeps the previous mode. The carrier took
      * it back itself (w32_user_display_lease); a new carrier of another
      * thread, whose old carrier was retired, asks for it here. */

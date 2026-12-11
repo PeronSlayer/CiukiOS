@@ -60,11 +60,80 @@ static void hm6_input(HWND menu) {
   CHECK(WindowFromPoint((POINT){320,240})==menu);
   DestroyWindow(game);
 }
+static void hm6_round2(const char *only) {
+  if(!strcmp(only,"reset-refused")) {
+    extern int modeseam_inventory;modeseam_inventory=1;
+    uint8_t dm[156];DWORD mode[3];
+    q3_devmode(dm,148,0x40000|0x80000|0x100000,640,480,16);
+    CHECK(!ChangeDisplaySettingsA(dm,4));
+    struct u32_window *carrier=0;
+    for(UINT i=0;i<u32_window_end;i++)if(u32_windows[i].lease.active && u32_windows[i].lease_wanted)
+      carrier=&u32_windows[i];
+    CHECK(carrier);HWND handle=carrier->handle;struct dd_lease old=carrier->lease;
+    UINT sent=sent_count(DESK_V3_LEASE);lease_eio=1;
+    CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==-1);
+    BOOL kept=w32_user_display_mode(mode);
+    printf("TRACE fx-hlmenu6 r2 reset-refused kept=%u carrier_alive=%u requests=%u\n",
+        kept,!!IsWindow(handle),sent_count(DESK_V3_LEASE)-sent);fflush(stdout);
+    CHECK(kept && mode[0]==640 && mode[1]==480 && mode[2]==16);
+    CHECK(u32_window(handle)==carrier && carrier->lease_wanted && carrier->lease.active);
+    CHECK(carrier->lease.token==old.token && carrier->lease.generation==old.generation);
+    CHECK(sent_count(DESK_V3_LEASE)==sent+1);
+    lease_eio=0;sent=sent_count(DESK_V3_LEASE);
+    CHECK(!ChangeDisplaySettingsA(dm,4) && sent_count(DESK_V3_LEASE)==sent);
+    CHECK(!ChangeDisplaySettingsA(dm,4|0x40000000u) && sent_count(DESK_V3_LEASE)==sent+1);
+    CHECK(!ChangeDisplaySettingsA(0,0));
+    puts("PASS fx-hlmenu6 r2 same-mode refused reset retains tuple, successful reset still consults driver");return;
+  }
+  HWND menu=gm_window(WS_POPUP|WS_VISIBLE,0,0,640,480,0,0x203040);
+  BOOL same=strstr(only,"same") || strstr(only,"open"),native=strstr(only,"native")!=0;
+  BOOL open=strstr(only,"open")!=0;
+  if(native) {resident_model_enabled=1;resident_model_reset();resident_model_bpp=16;}
+  struct dd_lease l;CHECK(!w32_user_display_lease((uintptr_t)menu,640,480,16,&l));
+  gm_scanout_pitch=l.pitch;gm_scanout_bpp=16;gm_scanout_w=640;gm_scanout_h=480;
+  HWND stopped=gm_window(WS_CHILD|WS_VISIBLE,10,10,30,30,menu,0x004000);
+  HWND busy=gm_window(WS_CHILD|WS_VISIBLE,80,40,30,30,menu,0x000040);
+  gm_settle();
+  DWORD saved_tid=u32_window(stopped)->tid;
+  if(!same) {
+    /* Establish the other real kernel GUI queue, then park this control
+     * on it. Cross-thread CREATE sends a synchronous WM_PARENTNOTIFY and
+     * would require an unrelated scheduler callback during fixture setup. */
+    ui_kernel_switch(1);CHECK(u32_thread());DWORD tid=u32_tid();ui_kernel_switch(0);
+    u32_window(stopped)->tid=tid;
+  }
+  CHECK((u32_window(stopped)->tid==u32_window(busy)->tid)==same);
+  InvalidateRect(stopped,0,1);
+  PAINTSTRUCT held={0};
+  if(open) {
+    HDC dc=BeginPaint(stopped,&held);CHECK(dc);
+    gm_fill(dc,(RECT){0,0,30,30},0xff00ff);
+  }
+  HDC dc=GetDC(menu);CHECK(dc);gm_fill(dc,(RECT){300,200,310,210},0x00ffff);ReleaseDC(menu,dc);
+  u32_flush_now();DWORD start=ui_kernel_ticks();
+  BOOL published=0;
+  for(UINT k=0;k<6;k++) {
+    ui_kernel_pause(100);
+    InvalidateRect(busy,0,1);SendMessageA(busy,WM_PAINT,0,0);u32_flush_now();
+    BOOL cyan=hm6_pixel(305,205)==hl_pack(16,0x00ffff);
+    printf("TRACE fx-hlmenu6 r2 %s step=%u elapsed_ms=%u published=%u due_ms=%u\n",
+        only,k,ui_kernel_ticks()-start,cyan,u32_paint_hold_due());fflush(stdout);
+    if(!k)CHECK(!cyan);
+    if(k==1)CHECK(cyan); /* stopped window's own bound, despite a live sibling */
+    published|=cyan;
+  }
+  CHECK(published);
+  if(open)CHECK(EndPaint(stopped,&held));
+  u32_window(stopped)->tid=saved_tid;
+  DestroyWindow(menu);discard();
+  puts("PASS fx-hlmenu6 r2 stopped paint remains bounded with continuously repainting sibling");
+}
 static void test_hlmenu6(const char *only) {
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();CHECK(host_gdi_proc);
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
   WNDCLASSA wc={0};wc.lpfnWndProc=hm6_proc;wc.lpszClassName="hlmenu6 input";CHECK(RegisterClassA(&wc));
   wc.lpfnWndProc=gm_proc;wc.lpszClassName="gamemenus page";RegisterClassA(&wc);
+  if(!strncmp(only,"r2-",3)){hm6_round2(only+3);return;}
   if(!strcmp(only,"bench")){hm6_benchmark();return;}
   if(!strcmp(only,"modes")) {
     extern int modeseam_inventory;modeseam_inventory=1;

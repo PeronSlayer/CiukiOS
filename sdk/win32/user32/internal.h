@@ -147,6 +147,8 @@ struct u32_window {
   DWORD paint_hold_at;
   DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
   BOOL paint_hold_timed_out; /* sticky until completion, even if the stalled child then paints */
+  DWORD paint_wait_at; /* this window is painting, or is its thread's next queued paint */
+  DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;

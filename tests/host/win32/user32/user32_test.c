@@ -5114,7 +5114,7 @@ static void test_quake3(void) {
   /* An explicit reset must consult the driver even for the current mode. */
   lease_eio = 1;
   CHECK(ChangeDisplaySettingsA(dm, 4 | 0x40000000u /* CDS_RESET */) == -1);
-  CHECK(!w32_user_display_mode(mode));
+  CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480 && mode[2]==32);
   lease_eio = 0;
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
   HWND borrower=CreateWindowExA(0,"USER fixture","borrower",WS_POPUP|WS_VISIBLE,

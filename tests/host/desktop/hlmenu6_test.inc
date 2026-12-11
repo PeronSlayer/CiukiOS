@@ -1,6 +1,74 @@
 /* Boot 167: 8622 launcher show, 8693 game hide with capture,
  * 8701 800x600 CDS, 8774 640x480 CDS, 8844/8870 repeated show,
  * 9378..9453 six menu click pairs. Numeric records only. */
+static void hlmenu6_round2(const char *only)
+{
+    setup();d.time_ns=NULL;d.now_ns=1000000000ull;
+    int root=peer(10,42),helper=create_at(root,20,1,DESK_V3_POPUP,0,0,640,480);
+    int game=create_at(root,21,2,DESK_V3_POPUP,0,0,800,600);
+    df_tid(root,helper,69633,101);df_tid(root,game,69677,101);
+    d.v3_lease=seam_lease;d.v3_present_pause=seam_pause;
+    d.lease_route=fake_lease_route;route_count=0;route_error=0;
+    seam_sets=seam_restores=seam_composes=seam_blacks=seam_resumes=0;seam_refuse=0;
+    desk_focus(&d,helper);
+    struct ciuki_message m;
+    if(!strcmp(only,"restore-intent")) {
+        int foreign=peer(30,99),other=create(foreign,31,1,1,DESK_V3_POPUP,0);
+        desk_focus(&d,helper);
+        d.clients[helper].v3_style|=DESK_V3_NOTASK|DESK_V3_FRAME_EXACT;
+        seam_request_flags(root,1,640,480,DESK_V3_LEASE_CARRIER);
+        desk_focus(&d,game);seam_request_flags(root,2,800,600,1|DESK_V3_LEASE_CDS);
+        assert(!d.clients[helper].v3_lease_wanted && d.clients[game].v3_lease_wanted);
+        d.clients[other].v3_lease_wanted=1; /* dormant, another process */
+        msg(&m,DESK_V3_LEASE,16,1,1);m.sender_pid=99;desk_put32(m.data+16,DESK_V3_LEASE_RESTORE);
+        assert(desk_v3_receive(&d,foreign,&m)==-EACCES);
+        assert(d.v3_lease_state==1 && d.clients[game].v3_lease_wanted);
+        d.v3_reactivate_pending=helper+1;
+        m.sender_pid=42;assert(!desk_v3_receive(&d,root,&m));flush();
+        assert(!d.v3_lease_state && seam_restores==1);
+        unsigned sets=seam_sets;
+        desk_focus(&d,game);desk_v3_reactivate(&d,game);flush();
+        desk_focus(&d,helper);desk_v3_reactivate(&d,helper);flush();
+        printf("TRACE fx-hlmenu6 r2 restore-intent wanted=%u regrants=%u other_wanted=%u black=%u\n",
+            d.clients[game].v3_lease_wanted,seam_sets-sets,d.clients[other].v3_lease_wanted,seam_blacks);fflush(stdout);
+        assert(!d.clients[game].v3_lease_wanted && !d.clients[game].v3_lease_cds &&
+            !d.clients[game].v3_lease_keep && !d.v3_reactivate_pending && seam_sets==sets);
+        assert(d.clients[other].v3_lease_wanted && !seam_blacks);
+        d.clients[other].v3_lease_wanted=0;desk_drop_client(&d,foreign);
+    } else {
+        int leased=strcmp(only,"pointer-ordinary")!=0;
+        if(leased) {
+            seam_request_flags(root,2,800,600,1);
+            d.clients[game].v3_cds_borrower=1; /* renderer-owned front, not the GDI route exemption */
+        }
+        /* A helper carries ordinary clip and nonexclusive relative input.
+         * Its capture must end on hide, but not the input's clip/relative. */
+        msg(&m,DESK_V3_POINTER,20,1,1);m.sender_pid=42;
+        desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE);
+        desk_put32(m.data+20,10);desk_put32(m.data+24,20);
+        desk_put32(m.data+28,200);desk_put32(m.data+32,100);
+        assert(!desk_v3_receive(&d,root,&m));
+        struct desk_box clip=d.clients[helper].v3_clip;
+        desk_focus(&d,game);assert(d.v3_pointer_window==helper+1);
+        place_state(root,helper,2);desk_lease_route_tick(&d);flush();
+        int owner=d.v3_pointer_window-1;
+        printf("TRACE fx-hlmenu6 r2 %s pointer=%d flags=%u route=%s\n",only,owner,
+            owner>=0 ? d.clients[owner].v3_pointer : 0,desk_lease_route_state(&d));fflush(stdout);
+        assert(owner>=0 && d.clients[owner].v3_pointer==(DESK_V3_CLIP|DESK_V3_RELATIVE));
+        assert(!memcmp(&clip,&d.clients[owner].v3_clip,sizeof(clip)));
+        if(leased) {
+            assert(route_count && route_calls[route_count-1].window==2);
+            assert((route_calls[route_count-1].flags&(CIUKI_INPUT_LEASE_CLIP|CIUKI_INPUT_LEASE_RELATIVE))==
+                (CIUKI_INPUT_LEASE_CLIP|CIUKI_INPUT_LEASE_RELATIVE));
+        }
+        /* Moving to another input still drops the shared state. */
+        int other=create_at(root,22,3,DESK_V3_POPUP,0,0,800,600);df_tid(root,other,69680,202);
+        desk_focus(&d,game);desk_focus(&d,other);assert(!d.v3_pointer_window);
+        d.clients[game].v3_lease_wanted=0;desk_v3_revoke(&d);
+    }
+    desk_drop_client(&d,root);flush();cleanup();
+    puts("PASS fx-hlmenu6 r2 desktop");
+}
 static void hlmenu6_transition(unsigned step)
 {
     uint64_t hold_ns=d.v3_mode_hold_until>d.now_ns ? d.v3_mode_hold_until-d.now_ns : 0;

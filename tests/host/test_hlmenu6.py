@@ -8,6 +8,7 @@ from tests.host.test_hlmenu5 import old_sources, user_env, no_core
 ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'build/host/hlmenu6'
 BASE='ce92d3f41'
+ROUND2_BASE='73788b07c'
 
 
 def measured_display(path,tag):
@@ -29,6 +30,42 @@ def measured_display(path,tag):
 
 
 class Hlmenu6Tests(unittest.TestCase):
+    def test_round2_desktop(self):
+        from tests.host.desktop.test_v3 import build_fixture
+        env=dict(os.environ)
+        fixed=build_fixture(OUT/'round2-desktop',env)
+        base=build_fixture(OUT/'round2-desktop-base',env,substitute=old_sources(
+            ('apps/desktop/client.c','apps/desktop/input.c'),ROUND2_BASE))
+        for case in ('restore-intent','pointer-helper','pointer-ordinary'):
+            with self.subTest(case=case):
+                result=subprocess.run([fixed,'--hlmenu6-r2-only',case],env=env,capture_output=True,text=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print(result.stdout,end='',flush=True)
+                rejected=subprocess.run([base,'--hlmenu6-r2-only',case],env=env,capture_output=True,text=True,
+                                        timeout=60,preexec_fn=no_core)
+                (OUT/('round2-base-desktop-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('Assertion',rejected.stderr)
+                print('PASS fx-hlmenu6 r2 '+ROUND2_BASE+' rejected desktop '+case,flush=True)
+
+    def test_round2_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        fixed=build_fixture(OUT/'round2-user')
+        base=build_fixture(OUT/'round2-user-base',substitute=old_sources(
+            ('sdk/win32/user32/paint.c','sdk/win32/user32/display.c'),ROUND2_BASE))
+        for case in ('reset-refused','paint-sibling','paint-sibling-same','paint-sibling-open','paint-sibling-native'):
+            with self.subTest(case=case):
+                env=dict(user_env(),CIUKI_HLMENU6_ONLY='r2-'+case)
+                result=subprocess.run([fixed],env=env,capture_output=True,text=True,timeout=180)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print(result.stdout,end='',flush=True)
+                rejected=subprocess.run([base],env=env,capture_output=True,text=True,timeout=180,preexec_fn=no_core)
+                (OUT/('round2-base-user-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+                print('PASS fx-hlmenu6 r2 '+ROUND2_BASE+' rejected USER '+case,flush=True)
+
     def test_desktop(self):
         from tests.host.desktop.test_v3 import build_fixture
         env=dict(os.environ)

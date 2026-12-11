@@ -1532,7 +1532,7 @@ static const char *lease_route_why(const struct desktop *d, int *target, int *co
     /* An uncaptured GDI screen routes to the process; USER hit-tests all
      * its windows. Other presenters require full coverage or capture,
      * preserving the pointer window's authority. */
-    const char *covering=pointer>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
+    const char *covering=captor>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
     int i;
     if (!covering || (captor<0 && desk_v3_gdi_screen(d))) { i=d->focus; *cover=1; }
     else if (captor>=0) i=captor;

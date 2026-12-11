@@ -57,3 +57,45 @@ description of Windows 98's internal implementation.
 
 Host evidence, its limitations, and the next-trial records are recorded in
 `build/codex/hlmenu6-report.md`.
+
+## Round 2 review decisions
+
+The [CDS registry restore and CDS_RESET rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+apply to the process mode, including intent retained by another renderer.
+Clear all of that process's desktop intents only after a successful explicit
+restore. A refused reset must retain its old intent, carrier and admitted
+tuple. Wine 10.0 [apply_display_settings](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3549-L3633)
+updates current settings only on driver success. Force a reset request without
+clearing its rollback snapshot or introducing a release.
+
+[ClipCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor)
+is shared input state, with no HWND parameter; [ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow)
+hides one window. Retire the hidden window's capture, while preserving clip
+and nonexclusive relative input when a visible foreground window shares its
+input. Keep their existing owner for later release notifications. Route
+uncaptured input against the visible foreground window's coverage, even when
+the retained clip belongs to a helper. Wine's
+[NtUserClipCursor](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/input.c#L2485-L2513)
+also stores a rectangle independently of an HWND.
+
+[WM_PAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/the-wm-paint-message)
+is synthesized from each window's update region in its GUI thread.
+[BeginPaint/EndPaint](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L1548-L1585)
+bracket that window's drawing. Give each open paint its own no-progress
+deadline, renewed only by its own new pixels. A thread serially painting a
+page has one next queued paint; start that window's deadline when it becomes
+the next pending paint, rather than charging controls for time spent behind
+an earlier paint. Another thread's paint, or a sibling painting again, cannot
+renew the stopped window's deadline. Any expired blocker permits bounded
+publication until the tree completes. The leased flush also forwards the
+harvested damage at expiry even when BeginPaint remains open; a ready gate
+alone cannot publish damage still withheld by the flush loop. A bounded
+`[user32] paint-stall` record identifies the window, root, thread, idle time
+and whether its paint DC remains open. This supersedes Round 1's tree-wide
+deadline renewal, while retaining its progressing-page replays.
+
+The read-only Resource Kit chapter 28, `wrkc28_8.htm`, identifies USER's
+window/input management and GDI's bitmap/display work. These API decisions
+do not infer Windows 98 internals from Wine's implementation. Round 2 host
+evidence and remaining hardware measurements are in
+`build/codex/hlmenu6-r2-report.md`.
