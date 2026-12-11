@@ -1621,12 +1621,15 @@ void desk_lease_route_tick(struct desktop *d)
         .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
         .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u,.window=c->v3_id};
     if (d->shell) { s.rx=d->sh.motion_rx; s.ry=d->sh.motion_ry; }
-    /* fx-scperf: the pointer state the desktop's path applies is the
-     * pointer window's; a COVER route's target has it or none at all. */
-    unsigned pointer_flags=d->v3_pointer_window==i+1 ? c->v3_pointer : 0;
+    /* The route's window is a coordinate origin, not the pointer owner.
+     * Same-thread modeless activation keeps ClipCursor and non-exclusive
+     * relative input (Wine 10.0 server/queue.c set_foreground_input). */
+    const struct desk_client *pointer=d->v3_pointer_window>=1 && d->v3_pointer_window<=DESK_CLIENTS ?
+        &d->clients[d->v3_pointer_window-1] : NULL;
+    unsigned pointer_flags=pointer ? pointer->v3_pointer : 0;
     if (cover) s.flags|=CIUKI_INPUT_LEASE_COVER;
     if (pointer_flags&DESK_V3_RELATIVE) s.flags|=CIUKI_INPUT_LEASE_RELATIVE;
-    if ((pointer_flags&DESK_V3_CLIP) && desk_intersect(c->v3_clip,screen,&clip)) {
+    if ((pointer_flags&DESK_V3_CLIP) && desk_intersect(pointer->v3_clip,screen,&clip)) {
         s.flags|=CIUKI_INPUT_LEASE_CLIP; s.clip_x=clip.x; s.clip_y=clip.y; s.clip_w=clip.w; s.clip_h=clip.h;
     }
     if (d->shell && d->sh.cfg.mouse_swap) s.flags|=CIUKI_INPUT_LEASE_SWAP;

@@ -6249,6 +6249,7 @@ static void fslife_console_startup(void)
 int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--hlmenu5-only")){hlmenu5_sequences();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--hlmenu5-pointer-only")){hlmenu5_pointer_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"--modeseam-only")){modeseam_sequences();return 0;}
     if(argc==3 && !strcmp(argv[1],"--modeseam-only")){   /* fx-modeseam round 2: one case (round 1 comparison) */
         if(!strcmp(argv[2],"m1-console"))modeseam_m1_console();

@@ -36,13 +36,13 @@ def run(binary,case,user=False):
                           env=env,capture_output=True,text=True,timeout=180,preexec_fn=no_core)
 
 
-def old_sources(names):
+def old_sources(names, revision=BASE):
     result={}
     for name in names:
         source=ROOT/name
-        target=OUT/'base'/name
+        target=OUT/'base'/revision/name
         target.parent.mkdir(parents=True,exist_ok=True)
-        content=subprocess.check_output(['git','show',BASE+':'+name],cwd=ROOT,text=True)
+        content=subprocess.check_output(['git','show',revision+':'+name],cwd=ROOT,text=True)
         # Preserve relative includes of substituted translation units.
         for line in content.splitlines():
             if line.startswith('#include "'):
@@ -56,6 +56,50 @@ def old_sources(names):
 
 
 class Hlmenu5Tests(unittest.TestCase):
+    def test_round2_pointer_owner(self):
+        from tests.host.desktop.test_v3 import build_fixture
+        fixed=build_fixture(OUT/'round2-desktop',dict(os.environ))
+        result=subprocess.run([fixed,'--hlmenu5-pointer-only'],env=dict(os.environ),
+                              capture_output=True,text=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='',flush=True)
+        base=build_fixture(OUT/'round2-desktop-base',dict(os.environ),substitute=old_sources(
+            ('apps/desktop/input.c',),'5004af9d9'))
+        rejected=subprocess.run([base,'--hlmenu5-pointer-only'],env=dict(os.environ),
+                                capture_output=True,text=True,timeout=60,preexec_fn=no_core)
+        self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+        self.assertIn('CIUKI_INPUT_LEASE_CLIP',rejected.stderr)
+        print('PASS fx-hlmenu5 M2 rejected by 5004af9d9',flush=True)
+
+    def test_round2_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        fixed=build_fixture(OUT/'round2-user32')
+        cases=('paint-bound','paint-independent','paint-independent-native','paint-independent-retry',
+               'borrow','resident','resident-no-offscreen')
+        for case in cases:
+            with self.subTest(case=case):
+                result=run(fixed,case,user=True)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS fx-hlmenu5 USER',result.stdout)
+                print(result.stdout,end='',flush=True)
+        names=('sdk/win32/user32/paint.c','sdk/win32/user32/display.c','sdk/win32/user32/windows.c')
+        for revision,rejected_cases in (('03e060bd5',('paint-bound',)),
+                                         ('5004af9d9',('paint-independent','paint-independent-native','borrow'))):
+            base=build_fixture(OUT/('round2-user32-'+revision),substitute=old_sources(names,revision))
+            for case in rejected_cases:
+                rejected=run(base,case,user=True)
+                self.assertNotEqual(rejected.returncode,0,revision+' unexpectedly passes '+case+'\n'+rejected.stdout+rejected.stderr)
+                self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+                print('PASS fx-hlmenu5 Round 2 '+case+' rejected by '+revision,flush=True)
+            if revision=='5004af9d9':
+                # sync_window already refreshes the display cache before
+                # the child erase, including its deferred-sync path. Do
+                # not invent a base failure for a path already protected.
+                result=run(base,'resident-no-offscreen',user=True)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('M4 first-show no_offscreen=1 visible_bad=0',result.stdout)
+                print('PASS fx-hlmenu5 M4 first show already protected by 5004af9d9 sync_window',flush=True)
+
     def test_kernel_geometry_input(self):
         from tests.host.test_lease_input import LeaseInputTests, OUT as LEASE_OUT
         LeaseInputTests('test_kernel_routing').test_kernel_routing()
