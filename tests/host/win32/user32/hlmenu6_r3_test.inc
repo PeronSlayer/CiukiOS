@@ -90,12 +90,13 @@ static void hm6_schedule(const UINT *order,UINT hide,UINT delay,BOOL other_threa
     switch(order[step]) {
     case HM6_BEGIN: dc=BeginPaint(m.h[1],&ps);CHECK(dc);m.open[1]=1;break;
     case HM6_PROGRESS: {
-      struct u32_surface *s=&u32_window(m.h[0])->surface;
-      DWORD before=w32_u32((uint8_t *)s->pixels+5*s->pitch+5*4);
+      const struct u32_surface *s=u32_display_target(u32_window(m.h[0]));
+      UINT bytes=s->format==U32_SURFACE_XRGB8888 ? 4 : 2;
+      DWORD before=w32_u16((uint8_t *)s->pixels+5*s->pitch+5*bytes);
       gm_fill(dc,(RECT){0,0,10,10},0xffcc00);
       /* A DC clipped empty by hide is not progress, even after show. Only
        * pixels actually produced by GDI can renew the oracle's clock. */
-      if(w32_u32((uint8_t *)s->pixels+5*s->pitch+5*4)!=before) {progress=1;hm6_r3_progress++;}
+      if(w32_u16((uint8_t *)s->pixels+5*s->pitch+5*bytes)!=before) {progress=1;hm6_r3_progress++;}
       break;
     }
     case HM6_END:
@@ -142,6 +143,10 @@ static void hm6_permute(UINT *order,UINT used,UINT depth) {
 }
 static void hm6_round3(const char *only) {
   CHECK(u32_paint_tree_ready);
+  if(!strcmp(only,"generated-native") || !strcmp(only,"generated-refused")) {
+    resident_model_enabled=1;resident_model_reset();resident_model_bpp=16;
+    resident_model_refuse_offscreen=!strcmp(only,"generated-refused");
+  }
   if(!strcmp(only,"reset-replaced")) {
     extern int modeseam_inventory;modeseam_inventory=1;
     void (*saved_hook)(const struct ciuki_message *,BOOL)=desk_reply_hook;
@@ -182,7 +187,7 @@ static void hm6_round3(const char *only) {
   HWND lease=gm_window(WS_POPUP|WS_VISIBLE,0,0,640,480,0,0x203040);
   struct dd_lease l;CHECK(!w32_user_display_lease((uintptr_t)lease,640,480,16,&l));
   gm_scanout_pitch=l.pitch;gm_scanout_bpp=16;gm_scanout_w=640;gm_scanout_h=480;gm_settle();
-  if(!strcmp(only,"generated")) {
+  if(!strncmp(only,"generated",9)) {
     ShowWindow(lease,0);
     /* Deadline events are exact, independent of the wire scheduler's own
      * one-tick waits. Every USER/GDI/window/message path stays production. */

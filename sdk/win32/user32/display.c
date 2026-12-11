@@ -1131,9 +1131,9 @@ static uint64_t gdi_area(const RECT *r) {
  * than the four of composing XRGB8888 window surfaces. */
 static struct u32_surface primary;
 static HWND primary_root;
-/* fx-hlblack: which storage PRIMARY is. TRUE: the lease shadow bound to the
- * resident front (gdi-resident-primary; every draw reaches VRAM through the
- * GDI binding). FALSE: the RAM back buffer (gdi-primary), entered while the
+/* TRUE: native RAM back buffer with coherent reads of the shared resident
+ * front. Its writes are staged until primary_swap passes the paint gate.
+ * FALSE: the RAM back buffer (gdi-primary), entered while the
  * kernel offered no resident storage; its pixels reach the screen only
  * through primary_swap. The resident id alone does not tell them apart: it
  * can appear after the back buffer was entered (the accelerator finishes its
@@ -1166,11 +1166,9 @@ static BOOL primary_qualifies(struct u32_window *w) {
       !u32_gdi->copy ||
       !gdi_lease(&l) || l.token != gdi.token || l.generation != gdi.generation)
     return 0;
-  /* A tree's erase and control paints are separate GDI calls. Keep its
-   * accelerated window backing offscreen until that update is complete;
-   * otherwise engine FILL/WRITE changes the visible primary before the
-   * paint hold can reach FRAME. Single-window frame blitters keep the
-   * direct resident-primary path, and RAM primaries are already buffered. */
+  /* Keep trees with controls on their separate backing for selective
+   * composition. Childless full-screen windows can use the native-format
+   * primary back buffer; their paints are also staged until ready. */
   if (gdi.resident_id) for (UINT i=0;i<u32_window_end;i++) {
     const struct u32_window *child=&u32_windows[i];
     if (child->handle && child->parent==w->handle && !child->destroying &&
@@ -1229,23 +1227,23 @@ static struct u32_surface screen_surface(uint8_t *pixels) {
                               gdi.bpp == 32 ? U32_SURFACE_XRGB8888 :
                               gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565, -1};
 }
+/* No offscreen heap: GDI still draws in the mode's native layout, but must
+ * never bind live paints to displayed VRAM. Keep the resident seam for
+ * shared-primary read coherence (including a DirectDraw flip). FILL/COPY
+ * use GDI's CPU raster fallback; WRITE acknowledges pixels already staged
+ * in RAM. Only primary_swap uploads them, after the publication gate. */
+static int W32API primary_gdi_call(void *opaque, unsigned operation, const RECT *r,
+                                  const void *input, const POINT *p, DWORD colour) {
+  (void)opaque;
+  if (operation==~0u || operation==CIUKI_PRESENT2D_READ)
+    return resident_gdi_call(0,operation,r,input,p,colour);
+  if (!operation)
+    return __atomic_load_n(&app_token,__ATOMIC_SEQ_CST)==gdi.token &&
+        __atomic_load_n(&app_generation,__ATOMIC_SEQ_CST)==gdi.generation ? 1 : 2;
+  if (operation==CIUKI_PRESENT2D_WRITE) return 1;
+  return 0;
+}
 static void primary_enter(struct u32_window *w) {
-  if (gdi.resident_id) {
-    primary=screen_surface(gdi.pixels);
-    if (!u32_gdi->move(&w->surface,&primary)) {
-      resident_refused_record("primary","move",w->handle,gdi.width,gdi.height,0);
-      return;
-    }
-    if (u32_gdi_resident_surface(&primary,resident_gdi_call,0)) {
-      primary_root=w->handle;
-      primary_resident=1;
-      display_record("gdi-resident-primary",w->handle,gdi.width,gdi.height,gdi.bpp,1,0);
-      return;
-    }
-    resident_refused_record("primary","bind",w->handle,gdi.width,gdi.height,0);
-    if (!u32_gdi->move(&primary,&w->surface)) u32_dcs_retarget(w);
-    return;
-  }
   DWORD bytes = gdi.pitch * gdi.height;
   if (bytes > gdi.back_bytes) {
     u32_free(gdi.back);
@@ -1257,6 +1255,17 @@ static void primary_enter(struct u32_window *w) {
   primary = screen_surface(gdi.back);
   if (!u32_gdi->move(&w->surface, &primary))
     return;
+  if (gdi.resident_id) {
+    if (!u32_gdi_resident_surface(&primary,primary_gdi_call,0)) {
+      resident_refused_record("primary","bind",w->handle,gdi.width,gdi.height,0);
+      if (!u32_gdi->move(&primary,&w->surface)) u32_dcs_retarget(w);
+      return;
+    }
+    primary_root=w->handle;
+    primary_resident=1;
+    display_record("gdi-resident-primary-buffered",w->handle,gdi.width,gdi.height,gdi.bpp,1,0);
+    return;
+  }
   /* The screen copy starts equal to the back buffer; what the screen does
    * not show yet is still in the pending damage. */
   struct u32_surface front = screen_surface(gdi.pixels);
@@ -1273,7 +1282,7 @@ static void primary_enter(struct u32_window *w) {
 /* Before FRAME takes AREA of the screen copy: the back buffer's complete
  * blits, under the GDI lock. */
 static BOOL primary_swap(const RECT *area) {
-  if (!primary_root || primary_resident)
+  if (!primary_root)
     return 1;
   struct u32_surface front = screen_surface(gdi.pixels);
   if (!u32_gdi->copy(&primary, &front, area))
@@ -2653,14 +2662,21 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   if (!ok && retired) {
     /* Review L6: the other thread's carrier was not activated, so the
      * previous carrier and its live tuple were never retired. */
+    DWORD error=GetLastError();
     struct u32_window *helper=u32_window(carrier);
     if (helper && !helper->destroying) u32_destroy(helper, U32_TEARDOWN);
     old=u32_window(retired);
-    if (old && !old->destroying && old->lease.active) {
+    if (old && !old->destroying && kept) {
+      /* Activation failed before any replacement request. The old helper
+       * still carries process CDS state even if the renderer owns its
+       * active tuple. Keep that helper for the explicit NULL restore. */
       cds_mode.carrier = retired;
+      cds_mode.active = 1;
+      cds_publish();
       display_record("cds-kept",retired,kept_w,kept_h,kept_bpp,DISP_FAILED,0);
       if (previous && IsWindow(previous)) SetForegroundWindow(previous);
       cds_mode.changing = 0;
+      SetLastError(error);
       return DISP_FAILED;
     }
     carrier = 0;

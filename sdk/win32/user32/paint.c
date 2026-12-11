@@ -835,9 +835,9 @@ int W32API ReleaseDC(HWND h, HDC dc) {
         root->dcs--;
       /* Completion renews only this window's deadline. A sibling's paint
        * cannot keep a stopped BeginPaint or another GUI thread waiting. */
-      if (root && dcs[i].paint && n && root->paint_hold_at) {
+      if (root && dcs[i].paint && n) {
         DWORD progress=u32_ticks();
-        root->paint_progress_at = progress ? progress : 1u;
+        if (root->paint_hold_at) root->paint_progress_at = progress ? progress : 1u;
         struct u32_window *painted=u32_window(dcs[i].hwnd);
         if (painted && painted->paint_wait_at)
           painted->paint_wait_progress_at=progress ? progress : 1u;
@@ -1156,8 +1156,9 @@ static BOOL harvest_held(struct u32_window *root) {
       u32_region_add(&root->damage, r[k]);
     /* A long WM_PAINT can complete several blits before EndPaint. Harvest
      * them into held damage, never the front, and renew only on new pixels. */
-    if (n && dcs[i].paint && root->paint_hold_at) {
-      DWORD progress=u32_ticks();root->paint_progress_at=progress ? progress : 1u;
+    if (n && dcs[i].paint) {
+      DWORD progress=u32_ticks();
+      if (root->paint_hold_at) root->paint_progress_at=progress ? progress : 1u;
       struct u32_window *painted=u32_window(dcs[i].hwnd);
       if (painted && painted->paint_wait_at)
         painted->paint_wait_progress_at=progress ? progress : 1u;
@@ -1214,14 +1215,16 @@ static void paint_wait_clear(struct u32_window *root) {
 /* A GUI thread paints its page serially. Time spent queued behind its
  * current paint is not a stalled control. Track every open paint and the
  * first queued window of each GUI thread independently. All queued windows
- * wait for an open paint on their own thread, including siblings.
+ * wait for an open paint on their own thread, including other top-level
+ * trees. Readiness is per tree, but scheduling belongs to the GUI thread.
  * Advancing to the next window starts its bound; repainting a sibling
  * never renews the window which already blocks that thread's page. */
 static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding, BOOL *expired) {
-  BOOL open[U32_WINDOWS]={0}, waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
+  BOOL open[U32_WINDOWS]={0}, pending_window[U32_WINDOWS]={0};
+  BOOL waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
   struct { DWORD tid; UINT next; } threads[U32_THREADS];
   UINT count=0;
-  for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint && dcs[i].root==root->handle) {
+  for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint && dcs[i].root) {
     struct u32_window *w=u32_window(dcs[i].hwnd);
     if (w && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[w-u32_windows]=1;
   }
@@ -1229,8 +1232,9 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle || w->destroying || !w->redraw || (!open[i] && !u32_needs_paint(w)) ||
-        u32_root(w)!=root || !u32_paintable(w) || IsIconic(w->handle)) continue;
-    pending=1;
+        !u32_paintable(w) || IsIconic(w->handle)) continue;
+    pending_window[i]=1;
+    if (u32_root(w)==root) pending=1;
     if (open[i]) {waiting[i]=1;continue;}
     BOOL behind=0;
     for (UINT j=0;j<u32_window_end;j++)
@@ -1247,7 +1251,7 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
   for (UINT t=0;t<count;t++) waiting[threads[t].next]=1;
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
-    if (!w->handle || u32_root(w)!=root) continue;
+    if (!w->handle) continue;
     if (paused[i]) {
       if (w->paint_wait_at && !w->paint_wait_paused_at) w->paint_wait_paused_at=now ? now : 1u;
       continue;
@@ -1270,17 +1274,30 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
       w->paint_wait_at=now ? now : 1u;
       w->paint_wait_progress_at=0;
     }
-    DWORD idle=paint_hold_elapsed(now,w->paint_wait_progress_at ? w->paint_wait_progress_at : w->paint_wait_at);
-    if (idle>=PAINT_HOLD_MS) {
-      if (!*expired && !root->paint_hold_timed_out && paint_stall_records<16) {
-        extern int wsprintfA(char *,const char *,...);
-        char line[160];paint_stall_records++;
-        wsprintfA(line,"[user32] paint-stall hwnd=%u root=%u tid=%u idle_ms=%u open=%u",
-            U32_PTR(w->handle),U32_PTR(root->handle),w->tid,idle,open[i] ? 1u : 0u);
-        u32_debug_line(line);
-      }
-      *expired=1;
-    } else *holding=1;
+  }
+  /* A queued page in another tree cannot run while this thread's painter
+   * runs. It inherits that scheduling dependency, never its deadline: once
+   * it can run, its own remaining no-progress bound resumes. Inspect every
+   * blocker so a stopped painter cannot release a progressing peer. */
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!pending_window[i] || u32_root(w)!=root) continue;
+    for (UINT j=0;j<u32_window_end;j++) {
+      struct u32_window *blocker=&u32_windows[j];
+      if (!waiting[j] || blocker->tid!=w->tid) continue;
+      DWORD idle=paint_hold_elapsed(now,blocker->paint_wait_progress_at ?
+          blocker->paint_wait_progress_at : blocker->paint_wait_at);
+      if (idle>=PAINT_HOLD_MS) {
+        if (!*expired && !root->paint_hold_timed_out && paint_stall_records<16) {
+          extern int wsprintfA(char *,const char *,...);
+          char line[160];paint_stall_records++;
+          wsprintfA(line,"[user32] paint-stall hwnd=%u root=%u tid=%u idle_ms=%u open=%u",
+              U32_PTR(blocker->handle),U32_PTR(root->handle),blocker->tid,idle,open[j] ? 1u : 0u);
+          u32_debug_line(line);
+        }
+        *expired=1;
+      } else *holding=1;
+    }
   }
   return pending;
 }

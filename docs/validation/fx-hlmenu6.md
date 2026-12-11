@@ -1,5 +1,32 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 4 publication and failed activation
+
+[BeginPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)
+can erase the background before returning. Therefore a displayed resident
+primary cannot also be the live paint target: native offscreen allocations
+retain acceleration, and the no-offscreen fallback needs a native-format
+RAM back buffer with a gated upload. Shared DirectDraw primary reads still
+observe the current application frame; this does not authorize premature
+GDI writes. Every visible VRAM write obeys the RAM publication invariant.
+
+[WM_PAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/the-wm-paint-message)
+runs in a GUI thread, independently of top-level window ancestry. Queue
+deferral must include open paints in all visible trees of that thread,
+preserving each window's elapsed eligible wait across pauses. Hidden
+windows lose their waits; other threads retain independent bounded holds.
+
+[ChangeDisplaySettings](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+restores registry settings on NULL. Wine 10.0
+[apply_display_settings](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3549-L3633)
+updates current state only after driver success. A failed cross-thread
+helper activation must retain the old process CDS carrier even when its
+lease has been replaced by the live renderer; otherwise subsequent NULL
+loses the explicit immediate restore transaction. The read-only Windows 98
+Resource Kit chapter 28 (`wrkc28_8.htm`) confirms per-thread Win32 queues
+and USER/GDI responsibilities. The 200 ms policy is CiukiOS's requested
+publication bound, not a duration prescribed by these sources.
+
 ## Sources and implementation decisions
 
 Microsoft's [mouse input overview](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-mouse-input)
