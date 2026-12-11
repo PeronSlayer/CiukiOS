@@ -41,6 +41,68 @@ static int W32API resident_model(void *opaque,unsigned op,const RECT *r,const vo
   }
   return 1;
 }
+/* Buffered-primary contract, independent of USER's callback. No mutation
+ * reaches the old front until the consumer explicitly publishes staging. */
+struct buffered_model {struct w32_dib front;const void *staging;int attach,stamp;unsigned reads,writes;};
+static int W32API buffered_call(void *opaque,unsigned op,const RECT *r,const void *input,const POINT *p,DWORD value) {
+  (void)p;(void)value;
+  struct buffered_model *m=opaque;
+  const struct w32_dib *s=input;
+  if(!op)return m->attach;
+  if(op==~0u)return m->stamp;
+  if(op==R_WRITE) {assert(s->bits==m->staging);m->writes++;return 1;}
+  if(op!=R_READ)return 0;
+  m->reads++;
+  for(LONG y=r->top;y<r->bottom;y++)
+    memcpy(s->bits+y*s->pitch+r->left*4,m->front.bits+y*m->front.pitch+r->left*4,(r->right-r->left)*4);
+  return 1;
+}
+static void buffered_gdi_test(void) {
+  unsigned schedules=0;
+  for(unsigned stale=0;stale<2;stale++)for(unsigned same=0;same<2;same++)
+    for(unsigned direction=0;direction<4;direction++)for(unsigned clipped=0;clipped<2;clipped++)
+      for(unsigned advance=0;advance<2;advance++)for(unsigned whole=0;whole<2;whole++) {
+    if(whole && direction)continue;
+    uint8_t staging[16*12*4],front[sizeof(staging)],source[sizeof(staging)],expected[sizeof(staging)];
+    for(unsigned i=0;i<sizeof(front);i++)front[i]=(uint8_t)(i*17u+i/64u);
+    for(unsigned i=0;i<sizeof(source);i++)source[i]=(uint8_t)(i*31u+7u);
+    memcpy(staging,front,sizeof(front));
+    if(stale)memset(staging,0xa5,sizeof(staging));
+    struct w32_dib d=test_dib(staging,16,12,32,0,1),v=d;v.bits=front;
+    struct buffered_model m={v,staging,stale ? 3 : 4,0,0,0};
+    HDC dc=dc_for(&d),src=CreateCompatibleDC(0);
+    HBITMAP bitmap=CreateBitmap(16,12,1,32,source);assert(dc && src && bitmap);
+    HGDIOBJ previous=SelectObject(src,bitmap);assert(previous);
+    assert(w32_gdi_resident_surface(&d,buffered_call,&m));
+    if(advance){for(unsigned i=0;i<sizeof(front);i++)front[i]^=0x5a;m.stamp++;}
+    memcpy(expected,front,sizeof(front));
+    HRGN stripes=CreateRectRgn(0,0,0,0);
+    if(clipped) {
+      for(int y=0;y<12;y+=2) {
+        HRGN band=CreateRectRgn(0,y,16,y+1);assert(band && CombineRgn(stripes,stripes,band,2));DeleteObject(band);
+      }
+      assert(SelectClipRgn(dc,stripes));
+    }
+    int dx=whole ? 0 : (direction&1) ? 4 : 0,dy=whole ? 0 : (direction&2) ? 3 : 0;
+    int sx=whole ? 0 : 4-dx,sy=whole ? 0 : 3-dy;
+    int width=whole ? 16 : 10,height=whole ? 12 : 7;
+    const uint8_t *from=same ? front : source;
+    for(int y=0;y<height;y++)for(int x=0;x<width;x++)if(!clipped || !((dy+y)&1))
+      memcpy(expected+(dy+y)*64+(dx+x)*4,from+(sy+y)*64+(sx+x)*4,3); /* DIB keeps padding byte */
+    assert(BitBlt(dc,dx,dy,width,height,same ? dc : src,sx,sy,0xcc0020));
+    /* The unused X byte of XRGB is not a colour component. */
+    for(unsigned i=0;i<sizeof(expected);i++)if(i%4!=3)assert(staging[i]==expected[i]);
+    unsigned reads=!same && whole && !clipped ? 0u : (stale || advance ? 1u : 0u);
+    assert(m.reads==reads);
+    uint8_t saved[sizeof(front)];memcpy(saved,staging,sizeof(saved));
+    (void)GetPixel(dc,15,11);assert(!memcmp(staging,saved,sizeof(saved))); /* no stale read erases the patch */
+    assert(w32_gdi_resident_surface(&d,0,0));
+    assert(SelectObject(src,previous) && DeleteObject(bitmap));
+    assert(DeleteDC(src) && DeleteDC(dc) && DeleteObject(stripes));
+    schedules++;
+  }
+  printf("PASS fx-hlmenu6 r5 GDI buffered copies schedules=%u (stale/coherent, native/same, four overlap directions, bands, frame stamp, full overwrite without readback)\n",schedules);
+}
 static void resident_gdi_test(void) {
   uint8_t shadow[16*12*4],gpu[sizeof(shadow)];
   memset(shadow,0xa5,sizeof(shadow)); memset(gpu,0,sizeof(gpu));
@@ -159,6 +221,8 @@ static void resident_gdi_test(void) {
   assert(w32_gdi_resident_surface(&window,0,0) && w32_gdi_resident_surface(&other,0,0));
   assert(DeleteDC(wdc) && DeleteDC(odc));
   assert(DeleteObject(b) && DeleteDC(dc));
+  test_reset();
+  buffered_gdi_test();
   test_reset();
   puts("PASS fx-hlaccel GDI resident primary: engine fills/copies without readback, repeated in the staging image (fx-hlblack2: no READ for a software primitive after engine draws, a stale part read as its rectangle only); overlapping blit, GetPixel/software raster, bounded uploads, stale/busy refusals recover without replay, fatal errors remain latched");
 }

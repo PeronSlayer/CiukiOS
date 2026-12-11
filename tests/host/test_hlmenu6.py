@@ -11,6 +11,7 @@ BASE='ce92d3f41'
 ROUND2_BASE='73788b07c'
 ROUND3_BASE='abd0029ca'
 ROUND4_BASE='f8c8f223b'
+ROUND5_BASE='ff7d01b5e'
 
 
 def measured_display(path,tag):
@@ -32,6 +33,38 @@ def measured_display(path,tag):
 
 
 class Hlmenu6Tests(unittest.TestCase):
+    def test_round5_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        fixed=build_fixture(OUT/'round5-user')
+        base=build_fixture(OUT/'round5-user-base',substitute=old_sources(
+            ('sdk/win32/user32/display.c','sdk/win32/user32/paint.c',
+             'sdk/win32/user32/desktop.c','sdk/win32/gdi32/resident.c'),ROUND5_BASE))
+        for case in ('desktop-primary','desktop-native','desktop-ram','desktop-primary-stopped',
+                     'compose-primary','compose-native',
+                     'primary-copy','primary-readback','hidden-primary','scroll-primary','resize-primary','destroy-primary','retire-idle-ram','alloc-ram','legacy-ram',
+                     *('generated-'+transport+'-'+str(phase)
+                       for transport in ('primary','ram','native') for phase in range(3))):
+            with self.subTest(case=case):
+                env=dict(user_env(),CIUKI_HLMENU6_ONLY='r5-'+case)
+                result=subprocess.run([fixed],env=env,capture_output=True,text=True,timeout=360)
+                (OUT/('round5-user-'+case+'.log')).write_text(result.stdout+result.stderr)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print('\n'.join(line for line in result.stdout.splitlines()
+                                if line.startswith(('TRACE fx-','PASS '))),flush=True)
+                if case in ('alloc-ram','legacy-ram'):
+                    print('PASS fx-hlmenu6 r5 new private backing contract '+case,flush=True)
+                    continue
+                rejected=subprocess.run([base],env=env,capture_output=True,text=True,timeout=360,preexec_fn=no_core)
+                (OUT/('round5-base-user-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                if case in ('destroy-primary','retire-idle-ram'):
+                    self.assertEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                    print('PASS fx-hlmenu6 r5 existing contract '+case+' also passes '+ROUND5_BASE,flush=True)
+                    continue
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+                print('PASS fx-hlmenu6 r5 '+ROUND5_BASE+' rejected USER '+case,flush=True)
+
     def test_round4_user(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)

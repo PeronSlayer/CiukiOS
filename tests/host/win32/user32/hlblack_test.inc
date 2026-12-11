@@ -46,7 +46,7 @@ static void test_hlblack_late_resident(unsigned bpp, DWORD(W32API *brush)(DWORD)
   CHECK(resident_model_pixel(639,479)==red && resident_model_reads==reads);
   CHECK(ReleaseDC(root,held) && remove(g) && remove(b));
   w32_user_display_release(U32_PTR(root));
-  CHECK(u32_display_target(w)==&w->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK(DestroyWindow(root));u32_pump();discard();
 }
 /* The same lease when the accelerator needs longer than the grace period
@@ -80,7 +80,7 @@ static void test_hlblack_resident_after_frame(unsigned bpp, DWORD(W32API *brush)
     CHECK(resident_model_pixel(5,5)==red && resident_model_pixel(320,240)==red && resident_model_pixel(639,479)==red);
     CHECK(ReleaseDC(root,held) && remove(g));
     w32_user_display_release(U32_PTR(root));
-    CHECK(u32_display_target(w)==&w->surface);
+    CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
     if (dialog) CHECK(DestroyWindow(dialog));
     CHECK(DestroyWindow(root));u32_pump();discard();
   }
@@ -127,7 +127,7 @@ static void test_hlblack_lost_windows(unsigned bpp, DWORD(W32API *brush)(DWORD),
   ValidateRect(root,0);ValidateRect(dialog,0);
   CHECK(ReleaseDC(dialog,popup) && ReleaseDC(root,held) && remove(blue) && remove(g));
   w32_user_display_release(U32_PTR(root));
-  CHECK(u32_display_target(w)==&w->surface && u32_display_target(d)==&d->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface) && u32_display_target(d)==(d->paint_buffered ? &d->paint_surface : &d->surface));
   CHECK(DestroyWindow(dialog) && DestroyWindow(root));u32_pump();discard();
 }
 /* The bound resident front (gdi-resident-primary) loses its allocation the
@@ -158,7 +158,7 @@ static void test_hlblack_lost_primary(unsigned bpp, DWORD(W32API *brush)(DWORD),
   ValidateRect(root,0);
   CHECK(ReleaseDC(root,held) && remove(g));
   w32_user_display_release(U32_PTR(root));
-  CHECK(u32_display_target(w)==&w->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK(DestroyWindow(root));u32_pump();discard();
 }
 static void test_hlblack(void) {

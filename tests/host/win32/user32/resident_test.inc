@@ -30,7 +30,7 @@ static void test_resident_primary_attach(void) {
     CHECK(resident_model_pixel(5,5)==front.colour);
     CHECK(resident_model_pixel(11,13)==(bpp==16 ? 0x7e0u : 0xff00u));
     CHECK(ReleaseDC(root,held) && remove(green));w32_user_display_release(U32_PTR(root));
-    CHECK(u32_display_target(w)==&w->surface && w32_u32(w->surface.pixels)==0xffu);
+    CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface) && w32_u32(w->surface.pixels)==0xffu);
     CHECK(DestroyWindow(root));u32_pump();discard();
   }
 }
@@ -158,21 +158,23 @@ static void test_resident_overlapping_windows(void) {
        * kernel refused (a busy frame): that software draw is not in VRAM. */
       BOOL(W32API *move_to)(DWORD,int,int,POINT *)=host_gdi_proc("MoveToEx");
       BOOL(W32API *line_to)(DWORD,int,int)=host_gdi_proc("LineTo");CHECK(move_to && line_to);
+      u32_flush_hold++; /* keep the refused CPU write stale until the handoff probe */
       resident_model_error_id=root_id;resident_model_error=16;
       CHECK(move_to(U32_PTR(held),7,7,0));(void)line_to(U32_PTR(held),9,7);
       CHECK(!resident_model_error);
+      u32_flush_hold--;
       resident_model_error_id=root_id;
       resident_model_error=5; /* first readback fails before GL takeover */
       CHECK(!u32_display_gpu_handoff());
       CHECK(u32_display_target(w)==retained);
       CHECK(u32_display_gpu_handoff());
-      CHECK(u32_display_target(w)==&w->surface);
+      CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
       CHECK(w32_u32(w->surface.pixels)==0xff0000u);
     }
     CHECK(ReleaseDC(dialog,popup) && ReleaseDC(root,held));
     CHECK(remove(red) && remove(green));
     w32_user_display_release(U32_PTR(root));
-    CHECK(u32_display_target(w)==&w->surface && u32_display_target(d)==&d->surface);
+    CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface) && u32_display_target(d)==(d->paint_buffered ? &d->paint_surface : &d->surface));
     CHECK(w32_u32(w->surface.pixels)==0xff0000u && w32_u32(d->surface.pixels)==0xff00u);
     CHECK(DestroyWindow(dialog) && DestroyWindow(root));u32_pump();discard();
   }

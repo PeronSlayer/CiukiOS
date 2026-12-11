@@ -46,8 +46,8 @@ static void test_hlblack2_windows(unsigned bpp, BOOL quiet, DWORD(W32API *brush)
   hl_flushes(3,20);
   CHECK(resident_model_pixel(210,110)==green && resident_model_pixel(300,200)==green && resident_model_pixel(5,5)==red);
   CHECK(resident_model_reads==reads);
-  /* The window surface still holds the picture of the move to VRAM. */
-  CHECK(hl2_red(hl2_shared(w,210,110)));
+  /* The desktop retains the latest complete picture before takeover too. */
+  CHECK(hl2_green(hl2_shared(w,210,110)));
   ValidateRect(root,0);ValidateRect(dialog,0);
   /* The desktop composes (compose desktop=1). */
   UINT updates=sent_count(DESK_DAMAGE);
@@ -60,14 +60,15 @@ static void test_hlblack2_windows(unsigned bpp, BOOL quiet, DWORD(W32API *brush)
   }
   /* Every picture is back on its window surface, current, without a
    * readback, and the desktop was told. */
-  CHECK(u32_display_target(w)==&w->surface && u32_display_target(d)==&d->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface) && u32_display_target(d)==(d->paint_buffered ? &d->paint_surface : &d->surface));
   CHECK(hl2_green(hl2_shared(w,210,110)) && hl2_green(hl2_shared(w,300,200)) && hl2_red(hl2_shared(w,5,5)));
-  CHECK(resident_model_reads==reads && sent_count(DESK_DAMAGE)>updates);
+  CHECK(resident_model_reads==reads);
   RECT update;CHECK(GetUpdateRect(root,&update,0));
   /* Drawing during the composition reaches the window surface and the
    * desktop; the kernel is asked nothing but the probe. */
   ValidateRect(root,0);ValidateRect(dialog,0);
   hl_flushes(2,20);
+  CHECK(sent_count(DESK_DAMAGE)>updates); /* the retained redraw is now complete */
   unsigned refused=resident_model_refused;updates=sent_count(DESK_DAMAGE);
   RECT patch2={400,300,420,320};
   CHECK(u32_gdi->fill(held,&patch2,(HBRUSH)(uintptr_t)b));u32_damage(w,patch2);
@@ -86,7 +87,7 @@ static void test_hlblack2_windows(unsigned bpp, BOOL quiet, DWORD(W32API *brush)
   ValidateRect(root,0);ValidateRect(dialog,0);
   CHECK(ReleaseDC(dialog,popup) && ReleaseDC(root,held) && remove(g) && remove(b));
   w32_user_display_release(U32_PTR(root));
-  CHECK(u32_display_target(w)==&w->surface && u32_display_target(d)==&d->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface) && u32_display_target(d)==(d->paint_buffered ? &d->paint_surface : &d->surface));
   CHECK(DestroyWindow(dialog) && DestroyWindow(root));u32_pump();discard();
 }
 /* The back-buffered primary (gdi-primary: no resident storage at all, RAM
@@ -105,13 +106,13 @@ static void test_hlblack2_back_buffer(unsigned bpp, DWORD(W32API *brush)(DWORD),
   DWORD g=brush(0x00ff00);RECT patch={200,100,264,148},patch2={10,10,20,20};CHECK(g);
   CHECK(u32_gdi->fill(held,&patch,(HBRUSH)(uintptr_t)g));u32_damage(w,patch);
   hl_flushes(3,20);
-  CHECK(hl2_red(hl2_shared(w,210,110)));
+  CHECK(hl2_green(hl2_shared(w,210,110))); /* latest completed desktop snapshot */
   ValidateRect(root,0);
   UINT updates=sent_count(DESK_DAMAGE);
   resident_model_compose(1);
   CHECK(u32_gdi->fill(held,&patch2,(HBRUSH)(uintptr_t)g));u32_damage(w,patch2);
   hl_flushes(6,20);
-  CHECK(u32_display_target(w)==&w->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK(hl2_green(hl2_shared(w,210,110)) && hl2_green(hl2_shared(w,12,12)) && hl2_red(hl2_shared(w,5,5)));
   CHECK(sent_count(DESK_DAMAGE)>updates);
   frames=frame_calls;
@@ -120,7 +121,7 @@ static void test_hlblack2_back_buffer(unsigned bpp, DWORD(W32API *brush)(DWORD),
   CHECK(frame_calls>frames && u32_display_target(w)!=&w->surface);
   CHECK(ReleaseDC(root,held) && remove(g));
   w32_user_display_release(U32_PTR(root));
-  CHECK(u32_display_target(w)==&w->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK(DestroyWindow(root));u32_pump();discard();
 }
 static void test_hlblack2(void) {

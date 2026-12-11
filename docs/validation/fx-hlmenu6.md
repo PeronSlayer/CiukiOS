@@ -1,5 +1,74 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 5 desktop handoff and buffered copies
+
+Publication invariant: every consumer, including desktop composition after
+CDS(NULL), sees the previous complete picture while any visible paint in
+its tree or its GUI thread still holds publication. Each stopped window
+stops holding after 200 ms without progress; hiding clears its deadlines.
+Releasing the lease does not complete a paint. Retain private drawing
+storage across the handoff and publish it only at this same boundary.
+The shared desktop surface must therefore be a completed snapshot, never
+the live backing of a held paint.
+
+Remember this policy for every top-level window existing during the lease,
+including an offscreen page which has not acquired a DC yet; allocate its
+backing only when needed. After release, flush must observe queued paints
+even when they have no pixel damage. Otherwise a hide/show interval can
+lose an eligible wait before another tree's open paint pauses it. Ordinary
+windows on the same thread must retain queue-selection metadata on which
+a buffered page depends, and deadline wakeups must include that metadata.
+Resize carries the completed shared snapshot and the live private image
+separately, then retargets held DCs before freeing their old mappings.
+ScrollWindowEx modifies the private image during an open paint. Destruction
+closes every DC with flushing held before retiring backing; reparenting
+retires private backing with the old window wire. Snapshot readback can
+discover lost residency before damage reaches the presenter; that refusal
+must also invalidate the resident lookup so existing recovery still runs.
+Native retirement preserves existing DC damage and adds no drawing of its
+own: a full-window repaint would overwrite a newer DirectDraw frame around
+a foreground dialog or after an empty BeginPaint. Recovery still requests
+its own repaint. A private
+XRGB image also survives a switch to an older supported GDI table; publish
+it by CPU copy without inspecting the absent v7 copy callback.
+
+[Microsoft SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
+preserves valid content unless SWP_NOCOPYBITS is requested. The separate
+resize copies preserve each image's publication status as well as its bits.
+Private XRGB storage uses the existing mapped-surface service and its
+MM_USER_SHARED accounting, rather than enlarging USER's fixed 4 MiB heap.
+The private mapping owns its lifetime reference after its unused descriptor
+is closed (`src/kernel/proc/surface.c`, surface_map). This follows the
+separate display-surface budget in the Win32 personality contract.
+[CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection)
+also distinguishes backing storage from the bitmap descriptor. Allocation
+refusal retains live native storage for retry, and a refused RAM GetDC
+returns NULL as documented by
+[Microsoft GetDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdc).
+
+[Microsoft BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
+defines SRCCOPY independently of acceleration. Wine 10.0's
+[DIB copy implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/bitblt.c#L477-L543)
+preserves overlapping source pixels. A buffered primary must distinguish
+an upload of its own CPU staging from a transfer out of a different bitmap.
+An unsupported resident copy falls back to coherent CPU copying; a real
+transport error still fails. Read stale front pixels before the CPU copy,
+so later readback cannot erase a successfully staged patch.
+An overwrite covering every stale pixel needs no old-front readback.
+The colour oracle checks the RGB components; Microsoft's classic
+[BITMAPINFOHEADER](https://learn.microsoft.com/en-us/previous-versions/dd183376(v=vs.85))
+defines the high byte of a 32-bit BI_RGB pixel as unused.
+
+[Microsoft ChangeDisplaySettingsA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+and Wine 10.0's
+[apply_display_settings](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3549-L3633)
+require the explicit registry restore without a software black grace.
+Preserving the completed snapshot lets that restore proceed immediately
+without publishing unfinished painting. The Windows 98 Resource Kit,
+read-only `wrkc28_8.htm`, identifies the DIB engine's generic drawing
+functions and USER/GDI division. These sources support API behavior;
+the 200 ms publication policy is the directive's CiukiOS requirement.
+
 ## Round 4 publication and failed activation
 
 [BeginPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)

@@ -404,6 +404,10 @@ void u32_display_cache(void) {
    * either way; visible_area sets the count before any rectangle. */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
+    /* A page can be offscreen and not yet have acquired a DC when the
+     * process restores the desktop. It still belongs to this publication
+     * transaction when it is exposed afterwards. Allocate backing lazily. */
+    if (gdi_leased && w->handle && !w->parent && !w->pixel_format) w->paint_buffered=1;
     struct cached *c = &cached[i];
     struct u32_region visible;
     visible_area(w, &visible);
@@ -917,6 +921,36 @@ static DWORD resident_primary_submit(struct ciuki_present2d *q) {
 static int resident_reply(DWORD e) { return !e ? 1 : e==11 || e==16 ? -(int)e : -1; }
 /* Private f5-10B DIB prefix; the complete layout remains owned by GDI. */
 struct resident_dib { uint8_t *bits; DWORD width,height,pitch,size,bpp,top_down; };
+static BOOL paint_buffer(struct u32_window *w) {
+  if (w->paint_surface.pixels) return 1;
+  /* Pixel storage uses the existing surface ledger, like window backing;
+   * it is not USER bookkeeping in the fixed 4 MiB personality heap. */
+  if (!u32_backend.surface(w->surface.width,w->surface.height,&w->paint_surface)) return 0;
+  /* The mapping owns its reference; no other process receives this surface. */
+  if (u32_backend.release_descriptor) u32_backend.release_descriptor(&w->paint_surface);
+  w->paint_buffered=1;
+  return 1;
+}
+static void paint_buffer_free(struct u32_window *w) {
+  u32_backend.drop_surface(&w->paint_surface);
+}
+/* A handoff retires native storage, not unfinished painting. The shared
+ * surface remains the last admitted picture; existing DCs continue on a
+ * private XRGB backing after the lease (and its native buffers) are gone. */
+static BOOL paint_materialize(struct u32_window *w, const struct u32_surface *from) {
+  BOOL pending=!u32_paint_tree_ready(w,u32_ticks());
+  /* Clearing a hidden/covered window's deadline is not paint completion.
+   * Preserve its last visible picture for the next exposure too. */
+  BOOL ready=!pending && IsWindowVisible(w->handle) && !IsIconic(w->handle) && u32_paintable(w);
+  if (!paint_buffer(w)) return 0;
+  if (ready && !u32_gdi->copy(from,&w->surface,
+      &(RECT){0,0,(LONG)w->surface.width,(LONG)w->surface.height})) return 0;
+  if (!u32_gdi->move(from,&w->paint_surface)) return 0;
+  /* Retargeting preserves each DC's damage. Retirement draws nothing;
+   * adding full damage would overwrite a newer application frame even
+   * after an empty BeginPaint. Recovery requests its own repaint below. */
+  return 1;
+}
 /* A window keeps its shared XRGB surface for desktop handback. Its DCs
  * draw on this native staging layout backed by a retained VRAM allocation.
  * Presenter copies use ids, never the stale staging image. */
@@ -977,23 +1011,24 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
    * (gdi32 resident.c: nothing to read back before the first CPU draw). */
   return seed && !e ? 2 : resident_reply(e);
 }
-/* The staging image of a lost allocation goes back to the window surface
- * without a readback, and the window repaints (see resident_recover). */
-static void resident_abandon(struct u32_surface *native, struct u32_window *w) {
+/* A lost allocation's staging returns to private backing without readback.
+ * Its completed snapshot remains shared while recovery queues a repaint. */
+static BOOL resident_abandon(struct u32_surface *native, struct u32_window *w) {
   (void)u32_gdi_resident_surface(native,0,0);
-  if (!w) return;
-  if (!u32_gdi->move(native,&w->surface)) u32_dcs_retarget(w);
-  /* fx-hlblack2: the window surface holds the picture again; whoever
-   * composes it (the desktop during its composition, this presenter
-   * otherwise) gets all of it, before any repaint. */
+  if (!w) return 1;
+  if (!paint_materialize(w,native)) return 0;
+  /* The complete picture is available to the desktop; unfinished painting
+   * continues privately until the same readiness gate permits publication. */
   u32_region_add(&w->damage,(RECT){0,0,(LONG)w->surface.width,(LONG)w->surface.height});
   RedrawWindow(w->handle,0,0,0x1|0x4|0x80|0x400); /* RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME */
+  return 1;
 }
 static BOOL resident_window_drop(struct resident_window *s) {
   if (!s->handle) return 1;
   struct u32_window *w=u32_window(s->handle);
-  if (w && !w->destroying && w->surface.pixels==s->shared) {
-    if (!u32_gdi->move(&s->native,&w->surface)) {
+  if (w && !w->destroying && !w->closing && w->surface.pixels==s->shared) {
+    if (!paint_materialize(w,&s->native)) {
+      if (!w->paint_surface.pixels) return 0; /* allocation refusal: retain the live backing */
       if (gdi.resident_error==11 || gdi.resident_error==16) return 0;
       /* fx-hlblack: a failed readback of a handle the kernel no longer
        * knows can never succeed later; halting on it left the presenter
@@ -1002,7 +1037,7 @@ static BOOL resident_window_drop(struct resident_window *s) {
         gdi.halted=1;
         return 0; /* retain the sole current image and every bound DC */
       }
-      resident_abandon(&s->native,w);
+      if (!resident_abandon(&s->native,w)) return 0;
     }
   }
   (void)u32_gdi_resident_surface(&s->native,0,0);
@@ -1059,17 +1094,21 @@ static void resident_windows_update(void) {
       resident_refused_record("window","memory",w->handle,q.width,q.height,8);
       q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q); continue;
     }
+    const struct u32_surface *from=u32_display_target(w);
+    if (!from) { u32_free(pixels);q.operation=CIUKI_PRESENT2D_DESTROY;(void)resident_submit(&q);continue; }
+    struct u32_surface source=*from;
     *s=(struct resident_window){.handle=w->handle,.shared=w->surface.pixels,.id=q.id,
         .native={pixels,q.width,q.height,pitch,gdi.bpp==32 ? U32_SURFACE_XRGB8888 :
             gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565,-1}};
-    BOOL moved=u32_gdi->move(&w->surface,&s->native);
+    BOOL moved=u32_gdi->move(&source,&s->native);
     if (!moved || !u32_gdi_resident_surface(&s->native,resident_gdi_call,&s->id)) {
       resident_refused_record("window",moved ? "bind" : "move",w->handle,q.width,q.height,0);
-      if (moved && !u32_gdi->move(&s->native,&w->surface)) u32_dcs_retarget(w);
+      if (moved && !u32_gdi->move(&s->native,&source)) u32_dcs_retarget(w);
       (void)u32_gdi_resident_surface(&s->native,0,0);
       q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q);
       u32_free(pixels); *s=(struct resident_window){0}; continue;
     }
+    paint_buffer_free(w);
     display_record("gdi-resident-window",w->handle,q.width,q.height,gdi.bpp,1,0);
   }
 }
@@ -1194,27 +1233,27 @@ static BOOL primary_qualifies(struct u32_window *w) {
   }
   return 1;
 }
-/* The window surface takes the screen's pixels back and its DCs draw there
- * again. Nothing is published: the screen already shows these pixels, and
- * the desktop, suspended by the lease, composes every surface again when it
- * gets the screen back. */
+/* Retire the primary's native storage into private window backing. Only a
+ * ready tree refreshes the shared snapshot that the desktop will compose;
+ * an unfinished paint keeps drawing privately after the lease ends. */
 static BOOL primary_leave(void) {
   if (!primary_root)
     return 1;
   struct u32_window *w = u32_window(primary_root);
-  if (!w || w->destroying || !w->surface.pixels) {
+  if (!w || w->destroying || w->closing || !w->surface.pixels) {
     primary_root = 0;
     primary_resident = 0;
     (void)u32_gdi_resident_surface(&primary,0,0);
     return 1; /* destroyed: its DCs were released with it */
   }
-  if (!u32_gdi->move(&primary, &w->surface)) {
+  if (!paint_materialize(w, &primary)) {
+    if (!w->paint_surface.pixels) return 0;
     if (gdi.resident_error==11 || gdi.resident_error==16) return 0;
     if (!primary_resident || !resident_handle_lost(gdi.resident_id)) {
       gdi.halted=1;
       return 0;
     }
-    resident_abandon(&primary,w); /* fx-hlblack: the front it was bound to is gone */
+    if (!resident_abandon(&primary,w)) return 0; /* the front it was bound to is gone */
   }
   primary_root=0;
   if (primary_resident || gdi.resident_id) (void)u32_gdi_resident_surface(&primary,0,0);
@@ -1237,10 +1276,15 @@ static int W32API primary_gdi_call(void *opaque, unsigned operation, const RECT 
   (void)opaque;
   if (operation==~0u || operation==CIUKI_PRESENT2D_READ)
     return resident_gdi_call(0,operation,r,input,p,colour);
-  if (!operation)
+  if (!operation) /* private attach: 3 buffered/stale, 4 buffered/current */
     return __atomic_load_n(&app_token,__ATOMIC_SEQ_CST)==gdi.token &&
-        __atomic_load_n(&app_generation,__ATOMIC_SEQ_CST)==gdi.generation ? 1 : 2;
-  if (operation==CIUKI_PRESENT2D_WRITE) return 1;
+        __atomic_load_n(&app_generation,__ATOMIC_SEQ_CST)==gdi.generation ? 3 : 4;
+  if (operation==CIUKI_PRESENT2D_WRITE) {
+    const struct resident_dib *s=input;
+    /* A foreign bitmap has not yet been copied. Let GDI resolve stale
+     * front pixels and copy on the CPU before acknowledging its upload. */
+    return s && s->bits==primary.pixels ? 1 : 0;
+  }
   return 0;
 }
 static void primary_enter(struct u32_window *w) {
@@ -1253,8 +1297,10 @@ static void primary_enter(struct u32_window *w) {
       return; /* the window keeps composing its own surface */
   }
   primary = screen_surface(gdi.back);
-  if (!u32_gdi->move(&w->surface, &primary))
+  const struct u32_surface *from=u32_display_target(w);
+  if (!from || !u32_gdi->move(from, &primary))
     return;
+  paint_buffer_free(w);
   if (gdi.resident_id) {
     if (!u32_gdi_resident_surface(&primary,primary_gdi_call,0)) {
       resident_refused_record("primary","bind",w->handle,gdi.width,gdi.height,0);
@@ -1324,29 +1370,31 @@ static BOOL primary_swap(const RECT *area) {
  * a COPY from a dead window handle is EINVAL, eight of them stopped the
  * presenter (gdi-halted error=22) and the screen stayed black. */
 static void gdi_drop_all(void);
-static void resident_detach(void) {
+static BOOL resident_detach(void) {
   for (UINT i=0;i<31;i++) {
     struct resident_window *s=&resident_windows[i];
     if (!s->handle) continue;
     struct u32_window *w=u32_window(s->handle);
-    resident_abandon(&s->native,w && !w->destroying && w->surface.pixels==s->shared ? w : 0);
+    if (!resident_abandon(&s->native,w && !w->destroying && w->surface.pixels==s->shared ? w : 0)) return 0;
     u32_free(s->native.pixels);
     *s=(struct resident_window){0};
   }
   if (primary_root && primary_resident) {
     struct u32_window *w=u32_window(primary_root);
-    resident_abandon(&primary,w && !w->destroying && w->surface.pixels ? w : 0);
+    if (!resident_abandon(&primary,w && !w->destroying && w->surface.pixels ? w : 0)) return 0;
     primary_root=0;primary_resident=0;
   }
+  return 1;
 }
-static void resident_recover(void) {
+static BOOL resident_recover(void) {
+  if (!resident_detach()) return 0;
   gdi.resident_lost=0;
   gdi.resident_recoveries++;
-  resident_detach();
   /* A back-buffered primary keeps its whole image in RAM: upload it all. */
   gdi.full=1;gdi.damaged=1;gdi.n=0;
   gdi.retry=0;
   display_record("gdi-resident-lost",0,gdi.width,gdi.height,gdi.bpp,1,0);
+  return 1;
 }
 /* fx-hlblack2: is the desktop composing this lease (display_present.c
  * compose: a window of the program above its drawable, a system dialog)?
@@ -1387,7 +1435,7 @@ static BOOL desktop_composes(void) {
   BOOL composing=resident_submit(&q)==11;
   gdi.probe_at=now;gdi.again=0;
   if (composing && !gdi.composed) {
-    resident_detach();
+    if (!resident_detach()) return 0;
     HWND back=primary_root;
     if (back && !primary_leave()) return 0; /* a RAM back buffer: retried at the next pass */
     struct u32_window *w=back ? u32_window(back) : 0;
@@ -1415,7 +1463,43 @@ static void back_free(void) {
 const struct u32_surface *u32_display_target(struct u32_window *root) {
   struct resident_window *s=resident_window_find(root ? root->handle : 0);
   if (s) return &s->native;
-  return root && primary_root && root->handle == primary_root ? &primary : &root->surface;
+  if (!root) return 0;
+  if (primary_root && root->handle==primary_root) return &primary;
+  if (!root->paint_surface.pixels && (gdi_leased || root->paint_buffered) && !root->pixel_format &&
+      u32_gdi && u32_gdi->version>=7 && u32_gdi->move && u32_gdi->copy) {
+    if (!paint_buffer(root)) return 0;
+    if (!u32_gdi->move(&root->surface,&root->paint_surface)) {paint_buffer_free(root);return 0;}
+  }
+  return root->paint_surface.pixels ? &root->paint_surface : &root->surface;
+}
+/* Only completed (or individually stalled) trees update desktop-readable
+ * pixels. Keep staging after handoff too: a later show can queue new paints. */
+BOOL u32_display_publish(struct u32_window *root) {
+  const struct u32_surface *from=u32_display_target(root);
+  if (!from) return 0;
+  if (from==&root->surface) return 1;
+  if (!u32_paint_tree_ready(root,u32_ticks())) return 0;
+  /* The private XRGB mapping can outlive a v7 adapter. Older supported
+   * tables have no copy tail; their CPU drawing still publishes safely. */
+  if (from==&root->paint_surface && (!u32_gdi || u32_gdi->version<7)) {
+    for (UINT y=0;y<root->surface.height;y++)
+      __builtin_memcpy((uint8_t *)root->surface.pixels+y*root->surface.pitch,
+          (uint8_t *)from->pixels+y*from->pitch,root->surface.width*4u);
+    return 1;
+  }
+  if (!u32_gdi || u32_gdi->version<7 || !u32_gdi->copy) return 0;
+  RECT all={0,0,(LONG)root->surface.width,(LONG)root->surface.height};
+  if (u32_gdi->copy(from,&root->surface,&all)) return 1;
+  /* Snapshot readback can discover loss before any presenter damage is
+   * submitted. Do not let that refusal suppress the existing recovery. */
+  struct resident_window *s=resident_window_find(root->handle);
+  DWORD id=s ? s->id : primary_root==root->handle ? gdi.resident_id : 0;
+  if (id && resident_handle_lost(id)) {
+    gdi.resident_lost=1;
+    gdi.resident_serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST)-1u;
+    gdi.resident_refused=0;
+  }
+  return 0;
 }
 BOOL u32_display_primary(const struct u32_window *root) {
   return root && ((primary_root && root->handle == primary_root) || resident_window_find(root->handle));
@@ -1425,7 +1509,8 @@ BOOL u32_display_primary_release(struct u32_window *root) {
   struct resident_window *s=resident_window_find(root ? root->handle : 0);
   if (s && !resident_window_drop(s)) return 0;
   if (root && primary_root && root->handle==primary_root)
-    return primary_leave();
+    if (!primary_leave()) return 0;
+  if (root && (root->destroying || root->closing)) paint_buffer_free(root);
   return 1;
 }
 /* A hardware ICD OPEN can reuse every resident row. Preserve all retained
@@ -2051,8 +2136,12 @@ static void gdi_compose(RECT area, BOOL black, const struct u32_window *only) {
           __builtin_memset(gdi.pixels+y*gdi.pitch+cut.left*bytes,0,(size_t)count*bytes);
       continue;
     }
+    /* This raster loop consumes XRGB. A native primary is normally swapped
+     * above; an independent-tree pass may still encounter it and uses its
+     * admitted shared snapshot rather than treating 16-bit staging as XRGB. */
+    const struct u32_surface *image=w->paint_surface.pixels ? &w->paint_surface : &w->surface;
     for (LONG y = cut.top; y < cut.bottom; y++) {
-      const uint8_t *src = (const uint8_t *)w->surface.pixels + (y - o.y) * w->surface.pitch + (cut.left - o.x) * 4;
+      const uint8_t *src = (const uint8_t *)image->pixels + (y - o.y) * image->pitch + (cut.left - o.x) * 4;
       uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
       if (bytes == 4)
         for (LONG x = 0; x < count; x++) {
@@ -2336,7 +2425,7 @@ void u32_display_gdi_present(void) {
   }
   if (desktop_composes()) return; /* fx-hlblack2: the desktop shows the window surfaces */
   if (!resident_begin() && gdi.resident_id) return;
-  if (gdi.resident_lost) resident_recover();
+  if (gdi.resident_lost && !resident_recover()) return;
   if (gdi.resident_fresh) {
     gdi.resident_fresh=0;
     /* With program frames the front is the program's: only new GDI paints. */

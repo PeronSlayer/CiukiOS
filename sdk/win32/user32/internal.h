@@ -131,6 +131,9 @@ struct u32_window {
   uint32_t wire, generation, serial, ping;
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
+  /* Private live paint backing; SURFACE remains the desktop's completed picture. */
+  struct u32_surface paint_surface;
+  BOOL paint_buffered; /* keep the publication rule across lease release and later show */
   struct u32_region update, damage;
   /* fx-hltrain: the bounding box (surface coordinates) of everything drawn
    * on this root's surface since the surface was made; empty: nothing yet
@@ -713,6 +716,7 @@ const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
 void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
 BOOL u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_publish(struct u32_window *root);
 BOOL u32_display_gpu_handoff(void);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);

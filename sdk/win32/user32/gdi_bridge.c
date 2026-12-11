@@ -123,6 +123,7 @@ static DWORD region(const RECT *r, UINT n) {
 }
 static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
                    UINT n, const RECT *exclude, UINT excludes) {
+  if (!s || !s->pixels) return 0;
   struct binding *b = 0;
   for (UINT i = 0; i < 64; i++)
     if (!bindings[i].dc) {
