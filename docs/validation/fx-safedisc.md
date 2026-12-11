@@ -3147,3 +3147,12 @@ entries under pressure with entry_only=1 instead of reason-2 gaps.
 No public header/ABI change or vendoring occurred. Exact commands, limits,
 LSan/i386 lead reruns and remaining original-disc evidence are in
 `build/codex/safedisc-r17-report.md` (also indexed by the cumulative report).
+
+### Round 17 review fix (lead, 2026-12-11)
+
+The round 17 review found the eleven-field `secdrv-ioctl` record longer than
+the 120 characters `k32_protect` keeps of `SITE:DETAIL` (command 40 with
+eight-digit `x0`/`x1` lost the hash). The record is split: `secdrv-ioctl`
+keeps its seven round 6 fields, and a second record `secdrv-input` carries
+`xs`, `x0`, `x1` and `h` (at most 58 characters). The host fake of
+`k32_protect` now fails any record over 120 characters.

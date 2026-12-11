@@ -65,6 +65,7 @@ static unsigned diag_count(const char *reason) {
 static char protect_log[4096];
 int k32_protect_on(void) { return 1; }
 void k32_protect(const char *site, const char *detail) {
+  CHECK(strlen(site) + 1 + strlen(detail) <= 120);   /* production keeps 120 characters of SITE:DETAIL */
   CHECK(strlen(site) + strlen(detail) + 3 < sizeof(protect_log));
   if (strlen(protect_log) + strlen(site) + strlen(detail) + 3 >= sizeof(protect_log)) protect_log[0] = 0;   /* the earlier rounds */
   strcat(protect_log, site); strcat(protect_log, ":"); strcat(protect_log, detail); strcat(protect_log, ";");
@@ -85,7 +86,7 @@ void k32_protect_hex(const char *site, unsigned count, ...) {
 static int protected(const char *record) {
   size_t n = strlen(record);
   for (const char *p = protect_log; (p = strstr(p, record)); p += n)
-    if ((p == protect_log || p[-1] == ';') && (p[n] == ';' || !strncmp(p+n, ":xs-", 4))) return 1;
+    if ((p == protect_log || p[-1] == ';') && p[n] == ';') return 1;
   return 0;
 }
 /* The shim set of this process (ntdll's w32_shims). */
@@ -719,11 +720,11 @@ static void secdrv_boot169(void) {
     tick=23673+n;CHECK(secdrv_call(h,0x3f,x0,0xffffffff,0xc18,&done));expect_answer(0xc18,done,1,0);
   }
   CHECK(secdrv_call(h,0x3f,0x60,0x12345678,0xc18,&done));
-  CHECK(strstr(protect_log,":xs-8:x0-60:x1-12345678:h-")); /* red on 7d7e0b94f */
+  CHECK(strstr(protect_log,";secdrv-input:xs-8:x0-60:x1-12345678:h-")); /* red on 7d7e0b94f */
   /* The whole snapshot hash distinguishes changed input without disclosure. */
   uint32_t hash=2166136261u;
   for(unsigned n=0;n<sizeof(request);n++)hash=(hash^request[n])*16777619u;
-  char suffix[64];snprintf(suffix,sizeof(suffix),":xs-8:x0-60:x1-12345678:h-%x;",hash);
+  char suffix[64];snprintf(suffix,sizeof(suffix),";secdrv-input:xs-8:x0-60:x1-12345678:h-%x;",hash);
   CHECK(strstr(protect_log,suffix));
   expect_error(secdrv_call(h,0x3f,0x61,0,0xc18,&done),31);
   CHECK(CloseHandle(h));

@@ -331,19 +331,22 @@ BOOL k32_ntdev_rw(HANDLE h, DWORD *done, OVERLAPPED *ov, int write) {
 
 /* fx-safedisc round 6: every request in a traced process: the code, the
  * command, the buffer sizes, the error and the answer value this layer
- * wrote (none: ffffffff with written 0). R17: include the extra-input size
- * and first two scalar arguments, needed to distinguish 3F's inputs.
- * Never log the verification words, remaining buffer or caller's output. */
+ * wrote (none: ffffffff with written 0). R17: a second record,
+ * secdrv-input, carries the extra-input size, the first two scalar
+ * arguments and the request snapshot hash, needed to distinguish 3F's
+ * inputs; two records because k32_protect keeps at most 120 characters of
+ * SITE:DETAIL. Never log the verification words, remaining buffer or
+ * caller's output. */
 static void secdrv_protect(DWORD code, DWORD command, DWORD in_size, DWORD out_size, DWORD error, int written, DWORD answer,
                            const uint8_t *request) {
   uint32_t hash = 2166136261u;
   if (request) for (unsigned i = 0; i < SECDRV_IN_BYTES; i++) hash = (hash ^ request[i]) * 16777619u;
-  if (k32_protect_hex)
-    k32_protect_hex("secdrv-ioctl", request ? 11 : 7, "code", code, "cmd", command, "in", in_size, "out", out_size, "error", error,
-                    "written", (DWORD)written, "answer", written ? answer : 0xffffffffu,
-                    "xs", request ? rd32(request + 0x410) : 0,
-                    "x0", request ? rd32(request + SECDRV_IN_EXTRA) : 0,
-                    "x1", request ? rd32(request + SECDRV_IN_EXTRA + 4) : 0, "h", hash);
+  if (!k32_protect_hex) return;
+  k32_protect_hex("secdrv-ioctl", 7, "code", code, "cmd", command, "in", in_size, "out", out_size, "error", error,
+                  "written", (DWORD)written, "answer", written ? answer : 0xffffffffu);
+  if (request)
+    k32_protect_hex("secdrv-input", 4, "xs", rd32(request + 0x410), "x0", rd32(request + SECDRV_IN_EXTRA),
+                    "x1", rd32(request + SECDRV_IN_EXTRA + 4), "h", hash);
 }
 static BOOL secdrv_ioctl(DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
 #ifdef W32_HOST_MODEL
