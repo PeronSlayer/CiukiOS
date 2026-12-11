@@ -1360,6 +1360,14 @@ BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
     w->paint_hold_timed_out=0;
     return 1;
   }
+  /* A GDI thread can finish drawing while another thread owns USER, so its
+   * post-unlock flush cannot run. Harvest before inspecting deadlines, also
+   * for painters in other trees: their GUI thread may hold this tree too.
+   * This collects damage only; it neither publishes nor dispatches paint. */
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *p=&u32_windows[i];
+    if (p->handle && !p->parent && p->dcs && !harvest_held(p)) return 0;
+  }
   return !paint_hold(w,now);
 }
 BOOL u32_paint_ready(void) {

@@ -131,6 +131,7 @@ static void hm6_round2(const char *only) {
 #include "hlmenu6_r3_test.inc"
 #include "hlmenu6_r4_test.inc"
 #include "hlmenu6_r5_test.inc"
+#include "hlmenu6_r6_test.inc"
 static void test_hlmenu6(const char *only) {
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();CHECK(host_gdi_proc);
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
@@ -140,6 +141,7 @@ static void test_hlmenu6(const char *only) {
   if(!strncmp(only,"r3-",3)){hm6_round3(only+3);return;}
   if(!strncmp(only,"r4-",3)){hm6_round4(only+3);return;}
   if(!strncmp(only,"r5-",3)){hm6_round5(only+3);return;}
+  if(!strncmp(only,"r6-",3)){hm6_round6(only+3);return;}
   if(!strcmp(only,"bench")){hm6_benchmark();return;}
   if(!strcmp(only,"modes")) {
     extern int modeseam_inventory;modeseam_inventory=1;

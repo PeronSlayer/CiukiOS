@@ -12,6 +12,7 @@ ROUND2_BASE='73788b07c'
 ROUND3_BASE='abd0029ca'
 ROUND4_BASE='f8c8f223b'
 ROUND5_BASE='ff7d01b5e'
+ROUND6_BASE='20c09be71'
 
 
 def measured_display(path,tag):
@@ -33,6 +34,30 @@ def measured_display(path,tag):
 
 
 class Hlmenu6Tests(unittest.TestCase):
+    def test_round6_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        fixed=build_fixture(OUT/'round6-user')
+        base=build_fixture(OUT/'round6-user-base',substitute=old_sources(
+            ('sdk/win32/user32/display.c','sdk/win32/user32/paint.c'),ROUND6_BASE))
+        for case in ('held-ram','held-native','held-primary','allocation','regrant',
+                     'harvest-native','harvest-primary',
+                     'generated-handoff-native','generated-handoff-primary',
+                     'generated-ram','generated-native','generated-primary'):
+            with self.subTest(case=case):
+                env=dict(user_env(),CIUKI_HLMENU6_ONLY='r6-'+case)
+                result=subprocess.run([fixed],env=env,capture_output=True,text=True,timeout=360)
+                (OUT/('round6-user-'+case+'.log')).write_text(result.stdout+result.stderr)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print('\n'.join(line for line in result.stdout.splitlines()
+                                if line.startswith(('TRACE fx-','PASS '))),flush=True)
+                rejected=subprocess.run([base],env=env,capture_output=True,text=True,
+                                        timeout=360,preexec_fn=no_core)
+                (OUT/('round6-base-user-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+                print('PASS fx-hlmenu6 r6 '+ROUND6_BASE+' rejected USER '+case,flush=True)
+
     def test_round5_user(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)

@@ -351,6 +351,7 @@ BOOL u32_display_obscured(struct u32_window *w) {
 /* fx-hlvideo: set by u32_display_cache when a top-level window of this
  * process holds an active full-screen lease (the GDI presenter's gate). */
 static BOOL gdi_leased;
+static BOOL gdi_buffering; /* retained mode intent also covers inactive leases */
 BOOL u32_display_leased(void) { return gdi_leased; }
 static void placement_check(void); /* fx-gamemenus */
 /* fx-ddrawtop round 2: the foreground window changed. On the leased screen
@@ -365,6 +366,7 @@ static void primary_check(void); /* fx-hlplay round 2 */
 static BOOL primary_leave(void);
 static void resident_windows_check(void);
 static BOOL resident_windows_drop(void);
+static BOOL paint_prepare_lease(void);
 static void placement_drawn(struct u32_window *root); /* fx-hltrain */
 #ifdef W32_HOST_MODEL
 UINT u32_display_cache_writes; /* host tests: cache slots republished */
@@ -392,9 +394,13 @@ static BOOL cache_same(const struct cached *c, uintptr_t handle, const DWORD *le
 void u32_display_cache(void) {
   u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
   gdi_leased = 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].lease.active)
-      gdi_leased = 1;
+  gdi_buffering=0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->parent) continue;
+    if (w->lease.active) gdi_leased=1;
+    if (w->lease.active || w->lease_wanted) gdi_buffering=1;
+  }
   /* fx-q3fps4: a slot whose tuple did not change is not rewritten. Every
    * call used to zero a 1028-byte region and make about a dozen sequentially
    * consistent stores (each a locked XCHG on i686) for all 512 slots, empty
@@ -407,7 +413,14 @@ void u32_display_cache(void) {
     /* A page can be offscreen and not yet have acquired a DC when the
      * process restores the desktop. It still belongs to this publication
      * transaction when it is exposed afterwards. Allocate backing lazily. */
-    if (gdi_leased && w->handle && !w->parent && !w->pixel_format) w->paint_buffered=1;
+    if (gdi_buffering && w->handle && !w->parent && !w->pixel_format) {
+      w->paint_buffered=1;
+      /* GetDC/BeginPaint may precede the grant, including persistent DCs.
+       * This also covers new windows while a retained lease is inactive:
+       * they must be private before an asynchronous regrant. Moving the
+       * surface retargets every held GDI DC atomically. */
+      if (w->dcs) (void)u32_display_target(w);
+    }
     struct cached *c = &cached[i];
     struct u32_region visible;
     visible_area(w, &visible);
@@ -589,6 +602,9 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   /* Review H2: the mode this window holds now, for a refused change. */
   struct dd_lease had = w->lease_wanted ? w->lease : (struct dd_lease){0};
   DWORD had_w = w->lease_w, had_h = w->lease_h, had_bpp = w->lease_bpp;
+  /* Do this before asking the desktop to switch modes. Allocation refusal
+   * must leave the admitted mode intact, never a shared live paint target. */
+  if (!paint_prepare_lease()) {SetLastError(8);return DD_EXCLUSIVE;}
   /* Preserve any sole resident image before the kernel retires its handles.
    * This is the materialization part of release, without relinquishing the
    * mode or input authority. */
@@ -938,13 +954,17 @@ static void paint_buffer_free(struct u32_window *w) {
  * surface remains the last admitted picture; existing DCs continue on a
  * private XRGB backing after the lease (and its native buffers) are gone. */
 static BOOL paint_materialize(struct u32_window *w, const struct u32_surface *from) {
+  if (!paint_buffer(w)) return 0;
+  RECT all={0,0,(LONG)w->surface.width,(LONG)w->surface.height};
+  /* Take a stable candidate under GDI's lock before harvesting progress.
+   * FROM still owns the DCs; no DC writes this candidate. Drawing after
+   * the harvest must not sneak into the desktop copy after its gate. */
+  if (!u32_gdi->copy(from,&w->paint_surface,&all)) return 0;
   BOOL pending=!u32_paint_tree_ready(w,u32_ticks());
   /* Clearing a hidden/covered window's deadline is not paint completion.
    * Preserve its last visible picture for the next exposure too. */
   BOOL ready=!pending && IsWindowVisible(w->handle) && !IsIconic(w->handle) && u32_paintable(w);
-  if (!paint_buffer(w)) return 0;
-  if (ready && !u32_gdi->copy(from,&w->surface,
-      &(RECT){0,0,(LONG)w->surface.width,(LONG)w->surface.height})) return 0;
+  if (ready && !u32_gdi->copy(&w->paint_surface,&w->surface,&all)) return 0;
   if (!u32_gdi->move(from,&w->paint_surface)) return 0;
   /* Retargeting preserves each DC's damage. Retirement draws nothing;
    * adding full damage would overwrite a newer application frame even
@@ -1465,12 +1485,21 @@ const struct u32_surface *u32_display_target(struct u32_window *root) {
   if (s) return &s->native;
   if (!root) return 0;
   if (primary_root && root->handle==primary_root) return &primary;
-  if (!root->paint_surface.pixels && (gdi_leased || root->paint_buffered) && !root->pixel_format &&
+  if (!root->paint_surface.pixels && (gdi_buffering || lease_waiting || root->paint_buffered) && !root->pixel_format &&
       u32_gdi && u32_gdi->version>=7 && u32_gdi->move && u32_gdi->copy) {
     if (!paint_buffer(root)) return 0;
     if (!u32_gdi->move(&root->surface,&root->paint_surface)) {paint_buffer_free(root);return 0;}
   }
   return root->paint_surface.pixels ? &root->paint_surface : &root->surface;
+}
+static BOOL paint_prepare_lease(void) {
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->parent || w->destroying || w->pixel_format) continue;
+    w->paint_buffered=1;
+    if (w->dcs && !u32_display_target(w)) return 0;
+  }
+  return 1;
 }
 /* Only completed (or individually stalled) trees update desktop-readable
  * pixels. Keep staging after handoff too: a later show can queue new paints. */

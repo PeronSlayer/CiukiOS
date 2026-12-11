@@ -1,5 +1,86 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 6 held DCs and harvest ordering
+
+The publication invariant also covers DCs acquired before lease activation:
+every consumer sees the previous complete picture while visible painting
+in its tree or GUI thread progresses; a stopped window stops holding after
+200 ms and hiding clears its deadlines. Before testing this bound, collect
+fresh GDI damage even if its drawing thread could not acquire USER to flush.
+
+[Microsoft GetDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdc)
+documents common, private and class DCs, retained attributes, and the lifetime
+of private/class DCs. Wine 10.0's
+[update_dc and update_visible_region](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L733-L870)
+refresh in-use DC bindings when a window surface changes. CiukiOS therefore
+uses the existing GDI surface-move operation, under the GDI lock, to copy
+the image and retarget all held DCs together. Lease preparation makes held
+DCs private before requesting a mode change; allocation refusal preserves
+the admitted mode. DCs acquired during the unlocked grant wait also select
+private backing. Windows without held DCs still allocate backing lazily.
+Retained lease intent keeps this policy active during deactivation too:
+a new window's GetDC must allocate privately before an asynchronous regrant,
+and refuse acquisition if that allocation is unavailable.
+
+[BeginPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)
+can erase before returning. Wine 10.0's
+[flush_window_surfaces](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L675-L694)
+collects pending surface output; its
+[window_surface_flush](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L528-L583)
+locks the surface when consuming drawing bounds. CiukiOS's damage bindings
+already have their own lock, so readiness now harvests held DCs before
+evaluating progress. This includes other top-level trees: their open paints
+can hold queued work on the same GUI thread. Harvesting dispatches no paint
+and publishes no pixels. Both normal presentation and native materialization
+use this gate, so a failed post-GDI USER try-lock cannot expose fresh partial
+painting at CDS(NULL).
+
+Native retirement first copies a stable candidate into private storage,
+then harvests progress and evaluates readiness. The DCs still point at the
+native image during that decision: a blit occurring after harvest cannot
+enter the candidate copied to the desktop. Finally the existing surface
+move carries the latest live pixels and retargets the held DCs privately.
+
+[Microsoft ChangeDisplaySettingsA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+and Wine 10.0's
+[apply_display_settings](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3549-L3633)
+remain the basis for immediate registry restoration. The read-only Windows
+98 Resource Kit `wrkc28_8.htm` describes USER's per-thread input queues and
+the 32-bit DIB engine's drawing responsibility. These are API and Windows
+9x context sources; the 200 ms publication bound is the directive's policy.
+
+The Round 6 fixture enumerates activation before/after DC acquisition,
+root/child painters, common/private/class styles, 199/200/201 ms idle ages,
+and harvest before/at handoff, including a paint that expired then resumed.
+It observes desktop-readable pixels before and after the restore and checks
+that truly stopped painting still publishes at 200 ms. The full Round 1–5
+schedule and blit replays remain separate regression gates.
+Resident cases assert that their native target is active before the paint
+opens. Additional schedules inject real GDI drawing before snapshot capture
+and after its readiness decision, at 200/201 ms, on both native transports.
+A refused private allocation before activation must send no mode request;
+the held DC remains valid and the same request succeeds after allocation
+becomes available.
+
+Host verification: the Round 6 comparison test
+`env ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900s python3 -B -m unittest tests.host.test_hlmenu6.Hlmenu6Tests.test_round6_user`
+passes 339 cases/schedules and 1,653 desktop pixel checks with zero unsafe
+or black observations. All 12 case groups reject `20c09be71`. The earlier
+fixed fixtures pass 113,400 generated schedules across Rounds 3–5; the full
+production USER/GDI/DirectDraw fixture, 256-ROP oracle, 80 buffered-copy cases,
+SRCCOPY checks, input/restore and mode-seam regressions also pass. All 78
+sequential verification jobs use nice 19 and a 900-second per-job timeout.
+Exact commands and results are in `build/codex/hlmenu6-r6-report.md` and its
+verification JSON.
+
+One authored-page host CPU timing comparison measured first paint
+10.534 ms on `ce92d3f41`, 12.256 ms on Round 6; repaint 6.292 ms and
+6.997 ms respectively. Visibility visits fell from 13,824 to 1,107 at
+live-slot end 41. This run demonstrates less visibility work, not lower
+page CPU time or physical T23 performance. LeakSanitizer and the i386 H1
+adapter remain lead reruns outside the sandbox; sanitizer defaults are
+unchanged. No image, QEMU or hardware qualification was performed.
+
 ## Round 5 desktop handoff and buffered copies
 
 Publication invariant: every consumer, including desktop composition after
