@@ -127,6 +127,14 @@ static void test_hlmenu5(const char *only) {
       uint32_t rgb=(k+1)*0x200000u;
       HDC dc=GetDC(video);CHECK(dc);gm_fill(dc,(RECT){0,0,480,360},rgb);CHECK(ReleaseDC(video,dc));
       dc=GetDC(page);CHECK(dc);gm_fill(dc,(RECT){0,0,30,30},rgb);CHECK(ReleaseDC(page,dc));
+      if(retry && !k) {
+        /* Review M1: the refused independent update (ReleaseDC's present)
+         * bounds a message wait by its own 16 ms retry, not by the blocked
+         * BeginPaint's 200 ms hold (5004af9d9+round 2: due=200). */
+        DWORD due=u32_display_gdi_due();
+        printf("TRACE fx-hlmenu5 independent retry due=%u ms\n",(unsigned)due);
+        CHECK(!frame_inject_count && due<=17);
+      }
       ui_kernel_pause(independent ? 17 : k ? 0 : 200);u32_flush_now();
       if(retry && !k) {CHECK(!frame_inject_count);ui_kernel_pause(17);u32_flush_now();}
       CHECK(ui_kernel_ticks()-start<=200);

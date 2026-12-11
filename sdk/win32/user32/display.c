@@ -2379,7 +2379,19 @@ DWORD u32_display_gdi_due(void) {
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation;
   if (gdi.full && !app && gdi_gl_front())
     return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
-  if (!u32_paint_ready()) return u32_paint_hold_due();
+  if (!u32_paint_ready()) {
+    /* fx-hlmenu5 round 2 review M1: a refused independent update (the
+     * gdi_present_independent path) retries at its own deadline, not at an
+     * unrelated tree's paint-hold deadline. Only a future retry counts: a
+     * past one already had its flush, so a thread never spins on it. */
+    DWORD due = u32_paint_hold_due();
+    if (!app && !gdi.full && !primary_root && !gdi.resident_lost && gdi.n && gdi.retry &&
+        !desktop_composes()) {
+      int32_t left = (int32_t)(gdi.retry_at - u32_ticks());
+      if (left > 0 && (DWORD)left < due) due = (DWORD)left;
+    }
+    return due;
+  }
   DWORD now = u32_ticks(), at;
   if (gdi.composed) /* fx-hlblack2: notice the end of the desktop's composition without another event */
     at = gdi.probe_at + COMPOSE_POLL_MS;
