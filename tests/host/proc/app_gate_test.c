@@ -62,6 +62,9 @@ void panic(const char *fmt, ...) { (void)fmt; abort(); }
 bool clock_fat_utc(uint16_t date, uint16_t time, int64_t *seconds)
 { (void)date; (void)time; *seconds=0; return false; }
 int fat_unmount(struct fat_volume *volume) { volume->mounted=false; return 0; }
+/* fx-cardbus (aa6a44cc6): vfs detach commits the FAT unmount; no FAT
+ * volume is mounted in this namespace model. */
+void fat_commit_unmount(struct fat_volume *volume) { (void)volume; }
 /* posixpath.c stamps ctime when a legacy entry changes (fx-diskmgmt2). */
 int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespec *out)
 { (void)clock; (void)p; *out=(struct ciuki_timespec){0}; return 0; }
