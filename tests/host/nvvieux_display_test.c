@@ -168,7 +168,10 @@ int main(int argc,char **argv)
     }
     /* Actual fbdev stop closes this still-open borrowed client before
      * revocation. The provider then reclaims and restores the desktop. */
-    assert(!display_set_impl(&desktop,original.mode_id,!console));
+    /* fx-modeseam round 3: the return is explicit (PRESENT_RETURN), as
+     * display_set_for_present passes it for a kernel return; the console
+     * variant is the desktop's own mode set. */
+    assert(!display_set_impl(&desktop,original.mode_id,console ? PRESENT_DESKTOP : PRESENT_RETURN));
     fb=fbdev_get();
     assert(fb->present && fb->phys==original.phys && fb->generation!=native_generation && fb->generation!=original.generation);
     assert(fb->width==original.width && fb->height==original.height && fb->pitch==original.pitch);
