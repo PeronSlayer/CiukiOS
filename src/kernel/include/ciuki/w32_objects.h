@@ -132,7 +132,6 @@ struct w32_thread {
     struct trap_frame *frame;
     uint32_t suspend, apcs;
     bool safe, ending, terminate_requested;
-    bool debug_hidden; /* ThreadHideFromDebugger; no debugger can attach. */
     bool session_pending;
     bool font_pending;
     bool shell_pending;
@@ -165,6 +164,11 @@ struct w32_object {
             int32_t priority;
             struct ciuki_w32_process_info *info;
         } process;
+        struct {
+            /* Identity and isolation survive task/process reap. */
+            struct ciuki_credential creator;
+            bool debug_hidden; /* ThreadHideFromDebugger */
+        } thread;
         struct {
             uint32_t owner, recursion;
         } mutex;

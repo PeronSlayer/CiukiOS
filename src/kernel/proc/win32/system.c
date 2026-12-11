@@ -224,14 +224,9 @@ uint32_t w32_system_call(struct proc_thread *t,
     else if (!o) a->error = 6;
     else if (!w32_handle_access(t, a->handle, 0x20u)) a->error = 5;
     else {
-      struct proc_thread *target = 0;
-      for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
-        struct proc_thread *v = proc_thread_slot(i);
-        if (v && v->w32 && v->w32->identity == o) { target = v; break; }
-      }
-      if (!target || target->w32->ending) a->error = 6;
-      else if (!security_same(t->process, target->process)) a->error = 5;
-      else { target->w32->debug_hidden = true; a->result = 1; }
+      const struct ciuki_credential *caller=security_credential(t->process);
+      if (!caller || memcmp(caller,&o->u.thread.creator,sizeof(*caller))) a->error = 5;
+      else { o->u.thread.debug_hidden = true; a->result = 1; }
     }
   } else if (a->action == W32_S_JOYSTICK) {
     struct ciuki_joystick_control q;

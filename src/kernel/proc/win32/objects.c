@@ -203,6 +203,8 @@ int w32_thread_objects_init(struct proc_thread *t)
         return -ENOMEM;
     }
     s->identity->id = t->tid;
+    const struct ciuki_credential *creator=security_credential(t->process);
+    if (creator) s->identity->u.thread.creator=*creator;
     t->w32 = s;
     return 0;
 }

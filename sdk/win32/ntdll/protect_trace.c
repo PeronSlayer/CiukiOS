@@ -72,6 +72,18 @@ static int starts(const char *s,const char *prefix){
     for(;*prefix;s++,prefix++)if(*s!=*prefix)return 0;
     return 1;
 }
+/* Keep the exact-name set aligned with diagnostics.c's counter sink. Hot
+ * routines need one ENTER for counting, never a permanent return gate.
+ * Timing/debug queries deliberately retain their paired return records. */
+static int hot_name(const char *s){
+    static const char *const names[]={"memcpy","memmove","memset","memcmp","bzero",
+        "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
+        "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
+        "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
+        "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
+    for(unsigned n=0;n<sizeof(names)/sizeof(names[0]);n++)if(!w32_strcmp(s,names[n]))return 1;
+    return 0;
+}
 /* Caller-context capture, restore, exception/unwind and fiber operations.
  * Match families too: CRT generations/aliases must not gain a return hook.
  * Pure context-buffer/activation/crypto/DPI operations are ordinary calls.
@@ -322,6 +334,12 @@ void w32_trace_enter_c(struct trace_regs *r){
     if(!t){gap(2);teb->LastErrorValue=saved;return;}
     if(t->guard)return;
     t->guard=1;
+    if(hot_name(d->symbol)){
+        struct ciuki_w32_trace a={.event=CIUKI_W32_TRACE_ENTER};
+        token(a.module,sizeof(a.module),d->module);token(a.symbol,sizeof(a.symbol),d->symbol);
+        send_trace(&a);
+        t->guard=0;teb->LastErrorValue=saved;return;
+    }
     if(!t->calls){
         t->services=w32_get_services();
         if(t->services)t->calls=t->services->alloc(t->services->opaque,TRACE_DEPTH*sizeof(*t->calls));

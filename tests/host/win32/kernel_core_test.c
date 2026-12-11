@@ -1240,7 +1240,7 @@ static void test_xp_process_information(struct proc_thread *t){
     a.error=0;a.low=scratch.address;a.extra--;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},.action=W32_S_THREAD_HIDE,.handle=W32_CURRENT_THREAD};
     CHECK(!w32_record_validate(&hide,sizeof(hide),true));
-    CHECK(!w32_system_call(t,&hide)&&!hide.error&&hide.result&&t->w32->debug_hidden);
+    CHECK(!w32_system_call(t,&hide)&&!hide.error&&hide.result&&t->w32->identity->u.thread.debug_hidden);
     CHECK(!w32_handle_install(t->process,t->w32->identity,0x40,false,&limited));
     hide.result=0;hide.handle=limited;CHECK(!w32_system_call(t,&hide)&&hide.error==5);
     CHECK(!w32_handle_close(t->process,limited));
@@ -1351,15 +1351,41 @@ static void test_advpack_process_flags(struct proc_thread *parent)
          * the process address space is gone. */
         ct->task->kernel_ticks=3;ct->task->user_ticks=5;
         w32_thread_died(ct);w32_thread_died(ct);w32_process_died(child);
+        /* R15: a signalled thread is still a valid set-information object.
+         * Its handle remains valid even after the broker child is reaped. */
+        struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},
+            .action=W32_S_THREAD_HIDE,.handle=a.thread_handle};
+        CHECK(!w32_system_call(parent,&hide)&&!hide.error&&hide.result);
         CHECK(child->w32->identity->u.process.info->kernel_time==30000 &&
             child->w32->identity->u.process.info->user_time==50000);
         pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
         CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)) && metadata.exit_time &&
             metadata.kernel_time==30000 && metadata.user_time==50000);
         proc_discard(child);
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&!hide.error&&hide.result);
+        CHECK(w32_lookup(parent,a.thread_handle,W32_OBJ_THREAD)->u.thread.debug_hidden);
+        /* Reap cannot erase the full-credential isolation check. */
+        struct ciuki_credential caller=parent->process->subject->credential;
+        parent->process->subject->credential.session_id++;
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        parent->process->subject->credential=caller;
+        parent->process->subject->credential.group_count^=1;
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        parent->process->subject->credential=caller;
+        uint32_t query_thread;
+        CHECK(!w32_handle_install(parent->process,w32_lookup(parent,a.thread_handle,W32_OBJ_THREAD),
+            0x40,false,&query_thread));
+        hide.handle=query_thread;hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        CHECK(!w32_handle_close(parent->process,query_thread));
         pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
         CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata))&&metadata.exit_time&&metadata.kernel_time==30000&&metadata.user_time==50000);
         CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        hide.handle=a.thread_handle;hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==6&&!hide.result);
     }
     puts("PASS fx-safedisc round 11 CreateProcess: caller is creator, basic/Toolhelp/TEB agree, command and environment unchanged");
     /* The mask is W32_SPAWN_CREATION_FLAGS: DEBUG_PROCESS, CREATE_SEPARATE_WOW_VDM, a private bit and two priority

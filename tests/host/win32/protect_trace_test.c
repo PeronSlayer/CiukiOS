@@ -9,7 +9,7 @@
 #include "../../../sdk/win32/ntdll/protect_trace.c"
 _Thread_local struct w32_teb *w32_model_teb;
 static struct ciuki_w32_compat compat;
-static struct ciuki_w32_trace records[10000];
+static struct ciuki_w32_trace records[15000];
 static unsigned record_count,allocations,maps,protects,walks,fail_alloc,fail_protect;
 static ULONG last_status=CIUKI_W32_TRACE_ON;
 static struct pe_import imports[3];
@@ -84,6 +84,38 @@ static void leave(struct trace_regs *r){
     int gate=return_index(r->ret);assert(gate>=0);
     r->target=(ULONG)gate;w32_trace_leave_c(r);
     r->ret=r->target; /* a tail-return gateway executes the next gateway */
+}
+static void hot_calls(void){
+    struct {struct trace_regs r;uintptr_t args[4];} stack={0};
+    struct w32_teb teb={0};w32_model_teb=&teb;
+    teb.Tib.StackLimit=&stack;teb.Tib.StackBase=&stack+1;teb.LastErrorValue=71;
+    compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
+    /* Exercise the production user observer before the kernel counter sink.
+     * The old kernel-only test could not see permanent return-gate loss. */
+    const char *names[]={"memcpy","memmove","memset","memcmp","bzero",
+        "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
+        "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
+        "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
+        "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
+    struct trace_import d={.target=(void *)0x400100,.words=4,.known=1,.module="ntdll.dll"};
+    for(unsigned n=0;n<6000;n++){
+        strcpy(d.symbol,names[n%(sizeof(names)/sizeof(names[0]))]);
+        enter(&stack.r,&d,0x400200);
+        if(return_index(stack.r.ret)>=0)leave(&stack.r);
+        assert(stack.r.ret==0x400200&&teb.LastErrorValue==71);
+    }
+    /* A real query after the hot loop must retain its status/last error. */
+    strcpy(d.symbol,"NtQueryInformationProcess");
+    enter(&stack.r,&d,0x400201);
+    assert(return_index(stack.r.ret)>=0);
+    stack.r.ax=0xc0000353;teb.LastErrorValue=72;leave(&stack.r);
+    assert(stack.r.ret==0x400201&&teb.LastErrorValue==72);
+    assert(records[record_count-1].event==CIUKI_W32_TRACE_LEAVE&&
+        records[record_count-1].value[7]==0xc0000353);
+    assert(trace_return_count==1&&record_count==6003);
+    for(unsigned n=1;n<=6000;n++)assert(records[n].event==CIUKI_W32_TRACE_ENTER);
+    assert(!stack_state(&teb,0)->depth);
+    reset();puts("PASS R15 hot calls: 6000 entries consume no return gates; subsequent native query retains LEAVE/status");
 }
 static void calls(void){
     struct {struct trace_regs r;uintptr_t args[4];} stack[TRACE_DEPTH+2];
@@ -295,5 +327,5 @@ static void exceptions(void){
 }
 int main(void){
     struct w32_teb init={0};w32_model_teb=&init;
-    import_metadata();calls();context_and_migration();resolved_contexts();exceptions();return 0;
+    import_metadata();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();return 0;
 }

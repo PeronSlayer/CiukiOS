@@ -57,15 +57,33 @@ static NTSTATUS process_call(void *process, struct ciuki_w32_system_args *a) {
     NTSTATUS status=transport(w32_ciuki_call(a,sizeof(*a)));
     return status?status:w32_status_from_error(a->error);
 }
-/* A native syscall probes user outputs and reports access violations as a
- * status. Use the existing SEH guard, including for ReturnLength, so a bad
- * aligned pointer never escapes as a first-chance application exception. */
+/* NT catches output-copy faults in the system service, returning the actual
+ * exception code (including guard/in-page faults). The general Wine-style
+ * __EXCEPT_PAGE_FAULT helper intentionally catches only access violations;
+ * keep this broader native-service guard private to these output stores. */
+struct information_frame {
+    struct w32_try_frame try;
+    volatile NTSTATUS status;
+};
+static LONG information_fault(struct w32_exception *record,struct w32_seh *frame,
+        struct w32_context *context,struct w32_seh **dispatcher){
+    (void)dispatcher;
+    if(record->ExceptionFlags&(EXCEPTION_UNWINDING|EXCEPTION_EXIT_UNWIND|EXCEPTION_NESTED_CALL))
+        return ExceptionContinueSearch;
+    struct information_frame *f=(void *)frame;
+    f->status=(NTSTATUS)record->ExceptionCode;
+    NTSTATUS status=w32_unwind(frame,record,context);
+    if(status)RtlRaiseStatus(status);
+    w32_pop_frame(frame);
+    __builtin_longjmp(f->try.jmp,1);
+}
 static NTSTATUS information_store(void *out,const void *data,ULONG bytes) {
-    volatile NTSTATUS status=0;
-    __TRY { w32_copy(out,data,bytes); }
-    __EXCEPT_PAGE_FAULT { status=STATUS_ACCESS_VIOLATION; }
-    __ENDTRY
-    return status;
+    struct information_frame f={.try.frame.Handler=information_fault};
+    if(__builtin_setjmp(f.try.jmp))return f.status;
+    w32_push_frame(&f.try.frame);
+    w32_copy(out,data,bytes);
+    w32_pop_frame(&f.try.frame);
+    return 0;
 }
 NTSTATUS W32API NtQueryInformationProcess(void *process, ULONG kind, void *out, ULONG bytes, ULONG *returned) {
     struct ciuki_w32_system_args a={.action=W32_S_PROCESS_BASIC};

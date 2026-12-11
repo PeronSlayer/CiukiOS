@@ -2940,3 +2940,67 @@ API reference and schema were regenerated with their repository tools.
 Exact commands, results, exclusions and lead reruns are in the Round 14
 section of `build/codex/safedisc-report.md`. No disc-verification success,
 new image, QEMU or hardware result is asserted by these host tests.
+
+## Round 15 — review corrections
+
+Research/design recorded before implementation, after running `date`
+(2026-12-11T12:37:43+01:00). The complete review was read from the main
+checkout's `build/lead-scratch/safedisc-review-120604-1571087.md`.
+
+- Microsoft [guard pages](https://learn.microsoft.com/en-us/windows/win32/memory/creating-guard-pages)
+  documents the one-shot GUARD_PAGE_VIOLATION (80000001) and service failure
+  when the access occurs inside a system service. ReactOS
+  [process queries](https://github.com/reactos/reactos/blob/master/ntoskrnl/ps/query.c)
+  catches output-copy exceptions and returns their status. The native-query
+  output helper must catch memory faults, including guard/in-page faults,
+  return the original exception status, and unwind its internal frame;
+  caller handlers must not receive these faults. Keep the existing general
+  access-violation-only SEH helper unchanged.
+- Wine 10.0 [NtSetInformationThread](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/thread.c)
+  sends ThreadHideFromDebugger with zero length. Its
+  [server thread object](https://github.com/wine-mirror/wine/blob/wine-10.0/server/thread.c)
+  stores the hidden bit after checking handle rights, without requiring a
+  running thread. ReactOS [ThreadHideFromDebugger](https://github.com/reactos/reactos/blob/master/ntoskrnl/ps/query.c#L2663)
+  likewise sets the referenced object's flag. Move CiukiOS's hidden state
+  to the retained thread identity; preserve the creator credential there
+  so the existing full-credential isolation check survives thread/process
+  reap. Preserve caller liveness and THREAD_SET_INFORMATION requirements.
+- Wine 10.0 [relay.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/relay.c)
+  is the existing upstream observer reference. CiukiOS's immutable return
+  gates protect continuations across nonlocal unwind/fiber migration and
+  must not be recycled. Hot functions already counted by the kernel need
+  only an entry event: send that event without installing a return gate or
+  allocating a pending call. Keep normal query ENTER/LEAVE records intact.
+  Regress through the production user observer, not only the kernel ring.
+
+These are general native-service and diagnostic corrections. No title
+code, Secdrv reply, disc data, debugger policy or panic path is changed.
+
+### R15 implementation and regression coverage
+
+`protect_trace.c` now sends hot ENTERs before allocating pending-call
+storage or taking a return gate. Ordinary calls still capture their numeric
+result and last error. The production observer regression sends 6,000
+hot entries across the complete counter-name set, then verifies a paired
+NtQueryInformationProcess status. The kernel's existing ring/counter tests
+remain the sink check. The immutable continuation pool for ordinary calls
+and its explicit exhaustion gap remain bounded as before.
+
+`native.c` uses a private output frame that returns the original fault code
+and unwinds/pops its registration. It covers both information queries and
+ReturnLength. Synthetic AV, guard and in-page faults exercise the production
+handler/unwind with an outer application handler that must remain unused;
+the next query succeeds after the synthetic guard is cleared. The separate
+i386 O0/O2 gates use real faulting instructions and full production dispatch
+with a Linux signal bridge supplying Windows' one-shot guard status. They
+are compiled here, for execution by the lead outside sandbox seccomp.
+
+Thread hidden state and the complete creator credential now live in the
+retained thread object, rather than a live task slot. No new reference or
+allocation is needed. Production kernel cases check success after thread
+termination and process reap, retained state, denied rights, changed session
+and group credentials, and INVALID_HANDLE after final close. The native
+facade still rejects nonzero input lengths and maps the kernel's errors.
+
+The public ABI and SDK headers are unchanged. Exact commands, sanitizer
+exclusions and qualification reruns are in the Round 15 report section.
