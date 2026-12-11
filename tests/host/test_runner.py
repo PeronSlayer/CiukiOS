@@ -1064,6 +1064,9 @@ const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Lati
 static unsigned prompt_serial;
 void serial_write(const char *s,size_t n) { CHECK(s && n && s[n-1]=='\n'); prompt_serial++; }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
+/* FBDEV_FIXTURE_EXTERNAL_PREEMPT: this harness supplies the preemption point
+ * (fbdev.c and console.c yield since fx-kstall). */
+void kpreempt_point(void) {}
 static void *console_map(uint32_t phys,uint32_t size)
 {
     CHECK(phys==g_boot.fb_phys && size==g_boot.fb_pitch*g_boot.fb_height);
