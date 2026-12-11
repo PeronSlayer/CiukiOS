@@ -7967,8 +7967,10 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     if (c->minimized && d->v3_pointer_window==i+1) {
         unsigned kept=0;
         int f=d->focus;
-        if (f>=0 && f!=i && d->clients[f].window && !d->clients[f].closing &&
-            !d->clients[f].minimized && desk_pointer_input_foreground(d,i) &&
+        /* PLACE activates the successor below. Preserve this input until
+         * that transition decides whether the new foreground shares it. */
+        if (f>=0 && d->clients[f].window && !d->clients[f].closing &&
+            (f==i || !d->clients[f].minimized) && desk_pointer_input_foreground(d,i) &&
             !(c->v3_pointer&DESK_V3_HIDDEN))
             kept=c->v3_pointer&(DESK_V3_CLIP|DESK_V3_RELATIVE);
         if (!kept) desk_v3_pointer_release(d);

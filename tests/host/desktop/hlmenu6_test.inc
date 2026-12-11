@@ -36,7 +36,7 @@ static void hlmenu6_round2(const char *only)
         assert(d.clients[other].v3_lease_wanted && !seam_blacks);
         d.clients[other].v3_lease_wanted=0;desk_drop_client(&d,foreign);
     } else {
-        int leased=strcmp(only,"pointer-ordinary")!=0;
+        int leased=strstr(only,"ordinary")==NULL;
         if(leased) {
             seam_request_flags(root,2,800,600,1);
             d.clients[game].v3_cds_borrower=1; /* renderer-owned front, not the GDI route exemption */
@@ -49,8 +49,10 @@ static void hlmenu6_round2(const char *only)
         desk_put32(m.data+28,200);desk_put32(m.data+32,100);
         assert(!desk_v3_receive(&d,root,&m));
         struct desk_box clip=d.clients[helper].v3_clip;
-        desk_focus(&d,game);assert(d.v3_pointer_window==helper+1);
-        place_state(root,helper,2);desk_lease_route_tick(&d);flush();
+        if (!strstr(only,"foreground")) desk_focus(&d,game);
+        assert(d.v3_pointer_window==helper+1);
+        place_state(root,helper,strstr(only,"minimize") ? 1 : 2);desk_lease_route_tick(&d);flush();
+        assert(d.focus==game);
         int owner=d.v3_pointer_window-1;
         printf("TRACE fx-hlmenu6 r2 %s pointer=%d flags=%u route=%s\n",only,owner,
             owner>=0 ? d.clients[owner].v3_pointer : 0,desk_lease_route_state(&d));fflush(stdout);

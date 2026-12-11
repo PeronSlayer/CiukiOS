@@ -99,3 +99,54 @@ window/input management and GDI's bitmap/display work. These API decisions
 do not infer Windows 98 internals from Wine's implementation. Round 2 host
 evidence and remaining hardware measurements are in
 `build/codex/hlmenu6-r2-report.md`.
+
+## Round 3 publication invariant and review decisions
+
+A top-level tree publishes only after all of its visible paint blockers have
+finished or individually gone 200 ms without progress. One expired window
+does not release another window's hold. Only visible windows own deadlines;
+hiding a subtree clears every deadline in it immediately. This invariant was
+written before implementation in `build/codex/hlmenu6-r3-report.md`.
+
+Microsoft's [WM_PAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/the-wm-paint-message),
+[BeginPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)
+and [child update region](https://learn.microsoft.com/en-us/windows/win32/gdi/child-window-update-region)
+rules describe per-window work dispatched by a GUI thread. A queued sibling
+cannot run while that same thread is inside an open paint. Defer that queued
+window's deadline, retaining any time already spent waiting, rather than
+letting it release a progressing child or resetting a stopped window's bound
+on every sibling paint. An expired window is excluded individually, and new
+pixels renew only their own window. The root's expiry flag is telemetry,
+never blanket permission to publish the tree. Hide clears descendant waits
+even after placement has cleared the root marker; minimize and redraw-off
+also clear the affected subtree. The window sync path applies the same
+cleanup to direct style changes and desktop configuration, before any
+deferred sync; they do not have to pass through ShowWindow.
+
+[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow)+hides a foreground window and activates a successor.
+[ClipCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor)
+is shared input state. Wine 10.0's
+[set_foreground_input](https://github.com/wine-mirror/wine/blob/wine-10.0/server/queue.c#L603-L626)
+resets clipping only when the foreground input changes. Retire hidden-window
+capture while retaining clip/nonexclusive relative state through the actual
+successor activation. The existing focus transition then preserves it for
+shared input or releases it for different input, including desktop focus.
+
+An inactive CDS helper does not establish that the process mode was revoked:
+a renderer may have replaced it with a live tuple. Before a replacement,
+snapshot that admitted renderer independently of the logical CDS dimensions.
+On refusal, retain an unchanged live renderer and the logical CDS state,
+without a release or a rollback to the helper's older dimensions. Revalidate
+its HWND/token/generation after the unlocked request. This follows
+[ChangeDisplaySettings](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+and Wine 10.0's
+[apply_display_settings](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3549-L3599),
+which updates current settings only after driver success.
+
+The read-only Resource Kit chapter 28 (`wrkc28_8.htm`, USER and GDI) confirms
+the Windows 98 per-Win32-thread queue and USER/GDI responsibilities. Wine
+corroborates API behavior; it does not specify Windows 98 internals or a
+200 ms publication policy. That bound is CiukiOS's requested stall escape.
+
+Round 3 generated schedules, baseline failures, exact host commands and
+remaining physical evidence are in `build/codex/hlmenu6-r3-report.md`.

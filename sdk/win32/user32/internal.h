@@ -146,9 +146,10 @@ struct u32_window {
    * (paint.c paint_hold), 0 when not held. */
   DWORD paint_hold_at;
   DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
-  BOOL paint_hold_timed_out; /* sticky until completion, even if the stalled child then paints */
+  BOOL paint_hold_timed_out; /* an individual stall occurred in this update; telemetry only */
   DWORD paint_wait_at; /* this window is painting, or is its thread's next queued paint */
   DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
+  DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;
@@ -572,6 +573,7 @@ void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
 BOOL u32_paint_ready(void);
 BOOL u32_paint_tree_ready(struct u32_window *, DWORD);
+void u32_paint_hidden(struct u32_window *);
 DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
 void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */

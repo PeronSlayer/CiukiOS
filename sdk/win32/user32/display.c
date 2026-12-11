@@ -2614,13 +2614,24 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   if (flags & CDS_PERSIST_)
     return DISP_NOTUPDATED;
   struct u32_window *old = u32_window(cds_mode.carrier);
+  /* The private CDS helper can have been replaced by a renderer's own
+   * tuple. An inactive helper is not a process-wide revoke in that case. */
+  HWND live_hwnd=0;
+  struct dd_lease live_tuple={0};
+  if (cds_mode.active) for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *q=&u32_windows[i];
+    if (q->handle && !q->destroying && !q->closing && !q->lease_carrier &&
+        q->lease_wanted && q->lease.active) {
+      live_hwnd=q->handle;live_tuple=q->lease;break;
+    }
+  }
   if (!(flags & CDS_RESET_) && cds_mode.active && old && old->lease.active && cds_mode.width == w &&
       cds_mode.height == h && cds_mode.bpp == bpp) return DISP_SUCCESSFUL;
   cds_mode.changing = 1;
   /* fx-modeseam round 2 (review M3): a carrier whose tuple was revoked
    * (Alt+Tab, Ctrl+Alt+Del, the kernel watchdog) is retired with its aliases
    * as before fx-modeseam, and this call takes a fresh grant. */
-  if (old && !old->lease.active) { cds_release(); old = 0; }
+  if (old && !old->lease.active && !live_hwnd) { cds_release(); old = 0; }
   /* Review H2: the mode in force before this call. A refused change keeps
    * it, as ChangeDisplaySettings and SetDisplayMode keep the current mode
    * when they fail (DISP_CHANGE_FAILED). */
@@ -2662,6 +2673,23 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   }
   if (ok) { stage="cds-lease"; ok=!display_lease((uintptr_t)carrier,w,h,bpp,&lease,!!(flags&CDS_RESET_)) && lease.active; }
   display_record(ok ? "cds-ready" : stage,carrier,w,h,bpp,ok ? DISP_SUCCESSFUL : DISP_FAILED,ok ? 0 : GetLastError());
+  if (!ok && kept && live_hwnd && live_hwnd!=carrier) {
+    struct u32_window *live=u32_window(live_hwnd);
+    /* A refusal leaves the admitted renderer intact. Do not replace it
+     * with the helper's older logical CDS size during rollback. The wait
+     * released USER: a stale snapshot alone never restores authority. */
+    if (live && !live->destroying && live->lease_wanted && live->lease.active &&
+        live->lease.token==live_tuple.token && live->lease.generation==live_tuple.generation) {
+      DWORD error=GetLastError();
+      cds_mode.active=1;
+      cds_publish();
+      display_record("cds-kept-live",live_hwnd,live_tuple.width,live_tuple.height,live_tuple.bpp,DISP_FAILED,0);
+      if (previous && IsWindow(previous)) SetForegroundWindow(previous);
+      cds_mode.changing=0;
+      SetLastError(error);
+      return DISP_FAILED;
+    }
+  }
   if (!ok && kept && carrier && u32_window(carrier)) {
     /* Review H2: a refused change keeps the previous mode. The carrier took
      * it back itself (w32_user_display_lease); a new carrier of another

@@ -757,7 +757,22 @@ void u32_sync_end(BOOL held) {
 UINT u32_sync_rpcs; /* host tests: WINDOW_SET round trips sent */
 #endif
 static BOOL sync_now(struct u32_window *w);
+/* Visibility owns these clocks, including descendants whose WS_VISIBLE
+ * stays set. Placement may already have cleared the root's hold marker. */
+void u32_paint_hidden(struct u32_window *hidden) {
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (w==hidden || (w->handle && IsChild(hidden->handle,w->handle))) {
+      w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      w->paint_hold_at=w->paint_progress_at=0;
+      w->paint_hold_timed_out=0;
+    }
+  }
+}
 BOOL u32_sync_window(struct u32_window *w) {
+  /* Style changes and desktop CONFIGURE can bypass ShowWindow. Apply the
+   * same lifetime before a deferred sync, not after a future publication. */
+  if (!(w->style&WS_VISIBLE) || (w->style&WS_MINIMIZE)) u32_paint_hidden(w);
   if (hold_depth && w->synced && hold_tid == u32_tid()) {
     if (!w->sync_deferred) {
       w->sync_deferred = 1;

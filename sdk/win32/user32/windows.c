@@ -1555,9 +1555,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     w->style |= WS_VISIBLE;
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
-    w->paint_hold_at=0;
-    w->paint_progress_at=0;
-    w->paint_hold_timed_out=0;
+    u32_paint_hidden(w);
     /* q3exec4 review: the area it occupied before this call is exposed. */
     u32_child_hidden(w, old, !(flags & SWP_NOREDRAW));
   }
@@ -1831,6 +1829,7 @@ static UINT min_maximize(HWND h, int cmd, RECT *rect) {
         return SWP_NOSIZE | SWP_NOMOVE;
     }
     w->style = (w->style | WS_MINIMIZE) & ~WS_MAXIMIZE;
+    u32_paint_hidden(w);
     if (!(old & WS_MINIMIZE))
       swp |= SWP_STATECHANGED;
     *rect = w->parent ? u32_child_icon_slot(w) : w->rect;
@@ -2047,8 +2046,10 @@ static BOOL show_window(HWND h, int cmd, BOOL startup, uintptr_t caller) {
   if (parent && !IsWindowVisible(parent->handle) && !(swp & SWP_STATECHANGED)) {
     if (show)
       w->style |= WS_VISIBLE;
-    else
+    else {
       w->style &= ~WS_VISIBLE;
+      u32_paint_hidden(w);
+    }
     u32_sync_window(w);
   } else {
     WINDOWPOS pos = {h, HWND_TOP, place.left, place.top, place.right - place.left,
@@ -3427,6 +3428,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         RedrawWindow(h, 0, 0, 0x0008 /* RDW_VALIDATE */ | 0x0080 /* RDW_ALLCHILDREN */);
         if ((w = u32_window(h))) {
           w->style &= ~WS_VISIBLE;
+          u32_paint_hidden(w);
           w->redraw_hid = 1;
           u32_sync_window(w);
         }
