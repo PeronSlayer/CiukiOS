@@ -1,10 +1,22 @@
 /* Native H0 execution of the production observer; no i386 execution claim.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 #include <setjmp.h>
+#include <sys/mman.h>
+/* Host mapping constants overlap the guest ABI; retain only the host values
+ * used by this fixture before including the production headers. */
+enum { HOST_PROT_RW=PROT_READ|PROT_WRITE, HOST_MAP_PRIVATE=MAP_PRIVATE };
+#undef PROT_NONE
+#undef PROT_READ
+#undef PROT_WRITE
+#undef PROT_EXEC
+#undef MAP_SHARED
+#undef MAP_PRIVATE
+#undef MAP_FAILED
 #include <w32/shims.h>
 #include "../../../sdk/win32/ntdll/protect_trace.c"
 _Thread_local struct w32_teb *w32_model_teb;
@@ -85,6 +97,11 @@ static void leave(struct trace_regs *r){
     r->target=(ULONG)gate;w32_trace_leave_c(r);
     r->ret=r->target; /* a tail-return gateway executes the next gateway */
 }
+static const char *const hot_names[]={"memcpy","memmove","memset","memcmp","bzero",
+    "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
+    "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
+    "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
+    "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
 static void hot_calls(void){
     struct {struct trace_regs r;uintptr_t args[4];} stack={0};
     struct w32_teb teb={0};w32_model_teb=&teb;
@@ -92,14 +109,9 @@ static void hot_calls(void){
     compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
     /* Exercise the production user observer before the kernel counter sink.
      * The old kernel-only test could not see permanent return-gate loss. */
-    const char *names[]={"memcpy","memmove","memset","memcmp","bzero",
-        "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
-        "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
-        "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
-        "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
     struct trace_import d={.target=(void *)0x400100,.words=4,.known=1,.module="ntdll.dll"};
     for(unsigned n=0;n<6000;n++){
-        strcpy(d.symbol,names[n%(sizeof(names)/sizeof(names[0]))]);
+        strcpy(d.symbol,hot_names[n%(sizeof(hot_names)/sizeof(hot_names[0]))]);
         enter(&stack.r,&d,0x400200);
         if(return_index(stack.r.ret)>=0)leave(&stack.r);
         assert(stack.r.ret==0x400200&&teb.LastErrorValue==71);
@@ -116,6 +128,63 @@ static void hot_calls(void){
     for(unsigned n=1;n<=6000;n++)assert(records[n].event==CIUKI_W32_TRACE_ENTER);
     assert(!stack_state(&teb,0)->depth);
     reset();puts("PASS R15 hot calls: 6000 entries consume no return gates; subsequent native query retains LEAVE/status");
+}
+static void ordinal_hot_calls(void){
+    /* PE32 IAT words must point into a real low-address export image.
+     * Exercise production pre-bind metadata and post-bind classification,
+     * including an ordinary alias BEFORE the hot name at the same RVA. */
+    uint8_t *image=mmap(0,4096,HOST_PROT_RW,HOST_MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
+    assert(image!=(void *)-1&&(uintptr_t)image<=UINT32_MAX-4096);
+    pe_put32(image+0x40+16,7);pe_put32(image+0x40+20,1);pe_put32(image+0x40+24,2);
+    pe_put32(image+0x40+28,0x80);pe_put32(image+0x40+32,0x90);pe_put32(image+0x40+36,0xa0);
+    pe_put32(image+0x80,0x300);pe_put32(image+0x90,0xb0);pe_put32(image+0x94,0xc0);
+    strcpy((char *)image+0xb0,"AAAOrdinaryAlias");
+    for(unsigned hot=0;hot<sizeof(hot_names)/sizeof(hot_names[0]);hot++){
+        strcpy((char *)image+0xc0,hot_names[hot]);
+        uint8_t caller[1024]={0};
+        struct w32_module dep={.pe={.image=image,.size=4096,.dirs={{.rva=0x40,.size=40}},
+            .section_count=1,.sections={{.rva=0x300,.span=0x100,.flags=0x20000000}}},.name="ntdll.dll"};
+        struct w32_module m={.next=&dep,.pe={.image=caller,.size=sizeof(caller)}};
+        struct w32_loader l={.services=&services,.modules=&m};
+        imports[0]=(struct pe_import){.module="forwarder.dll",.name="AAAOrdinaryAlias",.iat=0x40};
+        imports[1]=(struct pe_import){.module="forwarder.dll",.ordinal=7,.iat=0x44};
+        imports[2]=(struct pe_import){.module="ntdll.dll",.name="NtQueryInformationProcess",.iat=0x48};
+        w32_put32(caller+0x40,0x200);
+        compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_imports(&l,&m);
+        assert(!strcmp(trace_groups->imports[1].symbol,"#0007"));
+        w32_put32(caller+0x40,(ULONG)(uintptr_t)(image+0x300));
+        w32_put32(caller+0x44,(ULONG)(uintptr_t)(image+0x300));
+        w32_put32(caller+0x48,(ULONG)(uintptr_t)(image+0x301));
+        w32_trace_bound(&l,&m);
+        struct {struct trace_regs r;uintptr_t args[4];} stack={0};
+        struct w32_teb teb={0};w32_model_teb=&teb;
+        teb.Tib.StackLimit=&stack;teb.Tib.StackBase=&stack+1;teb.LastErrorValue=71;
+        w32_trace_begin();
+        /* 6000 ordinal calls (not a manually renamed descriptor). */
+        for(unsigned n=0;n<6000;n++){
+            stack.r.target=(uintptr_t)&trace_groups->imports[1];stack.r.ret=0x400200;
+            w32_trace_enter_c(&stack.r);
+            if(return_index(stack.r.ret)>=0)leave(&stack.r);
+            assert(stack.r.ret==0x400200&&teb.LastErrorValue==71);
+        }
+        struct trace_import *query=&trace_groups->imports[2];
+        stack.r.target=(uintptr_t)query;stack.r.ret=0x400201;w32_trace_enter_c(&stack.r);
+        assert(return_index(stack.r.ret)>=0); /* red on R15: gates exhausted */
+        stack.r.ax=0xc0000353;teb.LastErrorValue=72;leave(&stack.r);
+        assert(stack.r.ret==0x400201&&teb.LastErrorValue==72&&trace_return_count==1);
+        assert(record_count==6003&&records[6002].event==CIUKI_W32_TRACE_LEAVE&&
+            records[6002].value[7]==0xc0000353);
+        for(unsigned n=1;n<=6000;n++)assert(records[n].event==CIUKI_W32_TRACE_ENTER&&
+            !strcmp(records[n].module,"ntdll.dll")&&!strcmp(records[n].symbol,hot_names[hot]));
+        /* The named alias uses the same canonical counter identity too. */
+        stack.r.target=(uintptr_t)&trace_groups->imports[0];stack.r.ret=0x400202;
+        w32_trace_enter_c(&stack.r);
+        assert(stack.r.ret==0x400202&&trace_return_count==1&&
+            !strcmp(records[record_count-1].symbol,hot_names[hot]));
+        w32_trace_drop(&l,&m);reset();
+    }
+    assert(!munmap(image,4096));
+    puts("PASS R16 hot export aliases/ordinals: 6000 calls per hot export consume no gates; query retains LEAVE/status");
 }
 static void calls(void){
     struct {struct trace_regs r;uintptr_t args[4];} stack[TRACE_DEPTH+2];
@@ -270,19 +339,19 @@ static void resolved_contexts(void){
     pe_put32(image+0x40+28,0x80);pe_put32(image+0x40+32,0x90);pe_put32(image+0x40+36,0xa0);
     pe_put32(image+0x80,0x300);pe_put32(image+0x90,0xb0);pe_put32(image+0x94,0xc0);
     strcpy((char *)image+0xb0,"Alias");strcpy((char *)image+0xc0,"RtlCaptureContext");
-    assert(context_export(&dep.pe,(uintptr_t)image+0x300));
-    assert(context_export(&dep.pe,(uintptr_t)image+0x301)==-1);
+    assert(context_export(&dep.pe,(uintptr_t)image+0x300,0));
+    assert(context_export(&dep.pe,(uintptr_t)image+0x301,0)==-1);
     for(unsigned crt=0;crt<2;crt++)for(unsigned variant=0;variant<2;variant++)for(unsigned ordinal=0;ordinal<2;ordinal++){
         const char *name=variant?"_setjmp3":"_setjmp";
         strcpy((char *)image+0xc0,name);
-        assert(context_export(&dep.pe,(uintptr_t)image+0x300));
+        assert(context_export(&dep.pe,(uintptr_t)image+0x300,0));
 #if defined(__x86_64__)
         struct w32_teb t={0};w32_model_teb=&t;
         t.Tib.StackLimit=(void *)1;t.Tib.StackBase=(void *)~(uintptr_t)0;
         jump_import=(struct trace_import){.target=(void *)_setjmp};
         strcpy(jump_import.module,crt?"crtdll.dll":"msvcrt.dll");
         strcpy(jump_import.symbol,ordinal?"#0007":name);
-        jump_import.entry_only=context_export(&dep.pe,(uintptr_t)image+0x300);
+        jump_import.entry_only=context_export(&dep.pe,(uintptr_t)image+0x300,0);
         compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
         jmp_buf env;
         int answer=observed_setjmp(env);
@@ -292,8 +361,8 @@ static void resolved_contexts(void){
 #endif
     }
     /* Truncated/overflowing export metadata cannot be followed. */
-    strcpy((char *)image+0xc0,"Ordinary");assert(context_export(&dep.pe,(uintptr_t)image+0x300)==0);
-    pe_put32(image+0x40+24,0xffffffff);assert(context_export(&dep.pe,(uintptr_t)image+0x300)==-1);
+    strcpy((char *)image+0xc0,"Ordinary");assert(context_export(&dep.pe,(uintptr_t)image+0x300,0)==0);
+    pe_put32(image+0x40+24,0xffffffff);assert(context_export(&dep.pe,(uintptr_t)image+0x300,0)==-1);
     puts("PASS R13 resolved context aliases/ordinals and observed CRT setjmp/longjmp continuations");
 }
 static int extra_context;
@@ -327,5 +396,5 @@ static void exceptions(void){
 }
 int main(void){
     struct w32_teb init={0};w32_model_teb=&init;
-    import_metadata();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();return 0;
+    import_metadata();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();ordinal_hot_calls();return 0;
 }

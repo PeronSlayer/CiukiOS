@@ -115,11 +115,12 @@ static int entry_only(const char *s){
 }
 /* Reverse classification uses the resolved address, including aliases and
  * ordinal imports. Read only validated export ranges; never resolve/load a
- * DLL here or disturb the loader's error. Unnamed ordinals are entry-only. */
+ * DLL here or disturb the loader's error. Unnamed ordinals are entry-only.
+ * When requested, retain a hot alias for the module/export counter identity. */
 static const uint8_t *export_span(const struct pe_image *p,ULONG rva,ULONG bytes){
     return rva<=p->size&&bytes<=p->size-rva?p->image+rva:0;
 }
-static int context_export(const struct pe_image *p,uintptr_t pc){
+static int context_export(const struct pe_image *p,uintptr_t pc,char hot[64]){
     if(pc<(uintptr_t)p->image||pc-(uintptr_t)p->image>=p->size||!p->dirs[0].size)return -1;
     const uint8_t *h=export_span(p,p->dirs[0].rva,40);if(!h)return -1;
     ULONG nf=w32_u32(h+20),nn=w32_u32(h+24);
@@ -134,7 +135,10 @@ static int context_export(const struct pe_image *p,uintptr_t pc){
         char name[64];unsigned at=0;
         while(at+1<sizeof(name)&&at<p->size-rva&&p->image[rva+at]){name[at]=p->image[rva+at];at++;}
         if(at==p->size-rva||p->image[rva+at])continue;
-        name[at]=0;if(entry_only(name))return 1;found=0;
+        name[at]=0;
+        if(entry_only(name))found=1;
+        else if(found<0)found=0;
+        if(hot&&!hot[0]&&hot_name(name))token(hot,64,name);
     }
     return found;
 }
@@ -238,9 +242,19 @@ void w32_trace_bound(struct w32_loader *l,struct w32_module *m){
         for(struct w32_module *dep=l->modules;dep;dep=dep->next){
             uintptr_t base=(uintptr_t)dep->pe.image;
             if(pc<base||pc-base>=dep->pe.size)continue;
-            int policy=context_export(&dep->pe,pc);
+            char hot[64]={0};
+            int policy=context_export(&dep->pe,pc,hot);
             if(policy>0)d->entry_only=1;
             else if(!policy&&d->ordinal)d->entry_only=0;
+            /* The resolved module/export also identifies ordinal and
+             * forwarded hot imports. Preserve a recognized alias for the
+             * kernel counter sink, rather than counting a '#xxxx' call as
+             * ordinary and consuming an immutable return gate. */
+            if(hot[0]){
+                token(d->module,sizeof(d->module),dep->name);
+                for(unsigned k=0;d->module[k];k++)if(d->module[k]>='A'&&d->module[k]<='Z')d->module[k]+='a'-'A';
+                token(d->symbol,sizeof(d->symbol),hot);
+            }
             for(unsigned s=0;s<dep->pe.section_count;s++){
                 const struct pe_section *section=&dep->pe.sections[s];
                 if(pc-base>=section->rva&&pc-base-section->rva<section->span&&

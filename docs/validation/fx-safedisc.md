@@ -3004,3 +3004,36 @@ facade still rejects nonzero input lengths and maps the kernel's errors.
 
 The public ABI and SDK headers are unchanged. Exact commands, sanitizer
 exclusions and qualification reruns are in the Round 15 report section.
+
+## Round 16: hot imports resolved by export identity
+
+Research and implementation decision (2026-12-11): Microsoft's
+[PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#import-lookup-table)
+defines ordinal imports and replaces the IAT with resolved addresses during
+binding. Its [export tables](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#export-ordinal-table)
+associate optional names with those same export addresses. The pinned
+[Wine 10.0 NTDLL specification](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/ntdll.spec)
+also lists the Rtl critical-section exports in the hot counter family.
+
+The observer currently reverse-classifies context-sensitive exports after
+binding, but retains an ordinal's `#xxxx` spelling for hot classification.
+Extend that bounded export walk to identify hot aliases at the resolved
+address, and record their owning module and hot export name. The existing
+hot ENTER/counter path then handles name, alias and ordinal imports alike,
+without a return gate. No DLL load or resolver call is introduced; unknown
+ordinals retain the existing entry-only fallback. The context policy must
+still inspect every alias and preserve an entry-only match. This change is
+private diagnostics metadata and changes no public ABI or title behavior.
+
+Implemented in the existing reverse export walk: a hot export alias supplies
+the owning loaded module and canonical counter name, including when the
+original import was an ordinal or referred to a forwarding module. Context
+matches remain entry-only regardless of alias order. The new production
+observer regression binds synthetic PE32 IAT addresses and sends 6,000
+ordinal calls for each of the 26 hot names; it verifies canonical ENTERs,
+zero hot return gates, the next query's LEAVE/status and a named alias.
+It failed on `c74dd5a35` at the subsequent query's missing return gate and
+passes after the fix. Existing observer (5), diagnostics (3), shims (2)
+and native loader (13) checks pass; six loader H1 checks are excluded as
+directed. ELF/COFF/i386 compile checks pass. Leak detection and i386 runtime
+qualification remain with the lead; the Round 16 report lists exact commands.
