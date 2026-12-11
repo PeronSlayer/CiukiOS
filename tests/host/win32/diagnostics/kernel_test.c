@@ -3,11 +3,13 @@
 #include "../kernel_core_test.c"
 #undef main
 #include <stdarg.h>
-static char diagnostic_log[65536];
+static char diagnostic_log[4*1024*1024];
+static size_t diagnostic_at;
 void klog(const char *format,...){
-    size_t at=strlen(diagnostic_log);va_list args;va_start(args,format);
+    if(!diagnostic_log[0])diagnostic_at=0;
+    size_t at=diagnostic_at;va_list args;va_start(args,format);
     int n=vsnprintf(diagnostic_log+at,sizeof(diagnostic_log)-at,format,args);va_end(args);
-    CHECK(n>=0&&(unsigned)n+at+2<sizeof(diagnostic_log));diagnostic_log[at+(unsigned)n]='\n';diagnostic_log[at+(unsigned)n+1]=0;
+    CHECK(n>=0&&(unsigned)n+at+2<sizeof(diagnostic_log));diagnostic_log[at+(unsigned)n]='\n';diagnostic_log[at+(unsigned)n+1]=0;diagnostic_at=at+(unsigned)n+1;
 }
 static struct proc_thread *new_win32_mode(struct process **p,int host){
     CHECK(!proc_prepare(proc_supervisor(),p));(*p)->personality=PROC_WIN32;(*p)->memory->win32=true;
@@ -291,7 +293,25 @@ static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,s
     memset(r->module+strlen(r->module),0,sizeof(r->module)-strlen(r->module));
     memset(r->symbol+strlen(r->symbol),0,sizeof(r->symbol)-strlen(r->symbol));
     a->status=0;memcpy(a->payload,r,sizeof(*r));
-    CHECK(!w32_record_validate(a,sizeof(*a),true));w32_diagnostic_record(t,a);
+    CHECK(!w32_record_validate(a,sizeof(*a),true));
+    struct w32_diagnostic_state *s=t->process->w32->diagnostics;
+    unsigned before=s?s->trace_count:0;
+    diagnostic_log[0]=0;w32_diagnostic_record(t,a);
+    if(a->status==CIUKI_W32_TRACE_ON){
+        /* Capture itself emits nothing. Exercise the same frozen formatter
+         * separately for the existing numeric/layout assertions below. */
+        CHECK(!diagnostic_log[0]);
+        s=t->process->w32->diagnostics;
+        if(s->trace_count!=before){
+            unsigned at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
+            trace_emit(t->process,&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
+        }
+    }
+}
+static void preview_last_trace(struct proc_thread *t){
+    struct trace_ring *ring=t->process->w32->diagnostics->trace_ring;
+    unsigned at=(ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
+    trace_emit(t->process,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
 }
 static void bounded_import_trace(void){
     struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
@@ -333,12 +353,12 @@ static void bounded_import_trace(void){
     CHECK(!ua_write(p->memory,0x400900,"PRIVATE_GAME_BUFFER",20));diagnostic_log[0]=0;trace_request(t,&a,&r);
     CHECK(!strstr(diagnostic_log,"PRIVATE_GAME_BUFFER"));
     struct ciuki_w32_exception e={.code=W32_EXCEPTION_SINGLE_STEP,.address=0x400123};
-    struct ciuki_w32_context c={.eip=0x400124,.eflags=0x302};diagnostic_log[0]=0;w32_trace_trap(t,&e,&c);
+    struct ciuki_w32_context c={.eip=0x400124,.eflags=0x302};diagnostic_log[0]=0;w32_trace_trap(t,&e,&c);preview_last_trace(t);
     CHECK(strstr(diagnostic_log,"event=trap code=80000004 address=00400123 module=unknown offset=00400123 eip=00400124"));
     CHECK(strstr(diagnostic_log,"00000302 debug="));
     const uint32_t codes[]={0x80000003u,0xC0000094u,0xC0000096u,0xC0000005u};
     for(unsigned n=0;n<sizeof(codes)/sizeof(codes[0]);n++){
-        e.code=codes[n];diagnostic_log[0]=0;w32_trace_trap(t,&e,&c);
+        e.code=codes[n];diagnostic_log[0]=0;w32_trace_trap(t,&e,&c);preview_last_trace(t);
         char want[32];snprintf(want,sizeof(want),"event=trap code=%08x",codes[n]);CHECK(strstr(diagnostic_log,want));
     }
     /* Names and event kinds are structurally validated, never free text. */
@@ -346,22 +366,64 @@ static void bounded_import_trace(void){
     r.event=CIUKI_W32_TRACE_ENTER;r.symbol[2]='\n';memcpy(a.payload,&r,sizeof(r));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     memset(r.symbol,'x',sizeof(r.symbol));memcpy(a.payload,&r,sizeof(r));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="#0012"};
-    /* The limit notice consumes line 4096; every event shares this budget. */
-    unsigned trace_lines=s->trace_count;
-    while(s->trace_count<CIUKI_W32_TRACE_LIMIT-1){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);CHECK(strstr(diagnostic_log,"[win32] trace "));trace_lines++;}
-    diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_OFF&&strstr(diagnostic_log,"event=limit records=4096\n"));
-    CHECK(++trace_lines==CIUKI_W32_TRACE_LIMIT&&s->trace_count==trace_lines);
-    for(unsigned n=0;n<10;n++){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]);}
-    r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&s->trace_count==4096);
+    /* Hot calls count once per function, never evicting a useful record. */
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="ntdll.dll",.symbol="memcpy"};
+    unsigned count=s->trace_count;
+    for(unsigned n=0;n<5000;n++){
+        trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON&&!diagnostic_log[0]);
+        r.event=CIUKI_W32_TRACE_LEAVE;trace_request(t,&a,&r);r.event=CIUKI_W32_TRACE_ENTER;
+    }
+    CHECK(s->trace_count==count && s->trace_ring->hot_count==1 && s->trace_ring->hot[0].calls==5000);
+    /* The tail survives more than two full laps, across thread IDs. */
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="#0012"};
+    for(unsigned n=1;n<=8192;n++){
+        r.id=n;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+    }
+    CHECK(s->trace_count==count+8192 && s->trace_ring->count==4096);
+    diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic ui={.kind=CIUKI_W32_DIAG_UI};
+    struct ciuki_w32_ui_diagnostic message={.event=CIUKI_W32_UI_MESSAGE};memcpy(ui.payload,&message,sizeof(message));
+    w32_diagnostic_record(t,&ui);
+    CHECK(s->trace_state==2 && strstr(diagnostic_log,"event=ring records=4094") && strstr(diagnostic_log,"id=8192 "));
+    CHECK(!strstr(diagnostic_log,"id=4096 ") && !strstr(diagnostic_log,"PRIVATE_GAME_BUFFER"));
+    CHECK(strstr(diagnostic_log,"event=count module=ntdll.dll function=memcpy calls=5000"));
+    CHECK(strstr(diagnostic_log,"event=end") && strstr(diagnostic_log,"api=MessageBox"));
+    unsigned lines=0;for(const char *q=diagnostic_log;*q;q++)if(*q=='\n')lines++;
+    CHECK(lines==4097); /* 4096 trace lines, plus the ordinary UI record. */
+    for(unsigned n=0;n<10;n++){diagnostic_log[0]=0;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_OFF&&!diagnostic_log[0]);}
+    r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&s->trace_state==2);
     g_ticks=saved_ticks;destroy_win32(p);diagnostic_log[0]=0;
     t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
     trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
-    struct ciuki_w32_diagnostic ui={.kind=CIUKI_W32_DIAG_UI};
-    struct ciuki_w32_ui_diagnostic message={.event=CIUKI_W32_UI_MESSAGE};memcpy(ui.payload,&message,sizeof(message));
     diagnostic_log[0]=0;w32_diagnostic_record(t,&ui);CHECK(strstr(diagnostic_log,"event=end"));
     diagnostic_log[0]=0;r.event=CIUKI_W32_TRACE_ENTER;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&a.status==CIUKI_W32_TRACE_OFF);
     destroy_win32(p);diagnostic_log[0]=0;
-    puts("PASS R12 trace: kernel shim/window/budget authority, one suppression, numeric privacy, independent wrapping clocks and first MessageBox stop");
+    /* A process exit flushes a window even without a dialog. */
+    t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);
+    r.event=CIUKI_W32_TRACE_ENTER;r.id=0xabc;trace_request(t,&a,&r);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll",.symbol="QueryPerformanceCounter"};
+    r.value[4]=1;r.value[0]=0x400800;r.value[7]=1;
+    qpc=1234567;CHECK(!ua_write(p->memory,r.value[0],&qpc,8));trace_request(t,&a,&r);
+    qpc=7654321;CHECK(!ua_write(p->memory,r.value[0],&qpc,8));
+    diagnostic_log[0]=0;w32_diagnostic_exit(p);CHECK(strstr(diagnostic_log,"event=ring")&&strstr(diagnostic_log,"id=2748 "));
+    CHECK(strstr(diagnostic_log,"value=1234567")&&!strstr(diagnostic_log,"value=7654321"));
+    diagnostic_log[0]=0;w32_diagnostic_exit(p);CHECK(!diagnostic_log[0]);destroy_win32(p);diagnostic_log[0]=0;
+    /* Both the table and a later chunk can fail without a crash or a leak. */
+    for(unsigned phase=0;phase<2;phase++){
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};
+        if(phase){
+            trace_request(t,&a,&r);r.event=CIUKI_W32_TRACE_ENTER;
+            while(p->w32->diagnostics->trace_count<TRACE_CHUNK)trace_request(t,&a,&r);
+        }
+        alloc_fail=0;trace_request(t,&a,&r);alloc_fail=-1;
+        CHECK(a.status==CIUKI_W32_TRACE_OFF && p->w32->diagnostics->trace_state==2);
+        CHECK(strstr(diagnostic_log,phase?"reason=memory":"event=unavailable"));
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS R14 ring: tail across two wraps, per-function hot counts, capture-time values, 4096-line flush at MessageBox/exit and complete cleanup");
+    puts("PASS R12 trace: kernel shim/window authority, numeric privacy, independent wrapping clocks and first MessageBox stop");
 }
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();

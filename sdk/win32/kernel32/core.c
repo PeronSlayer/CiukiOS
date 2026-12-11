@@ -718,6 +718,19 @@ int k32_nt_version(void) {
   const struct ciuki_w32_compat *c = w32_shim_current();
   return c && (c->mask & W32_SHIM_BIT(W32_SH_VERSION)) && c->version >= 3 && c->version <= 5;
 }
+/* XP queries another process with PROCESS_QUERY_INFORMATION. CiukiOS has
+ * no attachable Win32 debugger, but an invalid/denied handle still fails. */
+BOOL W32API CheckRemoteDebuggerPresent(HANDLE process, BOOL *present) {
+  if (!process || !present) { SetLastError(87); return 0; }
+  struct ciuki_w32_system_args a={.header=K32_HEADER(W32_SYSTEM,a),
+      .action=W32_S_PROCESS_BASIC,.handle=K32_PTR(process)};
+  BOOL ok=k32_status(w32_ciuki_call(&a,sizeof(a)));
+  if (ok && a.error) { SetLastError(a.error); ok=0; }
+  if (ok) *present=0;
+  if (k32_protect_on()) k32_protect_hex("CheckRemoteDebuggerPresent",3,
+      "handle",K32_PTR(process),"result",ok,"error",ok?0:GetLastError());
+  return ok;
+}
 void W32API OutputDebugStringA(const char *s) {
   DWORD saved = GetLastError();
   /* fx-safedisc round 6: the length and the last error the caller set, never

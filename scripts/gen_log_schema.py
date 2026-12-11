@@ -129,8 +129,11 @@ def check_manifest_keys():
     if emitted != declared:
         raise SystemExit(f"manifest schema keys: undeclared={sorted(emitted-declared)}, stale={sorted(declared-emitted)}")
 
-# Lines that no C format string writes: BUILD.TXT (scripts/build_identity.py).
+# Lines without a current C producer: BUILD.TXT and retired diagnostic formats.
 MANUAL = {
+    # R14: a newer collector must still preserve the bounded limit record
+    # produced by rounds 12-13. Fixed tokens and numbers only.
+    "win32": ["trace pid=%u event=limit records=%u"],
     "": [
         "schema=%u", "source_commit=%x", "source_commit=unknown", "source_dirty=%u", "source_dirty=unknown",
         "kernel_elf_sha256=%x", "kernel_full_elf_sha256=%x", "build_manifest_id=%x", "build_date=%D",

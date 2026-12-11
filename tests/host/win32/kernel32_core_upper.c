@@ -112,7 +112,11 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   }
   if (h->operation == W32_SYSTEM) {
     struct ciuki_w32_system_args *a = record;
-    CHECK(n == sizeof(*a) && (a->action == W32_S_READ_MEMORY || a->action == W32_S_WRITE_MEMORY));
+    CHECK(n == sizeof(*a));
+    if(a->action==W32_S_PROCESS_BASIC){
+      a->error=a->handle==0x99?6:a->handle==0x88?5:0;return 0;
+    }
+    CHECK(a->action == W32_S_READ_MEMORY || a->action == W32_S_WRITE_MEMORY);
     if (a->handle != K32_PTR(K32_INVALID)) { /* only the caller's own process */
       a->error = 5;
       return 0;
@@ -221,6 +225,17 @@ extern HANDLE W32API OpenProcess(DWORD, BOOL, DWORD);
 extern DWORD W32API GetCurrentProcessId(void);
 extern void W32API OutputDebugStringA(const char *);
 extern HANDLE W32API OpenFileMappingA(DWORD, BOOL, const char *);
+extern BOOL W32API CheckRemoteDebuggerPresent(HANDLE,BOOL *);
+static void debugger_queries(void){
+  BOOL present=1;SetLastError(0x1234);
+  CHECK(CheckRemoteDebuggerPresent((HANDLE)(intptr_t)-1,&present)&&!present&&GetLastError()==0x1234);
+  present=1;CHECK(!CheckRemoteDebuggerPresent((HANDLE)0x99,&present)&&present&&GetLastError()==6);
+  CHECK(!CheckRemoteDebuggerPresent((HANDLE)0x88,&present)&&present&&GetLastError()==5);
+  CHECK(!CheckRemoteDebuggerPresent(0,&present)&&present&&GetLastError()==87);
+  CHECK(!CheckRemoteDebuggerPresent((HANDLE)0x40,0)&&GetLastError()==87);
+  CHECK(!CloseHandle((HANDLE)0x99)&&GetLastError()==6); /* no debug exception */
+  puts("PASS R14 CheckRemoteDebuggerPresent: self/invalid/denied/null, last error, invalid CloseHandle without debugger");
+}
 static void protect_checks(void) {
 #ifdef K32_PROTECT_TRACED
   teb.ClientId.UniqueProcess=(void *)35;
@@ -401,6 +416,7 @@ static void *run(void *unused) {
   CHECK(sections == before);
   puts("PASS fx-inst-engines CreateFileMapping: SEC_COMMIT/RESERVE/NOCACHE/WRITECOMBINE split off, SEC_IMAGE/LARGE_PAGES refused");
   protect_checks();
+  debugger_queries();
   nt_version_checks();
   return 0;
 }

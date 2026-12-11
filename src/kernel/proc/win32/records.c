@@ -224,6 +224,10 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
             return a->handle||a->low||a->high||a->extra||a->result||a->error||
                 (a->action==W32_S_LAUNCH_IDLE && (!win32 || a->value))?-EINVAL:0;
         if (!win32) return -EPERM;
+        if (a->action==W32_S_PROCESS_INFO)
+            return a->value||!a->low||a->high||a->extra!=sizeof(struct ciuki_w32_process_info)||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_THREAD_HIDE)
+            return a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_PROCESS_BASIC)
             return a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_JOYSTICK)

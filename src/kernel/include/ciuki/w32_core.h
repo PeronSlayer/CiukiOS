@@ -199,7 +199,13 @@ enum w32_system_action {
   /* NtQueryInformationProcess(ProcessBasicInformation). Input: handle only;
    * PROCESS_QUERY_INFORMATION required. Outputs: value=pid, low=creator pid,
    * high=PEB, extra=exit status, result=base priority (signed). */
-  W32_S_PROCESS_BASIC
+  W32_S_PROCESS_BASIC,
+  /* Read-only metadata: handle requires PROCESS_QUERY_INFORMATION;
+   * low=output ciuki_w32_process_info, extra=sizeof(record). */
+  W32_S_PROCESS_INFO,
+  /* NtSetInformationThread(ThreadHideFromDebugger), handle only.
+   * Same security domain and THREAD_SET_INFORMATION required. */
+  W32_S_THREAD_HIDE
 };
 #define W32_ERROR_MODE_BITS 0x8007u
 #define W32_EXIT_THREADS_MS 250u

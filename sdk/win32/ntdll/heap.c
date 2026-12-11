@@ -104,6 +104,11 @@ void w32_heap_thread_detach(void) {
         heap_thread_detach();
 }
 
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct heap, auto_flags) == 0x0c, "XP heap Flags mirror");
+_Static_assert(__builtin_offsetof(struct heap, unknown2) == 0x10, "XP heap ForceFlags mirror");
+#endif
+
 static ULONG shim_flags(ULONG flags) {
     return flags | ((w32_shims.mask & W32_SHIM_BIT(W32_SH_HEAP_ZERO)) ? HEAP_ZERO_MEMORY : 0);
 }
@@ -125,7 +130,15 @@ static SIZE_T shim_size(uint32_t size) {
 }
 void *W32API RtlCreateHeap(ULONG flags, void *base, uint32_t reserve, uint32_t commit, void *lock,
                            void *params) {
-    return wine_RtlCreateHeap(flags, base, reserve, commit, lock, params);
+    struct heap *heap = wine_RtlCreateHeap(flags, base, reserve, commit, lock, params);
+    /* The allocator uses Wine's modern prefix. XP programs inspect Flags
+     * at 0x0C and ForceFlags at 0x10; these otherwise-unused words mirror
+     * the real flags, including explicitly requested exception flags. */
+    if (heap) {
+        heap->auto_flags = heap->flags;
+        heap->unknown2[0] = heap->force_flags;
+    }
+    return heap;
 }
 void *W32API RtlDestroyHeap(void *heap) { return wine_RtlDestroyHeap(heap); }
 void *W32API RtlAllocateHeap(void *heap, ULONG flags, uint32_t size) {

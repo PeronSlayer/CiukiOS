@@ -12641,6 +12641,24 @@ All names are terminated tokens, not arbitrary diagnostic text.
 #define CIUKI_W32_TRACE_ON 1u
 #define CIUKI_W32_TRACE_OFF 2u
 #define CIUKI_W32_TRACE_LIMIT 4096u
+```
+
+Read-only process metadata, W32_S_PROCESS_INFO. Fixed-width copied data;
+image is the NT device image name (UTF-16), times are UTC/durations in 100 ns units.
+
+```c
+#pragma pack(push, 4)
+struct ciuki_w32_process_info {
+    uint64_t creation_time;
+    uint64_t exit_time;
+    uint64_t kernel_time;
+    uint64_t user_time;
+    uint32_t handles;
+    uint16_t image[288];
+};
+#pragma pack(pop)
+
+
 struct ciuki_w32_trace {
     uint32_t event;
     uint32_t id;

@@ -2789,3 +2789,154 @@ the tags/patterns. Collector freshness, fuzz and privacy checks pass after
 regeneration. Exact commands, sandbox exclusions and required external
 leak/i386 reruns are in `build/codex/safedisc-report.md`, Round 13. No new
 policy decision, QEMU run, image build or original-media result is claimed.
+
+
+## Round 14 — XP information queries and a retained trace tail
+
+Research/design recorded before implementation, after `date` reported
+2026-12-11 10:59 CET. Private boot evidence is summarized only as record
+names and numbers: pid 54, class 7, status C0000003, trace limit 4096.
+This identifies a compatibility defect; it does not prove which check
+produced the protection's dialog.
+
+### Sources and decision
+
+- Microsoft [NtQueryInformationProcess](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess)
+  defines basic information, the debug port and the image-name string.
+  [CheckRemoteDebuggerPresent](https://learn.microsoft.com/en-us/windows/win32/api/debugapi/nf-debugapi-checkremotedebuggerpresent)
+  reports another process's debugger state, not the location of a debugger.
+- Wine 10.0 [process.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/process.c)
+  implements classes 0, 4, 7, 20, 27, 30 and 31. Debug port/object require
+  pointer-sized buffers; flags require a DWORD. Its handle-count branch is
+  a stub, unsuitable as CiukiOS's data source.
+- Wine's [information tests](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/tests/info.c)
+  test XP explicitly: a wrong debug-query size leaves ReturnLength alone;
+  successful port/flags queries return 0/1; an unattached debug object is
+  NULL with STATUS_PORT_NOT_SET (C0000353), and returns its length even
+  on that status. Null outputs fault. XP can probe outputs before handles.
+- ReactOS [query.c](https://github.com/reactos/reactos/blob/master/ntoskrnl/ps/query.c)
+  checks PROCESS_QUERY_INFORMATION and the exact fixed lengths before
+  reading process state. Its [API tests](https://github.com/reactos/reactos/blob/master/modules/rostests/apitests/ntdll/NtQueryInformationProcess.c)
+  also check lengths, alignment, null outputs and real process times.
+- Wine 10.0 [thread.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/thread.c)
+  accepts ThreadHideFromDebugger (17) only with zero input length and a
+  valid thread with set-information access. Record the hidden state; no
+  debugger is attached or attachable in this implementation.
+- Wine 10.0 [system.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/system.c)
+  returns two BOOLEANs for SystemKernelDebuggerInformation (35): enabled
+  FALSE, not-present TRUE. A buffer of at least two bytes is required.
+- Microsoft [CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle)
+  documents the invalid-handle exception only under a debugger.
+  [OutputDebugString](https://learn.microsoft.com/en-us/windows/win32/api/debugapi/nf-debugapi-outputdebugstringa)
+  does nothing without a user/system debugger; Wine's
+  [debug.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/debug.c)
+  models the legacy DBWIN open and CheckRemoteDebuggerPresent's errors.
+  Existing NT-version OutputDebugString's last error 2 and CloseHandle's
+  FALSE/error 6 need regression coverage, not a new debug exception.
+- Microsoft [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+  specifies creation/exit FILETIMEs and summed thread kernel/user durations
+  in 100 ns units. Use CiukiOS's measured task counters, including retired
+  threads; never a fixed synthetic CPU time or handle count.
+- Microsoft [PEB](https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-peb)
+  documents BeingDebugged. The existing zero-filled kernel PEB leaves it
+  and NtGlobalFlag at zero. The current Wine heap prefix already gives the
+  default heap's XP offsets 0x0C/0x10 as growable/zero; expose mirrors of
+  the actual flags there for explicitly configured heaps too, without
+  changing the allocator or enabling debug flags. Keep the upstream file
+  unchanged and assert the legacy offsets in its CiukiOS wrapper.
+
+Implementation design: keep the existing basic-query transport and add a
+fixed-width copied process-information record for measured handle count,
+FILETIMEs and the resolved image name. The kernel validates the process
+handle/access; retained process identity owns the data after exit. Only
+ThreadHideFromDebugger adds a thread action, with existing same-session and
+set-information access checks. The no-debugger answers apply to every
+process and never depend on an executable, signature or protection shim.
+Unknown classes remain errors.
+
+Trace design: replace the first-4096 cutoff with a per-process, chunked
+4096-entry binary ring. Capture timestamps, clock outputs and exception
+module offsets when the event occurs, not at flush. At first MessageBox or
+exit, freeze it and write the retained records in order through w32_log.
+Count hot memory/string/critical-section routines per resolved function
+instead of emitting each call. Their counters do not evict other events.
+No arbitrary buffers/strings are followed. Allocate only for the existing
+secdrv trace window; allocation failure disables observation without
+changing the program's result. Teardown frees every chunk. No new panic,
+security policy, disc reply, debugger attachment or program patch is added.
+
+
+### R14 implementation audit
+
+The answers are general services, independent of title/shim selection.
+No Win32 debugger can attach, and no kernel debugger is active.
+
+| Surface | XP without a debugger | CiukiOS after R14 (i386) |
+| --- | --- | --- |
+| ProcessBasicInformation (0) | 24-byte process identity | Actual PID, creator, PEB, priority and exit status; exact length |
+| ProcessTimes (4) | Four 64-bit times (32 bytes) | Creation/exit FILETIME and measured kernel/user durations, including retired threads |
+| ProcessDebugPort (7) | SUCCESS, port 0; 4 bytes | Same; validates query access |
+| ProcessHandleCount (20) | Actual handle count; 4 bytes | Current Win32 object-table count, zero after table teardown |
+| ProcessImageFileName (27) | UNICODE_STRING plus NT device path | Preserved Unicode image identity; device class/number from volume inventory; required size includes the terminator |
+| ProcessDebugObjectHandle (30) | PORT_NOT_SET (C0000353), NULL; 4 bytes | Same, including ReturnLength on this status |
+| ProcessDebugFlags (31) | SUCCESS, flags 1; 4 bytes | Same; debug creation/attachment remains unavailable |
+| ThreadHideFromDebugger (17) | Zero input bytes, valid set-information thread | Stores hidden state; invalid/denied thread handles fail |
+| SystemKernelDebuggerInformation (35) | Two BOOLEANs: 0, 1 | Same; accepts at least two bytes, reports two |
+| CheckRemoteDebuggerPresent | TRUE, FALSE output for a queryable process | Same, with invalid-parameter/handle/access errors and preserved last error on success |
+| IsDebuggerPresent / PEB | BeingDebugged initially 0 | Reads the actual PEB byte, including application edits; fresh PEB tested at +2 and NtGlobalFlag at +68h |
+| OutputDebugStringA/W | No listener: NT's legacy DBWIN open leaves error 2 | Existing NT-version path retained; Win98 last-error behavior retained |
+| Invalid CloseHandle / NtClose | FALSE/error 6 or INVALID_HANDLE; exception only under debugger | Existing no-debugger behavior retained |
+| Process heap | Growable flags, no forced debugging | Default 2/0 at XP offsets 0Ch/10h; mirrors preserve explicitly requested heap flags |
+| GetThreadContext debug registers | No active hardware breakpoints | Existing context policy retained (covered by kernel core and kernel32 suites) |
+
+Fixed process-query lengths are exact. Wrong lengths leave output and
+ReturnLength unchanged; valid fixed queries report their size. Native
+outputs and ReturnLength use the existing production SEH guard, translating
+bad aligned pointers to ACCESS_VIOLATION instead of escaping into the
+application's handlers. The host regression injects the fault through that
+production guard/unwind; real i386 page-fault execution remains a lead gate.
+Unknown classes remain INVALID_INFO_CLASS. These records expose no kernel
+addresses or generic kernel access.
+
+Additional primary layout references are Wine 10.0
+[winternl.h](https://github.com/wine-mirror/wine/blob/wine-10.0/include/winternl.h)
+(PEB NtGlobalFlag at 68h) and
+[heap.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/heap.c)
+(the allocator's active fields and otherwise unused legacy prefix words).
+The upstream allocator is unchanged. The wrapper mirrors actual flags;
+it does not erase debug flags or change heap operations.
+
+The process metadata is owned by a separately allocated, retained process
+identity record. It survives reap and is released with the last identity
+reference; live and retired thread CPU accounting is transferred once with
+IRQ exclusion. Synthetic tests cover broker children, query permissions,
+Unicode, post-reap queries, invalid output pointers and hidden-thread rights.
+No process-open permission or native-system protection was relaxed.
+
+The binary ring retains 4096 snapshots. Seven snapshots fit one small-heap
+chunk; the pointer table/hot counters are allocated only for an active
+secdrv observation window. Flushing freezes the ring before logging, so
+subsequent API/exception records cannot overwrite the data being written.
+The output remains capped at 4096 trace lines including its ring summary
+and per-function counts: these final metadata lines evict the same number
+of oldest snapshots, and `overwritten` accounts for those omissions too.
+A single hot counter therefore leaves the newest 4094 event snapshots,
+including the MessageBox end event, plus two metadata lines. No first-N
+cutoff stops the observer before the failing check.
+
+QPC outputs, KUSER ticks, timing deltas and exception module offsets are
+captured when the event occurs; flush never follows API buffer pointers.
+MessageBox and exit each freeze/flush once. Counter-table exhaustion falls
+back to ordinary entry records rather than losing the function silently.
+Allocation failure closes observation with a bounded memory-reason record;
+tests cover failure of both the table and a later chunk and prove cleanup.
+An unshimmed process performs no ring allocation, buffer sampling or clock
+sampling. Function counting changes diagnostic volume only, not API calls.
+
+The generated log schema accepts ring/count/memory records and preserves
+the retired round-12/13 numeric limit record through an explicit historical
+format in its generator. The privacy filter has no new free-text allowance.
+API reference and schema were regenerated with their repository tools.
+Exact commands, results, exclusions and lead reruns are in the Round 14
+section of `build/codex/safedisc-report.md`. No disc-verification success,
+new image, QEMU or hardware result is asserted by these host tests.

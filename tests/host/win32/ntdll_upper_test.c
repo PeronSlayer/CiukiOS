@@ -35,7 +35,17 @@ void w32_diag(const char *event, const char *module, const char *detail) {
 }
 _Thread_local struct w32_teb *w32_model_teb;
 const struct w32_services *w32_get_services(void) { return 0; }
-void *w32_copy(void *d, const void *s, uint32_t n) { return memmove(d, s, n); }
+/* Synthetic host fault delivery through the production SEH guard/unwind. */
+W32_NORETURN void w32_terminate(uint32_t status){(void)status;abort();}
+void W32API RtlRaiseException(struct w32_exception *r){(void)r;abort();}
+void *w32_copy(void *d,const void *s,uint32_t n){
+    if(d==(void *)0x10000){
+        struct w32_exception r={.ExceptionCode=0xc0000005};struct w32_context c={0};
+        struct w32_seh *frame=NtCurrentTeb()->Tib.ExceptionList,*dispatch=0;
+        frame->Handler(&r,frame,&c,&dispatch);abort();
+    }
+    return memmove(d,s,n);
+}
 void *w32_fill(void *d, uint8_t v, uint32_t n) { return memset(d, v, n); }
 uint32_t w32_strlen(const char *s) { return s ? (uint32_t)strlen(s) : 0; }
 uint16_t w32_u16(const void *p) {
@@ -94,6 +104,17 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
       a->error=a->handle==0x99?6:a->handle==0x88?5:0;
       a->value=35;a->low=34;a->high=0x7ffdf000;a->extra=259;a->result=8;
       return 0;
+    }
+    if (a->action == W32_S_PROCESS_INFO) {
+      CHECK(n==sizeof(*a) && a->extra==sizeof(struct ciuki_w32_process_info));
+      struct ciuki_w32_process_info info={.creation_time=0x01dc000012345678ULL,
+          .exit_time=0,.kernel_time=70000,.user_time=90000,.handles=37};
+      const char *path="\\Device\\HarddiskVolume1\\Games\\fixture.exe";
+      for(unsigned i=0;i<=strlen(path);i++)info.image[i]=(uint8_t)path[i];
+      memcpy((void *)(uintptr_t)a->low,&info,sizeof(info));return 0;
+    }
+    if (a->action == W32_S_THREAD_HIDE) {
+      a->error=a->handle==0x99?6:a->handle==0x88?5:0;return 0;
     }
     if (a->action == W32_S_YIELD) return 0;
     CHECK(a->action == W32_S_TIME);
@@ -340,6 +361,7 @@ static void native(void) {
   extern NTSTATUS W32API NtQueryInformationProcess(void *,ULONG,void *,ULONG,ULONG *);
   struct {NTSTATUS exit;void *peb;uintptr_t affinity;LONG priority;uintptr_t pid,parent;} basic;
   ULONG returned=0;teb.LastErrorValue=0x1234;
+  teb.Tib.StackLimit=0;teb.Tib.StackBase=(void *)~(uintptr_t)0;
   CHECK(!NtQueryInformationProcess((void *)(intptr_t)-1,0,&basic,sizeof(basic),&returned));
   CHECK(returned==sizeof(basic) && basic.exit==259 && basic.peb==(void *)0x7ffdf000 && basic.affinity==1 &&
     basic.priority==8 && basic.pid==35 && basic.parent==34 && teb.LastErrorValue==0x1234);
@@ -347,15 +369,66 @@ static void native(void) {
   CHECK(NtQueryInformationProcess((void *)0x99,0,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000008);
   CHECK(NtQueryInformationProcess((void *)0x88,0,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000022);
   CHECK(NtQueryInformationProcess((void *)0x40,0,0,sizeof(basic),0)==(NTSTATUS)0xc0000005);
-  CHECK(NtQueryInformationProcess((void *)0x40,0,&basic,sizeof(basic)-1,&returned)==(NTSTATUS)0xc0000004 && returned==sizeof(basic));
+  returned=0xfeed;
+  CHECK(NtQueryInformationProcess((void *)0x40,0,&basic,sizeof(basic)-1,&returned)==(NTSTATUS)0xc0000004 && returned==0xfeed);
   uint8_t oversized[sizeof(basic)+8];memset(oversized,0xa5,sizeof(oversized));
-  CHECK(NtQueryInformationProcess((void *)0x40,0,oversized,sizeof(oversized),&returned)==(NTSTATUS)0xc0000004 &&
-    returned==sizeof(basic));
-  memcpy(&basic,oversized,sizeof(basic));CHECK(basic.pid==35 && basic.parent==34);
-  for(unsigned i=sizeof(basic);i<sizeof(oversized);i++)CHECK(oversized[i]==0xa5);
-  CHECK(NtQueryInformationProcess((void *)0x40,7,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000003);
-  CHECK(!strcmp(process_note,"NtQueryInformationProcess:class-00000007:status-c0000003") && teb.LastErrorValue==0x1234);
+  CHECK(NtQueryInformationProcess((void *)0x40,0,oversized,sizeof(oversized),&returned)==(NTSTATUS)0xc0000004 && returned==0xfeed);
+  for(unsigned i=0;i<sizeof(oversized);i++)CHECK(oversized[i]==0xa5);
+  CHECK(NtQueryInformationProcess((void *)0x40,99,&basic,sizeof(basic),0)==(NTSTATUS)0xc0000003);
+  CHECK(teb.LastErrorValue==0x1234);
   puts("PASS fx-safedisc round 11 native process basic information, denied handles, class and size checks, records");
+  /* XP's scalar queries: exact native sizes; no ReturnLength/output mutation
+   * on bad handles, denied access, null outputs or either wrong length. */
+  const ULONG kinds[]={7,30,31,20,4};
+  union {uintptr_t pointer;ULONG scalar;uint64_t time[4];uint8_t raw[40];} result;
+  for(unsigned k=0;k<sizeof(kinds)/sizeof(kinds[0]);k++) {
+    ULONG kind=kinds[k],length=kind==4?32:kind==7||kind==30?sizeof(uintptr_t):4;
+    for(int delta=-1;delta<=1;delta+=2) {
+      returned=0xfeed;memset(&result,0xa5,sizeof(result));
+      CHECK(NtQueryInformationProcess((void *)0x40,kind,&result,length+delta,&returned)==(NTSTATUS)0xc0000004);
+      CHECK(returned==0xfeed && result.raw[0]==0xa5);
+    }
+    returned=0xfeed;
+    CHECK(NtQueryInformationProcess((void *)0x99,kind,&result,length,&returned)==(NTSTATUS)0xc0000008 && returned==0xfeed);
+    CHECK(NtQueryInformationProcess((void *)0x88,kind,&result,length,&returned)==(NTSTATUS)0xc0000022 && returned==0xfeed);
+    CHECK(NtQueryInformationProcess((void *)0x40,kind,0,length,&returned)==(NTSTATUS)0xc0000005 && returned==0xfeed);
+    CHECK(NtQueryInformationProcess((void *)0x40,kind,(void *)0x10000,length,&returned)==(NTSTATUS)0xc0000005);
+    CHECK(NtQueryInformationProcess((void *)0x40,kind,result.raw+1,length,&returned)==(NTSTATUS)0x80000002);
+    memset(&result,0xa5,sizeof(result));
+    CHECK(NtQueryInformationProcess((void *)0x40,kind,&result,length,&returned)==(kind==30?(NTSTATUS)0xc0000353:0));
+    CHECK(returned==length);
+    if(kind==7||kind==30)CHECK(!result.pointer);
+    if(kind==31)CHECK(result.scalar==1);
+    if(kind==20)CHECK(result.scalar==37);
+    if(kind==4)CHECK(result.time[0]==0x01dc000012345678ULL && !result.time[1] && result.time[2]==70000 && result.time[3]==90000);
+    for(unsigned n=length;n<sizeof(result);n++)CHECK(result.raw[n]==0xa5);
+  }
+  uint8_t image[640];returned=0;
+  CHECK(NtQueryInformationProcess((void *)0x40,27,0,0,&returned)==(NTSTATUS)0xc0000004);
+  ULONG needed=returned;CHECK(needed>sizeof(UNICODE_STRING)&&needed<sizeof(image));
+  memset(image,0xa5,sizeof(image));
+  CHECK(NtQueryInformationProcess((void *)0x40,27,image,needed-1,&returned)==(NTSTATUS)0xc0000004 && returned==needed && image[0]==0xa5);
+  CHECK(NtQueryInformationProcess((void *)0x40,27,0,needed,0)==(NTSTATUS)0xc0000005);
+  CHECK(!NtQueryInformationProcess((void *)0x40,27,image,needed,&returned));
+  UNICODE_STRING *name=(void *)image;
+  CHECK(name->Buffer==(WCHAR *)(name+1) && name->MaximumLength==name->Length+2 && !name->Buffer[name->Length/2]);
+  CHECK(name->Buffer[0]=='\\' && name->Buffer[1]=='D' && name->Buffer[7]=='\\' && name->Buffer[8]=='H');
+  for(unsigned n=needed;n<sizeof(image);n++)CHECK(image[n]==0xa5);
+  extern NTSTATUS W32API NtSetInformationThread(void *,ULONG,const void *,ULONG);
+  CHECK(!NtSetInformationThread((void *)(intptr_t)-2,17,0,0));
+  CHECK(!NtSetInformationThread((void *)0x40,17,(void *)1,0)); /* zero length never reads input */
+  CHECK(NtSetInformationThread((void *)0x99,17,0,0)==(NTSTATUS)0xc0000008);
+  CHECK(NtSetInformationThread((void *)0x88,17,0,0)==(NTSTATUS)0xc0000022);
+  CHECK(NtSetInformationThread((void *)0x40,17,0,1)==(NTSTATUS)0xc0000004);
+  CHECK(NtSetInformationThread((void *)0x40,99,0,0)==(NTSTATUS)0xc0000003);
+  extern NTSTATUS W32API NtQuerySystemInformation(ULONG,void *,ULONG,ULONG *);
+  uint8_t debug[4]={0xa5,0xa5,0xa5,0xa5};returned=0;
+  CHECK(NtQuerySystemInformation(35,debug,1,&returned)==(NTSTATUS)0xc0000004 && returned==2 && debug[0]==0xa5);
+  CHECK(NtQuerySystemInformation(35,0,2,&returned)==(NTSTATUS)0xc0000005);
+  CHECK(!NtQuerySystemInformation(35,debug,4,&returned) && returned==2 && !debug[0] && debug[1]==1 && debug[2]==0xa5);
+  CHECK(NtQuerySystemInformation(99,debug,2,0)==(NTSTATUS)0xc0000003 && teb.LastErrorValue==0x1234);
+  CHECK(!strcmp(process_note,"NtQuerySystemInformation:class-00000023:status-00000000") || strstr(process_note,"c0000003"));
+  puts("PASS R14 XP native queries: debug port/object/flags, measured metadata, image string, thread hide and kernel debugger; errors/lengths/last error");
   void *base = 0;
   ULONG size = 5000;
   CHECK(!NtAllocateVirtualMemory((void *)(intptr_t)-1, &base, 0, &size, 0x3000, 4) &&

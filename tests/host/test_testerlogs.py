@@ -249,6 +249,9 @@ class TesterLogs(unittest.TestCase):
             "[win32] trace pid=34 tid=120 seq=13 event=handler code=80000004 address=00401234 module=engine.tmp offset=00001234 eip=00401236 handler=00404000 result=00000000 changed=10001 regs=00000001:00000000:00000000:00000000:00000000:00000000:00000000:00409000:00000302 debug=00000000:00000000:00000000:00000000:00000000:00000400 context=0001003f tick_ms=2001 delta_ms=1 kuser=2000 delta_kuser=1 kuser_valid=1",
             "[win32] trace pid=34 tid=120 seq=14 event=gap reason=2 tick_ms=2002 delta_ms=1 kuser=2001 delta_kuser=1 kuser_valid=1",
             "[win32] trace pid=34 event=limit records=4096",
+            "[win32] trace pid=34 event=ring records=4094 overwritten=7312 hot=1 reason=end",
+            "[win32] trace pid=34 event=count module=ntdll.dll function=memcpy calls=5000",
+            "[win32] trace pid=34 event=unavailable reason=memory",
         ]
         parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='testerlogs-trace-',dir=parent) as temp:

@@ -420,6 +420,7 @@ static void test_records(void)
         struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=action};
         if(action==W32_S_JOYSTICK){s.low=0x10000;s.extra=sizeof(struct ciuki_joystick_control);}
         if(action==W32_S_TIME_ZONE){s.low=0x10000;s.extra=sizeof(struct ciuki_time_zone);}
+        if(action==W32_S_PROCESS_INFO){s.low=0x10000;s.extra=sizeof(struct ciuki_w32_process_info);}
         CHECK(w32_record_validate(&s,sizeof(s),true)==(action<=(unsigned)W32_TEST_LAST_SYSTEM?0:-EINVAL));
     }
     {   /* The time-zone record as kernel32's k32_zone sends it, and its malformed shapes. */
@@ -1218,8 +1219,42 @@ static void test_dos_spawn(void)
     CHECK(pages_used==baseline);
     puts("PASS fx-dosfromwin spawn: MZ/LE/OS2-NE/truncated-NE/.COM/.PIF/.BAT start the DOS agent (Wine create_vdm_process line), PE/Win16/ELF/.CMD/text do not, agent missing rolls back");
 }
+static void test_xp_process_information(struct proc_thread *t){
+    struct ciuki_w32_vm scratch=request(0,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(t->process->memory,&scratch));
+    uint64_t kernel=t->task->kernel_ticks,user=t->task->user_ticks;
+    t->task->kernel_ticks=7;t->task->user_ticks=11;
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_PROCESS_INFO,
+        .handle=W32_CURRENT_PROCESS,.low=scratch.address,.extra=sizeof(struct ciuki_w32_process_info)};
+    CHECK(!w32_record_validate(&a,sizeof(a),true));
+    CHECK(!w32_system_call(t,&a)&&!a.error&&a.result);
+    struct ciuki_w32_process_info info;
+    CHECK(!ua_read(t->process->memory,&info,scratch.address,sizeof(info)));
+    CHECK(info.handles==t->process->w32->handles && info.creation_time && !info.exit_time);
+    CHECK(info.kernel_time>=70000 && info.user_time>=110000);
+    uint32_t limited;CHECK(!w32_handle_install(t->process,t->process->w32->identity,0x100000,false,&limited));
+    a.result=a.error=0;a.handle=limited;CHECK(!w32_system_call(t,&a)&&a.error==5);
+    CHECK(!w32_handle_close(t->process,limited));
+    a.result=a.error=0;a.handle=0x1234;CHECK(!w32_system_call(t,&a)&&a.error==6);
+    a.error=0;a.handle=W32_CURRENT_PROCESS;a.low=0xfffffff0;CHECK(!w32_system_call(t,&a)&&a.error==998);
+    a.error=0;a.low=scratch.address;a.extra--;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},.action=W32_S_THREAD_HIDE,.handle=W32_CURRENT_THREAD};
+    CHECK(!w32_record_validate(&hide,sizeof(hide),true));
+    CHECK(!w32_system_call(t,&hide)&&!hide.error&&hide.result&&t->w32->debug_hidden);
+    CHECK(!w32_handle_install(t->process,t->w32->identity,0x40,false,&limited));
+    hide.result=0;hide.handle=limited;CHECK(!w32_system_call(t,&hide)&&hide.error==5);
+    CHECK(!w32_handle_close(t->process,limited));
+    hide.error=0;hide.handle=0x1234;CHECK(!w32_system_call(t,&hide)&&hide.error==6);
+    uint8_t debug=1;uint32_t global=1;
+    CHECK(!ua_read(t->process->memory,&debug,t->process->w32_peb+2,1)&&!debug);
+    CHECK(!ua_read(t->process->memory,&global,t->process->w32_peb+0x68,4)&&!global);
+    t->task->kernel_ticks=kernel;t->task->user_ticks=user;
+    scratch.flags=W32_MEM_RELEASE;scratch.bytes=0;CHECK(!w32_vm_free(t->process->memory,&scratch));
+    puts("PASS R14 kernel XP queries: measured handles/times, access/length/pointer checks, ThreadHideFromDebugger and PEB fields");
+}
 static void test_advpack_process_flags(struct proc_thread *parent)
 {
+    test_xp_process_information(parent);
     /* fx-scperf round 2: W32_S_YIELD's value picks the yield. */
     {
         struct ciuki_w32_system_args y={.header={1,sizeof(y),W32_SYSTEM,0},.action=W32_S_YIELD};
@@ -1300,8 +1335,31 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,command,sizeof(command)));
         char copied_env[sizeof(env)-1]; /* the block's double NUL, excluding C's extra terminator */
         CHECK(!ua_read(child->memory,copied_env,p.environment,sizeof(copied_env)) && !memcmp(copied_env,env,sizeof(copied_env)));
-        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        struct ciuki_w32_system_args pi={.header={1,sizeof(pi),W32_SYSTEM,0},.action=W32_S_PROCESS_INFO,
+            .handle=a.process_handle,.low=scratch.address+2048,.extra=sizeof(struct ciuki_w32_process_info)};
+        struct ciuki_w32_process_info metadata;
+        CHECK(!w32_system_call(parent,&pi)&&!pi.error&&pi.result);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)));
+        CHECK(metadata.creation_time && !metadata.exit_time && metadata.handles==child->w32->handles);
+        /* Source Unicode is decoded into an NT device path, not byte-widened. */
+        const char unicode[]="C:\\Games\\caf\xc3\xa9.exe";
+        memcpy(child->w32_source_name,unicode,sizeof(unicode));
+        memset(metadata.image,0,sizeof(metadata.image));w32_process_metadata(child,&metadata);
+        CHECK(metadata.image[0]=='\\'&&metadata.image[1]=='D');
+        bool accent=false;for(unsigned n=0;n<288;n++)if(metadata.image[n]==0xe9)accent=true;CHECK(accent);
+        /* Retired thread accounting survives a process-object query after
+         * the process address space is gone. */
+        ct->task->kernel_ticks=3;ct->task->user_ticks=5;
+        w32_thread_died(ct);w32_thread_died(ct);w32_process_died(child);
+        CHECK(child->w32->identity->u.process.info->kernel_time==30000 &&
+            child->w32->identity->u.process.info->user_time==50000);
+        pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)) && metadata.exit_time &&
+            metadata.kernel_time==30000 && metadata.user_time==50000);
         proc_discard(child);
+        pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata))&&metadata.exit_time&&metadata.kernel_time==30000&&metadata.user_time==50000);
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
     }
     puts("PASS fx-safedisc round 11 CreateProcess: caller is creator, basic/Toolhelp/TEB agree, command and environment unchanged");
     /* The mask is W32_SPAWN_CREATION_FLAGS: DEBUG_PROCESS, CREATE_SEPARATE_WOW_VDM, a private bit and two priority
