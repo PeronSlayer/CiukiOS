@@ -120,7 +120,11 @@ int wsprintfA(char *out,const char *format,...)
 }
 static DWORD gate(DWORD call,DWORD op,DWORD address,DWORD unused)
 {
-    assert(call==CIUKI_SYS_DISPLAY && op==CIUKI_DISPLAY_QUERY && address==1 && !unused);
+    /* fx-modeseam round 3: USER also reads the registry (desktop) mode
+     * (CIUKI_DISPLAY_REGISTRY_QUERY), as gl_lease_patterns_test.c's gate does;
+     * the registry mode is this desktop. */
+    assert(call==CIUKI_SYS_DISPLAY && (op==CIUKI_DISPLAY_QUERY || op==CIUKI_DISPLAY_REGISTRY_QUERY) &&
+           address==1 && !unused);
     struct ciuki_display_info *d=query_pointer;
     d->width=1024;d->height=768;d->bpp=32;d->mode_count=1;
     d->modes[0].width=640;d->modes[0].height=480;d->modes[0].bpp=16;
