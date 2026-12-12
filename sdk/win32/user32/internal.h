@@ -131,6 +131,9 @@ struct u32_window {
   uint32_t wire, generation, serial, ping;
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
+  /* Private live paint backing; SURFACE remains the desktop's completed picture. */
+  struct u32_surface paint_surface;
+  BOOL paint_buffered; /* keep the publication rule across lease release and later show */
   struct u32_region update, damage;
   /* fx-hltrain: the bounding box (surface coordinates) of everything drawn
    * on this root's surface since the surface was made; empty: nothing yet
@@ -145,6 +148,12 @@ struct u32_window {
   /* fx-hlmenu4: a top-level window's publication held since this tick
    * (paint.c paint_hold), 0 when not held. */
   DWORD paint_hold_at;
+  DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
+  BOOL paint_hold_timed_out; /* an individual stall occurred in this update; telemetry only */
+  DWORD paint_wait_at; /* this window is painting, or is its thread's next queued paint */
+  DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
+  DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
+  DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;
@@ -156,6 +165,7 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  BOOL lease_pending; /* mode RPC in flight: no GDI publication through the previous tuple */
   BOOL lease_cds; /* explicit CDS drawable membership survives moves and regrants */
   /* fx-alttab: DirectDraw's cooperative level had DDSCL_NOWINDOWCHANGES:
    * the window's lease requests carry DESK_V3_LEASE_KEEP_WINDOW, so the
@@ -402,6 +412,10 @@ void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
+HDC u32_window_dc(struct u32_window *, const struct u32_surface *, POINT,
+                  const RECT *, UINT, const RECT *, UINT);
+BOOL u32_gdi_tracks_writes(void);
+BOOL u32_gdi_transaction(BOOL (*)(void *), void *);
 typedef int (W32API *u32_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
 BOOL u32_gdi_resident_surface(const struct u32_surface *, u32_resident_call, void *);
 extern struct du3_connection u32_desktop;
@@ -567,6 +581,7 @@ void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
 BOOL u32_paint_ready(void);
 BOOL u32_paint_tree_ready(struct u32_window *, DWORD);
+void u32_paint_hidden(struct u32_window *);
 DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
 void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */
@@ -706,6 +721,7 @@ const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
 void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
 BOOL u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_publish(struct u32_window *root);
 BOOL u32_display_gpu_handoff(void);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);

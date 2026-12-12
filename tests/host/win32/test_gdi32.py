@@ -439,6 +439,7 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('StretchDIBits=_StretchDIBits@52',definition)
         self.assertIn('CreateDIBSection=_CreateDIBSection@24',definition)
         self.assertIn('w32_gdi_surface_dc=_w32_gdi_surface_dc@20',definition)
+        self.assertIn('w32_gdi_surface_transaction=_w32_gdi_surface_transaction@8',definition)
 
     def test_scalar_o2_frame_costs(self):
         program = self.out/'gdi-benchmark'

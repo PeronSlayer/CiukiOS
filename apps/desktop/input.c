@@ -392,7 +392,7 @@ void desk_pointer_wake(struct desktop *d)
     if (d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher) return;
     for (int k=0;k<DESK_CLIENTS;k++) {
         struct desk_client *c=&d->clients[k];
-        if (!c->window || c->closing || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
+        if (!c->window || c->closing || c->minimized || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
         if (!desk_pointer_input_foreground(d,k) || desk_modal_target(d,k)!=k) continue;
         d->v3_pointer_window=k+1;
         if (c->v3_pointer&DESK_V3_CLIP) {
@@ -1532,7 +1532,7 @@ static const char *lease_route_why(const struct desktop *d, int *target, int *co
     /* An uncaptured GDI screen routes to the process; USER hit-tests all
      * its windows. Other presenters require full coverage or capture,
      * preserving the pointer window's authority. */
-    const char *covering=pointer>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
+    const char *covering=captor>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
     int i;
     if (!covering || (captor<0 && desk_v3_gdi_screen(d))) { i=d->focus; *cover=1; }
     else if (captor>=0) i=captor;

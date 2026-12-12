@@ -76,14 +76,18 @@ static BOOL input_in_background(struct u32_thread *t) {
 /* The capture an event delivered to ROOT is subject to: that of ROOT's thread
  * input (the desktop routes a captured event to the holder's window, and a
  * hit over another input's window is that input's own message). */
+static BOOL input_visible(HWND h) {
+  struct u32_window *w=u32_window(h),*root=u32_root(w);
+  return w && root && IsWindowVisible(h) && !IsIconic(h) && !IsIconic(root->handle);
+}
 static HWND capture_for(struct u32_window *root) {
   struct u32_window *c = u32_window(u32_capture);
-  if (!c)
+  if (!c || !input_visible(c->handle))
     return 0;
   if (!root || c->tid == root->tid || u32_input_attached(c->tid, root->tid))
     return u32_capture;
   struct u32_thread *rt = u32_existing_thread(root->tid);
-  return rt && u32_window(rt->dormant_capture) ? rt->dormant_capture : 0;
+  return rt && input_visible(rt->dormant_capture) ? rt->dormant_capture : 0;
 }
 int16_t W32API GetKeyState(int key) {
   U32_GUARD;
@@ -571,7 +575,7 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
      * IN_MouseEvent each queue K_MOUSE1) saw every click twice. The cursor
      * position and the buttons' key state stay current, so messages after
      * the acquisition ends carry the true MK_* flags. */
-    if (u32_input_exclusive) {
+    if (u32_input_exclusive && input_visible(u32_input_exclusive)) {
       if (e->type == CIUKI_INPUT_BUTTON) {
         UINT button = e->code == 1 ? 1 : e->code == 2 ? 2 : 4;
         async_keys[button] = e->value ? 129 : 0;
@@ -1665,7 +1669,7 @@ BOOL W32API GetCursorPos(POINT *p) {
 static BOOL point_candidate(struct u32_window *w, HWND parent, POINT p) {
   RECT r;
   return w->handle && w->parent == parent && (w->style & WS_VISIBLE) &&
-         !(w->style & WS_DISABLED) && GetWindowRect(w->handle, &r) && PtInRect(&r, p);
+         !(w->style & (WS_DISABLED|WS_MINIMIZE)) && GetWindowRect(w->handle, &r) && PtInRect(&r, p);
 }
 /* A candidate's place in the Z order (parent 0: the top-level windows,
  * WS_EX_TOPMOST above the others), unique by its table index. */

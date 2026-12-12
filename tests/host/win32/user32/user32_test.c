@@ -1024,7 +1024,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     }
     int lease_error=0;
     if(sent->data[1]==DESK_V3_LEASE) {
-      BOOL grant=desk_get32(sent->data+16)!=0;
+      BOOL grant=desk_get32(sent->data+16)!=0 && desk_get32(sent->data+16)!=DESK_V3_LEASE_RESTORE;
       lease_error=lease_eio ? -5 : 0;
       if(grant && lease_refuse_w && desk_get32(sent->data+20)==lease_refuse_w) lease_error=-5;
       if(grant && lease_retry_count) {
@@ -1057,6 +1057,16 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
 #endif
         ) {
       DWORD flags = desk_get32(sent->data + 16);
+      if (flags==DESK_V3_LEASE_RESTORE) flags=0;
+      /* Production desktop lease_request retires the previous HWND when
+       * this process replaces its tuple through another window. Previously
+       * an intermediate release hid this missing fixture event. */
+      if (flags) for (UINT i=0;i<u32_window_end;i++) {
+        struct u32_window *old=&u32_windows[i];
+        if (old->handle && old->wire!=desk_get32(sent->data+8) && old->lease.active &&
+            !old->lease_carrier && old->lease.token==lease_token && old->lease.generation==lease_generation)
+          lease_event(old->wire,old->generation,3,old->lease_w,old->lease_h,old->lease_bpp);
+      }
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
                   flags ? desk_get32(sent->data + 24) : 200,
@@ -5084,15 +5094,17 @@ static void test_quake3(void) {
   /* A mode RPC remains in flight past both the ordinary 2 s UI timeout and
    * the kernel's 5 s prepare bound. Consume one answer, never duplicate it. */
   DWORD wait_start=GetTickCount();lease_hold_ms=6200;
+  DWORD pending_refused=frames_refused;
   CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0);
-  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+2);
+  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+1);
+  CHECK(frames_refused==pending_refused); /* no old-token GDI frames during the unlocked mode wait */
   /* Definitive prepare/busy/interrupted replies are safe to retry; waits
    * release USER. Permanent I/O failures below retain their typed failure. */
   const int transient_errors[]={-110,-11,-4,-16};
   for(UINT i=0;i<4;i++) {
     leases=sent_count(DESK_V3_LEASE);lease_retry_count=2;lease_retry_error=transient_errors[i];
     CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0 && !lease_retry_count);
-    CHECK(sent_count(DESK_V3_LEASE)==leases+4);
+    CHECK(sent_count(DESK_V3_LEASE)==leases+3);
   }
   lease_release_retries=2;leases=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(0,0)==0 && !lease_release_retries);
@@ -5102,7 +5114,7 @@ static void test_quake3(void) {
   /* An explicit reset must consult the driver even for the current mode. */
   lease_eio = 1;
   CHECK(ChangeDisplaySettingsA(dm, 4 | 0x40000000u /* CDS_RESET */) == -1);
-  CHECK(!w32_user_display_mode(mode));
+  CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480 && mode[2]==32);
   lease_eio = 0;
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
   HWND borrower=CreateWindowExA(0,"USER fixture","borrower",WS_POPUP|WS_VISIBLE,
@@ -5963,7 +5975,6 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   /* FRAME reads the screen copy, never the buffer the game draws into. */
   CHECK(frame_address && frame_address != U32_PTR(back->pixels));
   const uint8_t *front = (const uint8_t *)(uintptr_t)frame_address;
-  uint32_t untouched = w32_u32((uint8_t *)w->surface.pixels + 100 * w->surface.pitch + 100 * 4);
   /* A game frame: one copy into the back buffer; the presenter copies it
    * into the screen copy and FRAMEs that. */
   ui_kernel_pause(20);
@@ -5976,8 +5987,10 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   for (UINT y = 0; y < 480; y += 37)
     for (UINT x = 0; x < 640; x += 41)
       CHECK(hl_at(front, bpp, l.pitch, x, y) == hl_pixel(bits, bpp, y * 640 + x));
-  /* Not expanded into the window surface, not sent to the desktop. */
-  CHECK(w32_u32((uint8_t *)w->surface.pixels + 100 * w->surface.pitch + 100 * 4) == untouched);
+  /* A complete frame refreshes the retained desktop snapshot, without
+   * sending desktop damage while the leased presenter owns the screen. */
+  uint32_t snapshot=bpp==16 ? expand16((uint16_t)hl_pixel(bits,bpp,100*640+100)) : hl_pixel(bits,bpp,100*640+100);
+  CHECK((w32_u32((uint8_t *)w->surface.pixels+100*w->surface.pitch+100*4)&0xffffff)==snapshot);
   CHECK(sent_count(DESK_DAMAGE) == damages);
   /* No tearing: the game blits its next frame while FRAME reads this one.
    * The screen copy keeps one whole frame through the FRAME; the next frame
@@ -6006,7 +6019,7 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   ValidateRect(dlg, 0);
   u32_pump();
   u32_flush_now();
-  CHECK(!u32_display_primary(w) && u32_display_target(w) == &w->surface);
+  CHECK(!u32_display_primary(w) && u32_display_target(w) == (w->paint_buffered ? &w->paint_surface : &w->surface));
   uint32_t want = bpp == 16 ? expand16((uint16_t)hl_pixel(bits, bpp, 100 * 640 + 100)) : hl_pixel(bits, bpp, 100 * 640 + 100);
   CHECK((w32_u32((uint8_t *)w->surface.pixels + 100 * w->surface.pitch + 100 * 4) & 0xffffff) == want);
   for (UINT k = 0; k < 640 * 480; k++) {
@@ -6036,7 +6049,7 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   CHECK(blit(U32_PTR(held), 0, 0, 640, 480, memory, 0, 0, 0x00cc0020));
   w32_user_display_release((uintptr_t)g);
   u32_flush_now();
-  CHECK(!u32_display_primary(w) && u32_display_target(w) == &w->surface);
+  CHECK(!u32_display_primary(w) && u32_display_target(w) == (w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK((w32_u32((uint8_t *)w->surface.pixels + 300 * w->surface.pitch + 600 * 4) & 0xffffff) ==
         (bpp == 16 ? expand16(0xf81f) : 0xff00ffu));
   if (bpp == 16)
@@ -6044,6 +6057,7 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   else
     ((uint32_t *)bits)[0] = 0x0000ff;
   CHECK(blit(U32_PTR(held), 0, 0, 1, 1, memory, 0, 0, 0x00cc0020));
+  u32_flush_now(); /* desktop snapshot follows the completed retained draw */
   CHECK((w32_u32((uint8_t *)w->surface.pixels) & 0xffffff) == 0x0000ff);
   select(memory, old_bitmap);
   CHECK(delete_object(frame) && delete_dc(memory) && ReleaseDC(g, held));
@@ -6176,6 +6190,8 @@ static void hl_menu_run(BOOL x555) {
 #include "hlshell_test.inc" /* fx-hlshell round 2 */
 #include "hlmenu3_test.inc" /* fx-hlmenu3 */
 #include "hlmenu5_test.inc"
+#include "hlmenu6_bench.inc"
+#include "hlmenu6_test.inc"
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
@@ -7286,7 +7302,11 @@ static uintptr_t seam_cover(void) {
 }
 static uint32_t seam_pixel(uintptr_t h, int x, int y) {
   struct u32_window *w = u32_window((HWND)h);
-  return w32_u32((uint8_t *)w->surface.pixels + y * w->surface.pitch + x * 4) &
+  /* The DirectDraw seam uses a hidden window. Inspect its actual GDI
+   * target; exposing that live image through desktop backing is forbidden. */
+  const struct u32_surface *image=u32_display_target(w);
+  CHECK(image && image->format==U32_SURFACE_XRGB8888);
+  return w32_u32((uint8_t *)image->pixels + y * image->pitch + x * 4) &
          0xffffff;
 }
 /* 3x2 test image, top row first: red green blue / white black yellow. */
@@ -7676,11 +7696,15 @@ static void test_production_gdi(void) {
     GetClientRect(windows[0], &all);
     CHECK(FillRect(excluded, &all, (HBRUSH)9 /* COLOR_WINDOWTEXT + 1 */));
     CHECK(ReleaseDC(windows[0], excluded));
-    uint8_t *pixels = w->surface.pixels;
+    /* This window survived earlier leases. Its pending WM_PAINT keeps
+     * shared pixels complete; clipping is observed in the live target. */
+    const struct u32_surface *image=u32_display_target(w);
+    CHECK(image && image->format==U32_SURFACE_XRGB8888);
+    uint8_t *pixels = image->pixels;
     POINT origin = u32_origin(w), surface = u32_surface_origin(w);
     UINT x = (UINT)(origin.x - surface.x), y = (UINT)(origin.y - surface.y);
-    CHECK(w32_u32(pixels + (y + 5) * w->surface.pitch + (x + 5) * 4) == 0xc0c0c0);
-    CHECK(w32_u32(pixels + (y + 15) * w->surface.pitch + (x + 15) * 4) != 0xc0c0c0);
+    CHECK(w32_u32(pixels + (y + 5) * image->pitch + (x + 5) * 4) == 0xc0c0c0);
+    CHECK(w32_u32(pixels + (y + 15) * image->pitch + (x + 15) * 4) != 0xc0c0c0);
     CHECK(!ExcludeUpdateRgn(excluded, (HWND)(uintptr_t)0x7ff0) && GetLastError() == 1400);
     ValidateRect(windows[0], 0);
     puts("TRACE ExcludeUpdateRgn leaves the pending update region to WM_PAINT");
@@ -7749,6 +7773,7 @@ static void test_production_gdi(void) {
     select(memory, old_bitmap);
     CHECK(delete_object(frame) && delete_dc(memory) && ReleaseDC(windows[0], held));
     CHECK(InvalidateRect(windows[0], 0, 1) && UpdateWindow(windows[0])); /* the window's own paint again */
+    u32_flush_now(); /* observe the completed desktop snapshot after pacing */
     puts("TRACE fx-hlplay: a held window DC's blits reach the desktop without ReleaseDC");
   }
   HDC busy = GetDC(windows[0]);
@@ -9278,6 +9303,10 @@ static void run(void) {
     host_modules=1;u32_set_gdi(0);test_w16apps();wr_destroy(&server);
     for(unsigned i=0;i<2;i++){char path[256];snprintf(path,sizeof(path),"%s/SERVICE.CRS.%u",dir,i);unlink(path);}
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
+  }
+  if(getenv("CIUKI_HLMENU6_ONLY")){
+    test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
   }
   if(getenv("CIUKI_HLMENU5_ONLY")){
     test_hlmenu5(getenv("CIUKI_HLMENU5_ONLY"));

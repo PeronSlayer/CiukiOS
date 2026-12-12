@@ -149,6 +149,8 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * this token's definitive reply, pumping and dropping USER between waits.
    * Only an answered transient refusal can be retried. */
   BOOL lease = op == DESK_V3_LEASE;
+  BOOL lease_release=lease && data && n>=4 &&
+      (!desk_get32(data) || desk_get32(data)==DESK_V3_LEASE_RESTORE);
   /* fx-gap61 w32r4: only an activation (focused != 0) can revoke another
    * owner's full-screen lease (fx-hlmode), so only it waits for the
    * definitive answer. A deactivation (SetActiveWindow(0), sent by
@@ -226,7 +228,7 @@ retry:
   if (lease && (error == -110 || error == -11 || error == -4 || error == -16) &&
       u32_window(hwnd) == w && w->wire == wire &&
       w->generation == generation && !w->closing && !u32_exiting &&
-      (error != -16 || !desk_get32(data) || u32_foreground)) {
+      (error != -16 || lease_release || u32_foreground)) {
     /* A release may finish an interrupted restore; a BUSY grant retries
      * only while this application is active (fx-hlvideo: the desktop grants
      * the mode to any window of the active application), never stealing
@@ -464,35 +466,59 @@ BOOL u32_resize(struct u32_window *w) {
   if (w->surface.width == width && w->surface.height == height)
     return 1;
   struct u32_surface replacement = {.fd = -1};
+  struct u32_surface painting = {.fd = -1};
   if (!u32_backend.surface(width, height, &replacement))
     return 0;
-  if (!u32_display_primary_release(w)) {
+  if (!u32_display_primary_release(w) || !u32_display_target(w)) {
     u32_backend.drop_surface(&replacement);
     return 0;
-  } /* materialize before surface_carry reads */
+  }
+  if (w->paint_surface.pixels) {
+    if (!u32_backend.surface(width,height,&painting)) {
+      u32_backend.drop_surface(&replacement);return 0;
+    }
+    if (u32_backend.release_descriptor) u32_backend.release_descriptor(&painting);
+  }
+  /* The desktop receives the completed picture, never a held live paint. */
   surface_carry(&w->surface, &replacement, class_paper(w)); /* fx-w32resize */
   uint8_t data[12];
   desk_put32(data, width);
   desk_put32(data + 4, height);
   desk_put32(data + 8, w->serial);
   if (!u32_wire(w, DESK_V3_RESIZE, data, 12, replacement.fd)) {
+    u32_backend.drop_surface(&painting);
     u32_backend.drop_surface(&replacement);
     return 0;
   }
   u32_surface_shared(&replacement);
   /* fx-hlplay round 2: the DCs leave the screen copy before the surface
    * they return to is replaced (the wire above may have dropped USER). */
-  if (!u32_display_primary_release(w)) {
+  if (!u32_display_primary_release(w) || !u32_display_target(w)) {
+    u32_backend.drop_surface(&painting);
     u32_backend.drop_surface(&replacement);
     return 0;
   }
-  u32_backend.drop_surface(&w->surface);
+  if (w->paint_surface.pixels && !painting.pixels) {
+    if (!u32_backend.surface(width,height,&painting)) {
+      u32_backend.drop_surface(&replacement);return 0;
+    }
+    if (u32_backend.release_descriptor) u32_backend.release_descriptor(&painting);
+  }
+  /* The wait can admit more drawing. Carry the latest private image too,
+   * while keeping the shared image at its own completed publication. */
+  surface_carry(&w->surface,&replacement,class_paper(w));
+  if (painting.pixels) surface_carry(&w->paint_surface,&painting,class_paper(w));
+  struct u32_surface old_surface=w->surface,old_paint=w->paint_surface;
+  u32_flush_hold++;
   w->surface = replacement;
+  w->paint_surface=painting;
   w->drawn = (RECT){0, 0, (LONG)replacement.width, (LONG)replacement.height}; /* fx-hltrain: the carried bits and the paper */
   w->damage.n = 0;
   w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
   if (w->dcs)
     u32_dcs_retarget(w);
+  u32_backend.drop_surface(&old_paint);
+  u32_backend.drop_surface(&old_surface);
   /* fx-hlmenu3: the window's place on a leased screen changed with its
    * surface (another size, and everything of it drawn). The presenter learns
    * it from placement_check (display.c): the old and the new rectangle are
@@ -506,6 +532,7 @@ BOOL u32_resize(struct u32_window *w) {
   /* fx-w32resize: set_pos invalidates what a plain resize exposed itself. */
   if (!w->resize_keep)
     u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
+  u32_flush_hold--;
   return 1;
 }
 /* WM_GETMINMAXINFO: the window procedure may change the smallest and

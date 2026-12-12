@@ -6246,8 +6246,11 @@ static void fslife_console_startup(void)
 
 #include "modeseam_test.inc"
 #include "hlmenu5_test.inc"
+#include "hlmenu6_test.inc"
 int main(int argc,char **argv)
 {
+    if(argc==3 && !strcmp(argv[1],"--hlmenu6-r2-only")){hlmenu6_round2(argv[2]);return 0;}
+    if(argc==3 && !strcmp(argv[1],"--hlmenu6-only")){hlmenu6_sequences(argv[2]);return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlmenu5-only")){hlmenu5_sequences();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlmenu5-pointer-only")){hlmenu5_pointer_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"--modeseam-only")){modeseam_sequences();return 0;}

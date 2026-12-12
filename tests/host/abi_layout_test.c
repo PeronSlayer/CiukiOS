@@ -603,6 +603,8 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #define ABI_LOCAL_HOST_MODEL
 #endif
 #include "../../sdk/win32/include/w32/gdi32.h"
+_Static_assert(__builtin_types_compatible_p(__typeof__(&w32_gdi_surface_transaction),
+    BOOL (W32API *)(BOOL (*)(void *),void *)),"fx-hlmenu6 GDI transaction calling convention");
 #include "../../sdk/win32/include/w32/ddraw.h"
 _Static_assert(DD_DISPLAY_MAX_MODES==128u && DD_DISPLAY_MAX_MODES==CIUKI_DISPLAY_MAX_MODES,"fx-edid DirectDraw inventory extent");
 _Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");
@@ -1346,6 +1348,9 @@ _Static_assert(DESK_V3_LEASE_BORROW == 3u, "CDS borrower association action");
 /* fx-alttab: a LEASE request (action 1 or 2) may add KEEP_WINDOW (DDSCL_NOWINDOWCHANGES); the action is the low two bits. */
 _Static_assert(DESK_V3_LEASE_KEEP_WINDOW == 4u, "fx-alttab LEASE request keep-window bit");
 _Static_assert(DESK_V3_LEASE_CDS == 8u, "independent CDS request origin bit");
+_Static_assert(DESK_V3_LEASE_RESTORE == 16u, "explicit CDS registry restore without grace");
+_Static_assert((DESK_V3_LEASE_RESTORE & (DESK_V3_LEASE_ACTION|DESK_V3_LEASE_CDS|DESK_V3_LEASE_KEEP_WINDOW)) == 0,
+               "registry restore is distinct from replacement flags");
 _Static_assert((DESK_V3_LEASE_CDS & (DESK_V3_LEASE_ACTION|DESK_V3_LEASE_KEEP_WINDOW)) == 0,
                "independent CDS origin outside action and keep-window fields");
 _Static_assert(DESK_V3_LEASE_ACTION == 3u, "fx-alttab LEASE request action mask");

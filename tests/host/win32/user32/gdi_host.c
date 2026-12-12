@@ -46,12 +46,17 @@ static void release(void *opaque, void *p, uint32_t bytes) {
   if (p)
     munmap((uint32_t *)p - 4, ((uint32_t *)p - 4)[0]);
 }
+/* Deterministic ucontext threads opt in to the same GDI lock/wait code as
+ * runtime threads. Other fixture tests keep native host threads/futexes. */
+uint32_t (*host_gdi_thread_id)(void);
+void (*host_gdi_wait_word)(void);
 static uint32_t thread_id(void *opaque) {
   (void)opaque;
-  return (uint32_t)syscall(SYS_gettid);
+  return host_gdi_thread_id ? host_gdi_thread_id() : (uint32_t)syscall(SYS_gettid);
 }
 static void wait_word(void *opaque, volatile uint32_t *at, uint32_t value) {
   (void)opaque;
+  if (host_gdi_wait_word) {host_gdi_wait_word();return;}
   syscall(SYS_futex, at, FUTEX_WAIT_PRIVATE, value, 0, 0, 0);
 }
 static void wake_word(void *opaque, volatile uint32_t *at) {
@@ -156,7 +161,7 @@ static const struct {
                EXPORT(PatBlt),             EXPORT(CreateSolidBrush),
                /* USER's classic renderer, including the XOR tracking outline. */
                EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
-               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
+               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(ExtTextOutA), EXPORT(CreateFontIndirectA),
                EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetTextExtentPoint32W), EXPORT(GetCharWidth32A),
                EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(GetPixel), EXPORT(CreatePen),
                EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
@@ -181,6 +186,7 @@ static const struct {
                EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
                EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,
+               EXPORT(w32_gdi_surface_transaction),
                EXPORT(w32_gdi_resident_surface),
                EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */,
                EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */,

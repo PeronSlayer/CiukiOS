@@ -1004,8 +1004,12 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   u32_hotkeys_cleanup(h, 0); /* fx-gap61 w32r4: a window's hot keys go with it (Wine server destroy_window) */
   u32_classic_destroy(h); /* USER-owned control/dialog/menu/caret records, also at thread exit */
   u32_window_region_free(w);
-  w32_user_display_release((uintptr_t)h);
+  /* No presenter may retire drawing storage between individual DC closes.
+   * Delete every DC before releasing the window's private/native backing. */
+  u32_flush_hold++;
   u32_destroy_paint(w);
+  u32_flush_hold--;
+  w32_user_display_release((uintptr_t)h);
   while (w->props) {
     struct u32_prop *p = w->props;
     w->props = p->next;
@@ -1555,7 +1559,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     w->style |= WS_VISIBLE;
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
-    w->paint_hold_at=0;
+    u32_paint_hidden(w);
     /* q3exec4 review: the area it occupied before this call is exposed. */
     u32_child_hidden(w, old, !(flags & SWP_NOREDRAW));
   }
@@ -1829,6 +1833,7 @@ static UINT min_maximize(HWND h, int cmd, RECT *rect) {
         return SWP_NOSIZE | SWP_NOMOVE;
     }
     w->style = (w->style | WS_MINIMIZE) & ~WS_MAXIMIZE;
+    u32_paint_hidden(w);
     if (!(old & WS_MINIMIZE))
       swp |= SWP_STATECHANGED;
     *rect = w->parent ? u32_child_icon_slot(w) : w->rect;
@@ -2045,8 +2050,10 @@ static BOOL show_window(HWND h, int cmd, BOOL startup, uintptr_t caller) {
   if (parent && !IsWindowVisible(parent->handle) && !(swp & SWP_STATECHANGED)) {
     if (show)
       w->style |= WS_VISIBLE;
-    else
+    else {
       w->style &= ~WS_VISIBLE;
+      u32_paint_hidden(w);
+    }
     u32_sync_window(w);
   } else {
     WINDOWPOS pos = {h, HWND_TOP, place.left, place.top, place.right - place.left,
@@ -2342,6 +2349,8 @@ HWND W32API SetParent(HWND h, HWND parent) {
     w->scroll_pending = 0;
     w->ping = 0;
     w->closing = 1;
+    /* Its DCs are gone; retire private paint/native storage with this wire. */
+    u32_display_primary_release(w);
     u32_wire(w, DESK_CLOSE, 0, 0, -1);
     u32_backend.drop_surface(&w->surface);
     w->wire = 0;
@@ -3425,6 +3434,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         RedrawWindow(h, 0, 0, 0x0008 /* RDW_VALIDATE */ | 0x0080 /* RDW_ALLCHILDREN */);
         if ((w = u32_window(h))) {
           w->style &= ~WS_VISIBLE;
+          u32_paint_hidden(w);
           w->redraw_hid = 1;
           u32_sync_window(w);
         }

@@ -47,7 +47,7 @@ static void test_hlblack3_dialog(unsigned bpp, DWORD(W32API *brush)(DWORD), BOOL
   CHECK(resident_model_shown && resident_model_pixel(320,240)==red && resident_model_pixel(162,142)==red &&
         resident_model_pixel(161+80,141+180)==red && resident_model_pixel(5,5)==red);
   w32_user_display_release(U32_PTR(root));
-  CHECK(u32_display_target(w)==&w->surface);
+  CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK(DestroyWindow(root));u32_pump();discard();
 }
 /* ShowWindow calls that change nothing leave one record, not one each. */

@@ -57,8 +57,15 @@ static struct {
   BOOL(W32API *bind_surface)(DWORD, const struct gdi_dib *);
   BOOL(W32API *move_surface)(const struct gdi_dib *, const struct gdi_dib *);
   BOOL(W32API *copy_surface)(const struct gdi_dib *, const struct gdi_dib *, const RECT *);
+  BOOL(W32API *surface_transaction)(BOOL (*)(void *), void *);
   BOOL(W32API *resident_surface)(const void *, u32_resident_call, void *);
 } g;
+/* Only USER-owned, non-dispatching staging actions enter here. Synthetic
+ * adapters without a GDI engine serialize their own drawing. The production
+ * adapter resolves this seam before it installs any window DC callbacks. */
+BOOL u32_gdi_transaction(BOOL (*action)(void *), void *opaque) {
+  return g.surface_transaction ? g.surface_transaction(action,opaque) : action(opaque);
+}
 /* fx-hlplay round 2: a USER surface as GDI's DIB layout (XRGB8888 window
  * surfaces, the RGB565 or, round 4, XRGB1555 screen surface of a 16-bit
  * lease). */
@@ -82,6 +89,7 @@ BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call cal
 }
 struct binding {
   DWORD dc;
+  struct u32_window *window; /* stable slot; DCs close before window destruction/reuse */
   struct u32_region touched;
   DWORD since; /* fx-hlplay: tick of the first unpublished drawing */
 };
@@ -98,6 +106,14 @@ static void bindings_enter(void) {
 static void bindings_leave(void) { __sync_lock_release(&bindings_lock); }
 static void damage(void *opaque, const RECT *r) {
   struct binding *b = opaque;
+  /* The common post-write callback runs inside GDI's drawing lock, for
+   * every clipped write, including temporary nonclient/band DCs. Never
+   * acquire USER here: another thread may own it while waiting for GDI.
+   * Preserve the write's tick even if USER cannot harvest until later. */
+  if (b->window) {
+    DWORD now=u32_ticks();
+    __atomic_store_n(&b->window->paint_write_at,now ? now : 1u,__ATOMIC_RELEASE);
+  }
   bindings_enter();
   if (!b->touched.n)
     b->since = u32_ticks();
@@ -123,6 +139,7 @@ static DWORD region(const RECT *r, UINT n) {
 }
 static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
                    UINT n, const RECT *exclude, UINT excludes) {
+  if (!s || !s->pixels) return 0;
   struct binding *b = 0;
   for (UINT i = 0; i < 64; i++)
     if (!bindings[i].dc) {
@@ -147,6 +164,7 @@ static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
     g.delete_object(one);
   }
   b->touched.n = 0;
+  b->window = 0;
   b->dc = g.surface_dc(&dib, origin, damage, b);
   if (!b->dc || !g.visible(b->dc, clip)) {
     if (b->dc)
@@ -155,6 +173,22 @@ static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
   }
   g.delete_object(clip);
   return (HDC)(uintptr_t)b->dc;
+}
+/* All USER window surfaces enter GDI here, whether the caller needs a
+ * client DC or an internal band. Ownership is independent of origin and
+ * survives surface moves/retargets. Clipboard/memory DCs have no owner. */
+HDC u32_window_dc(struct u32_window *w, const struct u32_surface *s, POINT origin,
+                  const RECT *r, UINT n, const RECT *exclude, UINT excludes) {
+  HDC dc=u32_gdi->acquire(s,origin,r,n,exclude,excludes);
+  if (dc && u32_gdi_tracks_writes())
+    for (UINT i=0;i<64;i++) if (bindings[i].dc==U32_PTR(dc)) {
+      bindings[i].window=w;
+      break;
+    }
+  return dc;
+}
+BOOL u32_gdi_tracks_writes(void) {
+  return u32_gdi && u32_gdi->acquire==acquire;
 }
 static UINT release(HDC dc, RECT *out, UINT cap) {
   for (UINT i = 0; i < 64; i++)
@@ -482,6 +516,7 @@ void u32_gdi_ensure(void) {
       return;                                                                  \
   } while (0)
   RESOLVE(surface_dc, "w32_gdi_surface_dc");
+  RESOLVE(surface_transaction, "w32_gdi_surface_transaction");
   RESOLVE(window_pixel_format, "w32_gdi_gl_window_format");
   RESOLVE(visible, "w32_gdi_set_visible_region");
   RESOLVE(rect_region, "CreateRectRgn");

@@ -43,6 +43,11 @@ def old_sources(names, revision=BASE):
         target=OUT/'base'/revision/name
         target.parent.mkdir(parents=True,exist_ok=True)
         content=subprocess.check_output(['git','show',revision+':'+name],cwd=ROOT,text=True)
+        # Round 5 split shared-surface publication from native retirement.
+        # Historical implementations wrote the shared backing immediately;
+        # keep exactly that behavior when linking them with current callers.
+        if name=='sdk/win32/user32/display.c' and 'BOOL u32_display_publish(' not in content:
+            content+='\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n'
         # Preserve relative includes of substituted translation units.
         for line in content.splitlines():
             if line.startswith('#include "'):

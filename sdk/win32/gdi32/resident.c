@@ -21,7 +21,7 @@ static struct resident_binding {
   RECT stale;
   RECT dirty;
   struct w32_dib staging;
-  int cpu, fault;
+  int cpu, fault, buffered;
   int stamp;
 } resident_bindings[64];
 static int stale_any(const struct resident_binding *b) {
@@ -42,9 +42,12 @@ static void stale_add(struct resident_binding *b, const struct w32_dib *s, const
   if (c.bottom>b->stale.bottom) b->stale.bottom=c.bottom;
 }
 /* R of the staging image now equals VRAM: a stale part inside it is gone. */
+static int covers_stale(const struct resident_binding *b, const RECT *r) {
+  return r->left<=b->stale.left && r->top<=b->stale.top &&
+      r->right>=b->stale.right && r->bottom>=b->stale.bottom;
+}
 static void stale_covered(struct resident_binding *b, const RECT *r) {
-  if (stale_any(b) && r->left<=b->stale.left && r->top<=b->stale.top &&
-      r->right>=b->stale.right && r->bottom>=b->stale.bottom) b->stale=(RECT){0,0,0,0};
+  if (stale_any(b) && covers_stale(b,r)) b->stale=(RECT){0,0,0,0};
 }
 static int stale_hits(const struct resident_binding *b, const RECT *r) {
   return stale_any(b) && r->left<b->stale.right && b->stale.left<r->right &&
@@ -143,8 +146,12 @@ BOOL W32API w32_gdi_resident_surface(const void *surface, gdi_resident_call call
    * staging image is unknown until its first readback. */
   int attached=call(opaque,0,0,s,0,0);
   if (attached<=0) return 0;
-  *b=(struct resident_binding){.bits=s->bits,.call=call,.opaque=opaque,.stamp=call(opaque,~0u,0,s,0,0)};
-  if (attached!=2) stale_all(b,s);
+  /* 3/4: the owner buffers writes in this CPU DIB (stale/current).
+   * Native bitmap copies stay in staging; overlapping sources go through
+   * the DIB snapshot path before any clipped piece can be changed. */
+  *b=(struct resident_binding){.bits=s->bits,.call=call,.opaque=opaque,.stamp=call(opaque,~0u,0,s,0,0),
+      .buffered=attached==3 || attached==4};
+  if (attached!=2 && attached!=4) stale_all(b,s);
   return 1;
 }
 /* Another consumer's RAM FRAME can update the shared primary while its
@@ -202,12 +209,29 @@ int gdi_resident_copy(struct w32_dib *d, const RECT *r, const struct w32_dib *s,
   struct resident_binding *b=binding(d);
   if (!b || !s || s->bpp!=d->bpp || !s->top_down || !d->top_down ||
       s->masks[0]!=d->masks[0] || s->masks[1]!=d->masks[1] || s->masks[2]!=d->masks[2]) return 0;
+  /* The DIB engine snapshots overlapping sources across all clip pieces. */
+  if (b->buffered && (uintptr_t)s->bits<(uintptr_t)d->bits+d->size &&
+      (uintptr_t)d->bits<(uintptr_t)s->bits+s->size) return 0;
   if (r->left==r->right || r->top==r->bottom) return 1;
   /* The owner resolves source storage identity; a foreign resident source
    * is materialised before the system-memory WRITE fallback. */
   struct resident_binding *source=binding(s);
   if (!upload_pending(b) || (source && !upload_pending(source))) return -1;
   if (b->fault || (source && source->fault)) return -1;
+  if (b->buffered) {
+    RECT from={p.x,p.y,p.x+(r->right-r->left),p.y+(r->bottom-r->top)};
+    if (!mirrors(d,r) || !mirrors(s,&from) || !gdi_resident_read(s)) return -1;
+    stamp_check(b,d);
+    /* A full native bitmap overwrite needs no old pixels. A partial copy
+     * must reconcile stale front pixels first, so later readback cannot
+     * overwrite its successful patch. Neither operation writes scanout. */
+    if (stale_any(b) && !covers_stale(b,r)) {
+      b->cpu=0; /* a front stamp can advance between clipped pieces */
+      if (!gdi_resident_read(d)) return -1;
+    }
+    mirror_copy(d,r,s,p);stale_covered(b,r);b->cpu=1;
+    return gdi_resident_written(d,r) ? 1 : -1;
+  }
   int video=source && source->call==b->call;
   if (!video && !gdi_resident_read(s)) return -1;
   int result=b->call(b->opaque,video ? CIUKI_PRESENT2D_COPY : CIUKI_PRESENT2D_WRITE,r,s,&p,0);

@@ -207,23 +207,27 @@ static void test_hlmenu4(void) {
   gm_frame_hook = 0;
   w32_user_display_release((uintptr_t)launcher);
   u32_flush_now();
-  /* Round 2 (lead decision 1): the hold is for full-screen leases only. A
-   * windowed program (no lease) keeps the fx-animoff model: the same tree
-   * with a child's paint pending publishes the page's drawing at the next
-   * frame, unheld. */
+  /* A fresh windowed program keeps the fx-animoff model. Round 5 retains
+   * private painting for pages that existed during the retired lease;
+   * those pages cannot stand in for an ordinary, never-leased window. */
   CHECK(!u32_display_leased());
   UINT windowed_holds = u32_paint_holds;
   discard(); u32_flush_now();
-  InvalidateRect(idle, 0, 0);
-  dc = GetDC(page);
+  HWND windowed_page=gm_window(WS_VISIBLE|WS_POPUP,40,40,64,64,0,0x203040);
+  HWND windowed_child=gm_window(WS_VISIBLE|WS_CHILD,40,40,16,16,windowed_page,0x00ff00);
+  CHECK(windowed_page && windowed_child);
+  discard();u32_flush_now();
+  InvalidateRect(windowed_child, 0, 0);
+  dc = GetDC(windowed_page);
   CHECK(dc);
-  gm_fill(dc, (RECT){300, 200, 340, 240}, 0x0000ff);
-  CHECK(ReleaseDC(page, dc));
-  struct u32_window *pw = u32_window(page);
+  gm_fill(dc, (RECT){4, 4, 24, 24}, 0x0000ff);
+  CHECK(ReleaseDC(windowed_page, dc));
+  struct u32_window *pw = u32_window(windowed_page);
   ui_kernel_pause(20); u32_flush_now();
   BOOL windowed = pw && !pw->paint_hold_at && !pw->damage.n && u32_paint_holds == windowed_holds;
   printf("TRACE fx-hlmenu4 round 2 windowed: unheld=%d damage=%u\n", windowed, pw ? pw->damage.n : 99u);
   CHECK(windowed);
+  CHECK(DestroyWindow(windowed_page));
   discard(); u32_flush_now();
   gm_scanout_pitch = 0;
   CHECK(DestroyWindow(launcher));
