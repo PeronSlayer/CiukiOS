@@ -37,6 +37,31 @@ def measured_display(path,tag):
 
 
 class Hlmenu6Tests(unittest.TestCase):
+    def test_round11_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        fixed=build_fixture(OUT/'round11-user')
+        base=build_fixture(OUT/'round11-user-base',substitute=old_sources(
+            ('sdk/win32/user32/paint.c',),'504e2da20'))
+        for transport in ('ram','native','primary'):
+            for scenario in (s+h for s in ('parent-paint','child-frame','top-frame','parent-open')
+                             for h in ('','-handoff')):
+                case=scenario+'-'+transport
+                with self.subTest(case=case):
+                    env=dict(user_env(),CIUKI_HLMENU6_ONLY='r11-'+case)
+                    for label,binary in (('fixed',fixed),('base',base)):
+                        result=subprocess.run([binary],env=env,capture_output=True,text=True,
+                                              timeout=60,preexec_fn=no_core)
+                        (OUT/('round11-'+label+'-'+case+'.log')).write_text(result.stdout+result.stderr)
+                        if label=='base' and not scenario.startswith('top-frame'):
+                            self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
+                            self.assertIn('USER CHECK',result.stdout+result.stderr)
+                            print('PASS fx-hlmenu6 r11 504e2da20 rejected '+case,flush=True)
+                        else:
+                            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                            self.assertIn('PASS fx-hlmenu6 r11',result.stdout)
+                            print('PASS fx-hlmenu6 r11 '+label+' '+case,flush=True)
+
     def test_round9_user(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)

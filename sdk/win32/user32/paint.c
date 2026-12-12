@@ -2116,11 +2116,12 @@ int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out) {
 }
 /* GL has finished its private frame before publishing damage. The desktop
  * clips the copied surface through the existing v3 compositor path. */
-struct gl_publication { struct u32_window *root; BOOL held; };
+struct gl_publication { struct u32_window *drawable, *root; BOOL held; };
 static BOOL gl_publish(void *opaque) {
  struct gl_publication *frame=opaque;
  const struct u32_window *previous=gl_completed_frame;
- if(frame->root->pixel_format)gl_completed_frame=frame->root;
+ /* Swap completion belongs to this DC's drawable, never its ancestor. */
+ if(frame->drawable->pixel_format)gl_completed_frame=frame->drawable;
  BOOL result=1;
  if(!u32_paint_tree_ready(frame->root,u32_ticks())) {
   /* The completed swap's GDI damage stays queued until the other paint
@@ -2131,12 +2132,13 @@ static BOOL gl_publish(void *opaque) {
  return result;
 }
 BOOL W32API w32_user_gl_damage(DWORD dc) {
- U32_GUARD;struct u32_window *w=u32_root(u32_window(u32_dc_window((HDC)(uintptr_t)dc)));
- if(!w||!w->wire||w->destroying)return 0;
+ U32_GUARD;struct u32_window *drawable=u32_window(u32_dc_window((HDC)(uintptr_t)dc));
+ struct u32_window *w=drawable ? u32_root(drawable) : 0;
+ if(!w||!w->wire||w->destroying||drawable->destroying)return 0;
  /* The completed software swap can still target private GDI backing from
   * an earlier lease. Publish it before telling the desktop to consume the
   * shared surface, under the same drawing/publication transaction as GDI. */
- struct gl_publication frame={w,0};
+ struct gl_publication frame={drawable,w,0};
  if(!u32_gdi_transaction(gl_publish,&frame))return 0;
  if(frame.held)return 1;
  uint8_t b[16]={0};desk_put32(b+8,w->surface.width);desk_put32(b+12,w->surface.height);
