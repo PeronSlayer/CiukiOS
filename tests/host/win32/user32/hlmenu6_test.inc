@@ -136,6 +136,9 @@ static void hm6_round2(const char *only) {
 #include "hlmenu6_r8_test.inc"
 #include "hlmenu6_r9_test.inc"
 static void test_hlmenu6(const char *only) {
+  if(!host_gdi_proc) {
+    printf("SKIP fx-hlmenu6 %s: harness does not link the production GDI engine/export adapter\n",only);return;
+  }
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();CHECK(host_gdi_proc);
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
   WNDCLASSA wc={0};wc.lpfnWndProc=hm6_proc;wc.lpszClassName="hlmenu6 input";CHECK(RegisterClassA(&wc));

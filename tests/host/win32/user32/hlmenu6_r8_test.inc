@@ -177,6 +177,10 @@ static void hm6_round8(const char *only) {
   DWORD (*saved_ticks)(void)=u32_backend.ticks;hm6_sequence_clock=u32_ticks();u32_backend.ticks=hm6_sequence_ticks;
   if(strstr(only,"generated")) {
     for(UINT p=0;p<sizeof(hm6_r8_paths)/sizeof(*hm6_r8_paths);p++) {
+      if(!strcmp(hm6_r8_paths[p],"ddraw") && (!host_ddraw_object || !host_ddraw_coop ||
+          !host_ddraw_primary || !host_ddraw_window_dc || !host_ddraw_surface_free || !host_ddraw_free)) {
+        printf("SKIP fx-hlmenu6 r8 ddraw %s: harness does not link the DirectDraw window-DC adapter\n",only);continue;
+      }
       UINT start=hm6_r8_cases;
       for(UINT handoff=0;handoff<2;handoff++)for(UINT child=0;child<2;child++)
         for(UINT age=199;age<=201;age++) {

@@ -1,5 +1,65 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 10 integration decisions
+
+An uncaptured pointer's visibility flags do not select its input recipient.
+[Microsoft mouse input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-mouse-input)
+assigns messages to the window under the cursor; only
+[capture](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcapture)
+changes that routing. The desktop cover test must retain the focused
+screen-covering window's COVER route when another window requests a hidden
+cursor without capture. Capturing that other window still selects it.
+Windows 98 Resource Kit chapter 28, `wrkc28_8.htm`, “User”, confirms USER's
+asynchronous routing to the appropriate thread queue; this is not an NTVDM
+model.
+
+A failed exclusive GL grant must retain ordinary window presentation.
+[Microsoft ChangeDisplaySettingsA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+reports mode-change failure; it does not discard the window's GDI output.
+Wine 10.0's
+[apply_display_settings](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3583-L3610)
+commits current settings on success, and its
+[window_surface_flush](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L553-L608)
+consumes the window's backing under its surface lock. CiukiOS's composed GL
+swap must likewise publish the completed private backing before advertising
+its shared surface. The shared-pixel assertion remains: changing it to
+inspect only private pixels would conceal a visible-content regression.
+Readiness and copying share the GDI transaction. A frame deferred behind
+another paint remains queued GDI damage and acknowledges a successful swap;
+the existing completion/stall policy publishes it later. A hold is not a
+GL presentation error (the existing caption-change regression covers this).
+The software-GL completion transaction satisfies only its own queued client
+paint for readiness; it does not validate the application's update region.
+An open BeginPaint, queued nonclient work, children and other windows retain their
+normal holds. A pending nonclient notification on a window with zero client
+insets has no pixels outside the completed GL image. The original unpainted
+GL-startup sequence and the GDI-snapshot/open-paint sequence both exercise
+this distinction. This scoped completion evidence is absent from ordinary
+GDI publication.
+[Microsoft SwapBuffers](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-swapbuffers)
+defines success separately from errors and requires synchronization of other
+threads' drawing. Treating a queued, completed frame as an error would break
+the existing transition from a full-screen window to a captioned window.
+Wine 10.0's
+[wglSwapBuffers entry](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/opengl32/wgl.c#L852-L879)
+forwards buffer swapping to its driver without validating the USER update
+region. The scoped client-completion rule above is CiukiOS's implementation
+decision for its retained backing, not a claim about Windows 98 internals.
+
+Historical display substitutes predate private backing and already draw
+directly into shared pixels. Their host-only publication adapter therefore
+has nothing to copy. It preserves those historical semantics for comparison
+tests, without a fallback in production USER.
+The full Round 5 comparison also exposed an obsolete resident call shape:
+its old resident.c cannot provide Round 9's gdi_resident_copy_written to new
+bitmap callers. This targeted comparison retains the original resident
+body and adapts its success return to the newer status out-parameter in
+host-only glue. It preserves legacy reporting and does not qualify the old
+API's partial-failure accounting; Round 9 tests that class with its complete
+historical engine, matching bridge, private headers and host export table.
+Substituting the complete Round 5 engine without its matching USER bridge
+is invalid: the current bridge requires newer GDI exports and stays unbound.
+
 ## Round 9: stores and damage are separate events
 
 The Round 8 damage callback mixed two different facts. A conservative

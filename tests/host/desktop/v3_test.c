@@ -2959,10 +2959,13 @@ static void scperf_cover_route_test(void)
     assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && !(route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) &&
            route_calls[0].window==2 && route_calls[0].origin_x==cb.x && route_calls[0].origin_y==cb.y);
     assert(!strcmp(desk_lease_route_state(&d),"armed"));
-    /* Another window's pointer state without a capture: the desktop's path. */
+    /* Hiding the cursor on another window does not capture it. The focused
+     * covering window remains under the pointer, so its COVER route stays. */
     msg(&m,DESK_V3_POINTER,20,2,1); desk_put32(m.data+16,DESK_V3_HIDDEN); assert(!desk_v3_receive(&d,root,&m));
     desk_lease_route_tick(&d);
-    assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) && !strcmp(desk_lease_route_state(&d),"pointer-window"));
+    assert(route_count==2 && (route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) &&
+           (route_calls[1].flags&CIUKI_INPUT_LEASE_COVER) && route_calls[1].window==1 &&
+           !strcmp(desk_lease_route_state(&d),"armed-cover"));
     d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
     /* CDS OpenGL (Quake III's shape): USER's carrier window holds the lease,
      * the mode-sized drawable takes the focus and covers the screen: the

@@ -1,6 +1,7 @@
 /* Exact backing-store accounting, independently observing bytes and publication.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 static UINT hm6_r9_cases,hm6_r9_half,hm6_r9_black,hm6_r9_checks;
+extern DWORD host_gdi_accounting_font(void) __attribute__((weak));
 static void hm6_r9_observe(HWND root,DWORD complete) {
   DWORD seen=hm6_r5_shared(root);hm6_r9_checks++;
   hm6_r9_half+=seen!=complete;hm6_r9_black+=!seen;
@@ -24,7 +25,6 @@ static BOOL hm6_r9_draw(HDC dc,const char *path,BOOL failure) {
   if(!strcmp(path,"text")) {
     BOOL(W32API *text)(DWORD,int,int,UINT,const RECT *,const char *,UINT,const int *)=host_gdi_proc("ExtTextOutA");
     RECT outside={30,30,40,40};CHECK(text);
-    extern DWORD host_gdi_accounting_font(void);
     DWORD font=host_gdi_accounting_font();CHECK(font);DWORD old=select(h,font);CHECK(old);
     BOOL result=text(h,0,0,4 /* ETO_CLIPPED */,&outside,"X",1,0);
     CHECK(select(h,old) && gm_delete(font));return result;
@@ -112,6 +112,9 @@ static void hm6_round9(const char *only) {
     const char *paths[]={"null","line","text","colors","fill","copy","same"};
     for(UINT p=0;p<sizeof(paths)/sizeof(*paths);p++) {
       if(!strstr(only,"generated") && strncmp(only,paths[p],strlen(paths[p])))continue;
+      if(!strcmp(paths[p],"text") && !host_gdi_accounting_font) {
+        printf("SKIP fx-hlmenu6 r9 text %s: harness has no deterministic glyph provider\n",only);continue;
+      }
       if(strstr(only,"generated")) {
         for(UINT handoff=0;handoff<2;handoff++)for(UINT age=199;age<=201;age++)
           hm6_r9_schedule(paths[p],primary,handoff,0,age);

@@ -1217,6 +1217,10 @@ static void paint_wait_clear(struct u32_window *root) {
  * trees. Readiness is per tree, but scheduling belongs to the GUI thread.
  * Advancing to the next window starts its bound; repainting a sibling
  * never renews the window which already blocks that thread's page. */
+/* Scoped to a completed software-GL frame's GDI transaction below. The
+ * application's queued client WM_PAINT remains queued, but does not make
+ * that already-complete client image unfinished. */
+static const struct u32_window *gl_completed_frame;
 static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding, BOOL *expired) {
   BOOL open[U32_WINDOWS]={0}, pending_window[U32_WINDOWS]={0};
   BOOL waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
@@ -1231,6 +1235,10 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
     struct u32_window *w=&u32_windows[i];
     if (!w->handle || w->destroying || !w->redraw || (!open[i] && !u32_needs_paint(w)) ||
         !u32_paintable(w) || IsIconic(w->handle)) continue;
+    if (w==gl_completed_frame && !open[i]) {
+      RECT insets;u32_client_insets(w,&insets);
+      if (!w->nc_pending || (!insets.left && !insets.top && !insets.right && !insets.bottom)) continue;
+    }
     pending_window[i]=1;
     if (u32_root(w)==root) pending=1;
     if (open[i]) {waiting[i]=1;continue;}
@@ -2108,9 +2116,29 @@ int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out) {
 }
 /* GL has finished its private frame before publishing damage. The desktop
  * clips the copied surface through the existing v3 compositor path. */
+struct gl_publication { struct u32_window *root; BOOL held; };
+static BOOL gl_publish(void *opaque) {
+ struct gl_publication *frame=opaque;
+ const struct u32_window *previous=gl_completed_frame;
+ if(frame->root->pixel_format)gl_completed_frame=frame->root;
+ BOOL result=1;
+ if(!u32_paint_tree_ready(frame->root,u32_ticks())) {
+  /* The completed swap's GDI damage stays queued until the other paint
+   * completes or stalls. Deferral is a successful swap, not a GL error. */
+  frame->held=1;
+ } else result=u32_display_publish(frame->root);
+ gl_completed_frame=previous;
+ return result;
+}
 BOOL W32API w32_user_gl_damage(DWORD dc) {
  U32_GUARD;struct u32_window *w=u32_root(u32_window(u32_dc_window((HDC)(uintptr_t)dc)));
  if(!w||!w->wire||w->destroying)return 0;
+ /* The completed software swap can still target private GDI backing from
+  * an earlier lease. Publish it before telling the desktop to consume the
+  * shared surface, under the same drawing/publication transaction as GDI. */
+ struct gl_publication frame={w,0};
+ if(!u32_gdi_transaction(gl_publish,&frame))return 0;
+ if(frame.held)return 1;
  uint8_t b[16]={0};desk_put32(b+8,w->surface.width);desk_put32(b+12,w->surface.height);
  return u32_wire(w,DESK_V3_PRESENT,b,sizeof(b),-1);
 }

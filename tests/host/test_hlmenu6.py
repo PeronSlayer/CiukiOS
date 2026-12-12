@@ -48,8 +48,8 @@ class Hlmenu6Tests(unittest.TestCase):
         old.update(old_sources(('sdk/win32/user32/gdi_bridge.c',
                                 'tests/host/win32/user32/gdi_host.c'),ROUND9_BASE))
         host=old[ROOT/'tests/host/win32/user32/gdi_host.c']
-        host.write_text(host.read_text()+'\n'+(ROOT/'tests/host/win32/user32/gdi_host.c').read_text().split(
-            '/* A known glyph makes the ETO_CLIPPED regression independent of font files. */',1)[1])
+        host.write_text(host.read_text()+'\n#define USER32_GDI_TEST_THREADS_EXIST\n#include "'+str(
+            ROOT/'tests/host/win32/user32/gdi_test_hooks.h')+'"\n')
         old[source]=measured_display(source,'r9-base')
         base=build_fixture(OUT/'round9-user-base',substitute=old)
         cases=[scenario+'-native' for scenario in
@@ -172,9 +172,23 @@ class Hlmenu6Tests(unittest.TestCase):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         fixed=build_fixture(OUT/'round5-user')
-        base=build_fixture(OUT/'round5-user-base',substitute=old_sources(
+        old=old_sources(
             ('sdk/win32/user32/display.c','sdk/win32/user32/paint.c',
-             'sdk/win32/user32/desktop.c','sdk/win32/gdi32/resident.c'),ROUND5_BASE))
+             'sdk/win32/user32/desktop.c','sdk/win32/gdi32/resident.c'),ROUND5_BASE)
+        # This comparison isolates the old resident behavior. Round 9 added
+        # a private status out-parameter; the old API reported only success.
+        # Preserve its body and legacy reporting for the current callers.
+        resident=old[ROOT/'sdk/win32/gdi32/resident.c']
+        with resident.open('a') as source:
+            source.write('''
+int gdi_resident_copy_written(struct w32_dib *d, const RECT *r,
+    const struct w32_dib *s, POINT p, int *stored) {
+  int result=gdi_resident_copy(d,r,s,p);
+  if (stored) *stored=result>0;
+  return result;
+}
+''')
+        base=build_fixture(OUT/'round5-user-base',substitute=old)
         for case in ('desktop-primary','desktop-native','desktop-ram','desktop-primary-stopped',
                      'compose-primary','compose-native',
                      'primary-copy','primary-readback','hidden-primary','scroll-primary','resize-primary','destroy-primary','retire-idle-ram','alloc-ram','legacy-ram',

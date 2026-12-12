@@ -258,12 +258,12 @@ BOOL W32API GlobalUnlock(HANDLE h) {
   return 0;
 }
 DWORD W32API GlobalSize(HANDLE h) { return h ? ((DWORD *)h)[-7] : 0; }
-#ifndef U32_TEST_EXTERNAL_MODULES
-/* fx-t31-ui: one RT_ANICURSOR resource (id 5) when ani_resource is set. */
-static int ani_resource;
 /* fx-pointprint c33: the resources of a module MessageBoxIndirect names (msgboxindirect_test.inc): handle, size. */
 static HANDLE (*mbi_find)(HANDLE module, const void *name, const void *type);
 static const void *(*mbi_bytes)(HANDLE resource, DWORD *size);
+#ifndef U32_TEST_EXTERNAL_MODULES
+/* fx-t31-ui: one RT_ANICURSOR resource (id 5) when ani_resource is set. */
+static int ani_resource;
 HANDLE W32API FindResourceA(HANDLE h, const void *n, const void *t) {
   if (ani_resource && (uintptr_t)t == 21 && (uintptr_t)n == 5) return (HANDLE)0x744;
   if (mbi_find) return mbi_find(h, n, t);
@@ -5379,20 +5379,43 @@ static void test_gl_failure(void) {
   CHECK(DestroyWindow(carrier) && !w32_user_display_mode(0));
   CHECK(ChangeDisplaySettingsA(0,0)==0);
   CHECK(ReleaseDC(good,good_dc) && DestroyWindow(good));
+  for (UINT painted=0;painted<2;painted++) {
   HWND w = CreateWindowExA(0,"USER fixture","GL failure",WS_POPUP|WS_VISIBLE,
                            0,0,640,480,0,0,0,0);
   CHECK(w);
   HDC dc=GetDC(w);
   CHECK(dc);
+  /* Keep the original unpainted startup, then a completed GDI snapshot. */
+  if(painted) {
+  DWORD(W32API *gl_brush)(DWORD)=host_gdi_proc("CreateSolidBrush");
+  BOOL(W32API *gl_delete)(DWORD)=host_gdi_proc("DeleteObject");
+  DWORD background=gl_brush(0x00ff00);RECT full={0,0,640,480};
+  CHECK(background && FillRect(dc,&full,(HBRUSH)(uintptr_t)background) && gl_delete(background));
+  CHECK(ValidateRect(w,0));u32_flush_now();
+  CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0x00ff00);
+  }
   before=sent_count(DESK_V3_LEASE);
   lease_eio=1;
   CHECK(!ui_gl_frame(U32_PTR(dc)));
   CHECK(sent_count(DESK_V3_LEASE)==before+1);
-  for (UINT i=0;i<3;i++) CHECK(ui_gl_frame(U32_PTR(dc)));
+  if(painted) {
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0x00ff00);
+    /* A completed GL client does not complete an open GDI paint. */
+    CHECK(InvalidateRect(w,0,0));PAINTSTRUCT pending={0};
+    CHECK(BeginPaint(w,&pending) && ui_gl_frame(U32_PTR(dc)));
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0x00ff00);
+    CHECK(EndPaint(w,&pending));u32_flush_now();
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0xff0000);
+  }
+  for (UINT i=0;i<3;i++) {
+    CHECK(ui_gl_frame(U32_PTR(dc)));
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0xff0000);
+  }
   CHECK(sent_count(DESK_V3_LEASE)==before+1);
   struct u32_window *window=u32_window(w);
   CHECK(window->lease_failed && !window->lease.active);
   CHECK((w32_u32(window->surface.pixels)&0xffffff)==0xff0000);
+  if(!painted)CHECK(GetUpdateRect(w,0,0)); /* SwapBuffers did not validate WM_PAINT. */
   /* A sibling program still receives input while this drawable composes. */
   CHECK(PostMessageA(windows[0],WM_USER+83,42,0));
   MSG m;
@@ -5400,6 +5423,7 @@ static void test_gl_failure(void) {
   ui_gl_close();
   lease_eio=0;
   CHECK(ReleaseDC(w,dc) && DestroyWindow(w));
+  }
   host_modules=real_gdi=0;
   u32_set_gdi(&test_gdi);
   puts("TRACE fx-q3hang production GL: EIO once, three composed red frames, sibling queue responsive");

@@ -63,6 +63,9 @@ def build_chain(tag, substitute=None):
     user_substitute=None
     if substitute:
         data=subprocess.check_output(['git','show','735de4145:sdk/win32/user32/display.c'],cwd=ROOT,text=True)
+        # The old presenter has no private publication buffer: keep its
+        # direct shared-surface behavior beside the current paint caller.
+        data+='\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n'
         target=work/'parent-user-display.c';target.write_text(data)
         user_substitute={ROOT/'sdk/win32/user32/display.c':target}
     return build_fixture(work/'user',extra_libraries=(desktop,),extra_flags=('-DMODESEAM_CHAIN',),

@@ -1230,6 +1230,9 @@ static void input_run(void) {
                                 fixture_queue_status /* fx-q3msg: as user32_test.c */};
   u32_set_backend(&backend);
   u32_set_gdi(&test_gdi);
+  /* This host intentionally links only synthetic GDI and DirectInput.
+   * Exercise the shared schedules' explicit mechanism exclusion too. */
+  test_hlmenu6("all");
   WNDCLASSA cls = {.lpfnWndProc = layout_procedure, .lpszClassName = "input fixture"};
   CHECK(RegisterClassA(&cls));
   HWND h = CreateWindowExA(0, "input fixture", "Input", WS_VISIBLE | WS_CAPTION,

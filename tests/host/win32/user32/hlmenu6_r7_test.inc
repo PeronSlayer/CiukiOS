@@ -10,8 +10,8 @@ static uint8_t *hm6_r7_stack;
 static BOOL hm6_r7_inject,hm6_r7_done,hm6_r7_parked;
 static UINT hm6_r7_harvests,hm6_r7_inject_at;
 static BOOL hm6_r7_refuse;
-extern uint32_t (*host_gdi_thread_id)(void);
-extern void (*host_gdi_wait_word)(void);
+extern uint32_t (*host_gdi_thread_id)(void) __attribute__((weak));
+extern void (*host_gdi_wait_word)(void) __attribute__((weak));
 static void hm6_r7_wait(void) {
   CHECK(ui_kernel_current()==0 && !hm6_r7_done);
   hm6_r7_waits++;hm6_r7_parked=1;ui_kernel_switch(1);
@@ -157,6 +157,9 @@ static void hm6_r7_rollback(void) {
   CHECK(!ChangeDisplaySettingsA(0,0));CHECK(DestroyWindow(hm6_r7_root));discard();hm6_r7_schedules++;
 }
 static void hm6_round7(const char *only) {
+  if (!&host_gdi_thread_id || !&host_gdi_wait_word) {
+    printf("SKIP fx-hlmenu6 r7 %s: harness has no deterministic GDI thread/wait adapters\n",only);return;
+  }
   BOOL race=strstr(only,"race")!=0,primary=strstr(only,"primary")!=0,compose=strstr(only,"compose")!=0;
   /* The first CDS can submit its complete frame before returning. */
   gm_scanout_pitch=640*2;gm_scanout_bpp=16;gm_scanout_w=640;gm_scanout_h=480;

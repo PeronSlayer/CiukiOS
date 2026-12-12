@@ -127,6 +127,10 @@ class ModeseamTests(unittest.TestCase):
         print('\n'.join(l for l in run.stdout.splitlines() if 'fx-modeseam' in l),flush=True)
         target=OUT/'round1-user32-display.c'
         target.write_text(subprocess.check_output(['git','show',ROUND1_REV+':sdk/win32/user32/display.c'],cwd=ROOT,text=True))
+        # This historical presenter draws directly into shared pixels; the
+        # current flush's private-backing publication step is a no-op here.
+        with target.open('a') as source:
+            source.write('\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n')
         round1=build_fixture(OUT/'user32-round1',extra_includes=(ROOT/'sdk/win32/user32',),
                              substitute={ROOT/'sdk/win32/user32/display.c':target})
         for case in ('m3','h2'):
