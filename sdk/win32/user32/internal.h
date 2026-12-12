@@ -152,6 +152,7 @@ struct u32_window {
   BOOL paint_hold_timed_out; /* an individual stall occurred in this update; telemetry only */
   DWORD paint_wait_at; /* this window is painting, or is its thread's next queued paint */
   DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
+  DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
   DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
@@ -411,6 +412,9 @@ void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
+HDC u32_window_dc(struct u32_window *, const struct u32_surface *, POINT,
+                  const RECT *, UINT, const RECT *, UINT);
+BOOL u32_gdi_tracks_writes(void);
 BOOL u32_gdi_transaction(BOOL (*)(void *), void *);
 typedef int (W32API *u32_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
 BOOL u32_gdi_resident_surface(const struct u32_surface *, u32_resident_call, void *);

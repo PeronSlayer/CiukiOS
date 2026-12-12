@@ -580,3 +580,18 @@ void host_ddraw_free(void *o) {
 void *host_ddraw_primary(void *o) { return primary((DD *)o, 0); }
 void host_ddraw_surface_free(void *s) { (void)RELEASE((DD *)s); }
 void host_ddraw_windowed_shim(void *o, int on) { ((struct dd_device *)((DD *)o)->owner)->windowed_shim = !!on; }
+/* Round 8: the DD DC owns a separate DIB. ReleaseDC presents that image
+ * through native.c window(), which obtains a USER window DC and blits. */
+void host_ddraw_window_dc(void *surface,BOOL publish,uintptr_t hwnd) {
+  DD *s=surface;HDC dc=0;
+  if (!publish) {
+    DD *clipper=0;CHECK(!DirectDrawCreateClipper(0,&clipper,0));
+    CHECK(!METHOD(clipper,8,DDRESULT (*)(DD *,DWORD,uintptr_t))(clipper,0,hwnd));
+    CHECK(!METHOD(s,28,DDRESULT (*)(DD *,DD *))(s,clipper));RELEASE(clipper);
+  }
+  CHECK(!METHOD(s,17,DDRESULT (*)(DD *,HDC *))(s,&dc) && dc);
+  HBRUSH b=CreateSolidBrush(publish ? RGB(0,0,255) : RGB(32,48,64));CHECK(b);
+  HGDIOBJ old=SelectObject(dc,b);CHECK(PatBlt(dc,0,0,12,12,0x00f00021));
+  SelectObject(dc,old);CHECK(DeleteObject(b));
+  CHECK(!METHOD(s,26,DDRESULT (*)(DD *,HDC))(s,dc));
+}

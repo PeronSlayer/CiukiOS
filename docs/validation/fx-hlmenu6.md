@@ -1,5 +1,61 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 8 progress at the window-surface write
+
+Publication invariant: no consumer publishes live pixels while a visible
+window in the tree or its GUI thread is mid-paint or waiting for paint and
+has made progress within 200 ms. Each window owns its progress; hiding clears
+it. Readiness and consuming pixels remain one GDI transaction. Progress is
+recorded when a clipped write reaches the window backing, regardless of the
+DC's origin or whether the DC is in the paint table. Harvesting, polling and
+DC release do not create progress or extend its original timestamp.
+
+The Round 7 review found that classic nonclient band DCs bypassed the tracked
+paint-DC harvest. SetScrollPos(TRUE) and WM_NCPAINT could therefore expose an
+unfinished client paint after its original deadline. Both window-DC acquisition
+sites now use one internal owner-binding helper. The common post-write damage
+callback records that owner's timestamp under GDI; USER consumes it atomically
+when evaluating the existing per-window deadlines. No USER lock is taken by a
+GDI callback. CPU ScrollWindowEx records its write at its existing copy boundary.
+Synthetic adapters retain their legacy damage-based fallback. No public SDK or
+kernel ABI changes are required.
+
+[Microsoft SetScrollPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setscrollpos)
+requires the requested redraw, and
+[WM_NCPAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-ncpaint)
+assigns default frame painting to DefWindowProc and permits custom GetDCEx
+painting. [GetDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdc)
+allows common, private and class DC drawing and retention of private/class DCs.
+Wine 10.0's
+[window_surface_flush](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L528-L583)
+locks the surface while consuming drawing bounds and pixels. The Windows 98
+Resource Kit, chapter 28 (`build/rskt/wrkc28_8.htm`, read in the lead checkout),
+describes the DIB engine's control of graphics output and USER's thread queues.
+These sources support accounting for all surface writes at one boundary;
+the 200 ms no-progress limit remains CiukiOS policy.
+
+[DirectDraw GetDC](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-getdc)
+locks a DirectDraw surface until ReleaseDC. Here that DC draws into a separate
+DIB, rather than a USER window backing. Windowed ReleaseDC then presents via
+`ddraw/native.c:window`, whose GetDC and StretchDIBits hit the same USER-owned
+write callback. A generated case exercises both stages. Screen/display,
+clipboard, memory and metafile DCs do not themselves write a USER window;
+their output becomes window progress only when rendered to an owned window DC.
+
+Round 8 coverage and exact verification results are recorded in
+`build/codex/hlmenu6-r8-report.md` (also copied to the requested main report).
+The clean ASan/UBSan comparison passes 930 cases (918 generated), 26 named
+routes, and 4,863 desktop/scanout observations with zero premature pixels
+and zero black observations. All 15 comparison groups reject `180a7edb2`,
+including the reviewer's 12 combinations individually. Generated variants
+also cover CS_PARENTDC and GetDCEx with DCX_WINDOW. Earlier rounds retain
+113,400 generated schedules, all 339 Round 6 cases and all 556 Round 7 cases.
+LeakSanitizer and H1 remain explicit sandbox exclusions. The USER PE store's
+export/census gate additionally reports local clang, lld-link, llvm-dlltool,
+llvm-rc, llvm-readobj and llvm-objdump executable hashes differing from the
+qualified pins (matching version strings); the pins are unchanged
+and the report gives the lead's qualification and rerun commands.
+
 ## Round 7 publication transaction and retained-DC progress
 
 The publication invariant covers both damage and pixels: readiness harvest

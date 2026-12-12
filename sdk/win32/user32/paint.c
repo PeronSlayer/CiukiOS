@@ -738,7 +738,7 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
    * the primary window (same size and origin as its own surface). */
   const struct u32_surface *target=u32_display_target(root);
   if (!target) {u32_fail(8);return 0;}
-  HDC dc = u32_gdi->acquire(target, o, include.r, include.n, exclude, n);
+  HDC dc = u32_window_dc(w, target, o, include.r, include.n, exclude, n);
   if (!dc)
     return 0;
   if (u32_gdi->version >= 2 && u32_gdi->window_pixel_format && !u32_gdi->window_pixel_format(dc, &w->pixel_format)) {
@@ -806,8 +806,8 @@ HDC W32API GetDCEx(HWND h, HRGN region, DWORD flags) {
       }
   return dc;
 }
-/* Progress belongs to the window whose DC drew, regardless of whether the
- * DC came from BeginPaint or a retained GetDC/GetWindowDC/GetDCEx. */
+/* Legacy/synthetic adapters have no write callback. Production GDI records
+ * progress at the clipped write, never when damage is harvested/released. */
 static void paint_progress(struct u32_window *root, HWND hwnd) {
   DWORD progress=u32_ticks();
   if (root->paint_hold_at) root->paint_progress_at=progress ? progress : 1u;
@@ -845,7 +845,7 @@ int W32API ReleaseDC(HWND h, HDC dc) {
         root->dcs--;
       /* Completion renews only this window's deadline. A sibling's paint
        * cannot keep a stopped BeginPaint or another GUI thread waiting. */
-      if (root && n) paint_progress(root,dcs[i].hwnd);
+      if (root && n && !u32_gdi_tracks_writes()) paint_progress(root,dcs[i].hwnd);
       if (dcs[i].clip_region) {
         const struct u32_graphics *g = u32_graphics();
         if (g && g->delete_object) g->delete_object(U32_PTR(dcs[i].clip_region));
@@ -1160,7 +1160,7 @@ static BOOL harvest_held(struct u32_window *root) {
       u32_region_add(&root->damage, r[k]);
     /* A long WM_PAINT can complete several blits before EndPaint. Harvest
      * them into held damage, never the front, and renew only on new pixels. */
-    if (n) paint_progress(root,dcs[i].hwnd);
+    if (n && !u32_gdi_tracks_writes()) paint_progress(root,dcs[i].hwnd);
   }
   return all;
 }
@@ -1250,6 +1250,12 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle) continue;
+    DWORD written=__atomic_exchange_n(&w->paint_write_at,0,__ATOMIC_ACQ_REL);
+    if (written) {
+      struct u32_window *owner=u32_root(w);
+      if (owner && owner->paint_hold_at) owner->paint_progress_at=written;
+      if (w->paint_wait_at) w->paint_wait_progress_at=written;
+    }
     if (paused[i]) {
       if (w->paint_wait_at && !w->paint_wait_paused_at) w->paint_wait_paused_at=now ? now : 1u;
       continue;
@@ -1905,7 +1911,11 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
                   color);
       }
   }
-  if (!IsRectEmpty(&dest)) paint_progress(root,h);
+  /* This CPU scroll is the one USER write outside the GDI raster engine. */
+  if (!IsRectEmpty(&dest)) {
+    DWORD now=u32_ticks();
+    __atomic_store_n(&w->paint_write_at,now ? now : 1u,__ATOMIC_RELEASE);
+  }
   struct u32_region exposed = {.r = {area}, .n = 1};
   u32_region_sub(&exposed, dest);
   RECT box = {0};

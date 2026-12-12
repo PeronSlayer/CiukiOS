@@ -764,6 +764,7 @@ void u32_paint_hidden(struct u32_window *hidden) {
     struct u32_window *w=&u32_windows[i];
     if (w==hidden || (w->handle && IsChild(hidden->handle,w->handle))) {
       w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      __atomic_store_n(&w->paint_write_at,0,__ATOMIC_RELEASE);
       w->paint_hold_at=w->paint_progress_at=0;
       w->paint_hold_timed_out=0;
     }

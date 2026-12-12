@@ -161,7 +161,7 @@ static const struct {
                EXPORT(PatBlt),             EXPORT(CreateSolidBrush),
                /* USER's classic renderer, including the XOR tracking outline. */
                EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
-               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
+               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(ExtTextOutA), EXPORT(CreateFontIndirectA),
                EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetTextExtentPoint32W), EXPORT(GetCharWidth32A),
                EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(GetPixel), EXPORT(CreatePen),
                EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
