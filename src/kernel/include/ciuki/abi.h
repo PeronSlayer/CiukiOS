@@ -3190,6 +3190,12 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
  * caller keeps the kernel's deadline. Above CIUKI_CD_SCSI_TIMEOUT_MAX (30
  * hours, the pass-through limit of ReactOS's SPTI library) the record is
  * EINVAL. While the command runs it owns the drive's IDE channel. */
+/* XP class-driver PREVENT/ALLOW count per physical optical device.
+ * Record: ciuki_media_cd_tray, generation 0 or the current generation,
+ * action 0 = unlock (zero count is ignored), 1 = lock.
+ * Session/system caller, administrator only as for state-changing SPTI.
+ * A failed drive command leaves the count unchanged. Not an SPTI request. */
+#define MEDIA_CD_REMOVAL 0x4d2au
 #define MEDIA_CD_SCSI 0x4d29u
 #define CIUKI_CD_SCSI_CDB_MAX 16u
 #define CIUKI_CD_SCSI_SENSE_MAX 18u

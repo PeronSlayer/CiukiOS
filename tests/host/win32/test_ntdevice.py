@@ -6,6 +6,23 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
 class Kernel32NtDeviceTests(unittest.TestCase):
+    def test_xp_cdrom_device_class(self):
+        """H0 executes class IOCTLs; only the native packet boundary is fake."""
+        out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
+        program=out/'cdrom-xp'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+            '-DW32_HOST_MODEL','-DNTDEVICE_TEST','-ffunction-sections','-fdata-sections',
+            '-fuse-ld=lld','-Wl,--gc-sections','-fno-pie','-no-pie',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/kernel32_cdrom_test.c'),
+            *[str(ROOT/p) for p in ('tests/host/win32/npipe_unused.c','sdk/win32/kernel32/ntdevice.c',
+                'sdk/win32/kernel32/files.c','sdk/win32/kernel32/text.c','sdk/win32/kernel32/wide.c')],
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=120,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(result.stdout.count('PASS R18'),2,result.stdout)
+
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""
         out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)

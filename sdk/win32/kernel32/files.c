@@ -50,7 +50,10 @@ extern BOOL k32_overlapped_result(OVERLAPPED *, DWORD *, BOOL) __attribute__((we
 extern int k32_ntdev_name(const char *) __attribute__((weak));
 extern HANDLE k32_ntdev_open(const char *, DWORD, DWORD, SECURITY_ATTRIBUTES *, DWORD, DWORD) __attribute__((weak));
 extern int k32_ntdev_is(HANDLE) __attribute__((weak));
-extern BOOL k32_ntdev_rw(HANDLE, DWORD *, OVERLAPPED *, int) __attribute__((weak));
+extern void k32_ntdev_volume(struct ciuki_w32_disk_info *) __attribute__((weak));
+extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
+extern BOOL k32_ntdev_seek(HANDLE, int64_t, uint64_t *, DWORD) __attribute__((weak));
+extern BOOL k32_ntdev_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) __attribute__((weak));
 extern BOOL k32_ntdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
 extern void k32_ntdev_forget(int) __attribute__((weak));
 extern void k32_ntdev_copy(int, int) __attribute__((weak));
@@ -263,7 +266,7 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   return ok;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
-  if(ntdev_handle(h))return k32_ntdev_rw(h,done,ov,0);
+  if(ntdev_handle(h))return k32_ntdev_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),p,n,done,ov,0);
@@ -274,7 +277,7 @@ BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
                       OVERLAPPED *ov) {
-  if(ntdev_handle(h))return k32_ntdev_rw(h,done,ov,1);
+  if(ntdev_handle(h))return k32_ntdev_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),(void *)p,n,done,ov,1);
@@ -302,6 +305,14 @@ BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
   return 1;
 }
 DWORD W32API SetFilePointer(HANDLE h, LONG low, LONG *high, DWORD method) {
+  if (ntdev_handle(h) && k32_ntdev_seek) {
+    uint64_t position;
+    int64_t distance = high ? (int64_t)((uint64_t)(DWORD)*high << 32 | (DWORD)low) : low;
+    if (!k32_ntdev_seek(h, distance, &position, method)) return ~0u;
+    if (high) *high = (LONG)(position >> 32);
+    if ((DWORD)position == ~0u) SetLastError(0);
+    return (DWORD)position;
+  }
   struct ciuki_w32_file_args a = {.action = W32_F_SEEK,
                                   .handle = K32_PTR(h),
                                   .low = (DWORD)low,
@@ -833,15 +844,27 @@ BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
 }
 /* FILE_* capabilities are supplied by the mounted filesystem. In
  * particular, Joliet sets FILE_UNICODE_ON_DISK and plain ISO does not. */
+static void volume_record(const struct ciuki_w32_disk_info *v, DWORD error) {
+  if (!k32_protect_hex) return;
+  DWORD hash=2166136261u;
+  if (v) for (unsigned n=0;n<sizeof(v->label)&&v->label[n];n++) hash=(hash^(uint8_t)v->label[n])*16777619u;
+  k32_protect_hex("GetVolumeInformation",6,"error",error,"serial",v?v->serial:0u,
+      "max",v?v->max_component:0u,"flags",v?v->filesystem_flags:0u,
+      "cdfs",v&&v->type==5?1u:0u,"label",v?hash:0u);
+}
 BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
   struct ciuki_w32_disk_info i;
-  if (!disk_root(p) || !disk_info(p, &i))
+  if (!disk_root(p) || !disk_info(p, &i)) {
+    volume_record(0, GetLastError());
     return 0;
+  }
+  if (k32_ntdev_volume) k32_ntdev_volume(&i);
   if ((label && w32_strlen(i.label) >= label_size) ||
       (fs && w32_strlen(i.filesystem) >= fs_size)) {
     SetLastError(122);
+    volume_record(&i, 122);
     return 0;
   }
   if (label)
@@ -854,6 +877,7 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
     *component = i.max_component;
   if (flags)
     *flags = i.filesystem_flags;
+  volume_record(&i, 0);
   return 1;
 }
 
@@ -924,6 +948,7 @@ BOOL W32API GetFileSizeEx(HANDLE h, int64_t *out) {
 }
 BOOL W32API SetFilePointerEx(HANDLE h, int64_t distance, int64_t *out,
                              DWORD method) {
+  if (ntdev_handle(h) && k32_ntdev_seek) return k32_ntdev_seek(h, distance, (uint64_t *)out, method);
   if (method > 2) {
     SetLastError(87);
     return 0;

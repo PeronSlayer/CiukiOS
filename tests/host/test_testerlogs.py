@@ -264,6 +264,17 @@ class TesterLogs(unittest.TestCase):
         expected=[lines[0],lines[1].replace('module=engine.tmp','module=<program>.tmp'),*lines[2:]]
         self.assertEqual(filtered,expected)
 
+    def test_safedisc_round18_checkpoints_survive_the_filter(self):
+        lines=[f"[win32] trace pid=28 event=ring records=511 overwritten=5000 hot=0 reason={reason}"
+               for reason in ('child','unload','nonzero-exit')]
+        lines.append('[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=2000')
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace18-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
+
     def test_irqchain_record_formats_are_the_sources(self):
         """The records above are the ones the kernel writes: the format
         strings of registry.c and cpustat.c, with %u/%s filled in."""

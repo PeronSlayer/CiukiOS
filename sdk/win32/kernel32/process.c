@@ -1,6 +1,7 @@
 /* Public CreateProcess A/W argument preparation. Search/publication is
  * kernel-owned. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
 #include "../../../src/shared/w32_image_search.h"
 struct startup_a {
   DWORD size;
@@ -37,6 +38,7 @@ BOOL W32API CreateProcessA(const char *application, char *command,
     SetLastError(87);
     return 0;
   }
+  k32_trace_before("CreateProcessA",flags);
   char module[260], path[778], cwd[778];
   const char *module_start = 0, *module_end = 0;
   if (application) {

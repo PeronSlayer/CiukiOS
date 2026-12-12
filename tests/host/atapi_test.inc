@@ -1306,6 +1306,31 @@ static void test_media_cd(void)
     f.play_fail = false;
     pa.action = CIUKI_CD_ACTION_STOP; pa.reserved = 0;
     CHECK(cd_ctl(&proc, MEDIA_CD_PAUSE, &pa, sizeof(pa)) == 0 && !d->cd_playing);
+    { /* R18: production per-physical-drive class count; raw SPTI stays literal. */
+        struct ciuki_media_cd_tray lock={.version=1,.size=sizeof(lock),.slot=1,.action=1};
+        memcpy(cd_user+256,&lock,sizeof(lock));
+        CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),false)==-EPERM);
+        unsigned packets=f.packets;
+        f.check=true;f.sense_key=5;f.asc=0x20;f.ascq=0;
+        CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)==-EOPNOTSUPP && !f.locked);
+        f.check=false;
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.locked);
+        unsigned locked_packets=f.packets;CHECK(locked_packets>packets);
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.packets==locked_packets);
+        lock.action=0;memcpy(cd_user+256,&lock,sizeof(lock));
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.locked&&f.packets==locked_packets);
+        f.check=true;f.sense_key=5;f.asc=0x20;
+        CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)==-EOPNOTSUPP && f.locked);
+        f.check=false;
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&!f.locked&&f.packets>locked_packets);
+        packets=f.packets;
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.packets==packets);
+        lock.action=2;memcpy(cd_user+256,&lock,sizeof(lock));
+        CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)==-EINVAL);
+        lock.action=1;lock.generation=d->block.media_generation+1;memcpy(cd_user+256,&lock,sizeof(lock));
+        CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)==-EAGAIN);
+        CHECK(f.packets==packets);
+    }
     struct ciuki_media_cd_tray tr = { .version = 1, .size = sizeof(tr), .slot = 1, .action = 9 };
     CHECK(cd_ctl(&proc, MEDIA_CD_TRAY, &tr, sizeof(tr)) == -EINVAL);
     tr.action = CIUKI_CD_TRAY_CLOSE; CHECK(cd_ctl(&proc, MEDIA_CD_TRAY, &tr, sizeof(tr)) == 0 && f.cdb[0] == 0x1b && f.cdb[4] == 3);

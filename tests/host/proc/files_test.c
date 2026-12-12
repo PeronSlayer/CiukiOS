@@ -1445,6 +1445,8 @@ int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,u
 static int media_cd_scsi_admin=-1;
 int media_cd_scsi_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
 { (void)p;(void)s;(void)a;(void)b; media_cd_calls++; media_cd_scsi_admin=admin; return -ENOTTY; }
+int media_cd_removal_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
+{ (void)p;(void)s;(void)a;(void)b; media_cd_calls++; return admin ? -ENOTTY : -EPERM; }
 static unsigned optical_removals;
 #ifndef ISO_PRODUCTION_LIFECYCLE
 int optical_eject(struct storage *s,unsigned drive,uint32_t gen)

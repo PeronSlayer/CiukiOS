@@ -130,6 +130,41 @@ static int cd_read_audio(struct process *p, struct storage *s, uint32_t address,
     return copy_to_user(address, &r, sizeof(r));
 }
 
+/* XP IOCTL_STORAGE_MEDIA_REMOVAL counts physical-device locks, unlike
+ * SPTI's literal PREVENT/ALLOW command. Outer mutex precedes ATA admission;
+ * neither user-copy nor filesystem locks span the command. */
+static struct kmutex cd_removal_mutex = KMUTEX_CLASS("cd-removal", KMUTEX_LEVEL_OUTER);
+static struct { struct ata_device *device; uint32_t generation, count; } cd_removal[STORAGE_DISKS];
+int media_cd_removal_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin)
+{
+    (void)p;
+    struct ciuki_media_cd_tray r;
+    int e=cd_header(address,bytes,sizeof(r),&r);if(e)return e;
+    if(r.action>1)return -EINVAL;
+    if(!admin)return -EPERM;
+    struct ata_device *d=cd_device(s,r.slot);if(!d)return -ENODEV;
+    kmutex_lock(&cd_removal_mutex);
+    uint32_t generation=d->block.media_generation;
+    if(r.generation && r.generation!=generation){kmutex_unlock(&cd_removal_mutex);return -EAGAIN;}
+    if(cd_removal[r.slot].device!=d || cd_removal[r.slot].generation!=generation){
+        cd_removal[r.slot].device=d;cd_removal[r.slot].generation=generation;cd_removal[r.slot].count=0;
+    }
+    uint32_t old=cd_removal[r.slot].count;
+    if(r.action && old==UINT32_MAX){kmutex_unlock(&cd_removal_mutex);return -EOVERFLOW;}
+    uint32_t next=r.action ? old+1 : old ? old-1 : 0;
+    if((!old && next)||(old && !next)){
+        uint8_t cdb[12]={0x1e,0,0,0,next?1:0};struct atapi_passthrough result;
+        e=atapi_passthrough_full(d,cdb,12,0,0,false,0,&result);
+        if(e==-FS_EIO && result.sense_bytes>=14 && (result.sense[2]&15)==5){
+            if(result.sense[12]==0x20)e=-FS_EOPNOTSUPP;
+            else if(result.sense[12]==0x24)e=-FS_EINVAL;
+        }
+        if(e)e=cd_error(d,generation,e);
+    }
+    if(!e)cd_removal[r.slot].count=next;
+    kmutex_unlock(&cd_removal_mutex);
+    return e;
+}
 static int cd_tray(struct storage *s, uint32_t address, uint32_t bytes)
 {
     struct ciuki_media_cd_tray r;

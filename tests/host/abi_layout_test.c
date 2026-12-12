@@ -5335,6 +5335,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_cd_position.relative_lba", __builtin_offsetof(struct ciuki_media_cd_position, relative_lba), 32u},
     {"offsetof.ciuki_media_cd_position.reserved", __builtin_offsetof(struct ciuki_media_cd_position, reserved), 36u},
     /* fx-safedisc: MEDIA_CD_SCSI read-only pass-through for WNASPI32. */
+    {"constant.MEDIA_CD_REMOVAL", MEDIA_CD_REMOVAL, 19754u},
     {"constant.MEDIA_CD_SCSI", MEDIA_CD_SCSI, 19753u},
     {"constant.CIUKI_CD_SCSI_CDB_MAX", CIUKI_CD_SCSI_CDB_MAX, 16u},
     {"constant.CIUKI_CD_SCSI_SENSE_MAX", CIUKI_CD_SCSI_SENSE_MAX, 18u},

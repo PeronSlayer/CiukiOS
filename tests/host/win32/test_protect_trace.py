@@ -8,6 +8,19 @@ import unittest
 ROOT=Path(__file__).resolve().parents[3]
 
 class ProtectTraceTests(unittest.TestCase):
+    def test_checkpoint_api_boundary(self):
+        out=ROOT/'build/host/win32/protect-trace';out.mkdir(parents=True,exist_ok=True)
+        binary=out/'checkpoint'
+        subprocess.run(['clang','-std=c17','-DW32_HOST_MODEL','-O1','-g','-Wall','-Wextra','-Werror',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/kernel32_checkpoint_test.c'),
+            str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(binary)],check=True)
+        result=subprocess.run([binary],capture_output=True,text=True,env=os.environ,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS R18 API boundary:',result.stdout)
+
     def test_numeric_observer_and_production_seh(self):
         out=ROOT/'build/host/win32/protect-trace';out.mkdir(parents=True,exist_ok=True)
         binary=out/'trace'

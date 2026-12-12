@@ -425,9 +425,66 @@ static void bounded_import_trace(void){
     puts("PASS R14 ring: tail across two wraps, per-function hot counts, capture-time values, 4096-line flush at MessageBox/exit and complete cleanup");
     puts("PASS R12 trace: kernel shim/window authority, numeric privacy, independent wrapping clocks and first MessageBox stop");
 }
+static void cd_ioctl_numeric_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;diagnostic_log[0]=0;
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-24000:in-0:out-324:result-0");
+    CHECK(strstr(diagnostic_log,"nt-cdrom-ioctl pid=")&&strstr(diagnostic_log,"code=00024000 in=0 out=804 result=0"));
+    diagnostic_log[0]=0;
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-fffffffd:in-10:out-20:result-1");
+    CHECK(strstr(diagnostic_log,"code=fffffffd in=16 out=32 result=1"));
+    uint32_t v[4];CHECK(!cd_ioctl_values("code-100000000:in-0:out-0:result-0",v));
+    CHECK(!cd_ioctl_values("code-1:in-0:out-0:result-1:PRIVATE",v));
+    CHECK(!cd_ioctl_values("code-1:in-:out-0:result-0",v));
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS R18 CD records: supported/unsupported codes and decimal sizes/errors, closed numeric parser and no buffer contents");
+}
+/* R18: freeze the decision before child/unload/nonzero-exit, keep a fresh
+ * live ring, and enforce one budget across every checkpoint and final tail. */
+static void trace_decision_checkpoints(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};
+    trace_request(t,&a,&r);diagnostic_log[0]=0;
+    const char *names[]={"CreateProcessA","CreateProcessW","FreeLibrary","FreeLibraryAndExitThread","ExitProcess"};
+    unsigned total=0;
+    for(unsigned event=0;event<5;event++){
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="Decision",.id=event+200};
+        /* Fill a ring twice, so only its latest entries can be selected. */
+        for(unsigned n=0;n<8192;n++){r.value[0]=n;a.status=0;memcpy(a.payload,&r,sizeof(r));w32_diagnostic_record(t,&a);}
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll"};
+        strcpy(r.symbol,names[event]);r.value[4]=1;r.value[0]=0xfeedface;
+        struct trace_ring *prior=p->w32->diagnostics->trace_ring;
+        memcpy(a.payload,&r,sizeof(r));diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK(a.status==CIUKI_W32_TRACE_ON && p->w32->diagnostics->trace_state==1);
+        CHECK(p->w32->diagnostics->trace_ring!=prior && !p->w32->diagnostics->trace_ring->count);
+        CHECK(strstr(diagnostic_log,"event=ring") && strstr(diagnostic_log,"function=Decision") && strstr(diagnostic_log,names[event]));
+        CHECK(strstr(diagnostic_log,event<2?"reason=child":event<4?"reason=unload":"reason=nonzero-exit"));
+        unsigned lines=0;for(const char *q=diagnostic_log;*q;q++)lines+=*q=='\n';
+        CHECK(lines==512);total+=lines;
+    }
+    /* Zero exit is not a decision checkpoint. */
+    r.value[0]=0;memcpy(a.payload,&r,sizeof(r));diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    /* Exhaust checkpoint allocation, while preserving the final 1024 lines. */
+    struct ciuki_w32_trace fill={.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="BeforeBudget"};
+    for(unsigned n=0;n<8192;n++){memcpy(a.payload,&fill,sizeof(fill));w32_diagnostic_record(t,&a);}
+    r.value[0]=1;memcpy(a.payload,&r,sizeof(r));diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+    for(const char *q=diagnostic_log;*q;q++)total+=*q=='\n';
+    CHECK(total<=3072);
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="Tail"};
+    for(unsigned n=0;n<8192;n++){r.id=n;memcpy(a.payload,&r,sizeof(r));w32_diagnostic_record(t,&a);}
+    diagnostic_log[0]=0;trace_flush(p,p->w32->diagnostics,"exit");
+    CHECK(strstr(diagnostic_log,"id=8191 ")&&strstr(diagnostic_log,"reason=exit"));
+    for(const char *q=diagnostic_log;*q;q++)total+=*q=='\n';
+    CHECK(total==4096 && p->w32->diagnostics->trace_logged==4096);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS R18 trace checkpoints: immutable decision rings at child/unload/nonzero exit, resumed capture, zero exit ignored, final tail and shared 4096-line budget");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+    cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

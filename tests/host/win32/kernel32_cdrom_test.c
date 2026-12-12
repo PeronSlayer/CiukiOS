@@ -1,0 +1,192 @@
+/* Round 18: production device dispatch and file wrappers, only the native
+ * packet boundary is faked. Independent literal XP x86 records; no media. */
+#define main prior_round_main
+#include "kernel32_ntdevice_test.c"
+#undef main
+BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
+static unsigned cd_packets, cd_reads, cd_raw, cd_toc, cd_config;
+static unsigned sense_key, sense_asc, short_reply, overrun_reply, wrong_block;
+static int native_failure;
+static uint8_t last_cdb[12];
+static unsigned last_lba, first_lba, mode_flags;
+int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
+  CHECK(fd_index(fd)>=0 && r->slot==1 && r->version==1 && r->size==84 && r->cdb_length==12);
+  CHECK(r->buffer_bytes<=65536 && !r->direction && !r->timeout_seconds);
+  CHECK(!r->reserved && r->buffer==(uint32_t)(uintptr_t)buffer);
+  memcpy(last_cdb,r->cdb,12);cd_packets++;
+  if(native_failure)return native_failure;
+  if(sense_key)return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,0,0);
+  r->generation=9;r->done=0;r->status=0;r->overrun=overrun_reply;
+  uint8_t *o=buffer;const uint8_t *c=r->cdb;
+  switch(c[0]){
+  case 0: CHECK(!r->buffer_bytes);break;
+  case 0x25:
+    CHECK(r->buffer_bytes==8);o[0]=0;o[1]=0;o[2]=0x2e;o[3]=0xdf; /* 12000 sectors */
+    o[4]=o[5]=o[7]=0;o[6]=wrong_block?2:8;r->done=8;break;
+  case 0x43: {
+    CHECK(c[1]==0 || c[1]==2);cd_toc++;
+    CHECK(((unsigned)c[7]<<8|c[8])==r->buffer_bytes);
+    uint8_t toc[20]={0,18,1,1,0,0x14,1,0,0,0,2,0,0,0x14,0xaa,0,0,2,42,0};
+    if(c[2]==1){toc[1]=10;toc[8]=toc[9]=toc[10]=toc[11]=0;}
+    unsigned n=r->buffer_bytes<(unsigned)toc[1]+2?r->buffer_bytes:(unsigned)toc[1]+2;
+    memcpy(o,toc,n);r->done=n;break;
+  }
+  case 0x46:
+    cd_config++;CHECK(((unsigned)c[7]<<8|c[8])==r->buffer_bytes);
+    CHECK(c[1]==1 && c[2]==0 && c[3]==0x1e);
+    CHECK(r->buffer_bytes==8);memset(o,0,8);o[3]=4;o[7]=8;r->done=8;break;
+  case 0x12: {
+    uint8_t q[36]={5,0x80,5,0x32,31};memcpy(q+8,"REALFAKE",8);memcpy(q+16,"ACTUAL DRIVE    ",16);memcpy(q+32,"2.34",4);
+    CHECK(c[4]==36 && r->buffer_bytes==36);memcpy(o,q,36);r->done=36;break;
+  }
+  case 0x28: case 0xbe: {
+    unsigned lba=(unsigned)c[2]<<24|(unsigned)c[3]<<16|(unsigned)c[4]<<8|c[5];
+    unsigned count=(unsigned)c[7]<<8|c[8],per=c[0]==0x28?2048:2352;
+    if(c[0]==0xbe){count|=(unsigned)c[6]<<16;cd_raw++;mode_flags=c[1]<<8|c[9];}
+    else cd_reads++;
+    if(!first_lba)first_lba=lba;last_lba=lba;
+    CHECK(r->buffer_bytes==count*per);
+    for(unsigned i=0;i<r->buffer_bytes;i++)o[i]=(uint8_t)(lba+i/ per+3*i);
+    r->done=r->buffer_bytes;break;
+  }
+  case 0x1e: CHECK(c[4]<=1 && !r->buffer_bytes);if(!model.admin)return -EPERM;break;
+  default:CHECK(0);
+  }
+  if(short_reply && r->done)r->done--;
+  return 0;
+}
+static uint8_t q[32],out[150000];
+static DWORD completed;
+static HANDLE cd;
+static BOOL control(unsigned code,void *input,unsigned in_size,void *output,unsigned out_size){
+  completed=0xdead;return DeviceIoControl(cd,code,input,in_size,output,out_size,&completed,0);
+}
+static void rejected(unsigned code,void *in,unsigned is,void *o,unsigned os,unsigned error){
+  unsigned before=cd_packets;expect_error(control(code,in,is,o,os),error);CHECK(!completed && before==cd_packets);
+}
+static void boot171_prefix(void){
+  process(5,1);HANDLE h=open_name("\\\\.\\Secdrv",GENERIC_RW);CHECK(h!=K32_INVALID);DWORD done;
+  CHECK(secdrv_call(h,0x3e,0,0,0xc18,&done));expect_answer(0xc18,done,1,0x5278d11b);
+  for(unsigned n=0;n<5;n++){
+    CHECK(secdrv_call(h,0x3c,0,0,0xc18,&done));expect_answer(0xc18,done,1,0x400);
+    CHECK(secdrv_call(h,0x3d,0,0,0xc18,&done));expect_answer(0xc18,done,1,0x2c8);
+  }
+  for(unsigned n=0;n<42;n++){CHECK(secdrv_call(h,0x3f,n,0,0xc18,&done));expect_answer(0xc18,done,1,0);}
+  CHECK(CloseHandle(h)&&!cd_packets);
+  /* The following class sequence is a synthetic XP inventory, not an
+   * assertion that boot 171 logged codes it did not record. */
+}
+static void all_ioctls(void){
+  process(5,1);cd=open_name("\\\\.\\CdRom0",GENERIC_R);CHECK(cd!=K32_INVALID);
+  protect_log[0]=0;
+  const unsigned verify[]={0x2d4800,0x2d0800,0x24800};
+  for(unsigned i=0;i<3;i++){
+    CHECK(control(verify[i],0,0,out,4)&&completed==4&&rd32(out)==9);
+    CHECK(control(verify[i],0,0,0,0)&&!completed);
+    rejected(verify[i],0,0,out,3,122);
+  }
+  unsigned before=cd_packets;CHECK(control(0x2d4800,0,0,out,4)&&cd_packets==before+1);
+  CHECK(protected("nt-cdrom-ioctl:code-2d4800:in-0:out-4:result-0"));
+  char *log=strstr(protect_log,"nt-cdrom-ioctl:code-2d4800:");CHECK(log&&!strstr(log+1,"nt-cdrom-ioctl:code-2d4800:"));
+  CHECK(control(0x24000,0,0,out,804)&&completed==20&&out[9]==0&&out[10]==2&&last_cdb[1]==2);
+  rejected(0x24000,0,0,out,803,122);
+  CHECK(control(0x24038,0,0,out,12)&&completed==12&&last_cdb[2]==1&&!last_cdb[1]);
+  rejected(0x24038,0,0,out,11,122);
+  memset(q,0,sizeof(q));
+  for(unsigned format=0;format<=5;format++){
+    q[0]=(uint8_t)(0x80|format);q[1]=(format==0||format==2||format==5)?7:0;
+    CHECK(control(0x24054,q,4,out,32));CHECK(last_cdb[2]==format&&last_cdb[6]==q[1]&&last_cdb[1]==2);
+  }
+  memset(q,0,sizeof(q));CHECK(control(0x24054,q,4,out,2)&&completed==2&&!last_cdb[1]);
+  rejected(0x24054,q,3,out,32,24);rejected(0x24054,q,4,out,1,122);rejected(0x24054,q,4,out,65536,87);
+  q[0]=6;rejected(0x24054,q,4,out,32,87);q[0]=0x10;rejected(0x24054,q,4,out,32,87);
+  q[0]=0;q[2]=1;rejected(0x24054,q,4,out,32,87);q[2]=0;q[0]=1;q[1]=1;rejected(0x24054,q,4,out,32,87);
+  memset(q,0,sizeof(q));wr32(q,0x1e);wr32(q+4,1);
+  CHECK(control(0x24058,q,16,out,8)&&completed==8&&out[7]==8);
+  rejected(0x24058,q,15,out,8,24);rejected(0x24058,q,16,out,7,122);
+  wr32(q+8,1);rejected(0x24058,q,16,out,8,87);wr32(q+8,0);wr32(q+4,3);rejected(0x24058,q,16,out,8,87);
+  const unsigned geometry[]={0x2404c,0x70000,0x24050,0x700a0,0x2d0c00};
+  for(unsigned i=0;i<5;i++){
+    unsigned n=(i==2||i==3)?32:24;
+    CHECK(control(geometry[i],0,0,out,n)&&completed==n);
+    CHECK(rd32(out)==5&&rd32(out+8)==11&&rd32(out+12)==64&&rd32(out+16)==32&&rd32(out+20)==2048);
+    if(n==32)CHECK(rd32(out+24)==12000*2048);
+    rejected(geometry[i],0,0,out,n-1,122);
+  }
+  CHECK(control(0x2d0c04,0,0,out,40)&&completed==40&&rd32(out)==2&&rd32(out+4)==1);
+  CHECK(rd32(out+16)==0x33&&rd32(out+28)==2048&&rd32(out+36)==0x80000004);
+  rejected(0x2d0c04,0,0,out,39,122);
+  CHECK(control(0x2d1080,0,0,out,12)&&completed==12&&rd32(out)==2&&!rd32(out+4)&&rd32(out+8)==0xffffffff);
+  rejected(0x2d1080,0,0,out,11,122);
+  memset(q,0,sizeof(q));
+  CHECK(control(0x2d1400,q,12,out,8)&&completed==8&&rd32(out)==40&&rd32(out+4)>40);
+  CHECK(control(0x2d1400,q,12,out,160)&&completed==99&&rd32(out+28)==2);
+  CHECK(!strcmp((char *)out+rd32(out+12),"REALFAKE")&&!strcmp((char *)out+rd32(out+16),"ACTUAL DRIVE"));
+  CHECK(!rd32(out+24)&&rd32(out+32)==36&&out[36]==5); /* no invented serial */
+  rejected(0x2d1400,q,11,out,160,87);rejected(0x2d1400,q,12,out,7,122);
+  wr32(q,1);CHECK(control(0x2d1400,q,12,out,32)&&completed==32&&rd32(out)==32&&rd32(out+8)==65536&&out[20]&&out[24]==2);
+  wr32(q+4,1);CHECK(control(0x2d1400,q,12,0,0)&&!completed);
+  wr32(q,2);rejected(0x2d1400,q,12,out,32,50);
+  q[0]=1;model.admin=0;expect_error(control(0x2d4804,q,1,0,0),5);
+  model.admin=1;CHECK(control(0x2d4804,q,1,0,0)&&!completed);q[0]=0;CHECK(control(0x2d4804,q,1,0,0));
+  rejected(0x2d4804,q,0,0,0,24);model.admin=0;
+  rejected(0x12345678,0,0,0,0,1);CHECK(protected("nt-cdrom-ioctl:code-12345678:in-0:out-0:result-1"));
+  rejected(0x24000,0,0,noaccess_page,804,998);rejected(0x24054,noaccess_page,4,out,32,998);
+  CHECK(CloseHandle(cd));
+  puts("PASS R18 XP CD IOCTLs: all requested class/storage codes, exact CDBs and wire layouts, sizes/reserved fields, real inquiry, adapter, per-code numeric logs, policy and buffers");
+}
+static void reads_and_errors(void){
+  cd=open_name("\\\\.\\E:",GENERIC_R);CHECK(cd!=K32_INVALID);
+  memset(q,0,16);wr32(q,16*2048);wr32(q+8,60);
+  for(unsigned mode=0;mode<3;mode++){
+    wr32(q+12,mode);unsigned before=cd_raw;first_lba=0;
+    CHECK(control(0x2403e,q,16,out,60*2352)&&completed==60*2352&&cd_raw==before+3&&first_lba==16&&last_lba==70);
+    CHECK(mode_flags==(mode==0?0x0cf8:mode==1?0x14f8:0x04f0));
+    CHECK(out[0]==16&&out[27*2352]==43&&out[54*2352]==70);
+  }
+  rejected(0x2403e,q,15,out,sizeof(out),122);rejected(0x2403e,q,16,out,60*2352-1,87);
+  wr32(q+12,3);rejected(0x2403e,q,16,out,sizeof(out),87);wr32(q+12,0);
+  wr32(q,1);rejected(0x2403e,q,16,out,sizeof(out),87);wr32(q,0);wr32(q+8,0xffffffff);rejected(0x2403e,q,16,out,sizeof(out),87);
+  wr32(q+8,1);wr32(q+4,0xffffffff);rejected(0x2403e,q,16,out,sizeof(out),87);wr32(q+4,0);
+  DWORD n;int64_t pos;
+  CHECK(SetFilePointer(cd,16*2048,0,0)==16*2048);
+  CHECK(ReadFile(cd,out,65536+2048,&n,0)&&n==65536+2048&&out[0]==16&&out[65536]==48);
+  HANDLE copy;CHECK(k32_native_duplicate(cd,&copy,0,0));
+  CHECK(ReadFile(copy,out,2048,&n,0)&&n==2048&&out[0]==49);
+  CHECK(SetFilePointerEx(copy,0,&pos,1)&&pos==50*2048);
+  OVERLAPPED ov={.offset=16*2048};CHECK(ReadFile(cd,out,2048,&n,&ov)&&n==2048&&ov.internal_high==2048);
+  CHECK(SetFilePointerEx(cd,0,&pos,1)&&pos==50*2048);
+  expect_error(ReadFile(cd,out,2047,&n,0),87);CHECK(!n);
+  expect_error(ReadFile(cd,readonly_page,2048,&n,0),998);
+  expect_error(SetFilePointerEx(cd,1,&pos,0),87);expect_error(SetFilePointerEx(cd,-2048,&pos,0),87);
+  CHECK(SetFilePointerEx(cd,-2048,&pos,2)&&pos==11999*2048);
+  expect_error(WriteFile(cd,out,2048,&n,0),1);
+  HANDLE none=open_name("\\\\.\\E:",0);CHECK(none!=K32_INVALID);
+  expect_error(ReadFile(none,out,2048,&n,0),5);
+  expect_error(DeviceIoControl(none,0x24000,0,0,out,804,&n,0),5);
+  CHECK(DeviceIoControl(none,0x2d0800,0,0,0,0,&n,0));CHECK(CloseHandle(none));
+  const struct {unsigned key,asc,error;} failures[]={{2,0x3a,1112},{2,4,21},{3,0x11,23},{5,0x21,27},{5,0x20,1},{5,0x24,87},{6,0x28,1110},{7,0x27,19}};
+  for(unsigned i=0;i<sizeof(failures)/sizeof(*failures);i++){
+    sense_key=failures[i].key;sense_asc=failures[i].asc;
+    expect_error(control(0x2d4800,0,0,out,4),failures[i].error);CHECK(!completed);
+    expect_error(ReadFile(cd,out,2048,&n,0),failures[i].error);CHECK(!n);
+  }
+  sense_key=0;native_failure=-EIO;expect_error(control(0x24000,0,0,out,804),1117);native_failure=0;
+  short_reply=1;expect_error(control(0x70000,0,0,out,24),1117);expect_error(ReadFile(cd,out,2048,&n,0),1117);short_reply=0;
+  overrun_reply=1;expect_error(control(0x2d0800,0,0,0,0),1117);overrun_reply=0;
+  wrong_block=1;expect_error(control(0x70000,0,0,out,24),1117);wrong_block=0;
+  CHECK(CloseHandle(cd)&&CloseHandle(copy)&&!live);
+  puts("PASS R18 XP CD reads: 2352 raw modes, 64KiB chunks, aligned cooked ReadFile/seek/overlapped/duplicate cursor, no-media/CRC/sense/short/overrun/transport failures preserved");
+}
+extern void k32_ntdev_volume(struct ciuki_w32_disk_info *) __attribute__((weak));
+static void volume_identity(void){
+  CHECK(k32_ntdev_volume);
+  struct ciuki_w32_disk_info v={.type=5,.serial=0x12345678,.max_component=255,.filesystem_flags=0x80004};
+  process(0,0);k32_ntdev_volume(&v);CHECK(v.serial==0x12345678&&v.max_component==255&&v.filesystem_flags==0x80004);
+  process(5,1);k32_ntdev_volume(&v);CHECK(v.serial==0x78563412&&v.max_component==110&&v.filesystem_flags==0x80005);
+  v=(struct ciuki_w32_disk_info){.type=5,.serial=0x10203040,.max_component=255,.filesystem_flags=0x80000};
+  k32_ntdev_volume(&v);CHECK(v.serial==0x40302010&&v.max_component==221&&v.filesystem_flags==0x80001);
+  v=(struct ciuki_w32_disk_info){.type=3,.serial=0x12345678,.max_component=255};
+  k32_ntdev_volume(&v);CHECK(v.serial==0x12345678&&v.max_component==255);
+}
+int main(void){volume_identity();boot171_prefix();all_ioctls();reads_and_errors();CHECK(cd_toc&&cd_config&&cd_reads&&cd_raw);return 0;}

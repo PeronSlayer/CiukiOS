@@ -1,6 +1,7 @@
 /* Original kernel32 facade over copied F5 records and ntdll.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
 #include <w32/shims.h>
 DWORD W32API GetLastError(void) { return NtCurrentTeb()->LastErrorValue; }
 void W32API SetLastError(DWORD n) { NtCurrentTeb()->LastErrorValue = n; }
@@ -819,6 +820,7 @@ void W32API ExitThread(DWORD code) {
  * detach ran beside live threads that could hold USER, GL, winmm or loader
  * state. */
 void W32API ExitProcess(DWORD code) {
+  if (code) k32_trace_before("ExitProcess",code);
   CiukiProcessExit(code);
   w32_terminate(code);
 }

@@ -227,6 +227,11 @@ static int32_t devctl(int i, uint32_t op, void *record, uint32_t bytes) {
     s->letter = s->slot == 1 ? 4 : s->slot == 2 ? 5 : 26;
     return 0;
   }
+  if (op == MEDIA_CD_REMOVAL) {
+    struct ciuki_media_cd_tray *r=record;
+    CHECK(bytes==sizeof(*r)&&r->version==1&&r->slot==1&&r->action<=1);
+    return model.admin ? 0 : -EPERM;
+  }
   if (op == MEDIA_CD_SCSI) { CHECK(bytes == sizeof(struct ciuki_media_cd_scsi)); return scsi(record); }
   return -ENOTTY;
 }
@@ -603,12 +608,12 @@ static void scsi_pass_through(void) {
   expect_error(spt_call(e, &done), 1117);
   model.transport_error = 0;
   CHECK(diag_count("spti-transport-error") == 1);
-  /* Other IOCTLs on the drive and ReadFile of the raw volume: not provided, named once. */
-  expect_error(DeviceIoControl(e, 0x24000u, 0, 0, address, 8, &done, 0), 1);   /* IOCTL_CDROM_READ_TOC */
+  /* R18: malformed TOC returns the class error; cooked reads now reach the drive. */
+  expect_error(DeviceIoControl(e, 0x24000u, 0, 0, address, 8, &done, 0), 122);   /* IOCTL_CDROM_READ_TOC */
   expect_error(DeviceIoControl(e, 0xEF002407u, request, 0x514, answer, 0xC18, &done, 0), 1);
   CHECK(diag_count("nt-cdrom-ioctl-unsupported") == 1);
   DWORD n;
-  expect_error(ReadFile(e, raw, 2048, &n, 0), 1);
+  CHECK(ReadFile(e, raw, 2048, &n, 0) && n == 2048);
   CHECK(diag_count("nt-device-read-unsupported") == 1);
   CHECK(CloseHandle(e) && CloseHandle(c0) && CloseHandle(c1) && live == 0);
   puts("PASS fx-safedisc round 4 NT SCSI pass-through: \\\\.\\X: and \\\\.\\CdRomN name the optical drives, GET_ADDRESS port/target, the disc check (INQUIRY, PVD READ(10) twice, 75 pregap READ CD direct, READ CD F8h on mastered unreadable sectors as CHECK CONDITION 03/11/05 with SenseInfoLength), read+write access required, record/offset/sense/length validation before the kernel, non-administrator lock and WRITE answered ILLEGAL REQUEST, an administrator's lock and WRITE(10) data-out (buffered and direct) sent, TimeOutValue passed to the kernel (round 5; above 30 hours ERROR_INVALID_PARAMETER), DATA_OUT of 0 bytes sent without data, transport failure ERROR_IO_DEVICE, other IOCTLs and ReadFile named once");

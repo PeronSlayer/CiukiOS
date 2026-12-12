@@ -328,6 +328,16 @@ static void management_tests(void)
         dump.version++;
         CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EINVAL);
     }
+    { /* R18 MEDIA_CD_REMOVAL: same session gate, no new standard-user power. */
+        struct ciuki_media_cd_tray removal={.version=1,.size=sizeof(removal),.slot=1,.action=1};
+        identity(client,1000,false);client->subject->credential.session_id=0;client->subject->credential.flags=0;
+        unsigned before=media_cd_calls;
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-EPERM && media_cd_calls==before);
+        identity(client,1000,false);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-EPERM && media_cd_calls==before+1);
+        identity(client,500,true);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+2);
+    }
     /* fx-safedisc: the read-only SCSI pass-through (MEDIA_CD_SCSI) has the
      * CD-audio rule: a credential without an interactive session that is not
      * SYSTEM is refused before media_cd.c; an interactive Guest and SYSTEM

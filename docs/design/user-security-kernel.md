@@ -2278,3 +2278,17 @@ a save by the live session in the milliseconds between PREPARE and the crash is 
 password while saving a network password. An administrator's reset has no old password and sends none: the list becomes unreadable, as after a reset in Windows 98. A Standard user's own change goes
 through the same path. Source of the behaviour: the Windows 98 Resource Kit's account chapter on the password list and "Change Windows Password"; the journal is this lane's design (write-ahead of the
 re-sealed copy under the new key; the commit point is the account database's own).
+
+### fx-safedisc Round 18: CD class requests
+
+The NT CD-ROM class wrappers use the existing MEDIA_CD_SCSI caller and
+command checks for real data/inquiry/TOC/configuration/verify reads.
+`MEDIA_CD_REMOVAL` (0x4d2a, existing ciuki_media_cd_tray layout, action 0/1)
+adds a counted class-driver PREVENT/ALLOW operation. The same live interactive
+session or SYSTEM gate applies; `security_storage_admin` is required before
+any lock state changes or drive command. This retains the existing restriction
+on non-administrators changing another session's drive state. Counts belong to
+the physical optical slot, change only on a successful first-lock/last-unlock
+command and reset on device or medium generation replacement. Ordinary SPTI
+remains literal and administrators retain its full command set. This adds no
+arbitrary raw disk, kernel memory or executable-driver access.

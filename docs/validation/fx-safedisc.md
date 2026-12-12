@@ -3156,3 +3156,166 @@ eight-digit `x0`/`x1` lost the hash). The record is split: `secdrv-ioctl`
 keeps its seven round 6 fields, and a second record `secdrv-input` carries
 `xs`, `x0`, `x1` and `h` (at most 58 characters). The host fake of
 `k32_protect` now fails any record over 120 characters.
+
+## Round 18: XP CD device requests and decision checkpoints
+
+### Sources and decision before implementation
+
+Round 18 uses the existing NT-version device namespace and MEDIA_CD_SCSI;
+there is no new kernel capability or authentication answer. Disc bytes, TOC,
+capacity, configuration, inquiry and sense must come from the actual drive.
+The host boundary supplies synthetic packets only in tests.
+
+Primary references consulted for this round:
+
+- Microsoft WDK DDI, current pages retaining the XP contracts:
+  [CD-ROM IOCTL index](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/),
+  [READ_TOC](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_read_toc),
+  [READ_TOC_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_read_toc_ex),
+  [TOC_EX input](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ns-ntddcdrm-_cdrom_read_toc_ex),
+  [RAW_READ](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_raw_read),
+  [GET_CONFIGURATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_get_configuration),
+  [QUERY_PROPERTY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_query_property),
+  [adapter descriptor](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ns-ntddstor-_storage_adapter_descriptor),
+  [GET_MEDIA_TYPES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_media_types).
+- [ReactOS cdrom/ioctl.c, retrieved master](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c):
+  RequestValidateReadTocEx, RequestHandleReadTOC/ReadTocEx,
+  RequestHandleGetDriveGeometry/CheckVerify, DeviceHandleRawRead,
+  GET_MEDIA_TYPES_EX. This is the Microsoft-derived WDF sample, **not an
+  independently verified XP DDK revision**. The requested old XP DDK sample
+  could not be retrieved from the current Microsoft sample tree. No code is
+  copied from either tree. Historical parity remains a hardware-trial item.
+- [Wine 10.0 cdrom.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/cdrom.c)
+  and the pinned local Wine 10.0 ntddcdrm.h, ntddstor.h, winioctl.h:
+  x86 records and validation. Wine leaves READ_TOC_EX/GET_LAST_SESSION
+  unimplemented and fakes GET_MEDIA_TYPES_EX/device numbers; those stubs are
+  **not** evidence for a successful drive answer.
+- [ReactOS ntddcdrm.h](https://doxygen.reactos.org/db/d1b/ntddcdrm_8h_source.html)
+  and [ntddmmc.h](https://doxygen.reactos.org/db/ddb/ntddmmc_8h_source.html):
+  XP-era control values and GET_CONFIGURATION's 16-byte x86 input.
+- [SafeDiscShim v0.9.0](https://github.com/RibShark/SafeDiscShim/releases),
+  [hooks.cpp, retrieved main](https://raw.githubusercontent.com/RibShark/SafeDiscShim/main/src/hooks.cpp),
+  [author's issue 18 explanation](https://github.com/RibShark/SafeDiscShim/issues/18):
+  the shim handles Secdrv and passes other IOCTLs through to the OS. It does
+  not supply a complete SafeDisc 2.51 CD IOCTL inventory. Public searches of
+  DOSBox-X, PCem/86Box and ReactOS reports did not establish that inventory.
+  Boot 171 records an unsupported request but not its code. Thus this round
+  implements the directive's compatibility set and instruments actual codes;
+  it cannot honestly label a guessed sequence as this title's observed one.
+
+Design: validate x86 records before issuing MMC TEST UNIT READY, READ TOC
+(43h, all XP formats), READ CAPACITY, GET CONFIGURATION, INQUIRY and READ CD.
+RAW_READ offsets are in 2048-byte units; results are 2352-byte sectors. Cooked
+ReadFile uses READ(10), 2048-byte aligned offsets/counts, chunked at the
+adapter's existing 64 KiB limit. Failed/short reads never manufacture bytes;
+MEDIUM ERROR remains a failure. Storage descriptors describe the real inquiry
+and CiukiOS's actual PIO adapter limits. The existing kernel role checks remain
+in force for PREVENT/ALLOW; the class wrapper grants no administrative power.
+Private byte-layout encoders avoid expanding the public ABI.
+
+Diagnostics: log distinct CD request codes with numeric sizes/results, no
+buffers. Retain the trace before child creation, DLL unload and nonzero exit
+using a detached immutable ring, then resume on a fresh ring. Checkpoints and
+final flush share the existing 4096-line process budget; reserve space for
+later checkpoints/final tail. No behavior changes to the observed program.
+
+### Implementation details and research follow-up
+
+The only native ABI addition is `MEDIA_CD_REMOVAL=0x4d2a`, reusing the
+20-byte `ciuki_media_cd_tray` layout, with action 0/1 for unlock/lock. Its
+kernel count is shared by processes and duplicate handles for the physical
+slot, resets on device/media-generation replacement, changes only after a
+successful transition command, and ignores excess unlocks. The explicit
+outer mutex precedes ATA admission. This preserves the existing CiukiOS
+administrator rule for state-changing pass-through: a standard user receives
+access denied rather than gaining a new tray-control capability. This policy
+difference from XP's read-access class IOCTL is explicit; no policy exception
+is inferred from the game. Literal administrator SPTI remains literal.
+
+Additional Microsoft contracts:
+[CHECK_VERIFY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_check_verify),
+[CHECK_VERIFY2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_check_verify2),
+[LAST_SESSION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_get_last_session),
+[GEOMETRY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_get_drive_geometry),
+[GEOMETRY_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_get_drive_geometry_ex),
+[DISK_GEOMETRY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntdddisk/ni-ntdddisk-ioctl_disk_get_drive_geometry),
+[DEVICE_NUMBER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_device_number),
+[MEDIA_TYPES_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_media_types_ex),
+[MEDIA_REMOVAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_media_removal).
+These are current WDK pages; XP wire layouts are checked against the pinned
+headers and the Microsoft-derived class implementation, not a claimed run
+of Windows XP. In particular GEOMETRY_EX returns its 32-byte fixed prefix
+(the class implementation's FIELD_OFFSET(Data)), not a fabricated partition.
+
+| Request | Kernel/drive operation and output |
+| --- | --- |
+| STORAGE_CHECK_VERIFY / VERIFY2, CDROM_CHECK_VERIFY | TEST UNIT READY; optional 4-byte actual media-generation counter |
+| CDROM_READ_TOC | READ TOC format 0, MSF; caller supplies 804 bytes, return actual drive transfer |
+| CDROM_READ_TOC_EX | READ TOC formats 0–5, requested MSF bit and track/session; 4-byte input, at least 2-byte output, at most 65535 |
+| CDROM_GET_LAST_SESSION | READ TOC format 1 in LBA, 12-byte session response |
+| CDROM_RAW_READ | 16-byte input; aligned 2048-byte offset, count and YellowMode2/XAForm2/CDDA; 2352-byte READ CD sectors in bounded packets |
+| CDROM_GET_CONFIGURATION | 16-byte x86 query, 8-byte minimum response; GET CONFIGURATION, no invented features |
+| CDROM/DISK_GET_DRIVE_GEOMETRY(_EX) | READ CAPACITY, require 2048-byte blocks; removable geometry and exact byte size |
+| STORAGE_GET_MEDIA_TYPES(_EX) | geometry array / CD-ROM removable-media descriptor from the same real capacity |
+| STORAGE_GET_DEVICE_NUMBER | actual enumerated optical ordinal, CD-ROM device type, non-partitioned sentinel |
+| STORAGE_QUERY_PROPERTY | device INQUIRY bytes and trimmed vendor/product/revision; no invented serial; actual PIO/64KiB adapter capabilities; header-only/exists queries |
+| STORAGE_MEDIA_REMOVAL | kernel per-device counted PREVENT/ALLOW; administrator check retained |
+| ReadFile / SetFilePointer(Ex) | real READ(10), 2048-byte alignment, duplicate handles share the cursor, overlapped offsets do not advance it |
+
+Class requests translate fixed-format sense to Win32 errors: no medium 1112,
+not ready 21, medium error 23, invalid opcode 1, invalid field 87, missing
+sector 27, medium change 1110, write protection 19. Transport/short/overrun
+failures return 1117. There is no success fallback and no reconstructed raw
+sector, ECC, TOC, weak-sector signature or authentication result.
+
+### Volume information and trace checkpoints
+
+The supplied boot-171 facts do not show whether GetVolumeInformation succeeded
+on the CD root; the original query record was absent. The new bounded
+`GetVolumeInformation` protection record reports error, serial, component
+limit, filesystem flags, CDFS identity and a label hash, without label bytes.
+
+The mounted ISO/Joliet provider already supplies CDFS, the real volume label,
+read-only/unicode flags and the descriptor checksum. An NT-version caller
+now receives NT's reversed checksum byte order and CDFS's 221-character ISO /
+110-character Joliet component limit plus case-sensitive-search capability;
+Windows 98 callers retain their established view. Sources:
+[Microsoft CDFS volinfo.c, retrieved main](https://raw.githubusercontent.com/microsoft/Windows-driver-samples/main/filesys/cdfs/volinfo.c)
+(CdQueryFsAttributeInfo),
+[Wine 10.0 mountmgr device.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/mountmgr.sys/device.c)
+(VOLUME_GetSuperblockSerial, explicit NT/9x distinction).
+The modern sample also advertises open-by-file-ID; this round does not add
+that filesystem capability merely because a volume-information caller asks.
+
+Trace checkpoint signals come from the actual KERNEL32 API bodies, with only
+numeric arguments, preserving last error. They also work when the caller uses
+an ordinal, GetProcAddress or an already exhausted return observer. Import
+entries do not trigger duplicate snapshots. Each checkpoint detaches and
+flushes an immutable ring (at most 512 lines), resumes on a fresh ring, and
+shares the total 4096-line process budget. A final 1024-line reserve keeps the
+MessageBox/exit tail. The freeze includes attempted valid CreateProcess calls
+and FreeLibrary calls; it may include an unload that retains a module through
+another reference. No new application state is read and no API result changes.
+
+The CD diagnostics formatter recognizes only four bounded hexadecimal scalars
+from the SDK and emits the typed record
+`[win32] nt-cdrom-ioctl pid=... code=... in=... out=... result=... tick_ms=...`.
+Here `result=0` means success; a nonzero result is the Win32 error number.
+It consumes one existing protection-record slot, and code deduplication has
+256 entries, matching that existing budget. The regenerated collection schema
+preserves these numeric fields and the checkpoint reason enumeration.
+
+Host evidence: `build/codex/safedisc-r18-report.md` records exact commands,
+results, negative controls on 39518bc87, and the required outside-sandbox
+LSan/i386 commands. The boot-171 replay uses its observed Secdrv counts
+(3C x5, 3D x5, 3E x1, 3F x42), followed by an explicitly synthetic CD class
+inventory. It does not claim that the unlogged request's code/order or its
+original input buffer can be recovered. Authentication on the original disc
+remains unqualified until the lead's next trial.
+
+Validation details from RequestValidateReadTocEx, RequestValidateRawRead and
+RequestHandleEjectionControl: a short TOC_EX or media-removal input maps
+STATUS_INFO_LENGTH_MISMATCH to ERROR_BAD_LENGTH (24); a short RAW_READ_INFO
+maps STATUS_BUFFER_TOO_SMALL to 122. Raw output smaller than count*2352 is
+an invalid parameter (87). These deliberately differ from the generic input
+parameter error and have independent host assertions.

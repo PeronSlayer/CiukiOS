@@ -23,6 +23,7 @@ SRC = ROOT / 'src/kernel'
 
 # class -> (file, lock expression as written in that file)
 OUTER = {
+    'cd-removal': ('drivers/media_cd.c', 'cd_removal_mutex'),
     'audio.service': ('audio/audio_dev.c', 'audio_lock.service'),
     'audio.control': ('audio/audio_dev.c', 'audio_lock.control'),
     'display.lease': ('core/display_present.c', 'lease_lock'),
