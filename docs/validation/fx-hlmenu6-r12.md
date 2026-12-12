@@ -9,8 +9,8 @@ Research checked 2026-12-12. Host evidence and the exact lead reruns are in
   `expose_window`: parent exposure is computed from the old visible region
   less the new visible region. A child obscured by another opaque sibling
   must not invalidate its parent's background on move/hide. CiukiOS used its
-  entire old bounding rectangle. Clip that rectangle by the parent and the
-  higher opaque siblings before computing parent exposure. Visible uncovered
+  entire old bounding rectangle. Clip that rectangle by the parent and, only
+  with WS_CLIPSIBLINGS, higher opaque siblings before computing parent exposure. Visible uncovered
   areas still invalidate the parent and the intersecting children.
 - The same file, `validate_parents` (1462-1493), removes a child's painted
   region from pending ancestor regions. `get_window_update_flags`

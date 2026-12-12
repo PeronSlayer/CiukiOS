@@ -1486,7 +1486,7 @@ static void flush(BOOL force) {
       for (UINT j = sent; j < w->damage.n; j++)
         w->damage.r[j - sent] = w->damage.r[j];
       w->damage.n -= sent;
-      if (!w->damage.n && !u32_display_leased()) u32_paint_page_end(w,1);
+      if (!w->damage.n) u32_paint_page_desktop(w);
     }
   }
   if (any)

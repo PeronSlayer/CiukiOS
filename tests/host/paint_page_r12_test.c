@@ -36,8 +36,16 @@ void w32_log(const char *format,...) {
     va_list ap;va_start(ap,format);int n=vsnprintf(last,sizeof(last),format,ap);va_end(ap);
     assert(n>0 && (unsigned)n<sizeof(last));records++;
 }
+#ifdef ROUND13_TEST
+static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {(void)t;(void)a;}
+static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,struct ciuki_w32_diagnostic *a) {
+    (void)t;(void)s;(void)a;
+}
+static int (*play_runtime_diagnostic)(struct process *,const char *,uint32_t *);
+#endif
 #include "paint_page_production.inc"
-int main(void) {
+int main(int argc,char **argv) {
+    (void)argc;(void)argv;
     struct w32_process wp={.diagnostics=&state};
     struct process process={.pid=31,.w32=&wp,.state=PROC_LIVE,.w32_peb=0x1000};
     struct task task={.blocked_ticks=10};
@@ -55,19 +63,45 @@ int main(void) {
     assert(!w32_profile_resolve(31,0x77000000,module,&base));
     process.state=PROC_STOPPING;assert(!w32_profile_resolve(31,0x76012044,module,&base));process.state=PROC_LIVE;
     assert(!w32_profile_resolve(32,0x76012044,module,&base));
+#ifdef ROUND13_TEST
+    if (argc>1 && !strcmp(argv[1],"modules")) {
+        struct ciuki_w32_diagnostic changed={.kind=1};
+        strcpy((char *)changed.payload,"module-map check=changed module=ntdll.dll");
+        /* A DLL inserted at its preferred base, then removed and replaced
+         * at that same address. Existing cache is deliberately populated. */
+        row[6]=0x77000000;memcpy(memory+node,row,sizeof(row));
+        const char *names[]={"render.dll","new ui.dll"};
+        const char *display_names[]={"render.dll","new_ui.dll"};
+        for (unsigned cycle=0;cycle<2;cycle++) {
+            for (unsigned i=0;i<10;i++) {uint16_t ch=(uint8_t)names[cycle][i];memcpy(memory+0x1300+2*i,&ch,2);}
+            memcpy(memory+head,&node,4);w32_diagnostic_record(&thread,&changed);
+            assert(w32_profile_resolve(31,0x77012044,module,&base) && !strcmp(module,display_names[cycle]));
+            memcpy(memory+head,&head,4);w32_diagnostic_record(&thread,&changed);
+            assert(!w32_profile_resolve(31,0x77012044,module,&base));
+        }
+        w32_free(state.profile_modules,sizeof(*state.profile_modules));
+        puts("PASS fx-hlmenu6 r13 module insert/remove/address reuse refresh the populated sampler map");return 0;
+    }
+#endif
     struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
-    struct ciuki_w32_paint q={.action=CIUKI_W32_PAINT_BEGIN,.hwnd=72709};
+    struct ciuki_w32_paint q={.action=CIUKI_W32_PAINT_BEGIN,.hwnd=72709,.owner_tid=93};
     memcpy(a.payload,&q,sizeof(q));
     assert(!w32_record_validate(&a,sizeof(a),true));
     a.payload[sizeof(q)]=1;assert(w32_record_validate(&a,sizeof(a),true));a.payload[sizeof(q)]=0;
     struct ciuki_w32_paint invalid=q;invalid.action=0;memcpy(a.payload,&invalid,sizeof(invalid));
     assert(w32_record_validate(&a,sizeof(a),true));memcpy(a.payload,&q,sizeof(q));
+    struct task worker_task={.blocked_ticks=900};
+    struct proc_thread foreign=thread;foreign.tid=94;foreign.task=&worker_task;
+#ifdef ROUND13_TEST
+    paint_record(&foreign,&a); /* worker invalidates; thread 93 paints */
+#else
     paint_record(&thread,&a);
+#endif
     task.blocked_ticks=20;
     w32_paint_blocked(&thread,W32_WORD,0,4);
     w32_paint_blocked(&thread,0x80000000u,CIUKI_SYS_CHANNEL_RECV,3);
-    struct proc_thread foreign=thread;foreign.tid=94;
     w32_paint_blocked(&foreign,W32_WORD,0,99);
+    w32_paint_vram(&foreign,999);
     w32_paint_vram(&thread,64);
     g_ticks=10;task.blocked_open=true;task.blocked_since=7;
     q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=32;q.erase_count=1;q.paint_count=9;q.draw_count=9;q.hold_ms=17;

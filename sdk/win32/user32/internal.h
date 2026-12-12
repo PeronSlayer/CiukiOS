@@ -152,6 +152,8 @@ struct u32_window {
   DWORD paint_exposed_at, paint_published_at, paint_metric_depth, paint_metric_epoch;
   uint64_t paint_read_start;
   BOOL paint_measuring;
+  struct u32_region paint_present_pending; /* this page's queued lease damage, screen coordinates */
+  DWORD paint_stage_epoch, paint_desktop_epoch;
   DWORD paint_hold_at;
   DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
   BOOL paint_hold_timed_out; /* an individual stall occurred in this update; telemetry only */
@@ -727,6 +729,8 @@ BOOL u32_display_primary(const struct u32_window *root);
 void u32_paint_page_begin(struct u32_window *);
 void u32_paint_page_invalidate(HWND, DWORD);
 void u32_paint_page_end(struct u32_window *, BOOL);
+void u32_paint_page_desktop(struct u32_window *);
+BOOL u32_display_desktop_composing(void);
 DWORD u32_paint_page_message(HWND, UINT, DWORD, BOOL, DWORD);
 void u32_paint_page_hold(struct u32_window *, DWORD);
 uint64_t u32_display_read_bytes(void);
@@ -979,8 +983,8 @@ BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send n
 /* fx-glwindow (paint.c): the GL window's GPU region. */
 int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out);
 /* Wine 10.0 server/window.c expose_window uses the OLD visible region,
- * not the child's bounding rectangle. A child behind an opaque sibling
- * exposes no parent pixels. Keep exact pieces; overflow conservatively
+ * not the child's bounding rectangle. Only WS_CLIPSIBLINGS excludes higher
+ * opaque siblings: an unclipped child can draw over them. Keep exact pieces; overflow conservatively
  * repaints, rather than losing a real exposure. */
 static inline struct u32_region u32_child_old_visible(struct u32_window *w, RECT old) {
   struct u32_region exposed={0};
@@ -990,6 +994,7 @@ static inline struct u32_region u32_child_old_visible(struct u32_window *w, RECT
   GetClientRect(p->handle,&client);
   if (!IntersectRect(&old,&old,&client)) return exposed;
   exposed.n=1;exposed.r[0]=old;
+  if (!(w->style&WS_CLIPSIBLINGS)) return exposed;
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *s=&u32_windows[i];
     if (!s->handle || s==w || s->parent!=w->parent || s->z<=w->z ||

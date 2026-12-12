@@ -1378,6 +1378,7 @@ static BOOL primary_stage(void *opaque) {
   struct u32_surface front = screen_surface(gdi.pixels);
   if (!u32_gdi->copy(&primary, &front, area))
     return 0;
+  if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
   /* fx-hlblack: SHOW presents the resident front, which holds only what was
    * written to it. A back-buffered primary is RAM: its damage is uploaded
    * (the WRITE gdi_compose uses for a window without resident storage)
@@ -1505,6 +1506,7 @@ static BOOL desktop_composes(void) {
   }
   return gdi.composed;
 }
+BOOL u32_display_desktop_composing(void) {return gdi.composed;}
 static void back_free(void) {
   u32_free(gdi.back);
   gdi.back = 0;
@@ -1931,8 +1933,13 @@ void u32_display_gdi_damage(struct u32_window *root, RECT r) {
   OffsetRect(&r, o.x, o.y);
   RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
   const struct u32_region *shown = uncovered(root, r); /* fx-hltrain round 2 */
-  for (UINT i = 0; i < shown->n; i++)
+  for (UINT i = 0; i < shown->n; i++) {
     gdi_dirty(shown->r[i], inside);
+    if (root->paint_measuring) u32_region_add(&root->paint_present_pending,shown->r[i]);
+  }
+  /* A reentrant flush during a paced submit queued a newer version. That
+   * version has not been staged by the in-flight call. */
+  root->paint_stage_epoch=0;
 }
 static BOOL app_frames(void) {
   return gdi.token && __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
@@ -2199,6 +2206,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
         }
         return;
       }
+      if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
       continue;
     }
     LONG count = cut.right - cut.left;
@@ -2248,6 +2256,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
           .address=U32_PTR(gdi.pixels+(DWORD)cut.top*gdi.pitch+(DWORD)cut.left*bytes),.pitch=gdi.pitch};
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
     }
+    if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
     } /* piece */
   }
 }
@@ -2349,11 +2358,28 @@ static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
   gdi.retry = 1;
   gdi.retry_at = u32_ticks() + GDI_RETRY_MS;
 }
-static void gdi_presented(void) {
+static void gdi_stage_reset(void) {
+  for (UINT i=0;i<u32_window_end;i++) u32_windows[i].paint_stage_epoch=0;
+}
+static void gdi_presented(RECT area) {
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
-    if (w->handle && !w->parent && w->paint_measuring &&
-        u32_paintable(w) && u32_paint_tree_ready(w,u32_ticks())) u32_paint_page_end(w,1);
+    if (!w->handle || w->parent || !w->paint_measuring ||
+        w->paint_stage_epoch!=w->paint_metric_epoch) continue;
+    /* A successful FRAME/SHOW acknowledges only this snapshot's copied
+     * roots and rectangles. Other queued rectangles, including a failed
+     * next submit, continue to own their page's publication time. */
+    RECT visible,screen={0,0,(LONG)gdi.width,(LONG)gdi.height};
+    if (!drawn_rect(w,&visible) || !IntersectRect(&visible,&visible,&screen)) continue;
+    UINT kept=0;
+    for (UINT j=0;j<w->paint_present_pending.n;j++) {
+      RECT r;
+      if (IntersectRect(&r,&w->paint_present_pending.r[j],&visible)) w->paint_present_pending.r[kept++]=r;
+    }
+    w->paint_present_pending.n=kept; /* offscreen/old placement pixels cannot be published here */
+    (void)u32_region_sub_exact(&w->paint_present_pending,area);
+    if (!w->paint_present_pending.n && !w->damage.n && u32_paintable(w) &&
+        u32_paint_tree_ready(w,u32_ticks())) u32_paint_page_end(w,1);
   }
   gdi.resident_recoveries = 0;
   gdi.failures = 0;
@@ -2369,6 +2395,7 @@ static void gdi_present_independent(BOOL app) {
   if (app || gdi.full || primary_root || gdi.resident_lost || !gdi.n ||
       (gdi.retry && (int32_t)(u32_ticks()-gdi.retry_at)<0)) return;
   DWORD token=gdi.token,generation=gdi.generation;
+  gdi_stage_reset();
   DWORD now=u32_ticks();
   RECT update={0};
   struct u32_region pending={.n=gdi.n};
@@ -2422,7 +2449,7 @@ static void gdi_present_independent(BOOL app) {
     for(UINT i=0;i<before.n;i++) gdi_dirty(before.r[i],screen);
     gdi_refused(e,1,app);return;
   }
-  gdi_presented();
+  gdi_presented(update);
 }
 /* A selected GL pixel format is already a rendering target before its ICD
  * has produced a frame. Do not substitute the unrendered GDI backing store
@@ -2521,7 +2548,17 @@ void u32_display_gdi_present(void) {
     if (!desktop_composes()) gdi_present_independent(app);
     return;
   }
-  if (desktop_composes()) return; /* fx-hlblack2: the desktop shows the window surfaces */
+  if (desktop_composes()) {
+    /* The damage flush may have preceded the composition probe. Complete
+     * only pages whose completed shared surface the desktop acknowledged. */
+    for (UINT i=0;i<u32_window_end;i++) {
+      struct u32_window *w=&u32_windows[i];
+      if (w->handle && !w->parent && w->paint_measuring &&
+          w->paint_desktop_epoch==w->paint_metric_epoch && !w->damage.n &&
+          u32_paint_tree_ready(w,u32_ticks())) u32_paint_page_end(w,1);
+    }
+    return;
+  }
   if (!resident_begin() && gdi.resident_id) return;
   if (gdi.resident_lost && !resident_recover()) return;
   if (gdi.resident_fresh) {
@@ -2539,6 +2576,7 @@ void u32_display_gdi_present(void) {
     /* A completed GDI update is already the program's picture. */
     if (!gdi.damaged)
       return;
+    gdi_stage_reset();
     if (primary_root) {
       int staged=primary_swap(&screen);
       if (staged<0 || (!staged && !primary_leave())) return;
@@ -2549,7 +2587,7 @@ void u32_display_gdi_present(void) {
       gdi_refused(e, 0, 0);
       return;
     }
-    gdi_presented();
+    gdi_presented(screen);
     gdi.full = 0;
     gdi.n = 0;
     gdi.damaged = 0;
@@ -2579,6 +2617,7 @@ void u32_display_gdi_present(void) {
      * GDI's, and one no window covers is black, as in the complete
      * composition (an exposed area nothing covers any more). */
     gdi.compose_primary=0;
+    gdi_stage_reset();
     int staged=primary_root ? primary_swap(&r) : gdi_compose(r,!app,0);
     if (!staged && primary_root && primary_leave()) staged=gdi_compose(r,!app,0);
     if (staged<=0) {
@@ -2601,7 +2640,7 @@ void u32_display_gdi_present(void) {
       gdi_refused(e, 1, app);
       return;
     }
-    gdi_presented();
+    gdi_presented(r);
   }
   if (!gdi.n)
     gdi.damaged = 0;

@@ -12694,6 +12694,12 @@ struct ciuki_w32_paint {
     uint32_t invalidations;
     uint32_t first_caller;
     uint32_t last_caller;
+    uint32_t owner_tid;
+```
+
+BEGIN: GUI owner, independent of the invalidating caller
+
+```c
 };
 
 

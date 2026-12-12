@@ -515,10 +515,12 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     uint32_t f=irq_save();
     struct w32_paint_slot *p=w32_paint_find(s->paints,q.hwnd);
     if (q.action==CIUKI_W32_PAINT_BEGIN) {
+        struct proc_thread *owner=proc_thread_find(t->process,q.owner_tid);
+        if (!owner || !owner->task) {irq_restore(f);return;}
         if (!p) p=w32_paint_find(s->paints,0);
-        if (p) *p=(struct w32_paint_slot){.hwnd=q.hwnd,.tid=t->tid,.start=g_ticks,
-            .blocked_start=t->task->blocked_ticks+
-                (t->task->blocked_open ? g_ticks-t->task->blocked_since : 0)};
+        if (p) *p=(struct w32_paint_slot){.hwnd=q.hwnd,.tid=owner->tid,.start=g_ticks,
+            .blocked_start=owner->task->blocked_ticks+
+                (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0)};
         else s->paint_dropped++;
         irq_restore(f);return;
     }
@@ -550,7 +552,7 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
     if(a->kind==CIUKI_W32_DIAG_PAINT){
         struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
         struct w32_diagnostic_state *s=diag_state(t->process);
-        paint_record(t,a); /* include an initial module-map page-in in this page's waits */
+        paint_record(t,a); /* begin attribution before an owner-thread module-map page-in */
         if(q.action==CIUKI_W32_PAINT_BEGIN && s &&
             (!s->profile_modules || !s->profile_modules->count))profile_refresh(t->process);
         return;
@@ -562,6 +564,11 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
     if(a->kind==CIUKI_W32_DIAG_UI){ui_record(t,s,a);return;}
     const char *p=(const char *)a->payload;
+    /* Loader list mutations, after insertion/removal and before any module
+     * can execute or its address be reused. Not deduplicated like demands. */
+    if(a->kind==1 && !strncmp(p,"module-map check=changed module=",32) && diag_token(p+32)) {
+        profile_refresh(t->process);return;
+    }
     if(a->kind==3){
         if(strncmp(p,"stub ",5)||!diag_token(p+5))return;
         for(struct w32_stub_record *r=s->stubs;r;r=r->next)if(!diag_cmp(r->name,p+5))return;

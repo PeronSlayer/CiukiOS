@@ -212,6 +212,11 @@ int gdi_resident_copy_written(struct w32_dib *d, const RECT *r,
   if (stored) *stored=result>0;
   return result;
 }
+/* Link-only adaptation: the old engine always synchronizes destination
+ * contents; preserve that behavior rather than adding the new shortcut. */
+int gdi_resident_overwrite(const struct w32_dib *s) {
+  return gdi_resident_read(s);
+}
 ''')
         base=build_fixture(OUT/'round5-user-base',substitute=old)
         for case in ('desktop-primary','desktop-native','desktop-ram','desktop-primary-stopped',

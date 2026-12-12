@@ -90,7 +90,7 @@ static void hm12_page(const char *which) {
     CHECK(hm12_last.erase_count==1 && hm12_last.paint_count==9 && hm12_last.draw_count==9);
   }
   if (!strcmp(which,"exposure")) {
-    HWND lower=CreateWindowExA(0,"STATIC","",WS_CHILD|WS_VISIBLE,300,200,40,40,root,0,0,0);CHECK(lower);
+    HWND lower=CreateWindowExA(0,"STATIC","",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,300,200,40,40,root,0,0,0);CHECK(lower);
     HWND cover=CreateWindowExA(0,"STATIC","",WS_CHILD|WS_VISIBLE,290,190,80,80,root,0,0,0);CHECK(cover);
     CHECK(SetWindowPos(cover,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
     gm_settle();ValidateRect(root,0);erases=hm12_erases;

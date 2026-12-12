@@ -4,6 +4,7 @@
 #include <w32/controls.h>
 /* Presenter substitutes have no resident storage or readbacks. */
 extern uint64_t u32_display_read_bytes(void) __attribute__((weak));
+extern BOOL u32_display_desktop_composing(void) __attribute__((weak));
 static uint64_t read_bytes(void) {return u32_display_read_bytes ? u32_display_read_bytes() : 0;}
 static void record(struct u32_window *w, DWORD action) {
   struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
@@ -16,7 +17,8 @@ static void record(struct u32_window *w, DWORD action) {
 void u32_paint_page_begin(struct u32_window *w) {
   if (!w || w->parent || !u32_display_leased()) return;
   if (!w->paint_measuring) {
-    w->paint_metrics=(struct ciuki_w32_paint){.hwnd=U32_PTR(w->handle)};
+    w->paint_metrics=(struct ciuki_w32_paint){.hwnd=U32_PTR(w->handle),.owner_tid=w->tid};
+    w->paint_present_pending.n=0;
     w->paint_exposed_at=u32_ticks();
     w->paint_read_start=read_bytes();
     w->paint_measuring=1;
@@ -24,6 +26,7 @@ void u32_paint_page_begin(struct u32_window *w) {
     record(w,CIUKI_W32_PAINT_BEGIN);
   }
   w->paint_published_at=0;
+  w->paint_stage_epoch=w->paint_desktop_epoch=0;
 }
 void u32_paint_page_invalidate(HWND h, DWORD caller) {
   struct u32_window *w=u32_window(h);
@@ -34,6 +37,12 @@ void u32_paint_page_invalidate(HWND h, DWORD caller) {
 }
 void u32_paint_page_hold(struct u32_window *w, DWORD ms) {
   if (w->paint_measuring) w->paint_metrics.hold_ms+=ms;
+}
+void u32_paint_page_desktop(struct u32_window *w) {
+  if (!w || !w->paint_measuring || w->damage.n) return;
+  w->paint_desktop_epoch=w->paint_metric_epoch;
+  if (!u32_display_leased() || (u32_display_desktop_composing && u32_display_desktop_composing()))
+    u32_paint_page_end(w,1);
 }
 void u32_paint_page_end(struct u32_window *w, BOOL published) {
   if (!w || !w->paint_measuring) return;

@@ -7606,8 +7606,9 @@ struct ciuki_w32_paint {
     uint32_t invalidations;
     uint32_t first_caller;
     uint32_t last_caller;
+    uint32_t owner_tid; /* BEGIN: GUI owner, independent of the invalidating caller */
 };
-_Static_assert(sizeof(struct ciuki_w32_paint) == 60, "paint payload size");
+_Static_assert(sizeof(struct ciuki_w32_paint) == 64, "paint payload size");
 
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;
