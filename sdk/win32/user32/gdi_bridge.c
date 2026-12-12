@@ -57,8 +57,15 @@ static struct {
   BOOL(W32API *bind_surface)(DWORD, const struct gdi_dib *);
   BOOL(W32API *move_surface)(const struct gdi_dib *, const struct gdi_dib *);
   BOOL(W32API *copy_surface)(const struct gdi_dib *, const struct gdi_dib *, const RECT *);
+  BOOL(W32API *surface_transaction)(BOOL (*)(void *), void *);
   BOOL(W32API *resident_surface)(const void *, u32_resident_call, void *);
 } g;
+/* Only USER-owned, non-dispatching staging actions enter here. Synthetic
+ * adapters without a GDI engine serialize their own drawing. The production
+ * adapter resolves this seam before it installs any window DC callbacks. */
+BOOL u32_gdi_transaction(BOOL (*action)(void *), void *opaque) {
+  return g.surface_transaction ? g.surface_transaction(action,opaque) : action(opaque);
+}
 /* fx-hlplay round 2: a USER surface as GDI's DIB layout (XRGB8888 window
  * surfaces, the RGB565 or, round 4, XRGB1555 screen surface of a 16-bit
  * lease). */
@@ -483,6 +490,7 @@ void u32_gdi_ensure(void) {
       return;                                                                  \
   } while (0)
   RESOLVE(surface_dc, "w32_gdi_surface_dc");
+  RESOLVE(surface_transaction, "w32_gdi_surface_transaction");
   RESOLVE(window_pixel_format, "w32_gdi_gl_window_format");
   RESOLVE(visible, "w32_gdi_set_visible_region");
   RESOLVE(rect_region, "CreateRectRgn");

@@ -612,6 +612,11 @@ BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_di
   }
   return 1;
 }
+/* USER owns its outer lock for this complete, non-dispatching action. */
+BOOL W32API w32_gdi_surface_transaction(BOOL (*action)(void *), void *opaque) {
+  GDI_GUARD;
+  return action ? action(opaque) : 0;
+}
 /* fx-hlplay round 3: the back-to-front copy of a double-buffered primary
  * surface. AREA of FROM is converted into TO (same size) under the GDI lock,
  * so a drawing thread's blit into FROM is wholly before or wholly after the

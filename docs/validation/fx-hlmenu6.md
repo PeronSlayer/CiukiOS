@@ -1,5 +1,64 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 7 publication transaction and retained-DC progress
+
+The publication invariant covers both damage and pixels: readiness harvest
+and the copy/compose of live pixels run under the same GDI drawing lock,
+with USER already owned. Drawing falls wholly before that harvest or after
+the staged picture. FRAME/SHOW waits remain outside that transaction.
+This applies to shared desktop snapshots, resident COPY/WRITE, RAM composition,
+buffered-primary swaps and backing retained after CDS(NULL). Native retirement
+keeps its existing unbound, frozen candidate. Retained window DC damage renews
+only its own window's progress, whether or not the DC has BeginPaint's flag;
+ReleaseDC and USER's CPU ScrollWindowEx move follow the same rule.
+Failed primary activation also returns its DCs to the original private
+source; it never uses the shared snapshot as a rollback destination.
+
+[Microsoft GetDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdc)
+permits drawing through common/private/class DCs and retaining private/class
+DCs. [BeginPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)
+describes the distinct update-region/erase transaction, rather than restricting
+all window drawing to its DC. Wine 10.0's
+[window_surface_flush](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L528-L583)
+locks a surface while collecting bounds and consuming pixels; its
+[idle surface flush](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L675-L694)
+covers output from held DCs. The owner's Windows 98 Resource Kit, chapter 28
+(`wrkc28_8.htm`, USER and Graphics Device Interface), supplies the Win32-thread
+queue and DIB-engine context. These support the synchronization and retained-DC
+decisions; the 200 ms no-progress bound remains CiukiOS policy.
+
+The [CDS(NULL) contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+and [Wine's mode application](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/sysparams.c#L3549-L3633)
+still govern immediate registry-mode restoration. Round 7 adds no mode delay.
+Evidence and exact lead rerun commands are recorded in
+`build/codex/hlmenu6-r7-report.md`.
+
+Round 7's ASan/UBSan fixture passes 25 groups, 556 schedules/cases (540
+generated), 4,288 desktop/scanout observations, zero premature pixels and
+zero black observations. All 25 groups reject `463d1ba1c` at a fixture
+assertion. There are 186 actual drawing-lock waits. The generator covers
+RAM, native offscreen and buffered-primary transports, normal publication,
+composition, post-handoff backing, common/private/class retained DCs,
+root/child painters, harvest/release orders and 199/200/201 ms boundaries.
+It separately verifies primary-activation rollback on an injected copy
+refusal. Stopped paints still escape at exactly 200 ms. The two simulated
+threads use the production GDI lock with opt-in fixture thread-id/wait
+services; all other fixtures retain native host thread/futex services.
+
+Command: `env ASAN_OPTIONS=detect_leaks=0 nice -n 19 timeout 900s python3 -B -m unittest tests.host.test_hlmenu6.Hlmenu6Tests.test_round7_user`
+(exit 0; 142.924 s). LeakSanitizer and the i386 H1 adapter remain explicit
+sandbox exclusions; the report supplies their outside-sandbox commands.
+
+All 92 earlier-round/broader verification jobs pass, including the 113,400
+Round 3–5 generated schedules, all 339 Round 6 schedules/cases, the full
+production USER fixture, GDI concurrency/resident/ROP/row-copy tests and its
+PE32 export/instruction audit. A separate fresh desktop replay build passes
+and is byte-identical to the cached fixture used in those jobs. The ABI
+section passes 5,545 target/native contract checks; its i386 runtime probe
+is blocked with status -31, so it uses the supported native fallback after
+compiling the i386 oracle. API generation and its consistency check pass.
+Exact commands, results and the remaining lead-only checks are in the report.
+
 ## Round 6 held DCs and harvest ordering
 
 The publication invariant also covers DCs acquired before lease activation:

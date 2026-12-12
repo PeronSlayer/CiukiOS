@@ -806,6 +806,15 @@ HDC W32API GetDCEx(HWND h, HRGN region, DWORD flags) {
       }
   return dc;
 }
+/* Progress belongs to the window whose DC drew, regardless of whether the
+ * DC came from BeginPaint or a retained GetDC/GetWindowDC/GetDCEx. */
+static void paint_progress(struct u32_window *root, HWND hwnd) {
+  DWORD progress=u32_ticks();
+  if (root->paint_hold_at) root->paint_progress_at=progress ? progress : 1u;
+  struct u32_window *painted=u32_window(hwnd);
+  if (painted && painted->paint_wait_at)
+    painted->paint_wait_progress_at=progress ? progress : 1u;
+}
 int W32API ReleaseDC(HWND h, HDC dc) {
   U32_GUARD;
   for (UINT i = 0; i < 64; i++)
@@ -836,13 +845,7 @@ int W32API ReleaseDC(HWND h, HDC dc) {
         root->dcs--;
       /* Completion renews only this window's deadline. A sibling's paint
        * cannot keep a stopped BeginPaint or another GUI thread waiting. */
-      if (root && dcs[i].paint && n) {
-        DWORD progress=u32_ticks();
-        if (root->paint_hold_at) root->paint_progress_at = progress ? progress : 1u;
-        struct u32_window *painted=u32_window(dcs[i].hwnd);
-        if (painted && painted->paint_wait_at)
-          painted->paint_wait_progress_at=progress ? progress : 1u;
-      }
+      if (root && n) paint_progress(root,dcs[i].hwnd);
       if (dcs[i].clip_region) {
         const struct u32_graphics *g = u32_graphics();
         if (g && g->delete_object) g->delete_object(U32_PTR(dcs[i].clip_region));
@@ -1157,13 +1160,7 @@ static BOOL harvest_held(struct u32_window *root) {
       u32_region_add(&root->damage, r[k]);
     /* A long WM_PAINT can complete several blits before EndPaint. Harvest
      * them into held damage, never the front, and renew only on new pixels. */
-    if (n && dcs[i].paint) {
-      DWORD progress=u32_ticks();
-      if (root->paint_hold_at) root->paint_progress_at=progress ? progress : 1u;
-      struct u32_window *painted=u32_window(dcs[i].hwnd);
-      if (painted && painted->paint_wait_at)
-        painted->paint_wait_progress_at=progress ? progress : 1u;
-    }
+    if (n) paint_progress(root,dcs[i].hwnd);
   }
   return all;
 }
@@ -1908,6 +1905,7 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
                   color);
       }
   }
+  if (!IsRectEmpty(&dest)) paint_progress(root,h);
   struct u32_region exposed = {.r = {area}, .n = 1};
   u32_region_sub(&exposed, dest);
   RECT box = {0};
