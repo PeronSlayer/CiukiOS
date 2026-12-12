@@ -307,7 +307,15 @@ bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t 
     return address >= CD_USER_BASE && bytes <= sizeof(cd_user) && address - CD_USER_BASE <= sizeof(cd_user) - bytes;
 }
 int px_error(int e) { if (e == -FS_EQUARANTINED || e == -FS_EUCLEAN || e == -FS_ELOOP) return -EIO; return e; }
-#include "../../src/kernel/drivers/media_cd.c"
+/* A missing class-lock service is an observable parent regression, not a
+ * link failure in source-revision controls. Production builds stay strong. */
+extern int media_cd_removal_devctl(struct process *, struct storage *, uint32_t, uint32_t, bool) __attribute__((weak));
+/* Regression controls select an unmodified historical driver without
+ * rewriting the fixture or the working tree's production source. */
+#ifndef ATA_MEDIA_CD_SOURCE
+#define ATA_MEDIA_CD_SOURCE "../../src/kernel/drivers/media_cd.c"
+#endif
+#include ATA_MEDIA_CD_SOURCE
 
 enum fault { GOOD, ERR, DF, BUSY, NO_DRQ, EXTRA_DRQ, NO_IRQ, BAD_IDENTIFY, BAD_FLUSH, SLOW_FLUSH, BAD_MULTIPLE,
              DMA_ERROR, DMA_ACTIVE, DMA_NO_BM_IRQ, DMA_MODE_ERROR, DMA_STUCK_MASTER, DMA_ERROR_NO_IRQ };
@@ -1731,6 +1739,10 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strncmp(argv[1],"r19-",4)) {
+            test_media_cd_r19(argv[1]+4);
+            return failures ? 1 : 0;
+        }
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strcmp(argv[1],"ataerr"))test_ataerr();
         else if(!strcmp(argv[1],"pccard"))test_pccard_hotplug();   /* fx-cardbus round 2 */

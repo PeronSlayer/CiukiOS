@@ -7,6 +7,10 @@ BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
 static unsigned cd_packets, cd_reads, cd_raw, cd_toc, cd_config;
 static unsigned sense_key, sense_asc, short_reply, overrun_reply, wrong_block;
 static int native_failure;
+static unsigned adapter_dma, legacy_drive, writable_medium, empty_tray;
+static unsigned close_on_packet, close_opcode, operation_was_pinned;
+static HANDLE closing_handle, reopened_handle;
+static unsigned info_queries;
 static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
@@ -14,7 +18,16 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   CHECK(r->buffer_bytes<=65536 && !r->direction && !r->timeout_seconds);
   CHECK(!r->reserved && r->buffer==(uint32_t)(uintptr_t)buffer);
   memcpy(last_cdb,r->cdb,12);cd_packets++;
+  if(close_on_packet && r->cdb[0]==close_opcode) {
+    close_on_packet=0;
+    CHECK(CloseHandle(closing_handle));
+    reopened_handle=open_name("\\\\.\\E:",GENERIC_R);
+    CHECK(reopened_handle==closing_handle);
+    /* The admitted operation must hold a different live native file object. */
+    operation_was_pinned=fd_index(fd)>=0 && fd != k32_native_std(reopened_handle);
+  }
   if(native_failure)return native_failure;
+  if(empty_tray && (r->cdb[0]==0 || r->cdb[0]==0x25))return check_condition(r,2,0x3a,0,0);
   if(sense_key)return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,0,0);
   r->generation=9;r->done=0;r->status=0;r->overrun=overrun_reply;
   uint8_t *o=buffer;const uint8_t *c=r->cdb;
@@ -31,10 +44,18 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
     unsigned n=r->buffer_bytes<(unsigned)toc[1]+2?r->buffer_bytes:(unsigned)toc[1]+2;
     memcpy(o,toc,n);r->done=n;break;
   }
-  case 0x46:
+  case 0x46: {
     cd_config++;CHECK(((unsigned)c[7]<<8|c[8])==r->buffer_bytes);
-    CHECK(c[1]==1 && c[2]==0 && c[3]==0x1e);
-    CHECK(r->buffer_bytes==8);memset(o,0,8);o[3]=4;o[7]=8;r->done=8;break;
+    if(legacy_drive)return check_condition(r,5,0x20,0,0);
+    CHECK(r->buffer_bytes==8 || r->buffer_bytes==16);
+    memset(o,0,r->buffer_bytes);o[3]=4;o[7]=8;r->done=8;
+    if(c[1]==2) {
+      CHECK(!c[2]);
+      if(c[3]==0x20 && writable_medium){o[3]=12;o[9]=0x20;o[10]=1;o[11]=4;r->done=16;}
+      else CHECK(c[3]==0 || c[3]==0x20 || c[3]==0x21 || c[3]==0x26);
+    } else CHECK(c[1]==1 && c[2]==0 && c[3]==0x1e);
+    break;
+  }
   case 0x12: {
     uint8_t q[36]={5,0x80,5,0x32,31};memcpy(q+8,"REALFAKE",8);memcpy(q+16,"ACTUAL DRIVE    ",16);memcpy(q+32,"2.34",4);
     CHECK(c[4]==36 && r->buffer_bytes==36);memcpy(o,q,36);r->done=36;break;
@@ -46,6 +67,7 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
     else cd_reads++;
     if(!first_lba)first_lba=lba;last_lba=lba;
     CHECK(r->buffer_bytes==count*per);
+    if(lba>=DISC_SECTORS || count>DISC_SECTORS-lba)return check_condition(r,5,0x21,0,lba);
     for(unsigned i=0;i<r->buffer_bytes;i++)o[i]=(uint8_t)(lba+i/ per+3*i);
     r->done=r->buffer_bytes;break;
   }
@@ -54,6 +76,11 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   }
   if(short_reply && r->done)r->done--;
   return 0;
+}
+/* Adapter mode is a kernel fact, not a result of INQUIRY. */
+int32_t k32_cdrom_info_fake(struct ciuki_media_cd_info *r) {
+  CHECK(r->version==1 && r->size==76 && r->slot==1);
+  info_queries++;r->capabilities=adapter_dma?64u:0;return 0;
 }
 static uint8_t q[32],out[150000];
 static DWORD completed;
@@ -113,7 +140,7 @@ static void all_ioctls(void){
     if(n==32)CHECK(rd32(out+24)==12000*2048);
     rejected(geometry[i],0,0,out,n-1,122);
   }
-  CHECK(control(0x2d0c04,0,0,out,40)&&completed==40&&rd32(out)==2&&rd32(out+4)==1);
+  CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out)==2&&rd32(out+4)==2);
   CHECK(rd32(out+16)==0x33&&rd32(out+28)==2048&&rd32(out+36)==0x80000004);
   rejected(0x2d0c04,0,0,out,39,122);
   CHECK(control(0x2d1080,0,0,out,12)&&completed==12&&rd32(out)==2&&!rd32(out+4)&&rd32(out+8)==0xffffffff);
@@ -155,7 +182,7 @@ static void reads_and_errors(void){
   CHECK(ReadFile(copy,out,2048,&n,0)&&n==2048&&out[0]==49);
   CHECK(SetFilePointerEx(copy,0,&pos,1)&&pos==50*2048);
   OVERLAPPED ov={.offset=16*2048};CHECK(ReadFile(cd,out,2048,&n,&ov)&&n==2048&&ov.internal_high==2048);
-  CHECK(SetFilePointerEx(cd,0,&pos,1)&&pos==50*2048);
+  CHECK(SetFilePointerEx(cd,0,&pos,1)&&pos==17*2048);
   expect_error(ReadFile(cd,out,2047,&n,0),87);CHECK(!n);
   expect_error(ReadFile(cd,readonly_page,2048,&n,0),998);
   expect_error(SetFilePointerEx(cd,1,&pos,0),87);expect_error(SetFilePointerEx(cd,-2048,&pos,0),87);
@@ -189,4 +216,65 @@ static void volume_identity(void){
   v=(struct ciuki_w32_disk_info){.type=3,.serial=0x12345678,.max_component=255};
   k32_ntdev_volume(&v);CHECK(v.serial==0x12345678&&v.max_component==255);
 }
-int main(void){volume_identity();boot171_prefix();all_ioctls();reads_and_errors();CHECK(cd_toc&&cd_config&&cd_reads&&cd_raw);return 0;}
+static void r19_case(const char *name) {
+  process(5,1);cd=open_name("\\\\.\\E:",GENERIC_R);CHECK(cd!=K32_INVALID);
+  DWORD n;int64_t pos;
+  if(!strcmp(name,"lifetime-read") || !strcmp(name,"lifetime-seek")) {
+    closing_handle=cd;close_on_packet=1;
+    close_opcode=!strcmp(name,"lifetime-read")?0x28:0x25;
+    if(close_opcode==0x28)CHECK(ReadFile(cd,out,65536+2048,&n,0)&&n==65536+2048);
+    else CHECK(SetFilePointerEx(cd,-2048,&pos,2)&&pos==11999*2048);
+    CHECK(!close_on_packet && reopened_handle==cd && operation_was_pinned);
+    CHECK(SetFilePointerEx(reopened_handle,0,&pos,1)&&pos==0);
+    CHECK(CloseHandle(reopened_handle));
+  } else if(!strcmp(name,"offset")) {
+    CHECK(SetFilePointerEx(cd,50*2048,&pos,0));
+    HANDLE copy;CHECK(k32_native_duplicate(cd,&copy,0,0));
+    OVERLAPPED ov={.offset=16*2048,.event=EVENT_HANDLE};
+    CHECK(ReadFile(copy,out,2048,&n,&ov)&&n==2048&&ov.internal_high==2048);
+    CHECK(ov.offset==16*2048&&!ov.offset_high&&ov.event==EVENT_HANDLE);
+    CHECK(SetFilePointerEx(cd,0,&pos,1)&&pos==17*2048);
+    CHECK(ReadFile(cd,out,2048,&n,0)&&last_lba==17);
+    CHECK(CloseHandle(cd)&&CloseHandle(copy));
+    cd=CreateFileA("\\\\.\\E:",GENERIC_R,3,0,3,0x40000000u,0);CHECK(cd!=K32_INVALID);
+    CHECK(SetFilePointerEx(cd,50*2048,&pos,0));
+    ov=(OVERLAPPED){.offset=16*2048};CHECK(ReadFile(cd,out,2048,&n,&ov)&&last_lba==16);
+    CHECK(SetFilePointerEx(cd,0,&pos,1)&&pos==50*2048);
+    expect_error(ReadFile(cd,out,2048,&n,0),87);CHECK(!n);
+    CHECK(CloseHandle(cd));
+  } else if(!strcmp(name,"raw-bounds")) {
+    memset(q,0,16);wr32(q,12000*2048);wr32(q+8,1);
+    unsigned before=cd_raw;expect_error(control(0x2403e,q,16,out,2352),87);CHECK(!completed&&cd_raw==before);
+    wr32(q,11999*2048);wr32(q+8,2);expect_error(control(0x2403e,q,16,out,4704),87);CHECK(cd_raw==before);
+    wr32(q+8,1);CHECK(control(0x2403e,q,16,out,2352)&&completed==2352&&last_lba==11999);
+    CHECK(CloseHandle(cd));
+  } else if(!strcmp(name,"media-types")) {
+    empty_tray=1;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(rd32(out+16)==0x33&&rd32(out+48)==11);
+    CHECK(rd32(out+36)==4&&rd32(out+68)==8&&!rd32(out+8)&&!rd32(out+28));
+    empty_tray=0;
+    CHECK(control(0x2d0c04,0,0,out,72)&&rd32(out+36)==0x80000004&&rd32(out+68)==8);
+    writable_medium=1;
+    CHECK(control(0x2d0c04,0,0,out,72)&&rd32(out+36)==4&&rd32(out+68)==0x80000008);
+    writable_medium=0;legacy_drive=1;empty_tray=1;
+    CHECK(control(0x2d0c04,0,0,out,40)&&completed==40&&rd32(out+4)==1&&rd32(out+36)==4);
+    CHECK(CloseHandle(cd));
+  } else if(!strcmp(name,"adapter")) {
+    memset(q,0,12);wr32(q,1);
+    for(adapter_dma=0;adapter_dma<2;adapter_dma++) {
+      CHECK(control(0x2d1400,q,12,out,32)&&completed==32&&out[20]==!adapter_dma);
+      CHECK(rd32(out+8)==65536&&out[24]==2);
+    }
+    CHECK(info_queries==2&&CloseHandle(cd));
+  } else if(!strcmp(name,"configuration")) {
+    memset(q,0,16);wr32(q,0x1e);wr32(q+4,1);
+    rejected(0x24058,q,16,out,65536,1784);
+    CHECK(control(0x24058,q,16,out,8)&&completed==8&&CloseHandle(cd));
+  } else CHECK(0);
+  CHECK(!live);printf("PASS R19 %s\n",name);
+}
+int main(int argc,char **argv){
+  if(argc==2){r19_case(argv[1]);return 0;}
+  volume_identity();boot171_prefix();all_ioctls();reads_and_errors();CHECK(cd_toc&&cd_config&&cd_reads&&cd_raw);return 0;
+}

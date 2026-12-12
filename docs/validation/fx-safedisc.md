@@ -3319,3 +3319,113 @@ STATUS_INFO_LENGTH_MISMATCH to ERROR_BAD_LENGTH (24); a short RAW_READ_INFO
 maps STATUS_BUFFER_TOO_SMALL to 122. Raw output smaller than count*2352 is
 an invalid parameter (87). These deliberately differ from the generic input
 parameter error and have independent host assertions.
+
+## Round 19: review corrections (design before implementation)
+
+The Round 18 review found lifetime and XP class-interface defects. This
+round keeps the existing security policy and drive-backed packet interface.
+
+Sources consulted for the correction:
+
+- [Microsoft ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile),
+  synchronous/asynchronous handle rules: an explicit OVERLAPPED offset on a
+  synchronous handle still updates its file position. An asynchronous
+  handle requires OVERLAPPED and does not use/update that position. The
+  offset fields identify the request; they are not a returned file cursor
+  (also [OVERLAPPED](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
+  and [NtReadFile](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntreadfile)).
+- [Microsoft MEDIA_REMOVAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_media_removal)
+  specifies a physical-device count, independent of the inserted medium.
+  [Microsoft classpnp class.c, retrieved main (1991–2010 copyright)](https://raw.githubusercontent.com/microsoft/Windows-driver-samples/main/storage/class/classpnp/src/class.c)
+  distinguishes simple MEDIA_REMOVAL locks from file-object protected
+  EJECTION_CONTROL locks. Neither is reset by a media-generation notice.
+  This round corrects the simple count, without adding EJECTION_CONTROL.
+- [Microsoft GET_MEDIA_TYPES_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_media_types_ex)
+  describes supported types, not just inserted-media geometry.
+  [Microsoft KB Q305184, 2002 EnumCD sample (archived)](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/305/184.HTM)
+  explicitly covers the XP DDK and distinguishes this query from detailed
+  drive capabilities. [ReactOS Microsoft-derived cdrom/ioctl.c, retrieved master](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  RequestHandleGetMediaTypeEx, reports CD_ROM plus RemovableMedia for MMC;
+  TEST UNIT READY failure only clears the mounted indication. MMC and
+  current writable features must be obtained from real GET CONFIGURATION
+  replies; geometry, when available, comes from READ CAPACITY. This is a
+  later WDF reference, not a verified XP DDK source revision; the Round 18
+  historical-source qualification remains explicit.
+- The same class source's RequestValidateRawRead rejects the cooked-byte
+  end offset beyond PartitionLength before READ CD.
+- [Microsoft adapter descriptor](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ns-ntddstor-_storage_adapter_descriptor)
+  defines AdapterUsesPio. The repository's ata.c packet_uses_dma admits
+  READ(10)/READ CD when dma_enabled and the channel DMA backend are set.
+  Publish that live state as an additive MEDIA_CD_INFO capability bit;
+  retain its record size and every field offset.
+- [Microsoft GET_CONFIGURATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_get_configuration)
+  specifies STATUS_INVALID_BUFFER_SIZE above 65535 output bytes;
+  [Wine 10.0 error mapping](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/error.h)
+  maps it to ERROR_INVALID_USER_BUFFER (1784).
+
+Lifetime decision: under a short descriptor-table lock, acquire a cursor
+reference and duplicate the native descriptor for each active CD operation.
+Release the table lock before disk I/O or waiting for the shared cursor.
+Close detaches only its handle reference; reads, seeks and IOCTLs retain
+their original slot, access, open flags and native file object even if the
+public descriptor is closed and reused. All error paths release both pins.
+No additional panic path or authentication result is introduced.
+
+Tests will isolate each review regression, exercise production API bodies
+for CreateProcessA/W, FreeLibrary and ExitProcess, and record unchanged-test
+controls against both the Round 18 head and its parent. Secdrv replay is an
+existing regression suite, not evidence of a new CD fix.
+
+### Round 19 implementation evidence and qualifications
+
+This section supersedes Round 18's statements that media generation resets
+class locks, that the adapter is always PIO, that GET_MEDIA_TYPES_EX is only
+inserted-media geometry, and that every OVERLAPPED read leaves the file
+cursor unchanged.
+
+- Every active CD read, seek and IOCTL holds a cursor reference and an
+  atomic F_DUPFD_CLOEXEC native-description pin. The table lock does not
+  span disk I/O. Duplicates share the immutable slot/access/open flags and
+  the synchronous cursor. A deterministic close/reopen at the packet
+  boundary reproduces both old read/seek use-after-frees under ASan.
+- MEDIA_REMOVAL keeps its physical-device count across UNIT ATTENTION
+  generation advances; failed PREVENT/ALLOW transitions retain the count.
+  This is the simple physical count from the cited contract, distinct
+  from EJECTION_CONTROL's protected per-file count.
+- Synchronous explicit-offset reads set the shared cursor to offset plus
+  bytes read. Asynchronous handles require OVERLAPPED and leave the cursor
+  unchanged. OVERLAPPED offset fields remain the caller's input; the
+  dedicated OVERLAPPED contract explicitly says the system does not modify
+  them, resolving the ambiguous wording on the ReadFile page.
+- RAW_READ obtains real capacity and rejects an out-of-range cooked-byte
+  extent with error 87 before READ CD. GET_MEDIA_TYPES_EX probes real MMC
+  configuration and readiness, reports both class media entries on MMC
+  drives, and clears mounted flags for an empty tray. No sector contents
+  are reconstructed. The mounted writable entry is selected from current
+  drive feature descriptors (random/incremental/restricted writable).
+- The kernel publishes live block-read DMA admission through
+  CIUKI_CD_CAP_PACKET_DMA=64 in the existing MEDIA_CD_INFO capability word.
+  Record sizes and offsets stay fixed; the ABI oracle and generated API
+  reference include the new constant. GET_CONFIGURATION output above
+  65535 bytes now returns 1784.
+- Seven independently selectable CD regression cases fail on both
+  e2a30c3f0 and 39518bc87 with unchanged fixtures. Kernel mode/count cases
+  fail on e2a30c3f0; the older parent lacks the class-lock service and DMA
+  reporting. Four production API-boundary cases pass on Round 18 and fail
+  on 39518bc87. Removing each production checkpoint call site independently
+  also fails the relevant case (CreateProcessW delegates through A).
+
+The implementation takes one temporary native descriptor per active CD
+operation; descriptor/allocation failure is returned to the caller, with
+all references released. This trades an additional descriptor for retaining
+both kernel and SDK file-object lifetime without extending the native ABI.
+
+Host ASan/UBSan checks used detect_leaks=0 under the owner's sandbox
+exception. The full loader-store fixture build reaches the 32-bit Open
+Watcom wcl tool and receives SIGSYS under seccomp; the separate 12-case
+kernel-loader H0 subset passes. LSan, i386/H1 execution and that compiler
+build remain outside-sandbox qualifications, with exact commands in
+build/codex/safedisc-r19-report.md. These results do not establish original
+GTA III disc authentication or resolve its FEEDFACE exit. The exact XP DDK
+source revision and the title's actual CD request inventory remain the
+Round 18 research/trial qualifications.

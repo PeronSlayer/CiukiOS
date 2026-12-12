@@ -4423,6 +4423,12 @@ byte 7 bit 0
 
 page 2Ah was read; without it the bits are unknown
 
+```c
+#define CIUKI_CD_CAP_PACKET_DMA 64u
+```
+
+live driver: block READ(10)/READ CD can use DMA, independent of page 2Ah
+
 MEDIA_CD_POSITION.audio_status (READ SUB-CHANNEL header, MMC-3 Table 219)
 
 ```c

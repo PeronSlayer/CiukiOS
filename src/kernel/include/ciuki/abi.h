@@ -3020,6 +3020,7 @@ _Static_assert(sizeof(struct ciuki_media_remove) == 16, "media removal ABI");
 #define CIUKI_CD_CAP_EJECT 8u           /* byte 6 bit 3: eject through START STOP UNIT LoEj */
 #define CIUKI_CD_CAP_SEPARATE_VOLUME 16u /* byte 7 bit 0 */
 #define CIUKI_CD_CAP_REPORTED 32u       /* page 2Ah was read; without it the bits are unknown */
+#define CIUKI_CD_CAP_PACKET_DMA 64u     /* live driver: block READ(10)/READ CD can use DMA, independent of page 2Ah */
 /* MEDIA_CD_POSITION.audio_status (READ SUB-CHANNEL header, MMC-3 Table 219) */
 #define CIUKI_CD_AUDIO_INVALID 0x00u
 #define CIUKI_CD_AUDIO_PLAYING 0x11u

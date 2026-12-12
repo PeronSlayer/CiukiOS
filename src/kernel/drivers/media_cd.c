@@ -78,6 +78,9 @@ static int cd_info(struct storage *s, uint32_t address, uint32_t bytes)
             (d->cd_caps[6] & 8 ? CIUKI_CD_CAP_EJECT : 0) | (d->cd_caps[7] & 1 ? CIUKI_CD_CAP_SEPARATE_VOLUME : 0);
         r.volume_levels = (uint32_t)d->cd_caps[10] << 8 | d->cd_caps[11];
     }
+    /* Same live admission state as ata.c:packet_uses_dma. Small/control
+     * packets still use PIO; this describes the adapter's block-read path. */
+    if (d->dma_enabled && d->channel->dma.ops) r.capabilities |= CIUKI_CD_CAP_PACKET_DMA;
     return copy_to_user(address, &r, sizeof(r));
 }
 static int cd_toc(struct storage *s, uint32_t address, uint32_t bytes)
@@ -134,7 +137,7 @@ static int cd_read_audio(struct process *p, struct storage *s, uint32_t address,
  * SPTI's literal PREVENT/ALLOW command. Outer mutex precedes ATA admission;
  * neither user-copy nor filesystem locks span the command. */
 static struct kmutex cd_removal_mutex = KMUTEX_CLASS("cd-removal", KMUTEX_LEVEL_OUTER);
-static struct { struct ata_device *device; uint32_t generation, count; } cd_removal[STORAGE_DISKS];
+static struct { struct ata_device *device; uint32_t count; } cd_removal[STORAGE_DISKS];
 int media_cd_removal_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin)
 {
     (void)p;
@@ -146,8 +149,10 @@ int media_cd_removal_devctl(struct process *p, struct storage *s, uint32_t addre
     kmutex_lock(&cd_removal_mutex);
     uint32_t generation=d->block.media_generation;
     if(r.generation && r.generation!=generation){kmutex_unlock(&cd_removal_mutex);return -EAGAIN;}
-    if(cd_removal[r.slot].device!=d || cd_removal[r.slot].generation!=generation){
-        cd_removal[r.slot].device=d;cd_removal[r.slot].generation=generation;cd_removal[r.slot].count=0;
+    /* UNIT ATTENTION changes the medium, not the physical-device lock
+     * count. Keep matching ALLOWs even after a generation advance. */
+    if(cd_removal[r.slot].device!=d){
+        cd_removal[r.slot].device=d;cd_removal[r.slot].count=0;
     }
     uint32_t old=cd_removal[r.slot].count;
     if(r.action && old==UINT32_MAX){kmutex_unlock(&cd_removal_mutex);return -EOVERFLOW;}

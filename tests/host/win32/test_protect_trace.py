@@ -16,10 +16,14 @@ class ProtectTraceTests(unittest.TestCase):
             '-fsanitize=address,undefined','-fno-sanitize-recover=all',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             str(ROOT/'tests/host/win32/kernel32_checkpoint_test.c'),
-            str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(binary)],check=True)
-        result=subprocess.run([binary],capture_output=True,text=True,env=os.environ,timeout=60)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PASS R18 API boundary:',result.stdout)
+            *[str(ROOT/p) for p in ('sdk/win32/kernel32/core.c','sdk/win32/kernel32/modules.c',
+                'sdk/win32/kernel32/process.c','sdk/win32/kernel32/unicode.c','sdk/win32/kernel32/wide.c',
+                'sdk/win32/kernel32/text.c','sdk/win32/services/bytes.c')],'-o',str(binary)],check=True)
+        for case in ('unload','create-a','create-w','exit'):
+            with self.subTest(case=case):
+                result=subprocess.run([binary,case],capture_output=True,text=True,env=os.environ,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R19 production API checkpoint: '+case,result.stdout)
 
     def test_numeric_observer_and_production_seh(self):
         out=ROOT/'build/host/win32/protect-trace';out.mkdir(parents=True,exist_ok=True)

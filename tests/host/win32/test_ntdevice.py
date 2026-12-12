@@ -22,6 +22,11 @@ class Kernel32NtDeviceTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,timeout=120,env=os.environ)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(result.stdout.count('PASS R18'),2,result.stdout)
+        for case in ('lifetime-read','lifetime-seek','offset','raw-bounds','media-types','adapter','configuration'):
+            with self.subTest(case=case):
+                result=subprocess.run([program,case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R19 '+case,result.stdout)
 
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""

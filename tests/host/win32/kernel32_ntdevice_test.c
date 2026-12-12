@@ -115,6 +115,10 @@ static unsigned file_opens;
 int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   (void)bytes;
   struct ciuki_w32_file_args *a = record;
+  /* The pre-R18 wrapper sends a native CD handle to the W32 object service
+   * for seek. That service has no such handle: model its error, so parent
+   * controls fail on API behavior rather than an OPEN-only fixture guard. */
+  if (a->action == W32_F_SEEK) { a->error = 6; return 0; }
   CHECK(a->action == W32_F_OPEN);
   file_opens++; a->error = 2; a->result = 0;
   return 0;
@@ -216,9 +220,13 @@ static int scsi(struct ciuki_media_cd_scsi *r) {
   default: return -EIO;
   }
 }
+extern int32_t k32_cdrom_info_fake(struct ciuki_media_cd_info *) __attribute__((weak));
 static int32_t devctl(int i, uint32_t op, void *record, uint32_t bytes) {
   devctls++;
   if (fds[i] != FD_MEDIA) return -ENOTTY;
+  if (op == MEDIA_CD_INFO && k32_cdrom_info_fake) {
+    CHECK(bytes==sizeof(struct ciuki_media_cd_info));return k32_cdrom_info_fake(record);
+  }
   if (op == MEDIA_CD_STATE) {
     struct ciuki_media_cd_state *s = record;
     CHECK(bytes == sizeof(*s) && s->version == CIUKI_MEDIA_CD_VERSION && s->size == sizeof(*s));
@@ -251,6 +259,10 @@ static int32_t native(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, 
     for (int j = 0; j < FDS; j++) if (!fds[j]) { fds[j] = fds[i]; cloexec[j] = 0; live++; return FD0 + j; }
     return -EMFILE;
   case CIUKI_SYS_FCNTL:
+    if (ecx == F_DUPFD_CLOEXEC) {
+      for (int j = 0; j < FDS; j++) if (!fds[j]) { fds[j] = fds[i]; cloexec[j] = 1; live++; return FD0 + j; }
+      return -EMFILE;
+    }
     if (ecx == F_GETFD) return cloexec[i] ? FD_CLOEXEC : 0;
     if (ecx == F_SETFD) { cloexec[i] = (edx & FD_CLOEXEC) != 0; return 0; }
     return -EINVAL;

@@ -1174,6 +1174,42 @@ static int cd_ctl(struct process *proc, uint32_t op, void *record, uint32_t byte
     if (!e) memcpy(record, cd_user + 256, bytes);
     return e;
 }
+static void test_media_cd_r19(const char *which)
+{
+    struct packet_fake f; struct process proc; memset(&proc,0,sizeof(proc));
+    packet_fresh(&f,12);f.responses=true;cd_caps_all(&f);cd_mixed_toc(&f);
+    struct ata_device *d=&f.disk.channel.devices[1];
+    CHECK(!storage_setup(&optical_store,32768) && !optical_bind(&optical_store,1,d));
+    CHECK(!atapi_ready(d));
+    if(!strcmp(which,"mode")) {
+        struct ciuki_media_cd_info in={.version=1,.size=sizeof(in),.slot=1};
+        static const struct ata_dma_ops mode_only_ops={0};
+        d->dma_enabled=true;d->channel->dma.ops=&mode_only_ops;
+        CHECK(!cd_ctl(&proc,MEDIA_CD_INFO,&in,sizeof(in)) && (in.capabilities&64u));
+        d->dma_enabled=false;
+        CHECK(!cd_ctl(&proc,MEDIA_CD_INFO,&in,sizeof(in)) && !(in.capabilities&64u));
+        d->dma_enabled=true;d->channel->dma.ops=0;
+        CHECK(!cd_ctl(&proc,MEDIA_CD_INFO,&in,sizeof(in)) && !(in.capabilities&64u));
+        d->dma_enabled=false;
+    } else {
+        CHECK(!strcmp(which,"lock"));
+        struct ciuki_media_cd_tray r={.version=1,.size=sizeof(r),.slot=1,.action=1};
+        memcpy(cd_user+256,&r,sizeof(r));
+        /* Older revisions have only the generic CD dispatch: its ENOTTY is
+         * a behavioral failure of this same fixture, not a missing symbol. */
+        int e=media_cd_removal_devctl ? media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(r),true) :
+            media_cd_devctl(&proc,&optical_store,0x4d2au,CD_USER_BASE+256,sizeof(r));
+        CHECK(!e && f.locked);
+        if(e) { storage_destroy(&optical_store);return; }
+        unsigned packets=f.packets;
+        d->block.media_generation++; /* drive UNIT ATTENTION; physical lock survives */
+        r.action=0;memcpy(cd_user+256,&r,sizeof(r));
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(r),true));
+        CHECK(!f.locked && f.packets>packets && f.cdb[0]==0x1e && !f.cdb[4]);
+    }
+    storage_destroy(&optical_store);
+    printf("R19 kernel CD %s: %s\n",which,failures?"FAIL":"PASS");
+}
 static void test_media_cd(void)
 {
     struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
@@ -1316,6 +1352,9 @@ static void test_media_cd(void)
         f.check=false;
         CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.locked);
         unsigned locked_packets=f.packets;CHECK(locked_packets>packets);
+        /* R19: 06/2A/01 updates the generation without releasing PREVENT.
+         * The counter must still require the matching final ALLOW. */
+        d->block.media_generation++;
         CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.packets==locked_packets);
         lock.action=0;memcpy(cd_user+256,&lock,sizeof(lock));
         CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)&&f.locked&&f.packets==locked_packets);

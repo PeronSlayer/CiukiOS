@@ -1,30 +1,78 @@
-/* Exercise the exact private API-boundary encoder used by CreateProcess,
- * FreeLibrary and ExitProcess, independent of observer import resolution. */
+/* R19: invoke the production API bodies, not trace_checkpoint.h directly.
+ * Removing any of their checkpoint call sites must fail this fixture. */
 #include <w32/kernel32.h>
+#include <w32/shims.h>
 #include <assert.h>
+#include <setjmp.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include "../../../sdk/win32/kernel32/trace_checkpoint.h"
+_Thread_local struct w32_teb *w32_model_teb;
+static struct w32_teb teb;
 static struct ciuki_w32_compat compat;
-static DWORD error=123;
-static unsigned calls;
+static unsigned calls, operations;
+static const char *expected;
+static DWORD scalar;
+static jmp_buf exited;
+struct startup_a {
+  DWORD size; char *reserved,*desktop,*title;
+  DWORD x,y,width,height,chars_x,chars_y,fill,flags;
+  uint16_t show,reserved_bytes;uint8_t *reserved2;HANDLE input,output,error;
+};
+struct process_info { HANDLE process,thread;DWORD pid,tid; };
+extern BOOL W32API CreateProcessA(const char *,char *,SECURITY_ATTRIBUTES *,SECURITY_ATTRIBUTES *,BOOL,DWORD,void *,const char *,struct startup_a *,void *);
+extern BOOL W32API CreateProcessW(const WCHAR *,WCHAR *,SECURITY_ATTRIBUTES *,SECURITY_ATTRIBUTES *,BOOL,DWORD,void *,const WCHAR *,struct startup_a *,void *);
+extern BOOL W32API FreeLibrary(HANDLE);
+extern void W32API ExitProcess(DWORD);
 const struct ciuki_w32_compat *w32_shim_current(void){return &compat;}
-DWORD W32API GetLastError(void){return error;}
-void W32API SetLastError(DWORD value){error=value;}
+static void boundary(void) {
+  assert(calls==!!(compat.mask&W32_SHIM_BIT(W32_SH_SECDRV)));
+  assert(GetLastError()==123);operations++;
+}
 int32_t w32_ciuki_call(void *record,uint32_t bytes){
+  struct ciuki_w32_header *header=record;
+  if(header->operation==W32_PROCESS) {
+    struct ciuki_w32_spawn_args *a=record;assert(bytes==sizeof(*a));boundary();
+    a->pid=42;a->tid=43;a->process_handle=44;a->thread_handle=45;return 0;
+  }
   struct ciuki_w32_diagnostic *a=record;struct ciuki_w32_trace r;
-  assert(bytes==sizeof(*a)&&a->header.size==sizeof(*a)&&a->kind==CIUKI_W32_DIAG_TRACE);
+  assert(header->operation==W32_DIAGNOSTIC&&bytes==sizeof(*a)&&a->kind==CIUKI_W32_DIAG_TRACE);
   memcpy(&r,a->payload,sizeof(r));assert(r.event==CIUKI_W32_TRACE_ENTER&&!r.id);
   assert(!strcmp(r.module,"kernel32.dll")&&r.value[4]==1&&r.value[9]==123&&r.value[13]==1);
-  assert(!strcmp(r.symbol,calls==0?"FreeLibrary":calls==1?"CreateProcessA":"ExitProcess"));
-  assert(r.value[0]==(calls==0?0x10000000u:calls==1?0x30u:0xfeedfaceu));
-  calls++;error=999;return 0;
+  assert(!strcmp(r.symbol,expected)&&r.value[0]==scalar&&!operations);
+  calls++;SetLastError(999);return 0;
 }
-int main(void){
-  k32_trace_before("FreeLibrary",0x10000000);assert(!calls&&error==123);
-  compat.mask=W32_SHIM_BIT(W32_SH_VERSION);k32_trace_before("FreeLibrary",0x10000000);assert(!calls);
-  compat.mask|=W32_SHIM_BIT(W32_SH_SECDRV);
-  k32_trace_before("FreeLibrary",0x10000000);k32_trace_before("CreateProcessA",0x30);k32_trace_before("ExitProcess",0xfeedface);
-  assert(calls==3&&error==123);
-  puts("PASS R18 API boundary: independent of ordinal/dynamic imports, numeric arguments, no unshimmed call and LastError preserved");
+NTSTATUS W32API LdrUnloadDll(void *module){assert(module==(void *)(uintptr_t)0x10000000);boundary();return 0;}
+void W32API CiukiProcessExit(ULONG code){assert(code==scalar);boundary();}
+W32_NORETURN void w32_terminate(uint32_t code){assert(code==scalar);longjmp(exited,1);}
+ULONG W32API RtlNtStatusToDosError(NTSTATUS status){assert(!status);return 0;}
+char *W32API GetEnvironmentStringsA(void){static char env[2];return env;}
+BOOL W32API FreeEnvironmentStringsA(char *env){(void)env;return 1;}
+int w32_copy_string(char *out,uint32_t cap,const char *in){if(strlen(in)>=cap)return 0;strcpy(out,in);return 1;}
+static void *allocate(void *ctx,uint32_t n){(void)ctx;return calloc(1,n);}
+static void release(void *ctx,void *p,uint32_t n){(void)ctx;(void)n;free(p);}
+const struct w32_services *w32_get_services(void){static const struct w32_services s={.alloc=allocate,.free=release};return &s;}
+static void run(const char *which,int shim) {
+  compat.mask=shim?W32_SHIM_BIT(W32_SH_SECDRV):W32_SHIM_BIT(W32_SH_VERSION);
+  calls=operations=0;SetLastError(123);
+  if(!strcmp(which,"unload")){
+    expected="FreeLibrary";scalar=0x10000000;assert(FreeLibrary((void *)(uintptr_t)scalar));
+  } else if(!strcmp(which,"create-a")||!strcmp(which,"create-w")){
+    expected="CreateProcessA";scalar=0x30;
+    struct startup_a startup={.size=sizeof(startup)};struct process_info info={0};
+    char env[2]={0};
+    if(!strcmp(which,"create-a"))assert(CreateProcessA("fixture.exe",0,0,0,0,scalar,env,0,&startup,&info));
+    else {WCHAR name[]={'f','i','x','t','u','r','e','.','e','x','e',0};
+      assert(CreateProcessW(name,0,0,0,0,scalar,env,0,&startup,&info));}
+    assert(info.pid==42&&info.process==(void *)(uintptr_t)44);
+  } else {
+    assert(!strcmp(which,"exit"));expected="ExitProcess";scalar=0xfeedface;
+    if(!setjmp(exited))ExitProcess(scalar);
+  }
+  assert(operations==1&&calls==(unsigned)shim&&GetLastError()==123);
+}
+int main(int argc,char **argv){
+  w32_model_teb=&teb;
+  assert(argc==2);run(argv[1],0);run(argv[1],1);
+  printf("PASS R19 production API checkpoint: %s\n",argv[1]);
 }
