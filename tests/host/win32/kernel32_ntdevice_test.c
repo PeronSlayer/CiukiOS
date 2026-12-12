@@ -65,12 +65,13 @@ static unsigned diag_count(const char *reason) {
 static char protect_log[4096];
 int k32_protect_on(void) { return 1; }
 void k32_protect(const char *site, const char *detail) {
+  CHECK(strlen(site) + 1 + strlen(detail) <= 120);   /* production keeps 120 characters of SITE:DETAIL */
   CHECK(strlen(site) + strlen(detail) + 3 < sizeof(protect_log));
   if (strlen(protect_log) + strlen(site) + strlen(detail) + 3 >= sizeof(protect_log)) protect_log[0] = 0;   /* the earlier rounds */
   strcat(protect_log, site); strcat(protect_log, ":"); strcat(protect_log, detail); strcat(protect_log, ";");
 }
 void k32_protect_hex(const char *site, unsigned count, ...) {
-  char detail[160] = "";
+  char detail[124] = "";
   va_list ap;
   va_start(ap, count);
   for (unsigned i = 0; i < count; i++) {
@@ -646,7 +647,7 @@ static void secdrv_records(void) {
   expected_words(tick, w);
   char word[16];
   for (unsigned i = 0; i < 4; i++) { snprintf(word, sizeof(word), "%x", w[i]); CHECK(!strstr(protect_log, word)); }
-  CHECK(!strstr(protect_log, "98a64100") && !strstr(protect_log, "5a5a5a5a") && !strstr(protect_log, "a5a5a5a5"));
+  CHECK(!strstr(protect_log, "5a5a5a5a") && !strstr(protect_log, "a5a5a5a5"));
   CHECK(CloseHandle(h));
   /* A SoftICE probe takes the Windows 98 path; its answer is recorded. */
   unsigned before = file_opens;
@@ -702,6 +703,33 @@ static void secdrv_oracle(void) {
        "4.3.86, words 1-3 0x4F190D3A/0xA82E94FD/0x3CBB7C84, word 0 tick^0xDB8CE543, ExtraDataSize 4, ExtraData "
        "0x5278D11B/0x400/0x2C8, TRUE with 0xC18 bytes and the last error untouched, client versions independent, untouched bytes intact");
 }
+/* Boot 169 contains sizes/commands/ticks, not x0/x1 or the verification
+ * buffer. Replay its observed order with synthetic inputs covering every
+ * accepted 3F selector; do not pretend these are the missing private bytes. */
+static void secdrv_boot169(void) {
+  process(5, 1);
+  HANDLE h = open_name("\\\\.\\Secdrv", GENERIC_RW);
+  CHECK(h != K32_INVALID);
+  DWORD done;
+  tick=22821;CHECK(secdrv_call(h,0x3e,0,0,0xc18,&done));expect_answer(0xc18,done,1,0x5278d11b);
+  for(unsigned n=0;n<5;n++){
+    tick=22904+n;CHECK(secdrv_call(h,0x3c,0,0,0xc18,&done));expect_answer(0xc18,done,1,0x400);
+    tick++;CHECK(secdrv_call(h,0x3d,0,0,0xc18,&done));expect_answer(0xc18,done,1,0x2c8);
+  }
+  for(unsigned x0=0;x0<=0x60;x0++)for(unsigned n=0;n<59;n++){
+    tick=23673+n;CHECK(secdrv_call(h,0x3f,x0,0xffffffff,0xc18,&done));expect_answer(0xc18,done,1,0);
+  }
+  CHECK(secdrv_call(h,0x3f,0x60,0x12345678,0xc18,&done));
+  CHECK(strstr(protect_log,";secdrv-input:xs-8:x0-60:x1-12345678:h-")); /* red on 7d7e0b94f */
+  /* The whole snapshot hash distinguishes changed input without disclosure. */
+  uint32_t hash=2166136261u;
+  for(unsigned n=0;n<sizeof(request);n++)hash=(hash^request[n])*16777619u;
+  char suffix[64];snprintf(suffix,sizeof(suffix),";secdrv-input:xs-8:x0-60:x1-12345678:h-%x;",hash);
+  CHECK(strstr(protect_log,suffix));
+  expect_error(secdrv_call(h,0x3f,0x61,0,0xc18,&done),31);
+  CHECK(CloseHandle(h));
+  puts("PASS R17 boot169 Secdrv: observed 3E/3C/3D/59x3F order, all valid synthetic selectors and 4.3.86 answers, scalar inputs and snapshot hash recorded");
+}
 int main(void) {
   regression_without_shims();
   CHECK(!trace_begins);
@@ -709,6 +737,7 @@ int main(void) {
   CHECK(trace_begins);
   secdrv_oracle();
   secdrv_records();
+  secdrv_boot169();
   scsi_pass_through();
   puts("PASS fx-safedisc round 4 kernel32 ntdevice host model");
   return 0;

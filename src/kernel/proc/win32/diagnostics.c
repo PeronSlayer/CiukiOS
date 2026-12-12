@@ -16,6 +16,23 @@
 #pragma weak w32_compat_attributes
 #pragma weak w32_changed_wake /* wait.c; fixtures without it model the wait */
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
+/* Seven snapshots nearly fill one small-heap allocation; the pointer table and hot
+ * counters exist only after a traced process opens its observation window. */
+#define TRACE_CHUNK 7u
+#define TRACE_CHUNKS ((CIUKI_W32_TRACE_LIMIT+TRACE_CHUNK-1)/TRACE_CHUNK)
+#define TRACE_HOT 64u
+struct trace_snapshot {
+    struct ciuki_w32_trace r;
+    uint32_t tid, seq, tick, tick_delta, published, clock, valid, prior, module_base;
+    uint64_t ms, delta, value, elapsed;
+};
+struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
+struct trace_ring {
+    struct trace_snapshot *chunks[TRACE_CHUNKS];
+    struct trace_hot hot[TRACE_HOT];
+    uint32_t count, next, hot_count;
+    uint64_t overwritten;
+};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
     struct w32_stub_record *demands;
@@ -33,6 +50,7 @@ struct w32_diagnostic_state {
     uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
     uint32_t trace_state,trace_count,trace_tick,trace_time_valid,trace_tick_valid;
     uint64_t trace_ms,trace_time[3];
+    struct trace_ring *trace_ring;
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -138,87 +156,154 @@ static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
  * or clock sampling for an unshimmed/inactive process. */
 /* File scope also lets gen_log_schema.py infer the closed event enum. */
 static const char *const trace_events[]={"","begin","end","enter","leave","exception","handler","result","gap","trap","context"};
+/* R14: a bounded tail, not a first-N cutoff. Snapshot all derived values
+ * while the program is still running; flushing never reads its buffers. */
+static void trace_emit(struct process *p,const struct trace_snapshot *e){
+    struct ciuki_w32_trace r=e->r;const uint32_t *v=r.value;
+    uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
+        clock=e->clock,valid=e->valid,prior=e->prior;
+    uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
+    if(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=%u module=%s function=%s args=%x:%08x:%08x:%08x:%08x ecx=%08x edx=%08x result=%08x:%08x error=%u caller=%08x target=%08x known=%u entry_only=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u clock=%u valid=%u prior=%u value=%llu delta=%llu",
+            p->pid,e->tid,seq,trace_events[r.event],r.id,r.module,r.symbol,v[4],v[0],v[1],v[2],v[3],v[5],v[6],v[8],v[7],v[9],v[10],v[11],v[12],v[13],
+            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published,clock,valid?1u:0u,prior,(unsigned long long)value,(unsigned long long)elapsed);
+    }else if(r.event==CIUKI_W32_TRACE_CONTEXT){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=context code=%08x address=%08x eip=%08x handler=%08x result=%08x changed=%02x segments=%08x:%08x:%08x:%08x:%08x:%08x old_segments=%08x:%08x:%08x:%08x:%08x:%08x x87_hash=%08x:%08x simd_hash=%08x:%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
+            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else if(r.event>=CIUKI_W32_TRACE_EXCEPTION&&r.event!=CIUKI_W32_TRACE_GAP){
+        const char *clean=r.module; uint32_t base=e->module_base;
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s code=%08x address=%08x module=%s offset=%08x eip=%08x handler=%08x result=%08x changed=%05x regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x debug=%08x:%08x:%08x:%08x:%08x:%08x context=%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,trace_events[r.event],v[0],v[1],clean,v[1]-base,v[2],v[3],v[4],v[5],
+            v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
+            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else if(r.event==CIUKI_W32_TRACE_GAP){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=gap reason=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,v[0],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else if(r.event==CIUKI_W32_TRACE_END){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=end records=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,seq,(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else{
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s imports=%u lost=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,trace_events[r.event],v[0],v[1],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }
+
+}
+
+/* Exact API names, not prefixes that could hide a timing/debug API. These
+ * routines have no buffer contents worth recording. Count ENTERs only. */
+static bool trace_hot_name(const char *s){
+    static const char *const names[]={"memcpy","memmove","memset","memcmp","bzero",
+        "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
+        "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
+        "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
+        "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
+    for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++)if(!diag_cmp(s,names[i]))return true;
+    return false;
+}
+static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const char *reason){
+    uint32_t flags=irq_save();
+    if(s->trace_state!=1 || !s->trace_ring){irq_restore(flags);return;}
+    s->trace_state=2; /* Freeze before logging, which can schedule. */
+    struct trace_ring *ring=s->trace_ring;
+    uint32_t count=ring->count,hot=ring->hot_count;
+    uint32_t budget=CIUKI_W32_TRACE_LIMIT-1-hot;
+    uint32_t omitted=count>budget?count-budget:0;
+    count-=omitted;
+    uint32_t at=(ring->next+CIUKI_W32_TRACE_LIMIT-count)%CIUKI_W32_TRACE_LIMIT;
+    irq_restore(flags);
+    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s",
+        p->pid,count,(unsigned long long)(ring->overwritten+omitted),hot,reason);
+    for(unsigned n=0;n<count;n++,at=(at+1)%CIUKI_W32_TRACE_LIMIT){
+        trace_emit(p,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
+    }
+    for(unsigned n=0;n<hot;n++){
+        struct trace_hot *h=&ring->hot[n];
+        w32_log("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
+            p->pid,h->module,h->symbol,(unsigned long long)h->calls);
+    }
+}
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
     struct process *p=t->process;
     struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
     a->status=CIUKI_W32_TRACE_OFF;
     if(!s||!p->w32->secdrv)return;
     struct ciuki_w32_trace r;memcpy(&r,a->payload,sizeof(r));
-    uint32_t flags=irq_save();
+    if(r.event<CIUKI_W32_TRACE_BEGIN||r.event>CIUKI_W32_TRACE_CONTEXT)return;
     if(r.event==CIUKI_W32_TRACE_BEGIN){
-        if(s->trace_state){irq_restore(flags);return;}
-        s->trace_state=1;
+        if(s->trace_state)return;
+        struct trace_ring *ring=w32_alloc(sizeof(*ring));
+        if(s->trace_state){w32_free(ring,sizeof(*ring));return;}
+        if(!ring){s->trace_state=2;w32_log("[win32] trace pid=%u event=unavailable reason=memory",p->pid);return;}
+        s->trace_ring=ring;s->trace_state=1;
     }
-    if(s->trace_state!=1){irq_restore(flags);return;}
-    if(s->trace_count>=CIUKI_W32_TRACE_LIMIT-1){
-        s->trace_state=2;s->trace_count++;
-        irq_restore(flags);
-        w32_log("[win32] trace pid=%u event=limit records=%u",p->pid,CIUKI_W32_TRACE_LIMIT);return;
+    if(s->trace_state!=1)return;
+    struct trace_ring *ring=s->trace_ring;
+    a->status=CIUKI_W32_TRACE_ON;
+    if((r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE)&&trace_hot_name(r.symbol)){
+        if(r.event==CIUKI_W32_TRACE_LEAVE)return;
+        for(unsigned n=0;n<ring->hot_count;n++){
+            struct trace_hot *h=&ring->hot[n];
+            if(!diag_cmp(h->module,r.module)&&!diag_cmp(h->symbol,r.symbol)){
+                if(h->calls!=UINT64_MAX)h->calls++;return;
+            }
+        }
+        if(ring->hot_count<TRACE_HOT){
+            struct trace_hot *h=&ring->hot[ring->hot_count++];
+            memcpy(h->module,r.module,sizeof(h->module));memcpy(h->symbol,r.symbol,sizeof(h->symbol));h->calls=1;return;
+        }
+        /* An unexpectedly broad import set keeps ordinary records instead
+         * of silently dropping a function when the counter table is full. */
     }
-    uint32_t seq=++s->trace_count;
-    if(r.event==CIUKI_W32_TRACE_END)s->trace_state=2;
-    a->status=s->trace_state==1?CIUKI_W32_TRACE_ON:CIUKI_W32_TRACE_OFF;
-    uint64_t ms=w32_shared_ms(w32_now());
-    uint32_t tick=0,published=0;
-    /* Sample the page actually published to users, which can lag the
-     * current PIT tick. Do not synthesize a current KUSER value. IRQs are
-     * off here, as in counter.c, so neither the frame nor the words change. */
+    struct trace_snapshot e={.r=r,.tid=t->tid,.clock=3};
+    uint32_t *v=e.r.value;
+    if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
+    else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){e.clock=1;e.value=v[7];e.valid=1;}
+    else if(r.event==CIUKI_W32_TRACE_LEAVE&&((!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"QueryPerformanceCounter")&&v[7])||
+            (!diag_cmp(r.module,"ntdll.dll")&&!diag_cmp(r.symbol,"NtQueryPerformanceCounter")&&!v[7]))){
+        e.clock=2;e.valid=(v[4]&1)&&v[0]<=UINT32_MAX-8&&!ua_read(p->memory,&e.value,v[0],8);
+    }
+    if(r.event>=CIUKI_W32_TRACE_EXCEPTION&&r.event!=CIUKI_W32_TRACE_GAP&&r.event!=CIUKI_W32_TRACE_CONTEXT){
+        char module[64]="unknown";diag_module(p,v[1],module,&e.module_base);
+        memset(e.r.module,0,sizeof(e.r.module));diag_name(e.r.module,sizeof(e.r.module),module);
+    }
+    /* Allocate outside IRQ masking; recheck the window after every possible
+     * scheduling point. The kernel is UP and non-preemptive between them. */
+    if(s->trace_state!=1)return;
+    unsigned chunk=ring->next/TRACE_CHUNK;
+    if(!ring->chunks[chunk]){
+        struct trace_snapshot *page=w32_alloc(TRACE_CHUNK*sizeof(*page));
+        if(s->trace_state!=1){w32_free(page,TRACE_CHUNK*sizeof(*page));return;}
+        if(!page){trace_flush(p,s,"memory");a->status=CIUKI_W32_TRACE_OFF;return;}
+        /* A peer may have allocated this chunk while allocation waited. */
+        chunk=ring->next/TRACE_CHUNK;
+        if(ring->chunks[chunk])w32_free(page,TRACE_CHUNK*sizeof(*page));else ring->chunks[chunk]=page;
+    }
+    uint32_t flags=irq_save();
+    if(s->trace_state!=1){irq_restore(flags);a->status=CIUKI_W32_TRACE_OFF;return;}
+    e.ms=w32_shared_ms(w32_now());
     if(w32_shared_frame){
         const volatile struct ciuki_w32_kuser *k=P2V(w32_shared_frame);
         uint32_t multiplier=k->tick_count_multiplier;
         if(multiplier&&k->tick_count.high1==k->tick_count.high2){
             uint32_t low=k->tick_count.low,high=(uint32_t)k->tick_count.high1;
-            tick=(uint32_t)((((uint64_t)low*multiplier)>>24)+(((uint64_t)high*multiplier)<<8));published=1;
+            e.tick=(uint32_t)((((uint64_t)low*multiplier)>>24)+(((uint64_t)high*multiplier)<<8));e.published=1;
         }
     }
-    uint64_t delta=seq>1?ms-s->trace_ms:0;
-    uint32_t tick_delta=seq>1&&published&&s->trace_tick_valid?tick-s->trace_tick:0;
-    s->trace_ms=ms;s->trace_tick=tick;s->trace_tick_valid=published;
-    irq_restore(flags);
-    if(r.event<CIUKI_W32_TRACE_BEGIN||r.event>CIUKI_W32_TRACE_CONTEXT)return;
-    uint32_t *v=r.value;
-    /* A QPC result is a specifically typed numeric output, not a general
-     * buffer sample. A stale/invalid pointer is reported unreadable; it
-     * cannot raise an observer exception or change the API's answer. */
-    unsigned clock=3;uint64_t value=0;bool valid=false;
-    if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){clock=0;value=v[7];valid=true;}
-    else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){clock=1;value=v[7];valid=true;}
-    else if(r.event==CIUKI_W32_TRACE_LEAVE&&((!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"QueryPerformanceCounter")&&v[7])||
-            (!diag_cmp(r.module,"ntdll.dll")&&!diag_cmp(r.symbol,"NtQueryPerformanceCounter")&&!v[7]))){
-        clock=2;valid=(v[4]&1)&&v[0]<=UINT32_MAX-8&&!ua_read(p->memory,&value,v[0],8);
+    e.seq=++s->trace_count;e.delta=e.seq>1?e.ms-s->trace_ms:0;
+    e.tick_delta=e.seq>1&&e.published&&s->trace_tick_valid?e.tick-s->trace_tick:0;
+    s->trace_ms=e.ms;s->trace_tick=e.tick;s->trace_tick_valid=e.published;
+    if(e.clock<3){
+        e.prior=(s->trace_time_valid>>e.clock)&1;
+        e.elapsed=e.valid&&e.prior?e.value-s->trace_time[e.clock]:0;
+        if(e.clock<2)e.elapsed=(uint32_t)e.elapsed;
+        if(e.valid){s->trace_time[e.clock]=e.value;s->trace_time_valid|=1u<<e.clock;}
     }
-    flags=irq_save();unsigned prior=(s->trace_time_valid>>clock)&1;
-    uint64_t elapsed=valid&&prior?value-s->trace_time[clock]:0;
-    if(clock<2)elapsed=(uint32_t)elapsed;
-    if(valid){s->trace_time[clock]=value;s->trace_time_valid|=1u<<clock;}
+    *(&ring->chunks[ring->next/TRACE_CHUNK][ring->next%TRACE_CHUNK])=e;
+    ring->next=(ring->next+1)%CIUKI_W32_TRACE_LIMIT;
+    if(ring->count<CIUKI_W32_TRACE_LIMIT)ring->count++;else ring->overwritten++;
     irq_restore(flags);
-
-    if(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=%u module=%s function=%s args=%x:%08x:%08x:%08x:%08x ecx=%08x edx=%08x result=%08x:%08x error=%u caller=%08x target=%08x known=%u entry_only=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u clock=%u valid=%u prior=%u value=%llu delta=%llu",
-            p->pid,t->tid,seq,trace_events[r.event],r.id,r.module,r.symbol,v[4],v[0],v[1],v[2],v[3],v[5],v[6],v[8],v[7],v[9],v[10],v[11],v[12],v[13],
-            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published,clock,valid?1u:0u,prior,(unsigned long long)value,(unsigned long long)elapsed);
-    }else if(r.event==CIUKI_W32_TRACE_CONTEXT){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=context code=%08x address=%08x eip=%08x handler=%08x result=%08x changed=%02x segments=%08x:%08x:%08x:%08x:%08x:%08x old_segments=%08x:%08x:%08x:%08x:%08x:%08x x87_hash=%08x:%08x simd_hash=%08x:%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
-            p->pid,t->tid,seq,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
-            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
-    }else if(r.event>=CIUKI_W32_TRACE_EXCEPTION&&r.event!=CIUKI_W32_TRACE_GAP){
-        char module[64]="unknown",clean[64];uint32_t base=0;
-        diag_module(p,v[1],module,&base);diag_name(clean,sizeof(clean),module);
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s code=%08x address=%08x module=%s offset=%08x eip=%08x handler=%08x result=%08x changed=%05x regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x debug=%08x:%08x:%08x:%08x:%08x:%08x context=%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
-            p->pid,t->tid,seq,trace_events[r.event],v[0],v[1],clean,v[1]-base,v[2],v[3],v[4],v[5],
-            v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
-            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
-    }else if(r.event==CIUKI_W32_TRACE_GAP){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=gap reason=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
-            p->pid,t->tid,seq,v[0],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
-    }else if(r.event==CIUKI_W32_TRACE_END){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=end records=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
-            p->pid,t->tid,seq,seq,(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
-    }else{
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s imports=%u lost=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
-            p->pid,t->tid,seq,trace_events[r.event],v[0],v[1],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
-    }
-
+    if(r.event==CIUKI_W32_TRACE_END){trace_flush(p,s,"end");a->status=CIUKI_W32_TRACE_OFF;}
 }
 void w32_trace_trap(struct proc_thread *t,const struct ciuki_w32_exception *e,const struct ciuki_w32_context *c){
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
@@ -888,6 +973,10 @@ void w32_diagnostic_exit(struct process *p){
     if(play_runtime_exit)play_runtime_exit(p);
     struct w32_diagnostic_state *s=p->w32->diagnostics;
     if(p->personality!=PROC_WIN32||!p->published||!s||s->exited)return;s->exited=true;
+    if(s->trace_state==1) {
+        /* The process can exit without a MessageBox or an END from NTDLL. */
+        trace_flush(p,s,"exit");
+    }
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
     if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
     const char *reasons[]={"normal","crash","killed","restart"};unsigned reason=p->w32->exit_reason;if(reason>3)reason=2;
@@ -906,5 +995,10 @@ void w32_diagnostic_cleanup(struct process *p){
     struct w32_diagnostic_state *s=p->w32->diagnostics;if(!s)return;
     while(s->stubs){struct w32_stub_record *r=s->stubs;s->stubs=r->next;w32_free(r,sizeof(*r));}
     while(s->demands){struct w32_stub_record *r=s->demands;s->demands=r->next;w32_free(r,sizeof(*r));}
+    if(s->trace_ring){
+        for(unsigned i=0;i<TRACE_CHUNKS;i++)
+            w32_free(s->trace_ring->chunks[i],TRACE_CHUNK*sizeof(struct trace_snapshot));
+        w32_free(s->trace_ring,sizeof(*s->trace_ring));
+    }
     w32_free(s,sizeof(*s));p->w32->diagnostics=0;
 }

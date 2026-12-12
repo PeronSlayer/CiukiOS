@@ -5,12 +5,17 @@
 #include <ciuki/win32.h>
 /* User-modifiable EFLAGS: arithmetic flags, TF, DF, AC and ID (Windows
  * EFLAGS_USER_SANITIZE 0x3f4dd7 without the bits this kernel owns: IOPL,
- * NT, RF, VM, VIF and VIP). IF and bit 1 are forced on. */
-#define W32_FLAGS 0x00240dd5u
+ * NT, VM, VIF and VIP). RF is a nonprivileged resume flag: preserve it in
+ * fault CONTEXTs and NtContinue, as KeTrapFrameToContext does on NT.
+ * IF and bit 1 are forced on. */
+#define W32_FLAGS 0x00250dd5u
 void w32_context_capture(struct ciuki_w32_context *c, const struct trap_frame *tf)
 {
     memset(c, 0, sizeof(*c));
-    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
+    /* KiDispatchException also names CONTEXT_DEBUG_REGISTERS (bit 0x10).
+     * NT exports zero for an inactive thread, even though hardware DR7's
+     * reserved bit 10 reads as one. No debug-register authority is added. */
+    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | 0x10u;
     c->gs = tf->gs; c->fs = tf->fs; c->es = tf->es; c->ds = tf->ds;
     c->edi = tf->edi; c->esi = tf->esi; c->ebx = tf->ebx; c->edx = tf->edx;
     c->ecx = tf->ecx; c->eax = tf->eax; c->ebp = tf->ebp; c->eip = tf->eip;
@@ -96,7 +101,7 @@ uint32_t w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32
  * has no no-execute bit, so heap code is a valid continuation). */
 void w32_context_sanitize(struct ciuki_w32_context *c, bool extended, uint32_t mask)
 {
-    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (extended && (c->flags & 0x20) ? W32_CONTEXT_EXTENDED : 0);
+    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | 0x10u | (extended && (c->flags & 0x20) ? W32_CONTEXT_EXTENDED : 0);
     c->cs = SEL_UCODE; c->ss = c->ds = c->es = c->gs = SEL_UDATA; c->fs = CIUKI_W32_FS_SELECTOR;
     c->eflags = (c->eflags & W32_FLAGS) | 0x202;
     memset(c->debug, 0, sizeof(c->debug));

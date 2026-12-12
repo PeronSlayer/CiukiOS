@@ -1213,6 +1213,7 @@ _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");
 /* fx-peimage round 2: SetErrorMode/GetErrorMode, kept by the kernel. */
 _Static_assert(W32_S_ERROR_MODE == 18 && W32_ERROR_MODE_BITS == 0x8007u, "fx-peimage round 2 W32_S_ERROR_MODE");
+_Static_assert(W32_S_PROCESS_INFO == 20 && W32_S_THREAD_HIDE == 21, "XP read-only process info and thread hide actions");
 _Static_assert(W32_S_PROCESS_BASIC == 19, "fx-safedisc round 11 process basic information");
 _Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
@@ -5014,6 +5015,14 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_W32_TRACE_ON", CIUKI_W32_TRACE_ON, 1u},
     {"constant.CIUKI_W32_TRACE_OFF", CIUKI_W32_TRACE_OFF, 2u},
     {"constant.CIUKI_W32_TRACE_LIMIT", CIUKI_W32_TRACE_LIMIT, 4096u},
+    {"sizeof.ciuki_w32_process_info", sizeof(struct ciuki_w32_process_info), 612u},
+    {"alignof.ciuki_w32_process_info", _Alignof(struct ciuki_w32_process_info), 4u},
+    {"offsetof.ciuki_w32_process_info.creation_time", __builtin_offsetof(struct ciuki_w32_process_info, creation_time), 0u},
+    {"offsetof.ciuki_w32_process_info.exit_time", __builtin_offsetof(struct ciuki_w32_process_info, exit_time), 8u},
+    {"offsetof.ciuki_w32_process_info.kernel_time", __builtin_offsetof(struct ciuki_w32_process_info, kernel_time), 16u},
+    {"offsetof.ciuki_w32_process_info.user_time", __builtin_offsetof(struct ciuki_w32_process_info, user_time), 24u},
+    {"offsetof.ciuki_w32_process_info.handles", __builtin_offsetof(struct ciuki_w32_process_info, handles), 32u},
+    {"offsetof.ciuki_w32_process_info.image", __builtin_offsetof(struct ciuki_w32_process_info, image), 36u},
     {"sizeof.ciuki_w32_trace", sizeof(struct ciuki_w32_trace), 208u},
     {"alignof.ciuki_w32_trace", _Alignof(struct ciuki_w32_trace), 4u},
     {"offsetof.ciuki_w32_trace.event", __builtin_offsetof(struct ciuki_w32_trace, event), 0u},

@@ -11,6 +11,8 @@ extern void W32API DeleteFiber(void *);
 static struct w32_teb teb;
 static struct ciuki_w32_compat compat={.mask=W32_SHIM_BIT(W32_SH_SECDRV)};
 static unsigned records;
+static unsigned entries,gaps;
+static ULONG last_leave;
 void *tail_address;
 static LONG call_linux(ULONG number,uintptr_t a,uintptr_t b,uintptr_t c){
     LONG result;__asm__ volatile("int $0x80":"=a"(result):"a"(number),"b"(a),"c"(b),"d"(c):"memory","cc");return result;
@@ -21,6 +23,10 @@ static void require(int ok,unsigned line){if(!ok)end(line%200+1);}
 const struct ciuki_w32_compat *w32_shim_current(void){return &compat;}
 int32_t w32_ciuki_call(void *p,uint32_t n){
     struct ciuki_w32_diagnostic *a=p;CHECK(n==sizeof(*a)&&a->kind==CIUKI_W32_DIAG_TRACE);
+    struct ciuki_w32_trace *r=(void *)a->payload;
+    if(r->event==CIUKI_W32_TRACE_LEAVE)last_leave=r->value[7];
+    if(r->event==CIUKI_W32_TRACE_ENTER)entries++;
+    if(r->event==CIUKI_W32_TRACE_GAP)gaps++;
     __atomic_add_fetch(&records,1,__ATOMIC_RELAXED);a->status=CIUKI_W32_TRACE_ON;NtCurrentTeb()->LastErrorValue=999;return 0;
 }
 static void *allocate(void *p,ULONG n){
@@ -47,6 +53,7 @@ static uint64_t caller_clean(ULONG a,ULONG b){teb.LastErrorValue=88;return 0xaab
 static uint64_t __attribute__((fastcall)) register_args(ULONG a,ULONG b){return 0x1234567800000000ULL+a+b;}
 static double W32API floating(ULONG a){return (double)a+0.5;}
 static ULONG W32API leaf(void){return 23;}
+static ULONG W32API native_status(void){return 0xc0000353;}
 static ULONG W32API missing_shadow(void){
     stack_state(NtCurrentTeb(),0)->depth=0;
     __atomic_store_n(&trace_state,2,__ATOMIC_RELAXED);
@@ -91,6 +98,32 @@ static void context_gates(void){
         if(!answer){CHECK(return_index(env[5])<0);restore_jump(env,19);}
         CHECK(answer==19&&!stack_state(NtCurrentTeb(),0)->depth);
     }
+    release(0,code,4096);
+}
+static void hot_gates(void){
+    uint8_t *code=allocate(0,4096);struct trace_import d[2];
+    make(code,&d[0],(void *)w32_copy,"memcpy",3);
+    make(code+16,&d[1],(void *)native_status,"NtQueryInformationProcess",0);
+    CHECK(!call_linux(125,(uintptr_t)code,4096,5));
+    void *(*copy)(void *,const void *,ULONG)=(void *)code;
+    ULONG gates=trace_return_count,before=records;
+    char source[]="synthetic",dest[sizeof(source)]={0};
+    for(unsigned n=0;n<6000;n++)CHECK(copy(dest,source,sizeof(source))==dest&&dest[0]=='s');
+    CHECK(trace_return_count==gates&&records==before+6000);
+    CHECK(((ULONG(W32API *)(void))(code+16))()==0xc0000353);
+    CHECK(last_leave==0xc0000353&&trace_return_count==gates+1);
+    release(0,code,4096);
+}
+static void retained_gates(void){
+    uint8_t *code=allocate(0,4096);struct trace_import d[2];
+    make(code,&d[0],(void *)standard,"Ordinary",2);
+    make(code+16,&d[1],(void *)native_status,"NtQueryInformationProcess",0);
+    CHECK(!call_linux(125,(uintptr_t)code,4096,5));
+    ULONG before=entries;
+    for(unsigned n=0;n<6000;n++)
+        CHECK(((uint64_t(W32API *)(ULONG,ULONG))code)(n,5)==0x1122334400000005ULL+n&&teb.LastErrorValue==77);
+    CHECK(((ULONG(W32API *)(void))(code+16))()==0xc0000353);
+    CHECK(entries==before+6001&&!gaps&&trace_return_count==W32_TRACE_RETURNS);
     release(0,code,4096);
 }
 static struct w32_teb other_teb;
@@ -191,12 +224,15 @@ void trace_test_main(void){
     CHECK(return_index(context.Eip)<0&&context.Esp>sp-4096&&context.Esp<sp+4096);
     CHECK(!stack_state(&teb,0)->depth&&teb.LastErrorValue==88);
     context_gates();
+    hot_gates();
     cross_thread_fiber();
     uint8_t *fallback=allocate(0,4096);struct trace_import lost;
     make(fallback,&lost,(void *)missing_shadow,"MissingShadow",0);
     CHECK(!call_linux(125,(uintptr_t)fallback,4096,5));
     CHECK(((ULONG(W32API *)(void))fallback)()==0xabcdef01);
     release(0,fallback,4096);
+    trace_state=1; /* missing_shadow deliberately ended the earlier window */
+    retained_gates();
     struct w32_loader l={.services=&services};w32_trace_loader_drop(&l);
     const char message[]="PASS i386 trace: stdcall/cdecl/fastcall, EDX:EAX, x87, DF/EFLAGS, tail calls, setjmp/longjmp name/ordinal and production cross-thread fibers\n";
     call_linux(4,1,(uintptr_t)message,sizeof(message)-1);end(0);

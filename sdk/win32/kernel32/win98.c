@@ -39,12 +39,14 @@ BOOL W32API FlushInstructionCache(HANDLE process, const void *base, DWORD size) 
   (void)size;
   return 1;
 }
-/* No user-mode debugger can attach to a CiukiOS Win32 process.
- * fx-safedisc round 6: the call is recorded in a traced process. */
+/* Windows reads the PEB byte; it starts clear because no debugger can
+ * attach. A program's own PEB edits remain visible as on Windows. */
 extern void k32_protect(const char *, const char *) __attribute__((weak));
 BOOL W32API IsDebuggerPresent(void) {
-  if (k32_protect) k32_protect("IsDebuggerPresent", "result-0");
-  return 0;
+  struct w32_teb *t=NtCurrentTeb();
+  BOOL present=t&&t->ProcessEnvironmentBlock&&t->ProcessEnvironmentBlock->BeingDebugged;
+  if (k32_protect) k32_protect("IsDebuggerPresent", present?"result-1":"result-0");
+  return present;
 }
 
 /* SetFileApisToOEM/ANSI select the code page of the ANSI file functions

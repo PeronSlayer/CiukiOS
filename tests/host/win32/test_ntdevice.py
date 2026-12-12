@@ -6,6 +6,25 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
 class Kernel32NtDeviceTests(unittest.TestCase):
+    def test_secdrv_native_protocol(self):
+        """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""
+        out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
+        source=out/'secdrv-native.c'
+        source.write_text((ROOT/'tests/host/win32/kernel32_ntdevice_test.c').read_text().replace(
+            '  scsi_pass_through();\n',''))
+        program=out/'secdrv-native'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+            '-DW32_HOST_MODEL','-DNTDEVICE_TEST','-ffunction-sections','-fdata-sections',
+            '-fuse-ld=lld','-Wl,--gc-sections','-fno-pie','-no-pie',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(source),
+            *[str(ROOT/p) for p in ('tests/host/win32/npipe_unused.c','sdk/win32/kernel32/ntdevice.c',
+                'sdk/win32/kernel32/files.c','sdk/win32/kernel32/text.c','sdk/win32/kernel32/wide.c')],
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=120,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS R17 boot169 Secdrv:',result.stdout)
+
     def test_secdrv_and_scsi_pass_through(self):
         out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
         program=out/'kernel32-ntdevice'

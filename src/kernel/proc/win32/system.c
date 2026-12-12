@@ -193,6 +193,41 @@ uint32_t w32_system_call(struct proc_thread *t,
       ksnprintf(detail,sizeof(detail),"pid_hex-%x:parent_hex-%x:error-%u",a->value,a->low,a->error);
       w32_protect_note(t,false,"ProcessBasicInformation",detail);
     }
+  } else if (a->action == W32_S_PROCESS_INFO) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_PROCESS);
+    if (!security_process_live(t->process)) a->error = 5;
+    else if (!o) a->error = 6;
+    else if (!w32_handle_access(t, a->handle, 0x400u)) a->error = 5;
+    else if (a->extra != sizeof(struct ciuki_w32_process_info)) a->error = 87;
+    else {
+      struct ciuki_w32_process_info info = *o->u.process.info;
+      struct process *p = proc_find(o->id);
+      if (p && p->w32 && p->w32->identity == o && !o->signalled) {
+        info.handles = p->w32->handles;
+        w32_process_metadata(p,&info);
+        uint32_t flags = irq_save();
+        for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+          struct proc_thread *v = proc_thread_slot(i);
+          if (v && v->process == p && v->w32 && !v->w32->ending && v->task) {
+            info.kernel_time += v->task->kernel_ticks * 10000u;
+            info.user_time += v->task->user_ticks * 10000u;
+          }
+        }
+        irq_restore(flags);
+      }
+      if (copy_to_user(a->low, &info, sizeof(info))) a->error = 998;
+      else a->result = 1;
+    }
+  } else if (a->action == W32_S_THREAD_HIDE) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_THREAD);
+    if (!security_process_live(t->process)) a->error = 5;
+    else if (!o) a->error = 6;
+    else if (!w32_handle_access(t, a->handle, 0x20u)) a->error = 5;
+    else {
+      const struct ciuki_credential *caller=security_credential(t->process);
+      if (!caller || memcmp(caller,&o->u.thread.creator,sizeof(*caller))) a->error = 5;
+      else { o->u.thread.debug_hidden = true; a->result = 1; }
+    }
   } else if (a->action == W32_S_JOYSTICK) {
     struct ciuki_joystick_control q;
     bool allowed=security_process_live(t->process) &&

@@ -331,12 +331,22 @@ BOOL k32_ntdev_rw(HANDLE h, DWORD *done, OVERLAPPED *ov, int write) {
 
 /* fx-safedisc round 6: every request in a traced process: the code, the
  * command, the buffer sizes, the error and the answer value this layer
- * wrote (none: ffffffff with written 0). Never the request's other words,
- * the verification words or the caller's output. */
-static void secdrv_protect(DWORD code, DWORD command, DWORD in_size, DWORD out_size, DWORD error, int written, DWORD answer) {
-  if (k32_protect_hex)
-    k32_protect_hex("secdrv-ioctl", 7, "code", code, "cmd", command, "in", in_size, "out", out_size, "error", error,
-                    "written", (DWORD)written, "answer", written ? answer : 0xffffffffu);
+ * wrote (none: ffffffff with written 0). R17: a second record,
+ * secdrv-input, carries the extra-input size, the first two scalar
+ * arguments and the request snapshot hash, needed to distinguish 3F's
+ * inputs; two records because k32_protect keeps at most 120 characters of
+ * SITE:DETAIL. Never log the verification words, remaining buffer or
+ * caller's output. */
+static void secdrv_protect(DWORD code, DWORD command, DWORD in_size, DWORD out_size, DWORD error, int written, DWORD answer,
+                           const uint8_t *request) {
+  uint32_t hash = 2166136261u;
+  if (request) for (unsigned i = 0; i < SECDRV_IN_BYTES; i++) hash = (hash ^ request[i]) * 16777619u;
+  if (!k32_protect_hex) return;
+  k32_protect_hex("secdrv-ioctl", 7, "code", code, "cmd", command, "in", in_size, "out", out_size, "error", error,
+                  "written", (DWORD)written, "answer", written ? answer : 0xffffffffu);
+  if (request)
+    k32_protect_hex("secdrv-input", 4, "xs", rd32(request + 0x410), "x0", rd32(request + SECDRV_IN_EXTRA),
+                    "x1", rd32(request + SECDRV_IN_EXTRA + 4), "h", hash);
 }
 static BOOL secdrv_ioctl(DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
 #ifdef W32_HOST_MODEL
@@ -346,18 +356,18 @@ static BOOL secdrv_ioctl(DWORD code, void *in, DWORD in_size, void *out, DWORD o
 #endif
   if (code == SECDRV_IOCTL_MS07_067) {   /* nothing read or copied (MS07-067) */
     note_once(LOG_CA002813, "secdrv-ioctl-ca002813");
-    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_GEN_FAILURE, 0, 0);
+    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_GEN_FAILURE, 0, 0, 0);
     return finish(ov, done, ND_ERROR_GEN_FAILURE, 0);
   }
   if (code != SECDRV_IOCTL) {
     note_once(LOG_SECDRV_UNKNOWN, "secdrv-ioctl-unknown");
-    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_INVALID_FUNCTION, 0, 0);
+    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_INVALID_FUNCTION, 0, 0, 0);
     return finish(ov, done, ND_ERROR_INVALID_FUNCTION, 0);
   }
   /* METHOD_NEITHER: the driver reads and writes the caller's buffers; an
    * unusable one is the I/O manager's STATUS_ACCESS_VIOLATION. */
   if ((in && in_size && IsBadReadPtr(in, in_size)) || (out && out_size && IsBadWritePtr(out, out_size))) {
-    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_NOACCESS, 0, 0);
+    secdrv_protect(code, 0xffffffffu, in_size, out_size, ND_ERROR_NOACCESS, 0, 0, 0);
     return finish(ov, done, ND_ERROR_NOACCESS, 0);
   }
   /* A snapshot of the request: a thread rewriting it cannot change a
@@ -368,7 +378,7 @@ static BOOL secdrv_ioctl(DWORD code, void *in, DWORD in_size, void *out, DWORD o
   uint32_t answer = 0xffffffffu;
   DWORD error = secdrv_answer(whole ? request : 0, in_size, out, out_size, secdrv_tick(), &answer);
   secdrv_protect(code, whole ? rd32(request + SECDRV_IN_COMMAND) : 0xffffffffu, in_size, out_size, error,
-                 !error && answer != 0xffffffffu, answer);
+                 !error && answer != 0xffffffffu, answer, whole ? request : 0);
   return finish(ov, done, error, out_size);
 }
 

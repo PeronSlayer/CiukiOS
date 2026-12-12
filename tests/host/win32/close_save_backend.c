@@ -25,7 +25,9 @@ void w32_views_cleanup(struct process *p) { (void)p; }
 void w32_changed_wake(void) { if (on_kwait_wake) on_kwait_wake(); }
 void w32_timer_changed(void) {}
 void w32_wait_pump(void) { CHECK(false); }
-uint64_t w32_system_time(void) { CHECK(false);return 0; }
+/* Process identity now snapshots creation/exit time. The file-close fixture
+ * supplies the same monotonic clock as its other modelled services. */
+uint64_t w32_system_time(void) { return 116444736000000000ULL + g_ticks * 10000u; }
 static bool inject_close;
 static uint32_t saved_handle;
 static struct system_perf close_policy;

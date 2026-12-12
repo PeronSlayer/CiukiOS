@@ -420,6 +420,7 @@ static void test_records(void)
         struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=action};
         if(action==W32_S_JOYSTICK){s.low=0x10000;s.extra=sizeof(struct ciuki_joystick_control);}
         if(action==W32_S_TIME_ZONE){s.low=0x10000;s.extra=sizeof(struct ciuki_time_zone);}
+        if(action==W32_S_PROCESS_INFO){s.low=0x10000;s.extra=sizeof(struct ciuki_w32_process_info);}
         CHECK(w32_record_validate(&s,sizeof(s),true)==(action<=(unsigned)W32_TEST_LAST_SYSTEM?0:-EINVAL));
     }
     {   /* The time-zone record as kernel32's k32_zone sends it, and its malformed shapes. */
@@ -852,6 +853,24 @@ static void test_fpu_hlnew_round2(void)
     g_current = &controller;
     puts("PASS fx-hlnew round 2 FPU: FLOAT-only keeps MXCSR/XMM; zero caller FCW applies as 0040 with its payload; kernel-owned zero lazy area restores 027F/1F80 (native 037F), refused MXCSR bits cleared; truthful fpu-context and fpu-repair recorded once");
 }
+static void test_context_xp(bool rf)
+{
+    struct trap_frame tf={.vector=13,.err=0x0a,.eip=0x401000,.user_esp=0x12ff00,
+        .cs=0x1b,.user_ss=0x23,.eflags=0x10347};
+    struct ciuki_w32_context c;
+    w32_context_capture(&c,&tf);
+    if(rf){
+        CHECK(c.eflags==0x10347);
+        struct ciuki_w32_context resumed=c;
+        w32_context_apply(&resumed,&c,false,0);
+        CHECK(resumed.eflags==0x10347);
+    }else{
+        CHECK(c.flags==0x1001f);
+        for(unsigned n=0;n<6;n++)CHECK(!c.debug[n]);
+    }
+    CHECK(c.eip==0x401000&&c.esp==0x12ff00);
+    puts("PASS R17 XP context snapshot");
+}
 static void test_context(void)
 {
     struct uaddr u;vm_init(&u);struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc(&u,&a));
@@ -867,7 +886,7 @@ static void test_context(void)
     CHECK(state.eax==0x1234&&state.eip==0x400010&&state.esp==0x4007f0);
     for(unsigned i=0;i<6;i++)CHECK(!state.debug[i]);
     for(unsigned i=0;i<512;i++)CHECK(!state.extended[i]);
-    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT));
+    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT|0x10u));
     /* Selectors and system EFLAGS bits are forced, the user bits (ID) kept;
      * EIP/ESP are the program's (a bad one faults in ring 3, as on Windows,
      * heap code included: Windows 98 has no no-execute bit). */
@@ -875,7 +894,7 @@ static void test_context(void)
     user.eflags=0x00277ed7u;user.eip=0xc0000000u;user.esp=0x7ffe0000u;
     w32_context_apply(&state,&user,false,0);
     CHECK(state.cs==0x1b&&state.ss==0x23&&state.ds==0x23&&state.es==0x23&&state.gs==0x23&&state.fs==0x4b);
-    CHECK(state.eflags==0x00240ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
+    CHECK(state.eflags==0x00250ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
     /* Only the parts the flags name: CONTEXT_INTEGER alone keeps control. */
     state=good;user=good;user.flags=0x10002;user.eax=7;user.eip=0x400100;w32_context_apply(&state,&user,false,0);
     CHECK(state.eax==7&&state.eip==0x400000);
@@ -893,8 +912,8 @@ static void test_context(void)
     CHECK(!w32_context_apply(&state,&c,true,0));
     CHECK((state.flags&0x20)&&state.extended[0]==0x7f&&state.extended[1]==0x02&&!state.extended[4]);
     state=good;CHECK(!w32_context_apply(&state,&c,false,0)&&!(state.flags&0x20));
-    /* Trap capture keeps user EFLAGS (ID) and drops system bits (IOPL, NT, RF, VM, VIF, VIP). */
-    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00240ad7u);
+    /* Trap capture keeps ID/RF and drops system bits (IOPL, NT, VM, VIF, VIP). */
+    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00250ad7u);
     uint8_t fast[]={0x66,0x0f,0x34};CHECK(w32_sysenter(fast,3));CHECK(!w32_sysenter(fast,2));
     uint8_t cli[]={0x66,0xfa},softint[]={0xcd,0x2e};CHECK(w32_privileged(cli,2));CHECK(!w32_privileged(softint,2));
     CHECK(w32_exception_code(0,false,0,0,0)==W32_EXCEPTION_DIVIDE);
@@ -1218,8 +1237,42 @@ static void test_dos_spawn(void)
     CHECK(pages_used==baseline);
     puts("PASS fx-dosfromwin spawn: MZ/LE/OS2-NE/truncated-NE/.COM/.PIF/.BAT start the DOS agent (Wine create_vdm_process line), PE/Win16/ELF/.CMD/text do not, agent missing rolls back");
 }
+static void test_xp_process_information(struct proc_thread *t){
+    struct ciuki_w32_vm scratch=request(0,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(t->process->memory,&scratch));
+    uint64_t kernel=t->task->kernel_ticks,user=t->task->user_ticks;
+    t->task->kernel_ticks=7;t->task->user_ticks=11;
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_PROCESS_INFO,
+        .handle=W32_CURRENT_PROCESS,.low=scratch.address,.extra=sizeof(struct ciuki_w32_process_info)};
+    CHECK(!w32_record_validate(&a,sizeof(a),true));
+    CHECK(!w32_system_call(t,&a)&&!a.error&&a.result);
+    struct ciuki_w32_process_info info;
+    CHECK(!ua_read(t->process->memory,&info,scratch.address,sizeof(info)));
+    CHECK(info.handles==t->process->w32->handles && info.creation_time && !info.exit_time);
+    CHECK(info.kernel_time>=70000 && info.user_time>=110000);
+    uint32_t limited;CHECK(!w32_handle_install(t->process,t->process->w32->identity,0x100000,false,&limited));
+    a.result=a.error=0;a.handle=limited;CHECK(!w32_system_call(t,&a)&&a.error==5);
+    CHECK(!w32_handle_close(t->process,limited));
+    a.result=a.error=0;a.handle=0x1234;CHECK(!w32_system_call(t,&a)&&a.error==6);
+    a.error=0;a.handle=W32_CURRENT_PROCESS;a.low=0xfffffff0;CHECK(!w32_system_call(t,&a)&&a.error==998);
+    a.error=0;a.low=scratch.address;a.extra--;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},.action=W32_S_THREAD_HIDE,.handle=W32_CURRENT_THREAD};
+    CHECK(!w32_record_validate(&hide,sizeof(hide),true));
+    CHECK(!w32_system_call(t,&hide)&&!hide.error&&hide.result&&t->w32->identity->u.thread.debug_hidden);
+    CHECK(!w32_handle_install(t->process,t->w32->identity,0x40,false,&limited));
+    hide.result=0;hide.handle=limited;CHECK(!w32_system_call(t,&hide)&&hide.error==5);
+    CHECK(!w32_handle_close(t->process,limited));
+    hide.error=0;hide.handle=0x1234;CHECK(!w32_system_call(t,&hide)&&hide.error==6);
+    uint8_t debug=1;uint32_t global=1;
+    CHECK(!ua_read(t->process->memory,&debug,t->process->w32_peb+2,1)&&!debug);
+    CHECK(!ua_read(t->process->memory,&global,t->process->w32_peb+0x68,4)&&!global);
+    t->task->kernel_ticks=kernel;t->task->user_ticks=user;
+    scratch.flags=W32_MEM_RELEASE;scratch.bytes=0;CHECK(!w32_vm_free(t->process->memory,&scratch));
+    puts("PASS R14 kernel XP queries: measured handles/times, access/length/pointer checks, ThreadHideFromDebugger and PEB fields");
+}
 static void test_advpack_process_flags(struct proc_thread *parent)
 {
+    test_xp_process_information(parent);
     /* fx-scperf round 2: W32_S_YIELD's value picks the yield. */
     {
         struct ciuki_w32_system_args y={.header={1,sizeof(y),W32_SYSTEM,0},.action=W32_S_YIELD};
@@ -1300,8 +1353,57 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,command,sizeof(command)));
         char copied_env[sizeof(env)-1]; /* the block's double NUL, excluding C's extra terminator */
         CHECK(!ua_read(child->memory,copied_env,p.environment,sizeof(copied_env)) && !memcmp(copied_env,env,sizeof(copied_env)));
-        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        struct ciuki_w32_system_args pi={.header={1,sizeof(pi),W32_SYSTEM,0},.action=W32_S_PROCESS_INFO,
+            .handle=a.process_handle,.low=scratch.address+2048,.extra=sizeof(struct ciuki_w32_process_info)};
+        struct ciuki_w32_process_info metadata;
+        CHECK(!w32_system_call(parent,&pi)&&!pi.error&&pi.result);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)));
+        CHECK(metadata.creation_time && !metadata.exit_time && metadata.handles==child->w32->handles);
+        /* Source Unicode is decoded into an NT device path, not byte-widened. */
+        const char unicode[]="C:\\Games\\caf\xc3\xa9.exe";
+        memcpy(child->w32_source_name,unicode,sizeof(unicode));
+        memset(metadata.image,0,sizeof(metadata.image));w32_process_metadata(child,&metadata);
+        CHECK(metadata.image[0]=='\\'&&metadata.image[1]=='D');
+        bool accent=false;for(unsigned n=0;n<288;n++)if(metadata.image[n]==0xe9)accent=true;CHECK(accent);
+        /* Retired thread accounting survives a process-object query after
+         * the process address space is gone. */
+        ct->task->kernel_ticks=3;ct->task->user_ticks=5;
+        w32_thread_died(ct);w32_thread_died(ct);w32_process_died(child);
+        /* R15: a signalled thread is still a valid set-information object.
+         * Its handle remains valid even after the broker child is reaped. */
+        struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},
+            .action=W32_S_THREAD_HIDE,.handle=a.thread_handle};
+        CHECK(!w32_system_call(parent,&hide)&&!hide.error&&hide.result);
+        CHECK(child->w32->identity->u.process.info->kernel_time==30000 &&
+            child->w32->identity->u.process.info->user_time==50000);
+        pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)) && metadata.exit_time &&
+            metadata.kernel_time==30000 && metadata.user_time==50000);
         proc_discard(child);
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&!hide.error&&hide.result);
+        CHECK(w32_lookup(parent,a.thread_handle,W32_OBJ_THREAD)->u.thread.debug_hidden);
+        /* Reap cannot erase the full-credential isolation check. */
+        struct ciuki_credential caller=parent->process->subject->credential;
+        parent->process->subject->credential.session_id++;
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        parent->process->subject->credential=caller;
+        parent->process->subject->credential.group_count^=1;
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        parent->process->subject->credential=caller;
+        uint32_t query_thread;
+        CHECK(!w32_handle_install(parent->process,w32_lookup(parent,a.thread_handle,W32_OBJ_THREAD),
+            0x40,false,&query_thread));
+        hide.handle=query_thread;hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        CHECK(!w32_handle_close(parent->process,query_thread));
+        pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata))&&metadata.exit_time&&metadata.kernel_time==30000&&metadata.user_time==50000);
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        hide.handle=a.thread_handle;hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==6&&!hide.result);
     }
     puts("PASS fx-safedisc round 11 CreateProcess: caller is creator, basic/Toolhelp/TEB agree, command and environment unchanged");
     /* The mask is W32_SPAWN_CREATION_FLAGS: DEBUG_PROCESS, CREATE_SEPARATE_WOW_VDM, a private bit and two priority
@@ -2089,6 +2191,30 @@ static void test_spawn_exceptions(void)
             else CHECK(!frame.exception.count&&!frame.exception.information[0]&&!frame.exception.information[1]);
             CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==frame.context.eip);
         }
+        /* R17: CD 01 at CPL3 faults at the instruction, not after it.
+         * CPU-saved RF is part of the handler's CONTEXT, not a privilege. */
+        const uint8_t int01[]={0xcd,0x01,0x90};
+        CHECK(!ua_write(p->memory,at,int01,sizeof(int01)));
+        p->w32->nt_version=true;
+        for(unsigned fxsr=0;fxsr<2;fxsr++){
+            bool saved_fxsr=g_cpu_fxsr;g_cpu_fxsr=fxsr;
+            gp=(struct trap_frame){.vector=13,.err=0x0a,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                .eip=at,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x10347,
+                .eax=0xa1,.ecx=0xc1,.edx=0xd1};
+            CHECK(w32_fault(&gp,0)&&t->w32_delivery&&gp.eip==p->w32_dispatcher);
+            CHECK(!ua_read(p->memory,&frame,gp.user_esp,sizeof(frame)));
+            CHECK(frame.exception.code==0xc0000005&&frame.exception.address==at&&
+                !frame.exception.flags&&!frame.exception.chain&&frame.exception.count==2&&
+                !frame.exception.information[0]&&frame.exception.information[1]==0xffffffff);
+            CHECK(frame.context.eip==at&&frame.context.eflags==0x10347&&
+                frame.context.flags==(fxsr?0x1003fu:0x1001fu));
+            for(unsigned n=0;n<6;n++)CHECK(!frame.context.debug[n]);
+            CHECK(frame.context.eax==0xa1&&frame.context.ecx==0xc1&&frame.context.edx==0xd1);
+            frame.context.eip+=2; /* The application's handler owns the skip. */
+            CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==at+2&&gp.eflags==0x10347);
+            g_cpu_fxsr=saved_fxsr;
+        }
+        puts("PASS R17 INT01: AV record/address/parameters, fault EIP, RF/TF, valid inactive debug CONTEXT, FNSAVE/FXSAVE and handler-owned continuation");
         p->w32->nt_version=false;
         puts("PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame (address and Eip at the next instruction), "
              "silent BREAKPOINT_PRINT, int 2Eh status; Windows 98 access violation");
@@ -3570,6 +3696,8 @@ int main(int argc, char **argv)
     image_cache=NULL;
     CHECK(!cache_slot() && !cache_find(NULL) && !cache_lru_idle_variant());
     image_cache=bootmap_backing;
+    if (argc == 2 && !strcmp(argv[1], "--context-r17")) { test_context_xp(false); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--context-r17-rf")) { test_context_xp(true); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {

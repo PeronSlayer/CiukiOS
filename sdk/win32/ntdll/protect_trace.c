@@ -72,6 +72,18 @@ static int starts(const char *s,const char *prefix){
     for(;*prefix;s++,prefix++)if(*s!=*prefix)return 0;
     return 1;
 }
+/* Keep the exact-name set aligned with diagnostics.c's counter sink. Hot
+ * routines need one ENTER for counting, never a permanent return gate.
+ * Timing/debug queries deliberately retain their paired return records. */
+static int hot_name(const char *s){
+    static const char *const names[]={"memcpy","memmove","memset","memcmp","bzero",
+        "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
+        "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
+        "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
+        "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
+    for(unsigned n=0;n<sizeof(names)/sizeof(names[0]);n++)if(!w32_strcmp(s,names[n]))return 1;
+    return 0;
+}
 /* Caller-context capture, restore, exception/unwind and fiber operations.
  * Match families too: CRT generations/aliases must not gain a return hook.
  * Pure context-buffer/activation/crypto/DPI operations are ordinary calls.
@@ -103,11 +115,12 @@ static int entry_only(const char *s){
 }
 /* Reverse classification uses the resolved address, including aliases and
  * ordinal imports. Read only validated export ranges; never resolve/load a
- * DLL here or disturb the loader's error. Unnamed ordinals are entry-only. */
+ * DLL here or disturb the loader's error. Unnamed ordinals are entry-only.
+ * When requested, retain a hot alias for the module/export counter identity. */
 static const uint8_t *export_span(const struct pe_image *p,ULONG rva,ULONG bytes){
     return rva<=p->size&&bytes<=p->size-rva?p->image+rva:0;
 }
-static int context_export(const struct pe_image *p,uintptr_t pc){
+static int context_export(const struct pe_image *p,uintptr_t pc,char hot[64]){
     if(pc<(uintptr_t)p->image||pc-(uintptr_t)p->image>=p->size||!p->dirs[0].size)return -1;
     const uint8_t *h=export_span(p,p->dirs[0].rva,40);if(!h)return -1;
     ULONG nf=w32_u32(h+20),nn=w32_u32(h+24);
@@ -122,7 +135,10 @@ static int context_export(const struct pe_image *p,uintptr_t pc){
         char name[64];unsigned at=0;
         while(at+1<sizeof(name)&&at<p->size-rva&&p->image[rva+at]){name[at]=p->image[rva+at];at++;}
         if(at==p->size-rva||p->image[rva+at])continue;
-        name[at]=0;if(entry_only(name))return 1;found=0;
+        name[at]=0;
+        if(entry_only(name))found=1;
+        else if(found<0)found=0;
+        if(hot&&!hot[0]&&hot_name(name))token(hot,64,name);
     }
     return found;
 }
@@ -226,9 +242,19 @@ void w32_trace_bound(struct w32_loader *l,struct w32_module *m){
         for(struct w32_module *dep=l->modules;dep;dep=dep->next){
             uintptr_t base=(uintptr_t)dep->pe.image;
             if(pc<base||pc-base>=dep->pe.size)continue;
-            int policy=context_export(&dep->pe,pc);
+            char hot[64]={0};
+            int policy=context_export(&dep->pe,pc,hot);
             if(policy>0)d->entry_only=1;
             else if(!policy&&d->ordinal)d->entry_only=0;
+            /* The resolved module/export also identifies ordinal and
+             * forwarded hot imports. Preserve a recognized alias for the
+             * kernel counter sink, rather than counting a '#xxxx' call as
+             * ordinary and consuming an immutable return gate. */
+            if(hot[0]){
+                token(d->module,sizeof(d->module),dep->name);
+                for(unsigned k=0;d->module[k];k++)if(d->module[k]>='A'&&d->module[k]<='Z')d->module[k]+='a'-'A';
+                token(d->symbol,sizeof(d->symbol),hot);
+            }
             for(unsigned s=0;s<dep->pe.section_count;s++){
                 const struct pe_section *section=&dep->pe.sections[s];
                 if(pc-base>=section->rva&&pc-base-section->rva<section->span&&
@@ -319,68 +345,71 @@ void w32_trace_enter_c(struct trace_regs *r){
     struct w32_teb *teb=NtCurrentTeb();
     ULONG saved=teb->LastErrorValue;
     struct trace_stack *t=stack_state(teb,1);
-    if(!t){gap(2);teb->LastErrorValue=saved;return;}
-    if(t->guard)return;
-    t->guard=1;
-    if(!t->calls){
-        t->services=w32_get_services();
-        if(t->services)t->calls=t->services->alloc(t->services->opaque,TRACE_DEPTH*sizeof(*t->calls));
-        if(!t->calls){gap(2);t->guard=0;teb->LastErrorValue=saved;return;}
+    if(t&&t->guard)return;
+    if(t)t->guard=1;
+    if(hot_name(d->symbol)){
+        struct ciuki_w32_trace a={.event=CIUKI_W32_TRACE_ENTER};
+        token(a.module,sizeof(a.module),d->module);token(a.symbol,sizeof(a.symbol),d->symbol);
+        send_trace(&a);
+        if(t)t->guard=0;
+        teb->LastErrorValue=saved;return;
     }
     uintptr_t slot=(uintptr_t)&r->ret,base=(uintptr_t)teb->Tib.StackBase;
-    /* An exception/nonlocal unwind abandoned these returns. Different
-     * fiber stacks remain independent; never reuse their pending frames. */
-    unsigned kept=0;
-    for(unsigned n=0;n<t->depth;n++){
-        /* A tail jump through an IAT reuses this very return slot; retain
-         * its outer saved return. The inner return will visit both frames. */
-        if(t->calls[n].base==base&&(t->calls[n].slot<slot||
-            (t->calls[n].slot==slot&&return_index(r->ret)<0)))continue;
-        if(kept!=n)t->calls[kept]=t->calls[n];kept++;
-    }
-    t->depth=kept;
-    if(t->depth==TRACE_DEPTH){gap(2);t->guard=0;teb->LastErrorValue=saved;return;}
-    struct trace_call *call=&t->calls[t->depth++];
-    *call=(struct trace_call){.slot=slot,.base=base,.ret=r->ret,.target=r->target,.known=d->known,
+    struct ciuki_w32_trace a={.event=CIUKI_W32_TRACE_ENTER,
         .id=__atomic_add_fetch(&trace_serial,1,__ATOMIC_RELAXED)};
-    token(call->module,sizeof(call->module),d->module);token(call->symbol,sizeof(call->symbol),d->symbol);
-    struct ciuki_w32_trace a={.event=CIUKI_W32_TRACE_ENTER,.id=call->id};
     token(a.module,sizeof(a.module),d->module);token(a.symbol,sizeof(a.symbol),d->symbol);
-    /* The signature is known, and all sampled words are within the stack.
-     * Never follow an argument pointer, even for known string arguments. */
+    /* Record every entry independently of optional return metadata. Never
+     * follow an argument pointer, even for known string arguments. */
     for(unsigned n=0;n<d->words;n++){
         uintptr_t addr=slot+sizeof(uintptr_t)+n*sizeof(uintptr_t);
         if(addr<slot||addr<(uintptr_t)teb->Tib.StackLimit||addr>base||base-addr<sizeof(uintptr_t))break;
-        a.value[n]=call->args[n]=(ULONG)((uintptr_t *)(r+1))[n];
-        call->mask|=1u<<n;
+        a.value[n]=(ULONG)((uintptr_t *)(r+1))[n];a.value[4]|=1u<<n;
     }
-    a.value[4]=call->mask;a.value[5]=(ULONG)r->cx;a.value[6]=(ULONG)r->dx;
+    a.value[5]=(ULONG)r->cx;a.value[6]=(ULONG)r->dx;
     a.value[9]=saved;a.value[10]=(ULONG)r->ret;a.value[11]=(ULONG)r->target;a.value[12]=d->known;
-    /* These APIs capture/restore their caller's context. Their return slot
-     * must remain the real caller PC, including a continued RaiseException.
-     * Void/non-returning context APIs get entry + SEH records, not a fake
-     * return value or an observable trampoline PC in the supplied CONTEXT. */
-    a.value[13]=(ULONG)context_api;
+    if(t&&t->calls){
+        /* Prune abandoned returns on this stack, retaining tail-forwarded
+         * frames that still own the same return slot. */
+        unsigned kept=0;
+        for(unsigned n=0;n<t->depth;n++){
+            if(t->calls[n].base==base&&(t->calls[n].slot<slot||
+                (t->calls[n].slot==slot&&return_index(r->ret)<0)))continue;
+            if(kept!=n)t->calls[kept]=t->calls[n];kept++;
+        }
+        t->depth=kept;
+    }
+    if(!context_api&&t&&!t->calls){
+        t->services=w32_get_services();
+        if(t->services)t->calls=t->services->alloc(t->services->opaque,TRACE_DEPTH*sizeof(*t->calls));
+    }
+    ULONG gate=W32_TRACE_RETURNS;
+    if(!context_api&&t&&t->calls&&t->depth<TRACE_DEPTH){
+        gate=__atomic_load_n(&trace_return_count,__ATOMIC_RELAXED);
+        while(gate<W32_TRACE_RETURNS&&!__atomic_compare_exchange_n(&trace_return_count,&gate,gate+1,0,
+              __ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){}
+    }
+    /* A finite permanent continuation table cannot cover an unbounded run.
+     * At capacity, on deep stacks, or after an allocation refusal, keep the
+     * ENTER in the kernel ring and leave the real return PC alone. Never
+     * recycle a gateway: a nonlocal/fiber continuation can still resume it. */
+    a.value[13]=gate==W32_TRACE_RETURNS;
     send_trace(&a);
     if(!w32_stricmp(d->module,"user32.dll")&&
        (d->symbol[0]=='M'&&d->symbol[1]=='e'&&d->symbol[2]=='s'&&d->symbol[3]=='s'&&d->symbol[4]=='a'&&
         d->symbol[5]=='g'&&d->symbol[6]=='e'&&d->symbol[7]=='B'&&d->symbol[8]=='o'&&d->symbol[9]=='x')){
         a.event=CIUKI_W32_TRACE_END;send_trace(&a);__atomic_store_n(&trace_state,2,__ATOMIC_RELAXED);
     }
-    if(context_api||!w32_trace_active()){
-        t->depth--;
-        t->guard=0;teb->LastErrorValue=saved;return;
-    }
-    ULONG gate=__atomic_load_n(&trace_return_count,__ATOMIC_RELAXED);
-    while(gate<W32_TRACE_RETURNS&&!__atomic_compare_exchange_n(&trace_return_count,&gate,gate+1,0,
-          __ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){}
-    if(gate==W32_TRACE_RETURNS){t->depth--;gap(2);}
-    else{
-        call->gate=gate;
+    if(gate<W32_TRACE_RETURNS&&w32_trace_active()){
+        struct trace_call *call=&t->calls[t->depth++];
+        *call=(struct trace_call){.slot=slot,.base=base,.ret=r->ret,.target=r->target,.known=d->known,
+            .id=a.id,.mask=a.value[4],.gate=gate};
+        for(unsigned n=0;n<4;n++)call->args[n]=a.value[n];
+        token(call->module,sizeof(call->module),d->module);token(call->symbol,sizeof(call->symbol),d->symbol);
         __atomic_store_n(&trace_continuations[gate],r->ret,__ATOMIC_RELEASE);
         r->ret=return_pc(gate);
     }
-    t->guard=0;teb->LastErrorValue=saved;
+    if(t)t->guard=0;
+    teb->LastErrorValue=saved;
 }
 void w32_trace_leave_c(struct trace_regs *r){
     struct w32_teb *teb=NtCurrentTeb();

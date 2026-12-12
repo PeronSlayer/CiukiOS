@@ -135,6 +135,12 @@ int main(void) {
     void *process = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
     CHECK(process && !((uintptr_t)process & 0xffff));
     host_peb.ProcessHeap = process;
+    /* The wrapper preserves XP's legacy debugger-check offsets alongside
+     * Wine's active modern fields; no-debugger process heap is growable. */
+    unsigned legacy_flags=sizeof(void *)==4?0x0c:0x14,legacy_force=sizeof(void *)==4?0x10:0x18;
+    CHECK(*(uint32_t *)((uint8_t *)process+legacy_flags)==HEAP_GROWABLE);
+    CHECK(*(uintptr_t *)((uint8_t *)process+legacy_force)==0);
+    puts("PASS R14 heap XP prefix: actual flags/force-flags mirrored, default growable/zero");
     CHECK(RtlDestroyHeap(process) == process);
     CHECK(RtlValidateHeap(process, 0, 0));
 
@@ -306,6 +312,8 @@ int main(void) {
     /* HeapCreate(HEAP_GENERATE_EXCEPTIONS) applies to every call (Microsoft,
      * HeapCreate): a bounded heap's failing allocation raises. */
     void *raising = RtlCreateHeap(HEAP_GENERATE_EXCEPTIONS, 0, 65536, 4096, 0, 0);
+    CHECK((*(uint32_t *)((uint8_t *)raising+legacy_flags)&HEAP_GENERATE_EXCEPTIONS)!=0);
+    CHECK((*(uintptr_t *)((uint8_t *)raising+legacy_force)&HEAP_GENERATE_EXCEPTIONS)!=0);
     CHECK(raising && RtlAllocateHeap(raising, 0, 1000));
     raised = 0;
     raise_target = &target;
