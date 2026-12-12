@@ -55,8 +55,12 @@ extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
 extern BOOL k32_ntdev_seek(HANDLE, int64_t, uint64_t *, DWORD) __attribute__((weak));
 extern BOOL k32_ntdev_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) __attribute__((weak));
 extern BOOL k32_ntdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
-extern void k32_ntdev_forget(int) __attribute__((weak));
-extern void k32_ntdev_copy(int, int) __attribute__((weak));
+extern void k32_ntdev_forget_locked(int) __attribute__((weak));
+extern void k32_ntdev_copy_locked(int, int) __attribute__((weak));
+extern void k32_ntdev_handles_lock(void) __attribute__((weak));
+extern void k32_ntdev_handles_unlock(void) __attribute__((weak));
+static void native_handles_lock(void) { if (k32_ntdev_handles_lock) k32_ntdev_handles_lock(); }
+static void native_handles_unlock(void) { if (k32_ntdev_handles_unlock) k32_ntdev_handles_unlock(); }
 extern int k32_protect_on(void) __attribute__((weak));
 extern void k32_protect(const char *, const char *) __attribute__((weak));
 static void npipe_forget(int fd) { if (k32_npipe_forget) k32_npipe_forget(fd); }
@@ -89,19 +93,21 @@ BOOL k32_native_set_inherit(HANDLE h, BOOL inherit) {
  * file (dup), with its own inheritance; DUPLICATE_CLOSE_SOURCE closes h. */
 BOOL k32_native_duplicate(HANDLE h, HANDLE *out, BOOL inherit, DWORD options) {
   int fd = k32_native_std(h);
+  native_handles_lock();
   int32_t copy = fd < 0 ? -9 : native_gate(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0);
-  if (copy < 0) { SetLastError(native_error(copy)); return 0; }
-  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); SetLastError(4); return 0; }
-  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); return 0; }
-  if (k32_ntdev_copy) k32_ntdev_copy(fd, copy);
+  if (copy < 0) { native_handles_unlock(); SetLastError(native_error(copy)); return 0; }
+  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); native_handles_unlock(); SetLastError(4); return 0; }
+  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); native_handles_unlock(); return 0; }
+  if (k32_ntdev_copy_locked) k32_ntdev_copy_locked(fd, copy);
   if (options & 1) {
     if (k32_npipe_closing) k32_npipe_closing(fd);
     if (k32_mailslot_closing) k32_mailslot_closing(fd);
-    if (k32_ntdev_forget) k32_ntdev_forget(fd);
+    if (k32_ntdev_forget_locked) k32_ntdev_forget_locked(fd);
     native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
   }
   npipe_forget(copy);
   if (k32_mailslot_forget) k32_mailslot_forget(copy);
+  native_handles_unlock();
   if (out) *out = native_handle(copy);
   return 1;
 }
@@ -156,8 +162,10 @@ BOOL k32_native_close(HANDLE h) {
   int fd = k32_native_std(h);
   if (fd >= 0 && k32_npipe_closing) k32_npipe_closing(fd);   /* closing cancels pending pipe I/O */
   if (fd >= 0 && k32_mailslot_closing) k32_mailslot_closing(fd);
-  if (fd >= 0 && k32_ntdev_forget) k32_ntdev_forget(fd);
+  native_handles_lock();
+  if (fd >= 0 && k32_ntdev_forget_locked) k32_ntdev_forget_locked(fd);
   int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  native_handles_unlock();
   if (r) { SetLastError(native_error(r)); return 0; }
   return 1;
 }

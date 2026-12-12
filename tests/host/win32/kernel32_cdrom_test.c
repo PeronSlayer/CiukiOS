@@ -3,7 +3,10 @@
 #define main prior_round_main
 #include "kernel32_ntdevice_test.c"
 #undef main
+#include <pthread.h>
+#include <sched.h>
 BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
+extern int k32_native_inheritable(HANDLE);
 static unsigned cd_packets, cd_reads, cd_raw, cd_toc, cd_config;
 static unsigned sense_key, sense_asc, short_reply, overrun_reply, wrong_block;
 static int native_failure;
@@ -11,10 +14,11 @@ static unsigned adapter_dma, legacy_drive, writable_medium, empty_tray;
 static unsigned close_on_packet, close_opcode, operation_was_pinned;
 static HANDLE closing_handle, reopened_handle;
 static unsigned info_queries;
+static unsigned capacity_refused, toc_missing, toc_bad, feature_failure, feature_ua;
 static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
-  CHECK(fd_index(fd)>=0 && r->slot==1 && r->version==1 && r->size==84 && r->cdb_length==12);
+  CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
   CHECK(r->buffer_bytes<=65536 && !r->direction && !r->timeout_seconds);
   CHECK(!r->reserved && r->buffer==(uint32_t)(uintptr_t)buffer);
   memcpy(last_cdb,r->cdb,12);cd_packets++;
@@ -34,18 +38,25 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   switch(c[0]){
   case 0: CHECK(!r->buffer_bytes);break;
   case 0x25:
+    if(capacity_refused)return check_condition(r,5,0x20,0,0);
     CHECK(r->buffer_bytes==8);o[0]=0;o[1]=0;o[2]=0x2e;o[3]=0xdf; /* 12000 sectors */
     o[4]=o[5]=o[7]=0;o[6]=wrong_block?2:8;r->done=8;break;
   case 0x43: {
     CHECK(c[1]==0 || c[1]==2);cd_toc++;
     CHECK(((unsigned)c[7]<<8|c[8])==r->buffer_bytes);
     uint8_t toc[20]={0,18,1,1,0,0x14,1,0,0,0,2,0,0,0x14,0xaa,0,0,2,42,0};
+    if(!c[1]){memset(toc+8,0,4);toc[16]=0;toc[17]=0;toc[18]=0x2e;toc[19]=0xe0;}
+    if(toc_missing)toc[14]=2;
+    if(toc_bad)toc[1]=19;
     if(c[2]==1){toc[1]=10;toc[8]=toc[9]=toc[10]=toc[11]=0;}
     unsigned n=r->buffer_bytes<(unsigned)toc[1]+2?r->buffer_bytes:(unsigned)toc[1]+2;
+    if(n>sizeof(toc))n=sizeof(toc);
     memcpy(o,toc,n);r->done=n;break;
   }
   case 0x46: {
     cd_config++;CHECK(((unsigned)c[7]<<8|c[8])==r->buffer_bytes);
+    if(feature_ua){feature_ua--;return check_condition(r,6,0x28,0,0);}
+    if(feature_failure && c[3]==feature_failure)return check_condition(r,6,0x28,0,0);
     if(legacy_drive)return check_condition(r,5,0x20,0,0);
     CHECK(r->buffer_bytes==8 || r->buffer_bytes==16);
     memset(o,0,r->buffer_bytes);o[3]=4;o[7]=8;r->done=8;
@@ -258,6 +269,7 @@ static void r19_case(const char *name) {
     writable_medium=1;
     CHECK(control(0x2d0c04,0,0,out,72)&&rd32(out+36)==4&&rd32(out+68)==0x80000008);
     writable_medium=0;legacy_drive=1;empty_tray=1;
+    CHECK(CloseHandle(cd));cd=open_name("\\\\.\\CdRom1",GENERIC_R);CHECK(cd!=K32_INVALID);
     CHECK(control(0x2d0c04,0,0,out,40)&&completed==40&&rd32(out+4)==1&&rd32(out+36)==4);
     CHECK(CloseHandle(cd));
   } else if(!strcmp(name,"adapter")) {
@@ -274,7 +286,98 @@ static void r19_case(const char *name) {
   } else CHECK(0);
   CHECK(!live);printf("PASS R19 %s\n",name);
 }
+/* Pause immediately after native dup, exactly where the review interleaves
+ * close/reuse. A contending close either finishes (old code) or yields on
+ * the table lock (fixed code); no timing or production-private fields. */
+static pthread_mutex_t duplicate_mutex=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t duplicate_cond=PTHREAD_COND_INITIALIZER;
+static unsigned duplicate_active, duplicate_ready, close_finished, close_blocked, reuse_source;
+void cdrom_duplicate_checkpoint(void) {
+  pthread_mutex_lock(&duplicate_mutex);
+  if(duplicate_active){
+    duplicate_ready=1;pthread_cond_broadcast(&duplicate_cond);
+    while(!close_finished&&!close_blocked)pthread_cond_wait(&duplicate_cond,&duplicate_mutex);
+  }
+  pthread_mutex_unlock(&duplicate_mutex);
+}
+void cdrom_table_wait(void) {
+  pthread_mutex_lock(&duplicate_mutex);
+  if(duplicate_active){close_blocked=1;pthread_cond_broadcast(&duplicate_cond);}
+  pthread_mutex_unlock(&duplicate_mutex);sched_yield();
+}
+static void *close_during_duplicate(void *unused) {
+  (void)unused;pthread_mutex_lock(&duplicate_mutex);
+  while(!duplicate_ready)pthread_cond_wait(&duplicate_cond,&duplicate_mutex);
+  pthread_mutex_unlock(&duplicate_mutex);
+  CHECK(CloseHandle(cd));
+  if(reuse_source){reopened_handle=open_name("\\\\.\\E:",0);CHECK(reopened_handle==cd);}
+  pthread_mutex_lock(&duplicate_mutex);close_finished=1;pthread_cond_broadcast(&duplicate_cond);
+  pthread_mutex_unlock(&duplicate_mutex);return 0;
+}
+static void r20_case(const char *name) {
+  process(5,1);cd=open_name("\\\\.\\E:",GENERIC_R);CHECK(cd!=K32_INVALID);
+  memset(q,0,16);wr32(q,11999*2048);wr32(q+8,1);
+  if(!strcmp(name,"raw-cdda")||!strcmp(name,"raw-modes")){
+    capacity_refused=1;
+    for(unsigned mode=!strcmp(name,"raw-cdda")?2:0;mode<3;mode++){
+      wr32(q+12,mode);unsigned before=cd_raw;
+      CHECK(control(0x2403e,q,16,out,2352)&&completed==2352&&cd_raw==before+1&&last_lba==11999);
+      wr32(q+8,2);before=cd_raw;
+      expect_error(control(0x2403e,q,16,out,4704),87);CHECK(!completed&&cd_raw==before);
+      wr32(q+8,1);wr32(q,12000*2048);
+      expect_error(control(0x2403e,q,16,out,2352),87);CHECK(!completed&&cd_raw==before);
+      wr32(q,11999*2048);
+    }
+  }else if(!strcmp(name,"raw-failures")){
+    unsigned before=cd_raw;toc_missing=1;
+    expect_error(control(0x2403e,q,16,out,2352),1117);CHECK(!completed&&cd_raw==before);
+    toc_missing=0;toc_bad=1;
+    expect_error(control(0x2403e,q,16,out,2352),1117);CHECK(!completed&&cd_raw==before);
+    toc_bad=0;sense_key=2;sense_asc=0x3a;
+    expect_error(control(0x2403e,q,16,out,2352),1112);CHECK(!completed&&cd_raw==before);
+    sense_key=0;native_failure=-EIO;
+    expect_error(control(0x2403e,q,16,out,2352),1117);CHECK(!completed&&cd_raw==before);
+  }else if(!strcmp(name,"media-ua")){
+    feature_ua=1;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(!feature_ua&&rd32(out+16)==0x33&&rd32(out+48)==11);
+  }else if(!strcmp(name,"media-feature-error")){
+    feature_failure=0x21;writable_medium=1;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(rd32(out+36)==4&&rd32(out+68)==8); /* uncertain mounted information */
+  }else if(!strcmp(name,"media-cache")){
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72);
+    CHECK(CloseHandle(cd));cd=open_name("\\\\.\\E:",GENERIC_R);CHECK(cd!=K32_INVALID);
+    sense_key=6;sense_asc=0x28;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(rd32(out+36)==4&&rd32(out+68)==8);
+    sense_key=0;empty_tray=1;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+  }else if(!strcmp(name,"duplicate-close")||!strcmp(name,"duplicate-reuse")){
+    int64_t pos;CHECK(SetFilePointerEx(cd,16*2048,&pos,0));
+    reuse_source=!strcmp(name,"duplicate-reuse");duplicate_active=1;
+    pthread_t closer;CHECK(!pthread_create(&closer,0,close_during_duplicate,0));
+    HANDLE copy;CHECK(k32_native_duplicate(cd,&copy,1,0));CHECK(!pthread_join(closer,0));
+    duplicate_active=0;CHECK(k32_ntdev_is(copy)&&k32_native_inheritable(copy)==1);
+    DWORD n;CHECK(ReadFile(copy,out,2048,&n,0)&&n==2048&&last_lba==16);
+    CHECK(SetFilePointerEx(copy,0,&pos,1)&&pos==17*2048);
+    if(reuse_source){CHECK(SetFilePointerEx(reopened_handle,0,&pos,1)&&!pos);CHECK(CloseHandle(reopened_handle));}
+    CHECK(CloseHandle(copy));CHECK(!live);printf("PASS R20 %s\n",name);return;
+  }else if(!strcmp(name,"duplicate-flags")){
+    HANDLE copy;CHECK(k32_native_duplicate(cd,&copy,0,1)&&k32_ntdev_is(copy));
+    CHECK(!k32_native_inheritable(copy));DWORD n;CHECK(ReadFile(copy,out,2048,&n,0)&&n==2048);
+    CHECK(CloseHandle(copy));
+    cd=CreateFileA("\\\\.\\E:",GENERIC_R,3,0,3,0x40000000u,0);CHECK(cd!=K32_INVALID);
+    CHECK(k32_native_duplicate(cd,&copy,0,0));CHECK(CloseHandle(cd));
+    expect_error(ReadFile(copy,out,2048,&n,0),87);OVERLAPPED ov={.offset=16*2048};
+    CHECK(ReadFile(copy,out,2048,&n,&ov)&&last_lba==16);
+    int64_t pos;CHECK(SetFilePointerEx(copy,0,&pos,1)&&!pos);
+    CHECK(CloseHandle(copy));CHECK(!live);printf("PASS R20 %s\n",name);return;
+  }else CHECK(0);
+  CHECK(CloseHandle(cd)&&!live);printf("PASS R20 %s\n",name);
+}
 int main(int argc,char **argv){
   if(argc==2){r19_case(argv[1]);return 0;}
+  if(argc==3&&!strcmp(argv[1],"r20")){r20_case(argv[2]);return 0;}
   volume_identity();boot171_prefix();all_ioctls();reads_and_errors();CHECK(cd_toc&&cd_config&&cd_reads&&cd_raw);return 0;
 }

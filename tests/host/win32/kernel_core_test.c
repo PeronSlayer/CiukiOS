@@ -225,7 +225,10 @@ static int counted_section_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32
 #include "../../../src/kernel/proc/win32/records.c"
 #define w32_log klog
 #define ksnprintf snprintf
-#include "../../../src/kernel/proc/win32/diagnostics.c"
+#ifndef W32_DIAGNOSTICS_SOURCE
+#define W32_DIAGNOSTICS_SOURCE "../../../src/kernel/proc/win32/diagnostics.c"
+#endif
+#include W32_DIAGNOSTICS_SOURCE
 #undef ksnprintf
 #undef w32_log
 #include "../../../src/kernel/proc/win32/context.c"

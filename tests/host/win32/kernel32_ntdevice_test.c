@@ -33,7 +33,7 @@ DWORD W32API GetWindowsDirectoryA(char *, DWORD) __attribute__((weak));
 DWORD W32API GetWindowsDirectoryA(char *p, DWORD n) { (void)p; (void)n; abort(); }
 DWORD W32API GetTempPathA(DWORD, char *) __attribute__((weak));
 DWORD W32API GetTempPathA(DWORD n, char *p) { (void)p; (void)n; abort(); }
-static DWORD last_error;
+static _Thread_local DWORD last_error;
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD e) { last_error = e; }
 int k32_status(int32_t s) { if (!s) return 1; SetLastError(87); return 0; }
@@ -270,8 +270,17 @@ static int32_t native(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, 
   default: return -ENOSYS;
   }
 }
-int32_t k32_native_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) { return native(op, ebx, ecx, edx, 0); }
-int32_t k32_ntdev_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, uintptr_t esi) { return native(op, ebx, ecx, edx, esi); }
+extern void cdrom_duplicate_checkpoint(void) __attribute__((weak));
+extern void cdrom_table_wait(void) __attribute__((weak));
+int32_t k32_native_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) {
+  int32_t result=native(op, ebx, ecx, edx, 0);
+  if(op==CIUKI_SYS_DUP && result>=0 && cdrom_duplicate_checkpoint)cdrom_duplicate_checkpoint();
+  return result;
+}
+int32_t k32_ntdev_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, uintptr_t esi) {
+  if(op==CIUKI_SYS_YIELD){if(cdrom_table_wait)cdrom_table_wait();return 0;}
+  return native(op, ebx, ecx, edx, esi);
+}
 static uint32_t tick = 0x0012D687u;
 uint32_t k32_ntdev_host_tick(void) { return tick; }
 

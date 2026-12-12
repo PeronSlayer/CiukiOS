@@ -11,7 +11,7 @@ class Kernel32NtDeviceTests(unittest.TestCase):
         out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
         program=out/'cdrom-xp'
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
-            '-DW32_HOST_MODEL','-DNTDEVICE_TEST','-ffunction-sections','-fdata-sections',
+            '-DW32_HOST_MODEL','-DNTDEVICE_TEST','-pthread','-ffunction-sections','-fdata-sections',
             '-fuse-ld=lld','-Wl,--gc-sections','-fno-pie','-no-pie',
             '-fsanitize=address,undefined','-fno-sanitize-recover=all',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
@@ -27,6 +27,12 @@ class Kernel32NtDeviceTests(unittest.TestCase):
                 result=subprocess.run([program,case],capture_output=True,text=True,timeout=120,env=os.environ)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('PASS R19 '+case,result.stdout)
+        for case in ('raw-cdda','raw-modes','raw-failures','media-ua','media-feature-error','media-cache',
+                     'duplicate-close','duplicate-reuse','duplicate-flags'):
+            with self.subTest(case=case):
+                result=subprocess.run([program,'r20',case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R20 '+case,result.stdout)
 
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""

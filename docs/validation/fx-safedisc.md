@@ -3429,3 +3429,69 @@ build/codex/safedisc-r19-report.md. These results do not establish original
 GTA III disc authentication or resolve its FEEDFACE exit. The exact XP DDK
 source revision and the title's actual CD request inventory remain the
 Round 18 research/trial qualifications.
+## Round 20: review corrections (design before implementation)
+
+Sources checked for this round:
+
+- [Microsoft RAW_READ](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_raw_read)
+  and [RAW_READ_INFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ns-ntddcdrm-__raw_read_info):
+  CDDA, YellowMode2 and XAForm2 return 2352-byte sectors with offsets in
+  2048-byte units. The real LBA-format TOC lead-out bounds all three modes;
+  READ CAPACITY is not a prerequisite on an audio disc. CiukiOS's ata.c
+  already uses TOC capacity when a CDDA drive refuses READ CAPACITY.
+- [Microsoft GET_MEDIA_TYPES_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_media_types_ex)
+  describes device-supported types. The Microsoft-derived [ReactOS master
+  cdrom/ioctl.c](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  RequestHandleGetMediaTypeEx, retains static IsMmc and always succeeds after
+  a readiness failure. RequestValidateRawRead bounds the cooked-byte extent
+  against PartitionLength for all three legacy track modes. This remains a
+  later WDF reference, not a verified XP DDK revision.
+- [Microsoft DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+  specifies another handle to the same object. Native duplication, metadata
+  copying and source close must share the descriptor-table critical section.
+  No table lock will span CD packet I/O or a cursor wait.
+- [Microsoft MEDIA_REMOVAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_media_removal)
+  counts physical-device/simple locks, unlike EJECTION_CONTROL's protected
+  per-file locks. A close or media generation change does not erase them.
+
+Implementation decision: obtain raw bounds from the drive's TOC, cache only
+successfully discovered MMC/legacy capability per physical slot (never reset
+it on disc change), retry a discovery UNIT ATTENTION once, and treat current
+feature/readiness failures as unavailable mounted information. An unknown
+drive still reports its guaranteed CD_ROM type, without inventing MMC
+support. No disc bytes or authentication-success data are synthesized.
+Historical diagnostic controls must use only public records and emitted
+text, so the unchanged fixture compiles and reaches assertions on 39518bc87.
+
+### Round 20 implementation evidence
+
+The TOC-bound raw read, cached drive classification, best-effort mounted
+information and atomic native descriptor/metadata transactions are now
+implemented. [Microsoft READ_TOC_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ns-ntddcdrm-_cdrom_read_toc_ex)
+defines MSF=0 as LBA addressing and AA as the last complete session's
+lead-out; [CDROM_TOC](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ns-ntddcdrm-_cdrom_toc)
+excludes the length field's two bytes from its length. The raw-bound parser
+checks the returned extent and complete eight-byte descriptors before
+using that lead-out. No cooked-sector reconstruction is performed.
+
+Nine isolated Round 20 CD cases and the existing Round 19 CD/Secdrv cases
+pass with ASan/UBSan (the user-authorized sandbox LSan exception applies).
+Two pthread cases deterministically pause after native duplication and
+interleave source close/reuse, without a timing sleep. Historical controls
+compile identical fixtures against 55f9c0f92 and 39518bc87: all six builds
+succeed and 30 expected runtime assertion failures establish the controls.
+In particular, both diagnostic cases now fail behaviorally on 39518bc87,
+instead of referring to a helper or field that revision does not define.
+
+Protect-trace, Kernel32 H0, both loader H0 sets, ATA/ATAPI, security, policy,
+lock-level and record suites pass. Target compilation and generated-file
+checks pass. No public header/ABI change, new panic path, vendor code or
+security-policy exception was added. Physical/simple removal counts remain
+in the kernel and survive handle duplication/close and medium changes;
+the security design contract now records that behavior.
+
+The exact commands/results and outside-sandbox LSan/H1 reruns are in
+`build/codex/safedisc-r20-report.md`, also appended to the main report.
+Unknown drive classification reports only the guaranteed CD_ROM type and
+retries discovery on a later query; it never invents MMC support. Exact
+historical XP DDK parity and original-disc authentication remain unproven.

@@ -2288,7 +2288,12 @@ adds a counted class-driver PREVENT/ALLOW operation. The same live interactive
 session or SYSTEM gate applies; `security_storage_admin` is required before
 any lock state changes or drive command. This retains the existing restriction
 on non-administrators changing another session's drive state. Counts belong to
-the physical optical slot, change only on a successful first-lock/last-unlock
-command and reset on device or medium generation replacement. Ordinary SPTI
+the physical optical slot. Each successful lock/unlock updates the simple
+count; only the zero-to-one and one-to-zero transitions issue PREVENT/ALLOW,
+and a failed command retains the prior count. Closing or duplicating a handle
+and changing the medium generation do not clear it. A different physical
+device resets the count. These are physical-device MEDIA_REMOVAL counts,
+not EJECTION_CONTROL's protected per-file counts; any administrator may
+release a simple lock under the same caller policy. Ordinary SPTI
 remains literal and administrators retain its full command set. This adds no
 arbitrary raw disk, kernel memory or executable-driver access.

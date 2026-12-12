@@ -152,6 +152,9 @@ static void table_lock(void) {
   while (__atomic_exchange_n(&nd_table_lock, 1, __ATOMIC_ACQUIRE)) gate(CIUKI_SYS_YIELD, 0, 0, 0, 0);
 }
 static void table_unlock(void) { __atomic_store_n(&nd_table_lock, 0, __ATOMIC_RELEASE); }
+/* files.c holds this across native dup/close and their metadata changes. */
+void k32_ntdev_handles_lock(void) { table_lock(); }
+void k32_ntdev_handles_unlock(void) { table_unlock(); }
 static void cursor_put(struct nd_cursor *c) {
   if (c && !__atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL)) k32_free(c, sizeof(*c));
 }
@@ -276,23 +279,19 @@ int k32_ntdev_is(HANDLE h) {
   table_unlock();
   return yes;
 }
-void k32_ntdev_forget(int fd) {
+void k32_ntdev_forget_locked(int fd) {
   if (fd < 0 || (uint32_t)fd >= W32_NATIVE_FD_MAX) return;
-  table_lock();
   struct nd_cursor *c = nd_fd[fd].cursor;
   nd_fd[fd].cursor = 0; nd_fd[fd].kind = ND_NONE;
-  table_unlock();
   cursor_put(c);
 }
 /* DuplicateHandle: the copy names the same file object and open flags. */
-void k32_ntdev_copy(int from, int to) {
+void k32_ntdev_copy_locked(int from, int to) {
   if (to < 0 || (uint32_t)to >= W32_NATIVE_FD_MAX) return;
-  if (from < 0 || (uint32_t)from >= W32_NATIVE_FD_MAX) { k32_ntdev_forget(to); return; }
-  table_lock();
+  if (from < 0 || (uint32_t)from >= W32_NATIVE_FD_MAX) { k32_ntdev_forget_locked(to); return; }
   struct nd_cursor *old = nd_fd[to].cursor;
   nd_fd[to] = nd_fd[from];
   if (nd_fd[to].cursor) __atomic_add_fetch(&nd_fd[to].cursor->refs, 1, __ATOMIC_RELAXED);
-  table_unlock();
   cursor_put(old);
 }
 
@@ -589,6 +588,23 @@ static DWORD cd_capacity(struct nd_operation *op, uint64_t *size, uint8_t geomet
   wr32(geometry + 24, (uint32_t)*size); wr32(geometry + 28, (uint32_t)(*size >> 32));
   return 0;
 }
+/* RAW_READ's three legacy modes address the whole disc, including CDDA.
+ * READ CAPACITY can fail on audio media or describe only its data area.
+ * TOC format 0, MSF=0 supplies the real exclusive last LBA in the lead-out. */
+static DWORD cd_raw_capacity(struct nd_operation *op, uint64_t *size) {
+  uint8_t cdb[12] = {0x43}, toc[804]; uint32_t n;
+  put_be16(cdb + 7, sizeof(toc));
+  DWORD error = cd_packet(op, cdb, toc, sizeof(toc), &n, 0);
+  if (error) return error;
+  if (n < 12 || be16(toc) + 2u > n || be16(toc) < 10 || (be16(toc) - 2u) % 8) return 1117;
+  for (uint32_t i = 4; i + 8 <= be16(toc) + 2u; i += 8) {
+    if (toc[i + 2] == 0xaa) {
+      *size = (uint64_t)be32(toc + i + 4) * 2048;
+      return *size ? 0 : 1117;
+    }
+  }
+  return 1117;
+}
 static DWORD input_bytes(void *in, DWORD bytes, DWORD need) {
   if (!in || bytes < need) return 87;
   return IsBadReadPtr(in, need) ? 998 : 0;
@@ -609,13 +625,21 @@ static DWORD cd_feature(struct nd_operation *op, uint16_t feature, uint8_t data[
   if (!error && (*n < 8 || be32(data) < 4)) return 1117;
   return error;
 }
+/* IsMmc is a property of the physical drive, not of its inserted medium.
+ * Cache only a conclusive drive reply; transient failures cannot erase it. */
+static uint8_t cd_mmc[ND_SLOTS]; /* 0 unknown, 1 pre-MMC, 2 MMC */
 static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
   DWORD error = output_bytes(out, out_size, 40);
   if (error) return finish(ov, done, error, 0);
   uint8_t feature[16] = {0}; uint32_t n;
-  error = cd_feature(op, 0, feature, &n);
-  int mmc = !error;
-  if (error && error != 1 && error != 87) return finish(ov, done, error, 0);
+  unsigned capability = __atomic_load_n(&cd_mmc[op->cursor->slot], __ATOMIC_ACQUIRE);
+  if (!capability) {
+    error = cd_feature(op, 0, feature, &n);
+    if (error == 1110) error = cd_feature(op, 0, feature, &n); /* insertion UNIT ATTENTION */
+    capability = !error ? 2 : error == 1 || error == 87 ? 1 : 0;
+    if (capability) __atomic_store_n(&cd_mmc[op->cursor->slot], capability, __ATOMIC_RELEASE);
+  }
+  int mmc = capability == 2;
   uint32_t need = mmc ? 72 : 40;
   error = output_bytes(out, out_size, need);
   if (error) return finish(ov, done, error, 0);
@@ -631,7 +655,9 @@ static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, D
       const uint16_t schemas[] = {0x20, 0x21, 0x26};
       for (unsigned i = 0; i < sizeof(schemas)/sizeof(schemas[0]); i++) {
         error = cd_feature(op, schemas[i], feature, &n);
-        if (error) return finish(ov, done, error, 0);
+        /* Missing current-feature information is not a capability-query
+         * failure. Do not mark either entry mounted on an uncertain reply. */
+        if (error) { ready = 0; break; }
         if (n >= 12 && be16(feature + 8) == schemas[i] && (feature[10] & 1)) writable = 1;
       }
     }
@@ -713,8 +739,8 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
     /* The class driver reports invalid parameter for an undersized raw MDL. */
     if (out_size < need) return finish(ov, done, 87, 0);
     error = output_bytes(out, out_size, need); if (error) return finish(ov, done, error, 0);
-    uint64_t capacity; uint8_t geometry[32];
-    error = cd_capacity(op, &capacity, geometry);
+    uint64_t capacity;
+    error = cd_raw_capacity(op, &capacity);
     if (error) return finish(ov, done, error, 0);
     if (offset > capacity || (uint64_t)sectors * 2048 > capacity - offset)
       return finish(ov, done, 87, 0);
