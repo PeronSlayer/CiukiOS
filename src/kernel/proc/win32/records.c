@@ -163,7 +163,13 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_DIAGNOSTIC: {
         const struct ciuki_w32_diagnostic *a = record;
-        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_TRACE || a->pid || a->tid) return -EINVAL;
+        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_PAINT || a->pid || a->tid) return -EINVAL;
+        if (a->kind == CIUKI_W32_DIAG_PAINT) {
+            struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+            if (a->status || !q.hwnd || q.action<CIUKI_W32_PAINT_BEGIN || q.action>CIUKI_W32_PAINT_CANCEL) return -EINVAL;
+            for (unsigned i=sizeof(q);i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
+            return 0;
+        }
         if (a->kind == CIUKI_W32_DIAG_TRACE) {
             struct ciuki_w32_trace r;
             memcpy(&r,a->payload,sizeof(r));

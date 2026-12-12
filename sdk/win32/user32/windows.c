@@ -1546,6 +1546,9 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
   }
   DWORD old_style = w->style, old_exstyle = w->exstyle;
   UINT old_z = w->z, above = sibling_rank(w);
+  /* Capture before restacking renumbers every sibling's z. */
+  struct u32_region old_visible={0};
+  if (w->parent && (old_style&WS_VISIBLE)) old_visible=u32_child_old_visible(w,old);
   w->rect = rect;
   if (!(flags & SWP_NOZORDER)) {
     if (after == HWND_TOPMOST)
@@ -1643,8 +1646,11 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
        * dialog was hidden paints when the dialog is shown. */
       u32_child_shown(w);
     } else if (w->parent && (old_style & WS_VISIBLE) && (w->style & WS_VISIBLE)) {
-      if (geometry || above != sibling_rank(w))
-        u32_child_moved(w, old);
+      if (geometry || above != sibling_rank(w)) {
+        w->paint_old_visible=&old_visible;
+        u32_child_moved(w,old);
+        w->paint_old_visible=0;
+      }
       else if (flags & SWP_FRAMECHANGED)
         u32_child_shown(w);
     } else if (!w->parent && (w->style & WS_VISIBLE) && (flags & (SWP_STATECHANGED | SWP_FRAMECHANGED)))

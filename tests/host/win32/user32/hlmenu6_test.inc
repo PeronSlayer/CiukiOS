@@ -136,6 +136,7 @@ static void hm6_round2(const char *only) {
 #include "hlmenu6_r8_test.inc"
 #include "hlmenu6_r9_test.inc"
 #include "hlmenu6_r11_test.inc"
+#include "hlmenu6_r12_test.inc"
 static void test_hlmenu6(const char *only) {
   if(!host_gdi_proc) {
     printf("SKIP fx-hlmenu6 %s: harness does not link the production GDI engine/export adapter\n",only);return;
@@ -152,6 +153,7 @@ static void test_hlmenu6(const char *only) {
   if(!strncmp(only,"r7-",3)){hm6_round7(only+3);return;}
   if(!strncmp(only,"r8-",3)){hm6_round8(only+3);return;}
   if(!strncmp(only,"r9-",3)){hm6_round9(only+3);return;}
+  if(!strncmp(only,"r12-",4)){hm6_round12(only+4);return;}
   if(!strncmp(only,"r11-",4)){hm6_round11(only+4);return;}
   if(!strcmp(only,"bench")){hm6_benchmark();return;}
   if(!strcmp(only,"modes")) {

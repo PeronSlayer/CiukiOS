@@ -842,6 +842,8 @@ static struct {
   DWORD probe_at;
 } gdi;
 static DWORD app_serial,app_token,app_generation;
+static uint64_t vram_read_bytes;
+uint64_t u32_display_read_bytes(void) { return vram_read_bytes; }
 static DWORD resident_submit(struct ciuki_present2d *q) {
   struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},.action=W32_DISPLAY_SURFACE,
       .token=gdi.token,.generation=gdi.generation,.address=U32_PTR(q),.count=sizeof(*q)};
@@ -972,8 +974,8 @@ static BOOL paint_materialize(struct u32_window *w, const struct u32_surface *fr
   return 1;
 }
 /* A window keeps its shared XRGB surface for desktop handback. Its DCs
- * draw on this native staging layout backed by a retained VRAM allocation.
- * Presenter copies use ids, never the stale staging image. */
+ * draw on this authoritative native RAM shadow. Admitted presentation
+ * uploads the clipped shadow and copies its retained VRAM allocation. */
 static struct resident_window {
   HWND handle;
   void *shared;
@@ -1026,10 +1028,25 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
   }
   if (!gdi.resident_id) return -1;
   DWORD e=q.primary ? resident_primary_submit(&q) : resident_submit(&q);
+  if (!e && operation==CIUKI_PRESENT2D_READ)
+    vram_read_bytes+=(uint64_t)q.width*q.height*(gdi.bpp/8);
   gdi.resident_error=e;
   /* fx-hlblack2: 2 tells GDI that VRAM now is a copy of the staging image
    * (gdi32 resident.c: nothing to read back before the first CPU draw). */
   return seed && !e ? 2 : resident_reply(e);
+}
+/* A USER window owns its RAM image. Raster operations, including ROPs,
+ * masks, glyphs and read/modify/write stores, must not synchronize the GPU
+ * or read VRAM at every primitive. Like XFree86 shadowfb, upload admitted
+ * damage once; the compositor still accelerates screen-to-screen copies.
+ * DirectDraw's independently shared primary keeps resident_gdi_call. */
+static int W32API window_gdi_call(void *opaque, unsigned operation, const RECT *r,
+                                 const void *input, const POINT *p, DWORD colour) {
+  (void)opaque;(void)r;(void)input;(void)p;(void)colour;
+  if (!operation) return 4; /* buffered, current RAM */
+  if (operation==~0u) return 0; /* no foreign writer owns this window */
+  if (operation==CIUKI_PRESENT2D_WRITE) return 1;
+  return 0; /* CPU raster into RAM, never the displayed allocation */
 }
 /* A lost allocation's staging returns to private backing without readback.
  * Its completed snapshot remains shared while recovery queues a repaint. */
@@ -1121,7 +1138,7 @@ static void resident_windows_update(void) {
         .native={pixels,q.width,q.height,pitch,gdi.bpp==32 ? U32_SURFACE_XRGB8888 :
             gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565,-1}};
     BOOL moved=u32_gdi->move(&source,&s->native);
-    if (!moved || !u32_gdi_resident_surface(&s->native,resident_gdi_call,&s->id)) {
+    if (!moved || !u32_gdi_resident_surface(&s->native,window_gdi_call,&s->id)) {
       resident_refused_record("window",moved ? "bind" : "move",w->handle,q.width,q.height,0);
       if (moved && !u32_gdi->move(&s->native,&source)) u32_dcs_retarget(w);
       (void)u32_gdi_resident_surface(&s->native,0,0);
@@ -2062,6 +2079,7 @@ static void placement_check(void) {
       u32_debug_line(line);
       exposures++;
     }
+    if (moved && shown[i]) u32_paint_page_begin(w);
     placed[i].handle = handle;
     placed[i].rect = rect[i];
     placed[i].shown = shown[i];
@@ -2156,11 +2174,19 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
     }
     struct resident_window *resident_window=resident_window_find(w->handle);
     if (primary && resident_window) {
+      const struct u32_surface *image=&resident_window->native;
+      struct ciuki_present2d upload={.size=sizeof(upload),.operation=CIUKI_PRESENT2D_WRITE,
+          .id=resident_window->id,.x=cut.left-o.x,.y=cut.top-o.y,
+          .width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top),
+          .address=U32_PTR((uint8_t *)image->pixels+(cut.top-o.y)*image->pitch+(cut.left-o.x)*bytes),
+          .pitch=image->pitch};
+      gdi.compose_error=resident_submit(&upload);
       struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_COPY,
           .id=primary,.primary=primary,.source=resident_window->id,.x=cut.left,.y=cut.top,
           .source_x=cut.left-o.x,.source_y=cut.top-o.y,
           .width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top)};
-      if ((gdi.compose_error=resident_primary_submit(&q))) {
+      if (!gdi.compose_error) gdi.compose_error=resident_primary_submit(&q);
+      if (gdi.compose_error) {
         /* fx-hlblack: any refusal that is not a busy or stale front means
          * the copy cannot work as asked; when the kernel no longer knows
          * this window's allocation (EINVAL for the missing source) it is a
@@ -2324,6 +2350,11 @@ static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
   gdi.retry_at = u32_ticks() + GDI_RETRY_MS;
 }
 static void gdi_presented(void) {
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (w->handle && !w->parent && w->paint_measuring &&
+        u32_paintable(w) && u32_paint_tree_ready(w,u32_ticks())) u32_paint_page_end(w,1);
+  }
   gdi.resident_recoveries = 0;
   gdi.failures = 0;
   gdi.retry = 0;

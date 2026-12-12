@@ -508,6 +508,9 @@ static void row_copy_rect(void *opaque, const RECT *r) {
   gdi_dib_copy_rect(c->copy,r);
   gdi_written(c->dc,*r);
 }
+static void copy_area(void *opaque,const RECT *r) {
+  uint64_t *area=opaque;*area+=(uint64_t)(r->right-r->left)*(r->bottom-r->top);
+}
 static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
                                                int w, int h,
                                                const struct w32_dib *src,
@@ -529,9 +532,21 @@ static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
   }
   if (!gdi_resident_read(src)) return 0;
   struct gdi_dib_copy copy;
-  if (!gdi_dib_copy_prepare(&copy, gdi_target(d), x, y, w, h, src, sx, sy, sw,
+  if (!gdi_dib_copy_prepare(&copy, target, x, y, w, h, src, sx, sy, sw,
                             sh, (unsigned)d->s.stretch))
     return 0;
+  DWORD mask=target->masks[0]|target->masks[1]|target->masks[2];
+  BOOL opaque=target->bpp==16 ? mask==0xffffu : target->bpp==24 && mask==0xffffffu;
+  BOOL full=opaque && x==0 && y==0 && w==(int)target->width && h==(int)target->height &&
+      sx>=0 && sy>=0 && sw>0 && sh>0 && (uint64_t)(unsigned)sx+(unsigned)sw<=src->width &&
+      (uint64_t)(unsigned)sy+(unsigned)sh<=src->height &&
+      !((uintptr_t)src->bits<(uintptr_t)target->bits+target->size &&
+        (uintptr_t)target->bits<(uintptr_t)src->bits+src->size);
+  if (full) {
+    uint64_t area=0;gdi_clip_rects(d,(RECT){x,y,x+w,y+h},copy_area,&area);
+    full=area==(uint64_t)target->width*target->height;
+  }
+  if (!(full ? gdi_resident_overwrite(target) : gdi_resident_read(target))) return 0;
   struct row_copy rows={&copy,d};
   gdi_clip_rects(d, (RECT){x, y, x + w, y + h}, row_copy_rect, &rows);
   gdi_damage_bounds(d,(RECT){x,y,x+w,y+h});

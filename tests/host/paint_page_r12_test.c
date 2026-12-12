@@ -1,0 +1,93 @@
+/* Exact production page attribution with a deterministic scheduler clock.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include <ciuki/w32_objects.h>
+#include "../../src/kernel/proc/win32/paint_profile.h"
+volatile uint64_t g_ticks;
+static unsigned irq_off,reads;
+static uint32_t irq_save(void) {uint32_t f=irq_off;irq_off=1;return f;}
+static void irq_restore(uint32_t f) {irq_off=f;}
+static unsigned char memory[8192];
+int ua_read(const struct uaddr *u,void *dst,uint32_t at,uint32_t bytes) {
+    (void)u;assert(!irq_off && at<=sizeof(memory) && bytes<=sizeof(memory)-at);
+    reads++;memcpy(dst,memory+at,bytes);return 0;
+}
+void *w32_alloc(uint32_t bytes) {assert(!irq_off);return calloc(1,bytes);}
+void w32_free(void *p,uint32_t bytes) {(void)bytes;free(p);}
+static struct w32_diagnostic_state {
+    struct w32_profile_modules *profile_modules;
+    struct w32_paint_slot paints[W32_PAINT_SLOTS];
+    uint32_t paint_records,paint_dropped;
+    uint64_t paint_second;
+} state;
+static struct w32_diagnostic_state *diag_state(struct process *p) {(void)p;return &state;}
+static struct proc_thread *owner;
+struct process *proc_find(uint32_t pid) {return owner && owner->process->pid==pid ? owner->process : 0;}
+struct proc_thread *proc_thread_find(struct process *p,uint32_t tid) {
+    return owner && owner->process==p && owner->tid==tid ? owner : 0;
+}
+static char last[512];static unsigned records;
+void w32_log(const char *format,...) {
+    va_list ap;va_start(ap,format);int n=vsnprintf(last,sizeof(last),format,ap);va_end(ap);
+    assert(n>0 && (unsigned)n<sizeof(last));records++;
+}
+#include "paint_page_production.inc"
+int main(void) {
+    struct w32_process wp={.diagnostics=&state};
+    struct process process={.pid=31,.w32=&wp,.state=PROC_LIVE,.w32_peb=0x1000};
+    struct task task={.blocked_ticks=10};
+    struct proc_thread thread={.process=&process,.task=&task,.tid=93};owner=&thread;
+    uint32_t ldr=0x1100,head=0x110c,node=0x1200,row[13]={0};
+    memcpy(memory+0x100c,&ldr,4);memcpy(memory+head,&node,4);
+    row[0]=head;row[6]=0x76000000;row[8]=0x100000;row[11]=20;row[12]=0x1300;
+    memcpy(memory+node,row,sizeof(row));
+    const char *dll="user32.dll";
+    for (unsigned i=0;i<10;i++) {uint16_t ch=(uint8_t)dll[i];memcpy(memory+0x1300+2*i,&ch,2);}
+    profile_refresh(&process);assert(reads==4);
+    char module[64]="unmapped";uint32_t base=0;
+    assert(w32_profile_resolve(31,0x76012044,module,&base));
+    assert(!strcmp(module,"user32.dll") && base==0x76000000 && reads==4 && !irq_off);
+    assert(!w32_profile_resolve(31,0x77000000,module,&base));
+    process.state=PROC_STOPPING;assert(!w32_profile_resolve(31,0x76012044,module,&base));process.state=PROC_LIVE;
+    assert(!w32_profile_resolve(32,0x76012044,module,&base));
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+    struct ciuki_w32_paint q={.action=CIUKI_W32_PAINT_BEGIN,.hwnd=72709};
+    memcpy(a.payload,&q,sizeof(q));
+    assert(!w32_record_validate(&a,sizeof(a),true));
+    a.payload[sizeof(q)]=1;assert(w32_record_validate(&a,sizeof(a),true));a.payload[sizeof(q)]=0;
+    struct ciuki_w32_paint invalid=q;invalid.action=0;memcpy(a.payload,&invalid,sizeof(invalid));
+    assert(w32_record_validate(&a,sizeof(a),true));memcpy(a.payload,&q,sizeof(q));
+    paint_record(&thread,&a);
+    task.blocked_ticks=20;
+    w32_paint_blocked(&thread,W32_WORD,0,4);
+    w32_paint_blocked(&thread,0x80000000u,CIUKI_SYS_CHANNEL_RECV,3);
+    struct proc_thread foreign=thread;foreign.tid=94;
+    w32_paint_blocked(&foreign,W32_WORD,0,99);
+    w32_paint_vram(&thread,64);
+    g_ticks=10;task.blocked_open=true;task.blocked_since=7;
+    q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=32;q.erase_count=1;q.paint_count=9;q.draw_count=9;q.hold_ms=17;
+    memcpy(a.payload,&q,sizeof(q));paint_record(&foreign,&a);
+    assert(records==1 && strstr(last,"pid=31 tid=93 hwnd=72709 wall_ms=32 erase=1:0 paint=9:0 draw=9:0"));
+    assert(strstr(last,"blocked_ms=13 word_ms=4 ipc_ms=3 other_ms=6 longest_wait="));
+    assert(strstr(last,"vram_read=64 hold_ms=17"));
+    task.blocked_open=false;
+    paint_record(&thread,&a);assert(records==1); /* once per transaction */
+    q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_CANCEL;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_PUBLISH;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);assert(records==1);
+    for (unsigned i=0;i<8;i++) {
+        q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+        q.action=CIUKI_W32_PAINT_PUBLISH;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    }
+    assert(records==4);
+    g_ticks=1000;q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_PUBLISH;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    assert(records==5 && strstr(last,"suppressed=5"));
+    w32_free(state.profile_modules,sizeof(*state.profile_modules));state.profile_modules=0;
+    puts("PASS fx-hlmenu6 r12 page summary: exact blocked ticks/word/IPC, thread isolation, cancel, once/page, bounded session");
+}

@@ -141,7 +141,11 @@ static void hm6_r8_schedule(const char *path,BOOL primary,BOOL handoff,BOOL chil
   /* Delay publication while the API completes its GDI writes. This is
    * pacing only; neither readiness nor progress is replaced by the test. */
   u32_flush_hold++;
+  uint64_t reads_before=resident_model_read_bytes;
+  if(resident_model_raster_audit) resident_model_raster=1;
   hm6_r8_draw(w,paint,path,ddsurface);
+  resident_model_raster=0;
+  if(resident_model_raster_audit) CHECK(!resident_model_raster_ops && resident_model_read_bytes==reads_before);
   BOOL ready=u32_paint_tree_ready(u32_window(hm6_r8_root),u32_ticks());
   if(no_write)CHECK(ready==(age>=200));
   else if(ready) {

@@ -7582,6 +7582,33 @@ struct ciuki_w32_trace {
 };
 _Static_assert(sizeof(struct ciuki_w32_trace) == 208, "trace payload size");
 
+/* fx-hlmenu6: lease-only page telemetry, carried by the existing diagnostic
+ * call. BEGIN starts one root transaction; PUBLISH reports it once; CANCEL
+ * discards a hidden/destroyed page. Counts and durations are inclusive per
+ * message kind, so nested WM_DRAWITEM time is also inside WM_PAINT time. */
+#define CIUKI_W32_DIAG_PAINT 6u
+#define CIUKI_W32_PAINT_BEGIN 1u
+#define CIUKI_W32_PAINT_PUBLISH 2u
+#define CIUKI_W32_PAINT_CANCEL 3u
+struct ciuki_w32_paint {
+    uint32_t action;
+    uint32_t hwnd;
+    uint32_t wall_ms;
+    uint32_t erase_count;
+    uint32_t erase_ms;
+    uint32_t paint_count;
+    uint32_t paint_ms;
+    uint32_t draw_count;
+    uint32_t draw_ms;
+    uint32_t hold_ms;
+    uint32_t vram_read_lo;
+    uint32_t vram_read_hi;
+    uint32_t invalidations;
+    uint32_t first_caller;
+    uint32_t last_caller;
+};
+_Static_assert(sizeof(struct ciuki_w32_paint) == 60, "paint payload size");
+
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;
     uint32_t kind;

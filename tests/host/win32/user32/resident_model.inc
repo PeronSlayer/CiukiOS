@@ -1,5 +1,10 @@
 /* Independent native VRAM transport for production USER/GDI window tests. */
+#include <errno.h>
 static void (*resident_model_observe)(void); /* Every visible write, not only SHOW. */
+static unsigned resident_model_slow_read_ns;
+static uint64_t resident_model_read_bytes;
+static BOOL resident_model_raster,resident_model_raster_audit;
+static unsigned resident_model_raster_ops;
 static BOOL resident_model_enabled,resident_model_refuse_offscreen,resident_model_refuse_primary;
 static DWORD resident_model_bpp, resident_model_shown, resident_model_serial;
 static unsigned resident_model_reads, resident_model_writes, resident_model_copies, resident_model_fills;
@@ -47,6 +52,17 @@ static void resident_model_compose(BOOL first) {
 }
 static DWORD resident_model_call(struct ciuki_present2d *q) {
   unsigned bytes=resident_model_bpp/8;
+  if (resident_model_raster && (q->operation==CIUKI_PRESENT2D_WRITE || q->operation==CIUKI_PRESENT2D_READ ||
+      q->operation==CIUKI_PRESENT2D_FILL || q->operation==CIUKI_PRESENT2D_COPY)) resident_model_raster_ops++;
+  if (q->operation==CIUKI_PRESENT2D_READ && q->width*q->height>1) {
+    uint64_t n=(uint64_t)q->width*q->height*bytes;
+    resident_model_read_bytes+=n;
+    if (resident_model_slow_read_ns) {
+      uint64_t ns=n*resident_model_slow_read_ns;
+      struct timespec delay={(time_t)(ns/1000000000ull),(long)(ns%1000000000ull)};
+      while (nanosleep(&delay,&delay) && errno==EINTR) {}
+    }
+  }
   if (resident_model_fail_nth && q->operation==resident_model_fail_operation &&
       !--resident_model_fail_nth) return 11;
   if (resident_model_composing) { resident_model_refused++;return 11; }

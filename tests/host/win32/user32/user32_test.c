@@ -4297,6 +4297,11 @@ static void review_round2(void) {
   HWND upper = CreateWindowExA(0, "USER fixture", "upper", WS_CHILD | WS_VISIBLE, 40, 40, 60, 60,
                                p, (HANDLE)(uintptr_t)2, 0, 0);
   CHECK(p && lower && upper);
+  /* CreateWindowEx puts a new child at the bottom. Establish the upper/
+   * lower arrangement this exposure test intends, rather than relying on
+   * the old over-invalidation of a child hidden behind its older sibling. */
+  CHECK(SetWindowPos(upper,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
+  CHECK(u32_window(upper)->z>u32_window(lower)->z);
   paint_all();
   CHECK(!u32_window(lower)->update.n);
   ShowWindow(upper, 0);

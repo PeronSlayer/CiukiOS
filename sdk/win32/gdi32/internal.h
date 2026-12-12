@@ -208,6 +208,7 @@ struct w32_dib *gdi_target(struct dc *);
 struct w32_dib *gdi_target_raw(struct dc *);
 typedef int (W32API *gdi_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
 BOOL W32API w32_gdi_resident_surface(const void *, gdi_resident_call, void *);
+int gdi_resident_overwrite(const struct w32_dib *);
 int gdi_resident_read(const struct w32_dib *);
 void gdi_resident_reset(void);
 int gdi_resident_written(const struct w32_dib *, const RECT *);

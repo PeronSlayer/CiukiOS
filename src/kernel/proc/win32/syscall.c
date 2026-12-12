@@ -177,6 +177,8 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     uint64_t start, uint64_t end, uint64_t blocked, uint32_t operation, uint32_t action)
 {
     uint64_t elapsed=end-start;
+    extern void w32_paint_blocked(struct proc_thread *,uint32_t,uint32_t,uint64_t) __attribute__((weak));
+    if (w32_paint_blocked) w32_paint_blocked(thread,operation,action,task->blocked_ticks-blocked);
     if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed,operation,action);
     if (end-task->w32_slow_window>=2000) {
         if (task->w32_slow_suppressed)

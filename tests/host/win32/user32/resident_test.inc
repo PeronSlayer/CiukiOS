@@ -110,14 +110,14 @@ static void test_resident_overlapping_windows(void) {
     u32_damage(w,all);u32_damage(d,box);u32_flush_now();
     CHECK(resident_model_pixel(5,5)==(bpp==16 ? 0xf800u : 0xff0000u));
     CHECK(resident_model_pixel(45,55)==(bpp==16 ? 0x7e0u : 0xff00u));
-    CHECK(resident_model_reads==reads && resident_model_writes==writes && resident_model_copies>copies);
+    CHECK(resident_model_reads==reads && resident_model_writes>writes && resident_model_copies>copies);
     CHECK(frame_calls==frames);
     /* Restacking/moving reuses retained images; exposed pixels are copied
      * from the lower VRAM window, without window/screen readback. */
     CHECK(SetWindowPos(dialog,0,80,90,120,80,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW));u32_flush_now();
     CHECK(resident_model_pixel(45,55)==(bpp==16 ? 0xf800u : 0xff0000u));
     CHECK(resident_model_pixel(85,95)==(bpp==16 ? 0x7e0u : 0xff00u));
-    CHECK(resident_model_reads==reads && resident_model_writes==writes);
+    CHECK(resident_model_reads==reads && resident_model_writes>=writes);
     /* A DirectDraw Flip changes the displayed storage. Subsequent USER
      * damage must target that shared front, preserving the app's pixels. */
     struct ciuki_present2d other_front={.operation=CIUKI_PRESENT2D_CREATE,.source=CIUKI_PRESENT2D_OFFSCREEN,
@@ -131,7 +131,7 @@ static void test_resident_overlapping_windows(void) {
     CHECK(resident_model_shown==other_front.id);
     CHECK(resident_model_pixel(5,5)==(bpp==16 ? 0x1fu : 0xffu));
     CHECK(resident_model_pixel(85,95)==(bpp==16 ? 0x7e0u : 0xff00u));
-    CHECK(resident_model_reads==reads && resident_model_writes==writes);
+    CHECK(resident_model_reads==reads && resident_model_writes>=writes);
     /* DD completes a Flip after USER copied the dialog but before its
      * SHOW. The old proof must not restore that former game frame. */
     struct ciuki_present2d raced={.operation=CIUKI_PRESENT2D_CREATE,.source=CIUKI_PRESENT2D_OFFSCREEN,
@@ -146,28 +146,26 @@ static void test_resident_overlapping_windows(void) {
     u32_damage(d,box);u32_flush_now();
     CHECK(!resident_model_race_target && resident_model_stale_proofs==stale_proofs+1 && resident_model_stale_shows==stale_shows+1);
     CHECK(resident_model_shown==raced.id && resident_model_pixel(5,5)==raced.colour && resident_model_pixel(85,95)==raced.colour);
-    CHECK(resident_model_reads==reads && resident_model_writes==writes);
+    CHECK(resident_model_reads==reads && resident_model_writes>=writes);
     ui_kernel_pause(20);u32_flush_now();
     CHECK(resident_model_shown==raced.id && resident_model_pixel(5,5)==raced.colour);
     CHECK(resident_model_pixel(85,95)==(bpp==16 ? 0x7e0u : 0xff00u));
-    CHECK(resident_model_reads==reads && resident_model_writes==writes);
+    CHECK(resident_model_reads==reads && resident_model_writes>=writes);
     if (bpp==16) {
       const struct u32_surface *retained=u32_display_target(w);
-      /* fx-hlblack2: the staging image follows every engine draw, so a
-       * takeover has something to read back only after an upload the
-       * kernel refused (a busy frame): that software draw is not in VRAM. */
+      /* RAM is authoritative even when a native upload is refused. No
+       * failed or slow VRAM read can discard drawing at ICD handoff. */
       BOOL(W32API *move_to)(DWORD,int,int,POINT *)=host_gdi_proc("MoveToEx");
       BOOL(W32API *line_to)(DWORD,int,int)=host_gdi_proc("LineTo");CHECK(move_to && line_to);
-      u32_flush_hold++; /* keep the refused CPU write stale until the handoff probe */
+      u32_flush_hold++;
       resident_model_error_id=root_id;resident_model_error=16;
-      CHECK(move_to(U32_PTR(held),7,7,0));(void)line_to(U32_PTR(held),9,7);
-      CHECK(!resident_model_error);
-      u32_flush_hold--;
-      resident_model_error_id=root_id;
-      resident_model_error=5; /* first readback fails before GL takeover */
-      CHECK(!u32_display_gpu_handoff());
-      CHECK(u32_display_target(w)==retained);
+      CHECK(move_to(U32_PTR(held),7,7,0));CHECK(line_to(U32_PTR(held),9,7));
+      CHECK(resident_model_error==16 && u32_display_target(w)==retained);
+      u32_flush_hold--;u32_damage(w,all);u32_flush_now();CHECK(!resident_model_error);
+      resident_model_fail_operation=CIUKI_PRESENT2D_READ;resident_model_fail_nth=1;
       CHECK(u32_display_gpu_handoff());
+      CHECK(resident_model_fail_nth==1 && resident_model_reads==reads);
+      resident_model_fail_nth=0;
       CHECK(u32_display_target(w)==(w->paint_buffered ? &w->paint_surface : &w->surface));
       CHECK(w32_u32(w->surface.pixels)==0xff0000u);
     }
@@ -180,5 +178,5 @@ static void test_resident_overlapping_windows(void) {
   }
   resident_model_reset();resident_model_enabled=0;
   u32_set_gdi(&test_gdi);host_modules=saved_modules;real_gdi=saved_real;
-  puts("PASS fx-hlaccel USER retained VRAM windows: held GDI DCs, native 16/32-bpp fills, overlapping composition and exposure without CPU transfers, materialized handback");
+  puts("PASS fx-hlaccel USER retained VRAM windows: held GDI DCs, RAM 16/32-bpp fills, native composition and exposure without CPU readback, materialized handback");
 }
