@@ -376,8 +376,36 @@ static void r20_case(const char *name) {
   }else CHECK(0);
   CHECK(CloseHandle(cd)&&!live);printf("PASS R20 %s\n",name);
 }
+static void r21_case(const char *name) {
+  process(5,1);cd=open_name("\\\\.\\E:",GENERIC_R);CHECK(cd!=K32_INVALID);
+  empty_tray=1; /* Supported types do not depend on TEST UNIT READY. */
+  if(!strcmp(name,"media-ua")||!strcmp(name,"media-last-retry")){
+    feature_ua=!strcmp(name,"media-ua")?2:4;
+    unsigned attempts=feature_ua+1;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(!feature_ua&&cd_config==attempts);
+    CHECK(rd32(out+16)==0x33&&rd32(out+48)==11&&rd32(out+36)==4&&rd32(out+68)==8);
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(cd_config==attempts); /* Conclusive classification is cached. */
+  }else if(!strcmp(name,"media-unresolved")||!strcmp(name,"media-error")){
+    unsigned attempts=!strcmp(name,"media-unresolved")?5:1;
+    DWORD error=attempts==5?1110:1117;
+    if(attempts==5)feature_ua=6;else native_failure=-EIO;
+    memset(out,0xa5,72);
+    unsigned before=cd_packets;
+    expect_error(control(0x2d0c04,0,0,out,72),error);
+    CHECK(!completed&&cd_packets==before+attempts);
+    for(unsigned i=0;i<72;i++)CHECK(out[i]==0xa5);
+    if(attempts==5)CHECK(feature_ua==1&&cd_config==5);
+    native_failure=0;feature_ua=2;before=cd_config;
+    CHECK(control(0x2d0c04,0,0,out,72)&&completed==72&&rd32(out+4)==2);
+    CHECK(!feature_ua&&cd_config==before+3); /* Failure never caches pre-MMC. */
+  }else CHECK(0);
+  CHECK(CloseHandle(cd)&&!live);printf("PASS R21 %s\n",name);
+}
 int main(int argc,char **argv){
   if(argc==2){r19_case(argv[1]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r20")){r20_case(argv[2]);return 0;}
+  if(argc==3&&!strcmp(argv[1],"r21")){r21_case(argv[2]);return 0;}
   volume_identity();boot171_prefix();all_ioctls();reads_and_errors();CHECK(cd_toc&&cd_config&&cd_reads&&cd_raw);return 0;
 }

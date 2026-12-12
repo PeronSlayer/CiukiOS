@@ -3495,3 +3495,40 @@ The exact commands/results and outside-sandbox LSan/H1 reruns are in
 Unknown drive classification reports only the guaranteed CD_ROM type and
 retries discovery on a later query; it never invents MMC support. Exact
 historical XP DDK parity and original-disc authentication remain unproven.
+
+## Round 21: unresolved drive classification (design before implementation)
+
+This section supersedes Round 20's unknown-drive fallback. A successful
+GET_MEDIA_TYPES_EX must enumerate the drive's supported types; an unresolved
+MMC query cannot return the smaller pre-MMC enumeration.
+
+Primary sources checked:
+
+- [Microsoft GET_MEDIA_TYPES_EX](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_media_types_ex)
+  (DDI, updated 2024-02-22) specifies device-supported media types.
+- [ReactOS cdrom/ioctl.c](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  master, RequestHandleGetMediaTypeEx: static IsMmc determines the supported
+  enumeration before the readiness probe. Readiness affects mounted flags.
+- [Microsoft classpnp/class.c](https://raw.githubusercontent.com/microsoft/Windows-driver-samples/main/storage/class/classpnp/src/class.c),
+  main, ClassSendSrbSynchronous: one initial attempt and MAXIMUM_RETRIES
+  further attempts for retryable errors, then return the last status.
+  [ReactOS classpnp.h](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/ddk/classpnp.h),
+  master, defines MAXIMUM_RETRIES as 4. These are public class-driver
+  references, not an independently verified historical XP DDK snapshot.
+
+Decision: retry discovery's media-change UNIT ATTENTION (06/28, mapped to
+1110) at most four times after the first attempt. If discovery still cannot
+classify the drive, return its error with zero bytes and leave the caller's
+output and the unknown cache entry untouched. Cache only conclusive MMC or
+pre-MMC replies, as before. Readiness and mounted-information handling do
+not change. Tests cover two successive UNIT ATTENTION replies, recovery on
+the last allowed attempt, exhaustion without reduced enumeration, and a
+non-retryable discovery error followed by successful rediscovery.
+
+Implementation evidence: all four new cases fail at runtime against the
+unchanged 77b03ed2a production source and pass with this fix. The CD-ROM and
+Secdrv H0 suites pass with ASan/UBSan; Kernel32 passes 25 host checks with
+10 instructed i386/H1 exclusions. The i686 Windows target compilation and
+API-reference check pass. Exact commands, limitations and outside-sandbox
+LSan/H1 reruns are in `build/codex/safedisc-r21-report.md` and the appended
+Round 21 section of `build/codex/safedisc-report.md`. No public ABI changes.

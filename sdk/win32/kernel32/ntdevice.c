@@ -634,10 +634,15 @@ static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, D
   uint8_t feature[16] = {0}; uint32_t n;
   unsigned capability = __atomic_load_n(&cd_mmc[op->cursor->slot], __ATOMIC_ACQUIRE);
   if (!capability) {
-    error = cd_feature(op, 0, feature, &n);
-    if (error == 1110) error = cd_feature(op, 0, feature, &n); /* insertion UNIT ATTENTION */
+    /* ClassSendSrbSynchronous: initial attempt plus MAXIMUM_RETRIES (4).
+     * An unresolved drive must not successfully enumerate as pre-MMC. */
+    for (unsigned retry = 0; ; retry++) {
+      error = cd_feature(op, 0, feature, &n);
+      if (error != 1110 || retry == 4) break; /* insertion UNIT ATTENTION */
+    }
     capability = !error ? 2 : error == 1 || error == 87 ? 1 : 0;
-    if (capability) __atomic_store_n(&cd_mmc[op->cursor->slot], capability, __ATOMIC_RELEASE);
+    if (!capability) return finish(ov, done, error, 0);
+    __atomic_store_n(&cd_mmc[op->cursor->slot], capability, __ATOMIC_RELEASE);
   }
   int mmc = capability == 2;
   uint32_t need = mmc ? 72 : 40;
