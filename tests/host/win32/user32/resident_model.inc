@@ -12,6 +12,7 @@ static unsigned resident_model_refused;
 static unsigned resident_model_offscreen_refused; /* fx-hlmenu3 round 2: offscreen CREATEs refused (never reset) */
 static DWORD resident_model_error;
 static DWORD resident_model_error_id;
+static DWORD resident_model_fail_operation, resident_model_fail_nth;
 static DWORD resident_model_race_target,resident_model_race_source,resident_model_race_token,resident_model_race_generation;
 static unsigned resident_model_stale_proofs,resident_model_stale_shows;
 static struct resident_model_surface {
@@ -27,6 +28,7 @@ static void resident_model_reset(void) {
   memset(resident_model_surfaces,0,sizeof(resident_model_surfaces));
   resident_model_shown=resident_model_reads=resident_model_writes=resident_model_copies=resident_model_fills=resident_model_probes=0;resident_model_fill_px=0;
   resident_model_refuse_offscreen=resident_model_refuse_primary=0;resident_model_composing=0;resident_model_refused=0;resident_model_race_target=resident_model_race_source=0;resident_model_stale_proofs=resident_model_stale_shows=0;
+  resident_model_fail_operation=resident_model_fail_nth=0;
 }
 /* display_present.c resident_forget (composition by the desktop, a cache
  * epoch change, a 3D takeover): every handle and VRAM image is gone; ids are
@@ -45,6 +47,8 @@ static void resident_model_compose(BOOL first) {
 }
 static DWORD resident_model_call(struct ciuki_present2d *q) {
   unsigned bytes=resident_model_bpp/8;
+  if (resident_model_fail_nth && q->operation==resident_model_fail_operation &&
+      !--resident_model_fail_nth) return 11;
   if (resident_model_composing) { resident_model_refused++;return 11; }
   if (q->primary && q->primary!=resident_model_surfaces[0].id) {
     resident_model_stale_proofs++;resident_model_stale_shows+=q->operation==CIUKI_PRESENT2D_SHOW;return 11;

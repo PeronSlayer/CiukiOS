@@ -575,6 +575,13 @@ BOOL W32API w32_gdi_set_screen_origin(HDC h, POINT p) {
   d->screen_origin = p;
   return 1;
 }
+BOOL W32API w32_gdi_surface_write_hook(HDC h, void (*written)(void *, const RECT *)) {
+  GDI_GUARD;
+  struct dc *d=gdi_dc(h);
+  if (!d || d->memory) return 0;
+  d->written=written;
+  return 1;
+}
 BOOL W32API w32_gdi_bind_surface(HDC h, const struct w32_dib *s) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
@@ -1357,11 +1364,26 @@ DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
   return result;
 }
 static void resident_damage(void *s, const RECT *r) { gdi_resident_damage(s,r); }
+void gdi_damage_bounds(struct dc *d, RECT r) {
+  if (d && d->bounds_enabled) bounds_add(&d->bounds,r);
+}
+static void report_written(struct dc *d, RECT r, int cpu) {
+  if (!d || r.left>=r.right || r.top>=r.bottom) return;
+  struct w32_dib *target=gdi_target_raw(d);
+  if (cpu && target) gdi_resident_damage(target,&r);
+  gdi_damage_bounds(d,r);
+  if (d->written) d->written(d->opaque,&r);
+  if (d->damage) d->damage(d->opaque,&r);
+}
+void gdi_written(struct dc *d, RECT r) { report_written(d,r,1); }
+void gdi_native_written(struct dc *d, RECT r) { report_written(d,r,0); }
+void gdi_span_written(struct dc *d, RECT r) {
+  if (d && d->written && r.left<r.right && r.top<r.bottom) d->written(d->opaque,&r);
+}
 void gdi_damage(struct dc *d, RECT r) {
   struct w32_dib *target=gdi_target_raw(d);
   if (target) gdi_clip_rects(d,r,resident_damage,target);
-  if (d && d->bounds_enabled)
-    bounds_add(&d->bounds, r);
+  gdi_damage_bounds(d,r);
   /* Drawing cannot change pixels outside the DC clip. Palette changes
    * still use gdi_repaint: they can change the entire backing surface. */
   if (d && d->damage)

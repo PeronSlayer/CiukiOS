@@ -205,7 +205,8 @@ int gdi_resident_fill(struct w32_dib *s, const RECT *r, DWORD value) {
   }
   return result;
 }
-int gdi_resident_copy(struct w32_dib *d, const RECT *r, const struct w32_dib *s, POINT p) {
+int gdi_resident_copy_written(struct w32_dib *d, const RECT *r, const struct w32_dib *s, POINT p, int *stored) {
+  if (stored) *stored=0;
   struct resident_binding *b=binding(d);
   if (!b || !s || s->bpp!=d->bpp || !s->top_down || !d->top_down ||
       s->masks[0]!=d->masks[0] || s->masks[1]!=d->masks[1] || s->masks[2]!=d->masks[2]) return 0;
@@ -230,12 +231,14 @@ int gdi_resident_copy(struct w32_dib *d, const RECT *r, const struct w32_dib *s,
       if (!gdi_resident_read(d)) return -1;
     }
     mirror_copy(d,r,s,p);stale_covered(b,r);b->cpu=1;
+    if (stored) *stored=1;
     return gdi_resident_written(d,r) ? 1 : -1;
   }
   int video=source && source->call==b->call;
   if (!video && !gdi_resident_read(s)) return -1;
   int result=b->call(b->opaque,video ? CIUKI_PRESENT2D_COPY : CIUKI_PRESENT2D_WRITE,r,s,&p,0);
   if (result>0) {
+    if (stored) *stored=1;
     /* The source's staging image is the copied picture unless VRAM moved
      * ahead of it inside the source rectangle. */
     RECT from={p.x,p.y,p.x+(r->right-r->left),p.y+(r->bottom-r->top)};
@@ -250,4 +253,8 @@ int gdi_resident_copy(struct w32_dib *d, const RECT *r, const struct w32_dib *s,
     stale_all(b,d);b->cpu=0;
   }
   return result;
+}
+
+int gdi_resident_copy(struct w32_dib *d,const RECT *r,const struct w32_dib *s,POINT p) {
+  return gdi_resident_copy_written(d,r,s,p,0);
 }

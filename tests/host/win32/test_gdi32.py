@@ -176,6 +176,15 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS',p.stdout)
         return p.stdout
 
+    def test_exact_backing_write_accounting(self):
+        binary=self.out/'accounting-tests'
+        sources=[s for s in self.sources if s != HERE/'engine_test.c']+[HERE/'accounting_test.c']
+        subprocess.run(['clang',*self.flags,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        *map(str,sources),str(self.fontlib),'-pthread','-o',str(binary)],check=True,env=self.env)
+        result=subprocess.run([binary],capture_output=True,text=True,env=self.env,timeout=180)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='',flush=True)
+
     def test_rtl_layout(self): self.execute("rtl-layout")
 
     def test_rle_skips(self): self.execute("rle-skips")
@@ -440,6 +449,7 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('CreateDIBSection=_CreateDIBSection@24',definition)
         self.assertIn('w32_gdi_surface_dc=_w32_gdi_surface_dc@20',definition)
         self.assertIn('w32_gdi_surface_transaction=_w32_gdi_surface_transaction@8',definition)
+        self.assertIn('w32_gdi_surface_write_hook=_w32_gdi_surface_write_hook@8',definition)
 
     def test_scalar_o2_frame_costs(self):
         program = self.out/'gdi-benchmark'

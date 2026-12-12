@@ -144,6 +144,7 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
                           int sy, int sw, int sh, DWORD blend) {
   GDI_GUARD;
   struct dc *d = gdi_dc(dst), *s = gdi_dc(src);
+  GDI_WRITE(d);
   unsigned op = blend & 0xff, flags = (blend >> 8) & 0xff,
            constant = (blend >> 16) & 0xff, format = (blend >> 24) & 0xff;
   if (!d || !s || op || flags || format > 1 || w < 0 || h < 0 || sw < 0 ||
@@ -202,6 +203,7 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
         out |= (DWORD)(v > 255 ? 255 : v) << shift;
       }
       w32_dib_put(target, px, py, gdi_encode_color(d, gdi_colorref(out)));
+      gdi_write_pixel(&written,px,py);
     }
   gdi_damage(d, touched);
   return 1;

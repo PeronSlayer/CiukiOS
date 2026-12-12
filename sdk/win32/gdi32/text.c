@@ -180,13 +180,17 @@ static void text_fill(struct dc *d, RECT r, COLORREF color_ref,
     gdi_damage(d, r);
     return;
   }
+  GDI_WRITE(d);
   for (int y = r.top; y < r.bottom; y++)
     for (int x = r.left; x < r.right; x++)
-      if (in_rect(clip, x, y) && gdi_visible(d, x, y))
+      if (in_rect(clip, x, y) && gdi_visible(d, x, y)) {
         w32_dib_put(s, x, y, color);
+        gdi_write_pixel(&written,x,y);
+      }
   gdi_damage(d, r);
 }
 struct glyph_draw {
+  struct dc *dc;
   struct w32_dib *s;
   const struct w32_gdi_glyph *g;
   RECT r;            /* the glyph's box on the surface */
@@ -204,6 +208,7 @@ static inline DWORD glyph_blend(DWORD text, DWORD rgb, unsigned a) {
 /* One visible rectangle of the glyph's box (a gdi_clip_rects visitor). */
 static void glyph_rect(void *opaque, const RECT *visible) {
   const struct glyph_draw *q = opaque;
+  GDI_WRITE(q->dc);
   struct w32_dib *s = q->s;
   const struct w32_gdi_glyph *g = q->g;
   RECT v = *visible;
@@ -252,6 +257,7 @@ static void glyph_rect(void *opaque, const RECT *visible) {
         w32_dib_put(s, xx, yy, q->value);
       else
         w32_dib_put(s, xx, yy, w32_dib_encode(s, glyph_blend(q->text, w32_dib_rgb(s, xx, yy), a)));
+      gdi_write_pixel(&written,xx,yy);
     }
   }
 }
@@ -279,7 +285,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
   DWORD text = gdi_resolve_color(d, d->s.text);
   int smoothing=gdi_smoothing();
   if (gdi_text_rows) {
-    struct glyph_draw draw = {s, g, r, clip, text, gdi_encode_color(d, d->s.text), w, h, smoothing,
+    struct glyph_draw draw = {d, s, g, r, clip, text, gdi_encode_color(d, d->s.text), w, h, smoothing,
         d->s.viewport_ext.cx * d->s.window_ext.cx < 0, d->s.viewport_ext.cy * d->s.window_ext.cy < 0,
         s->bpp == 32 && s->masks[0] == 0xff0000 && s->masks[1] == 0xff00 && s->masks[2] == 0xff ? 1u :
         s->bpp == 16 && s->masks[0] == 0xf800 && s->masks[1] == 0x7e0 && s->masks[2] == 31 ? 2u :
@@ -288,6 +294,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
     gdi_damage(d, r);
     return;
   }
+  GDI_WRITE(d);
   for (int yy = bounds.top; yy < bounds.bottom; yy++)
     for (int xx = bounds.left; xx < bounds.right; xx++) {
       if (!in_rect(clip, xx, yy) || !gdi_visible(d, xx, yy))
@@ -304,6 +311,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
         continue;
       if (a == 255) {
         w32_dib_put(s, xx, yy, gdi_encode_color(d, d->s.text));
+        gdi_write_pixel(&written,xx,yy);
         continue;
       }
       DWORD rgb = w32_dib_rgb(s, xx, yy), result = 0;
@@ -313,6 +321,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
                    255)
                   << (k * 8);
       w32_dib_put(s, xx, yy, w32_dib_encode(s, result));
+      gdi_write_pixel(&written,xx,yy);
     }
   gdi_damage(d, r);
 }

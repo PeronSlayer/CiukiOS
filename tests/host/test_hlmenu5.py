@@ -60,6 +60,22 @@ def old_sources(names, revision=BASE):
     return result
 
 
+def old_gdi_sources(revision):
+    """An immutable GDI engine with matching private layouts, never a mix
+    of old object/driver internals and today's raster helpers."""
+    from scripts.win32 import gdi32
+    names=['sdk/win32/gdi32/'+n for n in gdi32.SOURCES if not n.startswith('compiler')]
+    names += ['sdk/win32/gdi32/internal.h','sdk/win32/gdi32/wine_dib.h','sdk/win32/gdi32/native_font.c']
+    old=old_sources(names,revision)
+    for original,target in old.items():
+        content=target.read_text()
+        for header in ('internal.h','wine_dib.h'):
+            current=ROOT/'sdk/win32/gdi32'/header
+            content=content.replace('"'+str(current)+'"','"'+str(old[current])+'"')
+        target.write_text(content)
+    return old
+
+
 class Hlmenu5Tests(unittest.TestCase):
     def test_round2_pointer_owner(self):
         from tests.host.desktop.test_v3 import build_fixture
@@ -166,7 +182,7 @@ class Hlmenu5Tests(unittest.TestCase):
         result=checked.stdout
         self.assertIn('eight clipped pieces, one upload',result)
         print(result,end='',flush=True)
-        old=old_sources(('sdk/win32/gdi32/resident.c','sdk/win32/gdi32/objects.c','sdk/win32/gdi32/draw.c'))
+        old=old_gdi_sources(BASE)
         binary=OUT/'gdi-base'
         subprocess.run(['clang',*Gdi32Tests.flags,'-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all',*[str(old.get(p,p)) for p in Gdi32Tests.sources],

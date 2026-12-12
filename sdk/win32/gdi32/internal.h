@@ -90,6 +90,7 @@ struct dc {
   int has_visible, has_shape;
   POINT origin, screen_origin;
   void (*damage)(void *, const RECT *);
+  void (*written)(void *, const RECT *);
   void *opaque;
   void *printer; /* G31 printer lifecycle, independent of saved DC state. */
   struct gdi_recorder *record; /* f5-20B: a metafile DC records its calls */
@@ -211,6 +212,8 @@ int gdi_resident_read(const struct w32_dib *);
 void gdi_resident_reset(void);
 int gdi_resident_written(const struct w32_dib *, const RECT *);
 int gdi_resident_fill(struct w32_dib *, const RECT *, DWORD);
+/* STORED remains true if CPU staging was written before a refused upload. */
+int gdi_resident_copy_written(struct w32_dib *, const RECT *, const struct w32_dib *, POINT, int *stored);
 int gdi_resident_copy(struct w32_dib *, const RECT *, const struct w32_dib *, POINT);
 void gdi_ref(HGDIOBJ, int);
 int gdi_region_copy(struct region *, const struct region *);
@@ -227,6 +230,32 @@ void gdi_clip_rects(struct dc *, RECT, void (*)(void *, const RECT *), void *);
 int gdi_transform(struct dc *, POINT *, int, int);
 RECT gdi_rect(struct dc *, RECT);
 void gdi_damage(struct dc *, RECT);
+void gdi_damage_bounds(struct dc *, RECT); /* conservative API bounds only */
+/* R is already clipped, and every pixel in it has actually been stored. */
+void gdi_written(struct dc *, RECT);
+/* The resident engine already handled staging/upload coherence. */
+void gdi_native_written(struct dc *, RECT);
+/* Sparse primitives already submit conservative damage at completion.
+ * Exact store spans renew progress without resubmitting each pixel row. */
+void gdi_span_written(struct dc *, RECT);
+/* Sparse raster loops coalesce adjacent stores into exact horizontal spans.
+ * Cleanup reports the last span on every return, including failures. */
+struct gdi_write { struct dc *dc; RECT span; };
+static inline void gdi_write_end(struct gdi_write *w) {
+  if (w->span.left>=w->span.right) return;
+  gdi_span_written(w->dc,w->span);
+  w->span=(RECT){0};
+}
+static inline void gdi_write_pixel(struct gdi_write *w, int x, int y) {
+  if (!w->dc) return;
+  if (w->span.top==y && w->span.right==x && w->span.left<w->span.right)
+    w->span.right++;
+  else {
+    gdi_write_end(w);
+    w->span=(RECT){x,y,x+1,y+1};
+  }
+}
+#define GDI_WRITE(d) struct gdi_write written __attribute__((cleanup(gdi_write_end))) = {(d),{0}}
 void gdi_repaint(struct dc *, RECT); /* damage without drawing bounds */
 void gdi_display_layout(struct w32_dib *); /* dimensions, depth and masks; no pixels */
 RECT gdi_dc_bounds(struct dc *); /* logical device extent, independent of backing storage */
@@ -291,6 +320,10 @@ extern int gdi_wine_engine;
 int gdi_wine_alpha(struct dc *, RECT, const struct w32_dib *, int, int, DWORD);
 /* Private source coverage: set bits mark pixels written by RLE runs. */
 BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,
+    const struct w32_dib *, int, int, int, int, unsigned, unsigned,
+    const struct w32_dib *, POINT, DWORD, int64_t,
+    int (*)(void *, int, int), void *, const struct w32_dib *);
+BOOL gdi_dib_blt_written(struct dc *, struct w32_dib *, int, int, int, int,
     const struct w32_dib *, int, int, int, int, unsigned, unsigned,
     const struct w32_dib *, POINT, DWORD, int64_t,
     int (*)(void *, int, int), void *, const struct w32_dib *);

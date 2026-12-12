@@ -215,12 +215,13 @@ static DWORD sample(const struct w32_dib *s, int sx, int sy, int sw, int sh,
   }
   return color;
 }
-BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
+BOOL gdi_dib_blt_written(struct dc *owner, struct w32_dib *d, int dx, int dy, int dw, int dh,
                  const struct w32_dib *source, int sx, int sy, int sw, int sh,
                  unsigned rop, unsigned mode, const struct w32_dib *pattern,
                  POINT org, DWORD solid, int64_t transparent,
                  int (*clip)(void *, int, int), void *opaque,
                  const struct w32_dib *coverage) {
+  GDI_WRITE(owner);
   if (!w32_dib_validate(d) || mode < 1 || mode > 4 || rop > 255 ||
       !valid_extent(dx) || !valid_extent(dy) || !valid_extent(dw) ||
       !valid_extent(dh) || !valid_extent(sx) || !valid_extent(sy) ||
@@ -320,12 +321,23 @@ BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
                       ? converted
                       : w32_gdi_rop3(rop, p, converted, w32_dib_raw(d, x, y));
       w32_dib_put(d, x, y, out);
+      gdi_write_pixel(&written,x,y);
     }
   if (snapshot)
     gdi_free(snapshot, s->size);
   if (pattern_snapshot)
     gdi_free(pattern_snapshot, pattern->size);
   return 1;
+}
+
+BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
+                 const struct w32_dib *source, int sx, int sy, int sw, int sh,
+                 unsigned rop, unsigned mode, const struct w32_dib *pattern,
+                 POINT org, DWORD solid, int64_t transparent,
+                 int (*clip)(void *, int, int), void *opaque,
+                 const struct w32_dib *coverage) {
+  return gdi_dib_blt_written(0,d,dx,dy,dw,dh,source,sx,sy,sw,sh,rop,mode,
+      pattern,org,solid,transparent,clip,opaque,coverage);
 }
 
 BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,

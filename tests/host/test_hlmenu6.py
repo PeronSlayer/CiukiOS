@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import unittest
-from tests.host.test_hlmenu5 import old_sources, user_env, no_core
+from tests.host.test_hlmenu5 import old_sources, old_gdi_sources, user_env, no_core
 
 ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'build/host/hlmenu6'
@@ -15,6 +15,7 @@ ROUND5_BASE='ff7d01b5e'
 ROUND6_BASE='20c09be71'
 ROUND7_BASE='463d1ba1c'
 ROUND8_BASE='180a7edb2'
+ROUND9_BASE='7fd3a3e6e'
 
 
 def measured_display(path,tag):
@@ -36,6 +37,62 @@ def measured_display(path,tag):
 
 
 class Hlmenu6Tests(unittest.TestCase):
+    def test_round9_user(self):
+        from tests.host.win32.user32.test_user32 import build_fixture
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        source=ROOT/'sdk/win32/user32/display.c'
+        fixed=build_fixture(OUT/'round9-user',substitute={source:measured_display(source,'r9-fixed')})
+        # Compile the complete immutable parent GDI with its own private
+        # layouts. Keep current test-only exports/glyphs out of production.
+        old=old_gdi_sources(ROUND9_BASE)
+        old.update(old_sources(('sdk/win32/user32/gdi_bridge.c',
+                                'tests/host/win32/user32/gdi_host.c'),ROUND9_BASE))
+        host=old[ROOT/'tests/host/win32/user32/gdi_host.c']
+        host.write_text(host.read_text()+'\n'+(ROOT/'tests/host/win32/user32/gdi_host.c').read_text().split(
+            '/* A known glyph makes the ETO_CLIPPED regression independent of font files. */',1)[1])
+        old[source]=measured_display(source,'r9-base')
+        base=build_fixture(OUT/'round9-user-base',substitute=old)
+        cases=[scenario+'-native' for scenario in
+               ('partial-fill','partial-copy','partial-fill-handoff','partial-copy-handoff')]
+        cases += [path+handoff+'-'+transport for transport in ('ram','native','primary')
+                  for path in ('null','line','text','colors') for handoff in ('','-handoff')]
+        cases += ['generated-'+transport for transport in ('ram','native','primary')]
+        for case in cases:
+            with self.subTest(case=case):
+                env=dict(user_env(),CIUKI_HLMENU6_ONLY='r9-'+case)
+                result=subprocess.run([fixed],env=env,capture_output=True,text=True,timeout=360)
+                (OUT/('round9-user-'+case+'.log')).write_text(result.stdout+result.stderr)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print('\n'.join(line for line in result.stdout.splitlines()
+                                if line.startswith(('TRACE fx-','PASS '))),flush=True)
+                rejected=subprocess.run([base],env=env,capture_output=True,text=True,
+                                        timeout=360,preexec_fn=no_core)
+                (OUT/('round9-base-user-'+case+'.log')).write_text(rejected.stdout+rejected.stderr)
+                self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
+                self.assertIn('USER CHECK',rejected.stdout+rejected.stderr)
+                print('PASS fx-hlmenu6 r9 '+ROUND9_BASE+' rejected USER '+case,flush=True)
+
+        # Alternate order to distribute host noise over both revisions.
+        import re
+        import statistics
+        samples={'base':[],'fixed':[]}
+        for repetition in range(20):
+            for label,binary in ((('base',base),('fixed',fixed)) if repetition%2==0 else
+                                 (('fixed',fixed),('base',base))):
+                result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU6_ONLY='bench'),
+                                      capture_output=True,text=True,timeout=180)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                (OUT/f'round9-bench-{label}-{repetition}.log').write_text(result.stdout+result.stderr)
+                match=re.search(r'page first_us=(\d+) repaint_us=(\d+)',result.stdout)
+                self.assertIsNotNone(match,result.stdout)
+                samples[label].append(tuple(map(int,match.groups())))
+        import json
+        (OUT/'round9-bench.json').write_text(json.dumps(samples,indent=2)+'\n')
+        for label,rows in samples.items():
+            print('TRACE fx-hlmenu6 r9 benchmark '+label+' runs='+str(len(rows))+
+                  ' median_first_us='+str(statistics.median(r[0] for r in rows))+
+                  ' median_repaint_us='+str(statistics.median(r[1] for r in rows)),flush=True)
+
     def test_round8_user(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)

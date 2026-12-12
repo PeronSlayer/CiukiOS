@@ -605,6 +605,8 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #include "../../sdk/win32/include/w32/gdi32.h"
 _Static_assert(__builtin_types_compatible_p(__typeof__(&w32_gdi_surface_transaction),
     BOOL (W32API *)(BOOL (*)(void *),void *)),"fx-hlmenu6 GDI transaction calling convention");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&w32_gdi_surface_write_hook),
+    BOOL (W32API *)(HDC,void (*)(void *,const RECT *))),"fx-hlmenu6 exact write hook calling convention");
 #include "../../sdk/win32/include/w32/ddraw.h"
 _Static_assert(DD_DISPLAY_MAX_MODES==128u && DD_DISPLAY_MAX_MODES==CIUKI_DISPLAY_MAX_MODES,"fx-edid DirectDraw inventory extent");
 _Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");

@@ -35,6 +35,7 @@ struct region_header {
 static struct {
   DWORD(W32API *surface_dc)(const struct gdi_dib *, POINT,
                             void (*)(void *, const RECT *), void *);
+  BOOL(W32API *surface_write_hook)(DWORD, void (*)(void *, const RECT *));
   BOOL(W32API *window_pixel_format)(DWORD, int *);
   BOOL(W32API *visible)(DWORD, DWORD);
   DWORD(W32API *rect_region)(int, int, int, int);
@@ -104,8 +105,9 @@ static void bindings_enter(void) {
     __builtin_ia32_pause();
 }
 static void bindings_leave(void) { __sync_lock_release(&bindings_lock); }
-static void damage(void *opaque, const RECT *r) {
+static void written(void *opaque, const RECT *r) {
   struct binding *b = opaque;
+  (void)r;
   /* The common post-write callback runs inside GDI's drawing lock, for
    * every clipped write, including temporary nonclient/band DCs. Never
    * acquire USER here: another thread may own it while waiting for GDI.
@@ -114,6 +116,9 @@ static void damage(void *opaque, const RECT *r) {
     DWORD now=u32_ticks();
     __atomic_store_n(&b->window->paint_write_at,now ? now : 1u,__ATOMIC_RELEASE);
   }
+}
+static void damage(void *opaque, const RECT *r) {
+  struct binding *b = opaque;
   bindings_enter();
   if (!b->touched.n)
     b->since = u32_ticks();
@@ -166,7 +171,7 @@ static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
   b->touched.n = 0;
   b->window = 0;
   b->dc = g.surface_dc(&dib, origin, damage, b);
-  if (!b->dc || !g.visible(b->dc, clip)) {
+  if (!b->dc || !g.surface_write_hook(b->dc,written) || !g.visible(b->dc, clip)) {
     if (b->dc)
       g.delete_dc(b->dc);
     b->dc = 0;
@@ -516,6 +521,7 @@ void u32_gdi_ensure(void) {
       return;                                                                  \
   } while (0)
   RESOLVE(surface_dc, "w32_gdi_surface_dc");
+  RESOLVE(surface_write_hook, "w32_gdi_surface_write_hook");
   RESOLVE(surface_transaction, "w32_gdi_surface_transaction");
   RESOLVE(window_pixel_format, "w32_gdi_gl_window_format");
   RESOLVE(visible, "w32_gdi_set_visible_region");

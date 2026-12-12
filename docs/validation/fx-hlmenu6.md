@@ -1,5 +1,50 @@
 # Half-Life launcher: boot 167 follow-up
 
+## Round 9: stores and damage are separate events
+
+The Round 8 damage callback mixed two different facts. A conservative
+stroke/text bound or palette repaint could arrive without a pixel store,
+while a failed multi-rectangle native fill/copy could skip the callback
+after an earlier rectangle had succeeded. Publication progress now has a
+separate exact post-store hook. Damage and repaint notifications retain
+their original scheduling/bounds roles without renewing the 200 ms clock.
+Successful native pieces are reported before the next fallible operation;
+sparse CPU rasterizers report only spans containing actual stores. The
+observer runs under GDI's existing drawing lock and never acquires USER.
+Readiness and publication remain atomic against drawing.
+
+Research decision: progress follows stores into a window backing, including
+stores of the same value and successful pieces of an ultimately failed API.
+Neither an API's return value nor its conservative bounds establish that
+pixels were written. [Microsoft BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
+describes destination clipping and a failure return without a transactional
+rollback guarantee. [PatBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-patblt)
+uses the selected brush; [stock objects](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getstockobject)
+include the hollow/null brush and null pen.
+[ExtTextOut](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-exttextouta)
+clips text to ETO_CLIPPED's rectangle, independently of conservative text
+bounds. [UpdateColors](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-updatecolors)
+requests palette remapping, which is not a new true-color pixel write here.
+Wine 10.0's [DIB blit implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/bitblt.c)
+executes ROPs through destination primitives and may allocate intermediates
+between operations. CiukiOS observes those destination primitive calls,
+excluding temporary/source DIBs, instead of inferring writes from the final
+ROP status. Its [text implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/graphics.c)
+likewise separates clipped glyph coverage from text bounds.
+
+Windows 98 Resource Kit chapter 28, `wrkc28_8.htm`, paragraphs “Graphics
+Device Interface” and “DIB engine”, was read in the lead's read-only
+`/home/peronslayer/Desktop/CiukiOS/build/rskt`. It locates primitive and bitmap
+output in the DIB engine; this is the Windows 98 context for the accounting
+boundary. Modern Microsoft documentation and Wine are compatibility
+references, not evidence that Windows 98 used CiukiOS's 200 ms policy.
+[CDS(NULL)](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+restoration and the existing mode seam remain unchanged.
+
+The raster audit, before/after comparison, exact host commands and lead-only
+reruns are recorded in `build/codex/hlmenu6-r9-report.md` and the requested
+`build/codex/hlmenu6-report.md`.
+
 ## Round 8 progress at the window-surface write
 
 Publication invariant: no consumer publishes live pixels while a visible

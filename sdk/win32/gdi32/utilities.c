@@ -137,6 +137,7 @@ int W32API SetAbortProc(HDC h,int(W32API *proc)(HDC,int)) {
 }
 BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int height,HBITMAP mask,int mx,int my) {
   GDI_GUARD;struct dc *d=gdi_dc(h),*s=gdi_dc(source);
+  GDI_WRITE(d);
   struct object *m=mask ? gdi_object(mask,GDI_BITMAP) : 0;
   if(!d || !s || !p || w<=0 || height<=0 || w>8192 || height>8192 ||
       sx< -GDI_LIMIT || sx>GDI_LIMIT || sy< -GDI_LIMIT || sy>GDI_LIMIT ||
@@ -175,6 +176,7 @@ BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int heigh
       if(maskx<0 || masky<0 || maskx>=(LONG)m->u.bitmap.dib.width || masky>=(LONG)m->u.bitmap.dib.height || !w32_dib_raw(&m->u.bitmap.dib,maskx,masky)) continue;
     }
     w32_dib_put(dst,x,y,w32_dib_encode(dst,copy[yy*w+xx]));
+    gdi_write_pixel(&written,x,y);
   }
   gdi_free(copy,bytes);gdi_damage(d,r);return 1;
 }

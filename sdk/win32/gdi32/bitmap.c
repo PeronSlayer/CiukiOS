@@ -493,11 +493,20 @@ static int blt_visible(void *opaque, int x, int y) {
 }
 /* fx-hlplay: the SRCCOPY row path; 0 leaves the request to the per-pixel
  * engine. Its own frame keeps the 1 KiB table off blt_covered's. */
-struct resident_copy { struct w32_dib *dst; const struct w32_dib *src; int dx,dy,sx,sy,failed; };
+struct resident_copy { struct dc *dc; struct w32_dib *dst; const struct w32_dib *src; int dx,dy,sx,sy,failed; };
 static void resident_copy_rect(void *opaque, const RECT *r) {
   struct resident_copy *c=opaque;
-  if (!c->failed && gdi_resident_copy(c->dst,r,c->src,
-      (POINT){c->sx+r->left-c->dx,c->sy+r->top-c->dy})<=0) c->failed=1;
+  if (c->failed) return;
+  int stored=0;
+  if (gdi_resident_copy_written(c->dst,r,c->src,
+      (POINT){c->sx+r->left-c->dx,c->sy+r->top-c->dy},&stored)<=0) c->failed=1;
+  if (stored) gdi_native_written(c->dc,*r);
+}
+struct row_copy { struct gdi_dib_copy *copy; struct dc *dc; };
+static void row_copy_rect(void *opaque, const RECT *r) {
+  struct row_copy *c=opaque;
+  gdi_dib_copy_rect(c->copy,r);
+  gdi_written(c->dc,*r);
 }
 static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
                                                int w, int h,
@@ -509,12 +518,12 @@ static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
       target->bpp==src->bpp && target->masks[0]==src->masks[0] &&
       target->masks[1]==src->masks[1] && target->masks[2]==src->masks[2]) {
     /* Probe without touching pixels: a nonresident destination returns 0. */
-    struct resident_copy c={target,src,x,y,sx,sy,0};
+    struct resident_copy c={d,target,src,x,y,sx,sy,0};
     RECT r={x,y,x+w,y+h};
-    int gpu=gdi_resident_copy(target,&(RECT){0,0,0,0},src,(POINT){0,0});
+    int gpu=gdi_resident_copy_written(target,&(RECT){0,0,0,0},src,(POINT){0,0},0);
     if (gpu) {
       gdi_clip_rects(d,r,resident_copy_rect,&c);
-      if (!c.failed) gdi_damage(d,r);
+      if (!c.failed) gdi_damage_bounds(d,r);
       return c.failed ? -1 : 1;
     }
   }
@@ -523,8 +532,9 @@ static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
   if (!gdi_dib_copy_prepare(&copy, gdi_target(d), x, y, w, h, src, sx, sy, sw,
                             sh, (unsigned)d->s.stretch))
     return 0;
-  gdi_clip_rects(d, (RECT){x, y, x + w, y + h}, gdi_dib_copy_rect, &copy);
-  gdi_damage(d, (RECT){x, y, x + w, y + h});
+  struct row_copy rows={&copy,d};
+  gdi_clip_rects(d, (RECT){x, y, x + w, y + h}, row_copy_rect, &rows);
+  gdi_damage_bounds(d,(RECT){x,y,x+w,y+h});
   return 1;
 }
 /* area3d round 2: the clip rectangles of a blit, as gdi_clip_rects visits
@@ -565,6 +575,9 @@ static void wine_clip(void *opaque, const RECT *r) {
  * per-pixel engine keeps stretched and mirrored blits, sources partly
  * outside their bitmap, colour keys, RLE coverage and brushes that leave
  * pixels untouched (BS_NULL, a hatch on a TRANSPARENT background). */
+static void wine_written(void *dc,const struct wine_rect *r) {
+  gdi_written(dc,(RECT){r->left,r->top,r->right,r->bottom});
+}
 static BOOL wine_blt(struct dc *d, int x, int y, int w, int h, const struct w32_dib *src,
                      int sx, int sy, unsigned r) {
   struct w32_dib *target = gdi_target(d);
@@ -596,9 +609,9 @@ static BOOL wine_blt(struct dc *d, int x, int y, int w, int h, const struct w32_
   clips.r = clips.local;
   gdi_clip_rects(d, clips.box, wine_clip, &clips);
   int good = !clips.failed &&
-             wine_dib_rop(&dst, &(struct wine_rect){x, y, x + w, y + h}, clips.r, clips.n,
+             wine_dib_rop_written(&dst, &(struct wine_rect){x, y, x + w, y + h}, clips.r, clips.n,
                           used ? &source : 0, sx, sy, uses_pattern ? &pattern_dib : 0,
-                          d->s.brush_org.x + d->origin.x, d->s.brush_org.y + d->origin.y, r) == 1;
+                          d->s.brush_org.x + d->origin.x, d->s.brush_org.y + d->origin.y, r, wine_written,d) == 1;
   if (clips.r != clips.local)
     gdi_free(clips.r, clips.cap * sizeof(*clips.r));
   if (good)
@@ -618,8 +631,8 @@ int gdi_wine_alpha(struct dc *d, RECT r, const struct w32_dib *src, int sx, int 
   clips.r = clips.local;
   gdi_clip_rects(d, r, wine_clip, &clips);
   int good = !clips.failed &&
-             wine_dib_blend(&dst, &(struct wine_rect){r.left, r.top, r.right, r.bottom}, clips.r, clips.n,
-                            &source, sx, sy, blend);
+             wine_dib_blend_written(&dst, &(struct wine_rect){r.left, r.top, r.right, r.bottom}, clips.r, clips.n,
+                            &source, sx, sy, blend,wine_written,d);
   if (clips.r != clips.local)
     gdi_free(clips.r, clips.cap * sizeof(*clips.r));
   return good;
@@ -753,8 +766,8 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
             (uintptr_t)to->bits < (uintptr_t)src->bits + src->size ? GDI_SLOW_OVERLAP
       : GDI_SLOW_COPY;
   uint64_t began = gdi_slow_begin();
-  BOOL good = gdi_dib_blt_covered(
-      gdi_target(d), p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh, r,
+  BOOL good = gdi_dib_blt_written(
+      d, gdi_target(d), p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh, r,
       (unsigned)d->s.stretch, uses_pattern ? &pattern : 0,
       (POINT){d->s.brush_org.x + d->origin.x, d->s.brush_org.y + d->origin.y},
       0, key, blt_visible, &clip, coverage);
@@ -985,18 +998,20 @@ BOOL W32API MaskBlt(HDC dst, int x, int y, int w, int height, HDC source,
   for (int value = 0; value < 2; value++) {
     clip.value = value;
     unsigned r = value ? (rop >> 16) & 255 : rop >> 24;
-    if (!w32_dib_blt(gdi_target(d), clip.x, clip.y, w, height, &src,
+    if (!gdi_dib_blt_written(d,gdi_target(d), clip.x, clip.y, w, height, &src,
                      sx + s->s.viewport_org.x - s->s.window_org.x + s->origin.x,
                      sy + s->s.viewport_org.y - s->s.window_org.y + s->origin.y,
                      w, height, r, COLORONCOLOR, &pattern,
                      (POINT){d->s.brush_org.x + d->origin.x,
                              d->s.brush_org.y + d->origin.y},
-                     0, -1, mask_visible, &clip))
+                     0, -1, mask_visible, &clip,0))
       good = 0;
   }
   gdi_slow_note(GDI_SLOW_MASKBLT, began, d, &(struct gdi_slow_request){rop >> 16 & 0xffff, COLORONCOLOR, src.bpp, w, height, w, height});
   gdi_free(copy, src.size);
-  if (good)
-    gdi_damage(d, (RECT){clip.x, clip.y, clip.x + w, clip.y + height});
+  /* The first pass may have stored pixels before the second pass fails.
+   * Store spans have already reported exact progress; retain damage on
+   * both outcomes so those completed pixels are not lost. */
+  gdi_damage(d, (RECT){clip.x, clip.y, clip.x + w, clip.y + height});
   return good;
 }
