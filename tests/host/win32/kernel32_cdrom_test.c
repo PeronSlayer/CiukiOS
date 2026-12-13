@@ -20,6 +20,7 @@ static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
 static unsigned vpd_ids;
 static unsigned r24_physical;
+static unsigned r26_rpc_scheme=1, r26_send_key;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
   CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
   CHECK(r->buffer_bytes<=65536 && !r->timeout_seconds);
@@ -39,6 +40,11 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
     return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,(uint8_t)sense_ascq,0);
   r->generation=9;r->done=0;r->status=0;r->overrun=overrun_reply;
   uint8_t *o=buffer;const uint8_t *c=r->cdb;
+  if(c[0]==0xa3&&r26_send_key){
+    CHECK(r->direction==1&&r->buffer_bytes==2052&&c[8]==8&&c[9]==4);
+    CHECK(o[0]==8&&o[1]==2&&!o[2]&&!o[3]);
+    for(unsigned i=0;i<2048;i++)CHECK(o[4+i]==(uint8_t)(i*13+7));
+  }
   switch(c[0]){
   case 0xad:
     if(r24_physical){
@@ -424,7 +430,9 @@ static void r21_case(const char *name) {
 #include "kernel32_cdrom_r23_test.inc"
 #include "kernel32_cdrom_r24_test.inc"
 #include "kernel32_cdrom_r25_test.inc"
+#include "kernel32_cdrom_r26_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r26")){r26_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r25")){r25_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r24")){r24_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r23")){r23_case(argv[2]);return 0;}

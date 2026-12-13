@@ -114,6 +114,7 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
     uint8_t region[4]={data[4],data[5],0,0};
     cdb[0]=0xa4;cdb[7]=0;cdb[10]=8;e=cd_packet(op,cdb,data,8,&n,0);
     if(!e&&n<8)e=1117;
+    if(!e&&data[6]!=1)e=1;
     if(!e){region[2]=(uint8_t)~data[5];region[3]=data[4]&7;nd_copy(out,region,4);}
     return cd_finish(op,ov,done,e,4);
   }
@@ -146,7 +147,7 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
     if(keylen!=24+need||in_size!=keylen)return cd_finish(op,ov,done,87,0);
     e=input_bytes(in,in_size,keylen);if(e)return cd_finish(op,ov,done,e,0);
     put_be16(data,need+2);nd_copy(data+4,(uint8_t*)in+24,need);
-    cdb[0]=0xa3;put_be16(cdb+8,need+4);cdb[10]=(uint8_t)(id<<6|type);
+    cdb[0]=0xa3;put_be16(cdb+8,need+4);cdb[10]=(uint8_t)(id<<6|(type&0x3f));
     return cd_finish(op,ov,done,cd_packet_direction(op,cdb,data,need+4,0,0,CIUKI_CD_SCSI_DATA_OUT),0);
   }
   switch(type){case 1:need=12;break;case 2:case 4:need=8;break;case 5:case 8:need=4;break;case 0x80:need=2048;break;case 0x3f:need=0;break;default:return cd_finish(op,ov,done,87,0);}

@@ -3821,3 +3821,37 @@ by seccomp (SIGSYS); its final sandbox rerun skips that fixture, with the
 full outside-sandbox rerun recorded in `build/codex/safedisc-report.md`.
 No QEMU, systemd scope, OS image build, git write or dev_diary edit was
 performed. Host packets do not establish original-disc authentication.
+
+## Round 26: DVD RPC scheme and session encoding (2026-12-13)
+
+Research and narrow implementation decision, recorded before code after
+running `date --iso-8601=seconds`:
+
+- [ReactOS master, RequestHandleGetDvdRegion and DvdSendKey](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c)
+  rejects RPC schemes other than 1 with STATUS_INVALID_DEVICE_REQUEST.
+  SEND KEY assigns KeyFormat and AGID separately. Apply both rules at the
+  existing packet/completion boundary; failed region queries publish no
+  output bytes.
+- [ReactOS SCSI CDB definitions](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/ddk/scsi.h)
+  allocate six bits to KeyFormat and two to AGID. Mask the format before
+  combining it with the validated session, including DvdDiskKey (80h).
+- [ReactOS DVD records](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/psdk/ntddcdvd.h)
+  place RpcScheme at byte 2 of DVD_RPC_KEY, hence byte 6 of REPORT KEY's
+  response. Compare that byte only after the existing transfer-length check.
+
+Sources consulted online on 2026-12-13; these are interface references,
+including later Microsoft-derived driver code, rather than XP execution
+evidence. The Windows 98 Resource Kit does not define these NT DVD IOCTLs.
+Synthetic host cases check rejected schemes, successful scheme 1,
+native completion status and all four session IDs. No public ABI or
+security-policy changes are needed. Round 26 evidence and exact lead reruns
+are recorded in `build/codex/safedisc-report.md`.
+
+Round 26 evidence: all 104 CD fixture invocations pass. Five regressions
+fail at runtime against unchanged 8144ca3c0 production sources, and three
+preservation controls pass there and after the fix. NT-device, KERNEL32,
+diagnostics, trace and records suites pass within sandbox execution limits;
+5,589 ABI checks, strict i686 COFF compilation and generated-file/layout
+checks pass. LSan and i386/H1 execution remain lead-owned outside-sandbox
+qualifications, with exact rerun commands in the report. No original-disc
+or hardware result is inferred.

@@ -32,7 +32,7 @@ static int r22_packet(struct ciuki_media_cd_scsi *r,void *buffer){
     if(c[0]==0xa3||c[0]==0xa7){r->done=r->buffer_bytes;return 1;}
     if(!r->buffer_bytes)return 1;
     memset(b,0,r->buffer_bytes);b[1]=(uint8_t)(r->buffer_bytes-2);
-    if(c[0]==0xa4){b[7]=0x80;b[4]=0x96;b[5]=0xfd;b[6]=1;}
+    if(c[0]==0xa4){b[7]=0x80;b[4]=0x96;b[5]=0xfd;b[6]=(uint8_t)r26_rpc_scheme;}
     else {b[4]=1;b[5]=0xfe;}
     r->done=r->buffer_bytes;return 1;
   case 0xbb: CHECK(!r->buffer_bytes);return 1;
