@@ -51,6 +51,8 @@ int optical_bind(struct storage *s, unsigned slot, struct ata_device *d)
     s->optical_bindings[slot].device = d;
     return 0;
 }
+bool media_cd_mcn_disabled(unsigned slot) __attribute__((weak));
+void media_cd_speed_media_changed(unsigned,struct ata_device *) __attribute__((weak));
 void optical_service(struct storage *s, uint64_t now)
 {
     if (!s || !s->ready || s->stopped) return;
@@ -59,6 +61,7 @@ void optical_service(struct storage *s, uint64_t now)
         struct optical_binding *b = &s->optical_bindings[slot];
         struct ata_device *d = b->device;
         if (!d || now < b->next_poll) continue;
+        if(media_cd_mcn_disabled && media_cd_mcn_disabled(slot))continue;
         b->next_poll = now + OPTICAL_POLL_MS;
         /* fx-syswait: the readiness poll (TEST UNIT READY, bounded by
          * ATAPI_COMMAND_MS) runs outside the drive reservation. Windows 98
@@ -74,6 +77,7 @@ void optical_service(struct storage *s, uint64_t now)
          * only to expire or publish a mount. Before, the 1 s poll held the
          * whole letter across the packet (T23 run d040c98b: 661 ms). */
         int e = atapi_ready(d);
+        if(!e&&media_cd_speed_media_changed)media_cd_speed_media_changed(slot,d);
         vfs_lock(&s->vfs,0);
         if (s->stopped) { vfs_unlock(&s->vfs); return; }
         unsigned letter=optical_letter_locked(s,slot);

@@ -2281,19 +2281,47 @@ re-sealed copy under the new key; the commit point is the account database's own
 
 ### fx-safedisc Round 18: CD class requests
 
-The NT CD-ROM class wrappers use the existing MEDIA_CD_SCSI caller and
-command checks for real data/inquiry/TOC/configuration/verify reads.
+The NT CD-ROM class wrappers use MEDIA_CD_CLASS_PACKET (Round 23), a
+closed kernel-validated optical command/payload set, for drive-backed queries
+and class operations. Arbitrary MEDIA_CD_SCSI packets retain their separate
+administrator/read-only policy.
 `MEDIA_CD_REMOVAL` (0x4d2a, existing ciuki_media_cd_tray layout, action 0/1)
 adds a counted class-driver PREVENT/ALLOW operation. The same live interactive
-session or SYSTEM gate applies; `security_storage_admin` is required before
-any lock state changes or drive command. This retains the existing restriction
-on non-administrators changing another session's drive state. Counts belong to
+session or SYSTEM gate applies. Round 23 follows XP class access rules:
+there is no administrator requirement for a class lock, DVD session/key,
+audio-volume or reservation command admitted by its device-handle rights. Counts belong to
 the physical optical slot. Each successful lock/unlock updates the simple
 count; only the zero-to-one and one-to-zero transitions issue PREVENT/ALLOW,
 and a failed command retains the prior count. Closing or duplicating a handle
 and changing the medium generation do not clear it. A different physical
 device resets the count. These are physical-device MEDIA_REMOVAL counts,
-not EJECTION_CONTROL's protected per-file counts; any administrator may
-release a simple lock under the same caller policy. Ordinary SPTI
+not EJECTION_CONTROL's protected per-file counts; another admitted caller may
+release a simple lock. MEDIA_CD_EJECTION and MEDIA_CD_MCN keep protected
+counts tagged by native file description; duplicates/inherited descriptions
+share counts, unrelated unlocks are ignored, and final close releases only
+that description's counts. Simple and protected locks jointly control the
+physical PREVENT state; failed commands retain it and explicit counts. MCN
+accepts attribute-only Win32 opens and suspends the optical service's automatic
+polling until all owners re-enable it or close. Explicit I/O remains available. Ordinary SPTI
 remains literal and administrators retain its full command set. This adds no
 arbitrary raw disk, kernel memory or executable-driver access.
+
+
+### fx-safedisc Round 23: optical class commands
+
+MEDIA_CD_CLASS_PACKET uses the existing 84-byte packet record and the same
+local interactive/SYSTEM admission as native audio. It validates captured
+MODE SELECT data as one audio page without block descriptors, defined DVD key
+formats, read-ahead, reservations and streaming descriptors. Writes to sectors,
+firmware, vendor commands and other MODE SELECT pages are refused before ATA
+admission. Win32 checks the IOCTL access bits, DVD_SEND_KEY vs SEND_KEY2 types,
+and FILE_READ_ATTRIBUTES for protected locks. MEDIA_CD_POLICY persists only
+one validated DeviceHotplug bit per optical slot at a fixed machine Settings
+path. It has the same live-session/SYSTEM admission, and SET requires the
+native file description's write grant. It accepts no caller path, arbitrary
+configuration data or registry operation; the FAT/VFS commit reports failures.
+Byte writes to /dev/media remain refused, and writable control opens do not
+bypass the existing administrator check on disk formatting. No credential is
+promoted. No process receives
+kernel memory access or a driver-loading capability. Sources and regression
+evidence: docs/validation/fx-safedisc.md, Round 23.

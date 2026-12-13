@@ -36,6 +36,7 @@ static int r22_packet(struct ciuki_media_cd_scsi *r,void *buffer){
     else {b[4]=1;b[5]=0xfe;}
     r->done=r->buffer_bytes;return 1;
   case 0xbb: CHECK(!r->buffer_bytes);return 1;
+  case 0xb6: CHECK(r->direction==1&&r->buffer_bytes==28&&c[10]==28);return 1;
   default:return 0;
   }
 }
@@ -78,7 +79,8 @@ static void r22_case(const char *name){
   case 0x4d0008:case 0x4d0000:size=80;break;
   case 0x335000:size=4;break;
   case 0x335004:input=q;is=24;wr32(q,28);wr32(q+8,8);size=28;break;
-  case 0x335008:case 0x33d018:input=q;is=28;wr32(q,28);wr32(q+8,6);q[24]=0xfd;break;
+  case 0x335008:input=q;is=32;wr32(q,32);wr32(q+8,3);q[24]=0xfd;break;
+  case 0x33d018:input=q;is=28;wr32(q,28);wr32(q+8,6);q[24]=0xfd;break;
   case 0x33500c:input=q;is=4;break;
   case 0x335010:input=q;is=16;wr32(q,2048);wr32(q+8,4096);break;
   case 0x335014:size=4;break;
@@ -131,7 +133,7 @@ static void r22_edges(void){
   CHECK(control(0x2400c,0,0,0,0)&&r22_audio==MEDIA_CD_PAUSE);
   CHECK(control(0x24010,0,0,0,0)&&r22_audio==MEDIA_CD_PAUSE);
   CHECK(control(0x24008,0,0,0,0)&&r22_audio==MEDIA_CD_PAUSE);
-  expect_error(control(0x24028,q,4,0,0),5);CHECK(!completed);
+  CHECK(control(0x24028,q,4,0,0));CHECK(!completed);
   r22_mode_bad=1;expect_error(control(0x24014,0,0,out,4),1);r22_mode_bad=0;
   short_reply=1;expect_error(control(0x2402c,q,2,out,24),87); /* q[0] is invalid: no I/O */
   expect_error(control(0x24014,0,0,out,4),1117);short_reply=0;

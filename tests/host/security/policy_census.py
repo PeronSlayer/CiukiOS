@@ -555,7 +555,9 @@ MAP['devctl'] = {
     'MEDIA_CD_TOC': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_TOC'),
     **{n: ('live local interactive credential or SYSTEM (Guest admitted)', 'tests/host/atapi_test.inc::' + n) for n in (
         'MEDIA_CD_READ_AUDIO', 'MEDIA_CD_TRAY', 'MEDIA_CD_PLAY', 'MEDIA_CD_PAUSE')},
-    'MEDIA_CD_REMOVAL': ('live local interactive credential or SYSTEM; administrator only; per-device class lock count', DEV + '::MEDIA_CD_REMOVAL'),
+    'MEDIA_CD_REMOVAL': ('live local interactive credential or SYSTEM; per-device XP class lock count', DEV + '::MEDIA_CD_REMOVAL'),
+    **{n: ('live local interactive credential or SYSTEM; closed XP optical class commands and file-object counts', DEV + '::' + n) for n in (
+        'MEDIA_CD_CLASS_PACKET', 'MEDIA_CD_EJECTION', 'MEDIA_CD_MCN', 'MEDIA_CD_POLICY')},
     'MEDIA_CD_SCSI': ('live local interactive credential or SYSTEM (Guest admitted); read-only MMC command list (fx-safedisc), '
                       'the full command set for an administrator or SYSTEM (fx-safedisc round 4, Windows XP SPTI)',
                       DEV + '::MEDIA_CD_SCSI'),

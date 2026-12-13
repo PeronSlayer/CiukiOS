@@ -40,8 +40,14 @@ int k32_status(int32_t s) { if (!s) return 1; SetLastError(87); return 0; }
 void *k32_alloc(DWORD n) { return calloc(1, n); }
 void k32_free(void *p, DWORD n) { (void)n; free(p); }
 static unsigned events_set;
+static OVERLAPPED *completion_observer;
+static DWORD observed_status __attribute__((unused)), observed_bytes __attribute__((unused));
 #define EVENT_HANDLE ((HANDLE)(uintptr_t)0x6000)
-BOOL W32API SetEvent(HANDLE h) { CHECK(h == EVENT_HANDLE); events_set++; return 1; }
+BOOL W32API SetEvent(HANDLE h) {
+  CHECK(h == EVENT_HANDLE); events_set++;
+  if(completion_observer){observed_status=completion_observer->internal;observed_bytes=completion_observer->internal_high;}
+  return 1;
+}
 BOOL W32API CloseHandle(HANDLE h) {
   if (k32_native_std(h) >= 0) return k32_native_close(h);
   SetLastError(6);
@@ -102,12 +108,13 @@ static void process(int version, int secdrv) {
 /* The memory query behind IsBadReadPtr/IsBadWritePtr (wide.c): one page
  * without access, one read-only, everything else read-write. */
 static _Alignas(4096) uint8_t noaccess_page[4096], readonly_page[4096];
+static _Alignas(4096) uint8_t buffered_pages[8192];
 DWORD W32API VirtualQuery(const void *p, struct ciuki_w32_memory_info *m, DWORD bytes) {
   CHECK(bytes == sizeof(*m));
   uintptr_t at = (uintptr_t)p & ~(uintptr_t)4095;
   memset(m, 0, sizeof(*m));
   m->base = m->allocation_base = (uint32_t)at; m->region_size = 4096; m->state = 0x1000; m->type = 0x20000;
-  m->protect = at == (uintptr_t)noaccess_page ? 0x01 : at == (uintptr_t)readonly_page ? 0x02 : 0x04;
+  m->protect = at == (uintptr_t)noaccess_page || at == (uintptr_t)(buffered_pages+4096) ? 0x01 : at == (uintptr_t)readonly_page ? 0x02 : 0x04;
   m->allocation_protect = m->protect;
   return sizeof(*m);
 }
@@ -232,9 +239,13 @@ static int scsi(struct ciuki_media_cd_scsi *r) {
 }
 extern int32_t k32_cdrom_audio_fake(uint32_t,void *) __attribute__((weak));
 extern int32_t k32_cdrom_info_fake(struct ciuki_media_cd_info *) __attribute__((weak));
+extern int32_t k32_cdrom_file_fake(uint32_t,struct ciuki_media_cd_tray *) __attribute__((weak));
+extern int32_t k32_cdrom_policy_fake(struct ciuki_media_cd_policy *) __attribute__((weak));
 static int32_t devctl(int i, uint32_t op, void *record, uint32_t bytes) {
   devctls++;
   if (fds[i] != FD_MEDIA) return -ENOTTY;
+  if(op==MEDIA_CD_POLICY&&k32_cdrom_policy_fake)return k32_cdrom_policy_fake(record);
+  if((op==MEDIA_CD_EJECTION||op==MEDIA_CD_MCN)&&k32_cdrom_file_fake)return k32_cdrom_file_fake(op,record);
   if ((op == MEDIA_CD_PLAY || op == MEDIA_CD_PAUSE || op == MEDIA_CD_TRAY) && k32_cdrom_audio_fake)
     return k32_cdrom_audio_fake(op,record);
   if (op == MEDIA_CD_INFO && k32_cdrom_info_fake) {
@@ -251,16 +262,18 @@ static int32_t devctl(int i, uint32_t op, void *record, uint32_t bytes) {
   if (op == MEDIA_CD_REMOVAL) {
     struct ciuki_media_cd_tray *r=record;
     CHECK(bytes==sizeof(*r)&&r->version==1&&r->slot==1&&r->action<=1);
-    return model.admin ? 0 : -EPERM;
+    return 0;
   }
-  if (op == MEDIA_CD_SCSI) { CHECK(bytes == sizeof(struct ciuki_media_cd_scsi)); return scsi(record); }
+  if (op == MEDIA_CD_SCSI || op == MEDIA_CD_CLASS_PACKET) {
+    CHECK(bytes == sizeof(struct ciuki_media_cd_scsi));return scsi(record);
+  }
   return -ENOTTY;
 }
 static int32_t native(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, uintptr_t esi) {
   if (op == CIUKI_SYS_OPEN) {
     const char *path = (const char *)ebx;
     int kind = !strcmp(path, "/dev/null") ? FD_NULL : !strcmp(path, "/dev/media") ? FD_MEDIA : FD_FREE;
-    CHECK(kind != FD_FREE && ecx == (O_RDONLY | O_CLOEXEC));
+    CHECK(kind != FD_FREE && (ecx == (O_RDONLY | O_CLOEXEC) || (kind==FD_MEDIA&&ecx==(O_RDWR|O_CLOEXEC))));
     for (int i = 0; i < FDS; i++) if (!fds[i]) { fds[i] = kind; cloexec[i] = 1; opens++; live++; return FD0 + i; }
     return -EMFILE;
   }
@@ -645,7 +658,9 @@ static void scsi_pass_through(void) {
   /* R18: malformed TOC returns the class error; cooked reads now reach the drive. */
   expect_error(DeviceIoControl(e, 0x24000u, 0, 0, address, 8, &done, 0), 122);   /* IOCTL_CDROM_READ_TOC */
   expect_error(DeviceIoControl(e, 0xEF002407u, request, 0x514, answer, 0xC18, &done, 0), 1);
-  CHECK(diag_count("nt-cdrom-ioctl-unsupported") == 1);
+  /* R22 routes numeric CD records to the kernel's independent budget. */
+  CHECK(protected("nt-cdrom-ioctl:code-ef002407:in-514:out-c18:result-1"));
+  CHECK(diag_count("nt-cdrom-ioctl-unsupported") == 0);
   DWORD n;
   CHECK(ReadFile(e, raw, 2048, &n, 0) && n == 2048);
   CHECK(diag_count("nt-device-read-unsupported") == 1);

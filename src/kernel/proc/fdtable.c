@@ -30,6 +30,8 @@
 /* fx-bc-nw3: a NetBIOS environment belongs to its /dev/net description. */
 void netbios_device_close(struct file_description *);
 #pragma weak netbios_device_close
+void media_cd_description_close(struct file_description *);
+#pragma weak media_cd_description_close
 #pragma weak px_fat_transaction_locked
 #pragma weak vfs_file_wait_locked
 #pragma weak vfs_turn_take_locked
@@ -161,6 +163,7 @@ int file_description_close(struct file_description *d)
 {
     if (__atomic_sub_fetch(&d->references,1,__ATOMIC_ACQ_REL)) return 0;
     int err = 0;
+    if(media_cd_description_close && d->node && d->node->kind==PX_MEDIA)media_cd_description_close(d);
     if (audio_device_close) audio_device_close(d);
     if (com_device_close) com_device_close(d);
     if (lpt_device_close) lpt_device_close(d);

@@ -334,6 +334,8 @@ static void packet_cdb(struct packet_fake *f)
         }
         case 0x55: /* round 4: MODE SELECT(10), its parameter list data-out */
             f->out_command=true; f->phases[0]=(uint32_t)f->cdb[7]<<8|f->cdb[8]; f->phase_count=f->phases[0] ? 1 : 0; break;
+        case 0xb6: /* Class SET STREAMING: one performance descriptor. */
+            CHECK(!f->cdb[9]&&f->cdb[10]==28);f->out_command=true;f->phases[0]=28;f->phase_count=1;break;
         case 0xd8: /* round 4: a vendor-specific command, 100 bytes data-in */
             f->vendor_packets++;
             if (f->vendor_busy_ms) { f->busy_until=g_ticks+f->vendor_busy_ms; f->vendor_busy_ms=0; }
@@ -1210,6 +1212,69 @@ static void test_media_cd_r19(const char *which)
     storage_destroy(&optical_store);
     printf("R19 kernel CD %s: %s\n",which,failures?"FAIL":"PASS");
 }
+static void test_media_cd_r23(void)
+{
+    CHECK(media_cd_file_devctl&&media_cd_description_close);
+    if(!media_cd_file_devctl||!media_cd_description_close)return;
+    struct packet_fake f;struct process proc={0};struct file_description a={0},b={0};
+    packet_fresh(&f,12);f.responses=true;cd_caps_all(&f);cd_mixed_toc(&f);
+    f.toc_control[0]=0; /* Audio-only disc: polling never attempts ISO reads. */
+    struct ata_device *d=&f.disk.channel.devices[1];
+    CHECK(!storage_setup(&optical_store,32768)&&!optical_bind(&optical_store,1,d)&&!atapi_ready(d));
+    struct ciuki_media_cd_tray r={.version=1,.size=sizeof(r),.slot=1,.action=1};
+    memcpy(cd_user+256,&r,sizeof(r));
+    CHECK(!media_cd_file_devctl(&a,&optical_store,MEDIA_CD_EJECTION,CD_USER_BASE+256,sizeof(r))&&f.locked);
+    CHECK(!media_cd_file_devctl(&a,&optical_store,MEDIA_CD_EJECTION,CD_USER_BASE+256,sizeof(r))&&f.locked);
+    struct ciuki_media_cd_tray tray={.version=1,.size=sizeof(tray),.slot=1,.action=CIUKI_CD_TRAY_OPEN};
+    unsigned locked_packets=f.packets;CHECK(cd_ctl(&proc,MEDIA_CD_TRAY,&tray,sizeof(tray))==-EBUSY&&f.packets==locked_packets);
+    tray.action=CIUKI_CD_TRAY_CLOSE;CHECK(cd_ctl(&proc,MEDIA_CD_TRAY,&tray,sizeof(tray))==-EBUSY&&f.packets==locked_packets);
+    r.action=0;memcpy(cd_user+256,&r,sizeof(r));unsigned packets=f.packets;
+    CHECK(!media_cd_file_devctl(&b,&optical_store,MEDIA_CD_EJECTION,CD_USER_BASE+256,sizeof(r))&&f.locked&&packets==f.packets);
+    d->block.media_generation++;
+    CHECK(!media_cd_file_devctl(&a,&optical_store,MEDIA_CD_EJECTION,CD_USER_BASE+256,sizeof(r))&&f.locked);
+    media_cd_description_close(&a);CHECK(!f.locked&&f.packets>packets);
+    /* Simple locks survive close; protected close cannot consume one. */
+    r.action=1;memcpy(cd_user+256,&r,sizeof(r));
+    CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(r),false));
+    CHECK(!media_cd_file_devctl(&a,&optical_store,MEDIA_CD_EJECTION,CD_USER_BASE+256,sizeof(r)));
+    media_cd_description_close(&a);CHECK(f.locked);
+    r.action=0;memcpy(cd_user+256,&r,sizeof(r));CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(r),false)&&!f.locked);
+    r.action=1;memcpy(cd_user+256,&r,sizeof(r));
+    CHECK(!media_cd_file_devctl(&a,&optical_store,MEDIA_CD_MCN,CD_USER_BASE+256,sizeof(r)));
+    packets=f.packets;optical_store.optical_bindings[1].next_poll=0;optical_service(&optical_store,0);CHECK(packets==f.packets);
+    media_cd_description_close(&b);optical_service(&optical_store,0);CHECK(packets==f.packets);
+    media_cd_description_close(&a);optical_service(&optical_store,0);CHECK(f.packets>packets);
+    /* Production class validator, not a model: audio-only MODE SELECT is
+     * admitted for a non-admin; geometry, writes and vendor commands fail
+     * before reaching the ATA transport. Raw SPTI keeps its original rule. */
+    struct ciuki_media_cd_scsi s={.version=1,.size=84,.slot=1,.cdb_length=12,.buffer=CD_USER_BASE+4096,
+        .buffer_bytes=24,.direction=1,.cdb={0x55,0x10,0,0,0,0,0,0,24}};
+    cd_bounce_mode=true;
+    memset(cd_user+4096,0,24);cd_user[4104]=0x0e;cd_user[4105]=14;
+    int status=cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s));
+    if(status)fprintf(stderr,"R23 audio page status=%d opcode=%02x quarantine=%u\n",status,f.cdb[0],d->block.quarantined);
+    CHECK(!status&&f.cdb[0]==0x55);
+    packets=f.packets;cd_user[4104]=0x08;CHECK(cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))==-EPERM&&packets==f.packets);
+    cd_user[4104]=0x0e;CHECK(cd_ctl(&proc,MEDIA_CD_SCSI,&s,sizeof(s))==-EPERM&&packets==f.packets);
+    s.cdb[0]=0x2a;CHECK(cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))==-EPERM&&packets==f.packets);
+    s.cdb[0]=0xc0;CHECK(cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))==-EPERM&&packets==f.packets);
+    memset(s.cdb,0,sizeof(s.cdb));s.cdb[0]=0xa3;s.cdb[9]=8;s.cdb[10]=6;s.buffer_bytes=8;
+    memset(cd_user+4096,0,8);cd_user[4097]=6;
+    CHECK(cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))==-EPERM&&packets==f.packets);
+    CHECK(media_cd_class_devctl);
+    f.check=true;f.sense_key=5;f.asc=0x24;memcpy(cd_user+256,&s,sizeof(s));
+    CHECK(!media_cd_class_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(s),true)&&f.packets>packets);
+    memcpy(&s,cd_user+256,sizeof(s));CHECK(s.status==CIUKI_CD_SCSI_CHECK_CONDITION&&s.sense[12]==0x24);f.check=false;
+    memset(s.cdb,0,sizeof(s.cdb));s.cdb[0]=0xb6;s.cdb[10]=28;s.buffer_bytes=28;
+    memset(cd_user+4096,0,28);CHECK(!cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s)));
+    packets=f.packets;d->block.media_generation++;media_cd_speed_media_changed(1,d);
+    CHECK(f.packets==packets+1&&f.cdb[0]==0xb6&&f.bytes[0]==4);
+    s.reserved=CIUKI_CD_CLASS_SPEED_PERSIST;CHECK(!cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s)));
+    packets=f.packets;d->block.media_generation++;media_cd_speed_media_changed(1,d);CHECK(f.packets==packets);
+    cd_bounce_mode=false;CHECK(!cd_bounce_pages_out);
+    media_cd_description_close(&a);media_cd_description_close(&b);storage_destroy(&optical_store);
+    printf("R23 kernel class authority, protected locks, MCN, final close: %s\n",failures?"FAIL":"PASS");
+}
 static void test_media_cd(void)
 {
     struct packet_fake f; struct process proc; memset(&proc, 0, sizeof(proc));
@@ -1345,7 +1410,11 @@ static void test_media_cd(void)
     { /* R18: production per-physical-drive class count; raw SPTI stays literal. */
         struct ciuki_media_cd_tray lock={.version=1,.size=sizeof(lock),.slot=1,.action=1};
         memcpy(cd_user+256,&lock,sizeof(lock));
-        CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),false)==-EPERM);
+        /* R23: class removal is available to an interactive non-admin. */
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),false));
+        lock.action=0;memcpy(cd_user+256,&lock,sizeof(lock));
+        CHECK(!media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),false));
+        lock.action=1;memcpy(cd_user+256,&lock,sizeof(lock));
         unsigned packets=f.packets;
         f.check=true;f.sense_key=5;f.asc=0x20;f.ascq=0;
         CHECK(media_cd_removal_devctl(&proc,&optical_store,CD_USER_BASE+256,sizeof(lock),true)==-EOPNOTSUPP && !f.locked);

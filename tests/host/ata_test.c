@@ -310,6 +310,9 @@ int px_error(int e) { if (e == -FS_EQUARANTINED || e == -FS_EUCLEAN || e == -FS_
 /* A missing class-lock service is an observable parent regression, not a
  * link failure in source-revision controls. Production builds stay strong. */
 extern int media_cd_removal_devctl(struct process *, struct storage *, uint32_t, uint32_t, bool) __attribute__((weak));
+extern int media_cd_file_devctl(struct file_description *,struct storage *,uint32_t,uint32_t,uint32_t) __attribute__((weak));
+extern void media_cd_description_close(struct file_description *) __attribute__((weak));
+extern int media_cd_class_devctl(struct process *,struct storage *,uint32_t,uint32_t,bool) __attribute__((weak));
 /* Regression controls select an unmodified historical driver without
  * rewriting the fixture or the working tree's production source. */
 #ifndef ATA_MEDIA_CD_SOURCE
@@ -1739,6 +1742,7 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strcmp(argv[1],"r23-class")){test_media_cd_r23();return failures?1:0;}
         if(!strncmp(argv[1],"r19-",4)) {
             test_media_cd_r19(argv[1]+4);
             return failures ? 1 : 0;
@@ -1751,7 +1755,7 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
+    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_r23(); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

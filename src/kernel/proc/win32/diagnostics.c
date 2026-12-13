@@ -507,7 +507,9 @@ static void protect_note(struct proc_thread *t,unsigned category,const char *sit
         if(full)s->cd_suppressed=true;
         if(fresh)s->cd_codes[s->cd_code_count++]=v[0];
         irq_restore(flags);
-        if(fresh){
+        /* Unsupported controls must always retain their numeric evidence,
+         * even on a repeated code, after saturation and after tail wrap. */
+        if(fresh||v[3]==1){
             klog("[win32] nt-cdrom-ioctl pid=%u code=%08x in=%u out=%u result=%u tick_ms=%llu",
                 p->pid,v[0],v[1],v[2],v[3],(unsigned long long)ms);
             if(v[3]==1)klog("[win32] nt-cdrom-ioctl-unsupported pid=%u code=%08x",p->pid,v[0]);

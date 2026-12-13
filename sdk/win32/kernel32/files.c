@@ -304,7 +304,9 @@ BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
   }
   if (k32_overlapped_result) return k32_overlapped_result(ov, done, wait);
   if (ov->internal) {
+    if(ov->internal==0x80000005u)*done=(DWORD)ov->internal_high;
     SetLastError(ov->internal == 259 ? 996
+                 : ov->internal == 0x80000005u ? 234
                  : (ov->internal & 0xffff0000u) == 0xc0070000u
                      ? (DWORD)ov->internal & 65535
                      : 31);

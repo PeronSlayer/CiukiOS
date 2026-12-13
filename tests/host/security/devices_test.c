@@ -334,9 +334,37 @@ static void management_tests(void)
         unsigned before=media_cd_calls;
         CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-EPERM && media_cd_calls==before);
         identity(client,1000,false);
-        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-EPERM && media_cd_calls==before+1);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+1);
         identity(client,500,true);
         CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+2);
+        identity(client,1000,false);
+        const uint32_t controls[]={MEDIA_CD_CLASS_PACKET,MEDIA_CD_EJECTION,MEDIA_CD_MCN,MEDIA_CD_POLICY};
+        for(unsigned n=0;n<4;n++){
+            unsigned calls=media_cd_calls;
+            CHECK(device(fd,controls[n],&removal,sizeof(removal))==-ENOTTY&&media_cd_calls==calls+1);
+            if(controls[n]==MEDIA_CD_CLASS_PACKET)CHECK(media_cd_class_write==0);
+            client->subject->credential.session_id=0;client->subject->credential.flags=0;
+            CHECK(device(fd,controls[n],&removal,sizeof(removal))==-EPERM&&media_cd_calls==calls+1);
+            identity(client,1000,false);
+        }
+        /* Production final-close hook: a duplicate retains the file object. */
+        CHECK(!ua_write(client->memory,USER,"/dev/media",11));
+        int extra=call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);CHECK(extra>=0);
+        int duplicate=call(CIUKI_SYS_FCNTL,extra,F_DUPFD,0,0,0);CHECK(duplicate>=0);
+        unsigned closed=media_final_closes;
+        CHECK(!call(CIUKI_SYS_CLOSE,extra,0,0,0,0)&&media_final_closes==closed);
+        CHECK(!call(CIUKI_SYS_CLOSE,duplicate,0,0,0,0)&&media_final_closes==closed+1);
+        extra=call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);CHECK(extra>=0);
+        media_cd_close_fd=extra;closed=media_final_closes;
+        CHECK(device(extra,MEDIA_CD_EJECTION,&removal,sizeof(removal))==-ENOTTY);
+        CHECK(!file_fd(client,extra)&&media_final_closes==closed+1&&media_cd_close_fd==-1);
+        CHECK(!ua_write(client->memory,USER,"/dev/media",11));identity(client,500,true);
+        extra=call(CIUKI_SYS_OPEN,USER,O_RDWR,0,0,0);CHECK(extra>=0);identity(client,1000,false);
+        CHECK(device(extra,MEDIA_CD_CLASS_PACKET,&removal,sizeof(removal))==-ENOTTY&&media_cd_class_write==1);
+        CHECK(call(CIUKI_SYS_WRITE,extra,USER,1,0,0)==-EBADF);
+        unsigned effects=backend_calls;
+        CHECK(device(extra,MEDIA_FORMAT,&format,sizeof(format))==-EPERM&&backend_calls==effects);
+        CHECK(!call(CIUKI_SYS_CLOSE,extra,0,0,0,0));
     }
     /* fx-safedisc: the read-only SCSI pass-through (MEDIA_CD_SCSI) has the
      * CD-audio rule: a credential without an interactive session that is not

@@ -3630,3 +3630,92 @@ ClasspInitializeHotplugInfo confirms MediaHotplug is false for a drive
 whose medium can be locked (the normal fixed ATAPI profile); it is not the
 same flag as MediaRemovable. The new hotplug encoder uses that distinction.
 Busy eject, write protection and timeout errno values map to 170, 19 and 121.
+
+## Round 23 review: class authority and completion contract
+
+Research checked 2026-12-13 before kernel changes. The complete review at
+`build/lead-scratch/safedisc-review-120550-497155.md` identifies seven
+findings; it lists no additional Low finding.
+
+- [Microsoft DVD_SEND_KEY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdvd/ni-ntddcdvd-ioctl_dvd_send_key):
+  SEND_KEY accepts challenge, bus-key-2 and invalidate only; SEND_KEY2 has
+  read/write access and accepts the other defined key types. Neither class
+  route inherits the administrator check for arbitrary SPTI commands.
+- [ReactOS DVD header](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/psdk/ntddcdvd.h):
+  DVD_READ_STRUCTURE is packed to 17 bytes. The 24-byte record is the
+  separate DVD_COPY_PROTECT_KEY header.
+- [Microsoft buffered requests](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/buffer-descriptions-for-i-o-control-codes):
+  capture the declared input length before any device side effect, including
+  ignored tails; preserve input against output aliasing.
+- [Microsoft mount query](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/mountmgr/ni-mountmgr-ioctl_mountdev_query_device_name):
+  an overflow returns STATUS_BUFFER_OVERFLOW (80000005), error 234 and the
+  length header; publish status and byte count before signalling completion.
+- [Microsoft ejection locks](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_ejection_control)
+  and [MCN](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_mcn_control):
+  protected counts belong to the file object; unrelated unlocks cannot
+  consume them, duplicates share them and final close releases them. MCN
+  accepts attribute-only handles and temporarily disables automatic polling.
+- [Microsoft generic file rights](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights):
+  READ and EXECUTE include FILE_READ_ATTRIBUTES; WRITE alone does not. The
+  protected-lock handle check uses that mapping, independently of data I/O.
+- [ReactOS class handlers](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  [classpnp](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/classpnp/class.c),
+  [storage header](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/psdk/ntddstor.h),
+  [Wine 10.0](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/cdrom.c):
+  comparison implementations, with later-version features distinguished from
+  the XP contract. No upstream implementation is copied.
+
+Implementation decision: add a separate closed optical class packet operation
+using the existing packet record. The kernel validates command fields and
+payloads; this is never an administrator impersonation or arbitrary CDB
+route. Keep MEDIA_CD_SCSI's policy intact. Track protected locks by native
+file description in the kernel, with a final-close hook. Do not retain
+per-file locks in process-local DLL state. Removal failures retain counts.
+Numeric unsupported-code records escape both distinct-code and protection
+budgets, including a failure following an earlier success for the same code.
+
+Additional inventory sources and decisions:
+
+- [STORAGE_SET_HOTPLUG_INFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_set_hotplug_info)
+  validates the descriptor and persists removal policy. A typed native
+  MEDIA_CD_POLICY request, admitted for a live local session or SYSTEM,
+  stores one validated DeviceHotplug bit per physical slot in the machine
+  Settings folder (`CDPOL00.CFG` through `CDPOL15.CFG`). SET additionally
+  requires the actual native description's write grant. No caller path or
+  arbitrary bytes are accepted; the fixed eight-byte record is committed
+  through the production FAT/VFS. This avoids imposing caller HKLM write
+  permissions on an otherwise valid class-device write handle. The
+  [classpnp definitions](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/classpnp/classp.h)
+  name the equivalent Windows setting UserRemovalPolicy (orderly/surprise).
+  DeviceHotplug describes OS removal policy, not fabricated drive data.
+- [STORAGE_PROPERTY_ID](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ne-ntddstor-storage_property_id):
+  DeviceIdProperty converts real INQUIRY VPD page 83h descriptors into the
+  XP STORAGE_DEVICE_ID_DESCRIPTOR framing; unsupported VPD stays unsupported.
+- [SET STREAMING](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ns-ntddcdrm-_cdrom_set_streaming)
+  and the Microsoft-derived class handler encode a 28-byte performance
+  descriptor. The source's Persistent=true keeps the setting, false restores
+  defaults at medium change; this resolves the reversed Persistent wording
+  on the Learn page in favor of the implementation. Kernel state, rather
+  than DLL lifetime, owns the restoration policy.
+- [FIND_NEW_DEVICES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_find_new_devices)
+  is a PnP inventory operation. The facade checks the kernel's current optical
+  inventory; it does not issue a bus reset. ATAPI LUN requests for HBA rescan,
+  reset and SMART prediction remain INVALID_DEVICE_REQUEST/error 1 when no
+  corresponding port service exists. The permitted reset refusal statuses
+  are documented by [RESET_DEVICE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_reset_device).
+
+The comparison source versions are Wine 10.0 and ReactOS master retrieved on
+2026-12-13 (the latter includes a later WDF/Microsoft-derived class driver).
+Those sources establish interface facts and are not an execution of an XP
+binary or the owner's original disc. The Round 23 report records the exact
+host checks, behavioral parent controls and outside-sandbox qualifications.
+
+Round 23 host evidence: 5,589 ABI checks and 136 distinct devctls; 33,974
+native file checks with no final descriptors, pins or pages; 1,502 device
+authority checks; 399 policy selectors; the full ATA fixture; real FAT
+hotplug-policy commit/remount; all 12 new CD and both diagnostic regressions
+red against unchanged 55328d4a4 and green on the implementation. Strict
+i686 COFF/ELF compilation passes, including the corrected H1 test's compile
+and link. ASan/UBSan ran with the owner's sandbox-only leak-detection
+exception. LSan, i386/H1 execution and Win16-compiler-dependent loader gates
+remain assigned to the lead; no hardware or original-disc result is claimed.

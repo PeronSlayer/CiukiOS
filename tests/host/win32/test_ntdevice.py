@@ -6,6 +6,24 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
 class Kernel32NtDeviceTests(unittest.TestCase):
+    def test_native_cdrom_policy_persistence(self):
+        """H0 runs the production policy handler and FAT/VFS, including remount."""
+        out=ROOT/'build/host/win32/ntdevice/policy';out.mkdir(parents=True,exist_ok=True)
+        subprocess.run(['python3','-B',str(ROOT/'tests/host/fs/fixtures.py'),'--out',str(out/'fat')],check=True)
+        program=out/'policy'
+        sources=['tests/host/win32/cdrom_policy_test.c','src/kernel/drivers/media_cd_policy.c',
+                 'tests/host/fs/fake.c']+[f'src/kernel/fs/{name}.c' for name in (
+                     'fs_port','blkreq','cache','path','fat','vfs','fs_ro','iso9660')]
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
+            '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),
+            *[str(ROOT/p) for p in sources],'-o',str(program)],check=True)
+        result=subprocess.run([program,out/'fat/fat32.img'],capture_output=True,text=True,timeout=120,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS R23 optical policy:',result.stdout)
+
     def test_xp_cdrom_device_class(self):
         """H0 executes class IOCTLs; only the native packet boundary is fake."""
         out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
@@ -49,6 +67,13 @@ class Kernel32NtDeviceTests(unittest.TestCase):
                 result=subprocess.run([program,'r22',code],capture_output=True,text=True,timeout=120,env=os.environ)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('PASS R22 '+code,result.stdout)
+
+        for case in ('dvd-types','class-access','dvd-structure','buffered-input','mount-completion',
+                     'ejection','mcn','streaming','device-ids','read-ahead','rescan','hotplug'):
+            with self.subTest(round=23,case=case):
+                result=subprocess.run([program,'r23',case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R23 '+case,result.stdout)
 
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""

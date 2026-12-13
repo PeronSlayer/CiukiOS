@@ -1445,8 +1445,23 @@ int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,u
 static int media_cd_scsi_admin=-1;
 int media_cd_scsi_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
 { (void)p;(void)s;(void)a;(void)b; media_cd_calls++; media_cd_scsi_admin=admin; return -ENOTTY; }
+static int media_cd_class_write=-1;
+int media_cd_class_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool writable)
+{ (void)p;(void)s;(void)a;(void)b;media_cd_class_write=writable;media_cd_calls++;return -ENOTTY; }
+int media_cd_policy_devctl(struct storage *s,uint32_t a,uint32_t b,bool writable)
+{ (void)s;(void)a;(void)b;(void)writable;media_cd_calls++;return -ENOTTY; }
 int media_cd_removal_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
-{ (void)p;(void)s;(void)a;(void)b; media_cd_calls++; return admin ? -ENOTTY : -EPERM; }
+{ (void)p;(void)s;(void)a;(void)b;(void)admin; media_cd_calls++; return -ENOTTY; }
+static int media_cd_close_fd=-1;
+int media_cd_file_devctl(struct file_description *f,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
+{
+    (void)s;(void)op;(void)a;(void)b;media_cd_calls++;CHECK(f->references>=2);
+    if(media_cd_close_fd>=0){int fd=media_cd_close_fd;media_cd_close_fd=-1;
+        CHECK(!file_close(client,fd)&&f->references==1);}
+    return -ENOTTY;
+}
+static unsigned media_final_closes __attribute__((unused));
+void media_cd_description_close(struct file_description *f){CHECK(f->references==0);media_final_closes++;}
 static unsigned optical_removals;
 #ifndef ISO_PRODUCTION_LIFECYCLE
 int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
@@ -1483,8 +1498,10 @@ int image_copy_from_user(void *,uint32_t,uint32_t);
 static void test_media_node(void)
 {
     struct px_path path;CHECK(!resolve_path("/dev/media",&path)&&path.node==space->media);
-    struct ciuki_stat st;CHECK(!locked_stat(path.node,&st)&&st.st_mode==(S_IFCHR|0444)&&st.st_rdev==6);
-    CHECK(file_open(client,"/dev/media",O_RDWR,0)==-EACCES);
+    struct ciuki_stat st;CHECK(!locked_stat(path.node,&st)&&st.st_mode==(S_IFCHR|0666)&&st.st_rdev==6);
+    int class_write=file_open(client,"/dev/media",O_RDWR,0);CHECK(class_write>=0);
+    CHECK((file_fd(client,class_write)->flags&O_ACCMODE)==O_RDWR);
+    CHECK(!file_close(client,class_write));
     int fd=file_open(client,"/dev/media",O_RDONLY|O_CLOEXEC,0);CHECK(fd>=0);
     CHECK(call(CIUKI_SYS_READ,fd,USER,1,0,0)==-EBADF && call(CIUKI_SYS_LSEEK64,fd,0,0,SEEK_SET,USER)==-ESPIPE);
     vfs_init(&media_observation.vfs);media_observation.ready=true;
@@ -1492,7 +1509,7 @@ static void test_media_node(void)
     media_observation.volumes[4]=(struct storage_volume){.present=true,.removable=true,.part={.parent=&b}};
     media_observation.vfs.volumes[4]=&media_observation.volumes[4].fat;
     struct blkdev cd={.media_generation=321};
-    media_observation.optical[2]=(struct fs_ro_volume){.mounted=true,.dev=&cd,.mount_generation=321};
+    media_observation.optical[2]=(struct fs_ro_volume){.ops=&iso9660_ops,.mounted=true,.dev=&cd,.mount_generation=321};
     media_observation.vfs.ro_volumes[3]=&media_observation.optical[2];
     struct ciuki_media_state s={.version=CIUKI_MEDIA_VERSION,.size=sizeof(s)};CHECK(!ua_write(client->memory,USER,&s,sizeof(s)));
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_STATE,USER,sizeof(s),0));CHECK(!ua_read(client->memory,&s,USER,sizeof(s)));
@@ -1514,6 +1531,7 @@ static void test_media_node(void)
     CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_LABEL,USER,48,0)==-EINVAL && media_cd_calls==2);
     CHECK(call(CIUKI_SYS_DEVCTL,fd,UINT32_MAX,USER,48,0)==-ENOTTY && media_cd_calls==2);
     CHECK(media_cd_scsi_admin==-1);   /* fx-safedisc round 4: only MEDIA_CD_SCSI reaches its own entry */
+    CHECK(media_cd_class_write==-1); /* ordinary queries do not reach the class-packet entry */
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_BLOCKERS,USER,sizeof(blockers),0));
     CHECK(!ua_read(client->memory,&blockers,USER,sizeof(blockers)));
     CHECK(blockers.count==1 && blockers.programs[0].pid==client->pid && !strcmp(blockers.programs[0].name,client->name));

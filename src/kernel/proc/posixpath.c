@@ -2214,7 +2214,7 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
     memset(out, 0, sizeof(*out));
     out->st_ino = n->ino; out->st_nlink = n->linked ? 1 : 0;
     out->st_mode = directory(n) ? S_IFDIR | 0777 : n->kind == PX_FILE ?
-        S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_MEDIA || n->kind == PX_SESSION) ? 0444 :
+        S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_SESSION) ? 0444 :
         n->kind == PX_DISK ? 0644 : 0666);
     out->st_blksize = 4096;
     /* Unknown ownership must not look like SYSTEM ownership. Managed roots

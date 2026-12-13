@@ -18,10 +18,11 @@ static unsigned info_queries;
 static unsigned capacity_refused, toc_missing, toc_bad, feature_failure, feature_ua;
 static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
+static unsigned vpd_ids;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
   CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
   CHECK(r->buffer_bytes<=65536 && !r->timeout_seconds);
-  CHECK(!r->reserved && r->buffer==(uint32_t)(uintptr_t)buffer);
+  CHECK(r->reserved<=1 && r->buffer==(uint32_t)(uintptr_t)buffer);
   memcpy(last_cdb,r->cdb,12);cd_packets++;
   if(close_on_packet && r->cdb[0]==close_opcode) {
     close_on_packet=0;
@@ -69,6 +70,11 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
     break;
   }
   case 0x12: {
+    if(c[1]==1&&c[2]==0x83){
+      if(!vpd_ids)return check_condition(r,5,0x20,0,0);
+      const uint8_t vpd[]={5,0x83,0,8,1,3,0,4,0xde,0xad,0xbe,0xef};
+      CHECK(r->buffer_bytes==255);memcpy(o,vpd,sizeof(vpd));r->done=sizeof(vpd);break;
+    }
     uint8_t q[36]={5,0x80,5,0x32,31};memcpy(q+8,"REALFAKE",8);memcpy(q+16,"ACTUAL DRIVE    ",16);memcpy(q+32,"2.34",4);
     CHECK(c[4]==36 && r->buffer_bytes==36);memcpy(o,q,36);r->done=36;break;
   }
@@ -165,8 +171,8 @@ static void all_ioctls(void){
   rejected(0x2d1400,q,11,out,160,87);rejected(0x2d1400,q,12,out,7,122);
   wr32(q,1);CHECK(control(0x2d1400,q,12,out,32)&&completed==32&&rd32(out)==32&&rd32(out+8)==65536&&out[20]&&out[24]==2);
   wr32(q+4,1);CHECK(control(0x2d1400,q,12,0,0)&&!completed);
-  wr32(q,2);rejected(0x2d1400,q,12,out,32,50);
-  q[0]=1;model.admin=0;expect_error(control(0x2d4804,q,1,0,0),5);
+  wr32(q,2);expect_error(control(0x2d1400,q,12,out,32),50);CHECK(!completed); /* Real VPD refusal. */
+  q[0]=1;model.admin=0;CHECK(control(0x2d4804,q,1,0,0));q[0]=0;CHECK(control(0x2d4804,q,1,0,0));
   model.admin=1;CHECK(control(0x2d4804,q,1,0,0)&&!completed);q[0]=0;CHECK(control(0x2d4804,q,1,0,0));
   rejected(0x2d4804,q,0,0,0,24);model.admin=0;
   rejected(0x12345678,0,0,0,0,1);CHECK(protected("nt-cdrom-ioctl:code-12345678:in-0:out-0:result-1"));
@@ -405,7 +411,9 @@ static void r21_case(const char *name) {
   CHECK(CloseHandle(cd)&&!live);printf("PASS R21 %s\n",name);
 }
 #include "kernel32_cdrom_r22_test.inc"
+#include "kernel32_cdrom_r23_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r23")){r23_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r22")){if(!strcmp(argv[2],"edges"))r22_edges();else r22_case(argv[2]);return 0;}
   if(argc==2){r19_case(argv[1]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r20")){r20_case(argv[2]);return 0;}

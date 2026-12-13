@@ -1,9 +1,40 @@
 /* Private XP optical class encoders; included only by ntdevice.c.
  * Interface facts: ntddcdrm/stor/disk/scsi/cdvd.h, mountdev.h, Microsoft
  * DDI, ReactOS classpnp/cdrom and Wine 10.0. No upstream code is vendored.
- * See docs/validation/fx-safedisc.md, Round 22. LGPL-2.1-or-later. */
+ * See docs/validation/fx-safedisc.md, Rounds 22-23. LGPL-2.1-or-later. */
 #ifndef K32_NTDEVICE_CD_H
 #define K32_NTDEVICE_CD_H
+/* A native descriptor write grant authorizes this one persistent setting;
+ * the caller's separate HKLM permissions do not authorize a class IOCTL. */
+static DWORD cd_hotplug_policy(struct nd_operation *op,int set,uint8_t *hotplug){
+  struct ciuki_media_cd_policy r={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(r),.slot=op->cursor->slot,
+    .operation=(uint32_t)set,.flags=set?*hotplug:0};
+  int e=media_ctl(op->fd,MEDIA_CD_POLICY,&r,sizeof(r));
+  if(e)return cd_error(e);
+  *hotplug=(uint8_t)r.flags;return 0;
+}
+static BOOL cd_device_ids(struct nd_operation *op,DWORD query,void *out,DWORD out_size,DWORD *done,OVERLAPPED *ov){
+  uint8_t cdb[12]={0x12,1,0x83,0,255},vpd[255],data[1024]={0};uint32_t n=0;
+  DWORD e=cd_packet(op,cdb,vpd,sizeof(vpd),&n,0);
+  if(e)return finish(ov,done,e==1||e==87?50:e,0);
+  if(n<4||vpd[1]!=0x83||be16(vpd+2)>n-4)return finish(ov,done,1117,0);
+  unsigned end=4+be16(vpd+2),at=4,used=12,count=0,previous=0;
+  while(at<end){
+    if(end-at<4||vpd[at+3]>end-at-4)return finish(ov,done,1117,0);
+    unsigned bytes=vpd[at+3],record=(16+bytes+3)&~3u;
+    if(record>sizeof(data)-used)return finish(ov,done,1117,0);
+    if(previous){data[previous+10]=(uint8_t)(used-previous);data[previous+11]=(uint8_t)((used-previous)>>8);}
+    wr32(data+used,vpd[at]&15);wr32(data+used+4,vpd[at+1]&15);
+    data[used+8]=(uint8_t)bytes;wr32(data+used+12,(vpd[at+1]>>4)&3);
+    nd_copy(data+used+16,vpd+at+4,bytes);previous=used;used+=record;count++;at+=4+bytes;
+  }
+  if(query==1)return finish(ov,done,0,0);
+  e=output_bytes(out,out_size,8);if(e)return finish(ov,done,e,0);
+  wr32(data,16);wr32(data+4,used);wr32(data+8,count);
+  if(used>out_size)used=out_size;
+  e=output_bytes(out,out_size,used);if(e)return finish(ov,done,e,0);
+  nd_copy(out,data,used);return finish(ov,done,0,used);
+}
 static DWORD cd_state_query(struct nd_operation *op,struct ciuki_media_cd_state *s){
   *s=(struct ciuki_media_cd_state){.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(*s),.slot=op->cursor->slot};
   int e=media_ctl(op->fd,MEDIA_CD_STATE,s,sizeof(*s));return e?cd_error(e):0;
@@ -65,10 +96,10 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
   if(code==0x33500cu){ /* invalidate AGID; all sessions = FFFFFFFF */
     e=input_bytes(in,in_size,4);if(e)return finish(ov,done,in_size<4?122:e,0);
     uint32_t id=rd32(in);if(id>3&&id!=UINT32_MAX)return finish(ov,done,87,0);
-    for(unsigned i=0;i<4;i++)if(id==UINT32_MAX||id==i){cdb[0]=0xa4;cdb[10]=(uint8_t)(i<<6|0x3f);e=cd_packet(op,cdb,0,0,0,0);if(e)break;}
+    for(unsigned i=0;i<4;i++)if(id==UINT32_MAX||id==i){cdb[0]=0xa3;cdb[10]=(uint8_t)(i<<6|0x3f);e=cd_packet(op,cdb,0,0,0,0);if(e)break;}
     return finish(ov,done,e,0);
   }
-  if(code==0x335010u){ /* SET READ AHEAD */
+  if(code==0x335010u||code==0x2d4400u){ /* SET READ AHEAD: DVD/storage aliases */
     e=input_bytes(in,in_size,16);if(e)return finish(ov,done,in_size<16?122:e,0);
     nd_copy(q,in,16);
     uint64_t a=(uint64_t)rd32(q+4)<<32|rd32(q),b=(uint64_t)rd32(q+12)<<32|rd32(q+8);
@@ -87,7 +118,7 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
     return finish(ov,done,e,4);
   }
   if(code==0x335140u){ /* READ DVD STRUCTURE */
-    e=input_bytes(in,in_size,24);if(e)return finish(ov,done,in_size<24?122:e,0);nd_copy(q,in,24);
+    e=input_bytes(in,in_size,17);if(e)return finish(ov,done,in_size<17?122:e,0);nd_copy(q,in,17);
     uint64_t offset=(uint64_t)rd32(q+4)<<32|rd32(q);unsigned format=rd32(q+8),id=rd32(q+12);
     if(format>4||id>3||offset/2048>UINT32_MAX)return finish(ov,done,87,0);
     e=output_bytes(out,out_size,4);if(e)return finish(ov,done,e,0);
@@ -101,13 +132,15 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
     return finish(ov,done,e,n);
   }
   /* DVD_COPY_PROTECT_KEY: 24-byte fixed x86 header, bounded payload. */
-  e=input_bytes(in,in_size,24);if(e)return finish(ov,done,in_size<24?122:e,0);nd_copy(q,in,24);
+  e=input_bytes(in,in_size,24);
+  if(e)return finish(ov,done,in_size<24?(code==0x335008u||code==0x33d018u?87:122):e,0);
+  nd_copy(q,in,24);
   unsigned id=rd32(q+4),type=rd32(q+8),keylen=rd32(q);
   if(id>3)return finish(ov,done,87,0);
   if(code==0x335008u||code==0x33d018u){
-    if(type!=1&&type!=3&&type!=6)return finish(ov,done,87,0);
-    need=type==1?12:type==3?8:4;
-    if(keylen!=24+need||in_size<keylen)return finish(ov,done,87,0);
+    if(code==0x335008u&&type!=1&&type!=3&&type!=0x3f)return finish(ov,done,87,0);
+    switch(type){case 1:need=12;break;case 2:case 3:case 4:need=8;break;case 5:case 6:case 8:need=4;break;case 0x80:need=2048;break;case 0x3f:need=0;break;default:return finish(ov,done,87,0);}
+    if(keylen!=24+need||in_size!=keylen)return finish(ov,done,87,0);
     e=input_bytes(in,in_size,keylen);if(e)return finish(ov,done,e,0);
     put_be16(data,need+2);nd_copy(data+4,(uint8_t*)in+24,need);
     cdb[0]=0xa3;put_be16(cdb+8,need+4);cdb[10]=(uint8_t)(id<<6|type);
@@ -129,6 +162,23 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
 static BOOL cd_extended_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_size,void *out,DWORD out_size,DWORD *done,OVERLAPPED *ov,BOOL *handled){
   uint8_t cdb[12]={0},data[1024]={0};uint32_t n=0,need=0;DWORD e=0;*handled=1;
   switch(code){
+  case 0x2d0940u:case 0x2d0944u: {
+    if(!op->cursor->attributes)return finish(ov,done,5,0);
+    if(code==0x2d0944u&&(op->cursor->readable||op->cursor->writable))return finish(ov,done,87,0);
+    e=input_bytes(in,in_size,1);if(e)return finish(ov,done,in_size<1?24:e,0);
+    struct ciuki_media_cd_tray r={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(r),.slot=op->cursor->slot,.action=*(uint8_t*)in!=0};
+    int rc=media_ctl(op->fd,code==0x2d0940u?MEDIA_CD_EJECTION:MEDIA_CD_MCN,&r,sizeof(r));
+    return finish(ov,done,rc?cd_error(rc):0,0);
+  }
+  case 0x2d4818u:case 0x24818u:case 0x74818u: {
+    /* PnP re-enumeration: query the actual optical inventory. */
+    struct ciuki_media_cd_state s;e=cd_state_query(op,&s);return finish(ov,done,e,0);
+  }
+  case 0x2d5000u:case 0x2d5004u:case 0x2dd000u:case 0x2dd004u:
+  case 0x4101cu:case 0x2d1100u:
+    /* No HBA rescan/reset or SMART prediction service on the ATAPI LUN.
+     * The port may return INVALID_DEVICE_REQUEST; never fabricate success. */
+    return finish(ov,done,1,0);
   case 0x2402cu: { /* READ SUB-CHANNEL: MSF only for CURRENT_POSITION. */
     e=input_bytes(in,in_size,2);if(e)return finish(ov,done,in_size<2?122:e,0);
     uint8_t query[2];nd_copy(query,in,2);
@@ -188,10 +238,19 @@ static BOOL cd_extended_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD 
     for(unsigned i=0;i<3;i++){e=cd_feature(op,features[i],data,&n);if(e==1||e==87)continue;if(e)return finish(ov,done,e,0);if(n>=12&&(data[10]&1))writable=1;}
     return finish(ov,done,writable?0:19,0);
   }
-  case 0x2d0c14u: { /* fixed ATAPI bus, removable medium, media lock supported */
-    e=output_bytes(out,out_size,8);if(e)return finish(ov,done,e,0);
+  case 0x2d0c14u:case 0x2dcc18u: { /* fixed ATAPI bus, removable medium, media lock supported */
+    if(code==0x2d0c14u)e=output_bytes(out,out_size,8);
+    else e=input_bytes(in,in_size,8);
+    if(e)return finish(ov,done,code==0x2dcc18u&&in_size<8?24:e,0);
     cdb[0]=0x12;cdb[4]=36;e=cd_packet(op,cdb,data,36,&n,0);if(e)return finish(ov,done,e,0);if(n<36)return finish(ov,done,1117,0);
-    uint8_t hot[8]={8,0,0,0,(uint8_t)(data[1]>>7),0,0,0};nd_copy(out,hot,8);return finish(ov,done,0,8);
+    uint8_t hot[8]={8,0,0,0,(uint8_t)(data[1]>>7),0,0,0};
+    if(code==0x2dcc18u){
+      const uint8_t *q=in;
+      if(rd32(q)!=8||q[4]!=hot[4]||q[5]||q[6]>1||q[7])return finish(ov,done,87,0);
+      hot[6]=q[6];e=cd_hotplug_policy(op,1,hot+6);return finish(ov,done,e,0);
+    }
+    e=cd_hotplug_policy(op,0,hot+6);if(e)return finish(ov,done,e,0);
+    nd_copy(out,hot,8);return finish(ov,done,0,8);
   }
   case 0x2d4808u:case 0x2d480cu:case 0x2d080cu:case 0x24808u:case 0x2480cu:case 0x74808u:case 0x7480cu: {
     struct ciuki_media_cd_state s;e=cd_state_query(op,&s);if(e)return finish(ov,done,e,0);
@@ -217,17 +276,25 @@ static BOOL cd_extended_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD 
     if(number>=10){data[at]=(uint8_t)('0'+number/10);at+=2;}data[at]=(uint8_t)('0'+number%10);at+=2;
     data[0]=(uint8_t)(at-2); /* identifier is opaque; stable physical slot, independent of media */
     if(out_size<at){
-      nd_copy(out,data,4);finish(ov,done,0,4);
-      if(ov)ov->internal=0xc0070000u|234u;
-      SetLastError(234);return 0;
+      nd_copy(out,data,4);return finish_status(ov,done,234,0x80000005u,4);
     }
     nd_copy(out,data,at);return finish(ov,done,0,at);
   }
-  case 0x335000u:case 0x335004u:case 0x335008u:case 0x33d018u:case 0x33500cu:case 0x335010u:case 0x335014u:case 0x335140u:
+  case 0x335000u:case 0x335004u:case 0x335008u:case 0x33d018u:case 0x33500cu:case 0x335010u:case 0x335014u:case 0x335140u:case 0x2d4400u:
     return cd_dvd_ioctl(op,code,in,in_size,out,out_size,done,ov);
   case 0x24060u: { /* XP CDROM_SET_SPEED (CdromSetSpeed). */
     e=input_bytes(in,in_size,12);if(e)return finish(ov,done,in_size<12?122:e,0);
     uint8_t q[12];nd_copy(q,in,12);
+    if(rd32(q)==1){
+      e=input_bytes(in,in_size,36);if(e)return finish(ov,done,in_size<36?24:e,0);
+      uint8_t stream[36];nd_copy(stream,in,36);
+      if(rd32(stream+28)>1||stream[32]>1||stream[33]>1||stream[34]>1||stream[35]>1||rd32(stream+20)>rd32(stream+24))return finish(ov,done,87,0);
+      /* SET STREAMING uses one big-endian performance descriptor. */
+      data[0]=(uint8_t)((stream[33]?2:0)|(stream[32]?4:0)|(stream[34]?1:0)|(rd32(stream+28)<<3));
+      for(unsigned i=0;i<6;i++)put_be32(data+4+4*i,rd32(stream+(i<2?20+4*i:4+4*(i-2))));
+      cdb[0]=0xb6;cdb[10]=28;
+      return finish(ov,done,cd_packet_policy(op,cdb,data,28,0,0,CIUKI_CD_SCSI_DATA_OUT,stream[35]?CIUKI_CD_CLASS_SPEED_PERSIST:0),0);
+    }
     if(rd32(q)||rd32(q+8)>1)return finish(ov,done,87,0);
     cdb[0]=0xbb;cdb[1]=(uint8_t)rd32(q+8);
     cdb[2]=q[5];cdb[3]=q[4];cdb[4]=q[7];cdb[5]=q[6];

@@ -487,6 +487,21 @@ static void trace_decision_checkpoints(void){
 }
 /* R22: use only the public note/trace entry points and emitted records,
  * so the identical fixture compiles against b04d3d76f for parent controls. */
+static void r23_saturation(int repeated){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    for(unsigned n=0;n<64;n++){
+        char detail[96];snprintf(detail,sizeof(detail),"code-%x:in-0:out-0:result-0",0x200000+n);
+        w32_protect_note(t,false,"nt-cdrom-ioctl",detail);
+    }
+    diagnostic_log[0]=0;
+    w32_protect_note(t,false,"nt-cdrom-ioctl",repeated?"code-200000:in-0:out-0:result-1":"code-23456789:in-0:out-0:result-1");
+    CHECK(strstr(diagnostic_log,"nt-cdrom-ioctl pid=")&&strstr(diagnostic_log,"nt-cdrom-ioctl-unsupported pid="));
+    CHECK(strstr(diagnostic_log,repeated?"code=00200000":"code=23456789"));
+    for(unsigned n=0;n<20;n++)w32_protect_note(t,false,"nt-cdrom-ioctl","code-200001:in-0:out-0:result-0");
+    CHECK(strstr(diagnostic_log,repeated?"code=00200000":"code=23456789"));
+    destroy_win32(p);puts("PASS R23 unsupported code survives saturation and tail overwrite");
+}
 static void r22_diagnostics(int budget){
     struct process *p;struct proc_thread *t=new_win32(&p);
     CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
@@ -550,6 +565,8 @@ static void r22_dump_budget(void){
 }
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
+    if(argc==2&&!strcmp(argv[1],"r23-saturated")){r23_saturation(0);return 0;}
+    if(argc==2&&!strcmp(argv[1],"r23-repeated")){r23_saturation(1);return 0;}
     if(argc==2&&!strcmp(argv[1],"r22-budget")){r22_dump_budget();return 0;}
     if(argc==2&&!strcmp(argv[1],"r22-exit")){r22_diagnostics(0);return 0;}
     if(argc==2&&!strcmp(argv[1],"r22")){r22_diagnostics(1);return 0;}
@@ -557,7 +574,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

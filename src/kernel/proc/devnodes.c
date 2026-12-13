@@ -15,7 +15,10 @@ int device_open(enum px_kind kind, uint32_t flags)
     if (kind == PX_CONSOLE && (flags & O_ACCMODE) != O_WRONLY) return -EACCES;
     if (kind == PX_AUDIO || kind == PX_MIXER || kind == PX_NET || kind == PX_MEDIA || kind == PX_SESSION) {
         if (flags & O_APPEND) return -EINVAL;
+        /* /dev/media's R/W mode is a retained optical-class write grant,
+         * not a byte stream. Every command retains its own authority. */
         if (kind == PX_AUDIO ? (flags & O_ACCMODE) > O_WRONLY :
+            kind == PX_MEDIA ? (flags & O_ACCMODE) == O_WRONLY :
             (flags & O_ACCMODE) != O_RDONLY) return -EACCES;
     }
     /* /dev/ataN supports read-only or read-write mode. The resolved-node

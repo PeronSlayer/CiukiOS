@@ -3194,9 +3194,37 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
 /* XP class-driver PREVENT/ALLOW count per physical optical device.
  * Record: ciuki_media_cd_tray, generation 0 or the current generation,
  * action 0 = unlock (zero count is ignored), 1 = lock.
- * Session/system caller, administrator only as for state-changing SPTI.
+ * Session/system caller, no administrator requirement for class requests.
  * A failed drive command leaves the count unchanged. Not an SPTI request. */
 #define MEDIA_CD_REMOVAL 0x4d2au
+/* XP optical class commands, independent of arbitrary ASPI/SPTI policy.
+ * Same ciuki_media_cd_scsi layout. Kernel validates a closed CDB/payload
+ * set (DVD keys, audio volume, reservation and streaming); no vendor,
+ * firmware, sector-write or unrestricted MODE SELECT. Session or SYSTEM.
+ * SEND KEY formats other than challenge, bus-key-2 and invalidate require
+ * a writable native description; the packet cannot grant itself that right.
+ * MEDIA_CD_EJECTION and MEDIA_CD_MCN use ciuki_media_cd_tray, action 0/1;
+ * counts belong to the native file description, shared by dup/inheritance,
+ * released on its final close, independent of medium generation. */
+#define MEDIA_CD_CLASS_PACKET 0x4d2bu
+#define MEDIA_CD_EJECTION 0x4d2cu
+#define MEDIA_CD_MCN 0x4d2du
+/* CLASS_PACKET SET STREAMING only: reserved byte bit 0 retains speed across
+ * media changes; zero restores defaults after a change, as XP's class driver. */
+#define CIUKI_CD_CLASS_SPEED_PERSIST 1u
+/* Persistent optical class removal policy. No caller-supplied path. GET (0)
+ * returns flags; SET (1) requires a writable /dev/media description. Bit 0
+ * is DeviceHotplug (surprise removal), zero is orderly removal. The kernel
+ * stores only this validated setting in the machine Settings folder. */
+#define MEDIA_CD_POLICY 0x4d2eu
+struct ciuki_media_cd_policy {
+    uint32_t version;
+    uint32_t size;
+    uint32_t slot;
+    uint32_t operation;
+    uint32_t flags;
+};
+_Static_assert(sizeof(struct ciuki_media_cd_policy)==20,"optical class policy ABI");
 #define MEDIA_CD_SCSI 0x4d29u
 #define CIUKI_CD_SCSI_CDB_MAX 16u
 #define CIUKI_CD_SCSI_SENSE_MAX 18u
