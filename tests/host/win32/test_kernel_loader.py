@@ -486,6 +486,14 @@ class KernelLoaderTests(unittest.TestCase):
         image=importlib.util.module_from_spec(spec);spec.loader.exec_module(image)
         with tempfile.TemporaryDirectory(dir=self.out) as temporary:
             folder=Path(temporary);builtins.build(folder)
+            # The image build stages the cached Voodoo and GL-module DLLs from
+            # build/apps/win32/<name> (there folder is build/apps/win32); the
+            # temporary folder links the same verified caches.
+            from scripts.win32 import voodoo,glmodules
+            for name,module in (('voodoo',voodoo),('glmodules',glmodules)):
+                if not module.manifest_ok(module.OUT):
+                    self.skipTest(f'cached {name} DLLs missing or stale in {module.OUT}; run "make apps"')
+                (folder/name).symlink_to(module.OUT,target_is_directory=True)
             sources,directories,meta=image.win32_payloads(folder)
             self.assertIn('/System/Win32/ntdll.dll',sources)
             self.assertIn('/System/Win32',directories)

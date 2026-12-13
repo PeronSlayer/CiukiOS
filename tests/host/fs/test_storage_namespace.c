@@ -311,6 +311,18 @@ int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,u
 { (void)p;(void)s;(void)a;(void)b;(void)op; return -ENOTTY; }
 int media_cd_scsi_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
 { (void)p;(void)s;(void)a;(void)b;(void)admin; return -ENOTTY; }
+/* fx-safedisc rounds 4 and 22-26: the removal lock, XP CD class packets, the
+ * per-file ejection/MCN operations and the policy table (media_cd.c,
+ * media_cd_policy.c) are exercised by ata_test; here only the dispatch edge. */
+struct file_description;
+int media_cd_removal_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
+{ (void)p;(void)s;(void)a;(void)b;(void)admin; return -ENOTTY; }
+int media_cd_class_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool write)
+{ (void)p;(void)s;(void)a;(void)b;(void)write; return -ENOTTY; }
+int media_cd_file_devctl(struct file_description *f,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
+{ (void)f;(void)s;(void)op;(void)a;(void)b; return -ENOTTY; }
+int media_cd_policy_devctl(struct storage *s,uint32_t a,uint32_t b,bool write)
+{ (void)s;(void)a;(void)b;(void)write; return -ENOTTY; }
 /* G29c: raw floppy transfers pin the caller's buffer; this namespace test
  * issues none, so pinning reports a fault. */
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write)
