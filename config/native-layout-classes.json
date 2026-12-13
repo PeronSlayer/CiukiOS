@@ -33623,7 +33623,7 @@
     "src/kernel/include/ciuki/abi.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["10bc764c13ad24b435ededaac04282d811a732f039c3fc79f90be6eedf3a973b", [3197]],
+         ["1ab1b231e6f95e770e525583a44aea1929622601c1053b2e07c5967b36d00878", [3197]],
          ["05d003bede34b4392fd8e5ca0c47a7046e32af147e8f714b2d0e4dd5b9b42250", [3198]],
          ["c514065364741b8169e124458c12c090cb7c8a817435dafedd78bae254764bc9", [7529]],
          ["b0e125771c90f5de6abd2f9037cd96716266573cf2d4b9cda2bfe367293ee91e", [5148]],
@@ -35254,6 +35254,12 @@
          ["d54cc81fbd08e123adc8d3347186e924c7f92761dac7ad4b48ddd5ee98c6398e", [3]]
        ]}
     ],
+    "src/kernel/proc/devnodes.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cdb38910a5f9a70569a22a8d681b5261ee257fa31e7f77fdd069f1223b14f2d5", [19]]
+       ]}
+    ],
     "src/kernel/proc/dirwatch.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -35832,8 +35838,13 @@
     "src/kernel/proc/win32/diagnostics.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["78ab89edf327776c4f8b06b77b9053afbf9bcb1f5742180973281d5d2a4d7320", [738]],
+         ["68862e6aaec091f682272b1be2f62b4e9c2cb80e51fa921ed1862a46408df33e", [522]],
+         ["cf2c56a3eb86f83fddfbbeb5553d8e32d8992b028f7b7b5d2b0e773cefa1d1eb", [501]],
+         ["ca4712f1efe9ef11aa302786966d748aca98e849a5b68838b5f62eb8f870f8e1", [320]],
+         ["73f8ee8212c04faa891dfed735db248d005e6114f3a5afc12537d7b5a2b0a3cb", [319]],
+         ["5e695b535e50f8ab97a8d77a64687eedb1c005f1da4aa9ecdca2075f61787f50", [33]],
          ["a40c050441fdbcdff9bd5ade76daac893ea667320786d89c3069064b3cb564a0", [711]],
-         ["b7d3c844250bad27d5eea603e40eeabb14ec94a7d6c7b5ffc84eceeb80600e2d", [257]],
          ["84e0acd0d6960fc67c3a2ff164fefd0519b0917ccd158642c7bf6ff76a3a8ea0", [379]],
          ["f5b2934b0b61b8b3d5f98e49185af609b01fa4d677e47bd3dff524984e23c9e4", [436]],
          ["740cf9afe446f915477e7d68dbecbcc72afd98c02a3dbe77ed2c09f911af2497", [432]],
@@ -41734,6 +41745,8 @@
     "sdk/win32/kernel32/ntdevice.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["dafbdb05eb7209855c4c2f1da62346ab41f193e9608998353678b25e483f01a4", [944]],
+         ["19d7fb490c95e52f0a8e82bbe035aca034d9b21850d4d0dd72f0aee346dbcb55", [922]],
          ["861a77404e562a6306e229422853817e1abbb9749740cccb1a3c832d2ae79d61", [345]],
          ["304d8ffe7645181931883647ff84a2aa6ea496988455660a2bea9247aca59d31", [340]],
          ["a7adb5f8d93805ccda338737e439c373044d14742a87dfbaee9fca48541facec", [324]],
