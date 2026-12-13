@@ -1,0 +1,250 @@
+CiukiOS Wine 10.0: retain an Animate mask for identical decoded frames.
+LGPL-2.1-or-later. Numeric stream timing through the existing Wine debug boundary.
+
+--- a/dlls/comctl32/animate.c
++++ b/dlls/comctl32/animate.c
+@@ -80,6 +80,14 @@
+    COLORREF         	transparentColor;
+    HBRUSH           	hbrushBG;
+    HBITMAP  	    	hbmPrevFrame;
++   /* CiukiOS: stream-owned mask and immutable decoded-frame snapshot.
++    * Access is protected by the existing animation critical section. */
++   HBITMAP maskBitmap;
++   BYTE *maskInput;
++   SIZE_T maskBytes;
++   COLORREF maskKey, maskPrecision, maskPrecisionLow;
++   BOOL maskReady;
++   DWORD frameCount, frameMs, frameMax, frameReport, maskHits, frameWidth, frameHeight, frameBpp, frameDecodeMs;
+ } ANIMATE_INFO;
+ 
+ #define ANIMATE_COLOR_NONE  	0xffffffff
+@@ -132,6 +140,18 @@
+     return TRUE;
+ }
+ 
++
++static void ANIMATE_FrameReport(ANIMATE_INFO *infoPtr)
++{
++    char line[128];
++    if (!infoPtr->frameCount) return;
++    wsprintfA(line, "ciuki-frame:%u:%u:%u:%u:%u:%u:%u:%u", (UINT)(UINT_PTR)infoPtr->hwndSelf,
++              infoPtr->frameCount, infoPtr->frameMs, infoPtr->frameMax, infoPtr->maskHits,
++              infoPtr->frameWidth, infoPtr->frameHeight, infoPtr->frameBpp);
++    __wine_dbg_output(line);
++    infoPtr->frameCount = infoPtr->frameMs = infoPtr->frameMax = infoPtr->maskHits = 0;
++    infoPtr->frameReport = GetTickCount();
++}
+ 
+ static BOOL ANIMATE_DoStop(ANIMATE_INFO *infoPtr)
+ {
+@@ -212,39 +232,110 @@
+         memset(&infoPtr->ash, 0, sizeof(infoPtr->ash));
+         infoPtr->nFromFrame = infoPtr->nToFrame = infoPtr->nLoop = infoPtr->currFrame = 0;
+     }
++    ANIMATE_FrameReport(infoPtr);
++    if (infoPtr->maskBitmap) DeleteObject(infoPtr->maskBitmap);
++    infoPtr->maskBitmap = NULL;
++    Free(infoPtr->maskInput);
++    infoPtr->maskInput = NULL;
++    infoPtr->maskBytes = 0;
++    infoPtr->maskReady = FALSE;
+     infoPtr->transparentColor = ANIMATE_COLOR_NONE;
+ }
+ 
+-static void ANIMATE_TransparentBlt(ANIMATE_INFO const *infoPtr, HDC hdcDest, HDC hdcSource)
++/* Exact byte comparison, never a frame-pointer/index cache: RLE delta
++ * frames can reuse the same decoder buffer and index. Unsupported layouts
++ * or allocation failure simply regenerate the mask. Only true-colour
++ * device bitmaps are cached; indexed destination palettes can change.
++ * Half intensity identifies sub-byte channel quantisation. The low probe
++ * separates seven-bit channels from wider (injective) channels that can
++ * return the same half-intensity RGB. Channel shifts do not affect equality. */
++static BOOL ANIMATE_SameMask(ANIMATE_INFO *infoPtr, HDC dc,
++                             const BITMAPINFO *format, const void *pixels, SIZE_T available)
++{
++    const BITMAPINFOHEADER *h = &format->bmiHeader;
++    SIZE_T colors, header, bytes;
++    COLORREF precision, low;
++    BOOL same;
++    BYTE *copy;
++    if (GetDeviceCaps(dc, BITSPIXEL) < 16 || h->biSize != sizeof(*h) ||
++        h->biCompression != BI_RGB || h->biWidth <= 0 || h->biWidth > 4096 ||
++        h->biHeight <= 0 || h->biHeight > 4096 ||
++        (h->biBitCount != 1 && h->biBitCount != 4 && h->biBitCount != 8 &&
++         h->biBitCount != 16 && h->biBitCount != 24 && h->biBitCount != 32))
++    { infoPtr->maskReady = FALSE; return FALSE; }
++    colors = h->biBitCount <= 8 ? (h->biClrUsed ? h->biClrUsed : 1u << h->biBitCount) : 0;
++    if (colors > (h->biBitCount <= 8 ? 1u << h->biBitCount : 0))
++    { infoPtr->maskReady = FALSE; return FALSE; }
++    header = sizeof(*h) + colors * sizeof(RGBQUAD);
++    bytes = (((SIZE_T)h->biWidth * h->biBitCount + 31) / 32 * 4) * h->biHeight;
++    if (bytes > available || bytes > 16u * 1024 * 1024)
++    { infoPtr->maskReady = FALSE; return FALSE; }
++    precision = GetNearestColor(dc, RGB(127,127,127));
++    low = GetNearestColor(dc, RGB(2,2,2));
++    if (precision == CLR_INVALID || low == CLR_INVALID) { infoPtr->maskReady = FALSE; return FALSE; }
++    same = infoPtr->maskReady && infoPtr->maskInput && infoPtr->maskBytes == header + bytes &&
++           infoPtr->maskKey == infoPtr->transparentColor && infoPtr->maskPrecision == precision &&
++           infoPtr->maskPrecisionLow == low &&
++           !memcmp(infoPtr->maskInput, format, header) &&
++           !memcmp(infoPtr->maskInput + header, pixels, bytes);
++    if (same) return TRUE;
++    if (infoPtr->maskBytes != header + bytes)
++    {
++        copy = Alloc(header + bytes);
++        if (!copy) { infoPtr->maskReady = FALSE; return FALSE; }
++        Free(infoPtr->maskInput);
++        infoPtr->maskInput = copy;
++        infoPtr->maskBytes = header + bytes;
++    }
++    memcpy(infoPtr->maskInput, format, header);
++    memcpy(infoPtr->maskInput + header, pixels, bytes);
++    infoPtr->maskKey = infoPtr->transparentColor;
++    infoPtr->maskPrecision = precision;
++    infoPtr->maskPrecisionLow = low;
++    infoPtr->maskReady = FALSE; /* only a successful mask blit validates it */
++    return FALSE;
++}
++
++static BOOL ANIMATE_TransparentBlt(ANIMATE_INFO *infoPtr, HDC hdcDest, HDC hdcSource, BOOL same)
+ {
+     HDC hdcMask;
+     HBITMAP hbmMask;
+     HBITMAP hbmOld;
++    BOOL drawn;
+ 
+     /* create a transparency mask */
+     hdcMask = CreateCompatibleDC(hdcDest);
+-    hbmMask = CreateBitmap(infoPtr->inbih->biWidth, infoPtr->inbih->biHeight, 1,1,NULL);
++    if (!infoPtr->maskBitmap)
++        infoPtr->maskBitmap = CreateBitmap(infoPtr->inbih->biWidth, infoPtr->inbih->biHeight, 1,1,NULL);
++    hbmMask = infoPtr->maskBitmap;
++    if (!hdcMask || !hbmMask) { if (hdcMask) DeleteDC(hdcMask); return FALSE; }
+     hbmOld = SelectObject(hdcMask, hbmMask);
++    if (!hbmOld) { DeleteDC(hdcMask); return FALSE; }
+ 
+     SetBkColor(hdcSource,infoPtr->transparentColor);
+-    BitBlt(hdcMask,0,0,infoPtr->inbih->biWidth, infoPtr->inbih->biHeight,hdcSource,0,0,SRCCOPY);
++    if (!same || !infoPtr->maskReady)
++        infoPtr->maskReady = BitBlt(hdcMask,0,0,infoPtr->inbih->biWidth, infoPtr->inbih->biHeight,hdcSource,0,0,SRCCOPY);
++    else
++        infoPtr->maskHits++;
++
++    drawn = infoPtr->maskReady;
+ 
+     /* mask the source bitmap */
+     SetBkColor(hdcSource, RGB(0,0,0));
+     SetTextColor(hdcSource, RGB(255,255,255));
+-    BitBlt(hdcSource, 0, 0, infoPtr->inbih->biWidth, infoPtr->inbih->biHeight, hdcMask, 0, 0, SRCAND);
++    if (drawn) drawn = BitBlt(hdcSource, 0, 0, infoPtr->inbih->biWidth, infoPtr->inbih->biHeight, hdcMask, 0, 0, SRCAND);
+ 
+     /* mask the destination bitmap */
+     SetBkColor(hdcDest, RGB(255,255,255));
+     SetTextColor(hdcDest, RGB(0,0,0));
+-    BitBlt(hdcDest, 0, 0, infoPtr->inbih->biWidth, infoPtr->inbih->biHeight, hdcMask, 0, 0, SRCAND);
++    if (drawn) drawn = BitBlt(hdcDest, 0, 0, infoPtr->inbih->biWidth, infoPtr->inbih->biHeight, hdcMask, 0, 0, SRCAND);
+ 
+     /* combine source and destination */
+-    BitBlt(hdcDest,0,0,infoPtr->inbih->biWidth, infoPtr->inbih->biHeight,hdcSource,0,0,SRCPAINT);
++    if (drawn) drawn = BitBlt(hdcDest,0,0,infoPtr->inbih->biWidth, infoPtr->inbih->biHeight,hdcSource,0,0,SRCPAINT);
+ 
+     SelectObject(hdcMask, hbmOld);
+-    DeleteObject(hbmMask);
+     DeleteDC(hdcMask);
++    return drawn;
+ }
+ 
+ static BOOL ANIMATE_PaintFrame(ANIMATE_INFO* infoPtr, HDC hDC)
+@@ -257,6 +348,9 @@
+     int nOffsetY = 0;
+     int nWidth;
+     int nHeight;
++    BOOL painted;
++    DWORD started = GetTickCount(), decode_ms = infoPtr->frameDecodeMs;
++    infoPtr->frameDecodeMs = 0;
+ 
+     if (!hDC || !infoPtr->inbih)
+ 	return TRUE;
+@@ -283,10 +377,13 @@
+         infoPtr->hbmPrevFrame=CreateCompatibleBitmap(hDC, nWidth,nHeight );
+     }
+ 
++    if (!infoPtr->hbmPrevFrame) return FALSE;
+     hdcMem = CreateCompatibleDC(hDC);
++    if (!hdcMem) return FALSE;
+     hbmOld = SelectObject(hdcMem, infoPtr->hbmPrevFrame);
+-
+-    SetDIBits(hdcMem, infoPtr->hbmPrevFrame, 0, nHeight, pBitmapData, pBitmapInfo, DIB_RGB_COLORS);
++    if (!hbmOld) { DeleteDC(hdcMem); return FALSE; }
++    if (!SetDIBits(hdcMem, infoPtr->hbmPrevFrame, 0, nHeight, pBitmapData, pBitmapInfo, DIB_RGB_COLORS))
++    { SelectObject(hdcMem, hbmOld); DeleteDC(hdcMem); return FALSE; }
+ 
+     /*
+      * we need to get the transparent color even without ACS_TRANSPARENT,
+@@ -304,15 +401,27 @@
+         HBITMAP hbmFinal = CreateCompatibleBitmap(hDC,nWidth, nHeight);
+         HBITMAP hbmOld2 = SelectObject(hdcFinal, hbmFinal);
+         RECT rect;
++        BOOL drawn;
+ 
+         SetRect(&rect, 0, 0, nWidth, nHeight);
+ 
+         if(!infoPtr->hbrushBG)
+             infoPtr->hbrushBG = GetCurrentObject(hDC, OBJ_BRUSH);
+ 
+-        FillRect(hdcFinal, &rect, infoPtr->hbrushBG);
+-        ANIMATE_TransparentBlt(infoPtr, hdcFinal, hdcMem);
+-
++        drawn = hdcFinal && hbmFinal && hbmOld2 && FillRect(hdcFinal, &rect, infoPtr->hbrushBG) &&
++                ANIMATE_TransparentBlt(infoPtr, hdcFinal, hdcMem,
++                    ANIMATE_SameMask(infoPtr, hdcMem, pBitmapInfo, pBitmapData,
++                                    infoPtr->hic ? infoPtr->outbih->biSizeImage : infoPtr->ash.dwSuggestedBufferSize));
++        if (!drawn)
++        {
++            /* An incomplete frame never replaces the previous window pixels. */
++            if (hbmOld2) SelectObject(hdcFinal, hbmOld2);
++            if (hdcFinal) DeleteDC(hdcFinal);
++            if (hbmFinal) DeleteObject(hbmFinal);
++            SelectObject(hdcMem, hbmOld);
++            DeleteDC(hdcMem);
++            return FALSE;
++        }
+         SelectObject(hdcFinal, hbmOld2);
+         SelectObject(hdcMem, hbmFinal);
+         DeleteDC(hdcFinal);
+@@ -328,15 +437,26 @@
+         nOffsetX = ((rect.right - rect.left) - nWidth)/2;
+         nOffsetY = ((rect.bottom - rect.top) - nHeight)/2;
+     }
+-    BitBlt(hDC, nOffsetX, nOffsetY, nWidth, nHeight, hdcMem, 0, 0, SRCCOPY);
++    painted = BitBlt(hDC, nOffsetX, nOffsetY, nWidth, nHeight, hdcMem, 0, 0, SRCCOPY);
+ 
+     SelectObject(hdcMem, hbmOld);
+     DeleteDC(hdcMem);
++    if (!painted) return FALSE;
++    {
++        DWORD cost = GetTickCount() - started + decode_ms;
++        infoPtr->frameWidth = nWidth; infoPtr->frameHeight = nHeight;
++        infoPtr->frameBpp = pBitmapInfo->bmiHeader.biBitCount;
++        infoPtr->frameCount++;
++        infoPtr->frameMs += cost;
++        if (cost > infoPtr->frameMax) infoPtr->frameMax = cost;
++        if (GetTickCount() - infoPtr->frameReport >= 1000) ANIMATE_FrameReport(infoPtr);
++    }
+     return TRUE;
+ }
+ 
+ static BOOL ANIMATE_DrawFrame(ANIMATE_INFO *infoPtr, HDC hDC)
+ {
++    DWORD started = GetTickCount();
+     TRACE("Drawing frame %d (loop %d)\n", infoPtr->currFrame, infoPtr->nLoop);
+ 
+     mmioSeek(infoPtr->hMMio, infoPtr->lpIndex[infoPtr->currFrame], SEEK_SET);
+@@ -349,6 +469,7 @@
+ 	return FALSE;
+     }
+ 
++    infoPtr->frameDecodeMs = GetTickCount() - started;
+     ANIMATE_PaintFrame(infoPtr, hDC);
+ 
+     if (infoPtr->currFrame++ >= infoPtr->nToFrame) {

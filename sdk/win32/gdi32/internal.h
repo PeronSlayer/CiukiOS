@@ -146,6 +146,10 @@ void gdi_resident_end_call(void);
 int gdi_resident_flush(const struct w32_dib *);
 void gdi_resident_damage(const struct w32_dib *, const RECT *);
 void gdi_unlock(int *);
+/* Private conversion CPU attribution; the kernel snapshots the calling
+ * task's user/kernel ticks. No clock or object metadata is shared here. */
+int gdi_conversion_begin(unsigned);
+void gdi_conversion_end(int *);
 /* fx-safedisc round 7: the uncontended GDI lock in the caller.
  *
  * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and

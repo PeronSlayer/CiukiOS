@@ -65,6 +65,15 @@ int __wine_dbg_header(int cls, struct debug_channel *channel, const char *functi
     return 0;
 }
 int __wine_dbg_output(const char *text) {
+    /* A private, numeric-only stream summary from the patched Animate
+     * control. Ordinary upstream debug text remains disabled. */
+    unsigned prefix=0;
+    while (text && prefix<12 && text[prefix]=="ciuki-frame:"[prefix]) prefix++;
+    if (prefix==12) {
+        unsigned n=12;
+        while (text[n] && n<112 && ((text[n]>='0' && text[n]<='9') || text[n]==':')) n++;
+        if (n>12 && !text[n]) w32_diag("frames","comctl32.dll",text+12);
+    }
     /* Debug output is disabled by default. Never route arbitrary upstream
      * text (which may include file/registry contents) into W21 records. */
     return (int)w32_strlen(text);

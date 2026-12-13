@@ -285,7 +285,24 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         for (struct w32_object *o = w32_objects; o; o = o->next)
             if (o->type == W32_OBJ_TIMER && o->u.timer.armed && o->u.timer.due < wake && wait_timer(&w, o))
                 wake = o->u.timer.due;
+        /* Name each unresolved object when this wait actually sleeps. For
+         * wait-all, durations are dependencies and may overlap; for wait-any
+         * they are alternatives. Never invent an owner for an event. */
+        uint64_t wait_start=g_ticks,blocked_start=t->task->blocked_ticks;
+        uint32_t owners[W32_WAIT_MAX];
+        bool pending[W32_WAIT_MAX];
+        for (unsigned i=0;i<w.count;i++) {
+            struct w32_object *o=w.objects[i];
+            owners[i]=o->type==W32_OBJ_MUTEX ? o->u.mutex.owner : o->type==W32_OBJ_THREAD ? o->id : 0;
+            pending[i]=!object_ready(o,t->tid);
+        }
         kwait_wait_until(&object_waits, wait_ready, &w, wake);
+        extern void w32_paint_wait_detail(struct proc_thread *,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint64_t,uint64_t) __attribute__((weak));
+        if (w32_paint_wait_detail) {
+            if (w.mask || !w.count) w32_paint_wait_detail(t,W32_WAIT,0,W32_OBJ_QUEUE,0,w.mask,wait_start,blocked_start);
+            for (unsigned i=0;i<w.count;i++)
+                if (pending[i]) w32_paint_wait_detail(t,W32_WAIT,handles[i],w.objects[i]->type,owners[i],w.all,wait_start,blocked_start);
+        }
         if (t->process->state != PROC_LIVE || t->stopped) {
             w.result = W32_WAIT_FAILED;
             a->error = 995;
