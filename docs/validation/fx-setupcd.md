@@ -23,8 +23,9 @@ Primary sources checked:
   and [newlib's system-call and reentrancy documentation](https://sourceware.org/newlib/libc.html#Syscalls):
   a failed open returns `-1` and supplies an errno; `ENOENT` can mean a
   missing ancestor. Keep the negative errno, verify the volume root before
-  accepting absence, and require a successful stat to classify another
-  failure as an existing unreadable answer file.
+  accepting absence, and require a successful stat plus an explicit file access refusal
+  (`EACCES` or `EPERM`) to classify an existing unreadable answer file.
+  A successful stat does not establish that device data reads can succeed.
 - The owner's read-only Windows 98 Resource Kit, chapter 10,
   `wrkc10_1.htm` (filesystem interfaces), `wrkc10_5.htm` (disk management),
   `wrkc10_6.htm` (driver layering), and chapter 4 `wrkc04_1.htm` (automated
@@ -71,13 +72,146 @@ evidence. The new `source_open`, `source` and `answers` records must be
 captured on the current canonical ISO before the original access failure
 can be declared fixed.
 
-`tests/suites/f9-cd-smoke.json` adds
-`setup-cd-real-qemu-desktop-2002`: the canonical Setup ISO, a blank 4 GiB
-disk, normal `N` boot and no test request, successful source/answer records,
-interactive supported mode, no stopped status and the Welcome page replacing
-the boot splash. Existing placeholder cases stay as historical definitions.
-The suite still declares the pre-existing missing `setup-cd` runner adapter;
-the lead must execute this definition through its CD harness and record the
-image SHA-256, serial and screen evidence. This change does not claim a
-QEMU result. Exact host results and outside-sandbox reruns are in
-`build/codex/setupcd-report.md`.
+`tests/suites/f9-setup-real.json` is the executable real Setup regression;
+`f9-cd-smoke.json` points to it and keeps its historical placeholder definitions.
+The sibling uses canonical runner kind `setup-cd-real`: the canonical Setup ISO
+on secondary master, a new blank 4 GiB qcow2 ATA disk on primary master,
+normal `N` at `SELECT_READY`, no test request and no backing system image.
+The runner retains serial and the evaluated screen, requires interactive mode
+and successful source records, rejects stopped/placeholder/test records, and
+compares the Welcome heading's pixels with the production host-rendered
+reference. The heading is matched in the centered 640×480 design rectangle,
+including larger modes; a splash, console or other Setup page cannot pass.
+The host suite also checks the reference against the actual Setup renderer.
+
+The fixture's logical SHA-256 starts at 4 GiB of zero bytes. After verified
+teardown, a complete QEMU extent map of zero ranges proves the same final
+logical hash without copying the image. Nonzero ranges trigger a streaming
+SHA-256 through the existing read-only FUSE export; a changed disk fails the
+case and retains its exact final digest. Serial, ISO hash before/after, limits,
+QMP teardown, screen verdict and disk verdict enter result.json. The runner
+keeps the existing common lock, caps, loader deadline and artifact budget.
+No QEMU result is claimed here; the lead runs the suite.
+
+## Round 2 errno decision table
+
+Research checked 2026-12-13 before implementation against Round 1 (`a43f2b242`).
+The [OpenBSD stat specification](https://man.openbsd.org/stat.2) explicitly
+allows status queries without read permission on the final file. Its
+[open specification](https://man.openbsd.org/open.2) distinguishes failed
+opens by errno; [newlib system calls](https://sourceware.org/newlib/libc.html#Syscalls)
+carry that errno across the libc boundary. Metadata existence cannot override
+a media, resource or unknown error. The [QEMU invocation reference](https://www.qemu.org/docs/master/system/invocation.html)
+provides the boot, separate drive/device and read-only options; the
+[QEMU image tool reference](https://www.qemu.org/docs/master/tools/qemu-img.html)
+provides qcow2 creation and zero extent mapping. Checks happen offline, after
+teardown. El Torito, SeaBIOS, ECMA-119, FAT and the owner's Resource Kit
+sources above still justify the separate C: boot-image and D: ISO views;
+no driver, namespace, credential or kernel access policy changes in Round 2.
+
+Every row below has a host case in `answer_lookup_errors`; every errno in
+the final table is exercised separately against both the CD and USB answer
+path, with preflight and cached file stat succeeding. This catches the
+Round 1 branch that inferred unattended mode from any successful stat.
+
+| Read result / condition | Section 8 decision |
+| --- | --- |
+| Source preflight fails, even with valid USB input | `source_read`, no unattended flags |
+| `0` with valid CD or USB answers | Found; parse and validate (password requirement still applies) |
+| `-ENOENT`, root stat succeeds, absent CD and USB | Absent; next candidate, then interactive |
+| `-ENOENT`, no USB volume | Interactive |
+| `-ENOENT`, root stat fails or stat hook absent | `source_read`, preserve root errno (or `-ENOSYS`) |
+| `-EFBIG` or successful read exceeding answer limit | Found; unattended `too_large` |
+| `-EACCES`, file stat succeeds | Found; unattended `read_error` |
+| `-EPERM`, file stat succeeds | Found; unattended `read_error` |
+| `-EACCES` or `-EPERM`, file stat fails or hook absent | `source_read`, preserve read errno |
+
+For all the following, cached successful file stat has no bearing on the
+decision. Unknown errors use the same fail-closed classification.
+
+| Negative errno | Section 8 decision |
+| --- | --- |
+| `-ESRCH` | `source_read`; never unattended |
+| `-EINTR` | `source_read`; never unattended |
+| `-EIO` | `source_read`; never unattended |
+| `-ENXIO` | `source_read`; never unattended |
+| `-E2BIG` | `source_read`; never unattended |
+| `-ENOEXEC` | `source_read`; never unattended |
+| `-EBADF` | `source_read`; never unattended |
+| `-ECHILD` | `source_read`; never unattended |
+| `-EAGAIN` | `source_read`; never unattended |
+| `-ENOMEM` | `source_read`; never unattended |
+| `-EFAULT` | `source_read`; never unattended |
+| `-EBUSY` | `source_read`; never unattended |
+| `-EEXIST` | `source_read`; never unattended |
+| `-EXDEV` | `source_read`; never unattended |
+| `-ENODEV` | `source_read`; never unattended |
+| `-ENOTDIR` | `source_read`; never unattended |
+| `-EISDIR` | `source_read`; never unattended |
+| `-EINVAL` | `source_read`; never unattended |
+| `-ENFILE` | `source_read`; never unattended |
+| `-EMFILE` | `source_read`; never unattended |
+| `-ENOTTY` | `source_read`; never unattended |
+| `-ETXTBSY` | `source_read`; never unattended |
+| `-ENOSPC` | `source_read`; never unattended |
+| `-ESPIPE` | `source_read`; never unattended |
+| `-EROFS` | `source_read`; never unattended |
+| `-EPIPE` | `source_read`; never unattended |
+| `-EDOM` | `source_read`; never unattended |
+| `-ERANGE` | `source_read`; never unattended |
+| `-EDEADLK` | `source_read`; never unattended |
+| `-ENAMETOOLONG` | `source_read`; never unattended |
+| `-ENOSYS` | `source_read`; never unattended |
+| `-ENOTEMPTY` | `source_read`; never unattended |
+| `-EPROTO` | `source_read`; never unattended |
+| `-EOVERFLOW` | `source_read`; never unattended |
+| `-EILSEQ` | `source_read`; never unattended |
+| `-ESTALE` | `source_read`; never unattended |
+| `-ENOTSOCK` | `source_read`; never unattended |
+| `-EDESTADDRREQ` | `source_read`; never unattended |
+| `-EPROTOTYPE` | `source_read`; never unattended |
+| `-ENOPROTOOPT` | `source_read`; never unattended |
+| `-EPROTONOSUPPORT` | `source_read`; never unattended |
+| `-ESOCKTNOSUPPORT` | `source_read`; never unattended |
+| `-EAFNOSUPPORT` | `source_read`; never unattended |
+| `-EADDRINUSE` | `source_read`; never unattended |
+| `-EADDRNOTAVAIL` | `source_read`; never unattended |
+| `-ENETDOWN` | `source_read`; never unattended |
+| `-ENETUNREACH` | `source_read`; never unattended |
+| `-ECONNABORTED` | `source_read`; never unattended |
+| `-ECONNRESET` | `source_read`; never unattended |
+| `-ENOBUFS` | `source_read`; never unattended |
+| `-EISCONN` | `source_read`; never unattended |
+| `-ENOTCONN` | `source_read`; never unattended |
+| `-ECONNREFUSED` | `source_read`; never unattended |
+| `-EHOSTUNREACH` | `source_read`; never unattended |
+| `-EALREADY` | `source_read`; never unattended |
+| `-EINPROGRESS` | `source_read`; never unattended |
+| `-EMSGSIZE` | `source_read`; never unattended |
+| `-EOPNOTSUPP` | `source_read`; never unattended |
+| `-ETIMEDOUT` | `source_read`; never unattended |
+| `-ECANCELED` | `source_read`; never unattended |
+| `-ENOMEDIUM` (host; not a current native ABI constant) | `source_read`; never unattended |
+| Unknown `-4095` | `source_read`; never unattended |
+
+`EWOULDBLOCK` aliases `EAGAIN`, and `ENOTSUP` aliases `EOPNOTSUPP`;
+they have the same classifications. Only `read_file` results `0`, `EFBIG`
+and proven `EACCES`/`EPERM` can select an answer file. The native adapter
+retries interrupted reads; an interrupted open remains a source failure.
+
+Source diagnostics preserve the native open errno before logging or cleanup.
+Catalogue streaming captures `ferror`/errno before `fclose`; invalid manifest
+content is `-EINVAL`, missing callbacks are `-ENOSYS`. Inventory records the
+catalogue and release results before reducing them to readiness flags.
+C: licence enumeration, D: index lookup, C:/D: licence text reads, catalogue
+and C: release reads all name their volume and DOS path in `[setup] source`;
+`source_open` additionally shows each actual native C:/D: open/fopen path.
+The tester-log fixture includes `source_open`, retaining the errno while the
+existing privacy filter scrubs its path. No file contents are logged.
+
+The Round 2 report and exact host results are in
+`build/codex/setupcd-r2-report.md` (also `build/codex/setupcd-report.md`).
+The failing canonical image's original access cause still requires the
+lead's Amendment 1 serial evidence. There was no Amendment 1 in the directive
+at this implementation's start. No claim is made that host source fixtures
+reproduce a real Setup process's credentials or the failing original ISO.

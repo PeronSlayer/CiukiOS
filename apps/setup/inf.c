@@ -452,7 +452,12 @@ static int answers_lookup(struct st_app *a,const char *path,size_t *length,int *
         if(!e) return 0;
         r=e;
     } else if(!r || r==-EFBIG ||
-              (a->h.file_status && !a->h.file_status(a->h.ctx,path))) {
+              ((r==-EACCES || r==-EPERM) && a->h.file_status &&
+               !a->h.file_status(a->h.ctx,path))) {
+        /* Only an explicit file access refusal plus independent existence
+         * selects read_error. In particular EIO, ENODEV, ENXIO, ESTALE,
+         * timeouts, resource failures and unknown errors stay source_read,
+         * even when stat succeeds against cached metadata (plan sections 7/8). */
         *error=r;return 1;
     }
     a->failed_class=SETUP_ERR_SOURCE_READ;

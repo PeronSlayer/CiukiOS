@@ -117,6 +117,14 @@ void native_tests(const uint32_t *portrait)
         assert(!h.read_file(NULL,"D:\\LICENSES\\INDEX.TXT",bytes,sizeof(bytes),&length)&&length==strlen(licence)&&!memcmp(bytes,licence,length));
         assert(h.read_file(NULL,"D:\\CDMANIFE.JSN",bytes,16,&length)==-EFBIG); /* oversized payload is not absence */
     }
+    {
+        char name[1024];snprintf(name,sizeof(name),ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN");
+        struct st_size sizes[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,sizes));
+        assert(!unlink(name));assert(h.catalogue(NULL,sizes)==-ENOENT);
+        assert(!mkdir(name,0700));assert(h.catalogue(NULL,sizes)==-EISDIR);
+        assert(!rmdir(name));put("mnt/d/CDMANIFE.JSN","{",1);assert(h.catalogue(NULL,sizes)==-EINVAL);
+        put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
+    }
     int32_t offset=0;assert(h.rtc_offset && !h.rtc_offset(h.ctx,&offset) && offset==3600);
     source_time_flags=CIUKI_TIME_RTC_UNSET;
     assert(!h.rtc_offset(h.ctx,&offset) && offset==3600);

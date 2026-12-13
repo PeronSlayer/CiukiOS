@@ -14845,7 +14845,7 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["8c8b09293a276f13f5ccee4e5ff7f443938e15e35ab0adaae309b292e24310fc", [92]],
          ["ab0a13dd9272ebbc85816ceb07f149eff6a44ed58c08145d8fe0ae62aca9b2a7", [769]],
-         ["c085470b73a3edcf20d018baca8d208f44b39f3f37bce219ec573469560ad196", [98]]
+         ["12e7ddff09572324c8dba7e5b892f9c79f1d5f0e9d4416f07b860862d4998ade", [98]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -14892,6 +14892,10 @@
        ]}
     ],
     "apps/setup/hw.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Serial diagnostic identifies the existing C: release manifest view; it does not open, place or relocate a file.", "hits": [
+         ["2860334fd92a4ce9a18fc75ae633331d3d8d3c505fc4c174e22b6f446f93af44", [96]]
+       ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["2a1af7ce36cededa1d9a51f079037ba84081f83960e0428f5bef8874801aa258", [9]],
@@ -21393,11 +21397,13 @@
          ["574ab33684e43f1d521112e685fc470526b428f97d638678a6e6dbabd20fcfa7", [199]]
        ]}
     ],
-    "scripts/test/cd_media_tests.py": [
+    "scripts/test/setup_cd.py": [
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Real Setup smoke-case identifier; desktop is the QEMU profile name, not a folder placement.", "hits": [
-         ["ae8b9a1a9941aef9b891277012575ae81b18453688d63276eac077dac0c17fab", [858]]
-       ]},
+       "reason": "QMP command method for the normal boot menu; command is API vocabulary, not a filesystem placement.", "hits": [
+         ["53bc6766f11d02eaa77b790a9038177e6870ce26a63b75ea44d0907411a386dd", [109]]
+       ]}
+    ],
+    "scripts/test/cd_media_tests.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["ad912c588f2b7f4107a4498a86971368af86135120e84e7c3ebeafea40cd6f1c", [691]],

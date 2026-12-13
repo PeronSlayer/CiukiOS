@@ -63,20 +63,27 @@ static int path(char *out,size_t cap,const char *dos)
     out[used]=0;return 0;
 }
 static void record(void *,const char *);
+static void source_record(const char *event,const char *name,int result)
+{
+    char line[600];
+    if(!strcmp(event,"source_open"))snprintf(line,sizeof(line),"[setup] source_open path=%s result=%d",name,result);
+    else snprintf(line,sizeof(line),"[setup] source path=%s result=%d",name,result);
+    record(NULL,line);
+}
 static int read_file(void *ctx,const char *dos,char *buf,size_t cap,size_t *length)
 {
-    (void)ctx;*length=0;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
+    (void)ctx;*length=0;char name[512];int r=path(name,sizeof(name),dos);
+    if(r){source_record("source",dos,r);return r;}
     int fd=open(name,O_RDONLY);int opened=fd<0 ? -errno : 0;
-    if(dos[0]=='D') {
-        char line[600];snprintf(line,sizeof(line),"[setup] source_open path=%s result=%d",name,opened);
-        record(NULL,line);
-    }
-    if(fd<0)return opened;
+    if(dos[0]=='C'||dos[0]=='D')source_record("source_open",name,opened);
+    if(fd<0){if(dos[0]=='C'||dos[0]=='D')source_record("source",dos,opened);return opened;}
     size_t used=0;
     while(used<cap){ssize_t n=read(fd,buf+used,cap-used);if(n<0&&errno==EINTR)continue;if(n<0){r=-errno;break;}if(!n)break;used+=(size_t)n;}
     if(!r&&used==cap){char extra;ssize_t n;do{n=read(fd,&extra,1);}while(n<0&&errno==EINTR);if(n>0)r=-EFBIG;else if(n<0)r=-errno;}
     if(close(fd)&&!r)r=-errno;
-    *length=used;return r;
+    *length=used;
+    if(dos[0]=='C'||dos[0]=='D')source_record("source",dos,r);
+    return r;
 }
 static int file_status(void *ctx,const char *dos)
 {
@@ -324,7 +331,19 @@ static int cd(void *c,struct st_cd *v)
     }
     return -ENODEV;
 }
-static int catalogue(void *c,struct st_size *out){(void)c;FILE *f=fopen(ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN","rb");if(!f)return -errno;int r=st_manifest_sizes(f,out);fclose(f);return r;}
+static int catalogue(void *c,struct st_size *out)
+{
+    (void)c;const char *name=ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN";
+    FILE *f=fopen(name,"rb");int r=f ? 0 : -errno;
+    source_record("source_open",name,r);
+    if(!f)return r;
+    errno=0;
+    int parsed=st_manifest_sizes(f,out);
+    r=ferror(f) ? (errno ? -errno : -EIO) : parsed ? -EINVAL : 0;
+    if(fclose(f)&&!r)r=-errno;
+    source_record("source","D:\\CDMANIFE.JSN",r);
+    return r;
+}
 static int release(void *c,char *out,size_t cap){(void)c;static char data[4096];size_t n=0;struct setup_release r;int e=read_file(NULL,"C:\\SYSTEM\\RELEASE.JSON",data,sizeof(data),&n);if(e)return e;if(setup_release_parse(data,n,&r))return -EINVAL;snprintf(out,cap,"%s",r.content_digest);return 0;}
 static int eject(void *c){(void)c;struct ciuki_media_cd_tray t={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(t),.slot=N.cd_slot,.generation=N.cd_generation,.action=CIUKI_CD_TRAY_OPEN};return ciuki_devctl(N.media,MEDIA_CD_TRAY,&t,sizeof(t));}
 static int media_present(void *c){(void)c;struct ciuki_media_cd_state s={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(s),.slot=N.cd_slot};if(N.media<0||ciuki_devctl(N.media,MEDIA_CD_STATE,&s,sizeof(s)))return -1;N.cd_generation=s.generation;return s.state==CIUKI_CD_NO_MEDIUM?0:1;}

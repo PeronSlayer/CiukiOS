@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
 
 void st_disk_size(char *out, size_t cap, uint64_t bytes)
 {
@@ -87,8 +88,13 @@ void st_inventory(struct st_app *a)
     n = h->volumes ? h->volumes(h->ctx, a->volumes, 26) : -1;
     a->volume_count = n > 0 && n <= 26 ? n : 0;
     a->cd_ok = h->cd && !h->cd(h->ctx, &a->cd);
-    a->sizes_ok = h->catalogue && !h->catalogue(h->ctx, a->sizes);
-    if (!h->release || h->release(h->ctx, a->release, sizeof(a->release))) a->release[0] = 0;
+    int catalogue = h->catalogue ? h->catalogue(h->ctx, a->sizes) : -ENOSYS;
+    st_record(a,"[setup] source path=D:\\CDMANIFE.JSN result=%d",catalogue);
+    a->sizes_ok = !catalogue;
+    int release = h->release ? h->release(h->ctx, a->release, sizeof(a->release)) : -ENOSYS;
+    if (!release && !a->release[0]) release=-EINVAL;
+    st_record(a,"[setup] source path=C:\\SYSTEM\\RELEASE.JSON result=%d",release);
+    if (release) a->release[0] = 0;
     st_log(a, "inventory devices=%d memory=%d display=%d net=%d disks=%d volumes=%d cd=%d catalogue=%d release=%s", /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
            a->devices_ok, a->mem_ok, a->display_ok, a->net_ok, a->disk_count, a->volume_count, a->cd_ok, a->sizes_ok,
            a->release[0] ? a->release : "unknown");

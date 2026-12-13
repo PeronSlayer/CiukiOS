@@ -52,7 +52,21 @@ def main():
         subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
         subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
         if "--source-lookup" in sys.argv:
-            print("PASS Setup source lookup and native file adapter (ASan/UBSan)")
+            sys.path.insert(0,str(ROOT/"scripts/test"))
+            import setup_cd
+            frame=(folder/"source-welcome.frame").read_bytes()
+            rgb=b"".join(bytes((frame[i+2],frame[i+1],frame[i])) for i in range(0,len(frame),4))
+            shot=folder/"welcome.ppm";shot.write_bytes(b"P6\n640 480\n255\n"+rgb)
+            reference=ROOT/setup_cd.REFERENCE
+            if "--record-welcome-reference" in sys.argv:
+                import base64
+                box=[214,68,376,22]
+                reference.parent.mkdir(parents=True,exist_ok=True)
+                reference.write_text(json.dumps({"text":"Welcome to CiukiOS Setup","box":box,
+                    "mask":base64.b64encode(setup_cd.screen_mask(640,480,rgb,box)).decode()},indent=2)+"\n")
+            observation=setup_cd.observe_screen(shot,{"reference":setup_cd.REFERENCE},ROOT,lambda p:(640,480,rgb))
+            assert not observation['failures'],observation
+            print("PASS Setup source lookup, native file adapter and Welcome text reference (ASan/UBSan)")
             return
         review_spec=importlib.util.spec_from_file_location("setup_frame_review",ROOT/"tests/host/desktop/frame_review.py")
         review=importlib.util.module_from_spec(review_spec);review_spec.loader.exec_module(review)
@@ -64,5 +78,5 @@ def main():
         else:
             expected=json.loads(gold.read_text())
             assert actual==expected, f"Setup render mismatch: {actual}"
-        print(f"PASS Setup: {len(actual)} 640x480 frame goldens; " + ("UBSan only" if "--ubsan" in sys.argv else "ASan/UBSan, leak detection enabled"))
+        print(f"PASS Setup: {len(actual)} 640x480 frame goldens; " + ("UBSan only" if "--ubsan" in sys.argv else ("ASan/UBSan, leak detection disabled by caller" if "detect_leaks=0" in os.environ.get("ASAN_OPTIONS", "") else "ASan/UBSan, leak detection enabled")))
 if __name__=="__main__":main()

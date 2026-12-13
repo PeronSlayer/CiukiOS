@@ -855,15 +855,16 @@ class SuiteDefinitionTests(unittest.TestCase):
             for text in ("[storage] setup_mode=1 writable=0", "[setup] media ok iso=", "[setup] writes disk=0 count=0",
                          "[setup] writes disk=1 count=0", "L:"):
                 self.assertIn(text, serial)
-        real = cases["setup-cd-real-qemu-desktop-2002"]
+        real_suite = json.loads((ROOT / "tests/suites/f9-setup-real.json").read_text())
+        self.assertEqual(suite["real_setup_suite"],"f9-setup-real")
+        real = real_suite["cases"][0]
         self.assertIsNone(real["test_request"])
         self.assertEqual(real["boot_menu"]["key"], "N")
-        self.assertEqual([d["fixture"] for d in real["disks"]], ["blank-4g"])
-        self.assertEqual(suite["fixtures"]["blank-4g"]["size_mib"], 4096)
+        self.assertEqual(real["blank_disk_bytes"],4096*1024**2)
         self.assertIn("[setup] mode=interactive answers=none hardware=supported", real["expected"]["serial_contains"])
         self.assertIn("[setup] status=stopped", real["expected"]["serial_absent"])
         self.assertIn("mode=placeholder", real["expected"]["serial_absent"])
-        self.assertIn("Welcome to CiukiOS Setup", real["expected"]["screen"]["text_contains"])
+        self.assertEqual(real["expected"]["screen"]["reference"],"tests/suites/fixtures/setup-welcome.json")
         refused = cases["setup-cd-memory-64"]
         self.assertEqual(refused["ram_mib"], 64)
         self.assertIn("[setup] refused reason=memory usable_kib=", " ".join(refused["expected"]["serial_contains"]))

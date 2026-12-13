@@ -94,8 +94,7 @@ static int compare_names(const void *x, const void *y)
 int st_licences_load(struct st_app *a)
 {
     a->licence_count = 0;
-    if (!a->h.list_dir) return -ENOSYS;
-    int n = a->h.list_dir(a->h.ctx, "C:\\system\\licenses", a->licence_names, ST_LICENCES_MAX);
+    int n = a->h.list_dir ? a->h.list_dir(a->h.ctx, "C:\\system\\licenses", a->licence_names, ST_LICENCES_MAX) : -ENOSYS;
     st_record(a,"[setup] source path=C:\\system\\licenses result=%d",n<0?n:0);
     if (n < 0) return n;
     a->licence_count = (unsigned)n;
@@ -133,7 +132,10 @@ int st_licences_load(struct st_app *a)
             for (;i<a->licence_count;i++)
                 if (!strncmp(origin,"payload:",8) && base && !compare_names(base+1,a->licence_names[i])) break;
             if (i==a->licence_count) {
-                if (a->licence_count==ST_LICENCES_MAX) return -EOVERFLOW;
+                if (a->licence_count==ST_LICENCES_MAX) {
+                    st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",-EOVERFLOW);
+                    return -EOVERFLOW;
+                }
                 a->licence_count++;
                 snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\%s", short_name);
             }
@@ -141,7 +143,10 @@ int st_licences_load(struct st_app *a)
         }
         line = end ? end + 1 : NULL;
     }
-    if (a->licence_count + 2 > ST_LICENCES_MAX) return -EOVERFLOW;
+    if (a->licence_count + 2 > ST_LICENCES_MAX) {
+        st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",-EOVERFLOW);
+        return -EOVERFLOW;
+    }
     unsigned i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\INDEX.TXT");
     snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("License files and origin mapping (INDEX.TXT)"));
@@ -157,6 +162,7 @@ int st_text_load(struct st_app *a, const char *title, const char *path, const ch
     char *buffer = a->text.text;
     if (path) {
         int r = a->h.read_file(a->h.ctx, path, buffer, a->text.cap, &length);
+        st_record(a,"[setup] source path=%s result=%d",path,r);
         if (r == -EFBIG) return r;
         if (r) return r;
     } else {

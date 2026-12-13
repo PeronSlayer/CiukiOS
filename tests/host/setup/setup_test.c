@@ -55,6 +55,7 @@ struct fixture {
      * profile-root listing, an "IBM" account, the collection's dialogs. */
     int crash_error, profiles_error, profile_ibm, cancel_on_collect, decline_collect;
     int cd_answer_error, usb_answer_error, source_error, answer_root_error, answer_stat_error;
+    int catalogue_error, release_error, licence_list_error, licence_text_error;
     unsigned collect_dialogs, progress_seen; char collect_text[800];
     /* Round 4: the USB writing's progress steps and a Cancel during it; a
      * native LOGS folder whose listing fails while its files are readable. */
@@ -70,8 +71,8 @@ static int display(void *c,struct ciuki_display_info *d){(void)c;d->width=640;d-
 static int disks(void *c,struct st_disk *out,unsigned cap){(void)c;assert(cap>=4);f.enumerations++;memcpy(out,f.disks,sizeof(f.disks));return f.disks_n;}
 static int volumes(void *c,struct st_volume *out,unsigned cap){(void)c;assert(cap>=4);memcpy(out,f.volumes,sizeof(f.volumes));return f.volumes_n;}
 static int cd(void *c,struct st_cd *out){(void)c;*out=(struct st_cd){.present=1,.ready=f.refusal!=ST_STOP_NO_CD};strcpy(out->model,"Generic ATAPI CD");return 0;}
-static int sizes(void *c,struct st_size *out){(void)c;for(unsigned i=0;i<SETUP_COMP_COUNT;i++)out[i]=(struct st_size){.known=1,.bytes=1024*1024*(i+1),.files=10*(i+1)};return 0;}
-static int release(void *c,char *out,size_t cap){(void)c;snprintf(out,cap,"%064d",1);return 0;}
+static int sizes(void *c,struct st_size *out){(void)c;if(f.catalogue_error)return f.catalogue_error;for(unsigned i=0;i<SETUP_COMP_COUNT;i++)out[i]=(struct st_size){.known=1,.bytes=1024*1024*(i+1),.files=10*(i+1)};return 0;}
+static int release(void *c,char *out,size_t cap){(void)c;if(f.release_error)return f.release_error;snprintf(out,cap,"%064d",1);return 0;}
 /* fx-testerlogs: the installed system (partition E:, disk 0:0) as Rescue reads it. */
 static const char *installed_file(const char *path){
     const char *logs=f.installed_native ? "E:\\CiukiOS\\System\\Logs\\" : "E:\\SYSTEM\\LOGS\\";
@@ -102,6 +103,7 @@ static const char *installed_file(const char *path){
 }
 static int read_file(void *c,const char *path,char *out,size_t cap,size_t *length){
     (void)c;f.reads++;const char *text=NULL;
+    if(strstr(path,"licenses\\GPL.TXT")&&f.licence_text_error)return f.licence_text_error;
     if(!strcmp(path,"D:\\SETUP.INF") && (f.cd_answer_error || f.source_error))return f.cd_answer_error ? f.cd_answer_error : f.source_error;
     if(!strcmp(path,"F:\\SETUP.INF") && f.usb_answer_error)return f.usb_answer_error;
     if(!strcmp(path,"D:\\LICENSES\\INDEX.TXT") && f.source_error)return f.source_error;
@@ -178,6 +180,7 @@ static int read_sectors(void *c,unsigned disk,uint64_t lba,uint32_t count,void *
 }
 static int list(void *c,const char *path,char (*out)[64],unsigned cap){
     (void)c;assert(cap);
+    if(!strcmp(path,"C:\\system\\licenses")&&f.licence_list_error)return f.licence_list_error;
     if(f.installed && !strncmp(path,"E:\\",3)){
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && !f.installed_native)return -ENOENT;
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && f.native_logs_error)return f.native_logs_error;
@@ -858,9 +861,119 @@ static void answer_lookup_errors(void){
     fixture();f.cd_answer_error=-EACCES;init();
     assert(a.page==ST_PAGE_STATUS&&!strcmp(a.status.reason,SETUP_ST_READ)&&a.answers_found&&a.unattended);
     assert(!strcmp(a.answers.source,"D:\\SETUP.INF"));no_writes();st_free(&a);
-    fixture();f.usb_answer_error=-EIO;init();
+    fixture();f.usb_answer_error=-EPERM;init();
     assert(a.page==ST_PAGE_STATUS&&!strcmp(a.status.reason,SETUP_ST_READ)&&a.answers_found&&a.unattended);
     assert(!strcmp(a.answers.source,"F:\\SETUP.INF"));assert(!setup_fake.execute_calls);st_free(&a);
+    /* Round 2: metadata remains cached/readable after data access fails.
+     * Exercise every native ABI errno, plus host ENOMEDIUM and an unknown
+     * result. Only explicit file-access failures may select unattended. */
+    const int source_errors[]={
+        -EIO,
+        -ENODEV,
+        -ENXIO,
+        -ESRCH,
+        -EINTR,
+        -E2BIG,
+        -ENOEXEC,
+        -EBADF,
+        -ECHILD,
+        -EAGAIN,
+        -ENOMEM,
+        -EFAULT,
+        -EBUSY,
+        -EEXIST,
+        -EXDEV,
+        -ENOTDIR,
+        -EISDIR,
+        -EINVAL,
+        -ENFILE,
+        -EMFILE,
+        -ENOTTY,
+        -ETXTBSY,
+        -ENOSPC,
+        -ESPIPE,
+        -EROFS,
+        -EPIPE,
+        -EDOM,
+        -ERANGE,
+        -EDEADLK,
+        -ENAMETOOLONG,
+        -ENOSYS,
+        -ENOTEMPTY,
+        -EPROTO,
+        -EOVERFLOW,
+        -EILSEQ,
+        -ESTALE,
+        -ENOTSOCK,
+        -EDESTADDRREQ,
+        -EPROTOTYPE,
+        -ENOPROTOOPT,
+        -EPROTONOSUPPORT,
+        -ESOCKTNOSUPPORT,
+        -EAFNOSUPPORT,
+        -EADDRINUSE,
+        -EADDRNOTAVAIL,
+        -ENETDOWN,
+        -ENETUNREACH,
+        -ECONNABORTED,
+        -ECONNRESET,
+        -ENOBUFS,
+        -EISCONN,
+        -ENOTCONN,
+        -ECONNREFUSED,
+        -EHOSTUNREACH,
+        -EALREADY,
+        -EINPROGRESS,
+        -EMSGSIZE,
+        -EOPNOTSUPP,
+        -ETIMEDOUT,
+        -ECANCELED,
+#ifdef ENOMEDIUM
+        -ENOMEDIUM,
+#endif
+        -4095
+    };
+    for(unsigned i=0;i<sizeof(source_errors)/sizeof(*source_errors);i++)for(int usb=0;usb<2;usb++){
+        fixture();if(usb)f.usb_answer_error=source_errors[i];else f.cd_answer_error=source_errors[i];
+        init();
+        if(a.page!=ST_PAGE_FAILED||a.failed_class!=SETUP_ERR_SOURCE_READ||a.unattended||a.answers_found)
+            fprintf(stderr,"answer lookup errno=%d drive=%c cached_file_stat=0 page=%d unattended=%d found=%d\n",
+                    source_errors[i],usb?'F':'D',a.page,a.unattended,a.answers_found);
+        assert(a.page==ST_PAGE_FAILED&&a.failed_class==SETUP_ERR_SOURCE_READ&&!a.unattended&&!a.answers_found);
+        char want[96];snprintf(want,sizeof(want),"[setup] source path=%c:\\SETUP.INF result=%d",usb?'F':'D',source_errors[i]);
+        assert(strstr(f.records,want));no_writes();st_free(&a);
+    }
+    fixture();init();a.h.file_status=NULL;
+    assert(st_answers_load(&a)<0&&!a.unattended&&!a.answers_found&&a.failed_class==SETUP_ERR_SOURCE_READ);
+    no_writes();st_free(&a);
+    for(int denied=0;denied<2;denied++){
+        fixture();init();a.h.file_status=NULL;f.cd_answer_error=denied?-EPERM:-EACCES;
+        assert(st_answers_load(&a)<0&&!a.unattended&&!a.answers_found&&a.failed_class==SETUP_ERR_SOURCE_READ);
+        no_writes();st_free(&a);
+    }
+    char large_answer[SETUP_INF_MAX_BYTES+2];memset(large_answer,'x',sizeof(large_answer)-1);large_answer[sizeof(large_answer)-1]=0;
+    fixture();f.cd_inf=large_answer;init();assert(a.unattended&&a.answers_found&&!strcmp(a.status.reason,SETUP_ST_TOO_LARGE));
+    no_writes();st_free(&a);
+    const int file_errors[]={-EPERM,-EACCES,-EFBIG};
+    for(unsigned i=0;i<sizeof(file_errors)/sizeof(*file_errors);i++){
+        fixture();f.cd_answer_error=file_errors[i];init();
+        assert(a.unattended&&a.answers_found&&a.page==ST_PAGE_STATUS);
+        assert(!strcmp(a.status.reason,file_errors[i]==-EFBIG?SETUP_ST_TOO_LARGE:SETUP_ST_READ));
+        no_writes();st_free(&a);
+    }
+    fixture();f.cd_answer_error=-EACCES;f.answer_stat_error=-ENOENT;init();
+    assert(!a.unattended&&!a.answers_found&&a.failed_class==SETUP_ERR_SOURCE_READ);no_writes();st_free(&a);
+    for(int what=0;what<4;what++){
+        fixture();if(!what)f.catalogue_error=-EACCES;else if(what==1)f.release_error=-ENXIO;else if(what==2)f.source_error=-EIO;else f.licence_list_error=-ENODEV;
+        init();assert(a.page==ST_PAGE_FAILED&&!a.unattended&&!a.answers_found);
+        assert(strstr(f.records,what==0?"source path=D:\\CDMANIFE.JSN result=-13":what==1?
+            "source path=C:\\SYSTEM\\RELEASE.JSON result=-6":what==2?"source path=D:\\LICENSES\\INDEX.TXT result=-5":
+            "source path=C:\\system\\licenses result=-19"));
+        no_writes();st_free(&a);
+    }
+    fixture();init();f.licence_text_error=-EIO;
+    assert(st_text_load(&a,"Licence","C:\\system\\licenses\\GPL.TXT",NULL,0)==-EIO);
+    assert(strstr(f.records,"source path=C:\\system\\licenses\\GPL.TXT result=-5"));no_writes();st_free(&a);
     puts("PASS Setup answer lookup: absent files interactive, unreadable file read status, unreadable source never unattended");
 }
 static void unattended(void){
@@ -1202,4 +1315,4 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
