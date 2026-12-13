@@ -529,12 +529,16 @@ HDC W32API w32_gdi_display_dc(void) {
   HDC h = new_dc(0, 0);
   struct dc *d = gdi_dc(h);
   if (d) {
-    struct object *placeholder = gdi_object(d->s.bitmap, GDI_BITMAP);
     d->display = 1;
-    if (placeholder) {
-      d->surface = placeholder->u.bitmap.dib;
-      d->surface.bits = d->display_bits;
-    }
+    /* A device DC's private placeholder has the device's pixel format,
+     * not the stock monochrome bitmap of a new memory DC. Its physical
+     * extent remains one pixel until screen access is bound; logical caps
+     * and compatible bitmap creation use the complete display extent. */
+    gdi_display_layout(&d->surface);
+    d->surface.width=d->surface.height=1;
+    d->surface.pitch=d->surface.size=sizeof(d->display_bits);
+    d->surface.top_down=1;
+    d->surface.bits=d->display_bits;
   }
   return h;
 }

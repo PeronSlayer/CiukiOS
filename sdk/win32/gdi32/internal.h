@@ -101,7 +101,7 @@ struct dc {
   /* Screen device identity and logical bounds are independent of its
    * placeholder raster target; no composed-screen access is provided. */
   int display;
-  uint8_t display_bits[2];
+  uint8_t display_bits[4];
   struct gdi_path *path;
   int (W32API *abort_proc)(HDC, int);
 };

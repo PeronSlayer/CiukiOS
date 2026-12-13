@@ -940,21 +940,40 @@ static int resident_reply(DWORD e) { return !e ? 1 : e==11 || e==16 ? -(int)e : 
 /* Private f5-10B DIB prefix; the complete layout remains owned by GDI. */
 struct resident_dib { uint8_t *bits; DWORD width,height,pitch,size,bpp,top_down; };
 static BOOL paint_buffer(struct u32_window *w) {
-  if (w->paint_surface.pixels) return 1;
+  if (gdi_buffering || lease_waiting) w->paint_buffered=1;
+  /* Exact old tables have no move/copy tail. Their retained mapping stays
+   * valid and paint_publish below can publish it without reading the tail. */
+  if (w->paint_surface.pixels && (!u32_gdi || u32_gdi->version<7)) return 1;
+  DWORD mode[6],format=U32_SURFACE_XRGB8888;
+  if (u32_gdi && u32_gdi->version>=7 && w32_user_display_format(mode) && mode[2]==16)
+    format=mode[3]==0x7c00 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565;
+  if (w->paint_surface.pixels && w->paint_surface.format==format) return 1;
   /* Pixel storage uses the existing surface ledger, like window backing;
    * it is not USER bookkeeping in the fixed 4 MiB personality heap. */
-  if (!u32_backend.surface(w->surface.width,w->surface.height,&w->paint_surface)) return 0;
+  struct u32_surface next={.fd=-1};
+  if (!u32_backend.surface(w->surface.width,w->surface.height,&next)) return 0;
+  /* The shared desktop snapshot is XRGB, but a window DC draws in the
+   * display's format (Microsoft CreateCompatibleBitmap; Wine 10.0
+   * win32u/bitmap.c). Use the existing mapping/ledger and retain its stride
+   * for unmapping; 16-bit rows simply leave the unused row tail alone. */
+  next.format=format;
+  /* A display change also changes busy window DCs. Move under GDI's lock,
+   * exactly once per format change; explicit application DIBs are untouched. */
+  if (w->paint_surface.pixels && !u32_gdi->move(&w->paint_surface,&next)) {
+    u32_backend.drop_surface(&next);return 0;
+  }
+  u32_backend.drop_surface(&w->paint_surface);
+  w->paint_surface=next;
   /* The mapping owns its reference; no other process receives this surface. */
   if (u32_backend.release_descriptor) u32_backend.release_descriptor(&w->paint_surface);
-  w->paint_buffered=1;
   return 1;
 }
 static void paint_buffer_free(struct u32_window *w) {
   u32_backend.drop_surface(&w->paint_surface);
 }
 /* A handoff retires native storage, not unfinished painting. The shared
- * surface remains the last admitted picture; existing DCs continue on a
- * private XRGB backing after the lease (and its native buffers) are gone. */
+ * surface remains the last admitted picture; existing DCs continue on
+ * private display-format backing after the native buffers are gone. */
 static BOOL paint_materialize(struct u32_window *w, const struct u32_surface *from) {
   if (!paint_buffer(w)) return 0;
   RECT all={0,0,(LONG)w->surface.width,(LONG)w->surface.height};
@@ -1518,7 +1537,24 @@ const struct u32_surface *u32_display_target(struct u32_window *root) {
   if (s) return &s->native;
   if (!root) return 0;
   if (primary_root && root->handle==primary_root) return &primary;
-  if (!root->paint_surface.pixels && (gdi_buffering || lease_waiting || root->paint_buffered) && !root->pixel_format &&
+  if (root->paint_surface.pixels && !paint_buffer(root)) return 0;
+  /* The first-show gate is one-shot for ordinary windows. Once admitted,
+   * same-format desktop drawing returns to its normal shared surface
+   * (including synchronous XOR move/size outlines and persistent DCs).
+   * A native 16-bit window still needs its display-format backing. */
+  if (root->paint_surface.pixels && !root->paint_first_show && !root->paint_buffered &&
+      !gdi_buffering && !lease_waiting && root->paint_surface.format==root->surface.format &&
+      u32_gdi && u32_gdi->version>=7 && u32_gdi->move) {
+    if (!u32_gdi->move(&root->paint_surface,&root->surface)) return 0;
+    paint_buffer_free(root);
+  }
+  /* GetDC on an ordinary hidden window also follows the device format;
+   * it does not depend on first show or a future exclusive lease. */
+  DWORD mode[6];
+  BOOL native_format=!root->paint_surface.pixels && !root->pixel_format &&
+      u32_gdi && u32_gdi->version>=7 && w32_user_display_format(mode) && mode[2]==16;
+  if (!root->paint_surface.pixels && (gdi_buffering || lease_waiting || root->paint_buffered || root->paint_first_show || native_format) &&
+      (!root->pixel_format || root->paint_buffered) &&
       u32_gdi && u32_gdi->version>=7 && u32_gdi->move && u32_gdi->copy) {
     if (!paint_buffer(root)) return 0;
     if (!u32_gdi->move(&root->surface,&root->paint_surface)) {paint_buffer_free(root);return 0;}
@@ -1542,17 +1578,38 @@ static BOOL paint_publish(void *opaque) {
   if (!from) return 0;
   if (from==&root->surface) return 1;
   if (!u32_paint_tree_ready(root,u32_ticks())) return 0;
+  /* The desktop may read a completed shared snapshot without DESK_DAMAGE,
+   * including during takeover. Keep it current, but copy only this update's
+   * clipped damage: one child erase must not convert a whole 640x480 page. */
   /* The private XRGB mapping can outlive a v7 adapter. Older supported
    * tables have no copy tail; their CPU drawing still publishes safely. */
   if (from==&root->paint_surface && (!u32_gdi || u32_gdi->version<7)) {
-    for (UINT y=0;y<root->surface.height;y++)
-      __builtin_memcpy((uint8_t *)root->surface.pixels+y*root->surface.pitch,
-          (uint8_t *)from->pixels+y*from->pitch,root->surface.width*4u);
+    for (UINT i=0;i<root->damage.n;i++) {
+      RECT r=root->damage.r[i],bounds={0,0,(LONG)root->surface.width,(LONG)root->surface.height};
+      if (!IntersectRect(&r,&r,&bounds)) continue;
+      for (LONG y=r.top;y<r.bottom;y++) {
+        uint8_t *dst=(uint8_t *)root->surface.pixels+y*root->surface.pitch+r.left*4u;
+        const uint8_t *src=(uint8_t *)from->pixels+y*from->pitch;
+        if (from->format==U32_SURFACE_XRGB8888)
+          __builtin_memcpy(dst,src+r.left*4u,(UINT)(r.right-r.left)*4u);
+        else for (LONG x=r.left;x<r.right;x++,dst+=4) {
+          uint16_t v;uint32_t old;
+          __builtin_memcpy(&v,src+x*2u,2);__builtin_memcpy(&old,dst,4);
+          BOOL rgb565=from->format==U32_SURFACE_RGB565;
+          UINT red=rgb565 ? v>>11 : v>>10&31u,green=rgb565 ? v>>5&63u : v>>5&31u,blue=v&31u;
+          UINT g8=rgb565 ? (green<<2)|(green>>4) : (green<<3)|(green>>2);
+          uint32_t pixel=(old&0xff000000u)|((red<<3)|(red>>2))<<16|g8<<8|(blue<<3)|(blue>>2);
+          __builtin_memcpy(dst,&pixel,4);
+        }
+      }
+    }
     return 1;
   }
   if (!u32_gdi || u32_gdi->version<7 || !u32_gdi->copy) return 0;
-  RECT all={0,0,(LONG)root->surface.width,(LONG)root->surface.height};
-  if (u32_gdi->copy(from,&root->surface,&all)) return 1;
+  BOOL copied=1;
+  for (UINT i=0;i<root->damage.n;i++)
+    if (!u32_gdi->copy(from,&root->surface,&root->damage.r[i])) {copied=0;break;}
+  if (copied) return 1;
   /* Snapshot readback can discover loss before any presenter damage is
    * submitted. Do not let that refusal suppress the existing recovery. */
   struct resident_window *s=resident_window_find(root->handle);
@@ -2219,10 +2276,20 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
           __builtin_memset(gdi.pixels+y*gdi.pitch+cut.left*bytes,0,(size_t)count*bytes);
       continue;
     }
-    /* This raster loop consumes XRGB. A native primary is normally swapped
-     * above; an independent-tree pass may still encounter it and uses its
-     * admitted shared snapshot rather than treating 16-bit staging as XRGB. */
-    const struct u32_surface *image=w->paint_surface.pixels ? &w->paint_surface : &w->surface;
+    /* A refused resident allocation still has native RAM backing. Stage
+     * only CUT through GDI's row converter, including differing DIB formats. */
+    const struct u32_surface *image=u32_display_target(w);
+    if (!image) {gdi.compose_error=8;return;}
+    if (u32_gdi && u32_gdi->version>=7 && u32_gdi->copy) {
+      UINT source_bytes=image->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
+      struct u32_surface source=*image,dest=screen_surface(gdi.pixels);
+      source.pixels=(uint8_t *)source.pixels+(cut.top-o.y)*source.pitch+(cut.left-o.x)*source_bytes;
+      dest.pixels=(uint8_t *)dest.pixels+cut.top*dest.pitch+cut.left*bytes;
+      source.width=dest.width=(DWORD)count;
+      source.height=dest.height=(DWORD)(cut.bottom-cut.top);
+      RECT local={0,0,count,cut.bottom-cut.top};
+      if (!u32_gdi->copy(&source,&dest,&local)) {gdi.compose_error=5;return;}
+    } else {
     for (LONG y = cut.top; y < cut.bottom; y++) {
       const uint8_t *src = (const uint8_t *)image->pixels + (y - o.y) * image->pitch + (cut.left - o.x) * 4;
       uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
@@ -2247,6 +2314,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
           uint16_t v = (uint16_t)(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
           __builtin_memcpy(dst + x * 2, &v, 2);
         }
+    }
     }
     if (primary) {
       /* An unsupported layout or exhausted VRAM uses only this window's

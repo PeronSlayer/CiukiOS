@@ -91,15 +91,17 @@ static void test_hlmenu5(const char *only) {
     printf("TRACE fx-hlmenu5 M4 first-show no_offscreen=%u visible_bad=%u\n",no_offscreen,hlmenu5_visible_bad);
     hlmenu5_visible_old=0xffcc00;hlmenu5_visible_new=0xff8000;
     hlmenu5_visible_bad=0;resident_model_observe=hlmenu5_visible_write;
-    unsigned fills=resident_model_fills,copies=resident_model_copies;
+    unsigned fills=resident_model_fills,copies=resident_model_copies,writes=resident_model_writes;
     SetWindowLongA(child,GWL_USERDATA,0xff8000);
     RECT under={40,380,200,404};InvalidateRect(menu,&under,1);InvalidateRect(child,0,1);
     discard();ui_kernel_pause(17);u32_flush_now();
     resident_model_observe=0;
-    printf("TRACE fx-hlmenu5 resident visible bad=%u fills=%u copies=%u\n",hlmenu5_visible_bad,
-        resident_model_fills-fills,resident_model_copies-copies);
+    printf("TRACE fx-hlmenu5 resident visible bad=%u fills=%u copies=%u uploads=%u\n",hlmenu5_visible_bad,
+        resident_model_fills-fills,resident_model_copies-copies,resident_model_writes-writes);
     CHECK(!hlmenu5_visible_bad && resident_model_pixel(120,392)==hl_pack(16,0xff8000));
-    if(!no_offscreen) CHECK(resident_model_fills>fills && resident_model_copies>copies);
+    /* Round 12 keeps raster fills in RAM; admitted composition uploads the
+     * completed shadow and copies it. A covered repaint needs no VRAM fill. */
+    if(!no_offscreen) CHECK(resident_model_fills==fills && resident_model_writes>writes && resident_model_copies>copies);
     puts("PASS fx-hlmenu5 USER resident: accelerated paints never expose an erased control, every VRAM write observed");
   } else if (!strcmp(only,"paint-bound") || !strcmp(only,"paint-independent") || native || retry) {
     BOOL independent=strcmp(only,"paint-bound")!=0;

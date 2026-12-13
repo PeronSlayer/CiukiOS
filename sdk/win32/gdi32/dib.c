@@ -561,6 +561,21 @@ void gdi_dib_copy_rect(void *opaque, const RECT *r) {
   if (bottom > (int)d->height) bottom = (int)d->height;
   if (left >= right || top >= bottom)
     return;
+  /* Fully packed, identical layouts need no channel decode or masked
+   * destination read. Keep XRGB8888's alpha and XRGB1555's reserved bit on
+   * the existing row path. prepare() already excluded overlapping storage.
+   * Wine 10.0 dibdrv/primitives.c copy_rect_16/copy_rect_24 does the same
+   * row transfer for an unstretched SRCCOPY. */
+  if (c->kind == 2 && c->dw == c->sw && c->dh == c->sh &&
+      ((d->bpp == 16 && c->mask == 0xffffu) ||
+       (d->bpp == 24 && c->mask == 0xffffffu))) {
+    unsigned bytes = d->bpp / 8;
+    for (int y = top; y < bottom; y++)
+      __builtin_memcpy(row(d,y)+(unsigned)left*bytes,
+          row(c->s,c->sy+y-c->dy)+(unsigned)(c->sx+left-c->dx)*bytes,
+          (unsigned)(right-left)*bytes);
+    return;
+  }
   unsigned sl = source_layout(c), dl = destination_layout(d);
   switch (sl * 8 + dl) {
     COPY_CASE(S_INDEX, D_X8888)

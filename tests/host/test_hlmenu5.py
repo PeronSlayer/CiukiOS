@@ -210,7 +210,10 @@ class Hlmenu5Tests(unittest.TestCase):
             self.assertIn('PASS USER production kernel queues and teardown',result.stdout)
             print('PASS fx-hlmenu5 full production USER/GDI/DirectDraw fixture',flush=True)
         base=build_fixture(OUT/'user32-base',substitute=old_sources(
-            ('sdk/win32/user32/desktop.c','sdk/win32/user32/paint.c','sdk/win32/user32/display.c')))
+            # Keep the window/exposure callers paired with their historical
+            # paint unit; today's inline helper needs u32_region_sub_exact.
+            ('sdk/win32/user32/desktop.c','sdk/win32/user32/paint.c',
+             'sdk/win32/user32/display.c','sdk/win32/user32/windows.c')))
         for case in ('paint','latency','resident'):
             rejected=run(base,case,user=True)
             self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)

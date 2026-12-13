@@ -135,6 +135,7 @@ struct u32_window {
   /* Private live paint backing; SURFACE remains the desktop's completed picture. */
   struct u32_surface paint_surface;
   BOOL paint_buffered; /* keep the publication rule across lease release and later show */
+  BOOL paint_first_show; /* one initial desktop frame, then ordinary windowed publication */
   struct u32_region update, damage;
   /* fx-hltrain: the bounding box (surface coordinates) of everything drawn
    * on this root's surface since the surface was made; empty: nothing yet
