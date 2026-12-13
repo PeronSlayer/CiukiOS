@@ -56,6 +56,7 @@ struct fixture {
     int crash_error, profiles_error, profile_ibm, cancel_on_collect, decline_collect;
     int cd_answer_error, usb_answer_error, source_error, answer_root_error, answer_stat_error;
     int catalogue_error, release_error, licence_list_error, licence_text_error;
+    unsigned licence_inventory;int licence_changed;
     unsigned collect_dialogs, progress_seen; char collect_text[800];
     /* Round 4: the USB writing's progress steps and a Cancel during it; a
      * native LOGS folder whose listing fails while its files are readable. */
@@ -179,8 +180,18 @@ static int read_sectors(void *c,unsigned disk,uint64_t lba,uint32_t count,void *
     return 0;
 }
 static int list(void *c,const char *path,char (*out)[64],unsigned cap){
-    (void)c;assert(cap);
+    (void)c;
     if(!strcmp(path,"C:\\system\\licenses")&&f.licence_list_error)return f.licence_list_error;
+    if(!strcmp(path,"C:\\system\\licenses")&&f.licence_inventory) {
+        unsigned n=f.licence_inventory-(out&&f.licence_changed?1:0);
+        if(out) {
+            if(cap<n)return -EOVERFLOW;
+            for(unsigned i=0;i<n;i++)snprintf(out[i],64,"notice-%04u.txt",i);
+        } else assert(!cap);
+        return (int)n;
+    }
+    if(!out) { assert(!cap&&!strcmp(path,"C:\\system\\licenses"));return 1; }
+    assert(cap);
     if(f.installed && !strncmp(path,"E:\\",3)){
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && !f.installed_native)return -ENOENT;
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && f.native_logs_error)return f.native_logs_error;
@@ -830,6 +841,26 @@ static void memory_failures(void){
     tap(DU_KEY_ESC);tap(DU_KEY_F10);assert(a.page==ST_PAGE_FAILED&&a.failed_class==SETUP_ERR_MEMORY);no_writes();st_free(&a);
     puts("PASS start allocation failures and preflight memory stop");
 }
+static void licence_inventory(void){
+    fixture();f.licence_inventory=420;init();assert(a.page==ST_PAGE_WELCOME&&a.licence_count==423); /* one ISO-only notice and two links */
+    st_goto(&a,ST_PAGE_LICENCE);
+    unsigned shown=0;for(unsigned i=0;i<a.view.count;i++)shown+=a.view.lines[i].entry;
+    assert(shown==a.licence_count&&a.view.count>384);
+    st_view_key(&a.view,DU_KEY_END);
+    assert(!strcmp(a.view.lines[a.view.selected].text,a.licence_labels[a.licence_count-1]));
+    st_licence_open(&a,a.licence_count-1);assert(a.page==ST_PAGE_TEXT);
+    assert(!strcmp(a.text_title,"D:\\LICENSES\\SOURCES.TXT"));
+    no_writes();st_free(&a);
+    fixture();f.licence_inventory=420;f.licence_changed=1;init();
+    assert(a.page==ST_PAGE_FAILED&&a.failed_class==SETUP_ERR_SOURCE_READ&&!a.licence_count);
+    assert(strstr(f.records,"source path=C:\\system\\licenses result=-11"));no_writes();st_free(&a);
+    for(unsigned failure=5;failure<=7;failure++) {
+        fixture();f.licence_inventory=420;fail_allocation=failure;allocation=0;init();fail_allocation=0;
+        assert(a.page==ST_PAGE_FAILED&&a.failed_class==SETUP_ERR_MEMORY&&!a.licence_count);
+        assert(strstr(f.records,"status=stopped reason=memory key=LICENSES"));no_writes();st_free(&a);
+    }
+    puts("PASS 420-notice inventory: all rows reachable, final document opens, changed source and allocation failures stop without writes");
+}
 static void answer_lookup_errors(void){
     fixture();init();assert(a.page==ST_PAGE_WELCOME&&!a.unattended&&!a.answers_found&&!a.answers.source[0]);
     no_writes();st_free(&a);
@@ -1315,4 +1346,4 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

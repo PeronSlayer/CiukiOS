@@ -14839,13 +14839,15 @@
     "apps/setup/app.c": [
       {"action": "reference", "folders": ["LICENSES"],
        "reason": "Serial diagnostic names the existing logical license view; it does not open, place or relocate a file.", "hits": [
-         ["87e4cef5fb1a2c305815c029292b769ecc2f8982d050f4ded4a6b8423e4ec426", [99]]
+         ["e5c434e95678e0c73ef832e1d863b65623d3dfc6b804d57b521e819ec1820bf2", [105]],
+         ["0acb38c70781c6e1b99d69a11cc4d57506a559b41f79cae15c92330bf726f557", [129]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["8c8b09293a276f13f5ccee4e5ff7f443938e15e35ab0adaae309b292e24310fc", [92]],
          ["ab0a13dd9272ebbc85816ceb07f149eff6a44ed58c08145d8fe0ae62aca9b2a7", [769]],
-         ["12e7ddff09572324c8dba7e5b892f9c79f1d5f0e9d4416f07b860862d4998ade", [98]]
+         ["d49e3a80e53dddb2f51dcd18f6644e8b9c587c1ec4ecadf4c53e98ed9e760fb6", [104]],
+         ["b226d86f0de9ee5b7fef9a1c0be7922cd82ae39f70f50d1abc24db69cfbd4405", [126]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -21406,6 +21408,7 @@
     "scripts/test/cd_media_tests.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["03871f0f204adcb5fd0c0b7e35a2139d4cb04e16b66a1578997cc8f46b67eff5", [109]],
          ["ad912c588f2b7f4107a4498a86971368af86135120e84e7c3ebeafea40cd6f1c", [691]],
          ["1234cb891c496a51cfc2a4a144019c233bf74fdde337b3d103db03ed98572fcf", [668]],
          ["06647c50e2c2c2d5bb21127d70f6f8148b25b69e1f9ef1dea0a0e8b82b7730ea", [289]],

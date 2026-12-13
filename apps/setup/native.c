@@ -21,6 +21,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -178,12 +179,14 @@ static int read_sectors(void *ctx,unsigned disk,uint64_t lba,uint32_t count,void
 }
 static int list_dir(void *ctx,const char *dos,char (*names)[64],unsigned cap)
 {
+    if(!names&&cap)return -EINVAL;
     (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
     DIR *d=opendir(name);if(!d)return -errno;unsigned count=0;struct dirent *e;
     errno=0;
     while((e=readdir(d))){if(e->d_name[0]=='.')continue;
-        if(count==cap||strlen(e->d_name)>=64){closedir(d);return -EOVERFLOW;}
-        snprintf(names[count++],64,"%s",e->d_name);}
+        if(count==INT_MAX||(names&&count==cap)||strlen(e->d_name)>=64){closedir(d);return -EOVERFLOW;}
+        if(names)snprintf(names[count],64,"%s",e->d_name);
+        count++;}
     r=errno ? -errno : (int)count;
     if(closedir(d)&&r>=0)r=-errno;return r;
 }

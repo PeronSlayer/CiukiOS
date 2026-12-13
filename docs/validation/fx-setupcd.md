@@ -1,5 +1,75 @@
 # Setup CD source access and answer-file classification
 
+## Round 3: diagnostic media and real admission
+
+Research checked 2026-12-13 after running `date`, for Amendment 1 of
+`fx-setupcd`. This section supersedes the earlier uncertainty about the
+original access failure; the Round 1/2 results below remain historical.
+
+The lead's diagnostic serial is `build/codex/setupcd-diag/serial-a43f2b242.log`.
+Its ISO SHA-256 is
+`7fdad4d5393ab0873e9d5688d20200f548b230b10c80ce84bdb7ca4f2f428ca5`.
+The matching read-only manifest in the integration checkout reports **420**
+boot-image licence files, maximum basename length 49, and a 60,005-byte
+`LICENSES/INDEX.TXT`. The prior fixture's eight notices did not cover this
+inventory. In `apps/setup/native.c`, `list_dir` returns `-EOVERFLOW` at its
+256-entry caller capacity; this error is generated in the application, not
+returned by the kernel's directory enumerator. Merely enlarging that array
+would leave the separate 384-row licence view truncating the notices.
+Size the licence inventory and its selectable rows from the actual source
+inventory and index; retain allocation/error handling and all notices.
+
+The D: error originates in `src/kernel/proc/network_native.inc`, `pn_identity`:
+a process without a session is rejected with `-EACCES`. `pn_path` applies
+that rule to `/mnt/d/...` whenever the network router exists, before it can
+fall through to local resolution. `files_bootstrap` installs that router
+before Setup starts. The actual admission is `security_init` on PID 1,
+`security_process_prepare` on its child and `security_role_prepare` with
+`CIUKI_SECURITY_ROLE_SETUP`; the child is a live SYSTEM subject with session
+zero. The earlier namespace fixture supplied a subject but omitted the
+router. Keep sessionless SYSTEM services on the ordinary local resolver for
+drive spellings; UNC/network-relative paths still require a session. Missing or
+revoked subjects still fail closed. Local file policy, media generation and read-only checks remain authoritative.
+
+Primary sources rechecked before implementation:
+
+- [El Torito 1.0, sections 2–3](https://www.ardent-tool.com/storage/specscdrom.pdf)
+  and [SeaBIOS 1.16.3, `cdemu_read`](https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/cdrom.c):
+  preserve the separate read-only C: boot-image and D: ISO views.
+- [ECMA-119, sections 6.5/9.1](https://www.ecma-international.org/wp-content/uploads/ECMA-119_4th_edition_june_2019.pdf)
+  and [Microsoft FAT specification, sections 6–7](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf):
+  enumerate the real directory records; the 256-entry application bound is
+  not a source-filesystem limit.
+- [Microsoft access tokens](https://learn.microsoft.com/en-us/windows/win32/secauthz/access-tokens):
+  process identity and logon-session identity are separate token fields.
+  The CiukiOS security contract explicitly admits sessionless SYSTEM boot
+  services; their local media access does not require an interactive logon.
+- [OpenBSD `open(2)`](https://man.openbsd.org/open.2) and
+  [newlib system calls](https://sourceware.org/newlib/libc.html#Syscalls):
+  preserve failed-open errno; an absent file on readable local media must
+  reach local lookup and return `ENOENT`, without manufacturing a session.
+- The owner's Windows 98 Resource Kit, read in place at
+  `/home/peronslayer/Desktop/CiukiOS/build/rskt`, `wrkc04_1.htm` and
+  `wrkc10_1.htm`, distinguishes automated Setup from file-system access to
+  disks, CD-ROM and network resources. CiukiOS's security contracts govern
+  credential enforcement; no NTVDM behavior is used as a DOS-session model.
+
+Host evidence for Round 3: an isolated run using the relevant production
+files from `c25b8dfd2` reproduces both `-75` and `-13` through the admitted
+child. The updated media suite passes layout 0 and layout 1 with 420
+synthetic notices, 903 checks each, a complete application inventory and
+`-ENOENT` for the absent answer. It also checks read-only D:, absent/revoked
+subjects, UNC refusal and noninheritance of the SETUP role/capability. The
+Setup application passes its complete 68-frame golden suite and focused
+large-inventory, final-document, changed-source and allocation-failure cases;
+its six report-destination goldens are unchanged. Network integration and
+the native namespace/security regressions pass. These are host results,
+with ASan/UBSan and the explicitly requested sandbox LSan exception;
+the lead still runs the rebuilt canonical ISO through `f9-setup-real`.
+Exact commands and results are in `build/codex/setupcd-report.md`.
+
+## Round 1: initial evidence
+
 Research checked 2026-12-13 for `fx-setupcd`, against `c25b8dfd2`.
 
 The plan's section 8 searches `D:\SETUP.INF` before the first FAT USB

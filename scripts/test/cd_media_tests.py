@@ -103,6 +103,11 @@ PAYLOAD = {
     "/System/Security/bootstrap.state": bi.bootstrap_state(1, 2048 << 32 | 0x1234ABCD, hashlib.sha256(bi.ready_seed()).digest()),
     "/System/Services/accounts": b"\x7fELF placeholder account service for the host fixture\n",
 }
+# fx-setupcd R3: the diagnostic canonical CD has 420 boot-image notices.
+# Exercise that count (beyond the former 256 inventory / 384 view bounds)
+# using synthetic notice bytes, without copying any private build payload.
+PAYLOAD.update({f"/system/licenses/notice-{i:04d}.txt": b"Synthetic licence notice\n"
+                for i in range(412)})
 # The image builder installs the Setup catalogue /system/SETUP.LST, derived
 # from the payload map (scripts/setup_components.py); the CD build compares it
 # with the media's own derivation, so the fixture installs the same file.
@@ -777,8 +782,15 @@ class KernelModelTests(unittest.TestCase):
             spec = module("setup_namespace_sources", ROOT / "tests/host/fs/storage_transitions.py")
             sources = [*spec.FS, *spec.EXTRA, "tests/host/security/subject_fixture.c",
                        "src/kernel/fs/cdview.c", "src/kernel/fs/native_namespace.c", "src/kernel/fs/native_activation.c",
-                       "tests/host/setup/namespace_test.c"]
+                       "src/kernel/fs/network_provider.c",
+                       "tests/host/setup/namespace_native.c", "tests/host/setup/namespace_test.c"]
+            app = (ROOT / "apps/setup/app.c").read_text()
+            (WORK / "setup_licences.inc").write_text(app[app.index("static int compare_names("):app.index("int st_text_load(")])
             subprocess.run(["nice", "-n", "19", "clang", *spec.COMMON, "-Wno-unused-function",
+                            "-DUSE_FILE32API", "-idirafter", "sdk/sysroot-overlay/include",
+                            "-Isdk/libsetup/include",
+                            "-I", str(WORK),
+                            "-Wl,--wrap=opendir,--wrap=readdir,--wrap=closedir,--wrap=open,--wrap=read,--wrap=close",
                             *sources, "-o", str(binary)], check=True, cwd=ROOT)
             symbols = subprocess.check_output(["nm", "-g", "--defined-only", str(binary)], text=True)
             names = [line.split()[-1] for line in symbols.splitlines() if line.split()]

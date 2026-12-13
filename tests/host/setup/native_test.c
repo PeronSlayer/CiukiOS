@@ -118,6 +118,18 @@ void native_tests(const uint32_t *portrait)
         assert(h.read_file(NULL,"D:\\CDMANIFE.JSN",bytes,16,&length)==-EFBIG); /* oversized payload is not absence */
     }
     {
+        directory("system/licenses");
+        for(unsigned i=0;i<420;i++) {
+            char name[96];snprintf(name,sizeof(name),"system/licenses/notice-%04u.txt",i);put(name,"notice\n",7);
+        }
+        assert(h.list_dir(NULL,"C:\\system\\licenses",NULL,0)==420);
+        char (*names)[64]=calloc(420,sizeof(*names));assert(names);
+        assert(h.list_dir(NULL,"C:\\system\\licenses",names,256)==-EOVERFLOW);
+        assert(h.list_dir(NULL,"C:\\system\\licenses",names,420)==420);
+        assert(h.list_dir(NULL,"C:\\system\\licenses",NULL,1)==-EINVAL);
+        free(names);
+    }
+    {
         char name[1024];snprintf(name,sizeof(name),ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN");
         struct st_size sizes[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,sizes));
         assert(!unlink(name));assert(h.catalogue(NULL,sizes)==-ENOENT);
