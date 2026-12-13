@@ -23,6 +23,32 @@ def instrument_dib(source, target):
 
 
 class Hlmenu7Tests(unittest.TestCase):
+    def test_round2(self):
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        for label in ('review','fixed'):
+            old=old_sources(tuple('sdk/win32/user32/'+s for s in
+                ('desktop.c','display.c','paint.c','windows.c')), 'a9e936758') if label=='review' else {}
+            binary=build_fixture(OUT/('r2-'+label),substitute=old,
+                extra_sources=(ROOT/'tests/host/win32/user32/hlmenu7_work.c',),
+                extra_flags=('-DHLMENU7_WORK',),extra_libraries=(
+                    '-Wl,--wrap=gdi_dib_copy_rect','-Wl,--wrap=w32_gdi_copy_surface',
+                    '-Wl,--wrap=w32_gdi_move_surface','-Wl,--wrap=gdi_resident_copy_written'))
+            for case in ('deadline','lease-progress','scrollwindow','scrolldc','resize','restore'):
+                with self.subTest(revision=label,case=case):
+                    result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU7_ONLY='r2-'+case),
+                        capture_output=True,text=True,timeout=180,preexec_fn=no_core)
+                    output=result.stdout+result.stderr
+                    (OUT/('r2-'+label+'-'+case+'.log')).write_text(output)
+                    print('\n'.join(line for line in output.splitlines() if line.startswith(
+                        ('TRACE fx-hlmenu7','PASS fx-hlmenu7','USER CHECK'))),flush=True)
+                    if label=='review' and case not in ('scrolldc','lease-progress'):
+                        self.assertNotEqual(result.returncode,0,output)
+                        self.assertIn('USER CHECK',output)
+                        print('PASS fx-hlmenu7 a9e936758 rejected '+case,flush=True)
+                    else:
+                        self.assertEqual(result.returncode,0,output)
+                        self.assertIn('PASS fx-hlmenu7 r2',output)
+
     def test_boot174(self):
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         for label in ('base','fixed'):

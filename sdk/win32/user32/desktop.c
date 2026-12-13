@@ -523,8 +523,17 @@ BOOL u32_resize(struct u32_window *w) {
   w->surface = replacement;
   w->paint_surface=painting;
   w->drawn = (RECT){0, 0, (LONG)replacement.width, (LONG)replacement.height}; /* fx-hltrain: the carried bits and the paper */
-  w->damage.n = 0;
-  w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
+  /* The wire wait can harvest private changes from an open paint. Their
+   * pixels were carried above; retain their publication obligation too.
+   * A pending scroll belongs to the old surface, so carry it as damage. */
+  if (w->scroll_pending) u32_region_add(&w->damage,w->scroll_dest);
+  UINT kept=0;
+  for (UINT i=0;i<w->damage.n;i++) {
+    RECT cut;
+    if (IntersectRect(&cut,&w->damage.r[i],&w->drawn)) w->damage.r[kept++]=cut;
+  }
+  w->damage.n=kept;
+  w->scroll_pending = 0;
   if (w->dcs)
     u32_dcs_retarget(w);
   u32_backend.drop_surface(&old_paint);

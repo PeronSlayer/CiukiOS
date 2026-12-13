@@ -1328,6 +1328,14 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
    * scheduler's per-window selection while that page is waiting. */
   if (!leased) return 0;
   BOOL pending=leased && tree_paint_pending(root,now,&holding,&expired);
+  /* Ordinary first show must also publish an application which never goes
+   * idle (Wine 10.0 dce.c flush_window_surfaces). This is an absolute bound
+   * from show, independent of each paint's renewable progress deadline. */
+  if (root->paint_first_show && !root->paint_buffered && !u32_display_leased() && root->paint_first_show_at &&
+      paint_hold_elapsed(now,root->paint_first_show_at)>=PAINT_HOLD_MS) {
+    root->paint_hold_timed_out=1;
+    pending=0;
+  }
   if (!leased || !pending) {
     paint_wait_clear(root);
     DWORD held = root->paint_hold_at ? paint_hold_elapsed(now,root->paint_hold_at) : 0;
@@ -1406,6 +1414,14 @@ BOOL u32_paint_ready(void) {
  * that tree still hold publication and contribute their own deadlines. */
 DWORD u32_paint_hold_due(void) {
   DWORD now = u32_ticks(), due = 0xffffffffu;
+  for (UINT i=0;i<u32_window_end;i++) {
+    const struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->parent || w->destroying || !w->paint_first_show || w->paint_buffered || u32_display_leased() ||
+        !w->paint_hold_at || !w->paint_first_show_at || !IsWindowVisible(w->handle) || IsIconic(w->handle)) continue;
+    DWORD elapsed=paint_hold_elapsed(now,w->paint_first_show_at);
+    DWORD remaining=elapsed>=PAINT_HOLD_MS ? 0 : PAINT_HOLD_MS-elapsed;
+    if (remaining<due) due=remaining;
+  }
   for (UINT i = 0; i < u32_window_end; i++) {
     const struct u32_window *w = &u32_windows[i];
     if (!w->handle || w->destroying || !w->paint_wait_at || w->paint_wait_paused_at)
@@ -1456,7 +1472,7 @@ static void flush(BOOL force) {
       continue;
     if (paint_hold(w, now)) /* fx-hlmenu4: the tree's pending paints first */
       continue;
-    if (w->damage.n && !u32_display_publish(w)) continue;
+    if ((w->damage.n || w->scroll_pending) && !u32_display_publish(w)) continue;
     UINT sent = 0;
     if (w->scroll_pending && send_scroll(w))
       any = 1;
@@ -1474,7 +1490,7 @@ static void flush(BOOL force) {
         any = 1; /* the same 17 ms pacing as a published frame */
       w->damage.n = 0;
       if (!w->paint_hold_at && w->paint_first_show) {
-        w->paint_first_show=0;(void)u32_display_target(w);
+        w->paint_first_show=0;w->paint_first_show_at=0;(void)u32_display_target(w);
       }
       continue;
     }
@@ -1496,7 +1512,7 @@ static void flush(BOOL force) {
       w->damage.n -= sent;
       if (!w->damage.n) {
         if (!w->paint_hold_at && w->paint_first_show) {
-          w->paint_first_show=0;(void)u32_display_target(w);
+          w->paint_first_show=0;w->paint_first_show_at=0;(void)u32_display_target(w);
         }
         u32_paint_page_desktop(w);
       }

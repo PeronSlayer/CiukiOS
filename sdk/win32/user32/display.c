@@ -415,12 +415,14 @@ void u32_display_cache(void) {
      * transaction when it is exposed afterwards. Allocate backing lazily. */
     if (gdi_buffering && w->handle && !w->parent && !w->pixel_format) {
       w->paint_buffered=1;
-      /* GetDC/BeginPaint may precede the grant, including persistent DCs.
-       * This also covers new windows while a retained lease is inactive:
-       * they must be private before an asynchronous regrant. Moving the
-       * surface retargets every held GDI DC atomically. */
-      if (w->dcs) (void)u32_display_target(w);
     }
+    /* GetDC/BeginPaint may precede a grant, including persistent DCs. Move
+     * them to private backing before an asynchronous regrant, too.
+     * A restore clears lease intent after changing the physical mode.
+     * Existing DCs must follow that format before WM_DISPLAYCHANGE too,
+     * including ordinary window DCs outside a retained lease. */
+    if (w->handle && !w->parent && !w->destroying && !w->pixel_format && w->dcs)
+      (void)u32_display_target(w);
     struct cached *c = &cached[i];
     struct u32_region visible;
     visible_area(w, &visible);
@@ -1578,14 +1580,19 @@ static BOOL paint_publish(void *opaque) {
   if (!from) return 0;
   if (from==&root->surface) return 1;
   if (!u32_paint_tree_ready(root,u32_ticks())) return 0;
+  /* DESK_SCROLL is only a compositor hint. Its moved destination must also
+   * exist in the authoritative shared image, even without an exposed-strip
+   * repaint or any raster damage (Microsoft ScrollWindowEx / ScrollDC). */
+  struct u32_region dirty=root->damage;
+  if (root->scroll_pending) u32_region_add(&dirty,root->scroll_dest);
   /* The desktop may read a completed shared snapshot without DESK_DAMAGE,
    * including during takeover. Keep it current, but copy only this update's
    * clipped damage: one child erase must not convert a whole 640x480 page. */
   /* The private XRGB mapping can outlive a v7 adapter. Older supported
    * tables have no copy tail; their CPU drawing still publishes safely. */
   if (from==&root->paint_surface && (!u32_gdi || u32_gdi->version<7)) {
-    for (UINT i=0;i<root->damage.n;i++) {
-      RECT r=root->damage.r[i],bounds={0,0,(LONG)root->surface.width,(LONG)root->surface.height};
+    for (UINT i=0;i<dirty.n;i++) {
+      RECT r=dirty.r[i],bounds={0,0,(LONG)root->surface.width,(LONG)root->surface.height};
       if (!IntersectRect(&r,&r,&bounds)) continue;
       for (LONG y=r.top;y<r.bottom;y++) {
         uint8_t *dst=(uint8_t *)root->surface.pixels+y*root->surface.pitch+r.left*4u;
@@ -1607,8 +1614,8 @@ static BOOL paint_publish(void *opaque) {
   }
   if (!u32_gdi || u32_gdi->version<7 || !u32_gdi->copy) return 0;
   BOOL copied=1;
-  for (UINT i=0;i<root->damage.n;i++)
-    if (!u32_gdi->copy(from,&root->surface,&root->damage.r[i])) {copied=0;break;}
+  for (UINT i=0;i<dirty.n;i++)
+    if (!u32_gdi->copy(from,&root->surface,&dirty.r[i])) {copied=0;break;}
   if (copied) return 1;
   /* Snapshot readback can discover loss before any presenter damage is
    * submitted. Do not let that refusal suppress the existing recovery. */

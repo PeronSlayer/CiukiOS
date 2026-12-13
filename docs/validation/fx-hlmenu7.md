@@ -3,6 +3,49 @@
 Research checked 2026-12-13 against directive base `b04d3d76f`.
 Measurements and exact host commands are in `build/codex/hlmenu7-report.md`.
 
+## Round 2 review decisions
+
+Research checked 2026-12-13 before the review fixes:
+
+- [Wine 10.0 win32u/dce.c, flush_window_surfaces](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L675-L695)
+  flushes dirty surfaces even without application idle. Bound the ordinary
+  first-show transaction by 200 ms from the show, independently of new
+  drawing or successive paints. Keep the existing individual progress
+  deadlines for lease-retained pages, including their first show. The 200 ms value is CiukiOS policy.
+- [Microsoft ScrollWindowEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrollwindowex)
+  moves client contents even without SW_INVALIDATE.
+  [Wine 10.0 win32u/painting.c, NtUserScrollDC](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/painting.c#L861-L955)
+  separates moved destination bits from exposed update regions. Publish both
+  raster damage and the moved destination to the shared snapshot before
+  sending the existing DESK_SCROLL optimization hint.
+- [Microsoft WM_NCCALCSIZE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize)
+  preserves valid old client bits on ordinary resize. Preserve outstanding
+  private-image damage as well as pixels; clip it to the replacement bounds
+  and turn any pending old-surface scroll into raster damage.
+- [Microsoft CreateCompatibleBitmap](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createcompatiblebitmap)
+  requires the bitmap to follow its DC's device format. Refresh held window
+  DC targets during restoration too, before WM_DISPLAYCHANGE callbacks.
+  Explicit application DIBs remain independent of the display format.
+
+The local Resource Kit `wrkc24_3.htm`, Display Driver Overview / Table 24.2,
+was rechecked: DIB-engine implementation word size and display pixel depth
+are separate. The Round 2 fixes retain the existing display-format backing.
+
+`test_hlmenu7.Hlmenu7Tests.test_round2` rejects `a9e936758` for all four
+findings and passes the revised implementation. It also checks ScrollDC as
+a positive control, an empty first show for message-wait spinning, and a
+lease-retained first show whose fresh progress must still hold past the
+ordinary first-show cutoff. The
+restore reproduction covers a revoked lease whose hardware restore succeeds
+on retry: production `apps/desktop/client.c:v3_revoke` sends no duplicate
+revoke event after the first attempt. The fixture retains the definitive
+RESULT without manufacturing that duplicate event. The held DC and a bitmap
+made from it must already be 32-bit inside WM_DISPLAYCHANGE.
+
+The caret regression passes on `b04d3d76f`. Its old fixture inspected shared
+pixels before completing the first page. It now drains that page before
+checking published blink pixels; the blink assertions remain intact.
+
 Primary sources and implementation decisions:
 
 - [Microsoft CreateCompatibleBitmap](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createcompatiblebitmap)
@@ -71,13 +114,16 @@ without reading a nonexistent function-table tail.
 The first show enables this existing bounded publication rule before desktop
 placement can pump. Pending child paints therefore hold the first desktop
 DAMAGE; a completed ordinary dialog is still published before exclusivity.
-This initial hold ends after the first complete frame. Ordinary same-format
+This initial hold ends after the first complete frame or 200 ms from show,
+whichever comes first; ongoing drawing never renews that absolute bound.
+Ordinary same-format
 windowed DCs then return to the shared mapping, preserving synchronous move
 outlines and normal windowed repaint behavior; lease-retained pages keep their
 existing rule. The first show is covered before lazy GDI binding too.
 An open GDI paint on a GL drawable likewise retains private backing until
 EndPaint or the existing deadline, independently of a completed GL swap.
-The 200 ms paint hold and its progress/independent-window rules are unchanged.
+Lease-retained pages keep the existing 200 ms individual-progress and
+independent-window rules.
 
 The authored boot-174 work replay has 40 children, 49 erases and 48 measured
 owner draws, with show/hide/move operations and an ordinary window-compatible
@@ -96,3 +142,9 @@ admission checks protect native storage and remain intact. A forced initial
 The single boot-174 errno does not identify which 95 condition applied.
 
 No QEMU, image build, hardware run, or H1 execution is part of this evidence.
+
+The exhaustive Round 5 replay caught an over-broad first-show cutoff during
+implementation (generated-primary-0, schedule 654). The absolute bound now
+applies only outside an active/retained lease; leased first pages keep the
+existing individual-progress scheduler. The focused lease-progress case is
+a positive control on a9e936758 and a regression guard for this boundary.

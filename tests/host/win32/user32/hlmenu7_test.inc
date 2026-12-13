@@ -93,9 +93,11 @@ static void hm7_dib(HWND root) {
   CHECK(hm7_work[HM7_RASTER].converted==104 && hm7_slow_total()==slow);
   CHECK(EndPaint(root,&ps));CHECK(select(memory,old) && gm_delete(bitmap) && delete_dc(memory));
 }
+#include "hlmenu7_r2_test.inc"
 static void test_hlmenu7(const char *which) {
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
+  if(!strncmp(which,"r2-",3)) {hm7_round2(which+3);return;}
   if(!strcmp(which,"adjacent")) {
     uint8_t rows[64]={0};
     struct u32_surface source={rows+8,4,2,16,U32_SURFACE_RGB565,-1};

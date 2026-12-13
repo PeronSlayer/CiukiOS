@@ -660,6 +660,10 @@ static void test_edit(void) {
    * restarts even at an unchanged position, and stops when deactivated. */
   CHECK(SetForegroundWindow(parent));u32_activate(u32_window(parent),1,1);SetFocus(e);
   CHECK(GetForegroundWindow()==parent && GetFocus()==e);
+  /* Finish the initial page before checking its published caret pixels.
+   * First-show backing deliberately keeps queued control paints private. */
+  drain(parent);u32_flush_now();
+  CHECK(!u32_root(u32_window(e))->paint_first_show);
   UINT saved_blink=GetCaretBlinkTime();
   CHECK(SetCaretBlinkTime(100));CHECK(GetCaretBlinkTime()==100);
   CHECK(SetCaretPos(caret.x,caret.y));

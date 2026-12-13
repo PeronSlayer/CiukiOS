@@ -1566,8 +1566,11 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
    * Keep its erase and queued child paints private before u32_place can
    * pump or acquire another DC (Microsoft BeginPaint; Wine 10.0 dce.c). */
   if ((flags & SWP_SHOWWINDOW) && !(old_style & WS_VISIBLE) && !w->parent && !w->pixel_format &&
-      IsRectEmpty(&w->drawn) && (!u32_gdi || u32_gdi->version>=7))
+      IsRectEmpty(&w->drawn) && (!u32_gdi || u32_gdi->version>=7)) {
     w->paint_first_show=1;
+    w->paint_first_show_at=u32_ticks();
+    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
+  }
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
     u32_paint_hidden(w);
