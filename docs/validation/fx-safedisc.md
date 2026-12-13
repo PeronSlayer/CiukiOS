@@ -3768,3 +3768,56 @@ reports zero unclassified/stale entries; generated schema and API checks
 pass. The full H1 NT-device fixture compiles/links only. LSan, i386 runtime
 and original-disc qualification remain lead-owned; exact commands and
 per-gate evidence are in the Round 24 report.
+
+## Round 25: preserve optical completion status (2026-12-13)
+
+Research and implementation decision, recorded before code after
+`date --iso-8601=seconds` returned `2026-12-13T15:38:11+01:00`:
+
+- [ReactOS cdrom/ioctl.c, RequestValidateGetConfiguration](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c)
+  returns STATUS_INVALID_BUFFER_SIZE for output lengths above 65535.
+  Add its missing completion mapping (C0000206 / error 1784).
+- [Microsoft classpnp, ClassInterpretSenseInfo](https://raw.githubusercontent.com/microsoft/Windows-driver-samples/main/storage/class/classpnp/src/class.c)
+  and [ReactOS cdrom/sense.c, SenseInfoInterpretBySenseKey](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/sense.c)
+  map medium errors to STATUS_DEVICE_DATA_ERROR (C000009C), including
+  unrecovered reads and medium CRC/ECC errors. An aborted command, including
+  an interface CRC/parity sense, maps to STATUS_IO_DEVICE_ERROR (C0000185).
+  Preserve the native sense-derived status in each active operation, clear
+  it before every packet, and use it at class/ReadFile completion. A reverse
+  Win32 mapping cannot distinguish DEVICE_DATA_ERROR from CRC_ERROR.
+- [Wine 10.0's status table](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/error.h)
+  maps both C000009C and C000003F to ERROR_CRC (23), and C0000185 to
+  ERROR_IO_DEVICE (1117). Update both KERNEL32 completion decoders and the
+  exported RtlNtStatusToDosError surface for these statuses and C0000206.
+- [Microsoft SCSI_PASS_THROUGH](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ns-ntddscsi-_scsi_pass_through)
+  and [Wine 10.0 cdrom.c, CDROM_ScsiPassThrough/Direct](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/cdrom.c)
+  keep the target's SCSI status and sense separate from transport completion.
+  Preserve successful SPTI completion with ScsiStatus=2 and the drive's sense
+  for READ(10)/READ CD CHECK CONDITION; do not apply class-read translation
+  to raw SPTI.
+
+Sources consulted: Microsoft upstream main, ReactOS master (including later
+Microsoft-derived class code), Wine tag wine-10.0 and Microsoft Learn.
+These establish the requested XP-compatible interface behavior; no XP
+binary was executed. The Windows 98 Resource Kit does not define NT optical
+completion statuses. Tests use synthetic sense/packets only. No public ABI,
+security policy, disc data or authentication decision changes are required.
+
+Round 25 host evidence: seven regression invocations compile against
+unchanged fa463ae56 production sources and fail at runtime there, then pass
+with the corrections. Three preservation controls pass on both revisions,
+including buffered/direct SPTI READ(10)/READ CD sense and aborted-command
+CRC completion. The device/CD, shared decoder, exported RTL translation,
+KERNEL32, ATA/ATAPI, diagnostics, trace, records, security, policy, WNASPI32
+and loader gates pass within the sandbox's execution limits. The ABI oracle
+passes 5,589 checks; strict i686 COFF/ELF compilation passes and nm reports
+113 strong SDK symbols without duplicates. Two new protocol comments are
+classified as reference vocabulary; layout classification has zero stale or
+unclassified hits. Schema/API regeneration and checks pass without changes.
+
+LSan and i386/H1 execution remain outside-sandbox qualifications. The
+kernel-loader suite additionally reaches a 32-bit Watcom compiler forbidden
+by seccomp (SIGSYS); its final sandbox rerun skips that fixture, with the
+full outside-sandbox rerun recorded in `build/codex/safedisc-report.md`.
+No QEMU, systemd scope, OS image build, git write or dev_diary edit was
+performed. Host packets do not establish original-disc authentication.

@@ -37,8 +37,17 @@ static _Thread_local DWORD last_error;
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD e) { last_error = e; }
 int k32_status(int32_t s) { if (!s) return 1; SetLastError(87); return 0; }
-void *k32_alloc(DWORD n) { return calloc(1, n); }
-void k32_free(void *p, DWORD n) { (void)n; free(p); }
+/* H0 SPTI uses a low-address capture: VirtualQuery's public x86 record cannot
+ * describe a 64-bit malloc address. Other fixture allocations use ASan's heap. */
+static _Alignas(16) uint8_t low_capture[8192];
+static unsigned use_low_capture __attribute__((unused)), low_capture_busy;
+void *k32_alloc(DWORD n) {
+  if(use_low_capture){CHECK(!low_capture_busy&&n<=sizeof(low_capture));low_capture_busy=1;return low_capture;}
+  return calloc(1, n);
+}
+void k32_free(void *p, DWORD n) {
+  (void)n;if(p==low_capture){CHECK(low_capture_busy);low_capture_busy=0;}else free(p);
+}
 static unsigned events_set;
 static OVERLAPPED *completion_observer;
 static DWORD observed_status __attribute__((unused)), observed_bytes __attribute__((unused));
@@ -155,6 +164,7 @@ static unsigned opens, live, devctls;
 static struct {
   int admin, transport_error;
   unsigned packets, refused, slot_packets[16], pregap_reads, bad_answers, written, last_direction, last_timeout, last_bytes;
+  unsigned read_sense_key, read_sense_asc, read_sense_ascq;
   uint8_t out[4096];
 } model;
 static int fd_index(int32_t fd) { return fd >= FD0 && fd < FD0 + FDS && fds[fd - FD0] ? fd - FD0 : -1; }
@@ -199,6 +209,8 @@ static int scsi(struct ciuki_media_cd_scsi *r) {
   if (model.transport_error) return -EIO;
   model.packets++; model.slot_packets[r->slot]++;
   r->status = CIUKI_CD_SCSI_GOOD; r->sense_bytes = 0; r->done = 0; r->overrun = 0; r->generation = 1;
+  if ((c[0] == 0x28 || c[0] == 0xbe) && model.read_sense_key)
+    return check_condition(r, model.read_sense_key, model.read_sense_asc, model.read_sense_ascq, 0);
   switch (c[0]) {
   case 0x00: case 0x1e: return 0;
   case 0x12: {

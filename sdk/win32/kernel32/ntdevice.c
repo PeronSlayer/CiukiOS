@@ -162,13 +162,13 @@ static void cursor_put(struct nd_cursor *c) {
 }
 /* An active operation pins both the shared cursor and native file object.
  * No table lock spans disk I/O or a wait for another cursor operation. */
-struct nd_operation { struct nd_cursor *cursor; int fd; };
+struct nd_operation { struct nd_cursor *cursor; int fd; DWORD sense_status; };
 static DWORD operation_get(int fd, struct nd_operation *op) {
   table_lock();
   if (fd < 0 || nd_fd[fd].kind != ND_CDROM) { table_unlock(); return 6; }
   int32_t copy = gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_DUPFD_CLOEXEC, 0, 0);
   if (copy < 0) { table_unlock(); return copy == -EMFILE || copy == -ENFILE ? 4 : copy == -ENOMEM ? 8 : 6; }
-  op->fd = copy; op->cursor = nd_fd[fd].cursor;
+  op->fd = copy; op->cursor = nd_fd[fd].cursor; op->sense_status = 0;
   __atomic_add_fetch(&op->cursor->refs, 1, __ATOMIC_RELAXED);
   table_unlock();
   return 0;
@@ -391,6 +391,15 @@ static BOOL finish_status(OVERLAPPED *ov, DWORD *done, DWORD error, DWORD status
 static BOOL finish(OVERLAPPED *ov, DWORD *done, DWORD error, DWORD bytes) {
   return finish_status(ov,done,error,k32_device_status(error),error ? 0 : bytes);
 }
+/* ClassInterpretSenseInfo chooses the native status before Win32 translation.
+ * ERROR_CRC alone cannot distinguish DEVICE_DATA_ERROR from CRC_ERROR. Keep
+ * the packet's status request-local, and ignore it if the class overrides the
+ * error (or succeeds after an optional/unsupported command). */
+static BOOL cd_finish(struct nd_operation *op, OVERLAPPED *ov, DWORD *done, DWORD error, DWORD bytes) {
+  DWORD status = error && op->sense_status && error == k32_io_error(op->sense_status)
+    ? op->sense_status : k32_device_status(error);
+  return finish_status(ov, done, error, status, error ? 0 : bytes);
+}
 /* fx-safedisc round 6: every request in a traced process: the code, the
  * command, the buffer sizes, the error and the answer value this layer
  * wrote (none: ffffffff with written 0). R17: a second record,
@@ -549,15 +558,16 @@ static DWORD cd_error(int32_t e) {
          e == -EOPNOTSUPP || e == -ENOTTY || e == -ENOSYS ? 1 : e == -ENXIO ? 1112 : e == -EAGAIN ? 1110 :
          e == -ENOMEM ? 8 : e == -ENODEV ? 55 : 1117;
 }
-static DWORD cd_sense(const struct ciuki_media_cd_scsi *r) {
-  if (r->sense_bytes < 14 || (r->sense[0] & 0x7e) != 0x70) return 1117;
+static DWORD cd_sense_status(const struct ciuki_media_cd_scsi *r) {
+  if (r->sense_bytes < 14 || (r->sense[0] & 0x7e) != 0x70) return 0xc0000185u;
   unsigned key = r->sense[2] & 15, asc = r->sense[12];
-  if (key == 2) return asc == 0x3a ? 1112 : 21;
-  if (key == 3) return 23; /* ERROR_CRC: never turn mastered read errors into data */
-  if (key == 5) return asc == 0x21 ? 27 : asc == 0x20 ? 1 : 87;
-  if (key == 6) return asc == 0x28 ? 1110 : 1117;
-  if (key == 7) return 19;
-  return 1117;
+  if (key == 2) return asc == 0x3a ? 0xc0000013u : 0xc00000a3u;
+  if (key == 3) return 0xc000009cu; /* medium read/CRC error: DEVICE_DATA_ERROR */
+  if (key == 5) return asc == 0x21 ? 0xc0000015u : asc == 0x20 ? 0xc0000010u : 0xc000000du;
+  if (key == 6) return asc == 0x28 ? 0x8000001cu : 0xc0000185u;
+  if (key == 7) return 0xc00000a2u;
+  /* Hardware/aborted command (including interface CRC/parity): IO_DEVICE_ERROR. */
+  return 0xc0000185u;
 }
 #ifdef W32_HOST_MODEL
 /* H0's host pointers may exceed 32 bits. Model only the copied-user-buffer
@@ -570,6 +580,7 @@ static DWORD cd_packet_policy(struct nd_operation *op, const uint8_t cdb[12], vo
   struct ciuki_media_cd_scsi r = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(r), .slot = op->cursor->slot,
     .cdb_length = 12, .buffer = (uint32_t)(uintptr_t)buffer, .buffer_bytes = bytes, .direction = direction,.reserved=policy};
   nd_copy(r.cdb, cdb, 12);
+  op->sense_status = 0;
   int32_t e;
 #ifdef W32_HOST_MODEL
   if (k32_ntdev_host_class_packet) e = k32_ntdev_host_class_packet(op->fd, &r, buffer);
@@ -579,7 +590,10 @@ static DWORD cd_packet_policy(struct nd_operation *op, const uint8_t cdb[12], vo
     e = media_ctl(op->fd, MEDIA_CD_CLASS_PACKET, &r, sizeof(r));
   if (done) *done = 0;
   if (e) return cd_error(e);
-  if (r.status == CIUKI_CD_SCSI_CHECK_CONDITION) return cd_sense(&r);
+  if (r.status == CIUKI_CD_SCSI_CHECK_CONDITION) {
+    op->sense_status = cd_sense_status(&r);
+    return k32_io_error(op->sense_status);
+  }
   if (r.status != CIUKI_CD_SCSI_GOOD || r.done > bytes || r.overrun) return 1117;
   if (done) *done = r.done;
   if (generation) *generation = r.generation;
@@ -650,7 +664,7 @@ static DWORD cd_feature(struct nd_operation *op, uint16_t feature, uint8_t data[
 static uint8_t cd_mmc[ND_SLOTS]; /* 0 unknown, 1 pre-MMC, 2 MMC */
 static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
   DWORD error = output_bytes(out, out_size, 40);
-  if (error) return finish(ov, done, error, 0);
+  if (error) return cd_finish(op, ov, done, error, 0);
   uint8_t feature[16] = {0}; uint32_t n;
   unsigned capability = __atomic_load_n(&cd_mmc[op->cursor->slot], __ATOMIC_ACQUIRE);
   if (!capability) {
@@ -661,13 +675,13 @@ static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, D
       if (error != 1110 || retry == 4) break; /* insertion UNIT ATTENTION */
     }
     capability = !error ? 2 : error == 1 || error == 87 ? 1 : 0;
-    if (!capability) return finish(ov, done, error, 0);
+    if (!capability) return cd_finish(op, ov, done, error, 0);
     __atomic_store_n(&cd_mmc[op->cursor->slot], capability, __ATOMIC_RELEASE);
   }
   int mmc = capability == 2;
   uint32_t need = mmc ? 72 : 40;
   error = output_bytes(out, out_size, need);
-  if (error) return finish(ov, done, error, 0);
+  if (error) return cd_finish(op, ov, done, error, 0);
   uint8_t media[72] = {0}, geometry[32] = {0}, tur[12] = {0};
   int ready = !cd_packet(op, tur, 0, 0, 0, 0), writable = 0;
   if (ready) {
@@ -696,7 +710,7 @@ static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, D
     wr32(entry + 28, (i ? 8u : 4u) | (ready && i == (unsigned)writable ? 0x80000000u : 0));
   }
   nd_copy(out, media, need);
-  return finish(ov, done, 0, need);
+  return cd_finish(op, ov, done, 0, need);
 }
 #include "ntdevice_cd.h"
 /* No content is interpreted on successful TOC/configuration reads: MMC
@@ -705,8 +719,8 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
   uint8_t cdb[12] = {0}, data[160] = {0};
   uint32_t n = 0, need = 0; DWORD error;
   unsigned access = (code >> 14) & 3;
-  if ((access & 1) && !op->cursor->readable) return finish(ov, done, 5, 0);
-  if ((access & 2) && !op->cursor->writable) return finish(ov, done, 5, 0);
+  if ((access & 1) && !op->cursor->readable) return cd_finish(op, ov, done, 5, 0);
+  if ((access & 2) && !op->cursor->writable) return cd_finish(op, ov, done, 5, 0);
   /* XP accepts the legacy CD and disk aliases at the same class device. */
   switch(code){
   case 0x74800u:code=STORAGE_VERIFY;break;
@@ -716,11 +730,11 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
   }
   switch (code) {
   case CD_VERIFY: case STORAGE_VERIFY: case STORAGE_VERIFY2: {
-    if (out_size && (error = output_bytes(out, out_size, 4))) return finish(ov, done, error, 0);
+    if (out_size && (error = output_bytes(out, out_size, 4))) return cd_finish(op, ov, done, error, 0);
     uint32_t generation = 0;
     error = cd_packet(op, cdb, 0, 0, 0, &generation);
     if (!error && out_size) wr32(out, generation);
-    return finish(ov, done, error, out_size ? 4 : 0);
+    return cd_finish(op, ov, done, error, out_size ? 4 : 0);
   }
   case CD_TOC: case CD_LAST_SESSION: case CD_TOC_EX: {
     cdb[0] = 0x43;
@@ -728,55 +742,55 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
     if (code == CD_TOC) { need = 804; cdb[1] = 2; allocation = 804; }
     else if (code == CD_LAST_SESSION) { need = 12; cdb[2] = 1; allocation = 12; }
     else {
-      if (in_size < 4) return finish(ov, done, 24, 0); /* class STATUS_INFO_LENGTH_MISMATCH */
-      error = input_bytes(in, in_size, 4); if (error) return finish(ov, done, error, 0);
+      if (in_size < 4) return cd_finish(op, ov, done, 24, 0); /* class STATUS_INFO_LENGTH_MISMATCH */
+      error = input_bytes(in, in_size, 4); if (error) return cd_finish(op, ov, done, error, 0);
       uint8_t query[4]; nd_copy(query, in, 4);
       unsigned format = query[0] & 15;
       if ((query[0] & 0x70) || query[2] || query[3] || format > 5 ||
           ((format == 1 || format == 3 || format == 4) && query[1]) || out_size > 65535)
-        return finish(ov, done, 87, 0);
+        return cd_finish(op, ov, done, 87, 0);
       cdb[1] = query[0] & 0x80 ? 2 : 0; cdb[2] = (uint8_t)format; cdb[6] = query[1]; need = 2;
     }
-    error = output_bytes(out, out_size, need); if (error) return finish(ov, done, error, 0);
-    error = output_bytes(out, out_size, allocation); if (error) return finish(ov, done, error, 0);
+    error = output_bytes(out, out_size, need); if (error) return cd_finish(op, ov, done, error, 0);
+    error = output_bytes(out, out_size, allocation); if (error) return cd_finish(op, ov, done, error, 0);
     put_be16(cdb + 7, allocation);
     error = cd_packet(op, cdb, out, allocation, &n, 0);
     if (!error && n < 2) error = 1117;
     if (!error && n > be16(out) + 2) n = be16(out) + 2;
-    return finish(ov, done, error, n);
+    return cd_finish(op, ov, done, error, n);
   }
   case CD_CONFIGURATION: {
-    if (out_size > 65535) return finish(ov, done, 1784, 0); /* STATUS_INVALID_BUFFER_SIZE */
-    if (in_size != 16) return finish(ov, done, 24, 0); /* STATUS_INFO_LENGTH_MISMATCH */
-    error = input_bytes(in, in_size, 16); if (error) return finish(ov, done, error, 0);
+    if (out_size > 65535) return cd_finish(op, ov, done, 1784, 0); /* STATUS_INVALID_BUFFER_SIZE */
+    if (in_size != 16) return cd_finish(op, ov, done, 24, 0); /* STATUS_INFO_LENGTH_MISMATCH */
+    error = input_bytes(in, in_size, 16); if (error) return cd_finish(op, ov, done, error, 0);
     uint8_t q[16]; nd_copy(q, in, 16);
     if (rd32(q) > 65535 || rd32(q + 4) > 2 || rd32(q + 8) || rd32(q + 12))
-      return finish(ov, done, 87, 0);
-    error = output_bytes(out, out_size, 8); if (error) return finish(ov, done, error, 0);
-    if (IsBadWritePtr(out, out_size)) return finish(ov, done, 998, 0);
+      return cd_finish(op, ov, done, 87, 0);
+    error = output_bytes(out, out_size, 8); if (error) return cd_finish(op, ov, done, error, 0);
+    if (IsBadWritePtr(out, out_size)) return cd_finish(op, ov, done, 998, 0);
     cdb[0] = 0x46; cdb[1] = (uint8_t)rd32(q + 4); put_be16(cdb + 2, rd32(q)); put_be16(cdb + 7, out_size);
     error = cd_packet(op, cdb, out, out_size, &n, 0);
     if (!error && n < 8) error = 1117;
-    return finish(ov, done, error, n);
+    return cd_finish(op, ov, done, error, n);
   }
   case CD_RAW_READ: {
-    if (in_size < 16) return finish(ov, done, 122, 0); /* class STATUS_BUFFER_TOO_SMALL */
-    error = input_bytes(in, in_size, 16); if (error) return finish(ov, done, error, 0);
+    if (in_size < 16) return cd_finish(op, ov, done, 122, 0); /* class STATUS_BUFFER_TOO_SMALL */
+    error = input_bytes(in, in_size, 16); if (error) return cd_finish(op, ov, done, error, 0);
     uint8_t q[16]; nd_copy(q, in, 16);
     uint64_t offset = (uint64_t)rd32(q + 4) << 32 | rd32(q);
     uint32_t sectors = rd32(q + 8), mode = rd32(q + 12);
     if ((offset & 2047) || offset / 2048 > UINT32_MAX || !sectors || mode > 2 ||
         sectors > UINT32_MAX / 2352 || sectors > (uint64_t)UINT32_MAX + 1 - offset / 2048)
-      return finish(ov, done, 87, 0);
+      return cd_finish(op, ov, done, 87, 0);
     need = sectors * 2352;
     /* The class driver reports invalid parameter for an undersized raw MDL. */
-    if (out_size < need) return finish(ov, done, 87, 0);
-    error = output_bytes(out, out_size, need); if (error) return finish(ov, done, error, 0);
+    if (out_size < need) return cd_finish(op, ov, done, 87, 0);
+    error = output_bytes(out, out_size, need); if (error) return cd_finish(op, ov, done, error, 0);
     uint64_t capacity;
     error = cd_raw_capacity(op, &capacity);
-    if (error) return finish(ov, done, error, 0);
+    if (error) return cd_finish(op, ov, done, error, 0);
     if (offset > capacity || (uint64_t)sectors * 2048 > capacity - offset)
-      return finish(ov, done, 87, 0);
+      return cd_finish(op, ov, done, 87, 0);
     uint32_t moved = 0, lba = (uint32_t)(offset / 2048);
     while (sectors) {
       uint32_t count = sectors > CIUKI_CD_SCSI_MAX_BYTES / 2352 ? CIUKI_CD_SCSI_MAX_BYTES / 2352 : sectors;
@@ -785,53 +799,53 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
       put_be32(cdb + 2, lba); cdb[6] = (uint8_t)(count >> 16); put_be16(cdb + 7, count);
       error = cd_packet(op, cdb, (uint8_t *)out + moved, count * 2352, &n, 0);
       if (!error && n != count * 2352) error = 1117;
-      if (error) return finish(ov, done, error, 0);
+      if (error) return cd_finish(op, ov, done, error, 0);
       moved += n; sectors -= count; lba += count;
     }
-    return finish(ov, done, 0, moved);
+    return cd_finish(op, ov, done, 0, moved);
   }
   case STORAGE_MEDIA_TYPES_EX:
     return cd_media_types(op, out, out_size, done, ov);
   case CD_GEOMETRY: case DISK_GEOMETRY: case CD_GEOMETRY_EX: case DISK_GEOMETRY_EX:
   case STORAGE_MEDIA_TYPES: {
     need = code == CD_GEOMETRY_EX || code == DISK_GEOMETRY_EX ? 32 : 24;
-    error = output_bytes(out, out_size, need); if (error) return finish(ov, done, error, 0);
+    error = output_bytes(out, out_size, need); if (error) return cd_finish(op, ov, done, error, 0);
     uint64_t size;
     error = cd_capacity(op, &size, data);
-    if (error) return finish(ov, done, error, 0);
+    if (error) return cd_finish(op, ov, done, error, 0);
     nd_copy(out, data, need);
-    return finish(ov, done, 0, need);
+    return cd_finish(op, ov, done, 0, need);
   }
   case STORAGE_NUMBER: {
-    error = output_bytes(out, out_size, 12); if (error) return finish(ov, done, error, 0);
+    error = output_bytes(out, out_size, 12); if (error) return cd_finish(op, ov, done, error, 0);
     unsigned number = 0;
     for (unsigned slot = 0; slot < op->cursor->slot; slot++) {
       struct ciuki_media_cd_state state = {.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(state),.slot=slot};
       if (!media_ctl(op->fd, MEDIA_CD_STATE, &state, sizeof(state)) && state.present) number++;
     }
     wr32(data, 2); wr32(data + 4, number); wr32(data + 8, UINT32_MAX);
-    nd_copy(out, data, 12); return finish(ov, done, 0, 12);
+    nd_copy(out, data, 12); return cd_finish(op, ov, done, 0, 12);
   }
   case STORAGE_PROPERTY: {
-    error = input_bytes(in, in_size, 12); if (error) return finish(ov, done, error, 0);
+    error = input_bytes(in, in_size, 12); if (error) return cd_finish(op, ov, done, error, 0);
     uint32_t property = rd32(in), query = rd32((uint8_t *)in + 4);
-    if (property > 2 || query > 1) return finish(ov, done, 50, 0);
+    if (property > 2 || query > 1) return cd_finish(op, ov, done, 50, 0);
     if(property==2)return cd_device_ids(op,query,out,out_size,done,ov);
-    if (query == 1) return finish(ov, done, 0, 0); /* PropertyExistsQuery */
-    error = output_bytes(out, out_size, 8); if (error) return finish(ov, done, error, 0);
+    if (query == 1) return cd_finish(op, ov, done, 0, 0); /* PropertyExistsQuery */
+    error = output_bytes(out, out_size, 8); if (error) return cd_finish(op, ov, done, error, 0);
     if (property == 1) {
       need = 32; wr32(data, need); wr32(data + 4, need); wr32(data + 8, CIUKI_CD_SCSI_MAX_BYTES);
       wr32(data + 12, CIUKI_CD_SCSI_MAX_BYTES / 4096 + 1);
       struct ciuki_media_cd_info info = {.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(info),.slot=op->cursor->slot};
       int e = media_ctl(op->fd, MEDIA_CD_INFO, &info, sizeof(info));
-      if (e) return finish(ov, done, cd_error(e), 0);
+      if (e) return cd_finish(op, ov, done, cd_error(e), 0);
       data[20] = !(info.capabilities & CIUKI_CD_CAP_PACKET_DMA);
       data[24] = 2; /* BusTypeAtapi, live kernel block-read mode above */
     } else {
       uint8_t inquiry[36] = {0}; cdb[0] = 0x12; cdb[4] = sizeof(inquiry);
       error = cd_packet(op, cdb, inquiry, sizeof(inquiry), &n, 0);
       if (!error && n < 36) error = 1117;
-      if (error) return finish(ov, done, error, 0);
+      if (error) return cd_finish(op, ov, done, error, 0);
       need = 36; data[8] = inquiry[0] & 31; data[9] = inquiry[1] & 0x7f;
       data[10] = (inquiry[1] >> 7) & 1; data[11] = (inquiry[7] >> 1) & 1; wr32(data + 28, 2);
       wr32(data + 32, 36); nd_copy(data + need, inquiry, 36); need += 36;
@@ -843,21 +857,21 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
       wr32(data, 40); wr32(data + 4, need); /* Version = sizeof XP STORAGE_DEVICE_DESCRIPTOR */
     }
     if (need > out_size) need = out_size;
-    error = output_bytes(out, out_size, need); if (error) return finish(ov, done, error, 0);
-    nd_copy(out, data, need); return finish(ov, done, 0, need);
+    error = output_bytes(out, out_size, need); if (error) return cd_finish(op, ov, done, error, 0);
+    nd_copy(out, data, need); return cd_finish(op, ov, done, 0, need);
   }
   case STORAGE_REMOVAL: case 0x24804u: {
-    if (in_size < 1) return finish(ov, done, 24, 0);
-    error = input_bytes(in, in_size, 1); if (error) return finish(ov, done, error, 0);
+    if (in_size < 1) return cd_finish(op, ov, done, 24, 0);
+    error = input_bytes(in, in_size, 1); if (error) return cd_finish(op, ov, done, error, 0);
     struct ciuki_media_cd_tray r = {.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(r),.slot=op->cursor->slot,
                                    .action=*(uint8_t *)in ? 1u : 0u};
     int e=media_ctl(op->fd,MEDIA_CD_REMOVAL,&r,sizeof(r));
-    return finish(ov, done, e ? cd_error(e) : 0, 0);
+    return cd_finish(op, ov, done, e ? cd_error(e) : 0, 0);
   }
   default: {
     BOOL handled;
     BOOL ok=cd_extended_ioctl(op,code,in,in_size,out,out_size,done,ov,&handled);
-    return handled ? ok : finish(ov,done,ND_ERROR_INVALID_FUNCTION,0);
+    return handled ? ok : cd_finish(op, ov,done,ND_ERROR_INVALID_FUNCTION,0);
   }
   }
 }
@@ -882,9 +896,9 @@ BOOL k32_ntdev_seek(HANDLE h, int64_t distance, uint64_t *result, DWORD method) 
 }
 static BOOL cd_read(struct nd_operation *op, void *buffer, DWORD bytes, DWORD *done, OVERLAPPED *ov) {
   struct nd_cursor *c = op->cursor;
-  if (!c->readable) return finish(ov, done, 5, 0);
-  if ((!done && !ov) || (c->overlapped && !ov) || (bytes & 2047) || (!buffer && bytes)) return finish(ov, done, 87, 0);
-  if (bytes && IsBadWritePtr(buffer, bytes)) return finish(ov, done, 998, 0);
+  if (!c->readable) return cd_finish(op, ov, done, 5, 0);
+  if ((!done && !ov) || (c->overlapped && !ov) || (bytes & 2047) || (!buffer && bytes)) return cd_finish(op, ov, done, 87, 0);
+  if (bytes && IsBadWritePtr(buffer, bytes)) return cd_finish(op, ov, done, 998, 0);
   cursor_lock(c);
   uint64_t offset = ov ? (uint64_t)ov->offset_high << 32 | ov->offset : c->position;
   DWORD error = 0; uint32_t moved = 0;
@@ -901,7 +915,7 @@ static BOOL cd_read(struct nd_operation *op, void *buffer, DWORD bytes, DWORD *d
    * file objects. OVERLAPPED.Offset is input, not a returned cursor. */
   if (!error && !c->overlapped) c->position = offset + moved;
   __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
-  return finish(ov, done, error, moved);
+  return cd_finish(op, ov, done, error, moved);
 }
 BOOL k32_ntdev_rw(HANDLE h, void *buffer, DWORD bytes, DWORD *done, OVERLAPPED *ov, int write) {
   int fd = fd_of(h);

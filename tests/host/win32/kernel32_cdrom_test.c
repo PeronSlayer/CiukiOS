@@ -9,7 +9,7 @@ BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
 extern int k32_native_inheritable(HANDLE);
 static int r22_packet(struct ciuki_media_cd_scsi *, void *);
 static unsigned cd_packets, cd_reads, cd_raw, cd_toc, cd_config;
-static unsigned sense_key, sense_asc, short_reply, overrun_reply, wrong_block;
+static unsigned sense_key, sense_asc, sense_ascq, sense_opcode, short_reply, overrun_reply, wrong_block;
 static int native_failure;
 static unsigned adapter_dma, legacy_drive, writable_medium, empty_tray;
 static unsigned close_on_packet, close_opcode, operation_was_pinned;
@@ -35,7 +35,8 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   }
   if(native_failure)return native_failure;
   if(empty_tray && (r->cdb[0]==0 || r->cdb[0]==0x25))return check_condition(r,2,0x3a,0,0);
-  if(sense_key)return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,0,0);
+  if(sense_key && (!sense_opcode || sense_opcode==r->cdb[0]))
+    return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,(uint8_t)sense_ascq,0);
   r->generation=9;r->done=0;r->status=0;r->overrun=overrun_reply;
   uint8_t *o=buffer;const uint8_t *c=r->cdb;
   switch(c[0]){
@@ -422,7 +423,9 @@ static void r21_case(const char *name) {
 #include "kernel32_cdrom_r22_test.inc"
 #include "kernel32_cdrom_r23_test.inc"
 #include "kernel32_cdrom_r24_test.inc"
+#include "kernel32_cdrom_r25_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r25")){r25_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r24")){r24_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r23")){r23_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r22")){if(!strcmp(argv[2],"edges"))r22_edges();else r22_case(argv[2]);return 0;}

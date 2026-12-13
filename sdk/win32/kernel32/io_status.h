@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Private optical/device completion mappings. Interface values: NTSTATUS,
- * Wine 10.0 dlls/ntdll/error.h; see fx-safedisc Round 24. LGPL-2.1-or-later. */
+ * Wine 10.0 dlls/ntdll/error.h; see fx-safedisc Rounds 24-25. LGPL-2.1-or-later. */
 #ifndef K32_IO_STATUS_H
 #define K32_IO_STATUS_H
 #include <stdint.h>
@@ -25,7 +25,8 @@
   X(998,  0xc0000005u) /* ACCESS_VIOLATION */ \
   X(1110, 0x8000001cu) /* MEDIA_CHANGED */ \
   X(1112, 0xc0000013u) /* NO_MEDIA_IN_DEVICE */ \
-  X(1117, 0xc0000185u) /* IO_DEVICE_ERROR */
+  X(1117, 0xc0000185u) /* IO_DEVICE_ERROR */ \
+  X(1784, 0xc0000206u) /* INVALID_BUFFER_SIZE */
 static inline uint32_t k32_device_status(uint32_t error) {
   switch (error) {
   case 0: return 0;
@@ -40,6 +41,7 @@ static inline uint32_t k32_io_error(uintptr_t status) {
   if ((status & 0xffff0000u) == 0xc0070000u) return (uint32_t)status & 0xffffu;
   switch (status) {
   case 0: return 0;
+  case 0xc000009cu: return 23; /* DEVICE_DATA_ERROR also maps to ERROR_CRC */
 #define K32_ERROR_ROW(e,s) case s: return e;
   K32_DEVICE_STATUS_ROWS(K32_ERROR_ROW)
 #undef K32_ERROR_ROW

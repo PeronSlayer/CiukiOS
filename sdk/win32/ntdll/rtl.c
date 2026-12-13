@@ -147,10 +147,14 @@ ULONG W32API RtlNtStatusToDosError(NTSTATUS s) {
     case (NTSTATUS)0xc0000033: return 123;
     case (NTSTATUS)0xc000003a: return 3;
     case (NTSTATUS)0xc000003b: return 161;
+    case (NTSTATUS)0xc000003f: return 23;
+    case (NTSTATUS)0xc000009c: return 23;
     case (NTSTATUS)0xc00000bb: return 50;
     case (NTSTATUS)0xc00000f1: return 87;
     case (NTSTATUS)0xc00000f2: return 87;
     case (NTSTATUS)0xc000017c: return 1018;
+    case (NTSTATUS)0xc0000185: return 1117;
+    case (NTSTATUS)0xc0000206: return 1784;
     case (NTSTATUS)0xc0000018: return 487;
     case (NTSTATUS)0xc0000022: return 5;
     case (NTSTATUS)0xc0000034: return 2;

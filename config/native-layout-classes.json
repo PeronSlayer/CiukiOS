@@ -41745,6 +41745,11 @@
     ],
     "sdk/win32/kernel32/ntdevice.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Optical completion and SCSI sense comments; command vocabulary, not an installed namespace operation.", "hits": [
+         ["fb5e28bae1316d8238cdf01a85fdab4099b723cc9dc0a6e6c0013b332ad0c378", [397]],
+         ["0c1a282d39fbde0a2ad500d27394d720738901f01c1b36d94693231b15eb6d24", [569]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["dafbdb05eb7209855c4c2f1da62346ab41f193e9608998353678b25e483f01a4", [945]],
          ["19d7fb490c95e52f0a8e82bbe035aca034d9b21850d4d0dd72f0aee346dbcb55", [923]],

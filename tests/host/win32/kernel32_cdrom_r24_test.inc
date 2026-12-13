@@ -46,7 +46,7 @@ static void r24_case(const char *name){
     r24_failure(0x24014,noaccess_page,1,out,4,998,0xc0000005u);
     const unsigned keys[]={2,3,5,6,7},asc[]={0x3a,0x11,0x21,0x28,0x27};
     const unsigned errors[]={1112,23,27,1110,19};
-    const unsigned statuses[]={0xc0000013u,0xc000003fu,0xc0000015u,0x8000001cu,0xc00000a2u};
+    const unsigned statuses[]={0xc0000013u,0xc000009cu,0xc0000015u,0x8000001cu,0xc00000a2u};
     for(unsigned i=0;i<5;i++){
       sense_key=keys[i];sense_asc=asc[i];r24_failure(0x24800,0,0,out,4,errors[i],statuses[i]);
     }

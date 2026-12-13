@@ -10,8 +10,9 @@ DWORD W32API WaitForSingleObject(HANDLE h,DWORD ms){(void)h;(void)ms;assert(0);r
 BOOL k32_overlapped_result(OVERLAPPED *,DWORD *,BOOL);
 int main(void){
   const unsigned statuses[]={0xc0000004u,0xc0000023u,0xc0000010u,0xc0000022u,
-    0xc000000du,0xc0000005u,0xc0000013u,0xc000003fu,0xc0000185u,0x80000005u,0xc007007au};
-  const unsigned errors[]={24,122,1,5,87,998,1112,23,1117,234,122};
+    0xc000000du,0xc0000005u,0xc0000013u,0xc000003fu,0xc0000185u,0x80000005u,0xc007007au,
+    0xc000009cu,0xc0000206u};
+  const unsigned errors[]={24,122,1,5,87,998,1112,23,1117,234,122,23,1784};
   for(unsigned i=0;i<sizeof(statuses)/sizeof(*statuses);i++){
     OVERLAPPED ov={.internal=statuses[i],.internal_high=i};DWORD n=0;
     assert(!k32_overlapped_result(&ov,&n,0)&&error==errors[i]&&n==i);
