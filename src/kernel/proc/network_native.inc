@@ -45,9 +45,16 @@ static int pn_path(struct px_namespace *s,struct px_node *cwd,const char *path,
     bool relative=cwd && cwd->network && path[0]!='/' && path[0]!='\\' && !(path[0] && path[1]==':');
     if(!unc && !mapped && !relative) return 0;
     int e=pn_identity(subject,id);
-    /* A trusted internal table has no session maps. Its local /mnt paths
-     * must keep working; an untrusted missing subject is never privileged. */
-    if(e) return subject==PX_KERNEL && !unc && !relative ? 0 : e;
+    /* Boot services (including Setup) have live credentials but no logon
+     * session or session drive maps. Let their drive spellings reach the
+     * local resolver and its normal object policy. UNC and network-relative
+     * paths still need a session; missing/revoked subjects still deny. */
+    if(e) {
+        const struct ciuki_credential *c=subject && subject!=PX_KERNEL &&
+            security_subject_live && security_subject_credential && security_subject_live(subject) ?
+            security_subject_credential(subject) : 0;
+        return !unc && !relative && (subject==PX_KERNEL || (c && !c->session_id)) ? 0 : e;
+    }
     int n=relative ? ksnprintf(display,NP_PATH,"%s/%s",cwd->network->display,path) : ksnprintf(display,NP_PATH,"%s",path);
     if(n<0 || (unsigned)n>=NP_PATH) return -ENAMETOOLONG;
     e=VFS_PROVIDER_IO(s->vfs,np_resolve(s->vfs->network,*id,display,out));

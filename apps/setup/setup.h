@@ -27,7 +27,6 @@ struct acct_io; /* apps/accounts/adapter.h: protected store I/O of the repair ta
 #define ST_BACKGROUND 0x0a3d62u        /* mockup wallpaper colour */
 #define ST_SIDEBAR 0x1b2a5au
 #define ST_PORTRAIT 132                /* sidebar portrait (nearest-neighbour from 256) */
-#define ST_LICENCES_MAX 256
 #define ST_TEXT_BYTES (256u * 1024u)   /* licence/report viewer buffer, allocated once */
 #define ST_FILE_BYTES (64u * 1024u)    /* answer file, INDEX.TXT, rescue copies */
 #define ST_REPORT_BYTES 8192u
@@ -90,9 +89,12 @@ struct st_host {
     int (*catalogue)(void *, struct st_size sizes[SETUP_COMP_COUNT]);
     int (*release)(void *, char *out, size_t cap);
     int (*read_file)(void *, const char *path, char *buf, size_t cap, size_t *length); /* -EFBIG: too big */
+    int (*file_status)(void *, const char *path); /* stat: 0 exists, negative errno otherwise */
     int (*write_file)(void *, const char *path, const char *buf, size_t length);      /* USB only */
     /* fx-testerlogs round 3: copy_file and make_dir (the raw dated rescue
      * copy's) are retired with st_rescue_copy; no unfiltered log export. */
+    /* names=NULL, cap=0 counts entries; otherwise returns the complete list
+     * or -EOVERFLOW, never a successful truncated inventory. */
     int (*list_dir)(void *, const char *path, char (*names)[64], unsigned cap);
     /* Runs /Programs/hwreport headless (--rescue --text-fd=3) and returns the
      * report text it produced (report_link.h). 0 with the text in buffer and
@@ -173,7 +175,7 @@ struct st_repair {
 
 struct st_hw_row { uint8_t mark; char name[20]; char text[200]; char shown[240]; };   /* fx-l10n: text stays English for the report, shown is the UI language */
 struct st_line { const char *text; uint8_t entry, font, mark; uint32_t ink; int y, h; };
-struct st_view { struct st_line lines[384]; unsigned count; int scroll, content, selected, dragging, grab; struct du_rect box; int id; };
+struct st_view { struct st_line local[384], *lines; unsigned count, capacity; int scroll, content, selected, dragging, grab; struct du_rect box; int id; };
 
 struct st_app {
     struct du_ui *ui;
@@ -211,7 +213,8 @@ struct st_app {
     int tz_chosen;                      /* G1: the user picked the zone (no locale default) */
     char clock_text[24]; int clock_edited; int64_t clock_shown;
     char status_line[96];
-    char licence_names[ST_LICENCES_MAX][64]; char licence_labels[ST_LICENCES_MAX][96]; unsigned licence_count;
+    char (*licence_names)[64], (*licence_labels)[96]; unsigned licence_count, licence_capacity;
+    struct st_line *licence_lines; /* inventory-sized storage for the licence page */
     struct st_view view;                    /* licence, summary, rescue, report lists */
     char pool[ST_POOL_BYTES]; size_t pool_used;
     struct du_textarea text; int text_ready; char text_title[96];

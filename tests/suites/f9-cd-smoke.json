@@ -1,8 +1,9 @@
 {
   "schema_version": 1,
   "image": "setup-cd",
-  "directive": "f9-01 (definition); f9-06 qualification runs it",
-  "runner_support": "pending: scripts/test/run.py has no case kind that boots an ISO with -boot d and attaches fixture disks instead of the canonical image; the lead or f9-06 adds kind 'setup-cd' with the semantics below",
+  "real_setup_suite": "f9-setup-real",
+  "directive": "f9-01 (definition); f9-06 qualification runs it; fx-setupcd real Setup regression",
+  "runner_support": "historical placeholder definitions need kind setup-cd; the executable real Setup gate is f9-setup-real (canonical runner kind setup-cd-real)",
   "media": {"iso": "build/f0/ciukios-setup.iso", "manifest": "build/f0/cd-manifest.json", "disk_manifest": "build/f0/build-manifest.json"},
   "prerequisites": ["f0-smoke"],
   "fixtures": {

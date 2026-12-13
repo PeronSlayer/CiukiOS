@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "directive": "fx-setupcd Round 2; real Setup normal boot from canonical ISO",
+  "prerequisites": [
+    "f0-smoke"
+  ],
+  "cases": [
+    {
+      "id": "setup-cd-real-qemu-desktop-2002",
+      "kind": "setup-cd-real",
+      "profile": "qemu-desktop-2002",
+      "timeout": 300,
+      "test_request": null,
+      "boot_menu": {
+        "wait_serial": "SELECT_READY",
+        "key": "N"
+      },
+      "expected": {
+        "serial_contains": [
+          "[storage] setup_mode=1 writable=0",
+          "[setup] media bound slot=2 system=C iso=D result=0",
+          "[supervisor] setup pid=",
+          "setup_capability=1",
+          "[setup] start version=1 design=640x480",
+          "[setup] source path=C:\\system\\licenses result=0",
+          "[setup] source path=D:\\CDMANIFE.JSN result=0",
+          "[setup] source path=C:\\SYSTEM\\RELEASE.JSON result=0",
+          "[setup] source_open path=/mnt/d/CDMANIFE.JSN result=0",
+          "[setup] source path=D:\\LICENSES\\INDEX.TXT result=0",
+          "[setup] answers path=D:\\SETUP.INF result=-2",
+          "[setup] mode=interactive answers=none hardware=supported"
+        ],
+        "serial_absent": [
+          "panic",
+          "[setup] status=stopped",
+          "[setup] media missing",
+          "[setup] refused",
+          "mode=placeholder",
+          "[setup] install disk="
+        ],
+        "screen": {
+          "reference": "tests/suites/fixtures/setup-welcome.json"
+        },
+        "disks_unchanged": [
+          0
+        ],
+        "settle_seconds": 3
+      },
+      "probe": "setup-cd-real",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296
+    }
+  ]
+}

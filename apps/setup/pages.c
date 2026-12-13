@@ -273,6 +273,7 @@ static void build_licence(struct st_app *a)
     int check = BTN_Y - 10 - 17;
     a->r[2] = (struct du_rect){CX, y, CW, check - 10 - y};
     st_view_reset(&a->view, ST_ID_VIEW, a->r[2]);
+    if(a->licence_lines) { a->view.lines=a->licence_lines;a->view.capacity=a->licence_capacity+16; }
     for (unsigned i = 0; i < sizeof(L_LINES) / sizeof(L_LINES[0]); i++) st_view_add(&a->view, _(L_LINES[i]), 0, F_UI, DU_INK, 0);
     st_view_add(&a->view, _(L_SOURCES), 0, F_UI, DU_INK, 0);
     st_view_add(&a->view, _(L_NOTICE), 0, F_UI, DU_INK, 0);
