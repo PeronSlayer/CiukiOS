@@ -200,7 +200,7 @@ static void packet_cdb(struct packet_fake *f)
         f->hang_packets--; f->hanging=true; f->hang_resets=f->disk.resets; f->status=0x80; return;
     }
     /* Media access per MMC (independent of the driver's deadline table). */
-    if (f->spinup_ms && (f->cdb[0]==0x28 || f->cdb[0]==0xbe || f->cdb[0]==0x43 || f->cdb[0]==0x25 ||
+    if (f->spinup_ms && (f->cdb[0]==0x28 || f->cdb[0]==0xa8 || f->cdb[0]==0xbe || f->cdb[0]==0x43 || f->cdb[0]==0x25 ||
                          f->cdb[0]==0x42 || f->cdb[0]==0x47 || f->cdb[0]==0x4b)) {
         f->busy_until=g_ticks+f->spinup_ms; f->spinup_ms=0;
     }
@@ -353,12 +353,12 @@ static void packet_cdb(struct packet_fake *f)
             f->bytes[6]=f->sub_track; f->bytes[7]=f->sub_index;
             packet_be32_put(f->bytes+8,f->sub_abs); packet_be32_put(f->bytes+12,f->sub_rel);
             f->phases[0]=16; f->phase_count=1; break;
-        case 0x28: {
+        case 0x28: case 0xa8: {
             /* fx-hlis5: READ(10) of up to 32 blocks (ISO 9660 runs); a
              * multi-block transfer uses DRQ phases of whole blocks within
              * the host's byte count limit, as drives do. */
             uint32_t lba=(uint32_t)f->cdb[2]<<24 | (uint32_t)f->cdb[3]<<16 | (uint32_t)f->cdb[4]<<8 | f->cdb[5];
-            uint32_t blocks=(uint32_t)f->cdb[7]<<8 | f->cdb[8];
+            uint32_t blocks=f->cdb[0]==0xa8 ? (uint32_t)f->cdb[6]<<24|(uint32_t)f->cdb[7]<<16|(uint32_t)f->cdb[8]<<8|f->cdb[9] : (uint32_t)f->cdb[7]<<8 | f->cdb[8];
             CHECK(blocks>=1 && blocks<=32);
             if (f->image) {
                 CHECK(lba<f->image_blocks && blocks<=f->image_blocks-lba);
@@ -485,6 +485,35 @@ static void test_packets(void)
     CHECK(atapi_ready(d)==-FS_EIO && !f.needs_start && f.packets==3 && f.cdb[0]==0x1b && f.cdb[4]==1);
     CHECK(!atapi_ready(d) && d->media==ATAPI_READY);
     puts("ATAPI production packets: PASS (12/16-byte identify, odd/short/multi-phase, canaries, sense, deadline, peer mutex/quarantine, ready/read/eject/start commands)");
+}
+static void test_packet_r28(const char *name)
+{
+    static uint8_t data[2048]; struct packet_fake f; uint32_t done;
+    packet_fresh(&f,12);f.responses=true;
+    struct ata_device *d=&f.disk.channel.devices[1];CHECK(!atapi_ready(d));
+    uint8_t read[12]={0x28,0,0,0,0,7,0,0,1};
+    if(!strcmp(name,"read12")){
+        read[0]=0xa8;read[8]=0;read[9]=1;f.spinup_ms=500;
+        capture_logs=true;captured_logs[0]=0;
+        CHECK(!atapi_packet(d,read,12,data,2048,&done)&&done==2048);
+        CHECK(strstr(captured_logs,"opcode=a8 address=7 bytes=2048 done=2048"));
+        CHECK(strstr(captured_logs,"result=0 key=00 asc=00 ascq=00 sense_valid=0"));
+    }else{
+        /* A previous real CHECK CONDITION poisons persistent drive sense. */
+        uint8_t bad[12]={0x12};f.check=true;f.sense_key=5;f.asc=0x24;f.ascq=0;
+        CHECK(atapi_packet(d,bad,12,0,0,&done)==-FS_EIO&&d->sense_key==5&&d->asc==0x24);
+        f.check=false;
+        if(!strcmp(name,"stale-sense"))f.hang_packets=1;
+        else {CHECK(!strcmp(name,"valid-sense"));f.check=true;f.sense_key=3;f.asc=0x11;f.ascq=5;f.spinup_ms=500;}
+        capture_logs=true;captured_logs[0]=0;
+        CHECK(atapi_packet(d,read,12,data,2048,&done)==-FS_EIO&&!done);
+        CHECK(strstr(captured_logs,"[optical] read-result")&&strstr(captured_logs,"opcode=28 address=7"));
+        if(!strcmp(name,"stale-sense")){
+            CHECK(strstr(captured_logs,"key=00 asc=00 ascq=00 sense_valid=0"));
+            CHECK(!strstr(captured_logs,"result=-5 key=05 asc=24"));
+        }else CHECK(strstr(captured_logs,"key=03 asc=11 ascq=05 sense_valid=1"));
+    }
+    capture_logs=false;printf("PASS R28 packet %s\n",name);
 }
 /* fx-hlautorun (beta-img13 trial): a READ(10) issued after the drive had
  * idled for two minutes stayed BSY past the 2 s ordinary deadline while the

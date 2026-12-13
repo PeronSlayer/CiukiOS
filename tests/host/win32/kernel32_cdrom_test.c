@@ -434,7 +434,9 @@ static void r21_case(const char *name) {
 #include "kernel32_cdrom_r25_test.inc"
 #include "kernel32_cdrom_r26_test.inc"
 #include "kernel32_cdrom_r27_test.inc"
+#include "kernel32_cdrom_r28_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r28")){r28_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r27")){r27_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r26")){r26_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r25")){r25_case(argv[2]);return 0;}

@@ -128,6 +128,12 @@ class Kernel32NtDeviceTests(unittest.TestCase):
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('PASS R27 '+case,result.stdout)
 
+        for case in ('raw-history','spti-history'):
+            with self.subTest(round=28,case=case):
+                result=subprocess.run([program,'r28',case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R28 '+case,result.stdout)
+
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""
         out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)

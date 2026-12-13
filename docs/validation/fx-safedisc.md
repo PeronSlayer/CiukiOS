@@ -3938,3 +3938,45 @@ execution remain explicitly unqualified in this sandbox. Exact commands,
 exclusions, source limitations and lead reruns are in
 `build/codex/safedisc-r27-report.md` and the appended Round 27 section of
 `build/codex/safedisc-report.md`. No original-disc startup result is claimed.
+
+## Round 28: request-specific optical diagnostics
+
+Design recorded before implementation: retain RAW_READ's byte offset and
+sector count from its validated local snapshot. Retain SPTI's opcode,
+requested/actual transfer lengths, SCSI status and fixed-format sense
+length/key/ASC/ASCQ from the local request and completion; never reread the
+caller's buffers for diagnostics. Keep Win32 completion and SCSI status
+separate: successful DeviceIoControl can carry CHECK CONDITION. Extend the
+existing closed scalar history grammar, keeping the 16-entry control tail
+and 4096-line dump budget. No protection or transport policy changes.
+
+Sources inspected: [Microsoft SCSI_PASS_THROUGH](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ns-ntddscsi-_scsi_pass_through)
+separates ScsiStatus, DataTransferLength and sense; [ReactOS DDK header](https://github.com/reactos/reactos/blob/master/sdk/include/psdk/ntddcdrm.h)
+defines RAW_READ_INFO's DiskOffset, SectorCount and TrackMode.
+[Linux v6.12 scsi_lib.c](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/scsi_lib.c),
+scsi_io_completion_action, normalizes the current command's sense and
+prints sense only when valid. [Linux v6.12 sr.c](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/sr.c)
+uses the command's sense buffer in sr_done; persistent drive state is not
+request sense evidence. CiukiOS currently logs persistent d->sense_key on
+any error, and omits READ(12) from its slow-packet selector.
+
+Decision: pass a stack-local sense observation through the checked packet
+and recovery wrapper, reset before each attempted request, and populate
+only for the terminal valid REQUEST SENSE. Transport failures report
+sense_valid=0 and zero sense scalars, without reusing EH-generated or old
+drive sense. Include opcode a8 in the existing slow-read selector. These
+records state observations only and change no retry, timeout or disc data.
+
+
+Round 28 evidence: both SDK history cases, the extended kernel history
+case and the three packet cases fail on unchanged 497490ff6 production
+sources and pass with this patch. ATA/ATAPI, available NT-device/KERNEL32/
+WNASPI32, diagnostics/core, trace, all 19 collector cases, ABI, canonical
+i686/frame-guard and both SDK COFF/ELF compilation pass. The generated
+schema and API reference are current. Six changed diagnostic vocabulary
+hits retain reference/SYSTEM classification; one stale fingerprint retires.
+The layout gate reports zero unclassified/stale hits. Public ABI/SDK
+headers and transport/protection answers are unchanged. Exact commands,
+results and mandatory outside-sandbox LSan/H1 reruns are in
+`build/codex/safedisc-r28-report.md`, also appended to the main SafeDisc
+report. Original-disc startup remains unqualified.

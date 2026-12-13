@@ -35,8 +35,13 @@ struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
  * or Secdrv result. All are scalar facts, with no user buffer contents. */
 #define DEVICE_KINDS 3u
 struct device_operation {
-    uint32_t kind,code,command,in,out,result,tid,handle,bytes,duration,answer,written,drive;
-    uint64_t ms,offset,file;
+    uint32_t kind,code,command,in,out,result,tid,handle,bytes,duration,answer,written;
+    /* Kind-specific scalar aliases keep the bounded dump below its kernel
+     * frame guard. CD controls use command/opcode, written/requested and
+     * answer/packed sense; file events retain their original fields. */
+    union { uint32_t drive; uint32_t sectors; };
+    uint64_t ms,offset;
+    union { uint64_t file; struct { uint32_t scsi_status, transferred; }; };
 };
 struct trace_ring {
     struct trace_snapshot *chunks[TRACE_CHUNKS];
@@ -328,6 +333,11 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
             w32_log("[win32] trace pid=%u event=optical-file tid=%u api=%s handle=%08x drive=%u file_id=%llu offset=%llu requested=%u bytes=%u result=%u ms=%u tick_ms=%llu",
                 p->pid,o->tid,o->command==W32_F_READ?"ReadFile":"SetFilePointer",o->handle,o->drive,
                 (unsigned long long)o->file,(unsigned long long)o->offset,o->in,o->bytes,o->result,o->duration,(unsigned long long)o->ms);
+        else if(o->kind==1 && (o->code==0x2403e || o->code==0x4d004 || o->code==0x4d014))
+            w32_log("[win32] trace pid=%u event=operation device=cdrom code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u offset=%llu sectors=%u requested=%u transferred=%u scsi_status=%08x sense_bytes=%u key=%02x asc=%02x ascq=%02x",
+                p->pid,o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms,o->tid,o->handle,o->bytes,o->duration,
+                (unsigned long long)o->offset,o->sectors,o->written,o->transferred,o->scsi_status,
+                o->answer>>24,(o->answer>>16)&15,(o->answer>>8)&255,o->answer&255);
         else
             w32_log("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u written=%u driver_value=%08x",
                 p->pid,o->kind==1?"cdrom":"secdrv",o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms,
@@ -523,12 +533,18 @@ static void protect_note(struct proc_thread *t,unsigned category,const char *sit
     static const char *const cd_full[]={"code-","in-","out-","result-","h-","n-","ms-"};
     static const char *const file_names[]={"a-","h-","l-","u-","n-","r-","e-","ms-"};
     static const char *const sec_names[]={"code-","cmd-","in-","out-","error-","written-","answer-"};
-    uint32_t v[8];
-    bool full_cd=cd_site&&device_values(detail,cd_full,7,v);
+    static const char *const cd_v2[]={"v2-","","","","","","","","","","","","","",""};
+    uint32_t v[15];
+    bool extended_cd=cd_site&&device_values(detail,cd_v2,15,v);
+    bool full_cd=extended_cd||(cd_site&&device_values(detail,cd_full,7,v));
     if(cd_site&&(full_cd||device_values(detail,cd_names,4,v))){
         uint64_t ms=w32_now();
         struct device_operation op={.kind=1,.code=v[0],.command=UINT32_MAX,.in=v[1],.out=v[2],.result=v[3],.ms=ms,
             .tid=t->tid,.handle=full_cd?v[4]:0,.bytes=full_cd?v[5]:0,.duration=full_cd?v[6]:0};
+        if(extended_cd){
+            op.offset=(uint64_t)v[8]<<32|v[7];op.sectors=v[9];op.command=v[10];
+            op.written=v[11];op.transferred=v[12];op.scsi_status=v[13];op.answer=v[14];
+        }else{op.offset=UINT64_MAX;op.scsi_status=UINT32_MAX;}
         device_remember(s,&op);
         uint32_t flags=irq_save();unsigned i;
         for(i=0;i<s->cd_code_count;i++)if(s->cd_codes[i]==v[0])break;
@@ -738,7 +754,7 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
     }
     /* Legacy payload shape is event check=reason module=basename. Never
      * accept arbitrary debug/dialog text at this protected boundary. */
-    char event[16],reason[128],module[64];unsigned i=0;
+    char event[16],reason[160],module[64];unsigned i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(event)){event[i]=p[i];i++;}event[i]=0;
     bool demand=!diag_cmp(event,"library") || !diag_cmp(event,"library-miss") ||
         !diag_cmp(event,"lookup") || !diag_cmp(event,"lookup-miss") ||

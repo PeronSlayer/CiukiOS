@@ -162,13 +162,20 @@ static void cursor_put(struct nd_cursor *c) {
 }
 /* An active operation pins both the shared cursor and native file object.
  * No table lock spans disk I/O or a wait for another cursor operation. */
-struct nd_operation { struct nd_cursor *cursor; int fd; DWORD sense_status,completed; uint64_t offset; };
+/* Diagnostics contain only snapshots already used by the operation. Status
+ * UINT32_MAX means no SCSI completion, not a successful target command. */
+struct nd_control_observation {
+  uint64_t offset;
+  DWORD sectors, opcode, requested, transferred, status, sense;
+};
+struct nd_operation { struct nd_cursor *cursor; int fd; DWORD sense_status,completed; uint64_t offset; struct nd_control_observation control; };
 static DWORD operation_get(int fd, struct nd_operation *op) {
   table_lock();
   if (fd < 0 || nd_fd[fd].kind != ND_CDROM) { table_unlock(); return 6; }
   int32_t copy = gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_DUPFD_CLOEXEC, 0, 0);
   if (copy < 0) { table_unlock(); return copy == -EMFILE || copy == -ENFILE ? 4 : copy == -ENOMEM ? 8 : 6; }
   op->fd = copy; op->cursor = nd_fd[fd].cursor; op->sense_status = 0;op->completed=0;
+  op->control=(struct nd_control_observation){.offset=UINT64_MAX,.opcode=UINT32_MAX,.status=UINT32_MAX};
   op->offset=UINT64_MAX; /* request rejected before its cursor was sampled */
   __atomic_add_fetch(&op->cursor->refs, 1, __ATOMIC_RELAXED);
   table_unlock();
@@ -469,6 +476,7 @@ static BOOL pass_through(struct nd_operation *op, DWORD code, void *in, DWORD in
   struct nd_spt s;
   nd_copy(&s, in, sizeof(s));   /* read once */
   uint32_t n = s.data_transfer_length, sense_n = s.sense_info_length;
+  op->control.opcode=s.cdb[0]; op->control.requested=n;
   if (s.length != sizeof(struct nd_spt) || !s.cdb_length || s.cdb_length > 16 || s.data_in > ND_SCSI_IOCTL_DATA_UNSPECIFIED ||
       n > CIUKI_CD_SCSI_MAX_BYTES)
     return finish(ov, done, ND_ERROR_INVALID_PARAMETER, 0);
@@ -517,6 +525,12 @@ static BOOL pass_through(struct nd_operation *op, DWORD code, void *in, DWORD in
   } else {
     moved = r.done;
   }
+  op->control.status=status; op->control.transferred=moved;
+  /* Kernel auto-sense and the policy refusal use fixed-format sense. Keep
+   * available sense even if the caller supplied a shorter sense buffer. */
+  op->control.sense=sense_bytes<<24;
+  if(sense_bytes>=14 && (sense[0]&0x7e)==0x70 && sense[7]>=6)
+    op->control.sense|=(DWORD)(sense[2]&15)<<16|(DWORD)sense[12]<<8|sense[13];
   if (sense_bytes > sense_n) sense_bytes = sense_n;
   s.scsi_status = status;
   s.sense_info_length = (uint8_t)sense_bytes;
@@ -782,6 +796,7 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
     uint8_t q[16]; nd_copy(q, in, 16);
     uint64_t offset = (uint64_t)rd32(q + 4) << 32 | rd32(q);
     uint32_t sectors = rd32(q + 8), mode = rd32(q + 12);
+    op->control.offset=offset; op->control.sectors=sectors;
     if ((offset & 2047) || offset / 2048 > UINT32_MAX || !sectors || mode > 2 ||
         sectors > UINT32_MAX / 2352 || sectors > (uint64_t)UINT32_MAX + 1 - offset / 2048)
       return cd_finish(op, ov, done, 87, 0);
@@ -884,11 +899,11 @@ static void cursor_lock(struct nd_cursor *c) {
 /* Compact scalar metadata through the existing diagnostic transport. No
  * pointers are followed here; the kernel validates the entire grammar. */
 static void device_record(const char *event,unsigned count,const char *const *names,const DWORD *values){
-  char detail[128];unsigned at=0;
+  char detail[160];unsigned at=0;
   for(unsigned i=0;i<count;i++){
     if(i)detail[at++]=':';
     for(const char *p=names[i];*p;p++)detail[at++]=*p;
-    detail[at++]='-';int shift=28;
+    if(*names[i])detail[at++]='-';int shift=28;
     while(shift>0&&!((values[i]>>shift)&15))shift-=4;
     for(;shift>=0;shift-=4)detail[at++]="0123456789abcdef"[(values[i]>>shift)&15];
   }
@@ -997,7 +1012,16 @@ record: ;
   if(captured)k32_free(captured,in_size);
   static const char *const names[]={"code","in","out","result","h","n","ms"};
   const DWORD values[]={code,in_size,out_size,ok?0:saved,(DWORD)(uintptr_t)h,op->completed,secdrv_tick()-start};
-  device_record("cdrom-ioctl",7,names,values);
+  if(code==CD_RAW_READ || code==ND_IOCTL_SCSI_PASS_THROUGH || code==ND_IOCTL_SCSI_PASS_THROUGH_DIRECT){
+    /* v2: seven common fields, offset low/high, sectors, opcode,
+     * requested/actual bytes, status, packed sense length/key/ASC/ASCQ.
+     * At most 137 characters; the existing 208-byte transport fits it. */
+    static const char *const fields[]={"v2","","","","","","","","","","","","","",""};
+    const struct nd_control_observation *c=&op->control;
+    const DWORD v[]={values[0],values[1],values[2],values[3],values[4],values[5],values[6],
+      (DWORD)c->offset,(DWORD)(c->offset>>32),c->sectors,c->opcode,c->requested,c->transferred,c->status,c->sense};
+    device_record("cdrom-ioctl",15,fields,v);
+  }else device_record("cdrom-ioctl",7,names,values);
   SetLastError(saved);
   return ok;
 }

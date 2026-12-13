@@ -1765,6 +1765,7 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strncmp(argv[1],"r28-",4)){test_packet_r28(argv[1]+4);return failures?1:0;}
         if(!strcmp(argv[1],"r27-timing")){test_packet_spinup();return failures?1:0;}
         if(!strncmp(argv[1],"r24-",4)){test_media_cd_r24(argv[1]+4);return failures?1:0;}
         if(!strcmp(argv[1],"r23-class")){test_media_cd_r23();return failures?1:0;}
@@ -1780,7 +1781,7 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_r23();test_media_cd_r24("report-key");test_media_cd_r24("stream-lock"); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
+    test_storage_cache_faults(); test_packets(); test_packet_r28("read12"); test_packet_r28("stale-sense"); test_packet_r28("valid-sense"); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_r23();test_media_cd_r24("report-key");test_media_cd_r24("stream-lock"); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

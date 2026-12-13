@@ -287,7 +287,10 @@ class TesterLogs(unittest.TestCase):
             '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=4294967335 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=2002',
             '[win32] trace pid=28 event=optical-file tid=73 api=SetFilePointer handle=50000008 drive=26 file_id=0 offset=4294967296 requested=0 bytes=0 result=0 ms=0 tick_ms=2003',
             '[win32] file-load-position pid=28 file=0 seq=0 seek_bytes=0 high=66614 drive=3 file_id=77',
-            '[optical] read-result channel=1 unit=0 opcode=28 address=12345 bytes=65536 done=65536 ms=2787 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00',
+            '[optical] read-result channel=1 unit=0 opcode=28 address=12345 bytes=65536 done=65536 ms=2787 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00 sense_valid=0',
+            '[optical] read-result channel=1 unit=0 opcode=a8 address=7 bytes=2048 done=0 ms=30000 commands=1 deadline_ms=30000 result=-5 key=00 asc=00 ascq=00 sense_valid=0',
+            '[win32] trace pid=28 event=operation device=cdrom code=0002403e command=ffffffff in=16 out=4704 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=4704 ms=7 offset=34816 sectors=2 requested=0 transferred=0 scsi_status=ffffffff sense_bytes=0 key=00 asc=00 ascq=00',
+            '[win32] trace pid=28 event=operation device=cdrom code=0004d004 command=00000028 in=4780 out=4780 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=62 ms=0 offset=18446744073709551615 sectors=0 requested=2048 transferred=0 scsi_status=00000002 sense_bytes=18 key=03 asc=11 ascq=05',
         ]
         parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='testerlogs-trace27-',dir=parent) as temp:

@@ -1058,10 +1058,12 @@ static int packet_transfer(struct ata_device *d, const uint8_t *p, unsigned leng
  * ended in CHECK CONDITION, the blocks before the failing one now in buf
  * (fx-ataerr round 2, sr_done). */
 static void packet_sense_state(struct ata_device *d, const uint8_t *p, const uint8_t *sense);
+struct packet_observation { bool sense_valid; uint8_t key, asc, ascq; };
 static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned length,
                           void *buf, uint32_t cap, uint32_t *done, uint32_t deadline, uint32_t *good,
-                          struct atapi_passthrough *pass)
+                          struct atapi_passthrough *pass, struct packet_observation *observation)
 {
+    *observation = (struct packet_observation){0};
     uint64_t start=now(d->channel), elapsed=0;
     uint32_t moved=0;
     bool dma=!pass && packet_uses_dma(d, p, cap);
@@ -1135,6 +1137,7 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
     }
     /* fx-safedisc: the whole fixed-format sense for the pass-through (n is
      * at least 14 here; the drive may return fewer than 18 bytes). */
+    *observation = (struct packet_observation){true, sense[2] & 15, sense[12], sense[13]};
     d->last_sense_bytes = (uint8_t)(n < ATAPI_SENSE_BYTES ? n : ATAPI_SENSE_BYTES);
     memcpy(d->last_sense, sense, d->last_sense_bytes);
     packet_sense_state(d, p, sense);
@@ -1195,13 +1198,13 @@ uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
  * TEST UNIT READY) that scsi_noretry_cmd never retries. */
 static int packet_eh_run(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
                      uint32_t *done, uint32_t deadline, unsigned allowed, uint32_t *good,
-                     struct atapi_passthrough *pass)
+                     struct atapi_passthrough *pass, struct packet_observation *observation)
 {
     struct ata_channel *c = d->channel;
     for (unsigned retries = 0;;) {
         eh_begin(c, false, false);
         c->eh_qc.atapi = true;
-        int e = packet_checked(d, p, length, buf, cap, done, deadline, good, pass);
+        int e = packet_checked(d, p, length, buf, cap, done, deadline, good, pass, observation);
         if (!e || !c->eh_failed || c->stopped) { c->eh_mode = false; return e; }
         *done = 0;
         if (good) *good = 0;
@@ -1216,13 +1219,14 @@ static int packet_eh(struct ata_device *d,const uint8_t *p,unsigned length,void 
                      uint32_t *done,uint32_t deadline,unsigned allowed,uint32_t *good,struct atapi_passthrough *pass)
 {
     uint64_t start=now(d->channel),commands=d->packet_commands;
-    int e=packet_eh_run(d,p,length,buf,cap,done,deadline,allowed,good,pass);
+    struct packet_observation observation;
+    int e=packet_eh_run(d,p,length,buf,cap,done,deadline,allowed,good,pass,&observation);
     uint64_t elapsed=now(d->channel)-start;
-    if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9) && elapsed>=250)
-        klog("[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x",
+    if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9 || p[0]==0xa8) && elapsed>=250)
+        klog("[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u",
             d->channel->index,d->unit,p[0],(uint32_t)p[2]<<24|(uint32_t)p[3]<<16|(uint32_t)p[4]<<8|p[5],
             cap,*done,(unsigned long long)elapsed,(unsigned long long)(d->packet_commands-commands),deadline,e,
-            e?d->sense_key:0,e?d->asc:0,e?d->ascq:0);
+            observation.key,observation.asc,observation.ascq,observation.sense_valid);
     return e;
 }
 /* fx-safedisc round 3: the pass-through commands a drive executes without

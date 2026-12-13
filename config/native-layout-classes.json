@@ -35844,7 +35844,11 @@
     "src/kernel/proc/win32/diagnostics.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["c59f2b9bf14c7a7f5d60f25f706953454dd57f8be191d457939b5f13618ba43b", [38]],
+         ["7bc17b261b37b257e19afcda0d027234db86cfa3836678ea2a42f80a6f59066d", [38]],
+         ["1720a0f80c6af39018ce7073a402c21c42739f97659fb7c35f6a19474c551cf2", [40]],
+         ["d9a9a4874049511aa03286683fa0088551509e6f63e76bb4bd2273db1e72c9b1", [337]],
+         ["9e3a4d2eb02f350c9d3a0a8943f4e275e8c34ad83a7534e4bc82c5e466b52898", [338]],
+         ["80785b4a298d290aa9a884783ab759814881332a0d93e48fbfdcea52d363d86c", [545]],
          ["72958d34be30f8d9d48ed643f5a83983e1f7f7416a0c23d0156ca972a5c00215", [329]],
          ["c60571c0388c10ccad8ef35a806b6cb84aa4cdff74abef2ab581c72ee5c1dfe1", [332]],
          ["46b36c609e9b88eff16fadd4dd997ea46634346d9e4ac8f74e03ad178b13f42b", [333]],
@@ -41753,6 +41757,7 @@
     "sdk/win32/kernel32/ntdevice.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["af2fc93d9c63e6e5ffcdfb382e91fe80473fb4d8263bc28a64db1cc7064614a2", [166]],
          ["0c1a282d39fbde0a2ad500d27394d720738901f01c1b36d94693231b15eb6d24", [569]],
          ["fb5e28bae1316d8238cdf01a85fdab4099b723cc9dc0a6e6c0013b332ad0c378", [397]],
          ["dafbdb05eb7209855c4c2f1da62346ab41f193e9608998353678b25e483f01a4", [944]],
