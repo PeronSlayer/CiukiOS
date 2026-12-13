@@ -96,11 +96,13 @@ int st_licences_load(struct st_app *a)
     a->licence_count = 0;
     if (!a->h.list_dir) return -ENOSYS;
     int n = a->h.list_dir(a->h.ctx, "C:\\system\\licenses", a->licence_names, ST_LICENCES_MAX);
+    st_record(a,"[setup] source path=C:\\system\\licenses result=%d",n<0?n:0);
     if (n < 0) return n;
     a->licence_count = (unsigned)n;
     qsort(a->licence_names, a->licence_count, sizeof(a->licence_names[0]), compare_names);
     size_t length = 0;
     int index = a->h.read_file(a->h.ctx, "D:\\LICENSES\\INDEX.TXT", a->file, ST_FILE_BYTES - 1, &length);
+    st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",index);
     if (index) return index;
     a->file[length] = 0;
     for (unsigned i = 0; i < a->licence_count; i++) {
@@ -196,6 +198,7 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     st_inventory(a);
     st_hw_evaluate(a);
     int licences = st_licences_load(a);
+    if(licences || !a->release[0] || !a->sizes_ok)a->failed_class=SETUP_ERR_SOURCE_READ;
     int answers = st_answers_load(a);
     /* fx-l10n: Setup speaks the answer file's Language (English otherwise)
      * until the language page changes it (st_language_choose). */
@@ -212,9 +215,9 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     a->net_manual = a->answers.network == SETUP_NET_STATIC;
     st_record(a, "[setup] mode=%s answers=%s hardware=%s", a->unattended ? "unattended" : "interactive",
               a->answers.source[0] ? a->answers.source : "none", a->stop ? st_stop_code(a->stop) : "supported");
-    if (licences || !a->release[0] || !a->sizes_ok) {
+    if (licences || !a->release[0] || !a->sizes_ok || a->failed_class==SETUP_ERR_SOURCE_READ) {
         a->failed_class = SETUP_ERR_SOURCE_READ;
-        stopped(a, "source_read", licences ? "LICENSES" : !a->release[0] ? "RELEASE.JSON" : "CDMANIFE.JSN");
+        stopped(a, "source_read", licences ? "LICENSES" : !a->release[0] ? "RELEASE.JSON" : !a->sizes_ok ? "CDMANIFE.JSN" : a->status.key);
         st_goto(a, ST_PAGE_FAILED);
         return 0;
     }

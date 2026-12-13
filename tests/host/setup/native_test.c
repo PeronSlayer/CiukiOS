@@ -99,13 +99,24 @@ static void put(const char *name,const char *bytes,size_t n){char p[1024];snprin
 static void directory(const char *name){char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/%s",name);assert(!mkdir(p,0700));}
 void native_tests(const uint32_t *portrait)
 {
-    directory("system");directory("system/assets");directory("SYSTEM");directory("dev");directory("mnt");directory("mnt/d");directory("mnt/e");directory("mnt/e/SYSTEM");directory("mnt/f");
+    directory("system");directory("system/assets");directory("SYSTEM");directory("dev");directory("mnt");directory("mnt/d");directory("mnt/d/LICENSES");directory("mnt/e");directory("mnt/e/SYSTEM");directory("mnt/f");
     put("system/assets/ciuki-portrait.xrgb",(const char *)portrait,256*256*4);put("dev/media","",0);
     const char *state="phase=installed release=1111111111111111111111111111111111111111111111111111111111111111 firstboot=pending\n";
     put("mnt/e/SYSTEM/SETUP.STATE",state,strlen(state));
     const char *manifest="{\"boot_image\":{\"files\":[{\"component\":\"system\",\"path\":\"/System/VMM.ELF\",\"size\":4097},{\"component\":\"dos-unified\",\"path\":\"/DOS.IMG\",\"size\":1024}]},\"iso_tree\":[{\"path\":\"SOURCES/CIUKIOS.ZIP\",\"size\":8180}]}";
     put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
+    {
+        const char *sample="; Setup answer file sample\n",*licence="source licence\n";
+        char bytes[128];size_t length=99;
+        put("mnt/d/SETUPINF.TXT",sample,strlen(sample));put("mnt/d/LICENSES/INDEX.TXT",licence,strlen(licence));
+        assert(h.file_status&&!h.file_status(NULL,"D:\\"));
+        assert(h.file_status(NULL,"D:\\SETUP.INF")==-ENOENT);
+        assert(h.read_file(NULL,"D:\\SETUP.INF",bytes,sizeof(bytes),&length)==-ENOENT&&!length);
+        assert(!h.read_file(NULL,"D:\\SETUPINF.TXT",bytes,sizeof(bytes),&length)&&length==strlen(sample)&&!memcmp(bytes,sample,length));
+        assert(!h.read_file(NULL,"D:\\LICENSES\\INDEX.TXT",bytes,sizeof(bytes),&length)&&length==strlen(licence)&&!memcmp(bytes,licence,length));
+        assert(h.read_file(NULL,"D:\\CDMANIFE.JSN",bytes,16,&length)==-EFBIG); /* oversized payload is not absence */
+    }
     int32_t offset=0;assert(h.rtc_offset && !h.rtc_offset(h.ctx,&offset) && offset==3600);
     source_time_flags=CIUKI_TIME_RTC_UNSET;
     assert(!h.rtc_offset(h.ctx,&offset) && offset==3600);

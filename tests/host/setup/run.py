@@ -50,7 +50,10 @@ def main():
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.
         subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run([str(binary),str(portrait),str(folder), *(["--reportdest"] if "--reportdest" in sys.argv else [])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
+        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
+        if "--source-lookup" in sys.argv:
+            print("PASS Setup source lookup and native file adapter (ASan/UBSan)")
+            return
         review_spec=importlib.util.spec_from_file_location("setup_frame_review",ROOT/"tests/host/desktop/frame_review.py")
         review=importlib.util.module_from_spec(review_spec);review_spec.loader.exec_module(review)
         for frame in folder.glob("*.frame"): review.capture("setup-"+frame.stem,frame.read_bytes(),640,480)

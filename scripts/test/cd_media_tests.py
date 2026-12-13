@@ -771,6 +771,27 @@ class KernelModelTests(unittest.TestCase):
             self.assertIn(f"[setup] writes disk={disk_number} count=0", result.stdout)
         self.assertIn(", 0 failures", result.stdout)
 
+    def check_setup_namespace(self, iso, layout):
+        binary = WORK / "setup_namespace_test"
+        if not binary.exists():
+            spec = module("setup_namespace_sources", ROOT / "tests/host/fs/storage_transitions.py")
+            sources = [*spec.FS, *spec.EXTRA, "tests/host/security/subject_fixture.c",
+                       "src/kernel/fs/cdview.c", "src/kernel/fs/native_namespace.c", "src/kernel/fs/native_activation.c",
+                       "tests/host/setup/namespace_test.c"]
+            subprocess.run(["nice", "-n", "19", "clang", *spec.COMMON, "-Wno-unused-function",
+                            *sources, "-o", str(binary)], check=True, cwd=ROOT)
+            symbols = subprocess.check_output(["nm", "-g", "--defined-only", str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if line.split()]
+            self.assertEqual(len(names), len(set(names)))
+        result = subprocess.run([str(binary), str(iso), hex(IDENTITY_ADDRESS), IDENTITY, str(layout)],
+                                cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS Setup native namespace", result.stdout)
+
+    def test_setup_native_namespace(self):
+        self.check_setup_namespace(Fixture.get()["a"] / "ciukios-setup.iso", 0)
+
     def test_native_cd_placement_and_raw_boot_verification(self):
         f = Fixture.get()
         work = WORK/'native-input'; work.mkdir(exist_ok=True)
@@ -778,6 +799,7 @@ class KernelModelTests(unittest.TestCase):
         target = WORK/'native-cd'
         manifest = cd.build(image,target,f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
         self.assertEqual(manifest['boot_image']['image_layout'],1)
+        self.check_setup_namespace(target/'ciukios-setup.iso', 1)
         volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
         records = manifest['boot_image']['files']
         by_path = {r['path']:r for r in records}
@@ -833,6 +855,15 @@ class SuiteDefinitionTests(unittest.TestCase):
             for text in ("[storage] setup_mode=1 writable=0", "[setup] media ok iso=", "[setup] writes disk=0 count=0",
                          "[setup] writes disk=1 count=0", "L:"):
                 self.assertIn(text, serial)
+        real = cases["setup-cd-real-qemu-desktop-2002"]
+        self.assertIsNone(real["test_request"])
+        self.assertEqual(real["boot_menu"]["key"], "N")
+        self.assertEqual([d["fixture"] for d in real["disks"]], ["blank-4g"])
+        self.assertEqual(suite["fixtures"]["blank-4g"]["size_mib"], 4096)
+        self.assertIn("[setup] mode=interactive answers=none hardware=supported", real["expected"]["serial_contains"])
+        self.assertIn("[setup] status=stopped", real["expected"]["serial_absent"])
+        self.assertIn("mode=placeholder", real["expected"]["serial_absent"])
+        self.assertIn("Welcome to CiukiOS Setup", real["expected"]["screen"]["text_contains"])
         refused = cases["setup-cd-memory-64"]
         self.assertEqual(refused["ram_mib"], 64)
         self.assertIn("[setup] refused reason=memory usable_kib=", " ".join(refused["expected"]["serial_contains"]))

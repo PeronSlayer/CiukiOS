@@ -62,15 +62,26 @@ static int path(char *out,size_t cap,const char *dos)
     }
     out[used]=0;return 0;
 }
+static void record(void *,const char *);
 static int read_file(void *ctx,const char *dos,char *buf,size_t cap,size_t *length)
 {
-    (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
-    int fd=open(name,O_RDONLY);if(fd<0)return -errno;
+    (void)ctx;*length=0;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
+    int fd=open(name,O_RDONLY);int opened=fd<0 ? -errno : 0;
+    if(dos[0]=='D') {
+        char line[600];snprintf(line,sizeof(line),"[setup] source_open path=%s result=%d",name,opened);
+        record(NULL,line);
+    }
+    if(fd<0)return opened;
     size_t used=0;
     while(used<cap){ssize_t n=read(fd,buf+used,cap-used);if(n<0&&errno==EINTR)continue;if(n<0){r=-errno;break;}if(!n)break;used+=(size_t)n;}
     if(!r&&used==cap){char extra;ssize_t n;do{n=read(fd,&extra,1);}while(n<0&&errno==EINTR);if(n>0)r=-EFBIG;else if(n<0)r=-errno;}
     if(close(fd)&&!r)r=-errno;
     *length=used;return r;
+}
+static int file_status(void *ctx,const char *dos)
+{
+    (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
+    struct stat info;return stat(name,&info) ? -errno : 0;
 }
 static int usb(const char *dos)
 {
@@ -162,10 +173,12 @@ static int list_dir(void *ctx,const char *dos,char (*names)[64],unsigned cap)
 {
     (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
     DIR *d=opendir(name);if(!d)return -errno;unsigned count=0;struct dirent *e;
+    errno=0;
     while((e=readdir(d))){if(e->d_name[0]=='.')continue;
         if(count==cap||strlen(e->d_name)>=64){closedir(d);return -EOVERFLOW;}
         snprintf(names[count++],64,"%s",e->d_name);}
-    closedir(d);return (int)count;
+    r=errno ? -errno : (int)count;
+    if(closedir(d)&&r>=0)r=-errno;return r;
 }
 /* Headless hardware report (report_link.h): the same recipe as the desktop's
  * spawn_demo for a child's channel on descriptor 3. The program sends its text
@@ -355,7 +368,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
-        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
+        .read_file=read_file,.file_status=file_status,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
         .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }

@@ -90,6 +90,7 @@ struct st_host {
     int (*catalogue)(void *, struct st_size sizes[SETUP_COMP_COUNT]);
     int (*release)(void *, char *out, size_t cap);
     int (*read_file)(void *, const char *path, char *buf, size_t cap, size_t *length); /* -EFBIG: too big */
+    int (*file_status)(void *, const char *path); /* stat: 0 exists, negative errno otherwise */
     int (*write_file)(void *, const char *path, const char *buf, size_t length);      /* USB only */
     /* fx-testerlogs round 3: copy_file and make_dir (the raw dated rescue
      * copy's) are retired with st_rescue_copy; no unfiltered log export. */

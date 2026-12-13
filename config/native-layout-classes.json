@@ -14837,6 +14837,10 @@
        ]}
     ],
     "apps/setup/app.c": [
+      {"action": "reference", "folders": ["LICENSES"],
+       "reason": "Serial diagnostic names the existing logical license view; it does not open, place or relocate a file.", "hits": [
+         ["87e4cef5fb1a2c305815c029292b769ecc2f8982d050f4ded4a6b8423e4ec426", [99]]
+       ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["8c8b09293a276f13f5ccee4e5ff7f443938e15e35ab0adaae309b292e24310fc", [92]],
@@ -14896,6 +14900,10 @@
        ]}
     ],
     "apps/setup/inf.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Startup in this comment describes Setup preflight, not a profile Startup directory or physical path.", "hits": [
+         ["022ef04a82373c81d5ff2a4d8226eb25efec8131114515a407ea16b31fc3701c", [446]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["f885191a5b1411926b164dda461cc29955ab30a4864793eb36386fdf37d0a447", [21]]
@@ -21386,6 +21394,10 @@
        ]}
     ],
     "scripts/test/cd_media_tests.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Real Setup smoke-case identifier; desktop is the QEMU profile name, not a folder placement.", "hits": [
+         ["ae8b9a1a9941aef9b891277012575ae81b18453688d63276eac077dac0c17fab", [858]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["ad912c588f2b7f4107a4498a86971368af86135120e84e7c3ebeafea40cd6f1c", [691]],
