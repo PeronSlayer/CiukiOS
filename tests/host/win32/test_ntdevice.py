@@ -6,6 +6,34 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
 class Kernel32NtDeviceTests(unittest.TestCase):
+    def test_device_native_status_translation(self):
+        """H0 executes NTDLL's exported status conversion for optical failures."""
+        out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
+        program=out/'rtl-status'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-DW32_HOST_MODEL','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/ntdevice_status_test.c'),str(ROOT/'sdk/win32/ntdll/rtl.c'),
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=120,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS R25 RtlNtStatusToDosError optical statuses',result.stdout)
+
+    def test_device_completion_status_decoding(self):
+        """H0 checks the production shared decoder used when npipe is linked."""
+        out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)
+        program=out/'io-status'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-DW32_HOST_MODEL','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/io_status_test.c'),str(ROOT/'sdk/win32/kernel32/npipe.c'),
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=120,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS R24 production shared GetOverlappedResult',result.stdout)
+
     def test_native_cdrom_policy_persistence(self):
         """H0 runs the production policy handler and FAT/VFS, including remount."""
         out=ROOT/'build/host/win32/ntdevice/policy';out.mkdir(parents=True,exist_ok=True)
@@ -74,6 +102,25 @@ class Kernel32NtDeviceTests(unittest.TestCase):
                 result=subprocess.run([program,'r23',case],capture_output=True,text=True,timeout=120,env=os.environ)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('PASS R23 '+case,result.stdout)
+
+        for case in ('dvd-invalidate','physical','physical-partial','speed-short','class-status'):
+            with self.subTest(round=24,case=case):
+                result=subprocess.run([program,'r24',case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R24 '+case,result.stdout)
+
+        for case in ('configuration','raw-medium','raw-crc','cooked-medium','cooked-crc',
+                     'aborted-crc','passthrough-read10','passthrough-readcd'):
+            with self.subTest(round=25,case=case):
+                result=subprocess.run([program,'r25',case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R25 '+case,result.stdout)
+
+        for case in ('rpc-0','rpc-1','rpc-2','rpc-255','session-0','session-1','session-2','session-3'):
+            with self.subTest(round=26,case=case):
+                result=subprocess.run([program,'r26',case],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R26 '+case,result.stdout)
 
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""

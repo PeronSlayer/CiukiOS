@@ -30008,6 +30008,7 @@
     "src/kernel/drivers/media_cd.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ac0ddb15c13912443bb8695ca4d18e5933c0e7c07ab3968b8ee0d91eb781fe20", [397]],
          ["1f76818c7178b0ddf696a747cb7b8f75bde04d9a16cb2ad29f7cc53a664cc00d", [138]],
          ["b89c889e8d910c7f9cedcf344eb80c6fd09249424c11f8d2fa9efcbbd36a1a44", [137]],
          ["0f5db969a801f0982ec68d678af37e3cf81cc70fded1baa9c1754f4515c3716b", [117]],
@@ -41750,6 +41751,8 @@
     "sdk/win32/kernel32/ntdevice.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0c1a282d39fbde0a2ad500d27394d720738901f01c1b36d94693231b15eb6d24", [569]],
+         ["fb5e28bae1316d8238cdf01a85fdab4099b723cc9dc0a6e6c0013b332ad0c378", [397]],
          ["dafbdb05eb7209855c4c2f1da62346ab41f193e9608998353678b25e483f01a4", [944]],
          ["19d7fb490c95e52f0a8e82bbe035aca034d9b21850d4d0dd72f0aee346dbcb55", [922]],
          ["861a77404e562a6306e229422853817e1abbb9749740cccb1a3c832d2ae79d61", [345]],

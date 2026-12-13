@@ -3719,3 +3719,139 @@ i686 COFF/ELF compilation passes, including the corrected H1 test's compile
 and link. ASan/UBSan ran with the owner's sandbox-only leak-detection
 exception. LSan, i386/H1 execution and Win16-compiler-dependent loader gates
 remain assigned to the lead; no hardware or original-disc result is claimed.
+
+## Round 24: class-driver review corrections (2026-12-13)
+
+Research and implementation decision, recorded before code:
+
+- [Microsoft DVD_KEY_TYPE](https://learn.microsoft.com/es-es/windows-hardware/drivers/ddi/ntddcdvd/ne-ntddcdvd-dvd_key_type)
+  explicitly permits AGID invalidation through REPORT KEY. Admit format
+  3Fh alongside the existing formats, with the same closed packet validation
+  and native read-handle authority; do not broaden arbitrary SPTI access.
+- [ReactOS cdrom/ioctl.c](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  DeviceHandleReadDvdStructure, swaps the physical descriptor's three sector
+  fields as well as its length, only when each entire field was transferred.
+  Apply this to format 0 using the offsets in the
+  [DVD header](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/psdk/ntddcdvd.h).
+  Other descriptor payloads stay in their specified wire representation.
+- [Microsoft SET_SPEED](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_set_speed)
+  specifies INFO_LENGTH_MISMATCH/error 24 for short input, including the
+  initial 12-byte record. Preserve full declared-input capture first.
+- [Microsoft OVERLAPPED](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
+  defines Internal as the completed NTSTATUS. Replace device completions'
+  private C007/Win32 encoding with native statuses for the errors this class
+  produces. Decode these statuses in both GetOverlappedResult paths, keeping
+  compatibility with other I/O producers' existing encoding. Status mappings
+  are checked against [Wine 10.0's NT error table](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/error.h).
+- DeviceHandleSetSpeed in the class-driver reference serializes descriptor,
+  command and RestoreDefaults policy through ScratchBuffer_BeginUse/EndUse.
+  Hold the existing optical policy mutex across SET STREAMING and successful
+  policy publication, matching restoration's lock order (policy, then ATA).
+  Failed commands retain the previous policy; user copies stay outside this
+  lock. No new lock, limit, public ABI or panic path is needed.
+
+Sources consulted on 2026-12-13: Microsoft Learn, Wine tag wine-10.0 and
+ReactOS master (which contains later Microsoft-derived WDF class code).
+They establish interface behavior, not an execution of an XP binary.
+The Windows 98 Resource Kit does not define these NT DVD/class IOCTLs.
+Tests use synthetic drive replies and the production native packet validator;
+no original-disc authentication result is inferred.
+
+Round 24 host evidence: all seven defect regressions compile against the
+unchanged 2c43682fe production sources and fail at runtime there, then pass
+with the fixes. The full ATA fixture, NT-device/CD class suite, shared
+completion decoder, KERNEL32, diagnostics, trace, records, device security,
+policy census and WNASPI32 checks pass within the sandbox's execution
+limits. The ABI oracle passes 5,589 checks; strict i686 COFF/ELF compilation
+and nm pass (91 strong SDK symbols, no duplicates). The native-layout gate
+reports zero unclassified/stale entries; generated schema and API checks
+pass. The full H1 NT-device fixture compiles/links only. LSan, i386 runtime
+and original-disc qualification remain lead-owned; exact commands and
+per-gate evidence are in the Round 24 report.
+
+## Round 25: preserve optical completion status (2026-12-13)
+
+Research and implementation decision, recorded before code after
+`date --iso-8601=seconds` returned `2026-12-13T15:38:11+01:00`:
+
+- [ReactOS cdrom/ioctl.c, RequestValidateGetConfiguration](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c)
+  returns STATUS_INVALID_BUFFER_SIZE for output lengths above 65535.
+  Add its missing completion mapping (C0000206 / error 1784).
+- [Microsoft classpnp, ClassInterpretSenseInfo](https://raw.githubusercontent.com/microsoft/Windows-driver-samples/main/storage/class/classpnp/src/class.c)
+  and [ReactOS cdrom/sense.c, SenseInfoInterpretBySenseKey](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/sense.c)
+  map medium errors to STATUS_DEVICE_DATA_ERROR (C000009C), including
+  unrecovered reads and medium CRC/ECC errors. An aborted command, including
+  an interface CRC/parity sense, maps to STATUS_IO_DEVICE_ERROR (C0000185).
+  Preserve the native sense-derived status in each active operation, clear
+  it before every packet, and use it at class/ReadFile completion. A reverse
+  Win32 mapping cannot distinguish DEVICE_DATA_ERROR from CRC_ERROR.
+- [Wine 10.0's status table](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/error.h)
+  maps both C000009C and C000003F to ERROR_CRC (23), and C0000185 to
+  ERROR_IO_DEVICE (1117). Update both KERNEL32 completion decoders and the
+  exported RtlNtStatusToDosError surface for these statuses and C0000206.
+- [Microsoft SCSI_PASS_THROUGH](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ns-ntddscsi-_scsi_pass_through)
+  and [Wine 10.0 cdrom.c, CDROM_ScsiPassThrough/Direct](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/cdrom.c)
+  keep the target's SCSI status and sense separate from transport completion.
+  Preserve successful SPTI completion with ScsiStatus=2 and the drive's sense
+  for READ(10)/READ CD CHECK CONDITION; do not apply class-read translation
+  to raw SPTI.
+
+Sources consulted: Microsoft upstream main, ReactOS master (including later
+Microsoft-derived class code), Wine tag wine-10.0 and Microsoft Learn.
+These establish the requested XP-compatible interface behavior; no XP
+binary was executed. The Windows 98 Resource Kit does not define NT optical
+completion statuses. Tests use synthetic sense/packets only. No public ABI,
+security policy, disc data or authentication decision changes are required.
+
+Round 25 host evidence: seven regression invocations compile against
+unchanged fa463ae56 production sources and fail at runtime there, then pass
+with the corrections. Three preservation controls pass on both revisions,
+including buffered/direct SPTI READ(10)/READ CD sense and aborted-command
+CRC completion. The device/CD, shared decoder, exported RTL translation,
+KERNEL32, ATA/ATAPI, diagnostics, trace, records, security, policy, WNASPI32
+and loader gates pass within the sandbox's execution limits. The ABI oracle
+passes 5,589 checks; strict i686 COFF/ELF compilation passes and nm reports
+113 strong SDK symbols without duplicates. Two new protocol comments are
+classified as reference vocabulary; layout classification has zero stale or
+unclassified hits. Schema/API regeneration and checks pass without changes.
+
+LSan and i386/H1 execution remain outside-sandbox qualifications. The
+kernel-loader suite additionally reaches a 32-bit Watcom compiler forbidden
+by seccomp (SIGSYS); its final sandbox rerun skips that fixture, with the
+full outside-sandbox rerun recorded in `build/codex/safedisc-report.md`.
+No QEMU, systemd scope, OS image build, git write or dev_diary edit was
+performed. Host packets do not establish original-disc authentication.
+
+## Round 26: DVD RPC scheme and session encoding (2026-12-13)
+
+Research and narrow implementation decision, recorded before code after
+running `date --iso-8601=seconds`:
+
+- [ReactOS master, RequestHandleGetDvdRegion and DvdSendKey](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c)
+  rejects RPC schemes other than 1 with STATUS_INVALID_DEVICE_REQUEST.
+  SEND KEY assigns KeyFormat and AGID separately. Apply both rules at the
+  existing packet/completion boundary; failed region queries publish no
+  output bytes.
+- [ReactOS SCSI CDB definitions](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/ddk/scsi.h)
+  allocate six bits to KeyFormat and two to AGID. Mask the format before
+  combining it with the validated session, including DvdDiskKey (80h).
+- [ReactOS DVD records](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/psdk/ntddcdvd.h)
+  place RpcScheme at byte 2 of DVD_RPC_KEY, hence byte 6 of REPORT KEY's
+  response. Compare that byte only after the existing transfer-length check.
+
+Sources consulted online on 2026-12-13; these are interface references,
+including later Microsoft-derived driver code, rather than XP execution
+evidence. The Windows 98 Resource Kit does not define these NT DVD IOCTLs.
+Synthetic host cases check rejected schemes, successful scheme 1,
+native completion status and all four session IDs. No public ABI or
+security-policy changes are needed. Round 26 evidence and exact lead reruns
+are recorded in `build/codex/safedisc-report.md`.
+
+Round 26 evidence: all 104 CD fixture invocations pass. Five regressions
+fail at runtime against unchanged 8144ca3c0 production sources, and three
+preservation controls pass there and after the fix. NT-device, KERNEL32,
+diagnostics, trace and records suites pass within sandbox execution limits;
+5,589 ABI checks, strict i686 COFF compilation and generated-file/layout
+checks pass. LSan and i386/H1 execution remain lead-owned outside-sandbox
+qualifications, with exact rerun commands in the report. No original-disc
+or hardware result is inferred.

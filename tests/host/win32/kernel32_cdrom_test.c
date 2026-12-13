@@ -9,7 +9,7 @@ BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
 extern int k32_native_inheritable(HANDLE);
 static int r22_packet(struct ciuki_media_cd_scsi *, void *);
 static unsigned cd_packets, cd_reads, cd_raw, cd_toc, cd_config;
-static unsigned sense_key, sense_asc, short_reply, overrun_reply, wrong_block;
+static unsigned sense_key, sense_asc, sense_ascq, sense_opcode, short_reply, overrun_reply, wrong_block;
 static int native_failure;
 static unsigned adapter_dma, legacy_drive, writable_medium, empty_tray;
 static unsigned close_on_packet, close_opcode, operation_was_pinned;
@@ -19,6 +19,8 @@ static unsigned capacity_refused, toc_missing, toc_bad, feature_failure, feature
 static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
 static unsigned vpd_ids;
+static unsigned r24_physical;
+static unsigned r26_rpc_scheme=1, r26_send_key;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
   CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
   CHECK(r->buffer_bytes<=65536 && !r->timeout_seconds);
@@ -34,10 +36,24 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   }
   if(native_failure)return native_failure;
   if(empty_tray && (r->cdb[0]==0 || r->cdb[0]==0x25))return check_condition(r,2,0x3a,0,0);
-  if(sense_key)return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,0,0);
+  if(sense_key && (!sense_opcode || sense_opcode==r->cdb[0]))
+    return check_condition(r,(uint8_t)sense_key,(uint8_t)sense_asc,(uint8_t)sense_ascq,0);
   r->generation=9;r->done=0;r->status=0;r->overrun=overrun_reply;
   uint8_t *o=buffer;const uint8_t *c=r->cdb;
+  if(c[0]==0xa3&&r26_send_key){
+    CHECK(r->direction==1&&r->buffer_bytes==2052&&c[8]==8&&c[9]==4);
+    CHECK(o[0]==8&&o[1]==2&&!o[2]&&!o[3]);
+    for(unsigned i=0;i<2048;i++)CHECK(o[4+i]==(uint8_t)(i*13+7));
+  }
   switch(c[0]){
+  case 0xad:
+    if(r24_physical){
+      const uint8_t physical[21]={0,19,0,0,0x21,0x43,0x65,0x87,
+        0,3,0,0, 0,0x12,0x34,0x56, 0,0x0a,0xbc,0xde, 0x80};
+      CHECK(!c[7]);unsigned n=r->buffer_bytes<sizeof(physical)?r->buffer_bytes:sizeof(physical);
+      memcpy(o,physical,n);r->done=n;break;
+    }
+    CHECK(r22_packet(r,buffer));break;
   case 0: CHECK(!r->buffer_bytes);break;
   case 0x25:
     if(capacity_refused)return check_condition(r,5,0x20,0,0);
@@ -412,7 +428,13 @@ static void r21_case(const char *name) {
 }
 #include "kernel32_cdrom_r22_test.inc"
 #include "kernel32_cdrom_r23_test.inc"
+#include "kernel32_cdrom_r24_test.inc"
+#include "kernel32_cdrom_r25_test.inc"
+#include "kernel32_cdrom_r26_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r26")){r26_case(argv[2]);return 0;}
+  if(argc==3&&!strcmp(argv[1],"r25")){r25_case(argv[2]);return 0;}
+  if(argc==3&&!strcmp(argv[1],"r24")){r24_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r23")){r23_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r22")){if(!strcmp(argv[2],"edges"))r22_edges();else r22_case(argv[2]);return 0;}
   if(argc==2){r19_case(argv[1]);return 0;}

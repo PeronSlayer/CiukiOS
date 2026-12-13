@@ -306,7 +306,8 @@ static bool cd_class_packet(const uint8_t *c, uint32_t bytes, bool out, const ui
     switch(c[0]){
     case 0xa4: /* REPORT KEY */
         used|=(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<8)|(1u<<9)|(1u<<10);
-        if(out || ((uint32_t)c[8]<<8|c[9])!=bytes || (c[10]&0x3f)>8)return false;
+        if(out || ((uint32_t)c[8]<<8|c[9])!=bytes ||
+           ((c[10]&0x3f)>8 && (c[10]&0x3f)!=0x3f))return false;
         break;
     case 0xa3: { /* SEND KEY; only the defined DVD_KEY_TYPE family */
         used|=(1u<<8)|(1u<<9)|(1u<<10);
@@ -393,6 +394,11 @@ static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint3
      * to the requests queued meanwhile (the system disk's among them) before
      * the caller's next command. */
     struct atapi_passthrough pt;
+    /* Serialize command + policy against other setters and medium-change
+     * restoration. Same order as restoration: optical mutex, ATA channel.
+     * User copies and bounce allocation/free stay outside this lock. */
+    bool streaming = class_command && packet[0] == 0xb6;
+    if (streaming) kmutex_lock(&cd_removal_mutex);
     /* Round 5 (review R2-4): an administrator's TimeOutValue goes with the
      * command; every other caller keeps the kernel's deadline. */
     e = admin || class_command ? atapi_passthrough_full(d, packet, length, bounce, r.buffer_bytes, out, r.timeout_seconds, &pt)
@@ -403,10 +409,11 @@ static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint3
     else if (e == -FS_EFBIG) e = -E2BIG;
     else if (e) e = e == -FS_EINVAL ? -EINVAL : -EIO;
     if (!e && pt.done > r.buffer_bytes) e = -EIO;
-    if(!e&&!check&&class_command&&packet[0]==0xb6){
-        kmutex_lock(&cd_removal_mutex);cd_speed[r.slot].device=d;cd_speed[r.slot].generation=d->block.media_generation;
-        cd_speed[r.slot].restore=!(r.reserved&CIUKI_CD_CLASS_SPEED_PERSIST);kmutex_unlock(&cd_removal_mutex);
+    if(!e&&!check&&streaming){
+        cd_speed[r.slot].device=d;cd_speed[r.slot].generation=d->block.media_generation;
+        cd_speed[r.slot].restore=!(r.reserved&CIUKI_CD_CLASS_SPEED_PERSIST);
     }
+    if (streaming) kmutex_unlock(&cd_removal_mutex);
     if (!e && pt.done && !out) e = copy_to_user(r.buffer, bounce, pt.done);
     for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
     if (e) return e;

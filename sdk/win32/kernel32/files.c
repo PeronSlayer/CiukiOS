@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include "trace_checkpoint.h"
+#include "io_status.h"
 extern BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
@@ -305,11 +306,7 @@ BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
   if (k32_overlapped_result) return k32_overlapped_result(ov, done, wait);
   if (ov->internal) {
     if(ov->internal==0x80000005u)*done=(DWORD)ov->internal_high;
-    SetLastError(ov->internal == 259 ? 996
-                 : ov->internal == 0x80000005u ? 234
-                 : (ov->internal & 0xffff0000u) == 0xc0070000u
-                     ? (DWORD)ov->internal & 65535
-                     : 31);
+    SetLastError(ov->internal == 259 ? 996 : k32_io_error(ov->internal));
     return 0;
   }
   *done = (DWORD)ov->internal_high;
