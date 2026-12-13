@@ -39,6 +39,17 @@ class Kernel32NtDeviceTests(unittest.TestCase):
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('PASS R21 '+case,result.stdout)
 
+        for code in ('2402c','24034','24014','24028','24018','24004','24008','2400c','24010',
+                     '20040','7405c','74004','70048','7400c','70050','70024','74800','70c00','2d0c14',
+                     '2d4808','2d480c','2d080c','24808','2480c','74808','7480c',
+                     '2d4810','2d4814','24810','24814','74810','74814','74804','2d0c10',
+                     '4100c','41010','4d008','4d0008','4d0000',
+                     '335000','335004','335008','33d018','33500c','335010','335014','335140','24060','24064','edges'):
+            with self.subTest(round=22,code=code):
+                result=subprocess.run([program,'r22',code],capture_output=True,text=True,timeout=120,env=os.environ)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS R22 '+code,result.stdout)
+
     def test_secdrv_native_protocol(self):
         """H0 protocol only; SPTI's pointer-bearing x86 ABI stays in H1."""
         out=ROOT/'build/host/win32/ntdevice';out.mkdir(parents=True,exist_ok=True)

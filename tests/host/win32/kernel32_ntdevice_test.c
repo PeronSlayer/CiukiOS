@@ -49,7 +49,9 @@ BOOL W32API CloseHandle(HANDLE h) {
 }
 /* The log (w32_diag): every reason, in order. */
 static char diag_log[1024];
+void k32_protect(const char *,const char *);
 void w32_diag(const char *kind, const char *dll, const char *reason) {
+  if(!strcmp(kind,"cdrom-ioctl")){k32_protect("nt-cdrom-ioctl",reason);return;}
   CHECK(!strcmp(kind, "warning") && !strcmp(dll, "kernel32.dll"));
   CHECK(strlen(diag_log) + strlen(reason) + 2 < sizeof(diag_log));
   strcat(diag_log, reason); strcat(diag_log, ";");
@@ -112,8 +114,16 @@ DWORD W32API VirtualQuery(const void *p, struct ciuki_w32_memory_info *m, DWORD 
 /* The file service: the Windows 98 path a name not taken by ntdevice.c
  * reaches (a device name without a VxD: ERROR_FILE_NOT_FOUND). */
 static unsigned file_opens;
+static unsigned device_traces __attribute__((unused));
+static uint32_t traced_device_code __attribute__((unused));
 int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   (void)bytes;
+  if(((struct ciuki_w32_header *)record)->operation==W32_DIAGNOSTIC){
+    struct ciuki_w32_diagnostic *d=record;struct ciuki_w32_trace r;
+    CHECK(d->kind==CIUKI_W32_DIAG_TRACE);memcpy(&r,d->payload,sizeof(r));
+    CHECK(!strcmp(r.symbol,"DeviceIoControl")&&r.event==CIUKI_W32_TRACE_ENTER&&!r.id);
+    device_traces++;traced_device_code=r.value[0];return 0;
+  }
   struct ciuki_w32_file_args *a = record;
   /* The pre-R18 wrapper sends a native CD handle to the W32 object service
    * for seek. That service has no such handle: model its error, so parent
@@ -220,10 +230,13 @@ static int scsi(struct ciuki_media_cd_scsi *r) {
   default: return -EIO;
   }
 }
+extern int32_t k32_cdrom_audio_fake(uint32_t,void *) __attribute__((weak));
 extern int32_t k32_cdrom_info_fake(struct ciuki_media_cd_info *) __attribute__((weak));
 static int32_t devctl(int i, uint32_t op, void *record, uint32_t bytes) {
   devctls++;
   if (fds[i] != FD_MEDIA) return -ENOTTY;
+  if ((op == MEDIA_CD_PLAY || op == MEDIA_CD_PAUSE || op == MEDIA_CD_TRAY) && k32_cdrom_audio_fake)
+    return k32_cdrom_audio_fake(op,record);
   if (op == MEDIA_CD_INFO && k32_cdrom_info_fake) {
     CHECK(bytes==sizeof(struct ciuki_media_cd_info));return k32_cdrom_info_fake(record);
   }

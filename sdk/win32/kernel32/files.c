@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
 extern BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
@@ -1005,6 +1006,7 @@ static BOOL fsctl_compression(HANDLE h, DWORD code, void *in, DWORD in_size, voi
 BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
                             void *out, DWORD out_size, DWORD *done,
                             OVERLAPPED *ov) {
+  k32_trace_before("DeviceIoControl",code);
   if (ntdev_handle(h))   /* fx-safedisc round 4: \\.\Secdrv, the NT drive names */
     return k32_ntdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
   if (done)

@@ -485,13 +485,79 @@ static void trace_decision_checkpoints(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS R18 trace checkpoints: immutable decision rings at child/unload/nonzero exit, resumed capture, zero exit ignored, final tail and shared 4096-line budget");
 }
+/* R22: use only the public note/trace entry points and emitted records,
+ * so the identical fixture compiles against b04d3d76f for parent controls. */
+static void r22_diagnostics(int budget){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+    for(unsigned n=0;n<300;n++)w32_protect_note(t,false,"CreateFile","error-0");
+    diagnostic_log[0]=0;
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-2402c:in-2:out-18:result-0");
+    if(budget)CHECK(strstr(diagnostic_log,"nt-cdrom-ioctl pid=")&&strstr(diagnostic_log,"code=0002402c in=2 out=24 result=0"));
+    diagnostic_log[0]=0;w32_protect_note(t,false,"nt-cdrom-ioctl","code-2402c:in-2:out-18:result-0");CHECK(!diagnostic_log[0]);
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-12345678:in-0:out-0:result-1");
+    if(budget)CHECK(strstr(diagnostic_log,"nt-cdrom-ioctl-unsupported pid=")&&strstr(diagnostic_log,"code=12345678"));
+    for(unsigned n=0;n<200;n++){
+        char detail[96];snprintf(detail,sizeof(detail),"code-%x:in-0:out-0:result-0",0x200000+n);
+        w32_protect_note(t,false,"nt-cdrom-ioctl",detail);
+    }
+    unsigned records=0;for(char *c=diagnostic_log;(c=strstr(c,"nt-cdrom-ioctl pid="));c++)records++;
+    if(budget)CHECK(records==63); /* first distinct code was emitted before clearing */
+    diagnostic_log[0]=0;
+    w32_protect_note(t,false,"secdrv-ioctl","code-ef002407:cmd-3f:in-514:out-c18:error-0:written-1:answer-0");
+    CHECK(!diagnostic_log[0]);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="Cleanup"};
+    for(unsigned n=0;n<9000;n++)trace_request(t,&a,&r);
+    /* Consume the ordinary checkpoint allowance. The first nonzero-exit
+     * decision must still be captured from its reserved allowance. */
+    for(unsigned n=0;n<6;n++){
+        for(unsigned j=0;j<600;j++)trace_request(t,&a,&r);
+        struct ciuki_w32_trace boundary={.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="FreeLibrary"};
+        memcpy(a.payload,&boundary,sizeof(boundary));diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+    }
+    diagnostic_log[0]=0;
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="ExitProcess"};r.value[4]=1;r.value[0]=0xfeedface;
+    memcpy(a.payload,&r,sizeof(r));w32_diagnostic_record(t,&a);
+    CHECK(strstr(diagnostic_log,"reason=nonzero-exit")&&strstr(diagnostic_log,"device=secdrv code=ef002407 command=0000003f"));
+    CHECK(strstr(diagnostic_log,"device=cdrom code=002000c7")&&!strstr(diagnostic_log,"PRIVATE_GAME"));
+    unsigned lines=0;for(char *c=diagnostic_log;*c;c++)lines+=*c=='\n';CHECK(lines<=512);
+    diagnostic_log[0]=0;trace_flush(p,p->w32->diagnostics,"exit");
+    CHECK(strstr(diagnostic_log,"device=secdrv")&&p->w32->diagnostics->trace_logged<=4096);
+    destroy_win32(p);diagnostic_log[0]=0;
+    t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-2402c:in-2:out-18:result-0");CHECK(!diagnostic_log[0]);
+    p->w32->nt_version=true;
+    struct ciuki_w32_diagnostic cd_note={.header={1,sizeof(cd_note),W32_DIAGNOSTIC,0},.kind=1};
+    strcpy((char*)cd_note.payload,"cdrom-ioctl check=code-2402c:in-2:out-18:result-0 module=kernel32.dll");
+    w32_diagnostic_record(t,&cd_note);CHECK(strstr(diagnostic_log,"nt-cdrom-ioctl pid="));
+    destroy_win32(p);puts("PASS R22 independent CD budget, exact dedup, coded unsupported record, last device operations and reserved exit decision");
+}
+static void r22_dump_budget(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+    r.event=CIUKI_W32_TRACE_ENTER;strcpy(r.module,"kernel32.dll");strcpy(r.symbol,"DeviceIoControl");r.id=1;trace_request(t,&a,&r);
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-2402c:in-2:out-18:result-0");
+    struct w32_diagnostic_state *s=p->w32->diagnostics;s->trace_logged=4094;
+    diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"nonzero-exit",512);
+    unsigned lines=0;for(char *c=diagnostic_log;*c;c++)lines+=*c=='\n';
+    CHECK(lines==2&&s->trace_logged==4096);
+    diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"exit",512);CHECK(!diagnostic_log[0]&&s->trace_logged==4096);
+    destroy_win32(p);puts("PASS R22 stale trace allowance clamps to the live shared line budget");
+}
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
+    if(argc==2&&!strcmp(argv[1],"r22-budget")){r22_dump_budget();return 0;}
+    if(argc==2&&!strcmp(argv[1],"r22-exit")){r22_diagnostics(0);return 0;}
+    if(argc==2&&!strcmp(argv[1],"r22")){r22_diagnostics(1);return 0;}
     if(argc==2){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

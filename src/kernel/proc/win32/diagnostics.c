@@ -28,6 +28,9 @@ struct trace_snapshot {
     uint64_t ms, delta, value, elapsed;
 };
 struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
+#define CD_CODE_LIMIT 64u
+#define DEVICE_TAIL 16u
+struct device_operation {uint32_t kind,code,command,in,out,result;uint64_t ms;};
 struct trace_ring {
     struct trace_snapshot *chunks[TRACE_CHUNKS];
     struct trace_hot hot[TRACE_HOT];
@@ -54,9 +57,13 @@ struct w32_diagnostic_state {
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
     uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
     uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
+    uint32_t cd_codes[CD_CODE_LIMIT],cd_code_count;
+    bool cd_suppressed;
+    struct device_operation device_tail[DEVICE_TAIL];
+    uint32_t device_next,device_count;
     uint32_t trace_state,trace_count,trace_tick,trace_time_valid,trace_tick_valid;
     uint32_t trace_logged;
-    bool trace_flushing;
+    bool trace_flushing,exit_checkpointed;
     uint64_t trace_ms,trace_time[3];
     struct trace_ring *trace_ring;
     struct w32_profile_modules *profile_modules;
@@ -278,15 +285,26 @@ static void trace_ring_free(struct trace_ring *ring){
     w32_free(ring,sizeof(*ring));
 }
 static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct trace_ring *ring,const char *reason,uint32_t lines){
+    /* A checkpoint and process exit can reach this with allowances sampled
+     * before either dump. Reserve against the live counter atomically. */
+    uint32_t flags=irq_save(),remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
+    if(lines>remaining)lines=remaining;
+    if(!lines){irq_restore(flags);return;}
+    struct device_operation operations[DEVICE_TAIL];unsigned ops=0;
+    if(!diag_cmp(reason,"nonzero-exit")||!diag_cmp(reason,"exit")){
+        ops=s->device_count;
+        if(ops>=lines)ops=lines?lines-1:0;
+        for(unsigned i=0;i<ops;i++)operations[i]=s->device_tail[(s->device_next+DEVICE_TAIL-ops+i)%DEVICE_TAIL];
+    }
     uint32_t hot=ring->hot_count;
-    if(!lines)return;
-    if(hot>lines-1)hot=lines-1;
-    uint32_t budget=lines-1-hot,count=ring->count;
+    if(hot>lines-1-ops)hot=lines-1-ops;
+    uint32_t budget=lines-1-hot-ops,count=ring->count;
     uint32_t omitted=count>budget?count-budget:0;
     count-=omitted;
     uint32_t at=(ring->next+CIUKI_W32_TRACE_LIMIT-count)%CIUKI_W32_TRACE_LIMIT;
     /* Reserve the lines before the first potentially scheduling log call. */
-    s->trace_logged+=1+count+hot;
+    s->trace_logged+=1+count+hot+ops;
+    irq_restore(flags);
     w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s",
         p->pid,count,(unsigned long long)(ring->overwritten+omitted),hot,reason);
     for(unsigned n=0;n<count;n++,at=(at+1)%CIUKI_W32_TRACE_LIMIT)
@@ -295,6 +313,11 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
         struct trace_hot *h=&ring->hot[n];
         w32_log("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
             p->pid,h->module,h->symbol,(unsigned long long)h->calls);
+    }
+    for(unsigned n=0;n<ops;n++){
+        const struct device_operation *o=&operations[n];
+        w32_log("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu",
+            p->pid,o->kind==1?"cdrom":"secdrv",o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms);
     }
 }
 static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const char *reason){
@@ -307,16 +330,19 @@ static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const c
     trace_dump(p,s,ring,reason,remaining);
 }
 static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,const char *reason){
-    if(s->trace_state!=1 || s->trace_flushing || s->trace_logged>=CIUKI_W32_TRACE_LIMIT-1024)return;
+    bool decision=!diag_cmp(reason,"nonzero-exit")&&!s->exit_checkpointed;
+    uint32_t ceiling=CIUKI_W32_TRACE_LIMIT-(decision?512:1024);
+    if(s->trace_state!=1 || s->trace_flushing || s->trace_logged>=ceiling)return;
     struct trace_ring *fresh=w32_alloc(sizeof(*fresh));
     if(!fresh)return; /* optional diagnostics must not affect program behavior */
     uint32_t flags=irq_save();
-    if(s->trace_state!=1 || s->trace_flushing || s->trace_logged>=CIUKI_W32_TRACE_LIMIT-1024){
+    if(s->trace_state!=1 || s->trace_flushing || s->trace_logged>=ceiling){
         irq_restore(flags);trace_ring_free(fresh);return;
     }
     struct trace_ring *frozen=s->trace_ring;
     s->trace_ring=fresh;s->trace_flushing=true;
-    uint32_t lines=CIUKI_W32_TRACE_LIMIT-1024-s->trace_logged;
+    if(decision)s->exit_checkpointed=true;
+    uint32_t lines=ceiling-s->trace_logged;
     if(lines>512)lines=512;
     irq_restore(flags);
     trace_dump(p,s,frozen,reason,lines);
@@ -442,10 +468,9 @@ enum {PROTECT_API,PROTECT_FAULT,PROTECT_ACCESS};
 bool w32_protect_traced(const struct process *p){return p->w32&&(p->w32->secdrv||p->w32->protect_trace);}
 /* Four closed scalar fields, never an application string/buffer. This
  * typed record also survives the public log collector's text redaction. */
-static bool cd_ioctl_values(const char *p,uint32_t value[4]){
-    static const char *const names[]={"code-","in-","out-","result-"};
+static bool device_values(const char *p,const char *const *names,unsigned count,uint32_t *value){
     if(!p)return false;
-    for(unsigned n=0;n<4;n++){
+    for(unsigned n=0;n<count;n++){
         unsigned len=(unsigned)strlen(names[n]);if(strncmp(p,names[n],len))return false;p+=len;
         uint32_t v=0;unsigned digits=0;
         while((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')){
@@ -453,14 +478,48 @@ static bool cd_ioctl_values(const char *p,uint32_t value[4]){
             v=(v<<4)|(uint32_t)(*p<='9'?*p-'0':*p-'a'+10);p++;
         }
         if(!digits)return false;value[n]=v;
-        if(n<3){if(*p++!=':')return false;}else if(*p)return false;
+        if(n+1<count){if(*p++!=':')return false;}else if(*p)return false;
     }
     return true;
+}
+static void device_remember(struct w32_diagnostic_state *s,const struct device_operation *op){
+    uint32_t flags=irq_save();s->device_tail[s->device_next]=*op;
+    s->device_next=(s->device_next+1)%DEVICE_TAIL;
+    if(s->device_count<DEVICE_TAIL)s->device_count++;
+    irq_restore(flags);
 }
 static void protect_note(struct proc_thread *t,unsigned category,const char *site,const char *detail){
     struct process *p=t->process;
     struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
-    if(!s||!w32_protect_traced(p))return;
+    bool cd_site=!diag_cmp(site,"nt-cdrom-ioctl");
+    if(!s||(!w32_protect_traced(p)&&!(p->w32->nt_version&&cd_site)))return;
+    static const char *const cd_names[]={"code-","in-","out-","result-"};
+    static const char *const sec_names[]={"code-","cmd-","in-","out-","error-","written-","answer-"};
+    uint32_t v[7];
+    if(!diag_cmp(site,"nt-cdrom-ioctl")&&device_values(detail,cd_names,4,v)){
+        uint64_t ms=w32_now();
+        struct device_operation op={.kind=1,.code=v[0],.command=UINT32_MAX,.in=v[1],.out=v[2],.result=v[3],.ms=ms};
+        device_remember(s,&op);
+        uint32_t flags=irq_save();unsigned i;
+        for(i=0;i<s->cd_code_count;i++)if(s->cd_codes[i]==v[0])break;
+        bool fresh=i==s->cd_code_count&&i<CD_CODE_LIMIT;
+        bool full=i==CD_CODE_LIMIT&&!s->cd_suppressed;
+        if(full)s->cd_suppressed=true;
+        if(fresh)s->cd_codes[s->cd_code_count++]=v[0];
+        irq_restore(flags);
+        if(fresh){
+            klog("[win32] nt-cdrom-ioctl pid=%u code=%08x in=%u out=%u result=%u tick_ms=%llu",
+                p->pid,v[0],v[1],v[2],v[3],(unsigned long long)ms);
+            if(v[3]==1)klog("[win32] nt-cdrom-ioctl-unsupported pid=%u code=%08x",p->pid,v[0]);
+        }
+        if(full)klog("[win32] nt-cdrom-ioctl-suppressed pid=%u limit=%u",p->pid,CD_CODE_LIMIT);
+        return;
+    }
+    if(!w32_protect_traced(p))return;
+    if(!diag_cmp(site,"secdrv-ioctl")&&device_values(detail,sec_names,7,v)){
+        struct device_operation op={.kind=2,.code=v[0],.command=v[1],.in=v[2],.out=v[3],.result=v[4],.ms=w32_now()};
+        device_remember(s,&op);
+    }
     uint32_t *count=category==PROTECT_FAULT?&s->protect_faults:category==PROTECT_ACCESS?&s->protect_access:&s->protect;
     uint32_t limit=category==PROTECT_FAULT?W32_PROTECT_FAULTS:category==PROTECT_ACCESS?W32_PROTECT_ACCESS:W32_PROTECT_RECORDS;
     if(*count>=limit){
@@ -474,12 +533,6 @@ static void protect_note(struct proc_thread *t,unsigned category,const char *sit
      * instruction timing. Together these samples bound checkpoints around
      * the protection's user-mode timing/SEH probes without changing them. */
     uint64_t cycles=read_tsc_unserialized(),ms=w32_now();
-    uint32_t cd[4];
-    if(!diag_cmp(site,"nt-cdrom-ioctl")&&cd_ioctl_values(detail,cd)){
-        klog("[win32] nt-cdrom-ioctl pid=%u code=%08x in=%u out=%u result=%u tick_ms=%llu",
-            p->pid,cd[0],cd[1],cd[2],cd[3],(unsigned long long)ms);
-        return;
-    }
     klog("[win32] protect pid=%u tid=%u site=%s detail=%s tick_ms=%llu shared_ms=%u tsc=%llu",p->pid,t->tid,site,detail&&*detail?detail:"-",
          (unsigned long long)ms,(uint32_t)w32_shared_ms(ms),(unsigned long long)cycles);
 }
@@ -674,12 +727,13 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
     bool wine=!diag_cmp(event,"wine");
     /* fx-safedisc round 6: "SITE:DETAIL" from KERNEL32 (k32_protect) in a
      * traced process; the answer tells the caller whether to keep sending. */
+    bool cd_request=!diag_cmp(event,"cdrom-ioctl");
     bool protect=!diag_cmp(event,"protect");
     if(protect){
         a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
         if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
     }
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!protect&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!protect&&!cd_request&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -709,6 +763,10 @@ demand_overflow:
     }
     diag_name(module,sizeof(module),p+i+8);
     if(relocated || startup || !diag_cmp(event,"load"))profile_refresh(t->process);
+    if(cd_request){
+        if(t->process->w32->nt_version)protect_note(t,PROTECT_API,"nt-cdrom-ioctl",reason);
+        return;
+    }
     if(protect){
         /* fx-safedisc round 7: "query" only asks for the answer above
          * (ntdll prologue.c, before it measures a DLL's exports). */

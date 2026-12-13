@@ -7,6 +7,7 @@
 #include <sched.h>
 BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
 extern int k32_native_inheritable(HANDLE);
+static int r22_packet(struct ciuki_media_cd_scsi *, void *);
 static unsigned cd_packets, cd_reads, cd_raw, cd_toc, cd_config;
 static unsigned sense_key, sense_asc, short_reply, overrun_reply, wrong_block;
 static int native_failure;
@@ -19,7 +20,7 @@ static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
   CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
-  CHECK(r->buffer_bytes<=65536 && !r->direction && !r->timeout_seconds);
+  CHECK(r->buffer_bytes<=65536 && !r->timeout_seconds);
   CHECK(!r->reserved && r->buffer==(uint32_t)(uintptr_t)buffer);
   memcpy(last_cdb,r->cdb,12);cd_packets++;
   if(close_on_packet && r->cdb[0]==close_opcode) {
@@ -83,7 +84,7 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
     r->done=r->buffer_bytes;break;
   }
   case 0x1e: CHECK(c[4]<=1 && !r->buffer_bytes);if(!model.admin)return -EPERM;break;
-  default:CHECK(0);
+  default:{int e=r22_packet(r,buffer);CHECK(e);if(e<0)return e;break;}
   }
   if(short_reply && r->done)r->done--;
   return 0;
@@ -125,7 +126,7 @@ static void all_ioctls(void){
   }
   unsigned before=cd_packets;CHECK(control(0x2d4800,0,0,out,4)&&cd_packets==before+1);
   CHECK(protected("nt-cdrom-ioctl:code-2d4800:in-0:out-4:result-0"));
-  char *log=strstr(protect_log,"nt-cdrom-ioctl:code-2d4800:");CHECK(log&&!strstr(log+1,"nt-cdrom-ioctl:code-2d4800:"));
+  char *log=strstr(protect_log,"nt-cdrom-ioctl:code-2d4800:");CHECK(log&&strstr(log+1,"nt-cdrom-ioctl:code-2d4800:")); /* kernel deduplicates; every operation updates its tail */
   CHECK(control(0x24000,0,0,out,804)&&completed==20&&out[9]==0&&out[10]==2&&last_cdb[1]==2);
   rejected(0x24000,0,0,out,803,122);
   CHECK(control(0x24038,0,0,out,12)&&completed==12&&last_cdb[2]==1&&!last_cdb[1]);
@@ -403,7 +404,9 @@ static void r21_case(const char *name) {
   }else CHECK(0);
   CHECK(CloseHandle(cd)&&!live);printf("PASS R21 %s\n",name);
 }
+#include "kernel32_cdrom_r22_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r22")){if(!strcmp(argv[2],"edges"))r22_edges();else r22_case(argv[2]);return 0;}
   if(argc==2){r19_case(argv[1]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r20")){r20_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r21")){r21_case(argv[2]);return 0;}

@@ -3532,3 +3532,101 @@ Secdrv H0 suites pass with ASan/UBSan; Kernel32 passes 25 host checks with
 API-reference check pass. Exact commands, limitations and outside-sandbox
 LSan/H1 reruns are in `build/codex/safedisc-r21-report.md` and the appended
 Round 21 section of `build/codex/safedisc-report.md`. No public ABI changes.
+
+
+## Round 22: complete XP optical class and persistent decision diagnostics
+
+Design recorded before implementation, after reading the complete directive.
+The lane already equals the requested upd14a base b04d3d76f; no branch reset
+is necessary. Round 22 extends the private x86 class encoders, using the
+existing media descriptor pin and kernel ATAPI interface. No new public
+ABI or kernel capability is planned. CD/DVD payloads and sense come from
+the drive; only Windows record framing and device/adapter metadata are
+encoded locally. Authentication is never answered by the class facade.
+
+Primary sources consulted online and against local Wine 10.0 headers:
+
+- [Microsoft optical DDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/),
+  [subchannel](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_read_q_channel),
+  [volume read](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_get_volume),
+  [volume write](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_set_volume):
+  validate the records; query subchannel and audio mode page; retain channels
+  when changing volume. Use the existing kernel audio/tray operations.
+- [Microsoft storage DDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/),
+  [hotplug](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_hotplug_info),
+  [media serial](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_get_media_serial_number):
+  serial-number IOCTL is a USB request, not an ATAPI media serial source.
+- [Microsoft partition query](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntdddisk/ni-ntdddisk-ioctl_disk_get_partition_info_ex),
+  [writability](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntdddisk/ni-ntdddisk-ioctl_disk_is_writable),
+  [inquiry](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_get_inquiry_data),
+  [capabilities](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ns-ntddscsi-_io_scsi_capabilities),
+  [miniport](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_miniport),
+  [mount name](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/mountmgr/ni-mountmgr-ioctl_mountdev_query_device_name).
+- [Microsoft DVD DDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdvd/),
+  [key read](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdvd/ni-ntddcdvd-ioctl_dvd_read_key),
+  [structure read](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdvd/ni-ntddcdvd-ioctl_dvd_read_structure):
+  report the real drive response on CD media, including its refusal.
+- [ReactOS cdrom/ioctl.c](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  [classpnp](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/classpnp/class.c),
+  [scsiport](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/port/scsiport/ioctl.c),
+  retrieved master: class framing, partition records, mount overflow replies,
+  reserve/release and port validation. This is a later Microsoft-derived
+  class reference, not a verified historical XP DDK snapshot.
+- [Wine 10.0 cdrom.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/cdrom.c)
+  and local include/ntddcdrm.h, ntddstor.h, ntddscsi.h, ddk/ntddcdvd.h:
+  x86 layouts and legacy interface inventory. Wine stubs are not evidence
+  for disc information. [Linux v6.12 sr_ioctl.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/scsi/sr_ioctl.c)
+  provides a second upstream MMC packet reference.
+
+Diagnostics design: admit the first distinct CD codes in a separate bounded
+per-process set before considering the shared protection budget. Preserve a
+small numeric operation tail independently of the import ring, so cleanup
+cannot erase the last CD/Secdrv operations. The nonzero-exit checkpoint and
+final flush include this tail within the existing total trace line budget.
+The real DeviceIoControl body records its scalar code even through dynamic
+or ordinal resolution. No buffer contents enter either record path.
+
+
+Round 22 implementation notes: CD completion records now enter a dedicated
+`cdrom-ioctl` diagnostic event, allowed for NT-version processes even without
+Secdrv tracing. The kernel admits 64 distinct codes independently of the
+256 protection API records, emits a coded unsupported record and an explicit
+saturation record, and retains the most recent 16 numeric CD/Secdrv operations.
+The first nonzero-exit decision can use 512 lines beyond the ordinary
+checkpoint allowance, while keeping 512 lines for the final tail; total trace
+output remains at most 4096 lines. Every real DeviceIoControl body contributes
+its code as scalar a0 to the import ring, including dynamically resolved calls.
+
+The extended optical encoders are private to KERNEL32. They preserve native
+file-object pins, handle access checks, the kernel session rule and the existing
+administrator-only pass-through commands/data-out rule. Audio play/pause/stop
+and tray requests use the established native media operations. SET_VOLUME,
+RESERVE/RELEASE, REPORT/SEND KEY and SET READ AHEAD go through MEDIA_CD_SCSI;
+commands outside its read-only list require the existing administrator role.
+No code silently elevates a caller to obtain an XP-style success. This existing
+policy qualification is explicit in the handoff inventory.
+
+Partition/layout answers are Windows class metadata over real READ CAPACITY,
+not fabricated sectors. Mount names/opaque identifiers describe CiukiOS device
+objects, independent of the inserted medium; adapter limits and DMA/PIO come
+from the real kernel descriptor. USB-only media serial requests and absent
+miniport services fail rather than manufacturing a serial/miniport response.
+The public references do not establish the exact historical XP binary response
+for every unlisted control code, so universal XP class parity is not claimed.
+
+
+Round 22 source-driven correction before final verification:
+[Microsoft SCSI_GET_CAPABILITIES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_get_capabilities)
+explicitly rejects port-created PDO targets, and the inquiry documentation
+requires an HBA handle. ReactOS scsiport ScsiPortDeviceControl independently
+rejects both on a LUN. Since this namespace opens CD devices rather than
+HBAs, both return STATUS_INVALID_DEVICE_REQUEST / ERROR_INVALID_FUNCTION
+without a drive packet. Device/adapter properties remain available through
+STORAGE_QUERY_PROPERTY. Do not copy Wine's permissive legacy HBA facade into
+this endpoint.
+
+
+ClasspInitializeHotplugInfo confirms MediaHotplug is false for a drive
+whose medium can be locked (the normal fixed ATAPI profile); it is not the
+same flag as MediaRemovable. The new hotplug encoder uses that distinction.
+Busy eject, write protection and timeout errno values map to 170, 19 and 121.

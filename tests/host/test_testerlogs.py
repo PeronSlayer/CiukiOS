@@ -267,7 +267,12 @@ class TesterLogs(unittest.TestCase):
     def test_safedisc_round18_checkpoints_survive_the_filter(self):
         lines=[f"[win32] trace pid=28 event=ring records=511 overwritten=5000 hot=0 reason={reason}"
                for reason in ('child','unload','nonzero-exit')]
-        lines.append('[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=2000')
+        lines.extend([
+            '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=2000',
+            '[win32] nt-cdrom-ioctl-unsupported pid=24 code=12345678',
+            '[win32] trace pid=24 event=operation device=cdrom code=0002402c command=ffffffff in=2 out=24 result=0 tick_ms=2000',
+            '[win32] trace pid=24 event=operation device=secdrv code=ef002407 command=0000003f in=1300 out=3096 result=0 tick_ms=2001',
+        ])
         parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='testerlogs-trace18-',dir=parent) as temp:
             binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)

@@ -537,7 +537,8 @@ static void put_be16(uint8_t *p, uint32_t n) { p[0] = (uint8_t)(n >> 8); p[1] = 
 static void put_be32(uint8_t *p, uint32_t n) { put_be16(p, n >> 16); put_be16(p + 2, n); }
 static DWORD cd_error(int32_t e) {
   return e == -EPERM || e == -EACCES ? 5 : e == -EINVAL || e == -E2BIG || e == -EOVERFLOW ? 87 : e == -EFAULT ? 998 :
-         e == -EOPNOTSUPP ? 1 : e == -ENXIO ? 1112 : e == -EAGAIN ? 1110 :
+         e == -EBUSY ? 170 : e == -EROFS ? 19 : e == -ETIMEDOUT ? 121 :
+         e == -EOPNOTSUPP || e == -ENOTTY || e == -ENOSYS ? 1 : e == -ENXIO ? 1112 : e == -EAGAIN ? 1110 :
          e == -ENOMEM ? 8 : e == -ENODEV ? 55 : 1117;
 }
 static DWORD cd_sense(const struct ciuki_media_cd_scsi *r) {
@@ -555,10 +556,10 @@ static DWORD cd_sense(const struct ciuki_media_cd_scsi *r) {
  * boundary; the exact public packet layout is still exercised by H1. */
 extern int32_t k32_ntdev_host_packet(int, struct ciuki_media_cd_scsi *, void *) __attribute__((weak));
 #endif
-static DWORD cd_packet(struct nd_operation *op, const uint8_t cdb[12], void *buffer, uint32_t bytes,
-                       uint32_t *done, uint32_t *generation) {
+static DWORD cd_packet_direction(struct nd_operation *op, const uint8_t cdb[12], void *buffer, uint32_t bytes,
+                       uint32_t *done, uint32_t *generation, uint32_t direction) {
   struct ciuki_media_cd_scsi r = {.version = CIUKI_MEDIA_CD_VERSION, .size = sizeof(r), .slot = op->cursor->slot,
-    .cdb_length = 12, .buffer = (uint32_t)(uintptr_t)buffer, .buffer_bytes = bytes, .direction = CIUKI_CD_SCSI_DATA_IN};
+    .cdb_length = 12, .buffer = (uint32_t)(uintptr_t)buffer, .buffer_bytes = bytes, .direction = direction};
   nd_copy(r.cdb, cdb, 12);
   int32_t e;
 #ifdef W32_HOST_MODEL
@@ -573,6 +574,10 @@ static DWORD cd_packet(struct nd_operation *op, const uint8_t cdb[12], void *buf
   if (done) *done = r.done;
   if (generation) *generation = r.generation;
   return 0;
+}
+static DWORD cd_packet(struct nd_operation *op, const uint8_t cdb[12], void *buffer, uint32_t bytes,
+                       uint32_t *done, uint32_t *generation) {
+  return cd_packet_direction(op,cdb,buffer,bytes,done,generation,CIUKI_CD_SCSI_DATA_IN);
 }
 static DWORD cd_capacity(struct nd_operation *op, uint64_t *size, uint8_t geometry[32]) {
   uint8_t cdb[12] = {0x25}, data[8]; uint32_t n;
@@ -678,6 +683,7 @@ static BOOL cd_media_types(struct nd_operation *op, void *out, DWORD out_size, D
   nd_copy(out, media, need);
   return finish(ov, done, 0, need);
 }
+#include "ntdevice_cd.h"
 /* No content is interpreted on successful TOC/configuration reads: MMC
  * already uses the Windows big-endian wire format, MSF or LBA as requested. */
 static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
@@ -686,6 +692,13 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
   unsigned access = (code >> 14) & 3;
   if ((access & 1) && !op->cursor->readable) return finish(ov, done, 5, 0);
   if ((access & 2) && !op->cursor->writable) return finish(ov, done, 5, 0);
+  /* XP accepts the legacy CD and disk aliases at the same class device. */
+  switch(code){
+  case 0x74800u:code=STORAGE_VERIFY;break;
+  case 0x74804u:code=STORAGE_REMOVAL;break;
+  case 0x70c00u:code=STORAGE_MEDIA_TYPES;break;
+  default:break;
+  }
   switch (code) {
   case CD_VERIFY: case STORAGE_VERIFY: case STORAGE_VERIFY2: {
     if (out_size && (error = output_bytes(out, out_size, 4))) return finish(ov, done, error, 0);
@@ -825,9 +838,11 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
     int e=media_ctl(op->fd,MEDIA_CD_REMOVAL,&r,sizeof(r));
     return finish(ov, done, e ? cd_error(e) : 0, 0);
   }
-  default:
-    note_once(LOG_CD_IOCTL, "nt-cdrom-ioctl-unsupported");
-    return finish(ov, done, ND_ERROR_INVALID_FUNCTION, 0);
+  default: {
+    BOOL handled;
+    BOOL ok=cd_extended_ioctl(op,code,in,in_size,out,out_size,done,ov,&handled);
+    return handled ? ok : finish(ov,done,ND_ERROR_INVALID_FUNCTION,0);
+  }
   }
 }
 static void cursor_lock(struct nd_cursor *c) {
@@ -888,20 +903,20 @@ BOOL k32_ntdev_rw(HANDLE h, void *buffer, DWORD bytes, DWORD *done, OVERLAPPED *
   operation_put(&active);
   return ok;
 }
-/* Exact-code deduplication (never hash two distinct codes into one bit).
- * All entries share the existing protection-record budget in diagnostics.c. */
-static uint32_t cd_codes[256];
-static uint8_t cd_code_used[256];
-static uint32_t cd_code_lock;
+/* Kernel diagnostics deduplicates codes under a separate process budget;
+ * submit every operation so its bounded recent-operation tail stays current. */
 static void cd_ioctl_record(DWORD code, DWORD in, DWORD out, DWORD result) {
-  if (!k32_protect_hex) return;
-  while (__atomic_exchange_n(&cd_code_lock, 1, __ATOMIC_ACQUIRE)) gate(CIUKI_SYS_YIELD, 0, 0, 0, 0);
-  unsigned i;
-  for (i = 0; i < 256 && cd_code_used[i]; i++) if (cd_codes[i] == code) break;
-  int fresh = i < 256 && !cd_code_used[i];
-  if (fresh) { cd_codes[i] = code; cd_code_used[i] = 1; }
-  __atomic_store_n(&cd_code_lock, 0, __ATOMIC_RELEASE);
-  if (fresh) k32_protect_hex("nt-cdrom-ioctl", 4, "code", code, "in", in, "out", out, "result", result);
+  const char *names[]={"code","in","out","result"};
+  const DWORD values[]={code,in,out,result};char detail[64];unsigned at=0;
+  for(unsigned i=0;i<4;i++){
+    if(i)detail[at++]=':';
+    for(const char *p=names[i];*p;p++)detail[at++]=*p;
+    detail[at++]='-';int shift=28;
+    while(shift>0&&!((values[i]>>shift)&15))shift-=4;
+    for(;shift>=0;shift-=4)detail[at++]="0123456789abcdef"[(values[i]>>shift)&15];
+  }
+  detail[at]=0;
+  w32_diag("cdrom-ioctl","kernel32.dll",detail);
 }
 static BOOL cdrom_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
   BOOL ok;
