@@ -1560,6 +1560,17 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     w->redraw_hid = 0; /* fx-bc-w32q round 5: shown or hidden for real now */
   if (flags & SWP_SHOWWINDOW)
     w->style |= WS_VISIBLE;
+  /* The first desktop frame follows the same bounded tree-completion
+   * rule as a leased page. At this point no future DirectDraw cooperative
+   * level can be inferred: any top-level GDI window may later go exclusive.
+   * Keep its erase and queued child paints private before u32_place can
+   * pump or acquire another DC (Microsoft BeginPaint; Wine 10.0 dce.c). */
+  if ((flags & SWP_SHOWWINDOW) && !(old_style & WS_VISIBLE) && !w->parent && !w->pixel_format &&
+      IsRectEmpty(&w->drawn) && (!u32_gdi || u32_gdi->version>=7)) {
+    w->paint_first_show=1;
+    w->paint_first_show_at=u32_ticks();
+    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
+  }
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
     u32_paint_hidden(w);

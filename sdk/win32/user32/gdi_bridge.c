@@ -76,7 +76,11 @@ static struct gdi_dib surface_dib(const struct u32_surface *s) {
                           .width = s->width,
                           .height = s->height,
                           .pitch = s->pitch,
-                          .size = s->pitch * s->height,
+                          /* Views can start inside a row. Include the last
+                           * pixel, not a trailing full stride that could
+                           * falsely overlap an adjacent allocation. */
+                          .size = s->height ? (s->height-1)*s->pitch+
+                              s->width*(rgb565 || x555 ? 2u : 4u) : 0,
                           .bpp = rgb565 || x555 ? 16 : 32,
                           .top_down = 1,
                           .masks = {rgb565 ? 0xf800 : x555 ? 0x7c00 : 0xff0000,

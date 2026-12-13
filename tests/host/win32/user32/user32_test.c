@@ -6221,6 +6221,7 @@ static void hl_menu_run(BOOL x555) {
 #include "hlmenu5_test.inc"
 #include "hlmenu6_bench.inc"
 #include "hlmenu6_test.inc"
+#include "hlmenu7_test.inc"
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
@@ -8771,6 +8772,9 @@ static void test_scroll_hint(void)
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
   HWND top=CreateWindowExA(0,"USER fixture","scroll hint",WS_VISIBLE|WS_CAPTION,40,60,300,200,0,0,0,0);
   CHECK(top);u32_pump();ui_kernel_pause(20);u32_flush_now();
+  /* fx-hlmenu7: establish the first complete windowed frame before this
+   * test writes authored rows directly into the shared desktop mapping. */
+  discard();mdi_repaint(top);ui_kernel_pause(20);u32_flush_now();
   struct u32_window *w=u32_window(top);
   POINT co=u32_origin(w),so=u32_surface_origin(w);
   RECT client;GetClientRect(top,&client);
@@ -9337,6 +9341,12 @@ static void run(void) {
     test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;
   }
+#ifdef HLMENU7_WORK
+  if(getenv("CIUKI_HLMENU7_ONLY")){
+    test_hlmenu7(getenv("CIUKI_HLMENU7_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+#endif
   if(getenv("CIUKI_HLMENU5_ONLY")){
     test_hlmenu5(getenv("CIUKI_HLMENU5_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;

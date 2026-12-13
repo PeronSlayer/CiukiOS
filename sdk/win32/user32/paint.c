@@ -739,6 +739,10 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   }
   /* fx-hlplay round 2: the leased screen's RGB565 surface while ROOT is
    * the primary window (same size and origin as its own surface). */
+  /* A GDI paint on a GL drawable still owns an unfinished paint transaction.
+   * A completed SwapBuffers cannot publish it. Keep busy window DCs on
+   * private backing until the same EndPaint/deadline gate admits it. */
+  if (paint && (w->pixel_format || root->pixel_format)) root->paint_buffered=1;
   const struct u32_surface *target=u32_display_target(root);
   if (!target) {u32_fail(8);return 0;}
   HDC dc = u32_window_dc(w, target, o, include.r, include.n, exclude, n);
@@ -1318,12 +1322,20 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
 }
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
   BOOL expired=0, holding=0;
-  BOOL leased=u32_display_leased() || root->paint_buffered;
+  BOOL leased=u32_display_leased() || root->paint_buffered || root->paint_first_show;
   /* A retained page can still depend on this thread's ordinary windows
    * after CDS(NULL). They publish normally, but must not erase the queue
    * scheduler's per-window selection while that page is waiting. */
   if (!leased) return 0;
   BOOL pending=leased && tree_paint_pending(root,now,&holding,&expired);
+  /* Ordinary first show must also publish an application which never goes
+   * idle (Wine 10.0 dce.c flush_window_surfaces). This is an absolute bound
+   * from show, independent of each paint's renewable progress deadline. */
+  if (root->paint_first_show && !root->paint_buffered && !u32_display_leased() && root->paint_first_show_at &&
+      paint_hold_elapsed(now,root->paint_first_show_at)>=PAINT_HOLD_MS) {
+    root->paint_hold_timed_out=1;
+    pending=0;
+  }
   if (!leased || !pending) {
     paint_wait_clear(root);
     DWORD held = root->paint_hold_at ? paint_hold_elapsed(now,root->paint_hold_at) : 0;
@@ -1402,6 +1414,14 @@ BOOL u32_paint_ready(void) {
  * that tree still hold publication and contribute their own deadlines. */
 DWORD u32_paint_hold_due(void) {
   DWORD now = u32_ticks(), due = 0xffffffffu;
+  for (UINT i=0;i<u32_window_end;i++) {
+    const struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->parent || w->destroying || !w->paint_first_show || w->paint_buffered || u32_display_leased() ||
+        !w->paint_hold_at || !w->paint_first_show_at || !IsWindowVisible(w->handle) || IsIconic(w->handle)) continue;
+    DWORD elapsed=paint_hold_elapsed(now,w->paint_first_show_at);
+    DWORD remaining=elapsed>=PAINT_HOLD_MS ? 0 : PAINT_HOLD_MS-elapsed;
+    if (remaining<due) due=remaining;
+  }
   for (UINT i = 0; i < u32_window_end; i++) {
     const struct u32_window *w = &u32_windows[i];
     if (!w->handle || w->destroying || !w->paint_wait_at || w->paint_wait_paused_at)
@@ -1425,7 +1445,8 @@ static void flush(BOOL force) {
   /* Observe queued work even when it has no damage yet. After CDS(NULL)
    * there is no leased presenter to do this scan: a hide/show can otherwise
    * lose an eligible wait behind another tree's open paint. */
-  for (UINT i=0;i<u32_window_end;i++) if (u32_windows[i].handle && u32_windows[i].paint_buffered) {
+  for (UINT i=0;i<u32_window_end;i++) if (u32_windows[i].handle &&
+      (u32_windows[i].paint_buffered || u32_windows[i].paint_first_show)) {
     (void)u32_paint_ready();
     break;
   }
@@ -1447,11 +1468,11 @@ static void flush(BOOL force) {
     /* A leased BeginPaint is bounded by its own deadline below. Harvest
      * first, so new pixels extend only that paint's bound; after expiry
      * its damage must reach the presenter even while the DC stays open. */
-    if (w->dcs && (!harvest_held(w) || (!u32_display_leased() && !w->paint_buffered && painting(w))))
+    if (w->dcs && (!harvest_held(w) || (!u32_display_leased() && !w->paint_buffered && !w->paint_first_show && painting(w))))
       continue;
     if (paint_hold(w, now)) /* fx-hlmenu4: the tree's pending paints first */
       continue;
-    if (w->damage.n && !u32_display_publish(w)) continue;
+    if ((w->damage.n || w->scroll_pending) && !u32_display_publish(w)) continue;
     UINT sent = 0;
     if (w->scroll_pending && send_scroll(w))
       any = 1;
@@ -1468,6 +1489,9 @@ static void flush(BOOL force) {
       if (w->damage.n)
         any = 1; /* the same 17 ms pacing as a published frame */
       w->damage.n = 0;
+      if (!w->paint_hold_at && w->paint_first_show) {
+        w->paint_first_show=0;w->paint_first_show_at=0;(void)u32_display_target(w);
+      }
       continue;
     }
     u32_region_coalesce(&w->damage, U32_WIRE_RECTS); /* fx-uiperf */
@@ -1486,7 +1510,12 @@ static void flush(BOOL force) {
       for (UINT j = sent; j < w->damage.n; j++)
         w->damage.r[j - sent] = w->damage.r[j];
       w->damage.n -= sent;
-      if (!w->damage.n) u32_paint_page_desktop(w);
+      if (!w->damage.n) {
+        if (!w->paint_hold_at && w->paint_first_show) {
+          w->paint_first_show=0;w->paint_first_show_at=0;(void)u32_display_target(w);
+        }
+        u32_paint_page_desktop(w);
+      }
     }
   }
   if (any)
@@ -1869,7 +1898,7 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
   struct u32_window *w = u32_window(h), *root = u32_root(w);
   if (!w || !root || !root->surface.pixels)
     return u32_fail(1400);
-  /* The CPU move uses XRGB backing, including a held private paint. A
+  /* The CPU move uses private backing, including a held private paint. A
    * scroll inside WM_PAINT must work without exposing that paint. */
   if (!u32_display_primary_release(root)) return u32_fail(31);
   const struct u32_surface *image=u32_display_target(root);
@@ -1910,23 +1939,13 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
     IntersectRect(&dest, &dest, &area);
   }
   uint8_t *pixels = image->pixels;
+  UINT bytes=image->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
   int start = dy > 0 ? dest.bottom - 1 : dest.top,
       end = dy > 0 ? dest.top - 1 : dest.bottom, step = dy > 0 ? -1 : 1;
   for (int y = start; y != end; y += step) {
-    if (dx > 0) {
-      for (int x = dest.right - 1; x >= dest.left; x--) {
-        DWORD color = w32_u32(pixels + (y - dy + o.y) * root->surface.pitch +
-                              (x - dx + o.x) * 4);
-        w32_put32(pixels + (y + o.y) * root->surface.pitch + (x + o.x) * 4,
-                  color);
-      }
-    } else
-      for (int x = dest.left; x < dest.right; x++) {
-        DWORD color = w32_u32(pixels + (y - dy + o.y) * root->surface.pitch +
-                              (x - dx + o.x) * 4);
-        w32_put32(pixels + (y + o.y) * root->surface.pitch + (x + o.x) * 4,
-                  color);
-      }
+    __builtin_memmove(pixels+(y+o.y)*image->pitch+(dest.left+o.x)*bytes,
+        pixels+(y-dy+o.y)*image->pitch+(dest.left-dx+o.x)*bytes,
+        (UINT)(dest.right-dest.left)*bytes);
   }
   /* This CPU scroll is the one USER write outside the GDI raster engine. */
   if (!IsRectEmpty(&dest)) {

@@ -441,20 +441,27 @@ static DWORD class_paper(const struct u32_window *w) {
  * new surface as soon as it has it, before the program has painted. A fresh
  * kernel surface is zero, black. */
 static void surface_carry(const struct u32_surface *from, struct u32_surface *to, DWORD paper) {
-  if (!to->pixels || to->format != U32_SURFACE_XRGB8888)
+  if (!to->pixels || (to->format != U32_SURFACE_XRGB8888 &&
+      to->format != U32_SURFACE_RGB565 && to->format != U32_SURFACE_XRGB1555))
     return;
-  BOOL same = from->pixels && from->format == U32_SURFACE_XRGB8888;
+  UINT bytes=to->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
+  if (bytes==2)
+    paper=to->format==U32_SURFACE_RGB565 ?
+        (paper>>8&0xf800u)|(paper>>5&0x7e0u)|(paper>>3&31u) :
+        (paper>>9&0x7c00u)|(paper>>6&0x3e0u)|(paper>>3&31u);
+  BOOL same = from->pixels && from->format == to->format;
   DWORD keep_w = same ? (from->width < to->width ? from->width : to->width) : 0,
         keep_h = same ? (from->height < to->height ? from->height : to->height) : 0;
   for (DWORD y = 0; y < to->height; y++) {
-    uint32_t *row = (uint32_t *)((uint8_t *)to->pixels + (size_t)y * to->pitch);
+    uint8_t *row = (uint8_t *)to->pixels + (size_t)y * to->pitch;
     DWORD x = 0;
     if (y < keep_h) {
-      w32_copy(row, (const uint8_t *)from->pixels + (size_t)y * from->pitch, keep_w * 4u);
+      w32_copy(row, (const uint8_t *)from->pixels + (size_t)y * from->pitch, keep_w * bytes);
       x = keep_w;
     }
     for (; x < to->width; x++)
-      row[x] = paper;
+      if (bytes==4) w32_put32(row+x*bytes,paper);
+      else w32_put16(row+x*bytes,(uint16_t)paper);
   }
 }
 BOOL u32_resize(struct u32_window *w) {
@@ -507,14 +514,26 @@ BOOL u32_resize(struct u32_window *w) {
   /* The wait can admit more drawing. Carry the latest private image too,
    * while keeping the shared image at its own completed publication. */
   surface_carry(&w->surface,&replacement,class_paper(w));
-  if (painting.pixels) surface_carry(&w->paint_surface,&painting,class_paper(w));
+  if (painting.pixels) {
+    painting.format=w->paint_surface.format;
+    surface_carry(&w->paint_surface,&painting,class_paper(w));
+  }
   struct u32_surface old_surface=w->surface,old_paint=w->paint_surface;
   u32_flush_hold++;
   w->surface = replacement;
   w->paint_surface=painting;
   w->drawn = (RECT){0, 0, (LONG)replacement.width, (LONG)replacement.height}; /* fx-hltrain: the carried bits and the paper */
-  w->damage.n = 0;
-  w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
+  /* The wire wait can harvest private changes from an open paint. Their
+   * pixels were carried above; retain their publication obligation too.
+   * A pending scroll belongs to the old surface, so carry it as damage. */
+  if (w->scroll_pending) u32_region_add(&w->damage,w->scroll_dest);
+  UINT kept=0;
+  for (UINT i=0;i<w->damage.n;i++) {
+    RECT cut;
+    if (IntersectRect(&cut,&w->damage.r[i],&w->drawn)) w->damage.r[kept++]=cut;
+  }
+  w->damage.n=kept;
+  w->scroll_pending = 0;
   if (w->dcs)
     u32_dcs_retarget(w);
   u32_backend.drop_surface(&old_paint);
