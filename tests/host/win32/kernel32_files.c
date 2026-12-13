@@ -15,6 +15,14 @@
 void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)name;CHECK(why==W32_REFUSE_DRIVER&&error==5);}
 static struct w32_object *handles[64];
 static unsigned core_allocations;
+static struct {unsigned count;uint32_t handle,action,drive,bytes,error;uint64_t file,offset;} optical_seen;
+void w32_protect_file(struct proc_thread *t,uint32_t handle,uint32_t action,uint32_t drive,uint64_t file,
+                      uint64_t offset,uint32_t requested,uint32_t bytes,uint32_t error,uint32_t duration){
+  (void)requested;(void)duration;CHECK(t==client_thread);
+  if(action!=W32_F_READ&&action!=W32_F_SEEK)return;
+  optical_seen.count++;optical_seen.handle=handle;optical_seen.action=action;optical_seen.drive=drive;
+  optical_seen.file=file;optical_seen.offset=offset;optical_seen.bytes=bytes;optical_seen.error=error;
+}
 static bool probe_win32_allocs;
 static uint32_t relay_buffer_max;
 static uint32_t observed_read_hits,observed_read_wait;
@@ -288,10 +296,22 @@ static void readonly_media_errors(const char *image) {
     a = open_request("E:\\DATA\\ODD.BIN", 0x80000000u, 7, disposition);
     CHECK(a.error == (disposition == 4 ? 183u : 0u) && a.result);
     uint32_t h = a.result;
+    optical_seen.count=0;
     a = (struct ciuki_w32_file_args){.action=W32_F_READ, .handle=h, .buffer=USER2, .bytes=11};
     CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == 11);
+    CHECK(optical_seen.count==1 && optical_seen.handle==h && optical_seen.drive==4 && optical_seen.file);
+    CHECK(optical_seen.action==W32_F_READ && !optical_seen.offset && optical_seen.bytes==11 && !optical_seen.error);
     uint8_t bytes[11]; CHECK(!ua_read(client->memory, bytes, USER2, sizeof(bytes)));
     for (unsigned i=0; i<sizeof(bytes); i++) CHECK(bytes[i] == (uint8_t)(i*17+3));
+    a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=7};
+    CHECK(!w32_file_call(client_thread,&a)&&!a.error&&a.low==7);
+    CHECK(optical_seen.count==2&&optical_seen.action==W32_F_SEEK&&optical_seen.offset==7);
+    a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=3};
+    CHECK(!w32_file_call(client_thread,&a)&&!a.error&&a.result==3);
+    CHECK(optical_seen.count==3&&optical_seen.action==W32_F_READ&&optical_seen.offset==7&&optical_seen.bytes==3);
+    a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.flags=3};
+    CHECK(!w32_file_call(client_thread,&a)&&a.error==87);
+    CHECK(optical_seen.count==4&&optical_seen.action==W32_F_SEEK&&optical_seen.offset==10&&optical_seen.error==87);
     for (unsigned op=0; op<3; op++) {
       a = (struct ciuki_w32_file_args){.action=op==0 ? W32_F_WRITE : op==1 ? W32_F_TRUNCATE : W32_F_TIMES,
         .handle=h, .buffer=USER2, .bytes=1};

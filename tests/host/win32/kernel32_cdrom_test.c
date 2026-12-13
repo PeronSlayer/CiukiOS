@@ -21,6 +21,7 @@ static unsigned last_lba, first_lba, mode_flags;
 static unsigned vpd_ids;
 static unsigned r24_physical;
 static unsigned r26_rpc_scheme=1, r26_send_key;
+static unsigned r27_delay;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
   CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
   CHECK(r->buffer_bytes<=65536 && !r->timeout_seconds);
@@ -109,6 +110,7 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   default:{int e=r22_packet(r,buffer);CHECK(e);if(e<0)return e;break;}
   }
   if(short_reply && r->done)r->done--;
+  tick+=r27_delay;
   return 0;
 }
 /* Adapter mode is a kernel fact, not a result of INQUIRY. */
@@ -147,7 +149,7 @@ static void all_ioctls(void){
     rejected(verify[i],0,0,out,3,122);
   }
   unsigned before=cd_packets;CHECK(control(0x2d4800,0,0,out,4)&&cd_packets==before+1);
-  CHECK(protected("nt-cdrom-ioctl:code-2d4800:in-0:out-4:result-0"));
+  CHECK(strstr(protect_log,"nt-cdrom-ioctl:code-2d4800:in-0:out-4:result-0:h-"));
   char *log=strstr(protect_log,"nt-cdrom-ioctl:code-2d4800:");CHECK(log&&strstr(log+1,"nt-cdrom-ioctl:code-2d4800:")); /* kernel deduplicates; every operation updates its tail */
   CHECK(control(0x24000,0,0,out,804)&&completed==20&&out[9]==0&&out[10]==2&&last_cdb[1]==2);
   rejected(0x24000,0,0,out,803,122);
@@ -191,7 +193,7 @@ static void all_ioctls(void){
   q[0]=1;model.admin=0;CHECK(control(0x2d4804,q,1,0,0));q[0]=0;CHECK(control(0x2d4804,q,1,0,0));
   model.admin=1;CHECK(control(0x2d4804,q,1,0,0)&&!completed);q[0]=0;CHECK(control(0x2d4804,q,1,0,0));
   rejected(0x2d4804,q,0,0,0,24);model.admin=0;
-  rejected(0x12345678,0,0,0,0,1);CHECK(protected("nt-cdrom-ioctl:code-12345678:in-0:out-0:result-1"));
+  rejected(0x12345678,0,0,0,0,1);CHECK(strstr(protect_log,"nt-cdrom-ioctl:code-12345678:in-0:out-0:result-1:h-"));
   rejected(0x24000,0,0,noaccess_page,804,998);rejected(0x24054,noaccess_page,4,out,32,998);
   CHECK(CloseHandle(cd));
   puts("PASS R18 XP CD IOCTLs: all requested class/storage codes, exact CDBs and wire layouts, sizes/reserved fields, real inquiry, adapter, per-code numeric logs, policy and buffers");
@@ -431,7 +433,9 @@ static void r21_case(const char *name) {
 #include "kernel32_cdrom_r24_test.inc"
 #include "kernel32_cdrom_r25_test.inc"
 #include "kernel32_cdrom_r26_test.inc"
+#include "kernel32_cdrom_r27_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r27")){r27_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r26")){r26_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r25")){r25_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r24")){r24_case(argv[2]);return 0;}

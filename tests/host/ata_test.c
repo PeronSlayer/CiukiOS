@@ -1765,6 +1765,7 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strcmp(argv[1],"r27-timing")){test_packet_spinup();return failures?1:0;}
         if(!strncmp(argv[1],"r24-",4)){test_media_cd_r24(argv[1]+4);return failures?1:0;}
         if(!strcmp(argv[1],"r23-class")){test_media_cd_r23();return failures?1:0;}
         if(!strncmp(argv[1],"r19-",4)) {

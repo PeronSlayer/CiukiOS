@@ -15,6 +15,7 @@ extern bool optical_image_visible(struct vfs *, unsigned, const struct security_
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
+#pragma weak w32_protect_file /* isolated filesystem host fixtures */
 #include <ciuki/w32_fonts.h>
 #include <ciuki/com.h>
 #include <ciuki/security_device.h>
@@ -403,8 +404,8 @@ struct find_state {
 extern void w32_load_observer(const char *) __attribute__((weak));
 struct load_record {
   struct w32_file_profile value;
-  uint32_t file;
-  uint64_t size;
+  uint32_t file,drive;
+  uint64_t size,identity;
   char name[49];
 };
 static void load_take_locked(struct w32_object *o, struct load_record *out) {
@@ -412,6 +413,7 @@ static void load_take_locked(struct w32_object *o, struct load_record *out) {
   if (!v->reads && !v->seeks) return;
   out->value=*v; out->file=o->id;
   const struct px_node *n=o->u.file.description->node;
+  out->drive=n->drive;out->identity=n->ro?n->ro_id+1:0;
   out->size=n->network ? n->network->info.size : n->ro ? n->ro_size : n->entry.size;
   unsigned i=0;
   for (;i<sizeof(out->name)-1 && n->entry.name[i];i++) {
@@ -476,8 +478,8 @@ static void load_publish(const struct load_record *r, const char *why) {
     v->pid,r->file,v->sequence,v->reads,v->seeks,(unsigned long long)v->bytes,(unsigned long long)v->requested,
     v->errors);
   load_line(line);
-  ksnprintf(line,sizeof(line),"[win32] file-load-position pid=%u file=%u seq=%u seek_bytes=%llu high=%llu",
-    v->pid,r->file,v->sequence,(unsigned long long)v->seek_bytes,(unsigned long long)v->high_position);
+  ksnprintf(line,sizeof(line),"[win32] file-load-position pid=%u file=%u seq=%u seek_bytes=%llu high=%llu drive=%u file_id=%llu",
+    v->pid,r->file,v->sequence,(unsigned long long)v->seek_bytes,(unsigned long long)v->high_position,r->drive,(unsigned long long)r->identity);
   load_line(line);
   ksnprintf(line,sizeof(line),"[win32] file-load-work pid=%u file=%u seq=%u ms=%u max_ms=%u kernel_ms=%u blocked_ms=%u",
     v->pid,r->file,v->sequence,v->wall_ms,v->max_ms,v->kernel_ms,v->blocked_ms);
@@ -1589,6 +1591,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     if (relay_owned) {
       struct load_record previous={0}, record={0};
       vfs_lock(s->vfs,0);
+      if (w32_protect_file && d->node->ro && d->node->ro->ops &&
+          (path_equal(d->node->ro->ops->name,"CDFS") || path_equal(d->node->ro->ops->name,"ISO9660")))
+        w32_protect_file(t,a->handle,a->action,d->node->drive,d->node->ro_id+1,
+          a->action==W32_F_SEEK ? (error?load_position:(uint64_t)a->high<<32|a->low) :
+          a->flags&0x10000u ? (uint64_t)a->high<<32|a->low : load_position,
+          a->bytes,a->result,error,fs_now_ms()-load_start);
       if (a->action==W32_F_READ || a->action==W32_F_SEEK)
         load_account_locked(p,o,a,error,load_start,load_position,
 #ifndef FS_HOST

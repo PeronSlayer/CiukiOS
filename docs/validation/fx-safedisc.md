@@ -3855,3 +3855,86 @@ diagnostics, trace and records suites pass within sandbox execution limits;
 checks pass. LSan and i386/H1 execution remain lead-owned outside-sandbox
 qualifications, with exact rerun commands in the report. No original-disc
 or hardware result is inferred.
+## Round 27: port requests and the optical decision history
+
+Research checked on 2026-12-13. This round covers boot 176 only. The raw
+window remains local under `build/codex/safedisc-r27/`.
+
+### Sources and decision before implementation
+
+| Source/version | Relevant behavior |
+| --- | --- |
+| [Microsoft GET_INQUIRY_DATA](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_get_inquiry_data), DDK interface | User callers open the HBA; device information uses STORAGE_QUERY_PROPERTY. |
+| [Microsoft GET_CAPABILITIES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_get_capabilities), DDK interface | Legacy adapter request; fails on a port-created PDO. |
+| [ReactOS scsiport/ioctl.c](https://github.com/reactos/reactos/blob/master/drivers/storage/port/scsiport/ioctl.c), master inspected this round, SpiGetInquiryData/SpiDeviceControl | Inquiry/capabilities reject a LUN with STATUS_INVALID_DEVICE_REQUEST before buffer sizing. Adapter inquiry enumerates cached LUN INQUIRY records; undersized adapter buffers return STATUS_BUFFER_TOO_SMALL. Dump pointers expose a kernel crash-dump interface. MINIPORT is unimplemented in this source. |
+| [ReactOS ntddscsi.h](https://github.com/reactos/reactos/blob/master/sdk/include/psdk/ntddscsi.h), master, DDK-compatible definitions | x86 bus header: NumberOfBuses at 0, BusData at 4; bus entry 8 bytes, InquiryDataOffset at 4; inquiry header 12 bytes before raw data. Offsets are buffer-relative, ULONG-aligned; final NextInquiryDataOffset is zero. |
+| [Microsoft RESCAN_BUS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_rescan_bus), [MINIPORT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_miniport) | Rescan targets the legacy adapter FDO. Miniport responses depend on the HBA implementation, with an SRB_IO_CONTROL header and input/output extent. |
+| [Microsoft querying SCSI Port](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/querying-scsi-port-for-hardware-information) | Adapter/device descriptors are the PnP replacements for the two legacy queries; adapter properties on a device PDO forward to its adapter. |
+| [Wine 10.0 cdrom.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/cdrom.c), GetInquiryData/CDROM_ScsiGetCaps | Wine instead permits these queries on a CD fd and constructs a one-device bus. This diverges from the documented PDO interface; its inquiry implementation does not validate OutBufferSize. Do not copy that behavior. |
+| [ReactOS cdrom/ioctl.c](https://github.com/reactos/reactos/blob/master/drivers/storage/class/cdrom/ioctl.c), RequestHandleUnknownIoctl, and [classpnp/class.c](https://github.com/reactos/reactos/blob/master/drivers/storage/class/classpnp/class.c), ClassDeviceControl | Unhandled class controls go down the device stack, not sideways to an adapter handle. These current sources are later implementations, not an XP binary oracle. |
+| [ReactOS cdrom/sense.c](https://github.com/reactos/reactos/blob/master/drivers/storage/class/cdrom/sense.c), SenseInfoInterpretBySenseKey/RefineByScsiCommand | Medium errors are terminal DEVICE_DATA_ERROR; hardware and some not-ready errors can retry; default retry bound is four, smaller for synchronous discovery. This is later WDK-derived code, not proof of every XP retry detail. |
+| [Microsoft classpnp/class.c](https://github.com/microsoft/Windows-driver-samples/blob/main/storage/class/classpnp/src/class.c), ClassInterpretSenseInfo, and [classp.h](https://github.com/microsoft/Windows-driver-samples/blob/main/storage/class/classpnp/src/classp.h), current WDK sample with legacy branches | Medium errors are terminal; the legacy generic class I/O budget is eight, discovery one. This is distinct from cdrom's four-retry policy and from transport recovery. Do not transplant one layer's count into another. |
+
+Decision: retain GET_INQUIRY_DATA/GET_CAPABILITIES refusal on the CD LUN,
+including a zero returned length and untouched output. Do not invent an HBA
+enumeration for this handle. STORAGE_QUERY_PROPERTY continues to use real
+drive INQUIRY and live kernel DMA/transfer limits. No new crash-dump pointers
+or arbitrary miniport/kernel interface is exposed. The exact XP atapi.sys
+user-mode dump-pointer and HBA-specific miniport behavior still needs an XP
+oracle; current sources do not establish it.
+
+The 64 KiB successful read is correlated with the first file-load interval
+for `00000410.256` (size 66614), three reads, no seeks, high position 66614.
+It starts at the same tick as that interval and accounts for its 2787 ms
+maximum. The exact read offset is absent from the capture; a sequential
+first read at zero is an inference. The second load of that file takes
+21 ms with no transport wait. The slow read reports 33 cache hits, zero
+chain steps/FAT reads and about 2783 ms in transport. That establishes
+successful waiting in the optical transport path, not a timeout or a
+damaged-sector error. The log cannot distinguish queue/cache-fill waiting,
+spin-up, seek and firmware recovery. CiukiOS's cooked
+filesystem path uses READ(10), its raw path READ CD; the cache operates on
+2048-byte cooked sectors. Existing NOT READY 04/01 waits and transport EH
+are separate from medium-error completion. No evidence justifies reducing
+deadlines, changing the drive's read-recovery mode page, or adding retries
+to successful reads. Keep those policies and add measured packet evidence.
+
+Implementation design: keep separate bounded recent tails for CD IOCTLs,
+Secdrv and file operations, independent of the import/cleanup ring and
+shared protection-record cap. Capture scalar handle, thread, exact 64-bit
+offset, requested/completed bytes, error and elapsed time. Preserve Secdrv's
+written/answer fields. Filesystem CD history also carries the existing
+provider file ID and drive, without names or contents. At a nonzero-exit or
+exit flush, reserve space for these tails inside the existing 4096-line
+limit. SDK events preserve last error and never inspect user buffers for
+diagnostics. Kernel file capture runs on the retained file object at the
+serialized cursor boundary; it allocates nothing and emits no log under a
+VFS lock. Slow optical packets record elapsed time and issued commands,
+so firmware delay can be separated from OS retries on the next trial.
+The packet measurement starts after channel admission. A slow file call
+without a matching slow packet may reflect admission/cache waiting or
+several packets each shorter than the 250 ms reporting threshold.
+The existing named file-load interval gains the provider file ID in its
+position record, allowing an exact join to the numeric file history.
+
+Audit result: the six legacy SCSI controls remain outside the CD LUN's
+adapter interface. Dump/free-dump pointers explicitly fail without exposing
+kernel state. MINIPORT now accepts a declared payload that fits either
+buffer, then reports the absent miniport service; an insufficient combined
+extent returns BUFFER_TOO_SMALL rather than INVALID_PARAMETER. These are
+input-validation fixes, not a new HBA service. The storage property queries
+retain the actual INQUIRY data and live adapter capabilities. No public
+SDK/ABI record or access policy changes.
+
+
+Round 27 host evidence: NT-device/CD, KERNEL32, ATA/ATAPI, diagnostics,
+13 loader H0/static methods, the permitted kernel-loader corpus, trace,
+filesystem/profile and 19 collector cases pass. Four regression groups
+fail against unchanged c25b8dfd2 sources; inquiry and descriptor controls
+pass there. The ABI oracle passes 5,589 checks. Canonical i686/frame-guard
+compilation, both SDK COFF ABIs, ELF compilation, generated schema/API and
+layout classification (zero stale/unclassified hits) pass. LSan and H1
+execution remain explicitly unqualified in this sandbox. Exact commands,
+exclusions, source limitations and lead reruns are in
+`build/codex/safedisc-r27-report.md` and the appended Round 27 section of
+`build/codex/safedisc-report.md`. No original-disc startup result is claimed.

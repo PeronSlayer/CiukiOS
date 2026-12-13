@@ -64,9 +64,11 @@ BOOL W32API CloseHandle(HANDLE h) {
 }
 /* The log (w32_diag): every reason, in order. */
 static char diag_log[1024];
+static unsigned diag_changes_error;
 void k32_protect(const char *,const char *);
 void w32_diag(const char *kind, const char *dll, const char *reason) {
-  if(!strcmp(kind,"cdrom-ioctl")){k32_protect("nt-cdrom-ioctl",reason);return;}
+  if(!strcmp(kind,"cdrom-ioctl")){k32_protect("nt-cdrom-ioctl",reason);if(diag_changes_error)SetLastError(0xbad);return;}
+  if(!strcmp(kind,"cdrom-file")){k32_protect("nt-cdrom-file",reason);if(diag_changes_error)SetLastError(0xbad);return;}
   CHECK(!strcmp(kind, "warning") && !strcmp(dll, "kernel32.dll"));
   CHECK(strlen(diag_log) + strlen(reason) + 2 < sizeof(diag_log));
   strcat(diag_log, reason); strcat(diag_log, ";");
@@ -671,7 +673,7 @@ static void scsi_pass_through(void) {
   expect_error(DeviceIoControl(e, 0x24000u, 0, 0, address, 8, &done, 0), 122);   /* IOCTL_CDROM_READ_TOC */
   expect_error(DeviceIoControl(e, 0xEF002407u, request, 0x514, answer, 0xC18, &done, 0), 1);
   /* R22 routes numeric CD records to the kernel's independent budget. */
-  CHECK(protected("nt-cdrom-ioctl:code-ef002407:in-514:out-c18:result-1"));
+  CHECK(strstr(protect_log,"nt-cdrom-ioctl:code-ef002407:in-514:out-c18:result-1:h-"));
   CHECK(diag_count("nt-cdrom-ioctl-unsupported") == 0);
   DWORD n;
   CHECK(ReadFile(e, raw, 2048, &n, 0) && n == 2048);

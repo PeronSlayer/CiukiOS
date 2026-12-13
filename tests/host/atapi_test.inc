@@ -514,7 +514,11 @@ static void test_packet_spinup(void)
     CHECK(!atapi_ready(d) && d->media==ATAPI_READY);
     uint32_t gen=d->block.media_generation;
     f.spinup_ms=5000; uint64_t start=g_ticks;
+    capture_logs=true;captured_logs[0]=0;
     CHECK(!d->block.read(&d->block,7,1,data) && !memcmp(data,f.bytes,2048));
+    CHECK(strstr(captured_logs,"[optical] read-result") && strstr(captured_logs,"opcode=28 address=7 bytes=2048 done=2048"));
+    CHECK(strstr(captured_logs,"commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00"));
+    capture_logs=false;
     CHECK(g_ticks-start>=5000 && g_ticks-start<ATAPI_MEDIUM_MS);
     CHECK(!f.disk.channel.stopped && !d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);
     CHECK(d->block.media_generation==gen && d->media==ATAPI_READY && d->max_packet_ms>=5000);

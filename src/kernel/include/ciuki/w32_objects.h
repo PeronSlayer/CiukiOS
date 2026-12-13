@@ -374,6 +374,8 @@ void w32_diagnostic_record(struct proc_thread *, struct ciuki_w32_diagnostic *);
 bool w32_protect_traced(const struct process *);
 void w32_trace_trap(struct proc_thread *,const struct ciuki_w32_exception *,const struct ciuki_w32_context *);
 void w32_protect_note(struct proc_thread *, bool fault, const char *site, const char *detail);
+void w32_protect_file(struct proc_thread *,uint32_t handle,uint32_t action,uint32_t drive,uint64_t file,
+                      uint64_t offset,uint32_t requested,uint32_t bytes,uint32_t error,uint32_t duration);
 void w32_protect_fault(struct proc_thread *, uint32_t vector, uint32_t error, uint32_t code, uint32_t address);
 void w32_protect_spawn(struct proc_thread *, uint32_t flags, uint32_t error, uint32_t child);
 void w32_diagnostic_exit(struct process *);

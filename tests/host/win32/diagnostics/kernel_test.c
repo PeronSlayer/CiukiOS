@@ -563,8 +563,45 @@ static void r22_dump_budget(void){
     diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"exit",512);CHECK(!diagnostic_log[0]&&s->trace_logged==4096);
     destroy_win32(p);puts("PASS R22 stale trace allowance clamps to the live shared line budget");
 }
+static void r27_device_history(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;p->w32->nt_version=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    for(unsigned n=0;n<300;n++)w32_protect_note(t,false,"IsDebuggerPresent","result-0");
+    w32_protect_note(t,false,"secdrv-ioctl","code-ef002407:cmd-43:in-514:out-c18:error-0:written-1:answer-12345678");
+    w32_protect_note(t,false,"nt-cdrom-ioctl","code-4100c:in-0:out-1000:result-1:h-50000008:n-0:ms-7");
+    struct ciuki_w32_diagnostic note={.header={1,sizeof(note),W32_DIAGNOSTIC,0},.kind=1};
+    strcpy((char*)note.payload,"cdrom-file check=a-2:h-50000008:l-89abcdef:u-12345678:n-10000:r-10000:e-0:ms-ae3 module=kernel32.dll");
+    w32_diagnostic_record(t,&note);
+    for(unsigned n=0;n<40;n++){
+        snprintf((char*)note.payload,sizeof(note.payload),"cdrom-file check=a-2:h-5000000c:l-%x:u-12345678:n-10000:r-%x:e-17:ms-ae3 module=kernel32.dll",0x89abcdefu+n,n);
+        w32_diagnostic_record(t,&note);
+    }
+    strcpy((char*)note.payload,"cdrom-file check=a-4:h-50000008:l-0:u-1:n-0:r-0:e-0:ms-3 module=kernel32.dll");
+    w32_diagnostic_record(t,&note);
+    w32_protect_note(t,false,"nt-cdrom-file","a-2:h-1:l-0:u-0:n-0:r-0:e-0:ms-0:PRIVATE_GAME");
+    p->w32->secdrv=false;
+    strcpy((char*)note.payload,"cdrom-file check=a-2:h-feedffff:l-0:u-0:n-1:r-1:e-0:ms-0 module=kernel32.dll");
+    w32_diagnostic_record(t,&note);p->w32->secdrv=true;
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="ntdll.dll",.symbol="Cleanup"};
+    for(unsigned n=0;n<9000;n++)trace_request(t,&a,&r);
+    diagnostic_log[0]=0;trace_checkpoint(p,s,"nonzero-exit");
+    CHECK(strstr(diagnostic_log,"device=secdrv code=ef002407 command=00000043")&&strstr(diagnostic_log,"written=1 driver_value=12345678"));
+    CHECK(strstr(diagnostic_log,"device=cdrom code=0004100c")&&strstr(diagnostic_log,"handle=50000008 bytes=0 ms=7"));
+    char expected[128];snprintf(expected,sizeof(expected),"offset=%llu requested=65536 bytes=39 result=23 ms=2787",(unsigned long long)(0x1234567889abcdefull+39));
+    CHECK(strstr(diagnostic_log,"event=optical-file")&&strstr(diagnostic_log,expected));
+    CHECK(strstr(diagnostic_log,"api=SetFilePointer handle=50000008")&&strstr(diagnostic_log,"offset=4294967296"));
+    CHECK(!strstr(diagnostic_log,"PRIVATE_GAME")&&!strstr(diagnostic_log,"handle=feedffff"));
+    unsigned lines=0;for(char *c=diagnostic_log;*c;c++)lines+=*c=='\n';CHECK(lines<=512&&s->trace_logged<=4096);
+    diagnostic_log[0]=0;trace_flush(p,s,"exit");CHECK(strstr(diagnostic_log,"event=optical-file"));
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS R27 separate scalar optical histories: full offsets, durations, Secdrv answers, noise survival, privacy and exit budget");
+}
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
+    if(argc==2&&!strcmp(argv[1],"r27")){r27_device_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r23-saturated")){r23_saturation(0);return 0;}
     if(argc==2&&!strcmp(argv[1],"r23-repeated")){r23_saturation(1);return 0;}
     if(argc==2&&!strcmp(argv[1],"r22-budget")){r22_dump_budget();return 0;}
@@ -574,7 +611,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

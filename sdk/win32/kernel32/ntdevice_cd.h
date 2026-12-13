@@ -268,9 +268,16 @@ static BOOL cd_extended_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD 
     /* HBA-only requests fail on the port-created CD LUN (Microsoft DDI;
      * ReactOS scsiport). STORAGE_QUERY_PROPERTY is the PDO interface. */
     return cd_finish(op,ov,done,1,0);
+  case 0x41020u:case 0x41024u:
+    /* Crash-dump port pointers have no user-mode implementation here.
+     * Never fabricate a kernel address or a successful dump registration. */
+    return cd_finish(op,ov,done,1,0);
   case 0x4d008u: /* No HBA miniport service. Validate the SRB before refusal. */
     e=input_bytes(in,in_size,28);if(e)return cd_finish(op,ov,done,in_size<28?122:e,0);
-    if(rd32(in)!=28||rd32((uint8_t*)in+24)>in_size-28)return cd_finish(op,ov,done,87,0);
+    if(rd32(in)!=28)return cd_finish(op,ov,done,87,0);
+    /* METHOD_BUFFERED allocates max(input, output): miniports may return
+     * a data payload larger than their input header (DDK ntddscsi). */
+    if(rd32((uint8_t*)in+24)>(in_size>out_size?in_size:out_size)-28)return cd_finish(op,ov,done,122,0);
     return cd_finish(op,ov,done,1,0);
   case 0x4d0008u:case 0x4d0000u: {
     e=output_bytes(out,out_size,4);if(e)return cd_finish(op,ov,done,e,0);
@@ -280,7 +287,7 @@ static BOOL cd_extended_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD 
     if(number>=10){data[at]=(uint8_t)('0'+number/10);at+=2;}data[at]=(uint8_t)('0'+number%10);at+=2;
     data[0]=(uint8_t)(at-2); /* identifier is opaque; stable physical slot, independent of media */
     if(out_size<at){
-      nd_copy(out,data,4);return finish_status(ov,done,234,0x80000005u,4);
+      nd_copy(out,data,4);op->completed=4;return finish_status(ov,done,234,0x80000005u,4);
     }
     nd_copy(out,data,at);return cd_finish(op,ov,done,0,at);
   }

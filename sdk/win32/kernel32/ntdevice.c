@@ -162,13 +162,14 @@ static void cursor_put(struct nd_cursor *c) {
 }
 /* An active operation pins both the shared cursor and native file object.
  * No table lock spans disk I/O or a wait for another cursor operation. */
-struct nd_operation { struct nd_cursor *cursor; int fd; DWORD sense_status; };
+struct nd_operation { struct nd_cursor *cursor; int fd; DWORD sense_status,completed; uint64_t offset; };
 static DWORD operation_get(int fd, struct nd_operation *op) {
   table_lock();
   if (fd < 0 || nd_fd[fd].kind != ND_CDROM) { table_unlock(); return 6; }
   int32_t copy = gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_DUPFD_CLOEXEC, 0, 0);
   if (copy < 0) { table_unlock(); return copy == -EMFILE || copy == -ENFILE ? 4 : copy == -ENOMEM ? 8 : 6; }
-  op->fd = copy; op->cursor = nd_fd[fd].cursor; op->sense_status = 0;
+  op->fd = copy; op->cursor = nd_fd[fd].cursor; op->sense_status = 0;op->completed=0;
+  op->offset=UINT64_MAX; /* request rejected before its cursor was sampled */
   __atomic_add_fetch(&op->cursor->refs, 1, __ATOMIC_RELAXED);
   table_unlock();
   return 0;
@@ -398,7 +399,8 @@ static BOOL finish(OVERLAPPED *ov, DWORD *done, DWORD error, DWORD bytes) {
 static BOOL cd_finish(struct nd_operation *op, OVERLAPPED *ov, DWORD *done, DWORD error, DWORD bytes) {
   DWORD status = error && op->sense_status && error == k32_io_error(op->sense_status)
     ? op->sense_status : k32_device_status(error);
-  return finish_status(ov, done, error, status, error ? 0 : bytes);
+  op->completed=error?0:bytes;
+  return finish_status(ov, done, error, status, op->completed);
 }
 /* fx-safedisc round 6: every request in a traced process: the code, the
  * command, the buffer sizes, the error and the answer value this layer
@@ -526,6 +528,7 @@ static BOOL pass_through(struct nd_operation *op, DWORD code, void *in, DWORD in
   uint32_t returned = sizeof(struct nd_spt);
   if (sense_bytes && s.sense_info_offset + sense_bytes > returned) returned = s.sense_info_offset + sense_bytes;
   if (!direct && moved && !data_out && s.data_buffer + moved > returned) returned = s.data_buffer + moved;
+  op->completed=returned;
   return finish(ov, done, 0, returned);
 }
 /* Round 18: private x86 class-driver encoders. Interface facts, not
@@ -878,7 +881,27 @@ static BOOL class_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
 static void cursor_lock(struct nd_cursor *c) {
   while (__atomic_exchange_n(&c->lock, 1, __ATOMIC_ACQUIRE)) gate(CIUKI_SYS_YIELD, 0, 0, 0, 0);
 }
+/* Compact scalar metadata through the existing diagnostic transport. No
+ * pointers are followed here; the kernel validates the entire grammar. */
+static void device_record(const char *event,unsigned count,const char *const *names,const DWORD *values){
+  char detail[128];unsigned at=0;
+  for(unsigned i=0;i<count;i++){
+    if(i)detail[at++]=':';
+    for(const char *p=names[i];*p;p++)detail[at++]=*p;
+    detail[at++]='-';int shift=28;
+    while(shift>0&&!((values[i]>>shift)&15))shift-=4;
+    for(;shift>=0;shift-=4)detail[at++]="0123456789abcdef"[(values[i]>>shift)&15];
+  }
+  detail[at]=0;w32_diag(event,"kernel32.dll",detail);
+}
+static void cd_file_record(HANDLE h,DWORD action,uint64_t offset,DWORD requested,DWORD bytes,DWORD error,DWORD start){
+  if(!secdrv_process())return;
+  static const char *const names[]={"a","h","l","u","n","r","e","ms"};
+  const DWORD values[]={action,(DWORD)(uintptr_t)h,(DWORD)offset,(DWORD)(offset>>32),requested,bytes,error,secdrv_tick()-start};
+  device_record("cdrom-file",8,names,values);
+}
 BOOL k32_ntdev_seek(HANDLE h, int64_t distance, uint64_t *result, DWORD method) {
+  DWORD start=secdrv_process()?secdrv_tick():0;
   if (method > 2) { SetLastError(87); return 0; }
   struct nd_operation active, *op = &active;
   DWORD error = operation_get(fd_of(h), op);
@@ -889,8 +912,10 @@ BOOL k32_ntdev_seek(HANDLE h, int64_t distance, uint64_t *result, DWORD method) 
   uint64_t pos = base + (uint64_t)distance;
   if (!error && ((distance < 0 && (uint64_t)(-(distance + 1)) + 1 > base) || pos > INT64_MAX || (pos & 2047))) error = 87;
   if (!error) { c->position = pos; if (result) *result = pos; }
+  uint64_t observed=c->position;
   __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
   operation_put(op);
+  DWORD saved=GetLastError();cd_file_record(h,W32_F_SEEK,observed,0,0,error,start);SetLastError(saved);
   if (error) SetLastError(error);
   return !error;
 }
@@ -901,6 +926,7 @@ static BOOL cd_read(struct nd_operation *op, void *buffer, DWORD bytes, DWORD *d
   if (bytes && IsBadWritePtr(buffer, bytes)) return cd_finish(op, ov, done, 998, 0);
   cursor_lock(c);
   uint64_t offset = ov ? (uint64_t)ov->offset_high << 32 | ov->offset : c->position;
+  op->offset=offset;
   DWORD error = 0; uint32_t moved = 0;
   if ((offset & 2047) || offset / 2048 > UINT32_MAX || bytes / 2048 > (uint64_t)UINT32_MAX + 1 - offset / 2048) error = 87;
   while (!error && moved < bytes) {
@@ -918,6 +944,7 @@ static BOOL cd_read(struct nd_operation *op, void *buffer, DWORD bytes, DWORD *d
   return cd_finish(op, ov, done, error, moved);
 }
 BOOL k32_ntdev_rw(HANDLE h, void *buffer, DWORD bytes, DWORD *done, OVERLAPPED *ov, int write) {
+  DWORD start=secdrv_process()?secdrv_tick():0;
   int fd = fd_of(h);
   table_lock();
   int kind = fd < 0 ? ND_NONE : nd_fd[fd].kind;
@@ -930,26 +957,17 @@ BOOL k32_ntdev_rw(HANDLE h, void *buffer, DWORD bytes, DWORD *done, OVERLAPPED *
   DWORD error = operation_get(fd, &active);
   if (error) return finish(ov, done, error, 0);
   BOOL ok = cd_read(&active, buffer, bytes, done, ov);
+  DWORD saved=GetLastError();
+  cd_file_record(h,W32_F_READ,active.offset,bytes,active.completed,ok?0:saved,start);
   operation_put(&active);
+  SetLastError(saved);
   return ok;
 }
 /* Kernel diagnostics deduplicates codes under a separate process budget;
  * submit every operation so its bounded recent-operation tail stays current. */
-static void cd_ioctl_record(DWORD code, DWORD in, DWORD out, DWORD result) {
-  const char *names[]={"code","in","out","result"};
-  const DWORD values[]={code,in,out,result};char detail[64];unsigned at=0;
-  for(unsigned i=0;i<4;i++){
-    if(i)detail[at++]=':';
-    for(const char *p=names[i];*p;p++)detail[at++]=*p;
-    detail[at++]='-';int shift=28;
-    while(shift>0&&!((values[i]>>shift)&15))shift-=4;
-    for(;shift>=0;shift-=4)detail[at++]="0123456789abcdef"[(values[i]>>shift)&15];
-  }
-  detail[at]=0;
-  w32_diag("cdrom-ioctl","kernel32.dll",detail);
-}
-static BOOL cdrom_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
+static BOOL cdrom_ioctl(struct nd_operation *op,HANDLE h, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *ov) {
   BOOL ok;
+  DWORD start=secdrv_tick();
   void *captured=0;
   unsigned access=(code>>14)&3;
   if(((access&1)&&!op->cursor->readable)||((access&2)&&!op->cursor->writable)){
@@ -970,13 +988,16 @@ static BOOL cdrom_ioctl(struct nd_operation *op, DWORD code, void *in, DWORD in_
     if (!error) {
       uint8_t a[8] = {8, 0, 0, 0, (uint8_t)(op->cursor->slot / 2), 0, (uint8_t)(op->cursor->slot % 2), 0};
       nd_copy(out, a, sizeof(a));
+      op->completed=8;
     }
     ok = finish(ov, done, error, 8);
   } else ok = class_ioctl(op, code, in, in_size, out, out_size, done, ov);
 record: ;
   DWORD saved = GetLastError();
   if(captured)k32_free(captured,in_size);
-  cd_ioctl_record(code, in_size, out_size, ok ? 0 : saved);
+  static const char *const names[]={"code","in","out","result","h","n","ms"};
+  const DWORD values[]={code,in_size,out_size,ok?0:saved,(DWORD)(uintptr_t)h,op->completed,secdrv_tick()-start};
+  device_record("cdrom-ioctl",7,names,values);
   SetLastError(saved);
   return ok;
 }
@@ -990,7 +1011,7 @@ BOOL k32_ntdev_ioctl(HANDLE h, DWORD code, void *in, DWORD in_size, void *out, D
   struct nd_operation active;
   DWORD error = operation_get(fd, &active);
   if (error) return finish(ov, done, error, 0);
-  BOOL ok = cdrom_ioctl(&active, code, in, in_size, out, out_size, done, ov);
+  BOOL ok = cdrom_ioctl(&active,h, code, in, in_size, out, out_size, done, ov);
   operation_put(&active);
   return ok;
 }

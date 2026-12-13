@@ -1193,7 +1193,7 @@ uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
  * cmd->allowed (MAX_RETRIES) unless it is a read-ahead; every other packet
  * is a passthrough request (sr_ioctl/cdrom generic packets, sr_check_events'
  * TEST UNIT READY) that scsi_noretry_cmd never retries. */
-static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
+static int packet_eh_run(struct ata_device *d, const uint8_t *p, unsigned length, void *buf, uint32_t cap,
                      uint32_t *done, uint32_t deadline, unsigned allowed, uint32_t *good,
                      struct atapi_passthrough *pass)
 {
@@ -1211,6 +1211,19 @@ static int packet_eh(struct ata_device *d, const uint8_t *p, unsigned length, vo
         int r = eh_retry_budget(d, &retries, retry, command, allowed);
         if (r) return r;
     }
+}
+static int packet_eh(struct ata_device *d,const uint8_t *p,unsigned length,void *buf,uint32_t cap,
+                     uint32_t *done,uint32_t deadline,unsigned allowed,uint32_t *good,struct atapi_passthrough *pass)
+{
+    uint64_t start=now(d->channel),commands=d->packet_commands;
+    int e=packet_eh_run(d,p,length,buf,cap,done,deadline,allowed,good,pass);
+    uint64_t elapsed=now(d->channel)-start;
+    if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9) && elapsed>=250)
+        klog("[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x",
+            d->channel->index,d->unit,p[0],(uint32_t)p[2]<<24|(uint32_t)p[3]<<16|(uint32_t)p[4]<<8|p[5],
+            cap,*done,(unsigned long long)elapsed,(unsigned long long)(d->packet_commands-commands),deadline,e,
+            e?d->sense_key:0,e?d->asc:0,e?d->ascq:0);
+    return e;
 }
 /* fx-safedisc round 3: the pass-through commands a drive executes without
  * ending its audio play. MMC-3 r10g 5.11 (PLAY AUDIO (10)): "The following

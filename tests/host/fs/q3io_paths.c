@@ -246,6 +246,7 @@ static void load_profile(uint32_t user) {
     load_count=0; load_publish(&maximum,"caller");
     CHECK(load_count==5 && strstr(load_lines[0],"end_ms=4294967295"));
     CHECK(strstr(load_lines[1],"errors=4294967295") && strstr(load_lines[2],"high=18446744073709551615"));
+    CHECK(strstr(load_lines[2],"drive=4294967295 file_id=18446744073709551615"));
     CHECK(strstr(load_lines[3],"blocked_ms=4294967295") && strstr(load_lines[4],"wait_us=18446744073709551615"));
     puts("PASS fx-fslife file profiles: small reads/seeks, exact positions and bytes, periodic snapshot, close remainder, failed seek, bounded records");
 }

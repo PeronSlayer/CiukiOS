@@ -280,6 +280,22 @@ class TesterLogs(unittest.TestCase):
                 env={**os.environ,'TMPDIR':temp},check=True)
         self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
 
+    def test_safedisc_round27_history_survives_the_filter(self):
+        lines=[
+            '[win32] trace pid=28 event=operation device=cdrom code=0004100c command=ffffffff in=0 out=4096 result=1 tick_ms=2000 tid=73 handle=50000008 bytes=0 ms=7 written=0 driver_value=00000000',
+            '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=2001 tid=73 handle=00000000 bytes=0 ms=0 written=1 driver_value=12345678',
+            '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=4294967335 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=2002',
+            '[win32] trace pid=28 event=optical-file tid=73 api=SetFilePointer handle=50000008 drive=26 file_id=0 offset=4294967296 requested=0 bytes=0 result=0 ms=0 tick_ms=2003',
+            '[win32] file-load-position pid=28 file=0 seq=0 seek_bytes=0 high=66614 drive=3 file_id=77',
+            '[optical] read-result channel=1 unit=0 opcode=28 address=12345 bytes=65536 done=65536 ms=2787 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00',
+        ]
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace27-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
+
     def test_irqchain_record_formats_are_the_sources(self):
         """The records above are the ones the kernel writes: the format
         strings of registry.c and cpustat.c, with %u/%s filled in."""
