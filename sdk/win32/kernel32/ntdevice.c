@@ -29,6 +29,7 @@
  * (files.c). SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include <w32/shims.h>
+#include "io_status.h"
 
 extern int k32_native_std(HANDLE);
 extern BOOL k32_native_set_inherit(HANDLE, BOOL);
@@ -375,8 +376,8 @@ HANDLE k32_ntdev_open(const char *name, DWORD access, DWORD share, SECURITY_ATTR
   return h;
 }
 
-/* A synchronous completion reported through an OVERLAPPED too, as
- * files.c's io() reports one (GetOverlappedResult's encoding). */
+/* A synchronous device completion also publishes the native NTSTATUS in
+ * OVERLAPPED.Internal, before waking a waiter (XP I/O status block). */
 static BOOL finish_status(OVERLAPPED *ov, DWORD *done, DWORD error, DWORD status, DWORD bytes) {
   if (done) *done = bytes;
   if (ov) {
@@ -388,7 +389,7 @@ static BOOL finish_status(OVERLAPPED *ov, DWORD *done, DWORD error, DWORD status
   return 1;
 }
 static BOOL finish(OVERLAPPED *ov, DWORD *done, DWORD error, DWORD bytes) {
-  return finish_status(ov,done,error,error ? 0xc0070000u | (error & 0xffffu) : 0,error ? 0 : bytes);
+  return finish_status(ov,done,error,k32_device_status(error),error ? 0 : bytes);
 }
 /* fx-safedisc round 6: every request in a traced process: the code, the
  * command, the buffer sizes, the error and the answer value this layer

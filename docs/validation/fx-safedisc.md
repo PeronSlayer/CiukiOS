@@ -3719,3 +3719,52 @@ i686 COFF/ELF compilation passes, including the corrected H1 test's compile
 and link. ASan/UBSan ran with the owner's sandbox-only leak-detection
 exception. LSan, i386/H1 execution and Win16-compiler-dependent loader gates
 remain assigned to the lead; no hardware or original-disc result is claimed.
+
+## Round 24: class-driver review corrections (2026-12-13)
+
+Research and implementation decision, recorded before code:
+
+- [Microsoft DVD_KEY_TYPE](https://learn.microsoft.com/es-es/windows-hardware/drivers/ddi/ntddcdvd/ne-ntddcdvd-dvd_key_type)
+  explicitly permits AGID invalidation through REPORT KEY. Admit format
+  3Fh alongside the existing formats, with the same closed packet validation
+  and native read-handle authority; do not broaden arbitrary SPTI access.
+- [ReactOS cdrom/ioctl.c](https://raw.githubusercontent.com/reactos/reactos/master/drivers/storage/class/cdrom/ioctl.c),
+  DeviceHandleReadDvdStructure, swaps the physical descriptor's three sector
+  fields as well as its length, only when each entire field was transferred.
+  Apply this to format 0 using the offsets in the
+  [DVD header](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/psdk/ntddcdvd.h).
+  Other descriptor payloads stay in their specified wire representation.
+- [Microsoft SET_SPEED](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddcdrm/ni-ntddcdrm-ioctl_cdrom_set_speed)
+  specifies INFO_LENGTH_MISMATCH/error 24 for short input, including the
+  initial 12-byte record. Preserve full declared-input capture first.
+- [Microsoft OVERLAPPED](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
+  defines Internal as the completed NTSTATUS. Replace device completions'
+  private C007/Win32 encoding with native statuses for the errors this class
+  produces. Decode these statuses in both GetOverlappedResult paths, keeping
+  compatibility with other I/O producers' existing encoding. Status mappings
+  are checked against [Wine 10.0's NT error table](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/error.h).
+- DeviceHandleSetSpeed in the class-driver reference serializes descriptor,
+  command and RestoreDefaults policy through ScratchBuffer_BeginUse/EndUse.
+  Hold the existing optical policy mutex across SET STREAMING and successful
+  policy publication, matching restoration's lock order (policy, then ATA).
+  Failed commands retain the previous policy; user copies stay outside this
+  lock. No new lock, limit, public ABI or panic path is needed.
+
+Sources consulted on 2026-12-13: Microsoft Learn, Wine tag wine-10.0 and
+ReactOS master (which contains later Microsoft-derived WDF class code).
+They establish interface behavior, not an execution of an XP binary.
+The Windows 98 Resource Kit does not define these NT DVD/class IOCTLs.
+Tests use synthetic drive replies and the production native packet validator;
+no original-disc authentication result is inferred.
+
+Round 24 host evidence: all seven defect regressions compile against the
+unchanged 2c43682fe production sources and fail at runtime there, then pass
+with the fixes. The full ATA fixture, NT-device/CD class suite, shared
+completion decoder, KERNEL32, diagnostics, trace, records, device security,
+policy census and WNASPI32 checks pass within the sandbox's execution
+limits. The ABI oracle passes 5,589 checks; strict i686 COFF/ELF compilation
+and nm pass (91 strong SDK symbols, no duplicates). The native-layout gate
+reports zero unclassified/stale entries; generated schema and API checks
+pass. The full H1 NT-device fixture compiles/links only. LSan, i386 runtime
+and original-disc qualification remain lead-owned; exact commands and
+per-gate evidence are in the Round 24 report.

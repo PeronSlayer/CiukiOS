@@ -336,6 +336,8 @@ static void packet_cdb(struct packet_fake *f)
             f->out_command=true; f->phases[0]=(uint32_t)f->cdb[7]<<8|f->cdb[8]; f->phase_count=f->phases[0] ? 1 : 0; break;
         case 0xb6: /* Class SET STREAMING: one performance descriptor. */
             CHECK(!f->cdb[9]&&f->cdb[10]==28);f->out_command=true;f->phases[0]=28;f->phase_count=1;break;
+        case 0xa4: /* REPORT KEY invalidation has no transfer payload. */
+            CHECK((f->cdb[10]&0x3f)==0x3f&&!f->cdb[8]&&!f->cdb[9]);break;
         case 0xd8: /* round 4: a vendor-specific command, 100 bytes data-in */
             f->vendor_packets++;
             if (f->vendor_busy_ms) { f->busy_until=g_ticks+f->vendor_busy_ms; f->vendor_busy_ms=0; }
@@ -1274,6 +1276,43 @@ static void test_media_cd_r23(void)
     cd_bounce_mode=false;CHECK(!cd_bounce_pages_out);
     media_cd_description_close(&a);media_cd_description_close(&b);storage_destroy(&optical_store);
     printf("R23 kernel class authority, protected locks, MCN, final close: %s\n",failures?"FAIL":"PASS");
+}
+static void test_media_cd_r24(const char *which)
+{
+    struct packet_fake f;struct process proc={0};
+    packet_fresh(&f,12);f.responses=true;cd_caps_all(&f);cd_mixed_toc(&f);
+    struct ata_device *d=&f.disk.channel.devices[1];
+    CHECK(!storage_setup(&optical_store,32768)&&!optical_bind(&optical_store,1,d)&&!atapi_ready(d));
+    struct ciuki_media_cd_scsi s={.version=1,.size=84,.slot=1,.cdb_length=12};
+    if(!strcmp(which,"report-key")){
+        s.cdb[0]=0xa4;
+        for(unsigned id=0;id<4;id++){
+            s.cdb[10]=(uint8_t)(id<<6|0x3f);unsigned before=f.packets;
+            CHECK(!cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))&&f.packets==before+1&&f.cdb[10]==s.cdb[10]);
+        }
+        unsigned before=f.packets;
+        CHECK(cd_ctl(&proc,MEDIA_CD_SCSI,&s,sizeof(s))==-EPERM&&before==f.packets);
+        for(unsigned key=9;key<0x3f;key++){
+            s.cdb[10]=(uint8_t)key;CHECK(cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))==-EPERM&&before==f.packets);
+        }
+        s.cdb[10]=0x3f;s.cdb[1]=1;CHECK(cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))==-EPERM&&before==f.packets);
+    }else{
+        CHECK(!strcmp(which,"stream-lock"));cd_bounce_mode=true;r24_check_stream_lock=true;r24_stream_lock_checks=0;
+        s.cdb[0]=0xb6;s.cdb[10]=28;s.buffer=CD_USER_BASE+4096;s.buffer_bytes=28;s.direction=1;
+        memset(cd_user+4096,0,28);CHECK(!cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s)));
+        CHECK(cd_speed[1].restore&&!cd_removal_mutex.owner);
+        unsigned before=f.packets;d->block.media_generation++;media_cd_speed_media_changed(1,d);
+        CHECK(f.packets==before+1&&f.bytes[0]==4&&!cd_removal_mutex.owner);
+        s.reserved=CIUKI_CD_CLASS_SPEED_PERSIST;CHECK(!cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s)));
+        CHECK(!cd_speed[1].restore&&!cd_removal_mutex.owner);
+        before=f.packets;d->block.media_generation++;media_cd_speed_media_changed(1,d);CHECK(f.packets==before);
+        /* Failed setters cannot overwrite a successful persistent policy. */
+        f.check=true;f.sense_key=5;f.asc=0x24;s.reserved=0;
+        CHECK(!cd_ctl(&proc,MEDIA_CD_CLASS_PACKET,&s,sizeof(s))&&s.status==CIUKI_CD_SCSI_CHECK_CONDITION);
+        CHECK(!cd_speed[1].restore&&!cd_removal_mutex.owner);f.check=false;
+        CHECK(r24_stream_lock_checks==8);r24_check_stream_lock=false;cd_bounce_mode=false;CHECK(!cd_bounce_pages_out);
+    }
+    storage_destroy(&optical_store);printf("R24 kernel %s: %s\n",which,failures?"FAIL":"PASS");
 }
 static void test_media_cd(void)
 {

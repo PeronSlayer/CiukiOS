@@ -19,6 +19,7 @@ static unsigned capacity_refused, toc_missing, toc_bad, feature_failure, feature
 static uint8_t last_cdb[12];
 static unsigned last_lba, first_lba, mode_flags;
 static unsigned vpd_ids;
+static unsigned r24_physical;
 int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffer) {
   CHECK(fd_index(fd)>=0 && (r->slot==1 || r->slot==2) && r->version==1 && r->size==84 && r->cdb_length==12);
   CHECK(r->buffer_bytes<=65536 && !r->timeout_seconds);
@@ -38,6 +39,14 @@ int32_t k32_ntdev_host_packet(int fd, struct ciuki_media_cd_scsi *r, void *buffe
   r->generation=9;r->done=0;r->status=0;r->overrun=overrun_reply;
   uint8_t *o=buffer;const uint8_t *c=r->cdb;
   switch(c[0]){
+  case 0xad:
+    if(r24_physical){
+      const uint8_t physical[21]={0,19,0,0,0x21,0x43,0x65,0x87,
+        0,3,0,0, 0,0x12,0x34,0x56, 0,0x0a,0xbc,0xde, 0x80};
+      CHECK(!c[7]);unsigned n=r->buffer_bytes<sizeof(physical)?r->buffer_bytes:sizeof(physical);
+      memcpy(o,physical,n);r->done=n;break;
+    }
+    CHECK(r22_packet(r,buffer));break;
   case 0: CHECK(!r->buffer_bytes);break;
   case 0x25:
     if(capacity_refused)return check_condition(r,5,0x20,0,0);
@@ -412,7 +421,9 @@ static void r21_case(const char *name) {
 }
 #include "kernel32_cdrom_r22_test.inc"
 #include "kernel32_cdrom_r23_test.inc"
+#include "kernel32_cdrom_r24_test.inc"
 int main(int argc,char **argv){
+  if(argc==3&&!strcmp(argv[1],"r24")){r24_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r23")){r23_case(argv[2]);return 0;}
   if(argc==3&&!strcmp(argv[1],"r22")){if(!strcmp(argv[2],"edges"))r22_edges();else r22_case(argv[2]);return 0;}
   if(argc==2){r19_case(argv[1]);return 0;}

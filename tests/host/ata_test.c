@@ -318,7 +318,30 @@ extern int media_cd_class_devctl(struct process *,struct storage *,uint32_t,uint
 #ifndef ATA_MEDIA_CD_SOURCE
 #define ATA_MEDIA_CD_SOURCE "../../src/kernel/drivers/media_cd.c"
 #endif
+static bool r24_check_stream_lock;
+static unsigned r24_stream_lock_checks;
+static int r24_class_passthrough(struct ata_device *,const uint8_t *,unsigned,void *,uint32_t,bool,uint32_t,struct atapi_passthrough *);
+#define atapi_passthrough_full r24_class_passthrough
 #include ATA_MEDIA_CD_SOURCE
+#undef atapi_passthrough_full
+/* Pause at the real transport boundary, on both sides of command execution.
+ * A second scheduler task must not acquire the setter/restorer's mutex in
+ * either window; an unlocked old implementation fails without a data race. */
+static void r24_stream_contender(void){
+    CHECK(cd_removal_mutex.owner==g_current);
+    struct task *saved=g_current,contender={.id=99,.state=T_RUNNING};g_current=&contender;
+    bool acquired=kmutex_lock_until(&cd_removal_mutex,g_ticks);
+    CHECK(!acquired);if(acquired)kmutex_unlock(&cd_removal_mutex);
+    g_current=saved;r24_stream_lock_checks++;
+}
+static int r24_class_passthrough(struct ata_device *d,const uint8_t *c,unsigned length,void *buffer,
+                                 uint32_t bytes,bool out,uint32_t timeout,struct atapi_passthrough *result){
+    bool check=r24_check_stream_lock&&c[0]==0xb6;
+    if(check)r24_stream_contender();
+    int e=atapi_passthrough_full(d,c,length,buffer,bytes,out,timeout,result);
+    if(check)r24_stream_contender();
+    return e;
+}
 
 enum fault { GOOD, ERR, DF, BUSY, NO_DRQ, EXTRA_DRQ, NO_IRQ, BAD_IDENTIFY, BAD_FLUSH, SLOW_FLUSH, BAD_MULTIPLE,
              DMA_ERROR, DMA_ACTIVE, DMA_NO_BM_IRQ, DMA_MODE_ERROR, DMA_STUCK_MASTER, DMA_ERROR_NO_IRQ };
@@ -1742,6 +1765,7 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strncmp(argv[1],"r24-",4)){test_media_cd_r24(argv[1]+4);return failures?1:0;}
         if(!strcmp(argv[1],"r23-class")){test_media_cd_r23();return failures?1:0;}
         if(!strncmp(argv[1],"r19-",4)) {
             test_media_cd_r19(argv[1]+4);
@@ -1755,7 +1779,7 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_r23(); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
+    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_r23();test_media_cd_r24("report-key");test_media_cd_r24("stream-lock"); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

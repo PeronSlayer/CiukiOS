@@ -18,6 +18,7 @@
  * FILE_FLAG_OVERLAPPED completes the call before returning, as Windows does.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "io_status.h"
 extern int32_t k32_native_call(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx);
 extern int k32_native_std(HANDLE);
 extern int k32_path(const char *, char out[778]);
@@ -584,7 +585,7 @@ BOOL k32_overlapped_result(OVERLAPPED *ov, DWORD *done, BOOL wait) {
   *done = (DWORD)ov->internal_high;
   if (status == STATUS_BUFFER_OVERFLOW) { SetLastError(ERROR_MORE_DATA); return 0; }
   if (status) {
-    SetLastError((status & 0xffff0000u) == 0xc0070000u ? (DWORD)status & 0xffffu : 31);
+    SetLastError(k32_io_error(status));
     return 0;
   }
   return 1;

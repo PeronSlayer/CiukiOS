@@ -1,7 +1,7 @@
 /* Private XP optical class encoders; included only by ntdevice.c.
  * Interface facts: ntddcdrm/stor/disk/scsi/cdvd.h, mountdev.h, Microsoft
  * DDI, ReactOS classpnp/cdrom and Wine 10.0. No upstream code is vendored.
- * See docs/validation/fx-safedisc.md, Rounds 22-23. LGPL-2.1-or-later. */
+ * See docs/validation/fx-safedisc.md, Rounds 22-24. LGPL-2.1-or-later. */
 #ifndef K32_NTDEVICE_CD_H
 #define K32_NTDEVICE_CD_H
 /* A native descriptor write grant authorizes this one persistent setting;
@@ -127,7 +127,10 @@ static BOOL cd_dvd_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD in_si
     put_be16(cdb+8,need);cdb[10]=(uint8_t)(id<<6);
     e=cd_packet(op,cdb,data,need,&n,0);
     if(!e&&n<4)e=1117;
-    if(!e){if(n>be16(data)+2)n=be16(data)+2;/* Windows converts only the descriptor header length. */
+    if(!e){if(n>be16(data)+2)n=be16(data)+2;
+      /* XP also converts each complete sector field of a physical layer
+       * descriptor. Truncated fields and other formats remain wire bytes. */
+      if(!format)for(unsigned at=8;at<=16;at+=4)if(n>=at+4)wr32(data+at,be32(data+at));
       uint32_t len=be16(data);data[0]=(uint8_t)len;data[1]=(uint8_t)(len>>8);nd_copy(out,data,n);}
     return finish(ov,done,e,n);
   }
@@ -283,7 +286,7 @@ static BOOL cd_extended_ioctl(struct nd_operation *op,DWORD code,void *in,DWORD 
   case 0x335000u:case 0x335004u:case 0x335008u:case 0x33d018u:case 0x33500cu:case 0x335010u:case 0x335014u:case 0x335140u:case 0x2d4400u:
     return cd_dvd_ioctl(op,code,in,in_size,out,out_size,done,ov);
   case 0x24060u: { /* XP CDROM_SET_SPEED (CdromSetSpeed). */
-    e=input_bytes(in,in_size,12);if(e)return finish(ov,done,in_size<12?122:e,0);
+    e=input_bytes(in,in_size,12);if(e)return finish(ov,done,in_size<12?24:e,0);
     uint8_t q[12];nd_copy(q,in,12);
     if(rd32(q)==1){
       e=input_bytes(in,in_size,36);if(e)return finish(ov,done,in_size<36?24:e,0);

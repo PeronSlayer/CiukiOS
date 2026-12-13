@@ -464,7 +464,7 @@ static void secdrv_sequence(void) {
   make_request(0x3E, 0, 0);
   CHECK(DeviceIoControl(h, SECDRV, request, sizeof(request), answer, 0xC18, &done, &ov) && ov.internal == 0 && ov.internal_high == 0xC18 && events_set == 1);
   expect_error(DeviceIoControl(h, 0x222000u, request, 0x514, answer, 0xC18, 0, &ov), 1);
-  CHECK(ov.internal == 0xc0070001u && events_set == 2);
+  CHECK(ov.internal == 0xc0000010u && events_set == 2); /* STATUS_INVALID_DEVICE_REQUEST */
   /* Other spellings of the name; DuplicateHandle and CloseHandle. */
   HANDLE g = open_name("\\\\.\\Global\\SecDrv", GENERIC_RW), l = open_name("//./SECDRV", 0);
   CHECK(g != K32_INVALID && l != K32_INVALID && k32_ntdev_is(g) && k32_ntdev_is(l));
