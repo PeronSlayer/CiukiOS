@@ -297,18 +297,10 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   u32_hooks(4, 0, 0, (LPARAM)&call);
   BOOL measure=u32_display_leased() && (m==WM_PAINT || m==WM_ERASEBKGND || m==WM_DRAWITEM);
   DWORD started=measure ? u32_ticks() : 0;
+  DWORD paint_epoch=measure ? u32_paint_page_message(h,m,0,1,0) : 0;
   LRESULT result=u32_call_proc(proc, w->unicode, 0, h, m, wp, lp);
   DWORD elapsed=measure ? u32_ticks()-started : 0;
-  /* Inclusive callback time: owner drawing/resource loads nested in a paint
-   * remain attributable instead of being mistaken for presenter delay. */
-  static UINT paint_records;
-  if (elapsed>=17 && paint_records<48) {
-    paint_records++;
-    extern int wsprintfA(char *, const char *, ...);
-    char line[128];
-    wsprintfA(line,"[user32] paint-work hwnd=%u msg=%u ms=%u n=%u",U32_PTR(h),m,elapsed,paint_records);
-    u32_debug_line(line);
-  }
+  if (measure) (void)u32_paint_page_message(h,m,elapsed,0,paint_epoch);
   return result;
 }
 /* fx-hlplay: SESSION polls the session notifications first (one W32_SERVICE

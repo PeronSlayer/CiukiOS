@@ -8,6 +8,7 @@
 #include <ciuki/supervisor.h>
 #include <ciuki/sha256.h>
 #include "../../probes/play_observer.h"
+#include "paint_profile.h"
 #pragma weak play_runtime_diagnostic
 #pragma weak play_runtime_exit
 #pragma weak play_runtime_shims
@@ -33,6 +34,11 @@ struct trace_ring {
     uint32_t count, next, hot_count;
     uint64_t overwritten;
 };
+struct w32_profile_modules {
+    bool building;
+    unsigned count;
+    struct {uint32_t base,bytes;char name[64];} entries[128];
+};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
     struct w32_stub_record *demands;
@@ -53,6 +59,10 @@ struct w32_diagnostic_state {
     bool trace_flushing;
     uint64_t trace_ms,trace_time[3];
     struct trace_ring *trace_ring;
+    struct w32_profile_modules *profile_modules;
+    struct w32_paint_slot paints[W32_PAINT_SLOTS];
+    uint32_t paint_records,paint_dropped;
+    uint64_t paint_second;
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -149,6 +159,62 @@ static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *b
         }
         if(next==row[0])return;next=row[0];
     }
+}
+/* Refresh on the process's own loader/page diagnostic boundary. The
+ * profiler worker never faults a foreign/exiting process's loader memory.
+ * Publishing COUNT last gives it a completed, kernel-owned module map. */
+static void profile_refresh(struct process *p) {
+    struct w32_diagnostic_state *s=diag_state(p);
+    if (!s || !p->w32_peb) return;
+    if (!s->profile_modules) {
+        struct w32_profile_modules *fresh=w32_alloc(sizeof(*fresh));
+        uint32_t f=irq_save();
+        if (!s->profile_modules) {s->profile_modules=fresh;fresh=0;}
+        irq_restore(f);
+        if (fresh) w32_free(fresh,sizeof(*fresh));
+    }
+    struct w32_profile_modules *m=s->profile_modules;
+    if (!m) return;
+    uint32_t f=irq_save();
+    if (m->building) {irq_restore(f);return;}
+    m->building=true;m->count=0;irq_restore(f);
+    uint32_t ldr=0,next=0;unsigned count=0;
+    if (ua_read(p->memory,&ldr,p->w32_peb+12,4) || !ldr || ldr>UINT32_MAX-12 ||
+        ua_read(p->memory,&next,ldr+12,4)) goto done;
+    for (unsigned n=0;next && next!=ldr+12 && n<128;n++) {
+        uint32_t row[13];
+        if (next>UINT32_MAX-sizeof(row) || ua_read(p->memory,row,next,sizeof(row))) break;
+        unsigned bytes=row[11]&65535u;uint32_t wide=row[12];
+        if (row[8] && !(bytes&1) && bytes<=510 && wide<=UINT32_MAX-bytes) {
+            uint16_t wide_name[63];unsigned chars=bytes/2<63 ? bytes/2 : 63;
+            if (chars && !ua_read(p->memory,wide_name,wide,chars*2)) {
+                m->entries[count].base=row[6];m->entries[count].bytes=row[8];
+                memset(m->entries[count].name,0,64);
+                for (unsigned at=0;at<chars;at++) {
+                    uint16_t ch=wide_name[at];
+                    m->entries[count].name[at]=(ch>32 && ch<127 && ch!='=') ? (char)ch : '_';
+                }
+                count++;
+            }
+        }
+        if (next==row[0]) break;
+        next=row[0];
+    }
+done:
+    f=irq_save();m->count=count;m->building=false;irq_restore(f);
+}
+bool w32_profile_resolve(uint32_t pid,uint32_t address,char name[64],uint32_t *base) {
+    uint32_t f=irq_save();
+    struct process *p=proc_find(pid);
+    struct w32_diagnostic_state *s=p && p->state==PROC_LIVE && p->w32 ? p->w32->diagnostics : 0;
+    const struct w32_profile_modules *m=s ? s->profile_modules : 0;
+    bool found=false;
+    if (m && !m->building) for (unsigned i=0;i<m->count;i++) {
+        if (address>=m->entries[i].base && address-m->entries[i].base<m->entries[i].bytes) {
+            memcpy(name,m->entries[i].name,64);*base=m->entries[i].base;found=true;break;
+        }
+    }
+    irq_restore(f);return found;
 }
 static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
     if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
@@ -493,7 +559,71 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const
         w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=pending",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons);
     else w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=%d",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons,(int32_t)ui.result);
 }
+/* Completed syscall blocked time (not callback wall time). Called by both
+ * Win32 and native latency boundaries; the GUI page owns its thread's waits. */
+void __attribute__((weak)) w32_paint_blocked(struct proc_thread *t,uint32_t op,uint32_t action,uint64_t ms) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s || !ms || !t->task) return;
+    uint32_t f=irq_save();w32_paint_charge(s->paints,t->tid,op,action,ms,t->task->blocked_ticks);irq_restore(f);
+}
+void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s) return;
+    uint32_t f=irq_save();
+    for (unsigned i=0;i<W32_PAINT_SLOTS;i++)
+        if (s->paints[i].hwnd && s->paints[i].tid==t->tid) s->paints[i].vram_read+=bytes;
+    irq_restore(f);
+}
+static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
+    struct w32_diagnostic_state *s=diag_state(t->process);
+    if (!s) return;
+    struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+    if (!q.hwnd) return;
+    uint32_t f=irq_save();
+    struct w32_paint_slot *p=w32_paint_find(s->paints,q.hwnd);
+    if (q.action==CIUKI_W32_PAINT_BEGIN) {
+        struct proc_thread *owner=proc_thread_find(t->process,q.owner_tid);
+        if (!owner || !owner->task) {irq_restore(f);return;}
+        if (!p) p=w32_paint_find(s->paints,0);
+        if (p) *p=(struct w32_paint_slot){.hwnd=q.hwnd,.tid=owner->tid,.start=g_ticks,
+            .blocked_start=owner->task->blocked_ticks+
+                (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0)};
+        else s->paint_dropped++;
+        irq_restore(f);return;
+    }
+    if (!p) {irq_restore(f);return;}
+    if (q.action==CIUKI_W32_PAINT_CANCEL) {*p=(struct w32_paint_slot){0};irq_restore(f);return;}
+    if (q.action!=CIUKI_W32_PAINT_PUBLISH) {irq_restore(f);return;}
+    struct w32_paint_slot v=*p;*p=(struct w32_paint_slot){0};
+    struct proc_thread *owner=proc_thread_find(t->process,v.tid);
+    /* A presenter can finish another GUI thread's page while that owner
+     * still sleeps. The scheduler commits the open interval only on wake. */
+    struct task *task=owner ? owner->task : 0;
+    uint64_t blocked=task ? task->blocked_ticks+
+        (task->blocked_open ? g_ticks-task->blocked_since : 0)-v.blocked_start : 0;
+    uint32_t dropped=s->paint_dropped;s->paint_dropped=0;
+    /* One record/page, at most 4 records/second/process; no first-N cap.
+     * Suppression is explicit in the next record, so a busy session stays
+     * bounded without silently stopping measurement after 48 callbacks. */
+    if (g_ticks-s->paint_second>=1000) {s->paint_second=g_ticks;s->paint_records=0;}
+    bool emit=s->paint_records++<4;
+    if (!emit) s->paint_dropped+=dropped+1;
+    irq_restore(f);
+    if (!emit) return;
+    uint64_t known=v.word+v.ipc,other=blocked>known?blocked-known:0;
+    w32_log("[user32] paint-page pid=%u tid=%u hwnd=%u wall_ms=%u erase=%u:%u paint=%u:%u draw=%u:%u blocked_ms=%llu word_ms=%llu ipc_ms=%llu other_ms=%llu longest_wait=%u:%u:%llu vram_read=%llu hold_ms=%u invalidations=%u first_caller=%08x last_caller=%08x suppressed=%u",
+        t->process->pid,v.tid,q.hwnd,q.wall_ms,q.erase_count,q.erase_ms,q.paint_count,q.paint_ms,q.draw_count,q.draw_ms,
+        blocked,v.word,v.ipc,other,v.wait_op,v.wait_action,v.wait_ms,v.vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,dropped);
+}
 void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
+    if(a->kind==CIUKI_W32_DIAG_PAINT){
+        struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+        struct w32_diagnostic_state *s=diag_state(t->process);
+        paint_record(t,a); /* begin attribution before an owner-thread module-map page-in */
+        if(q.action==CIUKI_W32_PAINT_BEGIN && s &&
+            (!s->profile_modules || !s->profile_modules->count))profile_refresh(t->process);
+        return;
+    }
     if(a->kind==CIUKI_W32_DIAG_TRACE){trace_record(t,a);return;}
     /* The resident observer bridge precedes diagnostic allocation/logging. */
     uint32_t enabled=0;
@@ -501,6 +631,11 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
     if(a->kind==CIUKI_W32_DIAG_UI){ui_record(t,s,a);return;}
     const char *p=(const char *)a->payload;
+    /* Loader list mutations, after insertion/removal and before any module
+     * can execute or its address be reused. Not deduplicated like demands. */
+    if(a->kind==1 && !strncmp(p,"module-map check=changed module=",32) && diag_token(p+32)) {
+        profile_refresh(t->process);return;
+    }
     if(a->kind==3){
         if(strncmp(p,"stub ",5)||!diag_token(p+5))return;
         for(struct w32_stub_record *r=s->stubs;r;r=r->next)if(!diag_cmp(r->name,p+5))return;
@@ -573,6 +708,7 @@ demand_overflow:
         return;
     }
     diag_name(module,sizeof(module),p+i+8);
+    if(relocated || startup || !diag_cmp(event,"load"))profile_refresh(t->process);
     if(protect){
         /* fx-safedisc round 7: "query" only asks for the answer above
          * (ntdll prologue.c, before it measures a DLL's exports). */
@@ -1063,5 +1199,6 @@ void w32_diagnostic_cleanup(struct process *p){
     while(s->stubs){struct w32_stub_record *r=s->stubs;s->stubs=r->next;w32_free(r,sizeof(*r));}
     while(s->demands){struct w32_stub_record *r=s->demands;s->demands=r->next;w32_free(r,sizeof(*r));}
     trace_ring_free(s->trace_ring);
+    if(s->profile_modules)w32_free(s->profile_modules,sizeof(*s->profile_modules));
     w32_free(s,sizeof(*s));p->w32->diagnostics=0;
 }

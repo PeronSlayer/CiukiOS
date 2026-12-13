@@ -128,6 +128,7 @@ struct u32_window {
   char title[256];
   RECT rect;
   UINT z;
+  const struct u32_region *paint_old_visible;
   uint32_t wire, generation, serial, ping;
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
@@ -147,6 +148,12 @@ struct u32_window {
   BOOL scroll_pending;
   /* fx-hlmenu4: a top-level window's publication held since this tick
    * (paint.c paint_hold), 0 when not held. */
+  struct ciuki_w32_paint paint_metrics;
+  DWORD paint_exposed_at, paint_published_at, paint_metric_depth, paint_metric_epoch;
+  uint64_t paint_read_start;
+  BOOL paint_measuring;
+  struct u32_region paint_present_pending; /* this page's queued lease damage, screen coordinates */
+  DWORD paint_stage_epoch, paint_desktop_epoch;
   DWORD paint_hold_at;
   DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
   BOOL paint_hold_timed_out; /* an individual stall occurred in this update; telemetry only */
@@ -719,6 +726,14 @@ DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0x
  * on the screen copy; release: before writing or replacing ROOT's surface. */
 const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
+void u32_paint_page_begin(struct u32_window *);
+void u32_paint_page_invalidate(HWND, DWORD);
+void u32_paint_page_end(struct u32_window *, BOOL);
+void u32_paint_page_desktop(struct u32_window *);
+BOOL u32_display_desktop_composing(void);
+DWORD u32_paint_page_message(HWND, UINT, DWORD, BOOL, DWORD);
+void u32_paint_page_hold(struct u32_window *, DWORD);
+uint64_t u32_display_read_bytes(void);
 void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
 BOOL u32_display_primary_release(struct u32_window *root);
 BOOL u32_display_publish(struct u32_window *root);
@@ -967,4 +982,26 @@ BOOL u32_send_detached_from(HWND, const COPYDATASTRUCT *, HWND);
 BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send nobody waits for */
 /* fx-glwindow (paint.c): the GL window's GPU region. */
 int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out);
+/* Wine 10.0 server/window.c expose_window uses the OLD visible region,
+ * not the child's bounding rectangle. Only WS_CLIPSIBLINGS excludes higher
+ * opaque siblings: an unclipped child can draw over them. Keep exact pieces; overflow conservatively
+ * repaints, rather than losing a real exposure. */
+static inline struct u32_region u32_child_old_visible(struct u32_window *w, RECT old) {
+  struct u32_region exposed={0};
+  struct u32_window *p=u32_window(w->parent);
+  RECT client;
+  if (!p || !IsWindowVisible(p->handle)) return exposed;
+  GetClientRect(p->handle,&client);
+  if (!IntersectRect(&old,&old,&client)) return exposed;
+  exposed.n=1;exposed.r[0]=old;
+  if (!(w->style&WS_CLIPSIBLINGS)) return exposed;
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *s=&u32_windows[i];
+    if (!s->handle || s==w || s->parent!=w->parent || s->z<=w->z ||
+        !(s->style&WS_VISIBLE) || (s->exstyle&0x20u /* WS_EX_TRANSPARENT */)) continue;
+    struct u32_region next=exposed;
+    if (u32_region_sub_exact(&next,s->rect)) exposed=next;
+  }
+  return exposed;
+}
 #endif

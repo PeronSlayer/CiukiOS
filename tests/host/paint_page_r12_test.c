@@ -1,0 +1,184 @@
+/* Exact production page attribution with a deterministic scheduler clock.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include <ciuki/w32_objects.h>
+#include "../../src/kernel/proc/win32/paint_profile.h"
+volatile uint64_t g_ticks;
+static unsigned irq_off,reads;
+static uint32_t irq_save(void) {uint32_t f=irq_off;irq_off=1;return f;}
+static void irq_restore(uint32_t f) {irq_off=f;}
+static unsigned char memory[8192];
+int ua_read(const struct uaddr *u,void *dst,uint32_t at,uint32_t bytes) {
+    (void)u;assert(!irq_off && at<=sizeof(memory) && bytes<=sizeof(memory)-at);
+    reads++;memcpy(dst,memory+at,bytes);return 0;
+}
+void *w32_alloc(uint32_t bytes) {assert(!irq_off);return calloc(1,bytes);}
+void w32_free(void *p,uint32_t bytes) {(void)bytes;free(p);}
+static struct w32_diagnostic_state {
+    struct w32_profile_modules *profile_modules;
+    struct w32_paint_slot paints[W32_PAINT_SLOTS];
+    uint32_t paint_records,paint_dropped;
+    uint64_t paint_second;
+} state;
+static struct w32_diagnostic_state *diag_state(struct process *p) {(void)p;return &state;}
+static struct proc_thread *owner;
+struct process *proc_find(uint32_t pid) {return owner && owner->process->pid==pid ? owner->process : 0;}
+struct proc_thread *proc_thread_find(struct process *p,uint32_t tid) {
+    return owner && owner->process==p && owner->tid==tid ? owner : 0;
+}
+static char last[512];static unsigned records;
+void w32_log(const char *format,...) {
+    va_list ap;va_start(ap,format);int n=vsnprintf(last,sizeof(last),format,ap);va_end(ap);
+    assert(n>0 && (unsigned)n<sizeof(last));records++;
+}
+#ifdef ROUND13_TEST
+static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {(void)t;(void)a;}
+static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,struct ciuki_w32_diagnostic *a) {
+    (void)t;(void)s;(void)a;
+}
+static int (*play_runtime_diagnostic)(struct process *,const char *,uint32_t *);
+#endif
+#include "paint_page_production.inc"
+#ifdef HLMENU6M_TEST
+static void wait_overlap(struct proc_thread *thread,const char *which) {
+    uint32_t op=W32_WORD,action=0;
+    if (!strcmp(which,"recv")) {op=0x80000000u;action=CIUKI_SYS_CHANNEL_RECV;}
+    if (!strcmp(which,"send")) {op=0x80000000u;action=CIUKI_SYS_CHANNEL_SEND;}
+    if (!strcmp(which,"other")) op=W32_WAIT;
+    struct task *task=thread->task,worker_task={.blocked_ticks=99999};
+    struct proc_thread worker=*thread;worker.tid=94;worker.task=&worker_task;
+    struct ciuki_w32_diagnostic a={.kind=CIUKI_W32_DIAG_PAINT};
+    struct ciuki_w32_paint q={.action=CIUKI_W32_PAINT_BEGIN,.owner_tid=thread->tid};
+    task->blocked_ticks=7000;task->blocked_since=100;task->blocked_open=true;g_ticks=1100;
+    for (unsigned i=0;i<2;i++) {
+        q.hwnd=72709+i;memcpy(a.payload,&q,sizeof(q));paint_record(&worker,&a);
+    }
+    /* A later snapshot in the first slot also checks that capping one
+     * page cannot truncate the charge made to the next page. */
+    g_ticks=1105;q.hwnd=72709;memcpy(a.payload,&q,sizeof(q));paint_record(&worker,&a);
+    g_ticks=1110;task->blocked_ticks=8010;task->blocked_open=false;
+    q.hwnd=72711;memcpy(a.payload,&q,sizeof(q));paint_record(&worker,&a);
+    w32_paint_blocked(thread,op,action,1010);
+    w32_paint_blocked(&worker,op,action,99999);
+    struct w32_paint_slot *late=w32_paint_find(state.paints,72711);
+    for (unsigned i=0;i<2;i++) {
+        struct w32_paint_slot *p=w32_paint_find(state.paints,72709+i);
+        uint64_t overlap=i ? 10 : 5;
+        printf("TRACE fx-hlmenu6m %s hwnd=%u blocked=%llu classified=%llu longest=%llu\n",
+            which,p->hwnd,(unsigned long long)(task->blocked_ticks-p->blocked_start),
+            (unsigned long long)(p->word+p->ipc),(unsigned long long)p->wait_ms);fflush(stdout);
+        assert(p->wait_ms==overlap && p->wait_op==op && p->wait_action==action);
+        assert(p->word==(op==W32_WORD ? overlap : 0));
+        assert(p->ipc==(op==0x80000000u ? overlap : 0));
+    }
+    assert(late && !late->word && !late->ipc && !late->wait_ms && !late->wait_op);
+    /* Later waits are wholly inside both pages and retain their duration. */
+    task->blocked_ticks+=3;w32_paint_blocked(thread,W32_WORD,0,3);
+    task->blocked_ticks+=7;w32_paint_blocked(thread,0x80000000u,CIUKI_SYS_CHANNEL_SEND,7);
+    q.action=CIUKI_W32_PAINT_PUBLISH;q.hwnd=72710;
+    memcpy(a.payload,&q,sizeof(q));paint_record(&worker,&a);
+    assert(records==1 && strstr(last,"blocked_ms=20 "));
+    assert(strstr(last,op==W32_WORD ? "word_ms=13 ipc_ms=7 other_ms=0" :
+        op==0x80000000u ? "word_ms=3 ipc_ms=17 other_ms=0" : "word_ms=3 ipc_ms=7 other_ms=10"));
+    char expected[80];snprintf(expected,sizeof(expected),"longest_wait=%u:%u:10",op,action);
+    assert(strstr(last,expected));
+    paint_record(&worker,&a);assert(records==1);
+    q.hwnd=72709;memcpy(a.payload,&q,sizeof(q));paint_record(&worker,&a);
+    assert(records==2 && strstr(last,"blocked_ms=15 "));
+    snprintf(expected,sizeof(expected),"longest_wait=%u:%u:7",0x80000000u,CIUKI_SYS_CHANNEL_SEND);
+    assert(strstr(last,expected));
+    q.action=CIUKI_W32_PAINT_CANCEL;q.hwnd=72711;memcpy(a.payload,&q,sizeof(q));paint_record(&worker,&a);
+    puts("PASS fx-hlmenu6m wait overlap: pre-BEGIN excluded, per-page snapshots, later waits, foreign thread, once/page");
+}
+#endif
+int main(int argc,char **argv) {
+    (void)argc;(void)argv;
+    struct w32_process wp={.diagnostics=&state};
+    struct process process={.pid=31,.w32=&wp,.state=PROC_LIVE,.w32_peb=0x1000};
+    struct task task={.blocked_ticks=10};
+    struct proc_thread thread={.process=&process,.task=&task,.tid=93};owner=&thread;
+    uint32_t ldr=0x1100,head=0x110c,node=0x1200,row[13]={0};
+    memcpy(memory+0x100c,&ldr,4);memcpy(memory+head,&node,4);
+    row[0]=head;row[6]=0x76000000;row[8]=0x100000;row[11]=20;row[12]=0x1300;
+    memcpy(memory+node,row,sizeof(row));
+    const char *dll="user32.dll";
+    for (unsigned i=0;i<10;i++) {uint16_t ch=(uint8_t)dll[i];memcpy(memory+0x1300+2*i,&ch,2);}
+    profile_refresh(&process);assert(reads==4);
+    char module[64]="unmapped";uint32_t base=0;
+    assert(w32_profile_resolve(31,0x76012044,module,&base));
+    assert(!strcmp(module,"user32.dll") && base==0x76000000 && reads==4 && !irq_off);
+    assert(!w32_profile_resolve(31,0x77000000,module,&base));
+    process.state=PROC_STOPPING;assert(!w32_profile_resolve(31,0x76012044,module,&base));process.state=PROC_LIVE;
+    assert(!w32_profile_resolve(32,0x76012044,module,&base));
+#ifdef HLMENU6M_TEST
+    assert(argc==2);wait_overlap(&thread,argv[1]);
+    w32_free(state.profile_modules,sizeof(*state.profile_modules));return 0;
+#endif
+#ifdef ROUND13_TEST
+    if (argc>1 && !strcmp(argv[1],"modules")) {
+        struct ciuki_w32_diagnostic changed={.kind=1};
+        strcpy((char *)changed.payload,"module-map check=changed module=ntdll.dll");
+        /* A DLL inserted at its preferred base, then removed and replaced
+         * at that same address. Existing cache is deliberately populated. */
+        row[6]=0x77000000;memcpy(memory+node,row,sizeof(row));
+        const char *names[]={"render.dll","new ui.dll"};
+        const char *display_names[]={"render.dll","new_ui.dll"};
+        for (unsigned cycle=0;cycle<2;cycle++) {
+            for (unsigned i=0;i<10;i++) {uint16_t ch=(uint8_t)names[cycle][i];memcpy(memory+0x1300+2*i,&ch,2);}
+            memcpy(memory+head,&node,4);w32_diagnostic_record(&thread,&changed);
+            assert(w32_profile_resolve(31,0x77012044,module,&base) && !strcmp(module,display_names[cycle]));
+            memcpy(memory+head,&head,4);w32_diagnostic_record(&thread,&changed);
+            assert(!w32_profile_resolve(31,0x77012044,module,&base));
+        }
+        w32_free(state.profile_modules,sizeof(*state.profile_modules));
+        puts("PASS fx-hlmenu6 r13 module insert/remove/address reuse refresh the populated sampler map");return 0;
+    }
+#endif
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+    struct ciuki_w32_paint q={.action=CIUKI_W32_PAINT_BEGIN,.hwnd=72709,.owner_tid=93};
+    memcpy(a.payload,&q,sizeof(q));
+    assert(!w32_record_validate(&a,sizeof(a),true));
+    a.payload[sizeof(q)]=1;assert(w32_record_validate(&a,sizeof(a),true));a.payload[sizeof(q)]=0;
+    struct ciuki_w32_paint invalid=q;invalid.action=0;memcpy(a.payload,&invalid,sizeof(invalid));
+    assert(w32_record_validate(&a,sizeof(a),true));memcpy(a.payload,&q,sizeof(q));
+    struct task worker_task={.blocked_ticks=900};
+    struct proc_thread foreign=thread;foreign.tid=94;foreign.task=&worker_task;
+#ifdef ROUND13_TEST
+    paint_record(&foreign,&a); /* worker invalidates; thread 93 paints */
+#else
+    paint_record(&thread,&a);
+#endif
+    task.blocked_ticks=14;
+    w32_paint_blocked(&thread,W32_WORD,0,4);
+    task.blocked_ticks=17;
+    w32_paint_blocked(&thread,0x80000000u,CIUKI_SYS_CHANNEL_RECV,3);
+    w32_paint_blocked(&foreign,W32_WORD,0,99);
+    w32_paint_vram(&foreign,999);
+    w32_paint_vram(&thread,64);
+    task.blocked_ticks=20;g_ticks=10;task.blocked_open=true;task.blocked_since=7;
+    q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=32;q.erase_count=1;q.paint_count=9;q.draw_count=9;q.hold_ms=17;
+    memcpy(a.payload,&q,sizeof(q));paint_record(&foreign,&a);
+    assert(records==1 && strstr(last,"pid=31 tid=93 hwnd=72709 wall_ms=32 erase=1:0 paint=9:0 draw=9:0"));
+    assert(strstr(last,"blocked_ms=13 word_ms=4 ipc_ms=3 other_ms=6 longest_wait="));
+    assert(strstr(last,"vram_read=64 hold_ms=17"));
+    task.blocked_open=false;
+    paint_record(&thread,&a);assert(records==1); /* once per transaction */
+    q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_CANCEL;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_PUBLISH;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);assert(records==1);
+    for (unsigned i=0;i<8;i++) {
+        q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+        q.action=CIUKI_W32_PAINT_PUBLISH;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    }
+    assert(records==4);
+    g_ticks=1000;q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_PUBLISH;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    assert(records==5 && strstr(last,"suppressed=5"));
+    w32_free(state.profile_modules,sizeof(*state.profile_modules));state.profile_modules=0;
+    puts("PASS fx-hlmenu6 r12 page summary: exact blocked ticks/word/IPC, thread isolation, cancel, once/page, bounded session");
+}

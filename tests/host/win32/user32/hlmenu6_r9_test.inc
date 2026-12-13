@@ -52,12 +52,39 @@ static BOOL hm6_r9_draw(HDC dc,const char *path,BOOL failure) {
   BOOL result=blt(h,0,0,20,20,memory,0,0,0xcc0020);
   CHECK(select(memory,old) && delete_dc(memory) && gm_delete(bitmap));return result;
 }
+/* The native raster partial-failure contract also serves DirectDraw and
+ * external resident adapters. USER windows now stage in RAM, so this test
+ * explicitly attaches that independent native transport to the backing;
+ * the normal window seam is tested separately by Round 12. */
+struct hm6_fault_dib {uint8_t *bits;DWORD width,height,pitch,size,bpp,top_down;};
+static DWORD hm6_fault_id;
+static int W32API hm6_fault_native(void *opaque,unsigned op,const RECT *r,const void *input,const POINT *p,DWORD colour) {
+  (void)opaque;
+  if (op==~0u) return 0;
+  const struct hm6_fault_dib *s=input;RECT all;
+  BOOL seed=!op;
+  if (seed) {CHECK(s);all=(RECT){0,0,(LONG)s->width,(LONG)s->height};r=&all;op=CIUKI_PRESENT2D_WRITE;}
+  struct ciuki_present2d q={.operation=op,.id=hm6_fault_id,.x=r->left,.y=r->top,
+      .width=(DWORD)(r->right-r->left),.height=(DWORD)(r->bottom-r->top),.colour=colour};
+  if (op==CIUKI_PRESENT2D_WRITE || op==CIUKI_PRESENT2D_READ) {
+    CHECK(s);POINT at=p ? *p : (POINT){r->left,r->top};q.pitch=s->pitch;
+    q.address=U32_PTR(s->bits+at.y*s->pitch+at.x*(s->bpp/8));
+  } else if (op==CIUKI_PRESENT2D_COPY) return 0;
+  DWORD error=resident_model_call(&q);
+  return error ? -(int)error : seed ? 2 : 1;
+}
 static void hm6_r9_schedule(const char *path,BOOL primary,BOOL handoff,BOOL failure,DWORD age) {
   BOOL noop=!strcmp(path,"null") || !strcmp(path,"line") || !strcmp(path,"text") || !strcmp(path,"colors");
   HWND root=gm_window(WS_POPUP|WS_VISIBLE,0,0,primary ? 640 : 96,primary ? 480 : 80,0,0x203040);CHECK(root);
   gm_settle();ui_kernel_switch(1);CHECK(u32_thread());ui_kernel_switch(0);hm6_r6_activate(1);
   InvalidateRect(root,0,0);gm_settle();
   DWORD complete=hm6_r5_shared(root);CHECK(complete);
+  if (failure) {
+    hm6_fault_id=0;
+    for (UINT i=1;i<32;i++) if (resident_model_surfaces[i].width==96 && resident_model_surfaces[i].height==80)
+      hm6_fault_id=resident_model_surfaces[i].id;
+    CHECK(hm6_fault_id && u32_gdi_resident_surface(u32_display_target(u32_window(root)),hm6_fault_native,0));
+  }
   InvalidateRect(root,0,0);PAINTSTRUCT ps={0};HDC dc=BeginPaint(root,&ps);CHECK(dc);
   gm_fill(dc,(RECT){0,0,20,20},0xff0000);u32_flush_now();hm6_r9_observe(root,complete);
   /* No-write cases run before/after handoff; partial native failures are

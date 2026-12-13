@@ -375,6 +375,7 @@ static void redraw_tree(HWND h, const RECT *rects, UINT n, BOOL whole, UINT flag
   POINT co = u32_origin(w);
   UINT count = whole ? 1 : n;
   if (flags & RDW_F_INVALIDATE) {
+    if (!depth) u32_paint_page_begin(w);
     for (UINT i = 0; i < count; i++) {
       RECT hit;
       if (IntersectRect(&hit, whole ? &client : &rects[i], &client))
@@ -475,6 +476,7 @@ BOOL W32API InvalidateRect(HWND h, const RECT *rect, BOOL erase) {
     return u32_fail(1400);
   /* Wine 10.0 NtUserInvalidateRect: RedrawWindow(RDW_INVALIDATE [| RDW_ERASE]). */
   redraw_tree(h, rect, rect ? 1 : 0, !rect, RDW_F_INVALIDATE | (erase ? RDW_F_ERASE : 0), 0);
+  u32_paint_page_invalidate(h,U32_PTR(__builtin_return_address(0)));
   u32_mark();
   return 1;
 }
@@ -510,6 +512,7 @@ BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
     return 1;
   }
   redraw_tree(h, r, n, 0, RDW_F_INVALIDATE | (erase ? RDW_F_ERASE : 0), 0);
+  u32_paint_page_invalidate(h,U32_PTR(__builtin_return_address(0)));
   u32_mark();
   return 1;
 }
@@ -1340,6 +1343,7 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
         u32_debug_line(line);
       }
     }
+    u32_paint_page_hold(root,held);
     root->paint_hold_at = 0;
     root->paint_progress_at = 0;
     root->paint_hold_timed_out = 0;
@@ -1482,6 +1486,7 @@ static void flush(BOOL force) {
       for (UINT j = sent; j < w->damage.n; j++)
         w->damage.r[j - sent] = w->damage.r[j];
       w->damage.n -= sent;
+      if (!w->damage.n) u32_paint_page_desktop(w);
     }
   }
   if (any)
@@ -1766,8 +1771,11 @@ static void hide_dcs(struct u32_window *w) {
 void u32_child_hidden(struct u32_window *w, RECT old, BOOL redraw) {
   struct u32_window *parent = u32_window(w->parent);
   if (parent && redraw) {
-    InvalidateRect(parent->handle, &old, 1);
-    expose_children(parent, old, w);
+    struct u32_region exposed=u32_child_old_visible(w,old);
+    for (UINT i=0;i<exposed.n;i++) {
+      InvalidateRect(parent->handle,&exposed.r[i],1);
+      expose_children(parent,exposed.r[i],w);
+    }
   }
   hide_dcs(w);
 }
@@ -1786,7 +1794,7 @@ void u32_child_moved(struct u32_window *w, RECT before) {
      * siblings under the old rectangle repaint, the window itself repaints
      * whole (USER does not move its bits). */
     RECT now = w->rect;
-    struct u32_region exposed = {.r = {before}, .n = 1};
+    struct u32_region exposed = w->paint_old_visible ? *w->paint_old_visible : u32_child_old_visible(w,before);
     u32_region_sub(&exposed, now);
     for (UINT i = 0; i < exposed.n; i++) {
       InvalidateRect(parent->handle, &exposed.r[i], 1);
@@ -1834,6 +1842,7 @@ BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
     } else
       whole = 1;
     redraw_tree(h, rects, n, whole, flags, 0);
+    if (flags&RDW_F_INVALIDATE) u32_paint_page_invalidate(h,U32_PTR(__builtin_return_address(0)));
   }
   if (!u32_window(h))
     return 1;

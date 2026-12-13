@@ -174,6 +174,17 @@ int gdi_resident_read(const struct w32_dib *s) {
   b->stale=(RECT){0,0,0,0}; b->cpu=1;
   return 1;
 }
+/* A caller proved a complete, destination-independent store after all
+ * fallible preparation. No CPU readback is needed for overwritten pixels.
+ * Sources overlapping this backing never use this entry point. */
+int gdi_resident_overwrite(const struct w32_dib *s) {
+  struct resident_binding *b=binding(s);
+  if (!b) return 1;
+  if (b->fault || !upload_pending(b)) return 0;
+  stamp_check(b,s);
+  b->stale=(RECT){0};b->cpu=1;
+  return 1;
+}
 int gdi_resident_written(const struct w32_dib *s, const RECT *r) {
   struct resident_binding *b=binding(s);
   if (b && (!upload_pending(b) || b->fault)) return 0;

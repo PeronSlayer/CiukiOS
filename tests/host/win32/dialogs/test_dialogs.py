@@ -266,6 +266,29 @@ class DialogTests(unittest.TestCase):
                 self.assertEqual(skips, expected)
                 print('PASS dialogs hlmenu6 '+case+(' ('+'; '.join(skips)+')' if skips else ''), flush=True)
 
+    def test_hlmenu6_round12_harness_paths(self):
+        for name in ('exposure', 'raster', 'summary', 'overwrite'):
+            with self.subTest(case=name):
+                self.env['CIUKI_HLMENU6_ONLY'] = 'r12-' + name
+                try:
+                    text = self.execute('hlmenu6')
+                finally:
+                    self.env.pop('CIUKI_HLMENU6_ONLY', None)
+                self.assertIn('PASS fx-hlmenu6 r12', text)
+                self.assertNotIn('SKIP fx-hlmenu6', text)
+
+    def test_hlmenu6_round13_harness_paths(self):
+        for name in ('siblings', 'owner', 'rectangles-ram', 'rectangles-native',
+                     'split-ram', 'split-native', 'composition'):
+            with self.subTest(case=name):
+                self.env['CIUKI_HLMENU6_ONLY'] = 'r13-' + name
+                try:
+                    text = self.execute('hlmenu6')
+                finally:
+                    self.env.pop('CIUKI_HLMENU6_ONLY', None)
+                self.assertIn('PASS fx-hlmenu6 r13', text)
+                self.assertNotIn('SKIP fx-hlmenu6', text)
+
     def test_orbz_installer_text(self):
         text = self.execute('orbz')
         self.assertIn('PASS fx-orbz text:', text)

@@ -18,6 +18,7 @@
 #include <ciuki/display_driver.h>
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/pointer_track.h>   /* fx-hlcursor: the tracker's counters in the lease record */
+extern void w32_paint_vram(struct proc_thread *,uint64_t) __attribute__((weak));
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -1615,6 +1616,10 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
                 (int32_t)(dst.row+(uint32_t)q.y),q.operation==CIUKI_PRESENT2D_SHOW ?
                     q.flags|(!dac.wait ? CIUKI_PRESENT2D_NOVSYNC:0) : q.colour,band_native,row_bytes) : -EOPNOTSUPP;
             kmutex_unlock(&lease_lock);
+            /* Charge successful VRAM reads before a possibly failing user
+             * copy. Partial multi-band requests still report bytes read. */
+            if (!e && q.operation==CIUKI_PRESENT2D_READ && w32_paint_vram)
+                w32_paint_vram(t,(uint64_t)rows*row_bytes);
             if (!e && q.operation==CIUKI_PRESENT2D_READ)
                 for (uint32_t i=0;!e && i<rows;i++) e=ua_write(op.memory,q.address+(y+i)*q.pitch,band_native+i*row_bytes,row_bytes);
         }

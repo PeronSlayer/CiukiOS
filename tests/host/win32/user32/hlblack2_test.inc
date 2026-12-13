@@ -33,19 +33,21 @@ static void test_hlblack2_windows(unsigned bpp, BOOL quiet, DWORD(W32API *brush)
   CHECK(MsgWaitForMultipleObjects(0,0,0,1000,QS_ALLINPUT)==W32_WAIT_TIMEOUT);
   CHECK(u32_display_target(w)!=&w->surface && u32_display_target(d)!=&d->surface);
   CHECK(resident_model_shown && resident_model_pixel(5,5)==red);
-  /* The launcher's video thread: an engine fill, then software drawing on
-   * the same window. Nothing is read back from video memory. */
+  /* The launcher's video thread: a fill, then software drawing on the
+   * same RAM window shadow. Only admitted composition touches VRAM. */
   DWORD g=brush(0x00ff00),b=brush(0xff0000);RECT patch={200,100,264,148},box={0,0,120,80};CHECK(g && b);
   unsigned reads=resident_model_reads,fills=resident_model_fills,writes=resident_model_writes;
   CHECK(u32_gdi->fill(held,&patch,(HBRUSH)(uintptr_t)g));
-  CHECK(resident_model_fills>fills);
+  CHECK(resident_model_fills==fills);
   CHECK(set_pixel(U32_PTR(held),300,200,0x00ff00)!=0xffffffffu);
   CHECK(get_pixel(U32_PTR(held),210,110)==0x00ff00u && get_pixel(U32_PTR(held),5,5)==0x0000ffu);
-  CHECK(resident_model_reads==reads && resident_model_writes>writes);
+  /* The completed GetDC fill may already be composed between API calls;
+   * it still uses WRITE + COPY/SHOW, with no destination readback. */
+  CHECK(resident_model_reads==reads && resident_model_writes>=writes);
   u32_damage(w,patch);u32_damage(w,(RECT){300,200,301,201});
   hl_flushes(3,20);
   CHECK(resident_model_pixel(210,110)==green && resident_model_pixel(300,200)==green && resident_model_pixel(5,5)==red);
-  CHECK(resident_model_reads==reads);
+  CHECK(resident_model_reads==reads && resident_model_writes>writes);
   /* The desktop retains the latest complete picture before takeover too. */
   CHECK(hl2_green(hl2_shared(w,210,110)));
   ValidateRect(root,0);ValidateRect(dialog,0);
@@ -54,7 +56,7 @@ static void test_hlblack2_windows(unsigned bpp, BOOL quiet, DWORD(W32API *brush)
   resident_model_compose(1);
   if (quiet) hl_flushes(20,20); /* no event: the watch finds it */
   else {
-    (void)u32_gdi->fill(popup,&box,(HBRUSH)(uintptr_t)b); /* refused: EAGAIN */
+    CHECK(u32_gdi->fill(popup,&box,(HBRUSH)(uintptr_t)b)); /* RAM remains writable during takeover */
     u32_damage(d,box);
     hl_flushes(4,20);
   }
@@ -139,5 +141,5 @@ static void test_hlblack2(void) {
   }
   resident_model_reset();resident_model_enabled=0;
   u32_set_gdi(&test_gdi);host_modules=saved_modules;real_gdi=saved_real;
-  puts("PASS fx-hlblack2 USER resident coherence: software drawing on a resident window after an engine draw reads nothing back (16/32 bpp), a composition by the desktop gets every window's current picture (resident windows, idle program, back-buffered primary) and the screen returns complete");
+  puts("PASS fx-hlblack2 USER resident coherence: RAM fill and software drawing read nothing back (16/32 bpp), a composition by the desktop gets every window's current picture (resident windows, idle program, back-buffered primary) and the screen returns complete");
 }

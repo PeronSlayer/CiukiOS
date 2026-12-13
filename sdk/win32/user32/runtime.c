@@ -760,6 +760,7 @@ static BOOL sync_now(struct u32_window *w);
 /* Visibility owns these clocks, including descendants whose WS_VISIBLE
  * stays set. Placement may already have cleared the root's hold marker. */
 void u32_paint_hidden(struct u32_window *hidden) {
+  if (!hidden->parent) u32_paint_page_end(hidden,0);
   for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
     if (w==hidden || (w->handle && IsChild(hidden->handle,w->handle))) {

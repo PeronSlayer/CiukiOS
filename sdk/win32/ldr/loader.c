@@ -775,6 +775,9 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     if (!(flags & W32_LOAD_DATAFILE)) {
         list_add(&l->lists.InLoadOrderModuleList, &m->entry.InLoadOrderLinks);
         list_add(&l->lists.InMemoryOrderModuleList, &m->entry.InMemoryOrderLinks);
+        /* Identify the notifier, not the DLL: valid module names can
+         * contain spaces/Unicode or exceed the diagnostic token bound. */
+        w32_diag("module-map","ntdll.dll","changed");
         if (!bind_imports(l, m, depth)) return 0;
         if (flags & W32_LOAD_EXECUTABLE) play_notify("loader","imports");
         if (!prepare_tls(l,m)) return 0;
@@ -802,6 +805,7 @@ static void destroy_module(struct w32_loader *l, struct w32_module *m) {
     list_remove(&m->entry.InLoadOrderLinks);
     list_remove(&m->entry.InMemoryOrderLinks);
     list_remove(&m->entry.InInitializationOrderLinks);
+    if (!(m->load_flags & W32_LOAD_DATAFILE)) w32_diag("module-map","ntdll.dll","changed");
     struct w32_module **link = &l->modules;
     while (*link && *link != m)
         link = &(*link)->next;
