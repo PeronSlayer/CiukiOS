@@ -77,11 +77,19 @@ class Hlmenu6Round13Tests(unittest.TestCase):
             directory = OUT / ('kernel-' + label)
             directory.mkdir(exist_ok=True)
             (directory / 'paint_page_production.inc').write_text(page_source(source))
+            # Keep the immutable comparison's private helper signature with
+            # its diagnostics implementation, including later measurement fixes.
+            header = 'src/kernel/proc/win32/paint_profile.h'
+            private_header = directory / 'paint_profile.h'
+            private_header.write_text(previous(header) if label == 'base' else (ROOT / header).read_text())
+            fixture = directory / 'page.c'
+            fixture.write_text((ROOT / 'tests/host/paint_page_r12_test.c').read_text().replace(
+                '"../../src/kernel/proc/win32/paint_profile.h"', '"' + str(private_header) + '"'))
             binary = directory / 'page'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-DROUND13_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                             '-I' + str(directory), '-I' + str(ROOT / 'src/kernel/include'),
-                            str(ROOT / 'tests/host/paint_page_r12_test.c'),
+                            str(fixture),
                             str(ROOT / 'src/kernel/proc/win32/records.c'),
                             str(ROOT / 'src/kernel/proc/win32/memory.c'),
                             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-o', str(binary)], check=True)

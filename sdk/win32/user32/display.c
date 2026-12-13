@@ -2378,8 +2378,10 @@ static void gdi_presented(RECT area) {
     }
     w->paint_present_pending.n=kept; /* offscreen/old placement pixels cannot be published here */
     (void)u32_region_sub_exact(&w->paint_present_pending,area);
-    if (!w->paint_present_pending.n && !w->damage.n && u32_paintable(w) &&
-        u32_paint_tree_ready(w,u32_ticks())) u32_paint_page_end(w,1);
+    /* Readiness can harvest writes made after staging. Those pixels still
+     * need publication before this page's measurement is complete. */
+    if (!w->paint_present_pending.n && u32_paintable(w) &&
+        u32_paint_tree_ready(w,u32_ticks()) && !w->damage.n) u32_paint_page_end(w,1);
   }
   gdi.resident_recoveries = 0;
   gdi.failures = 0;
@@ -2554,8 +2556,8 @@ void u32_display_gdi_present(void) {
     for (UINT i=0;i<u32_window_end;i++) {
       struct u32_window *w=&u32_windows[i];
       if (w->handle && !w->parent && w->paint_measuring &&
-          w->paint_desktop_epoch==w->paint_metric_epoch && !w->damage.n &&
-          u32_paint_tree_ready(w,u32_ticks())) u32_paint_page_end(w,1);
+          w->paint_desktop_epoch==w->paint_metric_epoch &&
+          u32_paint_tree_ready(w,u32_ticks()) && !w->damage.n) u32_paint_page_end(w,1);
     }
     return;
   }

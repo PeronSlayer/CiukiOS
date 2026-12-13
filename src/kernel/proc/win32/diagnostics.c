@@ -496,8 +496,8 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const
  * Win32 and native latency boundaries; the GUI page owns its thread's waits. */
 void __attribute__((weak)) w32_paint_blocked(struct proc_thread *t,uint32_t op,uint32_t action,uint64_t ms) {
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
-    if (!s || !ms) return;
-    uint32_t f=irq_save();w32_paint_charge(s->paints,t->tid,op,action,ms);irq_restore(f);
+    if (!s || !ms || !t->task) return;
+    uint32_t f=irq_save();w32_paint_charge(s->paints,t->tid,op,action,ms,t->task->blocked_ticks);irq_restore(f);
 }
 void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) {
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
