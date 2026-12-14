@@ -195,6 +195,7 @@ class UpdateLayoutTests(unittest.TestCase):
                      '/Documents/keep.txt': b'personal data', '/System/Settings/keep.cfg': b'mutable'}
         private = {'/System/Assets/private/a.bin', '/System/Assets/private/old.bin', '/System/Assets/private/new.bin'}
         old = dict(unchanged, **{'/System/VMM.ELF': b'kernel old ' + make.CAPABILITY + make.STREAM_CAPABILITY,
+            '/System/fatresz': b'\x7fELFsealed resize helper old',
             '/Programs/desktop/desktop': b'\x7fELFdesktop old', '/Programs/desktop/data/old.dat': b'remove me',
             '/WINDOWS/COMMAND/ciuki-update': b'\x7fELFcommand old', '/System/Win32/test.dll': b'old dll',
             '/System/Web/nested/index.htm': b'old web', '/System/DOS/COMMAND.COM': b'old dos command',
@@ -203,6 +204,7 @@ class UpdateLayoutTests(unittest.TestCase):
         new = dict(old)
         del new['/Programs/desktop/data/old.dat'], new['/System/Assets/private/old.bin']
         new.update({'/System/VMM.ELF': b'kernel new ' + make.CAPABILITY + make.STREAM_CAPABILITY,
+            '/System/fatresz': b'\x7fELFsealed resize helper new',
             '/Programs/desktop/desktop': b'\x7fELFdesktop new', '/Programs/desktop/data/new.dat': b'added file',
             '/WINDOWS/COMMAND/ciuki-update': b'\x7fELFcommand new', '/System/Win32/test.dll': b'new dll',
             '/System/Web/nested/index.htm': b'new web', '/System/DOS/COMMAND.COM': b'new dos command',
@@ -212,6 +214,8 @@ class UpdateLayoutTests(unittest.TestCase):
         for files, version in ((old, 'old'), (new, 'new')):
             records = {p: (digest(d), len(d)) for p, d in files.items() if p.casefold().startswith(make.UPDATE_INCLUDE)}
             files['/System/SFC.LST'] = make.sfc_list_text(records, {p.casefold() for p in private}).encode()
+            helper = files['/System/fatresz']
+            self.assertIn(f'{digest(helper)} {len(helper)} /System/fatresz\n'.encode(), files['/System/SFC.LST'])
             files['/System/BUILD.TXT'] = f'fixture={version}\n'.encode()
         base, rows = self.image(folder / 'base', old, native, private)
         target, _ = self.image(folder / 'target', new, native if target_native is None else target_native, private)
@@ -224,8 +228,32 @@ class UpdateLayoutTests(unittest.TestCase):
         self.assertEqual(len(packages) > 1, mode == 'split')
         state = dict(old)
         all_actions = []
-        for package, _ in packages:
+        for part, (package, _) in enumerate(packages):
             previous = dict(state)
+            if part == 0:
+                # fx-isofix1: the sealed helper is covered by the signed
+                # payload hash, shares the kernel's part, and cannot arm an
+                # update if only its payload bytes have been corrupted.
+                manifest, signature, payload = make.parse_package(package.read_bytes())
+                entries = [(l.split(), l.split(' ', 8 if l.startswith('file patch ') else 4)[-1])
+                           for l in manifest.decode().splitlines() if l.startswith('file ')]
+                paths = [p for _, p in entries]
+                self.assertIn('/System/VMM.ELF', paths)
+                self.assertIn('/System/fatresz', paths)
+                self.assertEqual(paths[-2:], ['/System/BUILD.TXT', '/System/SFC.LST'])
+                at = len(package.read_bytes()) - len(payload)
+                for fields, path in entries:
+                    if path == '/System/fatresz':
+                        self.assertEqual(fields[1:4], ['replace', str(len(new[path])), digest(new[path])])
+                        broken = bytearray(package.read_bytes())
+                        broken[at] ^= 1
+                        bad = folder / 'fatresz-tampered.cup'
+                        bad.write_bytes(broken)
+                        self.agent(base, native, 'reject', bad, previous)
+                        self.raw_tree(base, rows, previous)
+                        break
+                    if fields[1] != 'remove':
+                        at += int(fields[6] if fields[1] == 'patch' else fields[2])
             all_actions += self.apply_model(state, package)
             self.agent(base, native, 'stage', package, previous)
             self.agent(base, native, 'apply', package, state)
@@ -233,6 +261,8 @@ class UpdateLayoutTests(unittest.TestCase):
             # The loader's fallback remains physically accessible.
             if previous['/System/VMM.ELF'] != state['/System/VMM.ELF']:
                 self.assertEqual(make.mcopy_physical(base, '/System/Rollback/System/VMM.ELF'), previous['/System/VMM.ELF'])
+                self.assertEqual(state['/System/fatresz'], new['/System/fatresz'])
+                self.assertEqual(make.mcopy_physical(base, views.resolve(rows, '/System/fatresz')), new['/System/fatresz'])
             self.agent(base, native, 'rollback', package, previous)
             self.raw_tree(base, rows, previous, set(state) - set(previous))
             self.agent(base, native, 'stage', package, previous)
@@ -248,7 +278,7 @@ class UpdateLayoutTests(unittest.TestCase):
         # Extraction cache must notice that stage/apply changed the same image.
         self.assertEqual(make.mcopy_out(base, '/System/SFC.LST'), state['/System/SFC.LST'])
 
-    def test_both_layouts_full_delta_private_and_split(self):
+    def test_fatresz_and_system_files_both_layouts_full_delta_private_and_split(self):
         for native in (False, True):
             for mode in ('full', 'delta', 'private', 'split'):
                 with self.subTest(native=native, mode=mode):
@@ -258,6 +288,63 @@ class UpdateLayoutTests(unittest.TestCase):
         for native in (False, True):
             with self.subTest(native=native):
                 self.case(native, 'full', target_native=not native)
+
+    def test_manual_defer_atomic_group_refusal_apply_and_rollback_both_layouts(self):
+        for native in (False, True):
+            with self.subTest(native=native):
+                folder = self.work / f'manual-defer-{native}'
+                folder.mkdir()
+                old = {'/System/VMM.ELF': b'kernel old ' + make.STREAM_CAPABILITY,
+                       '/System/fatresz': b'\x7fELFsealed resize helper old',
+                       '/Programs/desktop/desktop': b'\x7fELFdesktop old'}
+                new = {p: d.replace(b'old', b'new') for p, d in old.items()}
+                for files, version in ((old, 'old'), (new, 'new')):
+                    records = {p: (digest(d), len(d)) for p, d in files.items()}
+                    files['/System/SFC.LST'] = make.sfc_list_text(records).encode()
+                    files['/System/BUILD.TXT'] = f'fixture={version}\n'.encode()
+                base, rows = self.image(folder / 'base', old, native, set())
+                target, _ = self.image(folder / 'target', new, native, set())
+                # Both directions must fail before producing signed packages or states,
+                # including with the size-driven packaging option present.
+                for i, defer in enumerate(('/SYSTEM/FATRESZ', '/system/vmm.elf')):
+                    rejected, state_out = folder / f'refused-{i}.cup', folder / f'refused-{i}.json'
+                    with self.assertRaisesRegex(SystemExit, 'defer all changed members or none'):
+                        make.build_packages(target, base, rejected, self.key, None, self.pub,
+                            defer=(defer,), state_out=state_out, max_part_bytes=4096, delta='never')
+                    self.assertFalse(rejected.exists())
+                    self.assertFalse(state_out.exists())
+                intermediate = folder / 'intermediate.json'
+                first = make.build_packages(target, base, folder / 'first.cup', self.key, None, self.pub,
+                    defer=('/SYSTEM/VMM.ELF', '/System/Modules/', '/system/FATRESZ'),
+                    state_out=intermediate, delta='never')
+                second = make.build_packages(target, intermediate, folder / 'second.cup', self.key, None,
+                    self.pub, base_image_file=base, delta='never')
+                self.assertEqual(len(first), 1)
+                self.assertEqual(len(second), 1)
+                state = dict(old)
+                group = ('/System/VMM.ELF', '/System/fatresz')
+                for part, (package, _) in enumerate(first + second):
+                    previous = dict(state)
+                    manifest, _, _ = make.parse_package(package.read_bytes())
+                    paths = [l.split(' ', 4)[-1] for l in manifest.decode().splitlines() if l.startswith('file ')]
+                    for p in group:
+                        self.assertEqual(p in paths, part == 1)
+                    self.apply_model(state, package)
+                    for p in group:
+                        self.assertEqual(state[p], (old if part == 0 else new)[p])
+                        self.assertEqual(previous[p], old[p])
+                    self.agent(base, native, 'stage', package, previous)
+                    self.agent(base, native, 'apply', package, state)
+                    self.raw_tree(base, rows, state)
+                    self.agent(base, native, 'rollback', package, previous)
+                    self.raw_tree(base, rows, previous)
+                    # In particular the later package rolls back to the full old
+                    # group while preserving the first package's desktop update.
+                    self.agent(base, native, 'stage', package, previous)
+                    self.agent(base, native, 'apply', package, state)
+                    self.agent(base, native, 'check', package, state)
+                self.assertEqual(state, new)
+                self.raw_tree(base, rows, state)
 
     def test_malformed_marker_never_falls_back_to_stale_legacy_files(self):
         image, _ = self.image(self.work / 'bad-marker', {'/System/SFC.LST': b'native baseline'}, True, set())

@@ -13,7 +13,7 @@ generated = {'system/boot.cfg', 'system/setup.state', 'system/setup.log', 'syste
 expected = {}
 for f in m['boot_image']['files']:
     p = f['path'].lstrip('/')
-    if f['component'] not in ('system', 'lwip', 'jitterentropy') or p.lower() in generated:
+    if not (f.get('system_component', False) or f['component'] == 'system') or p.lower() in generated:
         continue
     expected[p.lower()] = (p, root / 'C' / p)
 for f in m['iso_tree']:

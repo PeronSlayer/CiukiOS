@@ -181,6 +181,7 @@ def eligibility(config, paths, games_packages, private=()):
     ids = [c["id"] for c in components]
     require(len(ids) == len(set(ids)), "duplicate component id")
     for c in components:
+        require(type(c.get("system_component", False)) is bool, f"component {c['id']}: system_component must be boolean")
         require(c.get("class") in ("free", "copyleft", "bundled-shareware"), f"component {c['id']}: licence class")
         require(isinstance(c.get("paths"), list) and isinstance(c.get("archives"), list), f"component {c['id']}: fields")
         for archive in c["archives"]:
@@ -415,18 +416,20 @@ def fat_attributes(flags, directory=False):
     return (16 if directory else 0) | sum(bit for flag, bit in (("R", 1), ("H", 2), ("S", 4), ("A", 32)) if flag in flags)
 
 
-def boot_manifest_records(files, directories, tree, assignment, placement=None):
+def boot_manifest_records(files, directories, tree, assignment, placement=None, *, system_components=()):
     placement = placement or {}
     folded = {p.lower(): flags for p, flags in tree.items()}
     records = [{"path": p, "sha256": sha256_file(source), "size": Path(source).stat().st_size,
-                "component": assignment[p], "attributes": fat_attributes(folded.get(p.lower(), {"A"})),
+                "component": assignment[p], "system_component": assignment[p] in system_components,
+                "attributes": fat_attributes(folded.get(p.lower(), {"A"})),
                 **({"physical_path": placement[p]} if p in placement else {})}
                for p, source in sorted(files.items(), key=lambda row: placement.get(row[0], row[0]))]
     folders = []
     for path in directories:
         components = {assignment[p] for p in files if placement.get(p, p).lower().startswith(path.lower() + "/")}
+        component = next(iter(components)) if len(components) == 1 else "system"
         folders.append({"path": path, "attributes": fat_attributes(folded.get(path.lower(), set()), True),
-                        "component": next(iter(components)) if len(components) == 1 else "system"})
+                        "component": component, "system_component": component in system_components})
     return records, folders
 
 
@@ -977,7 +980,9 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
                 parent = parent.rsplit("/", 1)[0]
         readonly = sorted({file_names[p.lower()] for p, flags in logical_tree.items()
                            if "R" in flags and p.lower() in file_names and file_names[p.lower()] in files})
-        boot_records, directory_records = boot_manifest_records(files, directories, logical_tree, assignment, placement)
+        boot_records, directory_records = boot_manifest_records(
+            files, directories, logical_tree, assignment, placement,
+            system_components={c["id"] for c in config["components"] if c.get("system_component", False)})
         for record in boot_records:
             if record["path"].casefold() in private:
                 record["private"] = True

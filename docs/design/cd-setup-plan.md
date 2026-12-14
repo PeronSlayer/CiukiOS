@@ -715,6 +715,24 @@ not written to the ISO. Each row: component id, payload paths, licence class
 (`free`, `copyleft`, `bundled-shareware`), licence texts, source archives
 required, and the decision reference.
 
+The optional boolean `system_component` in each eligibility row marks payloads
+that install with the mandatory System selection. The CD builder copies this
+property (default `false`) into each boot-image file/directory record in
+`CDMANIFE.JSN`, in both logical and native layouts. Setup's space accounting
+and libsetup's copy selection read the boolean; they do not recognize mandatory
+dependencies by component id. A true value selects System regardless of JSON
+member order. An absent/false value retains the existing selectable-component
+mapping; unknown unmarked ids and malformed/duplicate booleans are refused.
+The System row, kernel runtime notices and system firmware carry this flag.
+
+Research for fx-isofix1 Round 3: Windows 98 Resource Kit chapter 3,
+`wrkc03_2.htm`, "[NoChoice]" (read in place from the lead's `build/rskt`),
+describes mandatory installation choices as configuration data. This supports
+keeping this property in the existing component catalogue. JSON boolean and
+unordered-object semantics follow [RFC 8259 §§3–4](https://www.rfc-editor.org/rfc/rfc8259#section-3).
+This is installation selection metadata; it changes no SEALED path, SFC hash
+or role policy from `ciukios-update.md` §2 and `user-security-contract.md`.
+
 | Component | Class | Conditions recorded |
 | --- | --- | --- |
 | System (kernel, loader, native programs, libdeskui, SDK runtime) | copyleft GPL-2.0-only (kernel `SPDX-License-Identifier`), MIT/BSD parts | complete corresponding source of the exact build on the ISO (`\SOURCES\CIUKIOS.TXZ`: `src/`, `sdk/`, `apps/`, `scripts/`, `config/`, `patches/`, `Makefile`, `LICENSE`, the build pins) |

@@ -513,6 +513,7 @@ MAP['devctl'] = {
                      'tests/host/com_test.c::COM_TRANSFER::com_transfer_user(&d,&t,cancelled)==-EBADF'),
     'COM_CANCEL': ('own-session port owner (COM handle, generation)', 'tests/host/com_test.c::COM_CANCEL'),
     'DISK_GET_INFO': (ANY + ' (copied geometry)', 'tests/host/libdisk_test.c::DISK_GET_INFO'),
+    'DISK_GET_PATH': (ADMIN + ' (bounded controller path/ports; actual issuer)', DEV + '::DISK_GET_PATH'),
     'DISK_LEASE_STATE': (ANY + ' (bounded lease state)', 'tests/host/proc/disk_test.c::DISK_LEASE_STATE'),
     'DISK_LEASE_ACQUIRE': (SETUP, DEV + '::DISK_LEASE_ACQUIRE'),
     'DISK_LEASE_RELEASE': ('current lease holder', DEV + '::DISK_LEASE_RELEASE'),

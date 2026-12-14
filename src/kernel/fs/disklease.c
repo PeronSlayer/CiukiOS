@@ -467,6 +467,9 @@ int storage_disk_control(struct storage *s, unsigned disk, const struct storage_
     const uint32_t *head = record_in;
     if (size != want || head[1] != want) return -EINVAL;
     if (head[0] != CIUKI_DISK_VERSION) return -EOPNOTSUPP;
+    /* Controller ports are management data. Recheck the actual issuer: an
+     * inherited administrator-opened fd does not confer administrator rights. */
+    if (op == DISK_GET_PATH && (!c || !c->pid || !c->administrator)) return -EPERM;
     if (op == DISK_PARTITION_INFO) return editor_info(s,disk,c,record_in);
     if (op == DISK_PARTITION_FORMAT) return editor_format(s,disk,c,record_in);
     if (op == DISK_PARTITION_RESCAN) return editor_rescan(s,disk,c,record_in);
