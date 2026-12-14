@@ -385,6 +385,9 @@ static int repair_io(void *c,char letter,struct acct_io *out)
 /* fx-bc-st2: System Recovery reads the recovery set and writes the chosen
  * installation through native paths of its drive letters. */
 static int native_path(void *c,const char *dos,char *out,size_t cap){(void)c;return path(out,cap,dos);}
+static void upload_log(void *c,const void *data,size_t bytes,const char *description,volatile int *cancel,
+                       void (*tick)(void *),void *ctx,struct hr_upload_result *result)
+{ (void)c; hr_upload_memory(data,bytes,description,cancel,tick,ctx,result); }
 int st_native_open(struct st_host *h,int display_fd,int input_fd)
 {
     memset(&N,0,sizeof(N));N.surface=N.media=-1;N.display=display_fd;N.input=input_fd;
@@ -400,7 +403,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     N.media=open(ST_NATIVE_ROOT "/dev/media",O_RDONLY);
     size_t length=0;int r=read_file(NULL,"C:\\system\\assets\\ciuki-portrait.xrgb",(char *)N.portrait,sizeof(N.portrait),&length);
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
-    *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
+    *h=(struct st_host){.upload_log=upload_log,.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
         .read_file=read_file,.file_status=file_status,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
         .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};

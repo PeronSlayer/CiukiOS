@@ -27,6 +27,14 @@
 #include <unistd.h>
 #include <time.h>
 void setup_native_host_begin(void);
+/* No real network in the disk/input adapter fixture. The uploader has its
+ * own authenticated transport and endpoint tests (test_logupload.py). */
+void hr_upload_memory(const void *p,size_t n,const char *description,volatile int *cancel,
+                      void (*tick)(void *),void *ctx,struct hr_upload_result *result)
+{
+    (void)p;(void)n;(void)description;(void)cancel;(void)tick;(void)ctx;
+    *result=(struct hr_upload_result){.status=HR_UPLOAD_OFFLINE};
+}
 int setup_native_host_input(struct ciuki_input_event *, uint32_t);
 void setup_native_host_finish(void);
 #ifdef CIUKI_ISO_SETUP

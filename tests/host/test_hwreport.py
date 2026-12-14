@@ -62,10 +62,11 @@ class HardwareReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hwreport-app-", dir=parent) as temp:
             includes = Path(temp) / "include"
             shutil.copytree(ROOT / "sdk/sysroot-overlay/include/ciuki", includes / "ciuki")
-            for source in ("main.c", "native.c", "archive.c", "textlink.c", "scrub.c", "bundle.c", "collect.c", "collect_ui.c"):
+            for source in ("main.c", "native.c", "archive.c", "textlink.c", "scrub.c", "bundle.c", "collect.c", "collect_ui.c", "upload.c", "upload_native.c"):
                 subprocess.run(["clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                     "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                     "-I", str(includes), "-I", str(ROOT / "src/kernel/include"), "-fsyntax-only",
+                    "-I", str(ROOT / "third_party/bearssl/inc"),
                     str(ROOT / "apps/hwreport" / source)], check=True, env={**os.environ, "TMPDIR": temp})
 
 if __name__ == "__main__":

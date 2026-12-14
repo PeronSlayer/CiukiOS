@@ -534,6 +534,9 @@ int st_rescue_run(struct st_app *a, struct st_rescue_job *j, const struct hr_bun
         if (e) snprintf(result,cap,_("Cannot save %s on the USB drive (error %d)."),to,-e);
         else if (left) snprintf(result,cap,_("Logs collected in %s (%u KB); %u parts could not be read, see MANIFEST.TXT."),to,(unsigned)((sink.n+1023)/1024),left);
         else snprintf(result,cap,_("Logs collected in %s (%u KB)."),to,(unsigned)((sink.n+1023)/1024));
+        /* No headless caller, boot path or later retry can send this buffer.
+         * It contains exactly the bytes just published successfully on USB. */
+        if (!e && a->collecting && a->page==ST_PAGE_RESCUE && a->upload_requested) st_rescue_upload(a,sink.p,sink.n);
     }
     if (e==-ECANCELED) snprintf(result,cap,_("Collection canceled: nothing was saved on the USB drive."));
     else if (e && !attempted) snprintf(result,cap,e==-EFBIG ? _("The logs are too large for the rescue console (error %d).") : _("Collecting the logs failed (error %d)."),-e);

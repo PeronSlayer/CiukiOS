@@ -225,7 +225,7 @@ const char *st_help(enum st_page p)
     case ST_PAGE_RESTART: return _("Remove the CD and restart. The first boot finishes the hardware setup.");
     case ST_PAGE_RESCUE: {
         static char help[1024];
-        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."),CIUKI_REPORT_URL);
+        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP on the first USB drive after removing names, addresses and typed log text. The send box is checked by default. Only this open window with the box checked sends the scrubbed ZIP and your optional description over verified HTTPS after saving. Cancel or Esc stops collection or upload; a saved ZIP is kept. If offline or sending fails, open %s and upload the ZIP by hand through the form, with a description of the problem."),CIUKI_REPORT_URL);
         return help;
     }
     case ST_PAGE_TEXT: return _("Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page.");
@@ -675,6 +675,13 @@ static void build_rescue(struct st_app *a)
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 8;
     int h = para(F_UI, CW, LP, _(RC_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
+    struct du_widget *upload=add(a,DU_CHECKBOX,ST_ID_UPLOAD,(struct du_rect){CX,y,CW,19},_("Send to ciukios.com when connected"));
+    if (upload) { upload->value=!a->upload_disabled; upload->disabled=(uint8_t)a->collecting; }
+    y+=23;
+    add(a,DU_LABEL,ST_ID_UPLOAD_DESCRIPTION+1,(struct du_rect){CX,y,CW,17},_("Description (optional):")); y+=19;
+    upload=add(a,DU_EDIT,ST_ID_UPLOAD_DESCRIPTION,(struct du_rect){CX,y,CW,21},a->upload_description);
+    if (upload) upload->disabled=(uint8_t)a->collecting;
+    y+=27;
     a->r[3] = (struct du_rect){CX, BTN_Y - 10 - LS * 2, CW, LS * 2};
     a->r[4] = (struct du_rect){CX, a->r[3].y - 6 - LS - 2, du_label_width(_(RC_REPAIR)) + 8, LS + 2};  /* sec-user-02 */
     a->r[5] = (struct du_rect){CX, a->r[4].y - 2 - LS - 2, du_label_width(_(RC_RECOVERY)) + 8, LS + 2};  /* fx-bc-st2 */
@@ -1646,6 +1653,11 @@ int st_page_event(struct st_app *a, const struct du_event *e)
         }
         return 1;
     case DU_EV_CHANGE:
+        if (e->id==ST_ID_UPLOAD) { a->upload_disabled=!e->index; return 1; }
+        if (e->id==ST_ID_UPLOAD_DESCRIPTION) {
+            snprintf(a->upload_description,sizeof(a->upload_description),"%s",text_of(a,ST_ID_UPLOAD_DESCRIPTION));
+            return 1;
+        }
         if (e->id == ST_ID_ACCEPT) {
             a->answers.accept_licences = (uint8_t)e->index;
             struct du_widget *next = du_get(a->ui, ST_ID_NEXT);

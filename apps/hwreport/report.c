@@ -12,9 +12,9 @@ const char hr_summary[] =
     "build identity;\n"
     "privacy-filtered boot log, recent disk records and pending kernel records.");
 const char hr_privacy[] =
-    N_("Saved locally only. No user files, network addresses, host names,\n"
-    "serial numbers, volume labels or boot options. Log payloads are\n"
-    "redacted except numeric hardware counters. Review the exact text below.");
+    N_("No user files, addresses, host names, serial numbers or volume labels.\n"
+    "Log payloads are redacted. Review the exact text below. Only Collect logs\n"
+    "sends the scrubbed ZIP, from its open window with the send box checked.");
 struct text { char *p; size_t n, cap; int error; };
 static void add(struct text *t, const char *fmt, ...)
 {
