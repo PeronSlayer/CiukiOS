@@ -26,6 +26,45 @@ def save(path, data):
     path.write_text(json.dumps(data))
 
 
+def suite_summary(name, hashes):
+    """Summary row/boot subsets from run.py and LAN pair/group result writers."""
+    cases, inputs = gates.suite_definition(ROOT, name)
+
+    def boot(case):
+        return {"schema_version": 1, "case": case.get("id", case.get("probe")), "outcome": "pass",
+                "image": {"sha256": hashes["iso_sha256" if case.get("iso") else "disk_sha256"]},
+                "qemu": {"profile": {"name": case.get("profile")}}, "cleanup": {"clean": True}}
+
+    rows = []
+    for case in cases:
+        evidence = boot(case)
+        if case.get("guests"):
+            # run_pair and run_group have no parent qemu field; children keep
+            # the ordinary _run_boot evidence. Only groups add index/slot.
+            del evidence["qemu"]
+            evidence["guests"] = []
+            for index, guest in enumerate(case["guests"]):
+                role = guest["lan_fixture"]["role"] if case.get("lan_live") else guest["dos_game"]["role"]
+                child = {"case": guest["id"], "role": role,
+                         "directory": "local/guest-" + str(index), "evidence": boot(guest)}
+                if case.get("lan_live"):
+                    child.update(index=index, slot=index)
+                evidence["guests"].append(child)
+        if case.get("base_image"):
+            evidence["image"] = {"sha256": "d" * 64, "lineage": {
+                "schema_version": 1, "base_disk_sha256": hashes["disk_sha256"],
+                "fixture_sha256": "d" * 64, "source_result_sha256": "e" * 64}}
+        if case.get("_wan"):
+            evidence = {"browser_wan_identity": {"image_sha256": hashes["disk_sha256"]}}
+        rows.append({"case": case.get("id", case.get("probe")), "attempt": case.get("attempt", 1),
+                     "boot_kind": case.get("boot_kind", "cold"), "outcome": "pass", "evidence": evidence})
+    if name == "acc-t23":
+        rows[0]["evidence"]["extender_coverage"] = [
+            {k: row[k] for k in ("id", "sha256", "fixture_sha256", "behaviors", "vesa_modes", "path")}
+            for row in inputs["tests/dos-titles/extenders.json"]["extenders"]]
+    return {"schema_version": 1, "suite": name, "cases": rows}
+
+
 class GateTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -281,19 +320,65 @@ class InventoryTests(unittest.TestCase):
     def test_complete_real_suite_shape_needs_live_gate_and_extender_certificates(self):
         hashes = gates.identity("a" * 64, "b" * 64, "c" * 40)
         item = gate("acc-t23", "QEMU suite", suite="acc-t23")
-        cases, inputs = gates.suite_definition(ROOT, "acc-t23")
-        rows = [{"case": c.get("id", c.get("probe")), "outcome": "pass",
-                 "evidence": {"image": {"sha256": hashes["disk_sha256"]},
-                              "qemu": {"profile": {"name": c.get("profile")}}}} for c in cases]
-        summary = {"schema_version": 1, "suite": "acc-t23", "cases": rows}
-        self.assertEqual(gates.runner_result(ROOT, item, summary, hashes)[0], "INCOMPLETE")
-        rows[-1]["evidence"] = {"browser_wan_identity": {"image_sha256": hashes["disk_sha256"]}}
-        rows[0]["evidence"]["extender_coverage"] = [
-            {k: row[k] for k in ("id", "sha256", "fixture_sha256", "behaviors", "vesa_modes", "path")}
-            for row in inputs["tests/dos-titles/extenders.json"]["extenders"]]
+        summary = suite_summary("acc-t23", hashes)
+        rows = summary["cases"]
         self.assertEqual(gates.runner_result(ROOT, item, summary, hashes)[0], "PASS")
+        certificates = rows[0]["evidence"].pop("extender_coverage")
+        self.assertEqual(gates.runner_result(ROOT, item, summary, hashes)[0], "INCOMPLETE")
+        rows[0]["evidence"]["extender_coverage"] = certificates
         rows.pop()
         self.assertEqual(gates.runner_result(ROOT, item, summary, hashes)[0], "INCOMPLETE")
+
+    def test_round2_complete_acc_and_lan_nested_guest_profiles(self):
+        hashes = gates.identity("a" * 64, "b" * 64, "c" * 40)
+        for name, count in (("acc-t23", 10), ("lan-t23", 8)):
+            with self.subTest(suite=name):
+                item = gate(name, "QEMU suite", suite=name)
+                summary = suite_summary(name, hashes)
+                guests = [r for r in summary["cases"] if "guests" in r["evidence"]]
+                self.assertEqual(len(guests), count)
+                self.assertTrue(all("qemu" not in r["evidence"] for r in guests))
+                self.assertEqual(gates.runner_result(ROOT, item, summary, hashes), ("PASS", []))
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = root / "summary.json"
+                    save(path, summary)
+                    reader = lambda path: gates.read_json(ROOT / path)
+                    gates.record_run(root, item, hashes, "lead", summary=path, reader=reader)
+                    self.assertTrue(gates.report(root, {"schema_version": 1, "gates": [item]}, hashes, reader)["ready"])
+                for mutation in ("disagree", "missing", "parent", "empty"):
+                    broken = deepcopy(summary)
+                    row = next(r for r in broken["cases"] if "guests" in r["evidence"])
+                    if mutation == "empty":
+                        row["evidence"]["guests"] = []
+                    elif mutation == "parent":
+                        row["evidence"]["qemu"] = {"profile": {"name": "other"}}
+                    else:
+                        profile = row["evidence"]["guests"][-1]["evidence"]["qemu"]["profile"]
+                        profile["name"] = "other" if mutation == "disagree" else None
+                    with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, "LAN.*profile"):
+                        gates.runner_result(ROOT, item, broken, hashes)
+
+    def test_round2_installed_fixture_requires_exact_recorded_lineage(self):
+        hashes = gates.identity("a" * 64, "b" * 64, "c" * 40)
+        item = gate("acc-hl", "QEMU suite", suite="acc-hl")
+        summary = suite_summary("acc-hl", hashes)
+        self.assertEqual(gates.runner_result(ROOT, item, summary, hashes), ("PASS", []))
+        for mutation in ("missing", "wrong-base", "wrong-fixture", "unrecorded", "canonical-without-lineage"):
+            broken = deepcopy(summary)
+            image = next(r for r in broken["cases"] if r["case"] == "acc-hl-play")["evidence"]["image"]
+            if mutation in ("missing", "canonical-without-lineage"):
+                del image["lineage"]
+                if mutation == "canonical-without-lineage":
+                    image["sha256"] = hashes["disk_sha256"]
+            elif mutation == "unrecorded":
+                del image["lineage"]["source_result_sha256"]
+            else:
+                image["lineage"]["base_disk_sha256" if mutation == "wrong-base" else "fixture_sha256"] = "f" * 64
+            with self.subTest(mutation=mutation):
+                outcome, problems = gates.runner_result(ROOT, item, broken, hashes)
+                self.assertEqual(outcome, "INCOMPLETE")
+                self.assertIn("acc-hl-play: missing/stale media hash", problems)
 
 
 if __name__ == "__main__":

@@ -118,3 +118,42 @@ through the existing audits when evidence is missing, stale or invalid; all
 existing licence, source, private-payload and approval checks retain their
 original behavior and can still refuse a dry run. Gate readiness grants no
 publication approval, and the suspended release policy remains unchanged.
+
+## Round 2: LAN profiles and installed fixture lineage
+
+`lan_runner.run_pair` and `lan_live.run_group` retain boot profiles at
+`guests[*].evidence.qemu.profile.name`, without a parent QEMU profile.
+Decision: derive the case profile from every guest and reject missing or
+conflicting guest profiles, including disagreement with any parent profile.
+Keep the existing profile/attempt/boot identity and full coverage requirements.
+
+The installed fixture is an offline raw conversion of a retained runner
+overlay; its digest differs from the public disk. The primary
+[QEMU image utility documentation](https://www.qemu.org/docs/master/tools/qemu-img.html)
+specifies JSON backing-file information and content comparison across formats.
+Decision: record lineage only after verifying the stopped source run's overlay
+digest, its actual raw backing file and digest, and `qemu-img compare` equality
+of the converted fixture with that overlay. This checks content, rather than
+trusting a caller-supplied base digest. No guest or image build is needed by
+the recorder. Inputs must be idle; hash checks repeat after comparison.
+
+After the existing offline conversion, record its lineage locally:
+
+```bash
+python3 scripts/test/fixture_lineage.py --result "$SOURCE_RUN/result.json" \
+  --fixture "$FIXTURE_DISK" --base-image "$PUBLIC_DISK"
+```
+
+This writes `$FIXTURE_DISK.lineage.json` with `schema_version: 1`,
+`base_disk_sha256`, `fixture_sha256`, and `source_result_sha256`.
+The runner copies a valid, fixture-matching record to `image.lineage` for
+`base_image` cases. Missing/invalid sidecars do not change test execution or
+verdicts, but cannot qualify release evidence. Old fixtures need their retained
+source overlay and matching public backing disk; an unverifiable fixture must
+be recreated from the release disk. Nested fixture derivations are refused.
+
+The release gate requires the lineage base to equal the release disk and the
+fixture digest to equal the runner's tested image digest, even if a fixture
+claims the public disk digest directly. The paired ISO binding remains exact.
+This remains trusted local evidence under the existing operator trust boundary;
+the record is not an authenticated attestation. Payload details stay local.

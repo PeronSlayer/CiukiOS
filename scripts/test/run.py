@@ -43,6 +43,7 @@ import quiesce
 import setup_cd
 import setup_install
 import fault_arm
+import fixture_lineage
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -2168,6 +2169,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     'accelerator':profile['accelerator'],'ram_mib':profile['ram_mib'],'profile':profile,
                     'firmware_sha256':sha(firmware),'devices':{'ide':'PIIX',**input_devices(profile,case),'vga':case.get('device_exceptions',{}).get('vga',profile['vga']),
                         'com1':case.get('device_exceptions',{}).get('serial','file'),'audio':case.get('device_exceptions',{}).get('audio',profile.get('audio','none'))}}}
+    if case.get('base_image'):
+        fixture_lineage.attach(result['image'])
     result['build_git_revision']=result['build_manifest']['revision'];result['build_dirty']=result['build_manifest']['dirty']
     if case.get('sweep'):result['sweep_boot']=case.get('_sweep_boot',1)
     actions=Actions(case.get('actions',[]),input_devices(profile,case))

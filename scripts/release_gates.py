@@ -125,6 +125,20 @@ def definition(root, gate, reader=None):
                         if "suite" in gate else {}})
 
 
+def runner_profile(evidence):
+    """Ordinary boots name one profile; LAN parents retain each guest's boot."""
+    profile = evidence.get("qemu", {}).get("profile", {}).get("name")
+    if "guests" in evidence:
+        guests = evidence["guests"]
+        require(isinstance(guests, list) and guests, "missing LAN guest profiles")
+        profiles = [g["evidence"].get("qemu", {}).get("profile", {}).get("name") for g in guests]
+        require(all(isinstance(p, str) and p for p in profiles) and len(set(profiles)) == 1,
+                "missing/conflicting LAN guest profiles")
+        require(profile is None or profile == profiles[0], "conflicting LAN parent profile")
+        profile = profiles[0]
+    return profile
+
+
 def runner_result(root, gate, summary, hashes, reader=None):
     """Consume verdicts, including all declared cases, with their actual media identities."""
     cases, inputs = suite_definition(root, gate["suite"], reader)
@@ -136,7 +150,7 @@ def runner_result(root, gate, summary, hashes, reader=None):
     for row in rows:
         require(isinstance(row, dict) and isinstance(row.get("case"), str), "invalid runner case")
         evidence = row.get("evidence") or {}
-        profile = evidence.get("qemu", {}).get("profile", {}).get("name")
+        profile = runner_profile(evidence)
         key = (row["case"], profile, row.get("attempt", 1), row.get("boot_kind", "cold"))
         require(key not in by_id, "duplicate runner case: " + row["case"])
         require(row.get("outcome") in ("pass", "fail", "not_run"), "invalid runner outcome")
@@ -160,6 +174,17 @@ def runner_result(root, gate, summary, hashes, reader=None):
             imports = row.get("imports", [])
             actual = hashes["disk_sha256"] if imports and all(
                 r.get("image_sha256") == hashes["disk_sha256"] for r in imports) else None
+        elif case.get("base_image"):
+            # A separate installed fixture must retain verified lineage. Even
+            # a canonical-looking image hash cannot replace a missing record.
+            lineage = evidence.get("image", {}).get("lineage") or {}
+            if (lineage.get("schema_version") != 1 or
+                    lineage.get("fixture_sha256") != actual or
+                    not isinstance(actual, str) or not re.fullmatch(r"[0-9a-f]{64}", actual) or
+                    not re.fullmatch(r"[0-9a-f]{64}", lineage.get("source_result_sha256", ""))):
+                actual = None
+            else:
+                actual = lineage.get("base_disk_sha256")
         if actual != expected:
             problems.append(name + ": missing/stale media hash")
         if evidence.get("outcome", "pass") != "pass":
