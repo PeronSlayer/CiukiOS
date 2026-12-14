@@ -46,7 +46,7 @@ static int component(const char *id)
     if(!strcmp(id,"war2-demo")||!strcmp(id,"duke3d-shareware"))return 4;
     if(!strcmp(id,"q3a-demo"))return 2;
     /* Notices/fonts/runtime libraries belong to the mandatory system, and so
-     * does the Radeon CP microcode under /System/firmware (f7-24 D-F5). */
+     * does the Radeon CP microcode in the system firmware folder (f7-24 D-F5). */
     if(!strcmp(id,"jitterentropy")||!strcmp(id,"lwip")||!strcmp(id,"radeon-firmware"))return 0;
     return -1;
 }
