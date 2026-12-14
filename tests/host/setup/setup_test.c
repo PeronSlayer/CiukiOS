@@ -296,7 +296,7 @@ static int input(void *c,struct ciuki_input_event *out,unsigned cap){
 static void idle(void *c,uint64_t ns){(void)c;f.now+=ns;}
 static void entered(void *c){(void)c;assert(a.page==ST_PAGE_COPY&&a.execute_calls==1&&a.plan_ok);assert(setup_fake.prepare_calls==1);}
 static void fixture(void){
-    memset(&f,0,sizeof(f));setup_fake_reset();f.now=1000000000;f.media=1;
+    free(f.zip);memset(&f,0,sizeof(f));setup_fake_reset();f.now=1000000000;f.media=1;
     /* fx-testerlogs round 3: the Hardware Report the rescue collection generates itself. */
     f.report_text="CiukiOS Hardware Report\nCIUKIREP.TXT\n\n[CPU]\nVendor: GenuineIntel\nBrand: Generic i686 CPU\n\n[SMBIOS]\nVendor: IBM\nProduct: 2647LG4\nBIOS vendor: IBM\n";
     f.disks_n=1;f.disks[0]=(struct st_disk){.present=1,.sectors=16ull*1024*1024,.sector_size=512,.installable=1,.part_count=2};
