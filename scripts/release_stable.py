@@ -66,10 +66,11 @@ README_HEADINGS = ("Minimum hardware", "Install from the Setup CD", "Install the
                    "Run in a virtual machine", "Games edition", "Collect logs", "Send the logs")
 README_TERMS = ("Collect logs for CiukiOS", "CIUKILOG.ZIP", "CMOV", "128 MB", "VBE 2.0", "E820", "IDE", "PS/2",
                 "SHA256SUMS")
-# Private data in installed bytes (never in the upstream source archives, whose
-# test keys and paths are public): private keys, the owner's logs, and paths of
-# a build host's home directory.
-PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|PuTTY-User-Key-File-[0-9]+:")
+# Installed-byte checks include keys, owner logs and build-host paths. Source
+# archives additionally have an unconditional private-key guard: public path
+# examples are allowed, private key blocks and GnuPG homes are not.
+PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:")
+SOURCE_PRIVATE_KEY = re.compile(rb"^[ \t]*-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[ \t]*\r?$", re.MULTILINE)
 HOST_PATH = re.compile(rb"/home/[a-z_][a-z0-9_.-]{0,31}/")
 KEY_NAME = re.compile(r"id_(?:rsa|dsa|ecdsa|ed25519)|.+_host_key|.+\.ppk", re.IGNORECASE)
 OWNER_LOG = re.compile(r"BOOT[0-9]?\.(?:LOG|L[0-9]{2})|BOOTLOG\.TXT|SELFTEST\.LOG|SCANDISK\.LOG|SFC\.LOG|"
@@ -102,7 +103,7 @@ def digest(path: Path, algorithm: str = "sha256") -> str:
     return result.hexdigest()
 
 
-def digest_scan(path: Path) -> tuple[str, set[str]]:
+def digest_scan(path: Path, source: bool = False) -> tuple[str, set[str]]:
     """SHA-256 plus the private-data kinds found in the bytes (fx-relbeta).
     Blocks overlap by 64 bytes so a marker across a boundary is still seen."""
     result, kinds, tail = hashlib.sha256(), set(), b""
@@ -110,9 +111,9 @@ def digest_scan(path: Path) -> tuple[str, set[str]]:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
             window = tail + block
-            if PRIVATE_KEY.search(window):
+            if (SOURCE_PRIVATE_KEY if source else PRIVATE_KEY).search(window):
                 kinds.add("private key")
-            if HOST_PATH.search(window):
+            if not source and HOST_PATH.search(window):
                 kinds.add("build-host home path")
             tail = window[-64:]
     return result.hexdigest(), kinds
@@ -192,11 +193,12 @@ class PayloadAudit:
     from the content guard, as in build_dos_image; reserved names still apply.
     Scratch storage lives on disk, never in the host's tmpfs.
 
-    fx-relbeta: installed bytes (scan=True: everything except the upstream
-    source archives under \\SOURCES) are also scanned for private keys, the
+    fx-relbeta: installed bytes (scan=True) are also scanned for private keys, the
     owner's logs and build-host home paths. Those hits are collected in
     `findings` (paths only, never content) so one dry run reports all of them;
     `installed` holds the SHA-256 of every scanned file for the notice check.
+    scan=False retains the unconditional source private-key guard at every
+    nesting level, without classifying source examples as installed bytes.
     """
 
     def __init__(self, root: Path, private_roots: list[str], free: set[str],
@@ -208,6 +210,7 @@ class PayloadAudit:
         self.installed: set[str] = set()
         self.private: dict[int, list[Path]] = {}
         self.private_digests: dict[int, set[str]] = {}
+        self.keyring_roots = release_signing.private_keyring_roots(root)
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
                     "private roots must be repository-relative")
@@ -216,10 +219,20 @@ class PayloadAudit:
                 if path.is_file() and not path.is_symlink() and path.stat().st_size >= 64:
                     self.private.setdefault(path.stat().st_size, []).append(path)
 
+    def key_path(self, name: str) -> None:
+        lower = "/" + name.casefold().strip("/") + "/"
+        parts = PurePosixPath(name.casefold()).parts
+        require(not any(p == "." or "/" + p.casefold() + "/" in lower for p in self.keyring_roots),
+                f"private keyring path: {name}")
+        require(not (parts[-1] == "secring.gpg" or
+                     ("private-keys-v1.d" in parts[:-1] and parts[-1].endswith(".key"))),
+                f"private GnuPG key file: {name}")
+
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
              scan: bool = True, where: str = "") -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name)
+        self.key_path(name)
         base = PurePosixPath(name).name.upper()
         if scan:
             sha, kinds = digest_scan(path)
@@ -232,7 +245,8 @@ class PayloadAudit:
                 if OWNER_LOG.fullmatch(base) and not blank(path):
                     self.findings.append(f"owner log on the media: {label}")
         else:
-            sha = digest(path)
+            sha, kinds = digest_scan(path, source=True)
+            require(not kinds, f"private key in source archive: {where + name}")
         require(not build_dos_image.REGISTERED_DATA.fullmatch(base),
                 f"commercial game data: {name}")
         require(base not in build_dos_image.LOCAL_PAYLOAD_NAMES or sha in self.free,
@@ -250,6 +264,7 @@ class PayloadAudit:
             with zipfile.ZipFile(path) as archive:
                 names = set()
                 for entry in archive.infolist():
+                    self.key_path(safe_name(entry.filename))
                     child = safe_name(entry.filename).casefold()
                     require(child not in names, "duplicate archive member")
                     names.add(child)
@@ -266,6 +281,7 @@ class PayloadAudit:
                     if child in ("", ".") and entry.isdir():
                         continue
                     safe_name(child)
+                    self.key_path(child)
                     require(child not in names, "duplicate tar member")
                     names.add(child)
                     require(entry.isfile() or entry.isdir() or entry.issym() or entry.islnk(),
@@ -276,6 +292,7 @@ class PayloadAudit:
                         require(not target.startswith(("/", "../")) and target != "..",
                                 "unsafe source tar link")
                         safe_name(target)
+                        self.key_path(target)
                     elif entry.isfile():
                         with archive.extractfile(entry) as source:
                             self.member(source, child, scratch, depth + 1, scan, inner)
@@ -532,7 +549,8 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     require(found.keys() == expected.keys(), "ISO files differ from manifest (missing/unlisted files)")
     for name, path in found.items():
         verify_file(path, expected[name])
-        # Upstream source archives are public; only installed bytes are scanned.
+        # Sources retain the unconditional GnuPG path/private-key-block guard;
+        # installed-byte logs and host-path checks do not apply to source text.
         audit.file(path, name, scratch, scan=not name.startswith("sources/"))
     boot = found[safe_name(cd["boot_image"]["iso_path"]).casefold()]
     audit.fat(boot, scratch, cd["boot_image"]["files"])

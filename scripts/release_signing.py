@@ -1,5 +1,6 @@
 """Detached signatures for release checksum files; no keys are created here."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,12 +24,39 @@ def key_id(root):
     return key.upper() if key else None
 
 
-def keyring_directory(root):
-    directory = configuration(root).get("keyring_directory", DEFAULT_KEYRING_DIRECTORY)
+def configured_keyring(record):
+    directory = record.get("keyring_directory", DEFAULT_KEYRING_DIRECTORY)
     if not isinstance(directory, str) or not directory.strip() or "\0" in directory:
         raise ValueError("release signing keyring_directory must be a nonempty directory path")
+    return directory
+
+
+def keyring_directory(root):
+    directory = configured_keyring(configuration(root))
     # Do not resolve/stat the private directory: previews must not access it.
     return Path(root).absolute() / directory
+
+
+def private_keyring_roots(root, record=None):
+    """Lexical package paths only; never inspect a signing home or its keys.
+
+    Include both the built revision's home (record) and the active signing
+    configuration. Absolute homes inside the repository also need a relative
+    spelling; external homes are matched if their full path is archived.
+    """
+    root = Path(os.path.abspath(root))
+    records = [record or {}]
+    if (root / "config/release-signing.json").is_file():
+        records.append(configuration(root))
+    directories = {DEFAULT_KEYRING_DIRECTORY, ".gnupg"}
+    directories.update(configured_keyring(row) for row in records)
+    roots = set()
+    for directory in directories:
+        absolute = Path(os.path.abspath(root / directory))
+        roots.add(absolute.as_posix().lstrip("/") or ".")
+        if absolute.is_relative_to(root):
+            roots.add(absolute.relative_to(root).as_posix())
+    return sorted(roots)
 
 
 def signing_command(sums, key, *, keyring_directory):

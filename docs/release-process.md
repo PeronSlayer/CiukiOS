@@ -142,6 +142,23 @@ configuration path and fingerprint belong in source control. The lead supplies
 the public key separately. Both signing and verification explicitly pass
 `--homedir`, overriding ambient `GNUPGHOME` and the user's default keyring.
 The dry run resolves the configured path without inspecting the directory.
+Source closure treats the configured signing home as private even when it is
+under an otherwise included directory such as `assets/`. It refuses tracked
+files beneath that home, including files omitted from the source selection.
+Both the built revision's configuration and the active signing configuration
+are checked. Relative paths and absolute paths inside the repository are
+normalized lexically; no signing directory is opened to derive these roots.
+
+Every source archive, including nested archives, retains a mandatory key
+audit. GnuPG `private-keys-v1.d/*.key`, legacy `secring.gpg`, complete armor
+header lines for private-key blocks, `.gnupg`, the default release keyring
+and the configured keyring paths are refused regardless of public-content
+hash exemptions. External configured homes are also matched by their full
+path if copied into an archive. This guard checks member and link-target
+paths. Source-code strings mentioning a header and public-key exports remain
+permitted; the installed-byte owner-log and host-path checks remain separate.
+This follows GnuPG's documented [agent private-key storage](https://www.gnupg.org/documentation/manuals/gnupg/Agent-Configuration.html)
+and [default home and legacy secret keyring](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration.html).
 A null `key_id` permits dry runs only. Every edition's prefixed checksum file,
 the top-level checksum file and each edition's uploaded `SHA256SUMS` receive a
 detached armored signature:

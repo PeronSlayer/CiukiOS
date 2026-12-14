@@ -322,7 +322,7 @@ class PrivateDataScanTests(unittest.TestCase):
         self.assertEqual(sha, hashlib.sha256(data).hexdigest())
         self.assertEqual(kinds, {"private key"})
 
-    def test_nested_archives_label_and_source_exemption(self):
+    def test_nested_archives_label_and_source_key_guard(self):
         archive = self.work / "inner.zip"
         with zipfile.ZipFile(archive, "w") as stream:
             stream.writestr("keys/id_rsa", b"-----BEGIN RSA PRIVATE KEY-----\nMIIB\n" + b"z" * 64,
@@ -331,9 +331,10 @@ class PrivateDataScanTests(unittest.TestCase):
         audit.file(archive, "Programs/app/BUNDLE.ZIP", self.work)
         self.assertEqual(audit.findings, ["private key in installed file: Programs/app/BUNDLE.ZIP:keys/id_rsa",
                                           "private key file name: Programs/app/BUNDLE.ZIP:keys/id_rsa"])
-        # Upstream source archives are public: their test keys are not findings.
+        # Source text is exempt from host-path/log checks, never private blocks.
         sources = release.PayloadAudit(self.work, [], set())
-        sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
+        with self.assertRaisesRegex(release.Refusal, "private key in source archive"):
+            sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
         self.assertEqual(sources.findings, [])
         self.assertEqual(sources.installed, set())
 

@@ -18,6 +18,8 @@ import posixpath
 import re
 import subprocess
 
+import release_signing
+
 
 # Entry points, not input inventories. Conversion recipes are part of the
 # source contract even when their checked-in output makes conversion unnecessary.
@@ -54,8 +56,9 @@ def reader(root, files, commit=None):
     return read
 
 
-def private_roots(inventory, policy):
+def private_roots(inventory, policy, signing=None, root=Path(".")):
     roots = set(PRIVATE_ROOTS) | set(inventory.get("private_roots", []))
+    roots.update(release_signing.private_keyring_roots(root, signing))
     roots.update(policy.get("stable", policy).get("private_roots", []))
     # Inventory dispositions distinguish optional public tools from local-only
     # data. Do not equate 'not shipped' with 'private'.
@@ -67,7 +70,7 @@ def private_roots(inventory, policy):
 
 
 def under(name, prefix):
-    return name == prefix.rstrip("/") or name.startswith(prefix.rstrip("/") + "/")
+    return prefix == "." or name == prefix.rstrip("/") or name.startswith(prefix.rstrip("/") + "/")
 
 
 def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
@@ -320,8 +323,10 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
     return {n: sorted(w) for n, w in sorted(required.items())}
 
 
-def check(files, read, selected, inventory, policy, entries=ENTRY_POINTS, archives=None):
-    forbidden = private_roots(inventory, policy)
+def check(files, read, selected, inventory, policy, entries=ENTRY_POINTS, archives=None, root=Path(".")):
+    signing = json.loads(read("config/release-signing.json")) if "config/release-signing.json" in files else {}
+    keyrings = release_signing.private_keyring_roots(root, signing)
+    forbidden = private_roots(inventory, policy, signing, root)
     # Original game distribution archives are data rather than corresponding
     # source. Their installed public members and notices are independently
     # pinned/audited by build_games_disk and release_stable (including DMFAQ
@@ -332,6 +337,8 @@ def check(files, read, selected, inventory, policy, entries=ENTRY_POINTS, archiv
     required = discover(files, read, entries, (*forbidden, *data_roots), downloads)
     findings = [f"private/local-only corresponding-source member: {n}"
                 for n in sorted(selected) if any(under(n, p) for p in forbidden)]
+    findings += [f"private keyring tracked in repository: {n}" for n in sorted(set(files) - set(selected))
+                 if any(under(n, p) for p in keyrings)]
     findings += [f"missing build input: {n} (recipe {', '.join(required[n][:3])})"
                  for n in sorted(required.keys() - set(selected))]
     archive_rows = []
@@ -360,7 +367,7 @@ def repository_check(root, config, commit=None, selected=None):
     if selected is None:
         selected = {n for n in files if any(under(n, p) if p.endswith("/") else n == p
                     for p in config["source_tree"]["include"])}
-    return check(files, read, selected, inventory, policy, archives=config.get("archives", {}))
+    return check(files, read, selected, inventory, policy, archives=config.get("archives", {}), root=root)
 
 
 def main():
