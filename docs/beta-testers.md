@@ -115,7 +115,9 @@ When something goes wrong, collect the logs before you restart if you can.
    of CiukiOS Help, and from the **Collect logs...** button of a program error
    or of a failed shut down.
 2. Choose where to save (a USB stick, a floppy disk, another disk, or
-   Documents) and click **Save**.
+   Documents). **Send to ciukios.com when connected** is checked by default;
+   clear it to save only. You can enter an optional problem description in
+   the window. Click **Save**.
 3. The result is one file, **CIUKILOG.ZIP**. Its `MANIFEST.TXT` lists every
    part and what could not be collected.
 
@@ -123,8 +125,13 @@ Before saving, CiukiOS removes user, computer and network names, user folders
 and personal document names, IP and MAC addresses, e-mail addresses, web
 addresses and anything typed. Program, module, symbol and shortcut names stay
 in diagnostic records, including portable programs; personal accounts and
-directories in their paths are removed. Nothing is sent automatically. Reading the system logs needs
-an administrator account.
+directories in their paths are removed. Only this open collection window can
+send the already scrubbed ZIP, and only with the send box checked. Your optional
+description is sent as typed; leave personal details out. After saving, a
+computer with an Internet route sends it over verified HTTPS and shows the
+server's report code or the failure reason. The saved file is kept in every
+case. Nothing is sent at boot or queued for later. Reading the system logs
+needs an administrator account.
 
 ### When CiukiOS does not start
 
@@ -132,7 +139,9 @@ an administrator account.
   collect the logs there.
 - Or start the computer from the **Setup CD**, open **Rescue** and click
   **Collect logs to USB**: it reads the installed disk without writing to it
-  and saves `CIUKILOG.ZIP` on the USB stick.
+  and saves `CIUKILOG.ZIP` on the USB stick. The Rescue window offers the same
+  checked send box and optional description. If offline, it keeps the USB file
+  and shows the manual report-page fallback.
 - If the computer stops early during startup, choose **2. Logged (start with
   diagnostic logging)** in the Startup menu once, then start normally, in
   Safe mode or from the Setup CD, and collect the logs.
@@ -142,8 +151,9 @@ an administrator account.
 Open the [Report a problem page][report-destination] on ciukios.com and
 upload **CIUKILOG.ZIP** through its form, with a description of the problem.
 The file can be up to 32 MB; the page answers with a report code. You can
-use another computer with Internet access. CiukiOS never sends the file
-automatically. Include:
+use another computer with Internet access if the upload failed or the send
+box was cleared. Automatic upload happens only from the open collection
+window with that box checked. Include:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,

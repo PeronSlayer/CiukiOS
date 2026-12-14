@@ -484,6 +484,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
 "$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_logupload.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_logupload_tls.py
 # fx-reportdest: the manual upload destination and bilingual collector frames.
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"

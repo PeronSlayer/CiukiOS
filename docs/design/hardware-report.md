@@ -1,7 +1,9 @@
 # Hardware Report (f9-07)
 
 The application is a read-only diagnostic client. Export is an explicit action
-after a section summary and a privacy notice; it never sends data over a network.
+after a section summary and a privacy notice. Its Collect logs window can send
+only the already scrubbed ZIP, only while open with its send box checked;
+see [log-upload.md](log-upload.md). Hardware Report text export stays local.
 The destination contains `CIUKIREP.TXT`. No user directory is scanned.
 
 ## Sources and decisions
@@ -207,4 +209,3 @@ publishes it only when complete (an atomic replacement on FAT, the next free
 `CIUKILnn.ZIP` elsewhere); Rescue publishes the same way, collects every
 profile's and the held crash reports and decodes the raw boot status and
 black box of the installed partition, and no longer exports unfiltered logs.
-

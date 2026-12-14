@@ -25,7 +25,9 @@ SOURCES = tuple(f"apps/setup/{name}.c" for name in
                     "apps/setup/recovery.c", "apps/sysrecovery/recovery_offline.c", "apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
                     "apps/sysrecovery/regcheck.c",
                     # fx-testerlogs: Collect logs for CiukiOS from the installed disk (the desktop's collection code)
-                    "apps/hwreport/bundle.c", "apps/hwreport/scrub.c", "apps/hwreport/archive.c")
+                    "apps/hwreport/bundle.c", "apps/hwreport/scrub.c", "apps/hwreport/archive.c",
+                    "apps/hwreport/upload.c", "apps/hwreport/upload_native.c",
+                    "sdk/netsurf/port/tls.c", "sdk/netsurf/port/http.c")
 HEADERS = ("apps/setup/setup.h", "apps/setup/setup_info.h", "apps/setup/native.h", "apps/setup/report_link.h", "apps/hwreport/textframe.h",
            "sdk/libsetup/include/setup_txn.h", "sdk/libsetup/include/setup_inf.h",
            "sdk/private/provision.h", "apps/accounts/accounts.h", "apps/accounts/adapter.h", "apps/accounts/wire.h",
@@ -34,8 +36,13 @@ HEADERS = ("apps/setup/setup.h", "apps/setup/setup_info.h", "apps/setup/native.h
            "apps/sysrecovery/recovery_set.h", "apps/sysrecovery/recovery.h", "sdk/private/registry_protocol.h",  # fx-bc-st2
            "apps/hwreport/bundle.h", "apps/hwreport/report.h", "apps/netshare/share.h", "third_party/stb/stb_image_write.h",  # fx-testerlogs
            "src/kernel/include/ciuki/bootstat.h", "src/kernel/include/ciuki/blackbox.h",  # fx-testerlogs round 2: raw records in Rescue
-           "apps/hwreport/log_schema.inc")  # fx-testerlogs round 4: the privacy filter's generated schema
-LIBRARIES = (ROOT / "build/apps/desktop/libdeskui.a", SDK / "sysroot/lib/libsetup.a", SDK / "sysroot/lib/libdisk.a", SDK / "sysroot/lib/libreg.a")
+           "apps/hwreport/log_schema.inc", "apps/hwreport/upload.h", "apps/hwreport/l10n.h",
+           "sdk/netsurf/port/tls.h", "sdk/netsurf/port/http.h", "sdk/netsurf/port/l10n.h",
+           "sdk/netsurf/port/trust_store.h", "sdk/netsurf/port/client_identity.h",
+           "sdk/netsurf/build.py", "sdk/netsurf/anchors.c", "third_party/cacert/CACERT.PEM",
+           "apps/desktop/build_desktop.py", "sdk/libzip/zlib.h", "sdk/libzip/zconf.h") + tuple(
+               str(p.relative_to(ROOT)) for p in sorted((ROOT / "third_party/bearssl").rglob("*")) if p.is_file())
+LIBRARIES = (ROOT / "build/apps/desktop/libdeskui.a", SDK / "sysroot/lib/libsetup.a", SDK / "sysroot/lib/libdisk.a", SDK / "sysroot/lib/libreg.a", SDK / "sysroot/lib/libzip.a")
 CFLAGS = ["-O2", "-Wall", "-Wextra", "-Werror"]
 
 
@@ -77,7 +84,9 @@ def build(validate_sdk=True):
     OUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=str(OUT))
     version = module("setup_version", ROOT / "scripts/ciuki_version.py").load()
-    command = [str(SDK / "bin/ciuki-cc"), *CFLAGS,
+    desktop = module("setup_tls_recipe", ROOT / "apps/desktop/build_desktop.py")
+    tls_flags, tls_libs = desktop.mail_tls(ROOT / "build/apps/desktop/temp/mail-tls")
+    command = [str(SDK / "bin/ciuki-cc"), *CFLAGS, *tls_flags, "-I", str(ROOT / "sdk/libzip"),
                '-DCIUKI_HUMAN_NAME="' + version["human_name"] + '"', "-ffunction-sections", "-fdata-sections",
                "-I", str(ROOT / "apps/setup"), "-I", str(ROOT / "sdk/libsetup/include"),
                # sec-user-02: the kernel's ciuki/sha256.h for the shared account codecs (SDK headers win).
@@ -86,7 +95,7 @@ def build(validate_sdk=True):
                # G5: libdeskui widgets reference the system clipboard weakly; -u pulls
                # clipboard.o out of the archive (no weak undefined symbol, check_sdk).
                "-Wl,-u,du_system_clipboard_text_set", "-Wl,-u,du_system_clipboard_text_get",
-               *(str(p) for p in LIBRARIES), "-o", str(elf)]
+               *(str(p) for p in LIBRARIES), *tls_libs, "-o", str(elf)]
     subprocess.run(["nice", "-n", "19", *command], check=True, cwd=ROOT, env=env)
     record = {"schema_version": 1, "program": "/Programs/setup", "kind": "libdeskui Setup wizard (f9-03)",
               "inputs": expected, "command": command, "elf": lua.checker().inspect(elf),

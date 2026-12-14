@@ -14,6 +14,7 @@
 #include "../libdeskui/textarea.h"
 #include "setup_txn.h"
 #include "report_link.h"
+#include "../hwreport/upload.h"
 #include <ciuki/abi.h>
 #include <ciuki/tzdata.h>
 #include <ciuki/tzdefault.h>
@@ -136,6 +137,9 @@ struct st_host {
     /* fx-testerlogs round 2 (review finding 9): read-only raw sectors of
      * ATA disk `disk` (slot * 2 + unit), absolute LBA; never writes. */
     int (*read_sectors)(void *, unsigned disk, uint64_t lba, uint32_t count, void *buf);
+    /* Open Rescue collector only, after successful USB publication. */
+    void (*upload_log)(void *, const void *, size_t, const char *, volatile int *,
+                       void (*tick)(void *), void *, struct hr_upload_result *);
 };
 /* fx-bc-st2: System Recovery (recovery.c; engine apps/sysrecovery/recovery_offline.c). */
 struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest manifest; uint64_t bytes; int64_t modified; };
@@ -242,6 +246,9 @@ struct st_app {
     /* fx-testerlogs round 3 (P2-12): a Rescue log collection is running
      * (the page's Collect button reads Cancel, Esc cancels too). */
     int collecting; volatile int collect_cancel;
+    int upload_disabled, upload_requested, upload_result_valid;
+    char upload_description[DU_TEXT_MAX];
+    struct hr_upload_result upload_result;
 };
 
 /* app.c */
@@ -272,6 +279,7 @@ enum {
     ST_ID_RECOVERY = 92, ST_ID_RECOVERY_RUN, /* fx-bc-st2: System Recovery */
     ST_ID_RECOVERY_SET = 110,              /* + set index (4) */
     ST_ID_RECOVERY_TARGET = 114,           /* + installation index (4) */
+    ST_ID_UPLOAD = 118, ST_ID_UPLOAD_DESCRIPTION,
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
     ST_DLG_POWER, ST_DLG_REPAIR, ST_DLG_RECOVERY, ST_DLG_COLLECT
 };
@@ -352,6 +360,7 @@ void st_rescue_free(struct st_rescue_job *);
 int st_rescue_collect(struct st_app *, char *result, size_t cap);
 /* Show a complete, partial or failed collection result; no disk/network I/O. */
 void st_rescue_result(struct st_app *, const char *result, int error);
+void st_rescue_upload(struct st_app *, const void *, size_t);
 /* The f9-07 Hardware Report of this computer into a->link_text (0), or a
  * negative errno with `reason` and a->link_length 0 (report_link.h reasons). */
 int st_rescue_report_fetch(struct st_app *, char reason[ST_LINK_REASON]);

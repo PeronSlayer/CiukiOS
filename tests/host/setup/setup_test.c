@@ -61,6 +61,7 @@ struct fixture {
     /* Round 4: the USB writing's progress steps and a Cancel during it; a
      * native LOGS folder whose listing fails while its files are readable. */
     unsigned write_steps, cancel_on_write, saving_seen; int native_logs_error;
+    unsigned uploads;
 } f;
 static void tap(unsigned code){st_key(&a,code,1);st_key(&a,code,0);}
 static uint64_t mono(void *c){return ((struct fixture *)c)->now;}
@@ -683,6 +684,35 @@ static char *zip_entry(const char *name){
     if(ciukizip_locate(z,name,1,&e)==CIUKIZIP_OK){out=malloc(e.uncompressed_size+1);assert(out);size_t got=0;
         assert(ciukizip_extract(z,NULL,out,e.uncompressed_size+1,&got)==CIUKIZIP_OK);out[got]=0;}
     ciukizip_close(z);return out;
+}
+static void upload_log(void *ctx,const void *data,size_t bytes,const char *description,volatile int *cancel,
+                       void (*tick)(void *),void *tick_ctx,struct hr_upload_result *result)
+{
+    (void)ctx;assert(a.page==ST_PAGE_RESCUE && a.collecting && a.upload_requested);
+    assert(f.publishes==1 && bytes==f.zip_length && !memcmp(data,f.zip,bytes));
+    assert(!strcmp(description,"A Rescue problem") && cancel==&a.collect_cancel && !tick && !tick_ctx);
+    f.uploads++;
+    *result=(struct hr_upload_result){.status=HR_UPLOAD_OK,.code="ABCD1234",.attempts=1};
+}
+static void rescue_upload(void)
+{
+    for(unsigned mode=0;mode<5;mode++) {
+        fixture();f.installed=1;init();st_goto(&a,ST_PAGE_RESCUE);
+        assert(du_get(a.ui,ST_ID_UPLOAD)->value==1);
+        assert(du_get(a.ui,ST_ID_UPLOAD_DESCRIPTION)->kind==DU_EDIT);
+        a.h.upload_log=upload_log;
+        a.collecting=mode!=1; /* headless collection cannot upload */
+        a.upload_requested=mode!=2; /* cleared box */
+        if(mode==3)f.publish_error=-EIO;
+        if(mode==4)a.page=ST_PAGE_WELCOME; /* no open collection window */
+        strcpy(a.upload_description,"A Rescue problem");
+        char text[200];int e=st_rescue_collect(&a,text,sizeof(text));
+        assert(e==(mode==3 ? -EIO : 0));
+        assert(f.uploads==(mode==0 ? 1u : 0u));
+        if(mode==0)assert(a.upload_result_valid && a.upload_result.status==HR_UPLOAD_OK && !strcmp(a.upload_result.code,"ABCD1234"));
+        st_free(&a);
+    }
+    puts("PASS logupload Rescue: checked default, optional description, exact published ZIP, no upload after save failure, cleared box, headless or closed window");
 }
 static void rescue_collect(void){
     for(int native=0;native<2;native++){
@@ -1346,7 +1376,7 @@ static void reportdest_frames(void)
             assert(ui.dialog.kind && strstr(ui.dialog.text,"https://"));
             assert(strstr(ui.dialog.text,it?"modulo":"form"));
             assert(strstr(ui.dialog.text,it?"descrizione":"description"));
-            assert(strstr(ui.dialog.text,it?"automaticamente":"automatically"));
+            assert(strstr(ui.dialog.text,it?"casella":"box"));
             if(partial) assert(strstr(ui.dialog.text,"MANIFEST.TXT"));
             frame(it?(partial?"it-report-partial":"it-report-destination"):(partial?"report-partial":"report-destination"));
             tap(DU_KEY_ESC);
@@ -1357,4 +1387,4 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

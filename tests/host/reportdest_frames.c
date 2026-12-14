@@ -12,6 +12,10 @@ int main(int argc,char **argv)
     du_init(&a->ui,pixels,640,480);
     assert(!du_ta_init(&a->details,16384));
     build_widgets(a);
+    assert(du_get(&a->ui,C_SEND)->kind==DU_CHECKBOX && du_get(&a->ui,C_SEND)->value==1);
+    assert(du_get(&a->ui,C_DESCRIPTION)->kind==DU_EDIT);
+    assert(du_text_width(du_get(&a->ui,C_SEND)->text)+30<=du_get(&a->ui,C_SEND)->box.w);
+    assert(du_text_width(du_get(&a->ui,13)->text)<=du_get(&a->ui,13)->box.w);
     a->c.dest_count=1;a->c.dests[0].kind=HR_DEST_USB;a->c.dests[0].drive=5;
     strcpy(a->c.saved_path,"/drives/F/CIUKIL01.ZIP");
     int it=ciuki_intl_language()==CIUKI_LANG_IT;

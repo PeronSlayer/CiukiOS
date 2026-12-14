@@ -13,6 +13,7 @@
 #include "../hwreport/report_destination.h"
 #include "../hwreport/textframe.h"
 #include "../hwreport/bundle.h"       /* fx-testerlogs round 3: the collection's progress and Cancel */
+#include "../libdeskui/job.h"
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
@@ -974,15 +975,43 @@ void st_rescue_result(struct st_app *a, const char *result, int error)
     char text[700];
     snprintf(text,sizeof(text),"%s",result);
     if (!error) {
+        if (a->upload_result_valid) {
+            size_t used=strlen(text);
+            snprintf(text+used,sizeof(text)-used,"\n\n%s %s",hr_upload_message(a->upload_result.status),a->upload_result.code);
+        }
         size_t used = strlen(text);
-        snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."), CIUKI_REPORT_URL);
+        if (!a->upload_result_valid || a->upload_result.status!=HR_UPLOAD_OK)
+            snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Only the checked box in this window allows sending."), CIUKI_REPORT_URL);
     }
     snprintf(a->status_line,sizeof(a->status_line),"%s",result);
     st_message(a, _("Collect logs to USB"), text, error ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
 }
+struct upload_work { struct st_app *a; const void *data; size_t bytes; };
+static void rescue_upload_work(void *ctx)
+{
+    struct upload_work *w=ctx; struct st_app *a=w->a;
+    a->h.upload_log(a->h.ctx,w->data,w->bytes,a->upload_description,
+        &a->collect_cancel,NULL,NULL,&a->upload_result);
+}
+void st_rescue_upload(struct st_app *a, const void *data, size_t bytes)
+{
+    a->upload_result=(struct hr_upload_result){.status=HR_UPLOAD_OFFLINE};
+    a->upload_result_valid=1;
+    snprintf(a->status_line,sizeof(a->status_line),"%s",_("Sending the saved ZIP to ciukios.com... Cancel stops the upload."));
+    a->ui->dirty=1; pump(a,0);
+    if (a->h.upload_log) {
+        struct du_job job={0}; struct upload_work work={a,data,bytes};
+        if (du_job_start_ui(&job,rescue_upload_work,&work,a->ui)) a->upload_result.status=HR_UPLOAD_UNAVAILABLE;
+        else {
+            while (!du_job_ready(&job)) if (pump(a,1)<0 || a->quit) a->collect_cancel=1;
+            du_job_finish(&job);
+        }
+    }
+}
 
 static void rescue_collect_ui(struct st_app *a)
 {
+    a->upload_result_valid=0; a->upload_requested=0;
     snprintf(a->status_line, sizeof(a->status_line), _("Preparing the log collection..."));
     a->ui->dirty = 1; pump(a, 0);
     struct st_rescue_job *job = NULL;
@@ -997,7 +1026,7 @@ static void rescue_collect_ui(struct st_app *a)
     char text[700];
     snprintf(text, sizeof(text), _("CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. "
                                    "User and computer names, addresses, file names in user folders and anything typed are removed first. "
-                                   "Nothing is sent anywhere.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
+                                   "Only the checked box in this window allows sending the scrubbed ZIP and your description to ciukios.com.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
              (unsigned)((estimate + 1023) / 1024), (unsigned)((upper + 1023) / 1024), st_rescue_drive(job));
     const char *const buttons[] = {_("Collect"), _("Cancel")};
     du_message(a->ui, ST_DLG_COLLECT, _("Collect logs to USB"), text, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
@@ -1008,10 +1037,14 @@ static void rescue_collect_ui(struct st_app *a)
         a->ui->dirty = 1; return;
     }
     a->collecting = 1; a->collect_cancel = 0;
+    a->upload_requested=!a->upload_disabled;
+    a->upload_result=(struct hr_upload_result){.status=HR_UPLOAD_SKIPPED};
+    a->upload_result_valid=!a->upload_requested;
     st_page_build(a);
     snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), 0u, 1u, 1u);
     struct hr_bundle_progress progress = {a, collect_step, &a->collect_cancel};
     e = st_rescue_run(a, job, &progress, result, sizeof(result));
+    a->upload_requested=0;
     st_rescue_free(job);
     a->collecting = 0;
     st_page_build(a);

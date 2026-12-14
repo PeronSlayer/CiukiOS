@@ -18,6 +18,7 @@ SOURCES = [*(f"apps/setup/{n}.c" for n in ("app", "pages", "hw", "catalog", "tex
            # fx-bc-st2: System Recovery and the Registry Checker engine it imports into
            "apps/setup/recovery.c", "apps/sysrecovery/recovery_offline.c", "apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
            "sdk/libsetup/fake/fake.c", "src/kernel/lib/tzrule.c", "apps/hwreport/report.c", "apps/hwreport/textlink.c", "apps/hwreport/bundle.c", "apps/hwreport/scrub.c", "apps/hwreport/archive.c",
+           "apps/hwreport/upload.c", "sdk/netsurf/port/http.c",
            # fx-testerlogs: the rescue test reads CIUKILOG.ZIP back with the XF-6 reader
            *(f"sdk/libzip/{n}" for n in sorted(p.name for p in (ROOT/"sdk/libzip").glob("*.c"))), "tests/host/setup/setup_test.c", "tests/host/setup/native_test.c", "tests/host/setup/link_test.c",
            *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")),
@@ -73,6 +74,7 @@ def main():
                         ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid,--wrap=nanosleep","-DUSE_FILE32API",
                         f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
                         "-I",str(ROOT/"src/kernel/include"),"-I",str(ROOT/"sdk/libsetup/include"),
+                        "-I",str(ROOT/"sdk/libzip"),
                         *(str(ROOT/s) for s in SOURCES),str(ROOT/"tests/host/proc/signal_legacy.c"),
                         str(ROOT/"src/kernel/lib/fmt.c"),str(ROOT/"src/kernel/probes/selector.c"),
                         *engine,"-o",str(binary)],check=True)
