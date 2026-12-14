@@ -68,6 +68,7 @@ static unsigned irq_added, irq_removed, irq_wakes, irq_io_wakes;
 static bool irq_model_attached, irq_masked;
 #ifdef CIUKI_ISO_USB_HANDLER
 static irq_chain_handler_t installed_irq_handler;
+static const struct iso_irq_services *shared_irq_services;
 #endif
 static unsigned irq_mode_records, poll_mode_records;
 bool pci_irq_routed(const struct pci_func *p) { (void)p; return route_ready; }
@@ -76,11 +77,17 @@ int irq_chain_add(unsigned irq,irq_chain_handler_t handler,const char *owner)
     assert(irq==11 && handler && owner);
 #ifdef CIUKI_ISO_USB_HANDLER
     installed_irq_handler=handler;
+    if(shared_irq_services)return shared_irq_services->add(irq,handler,owner);
 #endif
     irq_added++;if(!irq_add_error)irq_model_attached=true;return irq_add_error;
 }
 int irq_chain_remove(unsigned irq,irq_chain_handler_t handler,const char *owner)
-{ assert(irq==11 && handler && owner);if(!irq_model_attached)return -EINVAL;irq_removed++;irq_model_attached=false;return 0; }
+{
+#ifdef CIUKI_ISO_USB_HANDLER
+    if(shared_irq_services)return shared_irq_services->remove(irq,handler,owner);
+#endif
+    assert(irq==11 && handler && owner);if(!irq_model_attached)return -EINVAL;irq_removed++;irq_model_attached=false;return 0;
+}
 static void (*wake_hook)(struct kwait *);
 void kwait_wake_all(struct kwait *q) { assert(q);irq_wakes++;if(wake_hook)wake_hook(q); }
 void kwait_wake_io(struct kwait *q) { irq_io_wakes++;kwait_wake_all(q); }
@@ -98,16 +105,37 @@ void input_devices_changed(enum input_source source,bool attached)
 gen_t gen_alloc(void) { return ++generation; }
 int registry_claim(enum res_type t,uint32_t s,uint32_t e,const char *o,bool share)
 {
+#ifdef CIUKI_ISO_USB_HANDLER
+    if(shared_irq_services)return shared_irq_services->claim(t,s,e,o,share);
+#endif
     assert(s<e && lease_count<64); claims++;
     if(t==RES_IRQ && irq_claim_error)return irq_claim_error;
     leases[lease_count]=(struct resource){t,s,e,o,++generation,RS_CLAIMED,share};
     return (int)lease_count++;
 }
-const struct resource *registry_get(unsigned i) { return i<lease_count ? &leases[i] : NULL; }
-int registry_activate(int h,gen_t g) { assert(leases[h].generation==g); leases[h].state=RS_ACTIVE; return 0; }
-bool registry_valid(int h,gen_t g) { return leases[h].generation==g && leases[h].state==RS_ACTIVE; }
+const struct resource *registry_get(unsigned i) {
+#ifdef CIUKI_ISO_USB_HANDLER
+    if(shared_irq_services)return shared_irq_services->get(i);
+#endif
+    return i<lease_count ? &leases[i] : NULL;
+}
+int registry_activate(int h,gen_t g) {
+#ifdef CIUKI_ISO_USB_HANDLER
+    if(shared_irq_services)return shared_irq_services->activate(h,g);
+#endif
+    assert(leases[h].generation==g); leases[h].state=RS_ACTIVE; return 0;
+}
+bool registry_valid(int h,gen_t g) {
+#ifdef CIUKI_ISO_USB_HANDLER
+    if(shared_irq_services)return shared_irq_services->valid(h,g);
+#endif
+    return leases[h].generation==g && leases[h].state==RS_ACTIVE;
+}
 int registry_quarantine(int h,gen_t g)
 {
+#ifdef CIUKI_ISO_USB_HANDLER
+    if(shared_irq_services)return shared_irq_services->quarantine(h,g);
+#endif
     assert(leases[h].generation==g); leases[h].state=RS_QUARANTINED;
     if(leases[h].type==RES_IRQ)irq_model_attached=false;
     return 0;
@@ -531,7 +559,7 @@ static void config_write(void *arg,unsigned off,uint32_t value,unsigned width)
     if(off==4 && m->bme_stuck && !(value&4))value|=m->config[off/4]&4;
     m->config[off/4]=value;
     if(enable_bme) {
-        assert(m->host.dma && leases[m->host.claims[2]].state==RS_ACTIVE);
+        assert(m->host.dma && registry_valid(m->host.claims[2],m->host.claim_gen[2]));
         if(m->ohci) assert(m->regs[0x18/4]==m->host.dma_phys);
         else assert(m->regs[8/4]==m->host.dma_phys);
         volatile uint32_t *ed=(volatile uint32_t *)(m->dma+USB_ED);

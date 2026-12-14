@@ -33,6 +33,7 @@ static void sync_model(void)
     if(usb_count()) {
         const struct usb_host *h=usb_get(0);
         m.sleep_host=(struct usb_host *)h;m.host.dma=h->dma;m.host.dma_phys=h->dma_phys;m.host.claims[2]=h->claims[2];
+        m.host.claim_gen[2]=h->claim_gen[2];
     }
 }
 static void *model_page(uint32_t phys) { assert(phys==0x100000);return m.dma; }

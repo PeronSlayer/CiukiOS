@@ -76,4 +76,5 @@ if __name__=='__main__':
     common_flags=[f for f in FLAGS if f not in ('-DFS_HOST','-pthread')]
     run('clang',*common_flags,ROOT/'tests/host/isodevices/shared_test.c',ROOT/'tests/host/isodevices/pirq.c',
         ROOT/'tests/host/entropy/unavailable_stub.c',*objects,'-Wl,--gc-sections','-o',binary)
-    for line in ('0','255'):run(binary,line)
+    for line in ('0','255'):
+        for fault in range(3):run(binary,line,fault)

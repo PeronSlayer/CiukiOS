@@ -141,6 +141,86 @@ Optional-device warnings and continued navigation are asserted from the
 resulting inventory. No image or desktop-rendering qualification is inferred
 from this host application/grant evidence.
 
+## Round 3: active completion, real teardown and application consumption
+
+This section supersedes the Round 2 evidence gaps identified by the lead.
+Production sources and public headers remain unchanged from `100698f74`.
+
+The USB fixture now forwards the controller's actual resource claims,
+activation, validity checks, quarantine and callback add/remove into the
+shared fixture's production registry. There is no additional USB IRQ lease.
+A modelled UHCI HCPE enters its registered ISR, then `usb_step` performs
+the production failure teardown. Six rows cross BIOS IRQ 0/255 with normal
+isolation, a stuck legacy gate and a fatal status that reasserts after W1C.
+They check controller readiness, hardware interrupt/run/BME readback,
+lease quarantine and removal from the common chain; surviving disk, audio
+and network handlers continue receiving interrupts. Uncertain isolation
+retains the controller's DMA/resources, as production requires.
+The standalone native-service register mirror also copies the live DMA
+lease generation alongside its handle, so the common model's validity
+assertion observes the actual controller's resource identity.
+
+The ATA fixture discovers a disk, negotiates UDMA, and calls the real block
+read interface. Its model holds an armed command until the shared IRQ is
+dispatched. Assertions cover the request and IRQ generations, bus-master
+completion snapshot, deferred waiter notification, one scheduler wait,
+successful transfer and all 512 returned bytes. All source subsets with
+disk activity perform this read, including the USB fault and post-teardown
+turns. The small DMA-model channel binding selects the actual channel used
+by `ata_pci_interrupt`; ordinary ATA fixtures keep their original binding.
+
+Setup's 21 topology/state rows now use `st_native_open` and its actual
+relative-to-absolute input callback. Hardware movement must move the UI
+pointer to the accumulated coordinates; hardware button down/up must
+capture and activate Next, changing Hardware to Disk. Both families click
+in coexistence cases. Keyboard navigation and optional-device warnings
+remain covered. No synthetic absolute event is passed into Setup.
+
+The installed consumer fixture links production desktop `input.c`,
+`client.c` and protocol/shell dependencies in an isolated ELF namespace.
+Its SDK boundary reads the same live kernel process grant through
+`desk_drain_input`, as the installed loop does. It checks held USB key
+press/release, surviving PS/2 key/text/motion, final pointer position and
+the exact input messages routed to a focused application's channel.
+The channel is modelled; rendering and a running guest application are
+outside this host evidence.
+
+Round 3 additionally consulted these primary sources:
+
+- [Linux v2.6.32 `drivers/usb/core/hcd.c`](https://raw.githubusercontent.com/torvalds/linux/v2.6.32/drivers/usb/core/hcd.c),
+  `usb_hcd_irq`, `usb_hc_died`, `usb_remove_hcd`: invoke the registered HC
+  handler, defer dead-controller device cleanup, stop before freeing its
+  own shared IRQ registration. Compare with CiukiOS `usb_host_irq`,
+  `usb_hid_service`, `usb_host_quarantine` and member-only registry revocation.
+  Decision: test that sequence through the real registration and teardown.
+- [Linux v2.6.32 `drivers/ata/libata-sff.c`](https://raw.githubusercontent.com/torvalds/linux/v2.6.32/drivers/ata/libata-sff.c),
+  `ata_sff_host_intr`, `ata_sff_interrupt`: only an active queued command
+  with bus-master interrupt status advances DMA completion; stop the DMA
+  engine, acknowledge the source and advance the request. Compare with
+  CiukiOS `ata_pci_interrupt`, `ata_channel_irq`, `ata_dma_irq` and the
+  common waiter notification. Decision: assert active I/O and data, rather
+  than stray acknowledgement alone.
+- [Linux v2.6.32 `drivers/input/mousedev.c`](https://raw.githubusercontent.com/torvalds/linux/v2.6.32/drivers/input/mousedev.c),
+  `mousedev_rel_event`, `mousedev_notify_readers`: accumulate relative
+  movement into bounded per-consumer coordinates and publish button state.
+  [Microsoft Mouse Input Overview](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-mouse-input)
+  distinguishes screen/client coordinates and application mouse messages.
+  Decision: exercise CiukiOS's own Setup adapter and desktop event consumer
+  and assert their observable positions and click/message results.
+- The owner's Windows 98 Resource Kit `wrkc24_1.htm` PCI steering section
+  and `wrkc30_1.htm` USB/HID sections were reread from the read-only
+  extraction above: independent enumeration and mixed legacy/USB input
+  remain the required model. No NT NTVDM behavior is involved.
+
+The older v2.6.12 source URLs were unavailable in this session; the newly
+checked code above is explicitly v2.6.32, not a byte-equivalence claim.
+No production sequence or timeout needed changing. The four negative
+controls in `isodevices/regression_test.py` mutate disposable copies of
+production files verified identical to Round 2: suppress USB worker
+teardown, omit ATA DMA IRQ completion, omit Setup pointer accumulation,
+and drop desktop event consumption. Each must fail at a runtime behavior
+assertion; compile/link errors do not count as regression evidence.
+
 ## Matrix and reproducible gates
 
 Commands are relative to the worktree root and run sequentially under
@@ -157,9 +237,9 @@ sanitizer settings remain unchanged; LSan/H1 need the lead's external run.
 | NIC absence/refusal | `net/run.sh`: offline initialization and idle worker; existing per-driver refusal/cleanup; Setup consumes actual absence/quarantine snapshots |
 | PS/2 keyboard/mouse | `isodevices/run.py`: canonical full i8042 suite/resume; `usb/run.sh`: initialized controller and IRQ delivery into merged queue/grant |
 | UHCI/OHCI handoff and HID | `usb/run.sh`: real HC/HID engines and legacy handoff; `setup/run.py`: live HC reports through grant to application navigation |
-| Both input families / failed USB | Same gates: ready coexistence; UHCI reset failure, OHCI ownership failure, USB held-state release, surviving initialized PS/2 |
-| Setup warning/navigation | `python3 tests/host/setup/run.py`: 21 live topology/state combinations, production inventory, process grant and Setup event loop |
-| Shared disk/audio/NIC/USB IRQ | `isodevices/modules.py`: four actual handlers, all 15 source subsets, exclusive refusal and USB lease quarantine preserving peers |
+| Both input families / failed USB | Same gates: ready coexistence; UHCI reset failure, OHCI ownership failure, USB held-state release, surviving initialized PS/2 through installed desktop consumption and focused application messages |
+| Setup warning/navigation | `python3 tests/host/setup/run.py`: 21 live topology/state combinations, production inventory, grant, native pointer adapter, pointer/button/Next-click and keyboard assertions |
+| Shared disk/audio/NIC/USB IRQ | `isodevices/modules.py`: four actual handlers, all 15 source subsets, active disk reads and deferred completions, exclusive refusal, controller-owned USB lease, real fault/isolation/teardown preserving peers |
 | $PIR / no ACPI / BIOS-empty line | Same fixture: real registry plus production routing -> config/ELCR/inventory -> NIC attach and shared IRQ; original machine/router/resume matrix stays in `isodevices/run.py` |
 
 Paths without a prefix are relative to `tests/host/`. The isodevices runner
@@ -167,7 +247,7 @@ also invokes its shared-handler and physical-NIC/DHCP gates sequentially.
 
 ## Remaining qualification
 
-No QEMU, systemd scope, image build or hardware test is authorized here.
+No QEMU, systemd scope, canonical OS image build or hardware test is authorized here.
 The lead owns external LSan/H1, canonical build, image SHA-256, acceptance
 and hardware evidence. VIA AC'97, ES1371 and 3c90x require matching hardware
 or an independent emulator for non-host qualification. The report lists

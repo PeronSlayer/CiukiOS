@@ -56,39 +56,60 @@ static const struct pci_func *route_empty_line(unsigned empty)
     CHECK(iso_line_writes && (iso_elcr[1]&8) && pci_irq_routed(r));
     return r;
 }
-static void real_devices(unsigned empty)
+static const struct iso_device *members[4];
+static unsigned source_set;
+static void dispatch_sources(void)
+{
+    for(unsigned i=0;i<4;i++)if(source_set&(1u<<i))members[i]->raise();
+    for(unsigned i=0;i<4;i++)members[i]->irq_context(true);
+    fake_irq(11);
+    for(unsigned i=0;i<4;i++)members[i]->irq_context(false);
+}
+static void deliver_sources(unsigned sources)
+{
+    source_set=sources;
+    if(sources&1)iso_disk_read(dispatch_sources);else dispatch_sources();
+    drain_work();CHECK(!masked[11]);
+}
+static void real_devices(unsigned empty,unsigned fault)
 {
     const struct pci_func *nic=route_empty_line(empty);
     iso_net_route_with(pci_irq_routed);
-    const struct iso_device *d[]={iso_disk_setup(),iso_audio_setup(0),iso_net_setup(nic),iso_usb_setup()};
-    int leases[4];
-    for(unsigned i=0;i<4;i++) {leases[i]=irq_claim(11,d[i]->owner);CHECK(!irq_chain_add(11,d[i]->handler,d[i]->owner));}
+    const struct iso_irq_services services={registry_claim,registry_get,registry_activate,registry_valid,
+        registry_quarantine,irq_chain_add,irq_chain_remove};
+    iso_usb_bind_irq(&services);
+    const struct iso_device **d=members;
+    d[0]=iso_disk_setup();d[1]=iso_audio_setup(0);d[2]=iso_net_setup(nic);
+    int leases[3];
+    for(unsigned i=0;i<3;i++) {leases[i]=irq_claim(11,d[i]->owner);CHECK(!irq_chain_add(11,d[i]->handler,d[i]->owner));}
+    d[3]=iso_usb_setup(); /* usb_attach claims/registers its own real lease */
     struct irq_chain_stats s;CHECK(irq_chain_snapshot(11,&s) && s.participants==4);if(failures)exit(1);
     unsigned before=eois;
     for(unsigned sources=1;sources<16;sources++) {
-        for(unsigned i=0;i<4;i++)if(sources&(1u<<i))d[i]->raise();
-        for(unsigned i=0;i<4;i++)d[i]->irq_context(true);
-        fake_irq(11);
-        for(unsigned i=0;i<4;i++)d[i]->irq_context(false);
-        drain_work();CHECK(!masked[11] && eois==before+sources);
+        deliver_sources(sources);CHECK(eois==before+sources);
         for(unsigned i=0;i<4;i++) {if(d[i]->pending()) {fprintf(stderr,"pending owner=%s sources=%u\n",d[i]->owner,sources);exit(1);}d[i]->service();}
     }
     CHECK(registry_claim(RES_IRQ,11,12,"exclusive",false)<0);
-    CHECK(!registry_quarantine(leases[3],registry_get(leases[3])->generation));drain_work();
-    for(unsigned i=0;i<3;i++) {d[i]->raise();d[i]->irq_context(true);}
-    fake_irq(11);
-    for(unsigned i=0;i<3;i++) {d[i]->irq_context(false);CHECK(!d[i]->pending());d[i]->service();}
+    iso_usb_fault(fault);deliver_sources(7);
+    d[3]->service();drain_work();iso_usb_fault_check(fault);
     CHECK(!masked[11] && irq_chain_snapshot(11,&s) && s.participants==3);
+    /* A second completion after teardown must reach every surviving peer.
+     * The failed controller's actual lease/callback must stay detached. */
+    for(unsigned turn=0;turn<3;turn++) {
+        deliver_sources(7);
+        for(unsigned i=0;i<3;i++) {CHECK(!d[i]->pending());d[i]->service();}
+        CHECK(irq_chain_snapshot(11,&s) && s.participants==3 && !s.quarantined);
+    }
     for(unsigned i=0;i<3;i++) {CHECK(!irq_chain_remove(11,d[i]->handler,d[i]->owner));release_active(leases[i]);}
     for(unsigned i=0;i<4;i++)d[i]->finish();
     if(failures)exit(1);
-    printf("PASS fx-isodevices BIOS IRQ=%u -> production PIRQ/config/registry -> RTL8139 attach/IRQ; real ATA/ICH/RTL8139/UHCI handlers share IRQ11, 15 source sets, USB lease quarantine preserves peers\n",empty);
+    printf("PASS fx-isodevices BIOS IRQ=%u -> production PIRQ/config/registry -> RTL8139 attach/IRQ; active ATA DMA reads and ICH/RTL8139/UHCI share IRQ11, 15 source sets, USB fault=%u production containment/teardown preserves peers\n",empty,fault);
 }
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);g_cpu_tsc=true;g_tsc_per_ms=1000;irq_clock_model=true;
-    CHECK(argc==2);memset(masked,true,sizeof(masked));
+    CHECK(argc==3);memset(masked,true,sizeof(masked));
     for(unsigned i=0;i<4;i++)tasks[i]=(struct task){.id=i+1,.generation=1,.state=T_RUNNING};
-    current(0);registry_init();CHECK(!kwork_init());real_devices((unsigned)atoi(argv[1]));
+    current(0);registry_init();CHECK(!kwork_init());real_devices((unsigned)atoi(argv[1]),(unsigned)atoi(argv[2]));
     return failures?1:0;
 }

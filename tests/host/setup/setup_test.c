@@ -26,7 +26,11 @@ void *__wrap_malloc(size_t n) { if(fail_allocation && ++allocation==fail_allocat
 void *__wrap_calloc(size_t n,size_t s) { if(fail_allocation && ++allocation==fail_allocation)return NULL;return __real_calloc(n,s); }
 #ifdef CIUKI_ISO_SETUP
 #include "../isodevices/device_fixture.h"
+#include "../../../apps/setup/native.h"
 static bool iso_setup_live;
+static struct st_host iso_native;
+void isodevices_native_files(const uint32_t *);
+void isodevices_native_files_finish(void);
 bool isodevices_setup_live(void) {return iso_setup_live;}
 void setup_native_host_begin(void);
 void setup_native_host_finish(void);
@@ -267,7 +271,7 @@ static void present(void *c,const uint32_t *p,int w,int h){(void)c;(void)p;asser
  * retry dialog is captured and checked before sending its default key. */
 static int input(void *c,struct ciuki_input_event *out,unsigned cap){
 #ifdef CIUKI_ISO_SETUP
-    if(iso_setup_live)return setup_native_host_input(out,cap);
+    if(iso_setup_live)return iso_native.input(NULL,out,cap);
 #endif
     (void)c;assert(cap>=1);f.now+=60000000;
     /* fx-testerlogs round 3 (P2-12): the collection's progress, Cancel by Esc. */
@@ -332,16 +336,36 @@ static void init(void){
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
+#ifdef CIUKI_ISO_SETUP
+static void isodevices_click_next(bool usb)
+{
+    struct du_widget *next=du_get(&ui,ST_ID_NEXT);assert(next && !next->disabled);
+    int x=next->box.x+next->box.w/2,y=next->box.y+next->box.h/2;
+    int px=ui.mouse_x,py=ui.mouse_y;
+    while(px!=x || py!=y) {
+        int dx=x-px,dy=y-py;
+        if(dx>127)dx=127;if(dx< -127)dx= -127;
+        if(dy>127)dy=127;if(dy< -127)dy= -127;
+        iso_topology_pointer(usb,dx,dy,false);st_turn(&a);px+=dx;py+=dy;
+        assert(ui.mouse_x==px && ui.mouse_y==py && a.page==ST_PAGE_HARDWARE);
+    }
+    iso_topology_pointer(usb,0,0,true);st_turn(&a);
+    assert(a.page==ST_PAGE_HARDWARE && ui.buttons==1 && ui.capture>=0);
+    iso_topology_pointer(usb,0,0,false);st_turn(&a);
+    assert(a.page==ST_PAGE_DISK && !ui.buttons && !ui.dialog.kind);
+}
+#endif
 /* Each topology initializes real controllers, then production devices_snapshot
  * builds the inventory consumed by st_init. Keys cross the real input grant. */
 static void isodevices_hardware(void)
 {
 #ifdef CIUKI_ISO_SETUP
     static const char *const names[]={"PS/2", "UHCI", "OHCI", "PS/2+UHCI", "PS/2+OHCI", "PS/2+failed UHCI", "PS/2+failed OHCI"};
+    isodevices_native_files(portrait);
     for(unsigned topology=0;topology<7;topology++)for(unsigned state=0;state<3;state++) {
         fixture();iso_topology_begin(topology);iso_net_begin(state);
         if(state!=1)(void)iso_audio_setup(state==2);
-        iso_setup_live=true;setup_native_host_begin();init();
+        iso_setup_live=true;setup_native_host_begin();assert(!st_native_open(&iso_native,61,62));init();
         assert(a.devices_ok && a.devices.count>4 && a.stop==ST_STOP_NONE && !ui.dialog.kind);
         unsigned checked=0;
         for(unsigned i=0;i<a.row_count;i++) {
@@ -353,19 +377,23 @@ static void isodevices_hardware(void)
         }
         assert(checked==3);st_goto(&a,ST_PAGE_HARDWARE);
         bool usb=topology==1 || topology==2;
-        iso_topology_mouse(usb);st_turn(&a);assert(!ui.dialog.kind);
+        iso_topology_mouse(usb);st_turn(&a);
+        assert(ui.mouse_x==ST_W/2+3 && ui.mouse_y==ST_H/2 && !ui.dialog.kind);
         iso_topology_key(usb,true);st_turn(&a);
         assert(a.page==ST_PAGE_DISK && !ui.dialog.kind);
         iso_topology_key(usb,false);st_turn(&a);
+        st_goto(&a,ST_PAGE_HARDWARE);isodevices_click_next(usb);
         if(topology==3 || topology==4) {
             st_goto(&a,ST_PAGE_HARDWARE);iso_topology_mouse(true);st_turn(&a);
             iso_topology_key(true,true);st_turn(&a);assert(a.page==ST_PAGE_DISK);
             iso_topology_key(true,false);st_turn(&a);
+            st_goto(&a,ST_PAGE_HARDWARE);isodevices_click_next(true);
         }
         no_writes();st_free(&a);
-        iso_setup_live=false;setup_native_host_finish();iso_topology_end();iso_net_end();iso_audio_end();
-        printf("PASS fx-isodevices Setup %s optional=%u: live driver inventory -> warnings; hardware input -> real grant -> UI navigation\n",names[topology],state);
+        st_native_close();iso_setup_live=false;setup_native_host_finish();iso_topology_end();iso_net_end();iso_audio_end();
+        printf("PASS fx-isodevices Setup %s optional=%u: live inventory -> warnings; real grant -> native pointer accumulation -> position/button/click navigation, keyboard navigation\n",names[topology],state);
     }
+    isodevices_native_files_finish();
 #endif
 }
 static void focus(int id){for(unsigned i=0;i<ui.count+1;i++){if(ui.focus>=0&&ui.widgets[ui.focus].id==id)return;tap(DU_KEY_TAB);}assert(!"missing keyboard focus");}

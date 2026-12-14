@@ -29,6 +29,9 @@
 void setup_native_host_begin(void);
 int setup_native_host_input(struct ciuki_input_event *, uint32_t);
 void setup_native_host_finish(void);
+#ifdef CIUKI_ISO_SETUP
+bool isodevices_setup_live(void);
+#endif
 static unsigned first_turn, input_reads, idle_calls;
 int __real_nanosleep(const struct timespec *, struct timespec *);
 int __wrap_nanosleep(const struct timespec *t, struct timespec *remaining)
@@ -80,6 +83,12 @@ int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&
 int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
 {
     assert(fd==62&&cap);
+#ifdef CIUKI_ISO_SETUP
+    if(isodevices_setup_live()) {
+        int n=setup_native_host_input(e,cap);
+        if(n<0){errno=-n;return -1;}return n;
+    }
+#endif
     if(!first_turn)return 0;
     input_reads++;
     int n=setup_native_host_input(e,cap); /* production grant, no queued event */
@@ -119,6 +128,18 @@ int disk_enumerate(struct disk_list *v){
 }
 static void put(const char *name,const char *bytes,size_t n){char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/%s",name);FILE *f=fopen(p,"wb");assert(f);assert(fwrite(bytes,1,n,f)==n);assert(!fclose(f));}
 static void directory(const char *name){char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/%s",name);assert(!mkdir(p,0700));}
+void isodevices_native_files(const uint32_t *portrait)
+{
+    directory("system");directory("system/assets");directory("dev");
+    put("system/assets/ciuki-portrait.xrgb",(const char *)portrait,256*256*4);
+    put("dev/media","",0);
+}
+void isodevices_native_files_finish(void)
+{
+    assert(!unlink(ST_NATIVE_ROOT "/dev/media"));assert(!rmdir(ST_NATIVE_ROOT "/dev"));
+    assert(!unlink(ST_NATIVE_ROOT "/system/assets/ciuki-portrait.xrgb"));
+    assert(!rmdir(ST_NATIVE_ROOT "/system/assets"));assert(!rmdir(ST_NATIVE_ROOT "/system"));
+}
 void native_tests(const uint32_t *portrait)
 {
     directory("system");directory("system/assets");directory("SYSTEM");directory("dev");directory("mnt");directory("mnt/d");directory("mnt/d/LICENSES");directory("mnt/e");directory("mnt/e/SYSTEM");directory("mnt/f");
