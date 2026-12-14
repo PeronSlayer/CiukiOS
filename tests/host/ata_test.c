@@ -1760,15 +1760,17 @@ static void test_pccard_hotplug(void)
 static void test_setup_identity_guard(void)
 {
     struct fake f;uint8_t data[512];fill(data,0,1);
-    for(unsigned change=0;change<3;change++) {
+    for(unsigned flush=0;flush<2;flush++) for(unsigned change=0;change<3;change++) {
         struct blkdev *b=qualify(&f,false);b->identity_guard=true;
-        CHECK(!b->write(b,0,1,data));unsigned before=f.data_writes;
+        CHECK(!b->write(b,0,1,data));
+        CHECK(!b->flush(b));unsigned before=f.data_writes,flushed=f.flushes;
         if(change==0)f.identify[0][10]=0x5858;
         if(change==1)f.identify[0][60]++;
         if(change==2)f.kind[0]=ABSENT;
-        CHECK(b->write(b,1,1,data)==-FS_EIO && f.data_writes==before && b->quarantined);
+        CHECK((flush ? b->flush(b) : b->write(b,1,1,data))==-FS_EIO &&
+              f.data_writes==before && f.flushes==flushed && b->quarantined);
     }
-    puts("PASS fx-isosata taskfile: guarded identity/capacity/unplug refuses before WRITE");
+    puts("PASS fx-isosata taskfile: guarded identity/capacity/unplug refuses before WRITE and FLUSH");
 }
 
 int main(int argc, char **argv)
@@ -1779,6 +1781,7 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strcmp(argv[1],"isosata")){test_setup_identity_guard();return failures?1:0;}
         if(!strncmp(argv[1],"r28-",4)){test_packet_r28(argv[1]+4);return failures?1:0;}
         if(!strcmp(argv[1],"r27-timing")){test_packet_spinup();return failures?1:0;}
         if(!strncmp(argv[1],"r24-",4)){test_media_cd_r24(argv[1]+4);return failures?1:0;}

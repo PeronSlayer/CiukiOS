@@ -59,6 +59,7 @@ struct optical_binding {
 struct storage_volume {
     struct blkpart part;
     struct blkdev io;                 /* counted forwarding view, never a snapshot copy */
+    struct fat_convert_view *conversion; /* Setup's validated read-only redo view */
     struct fat_volume fat;
     unsigned disk, partition, drive;
     int error;
@@ -134,6 +135,7 @@ struct storage_ntfs {
 #define STORAGE_LEASE_PHASE 32u
 #define STORAGE_LEASE_REASON 24u
 struct storage_lease {
+    bool recovery_pending; /* selected Setup disk: replay before its first raw write */
     bool partition_tool; /* constrained table editor, never Setup publish authority */
     /* Private proof of the empty FAT just durably initialized by this lease.
      * Consumed by selected-extent attachment, discarded on release/acquire. */

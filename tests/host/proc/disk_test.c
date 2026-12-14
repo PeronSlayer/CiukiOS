@@ -14,6 +14,7 @@ static struct fake destination;
 static uint8_t prefix[2048 * 512];
 static bool watch;
 static unsigned commands;
+static unsigned watched_writes,watched_flushes;
 static void disk_transfer(void)
 {
     if (!watch) return;
@@ -35,6 +36,7 @@ static int target_read(struct blkdev *d, uint64_t lba, uint32_t n, void *out)
 }
 static int target_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *in)
 {
+    if(watch)watched_writes++;
     int e = blkdev_range(d, lba, n); if (e) return e;
     disk_transfer();
     if (lba < 2048) {
@@ -45,7 +47,7 @@ static int target_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *
     return n ? destination.dev.write(&destination.dev, lba - 2048, n, in) : 0;
 }
 static int target_flush(struct blkdev *d)
-{ (void)d; disk_transfer(); return destination.dev.flush(&destination.dev); }
+{ (void)d; if(watch)watched_flushes++;disk_transfer(); return destination.dev.flush(&destination.dev); }
 
 static void activate(struct process *p, struct proc_thread *t)
 { client = p; client_thread = t; g_current = t->task; g_current->state = T_RUNNING; }
@@ -130,11 +132,14 @@ int main(int argc, char **argv)
         .prot=PROT_READ | PROT_WRITE, .flags=MAP_PRIVATE | MAP_ANONYMOUS, .fd=-1 };
     uint32_t user = (uint32_t)ua_mmap(owner->memory, &mapping);
     CHECK(user >= CIUKI_MMAP_BASE && user < CIUKI_MMAP_LIMIT);
-    watch = true; commands = 0;
+    watch = true; commands = watched_writes = watched_flushes = 0;
     CHECK(call(CIUKI_SYS_PWRITE, duplicate, user, CIUKI_DISK_IO_MAX + 512, 4096, 0) == CIUKI_DISK_IO_MAX);
     CHECK(call(CIUKI_SYS_FSYNC, duplicate, 0, 0, 0, 0) == 0);
     CHECK(call(CIUKI_SYS_PREAD, duplicate, user, CIUKI_DISK_IO_MAX + 512, 4096, 0) == CIUKI_DISK_IO_MAX);
-    watch = false; CHECK(commands == 3);
+    /* Conversion discovery may add reads before the first raw write. The
+     * syscall still caps its payload at one transfer and one flush; every
+     * discovery/data command runs through disk_transfer's unlocked checks. */
+    watch = false; CHECK(commands >= 3 && watched_writes == 1 && watched_flushes == 1);
     struct ciuki_disk_lease pub = { .version=CIUKI_DISK_VERSION, .size=sizeof(pub) };
     CHECK(!control_fd(fd, DISK_PUBLISH, &pub, sizeof(pub)) && pub.drive == 3);
     put_path(USER, "/mnt/d/Lease.bin");

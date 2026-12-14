@@ -59,7 +59,8 @@ in the native transport, DMA direction/residual handling, sense and unit
 attention/media generations, TOC/session handling and the existing optical
 mount/Setup CD-view binding, with transport tests and hardware evidence.
 
-QEMU qualification detail: stock q35 exposes Intel ICH9 AHCI `8086:2922`.
+Round 1 qualification detail (superseded by the Round 2 decision below):
+stock q35 exposes Intel ICH9 AHCI `8086:2922`.
 [QEMU v9.2.0 ich.c](https://raw.githubusercontent.com/qemu/qemu/v9.2.0/hw/ide/ich.c)
 sets that ID and exposes six ports. The repository's existing positive AHCI
 match table is ICH6/ICH7 only (`2652`, `2653`, `27c1`, `27c5`); this directive
@@ -69,7 +70,8 @@ lane. Positive SATA boot evidence needs supported hardware or a separately
 qualified emulator/controller configuration. No generic taskfile fallback was
 added for ICH9 or other unsupported AHCI controllers.
 
-Unresolved preservation policy: `add_scanned_partition` still invokes
+Round 1 preservation finding (resolved by the Round 2 decision below):
+`add_scanned_partition` still invokes
 `fat_convert_recover` in Setup mode. A committed conversion journal can
 therefore replay physical writes on an unselected fixed disk before a lease.
 The resize boot path already excludes Setup; conversion recovery does not.
@@ -78,3 +80,88 @@ Recovery was preserved under the directive's prohibition on disabling or
 deferring features. The lead must specify a read-only redo view for Setup or
 amend its recovery policy; unconditional non-target preservation remains
 unqualified until that decision and a pending-conversion regression pass.
+
+## Round 2 research and implementation decision
+
+The lead's two decisions in `docs/directives/fx-isosata.md` authorize a
+read-only conversion view during Setup and generic AHCI matching. Primary
+sources checked before implementation:
+
+- [Linux v6.12 drivers/ata/ahci.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/ahci.c),
+  `ahci_pci_tbl`: its final generic entry matches class `01:06:01` with mask
+  `ffffff`. Device entries precede it. `ahci_intel_pcs_quirk` is conditional
+  on the matched board's PCS flag; it is not a generic Intel-vendor rule.
+- [Linux v6.12 libata-core.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/libata-core.c),
+  `ata_dev_reread_id`, `ata_dev_same_device`, `ata_dev_revalidate`: reread
+  IDENTIFY and compare model, serial and capacity before retaining authority.
+- [libATA guide, v6.12](https://www.kernel.org/doc/html/v6.12/driver-api/libata.html):
+  FIS controllers use their own transport; SFF taskfile helpers apply to
+  IDE-compatible hardware. Generic AHCI must use the native FIS driver.
+- Microsoft Windows 98 Resource Kit, `wrkc02_3.htm` and `wrkc10_1.htm`,
+  read from the owner's extracted original at the path above: Setup's space
+  choice and filesystem conversion do not identify a physical disk by its
+  drive letter. No proprietary text is redistributed.
+- [Microsoft FAT specification](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf),
+  BPB and volume ID fields: identity must use the committed FAT32 BPB, not
+  the converter's deliberately invalid physical locator BPB.
+
+Repository comparison: the converter already validates every redo record
+before physical replay, but mount invokes that replay before Setup has a
+destination lease. The loader already reads the committed redo view. The
+native kernel resolver instead reads only the physical BPB. Guarded data
+writes reread IDENTIFY under the transport lock, while flushes do not.
+
+Decision: share journal validation between replay and an indexed read-only
+view, use that view for Setup and boot identity resolution, and replay the
+selected disk under its lease before partition writes. Guard flushes with
+the same live IDENTIFY check as writes. Add the generic class match after
+the existing chip table, retain its existing quirks, and discover generic
+AHCI port count from CAP/PI after resource ownership. No invented vendor
+quirks or taskfile fallback are added. Stock q35 becomes positive AHCI
+qualification; its six ports fit the existing six non-legacy ATA channels.
+
+Round 2 regressions reproduce the reviewed failures on `31e4a9ab2`:
+
+| Finding | Retained regression |
+| --- | --- |
+| Setup replays an unselected conversion | `test_boot_conversion.py`: mount/read the committed view, lease and write disk 14, require zero writes/flushes and an unchanged whole-disk SHA-256 on disk 12; then select disk 12 and require every replay write to hold its lease/identity guard. |
+| v4 rejects a conversion locator | The same suite binds C: to slot 12 through a partially replayed journal; `bind-final` also covers FAT32 MBR publication before the final BPB write. |
+| Flush uses cached identity | `ata_test.c` rejects serial/capacity/unplug changes before WRITE and FLUSH; `sata_native_test.c` swaps IDENTIFY between the last write and FLUSH and requires zero replacement flush commands. |
+| Italian capacity identifies disk 0 | `setup_test.c` asserts both translated capacity messages say `disco selezionato`; only the `it-components` frame baseline changes. |
+| Generic AHCI missing | `sata_controller_test.c` exercises q35/ICH9, VirtualBox, VMware and an unknown class-compatible ID, rejecting other classes; the native owner fixture discovers six ports before channel assignment and performs I/O on port 5. |
+
+The original mount/ATA/class-match sources were compiled separately against
+the new assertions in an untracked host fixture; the expected failures were
+observed, including boot binding after MBR replay but before the last BPB.
+That fixture also passes the current Setup/lease/boot paths. Existing libdisk,
+libsetup, ATA/SATA, storage and disk-management suites pass; ABI validation
+passes 5,602 target/native checks (i386 runtime unavailable under seccomp).
+The full command/result table and remaining lead qualification are in
+`build/codex/isosata-report.md`. Host results do not qualify an image;
+LSan/H1 execution, canonical builds and guest/hardware evidence remain with
+the lead.
+
+## Decision needed: generic AHCI port inventory
+
+The generic match alone does not close the directive's VMware/later-PC
+coverage when a controller advertises more ports than the existing inventory
+can hold. `sata_native_channels` correctly reports the discovered CAP.NP count;
+`ata_bind_resources` rejects the entire controller when `slot + n` exceeds
+`ATA_CHANNELS` (8, with the first two channels reserved for legacy IDE).
+Consequently a 30-port HBA with only one attached disk is still refused.
+The six-port q35 case fits and is covered by the host models. The VMware-ID
+host model currently uses six ports; it is not evidence for a real wider HBA.
+
+[Broadcom VMware Desktop Hypervisor KB 315435](https://knowledge.broadcom.com/external/article?legacyId=80755)
+documents controllers exposing tens of SATA devices and a port-count
+optimization setting. This makes the inventory limitation relevant, rather
+than merely the AHCI specification's theoretical 32-port maximum.
+
+The lead must specify either a larger inventory/public slot contract (with
+the required memory analysis and ABI/SDK oracles), or a mapping of physical
+AHCI ports to the existing inventory that preserves empty-port/hotplug
+behavior. No port count was silently clamped, empty ports disabled, or new
+taskfile fallback added. The directive's constraint against capping or
+deferring features prevents choosing such a policy without a lead decision.
+Full wide-port generic-AHCI acceptance remains open; the four reviewed
+recovery/flush/translation fixes are independently implemented and tested.

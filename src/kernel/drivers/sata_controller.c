@@ -48,6 +48,9 @@ static const struct sata_id sata_ids[] = {
     {0x8086,0x27c1,SATA_AHCI,4,"ahci"},
     {0x8086,0x27c5,SATA_AHCI,4,"ahci"},
 };
+/* Linux v6.12 drivers/ata/ahci.c, ahci_pci_tbl's final class entry.
+ * Chip-specific entries above retain their transport and quirks. */
+static const struct sata_id generic_ahci={0,0,SATA_AHCI,32,"ahci"};
 const struct sata_id *sata_id_at(unsigned n) {return n<ARRAY_SIZE(sata_ids) ? &sata_ids[n] : NULL;}
 const struct sata_id *sata_match(const struct pci_func *p)
 {
@@ -61,7 +64,7 @@ const struct sata_id *sata_match(const struct pci_func *p)
         if(id->kind!=SATA_AHCI && p->subclass!=1 && p->subclass!=4 && p->subclass!=0x80) continue;
         return id;
     }
-    return NULL;
+    return p->subclass==6 && p->prog_if==1 ? &generic_ahci : NULL;
 }
 static uint32_t rd(struct sata_host *h, unsigned b, unsigned r, unsigned w)
 { return h->io->read(h->ctx,b,r,w); }
@@ -83,13 +86,14 @@ int sata_host_plan(struct sata_host *h, const struct pci_func *p, const uint32_t
     const struct sata_id *id=sata_match(p);
     if(!h || !id || !sizes || !io || !io->read || !io->write || !io->now || !io->delay)
         return -FS_EINVAL;
-    *h=(struct sata_host){.pci=p,.id=id,.io=io,.ctx=ctx,.implemented=(1u<<id->ports)-1};
+    *h=(struct sata_host){.pci=p,.id=id,.io=io,.ctx=ctx,.ports=id->ports,
+        .implemented=UINT32_MAX>>(32-id->ports)};
     memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));
     switch(id->kind) {
     case SATA_SIL: h->required[5]=id->ports==4 ? 0x400 : 0x200;break;
     case SATA_SVW: h->required[5]=0x400;break;
     case SATA_PDC: h->required[3]=0x1000;break;
-    case SATA_AHCI: h->required[5]=0x100+0x80*id->ports;break;
+    case SATA_AHCI: h->required[5]=id==&generic_ahci ? 0x180 : 0x100+0x80*id->ports;break;
     default:
         h->required[0]=8;h->required[1]=4;h->required[2]=8;h->required[3]=4;h->required[4]=16;
         if(id->kind==SATA_VIA) {
@@ -136,7 +140,7 @@ static const unsigned sil_regs[4][9]={
 
 int sata_port_layout(struct sata_port *p, struct sata_host *h, unsigned n)
 {
-    if(!p || !h || !h->id || n>=h->id->ports) return -FS_EINVAL;
+    if(!p || !h || !h->id || n>=h->ports) return -FS_EINVAL;
     *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=128,.spd_limit=UINT32_MAX};
     unsigned bar=0,base=0,stride=1;
     p->scr=(struct sata_reg){SATA_CONFIG,0};
@@ -266,6 +270,10 @@ int sata_host_configure(struct sata_host *h)
     case SATA_AHCI: {
         uint32_t cap=rd(h,5,0,4),pi=rd(h,5,0x0c,4);
         if(cap==UINT32_MAX || pi==UINT32_MAX)return -FS_EIO;
+        if(h->id==&generic_ahci) {
+            h->ports=(cap&31)+1;
+            if(h->bar_bytes[5]<0x100+0x80*h->ports) return -FS_EINVAL;
+        }
         /* Preserve firmware capability/port map across the HBA reset. */
         wr(h,5,4,4,rd(h,5,4,4)|0x80000000u);
         wr(h,5,4,4,rd(h,5,4,4)|1);
@@ -275,7 +283,7 @@ int sata_host_configure(struct sata_host *h)
         if(rd(h,5,0,4)!=cap)wr(h,5,0,4,cap);
         if(rd(h,5,0x0c,4)!=pi)wr(h,5,0x0c,4,pi);
         if(!pi) {pi=UINT32_MAX>>(31-(cap&31));wr(h,5,0x0c,4,pi);}
-        h->implemented=pi&((1u<<h->id->ports)-1);
+        h->implemented=pi&(UINT32_MAX>>(32-h->ports));
         wr(h,5,8,4,rd(h,5,8,4));
         break;
     }

@@ -1499,12 +1499,12 @@ msgstr "Tipo di installazione"
 #: apps/setup/pages.c
 #, c-format
 msgid "Space required: %s · available on the selected disk: %s"
-msgstr "Richiesti: %s · liberi sul disco 0: %s"
+msgstr "Richiesti: %s · liberi sul disco selezionato: %s"
 
 #: apps/setup/pages.c
 #, c-format
 msgid "Space required: — · available on the selected disk: %s"
-msgstr "Richiesti: — · liberi sul disco 0: %s"
+msgstr "Richiesti: — · liberi sul disco selezionato: %s"
 
 #: apps/setup/pages.c
 msgid "Your name"

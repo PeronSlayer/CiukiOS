@@ -23,7 +23,7 @@ struct sata_native_host {
     struct sata_native_host *next;
     struct sata_host host;
     struct kmutex mutex;
-    struct sata_native_port ports[4];
+    struct sata_native_port ports[32]; /* AHCI permits 32 ports (CAP.NP). */
     volatile uint8_t *mapped[6];
     int claims[11];
     gen_t generations[11];
@@ -37,7 +37,14 @@ static struct sata_native_host *sata_legacy_hosts[2];
 static unsigned port_irq_line(const struct sata_native_host *n,unsigned port)
 {return n->host.id->kind==SATA_ICH && !(n->host.pci->prog_if&(1u<<(2*port))) ? 14+port : n->irq;}
 bool sata_native_match(const struct pci_func *p) {return sata_match(p)!=NULL;}
-unsigned sata_native_channels(const struct pci_func *p) {const struct sata_id *id=sata_match(p);return id ? id->ports : 0;}
+unsigned sata_native_channels(const struct pci_func *p)
+{
+    const struct sata_id *id=sata_match(p);
+    if(!id)return 0;
+    for(struct sata_native_host *n=sata_hosts;n;n=n->next)
+        if(n->host.pci==p && !n->failed)return n->host.ports;
+    return id->ports;
+}
 const char *sata_native_driver(const struct ata_channel *c)
 {return c && c->sata ? c->sata->owner->host.id->name : NULL;}
 
@@ -103,7 +110,7 @@ static bool sata_interrupt(unsigned irq,const char *owner)
     bool handled=false;
     for(struct sata_native_host *n=sata_hosts;n;n=n->next) {
         if(!(n->irq_lines&(1u<<irq)) || !owner || strncmp(n->owner,owner,32) || n->failed || n->fenced)continue;
-        for(unsigned i=0;i<n->host.id->ports;i++) {
+        for(unsigned i=0;i<n->host.ports;i++) {
             struct sata_native_port *p=&n->ports[i];struct ata_channel *c=p->channel;
             if(port_irq_line(n,i)!=irq)continue;
             if(!p->port.host || !(n->host.implemented&(1u<<i)))continue;
@@ -158,11 +165,11 @@ static bool command_bits(struct sata_native_host *n,unsigned set,unsigned clear)
     native_write(n,SATA_CONFIG,4,2,newcmd);
     return native_read(n,SATA_CONFIG,4,2)==newcmd;
 }
-static struct sata_native_host *host_get(struct ata_channel *c,const struct pci_func *pci)
+static struct sata_native_host *host_get(unsigned first,const struct pci_func *pci)
 {
     for(struct sata_native_host *n=sata_hosts;n;n=n->next)if(n->host.pci==pci)return n;
     struct sata_native_host *n=kpages_alloc(sizeof(*n));if(!n)return NULL;
-    memset(n,0,sizeof(*n));n->owner=ata_channel_owner(c->index);n->irq=pci->irq_line;
+    memset(n,0,sizeof(*n));n->owner=ata_channel_owner(first);n->irq=pci->irq_line;
     uint32_t sizes[6];for(unsigned b=0;b<6;b++)sizes[b]=pci_bar_bytes(pci,b);
     int e=sata_host_plan(&n->host,pci,sizes,&native_io,n);
     n->next=sata_hosts;sata_hosts=n;kmutex_init(&n->mutex);
@@ -193,7 +200,7 @@ static struct sata_native_host *host_get(struct ata_channel *c,const struct pci_
     e=sata_host_configure(&n->host);
     /* Stop every inherited DMA engine before enabling bus mastering for
      * the new pinned storage; one channel cannot start a firmware peer. */
-    for(unsigned i=0;i<n->host.id->ports && !e;i++) {
+    for(unsigned i=0;i<n->host.ports && !e;i++) {
         if(!(n->host.implemented&(1u<<i)))continue;
         struct sata_native_port *p=&n->ports[i];p->owner=n;
         int layout=sata_port_layout(&p->port,&n->host,i);
@@ -213,6 +220,15 @@ static struct sata_native_host *host_get(struct ata_channel *c,const struct pci_
     }
     if(e) {quarantine(n);return n;}
     return n;
+}
+/* Generic AHCI has no device-table port count. Own/map/configure it before
+ * assigning ATA channels, using its real CAP.NP rather than a guessed cap.
+ * Existing chip-specific discovery stays unchanged. */
+void sata_native_prepare(const struct pci_func *pci,unsigned first)
+{
+    const struct sata_id *id=sata_match(pci);
+    if(!id || id->kind!=SATA_AHCI || id->vendor)return;
+    if(first<ATA_CHANNELS)(void)host_get(first,pci);
 }
 static int buffers(struct sata_native_port *p,gen_t generation)
 {
@@ -534,7 +550,14 @@ int sata_native_flush(struct ata_device *d)
     kmutex_lock(&n->mutex);
     if(n->failed || n->fenced || c->stopped || c->quiescing || d->block.quarantined) {kmutex_unlock(&n->mutex);return -FS_EQUARANTINED;}
     c->active=d;
-    int e=native_command(d,p,0,0,NULL,false,true,NULL);
+    int e=0;
+    if(d->block.identity_guard) {
+        uint8_t id[512];
+        if(sata_identify(&p->port,d->unit,id) || !native_same(id,p->identify[d->unit])) {
+            native_contain(d,p,-FS_EIO);e=-FS_EIO;
+        }
+    }
+    if(!e)e=native_command(d,p,0,0,NULL,false,true,NULL);
     c->commands=p->port.commands;c->active=NULL;kmutex_unlock(&n->mutex);return e ? -FS_EIO : 0;
 }
 static int native_flush_blocks(struct blkdev *b) {return sata_native_flush(b->ctx);}
@@ -625,8 +648,8 @@ static int optical_handoff(struct sata_native_port *p)
 }
 int sata_native_bind(struct ata_channel *c,const struct pci_func *pci,unsigned number)
 {
-    struct sata_native_host *n=host_get(c,pci);
-    if(!n || n->failed || number>=n->host.id->ports)return -FS_EIO;
+    struct sata_native_host *n=host_get(c->index,pci);
+    if(!n || n->failed || number>=n->host.ports)return -FS_EIO;
     struct sata_native_port *p=&n->ports[number];
     if(p->channel)return -FS_EBUSY;
     p->owner=n;p->channel=c;c->sata=p;c->pci=pci;c->native=true;c->chipset.channel=number;c->irq=port_irq_line(n,number);
@@ -682,7 +705,7 @@ static bool native_fence(struct ata_channel *c,bool power)
          * never followed by a panic or by freeing uncertain DMA memory. */
         (void)command_bits(n,0x400,4);n->failed=true;
         for(unsigned irq=14;irq<=15;irq++)if(n->legacy_lines&(1u<<irq))pic_mask(irq);
-        for(unsigned i=0;i<n->host.id->ports;i++)if(n->ports[i].channel) {
+        for(unsigned i=0;i<n->host.ports;i++)if(n->ports[i].channel) {
             struct ata_channel *peer=n->ports[i].channel;peer->stopped=true;
             for(unsigned u=0;u<2;u++)peer->devices[u].block.quarantined=true;
         }
@@ -697,7 +720,7 @@ int sata_native_registry_idle(int handle,uint32_t generation)
     for(struct sata_native_host *n=sata_hosts;n;n=n->next)for(unsigned k=0;k<n->claim_count;k++) {
         if(n->claims[k]!=handle || n->generations[k]!=generation)continue;
         if(n->fenced)return 1;
-        for(unsigned i=0;i<n->host.id->ports;i++)if(n->ports[i].channel && !sata_native_fence(n->ports[i].channel))return 0;
+        for(unsigned i=0;i<n->host.ports;i++)if(n->ports[i].channel && !sata_native_fence(n->ports[i].channel))return 0;
         for(unsigned irq=3;irq<16;irq++)if(n->attached_lines&(1u<<irq)) {
             if(n->legacy_lines&(1u<<irq)) {
                 pic_mask(irq);irq_set_handler(irq,NULL);sata_legacy_hosts[irq-14]=NULL;

@@ -227,6 +227,7 @@ static int detach_locked(struct storage *s, unsigned disk)
         cache_invalidate(&s->cache, &v->io, true);
         s->vfs.drive_flags[d] = 0;
         v->fat.mounted = false; v->present = false;
+        fat_convert_view_close(v->conversion); v->conversion=0;
     }
     for (unsigned i = 0; i < STORAGE_NTFS; i++) {
         struct storage_ntfs *n = &s->ntfs[i];
@@ -301,6 +302,7 @@ static int acquire_locked(struct storage *s, unsigned disk, const struct storage
     r->lease.partition_tool=editor;
     r->lease.state = CIUKI_DISK_LEASE_HELD; r->lease.holder = c->pid; r->lease.generation++;
     r->lease.drive = 0; r->lease.reasons = 0;
+    r->lease.recovery_pending=true;
     text(r->lease.phase, sizeof(r->lease.phase), "");
     text(r->lease.reason, sizeof(r->lease.reason), "acquire");
     record(disk, c->pid, "held", "acquire");
@@ -517,6 +519,22 @@ int storage_disk_control(struct storage *s, unsigned disk, const struct storage_
     return e;
 }
 
+/* First raw write follows libdisk's post-lease identity/table verification.
+ * Finish conversion before that write can replace the partition table. */
+static int recover_selected(struct blkdev *dev)
+{
+    struct partition_table *parts=fs_alloc(sizeof(*parts));
+    if (!parts) return -FS_ENOMEM;
+    int e=partition_scan(dev,parts);
+    if (e==-FS_EINVAL) e=0; /* blank or whole-volume media */
+    for (unsigned i=0;!e && i<parts->count;i++) {
+        const struct partition *p=&parts->entries[i];
+        if (p->type==4 || p->type==6 || p->type==0x0e || p->type==0x0b || p->type==0x0c)
+            e=fat_convert_recover(dev,p->start,p->count);
+    }
+    fs_free(parts);return e;
+}
+
 int storage_disk_io(struct storage *s, unsigned disk, const struct storage_caller *c, bool write,
                     uint64_t offset, void *buffer, uint32_t bytes)
 {
@@ -541,6 +559,8 @@ int storage_disk_io(struct storage *s, unsigned disk, const struct storage_calle
         if (v && lba < v->part.start + v->io.capacity && v->part.start < lba + count) e = -EBUSY;
         else if (!blkdev_durable(dev)) e = -EROFS;
     }
+    bool recovery=write && !editor && r->lease.recovery_pending;
+    if (!e && recovery && r->lease.io_active) e=-EBUSY;
     if (!e) r->lease.io_active++;
     if (!e && metadata) {
         e=editor_table_io(s,disk,write,lba,buffer);
@@ -551,7 +571,11 @@ int storage_disk_io(struct storage *s, unsigned disk, const struct storage_calle
     }
     vfs_unlock(&s->vfs);
     if (e) return e;
-    e = write ? dev->write(dev, lba, count, buffer) : dev->read(dev, lba, count, buffer);
+    if (recovery) e=recover_selected(dev);
+    if (!e && recovery) {
+        vfs_lock(&s->vfs,0);r->lease.recovery_pending=false;vfs_unlock(&s->vfs);
+    }
+    if (!e) e = write ? dev->write(dev, lba, count, buffer) : dev->read(dev, lba, count, buffer);
     vfs_lock(&s->vfs, 0);
     r->lease.io_active--;
     if (!e) { if (write) r->lease.writes += count; else r->lease.reads += count; }

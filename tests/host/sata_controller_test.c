@@ -299,6 +299,9 @@ static void fixture(struct model *m,unsigned vendor,unsigned device,bool ahci)
     else if(vendor==0x10b9) {m->scrbar=SATA_CONFIG;m->scr=0x90;}
     else if(vendor==0x1106 && device==0x3249){m->ctl=10;m->ctlbar=0;}
     else if(ahci) {m->scr=0x128;store(m,5,0x124,4,0x101);store(m,5,0,4,3);store(m,5,0x0c,4,15);}
+    if(ahci && (device==0x2922 || vendor==0x15ad)) {
+        store(m,5,0,4,5);store(m,5,0x0c,4,63); /* q35/VMware: six ports */
+    }
     m->status=0x50;
     if(vendor!=0x1095)store(m,m->scrbar,m->scr,4,3);
     if(ahci)store(m,5,0x120,4,0x50);
@@ -491,6 +494,19 @@ static void compatibility_ports(void)
 }
 int main(void)
 {
+    /* Class-only AHCI: ICH9/q35, VirtualBox and VMware, including port 5.
+     * Unsupported RAID/IDE functions must not inherit the generic match. */
+    const unsigned generic[][3]={{0x8086,0x2922,6},{0x8086,0x2829,4},{0x15ad,0x07e0,6},{0x1234,0x5678,4}};
+    for(unsigned i=0;i<sizeof(generic)/sizeof(generic[0]);i++) {
+        struct pci_func pci={.vendor=generic[i][0],.device=generic[i][1],.class_code=1,.subclass=6,.prog_if=1};
+        const struct sata_id *id=sata_match(&pci);
+        CHECK(id && id->kind==SATA_AHCI && !id->vendor);
+        pci.prog_if=0;CHECK(!sata_match(&pci));pci.prog_if=1;
+        pci.subclass=4;CHECK(!sata_match(&pci));pci.subclass=6;
+        pci.class_code=2;CHECK(!sata_match(&pci));pci.class_code=1;
+        pci.header_type=1;CHECK(!sata_match(&pci));
+        for(unsigned n=0;n<generic[i][2];n++)exercise(generic[i][0],generic[i][1],true,n,0);
+    }
     for(unsigned i=0;sata_id_at(i);i++) {
         const struct sata_id *id=sata_id_at(i);bool ahci=id->kind==SATA_AHCI;
         struct pci_func pci={.vendor=id->vendor,.device=id->device,.class_code=1,

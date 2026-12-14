@@ -444,6 +444,8 @@ static void renders_italian(void){
     assert(st_language_choose(&a,"de")<0);
     st_page_build(&a);assert(du_get(&ui,ST_ID_LANG_IT)->value&&!du_get(&ui,ST_ID_LANG_EN)->value);
     assert(!strcmp(ciuki_dgettext("setup","Next >"),"Avanti >"));
+    assert(strstr(ciuki_dgettext("setup","Space required: \001%s\001 · available on the selected disk: %s"),"disco selezionato"));
+    assert(strstr(ciuki_dgettext("setup","Space required: \001—\001 · available on the selected disk: %s"),"disco selezionato"));
     /* Every zone of tzdata.h has its catalog entry (Windows Italian names). */
     assert(st_zone_names_count==st_zone_count);
     for(unsigned i=0;i<st_zone_count;i++){

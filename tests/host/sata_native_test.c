@@ -15,7 +15,7 @@ static bool route=true,stop_ok=true,read_fail,write_fail,flush_fail,raid_member,
  * it), how many commands fail (UINT32_MAX: all), and the EH seams. */
 enum {FAIL_HSM,FAIL_MEDIA,FAIL_TIMEOUT,FAIL_ABRT,FAIL_ATA_BUS};
 static unsigned fail_kind,fail_times=UINT32_MAX,thaws,spd_downs,recover_fail,identify_changed;
-static bool spd_ok;
+static bool spd_ok,generic_test;
 /* fx-ataerr round 2: a bad sector (only commands that contain it fail; a
  * media error names it in the result taskfile), and the blk layer's
  * partial-completion and read-ahead seams as the request engine provides them. */
@@ -99,14 +99,16 @@ const char *ata_raid_signature(const uint8_t data[512]) {(void)data;return raid_
 
 static const struct sata_id chip={0x1095,0x3112,SATA_SIL,2,"sata_sil"};
 static const struct sata_id ich={0x8086,0x24d1,SATA_ICH,2,"ata_piix-sata"};
+static const struct sata_id generic={0,0,SATA_AHCI,32,"ahci"};
 static irq_handler_t legacy_handlers[2];
 void irq_set_handler(unsigned irq,irq_handler_t handler) {CHECK(irq==14 || irq==15);legacy_handlers[irq-14]=handler;}
 void pic_unmask(unsigned irq) {CHECK(irq==14 || irq==15);}
 void pic_mask(unsigned irq) {CHECK(irq==14 || irq==15);}
-const struct sata_id *sata_match(const struct pci_func *p) {return p && p->vendor==0x1095 ? &chip : NULL;}
+const struct sata_id *sata_match(const struct pci_func *p)
+{return p && p->class_code==1 && p->subclass==6 && p->prog_if==1 ? &generic : p && p->vendor==0x1095 ? &chip : NULL;}
 int sata_host_plan(struct sata_host *h,const struct pci_func *p,const uint32_t sizes[6],const struct sata_io *io,void *ctx)
-{*h=(struct sata_host){.pci=p,.id=compat_test ? &ich : &chip,.io=io,.ctx=ctx,.implemented=3};memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));h->required[compat_test ? 4 : 5]=compat_test ? 16 : 4096;return 0;}
-int sata_host_configure(struct sata_host *h) {CHECK(claims_count==(compat_test ? 7u : 2u) && !commands);h->configured=true;return 0;}
+{*h=(struct sata_host){.pci=p,.id=generic_test ? &generic : compat_test ? &ich : &chip,.io=io,.ctx=ctx,.implemented=generic_test ? 63u : 3u,.ports=generic_test ? 32u : 2u};memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));h->required[compat_test ? 4 : 5]=compat_test ? 16 : 4096;return 0;}
+int sata_host_configure(struct sata_host *h) {CHECK(claims_count==(compat_test ? 7u : 2u) && !commands);if(generic_test)h->ports=6;h->configured=true;return 0;}
 int sata_port_layout(struct sata_port *p,struct sata_host *h,unsigned n) {
     *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=15,.pata=packet_test};
     if(compat_test) {p->tf[0]=(struct sata_reg){SATA_LEGACY,n ? 0x170 : 0x1f0};p->control=(struct sata_reg){SATA_LEGACY,n ? 0x376 : 0x3f6};}
@@ -207,7 +209,7 @@ static void clear_test(void)
     sata_legacy_hosts[0]=sata_legacy_hosts[1]=NULL;legacy_handlers[0]=legacy_handlers[1]=NULL;
     for(unsigned i=0;i<runs_count;i++)free(runs[i].ptr);
     runs_count=claims_count=activations=pins_count=stops=commands=reads=writes=flushes=recoveries=unmaps=0;
-    route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
+    route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=generic_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
     fail_kind=FAIL_HSM;fail_times=UINT32_MAX;thaws=spd_downs=recover_fail=identify_changed=set_modes=0;spd_ok=false;
     bad_set=failfast_now=partial_called=false;bad_lba=0;partial_reported=0;
 }
@@ -331,6 +333,16 @@ static void sata_eh_round2(void)
 int main(void)
 {
     struct ata_channel c;struct pci_func pci;uint8_t data[32*512];
+    clear_test();generic_test=true;
+    pci=(struct pci_func){.vendor=0x8086,.device=0x2922,.class_code=1,.subclass=6,.prog_if=1,
+        .command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
+    CHECK(sata_native_channels(&pci)==32);sata_native_prepare(&pci,2);
+    CHECK(sata_native_channels(&pci)==6 && stops==6 && !commands && !pins_count);
+    memset(&c,0,sizeof(c));c.index=7;
+    for(unsigned u=0;u<2;u++){c.devices[u].channel=&c;c.devices[u].unit=u;}
+    CHECK(sata_native_bind(&c,&pci,5)==1 && c.chipset.channel==5 && c.devices[0].identified);
+    CHECK(!c.devices[0].block.write(&c.devices[0].block,0,1,data) && !c.devices[0].block.flush(&c.devices[0].block));
+    puts("PASS generic AHCI native owner: CAP discovery before channel assignment, all six ports stopped, port 5 read/write/flush");
     clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
     CHECK(d->identified && d->raid_checked && !d->raid_member && !d->write_commands && !writes && !flushes);
     CHECK(d->block.queue==&c.requests && d->dma_enabled && d->block.capacity==4096 && blkdev_durable(&d->block));
@@ -362,6 +374,11 @@ int main(void)
     identify_changed=1;
     CHECK(d->block.write(&d->block,1,1,data)==-FS_EIO && writes==1 && d->block.quarantined);
     puts("PASS fx-isosata native SATA: guarded write accepts original IDENTIFY, replacement receives no write");
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];d->block.identity_guard=true;
+    CHECK(!d->block.write(&d->block,0,1,data) && !d->block.flush(&d->block) && flushes==1);
+    identify_changed=1;
+    CHECK(d->block.flush(&d->block)==-FS_EIO && flushes==1 && d->block.quarantined);
+    puts("PASS fx-isosata native SATA: replacement between write and flush receives no FLUSH");
     sata_eh_cases();
     sata_eh_round2();
     clear_test();CHECK(bind_test(&c,&pci)==1);struct sata_native_host *h=sata_hosts;

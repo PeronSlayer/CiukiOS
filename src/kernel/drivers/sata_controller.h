@@ -37,6 +37,7 @@ struct sata_host {
     void *ctx;
     uint32_t bar_bytes[6], required[6];
     uint32_t implemented;
+    unsigned ports; /* actual AHCI CAP.NP, table count on other transports */
     uint32_t irq_pending, hotplug_pending;
     bool configured, failed;
 };
@@ -97,6 +98,7 @@ struct ata_channel;
 struct ata_device;
 bool sata_native_match(const struct pci_func *);
 unsigned sata_native_channels(const struct pci_func *);
+void sata_native_prepare(const struct pci_func *, unsigned first_channel);
 int sata_native_bind(struct ata_channel *, const struct pci_func *, unsigned);
 bool sata_native_fence(struct ata_channel *);
 bool sata_native_power_fence(struct ata_channel *);

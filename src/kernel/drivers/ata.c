@@ -27,6 +27,7 @@
 /* Standalone SFF host harnesses can link without native PCI glue. */
 #pragma weak sata_native_match
 #pragma weak sata_native_channels
+#pragma weak sata_native_prepare
 #pragma weak sata_native_bind
 #pragma weak sata_native_fence
 #pragma weak sata_native_power_fence
@@ -2557,6 +2558,13 @@ static int ata_flush(struct blkdev *b)
     bool addin=ata_addin_match(c->pci);
     int e = b->quarantined || c->stopped || c->quiescing ? -FS_EQUARANTINED : 0;
     if(!e && addin && (!d->raid_checked || d->raid_member)) e=-FS_EQUARANTINED;
+    if (!e && b->identity_guard) {
+        uint8_t id[512];
+        bool was=c->eh_mode; c->eh_mode=true;
+        e=eh_revalidate(d,id) ? -FS_EIO : 0;
+        c->eh_mode=was;
+        if(e)b->quarantined=true;
+    }
     /* fx-ataerr: FLUSH under libata EH (not ATA_QCFLAG_IO): a device error
      * is reported at once (cached data was lost), anything else is reset,
      * retried inside EH (ata_eh_maybe_retry_flush) and by the midlayer. */
@@ -3108,6 +3116,7 @@ int ata_init(void)
         const struct pci_func *p=pci_get(j);
         bool sata=sata_native_match && sata_native_match(p);
         if(!ata_addin_match(p) && !sata) continue;
+        if(sata && sata_native_prepare)sata_native_prepare(p,slots);
         slots+=sata ? sata_native_channels(p) : ata_addin_channels(p);
         if(slots>ATA_CHANNELS) klog("[ata] pci=%04x:%04x bus=%u device=%u function=%u reason=channel_capacity limit=%u",
             p->vendor,p->device,p->bus,p->dev,p->fn,ATA_CHANNELS);

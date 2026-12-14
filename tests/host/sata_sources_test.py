@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pins, upstream table agreement and the closed baseline PCI match list."""
+"""Pins, upstream table agreement, baseline IDs and generic AHCI class."""
 import hashlib
 import json
 from pathlib import Path
@@ -35,6 +35,8 @@ for donor, adapter in (("ich5_map_db", "ich5_map"), ("ich6_map_db", "ich6_map"),
 
 ids = [(int(v, 16), int(d, 16)) for v, d in re.findall(r"\{0x([\da-f]+),0x([\da-f]+),SATA_", core)]
 assert len(ids) == 38  # includes the class-gated IDE/AHCI alternatives
+ahci = (PIN / "upstream/drivers/ata/ahci.c").read_text()
+assert re.search(r'/\* Generic, PCI class code for AHCI \*/\s*\{ PCI_ANY_ID, PCI_ANY_ID, PCI_ANY_ID, PCI_ANY_ID,\s*PCI_CLASS_STORAGE_SATA_AHCI, 0xffffff, board_ahci \}', ahci)
 nv = (PIN / "upstream/drivers/ata/sata_nv.c").read_text()
 pci_ids = dict(re.findall(r"^#define\s+(\w+)\s+(0x[\da-fA-F]+)\b", (PIN / "upstream/include/linux/pci_ids.h").read_text(), re.M))
 for symbol in ("NFORCE2S_SATA", "NFORCE3S_SATA", "NFORCE3S_SATA2", "NFORCE_CK804_SATA", "NFORCE_CK804_SATA2", "NFORCE_MCP04_SATA", "NFORCE_MCP04_SATA2"):

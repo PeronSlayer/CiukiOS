@@ -14,9 +14,9 @@ for node in ast.parse((ROOT / 'scripts/build_kernel.py').read_text()).body:
 parent = ROOT / 'build/host'
 parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='isosata-target-', dir=parent) as tmp:
-    for unit in ('fs/mount', 'fs/disklease', 'drivers/disk_dev', 'proc/posixpath',
+    for unit in ('fs/fat', 'fs/mount', 'fs/disklease', 'drivers/disk_dev', 'proc/posixpath',
                  'core/bootinfo', 'core/main'):
         subprocess.run(['clang', *scope['CFLAGS'], '-I', 'src/kernel/include', '-c',
                         f'src/kernel/{unit}.c', '-o', str(Path(tmp) / (unit.replace('/', '-') + '.o'))],
                        cwd=ROOT, check=True)
-print('PASS fx-isosata canonical target compilation: mount, lease, raw devctl, namespace, bootinfo, entry')
+print('PASS fx-isosata canonical target compilation: FAT/conversion, mount, lease, raw devctl, namespace, bootinfo, entry')

@@ -155,8 +155,8 @@ static struct blkdev *refresh_volume(struct storage_volume *v)
     v->io.media_generation = p->media_generation;
     v->io.logical_block_size = p->logical_block_size; /* fx-usbstick r2 (I1) */
     v->io.write_cache_state = p->write_cache_state;
-    v->io.write = p->write ? volume_write : 0;
-    v->io.flush = p->flush ? volume_flush : 0;
+    v->io.write = !v->conversion && p->write ? volume_write : 0;
+    v->io.flush = !v->conversion && p->flush ? volume_flush : 0;
     return p;
 }
 /* Only expose geometry to the private layout journal. Using request_parent
@@ -229,7 +229,10 @@ static int volume_read(struct blkdev *dev, uint64_t lba, uint32_t count, void *b
     struct storage_volume *v = dev->ctx;
     struct blkdev *p = refresh_volume(v);
     int e = blkdev_range(p, lba, count);
-    if (!e) { v->reads += count; e = p->read(p, lba, count, buf); }
+    if (!e) {
+        v->reads += count;
+        e = v->conversion ? fat_convert_view_read(v->conversion,lba,count,buf) : p->read(p,lba,count,buf);
+    }
     refresh_volume(v);
     return e;
 }
@@ -238,7 +241,7 @@ static int volume_write(struct blkdev *dev, uint64_t lba, uint32_t count, const 
     struct storage_volume *v = dev->ctx;
     struct blkdev *p = refresh_volume(v);
     int e = blkdev_range(p, lba, count);
-    if (!e && (!v->read_gate || !blkdev_durable(p))) e = -FS_EROFS;
+    if (!e && (v->conversion || !v->read_gate || !blkdev_durable(p))) e = -FS_EROFS;
     if (!e) {
         v->writes += count;
         if (v == cursor_volume && system_storage && v == &system_storage->volumes[2])
@@ -253,6 +256,7 @@ static int volume_flush(struct blkdev *dev)
 {
     struct storage_volume *v = dev->ctx;
     struct blkdev *p = refresh_volume(v);
+    if (v->conversion) return -FS_EROFS;
     if (p->quarantined) return -FS_EQUARANTINED;
     if (!p->flush) return -FS_EOPNOTSUPP;
     v->flushes++;
@@ -464,7 +468,10 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
     refresh_volume(v);
     /* G29b: a committed conversion locator blocks ordinary FAT parsing.
      * Replay is idempotent and must precede dirty-volume recovery. */
-    e = !scan->superfloppy ? fat_convert_recover(dev,part->start,part->count) : 0;
+    e = scan->superfloppy ? 0 : s->setup_mode ?
+        fat_convert_view_open(dev,part->start,part->count,&v->conversion) :
+        fat_convert_recover(dev,part->start,part->count);
+    refresh_volume(v);
     bool pending=false;
     if (!e && boot) e=fat_convert_boot_pending(dev,part->start,part->count,&pending);
     if (!e) e = fat_mount_lazy(&v->fat, &s->cache, &v->io, 0, part->count);
@@ -491,7 +498,8 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
     }
     v->writes_before_gate = v->writes;
     if (!e) {
-        v->read_gate = !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG));
+        v->read_gate = !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG |
+            (v->conversion ? FAT_RO_WRITE_PROTECTED : 0)));
         if (v->read_gate) v->read_sequence = ++s->sequence;
         e = vfs_attach(&s->vfs, d, &v->fat);
     }
@@ -525,7 +533,10 @@ static int resolve_boot_disk(struct storage *s,struct blkdev *const devices[STOR
         if(e) { s->disk_errors[d]=e;continue; }
         if(fs_rd16(sector+510)!=0xaa55 || fs_rd32(sector+440)!=s->boot_signature ||
            fs_rd32(sector+454)!=s->boot_partition_start || fs_rd32(sector+458)!=s->boot_partition_count)continue;
-        e=dev->read(dev,s->boot_partition_start,1,sector);
+        struct fat_convert_view *view=0;
+        e=fat_convert_view_open(dev,s->boot_partition_start,s->boot_partition_count,&view);
+        if(!e)e=view ? fat_convert_view_read(view,0,1,sector) : dev->read(dev,s->boot_partition_start,1,sector);
+        fat_convert_view_close(view);
         if(e) { s->disk_errors[d]=e;continue; }
         if(fs_rd16(sector+510)!=0xaa55 || fs_rd16(sector+11)!=512 || fs_rd32(sector+(fs_rd16(sector+22) ? 39 : 67))!=s->boot_volume_id)continue;
         if(found!=STORAGE_DISKS)return -FS_EINVAL; /* cloned identity: ambiguous */
@@ -3700,7 +3711,10 @@ void storage_destroy(struct storage *s)
     if (pagefile_on(s,0) && !pager_attach && pagefile_close) { pagefile_close(&system_pagefile); memset(&system_pagefile,0,sizeof(system_pagefile)); }
     for (unsigned i=0; i<STORAGE_DISKS; i++) if (s->optical[i].mounted) fs_ro_unmount(&s->optical[i]);
     for (unsigned i=0; i<STORAGE_NTFS; i++) if (s->ntfs[i].ro.mounted) fs_ro_unmount(&s->ntfs[i].ro);
-    for (unsigned d=0; d<26; d++) fat_census_end(&s->volumes[d].fat);
+    for (unsigned d=0; d<26; d++) {
+        fat_census_end(&s->volumes[d].fat);
+        fat_convert_view_close(s->volumes[d].conversion); s->volumes[d].conversion=0;
+    }
     vfs_destroy(&s->vfs); cache_destroy(&s->cache); s->ready = false;
     if (cdview_release) cdview_release(&s->boot_cd);
 }
