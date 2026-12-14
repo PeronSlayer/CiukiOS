@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class DisplayFallbackTests(unittest.TestCase):
-    def run_host(self, sources, flags=(), fixture=False):
+    def run_host(self, sources, flags=(), fixture=False, args=()):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='isofallback-', dir=folder) as temp:
@@ -29,7 +29,13 @@ class DisplayFallbackTests(unittest.TestCase):
                             '-I'+str(temp), '-I'+str(ROOT / 'tests/host'),
                             '-I'+str(ROOT / 'src/kernel/include'), *flags,
                             *(str(ROOT / p) for p in sources), '-o', str(binary)], check=True)
-            subprocess.run([binary], check=True, cwd=ROOT)
+            subprocess.run([binary, *args], check=True, cwd=ROOT)
+
+    def test_quarantine_after_block(self):
+        self.run_host(['tests/host/isofallback_display_test.c'], fixture=True, args=['quarantine'])
+
+    def test_hardware_check_runtime_marker(self):
+        self.run_host(['tests/host/isofallback_display_test.c'], fixture=True, args=['diagnostic'])
 
     def test_common_display_failure_matrix(self):
         self.run_host(['tests/host/isofallback_display_test.c'], fixture=True)

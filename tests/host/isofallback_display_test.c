@@ -62,8 +62,57 @@ static void return_to_desktop(void)
     run_worker();
     draw();
 }
-int main(void)
+static int quarantine_after_block(void)
 {
+    fresh(); fbdev_accel_schedule(NULL); run_worker();
+    /* Production partial-dirty recovery blocks first, then quarantines and
+     * successfully stops. That earlier block must not hide the failure. */
+    struct display_batch b={0};
+    b.reply.flags=CIUKI_FENCE_PARTIAL_DIRTY;
+    kmutex_lock(&presenter);
+    CHECK(batch_recovery(&b));
+    presenter_unlock();
+    CHECK(quarantined && accel_blocked && !acceleration && stops==1);
+    CHECK(runtime_marker.failed && runtime_marker.owned && !runtime_clears);
+    accel_vfs=(struct vfs *)(uintptr_t)1;
+    fbdev_attempts_settle(true,100);
+    CHECK(runtime_marker.failed && runtime_marker.owned && !runtime_clears && stops==1);
+    draw(); return_to_desktop();
+    CHECK(runtime_marker.owned && !runtime_clears);
+    puts("PASS blocked batch quarantine: successful stop, shutdown and mode return preserve failure marker");
+    return failures ? 1 : 0;
+}
+static const struct accel_ops *marked_start(const struct fb_device *d,struct vfs *v)
+{
+    CHECK(runtime_begins==1 && runtime_marker.owned && !runtime_marker.stopped && !runtime_clears);
+    return fault_start(d,v);
+}
+static int hardware_check_runtime_marker(void)
+{
+    for (unsigned kind=0;kind<4;kind++) {
+        fresh(); g_boot.flags=CBI_F_HW_CHECK;
+        module_driver.start=marked_start;
+        if (kind==1) refuse=-EIO;
+        if (kind==2) runtime_stop_error=-EIO;
+        if (kind==3) runtime_error=-EIO;
+        uint32_t tested=0;
+        int e=fbdev_accel_diagnostic(NULL,100,NULL,NULL,&tested);
+        CHECK(e==(kind ? -EIO : 0));
+        if (kind==3) {
+            CHECK(runtime_begins==1 && !starts && !acceleration && accel_blocked && clears==1);
+        } else {
+            CHECK(starts==1 && runtime_begins==1 && stops==1);
+            if (!kind) CHECK(tested && !runtime_marker.owned && runtime_clears==1 && !acceleration);
+            else CHECK(runtime_marker.failed && runtime_marker.owned && !runtime_clears);
+        }
+    }
+    puts("PASS hardware check: runtime BEGIN before start, healthy stop CLEAR, validation/stop faults retained, failed BEGIN refuses hardware");
+    return failures ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc==2 && !strcmp(argv[1],"quarantine")) return quarantine_after_block();
+    if (argc==2 && !strcmp(argv[1],"diagnostic")) return hardware_check_runtime_marker();
     fresh(); manifest_absent=true; table_built=false;
     fbdev_accel_schedule(NULL); run_worker();
     CHECK(!binds && !starts && !runtime_begins);

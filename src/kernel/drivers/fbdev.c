@@ -426,10 +426,14 @@ void fbdev_hw_wait_point(void)
 }
 static void presenter_unlock(void)
 {
-    if (!accel_initializing && display_driver_refresh() && !accel_blocked) {
+    if (!accel_initializing && display_driver_refresh()) {
+        /* A batch failure can block before quarantining. Its successful
+         * stop proves safe access, never a healthy session for retirement. */
         runtime_marker.failed=true;
-        accel_blocked=quarantine_block=true;
-        evidence.quarantine_latches++;
+        if (!accel_blocked) {
+            accel_blocked=quarantine_block=true;
+            evidence.quarantine_latches++;
+        }
     }
     /* Publish only coordinates proved during the operation. Querying the
      * owner here can lazily claim a new heap after a failed handoff or a
@@ -2168,6 +2172,14 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
         if (!adapter || !adapter->eligible || !adapter->eligible(&device)) return -EOPNOTSUPP;
         accel_vfs=vfs;
         if (!adapter->attempt_begin || adapter->attempt_begin(vfs)) return -EIO;
+        /* Diagnostics own hardware too: persist before start or comparison,
+         * even though their startup marker ends as soon as start succeeds. */
+        if (runtime_begin()) {
+            if (adapter->attempt_end) (void)adapter->attempt_end(vfs);
+            accel_block();
+            display_driver_software("marker_unavailable");
+            return -EIO;
+        }
         kwait_init(&accel_marker_wait);
         accel_queued=true;
         accel_initialize();
@@ -2188,11 +2200,15 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
     }
     if (acceleration) {
         int stop=acceleration->stop(acceleration->ctx);
-        if (!stop) acceleration=0;
-        else { accel_block(); e=-EIO; }
+        if (!stop) { acceleration=0; runtime_marker.stopped=true; }
+        else {
+            if (stop!=-EBUSY && stop!=-EAGAIN && stop!=-EINTR) runtime_marker.failed=true;
+            accel_block(); e=-EIO;
+        }
     }
     presenter_unlock();
-    return e;
+    int retired=runtime_retire(); /* storage I/O outside presenter */
+    return e ? e : retired;
 }
 
 void fbdev_cursor_hide(void)

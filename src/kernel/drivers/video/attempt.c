@@ -87,7 +87,7 @@ static int marker_resettable(const char *path, uint32_t size, bool *plain)
         if (end==size) return 0;
         const char *line=bytes+at;
         size_t n=end-at;
-        if (n==13 && !memcmp(line,"accel=attempt",13) && !begin) begin=true;
+        if (n==13 && (!memcmp(line,"accel=attempt",13) || !memcmp(line,"accel=runtime",13)) && !begin) begin=true;
         else if (n>7 && n<=22 && !memcmp(line,"driver=",7) && !driver) {
             for (size_t i=7;i<n;i++) if (!((line[i]>='a' && line[i]<='z') ||
                 (line[i]>='0' && line[i]<='9') || line[i]=='-' || line[i]=='_')) return 0;

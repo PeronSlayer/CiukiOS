@@ -10,6 +10,30 @@ static int runtime(bool clear)
 int main(void)
 {
     bool retained=true;
+    /* Two interrupted healthy runtime sessions, with classified reset and
+     * no GPU fault, must never consume ASD's two display failures. */
+    fresh(40);
+    for (unsigned boot=0;boot<2;boot++) {
+        assert(!prepare_prod(&retained) && !retained && !runtime(false));
+        next_boot(false,HD_EVENT_NONE,0);
+        assert(!prepare_prod(&retained) && !retained && !size_of(RUNTIME) && !size_of(RECORD));
+        assert(logged("decision=retry reason=reset_without_display_fault"));
+    }
+    puts("PASS unrelated runtime resets: two interrupted healthy sessions leave no failure history");
+
+    /* Only the exact BEGIN is resettable; annotations and malformed payloads
+     * remain evidence even when the previous boot looks like a reset. */
+    static const char *const damaged[]={"accel=runtime\nstatus=deadbeef\n",
+        "accel=runtime", "accel=runtime\naccel=attempt\n", "accel=runtimeX\n"};
+    for (unsigned i=0;i<sizeof(damaged)/sizeof(damaged[0]);i++) {
+        fresh(40); put(RUNTIME,damaged[i]);
+        next_boot(false,HD_EVENT_NONE,0);
+        assert(!prepare_prod(&retained) && !retained && record_is(1,0,ARMED));
+        put(RUNTIME,damaged[i]); next_boot(false,HD_EVENT_NONE,0);
+        assert(!prepare_prod(&retained) && retained && record_is(2,0,HELD) && size_of(RUNTIME));
+    }
+    puts("PASS annotated/malformed runtime markers: reset never excuses fault evidence");
+
     fresh_runtime();
     assert(!runtime(false) && size_of(RUNTIME)==14 && commits==1 && !opened && !table_open);
     assert(!prepare(&savage_decl,&savage_pci,&retained) && !retained);

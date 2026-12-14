@@ -55,6 +55,40 @@ unavailable owner keeps its marker. No CPU/firmware-access rule is relaxed.
 The Safe mode "Display problem" notice names System Configuration's existing
 Selective startup control; it does not silently change the user's settings.
 
+## Round 2 review decisions
+
+Rechecked the primary sources above and the common activation, batch recovery,
+reset parser and unattended hardware-check paths. Resource Kit chapter 27's
+ASD rule counts device failures; an interrupted healthy session alone must
+not consume that allowance. Linux's fbdev restoration remains an operation
+of the hardware owner, and fbcon's vesafb notes explicitly warn that detaching
+fbcon after a graphics boot can leave dummycon instead of VGA. These support
+the following corrections without changing hardware ownership policy:
+
+- Latch runtime failure whenever the registry reports quarantine, even if a
+  prior batch failure already blocked acceleration. Keep the existing block
+  reason and quarantine counter semantics. A later successful stop permits
+  safe access but cannot turn that failed session into a healthy one.
+- Accept the exact `accel=runtime` BEGIN alongside `accel=attempt` in the
+  conservative reset parser. Diagnostic/unknown lines, duplicate BEGINs and
+  malformed payloads remain non-resettable. The existing classified-reset
+  and display-fault checks still decide whether recovery is allowed.
+- Commit the runtime marker before unattended diagnostic activation as well
+  as normal activation. Refuse hardware start if persistence fails. A healthy
+  diagnostic stop retires its marker outside presenter; validation quarantine
+  and non-transient stop failures retain it.
+- Regenerate the log collector schema so marker-clear and recovery diagnostics
+  retain their declared fields in collected reports.
+
+Host reproductions live in `test_display_fallback.py`:
+`test_quarantine_after_block` executes production partial-dirty batch recovery
+and shutdown; `test_hardware_check_runtime_marker` checks diagnostic activation,
+stop, comparison failure and storage refusal; `test_common_runtime_marker_persistence`
+checks unrelated resets, malformed markers and the existing GPU-failure policy
+against committed/cache storage. `test_testerlogs.py`'s `test_schema_current`
+detects the stale generated schema. All four regressions fail with the Round 1
+production files from `1dd4f13a1`; full commands and results are in the report.
+
 ## Failure matrix
 
 | Failure | Required outcome | Host evidence |
