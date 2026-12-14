@@ -333,8 +333,8 @@ class TesterReadmeTests(unittest.TestCase):
         cases = {
             "placeholder": (text + "\n[REPORT-DESTINATION: pending]", "unresolved report destination placeholder"),
             "destination": (text.replace(release.report_destination.report_url(), "https://invalid.test/"), "manual report destination"),
-            "manual": (text.replace("by hand", ""), "manual report destination"),
-            "form": (text.replace("through the form", ""), "manual report destination"),
+            "manual": (text.replace("Report a problem page", "page"), "manual report destination"),
+            "form": (text.replace("through its form", ""), "manual report destination"),
             "e-mail": (text + "\ntester@example.org",
                        "e-mail address"),
             "pc model": (text + "\nTested on a ThinkPad.\n", "specific PC model"),

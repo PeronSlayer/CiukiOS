@@ -777,7 +777,7 @@ def check_tester_readme(text: str, info: dict) -> list[str]:
     if REPORT_PLACEHOLDER.search(text):
         findings.append("tester README contains an unresolved report destination placeholder")
     destination = report_destination.report_url()
-    for term in ("[report-destination]: " + destination, "through the form", "by hand", "description", "report page is linked"):
+    for term in ("[report-destination]: " + destination, "Report a problem page", "through its form", "description", "report code"):
         if term not in flat:
             findings.append(f"tester README lacks manual report destination instruction: {term}")
     if EMAIL.search(text):
