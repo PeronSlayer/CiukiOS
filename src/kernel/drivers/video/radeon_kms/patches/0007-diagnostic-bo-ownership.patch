@@ -1,0 +1,66 @@
+--- a/drivers/gpu/drm/radeon/radeon_test.c
++++ b/drivers/gpu/drm/radeon/radeon_test.c
+@@ -239,6 +239,16 @@
+ 		break;
+ 	}
+ 
++	/* Retire the successfully completed sweep too. Error cleanup above
++	 * clears each released pointer through radeon_bo_unref. */
++	for (i = 0; i < n; i++) {
++		if (!gtt_obj[i])
++			continue;
++		radeon_bo_unpin(gtt_obj[i]);
++		radeon_bo_unreserve(gtt_obj[i]);
++		radeon_bo_unref(&gtt_obj[i]);
++	}
++
+ 	radeon_bo_unpin(vram_obj);
+ out_unres:
+ 	radeon_bo_unreserve(vram_obj);
+--- a/drivers/gpu/drm/radeon/radeon_benchmark.c
++++ b/drivers/gpu/drm/radeon/radeon_benchmark.c
+@@ -90,6 +90,7 @@
+ 	struct radeon_bo *dobj = NULL;
+ 	struct radeon_bo *sobj = NULL;
+ 	uint64_t saddr, daddr;
++	bool source_pinned = false, destination_pinned = false;
+ 	int r, n;
+ 	int time;
+ 
+@@ -106,6 +107,7 @@
+ 	if (r) {
+ 		goto out_cleanup;
+ 	}
++	source_pinned = true;
+ 	r = radeon_bo_create(rdev, size, PAGE_SIZE, true, ddomain, 0, NULL, NULL, &dobj);
+ 	if (r) {
+ 		goto out_cleanup;
+@@ -118,6 +120,8 @@
+ 	if (r) {
+ 		goto out_cleanup;
+ 	}
++
++	destination_pinned = true;
+ 
+ 	if (rdev->asic->copy.dma) {
+ 		time = radeon_benchmark_do_move(rdev, size, saddr, daddr,
+@@ -145,7 +149,8 @@
+ 	if (sobj) {
+ 		r = radeon_bo_reserve(sobj, false);
+ 		if (likely(r == 0)) {
+-			radeon_bo_unpin(sobj);
++			if (source_pinned)
++				radeon_bo_unpin(sobj);
+ 			radeon_bo_unreserve(sobj);
+ 		}
+ 		radeon_bo_unref(&sobj);
+@@ -153,7 +158,8 @@
+ 	if (dobj) {
+ 		r = radeon_bo_reserve(dobj, false);
+ 		if (likely(r == 0)) {
+-			radeon_bo_unpin(dobj);
++			if (destination_pinned)
++				radeon_bo_unpin(dobj);
+ 			radeon_bo_unreserve(dobj);
+ 		}
+ 		radeon_bo_unref(&dobj);
