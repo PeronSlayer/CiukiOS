@@ -234,5 +234,16 @@ void native_tests(const uint32_t *portrait)
     power_errno=0;power_query_result=0;st_native_close();
     const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){FILE *in=tmpfile();assert(in);fputs(invalid[i],in);rewind(in);assert(st_manifest_sizes(in,s)<0);fclose(in);}
+    /* Every component id config/cd-components.json lets scripts/build_cd.py
+     * emit must be classified (2026-12-14: radeon-firmware failed closed). */
+    const char *ids=getenv("CIUKI_TEST_CD_COMPONENTS");assert(ids&&*ids);
+    for(const char *c=ids;*c;){
+        const char *e=strchr(c,',');size_t k=e?(size_t)(e-c):strlen(c);char line[256];
+        assert(k&&k<64);
+        snprintf(line,sizeof(line),"{\"files\":[{\"path\":\"/a\",\"component\":\"system\",\"size\":1},{\"path\":\"/b\",\"component\":\"%.*s\",\"size\":1}]}",(int)k,c);
+        FILE *in=tmpfile();assert(in);fputs(line,in);rewind(in);
+        if(st_manifest_sizes(in,s)){fprintf(stderr,"manifest component not classified: %.*s\n",(int)k,c);assert(0);}
+        fclose(in);c+=k;if(*c==',')c++;
+    }
     puts("PASS production VFS adapter, USB provenance, streaming logs, manifest sizes, generic inventories");
 }

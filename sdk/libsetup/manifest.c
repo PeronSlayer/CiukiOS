@@ -169,7 +169,9 @@ static uint32_t component(const char *s)
      * /Programs/Installers) is a Win32 program and installs with Windows. */
     if(!strcmp(s,"war2-demo") || !strcmp(s,"duke3d-shareware"))return SETUP_COMP_GAMES;
     if(!strcmp(s,"q3a-demo"))return SETUP_COMP_WINDOWS;
-    if(!strcmp(s,"jitterentropy") || !strcmp(s,"lwip"))return SETUP_COMP_SYSTEM;
+    /* The Radeon CP microcode (/System/firmware, f7-24 D-F5) installs with
+     * the system, as the runtime libraries do. */
+    if(!strcmp(s,"jitterentropy") || !strcmp(s,"lwip") || !strcmp(s,"radeon-firmware"))return SETUP_COMP_SYSTEM;
     return 0;
 }
 static int record(struct reader *r, char drive, bool directory)
