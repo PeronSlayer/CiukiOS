@@ -18,6 +18,16 @@
       "member": "dropbear-2026.94/libtomcrypt/tests/test_dsa.key",
       "member_sha256": "8a44ced5b373b6124f56bb33577a98585cce3d65671e5303384c4236f9b4d41c",
       "provenance": "Dropbear 2026.94 upstream release, bundled LibTomCrypt tests/test_dsa.key public DSA test vector; https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.94.tar.bz2 (SOURCES/DROPBEAR.TBZ). fx-isopkg Round 6 public upstream test-key exception."
+    },
+    {
+      "repository_path": "tests/suites/fixtures/f6-browser/fixture.key",
+      "member_sha256": "cb6e2d6e86def6f41c4c117bf9fe131628197da8722aa64b2cff01c19bb25b52",
+      "provenance": "CiukiOS f6-browser test fixture, public, never a trust anchor; tests/suites/fixtures/f6-browser/README.md; fx-isopkg Round 7 lead disposition."
+    },
+    {
+      "repository_path": "tests/suites/fixtures/f6-browser/untrusted.key",
+      "member_sha256": "0c065311f03e0fb1fb0474bc15d1dfec99e773518183b0771b3e965c15e61c1e",
+      "provenance": "CiukiOS f6-browser test fixture, public, never a trust anchor; tests/suites/fixtures/f6-browser/README.md; fx-isopkg Round 7 lead disposition."
     }
   ]
 }

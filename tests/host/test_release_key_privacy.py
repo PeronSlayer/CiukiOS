@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -420,8 +421,138 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         audit = release.PayloadAudit(root, [], set())
         audit.file(path, "SOURCES/DROPBEAR.TBZ", self.root, scan=False)
         rows = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())["keys"]
-        self.assertEqual({hit["member"] for hit in audit.allowlist_hits}, {r["member"] for r in rows})
+        self.assertEqual({hit["member"] for hit in audit.allowlist_hits},
+                         {r["member"] for r in rows if "archive_sha256" in r})
         self.assertEqual(len(audit.allowlist_hits), 3)
+
+    def test_round7_real_repository_tls_keys_require_exact_path_and_bytes(self):
+        root = Path(__file__).resolve().parents[2]
+        rows = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())
+        audit = release.PayloadAudit(root, [], set())
+        for leaf in ("fixture.key", "untrusted.key"):
+            name = "tests/suites/fixtures/f6-browser/" + leaf
+            data = (root / name).read_bytes()
+            # Direct selected-source audit and the release source-tree archive.
+            audit.file(root / name, "ciukios/" + name, self.root, scan=False, repository_path=name)
+            source = self.root / "CIUKIOS.TXZ"
+            with tarfile.open(source, "w:xz") as archive:
+                entry = tarfile.TarInfo("ciukios/" + name)
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+            audit.file(source, "sources/CIUKIOS.TXZ", self.root, scan=False, repository_tree=True)
+            for changed_name, changed_data, configured in (
+                ("renamed.key", data, rows), (name.upper(), data, rows),
+                (name, data + b"x", rows), (name, data, {"schema_version": 1, "keys": []}),
+            ):
+                path = self.root / "copy.key"
+                path.write_bytes(changed_data)
+                with self.subTest(name=changed_name), self.assertRaisesRegex(release.Refusal, "private key"):
+                    release.PayloadAudit(root, [], set(), public_test_keys=configured).file(
+                        path, changed_name, self.root, scan=False, repository_path=changed_name)
+            # Same bytes/path in an arbitrary nested archive or installed file
+            # cannot inherit repository-source identity.
+            with self.assertRaisesRegex(release.Refusal, "private key"):
+                audit.file(self.archive({"ciukios/" + name: data}), "sources/OTHER.TXZ", self.root, scan=False)
+            with self.assertRaisesRegex(release.Refusal, "private key"):
+                audit.file(source, "sources/OTHER.TXZ", self.root, scan=False)
+            audit.file(root / name, name, self.root, repository_path=name)
+        self.assertEqual(len(audit.allowlist_hits), 4)
+        self.assertEqual({h["repository_path"] for h in audit.allowlist_hits},
+                         {"tests/suites/fixtures/f6-browser/" + n for n in ("fixture.key", "untrusted.key")})
+        self.assertTrue(any("private key" in f for f in audit.findings))
+
+    def test_round7_real_freedos_boot_records_are_source(self):
+        root = Path(__file__).resolve().parents[2]
+        audit = release.PayloadAudit(root, [], set())
+        for leaf in ("boot12.bin", "boot16.bin"):
+            path = root / "third_party/freedos/1.3" / leaf
+            with self.subTest(leaf=leaf):
+                self.assertIsNone(release.fat_volume(path))
+                audit.file(path, "third_party/freedos/1.3/" + leaf, self.root, scan=False)
+
+    def test_round7_fat_volume_size_boundaries_and_images_still_audited(self):
+        # BPB declares 64 sectors, four reserved sectors and one eight-sector FAT.
+        for fat32 in (False, True):
+            boot = bytearray(512)
+            boot[0], boot[13] = 0xeb, 1
+            struct.pack_into("<H", boot, 11, 512)
+            struct.pack_into("<H", boot, 14, 4)
+            boot[16] = 2
+            struct.pack_into("<H" if not fat32 else "<I", boot, 19 if not fat32 else 32, 64)
+            struct.pack_into("<H" if not fat32 else "<I", boot, 22 if not fat32 else 36, 8)
+            boot[510:] = b"\x55\xaa"
+            path = self.root / "volume.bin"
+            for sectors, is_volume in ((1, False), (2, False), (3, False), (12, False),
+                                       (13, True), (63, True), (64, True)):
+                path.write_bytes(boot + b"\0" * (512 * (sectors - 1)))
+                with self.subTest(fat32=fat32, sectors=sectors):
+                    self.assertEqual(release.fat_volume(path) is not None, is_volume)
+                    audit = release.PayloadAudit(self.root, [], set())
+                    # The ordinary audit must recurse into all image candidates,
+                    # including truncated ones; never accept them as opaque source.
+                    with patch.object(audit, "fat", side_effect=release.Refusal("FAT image audit reached")) as fat:
+                        if is_volume:
+                            with self.assertRaisesRegex(release.Refusal, "FAT image audit reached"):
+                                audit.file(path, "volume.bin", self.root, scan=False)
+                            fat.assert_called_once()
+                        else:
+                            audit.file(path, "volume.bin", self.root, scan=False)
+                            fat.assert_not_called()
+
+    def test_round7_real_freedos_fdisk_zip_is_audited_before_fat(self):
+        root = Path(__file__).resolve().parents[2]
+        path = root / "third_party/freedos/1.3/rescue/fdisk.zip"
+        audit = release.PayloadAudit(root, [], set())
+        with patch.object(release, "fat_volume", side_effect=AssertionError("archive mistaken for FAT")):
+            # Only test classification at the container boundary here.
+            # Recursive plain members still legitimately use fat_volume().
+            with patch.object(audit, "member") as boundary:
+                audit.file(path, "fdisk.zip", self.root, scan=False)
+                self.assertGreater(boundary.call_count, 0)
+        audit.file(path, "fdisk.zip", self.root, scan=False)
+        # A self-extracting ZIP can have an incidental FAT partition signature.
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as archive:
+            archive.writestr("secret.bin", secret_packet())
+        prefix = bytearray(512)
+        prefix[450], prefix[510:] = 6, b"\x55\xaa"
+        synthetic = self.root / "self-extracting.zip"
+        synthetic.write_bytes(prefix + zipped.getvalue())
+        with self.assertRaisesRegex(release.Refusal, "private key"):
+            audit.file(synthetic, "self-extracting.zip", self.root, scan=False)
+
+    def test_round7_posix_source_members_and_strict_cd_paths(self):
+        member = "upstream/afl-bmp/id:000023,src:000000,op:flip1,pos:28,+cov.bmp"
+        path = self.root / "upstream.tgz"
+        with tarfile.open(path, "w:gz") as archive:
+            entry = tarfile.TarInfo(member)
+            entry.size = 6
+            archive.addfile(entry, io.BytesIO(b"public"))
+        audit = release.PayloadAudit(self.root, [], set())
+        audit.file(path, "SOURCES/UPSTREAM.TGZ", self.root, scan=False)
+        with self.assertRaises(release.Refusal):
+            audit.file(path, "installed.tgz", self.root)
+        with self.assertRaises(release.Refusal):
+            release.safe_name(member)
+        # Relaxing POSIX characters never exempts the member's content.
+        with self.assertRaisesRegex(release.Refusal, "private key"):
+            audit.file(self.archive({member: secret_packet()}), "SOURCES/UPSTREAM.TXZ", self.root, scan=False)
+        for name in ("/absolute", "../outside", "a/../outside", "a/\x00bad", "a/\x01bad", "a/\x7fbad"):
+            # ZIP writers truncate NUL names; use a stream/member directly.
+            with self.subTest(name=name), self.assertRaises(release.Refusal):
+                audit.member(io.BytesIO(b"public"), name, self.root, 1, scan=False)
+
+    def test_round7_real_netsurf_posix_members(self):
+        root = Path(__file__).resolve().parents[2]
+        path = root / "build/downloads/netsurf/netsurf-all-3.11.tar.gz"
+        if not path.is_file():
+            self.skipTest("pinned NetSurf archive absent (synthetic POSIX tests still run)")
+        # The complete real-input audit covers all members; this small regression
+        # reads the exact member which failed the Round 6 guard.
+        with tarfile.open(path) as archive:
+            name = "netsurf-all-3.11/libnsbmp/test/afl-bmp/id:000023,src:000000,op:flip1,pos:28,+cov.bmp"
+            with archive.extractfile(name) as source:
+                release.PayloadAudit(root, [], set()).member(source, name, self.root, 1, scan=False)
 
 
 if __name__ == "__main__":

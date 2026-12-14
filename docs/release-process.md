@@ -202,18 +202,30 @@ Tests generate a disposable key when GnuPG and its agent socket are available;
 synthetic old/new packet fixtures always run. Private-key directories
 themselves, including empty `private-keys-v1.d` directories, are refused too.
 
-The sole source-content exception is the reviewed public upstream test-key
-allowlist, `config/release-public-test-keys.json`. Every row pins the immediate
+The sole source-content exception is the reviewed public test-key
+allowlist, `config/release-public-test-keys.json`. Upstream rows pin the immediate
 upstream container's exact SHA-256, its case-sensitive member path and that
 member's exact SHA-256, with a project/version/file provenance note. An ordinary
 public-content hash exemption cannot allow a key. The release audit reads the
 allowlist from the built Git revision, so a newer local edit grants no exception.
 This exception applies only
 to source members; it never bypasses keyring paths, private-key directory
-guards, installed-byte scans or any other payload checks. Renaming a member,
+guards, installed-byte scans or any other payload checks. For upstream rows, renaming a member,
 changing its bytes, repacking the container or placing it directly in the
 source tree invalidates the exception. Each hit appears in the candidate
 manifest's `public_test_key_hits` list with its complete nested path and pins.
+
+Round 7 also permits repository rows with an exact `repository_path`, member
+SHA-256 and provenance. Only `tests/suites/fixtures/f6-browser/fixture.key`
+(`cb6e2d6e86def6f41c4c117bf9fe131628197da8722aa64b2cff01c19bb25b52`)
+and `tests/suites/fixtures/f6-browser/untrusted.key`
+(`0c065311f03e0fb1fb0474bc15d1dfec99e773518183b0771b3e965c15e61c1e`)
+are approved: CiukiOS f6-browser test fixture, public, never a trust anchor.
+Their [fixture README](../tests/suites/fixtures/f6-browser/README.md) records
+their origin and use. These rows apply only to the selected repository members
+of CIUKIOS.TXZ; moving a key, changing its bytes, or placing it in another
+nested archive does not grant an exception. Installed-byte checks and all
+keyring-path guards still apply. The allowlist comes from the built revision.
 
 The pinned [Dropbear 2026.94 upstream release](https://matt.ucc.asn.au/dropbear/releases/)
 (`DROPBEAR.TBZ`, archive SHA-256
@@ -228,7 +240,7 @@ contains these public LibTomCrypt test vectors:
 
 The RSA files are identical; upstream `tests/rsa_test.c` identifies `test.key`
 as its import/export fixture, and `tests/dsa_test.c` identifies `test_dsa.key`.
-The original archive remains unchanged. Additional exceptions need the same
+The original archive remains unchanged. Additional upstream exceptions need the same
 reviewed provenance and three exact matches, never a filename wildcard.
 
 The recursive reader recognizes ZIP and tar containers by content. Its tar
@@ -255,6 +267,25 @@ Single-file [gzip](https://docs.python.org/3.13/library/gzip.html),
 [xz](https://docs.python.org/3.13/library/lzma.html) streams are also decompressed and recursively checked,
 including renamed containers. This preserves existing public compressed
 GeoJSON and patch inputs while checking their contents with the same guards.
+
+Archive content is classified before the FAT heuristic, including self-extracting
+ZIPs: incidental partition bytes in FreeDOS `rescue/fdisk.zip` must not prevent
+recursion. A one- or two-sector boot record is source, not a filesystem image.
+For larger candidates, the FAT guard applies when the bytes cover the BPB's
+declared volume or extend beyond the reserved sectors plus one FAT. Complete
+and truncated filesystem images that reach that boundary still undergo the
+FAT payload audit. This uses `BPB_TotSec16/32`, `BPB_RsvdSecCnt` and
+`BPB_FATSz16/32` from Microsoft's [FAT specification, sections 2–3](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf).
+
+Only members within source archives use POSIX path rules, permitting `:`, `,`
+and `+` in upstream fuzz-test filenames while refusing absolute paths, `..`,
+NUL and control characters. Files placed on the CD keep the stricter payload
+path rule. The distinction follows the POSIX [filename and pathname definitions](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap03.html)
+and Python's [tar path safety guidance](https://docs.python.org/3/library/tarfile.html#extraction-filters).
+The Open Group site was unavailable during Round 7 research; the Austin
+Group's [POSIX base-definitions draft, filename definition on page 57](https://open-std.org/jtc1/sc22/open/n3232/xbdtext.pdf#page=57)
+supplied the same filename rule. The stricter control/traversal exclusions
+remain release policy.
 This follows GnuPG's documented [agent private-key storage](https://www.gnupg.org/documentation/manuals/gnupg/Agent-Configuration.html)
 and [default home and legacy secret keyring](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration.html).
 A null `key_id` permits dry runs only. Every edition's prefixed checksum file,

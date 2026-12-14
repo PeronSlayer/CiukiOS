@@ -335,11 +335,16 @@ def git_json(root: Path, commit: str, path: str) -> dict:
     return json.loads(git_bytes(root, commit, path))
 
 
-def safe_name(name: str) -> str:
-    require(isinstance(name, str) and name and not any(ord(c) < 32 for c in name),
+def safe_name(name: str, *, source_member: bool = False) -> str:
+    require(isinstance(name, str) and name and not any(ord(c) < 32 or ord(c) == 127 for c in name),
             "empty or control-character payload path")
+    if source_member:
+        # Source tarballs stay intact under SOURCES/. POSIX filenames may use
+        # colons (e.g. upstream fuzz corpora), unlike paths placed on the CD.
+        require(not name.startswith(("/", "\\")) and "\\" not in name
+                and not re.match(r"^[A-Za-z]:/", name), f"unsafe source path: {name}")
     name = name.replace("\\", "/")
-    require(not name.startswith("//") and ":" not in name, f"unsafe path: {name}")
+    require(not name.startswith("//") and (source_member or ":" not in name), f"unsafe path: {name}")
     parts = name.lstrip("/").rstrip("/").split("/")
     require(all(p not in ("", ".", "..") for p in parts), f"unsafe path: {name}")
     lower = "/" + "/".join(parts).casefold() + "/"
@@ -368,6 +373,11 @@ def verify_file(path: Path, row: dict) -> None:
 
 
 def fat_volume(image: Path) -> str | None:
+    size = image.stat().st_size
+    # FreeDOS's checked-in boot records are source, not volume images. Their
+    # BPBs may still contain placeholders awaiting the filesystem installer.
+    if size <= 1024:
+        return None
     with image.open("rb") as stream:
         boot = stream.read(512)
         if len(boot) != 512 or boot[510:] != b"\x55\xaa":
@@ -383,6 +393,12 @@ def fat_volume(image: Path) -> str | None:
             offset = 0
     require(len(boot) == 512 and struct.unpack_from("<H", boot, 11)[0] == 512
             and boot[13] in (1, 2, 4, 8, 16, 32, 64, 128), "invalid FAT BPB")
+    reserved = struct.unpack_from("<H", boot, 14)[0]
+    fat = struct.unpack_from("<H", boot, 22)[0] or struct.unpack_from("<I", boot, 36)[0]
+    sectors = struct.unpack_from("<H", boot, 19)[0] or struct.unpack_from("<I", boot, 32)[0]
+    available = size - offset
+    if not ((sectors and available >= sectors * 512) or available > (reserved + fat) * 512):
+        return None
     return str(image) + (f"@@{offset}" if offset else "")
 
 
@@ -423,11 +439,20 @@ class PayloadAudit:
             require(data.get("schema_version") == 1 and isinstance(data.get("keys"), list),
                     "invalid public test-key allowlist")
             for row in data["keys"]:
-                require(isinstance(row, dict) and all(isinstance(row.get(k), str)
-                        and SHA256.fullmatch(row[k]) for k in ("archive_sha256", "member_sha256"))
-                        and isinstance(row.get("member"), str) and safe_name(row["member"]) == row["member"]
+                require(isinstance(row, dict) and isinstance(row.get("member_sha256"), str)
+                        and SHA256.fullmatch(row["member_sha256"])
                         and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip()),
                         "invalid public test-key allowlist row")
+                if "repository_path" in row:
+                    require("archive_sha256" not in row and "member" not in row
+                            and isinstance(row["repository_path"], str)
+                            and safe_name(row["repository_path"], source_member=True) == row["repository_path"],
+                            "invalid repository test-key allowlist row")
+                else:
+                    require(isinstance(row.get("archive_sha256"), str) and SHA256.fullmatch(row["archive_sha256"])
+                            and isinstance(row.get("member"), str)
+                            and safe_name(row["member"], source_member=True) == row["member"],
+                            "invalid upstream test-key allowlist row")
                 self.public_test_keys.append(row)
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
@@ -446,9 +471,10 @@ class PayloadAudit:
                 f"private GnuPG key file: {name}")
 
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
-             scan: bool = True, where: str = "", container_sha: str | None = None) -> None:
+             scan: bool = True, where: str = "", container_sha: str | None = None, *,
+             repository_path: str | None = None, repository_tree: bool = False) -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
-        name = safe_name(name)
+        name = safe_name(name, source_member=not scan and depth > 0)
         self.key_path(name)
         base = PurePosixPath(name).name.upper()
         if scan:
@@ -464,8 +490,10 @@ class PayloadAudit:
         else:
             sha, kinds = digest_scan(path, source=True)
             if kinds == {"private key"}:
-                row = next((r for r in self.public_test_keys if r["member"] == name
-                            and r["member_sha256"] == sha and r["archive_sha256"] == container_sha), None)
+                row = next((r for r in self.public_test_keys if r["member_sha256"] == sha and
+                            (("repository_path" in r and r["repository_path"] == repository_path)
+                             or ("archive_sha256" in r and r["member"] == name
+                                 and r["archive_sha256"] == container_sha))), None)
                 if row is not None:
                     self.allowlist_hits.append(dict(row, path=where + name))
                     kinds.clear()
@@ -481,14 +509,13 @@ class PayloadAudit:
             require(sha not in self.private_digests[size] or sha in self.free,
                     f"private payload content: {name}")
         inner = where + name + ":"
-        if fat_volume(path) is not None:
-            self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
-        elif zipfile.is_zipfile(path):
+        # Detect containers before interpreting incidental bytes as a FAT BPB.
+        if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
                 names = set()
                 for entry in archive.infolist():
-                    self.key_path(safe_name(entry.filename))
-                    child = safe_name(entry.filename).casefold()
+                    self.key_path(safe_name(entry.filename, source_member=not scan))
+                    child = safe_name(entry.filename, source_member=not scan).casefold()
                     require(child not in names, "duplicate archive member")
                     names.add(child)
                     require(not stat.S_ISLNK(entry.external_attr >> 16), "archive symlink refused")
@@ -503,7 +530,7 @@ class PayloadAudit:
                     child = entry.name.removeprefix("./")
                     if child in ("", ".") and entry.isdir():
                         continue
-                    safe_name(child)
+                    safe_name(child, source_member=not scan)
                     self.key_path(child)
                     require(child not in names, "duplicate tar member")
                     names.add(child)
@@ -514,11 +541,16 @@ class PayloadAudit:
                             str(PurePosixPath(child).parent) if entry.issym() else "", entry.linkname))
                         require(not target.startswith(("/", "../")) and target != "..",
                                 "unsafe source tar link")
-                        safe_name(target)
+                        safe_name(target, source_member=not scan)
                         self.key_path(target)
                     elif entry.isfile():
                         with archive.extractfile(entry) as source:
-                            self.member(source, child, scratch, depth + 1, scan, inner, sha)
+                            # Repository identity belongs only to direct members
+                            # of the verified CIUKIOS source tree, never arbitrary
+                            # nested upstream archives with a copied path.
+                            repo = child[len("ciukios/"):] if repository_tree and child.startswith("ciukios/") else None
+                            self.member(source, child, scratch, depth + 1, scan, inner, sha,
+                                        repository_path=repo)
         else:
             # Tracked public inputs also contain single-file compressed data
             # (GeoJSON and upstream patches), not just tarballs. Audit their
@@ -539,14 +571,17 @@ class PayloadAudit:
                     raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
             elif magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or magic[257:262] == b"ustar":
                 raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
+            elif fat_volume(path) is not None:
+                self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
 
     def member(self, source, name: str, scratch: Path, depth: int,
-               scan: bool = True, where: str = "", container_sha: str | None = None) -> None:
+               scan: bool = True, where: str = "", container_sha: str | None = None, *,
+               repository_path: str | None = None) -> None:
         with tempfile.TemporaryDirectory(dir=scratch, prefix="member-") as temporary:
             path = Path(temporary) / "payload"
             with path.open("wb") as dest:
                 shutil.copyfileobj(source, dest, 1024 * 1024)
-            self.file(path, name, scratch, depth, scan, where, container_sha)
+            self.file(path, name, scratch, depth, scan, where, container_sha, repository_path=repository_path)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
             depth: int = 0, scan: bool = True, where: str = "") -> dict[str, dict]:
@@ -801,7 +836,8 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
         verify_file(path, expected[name])
         # Sources retain the unconditional GnuPG path/private-key-block guard;
         # installed-byte logs and host-path checks do not apply to source text.
-        audit.file(path, name, scratch, scan=not name.startswith("sources/"))
+        audit.file(path, name, scratch, scan=not name.startswith("sources/"),
+                   repository_tree=name == ("sources/" + config["source_tree"].get("archive", "CIUKIOS.TXZ")).casefold())
     boot = found[safe_name(cd["boot_image"]["iso_path"]).casefold()]
     audit.fat(boot, scratch, cd["boot_image"]["files"])
     # Enforce the component catalogue recorded at the built commit for both media.
