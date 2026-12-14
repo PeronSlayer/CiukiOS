@@ -210,6 +210,20 @@ class TesterLogs(unittest.TestCase):
                                     env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_isosata_unassigned_ports_survive_the_filter(self):
+        lines = [
+            "[ata] pci=15ad:07e0 bus=0 device=16 function=0 port=29 present=1 reason=channel_capacity limit=8",
+            "[ata] pci=15ad:07e0 bus=0 device=16 function=0 port=28 present=0 reason=channel_capacity limit=8",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-isosata-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     # fx-irqchain round 3: the records the shared-IRQ-chain work writes. The
     # schema is an allow-list, so a record of a format it does not declare
     # is stripped from the testers' bundles (the trial's analysers would

@@ -3011,7 +3011,7 @@ static int ata_bind_resources(struct ata_channel *c, unsigned index)
             if(!ata_addin_match(p) && !sata) continue;
             unsigned n=sata ? sata_native_channels(p) : ata_addin_channels(p);
             if(index>=slot && index<slot+n) {
-                if(slot+n>ATA_CHANNELS) return -FS_EOPNOTSUPP;
+                if(!sata && slot+n>ATA_CHANNELS) return -FS_EOPNOTSUPP;
                 selected=p;local=index-slot;break;
             }
             slot+=n;

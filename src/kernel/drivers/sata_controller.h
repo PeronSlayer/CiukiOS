@@ -37,7 +37,7 @@ struct sata_host {
     void *ctx;
     uint32_t bar_bytes[6], required[6];
     uint32_t implemented;
-    unsigned ports; /* actual AHCI CAP.NP, table count on other transports */
+    unsigned ports; /* AHCI max(CAP.NP+1, highest PI bit+1), otherwise table count */
     uint32_t irq_pending, hotplug_pending;
     bool configured, failed;
 };
@@ -97,6 +97,8 @@ bool sata_port_stop(struct sata_port *);
 struct ata_channel;
 struct ata_device;
 bool sata_native_match(const struct pci_func *);
+/* Prepare every AHCI host before counting/binding its channel ordinals.
+ * The native owner maps them to physical PI ports, present links first. */
 unsigned sata_native_channels(const struct pci_func *);
 void sata_native_prepare(const struct pci_func *, unsigned first_channel);
 int sata_native_bind(struct ata_channel *, const struct pci_func *, unsigned);

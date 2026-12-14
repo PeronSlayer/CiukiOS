@@ -16,6 +16,8 @@ static bool route=true,stop_ok=true,read_fail,write_fail,flush_fail,raid_member,
 enum {FAIL_HSM,FAIL_MEDIA,FAIL_TIMEOUT,FAIL_ABRT,FAIL_ATA_BUS};
 static unsigned fail_kind,fail_times=UINT32_MAX,thaws,spd_downs,recover_fail,identify_changed;
 static bool spd_ok,generic_test;
+static unsigned generic_ports=6,capacity_logs;
+static uint32_t generic_pi=63,capacity_ports,capacity_present;
 /* fx-ataerr round 2: a bad sector (only commands that contain it fail; a
  * media error names it in the result taskfile), and the blk layer's
  * partial-completion and read-ahead seams as the request engine provides them. */
@@ -23,7 +25,7 @@ static bool bad_set,failfast_now,partial_called;static uint64_t bad_lba;static u
 void blk_request_partial(uint32_t sectors) {partial_called=true;partial_reported=sectors;}
 bool blk_request_failfast(void) {return failfast_now;}
 static uint32_t cfgaddr,flags=0x200,generation_counter;static uint64_t ticks;
-static uint8_t config[256],mapped[4096];
+static uint8_t config[256],mapped[8192];
 static struct resource resources[64];
 static struct {void *ptr;uint32_t phys,pages;} runs[32];
 static unsigned runs_count;
@@ -60,8 +62,17 @@ void kwait_wake_all(struct kwait *w) {(void)w;}
 uint64_t deadline_after_ms(uint32_t ms) {return ticks+ms;}
 void task_sleep_ms(uint32_t ms) {CHECK(flags==0x200);ticks+=ms;}
 int udelay(uint32_t us) {(void)us;return 0;}
-void klog(const char *fmt,...) {(void)fmt;}
-uint32_t pci_bar_bytes(const struct pci_func *pci,unsigned b) {(void)pci;return compat_test ? (b==4 ? 16 : 0) : (b==5 ? 4096 : 0);}
+void klog(const char *fmt,...)
+{
+    char line[256];va_list ap;va_start(ap,fmt);vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
+    if(!strstr(line,"reason=channel_capacity"))return;
+    unsigned port=32,present=2;const char *field=strstr(line," port=");
+    CHECK(field && sscanf(field," port=%u present=%u",&port,&present)==2 && port<32 && present<=1);
+    if(port>=32)return;
+    CHECK(!(capacity_ports&(1u<<port)));capacity_logs++;capacity_ports|=1u<<port;
+    if(present)capacity_present|=1u<<port;
+}
+uint32_t pci_bar_bytes(const struct pci_func *pci,unsigned b) {(void)pci;return compat_test ? (b==4 ? 16 : 0) : (b==5 ? generic_ports>30 ? 8192 : 4096 : 0);}
 bool pci_irq_routed(const struct pci_func *p) {(void)p;return route;}
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
 {
@@ -72,8 +83,8 @@ const struct resource *registry_get(unsigned n) {CHECK(n<claims_count);return &r
 int registry_activate(int h,gen_t gen) {CHECK(resources[h].generation==gen);resources[h].state=RS_ACTIVE;activations++;return 0;}
 int registry_quarantine(int h,gen_t gen) {CHECK(resources[h].generation==gen);resources[h].state=RS_QUARANTINED;return 0;}
 bool registry_valid(int h,gen_t gen) {return h>=0 && (unsigned)h<claims_count && resources[h].generation==gen && resources[h].state==RS_ACTIVE;}
-void *vmm_map_mmio(uint32_t p,uint32_t n,bool uncached) {CHECK(claims_count>=2 && p==0xf0000000 && n==4096 && uncached);return mapped;}
-void vmm_revoke_mmio(void *p,uint32_t n) {CHECK(p==mapped && n==4096);unmaps++;}
+void *vmm_map_mmio(uint32_t p,uint32_t n,bool uncached) {CHECK(claims_count>=2 && p==0xf0000000 && n==(generic_ports>30 ? 8192u : 4096u) && uncached);return mapped;}
+void vmm_revoke_mmio(void *p,uint32_t n) {CHECK(p==mapped && n==(generic_ports>30 ? 8192u : 4096u));unmaps++;}
 int irq_chain_add(unsigned irq,irq_chain_handler_t handler,const char *owner)
 {CHECK(irq==11 && handler && owner && activations==claims_count);return 0;}
 int irq_chain_remove(unsigned irq,irq_chain_handler_t handler,const char *owner) {CHECK(irq==11 && handler && owner);return 0;}
@@ -107,8 +118,8 @@ void pic_mask(unsigned irq) {CHECK(irq==14 || irq==15);}
 const struct sata_id *sata_match(const struct pci_func *p)
 {return p && p->class_code==1 && p->subclass==6 && p->prog_if==1 ? &generic : p && p->vendor==0x1095 ? &chip : NULL;}
 int sata_host_plan(struct sata_host *h,const struct pci_func *p,const uint32_t sizes[6],const struct sata_io *io,void *ctx)
-{*h=(struct sata_host){.pci=p,.id=generic_test ? &generic : compat_test ? &ich : &chip,.io=io,.ctx=ctx,.implemented=generic_test ? 63u : 3u,.ports=generic_test ? 32u : 2u};memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));h->required[compat_test ? 4 : 5]=compat_test ? 16 : 4096;return 0;}
-int sata_host_configure(struct sata_host *h) {CHECK(claims_count==(compat_test ? 7u : 2u) && !commands);if(generic_test)h->ports=6;h->configured=true;return 0;}
+{*h=(struct sata_host){.pci=p,.id=generic_test ? &generic : compat_test ? &ich : &chip,.io=io,.ctx=ctx,.implemented=generic_test ? generic_pi : 3u,.ports=generic_test ? 32u : 2u};memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));h->required[compat_test ? 4 : 5]=compat_test ? 16 : 4096;return 0;}
+int sata_host_configure(struct sata_host *h) {CHECK(claims_count==(compat_test ? 7u : 2u) && !commands);if(generic_test)h->ports=generic_ports;h->configured=true;return 0;}
 int sata_port_layout(struct sata_port *p,struct sata_host *h,unsigned n) {
     *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=15,.pata=packet_test};
     if(compat_test) {p->tf[0]=(struct sata_reg){SATA_LEGACY,n ? 0x170 : 0x1f0};p->control=(struct sata_reg){SATA_LEGACY,n ? 0x376 : 0x3f6};}
@@ -209,6 +220,8 @@ static void clear_test(void)
     sata_legacy_hosts[0]=sata_legacy_hosts[1]=NULL;legacy_handlers[0]=legacy_handlers[1]=NULL;
     for(unsigned i=0;i<runs_count;i++)free(runs[i].ptr);
     runs_count=claims_count=activations=pins_count=stops=commands=reads=writes=flushes=recoveries=unmaps=0;
+    generic_ports=6;generic_pi=63;capacity_logs=0;capacity_ports=capacity_present=0;
+    memset(mapped,0,sizeof(mapped));
     route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=generic_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
     fail_kind=FAIL_HSM;fail_times=UINT32_MAX;thaws=spd_downs=recover_fail=identify_changed=set_modes=0;spd_ok=false;
     bad_set=failfast_now=partial_called=false;bad_lba=0;partial_reported=0;
@@ -330,19 +343,80 @@ static void sata_eh_round2(void)
     printf("%s fx-ataerr round 2 native SATA: result-taskfile LBA in the sense, partial completion across commands, read-ahead not retried, failed reset (4 tries, link speed down, give up) told from a swapped drive (ENODEV, one more chance)\n",
            failures==before ? "PASS" : "FAIL");
 }
+static void ahci_inventory_cases(void)
+{
+    const uint32_t attached[]={1u<<29,(1u<<2)|(1u<<7)|(1u<<10)|(1u<<15)|(1u<<22)|(1u<<29),
+        1u|(1u<<2)|(1u<<7)|(1u<<10)|(1u<<15)|(1u<<22)|(1u<<29)};
+    const unsigned expected[][6]={{29,0,1,2,3,4},{2,7,10,15,22,29},{0,2,7,10,15,22}};
+    unsigned before=failures;
+    for(unsigned test=0;test<3;test++) {
+        clear_test();generic_test=true;generic_ports=30;generic_pi=(1u<<30)-1;
+        struct pci_func pci={.vendor=0x15ad,.device=0x07e0,.class_code=1,.subclass=6,.prog_if=1,
+            .command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
+        for(unsigned p=0;p<30;p++)if(attached[test]&(1u<<p))fs_wr32(mapped+0x128+0x80*p,0x123);
+        /* DET=1 and DET=4 must not displace a present high-numbered disk. */
+        if(test==0) {fs_wr32(mapped+0x128,0x121);fs_wr32(mapped+0x1a8,0x124);}
+        sata_native_prepare(&pci,2);
+        CHECK(sata_native_channels(&pci)==6 && stops==30 && !pins_count && !commands);
+        uint32_t assigned=0;
+        for(unsigned i=0;i<6;i++)assigned|=1u<<expected[test][i];
+        CHECK(capacity_logs==24 && capacity_ports==(generic_pi&~assigned));
+        CHECK(capacity_present==(attached[test]&~assigned));
+        /* The discovery snapshot stays fixed, even if a link changes before
+         * channel binding or prepare is called again. */
+        memset(mapped,0,sizeof(mapped));sata_native_prepare(&pci,2);
+        CHECK(stops==30 && capacity_logs==24 && sata_native_channels(&pci)==6);
+        struct ata_channel c[6];uint8_t data[512]={0};
+        for(unsigned i=0;i<6;i++) {
+            memset(&c[i],0,sizeof(c[i]));c[i].index=2+i;
+            for(unsigned u=0;u<2;u++){c[i].devices[u].channel=&c[i];c[i].devices[u].unit=u;}
+            CHECK(sata_native_bind(&c[i],&pci,i)==1);
+            CHECK(c[i].chipset.channel==expected[test][i] && c[i].sata==&sata_hosts->ports[expected[test][i]]);
+            CHECK(c[i].devices[0].identified && c[i].devices[0].block.capacity==4096);
+            CHECK(!c[i].devices[0].block.write(&c[i].devices[0].block,0,1,data));
+            CHECK(!c[i].devices[0].block.flush(&c[i].devices[0].block));
+        }
+        struct ata_channel extra={.index=7};
+        CHECK(sata_native_bind(&extra,&pci,6)==-FS_EINVAL && !extra.sata);
+        CHECK(!sata_hosts->failed);
+    }
+    /* No free channels still produces one diagnostic per implemented port,
+     * with no DMA buffers or device commands. */
+    clear_test();generic_test=true;generic_ports=30;generic_pi=(1u<<30)-1;
+    struct pci_func pci={.vendor=0x15ad,.device=0x07e0,.class_code=1,.subclass=6,.prog_if=1,
+        .command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
+    sata_native_prepare(&pci,ATA_CHANNELS);
+    CHECK(!sata_native_channels(&pci) && capacity_logs==30 && capacity_ports==generic_pi);
+    CHECK(stops==30 && !commands && !pins_count && !sata_hosts->failed);
+    /* A sparse PI uses only implemented ports, including port 31. */
+    clear_test();generic_test=true;generic_ports=32;generic_pi=(1u<<1)|(1u<<20)|(1u<<31);
+    fs_wr32(mapped+0x128+0x80*31,3);sata_native_prepare(&pci,2);
+    CHECK(sata_native_channels(&pci)==3 && stops==3 && !capacity_logs);
+    const unsigned sparse[]={31,1,20};struct ata_channel sparse_channels[3];
+    for(unsigned i=0;i<3;i++) {
+        struct ata_channel *c=&sparse_channels[i];memset(c,0,sizeof(*c));c->index=2+i;
+        for(unsigned u=0;u<2;u++){c->devices[u].channel=c;c->devices[u].unit=u;}
+        CHECK(sata_native_bind(c,&pci,i)==1 && c->chipset.channel==sparse[i]);
+    }
+    printf("%s AHCI inventory: VMware 30 ports, one/six/seven disks, stable present-first mapping, every omitted port logged, sparse PI\n",
+        failures==before ? "PASS" : "FAIL");
+}
 int main(void)
 {
     struct ata_channel c;struct pci_func pci;uint8_t data[32*512];
     clear_test();generic_test=true;
     pci=(struct pci_func){.vendor=0x8086,.device=0x2922,.class_code=1,.subclass=6,.prog_if=1,
         .command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
+    fs_wr32(mapped+0x128+0x80*5,3);
     CHECK(sata_native_channels(&pci)==32);sata_native_prepare(&pci,2);
     CHECK(sata_native_channels(&pci)==6 && stops==6 && !commands && !pins_count);
-    memset(&c,0,sizeof(c));c.index=7;
+    CHECK(!capacity_logs);
+    memset(&c,0,sizeof(c));c.index=2;
     for(unsigned u=0;u<2;u++){c.devices[u].channel=&c;c.devices[u].unit=u;}
-    CHECK(sata_native_bind(&c,&pci,5)==1 && c.chipset.channel==5 && c.devices[0].identified);
+    CHECK(sata_native_bind(&c,&pci,0)==1 && c.chipset.channel==5 && c.devices[0].identified);
     CHECK(!c.devices[0].block.write(&c.devices[0].block,0,1,data) && !c.devices[0].block.flush(&c.devices[0].block));
-    puts("PASS generic AHCI native owner: CAP discovery before channel assignment, all six ports stopped, port 5 read/write/flush");
+    puts("PASS q35 AHCI native owner: PI discovery before channel assignment, all six ports stopped, physical port 5 read/write/flush");
+    ahci_inventory_cases();
     clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
     CHECK(d->identified && d->raid_checked && !d->raid_member && !d->write_commands && !writes && !flushes);
     CHECK(d->block.queue==&c.requests && d->dma_enabled && d->block.capacity==4096 && blkdev_durable(&d->block));

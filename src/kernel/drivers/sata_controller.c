@@ -269,11 +269,12 @@ int sata_host_configure(struct sata_host *h)
     }
     case SATA_AHCI: {
         uint32_t cap=rd(h,5,0,4),pi=rd(h,5,0x0c,4);
-        if(cap==UINT32_MAX || pi==UINT32_MAX)return -FS_EIO;
-        if(h->id==&generic_ahci) {
-            h->ports=(cap&31)+1;
-            if(h->bar_bytes[5]<0x100+0x80*h->ports) return -FS_EINVAL;
-        }
+        if(cap==UINT32_MAX)return -FS_EIO;
+        /* Linux v6.12 ahci.c ahci_init_one: CAP.NP and the highest PI
+         * bit both describe the register extent; PI need not be dense. */
+        h->ports=(cap&31)+1;
+        for(unsigned i=h->ports;i<32;i++)if(pi&(1u<<i))h->ports=i+1;
+        if(h->bar_bytes[5]<0x100+0x80*h->ports) return -FS_EINVAL;
         /* Preserve firmware capability/port map across the HBA reset. */
         wr(h,5,4,4,rd(h,5,4,4)|0x80000000u);
         wr(h,5,4,4,rd(h,5,4,4)|1);
@@ -283,7 +284,15 @@ int sata_host_configure(struct sata_host *h)
         if(rd(h,5,0,4)!=cap)wr(h,5,0,4,cap);
         if(rd(h,5,0x0c,4)!=pi)wr(h,5,0x0c,4,pi);
         if(!pi) {pi=UINT32_MAX>>(31-(cap&31));wr(h,5,0x0c,4,pi);}
-        h->implemented=pi&(UINT32_MAX>>(32-h->ports));
+        h->implemented=pi;
+        /* Linux v6.12 ahci_pci_tbl assigns these two newly accepted IDs
+         * to board_ahci_pcs_quirk. ahci_intel_pcs_quirk enables PI in the
+         * PCI PCS_6 word, preserving all firmware bits; no vendor-wide
+         * quirk is applied to other generic AHCI matches. */
+        if(h->pci->vendor==0x8086 && (h->pci->device==0x2922 || h->pci->device==0x2829)) {
+            unsigned pcs=rd(h,SATA_CONFIG,0x92,2);
+            if((pcs&pi)!=pi)wr(h,SATA_CONFIG,0x92,2,pcs|pi);
+        }
         wr(h,5,8,4,rd(h,5,8,4));
         break;
     }

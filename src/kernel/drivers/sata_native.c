@@ -23,14 +23,16 @@ struct sata_native_host {
     struct sata_native_host *next;
     struct sata_host host;
     struct kmutex mutex;
-    struct sata_native_port ports[32]; /* AHCI permits 32 ports (CAP.NP). */
+    struct sata_native_port ports[32]; /* AHCI physical port numbers. */
+    uint8_t channel_ports[ATA_CHANNELS];
+    unsigned channel_count;
     volatile uint8_t *mapped[6];
     int claims[11];
     gen_t generations[11];
     const char *owner;
     unsigned claim_count, irq;
     uint32_t irq_lines,legacy_lines,attached_lines;
-    bool failed, fenced, owned;
+    bool failed, fenced, owned, channel_map_ready;
 };
 static struct sata_native_host *sata_hosts;
 static struct sata_native_host *sata_legacy_hosts[2];
@@ -42,7 +44,7 @@ unsigned sata_native_channels(const struct pci_func *p)
     const struct sata_id *id=sata_match(p);
     if(!id)return 0;
     for(struct sata_native_host *n=sata_hosts;n;n=n->next)
-        if(n->host.pci==p && !n->failed)return n->host.ports;
+        if(n->host.pci==p && n->channel_map_ready)return n->channel_count;
     return id->ports;
 }
 const char *sata_native_driver(const struct ata_channel *c)
@@ -221,14 +223,29 @@ static struct sata_native_host *host_get(unsigned first,const struct pci_func *p
     if(e) {quarantine(n);return n;}
     return n;
 }
-/* Generic AHCI has no device-table port count. Own/map/configure it before
- * assigning ATA channels, using its real CAP.NP rather than a guessed cap.
- * Existing chip-specific discovery stays unchanged. */
+/* Own/configure AHCI before assigning channels. Lead decision 3: present
+ * implemented ports first, then empty implemented ports, in physical order.
+ * Keep this probe-time map stable through subsequent link changes. */
 void sata_native_prepare(const struct pci_func *pci,unsigned first)
 {
     const struct sata_id *id=sata_match(pci);
-    if(!id || id->kind!=SATA_AHCI || id->vendor)return;
-    if(first<ATA_CHANNELS)(void)host_get(first,pci);
+    if(!id || id->kind!=SATA_AHCI)return;
+    struct sata_native_host *n=host_get(first,pci);
+    if(!n || n->channel_map_ready)return;
+    n->channel_map_ready=true;
+    if(n->failed)return;
+    uint32_t present=0;
+    for(unsigned i=0;i<n->host.ports;i++)if(n->host.implemented&(1u<<i)) {
+        unsigned ssts=native_read(n,5,0x128+0x80*i,4);
+        if((ssts&15)==3)present|=1u<<i;
+    }
+    unsigned available=first<ATA_CHANNELS ? ATA_CHANNELS-first : 0;
+    for(unsigned pass=0;pass<2;pass++)for(unsigned i=0;i<n->host.ports;i++) {
+        if(!(n->host.implemented&(1u<<i)) || !!(present&(1u<<i))!=(pass==0))continue;
+        if(n->channel_count<available)n->channel_ports[n->channel_count++]=(uint8_t)i;
+        else klog("[ata] pci=%04x:%04x bus=%u device=%u function=%u port=%u present=%u reason=channel_capacity limit=%u",
+            pci->vendor,pci->device,pci->bus,pci->dev,pci->fn,i,!!(present&(1u<<i)),ATA_CHANNELS);
+    }
 }
 static int buffers(struct sata_native_port *p,gen_t generation)
 {
@@ -649,7 +666,12 @@ static int optical_handoff(struct sata_native_port *p)
 int sata_native_bind(struct ata_channel *c,const struct pci_func *pci,unsigned number)
 {
     struct sata_native_host *n=host_get(c->index,pci);
-    if(!n || n->failed || number>=n->host.ports)return -FS_EIO;
+    if(!n || n->failed)return -FS_EIO;
+    if(n->host.id->kind==SATA_AHCI) {
+        if(!n->channel_map_ready || number>=n->channel_count)return -FS_EINVAL;
+        number=n->channel_ports[number];
+    }
+    if(number>=n->host.ports)return -FS_EINVAL;
     struct sata_native_port *p=&n->ports[number];
     if(p->channel)return -FS_EBUSY;
     p->owner=n;p->channel=c;c->sata=p;c->pci=pci;c->native=true;c->chipset.channel=number;c->irq=port_irq_line(n,number);

@@ -141,7 +141,7 @@ The full command/result table and remaining lead qualification are in
 LSan/H1 execution, canonical builds and guest/hardware evidence remain with
 the lead.
 
-## Decision needed: generic AHCI port inventory
+## Round 2 inventory finding (resolved by lead decision 3)
 
 The generic match alone does not close the directive's VMware/later-PC
 coverage when a controller advertises more ports than the existing inventory
@@ -165,3 +165,61 @@ taskfile fallback added. The directive's constraint against capping or
 deferring features prevents choosing such a policy without a lead decision.
 Full wide-port generic-AHCI acceptance remains open; the four reviewed
 recovery/flush/translation fixes are independently implemented and tested.
+
+## Round 3 research and implementation decision
+
+Lead decision 3 supplies the inventory policy: assign present implemented
+AHCI ports first, in physical port order, then other implemented ports until
+the existing channels are occupied. Log every implemented port left without
+a channel. The map is fixed at probe time; a later link change cannot move
+an installed disk to another channel. Assigned empty ports retain their
+existing hotplug path. This resolves the preceding decision request without
+changing the public slot inventory.
+
+Primary sources checked before implementation:
+
+- [Linux v6.12 drivers/ata/ahci.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/ahci.c),
+  `ahci_init_one`: port extent uses both CAP.NP and the highest PI bit;
+  unimplemented ports are dummy ports. `ahci_pci_tbl` assigns `8086:2829`
+  and `8086:2922` to `board_ahci_pcs_quirk`. `ahci_intel_pcs_quirk`
+  reads a PCI word at PCS_6 and ORs the implemented-port map only when
+  enable bits are missing, preserving other bits.
+- [Linux v6.12 drivers/ata/ahci.h](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/ahci.h):
+  HOST_PORTS_IMPL is `0x0c`, PORT_SCR_STAT is `0x28` within each port,
+  and PCS_6 is PCI offset `0x92`.
+- [Linux v6.12 drivers/ata/libahci.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/libahci.c),
+  `ahci_save_initial_config`: PI is the implemented-port bitmap, including
+  sparse layouts. AHCI port registers start at `0x100`, stride `0x80`.
+
+Repository comparison: Round 2 uses CAP.NP alone to size generic AHCI,
+masks PI to that extent, and reserves one ATA channel per possible port.
+Consequently the ATA binding rejects a 30-port HBA even with one disk.
+The generic match also loses the two reviewed Intel board assignments.
+
+Decision: retain every PI bit and validate its register extent against BAR5;
+snapshot PxSSTS.DET after controller configuration and ownership, and map
+DET=3 ports before empty implemented ports. Keep the physical port number
+in the native transport and disk identity. Apply Linux's PCS word operation
+to exactly the two newly reviewed Intel IDs, before sampling link presence;
+other controller quirk paths retain their existing behavior. No generic
+taskfile fallback or new panic path is introduced.
+
+Round 3 host evidence: the register model checks the two PCS assignments,
+word access, preserved bits, idempotence and exclusion of other IDs. The
+native-owner model covers a 30-port VMware HBA with one, six and seven disks,
+q35's six ports with I/O on physical port 5, sparse PI through port 31,
+stable mapping after a link change and a diagnostic for every omitted port.
+The independent ATA resource harness checks that a wider reported inventory
+does not reject the whole controller. All three new regression groups were
+also compiled against their respective `eaf13484e` drivers: each exits 1 with
+the expected failures and no sanitizer errors; current drivers pass.
+
+Libdisk, libsetup, ATA/SATA, storage, production conversion/mount/boot binding,
+four loader suites and all 21 log-collection tests pass under ASan/UBSan
+with the explicit sandbox LSan exception. The regenerated schema passes
+`gen_log_schema.py --check`, and unassigned-port diagnostics survive the
+production collection filter. Canonical i686 compilation and target `nm`
+checks pass. No public ABI/SDK header changed; the API reference check passes.
+Full commands/results and lead LSan/H1 and guest/hardware reruns are in
+`build/codex/isosata-report.md`. These models do not qualify a real VMware
+controller or a shipping image; that evidence remains with the lead.
