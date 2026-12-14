@@ -1,0 +1,11 @@
+CiukiOS FAT resize/move utility: fatresz
+
+This separate native executable is distributed under GPL-3.0-or-later.
+It incorporates GNU parted 3.6's FAT engine and the existing CiukiOS port.
+The upstream copyright, archive checksum, port changes and full licence are
+in third_party/parted-fatresize/{NOTICE,PORTING.md,COPYING}.
+
+Corresponding source: apps/fatresz/, third_party/parted-fatresize/, the public
+block-job ABI in src/kernel/include/ciuki/abi.h, and the build/install scripts
+in apps/desktop/build_desktop.py and scripts/build_image.py, all included in
+the Setup CD's SOURCES/CIUKIOS.TXZ. VMM.ELF is a separate GPL-2.0-only kernel.

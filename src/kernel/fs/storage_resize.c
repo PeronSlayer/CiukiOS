@@ -8,7 +8,8 @@
  * Online (storage_resize_locked, partition-editor lease, namespace lock held
  * on entry): a data volume is taken offline (vfs_detach_locked: no open
  * file, directory, pagefile or transaction; clean unmount), resized by the
- * GNU parted 3.6 resizer through fs/fatresize.c with only its drive reserved,
+ * independent /System/fatresz utility through the kernel's journaled block
+ * transaction (fs/fatresize.c), with only its drive reserved,
  * and published again under the same letter. The system volume and a busy
  * volume answer EBUSY with CIUKI_RESIZE_RESTART: SCHEDULE runs them at the
  * next start, as Windows 98 runs ScanDisk on a locked drive.

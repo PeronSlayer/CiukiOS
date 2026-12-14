@@ -1,8 +1,7 @@
-/* Private seam between the CiukiOS resize glue (fs/fatresize.c, kernel or
- * host headers) and the libparted side (fatresize/ped_shim.c plus the
+/* Private seam inside the independent FAT utility and the libparted side (fatresize/ped_shim.c plus the
  * vendored resizer, built with the freestanding headers of fatresize/libc).
  * Only fixed-width types cross it.
- * SPDX-License-Identifier: GPL-2.0-only */
+ * SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef CIUKI_FATRESIZE_BRIDGE_H
 #define CIUKI_FATRESIZE_BRIDGE_H
 #include <stdbool.h>

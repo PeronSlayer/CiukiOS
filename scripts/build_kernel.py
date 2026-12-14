@@ -1296,16 +1296,7 @@ def main(argv: list[str] | None = None) -> int:
         o = OBJ / ("bearssl_" + c.stem + ".o")
         run(["clang", *CFLAGS, *bear_recipe["flags"](), *bear_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
-    # fx-diskresize: GNU parted 3.6's FAT resizer and its libparted subset,
-    # one object exporting only the frp_* seam (fs/fatresize/bridge.h): the
-    # vendored names (fat_open, fat_create, ...) never meet the kernel's FAT.
-    resize_recipe = runpy.run_path(str(SRC / "fs/fatresize/build.py"))
-    resize_objs = []
-    for c in resize_recipe["sources"]():
-        o = OBJ / ("fatresize_" + c.stem + ".o")
-        run(["clang", *CFLAGS, *resize_recipe["flags"](), *resize_recipe["includes"](), "-c", str(c), "-o", str(o)])
-        resize_objs.append(o)
-    objs.append(resize_recipe["combine"](run, resize_objs, OBJ / "fatresize_parted.o"))
+    # fx-isoresize: the independent fatresz executable is built with apps.
     # fx-agpport: the Linux v6.1.100 agpgart core, its chipset backends and
     # drm_agpsupport.c, unmodified, over drivers/agp/linux_port.c; one object
     # exporting only the ciuki_agp_* seam. The platform is drivers/agpgart.c.
@@ -1574,6 +1565,11 @@ def main(argv: list[str] | None = None) -> int:
                                "probes_f3_probes_video": 2, "probes_f3_probes_audio_state": 3,
                                "probes_f3_probes_dpmi": 4,
                                "probes_f3_probes_workloads": 5}.get(obj.stem, -1))
+    # fx-isoresize: fail closed if a resizer library object re-enters this link.
+    forbidden_resize = {n for n in kernel_defined_symbols(objs)
+                        if n.startswith(("frp_", "ped_")) or n == "ciuki_fat32_reserved_sectors"}
+    if forbidden_resize or any("fatresize_parted" in o.name for o in objs):
+        raise SystemExit(f"GPL-3 FAT engine in kernel inputs: {sorted(forbidden_resize)}")
     run(["ld.lld", "-m", "elf_i386", "-T", str(SRC / "linker.ld"), "--no-undefined",
          "-Map", str(OUT / "VMM.map"), "-o", str(elf), *map(str, objs)])
     audit_boot_memory(elf)

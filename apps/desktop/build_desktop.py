@@ -82,7 +82,7 @@ PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "di
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
 SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "printconn.c", "printconn_exec.c", "resources.c", "pccard.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
-OUTPUTS = {*PROGRAMS, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
+OUTPUTS = {*PROGRAMS, "fatresz", "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
 
 
 def module(name, path):
@@ -97,7 +97,7 @@ def digest(path):
 
 
 def inputs():
-    files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
+    files = [p for directory in (ROOT / "apps/fatresz", ROOT / "third_party/parted-fatresize", ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
                                  ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
                                  ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "apps/areatest", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "third_party/ijg-wallpaper", ROOT / "third_party/zlib-wallpaper", ROOT / "assets/fonts/native")
@@ -442,6 +442,8 @@ def build():
                         "-o", str(obj)], check=True, env=env)
         audit_integer(obj, sdk)
         obj.unlink()
+    module("fatresz_build", ROOT / "apps/fatresz/build.py").build(OUT / "fatresz", SDK / "bin/ciuki-cc")
+    evidence["fatresz"] = lua.checker().inspect(OUT / "fatresz")
     (OUT / "ciuki-portrait.xrgb").write_bytes(data)
     for name, content in icons.payloads().items():
         (OUT / name).write_bytes(content)
@@ -450,7 +452,7 @@ def build():
     m = {"schema_version": 1, "application": "Ciuki desktop", "protocol_version": 1,
          "protocol_extensions": [2],
          "inputs": expected, "commands": commands, "elf": evidence,
-         "files": {name: digest(OUT / name) for name in (*sources, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
+         "files": {name: digest(OUT / name) for name in (*sources, "fatresz", "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
          "portrait": portrait_record(c), "icons": icon_record(icons), "integer_compositor_audit": "PASS",
          "graphics_demo_audit": "SDK x87; no SSE/MMX",
          "guest_qualification": "not_run"}   # fx-redsd item 3: no timing (TinyCC pins this manifest's SHA-256)
