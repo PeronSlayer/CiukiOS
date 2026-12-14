@@ -474,6 +474,16 @@ def defer_files(image: Path, new_files, old_files, defer, overrides, exclude=fro
     payload free): paths under a --defer prefix keep their base record, and
     SFC.LST is regenerated for that intermediate file set (the identity)."""
     prefixes = tuple(d.casefold() for d in defer)
+    # Manual prefixes must not bypass the automatic splitter's atomic code
+    # group. Check the original diff, including additions and removals, before
+    # constructing an intermediate identity that would bless a mixed set.
+    group = [e[3] for e in diff_entries(old_files, new_files) if e[3].casefold().startswith(KMOD_UNIT)]
+    deferred = [p for p in group if p.casefold().startswith(prefixes)]
+    applied = [p for p in group if not p.casefold().startswith(prefixes)]
+    if deferred and applied:
+        raise SystemExit("make_update: --defer splits the atomic kernel/modules/FATRESZ group; "
+                         "defer all changed members or none. Deferred: " + ", ".join(deferred) +
+                         "; not deferred: " + ", ".join(applied))
     sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
     image_sfc = mcopy_out(image, sfc_key)
     if sfc_list_text(new_files, exclude).encode("ascii") != image_sfc:

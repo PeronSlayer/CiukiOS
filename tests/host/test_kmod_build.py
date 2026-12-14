@@ -21,6 +21,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch as mock_patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -767,6 +768,47 @@ class UpdateSteps(unittest.TestCase):
         old_module_files = {"/system/Modules/GOLD.CKM": ("e" * 64, 99)}
         mixed = {"/System/VMM.ELF": new_kernel_files["/System/VMM.ELF"], **old_module_files}
         self.assertTrue(self.errors(mixed))
+
+    def test_manual_defer_rejects_partial_atomic_group_before_reading_the_image(self):
+        kernel, module, helper = "/System/VMM.ELF", "/system/Modules/GOLD.CKM", "/System/fatresz"
+        old = {kernel: ("a" * 64, 10), module: ("b" * 64, 20), helper: ("c" * 64, 30)}
+        new = {kernel: ("d" * 64, 11), module: ("e" * 64, 21), helper: ("f" * 64, 31)}
+        # Both review directions, module-only and every complementary subset.
+        for defer in ((helper,), (kernel,), (module,), (kernel, module), (kernel, helper), (module, helper)):
+            with self.subTest(defer=defer), mock_patch.object(self.mu, "mcopy_out") as read:
+                overrides = {}
+                with self.assertRaisesRegex(SystemExit, "--defer splits the atomic kernel/modules/FATRESZ group") as c:
+                    self.mu.defer_files(Path("unused.img"), new, old, defer, overrides)
+                for path in (kernel, module, helper):
+                    self.assertIn(path, str(c.exception))
+                read.assert_not_called()
+                self.assertEqual(overrides, {})
+        # Membership includes removed and newly added files, not just replacements.
+        for path in (kernel, module, helper):
+            for before, after in (({p: r for p, r in old.items() if p != path}, new),
+                                  (old, {p: r for p, r in new.items() if p != path})):
+                with self.subTest(path=path, present=path in after):
+                    with self.assertRaisesRegex(SystemExit, "atomic kernel/modules/FATRESZ group"):
+                        self.mu.defer_files(Path("unused.img"), after, before, (path.swapcase(),), {})
+
+    def test_manual_defer_accepts_all_or_no_changed_members(self):
+        kernel, module, helper = "/System/VMM.ELF", "/system/Modules/GOLD.CKM", "/System/fatresz"
+        old = {kernel: ("a" * 64, 10), module: ("b" * 64, 20), helper: ("c" * 64, 30)}
+        new = {kernel: ("d" * 64, 11), module: ("e" * 64, 21), helper: ("f" * 64, 31)}
+        # A broad prefix or multiple case-insensitive prefixes select the whole group.
+        for defer in (("/sYsTeM/",), (kernel.swapcase(), "/SYSTEM/MODULES/", helper.swapcase()),
+                      ("/System/Fonts/",), (helper,)):
+            target = new if defer != (helper,) else {**old, helper: new[helper]}
+            sfc = self.mu.sfc_list_text(target).encode("ascii")
+            target = {**target, "/System/SFC.LST": (hashlib.sha256(sfc).hexdigest(), len(sfc))}
+            with self.subTest(defer=defer), mock_patch.object(self.mu, "mcopy_out", return_value=sfc):
+                overrides = {}
+                result = self.mu.defer_files(Path("unused.img"), target, old, defer, overrides)
+                expected = new if defer == ("/System/Fonts/",) else old
+                for path in old:
+                    self.assertEqual(result[path], expected[path])
+                self.assertEqual(overrides["/System/SFC.LST"].split(b"; partial update ", 1)[0],
+                                 self.mu.sfc_list_text(result).encode("ascii"))
 
     # -- build_image ---------------------------------------------------------
     def image_fixture(self, where, kernel_bytes, modules):

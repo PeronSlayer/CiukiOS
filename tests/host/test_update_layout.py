@@ -289,6 +289,63 @@ class UpdateLayoutTests(unittest.TestCase):
             with self.subTest(native=native):
                 self.case(native, 'full', target_native=not native)
 
+    def test_manual_defer_atomic_group_refusal_apply_and_rollback_both_layouts(self):
+        for native in (False, True):
+            with self.subTest(native=native):
+                folder = self.work / f'manual-defer-{native}'
+                folder.mkdir()
+                old = {'/System/VMM.ELF': b'kernel old ' + make.STREAM_CAPABILITY,
+                       '/System/fatresz': b'\x7fELFsealed resize helper old',
+                       '/Programs/desktop/desktop': b'\x7fELFdesktop old'}
+                new = {p: d.replace(b'old', b'new') for p, d in old.items()}
+                for files, version in ((old, 'old'), (new, 'new')):
+                    records = {p: (digest(d), len(d)) for p, d in files.items()}
+                    files['/System/SFC.LST'] = make.sfc_list_text(records).encode()
+                    files['/System/BUILD.TXT'] = f'fixture={version}\n'.encode()
+                base, rows = self.image(folder / 'base', old, native, set())
+                target, _ = self.image(folder / 'target', new, native, set())
+                # Both directions must fail before producing signed packages or states,
+                # including with the size-driven packaging option present.
+                for i, defer in enumerate(('/SYSTEM/FATRESZ', '/system/vmm.elf')):
+                    rejected, state_out = folder / f'refused-{i}.cup', folder / f'refused-{i}.json'
+                    with self.assertRaisesRegex(SystemExit, 'defer all changed members or none'):
+                        make.build_packages(target, base, rejected, self.key, None, self.pub,
+                            defer=(defer,), state_out=state_out, max_part_bytes=4096, delta='never')
+                    self.assertFalse(rejected.exists())
+                    self.assertFalse(state_out.exists())
+                intermediate = folder / 'intermediate.json'
+                first = make.build_packages(target, base, folder / 'first.cup', self.key, None, self.pub,
+                    defer=('/SYSTEM/VMM.ELF', '/System/Modules/', '/system/FATRESZ'),
+                    state_out=intermediate, delta='never')
+                second = make.build_packages(target, intermediate, folder / 'second.cup', self.key, None,
+                    self.pub, base_image_file=base, delta='never')
+                self.assertEqual(len(first), 1)
+                self.assertEqual(len(second), 1)
+                state = dict(old)
+                group = ('/System/VMM.ELF', '/System/fatresz')
+                for part, (package, _) in enumerate(first + second):
+                    previous = dict(state)
+                    manifest, _, _ = make.parse_package(package.read_bytes())
+                    paths = [l.split(' ', 4)[-1] for l in manifest.decode().splitlines() if l.startswith('file ')]
+                    for p in group:
+                        self.assertEqual(p in paths, part == 1)
+                    self.apply_model(state, package)
+                    for p in group:
+                        self.assertEqual(state[p], (old if part == 0 else new)[p])
+                        self.assertEqual(previous[p], old[p])
+                    self.agent(base, native, 'stage', package, previous)
+                    self.agent(base, native, 'apply', package, state)
+                    self.raw_tree(base, rows, state)
+                    self.agent(base, native, 'rollback', package, previous)
+                    self.raw_tree(base, rows, previous)
+                    # In particular the later package rolls back to the full old
+                    # group while preserving the first package's desktop update.
+                    self.agent(base, native, 'stage', package, previous)
+                    self.agent(base, native, 'apply', package, state)
+                    self.agent(base, native, 'check', package, state)
+                self.assertEqual(state, new)
+                self.raw_tree(base, rows, state)
+
     def test_malformed_marker_never_falls_back_to_stale_legacy_files(self):
         image, _ = self.image(self.work / 'bad-marker', {'/System/SFC.LST': b'native baseline'}, True, set())
         marker = make.mcopy_physical(image, layout.MARKER)

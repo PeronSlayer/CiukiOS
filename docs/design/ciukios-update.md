@@ -592,7 +592,18 @@ baseline and of the identity since review M4 (`scripts/build_image.py`
 `SFC_INCLUDE`): a kernel ABI change ships them with the kernel.
 `/System/fatresz` is likewise a sealed executable in the SFC baseline, not
 deferrable data. Automatic splitting keeps it in the first package with
-VMM.ELF and modules. It uses the ordinary signed payload hash, staging, backup and replacement
+VMM.ELF and modules. Manual `--defer` preserves the same atomic group:
+it must select either none or all changed members of `/System/VMM.ELF`,
+`/System/modules/*` and `/System/fatresz` (including additions and removals,
+case-insensitively). A partial selection is refused before signing or
+writing packages, with the selected and unselected paths in the diagnostic.
+Deferring the whole changed group is allowed by the manual split in section 8:
+the intermediate target retains the complete old group, and the next package
+replaces it together. Rollback of that package therefore restores the complete
+old group. Unchanged members do not constrain prefix selection. This is a
+CiukiOS packaging invariant; the replacement sources below establish ordering
+and backup, not dependency grouping. It uses the ordinary signed payload hash,
+staging, backup and replacement
 protocol, and receives its new SFC digest before SFC.LST is published last.
 The resize launcher currently pins a fixed protected path, not a compiled-in
 helper digest (`proc/resize_program.c`); there is no separate kernel seal to
