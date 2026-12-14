@@ -82,6 +82,10 @@ void desk_recovery_start(struct desktop *d)
         notice(_("Safe mode"), _("CiukiOS is running in safe mode: only the basic drivers are loaded. Sound, network, "
                "USB and the accelerated display are off. To start normally, restart the computer."),
                DU_DLG_ICON_INFO, 1);
+    if (d->safe_mode && !d->terminal_shell)
+        notice(_("Display problem"), _("If a display driver failed, open System Configuration, choose Selective startup "
+               "and clear Load the accelerated display driver. Apply the change, then restart. "
+               "CiukiOS will use the basic display driver."), DU_DLG_ICON_WARNING, 1);
     if (d->terminal_shell)
         notice(_("Command prompt only"), _("Only the Terminal runs. Type WIN to start the desktop, SCANREG /RESTORE to "
                "restore the registry or SCANDISK to check a drive."), DU_DLG_ICON_INFO, 0);

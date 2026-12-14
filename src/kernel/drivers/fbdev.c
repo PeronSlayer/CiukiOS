@@ -21,6 +21,7 @@ static inline uint64_t fb_read_tsc(void)
 #include <ciuki/fbdev_native.h>
 #include <ciuki/accel.h>
 #include <ciuki/display_driver.h>
+#include "video/runtime_marker.h"
 #include <ciuki/swdib.h>
 #include <ciuki/display_batch.h>
 #include <ciuki/task.h>
@@ -44,6 +45,8 @@ uint32_t display_native_capacity(void);   /* fx-m64true: ciuki/display.h (core/d
 #pragma weak kmod_worker_queue
 #pragma weak kmod_unbind
 #pragma weak display_attempt_marker
+#pragma weak display_attempt_runtime
+#pragma weak kmutex_lock_until
 #pragma weak display_attempt_adopt
 #pragma weak display_handback_query
 #pragma weak display_driver_is_stub
@@ -154,7 +157,8 @@ static bool accel_blocked;
  * Synchronous serial trace must stay outside the 1-ms device-work budget. */
 static struct task *accel_marker_task;
 static struct kwait accel_marker_wait;
-static enum { ACCEL_MARKER_IDLE, ACCEL_MARKER_BEGIN, ACCEL_MARKER_INIT, ACCEL_MARKER_CLEAR, ACCEL_MARKER_STATUS } accel_marker_request;
+static enum { ACCEL_MARKER_IDLE, ACCEL_MARKER_BEGIN, ACCEL_MARKER_INIT, ACCEL_MARKER_CLEAR, ACCEL_MARKER_STATUS,
+              ACCEL_MARKER_RETIRE } accel_marker_request;
 static void *change_window;
 static uint32_t change_capacity;
 static unsigned console_rows;
@@ -314,6 +318,47 @@ static void accel_block(void) { accel_blocked=true; quarantine_block=false; evid
 static bool stub_attempt_open;
 static char stub_attempt_id[16];
 static uint16_t stub_attempt_vendor, stub_attempt_device;
+/* A separate common marker covers every family for its whole hardware
+ * session, not just initialization. Copies survive a module's unload.
+ * Flags change under presenter; I/O runs only in the marker/power task,
+ * outside presenter and firmware mode transactions. */
+static struct {
+    bool owned, failed, stopped;
+    char id[16];
+    struct pci_func pci;
+} runtime_marker;
+static bool runtime_restart;
+static int runtime_retire(void)
+{
+    if (!runtime_marker.owned || runtime_marker.failed || !runtime_marker.stopped) return 0;
+    int e=display_attempt_runtime ? display_attempt_runtime(accel_vfs,runtime_marker.id,&runtime_marker.pci,true) : 0;
+    if (!e) runtime_marker.owned=false;
+    return e;
+}
+static void runtime_retire_schedule(void)
+{
+    if (runtime_marker.owned && !runtime_marker.failed && runtime_marker.stopped && accel_marker_task &&
+        accel_marker_request==ACCEL_MARKER_IDLE) {
+        accel_marker_request=ACCEL_MARKER_RETIRE;
+        kwait_wake_all(&accel_marker_wait);
+    }
+}
+static int runtime_begin(void)
+{
+    const struct pci_func *p=display_driver_owner();
+    if (!display_attempt_runtime) return 0; /* isolated host renderer fixtures */
+    if (!adapter || !p) return -ENODEV;
+    int e=display_attempt_runtime(accel_vfs,adapter->id,p,false);
+    if (!e) {
+        bool same=runtime_marker.owned && !strncmp(runtime_marker.id,adapter->id,sizeof(runtime_marker.id)) &&
+            runtime_marker.pci.vendor==p->vendor && runtime_marker.pci.device==p->device;
+        if (!same) runtime_marker.failed=false;
+        runtime_marker.owned=true; runtime_marker.stopped=false;
+        evidence_text(runtime_marker.id,sizeof(runtime_marker.id),adapter->id);
+        runtime_marker.pci=*p;
+    }
+    return e;
+}
 /* fx-kmod K2 (KM8 "a load-only attempt"): the class activation is switched
  * off (accel=0, Basic or None graphics, the accelerator disabled in the
  * hardware profile) but the stub's provider may still set this adapter's
@@ -352,6 +397,9 @@ static bool accel_mode_transient(gen_t generation)
 }
 static void accel_defer(const char *stage, bool marker_written)
 {
+    /* No start ran: the runtime marker did not authorize any commands. */
+    runtime_marker.stopped=true;
+    (void)runtime_retire();
     if (marker_written && adapter->attempt_end) (void)adapter->attempt_end(accel_vfs);
     stub_attempt_clear();   /* a mode change in flight is no hang */
     kmutex_lock(&presenter);
@@ -379,6 +427,7 @@ void fbdev_hw_wait_point(void)
 static void presenter_unlock(void)
 {
     if (!accel_initializing && display_driver_refresh() && !accel_blocked) {
+        runtime_marker.failed=true;
         accel_blocked=quarantine_block=true;
         evidence.quarantine_latches++;
     }
@@ -638,6 +687,7 @@ static void accel_initialize(void)
         }
         if (!ready && adapter && adapter->fallback) ops = adapter->fallback();
         kmutex_lock(&presenter);
+        if (!ready) runtime_marker.failed=true;
         acceleration = ops;
         accel_initializing = ready;
         /* fx-hlmenu4 round 2: a failed start shows the kept pointer now
@@ -769,7 +819,8 @@ static bool accel_stub_load(gen_t generation)
     if (!pci || !kmod_bind || !stub->id) { stub_refused(stub, "loader_unavailable"); return false; }
     /* DM8 first: the stub's declared attempt files and the user's retry. A
      * retained attempt loads nothing. */
-    int status = display_attempt_prepare(accel_vfs, stub, pci, accel_recovered_2d == adapter, &retained);
+    int status = runtime_retire();
+    if (!status) status = display_attempt_prepare(accel_vfs, stub, pci, accel_recovered_2d == adapter, &retained);
     if (status || retained) {
         accel_queued = false; accel_class_end(); accel_block();
         display_driver_software(!status && retained ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
@@ -832,7 +883,8 @@ static bool accel_stub_load(gen_t generation)
 static void accel_begin_normal(gen_t generation, bool prepared)
 {
     bool retained = false;
-    int status = adapter->attempt_retire ? adapter->attempt_retire(accel_vfs) : 0;
+    int status = runtime_retire();
+    if (!status && adapter->attempt_retire) status = adapter->attempt_retire(accel_vfs);
     if (!status && !prepared) status = display_attempt_prepare(accel_vfs, adapter, display_driver_owner(),
         accel_recovered_2d==adapter, &retained);
     int begun = !status && !retained && adapter->attempt_begin ? adapter->attempt_begin(accel_vfs) : -1;
@@ -846,6 +898,17 @@ static void accel_begin_normal(gen_t generation, bool prepared)
         accel_class_end();
         accel_block();
         display_driver_software(!status && retained ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
+        return;
+    }
+    /* Committed and closed before start can change ownership. */
+    int runtime=runtime_begin();
+    if (runtime) {
+        /* No start ran. End the family initialization attempt as a refusal;
+         * a partially committed common marker remains conservative evidence. */
+        if (adapter->attempt_end) (void)adapter->attempt_end(accel_vfs);
+        stub_attempt_clear();
+        accel_queued=false; accel_class_end(); accel_block();
+        display_driver_software("marker_unavailable");
         return;
     }
     accel_marker_request = ACCEL_MARKER_INIT;
@@ -915,6 +978,16 @@ static void accel_marker_step(void)
 static void accel_marker_run(void)
 {
     if (accel_marker_request == ACCEL_MARKER_IDLE) return;
+    /* No module pointer or entry required: a hand-back may already have
+     * fenced the binding. Do not write storage in its firmware transaction. */
+    if (accel_marker_request == ACCEL_MARKER_RETIRE) {
+        int e=runtime_retire();
+        /* Storage may yield. Keep shutdown's busy indication until it
+         * finishes, and preserve a mode change's newly queued BEGIN. */
+        if (accel_marker_request==ACCEL_MARKER_RETIRE) accel_marker_request=ACCEL_MARKER_IDLE;
+        if (e) klog("[accel] diagnostic reason=runtime_marker_clear error=%d",e);
+        return;
+    }
     struct display_binding_ref token;
     if (!fb_enter(&token)) {
         accel_marker_request = ACCEL_MARKER_IDLE;
@@ -2539,6 +2612,7 @@ static int change_admit(bool recovery, bool reset)
          * mode set proceeds; the driver keeps its leases quarantined. */
         bool transient=e==-EBUSY || e==-EAGAIN || e==-EINTR;
         bool unsafe=e && !transient && !acceleration->cpu_ready(acceleration->ctx);
+        if (e && !transient) runtime_marker.failed=true;
         if (e) klog("[display] revoke_failed step=accel-stop driver=%s error=%d continuation=%s",
             adapter ? adapter->id : "unbound",e,transient ? "refused" : unsafe ? "refused-unsafe" : "abandon");
         if (e) {
@@ -2560,6 +2634,7 @@ static int change_admit(bool recovery, bool reset)
             if (adapter && adapter->quarantine) adapter->quarantine("stop_failed");
             accel_block();
         }
+        if (!e) runtime_marker.stopped=true;
     }
     acceleration=0; /* successful stop may have revoked register mappings */
     batch_cursor_shape=false;
@@ -2584,6 +2659,7 @@ static int change_admit(bool recovery, bool reset)
         int e = scanout_revoke();
         if (e) changing = false;
         presenter_unlock();
+        if (!e) runtime_retire_schedule();
         return e;
     }
     /* A yielding stop/allocation may have changed a registry record. */
@@ -2592,6 +2668,7 @@ static int change_admit(bool recovery, bool reset)
     if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
         e,device.handle,device.generation,drawing);
     presenter_unlock();
+    if (!e) runtime_retire_schedule();
     if (e) { changing = false; device.present = false; }
     return e;
 }
@@ -3509,18 +3586,44 @@ void fbdev_attempts_shutdown(bool on)
 void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
 {
     const struct display_driver *d=adapter;
-    if (!initialized || !d || !d->attempt_settle || !accel_vfs) return;
+    if (!initialized || !d || !accel_vfs) return;
     struct display_binding_ref token;
     if (!fb_enter(&token)) return;   /* KM10.3: no presenter here */
     uint64_t started=g_ticks;
-    while (d->attempt_settle(accel_vfs,shutdown)==-EBUSY && g_ticks-started<bound_ms) task_sleep_ms(10);
+    if (d->attempt_settle)
+        while (d->attempt_settle(accel_vfs,shutdown)==-EBUSY && g_ticks-started<bound_ms) task_sleep_ms(10);
+    if (shutdown) {
+        uint64_t spent=g_ticks-started;
+        uint32_t left=spent<bound_ms ? (uint32_t)(bound_ms-spent) : 0;
+        bool locked=kmutex_lock_until ? kmutex_lock_until(&presenter,deadline_after_ms(left)) :
+            (kmutex_lock(&presenter),true);
+        if (locked && !accel_queued && !accel_initializing && !accel_inflight && !batch_owner && !render3d_preparing &&
+            runtime_marker.owned && !runtime_marker.failed) {
+            /* End ownership before the last storage flush, not merely an
+             * idle instant followed by new commands without a marker. A
+             * refused shutdown reactivates through the normal BEGIN worker. */
+            int e=acceleration ? acceleration->stop(acceleration->ctx) : 0;
+            if (!e) {
+                if (acceleration) runtime_restart=true;
+                acceleration=0; batch_cursor_shape=false;
+                runtime_marker.stopped=true;
+            } else if (e!=-EBUSY && e!=-EAGAIN && e!=-EINTR) runtime_marker.failed=true;
+        }
+        if (locked) presenter_unlock();
+        (void)runtime_retire();
+    }
     fb_leave(&token);
+    if (!shutdown && runtime_restart) {
+        runtime_restart=false;
+        fbdev_accel_schedule(accel_vfs);
+    }
 }
 /* A 2D activation (marker BEGIN to CLEAR: accel_queued) or a 3D
  * qualification pin is in progress. Single-word reads, no lock. */
 bool fbdev_attempts_busy(void)
 {
     return initialized && (__atomic_load_n(&accel_queued,__ATOMIC_RELAXED) ||
+        __atomic_load_n(&accel_marker_request,__ATOMIC_RELAXED)==ACCEL_MARKER_RETIRE ||
         __atomic_load_n(&accel_initializing,__ATOMIC_RELAXED) || __atomic_load_n(&render3d_preparing,__ATOMIC_RELAXED));
 }
 /* fx-t34-reboot: the terminal display stop of a restart (core/power_quiesce.c),
@@ -3531,7 +3634,6 @@ bool fbdev_attempts_busy(void)
  * presenter lock share one deadline; the driver stops are bounded
  * themselves (fx-accellost). Never refuses the restart: the result is
  * recorded by the caller and the hard reset follows. */
-#pragma weak kmutex_lock_until
 int fbdev_power_stop(uint32_t bound_ms)
 {
     if (!initialized) return 0;

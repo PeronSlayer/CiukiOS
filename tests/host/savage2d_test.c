@@ -69,10 +69,15 @@ void vmm_release_mmio(void *window,uint32_t capacity)
 #define outb test_outb
 #define vmm_reserve_mmio binding_reserve
 #include "../../src/kernel/fs/vfs.h"
-/* fbdev_test.c supplies the registry status fixture (nothing retained);
- * production status/retry is display_attempt_test.c. */
+/* fbdev_test.c supplies the registry status fixture (nothing retained).
+ * This VFS models only the family's files; the common ownership marker and
+ * status/retry run on the committed/cache store in display_runtime_marker_test.c
+ * and display_attempt_test.c, and the registry/fbdev lifecycle in
+ * isofallback_display_test.c. Do not bind the common store to this one-file seam. */
 #define display_attempt_prepare savage_unused_attempt_prepare
+#define display_attempt_runtime savage_unused_attempt_runtime
 #include "../../src/kernel/drivers/video/attempt.c"
+#undef display_attempt_runtime
 #undef display_attempt_prepare
 static __attribute__((unused)) void *sweep_alloc(size_t n) { return calloc(1,n); }
 static __attribute__((unused)) void sweep_free(void *p,size_t n) { (void)n; free(p); }
