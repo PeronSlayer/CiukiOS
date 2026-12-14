@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "key_id": null,
+  "description": "Owner-controlled OpenPGP signing key fingerprint (40 or 64 hex digits). No private key belongs in this repository. A null value permits a dry-run preview only; publication requires a usable key."
+}

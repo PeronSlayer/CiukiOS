@@ -65,7 +65,8 @@ class CandidateDryRunTests(unittest.TestCase):
         for name, value in (("command", transport),
                             ("git_bytes", lambda root, commit, name: self.blobs_now[name]),
                             ("source_files", lambda *args: deepcopy(self.source_files)),
-                            ("tracked_imports", lambda *args: list(self.imports))):
+                            ("tracked_imports", lambda *args: list(self.imports)),
+                            ("verify_source_closure", lambda *args: {"required_files": len(self.source_files), "findings": []})):
             mock = patch.object(release, name, value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -118,11 +119,11 @@ class CandidateDryRunTests(unittest.TestCase):
         readme = hashlib.sha256(self.blobs[release.TESTER_README]).hexdigest()
         for edition in groups:
             self.assertEqual(rows[f"{stem}-{edition}-TESTERS.md"]["sha256"], readme)
-            self.assertIsNone(rows[f"{stem}-{edition}-NOTES.md"]["sha256"])   # needs the approval record
+            self.assertRegex(rows[f"{stem}-{edition}-NOTES.md"]["sha256"], r"^[0-9a-f]{64}$")
             sources = {m["name"] for m in rows[f"{stem}-{edition}-sources.zip"]["members"]}
             self.assertEqual(sources, {"SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ"})
         qemu = {m["name"]: m for m in rows[stem + "-vm-qemu.zip"]["members"]}
-        self.assertIsNone(qemu["ciukios.qcow2"]["sha256"])
+        self.assertRegex(qemu["ciukios.qcow2"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(qemu["run-qemu.sh"]["sha256"], hashlib.sha256(release.qemu_launchers()[0].encode()).hexdigest())
         self.assertEqual({r["status"] for r in manifest["corresponding_source"]}, {"ok"})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
@@ -158,6 +159,40 @@ class CandidateDryRunTests(unittest.TestCase):
             self.assertRegex(members[member]["sha256"], r"^[0-9a-f]{64}$", suffix)
         self.assertIn("ciukios.ovf", {m["name"] for m in rows[stem + "-vm-appliance.ova"]["members"]})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_selected_previews_work_without_games_output_but_publication_requires_all(self):
+        image = self.root / "build/games-edition/ciukios.img"
+        hidden = image.with_suffix(".fixture-hidden")
+        image.rename(hidden)
+        try:
+            with self.assertRaisesRegex(release.Refusal, "Games edition needs"):
+                self.dry_run()
+            for editions in (("base",), ("vm",), ("base", "vm")):
+                target = self.root / "build/codex/partial.json"
+                self.dry_run(editions=editions, manifest_out=target)
+                manifest = json.loads(target.read_text())
+                self.assertEqual(set(manifest["selected_editions"]), set(editions))
+                self.assertEqual(manifest["required_publication_editions"], ["base", "games", "vm"])
+                self.assertIsNone(manifest["inputs"]["games_image"])
+                self.assertTrue(all(s["status"] == "planned" for s in manifest["signature_steps"]))
+                self.assertFalse(any(f["name"].endswith(".asc") for f in manifest["prepared_files"]))
+        finally:
+            hidden.rename(image)
+        with self.assertRaisesRegex(release.Refusal, "publication requires all three"):
+            release.release(self.root, VERSION, self.disk["image_sha256"], False, editions=("base",))
+
+    def test_games_preview_alone(self):
+        target = self.root / "build/codex/games-only.json"
+        self.dry_run(editions=("games",), manifest_out=target)
+        manifest = json.loads(target.read_text())
+        self.assertEqual(manifest["selected_editions"], ["games"])
+        self.assertEqual({row["edition"] for row in manifest["artifacts"]}, {"games"})
+
+    def test_discovered_archive_must_actually_be_carried_on_the_cd(self):
+        closure = {"findings": [], "build_archives": [{"archives": ["MISSING.TGZ"]}]}
+        with patch.object(release, "verify_source_closure", return_value=closure):
+            with self.assertRaisesRegex(release.Refusal, "build-input archives absent from release sources"):
+                self.audit()
 
     def test_corresponding_source_and_notice_findings(self):
         cases = {

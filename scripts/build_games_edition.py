@@ -176,6 +176,43 @@ def checked_file(root, path, sha, size=None):
     return path
 
 
+def public_input_status(root=ROOT, *, expected_count=20):
+    """Read-only preflight: enumerate every missing/changed public installation.
+
+    This does not install games, stage files, build a disk or fetch archives.
+    The build/release audits still check original terms and archive members.
+    """
+    root = Path(root).resolve()
+    read_json = lambda name: json.loads((root / name).read_text())
+    titles = validate_catalogue(read_json(CATALOG), read_json(PINS), expected_count)
+    result = []
+    for title, pin in titles:
+        tree = root / title["installed"]["directory"]
+        findings = []
+        for row in title["installed"]["files"]:
+            path = tree / row["path"]
+            try:
+                checked_file(root, path, row["sha256"], row["size"])
+            except ValueError:
+                findings.append(path.relative_to(root).as_posix())
+        for row in notice_pins(title, pin, read_json):
+            candidates = [tree / row["name"]]
+            if row.get("directory"):
+                candidates.append(root / row["directory"] / row["name"])
+            if any(p.is_file() and digest(p) == row["sha256"] for p in candidates):
+                continue
+            candidates = [root / "third_party/games" / (title["id"] + "-shareware") / pin["archive"]]
+            if pin.get("package"):
+                candidates.append(root / "third_party/games" / pin["package"] / pin["archive"])
+            if row.get("directory"):
+                candidates.append(root / row["directory"] / pin["archive"])
+            if not any(p.is_file() and digest(p) == pin["sha256"] for p in candidates):
+                findings.append("original notice " + row["name"] + "; provide pinned " + pin["archive"])
+        result.append({"title": title["id"], "installed_directory": title["installed"]["directory"],
+                       "missing_or_changed": findings, "status": "available" if not findings else "missing inputs"})
+    return result
+
+
 def payloads(stage, root=ROOT, *, expected_count=20):
     """Stage metadata only; preserve every pinned installed byte, including sound setup."""
     root, stage = Path(root), Path(stage)
@@ -416,7 +453,13 @@ def build(root=ROOT):
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-inputs", action="store_true", help="read-only public-input preflight; never builds an image")
+    args = parser.parse_args()
+    if args.check_inputs:
+        rows = public_input_status()
+        print(json.dumps({"edition": "games", "titles": rows}, indent=2))
+        raise SystemExit(any(row["missing_or_changed"] for row in rows))
     try:
         build()
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:

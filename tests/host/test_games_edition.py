@@ -66,6 +66,19 @@ class GamesEditionTests(unittest.TestCase):
     def payloads(self):
         return edition.payloads(self.root / "stage", self.root, expected_count=1)
 
+    def test_public_input_preflight_lists_all_missing_or_changed_paths(self):
+        rows = edition.public_input_status(self.root, expected_count=1)
+        self.assertEqual(rows[0]["status"], "available")
+        tree = self.root / self.titles[0]["installed"]["directory"]
+        missing = tree / self.titles[0]["installed"]["files"][0]["path"]
+        changed = tree / self.titles[0]["installed"]["files"][1]["path"]
+        missing.unlink()
+        changed.write_bytes(b"changed fixture")
+        rows = edition.public_input_status(self.root, expected_count=1)
+        self.assertIn(missing.relative_to(self.root).as_posix(), rows[0]["missing_or_changed"])
+        self.assertIn(changed.relative_to(self.root).as_posix(), rows[0]["missing_or_changed"])
+        self.assertFalse((self.root / "stage").exists())
+
     def check_title(self, sanitizer):
         sources, _, metadata = self.payloads()
         image = self.root / "dos.img"

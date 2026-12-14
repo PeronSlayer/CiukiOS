@@ -58,6 +58,125 @@ qualification; host conversions do not establish boot or driver compatibility.
 
 ## Procedure
 
+### Source closure and signing (fx-isopkg)
+
+[GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
+requires the corresponding modules, interfaces and compilation/installation
+scripts. The same text was checked in the
+[Linux v6.12 upstream licence](https://raw.githubusercontent.com/torvalds/linux/v6.12/LICENSES/preferred/GPL-2.0).
+[GPLv3 section 1](https://www.gnu.org/licenses/gpl-3.0.en.html), also checked in
+[GCC 14.2's upstream licence](https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3),
+includes the scripts controlling generation, installation and execution.
+The GNU website was unavailable during this implementation's research; the
+upstream copies supplied the licence text. The implementation decision is to
+carry original conversion inputs and build-consumed test sources alongside
+the recipes and pinned upstream archives, rather than relying on agreement
+between an incomplete inclusion list and its own archive verifier.
+
+`scripts/source_closure.py` independently derives a conservative file set from
+the canonical Make targets, Python path expressions, aliases, finite literal
+loops, directory/glob frontiers, local imports, referenced shell recipes and
+JSON catalogues. Conversion entry points cover the splash photograph, exact
+approved portrait, Tango archive and upstream fonts even when their converted
+outputs are checked in. Catalogues cover font and locale data. The check never
+executes a recipe. It uses tracked filenames and current recipe bytes for CD
+creation, and Git blobs from the built commit for release verification. Both
+entry points fail if a required file is absent from the source archive or a
+private/local-only member is selected. It does not derive requirements from
+`source_tree.include`, `cd-components` or the release inventory itself.
+
+Directory frontiers deliberately include more than the minimal input set
+(notably host probes and optional public source imports). This is a static
+recipe audit, not a syscall trace or proof about arbitrary Python execution;
+changes introducing new path construction idioms need scanner fixtures and
+review. Existing pinned/produced archive, imported-source, notice, installed
+byte and private-payload audits still apply. Data-only imports remain governed
+by those media audits: original game archives never enter CIUKIOS.TXZ, preserving
+the original game-member and DMFAQ exclusions. Their provenance/catalogues,
+installed public bytes and exact notices remain checked separately.
+
+Downloaded archive paths discovered in recipes and their pin catalogues must
+also resolve to a configured pinned source archive or an explicit existing
+data/reference/host-tool disposition. The discovered pinned archives must
+actually be present in the CD component set and release sources, not merely
+declared in JSON. This exposed the omitted Lua test-suite input: `LUA548T.TGZ`
+now carries the pinned `lua-5.4.8-tests.tar.gz`. Lua's
+[upstream test-suite page](https://www.lua.org/tests/) publishes the matching
+SHA-256 and explicitly applies its [MIT licence](https://www.lua.org/license.html)
+to the suite. Kenney's download cache is the same archive already vendored
+under `assets/sounds/kenney-interface/`; the pending MinGW archive in the
+toolchain research record is not a selected input. These dispositions do not
+remove any existing source or notice obligation.
+
+Run the check before building, and on the final integrated commit:
+
+```bash
+nice -n 19 python3 scripts/source_closure.py
+nice -n 19 python3 scripts/source_closure.py --commit HEAD
+nice -n 19 python3 scripts/build_games_edition.py --check-inputs
+```
+
+The last command is a read-only preflight of all twenty Games installations,
+listing missing/changed pinned paths and unavailable original notices; it
+downloads nothing and builds no image. A missing Games build is reported
+explicitly. A candidate may preview `--edition base --edition vm` (or any
+individual edition). Publication still requires Base, Games and VM together;
+an edition that cannot be assembled from public inputs requires an owner
+decision through the lead, not a policy change in the packager.
+
+Set `key_id` in `config/release-signing.json` to the owner's full OpenPGP
+fingerprint (40 or 64 hexadecimal digits). Keep the private key in the owner's
+keyring or hardware token, outside this repository. A null value permits dry
+runs only. Every edition's prefixed checksum file, the top-level checksum file
+and each edition's uploaded `SHA256SUMS` receive a detached armored signature:
+
+```bash
+gpg --batch --yes --local-user <owner-full-fingerprint> --detach-sign --armor \
+  --output SHA256SUMS.asc SHA256SUMS
+gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+```
+
+The packager immediately verifies each signature and requires the configured
+signer fingerprint in GnuPG's `VALIDSIG` status, accepting that primary key's
+signing subkey. It verifies again before uploading. Missing keys, signatures,
+wrong signers, signing failures and verification failures block publication.
+Approval records still bind the images and source; signatures authenticate
+the final checksums and do not replace owner approval. Dry runs use the real
+temporary packager and checksums, but only record signing commands as planned:
+they do not call GnuPG or manufacture `.asc` files. Publication stays suspended
+in `config/release-policy.json`.
+
+This follows the primary GnuPG documentation for
+[detached signatures and explicit verification inputs](https://gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html),
+[ASCII armor and output files](https://gnupg.org/documentation/manuals/gnupg/GPG-Input-and-Output.html),
+and the upstream [machine-readable VALIDSIG status](https://raw.githubusercontent.com/gpg/gnupg/gnupg-2.4.7/doc/DETAILS).
+The [Gpg4win compendium](https://www.gpg4win.org/doc/en/gpg4win-compendium.html)
+documents the Windows tools. Testers on Linux should import the public release
+key, compare its full fingerprint with a trusted CiukiOS announcement, then run:
+
+```bash
+gpg --import ciukios-release-key.asc
+gpg --fingerprint <published-full-fingerprint>
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+On Windows install Gpg4win, run those three `gpg` commands in PowerShell, then
+use `Get-FileHash .\<downloaded-file> -Algorithm SHA256` and compare the entire
+hash with that filename's line in the verified checksum file. Require a good
+signature from the trusted fingerprint and a matching hash for every file
+used. Checksum-only alternatives are `sha256sum --ignore-missing -c SHA256SUMS`
+on Linux and `certutil -hashfile <downloaded-file> SHA256` on Windows. These
+detect corruption but do not authenticate the publisher. These instructions
+also ship in [the tester guide](beta-testers.md).
+
+The dry-run manifest records final temporary artifact hashes, planned signature
+commands and selected/required editions. `cd_size` records actual ISO bytes,
+configured limit and headroom in bytes and 2048-byte sectors. An over-limit ISO,
+missing limit or inconsistent headroom refuses packaging. Rebuild the public
+CD after changing sources: old manifest headroom is not evidence for the new
+archive. The default 360,000-sector limit is 737,280,000 bytes.
+
 The lead builds the canonical Base disk and Setup CD from one clean source
 commit with `make build-full`, under the caps in [Build and run](build-and-run.md).
 The separate Games variant uses the same source revision and existing Base disk;
@@ -146,14 +265,14 @@ python3 scripts/release_stable.py --version 1.0.0-beta.1 \
 Omit both `--approved-*` hashes for a candidate dry run. It reads no approval
 from `config/release-policy.json`, takes the candidate hashes from the build
 manifests, runs every audit below and prints the manifest of each artifact
-(final SHA-256 of copied files, members of the ZIP/OVA containers); publication
+(final SHA-256 of temporary packages, members of ZIP/OVA containers and planned signatures); publication
 stays refused until the owner approves both hashes. See
 [fx-relbeta validation](validation/fx-relbeta.md) for the edition matrix and the
 lead's QEMU checklist.
 
 ```bash
 python3 scripts/release_stable.py --version 1.0.0-beta.1 --dry-run \
-  --manifest-out build/codex/relbeta-manifest.json [--with-conversions]
+  --manifest-out build/codex/relbeta-manifest.json
 ```
 
 The candidate and approved dry runs also check, at the built commit:
@@ -166,12 +285,14 @@ private roots such as `build/rskt` and the Win32 workloads), and the tester
 guide (install steps for every artifact, minimum hardware, Collect logs, and the
 manual upload form on ciukios.com; unresolved destination placeholders are refused). Findings
 are listed together and refuse the run after the manifest is printed.
-`--with-conversions` also converts the VM disks under `build/codex` and records
-their hashes.
+All clean dry runs now create, verify and delete temporary packages under
+`build/codex`, including VM disk conversions. `--with-conversions` remains a
+compatibility alias. No image is rebuilt. Allow disk space for the prepared
+packages and conversions; use the lead's existing capped release scope.
 
 Fetch tags before an offline preview. Dry run validates both disks and the CD,
 prints all three release identities and conversion/publication commands, and writes no
-release outputs or network requests. Exact existing tags are refused locally;
+retained release outputs or network requests. Exact existing tags are refused locally;
 publication checks remote tags too. No GitHub CLI is invoked by the implementer.
 The lead checks `sha256sum -c SHA256SUMS` in the prepared release directory and
 each release's uploaded checksums. Uploads run sequentially after complete local
