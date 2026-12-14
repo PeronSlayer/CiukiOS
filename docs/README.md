@@ -1,7 +1,8 @@
 # CiukiOS documentation
 
-`main` is the Ciuki VMM line, preparing **1.0.0-beta.1** (unreleased pending
-release-image approval). The 32-bit kernel, Windows 98/ME-class resource
+`main` is the Ciuki VMM line, preparing **1.0.0-beta.1**; the first beta ISO
+is planned for 25 December 2026 and is published only after release-image
+approval. Website: [ciukios.com](https://ciukios.com). The 32-bit kernel, Windows 98/ME-class resource
 management, native programs, unified DOS kernel, Win32 and Win16 personalities,
 networking, OpenGL and Direct3D have implemented paths; image acceptance and
 hardware qualification continue. Graphics, audio, network and storage drivers

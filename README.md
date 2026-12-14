@@ -4,9 +4,12 @@
 
 **Classic computing, one woof at a time.**
 
-An open-source operating system for playing the games of the 1990s on the
-computers of the 1990s. Dedicated to **Ciuki**, the dog in the boot splash.
-Released under the [GNU GPLv2](LICENSE).
+An open-source operating system that runs DOS and Windows 9x games and
+programs on the PCs of 1998–2004. Dedicated to **Ciuki**, the dog in the boot
+splash. Released under the [GNU GPLv2](LICENSE).
+
+Website: [ciukios.com](https://ciukios.com) (English and Italian, with a
+classic edition for period browsers).
 
 <table>
 <tr>
@@ -67,8 +70,11 @@ your board, so please report what you try.
 
 ## Downloads — 1.0.0-beta.1
 
-The beta is unreleased pending release-image approval. Its three releases
-share version **1.0.0-beta.1**:
+The first beta ISO is planned for **25 December 2026**. It targets generic
+hardware of the period and the common virtual machines; 3D acceleration for
+graphics families that are not qualified by then can arrive in later updates.
+The release image is published only after it passes automated acceptance and
+the unattended self-test. Its three releases share version **1.0.0-beta.1**:
 
 | Download | Contents |
 | --- | --- |

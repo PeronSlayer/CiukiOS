@@ -31,6 +31,56 @@ never appears in tags. Human names include `CiukiOS 1.0.0 Beta 1` and
 
 ## 1.0.0-beta.1 (formerly labelled 1.0.2/1.0.1 beta) — unreleased
 
+The first beta ISO is planned for 25 December 2026. It ships what works on generic hardware of the period by then; 3D acceleration for further graphics families can follow in later updates.
+
+### Beta line, changes from 2026-11-28 to 2026-12-14
+
+#### Full-screen programs and graphics
+
+- A full-screen program that changes resolution now goes from one mode to the next without returning to the desktop in between, as `ChangeDisplaySettings` does on Windows 98. A second display request from the same program replaces the active one instead of failing.
+- Menu pages that a full-screen program draws through GDI reach the screen in one frame, and the screen keeps the previous page until the new one is complete. In 16-bit modes GDI keeps 16-bit bitmaps in the screen format instead of converting every pixel to 32 bits, and the desktop copies only the rectangles that changed.
+- A window owned by a topmost window is placed above its owner, as in Windows and Wine 10.0. Win32 windows take their frame from `WS_THICKFRAME`, `WS_MINIMIZEBOX` and `WS_MAXIMIZEBOX`: a window without a thick frame cannot be resized, and missing boxes hide their caption buttons.
+- OpenGL calls on a thread's current context go straight to Mesa through the thread's dispatch table.
+- S3 Savage: the 3D start-up test retries when other tasks delay it instead of reporting an engine fault; the video BIOS runs with native VGA I/O; two upstream Mesa 7.11.2 savage defects are fixed (decal polygon offset applied twice, and a texture-address marker that the Linux DRM rejects). Both Mesa changes are listed in `docs/validation/fx-mesasavage.md`.
+- Video memory write-combining uses MTRRs on Intel family 6 CPUs older than model 15, where Linux 6.1 does not program the PAT.
+- ATI Mach64: desktop modes that the VESA BIOS lacks, such as 32 bpp on laptop panels, are set with the X.Org DDX mode code and fall back to the BIOS 16 bpp mode if the registers do not match. Hardware cursors on Mach64, Rage 128 and Trident are checked before each write and fall back to a software cursor.
+- DOS VESA games no longer fail when a BIOS refuses the optional VBE 3.0 calls 4F07h, 4F08h and 4F09h; the palette then goes through the VGA ports.
+- PCI interrupt routing follows Linux 6.12, with the `$PIR` table and the period interrupt routers.
+
+#### Windows programs
+
+- DirectX 8.1 runtime: 21 DLLs from Wine 10.0, including DirectPlay 8 and DirectMusic. Direct3D 8 and 9 report the real adapter and its video memory.
+- InstallShield 6 setups run their out-of-process COM servers.
+- The PE loader accepts import tables aligned to 2 bytes and an empty `OriginalFirstThunk` table, as Windows NT and Wine do.
+- The CD-ROM drive answers the requests of the Windows XP CD-ROM class driver (table of contents, raw and audio reads, Q channel, disc and drive identification, DVD structures) with data from the real drive, plus SCSI pass-through as in Windows XP and `WNASPI32.DLL` as in Windows 98 SE. Requests the system does not handle are logged with their code.
+- `NtQueryInformationProcess`, Toolhelp and the process priority calls return what Windows XP returns.
+- When a memory commit is refused and the caller can wait, the system waits for the swap file to grow and retries, as Windows 98 does with its dynamic swap file. `LoadLibrary` returns error 8 when the commit is refused.
+
+#### Desktop and Files
+
+- Files stays resident like Explorer, opens ZIP files as folders that can be written as in Windows XP, and follows the Windows 98 keyboard guide. On the test model, opening My Computer went from 338 ms to 84–115 ms, the first open of a 797 MB ZIP from 3–6 s to 156 ms, and an arrow key from 60 ms to 4–6 ms; a click no longer writes to disk.
+- Windows show sizes in KB, MB and GB as Windows does. Seven more windows can be resized, with a size grip, and 33 Control Panel pages follow the window size.
+- Page Setup, Paint and WordPad default to A4 when the regional settings are metric. Disk Management shows one row per disk with named partition blocks.
+- Italian review of Control Panel, CD Player, Sound Recorder, Character Map, Internet Options, the Accessibility Wizard and the modem dialogs.
+- The desktop repairs the screen faster after a DirectDraw program returns, and toolbar icons, the first frame and the first Files scan cost less.
+
+#### DOS
+
+- Key and button releases that arrived while a game returned to full screen (722 ms) were lost, so a fire button could stay pressed. When a DOS session gets the input back, Shift, Ctrl, Alt and the lock keys now follow the physical keys, as the Windows 98 VKD does.
+
+#### Network and browser
+
+- NetSurf no longer crashes at start: the libnslog filter lexer built with flex 2.7.9 freed the same buffer twice (NetSurf patch 0070).
+
+#### Setup
+
+- The Setup CD reads every source listed in its manifest, including the Radeon firmware component, and draws its Welcome page before it waits for input.
+
+#### Known issues
+
+- A SafeDisc 2 protected game tested on original media still exits after its splash screen.
+- On S3 Savage/IX laptops some full-screen game menus still take visibly long to draw.
+
 ### Beta line, changes up to 2026-11-27
 
 Changes merged after the earlier 1.0.0-beta.1 notes of this section, up to 2026-11-27. The goal of this part of the beta line is one image for the PCs of roughly 1998–2004, not for a single machine. Merged does not mean qualified: most driver rows below are verified on host models and QEMU, and board-level results come from testers' logs (see *Tester tools*). `config/hardware-support.json` lists every supported PCI/USB ID with its support tier per function (`implemented`, `partial`, `fallback`, `absent`, `not-applicable`) and what evidence exists; an ID outside that list is reported as unknown, never as supported.

@@ -1,7 +1,11 @@
 # CiukiOS roadmap
 
-**Current line: Ciuki VMM on `main`, preparing 1.0.0-beta.1.** The beta is
-unreleased pending release-image approval. Foundations, native applications,
+**Current line: Ciuki VMM on `main`, preparing 1.0.0-beta.1.** The first
+beta ISO is planned for 25 December 2026 (owner decision of 14 December). Its
+scope is generic hardware: one Setup ISO that boots, installs and runs on the
+ordinary PCs of 1998–2004 and on QEMU, VirtualBox and VMware, with the VESA
+framebuffer and software OpenGL wherever a family driver is not qualified.
+Foundations, native applications,
 DOS, media, Win32, networking and OpenGL have implemented paths and test
 evidence. Compatibility and hardware qualification remain open; implementation
 does not qualify every program or device. The 0.8 line is frozen on
@@ -44,9 +48,9 @@ a time.*
 | **F2 Native programs** | POSIX-subset API, newlib, ELF loader, desktop and compositor, Files, Control Panel, Terminal, WordPad, CiukPaint, Music, Classic Games and CiukIDE; accounts and private profiles | Application, desktop and crash-isolation regressions remain part of image acceptance |
 | **F3 DOS** | Unified CiukiDOS kernel, V86, DPMI, XMS/EMS/UMB, virtual VGA, Sound Blaster/OPL, persistent private disks and VFS file services; windowed and full-screen games | Games edition has twenty titles; reviewed beta history records sixteen promoted gameplay calibrations, with four still incomplete |
 | **F4 Sound and media** | Native PCI audio, DOS sound, music and system sounds, CD/ISO9660 and NTFS read-only | Physical audio and device qualification continues; support varies by controller |
-| **F5 Windows games** | PE loader, Win32 services, registry, dialogs and controls, shell integration, DirectDraw, DirectSound, DirectInput and original installer paths; reused Wine 10.0 libraries | Original installers and Half-Life menu/map paths have host-harness evidence. Full release-image play and application qualification remain open. General Win16 follows the beta |
+| **F5 Windows games** | PE loader, Win32 services, registry, dialogs and controls, shell integration, DirectDraw, DirectSound, DirectInput and original installer paths; reused Wine 10.0 libraries | Original installers, InstallShield 5 and 6, the DirectX 8.1 runtime and the Win16 subsystem are in the beta line; compatibility is limited to the programs tested. Release-image play and application qualification remain open |
 | **F6 Network** | lwIP TCP/IP, DHCP, DNS, native sockets, HTTPS through NetSurf/BearSSL, DOS and Windows IPX/SPX and DirectPlay | Host and focused runtime tests exist; LAN games, NICs and live websites need workload-specific evidence |
-| **F7 3D** | OpenGL software rendering and guarded device backends, resource validation and fallback | Acceleration is admitted per adapter, mode and state. Hardware qualification and wider driver coverage continue; Direct3D through wined3d follows the beta |
+| **F7 3D** | OpenGL software rendering and guarded device backends, resource validation and fallback | Acceleration is admitted per adapter, mode and state, with software OpenGL elsewhere. Direct3D 8 and 9 run through wined3d. Hardware qualification of each family continues after the ISO |
 | **F8 Native ports (optional)** | Native ports where they add value | Optional later work |
 
 The [feature inventory](design/os-feature-inventory.md) tracks the wider
@@ -55,6 +59,9 @@ part of the beta: Administrator, Standard user and Guest roles, ownership,
 private profiles, logon/logoff, recovery credentials and installation from CD.
 
 ## Before the beta release
+
+The order below applies to the 25 December ISO; work that does not serve
+generic hardware waits until after it.
 
 1. Finish the outstanding gameplay calibrations, installer and application
    checks, LAN trials and device regressions. Keep host-harness results
@@ -70,7 +77,8 @@ private profiles, logon/logoff, recovery credentials and installation from CD.
 
 ## After the beta
 
-General Win16 support and Direct3D through wined3d are deferred. Broader
-hardware and program compatibility, optional native ports and power
-management continue through separately reviewed work. Each compatibility
+3D acceleration for the graphics families not qualified for the ISO, wider
+Win16 and Direct3D compatibility, more hardware and programs, optional native
+ports and power management continue through separately reviewed work and
+signed updates. Each compatibility
 claim needs named workloads and evidence for the configuration tested.

@@ -1,7 +1,8 @@
 # CiukiOS 1.0.0 Beta 1 Release Notes
 
-- **Version:** 1.0.0-beta.1 — unreleased.
-- **Documentation updated:** 2026-11-27 (installed beta build; the merged changes since the first notes are in the [changelog](https://github.com/PeronSlayer/CiukiOS/blob/main/CHANGELOG.md)).
+- **Version:** 1.0.0-beta.1 — unreleased; the ISO is planned for 25 December 2026.
+- **Documentation updated:** 2026-12-14. The changes merged since the first notes are in the [changelog](https://github.com/PeronSlayer/CiukiOS/blob/main/CHANGELOG.md).
+- **Website:** [ciukios.com](https://ciukios.com).
 - **Release channel:** beta; three release tags share version `1.0.0-beta.1` (see below).
 - **Architecture:** i686 PCs with CMOV, BIOS/E820, VBE 2.0+ video, supported IDE/SATA storage and PS/2 input; late-1990s and early-2000s desktops and laptops. Current acceptance requires at least 128 MiB RAM; VM packages use 512 MiB.
 - **Media:** Base has a 512 MiB FAT32 disk image and Setup CD ISO; Games edition has a larger disk image; VM packages use Base.
