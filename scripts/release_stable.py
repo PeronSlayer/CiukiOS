@@ -64,15 +64,13 @@ TAR_FORMATS = {"tar": (".tar",), "gz": (".tar.gz", ".tgz"),
 TAR_SUFFIXES = tuple(suffix for aliases in TAR_FORMATS.values() for suffix in aliases)
 COMPRESSED_FORMATS = ((b"\x1f\x8b", gzip.open, ".gz"), (b"BZh", bz2.open, ".bz2"),
                       (b"\xfd7zXZ\0", lzma.open, ".xz"))
-ARCHIVE_SUFFIXES = (*TAR_SUFFIXES, ".zip", ".7z", ".rar", ".cab", ".gz", ".bz2", ".xz",
-                    ".lz", ".lzma", ".zst", ".tzst", ".z", ".jar", ".whl", ".a", ".ar",
-                    ".deb", ".rpm", ".cpio", ".lha", ".lzh")
 UNSUPPORTED_ARCHIVE_MAGIC = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"MSCF", b"!<arch>\n",
                              b"!<thin>\n", b"\x28\xb5\x2f\xfd", b"070701", b"070702")
 # fx-relbeta: tester-facing documents and the corresponding-source inventory,
 # both read from the built commit.
 TESTER_README = "docs/beta-testers.md"
 RELEASE_SOURCES = "config/release-sources.json"
+PUBLIC_TEST_KEYS = "config/release-public-test-keys.json"
 SHIPPED = ("binary", "data", "no", "reference")
 REPORT_PLACEHOLDER = re.compile(r"\[REPORT-DESTINATION(?::[^\]\n]*)?\]")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
@@ -117,12 +115,124 @@ def digest(path: Path, algorithm: str = "sha256") -> str:
     return result.hexdigest()
 
 
+class KeyBody:
+    """Bounded RFC 9580 field reader; never allocate a packet-sized buffer."""
+
+    def __init__(self, stream, length):
+        self.stream, self.end = stream, stream.tell() + length
+
+    def take(self, length):
+        if length < 0 or length > self.end - self.stream.tell():
+            raise ValueError("truncated key field")
+        data = self.stream.read(length)
+        if len(data) != length:
+            raise ValueError("truncated key field")
+        return data
+
+    def number(self, length=1):
+        return int.from_bytes(self.take(length), "big")
+
+    def mpi(self):
+        bits = self.number(2)
+        data = self.take((bits + 7) // 8)
+        if bits and (not data or data[0].bit_length() != (bits - 1) % 8 + 1):
+            raise ValueError("invalid MPI bit count")
+        return (bits >> 8) + (bits & 255) + sum(data)
+
+
+def secret_key_body(stream, length) -> bool:
+    """Recognize key structure, not cryptographic validity (9580 5.5.2/3/5).
+
+    Encrypted fields cannot be decrypted here; validate their framing, S2K,
+    IV and minimum ciphertext/trailer size. Never use a wall-clock cutoff on
+    creation times: all unsigned four-octet timestamps are defined by 3.5.
+    """
+    body = KeyBody(stream, length)
+    try:
+        version = body.number()
+        if version not in (4, 6):
+            return False
+        body.take(4)
+        algorithm = body.number()
+        public_size = body.number(4) if version == 6 else None
+        start = stream.tell()
+        mpi_counts = {1: (2, 4), 2: (2, 4), 3: (2, 4), 16: (3, 1), 17: (4, 1)}
+        native_sizes = {25: 32, 26: 56, 27: 32, 28: 57}
+        if algorithm in mpi_counts:
+            for _ in range(mpi_counts[algorithm][0]):
+                body.mpi()
+        elif algorithm in (18, 19, 22):
+            oid_length = body.number()
+            if oid_length in (0, 255):
+                return False
+            body.take(oid_length)
+            body.mpi()
+            if algorithm == 18:
+                if body.take(2) != b"\x03\x01":
+                    return False
+                if body.number() not in (8, 9, 10) or body.number() not in (7, 8, 9):
+                    return False
+        elif algorithm in native_sizes:
+            body.take(native_sizes[algorithm])
+        else:
+            return False  # Reserved, unassigned and experimental IDs aren't evidence.
+        if public_size is not None and stream.tell() - start != public_size:
+            return False
+        usage = body.number()
+        if usage == 0:
+            if algorithm in native_sizes:
+                checksum = sum(body.take(native_sizes[algorithm]))
+            else:
+                checksum = sum(body.mpi() for _ in range(mpi_counts.get(algorithm, (0, 1))[1]))
+            if version == 4 and body.number(2) != checksum % 65536:
+                return False
+            return stream.tell() == body.end
+
+        if version == 6 and usage not in (253, 254):
+            return False
+        parameter_size = body.number() if version == 6 else None
+        start = stream.tell()
+        cipher = body.number() if usage in (253, 254, 255) else usage
+        blocks = {1: 8, 2: 8, 3: 8, 4: 8, 7: 16, 8: 16, 9: 16,
+                  10: 16, 11: 16, 12: 16, 13: 16}
+        if cipher not in blocks:
+            return False
+        aead = body.number() if usage == 253 else None
+        if usage in (253, 254, 255):
+            s2k_size = body.number() if version == 6 else None
+            s2k_start = stream.tell()
+            s2k = body.number()
+            if s2k in (0, 1, 3):
+                if body.number() not in (1, 2, 3, 8, 9, 10, 11, 12, 14):
+                    return False
+                body.take({0: 0, 1: 8, 3: 9}[s2k])
+            elif s2k == 4:
+                body.take(19)  # Argon2 salt, passes, parallelism and memory.
+            else:
+                return False
+            if s2k_size is not None and stream.tell() - s2k_start != s2k_size:
+                return False
+        iv_size = {1: 16, 2: 15, 3: 12}.get(aead) if usage == 253 else blocks[cipher]
+        if iv_size is None or (usage == 253 and blocks[cipher] != 16):
+            return False
+        body.take(iv_size)
+        if parameter_size is not None and stream.tell() - start != parameter_size:
+            return False
+        # MPIs need at least their bit-count fields; native secrets have fixed
+        # widths. Ciphertext also contains an AEAD tag, SHA1 or checksum.
+        secret_min = native_sizes.get(algorithm, 2 * mpi_counts.get(algorithm, (0, 1))[1])
+        trailer = 16 if usage == 253 else 20 if usage == 254 else 2
+        return body.end - stream.tell() >= secret_min + trailer
+    except ValueError:
+        return False
+
+
 def binary_secret_key(stream) -> bool:
     """Inspect an OpenPGP packet stream starting at byte zero (RFC 9580 4.2).
 
     Skip framed bodies, never search arbitrary binary bytes for tag values.
-    Secret tags are refused even with a truncated body. Public packets and
-    partial lengths can precede a secret subkey. No key bytes are logged.
+    A secret tag alone is not evidence: require a complete framed key body.
+    Public packets can precede a secret subkey. No key bytes are logged.
     """
     end = stream.seek(0, os.SEEK_END)
     stream.seek(0)
@@ -133,13 +243,11 @@ def binary_secret_key(stream) -> bool:
             return False
         modern = bool(header & 0x40)
         tag = header & 0x3f if modern else (header >> 2) & 0x0f
-        if tag in (5, 7):
-            return True
         # A transferable key starts with a key packet (optionally a marker).
         # Do not mistake unrelated binary file headers for a packet stream.
-        if first_packet and tag not in (6, 10, 14):
+        if first_packet and tag not in (5, 6, 7, 10, 14):
             return False
-        if tag not in (2, 6, 10, 12, 13, 14, 17):
+        if tag not in (2, 5, 6, 7, 10, 12, 13, 14, 17, 21):
             return False
         first_packet = False
         while True:
@@ -166,13 +274,17 @@ def binary_secret_key(stream) -> bool:
             else:
                 kind = header & 3
                 if kind == 3:  # Legacy indeterminate body consumes the file.
-                    return False
-                extra = stream.read(1 << kind)
-                if len(extra) != 1 << kind:
-                    return False
-                length = int.from_bytes(extra, "big")
+                    length = end - stream.tell()
+                else:
+                    extra = stream.read(1 << kind)
+                    if len(extra) != 1 << kind:
+                        return False
+                    length = int.from_bytes(extra, "big")
             if length > end - stream.tell():
                 return False
+            if tag in (5, 7):
+                # RFC 9580 forbids partial lengths for key packets.
+                return not partial and secret_key_body(stream, length)
             stream.seek(length, os.SEEK_CUR)
             if not partial:
                 break
@@ -201,6 +313,15 @@ def digest_scan(path: Path, source: bool = False) -> tuple[str, set[str]]:
 def blank(path: Path) -> bool:
     with path.open("rb") as stream:
         return all(not block.strip(b"\0") for block in iter(lambda: stream.read(1024 * 1024), b""))
+
+
+def readable_tar(path: Path) -> bool:
+    try:
+        return tarfile.is_tarfile(path)
+    except (tarfile.TarError, OSError, EOFError, lzma.LZMAError):
+        # A truncated compression header can escape tarfile's ReadError
+        # handler. The content guard below still refuses the damaged stream.
+        return False
 
 
 def git_bytes(root: Path, commit: str, path: str) -> bytes:
@@ -281,7 +402,8 @@ class PayloadAudit:
     """
 
     def __init__(self, root: Path, private_roots: list[str], free: set[str],
-                 allowed_text: set[str] | frozenset[str] = frozenset()):
+                 allowed_text: set[str] | frozenset[str] = frozenset(), *,
+                 public_test_keys: dict | None = None):
         self.root = root
         self.free = free
         self.allowed_text = set(allowed_text)
@@ -290,6 +412,23 @@ class PayloadAudit:
         self.private: dict[int, list[Path]] = {}
         self.private_digests: dict[int, set[str]] = {}
         self.keyring_roots = release_signing.private_keyring_roots(root)
+        self.public_test_keys = []
+        self.allowlist_hits: list[dict] = []
+        allowlist = root / PUBLIC_TEST_KEYS
+        data = public_test_keys
+        if data is None and allowlist.exists():
+            require(not allowlist.is_symlink(), "linked public test-key allowlist")
+            data = json.loads(allowlist.read_text())
+        if data is not None:
+            require(data.get("schema_version") == 1 and isinstance(data.get("keys"), list),
+                    "invalid public test-key allowlist")
+            for row in data["keys"]:
+                require(isinstance(row, dict) and all(isinstance(row.get(k), str)
+                        and SHA256.fullmatch(row[k]) for k in ("archive_sha256", "member_sha256"))
+                        and isinstance(row.get("member"), str) and safe_name(row["member"]) == row["member"]
+                        and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip()),
+                        "invalid public test-key allowlist row")
+                self.public_test_keys.append(row)
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
                     "private roots must be repository-relative")
@@ -307,7 +446,7 @@ class PayloadAudit:
                 f"private GnuPG key file: {name}")
 
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
-             scan: bool = True, where: str = "") -> None:
+             scan: bool = True, where: str = "", container_sha: str | None = None) -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name)
         self.key_path(name)
@@ -324,6 +463,12 @@ class PayloadAudit:
                     self.findings.append(f"owner log on the media: {label}")
         else:
             sha, kinds = digest_scan(path, source=True)
+            if kinds == {"private key"}:
+                row = next((r for r in self.public_test_keys if r["member"] == name
+                            and r["member_sha256"] == sha and r["archive_sha256"] == container_sha), None)
+                if row is not None:
+                    self.allowlist_hits.append(dict(row, path=where + name))
+                    kinds.clear()
             require(not kinds, f"private key in source archive: {where + name}")
         require(not build_dos_image.REGISTERED_DATA.fullmatch(base),
                 f"commercial game data: {name}")
@@ -349,8 +494,8 @@ class PayloadAudit:
                     require(not stat.S_ISLNK(entry.external_attr >> 16), "archive symlink refused")
                     if not entry.is_dir():
                         with archive.open(entry) as source:
-                            self.member(source, entry.filename, scratch, depth + 1, scan, inner)
-        elif tarfile.is_tarfile(path):
+                            self.member(source, entry.filename, scratch, depth + 1, scan, inner, sha)
+        elif readable_tar(path):
             with tarfile.open(path, "r|*") as archive:
                 names = set()
                 for entry in archive:
@@ -373,16 +518,14 @@ class PayloadAudit:
                         self.key_path(target)
                     elif entry.isfile():
                         with archive.extractfile(entry) as source:
-                            self.member(source, child, scratch, depth + 1, scan, inner)
-        elif name.lower().endswith(TAR_SUFFIXES):
-            raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
+                            self.member(source, child, scratch, depth + 1, scan, inner, sha)
         else:
             # Tracked public inputs also contain single-file compressed data
             # (GeoJSON and upstream patches), not just tarballs. Audit their
             # decompressed bytes, including renamed containers, with the same
             # depth/path/key guards rather than accepting them as opaque data.
             with path.open("rb") as source:
-                magic = source.read(8)
+                magic = source.read(512)
             require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
                     f"unsupported archive: {inner[:-1]}")
             compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
@@ -391,19 +534,19 @@ class PayloadAudit:
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
                 try:
                     with opener(path, "rb") as source:
-                        self.member(source, child, scratch, depth + 1, scan, inner)
+                        self.member(source, child, scratch, depth + 1, scan, inner, sha)
                 except (OSError, EOFError, lzma.LZMAError) as error:
                     raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
-            elif name.lower().endswith(ARCHIVE_SUFFIXES):
+            elif magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or magic[257:262] == b"ustar":
                 raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
 
     def member(self, source, name: str, scratch: Path, depth: int,
-               scan: bool = True, where: str = "") -> None:
+               scan: bool = True, where: str = "", container_sha: str | None = None) -> None:
         with tempfile.TemporaryDirectory(dir=scratch, prefix="member-") as temporary:
             path = Path(temporary) / "payload"
             with path.open("wb") as dest:
                 shutil.copyfileobj(source, dest, 1024 * 1024)
-            self.file(path, name, scratch, depth, scan, where)
+            self.file(path, name, scratch, depth, scan, where, container_sha)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
             depth: int = 0, scan: bool = True, where: str = "") -> dict[str, dict]:
@@ -634,7 +777,14 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     inventory = load_inventory(info)
     info["private_roots"] = list(info["policy"].get("private_roots", [])) + list(inventory.get("private_roots", []))
     info["allowed_text"] = set(inventory.get("allowed_host_text", []))
-    audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"])
+    # Exceptions belong to the built revision, just like the source catalogue.
+    # A local edit of the allowlist must not bless an older built artifact.
+    selected = source_files(root, info["commit"], config["source_tree"]["include"])
+    public_test_keys = (git_json(root, info["commit"], PUBLIC_TEST_KEYS)
+                        if "ciukios/" + PUBLIC_TEST_KEYS in selected
+                        else {"schema_version": 1, "keys": []})
+    audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"],
+                         public_test_keys=public_test_keys)
     audit.fat(info["image"], scratch, disk["payloads"])
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)
@@ -716,6 +866,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
                 + (check_tester_readme(readme.decode("utf-8", "replace"), info) if readme is not None
                    else [f"missing tester README {TESTER_README} at the source commit"]))
     info["findings"] = list(dict.fromkeys(findings))   # one line per distinct finding
+    info["public_test_key_hits"] = audit.allowlist_hits
     return tree, sources, notices
 
 
@@ -736,7 +887,8 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
                      lambda name: git_json(root, commit, name)) for t, p in titles}
     free |= {r["sha256"] for rows in title_notices.values() for r in rows}
     audit = PayloadAudit(root, info.get("private_roots", info["policy"].get("private_roots", [])), free,
-                         info.get("allowed_text", frozenset()))
+                         info.get("allowed_text", frozenset()),
+                         public_test_keys={"schema_version": 1, "keys": []})
     info["games_audit"] = audit
     audit.fat(info["games_image"], scratch, disk["payloads"])
     metadata = disk.get("games_edition", {})
@@ -1048,6 +1200,7 @@ def artifact_manifest(info: dict, sources: list[Path], notices: list[Path], conv
             "artifacts": rows, "corresponding_source": info.get("corresponding_source", []),
             "source_closure": info.get("source_closure"), "cd_size": info.get("cd_size"),
             "signature_steps": info.get("signature_steps", []),
+            "public_test_key_hits": info.get("public_test_key_hits", []),
             "findings": info.get("findings", [])}
 
 

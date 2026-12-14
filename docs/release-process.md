@@ -187,7 +187,14 @@ Binary secret-key and secret-subkey packets (tags 5 and 7) at the start of
 files are also refused, including members at every archive nesting level.
 The guard follows key-export packet streams, including a public primary key
 before a secret subkey, using old and new length encodings; it never searches
-arbitrary binary offsets for packet bytes. This follows
+arbitrary binary offsets for packet bytes. A tag alone does not classify raster
+data as a key: the complete header must fit the file, and the body must contain
+version 4 or 6, a four-octet creation time, an RFC-defined public-key algorithm,
+its public fields and consistently sized secret fields. Plaintext MPI counts,
+bit lengths and checksums, version 6 counts, and encrypted S2K/IV/trailer
+framing are checked. This is structural recognition, without decrypting keys
+or testing the cryptographic validity of their parameters. All unsigned
+four-octet creation times are valid; no host-clock cutoff is imposed. This follows
 [RFC 9580 packet framing and key types](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2).
 GnuPG documents the binary fixture operation in
 [secret-key export](https://gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
@@ -195,11 +202,44 @@ Tests generate a disposable key when GnuPG and its agent socket are available;
 synthetic old/new packet fixtures always run. Private-key directories
 themselves, including empty `private-keys-v1.d` directories, are refused too.
 
+The sole source-content exception is the reviewed public upstream test-key
+allowlist, `config/release-public-test-keys.json`. Every row pins the immediate
+upstream container's exact SHA-256, its case-sensitive member path and that
+member's exact SHA-256, with a project/version/file provenance note. An ordinary
+public-content hash exemption cannot allow a key. The release audit reads the
+allowlist from the built Git revision, so a newer local edit grants no exception.
+This exception applies only
+to source members; it never bypasses keyring paths, private-key directory
+guards, installed-byte scans or any other payload checks. Renaming a member,
+changing its bytes, repacking the container or placing it directly in the
+source tree invalidates the exception. Each hit appears in the candidate
+manifest's `public_test_key_hits` list with its complete nested path and pins.
+
+The pinned [Dropbear 2026.94 upstream release](https://matt.ucc.asn.au/dropbear/releases/)
+(`DROPBEAR.TBZ`, archive SHA-256
+`e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81`)
+contains these public LibTomCrypt test vectors:
+
+| Exact member | Member SHA-256 |
+| --- | --- |
+| `dropbear-2026.94/libtomcrypt/testprof/test.key` | `76ec7faebdc42a4de35ca70024c2d273e9f7856ca61612e89f5f66350ba8cf5f` |
+| `dropbear-2026.94/libtomcrypt/tests/test.key` | `76ec7faebdc42a4de35ca70024c2d273e9f7856ca61612e89f5f66350ba8cf5f` |
+| `dropbear-2026.94/libtomcrypt/tests/test_dsa.key` | `8a44ced5b373b6124f56bb33577a98585cce3d65671e5303384c4236f9b4d41c` |
+
+The RSA files are identical; upstream `tests/rsa_test.c` identifies `test.key`
+as its import/export fixture, and `tests/dsa_test.c` identifies `test_dsa.key`.
+The original archive remains unchanged. Additional exceptions need the same
+reviewed provenance and three exact matches, never a filename wildcard.
+
 The recursive reader recognizes ZIP and tar containers by content. Its tar
 suffix aliases cover `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz`/`.tbz2`
 and `.tar.xz`/`.txz`, without case sensitivity; this includes `DROPBEAR.TBZ`.
-Recognized archive suffixes with corrupt or unsupported formats (including
-7z and RAR) cause refusal instead of bypassing recursion. The formats follow
+Suffixes are hints only: a DOS DEBUG script named `TEST0C.DEB` is plain data,
+while actual ar bytes starting with `!<arch>\n` are refused under any name.
+Gzip, bzip2, xz, ZIP and tar ustar/GNU signatures identify container content;
+damaged streams with these signatures are refused. Unsupported signatures
+(including 7z and RAR) also cause refusal instead of bypassing recursion.
+An extension by itself cannot establish archive content. The formats follow
 Python's [tar reader](https://docs.python.org/3/library/tarfile.html)
 and [ZIP reader](https://docs.python.org/3/library/zipfile.html).
 Known unsupported signatures are refused even after renaming, as defined by

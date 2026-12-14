@@ -21,6 +21,36 @@ import release_stable as release
 import source_closure as closure
 
 
+# Structurally complete, deliberately tiny RSA fixture; no real key is kept.
+def mpi(value):
+    bits = value.bit_length()
+    return bits.to_bytes(2, "big") + value.to_bytes((bits + 7) // 8, "big")
+
+
+def key_body(version=4, algorithm=1):
+    if algorithm in (1, 2, 3):
+        public, secret = mpi(3233) + mpi(17), b"".join(mpi(n) for n in (2753, 53, 61, 38))
+    elif algorithm in (16, 17):
+        public = mpi(23) * (3 if algorithm == 16 else 4)
+        secret = mpi(5)
+    elif algorithm in (18, 19, 22):
+        public = b"\x03\x2b\x65\x70" + mpi(0x401122)
+        if algorithm == 18:
+            public += b"\x03\x01\x08\x07"
+        secret = mpi(42)
+    else:
+        size = {25: 32, 26: 56, 27: 32, 28: 57}[algorithm]
+        public, secret = b"p" * size, b"s" * size
+    return (bytes([version]) + b"\x65\x00\x00\x00" + bytes([algorithm])
+            + (len(public).to_bytes(4, "big") if version == 6 else b"") + public + b"\0" + secret
+            + ((sum(secret) % 65536).to_bytes(2, "big") if version == 4 else b""))
+
+
+def secret_packet(tag=5):
+    body = key_body()
+    return bytes([0xc0 | tag, len(body)]) + body
+
+
 class ReleaseKeyPrivacyTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -97,16 +127,17 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
 
     def test_binary_secret_key_and_subkey_packets_old_and_new(self):
         for tag in (5, 7):
-            packets = [bytes([0xc0 | tag, 1, 4])]
-            for kind, length in ((0, b"\x01"), (1, b"\0\x01"),
-                                 (2, b"\0\0\0\x01"), (3, b"")):
-                packets.append(bytes([0x80 | (tag << 2) | kind]) + length + b"\x04")
+            body = key_body()
+            packets = [bytes([0xc0 | tag, len(body)]) + body]
+            for kind, length in ((0, len(body).to_bytes(1, "big")), (1, len(body).to_bytes(2, "big")),
+                                 (2, len(body).to_bytes(4, "big")), (3, b"")):
+                packets.append(bytes([0x80 | (tag << 2) | kind]) + length + body)
             for packet in packets:
                 with self.subTest(packet=packet.hex()):
                     self.assert_binary_key_refused(packet)
 
     def test_secret_subkey_after_public_packets_and_partial_lengths(self):
-        secret = b"\xc7\x01\x04"
+        secret = secret_packet(7)
         prefixes = (b"\xc6\x01\x04", b"\x98\x01\x04",
                     b"\xc6\xc0\0" + b"x" * 192,
                     b"\xc6\xff\0\0\0\x01x",
@@ -143,7 +174,7 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
     def test_tbz_aliases_are_audited_recursively(self):
         for suffix in (".tbz", ".TBZ", ".tbz2", ".TbZ2"):
             for name, data in (("private-keys-v1.d/grip.key", b"private"),
-                               ("backup.dat", b"\xc5\x01\x04")):
+                               ("backup.dat", secret_packet())):
                 path = self.root / ("backup" + suffix)
                 with tarfile.open(path, "w:bz2") as archive:
                     entry = tarfile.TarInfo(name)
@@ -155,9 +186,12 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
                         release.PayloadAudit(self.root, [], set()).file(source, source.name, self.root, scan=False)
 
     def test_unopenable_archive_members_are_refused(self):
-        for name in ("broken.zip", "broken.TBZ", "broken.gz", "unknown.7z", "unknown.rar", "unknown.tar.zst"):
+        for name, data in (("broken.zip", b"PK\x03\x04broken"), ("broken.TBZ", b"BZh9broken"),
+                           ("broken.gz", b"\x1f\x8bbroken"), ("unknown.7z", b"7z\xbc\xaf\x27\x1c"),
+                           ("unknown.rar", b"Rar!\x1a\x07"), ("unknown.tar.zst", b"\x28\xb5\x2f\xfd"),
+                           ("broken.tar", b"x" * 257 + b"ustar" + b"x" * 250)):
             with self.subTest(name=name), self.assertRaisesRegex(release.Refusal, "archive"):
-                path = self.archive({name: b"not a supported archive"})
+                path = self.archive({name: data})
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
         for data in (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07\0", b"MSCF", b"!<arch>\n"):
             with self.subTest(magic=data.hex()), self.assertRaisesRegex(release.Refusal, "unsupported archive"):
@@ -181,7 +215,7 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
 
     def test_public_binary_packets_and_unrelated_binary_pass(self):
         for data in (b"\xc6\x01\x04\xcd\x04user", b"\x98\x01\x04",
-                     b"\x89PNG\r\n\x1a\n" + b"x" * 20553 + b"\xc5\x01\x04",
+                     b"\x89PNG\r\n\x1a\n" + b"x" * 20553 + secret_packet(),
                      b"\xc6\xff\xff\xff\xff\xff", b"\xc6\xc0", b""):
             path = self.root / "public.dat"
             path.write_bytes(data)
@@ -196,7 +230,7 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
                 audit = release.PayloadAudit(self.root, [], set())
                 audit.file(path, name, self.root)
                 self.assertIn(release.hashlib.sha256(b"public patch").hexdigest(), audit.installed)
-                path.write_bytes(compress(b"\xc5\x01\x04"))
+                path.write_bytes(compress(secret_packet()))
                 with self.subTest(suffix=suffix, name=name), self.assertRaisesRegex(release.Refusal, "private key"):
                     release.PayloadAudit(self.root, [], set()).file(path, name, self.root, scan=False)
 
@@ -236,6 +270,158 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         audit.file(path, "SOURCES/UPSTREAM.TXZ", self.root, scan=False)
         self.assertEqual(audit.findings, [])
         self.assertEqual(audit.installed, set())
+
+    def test_round6_real_tracked_rasters_are_not_secret_keys(self):
+        root = Path(__file__).resolve().parents[2]
+        names = subprocess.check_output(
+            ["git", "ls-files", "tests/host/win32/gdi32/frames/*.bin"], cwd=root, text=True).splitlines()
+        negatives = []
+        for name in names:
+            path = root / name
+            with path.open("rb") as stream:
+                first = stream.read(1)[0]
+            tag = first & 63 if first & 64 else (first >> 2) & 15
+            if first & 128 and tag in (5, 7):
+                negatives.append(name)
+        self.assertEqual(len(negatives), 32)
+        self.assertIn("tests/host/win32/gdi32/frames/rop-018.bin", negatives)
+        audit = release.PayloadAudit(root, [], set())
+        # Audit the tracked files themselves; no copied/edited raster fixtures.
+        for name in negatives:
+            with self.subTest(name=name):
+                audit.file(root / name, name, self.root, scan=False)
+        self.assertEqual(audit.findings, [])
+
+    def test_round6_malformed_secret_headers_and_bodies_are_not_keys(self):
+        valid = secret_packet()
+        body = key_body()
+        malformed = [bytes([tag]) for tag in (0x94, 0x95, 0x96, 0xc5, 0xc7)]
+        malformed += [valid[:n] for n in range(1, len(valid))]
+        malformed += [b"\xc5\xff\xff\xff\xff\xff", b"\xc5\xc0", b"\x96\0\0",
+                      b"\xc5\xe9" + body, b"\xc5\x01\x04"]
+        for offset, value in ((0, 3), (0, 5), (5, 0), (5, 99), (5, 20)):
+            changed = bytearray(body)
+            changed[offset] = value
+            malformed.append(bytes([0xc5, len(changed)]) + changed)
+        malformed += [bytes([0xc5, len(body)]) + body[:-1] + bytes([body[-1] ^ 1]),
+                      bytes([0xc5, len(body) + 1]) + body + b"x"]
+        for data in malformed:
+            with self.subTest(prefix=data[:12].hex(), size=len(data)):
+                self.assertFalse(release.binary_secret_key(io.BytesIO(data)))
+
+    def test_round6_480_secret_packet_probes(self):
+        bodies = [key_body(v, a) for v, a in
+                  ((4, 1), (6, 1), (4, 16), (4, 17), (4, 18),
+                   (4, 19), (4, 22), (6, 25), (6, 27), (6, 28))]
+        probes = 0
+        for tag in (5, 7):
+            for body in bodies:
+                packets = [bytes([0x80 | tag << 2 | kind])
+                           + (len(body).to_bytes(1 << kind, "big") if kind != 3 else b"") + body
+                           for kind in range(4)]
+                modern = bytes([0xc0 | tag, len(body)]) + body
+                packets += [modern, bytes([0xc0 | tag, 255]) + len(body).to_bytes(4, "big") + body,
+                            b"\xc6\x01\x04" + modern,
+                            b"\xc6\xe9" + b"x" * 512 + b"\x01x" + modern]
+                for packet in packets:
+                    direct = self.root / "probe.bin"
+                    direct.write_bytes(packet)
+                    zipped = self.root / "probe.zip"
+                    with zipfile.ZipFile(zipped, "w") as archive:
+                        archive.writestr("probe.bin", packet)
+                    nested = self.archive({"probe.bin": packet})
+                    for path in (direct, zipped, nested):
+                        probes += 1
+                        with self.subTest(probe=probes, tag=tag, algorithm=body[5]), \
+                             self.assertRaisesRegex(release.Refusal, "private key"):
+                            release.PayloadAudit(self.root, [], set()).file(path, path.name, self.root, scan=False)
+        self.assertEqual(probes, 480)
+
+    def test_round6_encrypted_keys_and_two_octet_lengths(self):
+        # v4 RSA public part, iterated SHA256 S2K, AES256 IV and ciphertext.
+        public = key_body()[:13]
+        parameters = b"\x09\x03\x08" + b"salt1234" + b"\x60" + b"v" * 16
+        for usage in (254, 255):
+            body = public + bytes([usage]) + parameters + b"c" * 220
+            length = len(body) - 192
+            packet = bytes([0xc5, 192 + (length >> 8), length & 255]) + body
+            self.assertTrue(release.binary_secret_key(io.BytesIO(packet)))
+        # v6 parameters have both cumulative and S2K-specific byte counts.
+        public6 = key_body(6, 27)[:42]
+        parameters6 = b"\x09\x0b\x03\x08" + b"salt1234" + b"\x60" + b"v" * 16
+        body = public6 + bytes([254, len(parameters6)]) + parameters6 + b"c" * 52
+        self.assertTrue(release.binary_secret_key(io.BytesIO(bytes([0xc5, len(body)]) + body)))
+        for changed in (body[:-40], body[:43] + b"\x01" + body[44:]):
+            self.assertFalse(release.binary_secret_key(io.BytesIO(bytes([0xc5, len(changed)]) + changed)))
+
+    def test_round6_debug_script_suffix_is_not_an_archive(self):
+        root = Path(__file__).resolve().parents[2]
+        with tarfile.open(root / "third_party/jemm/source-e96bb6bb.tar.gz") as upstream:
+            members = [m for m in upstream if m.name.upper().endswith("/TEST0C.DEB")]
+            self.assertEqual(len(members), 1)
+            data = upstream.extractfile(members[0]).read()
+        self.assertEqual(len(data), 62)
+        for name in ("TEST0C.DEB", "plain.TBZ", "plain.tar", "plain.zip", "plain.7z"):
+            path = self.archive({name: data})
+            release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
+        # An actual ar container remains refused with or without a .deb name.
+        for name in ("TEST0C.DEB", "opaque.bin"):
+            path = self.archive({name: b"!<arch>\n" + b"x" * 64})
+            with self.assertRaisesRegex(release.Refusal, "unsupported archive"):
+                release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
+
+    def test_round6_public_test_key_requires_exact_container_member_and_bytes(self):
+        data = b"-----BEGIN RSA PRIVATE KEY-----\npublic upstream test vector\n"
+        member = "upstream/tests/test.key"
+        path = self.root / "upstream.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(member, data)
+        original = path.read_bytes()
+        row = dict(archive_sha256=release.digest(path), member=member,
+                   member_sha256=release.hashlib.sha256(data).hexdigest(),
+                   provenance="Disposable public upstream test fixture, version 1, tests/test.key")
+        (self.root / release.PUBLIC_TEST_KEYS).write_text(json.dumps({"schema_version": 1, "keys": [row]}))
+        audit = release.PayloadAudit(self.root, [], set())
+        audit.file(path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        self.assertEqual(len(audit.allowlist_hits), 1)
+        self.assertEqual(audit.allowlist_hits[0]["member_sha256"], row["member_sha256"])
+        # A built revision with no exception must ignore a newer live config.
+        with self.assertRaisesRegex(release.Refusal, "private key"):
+            release.PayloadAudit(self.root, [], set(), public_test_keys={"schema_version": 1, "keys": []}).file(
+                path, "upstream.zip", self.root, scan=False)
+        # Matching upstream archive can itself be nested in another archive.
+        audit.file(self.archive({"upstream.zip": original}), "source.txz", self.root, scan=False)
+        self.assertEqual(len(audit.allowlist_hits), 2)
+        for changed_name, changed_data, extra in ((member, data + b"x", False),
+                                                 ("renamed/test.key", data, False),
+                                                 (member, data, True)):
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(changed_name, changed_data)
+                if extra:
+                    archive.writestr("extra.txt", b"repacked archive")
+            with self.subTest(name=changed_name, extra=extra), self.assertRaisesRegex(release.Refusal, "private key"):
+                release.PayloadAudit(self.root, [], set()).file(path, "upstream.zip", self.root, scan=False)
+        path.write_bytes(data)
+        with self.assertRaisesRegex(release.Refusal, "private key"):
+            release.PayloadAudit(self.root, [], {row["member_sha256"]}).file(path, member, self.root, scan=False)
+        path.write_bytes(original)
+        installed = release.PayloadAudit(self.root, [], set())
+        installed.file(path, "upstream.zip", self.root)
+        self.assertTrue(any("private key" in f for f in installed.findings))
+        self.assertEqual(installed.allowlist_hits, [])
+
+    def test_round6_real_dropbear_test_vector_is_allowlisted(self):
+        root = Path(__file__).resolve().parents[2]
+        path = root / "build/downloads/dropbear/dropbear-2026.94.tar.bz2"
+        if not path.is_file():
+            self.skipTest("pinned Dropbear archive absent (synthetic allowlist tests still run)")
+        row = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())["keys"][0]
+        self.assertEqual(release.digest(path), row["archive_sha256"])
+        audit = release.PayloadAudit(root, [], set())
+        audit.file(path, "SOURCES/DROPBEAR.TBZ", self.root, scan=False)
+        rows = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())["keys"]
+        self.assertEqual({hit["member"] for hit in audit.allowlist_hits}, {r["member"] for r in rows})
+        self.assertEqual(len(audit.allowlist_hits), 3)
 
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ class CandidateDryRunTests(unittest.TestCase):
         printed = self.dry_run(manifest_out=target)
         self.assertFalse(self.network)
         self.assertFalse((self.root / "build/releases").exists())
+
         self.assertIn("candidate: owner approval still required", printed)
         self.assertIn("publication commands: refused", printed)
         manifest = json.loads(target.read_text())
@@ -127,6 +128,16 @@ class CandidateDryRunTests(unittest.TestCase):
         self.assertEqual(qemu["run-qemu.sh"]["sha256"], hashlib.sha256(release.qemu_launchers()[0].encode()).hexdigest())
         self.assertEqual({r["status"] for r in manifest["corresponding_source"]}, {"ok"})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_test_key_allowlist_comes_from_built_revision(self):
+        # This built fixture has no exceptions. A newer local configuration
+        # must neither grant an exception nor affect its source audit.
+        path = self.root / release.PUBLIC_TEST_KEYS
+        path.write_text("invalid newer working-tree allowlist")
+        self.addCleanup(path.unlink)
+        info = self.audit()
+        self.assertEqual(info["findings"], [])
+        self.assertEqual(info["public_test_key_hits"], [])
 
     def test_candidate_never_publishes_and_cli_needs_both_hashes(self):
         with self.assertRaisesRegex(release.Refusal, "owner's approval"):
