@@ -4,7 +4,7 @@
  * fx-testerlogs round 4: the declared schema of every record (scrub.c).
  * 176 tags, 4545 patterns of 7184 parts, 11218 keys,
  * 647 enums of 2576 values, 16232 code literals;
- * %s slots: 1070 enums, 1366 declared, 294 text, 674 field. */
+ * %s slots: 1070 enums, 1366 declared, 294 text, 673 field. */
 #define LS_TAGS 176u
 #define LS_ENUMS 647u
 #define LS_LEXICON 16232u
