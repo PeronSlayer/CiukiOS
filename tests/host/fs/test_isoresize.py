@@ -2,6 +2,7 @@
 No image build, target execution, QEMU or H1 adapter is involved.
 """
 import ast
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -12,6 +13,49 @@ OUT = ROOT / 'build/host/isoresize-objects'
 
 
 class SeparationTests(unittest.TestCase):
+    def test_helper_protection_both_layouts(self):
+        """Use production FAT, namespace, policy, credentials and dispatch.
+        No i386 execution: the scheduler drives the real worker's syscalls.
+        """
+        output = OUT / 'security'
+        output.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, TMPDIR=str(output))
+        common = ['tests/host/proc/signal_legacy.c', 'tests/host/proc/media_legacy.c',
+                  'tests/host/proc/desktop_legacy.c', 'tests/host/fs/fake.c',
+                  'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
+                  'src/kernel/proc/resize_program.c', 'src/kernel/core/syscall.c',
+                  'apps/files/model.c', 'apps/files/transfer.c']
+        common += [f'src/kernel/fs/{name}.c' for name in (
+            'fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660',
+            'fatview', 'partition', 'owner', 'owner_wire', 'owner_store', 'owner_checkpoint',
+            'owner_roots', 'owner_vfs', 'security_policy', 'security_path')]
+        for layout, fixture in ((0, 'file_enforcement'), (1, 'native_namespace')):
+            with self.subTest(layout=layout):
+                fat = output / f'fat-{layout}'
+                subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'),
+                                '--out', str(fat)], env=env, check=True, capture_output=True)
+                sources = [f'tests/host/security/{fixture}_test.c', *common]
+                extra = []
+                if layout:
+                    sources += [f'src/kernel/fs/{n}.c' for n in ('native_policy', 'native_namespace', 'native_activation')]
+                    sources += ['src/kernel/vm/dos_identity.c']
+                    extra = ['-Wl,--wrap=security_session_profile']
+                program = output / fixture
+                subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                                '-Wno-int-to-void-pointer-cast',
+                                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                                '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                                '-DFS_HOST', '-DCIUKI_ISORESIZE_TEST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                                '-Isrc/kernel/include', '-Isrc/kernel/fs', *extra,
+                                *sources, '-o', str(program)], cwd=ROOT, env=env, check=True)
+                result = subprocess.run([str(program), str(fat / 'fat32.img'), str(fat / 'fat16.img')],
+                                        env=env, capture_output=True, text=True, timeout=300)
+                print(result.stdout, end='')
+                if result.returncode:
+                    print(result.stderr, end='', flush=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('fx-isoresize Round 2: administrator replacement refused;', result.stdout)
+
     def test_kernel_objects_and_source_inputs(self):
         tree = ast.parse((ROOT / 'scripts/build_kernel.py').read_text())
         constants = {}
@@ -32,7 +76,8 @@ class SeparationTests(unittest.TestCase):
                 flags.append(ast.literal_eval(n))
         OUT.mkdir(parents=True, exist_ok=True)
         objects = []
-        for name in ('fs/fatresize.c', 'fs/storage_resize.c', 'fs/mount.c', 'proc/resize_program.c', 'proc/process.c', 'core/syscall.c'):
+        for name in ('fs/fatresize.c', 'fs/storage_resize.c', 'fs/mount.c', 'proc/resize_program.c',
+                     'proc/process.c', 'proc/security.c', 'fs/security_policy.c', 'fs/native_policy.c', 'core/syscall.c'):
             source = ROOT / 'src/kernel' / name
             obj = OUT / (source.stem + '.o')
             deps = obj.with_suffix('.d')

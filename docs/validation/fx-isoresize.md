@@ -50,3 +50,34 @@ pages while the utility's large allocations remain live. A process has its
 ordinary address-space overhead in addition to those allocation counts.
 
 See `build/codex/isoresize-report.md` for host evidence and lead runtime checks.
+
+## Round 2: executable trust and worker authority
+
+The review found that both helper locations inherited `POLICY_PROGRAM`,
+allowing administrators to replace bytes subsequently executed as SYSTEM.
+The lead requires the same SEALED protection as other privileged system
+binaries in both layouts. The explicit helper rules also anchor their parent
+directories against replacement; ordinary resolved-name policy covers case,
+short names and compatibility views.
+The pre-mount reader accepts either physical filename. The legacy policy
+therefore also seals `/CiukiOS/System/fatresz`, even when that alternate
+tree is absent, so an administrator cannot plant a preferred raw-load
+candidate there. Native layout already seals the physical `/System` tree.
+
+The existing credential model can give a private PREPARING process a
+sessionless Guest subject, without a service role, inherited descriptors or
+working directory. Decision: do this before preparing the helper's thread,
+and restrict its native calls to EXIT, BRK, MMAP, MUNMAP, WAIT_WORD, WAKE_WORD
+and BLOCK_JOB. The memory and word-wait calls support the existing C runtime;
+file, network, spawn, service, device and alternate Win32/DOS entry points are
+denied before dispatch. The independent block grant remains bound to one
+worker task and the initiating transaction. This follows the principle of
+reducing an application's available calls described in the primary
+[Linux syscall-filter documentation](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html);
+it is a fixed internal restriction, not a new public sandbox API or Linux
+seccomp implementation. Credential restriction is inherited as a fail-safe,
+although the worker cannot create another process or thread.
+
+No upstream parted source or public ABI changes are needed for this fix.
+The GPL-3 program/kernel separation, journal and supported geometry remain
+as qualified in Round 1.

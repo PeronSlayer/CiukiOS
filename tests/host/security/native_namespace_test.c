@@ -193,7 +193,7 @@ static void bind(void)
     CHECK(!owner_open(owners,&io,sid,31,true));
     owners->profile_count=3; profile_record(0,1000,USERS "/Admin"); profile_record(1,1001,USERS "/Bob");
     profile_record(2,1007,USERS "/Alice"); owners->sequence++;
-    CHECK(!policy_native_prepare(&policy,31,1,owners)); CHECK(policy.count==50 && !policy.ready);
+    CHECK(!policy_native_prepare(&policy,31,1,owners)); CHECK(policy.count==51 && !policy.ready);
     policy.ready=true;
     vfs_lock(&vfs,0); CHECK(!policy_bind_locked(&vfs,2,&policy)); vfs_unlock(&vfs);
 }
@@ -824,6 +824,10 @@ static void test_logon_paths(void)
     CHECK(sys_open(&bob,USERS "/Admin/Settings/Desktop.reg",O_RDONLY)==-EACCES);
     puts("L3 logon paths: shared/own StartUp, Start Menu, Desktop, Recent, SendTo, Favorites, Templates, Desktop root, wallpapers, fonts for Standard/administrator/Guest PASS");
 }
+#ifdef CIUKI_ISORESIZE_TEST
+#define RESIZE_PHYSICAL "/CiukiOS/System/fatresz"
+#include "resize_helper_test.inc"
+#endif
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -840,6 +844,9 @@ int main(int argc,char **argv)
     admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
     test_layout_zero();
     bind();
+#ifdef CIUKI_ISORESIZE_TEST
+    test_resize_helper();
+#endif
     test_table(); test_native(); test_view_listing(); test_legacy_view_listing(); test_recursive_documents();
     test_policy(); test_sessions(); test_path_check_views(); test_win32_and_tables(); test_native_dos_stores();
     test_logon_paths();

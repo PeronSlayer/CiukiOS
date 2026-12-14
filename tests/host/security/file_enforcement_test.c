@@ -1355,6 +1355,11 @@ static void test_pin_identity(void)
          "them once released; the layout migration's relocation carries the pins of the folder it moves (folder and file keep "
          "their identities and stay fenced, the stale pin of the slot it took goes, an unpinned neighbour gets none) PASS");
 }
+#ifdef CIUKI_ISORESIZE_TEST
+#define RESIZE_PHYSICAL "/System/fatresz"
+#define RESIZE_LEGACY_LAYOUT
+#include "resize_helper_test.inc"
+#endif
 int main(int argc,char **argv)
 {
     /* fx-deskbasics: argv[3] "--desktop-standard" / "--desktop-administrator"
@@ -1382,6 +1387,9 @@ int main(int argc,char **argv)
     } else {
     test_unbound_win32_ban();
     bind_policy();
+#ifdef CIUKI_ISORESIZE_TEST
+    test_resize_helper();
+#endif
     test_files_profile_operations();
     test_private_recycle();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_inuse(); test_unmanaged_and_guest();

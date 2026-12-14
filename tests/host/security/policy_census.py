@@ -261,6 +261,8 @@ MAP = {
         'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
         # fx-cardbus: the PC Card sockets; Stop as USB safe removal (lead decision, round 2 item 4).
         'CIUKI_SYS_PCCARD': ('QUERY any live process; STOP the interactive session or SYSTEM (as USB safe removal)', 'tests/host/pcmcia/syscall_test.c::STOP for the interactive session or SYSTEM'),
+        'CIUKI_SYS_BLOCK_JOB': ('private invocation grant: only the kernel-selected worker task; bounded journal I/O, revoked on completion',
+                                'tests/host/security/resize_helper_test.inc::test_resize_helper'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),

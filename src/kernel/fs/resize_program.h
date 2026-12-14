@@ -8,4 +8,8 @@
  * utility is synchronous and serialized; no callback survives its return. */
 typedef int (*resize_program_io)(void *, struct ciuki_block_job *, void *);
 int resize_program_run(struct blkdev *, struct ciuki_block_job *, resize_program_io, void *);
+struct process;
+/* Kernel-only: strip ambient authority before this private worker has a
+ * thread. No public credential setter or new ABI is exposed. */
+int security_resize_prepare(struct process *);
 #endif

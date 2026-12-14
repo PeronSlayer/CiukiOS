@@ -110,6 +110,7 @@ int resize_program_run(struct blkdev *disk, struct ciuki_block_job *job, resize_
     else if (!e) e = executable_open(x, &file);
     if (!e) e = proc_strings_add(strings, "fatresz", sizeof("fatresz"), false);
     if (!e) e = proc_prepare(proc_supervisor(), &p);
+    if (!e) e = security_resize_prepare(p);
     if (!e) proc_set_name(p, "fatresz");
     if (!e) e = elf_validate(&file, image);
     if (!e) e = elf_load(&file, image, p->memory);

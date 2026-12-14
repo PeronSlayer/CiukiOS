@@ -10,7 +10,7 @@ struct px_node;
 struct px_namespace;
 struct px_path;
 struct vfs_table;
-#define POLICY_RULES 64u  /* L1: 49 native nodes, with bridge-period headroom. */
+#define POLICY_RULES 64u  /* 51 native nodes; fixed capacity with headroom. */
 enum policy_kind {
     POLICY_PUBLIC, POLICY_ROOT, POLICY_PROGRAM, POLICY_SECRET, POLICY_SEALED,
     POLICY_PROFILES, POLICY_PROFILE, POLICY_SHARED, POLICY_CREATOR,
