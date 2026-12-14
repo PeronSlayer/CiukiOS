@@ -30,7 +30,7 @@ static unsigned xvmc_mpeg_reads,xvmc_hqv_reads;
 static uint64_t xvmc_hqv_address;
 static bool xvmc_read_fault;
 #endif
-static const struct pci_func functions[]={
+static struct pci_func functions[]={
     {.vendor=0x1106,.device=0x3188,.class_code=6},
     {.fn=3,.vendor=0x1106,.device=0x3205,.class_code=6},
     {.dev=1,.vendor=0x1106,.device=0xb188,.class_code=6,.subclass=4},

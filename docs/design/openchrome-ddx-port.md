@@ -1446,3 +1446,102 @@ maintainer's branch announcements are not command-execution evidence.
 Resource Kit display overview/compatibility sections were re-read and
 supply no missing device algorithm. The report retains the exact remaining
 client frontend, rotation, recovery and H6 requirements.
+
+## Continuation: whole XvMC MPEG packet encoders
+
+Continue with the complete normal and Pro MPEG packet functions in the pinned
+0.6.0 `src/xvmc/viaLowLevel.c` / `viaLowLevelPro.c`, and the default matrix
+function in `viaXvMC.c`. Generate each complete definition and the Pro header
+framing macros; preserve the different header-1 and header-5/6 grammars,
+reset order, reference addresses, quantizers and slice padding. A private
+packet library supplies allocation and a synchronous copied-batch callback.
+It grants no hardware access: the eventual decoder frontend must resolve all
+reference surfaces, hold the presenter and authenticate the same master before
+supplying that callback. Packet acceptance is not decoded-pixel evidence.
+
+Use the upstream 8192-word buffer, flush at its original boundaries and stop
+permanently after a refused batch. Never retain a client buffer pointer in a
+submission. Read slice words as little-endian bytes, including only the actual
+tail length; upstream's unaligned full-word tail read can overread the caller's
+allocation. Widen quantizer shifts to unsigned. Validate arithmetic and packet
+field representation before changing a buffer. These are storage, integer and
+transport adaptations, without a substitute MPEG register algorithm.
+
+Research retrieved the previously inaccessible `drm-next-6.9` source through
+the [readable mirror](https://github.com/rtd1250/drm-openchrome/tree/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via).
+Its complete `via_drv.c` lists H6 IDs but maps PCICMD, CMDBUFFER, DMA_INIT,
+WAIT_IRQ and the other legacy commands to `drm_invalid_op`. Its Makefile
+has no command-submission engine; `via_pm.c` resumes with
+`drm_mode_config_helper_resume`, explicitly performing modeset restoration.
+This candidate supplies neither positive H6 command execution nor the required
+no-mode-change hung-device/client restoration. Atomic CRTC/plane reset helpers
+reset software objects; they are not a device-hang reset. Record exact hashes
+and immutable URLs in UPSTREAM, and keep this candidate research-only.
+
+The continuation also ports complete 0.6.0 `viaXvMC.c` definitions
+`XvMCBeginSurface`, `XvMCPutSlice`, `XvMCPutSlice2`, `XvMCFlushSurface`,
+`XvMCSyncSurface` and their three plane-offset helpers. A private native frame
+call resolves target/past/future resources together, requires one original
+parent and current client/owner, and holds presenter/resource exclusion through
+the complete synchronous frame. Original Xlib CPU locks borrow that enclosing
+native exclusion; the decoder cannot be held across native requests. Original
+default matrices and whole MPEG encoders supply the device sequences. This is
+not a port of the remaining Xlib frontend, drawable/XVideo protocol operations
+or the two complete low-level libraries.
+
+The native callback submits copied original batches through shared libdrm and
+the same actual master/module. The original context-creation `useAGP` result is
+retained on its private context, so K8M800 uses the original PCI choice and
+PM800 uses Pro AGP. Original pending MPEG-idle flags are respected: a split
+slice must receive its remaining batches while the decoder is busy. Native
+AGP fences use the original EXA MarkSync/WaitMarker on the existing sync BO,
+after preceding decoder batches have been flushed; the original MPEG/HQV waits
+still establish decoder completion separately. Refusal, generation loss or a
+500 ms/50,000-retry deadline retains DIX/BO/client backing and VT quarantine.
+Only copied CPU packet storage can retire after the synchronous module copy.
+
+PM800 composition exposed an absent `DRM_IOCTL_IRQ_BUSID` provider: the original
+DDX passed the failed query result to installation. Follow Linux v6.1.100
+[`drm_pci.c:drm_legacy_pci_irq_by_busid`](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_pci.c)
+and [`drm_irq.c:drm_legacy_irq_install`](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_irq.c).
+Match domain/BDF against the existing master's authorized bus ID, return its
+existing routed/polled service token, and refuse malformed identities and
+negative IRQ installation before the platform callback. No new master, PCI
+discovery or interrupt route is created.
+
+Additional source discovery found
+[`rxrbln/via-chrome9` f27a5925a27d3420b7ffac73e6ec3d6c28ba1543](https://github.com/rxrbln/via-chrome9/tree/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543).
+It targets VX900 1106:7122 with a separate kernel/Gallium/UAPI contract
+(Linux 7.2 and Mesa 26.2.2 in its README), rather than the pinned VIA DRI1
+transport. This is a new H6 source candidate, not an absence finding or runtime
+import. Its KMS code rejects nonidentity rotation (`chrome9_kms.c:602,873`).
+Its opt-in `chrome9_recover_2d_engine` pulses SR4E at initialization; its live
+engine teardown retains wedged/quarantined mappings for reboot
+(`chrome9_engine.c:14550–14590`). Those paths do not supply the required
+whole-client no-mode-change recovery. Its H6 command/fence implementation still
+needs complete source qualification, whole-module/Gallium porting, ownership
+integration and actual-ID host evidence. No part is spliced into the legacy
+module under another identity, and no positive H6 tier is claimed.
+
+Final focused native evidence covers actual IDs K8M800 1106:3108 (normal
+PCI decoder) and PM800 1106:3118 (Pro AGP decoder, reader register 0x40c),
+three canonical generations at both 16/32-bpp desktop depths, actual complete
+Mesa drawing/VT and native frame resource lifetime. The independent regulator
+model now recognizes original counted video header-5/6 data and register
+writes; header-looking slice words stay data. It does not decode MPEG pixels.
+PM800 also exposed completed DMA pins awaiting the upstream cleanup work after
+BLIT_SYNC. The existing-master retirement preflight runs the existing bounded
+poll/work service before deciding whether pins still prevent close. This
+releases completed work only; pending/stale/lost hardware remains retained.
+Failure-fixture disposal clears private model quarantine only after an
+independent module stop, and supplies no production recovery implementation.
+
+Native frame validation also checks the actual coded macroblock height against
+the original plane layout. A progressive 48-row context would emit 64 Y rows
+over its V plane despite allocator padding; it refuses before reset, while
+the same layout's nonprogressive 48-row request passes. P/B pictures require
+their corresponding owned references. For an I picture's unused slots, the
+whole generated BeginSurface function binds the already validated target's
+planes in place of its original framebuffer-zero operands. This is native
+footprint isolation, not a new MPEG sequence or a decoded-pixel claim. The
+complete application frontend still needs codec/data-path qualification.

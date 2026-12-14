@@ -500,9 +500,69 @@ static void storage_access(void)
     assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13 && visits==6);
     destroy_error=-1; finish(TRUE);
 }
+static XID reference_ids[3];
+static unsigned reference_visits;
+static int visit_references(ScreenPtr p, void *const *children, unsigned count, void *ctx)
+{
+    assert(p==screen && count==3 && ctx==&reference_visits);
+    for(unsigned i=0;i<count;i++) {
+        XvMCSurfacePtr s=children[i];
+        assert(s->surface_id==reference_ids[i] && s->context==((XvMCSurfacePtr)children[0])->context);
+        unsigned attempts=destroy_attempts[1]; FreeResource(reference_ids[i],RT_NONE);
+        assert(destroy_attempts[1]==attempts);
+    }
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,ctx)==-13);
+    assert(!screen->CloseScreen(0,screen)); reference_visits++;
+    if(visit_fault)server.fault="reference_callback_fault";
+    if(visit_stale)generation++;
+    return visit_error;
+}
+static void surface_references(void)
+{
+    setup(); initialize();
+    assert(!make_context(xid(1),0,64,64,sizeof(reply)));
+    xvmcCreateSurfaceReq s={.xvmcReqType=xvmc_CreateSurface,.context_id=xid(1)};
+    for(unsigned i=0;i<3;i++) {
+        reference_ids[i]=xid(2+i);s.surface_id=reference_ids[i];
+        assert(!request(&client,&s,sizeof(s),sizeof(reply)));
+    }
+    assert(!make_context(xid(5),0,64,64,sizeof(reply)));
+    s.context_id=xid(5);s.surface_id=xid(6);assert(!request(&client,&s,sizeof(s),sizeof(reply)));
+    reference_visits=0;visit_error=0;visit_fault=visit_stale=false;
+    XID saved=reference_ids[2];reference_ids[2]=xid(6);
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    reference_ids[2]=saved;
+    assert(xddx_xvmc_access_surfaces(screen,&client,NULL,3,visit_references,&reference_visits)==-22);
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,0,visit_references,&reference_visits)==-22);
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,4,visit_references,&reference_visits)==-22);
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,NULL,&reference_visits)==-22);
+    assert(xddx_xvmc_access_surfaces(screen,&foreign,reference_ids,3,visit_references,&reference_visits)==-13);
+    assert(!reference_visits);
+    assert(!xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits));
+    visit_error=-5;assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-5);
+    visit_error=0;lease=false;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    lease=true;retirement=false;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    retirement=true;scrn.vtSema=FALSE;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    scrn.vtSema=TRUE;server.state=XDDX_AWAY;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    server.state=XDDX_BORROWED_3D;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    server.state=XDDX_ACTIVE;assert(reference_visits==2);
+    visit_fault=true;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    server.fault=NULL;visit_fault=false;visit_stale=true;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    generation=9;visit_stale=false;assert(reference_visits==4);
+    destroy_error=1;FreeResource(reference_ids[0],RT_NONE);assert(server.fault);server.fault=NULL;
+    assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
+    assert(reference_visits==4);destroy_error=-1;finish(TRUE);
+}
 int main(void)
 {
-    lifecycle(); failures(); failed_destruction(); storage_access(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
+    lifecycle(); failures(); failed_destruction(); storage_access(); surface_references(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
     puts("X.Org 1.7.7 XvMC: whole screen bridge/protocol/resources, two adaptors, child references, identity/generation/3D/retirement refusal, reply rollback and repeated generations PASS");
     return 0;
 }

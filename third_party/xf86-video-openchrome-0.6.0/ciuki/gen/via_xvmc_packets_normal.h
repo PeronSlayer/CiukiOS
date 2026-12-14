@@ -1,0 +1,305 @@
+/*****************************************************************************
+ * VIA Unichrome XvMC extension client lib.
+ *
+ * Copyright (c) 2004 Thomas Hellström. All rights reserved.
+ * Copyright (c) 2003 Andreas Robinson. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHOR(S) OR COPYRIGHT HOLDER(S) BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */
+
+/* Generated whole 0.6.0 definitions. */
+
+#define NXN_LL_AGP_CMDBUF_SIZE (4096*2)
+
+#define NXN_LL_MODE_DECODER_IDLE 0x02
+
+#define NXN_LL_DECODER_TIMEDOUT 0x00000001
+
+#define NXN_LL_IDCT_FIFO_ERROR 0x00000002
+
+#define NXN_LL_SLICE_FIFO_ERROR 0x00000004
+
+#define NXN_LL_SLICE_FAULT 0x00000008
+
+typedef struct {
+    unsigned yStride;
+    unsigned char intra_quantiser_matrix[64], non_intra_quantiser_matrix[64];
+    unsigned char chroma_intra_quantiser_matrix[64], chroma_non_intra_quantiser_matrix[64];
+    int intraLoaded, nonIntraLoaded, chromaIntraLoaded, chromaNonIntraLoaded;
+} NXN_ViaXvMCContext;
+
+
+typedef struct {
+    CARD32 agp_buffer[NXN_LL_AGP_CMDBUF_SIZE]; unsigned agp_pos, curWaitFlags, errors;
+    struct chrome_xvmc_packets *transport;
+} NXN_XvMCLowLevel;
+static void NXN_agpFlush(NXN_XvMCLowLevel *);
+
+
+#define NXN_H1_ADDR(val) (((val) >> 2) | 0xF0000000)
+#define NXN_WAITFLAGS(xl, flags)                        \
+    (xl)->curWaitFlags |= (flags)
+#define NXN_BEGIN_RING_AGP(xl,size)                                             \
+    do { if ((xl)->errors) return;                                                              \
+        if ((xl)->agp_pos > (NXN_LL_AGP_CMDBUF_SIZE-(unsigned)(size))) {                \
+            NXN_agpFlush(xl); if ((xl)->errors) return;                                         \
+        }                                                               \
+    } while(0)
+#define NXN_OUT_RING_AGP(xl, val)                       \
+    do { if ((xl)->errors) return; if ((xl)->agp_pos >= NXN_LL_AGP_CMDBUF_SIZE) { (xl)->errors = 1; return; } (xl)->agp_buffer[(xl)->agp_pos++] = (val); } while (0)
+#define NXN_OUT_RING_QW_AGP(xl, val1, val2)                     \
+    do { if ((xl)->errors) return;                                              \
+        if ((xl)->agp_pos > NXN_LL_AGP_CMDBUF_SIZE - 2) { (xl)->errors = 1; return; } (xl)->agp_buffer[(xl)->agp_pos++] = (val1);       \
+        (xl)->agp_buffer[(xl)->agp_pos++] = (val2);     \
+    } while (0)
+
+
+
+static void
+NXN_defaultQMatrices(NXN_ViaXvMCContext * ctx)
+{
+    int i;
+
+    static const char intra[64] = {
+        8, 16, 19, 22, 26, 27, 29, 34, 16, 16, 22, 24, 27, 29, 34, 37,
+        19, 22, 26, 27, 29, 34, 34, 38, 22, 22, 26, 27, 29, 34, 37, 40,
+        22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58,
+        26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83
+    };
+
+    for (i = 0; i < 64; ++i) {
+        ctx->intra_quantiser_matrix[i] = intra[i];
+        ctx->non_intra_quantiser_matrix[i] = 16;
+    }
+    ctx->intraLoaded = 0;
+    ctx->nonIntraLoaded = 0;
+}
+
+static void
+NXN_viaMpegSetSurfaceStride(void *xlp, NXN_ViaXvMCContext * ctx)
+{
+    CARD32 y_stride = ctx->yStride;
+    CARD32 uv_stride = y_stride >> 1;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    NXN_BEGIN_RING_AGP(xl, 2);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc50),
+        (y_stride >> 3) | ((uv_stride >> 3) << 16));
+    NXN_WAITFLAGS(xl, NXN_LL_MODE_DECODER_IDLE);
+}
+
+static void
+NXN_viaMpegSetFB(void *xlp, unsigned i,
+    unsigned yOffs, unsigned uOffs, unsigned vOffs)
+{
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    i *= 12;
+    NXN_BEGIN_RING_AGP(xl, 6);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc20 + i), yOffs >> 3);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc24 + i), uOffs >> 3);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc28 + i), vOffs >> 3);
+    NXN_WAITFLAGS(xl, NXN_LL_MODE_DECODER_IDLE);
+}
+
+static void
+NXN_viaMpegBeginPicture(void *xlp, NXN_ViaXvMCContext * ctx,
+    unsigned width, unsigned height, const XvMCMpegControl * control)
+{
+
+    unsigned j, mb_width, mb_height;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    mb_width = (width + 15) >> 4;
+
+    mb_height =
+        ((control->mpeg_coding == XVMC_MPEG_2) &&
+        (control->flags & XVMC_PROGRESSIVE_SEQUENCE)) ?
+        2 * ((height + 31) >> 5) : (((height + 15) >> 4));
+
+    NXN_BEGIN_RING_AGP(xl, 144);
+    NXN_WAITFLAGS(xl, NXN_LL_MODE_DECODER_IDLE);
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc00),
+        ((control->picture_structure & XVMC_FRAME_PICTURE) << 2) |
+        ((control->picture_coding_type & 3) << 4) |
+        ((control->flags & XVMC_ALTERNATE_SCAN) ? (1 << 6) : 0));
+
+    if (!(ctx->intraLoaded)) {
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc5c), 0);
+        for (j = 0; j < 64; j += 4) {
+            NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc60),
+                ctx->intra_quantiser_matrix[j] |
+                (ctx->intra_quantiser_matrix[j + 1] << 8) |
+                (ctx->intra_quantiser_matrix[j + 2] << 16) |
+                (((CARD32)ctx->intra_quantiser_matrix[j + 3]) << 24));
+        }
+        ctx->intraLoaded = 1;
+    }
+
+    if (!(ctx->nonIntraLoaded)) {
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc5c), 1);
+        for (j = 0; j < 64; j += 4) {
+            NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc60),
+                ctx->non_intra_quantiser_matrix[j] |
+                (ctx->non_intra_quantiser_matrix[j + 1] << 8) |
+                (ctx->non_intra_quantiser_matrix[j + 2] << 16) |
+                (((CARD32)ctx->non_intra_quantiser_matrix[j + 3]) << 24));
+        }
+        ctx->nonIntraLoaded = 1;
+    }
+
+    if (!(ctx->chromaIntraLoaded)) {
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc5c), 2);
+        for (j = 0; j < 64; j += 4) {
+            NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc60),
+                ctx->chroma_intra_quantiser_matrix[j] |
+                (ctx->chroma_intra_quantiser_matrix[j + 1] << 8) |
+                (ctx->chroma_intra_quantiser_matrix[j + 2] << 16) |
+                (((CARD32)ctx->chroma_intra_quantiser_matrix[j + 3]) << 24));
+        }
+        ctx->chromaIntraLoaded = 1;
+    }
+
+    if (!(ctx->chromaNonIntraLoaded)) {
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc5c), 3);
+        for (j = 0; j < 64; j += 4) {
+            NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc60),
+                ctx->chroma_non_intra_quantiser_matrix[j] |
+                (ctx->chroma_non_intra_quantiser_matrix[j + 1] << 8) |
+                (ctx->chroma_non_intra_quantiser_matrix[j + 2] << 16) |
+                (((CARD32)ctx->chroma_non_intra_quantiser_matrix[j + 3]) << 24));
+        }
+        ctx->chromaNonIntraLoaded = 1;
+    }
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc90),
+        ((mb_width * mb_height) & 0x3fff) |
+        ((control->flags & XVMC_PRED_DCT_FRAME) ? (1 << 14) : 0) |
+        ((control->flags & XVMC_TOP_FIELD_FIRST) ? (1 << 15) : 0) |
+        ((control->mpeg_coding == XVMC_MPEG_2) ? (1 << 16) : 0) |
+        ((mb_width & 0xff) << 18));
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc94),
+        ((control->flags & XVMC_CONCEALMENT_MOTION_VECTORS) ? 1 : 0) |
+        ((control->flags & XVMC_Q_SCALE_TYPE) ? 2 : 0) |
+        ((control->intra_dc_precision & 3) << 2) |
+        (((1 + 0x100000 / mb_width) & 0xfffff) << 4) |
+        ((control->flags & XVMC_INTRA_VLC_FORMAT) ? (1 << 24) : 0));
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc98),
+        (((control->FHMV_range) & 0xf) << 0) |
+        (((control->FVMV_range) & 0xf) << 4) |
+        (((control->BHMV_range) & 0xf) << 8) |
+        (((control->BVMV_range) & 0xf) << 12) |
+        ((control->flags & XVMC_SECOND_FIELD) ? (1 << 20) : 0) |
+        (0x0a6 << 16));
+
+}
+
+static void
+NXN_viaMpegReset(void *xlp)
+{
+    int i, j;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    NXN_BEGIN_RING_AGP(xl, 100);
+    NXN_WAITFLAGS(xl, NXN_LL_MODE_DECODER_IDLE);
+
+    for (i = 0; i < 14; i++)
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc08), 0);
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc98), 0x400000);
+
+    for (i = 0; i < 6; i++) {
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc0c), 0x43 | 0x20);
+        for (j = 0xc10; j < 0xc20; j += 4)
+            NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(j), 0);
+    }
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc0c), 0xc3 | 0x20);
+    for (j = 0xc10; j < 0xc20; j += 4)
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(j), 0);
+
+}
+
+static void
+NXN_viaMpegWriteSlice(void *xlp, CARD8 * slice, int nBytes, CARD32 sCode)
+{
+    int i, n, r;
+    const unsigned char *buf;
+    int count;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    if (xl->errors & (NXN_LL_DECODER_TIMEDOUT |
+            NXN_LL_IDCT_FIFO_ERROR | NXN_LL_SLICE_FIFO_ERROR | NXN_LL_SLICE_FAULT))
+        return;
+
+    n = nBytes >> 2;
+    if (sCode)
+        nBytes += 4;
+    r = nBytes & 3;
+    buf = slice;
+
+    if (r)
+        nBytes += 4 - r;
+
+    nBytes += 8;
+
+    NXN_BEGIN_RING_AGP(xl, 4);
+    NXN_WAITFLAGS(xl, NXN_LL_MODE_DECODER_IDLE);
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xc9c), nBytes);
+
+    if (sCode)
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xca0), sCode);
+
+    i = 0;
+    count = 0;
+
+    do {
+        count += (NXN_LL_AGP_CMDBUF_SIZE - 20) >> 1;
+        count = (count > n) ? n : count;
+        NXN_BEGIN_RING_AGP(xl, (count - i) << 1);
+
+        for (; i < count; i++) {
+            NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xca0), packet_take_word(&buf));
+        }
+    } while (i < n);
+
+    NXN_BEGIN_RING_AGP(xl, 6);
+
+    if (r) {
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xca0), packet_tail_word(buf, r));
+    }
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xca0), 0);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xca0), 0);
+
+}
+#undef NXN_BEGIN_RING_AGP
+#undef NXN_H1_ADDR
+#undef NXN_LL_AGP_CMDBUF_SIZE
+#undef NXN_LL_DECODER_TIMEDOUT
+#undef NXN_LL_IDCT_FIFO_ERROR
+#undef NXN_LL_MODE_DECODER_IDLE
+#undef NXN_LL_SLICE_FAULT
+#undef NXN_LL_SLICE_FIFO_ERROR
+#undef NXN_OUT_RING_AGP
+#undef NXN_OUT_RING_QW_AGP
+#undef NXN_WAITFLAGS

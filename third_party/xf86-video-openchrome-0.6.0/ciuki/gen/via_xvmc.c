@@ -517,6 +517,7 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
                            (pVia->Chipset == VIA_KM400) ||
                            (pVia->Chipset == VIA_PM800) ||
                            (pVia->Chipset == VIA_P4M900)));
+    cPriv->native_use_agp = contextRec->useAGP;
     contextRec->chipId = pVia->ChipId;
     contextRec->screen = pScrn->scrnIndex;
     contextRec->depth = pScrn->bitsPerPixel;
@@ -1046,5 +1047,6 @@ viaXvMCPutImageSize(ScrnInfoPtr pScrn)
 }
 
 #include "via_xvmc_copy.h"
+#include "via_xvmc_decode.h"
 
 #endif /* HAVE_DRI */

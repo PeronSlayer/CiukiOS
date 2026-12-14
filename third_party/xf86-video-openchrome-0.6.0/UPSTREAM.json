@@ -392,5 +392,151 @@
       "qualification": "Research only, not a runtime import. Driver/display mention H6 identities; inventory contains only H1 command-regulator/DMA units. No positive H6 command/IRQ or full hang/client/display recovery established. Newer drm-next-6.9 endpoints inaccessible."
     },
     "cpu_ordering": "Full __sync_synchronize barrier completes CPU copy before future device access through the potentially WC fbdev alias; Linux device-io WC ordering/GCC full-barrier contracts, target no-FPU/undefined-symbol audit."
+  },
+  "chromeops_native_mpeg_frame": {
+    "version": "xf86-video-openchrome-0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "path": "src/xvmc/viaXvMC.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
+        "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0"
+      },
+      {
+        "path": "src/xvmc/viaLowLevelPro.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.h",
+        "sha256": "d0c87529b1c71e20c5ea252a1f9a57f2c4259bf3901c3d79d0eafd3774e4ddf9"
+      },
+      {
+        "path": "src/xvmc/vldXvMC.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/vldXvMC.h",
+        "sha256": "7ff15af3e8766b7920c14b0411a8cfae64b2d30edc24aa035913636321f8039f"
+      }
+    ],
+    "complete_functions": {
+      "viaXvMC.c": [
+        "XvMCBeginSurface",
+        "XvMCPutSlice",
+        "XvMCPutSlice2",
+        "XvMCFlushSurface",
+        "XvMCSyncSurface",
+        "yOffs",
+        "uOffs",
+        "vOffs",
+        "defaultQMatrices"
+      ],
+      "viaLowLevel.c": [
+        "viaMpegSetSurfaceStride",
+        "viaMpegSetFB",
+        "viaMpegBeginPicture",
+        "viaMpegReset",
+        "viaMpegWriteSlice"
+      ],
+      "viaLowLevelPro.c": [
+        "viaMpegSetSurfaceStride",
+        "viaMpegSetFB",
+        "viaMpegBeginPicture",
+        "viaMpegReset",
+        "viaMpegWriteSlice",
+        "finish_header_agp"
+      ]
+    },
+    "views": "ciuki/xvmc_packets_view.py -> gen/via_xvmc_packets_normal.h, via_xvmc_packets_pro.h, via_xvmc_vld_types.h, via_xvmc_frame.h; pristine bytes and archive unchanged",
+    "adaptations": "Private packet storage, failed-batch poison/reentry guards, unsigned quantizer/slice-code shifts and byte-safe little-endian tail reads. Native frame borrows enclosing presenter/resource exclusion, validates all owned references, preserves original context useAGP, submits via existing master, uses original EXA fences and original MPEG/HQV waits. No raw client map or new public ABI.",
+    "tests": [
+      "tests/host/openchrome_xvmc_packets_test.c",
+      "tests/host/openchrome_dri_kernel_test.c",
+      "tests/host/xddx_xvmc_test.c"
+    ],
+    "scope": "Whole named functions and private native frame only; not the complete Xlib frontend, complete low-level libraries or decoded-pixel/hardware evidence. Rotation, H6 and complete hang recovery remain open.",
+    "footprint": "Native coded macroblock height must fit the actual original Y/V/U layout; P/B require owned references, and the complete generated BeginSurface binds I-picture dormant reference slots to the validated target planes instead of framebuffer zero. Whole original function and register order retained.",
+    "evidence": "K8M800 3108 normal PCI and PM800 3118 Pro AGP canonical register/status models at 16/32 desktop bpp, original resource/DRI/VT/close lifecycle and actual full-size Mesa; no decoded pixels, complete application frontend, H6 or production hang recovery claim."
+  },
+  "chromeops_additional_source_audit": {
+    "runtime_import": false,
+    "drm-next-6.9": {
+      "repository": "rtd1250/drm-openchrome",
+      "commit": "ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0",
+      "sources": [
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/Makefile",
+          "sha256": "6b70b3e37ee46339cc41b0811060404796e9c04984dba8b2536a3822dddad46e",
+          "git_blob": "7acc04ebe995453f5bff317504e30072fdce912c"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_drv.c",
+          "sha256": "08b0d22774e5fdc9e659f6601b2c56658b4089720fac0b67a1a4ed83c420d6ed",
+          "git_blob": "2f5155a193f46e36a2727a9a9cc17561496daf34"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_crtc.c",
+          "sha256": "acd442ee2f277886b581518c54203c90cece04028f45b64e9889e530849f0319",
+          "git_blob": "743656e55b2ba144d5bbd350617b4cf0372531a1"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_init.c",
+          "sha256": "23f5f06a23753d86b275d6e212357cc435308d4e87bc8b5ba00f1145366491ef",
+          "git_blob": "1c999e3ebd510a1e0269be893a26b4dcff8dba73"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_pm.c",
+          "sha256": "66c4d242cebad738b35712267bdd7c3727fb2be8f07c2075b58f5cbbfe319335",
+          "git_blob": "563525c41af83b9f2e43feb2e4a37c42efc7768b"
+        }
+      ],
+      "finding": "H6 IDs but legacy submission/IRQ/DMA ioctls are drm_invalid_op; no submission engine in Makefile; PM resume is modeset restoration, not complete hung-client recovery."
+    },
+    "vx900_candidate": {
+      "repository": "rxrbln/via-chrome9",
+      "commit": "f27a5925a27d3420b7ffac73e6ec3d6c28ba1543",
+      "sources": [
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.c",
+          "sha256": "321450ef733ce844c410fdd44de675081331deaf232c4e950a1ebeb60a7fb84e",
+          "git_blob": "f44e0df856076ebd2b429cdfc1d52d2fa8c3f96e"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_drv.c",
+          "sha256": "087fc1222271bd679001656567948f521a13bf0553d5d80dc34e607173a256cc",
+          "git_blob": "5cbbf650002efd1f4d2ff16382bf94d566c863e2"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_kms.c",
+          "sha256": "ecd2b6ae5ac580423df1a8c59ee148de54667e7590be5c6686e10fbdc58d4ef0",
+          "git_blob": "f1634c101972c935cc19eafc3ea7cdbb1bebd374"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.h",
+          "sha256": "efac4ad1882ad1822863367cacf7b10a8a16d4febd10dcbbb7ba16836f8a7a54",
+          "git_blob": "5dffa6b1513ea44e1856252ca566824361b2e98b"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_drv.h",
+          "sha256": "d92d41404feef65311d0ff8df4eeb25e03706fb5509201f10cf7779a56dd6d77",
+          "git_blob": "82851bf4db6eff1a583681872341ccf6385aee25"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/include/uapi/drm/chrome9_drm.h",
+          "sha256": "0fbaea9565bf68171aa684429605180f0bf940a5503e97286e8914ae75522ade",
+          "git_blob": "f592e28f3ab621ac457fdff8f0710dcb193b6085"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/Makefile",
+          "sha256": "9e7793e2133f2f775d6bc0b58fd155a71884ad1f36993fb1a9f222a12639d07c",
+          "git_blob": "e819b243bfbcc8c9a5ca43828bd6b9c1cfc63d16"
+        }
+      ],
+      "finding": "Separate VX900 7122 kernel/Gallium/UAPI source (Linux 7.2/Mesa 26.2.2 per README), not a legacy DRI1 provider. KMS refuses nonidentity rotation; opt-in init SR4E 2D reset and wedged-engine reboot retention do not provide full no-mode-change recovery. Requires source qualification/whole port/actual-ID evidence; not positive qualification here."
+    }
   }
 }

@@ -28,5 +28,27 @@
     "source_changes": "Guarded descriptor-page bounds and last-descriptor indexing in whole via_map_blit_for_device/via_unmap_blit_from_device; original branches preserved. See via/PATCHES.md.",
     "test": "tests/host/via_drm_module_test.c:test_dma_descriptor_boundaries; actual canonical DDX multi-page DMA snapshots",
     "scope": "No new DMA register sequence or GPU recovery algorithm"
+  },
+  "fx-chromeops-irq-boundary": {
+    "version": "Linux stable v6.1.100",
+    "sources": [
+      {
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_pci.c",
+        "git_blob": "39d35fc3a43bcfaeb89ab55b6df67d79e666088e",
+        "function": "drm_legacy_pci_irq_by_busid"
+      },
+      {
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_irq.c",
+        "git_blob": "d327638e15ee74b7eda309608a1630ffd0f9c9d8",
+        "function": "drm_legacy_irq_install"
+      }
+    ],
+    "glue": "Existing-master transport matches domain/BDF and returns existing routed/polled IRQ token; negative IRQ installation refuses before platform. Retirement preflight runs existing bounded upstream module poll/work to retire completed DMA pins before taking its stats snapshot.",
+    "tests": [
+      "tests/host/openchrome_master_transport_test.c",
+      "tests/host/via_drm_module_test.c",
+      "tests/host/openchrome_dri_kernel_test.c"
+    ],
+    "source_changes": "No new hunk to via_dri1.c or PCI tables; no new source runtime pin. See via/PATCHES.md."
   }
 }

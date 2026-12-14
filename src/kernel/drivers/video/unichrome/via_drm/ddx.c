@@ -310,6 +310,11 @@ int uc_via_master_ddx_retire(void *transport)
     struct uc_via_master_transport *t=transport;
     int e=transport_live(t);
     if (e) return e;
+    /* BLIT_SYNC observes hardware completion; the upstream work item may
+     * still own completed descriptor/user-page pins. Run the existing
+     * bounded module poll/work service before deciding retirement. It
+     * releases only completion/abort states proved by the real module. */
+    uc_via_poll(t->master->device);
     struct uc_via_stats s; uc_via_stats_get(t->master->device,&s);
     return s.open_files==1 && !s.pinned_pages && !s.staging_buffers ? 0 : -16;
 }
@@ -357,6 +362,23 @@ static int transport_close(void *ctx, void *file)
     t->master->c.platform.free(t->master->c.platform.ctx, f);
     return 0;
 }
+static int transport_pci_identity(const char *busid, unsigned *domain, unsigned *bus, unsigned *dev, unsigned *fn)
+{
+    /* drm_pci_set_busid's exact PCI identity, lent by the bound display
+     * owner. This parses metadata only; it performs no PCI discovery. */
+    if (strlen(busid)!=16 || memcmp(busid,"pci:",4) || busid[8]!=':' ||
+        busid[11]!=':' || busid[14]!='.') return -22;
+    unsigned values[4]={0},starts[4]={4,9,12,15},lengths[4]={4,2,2,1};
+    for(unsigned i=0;i<4;i++)for(unsigned j=0;j<lengths[i];j++) {
+        unsigned char c=(unsigned char)busid[starts[i]+j];
+        unsigned digit=c>='0' && c<='9'?c-'0':c>='a' && c<='f'?c-'a'+10:
+            c>='A' && c<='F'?c-'A'+10:16;
+        if(digit==16)return -22;
+        values[i]=(values[i]<<4)|digit;
+    }
+    if(values[2]>31 || values[3]>7)return -22;
+    *domain=values[0];*bus=values[1];*dev=values[2];*fn=values[3];return 0;
+}
 static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argument, uint32_t bytes)
 {
     struct uc_via_master_transport *t = ctx;
@@ -365,6 +387,19 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
     if (bytes != ((command >> 16) & 0x3fffu) || (bytes && !argument)) return -22;
     struct uc_via_master *m = t->master;
     struct master_fd *f = file;
+    if (command == DRM_IOCTL_IRQ_BUSID) {
+        /* Linux v6.1.100 drm_legacy_pci_irq_by_busid: only this primary
+         * device's exact domain/BDF may name its interrupt service. */
+        drm_irq_busid_t *r=argument;
+        unsigned domain,bus,dev,fn;
+        if(transport_pci_identity(t->busid,&domain,&bus,&dev,&fn) ||
+           ((unsigned)r->busnum>>8)!=domain || ((unsigned)r->busnum&255)!=bus ||
+           r->devnum!=(int)dev || r->funcnum!=(int)fn) return -22;
+        /* The existing master uses token 1 for the polled service when
+         * there is no routed physical line (master_irq above). */
+        r->irq=m->c.irq?m->c.irq:1;
+        return 0;
+    }
     if (command == DRM_IOCTL_SET_VERSION) {
         drm_set_version_t *v=argument;
         /* drm_setversion ignores the minor paired with an unspecified

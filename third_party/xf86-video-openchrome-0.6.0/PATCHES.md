@@ -675,3 +675,58 @@ guard bytes and logical end boundaries, normal/Pro offsets, decoder errors,
 busy HQV/MPEG, failed reads/maps, late deadlines, frozen clocks and failure
 retention. This closes only the copied-storage prerequisite; complete
 decoder frontend, upstream rotation/recovery and positive H6 remain open.
+
+## 39. Whole MPEG encoders and native synchronous frame
+
+`ciuki/xvmc_packets_view.py` selects complete 0.6.0 functions from
+`src/xvmc/viaLowLevel.c` and `viaLowLevelPro.c`: `viaMpegSetSurfaceStride`,
+`viaMpegSetFB`, `viaMpegBeginPicture`, `viaMpegReset`, `viaMpegWriteSlice`,
+and Pro `finish_header_agp` with its original header-5/6 framing macros.
+Keep the 8192-word buffer and original batch boundaries, reference-register
+differences, quantizer loads and slice padding. Private projected records
+carry only fields these complete functions use. All selected definitions
+are static and namespaced. Checked emit/flush guards stop a poisoned batch
+after a refused copied submission, including a flush inside a large slice.
+Pro mode is an unsigned bit pattern; widen quantizer byte shifts before
+bit 31. Replace unaligned/full-tail word loads with bounded little-endian
+byte reads; preserve exact valid bytes and padding. No register sequence
+is redrawn. Scalar arithmetic/field validation precedes buffer mutation.
+
+Native resource validation rejects an encoded macroblock height that would
+overlap the original V/U layout, independently of page-rounded allocation
+padding. P/B pictures require the corresponding owned references. The whole
+generated BeginSurface function replaces only the two unused-reference
+framebuffer-zero operands with the validated target planes for I pictures;
+its original control flow/register order remains. No client can name an
+unowned framebuffer-zero reference through this private binding.
+
+From the same release's `viaXvMC.c`, keep the complete `defaultQMatrices`,
+`XvMCBeginSurface`, both `XvMCPutSlice` functions, `XvMCFlushSurface`,
+`XvMCSyncSurface` and three plane-offset helpers. `ciuki/via_xvmc_decode.h`
+binds these to actual typed target/past/future resources under one native
+presenter transaction. Their original CPU/decoder locks borrow this enclosing
+native exclusion; native calls own a complete synchronous frame rather than
+retaining decoder ownership across requests. The original context-creation
+`useAGP` result is stored on the private context. Batches go through actual
+shared libdrm/master/module; original wait flags are honored between split
+slices. Fences use the existing original EXA sync BO after preceding copied
+batches; decoder/HQV completion still uses the original complete waits.
+Refusal, stale ownership and bounded retry/deadline failure retain every
+DIX/BO/client and private quarantine. Packet CPU storage retires after the
+module has consumed its copied batch, independently of GPU BO retirement.
+
+The host oracle checks literal normal/Pro reset, references, matrices,
+framing, slice bytes/padding, unaligned exact-end reads, buffer boundaries,
+failed submissions, OOM and reentry. The canonical model exercises actual
+resource IDs, original frontend functions and module packets. It models
+register/status transport, not MPEG decoded pixels or production recovery.
+Pre-collection nm and the canonical i686 no-FPU/SIMD audit cover the new
+definitions. This is not the complete Xlib frontend, drawable/XVideo
+application transport or both full low-level libraries. Those remain open.
+
+UPSTREAM records also identify two research-only candidates: OpenChrome
+drm-next-6.9 (legacy command handlers are `drm_invalid_op`) and the separate
+VX900 `rxrbln/via-chrome9` kernel/Gallium/UAPI tree. Exact immutable file
+hashes are recorded; no code from either is imported into runtime. Its
+rotation refusal, init-only 2D reset and reboot retention do not provide the
+missing whole-client hang recovery. No H6 positive tier is inferred.

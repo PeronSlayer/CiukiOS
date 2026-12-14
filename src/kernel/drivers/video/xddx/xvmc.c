@@ -400,6 +400,27 @@ int xddx_xvmc_access(ScreenPtr expected, ClientPtr client, XID id, bool subpictu
     if (!xddx_client_active(client) || !native_ready(screen, FALSE)) return -13;
     return error;
 }
+int xddx_xvmc_access_surfaces(ScreenPtr expected, ClientPtr client, const XID *ids, unsigned count,
+                            xddx_xvmc_surfaces_visit visit, void *ctx)
+{
+    pointer children[3] = {NULL, NULL, NULL};
+    struct xddx_screen *s = native_screen(expected);
+    if (!ids || !count || count > 3 || !visit || !s || !xddx_current->xvmc) return -22;
+    if (xddx_current->state != XDDX_ACTIVE || !s->scrn->vtSema) return -13;
+    XvMCContextPtr parent = NULL;
+    for (unsigned i = 0; i < count; i++) {
+        if (native_lookup(&children[i], ids[i], XvMCRTSurface, client, DixUseAccess) != Success) return -13;
+        XvMCContextPtr p = ((XvMCSurfacePtr)children[i])->context;
+        if (p->pScreen != expected || (parent && parent != p)) return -13;
+        parent = p;
+    }
+    if (!native_retire_ready(expected)) return -13;
+    s->xvmc->checking = true;
+    int error = visit(expected, children, count, ctx);
+    s->xvmc->checking = false;
+    if (!xddx_client_active(client) || !native_ready(expected, FALSE)) return -13;
+    return error;
+}
 int xddx_xvmc_unbind(ScreenPtr screen)
 {
     struct xddx_screen *s = native_screen(screen);

@@ -91,3 +91,22 @@ behaviour, reproduced faithfully and recorded in
   Only the master can do it; the owner runs it once per device.
 - `via_free_sg_info` unpins all `num_pages` entries after a partial pin (the
   never-pinned entries are NULL and skipped by the service header).
+
+## fx-chromeops native IRQ and completed-DMA boundary
+
+No additional `via_dri1.c` source hunk. The existing-master transport now
+implements Linux v6.1.100 `drm_pci.c:drm_legacy_pci_irq_by_busid`'s exact
+domain/BDF match against its already authorized PCI bus ID, returning that
+master's existing routed/polled IRQ service token. The legacy IRQ-install
+service rejects negative values as well as zero before platform dispatch.
+The original DDX PM800 path exposed the absent query; malformed queries and
+negative installation have explicit regressions. Source URLs/git blobs are
+recorded in the parent UPSTREAM.json and OpenChrome design.
+
+BLIT_SYNC can observe completed DMA before the original deferred cleanup
+work has unpinned its descriptors/pages. The native DDX retirement preflight
+runs the existing bounded module poll/work service before its statistics
+snapshot. Only the module's actual completion/abort state can release pins;
+uncertain work stays retained. This is scheduling/lifetime glue, not a local
+DMA completion or GPU recovery implementation. Actual canonical VT/close
+composition tests this deferred-cleanup boundary.

@@ -167,6 +167,7 @@ struct uc_via_device *uc_replay_display_start(uint16_t device,uint32_t fb_bus,
 {
     assert(!owner && vram<=VRAM_BYTES);
     model_reset();expected_n=0;use_agp=use_irq=H.line_mode=1;H.execute_2d=true;
+    if(device==0x3118)H.reader_reg=0x40c; /* actual VT3259 regulator read pointer */
     struct uc_via_platform p=platform_template;
     p.mmio=H.mmio;p.mmio_bus=mmio_bus;p.mmio_bytes=MMIO_BYTES;
     p.fb_bus=fb_bus;p.fb_bytes=vram;

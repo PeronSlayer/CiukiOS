@@ -659,3 +659,25 @@ decoder packet is submitted by this new storage path. It is not the complete
 `chromeXvMC`/`chromeXvMCPro` client binding. The source pins, exact functions,
 additional DRM-source audit and remaining H6/rotation/recovery boundaries
 are recorded in openchrome-ddx-port.md and the continuation report.
+
+## Continuation: native MPEG frame and PM800 lifecycle
+
+The private frame binding now ports complete original OpenChrome 0.6.0
+begin/slice/flush/sync functions and both MPEG packet encoders, on the same
+actual master/module. Shared XvMC resolves all owned target/past/future IDs
+under one parent and native resource exclusion. Exact original `useAGP`
+selection, original EXA fences, MPEG/HQV waits, copied ioctls and retained
+quarantine control the transaction. K8M800 normal PCI and actual-ID PM800
+Pro AGP host compositions run at 16/32 bpp over three generations, including
+real Mesa drawing/VT and reverse teardown. The regulator model executes
+counted header-5/6 register payloads; MPEG pixels remain unmodeled. The full
+application/Xlib frontend and complete low-level libraries remain open.
+
+The borrowed transport now supplies the original DDX's IRQ-by-BDF request
+against its existing owner's exact PCI identity and routed/polled service.
+Negative IRQs refuse before platform dispatch. Completed asynchronous DMA
+cleanup is polled through the module's existing bounded work service before
+retirement statistics are examined; hardware completion alone cannot free
+still-pinned pages. The Linux v6.1.100 primary references and exact additional
+H6-source findings are in the OpenChrome design and UPSTREAM/PATCHES records.
+No PCI table, command grammar, public ABI or missing recovery result changes.

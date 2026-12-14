@@ -19,6 +19,7 @@ static bool stop_busy;
 static uint64_t generation=7,clock_us;
 static uint8_t seq[256],crtc[256],seq_index,crtc_index;
 static uint32_t registers[0xd000/4];
+static uint16_t modeled_gpu_device=0x3108;
 static bool lease(void *ctx,uint64_t epoch) { (void)ctx;return epoch==generation; }
 static void *allocate(void *ctx,size_t n)
 {
@@ -121,7 +122,7 @@ static int pci_at(void *ctx,unsigned i,struct xddx_pci_function *p)
         {.bus=1,.vendor_id=0x1106,.device_id=0x3108,.device_class=0x030000}
     };
     if(i>=sizeof(functions)/sizeof(*functions))return -2;
-    *p=functions[i];return 0;
+    *p=functions[i];if(i==3)p->device_id=modeled_gpu_device;return 0;
 }
 static int pci_read(void *ctx,uint8_t bus,uint8_t dev,uint8_t fn,unsigned offset,uint32_t *v)
 {

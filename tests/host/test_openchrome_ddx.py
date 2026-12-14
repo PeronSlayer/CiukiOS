@@ -28,6 +28,30 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_upstream_mpeg_packets(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='chrome-mpeg-', dir=folder) as tmp:
+            out = Path(tmp)
+            objects = []
+            for source in (DDX / 'ciuki/via_xvmc_packets.c', ROOT / 'tests/host/openchrome_xvmc_packets_test.c'):
+                obj = out / f'packets-{len(objects)}.o'
+                run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-Wno-unused-parameter', *SANITIZE, *RECIPE['includes'](False), '-c', source, '-o', obj])
+                objects.append(obj)
+            # Audit before collection, including functions compiled from the
+            # complete generated normal/Pro upstream definitions.
+            names = set()
+            for obj in objects:
+                exported = {p[-1] for row in subprocess.check_output(
+                    ['nm', '-g', '--defined-only', str(obj)], text=True).splitlines()
+                    if len(p := row.split()) == 3 and p[1] in 'TDBRSC'
+                    and p[-1] != '___asan_globals_registered'}
+                self.assertFalse(names & exported, sorted(names & exported))
+                names |= exported
+            run(['clang', *SANITIZE, *objects, '-o', out / 'model'])
+            run([out / 'model'], timeout=30)
+
     def test_existing_master_transport(self):
         from via_drm_build import host_library
         folder = ROOT / 'build/host'
@@ -399,6 +423,9 @@ class OpenChromeDdxTests(unittest.TestCase):
             run([binary], timeout=30)
             if dri:
                 run([binary, 'desktop16'], timeout=30)
+                if not wgl:
+                    run([binary, 'desktop32', 'pm800'], timeout=30)
+                    run([binary, 'desktop16', 'pm800'], timeout=30)
 
     def test_owner_boundary(self):
         self.build_owner_model()

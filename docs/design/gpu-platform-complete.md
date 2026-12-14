@@ -3924,6 +3924,17 @@ The integration uses one native server service for each upstream layer:
   This kernel-only seam provides no raw device map or decoder submission,
   and complete frontend/rotation/recovery/H6 admission remains open.
 
+  The subsequent private native MPEG frame call resolves target/past/future
+  surfaces together and binds complete original client begin/slice/flush/sync
+  functions and normal/Pro packet encoders to the same master. K8M800 PCI and
+  actual-ID PM800 Pro AGP host models exercise it at both desktop depths,
+  with copied submissions, original fences/waits, exact register/packet
+  oracles and retained failure state. IRQ-by-BDF matches the bound master's
+  identity, and retirement runs the existing completion work before checking
+  DMA pins. This supplies native packet/status/lifetime evidence; the full
+  application frontend, decoded pixels, H6, rotation and whole hang recovery
+  remain separate obligations.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

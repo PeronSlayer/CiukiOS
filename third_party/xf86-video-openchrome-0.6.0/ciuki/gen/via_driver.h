@@ -158,6 +158,7 @@ typedef struct {
 
 typedef struct {
     drm_context_t drmCtx;
+    Bool native_use_agp;
 } ViaXvMCContextPriv;
 
 typedef struct {

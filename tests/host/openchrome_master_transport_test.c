@@ -120,6 +120,12 @@ int main(void)
             short_name[0]=='v' && short_name[1]=='i' && short_name[2]==0x5a);
         char bus[64]={0}; drm_unique_t unique={.unique_len=sizeof(bus),.unique=bus};
         assert(!drmIoctl(fd,DRM_IOCTL_GET_UNIQUE,&unique) && !strcmp(bus,"pci:0000:01:00.0"));
+        assert(drmGetInterruptFromBusID(fd,1,0,0)==11);
+        assert(drmGetInterruptFromBusID(fd,2,0,0)<0);
+        assert(drmGetInterruptFromBusID(fd,0x101,0,0)<0);
+        assert(drmGetInterruptFromBusID(fd,1,1,0)<0);
+        assert(drmGetInterruptFromBusID(fd,1,0,1)<0);
+        assert(drmGetInterruptFromBusID(fd,-1,0,0)<0);
         drm_handle_t handle=0;
         assert(!drmAddMap(fd,0,8192,DRM_SHM,DRM_CONTAINS_LOCK,&handle));
         void *first=NULL,*second_view=NULL;

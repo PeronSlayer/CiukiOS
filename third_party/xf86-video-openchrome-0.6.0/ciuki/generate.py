@@ -8,12 +8,15 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
 generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
 generate_xvmc_sync = runpy.run_path(str(HERE / 'xvmc_sync_view.py'))['generate']
+generate_xvmc_packets = runpy.run_path(str(HERE / 'xvmc_packets_view.py'))['generate']
 PATCHES = {
     'via_memmgr.h': [
         ('    int             domain;', '    int             domain;\n    Bool native_front;\n    Bool native_claimed;\n    Bool native_allocator_released;'),
     ],
     'via_xvmc.c': [
-        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n\n#endif /* HAVE_DRI */'),
+        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n\n#endif /* HAVE_DRI */'),
+        ('    contextRec->chipId = pVia->ChipId;',
+         '    cPriv->native_use_agp = contextRec->useAGP;\n    contextRec->chipId = pVia->ChipId;'),
         ('#include "dristruct.h"', '/* Unused DRI server internals; public DRI records are in dri.h. */'),
         ('#include "via_xv.h"', '#include "via_xv.h"\n#include "via_screen.h"\n#include "xddx_xvmc.h"'),
         ('initViaXvMC(ViaXvMCPtr vXvMC)\n{\n    unsigned i;',
@@ -761,6 +764,7 @@ viaExitAccel(ScreenPtr pScreen)'''),
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
     'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
+                     ('    drm_context_t drmCtx;', '    drm_context_t drmCtx;\n    Bool native_use_agp;'),
                      ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */\n    Bool native_vt_failed; /* survives clearing the transport fault */\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
                      ('#include "xf86Cursor.h"', '#include "xf86Cursor.h"\n#include "xf86xv.h"'),
                      ('int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size);',
@@ -790,6 +794,8 @@ def main():
     generated = {p.name for p in (TREE / 'upstream/src').glob('*') if p.suffix in ('.c', '.h')}
     generated.add('via_cursor_mono.c')
     generated.add('via_xvmc_sync.h')
+    packet_views = generate_xvmc_packets(TREE)
+    generated.update(packet_views)
     if '--check' in sys.argv and {p.name for p in (HERE / 'gen').iterdir()} != generated:
         raise SystemExit('compilation view inventory changed')
     for path in sorted((TREE / 'upstream/src').glob('*')):
@@ -1232,6 +1238,13 @@ viaExitVideo(ScrnInfoPtr pScrn)
             raise SystemExit('stale compilation view: via_xvmc_sync.h')
     else:
         out.write_text(sync)
+    for name, packet_view in packet_views.items():
+        out = HERE / 'gen' / name
+        if '--check' in sys.argv:
+            if not out.is_file() or out.read_bytes() != packet_view.encode('utf-8'):
+                raise SystemExit('stale compilation view: ' + name)
+        else:
+            out.write_text(packet_view)
     print('OpenChrome 0.6.0: upstream integrity and compilation views verified')
 if __name__ == '__main__':
     main()

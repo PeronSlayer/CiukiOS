@@ -63,6 +63,7 @@ static struct model {
     bool precr;                         /* ring decoder inside a PreCR block */
     bool pend_pad;
     uint32_t pend[2];
+    unsigned video_kind, video_words, video_padding, video_register, video_header;
     uint32_t *exec;
     size_t exec_n, exec_cap;
     unsigned jumps, stops, pauses_pci, overflow, dummy_blits;
@@ -183,6 +184,32 @@ static void decode_qw(uint32_t a, uint32_t b)
         H.pend_pad = false;
         if (a != HC_DUMMY) { exec_push(H.pend[0]); exec_push(H.pend[1]); }
     }
+    if(H.execute_2d && (H.video_header || H.video_words || H.video_padding ||
+       (a&0xffff0000u)==0xfe040000u || a==0xfe050000u)) {
+        /* Literal H5/H6 framing and MPEG register transport, independent
+         * of the encoder and verifier. No MPEG rasterization is modeled. */
+        if(H.video_header) {
+            assert(a==(H.video_kind==5?0x00f50000u:0x00f60000u) && !b);H.video_header=0;
+        } else if(H.video_words || H.video_padding) {
+            uint32_t pair[2]={a,b};
+            if(H.video_kind==6 && H.video_words) {
+                assert(H.video_words>=2 && !(a&3) && a>=0xc00 && a<=0xcfc);
+                memcpy(H.mmio+a,&b,4);H.video_words-=2;
+            } else for(unsigned i=0;i<2;i++) {
+                if(H.video_words) {memcpy(H.mmio+H.video_register,&pair[i],4);H.video_words--;}
+                else {assert(H.video_padding && !pair[i]);H.video_padding--;}
+            }
+        } else {
+            H.precr=false;
+            H.video_kind=a==0xfe050000u?6:5;
+            H.video_register=a&65535u;
+            if(H.video_kind==5)assert(H.video_register==0xca0);
+            H.video_words=H.video_kind==6?b*2:b;
+            assert(H.video_words<=8192);
+            H.video_padding=(0u-H.video_words)&3;H.video_header=1;
+        }
+        exec_push(a);exec_push(b);return;
+    }
     if (a == HC_HEADER2 && b == (HC_ParaType_PreCR << 16)) { H.precr = true; return; }
     if (H.precr) {
         if ((a >> 24) >= 0x60 && (a >> 24) <= 0x64) { precr_word(a); precr_word(b); return; }
@@ -194,6 +221,7 @@ static void decode_qw(uint32_t a, uint32_t b)
         /* Literal H2 header-1 register grammar. Completion writes derive
          * only from executed packets, never a clock or expected marker. */
         unsigned offset=(a&0x3ffu)*4;
+        if(offset>=0xc00 && offset<=0xcfc)memcpy(H.mmio+offset,&b,4);
         if(offset<sizeof(H.twod))H.twod[offset/4]=b;
         if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
             unsigned cpp=(H.twod[1]&0x300)==0x300?4:2;
@@ -787,6 +815,7 @@ static void test_irq_registers(uint16_t id)
     assert(H.irq_enable == want && !H.irq_pending && (H.crtc[0x11] & 0x30) == 0x30);
     assert(dpriv(&r)->num_irqs == (id == 0x3118 ? 4u : 2u));
     assert(uc_via_irq_install(r.master, 11) == -EBUSY && uc_via_irq_install(r.client, 11) == -EACCES);
+    assert(uc_via_irq_install(r.master, -1) == -EINVAL && uc_via_irq_install(r.master, 0) == -EINVAL);
     /* A shared line that is not ours: IRQ_NONE. */
     assert(uc_via_irq_handler(r.d) == IRQ_NONE);
     assert(!uc_via_irq_uninstall(r.master) && !(H.irq_enable & ~0x80000000u) && !(H.crtc[0x11] & 0x30));

@@ -1618,3 +1618,11 @@ these shared helpers around its native operations and after initial screen
 entry; closing with live clients refuses before acquiring/changing state.
 This supplies the ordinary X request/wait lock boundary on the native
 presenter. It neither steals a client lock nor reimplements context swaps.
+
+Native XvMC reference access additionally resolves target/past/future surfaces
+atomically: all IDs belong to the active client, expected screen and the same
+original context. A trusted callback borrows all records under the existing
+resource mutation/reentry guard and captured retirement authority. Generation,
+client and fault postconditions apply after it returns. This is native
+transport/lifetime glue, with no new generated patch ID or upstream-source
+change. Generic and actual VIA module fixtures cover the boundary.
