@@ -46,7 +46,10 @@ def build():
     run('bash',ROOT/'tests/host/audio/run.sh','--objects',OUT/'audio-objects',objects_file,*provider_flags)
     fs=['src/kernel/fs/'+n+'.c' for n in ('fs_port','blkreq','cache','path','fat','vfs','fs_ro','iso9660','partition')]
     audio=module('audio',['tests/host/isodevices/audio_device.c',*fs,'src/kernel/lib/sha256.c','tests/host/proc/signal_legacy.c'],
-                 objects=objects_file.read_text().splitlines())
+                 objects=objects_file.read_text().splitlines(),
+                 # audio/run.sh --objects writes audioroute_ids.inc (included by
+                 # audioroute_test.inc) into the objects directory, not build/host.
+                 flags=['-I',str(OUT/'audio-objects')])
     # Only the namespaced library is a link input. Do not retain duplicate
     # unnamespaced provider copies where the canonical audio audit scans.
     for path in map(Path,objects_file.read_text().splitlines()):
