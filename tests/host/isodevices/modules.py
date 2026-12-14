@@ -44,6 +44,9 @@ def build():
     objects_file=OUT/'audio-objects.txt'
     provider_flags=['-O1',next(f for f in FLAGS if f.startswith('-fsanitize=')),'-ffunction-sections','-fdata-sections']
     run('bash',ROOT/'tests/host/audio/run.sh','--objects',OUT/'audio-objects',objects_file,*provider_flags)
+    # audio/run.sh --objects does not write the VM-creation model that
+    # vm_creation_test.inc includes; generate it beside audioroute_ids.inc.
+    run('python3','-B',ROOT/'tests/host/vm_creation_model.py',OUT/'audio-objects'/'vm_creation_model.inc')
     fs=['src/kernel/fs/'+n+'.c' for n in ('fs_port','blkreq','cache','path','fat','vfs','fs_ro','iso9660','partition')]
     audio=module('audio',['tests/host/isodevices/audio_device.c',*fs,'src/kernel/lib/sha256.c','tests/host/proc/signal_legacy.c'],
                  objects=objects_file.read_text().splitlines(),
